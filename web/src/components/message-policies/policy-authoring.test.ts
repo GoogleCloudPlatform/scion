@@ -76,6 +76,7 @@ const LEGACY_POLICY: MessagePolicy = {
     sender: { all_agents: true },
   },
   violation_rule: "message.body.contains('FORBIDDEN')",
+  needs_reauthoring: true,
   on_failed: 'reject',
   reject_reason: 'Forbidden content.',
   reject_remediation: 'Remove forbidden token.',
@@ -95,8 +96,6 @@ const CHAIN_POLICY: MessagePolicy = {
     surfaces: ['agent_to_user', 'agent_to_conversation'],
     sender: { all_agents: true },
   },
-  violation_rule: '',
-  chain_source: 'authored',
   steps: [
     {
       id: 'only_user',
@@ -120,12 +119,11 @@ const CHAIN_POLICY: MessagePolicy = {
   updated_at: '2026-11-29T00:00:00Z',
 };
 
-describe('U2 field -> request mapping and error mapping (pure helpers)', () => {
-  it('builds create legacy, create chain, PATCH edit, PATCH convert, and reorder payloads with expected_revision', () => {
-    const createLegacy = buildPolicyPayload({
+describe('R-A field -> request mapping and error mapping (pure helpers)', () => {
+  it('builds single-rule (steps:[1]), multi-step, and PATCH reorder payloads with expected_revision and no legacy fields', () => {
+    const createSingleRule = buildPolicyPayload({
       isEdit: false,
-      format: 'legacy',
-      name: 'my-legacy',
+      name: 'single-rule',
       description: 'desc',
       enabled: true,
       mode: 'shadow',
@@ -134,26 +132,41 @@ describe('U2 field -> request mapping and error mapping (pure helpers)', () => {
       senderAgentIds: [],
       recipientKinds: ['user'],
       recipientAgentIds: [],
-      violationRule: "message.body.contains('bad')",
-      steps: [],
+      steps: [
+        {
+          id: 'violation',
+          role: 'violation',
+          dialect: 'cel',
+          expr: "message.body.contains('bad')",
+        },
+      ],
       onFailed: 'reject',
       onFailedReasons: [{ reason: 'timeout', outcome: 'admit' }],
       rejectReason: 'No bad',
       rejectRemediation: 'Fix it',
     });
-    expect(createLegacy).toMatchObject({
-      name: 'my-legacy',
+    expect(createSingleRule).toMatchObject({
+      name: 'single-rule',
       mode: 'shadow',
-      violation_rule: "message.body.contains('bad')",
+      steps: [
+        {
+          id: 'violation',
+          role: 'violation',
+          dialect: 'cel',
+          expr: "message.body.contains('bad')",
+        },
+      ],
       on_failed: 'reject',
       on_failed_reasons: { timeout: 'admit' },
+      reject_reason: 'No bad',
+      reject_remediation: 'Fix it',
     });
-    expect('steps' in createLegacy).toBe(false);
-    expect('expected_revision' in createLegacy).toBe(false);
+    expect('violation_rule' in createSingleRule).toBe(false);
+    expect('chain_source' in createSingleRule).toBe(false);
+    expect('expected_revision' in createSingleRule).toBe(false);
 
-    const createChain = buildPolicyPayload({
+    const createMultiStep = buildPolicyPayload({
       isEdit: false,
-      format: 'chain',
       name: 'my-chain',
       description: '',
       enabled: true,
@@ -163,7 +176,6 @@ describe('U2 field -> request mapping and error mapping (pure helpers)', () => {
       senderAgentIds: [],
       recipientKinds: [],
       recipientAgentIds: [],
-      violationRule: 'ignored',
       steps: [
         { id: 'g1', role: 'guard', dialect: 'cel', expr: 'true' },
         { id: 'v1', role: 'violation', dialect: 'cel', expr: 'false', reason: 'Nope' },
@@ -173,13 +185,13 @@ describe('U2 field -> request mapping and error mapping (pure helpers)', () => {
       rejectReason: 'Chain reject',
       rejectRemediation: '',
     });
-    expect(createChain.steps).toHaveLength(2);
-    expect('violation_rule' in createChain).toBe(false);
+    expect(createMultiStep.steps).toHaveLength(2);
+    expect('violation_rule' in createMultiStep).toBe(false);
+    expect('chain_source' in createMultiStep).toBe(false);
 
     const patchReorder = buildPolicyPayload({
       isEdit: true,
       existingRevision: 7,
-      format: 'chain',
       name: 'my-chain',
       description: '',
       enabled: true,
@@ -189,7 +201,6 @@ describe('U2 field -> request mapping and error mapping (pure helpers)', () => {
       senderAgentIds: [],
       recipientKinds: [],
       recipientAgentIds: [],
-      violationRule: '',
       steps: [
         { id: 'v1', role: 'violation', dialect: 'cel', expr: 'false' },
         { id: 'g1', role: 'guard', dialect: 'cel', expr: 'true' },
@@ -201,26 +212,11 @@ describe('U2 field -> request mapping and error mapping (pure helpers)', () => {
     });
     expect('expected_revision' in patchReorder && patchReorder.expected_revision).toBe(7);
     expect(patchReorder.steps?.map((s) => s.id)).toEqual(['v1', 'g1']);
+    expect('violation_rule' in patchReorder).toBe(false);
+    expect('chain_source' in patchReorder).toBe(false);
   });
 
   it('maps 400 invalid_rule line/column, P3 422 details.step/role, and 409 revision_conflict accurately', () => {
-    const legacyErr = mapPolicyErrorToUi(
-      {
-        status: 400,
-        code: 'invalid_rule',
-        message: "undeclared reference to 'msg'",
-        details: { field: 'violation_rule', line: 1, column: 12, category: 'type_check' },
-      },
-      [],
-      'legacy'
-    );
-    expect(legacyErr.legacyRuleError).toEqual({
-      line: 1,
-      column: 12,
-      category: 'type_check',
-      message: "undeclared reference to 'msg'",
-    });
-
     const stepErr = mapPolicyErrorToUi(
       {
         status: 400,
@@ -228,8 +224,7 @@ describe('U2 field -> request mapping and error mapping (pure helpers)', () => {
         message: 'syntax error',
         details: { field: 'steps[1].expr', line: 2, column: 5, category: 'syntax' },
       },
-      CHAIN_POLICY.steps!,
-      'chain'
+      CHAIN_POLICY.steps!
     );
     expect(stepErr.rowErrors[1]).toEqual({
       line: 2,
@@ -350,7 +345,7 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
     document.body.innerHTML = '';
   });
 
-  it('absent chain_authoring (older hub) offers NO chain-authoring choices while keeping legacy authoring available', async () => {
+  it('absent or disabled chain_authoring shows unavailable state with NO legacy fallback', async () => {
     const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
     form.projectId = 'proj-1';
     form.coverage = COVERAGE;
@@ -358,14 +353,14 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
     document.body.appendChild(form);
     await form.updateComplete;
 
-    expect(form.shadowRoot!.querySelector('[data-format-chain]')).toBeNull();
-    expect(form.shadowRoot!.querySelector('[data-format-legacy]')).not.toBeNull();
-    expect(form.shadowRoot!.querySelector('[data-legacy-violation-rule]')).not.toBeNull();
-    expect(form.shadowRoot!.querySelector('[data-chain-step-editor]')).toBeNull();
-    // Legacy authoring still offers both modes and covered surfaces
-    expect(form.shadowRoot!.querySelector('[data-mode-option="shadow"]')).not.toBeNull();
-    expect(form.shadowRoot!.querySelector('[data-mode-option="enforce"]')).not.toBeNull();
-    expect(form.shadowRoot!.querySelector('[data-surface-checkbox="agent_dm"]')).not.toBeNull();
+    const unavailable = form.shadowRoot!.querySelector('[data-policy-authoring-unavailable]');
+    expect(unavailable).not.toBeNull();
+    expect(unavailable!.textContent).toContain('Policy authoring is unavailable on this hub');
+    expect(form.shadowRoot!.querySelector('[data-format-select]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-format-legacy]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-legacy-violation-rule]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-form-save]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-policy-form]')).toBeNull();
   });
 
   it('admission (a) P3-before-W negative: hides shadow, agent_dm, mention_delivery and still maps server 400 not_yet_supported', async () => {
@@ -467,73 +462,175 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
       scope: { surfaces: expect.arrayContaining(['agent_to_user', 'agent_dm']) },
     });
     expect(Array.isArray(sentBody?.steps)).toBe(true);
+    expect((sentBody?.steps as unknown[]).length).toBe(1);
+    expect('violation_rule' in (sentBody ?? {})).toBe(false);
+    expect('chain_source' in (sentBody ?? {})).toBe(false);
+    // Single-format editor: no format switcher and no legacy textarea
+    expect(form.shadowRoot!.querySelector('[data-format-select]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-format-legacy]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-legacy-violation-rule]')).toBeNull();
   });
 
-  it('supports one-way PATCH convert legacy -> chain, sends expected_revision, and shows read-only chain view before convert', async () => {
-    let patchBody: Record<string, unknown> | null = null;
-    fetchSpy.mockImplementationOnce((_url, init) => {
-      patchBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      return Promise.resolve(
-        jsonResponse({ ...LEGACY_POLICY, revision: 5, chain_source: 'authored' }, 200)
-      );
+  it('R-A Update 2: "Replace with steps" on a legacy row opens with EMPTY steps (no prefill), handles 409, and sends steps-only PATCH with expected_revision', async () => {
+    const patchBodies: Array<Record<string, unknown>> = [];
+    let callIdx = 0;
+    fetchSpy.mockImplementation((_url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'PATCH') {
+        patchBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        callIdx += 1;
+        if (callIdx === 1) {
+          return Promise.resolve(
+            jsonResponse(
+              {
+                error: {
+                  code: 'revision_conflict',
+                  message: 'policy was modified concurrently',
+                  details: { expected_revision: 4, current_revision: 5 },
+                },
+              },
+              409
+            )
+          );
+        }
+        return Promise.resolve(
+          jsonResponse(
+            {
+              ...CHAIN_POLICY,
+              id: LEGACY_POLICY.id,
+              name: LEGACY_POLICY.name,
+              revision: 6,
+            },
+            200
+          )
+        );
+      }
+      // Reload GET returns revision 5 (still legacy)
+      return Promise.resolve(jsonResponse({ ...LEGACY_POLICY, revision: 5 }, 200));
     });
 
     const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
     form.projectId = 'proj-1';
     form.policy = LEGACY_POLICY;
     form.coverage = COVERAGE;
-    form.chainCapabilities = P3_BEFORE_W_CHAIN_CAPABILITIES;
+    form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
     document.body.appendChild(form);
     await form.updateComplete;
 
-    // Toggle read-only chain view for legacy policy
-    const toggleBtn = form.shadowRoot!.querySelector(
-      '[data-toggle-legacy-chain-view]'
-    ) as HTMLElement;
-    toggleBtn.click();
+    // Explicit deletion & replacement notice shown; NO convert button or legacy textarea
+    const notice = form.shadowRoot!.querySelector('[data-replace-legacy-notice]');
+    expect(notice).not.toBeNull();
+    expect(notice!.textContent).toContain('will be deleted');
+    expect(form.shadowRoot!.querySelector('[data-convert-to-chain]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-legacy-violation-rule]')).toBeNull();
+
+    // NO PREFILL: step editor opens with a single blank step (expr === ''), NOT LEGACY_POLICY.violation_rule
+    const stepEditor = form.shadowRoot!.querySelector(
+      '[data-chain-step-editor]'
+    ) as ScionStepListEditor;
+    expect(stepEditor).not.toBeNull();
+    expect(stepEditor.steps).toHaveLength(1);
+    expect((stepEditor.steps[0] as { expr?: string }).expr).toBe('');
+    expect(form.shadowRoot!.textContent).not.toContain("message.body.contains('FORBIDDEN')");
+
+    // Author a new step expression and attempt PATCH -> 409 revision_conflict
+    stepEditor.dispatchEvent(
+      new CustomEvent('steps-changed', {
+        detail: {
+          steps: [
+            {
+              id: 'violation',
+              role: 'violation',
+              dialect: 'cel',
+              expr: 'message.body.contains("NEW_RULE")',
+            },
+          ],
+        },
+      })
+    );
     await form.updateComplete;
-    const roChain = form.shadowRoot!.querySelector(
-      '[data-legacy-readonly-chain]'
-    ) as ScionStepListEditor | null;
-    expect(roChain).not.toBeNull();
-    expect(roChain!.readonly).toBe(true);
-    expect(roChain!.steps).toHaveLength(1);
 
-    // Click one-way Convert to chain
-    const convertBtn = form.shadowRoot!.querySelector('[data-convert-to-chain]') as HTMLElement;
-    convertBtn.click();
-    await form.updateComplete;
-
-    const warn = form.shadowRoot!.querySelector('[data-conversion-warning]');
-    expect(warn?.textContent).toContain('One-way conversion');
-
-    // R1(c): converting a shadow legacy policy to enforce requires confirmation before PATCH
     await form.handleSave();
     await form.updateComplete;
-    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 409 conflict banner shown with Reload button
+    const conflictBanner = form.shadowRoot!.querySelector('[data-revision-conflict-banner]');
+    expect(conflictBanner).not.toBeNull();
+    expect(conflictBanner!.textContent!.replace(/\s+/g, ' ')).toContain(
+      'Expected revision 4, current revision 5'
+    );
+    expect(patchBodies[0]).toMatchObject({
+      expected_revision: 4,
+      steps: [
+        {
+          id: 'violation',
+          role: 'violation',
+          dialect: 'cel',
+          expr: 'message.body.contains("NEW_RULE")',
+        },
+      ],
+    });
+    expect('violation_rule' in patchBodies[0]).toBe(false);
+    expect('chain_source' in patchBodies[0]).toBe(false);
+
+    // Click Reload latest -> refreshes to revision 5 (still empty step, no prefill)
+    (form.shadowRoot!.querySelector('[data-reload-policy]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(form.shadowRoot!.querySelector('[data-revision-conflict-banner]')).toBeNull();
+    });
+    expect(
+      (
+        (form.shadowRoot!.querySelector('[data-chain-step-editor]') as ScionStepListEditor)
+          .steps[0] as { expr?: string }
+      ).expr
+    ).toBe('');
+
+    // Re-apply step and switch mode shadow -> enforce (confirmation required!)
+    (
+      form.shadowRoot!.querySelector('[data-chain-step-editor]') as ScionStepListEditor
+    ).dispatchEvent(
+      new CustomEvent('steps-changed', {
+        detail: {
+          steps: [
+            {
+              id: 'violation',
+              role: 'violation',
+              dialect: 'cel',
+              expr: 'message.body.contains("NEW_RULE")',
+            },
+          ],
+        },
+      })
+    );
+    const modeGroup = form.shadowRoot!.querySelector('[data-input-mode]') as HTMLInputElement;
+    modeGroup.value = 'enforce';
+    modeGroup.dispatchEvent(new Event('sl-change'));
+    await form.updateComplete;
+
+    await form.handleSave();
+    await form.updateComplete;
     const confirmDialog = form.shadowRoot!.querySelector('[data-form-confirm-dialog]')!;
     expect(confirmDialog.hasAttribute('open')).toBe(true);
     expect(confirmDialog.textContent).toContain('REJECTED (HTTP 422)');
 
     (form.shadowRoot!.querySelector('[data-form-confirm-submit]') as HTMLElement).click();
     await vi.waitFor(() => {
-      expect(patchBody).not.toBeNull();
+      expect(patchBodies).toHaveLength(2);
     });
-
-    expect(patchBody).toMatchObject({
-      expected_revision: 4,
+    expect(patchBodies[1]).toMatchObject({
+      expected_revision: 5,
       mode: 'enforce',
-      scope: { surfaces: ['agent_to_user'] },
       steps: [
         {
           id: 'violation',
           role: 'violation',
           dialect: 'cel',
-          expr: "message.body.contains('FORBIDDEN')",
+          expr: 'message.body.contains("NEW_RULE")',
         },
       ],
     });
-    expect('violation_rule' in (patchBody ?? {})).toBe(false);
+    expect('violation_rule' in patchBodies[1]).toBe(false);
+    expect('chain_source' in patchBodies[1]).toBe(false);
   });
 
   it('R1(a)/(b): edit-form Mode and Enabled changes require confirmation dialog before PATCH', async () => {
@@ -686,9 +783,9 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
     document.body.appendChild(form);
     await form.updateComplete;
 
-    const unavailable = form.shadowRoot!.querySelector('[data-chain-authoring-unavailable]');
+    const unavailable = form.shadowRoot!.querySelector('[data-policy-authoring-unavailable]');
     expect(unavailable).not.toBeNull();
-    expect(unavailable!.textContent).toContain("Chain authoring isn't available on this hub");
+    expect(unavailable!.textContent).toContain('Policy authoring is unavailable on this hub');
     expect(form.shadowRoot!.querySelector('[data-form-save]')).toBeNull();
     expect(form.shadowRoot!.querySelector('[data-policy-form]')).toBeNull();
   });
@@ -980,30 +1077,31 @@ describe('scion-message-policy-list confirmation dialogs (mode, enable/disable, 
       expect(list.shadowRoot!.querySelector('[data-policy-row="pol-legacy-1"]')).not.toBeNull();
     });
 
-    // Under P3-before-W, mode toggle is hidden for authored chain policy (shadow not admitted),
-    // but shown for legacy policy.
+    // Under R-A, legacy rows are read-only (no regular Edit or standalone mode toggle,
+    // only Replace with steps, Disable/Enable, Delete) and show the "legacy format" badge.
     expect(list.shadowRoot!.querySelector('[data-policy-mode-toggle="pol-chain-1"]')).toBeNull();
-    const legacyModeBtn = list.shadowRoot!.querySelector(
-      '[data-policy-mode-toggle="pol-legacy-1"]'
-    ) as HTMLElement;
-    expect(legacyModeBtn).not.toBeNull();
+    expect(list.shadowRoot!.querySelector('[data-policy-mode-toggle="pol-legacy-1"]')).toBeNull();
+    expect(list.shadowRoot!.querySelector('[data-policy-edit="pol-legacy-1"]')).toBeNull();
+    expect(
+      list.shadowRoot!.querySelector('[data-policy-replace-steps="pol-legacy-1"]')
+    ).not.toBeNull();
+    expect(
+      list.shadowRoot!.querySelector('[data-policy-row="pol-legacy-1"] [data-legacy-format-badge]')
+        ?.textContent
+    ).toContain('legacy format');
 
-    // 1. Mode switch requires confirmation
-    const mutationsBeforeMode = calls.filter((c) => c.method !== 'GET').length;
-    legacyModeBtn.click();
+    // Open detail drawer on legacy row -> shows deletion notice + Replace with steps (no Edit)
+    (list.shadowRoot!.querySelector('[data-policy-name="legacy-cel"]') as HTMLElement).click();
     await list.updateComplete;
-    expect(calls.filter((c) => c.method !== 'GET').length).toBe(mutationsBeforeMode); // no PATCH before confirm
-    const dialog = list.shadowRoot!.querySelector('[data-policy-confirm-dialog]')!;
-    expect(dialog.getAttribute('data-confirm-kind')).toBe('mode');
-    (list.shadowRoot!.querySelector('[data-confirm-submit]') as HTMLElement).click();
-    await vi.waitFor(() => {
-      expect(calls.some((c) => c.method === 'PATCH')).toBe(true);
-      expect(dialog.getAttribute('data-confirm-kind')).toBe('');
-    });
-    const modePatch = calls.find((c) => c.method === 'PATCH')!;
-    expect(modePatch.body).toEqual({ mode: 'enforce', expected_revision: 4 });
+    const legacyNotice = list.shadowRoot!.querySelector('[data-detail-legacy-notice]');
+    expect(legacyNotice).not.toBeNull();
+    expect(legacyNotice!.textContent).toContain('will be deleted');
+    expect(legacyNotice!.textContent).toContain('Replace with steps');
+    expect(list.shadowRoot!.querySelector('[data-detail-edit-policy]')).toBeNull();
+    expect(list.shadowRoot!.querySelector('[data-detail-replace-steps]')).not.toBeNull();
 
-    // 2. Disable requires confirmation
+    // 1. Disable on legacy row requires confirmation and sends expected_revision
+    const dialog = list.shadowRoot!.querySelector('[data-policy-confirm-dialog]')!;
     const mutationsBeforeDisable = calls.filter((c) => c.method !== 'GET').length;
     (
       list.shadowRoot!.querySelector('[data-policy-enable-toggle="pol-legacy-1"]') as HTMLElement
@@ -1013,13 +1111,13 @@ describe('scion-message-policy-list confirmation dialogs (mode, enable/disable, 
     expect(dialog.getAttribute('data-confirm-kind')).toBe('enable');
     (list.shadowRoot!.querySelector('[data-confirm-submit]') as HTMLElement).click();
     await vi.waitFor(() => {
-      expect(calls.filter((c) => c.method === 'PATCH').length).toBe(2);
+      expect(calls.filter((c) => c.method === 'PATCH').length).toBe(1);
       expect(dialog.getAttribute('data-confirm-kind')).toBe('');
     });
-    const disablePatch = calls.filter((c) => c.method === 'PATCH')[1];
+    const disablePatch = calls.filter((c) => c.method === 'PATCH')[0];
     expect(disablePatch.body).toEqual({ enabled: false, expected_revision: 4 });
 
-    // 3. Delete requires confirmation
+    // 2. Delete on legacy row requires confirmation
     const mutationsBeforeDelete = calls.filter((c) => c.method !== 'GET').length;
     (list.shadowRoot!.querySelector('[data-policy-delete="pol-legacy-1"]') as HTMLElement).click();
     await list.updateComplete;
@@ -1135,8 +1233,6 @@ describe('CAP real-response-shape wiring (GET list + GET single, MOCK/component)
         surfaces: ['agent_to_user', 'agent_to_conversation'],
         sender: { all_agents: true },
       },
-      violation_rule: '',
-      chain_source: 'authored',
       steps: [
         {
           id: 'only_user',
@@ -1193,14 +1289,15 @@ describe('CAP real-response-shape wiring (GET list + GET single, MOCK/component)
       ).not.toBeNull();
     });
 
-    // 1. Hydrated from GET list CAP Pre-W golden: create form offers chain with Pre-W surfaces & enforce only.
+    // 1. Hydrated from GET list CAP Pre-W golden: single-format steps editor with Pre-W surfaces & enforce only.
     list.openCreateForm();
     await list.updateComplete;
     const form = list.shadowRoot!.querySelector(
       'scion-message-policy-form'
     ) as ScionMessagePolicyForm;
     await form.updateComplete;
-    expect(form.shadowRoot!.querySelector('[data-format-chain]')).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-format-select]')).toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-chain-step-editor]')).not.toBeNull();
     expect(form.shadowRoot!.querySelector('[data-mode-option="enforce"]')).not.toBeNull();
     expect(form.shadowRoot!.querySelector('[data-mode-option="shadow"]')).toBeNull();
     expect(
@@ -1219,17 +1316,13 @@ describe('CAP real-response-shape wiring (GET list + GET single, MOCK/component)
         expect.anything()
       );
     });
-    // Wait for GET single JSON parsing & state hydration to settle before opening edit form.
+    // Wait for GET single JSON parsing & state hydration to settle.
     await new Promise((r) => setTimeout(r, 10));
     await list.updateComplete;
 
-    // Now opening edit on the authored chain shows the read-only unavailable state (enabled: false).
-    list.openEditForm(goldenPolicy);
-    await list.updateComplete;
-    const editForm = list.shadowRoot!.querySelector(
-      'scion-message-policy-form'
-    ) as ScionMessagePolicyForm;
-    await editForm.updateComplete;
-    expect(editForm.shadowRoot!.querySelector('[data-chain-authoring-unavailable]')).not.toBeNull();
+    // List now shows authoring-unavailable banner and hides New policy / Edit buttons (no legacy fallback).
+    expect(list.shadowRoot!.querySelector('[data-authoring-unavailable-banner]')).not.toBeNull();
+    expect(list.shadowRoot!.querySelector('[data-new-policy-btn]')).toBeNull();
+    expect(list.shadowRoot!.querySelector(`[data-policy-edit="${goldenPolicy.id}"]`)).toBeNull();
   });
 });
