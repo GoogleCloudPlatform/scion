@@ -19,6 +19,8 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -1234,7 +1236,10 @@ func TestProjectSystemOneEvaluate_GateCapacityUnaffected(t *testing.T) {
 	closeReleaseStandalone()
 	select {
 	case firstRec := <-doneStandalone:
-		assert.Equal(t, http.StatusOK, firstRec.Code)
+		assert.Equal(t, http.StatusOK, firstRec.Code, firstRec.Body.String())
+		var firstResp SystemOneEvaluateResponse
+		require.NoError(t, json.Unmarshal(firstRec.Body.Bytes(), &firstResp), firstRec.Body.String())
+		assert.Equal(t, "success", firstResp.Class)
 	case <-time.After(3 * time.Second):
 		t.Fatal("standalone evaluation did not finish promptly after release")
 	}
@@ -1371,7 +1376,8 @@ func TestProjectSystemOneEvaluate_Seam3RuleRefAuditTraceMetrics(t *testing.T) {
 		}
 	}`)))
 	rawRule := json.RawMessage(compactedRule.Bytes())
-	expectedHash := hashSubmittedSystemOneRule(rawRule)
+	sum := sha256.Sum256(bytes.TrimSpace(rawRule))
+	expectedHash := "sha256:" + hex.EncodeToString(sum[:])
 	inputText := sentinelInputText
 	path := "/api/v1/projects/" + h.project.ID + "/system-one/evaluations"
 

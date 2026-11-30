@@ -1448,6 +1448,14 @@ func TestWelcome_CoordinatorRoleIsProjectScopedWithNoHubWideRole(t *testing.T) {
 	rec = doLoopbackSystemRequest(f.srv, http.MethodPost, "/api/v1/projects/"+st.ProjectID+"/system-one/evaluations",
 		`{}`, map[string]string{"X-Scion-Agent-Token": tok})
 	assert.Equal(t, http.StatusForbidden, rec.Code, "own-project route must pass experiment and project-boundary gates: %s", rec.Body.String())
+	var evalErr struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &evalErr), rec.Body.String())
+	assert.Equal(t, ErrCodeEvaluationNotEnabled, evalErr.Error.Code,
+		"own-project 403 must come from project opt-in gate, not authz: %s", rec.Body.String())
 
 	// Q4: the coordinator resolves --type <role> against the welcome
 	// project's templates.
