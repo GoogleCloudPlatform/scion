@@ -24,20 +24,12 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type failingListMessagesStore struct {
-	store.Store
-	err error
-}
-
-func (f *failingListMessagesStore) ListMessages(_ context.Context, _ store.MessageFilter, _ store.ListOptions) (*store.ListResult[store.Message], error) {
-	return nil, f.err
-}
 
 func TestIsFirstDeliveryForAgent_StoreState(t *testing.T) {
 	_, s, _, _, target, _, _ := deliverySetup(t)
@@ -55,7 +47,13 @@ func TestIsFirstDeliveryForAgent_StoreState(t *testing.T) {
 	assert.False(t, isFirstDeliveryForAgent(ctx, s, &alreadyDelivered, ""))
 
 	// Store error fails open to false rather than blocking delivery.
-	assert.False(t, isFirstDeliveryForAgent(ctx, &failingListMessagesStore{Store: s, err: errors.New("db down")}, target, ""))
+	failingStore := &hubstorefakes.HookStore{
+		Store: s,
+		OnListMessages: func(_ context.Context, _ store.MessageFilter, _ store.ListOptions) (*store.ListResult[store.Message], error) {
+			return nil, errors.New("db down")
+		},
+	}
+	assert.False(t, isFirstDeliveryForAgent(ctx, failingStore, target, ""))
 
 	// Fresh agent with no persisted messages: first delivery (both unpersisted and pre-persist).
 	assert.True(t, isFirstDeliveryForAgent(ctx, s, target, ""))
