@@ -831,36 +831,64 @@ func TestProjectSystemOneEvaluate_RefusalAttributionBounded(t *testing.T) {
 	assert.Equal(t, int64(burstAttempts+refillAttempts+otherCallerAttempts), refusedTotal)
 }
 
-// TestProjectSystemOneEvaluate_DelegatedAgentRefused verifies that delegated
-// agent identities (agent_delegated) always fail closed with
-// evaluation_not_enabled in every opt-in mode and are attributed with
-// caller_kind="agent_delegated".
+// TestProjectSystemOneEvaluate_DelegatedAgentRefused verifies the production
+// mux path for delegated agent credentials (agent_delegated): routeGuard's
+// delegated-credential admission refuses the request with 403
+// credential_not_admitted before reaching the evaluation handler, with zero
+// provider calls, zero secret reads, and zero evaluation-handler refusal lines.
+// It also checks the handler's fail-closed caller-mode helper as defence in
+// depth behind routeGuard.
 func TestProjectSystemOneEvaluate_DelegatedAgentRefused(t *testing.T) {
 	h := newRefusalLogHarness(t)
+	h.seedInstance(t, "inst-hub", nil)
+	h.configureEval(t, h.project, SystemOneEvaluationModeUsersAndAgents,
+		[]string{"inst-hub"},
+		[]string{"inst-hub"},
+		"inst-hub",
+	)
+
 	delegated := &DelegatedAgentIdentity{
 		agentID:           "delegated-agent-123",
 		agentProjectID:    h.project.ID,
 		authorizingUserID: h.member.ID,
+		credentialID:      "dcred-eval-refusal-1",
 	}
-	ctx := contextWithIdentity(context.Background(), delegated)
-	callerKind := systemOneEvaluateCallerKind(ctx, delegated)
-	assert.Equal(t, "agent_delegated", callerKind)
-
-	for _, mode := range []string{
-		SystemOneEvaluationModeOff,
-		SystemOneEvaluationModeUsers,
-		SystemOneEvaluationModeUsersAndAgents,
-	} {
-		assert.False(t, systemOneEvaluateModeAllowsCaller(mode, callerKind),
-			"agent_delegated must be refused in mode %q", mode)
+	delegatedCC := CredentialContext{
+		Kind: CredentialKindDelegatedAgent,
+		ID:   delegated.credentialID,
 	}
 
+	evalPath := "/api/v1/projects/" + h.project.ID + "/system-one/evaluations"
 	h.logBuf.Reset()
-	h.srv.recordSystemOneEvaluateRefusal(ctx, h.project.ID, ErrCodeEvaluationNotEnabled)
-	lines := parseRefusalLogLines(t, h.logBuf.String())
-	require.Len(t, lines, 1)
-	assert.Equal(t, "agent_delegated", lines[0]["caller_kind"])
-	assert.Equal(t, "delegated-agent-123", lines[0]["caller_id"])
-	assert.Equal(t, h.project.ID, lines[0]["project_id"])
-	assert.Equal(t, ErrCodeEvaluationNotEnabled, lines[0]["refusal"])
+	h.providerCalls.Store(0)
+	h.secrets.reads.Store(0)
+
+	rec := refusalDoIdentityReq(t, h.srv, delegated, delegatedCC, evalPath, refusalValidReq("inst-hub"))
+	require.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
+
+	var errResp ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+	assert.Equal(t, agentDelegationCodeCredentialNotAdmitted, errResp.Error.Code)
+
+	assert.Equal(t, int64(0), h.providerCalls.Load(), "delegated refusal must make 0 provider calls")
+	assert.Equal(t, int64(0), h.secrets.reads.Load(), "delegated refusal must make 0 secret reads")
+	assert.Empty(t, parseRefusalLogLines(t, h.logBuf.String()),
+		"routeGuard refusal happens before the evaluation handler and emits 0 handler refusal lines")
+
+	t.Run("defense_in_depth_handler_mode_helper", func(t *testing.T) {
+		// Defence in depth behind routeGuard: even if a delegated identity
+		// ever reached the handler's opt-in mode check, it fails closed.
+		ctx := contextWithIdentity(context.Background(), delegated)
+		callerKind := systemOneEvaluateCallerKind(ctx, delegated)
+		assert.Equal(t, "agent_delegated", callerKind)
+
+		for _, mode := range []string{
+			SystemOneEvaluationModeOff,
+			SystemOneEvaluationModeUsers,
+			SystemOneEvaluationModeUsersAndAgents,
+		} {
+			assert.False(t, systemOneEvaluateModeAllowsCaller(mode, callerKind),
+				"agent_delegated must fail closed in mode %q", mode)
+		}
+	})
 }
