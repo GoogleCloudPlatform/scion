@@ -36,22 +36,51 @@ type capAtWriter struct {
 }
 
 // capAtWriters returns every write of a field named capAt in file: an
-// assignment or ++/-- whose left side is x.capAt, a composite literal key
-// capAt, or &x.capAt (a pointer that could be written through).
+// assignment or ++/-- whose left side is x.capAt, a whole-struct replacement
+// *e = entry{...}, a range-statement assignment to x.capAt, a composite
+// literal key capAt, or &x.capAt (a pointer that could be written through).
 func capAtWriters(fset *token.FileSet, file *ast.File) []capAtWriter {
 	var out []capAtWriter
 	isCapAt := func(e ast.Expr) bool {
 		sel, ok := e.(*ast.SelectorExpr)
 		return ok && sel.Sel.Name == "capAt"
 	}
+	isDeref := func(e ast.Expr) bool {
+		for {
+			p, ok := e.(*ast.ParenExpr)
+			if !ok {
+				break
+			}
+			e = p.X
+		}
+		_, ok := e.(*ast.StarExpr)
+		return ok
+	}
+	isEntryLit := func(e ast.Expr) bool {
+		cl, ok := e.(*ast.CompositeLit)
+		if !ok {
+			return false
+		}
+		id, ok := cl.Type.(*ast.Ident)
+		return ok && id.Name == "entry"
+	}
 	visit := func(fn string, root ast.Node) {
 		ast.Inspect(root, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.AssignStmt:
-				for _, lhs := range x.Lhs {
+				for i, lhs := range x.Lhs {
 					if isCapAt(lhs) {
 						out = append(out, capAtWriter{fn, "assign", fset.Position(lhs.Pos())})
+					} else if isDeref(lhs) && i < len(x.Rhs) && isEntryLit(x.Rhs[i]) {
+						out = append(out, capAtWriter{fn, "struct-assign", fset.Position(lhs.Pos())})
 					}
+				}
+			case *ast.RangeStmt:
+				if isCapAt(x.Key) {
+					out = append(out, capAtWriter{fn, "range", fset.Position(x.Key.Pos())})
+				}
+				if isCapAt(x.Value) {
+					out = append(out, capAtWriter{fn, "range", fset.Position(x.Value.Pos())})
 				}
 			case *ast.IncDecStmt:
 				if isCapAt(x.X) {
@@ -127,6 +156,11 @@ func (r *Relay) extend(e *entry) {
 	e.capAt++
 	p := &e.capAt
 	_ = &entry{capAt: later()}
+	*e = entry{}
+	for e.capAt = range ch {
+	}
+	for _, e.capAt = range ch {
+	}
 	_ = p
 }
 `
@@ -140,11 +174,13 @@ func (r *Relay) extend(e *entry) {
 		kinds[w.fn+" "+w.kind]++
 	}
 	want := map[string]int{
-		"(*Relay).Serve assign":   1,
-		"(*Relay).extend assign":  1,
-		"(*Relay).extend incdec":  1,
-		"(*Relay).extend address": 1,
-		"(*Relay).extend literal": 1,
+		"(*Relay).Serve assign":         1,
+		"(*Relay).extend assign":        1,
+		"(*Relay).extend incdec":        1,
+		"(*Relay).extend address":       1,
+		"(*Relay).extend literal":       1,
+		"(*Relay).extend struct-assign": 1,
+		"(*Relay).extend range":         2,
 	}
 	for k, n := range want {
 		if kinds[k] != n {

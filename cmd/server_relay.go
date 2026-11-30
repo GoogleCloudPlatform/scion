@@ -171,6 +171,17 @@ func relayPeerAuthOptions(cfg *config.GlobalConfig, id string, onGCP bool) (rela
 // openRelayDB opens the relay's database access (a var for tests).
 var openRelayDB = relaydb.Open
 
+// closeRelayDB closes the relay's database access (a var for tests).
+var closeRelayDB = func(db *relaydb.DB) { db.Close() }
+
+// startRelayServer starts the relay server (a var for tests).
+var startRelayServer = relayserver.Start
+
+// relayStartupMetricsFlushTimeout bounds the metrics flush when relay
+// startup fails, matching the shutdown path so a hanging exporter cannot
+// delay or hide the startup error.
+var relayStartupMetricsFlushTimeout = 5 * time.Second
+
 // Ensure *relaydb.SettingsReader satisfies relayserver.StartupExperimentSource
 // so fresh-install relay startup waits for hub_settings bootstrap.
 var _ relayserver.StartupExperimentSource = (*relaydb.SettingsReader)(nil)
@@ -257,7 +268,7 @@ func runRelayRole(ctx context.Context, cfg *config.GlobalConfig) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer closeRelayDB(db)
 	rcfg, err := relayServerConfig(ctx, cfg, db)
 	if err != nil {
 		return err
@@ -266,9 +277,11 @@ func runRelayRole(ctx context.Context, cfg *config.GlobalConfig) error {
 	if mp != nil {
 		rcfg.MeterProvider = mp
 	}
-	srv, err := relayserver.Start(ctx, rcfg)
+	srv, err := startRelayServer(ctx, rcfg)
 	if err != nil {
-		_ = flushMetrics(context.Background())
+		fctx, cancel := context.WithTimeout(context.Background(), relayStartupMetricsFlushTimeout)
+		defer cancel()
+		_ = flushMetrics(fctx)
 		return err
 	}
 	runErr := srv.Wait(ctx)

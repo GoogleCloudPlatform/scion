@@ -31,7 +31,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relayrole/relayserver"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/hubexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/hubmetrics"
@@ -476,4 +478,85 @@ func ipNetStrings(nets []*net.IPNet) []string {
 		out = append(out, n.String())
 	}
 	return out
+}
+
+// blockingRelayMetricExporter blocks in Shutdown until its context is done
+// (or fails immediately if the context has no short deadline).
+type blockingRelayMetricExporter struct {
+	shutdownCalled bool
+	hadShortBound  bool
+	shutdownErr    error
+}
+
+func (e *blockingRelayMetricExporter) Temporality(sdkmetric.InstrumentKind) metricdata.Temporality {
+	return metricdata.CumulativeTemporality
+}
+
+func (e *blockingRelayMetricExporter) Aggregation(k sdkmetric.InstrumentKind) sdkmetric.Aggregation {
+	return sdkmetric.DefaultAggregationSelector(k)
+}
+
+func (e *blockingRelayMetricExporter) Export(context.Context, *metricdata.ResourceMetrics) error {
+	return nil
+}
+
+func (e *blockingRelayMetricExporter) ForceFlush(context.Context) error {
+	return nil
+}
+
+func (e *blockingRelayMetricExporter) Shutdown(ctx context.Context) error {
+	e.shutdownCalled = true
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) > 5*time.Second {
+		e.shutdownErr = errors.New("shutdown context has no short startup-flush deadline")
+		return e.shutdownErr
+	}
+	e.hadShortBound = true
+	<-ctx.Done()
+	e.shutdownErr = ctx.Err()
+	return e.shutdownErr
+}
+
+// TestRunRelayRole_StartupFailureMetricsFlushIsBounded (ptone/scion#5490):
+// when relay startup fails, flushing the relay MeterProvider uses a bounded
+// context so a blocking exporter cannot hang or hide the startup error.
+func TestRunRelayRole_StartupFailureMetricsFlushIsBounded(t *testing.T) {
+	prevOpen := openRelayDB
+	prevClose := closeRelayDB
+	prevStart := startRelayServer
+	prevMP := relayNewMeterProvider
+	prevTimeout := relayStartupMetricsFlushTimeout
+	t.Cleanup(func() {
+		openRelayDB = prevOpen
+		closeRelayDB = prevClose
+		startRelayServer = prevStart
+		relayNewMeterProvider = prevMP
+		relayStartupMetricsFlushTimeout = prevTimeout
+	})
+
+	openRelayDB = func(context.Context, relaydb.Options) (*relaydb.DB, error) {
+		return &relaydb.DB{Settings: &relaydb.SettingsReader{}}, nil
+	}
+	closeRelayDB = func(*relaydb.DB) {}
+	errStart := errors.New("relay bind failed")
+	startRelayServer = func(context.Context, relayserver.Config) (*relayserver.Server, error) {
+		return nil, errStart
+	}
+	exp := &blockingRelayMetricExporter{}
+	relayNewMeterProvider = func(context.Context, string, ...hubmetrics.Option) (*sdkmetric.MeterProvider, error) {
+		return sdkmetric.NewMeterProvider(sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp, sdkmetric.WithTimeout(time.Hour)))), nil
+	}
+	relayStartupMetricsFlushTimeout = 50 * time.Millisecond
+
+	t.Setenv(hubexport.ProjectIDEnv, "")
+	on := true
+	cfg := relayRoleTestConfig()
+	cfg.Hub.Observability.MetricsEnabled = &on
+	cfg.Hub.GCPProjectID = "relay-metrics-project"
+
+	err := runRelayRole(context.Background(), cfg)
+	require.ErrorIs(t, err, errStart)
+	assert.True(t, exp.shutdownCalled, "metrics provider Shutdown must be called on startup failure")
+	assert.True(t, exp.hadShortBound, "startup-failure metrics flush must use a short bounded context")
+	assert.ErrorIs(t, exp.shutdownErr, context.DeadlineExceeded)
 }

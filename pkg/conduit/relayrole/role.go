@@ -52,6 +52,11 @@ const ConduitPath = "/api/v1/conduit"
 // re-check sweeps (conduit.authz_recheck_interval).
 const DefaultRecheckInterval = 60 * time.Second
 
+// ingressCapWarnInterval is the minimum interval between repeated WARN logs
+// for an absent or invalid ingress lifetime cap header from the same hub
+// instance. Every occurrence is still counted.
+const ingressCapWarnInterval = time.Minute
+
 // Events delivers the hub's revocation events to the relay: Subscribe
 // returns the subjects of matching events; AddOnListen runs fn each time
 // the event connection is (re)established (events may have been missed).
@@ -105,6 +110,10 @@ type Role struct {
 	// invalidIngressCap counts trusted ingress dials whose lifetime cap
 	// header was absent or invalid (cause ingress_cap_invalid).
 	invalidIngressCap atomic.Uint64
+	// invalidCapWarnMu guards invalidCapWarned, which records the last time
+	// a WARN was emitted for an absent/invalid cap header per ingress instance.
+	invalidCapWarnMu sync.Mutex
+	invalidCapWarned map[string]time.Time
 
 	// tunnels are the tunnels this relay opened for its user sessions.
 	tunnels tunnelTable
@@ -138,7 +147,13 @@ func New(cfg Config) (*Role, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	ro := &Role{cfg: cfg, log: cfg.Logger.With("component", "conduit-relay-role"), clk: cfg.Clock, sessions: map[string]*heldSession{}}
+	ro := &Role{
+		cfg:              cfg,
+		log:              cfg.Logger.With("component", "conduit-relay-role"),
+		clk:              cfg.Clock,
+		sessions:         map[string]*heldSession{},
+		invalidCapWarned: map[string]time.Time{},
+	}
 	ro.Streams = newStreamScheduler(ro)
 	return ro, nil
 }
@@ -219,10 +234,32 @@ func (ro *Role) ServeIngress(w http.ResponseWriter, r *http.Request, peer string
 	lifetimeCap, ok := ingressLifetimeCap(r.Header.Get(relay.HeaderIngressLifetimeCap))
 	if !ok {
 		n := ro.invalidIngressCap.Add(1)
-		ro.log.Warn("Conduit relay: ingress lifetime cap header absent or invalid; using this relay's cap",
-			"cause", "ingress_cap_invalid", "ingress_instance", instance, "count", n)
+		if ro.shouldWarnInvalidIngressCap(instance) {
+			ro.log.Warn("Conduit relay: ingress lifetime cap header absent or invalid; using this relay's cap",
+				"cause", "ingress_cap_invalid", "ingress_instance", instance, "count", n)
+		}
 	}
 	ro.serve(w, r, relay.ArrivalIngress, instance, lifetimeCap)
+}
+
+// shouldWarnInvalidIngressCap rate-limits the per-dial WARN for an absent or
+// invalid ingress lifetime cap header: first immediately per ingress instance,
+// then at most once per ingressCapWarnInterval.
+func (ro *Role) shouldWarnInvalidIngressCap(instance string) bool {
+	now := ro.clk.Now()
+	ro.invalidCapWarnMu.Lock()
+	defer ro.invalidCapWarnMu.Unlock()
+	if last, ok := ro.invalidCapWarned[instance]; ok && now.Sub(last) < ingressCapWarnInterval {
+		return false
+	}
+	ro.invalidCapWarned[instance] = now
+	return true
+}
+
+// ingressLifetimeCapMaxDigits returns the decimal digit count of maxCap in
+// whole seconds so the header length bound moves with config.ConduitMaxLifetimeCap.
+func ingressLifetimeCapMaxDigits(maxCap time.Duration) int {
+	return len(strconv.FormatInt(int64(maxCap/time.Second), 10))
 }
 
 // ingressLifetimeCap parses the ingress lifetime cap header: a decimal
@@ -230,7 +267,11 @@ func (ro *Role) ServeIngress(w http.ResponseWriter, r *http.Request, peer string
 // config.ConduitMinLifetimeCap and config.ConduitMaxLifetimeCap. It
 // reports false, with 0, for an absent or invalid value.
 func ingressLifetimeCap(v string) (time.Duration, bool) {
-	if v == "" || len(v) > 5 {
+	return ingressLifetimeCapWithin(v, config.ConduitMinLifetimeCap, config.ConduitMaxLifetimeCap)
+}
+
+func ingressLifetimeCapWithin(v string, minCap, maxCap time.Duration) (time.Duration, bool) {
+	if v == "" || len(v) > ingressLifetimeCapMaxDigits(maxCap) {
 		return 0, false
 	}
 	for i := 0; i < len(v); i++ {
@@ -238,12 +279,15 @@ func ingressLifetimeCap(v string) (time.Duration, bool) {
 			return 0, false
 		}
 	}
-	secs, err := strconv.Atoi(v)
+	secs, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		return 0, false
 	}
+	if secs > int64(maxCap/time.Second) {
+		return 0, false
+	}
 	d := time.Duration(secs) * time.Second
-	if d < config.ConduitMinLifetimeCap || d > config.ConduitMaxLifetimeCap {
+	if d < minCap || d > maxCap {
 		return 0, false
 	}
 	return d, true
