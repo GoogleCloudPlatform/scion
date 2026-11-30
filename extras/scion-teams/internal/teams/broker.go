@@ -146,14 +146,10 @@ func (b *TeamsBroker) Configure(config map[string]string) error {
 	if v, ok := config["db_dsn"]; ok {
 		b.config.DBDSN = v
 	}
-	if v, ok := config["database_max_open_conns"]; ok && v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			b.config.DBMaxOpenConns = n
-		}
-	} else if v, ok := config["db_max_open_conns"]; ok && v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			b.config.DBMaxOpenConns = n
-		}
+	// Hub-injected database_max_open_conns takes precedence over the
+	// plugin-specific db_max_open_conns when both are present.
+	if n := parsePostgresMaxOpenConns(config); n > 0 {
+		b.config.DBMaxOpenConns = n
 	}
 	if v, ok := config["mention_routing"]; ok {
 		b.config.MentionRouting = v != "false"

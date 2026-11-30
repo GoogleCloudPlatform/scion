@@ -2007,7 +2007,9 @@ func applyDatabasePoolDefaults(db *DatabaseConfig) {
 		if db.CommandBusMaxConns <= 0 {
 			db.CommandBusMaxConns = DefaultPostgresCommandBusMaxConns
 		}
-		if db.PluginMaxOpenConns <= 0 {
+		if db.PluginMaxOpenConns <= 1 {
+			// A single-connection pool self-deadlocks Postgres HA plugins that
+			// pin one connection for an advisory lock while serving queries.
 			db.PluginMaxOpenConns = DefaultPostgresPluginMaxOpenConns
 		}
 		if db.ConnMaxLifetime == "" {

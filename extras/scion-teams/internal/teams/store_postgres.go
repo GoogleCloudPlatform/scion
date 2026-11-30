@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -33,8 +34,26 @@ type postgresStore struct {
 // plus concurrent queries).
 const DefaultPostgresMaxOpenConns = 5
 
+// parsePostgresMaxOpenConns parses the Postgres pool cap from a plugin config
+// map. The hub-injected database_max_open_conns key takes precedence over the
+// plugin-specific db_max_open_conns key when both are set. Returns 0 when unset
+// or invalid.
+func parsePostgresMaxOpenConns(config map[string]string) int {
+	for _, key := range []string{"database_max_open_conns", "db_max_open_conns"} {
+		if v, ok := config[key]; ok && v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return n
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
 func applyPostgresPoolCaps(db *sql.DB, maxOpenConns int) {
-	if maxOpenConns <= 0 {
+	// Treat <= 1 as unset: in HA mode TryAdvisoryLock pins one connection for
+	// the primary's lifetime, so a 1-connection pool self-deadlocks on queries.
+	if maxOpenConns <= 1 {
 		maxOpenConns = DefaultPostgresMaxOpenConns
 	}
 	db.SetMaxOpenConns(maxOpenConns)

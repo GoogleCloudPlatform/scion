@@ -188,6 +188,21 @@ func WithEventPoolMaxConns(maxConns int) PostgresEventPublisherOption {
 	}
 }
 
+// ResolveEventPoolMaxConns returns the effective MaxConns cap selected by opts
+// (falling back to config.DefaultPostgresEventPoolMaxConns when unset or <= 0).
+func ResolveEventPoolMaxConns(opts ...PostgresEventPublisherOption) int {
+	var cfg pgEventPublisherOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if cfg.maxConns <= 0 {
+		return config.DefaultPostgresEventPoolMaxConns
+	}
+	return cfg.maxConns
+}
+
 // buildEventPoolConfig parses dsn and applies the event pool keepalives and
 // explicit MaxConns cap (defaulting to config.DefaultPostgresEventPoolMaxConns
 // when maxConns <= 0).

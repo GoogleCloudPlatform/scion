@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -21,8 +22,19 @@ type postgresStore struct {
 // plus concurrent queries).
 const DefaultPostgresMaxOpenConns = 5
 
+func parsePostgresMaxOpenConns(config map[string]string) int {
+	if v, ok := config["database_max_open_conns"]; ok && v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
 func applyPostgresPoolCaps(db *sql.DB, maxOpenConns int) {
-	if maxOpenConns <= 0 {
+	// Treat <= 1 as unset: in HA mode TryAdvisoryLock pins one connection for
+	// the primary's lifetime, so a 1-connection pool self-deadlocks on queries.
+	if maxOpenConns <= 1 {
 		maxOpenConns = DefaultPostgresMaxOpenConns
 	}
 	db.SetMaxOpenConns(maxOpenConns)

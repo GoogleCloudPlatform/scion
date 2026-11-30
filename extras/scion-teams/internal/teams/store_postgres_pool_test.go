@@ -16,6 +16,7 @@ package teams
 
 import (
 	"database/sql"
+	"log/slog"
 	"testing"
 )
 
@@ -30,8 +31,8 @@ func TestApplyPostgresPoolCaps(t *testing.T) {
 		return db
 	}
 
-	t.Run("default applied when zero or negative", func(t *testing.T) {
-		for _, in := range []int{0, -1} {
+	t.Run("default applied when <= 1 to avoid HA advisory-lock deadlock", func(t *testing.T) {
+		for _, in := range []int{0, -1, 1} {
 			db := openDummy(t)
 			applyPostgresPoolCaps(db, in)
 			if got := db.Stats().MaxOpenConnections; got != DefaultPostgresMaxOpenConns {
@@ -40,11 +41,41 @@ func TestApplyPostgresPoolCaps(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit positive cap applied", func(t *testing.T) {
-		db := openDummy(t)
-		applyPostgresPoolCaps(db, 8)
-		if got := db.Stats().MaxOpenConnections; got != 8 {
-			t.Fatalf("applyPostgresPoolCaps(8): MaxOpenConnections = %d, want 8", got)
+	t.Run("explicit cap >= 2 applied", func(t *testing.T) {
+		for _, in := range []int{2, 8} {
+			db := openDummy(t)
+			applyPostgresPoolCaps(db, in)
+			if got := db.Stats().MaxOpenConnections; got != in {
+				t.Fatalf("applyPostgresPoolCaps(%d): MaxOpenConnections = %d, want %d", in, got, in)
+			}
 		}
 	})
+}
+
+func TestParsePostgresMaxOpenConns(t *testing.T) {
+	if got := parsePostgresMaxOpenConns(map[string]string{"database_max_open_conns": "9"}); got != 9 {
+		t.Fatalf("database_max_open_conns = %d, want 9", got)
+	}
+	if got := parsePostgresMaxOpenConns(map[string]string{"db_max_open_conns": "6"}); got != 6 {
+		t.Fatalf("db_max_open_conns = %d, want 6", got)
+	}
+	if got := parsePostgresMaxOpenConns(map[string]string{"database_max_open_conns": "7", "db_max_open_conns": "3"}); got != 7 {
+		t.Fatalf("hub-injected key must take precedence: got %d, want 7", got)
+	}
+	if got := parsePostgresMaxOpenConns(map[string]string{"database_max_open_conns": "bad"}); got != 0 {
+		t.Fatalf("invalid value = %d, want 0", got)
+	}
+}
+
+func TestTeamsBrokerConfigure_ParsesDatabaseMaxOpenConns(t *testing.T) {
+	b := NewBroker(slog.Default())
+	if err := b.Configure(map[string]string{
+		"database_max_open_conns": "7",
+		"db_max_open_conns":       "3",
+	}); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if b.config.DBMaxOpenConns != 7 {
+		t.Fatalf("DBMaxOpenConns = %d, want 7", b.config.DBMaxOpenConns)
+	}
 }

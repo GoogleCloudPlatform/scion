@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -70,5 +71,51 @@ func TestBuildCommandBusPoolConfig_MaxConns(t *testing.T) {
 		var o pgCommandBusOptions
 		WithCommandBusMaxConns(3)(&o)
 		assert.Equal(t, 3, o.maxConns)
+		assert.Equal(t, 3, ResolveCommandBusMaxConns(WithCommandBusMaxConns(3)))
+		assert.Equal(t, config.DefaultPostgresCommandBusMaxConns, ResolveCommandBusMaxConns())
+	})
+}
+
+func TestGetPluginHubCredsChecked_DatabaseMaxOpenConns(t *testing.T) {
+	t.Run("postgres emits database_max_open_conns when configured", func(t *testing.T) {
+		s := &Server{
+			dbDriver:    "postgres",
+			databaseDSN: "postgres://user:pass@localhost:5432/scion",
+		}
+		s.SetPluginDBMaxOpenConns(7)
+
+		creds, _ := s.getPluginHubCredsChecked(context.Background(), "discord")
+		assert.Equal(t, "postgres", creds["database_driver"])
+		assert.Equal(t, "postgres://user:pass@localhost:5432/scion", creds["database_url"])
+		assert.Equal(t, "7", creds["database_max_open_conns"])
+	})
+
+	t.Run("postgres omits database_max_open_conns when unset", func(t *testing.T) {
+		s := &Server{
+			dbDriver:    "postgres",
+			databaseDSN: "postgres://user:pass@localhost:5432/scion",
+		}
+
+		creds, _ := s.getPluginHubCredsChecked(context.Background(), "discord")
+		assert.Equal(t, "postgres", creds["database_driver"])
+		assert.Equal(t, "postgres://user:pass@localhost:5432/scion", creds["database_url"])
+		_, hasCap := creds["database_max_open_conns"]
+		assert.False(t, hasCap)
+	})
+
+	t.Run("sqlite emits no database keys", func(t *testing.T) {
+		s := &Server{
+			dbDriver:    "sqlite",
+			databaseDSN: "/tmp/hub.db",
+		}
+		s.SetPluginDBMaxOpenConns(7)
+
+		creds, _ := s.getPluginHubCredsChecked(context.Background(), "discord")
+		_, hasDriver := creds["database_driver"]
+		_, hasURL := creds["database_url"]
+		_, hasCap := creds["database_max_open_conns"]
+		assert.False(t, hasDriver)
+		assert.False(t, hasURL)
+		assert.False(t, hasCap)
 	})
 }

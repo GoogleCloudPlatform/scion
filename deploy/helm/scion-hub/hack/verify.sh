@@ -272,7 +272,9 @@ NO_RENDERED_SETTINGS=(existing-secret)
 #        (7, 8, and 13 valid resources, 0 skipped)
 #    +1  relay_role rendered in Hub settings.yaml (and absent from relay
 #        settings.yaml) when relay.database.user differs from database.user
-EXPECTED_TOTAL=373
+# 373 -> 375 for ptone/scion#10106: assert the capped S_max default line
+# (= 8 (with defaults: 4 + 2 + 2)) and negative-assert uncapped max(4, NumCPU).
+EXPECTED_TOTAL=375
 
 failures=0
 assertions=0
@@ -1580,7 +1582,8 @@ for _want in \
   'YOU MUST SUPPLY THIS' \
   'WE HAVE NOT MEASURED S' \
   'pg_stat_activity' \
-  'S_max = 2 * max(4, NumCPU) + 2' \
+  'S_max = event_pool_max_conns + command_bus_max_conns + 2' \
+  '= 8  (with defaults: 4 + 2 + 2)' \
   'STRUCTURAL MAXIMUM' \
   ; do
   if grep -qF -- "$_want" "$WORK/notes-cs-section.txt"; then
@@ -1589,6 +1592,11 @@ for _want in \
     fail "the connection budget does not state [$_want]"
   fi
 done
+if grep -qF -- 'max(4, NumCPU)' "$WORK/notes-cs-section.txt"; then
+  fail "the connection budget still mentions the old uncapped max(4, NumCPU) formula"
+else
+  pass "the connection budget no longer mentions uncapped max(4, NumCPU)"
+fi
 if grep -qF -- "= $_maxopen   (the ent pool" "$WORK/notes-cs-section.txt"; then
   pass "the budget prints M as the release's own database.maxOpenConns ($_maxopen), not a worked example"
 else

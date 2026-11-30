@@ -426,10 +426,10 @@ to supply `S` — every connection a replica holds that is not in the ent pool.
 **The chart does not default `S`, does not estimate it, and no one on this phase
 measured it.** The value shipped is an operator input for exactly that reason.
 
-`NOTES.txt` also prints a **structural maximum**, `S_max = 2 * max(4, NumCPU) + 2`,
-derived by reading pgx v5.9.2 (`pgxpool/pool.go`, `defaultMaxConns = 4`,
-raised to `runtime.NumCPU()` when larger) against the hub's two pool
-constructions. **That is a ceiling read out of source, not an overhead observed
+`NOTES.txt` also prints a **structural maximum**, `S_max = event_pool_max_conns + command_bus_max_conns + 2`
+(`8` with the defaults of `4` and `2`, plus the two dedicated `LISTEN`
+connections), derived from the hub's two `pgxpool` constructions and listeners.
+**That is a ceiling read out of source, not an overhead observed
 in a process**, and the two must not be confused: a ceiling tells you what the
 code cannot exceed, not what it typically holds. Sizing a Cloud SQL instance
 from `S_max` will over-provision; sizing it from an unmeasured guess will

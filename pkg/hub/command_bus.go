@@ -99,6 +99,21 @@ func WithCommandBusMaxConns(maxConns int) PostgresCommandBusOption {
 	}
 }
 
+// ResolveCommandBusMaxConns returns the effective MaxConns cap selected by opts
+// (falling back to config.DefaultPostgresCommandBusMaxConns when unset or <= 0).
+func ResolveCommandBusMaxConns(opts ...PostgresCommandBusOption) int {
+	var cfg pgCommandBusOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if cfg.maxConns <= 0 {
+		return config.DefaultPostgresCommandBusMaxConns
+	}
+	return cfg.maxConns
+}
+
 // buildCommandBusPoolConfig parses dsn and applies keepalives and the explicit
 // MaxConns cap (defaulting to config.DefaultPostgresCommandBusMaxConns when
 // maxConns <= 0).

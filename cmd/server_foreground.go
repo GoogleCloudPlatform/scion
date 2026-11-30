@@ -1079,13 +1079,7 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 										hubCreds["transport_audience"] = audience
 									}
 								}
-								if cfg.Database.Driver != "" && cfg.Database.Driver != "sqlite" {
-									hubCreds["database_driver"] = cfg.Database.Driver
-									hubCreds["database_url"] = cfg.Database.URL
-									if cfg.Database.PluginMaxOpenConns > 0 {
-										hubCreds["database_max_open_conns"] = strconv.Itoa(cfg.Database.PluginMaxOpenConns)
-									}
-								}
+								injectPluginDatabaseCreds(hubCreds, cfg.Database)
 								// Inject chat integration secrets from the secret backend.
 								// Pass the plugin's merged config so secrets are only injected
 								// when not already set by file or inline config.
@@ -4594,7 +4588,7 @@ func newEventPublisher(ctx context.Context, cfg *config.GlobalConfig, dbRec dbme
 		if dbRec == nil {
 			dbRec = dbmetrics.NewDisabled()
 		}
-		pub, err := hub.NewPostgresEventPublisher(ctx, cfg.Database.URL, dbRec, logging.Subsystem("hub.events"), hub.WithEventPoolMaxConns(cfg.Database.EventPoolMaxConns))
+		pub, err := startPostgresEventPublisher(ctx, cfg.Database.URL, dbRec, logging.Subsystem("hub.events"), hub.WithEventPoolMaxConns(cfg.Database.EventPoolMaxConns))
 		if err != nil {
 			if hostedHAGuardsRequired(cfg) {
 				return nil, fmt.Errorf("failed to start required Postgres event publisher: %w", err)
@@ -4640,6 +4634,23 @@ func newCommandBus(ctx context.Context, cfg *config.GlobalConfig, hubSrv *hub.Se
 	}
 	log.Printf("Using Postgres command bus on channel scion_broker_cmd")
 	return bus, nil
+}
+
+// startPostgresEventPublisher starts the Postgres event publisher (a test seam).
+var startPostgresEventPublisher = func(ctx context.Context, dsn string, metrics dbmetrics.Recorder, logger *slog.Logger, opts ...hub.PostgresEventPublisherOption) (hub.EventPublisher, error) {
+	return hub.NewPostgresEventPublisher(ctx, dsn, metrics, logger, opts...)
+}
+
+// injectPluginDatabaseCreds adds Postgres database wiring keys to hubCreds for
+// hub-managed broker plugins. It is a no-op for SQLite.
+func injectPluginDatabaseCreds(hubCreds map[string]string, db config.DatabaseConfig) {
+	if db.Driver != "" && db.Driver != "sqlite" {
+		hubCreds["database_driver"] = db.Driver
+		hubCreds["database_url"] = db.URL
+		if db.PluginMaxOpenConns > 0 {
+			hubCreds["database_max_open_conns"] = strconv.Itoa(db.PluginMaxOpenConns)
+		}
+	}
 }
 
 // startPostgresCommandBus starts the Postgres command bus (a test seam).

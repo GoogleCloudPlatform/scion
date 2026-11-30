@@ -30,8 +30,8 @@ func TestApplyPostgresPoolCaps(t *testing.T) {
 		return db
 	}
 
-	t.Run("default applied when zero or negative", func(t *testing.T) {
-		for _, in := range []int{0, -1} {
+	t.Run("default applied when <= 1 to avoid HA advisory-lock deadlock", func(t *testing.T) {
+		for _, in := range []int{0, -1, 1} {
 			db := openDummy(t)
 			applyPostgresPoolCaps(db, in)
 			if got := db.Stats().MaxOpenConnections; got != DefaultPostgresMaxOpenConns {
@@ -40,11 +40,25 @@ func TestApplyPostgresPoolCaps(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit positive cap applied", func(t *testing.T) {
-		db := openDummy(t)
-		applyPostgresPoolCaps(db, 7)
-		if got := db.Stats().MaxOpenConnections; got != 7 {
-			t.Fatalf("applyPostgresPoolCaps(7): MaxOpenConnections = %d, want 7", got)
+	t.Run("explicit cap >= 2 applied", func(t *testing.T) {
+		for _, in := range []int{2, 7} {
+			db := openDummy(t)
+			applyPostgresPoolCaps(db, in)
+			if got := db.Stats().MaxOpenConnections; got != in {
+				t.Fatalf("applyPostgresPoolCaps(%d): MaxOpenConnections = %d, want %d", in, got, in)
+			}
 		}
 	})
+}
+
+func TestParsePostgresMaxOpenConns(t *testing.T) {
+	if got := parsePostgresMaxOpenConns(map[string]string{"database_max_open_conns": "7"}); got != 7 {
+		t.Fatalf("database_max_open_conns = %d, want 7", got)
+	}
+	if got := parsePostgresMaxOpenConns(map[string]string{"database_max_open_conns": "invalid"}); got != 0 {
+		t.Fatalf("invalid value = %d, want 0", got)
+	}
+	if got := parsePostgresMaxOpenConns(map[string]string{}); got != 0 {
+		t.Fatalf("empty = %d, want 0", got)
+	}
 }

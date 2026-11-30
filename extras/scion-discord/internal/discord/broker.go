@@ -386,13 +386,7 @@ func (b *DiscordBroker) Configure(config map[string]string) error {
 		dbDriver, hasDriver := config["database_driver"]
 		dbURL, hasURL := config["database_url"]
 		if hasDriver && dbDriver == "postgres" && hasURL && dbURL != "" {
-			maxOpenConns := 0
-			if v, ok := config["database_max_open_conns"]; ok && v != "" {
-				if n, err := strconv.Atoi(v); err == nil && n > 0 {
-					maxOpenConns = n
-				}
-			}
-			store, err := NewPostgresStoreWithMaxConns(dbURL, maxOpenConns)
+			store, err := NewPostgresStoreWithMaxConns(dbURL, parsePostgresMaxOpenConns(config))
 			if err != nil {
 				return fmt.Errorf("init postgres store: %w", err)
 			}

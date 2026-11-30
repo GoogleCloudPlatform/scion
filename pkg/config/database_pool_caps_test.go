@@ -38,6 +38,21 @@ func TestApplyDatabasePoolDefaults_PostgresPoolCaps(t *testing.T) {
 		assert.Equal(t, DefaultPostgresPluginMaxOpenConns, db.PluginMaxOpenConns)
 	})
 
+	t.Run("plugin cap of 1 falls back to default to avoid HA advisory-lock deadlock", func(t *testing.T) {
+		db := DatabaseConfig{
+			Driver:             "postgres",
+			EventPoolMaxConns:  1,
+			CommandBusMaxConns: 1,
+			PluginMaxOpenConns: 1,
+		}
+
+		applyDatabasePoolDefaults(&db)
+
+		assert.Equal(t, 1, db.EventPoolMaxConns)
+		assert.Equal(t, 1, db.CommandBusMaxConns)
+		assert.Equal(t, DefaultPostgresPluginMaxOpenConns, db.PluginMaxOpenConns)
+	})
+
 	t.Run("explicit positive caps preserved on postgres", func(t *testing.T) {
 		db := DatabaseConfig{
 			Driver:             "postgres",

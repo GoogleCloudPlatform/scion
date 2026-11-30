@@ -2599,7 +2599,7 @@
         },
         "plugin_max_open_conns": {
           "type": "integer",
-          "description": "PostgreSQL only. Maximum open connections injected into hub-managed broker plugins as database_max_open_conns (default 5; 0 or less takes the default). Ignored on SQLite."
+          "description": "PostgreSQL only. Maximum open connections injected into hub-managed broker plugins as database_max_open_conns (default 5; 1 or less takes the default because HA plugins pin one connection for an advisory lock). Ignored on SQLite."
         },
         "conn_max_lifetime": {
           "type": "string",
