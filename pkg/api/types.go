@@ -792,6 +792,7 @@ type AgentInfo struct {
 	ContainerStatus string       `json:"containerStatus,omitempty"` // Container status (e.g., Up 2 hours)
 	Phase           string       `json:"phase,omitempty"`           // Lifecycle phase (created, provisioning, running, stopped, error)
 	Activity        string       `json:"activity,omitempty"`        // Runtime activity (working, thinking, executing, waiting_for_input, completed)
+	InitRunID       string       `json:"initRunId,omitempty"`       // Per-run nonce written by sciontool init alongside Activity (ptone/scion#10319)
 	ExitCode        *int         `json:"exitCode,omitempty"`        // Structured exit code from runtime (nil = unknown)
 	ExitReason      string       `json:"exitReason,omitempty"`      // Terminal reason (see state.ExitReason), e.g. "crashed", "preempted", "oom_killed"; "signaled" is agent-reported
 	SuspendReason   string       `json:"suspendReason,omitempty"`   // Why a suspended agent was suspended (see state.SuspendReason): user, idle or stalled

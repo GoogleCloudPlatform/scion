@@ -473,6 +473,7 @@ type AgentHeartbeat struct {
 	Status          string `json:"status"`
 	Phase           string `json:"phase,omitempty"`
 	Activity        string `json:"activity,omitempty"`
+	InitRunID       string `json:"initRunId,omitempty"` // Per-run nonce from agent-info.json written by sciontool init (ptone/scion#10319)
 	ContainerStatus string `json:"containerStatus,omitempty"`
 	Message         string `json:"message,omitempty"`     // Error or status message from agent-info.json
 	HarnessAuth     string `json:"harnessAuth,omitempty"` // Resolved auth method from container labels

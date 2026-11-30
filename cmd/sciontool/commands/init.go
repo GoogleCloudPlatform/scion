@@ -1454,6 +1454,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 		log.Warn("Harness readiness: writing init-run file: %v", err)
 		readyNonce = ""
 	}
+	statusHandler.InitRunID = readyNonce
 	readyMode := state.ReadyModeForStrategy(readySpec.Strategy)
 	removeStaleHarnessExitFiles()
 
