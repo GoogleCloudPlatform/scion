@@ -456,6 +456,27 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 		assertDirectionRejected(t, f.ownerReq(t, http.MethodPost, base+"/test", testNestedBody))
 	})
 
+	// 5. PATCH on a transient NULL-chain (old-format) row -> 400 validation_error (R-C).
+	t.Run("null_chain_patch_rejected_400", func(t *testing.T) {
+		legacyNeg := &store.MessagePolicy{
+			ProjectID:     f.project.ID,
+			Name:          "w-null-chain-patch-400",
+			Enabled:       true,
+			Mode:          store.MessagePolicyModeEnforce,
+			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+			ViolationRule: `false`,
+			OnFailed:      store.MessagePolicyOutcomeReject,
+		}
+		require.NoError(t, f.s.CreateMessagePolicy(context.Background(), legacyNeg))
+		rr := f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, PatchMessagePolicyRequest{
+			Steps:            &celSteps,
+			ExpectedRevision: 1,
+		})
+		assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), ErrCodeValidationError)
+		assert.Contains(t, rr.Body.String(), "old-format message policies are no longer supported")
+	})
+
 	// 6. Other unknown JSON fields remain tolerated (no regression for existing clients/legacy policies).
 	t.Run("other_unknown_fields_still_tolerated", func(t *testing.T) {
 		createUnknown := `{"name":"w-unknown-ok","mode":"shadow","scope":{"surfaces":["agent_to_user"],"extra_scope_hint":"ignored"},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"false"}],"on_failed":"reject","extra_top_field":true}`
