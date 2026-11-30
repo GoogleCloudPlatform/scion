@@ -118,6 +118,7 @@ var claudeDefaultZeroStatKeys = []string{
 	"compaction_events",
 	"api_error_events",
 }
+
 // TestedHarnessVersions lists the glob patterns of Claude Code versions
 // verified against this converter (contract-v2 §F). When Input.HarnessVersion
 // is non-empty and matches none of these patterns, token_status is forced to
