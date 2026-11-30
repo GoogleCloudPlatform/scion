@@ -221,6 +221,7 @@ const (
 	kindText projectSettingKind = iota
 	kindInt
 	kindBool
+	kindStringList
 	kindResources
 	kindIdentity
 )
@@ -316,6 +317,11 @@ func projectSettingKindOf(name string, t reflect.Type) projectSettingKind {
 		return kindInt
 	case reflect.Bool:
 		return kindBool
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.String {
+			return kindStringList
+		}
+		return kindText
 	case reflect.Struct:
 		return kindResources
 	default:
@@ -394,6 +400,8 @@ func parseProjectSettingValue(f projectSettingField, raw string) (interface{}, e
 			return nil, fmt.Errorf("%s takes true or false", f.Name)
 		}
 		return b, nil
+	case kindStringList:
+		return parseProjectSettingStringList(f, raw)
 	case kindResources:
 		v, err := parseSettingsValue(raw, false)
 		if err != nil {
@@ -414,6 +422,84 @@ func parseProjectSettingValue(f projectSettingField, raw string) (interface{}, e
 		}
 		return raw, nil
 	}
+}
+
+// coerceProjectSettingStringList converts a setting change value (a CLI string
+// or a pre-decoded slice from a YAML/JSON file) into a []string.
+func coerceProjectSettingStringList(f projectSettingField, val interface{}) ([]string, error) {
+	switch s := val.(type) {
+	case []string:
+		return validateProjectSettingStringList(f, s)
+	case []interface{}:
+		items := make([]string, 0, len(s))
+		for _, elem := range s {
+			str, ok := elem.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s takes a list of strings (got %T)", f.Name, elem)
+			}
+			items = append(items, str)
+		}
+		return validateProjectSettingStringList(f, items)
+	case string:
+		return parseProjectSettingStringList(f, s)
+	default:
+		return parseProjectSettingStringList(f, fmt.Sprint(val))
+	}
+}
+
+// parseProjectSettingStringList parses a string-list setting from a JSON array
+// (["a","b"]), a YAML flow or block array ([a, b] or "- a\n- b"), or a
+// comma-separated list (a,b). Always returns a non-nil []string on success.
+func parseProjectSettingStringList(f projectSettingField, raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%s: an empty value; use 'unset' to clear it", f.Name)
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		return nil, fmt.Errorf("%s takes a list of strings (comma-separated, JSON array, or YAML array), not an object", f.Name)
+	}
+	if strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "-\n") || strings.HasPrefix(trimmed, "-\r\n") {
+		var decoded interface{}
+		if err := yaml.Unmarshal([]byte(trimmed), &decoded); err != nil {
+			return nil, fmt.Errorf("%s: invalid list syntax: %w", f.Name, err)
+		}
+		seq, ok := decoded.([]interface{})
+		if !ok {
+			return nil, fmt.Errorf("%s takes a list of strings (comma-separated, JSON array, or YAML array)", f.Name)
+		}
+		items := make([]string, 0, len(seq))
+		for _, elem := range seq {
+			str, ok := elem.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s list entries must be strings (got %T)", f.Name, elem)
+			}
+			items = append(items, str)
+		}
+		return validateProjectSettingStringList(f, items)
+	}
+
+	parts := strings.Split(trimmed, ",")
+	items := make([]string, 0, len(parts))
+	for _, p := range parts {
+		item := strings.TrimSpace(p)
+		if item == "" {
+			return nil, fmt.Errorf("%s: empty entry in list %q", f.Name, raw)
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func validateProjectSettingStringList(f projectSettingField, items []string) ([]string, error) {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%s: list entries must not be empty", f.Name)
+		}
+		out = append(out, trimmed)
+	}
+	return out, nil
 }
 
 // buildProjectSettingsBody turns changes into a sparse settings body. A
@@ -443,7 +529,12 @@ func buildProjectSettingsBody(current *hubclient.ProjectSettings, changes []sett
 				body[f.Name] = projectSettingClearValue(f.Name)
 				continue
 			}
-			v, err := parseProjectSettingValue(f, fmt.Sprint(ch.Value))
+			var v interface{}
+			if f.Kind == kindStringList {
+				v, err = coerceProjectSettingStringList(f, ch.Value)
+			} else {
+				v, err = parseProjectSettingValue(f, fmt.Sprint(ch.Value))
+			}
 			if err != nil {
 				return nil, err
 			}
