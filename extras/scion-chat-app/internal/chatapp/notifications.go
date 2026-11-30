@@ -275,6 +275,10 @@ func isThreadConversationMessage(msg *messages.StructuredMessage, convTarget plu
 // it delivers to the mapped Google Chat space and thread, or to all linked
 // spaces for the project when no specific space is identified.
 func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID string, msg *messages.StructuredMessage) error {
+	if msg == nil {
+		return nil
+	}
+
 	// The retired end-of-turn assistant-reply mirror is one user's turn
 	// text. An older hub may still forward it; discard it rather than let
 	// it fall through to the notification path, which posts to every

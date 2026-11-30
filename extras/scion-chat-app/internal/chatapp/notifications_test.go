@@ -1242,3 +1242,19 @@ func TestHandleUserMessage_OversizeAttachmentFollowsThreadTarget(t *testing.T) {
 		}
 	})
 }
+
+// TestHandleBrokerMessage_NilUserMessage verifies that a direct
+// HandleBrokerMessage call on a user topic with a nil StructuredMessage
+// returns nil without panicking or sending anything.
+func TestHandleBrokerMessage_NilUserMessage(t *testing.T) {
+	fm := &fakeMessenger{}
+	relay := NewNotificationRelay(newTestStore(t), fm, slog.New(slog.DiscardHandler))
+
+	if err := relay.HandleBrokerMessage(context.Background(),
+		"scion.project.project-abc.user.hub-user-1.messages", nil); err != nil {
+		t.Fatalf("expected nil error for nil message, got: %v", err)
+	}
+	if len(fm.messages) != 0 {
+		t.Fatalf("expected 0 messages for nil message, got %d", len(fm.messages))
+	}
+}
