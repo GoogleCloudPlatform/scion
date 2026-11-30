@@ -64,7 +64,11 @@ const (
 	maxPendingTextBytes = 256 * 1024
 	// maxUnmatchedRecordSigs bounds the per-file window of emitted
 	// token_usage_record signatures awaiting their paired event_msg/token_count
-	// so out-of-order record/count pairs still suppress in O(1) memory.
+	// so out-of-order record/count pairs still suppress in O(1) memory. Real
+	// Codex rollouts alternate strictly (at most 1 outstanding). If more than
+	// maxUnmatchedRecordSigs consecutive records arrive without intervening
+	// counts, the oldest signature is evicted and counted in
+	// session_meta.stats.unmatched_record_evicted.
 	maxUnmatchedRecordSigs = 16
 )
 
@@ -755,6 +759,7 @@ func (st *fileState) handleTokenUsageRecord(rawPayload json.RawMessage, lineTS s
 		if len(st.unmatchedRecordSigs) >= maxUnmatchedRecordSigs {
 			copy(st.unmatchedRecordSigs, st.unmatchedRecordSigs[1:])
 			st.unmatchedRecordSigs[len(st.unmatchedRecordSigs)-1] = recSig
+			sess.AddStat("unmatched_record_evicted", 1)
 		} else {
 			st.unmatchedRecordSigs = append(st.unmatchedRecordSigs, recSig)
 		}
@@ -832,7 +837,8 @@ func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string, ordin
 		totOut := kit.PtrVal(totalUsage.OutputTokens.Val)
 		totAll := kit.PtrVal(totalUsage.TotalTokens.Val)
 		if st.hasPrevTotal {
-			if totIn <= st.prevTotalInput && totOut <= st.prevTotalOutput && totAll <= st.prevTotalTokens && !st.sawModelOutput {
+			identical := totIn == st.prevTotalInput && totOut == st.prevTotalOutput && totAll == st.prevTotalTokens
+			if identical || (totIn <= st.prevTotalInput && totOut <= st.prevTotalOutput && totAll <= st.prevTotalTokens && !st.sawModelOutput) {
 				st.activeSess().AddStat("token_count_duplicate_skipped", 1)
 				return nil
 			}

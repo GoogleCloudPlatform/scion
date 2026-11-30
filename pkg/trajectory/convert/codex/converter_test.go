@@ -21,6 +21,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -246,6 +247,9 @@ func TestCodexConverter_TokenCountPrecedingTokenUsageRecordNeverDoubleCounts(t *
 	}
 	if res.Usage[0].DedupeKey != "codex:resp:resp_order_1" {
 		t.Errorf("DedupeKey = %q, want codex:resp:resp_order_1", res.Usage[0].DedupeKey)
+	}
+	if len(res.Steps) != 1 || res.Steps[0].LLMCallCount == nil || *res.Steps[0].LLMCallCount != 1 {
+		t.Errorf("expected single agent step with llm_call_count=1 (no double increment when preceding token_count matched), got steps=%+v", res.Steps)
 	}
 }
 
@@ -770,5 +774,85 @@ func TestCodexConverter_OutOfOrderRecordCountPairsNeverDoubleCount(t *testing.T)
 	}
 	if res.Usage[0].DedupeKey != "codex:resp:resp_ooo_1" || res.Usage[1].DedupeKey != "codex:resp:resp_ooo_2" {
 		t.Errorf("unexpected dedupe keys: %q, %q", res.Usage[0].DedupeKey, res.Usage[1].DedupeKey)
+	}
+}
+
+func TestCodexConverter_RepeatedHeartbeatAfterNextModelOutput_BothEras(t *testing.T) {
+	// Record era: rec(r1), tc(100), next assistant msg, repeated tc(100), rec(r2), tc(200) -> 2 rows.
+	recordEra := strings.Join([]string{
+		`{"timestamp":"2026-11-29T18:00:00Z","type":"session_meta","payload":{"id":"sess-hb-rec","cli_version":"0.172.0"}}`,
+		`{"timestamp":"2026-11-29T18:00:01Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}`,
+		`{"timestamp":"2026-11-29T18:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Call 1"}}`,
+		`{"timestamp":"2026-11-29T18:00:02.1Z","type":"token_usage_record","payload":{"response_id":"resp_hb_1","usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110}}}`,
+		`{"timestamp":"2026-11-29T18:00:02.2Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110},"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110}}}}`,
+		// Next call's model output starts, then an identical heartbeat snapshot arrives.
+		`{"timestamp":"2026-11-29T18:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Call 2"}}`,
+		`{"timestamp":"2026-11-29T18:00:03.1Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110},"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110}}}}`,
+		`{"timestamp":"2026-11-29T18:00:03.2Z","type":"token_usage_record","payload":{"response_id":"resp_hb_2","usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":20,"total_tokens":220}}}`,
+		`{"timestamp":"2026-11-29T18:00:03.3Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":20,"total_tokens":220},"total_token_usage":{"input_tokens":300,"cached_input_tokens":0,"output_tokens":30,"total_tokens":330}}}}`,
+	}, "\n") + "\n"
+
+	resRec := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-hb-rec.jsonl",
+				Reader:             strings.NewReader(recordEra),
+			}},
+		}
+	}, nil)
+	if len(resRec.Usage) != 2 {
+		t.Fatalf("record-era heartbeat usage = %d, want 2: %+v", len(resRec.Usage), resRec.Usage)
+	}
+
+	// token_count era: msg, tc(100), msg, repeated tc(100), tc(200) -> 2 rows.
+	tcEra := strings.Join([]string{
+		`{"timestamp":"2026-11-29T17:00:00Z","type":"session_meta","payload":{"id":"sess-hb-tc","cli_version":"0.158.0"}}`,
+		`{"timestamp":"2026-11-29T17:00:01Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}`,
+		`{"timestamp":"2026-11-29T17:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Call 1"}}`,
+		`{"timestamp":"2026-11-29T17:00:02.1Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110},"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110}}}}`,
+		`{"timestamp":"2026-11-29T17:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Call 2"}}`,
+		// Identical snapshot repeating total 100/10 after Call 2's assistant msg.
+		`{"timestamp":"2026-11-29T17:00:03.1Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110},"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110}}}}`,
+		`{"timestamp":"2026-11-29T17:00:03.2Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":20,"total_tokens":220},"total_token_usage":{"input_tokens":300,"cached_input_tokens":0,"output_tokens":30,"total_tokens":330}}}}`,
+	}, "\n") + "\n"
+
+	resTC := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-hb-tc.jsonl",
+				Reader:             strings.NewReader(tcEra),
+			}},
+		}
+	}, nil)
+	if len(resTC.Usage) != 2 {
+		t.Fatalf("token_count-era heartbeat usage = %d, want 2: %+v", len(resTC.Usage), resTC.Usage)
+	}
+}
+
+func TestCodexConverter_UnmatchedRecordEvictionStat(t *testing.T) {
+	// 20 consecutive token_usage_records without intervening token_counts exceed
+	// the bounded 16-entry window by 4, recording unmatched_record_evicted == 4.
+	var sb strings.Builder
+	sb.WriteString(`{"timestamp":"2026-11-29T18:00:00Z","type":"session_meta","payload":{"id":"sess-evict","cli_version":"0.172.0"}}` + "\n")
+	sb.WriteString(`{"timestamp":"2026-11-29T18:00:01Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}` + "\n")
+	for i := 1; i <= 20; i++ {
+		inTok := 100 + i
+		sb.WriteString(`{"timestamp":"2026-11-29T18:00:02Z","type":"token_usage_record","payload":{"response_id":"resp_ev_` + string(rune('a'+i-1)) + `","usage":{"input_tokens":` + strconv.Itoa(inTok) + `,"cached_input_tokens":0,"output_tokens":10}}}` + "\n")
+	}
+
+	res := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-evict.jsonl",
+				Reader:             strings.NewReader(sb.String()),
+			}},
+		}
+	}, nil)
+
+	if len(res.Usage) != 20 {
+		t.Fatalf("usage records = %d, want 20", len(res.Usage))
+	}
+	if got, ok := res.Metas[0].Stats["unmatched_record_evicted"].(int); !ok || got != 4 {
+		t.Errorf("unmatched_record_evicted = %v (%T), want 4", res.Metas[0].Stats["unmatched_record_evicted"], res.Metas[0].Stats["unmatched_record_evicted"])
 	}
 }
