@@ -250,6 +250,34 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 	if got := NativeRequestIDHashForHarness("codex", "resp_123"); got != "" {
 		t.Fatalf("NativeRequestIDHashForHarness(codex) = %q, want empty", got)
 	}
+
+	// Pi: .pi/agent/sessions/**/*.jsonl (jsonl_append), pi-1 converter,
+	// no Track 1 per-request ID scope/event.
+	piSpec, ok := HarnessTrajectorySpecFor("pi")
+	if !ok {
+		t.Fatal("HarnessTrajectorySpecFor(pi) = false, want true")
+	}
+	if piSpec.Harness != "pi" || len(piSpec.Rules) != 1 {
+		t.Fatalf("unexpected pi spec: %+v", piSpec)
+	}
+	if piSpec.Rules[0].Root != ".pi/agent/sessions" ||
+		piSpec.Rules[0].Suffix != ".jsonl" ||
+		piSpec.Rules[0].PathPattern != "" ||
+		piSpec.Rules[0].Kind != TrajectoryArtifactKindJSONLAppend {
+		t.Fatalf("unexpected pi rule: %+v", piSpec.Rules[0])
+	}
+	if piSpec.ConverterParserVersion != "pi-1" {
+		t.Fatalf("pi ConverterParserVersion = %q, want %q", piSpec.ConverterParserVersion, "pi-1")
+	}
+	if err := ValidateParserVersion(piSpec.ConverterParserVersion); err != nil {
+		t.Fatalf("pi ConverterParserVersion %q failed validation: %v", piSpec.ConverterParserVersion, err)
+	}
+	if piSpec.RequestIDScope != "" || piSpec.RequestIDEvent != "" {
+		t.Fatalf("pi RequestIDScope/RequestIDEvent = %q/%q, want empty (Track 1 has no per-request id)", piSpec.RequestIDScope, piSpec.RequestIDEvent)
+	}
+	if got := NativeRequestIDHashForHarness("pi", "resp_123"); got != "" {
+		t.Fatalf("NativeRequestIDHashForHarness(pi) = %q, want empty", got)
+	}
 }
 
 // TestRegistryHasNoConverterDependency enforces contract-v2 §B (AC8): the
