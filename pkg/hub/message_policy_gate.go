@@ -171,7 +171,7 @@ func (s *Server) recordMessagePolicyLegacyRowSkipped(pol *store.MessagePolicy) {
 		m.legacyRowsSkipped.Add(context.Background(), 1)
 	}
 	if pol != nil {
-		slog.Warn("message policy gate skipped legacy row with NULL chain",
+		slog.Warn("message policy gate encountered legacy row with NULL chain; resolving as failed/chain_unsupported",
 			"policy_id", pol.ID,
 			"project_id", pol.ProjectID,
 			"name", pol.Name,

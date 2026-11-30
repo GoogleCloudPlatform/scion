@@ -303,12 +303,14 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 	)
 	for i := range polList.Items {
 		p := &polList.Items[i]
-		// Mixed-version safety (R-C §1.5a): explicitly skip any chain IS NULL
-		// row written by an older replica during rolling upgrade or downgrade;
-		// count and log content-free without evaluating or crashing.
+		// Mixed-version safety (R-C §1.5a / Low-2): count and log content-free
+		// any chain IS NULL row written by an older replica after startup
+		// cleanup, and do NOT skip it; let it flow through matching into
+		// evaluateChainPolicyOnUnit, which resolves pre-run as
+		// failed/chain_unsupported via the row's stored on_failed_reasons /
+		// on_failed. The next startup deletes the row.
 		if !p.HasChain() {
 			s.recordMessagePolicyLegacyRowSkipped(p)
-			continue
 		}
 		var matchedIdxs []int
 		for ui := range units {

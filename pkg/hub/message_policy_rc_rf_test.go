@@ -278,13 +278,16 @@ func TestRCRF_StartupDeletionMigration_AndByteIdentity(t *testing.T) {
 	assert.Equal(t, 3, actTotal2)
 }
 
-// TestRCRF_DowngradeWriteRegressions_AndMixedVersionLoaderSkip verifies §1.5a:
+// TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported verifies
+// §1.5a + arch-policy-chain Low-2:
 //  1. A chain IS NULL row written while an R-C Hub is running (mixed-version
-//     rolling upgrade or downgrade) is skipped by the gate loader with counter
-//     incremented and zero crashes/evaluations;
+//     rolling upgrade or downgrade) is NOT skipped: it resolves pre-run as
+//     failed/chain_unsupported through its stored on_failed_reasons/on_failed
+//     (reject under on_failed=reject, admit under on_failed=admit), with the
+//     counter incremented and a content-free log;
 //  2. The next startup's cleanup deletes and audits that newly-written row
 //     (proving there is no completion marker on deletion).
-func TestRCRF_DowngradeWriteRegressions_AndMixedVersionLoaderSkip(t *testing.T) {
+func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "rcrf-downgrade-write.db")
 	cs, _ := openRCRFFileStore(t, dbPath)
@@ -299,29 +302,68 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionLoaderSkip(t *testing.T) 
 	require.NoError(t, wcs.Init())
 	srv1.SetWebChatStore(wcs)
 
-	// Simulate an older replica writing a chain IS NULL row after srv1 started.
-	mixedLegacy := &store.MessagePolicy{
+	// 1. Enforce NULL-chain row with on_failed=reject -> 422 rejected (never skipped),
+	//    counter increments, decision recorded as failed/chain_unsupported.
+	mixedReject := &store.MessagePolicy{
 		ProjectID:     proj.ID,
-		Name:          "mixed-version-legacy",
+		Name:          "mixed-version-legacy-reject",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		ViolationRule: `false`,
+		OnFailed:      store.MessagePolicyOutcomeReject,
+	}
+	require.NoError(t, cs.CreateMessagePolicy(ctx, mixedReject))
+
+	rr := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello from mixed version reject")
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+	assert.Equal(t, int64(1), srv1.messagePolicyGate.legacyRowsSkippedCount.Load())
+
+	decList, err := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
+		ProjectID: proj.ID,
+		PolicyID:  mixedReject.ID,
+	}, store.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, decList.Items, 1)
+	assert.Equal(t, messagepolicy.ClassFailed, decList.Items[0].Class)
+	assert.Equal(t, messagepolicy.ReasonChainUnsupported, decList.Items[0].CELErrorReason)
+	assert.Equal(t, store.MessagePolicyActionRejected, decList.Items[0].Action)
+
+	// Remove the reject row and insert an enforce NULL-chain row with on_failed=admit.
+	require.NoError(t, cs.DeleteMessagePolicy(ctx, mixedReject.ID))
+	mixedAdmit := &store.MessagePolicy{
+		ProjectID:     proj.ID,
+		Name:          "mixed-version-legacy-admit",
 		Enabled:       true,
 		Mode:          store.MessagePolicyModeEnforce,
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		ViolationRule: `true`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
+		OnFailed:      store.MessagePolicyOutcomeAdmit,
 	}
-	require.NoError(t, cs.CreateMessagePolicy(ctx, mixedLegacy))
+	require.NoError(t, cs.CreateMessagePolicy(ctx, mixedAdmit))
 
-	// Gate loader skips the chain IS NULL row, increments counter, and delivers message.
-	rr := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello from mixed version")
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	assert.Equal(t, int64(1), srv1.messagePolicyGate.legacyRowsSkippedCount.Load())
+	// 2. Enforce NULL-chain row with on_failed=admit -> 200 admitted via failed/chain_unsupported,
+	//    counter increments again, decision recorded (never skipped).
+	rr2 := rcrfSendOutbound(t, srv1, sender, alice.ID, "hello from mixed version admit")
+	require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
+	assert.Equal(t, int64(2), srv1.messagePolicyGate.legacyRowsSkippedCount.Load())
 
-	// Next startup cleans up and audits the newly-written chain IS NULL row.
+	decList2, err := cs.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
+		ProjectID: proj.ID,
+		PolicyID:  mixedAdmit.ID,
+	}, store.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, decList2.Items, 1)
+	assert.Equal(t, messagepolicy.ClassFailed, decList2.Items[0].Class)
+	assert.Equal(t, messagepolicy.ReasonChainUnsupported, decList2.Items[0].CELErrorReason)
+	assert.Equal(t, store.MessagePolicyActionAdmitted, decList2.Items[0].Action)
+
+	// 3. Next startup cleans up and audits the remaining newly-written chain IS NULL row.
 	srv2, err := New(testServerConfig(), cs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv2.Shutdown(context.Background()) })
 
-	_, err = cs.GetMessagePolicy(ctx, mixedLegacy.ID)
+	_, err = cs.GetMessagePolicy(ctx, mixedAdmit.ID)
 	require.ErrorIs(t, err, store.ErrNotFound)
 
 	_, delTotal, err := cs.ListMutationAudits(ctx, store.MutationAuditFilter{
