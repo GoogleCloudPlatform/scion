@@ -451,15 +451,63 @@ func (s *Server) handleCommit(w http.ResponseWriter, repo *Repo, ref string) {
 
 func (s *Server) handleRefSearch(w http.ResponseWriter, r *http.Request, refs map[string]string) {
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
+	prefixMatch := strings.HasPrefix(search, "^")
+	if prefixMatch {
+		search = strings.TrimPrefix(search, "^")
+	}
+	suffixMatch := strings.HasSuffix(search, "$")
+	if suffixMatch {
+		search = strings.TrimSuffix(search, "$")
+	}
 	names := make([]string, 0, len(refs))
 	for name := range refs {
-		if search == "" || strings.Contains(strings.ToLower(name), search) {
+		lower := strings.ToLower(name)
+		var matched bool
+		switch {
+		case search == "" && !prefixMatch && !suffixMatch:
+			matched = true
+		case prefixMatch && suffixMatch:
+			matched = lower == search
+		case prefixMatch:
+			matched = strings.HasPrefix(lower, search)
+		case suffixMatch:
+			matched = strings.HasSuffix(lower, search)
+		default:
+			matched = strings.Contains(lower, search)
+		}
+		if matched {
 			names = append(names, name)
 		}
 	}
 	sort.Strings(names)
-	out := make([]map[string]any, 0, len(names))
-	for _, name := range names {
+
+	perPage := 100
+	if pp := r.URL.Query().Get("per_page"); pp != "" {
+		if v, err := strconv.Atoi(pp); err == nil && v > 0 {
+			perPage = v
+		}
+	}
+	page := 1
+	if p := r.URL.Query().Get("page"); p != "" {
+		if v, err := strconv.Atoi(p); err == nil && v > 0 {
+			page = v
+		}
+	}
+	start := (page - 1) * perPage
+	if start > len(names) {
+		start = len(names)
+	}
+	end := start + perPage
+	if end > len(names) {
+		end = len(names)
+	}
+	if end < len(names) {
+		w.Header().Set("X-Next-Page", strconv.Itoa(page+1))
+	}
+
+	pageNames := names[start:end]
+	out := make([]map[string]any, 0, len(pageNames))
+	for _, name := range pageNames {
 		out = append(out, map[string]any{
 			"name":   name,
 			"commit": map[string]any{"id": refs[name]},

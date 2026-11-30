@@ -222,9 +222,10 @@ func parseGCSImportSource(raw, prefix string) (*importSource, error) {
 }
 
 // parseHTTPSImportSource parses an https:// URL source. Query strings and
-// fragments are refused on all HTTPS sources except Azure DevOps web URLs
-// under MultiProviderSCM, where only the provider-required "path" and
-// "version" query keys are accepted.
+// fragments are refused on all HTTPS sources except under MultiProviderSCM for
+// Azure DevOps web URLs (where only the provider-required "path" and "version"
+// query keys are accepted) and GitLab web URLs carrying solely ?ref_type=heads
+// or ?ref_type=tags (in which case the query is canonicalized away).
 func parseHTTPSImportSource(raw string, opts ImportSourcePolicyOptions) (*importSource, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Opaque != "" || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
@@ -242,11 +243,16 @@ func parseHTTPSImportSource(raw string, opts ImportSourcePolicyOptions) (*import
 	if lower := strings.ToLower(u.RawPath); strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
 		return nil, ErrImportSourceNotAllowed
 	}
-	if u.Fragment != "" {
+	if u.ForceQuery || u.Fragment != "" {
 		return nil, ErrImportSourceNotAllowed
 	}
-	if u.RawQuery != "" || u.ForceQuery {
-		if !opts.MultiProviderSCM || !isAllowedADOWebQuery(host, u.RawQuery) {
+	if u.RawQuery != "" {
+		switch {
+		case opts.MultiProviderSCM && isAllowedADOWebQuery(host, u.RawQuery):
+			// Keep Azure DevOps path/version query parameters intact.
+		case opts.MultiProviderSCM && isGitLabRefTypeQuery(host, u.RawQuery):
+			u.RawQuery = ""
+		default:
 			return nil, ErrImportSourceNotAllowed
 		}
 	}
@@ -276,6 +282,16 @@ func isAllowedADOWebQuery(host, rawQuery string) bool {
 		}
 	}
 	return true
+}
+
+// isGitLabRefTypeQuery reports whether host is a GitLab web host and rawQuery
+// is strictly "ref_type=heads" or "ref_type=tags".
+func isGitLabRefTypeQuery(host, rawQuery string) bool {
+	if rawQuery != "ref_type=heads" && rawQuery != "ref_type=tags" {
+		return false
+	}
+	entry, ok := scm.DefaultHostTable().LookupWebHost(host)
+	return ok && entry.Provider == scm.GitLab
 }
 
 // cleanImportPath reports whether p (a path with no leading '/') has no "."
