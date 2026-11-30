@@ -1049,7 +1049,7 @@ func TestProjectSystemOneEvaluate_ResponseExcludesAuthAndSecrets(t *testing.T) {
 	})
 	require.NoError(t, err)
 	h.srv.mu.Lock()
-	h.srv.systemOneExtraSecretNames = map[string]struct{}{sentinelSecretName: {}}
+	h.srv.systemOneExtraSecretNames = map[string][]string{"typesafe": {sentinelSecretName}}
 	h.srv.systemOneExtraSecretNamesSnapshotted = true
 	h.srv.rebuildSystemOneRuntimeLocked()
 	h.srv.mu.Unlock()
