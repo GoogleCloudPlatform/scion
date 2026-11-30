@@ -77,6 +77,7 @@ type HookStore struct {
 	OnGetGCPServiceAccount                    func(ctx context.Context, id string) (*store.GCPServiceAccount, error)
 	OnGetGroupBySlug                          func(ctx context.Context, slug string) (*store.Group, error)
 	OnGetGroupMembers                         func(ctx context.Context, groupID string) ([]store.GroupMember, error)
+	OnGetGroupMembership                      func(ctx context.Context, groupID, memberType, memberID string) (*store.GroupMember, error)
 	OnGetLimitDefinitionByName                func(ctx context.Context, name string) (*store.LimitDefinition, error)
 	OnGetMessage                              func(ctx context.Context, id string) (*store.Message, error)
 	OnGetProject                              func(ctx context.Context, id string) (*store.Project, error)
@@ -398,6 +399,13 @@ func (h *HookStore) GetGroupMembers(ctx context.Context, groupID string) ([]stor
 		return h.OnGetGroupMembers(ctx, groupID)
 	}
 	return h.Store.GetGroupMembers(ctx, groupID)
+}
+
+func (h *HookStore) GetGroupMembership(ctx context.Context, groupID, memberType, memberID string) (*store.GroupMember, error) {
+	if h.OnGetGroupMembership != nil && h.Fault.Active() {
+		return h.OnGetGroupMembership(ctx, groupID, memberType, memberID)
+	}
+	return h.Store.GetGroupMembership(ctx, groupID, memberType, memberID)
 }
 
 func (h *HookStore) GetLimitDefinitionByName(ctx context.Context, name string) (*store.LimitDefinition, error) {

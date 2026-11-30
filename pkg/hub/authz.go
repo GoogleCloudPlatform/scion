@@ -302,16 +302,18 @@ const (
 	DenyCauseCeilingError DenyCause = "ceiling_error"
 
 	// DenyCauseResolutionError marks a deny caused by a store or resolution
-	// fault rather than a policy fact. decide() sets it on four paths:
-	// principal resolution (Step 2), role-binding resolution (Step 3),
-	// role-definition resolution (Step 4), and access-constraint load
-	// failure (Step 7c, detected after Step 9 because the failure there
-	// is folded into a deny-all restriction rather than an early return).
-	// The bearer gate (evaluateBearerGate) also sets it when the live
-	// project access lookup for a user access token fails on a store fault,
-	// and the delegation-ceiling walk sets it when the project-access stage
-	// on a user delegator's relationship authority (the ceiling hop) cannot
-	// evaluate the delegator's admission.
+	// fault rather than a policy fact. decide() sets it on: step 0c
+	// (test-admin principal kind read), principal resolution (Step 2),
+	// role-binding resolution (Step 3), role-definition resolution (Step 4),
+	// access-constraint load failure (Step 7c, detected after Step 9 because
+	// the failure there is folded into a deny-all restriction rather than an
+	// early return), and tagged relationship-candidate lookup faults in
+	// Step 9 (project access, isCurrentHubMember, progenySourceFor,
+	// relationshipSourceActive, and relationshipSourceDelegationHolds). The
+	// bearer gate (evaluateBearerGate) also sets it when the live project
+	// access lookup for a user access token fails on a store fault, and the
+	// delegation-ceiling walk sets it when a user delegator's relationship
+	// authority (the ceiling hop) fails on a tagged lookup fault.
 	DenyCauseResolutionError DenyCause = "resolution_error"
 
 	// DenyCauseCeilingUnrecorded marks a deny where the source credential's
@@ -355,14 +357,19 @@ const (
 
 // IsIndeterminate reports whether this deny was caused by a store or
 // resolution fault on the tagged paths, rather than a policy fact — the
-// access check could not be decided. Tagged: principal, role-binding,
-// role-definition and access-constraint resolution in decide(), the
-// user-access-token live project access lookup (evaluateBearerGate), the
-// project-access lookup on the delegation-ceiling user hop, and the
-// delegation-ceiling error. Not yet tagged: relationship-fact and
-// source-active lookup failures (isCurrentHubMember, relationshipSourceActive,
-// progenySourceFor). A false result for those candidates does not prove a
-// policy deny.
+// access check could not be decided. Tagged: the step-0c test-admin
+// principal kind read, principal, role-binding, role-definition and
+// access-constraint resolution in decide(), relationship-candidate lookup
+// failures (project access, isCurrentHubMember, progenySourceFor,
+// relationshipSourceActive, relationshipSourceDelegationHolds), the
+// user-access-token live project access lookup (evaluateBearerGate),
+// relationship lookup faults on the delegation-ceiling user hop, and the
+// delegation-ceiling error. Not yet tagged: execution-project admission
+// (executionProjectAdmission, stage 2b), creator-label and
+// material-association relationship facts (creatorLabelCandidate,
+// materialAssociationCandidate, stage 3), and hub-delivery source checks
+// (hubDeliverySourceHolds, stage 4). An empty DenyCause from those
+// candidates does not prove a policy deny.
 func (d Decision) IsIndeterminate() bool {
 	return !d.Allowed && (d.DenyCause == DenyCauseResolutionError || d.DenyCause == DenyCauseCeilingError)
 }
@@ -777,11 +784,13 @@ func (a *AuthzService) decide(ctx context.Context, request AuthzRequest) Decisio
 	if principal.Kind == PrincipalKindUser && testAdminPermissionDenied(permissionID) {
 		if caged, kerr := a.principalIsCagedTestAdmin(ctx, principal.ID); caged {
 			reason := testAdminPolicyDenyReason
+			var denyCause DenyCause
 			if kerr != nil {
 				reason = testAdminPolicyKindErrorReason
+				denyCause = DenyCauseResolutionError
 			}
 			a.reportTestAdminPolicyDenial(ctx, principal.ID, "permission", permissionID)
-			d := Decision{Allowed: false, Reason: reason, DeniedBy: DeniedByTestAdminPolicy, AlwaysAudit: true}
+			d := Decision{Allowed: false, Reason: reason, DeniedBy: DeniedByTestAdminPolicy, DenyCause: denyCause, AlwaysAudit: true}
 			if request.Explain {
 				d.Provenance = &DecisionProvenance{
 					Permission:      permissionID,
@@ -1119,9 +1128,12 @@ func (a *AuthzService) decide(ctx context.Context, request AuthzRequest) Decisio
 	if !kernelAdmits || request.Explain {
 		rel := a.evaluateRelationshipCandidates(maskAllAuthzMemo(ctx), principal, request.Resource, request.Action, permissionID, restrictions, !request.Explain,
 			&relationshipProjectAccess{memo: admissionMemo, requestCtx: ctx})
-		// A project-access lookup fault (stage 2c) that leaves the request
-		// denied is a resolution error, not a policy fact.
-		if !kernelAdmits && rel.accepted == nil && rel.projectAccessFault {
+		// A project-access (stage 2c), tagged relationship-fact (stage 3:
+		// isCurrentHubMember, progenySourceFor), or tagged source check
+		// (stage 4: relationshipSourceActive, relationshipSourceDelegationHolds)
+		// lookup fault that leaves the request denied is a resolution error,
+		// not a policy fact.
+		if !kernelAdmits && rel.accepted == nil && (rel.projectAccessFault || rel.lookupFault) {
 			relationshipFault = true
 		}
 		if !kernelAdmits {
@@ -2579,23 +2591,40 @@ func isBindingActive(b *store.RoleBinding, now time.Time) bool {
 const hubMembersSlug = "hub-members"
 
 // isCurrentHubMember reports whether the user is a current member of the
-// hub-members group.
-func (a *AuthzService) isCurrentHubMember(ctx context.Context, userID string) bool {
+// hub-members group. A non-ErrNotFound store failure is returned as an error
+// so callers can distinguish a lookup fault from non-membership.
+func (a *AuthzService) isCurrentHubMember(ctx context.Context, userID string) (bool, error) {
 	if userID == "" {
-		return false
+		return false, nil
+	}
+	if a.store == nil {
+		return false, errors.New("store not available")
 	}
 	// An admin-kind test identity counts only while its kind is enabled
 	// and it has not expired (the same decide-time rule as the admin
-	// clamp); a kind read error denies.
-	if live, err := a.testAdminPrincipalLive(ctx, userID); err != nil || !live {
-		return false
+	// clamp); a kind read error denies and is returned as a lookup fault.
+	live, err := a.testAdminPrincipalLive(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if !live {
+		return false, nil
 	}
 	group, err := a.store.GetGroupBySlug(ctx, hubMembersSlug)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	_, err = a.store.GetGroupMembership(ctx, group.ID, store.GroupMemberTypeUser, userID)
-	return err == nil
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // testAdminPrincipalLive reports whether userID may hold authority under

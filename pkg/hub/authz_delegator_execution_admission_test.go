@@ -219,7 +219,8 @@ func TestRelationshipDelegatorExecutionAdmission_SourceAgentDelegatorNotAdmitted
 	seedExecutionAgent(t, f.store, sourceAgent, f.projectAlpha.ID, []string{sourceUser}, []string{sourceUser})
 
 	record := Resource{Type: "template", ID: tid("dea-template"), OwnerID: sourceUser}
-	holds, _ := f.authz.relationshipSourceDelegationHolds(ctx, sourceAgent, record, "template.read")
+	holds, _, err := f.authz.relationshipSourceDelegationHolds(ctx, sourceAgent, record, "template.read")
+	require.NoError(t, err)
 	assert.False(t, holds)
 	var steps []DecisionStep
 	allowed, _, err := f.authz.walkDelegationChain(ctx, record, ActionRead, "template.read", sourceAgent, true, store.RoleScopeProject, f.projectAlpha.ID, &steps)

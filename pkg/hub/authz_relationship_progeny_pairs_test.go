@@ -497,7 +497,8 @@ func TestProgenyPair_EnvVarMapping(t *testing.T) {
 	_, envvarPerms := f.authz.progenyAdapter("envvar")
 	assert.Empty(t, envvarPerms, "the original env string carries no Decide permission")
 
-	src, ok, detail := f.authz.progenySourceFor(ctx, agent, "env_var", envID, "env_var.deliver")
+	src, ok, detail, err := f.authz.progenySourceFor(ctx, agent, "env_var", envID, "env_var.deliver")
+	require.NoError(t, err)
 	assert.True(t, ok, detail)
 	require.NotNil(t, src)
 	assert.Equal(t, f.projectOwnerID, src.OwnerID)

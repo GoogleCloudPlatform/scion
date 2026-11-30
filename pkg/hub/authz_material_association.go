@@ -115,9 +115,9 @@ func (a *AuthzService) materialAssociationCandidate(principal PrincipalContext, 
 	}
 	return relationshipCandidate{
 		rule: rule,
-		fact: func(ctx context.Context) (*SharingSource, bool, string) {
+		fact: func(ctx context.Context) (*SharingSource, bool, string, error) {
 			holds, detail := a.materialAssociationFact(ctx, h, rule, resource)
-			return nil, holds, detail
+			return nil, holds, detail, nil
 		},
 		decision: Decision{
 			Allowed:      true,
