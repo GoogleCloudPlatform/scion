@@ -721,33 +721,180 @@ func TestRegistry_DispatchesGitLabAndGitHub(t *testing.T) {
 	}
 }
 
-func TestListTree_RejectsCrossHostNextLink(t *testing.T) {
-	fake := gitlabfake.New()
-	defer fake.Close()
+func TestListTree_RejectsCrossHostAndWrongPathNextLink(t *testing.T) {
+	t.Run("cross-host Link is not followed and receives no token", func(t *testing.T) {
+		fake := gitlabfake.New()
+		defer fake.Close()
 
-	fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
-		if strings.HasSuffix(r.URL.Path, "/repository/tree") {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Link", `<https://evil.example/api/v4/projects/grp%2Frepo/repository/tree?page_token=2>; rel="next"`)
+		fake.AddHost("evil.example", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`[{"id":"` + shaMain + `","name":"a.txt","type":"blob","path":"a.txt","mode":"100644"}]`))
-			return true
+		}))
+		const badLink = "https://evil.example/api/v4/projects/grp%2Frepo/repository/tree?page_token=secret-cursor"
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/repository/tree") {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Link", `<`+badLink+`>; rel="next"`)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`[{"id":"` + shaMain + `","name":"a.txt","type":"blob","path":"a.txt","mode":"100644"}]`))
+				return true
+			}
+			return false
+		})
+
+		client := newTestClient(fake)
+		src := scmfetch.Source{
+			Repo: scm.Repo{Provider: scm.GitLab, Host: "gitlab.com", Path: scm.RepoPath{"grp", "repo"}},
 		}
-		return false
+		cred := scmfetch.Credential{Token: fakeToken, Kind: scmfetch.CredSecret, Scope: "gitlab:secret:link"}
+		_, err := client.ListTree(context.Background(), src, shaMain, cred, scmfetch.ImportHostedLimits())
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindUnreachable {
+			t.Fatalf("cross-host next link err = %v, want KindUnreachable", err)
+		}
+		for _, forbidden := range []string{"evil.example", "secret-cursor", fakeToken, badLink} {
+			if strings.Contains(err.Error(), forbidden) {
+				t.Errorf("error leaked %q: %q", forbidden, err.Error())
+			}
+		}
+		for _, r := range fake.Requests() {
+			if r.Host == "evil.example" {
+				t.Errorf("evil.example must never be contacted: %+v", r)
+			}
+		}
 	})
 
-	client := newTestClient(fake)
-	src := scmfetch.Source{
-		Repo: scm.Repo{Provider: scm.GitLab, Host: "gitlab.com", Path: scm.RepoPath{"grp", "repo"}},
-	}
-	_, err := client.ListTree(context.Background(), src, shaMain, scmfetch.Credential{}, scmfetch.ImportHostedLimits())
-	var se *scmfetch.Error
-	if !errors.As(err, &se) || se.Kind != scmfetch.KindUnreachable {
-		t.Fatalf("cross-host next link err = %v, want KindUnreachable", err)
-	}
-	if strings.Contains(err.Error(), "evil.example") {
-		t.Errorf("error leaked cross-host pagination URL: %q", err.Error())
-	}
+	t.Run("same-host different-path Link is not followed", func(t *testing.T) {
+		fake := gitlabfake.New()
+		defer fake.Close()
+
+		const wrongPathLink = "https://gitlab.com/api/v4/projects/other%2Frepo/repository/tree?page_token=p2"
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/repository/tree") {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Link", `<`+wrongPathLink+`>; rel="next"`)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`[{"id":"` + shaMain + `","name":"a.txt","type":"blob","path":"a.txt","mode":"100644"}]`))
+				return true
+			}
+			return false
+		})
+
+		client := newTestClient(fake)
+		src := scmfetch.Source{
+			Repo: scm.Repo{Provider: scm.GitLab, Host: "gitlab.com", Path: scm.RepoPath{"grp", "repo"}},
+		}
+		cred := scmfetch.Credential{Token: fakeToken, Kind: scmfetch.CredSecret, Scope: "gitlab:secret:link2"}
+		_, err := client.ListTree(context.Background(), src, shaMain, cred, scmfetch.ImportHostedLimits())
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindUnreachable {
+			t.Fatalf("wrong-path next link err = %v, want KindUnreachable", err)
+		}
+		if len(fake.Requests()) != 1 {
+			t.Errorf("expected exactly 1 request (wrong path never followed), got %d", len(fake.Requests()))
+		}
+		if strings.Contains(err.Error(), "other") || strings.Contains(err.Error(), "page_token") {
+			t.Errorf("error leaked Link path/query: %q", err.Error())
+		}
+	})
+}
+
+func TestPagination_LoopAndPageCapBounded(t *testing.T) {
+	t.Run("looping Link stops immediately", func(t *testing.T) {
+		fake := gitlabfake.New()
+		defer fake.Close()
+
+		const loopLink = "https://gitlab.com/api/v4/projects/grp%2Frepo/repository/tree?page_token=same"
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/repository/tree") {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Link", `<`+loopLink+`>; rel="next"`)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`[]`))
+				return true
+			}
+			return false
+		})
+
+		client := newTestClient(fake)
+		src := scmfetch.Source{
+			Repo: scm.Repo{Provider: scm.GitLab, Host: "gitlab.com", Path: scm.RepoPath{"grp", "repo"}},
+		}
+		_, err := client.ListTree(context.Background(), src, shaMain, scmfetch.Credential{}, scmfetch.ImportHostedLimits())
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
+			t.Fatalf("looping Link err = %v, want KindUpstream", err)
+		}
+		if len(fake.Requests()) != 2 {
+			t.Errorf("expected 2 requests before loop detection, got %d", len(fake.Requests()))
+		}
+		if strings.Contains(err.Error(), "page_token") {
+			t.Errorf("error leaked pagination query: %q", err.Error())
+		}
+	})
+
+	t.Run("distinct-token infinite Link stops at page cap", func(t *testing.T) {
+		fake := gitlabfake.New()
+		defer fake.Close()
+
+		page := 0
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/repository/tree") {
+				page++
+				next := "https://gitlab.com/api/v4/projects/grp%2Frepo/repository/tree?page_token=" + strconv.Itoa(page)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Link", `<`+next+`>; rel="next"`)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`[]`))
+				return true
+			}
+			return false
+		})
+
+		client := newTestClient(fake)
+		src := scmfetch.Source{
+			Repo: scm.Repo{Provider: scm.GitLab, Host: "gitlab.com", Path: scm.RepoPath{"grp", "repo"}},
+		}
+		_, err := client.ListTree(context.Background(), src, shaMain, scmfetch.Credential{}, scmfetch.ImportHostedLimits())
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindTooLarge {
+			t.Fatalf("infinite Link err = %v, want KindTooLarge", err)
+		}
+		if len(fake.Requests()) > 205 {
+			t.Errorf("expected pagination to stop at page cap, got %d requests", len(fake.Requests()))
+		}
+	})
+
+	t.Run("looping X-Next-Page on branch search stops cleanly", func(t *testing.T) {
+		fake := gitlabfake.New()
+		defer fake.Close()
+
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/repository/branches") || strings.HasSuffix(r.URL.Path, "/repository/tags") {
+				w.Header().Set("Content-Type", "application/json")
+				// Returning the same or ever-increasing X-Next-Page must be bounded.
+				next := 1
+				if p, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil {
+					next = p + 1
+				}
+				w.Header().Set("X-Next-Page", strconv.Itoa(next))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`[{"name":"unrelated","commit":{"id":"` + shaMain + `"}}]`))
+				return true
+			}
+			return false
+		})
+
+		client := newTestClient(fake)
+		src, _ := client.ParseWebURL("https://gitlab.com/grp/repo/-/tree/feature/x/dir")
+		_, _, err := client.ResolveRef(context.Background(), src, scmfetch.Credential{})
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindNotFound {
+			t.Fatalf("bounded X-Next-Page err = %v, want KindNotFound", err)
+		}
+		if len(fake.Requests()) > 25 {
+			t.Errorf("expected ref search to stop at maxRefSearchPages (10 per namespace), got %d requests", len(fake.Requests()))
+		}
+	})
 }
 
 func TestFetcher_EndToEndThroughRegistry(t *testing.T) {

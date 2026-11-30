@@ -425,7 +425,6 @@ func (c *Client) ListTree(ctx context.Context, s scmfetch.Source, commitSHA stri
 
 		nextLink := parseNextLink(hdr)
 		if nextLink == "" {
-			nextURL = ""
 			break
 		}
 		validated, valErr := validateNextTreeURL(nextLink, baseParsed)
