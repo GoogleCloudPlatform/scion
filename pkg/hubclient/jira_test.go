@@ -106,3 +106,110 @@ func TestJiraService_GetUpdateRotate(t *testing.T) {
 	require.NotNil(t, rot.PreviousSecretExpiresAt)
 	assert.True(t, rot.PreviousSecretExpiresAt.Equal(expTime))
 }
+
+func TestJiraService_ServiceAccountsCRUDAndVerify(t *testing.T) {
+	now := time.Date(2026, 11, 30, 14, 0, 0, 0, time.UTC)
+	mcpOK := true
+
+	var lastMethod, lastPath, lastQuery string
+	var lastBody map[string]any
+
+	sample := JiraServiceAccount{
+		ID:                   "asa-1",
+		Name:                 "eng-agents",
+		ClientID:             "cid-eng",
+		AccountID:            "712020:asa-eng-1",
+		DisplayName:          "Scion Eng ASA",
+		GrantedScopes:        []string{"read:jira-work", "write:jira-work"},
+		MCPKeyPresent:        true,
+		MCPKeySetAt:          &now,
+		Status:               JiraServiceAccountStatus{State: "ok", CheckedAt: &now, MCPOK: &mcpOK},
+		AssignedProjectCount: 0,
+		AssignedProjects:     []string{},
+		Created:              now,
+		Updated:              now,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastMethod = r.Method
+		lastPath = r.URL.Path
+		lastQuery = r.URL.RawQuery
+		lastBody = nil
+		if r.Body != nil && r.ContentLength != 0 {
+			_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		}
+		w.Header().Set("Content-Type", "application/json")
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == jiraServiceAccountsPath:
+			_ = json.NewEncoder(w).Encode(ListJiraServiceAccountsResponse{
+				ServiceAccounts: []JiraServiceAccount{sample},
+				Total:           1,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == jiraServiceAccountsPath:
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(sample)
+		case r.Method == http.MethodPut && r.URL.Path == jiraServiceAccountsPath+"/asa-1":
+			updated := sample
+			updated.Name = "eng-agents-v2"
+			_ = json.NewEncoder(w).Encode(updated)
+		case r.Method == http.MethodPost && r.URL.Path == jiraServiceAccountsPath+"/asa-1/verify":
+			_ = json.NewEncoder(w).Encode(sample)
+		case r.Method == http.MethodDelete && r.URL.Path == jiraServiceAccountsPath+"/asa-1":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	// List
+	list, err := c.Jira().ListServiceAccounts(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodGet, lastMethod)
+	assert.Equal(t, 1, list.Total)
+	require.Len(t, list.ServiceAccounts, 1)
+	assert.Equal(t, "eng-agents", list.ServiceAccounts[0].Name)
+
+	// Create
+	created, err := c.Jira().CreateServiceAccount(ctx, &CreateJiraServiceAccountRequest{
+		Name:         "eng-agents",
+		ClientID:     "cid-eng",
+		ClientSecret: "secret-1",
+		MCPAPIKey:    "mcp-1",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, lastMethod)
+	assert.Equal(t, "asa-1", created.ID)
+	assert.Equal(t, "secret-1", lastBody["client_secret"])
+
+	// Update
+	newName := "eng-agents-v2"
+	updated, err := c.Jira().UpdateServiceAccount(ctx, "asa-1", &UpdateJiraServiceAccountRequest{
+		Name:           &newName,
+		ClearMCPAPIKey: true,
+		Updated:        &now,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPut, lastMethod)
+	assert.Equal(t, jiraServiceAccountsPath+"/asa-1", lastPath)
+	assert.Equal(t, "eng-agents-v2", updated.Name)
+	assert.Equal(t, true, lastBody["clear_mcp_api_key"])
+
+	// Verify
+	verified, err := c.Jira().VerifyServiceAccount(ctx, "asa-1")
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, lastMethod)
+	assert.Equal(t, jiraServiceAccountsPath+"/asa-1/verify", lastPath)
+	assert.Equal(t, "ok", verified.Status.State)
+
+	// Delete with force
+	require.NoError(t, c.Jira().DeleteServiceAccount(ctx, "asa-1", &DeleteJiraServiceAccountOptions{Force: true}))
+	assert.Equal(t, http.MethodDelete, lastMethod)
+	assert.Equal(t, jiraServiceAccountsPath+"/asa-1", lastPath)
+	assert.Equal(t, "force=true", lastQuery)
+}

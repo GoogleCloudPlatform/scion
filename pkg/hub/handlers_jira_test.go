@@ -735,4 +735,38 @@ func TestJiraAPI_PutNormalizesStoredValuesAndMapsInvalidStoredTo422(t *testing.T
 		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), "auth_url")
 	})
+
+	t.Run("file mode without OperationalSettings still enforces handler 422 guard naming field", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		srv, _ := testServer(t)
+		srv.SetOperationalSettings(nil)
+		require.Nil(t, srv.GetOperationalSettings(), "test must exercise file/YAML mode where handler guard is the only check")
+		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+		srv.mu.Lock()
+		srv.config.JiraConfig = JiraServerConfig{
+			SiteURL: "https://acme.atlassian.net",
+			CloudID: canonicalUUID,
+			AuthURL: "http://auth.atlassian.com",
+		}
+		srv.mu.Unlock()
+
+		rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{"mcp_enabled": true})
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+
+		var errResp struct {
+			Error struct {
+				Code    string         `json:"code"`
+				Message string         `json:"message"`
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
+		assert.Equal(t, "auth_url", errResp.Error.Details["field"])
+
+		// Verify in-memory config was not mutated when the 422 guard rejected the update.
+		srv.mu.RLock()
+		assert.False(t, srv.config.JiraConfig.MCPEnabled)
+		srv.mu.RUnlock()
+	})
 }
