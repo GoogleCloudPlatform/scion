@@ -297,6 +297,20 @@ func resolveEvaluateKind(reqKind string, sp *spec.Spec) (spec.Kind, error) {
 	}
 }
 
+// clampEvaluateTimeout clamps a caller-supplied timeout_ms against maxEvalTime
+// before converting milliseconds to time.Duration so huge values cannot
+// overflow time.Duration into a negative timeout.
+func clampEvaluateTimeout(timeoutMS int, maxEvalTime time.Duration) time.Duration {
+	if timeoutMS <= 0 {
+		return maxEvalTime
+	}
+	maxMS := maxEvalTime.Milliseconds()
+	if maxMS <= 0 || int64(timeoutMS) >= maxMS {
+		return maxEvalTime
+	}
+	return time.Duration(timeoutMS) * time.Millisecond
+}
+
 func systemOneEvaluateCallerKind(ctx context.Context, identity Identity) string {
 	if GetAgentIdentityFromContext(ctx) != nil || identity.Type() == "agent" {
 		return "agent"
@@ -616,13 +630,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	// Step 6: Execute via ruleengine.Engine.Evaluate with bounded timeout,
 	// WithProjectID, and WithHubScopedCredentialsOnly (enforcement (3)).
 	maxEvalTime := resolveSystemOneMaxEvalTime(s.config)
-	evalTimeout := maxEvalTime
-	if req.TimeoutMS > 0 {
-		requested := time.Duration(req.TimeoutMS) * time.Millisecond
-		if requested < evalTimeout {
-			evalTimeout = requested
-		}
-	}
+	evalTimeout := clampEvaluateTimeout(req.TimeoutMS, maxEvalTime)
 
 	spanCtx, span := tracer.Start(ctx, "hub.system_one.evaluate")
 	defer span.End()

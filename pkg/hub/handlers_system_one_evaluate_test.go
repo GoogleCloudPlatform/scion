@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1591,4 +1592,32 @@ func TestProjectSystemOneEvaluate_EmptyRequiredRefusedZeroIO(t *testing.T) {
 	assert.Equal(t, ErrCodeInvalidRule, decodeEvalAPIErrorCode(t, rec))
 	assert.Zero(t, h.providerCalls.Load(), "refusal must make 0 provider calls")
 	assert.Zero(t, h.secrets.reads.Load(), "refusal must make 0 secret reads")
+}
+
+// TestProjectSystemOneEvaluate_HugeTimeoutMSClamped proves timeout_ms is
+// clamped against maxEvalTime before converting to time.Duration, so a huge
+// value cannot overflow into a negative timeout and fail immediately (review2 N2).
+func TestProjectSystemOneEvaluate_HugeTimeoutMSClamped(t *testing.T) {
+	assert.Equal(t, 3*time.Second, clampEvaluateTimeout(math.MaxInt, 3*time.Second))
+	assert.Equal(t, 3*time.Second, clampEvaluateTimeout(10_000_000_000_000, 3*time.Second))
+	assert.Equal(t, 500*time.Millisecond, clampEvaluateTimeout(500, 3*time.Second))
+	assert.Equal(t, 3*time.Second, clampEvaluateTimeout(0, 3*time.Second))
+
+	h := newEvalTestHarness(t, nil)
+	h.seedHubInstance(t, "inst-timeout", nil)
+	h.configureProjectEval(t, h.project, SystemOneEvaluationModeUsersAndAgents,
+		[]string{"inst-timeout"}, []string{"inst-timeout"}, "inst-timeout")
+
+	path := "/api/v1/projects/" + h.project.ID + "/system-one/evaluations"
+	text := "synthetic huge timeout check"
+	rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, SystemOneEvaluateRequest{
+		V:         1,
+		Rule:      binaryEvalRule("inst-timeout"),
+		Input:     &SystemOneEvaluateInput{Text: &text},
+		TimeoutMS: math.MaxInt,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var resp SystemOneEvaluateResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, string(systemone.ClassSuccess), resp.Class)
 }
