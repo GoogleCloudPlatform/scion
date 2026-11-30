@@ -710,7 +710,7 @@ func TestUserSecretParentCeiling_DuplicateEdgesAmbiguous(t *testing.T) {
 	f := newUSPFixture(t, "dup")
 	dup := *f.edge
 	dup.ID = "usp-dup-edge"
-	a := NewAuthzService(newExtraEdgeStore(f.st, f.agentID, &dup), slog.Default())
+	a := NewAuthzService(newExtraEdgeStore(f.st.asStore(), f.agentID, &dup), slog.Default())
 	var explain []DecisionStep
 	d, _ := a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingProvenanceAmbiguous, "duplicate_edges")
@@ -745,7 +745,7 @@ func TestUserSecretParentCeiling_InternalSecretMissing(t *testing.T) {
 // referenced, so the lookup reports not found.
 func TestUserSecretParentCeiling_TerminalUserMissingOrphaned(t *testing.T) {
 	f := newUSPFixture(t, "nouser")
-	a := NewAuthzService(&userNotFoundStore{Store: f.st, id: f.userID}, slog.Default())
+	a := NewAuthzService(&userNotFoundStore{Store: f.st.asStore(), id: f.userID}, slog.Default())
 	var explain []DecisionStep
 	d, _ := a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingOrphaned, "source_not_live")
