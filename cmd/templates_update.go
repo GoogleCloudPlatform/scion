@@ -16,11 +16,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
@@ -336,6 +338,14 @@ func updateAllTemplates(ctx context.Context, svc hubclient.TemplateService, scop
 		res, err := svc.Reimport(tctx, t.ID, "")
 		cancel()
 		if err != nil {
+			var apiErr *apiclient.APIError
+			if errors.As(err, &apiErr) && apiErr.Code == "unsupported_source" {
+				if !jsonOut {
+					fmt.Printf("  Skipped (source URL not supported by Hub).\n")
+				}
+				skipped++
+				continue
+			}
 			if !jsonOut {
 				fmt.Printf("  Failed: %s\n", err)
 			}

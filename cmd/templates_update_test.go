@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -538,4 +539,41 @@ func TestUpdateAllTemplates_NotRefreshed(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "1 template(s) failed")
 	})
+}
+
+func TestUpdateAllTemplates_UnsupportedSourceCountedAsSkipped(t *testing.T) {
+	const (
+		ghSource = "https://github.com/acme/repo/tree/main/templates/a"
+		glSource = "https://gitlab.com/grp/proj/-/tree/main/templates/b"
+	)
+	svc := &fakeTemplateUpdateService{
+		templates: []hubclient.Template{
+			{ID: "a", Name: "a", Scope: "project", SourceURL: ghSource},
+			{ID: "b", Name: "b", Scope: "project", SourceURL: glSource},
+		},
+		reimportErr: map[string]error{
+			"b": &apiclient.APIError{
+				StatusCode: 400,
+				Code:       "unsupported_source",
+				Message:    "refreshing from source is only supported for templates imported from a GitHub folder URL",
+			},
+		},
+	}
+
+	origJSON := outputFormat
+	outputFormat = "json"
+	t.Cleanup(func() { outputFormat = origJSON })
+
+	out := captureStdout(t, func() {
+		err := updateAllTemplates(context.Background(), svc, "", "", time.Minute)
+		require.NoError(t, err)
+	})
+
+	var res ActionResult
+	require.NoError(t, json.Unmarshal([]byte(out), &res))
+	assert.Equal(t, "success", res.Status)
+	assert.Equal(t, float64(1), res.Details["updated"])
+	assert.Equal(t, float64(1), res.Details["skipped"])
+	assert.Equal(t, float64(0), res.Details["failed"])
+	assert.Contains(t, res.Message, "Updated 1, skipped 1 (no refreshable source URL), failed 0")
 }

@@ -158,7 +158,7 @@ func normalizeHarnessConfigSourceURL(raw string) string {
 		return s
 	}
 	if !strings.HasPrefix(s, ":") && !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
-		if strings.Contains(s, "/") && strings.Contains(strings.SplitN(s, "/", 2)[0], ".") {
+		if strings.Contains(s, "github.com") || strings.Contains(s, "/") && strings.Contains(strings.SplitN(s, "/", 2)[0], ".") {
 			s = "https://" + s
 		}
 	}
