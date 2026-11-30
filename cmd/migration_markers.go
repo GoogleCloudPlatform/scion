@@ -70,6 +70,11 @@ const (
 	// "agent:<uuid>" to the scope owner. See
 	// cmd/boot_user_secret_attribution_repair.go.
 	MigrationUserSecretAttributionRepair MigrationName = "user_secret_attribution_repair"
+	// MigrationTriggerInstallationAgentRoleBackfill is the one-shot migration
+	// that backfills empty agentRole on pre-existing installation-token
+	// dispatch_agent triggers (ptone/scion#9837). See
+	// cmd/boot_trigger_installation_role_backfill.go.
+	MigrationTriggerInstallationAgentRoleBackfill MigrationName = "trigger_installation_agent_role_backfill"
 )
 
 // migrationMarker records the completion state of a single migration.
@@ -223,7 +228,8 @@ func isKnownMigration(name MigrationName) bool {
 		MigrationBrokerOwnershipBackfill, MigrationNonAgentDispatchStateBackfill,
 		MigrationBrokerQuotaBindingsToSettings, MigrationEmptyPerAgentLegacyReport,
 		MigrationUTCTimestampRepair, MigrationRunIntentBackfill,
-		MigrationSAAssignmentLegacyBackfill, MigrationUserSecretAttributionRepair:
+		MigrationSAAssignmentLegacyBackfill, MigrationUserSecretAttributionRepair,
+		MigrationTriggerInstallationAgentRoleBackfill:
 		return true
 	default:
 		return false

@@ -2499,6 +2499,11 @@ type Server struct {
 	// scion.hub.broker.conversion_plan_dropped. It counts only; no
 	// snapshot content is kept.
 	conversionPlanDrops atomic.Int64
+
+	// triggerInstallationRoleFallbackCount counts how many times dispatchAgentAction.Authorize
+	// resolved an empty agentRole on an installation-token trigger via the fire-time fallback
+	// (ptone/scion#9837 §4.1).
+	triggerInstallationRoleFallbackCount atomic.Int64
 	// conduitStreamRenewer is the renewal path of relay-held streams
 	// (conduit_renewal.go); nil until StartConduitExternal installs it.
 	conduitStreamRenewer atomic.Pointer[conduitStreamRenewer]
@@ -7283,20 +7288,20 @@ type DispatchAgentAckComment struct {
 // Schedules accept only agentName, template, task, branch, and noAuth; the
 // remaining fields are trigger-only and refused for schedules at authoring.
 type DispatchAgentEventPayload struct {
-	AgentName     string                   `json:"agentName,omitempty"`
-	NameConflict  string                   `json:"nameConflict,omitempty"`
-	Template      string                   `json:"template,omitempty"`
-	Task          string                   `json:"task,omitempty"`
-	Branch        string                   `json:"branch,omitempty"`
-	Labels        map[string]string        `json:"labels,omitempty"`
-	Ephemeral     bool                     `json:"ephemeral,omitempty"`
+	AgentName       string                   `json:"agentName,omitempty"`
+	NameConflict    string                   `json:"nameConflict,omitempty"`
+	Template        string                   `json:"template,omitempty"`
+	Task            string                   `json:"task,omitempty"`
+	Branch          string                   `json:"branch,omitempty"`
+	Labels          map[string]string        `json:"labels,omitempty"`
+	Ephemeral       bool                     `json:"ephemeral,omitempty"`
 	GithubToken     string                   `json:"githubToken,omitempty"`
 	AgentRole       string                   `json:"agentRole,omitempty"`
 	AgentRoleSource string                   `json:"agentRoleSource,omitempty"`
 	ReuseMessage    string                   `json:"reuseMessage,omitempty"`
-	AckComment    *DispatchAgentAckComment `json:"ackComment,omitempty"`
-	UntrustedVars []string                 `json:"untrustedVars,omitempty"`
-	NoAuth        bool                     `json:"noAuth,omitempty"`
+	AckComment      *DispatchAgentAckComment `json:"ackComment,omitempty"`
+	UntrustedVars   []string                 `json:"untrustedVars,omitempty"`
+	NoAuth          bool                     `json:"noAuth,omitempty"`
 }
 
 // applyScheduledProjectDefaultGCPIdentity is the scheduler-path twin of the

@@ -631,7 +631,6 @@ export class ScionTriggerActionEditor extends LitElement {
             ></sl-textarea>
           `
         : nothing}
-
       ${action.agentRole
         ? html`
             <div class="effective-role-row" data-action-effective-role=${index}>

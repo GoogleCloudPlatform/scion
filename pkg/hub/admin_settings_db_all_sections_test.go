@@ -236,9 +236,9 @@ var layer1RoundTripExempt = map[string]string{
 	"default_max_agent_role":          "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"default_agent_role":              "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"default_installation_agent_role": "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
-	"server.github_app":      "the whole github_app object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
-	"server.jira":            "the whole jira object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
-	"server.hub.branding":    "the whole branding object; each of its fields is covered on its own",
+	"server.github_app":               "the whole github_app object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
+	"server.jira":                     "the whole jira object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
+	"server.hub.branding":             "the whole branding object; each of its fields is covered on its own",
 	"server.hub.gcp_iam_check_mode": "gcp_iam is built by buildGCPIAMDoc: a sent key must carry a recognised value (validateGCPIAMRequest), so it has no explicit clear, " +
 		"and changes are audited; covered by gcp_iam_settings_test.go",
 	"server.hub.gcp_iam_deny_unknown_policy": "gcp_iam is built by buildGCPIAMDoc: a sent key must carry a recognised value (validateGCPIAMRequest), so it has no explicit clear, " +

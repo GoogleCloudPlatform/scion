@@ -911,22 +911,22 @@ func isKubernetesRuntimeType(t string) bool {
 // to by name. TestMergeProjectSettingsPut_EveryField checks them against the
 // struct tags.
 const (
-	projectSettingsFieldThinkingLevel            = "defaultThinkingLevel"
-	projectSettingsFieldMaxTurns                 = "defaultMaxTurns"
-	projectSettingsFieldMaxModelCalls            = "defaultMaxModelCalls"
-	projectSettingsFieldMaxDuration              = "defaultMaxDuration"
-	projectSettingsFieldTelemetryEnabled         = "telemetryEnabled"
-	projectSettingsFieldTrajectoryCapture        = "trajectoryCapture"
-	projectSettingsFieldAutoExposePortsEnabled   = "autoExposePortsEnabled"
+	projectSettingsFieldThinkingLevel                = "defaultThinkingLevel"
+	projectSettingsFieldMaxTurns                     = "defaultMaxTurns"
+	projectSettingsFieldMaxModelCalls                = "defaultMaxModelCalls"
+	projectSettingsFieldMaxDuration                  = "defaultMaxDuration"
+	projectSettingsFieldTelemetryEnabled             = "telemetryEnabled"
+	projectSettingsFieldTrajectoryCapture            = "trajectoryCapture"
+	projectSettingsFieldAutoExposePortsEnabled       = "autoExposePortsEnabled"
 	projectSettingsFieldMaxAgentRole                 = "maxAgentRole"
 	projectSettingsFieldDefaultAgentRole             = "defaultAgentRole"
 	projectSettingsFieldDefaultInstallationAgentRole = "defaultInstallationAgentRole"
-	projectSettingsFieldUsageUnmeasuredPolicy    = "usageUnmeasuredPolicy"
-	projectSettingsFieldGCPIdentityMode          = "defaultGCPIdentityMode"
-	projectSettingsFieldGCPIdentitySAID          = "defaultGCPIdentityServiceAccountID"
-	projectSettingsFieldGCPIdentitySAIDByProfile = "defaultGCPIdentityServiceAccountIDByProfile"
-	projectSettingsFieldGCPIdentitySAIDByBroker  = "defaultGCPIdentityServiceAccountIDByBroker"
-	projectSettingsFieldActiveProfile            = "activeProfile"
+	projectSettingsFieldUsageUnmeasuredPolicy        = "usageUnmeasuredPolicy"
+	projectSettingsFieldGCPIdentityMode              = "defaultGCPIdentityMode"
+	projectSettingsFieldGCPIdentitySAID              = "defaultGCPIdentityServiceAccountID"
+	projectSettingsFieldGCPIdentitySAIDByProfile     = "defaultGCPIdentityServiceAccountIDByProfile"
+	projectSettingsFieldGCPIdentitySAIDByBroker      = "defaultGCPIdentityServiceAccountIDByBroker"
+	projectSettingsFieldActiveProfile                = "activeProfile"
 )
 
 // projectSettingsNullClearsFields are the fields for which JSON null clears

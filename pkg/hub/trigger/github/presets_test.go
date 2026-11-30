@@ -1175,3 +1175,31 @@ func cloneMap(m map[string]string) map[string]string {
 	}
 	return out
 }
+
+func TestPresets_OmitAgentRoleForReducedInstallationDefault(t *testing.T) {
+	// Design §3.3 (ptone/scion#9837): presets do not set agentRole, so
+	// preset-generated GitHub triggers receive the reduced installation default.
+	samples := map[string]map[string]any{
+		PresetCommand:         {"command": "review"},
+		PresetPROpened:        {},
+		PresetPRUpdated:       {},
+		PresetIssueOpened:     {},
+		PresetLabelAdded:      {"label": "triage"},
+		PresetReviewSubmitted: {},
+	}
+	for _, p := range Presets("github") {
+		fields, ok := samples[p.ID]
+		require.True(t, ok, "missing sample fields for preset %q", p.ID)
+		cp, err := CompilePreset(CompilePresetRequest{
+			Preset: p.ID,
+			Fields: fields,
+		})
+		require.NoError(t, err, "preset %q", p.ID)
+		raw, err := json.Marshal(cp.SuggestedAction)
+		require.NoError(t, err)
+		var m map[string]any
+		require.NoError(t, json.Unmarshal(raw, &m))
+		assert.NotContains(t, m, "agentRole", "preset %q must omit agentRole so installation default applies", p.ID)
+		assert.Equal(t, "installation", cp.SuggestedAction.GitHubToken, "preset %q must default to installation token", p.ID)
+	}
+}

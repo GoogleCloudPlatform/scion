@@ -1029,3 +1029,147 @@ func TestTriggerUpdate_CoalesceFlagAndOnSubjectHelpText(t *testing.T) {
 		assert.Equal(t, "0", subjRaw["coalesce_window"])
 	})
 }
+
+func TestTriggerGetAndRender_DisplaysEffectiveAgentRoleAndSource(t *testing.T) {
+	resetTriggerDispatchTestFlags(t)
+
+	const trigID = "11111111-2222-3333-4444-555555555555"
+	const eventID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+	tr := hubclient.Trigger{
+		ID:        trigID,
+		ProjectID: "proj-1",
+		Name:      "gh-review",
+		Source:    hubclient.TriggerSourceSpec{Kind: "github"},
+		Match:     hubclient.TriggerMatchSpec{Types: []string{"github.pull_request.opened"}},
+		Status:    "active",
+		Action: hubclient.TriggerActionSpec{
+			Type:            "dispatch_agent",
+			Template:        "developer",
+			Task:            "review PR",
+			GithubToken:     "installation",
+			AgentRole:       "baseline",
+			AgentRoleSource: "installation_default",
+		},
+	}
+	renderResp := hubclient.TriggerRenderResponse{
+		EffectiveAgentRole: "baseline",
+		AgentRoleSource:    "installation_default",
+		Slots: hubclient.TriggerRenderSlots{
+			Task: &hubclient.TriggerRenderSlotResult{Rendered: "review PR"},
+		},
+		Errors: []hubclient.TriggerRenderError{},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/triggers/"+trigID:
+			_ = json.NewEncoder(w).Encode(tr)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers/"+trigID+"/render":
+			_ = json.NewEncoder(w).Encode(renderResp)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	origFn := triggerHubContextFn
+	t.Cleanup(func() { triggerHubContextFn = origFn })
+	triggerHubContextFn = func() (*HubContext, string, context.Context, context.CancelFunc, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		return &HubContext{Client: client, Endpoint: srv.URL}, "proj-1", ctx, cancel, nil
+	}
+
+	getOut := captureStdout(t, func() {
+		require.NoError(t, runTriggerGet(triggerGetCmd, []string{trigID}))
+	})
+	assert.Contains(t, getOut, "Agent Role:  baseline (installation_default)")
+
+	triggerRenderEventRef = eventID
+	renderOut := captureStdout(t, func() {
+		require.NoError(t, runTriggerRender(triggerRenderCmd, []string{trigID}))
+	})
+	assert.Contains(t, renderOut, "Effective Role: baseline (installation_default)")
+}
+
+func TestTriggerUpdate_GithubTokenChangeClearsOnlyNonExplicitAgentRole(t *testing.T) {
+	resetTriggerDispatchTestFlags(t)
+
+	const trigID = "11111111-2222-3333-4444-555555555555"
+
+	runCase := func(t *testing.T, existingRole, existingSource string) hubclient.UpdateTriggerRequest {
+		t.Helper()
+		var gotPatch hubclient.UpdateTriggerRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.Method {
+			case http.MethodGet:
+				_ = json.NewEncoder(w).Encode(hubclient.Trigger{
+					ID:        trigID,
+					ProjectID: "proj-1",
+					Name:      "gh-rule",
+					Source:    hubclient.TriggerSourceSpec{Kind: "github"},
+					Status:    "active",
+					Action: hubclient.TriggerActionSpec{
+						Type:            "dispatch_agent",
+						Template:        "developer",
+						Task:            "t",
+						GithubToken:     "installation",
+						AgentRole:       existingRole,
+						AgentRoleSource: existingSource,
+					},
+				})
+			case http.MethodPatch:
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&gotPatch))
+				_ = json.NewEncoder(w).Encode(hubclient.Trigger{
+					ID:        trigID,
+					ProjectID: "proj-1",
+					Name:      "gh-rule",
+					Status:    "active",
+					Action:    *gotPatch.Action,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+		origFn := triggerHubContextFn
+		t.Cleanup(func() { triggerHubContextFn = origFn })
+		triggerHubContextFn = func() (*HubContext, string, context.Context, context.CancelFunc, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			return &HubContext{Client: client, Endpoint: srv.URL}, "proj-1", ctx, cancel, nil
+		}
+
+		require.NoError(t, triggerUpdateCmd.Flags().Set("github-token", "user_preferred"))
+		t.Cleanup(func() {
+			_ = triggerUpdateCmd.Flags().Set("github-token", "")
+			triggerUpdateCmd.Flags().Lookup("github-token").Changed = false
+		})
+		_ = captureStdout(t, func() {
+			require.NoError(t, runTriggerUpdate(triggerUpdateCmd, []string{trigID}))
+		})
+		return gotPatch
+	}
+
+	t.Run("non_explicit_role_cleared_for_reresolution", func(t *testing.T) {
+		patch := runCase(t, "baseline", "installation_default")
+		require.NotNil(t, patch.Action)
+		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
+		assert.Empty(t, patch.Action.AgentRole)
+		assert.Empty(t, patch.Action.AgentRoleSource)
+	})
+
+	t.Run("explicit_role_preserved_across_token_change", func(t *testing.T) {
+		patch := runCase(t, "readonly", "explicit")
+		require.NotNil(t, patch.Action)
+		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
+		assert.Equal(t, "readonly", patch.Action.AgentRole)
+	})
+}

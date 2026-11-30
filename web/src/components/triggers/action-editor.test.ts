@@ -266,4 +266,34 @@ describe('scion-trigger-action-editor', () => {
     expect(latest[0]['providerToken']).toBe('installation');
     expect(latest[0]['futureKey']).toEqual({ nested: true });
   });
+
+  it('displays effective role and source read-only for dispatch_agent actions (ptone/scion#9837)', async () => {
+    const el = document.createElement('scion-trigger-action-editor') as ScionTriggerActionEditor;
+    el.actions = [
+      {
+        type: 'dispatch_agent',
+        template: 'developer',
+        task: 'review PR',
+        githubToken: 'installation',
+        agentRole: 'baseline',
+        agentRoleSource: 'installation_default',
+      },
+      {
+        type: 'dispatch_agent',
+        template: 'developer',
+        task: 'no role yet',
+      },
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const role0 = el.shadowRoot?.querySelector('[data-action-effective-role="0"]');
+    expect(role0).toBeTruthy();
+    expect(role0?.textContent).toContain('Effective role:');
+    expect(role0?.textContent).toContain('baseline (installation_default)');
+    expect(role0?.querySelector('input, select, sl-input, sl-select')).toBeNull();
+
+    const role1 = el.shadowRoot?.querySelector('[data-action-effective-role="1"]');
+    expect(role1).toBeNull();
+  });
 });

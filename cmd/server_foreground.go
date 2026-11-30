@@ -4264,6 +4264,10 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	// effective operational settings (including DB rows and SCION_SEED_*
 	// values) have been applied, before any HTTP listener binds.
 	hubSrv.ReconcileStartupAdminBindings(ctx)
+
+	// One-time audited startup backfill for pre-existing installation-token
+	// dispatch_agent triggers with empty agentRole (ptone/scion#9837 §4.1).
+	runTriggerInstallationRoleBackfill(ctx, s, hubSrv)
 	if len(hubSrv.AdminEmails()) == 0 &&
 		strings.TrimSpace(os.Getenv("SCION_SERVER_HUB_ADMINEMAILS")) == "" &&
 		strings.TrimSpace(os.Getenv("SCION_SEED_SERVER_HUB_ADMINEMAILS")) != "" {

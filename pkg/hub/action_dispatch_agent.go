@@ -903,6 +903,16 @@ func (s *Server) authorizeDispatchAgentFire(
 	}, project, nil
 }
 
+// TriggerInstallationRoleFallbackCount returns the number of times
+// dispatchAgentAction.Authorize resolved an empty agentRole on an installation-
+// token trigger via the fire-time installation-ladder fallback (ptone/scion#9837).
+func (s *Server) TriggerInstallationRoleFallbackCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.triggerInstallationRoleFallbackCount.Load()
+}
+
 func (a *dispatchAgentAction) Authorize(
 	ctx context.Context,
 	req hubfire.FireRequest,
@@ -1003,6 +1013,17 @@ func (a *dispatchAgentAction) Authorize(
 				"error", err)
 		}
 		return nil, dispatchAgentRefusalReason(req, err), nil
+	}
+	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger &&
+		payload.AgentRole == "" &&
+		!payload.NoAuth &&
+		effectiveGitHubToken == DispatchAgentGitHubTokenInstallation {
+		s.triggerInstallationRoleFallbackCount.Add(1)
+		slog.Info("Trigger dispatch_agent: resolved empty agentRole via installation-default fire fallback",
+			"trigger_id", req.Authority.DefinitionID,
+			"fire_id", fireID,
+			"project_id", req.ProjectID,
+			"resolved_role", string(resolvedRole.preCapRole))
 	}
 
 	edgeCeiling, edgeProvenance, err := s.fireEffectCeiling(ctx, auth)
@@ -1573,27 +1594,27 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 	candidate := baseSlug
 	for attempt := 0; ; attempt++ {
 		agent, createErr := a.srv.createAgentHeadless(ctx, HeadlessCreate{
-			ProjectID:      req.ProjectID,
-			Authority:      da.auth,
-			Identity:       da.identity,
-			CreatorName:    da.creatorName,
-			EdgeCeiling:    da.edgeCeiling,
-			EdgeProvenance: da.edgeProvenance,
+			ProjectID:       req.ProjectID,
+			Authority:       da.auth,
+			Identity:        da.identity,
+			CreatorName:     da.creatorName,
+			EdgeCeiling:     da.edgeCeiling,
+			EdgeProvenance:  da.edgeProvenance,
 			AgentRole:       AgentRole(da.payload.AgentRole),
 			AgentRoleSource: da.roleSource,
 			NoAuth:          da.payload.NoAuth,
-			resolvedRole:   &resolvedRole,
-			Name:           candidate,
-			Template:       da.payload.Template,
-			Task:           renderedTask,
-			Branch:         renderedBranch,
-			Labels:         maps.Clone(mergedLabels),
-			GitHubToken:    effectiveGitHubToken,
-			EventEnv:       eventEnv,
-			EventFile:      eventFileBytes,
-			Detached:       true,
-			OnCommitTx:     onCommitTx,
-			OnCommitted:    onCommitted,
+			resolvedRole:    &resolvedRole,
+			Name:            candidate,
+			Template:        da.payload.Template,
+			Task:            renderedTask,
+			Branch:          renderedBranch,
+			Labels:          maps.Clone(mergedLabels),
+			GitHubToken:     effectiveGitHubToken,
+			EventEnv:        eventEnv,
+			EventFile:       eventFileBytes,
+			Detached:        true,
+			OnCommitTx:      onCommitTx,
+			OnCommitted:     onCommitted,
 		})
 		if createErr == nil {
 			var agentID string
