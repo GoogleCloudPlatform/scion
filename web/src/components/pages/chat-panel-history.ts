@@ -44,6 +44,7 @@
  * corrective traversal.
  */
 
+import { noteShownEntry } from '../../client/navigation.js';
 import { IN_PAGE_STATE_KEY } from '../../client/route-history.js';
 
 export type ChatPanel = 'left' | 'center' | 'right';
@@ -184,6 +185,7 @@ export class ChatPanelHistory {
         '',
         browserUrl
       );
+      this.noteEntry();
       const pushed: PanelEntry = { panel, below: ['left'], run };
       this.position = pushed;
       return withPanelEntry({}, pushed);
@@ -270,7 +272,12 @@ export class ChatPanelHistory {
     const state = withPanelEntry(this.history.state, entry);
     if (kind === 'push') this.history.pushState(state, '');
     else this.history.replaceState(state, '');
+    this.noteEntry();
     this.position = entry;
+  }
+
+  private noteEntry(): void {
+    if (this.history === window.history) noteShownEntry();
   }
 
   private startTraversal(target: ChatPanel | null): void {

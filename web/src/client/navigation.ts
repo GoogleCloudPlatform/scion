@@ -98,8 +98,8 @@ export function navigateTo(path: string): void {
 }
 
 /**
- * Push a history entry for an app path without rendering anything, e.g. to
- * put back the current page's URL after the user cancels leaving it.
+ * Push a history entry for an app path without rendering anything, e.g. for
+ * in-page tab switches whose URL should be reachable via Back/Forward.
  */
 export function pushUrl(path: string): void {
   window.history.pushState({}, '', browserPath(path));
@@ -117,7 +117,6 @@ export function replaceUrl(path: string): void {
 }
 
 /**
-/**
  * Asked before the router leaves the page on screen; returns true to let it
  * leave (e.g. once the user has confirmed), false to stay.
  */
@@ -131,8 +130,8 @@ let shownEntry: { url: string; state: unknown } | null = null;
 /**
  * Record the current browser URL and history state as the entry on screen,
  * for a vetoed Back/Forward to put back. The router calls it after each URL
- * it writes or renders, and so do the URL helpers here and the terminal
- * workspace's own URL updates.
+ * it writes or renders, and so do the URL helpers here, the terminal
+ * workspace, and the chat panel history.
  */
 export function noteShownEntry(): void {
   shownEntry = {
