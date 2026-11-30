@@ -600,6 +600,9 @@ func (s *Server) handleWorkspaceSyncToFinalize(w http.ResponseWriter, r *http.Re
 			if writeSecretResolutionError(w, err) {
 				return
 			}
+			if writeBrokerRecordReadError(w, err) {
+				return
+			}
 			if writeWorkspaceModeCapabilityError(w, err) {
 				return
 			}
