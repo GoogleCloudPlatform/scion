@@ -44,7 +44,6 @@ func parsePostgresMaxOpenConns(config map[string]string) int {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
 				return n
 			}
-			return 0
 		}
 	}
 	return 0

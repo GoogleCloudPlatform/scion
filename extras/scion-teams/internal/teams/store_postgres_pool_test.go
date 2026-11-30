@@ -62,6 +62,9 @@ func TestParsePostgresMaxOpenConns(t *testing.T) {
 	if got := parsePostgresMaxOpenConns(map[string]string{"database_max_open_conns": "7", "db_max_open_conns": "3"}); got != 7 {
 		t.Fatalf("hub-injected key must take precedence: got %d, want 7", got)
 	}
+	if got := parsePostgresMaxOpenConns(map[string]string{"database_max_open_conns": "bad", "db_max_open_conns": "6"}); got != 6 {
+		t.Fatalf("invalid database_max_open_conns should fall back to db_max_open_conns: got %d, want 6", got)
+	}
 	if got := parsePostgresMaxOpenConns(map[string]string{"database_max_open_conns": "bad"}); got != 0 {
 		t.Fatalf("invalid value = %d, want 0", got)
 	}
