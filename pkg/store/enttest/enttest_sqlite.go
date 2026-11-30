@@ -26,7 +26,7 @@ import (
 // newClient returns an in-memory SQLite-backed client. This is the default
 // build; the Postgres backend lives in enttest_postgres.go behind the
 // `integration` tag.
-func newClient(t *testing.T) *ent.Client { return newSQLiteClient(t) }
+func newClient(t *testing.T, opts ...ent.Option) *ent.Client { return newSQLiteClient(t, opts...) }
 
 // setup/teardown have nothing to do for the SQLite backend.
 func setup()    {}

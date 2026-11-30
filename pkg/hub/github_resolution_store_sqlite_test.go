@@ -27,7 +27,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
-	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/githubresolutioncache"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -135,18 +134,11 @@ func TestGitHubResolutionStore_Put_UpsertUpdatesExistingRow(t *testing.T) {
 // on every dialect, SQLite included.
 func TestGitHubResolutionStore_Put_ConflictTargetInSQL(t *testing.T) {
 	var captured []string
-	// enttest.NewClient takes no ent options, and this test needs ent.Log and
-	// ent.Debug to capture the SQL, so it opens its own database: in-memory,
-	// named after the test, and pinned to one connection like enttest's.
-	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
-	client, err := entc.OpenSQLite(dsn, entc.PoolConfig{MaxOpenConns: 1},
+	client := enttest.NewClient(t,
 		ent.Log(func(args ...any) { captured = append(captured, fmt.Sprint(args...)) }),
-		ent.Debug())
-	require.NoError(t, err)
-	defer client.Close() //nolint:errcheck
-
+		ent.Debug(),
+	)
 	ctx := context.Background()
-	require.NoError(t, entc.AutoMigrate(ctx, client))
 
 	store := NewGitHubResolutionStore(client)
 	entry := GitHubCacheEntry{

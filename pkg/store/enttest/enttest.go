@@ -41,10 +41,12 @@ import (
 )
 
 // NewClient returns a fresh, migrated Ent client for the active backend with
-// cleanup registered on t. See the package doc for backend selection.
-func NewClient(t *testing.T) *ent.Client {
+// cleanup registered on t. Optional ent.Options (such as ent.Debug and
+// ent.Log) are forwarded to the underlying client opener. See the package doc
+// for backend selection.
+func NewClient(t *testing.T, opts ...ent.Option) *ent.Client {
 	t.Helper()
-	return newClient(t)
+	return newClient(t, opts...)
 }
 
 // SQLiteOnlyMarker prefixes the skip message SkipOnPostgres writes. The
@@ -78,11 +80,11 @@ func MainTeardown() { teardown() }
 // integration build when SCION_TEST_POSTGRES_URL is unset. MaxOpenConns is
 // pinned to 1 so the shared-cache in-memory database serializes writes, matching
 // production SQLite behavior.
-func newSQLiteClient(t *testing.T) *ent.Client {
+func newSQLiteClient(t *testing.T, opts ...ent.Option) *ent.Client {
 	t.Helper()
 	// Diag runs every store test through the transaction diagnostics
 	// wrapper, as in production (output discarded).
-	client, err := entc.OpenSQLite("file:"+t.Name()+"?mode=memory&cache=shared", entc.PoolConfig{MaxOpenConns: 1, Diag: txdiag.QuietConfig()})
+	client, err := entc.OpenSQLite("file:"+t.Name()+"?mode=memory&cache=shared", entc.PoolConfig{MaxOpenConns: 1, Diag: txdiag.QuietConfig()}, opts...)
 	if err != nil {
 		t.Fatalf("open sqlite ent client: %v", err)
 	}

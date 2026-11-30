@@ -17,6 +17,8 @@ package memsqliteguard
 import (
 	"io/fs"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -35,15 +37,92 @@ func skipDir(name string) bool {
 		name == "testdata" || name == "vendor" || name == "node_modules"
 }
 
-func readRepoGoFiles(t *testing.T) map[string][]byte {
+// skipPath reports whether any directory component of a slash-separated path
+// should be skipped by skipDir.
+func skipPath(slashPath string) bool {
+	dir := path.Dir(slashPath)
+	if dir == "." {
+		return false
+	}
+	for _, seg := range strings.Split(dir, "/") {
+		if skipDir(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+// envWithoutGit returns os.Environ() with GIT_* variables removed so git
+// subprocesses targeting a test directory are not redirected by outer git env.
+func envWithoutGit() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "GIT_") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// gitTrackedGoFiles lists tracked *.go files under root via `git ls-files -z`.
+// It returns (nil, false) when root is not a git worktree root (no .git file or
+// directory), git is unavailable, or git ls-files fails. Checking for .git in
+// root prevents git from climbing into an enclosing repository (for example
+// when TMPDIR or an exported tree lives inside another checkout).
+func gitTrackedGoFiles(root string) ([]string, bool) {
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		return nil, false
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		return nil, false
+	}
+	cmd := exec.Command("git", "-C", root, "ls-files", "-z", "--", "*.go")
+	cmd.Env = envWithoutGit()
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, false
+	}
+	var paths []string
+	for _, entry := range strings.Split(string(out), "\x00") {
+		if entry != "" {
+			paths = append(paths, entry)
+		}
+	}
+	return paths, true
+}
+
+// readRepoGoFiles reads Go source files under root. Inside a git worktree it
+// reads only tracked files via `git ls-files` so untracked scratch .go files
+// (which may have syntax errors) do not fail the guard locally; outside a git
+// worktree it falls back to walking root.
+func readRepoGoFiles(t *testing.T, root string) (map[string][]byte, bool) {
 	t.Helper()
 	files := map[string][]byte{}
-	err := filepath.WalkDir(repoRoot, func(p string, d fs.DirEntry, err error) error {
+	if tracked, ok := gitTrackedGoFiles(root); ok {
+		for _, rel := range tracked {
+			if skipPath(rel) {
+				continue
+			}
+			fullPath := filepath.Join(root, filepath.FromSlash(rel))
+			data, err := os.ReadFile(fullPath)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				t.Fatal(err)
+			}
+			files[rel] = data
+		}
+		return files, true
+	}
+
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if p != repoRoot && skipDir(d.Name()) {
+			if p != root && skipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -51,7 +130,7 @@ func readRepoGoFiles(t *testing.T) map[string][]byte {
 		if !strings.HasSuffix(p, ".go") {
 			return nil
 		}
-		rel, err := filepath.Rel(repoRoot, p)
+		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
@@ -65,7 +144,7 @@ func readRepoGoFiles(t *testing.T) map[string][]byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return files
+	return files, false
 }
 
 // TestRepoMemorySQLiteOpensArePinned is the repository-wide guard: every
@@ -73,12 +152,11 @@ func readRepoGoFiles(t *testing.T) map[string][]byte {
 // opens private in-memory databases only through
 // hubtestutil.OpenTestMemorySQLite. See the package doc for the rules.
 func TestRepoMemorySQLiteOpensArePinned(t *testing.T) {
-	files := readRepoGoFiles(t)
+	files, _ := readRepoGoFiles(t, repoRoot)
 	// The sanctioned hub helper must be in the scan; if it is not, the walk
 	// started in the wrong place and a clean result would mean nothing.
-	const helper = "pkg/hub/internal/hubtestutil/memsqlite.go"
-	if _, ok := files[helper]; !ok {
-		t.Fatalf("%s not found under %s; the guard is not scanning the repository", helper, repoRoot)
+	if _, ok := files[SanctionedHubOpenerFile]; !ok {
+		t.Fatalf("%s not found under %s; the guard is not scanning the repository", SanctionedHubOpenerFile, repoRoot)
 	}
 	findings, stats, err := Scan(files)
 	if err != nil {
@@ -182,11 +260,20 @@ func good(name string, pool entc.PoolConfig) {
 }
 `,
 		// Rule hub-raw: pkg/hub subpackages too, and only the sanctioned
-		// helper may open a private in-memory database, pinned or not.
-		"pkg/hub/internal/hubtestutil/probe.go": `package hubtestutil
+		// receiverless helper in pkg/hub/internal/hubtestutil/memsqlite.go may
+		// open a private in-memory database, pinned or not.
+		"pkg/hub/internal/hubtestutil/memsqlite.go": `package hubtestutil
 ` + common + `
 func OpenTestMemorySQLite() *sql.DB {
 	db, _ := sql.Open("sqlite", ":memory:?_timezone=UTC")
+	db.SetMaxOpenConns(1)
+	return db
+}
+
+type helperType struct{}
+
+func (helperType) OpenTestMemorySQLite() *sql.DB {
+	db, _ := sql.Open("sqlite", ":memory:?_timezone=UTC") // want hub-raw
 	db.SetMaxOpenConns(1)
 	return db
 }
@@ -197,8 +284,24 @@ func other() {
 	_, _ = entc.OpenSQLite("file:x?mode=memory&cache=shared", entc.PoolConfig{MaxOpenConns: 1})
 }
 `,
+		// Same function name in a sibling file under hubtestutil is NOT exempt.
+		"pkg/hub/internal/hubtestutil/probe.go": `package hubtestutil
+` + common + `
+func OpenTestMemorySQLite() *sql.DB {
+	db, _ := sql.Open("sqlite", ":memory:?_timezone=UTC") // want hub-raw
+	db.SetMaxOpenConns(1)
+	return db
+}
+`,
+		// Same function name elsewhere under pkg/hub is NOT exempt.
 		"pkg/hub/probe_test.go": `package hub
 ` + common + `
+func OpenTestMemorySQLite() *sql.DB {
+	db, _ := sql.Open("sqlite", ":memory:") // want hub-raw
+	db.SetMaxOpenConns(1)
+	return db
+}
+
 func openTestMemorySQLite() { _, _ = sql.Open("sqlite", ":memory:") } // want unpinned hub-raw
 `,
 		// Inside package entc, OpenSQLite is called unqualified.
@@ -248,4 +351,136 @@ func probe() { _, _ = sql.Open("sqlite", ":memory:") }
 	if stats.Files != len(files) || stats.MemoryOpens == 0 {
 		t.Fatalf("stats = %+v, want %d files and some memory opens", stats, len(files))
 	}
+}
+
+func TestReadRepoGoFiles_TrackedOnlyAndFallback(t *testing.T) {
+	writeFile := func(t *testing.T, root, rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const cleanGo = "package ok\n\nfunc f() {}\n"
+	const unpinnedGo = "package bad\n\nimport \"database/sql\"\n\nfunc f() { _, _ = sql.Open(\"sqlite\", \":memory:\") }\n"
+	const brokenGo = "package broken\n\nfunc (\n"
+
+	t.Run("git_ignores_untracked_syntax_error_and_catches_tracked", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not available in PATH")
+		}
+		tmpRepo := t.TempDir()
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-C", tmpRepo}, args...)...)
+			cmd.Env = envWithoutGit()
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+
+		runGit("init", "-q")
+		writeFile(t, tmpRepo, "pkg/ok/ok.go", cleanGo)
+		runGit("add", "pkg/ok/ok.go")
+
+		// Tracked files under skipped directories (testdata) must be excluded.
+		writeFile(t, tmpRepo, "pkg/ok/testdata/broken.go", brokenGo)
+		runGit("add", "pkg/ok/testdata/broken.go")
+
+		// Untracked scratch files — both syntactically invalid and unpinned —
+		// must not fail the guard when git ls-files is active.
+		writeFile(t, tmpRepo, "scratch_broken.go", brokenGo)
+		writeFile(t, tmpRepo, "pkg/other/scratch_unpinned.go", unpinnedGo)
+
+		files, usedGit := readRepoGoFiles(t, tmpRepo)
+		if !usedGit {
+			t.Fatal("expected git ls-files path in git repository")
+		}
+		if len(files) != 1 || string(files["pkg/ok/ok.go"]) != cleanGo {
+			t.Fatalf("unexpected tracked file set: %v", files)
+		}
+		findings, _, err := Scan(files)
+		if err != nil {
+			t.Fatalf("Scan failed: %v", err)
+		}
+		if len(findings) != 0 {
+			t.Fatalf("expected 0 findings, got %v", findings)
+		}
+
+		// Once a bad file is tracked, the guard must catch it.
+		writeFile(t, tmpRepo, "pkg/other/bad.go", unpinnedGo)
+		runGit("add", "pkg/other/bad.go")
+
+		files, usedGit = readRepoGoFiles(t, tmpRepo)
+		if !usedGit {
+			t.Fatal("expected git ls-files path in git repository")
+		}
+		findings, _, err = Scan(files)
+		if err != nil {
+			t.Fatalf("Scan failed: %v", err)
+		}
+		if len(findings) != 1 || findings[0].File != "pkg/other/bad.go" || findings[0].Rule != RuleUnpinned {
+			t.Fatalf("expected 1 %s finding in pkg/other/bad.go, got %v", RuleUnpinned, findings)
+		}
+
+		// A tracked file deleted from disk (not yet git-rm'd) must not fail readRepoGoFiles.
+		if err := os.Remove(filepath.Join(tmpRepo, "pkg", "other", "bad.go")); err != nil {
+			t.Fatal(err)
+		}
+		files, usedGit = readRepoGoFiles(t, tmpRepo)
+		if !usedGit {
+			t.Fatal("expected git ls-files path in git repository")
+		}
+		if _, ok := files["pkg/other/bad.go"]; ok {
+			t.Fatal("deleted tracked file should not be present in returned map")
+		}
+	})
+
+	t.Run("fallback_walks_tree_outside_git_repo", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		writeFile(t, tmpDir, "pkg/other/bad.go", unpinnedGo)
+		writeFile(t, tmpDir, ".scratch/broken.go", brokenGo)
+
+		files, usedGit := readRepoGoFiles(t, tmpDir)
+		if usedGit {
+			t.Fatal("expected WalkDir fallback outside a git repository")
+		}
+		findings, _, err := Scan(files)
+		if err != nil {
+			t.Fatalf("Scan failed: %v", err)
+		}
+		if len(findings) != 1 || findings[0].File != "pkg/other/bad.go" || findings[0].Rule != RuleUnpinned {
+			t.Fatalf("expected 1 %s finding in pkg/other/bad.go, got %v", RuleUnpinned, findings)
+		}
+	})
+
+	t.Run("fallback_walks_nested_untracked_dir_inside_outer_git_repo", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not available in PATH")
+		}
+		outer := t.TempDir()
+		cmd := exec.Command("git", "-C", outer, "init", "-q")
+		cmd.Env = envWithoutGit()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v\n%s", err, out)
+		}
+		nested := filepath.Join(outer, "nested-export")
+		writeFile(t, nested, "pkg/other/bad.go", unpinnedGo)
+
+		files, usedGit := readRepoGoFiles(t, nested)
+		if usedGit {
+			t.Fatal("expected WalkDir fallback when root has no .git even inside an outer git repo")
+		}
+		findings, _, err := Scan(files)
+		if err != nil {
+			t.Fatalf("Scan failed: %v", err)
+		}
+		if len(findings) != 1 || findings[0].File != "pkg/other/bad.go" || findings[0].Rule != RuleUnpinned {
+			t.Fatalf("expected 1 %s finding in pkg/other/bad.go, got %v", RuleUnpinned, findings)
+		}
+	})
 }
