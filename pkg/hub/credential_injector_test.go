@@ -232,9 +232,6 @@ func TestCredentialInjectorRegistry_FailureIsolationAndOrder(t *testing.T) {
 	assert.Equal(t, "val", req.ResolvedEnv["THIRD_SECRET"])
 	assert.Equal(t, api.EnvKindSecretInjected, req.EnvClassifications["THIRD_SECRET"])
 
-	assert.Equal(t, "first-own-token", res.OwnProjectToken("first"))
-	assert.Empty(t, res.OwnProjectToken("failing"), "failed injector's OwnProjectToken must be discarded")
-	assert.Equal(t, "third-own-token", res.OwnProjectToken("third"))
 	assert.Equal(t, []string{"first-own-token", "third-own-token"}, res.ProjectBoundTokens(),
 		"ProjectBoundTokens must return non-empty own-project tokens in registration order, excluding failed injectors")
 
@@ -553,7 +550,6 @@ func TestGitHubCredentialInjector_MatchesDeliverGitHubToken(t *testing.T) {
 			}
 			assert.Equal(t, gotDirectSecrets, injReq.ResolvedSecrets, "ResolvedSecrets mismatch")
 			assert.Equal(t, gotDirectAsNeeded, injReq.AvailableAsNeededKeys, "AvailableAsNeededKeys mismatch")
-			assert.Equal(t, gotDirectToken, injRes.OwnProjectToken(githubCredentialProvider), "OwnProjectToken mismatch")
 			if gotDirectToken == "" {
 				assert.Empty(t, injRes.ProjectBoundTokens(), "ProjectBoundTokens mismatch")
 			} else {
@@ -562,7 +558,11 @@ func TestGitHubCredentialInjector_MatchesDeliverGitHubToken(t *testing.T) {
 			assert.Equal(t, directLog.String(), injLog.String(), "log output mismatch")
 
 			// Spot-check expected outcome for the scenario.
-			assert.Equal(t, tc.wantOwnToken, injRes.OwnProjectToken(githubCredentialProvider))
+			if tc.wantOwnToken == "" {
+				assert.Empty(t, injRes.ProjectBoundTokens())
+			} else {
+				assert.Equal(t, []string{tc.wantOwnToken}, injRes.ProjectBoundTokens())
+			}
 			assert.Equal(t, tc.wantEnvVal, injReq.ResolvedEnv[tc.wantEnvKey])
 		})
 	}

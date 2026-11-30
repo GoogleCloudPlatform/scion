@@ -65,20 +65,9 @@ type CredentialInjectionRequest struct {
 // CredentialInjectionRunResult aggregates provider-neutral outputs across all
 // registered CredentialInjectors for a single dispatch.
 type CredentialInjectionRunResult struct {
-	// OwnProjectTokens maps each provider key to the non-empty OwnProjectToken
-	// returned by that provider's injector, if any.
-	OwnProjectTokens map[string]string
 	// projectBoundTokens holds all non-empty OwnProjectToken values in
 	// deterministic injector registration order.
 	projectBoundTokens []string
-}
-
-// OwnProjectToken returns the own-project token reported by provider, or "".
-func (r CredentialInjectionRunResult) OwnProjectToken(provider string) string {
-	if r.OwnProjectTokens == nil {
-		return ""
-	}
-	return r.OwnProjectTokens[provider]
 }
 
 // ProjectBoundTokens returns all non-empty own-project tokens reported by
@@ -231,10 +220,6 @@ func (r *credentialInjectorRegistry) Run(ctx context.Context, d *HTTPAgentDispat
 			continue
 		}
 		if res.OwnProjectToken != "" {
-			if result.OwnProjectTokens == nil {
-				result.OwnProjectTokens = make(map[string]string, 1)
-			}
-			result.OwnProjectTokens[provider] = res.OwnProjectToken
 			result.projectBoundTokens = append(result.projectBoundTokens, res.OwnProjectToken)
 		}
 	}
