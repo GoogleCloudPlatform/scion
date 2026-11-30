@@ -3587,6 +3587,9 @@ func wireHubCoreMetrics(hubSrv *hub.Server, mp metric.MeterProvider) dbmetrics.R
 	if err := hubSrv.RegisterConversionPlanMetrics(mp); err != nil {
 		log.Printf("WARNING: hub conversion plan metrics disabled: %v", err)
 	}
+	if err := hubSrv.RegisterTriggerInstallationRoleFallbackMetrics(mp); err != nil {
+		log.Printf("WARNING: hub trigger installation role fallback metrics disabled: %v", err)
+	}
 	if err := hubSrv.RegisterRuntimeOrphanMetrics(mp); err != nil {
 		log.Printf("WARNING: hub runtime orphan metrics disabled: %v", err)
 	}
@@ -4047,6 +4050,10 @@ func initHubServer(ctx context.Context, cfg *config.GlobalConfig, s store.Store,
 		return nil, fmt.Errorf("operational settings init failed after retries (driver=%s): %w",
 			cfg.Database.Driver, err)
 	}
+	// One-time audited startup backfill for pre-existing installation-token
+	// dispatch_agent triggers with empty agentRole and legacy explicit roles
+	// with empty agentRoleSource (ptone/scion#9837 §4.1, R1, N1).
+	runTriggerInstallationRoleBackfill(ctx, s, hubSrv)
 	// Test admin tier G8, second half: no federation in the stored
 	// operational settings either.
 	if err := hubSrv.VerifyTestAdminFederationOff(); err != nil {
@@ -4264,10 +4271,6 @@ func initOperationalSettings(ctx context.Context, cfg *config.GlobalConfig, hubS
 	// effective operational settings (including DB rows and SCION_SEED_*
 	// values) have been applied, before any HTTP listener binds.
 	hubSrv.ReconcileStartupAdminBindings(ctx)
-
-	// One-time audited startup backfill for pre-existing installation-token
-	// dispatch_agent triggers with empty agentRole (ptone/scion#9837 §4.1).
-	runTriggerInstallationRoleBackfill(ctx, s, hubSrv)
 	if len(hubSrv.AdminEmails()) == 0 &&
 		strings.TrimSpace(os.Getenv("SCION_SERVER_HUB_ADMINEMAILS")) == "" &&
 		strings.TrimSpace(os.Getenv("SCION_SEED_SERVER_HUB_ADMINEMAILS")) != "" {

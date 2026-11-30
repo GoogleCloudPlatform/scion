@@ -1166,10 +1166,26 @@ func TestTriggerUpdate_GithubTokenChangeClearsOnlyNonExplicitAgentRole(t *testin
 		assert.Empty(t, patch.Action.AgentRoleSource)
 	})
 
+	t.Run("ladder_role_cleared_for_reresolution", func(t *testing.T) {
+		patch := runCase(t, "full", "ladder")
+		require.NotNil(t, patch.Action)
+		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
+		assert.Empty(t, patch.Action.AgentRole)
+		assert.Empty(t, patch.Action.AgentRoleSource)
+	})
+
 	t.Run("explicit_role_preserved_across_token_change", func(t *testing.T) {
 		patch := runCase(t, "readonly", "explicit")
 		require.NotNil(t, patch.Action)
 		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
 		assert.Equal(t, "readonly", patch.Action.AgentRole)
+	})
+
+	t.Run("legacy_explicit_role_with_empty_source_preserved", func(t *testing.T) {
+		patch := runCase(t, "readonly", "")
+		require.NotNil(t, patch.Action)
+		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
+		assert.Equal(t, "readonly", patch.Action.AgentRole,
+			"legacy explicit role with empty agentRoleSource must survive --github-token change")
 	})
 }

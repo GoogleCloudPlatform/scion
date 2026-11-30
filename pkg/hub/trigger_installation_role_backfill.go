@@ -99,19 +99,45 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 		return p, nil
 	}
 
-	resolveAction := func(tr *store.Trigger, rawPayload string, proj *store.Project) (updatedPayload string, role AgentRole, changed bool, skipReason string) {
+	resolveAction := func(tr *store.Trigger, rawPayload string, proj *store.Project) (updatedPayload string, role AgentRole, source string, changed bool, skipReason string) {
 		var p DispatchAgentEventPayload
 		if err := json.Unmarshal([]byte(rawPayload), &p); err != nil {
-			return rawPayload, "", false, "invalid_payload"
+			return rawPayload, "", "", false, "invalid_payload"
 		}
-		if p.NoAuth || p.AgentRole != "" {
-			return rawPayload, "", false, ""
+		// Legacy explicit roles (non-empty agentRole or noAuth with empty
+		// agentRoleSource) are stamped to "explicit" so empty source disappears
+		// across all dispatch_agent rules (ptone/scion#9837 R1).
+		if p.NoAuth {
+			if p.AgentRoleSource != "" {
+				return rawPayload, "", "", false, ""
+			}
+			p.AgentRoleSource = AgentRoleSourceExplicit
+			encoded, err := json.Marshal(p)
+			if err != nil {
+				return rawPayload, "", "", false, "marshal_error"
+			}
+			effective := AgentRole(p.AgentRole)
+			if effective == "" {
+				effective = AgentRoleNone
+			}
+			return string(encoded), effective, AgentRoleSourceExplicit, true, ""
+		}
+		if p.AgentRole != "" {
+			if p.AgentRoleSource != "" {
+				return rawPayload, "", "", false, ""
+			}
+			p.AgentRoleSource = AgentRoleSourceExplicit
+			encoded, err := json.Marshal(p)
+			if err != nil {
+				return rawPayload, "", "", false, "marshal_error"
+			}
+			return string(encoded), AgentRole(p.AgentRole), AgentRoleSourceExplicit, true, ""
 		}
 		if resolveEffectiveDispatchGitHubToken(p.GithubToken, tr.SourceKind) != DispatchAgentGitHubTokenInstallation {
-			return rawPayload, "", false, ""
+			return rawPayload, "", "", false, ""
 		}
 		if proj == nil {
-			return rawPayload, "", false, "project_not_found"
+			return rawPayload, "", "", false, "project_not_found"
 		}
 
 		preCap := minRole(s.projectDefaultInstallationAgentRole(proj), s.effectiveMaxAgentRole(proj))
@@ -123,7 +149,7 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 		if tr.AuthorityCeiling.Kind != store.EffectCeilingUnrecorded {
 			capped, _, fits := childRoleWithinCeiling(tr.AuthorityCeiling, preCap, false)
 			if !fits {
-				return rawPayload, "", false, "ceiling_no_usable_role"
+				return rawPayload, "", "", false, "ceiling_no_usable_role"
 			}
 			effectiveRole = capped
 		}
@@ -132,9 +158,9 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 		p.AgentRoleSource = AgentRoleSourceInstallationDefault
 		encoded, err := json.Marshal(p)
 		if err != nil {
-			return rawPayload, "", false, "marshal_error"
+			return rawPayload, "", "", false, "marshal_error"
 		}
-		return string(encoded), effectiveRole, true, ""
+		return string(encoded), effectiveRole, AgentRoleSourceInstallationDefault, true, ""
 	}
 
 	cursor := ""
@@ -166,7 +192,6 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 			var (
 				mask           store.TriggerFieldMask
 				updatedActions []triggerInstallationRoleBackfillAuditAction
-				skipReason     string
 			)
 
 			if len(tr.Actions) > 0 {
@@ -180,9 +205,12 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 					if pErr != nil {
 						return res, fmt.Errorf("load project %q for trigger %q: %w", tr.ProjectID, tr.ID, pErr)
 					}
-					nextPayload, role, changed, sr := resolveAction(&tr, act.Payload, proj)
+					nextPayload, role, roleSource, changed, sr := resolveAction(&tr, act.Payload, proj)
 					if sr != "" {
-						skipReason = sr
+						res.Skipped = append(res.Skipped, TriggerInstallationRoleBackfillSkip{
+							TriggerID: tr.ID,
+							Reason:    sr,
+						})
 						continue
 					}
 					if changed {
@@ -190,7 +218,7 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 						updatedActions = append(updatedActions, triggerInstallationRoleBackfillAuditAction{
 							ActionIndex:     idx,
 							AgentRole:       string(role),
-							AgentRoleSource: AgentRoleSourceInstallationDefault,
+							AgentRoleSource: roleSource,
 						})
 					}
 				}
@@ -203,27 +231,24 @@ func (s *Server) BackfillInstallationTriggerAgentRoles(ctx context.Context) (Tri
 				if pErr != nil {
 					return res, fmt.Errorf("load project %q for trigger %q: %w", tr.ProjectID, tr.ID, pErr)
 				}
-				nextPayload, role, changed, sr := resolveAction(&tr, tr.ActionPayload, proj)
+				nextPayload, role, roleSource, changed, sr := resolveAction(&tr, tr.ActionPayload, proj)
 				if sr != "" {
-					skipReason = sr
+					res.Skipped = append(res.Skipped, TriggerInstallationRoleBackfillSkip{
+						TriggerID: tr.ID,
+						Reason:    sr,
+					})
 				} else if changed {
 					tr.ActionPayload = nextPayload
 					mask.ActionPayload = true
 					updatedActions = append(updatedActions, triggerInstallationRoleBackfillAuditAction{
 						ActionIndex:     0,
 						AgentRole:       string(role),
-						AgentRoleSource: AgentRoleSourceInstallationDefault,
+						AgentRoleSource: roleSource,
 					})
 				}
 			}
 
 			if len(updatedActions) == 0 {
-				if skipReason != "" {
-					res.Skipped = append(res.Skipped, TriggerInstallationRoleBackfillSkip{
-						TriggerID: tr.ID,
-						Reason:    skipReason,
-					})
-				}
 				continue
 			}
 

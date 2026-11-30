@@ -166,6 +166,7 @@ type headlessResolvedRole struct {
 	preCapRole        AgentRole
 	roleExplicit      bool
 	parentMessageMode string
+	capSource         string
 }
 
 func headlessDispatchKindLabel(kind string) string {
@@ -298,7 +299,8 @@ func (s *Server) resolveHeadlessPreCapRole(
 	requestedRole AgentRole,
 	noAuth bool,
 ) (preCapRole AgentRole, roleExplicit bool, parentMessageMode string, err error) {
-	return s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, "")
+	preCapRole, roleExplicit, parentMessageMode, _, err = s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, "", "")
+	return preCapRole, roleExplicit, parentMessageMode, err
 }
 
 func (s *Server) resolveHeadlessPreCapRoleForToken(
@@ -308,13 +310,16 @@ func (s *Server) resolveHeadlessPreCapRoleForToken(
 	requestedRole AgentRole,
 	noAuth bool,
 	githubToken string,
-) (preCapRole AgentRole, roleExplicit bool, parentMessageMode string, err error) {
+	roleSource string,
+) (preCapRole AgentRole, roleExplicit bool, parentMessageMode string, capSource string, err error) {
 	isInstallation := githubToken == DispatchAgentGitHubTokenInstallation
+	isDefaulted := !noAuth && (roleSource == AgentRoleSourceInstallationDefault || roleSource == AgentRoleSourceLadder)
+	projMaxOnly := projectMaxAgentRole(project)
 	var projectMax AgentRole
-	if isInstallation {
+	if isInstallation || isDefaulted {
 		projectMax = s.effectiveMaxAgentRole(project)
 	} else {
-		projectMax = projectMaxAgentRole(project)
+		projectMax = projMaxOnly
 	}
 	defaultAgentRole := s.projectDefaultAgentRole(project)
 	if isInstallation {
@@ -322,13 +327,15 @@ func (s *Server) resolveHeadlessPreCapRoleForToken(
 	}
 	if requestedRole != "" {
 		if !ValidAgentRole(requestedRole) {
-			return "", false, "", fmt.Errorf("invalid agent role %q", requestedRole)
+			return "", false, "", "", fmt.Errorf("invalid agent role %q", requestedRole)
 		}
-		roleExplicit = true
+		if !isDefaulted {
+			roleExplicit = true
+		}
 	}
 	if noAuth {
 		if requestedRole != "" && requestedRole != AgentRoleNone {
-			return "", false, "", fmt.Errorf("cannot request agent role %q together with noAuth", requestedRole)
+			return "", false, "", "", fmt.Errorf("cannot request agent role %q together with noAuth", requestedRole)
 		}
 		requestedRole = AgentRoleNone
 		roleExplicit = true
@@ -337,7 +344,7 @@ func (s *Server) resolveHeadlessPreCapRoleForToken(
 	if auth.PrincipalKind == store.DelegationPrincipalAgent {
 		parentRole, msgMode := s.fireParentAgentRoleCeiling(ctx, auth)
 		parentMessageMode = msgMode
-		if !roleExplicit {
+		if !roleExplicit && requestedRole == "" {
 			if isInstallation {
 				requestedRole = minRole(defaultAgentRole, parentRole)
 			} else {
@@ -345,21 +352,40 @@ func (s *Server) resolveHeadlessPreCapRoleForToken(
 			}
 		}
 		if roleExplicit && CompareRoles(requestedRole, parentRole) > 0 {
-			return "", false, "", fmt.Errorf("cannot grant sub-agent role %q: parent agent role is %q", requestedRole, parentRole)
+			return "", false, "", "", fmt.Errorf("cannot grant sub-agent role %q: parent agent role is %q", requestedRole, parentRole)
 		}
 		if roleExplicit && CompareRoles(requestedRole, projectMax) > 0 {
-			return "", false, "", fmt.Errorf("cannot grant agent role %q: project maximum is %q", requestedRole, projectMax)
+			return "", false, "", "", fmt.Errorf("cannot grant agent role %q: project maximum is %q", requestedRole, projectMax)
 		}
-		return minRole(requestedRole, parentRole, projectMax), roleExplicit, parentMessageMode, nil
+		capped := minRole(requestedRole, parentRole, projectMax)
+		if isDefaulted && CompareRoles(capped, requestedRole) < 0 {
+			switch {
+			case CompareRoles(parentRole, projectMax) < 0 && CompareRoles(parentRole, requestedRole) < 0:
+				capSource = "parent_agent"
+			case CompareRoles(projMaxOnly, requestedRole) < 0 && CompareRoles(projMaxOnly, projectMax) <= 0:
+				capSource = "project_max"
+			default:
+				capSource = "hub_max"
+			}
+		}
+		return capped, roleExplicit, parentMessageMode, capSource, nil
 	}
 
-	if !roleExplicit {
+	if !roleExplicit && requestedRole == "" {
 		requestedRole = defaultAgentRole
 	}
 	if roleExplicit && CompareRoles(requestedRole, projectMax) > 0 {
-		return "", false, "", fmt.Errorf("cannot grant agent role %q: project maximum is %q", requestedRole, projectMax)
+		return "", false, "", "", fmt.Errorf("cannot grant agent role %q: project maximum is %q", requestedRole, projectMax)
 	}
-	return minRole(requestedRole, projectMax), roleExplicit, "", nil
+	capped := minRole(requestedRole, projectMax)
+	if isDefaulted && CompareRoles(capped, requestedRole) < 0 {
+		if CompareRoles(projMaxOnly, requestedRole) < 0 && CompareRoles(projMaxOnly, projectMax) <= 0 {
+			capSource = "project_max"
+		} else {
+			capSource = "hub_max"
+		}
+	}
+	return capped, roleExplicit, "", capSource, nil
 }
 
 // createAgentHeadless creates and starts an agent non-interactively under
@@ -469,12 +495,16 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	preCapRole := hc.resolvedRole.preCapRole
 	roleExplicit := hc.resolvedRole.roleExplicit
 	parentMessageMode := hc.resolvedRole.parentMessageMode
+	roleCapSource := hc.resolvedRole.capSource
 	fireID := hc.Authority.Recorded.FireID
 	childRole, cause, fits := childRoleWithinCeiling(
 		uatHopEffectCeiling(edgeProvenance.SourcePrincipalKind, edgeProvenance.SourcePrincipalID, edgeProvenance, edgeCeiling),
 		preCapRole,
 		roleExplicit,
 	)
+	if fits && CompareRoles(childRole, preCapRole) < 0 {
+		roleCapSource = "delegation_ceiling"
+	}
 	if !fits {
 		slog.Warn("Scheduler: headless agent create denied by recorded authority ceiling",
 			"eventID", fireID,
@@ -789,6 +819,14 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		}
 		if hc.AgentRoleSource != "" {
 			summary["agent_role_source"] = hc.AgentRoleSource
+		}
+		isDefaulted := hc.AgentRoleSource == AgentRoleSourceInstallationDefault || hc.AgentRoleSource == AgentRoleSourceLadder
+		if isDefaulted && hc.AgentRole != "" && CompareRoles(childRole, hc.AgentRole) < 0 {
+			summary["agent_role_effective"] = string(childRole)
+			summary["agent_role_capped"] = true
+			if roleCapSource != "" {
+				summary["agent_role_cap_source"] = roleCapSource
+			}
 		}
 		if summaryBytes, mErr := json.Marshal(summary); mErr == nil {
 			scheduledDispatchAudit.AfterSummary = string(summaryBytes)

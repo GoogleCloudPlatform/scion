@@ -529,3 +529,79 @@ describe('github.comment via registerActionEditor in ScionTriggerActionEditor (M
     expect(getActionEditor(GITHUB_COMMENT_ACTION_TYPE)).toBeUndefined();
   });
 });
+
+describe('setActionGitHubToken — agentRoleSource preservation (ptone/scion#9837)', () => {
+  it('preserves legacy explicit agentRole with empty agentRoleSource on token switch', async () => {
+    const { setActionGitHubToken } = await import('./types.js');
+    const action: TriggerActionSpec = {
+      type: 'dispatch_agent',
+      template: 'developer',
+      task: 'review',
+      githubToken: 'installation',
+      agentRole: 'readonly',
+    };
+    const next = setActionGitHubToken(action, 'user_preferred');
+    expect(next.githubToken).toBe('user_preferred');
+    expect(next.agentRole).toBe('readonly');
+  });
+
+  it('preserves explicit agentRole on token switch', async () => {
+    const { setActionGitHubToken } = await import('./types.js');
+    const action: TriggerActionSpec = {
+      type: 'dispatch_agent',
+      template: 'developer',
+      task: 'review',
+      githubToken: 'installation',
+      agentRole: 'readonly',
+      agentRoleSource: 'explicit',
+    };
+    const next = setActionGitHubToken(action, 'user_preferred');
+    expect(next.githubToken).toBe('user_preferred');
+    expect(next.agentRole).toBe('readonly');
+    expect(next.agentRoleSource).toBe('explicit');
+  });
+
+  it('clears installation_default and ladder agentRole on token switch', async () => {
+    const { setActionGitHubToken } = await import('./types.js');
+    const instAction: TriggerActionSpec = {
+      type: 'dispatch_agent',
+      template: 'developer',
+      task: 'review',
+      githubToken: 'installation',
+      agentRole: 'baseline',
+      agentRoleSource: 'installation_default',
+    };
+    const nextFromInst = setActionGitHubToken(instAction, 'user_preferred');
+    expect(nextFromInst.githubToken).toBe('user_preferred');
+    expect(nextFromInst.agentRole).toBeUndefined();
+    expect(nextFromInst.agentRoleSource).toBeUndefined();
+
+    const ladderAction: TriggerActionSpec = {
+      type: 'dispatch_agent',
+      template: 'developer',
+      task: 'review',
+      githubToken: 'user_preferred',
+      agentRole: 'full',
+      agentRoleSource: 'ladder',
+    };
+    const nextFromLadder = setActionGitHubToken(ladderAction, 'installation');
+    expect(nextFromLadder.githubToken).toBe('installation');
+    expect(nextFromLadder.agentRole).toBeUndefined();
+    expect(nextFromLadder.agentRoleSource).toBeUndefined();
+  });
+
+  it('keeps installation_default role when token value is unchanged', async () => {
+    const { setActionGitHubToken } = await import('./types.js');
+    const action: TriggerActionSpec = {
+      type: 'dispatch_agent',
+      template: 'developer',
+      task: 'review',
+      githubToken: 'installation',
+      agentRole: 'baseline',
+      agentRoleSource: 'installation_default',
+    };
+    const next = setActionGitHubToken(action, 'installation');
+    expect(next.agentRole).toBe('baseline');
+    expect(next.agentRoleSource).toBe('installation_default');
+  });
+});

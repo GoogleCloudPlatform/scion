@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
+	"go.opentelemetry.io/otel/metric"
 )
 
 const (
@@ -285,9 +286,6 @@ func (a *dispatchAgentAction) validateForAuthoring(
 		}
 	}
 
-	// Never trust client-supplied agentRoleSource; the hub always derives and stores it.
-	payload.AgentRoleSource = ""
-
 	// AgentRole syntax validation (§5.1, rev 2.2).
 	if payload.AgentRole != "" && !ValidAgentRole(AgentRole(payload.AgentRole)) {
 		return "", &dispatchAgentValidationError{
@@ -471,6 +469,18 @@ func (a *dispatchAgentAction) validateForAuthoring(
 				return "", err
 			}
 		}
+	}
+
+	// O1 (§4.6): on PATCH, if the stored role came from a default ladder
+	// (installation_default or ladder), the submitted role echoes that stored
+	// role verbatim, and githubToken changed, treat the role as omitted so it
+	// re-resolves against the new token mode rather than sticking as explicit.
+	if !payload.NoAuth && opts.prevPayload != nil &&
+		(opts.prevPayload.AgentRoleSource == AgentRoleSourceInstallationDefault ||
+			opts.prevPayload.AgentRoleSource == AgentRoleSourceLadder) &&
+		payload.AgentRole == opts.prevPayload.AgentRole &&
+		payload.GithubToken != opts.prevPayload.GithubToken {
+		payload.AgentRole = ""
 	}
 
 	// Caller authority, standing, role capping, and UAT-hop ceiling (§5.1, ptone/scion#9837).
@@ -696,7 +706,7 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 		PrincipalKind: principalKindForIdentity(caller),
 		PrincipalID:   caller.ID(),
 	}
-	preCapRole, roleExplicit, _, err := s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, githubToken)
+	preCapRole, roleExplicit, _, _, err := s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, githubToken, "")
 	if err != nil {
 		return "", &dispatchAgentValidationError{
 			status:  http.StatusForbidden,
@@ -824,6 +834,7 @@ func (s *Server) authorizeDispatchAgentFire(
 	requestedRole AgentRole,
 	noAuth bool,
 	githubToken string,
+	roleSource string,
 ) (headlessResolvedRole, *store.Project, error) {
 	// Mirror authorizeAgentCreate's identity rules at fire time (P1c-5b
 	// security L2): reject nil, enforce agent project equality + ScopeAgentCreate,
@@ -860,7 +871,7 @@ func (s *Server) authorizeDispatchAgentFire(
 		}
 		return headlessResolvedRole{}, nil, fmt.Errorf("%w: failed to resolve project %q: %w", errDispatchAgentProjectLookup, projectID, err)
 	}
-	preCapRole, roleExplicit, parentMessageMode, err := s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, githubToken)
+	preCapRole, roleExplicit, parentMessageMode, capSource, err := s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, githubToken, roleSource)
 	if err != nil {
 		return headlessResolvedRole{}, nil, err
 	}
@@ -900,8 +911,13 @@ func (s *Server) authorizeDispatchAgentFire(
 		preCapRole:        preCapRole,
 		roleExplicit:      roleExplicit,
 		parentMessageMode: parentMessageMode,
+		capSource:         capSource,
 	}, project, nil
 }
+
+// triggerInstallationRoleFallbackMetric is the exported cumulative count of
+// fire-time installation-ladder fallbacks for legacy empty-role triggers.
+const triggerInstallationRoleFallbackMetric = "scion.hub.trigger.installation_role_fallback_total"
 
 // TriggerInstallationRoleFallbackCount returns the number of times
 // dispatchAgentAction.Authorize resolved an empty agentRole on an installation-
@@ -911,6 +927,23 @@ func (s *Server) TriggerInstallationRoleFallbackCount() int64 {
 		return 0
 	}
 	return s.triggerInstallationRoleFallbackCount.Load()
+}
+
+// RegisterTriggerInstallationRoleFallbackMetrics registers
+// scion.hub.trigger.installation_role_fallback_total as an OTel observable
+// counter, mirroring RegisterConversionPlanMetrics (ptone/scion#9837).
+func (s *Server) RegisterTriggerInstallationRoleFallbackMetrics(mp metric.MeterProvider) error {
+	if mp == nil {
+		return errors.New("trigger installation role fallback metrics: nil MeterProvider")
+	}
+	_, err := mp.Meter(instrumentationScope).Int64ObservableCounter(triggerInstallationRoleFallbackMetric,
+		metric.WithUnit("{fire}"),
+		metric.WithDescription("Cumulative count of dispatch_agent trigger fires that resolved an empty agentRole via the installation-default fire-time fallback"),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(s.triggerInstallationRoleFallbackCount.Load())
+			return nil
+		}))
+	return err
 }
 
 func (a *dispatchAgentAction) Authorize(
@@ -996,6 +1029,7 @@ func (a *dispatchAgentAction) Authorize(
 		requestedRole,
 		payload.NoAuth,
 		effectiveGitHubToken,
+		roleSource,
 	)
 	if err != nil {
 		if errors.Is(err, errDispatchAgentProjectLookup) {

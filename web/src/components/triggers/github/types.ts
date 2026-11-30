@@ -617,7 +617,10 @@ export function setActionGitHubToken(
   } else {
     copy['githubToken'] = token;
   }
-  if (prev !== token && copy['agentRoleSource'] !== 'explicit') {
+  if (
+    prev !== token &&
+    (copy['agentRoleSource'] === 'installation_default' || copy['agentRoleSource'] === 'ladder')
+  ) {
     delete copy['agentRole'];
     delete copy['agentRoleSource'];
   }

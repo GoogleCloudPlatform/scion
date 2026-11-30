@@ -836,7 +836,8 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 						return newUsageError("invalid --github-token %q (supported: installation, user_preferred)", triggerTerminalText(gt, false))
 					}
 					spec.GithubToken = gt
-					if !flags.Changed("agent-role") && existingFirst.AgentRoleSource != "explicit" {
+					if !flags.Changed("agent-role") &&
+						(existingFirst.AgentRoleSource == "installation_default" || existingFirst.AgentRoleSource == "ladder") {
 						spec.AgentRole = ""
 						spec.AgentRoleSource = ""
 					}
