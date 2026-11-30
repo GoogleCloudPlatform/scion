@@ -1,0 +1,120 @@
+{
+  "handled": true,
+  "webhook_event": "jira:issue_updated",
+  "site_host": "acme.atlassian.net",
+  "jira_project_id": "10000",
+  "jira_project_key": "ENG",
+  "project_id_needs_resolution": false,
+  "source_kind": "jira",
+  "source_id": "11111111-2222-3333-4444-555555555555",
+  "delivery_id": "wh-issue-updated--status-and-labels",
+  "dedup_key": "jira:wh-issue-updated--status-and-labels",
+  "type": "jira.issue.updated",
+  "action": "updated",
+  "resource": "ENG",
+  "subject": "issue/10042",
+  "occurred_at": "2026-06-01T12:00:00Z",
+  "actor_id": "5b10a2844c20165700ede21g",
+  "actor_type": "atlassian",
+  "actor_login": "Bob Dev",
+  "payload_bytes": 829,
+  "truncated": false,
+  "attributes": {
+    "actor_account_id": "5b10a2844c20165700ede21g",
+    "actor_account_type": "atlassian",
+    "assignee_account_id": "5b10a2844c20165700ede21g",
+    "cloud_id": "11111111-2222-3333-4444-555555555555",
+    "delivery": "wh-issue-updated--status-and-labels",
+    "issue_id": "10042",
+    "issue_key": "ENG-42",
+    "issue_type": "Bug",
+    "priority": "High",
+    "project_id": "10000",
+    "project_key": "ENG",
+    "reporter_account_id": "5b10ac8d82e05b22cc7d4ef5",
+    "retry": "1",
+    "site": "acme.atlassian.net",
+    "status": "In Progress",
+    "status_from": "To Do",
+    "status_to": "In Progress",
+    "summary": "Investigate webhook retry latency"
+  },
+  "lists": {
+    "changed_fields": [
+      "status",
+      "labels",
+      "assignee"
+    ],
+    "labels": [
+      "bug",
+      "urgent"
+    ],
+    "labels_added": [
+      "urgent"
+    ],
+    "labels_removed": [
+      "triage"
+    ]
+  },
+  "projected_payload": {
+    "changelog": {
+      "items": [
+        {
+          "field": "status",
+          "fromString": "To Do",
+          "toString": "In Progress"
+        },
+        {
+          "field": "labels",
+          "fromString": "bug triage",
+          "toString": "bug urgent"
+        },
+        {
+          "field": "assignee",
+          "toString": "Bob Dev"
+        }
+      ]
+    },
+    "issue": {
+      "fields": {
+        "assignee": {
+          "accountId": "5b10a2844c20165700ede21g",
+          "accountType": "atlassian",
+          "displayName": "Bob Dev"
+        },
+        "issuetype": {
+          "id": "10001",
+          "name": "Bug"
+        },
+        "labels": [
+          "bug",
+          "urgent"
+        ],
+        "priority": {
+          "id": "2",
+          "name": "High"
+        },
+        "project": {
+          "id": "10000",
+          "key": "ENG",
+          "name": "Engineering"
+        },
+        "reporter": {
+          "accountId": "5b10ac8d82e05b22cc7d4ef5",
+          "accountType": "atlassian",
+          "displayName": "Alice Engineer"
+        },
+        "status": {
+          "id": "3",
+          "name": "In Progress"
+        },
+        "summary": "Investigate webhook retry latency"
+      },
+      "id": "10042",
+      "key": "ENG-42",
+      "self": "https://acme.atlassian.net/rest/api/3/issue/10042"
+    },
+    "timestamp": 1780315200000,
+    "webhookEvent": "jira:issue_updated"
+  }
+}

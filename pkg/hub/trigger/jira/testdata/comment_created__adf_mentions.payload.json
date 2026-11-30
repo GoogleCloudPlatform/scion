@@ -1,0 +1,75 @@
+{
+  "timestamp": 1780315200000,
+  "webhookEvent": "comment_created",
+  "comment": {
+    "id": "20015",
+    "author": {
+      "accountId": "5b10ac8d82e05b22cc7d4ef5",
+      "displayName": "Alice Engineer",
+      "accountType": "atlassian"
+    },
+    "updateAuthor": {
+      "accountId": "5b10ac8d82e05b22cc7d4ef5",
+      "displayName": "Alice Engineer",
+      "accountType": "atlassian"
+    },
+    "body": {
+      "version": 1,
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "mention",
+              "attrs": { "id": "712020:asa-scion-1", "text": "@Scion ASA" }
+            },
+            { "type": "text", "text": " please check this stack trace" },
+            { "type": "hardBreak" },
+            { "type": "text", "text": "Also pinging " },
+            {
+              "type": "mention",
+              "attrs": { "id": "712020:asa-scion-1", "text": "@Scion ASA" }
+            },
+            { "type": "text", "text": " " },
+            {
+              "type": "emoji",
+              "attrs": { "shortName": ":mag:", "text": "🔍" }
+            }
+          ]
+        },
+        {
+          "type": "futureWidget",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "inlineCard",
+                  "attrs": { "url": "https://acme.atlassian.net/browse/ENG-99" }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "issue": {
+    "id": "10042",
+    "key": "ENG-42",
+    "self": "https://acme.atlassian.net/rest/api/3/issue/10042",
+    "fields": {
+      "summary": "Investigate webhook retry latency",
+      "issuetype": { "id": "10001", "name": "Bug" },
+      "status": { "id": "3", "name": "In Progress" },
+      "priority": { "id": "2", "name": "High" },
+      "labels": ["backend"],
+      "project": {
+        "id": "10000",
+        "key": "ENG",
+        "name": "Engineering"
+      }
+    }
+  }
+}

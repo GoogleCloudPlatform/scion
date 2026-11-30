@@ -1,0 +1,94 @@
+{
+  "handled": true,
+  "webhook_event": "jira:issue_created",
+  "site_host": "acme.atlassian.net",
+  "jira_project_id": "10000",
+  "jira_project_key": "ENG",
+  "project_id_needs_resolution": false,
+  "source_kind": "jira",
+  "source_id": "11111111-2222-3333-4444-555555555555",
+  "delivery_id": "wh-issue-created--adf-mentions",
+  "dedup_key": "jira:wh-issue-created--adf-mentions",
+  "type": "jira.issue.created",
+  "action": "created",
+  "resource": "ENG",
+  "subject": "issue/10042",
+  "occurred_at": "2026-06-01T12:00:00Z",
+  "actor_id": "5b10ac8d82e05b22cc7d4ef5",
+  "actor_type": "atlassian",
+  "actor_login": "Alice Engineer",
+  "payload_bytes": 702,
+  "truncated": false,
+  "attributes": {
+    "actor_account_id": "5b10ac8d82e05b22cc7d4ef5",
+    "actor_account_type": "atlassian",
+    "assignee_account_id": "5b10a2844c20165700ede21g",
+    "cloud_id": "11111111-2222-3333-4444-555555555555",
+    "delivery": "wh-issue-created--adf-mentions",
+    "issue_id": "10042",
+    "issue_key": "ENG-42",
+    "issue_type": "Bug",
+    "priority": "High",
+    "project_id": "10000",
+    "project_key": "ENG",
+    "reporter_account_id": "5b10ac8d82e05b22cc7d4ef5",
+    "retry": "1",
+    "site": "acme.atlassian.net",
+    "status": "To Do",
+    "summary": "Investigate webhook retry latency"
+  },
+  "lists": {
+    "labels": [
+      "backend",
+      "webhooks"
+    ],
+    "mentions": [
+      "712020:asa-scion-1",
+      "5b10ac8d82e05b22cc7d4ef5"
+    ]
+  },
+  "projected_payload": {
+    "description_text": "Please triage @Scion ASA and cc @Alice Engineer",
+    "issue": {
+      "fields": {
+        "assignee": {
+          "accountId": "5b10a2844c20165700ede21g",
+          "accountType": "atlassian",
+          "displayName": "Bob Dev"
+        },
+        "issuetype": {
+          "id": "10001",
+          "name": "Bug"
+        },
+        "labels": [
+          "backend",
+          "webhooks"
+        ],
+        "priority": {
+          "id": "2",
+          "name": "High"
+        },
+        "project": {
+          "id": "10000",
+          "key": "ENG",
+          "name": "Engineering"
+        },
+        "reporter": {
+          "accountId": "5b10ac8d82e05b22cc7d4ef5",
+          "accountType": "atlassian",
+          "displayName": "Alice Engineer"
+        },
+        "status": {
+          "id": "10000",
+          "name": "To Do"
+        },
+        "summary": "Investigate webhook retry latency"
+      },
+      "id": "10042",
+      "key": "ENG-42",
+      "self": "https://acme.atlassian.net/rest/api/3/issue/10042"
+    },
+    "timestamp": 1780315200000,
+    "webhookEvent": "jira:issue_created"
+  }
+}
