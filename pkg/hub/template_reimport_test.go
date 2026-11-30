@@ -1292,9 +1292,22 @@ func TestTemplateReimport_RateLimitedGuardRails(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	t.Run("empty SourceCommit still returns 429", func(t *testing.T) {
-		tmpl := createReimportTemplate(t, s, "tmpl-guard-nocommit", "my-template-nocommit", store.TemplateScopeGlobal, "", reimportTestSource+"/my-template")
-		tmpl.ContentHash = "sha256:abc"
-		require.NoError(t, s.UpdateTemplate(ctx, tmpl))
+		tmpl := &store.Template{
+			ID:          tid("tmpl-guard-nocommit"),
+			Name:        "my-template-nocommit",
+			Slug:        "my-template-nocommit",
+			Harness:     "claude",
+			Scope:       store.TemplateScopeGlobal,
+			Status:      store.TemplateStatusActive,
+			SourceURL:   reimportTestSource + "/my-template",
+			ContentHash: "sha256:abc",
+		}
+		require.NoError(t, s.CreateTemplate(ctx, tmpl))
+		stored, err := s.GetTemplate(ctx, tmpl.ID)
+		require.NoError(t, err)
+		require.Equal(t, "sha256:abc", stored.ContentHash)
+		require.Empty(t, stored.SourceCommit)
+
 		srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{err: rateLimitErr})
 		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
 		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
@@ -1302,9 +1315,22 @@ func TestTemplateReimport_RateLimitedGuardRails(t *testing.T) {
 	})
 
 	t.Run("empty ContentHash still returns 429", func(t *testing.T) {
-		tmpl := createReimportTemplate(t, s, "tmpl-guard-nohash", "my-template-nohash", store.TemplateScopeGlobal, "", reimportTestSource+"/my-template")
-		tmpl.SourceCommit = commit1
-		require.NoError(t, s.UpdateTemplate(ctx, tmpl))
+		tmpl := &store.Template{
+			ID:           tid("tmpl-guard-nohash"),
+			Name:         "my-template-nohash",
+			Slug:         "my-template-nohash",
+			Harness:      "claude",
+			Scope:        store.TemplateScopeGlobal,
+			Status:       store.TemplateStatusActive,
+			SourceURL:    reimportTestSource + "/my-template",
+			SourceCommit: commit1,
+		}
+		require.NoError(t, s.CreateTemplate(ctx, tmpl))
+		stored, err := s.GetTemplate(ctx, tmpl.ID)
+		require.NoError(t, err)
+		require.Equal(t, commit1, stored.SourceCommit)
+		require.Empty(t, stored.ContentHash)
+
 		srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{err: rateLimitErr})
 		rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", nil)
 		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
