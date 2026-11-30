@@ -78,8 +78,9 @@ func (s *Server) requireHubAdmin(w http.ResponseWriter, r *http.Request) (UserId
 // requireHubHookReader authorizes a hub hook read. Any authenticated user
 // identity qualifies (including UAT-scoped ones — reading hub hook metadata is
 // needed to render the inherited-hook banner); agent identities do not.
-// The second return value reports whether the caller is a full hub admin,
-// which controls whether script bodies are included in list responses.
+// The second return value reports whether the request was authorized (true for
+// any authenticated user identity, not only hub admins); callers that need to
+// gate script bodies on hub-admin access must check isHubAdminIdentity.
 func (s *Server) requireHubHookReader(w http.ResponseWriter, r *http.Request) (UserIdentity, bool) {
 	identity := GetUserIdentityFromContext(r.Context())
 	if identity == nil {

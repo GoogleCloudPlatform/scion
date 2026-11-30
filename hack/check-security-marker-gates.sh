@@ -113,7 +113,7 @@
 #
 # The actual checking is done by a Go program (hack/checksecuritymarkergates)
 # that uses go/ast for exact identifier matching and function scoping. This
-# shell script compiles that program into a temp binary and exec's it.
+# shell script compiles that program into a temp binary and runs it.
 #
 # Why not `go run`? Because `go run` collapses all non-zero exit codes into 1,
 # destroying the exit-1/exit-2 distinction that the CI step depends on.
@@ -131,4 +131,4 @@ if ! go build -o "$tmpbin" ./hack/checksecuritymarkergates 2>&1; then
   exit 2
 fi
 
-exec "$tmpbin"
+"$tmpbin"

@@ -26,4 +26,4 @@ if ! go build -o "$tmpbin" ./hack/checkagentmutators 2>&1; then
   exit 2
 fi
 
-exec "$tmpbin" "$@"
+"$tmpbin" "$@"
