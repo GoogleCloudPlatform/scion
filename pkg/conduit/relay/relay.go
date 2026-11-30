@@ -1471,6 +1471,12 @@ func (r *Relay) closeLate(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// waitLateFlush waits (bounded by closeLateFlushTimeout on r.clk) for late
+// sessions and active owner-side internal-hop splices to flush their 4503
+// frames. Waiting on e.sess.Done() is sufficient for the session half:
+// session.closeAfterFlush closes Done from the GoAway{4503} frame's sent
+// callback—after the GoAway frame carrying 4503 has been written to the wire
+// (even though before conn.Close sends the WebSocket close control frame).
 func (r *Relay) waitLateFlush(late []*entry) {
 	flushed := make(chan struct{})
 	go func() {
