@@ -43,6 +43,7 @@ leaf        unitdrift               # imported by maintenance
 area        authz/accessconstraint
 area        maintenance
 area        oidckeys
+area        projecttransfer
 area        trigger                 # imports apierr, hubfire, trigger/source
 area        webchat
 
