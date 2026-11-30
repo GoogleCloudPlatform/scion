@@ -501,13 +501,22 @@ export class ScionMessagePolicyTestPanel extends LitElement {
     if (this.running || !this.projectId) return;
 
     this.liveConfirmOpen = false;
-    this.running = true;
     this.error = null;
     this.rateLimitRetryAfter = null;
 
     const jSteps = this.judgmentSteps;
-    const includeSyntheticJudgments =
-      mode === 'synthetic' && this.systemOneEnabled && jSteps.length > 0;
+    // R2: Synthetic mode MUST always send a step_judgments entry for EVERY
+    // judgment step regardless of `systemOneEnabled` so no implicit live
+    // provider call (or secret_read authz / rate-limit charge) can ever occur.
+    if (mode === 'synthetic' && jSteps.some((s) => !s.id?.trim())) {
+      this.error =
+        'Every judgment step must have a non-empty step ID before running a synthetic test.';
+      return;
+    }
+
+    this.running = true;
+
+    const includeSyntheticJudgments = mode === 'synthetic' && jSteps.length > 0;
     const stepJudgments = includeSyntheticJudgments
       ? buildSyntheticStepJudgmentsPayload(jSteps, this.judgmentDrafts)
       : undefined;

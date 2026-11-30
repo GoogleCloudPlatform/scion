@@ -123,6 +123,70 @@ function scopesEqual(a: MessagePolicyScope, b: MessagePolicyScope): boolean {
   return true;
 }
 
+/**
+ * Valid minimal System One Envelope scaffold for newly added judgment steps (R3).
+ * Uses only strict `pkg/systemone/spec` `Envelope`/`Spec`/`Question` fields
+ * (`instructions`, never `prompt`) so it passes `s1spec.Compile` with `DisallowUnknownFields`.
+ */
+export const DEFAULT_JUDGMENT_SPEC = Object.freeze({
+  spec: Object.freeze({
+    version: 1,
+    questions: Object.freeze([
+      Object.freeze({
+        id: 'q1',
+        type: 'binary',
+        instructions: 'Evaluate whether this message violates the policy.',
+      }),
+    ]),
+  }),
+  inputs: Object.freeze(['message.body']),
+});
+
+function isValidRoleDialectPair(role: string, dialect: string): boolean {
+  if (role === 'judgment') return dialect === 'system_one';
+  if (role === 'guard' || role === 'violation') return dialect === 'cel';
+  return false;
+}
+
+/**
+ * Pure helper enforcing R1 role-dialect pinning and judgment cap on Base A
+ * `steps-changed` emissions:
+ * - Rejects any row edit that produces a mismatched `(role, dialect)` pair
+ *   (e.g. switching a CEL `violation`/`guard` row's dialect to `system_one` or
+ *   switching a `judgment` row's dialect to `cel`), restoring the prior row
+ *   reference unchanged.
+ * - Prevents exceeding `maxJudgmentSteps` via dialect switching.
+ */
+export function reconcileChainStepChanges(
+  prevSteps: readonly MessagePolicyStep[],
+  nextSteps: readonly MessagePolicyStep[],
+  maxJudgmentSteps: number
+): MessagePolicyStep[] {
+  let rejected = false;
+  const reconciled = nextSteps.map((st, idx) => {
+    const prev = idx < prevSteps.length ? prevSteps[idx] : undefined;
+    if (!isValidRoleDialectPair(st.role, st.dialect)) {
+      if (prev && isValidRoleDialectPair(prev.role, prev.dialect)) {
+        rejected = true;
+        return prev;
+      }
+    }
+    return st;
+  });
+
+  const prevJudgmentCount = prevSteps.filter(
+    (s) => s.role === 'judgment' || s.dialect === 'system_one'
+  ).length;
+  const nextJudgmentCount = reconciled.filter(
+    (s) => s.role === 'judgment' || s.dialect === 'system_one'
+  ).length;
+  if (nextJudgmentCount > prevJudgmentCount && nextJudgmentCount > maxJudgmentSteps) {
+    return [...prevSteps];
+  }
+
+  return rejected ? [...reconciled] : [...reconciled];
+}
+
 const CHAIN_ROLE_BADGES: Record<string, StepRoleBadge> = {
   guard: { label: 'GUARD', variant: 'primary' },
   violation: { label: 'VIOLATION', variant: 'danger' },
@@ -668,7 +732,7 @@ export class ScionMessagePolicyForm extends LitElement {
   }
 
   private get judgmentStepCount(): number {
-    return this.steps.filter((s) => s.role === 'judgment').length;
+    return this.steps.filter((s) => s.role === 'judgment' || s.dialect === 'system_one').length;
   }
 
   private get maxJudgmentSteps(): number {
@@ -945,21 +1009,11 @@ export class ScionMessagePolicyForm extends LitElement {
       n += 1;
       id = `judgment_${n}`;
     }
-    const defaultSpec = {
-      version: 1,
-      questions: [
-        {
-          id: 'q1',
-          type: 'binary',
-          prompt: '',
-        },
-      ],
-    };
     return {
       id,
       role: 'judgment',
       dialect: 'system_one',
-      system_one: JSON.stringify(defaultSpec, null, 2),
+      system_one: JSON.stringify(DEFAULT_JUDGMENT_SPEC, null, 2),
     };
   }
 
@@ -1944,7 +1998,11 @@ export class ScionMessagePolicyForm extends LitElement {
             .slotRenderers=${this.stepSlotRenderers}
             .createStep=${() => this.makeDefaultStep()}
             @steps-changed=${(e: CustomEvent<{ steps: MessagePolicyStep[] }>) => {
-              this.steps = e.detail.steps;
+              this.steps = reconcileChainStepChanges(
+                this.steps,
+                e.detail.steps,
+                this.maxJudgmentSteps
+              );
               this.verdictFieldErrors = {};
             }}
           ></scion-step-list-editor>

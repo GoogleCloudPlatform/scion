@@ -47,6 +47,7 @@ import {
   type ScionJudgmentVerdictControls,
 } from './judgment-verdict-controls.js';
 import {
+  DEFAULT_JUDGMENT_SPEC,
   buildPolicyPayload,
   mapPolicyErrorToUi,
   type ScionMessagePolicyForm,
@@ -89,18 +90,28 @@ function toBodyText(body: BodyInit | null | undefined): string {
 }
 
 const SAMPLE_JUDGMENT_SPEC = {
-  version: 1,
-  binding: { instance: 'gemini-main' },
-  questions: [
-    { id: 'is_secret', type: 'binary', prompt: 'Contains secret?' },
-    {
-      id: 'severity',
-      type: 'choice',
-      prompt: 'Severity level?',
-      options: [{ id: 'low' }, { id: 'high' }],
-    },
-    { id: 'numeric_score', type: 'score', prompt: 'Should be excluded (PV9)' },
-  ],
+  spec: {
+    version: 1,
+    binding: { instance: 'gemini-main' },
+    questions: [
+      { id: 'is_secret', type: 'binary', instructions: 'Does the message contain a secret?' },
+      {
+        id: 'severity',
+        type: 'choice',
+        instructions: 'Classify the severity level.',
+        options: [
+          { id: 'low', description: 'Low severity' },
+          { id: 'high', description: 'High severity' },
+        ],
+      },
+      {
+        id: 'numeric_score',
+        type: 'score',
+        instructions: 'Score question (excluded by PV9).',
+      },
+    ],
+  },
+  inputs: ['message.body'],
 };
 
 const SAMPLE_INSTANCE_COMPLETE: SystemOneAvailableInstanceMeta = {
@@ -1113,6 +1124,219 @@ describe('U2b: Base B I1-I3 security invariants and synthetic/live /test (SYN)',
       const errEl = panel.shadowRoot!.querySelector('[data-test-error]')!;
       expect(errEl.getAttribute('data-rate-limit-retry')).toBe('42');
       expect(errEl.textContent).toContain('42s');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('R1: pins dialect to role when driving [data-step-dialect] in both directions and prevents cap bypass', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = toUrl(input);
+      if (url.endsWith('/available-instances')) {
+        return Promise.resolve(
+          jsonResponse({ projectId: 'proj-1', instances: [SAMPLE_INSTANCE_COMPLETE] })
+        );
+      }
+      return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: ['gemini-main'] }));
+    });
+
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = { ...P45_JUDGMENT_CHAIN_CAPABILITIES, max_judgment_steps: 1 };
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      // Add 1 judgment step so we have row 0 (CEL violation) and row 1 (System One judgment) at cap (1 of 1)
+      const addJudgmentBtn = form.shadowRoot!.querySelector(
+        '[data-add-judgment-step]'
+      ) as HTMLElement;
+      addJudgmentBtn.click();
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+      expect(editor.steps).toHaveLength(2);
+      expect(editor.steps[0]).toMatchObject({ role: 'violation', dialect: 'cel' });
+      expect(editor.steps[1]).toMatchObject({ role: 'judgment', dialect: 'system_one' });
+
+      // Direction 1: attempt to switch CEL violation row 0's dialect select -> system_one
+      const celDialectSelect = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="0"]'
+      ) as HTMLSelectElement;
+      expect(celDialectSelect).not.toBeNull();
+      celDialectSelect.value = 'system_one';
+      celDialectSelect.dispatchEvent(
+        new CustomEvent('sl-change', { bubbles: true, composed: true })
+      );
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      // Must remain violation/cel and judgment cap counter must still be 1 of 1
+      expect(editor.steps[0]).toMatchObject({ role: 'violation', dialect: 'cel' });
+      expect(
+        form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()
+      ).toBe('1 of 1 judgment steps');
+
+      // Direction 2: attempt to switch judgment row 1's dialect select -> cel
+      const judgmentDialectSelect = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="1"]'
+      ) as HTMLSelectElement;
+      expect(judgmentDialectSelect).not.toBeNull();
+      judgmentDialectSelect.value = 'cel';
+      judgmentDialectSelect.dispatchEvent(
+        new CustomEvent('sl-change', { bubbles: true, composed: true })
+      );
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      // Must remain judgment/system_one
+      expect(editor.steps[1]).toMatchObject({ role: 'judgment', dialect: 'system_one' });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('R2: sends sample.step_judgments for all judgment steps on synthetic test even when hub.system_one is off, and blocks empty-ID judgment steps', async () => {
+    const capturedBodies: TestMessagePolicyRequest[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      capturedBodies.push(JSON.parse(toBodyText(init?.body)) as TestMessagePolicyRequest);
+      return Promise.resolve(
+        jsonResponse({
+          policy_name: 'two-judgment-off',
+          mode: 'shadow',
+          surface: 'agent_to_user',
+          scope_matched: true,
+          class: 'pass',
+          outcome: 'admit',
+          action: 'shadow',
+          elapsed_ms: 5,
+          body_bytes: 0,
+          body_truncated: false,
+          steps: [],
+        })
+      );
+    });
+
+    try {
+      const policy: MessagePolicy = {
+        id: 'pol-r2',
+        project_id: 'proj-1',
+        name: 'two-judgment-off',
+        enabled: true,
+        mode: 'shadow',
+        scope: { surfaces: ['agent_to_user'], sender: { all_agents: true } },
+        steps: [
+          { id: 'j1', role: 'judgment', dialect: 'system_one', system_one: SAMPLE_JUDGMENT_SPEC },
+          { id: 'j2', role: 'judgment', dialect: 'system_one', system_one: SAMPLE_JUDGMENT_SPEC },
+        ],
+        on_uncertain: 'admit',
+        on_failed: 'reject',
+        revision: 1,
+        created_at: '2026-11-30T00:00:00Z',
+        updated_at: '2026-11-30T00:00:00Z',
+      };
+
+      const panel = document.createElement(
+        'scion-message-policy-test-panel'
+      ) as ScionMessagePolicyTestPanel;
+      panel.projectId = 'proj-1';
+      panel.policy = policy;
+      panel.systemOneEnabled = false;
+      panel.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(panel);
+      await panel.updateComplete;
+
+      // Press Run synthetic test with systemOneEnabled = false -> MUST still attach step_judgments for j1 and j2
+      const runBtn = panel.shadowRoot!.querySelector('[data-run-synthetic-test]') as HTMLElement;
+      runBtn.click();
+      await vi.waitFor(() => {
+        expect(panel.shadowRoot!.querySelector('[data-test-result]')).not.toBeNull();
+      });
+      expect(capturedBodies).toHaveLength(1);
+      expect(Object.keys(capturedBodies[0].sample.step_judgments ?? {}).sort()).toEqual([
+        'j1',
+        'j2',
+      ]);
+
+      // Empty-ID judgment step must be blocked client-side (zero additional fetches)
+      panel.policy = {
+        ...policy,
+        id: 'pol-r2-empty-id',
+        steps: [
+          { id: '', role: 'judgment', dialect: 'system_one', system_one: SAMPLE_JUDGMENT_SPEC },
+        ],
+      };
+      await panel.updateComplete;
+      runBtn.click();
+      await panel.updateComplete;
+      expect(capturedBodies).toHaveLength(1);
+      expect(panel.shadowRoot!.querySelector('[data-test-error]')?.textContent).toContain(
+        'non-empty step ID'
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('R3: default "+ Judgment" scaffold uses only strict server Envelope/Spec/Question keys (instructions, no prompt)', async () => {
+    const allowedEnvelopeKeys = new Set([
+      'dialect',
+      'spec',
+      'inputs',
+      'payload_paths',
+      'params',
+      'on_oversize',
+      'timeout',
+    ]);
+    const allowedQuestionKeys = new Set([
+      'id',
+      'type',
+      'instructions',
+      'criteria',
+      'options',
+      'options_from',
+      'extra_options',
+      'levels',
+    ]);
+
+    for (const k of Object.keys(DEFAULT_JUDGMENT_SPEC)) {
+      expect(allowedEnvelopeKeys.has(k)).toBe(true);
+    }
+    expect(DEFAULT_JUDGMENT_SPEC.spec.version).toBe(1);
+    expect(DEFAULT_JUDGMENT_SPEC.inputs).toEqual(['message.body']);
+    expect(DEFAULT_JUDGMENT_SPEC.spec.questions).toHaveLength(1);
+
+    const q = DEFAULT_JUDGMENT_SPEC.spec.questions[0];
+    for (const k of Object.keys(q)) {
+      expect(allowedQuestionKeys.has(k)).toBe(true);
+    }
+    expect(Object.prototype.hasOwnProperty.call(q, 'prompt')).toBe(false);
+    expect(typeof q.instructions).toBe('string');
+    expect(q.instructions.trim().length).toBeGreaterThan(0);
+
+    // Also verify clicking "+ Judgment" in the form produces this exact schema-valid scaffold
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      (form.shadowRoot!.querySelector('[data-add-judgment-step]') as HTMLElement).click();
+      await form.updateComplete;
+      const inline = form.getInlineSpec();
+      const jStep = inline.steps.find((s) => s.role === 'judgment');
+      expect(jStep?.system_one).toEqual(DEFAULT_JUDGMENT_SPEC);
     } finally {
       fetchSpy.mockRestore();
     }

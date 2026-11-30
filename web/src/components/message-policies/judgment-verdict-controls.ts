@@ -210,9 +210,12 @@ export function updateSpecBoundInstance(raw: unknown, instance: string | undefin
     if (!nextInst) return '';
     return JSON.stringify(
       {
-        version: 1,
-        binding: { instance: nextInst },
-        questions: [],
+        spec: {
+          version: 1,
+          binding: { instance: nextInst },
+          questions: [],
+        },
+        inputs: ['message.body'],
       },
       null,
       2
