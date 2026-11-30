@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -54,6 +55,7 @@ const (
 	// Closed, non-secret signature-failure reason classes recorded on hub audit
 	// events. HTTP responses must remain a uniform 401 and never surface them.
 	SignatureFailureReasonPrecheck = "precheck"
+	SignatureFailureReasonReplay   = "replay"
 	SignatureFailureReasonMismatch = "mismatch"
 )
 
@@ -254,8 +256,14 @@ func (d RouteDeps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if maxBody <= 0 {
 		maxBody = DefaultMaxBodyBytes
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			d.recordMetric("error")
+			d.writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body too large")
+			return
+		}
 		d.writeError(w, http.StatusBadRequest, "invalid_request", "failed to read request body")
 		return
 	}
@@ -290,6 +298,11 @@ func (d RouteDeps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if d.Resolver != nil {
 		handled, lErr := d.Resolver.OnLifecycle(ctx, deliv, body)
 		if lErr != nil {
+			slog.Warn("Source trigger lifecycle processing failed",
+				"source_kind", d.Kind,
+				"delivery_id", deliv.ID,
+				"error_class", errorClass(lErr),
+			)
 			d.recordMetric("error")
 			d.writeError(w, http.StatusBadRequest, "invalid_request", "invalid webhook payload")
 			return
@@ -363,6 +376,11 @@ func (d RouteDeps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		slog.Warn("Source trigger normalization failed",
+			"source_kind", d.Kind,
+			"delivery_id", deliv.ID,
+			"error_class", errorClass(normErr),
+		)
 		d.recordMetric("error")
 		d.writeError(w, http.StatusBadRequest, "invalid_request", "invalid payload")
 		return
@@ -518,6 +536,11 @@ func (d RouteDeps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		slog.Warn("Source trigger finalization failed",
+			"source_kind", d.Kind,
+			"delivery_id", deliv.ID,
+			"error_class", errorClass(normErr),
+		)
 		d.recordMetric("error")
 		d.writeError(w, http.StatusBadRequest, "invalid_request", "invalid payload")
 		return
@@ -537,6 +560,9 @@ func (d RouteDeps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if ev.DeliveryID == "" {
 		ev.DeliveryID = deliv.ID
+	}
+	if ev.DedupKey == "" {
+		ev.DedupKey = d.Verifier.DedupKey(deliv, body)
 	}
 	if ev.DedupKey == "" {
 		ev.DedupKey = deliv.ID
@@ -637,6 +663,15 @@ func (d RouteDeps) logReceived(deliv Delivery) {
 	)
 }
 
+// handleVerifyError maps WireVerifier.Verify errors onto HTTP responses.
+//
+// SecretSource contract: returning a non-nil error from SecretSource.WebhookSecret
+// (which a verifier returns unwrapped or unclassified) signals a transient backend
+// failure and is mapped to HTTP 500 internal_error so the provider retries the
+// delivery. Returning ("", nil) signals an unconfigured secret (ErrSecretNotConfigured,
+// HTTP 503). All client-input and authentication failures must wrap
+// ErrInvalidSignature (or, post-HMAC, ErrTargetMismatch / ErrInvalidHeaders /
+// ErrInvalidDeliveryID) so attacker-controlled input never produces a 500.
 func (d RouteDeps) handleVerifyError(w http.ResponseWriter, ctx context.Context, now time.Time, deliv Delivery, payloadBytes int, err error) {
 	switch {
 	case errors.Is(err, ErrSecretNotConfigured):
@@ -682,6 +717,10 @@ func (d RouteDeps) handleVerifyError(w http.ResponseWriter, ctx context.Context,
 	default:
 		var skipErr ErrSkip
 		if errors.As(err, &skipErr) {
+			if d.ContentEnabled != nil && !d.ContentEnabled(ctx) {
+				writeRouteJSON(w, http.StatusOK, map[string]string{"status": RouteStatusIgnored, "event": deliv.Event})
+				return
+			}
 			d.recordReceipt(ctx, ReceiptAuditRecord{
 				Kind:         d.Kind,
 				Delivery:     deliv.ID,
@@ -697,9 +736,47 @@ func (d RouteDeps) handleVerifyError(w http.ResponseWriter, ctx context.Context,
 			})
 			return
 		}
+		slog.Warn("Source trigger verification failed",
+			"source_kind", d.Kind,
+			"error_class", errorClass(err),
+		)
 		d.recordMetric("error")
-		d.writeError(w, http.StatusUnauthorized, "unauthorized", "invalid webhook signature")
+		d.writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 	}
+}
+
+// errorClass returns a bounded, content-free classification for err suitable
+// for server-side warning logs. It never invokes err.Error(), so untrusted
+// payload bytes or secrets embedded in error text cannot leak into logs.
+func errorClass(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "context_canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "context_deadline"
+	case errors.Is(err, ErrUnavailable):
+		return "unavailable"
+	}
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return "json_syntax"
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		return "json_type"
+	}
+	leaf := err
+	for {
+		u := errors.Unwrap(leaf)
+		if u == nil {
+			break
+		}
+		leaf = u
+	}
+	return fmt.Sprintf("%T", leaf)
 }
 
 func (d RouteDeps) writeError(w http.ResponseWriter, status int, code, message string) {

@@ -32,9 +32,11 @@ import (
 )
 
 type fakeVerifier struct {
-	deliv source.Delivery
-	err   error
-	calls int
+	deliv    source.Delivery
+	err      error
+	dedupKey string
+	dedupFn  func(d source.Delivery, body []byte) string
+	calls    int
 }
 
 func (f *fakeVerifier) Verify(_ *http.Request, _ []byte, _ source.SecretSource) (source.Delivery, error) {
@@ -43,6 +45,12 @@ func (f *fakeVerifier) Verify(_ *http.Request, _ []byte, _ source.SecretSource) 
 }
 
 func (f *fakeVerifier) DedupKey(d source.Delivery, body []byte) string {
+	if f.dedupFn != nil {
+		return f.dedupFn(d, body)
+	}
+	if f.dedupKey != "" {
+		return f.dedupKey
+	}
 	sum := sha256.Sum256(body)
 	return d.ID + ":" + hex.EncodeToString(sum[:])
 }
@@ -317,6 +325,13 @@ func TestRouteDeps_VerifyFailures(t *testing.T) {
 			wantBodySubstr: `"reason":"filtered"`,
 			wantMetric:     "fake:skipped",
 		},
+		{
+			name:           "unclassified verifier error returns 500",
+			verifyErr:      errors.New("transient secret backend timeout"),
+			wantStatus:     http.StatusInternalServerError,
+			wantBodySubstr: "internal server error",
+			wantMetric:     "fake:error",
+		},
 	}
 
 	for _, tc := range cases {
@@ -511,7 +526,7 @@ func TestRouteDeps_ContentDisabledUnsupportedAndRateLimited(t *testing.T) {
 		}
 	})
 
-	t.Run("content disabled suppresses target/header/delivery errors with 200 ignored and single gate read", func(t *testing.T) {
+	t.Run("content disabled suppresses target/header/delivery/skip errors with 200 ignored and single gate read", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			err  error
@@ -519,6 +534,7 @@ func TestRouteDeps_ContentDisabledUnsupportedAndRateLimited(t *testing.T) {
 			{"target_mismatch", source.ErrTargetMismatch},
 			{"invalid_headers", source.ErrInvalidHeaders},
 			{"invalid_delivery_id", source.ErrInvalidDeliveryID},
+			{"verifier_skip", source.ErrSkip{Reason: "filtered"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				deps, v, _, norm, _, sink, _, aud, met := newTestRouteHarness()
@@ -780,4 +796,205 @@ func TestRouteDeps_SinkErrorAndPartialAuditAndHappyPath(t *testing.T) {
 			t.Errorf("metrics = %v, want [fake:accepted]", met.deliveries)
 		}
 	})
+}
+
+func TestRouteDeps_DedupKeyContract(t *testing.T) {
+	t.Run("empty Delivery.ID and empty Event.DedupKey uses WireVerifier.DedupKey across differing bodies", func(t *testing.T) {
+		deps, v, _, norm, _, sink, _, _, _ := newTestRouteHarness()
+		v.deliv.ID = ""
+		norm.ev.DeliveryID = ""
+		norm.ev.DedupKey = ""
+		v.dedupFn = func(_ source.Delivery, _ []byte) string {
+			return "jira-composite-hash-42"
+		}
+
+		rec1 := postTestBody(deps, []byte(`{"issue":"PROJ-42","seq":1}`))
+		if rec1.Code != http.StatusAccepted {
+			t.Fatalf("first delivery status = %d, want 202: %s", rec1.Code, rec1.Body.String())
+		}
+		key1 := sink.gotEvent.DedupKey
+
+		rec2 := postTestBody(deps, []byte(`{"issue":"PROJ-42","seq":2}`))
+		if rec2.Code != http.StatusAccepted {
+			t.Fatalf("second delivery status = %d, want 202: %s", rec2.Code, rec2.Body.String())
+		}
+		key2 := sink.gotEvent.DedupKey
+
+		if key1 != "jira-composite-hash-42" || key2 != "jira-composite-hash-42" {
+			t.Errorf("sink DedupKey = (%q, %q), want both %q", key1, key2, "jira-composite-hash-42")
+		}
+	})
+
+	t.Run("Normalizer Event.DedupKey takes precedence over WireVerifier.DedupKey", func(t *testing.T) {
+		deps, v, _, norm, _, sink, _, _, _ := newTestRouteHarness()
+		v.dedupKey = "verifier-key-should-not-override"
+		norm.ev.DedupKey = "normalizer-delivery-key"
+
+		rec := postTestBody(deps, []byte(`{"ok":true}`))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202: %s", rec.Code, rec.Body.String())
+		}
+		if sink.gotEvent.DedupKey != "normalizer-delivery-key" {
+			t.Errorf("sink DedupKey = %q, want normalizer-delivery-key", sink.gotEvent.DedupKey)
+		}
+	})
+
+	t.Run("empty Normalizer and empty WireVerifier.DedupKey falls back to Delivery.ID", func(t *testing.T) {
+		deps, v, _, norm, _, sink, _, _, _ := newTestRouteHarness()
+		v.deliv.ID = "fallback-deliv-id"
+		norm.ev.DedupKey = ""
+		v.dedupFn = func(_ source.Delivery, _ []byte) string { return "" }
+
+		rec := postTestBody(deps, []byte(`{"ok":true}`))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202: %s", rec.Code, rec.Body.String())
+		}
+		if sink.gotEvent.DedupKey != "fallback-deliv-id" {
+			t.Errorf("sink DedupKey = %q, want fallback-deliv-id", sink.gotEvent.DedupKey)
+		}
+	})
+}
+
+func TestRouteDeps_OversizedBodyReturns413WithoutEchoingBody(t *testing.T) {
+	const canary = "CANARY_OVERSIZED_BODY_SECRET_9460"
+	deps, v, res, norm, _, sink, _, _, met := newTestRouteHarness()
+	deps.MaxBody = 32
+
+	oversized := []byte(canary + "-extra-bytes-past-limit")
+	rec := postTestBody(deps, oversized)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "payload_too_large") {
+		t.Errorf("body = %q, want payload_too_large", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), canary) {
+		t.Errorf("413 response echoed request body canary: %s", rec.Body.String())
+	}
+	if v.calls != 0 || res.lifecycleCalls != 0 || norm.calls != 0 || sink.calls != 0 {
+		t.Errorf("oversized body must stop before Verify/Resolver/Normalizer/Sink")
+	}
+	if len(met.deliveries) != 1 || met.deliveries[0] != "fake:error" {
+		t.Errorf("metrics = %v, want [fake:error]", met.deliveries)
+	}
+
+	// Exact boundary size must still be accepted.
+	depsExact, _, _, _, _, _, _, _, _ := newTestRouteHarness()
+	depsExact.MaxBody = int64(len(`{"ok":true}`))
+	recExact := postTestBody(depsExact, []byte(`{"ok":true}`))
+	if recExact.Code != http.StatusAccepted {
+		t.Fatalf("exact MaxBody status = %d, want 202: %s", recExact.Code, recExact.Body.String())
+	}
+}
+
+func TestRouteDeps_LogsErrorClassWithoutPayloadOrSecret(t *testing.T) {
+	const canary = "CANARY_PAYLOAD_SECRET_9460"
+
+	cases := []struct {
+		name           string
+		setup          func(res *fakeResolver, norm *fakeNormalizer)
+		wantMsgSubstr  string
+		wantClassValue string
+	}{
+		{
+			name: "lifecycle error logs error_class without error text",
+			setup: func(res *fakeResolver, _ *fakeNormalizer) {
+				res.lifecycleHandled = true
+				res.lifecycleErr = errors.New("bad json containing " + canary)
+			},
+			wantMsgSubstr:  "Source trigger lifecycle processing failed",
+			wantClassValue: "error_class=*errors.errorString",
+		},
+		{
+			name: "envelope normalize error logs json_syntax class without error text",
+			setup: func(_ *fakeResolver, norm *fakeNormalizer) {
+				norm.ev = source.Event{}
+				var out map[string]any
+				norm.err = json.Unmarshal([]byte("{bad:"+canary), &out)
+			},
+			wantMsgSubstr:  "Source trigger normalization failed",
+			wantClassValue: "error_class=json_syntax",
+		},
+		{
+			name: "finalization error logs error_class without error text",
+			setup: func(_ *fakeResolver, norm *fakeNormalizer) {
+				norm.finalizeErr = errors.New("secret=" + canary)
+			},
+			wantMsgSubstr:  "Source trigger finalization failed",
+			wantClassValue: "error_class=*errors.errorString",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			deps, _, res, norm, _, _, _, _, _ := newTestRouteHarness()
+			tc.setup(res, norm)
+
+			rec := postTestBody(deps, []byte(`{"secret":"`+canary+`"}`))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+
+			logs := logBuf.String()
+			if !strings.Contains(logs, tc.wantMsgSubstr) {
+				t.Errorf("expected warn log %q, got: %s", tc.wantMsgSubstr, logs)
+			}
+			if !strings.Contains(logs, tc.wantClassValue) {
+				t.Errorf("expected %q in logs, got: %s", tc.wantClassValue, logs)
+			}
+			if !strings.Contains(logs, "source_kind=fake") || !strings.Contains(logs, "delivery_id=deliv-1") {
+				t.Errorf("expected source_kind and delivery_id in logs, got: %s", logs)
+			}
+			if strings.Contains(logs, canary) {
+				t.Errorf("log leaked canary payload/secret: %s", logs)
+			}
+			if strings.Contains(rec.Body.String(), canary) {
+				t.Errorf("HTTP response leaked canary payload/secret: %s", rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestRouteDeps_UnclassifiedVerifyErrorReturns500NoDetailNoSigAudit(t *testing.T) {
+	const canary = "CANARY_SECRET_BACKEND_DETAIL_9460"
+	var logBuf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	deps, v, res, norm, _, sink, _, aud, met := newTestRouteHarness()
+	v.err = errors.New("secret store unreachable: " + canary)
+
+	rec := postTestBody(deps, []byte(`{"ok":true}`))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"code":"internal_error"`) || !strings.Contains(rec.Body.String(), `"message":"internal server error"`) {
+		t.Errorf("unexpected 500 body: %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), canary) {
+		t.Errorf("500 response leaked canary detail: %s", rec.Body.String())
+	}
+	if len(aud.sigFailures) != 0 || len(aud.receipts) != 0 {
+		t.Errorf("unclassified verify error must not emit signature-failure or receipt audit, got sigFailures=%v receipts=%v", aud.sigFailures, aud.receipts)
+	}
+	if res.lifecycleCalls != 0 || norm.calls != 0 || sink.calls != 0 {
+		t.Errorf("downstream stages must not run after verify failure")
+	}
+	if len(met.deliveries) != 1 || met.deliveries[0] != "fake:error" {
+		t.Errorf("metrics = %v, want [fake:error]", met.deliveries)
+	}
+
+	logs := logBuf.String()
+	if !strings.Contains(logs, "Source trigger verification failed") || !strings.Contains(logs, "error_class=*errors.errorString") {
+		t.Errorf("expected warn log with error_class, got: %s", logs)
+	}
+	if strings.Contains(logs, canary) {
+		t.Errorf("warn log leaked canary detail: %s", logs)
+	}
 }

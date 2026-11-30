@@ -108,22 +108,6 @@ func VerifyWebhookSignature(payload []byte, signature string, secret string) boo
 	return source.VerifyHMACSHA256Hex(payload, signature, "sha256=", secret)
 }
 
-// isValidGitHubSignature256Format reports whether sig has the exact syntactic
-// shape "sha256=<64 lowercase hex>" expected for X-Hub-Signature-256.
-func isValidGitHubSignature256Format(sig string) bool {
-	const prefix = "sha256="
-	if len(sig) != len(prefix)+64 || sig[:len(prefix)] != prefix {
-		return false
-	}
-	for i := len(prefix); i < len(sig); i++ {
-		c := sig[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // WebhookTargetMatches checks Stage 3 §4.1 step 1: configured appID > 0,
 // exactly one X-GitHub-Hook-Installation-Target-Type header equal to
 // "integration", and exactly one X-GitHub-Hook-Installation-Target-ID header
@@ -200,7 +184,7 @@ func (v *WireVerifier) Verify(r *http.Request, body []byte, secrets source.Secre
 	sig := r.Header.Get("X-Hub-Signature-256")
 	if !VerifyWebhookSignature(body, sig, secret) {
 		reason := source.SignatureFailureReasonMismatch
-		if len(sigVals) != 1 || !isValidGitHubSignature256Format(sigVals[0]) {
+		if len(sigVals) != 1 || !source.IsValidHMACSHA256HexFormat(sigVals[0], "sha256=") {
 			reason = source.SignatureFailureReasonPrecheck
 		}
 		return source.Delivery{}, &source.SignatureFailureError{
@@ -409,6 +393,12 @@ type EventNormalizer struct {
 
 // Normalize converts a verified GitHub delivery into a provider-neutral source.Event.
 // payload may be []byte (raw JSON webhook body), Result, or *Result.
+//
+// When t is zero (the RouteDeps.ServeHTTP path), Event.DedupKey is the
+// delivery-scoped lowercased delivery ID so EventSink composes
+// "<delivery_id>/<project_id>" per target. Passing a non-empty t.ProjectID
+// returns a pre-composed per-target key for standalone callers only (not for
+// EventSink).
 func (n *EventNormalizer) Normalize(ctx context.Context, d source.Delivery, payload any, t source.Target) (source.Event, error) {
 	var res Result
 	switch p := payload.(type) {

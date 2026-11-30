@@ -43,17 +43,7 @@ type GitHubV1Verifier struct {
 // IsValidGitHubSignature256Format reports whether sig has the exact syntactic
 // shape "sha256=<64 lowercase hex>" expected for X-Hub-Signature-256.
 func IsValidGitHubSignature256Format(sig string) bool {
-	const prefix = "sha256="
-	if len(sig) != len(prefix)+64 || sig[:len(prefix)] != prefix {
-		return false
-	}
-	for i := len(prefix); i < len(sig); i++ {
-		c := sig[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return source.IsValidHMACSHA256HexFormat(sig, "sha256=")
 }
 
 // Precheck rejects missing, duplicated, or syntactically malformed

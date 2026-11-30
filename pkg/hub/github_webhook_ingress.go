@@ -144,38 +144,6 @@ type githubWebhookIngressState struct {
 	nowFn       func() time.Time
 	auditLogger *slog.Logger
 	warnLogger  *slog.Logger
-
-	// Test-only seam wrappers injected at the GitHubSource*() accessor
-	// boundary to prove production ingress routes through the seams.
-	// Must remain nil outside tests.
-	wrapWireVerifier func(source.WireVerifier) source.WireVerifier
-	wrapResolver     func(source.InstallationResolver) source.InstallationResolver
-	wrapNormalizer   func(source.Normalizer) source.Normalizer
-	wrapActor        func(source.ActorIdentity) source.ActorIdentity
-}
-
-func (st *githubWebhookIngressState) getWrapWireVerifier() func(source.WireVerifier) source.WireVerifier {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.wrapWireVerifier
-}
-
-func (st *githubWebhookIngressState) getWrapResolver() func(source.InstallationResolver) source.InstallationResolver {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.wrapResolver
-}
-
-func (st *githubWebhookIngressState) getWrapNormalizer() func(source.Normalizer) source.Normalizer {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.wrapNormalizer
-}
-
-func (st *githubWebhookIngressState) getWrapActor() func(source.ActorIdentity) source.ActorIdentity {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.wrapActor
 }
 
 func (st *githubWebhookIngressState) now() time.Time {
@@ -677,10 +645,14 @@ func (s *Server) githubWebhookSecretSource() source.SecretSource {
 	})
 }
 
+// sourceRouteDepsOption customises the source.RouteDeps constructed by
+// githubSourceRouteDeps. Production callers pass no options.
+type sourceRouteDepsOption func(*source.RouteDeps)
+
 // githubSourceRouteDeps builds the provider-neutral source.RouteDeps for GitHub
 // App webhooks from the Server's GitHubSource*() seam accessors.
-func (s *Server) githubSourceRouteDeps() source.RouteDeps {
-	return source.RouteDeps{
+func (s *Server) githubSourceRouteDeps(opts ...sourceRouteDepsOption) source.RouteDeps {
+	deps := source.RouteDeps{
 		Kind:       store.TriggerSourceKindGitHub,
 		Verifier:   s.GitHubSourceWireVerifier(),
 		Resolver:   s.GitHubSourceInstallationResolver(),
@@ -708,6 +680,12 @@ func (s *Server) githubSourceRouteDeps() source.RouteDeps {
 			writeError(w, status, code, message, nil)
 		},
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&deps)
+		}
+	}
+	return deps
 }
 
 func (s *Server) listGitHubInstallationCandidateProjects(ctx context.Context, installationID int64, repoFullName string) ([]store.Project, error) {

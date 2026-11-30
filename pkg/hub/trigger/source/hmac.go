@@ -41,3 +41,19 @@ func VerifyHMACSHA256Hex(payload []byte, signature, prefix, secret string) bool 
 
 	return hmac.Equal([]byte(sigHex), []byte(expectedHex))
 }
+
+// IsValidHMACSHA256HexFormat reports whether signature has the exact syntactic
+// shape "<prefix><64 lowercase hex>" expected for a prefixed HMAC-SHA256
+// webhook signature header (such as GitHub's "sha256=<64 lowercase hex>").
+func IsValidHMACSHA256HexFormat(signature, prefix string) bool {
+	if len(signature) != len(prefix)+64 || !strings.HasPrefix(signature, prefix) {
+		return false
+	}
+	for i := len(prefix); i < len(signature); i++ {
+		c := signature[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}

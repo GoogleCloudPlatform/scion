@@ -43,6 +43,7 @@ area        webchat
 
 testsupport internal/hubstorefakes
 testsupport internal/hubtestutil
+testsupport trigger/source/sourcetest
 
 # Intentionally undeclared standalone test-only subpackages (no production
 # library code imported by pkg/hub): attache2e, proxye2e (tests import
