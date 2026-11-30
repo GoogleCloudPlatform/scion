@@ -155,6 +155,7 @@ func entProjectToStore(p *ent.Project) *store.Project {
 	// Cross-project inbound policy
 	sp.CrossProjectInbound = string(p.CrossProjectInbound)
 	sp.CrossProjectInboundRevision = p.CrossProjectInboundRevision
+	sp.SettingsRevision = p.SettingsRevision
 	return sp
 }
 
@@ -703,6 +704,58 @@ func (s *ProjectStore) UpdateProjectMessagingPolicy(ctx context.Context, project
 	}
 
 	// Read back the updated project.
+	p, err := s.client.Project.Get(ctx, uid)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	sp := entProjectToStore(p)
+	if err := s.populateProjectComputed(ctx, sp, uid); err != nil {
+		return nil, err
+	}
+	return sp, nil
+}
+
+// UpdateProjectSettings atomically updates a project's annotations and
+// increments its settings_revision counter. When expectedRevision is non-nil,
+// the update succeeds only if the stored settings_revision matches
+// *expectedRevision; otherwise store.ErrRevisionConflict is returned.
+func (s *ProjectStore) UpdateProjectSettings(ctx context.Context, projectID string, annotations map[string]string, expectedRevision *int64) (*store.Project, error) {
+	uid, err := parseUUID(projectID)
+	if err != nil {
+		return nil, err
+	}
+
+	upd := s.client.Project.Update()
+	if expectedRevision != nil {
+		upd = upd.Where(
+			project.IDEQ(uid),
+			project.SettingsRevisionEQ(*expectedRevision),
+		).SetSettingsRevision(*expectedRevision + 1)
+	} else {
+		upd = upd.Where(project.IDEQ(uid)).
+			AddSettingsRevision(1)
+	}
+	if annotations != nil {
+		upd = upd.SetAnnotations(annotations)
+	} else {
+		upd = upd.ClearAnnotations()
+	}
+
+	n, err := upd.Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if n == 0 {
+		exists, existErr := s.client.Project.Query().Where(project.IDEQ(uid)).Exist(ctx)
+		if existErr != nil {
+			return nil, mapError(existErr)
+		}
+		if !exists {
+			return nil, store.ErrNotFound
+		}
+		return nil, store.ErrRevisionConflict
+	}
+
 	p, err := s.client.Project.Get(ctx, uid)
 	if err != nil {
 		return nil, mapError(err)

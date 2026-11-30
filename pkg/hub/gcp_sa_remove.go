@@ -620,16 +620,21 @@ func (s *Server) clearGCPServiceAccountDefaults(ctx context.Context, saID string
 		if len(current) == 0 {
 			continue
 		}
-		// RACE, ACCEPTED: this is a read-modify-write of the whole project
-		// row with no version check, the same pattern as the settings PUT.
-		// A settings write that interleaves can lose its change, and one
-		// that lands after the impact scan can point a default at the
+		// RACE, ACCEPTED: this clears only the settings annotations via
+		// UpdateProjectSettings with no expected_revision (an unconditional
+		// revision bump so clients holding the prior revision learn of the
+		// change). A settings write that interleaves can lose its change, and
+		// one that lands after the impact scan can point a default at the
 		// account just before it is deleted. Either way the outcome is the
 		// existing "no longer available" error at the next agent start, so
 		// force does not guarantee zero dangling defaults.
 		clearProjectDefaultsReferencing(project, saID)
-		if err := s.store.UpdateProject(ctx, project); err != nil {
+		updated, err := s.store.UpdateProjectSettings(ctx, project.ID, project.Annotations, nil)
+		if err != nil {
 			return cleared, fmt.Errorf("clearing defaults of project %s: %w", projectID, err)
+		}
+		if updated != nil {
+			project = updated
 		}
 		// Same event a settings PUT publishes, so open settings views and
 		// other subscribers drop the stale default.

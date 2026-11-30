@@ -142,6 +142,8 @@ func TestGCPSARemove_ForceClearsDefaultsThenDeletes(t *testing.T) {
 		projectSettingDefaultGCPIdentitySAIDByProfile: fmt.Sprintf(`{"k8s":%q,"gke":%q}`, sa.ID, other.ID),
 		projectSettingDefaultTemplate:                 "unrelated-template",
 	})
+	before, err := s.GetProject(context.Background(), project.ID)
+	require.NoError(t, err)
 	evSpy := &projectUpdatedSpy{}
 	srv.SetEventPublisher(evSpy)
 
@@ -158,6 +160,8 @@ func TestGCPSARemove_ForceClearsDefaultsThenDeletes(t *testing.T) {
 
 	p, err := s.GetProject(context.Background(), project.ID)
 	require.NoError(t, err)
+	assert.Equal(t, before.SettingsRevision+1, p.SettingsRevision,
+		"a forced clear bumps settings_revision so stale settings clients detect the change")
 	_, hasSA := p.Annotations[projectSettingDefaultGCPIdentitySAID]
 	assert.False(t, hasSA, "the project default must no longer name the account")
 	assert.Equal(t, store.GCPMetadataModeBlock, p.Annotations[projectSettingDefaultGCPIdentityMode],

@@ -91051,6 +91051,8 @@ type ProjectMutation struct {
 	cross_project_inbound              *project.CrossProjectInbound
 	cross_project_inbound_revision     *int64
 	addcross_project_inbound_revision  *int64
+	settings_revision                  *int64
+	addsettings_revision               *int64
 	system_one_allowed_instances       *[]string
 	appendsystem_one_allowed_instances []string
 	clearedFields                      map[string]struct{}
@@ -92109,6 +92111,62 @@ func (m *ProjectMutation) ResetCrossProjectInboundRevision() {
 	m.addcross_project_inbound_revision = nil
 }
 
+// SetSettingsRevision sets the "settings_revision" field.
+func (m *ProjectMutation) SetSettingsRevision(i int64) {
+	m.settings_revision = &i
+	m.addsettings_revision = nil
+}
+
+// SettingsRevision returns the value of the "settings_revision" field in the mutation.
+func (m *ProjectMutation) SettingsRevision() (r int64, exists bool) {
+	v := m.settings_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSettingsRevision returns the old "settings_revision" field's value of the Project entity.
+// If the Project object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectMutation) OldSettingsRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSettingsRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSettingsRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSettingsRevision: %w", err)
+	}
+	return oldValue.SettingsRevision, nil
+}
+
+// AddSettingsRevision adds i to the "settings_revision" field.
+func (m *ProjectMutation) AddSettingsRevision(i int64) {
+	if m.addsettings_revision != nil {
+		*m.addsettings_revision += i
+	} else {
+		m.addsettings_revision = &i
+	}
+}
+
+// AddedSettingsRevision returns the value that was added to the "settings_revision" field in this mutation.
+func (m *ProjectMutation) AddedSettingsRevision() (r int64, exists bool) {
+	v := m.addsettings_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSettingsRevision resets all changes to the "settings_revision" field.
+func (m *ProjectMutation) ResetSettingsRevision() {
+	m.settings_revision = nil
+	m.addsettings_revision = nil
+}
+
 // SetSystemOneAllowedInstances sets the "system_one_allowed_instances" field.
 func (m *ProjectMutation) SetSystemOneAllowedInstances(s []string) {
 	m.system_one_allowed_instances = &s
@@ -92262,7 +92320,7 @@ func (m *ProjectMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ProjectMutation) Fields() []string {
-	fields := make([]string, 0, 21)
+	fields := make([]string, 0, 22)
 	if m.fixture_root_id != nil {
 		fields = append(fields, project.FieldFixtureRootID)
 	}
@@ -92323,6 +92381,9 @@ func (m *ProjectMutation) Fields() []string {
 	if m.cross_project_inbound_revision != nil {
 		fields = append(fields, project.FieldCrossProjectInboundRevision)
 	}
+	if m.settings_revision != nil {
+		fields = append(fields, project.FieldSettingsRevision)
+	}
 	if m.system_one_allowed_instances != nil {
 		fields = append(fields, project.FieldSystemOneAllowedInstances)
 	}
@@ -92374,6 +92435,8 @@ func (m *ProjectMutation) Field(name string) (ent.Value, bool) {
 		return m.CrossProjectInbound()
 	case project.FieldCrossProjectInboundRevision:
 		return m.CrossProjectInboundRevision()
+	case project.FieldSettingsRevision:
+		return m.SettingsRevision()
 	case project.FieldSystemOneAllowedInstances:
 		return m.SystemOneAllowedInstances()
 	}
@@ -92425,6 +92488,8 @@ func (m *ProjectMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldCrossProjectInbound(ctx)
 	case project.FieldCrossProjectInboundRevision:
 		return m.OldCrossProjectInboundRevision(ctx)
+	case project.FieldSettingsRevision:
+		return m.OldSettingsRevision(ctx)
 	case project.FieldSystemOneAllowedInstances:
 		return m.OldSystemOneAllowedInstances(ctx)
 	}
@@ -92576,6 +92641,13 @@ func (m *ProjectMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetCrossProjectInboundRevision(v)
 		return nil
+	case project.FieldSettingsRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSettingsRevision(v)
+		return nil
 	case project.FieldSystemOneAllowedInstances:
 		v, ok := value.([]string)
 		if !ok {
@@ -92597,6 +92669,9 @@ func (m *ProjectMutation) AddedFields() []string {
 	if m.addcross_project_inbound_revision != nil {
 		fields = append(fields, project.FieldCrossProjectInboundRevision)
 	}
+	if m.addsettings_revision != nil {
+		fields = append(fields, project.FieldSettingsRevision)
+	}
 	return fields
 }
 
@@ -92609,6 +92684,8 @@ func (m *ProjectMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedGithubInstallationID()
 	case project.FieldCrossProjectInboundRevision:
 		return m.AddedCrossProjectInboundRevision()
+	case project.FieldSettingsRevision:
+		return m.AddedSettingsRevision()
 	}
 	return nil, false
 }
@@ -92631,6 +92708,13 @@ func (m *ProjectMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddCrossProjectInboundRevision(v)
+		return nil
+	case project.FieldSettingsRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSettingsRevision(v)
 		return nil
 	}
 	return fmt.Errorf("unknown Project numeric field %s", name)
@@ -92811,6 +92895,9 @@ func (m *ProjectMutation) ResetField(name string) error {
 		return nil
 	case project.FieldCrossProjectInboundRevision:
 		m.ResetCrossProjectInboundRevision()
+		return nil
+	case project.FieldSettingsRevision:
+		m.ResetSettingsRevision()
 		return nil
 	case project.FieldSystemOneAllowedInstances:
 		m.ResetSystemOneAllowedInstances()

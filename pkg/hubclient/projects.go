@@ -584,9 +584,11 @@ func (s *projectService) getBody(ctx context.Context, path string) (json.RawMess
 }
 
 // ProjectSettingsSaveResult is the Hub's answer to a project settings save:
-// the settings as stored, and advisory warnings about the saved values.
+// the settings as stored, the updated settings revision, and advisory warnings
+// about the saved values.
 type ProjectSettingsSaveResult struct {
 	ProjectSettings
+	Revision int64    `json:"revision"`
 	Warnings []string `json:"warnings,omitempty"`
 }
 

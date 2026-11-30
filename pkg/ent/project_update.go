@@ -311,6 +311,27 @@ func (_u *ProjectUpdate) AddCrossProjectInboundRevision(v int64) *ProjectUpdate 
 	return _u
 }
 
+// SetSettingsRevision sets the "settings_revision" field.
+func (_u *ProjectUpdate) SetSettingsRevision(v int64) *ProjectUpdate {
+	_u.mutation.ResetSettingsRevision()
+	_u.mutation.SetSettingsRevision(v)
+	return _u
+}
+
+// SetNillableSettingsRevision sets the "settings_revision" field if the given value is not nil.
+func (_u *ProjectUpdate) SetNillableSettingsRevision(v *int64) *ProjectUpdate {
+	if v != nil {
+		_u.SetSettingsRevision(*v)
+	}
+	return _u
+}
+
+// AddSettingsRevision adds value to the "settings_revision" field.
+func (_u *ProjectUpdate) AddSettingsRevision(v int64) *ProjectUpdate {
+	_u.mutation.AddSettingsRevision(v)
+	return _u
+}
+
 // SetSystemOneAllowedInstances sets the "system_one_allowed_instances" field.
 func (_u *ProjectUpdate) SetSystemOneAllowedInstances(v []string) *ProjectUpdate {
 	_u.mutation.SetSystemOneAllowedInstances(v)
@@ -533,6 +554,12 @@ func (_u *ProjectUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedCrossProjectInboundRevision(); ok {
 		_spec.AddField(project.FieldCrossProjectInboundRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.SettingsRevision(); ok {
+		_spec.SetField(project.FieldSettingsRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedSettingsRevision(); ok {
+		_spec.AddField(project.FieldSettingsRevision, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.SystemOneAllowedInstances(); ok {
 		_spec.SetField(project.FieldSystemOneAllowedInstances, field.TypeJSON, value)
@@ -890,6 +917,27 @@ func (_u *ProjectUpdateOne) AddCrossProjectInboundRevision(v int64) *ProjectUpda
 	return _u
 }
 
+// SetSettingsRevision sets the "settings_revision" field.
+func (_u *ProjectUpdateOne) SetSettingsRevision(v int64) *ProjectUpdateOne {
+	_u.mutation.ResetSettingsRevision()
+	_u.mutation.SetSettingsRevision(v)
+	return _u
+}
+
+// SetNillableSettingsRevision sets the "settings_revision" field if the given value is not nil.
+func (_u *ProjectUpdateOne) SetNillableSettingsRevision(v *int64) *ProjectUpdateOne {
+	if v != nil {
+		_u.SetSettingsRevision(*v)
+	}
+	return _u
+}
+
+// AddSettingsRevision adds value to the "settings_revision" field.
+func (_u *ProjectUpdateOne) AddSettingsRevision(v int64) *ProjectUpdateOne {
+	_u.mutation.AddSettingsRevision(v)
+	return _u
+}
+
 // SetSystemOneAllowedInstances sets the "system_one_allowed_instances" field.
 func (_u *ProjectUpdateOne) SetSystemOneAllowedInstances(v []string) *ProjectUpdateOne {
 	_u.mutation.SetSystemOneAllowedInstances(v)
@@ -1142,6 +1190,12 @@ func (_u *ProjectUpdateOne) sqlSave(ctx context.Context) (_node *Project, err er
 	}
 	if value, ok := _u.mutation.AddedCrossProjectInboundRevision(); ok {
 		_spec.AddField(project.FieldCrossProjectInboundRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.SettingsRevision(); ok {
+		_spec.SetField(project.FieldSettingsRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedSettingsRevision(); ok {
+		_spec.AddField(project.FieldSettingsRevision, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.SystemOneAllowedInstances(); ok {
 		_spec.SetField(project.FieldSystemOneAllowedInstances, field.TypeJSON, value)

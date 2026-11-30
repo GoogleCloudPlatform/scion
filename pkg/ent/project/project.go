@@ -56,6 +56,8 @@ const (
 	FieldCrossProjectInbound = "cross_project_inbound"
 	// FieldCrossProjectInboundRevision holds the string denoting the cross_project_inbound_revision field in the database.
 	FieldCrossProjectInboundRevision = "cross_project_inbound_revision"
+	// FieldSettingsRevision holds the string denoting the settings_revision field in the database.
+	FieldSettingsRevision = "settings_revision"
 	// FieldSystemOneAllowedInstances holds the string denoting the system_one_allowed_instances field in the database.
 	FieldSystemOneAllowedInstances = "system_one_allowed_instances"
 	// EdgeAgents holds the string denoting the agents edge name in mutations.
@@ -94,6 +96,7 @@ var Columns = []string{
 	FieldGitIdentity,
 	FieldCrossProjectInbound,
 	FieldCrossProjectInboundRevision,
+	FieldSettingsRevision,
 	FieldSystemOneAllowedInstances,
 }
 
@@ -120,6 +123,8 @@ var (
 	UpdateDefaultUpdated func() time.Time
 	// DefaultCrossProjectInboundRevision holds the default value on creation for the "cross_project_inbound_revision" field.
 	DefaultCrossProjectInboundRevision int64
+	// DefaultSettingsRevision holds the default value on creation for the "settings_revision" field.
+	DefaultSettingsRevision int64
 	// DefaultID holds the default value on creation for the "id" field.
 	DefaultID func() uuid.UUID
 )
@@ -247,6 +252,11 @@ func ByCrossProjectInbound(opts ...sql.OrderTermOption) OrderOption {
 // ByCrossProjectInboundRevision orders the results by the cross_project_inbound_revision field.
 func ByCrossProjectInboundRevision(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldCrossProjectInboundRevision, opts...).ToFunc()
+}
+
+// BySettingsRevision orders the results by the settings_revision field.
+func BySettingsRevision(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSettingsRevision, opts...).ToFunc()
 }
 
 // ByAgentsCount orders the results by agents count.

@@ -141,6 +141,11 @@ func CrossProjectInboundRevision(v int64) predicate.Project {
 	return predicate.Project(sql.FieldEQ(FieldCrossProjectInboundRevision, v))
 }
 
+// SettingsRevision applies equality check predicate on the "settings_revision" field. It's identical to SettingsRevisionEQ.
+func SettingsRevision(v int64) predicate.Project {
+	return predicate.Project(sql.FieldEQ(FieldSettingsRevision, v))
+}
+
 // FixtureRootIDEQ applies the EQ predicate on the "fixture_root_id" field.
 func FixtureRootIDEQ(v uuid.UUID) predicate.Project {
 	return predicate.Project(sql.FieldEQ(FieldFixtureRootID, v))
@@ -1254,6 +1259,46 @@ func CrossProjectInboundRevisionLT(v int64) predicate.Project {
 // CrossProjectInboundRevisionLTE applies the LTE predicate on the "cross_project_inbound_revision" field.
 func CrossProjectInboundRevisionLTE(v int64) predicate.Project {
 	return predicate.Project(sql.FieldLTE(FieldCrossProjectInboundRevision, v))
+}
+
+// SettingsRevisionEQ applies the EQ predicate on the "settings_revision" field.
+func SettingsRevisionEQ(v int64) predicate.Project {
+	return predicate.Project(sql.FieldEQ(FieldSettingsRevision, v))
+}
+
+// SettingsRevisionNEQ applies the NEQ predicate on the "settings_revision" field.
+func SettingsRevisionNEQ(v int64) predicate.Project {
+	return predicate.Project(sql.FieldNEQ(FieldSettingsRevision, v))
+}
+
+// SettingsRevisionIn applies the In predicate on the "settings_revision" field.
+func SettingsRevisionIn(vs ...int64) predicate.Project {
+	return predicate.Project(sql.FieldIn(FieldSettingsRevision, vs...))
+}
+
+// SettingsRevisionNotIn applies the NotIn predicate on the "settings_revision" field.
+func SettingsRevisionNotIn(vs ...int64) predicate.Project {
+	return predicate.Project(sql.FieldNotIn(FieldSettingsRevision, vs...))
+}
+
+// SettingsRevisionGT applies the GT predicate on the "settings_revision" field.
+func SettingsRevisionGT(v int64) predicate.Project {
+	return predicate.Project(sql.FieldGT(FieldSettingsRevision, v))
+}
+
+// SettingsRevisionGTE applies the GTE predicate on the "settings_revision" field.
+func SettingsRevisionGTE(v int64) predicate.Project {
+	return predicate.Project(sql.FieldGTE(FieldSettingsRevision, v))
+}
+
+// SettingsRevisionLT applies the LT predicate on the "settings_revision" field.
+func SettingsRevisionLT(v int64) predicate.Project {
+	return predicate.Project(sql.FieldLT(FieldSettingsRevision, v))
+}
+
+// SettingsRevisionLTE applies the LTE predicate on the "settings_revision" field.
+func SettingsRevisionLTE(v int64) predicate.Project {
+	return predicate.Project(sql.FieldLTE(FieldSettingsRevision, v))
 }
 
 // SystemOneAllowedInstancesIsNil applies the IsNil predicate on the "system_one_allowed_instances" field.

@@ -27,12 +27,14 @@ import (
 )
 
 const (
-	projDefaultsReadScope  = "hub_project_defaults:read"
-	projDefaultsWriteScope = "hub_project_defaults:update"
+	projDefaultsReadScope      = "hub_project_defaults:read"
+	projDefaultsWriteScope     = "hub_project_defaults:update"
+	projectDefaultsRevisionKey = "revision"
 )
 
 // projDefaultsRetryHint is the revision-conflict guidance of the
-// project-defaults commands, which take no revision.
+// project-defaults commands, which take no --revision flag (writes send the
+// revision read from GET).
 const projDefaultsRetryHint = "The project defaults changed while the Hub saved them. Re-run the command to apply the change to the current values."
 
 var projDefaultsSetString bool
@@ -116,6 +118,22 @@ func projectDefaultsKey(k string) string {
 	return strings.TrimPrefix(strings.TrimSpace(k), projectDefaultsSection+".")
 }
 
+// stripProjectDefaultsRevision removes the response-level "revision" metadata
+// field from a project-defaults map so callers treat only actual settings as
+// project-default keys, returning the parsed revision when present.
+func stripProjectDefaultsRevision(m map[string]json.RawMessage) (int64, bool) {
+	raw, ok := m[projectDefaultsRevisionKey]
+	if !ok {
+		return 0, false
+	}
+	delete(m, projectDefaultsRevisionKey)
+	var rev int64
+	if err := json.Unmarshal(raw, &rev); err != nil {
+		return 0, false
+	}
+	return rev, true
+}
+
 func runProjectDefaultsGet(ctx context.Context, svc hubclient.AdminSettingsService, out, errw io.Writer, key string) error {
 	format, err := settingsOutputFormat()
 	if err != nil {
@@ -125,6 +143,7 @@ func runProjectDefaultsGet(ctx context.Context, svc hubclient.AdminSettingsServi
 	if err != nil {
 		return reportSettingsError(out, errw, format, err, settingsScopeHint{Scope: projDefaultsReadScope, Retry: projDefaultsRetryHint})
 	}
+	stripProjectDefaultsRevision(cur)
 	if key != "" {
 		k := projectDefaultsKey(key)
 		raw, ok := cur[k]
@@ -158,7 +177,8 @@ func runProjectDefaultsWrite(ctx context.Context, svc hubclient.AdminSettingsSer
 	if err != nil {
 		return reportSettingsError(out, errw, format, err, settingsScopeHint{Scope: projDefaultsReadScope, Retry: projDefaultsRetryHint})
 	}
-	body := make(map[string]interface{}, len(changes))
+	rev, hasRev := stripProjectDefaultsRevision(cur)
+	body := make(map[string]interface{}, len(changes)+1)
 	for _, ch := range changes {
 		k := projectDefaultsKey(ch.Key)
 		if _, ok := cur[k]; !ok {
@@ -173,10 +193,14 @@ func runProjectDefaultsWrite(ctx context.Context, svc hubclient.AdminSettingsSer
 			body[k] = ch.Value
 		}
 	}
+	if hasRev {
+		body["expected_revision"] = rev
+	}
 	res, err := svc.UpdateProjectDefaults(ctx, body)
 	if err != nil {
 		return reportSettingsError(out, errw, format, err, settingsScopeHint{Scope: projDefaultsWriteScope, Retry: projDefaultsRetryHint})
 	}
+	stripProjectDefaultsRevision(res)
 	if format != "" {
 		return writeStructured(out, format, res)
 	}

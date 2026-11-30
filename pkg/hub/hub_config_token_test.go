@@ -228,6 +228,10 @@ func TestProjectDefaultsUpdate_EveryKeyClassifiedForTokens(t *testing.T) {
 	rec := doRequestWithToken(t, srv, key, http.MethodPut, "/api/v1/admin/project-defaults", json.RawMessage(`{"default_scratchpad":false}`))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
+	// expected_revision carries CAS metadata, not a setting, so tokens may send it.
+	rec = doRequestWithToken(t, srv, key, http.MethodPut, "/api/v1/admin/project-defaults", json.RawMessage(`{"default_scratchpad":true,"expected_revision":1}`))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
 	rec = doRequestWithToken(t, srv, key, http.MethodPut, "/api/v1/admin/project-defaults", json.RawMessage(`{"default_scratchpad":true,"unclassified_key":1}`))
 	requireTokenRefusedKeys(t, rec, "unclassified_key")
 }

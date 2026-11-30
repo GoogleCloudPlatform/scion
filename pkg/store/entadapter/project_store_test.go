@@ -1896,3 +1896,41 @@ func TestProject_SystemOneAllowedInstances_AddVsDeleteRace(t *testing.T) {
 		assert.NotContains(t, got, name, "iter %d: add-vs-delete race must never leave an orphan allowlist entry", iter)
 	}
 }
+
+func TestProjectStore_UpdateProjectSettings_CAS(t *testing.T) {
+	client := enttest.NewClient(t)
+	ps := NewProjectStore(client)
+	ctx := context.Background()
+
+	p := newProject(22)
+	require.NoError(t, ps.CreateProject(ctx, p))
+
+	got, err := ps.GetProject(ctx, p.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), got.SettingsRevision)
+
+	// Matching expectedRevision increments revision and updates annotations.
+	rev1 := int64(1)
+	updated, err := ps.UpdateProjectSettings(ctx, p.ID, map[string]string{"scion.io/default-template": "t1"}, &rev1)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), updated.SettingsRevision)
+	assert.Equal(t, "t1", updated.Annotations["scion.io/default-template"])
+
+	// Stale expectedRevision returns ErrRevisionConflict and leaves annotations unchanged.
+	_, err = ps.UpdateProjectSettings(ctx, p.ID, map[string]string{"scion.io/default-template": "stale"}, &rev1)
+	assert.ErrorIs(t, err, store.ErrRevisionConflict)
+	got, err = ps.GetProject(ctx, p.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), got.SettingsRevision)
+	assert.Equal(t, "t1", got.Annotations["scion.io/default-template"])
+
+	// Nil expectedRevision skips CAS and still increments revision.
+	updated, err = ps.UpdateProjectSettings(ctx, p.ID, map[string]string{"scion.io/default-template": "t2"}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), updated.SettingsRevision)
+	assert.Equal(t, "t2", updated.Annotations["scion.io/default-template"])
+
+	// Nonexistent project returns ErrNotFound.
+	_, err = ps.UpdateProjectSettings(ctx, uuid.NewString(), map[string]string{}, &rev1)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}

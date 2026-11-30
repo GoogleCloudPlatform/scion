@@ -4143,7 +4143,9 @@ func mergeArtifactsSectionOnCurrent(ctx context.Context, ops *OperationalSetting
 // tokenRefusedProjectDefaultsKeys returns, sorted, the body keys of a
 // project-defaults write that a user access token may not write: every
 // top-level key that is not a configuration key of projectDefaultsTokenKeys.
-// JSON field names match case-insensitively, as the decoder matches them.
+// expected_revision carries the compare-and-set revision, not a setting, and
+// is not classified. JSON field names match case-insensitively, as the decoder
+// matches them.
 func tokenRefusedProjectDefaultsKeys(rawBody []byte) []string {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(rawBody, &top); err != nil {
@@ -4151,6 +4153,9 @@ func tokenRefusedProjectDefaultsKeys(rawBody []byte) []string {
 	}
 	refused := map[string]bool{}
 	for key := range top {
+		if strings.EqualFold(key, "expected_revision") {
+			continue
+		}
 		allowed := false
 		for name, class := range projectDefaultsTokenKeys {
 			if strings.EqualFold(key, name) && class == settingsTokenConfiguration {
