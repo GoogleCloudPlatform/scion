@@ -3505,7 +3505,12 @@
         "tls_ca_file": { "type": "string" },
         "tls_skip_verify": { "type": "boolean" },
         "auth_type": { "type": "string", "description": "Per-RPC auth for gRPC: \"\" or \"none\", or \"google_id_token\"." },
-        "auth_audience": { "type": "string", "description": "ID token audience when auth_type is \"google_id_token\"." }
+        "auth_audience": { "type": "string", "description": "ID token audience when auth_type is \"google_id_token\"." },
+        "surface": {
+          "type": "string",
+          "enum": ["native", "discord", "slack", "telegram", "gchat", "teams"],
+          "description": "Optional conversation surface this broker plugin binds to (overrides name-based mapping for custom-named instances such as slack-eu)."
+        }
       },
       "additionalProperties": false
     },

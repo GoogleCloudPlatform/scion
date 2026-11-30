@@ -1098,10 +1098,11 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 
 					observer := isObserverBroker(pluginMgr, bt)
 					channelID := pluginChannelID(pluginMgr, bt)
+					surface := pluginMgr.GetPluginSurface(scionplugin.PluginTypeBroker, bt)
 					namedBuses = append(namedBuses, eventbus.NamedEventBus{
-						Name: bt, Bus: b, Observer: observer, ChannelID: channelID,
+						Name: bt, Bus: b, Observer: observer, ChannelID: channelID, Surface: surface,
 					})
-					log.Printf("Message broker spoke added: name=%s channel_id=%s observer=%v", bt, channelID, observer)
+					log.Printf("Message broker spoke added: name=%s channel_id=%s surface=%s observer=%v", bt, channelID, surface, observer)
 				}
 
 				// Register the native web channel spoke if web chat store is
@@ -5562,6 +5563,7 @@ func initPluginManager(ctx context.Context, secretBackend secret.SecretBackend, 
 			TLSSkipVerify: entry.TLSSkipVerify,
 			AuthType:      entry.AuthType,
 			AuthAudience:  entry.AuthAudience,
+			Surface:       entry.Surface,
 		}
 	}
 

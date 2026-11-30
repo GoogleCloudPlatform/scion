@@ -128,6 +128,10 @@ func (d *healthSummaryPluginDouble) BrokerInfo(name string) (string, string, []s
 	return "v1.2.3", "chan-secret-id", []string{"send"}, nil
 }
 
+func (d *healthSummaryPluginDouble) GetPluginSurface(_, _ string) string {
+	return ""
+}
+
 func (d *healthSummaryPluginDouble) BrokerHealthCheck(name string) (string, string, map[string]string, error) {
 	if d.stopped[name] {
 		return "", "", nil, errors.New("plugin process exited")

@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -353,6 +354,25 @@ var validSurfaces = map[string]bool{
 	"telegram": true,
 	"gchat":    true,
 	"teams":    true,
+}
+
+// IsValidSurface reports whether surface is a valid conversation surface enum value.
+func IsValidSurface(surface string) bool {
+	return validSurfaces[surface]
+}
+
+// ValidateSurface returns nil if surface is a valid conversation surface enum
+// value, or a clear error listing the valid surfaces.
+func ValidateSurface(surface string) error {
+	if validSurfaces[surface] {
+		return nil
+	}
+	valid := make([]string, 0, len(validSurfaces))
+	for s := range validSurfaces {
+		valid = append(valid, s)
+	}
+	sort.Strings(valid)
+	return fmt.Errorf("invalid surface %q: must be one of %s", surface, strings.Join(valid, ", "))
 }
 
 // channelToSurface maps channel names that are not 1:1 with a surface enum

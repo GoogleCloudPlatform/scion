@@ -248,6 +248,28 @@ func outboundThreadSurface(kind, channel string) string {
 	return surface
 }
 
+// outboundThreadGateApplies is the Server-aware counterpart of
+// outboundThreadGateApplies, consulting any surface declared at broker plugin
+// registration before falling back to name-based mapping.
+func (s *Server) outboundThreadGateApplies(channel string) bool {
+	surface, err := s.channelToSurfaceStrict(channel)
+	return err == nil && surface == "native"
+}
+
+// outboundThreadSurface is the Server-aware counterpart of
+// outboundThreadSurface, consulting any surface declared at broker plugin
+// registration before falling back to name-based mapping.
+func (s *Server) outboundThreadSurface(kind, channel string) string {
+	if kind != "group" {
+		return ""
+	}
+	surface, err := s.channelToSurfaceStrict(channel)
+	if err != nil || surface == "native" {
+		return ""
+	}
+	return surface
+}
+
 // outboundThreadConversationState reports whether a free-text thread key
 // (extRef = "thread:<project>:<threadID>") names a conversation that
 // ResolveOrCreateConversationByKey would reuse rather than mint, and whether
@@ -707,7 +729,7 @@ func (s *Server) resolveOutboundRouting(
 				if err := s.checkGroupThreadIDNotDMKey(w, "", req.ThreadID); err != nil {
 					return nil, err
 				}
-				if !s.precheckThreadGroupPost(ctx, w, agent, agent.ProjectID, extRef, req.ThreadID, outboundThreadSurface(kind, req.Channel)) {
+				if !s.precheckThreadGroupPost(ctx, w, agent, agent.ProjectID, extRef, req.ThreadID, s.outboundThreadSurface(kind, req.Channel)) {
 					return nil, fmt.Errorf("group post refused by message mode")
 				}
 			}
@@ -722,7 +744,7 @@ func (s *Server) resolveOutboundRouting(
 			// sees, while the sender is told "sent". Reject instead, before
 			// any conversation or message row is written. External channels
 			// are exempt: their plugin delivers to the ThreadID itself.
-			if kind == "group" && outboundThreadGateApplies(req.Channel) {
+			if kind == "group" && s.outboundThreadGateApplies(req.Channel) {
 				var tl messaging.TopicConversationLookup
 				if wcs != nil {
 					tl = wcs
@@ -757,7 +779,7 @@ func (s *Server) resolveOutboundRouting(
 			// channel's surface, the same key the inbound path uses for
 			// replies on the thread, so both directions share one
 			// conversation.
-			if surface := outboundThreadSurface(kind, req.Channel); surface != "" {
+			if surface := s.outboundThreadSurface(kind, req.Channel); surface != "" {
 				keyOpts = append(keyOpts, messaging.WithSurface(surface))
 			}
 			// A25.6 F1/F3: register both DM principals as participants so

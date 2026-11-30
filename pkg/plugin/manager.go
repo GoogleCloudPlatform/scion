@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	goplugin "github.com/hashicorp/go-plugin"
 	"github.com/hashicorp/go-plugin/runner"
 )
@@ -178,6 +179,11 @@ func (m *Manager) LoadAll(cfg PluginsConfig, pluginsDir string) error {
 
 // LoadOne loads a single plugin by type and name from the given configuration.
 func (m *Manager) LoadOne(pluginType, name string, entry PluginEntry, pluginsDir string) error {
+	if entry.Surface != "" {
+		if err := messaging.ValidateSurface(entry.Surface); err != nil {
+			return fmt.Errorf("plugin %s/%s: %w", pluginType, name, err)
+		}
+	}
 	if pluginsDir != "" {
 		m.mu.Lock()
 		m.pluginsDir = pluginsDir
@@ -200,6 +206,7 @@ func (m *Manager) LoadOne(pluginType, name string, entry PluginEntry, pluginsDir
 			FromConfig:  true,
 			SelfManaged: true,
 			Address:     entry.Address,
+			Surface:     entry.Surface,
 		})
 	}
 	path, explicit := resolvePluginPath(name, pluginType, entry.Path, pluginsDir, m.logger)
@@ -213,11 +220,17 @@ func (m *Manager) LoadOne(pluginType, name string, entry PluginEntry, pluginsDir
 		ExplicitPath: explicit,
 		Config:       entry.Config,
 		FromConfig:   true,
+		Surface:      entry.Surface,
 	})
 }
 
 // loadGRPCPlugin creates a GRPCBrokerClient for a plugin configured with mode: grpc.
 func (m *Manager) loadGRPCPlugin(pluginType, name string, entry PluginEntry) error {
+	if entry.Surface != "" {
+		if err := messaging.ValidateSurface(entry.Surface); err != nil {
+			return fmt.Errorf("plugin %s/%s: %w", pluginType, name, err)
+		}
+	}
 	if entry.Address == "" {
 		return fmt.Errorf("address is required for gRPC mode plugin %s/%s", pluginType, name)
 	}
@@ -266,6 +279,11 @@ func (m *Manager) loadPlugin(dp DiscoveredPlugin) error {
 // with cfg while dp (with its own Config) is what is stored for the key.
 // It does not update the supervision state.
 func (m *Manager) loadPluginWithConfig(dp DiscoveredPlugin, cfg map[string]string) error {
+	if dp.Surface != "" {
+		if err := messaging.ValidateSurface(dp.Surface); err != nil {
+			return fmt.Errorf("plugin %s/%s: %w", dp.Type, dp.Name, err)
+		}
+	}
 	var protocolVersion uint
 	var pluginMap map[string]goplugin.Plugin
 
@@ -736,6 +754,24 @@ func (m *Manager) GetPluginConfigFile(pluginType, name string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.configFiles[key]
+}
+
+// GetPluginSurface returns the explicitly declared conversation surface for
+// the named plugin, or "" if none was declared.
+func (m *Manager) GetPluginSurface(pluginType, name string) string {
+	key := pluginType + ":" + name
+	m.mu.RLock()
+	dp, ok := m.configs[key]
+	entry, hasEntry := m.pluginEntries[key]
+	m.mu.RUnlock()
+
+	if ok && dp.Surface != "" {
+		return dp.Surface
+	}
+	if hasEntry {
+		return entry.Surface
+	}
+	return ""
 }
 
 // HasPlugin returns true if a plugin with the given type and name is loaded

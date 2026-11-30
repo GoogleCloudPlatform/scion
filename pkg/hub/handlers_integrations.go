@@ -91,6 +91,7 @@ type IntegrationManager interface {
 	HasPlugin(pluginType, name string) bool
 	GetPluginConfig(pluginType, name string) map[string]string
 	GetPluginConfigFile(pluginType, name string) string
+	GetPluginSurface(pluginType, name string) string
 	IsSelfManaged(pluginType, name string) bool
 	GetDeploymentMode(pluginType, name string) plugin.DeploymentMode
 	ConfigureBroker(name string, extra map[string]string) error
@@ -1456,6 +1457,7 @@ func (s *Server) activateInstalledIntegration(ctx context.Context, mgr Integrati
 		TLSSkipVerify: entry.TLSSkipVerify,
 		AuthType:      entry.AuthType,
 		AuthAudience:  entry.AuthAudience,
+		Surface:       entry.Surface,
 	}, pluginsDir)
 }
 
@@ -1977,6 +1979,7 @@ func (s *Server) ensureBrokerSpoke(mgr IntegrationManager, name string) {
 		Bus:       newBus,
 		Observer:  observer,
 		ChannelID: channelID,
+		Surface:   mgr.GetPluginSurface(plugin.PluginTypeBroker, name),
 	}
 	if err := fanout.AddSpoke(spoke); err != nil {
 		// Either the spoke already exists, or it was added and replaying
@@ -2027,6 +2030,7 @@ func (s *Server) refreshBrokerSpoke(mgr IntegrationManager, name string) error {
 		Bus:       newBus,
 		Observer:  observer,
 		ChannelID: channelID,
+		Surface:   mgr.GetPluginSurface(plugin.PluginTypeBroker, name),
 	}
 	err = fanout.ReplaceSpoke(name, spoke)
 	if errors.Is(err, eventbus.ErrSpokeNotFound) {

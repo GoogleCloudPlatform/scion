@@ -522,7 +522,7 @@ func (s *Server) lookupLegacyPhase5Conversation(
 
 	legacySurface := surface
 	if legacyChannel != "" {
-		if mapped := messaging.ChannelToSurface(legacyChannel, log); mapped != "" {
+		if mapped := s.channelToSurface(legacyChannel, log); mapped != "" {
 			legacySurface = mapped
 		}
 	}
@@ -1264,7 +1264,7 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 		if p.webChatStore != nil {
 			threadOpts = append(threadOpts, messaging.WithTopicLookup(p.webChatStore))
 		}
-		if surface := messaging.ChannelToSurface(msg.Channel, p.log); surface != "native" {
+		if surface := p.ChannelToSurface(msg.Channel, p.log); surface != "native" {
 			threadOpts = append(threadOpts, messaging.WithThreadSurface(surface))
 		}
 		// A25.6 F1/F3: msg.ThreadID may carry a dm: prefix, in which case
@@ -1568,7 +1568,7 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 			if p.webChatStore != nil {
 				threadOpts = append(threadOpts, messaging.WithTopicLookup(p.webChatStore))
 			}
-			if surface := messaging.ChannelToSurface(msg.Channel, p.log); surface != "native" {
+			if surface := p.ChannelToSurface(msg.Channel, p.log); surface != "native" {
 				threadOpts = append(threadOpts, messaging.WithThreadSurface(surface))
 			}
 			// A25.6 F1/F3: msg.ThreadID may carry a dm: prefix, in which case
@@ -1803,6 +1803,65 @@ func (p *MessageBrokerProxy) ListChannels() []eventbus.BusChannel {
 		return fb.BusChannels()
 	}
 	return nil
+}
+
+// declaredSurface returns the valid declared surface for a registered channel
+// (matching by RoutingKey first, then by spoke Name), or "" if none is declared.
+func (p *MessageBrokerProxy) declaredSurface(channel string) string {
+	if p == nil || channel == "" {
+		return ""
+	}
+	channels := p.ListChannels()
+	for _, ch := range channels {
+		if ch.Surface != "" && ch.RoutingKey() == channel && messaging.IsValidSurface(ch.Surface) {
+			return ch.Surface
+		}
+	}
+	for _, ch := range channels {
+		if ch.Surface != "" && ch.Name == channel && messaging.IsValidSurface(ch.Surface) {
+			return ch.Surface
+		}
+	}
+	return ""
+}
+
+// ChannelToSurface maps channel to a conversation surface, consulting any
+// explicitly declared surface on the registered broker plugin before falling
+// back to messaging.ChannelToSurface.
+func (p *MessageBrokerProxy) ChannelToSurface(channel string, log *slog.Logger) string {
+	if s := p.declaredSurface(channel); s != "" {
+		return s
+	}
+	return messaging.ChannelToSurface(channel, log)
+}
+
+// ChannelToSurfaceStrict maps channel to a conversation surface without falling
+// back to "native" for unknown channels, consulting any explicitly declared
+// surface on the registered broker plugin before falling back to
+// messaging.ChannelToSurfaceStrict.
+func (p *MessageBrokerProxy) ChannelToSurfaceStrict(channel string) (string, error) {
+	if s := p.declaredSurface(channel); s != "" {
+		return s, nil
+	}
+	return messaging.ChannelToSurfaceStrict(channel)
+}
+
+// channelToSurface resolves a channel name to its conversation surface,
+// preferring any surface declared at broker plugin registration.
+func (s *Server) channelToSurface(channel string, log *slog.Logger) string {
+	if bp := s.GetMessageBrokerProxy(); bp != nil {
+		return bp.ChannelToSurface(channel, log)
+	}
+	return messaging.ChannelToSurface(channel, log)
+}
+
+// channelToSurfaceStrict resolves a channel name to its conversation surface
+// strictly, preferring any surface declared at broker plugin registration.
+func (s *Server) channelToSurfaceStrict(channel string) (string, error) {
+	if bp := s.GetMessageBrokerProxy(); bp != nil {
+		return bp.ChannelToSurfaceStrict(channel)
+	}
+	return messaging.ChannelToSurfaceStrict(channel)
 }
 
 // recipientSlug extracts the slug from a recipient identity string.

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 )
 
 const InProcessBusName = "inprocess"
@@ -47,6 +48,11 @@ type NamedEventBus struct {
 	// under one name (e.g. "chat-app") to handle a different channel
 	// identifier (e.g. "gchat").
 	ChannelID string
+	// Surface is the optional conversation surface declared by this spoke
+	// (e.g. "slack" for a custom-named instance "slack-eu"). When set,
+	// channel→surface resolution uses this value before falling back to
+	// name-based mapping.
+	Surface string
 	// state is the per-registration publish state, set by the
 	// FanOutEventBus when the spoke is added.
 	state *spokeState
@@ -442,6 +448,7 @@ type BusChannel struct {
 	Name      string
 	Observer  bool
 	ChannelID string
+	Surface   string
 }
 
 // RoutingKey is the value a message's Channel must equal for Publish to
@@ -471,16 +478,22 @@ func (f *FanOutEventBus) BusChannels() []BusChannel {
 			Name:      nb.Name,
 			Observer:  nb.Observer,
 			ChannelID: nb.ChannelID,
+			Surface:   nb.Surface,
 		})
 	}
 	return channels
 }
 
 // AddSpoke adds a new spoke to the fan-out bus. Returns an error if a spoke
-// with the same name already exists. Once added, the existing subscriptions
-// are replayed onto it; the spoke stays added if a replay fails, and the
-// joined replay errors are returned.
+// with the same name already exists or if a declared Surface is invalid. Once
+// added, the existing subscriptions are replayed onto it; the spoke stays added
+// if a replay fails, and the joined replay errors are returned.
 func (f *FanOutEventBus) AddSpoke(bus NamedEventBus) error {
+	if bus.Surface != "" {
+		if err := messaging.ValidateSurface(bus.Surface); err != nil {
+			return fmt.Errorf("spoke %q: %w", bus.Name, err)
+		}
+	}
 	bus.state = &spokeState{}
 	f.mu.Lock()
 	for _, nb := range f.buses {
@@ -498,11 +511,17 @@ func (f *FanOutEventBus) AddSpoke(bus NamedEventBus) error {
 // ReplaceSpoke replaces an existing spoke by name. It tears down the old
 // spoke's subscriptions (via Close) and inserts the new one at the same
 // position. It returns an error wrapping ErrSpokeNotFound when no spoke has
-// that name; otherwise the spoke is replaced and the joined errors of
-// replaying the subscriptions onto it are returned.
+// that name, or an error if a declared Surface is invalid; otherwise the spoke
+// is replaced and the joined errors of replaying the subscriptions onto it are
+// returned.
 func (f *FanOutEventBus) ReplaceSpoke(name string, newBus NamedEventBus) error {
 	if name == InProcessBusName {
 		return fmt.Errorf("cannot replace the %q spoke", InProcessBusName)
+	}
+	if newBus.Surface != "" {
+		if err := messaging.ValidateSurface(newBus.Surface); err != nil {
+			return fmt.Errorf("spoke %q: %w", name, err)
+		}
 	}
 
 	newBus.state = &spokeState{}

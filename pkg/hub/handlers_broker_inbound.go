@@ -847,7 +847,7 @@ func (s *Server) resolvePhase5Conversation(
 		if wcs != nil {
 			threadOpts = append(threadOpts, messaging.WithTopicLookup(wcs))
 		}
-		if surface := messaging.ChannelToSurface(channel, s.messageLog); surface != "native" {
+		if surface := s.channelToSurface(channel, s.messageLog); surface != "native" {
 			threadOpts = append(threadOpts, messaging.WithThreadSurface(surface))
 		}
 		// A25.6 F1/F3: threadID may carry a dm: prefix, in which case this
