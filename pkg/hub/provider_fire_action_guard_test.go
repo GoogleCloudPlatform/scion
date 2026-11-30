@@ -25,6 +25,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -101,6 +103,55 @@ func signatureTakesActionFireRequest(sig *types.Signature, actionFireReqType typ
 // `!no_sqlite` files).
 func scanProviderActionFireSites(t *testing.T, overlay map[string][]byte, patterns ...string) map[string][]string {
 	t.Helper()
+	prevGOGC := debug.SetGCPercent(25)
+	defer func() {
+		debug.SetGCPercent(prevGOGC)
+		runtime.GC()
+		debug.FreeOSMemory()
+	}()
+
+	// When scanning all of ./..., split the large root pkg/hub package from the
+	// subpackages so their AST and go/types graphs are never resident in memory
+	// at the same time (keeping peak RSS well under SCION_HUB_TEST_MEM_CAP_BYTES).
+	if len(overlay) == 0 && len(patterns) == 1 && patterns[0] == "./..." {
+		// pkgmove:scan-covers pkg/hub/...
+		// Type-checks all non-test packages under pkg/hub/... via go/packages.
+		listCfg := &packages.Config{
+			Mode:  packages.NeedName,
+			Dir:   ".",
+			Tests: false,
+		}
+		listed, err := packages.Load(listCfg, "./...")
+		require.NoError(t, err, "packages.Load (list) ./...")
+		require.Equal(t, 0, packages.PrintErrors(listed), "package list errors for ./...")
+		var subPkgs []string
+		for _, p := range listed {
+			if p.PkgPath == providerActionHubPkgPath || p.PkgPath == providerActionSourcePkgPath {
+				continue
+			}
+			subPkgs = append(subPkgs, p.PkgPath)
+		}
+		listed = nil
+
+		merged := scanProviderActionFireSitesBatch(t, nil, ".", "./trigger/source")
+		if len(subPkgs) > 0 {
+			subBatch := append([]string{providerActionSourcePkgPath}, subPkgs...)
+			for k, v := range scanProviderActionFireSitesBatch(t, nil, subBatch...) {
+				merged[k] = append(merged[k], v...)
+			}
+		}
+		return merged
+	}
+
+	return scanProviderActionFireSitesBatch(t, overlay, patterns...)
+}
+
+func scanProviderActionFireSitesBatch(t *testing.T, overlay map[string][]byte, patterns ...string) map[string][]string {
+	t.Helper()
+	defer func() {
+		runtime.GC()
+		debug.FreeOSMemory()
+	}()
 
 	cfg := &packages.Config{
 		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
@@ -128,8 +179,9 @@ func scanProviderActionFireSites(t *testing.T, overlay map[string][]byte, patter
 	require.NotNil(t, actionFireReqType, "package %s was not loaded", providerActionSourcePkgPath)
 
 	sites := make(map[string][]string)
-	for _, pkg := range pkgs {
+	for i, pkg := range pkgs {
 		if pkg.TypesInfo == nil {
+			pkgs[i] = nil
 			continue
 		}
 		for _, f := range pkg.Syntax {
@@ -171,7 +223,17 @@ func scanProviderActionFireSites(t *testing.T, overlay map[string][]byte, patter
 				}
 			}
 		}
+		// Release per-package AST and type graphs immediately after scanning so
+		// the deferred GC + FreeOSMemory returns the ~1.4 GiB packages.Load heap
+		// to the OS before subsequent shard tests run.
+		pkg.Syntax = nil
+		pkg.TypesInfo = nil
+		pkg.Types = nil
+		pkg.Fset = nil
+		pkgs[i] = nil
 	}
+	pkgs = nil
+	actionFireReqType = nil
 	return sites
 }
 
