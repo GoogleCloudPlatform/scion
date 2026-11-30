@@ -22,6 +22,7 @@ import {
   MAX_TRACE_CANDIDATES,
   MAX_TRACE_EVENT_ATTRIBUTES,
   MAX_TRACE_NOTES,
+  MAX_TRACE_NOTE_LENGTH,
   MAX_TRACE_STEPS_PER_CANDIDATE,
   MAX_TRACE_UNEXECUTED_PER_CANDIDATE,
   TRIGGER_DIALECT_LABELS,
@@ -765,5 +766,89 @@ describe('scion-trigger-match-trace', () => {
     expect(chips[4].textContent?.trim()).toBe('unknown');
     expect(chips[4].hasAttribute('data-unknown-token')).toBe(true);
     expect(el.shadowRoot?.innerHTML).not.toContain('evil_unmapped_enrichment_status');
+  });
+
+  it('pins all 4 Go outcomes and all 13 Go reasons (including paused and types) to closed labels in the DOM', async () => {
+    const goOutcomes = ['matched', 'no_match', 'skipped', 'undetermined'] as const;
+    const goReasons = [
+      'types',
+      'element_false',
+      'uncertain',
+      'failed',
+      'budget',
+      'paused',
+      'not_evaluated',
+      'source_unauthorized',
+      'source_mismatch',
+      'corrupt_actions',
+      'agent_not_allowed',
+      'initiator_not_authorized',
+      'source_kind_disabled',
+    ] as const;
+
+    for (const o of goOutcomes) {
+      expect(Object.prototype.hasOwnProperty.call(TRIGGER_OUTCOME_LABELS, o), o).toBe(true);
+    }
+    for (const r of goReasons) {
+      expect(Object.prototype.hasOwnProperty.call(TRIGGER_REASON_LABELS, r), r).toBe(true);
+    }
+
+    const el = await mountTrace({
+      candidates: goReasons.map((r, i) =>
+        makeCandidate({
+          trigger: { id: `tr-all-${i}`, name: `Reason ${i}`, revision: 1, status: 'active' },
+          elements: [],
+          unexecuted: [],
+          matched_through: '0/0',
+          outcome: 'skipped',
+          reason: r,
+        })
+      ),
+    });
+
+    const chips = el.shadowRoot?.querySelectorAll('[data-token-kind="candidate-reason"]') ?? [];
+    expect(chips).toHaveLength(goReasons.length);
+    goReasons.forEach((r, i) => {
+      const entry = TRIGGER_REASON_LABELS[r];
+      const expectedLabel = typeof entry === 'string' ? entry : entry.label;
+      expect(chips[i].hasAttribute('data-unknown-token'), r).toBe(false);
+      expect(chips[i].textContent?.trim(), r).toBe(expectedLabel);
+    });
+    expect(chips[0].textContent?.trim()).toBe('Type mismatch');
+    expect(chips[5].textContent?.trim()).toBe('Paused');
+  });
+
+  it('enforces per-note length cap on banners and plain notes and escapes HTML, plus rejects case-mismatched enrichment', async () => {
+    const long = 'x'.repeat(5000);
+    const el = await mountTrace({
+      candidates: [],
+      notes: [
+        `source kind is disabled; ${long}`,
+        `rules changed since this event ${long}`,
+        `<img src=x onerror=alert(1)>${long}`,
+        'enrichment: <script>zzevil</script>',
+        'Enrichment:   STORED ',
+      ],
+    });
+
+    const root = el.shadowRoot!;
+    const disabledBanner = root.querySelector('[data-source-kind-disabled-banner] div');
+    const rulesBanner = root.querySelector('[data-rules-changed-banner] div');
+    const plainNote = root.querySelector('[data-trace-notes] li');
+
+    for (const node of [disabledBanner, rulesBanner, plainNote]) {
+      expect(node).toBeTruthy();
+      expect(node!.textContent!.length).toBeLessThanOrEqual(MAX_TRACE_NOTE_LENGTH + 1);
+      expect(node!.textContent!.endsWith('…')).toBe(true);
+    }
+    expect(root.querySelector('img')).toBeNull();
+    expect(plainNote!.textContent!.startsWith('<img')).toBe(true);
+
+    expect(root.innerHTML).not.toContain('zzevil');
+    const enrichChips = root.querySelectorAll('[data-token-kind="enrichment-status"]');
+    expect(enrichChips).toHaveLength(2);
+    expect(enrichChips[0].hasAttribute('data-unknown-token')).toBe(true);
+    expect(enrichChips[1].hasAttribute('data-unknown-token')).toBe(true);
+    expect(enrichChips[1].textContent?.trim()).toBe('unknown');
   });
 });
