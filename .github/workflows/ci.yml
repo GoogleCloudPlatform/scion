@@ -954,6 +954,29 @@ jobs:
           esac
           exit "$rc"
 
+      - name: Check Pi Harness Version Sync
+        run: |
+          # Invoked directly rather than via `make check-pi-harness-version`,
+          # for the same reason as Check Authorization Guards above: make
+          # collapses exit 1 (mismatch/violation) and exit 3/4/5 (nothing analysed).
+          set +e
+          ./hack/check-pi-harness-version.sh --self-test
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            set -e
+            echo "::error title=Pi harness version NOT checked::check-pi-harness-version --self-test failed (exit $rc) — the check itself is broken or could not run, so nothing was analysed."
+            exit "$rc"
+          fi
+          ./hack/check-pi-harness-version.sh
+          rc=$?
+          set -e
+          case "$rc" in
+            0) ;;
+            1) echo "::error title=Pi harness version mismatch::harnesses/pi/Dockerfile ARG PI_VERSION, package.json, and package-lock.json disagree or weaken pinning. Update ARG PI_VERSION in harnesses/pi/Dockerfile, regenerate package-lock.json (npm install --package-lock-only --ignore-scripts), and update docs together." ;;
+            *) echo "::error title=Pi harness version NOT checked::check-pi-harness-version.sh could not run (exit $rc) — NOTHING WAS ANALYSED. This is an environment failure, not a statement about the codebase." ;;
+          esac
+          exit "$rc"
+
       # Run Tests with a diagnostic hang watchdog (ptone/scion#3183). It is
       # diagnostic only: no retries, and on a normal pass or fail the step
       # exits with make test-fast-ci's own exit code. If the tests are still

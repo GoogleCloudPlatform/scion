@@ -1,7 +1,7 @@
 # pi Harness Bundle
 
 Scion harness configuration for [pi](https://pi.dev), a multi-provider terminal
-coding agent (npm package `@earendil-works/pi-coding-agent`, pinned to 1.3.0).
+coding agent (npm package `@earendil-works/pi-coding-agent`, pinned to 1.6.1).
 
 > Status: the bundle is covered by unit tests for the provisioner and the
 > bridge extension. It has not been exercised against a live pi under Scion;
@@ -67,8 +67,8 @@ system-prompt files from a repository's `.pi/` directory. Those run with the
 agent's privileges, so the default is `never`. Set
 `SCION_PI_PROJECT_TRUST=always` only for repositories you control.
 
-What the policy does and does not cover (pi v1.3.0,
-[security.md](https://github.com/earendil-works/pi/blob/v1.3.0/packages/coding-agent/docs/security.md)):
+What the policy does and does not cover (pi v1.6.1,
+[security.md](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/security.md)):
 
 - pi decides in this order: command-line `--approve`/`--no-approve`; the
   `project_trust` event of a user-level extension; a saved decision in
@@ -167,7 +167,7 @@ docker build --build-arg BASE_IMAGE=scion-base:latest -t scion-pi:latest -f Dock
 gcloud builds submit --config cloudbuild.yaml .
 ```
 
-The pi version is the `PI_VERSION` build arg (default `1.3.0`); never use a
+The pi version is the `PI_VERSION` build arg (default `1.6.1`); never use a
 floating tag. The install uses `--ignore-scripts` and installs from the
 committed `package.json` and `package-lock.json` via `npm ci` when `PI_VERSION`
 matches the lockfile, pinning every transitive dependency and its integrity
