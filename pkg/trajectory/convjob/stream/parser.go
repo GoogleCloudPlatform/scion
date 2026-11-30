@@ -614,6 +614,13 @@ func (p *Parser) closeAndRemoveStepWriter(sessionID string, sa *SessionAccum) {
 		_ = os.Remove(sa.StepsFile)
 		sa.StepsFile = ""
 	}
+	if sa.overflowFile == nil && sa.StepsBytes > 0 {
+		// Release logical spool credit for per-session step files that were
+		// closed/removed so degraded sessions cannot bank credit to launder
+		// converter disk consumption. Overflow sessions' bytes remain in the
+		// shared overflow file on disk and stay counted.
+		p.spoolBytesWritten.Add(-sa.StepsBytes)
+	}
 	sa.overflowFile = nil
 	sa.overflowOrdinal = 0
 	sa.stepsHash = nil

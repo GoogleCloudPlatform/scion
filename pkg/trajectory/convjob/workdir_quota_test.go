@@ -664,4 +664,90 @@ func TestConvertJob_DedicatedTmpfsHonestSpoolAndHiddenFill(t *testing.T) {
 			t.Fatalf("expected attempt 1 marker for hidden fill on real tmpfs")
 		}
 	})
+
+	t.Run("degraded_sessions_cannot_launder_hidden_fill", func(t *testing.T) {
+		const hubID = "hub-tmpfs-launder"
+		storeRoot := t.TempDir()
+		loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: storeRoot})
+		if err != nil {
+			t.Fatalf("NewLocal: %v", err)
+		}
+		tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+		writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+			hubID: hubID, projectID: "proj-l", agentID: "ag-l", runID: "run-launder-tmpfs",
+			harness: "antigravity", relPath: ".gemini/antigravity/state.vscdb", generation: 0,
+			snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+			fullPayload:    []byte("tiny-snapshot-bytes"),
+			committedAt:    tCommit,
+		})
+
+		launderWorkDir := filepath.Join(tmpfsWorkDir, "launder")
+		if err := os.MkdirAll(launderWorkDir, 0o700); err != nil {
+			t.Fatalf("mkdir launderWorkDir: %v", err)
+		}
+
+		// Emit 60 sessions × ~70 KiB each with a 64 KiB per-session ATIF cap so
+		// every session degrades and frees its per-session spool (~3.8 MiB total),
+		// then write a 3 MiB unlinked hidden file and return ENOSPC. Because
+		// degraded per-session spools release their SpoolBytesWritten credit,
+		// the 3 MiB hidden fill must still be canceled live and attempt-counted.
+		var canceled atomic.Bool
+		msgBody := strings.Repeat("d", 1000)
+		sum, err := Run(context.Background(), Options{
+			Storage:                  loc,
+			HubID:                    hubID,
+			WorkDir:                  launderWorkDir,
+			Settle:                   0,
+			SettleSet:                true,
+			Now:                      func() time.Time { return tCommit.Add(4 * time.Hour) },
+			Timeout:                  30 * time.Second,
+			MaxATIFAccumulationBytes: 64 << 10,                                      // 64 KiB per-session ATIF cap
+			Limits:                   trajectory.NormalizeLimits{MaxFileSizeMiB: 1}, // 1 MiB cap
+			InProcess:                true,
+			ParserVersion:            "antigravity-1",
+			SupportedParserVersions:  map[string][]string{"antigravity": {"antigravity-1"}},
+			ConverterCommand:         func(_, _ string) ([]string, error) { return []string{"/bin/true"}, nil },
+			Executor: &quotaFuncExecutor{
+				fn: func(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+					for s := 1; s <= 60; s++ {
+						for stepID := 1; stepID <= 70; stepID++ {
+							line := fmt.Sprintf(`{"type":"atif_step","session_id":"deg-%03d","step":{"step_id":%d,"source":"user","message":%q,"extra":{"scion":{"scion_input_channel":"unknown"}}}}`, s, stepID, msgBody)
+							if err := req.OnStdoutLine([]byte(line)); err != nil {
+								return nil, err
+							}
+						}
+					}
+					p := filepath.Join(req.WorkDir, "u")
+					f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+					if err != nil {
+						return nil, err
+					}
+					_ = os.Remove(p)
+					defer func() { _ = f.Close() }()
+					if _, err := f.Write(bytes.Repeat([]byte("u"), 3<<20)); err != nil {
+						return nil, err
+					}
+					select {
+					case <-ctx.Done():
+						canceled.Store(true)
+						return nil, fmt.Errorf("spool write: %w", syscall.ENOSPC)
+					case <-time.After(3 * time.Second):
+						return nil, fmt.Errorf("spool write: %w", syscall.ENOSPC)
+					}
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Run fatal err: %v", err)
+		}
+		if !canceled.Load() {
+			t.Fatalf("expected live monitor to cancel 3 MiB hidden fill after 60 degraded sessions (credit must not launder)")
+		}
+		if sum.ParseFailedRuns != 1 || sum.ConvertedRuns != 0 {
+			t.Fatalf("expected 1 parse_failed run, got %+v", sum)
+		}
+		if !hasAttempt1Marker(t, loc, hubID) {
+			t.Fatalf("expected attempt 1 marker after degraded-session laundering probe")
+		}
+	})
 }
