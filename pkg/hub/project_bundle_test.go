@@ -607,6 +607,39 @@ func TestProjectBundle_ImportRollback(t *testing.T) {
 	bindings, err := s.ListRoleBindingsForScope(ctx, store.RoleScopeProject, wrapped.capturedProjID)
 	require.NoError(t, err)
 	assert.Empty(t, bindings, "failed import must roll back project role bindings")
+
+	// Verify project groups were rolled back cleanly (AC-F10).
+	groupsAfter, err := s.ListGroups(ctx, store.GroupFilter{ProjectID: wrapped.capturedProjID}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	assert.Empty(t, groupsAfter.Items, "failed import must roll back project groups")
+	_, err = s.GetGroupBySlug(ctx, "project:rollback-project:agents")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	_, err = s.GetGroupBySlug(ctx, "project:rollback-project:members")
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Retry with the same slug after disarming the fault and verify the new
+	// project receives a project_agents group cleanly.
+	wrapped.failOnCall = 999
+	retryRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Rollback Project",
+		Slug:           "rollback-project",
+		ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, retryRec.Code, retryRec.Body.String())
+	var retryResp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(retryRec.Body).Decode(&retryResp))
+	require.NotNil(t, retryResp.Project)
+
+	retryGroups, err := s.ListGroups(ctx, store.GroupFilter{ProjectID: retryResp.Project.ID}, store.ListOptions{Limit: 50})
+	require.NoError(t, err)
+	var hasAgentsGroup bool
+	for _, g := range retryGroups.Items {
+		if g.GroupType == store.GroupTypeProjectAgents {
+			hasAgentsGroup = true
+			break
+		}
+	}
+	assert.True(t, hasAgentsGroup, "same-slug retry after rollback must create a project_agents group")
 }
 
 func TestProjectBundle_GlobalShadowParity(t *testing.T) {
@@ -743,4 +776,46 @@ func TestProjectBundle_DefaultsQuotaAndStrictJSON(t *testing.T) {
 		ExpectedDigest: digest,
 	}, buf.Bytes(), "")
 	assert.Equal(t, http.StatusTooManyRequests, overQuotaRec.Code, overQuotaRec.Body.String())
+}
+
+func TestProjectBundle_ExportSkipsNonActiveTemplates(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	// Seed a project with one active template whose blobs exist in storage.
+	src := seedProjectWithTemplate(t, srv, s, "active-and-pending", "coder", map[string]string{
+		"scion-agent.yaml": "harness: claude\n",
+	})
+
+	// Add a pending template referencing an unuploaded (missing) blob.
+	pendingTmpl := &store.Template{
+		ID:          api.NewUUID(),
+		Name:        "draft",
+		Slug:        "draft",
+		Scope:       store.TemplateScopeProject,
+		ScopeID:     src.ID,
+		Status:      store.TemplateStatusPending,
+		CreatedBy:   DevUserID,
+		Layout:      store.TemplateLayoutBlobs,
+		StoragePath: "templates/project/" + src.ID + "/draft",
+		Files: []store.TemplateFile{
+			{
+				Path: "scion-agent.yaml",
+				Size: 16,
+				Hash: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+				Mode: "0644",
+			},
+		},
+	}
+	require.NoError(t, s.CreateTemplate(ctx, pendingTmpl))
+
+	expRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+src.ID+"/export", nil)
+	require.Equal(t, http.StatusOK, expRec.Code, expRec.Body.String())
+
+	b, err := projectbundle.Read(bytes.NewReader(expRec.Body.Bytes()), projectbundle.HostedLimits())
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+
+	require.Len(t, b.Manifest.Templates, 1, "export must include only active templates")
+	assert.Equal(t, "coder", b.Manifest.Templates[0].Slug)
 }

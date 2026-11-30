@@ -455,6 +455,31 @@ files:
 			},
 			wantCode: ErrCodeInvalidBundle,
 		},
+		{
+			name: "unsorted files index",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+templates:
+  - slug: coder
+    path: templates/coder
+files:
+  - path: templates/coder/z-prompt.md
+    sha256: %s
+    size: %d
+    mode: "0644"
+  - path: templates/coder/a-agent.yaml
+    sha256: %s
+    size: %d
+    mode: "0644"
+`, sha256Hex([]byte("prompt")), 6, sha256Hex(agentFile), len(agentFile)))},
+				{name: "bundle/templates/coder/a-agent.yaml", body: agentFile},
+				{name: "bundle/templates/coder/z-prompt.md", body: []byte("prompt")},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
 	}
 
 	for _, tc := range cases {

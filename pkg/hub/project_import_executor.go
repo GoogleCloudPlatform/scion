@@ -138,6 +138,32 @@ func (s *Server) executeProjectImport(
 	// ── Step 3: Create project groups ────────────────────────────────────
 	s.createProjectGroup(ctx, project)
 	s.createProjectMembersGroup(ctx, project)
+	rollback = append(rollback, func() {
+		rbCtx := context.WithoutCancel(ctx)
+		for {
+			groups, listErr := s.store.ListGroups(rbCtx, store.GroupFilter{ProjectID: project.ID}, store.ListOptions{Limit: 100})
+			if listErr != nil {
+				slog.Warn("project import rollback: failed to list project groups",
+					"project_id", project.ID, "error", listErr)
+				return
+			}
+			if len(groups.Items) == 0 {
+				return
+			}
+			deletedAny := false
+			for _, g := range groups.Items {
+				if delErr := s.store.DeleteGroup(rbCtx, g.ID); delErr != nil {
+					slog.Warn("project import rollback: failed to delete project group",
+						"project_id", project.ID, "group_id", g.ID, "error", delErr)
+					continue
+				}
+				deletedAny = true
+			}
+			if !deletedAny || len(groups.Items) < 100 {
+				return
+			}
+		}
+	})
 
 	// ── Step 4: Import project-scoped templates ──────────────────────────
 	if err := s.importProjectTemplates(ctx, bundle, plan.Templates, project, callerID, &rollback); err != nil {

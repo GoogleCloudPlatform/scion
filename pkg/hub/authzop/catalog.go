@@ -658,6 +658,7 @@ var MutationClassifications = []MutationClassification{
 	// -----------------------------------------------------------------------
 	// pkg/hub/project_import_executor.go
 	// -----------------------------------------------------------------------
+	{File: "pkg/hub/project_import_executor.go", Function: "executeProjectImport", Symbol: "DeleteGroup", Exemption: &MutationExemption{Kind: ExemptionRouteGuarded, Reason: "Project import rollback, cleans up project groups on failure", Scope: "pkg/hub/project_import_executor.go"}},
 	{File: "pkg/hub/project_import_executor.go", Function: "executeProjectImport", Symbol: "DeleteProject", Exemption: &MutationExemption{Kind: ExemptionRouteGuarded, Reason: "Project import rollback, deletes on failure", Scope: "pkg/hub/project_import_executor.go"}},
 	{File: "pkg/hub/project_import_executor.go", Function: "executeProjectImport", Symbol: "DeleteRoleBindingsForScope", Exemption: &MutationExemption{Kind: ExemptionRouteGuarded, Reason: "Project import rollback, cleans up bindings on failure", Scope: "pkg/hub/project_import_executor.go"}},
 

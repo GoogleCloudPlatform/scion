@@ -134,6 +134,10 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 	)
 	for i := range templates {
 		tmpl := &templates[i]
+		if tmpl.Status != store.TemplateStatusActive {
+			warnings = append(warnings, fmt.Sprintf("template %q has status %q and was omitted from the bundle", tmpl.Slug, tmpl.Status))
+			continue
+		}
 		tmplFiles, err := src.ReadTemplateFiles(ctx, tmpl)
 		if err != nil {
 			return nil, fmt.Errorf("read template %q files: %w", tmpl.Slug, err)

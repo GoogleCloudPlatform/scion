@@ -17,6 +17,7 @@ package projecttransfer
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -39,6 +40,9 @@ func (f *fakeExportSource) ListProjectTemplates(_ context.Context, _ string) ([]
 }
 
 func (f *fakeExportSource) ReadTemplateFiles(_ context.Context, tmpl *store.Template) ([]projectbundle.FileContent, error) {
+	if tmpl.Status != store.TemplateStatusActive {
+		return nil, fmt.Errorf("unexpected ReadTemplateFiles call for non-active template %q (%s)", tmpl.Slug, tmpl.Status)
+	}
 	return f.files[tmpl.ID], nil
 }
 
@@ -51,9 +55,10 @@ func TestCollector_CollectTemplatesOnly(t *testing.T) {
 			Slug: "web-dev",
 		},
 		templates: []store.Template{
-			{ID: "t2", Slug: "qa", Name: "qa", Description: "QA agent"},
-			{ID: "t1", Slug: "coder", Name: "coder", Description: "Coder agent"},
-			{ID: "t3", Slug: "empty", Name: "empty"},
+			{ID: "t2", Slug: "qa", Name: "qa", Description: "QA agent", Status: store.TemplateStatusActive},
+			{ID: "t1", Slug: "coder", Name: "coder", Description: "Coder agent", Status: store.TemplateStatusActive},
+			{ID: "t3", Slug: "empty", Name: "empty", Status: store.TemplateStatusActive},
+			{ID: "t4", Slug: "draft", Name: "draft", Status: store.TemplateStatusPending},
 		},
 		files: map[string][]projectbundle.FileContent{
 			"t1": {
@@ -78,14 +83,14 @@ func TestCollector_CollectTemplatesOnly(t *testing.T) {
 		t.Fatalf("metadata.name = %q, want web-dev", res.Manifest.Metadata.Name)
 	}
 	if len(res.Manifest.Templates) != 2 {
-		t.Fatalf("expected 2 non-empty templates, got %d", len(res.Manifest.Templates))
+		t.Fatalf("expected 2 non-empty active templates, got %d", len(res.Manifest.Templates))
 	}
 	// Sorted by slug.
 	if res.Manifest.Templates[0].Slug != "coder" || res.Manifest.Templates[1].Slug != "qa" {
 		t.Fatalf("templates not sorted: %+v", res.Manifest.Templates)
 	}
-	if len(res.Warnings) != 1 {
-		t.Fatalf("expected 1 warning for empty template, got %v", res.Warnings)
+	if len(res.Warnings) != 2 {
+		t.Fatalf("expected 2 warnings (pending + empty template), got %v", res.Warnings)
 	}
 
 	// Verify the collected output writes and reads back cleanly.
