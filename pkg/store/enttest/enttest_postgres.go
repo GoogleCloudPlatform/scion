@@ -134,10 +134,10 @@ func teardown() {
 
 // newClient returns a Postgres-backed client isolated in its own schema, or a
 // SQLite client when the Postgres backend is inactive.
-func newClient(t *testing.T) *ent.Client {
+func newClient(t *testing.T, opts ...ent.Option) *ent.Client {
 	t.Helper()
 	if !active {
-		return newSQLiteClient(t)
+		return newSQLiteClient(t, opts...)
 	}
 
 	schema := "t_" + hexID()
@@ -151,7 +151,7 @@ func newClient(t *testing.T) *ent.Client {
 	}
 	// Diag runs Postgres store tests through the transaction diagnostics
 	// wrapper, as in production (output discarded).
-	client, err := entc.OpenPostgres(clientURL, entc.PoolConfig{MaxOpenConns: 5, MaxIdleConns: 2, Diag: txdiag.QuietConfig()})
+	client, err := entc.OpenPostgres(clientURL, entc.PoolConfig{MaxOpenConns: 5, MaxIdleConns: 2, Diag: txdiag.QuietConfig()}, opts...)
 	if err != nil {
 		t.Fatalf("enttest: opening postgres ent client: %v", err)
 	}

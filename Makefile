@@ -146,7 +146,7 @@ test-hub-sqlite: test-sqlite-nonhub test-hub-shards
 SQLITE_NONHUB_PKGS := ./pkg/hub/... ./perf/bench/seed/... ./pkg/conduit/... \
 	./pkg/store/entadapter/... ./pkg/artifacts/... ./pkg/brokerownership/... \
 	./pkg/brokerregistration/... ./pkg/ent/entc/... ./pkg/secret/... \
-	./pkg/store/storetest/... ./pkg/store/relaydb ./pkg/testinfra/... \
+	./pkg/store/storetest/... ./pkg/store/enttest ./pkg/store/relaydb ./pkg/testinfra/... \
 	./pkg/observability/txdiag ./pkg/agent/tmuxdeliver ./pkg/durablequeue/... \
 	./pkg/trajectory/e2e ./pkg/mcpserver/... ./pkg/servermigrate/...
 SQLITE_NONHUB_PKGS_CMD = go list $(SQLITE_NONHUB_PKGS) | grep -vx '$(HUB_PKG)'
