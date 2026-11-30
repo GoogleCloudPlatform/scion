@@ -14970,7 +14970,7 @@
 
 **Credentials:** `session_jwt`, `scoped_uat`
 
-**Bearer:** `admit` (target `hub_collection`; boundaries `hub`)
+**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
 
 **Base Permission:** `hub.jira.read`
 

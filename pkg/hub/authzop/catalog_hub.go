@@ -947,7 +947,7 @@ var hubOperations = []OperationSpec{
 		AuthorityEval:    AuthorityEvalNone,
 		DenialCodes:      []DenialCode{DenialForbidden},
 		TestRefs:         []TestRef{{Package: "pkg/hub", Function: "TestBearerDispositionMatrix_CatalogEntryPoints"}, {Package: "pkg/hub", Function: "TestJiraASAAPI_CRUDAndVerify"}},
-		Bearer:           AdmitOn(BearerTargetHubCollection, BearerBoundaryHub),
+		Bearer:           AdmitOn(BearerTargetHubInstance, BearerBoundaryHub),
 	},
 	{
 		ID:          "hub.jira.asa.create",

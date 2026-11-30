@@ -1504,7 +1504,6 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "GET /api/v1/jira/service-accounts", RouteID: "jira.serviceAccounts.list",
 		Classification: RouteHubAdmin,
 		Permission:     "hub.jira.read", Resource: "hub", Action: "read",
-		BearerTarget: "hub_collection",
 	},
 	"POST /api/v1/jira/service-accounts": {
 		Pattern: "POST /api/v1/jira/service-accounts", RouteID: "jira.serviceAccounts.create",
