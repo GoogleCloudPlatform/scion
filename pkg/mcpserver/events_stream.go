@@ -643,7 +643,7 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 						useSSE = false
 						continue
 					}
-					if action := handleStreamHubError(openErr, &cursor, &pendingTruncated, &finalHubStatus, &resultLabel, sendError, sendTerminated, sendFinalResult); action == streamActionStop {
+					if action := handleStreamHubError(openErr, "conversation", &cursor, &pendingTruncated, &finalHubStatus, &resultLabel, sendError, sendTerminated, sendFinalResult); action == streamActionStop {
 						return
 					} else if action == streamActionRetryImmediate {
 						continue
@@ -812,7 +812,7 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 				}
 				return
 			}
-			if action := handleStreamHubError(pollErr, &cursor, &pendingTruncated, &finalHubStatus, &resultLabel, sendError, sendTerminated, sendFinalResult); action == streamActionStop {
+			if action := handleStreamHubError(pollErr, "conversation", &cursor, &pendingTruncated, &finalHubStatus, &resultLabel, sendError, sendTerminated, sendFinalResult); action == streamActionStop {
 				return
 			} else if action == streamActionRetryImmediate {
 				continue
@@ -883,6 +883,7 @@ const (
 
 func handleStreamHubError(
 	err error,
+	notFoundKind string,
 	cursor *string,
 	pendingTruncated *bool,
 	finalHubStatus *int,
@@ -926,7 +927,7 @@ func handleStreamHubError(
 		case http.StatusNotFound:
 			*finalHubStatus = http.StatusNotFound
 			*resultLabel = "terminated_not_found"
-			sendTerminated(codeNotFound, "NotFound", "not_found", detail, map[string]any{"kind": "conversation"})
+			sendTerminated(codeNotFound, "NotFound", "not_found", detail, map[string]any{"kind": notFoundKind})
 			sendFinalResult()
 			return streamActionStop
 		case http.StatusBadRequest:
@@ -1210,7 +1211,7 @@ func (s *Server) serveInboxEventsStream(
 
 	var dummyCursor string
 	var dummyTruncated bool
-	reconnecting := false
+	reconnecting := initialTransient != nil
 
 	for {
 		if streamCtx.Err() != nil {
@@ -1241,7 +1242,7 @@ func (s *Server) serveInboxEventsStream(
 					}
 					return
 				}
-				if action := handleStreamHubError(openErr, &dummyCursor, &dummyTruncated, &finalHubStatus, &resultLabel, sendError, sendTerminated, sendFinalResult); action == streamActionStop {
+				if action := handleStreamHubError(openErr, "event", &dummyCursor, &dummyTruncated, &finalHubStatus, &resultLabel, sendError, sendTerminated, sendFinalResult); action == streamActionStop {
 					return
 				} else if action == streamActionRetryImmediate {
 					continue

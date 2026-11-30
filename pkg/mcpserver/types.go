@@ -142,8 +142,9 @@ type MessageSenderDTO struct {
 
 // MessageAttachmentDTO is the minimal attachment projection in MessageDTO.
 type MessageAttachmentDTO struct {
-	Name string `json:"name"`
-	URI  string `json:"uri,omitempty"`
+	Name        string `json:"name"`
+	URI         string `json:"uri,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
 }
 
 // MessageDTO is the stable MCP projection of a conversation message.
@@ -212,8 +213,9 @@ func projectHubMessageDTO(msg *hubclient.Message, convID string) MessageDTO {
 		dto.Attachments = make([]MessageAttachmentDTO, 0, len(msg.Attachments))
 		for _, a := range msg.Attachments {
 			dto.Attachments = append(dto.Attachments, MessageAttachmentDTO{
-				Name: a.Name,
-				URI:  a.Ref,
+				Name:        a.Name,
+				URI:         a.Ref,
+				ContentType: a.ContentType,
 			})
 		}
 	}
@@ -249,9 +251,14 @@ func projectInboxMessageDTO(msg *hubclient.UserMessageStreamEvent) MessageDTO {
 	if len(msg.Attachments) > 0 {
 		dto.Attachments = make([]MessageAttachmentDTO, 0, len(msg.Attachments))
 		for _, a := range msg.Attachments {
+			uri := a.URI
+			if uri == "" && a.ID != "" {
+				uri = "scion://attachment/" + a.ID
+			}
 			dto.Attachments = append(dto.Attachments, MessageAttachmentDTO{
-				Name: a.Name,
-				URI:  a.URL,
+				Name:        a.Name,
+				URI:         uri,
+				ContentType: a.ContentType,
 			})
 		}
 	}

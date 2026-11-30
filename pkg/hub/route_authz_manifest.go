@@ -179,7 +179,7 @@ var routeAuthzManifest = map[string]string{
 
 	// ── Profile inbox summary ──────────────────────────────────────────
 	"/api/v1/users/me/inbox/summary":   "authenticated", // GET: caller's inbox summary across categories; session or UAT with inbox:read
-	"/api/v1/users/me/messages/stream": "authenticated", // GET (SSE): caller's best-effort inbox message stream; session or UAT with inbox:read; gated by hub.mcp_server
+	"/api/v1/users/me/messages/stream": "authenticated", // GET (SSE): caller's best-effort inbox message stream; session, UAT (inbox:read + REST conversation scopes), or project visitor (federation.project_visitors); gated by hub.mcp_server
 
 	// ── Hub-scoped injected skills ─────────────────────────────────────
 	"/api/v1/hub/settings/injected-skills": "authenticated", // GET: authenticated (any user), PUT: admin (role check in handler)

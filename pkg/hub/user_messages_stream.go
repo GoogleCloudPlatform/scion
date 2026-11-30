@@ -298,14 +298,6 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// underlyingUser is used for per-message project read checks so a
-	// hub-boundary UAT carrying inbox:read (without project:read) still checks
-	// the holder's current project membership without rebuilding the identity
-	// (preserving ViewAsMember and all identity attributes).
-	underlyingUser := user
-	if token != nil && token.UserIdentity != nil {
-		underlyingUser = token.UserIdentity
-	}
 	seen := newMessageIDRing(userMessagesStreamDedupCap)
 
 	for {
@@ -341,22 +333,18 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 				}
 				payload.Metadata = nil
 				payload.Attachments = legacyAttachmentRefs(payload.Attachments)
-			} else {
-				if token != nil {
-					allowed, _ := s.newSelfScopeCheck(ctx, identity, permInboxRead).decide(payload.ProjectID)
-					if !allowed {
-						continue
-					}
-					// Artifact refs and artifact-backed attachments are session-only
-					// (ptone/scion#4596).
-					payload.Metadata = nil
-					payload.Attachments = legacyAttachmentRefs(payload.Attachments)
+			} else if token != nil {
+				if !s.tokenMayReceiveInboxMessage(ctx, token, payload) {
+					continue
 				}
-				if payload.ProjectID != "" && s.authzService != nil && s.store != nil {
-					proj, err := s.store.GetProject(ctx, payload.ProjectID)
-					if err != nil || proj == nil || !s.authzService.CheckAccess(ctx, underlyingUser, projectResource(proj), ActionRead).Allowed {
-						continue
-					}
+				// Artifact refs and artifact-backed attachments are session-only
+				// (ptone/scion#4596).
+				payload.Metadata = nil
+				payload.Attachments = legacyAttachmentRefs(payload.Attachments)
+			} else if payload.ProjectID != "" && s.authzService != nil && s.store != nil {
+				proj, err := s.store.GetProject(ctx, payload.ProjectID)
+				if err != nil || proj == nil || !s.authzService.CheckAccess(ctx, user, projectResource(proj), ActionRead).Allowed {
+					continue
 				}
 			}
 			if payload.Cursor == "" && payload.ConversationID != "" && payload.ID != "" && s.store != nil {
@@ -414,6 +402,53 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// tokenMayReceiveInboxMessage enforces exact REST parity for UAT callers on
+// GET /api/v1/users/me/messages/stream: every delivered message must pass the
+// same conversation-read and project/agent scope checks that
+// GET /api/v1/conversations/{id}/messages and /watch enforce under the token.
+func (s *Server) tokenMayReceiveInboxMessage(ctx context.Context, token *ScopedUserIdentity, payload UserMessageEvent) bool {
+	if token == nil || s.store == nil || s.authzService == nil {
+		return false
+	}
+	if payload.ConversationID != "" {
+		conv, err := s.store.GetConversation(ctx, payload.ConversationID)
+		if err != nil || conv == nil {
+			return false
+		}
+		if conv.Kind == "direct" {
+			if !authorizeDMRead(conv, token.Type(), token.ID()) {
+				return false
+			}
+		} else {
+			allowed, err := s.canReadGroupConversation(ctx, token, conv)
+			if err != nil || !allowed {
+				return false
+			}
+		}
+		allowed, err := s.tokenMayReadConversation(ctx, token, s.newSelfScopeCheck(ctx, token, permInboxRead), conv)
+		return err == nil && allowed
+	}
+	// Legacy message without a conversation row: require inbox:read within the
+	// token boundary plus project:read / agent:read under the token itself.
+	allowed, _ := s.newSelfScopeCheck(ctx, token, permInboxRead).decide(payload.ProjectID)
+	if !allowed {
+		return false
+	}
+	if payload.ProjectID != "" {
+		proj, err := s.store.GetProject(ctx, payload.ProjectID)
+		if err != nil || proj == nil || !s.authzService.CheckAccess(ctx, token, projectResource(proj), ActionRead).Allowed {
+			return false
+		}
+	}
+	if payload.AgentID != "" {
+		agent, err := s.store.GetAgent(ctx, payload.AgentID)
+		if err != nil || agent == nil || !s.authzService.CheckAccess(ctx, token, agentResource(agent), ActionRead).Allowed {
+			return false
+		}
+	}
+	return true
 }
 
 // messageIDRing is a small bounded FIFO deduplication set for message IDs seen

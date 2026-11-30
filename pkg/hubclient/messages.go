@@ -166,12 +166,13 @@ func (s *messageService) ListChannels(ctx context.Context) ([]MessageChannel, er
 
 // UserMessageStreamAttachment is an attachment reference carried on a
 // UserMessageStreamEvent from GET /api/v1/users/me/messages/stream.
+// JSON tags match Hub's AttachmentRef (id, name, mime, size).
 type UserMessageStreamAttachment struct {
 	ID          string `json:"id,omitempty"`
 	Name        string `json:"name"`
-	ContentType string `json:"contentType,omitempty"`
+	ContentType string `json:"mime,omitempty"`
 	Size        int64  `json:"size,omitempty"`
-	URL         string `json:"url,omitempty"`
+	URI         string `json:"uri,omitempty"`
 }
 
 // UserMessageStreamEvent is the JSON payload of a message frame on

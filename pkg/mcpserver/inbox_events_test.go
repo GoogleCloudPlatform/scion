@@ -523,3 +523,203 @@ func TestInboxEvents_StreamDisconnectNoGoroutineLeak(t *testing.T) {
 	}
 	t.Fatalf("goroutine leak after %d mid-flight disconnects: baseline=%d, current=%d", iterations, baseline, runtime.NumGoroutine())
 }
+
+// TestInboxEvents_StreamInitialTransientEmitsTruncatedActive verifies R2 and O2:
+// when the first Hub /users/me/messages/stream open fails transiently (503),
+// the stream emits active(truncated:false), error, then on the first successful
+// reconnect emits active(truncated:true, cursor:null) followed by the event
+// (whose Hub AttachmentRef decodes contentType from "mime" and projects uri).
+func TestInboxEvents_StreamInitialTransientEmitsTruncatedActive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var attempts atomic.Int32
+	hubMux := http.NewServeMux()
+	hubMux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-init-transient"})
+	})
+	hubMux.HandleFunc("/api/v1/users/me/messages/stream", func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"unavailable","message":"temporary hub outage"}}`))
+			return
+		}
+		flusher := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
+		_, _ = fmt.Fprintf(w, "event: message\ndata: {\"id\":\"m-after-503\",\"projectId\":\"p1\",\"sender\":\"agent:a\",\"senderId\":\"a1\",\"recipient\":\"user:user-init-transient\",\"recipientId\":\"user-init-transient\",\"msg\":\"recovered\",\"type\":\"instruction\",\"conversationId\":\"c1\",\"cursor\":\"cur-503\",\"attachments\":[{\"id\":\"att-9\",\"name\":\"report.txt\",\"mime\":\"text/plain\",\"size\":42}],\"createdAt\":\"2026-11-30T00:00:00Z\"}\n\n")
+		flusher.Flush()
+		<-r.Context().Done()
+	})
+	hubTS := httptest.NewServer(hubMux)
+	defer hubTS.Close()
+
+	backend := NewBackend(BackendOptions{
+		HubBaseURL: hubTS.URL,
+		Transport:  hubTS.Client().Transport,
+		Version:    "test-r2",
+		ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+			return true, nil
+		},
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Version: "test-r2", Backend: backend, StreamWait: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	mcpTS := httptest.NewServer(srv.Handler())
+	defer mcpTS.Close()
+
+	body := `{"jsonrpc":"2.0","id":"init-503","method":"events/stream","params":{"name":"inbox.message.created"}}`
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, mcpTS.URL+"/mcp", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer scion_pat_init_transient")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /mcp: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	frames := make(chan sseRPCMessage, 16)
+	go readSSEJSONRPCFrames(resp.Body, frames)
+
+	// 1. Initial active(truncated: false, cursor: null)
+	fr1 := <-frames
+	if fr1.Method != "notifications/events/active" {
+		t.Fatalf("frame 1: got %q, want notifications/events/active", fr1.Method)
+	}
+	var active1 map[string]any
+	if err := json.Unmarshal(fr1.Params, &active1); err != nil {
+		t.Fatalf("frame 1 unmarshal: %v", err)
+	}
+	if active1["cursor"] != nil || active1["truncated"] != false {
+		t.Fatalf("frame 1: got %v, want cursor=null truncated=false", active1)
+	}
+
+	// 2. Non-terminal error from initial 503
+	fr2 := <-frames
+	if fr2.Method != "notifications/events/error" {
+		t.Fatalf("frame 2: got %q, want notifications/events/error", fr2.Method)
+	}
+
+	// 3. Reconnect active(truncated: true, cursor: null)
+	fr3 := <-frames
+	if fr3.Method != "notifications/events/active" {
+		t.Fatalf("frame 3: got %q, want notifications/events/active", fr3.Method)
+	}
+	var active3 map[string]any
+	if err := json.Unmarshal(fr3.Params, &active3); err != nil {
+		t.Fatalf("frame 3 unmarshal: %v", err)
+	}
+	if v, ok := active3["cursor"]; !ok || v != nil {
+		t.Fatalf("frame 3: cursor = %#v (present=%v), want null", v, ok)
+	}
+	if active3["truncated"] != true {
+		t.Fatalf("frame 3: truncated = %#v, want true", active3["truncated"])
+	}
+
+	// 4. Event with projected attachment uri + content_type
+	fr4 := <-frames
+	if fr4.Method != "notifications/events/event" {
+		t.Fatalf("frame 4: got %q, want notifications/events/event", fr4.Method)
+	}
+	var occ EventOccurrence
+	if err := json.Unmarshal(fr4.Params, &occ); err != nil {
+		t.Fatalf("frame 4 unmarshal: %v", err)
+	}
+	if occ.Data.Text != "recovered" {
+		t.Fatalf("frame 4: text = %q, want recovered", occ.Data.Text)
+	}
+	if len(occ.Data.Attachments) != 1 {
+		t.Fatalf("frame 4: attachments = %#v, want 1", occ.Data.Attachments)
+	}
+	att := occ.Data.Attachments[0]
+	if att.Name != "report.txt" || att.URI != "scion://attachment/att-9" || att.ContentType != "text/plain" {
+		t.Fatalf("frame 4: attachment = %+v, want {Name:report.txt URI:scion://attachment/att-9 ContentType:text/plain}", att)
+	}
+}
+
+// TestInboxEvents_StreamReconnect404TerminatesWithEventKind verifies O3:
+// a 404 on inbox-stream reconnect emits notifications/events/terminated with
+// data.kind == "event" (not "conversation").
+func TestInboxEvents_StreamReconnect404TerminatesWithEventKind(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var attempts atomic.Int32
+	hubMux := http.NewServeMux()
+	hubMux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-404-kind"})
+	})
+	hubMux.HandleFunc("/api/v1/users/me/messages/stream", func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n == 1 {
+			flusher := w.(http.Flusher)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			flusher.Flush()
+			_, _ = fmt.Fprintf(w, "event: timeout\ndata: {}\n\n")
+			flusher.Flush()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"experiment disabled"}}`))
+	})
+	hubTS := httptest.NewServer(hubMux)
+	defer hubTS.Close()
+
+	backend := NewBackend(BackendOptions{
+		HubBaseURL: hubTS.URL,
+		Transport:  hubTS.Client().Transport,
+		Version:    "test-o3",
+		ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+			return true, nil
+		},
+		DisableTransportAuth: true,
+	})
+	srv, err := New(Options{Version: "test-o3", Backend: backend, StreamWait: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	mcpTS := httptest.NewServer(srv.Handler())
+	defer mcpTS.Close()
+
+	body := `{"jsonrpc":"2.0","id":"reconn-404","method":"events/stream","params":{"name":"inbox.message.created"}}`
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, mcpTS.URL+"/mcp", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer scion_pat_404_kind")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /mcp: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	frames := make(chan sseRPCMessage, 16)
+	go readSSEJSONRPCFrames(resp.Body, frames)
+
+	fr1 := <-frames
+	if fr1.Method != "notifications/events/active" {
+		t.Fatalf("frame 1: got %q, want notifications/events/active", fr1.Method)
+	}
+	fr2 := <-frames
+	if fr2.Method != "notifications/events/terminated" {
+		t.Fatalf("frame 2: got %q, want notifications/events/terminated", fr2.Method)
+	}
+	var term map[string]any
+	if err := json.Unmarshal(fr2.Params, &term); err != nil {
+		t.Fatalf("frame 2 unmarshal: %v", err)
+	}
+	errObj, _ := term["error"].(map[string]any)
+	data, _ := errObj["data"].(map[string]any)
+	if got, _ := data["kind"].(string); got != "event" {
+		t.Fatalf("terminated error.data.kind = %q, want %q (params=%v)", got, "event", term)
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -235,7 +236,32 @@ func TestUserMeMessagesStream_DeliveryDedupAndBoundary(t *testing.T) {
 	// filtering vs hub-wide delivery.
 	createTestUserWithProjectRole(t, f.s, f.member, memberUser.Email, f.projB, store.ProjectRoleMember)
 
-	tokProjA := f.mint(t, f.member, projectBoundary(f.projA), "inbox:read")
+	groupConvA := &store.Conversation{
+		ID:          tid("conv-group-a"),
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + f.projA + ":t1",
+		ProjectID:   &f.projA,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, groupConvA))
+	dmConvA := &store.Conversation{
+		ID:          tid("conv-dm-a"),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: "dm:agent:" + f.agentA.ID + ":user:" + f.member,
+		ProjectID:   &f.projA,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, dmConvA))
+	dmConvB := &store.Conversation{
+		ID:          tid("conv-dm-b"),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: "dm:agent:" + f.agentB.ID + ":user:" + f.member,
+		ProjectID:   &f.projB,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, dmConvB))
+
+	tokProjA := f.mint(t, f.member, projectBoundary(f.projA), "inbox:read", "project:read", "agent:read")
 
 	sCtx, sCancel := context.WithCancel(ctx)
 	defer sCancel()
@@ -254,7 +280,7 @@ func TestUserMeMessagesStream_DeliveryDedupAndBoundary(t *testing.T) {
 		Recipient:       "thread:t1",
 		Msg:             "my own message",
 		Type:            "instruction",
-		ConversationID:  "conv-1",
+		ConversationID:  groupConvA.ID,
 		ConversationSeq: 1,
 		CreatedAt:       now,
 	}, nil, nil, []string{f.member})
@@ -269,7 +295,7 @@ func TestUserMeMessagesStream_DeliveryDedupAndBoundary(t *testing.T) {
 		RecipientID:     f.member,
 		Msg:             "other project msg",
 		Type:            "instruction",
-		ConversationID:  "conv-b",
+		ConversationID:  dmConvB.ID,
 		ConversationSeq: 1,
 		CreatedAt:       now,
 	}, nil, nil, []string{f.member})
@@ -285,7 +311,7 @@ func TestUserMeMessagesStream_DeliveryDedupAndBoundary(t *testing.T) {
 		Msg:             "hello group",
 		Type:            "instruction",
 		Channel:         "web",
-		ConversationID:  "conv-group-1",
+		ConversationID:  groupConvA.ID,
 		ConversationSeq: 7,
 		CreatedAt:       now,
 	}, nil, []artifacts.MessageRef{{ArtifactID: "art-1", Seq: 1}}, []string{f.member})
@@ -304,7 +330,7 @@ func TestUserMeMessagesStream_DeliveryDedupAndBoundary(t *testing.T) {
 		Type:            "instruction",
 		Channel:         "web",
 		ThreadID:        "dm:agent:" + f.agentA.ID + ":user:" + f.member,
-		ConversationID:  "conv-dm-1",
+		ConversationID:  dmConvA.ID,
 		ConversationSeq: 3,
 		CreatedAt:       now,
 	}, nil, nil)
@@ -320,7 +346,7 @@ func TestUserMeMessagesStream_DeliveryDedupAndBoundary(t *testing.T) {
 		AgentID:         f.agentA.ID,
 		Msg:             "hello dm 2",
 		Type:            "instruction",
-		ConversationID:  "conv-dm-1",
+		ConversationID:  dmConvA.ID,
 		ConversationSeq: 4,
 		CreatedAt:       now,
 	}, nil, nil)
@@ -331,8 +357,8 @@ func TestUserMeMessagesStream_DeliveryDedupAndBoundary(t *testing.T) {
 	var ev1 UserMessageEvent
 	require.NoError(t, json.Unmarshal([]byte(f1.Data), &ev1))
 	assert.Equal(t, "msg-group-1", ev1.ID)
-	assert.Equal(t, "conv-group-1", ev1.ConversationID)
-	assert.Equal(t, string(eventfeed.EncodeCursor("conv-group-1", 7)), ev1.Cursor)
+	assert.Equal(t, groupConvA.ID, ev1.ConversationID)
+	assert.Equal(t, string(eventfeed.EncodeCursor(groupConvA.ID, 7)), ev1.Cursor)
 	assert.Nil(t, ev1.Metadata, "UAT stream must strip session-only artifact metadata")
 
 	f2, ok := waitUserSSEFrame(t, frames, 5*time.Second)
@@ -341,8 +367,8 @@ func TestUserMeMessagesStream_DeliveryDedupAndBoundary(t *testing.T) {
 	var ev2 UserMessageEvent
 	require.NoError(t, json.Unmarshal([]byte(f2.Data), &ev2))
 	assert.Equal(t, "msg-dm-1", ev2.ID)
-	assert.Equal(t, "conv-dm-1", ev2.ConversationID)
-	assert.Equal(t, string(eventfeed.EncodeCursor("conv-dm-1", 3)), ev2.Cursor)
+	assert.Equal(t, dmConvA.ID, ev2.ConversationID)
+	assert.Equal(t, string(eventfeed.EncodeCursor(dmConvA.ID, 3)), ev2.Cursor)
 
 	f3, ok := waitUserSSEFrame(t, frames, 5*time.Second)
 	require.True(t, ok)
@@ -350,7 +376,7 @@ func TestUserMeMessagesStream_DeliveryDedupAndBoundary(t *testing.T) {
 	var ev3 UserMessageEvent
 	require.NoError(t, json.Unmarshal([]byte(f3.Data), &ev3))
 	assert.Equal(t, "msg-dm-2", ev3.ID)
-	assert.Equal(t, string(eventfeed.EncodeCursor("conv-dm-1", 4)), ev3.Cursor)
+	assert.Equal(t, string(eventfeed.EncodeCursor(dmConvA.ID, 4)), ev3.Cursor)
 }
 
 func TestUserMeMessagesStream_RevocationMembershipExperimentAndLifecycle(t *testing.T) {
@@ -513,10 +539,27 @@ func TestUserMeMessagesStream_ProjectReadFilter(t *testing.T) {
 			require.NoError(t, err)
 			// f.member is a member of f.projA, NOT f.projB.
 
+			dmConvA := &store.Conversation{
+				ID:          tid("conv-proj-a-" + mode),
+				Kind:        "direct",
+				Surface:     "native",
+				ExternalRef: "dm:agent:" + f.agentA.ID + ":user:" + f.member,
+				ProjectID:   &f.projA,
+			}
+			require.NoError(t, f.s.CreateConversation(ctx, dmConvA))
+			dmConvB := &store.Conversation{
+				ID:          tid("conv-proj-b-" + mode),
+				Kind:        "direct",
+				Surface:     "native",
+				ExternalRef: "dm:agent:" + f.agentB.ID + ":user:" + f.member,
+				ProjectID:   &f.projB,
+			}
+			require.NoError(t, f.s.CreateConversation(ctx, dmConvB))
+
 			var bearer string
 			var sessUser *store.User
 			if mode == "hub_uat" {
-				bearer = f.mint(t, f.member, hubBoundary(), "inbox:read")
+				bearer = f.mint(t, f.member, hubBoundary(), "inbox:read", "agent:read", "project:read")
 			} else {
 				sessUser = memberUser
 			}
@@ -540,7 +583,7 @@ func TestUserMeMessagesStream_ProjectReadFilter(t *testing.T) {
 				AgentID:         f.agentB.ID,
 				Msg:             "secret from unreadable project",
 				Type:            "instruction",
-				ConversationID:  "conv-proj-b",
+				ConversationID:  dmConvB.ID,
 				ConversationSeq: 1,
 				CreatedAt:       now,
 			}, nil, nil)
@@ -556,7 +599,7 @@ func TestUserMeMessagesStream_ProjectReadFilter(t *testing.T) {
 				AgentID:         f.agentA.ID,
 				Msg:             "allowed from readable project",
 				Type:            "instruction",
-				ConversationID:  "conv-proj-a",
+				ConversationID:  dmConvA.ID,
 				ConversationSeq: 2,
 				CreatedAt:       now,
 			}, nil, nil)
@@ -786,4 +829,386 @@ func TestUserMeMessagesStream_VisitorOwnDMAndRevocation(t *testing.T) {
 	closedFrames := waitUserSSEClosed(t, frames, 3*time.Second)
 	require.NotEmpty(t, closedFrames)
 	assert.Equal(t, "error", closedFrames[len(closedFrames)-1].Event)
+}
+
+// TestUserMeMessagesStream_VisitorSuspensionEndsStream verifies that suspending
+// a project visitor while their inbox stream is open ends the stream with an
+// error frame on the next authorization re-check tick.
+func TestUserMeMessagesStream_VisitorSuspensionEndsStream(t *testing.T) {
+	origRecheck := userMessagesStreamExpRecheck
+	userMessagesStreamExpRecheck = 40 * time.Millisecond
+	t.Cleanup(func() { userMessagesStreamExpRecheck = origRecheck })
+
+	f := newChatFixture(t)
+	ctx := context.Background()
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.MCPServer:                 true,
+		experiments.FederationProjectVisitors: true,
+	})
+
+	ep := NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	f.srv.SetEventPublisher(ep)
+
+	visitorID := tid("inbox-visitor-suspend")
+	visitorIssuer := "https://issuer.test"
+	visitorEmail := "visitor-suspend@external.test"
+	require.NoError(t, f.s.CreateFederatedUser(ctx, &store.User{
+		ID:             visitorID,
+		DisplayName:    "External Visitor Suspend",
+		Role:           store.UserRoleViewer,
+		Status:         store.UserStatusPending,
+		Kind:           store.UserKindFederated,
+		HomeIssuer:     &visitorIssuer,
+		FederatedEmail: &visitorEmail,
+	}))
+	_, err := f.s.LinkFederatedIdentity(ctx, visitorID, visitorIssuer, "sub-inbox-suspend", visitorEmail)
+	require.NoError(t, err)
+	visitorUser, err := f.s.GetUser(ctx, visitorID)
+	require.NoError(t, err)
+	visitorUser.Status = store.UserStatusActive
+	require.NoError(t, f.s.UpdateUser(ctx, visitorUser))
+	visitorRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleVisitor, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateVisitorRoleBinding(ctx, &store.RoleBinding{
+		ID:               tid("visitor-grant-suspend"),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      visitorID,
+		RoleDefinitionID: visitorRole.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.projA,
+		CreatedBy:        f.member,
+	})
+	require.NoError(t, err)
+
+	visitor := NewVisitorIdentity(visitorID, visitorIssuer, "sub-inbox-suspend", visitorEmail, "External Visitor Suspend")
+
+	sCtx, sCancel := context.WithCancel(ctx)
+	defer sCancel()
+	resp, frames, cleanup := startUserMessagesSSEWithIdentity(t, f.srv, sCtx, "", visitor)
+	defer cleanup()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// Suspend the visitor user; the next expRecheck tick must terminate the stream.
+	visitorUser.Status = store.UserStatusSuspended
+	require.NoError(t, f.s.UpdateUser(ctx, visitorUser))
+
+	closedFrames := waitUserSSEClosed(t, frames, 3*time.Second)
+	require.NotEmpty(t, closedFrames)
+	assert.Equal(t, "error", closedFrames[len(closedFrames)-1].Event)
+}
+
+// TestUserMeMessagesStream_TokenScopeParityAndCursorReconcile verifies R1:
+//   - UAT scope parity with REST conversation reads (inbox:read alone refuses
+//     agent DMs and project topics; inbox:read+agent:read delivers agent DMs
+//     only; inbox:read+project:read delivers project topics only;
+//     inbox:read+agent:read+project:read delivers both; project-boundary tokens
+//     with all three selectors still receive nothing from another project);
+//   - Every cursor delivered on the stream is accepted by GET
+//     /api/v1/conversations/{id}/watch and /messages under the same token.
+func TestUserMeMessagesStream_TokenScopeParityAndCursorReconcile(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := context.Background()
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.MCPServer:         true,
+		experiments.ConversationWatch: true,
+	})
+
+	ep := NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	f.srv.SetEventPublisher(ep)
+
+	// Grant f.member access to projB as well so project-boundary filtering is
+	// proven independently of project membership.
+	memberUser, err := f.s.GetUser(ctx, f.member)
+	require.NoError(t, err)
+	createTestUserWithProjectRole(t, f.s, f.member, memberUser.Email, f.projB, store.ProjectRoleMember)
+
+	// Create real conversations in the store:
+	// 1. Agent DM in projA
+	dmConvA := &store.Conversation{
+		ID:          tid("parity-dm-a"),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: "dm:agent:" + f.agentA.ID + ":user:" + f.member,
+		ProjectID:   &f.projA,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, dmConvA))
+
+	// 2. Project topic in projA
+	groupConvA := &store.Conversation{
+		ID:          tid("parity-group-a"),
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + f.projA + ":parity-topic",
+		ProjectID:   &f.projA,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, groupConvA))
+
+	// 3. User-to-user DM (hub-boundary inbox:read only — matches REST)
+	peerUserID := tid("parity-peer-user")
+	createTestUserWithProjectRole(t, f.s, peerUserID, "peer-parity@test.local", f.projA, store.ProjectRoleMember)
+	u1, u2 := f.member, peerUserID
+	if u2 < u1 {
+		u1, u2 = u2, u1
+	}
+	userDMConv := &store.Conversation{
+		ID:          tid("parity-user-dm"),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: "dm:user:" + u1 + ":user:" + u2,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, userDMConv))
+
+	// 4. Agent DM and topic in projB (foreign to projA-boundary token)
+	dmConvB := &store.Conversation{
+		ID:          tid("parity-dm-b"),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: "dm:agent:" + f.agentB.ID + ":user:" + f.member,
+		ProjectID:   &f.projB,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, dmConvB))
+	groupConvB := &store.Conversation{
+		ID:          tid("parity-group-b"),
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + f.projB + ":parity-topic-b",
+		ProjectID:   &f.projB,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, groupConvB))
+
+	// Persist real messages in dmConvA and groupConvA so /watch cursor
+	// reconciliation exercises real stored sequence numbers.
+	dmMsg := &store.Message{
+		ID:             tid("parity-msg-dm-a"),
+		ProjectID:      f.projA,
+		Sender:         "agent:" + f.agentA.Slug,
+		SenderID:       f.agentA.ID,
+		Recipient:      "user:" + f.member,
+		RecipientID:    f.member,
+		AgentID:        f.agentA.ID,
+		Msg:            "agent dm in projA",
+		Type:           "instruction",
+		ConversationID: dmConvA.ID,
+		CreatedAt:      time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, dmMsg))
+
+	groupMsg := &store.Message{
+		ID:             tid("parity-msg-group-a"),
+		ProjectID:      f.projA,
+		Sender:         "agent:" + f.agentA.Slug,
+		SenderID:       f.agentA.ID,
+		Recipient:      "thread:parity-topic",
+		Msg:            "topic msg in projA",
+		Type:           "instruction",
+		ConversationID: groupConvA.ID,
+		CreatedAt:      time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, groupMsg))
+
+	restGetStatus := func(token, path string) int {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	publishAll := func(prefix string) {
+		now := time.Now().UTC()
+		ep.PublishUserMessage(ctx, &store.Message{
+			ID:              prefix + "-dm-b",
+			ProjectID:       f.projB,
+			Sender:          "agent:" + f.agentB.Slug,
+			SenderID:        f.agentB.ID,
+			Recipient:       "user:" + f.member,
+			RecipientID:     f.member,
+			AgentID:         f.agentB.ID,
+			Msg:             "agent dm in projB",
+			Type:            "instruction",
+			ConversationID:  dmConvB.ID,
+			ConversationSeq: 1,
+			CreatedAt:       now,
+		}, nil, nil)
+		ep.PublishChatMemberMessage(ctx, &store.Message{
+			ID:              prefix + "-group-b",
+			ProjectID:       f.projB,
+			Sender:          "agent:" + f.agentB.Slug,
+			SenderID:        f.agentB.ID,
+			Recipient:       "thread:parity-topic-b",
+			Msg:             "topic msg in projB",
+			Type:            "instruction",
+			ConversationID:  groupConvB.ID,
+			ConversationSeq: 1,
+			CreatedAt:       now,
+		}, nil, nil, []string{f.member})
+		ep.PublishUserMessage(ctx, &store.Message{
+			ID:              dmMsg.ID,
+			ProjectID:       f.projA,
+			Sender:          dmMsg.Sender,
+			SenderID:        dmMsg.SenderID,
+			Recipient:       dmMsg.Recipient,
+			RecipientID:     dmMsg.RecipientID,
+			AgentID:         dmMsg.AgentID,
+			Msg:             dmMsg.Msg,
+			Type:            dmMsg.Type,
+			ConversationID:  dmConvA.ID,
+			ConversationSeq: dmMsg.ConversationSeq,
+			CreatedAt:       now,
+		}, nil, nil)
+		ep.PublishChatMemberMessage(ctx, &store.Message{
+			ID:              groupMsg.ID,
+			ProjectID:       f.projA,
+			Sender:          groupMsg.Sender,
+			SenderID:        groupMsg.SenderID,
+			Recipient:       groupMsg.Recipient,
+			Msg:             groupMsg.Msg,
+			Type:            groupMsg.Type,
+			ConversationID:  groupConvA.ID,
+			ConversationSeq: groupMsg.ConversationSeq,
+			CreatedAt:       now,
+		}, nil, nil, []string{f.member})
+		ep.PublishUserMessage(ctx, &store.Message{
+			ID:              prefix + "-user-dm",
+			Sender:          "user:" + peerUserID,
+			SenderID:        peerUserID,
+			Recipient:       "user:" + f.member,
+			RecipientID:     f.member,
+			Msg:             "user-to-user dm sentinel",
+			Type:            "instruction",
+			ConversationID:  userDMConv.ID,
+			ConversationSeq: 1,
+			CreatedAt:       now,
+		}, nil, nil)
+	}
+
+	t.Run("hub_inbox_read_only_refuses_agent_dm_and_topic", func(t *testing.T) {
+		tok := f.mint(t, f.member, hubBoundary(), "inbox:read")
+		assert.Equal(t, http.StatusForbidden, restGetStatus(tok, "/api/v1/conversations/"+dmConvA.ID+"/messages"))
+		assert.Equal(t, http.StatusForbidden, restGetStatus(tok, "/api/v1/conversations/"+groupConvA.ID+"/messages"))
+		assert.Equal(t, http.StatusOK, restGetStatus(tok, "/api/v1/conversations/"+userDMConv.ID+"/messages"))
+
+		sCtx, sCancel := context.WithCancel(ctx)
+		defer sCancel()
+		resp, frames, cleanup := startUserMessagesSSE(t, f.srv, sCtx, tok, nil)
+		defer cleanup()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		publishAll("c1")
+		// Only the user-to-user DM sentinel must arrive; agent DMs and topics are refused.
+		fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+		require.True(t, ok)
+		var ev UserMessageEvent
+		require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
+		assert.Equal(t, "c1-user-dm", ev.ID)
+	})
+
+	t.Run("hub_inbox_plus_agent_read_delivers_dm_not_topic", func(t *testing.T) {
+		tok := f.mint(t, f.member, hubBoundary(), "inbox:read", "agent:read")
+		assert.Equal(t, http.StatusOK, restGetStatus(tok, "/api/v1/conversations/"+dmConvA.ID+"/messages"))
+		assert.Equal(t, http.StatusForbidden, restGetStatus(tok, "/api/v1/conversations/"+groupConvA.ID+"/messages"))
+
+		sCtx, sCancel := context.WithCancel(ctx)
+		defer sCancel()
+		resp, frames, cleanup := startUserMessagesSSE(t, f.srv, sCtx, tok, nil)
+		defer cleanup()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		publishAll("c2")
+		got := make([]string, 0, 3)
+		for range 3 {
+			fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+			require.True(t, ok)
+			var ev UserMessageEvent
+			require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
+			got = append(got, ev.ID)
+		}
+		assert.Equal(t, []string{"c2-dm-b", dmMsg.ID, "c2-user-dm"}, got)
+	})
+
+	t.Run("hub_inbox_plus_project_read_delivers_topic_not_agent_dm", func(t *testing.T) {
+		tok := f.mint(t, f.member, hubBoundary(), "inbox:read", "project:read")
+		assert.Equal(t, http.StatusForbidden, restGetStatus(tok, "/api/v1/conversations/"+dmConvA.ID+"/messages"))
+		assert.Equal(t, http.StatusOK, restGetStatus(tok, "/api/v1/conversations/"+groupConvA.ID+"/messages"))
+
+		sCtx, sCancel := context.WithCancel(ctx)
+		defer sCancel()
+		resp, frames, cleanup := startUserMessagesSSE(t, f.srv, sCtx, tok, nil)
+		defer cleanup()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		publishAll("c3")
+		got := make([]string, 0, 3)
+		for range 3 {
+			fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+			require.True(t, ok)
+			var ev UserMessageEvent
+			require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
+			got = append(got, ev.ID)
+		}
+		assert.Equal(t, []string{"c3-group-b", groupMsg.ID, "c3-user-dm"}, got)
+	})
+
+	t.Run("hub_all_three_delivers_all_and_cursors_reconcile_via_watch", func(t *testing.T) {
+		tok := f.mint(t, f.member, hubBoundary(), "inbox:read", "agent:read", "project:read")
+
+		sCtx, sCancel := context.WithCancel(ctx)
+		defer sCancel()
+		resp, frames, cleanup := startUserMessagesSSE(t, f.srv, sCtx, tok, nil)
+		defer cleanup()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		publishAll("c4")
+		events := make(map[string]UserMessageEvent, 5)
+		for range 5 {
+			fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+			require.True(t, ok)
+			var ev UserMessageEvent
+			require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
+			events[ev.ID] = ev
+		}
+		require.Contains(t, events, dmMsg.ID)
+		require.Contains(t, events, groupMsg.ID)
+		for _, id := range []string{dmMsg.ID, groupMsg.ID} {
+			ev := events[id]
+			require.NotEmpty(t, ev.Cursor, "delivered event %s must carry a cursor", id)
+			watchURL := "/api/v1/conversations/" + ev.ConversationID + "/watch?wait=0&cursor=" + url.QueryEscape(ev.Cursor)
+			assert.Equal(t, http.StatusOK, restGetStatus(tok, watchURL), "cursor from %s must reconcile via /watch", id)
+			assert.Equal(t, http.StatusOK, restGetStatus(tok, "/api/v1/conversations/"+ev.ConversationID+"/messages"), "delivered event %s must be readable via /messages", id)
+		}
+	})
+
+	t.Run("project_boundary_all_three_excludes_foreign_project_and_cursors_reconcile", func(t *testing.T) {
+		tok := f.mint(t, f.member, projectBoundary(f.projA), "inbox:read", "agent:read", "project:read")
+		assert.Equal(t, http.StatusForbidden, restGetStatus(tok, "/api/v1/conversations/"+dmConvB.ID+"/messages"))
+		assert.Equal(t, http.StatusForbidden, restGetStatus(tok, "/api/v1/conversations/"+groupConvB.ID+"/messages"))
+		assert.Equal(t, http.StatusForbidden, restGetStatus(tok, "/api/v1/conversations/"+userDMConv.ID+"/messages"))
+
+		sCtx, sCancel := context.WithCancel(ctx)
+		defer sCancel()
+		resp, frames, cleanup := startUserMessagesSSE(t, f.srv, sCtx, tok, nil)
+		defer cleanup()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		publishAll("c5")
+		ev1Frame, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+		require.True(t, ok)
+		var ev1 UserMessageEvent
+		require.NoError(t, json.Unmarshal([]byte(ev1Frame.Data), &ev1))
+
+		ev2Frame, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+		require.True(t, ok)
+		var ev2 UserMessageEvent
+		require.NoError(t, json.Unmarshal([]byte(ev2Frame.Data), &ev2))
+
+		assert.Equal(t, []string{dmMsg.ID, groupMsg.ID}, []string{ev1.ID, ev2.ID})
+		for _, ev := range []UserMessageEvent{ev1, ev2} {
+			require.NotEmpty(t, ev.Cursor)
+			watchURL := "/api/v1/conversations/" + ev.ConversationID + "/watch?wait=0&cursor=" + url.QueryEscape(ev.Cursor)
+			assert.Equal(t, http.StatusOK, restGetStatus(tok, watchURL))
+			assert.Equal(t, http.StatusOK, restGetStatus(tok, "/api/v1/conversations/"+ev.ConversationID+"/messages"))
+		}
+	})
 }
