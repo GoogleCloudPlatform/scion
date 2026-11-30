@@ -21,8 +21,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
@@ -117,4 +119,19 @@ func writeTempFile(t *testing.T, name, content string) string {
 	p := filepath.Join(dir, name)
 	require.NoError(t, os.WriteFile(p, []byte(content), 0o644))
 	return p
+}
+
+// failBindStore is an artifact store whose BindAttachment always fails
+// (defaulting to artifacts.ErrAttachmentBound, as when a concurrent send
+// binds the same upload first).
+type failBindStore struct {
+	artifacts.Store
+	err error
+}
+
+func (s failBindStore) BindAttachment(context.Context, string, string, string, string, string, time.Time) error {
+	if s.err != nil {
+		return s.err
+	}
+	return artifacts.ErrAttachmentBound
 }

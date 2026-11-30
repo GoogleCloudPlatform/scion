@@ -736,12 +736,10 @@ func sendCrossProjectMessage(hubCtx *HubContext, targetProject, agentSlug, messa
 		}
 		return nil
 	}
-	// No attachment warnings here: an agent sender's cross-project send
-	// with attachments is rejected with a 422, and a human sender's
-	// attachments are not ingested, so neither case carries warnings.
 	if resp != nil {
 		printMentionResults(resp.MentionResults)
 		printArtifactWarning(resp.ArtifactWarning)
+		printAttachmentWarnings(resp.AttachmentWarnings)
 	}
 	printAgentSendConfirmation(fmt.Sprintf("%s in project '%s'", agentSlug, targetProject), fmt.Sprintf("'%s' in project '%s'", agentSlug, targetProject), resp)
 
@@ -937,9 +935,6 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 		return fmt.Errorf("message validation failed: %w", err)
 	}
 
-	// The hub ingests attachments, and so reports attachment warnings,
-	// only for agent senders; this human path has none to print. It can
-	// report an artifact warning.
 	attachmentIDs, sendCtx, sendCancel, err := uploadThenWakeSendContext(context.Background())
 	if err != nil {
 		return err
@@ -959,6 +954,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 	}
 	if humanResp != nil {
 		printArtifactWarning(humanResp.ArtifactWarning)
+		printAttachmentWarnings(humanResp.AttachmentWarnings)
 	}
 	printAgentSendConfirmation(ref.Value, fmt.Sprintf("'%s'", ref.Value), humanResp)
 	return nil
@@ -1882,21 +1878,20 @@ func printMentionResults(results []messages.MentionResult) {
 }
 
 // printAttachmentWarnings prints one stderr line per attachment the hub
-// could not record on a sent message (ptone/scion#3667). The message itself
-// was sent, so this is a warning and the exit status is unchanged. Skipped
-// under --json output, where the warnings are part of the JSON response.
-//
-// The hub ingests attachments only when the sender is an agent: an agent
-// DM to another agent (including each per-recipient send of a CLI group
-// fan-out) and an agent's outbound message. Human sends and cross-project
-// sends never carry warnings. Paths shared by humans and agents still call
-// this; for a human sender the list is simply empty.
+// could not record or bind on a sent message (ptone/scion#3667,
+// ptone/scion#6766). The message itself was sent, so this is a warning and the
+// exit status is unchanged. Skipped under --json output, where the warnings
+// are part of the JSON response.
 func printAttachmentWarnings(warnings []hubclient.AttachmentWarning) {
 	if isJSONOutput() {
 		return
 	}
 	for _, w := range warnings {
-		fmt.Fprintf(os.Stderr, "Warning: attachment %s was not delivered: %s\n", w.Path, w.Reason)
+		name := w.Path
+		if name == "" {
+			name = w.ID
+		}
+		fmt.Fprintf(os.Stderr, "Warning: attachment %s was not delivered: %s\n", name, w.Reason)
 	}
 }
 

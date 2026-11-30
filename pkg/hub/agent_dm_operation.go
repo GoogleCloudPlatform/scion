@@ -751,8 +751,11 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	// to the stored message (ptone/scion#4596), before the SSE publish and
 	// the delivery render, and list what the dispatch delivers: the bound
 	// attachments, or for a copy the primary's.
-	boundAttachments := s.bindChatAttachments(ctx, artifacts.PrincipalKindAgent, input.SenderAgent.ID, msgID,
+	boundAttachments, bindWarnings := s.bindChatAttachments(ctx, artifacts.PrincipalKindAgent, input.SenderAgent.ID, msgID,
 		s.bindProject(ctx, storeMsg, input.AttachRefs), input.AttachRefs)
+	if len(bindWarnings) > 0 {
+		attachmentWarnings = append(attachmentWarnings, bindWarnings...)
+	}
 	if len(input.AttachRefs) > 0 {
 		structuredMsg.AttachmentDeliveries = attachmentDeliveries(msgID, boundAttachments)
 	} else {

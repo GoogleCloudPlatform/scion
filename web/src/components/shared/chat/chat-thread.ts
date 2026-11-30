@@ -3941,6 +3941,7 @@ export class ScionChatThread extends LitElement {
         const resData = (await res.json().catch(() => null)) as {
           id?: string;
           attachments?: import('./chat-message.js').AttachmentRefInfo[];
+          attachmentWarnings?: Array<{ id?: string; path: string; reason: string }>;
           artifacts?: MessageArtifactRef[];
           artifactWarning?: string;
           dispatchState?: string;
@@ -3956,6 +3957,12 @@ export class ScionChatThread extends LitElement {
         }
         if (resData?.artifactWarning) {
           showToast(resData.artifactWarning, 'warning');
+        }
+        if (resData?.attachmentWarnings && resData.attachmentWarnings.length > 0) {
+          const msg = resData.attachmentWarnings
+            .map((w) => `Attachment "${w.path || w.id || 'file'}" was not attached: ${w.reason}`)
+            .join('; ');
+          showToast(msg, 'warning');
         }
         // nc-delivery-unreachable: the backend now reports the real dispatch
         // outcome instead of always being "dispatched" on any HTTP 2xx.
