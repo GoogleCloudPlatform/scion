@@ -462,13 +462,12 @@ func (s *Server) handleTemplateFileUpload(w http.ResponseWriter, r *http.Request
 	}
 
 	// Apply total request body size limit
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadTotalSize)
+	r.Body = http.MaxBytesReader(w, r.Body, s.workspaceBodyLimit())
 
 	cleanup, err := parseMultipartUpload(r, s.uploadFormMaxMemory())
 	defer cleanup()
 	if err != nil {
-		if err.Error() == "http: request body too large" {
-			BadRequest(w, "Request body exceeds 100MB limit")
+		if writeWorkspaceBodyTooLarge(w, err) {
 			return
 		}
 		BadRequest(w, "Invalid multipart form: "+err.Error())
