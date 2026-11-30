@@ -344,10 +344,23 @@ func (s *Server) isSCMImportURL(fetchURI string) bool {
 	}
 	if (provider == scm.GitHub || provider == scm.GitLab || provider == scm.Bitbucket || provider == scm.AzureDevOps) &&
 		(config.DetectRemoteType(fetchURI) == config.RemoteTypeArchive ||
-			(provider == scm.AzureDevOps && strings.EqualFold(u.Query().Get("$format"), "zip"))) {
+			(provider == scm.AzureDevOps && hasADOZipFormatQuery(u.Query()))) {
 		return false
 	}
 	return true
+}
+
+func hasADOZipFormatQuery(q url.Values) bool {
+	for k, vals := range q {
+		if strings.EqualFold(k, "$format") {
+			for _, v := range vals {
+				if strings.EqualFold(v, "zip") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI string) (*config.RemoteFetchResult, error) {
@@ -366,21 +379,6 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 	reg := s.getImportSCMRegistry(lim)
 	fetcher, src, err := reg.ForURL(fetchURI)
 	if err != nil {
-		// Handle legacy *.visualstudio.com ADO URLs (which are not in
-		// HostTable.LookupWebHost) as an unregistered Azure DevOps provider so
-		// callers get the same clean typed error as dev.azure.com.
-		if errors.Is(err, scmfetch.ErrUnknownHost) {
-			if u, uerr := url.Parse(fetchURI); uerr == nil {
-				if provider, ok := config.DefaultAllowedSCMWebHost(u.Hostname(), s.experimentEnabled(experiments.SCMMultiProvider)); ok {
-					err = &scmfetch.Error{
-						Kind:     scmfetch.KindInvalidSource,
-						Provider: provider,
-						Hint:     "SCM provider is not registered",
-						Err:      scmfetch.ErrProviderNotRegistered,
-					}
-				}
-			}
-		}
 		return nil, mapSCMImportError(err, defaultProvider)
 	}
 
@@ -556,7 +554,7 @@ func (s *Server) newImportADODoer(ep adofetch.Endpoint, lim scmfetch.Limits) scm
 	if reqTimeout <= 0 {
 		reqTimeout = lim.Timeout
 	}
-	return scmfetch.NewDoer(ep.AllowedHosts(), network, lim.MaxDownload, reqTimeout, s.resourceLog)
+	return scmfetch.NewNoRedirectDoer(ep.AllowedHosts(), network, lim.MaxDownload, reqTimeout, s.resourceLog)
 }
 
 // errImportGCSFetchFailed is the caller-facing error for a failed Cloud

@@ -160,6 +160,8 @@ func TestSCMImport_ADO_PrivateRepoScopesAndWireIsolation(t *testing.T) {
 	privRepo.AddCommit(shaMain, map[string][]byte{
 		"go-svc/scion-agent.yaml": []byte("harness: claude\n"),
 		"go-svc/README.md":        []byte("hello ado\n"),
+		"a/scion-agent.yaml":      []byte("harness: claude\n"),
+		"b/scion-agent.yaml":      []byte("harness: claude\n"),
 	})
 	privRepo.AddCommit(shaTag, map[string][]byte{
 		"go-svc/scion-agent.yaml": []byte("harness: claude\n"),
@@ -173,6 +175,14 @@ func TestSCMImport_ADO_PrivateRepoScopesAndWireIsolation(t *testing.T) {
 		"public-tmpl/scion-agent.yaml": []byte("harness: claude\n"),
 	})
 	fake.AddRepo(pubRepo)
+
+	rootRepo := adofake.NewRepo("puborg", "pubproj", "rootrepo")
+	rootRepo.Private = false
+	rootRepo.Branches["main"] = shaMain
+	rootRepo.AddCommit(shaMain, map[string][]byte{
+		"scion-agent.yaml": []byte("harness: claude\n"),
+	})
+	fake.AddRepo(rootRepo)
 
 	t.Run("cross-provider isolation on the wire", func(t *testing.T) {
 		setSecret(t, srv, store.ScopeProject, project.ID, "GITHUB_TOKEN", "fake-gh-secret-never-sent")
@@ -213,6 +223,23 @@ func TestSCMImport_ADO_PrivateRepoScopesAndWireIsolation(t *testing.T) {
 		for _, r := range reqs {
 			assert.Equal(t, wantAuth, r.Authorization)
 		}
+		tmpl, err := s.GetTemplateBySlug(ctx, "go-svc", store.TemplateScopeProject, project.ID)
+		require.NoError(t, err, "?path=/go-svc must derive template name go-svc, not repo name")
+		assert.Equal(t, "go-svc", tmpl.Slug)
+
+		// Importing two distinct folders from the same repo creates two distinct templates.
+		recA := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{SourceURL: "https://dev.azure.com/acme/platform/_git/templates?path=/a&version=GBmain"})
+		require.Equal(t, http.StatusOK, recA.Code, recA.Body.String())
+		recB := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{SourceURL: "https://dev.azure.com/acme/platform/_git/templates?path=/b&version=GBmain"})
+		require.Equal(t, http.StatusOK, recB.Code, recB.Body.String())
+
+		tmplA, err := s.GetTemplateBySlug(ctx, "a", store.TemplateScopeProject, project.ID)
+		require.NoError(t, err)
+		tmplB, err := s.GetTemplateBySlug(ctx, "b", store.TemplateScopeProject, project.ID)
+		require.NoError(t, err)
+		assert.NotEqual(t, tmplA.ID, tmplB.ID)
 	})
 
 	t.Run("project org key imports legacy visualstudio.com slashed branch", func(t *testing.T) {
@@ -276,7 +303,7 @@ func TestSCMImport_ADO_PrivateRepoScopesAndWireIsolation(t *testing.T) {
 		assert.Equal(t, scm.AzureDevOps.APIAuth("fake-ado-user-pat"), fake.Requests()[0].Authorization)
 	})
 
-	t.Run("anonymous public repo", func(t *testing.T) {
+	t.Run("anonymous public repo and root path fallback naming", func(t *testing.T) {
 		fake.ResetRequests()
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
 			ImportTemplatesRequest{
@@ -286,6 +313,25 @@ func TestSCMImport_ADO_PrivateRepoScopesAndWireIsolation(t *testing.T) {
 		for _, r := range fake.Requests() {
 			assert.Empty(t, r.Authorization)
 		}
+		pubTmpl, err := s.GetTemplateBySlug(ctx, "public-tmpl", store.TemplateScopeProject, project.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "public-tmpl", pubTmpl.Slug)
+
+		// ?path=/ and bare repo URL both fall back to the repository name ("rootrepo").
+		recRootSlash := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{
+				SourceURL: "https://dev.azure.com/puborg/pubproj/_git/rootrepo?path=/&version=GBmain",
+			})
+		require.Equal(t, http.StatusOK, recRootSlash.Code, recRootSlash.Body.String())
+		rootTmpl, err := s.GetTemplateBySlug(ctx, "rootrepo", store.TemplateScopeProject, project.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "rootrepo", rootTmpl.Slug)
+
+		recBare := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{
+				SourceURL: "https://dev.azure.com/puborg/pubproj/_git/rootrepo",
+			})
+		require.Equal(t, http.StatusOK, recBare.Code, recBare.Body.String())
 	})
 }
 
@@ -301,7 +347,7 @@ func TestSCMImport_ADO_RedirectAndErrorKinds(t *testing.T) {
 
 	fake := adofake.New()
 	defer fake.Close()
-	srv.templateADOClient = newFakeADOClient(fake, "cdn.ado.test")
+	srv.templateADOClient = newFakeADOClient(fake)
 
 	const sha1 = "3333333333333333333333333333333333333333"
 	repo := adofake.NewRepo("acme", "proj", "repo")
@@ -315,7 +361,40 @@ func TestSCMImport_ADO_RedirectAndErrorKinds(t *testing.T) {
 	})
 	fake.AddRepo(repo)
 
+	t.Run("302 sign-in redirect classifies as auth_rejected without contacting vssps or leaking URL/token", func(t *testing.T) {
+		vsspsHit := false
+		fake.AddHost("spsprodscus1.vssps.visualstudio.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			vsspsHit = true
+			w.WriteHeader(http.StatusNonAuthoritativeInfo)
+		}))
+
+		// Anonymous request to private repo -> 302 -> auth_rejected (not "could not reach").
+		recAnon := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{SourceURL: "https://dev.azure.com/acme/proj/_git/repo?path=/tmpl&version=GBmain"})
+		require.Equal(t, http.StatusBadRequest, recAnon.Code, recAnon.Body.String())
+		assert.Contains(t, recAnon.Body.String(), "Azure DevOps rejected the configured repository credential")
+		assert.NotContains(t, recAnon.Body.String(), "could not reach")
+		assert.NotContains(t, recAnon.Body.String(), "vssps")
+		assert.False(t, vsspsHit, "vssps sign-in host must never be contacted")
+
+		// Invalid PAT -> 302 -> auth_rejected without leaking PAT or Location.
+		const badPAT = "fake-bad-ado-pat-302-secret"
+		setSecret(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT", badPAT)
+		t.Cleanup(func() { deleteSecretIfPresent(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT") })
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{SourceURL: "https://dev.azure.com/acme/proj/_git/repo?path=/tmpl&version=GBmain"})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "Azure DevOps rejected the configured repository credential")
+		assert.NotContains(t, rec.Body.String(), badPAT)
+		assert.NotContains(t, rec.Body.String(), "vssps")
+		assert.False(t, vsspsHit, "vssps sign-in host must never be contacted")
+	})
+
 	t.Run("203 HTML sign-in classifies as auth_rejected without leaking token", func(t *testing.T) {
+		repo.SignInStatus = http.StatusNonAuthoritativeInfo
+		t.Cleanup(func() { repo.SignInStatus = 0 })
+
 		const badPAT = "fake-bad-ado-pat-secret"
 		setSecret(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT", badPAT)
 		t.Cleanup(func() { deleteSecretIfPresent(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT") })
@@ -356,11 +435,14 @@ func TestSCMImport_ADO_RedirectAndErrorKinds(t *testing.T) {
 
 	t.Run("redirect never carries Authorization", func(t *testing.T) {
 		srv.templateADOClient = newFakeADOClient(fake, "cdn.ado.test")
+		t.Cleanup(func() { srv.templateADOClient = newFakeADOClient(fake) })
 		setSecret(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT", "fake-ado-good-pat")
 		t.Cleanup(func() { deleteSecretIfPresent(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT") })
 
+		cdnHit := false
 		var redirAuth string
 		fake.AddHost("cdn.ado.test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cdnHit = true
 			redirAuth = r.Header.Get("Authorization")
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.WriteHeader(http.StatusOK)
@@ -377,6 +459,7 @@ func TestSCMImport_ADO_RedirectAndErrorKinds(t *testing.T) {
 
 		_, _ = srv.fetchRemoteForImport(ctx, store.TemplateScopeProject, project.ID,
 			"https://dev.azure.com/acme/proj/_git/repo?path=/tmpl&version=GBmain")
+		assert.True(t, cdnHit, "expected allowlisted CDN redirect target to be contacted")
 		assert.Empty(t, redirAuth, "redirect hop must never receive Authorization")
 	})
 }
@@ -419,6 +502,14 @@ func TestSCMImport_ADO_ArchiveURLAndExperimentOff(t *testing.T) {
 		assert.Equal(t, "https://dev.azure.com/acme/proj/releases/template.zip", gotURL)
 		assert.Empty(t, gotAuth, "generic archive download must not receive ADO token")
 		assert.Empty(t, fake.Requests(), "adofetch must not handle generic archive URLs")
+
+		// Case-insensitive $format=zip query URLs also stay off the adofetch path.
+		for _, zipAPIURL := range []string{
+			"https://dev.azure.com/acme/proj/_apis/git/repositories/repo/items?path=/&$format=zip",
+			"https://dev.azure.com/acme/proj/_apis/git/repositories/repo/items?path=/&$Format=ZIP",
+		} {
+			assert.False(t, srv.isSCMImportURL(zipAPIURL), "isSCMImportURL(%q) must be false", zipAPIURL)
+		}
 	})
 
 	t.Run("experiment off with allowlisted dev.azure.com does not dispatch to adofetch", func(t *testing.T) {
