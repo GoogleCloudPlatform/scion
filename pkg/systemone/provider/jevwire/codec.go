@@ -117,6 +117,10 @@ type wireSystemOneRequest struct {
 // and option order) and returns the encoded bytes alongside the ordered
 // questions included in this request.
 func EncodeRequest(model string, req provider.ModelRequest) ([]byte, []spec.Question, error) {
+	return encodeRequestWithCap(model, req, provider.MaxBatchQuestionsCeiling)
+}
+
+func encodeRequestWithCap(model string, req provider.ModelRequest, maxQuestions int) ([]byte, []spec.Question, error) {
 	trimmedModel := strings.TrimSpace(model)
 	if trimmedModel == "" {
 		return nil, nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "instance model is required on every request")
@@ -125,7 +129,7 @@ func EncodeRequest(model string, req provider.ModelRequest) ([]byte, []spec.Ques
 		return nil, nil, provider.NewProviderError(provider.FailUnsupported, false, 0, 0, "native specs are not supported in P1")
 	}
 
-	selectedQuestions, err := selectRequestQuestions(req.Rule, req.Questions)
+	selectedQuestions, err := selectRequestQuestions(req.Rule, req.Questions, maxQuestions)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -164,20 +168,23 @@ func EncodeRequest(model string, req provider.ModelRequest) ([]byte, []spec.Ques
 	return encoded, selectedQuestions, nil
 }
 
-func selectRequestQuestions(rule spec.Spec, subset []string) ([]spec.Question, error) {
+func selectRequestQuestions(rule spec.Spec, subset []string, maxQuestions int) ([]spec.Question, error) {
 	if len(rule.Questions) == 0 {
 		return nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "rule contains no questions")
 	}
+	if maxQuestions <= 0 || maxQuestions > provider.MaxBatchQuestionsCeiling {
+		maxQuestions = provider.MaxBatchQuestionsCeiling
+	}
 	if len(subset) == 0 {
-		if len(rule.Questions) > spec.MaxQuestionsPerSpec {
-			return nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "question count exceeds portable ceiling")
+		if len(rule.Questions) > maxQuestions {
+			return nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "question count exceeds request ceiling")
 		}
 		out := make([]spec.Question, len(rule.Questions))
 		copy(out, rule.Questions)
 		return out, nil
 	}
-	if len(subset) > spec.MaxQuestionsPerSpec {
-		return nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "question subset exceeds portable ceiling")
+	if len(subset) > maxQuestions {
+		return nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "question subset exceeds request ceiling")
 	}
 
 	byID := make(map[string]spec.Question, len(rule.Questions))

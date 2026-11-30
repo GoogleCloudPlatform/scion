@@ -179,16 +179,17 @@ func selectRequestQuestions(rule spec.Spec, subset []string) ([]spec.Question, e
 	if len(rule.Questions) == 0 {
 		return nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "rule contains no questions")
 	}
+	maxReq := provider.CodecRequestQuestionCap(provider.Capabilities{MaxQuestionsPerRequest: MaxQuestionsPerRequest})
 	if len(subset) == 0 {
-		if len(rule.Questions) > spec.MaxQuestionsPerSpec {
-			return nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "question count exceeds portable ceiling")
+		if len(rule.Questions) > maxReq {
+			return nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "question count exceeds request ceiling")
 		}
 		out := make([]spec.Question, len(rule.Questions))
 		copy(out, rule.Questions)
 		return out, nil
 	}
-	if len(subset) > spec.MaxQuestionsPerSpec {
-		return nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "question subset exceeds portable ceiling")
+	if len(subset) > maxReq {
+		return nil, provider.NewProviderError(provider.FailInvalidRequest, false, 0, 0, "question subset exceeds request ceiling")
 	}
 
 	byID := make(map[string]spec.Question, len(rule.Questions))
