@@ -466,3 +466,113 @@ func TestPiConverter_ConstantRequestMultiFileSlope(t *testing.T) {
 		t.Fatalf("above-cap multi-file heap %.2f MiB exceeded 128 MiB bound", hLarge)
 	}
 }
+
+type lazyNonSeekablePiReader struct {
+	sessionID string
+	turns     int
+	pad       string
+	cur       int
+	buf       []byte
+	pos       int
+}
+
+func (r *lazyNonSeekablePiReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.buf) {
+		if r.cur > r.turns {
+			return 0, io.EOF
+		}
+		var line string
+		if r.cur == 0 {
+			line = fmt.Sprintf(`{"type":"session","version":3,"id":"%s","timestamp":"2026-11-29T18:00:00Z"}`+"\n", r.sessionID)
+		} else {
+			parent := "null"
+			if r.cur > 1 {
+				parent = fmt.Sprintf(`"%s-m%d"`, r.sessionID, r.cur-1)
+			}
+			line = fmt.Sprintf(
+				`{"type":"message","id":"%s-m%d","parentId":%s,"timestamp":"2026-11-29T18:00:01Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"%s","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`+"\n",
+				r.sessionID, r.cur, parent, r.pad,
+			)
+		}
+		r.cur++
+		r.buf = []byte(line)
+		r.pos = 0
+	}
+	n := copy(p, r.buf[r.pos:])
+	r.pos += n
+	return n, nil
+}
+
+// TestPiConverter_ManyNonSeekableFilesFlatHeap streams 60 lazy non-seekable
+// files (~3.5 MiB each, ~210 MiB total) through Convert and asserts that live
+// heap stays flat (each file's <= 4 MiB buffer is released immediately once its
+// path group finishes rather than retained for the entire run).
+func TestPiConverter_ManyNonSeekableFilesFlatHeap(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping many-non-seekable flat-heap test in -short mode")
+	}
+	const (
+		numFiles     = 60
+		turnsPerFile = 900 // ~900 * 4 KiB ~= 3.5 MiB (< 4 MiB buffer cap)
+	)
+	pad := strings.Repeat("a", 3900)
+
+	files := make([]convert.File, numFiles)
+	for i := 0; i < numFiles; i++ {
+		sid := fmt.Sprintf("sess-nonseek-%03d", i)
+		files[i] = convert.File{
+			NativeRelativePath: fmt.Sprintf(".pi/agent/sessions/--workspace--/%s.jsonl", sid),
+			Generation:         0,
+			Reader: &lazyNonSeekablePiReader{
+				sessionID: sid,
+				turns:     turnsPerFile,
+				pad:       pad,
+			},
+		}
+	}
+
+	var (
+		usageCount int
+		stepCount  int
+		metaCount  int
+		peakHeap   uint64
+	)
+	err := pi.New().Convert(context.Background(), convert.Input{
+		HarnessVersion: "1.3.0",
+		Files:          files,
+	}, func(rec convert.Record) error {
+		switch rec.Type {
+		case convert.RecordTypeUsage:
+			usageCount++
+		case convert.RecordTypeATIFStep:
+			stepCount++
+			if stepCount%turnsPerFile == 0 {
+				runtime.GC()
+				var ms runtime.MemStats
+				runtime.ReadMemStats(&ms)
+				if ms.HeapAlloc > peakHeap {
+					peakHeap = ms.HeapAlloc
+				}
+			}
+		case convert.RecordTypeSessionMeta:
+			metaCount++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Convert(60 non-seekable files): %v", err)
+	}
+	peakMiB := float64(peakHeap) / (1 << 20)
+	t.Logf("60 non-seekable ~3.5 MiB files: usage=%d steps=%d meta=%d peak_live_heap=%.2f MiB",
+		usageCount, stepCount, metaCount, peakMiB)
+
+	if usageCount != numFiles*turnsPerFile || stepCount != numFiles*turnsPerFile || metaCount != numFiles {
+		t.Fatalf("counts = (usage=%d steps=%d meta=%d), want (%d %d %d)",
+			usageCount, stepCount, metaCount, numFiles*turnsPerFile, numFiles*turnsPerFile, numFiles)
+	}
+	// Peak live heap must stay flat (single-file buffer + small metadata),
+	// well below holding 60 * 3.5 MiB ~= 210 MiB.
+	if peakMiB > 40.0 {
+		t.Fatalf("peak live heap %.2f MiB exceeded 40 MiB flat-heap bound (non-seekable buffers retained across files?)", peakMiB)
+	}
+}

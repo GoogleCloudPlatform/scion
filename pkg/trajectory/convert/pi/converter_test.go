@@ -654,6 +654,111 @@ func TestPiConverter_CrossGenerationAbandonedBranchExcluded(t *testing.T) {
 	if skipped, _ := meta.Stats["abandoned_branch_entries_skipped"].(int); skipped != 1 {
 		t.Errorf("abandoned_branch_entries_skipped = %v, want 1", meta.Stats["abandoned_branch_entries_skipped"])
 	}
+	if sup, _ := meta.Stats["superseded_generations"].(int); sup != 1 {
+		t.Errorf("superseded_generations = %v, want 1", meta.Stats["superseded_generations"])
+	}
+}
+
+// TestPiConverter_TruncateAndRegrowPreservesSteps verifies that an older
+// generation is superseded ONLY when the newest generation has the same
+// session_id and is at least as large. Both truncate-and-regrow cases must
+// preserve all legitimate ATIF steps:
+//   - same session truncated and regrown smaller (gen0 > gen1);
+//   - different session written into the same path (even when gen1 >= gen0).
+func TestPiConverter_TruncateAndRegrowPreservesSteps(t *testing.T) {
+	t.Run("same_session_truncated_smaller", func(t *testing.T) {
+		gen0 := strings.Join([]string{
+			`{"type":"session","version":3,"id":"sess-trunc","timestamp":"2026-11-29T18:00:00Z"}`,
+			`{"type":"message","id":"OLD-A","parentId":null,"timestamp":"2026-11-29T18:00:01Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"OLD-A-CONTENT","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+			`{"type":"message","id":"OLD-B","parentId":"OLD-A","timestamp":"2026-11-29T18:00:02Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"OLD-B-CONTENT","usage":{"input":110,"output":11,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+		}, "\n") + "\n"
+		gen1 := strings.Join([]string{
+			`{"type":"session","version":3,"id":"sess-trunc","timestamp":"2026-11-29T18:01:00Z"}`,
+			`{"type":"message","id":"NEW-X","parentId":null,"timestamp":"2026-11-29T18:01:01Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"NEW-X-CONTENT","usage":{"input":120,"output":12,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+		}, "\n") + "\n"
+
+		recs := runConvert(t, convert.Input{
+			HarnessVersion: "1.3.0",
+			Files: []convert.File{
+				{NativeRelativePath: ".pi/agent/sessions/--workspace--/trunc.jsonl", Generation: 0, Reader: strings.NewReader(gen0)},
+				{NativeRelativePath: ".pi/agent/sessions/--workspace--/trunc.jsonl", Generation: 1, Reader: strings.NewReader(gen1)},
+			},
+		})
+
+		var msgs []string
+		var usageCount int
+		var meta *convert.SessionMeta
+		for _, r := range recs {
+			switch r.Type {
+			case convert.RecordTypeATIFStep:
+				msgs = append(msgs, r.ATIFStep.Message.Text)
+			case convert.RecordTypeUsage:
+				usageCount++
+			case convert.RecordTypeSessionMeta:
+				meta = r.SessionMeta
+			}
+		}
+		if len(msgs) != 3 || msgs[0] != "OLD-A-CONTENT" || msgs[1] != "OLD-B-CONTENT" || msgs[2] != "NEW-X-CONTENT" {
+			t.Fatalf("ATIF steps = %v, want [OLD-A-CONTENT, OLD-B-CONTENT, NEW-X-CONTENT]", msgs)
+		}
+		if usageCount != 3 {
+			t.Fatalf("usage_records = %d, want 3", usageCount)
+		}
+		if meta == nil {
+			t.Fatal("missing session_meta")
+		}
+		if sup, _ := meta.Stats["superseded_generations"].(int); sup != 0 {
+			t.Errorf("superseded_generations = %v, want 0 (truncated smaller gen1 must not supersede gen0)", meta.Stats["superseded_generations"])
+		}
+	})
+
+	t.Run("different_session_in_newer_gen", func(t *testing.T) {
+		gen0 := strings.Join([]string{
+			`{"type":"session","version":3,"id":"sess-old","timestamp":"2026-11-29T18:00:00Z"}`,
+			`{"type":"message","id":"OLD-A","parentId":null,"timestamp":"2026-11-29T18:00:01Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"OLD-A","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+			`{"type":"message","id":"OLD-B","parentId":"OLD-A","timestamp":"2026-11-29T18:00:02Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"OLD-B","usage":{"input":110,"output":11,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+		}, "\n") + "\n"
+		gen1 := strings.Join([]string{
+			`{"type":"session","version":3,"id":"sess-new","timestamp":"2026-11-29T18:01:00Z"}`,
+			`{"type":"message","id":"NEW-X","parentId":null,"timestamp":"2026-11-29T18:01:01Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"NEW-X","usage":{"input":120,"output":12,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+			`{"type":"message","id":"NEW-Y","parentId":"NEW-X","timestamp":"2026-11-29T18:01:02Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"NEW-Y","usage":{"input":130,"output":13,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+			`{"type":"message","id":"NEW-Z","parentId":"NEW-Y","timestamp":"2026-11-29T18:01:03Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"NEW-Z","usage":{"input":140,"output":14,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+		}, "\n") + "\n"
+
+		recs := runConvert(t, convert.Input{
+			HarnessVersion: "1.3.0",
+			Files: []convert.File{
+				{NativeRelativePath: ".pi/agent/sessions/--workspace--/reused.jsonl", Generation: 0, Reader: strings.NewReader(gen0)},
+				{NativeRelativePath: ".pi/agent/sessions/--workspace--/reused.jsonl", Generation: 1, Reader: strings.NewReader(gen1)},
+			},
+		})
+
+		stepsBySess := map[string][]string{}
+		metas := map[string]*convert.SessionMeta{}
+		usageCount := 0
+		for _, r := range recs {
+			switch r.Type {
+			case convert.RecordTypeATIFStep:
+				stepsBySess[r.SessionID] = append(stepsBySess[r.SessionID], r.ATIFStep.Message.Text)
+			case convert.RecordTypeUsage:
+				usageCount++
+			case convert.RecordTypeSessionMeta:
+				metas[r.SessionMeta.SessionID] = r.SessionMeta
+			}
+		}
+		if len(stepsBySess["sess-old"]) != 2 || stepsBySess["sess-old"][0] != "OLD-A" || stepsBySess["sess-old"][1] != "OLD-B" {
+			t.Fatalf("sess-old ATIF steps = %v, want [OLD-A, OLD-B]", stepsBySess["sess-old"])
+		}
+		if len(stepsBySess["sess-new"]) != 3 || stepsBySess["sess-new"][0] != "NEW-X" || stepsBySess["sess-new"][2] != "NEW-Z" {
+			t.Fatalf("sess-new ATIF steps = %v, want [NEW-X, NEW-Y, NEW-Z]", stepsBySess["sess-new"])
+		}
+		if usageCount != 5 {
+			t.Fatalf("usage_records = %d, want 5", usageCount)
+		}
+		if sup, _ := metas["sess-old"].Stats["superseded_generations"].(int); sup != 0 {
+			t.Errorf("sess-old superseded_generations = %v, want 0 (different session must not be superseded)", metas["sess-old"].Stats["superseded_generations"])
+		}
+	})
 }
 
 func TestPiConverter_ConformanceSuite(t *testing.T) {

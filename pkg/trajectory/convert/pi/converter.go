@@ -104,6 +104,7 @@ var defaultSessionStatKeys = []string{
 	"lines_read",
 	"partial_trailing_lines",
 	"abandoned_branch_entries_skipped",
+	"superseded_generations",
 }
 
 func init() {
@@ -198,42 +199,79 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 
 	files := kit.SortFiles(in.Files)
 
-	// Pass 1: scan ALL files and generations in deterministic
-	// (NativeRelativePath, Generation) order to emit every Tier A usage_record
-	// (abandoned branches and superseded generations still incurred spend).
-	// Retain only the newest generation per NativeRelativePath for Pass 2 ATIF
-	// emission so a generation bump + tree navigation can never leak an
-	// abandoned branch from an earlier generation into ATIF.
-	type atifCandidate struct {
-		relPath  string
-		rs       io.ReadSeeker
-		startPos int64
-		p1       pass1Result
+	// Cross-file ATIF replay dedupe tracker (enabled only when a run has > 1
+	// file so single-file conversions pay zero per-entry overhead). Bounded
+	// run-wide at maxReplayIDs so request-free multi-file runs cannot OOM.
+	var replay *replayIDTracker
+	if len(files) > 1 {
+		replay = &replayIDTracker{
+			maxTotal: maxReplayIDs,
+			bySess:   make(map[string]map[[16]byte]int32),
+		}
 	}
-	var candidates []atifCandidate
-	atifFilesBySess := make(map[string]int)
 
-	for i, f := range files {
+	// Process one NativeRelativePath group at a time in deterministic
+	// (NativeRelativePath, Generation) order so non-seekable buffers (up to
+	// 4 MiB each) are freed immediately once their path group completes rather
+	// than accumulating across all files in the run.
+	fileSeq := int32(0)
+	for i := 0; i < len(files); {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		relPath := files[i].NativeRelativePath
+		j := i + 1
+		for j < len(files) && files[j].NativeRelativePath == relPath {
+			j++
+		}
+		if err := convertPathGroup(ctx, files[i:j], em, forceUnverified, replay, &fileSeq); err != nil {
+			return err
+		}
+		i = j
+	}
+
+	return em.EmitAllSessionMeta(explicitVer, defaultSessionStatKeys)
+}
+
+type genCandidate struct {
+	relPath   string
+	rs        io.ReadSeeker
+	startPos  int64
+	p1        pass1Result
+	usageOnly bool
+}
+
+// convertPathGroup processes all generations of a single NativeRelativePath:
+//   - Pass 1 scans every generation to emit all Tier A usage_records.
+//   - An older generation is superseded for ATIF ONLY when the newest
+//     generation is ATIF-eligible, has the exact same session_id, and has at
+//     least as many bytes (bytesRead >= older.bytesRead). Superseded
+//     generations are counted in session_meta.stats.superseded_generations.
+//   - Otherwise (truncated-and-regrown smaller file, or different session_id),
+//     both generations emit ATIF under the bounded replay dedupe tracker so
+//     legitimate steps are never silently dropped.
+func convertPathGroup(
+	ctx context.Context,
+	group []convert.File,
+	em *kit.Emitter,
+	forceUnverified bool,
+	replay *replayIDTracker,
+	fileSeq *int32,
+) error {
+	cands := make([]genCandidate, 0, len(group))
+	for _, f := range group {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if f.Reader == nil {
 			continue
 		}
-		isNewestGen := i == len(files)-1 || files[i+1].NativeRelativePath != f.NativeRelativePath
-		if !isNewestGen {
-			// Superseded generation: emit usage_records only; skip ATIF.
-			if _, err := runPass1UsageAndDetectBranch(ctx, f.NativeRelativePath, f.Reader, em, forceUnverified); err != nil {
-				return err
-			}
-			continue
-		}
-
-		rs, startPos, usageOnly, err := prepareSeekableForNewestGen(ctx, f, em, forceUnverified)
+		rs, startPos, usageOnly, err := prepareSeekableForFile(ctx, f, em, forceUnverified)
 		if err != nil {
 			return err
 		}
 		if usageOnly {
+			cands = append(cands, genCandidate{relPath: f.NativeRelativePath, usageOnly: true})
 			continue
 		}
 		p1, err := runPass1UsageAndDetectBranch(ctx, f.NativeRelativePath, rs, em, forceUnverified)
@@ -243,32 +281,40 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if p1.sess == nil {
 			continue
 		}
-		candidates = append(candidates, atifCandidate{
+		cands = append(cands, genCandidate{
 			relPath:  f.NativeRelativePath,
 			rs:       rs,
 			startPos: startPos,
 			p1:       p1,
 		})
-		atifFilesBySess[p1.sess.SessionID]++
+	}
+	if len(cands) == 0 {
+		return nil
 	}
 
-	// Pass 2: emit ATIF-v1.8 steps along the active root-to-leaf path for each
-	// newest-generation file. Cross-file replay dedupe is enabled only for
-	// sessions spanned by >= 2 distinct NativeRelativePaths and is strictly
-	// capped at maxReplayIDs.
-	replay := &replayIDTracker{
-		maxTotal: maxReplayIDs,
-		bySess:   make(map[string]map[[16]byte]struct{}),
-	}
-	for _, c := range candidates {
+	newest := cands[len(cands)-1]
+	for idx, c := range cands {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if c.usageOnly {
+			continue
+		}
+		if idx < len(cands)-1 &&
+			!newest.usageOnly &&
+			newest.p1.sess != nil &&
+			c.p1.sess.SessionID == newest.p1.sess.SessionID &&
+			newest.p1.bytesRead >= c.p1.bytesRead {
+			c.p1.sess.AddStat("superseded_generations", 1)
+			continue
+		}
+
 		var active *lineBitset
 		if c.p1.hasBranch {
 			if _, err := c.rs.Seek(c.startPos, io.SeekStart); err != nil {
 				return fmt.Errorf("pi converter: rewind %s for tree pass: %w", c.relPath, err)
 			}
+			var err error
 			active, err = buildActiveLineBitset(ctx, c.rs, c.p1.totalLines, maxTreeNodes)
 			if errors.Is(err, errTreeNodeCapExceeded) {
 				c.p1.sess.RecordParseError(fmt.Sprintf("branched session exceeds %d tree node cap; ATIF skipped to stay within memory budget", maxTreeNodes))
@@ -282,11 +328,8 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if _, err := c.rs.Seek(c.startPos, io.SeekStart); err != nil {
 			return fmt.Errorf("pi converter: rewind %s for ATIF pass: %w", c.relPath, err)
 		}
-		var sessReplay *replayIDTracker
-		if atifFilesBySess[c.p1.sess.SessionID] > 1 {
-			sessReplay = replay
-		}
-		err := runPass2ATIF(ctx, c.relPath, c.rs, em, c.p1.sess, active, forceUnverified, sessReplay)
+		*fileSeq++
+		err := runPass2ATIF(ctx, c.relPath, c.rs, em, c.p1.sess, active, forceUnverified, replay, *fileSeq)
 		if errors.Is(err, errReplayCapExceeded) {
 			c.p1.sess.RecordParseError(fmt.Sprintf("cross-file ATIF replay dedupe exceeds %d entry cap; remaining ATIF skipped to stay within memory budget", maxReplayIDs))
 			continue
@@ -295,11 +338,10 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 			return err
 		}
 	}
-
-	return em.EmitAllSessionMeta(explicitVer, defaultSessionStatKeys)
+	return nil
 }
 
-func prepareSeekableForNewestGen(ctx context.Context, f convert.File, em *kit.Emitter, forceUnverified bool) (io.ReadSeeker, int64, bool, error) {
+func prepareSeekableForFile(ctx context.Context, f convert.File, em *kit.Emitter, forceUnverified bool) (io.ReadSeeker, int64, bool, error) {
 	if rs, ok := f.Reader.(io.ReadSeeker); ok {
 		startPos, err := rs.Seek(0, io.SeekCurrent)
 		if err != nil {
@@ -309,9 +351,10 @@ func prepareSeekableForNewestGen(ctx context.Context, f convert.File, em *kit.Em
 	}
 
 	// Non-seekable io.Reader: buffer up to maxNonSeekableBufferBytes. If EOF is
-	// reached within the budget, run the exact two-pass active-branch path.
-	// Otherwise emit Tier A usage_records in streaming mode and record a
-	// counted parse error rather than emitting unverified/abandoned ATIF steps.
+	// reached within the budget, run the exact two-pass active-branch path and
+	// release the buffer as soon as this path group finishes. Otherwise emit
+	// Tier A usage_records in streaming mode and record a counted parse error
+	// rather than emitting unverified/abandoned ATIF steps.
 	lr := io.LimitReader(f.Reader, maxNonSeekableBufferBytes+1)
 	prefix, err := io.ReadAll(lr)
 	if err != nil {
@@ -348,6 +391,7 @@ type pass1Result struct {
 	sess       *kit.Session
 	hasBranch  bool
 	totalLines int
+	bytesRead  int64
 }
 
 func runPass1UsageAndDetectBranch(
@@ -392,6 +436,7 @@ func runPass1UsageAndDetectBranch(
 		}
 		lineIdx++
 		res.totalLines = lineIdx
+		res.bytesRead += int64(len(line))
 
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
@@ -606,30 +651,33 @@ func buildActiveLineBitset(ctx context.Context, r io.Reader, totalLines, nodeCap
 
 // replayIDTracker tracks exact 16-byte entry ID hashes per session across
 // distinct files sharing a session_id, bounded run-wide by maxTotal so
-// request-free multi-file sessions cannot exhaust memory.
+// request-free multi-file sessions cannot exhaust memory. Storing the first
+// file sequence number ensures duplicate entry IDs within a single file behave
+// identically in single-file and multi-file runs while cross-file duplicates
+// are suppressed.
 type replayIDTracker struct {
 	maxTotal int
 	total    int
-	bySess   map[string]map[[16]byte]struct{}
+	bySess   map[string]map[[16]byte]int32
 }
 
-// checkAndMark returns (duplicate, capExceeded).
-func (r *replayIDTracker) checkAndMark(sid string, kh [16]byte) (bool, bool) {
+// checkAndMark returns (duplicateFromEarlierFile, capExceeded).
+func (r *replayIDTracker) checkAndMark(sid string, kh [16]byte, fileSeq int32) (bool, bool) {
 	if r == nil {
 		return false, false
 	}
 	s, ok := r.bySess[sid]
 	if !ok {
-		s = make(map[[16]byte]struct{})
+		s = make(map[[16]byte]int32)
 		r.bySess[sid] = s
 	}
-	if _, dup := s[kh]; dup {
-		return true, false
+	if firstFile, seen := s[kh]; seen {
+		return firstFile != fileSeq, false
 	}
 	if r.maxTotal > 0 && r.total >= r.maxTotal {
 		return false, true
 	}
-	s[kh] = struct{}{}
+	s[kh] = fileSeq
 	r.total++
 	return false, false
 }
@@ -643,6 +691,7 @@ func runPass2ATIF(
 	active *lineBitset,
 	forceUnverified bool,
 	replay *replayIDTracker,
+	fileSeq int32,
 ) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	state := &atifStreamState{
@@ -650,6 +699,7 @@ func runPass2ATIF(
 		sess:            sess,
 		forceUnverified: forceUnverified,
 		replay:          replay,
+		fileSeq:         fileSeq,
 	}
 
 	lineIdx := 0
@@ -992,6 +1042,7 @@ type atifStreamState struct {
 	pendingStep     *atifv18.Step
 	pendingCallIDs  map[string]struct{}
 	replay          *replayIDTracker
+	fileSeq         int32
 }
 
 func (s *atifStreamState) flushPending() error {
@@ -1017,7 +1068,7 @@ func (s *atifStreamState) processEntry(entry *rawEntry, lineIdx int) error {
 	// hashes (model_change still updates currentModel above).
 	if s.replay != nil {
 		if entryID := kit.CapIdentifier(strings.TrimSpace(string(entry.ID)), kit.DefaultMaxIdentifierBytes); entryID != "" {
-			dup, capHit := s.replay.checkAndMark(s.sess.SessionID, kit.HashKey16(entryID))
+			dup, capHit := s.replay.checkAndMark(s.sess.SessionID, kit.HashKey16(entryID), s.fileSeq)
 			if capHit {
 				s.pendingStep = nil
 				s.pendingCallIDs = nil
