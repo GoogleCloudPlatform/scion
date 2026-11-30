@@ -20,8 +20,10 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // --- fake HubSettingStore ---
@@ -571,6 +573,124 @@ func TestRefresh_IgnoresMetaRow(t *testing.T) {
 	}
 	if len(changed) != 1 || changed[0] != "access" {
 		t.Errorf("want [access], got %v", changed)
+	}
+}
+
+func TestRefresh_IgnoresNonOperationalRows(t *testing.T) {
+	fakeStore := newFakeHubSettingStore()
+	nonOperational := []string{
+		"_meta",
+		store.HubSettingsRevisionSection,
+		"migration_empty_agent_roles_backfilled",
+		"migration_agent_identity_keys_backfilled",
+		"backfill_project_group_markers_done",
+		"system.release_catalog",
+		"builtin_resources_seeded",
+		"decision_retention_cursor",
+	}
+	for _, sec := range nonOperational {
+		fakeStore.seed(sec, json.RawMessage(`{"done":true}`))
+	}
+	fakeStore.seed("access", json.RawMessage(`{"admin_emails":["a@b.com"]}`))
+
+	ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
+	changed, err := ops.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Refresh 1: %v", err)
+	}
+	if !slices.Equal(changed, []string{"access"}) {
+		t.Fatalf("Refresh 1: want [access], got %v", changed)
+	}
+
+	ops.mu.RLock()
+	for _, sec := range nonOperational {
+		if _, cached := ops.cache[sec]; cached {
+			t.Errorf("non-operational row %q should not be cached", sec)
+		}
+	}
+	if len(ops.cache) != 1 {
+		t.Errorf("want 1 cached section, got %d", len(ops.cache))
+	}
+	ops.mu.RUnlock()
+
+	// Updating a migration or backfill marker must not report a settings change.
+	fakeStore.mu.Lock()
+	fakeStore.settings["migration_empty_agent_roles_backfilled"].Revision++
+	fakeStore.settings["migration_empty_agent_roles_backfilled"].Value = json.RawMessage(`{"done":true,"v":2}`)
+	fakeStore.settings["backfill_project_group_markers_done"].Revision++
+	fakeStore.mu.Unlock()
+
+	changed2, err := ops.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Refresh 2: %v", err)
+	}
+	if len(changed2) != 0 {
+		t.Errorf("Refresh 2: want no changed sections after marker updates, got %v", changed2)
+	}
+}
+
+func TestRefresh_DetectsEqualRevisionValueAndUpdatedAtChanges(t *testing.T) {
+	t1 := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+
+	fakeStore := newFakeHubSettingStore()
+	fakeStore.seed("access", json.RawMessage(`{"admin_emails":["a@b.com"]}`))
+	fakeStore.settings["access"].UpdatedAt = t1
+
+	ops := NewOperationalSettings(fakeStore, emptyKoanf(), emptyKoanf())
+	changed, err := ops.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Refresh 1: %v", err)
+	}
+	if !slices.Equal(changed, []string{"access"}) {
+		t.Fatalf("Refresh 1: want [access], got %v", changed)
+	}
+
+	// No change -> empty.
+	changed, err = ops.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Refresh 2: %v", err)
+	}
+	if len(changed) != 0 {
+		t.Fatalf("Refresh 2: want empty, got %v", changed)
+	}
+
+	// Same per-section revision and UpdatedAt, different value -> reported changed.
+	fakeStore.mu.Lock()
+	fakeStore.settings["access"].Value = json.RawMessage(`{"admin_emails":["c@d.com"]}`)
+	fakeStore.mu.Unlock()
+
+	changed, err = ops.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Refresh 3: %v", err)
+	}
+	if !slices.Equal(changed, []string{"access"}) {
+		t.Fatalf("Refresh 3 (value changed at same revision): want [access], got %v", changed)
+	}
+	if got := ops.Snapshot().AdminEmails; !slices.Equal(got, []string{"c@d.com"}) {
+		t.Errorf("Snapshot AdminEmails: want [c@d.com], got %v", got)
+	}
+
+	// Same per-section revision and value, different UpdatedAt -> reported changed.
+	fakeStore.mu.Lock()
+	fakeStore.settings["access"].UpdatedAt = t2
+	fakeStore.mu.Unlock()
+
+	changed, err = ops.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Refresh 4: %v", err)
+	}
+	if !slices.Equal(changed, []string{"access"}) {
+		t.Fatalf("Refresh 4 (UpdatedAt changed at same revision): want [access], got %v", changed)
+	}
+
+	// Subsequent refresh with no change -> empty.
+	changed, err = ops.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Refresh 5: %v", err)
+	}
+	if len(changed) != 0 {
+		t.Fatalf("Refresh 5: want empty, got %v", changed)
 	}
 }
 

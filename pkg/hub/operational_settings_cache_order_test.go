@@ -277,17 +277,17 @@ func TestOperationalSettings_RefreshResyncsAfterStoreReset(t *testing.T) {
 	rs.mu.Unlock()
 	changed, err := ops.Refresh(ctx)
 	require.NoError(t, err)
-	// Every section of the restored read is reported changed (the test
-	// store's migrations also leave non-operational marker rows there),
-	// plus quotas, which the reset evicted.
-	want := []string{"quotas"}
-	for _, row := range backup {
-		if row.Section != "_meta" && row.Section != store.HubSettingsRevisionSection {
-			want = append(want, row.Section)
-		}
+	// Every operational section of the restored read is reported changed
+	// (non-operational migration/backfill marker rows are excluded,
+	// ptone/scion#5997), plus quotas, which the reset evicted.
+	assert.ElementsMatch(t, []string{"lifecycle", "quotas"}, changed, "only operational sections are reported changed")
+	ops.mu.RLock()
+	cachedKeys := make([]string, 0, len(ops.cache))
+	for k := range ops.cache {
+		cachedKeys = append(cachedKeys, k)
 	}
-	require.Contains(t, want, "lifecycle")
-	assert.ElementsMatch(t, want, changed, "every section is reported changed")
+	ops.mu.RUnlock()
+	assert.Equal(t, []string{"lifecycle"}, cachedKeys, "only operational sections are cached")
 	assert.Equal(t, backupRev, ops.SettingsRevision(), "the revision follows the store back")
 	afterReset := ops.Snapshot()
 	assert.True(t, afterReset.AutoSuspendStalled, "the restored value is cached")
@@ -373,4 +373,80 @@ func TestOperationalSettings_ReadInFlightAcrossResetDiscarded(t *testing.T) {
 	assert.True(t, after.AutoSuspendStalled, "the restored value stays cached")
 	assert.Nil(t, after.EnforceBrokerQuotas, "the pre-reset quotas row did not come back")
 	assert.Greater(t, after.Generation, before.Generation)
+}
+
+// A restore or replacement whose store-wide revision is at or above the
+// cached revision is accepted as a normal read; a section whose value
+// changed at the same per-section revision must still be reported changed
+// and applied to the running server (ptone/scion#5871).
+func TestOperationalSettings_RefreshAndApplyAtOrAboveCachedRevisionSameSectionRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		restoredBump int64 // delta added to cached store-wide revision
+	}{
+		{name: "equal_counter", restoredBump: 0},
+		{name: "higher_counter", restoredBump: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, st, ops, rs := raceOpsServer(t)
+			ctx := context.Background()
+
+			rev, err := ops.Update(ctx, "lifecycle", json.RawMessage(`{"auto_suspend_stalled":true}`), "admin@example.com", -1, "managed")
+			require.NoError(t, err)
+			require.Equal(t, int64(1), rev)
+			require.True(t, appliedAutoSuspend(srv))
+			cachedRev := ops.SettingsRevision()
+
+			rows, err := st.ListHubSettings(ctx)
+			require.NoError(t, err)
+			restored := make([]store.HubSetting, len(rows))
+			copy(restored, rows)
+			for i := range restored {
+				switch restored[i].Section {
+				case store.HubSettingsRevisionSection:
+					restored[i].Revision = cachedRev + tc.restoredBump
+				case "lifecycle":
+					// Same per-section revision (1), different value.
+					restored[i].Revision = rev
+					restored[i].Value = json.RawMessage(`{"auto_suspend_stalled":false}`)
+				}
+			}
+
+			rs.mu.Lock()
+			rs.replay = restored
+			rs.mu.Unlock()
+			changed, err := ops.refreshAndApplyResult(ctx, srv)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"lifecycle"}, changed)
+			assert.Equal(t, cachedRev+tc.restoredBump, ops.SettingsRevision())
+			assert.False(t, ops.Snapshot().AutoSuspendStalled, "the restored value is cached")
+			assert.False(t, appliedAutoSuspend(srv), "the restored value is applied")
+		})
+	}
+}
+
+// A remote delete and re-create between two reads can give the new row the
+// same per-section revision (1) as the cached row. Refresh must still report
+// the section changed and apply the new value (ptone/scion#5871).
+func TestOperationalSettings_RefreshAndApplyRemoteDeleteRecreateSameSectionRevision(t *testing.T) {
+	srv, st, ops, _ := raceOpsServer(t)
+	ctx := context.Background()
+
+	rev, err := ops.Update(ctx, "lifecycle", json.RawMessage(`{"auto_suspend_stalled":true}`), "admin@example.com", -1, "managed")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), rev)
+	require.True(t, appliedAutoSuspend(srv))
+
+	// Another replica deletes and recreates lifecycle; the new row starts at
+	// per-section revision 1 again, while the store-wide revision advances.
+	require.NoError(t, st.DeleteHubSetting(ctx, "lifecycle"))
+	recreated, err := st.UpsertHubSetting(ctx, "lifecycle", json.RawMessage(`{"auto_suspend_stalled":false}`), "other@example.com", -1, "managed")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), recreated.Revision, "re-created row got the same per-section revision")
+
+	changed, err := ops.refreshAndApplyResult(ctx, srv)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lifecycle"}, changed)
+	assert.False(t, ops.Snapshot().AutoSuspendStalled, "the re-created value is cached")
+	assert.False(t, appliedAutoSuspend(srv), "the re-created value is applied")
 }
