@@ -234,6 +234,7 @@ const (
 	clearNull projectSettingClear = iota
 	clearEmptyString
 	clearEmptyObject
+	clearEmptyArray
 	clearByIdentity
 )
 
@@ -265,6 +266,13 @@ var projectSettingsClearForms = map[string]projectSettingClear{
 	"defaultGCPIdentityServiceAccountID":          clearByIdentity,
 	"defaultGCPIdentityServiceAccountIDByBroker":  clearByIdentity,
 	"defaultGCPIdentityServiceAccountIDByProfile": clearByIdentity,
+	// Standalone System One evaluation settings (ptone/scion#10138):
+	// clearing sends "" (for strings) or [] (for the instance list) so the Hub
+	// PUT merge marks the field present, enforces owner/admin/Hub-admin human
+	// credentials, and deletes the annotation key.
+	"systemOneEvaluation":                clearEmptyString,
+	"systemOneEvaluationInstances":       clearEmptyArray,
+	"systemOneEvaluationDefaultInstance": clearEmptyString,
 }
 
 // projectSettingsUnlimited lists the count limits where 0 means Unlimited.
@@ -481,6 +489,8 @@ func projectSettingClearValue(name string) interface{} {
 		return ""
 	case clearEmptyObject:
 		return map[string]interface{}{}
+	case clearEmptyArray:
+		return []string{}
 	default:
 		return nil
 	}
