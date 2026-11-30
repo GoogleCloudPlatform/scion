@@ -137,7 +137,7 @@ func TestCreateAgent_ProfileUnresolvedWithoutKnownBrokerProfiles(t *testing.T) {
 		assert.Empty(t, rec.Header().Get("Retry-After"))
 		code, msg := decodeHubError(t, rec)
 		assert.Equal(t, brokerCodeRuntimeUnavailable, code)
-		assert.Equal(t, brokerProfileUnresolvedMessage("typo-prof"), msg)
+		assert.Equal(t, brokerCreateProfileUnresolvedMessage(brokerProfileUnresolvedDetail{Profile: "typo-prof"}), msg)
 	})
 
 	t.Run("generic runtime_unavailable keeps Retry-After", func(t *testing.T) {
