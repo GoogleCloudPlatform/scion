@@ -19,6 +19,9 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 )
 
 // Source is a canonical GitHub repository folder location.
@@ -49,13 +52,12 @@ func (s Source) RepoSlug() string {
 var (
 	githubOwnerRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 	githubRepoRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
-	fullSHARe     = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 // IsFullCommitSHA reports whether s is a 40-character lowercase hex git commit
 // SHA.
 func IsFullCommitSHA(s string) bool {
-	return fullSHARe.MatchString(s)
+	return scmfetch.IsFullCommitSHA(s)
 }
 
 // ParseURL parses and validates a GitHub folder URL of the form
@@ -68,16 +70,16 @@ func IsFullCommitSHA(s string) bool {
 func ParseURL(raw string) (Source, error) {
 	u, err := url.Parse(raw)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" {
-		return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+		return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 	}
 	if u.User != nil {
-		return Source{}, &Error{Kind: KindInvalidSource, Hint: "source URL must not include a username or password"}
+		return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "source URL must not include a username or password"}
 	}
 	if !strings.EqualFold(u.Hostname(), defaultWebHost) || (u.Port() != "" && u.Port() != "443") {
-		return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+		return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+		return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 	}
 
 	var parts []string
@@ -87,13 +89,13 @@ func ParseURL(raw string) (Source, error) {
 		}
 	}
 	if len(parts) < 2 {
-		return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+		return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 	}
 
 	owner := parts[0]
 	repo := strings.TrimSuffix(parts[1], ".git")
 	if !githubOwnerRe.MatchString(owner) || !githubRepoRe.MatchString(repo) || repo == "." || repo == ".." {
-		return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+		return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 	}
 
 	src := Source{
@@ -108,17 +110,17 @@ func ParseURL(raw string) (Source, error) {
 	switch rest[0] {
 	case "tree":
 		if len(rest) < 2 {
-			return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+			return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 		}
 		treeSegs := rest[1:]
 		for _, seg := range treeSegs {
 			if !validSourceSegment(seg) {
-				return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+				return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 			}
 		}
 		if len(treeSegs) == 1 {
 			if strings.Contains(treeSegs[0], ":") {
-				return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+				return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 			}
 			src.Ref = treeSegs[0]
 			return src, nil
@@ -127,7 +129,7 @@ func ParseURL(raw string) (Source, error) {
 		// so treat it as unambiguous; otherwise record RefAmbiguous for
 		// ResolveRef while setting the 1-segment split as the tentative default.
 		if strings.Contains(treeSegs[0], ":") {
-			return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+			return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 		}
 		src.Ref = treeSegs[0]
 		src.Path = strings.Join(treeSegs[1:], "/")
@@ -138,15 +140,11 @@ func ParseURL(raw string) (Source, error) {
 		}
 		return src, nil
 	case "archive", "blob", "releases":
-		return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+		return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 	default:
-		// Bare GitHub folder URL without /tree/ (e.g.
-		// https://github.com/<owner>/<repo>/<path...>). Match the legacy
-		// parseTemplateGitHubSource and pkg/config parseGitHubURL behaviour:
-		// treat the remaining segments as a folder path on branch "main".
 		for _, seg := range rest {
 			if !validSourceSegment(seg) {
-				return Source{}, &Error{Kind: KindInvalidSource, Hint: "unsupported GitHub source URL"}
+				return Source{}, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "unsupported GitHub source URL"}
 			}
 		}
 		src.Ref = "main"

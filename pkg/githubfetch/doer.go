@@ -15,63 +15,26 @@
 package githubfetch
 
 import (
-	"context"
-	"io"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 )
 
 // Request describes one HTTP GET made through a Doer.
-type Request struct {
-	URL           string
-	Authorization string
-	// Header carries optional allowlisted request headers (Accept, If-None-Match).
-	Header http.Header
-	// MaxBytes optionally bounds the response body stream for this request.
-	MaxBytes int64
-}
+type Request = scmfetch.Request
 
 // Response is an open streaming HTTP response from a Doer.
-type Response struct {
-	Status int
-	// Header holds allowlisted response headers (ETag, Retry-After,
-	// X-RateLimit-*, X-GitHub-SSO, Content-Type, Content-Length).
-	Header http.Header
-	Body   io.ReadCloser
-}
+type Response = scmfetch.Response
 
 // Doer is the transport seam for Client. Production builds a Doer backed by
 // remotefetch.Fetcher; tests inject an httptest-backed Doer without relaxing
 // remotefetch's unexported seams.
-type Doer interface {
-	Open(ctx context.Context, r Request) (*Response, error)
-}
+type Doer = scmfetch.Doer
 
 // RemoteFetchDoer adapts a *remotefetch.Fetcher to Doer.
-type RemoteFetchDoer struct {
-	Fetcher *remotefetch.Fetcher
-}
-
-// Open delegates to Fetcher.Open.
-func (d *RemoteFetchDoer) Open(ctx context.Context, r Request) (*Response, error) {
-	resp, err := d.Fetcher.Open(ctx, remotefetch.Request{
-		URL:           r.URL,
-		Authorization: r.Authorization,
-		Header:        r.Header,
-		MaxBytes:      r.MaxBytes,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &Response{
-		Status: resp.Status,
-		Header: resp.Header,
-		Body:   resp.Body,
-	}, nil
-}
+type RemoteFetchDoer = scmfetch.RemoteFetchDoer
 
 // CloseIdleConnections closes any idle keep-alive connections held by the
 // underlying remotefetch.Fetcher. It does not interrupt active requests and
@@ -85,13 +48,5 @@ func (d *RemoteFetchDoer) CloseIdleConnections() {
 // NewDoer builds a production Doer backed by remotefetch.Fetcher with the
 // endpoint's AllowedHosts, the requested network mode, and a redirect cap of 3.
 func NewDoer(ep Endpoint, network remotefetch.NetworkMode, maxBytes int64, timeout time.Duration, logger *slog.Logger) Doer {
-	f := remotefetch.New(remotefetch.Config{
-		MaxBytes:     maxBytes,
-		Timeout:      timeout,
-		MaxRedirects: 3,
-		Network:      network,
-		AllowedHosts: ep.AllowedHosts(),
-		Logger:       logger,
-	})
-	return &RemoteFetchDoer{Fetcher: f}
+	return scmfetch.NewDoer(ep.AllowedHosts(), network, maxBytes, timeout, logger)
 }

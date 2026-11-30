@@ -18,9 +18,9 @@ import (
 	"encoding/json"
 	"io"
 	"math"
-	"os"
-	"strconv"
-	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 )
 
 const (
@@ -33,25 +33,16 @@ const (
 )
 
 // File is one regular file listed in a GitHub git tree.
-type File struct {
-	Path    string
-	Mode    os.FileMode // normalized 0o644 or 0o755
-	Size    int64
-	BlobSHA string
-}
+type File = scmfetch.File
 
 // Tree is the decoded listing of a folder's git tree at a commit.
-type Tree struct {
-	TreeSHA   string
-	Files     []File
-	Truncated bool
-}
+type Tree = scmfetch.Tree
 
 // decodeTree decodes a GitHub git trees API JSON response and enforces l's
 // pre-download limits (truncated tree, file count, per-file size, total size,
 // name length, submodule/symlink policies, and unsafe path rejection).
 func decodeTree(body io.Reader, repo string, l Limits) (Tree, error) {
-	l = l.withDefaults()
+	l = l.WithDefaults()
 	var resp struct {
 		SHA       string `json:"sha"`
 		Truncated bool   `json:"truncated"`
@@ -64,7 +55,7 @@ func decodeTree(body io.Reader, repo string, l Limits) (Tree, error) {
 		} `json:"tree"`
 	}
 	if err := json.NewDecoder(io.LimitReader(body, maxTreeResponseBytes)).Decode(&resp); err != nil {
-		return Tree{}, &Error{Kind: KindUpstream, Repo: repo, Hint: "invalid git tree response", err: err}
+		return Tree{}, &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: repo, Hint: "invalid git tree response", Err: err}
 	}
 
 	tree := Tree{
@@ -73,9 +64,10 @@ func decodeTree(body io.Reader, repo string, l Limits) (Tree, error) {
 	}
 	if resp.Truncated && l.MaxFiles > 0 {
 		return tree, &Error{
-			Kind: KindTooLarge,
-			Repo: repo,
-			Hint: "GitHub truncated the directory tree (too many entries)",
+			Kind:     KindTooLarge,
+			Provider: scm.GitHub,
+			Repo:     repo,
+			Hint:     "GitHub truncated the directory tree (too many entries)",
 		}
 	}
 
@@ -84,9 +76,10 @@ func decodeTree(body io.Reader, repo string, l Limits) (Tree, error) {
 		if e.Type == "commit" || e.Mode == gitModeSubmodule {
 			if l.OnSubmodule == PolicyReject {
 				return Tree{}, &Error{
-					Kind: KindUnsupportedContent,
-					Repo: repo,
-					Hint: "directory contains a git submodule",
+					Kind:     KindUnsupportedContent,
+					Provider: scm.GitHub,
+					Repo:     repo,
+					Hint:     "directory contains a git submodule",
 				}
 			}
 			continue
@@ -97,92 +90,64 @@ func decodeTree(body io.Reader, repo string, l Limits) (Tree, error) {
 		if e.Mode == gitModeSymlink {
 			if l.OnSymlink == PolicyReject {
 				return Tree{}, &Error{
-					Kind: KindUnsupportedContent,
-					Repo: repo,
-					Hint: "directory contains a symlink",
+					Kind:     KindUnsupportedContent,
+					Provider: scm.GitHub,
+					Repo:     repo,
+					Hint:     "directory contains a symlink",
 				}
 			}
 			continue
 		}
-		if !validRelativePath(e.Path) {
+		if !scmfetch.ValidRelativePath(e.Path) {
 			return Tree{}, &Error{
-				Kind: KindUnsupportedContent,
-				Repo: repo,
-				Hint: "unsafe file path in git tree",
+				Kind:     KindUnsupportedContent,
+				Provider: scm.GitHub,
+				Repo:     repo,
+				Hint:     "unsafe file path in git tree",
 			}
 		}
-		if hasDotGitSegment(e.Path) {
+		if scmfetch.HasDotGitSegment(e.Path) {
 			continue
 		}
 		if len(e.Path) > l.MaxNameBytes {
 			return Tree{}, &Error{
-				Kind: KindTooLarge,
-				Repo: repo,
-				Hint: "file path exceeds maximum name length",
+				Kind:     KindTooLarge,
+				Provider: scm.GitHub,
+				Repo:     repo,
+				Hint:     "file path exceeds maximum name length",
 			}
 		}
 		if e.Size < 0 || (l.MaxFileBytes > 0 && e.Size > l.MaxFileBytes) {
 			return Tree{}, &Error{
-				Kind: KindTooLarge,
-				Repo: repo,
-				Hint: "file exceeds maximum file size",
+				Kind:     KindTooLarge,
+				Provider: scm.GitHub,
+				Repo:     repo,
+				Hint:     "file exceeds maximum file size",
 			}
 		}
 		if e.Size > math.MaxInt64-totalBytes || (l.MaxTotal > 0 && e.Size > l.MaxTotal-totalBytes) {
 			return Tree{}, &Error{
-				Kind: KindTooLarge,
-				Repo: repo,
-				Hint: "directory exceeds maximum total size",
+				Kind:     KindTooLarge,
+				Provider: scm.GitHub,
+				Repo:     repo,
+				Hint:     "directory exceeds maximum total size",
 			}
 		}
 		totalBytes += e.Size
 		tree.Files = append(tree.Files, File{
 			Path:    e.Path,
-			Mode:    normalizeGitMode(e.Mode),
+			Mode:    scmfetch.NormalizeGitMode(e.Mode),
 			Size:    e.Size,
 			BlobSHA: e.SHA,
 		})
 		if l.MaxFiles > 0 && len(tree.Files) > l.MaxFiles {
 			return Tree{}, &Error{
-				Kind: KindTooLarge,
-				Repo: repo,
-				Hint: "directory exceeds maximum file count",
+				Kind:     KindTooLarge,
+				Provider: scm.GitHub,
+				Repo:     repo,
+				Hint:     "directory exceeds maximum file count",
 			}
 		}
 	}
 	return tree, nil
-}
-
-// normalizeGitMode converts a git tree mode string (e.g. "100755", "100644")
-// into normalized 0o755 (any execute bit) or 0o644.
-func normalizeGitMode(gitMode string) os.FileMode {
-	if v, err := strconv.ParseUint(gitMode, 8, 32); err == nil {
-		if v&0o111 != 0 {
-			return 0o755
-		}
-	}
-	return 0o644
-}
-
-// validRelativePath rejects empty paths, backslashes, NUL bytes, leading or
-// trailing slashes, doubled slashes, and "." or ".." segments.
-func validRelativePath(p string) bool {
-	if p == "" || strings.ContainsAny(p, "\\\x00") {
-		return false
-	}
-	for _, seg := range strings.Split(p, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return false
-		}
-	}
-	return true
-}
-
-func hasDotGitSegment(p string) bool {
-	for _, seg := range strings.Split(p, "/") {
-		if seg == ".git" {
-			return true
-		}
-	}
-	return false
 }

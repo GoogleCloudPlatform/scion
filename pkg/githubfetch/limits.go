@@ -14,116 +14,49 @@
 
 package githubfetch
 
-import "time"
+import "github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 
 // Policy selects how an unsupported or special entry (submodule, symlink) is
 // handled during tree validation and tarball extraction.
-type Policy int
+type Policy = scmfetch.Policy
 
 const (
 	// PolicySkip skips the entry and records it in SkipCounts.
-	PolicySkip Policy = iota
+	PolicySkip = scmfetch.PolicySkip
 	// PolicyReject fails the fetch with KindUnsupportedContent.
-	PolicyReject
+	PolicyReject = scmfetch.PolicyReject
 )
 
-// DefaultMaxNameBytes is the default maximum relative path length (in bytes)
-// for a single file or directory inside a fetched folder.
 const (
-	DefaultMaxNameBytes = 4096
+	// DefaultMaxNameBytes is the default maximum relative path length (in bytes)
+	// for a single file or directory inside a fetched folder.
+	DefaultMaxNameBytes = scmfetch.DefaultMaxNameBytes
 
 	// DefaultRawMaxFiles is the default maximum number of files in a tree for
 	// which FetchFolder uses the per-file raw download strategy.
-	DefaultRawMaxFiles = 64
+	DefaultRawMaxFiles = scmfetch.DefaultRawMaxFiles
 
 	// DefaultRawMaxBytes is the default maximum total file bytes in a tree for
 	// which FetchFolder uses the per-file raw download strategy.
-	DefaultRawMaxBytes = 4 << 20 // 4 MiB
+	DefaultRawMaxBytes = scmfetch.DefaultRawMaxBytes
 
 	// DefaultRawConcurrency is the default maximum number of concurrent raw
 	// file downloads in FetchFolder.
-	DefaultRawConcurrency = 8
+	DefaultRawConcurrency = scmfetch.DefaultRawConcurrency
 
 	// DefaultFetchFileMaxBytes is the fallback per-file byte limit used by
 	// Client.FetchFile when neither File.Size nor a caller limit is set.
-	DefaultFetchFileMaxBytes = 16 << 20 // 16 MiB
+	DefaultFetchFileMaxBytes = scmfetch.DefaultFetchFileMaxBytes
 )
 
 // Limits bounds one GitHub tree listing and folder materialization.
-type Limits struct {
-	MaxFiles     int
-	MaxNameBytes int
-	MaxFileBytes int64
-	MaxTotal     int64
-	MaxDownload  int64
-	MaxUnpacked  int64
-	// RawMaxFiles is the maximum number of files eligible for the per-file raw
-	// strategy in FetchFolder. Zero falls back to Client Options /
-	// DefaultRawMaxFiles; a negative value disables raw and forces tarball.
-	RawMaxFiles int
-	// RawMaxBytes is the maximum total file bytes eligible for the per-file raw
-	// strategy in FetchFolder. Zero falls back to Client Options /
-	// DefaultRawMaxBytes; a negative value disables raw and forces tarball.
-	RawMaxBytes int64
-	// Timeout bounds the entire FetchFolder operation.
-	Timeout time.Duration
-	// RequestTimeout bounds one HTTP request (defaults to Timeout when <= 0).
-	RequestTimeout time.Duration
-	OnSubmodule    Policy
-	OnSymlink      Policy
-}
-
-func (l Limits) withDefaults() Limits {
-	if l.MaxNameBytes <= 0 {
-		l.MaxNameBytes = DefaultMaxNameBytes
-	}
-	return l
-}
+type Limits = scmfetch.Limits
 
 // SkillLimits returns the limits for gh:// skill resolution and installation.
-func SkillLimits() Limits {
-	return Limits{
-		MaxFiles:       1000,
-		MaxNameBytes:   DefaultMaxNameBytes,
-		MaxFileBytes:   10 << 20,
-		MaxTotal:       32 << 20,
-		MaxDownload:    64 << 20,
-		MaxUnpacked:    512 << 20,
-		Timeout:        20 * time.Second,
-		RequestTimeout: 20 * time.Second,
-		OnSubmodule:    PolicyReject,
-		OnSymlink:      PolicySkip,
-	}
-}
+func SkillLimits() Limits { return scmfetch.SkillLimits() }
 
 // ImportHostedLimits returns the limits for hosted Hub imports and reimports.
-func ImportHostedLimits() Limits {
-	return Limits{
-		MaxFiles:       2000,
-		MaxNameBytes:   DefaultMaxNameBytes,
-		MaxFileBytes:   16 << 20,
-		MaxTotal:       32 << 20,
-		MaxDownload:    64 << 20,
-		MaxUnpacked:    512 << 20,
-		RequestTimeout: 2 * time.Minute,
-		Timeout:        5 * time.Minute,
-		OnSubmodule:    PolicySkip,
-		OnSymlink:      PolicySkip,
-	}
-}
+func ImportHostedLimits() Limits { return scmfetch.ImportHostedLimits() }
 
 // ImportLocalLimits returns the limits for workstation Hub and CLI imports.
-func ImportLocalLimits() Limits {
-	return Limits{
-		MaxFiles:       20000,
-		MaxNameBytes:   DefaultMaxNameBytes,
-		MaxFileBytes:   64 << 20,
-		MaxTotal:       256 << 20,
-		MaxDownload:    1 << 30,
-		MaxUnpacked:    4 << 30,
-		RequestTimeout: 2 * time.Minute,
-		Timeout:        10 * time.Minute,
-		OnSubmodule:    PolicySkip,
-		OnSymlink:      PolicySkip,
-	}
-}
+func ImportLocalLimits() Limits { return scmfetch.ImportLocalLimits() }
