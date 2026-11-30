@@ -66,9 +66,11 @@ EOF
 	if grep -qF "::warning" <<<"$out"; then
 		fail "under-budget shard emitted warning: $out"
 	fi
+	# shellcheck disable=SC2016 # literal Markdown backticks
 	if ! grep -qF 'Margin:** `3.75x`' "$tmp/summary1.md"; then
 		fail "summary1 missing expected margin 3.75x: $(cat "$tmp/summary1.md")"
 	fi
+	# shellcheck disable=SC2016 # literal Markdown backticks
 	if ! grep -qF '| `pkg/runtime` | 230.50s |' "$tmp/summary1.md"; then
 		fail "summary1 missing top package pkg/runtime"
 	fi
@@ -92,6 +94,7 @@ EOF
 	if ! grep -qF "::warning title=fast-test shard over budget::agent-1 took 305s (margin 2.95x < 3x of the 900s watchdog); rebalance per hack/fastshard/README.md" <<<"$out"; then
 		fail "over-budget shard missing expected warning: $out"
 	fi
+	# shellcheck disable=SC2016 # literal Markdown backticks
 	if ! grep -qF '| `TestBeta` | 45.25s |' "$tmp/summary2.md"; then
 		fail "summary2 missing top test TestBeta: $(cat "$tmp/summary2.md")"
 	fi
@@ -214,6 +217,7 @@ report=$(
 EOF
 	if [ -n "$top_rows" ]; then
 		while IFS=$'\t' read -r dur name; do
+			# shellcheck disable=SC2016 # literal Markdown backticks
 			printf '| `%s` | %ss |\n' "$name" "$dur"
 		done <<<"$top_rows"
 	else
