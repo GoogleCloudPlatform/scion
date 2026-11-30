@@ -96,7 +96,7 @@ func TestHubClientTag_RequestAndAuditLogs(t *testing.T) {
 
 	findAuditLine := func(reqID string) map[string]any {
 		t.Helper()
-		for _, line := range auditCapture.auditLines() {
+		for _, line := range auditCapture.records() {
 			if line["correlation_id"] == reqID {
 				return line
 			}
