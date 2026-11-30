@@ -626,7 +626,6 @@ func TestInstallationAgentDefaultRole_StoredRoleAuthorityAuditReincarnationAndLe
 			DefinitionKind: hubfire.DefinitionKindTrigger,
 			DefinitionID:   tr.ID,
 			FireID:         fireID,
-			Revision:       tr.AuthorizationRevision,
 			Attribution:    tr.InitiatorAttribution,
 			Ceiling:        tr.AuthorityCeiling,
 		},
@@ -1400,7 +1399,6 @@ func TestInstallationAgentDefaultRole_FireTimeCappingForDefaultedRoles(t *testin
 				DefinitionKind: hubfire.DefinitionKindTrigger,
 				DefinitionID:   tr.ID,
 				FireID:         fireID,
-				Revision:       tr.AuthorizationRevision,
 				Attribution:    tr.InitiatorAttribution,
 				Ceiling:        tr.AuthorityCeiling,
 			},
@@ -1605,7 +1603,6 @@ func TestInstallationAgentDefaultRole_FireTimeCappingForDefaultedRoles(t *testin
 			DefinitionKind: hubfire.DefinitionKindTrigger,
 			DefinitionID:   trAgentDef.ID,
 			FireID:         agentFireID,
-			Revision:       trAgentDef.AuthorizationRevision,
 			Attribution:    trAgentDef.InitiatorAttribution,
 			Ceiling:        trAgentDef.AuthorityCeiling,
 		},
@@ -1876,8 +1873,9 @@ func TestInstallationAgentDefaultRole_BackfilledEmptyTokenNoWideningOnEchoOrResu
 	assertStoredBaseline(t, "after resume")
 
 	// (b) Match-only PATCH -> leaves baseline/installation_default.
+	matchTypesB := []string{"github.pull_request.opened", "github.pull_request.reopened"}
 	recMatch := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, trigURL, UpdateTriggerRequest{
-		Match: &TriggerMatchSpec{Types: []string{"github.pull_request.opened", "github.pull_request.reopened"}},
+		Match: &TriggerMatchPatchSpec{Types: &matchTypesB},
 	})
 	require.Equal(t, http.StatusOK, recMatch.Code, recMatch.Body.String())
 	assertStoredBaseline(t, "after match-only PATCH")
@@ -2082,8 +2080,9 @@ func TestInstallationAgentDefaultRole_AuthoringPreservesDefaultedRoleUnderLowere
 	assert.Equal(t, string(AgentRoleReadOnly), descResp.Action.EffectiveAgentRole)
 
 	// (c2) Dispatch-affecting unrelated edit (match) -> 200, stored unchanged, effective capped.
+	matchTypesC2 := []string{"webhook.received", "webhook.other"}
 	recMatch := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, defURL, UpdateTriggerRequest{
-		Match: &TriggerMatchSpec{Types: []string{"webhook.received", "webhook.other"}},
+		Match: &TriggerMatchPatchSpec{Types: &matchTypesC2},
 	})
 	require.Equal(t, http.StatusOK, recMatch.Code, recMatch.Body.String())
 	var matchResp TriggerResponse
@@ -2106,8 +2105,9 @@ func TestInstallationAgentDefaultRole_AuthoringPreservesDefaultedRoleUnderLowere
 	recExpResume := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, expURL+"/resume", nil)
 	require.Equal(t, http.StatusForbidden, recExpResume.Code, recExpResume.Body.String())
 
+	matchTypesExp := []string{"webhook.received", "webhook.other"}
 	recExpMatch := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, expURL, UpdateTriggerRequest{
-		Match: &TriggerMatchSpec{Types: []string{"webhook.received", "webhook.other"}},
+		Match: &TriggerMatchPatchSpec{Types: &matchTypesExp},
 	})
 	require.Equal(t, http.StatusForbidden, recExpMatch.Code, recExpMatch.Body.String())
 }
