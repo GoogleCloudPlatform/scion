@@ -111,6 +111,15 @@ type Minter interface {
 
 var errGitHubAppMintFailed = errors.New("GitHub App token could not be minted")
 
+// scmMintFailureHint returns a fixed, caller-safe diagnostic hint when a
+// provider Minter fails. Raw mint errors stay in server logs.
+func scmMintFailureHint(provider scm.Provider) string {
+	if provider == scm.GitHub {
+		return "GitHub App token could not be minted"
+	}
+	return provider.DisplayName() + " token could not be minted"
+}
+
 // githubAppMinter is the GitHub App installation token Minter.
 type githubAppMinter struct {
 	srv             *Server
@@ -321,7 +330,11 @@ func (s *Server) projectSCMCredential(ctx context.Context, r scmCredRequest) scm
 				return cred
 			}
 			if mintErr != nil {
-				hint = mintErr.Error()
+				if !errors.Is(mintErr, errGitHubAppMintFailed) && s.resourceLog != nil {
+					s.resourceLog.Warn("SCM credential mint failed; falling through to fallback credential",
+						"provider", r.Repo.Provider, "projectID", projectID, "error", mintErr)
+				}
+				hint = scmMintFailureHint(r.Repo.Provider)
 			}
 		}
 	}

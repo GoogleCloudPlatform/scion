@@ -645,7 +645,9 @@ func TestErrorClassificationAndCooldown(t *testing.T) {
 
 		client := newTestClient(fake)
 		src, _ := client.ParseWebURL("https://gitlab.com/grp/repo/-/tree/main")
-		_, _, err := client.ResolveRef(context.Background(), src, scmfetch.Credential{})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindAuthRejected {
 			t.Fatalf("HTML API response err = %v, want KindAuthRejected", err)
@@ -819,7 +821,9 @@ func TestPagination_LoopAndPageCapBounded(t *testing.T) {
 		src := scmfetch.Source{
 			Repo: scm.Repo{Provider: scm.GitLab, Host: "gitlab.com", Path: scm.RepoPath{"grp", "repo"}},
 		}
-		_, err := client.ListTree(context.Background(), src, shaMain, scmfetch.Credential{}, scmfetch.ImportHostedLimits())
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := client.ListTree(ctx, src, shaMain, scmfetch.Credential{}, scmfetch.ImportHostedLimits())
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
 			t.Fatalf("looping Link err = %v, want KindUpstream", err)
@@ -854,7 +858,9 @@ func TestPagination_LoopAndPageCapBounded(t *testing.T) {
 		src := scmfetch.Source{
 			Repo: scm.Repo{Provider: scm.GitLab, Host: "gitlab.com", Path: scm.RepoPath{"grp", "repo"}},
 		}
-		_, err := client.ListTree(context.Background(), src, shaMain, scmfetch.Credential{}, scmfetch.ImportHostedLimits())
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := client.ListTree(ctx, src, shaMain, scmfetch.Credential{}, scmfetch.ImportHostedLimits())
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindTooLarge {
 			t.Fatalf("infinite Link err = %v, want KindTooLarge", err)
@@ -886,7 +892,9 @@ func TestPagination_LoopAndPageCapBounded(t *testing.T) {
 
 		client := newTestClient(fake)
 		src, _ := client.ParseWebURL("https://gitlab.com/grp/repo/-/tree/feature/x/dir")
-		_, _, err := client.ResolveRef(context.Background(), src, scmfetch.Credential{})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindTooLarge {
 			t.Fatalf("bounded X-Next-Page err = %v, want KindTooLarge", err)
@@ -972,7 +980,9 @@ func TestNew_DefaultCooldownIsolatedFromShared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = client.ResolveRef(context.Background(), src, scmfetch.Credential{Kind: scmfetch.CredAnonymous})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err = client.ResolveRef(ctx, src, scmfetch.Credential{Kind: scmfetch.CredAnonymous})
 	var se *scmfetch.Error
 	if !errors.As(err, &se) || se.Kind != scmfetch.KindRateLimited {
 		t.Fatalf("ResolveRef err = %v, want KindRateLimited", err)
@@ -1017,7 +1027,9 @@ func TestResolveRef_DisambiguateRefPageCapReturnsError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = client.ResolveRef(context.Background(), src, scmfetch.Credential{Kind: scmfetch.CredAnonymous})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err = client.ResolveRef(ctx, src, scmfetch.Credential{Kind: scmfetch.CredAnonymous})
 	var se *scmfetch.Error
 	if !errors.As(err, &se) || se.Kind != scmfetch.KindTooLarge {
 		t.Fatalf("ResolveRef err = %v, want *scmfetch.Error with KindTooLarge", err)

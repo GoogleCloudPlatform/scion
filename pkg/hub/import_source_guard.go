@@ -468,18 +468,22 @@ func (s *Server) getImportGitLabClient(lim scmfetch.Limits) *gitlabfetch.Client 
 		return s.templateGitLabClient
 	}
 	ep := gitlabfetch.DefaultEndpoint()
-	network := s.templateReimportNetworkMode()
-	reqTimeout := lim.RequestTimeout
-	if reqTimeout <= 0 {
-		reqTimeout = lim.Timeout
-	}
-	doer := scmfetch.NewDoer(ep.AllowedHosts(), network, lim.MaxDownload, reqTimeout, s.resourceLog)
+	doer := s.newImportGitLabDoer(ep, lim)
 	return gitlabfetch.New(gitlabfetch.Options{
 		Endpoint:   ep,
 		Doer:       doer,
 		Cooldown:   s.gitlabCooldown(),
 		MaxRetries: 2,
 	})
+}
+
+func (s *Server) newImportGitLabDoer(ep gitlabfetch.Endpoint, lim scmfetch.Limits) scmfetch.Doer {
+	network := s.templateReimportNetworkMode()
+	reqTimeout := lim.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = lim.Timeout
+	}
+	return scmfetch.NewDoer(ep.AllowedHosts(), network, lim.MaxDownload, reqTimeout, s.resourceLog)
 }
 
 // errImportGCSFetchFailed is the caller-facing error for a failed Cloud

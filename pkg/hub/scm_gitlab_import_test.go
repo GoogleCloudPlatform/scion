@@ -22,12 +22,14 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
@@ -893,4 +895,42 @@ func TestSCMImport_ExperimentOffAndUnsupportedProviders(t *testing.T) {
 		assert.Equal(t, "could not download the GitLab source", msg)
 		assert.NotContains(t, msg, blockingFile)
 	})
+}
+
+// TestGetImportGitLabClient_HostedAndWorkstationTransport verifies the
+// production GitLab client construction through getImportGitLabClient for both
+// hosted and workstation servers: AllowedHosts is exactly ["gitlab.com"],
+// network mode is NetworkVetted (hosted) / NetworkSystem (workstation), and
+// the production Doer refuses non-gitlab.com URLs with ReasonHostNotAllowed
+// before dialing.
+func TestGetImportGitLabClient_HostedAndWorkstationTransport(t *testing.T) {
+	cases := []struct {
+		name        string
+		workstation bool
+		wantNetwork remotefetch.NetworkMode
+	}{
+		{name: "hosted", workstation: false, wantNetwork: remotefetch.NetworkVetted},
+		{name: "workstation", workstation: true, wantNetwork: remotefetch.NetworkSystem},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &Server{workstation: tc.workstation}
+			lim := srv.templateReimportLimits()
+
+			client := srv.getImportGitLabClient(lim)
+			require.NotNil(t, client)
+			assert.Equal(t, []string{"gitlab.com"}, client.AllowedHosts())
+			assert.Equal(t, tc.wantNetwork, srv.templateReimportNetworkMode())
+
+			doer := srv.newImportGitLabDoer(gitlabfetch.DefaultEndpoint(), lim)
+			_, err := doer.Open(context.Background(), scmfetch.Request{
+				URL: "https://evil.example/api/v4/projects",
+			})
+			require.Error(t, err)
+			var rfe *remotefetch.Error
+			require.True(t, errors.As(err, &rfe), "expected *remotefetch.Error, got %T: %v", err, err)
+			assert.Equal(t, remotefetch.ReasonHostNotAllowed, rfe.Reason)
+		})
+	}
 }

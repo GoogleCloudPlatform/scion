@@ -75,6 +75,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/ssemetrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/firewallpolicy"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -3170,7 +3171,7 @@ type Server struct {
 	templateGitLabClient *gitlabfetch.Client
 	// glCooldown overrides the process-wide GitLab rate-limit cooldown tracker
 	// (tests only). nil uses sharedGitLabCooldown.
-	glCooldown *githubfetch.Cooldown
+	glCooldown *scmfetch.Cooldown
 	// skillGitHubDoer overrides the HTTP transport used by Hub skill resolution
 	// (tests only). nil uses remotefetch (NetworkVetted hosted, NetworkSystem
 	// workstation).

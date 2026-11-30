@@ -308,27 +308,25 @@ func checkResourceDirsContent(dirs []resourceDir, scope string, kind resourceImp
 	return kind.checkContent(dirs, scope)
 }
 
-// importCredential returns the GitHub credential for fetching sourceURL into
-// the given resource scope, or "" to fetch unauthenticated. Each scope reads
-// only its own credentials:
+// importCredential returns the SCM credential for fetching sourceURL into
+// the given resource scope, or "" to fetch unauthenticated. With
+// scm.multi_provider disabled, only GitHub folder URLs resolve a credential;
+// with it enabled, GitLab folder URLs resolve through the same cascade using
+// provider-scoped keys (see pkg/scmauth). Each scope reads only its own
+// credentials:
 //
-//   - project (scopeID is the project ID): the repo-specific project credential
-//     GH_{OWNER}__{REPO}, then the owner-level GH_{OWNER} (see pkg/ghauth),
-//     then a GitHub App installation token for the project, if it has one,
-//     then the project's GITHUB_TOKEN credential. This mirrors the skill
-//     resolver's project-scope cascade.
-//   - global (hub-level; scopeID is ignored): the same names as hub credentials,
-//     GH_{OWNER}__{REPO}, GH_{OWNER}, then GITHUB_TOKEN. There is no GitHub
-//     App step: App installations belong to projects.
-//   - user (scopeID is the user ID): the same names as the user's own
-//     credentials, GH_{OWNER}__{REPO}, GH_{OWNER}, then GITHUB_TOKEN, and only
-//     when the caller in ctx is that user, so an import never spends another
-//     user's credential.
+//   - project (scopeID is the project ID): deepest-first convention keys
+//     (GH_{OWNER}__{REPO} > GH_{OWNER} or GL_{GRP}__... > GL_{GRP}), then any
+//     provider Minter (GitHub App installation token for GitHub), then the
+//     provider default key (GITHUB_TOKEN / GITLAB_TOKEN).
+//   - global (hub-level; scopeID is ignored): hub secrets in the same
+//     convention > default order (no Minter step).
+//   - user (scopeID is the user ID): the user's own secrets in the same
+//     convention > default order, only when the caller in ctx is that user.
 //
-// Other sources (archives, even on github.com, rclone and other hosts) get
-// "": FetchRemoteTemplate sends a credential only for GitHub folders, so
-// neither an App token is minted nor a credential read for them. Credential
-// values are never logged; only the credential name is.
+// Archive URLs, rclone URIs, and unregistered/other hosts return "" without
+// reading secrets or minting tokens. Credential values are never logged; only
+// the credential name is.
 func (s *Server) importCredential(ctx context.Context, scope, scopeID, sourceURL string) string {
 	if config.DetectRemoteType(sourceURL) == config.RemoteTypeArchive {
 		return ""
