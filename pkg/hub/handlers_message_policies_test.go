@@ -211,12 +211,15 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 	f := newMPHFixture(t, true)
 	base := f.basePath()
 
-	// Install a real CEL CachedDialect wrapped in mphSpyDialect so we can
-	// assert both the exact Invalidate(Consumer: "message_policy") call and
-	// that cached program eviction takes effect (target 5).
+	// Install a real CEL CachedDialect (with both v1 and v2 chain environments)
+	// wrapped in mphSpyDialect so we can assert both the exact
+	// Invalidate(Consumer: "message_policy") call and that cached program
+	// eviction takes effect (target 5).
 	celEng, err := messagepolicy.NewCELEngine()
 	require.NoError(t, err)
-	baseCEL, err := ruleengine.NewCELDialect(celEng)
+	chainCELEng, err := messagepolicy.NewChainCELEngine()
+	require.NoError(t, err)
+	baseCEL, err := ruleengine.NewCELDialect(celEng, chainCELEng)
 	require.NoError(t, err)
 	spy := &mphSpyDialect{CELDialect: baseCEL}
 	reEng := ruleengine.NewEngine()
@@ -652,31 +655,32 @@ func TestMessagePolicyHandlers_TestEndpoint_16KiBAndContentFree(t *testing.T) {
 	assert.Equal(t, messagepolicy.MaxBodyBytes, testResp.BodyBytes)
 	assert.False(t, testResp.BodyTruncated)
 
-	// Missing input (judgment_flags.asks_choice absent) resolves via
-	// on_failed_reasons["missing_input"] without echoing body text (target 4).
-	missingInputReq := TestMessagePolicyRequest{
+	// Over-16 KiB body triggers failed/body_truncated and resolves via
+	// on_failed_reasons["body_truncated"] without echoing body text (target 4).
+	truncatedReq := TestMessagePolicyRequest{
 		Mode: store.MessagePolicyModeEnforce,
 		Steps: []store.MessagePolicyStep{
 			{
 				ID:      "violation",
 				Role:    store.MessagePolicyStepRoleViolation,
 				Dialect: store.MessagePolicyStepDialectCEL,
-				Expr:    `judgment_flags.asks_choice`,
+				Expr:    `message.body.contains("NEVER_MATCHES")`,
 			},
 		},
 		OnFailed:        store.MessagePolicyOutcomeReject,
-		OnFailedReasons: map[string]string{"missing_input": store.MessagePolicyOutcomeAdmit},
+		OnFailedReasons: map[string]string{messagepolicy.ReasonBodyTruncated: store.MessagePolicyOutcomeAdmit},
 		Sample: &MessagePolicyTestSample{
 			Surface: store.MessagePolicySurfaceAgentToUser,
-			Body:    "hello " + sentinel,
+			Body:    full16KiB + " extra " + sentinel,
 		},
 	}
-	rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/test", missingInputReq)
+	rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/test", truncatedReq)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), sentinel)
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &testResp))
+	assert.True(t, testResp.BodyTruncated)
 	assert.Equal(t, messagepolicy.ClassFailed, testResp.Class)
-	assert.Equal(t, "missing_input", testResp.ReasonCode)
+	assert.Equal(t, messagepolicy.ReasonBodyTruncated, testResp.ReasonCode)
 	assert.Equal(t, messagepolicy.OutcomeAdmit, testResp.Outcome)
 	assert.Equal(t, store.MessagePolicyActionAdmitted, testResp.Action)
 

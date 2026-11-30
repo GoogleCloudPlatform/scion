@@ -890,9 +890,7 @@ func TestMessagePolicySystemOne_P2bAllowlistAndCapacityEnforcement(t *testing.T)
 	innerBackend := secret.NewLocalBackend(f.s, "test-hub-id", "test-secret-signing-key")
 	countingSecrets := &mpCountingSecretBackend{SecretBackend: innerBackend}
 	f.srv.SetSecretBackend(countingSecrets)
-	var adcMints atomic.Int32
 	f.srv.SetSystemOneADCForTesting(t, func(context.Context, []string) (*SystemOneADCCredentials, error) {
-		adcMints.Add(1)
 		return nil, egress.ErrAuth
 	})
 
@@ -1001,7 +999,6 @@ func TestMessagePolicySystemOne_P2bAllowlistAndCapacityEnforcement(t *testing.T)
 
 	// gemini-p2b is NOT on the project allowlist -> immediate no_eligible_instance
 	// with 0 provider requests AND 0 secret reads across shadow and enforce.
-	_ = adcMints
 
 	t.Run("allowlist_refusal_shadow", func(t *testing.T) {
 		s0 := countingSecrets.getCalls.Load()
