@@ -142,13 +142,13 @@ func TestConvertJob_TransientHandlerIONoFailedMarker(t *testing.T) {
 // completing a release with a degraded session.
 func TestConvertJob_ATIFBuildIOErrorNeverCompletesDegraded(t *testing.T) {
 	sa := &sessionAccum{
-		meta: telemetrycontract.SessionMeta{
+		Meta: telemetrycontract.SessionMeta{
 			SessionID:          "s1",
 			NativeRelativePath: ".claude/projects/-w/s1.jsonl",
 			Agent:              telemetrycontract.ATIFAgent{Name: "claude", Version: "2.1.0"},
 		},
-		stepsFile: filepath.Join(t.TempDir(), "nonexistent-steps.jsonl"),
-		stepCount: 1,
+		StepsFile: filepath.Join(t.TempDir(), "nonexistent-steps.jsonl"),
+		StepCount: 1,
 	}
 	attr := l1.RunAttribution{
 		HubID: "h1", OriginHubID: "h1", ProjectID: "p1", AgentID: "a1", RunID: "r1",
@@ -350,16 +350,30 @@ func TestConvertJob_SessionKeyCollisionPreservesTierA(t *testing.T) {
 	if err := json.Unmarshal(readAllObject(t, loc, sum.Runs[0].MarkerPath), &marker); err != nil {
 		t.Fatalf("unmarshal marker: %v", err)
 	}
-	var okCount, degradedCount int
-	for _, s := range marker.Sessions {
-		if s.ATIFObject != nil {
-			okCount++
-		} else if strings.Contains(s.FirstError, "session_key collision") {
-			degradedCount++
-		}
+	if len(marker.Sessions) != 2 {
+		t.Fatalf("expected 2 sessions in index, got %+v", marker.Sessions)
 	}
-	if okCount != 1 || degradedCount != 1 {
-		t.Fatalf("expected 1 intact + 1 degraded colliding session, got %+v", marker.Sessions)
+	wantFirstKey := l1.SessionKey(relPath)
+	wantSecondKey := l1.SessionKeyWithSessionID(relPath, marker.Sessions[1].SessionID)
+	seenPaths := map[string]bool{}
+	for i, s := range marker.Sessions {
+		if s.ATIFObject == nil || *s.ATIFObject == "" {
+			t.Fatalf("session %d (%q) missing ATIFObject (contract-v3 §G must preserve colliding sessions): %+v", i, s.SessionID, s)
+		}
+		if seenPaths[*s.ATIFObject] {
+			t.Fatalf("duplicate ATIFObject %q across colliding sessions", *s.ATIFObject)
+		}
+		seenPaths[*s.ATIFObject] = true
+		wantKey := wantFirstKey
+		if i == 1 {
+			wantKey = wantSecondKey
+		}
+		if !strings.Contains(*s.ATIFObject, "/"+wantKey+".p") {
+			t.Errorf("session %d (%q) ATIFObject = %q, want session_key %q", i, s.SessionID, *s.ATIFObject, wantKey)
+		}
+		if len(readAllObject(t, loc, *s.ATIFObject)) == 0 {
+			t.Errorf("session %d ATIFObject %q is empty", i, *s.ATIFObject)
+		}
 	}
 }
 

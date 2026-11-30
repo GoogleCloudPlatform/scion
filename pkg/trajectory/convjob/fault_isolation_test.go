@@ -503,13 +503,13 @@ func TestATIFBuildAt64MiBCapPeakHeap(t *testing.T) {
 	}
 
 	sa := &sessionAccum{
-		meta: telemetrycontract.SessionMeta{
+		Meta: telemetrycontract.SessionMeta{
 			SessionID:          "sess-60m",
 			NativeRelativePath: ".claude/projects/-workspace/60m.jsonl",
 			Agent:              telemetrycontract.ATIFAgent{Name: "claude", Version: "2.1.0"},
 		},
-		stepsFile: stepsFile,
-		stepCount: numSteps,
+		StepsFile: stepsFile,
+		StepCount: numSteps,
 	}
 	attr := l1.RunAttribution{
 		HubID: "hub-1", OriginHubID: "hub-1", ProjectID: "p1", AgentID: "a1", RunID: "r1",

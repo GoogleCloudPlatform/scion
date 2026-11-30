@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob/stream"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/googleapi"
@@ -153,6 +154,12 @@ func classifyRunFailure(err error) (kind, class string) {
 	var ce *classifiedRunError
 	if errors.As(err, &ce) {
 		return ce.kind, ce.class
+	}
+	if errors.Is(err, stream.ErrProtocol) {
+		return FailureKindPermanent, FailureClassProtocolError
+	}
+	if errors.Is(err, stream.ErrBudgetExceeded) {
+		return FailureKindAttempt, FailureClassBudgetExceeded
 	}
 	var hc *HashConflictError
 	if errors.As(err, &hc) {

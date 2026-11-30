@@ -1,0 +1,930 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package stream implements the convert job's per-line JSONL output stream
+// parser and ATIF-v1.8 trajectory assembler with zero Hub, broker, or storage
+// client dependencies. Both pkg/trajectory/convjob (production) and
+// pkg/trajectory/convert/kit/kittest (conformance/fuzz oracle) execute this
+// single acceptance path.
+package stream
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	v1_8 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
+)
+
+const (
+	// MaxNormalizerStateBytes caps the serialized opaque state object (1 MiB).
+	MaxNormalizerStateBytes = 1 << 20
+
+	// MaxATIFAccumulationBytes caps per-session spooled ATIF steps (64 MiB).
+	// Exceeding this cap degrades only that session to an index-only entry
+	// (atif_object: null) so Tier A usage_records are never lost.
+	MaxATIFAccumulationBytes = 64 << 20
+
+	// MaxSessionIDBytes caps raw session_id length (contract-v3 §F). Longer
+	// values are deterministically hashed to "h:<sha256-32-hex>" at the parse
+	// boundary so attacker-controlled IDs cannot bypass memory budgets.
+	MaxSessionIDBytes = 256
+
+	// DefaultMaxSessionsPerRun caps full ATIF-emitting sessions per run
+	// (contract-v3 §F). Sessions beyond this cap degrade immediately to
+	// index-only entries with a counted reason.
+	DefaultMaxSessionsPerRun = 10_000
+
+	// DefaultMaxRunMemoryBytes caps per-run tracked parent memory (128 MiB).
+	DefaultMaxRunMemoryBytes = 128 << 20
+
+	// maxErrorSnippetBytes caps stored first_error strings per session/run.
+	maxErrorSnippetBytes = 256
+
+	// estimatedBytesPerDedupeEntry is the conservative per-request parent
+	// memory cost of seenDedupeKeys (map[[16]byte]struct{}).
+	estimatedBytesPerDedupeEntry = 32
+
+	// sessionStructOverheadBytes is the fixed struct/map overhead charged per
+	// session in addition to exact attacker-controlled string/extra byte sizes.
+	sessionStructOverheadBytes = 256
+
+	// sessionErrorOverheadBytes is the fixed struct/map overhead charged per
+	// sessionErrors entry in addition to exact key and first_error byte sizes.
+	sessionErrorOverheadBytes = 64
+
+	// maxOpenStepWriters caps simultaneously open ATIF step spool file
+	// descriptors per run to avoid hitting ulimit -n while keeping I/O fast.
+	maxOpenStepWriters = 8
+)
+
+// ErrProtocol marks permanent converter stdout protocol violations.
+var ErrProtocol = errors.New("protocol error")
+
+// ErrBudgetExceeded marks per-run parent memory budget exhaustion.
+var ErrBudgetExceeded = errors.New("memory budget exceeded")
+
+type wrappedSentinelError struct {
+	sentinel error
+	err      error
+}
+
+func (e *wrappedSentinelError) Error() string { return e.err.Error() }
+func (e *wrappedSentinelError) Unwrap() error { return e.err }
+func (e *wrappedSentinelError) Is(target error) bool {
+	return target == e.sentinel
+}
+
+func protocolErr(err error) error {
+	return &wrappedSentinelError{sentinel: ErrProtocol, err: err}
+}
+
+func budgetErr(err error) error {
+	return &wrappedSentinelError{sentinel: ErrBudgetExceeded, err: err}
+}
+
+// ATIFValidationError distinguishes ATIF schema-validation failures (which
+// degrade only that session to index-only) from local I/O errors during ATIF
+// assembly (which must fail the run as transient so a complete release is
+// never published with a degraded session due to ENOSPC/I/O).
+type ATIFValidationError struct {
+	Err error
+}
+
+func (e *ATIFValidationError) Error() string { return e.Err.Error() }
+func (e *ATIFValidationError) Unwrap() error { return e.Err }
+
+// NormalizeSessionID enforces contract-v3 §F's 256-byte cap on session_id by
+// hashing longer values deterministically to "h:<32-hex-sha256-prefix>".
+func NormalizeSessionID(id string) string {
+	if len(id) <= MaxSessionIDBytes {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return "h:" + hex.EncodeToString(sum[:16])
+}
+
+// TruncateErrorSnippet truncates an error string to 256 bytes.
+func TruncateErrorSnippet(s string) string {
+	if len(s) <= maxErrorSnippetBytes {
+		return s
+	}
+	return s[:maxErrorSnippetBytes]
+}
+
+// ParsedOutput holds the validated, spooled output of a single converter run.
+type ParsedOutput struct {
+	UsageSpoolPath       string
+	UsageRecordCount     int
+	Sessions             map[string]*SessionAccum
+	SessionErrors        map[string]*telemetrycontract.ParseErrorSummary
+	StrippedDims         int
+	DroppedLines         int
+	FirstDropErr         string
+	DuplicateUsageMerged int
+}
+
+// SessionAccum tracks one session's metadata, spooled ATIF steps, and metrics.
+type SessionAccum struct {
+	Meta             telemetrycontract.SessionMeta
+	HasMeta          bool
+	StepsFile        string
+	StepsBytes       int64
+	StepCount        int
+	DroppedStepCount int
+	ATIFDegraded     bool
+	PrevStepID       int
+	PromptSum        int64
+	CompSum          int64
+	CachedSum        int64
+	CostSum          float64
+	HasCost          bool
+}
+
+// ShouldEmitATIF reports whether this session is eligible for an ATIF object.
+func (sa *SessionAccum) ShouldEmitATIF() bool {
+	return sa.StepCount > 0 && sa.DroppedStepCount == 0 && !sa.ATIFDegraded
+}
+
+type openStepWriter struct {
+	file *os.File
+	buf  *bufio.Writer
+}
+
+// Parser parses converter JSONL stdout incrementally without holding a run's
+// usage records or ATIF steps in memory. Validated usage records are spooled
+// straight to usageSpoolPath while deduplication tracks only a 16-byte
+// truncated SHA-256 per unique dedupe_key.
+type Parser struct {
+	harness           string
+	stepsDir          string
+	usageSpoolPath    string
+	usageSpoolFile    *os.File
+	usageSpoolWriter  *bufio.Writer
+	out               *ParsedOutput
+	seenDedupeKeys    map[[16]byte]struct{}
+	stepWriters       map[string]*openStepWriter
+	stepWriterOrder   []string
+	maxRunMemoryBytes int64
+	maxATIFBytes      int64
+	maxSessionsPerRun int
+	trackedBytes      int64
+	sawParsedOffsets  bool
+	sawState          bool
+	stepFileCounter   int
+	linesSeen         int
+	closed            bool
+	onLineHook        func([]byte) error
+}
+
+// NewParser initializes a streaming converter output parser.
+func NewParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxATIFBytes int64, maxSessionsPerRun int) (*Parser, error) {
+	f, err := os.OpenFile(usageSpoolPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create usage spool: %w", err)
+	}
+	if maxATIFBytes <= 0 {
+		maxATIFBytes = MaxATIFAccumulationBytes
+	}
+	if maxSessionsPerRun <= 0 {
+		maxSessionsPerRun = DefaultMaxSessionsPerRun
+	}
+	return &Parser{
+		harness:          harness,
+		stepsDir:         stepsDir,
+		usageSpoolPath:   usageSpoolPath,
+		usageSpoolFile:   f,
+		usageSpoolWriter: bufio.NewWriterSize(f, 64*1024),
+		out: &ParsedOutput{
+			UsageSpoolPath: usageSpoolPath,
+			Sessions:       make(map[string]*SessionAccum),
+			SessionErrors:  make(map[string]*telemetrycontract.ParseErrorSummary),
+		},
+		seenDedupeKeys:    make(map[[16]byte]struct{}),
+		stepWriters:       make(map[string]*openStepWriter, maxOpenStepWriters),
+		maxRunMemoryBytes: maxRunMemoryBytes,
+		maxATIFBytes:      maxATIFBytes,
+		maxSessionsPerRun: maxSessionsPerRun,
+	}, nil
+}
+
+// SetOnLineHook installs an optional hook invoked on every raw line before
+// parsing (used by tests to inject mid-stream faults).
+func (p *Parser) SetOnLineHook(fn func([]byte) error) {
+	p.onLineHook = fn
+}
+
+func dedupeKeyHash(dedupeKey string) [16]byte {
+	sum := sha256.Sum256([]byte(dedupeKey))
+	var out [16]byte
+	copy(out[:], sum[:16])
+	return out
+}
+
+func (p *Parser) chargeMemory(additional int64) error {
+	if additional <= 0 {
+		return nil
+	}
+	if p.maxRunMemoryBytes > 0 && p.trackedBytes+additional > p.maxRunMemoryBytes {
+		return budgetErr(fmt.Errorf("per-run memory budget exceeded (%d bytes limit; %d tracked, %d usage records, %d sessions)",
+			p.maxRunMemoryBytes, p.trackedBytes+additional, len(p.seenDedupeKeys), len(p.out.Sessions)))
+	}
+	p.trackedBytes += additional
+	return nil
+}
+
+// Close flushes and closes all open spool file writers.
+func (p *Parser) Close() error {
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	var firstErr error
+	if p.usageSpoolWriter != nil {
+		if err := p.usageSpoolWriter.Flush(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		p.usageSpoolWriter = nil
+	}
+	if p.usageSpoolFile != nil {
+		if err := p.usageSpoolFile.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		p.usageSpoolFile = nil
+	}
+	for id, w := range p.stepWriters {
+		if err := w.buf.Flush(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if err := w.file.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		delete(p.stepWriters, id)
+	}
+	p.stepWriterOrder = nil
+	return firstErr
+}
+
+func (p *Parser) writeStepLine(sessionID, stepsFile string, line []byte) error {
+	w, ok := p.stepWriters[sessionID]
+	if !ok {
+		if len(p.stepWriters) >= maxOpenStepWriters && len(p.stepWriterOrder) > 0 {
+			evictID := p.stepWriterOrder[0]
+			p.stepWriterOrder = p.stepWriterOrder[1:]
+			if ew, exists := p.stepWriters[evictID]; exists {
+				fErr := ew.buf.Flush()
+				cErr := ew.file.Close()
+				delete(p.stepWriters, evictID)
+				if fErr != nil {
+					return fErr
+				}
+				if cErr != nil {
+					return cErr
+				}
+			}
+		}
+		f, err := os.OpenFile(stepsFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
+		w = &openStepWriter{file: f, buf: bufio.NewWriterSize(f, 64*1024)}
+		p.stepWriters[sessionID] = w
+		p.stepWriterOrder = append(p.stepWriterOrder, sessionID)
+	}
+	if _, err := w.buf.Write(line); err != nil {
+		return err
+	}
+	return w.buf.WriteByte('\n')
+}
+
+func (p *Parser) closeAndRemoveStepWriter(sessionID, stepsFile string) {
+	if w, ok := p.stepWriters[sessionID]; ok {
+		_ = w.buf.Flush()
+		_ = w.file.Close()
+		delete(p.stepWriters, sessionID)
+		for i, id := range p.stepWriterOrder {
+			if id == sessionID {
+				p.stepWriterOrder = append(p.stepWriterOrder[:i], p.stepWriterOrder[i+1:]...)
+				break
+			}
+		}
+	}
+	if stepsFile != "" {
+		_ = os.Remove(stepsFile)
+	}
+}
+
+func (p *Parser) getSession(rawSessionID string) (*SessionAccum, error) {
+	sessionID := NormalizeSessionID(rawSessionID)
+	sa, ok := p.out.Sessions[sessionID]
+	if !ok {
+		overCap := p.maxSessionsPerRun > 0 && len(p.out.Sessions) >= p.maxSessionsPerRun
+		stepsFile := ""
+		if !overCap {
+			p.stepFileCounter++
+			stepsFile = filepath.Join(p.stepsDir, fmt.Sprintf("sess-%04d.jsonl", p.stepFileCounter))
+		}
+		// Charge fixed struct overhead plus exact attacker-controlled key/path lengths
+		// (using only the deterministic basename of stepsFile so budget accounting
+		// does not depend on random temp-dir path length).
+		cost := sessionStructOverheadBytes + int64(len(sessionID)) + int64(len(filepath.Base(stepsFile)))
+		if err := p.chargeMemory(cost); err != nil {
+			return nil, err
+		}
+		sa = &SessionAccum{
+			Meta: telemetrycontract.SessionMeta{
+				SessionID: sessionID,
+			},
+			StepsFile: stepsFile,
+		}
+		p.out.Sessions[sessionID] = sa
+		if overCap {
+			sa.ATIFDegraded = true
+			sa.DroppedStepCount++
+			if err := p.addSessionErrorsBudgeted(sessionID, 1, fmt.Sprintf("session count exceeds %d per-run cap", p.maxSessionsPerRun)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return sa, nil
+}
+
+func (p *Parser) recordLineErr(sessionID, errMsg string) {
+	errMsg = TruncateErrorSnippet(errMsg)
+	p.out.DroppedLines++
+	if p.out.FirstDropErr == "" {
+		p.out.FirstDropErr = errMsg
+	}
+	if sessionID == "" {
+		return
+	}
+	p.addSessionErrors(NormalizeSessionID(sessionID), 1, errMsg)
+}
+
+// AddSessionErrors records session-scoped parse errors without failing the run.
+func (p *Parser) AddSessionErrors(sessionID string, count int, firstErr string) {
+	_ = p.addSessionErrorsBudgeted(sessionID, count, firstErr)
+}
+
+func (p *Parser) addSessionErrors(sessionID string, count int, firstErr string) {
+	p.AddSessionErrors(sessionID, count, firstErr)
+}
+
+func (p *Parser) addSessionErrorsBudgeted(sessionID string, count int, firstErr string) error {
+	if count <= 0 || sessionID == "" {
+		return nil
+	}
+	sessionID = NormalizeSessionID(sessionID)
+	firstErr = TruncateErrorSnippet(firstErr)
+	pe, ok := p.out.SessionErrors[sessionID]
+	if !ok {
+		cost := sessionErrorOverheadBytes + int64(len(sessionID)) + int64(len(firstErr))
+		if err := p.chargeMemory(cost); err != nil {
+			return err
+		}
+		pe = &telemetrycontract.ParseErrorSummary{}
+		p.out.SessionErrors[sessionID] = pe
+	} else if pe.FirstError == "" && firstErr != "" {
+		if err := p.chargeMemory(int64(len(firstErr))); err != nil {
+			return err
+		}
+	}
+	pe.Count += count
+	if pe.FirstError == "" && firstErr != "" {
+		pe.FirstError = firstErr
+	}
+	return nil
+}
+
+// ProcessLine validates and ingests a single JSONL line from converter stdout.
+func (p *Parser) ProcessLine(rawLine []byte) error {
+	p.linesSeen++
+	if p.onLineHook != nil {
+		if err := p.onLineHook(rawLine); err != nil {
+			return err
+		}
+	}
+	line := bytes.TrimSpace(rawLine)
+	if len(line) == 0 {
+		return nil
+	}
+	if p.sawState {
+		return protocolErr(fmt.Errorf("protocol error: output line %d appeared after final state line", p.linesSeen))
+	}
+	if len(line) > telemetrycontract.MaxNormalizerLineBytes {
+		return protocolErr(fmt.Errorf("protocol error: line %d exceeds %d bytes", p.linesSeen, telemetrycontract.MaxNormalizerLineBytes))
+	}
+
+	var env struct {
+		Type      string `json:"type"`
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(line, &env); err != nil {
+		return protocolErr(fmt.Errorf("protocol error: invalid JSON on line %d: %w", p.linesSeen, err))
+	}
+	normEnvSessionID := NormalizeSessionID(env.SessionID)
+
+	switch env.Type {
+	case "usage_record":
+		rec, stripped, err := telemetrycontract.ValidateUsageRecordLine(line, p.harness)
+		p.out.StrippedDims += stripped
+		if err != nil {
+			p.recordLineErr(normEnvSessionID, err.Error())
+			return nil
+		}
+		rec.SessionID = NormalizeSessionID(rec.SessionID)
+		key := dedupeKeyHash(rec.DedupeKey)
+		if _, dup := p.seenDedupeKeys[key]; dup {
+			// Contract-v3 §E: converters guarantee run-wide dedupe_key
+			// uniqueness; duplicates are skipped and counted in stats.
+			p.out.DuplicateUsageMerged++
+			return nil
+		}
+		if err := p.chargeMemory(estimatedBytesPerDedupeEntry); err != nil {
+			return err
+		}
+		p.seenDedupeKeys[key] = struct{}{}
+		recBytes, err := json.Marshal(rec)
+		if err != nil {
+			return fmt.Errorf("marshal usage_record for spool: %w", err)
+		}
+		if _, err := p.usageSpoolWriter.Write(recBytes); err != nil {
+			return fmt.Errorf("spool usage_record: %w", err)
+		}
+		if err := p.usageSpoolWriter.WriteByte('\n'); err != nil {
+			return fmt.Errorf("spool usage_record newline: %w", err)
+		}
+		p.out.UsageRecordCount++
+
+	case "atif_step":
+		if sa, ok := p.out.Sessions[normEnvSessionID]; ok && sa.ATIFDegraded {
+			// Session already degraded (e.g. exceeded ATIF cap or session count
+			// cap); skip remaining steps without failing the run or losing Tier A.
+			return nil
+		}
+		prevStepID := 0
+		if sa, ok := p.out.Sessions[normEnvSessionID]; ok {
+			prevStepID = sa.PrevStepID
+		}
+		rawSessionID, step, err := telemetrycontract.ValidateATIFStepLine(line, prevStepID)
+		if err != nil {
+			p.recordLineErr(normEnvSessionID, err.Error())
+			if normEnvSessionID != "" {
+				sa, bErr := p.getSession(normEnvSessionID)
+				if bErr != nil {
+					return bErr
+				}
+				sa.DroppedStepCount++
+			}
+			return nil
+		}
+		sessionID := NormalizeSessionID(rawSessionID)
+		sa, err := p.getSession(sessionID)
+		if err != nil {
+			return err
+		}
+		if sa.ATIFDegraded {
+			return nil
+		}
+		if err := v1_8.ValidateStepJSON(step.Raw); err != nil {
+			p.recordLineErr(sessionID, err.Error())
+			sa.DroppedStepCount++
+			return nil
+		}
+		// Harbor ATIF-v1.8 requires sequential step_id starting from 1.
+		if step.StepID != sa.StepCount+1 {
+			p.recordLineErr(sessionID, fmt.Sprintf("atif_step: step_id %d is not sequential (expected %d)", step.StepID, sa.StepCount+1))
+			sa.DroppedStepCount++
+			return nil
+		}
+		compactStep, err := compactCanonicalJSON(step.Raw)
+		if err != nil {
+			p.recordLineErr(sessionID, fmt.Sprintf("canonicalize step: %v", err))
+			sa.DroppedStepCount++
+			return nil
+		}
+		if sa.StepsBytes+int64(len(compactStep))+1 > p.maxATIFBytes {
+			// Degrade ONLY this session to an index-only entry (atif_object: null)
+			// and keep processing the run's Tier A usage_records and other sessions.
+			p.closeAndRemoveStepWriter(sessionID, sa.StepsFile)
+			sa.ATIFDegraded = true
+			sa.DroppedStepCount++
+			p.recordLineErr(sessionID, fmt.Sprintf("ATIF exceeds %d byte cap", p.maxATIFBytes))
+			return nil
+		}
+		if err := p.writeStepLine(sessionID, sa.StepsFile, compactStep); err != nil {
+			return fmt.Errorf("spool ATIF step: %w", err)
+		}
+		sa.StepsBytes += int64(len(compactStep)) + 1
+		sa.StepCount++
+		sa.PrevStepID = step.StepID
+		if step.Metrics != nil {
+			if step.Metrics.PromptTokens != nil {
+				sa.PromptSum += *step.Metrics.PromptTokens
+			}
+			if step.Metrics.CompletionTokens != nil {
+				sa.CompSum += *step.Metrics.CompletionTokens
+			}
+			if step.Metrics.CachedTokens != nil {
+				sa.CachedSum += *step.Metrics.CachedTokens
+			}
+			if step.Metrics.CostUSD != nil {
+				sa.CostSum += *step.Metrics.CostUSD
+				sa.HasCost = true
+			}
+		}
+
+	case "session_meta":
+		sm, stripped, err := telemetrycontract.ValidateSessionMetaLine(line, p.harness)
+		p.out.StrippedDims += stripped
+		if err != nil {
+			return protocolErr(fmt.Errorf("protocol error: invalid session_meta on line %d: %w", p.linesSeen, err))
+		}
+		sm.SessionID = NormalizeSessionID(sm.SessionID)
+		if sm.ParentSessionID != nil {
+			normParent := NormalizeSessionID(*sm.ParentSessionID)
+			sm.ParentSessionID = &normParent
+		}
+		sa, err := p.getSession(sm.SessionID)
+		if err != nil {
+			return err
+		}
+		// Charge attacker-sized metadata fields to the per-run memory budget.
+		metaBytes := int64(len(sm.NativeRelativePath) + len(sm.Agent.Name) + len(sm.Agent.Version) + len(sm.Agent.ModelName))
+		if sm.ParentSessionID != nil {
+			metaBytes += int64(len(*sm.ParentSessionID))
+		}
+		if len(sm.Agent.Extra) > 0 {
+			if eb, mErr := json.Marshal(sm.Agent.Extra); mErr == nil {
+				metaBytes += int64(len(eb))
+			}
+		}
+		if err := p.chargeMemory(metaBytes); err != nil {
+			return err
+		}
+		cnt, firstErr := extractStatsParseError(sm.Stats)
+		// Drop opaque stats map after extracting parse_error so it cannot bloat memory.
+		sm.Stats = nil
+		sa.Meta = sm
+		sa.HasMeta = true
+		if cnt > 0 {
+			if err := p.addSessionErrorsBudgeted(sm.SessionID, cnt, firstErr); err != nil {
+				return err
+			}
+		}
+
+	case "parsed_offsets":
+		if p.sawParsedOffsets {
+			return protocolErr(errors.New("protocol error: duplicate parsed_offsets line"))
+		}
+		var po struct {
+			Offsets map[string]int64 `json:"offsets"`
+		}
+		if err := json.Unmarshal(line, &po); err != nil || po.Offsets == nil {
+			return protocolErr(fmt.Errorf("protocol error: invalid parsed_offsets on line %d", p.linesSeen))
+		}
+		p.sawParsedOffsets = true
+
+	case "state":
+		if p.sawState {
+			return protocolErr(errors.New("protocol error: duplicate state line"))
+		}
+		var st struct {
+			State json.RawMessage `json:"state"`
+		}
+		if err := json.Unmarshal(line, &st); err != nil || len(bytes.TrimSpace(st.State)) == 0 {
+			return protocolErr(fmt.Errorf("protocol error: invalid state on line %d", p.linesSeen))
+		}
+		if len(st.State) > MaxNormalizerStateBytes {
+			return protocolErr(fmt.Errorf("protocol error: state exceeds %d bytes", MaxNormalizerStateBytes))
+		}
+		var stateObj map[string]any
+		if err := json.Unmarshal(st.State, &stateObj); err != nil || stateObj == nil {
+			return protocolErr(fmt.Errorf("protocol error: state must be a JSON object"))
+		}
+		p.sawState = true
+
+	default:
+		p.recordLineErr(normEnvSessionID, fmt.Sprintf("unknown output line type %q", env.Type))
+	}
+
+	return nil
+}
+
+// Finalize flushes spools, verifies required protocol trailers, and returns
+// the parsed output.
+func (p *Parser) Finalize() (*ParsedOutput, error) {
+	if err := p.Close(); err != nil {
+		return nil, fmt.Errorf("flush output spool: %w", err)
+	}
+	// Release the dedupe key set immediately so GC can reclaim its memory
+	// before chunk streaming and ATIF assembly.
+	p.seenDedupeKeys = nil
+
+	if !p.sawParsedOffsets {
+		return nil, protocolErr(errors.New("protocol error: missing required parsed_offsets line"))
+	}
+	if !p.sawState {
+		return nil, protocolErr(errors.New("protocol error: missing required state line"))
+	}
+	return p.out, nil
+}
+
+// extractStatsParseError reads converter-reported native parse errors from
+// session_meta.stats.parse_error = {"count": N, "first_error": "..."}
+// (contract-v3 §E).
+func extractStatsParseError(stats map[string]any) (int, string) {
+	if stats == nil {
+		return 0, ""
+	}
+	raw, ok := stats["parse_error"]
+	if !ok || raw == nil {
+		return 0, ""
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return 0, ""
+	}
+	var count int
+	switch v := m["count"].(type) {
+	case float64:
+		count = int(v)
+	case int:
+		count = v
+	case int64:
+		count = int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			count = int(n)
+		}
+	}
+	if count <= 0 {
+		return 0, ""
+	}
+	firstErr, _ := m["first_error"].(string)
+	return count, firstErr
+}
+
+// OrderSessions normalizes missing metadata defaults and returns sessions in
+// deterministic order.
+func OrderSessions(sessions map[string]*SessionAccum, harness, harnessVersion string) []*SessionAccum {
+	list := make([]*SessionAccum, 0, len(sessions))
+	for _, sa := range sessions {
+		if sa.Meta.NativeRelativePath == "" {
+			sa.Meta.NativeRelativePath = sa.Meta.SessionID
+		}
+		if sa.Meta.Agent.Name == "" {
+			sa.Meta.Agent.Name = harness
+		}
+		if sa.Meta.Agent.Version == "" {
+			if harnessVersion != "" {
+				sa.Meta.Agent.Version = harnessVersion
+			} else {
+				sa.Meta.Agent.Version = "unknown"
+			}
+		}
+		list = append(list, sa)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Meta.NativeRelativePath != list[j].Meta.NativeRelativePath {
+			return list[i].Meta.NativeRelativePath < list[j].Meta.NativeRelativePath
+		}
+		if list[i].HasMeta != list[j].HasMeta {
+			return list[i].HasMeta
+		}
+		return list[i].Meta.SessionID < list[j].Meta.SessionID
+	})
+	return list
+}
+
+// AssignATIFObjects computes the deterministic ATIF object path for every
+// eligible ATIF-emitting session in ordered (as returned by OrderSessions).
+//
+// Per contract-v3 §G (ATIF session_key collisions):
+//   - The first ATIF-emitting session for a given native_relative_path keeps
+//     l1.SessionKey(native_relative_path) = sha256(path)[:16].
+//   - Each subsequent colliding session in deterministic session order uses
+//     l1.SessionKeyWithSessionID(native_relative_path, session_id) =
+//     sha256(path + "\x00" + session_id)[:16].
+//   - No session's ATIF is dropped for a key collision, and runs without
+//     collisions produce byte-identical paths.
+//
+// Both pkg/trajectory/convjob (production) and VerifyConverterStream (kittest
+// oracle) call this single function so ATIF assignment cannot drift.
+func AssignATIFObjects(
+	ordered []*SessionAccum,
+	hubID, projectID, agentID, runID, parserVersion string,
+	inventorySeq int,
+) map[string]string {
+	atifPathByID := make(map[string]string, len(ordered))
+	usedSessionKeys := make(map[string]struct{}, len(ordered))
+	for _, sa := range ordered {
+		if !sa.ShouldEmitATIF() {
+			continue
+		}
+		sk := l1.SessionKey(sa.Meta.NativeRelativePath)
+		if _, dupKey := usedSessionKeys[sk]; dupKey {
+			sk = l1.SessionKeyWithSessionID(sa.Meta.NativeRelativePath, sa.Meta.SessionID)
+		}
+		usedSessionKeys[sk] = struct{}{}
+		atifPathByID[sa.Meta.SessionID] = l1.ATIFObjectPath(
+			hubID,
+			projectID,
+			agentID,
+			runID,
+			sk,
+			parserVersion,
+			inventorySeq,
+			telemetrycontract.ATIFFileFormatJSON,
+			telemetrycontract.TrajectoryContentEncodingGzip,
+		)
+	}
+	return atifPathByID
+}
+
+// BuildAndValidateATIFToFile streams the assembled ATIF-v1.8 JSON trajectory
+// directly into a deterministic gzip file on disk without holding the full
+// steps slice or marshalled JSON in memory.
+func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parserVersion, outPath string) error {
+	if sa.StepCount <= 0 {
+		return &ATIFValidationError{Err: errors.New("cannot build ATIF trajectory with 0 steps")}
+	}
+
+	agent := telemetrycontract.ATIFAgent{
+		Name:      sa.Meta.Agent.Name,
+		Version:   sa.Meta.Agent.Version,
+		ModelName: sa.Meta.Agent.ModelName,
+		Extra:     l1.StampATIFAgentExtra(sa.Meta.Agent.Extra, attr, parserVersion),
+	}
+
+	fm := &telemetrycontract.ATIFFinalMetrics{
+		TotalPromptTokens:     sa.PromptSum,
+		TotalCompletionTokens: sa.CompSum,
+		TotalCachedTokens:     sa.CachedSum,
+		TotalSteps:            sa.StepCount,
+	}
+	if sa.HasCost {
+		c := sa.CostSum
+		fm.TotalCostUSD = &c
+	}
+
+	// Validate the root ATIF-v1.8 envelope using a minimal placeholder step
+	// (each real step was already validated against #/$defs/Step when spooled).
+	envelope := telemetrycontract.ATIFTrajectory{
+		SchemaVersion: telemetrycontract.ATIFSchemaVersionV18,
+		SessionID:     sa.Meta.SessionID,
+		Agent:         agent,
+		Steps:         []json.RawMessage{json.RawMessage(`{"step_id":1,"source":"user","message":""}`)},
+		FinalMetrics:  fm,
+	}
+	envJSON, err := json.Marshal(envelope)
+	if err != nil {
+		return fmt.Errorf("marshal ATIF envelope: %w", err)
+	}
+	if err := v1_8.ValidateTrajectoryJSON(envJSON); err != nil {
+		return &ATIFValidationError{Err: err}
+	}
+
+	schemaJSON, err := json.Marshal(telemetrycontract.ATIFSchemaVersionV18)
+	if err != nil {
+		return err
+	}
+	sessIDJSON, err := json.Marshal(sa.Meta.SessionID)
+	if err != nil {
+		return err
+	}
+	agentJSON, err := json.Marshal(agent)
+	if err != nil {
+		return err
+	}
+	fmJSON, err := json.Marshal(fm)
+	if err != nil {
+		return err
+	}
+
+	inFile, err := os.Open(sa.StepsFile)
+	if err != nil {
+		return fmt.Errorf("open spooled steps: %w", err)
+	}
+	defer func() { _ = inFile.Close() }()
+
+	outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create ATIF output file: %w", err)
+	}
+	bufOut := bufio.NewWriterSize(outFile, 64*1024)
+	gz := gzip.NewWriter(bufOut)
+	gz.ModTime = time.Time{}
+	gz.Name = ""
+	gz.Comment = ""
+	gz.Extra = nil
+	gz.OS = 255
+
+	writeStr := func(s string) error {
+		_, wErr := io.WriteString(gz, s)
+		return wErr
+	}
+	writeBytes := func(b []byte) error {
+		_, wErr := gz.Write(b)
+		return wErr
+	}
+
+	var writeErr error
+	for _, fn := range []func() error{
+		func() error { return writeStr(`{"schema_version":`) },
+		func() error { return writeBytes(schemaJSON) },
+		func() error { return writeStr(`,"session_id":`) },
+		func() error { return writeBytes(sessIDJSON) },
+		func() error { return writeStr(`,"agent":`) },
+		func() error { return writeBytes(agentJSON) },
+		func() error { return writeStr(`,"steps":[`) },
+	} {
+		if writeErr = fn(); writeErr != nil {
+			break
+		}
+	}
+
+	if writeErr == nil {
+		scanner := bufio.NewScanner(inFile)
+		scanner.Buffer(make([]byte, 0, 64*1024), telemetrycontract.MaxNormalizerLineBytes+1024)
+		first := true
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			if !first {
+				if writeErr = writeStr(`,`); writeErr != nil {
+					break
+				}
+			}
+			first = false
+			if writeErr = writeBytes(line); writeErr != nil {
+				break
+			}
+		}
+		if writeErr == nil {
+			if err := scanner.Err(); err != nil {
+				writeErr = fmt.Errorf("read spooled steps: %w", err)
+			}
+		}
+	}
+
+	if writeErr == nil {
+		if writeErr = writeStr(`],"final_metrics":`); writeErr == nil {
+			if writeErr = writeBytes(fmJSON); writeErr == nil {
+				writeErr = writeStr(`}`)
+			}
+		}
+	}
+
+	gzCloseErr := gz.Close()
+	flushErr := bufOut.Flush()
+	fileCloseErr := outFile.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if gzCloseErr != nil {
+		return fmt.Errorf("close ATIF gzip writer: %w", gzCloseErr)
+	}
+	if flushErr != nil {
+		return fmt.Errorf("flush ATIF buffer: %w", flushErr)
+	}
+	if fileCloseErr != nil {
+		return fmt.Errorf("close ATIF file: %w", fileCloseErr)
+	}
+	return nil
+}
+
+func compactCanonicalJSON(raw []byte) ([]byte, error) {
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return json.Marshal(v)
+}

@@ -22,33 +22,27 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
 )
 
 func TestEmitRecord_DegradesInvalidRecordsPreservingMetrics(t *testing.T) {
-	sess := &sessionSummary{
-		sessionID:          "sess-deg",
-		nativeRelativePath: ".claude/projects/-workspace/sess-deg.jsonl",
-		agentVersion:       "2.1.296",
-	}
-	run := &runSharedState{
-		stepIDBySession:     map[string]int{},
-		lastValidatedStepID: map[string]int{},
-		emittedDedupeKeys:   map[[16]byte]struct{}{},
-		baseKeyFlags:        map[[16]byte]uint8{},
-		sessionOrder:        []string{"sess-deg"},
-		sessions:            map[string]*sessionSummary{"sess-deg": sess},
-	}
-	st := &fileState{
-		relPath:    ".claude/projects/-workspace/sess-deg.jsonl",
-		sessionID:  "sess-deg",
-		run:        run,
-		curSession: sess,
-	}
-
 	var emitted []convert.Record
 	collect := func(r convert.Record) error {
 		emitted = append(emitted, r)
 		return nil
+	}
+
+	sessions := kit.NewSessionTracker(kit.DefaultMaxSessionsPerRun, "2.1.296")
+	sessions.Ensure("sess-deg", ".claude/projects/-workspace/sess-deg.jsonl", false, "", "")
+	emitter, err := kit.NewEmitter(kit.Config{
+		Harness:            HarnessName,
+		ParserVersion:      ParserVersion,
+		AgentName:          "claude-code",
+		Sessions:           sessions,
+		ShapeGateRequestID: shapeGateRequestID,
+	}, collect)
+	if err != nil {
+		t.Fatalf("kit.NewEmitter: %v", err)
 	}
 
 	// 1. Invalid ATIF step (bad timestamp, disallowed metrics.extra.scion key)
@@ -76,12 +70,12 @@ func TestEmitRecord_DegradesInvalidRecordsPreservingMetrics(t *testing.T) {
 			},
 		},
 	}
-	if err := st.emitRecord(convert.Record{
+	if err := emitter.EmitRecord(convert.Record{
 		Type:      convert.RecordTypeATIFStep,
 		SessionID: "sess-deg",
 		ATIFStep:  badStep,
-	}, collect); err != nil {
-		t.Fatalf("emitRecord bad step: %v", err)
+	}); err != nil {
+		t.Fatalf("EmitRecord bad step: %v", err)
 	}
 
 	// 2. Invalid usage_record (oversized model, bad dedupe_key prefix, bad
@@ -97,16 +91,16 @@ func TestEmitRecord_DegradesInvalidRecordsPreservingMetrics(t *testing.T) {
 		Output:      &outTok,
 		TokenStatus: "invalid_status",
 	}
-	if err := st.emitRecord(convert.Record{
+	if err := emitter.EmitRecord(convert.Record{
 		Type:  convert.RecordTypeUsage,
 		Usage: badUsage,
-	}, collect); err != nil {
-		t.Fatalf("emitRecord bad usage: %v", err)
+	}); err != nil {
+		t.Fatalf("EmitRecord bad usage: %v", err)
 	}
 
 	// 3. Emit session_meta and verify degraded_records == 2.
-	if err := emitSessionMetaSummary(sess, "", collect); err != nil {
-		t.Fatalf("emitSessionMetaSummary: %v", err)
+	if err := emitter.EmitAllSessionMeta("", claudeDefaultZeroStatKeys); err != nil {
+		t.Fatalf("EmitAllSessionMeta: %v", err)
 	}
 
 	// 4. Invalid session_meta (oversized stats > 64 KiB and invalid path) must
@@ -119,11 +113,11 @@ func TestEmitRecord_DegradesInvalidRecordsPreservingMetrics(t *testing.T) {
 			"huge": strings.Repeat("Z", 100_000),
 		},
 	}
-	if err := st.emitRecord(convert.Record{
+	if err := emitter.EmitRecord(convert.Record{
 		Type:        convert.RecordTypeSessionMeta,
 		SessionMeta: badMeta,
-	}, collect); err != nil {
-		t.Fatalf("emitRecord bad meta: %v", err)
+	}); err != nil {
+		t.Fatalf("EmitRecord bad meta: %v", err)
 	}
 
 	if len(emitted) != 4 {
@@ -181,9 +175,9 @@ func TestJSONEncodedStringLenMatchesMarshal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("json.Marshal(%q): %v", s, err)
 		}
-		got := jsonEncodedStringLen(s)
+		got := kit.JSONEncodedStringLen(s)
 		if got != len(b) {
-			t.Fatalf("jsonEncodedStringLen(%q) = %d, want %d (marshaled=%s)", s, got, len(b), b)
+			t.Fatalf("kit.JSONEncodedStringLen(%q) = %d, want %d (marshaled=%s)", s, got, len(b), b)
 		}
 	}
 }

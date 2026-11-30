@@ -27,6 +27,7 @@ import (
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit/kittest"
 )
 
 type hardeningConvFile struct {
@@ -372,5 +373,154 @@ func TestClaudeConverter_SingleAggregatedSessionMetaAcrossFilesAndGenerations(t 
 	}
 	if got, _ := meta.Stats["duplicate_usage_skipped"].(int); got != 1 {
 		t.Fatalf("stats.duplicate_usage_skipped = %v, want 1", meta.Stats["duplicate_usage_skipped"])
+	}
+}
+
+func TestClaudeConverter_KitConformance(t *testing.T) {
+	gen0 := "{corrupt-gen0\n" +
+		`{"type":"user","uuid":"u0","sessionId":"s-conf","timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"g0"}}` + "\n" +
+		hardeningAsstLine("a0", "s-conf", "m0", "req_01CONF00000000000001", "2026-11-28T10:00:01Z", `{"input_tokens":10,"output_tokens":5}`, `[{"type":"text","text":"r0"}]`)
+	gen1 := `{"type":"user","uuid":"u1","sessionId":"s-conf","timestamp":"2026-11-28T10:01:00Z","message":{"role":"user","content":"g1"}}` + "\n" +
+		hardeningAsstLine("a1", "s-conf", "m1", "req_01CONF00000000000002", "2026-11-28T10:01:01Z", `{"input_tokens":20,"output_tokens":6}`, `[{"type":"text","text":"r1"}]`) +
+		hardeningAsstLine("a0-replay", "s-conf", "m0", "req_01CONF00000000000001", "2026-11-28T10:00:01Z", `{"input_tokens":10,"output_tokens":5}`, `[{"type":"text","text":"r0"}]`)
+
+	res := kittest.CheckConformance(t, claude.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "2.1.296",
+			RunID:          "run-conformance",
+			Files: []convert.File{
+				{NativeRelativePath: ".claude/projects/-w/s-conf.jsonl", Generation: 0, Reader: strings.NewReader(gen0)},
+				{NativeRelativePath: ".claude/projects/-w/s-conf.jsonl", Generation: 1, Reader: strings.NewReader(gen1)},
+			},
+		}
+	}, nil)
+	if len(res.Metas) != 1 || len(res.Usage) != 2 || len(res.Steps) != 5 {
+		t.Fatalf("unexpected conformance counts: metas=%d usage=%d steps=%d", len(res.Metas), len(res.Usage), len(res.Steps))
+	}
+}
+
+// TestClaudeConverter_Gen1SummaryBeforeSessionSwitchPreservesStats verifies
+// that when a later generation starts with a sessionId-less summary step
+// (emitted under the filename-derived default session already tracked from
+// gen 0) and then switches to another sessionId, the pre-switch stats stay on
+// the default session rather than moving to the new session.
+func TestClaudeConverter_Gen1SummaryBeforeSessionSwitchPreservesStats(t *testing.T) {
+	gen0 := `{"type":"user","uuid":"u0","sessionId":"S","timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"hello"}}` + "\n"
+	gen1 := `{"type":"summary","uuid":"sum1","timestamp":"2026-11-28T10:01:00Z","summary":"compacted context"}` + "\n" +
+		`{"type":"user","uuid":"u1","sessionId":"T","timestamp":"2026-11-28T10:02:00Z","message":{"role":"user","content":"switched"}}` + "\n"
+
+	out := runAndValidateHardening(t, "2.1.296", []hardeningConvFile{
+		{rel: ".claude/projects/-w/S.jsonl", gen: 0, body: gen0},
+		{rel: ".claude/projects/-w/S.jsonl", gen: 1, body: gen1},
+	})
+
+	bySID := map[string]convert.SessionMeta{}
+	for _, m := range out.metas {
+		bySID[m.SessionID] = m
+	}
+	ms, ok := bySID["S"]
+	if !ok {
+		t.Fatalf("missing session_meta for S: %+v", out.metas)
+	}
+	mt, ok := bySID["T"]
+	if !ok {
+		t.Fatalf("missing session_meta for T: %+v", out.metas)
+	}
+	if got := ms.Stats["compaction_events"]; got != 1 {
+		t.Fatalf("S compaction_events = %v, want 1", got)
+	}
+	if got := ms.Stats["lines_read"]; got != 3 {
+		t.Fatalf("S lines_read = %v, want 3", got)
+	}
+	if got := ms.Stats["steps_emitted"]; got != 2 {
+		t.Fatalf("S steps_emitted = %v, want 2", got)
+	}
+	if got := mt.Stats["compaction_events"]; got != 0 {
+		t.Fatalf("T compaction_events = %v, want 0", got)
+	}
+	if got := mt.Stats["lines_read"]; got != 0 {
+		t.Fatalf("T lines_read = %v, want 0", got)
+	}
+	if got := mt.Stats["steps_emitted"]; got != 1 {
+		t.Fatalf("T steps_emitted = %v, want 1", got)
+	}
+}
+
+// TestClaudeConverter_LegacySubagentSessionIDCap528 verifies claude-1 keeps
+// its pre-kit 528-byte session_id cap so subagent IDs composed of two <=256B
+// parts ("<parent>:subagent:<agent>") remain byte-identical without hashing.
+func TestClaudeConverter_LegacySubagentSessionIDCap528(t *testing.T) {
+	parent := strings.Repeat("p", 160)
+	agent := strings.Repeat("a", 160)
+	wantSID := parent + ":subagent:" + agent
+	body := fmt.Sprintf(
+		`{"type":"user","uuid":"u0","sessionId":%q,"agentId":%q,"isSidechain":true,"timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"subagent prompt"}}`+"\n",
+		parent, agent,
+	)
+	rel := fmt.Sprintf(".claude/projects/-w/%s/subagents/agent-%s.jsonl", parent, agent)
+	out := runAndValidateHardening(t, "2.1.296", []hardeningConvFile{{rel: rel, body: body}})
+	if len(out.metas) != 1 || out.metas[0].SessionID != wantSID {
+		t.Fatalf("subagent session_id = %+v, want %q (len=%d)", out.metas, wantSID, len(wantSID))
+	}
+}
+
+// TestClaudeConverter_LegacyUnlimitedSessions verifies claude-1 preserves its
+// pre-kit behavior without applying the 10,000 sessions/run index-only cap.
+func TestClaudeConverter_LegacyUnlimitedSessions(t *testing.T) {
+	const totalSessions = 10_050
+	var sb strings.Builder
+	sb.Grow(totalSessions * 160)
+	for i := 0; i < totalSessions; i++ {
+		fmt.Fprintf(&sb,
+			`{"type":"user","uuid":"u%d","sessionId":"s-%05d","timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"hi"}}`+"\n",
+			i, i,
+		)
+	}
+	var stepCount, metaCount int
+	err := claude.New().Convert(context.Background(), convert.Input{
+		Files: []convert.File{{
+			NativeRelativePath: ".claude/projects/-w/many.jsonl",
+			Reader:             strings.NewReader(sb.String()),
+		}},
+		HarnessVersion: "2.1.296",
+		RunID:          "run-many-sessions",
+	}, func(rec convert.Record) error {
+		switch rec.Type {
+		case convert.RecordTypeATIFStep:
+			stepCount++
+		case convert.RecordTypeSessionMeta:
+			metaCount++
+			if rec.SessionMeta.Stats["index_only"] == true {
+				return fmt.Errorf("unexpected index_only on claude-1 session %s", rec.SessionMeta.SessionID)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Convert failed: %v", err)
+	}
+	if stepCount != totalSessions || metaCount != totalSessions {
+		t.Fatalf("got steps=%d metas=%d, want %d each", stepCount, metaCount, totalSessions)
+	}
+}
+
+// TestClaudeConverter_EmptyFilenameSessionNormalizedToUnknown verifies that a
+// transcript file whose basename yields an empty session_id (".jsonl") without
+// event-level sessionId emits validator-clean steps, usage, and session_meta
+// all sharing the normalized "unknown" session_id.
+func TestClaudeConverter_EmptyFilenameSessionNormalizedToUnknown(t *testing.T) {
+	body := `{"type":"user","uuid":"u1","timestamp":"2026-11-28T10:00:00Z","message":{"role":"user","content":"hi"}}` + "\n" +
+		`{"type":"assistant","uuid":"a1","version":"2.1.296","timestamp":"2026-11-28T10:00:01Z","requestId":"req_01EMPTY0000000000001","message":{"id":"m1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":10,"output_tokens":5}}}` + "\n"
+	out := runAndValidateHardening(t, "2.1.296", []hardeningConvFile{
+		{rel: ".claude/projects/-w/.jsonl", body: body},
+	})
+	if len(out.metas) != 1 || out.metas[0].SessionID != "unknown" {
+		t.Fatalf("metas = %+v, want single meta with session_id=unknown", out.metas)
+	}
+	if len(out.usage) != 1 || out.usage[0].SessionID != "unknown" {
+		t.Fatalf("usage = %+v, want single usage with session_id=unknown", out.usage)
+	}
+	if len(out.steps) != 2 {
+		t.Fatalf("steps = %d, want 2", len(out.steps))
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
 )
 
@@ -101,7 +102,9 @@ type Options struct {
 	ConverterCommand func(harness, parserVersion string) ([]string, error)
 	// SupportedParserVersions optionally overrides which parser_version values
 	// this binary implements (keyed by harness -> set of parser versions).
-	// When nil, defaults to the registry's ConverterParserVersion per harness.
+	// When nil, defaults to the converters registered in pkg/trajectory/convert
+	// (convert.Lookup / convert.RegisteredHarnesses); harnesses without a
+	// registered converter in this binary are skipped as skipped_no_converter.
 	SupportedParserVersions map[string][]string
 	Limits                  trajectory.NormalizeLimits
 	// GoMemLimit configures GOMEMLIMIT via ExtraEnv for Go converter
@@ -658,21 +661,23 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 }
 
 func resolveParserVersion(harness, override string, supported map[string][]string) (string, bool) {
-	spec, ok := telemetrycontract.HarnessTrajectorySpecFor(harness)
-	defaultPV := ""
-	if ok {
-		defaultPV = spec.ConverterParserVersion
-	}
-
-	pv := defaultPV
-	if override != "" {
-		pv = override
-	}
-	if pv == "" {
-		return "", false
-	}
-
+	// When opts.SupportedParserVersions is explicitly supplied (e.g. unit
+	// tests overriding implemented versions), resolve against it and the
+	// telemetrycontract spec default.
 	if supported != nil {
+		defaultPV := ""
+		if c, ok := convert.Lookup(harness, ""); ok {
+			defaultPV = c.ParserVersion()
+		} else if spec, ok := telemetrycontract.HarnessTrajectorySpecFor(harness); ok {
+			defaultPV = spec.ConverterParserVersion
+		}
+		pv := defaultPV
+		if override != "" {
+			pv = override
+		}
+		if pv == "" {
+			return "", false
+		}
 		for _, s := range supported[harness] {
 			if s == pv {
 				return pv, true
@@ -680,7 +685,25 @@ func resolveParserVersion(harness, override string, supported map[string][]strin
 		}
 		return pv, false
 	}
-	return pv, defaultPV != "" && pv == defaultPV
+
+	// Production path: only harnesses with a converter actually registered in
+	// this binary are considered supported. A harness that has a
+	// telemetrycontract spec (even with ConverterParserVersion set) but no
+	// registered converter is skipped cleanly as skipped_no_converter rather
+	// than spawning failing converter subprocesses.
+	c, ok := convert.Lookup(harness, "")
+	if !ok {
+		return "", false
+	}
+	pv := c.ParserVersion()
+	if override != "" {
+		pv = override
+	}
+	if pv == "" {
+		return "", false
+	}
+	_, matched := convert.Lookup(harness, pv)
+	return pv, matched
 }
 
 func isAnyHarnessImplementing(pv string, supported map[string][]string) bool {
@@ -694,26 +717,12 @@ func isAnyHarnessImplementing(pv string, supported map[string][]string) bool {
 		}
 		return false
 	}
-	// Check built-in registry harnesses. Currently "claude" is registered;
-	// derive harness prefix from pv ("<harness>-<N>") as a lookup hint.
-	if spec, ok := telemetrycontract.HarnessTrajectorySpecFor("claude"); ok && spec.ConverterParserVersion == pv {
-		return true
-	}
-	if idx := lastDashIndex(pv); idx > 0 {
-		if spec, ok := telemetrycontract.HarnessTrajectorySpecFor(pv[:idx]); ok && spec.ConverterParserVersion == pv {
+	for _, h := range convert.RegisteredHarnesses() {
+		if _, ok := convert.Lookup(h, pv); ok {
 			return true
 		}
 	}
 	return false
-}
-
-func lastDashIndex(s string) int {
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == '-' {
-			return i
-		}
-	}
-	return -1
 }
 
 func defaultConverterCommand(harness, parserVersion string) ([]string, error) {

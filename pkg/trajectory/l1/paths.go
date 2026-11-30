@@ -34,6 +34,15 @@ func SessionKey(nativeRelativePath string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
+// SessionKeyWithSessionID returns the disambiguated 16-hex-character session
+// key for a session whose native_relative_path collides with an earlier
+// ATIF-emitting session in the same run:
+// sha256(native_relative_path + "\x00" + session_id)[:16] (contract-v3 §G).
+func SessionKeyWithSessionID(nativeRelativePath, sessionID string) string {
+	sum := sha256.Sum256([]byte(nativeRelativePath + "\x00" + sessionID))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
 // ChunkID returns the deterministic 26-hex-character chunk identifier derived
 // from (run_id, parser_version, inventory_seq, ordinal) (contract-v3 §C).
 func ChunkID(runID, parserVersion string, inventorySeq, ordinal int) string {

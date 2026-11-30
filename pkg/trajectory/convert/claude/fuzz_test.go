@@ -16,16 +16,15 @@ package claude_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
-	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit/kittest"
 )
 
 type fuzzCursor struct {
@@ -399,26 +398,6 @@ func buildFuzzTranscripts(data []byte) ([]convert.File, string) {
 	return files, harnessVer
 }
 
-func runAndEncode(conv *claude.Converter, files []convert.File, harnessVer string) ([][]byte, error) {
-	var lines [][]byte
-	err := conv.Convert(context.Background(), convert.Input{
-		Files:          files,
-		HarnessVersion: harnessVer,
-		RunID:          "run-fuzz",
-		AgentID:        "agent-fuzz",
-	}, func(rec convert.Record) error {
-		b, err := convert.MarshalRecord(rec)
-		if err != nil {
-			return err
-		}
-		if len(b) > 0 {
-			lines = append(lines, b)
-		}
-		return nil
-	})
-	return lines, err
-}
-
 func FuzzClaudeConverter(f *testing.F) {
 	// Seed corpus covering raw JSONL, valid transcripts, hostile identifiers,
 	// escapable bytes, invalid UTF-8, tool bursts, session switches, and replays.
@@ -430,85 +409,19 @@ func FuzzClaudeConverter(f *testing.F) {
 
 	conv := claude.New()
 	f.Fuzz(func(t *testing.T, data []byte) {
-		files1, harnessVer := buildFuzzTranscripts(data)
-		lines1, err := runAndEncode(conv, files1, harnessVer)
-		if err != nil {
-			t.Fatalf("Convert run 1 returned error: %v", err)
-		}
-
-		// Rebuild identical inputs in reversed slice order to verify determinism.
-		files2, _ := buildFuzzTranscripts(data)
-		for i, j := 0, len(files2)-1; i < j; i, j = i+1, j-1 {
-			files2[i], files2[j] = files2[j], files2[i]
-		}
-		lines2, err := runAndEncode(conv, files2, harnessVer)
-		if err != nil {
-			t.Fatalf("Convert run 2 returned error: %v", err)
-		}
-		if len(lines1) != len(lines2) {
-			t.Fatalf("non-deterministic line count: %d vs %d", len(lines1), len(lines2))
-		}
-		for i := range lines1 {
-			if !bytes.Equal(lines1[i], lines2[i]) {
-				t.Fatalf("non-deterministic bytes on line %d", i)
+		kittest.CheckFuzzInvariantsWithOptions(t, conv, func() convert.Input {
+			files, harnessVer := buildFuzzTranscripts(data)
+			return convert.Input{
+				Files:          files,
+				HarnessVersion: harnessVer,
+				RunID:          "run-fuzz",
+				AgentID:        "agent-fuzz",
 			}
-		}
-
-		seenDedupe := make(map[string]struct{})
-		prevStepBySession := make(map[string]int)
-		stepSessions := make(map[string]bool)
-		metaSessions := make(map[string]bool)
-
-		for i, line := range lines1 {
-			if len(line) > telemetrycontract.MaxNormalizerLineBytes {
-				t.Fatalf("line %d exceeded MaxNormalizerLineBytes: %d > %d", i, len(line), telemetrycontract.MaxNormalizerLineBytes)
-			}
-			var env struct {
-				Type      string          `json:"type"`
-				SessionID string          `json:"session_id"`
-				Step      json.RawMessage `json:"step"`
-			}
-			if err := json.Unmarshal(line, &env); err != nil {
-				t.Fatalf("line %d invalid JSON: %v", i, err)
-			}
-			switch env.Type {
-			case convert.RecordTypeUsage:
-				u, _, err := telemetrycontract.ValidateUsageRecordLine(line, claude.HarnessName)
-				if err != nil {
-					t.Fatalf("line %d ValidateUsageRecordLine failed: %v", i, err)
-				}
-				if _, dup := seenDedupe[u.DedupeKey]; dup {
-					t.Fatalf("line %d duplicate dedupe_key %q", i, u.DedupeKey)
-				}
-				seenDedupe[u.DedupeKey] = struct{}{}
-			case convert.RecordTypeATIFStep:
-				sid, st, err := telemetrycontract.ValidateATIFStepLine(line, prevStepBySession[env.SessionID])
-				if err != nil {
-					t.Fatalf("line %d ValidateATIFStepLine failed: %v", i, err)
-				}
-				if err := atifv18.ValidateStepJSON(env.Step); err != nil {
-					t.Fatalf("line %d ValidateStepJSON failed: %v", i, err)
-				}
-				prevStepBySession[sid] = st.StepID
-				stepSessions[sid] = true
-			case convert.RecordTypeSessionMeta:
-				meta, _, err := telemetrycontract.ValidateSessionMetaLine(line, claude.HarnessName)
-				if err != nil {
-					t.Fatalf("line %d ValidateSessionMetaLine failed: %v", i, err)
-				}
-				if metaSessions[meta.SessionID] {
-					t.Fatalf("line %d duplicate session_meta for session %q", i, meta.SessionID)
-				}
-				metaSessions[meta.SessionID] = true
-			default:
-				t.Fatalf("line %d unexpected type %q", i, env.Type)
-			}
-		}
-
-		for sid := range stepSessions {
-			if !metaSessions[sid] {
-				t.Fatalf("session %q emitted steps without session_meta", sid)
-			}
-		}
+		}, &kittest.ConformanceOptions{
+			// claude-1 preserves its legacy 528-byte session_id cap and
+			// unlimited sessions-per-run behavior.
+			MaxSessionIDBytes: 528,
+			MaxSessionsPerRun: kit.UnlimitedSessions,
+		})
 	})
 }
