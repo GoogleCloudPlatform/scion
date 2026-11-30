@@ -1569,6 +1569,21 @@ func TestTriggerSimulate(t *testing.T) {
 				}
 			}
 			assert.True(t, sawLiveAssocWarn, "live association unauthorized must still log Warn without dry_run=true; got=%+v", liveAssocRecs)
+
+			// 3b. O-1: a successful dry-run mint for the same project must NOT clear
+			// githubAssociationRefusalLog, so an immediately following identical live refusal
+			// stays dedup-suppressed (0 new Warn records; defeats M5).
+			mintFail.Store(false)
+			_, _, dryOKMintErr := f.srv.MintGitHubAppTokenWithPermissions(withDryRunPreview(ctx), proj, githubapp.TokenPermissions{Issues: "write"})
+			require.NoError(t, dryOKMintErr)
+			liveAssocRecs2 := captureMint(ctx, &badAssocProj)
+			var sawSecondLiveWarn bool
+			for _, rec := range liveAssocRecs2 {
+				if rec.Level == slog.LevelWarn && rec.Message == "GitHub App token refused: installation association not authorized" {
+					sawSecondLiveWarn = true
+				}
+			}
+			assert.False(t, sawSecondLiveWarn, "dry-run success must not clear live refusal-log dedup (O-1/M5); got=%+v", liveAssocRecs2)
 		})
 
 		// === DIFFERENTIAL TEST: Decide UNDER isDryRunPreview ===
