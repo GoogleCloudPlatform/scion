@@ -100,9 +100,114 @@ func TestImportBoundaryGuard(t *testing.T) {
 }
 
 func isForbiddenSourceImport(imp string) bool {
-	return imp == hubPkgPath ||
-		imp == triggerGitHubPkgPath || strings.HasPrefix(imp, triggerGitHubPkgPath+"/") ||
+	return imp == hubPkgPath || isForbiddenProviderImport(imp)
+}
+
+func isForbiddenProviderImport(imp string) bool {
+	return imp == triggerGitHubPkgPath || strings.HasPrefix(imp, triggerGitHubPkgPath+"/") ||
 		imp == githubAppPkgPath || strings.HasPrefix(imp, githubAppPkgPath+"/")
+}
+
+// hubSeamOnlyFiles lists pkg/hub production files that must interact with
+// provider packages only through the provider-neutral pkg/hub/trigger/source
+// seams (app-shaped-source-seams.md §1, G7 carry #1).
+var hubSeamOnlyFiles = []string{
+	"pkg/hub/github_app_route.go",
+	"pkg/hub/github_webhook_ingress.go",
+	"pkg/hub/action_provider_fire.go",
+}
+
+// TestImportBoundaryGuard_HubSeamFiles enforces app-shaped-source-seams.md §1
+// (carry #1): the consolidated route, ingress, and provider-action adapter
+// files in pkg/hub must not import pkg/hub/trigger/github or pkg/hub/githubapp,
+// and the legacy monolith pkg/hub/handlers_github_app_webhook.go must not
+// reappear.
+func TestImportBoundaryGuard_HubSeamFiles(t *testing.T) {
+	root := findModuleRoot(t)
+
+	legacyPath := filepath.Join(root, "pkg", "hub", "handlers_github_app_webhook.go")
+	if _, err := os.Stat(legacyPath); err == nil {
+		t.Errorf("legacy monolith %s must not exist (split into github_app_{route,lifecycle,setup,mint}.go)", legacyPath)
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat %s: %v", legacyPath, err)
+	}
+
+	for _, want := range []string{"pkg/hub/github_app_route.go", "pkg/hub/github_webhook_ingress.go"} {
+		found := false
+		for _, rel := range hubSeamOnlyFiles {
+			if rel == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("hubSeamOnlyFiles must contain %q", want)
+		}
+	}
+
+	for _, rel := range hubSeamOnlyFiles {
+		fullPath := filepath.Join(root, filepath.FromSlash(rel))
+		src, err := os.ReadFile(fullPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		for _, imp := range findForbiddenProviderImports(t, rel, src) {
+			t.Errorf("%s directly imports forbidden provider package %q", rel, imp)
+		}
+	}
+}
+
+func TestImportBoundaryGuard_HubSeamFiles_SelfTest(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "direct trigger/github import",
+			src:  "package hub\nimport _ \"" + triggerGitHubPkgPath + "\"\n",
+			want: triggerGitHubPkgPath,
+		},
+		{
+			name: "aliased githubapp import",
+			src:  "package hub\nimport ga \"" + githubAppPkgPath + "\"\nvar _ = ga.ErrCodeAppNotFound\n",
+			want: githubAppPkgPath,
+		},
+		{
+			name: "trigger/github subpackage import",
+			src:  "package hub\nimport _ \"" + triggerGitHubPkgPath + "/sub\"\n",
+			want: triggerGitHubPkgPath + "/sub",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := findForbiddenProviderImports(t, "mutant.go", []byte(tc.src))
+			if len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("findForbiddenProviderImports() = %v, want [%s]", got, tc.want)
+			}
+		})
+	}
+}
+
+func findForbiddenProviderImports(t *testing.T, filename string, src []byte) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, parser.ImportsOnly)
+	if err != nil {
+		t.Fatalf("parse %s: %v", filename, err)
+	}
+	var forbidden []string
+	for _, impSpec := range file.Imports {
+		imp, uerr := strconv.Unquote(impSpec.Path.Value)
+		if uerr != nil {
+			t.Fatalf("unquote import in %s: %v", filename, uerr)
+		}
+		if isForbiddenProviderImport(imp) {
+			forbidden = append(forbidden, imp)
+		}
+	}
+	return forbidden
 }
 
 func findModuleRoot(t *testing.T) string {
