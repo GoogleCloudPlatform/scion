@@ -1013,6 +1013,28 @@ func TestStatusHandler_ReplaceActivityIf(t *testing.T) {
 	assert.Equal(t, "waiting_for_input", readAgentInfo(t, statusPath).Activity)
 }
 
+func TestStatusHandler_InitRunIDStampedWithActivity(t *testing.T) {
+	statusPath := filepath.Join(t.TempDir(), "agent-info.json")
+	h := &StatusHandler{StatusPath: statusPath, InitRunID: "nonce-run-42"}
+
+	require.NoError(t, h.UpdatePhase(state.PhaseRunning, state.ActivityInitializing, ""))
+	raw := readAgentInfoMap(t, statusPath)
+	assert.Equal(t, "initializing", raw["activity"])
+	assert.Equal(t, "nonce-run-42", raw["initRunId"])
+
+	swapped, err := h.ReplaceActivityIf(state.ActivityInitializing, state.ActivityIdle)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	raw = readAgentInfoMap(t, statusPath)
+	assert.Equal(t, "idle", raw["activity"])
+	assert.Equal(t, "nonce-run-42", raw["initRunId"])
+
+	// Clearing activity removes initRunId.
+	require.NoError(t, h.UpdatePhase(state.PhaseStopped, "", ""))
+	raw = readAgentInfoMap(t, statusPath)
+	assert.NotContains(t, raw, "initRunId")
+}
+
 // A clear or compact session-start restarts the session inside the running
 // harness. It keeps blocked, completed, limits_exceeded, crashed and a
 // waiting_for_input the agent set itself, writes nothing locally and sends

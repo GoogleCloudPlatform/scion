@@ -1,0 +1,266 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestHeartbeatPrecedence_StaleActivityWithoutInitRunIDDoesNotPromote(t *testing.T) {
+	// Pure precedence rule matrix.
+	assert.False(t, heartbeatMayApplyActivity("", string(state.ActivityIdle), ""))
+	assert.False(t, heartbeatMayApplyActivity("", string(state.ActivityWorking), ""))
+	assert.False(t, heartbeatMayApplyActivity(string(state.ActivityInitializing), string(state.ActivityIdle), ""))
+	assert.False(t, heartbeatMayApplyActivity(string(state.ActivityInitializing), string(state.ActivityWorking), ""))
+	assert.True(t, heartbeatMayApplyActivity("", string(state.ActivityInitializing), ""))
+	assert.True(t, heartbeatMayApplyActivity("", string(state.ActivityIdle), "nonce-1"))
+	assert.True(t, heartbeatMayApplyActivity(string(state.ActivityInitializing), string(state.ActivityIdle), "nonce-1"))
+	assert.True(t, heartbeatMayApplyActivity(string(state.ActivityWorking), string(state.ActivityIdle), ""))
+
+	// End-to-end broker heartbeat handler verification (repro 1).
+	srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+	ctx := context.Background()
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityInitializing),
+	}))
+
+	postHB := func(activity, initRunID string) {
+		t.Helper()
+		body := map[string]any{
+			"status": "online",
+			"projects": []map[string]any{{
+				"projectId":  agent.ProjectID,
+				"agentCount": 1,
+				"agents": []map[string]any{{
+					"slug":      agent.Slug,
+					"agentId":   agent.ID,
+					"phase":     string(state.PhaseRunning),
+					"activity":  activity,
+					"initRunId": initRunID,
+				}},
+			}},
+		}
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/runtime-brokers/"+agent.RuntimeBrokerID+"/heartbeat", body)
+		require.Equal(t, http.StatusOK, rec.Code, "heartbeat body: %s", rec.Body.String())
+	}
+
+	// Stale pre-suspend idle without InitRunID must NOT promote out of initializing.
+	postHB(string(state.ActivityIdle), "")
+	got, err := s.GetAgent(ctx, agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.ActivityInitializing), got.Activity)
+
+	// Fresh idle with InitRunID promotes out of initializing.
+	postHB(string(state.ActivityIdle), "nonce-fresh-1")
+	got, err = s.GetAgent(ctx, agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.ActivityIdle), got.Activity)
+}
+
+func TestWakeTimeout_HoldsKindReadyAndRedrivesOnReady(t *testing.T) {
+	origTimeout := wakeReadyTimeout
+	wakeReadyTimeout = 1200 * time.Millisecond
+	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
+
+	for _, trigger := range []string{"A1_status_report", "A2_heartbeat_with_init_run_id"} {
+		t.Run(trigger, func(t *testing.T) {
+			srv, s, agent := createWakeTestFixtures(t, string(state.PhaseSuspended))
+			ctx := context.Background()
+			_, err := s.SetAgentRunID(ctx, agent.ID, "run-p2a-"+trigger, nil)
+			require.NoError(t, err)
+			require.False(t, srv.conduitDeliverEnabled(), "precondition: exec path with conduit_deliver off")
+
+			disp := &wakeRecordingDispatcher{}
+			srv.SetDispatcher(disp)
+
+			// Simulate container booting into running/initializing and staying there past wakeReadyTimeout.
+			go func() {
+				time.Sleep(150 * time.Millisecond)
+				_ = s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityInitializing),
+				})
+			}()
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]any{
+				"message": "wake up and run task",
+				"wake":    true,
+			})
+			require.Equal(t, http.StatusOK, rec.Code, "response: %s", rec.Body.String())
+
+			var resp MessageDeliveryResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			require.NotEmpty(t, resp.MessageID)
+			assert.True(t, resp.Held, "message must be reported as held")
+			assert.Empty(t, disp.getCalls(), "held message must not be dispatched into broker buffer before ready")
+
+			msg, err := s.GetMessage(ctx, resp.MessageID)
+			require.NoError(t, err)
+			assert.Equal(t, store.MessageDispatchAwaitingSession, msg.DispatchState)
+			assert.Equal(t, store.MessageHoldKindReady, msg.HoldKind)
+			require.NotNil(t, msg.HoldUntil)
+
+			switch trigger {
+			case "A1_status_report":
+				statusRec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/status", map[string]any{
+					"phase":    string(state.PhaseRunning),
+					"activity": string(state.ActivityIdle),
+					"message":  "Harness ready",
+				})
+				require.Equal(t, http.StatusOK, statusRec.Code, "status body: %s", statusRec.Body.String())
+			case "A2_heartbeat_with_init_run_id":
+				// First, a heartbeat WITHOUT InitRunID must not promote or redrive.
+				staleHB := map[string]any{
+					"status": "online",
+					"projects": []map[string]any{{
+						"projectId":  agent.ProjectID,
+						"agentCount": 1,
+						"agents": []map[string]any{{
+							"slug":     agent.Slug,
+							"agentId":  agent.ID,
+							"phase":    string(state.PhaseRunning),
+							"activity": string(state.ActivityIdle),
+						}},
+					}},
+				}
+				hbRec := doRequest(t, srv, http.MethodPost, "/api/v1/runtime-brokers/"+agent.RuntimeBrokerID+"/heartbeat", staleHB)
+				require.Equal(t, http.StatusOK, hbRec.Code)
+				time.Sleep(100 * time.Millisecond)
+				assert.Empty(t, disp.getCalls(), "heartbeat without InitRunID must not trigger redrive")
+
+				// Now send a heartbeat WITH InitRunID.
+				freshHB := map[string]any{
+					"status": "online",
+					"projects": []map[string]any{{
+						"projectId":  agent.ProjectID,
+						"agentCount": 1,
+						"agents": []map[string]any{{
+							"slug":      agent.Slug,
+							"agentId":   agent.ID,
+							"phase":     string(state.PhaseRunning),
+							"activity":  string(state.ActivityIdle),
+							"initRunId": "nonce-redrive-1",
+						}},
+					}},
+				}
+				hbRec2 := doRequest(t, srv, http.MethodPost, "/api/v1/runtime-brokers/"+agent.RuntimeBrokerID+"/heartbeat", freshHB)
+				require.Equal(t, http.StatusOK, hbRec2.Code)
+			}
+
+			require.Eventually(t, func() bool {
+				return len(disp.getCalls()) == 1
+			}, 5*time.Second, 25*time.Millisecond, "held kind=ready message must be redriven once agent becomes ready")
+
+			afterMsg, err := s.GetMessage(ctx, resp.MessageID)
+			require.NoError(t, err)
+			assert.Equal(t, store.MessageDispatchDispatched, afterMsg.DispatchState)
+		})
+	}
+}
+
+func TestBrokerFailureNotReady_HoldsKindReadyAndRedrives(t *testing.T) {
+	srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+	ctx := context.Background()
+	_, err := s.SetAgentRunID(ctx, agent.ID, "run-p2a-not-ready", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityInitializing),
+	}))
+	disp := &wakeRecordingDispatcher{}
+	srv.SetDispatcher(disp)
+
+	// Send an ordinary message to the running (but still initializing) agent so
+	// it is persisted with an authorized sender and dispatched once.
+	sendRec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]any{
+		"message": "hello after not_ready",
+	})
+	require.Equal(t, http.StatusOK, sendRec.Code, "send body: %s", sendRec.Body.String())
+	var sendResp MessageDeliveryResponse
+	require.NoError(t, json.Unmarshal(sendRec.Body.Bytes(), &sendResp))
+	require.NotEmpty(t, sendResp.MessageID)
+	require.Len(t, disp.getCalls(), 1)
+
+	outcome := srv.applyBrokerMessageFailureOutcome(ctx, agent.RuntimeBrokerID, messageDeliveryFailure{
+		MessageID: sendResp.MessageID,
+		AgentID:   agent.ID,
+		ProjectID: agent.ProjectID,
+		Code:      messageFailureCodeAwaitingSession,
+		Reason:    messageFailureReasonNotReady,
+	})
+	assert.Equal(t, brokerFailureHeld, outcome)
+
+	got, err := s.GetMessage(ctx, sendResp.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, got.DispatchState)
+	assert.Equal(t, store.MessageHoldKindReady, got.HoldKind)
+
+	// Mark ready via A1 status report -> redrives once (2nd total dispatch).
+	statusRec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/status", map[string]any{
+		"phase":    string(state.PhaseRunning),
+		"activity": string(state.ActivityIdle),
+	})
+	require.Equal(t, http.StatusOK, statusRec.Code)
+	require.Eventually(t, func() bool {
+		return len(disp.getCalls()) == 2
+	}, 5*time.Second, 25*time.Millisecond)
+}
+
+func TestReadyHold_ExpiresPastDeadlineWithReadyTimeoutReason(t *testing.T) {
+	srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+	ctx := context.Background()
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityInitializing),
+	}))
+
+	past := time.Now().UTC().Add(-time.Minute)
+	msg := &store.Message{
+		ID:            tid("msg-ready-expire-1"),
+		ProjectID:     agent.ProjectID,
+		Sender:        "user:alice",
+		SenderID:      tid("user-alice"),
+		Recipient:     "agent:" + agent.Slug,
+		RecipientID:   agent.ID,
+		AgentID:       agent.ID,
+		Msg:           "expire me",
+		Type:          "instruction",
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldKind:      store.MessageHoldKindReady,
+		HoldUntil:     &past,
+		CreatedAt:     time.Now().UTC().Add(-6 * time.Minute),
+	}
+	require.NoError(t, s.CreateMessage(ctx, msg))
+
+	srv.sweepHeldMessages(ctx)
+
+	got, err := s.GetMessage(ctx, msg.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchFailed, got.DispatchState)
+	require.NotNil(t, got.DispatchFailureReason)
+	assert.Equal(t, holdFailReasonReadyTimeout, *got.DispatchFailureReason)
+}

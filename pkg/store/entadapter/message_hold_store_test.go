@@ -1045,3 +1045,125 @@ func TestMessageHoldStore_HoldTimestampsNormalizedToUTC(t *testing.T) {
 		assert.Equal(t, wantHoldUntil, *cm.HoldUntil)
 	}
 }
+
+// TestMessageHold_ReadyKind_LifecycleAndMultiReplicaLease verifies Phase 2A
+// hold_kind=ready store semantics (ptone/scion#10319):
+//   - HoldMessageAwaitingSession with HoldKind="ready" holds both pending and
+//     dispatched rows without requiring a Conduit no_session proof, stamping
+//     hold_launch_id from the agent's RunID when unset.
+//   - WithClaimHoldKinds isolates kind=ready from kind=session rows.
+//   - ExpireHeldMessagesPastDeadline uses "agent did not become ready" for
+//     kind=ready rows and preserves "agent session did not connect" for NULL.
+//   - Two concurrent replicas racing on the redrive lease claim kind=ready rows
+//     exactly once.
+func TestMessageHold_ReadyKind_LifecycleAndMultiReplicaLease(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+
+	// 1. Hold a pending row with HoldKind=ready (wake timeout path, no proof).
+	mPending := newTestMessage(uuid.NewString(), f.agentID)
+	mPending.ProjectID = f.projectID
+	mPending.Recipient = "agent:cloudrun-agent"
+	mPending.Msg = "ready-pending"
+	mPending.DispatchState = store.MessageDispatchPending
+	mPending.CreatedAt = f.currentTime()
+	require.NoError(t, f.cs.CreateMessage(ctx, mPending))
+	held, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: mPending.ID,
+		AgentID:   f.agentID,
+		HoldTTL:   5 * time.Minute,
+		MaxHeld:   100,
+		HoldKind:  store.MessageHoldKindReady,
+	})
+	require.NoError(t, err)
+	require.True(t, held, "kind=ready must hold a pending row without no_session proof")
+
+	got, err := f.cs.GetMessage(ctx, mPending.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, got.DispatchState)
+	assert.Equal(t, store.MessageHoldKindReady, got.HoldKind)
+	assert.Equal(t, "run-initial", got.HoldLaunchID, "hold_launch_id must be stamped from agent RunID")
+
+	// 2. Hold a dispatched row with HoldKind=session (with proof) alongside it.
+	mSession := f.createDispatchedMsg(t, "session-dispatched", time.Millisecond)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSession.ID, 0)
+	require.NoError(t, err)
+	f.stampNoSession(t, mSession.ID)
+	heldSess, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:   mSession.ID,
+		AgentID:     f.agentID,
+		MaxProofAge: 2 * time.Minute,
+		HoldTTL:     10 * time.Minute,
+		MaxHeld:     100,
+	})
+	require.NoError(t, err)
+	require.True(t, heldSess)
+
+	// 3. Kind-filtered claim: claiming only session returns only mSession;
+	// claiming only ready returns only mPending.
+	// Use two concurrent replicas racing on the redrive lease for kind=ready.
+	var (
+		wg             sync.WaitGroup
+		claimedByOwner [2][]store.Message
+	)
+	owners := [2]string{"replica-ready-a", "replica-ready-b"}
+	for idx, owner := range owners {
+		wg.Add(1)
+		go func(i int, own string) {
+			defer wg.Done()
+			acq, aErr := f.cs.AcquireAgentRedriveLease(ctx, f.agentID, own, time.Minute)
+			if aErr != nil || !acq {
+				return
+			}
+			defer func() { _ = f.cs.ReleaseAgentRedriveLease(ctx, f.agentID, own) }()
+			cCtx := store.WithClaimHoldKinds(store.WithRedriveLeaseOwner(ctx, own), store.MessageHoldKindReady)
+			rows, cErr := f.cs.ClaimHeldMessages(cCtx, f.agentID, 64)
+			if cErr == nil {
+				claimedByOwner[i] = rows
+			}
+		}(idx, owner)
+	}
+	wg.Wait()
+
+	totalReady := len(claimedByOwner[0]) + len(claimedByOwner[1])
+	require.Equal(t, 1, totalReady, "concurrent replicas must claim kind=ready row exactly once")
+	var readyRow store.Message
+	if len(claimedByOwner[0]) == 1 {
+		readyRow = claimedByOwner[0][0]
+	} else {
+		readyRow = claimedByOwner[1][0]
+	}
+	assert.Equal(t, mPending.ID, readyRow.ID)
+	assert.Equal(t, store.MessageHoldKindReady, readyRow.HoldKind)
+
+	// mSession must still be awaiting_session (untouched by kind=ready claim).
+	gotSess, err := f.cs.GetMessage(ctx, mSession.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, gotSess.DispatchState)
+	assert.Equal(t, store.MessageHoldKindSession, gotSess.HoldKind)
+
+	// 4. Past-deadline expiry differentiates kind=ready vs kind=session failure reasons.
+	mReadyExpire := f.createDispatchedMsg(t, "ready-expire", 2*time.Millisecond)
+	heldExpire, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: mReadyExpire.ID,
+		AgentID:   f.agentID,
+		HoldTTL:   5 * time.Minute,
+		MaxHeld:   100,
+		HoldKind:  store.MessageHoldKindReady,
+	})
+	require.NoError(t, err)
+	require.True(t, heldExpire)
+
+	f.advance(11 * time.Minute)
+	expired, err := f.cs.ExpireHeldMessagesPastDeadline(ctx, "agent session did not connect", 100)
+	require.NoError(t, err)
+	require.Len(t, expired, 2)
+
+	reasons := make(map[string]string, len(expired))
+	for _, m := range expired {
+		require.NotNil(t, m.DispatchFailureReason)
+		reasons[m.ID] = *m.DispatchFailureReason
+	}
+	assert.Equal(t, "agent session did not connect", reasons[mSession.ID])
+	assert.Equal(t, store.MessageHoldFailReasonReadyTimeout, reasons[mReadyExpire.ID])
+}

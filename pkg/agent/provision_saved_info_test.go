@@ -181,3 +181,71 @@ func TestUpdateSavedAgentInfoMissingAndMalformed(t *testing.T) {
 		t.Fatal("UpdateAgentDeletedAt() malformed file error = nil, want error")
 	}
 }
+
+// TestRepro9749_StaleActivityClearedOnStartAndAdvance verifies that
+// pre-suspend Activity and InitRunID in agent-info.json are cleared when
+// UpdateAgentConfig transitions to starting/running and when advanceAgentPhase
+// advances starting -> running (ptone/scion#10319, repro 1).
+func TestRepro9749_StaleActivityClearedOnStartAndAdvance(t *testing.T) {
+	projectDir := filepath.Join(t.TempDir(), config.DotScion)
+	agentName := "repro-9749-agent"
+	agentHome := config.GetAgentHomePath(projectDir, agentName)
+	if err := os.MkdirAll(agentHome, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	agentInfoPath := filepath.Join(agentHome, "agent-info.json")
+	seed, err := json.Marshal(api.AgentInfo{
+		Name:      agentName,
+		Phase:     "suspended",
+		Activity:  "idle",
+		InitRunID: "old-nonce-1",
+		Runtime:   "kubernetes",
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	if err := os.WriteFile(agentInfoPath, seed, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	if err := UpdateAgentConfig(agentName, projectDir, "starting", "kubernetes", "default"); err != nil {
+		t.Fatalf("UpdateAgentConfig(starting) error = %v", err)
+	}
+	var afterStart api.AgentInfo
+	raw, err := os.ReadFile(agentInfoPath)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if err := json.Unmarshal(raw, &afterStart); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	if afterStart.Phase != "starting" || afterStart.Activity != "" || afterStart.InitRunID != "" {
+		t.Fatalf("after UpdateAgentConfig(starting): phase=%q activity=%q initRunId=%q, want starting/\"\"/\"\"",
+			afterStart.Phase, afterStart.Activity, afterStart.InitRunID)
+	}
+
+	// Re-seed a stale activity + initRunId in phase=starting to exercise advanceAgentPhase independently.
+	seed2, _ := json.Marshal(api.AgentInfo{
+		Name:      agentName,
+		Phase:     "starting",
+		Activity:  "idle",
+		InitRunID: "old-nonce-2",
+		Runtime:   "kubernetes",
+	})
+	if err := os.WriteFile(agentInfoPath, seed2, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	advanceAgentPhase(agentName, projectDir, "starting", "running")
+	raw, err = os.ReadFile(agentInfoPath)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	var afterAdvance api.AgentInfo
+	if err := json.Unmarshal(raw, &afterAdvance); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	if afterAdvance.Phase != "running" || afterAdvance.Activity != "" || afterAdvance.InitRunID != "" {
+		t.Fatalf("after advanceAgentPhase(starting->running): phase=%q activity=%q initRunId=%q, want running/\"\"/\"\"",
+			afterAdvance.Phase, afterAdvance.Activity, afterAdvance.InitRunID)
+	}
+}
