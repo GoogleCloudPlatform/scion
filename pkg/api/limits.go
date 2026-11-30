@@ -108,6 +108,17 @@ func ValidateCountLimit(key string, p *int) error {
 	return nil
 }
 
+// ValidateDurationLimit rejects a duration string that fails ParseDuration
+// (negative, whitespace-padded, whitespace-only, or malformed). Empty ""
+// (inherit/unset), "0"/"0s" (explicit no limit), and positive Go durations
+// are valid.
+func ValidateDurationLimit(key, s string) error {
+	if _, err := ParseDuration(s); err != nil {
+		return fmt.Errorf("%s must be a non-negative duration (e.g., \"30m\", \"2h\", or \"0\" for no limit): %w", key, err)
+	}
+	return nil
+}
+
 // TurnLimit returns the effective turn limit of c (see CountLimit).
 func (c *ScionConfig) TurnLimit() (n int, limited bool) {
 	if c == nil {

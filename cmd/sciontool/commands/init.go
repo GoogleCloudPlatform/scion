@@ -1426,6 +1426,16 @@ func RunInit(args []string, opts InitRunOptions) int {
 		log.Info("Termination-signal forwarding disabled for this init run; the child will not be stopped on SIGTERM/SIGINT by this code path")
 	}
 
+	// Validate SCION_MAX_DURATION strictly before launching the child process so
+	// invalid, negative, or whitespace-padded values fail closed rather than
+	// silently running without a duration limit.
+	maxDurStr := os.Getenv("SCION_MAX_DURATION")
+	maxDur, hasMaxDur, err := maxDurationLimit(maxDurStr)
+	if err != nil {
+		log.Error("Invalid SCION_MAX_DURATION %q: %v", maxDurStr, err)
+		return 1
+	}
+
 	// Run the child process under supervision
 	// We use a goroutine to allow post-start hooks to run after process starts
 	exitChan := make(chan struct {
@@ -1865,8 +1875,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 
 	// Set up duration timer if max_duration is configured
 	var durationTimer <-chan time.Time
-	maxDurStr := os.Getenv("SCION_MAX_DURATION")
-	if maxDur, ok := maxDurationLimit(maxDurStr); ok {
+	if hasMaxDur {
 		t := time.NewTimer(maxDur)
 		defer t.Stop()
 		durationTimer = t.C
@@ -5456,10 +5465,15 @@ func parseCapBit(statusContent string, bit uint) bool {
 	return false
 }
 
-// maxDurationLimit parses SCION_MAX_DURATION (an agent's max_duration) and
-// reports whether it sets a limit. Empty, unparsable, zero and negative
-// values set none: "0" is how an agent is given no duration limit.
-func maxDurationLimit(s string) (time.Duration, bool) {
-	d := api.ParseDuration(s)
-	return d, d > 0
+// maxDurationLimit strictly parses SCION_MAX_DURATION (an agent's max_duration)
+// via api.ParseDuration and reports whether it sets a positive limit. Empty
+// ("") and explicit zero ("0", "0s") return (0, false, nil); positive durations
+// return (d, true, nil); negative, whitespace-padded, whitespace-only, and
+// malformed values return a non-nil error.
+func maxDurationLimit(s string) (time.Duration, bool, error) {
+	d, err := api.ParseDuration(s)
+	if err != nil {
+		return 0, false, err
+	}
+	return d, d > 0, nil
 }

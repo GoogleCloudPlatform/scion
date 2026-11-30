@@ -171,3 +171,129 @@ func TestStart_UnlimitedDurationReachesContainerEnv(t *testing.T) {
 		})
 	}
 }
+
+// TestStart_InvalidMaxDurationRefused verifies that the broker refuses to
+// launch an agent whose resolved max_duration fails api.ParseDuration (e.g.,
+// from a local template or stored scion-agent.json bypassing the hub) rather
+// than dropping it to unlimited or starting a container that exits at init.
+func TestStart_InvalidMaxDurationRefused(t *testing.T) {
+	for _, bad := range []string{"1d", "90", "bogus", " 5m", "   ", "-5m"} {
+		t.Run(bad, func(t *testing.T) {
+			t.Setenv("SCION_MAX_DURATION", "")
+			tmpDir := t.TempDir()
+			t.Chdir(tmpDir)
+			t.Setenv("HOME", tmpDir)
+
+			globalScionDir := filepath.Join(tmpDir, ".scion")
+			hcDir := filepath.Join(globalScionDir, "harness-configs", "test-harness")
+			require.NoError(t, os.MkdirAll(hcDir, 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte("harness: gemini\nuser: scion\nimage: test-image:latest\n"), 0644))
+			tplDir := filepath.Join(globalScionDir, "templates", "default")
+			require.NoError(t, os.MkdirAll(tplDir, 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(tplDir, "scion-agent.json"), []byte(`{"default_harness_config": "test-harness"}`), 0644))
+			require.NoError(t, os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte("schema_version: \"1\"\nactive_profile: local\nprofiles:\n  local:\n    runtime: docker\n"), 0644))
+
+			projectScionDir := filepath.Join(tmpDir, "project", ".scion")
+			agentDir := filepath.Join(projectScionDir, "agents", "dur-bad")
+			require.NoError(t, os.MkdirAll(filepath.Join(agentDir, "home"), 0755))
+			agentJSON := `{"harness": "generic", "max_duration": "` + bad + `"}`
+			require.NoError(t, os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(agentJSON), 0644))
+
+			ran := false
+			mockRT := &runtime.MockRuntime{
+				ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+				RunFunc: func(_ context.Context, _ runtime.RunConfig) (string, error) {
+					ran = true
+					return "mock-id", nil
+				},
+			}
+			info, err := NewManager(mockRT).Start(context.Background(), api.StartOptions{
+				Name: "dur-bad", ProjectPath: projectScionDir, BrokerMode: true, NoAuth: true,
+			})
+			require.Error(t, err, "expected broker start to refuse invalid max_duration %q", bad)
+			assert.ErrorIs(t, err, ErrInvalidMaxDuration)
+			assert.Nil(t, info, "refused start must not return AgentInfo")
+			assert.False(t, ran, "runtime.Run must not be called for invalid max_duration %q", bad)
+			assert.Contains(t, err.Error(), "max_duration")
+		})
+	}
+}
+
+// TestStart_InvalidMaxDurationFromTemplateAndHubDefault verifies that an
+// invalid max_duration sourced from a template ("1d") or a stored hub
+// default_max_duration ("-5m") is refused with ErrInvalidMaxDuration before
+// runtime.Run is called.
+func TestStart_InvalidMaxDurationFromTemplateAndHubDefault(t *testing.T) {
+	t.Run("template max_duration 1d", func(t *testing.T) {
+		t.Setenv("SCION_MAX_DURATION", "")
+		tmpDir := t.TempDir()
+		t.Chdir(tmpDir)
+		t.Setenv("HOME", tmpDir)
+
+		globalScionDir := filepath.Join(tmpDir, ".scion")
+		hcDir := filepath.Join(globalScionDir, "harness-configs", "test-harness")
+		require.NoError(t, os.MkdirAll(hcDir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte("harness: gemini\nuser: scion\nimage: test-image:latest\n"), 0644))
+		tplDir := filepath.Join(globalScionDir, "templates", "bad-dur-tpl")
+		require.NoError(t, os.MkdirAll(tplDir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(tplDir, "scion-agent.json"), []byte(`{"default_harness_config": "test-harness", "max_duration": "1d"}`), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte("schema_version: \"1\"\nactive_profile: local\nprofiles:\n  local:\n    runtime: docker\n"), 0644))
+
+		projectScionDir := filepath.Join(tmpDir, "project", ".scion")
+		require.NoError(t, os.MkdirAll(projectScionDir, 0755))
+
+		ran := false
+		mockRT := &runtime.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+			RunFunc: func(_ context.Context, _ runtime.RunConfig) (string, error) {
+				ran = true
+				return "mock-id", nil
+			},
+		}
+		info, err := NewManager(mockRT).Start(context.Background(), api.StartOptions{
+			Name: "tpl-bad", Template: "bad-dur-tpl", ProjectPath: projectScionDir, BrokerMode: true, NoAuth: true,
+		})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrInvalidMaxDuration)
+		assert.Nil(t, info)
+		assert.False(t, ran, "runtime.Run must not be called")
+	})
+
+	t.Run("hub default_max_duration -5m", func(t *testing.T) {
+		t.Setenv("SCION_MAX_DURATION", "")
+		tmpDir := t.TempDir()
+		t.Chdir(tmpDir)
+		t.Setenv("HOME", tmpDir)
+
+		globalScionDir := filepath.Join(tmpDir, ".scion")
+		hcDir := filepath.Join(globalScionDir, "harness-configs", "test-harness")
+		require.NoError(t, os.MkdirAll(hcDir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte("harness: gemini\nuser: scion\nimage: test-image:latest\n"), 0644))
+		tplDir := filepath.Join(globalScionDir, "templates", "default")
+		require.NoError(t, os.MkdirAll(tplDir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(tplDir, "scion-agent.json"), []byte(`{"default_harness_config": "test-harness"}`), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte("schema_version: \"1\"\nactive_profile: local\nprofiles:\n  local:\n    runtime: docker\n"), 0644))
+
+		projectScionDir := filepath.Join(tmpDir, "project", ".scion")
+		agentDir := filepath.Join(projectScionDir, "agents", "hub-def-bad")
+		require.NoError(t, os.MkdirAll(filepath.Join(agentDir, "home"), 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(`{"harness": "generic"}`), 0644))
+
+		ran := false
+		mockRT := &runtime.MockRuntime{
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+			RunFunc: func(_ context.Context, _ runtime.RunConfig) (string, error) {
+				ran = true
+				return "mock-id", nil
+			},
+		}
+		ctx := api.ContextWithHubAgentDefaults(context.Background(), &api.HubAgentDefaults{MaxDuration: "-5m"})
+		info, err := NewManager(mockRT).Start(ctx, api.StartOptions{
+			Name: "hub-def-bad", ProjectPath: projectScionDir, BrokerMode: true, NoAuth: true,
+		})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrInvalidMaxDuration)
+		assert.Nil(t, info)
+		assert.False(t, ran, "runtime.Run must not be called")
+	})
+}

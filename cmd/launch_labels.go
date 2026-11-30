@@ -91,6 +91,7 @@ var launchCodeLabels = map[string]string{
 	api.LaunchCodeDispatchFailed:                       "the runtime broker did not accept the launch",
 	api.LaunchCodeBudgetExhausted:                      "the token budget has been exhausted",
 	api.LaunchCodeBudgetUnmeasured:                     "the harness is not measured for token usage under this project's policy",
+	api.LaunchCodeInvalidMaxDuration:                   "invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)",
 }
 
 // launchStepLabel returns the label for a launch step. A step this CLI does

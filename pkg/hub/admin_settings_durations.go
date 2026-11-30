@@ -19,8 +19,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 )
 
@@ -110,7 +110,7 @@ func checkDurationValue(raw json.RawMessage, field, name string) *durationFieldE
 	if err := json.Unmarshal(raw, &v); err != nil || v == "" {
 		return nil
 	}
-	if _, err := time.ParseDuration(v); err != nil {
+	if _, err := api.ParseDuration(v); err != nil {
 		return &durationFieldError{
 			field: field,
 			msg:   fmt.Sprintf("invalid %s %q: %v", name, v, err),

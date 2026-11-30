@@ -197,6 +197,27 @@ func TestClampLimits(t *testing.T) {
 			wantDuration: "1h",
 			wantClamped:  []string{"max_duration"},
 		},
+		{
+			name:         "whitespace-only duration clamped to ceiling",
+			cfg:          api.ScionConfig{MaxDuration: "   "},
+			ceilings:     &api.LimitCeilings{MaxDuration: "1h"},
+			wantDuration: "1h",
+			wantClamped:  []string{"max_duration"},
+		},
+		{
+			name:         "negative duration clamped to ceiling",
+			cfg:          api.ScionConfig{MaxDuration: "-5m"},
+			ceilings:     &api.LimitCeilings{MaxDuration: "1h"},
+			wantDuration: "1h",
+			wantClamped:  []string{"max_duration"},
+		},
+		{
+			name:         "zero-seconds duration clamped to ceiling",
+			cfg:          api.ScionConfig{MaxDuration: "0s"},
+			ceilings:     &api.LimitCeilings{MaxDuration: "1h"},
+			wantDuration: "1h",
+			wantClamped:  []string{"max_duration"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg

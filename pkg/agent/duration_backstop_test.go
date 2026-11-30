@@ -21,6 +21,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
 func TestStart_DurationBackstopGateAndDeadline(t *testing.T) {
@@ -86,11 +87,8 @@ func TestStart_DurationBackstopGateAndDeadline(t *testing.T) {
 		}
 	})
 
-	t.Run("enabled experiment with unlimited, unset, or whitespace-padded max_duration leaves RunDeadline zero", func(t *testing.T) {
-		// Whitespace-padded values like " 5m" are parsed strictly by raw
-		// api.ParseDuration (no TrimSpace) to match sciontool and avoid a
-		// deadline mismatch.
-		for _, maxDur := range []string{"", "0", " 5m"} {
+	t.Run("enabled experiment with unlimited or unset max_duration leaves RunDeadline zero", func(t *testing.T) {
+		for _, maxDur := range []string{"", "0", "0s"} {
 			project, _ := envFixture(t, envSettingsV1)
 			ctx := api.ContextWithHubAgentDefaults(context.Background(), &api.HubAgentDefaults{
 				Experiments: []string{experiments.AgentPolicyDurationBackstop},
@@ -103,6 +101,37 @@ func TestStart_DurationBackstopGateAndDeadline(t *testing.T) {
 			if !rc.RunDeadline.IsZero() || rc.RunDeadlineDuration != 0 || info.EffectiveRunDeadline != "" {
 				t.Errorf("max_duration=%q: expected zero deadline, got deadline=%v dur=%v echo=%q",
 					maxDur, rc.RunDeadline, rc.RunDeadlineDuration, info.EffectiveRunDeadline)
+			}
+		}
+	})
+
+	t.Run("enabled experiment with invalid, negative, or whitespace-padded max_duration refuses start", func(t *testing.T) {
+		for _, maxDur := range []string{"-5m", "bogus", " 5m", "5m ", "   "} {
+			project, _ := envFixture(t, envSettingsV1)
+			ctx := api.ContextWithHubAgentDefaults(context.Background(), &api.HubAgentDefaults{
+				Experiments: []string{experiments.AgentPolicyDurationBackstop},
+			})
+			ran := false
+			rt := &runtime.MockRuntime{
+				NameFunc: func() string { return "docker" },
+				RunFunc: func(_ context.Context, _ runtime.RunConfig) (string, error) {
+					ran = true
+					return "cid", nil
+				},
+			}
+			mgr := NewManager(rt)
+			info, err := mgr.Start(ctx, api.StartOptions{
+				Name:         "test-agent",
+				ProjectPath:  project,
+				BrokerMode:   true,
+				NoAuth:       true,
+				InlineConfig: &api.ScionConfig{MaxDuration: maxDur},
+			})
+			if err == nil {
+				t.Errorf("max_duration=%q: expected Start to refuse invalid duration, got info=%+v", maxDur, info)
+			}
+			if ran {
+				t.Errorf("max_duration=%q: runtime.Run must not be called on refused start", maxDur)
 			}
 		}
 	})

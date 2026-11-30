@@ -76,6 +76,7 @@ func TestLaunchVocabularyValues(t *testing.T) {
 		{LaunchCodePodDisrupted, "pod_disrupted"},
 		{LaunchCodeBudgetExhausted, "budget_exhausted"},
 		{LaunchCodeBudgetUnmeasured, "budget_unmeasured"},
+		{LaunchCodeInvalidMaxDuration, "invalid_max_duration"},
 	} {
 		if c.got != c.want {
 			t.Errorf("constant value %q, want %q", c.got, c.want)

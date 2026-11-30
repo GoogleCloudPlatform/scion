@@ -611,27 +611,31 @@ func TestAgentLimits_CreateFailFastAllLimits(t *testing.T) {
 	setAgentLimitsOpSettings(t, srv, true, `{"max_model_calls":100,"max_duration":"2h"}`)
 
 	for _, tc := range []struct {
-		name      string
-		cfg       map[string]interface{}
-		wantField string
+		name       string
+		cfg        map[string]interface{}
+		wantField  string
+		wantStatus int
+		wantCode   string
 	}{
-		{"model calls over ceiling", map[string]interface{}{"max_model_calls": 101}, "max_model_calls"},
-		{"model calls unlimited 0", map[string]interface{}{"max_model_calls": 0}, "max_model_calls"},
-		{"duration unlimited 0", map[string]interface{}{"max_duration": "0"}, "max_duration"},
-		{"duration over ceiling 9999h", map[string]interface{}{"max_duration": "9999h"}, "max_duration"},
-		{"duration unparsable", map[string]interface{}{"max_duration": "not-a-duration"}, "max_duration"},
-		{"duration negative", map[string]interface{}{"max_duration": "-5m"}, "max_duration"},
-		{"duration leading whitespace", map[string]interface{}{"max_duration": " 5m"}, "max_duration"},
-		{"duration trailing whitespace", map[string]interface{}{"max_duration": "5m "}, "max_duration"},
-		{"duration tab padded", map[string]interface{}{"max_duration": "1h\t"}, "max_duration"},
+		{"model calls over ceiling", map[string]interface{}{"max_model_calls": 101}, "max_model_calls", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"model calls unlimited 0", map[string]interface{}{"max_model_calls": 0}, "max_model_calls", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration unlimited 0", map[string]interface{}{"max_duration": "0"}, "max_duration", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration over ceiling 9999h", map[string]interface{}{"max_duration": "9999h"}, "max_duration", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration zero seconds", map[string]interface{}{"max_duration": "0s"}, "max_duration", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration unparsable", map[string]interface{}{"max_duration": "not-a-duration"}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration negative", map[string]interface{}{"max_duration": "-5m"}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration leading whitespace", map[string]interface{}{"max_duration": " 5m"}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration trailing whitespace", map[string]interface{}{"max_duration": "5m "}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration tab padded", map[string]interface{}{"max_duration": "1h\t"}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration whitespace only", map[string]interface{}{"max_duration": "   "}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", map[string]interface{}{
 				"name":   "refused-" + strings.ReplaceAll(tc.name, " ", "-"),
 				"config": tc.cfg,
 			})
-			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-			assert.Contains(t, rec.Body.String(), ErrCodeLimitExceedsHubCeiling)
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), tc.wantCode)
 			assert.Contains(t, rec.Body.String(), tc.wantField)
 		})
 	}
@@ -679,27 +683,33 @@ func TestAgentLimits_ProjectSettingsPutCeilingsAndUnlimitedAudit(t *testing.T) {
 		return recs
 	}
 
-	// Over-ceiling and unlimited values are refused with 400 limit_exceeds_hub_ceiling.
+	// Over-ceiling and unlimited values are refused with 400 limit_exceeds_hub_ceiling;
+	// invalid duration formats fail format validation first with 422 validation_error.
 	for _, tc := range []struct {
-		name      string
-		body      string
-		wantField string
+		name       string
+		body       string
+		wantField  string
+		wantStatus int
+		wantCode   string
 	}{
-		{"turns over ceiling", `{"defaultMaxTurns":80}`, projectSettingsFieldMaxTurns},
-		{"turns unlimited 0", `{"defaultMaxTurns":0}`, projectSettingsFieldMaxTurns},
-		{"model calls over ceiling", `{"defaultMaxModelCalls":150}`, projectSettingsFieldMaxModelCalls},
-		{"model calls unlimited 0", `{"defaultMaxModelCalls":0}`, projectSettingsFieldMaxModelCalls},
-		{"duration unlimited 0", `{"defaultMaxDuration":"0"}`, projectSettingsFieldMaxDuration},
-		{"duration over ceiling", `{"defaultMaxDuration":"9999h"}`, projectSettingsFieldMaxDuration},
-		{"duration unparsable", `{"defaultMaxDuration":"bogus"}`, projectSettingsFieldMaxDuration},
-		{"duration leading whitespace", `{"defaultMaxDuration":" 5m"}`, projectSettingsFieldMaxDuration},
-		{"duration trailing whitespace", `{"defaultMaxDuration":"5m "}`, projectSettingsFieldMaxDuration},
-		{"duration tab padded", `{"defaultMaxDuration":"1h\t"}`, projectSettingsFieldMaxDuration},
+		{"turns over ceiling", `{"defaultMaxTurns":80}`, projectSettingsFieldMaxTurns, http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"turns unlimited 0", `{"defaultMaxTurns":0}`, projectSettingsFieldMaxTurns, http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"model calls over ceiling", `{"defaultMaxModelCalls":150}`, projectSettingsFieldMaxModelCalls, http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"model calls unlimited 0", `{"defaultMaxModelCalls":0}`, projectSettingsFieldMaxModelCalls, http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration unlimited 0", `{"defaultMaxDuration":"0"}`, projectSettingsFieldMaxDuration, http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration over ceiling", `{"defaultMaxDuration":"9999h"}`, projectSettingsFieldMaxDuration, http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration zero seconds", `{"defaultMaxDuration":"0s"}`, projectSettingsFieldMaxDuration, http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration unparsable", `{"defaultMaxDuration":"bogus"}`, projectSettingsFieldMaxDuration, http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration leading whitespace", `{"defaultMaxDuration":" 5m"}`, projectSettingsFieldMaxDuration, http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration trailing whitespace", `{"defaultMaxDuration":"5m "}`, projectSettingsFieldMaxDuration, http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration tab padded", `{"defaultMaxDuration":"1h\t"}`, projectSettingsFieldMaxDuration, http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration whitespace only", `{"defaultMaxDuration":"   "}`, projectSettingsFieldMaxDuration, http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration negative", `{"defaultMaxDuration":"-5m"}`, projectSettingsFieldMaxDuration, http.StatusUnprocessableEntity, ErrCodeValidationError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := putSettings(tc.body)
-			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-			assert.Contains(t, rec.Body.String(), ErrCodeLimitExceedsHubCeiling)
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), tc.wantCode)
 			assert.Contains(t, rec.Body.String(), tc.wantField)
 		})
 	}
@@ -772,27 +782,31 @@ func TestAgentLimits_AgentPatchCeilings(t *testing.T) {
 	setAgentLimitsOpSettings(t, srv, true, `{"max_turns":50,"max_model_calls":100,"max_duration":"2h"}`)
 
 	for _, tc := range []struct {
-		name      string
-		cfg       map[string]interface{}
-		wantField string
+		name       string
+		cfg        map[string]interface{}
+		wantField  string
+		wantStatus int
+		wantCode   string
 	}{
-		{"turns over ceiling (re-sending stored 100)", map[string]interface{}{"max_turns": 100}, "max_turns"},
-		{"turns unlimited 0", map[string]interface{}{"max_turns": 0}, "max_turns"},
-		{"model calls over ceiling", map[string]interface{}{"max_model_calls": 101}, "max_model_calls"},
-		{"model calls unlimited 0", map[string]interface{}{"max_model_calls": 0}, "max_model_calls"},
-		{"duration unlimited 0", map[string]interface{}{"max_duration": "0"}, "max_duration"},
-		{"duration over ceiling 9999h", map[string]interface{}{"max_duration": "9999h"}, "max_duration"},
-		{"duration unparsable", map[string]interface{}{"max_duration": "bogus"}, "max_duration"},
-		{"duration leading whitespace", map[string]interface{}{"max_duration": " 5m"}, "max_duration"},
-		{"duration trailing whitespace", map[string]interface{}{"max_duration": "5m "}, "max_duration"},
-		{"duration tab padded", map[string]interface{}{"max_duration": "1h\t"}, "max_duration"},
+		{"turns over ceiling (re-sending stored 100)", map[string]interface{}{"max_turns": 100}, "max_turns", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"turns unlimited 0", map[string]interface{}{"max_turns": 0}, "max_turns", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"model calls over ceiling", map[string]interface{}{"max_model_calls": 101}, "max_model_calls", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"model calls unlimited 0", map[string]interface{}{"max_model_calls": 0}, "max_model_calls", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration unlimited 0", map[string]interface{}{"max_duration": "0"}, "max_duration", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration over ceiling 9999h", map[string]interface{}{"max_duration": "9999h"}, "max_duration", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration zero seconds", map[string]interface{}{"max_duration": "0s"}, "max_duration", http.StatusBadRequest, ErrCodeLimitExceedsHubCeiling},
+		{"duration unparsable", map[string]interface{}{"max_duration": "bogus"}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration leading whitespace", map[string]interface{}{"max_duration": " 5m"}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration trailing whitespace", map[string]interface{}{"max_duration": "5m "}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration tab padded", map[string]interface{}{"max_duration": "1h\t"}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
+		{"duration whitespace only", map[string]interface{}{"max_duration": "   "}, "max_duration", http.StatusUnprocessableEntity, ErrCodeValidationError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+agentID, map[string]interface{}{
 				"config": tc.cfg,
 			})
-			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-			assert.Contains(t, rec.Body.String(), ErrCodeLimitExceedsHubCeiling)
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), tc.wantCode)
 			assert.Contains(t, rec.Body.String(), tc.wantField)
 		})
 	}
@@ -842,8 +856,8 @@ func TestAgentLimits_AgentPatchCeilings(t *testing.T) {
 			rec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+agentID, map[string]interface{}{
 				"config": map[string]interface{}{"max_duration": tc.dur},
 			})
-			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-			assert.Contains(t, rec.Body.String(), ErrCodeLimitExceedsHubCeiling)
+			require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), ErrCodeValidationError)
 			assert.Contains(t, rec.Body.String(), "max_duration")
 		})
 	}
@@ -1013,4 +1027,133 @@ func TestPutServerConfigDB_AgentLimitsPaddedDurationRefused_422(t *testing.T) {
 			assert.Equal(t, "", ops.AgentLimits().MaxDuration, "refused PUT must not store padded ceiling")
 		})
 	}
+}
+
+// TestMaxDuration_UnconditionalValidationWithoutCeilings verifies that invalid
+// max_duration / defaultMaxDuration / default_max_duration values are rejected
+// with HTTP 422 validation_error at every hub writer even when no limit ceiling
+// is configured (agent_policy.limit_ceilings off).
+func TestMaxDuration_UnconditionalValidationWithoutCeilings(t *testing.T) {
+	invalidDurations := []string{"1d", "90", "bogus", " 5m", "   ", "-5m"}
+
+	t.Run("agent create and patch", func(t *testing.T) {
+		srv, s, project, _ := setupThinkingLevelDispatch(t)
+		setAgentLimitsOpSettings(t, srv, false, "")
+
+		// Create a valid agent first so we can exercise PATCH against it.
+		createRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", map[string]interface{}{
+			"name":   "valid-duration-agent",
+			"config": map[string]interface{}{"max_duration": "30m"},
+		})
+		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+		var createResp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &createResp))
+		agentID := createResp.Agent.ID
+
+		ag, err := s.GetAgent(context.Background(), agentID)
+		require.NoError(t, err)
+		ag.Phase = string(state.PhaseStopped)
+		if ag.AppliedConfig != nil {
+			ag.AppliedConfig.Harness = "gemini"
+		}
+		require.NoError(t, s.UpdateAgent(context.Background(), ag))
+
+		type errBody struct {
+			Error struct {
+				Code    string                 `json:"code"`
+				Message string                 `json:"message"`
+				Details map[string]interface{} `json:"details"`
+			} `json:"error"`
+		}
+
+		for _, bad := range invalidDurations {
+			t.Run("create/"+bad, func(t *testing.T) {
+				rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", map[string]interface{}{
+					"name":   "bad-dur-create",
+					"config": map[string]interface{}{"max_duration": bad},
+				})
+				require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+				var b errBody
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b))
+				assert.Equal(t, ErrCodeValidationError, b.Error.Code)
+				assert.Equal(t, "max_duration", b.Error.Details["field"])
+			})
+			t.Run("patch/"+bad, func(t *testing.T) {
+				rec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+agentID, map[string]interface{}{
+					"config": map[string]interface{}{"max_duration": bad},
+				})
+				require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+				var b errBody
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b))
+				assert.Equal(t, ErrCodeValidationError, b.Error.Code)
+				assert.Equal(t, "max_duration", b.Error.Details["field"])
+			})
+		}
+	})
+
+	type errBody struct {
+		Error struct {
+			Code    string                 `json:"code"`
+			Message string                 `json:"message"`
+			Details map[string]interface{} `json:"details"`
+		} `json:"error"`
+	}
+
+	t.Run("project settings PUT", func(t *testing.T) {
+		srv, _, project, _ := setupThinkingLevelDispatch(t)
+		setAgentLimitsOpSettings(t, srv, false, "")
+
+		for _, bad := range invalidDurations {
+			t.Run(bad, func(t *testing.T) {
+				bodyBytes, err := json.Marshal(map[string]interface{}{"defaultMaxDuration": bad})
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+project.ID+"/settings", strings.NewReader(string(bodyBytes)))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+testDevToken)
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, req)
+				require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+				var b errBody
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b))
+				assert.Equal(t, ErrCodeValidationError, b.Error.Code)
+				assert.Equal(t, projectSettingsFieldMaxDuration, b.Error.Details["field"])
+			})
+		}
+	})
+
+	t.Run("hub server-config DB PUT", func(t *testing.T) {
+		srv, _, ops := newTestDBServer(t)
+		for _, bad := range invalidDurations {
+			t.Run(bad, func(t *testing.T) {
+				bodyBytes, err := json.Marshal(map[string]interface{}{"default_max_duration": bad})
+				require.NoError(t, err)
+				req := adminRequest(http.MethodPut, "/api/v1/admin/server-config", string(bodyBytes))
+				rr := httptest.NewRecorder()
+				srv.handlePutServerConfigDB(rr, req, ops)
+				require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+				var b errBody
+				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &b))
+				assert.Equal(t, ErrCodeValidationError, b.Error.Code)
+				assert.Equal(t, "default_max_duration", b.Error.Details["field"])
+			})
+		}
+	})
+
+	t.Run("hub server-config file PUT", func(t *testing.T) {
+		srv, _ := testServer(t)
+		for _, bad := range invalidDurations {
+			t.Run(bad, func(t *testing.T) {
+				bodyBytes, err := json.Marshal(map[string]interface{}{"default_max_duration": bad})
+				require.NoError(t, err)
+				req := adminRequest(http.MethodPut, "/api/v1/admin/server-config", string(bodyBytes))
+				rr := httptest.NewRecorder()
+				srv.handlePutServerConfig(rr, req)
+				require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+				var b errBody
+				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &b))
+				assert.Equal(t, ErrCodeValidationError, b.Error.Code)
+				assert.Equal(t, "default_max_duration", b.Error.Details["field"])
+			})
+		}
+	})
 }

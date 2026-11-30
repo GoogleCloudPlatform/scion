@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -83,10 +82,11 @@ type limitCeilingViolation struct {
 }
 
 // validateLimitsAgainstCeilings checks optional count limits and duration
-// against ceilings. Unset values (nil count, empty/whitespace duration) are
-// allowed and will be resolved/filled by lower tiers or the broker. When a
-// ceiling is configured (> 0), explicit 0 / "0" (unlimited), unparsable or
-// non-positive durations, and values above the ceiling are refused.
+// against ceilings. Unset values (nil count, empty "" duration) are allowed
+// and will be resolved/filled by lower tiers or the broker. When a ceiling is
+// configured (> 0), explicit 0 / "0" (unlimited), negative, whitespace-padded
+// or whitespace-only, unparsable durations, and values above the ceiling are
+// refused.
 func validateLimitsAgainstCeilings(
 	turnsField string, maxTurns *int,
 	callsField string, maxModelCalls *int,
@@ -129,30 +129,22 @@ func validateLimitsAgainstCeilings(
 			}
 		}
 	}
-	if ceilingStr := strings.TrimSpace(ceilings.MaxDuration); ceilingStr != "" {
-		if ceilingDur := api.ParseDuration(ceilingStr); ceilingDur > 0 {
-			// Treat as set whenever non-blank, but parse the raw value
-			// untrimmed: sciontool parses SCION_MAX_DURATION with
-			// api.ParseDuration (time.ParseDuration), which returns 0
-			// (no limit) for whitespace-padded strings like " 5m" or "5m ".
-			if strings.TrimSpace(maxDuration) != "" {
-				d := api.ParseDuration(maxDuration)
-				if d <= 0 {
-					return &limitCeilingViolation{
-						Field:     durationField,
-						Ceiling:   ceilingStr,
-						Requested: maxDuration,
-						Message:   fmt.Sprintf("%s (%q) must be a positive duration not exceeding hub ceiling (%s)", durationField, maxDuration, ceilingStr),
-					}
-				}
-				if d > ceilingDur {
-					return &limitCeilingViolation{
-						Field:     durationField,
-						Ceiling:   ceilingStr,
-						Requested: maxDuration,
-						Message:   fmt.Sprintf("%s (%s) exceeds hub ceiling (%s)", durationField, maxDuration, ceilingStr),
-					}
-				}
+	if ceilingDur, err := api.ParseDuration(ceilings.MaxDuration); err == nil && ceilingDur > 0 && maxDuration != "" {
+		d, err := api.ParseDuration(maxDuration)
+		if err != nil || d <= 0 {
+			return &limitCeilingViolation{
+				Field:     durationField,
+				Ceiling:   ceilings.MaxDuration,
+				Requested: maxDuration,
+				Message:   fmt.Sprintf("%s (%q) must be a positive duration not exceeding hub ceiling (%s)", durationField, maxDuration, ceilings.MaxDuration),
+			}
+		}
+		if d > ceilingDur {
+			return &limitCeilingViolation{
+				Field:     durationField,
+				Ceiling:   ceilings.MaxDuration,
+				Requested: maxDuration,
+				Message:   fmt.Sprintf("%s (%s) exceeds hub ceiling (%s)", durationField, maxDuration, ceilings.MaxDuration),
 			}
 		}
 	}

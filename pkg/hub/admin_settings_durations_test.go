@@ -129,7 +129,7 @@ func TestPutServerConfigDB_DurationSettingsValidated(t *testing.T) {
 				t.Fatalf("stored %s = %q, want 45m", tc.key, got)
 			}
 
-			for _, bad := range []string{`"abc"`, `"30"`, `"1hour"`} {
+			for _, bad := range []string{`"abc"`, `"30"`, `"1hour"`, `"-5m"`, `" 5m"`, `"   "`} {
 				rr := putStartClaimConfigDB(t, srv, ops, tc.body(bad))
 				if rr.Code != http.StatusUnprocessableEntity {
 					t.Fatalf("%s: status %d, want 422: %s", bad, rr.Code, rr.Body.String())
@@ -244,7 +244,7 @@ func TestPutServerConfigDB_NestedDurationSettingsValidated(t *testing.T) {
 				t.Fatalf("stored %s = %q, want 45m", tc.field, got)
 			}
 
-			for _, bad := range []string{`"abc"`, `"30"`, `"1hour"`} {
+			for _, bad := range []string{`"abc"`, `"30"`, `"1hour"`, `"-5m"`, `" 5m"`, `"   "`} {
 				rr := putStartClaimConfigDB(t, srv, ops, tc.body(bad))
 				if rr.Code != http.StatusUnprocessableEntity {
 					t.Fatalf("%s: status %d, want 422: %s", bad, rr.Code, rr.Body.String())

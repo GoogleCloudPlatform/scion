@@ -100,6 +100,8 @@ export const LAUNCH_CODE_LABELS: Readonly<Record<string, string>> = {
   dispatch_failed: 'the runtime broker did not accept the launch',
   budget_exhausted: 'the token budget has been exhausted',
   budget_unmeasured: "the harness is not measured for token usage under this project's policy",
+  invalid_max_duration:
+    'invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)',
 };
 
 function fallbackLabel(key: string): string {

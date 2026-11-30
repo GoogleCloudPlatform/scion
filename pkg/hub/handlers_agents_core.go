@@ -2710,7 +2710,9 @@ func (s *Server) createAgentInProject(
 			return
 		}
 	}
-	// A count limit is unset, 0 (no limit) or positive (ptone/scion#5605).
+	// Count limits are unset, 0 (no limit) or positive (ptone/scion#5605), and
+	// max_duration must parse strictly as a non-negative duration ("" or "0"
+	// for unset/no limit) whether or not a hub ceiling is configured.
 	if req.Config != nil {
 		issues := map[string]interface{}{}
 		if err := api.ValidateCountLimit("max_turns", req.Config.MaxTurns); err != nil {
@@ -2721,6 +2723,13 @@ func (s *Server) createAgentInProject(
 		}
 		if len(issues) > 0 {
 			ValidationError(w, "Config contains invalid count limits", map[string]interface{}{"fields": issues})
+			return
+		}
+		if err := api.ValidateDurationLimit("max_duration", req.Config.MaxDuration); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), map[string]interface{}{
+				"field":  "max_duration",
+				"fields": map[string]interface{}{"max_duration": err.Error()},
+			})
 			return
 		}
 		if ceilings := s.agentLimitCeilings(); !ceilings.IsEmpty() {

@@ -99,3 +99,16 @@ func TestCountLimitHelpers(t *testing.T) {
 		t.Errorf("ModelCallLimit = %d, %v", n, ok)
 	}
 }
+
+func TestValidateDurationLimit(t *testing.T) {
+	for _, valid := range []string{"", "0", "0s", "90s", "30m", "2h", "1h30m", "500ms"} {
+		if err := ValidateDurationLimit("max_duration", valid); err != nil {
+			t.Errorf("ValidateDurationLimit(%q): unexpected error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"1d", "90", "bogus", " 5m", "5m ", "1h\t", "   ", "-5m"} {
+		if err := ValidateDurationLimit("max_duration", invalid); err == nil {
+			t.Errorf("ValidateDurationLimit(%q): want error, got nil", invalid)
+		}
+	}
+}

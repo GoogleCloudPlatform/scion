@@ -17,6 +17,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,6 +26,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
+
+// ErrInvalidMaxDuration is returned by Manager.Start when the agent's resolved
+// max_duration (or SCION_MAX_DURATION env override) fails api.ParseDuration.
+// The Runtime Broker maps it to api.LaunchCodeInvalidMaxDuration so clients
+// receive an actionable launch failure rather than generic runtime_error.
+var ErrInvalidMaxDuration = errors.New("invalid max_duration")
 
 // Agent limits in the persisted agent config (ptone/scion#623).
 //
@@ -155,8 +162,8 @@ func effectiveLimitsFromConfig(cfg *api.ScionConfig) (maxTurns, maxModelCalls in
 	if n, ok := cfg.ModelCallLimit(); ok {
 		maxModelCalls = n
 	}
-	if d := strings.TrimSpace(cfg.MaxDuration); d != "" && api.ParseDuration(d) > 0 {
-		maxDuration = d
+	if d, err := api.ParseDuration(cfg.MaxDuration); err == nil && d > 0 {
+		maxDuration = cfg.MaxDuration
 	}
 	return maxTurns, maxModelCalls, maxDuration
 }

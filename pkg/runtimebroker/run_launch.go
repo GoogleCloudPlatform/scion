@@ -973,6 +973,7 @@ var launchFailureText = map[string]string{
 	api.LaunchCodeTelemetryEnforcementUnsupported: "the runtime broker does not support enforced telemetry; upgrade the broker",
 	api.LaunchCodeBudgetExhausted:                 "the token budget has been exhausted",
 	api.LaunchCodeBudgetUnmeasured:                "the harness is not measured for token usage under this project's policy",
+	api.LaunchCodeInvalidMaxDuration:              "invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)",
 }
 
 // maxLaunchReasonLen bounds the runtime reason a failure message carries.
@@ -1140,6 +1141,8 @@ func classifyStartErrorCode(err error, templateSlug, op string) (code, message s
 		// The same code and text the synchronous create gives; err names
 		// the mount point and is logged by runLaunch.
 		return ErrCodeProjectStorageUnavailable, projectShareNotMountedText(err)
+	case errors.Is(err, agent.ErrInvalidMaxDuration):
+		return api.LaunchCodeInvalidMaxDuration, launchFailureText[api.LaunchCodeInvalidMaxDuration]
 	default:
 		return "", ""
 	}
