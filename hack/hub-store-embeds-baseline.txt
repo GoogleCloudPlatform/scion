@@ -180,6 +180,7 @@ pkg/hub/gcs_link_sa_use_test.go | 1
 pkg/hub/gcs_link_test.go | 2
 pkg/hub/ge_helpers_test.go | 1
 pkg/hub/github_app_association_authz_test.go | 1
+pkg/hub/github_app_lifecycle_test.go | 2
 pkg/hub/github_app_repo_routing_test.go | 1
 pkg/hub/github_credential_test.go | 1
 pkg/hub/github_token_delivery_test.go | 1
@@ -223,7 +224,6 @@ pkg/hub/handlers_gcp_identity_admissibility_test.go | 2
 pkg/hub/handlers_gcp_identity_mint_authority_test.go | 1
 pkg/hub/handlers_gcp_identity_mint_authz_test.go | 1
 pkg/hub/handlers_github_app_setup_test.go | 1
-pkg/hub/handlers_github_app_webhook_test.go | 2
 pkg/hub/handlers_groups_member_lookup_error_test.go | 1
 pkg/hub/handlers_groups_parent_authz_test.go | 3
 pkg/hub/handlers_groups_project_read_test.go | 1
