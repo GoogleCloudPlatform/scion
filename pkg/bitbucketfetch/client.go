@@ -530,24 +530,9 @@ func (c *Client) ListTree(ctx context.Context, s scmfetch.Source, commitSHA stri
 		}
 		visited[nextURL] = struct{}{}
 
-		body, hdr, reqErr := c.doJSONWithHeader(ctx, nextURL, repoSlug, cred, maxAPIResponseBytes)
+		body, reqErr := c.doTreePageJSON(ctx, nextURL, repoSlug, cred, subPath != "")
 		if reqErr != nil {
 			return scmfetch.Tree{}, reqErr
-		}
-		// Bitbucket returns raw file bytes (non-JSON Content-Type) when src/{sha}/{path}
-		// points to a regular file rather than a directory.
-		if hdr != nil {
-			ct := strings.ToLower(strings.TrimSpace(hdr.Get("Content-Type")))
-			if ct != "" && !strings.Contains(ct, "json") {
-				return scmfetch.Tree{}, &scmfetch.Error{
-					Kind:     scmfetch.KindNotFound,
-					Provider: scm.Bitbucket,
-					Status:   http.StatusNotFound,
-					Repo:     repoSlug,
-					CredKind: cred.Kind,
-					Hint:     "source path is not a directory",
-				}
-			}
 		}
 		var resp bitbucketSrcPage
 		if decErr := json.Unmarshal(body, &resp); decErr != nil {
@@ -818,6 +803,46 @@ func (c *Client) FetchFolder(ctx context.Context, s scmfetch.Source, cred scmfet
 		Skipped:   res.Skipped,
 		Strategy:  scmfetch.StrategyTarball,
 	}, nil
+}
+
+func (c *Client) doTreePageJSON(ctx context.Context, rawURL, repo string, cred scmfetch.Credential, hasSubPath bool) ([]byte, error) {
+	hdr := http.Header{"Accept": {"application/json"}}
+	resp, err := c.doAPI(ctx, scmfetch.Request{URL: rawURL, Header: hdr, MaxBytes: maxAPIResponseBytes}, repo, cred)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	// Bitbucket serves raw file bytes (with a non-JSON Content-Type such as
+	// text/plain or text/html) when src/{sha}/{path} names a regular file
+	// instead of a directory. Check Content-Type before reading the body or
+	// sniffing for HTML sign-in pages so an .html file reports KindNotFound
+	// rather than KindAuthRejected.
+	if hasSubPath && resp.Header != nil {
+		ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+		if ct != "" && !strings.Contains(ct, "json") {
+			return nil, &scmfetch.Error{
+				Kind:     scmfetch.KindNotFound,
+				Provider: scm.Bitbucket,
+				Status:   http.StatusNotFound,
+				Repo:     repo,
+				CredKind: cred.Kind,
+				Hint:     "source path is not a directory",
+			}
+		}
+	}
+
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes+1))
+	if readErr != nil {
+		return nil, ClassifyRemoteFetchError(readErr, repo, cred, c.clock())
+	}
+	if int64(len(body)) > maxAPIResponseBytes {
+		return nil, &scmfetch.Error{Kind: scmfetch.KindTooLarge, Provider: scm.Bitbucket, Repo: repo, CredKind: cred.Kind, Hint: "API response exceeds limit"}
+	}
+	if !hasSubPath && isHTMLResponse(resp.Header, body) {
+		return nil, ClassifyStatus(resp.Status, resp.Header, body, repo, cred, c.clock())
+	}
+	return body, nil
 }
 
 func (c *Client) doJSON(ctx context.Context, rawURL, repo string, cred scmfetch.Credential, maxBytes int64) ([]byte, error) {

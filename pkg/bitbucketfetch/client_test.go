@@ -201,6 +201,62 @@ func TestResolveRef(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit slashed ref prefers branch over tag when tag arrives first", func(t *testing.T) {
+		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
+			if host == "api.bitbucket.org" && strings.HasSuffix(r.URL.Path, "/refs") {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"values": []map[string]any{
+						{"type": "tag", "name": "release/v1", "target": map[string]any{"hash": testSHA3}},
+						{"type": "branch", "name": "release/v1", "target": map[string]any{"hash": testSHA2}},
+					},
+				})
+				return true
+			}
+			return false
+		})
+		defer fake.SetOverride(nil)
+
+		src := scmfetch.Source{
+			Repo: scm.Repo{Provider: scm.Bitbucket, Host: "bitbucket.org", Path: scm.RepoPath{"myws", "myrepo"}},
+			Ref:  "release/v1",
+			Path: "templates/foo",
+		}
+		res, _, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
+		if err != nil {
+			t.Fatalf("ResolveRef err = %v", err)
+		}
+		if res.CommitSHA != testSHA2 || res.Kind != scmfetch.RefBranch {
+			t.Errorf("res = %+v, want sha=%s kind=branch", res, testSHA2)
+		}
+	})
+
+	t.Run("disambiguateRef ignores non-prefix ref names with more segments", func(t *testing.T) {
+		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
+			if host == "api.bitbucket.org" && strings.HasSuffix(r.URL.Path, "/refs") {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"values": []map[string]any{
+						{"type": "branch", "name": "other/v1/extra", "target": map[string]any{"hash": testSHA3}},
+						{"type": "branch", "name": "release/v1", "target": map[string]any{"hash": testSHA2}},
+					},
+				})
+				return true
+			}
+			return false
+		})
+		defer fake.SetOverride(nil)
+
+		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/myrepo/src/release/v1/templates/foo")
+		res, resolved, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
+		if err != nil {
+			t.Fatalf("ResolveRef err = %v", err)
+		}
+		if res.CommitSHA != testSHA2 || resolved.Ref != "release/v1" || resolved.Path != "templates/foo" {
+			t.Errorf("got (%+v, %+v), want sha=%s ref=release/v1 path=templates/foo", res, resolved, testSHA2)
+		}
+	})
+
 	t.Run("explicit slashed ref filters non-exact matches client-side", func(t *testing.T) {
 		// Add a longer branch that contains "release/v1" as a substring; bitbucketfake
 		// returns both for single-term name="release/v1", so the client must filter.
@@ -429,6 +485,56 @@ func TestListTree(t *testing.T) {
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindNotFound {
 			t.Errorf("file-as-dir err = %v, want KindNotFound", err)
+		}
+	})
+
+	t.Run("HTML file path passed to ListTree returns KindNotFound not KindAuthRejected", func(t *testing.T) {
+		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
+			if host == "api.bitbucket.org" && strings.HasSuffix(r.URL.Path, "/tmpl/index.html") {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("<!DOCTYPE html><html><body>Hello</body></html>"))
+				return true
+			}
+			return false
+		})
+		defer fake.SetOverride(nil)
+
+		htmlSrc, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/myrepo/src/" + testSHA1 + "/tmpl/index.html")
+		_, err := client.ListTree(ctx, htmlSrc, testSHA1, scmfetch.Credential{}, scmfetch.ImportHostedLimits())
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindNotFound {
+			t.Errorf("HTML file-as-dir err = %v, want KindNotFound", err)
+		}
+	})
+
+	t.Run("tree pagination page cap fails fast with KindTooLarge", func(t *testing.T) {
+		ctxDL, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+
+		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
+			if host == "api.bitbucket.org" && strings.Contains(r.URL.Path, "/src/") {
+				p := 1
+				if raw := r.URL.Query().Get("page"); raw != "" {
+					_, _ = fmt.Sscanf(raw, "%d", &p)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"next": fmt.Sprintf("https://api.bitbucket.org%s?max_depth=100&pagelen=100&page=%d", r.URL.Path, p+1),
+					"values": []map[string]any{
+						{"type": "commit_file", "path": fmt.Sprintf("tmpl/f%04d.txt", p), "size": 1},
+					},
+				})
+				return true
+			}
+			return false
+		})
+		defer fake.SetOverride(nil)
+
+		_, err := client.ListTree(ctxDL, src, testSHA1, scmfetch.Credential{}, scmfetch.ImportHostedLimits())
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindTooLarge {
+			t.Fatalf("tree page cap err = %v, want KindTooLarge", err)
 		}
 	})
 }
@@ -667,7 +773,7 @@ func TestFetchFolder(t *testing.T) {
 		}
 	})
 
-	t.Run("tarball PAX commit SHA mismatch fails with KindUpstream", func(t *testing.T) {
+	t.Run("tarball PAX commit SHA mismatch fails with KindUpstream and cleans written files", func(t *testing.T) {
 		paxRepo := bitbucketfake.NewRepo("myws", "badpax")
 		pc := paxRepo.AddCommit(testSHA2, map[string][]byte{"a.txt": []byte("data")})
 		wrongPAX := testSHA3
@@ -678,6 +784,7 @@ func TestFetchFolder(t *testing.T) {
 		dir := t.TempDir()
 		root, _ := os.OpenRoot(dir)
 		defer func() { _ = root.Close() }()
+		_ = root.WriteFile("preexisting.txt", []byte("keep"), 0o644)
 
 		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/badpax/src/main")
 		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, tarballLim())
@@ -685,9 +792,15 @@ func TestFetchFolder(t *testing.T) {
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
 			t.Fatalf("err = %v, want KindUpstream", err)
 		}
+		if _, err := root.Stat("a.txt"); !os.IsNotExist(err) {
+			t.Errorf("a.txt should have been cleaned up after PAX mismatch")
+		}
+		if _, err := root.Stat("preexisting.txt"); err != nil {
+			t.Errorf("preexisting.txt must be preserved: %v", err)
+		}
 	})
 
-	t.Run("tarball file size mismatch against listing fails with KindUpstream", func(t *testing.T) {
+	t.Run("tarball file size mismatch against listing fails with KindUpstream and cleans written files", func(t *testing.T) {
 		szRepo := bitbucketfake.NewRepo("myws", "badsz")
 		sc := szRepo.AddCommit(testSHA2, map[string][]byte{"a.txt": []byte("hello")})
 		fe := sc.Files["a.txt"]
@@ -699,12 +812,19 @@ func TestFetchFolder(t *testing.T) {
 		dir := t.TempDir()
 		root, _ := os.OpenRoot(dir)
 		defer func() { _ = root.Close() }()
+		_ = root.WriteFile("preexisting.txt", []byte("keep"), 0o644)
 
 		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/badsz/src/main")
 		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, tarballLim())
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
 			t.Fatalf("err = %v, want KindUpstream", err)
+		}
+		if _, err := root.Stat("a.txt"); !os.IsNotExist(err) {
+			t.Errorf("a.txt should have been cleaned up after size mismatch")
+		}
+		if _, err := root.Stat("preexisting.txt"); err != nil {
+			t.Errorf("preexisting.txt must be preserved: %v", err)
 		}
 	})
 
