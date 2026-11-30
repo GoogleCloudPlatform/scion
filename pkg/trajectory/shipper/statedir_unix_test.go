@@ -29,6 +29,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// unchownedSentinelUID is returned by simulatedUIDFS for any path that was
+// neither explicitly assigned an owner, created via a tracked seam, nor
+// chowned. Using a distinct sentinel that cannot equal root (0), homeUID, or
+// the test process's euid ensures cross-UID tests fail if production code
+// omits an fchown on a newly created file.
+const unchownedSentinelUID uint32 = 0x7FFFFFFE
+
+type simInodeKey struct {
+	dev uint64
+	ino uint64
+}
+
 // simulatedUIDFS tracks simulated per-path ownership across root (0) and
 // non-root (homeUID) callers so cross-UID sharing and chown behavior can be
 // verified deterministically without requiring real root privileges.
@@ -36,22 +48,29 @@ type simulatedUIDFS struct {
 	mu           sync.Mutex
 	euid         int
 	owners       map[string]uint32
+	inodeOwners  map[simInodeKey]uint32
 	chownedPaths map[string]uint32
 }
 
 func installSimulatedUIDFS(t *testing.T, homeDir string, homeUID uint32, initialEUID int) *simulatedUIDFS {
 	t.Helper()
+	if unchownedSentinelUID == homeUID || int(unchownedSentinelUID) == initialEUID || int(unchownedSentinelUID) == os.Geteuid() {
+		t.Fatalf("unchownedSentinelUID (%d) collided with test UIDs (homeUID=%d initialEUID=%d processEUID=%d)",
+			unchownedSentinelUID, homeUID, initialEUID, os.Geteuid())
+	}
 	sim := &simulatedUIDFS{
 		euid: initialEUID,
 		owners: map[string]uint32{
 			homeDir: homeUID,
 		},
+		inodeOwners:  make(map[simInodeKey]uint32),
 		chownedPaths: make(map[string]uint32),
 	}
 
 	origEUID := geteuidFn
 	origStat := statOwnerFn
 	origFchown := fchownFD
+	origMkdirat := mkdiratFD
 	origRenameat := renameatFD
 
 	geteuidFn = func() int {
@@ -59,23 +78,43 @@ func installSimulatedUIDFS(t *testing.T, homeDir string, homeUID uint32, initial
 		defer sim.mu.Unlock()
 		return sim.euid
 	}
-	statOwnerFn = func(path string, _ *unix.Stat_t) (uint32, uint32) {
+	statOwnerFn = func(path string, st *unix.Stat_t) (uint32, uint32) {
 		sim.mu.Lock()
 		defer sim.mu.Unlock()
 		if uid, ok := sim.owners[path]; ok {
 			return uid, uid
 		}
-		// Record the creating euid on first observation so later euid switches
-		// cannot rewrite ownership of an un-chowned path.
-		uid := uint32(sim.euid)
-		sim.owners[path] = uid
-		return uid, uid
+		if st != nil {
+			if uid, ok := sim.inodeOwners[simInodeKey{dev: uint64(st.Dev), ino: uint64(st.Ino)}]; ok {
+				return uid, uid
+			}
+		}
+		// Never attribute an unknown/un-chowned path to the current observer's
+		// euid; return a distinct sentinel UID so missing chowns fail ownership
+		// checks instead of appearing owned by the caller.
+		return unchownedSentinelUID, unchownedSentinelUID
 	}
-	fchownFD = func(_ int, uid, _ int, displayPath string) error {
+	fchownFD = func(fd int, uid, _ int, displayPath string) error {
 		sim.mu.Lock()
 		defer sim.mu.Unlock()
 		sim.owners[displayPath] = uint32(uid)
 		sim.chownedPaths[displayPath] = uint32(uid)
+		var st unix.Stat_t
+		if fd >= 0 && unix.Fstat(fd, &st) == nil {
+			sim.inodeOwners[simInodeKey{dev: uint64(st.Dev), ino: uint64(st.Ino)}] = uint32(uid)
+		}
+		return nil
+	}
+	mkdiratFD = func(dirfd int, path string, mode uint32) error {
+		if err := unix.Mkdirat(dirfd, path, mode); err != nil {
+			return err
+		}
+		var st unix.Stat_t
+		if err := unix.Fstatat(dirfd, path, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+			sim.mu.Lock()
+			sim.inodeOwners[simInodeKey{dev: uint64(st.Dev), ino: uint64(st.Ino)}] = uint32(sim.euid)
+			sim.mu.Unlock()
+		}
 		return nil
 	}
 	renameatFD = func(olddirfd int, oldpath string, newdirfd int, newpath string, oldDisplay, newDisplay string) error {
@@ -97,6 +136,7 @@ func installSimulatedUIDFS(t *testing.T, homeDir string, homeUID uint32, initial
 		geteuidFn = origEUID
 		statOwnerFn = origStat
 		fchownFD = origFchown
+		mkdiratFD = origMkdirat
 		renameatFD = origRenameat
 	})
 	return sim
@@ -112,6 +152,55 @@ func (s *simulatedUIDFS) setOwner(path string, uid uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.owners[path] = uid
+}
+
+func TestSimulatedUIDFS_UnchownedFileReturnsSentinel(t *testing.T) {
+	const homeUID uint32 = 1000
+	home := t.TempDir()
+	sim := installSimulatedUIDFS(t, home, homeUID, 0)
+
+	untracked := filepath.Join(home, "never-chowned.lock")
+	if uid, gid := statOwnerFn(untracked, nil); uid != unchownedSentinelUID || gid != unchownedSentinelUID {
+		t.Fatalf("untracked path as euid=0: got (%d,%d), want sentinel %d", uid, gid, unchownedSentinelUID)
+	}
+
+	// Switching to homeUID must still report the sentinel, never homeUID.
+	sim.setEUID(int(homeUID))
+	if uid, gid := statOwnerFn(untracked, nil); uid != unchownedSentinelUID || gid != unchownedSentinelUID {
+		t.Fatalf("untracked path as euid=%d: got (%d,%d), want sentinel %d", homeUID, uid, gid, unchownedSentinelUID)
+	}
+	if unchownedSentinelUID == 0 || unchownedSentinelUID == homeUID || int(unchownedSentinelUID) == os.Geteuid() {
+		t.Fatalf("sentinel %d must not equal 0, homeUID=%d, or process euid=%d", unchownedSentinelUID, homeUID, os.Geteuid())
+	}
+
+	// Once chowned, statOwnerFn reflects the target UID.
+	if err := fchownFD(-1, int(homeUID), int(homeUID), untracked); err != nil {
+		t.Fatalf("fchownFD: %v", err)
+	}
+	if uid, _ := statOwnerFn(untracked, nil); uid != homeUID {
+		t.Fatalf("after fchownFD: got uid=%d, want %d", uid, homeUID)
+	}
+
+	// A directory created via mkdiratFD as root retains owner 0 after euid switch
+	// until explicitly chowned.
+	sim.setEUID(0)
+	homeFD, err := unix.Open(home, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open home: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Close(homeFD) })
+	if err := mkdiratFD(homeFD, "root-dir", 0o700); err != nil {
+		t.Fatalf("mkdiratFD: %v", err)
+	}
+	dirPath := filepath.Join(home, "root-dir")
+	var st unix.Stat_t
+	if err := unix.Stat(dirPath, &st); err != nil {
+		t.Fatalf("stat root-dir: %v", err)
+	}
+	sim.setEUID(int(homeUID))
+	if uid, _ := statOwnerFn(dirPath, &st); uid != 0 {
+		t.Fatalf("mkdiratFD dir after euid switch: got uid=%d, want 0", uid)
+	}
 }
 
 func TestCrossUIDStateSharingRootAndHomeOwner(t *testing.T) {
@@ -241,6 +330,10 @@ func TestCrossUIDStateSharingRootAndHomeOwner(t *testing.T) {
 		if _, err := sAgent.Baseline(context.Background()); err != nil {
 			t.Fatalf("Baseline as home owner: %v", err)
 		}
+		// Non-root Baseline creates state.lock via unix.Openat (not a seam) and
+		// legitimately does not call fchownFD; record its creating UID in the
+		// simulated FS so subsequent opens do not see unchownedSentinelUID.
+		sim.setOwner(LockPath(home), homeUID)
 		line2 := "{\"seq\":2}\n"
 		f, err := os.OpenFile(artPath, os.O_WRONLY|os.O_APPEND, 0)
 		if err != nil {
