@@ -41,6 +41,7 @@ On Cloud Run gen2, in-memory `empty_dir` volumes count against the container mem
 
 - Each run is isolated in a `--single-run` child worker (`RLIMIT_AS=6144 MiB` virtual, `GOMEMLIMIT=768MiB`) that spawns the harness converter subprocess (`RLIMIT_AS=4096 MiB` virtual, `GOMEMLIMIT=768MiB`).
 - Per-run spooled files under `--work-dir` are deleted immediately after each run completes.
+- **Spool mode (`spool_mode`):** on Linux, per-run output spools under `--work-dir` use `O_TMPFILE` (`spool_mode=o_tmpfile`) when the backing filesystem supports it (`tmpfs`, `ext4`, `xfs` — including Cloud Run gen2 in-memory `empty_dir` volumes), and fall back to create-then-unlink (`spool_mode=create_unlink`) on filesystems such as `overlayfs` (for example a default container `/tmp`). Each run logs and reports its active `spool_mode`, and read-back always verifies parent-held byte counts and SHA-256 digests regardless of mode.
 - Discovery streams per project and per run in storage lexical full-path order (GCS order), so parent memory stays bounded regardless of hub history. When `--max-runs N` is set, the job processes the first `N` eligible runs in that lexical order.
 
 ### Platform Process Bounds
