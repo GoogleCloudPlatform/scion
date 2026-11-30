@@ -38,6 +38,7 @@ leaf        trigger/jira            # imports trigger/source
 leaf        trigger/source          # imports hubfire
 leaf        unitdrift               # imported by maintenance
 
+area        authz/accessconstraint
 area        maintenance
 area        oidckeys
 area        trigger                 # imports apierr, hubfire, trigger/source

@@ -45,7 +45,7 @@ func auditTestSetupWithEvents(t *testing.T) (*GovernanceService, *PreviewService
 	t.Helper()
 	gs, ps, authz, s := auditTestSetup(t)
 	eventBus := NewInvalidationEventBus(slog.Default())
-	gs.eventBus = eventBus
+	gs.SetEventBus(eventBus)
 	return gs, ps, authz, s, eventBus
 }
 
@@ -114,7 +114,7 @@ func TestAudit_RedactionNoSensitiveData(t *testing.T) {
 	gs, ps, _, s := auditTestSetup(t)
 	ctx := context.Background()
 	capture := auditevent.NewCaptureSink()
-	gs.auditSink = capture
+	gs.SetAuditSink(capture)
 
 	adminID := govSeedAdminUser(t, s, "redact-admin")
 	actor := PrincipalContext{Kind: "user", ID: adminID}
@@ -256,8 +256,8 @@ func TestRecovery_SQLiteExclusiveLock(t *testing.T) {
 	rs := NewRecoveryService(s, nil, slog.Default())
 
 	// First recovery should succeed.
-	assert.True(t, rs.recoveryLock.TryAcquire(adminID))
-	rs.recoveryLock.Release()
+	assert.True(t, rs.RecoveryLock().TryAcquire(adminID))
+	rs.RecoveryLock().Release()
 
 	// Running DisableAll acquires and releases the lock.
 	result, err := rs.DisableAll(ctx, pvTestActor(adminID))
@@ -265,7 +265,7 @@ func TestRecovery_SQLiteExclusiveLock(t *testing.T) {
 	assert.Equal(t, 0, result.DisabledCount) // No constraints to disable.
 
 	// Lock should be released after DisableAll completes.
-	assert.False(t, rs.recoveryLock.IsHeld())
+	assert.False(t, rs.RecoveryLock().IsHeld())
 }
 
 // ---------------------------------------------------------------------------
@@ -481,7 +481,7 @@ func TestCapabilities_AdminHasFullCapabilities(t *testing.T) {
 	adminID := govSeedAdminUser(t, s, "caps-admin")
 	actor := PrincipalContext{Kind: "user", ID: adminID}
 
-	cs := NewCapabilitiesService(s, authz, slog.Default())
+	cs := NewCapabilitiesService(s, newAccessConstraintPermissionSource(authz), slog.Default())
 
 	caps, err := cs.ComputeCapabilities(ctx, actor, "system", "")
 	require.NoError(t, err)
@@ -502,7 +502,7 @@ func TestCapabilities_NonAdminHasNoMutationCapabilities(t *testing.T) {
 	userID := govSeedNonAdminUser(t, s, "caps-nonadmin")
 	actor := PrincipalContext{Kind: "user", ID: userID}
 
-	cs := NewCapabilitiesService(s, authz, slog.Default())
+	cs := NewCapabilitiesService(s, newAccessConstraintPermissionSource(authz), slog.Default())
 
 	caps, err := cs.ComputeCapabilities(ctx, actor, "system", "")
 	require.NoError(t, err)
@@ -541,7 +541,7 @@ func TestCapabilities_DisabledConstraintBlocksMutation(t *testing.T) {
 	err = s.DisableAccessConstraint(ctx, created.ID)
 	require.NoError(t, err)
 
-	cs := NewCapabilitiesService(s, authz, slog.Default())
+	cs := NewCapabilitiesService(s, newAccessConstraintPermissionSource(authz), slog.Default())
 	caps, err := cs.ComputeResourceCapabilities(ctx, actor, created.ID)
 	require.NoError(t, err)
 

@@ -942,6 +942,7 @@ func TestResourceTypeLiterals_AllInRegistry(t *testing.T) {
 			"permissions constant), or confirm the value can only hold "+
 			"registry types and update unresolvedResourceTypeValues")
 
+	sort.Strings(receivers)
 	assert.Equal(t, otherComputeCapabilitiesReceivers, receivers,
 		"the ComputeCapabilities calls on other types changed. Pin a new "+
 			"receiver of another type in otherComputeCapabilitiesReceivers, "+

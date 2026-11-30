@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
@@ -1404,9 +1405,9 @@ func TestResolveAdminUsers_GetGroupMembersFailure_FailsClosed(t *testing.T) {
 	errStore := newErrorInjectingStore(realStore, errorInjectingStoreOpts{
 		getGroupMembersErr: injectedErr,
 	})
-	preview := &PreviewService{store: errStore}
+	preview := NewPreviewServiceWithKey(errStore, nil, nil, nil)
 
-	_, err = preview.resolveAdminUsers(ctx, time.Now(), ScopeTypeSystem, "")
+	_, err = preview.ResolveAdminUsers(ctx, time.Now(), ScopeTypeSystem, "")
 
 	// Must fail closed: error propagates instead of continuing with empty members.
 	assert.Error(t, err, "resolveAdminUsers must propagate GetGroupMembers error")
@@ -1446,9 +1447,9 @@ func TestResolveAdminUsers_GetEffectiveGroupsFailure_FailsClosed(t *testing.T) {
 	errStore := newErrorInjectingStore(realStore, errorInjectingStoreOpts{
 		getEffectiveGroupsErr: injectedErr,
 	})
-	preview := &PreviewService{store: errStore}
+	preview := NewPreviewServiceWithKey(errStore, nil, nil, nil)
 
-	_, err = preview.resolveAdminUsers(ctx, time.Now(), ScopeTypeSystem, "")
+	_, err = preview.ResolveAdminUsers(ctx, time.Now(), ScopeTypeSystem, "")
 
 	// Must fail closed: error propagates instead of setting groupIDs = nil.
 	assert.Error(t, err, "resolveAdminUsers must propagate GetEffectiveGroups error")
@@ -1553,7 +1554,7 @@ func nilBindingEvalTimes() []time.Time {
 	return []time.Time{
 		ref,
 		time.Time{},
-		setZeroBound,
+		authzkernel.SetZeroBound,
 		time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC),
 		time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
 	}

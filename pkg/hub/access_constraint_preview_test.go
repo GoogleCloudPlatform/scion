@@ -1070,9 +1070,9 @@ func TestPreview_TokenExpiryRejected(t *testing.T) {
 	require.NoError(t, err)
 
 	// Advance time past expiry.
-	ps.nowFunc = func() time.Time {
+	ps.SetNowFunc(func() time.Time {
 		return time.Date(2026, 8, 15, 12, 10, 0, 0, time.UTC) // 10 min later
-	}
+	})
 
 	err = ps.ValidateToken(ctx, result.PreviewToken, actor, "create", "", draft, 0)
 	require.Error(t, err)
@@ -1563,8 +1563,8 @@ func TestPreview_DraftHashStability(t *testing.T) {
 		Purpose:              "hash stability",
 	}
 
-	hash1 := ps.computeDraftHash(draft)
-	hash2 := ps.computeDraftHash(draft)
+	hash1 := ps.ComputeDraftHash(draft)
+	hash2 := ps.ComputeDraftHash(draft)
 	assert.Equal(t, hash1, hash2, "same draft should produce same hash")
 
 	// Different permission order should produce same hash (sorted).
@@ -1577,7 +1577,7 @@ func TestPreview_DraftHashStability(t *testing.T) {
 		MaximumPermissions:   []string{"a.perm", "m.perm", "z.perm"},
 		Purpose:              "hash stability",
 	}
-	hash3 := ps.computeDraftHash(draft2)
+	hash3 := ps.ComputeDraftHash(draft2)
 	assert.Equal(t, hash1, hash3, "same permissions in different order should produce same hash")
 
 	// Different draft should produce different hash.
@@ -1590,12 +1590,12 @@ func TestPreview_DraftHashStability(t *testing.T) {
 		MaximumPermissions:   []string{"a.perm"},
 		Purpose:              "different hash",
 	}
-	hash4 := ps.computeDraftHash(draft3)
+	hash4 := ps.ComputeDraftHash(draft3)
 	assert.NotEqual(t, hash1, hash4, "different draft should produce different hash")
 
 	// Nil draft should produce deterministic hash.
-	hashNil1 := ps.computeDraftHash(nil)
-	hashNil2 := ps.computeDraftHash(nil)
+	hashNil1 := ps.ComputeDraftHash(nil)
+	hashNil2 := ps.ComputeDraftHash(nil)
 	assert.Equal(t, hashNil1, hashNil2, "nil draft should produce deterministic hash")
 	assert.Equal(t, "null", hashNil1)
 }
@@ -2409,9 +2409,9 @@ func TestPreview_TokenValidFor5Minutes(t *testing.T) {
 		"token should expire 5 minutes after generation")
 
 	// Token should still be valid at 4 minutes 59 seconds.
-	ps.nowFunc = func() time.Time {
+	ps.SetNowFunc(func() time.Time {
 		return result.GeneratedAt.Add(4*time.Minute + 59*time.Second)
-	}
+	})
 	err = ps.ValidateToken(ctx, result.PreviewToken, actor, "create", "", draft, 0)
 	require.NoError(t, err, "token should still be valid at 4m59s")
 }
@@ -2573,7 +2573,7 @@ func TestPreview_LockoutDegradedBlocksCommit(t *testing.T) {
 
 		// assessLockout at project scope should resolve the admin, load constraints,
 		// and return Safe=true (no restricting constraints).
-		lockout := ps.assessLockout(ctx, PreviewRequest{
+		lockout := ps.AssessLockout(ctx, PreviewRequest{
 			Operation: "create",
 			Draft: &store.AccessConstraint{
 				Name:               "lockout-test",
@@ -2589,7 +2589,7 @@ func TestPreview_LockoutDegradedBlocksCommit(t *testing.T) {
 			ScopeType:          store.RoleScopeProject,
 			ScopeID:            projID,
 			MaximumPermissions: []string{"agent.read"},
-		}), ps.nowFunc())
+		}), ps.Now())
 
 		// With valid data, lockout should be deterministic (not nil).
 		require.NotNil(t, lockout.Safe,

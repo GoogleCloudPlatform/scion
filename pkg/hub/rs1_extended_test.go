@@ -108,17 +108,17 @@ func TestRS1_AST_BypassPathsDocumented(t *testing.T) {
 	// initial owner binding, generic role-binding CRUD, constraint governance).
 	// Each exemption must document WHY the bypass is safe.
 	exemptFiles := map[string]string{
-		"handlers_projects_core.go":       "project creation: initial owner binding on create, not a membership mutation",
-		"handlers_roles.go":               "generic role-binding CRUD endpoint — project-scoped create/delete delegated to ProjectMembershipService; system-scoped operations use generic store",
-		"handlers_auth.go":                "auth handler: system-scoped binding cleanup during user deactivation, not project membership",
-		"access_constraint_governance.go": "constraint governance: creates role bindings for system governance, not project membership",
-		"project_membership_service.go":   "the membership service itself",
-		"useraccesstoken.go":              "RS4 bounded credential service: uses store mutations for token CRUD, not project membership role bindings",
-		"seed.go":                         "bootstrap seeding: creates initial system/hub-level role bindings, not project membership",
-		"server.go":                       "server initialization: system-level bootstrap, not project membership",
-		"handlers_users_core.go":          "user admin role sync: creates/deletes system-scoped super-admin and hub-member bindings inside atomic role transitions, guarded by CanDelegate and per-field permission checks",
-		"project_fixture_purge.go":        "test identity purge (ptone/scion#4240): removes only the purged test identity's own bindings on a stamped project it keeps, inside the purge transaction under the project lock, right before the identity is deleted; not a membership mutation of any other principal",
-		"project_leave.go":                "removeProjectBindingsTx, the governed remove step shared by ProjectMembershipService.RemoveMember and LeaveProject (ptone/scion#7494): both callers run their governance and take the membership service's locks and guards (last owner, constraint-admin lockout) before the delete, in the same transaction; matches the catalog exemption for removeProjectBindingsTx",
+		"handlers_projects_core.go": "project creation: initial owner binding on create, not a membership mutation",
+		"handlers_roles.go":         "generic role-binding CRUD endpoint — project-scoped create/delete delegated to ProjectMembershipService; system-scoped operations use generic store",
+		"handlers_auth.go":          "auth handler: system-scoped binding cleanup during user deactivation, not project membership",
+		"authz/accessconstraint/access_constraint_governance.go": "constraint governance: creates role bindings for system governance, not project membership",
+		"project_membership_service.go":                          "the membership service itself",
+		"useraccesstoken.go":                                     "RS4 bounded credential service: uses store mutations for token CRUD, not project membership role bindings",
+		"seed.go":                                                "bootstrap seeding: creates initial system/hub-level role bindings, not project membership",
+		"server.go":                                              "server initialization: system-level bootstrap, not project membership",
+		"handlers_users_core.go":                                 "user admin role sync: creates/deletes system-scoped super-admin and hub-member bindings inside atomic role transitions, guarded by CanDelegate and per-field permission checks",
+		"project_fixture_purge.go":                               "test identity purge (ptone/scion#4240): removes only the purged test identity's own bindings on a stamped project it keeps, inside the purge transaction under the project lock, right before the identity is deleted; not a membership mutation of any other principal",
+		"project_leave.go":                                       "removeProjectBindingsTx, the governed remove step shared by ProjectMembershipService.RemoveMember and LeaveProject (ptone/scion#7494): both callers run their governance and take the membership service's locks and guards (last owner, constraint-admin lockout) before the delete, in the same transaction; matches the catalog exemption for removeProjectBindingsTx",
 		// internal/hubtestutil is scanned through guardScanSubdirs, so its
 		// entries are keyed by slash path. Only test code may import it
 		// (its no_hub_import_test.go); these files seed test fixtures.

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package accessconstraint
 
 import (
 	"fmt"
@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -188,10 +189,10 @@ func TestConstraintScopeRef_Validate(t *testing.T) {
 		scope   ConstraintScopeRef
 		wantErr bool
 	}{
-		{name: "system scope", scope: ConstraintScopeRef{Type: ScopeTypeSystem}},
-		{name: "project scope", scope: ConstraintScopeRef{Type: ScopeTypeProject, ID: "proj-a"}},
-		{name: "project scope missing ID", scope: ConstraintScopeRef{Type: ScopeTypeProject}, wantErr: true},
-		{name: "system scope with non-empty ID", scope: ConstraintScopeRef{Type: ScopeTypeSystem, ID: "proj-1"}, wantErr: true},
+		{name: "system scope", scope: ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem}},
+		{name: "project scope", scope: ConstraintScopeRef{Type: authzkernel.ScopeTypeProject, ID: "proj-a"}},
+		{name: "project scope missing ID", scope: ConstraintScopeRef{Type: authzkernel.ScopeTypeProject}, wantErr: true},
+		{name: "system scope with non-empty ID", scope: ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem, ID: "proj-1"}, wantErr: true},
 		{name: "invalid scope type", scope: ConstraintScopeRef{Type: "resource"}, wantErr: true},
 	}
 
@@ -286,7 +287,7 @@ func TestAccessConstraint_Validate(t *testing.T) {
 			PrincipalType: "user",
 			PrincipalID:   "user1",
 		},
-		Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+		Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 		MaximumPermissions: []string{"agent.read", "agent.create"},
 	}
 
@@ -562,11 +563,11 @@ func TestMonotonicity_AddingConstraintNeverIncreasesAuthority(t *testing.T) {
 	rng := rand.New(rand.NewSource(100))
 
 	allPerms := []string{"p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"}
-	roles := map[string]*RolePermissions{
-		"r1": makeRole("r1", "full", ScopeTypeSystem, allPerms...),
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": makeRole("r1", "full", authzkernel.ScopeTypeSystem, allPerms...),
 	}
-	bindings := []CandidateBinding{
-		makeBinding("b1", "r1", "user", "user1", ScopeTypeSystem, ""),
+	bindings := []authzkernel.CandidateBinding{
+		makeBinding("b1", "r1", "user", "user1", authzkernel.ScopeTypeSystem, ""),
 	}
 
 	for trial := 0; trial < 100; trial++ {
@@ -586,23 +587,23 @@ func TestMonotonicity_AddingConstraintNeverIncreasesAuthority(t *testing.T) {
 			MaximumPermissions: maxPerms,
 		}
 
-		// Evaluate without constraint.
-		reqBase := KernelRequest{
+		// authzkernel.Evaluate without constraint.
+		reqBase := authzkernel.KernelRequest{
 			Permission:        allPerms[rng.Intn(len(allPerms))],
 			PrincipalClosure:  closureOf("user:user1"),
-			Resource:          ResourceContext{ProjectID: "proj-a"},
+			Resource:          authzkernel.ResourceContext{ProjectID: "proj-a"},
 			CandidateBindings: bindings,
 			RoleDefinitions:   roles,
 			Restrictions:      nil,
 			Now:               testNow,
 		}
-		dBase := Evaluate(reqBase)
+		dBase := authzkernel.Evaluate(reqBase)
 
-		// Evaluate with constraint.
+		// authzkernel.Evaluate with constraint.
 		restrictions := ConstraintsToRestrictions([]*AccessConstraint{constraint}, testNow)
 		reqConstrained := reqBase
 		reqConstrained.Restrictions = restrictions
-		dConstrained := Evaluate(reqConstrained)
+		dConstrained := authzkernel.Evaluate(reqConstrained)
 
 		// A constrained evaluation must never produce more authority.
 		if dConstrained.Allowed && !dBase.Allowed {
@@ -628,11 +629,11 @@ func TestMonotonicity_AddingConstraintNeverIncreasesAuthority(t *testing.T) {
 // removing a constraint can only restore authority, never create new authority.
 func TestMonotonicity_RemovingConstraintNeverDecreasesAuthority(t *testing.T) {
 	allPerms := []string{"p1", "p2", "p3", "p4", "p5"}
-	roles := map[string]*RolePermissions{
-		"r1": makeRole("r1", "full", ScopeTypeSystem, allPerms...),
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": makeRole("r1", "full", authzkernel.ScopeTypeSystem, allPerms...),
 	}
-	bindings := []CandidateBinding{
-		makeBinding("b1", "r1", "user", "user1", ScopeTypeSystem, ""),
+	bindings := []authzkernel.CandidateBinding{
+		makeBinding("b1", "r1", "user", "user1", authzkernel.ScopeTypeSystem, ""),
 	}
 
 	constraint := &AccessConstraint{
@@ -643,21 +644,21 @@ func TestMonotonicity_RemovingConstraintNeverDecreasesAuthority(t *testing.T) {
 	for _, perm := range allPerms {
 		// With constraint.
 		restrictions := ConstraintsToRestrictions([]*AccessConstraint{constraint}, testNow)
-		reqWith := KernelRequest{
+		reqWith := authzkernel.KernelRequest{
 			Permission:        perm,
 			PrincipalClosure:  closureOf("user:user1"),
-			Resource:          ResourceContext{ProjectID: "proj-a"},
+			Resource:          authzkernel.ResourceContext{ProjectID: "proj-a"},
 			CandidateBindings: bindings,
 			RoleDefinitions:   roles,
 			Restrictions:      restrictions,
 			Now:               testNow,
 		}
-		dWith := Evaluate(reqWith)
+		dWith := authzkernel.Evaluate(reqWith)
 
 		// Without constraint (simulating removal).
 		reqWithout := reqWith
 		reqWithout.Restrictions = nil
-		dWithout := Evaluate(reqWithout)
+		dWithout := authzkernel.Evaluate(reqWithout)
 
 		// Removing constraint must never reduce authority.
 		if dWith.Allowed && !dWithout.Allowed {
@@ -700,7 +701,7 @@ func TestFilterApplicableConstraints_SubjectMatching(t *testing.T) {
 				PrincipalType: "user",
 				PrincipalID:   "user1",
 			},
-			Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+			Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 			MaximumPermissions: []string{"agent.read"},
 		},
 		{
@@ -710,7 +711,7 @@ func TestFilterApplicableConstraints_SubjectMatching(t *testing.T) {
 				Kind:    SubjectKindGroupClosure,
 				GroupID: "group1",
 			},
-			Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+			Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 			MaximumPermissions: []string{"agent.read"},
 		},
 		{
@@ -719,7 +720,7 @@ func TestFilterApplicableConstraints_SubjectMatching(t *testing.T) {
 			Subject: SubjectSelector{
 				Kind: SubjectKindAllPrincipals,
 			},
-			Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+			Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 			MaximumPermissions: []string{"agent.read"},
 		},
 		{
@@ -730,14 +731,14 @@ func TestFilterApplicableConstraints_SubjectMatching(t *testing.T) {
 				PrincipalType: "user",
 				PrincipalID:   "user2",
 			},
-			Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+			Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 			MaximumPermissions: []string{"agent.read"},
 		},
 	}
 
 	// User1 is in group1. Use typed closure keys.
 	closure := closureOf("user:user1", "group:group1")
-	applicable := FilterApplicableConstraints(constraints, closure, ScopeTypeSystem, "")
+	applicable := FilterApplicableConstraints(constraints, closure, authzkernel.ScopeTypeSystem, "")
 
 	// Should match c1 (exact), c2 (group closure), c3 (all principals).
 	// Should NOT match c4 (different user).
@@ -767,7 +768,7 @@ func TestFilterApplicableConstraints_ScopeMatching(t *testing.T) {
 			Subject: SubjectSelector{
 				Kind: SubjectKindAllPrincipals,
 			},
-			Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+			Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 			MaximumPermissions: []string{"agent.read"},
 		},
 		{
@@ -776,7 +777,7 @@ func TestFilterApplicableConstraints_ScopeMatching(t *testing.T) {
 			Subject: SubjectSelector{
 				Kind: SubjectKindAllPrincipals,
 			},
-			Scope:              ConstraintScopeRef{Type: ScopeTypeProject, ID: "proj-a"},
+			Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeProject, ID: "proj-a"},
 			MaximumPermissions: []string{"agent.read"},
 		},
 		{
@@ -785,7 +786,7 @@ func TestFilterApplicableConstraints_ScopeMatching(t *testing.T) {
 			Subject: SubjectSelector{
 				Kind: SubjectKindAllPrincipals,
 			},
-			Scope:              ConstraintScopeRef{Type: ScopeTypeProject, ID: "proj-b"},
+			Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeProject, ID: "proj-b"},
 			MaximumPermissions: []string{"agent.read"},
 		},
 	}
@@ -793,7 +794,7 @@ func TestFilterApplicableConstraints_ScopeMatching(t *testing.T) {
 	closure := closureOf("user:user1")
 
 	// For project-a scope: should match system (c1) and project-a (c2).
-	applicable := FilterApplicableConstraints(constraints, closure, ScopeTypeProject, "proj-a")
+	applicable := FilterApplicableConstraints(constraints, closure, authzkernel.ScopeTypeProject, "proj-a")
 	if len(applicable) != 2 {
 		t.Fatalf("expected 2 applicable constraints for proj-a, got %d", len(applicable))
 	}
@@ -872,24 +873,24 @@ func TestIntersectMaximumPermissions(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestAccessConstraint_KernelIntegration(t *testing.T) {
-	roles := map[string]*RolePermissions{
-		"r1": makeRole("r1", "admin", ScopeTypeSystem,
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": makeRole("r1", "admin", authzkernel.ScopeTypeSystem,
 			"agent.create", "agent.read", "agent.delete", "project.read"),
 	}
-	bindings := []CandidateBinding{
-		makeBinding("b1", "r1", "user", "user1", ScopeTypeSystem, ""),
+	bindings := []authzkernel.CandidateBinding{
+		makeBinding("b1", "r1", "user", "user1", authzkernel.ScopeTypeSystem, ""),
 	}
 
 	// Without constraint: all permissions should be granted.
-	req := KernelRequest{
+	req := authzkernel.KernelRequest{
 		Permission:        "agent.create",
 		PrincipalClosure:  closureOf("user:user1"),
-		Resource:          ResourceContext{ProjectID: "proj-a"},
+		Resource:          authzkernel.ResourceContext{ProjectID: "proj-a"},
 		CandidateBindings: bindings,
 		RoleDefinitions:   roles,
 		Now:               testNow,
 	}
-	d := Evaluate(req)
+	d := authzkernel.Evaluate(req)
 	if !d.Allowed {
 		t.Fatal("expected allow without constraint")
 	}
@@ -903,14 +904,14 @@ func TestAccessConstraint_KernelIntegration(t *testing.T) {
 	req.Restrictions = restrictions
 
 	// agent.create should now be denied.
-	d = Evaluate(req)
+	d = authzkernel.Evaluate(req)
 	if d.Allowed {
 		t.Fatal("agent.create should be denied by read-only constraint")
 	}
 
 	// agent.read should still be allowed.
 	req.Permission = "agent.read"
-	d = Evaluate(req)
+	d = authzkernel.Evaluate(req)
 	if !d.Allowed {
 		t.Fatal("agent.read should be allowed by read-only constraint")
 	}
@@ -922,12 +923,12 @@ func TestAccessConstraint_KernelIntegration(t *testing.T) {
 }
 
 func TestAccessConstraint_KernelIntegration_MultipleConstraintsIntersect(t *testing.T) {
-	roles := map[string]*RolePermissions{
-		"r1": makeRole("r1", "admin", ScopeTypeSystem,
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": makeRole("r1", "admin", authzkernel.ScopeTypeSystem,
 			"agent.create", "agent.read", "agent.delete"),
 	}
-	bindings := []CandidateBinding{
-		makeBinding("b1", "r1", "user", "user1", ScopeTypeSystem, ""),
+	bindings := []authzkernel.CandidateBinding{
+		makeBinding("b1", "r1", "user", "user1", authzkernel.ScopeTypeSystem, ""),
 	}
 
 	// Constraint 1: allows read and create.
@@ -952,16 +953,16 @@ func TestAccessConstraint_KernelIntegration_MultipleConstraintsIntersect(t *test
 		{"agent.create", false},
 		{"agent.delete", false},
 	} {
-		req := KernelRequest{
+		req := authzkernel.KernelRequest{
 			Permission:        tc.perm,
 			PrincipalClosure:  closureOf("user:user1"),
-			Resource:          ResourceContext{ProjectID: "proj-a"},
+			Resource:          authzkernel.ResourceContext{ProjectID: "proj-a"},
 			CandidateBindings: bindings,
 			RoleDefinitions:   roles,
 			Restrictions:      restrictions,
 			Now:               testNow,
 		}
-		d := Evaluate(req)
+		d := authzkernel.Evaluate(req)
 		if d.Allowed != tc.allowed {
 			t.Fatalf("permission %s: got %v, want %v", tc.perm, d.Allowed, tc.allowed)
 		}
@@ -971,12 +972,12 @@ func TestAccessConstraint_KernelIntegration_MultipleConstraintsIntersect(t *test
 func TestAccessConstraint_KernelIntegration_OwnerPassesThroughConstraints(t *testing.T) {
 	// Design invariant: owner/admin roles pass through constraints like
 	// any other grant — no early-allow bypass.
-	roles := map[string]*RolePermissions{
-		"r1": makeRole("r1", "project-owner", ScopeTypeProject,
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": makeRole("r1", "project-owner", authzkernel.ScopeTypeProject,
 			"agent.create", "agent.read", "agent.delete"),
 	}
-	bindings := []CandidateBinding{
-		makeBinding("b1", "r1", "user", "user1", ScopeTypeProject, "proj-a"),
+	bindings := []authzkernel.CandidateBinding{
+		makeBinding("b1", "r1", "user", "user1", authzkernel.ScopeTypeProject, "proj-a"),
 	}
 
 	constraint := &AccessConstraint{
@@ -985,16 +986,16 @@ func TestAccessConstraint_KernelIntegration_OwnerPassesThroughConstraints(t *tes
 	}
 	restrictions := ConstraintsToRestrictions([]*AccessConstraint{constraint}, testNow)
 
-	req := KernelRequest{
+	req := authzkernel.KernelRequest{
 		Permission:        "agent.create",
 		PrincipalClosure:  closureOf("user:user1"),
-		Resource:          ResourceContext{ProjectID: "proj-a"},
+		Resource:          authzkernel.ResourceContext{ProjectID: "proj-a"},
 		CandidateBindings: bindings,
 		RoleDefinitions:   roles,
 		Restrictions:      restrictions,
 		Now:               testNow,
 	}
-	d := Evaluate(req)
+	d := authzkernel.Evaluate(req)
 	if d.Allowed {
 		t.Fatal("owner role should still be denied by constraint (no bypass)")
 	}
@@ -1006,11 +1007,11 @@ func TestMonotonicity_ConstraintOrderIndependence(t *testing.T) {
 	rng := rand.New(rand.NewSource(200))
 
 	allPerms := []string{"p1", "p2", "p3", "p4", "p5"}
-	roles := map[string]*RolePermissions{
-		"r1": makeRole("r1", "full", ScopeTypeSystem, allPerms...),
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": makeRole("r1", "full", authzkernel.ScopeTypeSystem, allPerms...),
 	}
-	bindings := []CandidateBinding{
-		makeBinding("b1", "r1", "user", "user1", ScopeTypeSystem, ""),
+	bindings := []authzkernel.CandidateBinding{
+		makeBinding("b1", "r1", "user", "user1", authzkernel.ScopeTypeSystem, ""),
 	}
 
 	for trial := 0; trial < 50; trial++ {
@@ -1033,18 +1034,18 @@ func TestMonotonicity_ConstraintOrderIndependence(t *testing.T) {
 			}
 		}
 
-		// Evaluate with original order.
+		// authzkernel.Evaluate with original order.
 		restrictions1 := ConstraintsToRestrictions(constraints, testNow)
-		req := KernelRequest{
+		req := authzkernel.KernelRequest{
 			Permission:        allPerms[rng.Intn(len(allPerms))],
 			PrincipalClosure:  closureOf("user:user1"),
-			Resource:          ResourceContext{ProjectID: "proj-a"},
+			Resource:          authzkernel.ResourceContext{ProjectID: "proj-a"},
 			CandidateBindings: bindings,
 			RoleDefinitions:   roles,
 			Restrictions:      restrictions1,
 			Now:               testNow,
 		}
-		d1 := Evaluate(req)
+		d1 := authzkernel.Evaluate(req)
 
 		// Shuffle constraints and evaluate again.
 		shuffled := make([]*AccessConstraint, len(constraints))
@@ -1054,7 +1055,7 @@ func TestMonotonicity_ConstraintOrderIndependence(t *testing.T) {
 		})
 		restrictions2 := ConstraintsToRestrictions(shuffled, testNow)
 		req.Restrictions = restrictions2
-		d2 := Evaluate(req)
+		d2 := authzkernel.Evaluate(req)
 
 		if d1.Allowed != d2.Allowed {
 			t.Fatalf("trial %d: constraint order changed the decision", trial)
@@ -1078,12 +1079,12 @@ func TestConstraint_GroupRemovalSafety(t *testing.T) {
 	// that the constraint's effect is lost when the principal is no longer
 	// in the closure.
 
-	roles := map[string]*RolePermissions{
-		"r1": makeRole("r1", "admin", ScopeTypeSystem,
+	roles := map[string]*authzkernel.RolePermissions{
+		"r1": makeRole("r1", "admin", authzkernel.ScopeTypeSystem,
 			"agent.create", "agent.read", "agent.delete"),
 	}
-	bindings := []CandidateBinding{
-		makeBinding("b1", "r1", "user", "user1", ScopeTypeSystem, ""),
+	bindings := []authzkernel.CandidateBinding{
+		makeBinding("b1", "r1", "user", "user1", authzkernel.ScopeTypeSystem, ""),
 	}
 
 	// Constraint targets group1 closure.
@@ -1093,7 +1094,7 @@ func TestConstraint_GroupRemovalSafety(t *testing.T) {
 			Kind:    SubjectKindGroupClosure,
 			GroupID: "group1",
 		},
-		Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+		Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 		MaximumPermissions: []string{"agent.read"},
 	}
 
@@ -1102,23 +1103,23 @@ func TestConstraint_GroupRemovalSafety(t *testing.T) {
 	applicable := FilterApplicableConstraints(
 		[]*AccessConstraint{constraint},
 		closureWithGroup,
-		ScopeTypeSystem, "",
+		authzkernel.ScopeTypeSystem, "",
 	)
 	if len(applicable) != 1 {
 		t.Fatal("constraint should apply when user is in group")
 	}
 
 	restrictions := ConstraintsToRestrictions(applicable, testNow)
-	req := KernelRequest{
+	req := authzkernel.KernelRequest{
 		Permission:        "agent.create",
 		PrincipalClosure:  closureWithGroup,
-		Resource:          ResourceContext{ProjectID: "proj-a"},
+		Resource:          authzkernel.ResourceContext{ProjectID: "proj-a"},
 		CandidateBindings: bindings,
 		RoleDefinitions:   roles,
 		Restrictions:      restrictions,
 		Now:               testNow,
 	}
-	d := Evaluate(req)
+	d := authzkernel.Evaluate(req)
 	if d.Allowed {
 		t.Fatal("agent.create should be denied while user is in constrained group")
 	}
@@ -1128,7 +1129,7 @@ func TestConstraint_GroupRemovalSafety(t *testing.T) {
 	applicable = FilterApplicableConstraints(
 		[]*AccessConstraint{constraint},
 		closureWithoutGroup,
-		ScopeTypeSystem, "",
+		authzkernel.ScopeTypeSystem, "",
 	)
 	if len(applicable) != 0 {
 		t.Fatal("constraint should NOT apply when user is removed from group")
@@ -1137,7 +1138,7 @@ func TestConstraint_GroupRemovalSafety(t *testing.T) {
 	// Without the constraint restriction, agent.create should be allowed again.
 	req.Restrictions = nil
 	req.PrincipalClosure = closureWithoutGroup
-	d = Evaluate(req)
+	d = authzkernel.Evaluate(req)
 	if !d.Allowed {
 		t.Fatal("agent.create should be allowed after removal from constrained group")
 	}
@@ -1170,7 +1171,7 @@ func TestConstraintAllowsPermission(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Lockout prevention: constraintsBlockUser tests
+// Lockout prevention: ConstraintsBlockUser tests
 // ---------------------------------------------------------------------------
 
 func TestConstraint_ConstraintsBlockUser(t *testing.T) {
@@ -1178,19 +1179,19 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 
 	cases := []struct {
 		name        string
-		user        adminUserInfo
+		user        AdminUserInfo
 		constraints []*store.AccessConstraint
 		blocked     bool
 	}{
 		{
 			name:        "no restricting constraints",
-			user:        adminUserInfo{userID: "user1"},
+			user:        NewAdminUserInfo("user1"),
 			constraints: nil,
 			blocked:     false,
 		},
 		{
 			name: "all_principals blocks everyone",
-			user: adminUserInfo{userID: "user1"},
+			user: NewAdminUserInfo("user1"),
 			constraints: []*store.AccessConstraint{
 				{SubjectKind: store.ConstraintSubjectAllPrincipals},
 			},
@@ -1198,7 +1199,7 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 		},
 		{
 			name: "principal constraint targeting this user",
-			user: adminUserInfo{userID: "user1"},
+			user: NewAdminUserInfo("user1"),
 			constraints: []*store.AccessConstraint{
 				{
 					SubjectKind:          store.ConstraintSubjectPrincipal,
@@ -1210,7 +1211,7 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 		},
 		{
 			name: "principal constraint targeting different user",
-			user: adminUserInfo{userID: "user1"},
+			user: NewAdminUserInfo("user1"),
 			constraints: []*store.AccessConstraint{
 				{
 					SubjectKind:          store.ConstraintSubjectPrincipal,
@@ -1222,7 +1223,7 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 		},
 		{
 			name: "group_closure targeting user's group",
-			user: adminUserInfo{userID: "user1", groupIDs: []string{"admins-group"}},
+			user: NewAdminUserInfo("user1", "admins-group"),
 			constraints: []*store.AccessConstraint{
 				{
 					SubjectKind:    store.ConstraintSubjectGroupClosure,
@@ -1233,7 +1234,7 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 		},
 		{
 			name: "group_closure targeting different group",
-			user: adminUserInfo{userID: "user1", groupIDs: []string{"admins-group"}},
+			user: NewAdminUserInfo("user1", "admins-group"),
 			constraints: []*store.AccessConstraint{
 				{
 					SubjectKind:    store.ConstraintSubjectGroupClosure,
@@ -1244,7 +1245,7 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 		},
 		{
 			name: "legacy exact-group: principal targeting group in user's closure (fail-closed)",
-			user: adminUserInfo{userID: "user1", groupIDs: []string{"admins-group"}},
+			user: NewAdminUserInfo("user1", "admins-group"),
 			constraints: []*store.AccessConstraint{
 				{
 					SubjectKind:          store.ConstraintSubjectPrincipal,
@@ -1258,9 +1259,9 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := constraintsBlockUser(tc.constraints, tc.user)
+			got := ConstraintsBlockUser(tc.constraints, tc.user)
 			if got != tc.blocked {
-				t.Fatalf("constraintsBlockUser() = %v, want %v", got, tc.blocked)
+				t.Fatalf("ConstraintsBlockUser() = %v, want %v", got, tc.blocked)
 			}
 		})
 	}
@@ -1273,7 +1274,7 @@ func TestConstraint_LockoutScenario_PrincipalTargetingSoleAdmin(t *testing.T) {
 	ptrS := func(s string) *string { return &s }
 
 	// Sole admin user.
-	admin := adminUserInfo{userID: "sole-admin"}
+	admin := NewAdminUserInfo("sole-admin")
 
 	// Constraint targets that sole admin and removes constraint-admin.
 	constraints := []*store.AccessConstraint{
@@ -1285,7 +1286,7 @@ func TestConstraint_LockoutScenario_PrincipalTargetingSoleAdmin(t *testing.T) {
 	}
 
 	// The admin should be blocked.
-	if !constraintsBlockUser(constraints, admin) {
+	if !ConstraintsBlockUser(constraints, admin) {
 		t.Fatal("sole admin should be blocked by principal constraint targeting them")
 	}
 }
@@ -1297,8 +1298,8 @@ func TestConstraint_LockoutScenario_GroupClosureAllAdmins(t *testing.T) {
 	ptrS := func(s string) *string { return &s }
 
 	// Both admins are in the same group.
-	admin1 := adminUserInfo{userID: "admin1", groupIDs: []string{"ops-team"}}
-	admin2 := adminUserInfo{userID: "admin2", groupIDs: []string{"ops-team"}}
+	admin1 := NewAdminUserInfo("admin1", "ops-team")
+	admin2 := NewAdminUserInfo("admin2", "ops-team")
 
 	// Constraint targets the group containing all admins.
 	constraints := []*store.AccessConstraint{
@@ -1309,10 +1310,10 @@ func TestConstraint_LockoutScenario_GroupClosureAllAdmins(t *testing.T) {
 	}
 
 	// Both admins should be blocked.
-	if !constraintsBlockUser(constraints, admin1) {
+	if !ConstraintsBlockUser(constraints, admin1) {
 		t.Fatal("admin1 should be blocked by group_closure targeting ops-team")
 	}
-	if !constraintsBlockUser(constraints, admin2) {
+	if !ConstraintsBlockUser(constraints, admin2) {
 		t.Fatal("admin2 should be blocked by group_closure targeting ops-team")
 	}
 }
@@ -1323,9 +1324,9 @@ func TestConstraint_LockoutScenario_GroupClosureAllAdmins(t *testing.T) {
 func TestConstraint_LockoutScenario_CombinedPrincipalConstraints(t *testing.T) {
 	ptrS := func(s string) *string { return &s }
 
-	admin1 := adminUserInfo{userID: "admin1"}
-	admin2 := adminUserInfo{userID: "admin2"}
-	admins := []adminUserInfo{admin1, admin2}
+	admin1 := NewAdminUserInfo("admin1")
+	admin2 := NewAdminUserInfo("admin2")
+	admins := []AdminUserInfo{admin1, admin2}
 
 	// Two separate constraints, each targeting one admin.
 	constraints := []*store.AccessConstraint{
@@ -1344,7 +1345,7 @@ func TestConstraint_LockoutScenario_CombinedPrincipalConstraints(t *testing.T) {
 	// Both admins should be blocked individually.
 	allBlocked := true
 	for _, admin := range admins {
-		if !constraintsBlockUser(constraints, admin) {
+		if !ConstraintsBlockUser(constraints, admin) {
 			allBlocked = false
 			break
 		}
@@ -1359,8 +1360,8 @@ func TestConstraint_LockoutScenario_CombinedPrincipalConstraints(t *testing.T) {
 func TestConstraint_LockoutSurvival_OneAdminUnaffected(t *testing.T) {
 	ptrS := func(s string) *string { return &s }
 
-	admin1 := adminUserInfo{userID: "admin1"}
-	admin2 := adminUserInfo{userID: "admin2"}
+	admin1 := NewAdminUserInfo("admin1")
+	admin2 := NewAdminUserInfo("admin2")
 
 	// Only admin1 is targeted.
 	constraints := []*store.AccessConstraint{
@@ -1372,10 +1373,10 @@ func TestConstraint_LockoutSurvival_OneAdminUnaffected(t *testing.T) {
 	}
 
 	// admin1 is blocked, but admin2 survives.
-	if !constraintsBlockUser(constraints, admin1) {
+	if !ConstraintsBlockUser(constraints, admin1) {
 		t.Fatal("admin1 should be blocked")
 	}
-	if constraintsBlockUser(constraints, admin2) {
+	if ConstraintsBlockUser(constraints, admin2) {
 		t.Fatal("admin2 should NOT be blocked")
 	}
 }
@@ -1455,13 +1456,13 @@ func TestConstraint_StoreAllowsPermission(t *testing.T) {
 		MaximumPermissions: []string{"agent.read", "access_constraint.admin"},
 	}
 
-	if !constraintAllowsPermissionStore(c, "access_constraint.admin") {
+	if !ConstraintAllowsPermissionStore(c, "access_constraint.admin") {
 		t.Fatal("should allow access_constraint.admin")
 	}
-	if !constraintAllowsPermissionStore(c, "agent.read") {
+	if !ConstraintAllowsPermissionStore(c, "agent.read") {
 		t.Fatal("should allow agent.read")
 	}
-	if constraintAllowsPermissionStore(c, "agent.create") {
+	if ConstraintAllowsPermissionStore(c, "agent.create") {
 		t.Fatal("should NOT allow agent.create")
 	}
 }
@@ -1632,14 +1633,14 @@ func TestFilterApplicableConstraints_NoBareidOvermatch(t *testing.T) {
 				PrincipalType: "user",
 				PrincipalID:   "shared-id",
 			},
-			Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+			Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 			MaximumPermissions: []string{"agent.read"},
 		},
 	}
 
 	// Closure has "shared-id" as a group, not as a user.
 	closure := closureOf("user:real-user", "group:shared-id")
-	applicable := FilterApplicableConstraints(constraints, closure, ScopeTypeSystem, "")
+	applicable := FilterApplicableConstraints(constraints, closure, authzkernel.ScopeTypeSystem, "")
 
 	if len(applicable) != 0 {
 		t.Fatal("user constraint should NOT match group:shared-id (typed keys prevent cross-type collision)")
@@ -1647,7 +1648,7 @@ func TestFilterApplicableConstraints_NoBareidOvermatch(t *testing.T) {
 
 	// Same ID as a user should match.
 	closureWithUser := closureOf("user:shared-id")
-	applicable = FilterApplicableConstraints(constraints, closureWithUser, ScopeTypeSystem, "")
+	applicable = FilterApplicableConstraints(constraints, closureWithUser, authzkernel.ScopeTypeSystem, "")
 
 	if len(applicable) != 1 {
 		t.Fatal("user constraint should match user:shared-id")
@@ -1671,7 +1672,7 @@ func TestFilterApplicableConstraints_LegacyGroupConstraintStillMatchesDevPrincip
 			PrincipalType: "group",
 			PrincipalID:   "g1",
 		},
-		Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+		Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 		MaximumPermissions: []string{"agent.read"},
 	}
 
@@ -1679,7 +1680,7 @@ func TestFilterApplicableConstraints_LegacyGroupConstraintStillMatchesDevPrincip
 	normalizedClosure := closureOf("user:dev-user", "group:g1")
 	applicable := FilterApplicableConstraints(
 		[]*AccessConstraint{constraint}, normalizedClosure,
-		ScopeTypeSystem, "",
+		authzkernel.ScopeTypeSystem, "",
 	)
 
 	if len(applicable) != 1 {
@@ -1704,7 +1705,7 @@ func TestFilterApplicableConstraints_LegacyExactGroupVsGroupClosure(t *testing.T
 			PrincipalType: "group",
 			PrincipalID:   "g1",
 		},
-		Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+		Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 		MaximumPermissions: []string{"agent.read"},
 	}
 
@@ -1715,7 +1716,7 @@ func TestFilterApplicableConstraints_LegacyExactGroupVsGroupClosure(t *testing.T
 			Kind:    SubjectKindGroupClosure,
 			GroupID: "g1",
 		},
-		Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+		Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 		MaximumPermissions: []string{"agent.read"},
 	}
 
@@ -1723,7 +1724,7 @@ func TestFilterApplicableConstraints_LegacyExactGroupVsGroupClosure(t *testing.T
 	userInGroup := closureOf("user:u1", "group:g1")
 	applicable := FilterApplicableConstraints(
 		[]*AccessConstraint{legacyExactGroupConstraint, groupClosureConstraint},
-		userInGroup, ScopeTypeSystem, "",
+		userInGroup, authzkernel.ScopeTypeSystem, "",
 	)
 
 	if len(applicable) != 2 {
@@ -1734,7 +1735,7 @@ func TestFilterApplicableConstraints_LegacyExactGroupVsGroupClosure(t *testing.T
 	userNotInGroup := closureOf("user:u1", "group:g2")
 	applicable = FilterApplicableConstraints(
 		[]*AccessConstraint{legacyExactGroupConstraint, groupClosureConstraint},
-		userNotInGroup, ScopeTypeSystem, "",
+		userNotInGroup, authzkernel.ScopeTypeSystem, "",
 	)
 
 	if len(applicable) != 0 {
@@ -1757,13 +1758,13 @@ func TestFilterApplicableConstraints_LargeConstraintCount(t *testing.T) {
 			Subject: SubjectSelector{
 				Kind: SubjectKindAllPrincipals,
 			},
-			Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+			Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 			MaximumPermissions: []string{"agent.read"},
 		}
 	}
 
 	closure := closureOf("user:u1")
-	applicable := FilterApplicableConstraints(constraints, closure, ScopeTypeSystem, "")
+	applicable := FilterApplicableConstraints(constraints, closure, authzkernel.ScopeTypeSystem, "")
 
 	if len(applicable) != count {
 		t.Fatalf("expected all %d constraints to be applicable, got %d", count, len(applicable))
@@ -1787,7 +1788,7 @@ func TestFilterApplicableConstraints_LargeConstraintCount(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// normalizeClosureTypes tests
+// NormalizeClosureTypes tests
 // ---------------------------------------------------------------------------
 
 func TestNormalizeClosureTypes(t *testing.T) {
@@ -1801,7 +1802,7 @@ func TestNormalizeClosureTypes(t *testing.T) {
 		"broker:b1":          {},
 	}
 
-	got := normalizeClosureTypes(input)
+	got := NormalizeClosureTypes(input)
 
 	expected := map[string]struct{}{
 		"user:u1":   {},
@@ -1850,10 +1851,10 @@ func TestLegacyGroupTargetedConstraint_LockoutAndEvaluatorConsistency(t *testing
 		MaximumPermissions:   []string{"agent.read"}, // excludes access_constraint.admin
 	}
 
-	user := adminUserInfo{userID: "u1", groupIDs: []string{"admin-group"}}
+	user := NewAdminUserInfo("u1", "admin-group")
 
 	// Lockout guard says blocked (fail-closed).
-	lockoutBlocked := constraintsBlockUser([]*store.AccessConstraint{storeConstraint}, user)
+	lockoutBlocked := ConstraintsBlockUser([]*store.AccessConstraint{storeConstraint}, user)
 	if !lockoutBlocked {
 		t.Fatal("lockout guard should detect that user is blocked by legacy group-targeted constraint")
 	}
@@ -1886,14 +1887,14 @@ func TestFilterApplicableConstraints_SuperAdminBoundary(t *testing.T) {
 		Subject: SubjectSelector{
 			Kind: SubjectKindAllPrincipals,
 		},
-		Scope:              ConstraintScopeRef{Type: ScopeTypeSystem},
+		Scope:              ConstraintScopeRef{Type: authzkernel.ScopeTypeSystem},
 		MaximumPermissions: []string{"agent.read"},
 	}
 
 	superAdminClosure := closureOf("user:super-admin-user")
 	applicable := FilterApplicableConstraints(
 		[]*AccessConstraint{constraint}, superAdminClosure,
-		ScopeTypeSystem, "",
+		authzkernel.ScopeTypeSystem, "",
 	)
 
 	if len(applicable) != 1 {

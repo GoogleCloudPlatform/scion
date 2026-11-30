@@ -1353,7 +1353,7 @@ func TestTestAdmin_ConstraintAdminActivation(t *testing.T) {
 	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{RoleDefinitionID: rd.ID, PrincipalType: store.RoleBindingPrincipalUser,
 		PrincipalID: human.ID, ScopeType: store.RoleScopeSystem, ExpiresAt: &past, CreatedBy: "test"})
 	require.NoError(t, err)
-	ok, err := srv.governanceService.isConstraintAdmin(ctx, human.ID)
+	ok, err := srv.governanceService.IsConstraintAdmin(ctx, human.ID)
 	require.NoError(t, err)
 	assert.False(t, ok, "an expired binding does not make a constraint admin")
 
@@ -1361,7 +1361,7 @@ func TestTestAdmin_ConstraintAdminActivation(t *testing.T) {
 	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{RoleDefinitionID: rd.ID, PrincipalType: store.RoleBindingPrincipalUser,
 		PrincipalID: other.ID, ScopeType: store.RoleScopeSystem, CreatedBy: "test"})
 	require.NoError(t, err)
-	ok, err = srv.governanceService.isConstraintAdmin(ctx, other.ID)
+	ok, err = srv.governanceService.IsConstraintAdmin(ctx, other.ID)
 	require.NoError(t, err)
 	assert.True(t, ok, "control: an active binding does")
 }
@@ -1553,7 +1553,7 @@ func TestTestAdmin_NotAConstraintAdminForRemovalLockout(t *testing.T) {
 	require.NoError(t, err)
 	var ids []string
 	for _, a := range admins {
-		ids = append(ids, a.userID)
+		ids = append(ids, a.UserID())
 	}
 	assert.Contains(t, ids, human.ID, "control: the human hub-admin counts")
 	assert.NotContains(t, ids, adminID, "the admin-kind identity never counts as a constraint admin")

@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authz/accessconstraint"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1867,7 +1868,7 @@ func computeWPHealth(hc *AccessConstraint) wpResolutionHealth {
 
 // handleGovernanceError maps governance errors to HTTP responses.
 func (s *Server) handleGovernanceError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errTokenRelaxationSessionOnly) {
+	if errors.Is(err, accessconstraint.ErrTokenRelaxationSessionOnly) {
 		writeSessionOnlyDenial(w, ErrCodeForbidden, err.Error(), authzop.ReasonGovernancePending)
 		return
 	}
@@ -2132,14 +2133,15 @@ func (s *Server) initBoundaryServices() {
 	}
 	logger := slog.Default()
 
-	s.previewService = NewPreviewService(s.store, s.authzService, logger)
-	s.capabilitiesService = NewCapabilitiesService(s.store, s.authzService, logger)
+	perms := newAccessConstraintPermissionSource(s.authzService)
+	s.previewService = NewPreviewService(s.store, perms, logger)
+	s.capabilitiesService = NewCapabilitiesService(s.store, perms, logger)
 
 	eventBus := NewInvalidationEventBus(logger)
 
-	gs := NewGovernanceService(s.store, s.previewService, s.authzService, logger)
-	gs.deleteAuditSink = s.sharedAuditLogSink()
-	gs.eventBus = eventBus
+	gs := NewGovernanceService(s.store, s.previewService, perms, logger)
+	gs.SetDeleteAuditSink(s.sharedAuditLogSink())
+	gs.SetEventBus(eventBus)
 	s.governanceService = gs
 
 	// A committed boundary or binding change can narrow what a principal

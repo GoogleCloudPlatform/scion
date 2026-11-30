@@ -124,7 +124,7 @@ func TestGovernanceCreateAudit_OneEnvelopeTransactionAndScope(t *testing.T) {
 				pvSeedRoleBinding(t, s, projectAdminRole.ID, "user", adminID, store.RoleScopeProject, draft.ScopeID)
 			}
 			sink := &postCommitAuditSink{store: s}
-			gs.auditSink = sink
+			gs.SetAuditSink(sink)
 			operation, err := auditevent.NewOperationContext("request-audit-create")
 			require.NoError(t, err)
 			ctx := auditevent.ContextWithOperation(context.Background(), operation)
@@ -171,7 +171,7 @@ func TestGovernanceCreateAudit_BuilderFailureRollsBack(t *testing.T) {
 	gs, ps, _, s := govTestSetup(t)
 	adminID := govSeedAdminUser(t, s, "audit-builder-failure-admin")
 	sink := &postCommitAuditSink{store: s}
-	gs.auditSink = sink
+	gs.SetAuditSink(sink)
 	draft := &store.AccessConstraint{
 		Name:               "audit-builder-failure",
 		SubjectKind:        store.ConstraintSubjectAllPrincipals,
@@ -197,9 +197,9 @@ func TestGovernanceCreateAudit_RejectsContradictorySystemScope(t *testing.T) {
 	adminID := govSeedAdminUser(t, realStore, "audit-invalid-system-scope-admin")
 	var createdID string
 	captureStore := &createdConstraintCaptureStore{Store: realStore, createdID: &createdID}
-	gs = NewGovernanceService(captureStore, ps, authz, gs.logger)
+	gs = NewGovernanceService(captureStore, ps, newAccessConstraintPermissionSource(authz), gs.Logger())
 	sink := &postCommitAuditSink{store: realStore}
-	gs.auditSink = sink
+	gs.SetAuditSink(sink)
 	rejectedID := "secret-project-id-must-not-echo"
 	targetID := pvSeedUser(t, realStore, "audit-invalid-system-scope-target")
 	draft := &store.AccessConstraint{
@@ -216,7 +216,7 @@ func TestGovernanceCreateAudit_RejectsContradictorySystemScope(t *testing.T) {
 	require.NoError(t, err)
 	ctx := auditevent.ContextWithOperation(context.Background(), operation)
 
-	result, event, err := gs.createAccessConstraintWithAudit(ctx, CommitRequest{
+	result, event, err := gs.CreateAccessConstraintWithAudit(ctx, CommitRequest{
 		Draft: draft,
 		Actor: pvTestActor(adminID),
 	}, ClassificationTighten)
@@ -249,9 +249,9 @@ func TestGovernanceCreateAudit_HistoryFailuresRollBack(t *testing.T) {
 			adminID := govSeedAdminUser(t, realStore, "audit-history-failure-admin-"+tc.name)
 			injected := errors.New("injected " + tc.name + " failure")
 			failingStore := &constraintHistoryFailureStore{Store: realStore, err: injected, afterAppend: tc.afterAppend}
-			gs = NewGovernanceService(failingStore, ps, authz, gs.logger)
+			gs = NewGovernanceService(failingStore, ps, newAccessConstraintPermissionSource(authz), gs.Logger())
 			sink := &postCommitAuditSink{store: realStore}
-			gs.auditSink = sink
+			gs.SetAuditSink(sink)
 			draft := &store.AccessConstraint{
 				Name:               "audit-history-failure-" + tc.name,
 				SubjectKind:        store.ConstraintSubjectAllPrincipals,
@@ -282,9 +282,9 @@ func TestGovernanceCreateAudit_SinkFailurePreservesCommit(t *testing.T) {
 	const secretCanary = "SECRET-SINK-CANARY-2404"
 	sinkFailure := errors.New(secretCanary)
 	sink := &postCommitAuditSink{store: s, err: sinkFailure}
-	gs.auditSink = sink
+	gs.SetAuditSink(sink)
 	logCapture := &capturingHandler{}
-	gs.logger = slog.New(logCapture)
+	gs.SetLogger(slog.New(logCapture))
 	draft := &store.AccessConstraint{
 		Name:               "audit-sink-failure",
 		SubjectKind:        store.ConstraintSubjectAllPrincipals,

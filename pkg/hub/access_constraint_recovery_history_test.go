@@ -278,7 +278,7 @@ func TestRecoveryHistory_DisableRecoverCycle(t *testing.T) {
 	require.Len(t, rows, 2)
 	assert.Equal(t, "recovery_enable", rows[0].Operation, "newest first")
 	assert.Equal(t, "recovery_disable", rows[1].Operation)
-	assert.False(t, rs.recoveryLock.IsHeld())
+	assert.False(t, rs.RecoveryLock().IsHeld())
 }
 
 // F3: each per-constraint transaction re-reads its constraint and skips one
@@ -381,7 +381,7 @@ func TestRecoveryHistory_SkipsConstraintDeletedAfterList(t *testing.T) {
 			assert.NotContains(t, faults.mutations, deleted)
 			assert.NotContains(t, faults.appends, deleted)
 			assert.Equal(t, 3, faults.txCount, "the deleted constraint's transaction opened and ended without a change")
-			assert.False(t, rs.recoveryLock.IsHeld())
+			assert.False(t, rs.RecoveryLock().IsHeld())
 		})
 	}
 }
@@ -473,7 +473,7 @@ func TestRecoveryHistory_FaultOnKthConstraintKeepsPriorCommits(t *testing.T) {
 					}
 					require.Len(t, remaining, shape.n-shape.k+1)
 					assert.Contains(t, remaining, failedID)
-					assert.False(t, rs.recoveryLock.IsHeld(), "the lock is released after a failure")
+					assert.False(t, rs.RecoveryLock().IsHeld(), "the lock is released after a failure")
 
 					// A rerun on the same service processes exactly the
 					// remaining constraints, each with its row.
@@ -493,7 +493,7 @@ func TestRecoveryHistory_FaultOnKthConstraintKeepsPriorCommits(t *testing.T) {
 						require.NoError(t, listErr)
 						assert.Len(t, rows, 1)
 					}
-					assert.False(t, rs.recoveryLock.IsHeld())
+					assert.False(t, rs.RecoveryLock().IsHeld())
 				})
 			}
 		}

@@ -68,10 +68,10 @@ func TestTestIdentity_ConstraintLockoutIgnoresTestIdentities(t *testing.T) {
 		}
 	}
 
-	admins, err := ps.resolveAdminUsers(ctx, time.Now(), store.RoleScopeSystem, "")
+	admins, err := ps.ResolveAdminUsers(ctx, time.Now(), store.RoleScopeSystem, "")
 	require.NoError(t, err)
 	for _, a := range admins {
-		assert.NotEqual(t, fixture.ID, a.userID, "a test identity is never a resolved constraint admin")
+		assert.NotEqual(t, fixture.ID, a.UserID(), "a test identity is never a resolved constraint admin")
 	}
 
 	res, err := ps.GeneratePreview(ctx, PreviewRequest{Operation: "create", Draft: draft("ti-lockout-1"), Actor: pvTestActor(realAdmin)})
@@ -99,13 +99,13 @@ func TestTestIdentity_NotAConstraintAdminForGovernance(t *testing.T) {
 	human := pvSeedUser(t, s, "ti-gov-human")
 	tiAddToGroup(t, s, group.ID, human, store.GroupMemberRoleMember)
 
-	isAdmin, err := gs.isConstraintAdmin(ctx, fixture.ID)
+	isAdmin, err := gs.IsConstraintAdmin(ctx, fixture.ID)
 	require.NoError(t, err)
 	assert.False(t, isAdmin)
 	assert.NoError(t, checkUserRemovalAdminLockout(ctx, s, time.Now(), fixture.ID, userRemovalSuspend),
 		"a test identity is not counted as a constraint admin being removed")
 
-	isAdmin, err = gs.isConstraintAdmin(ctx, human)
+	isAdmin, err = gs.IsConstraintAdmin(ctx, human)
 	require.NoError(t, err)
 	assert.True(t, isAdmin, "control: a real member of the group is a constraint admin")
 }
@@ -115,8 +115,8 @@ func TestTestIdentity_ConstraintAdminResolutionFailsClosed(t *testing.T) {
 	_, authz, s := previewTestSetup(t)
 	ctx := context.Background()
 	tiConstraintAdminSetup(t, s, "ti-failclosed-gov")
-	ps := NewPreviewServiceWithKey(newKindErrStore(s), authz, slog.Default(), []byte("test-preview-hmac-key-32-bytes!!"))
-	_, err := ps.resolveAdminUsers(ctx, time.Now(), store.RoleScopeSystem, "")
+	ps := NewPreviewServiceWithKey(newKindErrStore(s), newAccessConstraintPermissionSource(authz), slog.Default(), []byte("test-preview-hmac-key-32-bytes!!"))
+	_, err := ps.ResolveAdminUsers(ctx, time.Now(), store.RoleScopeSystem, "")
 	assert.Error(t, err, "an unreadable kind must not let a user count as an admin")
 }
 
@@ -182,7 +182,7 @@ func TestTestIdentity_PreviewBasePermissionsClamped(t *testing.T) {
 	perms := func(userID string) []string {
 		groups, err := s.GetEffectiveGroups(ctx, userID)
 		require.NoError(t, err)
-		got, err := ps.getBasePermissions(ctx, resolvedPrincipal{principalType: "user", principalID: userID, groupIDs: groups},
+		got, err := ps.GetBasePermissionsForPrincipal(ctx, "user", userID, groups,
 			store.RoleScopeSystem, "", time.Now())
 		require.NoError(t, err)
 		return got
@@ -204,8 +204,8 @@ func (groupsErrStore) GetEffectiveGroups(context.Context, string) ([]string, err
 func TestTestIdentity_ConstraintAdminGroupErrorReturned(t *testing.T) {
 	_, ps, authz, s := govTestSetup(t)
 	human := pvSeedUser(t, s, "ti-gov-grouperr")
-	gs := NewGovernanceService(groupsErrStore{Store: s}, ps, authz, slog.Default())
-	_, err := gs.isConstraintAdmin(context.Background(), human)
+	gs := NewGovernanceService(groupsErrStore{Store: s}, ps, newAccessConstraintPermissionSource(authz), slog.Default())
+	_, err := gs.IsConstraintAdmin(context.Background(), human)
 	assert.Error(t, err)
 	err = checkUserRemovalAdminLockout(context.Background(), groupsErrStore{Store: s}, time.Now(), human, userRemovalSuspend)
 	assert.Error(t, err)

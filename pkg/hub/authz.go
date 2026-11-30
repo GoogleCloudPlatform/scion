@@ -2142,27 +2142,6 @@ func (a *AuthzService) loadAllAccessConstraintsUncached(ctx context.Context) ([]
 	return all, nil
 }
 
-// normalizeClosureTypes normalizes the principal types in a typed closure map.
-// It maps dev/federated variants to their canonical types (user/agent) so
-// constraint subjects using "user" or "agent" match all equivalent types.
-//
-// Keys are expected in "type:id" format. Keys without a colon are passed
-// through unchanged.
-func normalizeClosureTypes(closure map[string]struct{}) map[string]struct{} {
-	normalized := make(map[string]struct{}, len(closure))
-	for key := range closure {
-		if idx := strings.IndexByte(key, ':'); idx >= 0 {
-			keyType := key[:idx]
-			keyID := key[idx+1:]
-			normType := NormalizePrincipalType(keyType)
-			normalized[normType+":"+keyID] = struct{}{}
-		} else {
-			normalized[key] = struct{}{}
-		}
-	}
-	return normalized
-}
-
 // =============================================================================
 // Permission resolution
 // =============================================================================
@@ -2646,71 +2625,6 @@ func (a *AuthzService) testAdminPrincipalLive(ctx context.Context, userID string
 		return false, nil
 	}
 	return c.adminTierEnabled(k.Kind) && k.ExpiresAt != nil && c.clock().Before(*k.ExpiresAt), nil
-}
-
-// storeToHubAccessConstraint converts a store AccessConstraint to a hub
-// AccessConstraint. Returns nil if the store constraint is nil.
-// Runs Validate() on subject and scope and marks the constraint as degraded
-// (with a warning log) if validation fails on stored records, rather than
-// silently discarding them.
-func storeToHubAccessConstraint(sc *store.AccessConstraint) *AccessConstraint {
-	if sc == nil {
-		return nil
-	}
-	hc := &AccessConstraint{
-		ID:                 sc.ID,
-		Name:               sc.Name,
-		MaximumPermissions: sc.MaximumPermissions,
-		Disabled:           sc.Disabled,
-		Revision:           sc.Revision,
-		Purpose:            sc.Purpose,
-		UpdatedBy:          sc.UpdatedBy,
-		CreatedBy:          sc.CreatedBy,
-		CreatedAt:          sc.CreatedAt,
-		UpdatedAt:          sc.UpdatedAt,
-	}
-	// Map subject.
-	hc.Subject = SubjectSelector{
-		Kind: SubjectKind(sc.SubjectKind),
-	}
-	if sc.SubjectPrincipalType != nil {
-		hc.Subject.PrincipalType = *sc.SubjectPrincipalType
-	}
-	if sc.SubjectPrincipalID != nil {
-		hc.Subject.PrincipalID = *sc.SubjectPrincipalID
-	}
-	if sc.SubjectGroupID != nil {
-		hc.Subject.GroupID = *sc.SubjectGroupID
-	}
-	// Map scope.
-	hc.Scope = ConstraintScopeRef{
-		Type: sc.ScopeType,
-		ID:   sc.ScopeID,
-	}
-	// Map condition/time window.
-	if sc.NotBefore != nil {
-		hc.Condition.NotBefore = *sc.NotBefore
-	}
-	if sc.ExpiresAt != nil {
-		hc.Condition.ExpiresAt = *sc.ExpiresAt
-	}
-
-	// Validate converted subject and scope. Invalid stored records are
-	// marked as degraded for B7's ResolutionHealth, not dropped — this
-	// preserves record inclusion (does not silently drop) while surfacing
-	// data quality issues via the Degraded flag.
-	if err := hc.Subject.Validate(); err != nil {
-		slog.Warn("degraded access constraint: invalid stored subject",
-			"constraint_id", sc.ID, "constraint_name", sc.Name, "error", err)
-		hc.Degraded = true
-	}
-	if err := hc.Scope.Validate(); err != nil {
-		slog.Warn("degraded access constraint: invalid stored scope",
-			"constraint_id", sc.ID, "constraint_name", sc.Name, "error", err)
-		hc.Degraded = true
-	}
-
-	return hc
 }
 
 // isProjectOwner checks whether the user has an active, direct project-owner

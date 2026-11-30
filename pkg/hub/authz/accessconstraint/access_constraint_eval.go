@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package accessconstraint
 
 import (
 	"fmt"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 )
 
 // ConstraintsToRestrictions converts stored AccessConstraint objects to AK1
@@ -30,8 +32,8 @@ import (
 // conflict.
 //
 // Constraints that are not active (disabled, outside time window) are skipped.
-func ConstraintsToRestrictions(constraints []*AccessConstraint, now time.Time) []Restriction {
-	var restrictions []Restriction
+func ConstraintsToRestrictions(constraints []*AccessConstraint, now time.Time) []authzkernel.Restriction {
+	var restrictions []authzkernel.Restriction
 
 	for _, c := range constraints {
 		if c == nil {
@@ -48,7 +50,7 @@ func ConstraintsToRestrictions(constraints []*AccessConstraint, now time.Time) [
 		constraintName := c.Name
 		constraintID := c.ID
 
-		restrictions = append(restrictions, Restriction{
+		restrictions = append(restrictions, authzkernel.Restriction{
 			Kind:        "access_constraint",
 			Description: fmt.Sprintf("access constraint %q (%s)", constraintName, constraintID),
 			Check: func(permissionID string) bool {
@@ -83,7 +85,7 @@ func FilterApplicableConstraints(
 		}
 
 		// Check scope applicability.
-		if !constraintScopeApplies(c, scopeType, scopeID) {
+		if !ConstraintScopeApplies(c, scopeType, scopeID) {
 			continue
 		}
 
@@ -98,19 +100,19 @@ func FilterApplicableConstraints(
 	return applicable
 }
 
-// constraintScopeApplies checks whether a constraint's scope covers the
+// ConstraintScopeApplies checks whether a constraint's scope covers the
 // target scope.
 //   - A system-scoped constraint applies to everything (system and project).
 //   - A project-scoped constraint applies only when its scope ID matches the
 //     target project ID.
-func constraintScopeApplies(c *AccessConstraint, targetScopeType, targetScopeID string) bool {
+func ConstraintScopeApplies(c *AccessConstraint, targetScopeType, targetScopeID string) bool {
 	switch c.Scope.Type {
-	case ScopeTypeSystem:
+	case authzkernel.ScopeTypeSystem:
 		// System constraints apply to all scopes.
 		return true
-	case ScopeTypeProject:
+	case authzkernel.ScopeTypeProject:
 		// Project constraints apply only to matching projects.
-		if targetScopeType != ScopeTypeProject {
+		if targetScopeType != authzkernel.ScopeTypeProject {
 			return false
 		}
 		return c.Scope.ID == targetScopeID

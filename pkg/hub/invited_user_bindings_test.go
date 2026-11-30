@@ -1278,7 +1278,7 @@ func TestInvitedUser_HubRoleGuard_LockDisciplineAndHotPaths(t *testing.T) {
 		CreatedBy:        "test",
 	})
 	require.NoError(t, err)
-	gs := &GovernanceService{store: wrapped, nowFunc: time.Now}
+	gs := NewGovernanceService(wrapped, nil, newAccessConstraintPermissionSource(nil), nil)
 	recState.reset(false)
 	_, err = gs.ReplaceRoleBinding(ctx, existingRB.ID, &store.RoleBinding{
 		RoleDefinitionID: viewerRD.ID,

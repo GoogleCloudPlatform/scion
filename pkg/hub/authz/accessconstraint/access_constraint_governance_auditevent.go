@@ -12,14 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package accessconstraint
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
+	principal2 "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -30,7 +33,7 @@ func withAccessBoundaryAuditOperation(ctx context.Context) context.Context {
 	}
 	correlationID := logging.RequestIDFromContext(ctx)
 	if correlationID == "" {
-		correlationID = correlationIDFromContext(ctx)
+		correlationID = CorrelationIDFromContext(ctx)
 	}
 	operation := auditevent.StartOperation()
 	if correlationID != "" {
@@ -41,7 +44,7 @@ func withAccessBoundaryAuditOperation(ctx context.Context) context.Context {
 	return auditevent.ContextWithOperation(ctx, operation)
 }
 
-func (gs *GovernanceService) createAccessConstraintWithAudit(
+func (gs *GovernanceService) CreateAccessConstraintWithAudit(
 	ctx context.Context,
 	req CommitRequest,
 	classification string,
@@ -53,7 +56,7 @@ func (gs *GovernanceService) createAccessConstraintWithAudit(
 		if err != nil {
 			return err
 		}
-		candidate, err := buildAccessConstraintCreateEvent(ctx, req, created, classification)
+		candidate, err := buildAccessConstraintCreateEvent(ctx, req, created, classification, gs.auditCredential)
 		if err != nil {
 			return fmt.Errorf("build audit event: %w", err)
 		}
@@ -80,7 +83,7 @@ func (gs *GovernanceService) createAccessConstraintWithAudit(
 }
 
 // updateAccessConstraintWithAudit applies a boundary update and its single
-// history row in one transaction, mirroring createAccessConstraintWithAudit.
+// history row in one transaction, mirroring CreateAccessConstraintWithAudit.
 // A store, builder, or history failure rolls back both. The event is
 // history-only: it is never dispatched to a log sink.
 func (gs *GovernanceService) updateAccessConstraintWithAudit(
@@ -116,7 +119,7 @@ func (gs *GovernanceService) updateAccessConstraintWithAudit(
 			Classification: classification,
 			PreviewID:      req.PreviewID,
 			DraftHash:      req.DraftHash,
-		})
+		}, gs.auditCredential)
 		if err != nil {
 			return fmt.Errorf("build audit event: %w", err)
 		}
@@ -145,7 +148,7 @@ func (gs *GovernanceService) updateAccessConstraintWithAudit(
 // history-only access-boundary event (update or recovery).
 type accessConstraintHistoryEventInput struct {
 	Action         auditevent.AccessBoundaryHistoryAction
-	Actor          PrincipalContext
+	Actor          authzkernel.PrincipalContext
 	Request        *auditevent.RequestRef
 	Constraint     *store.AccessConstraint
 	BeforeRevision *int64
@@ -158,8 +161,8 @@ type accessConstraintHistoryEventInput struct {
 // buildAccessConstraintHistoryEvent builds the validated history-only event
 // whose row accessConstraintHistoryFromEvent maps. Correlation comes from the
 // audit operation on ctx (auditevent.OperationFromContext).
-func buildAccessConstraintHistoryEvent(ctx context.Context, input accessConstraintHistoryEventInput) (auditevent.EnvelopeV1, error) {
-	identity, err := accessConstraintAuditIdentities(ctx, input.Actor, input.Constraint)
+func buildAccessConstraintHistoryEvent(ctx context.Context, input accessConstraintHistoryEventInput, auditCred AuditCredentialFunc) (auditevent.EnvelopeV1, error) {
+	identity, err := accessConstraintAuditIdentities(ctx, input.Actor, input.Constraint, auditCred)
 	if err != nil {
 		return auditevent.EnvelopeV1{}, err
 	}
@@ -188,8 +191,9 @@ func buildAccessConstraintDeleteEvent(
 	req CommitRequest,
 	deleted *store.AccessConstraint,
 	classification string,
+	auditCred AuditCredentialFunc,
 ) (auditevent.EnvelopeV1, error) {
-	identity, err := accessConstraintAuditIdentities(ctx, req.Actor, deleted)
+	identity, err := accessConstraintAuditIdentities(ctx, req.Actor, deleted, auditCred)
 	if err != nil {
 		return auditevent.EnvelopeV1{}, err
 	}
@@ -217,7 +221,7 @@ type accessConstraintAuditIdentitySet struct {
 	projectID  string
 }
 
-func accessConstraintAuditIdentities(ctx context.Context, actor PrincipalContext, constraint *store.AccessConstraint) (accessConstraintAuditIdentitySet, error) {
+func accessConstraintAuditIdentities(ctx context.Context, actor authzkernel.PrincipalContext, constraint *store.AccessConstraint, auditCred AuditCredentialFunc) (accessConstraintAuditIdentitySet, error) {
 	scope, projectID, err := accessConstraintAuditScope(constraint)
 	if err != nil {
 		return accessConstraintAuditIdentitySet{}, err
@@ -226,12 +230,15 @@ func accessConstraintAuditIdentities(ctx context.Context, actor PrincipalContext
 	if err != nil {
 		return accessConstraintAuditIdentitySet{}, err
 	}
-	credential, err := accessConstraintAuditCredential(ctx)
+	if auditCred == nil {
+		auditCred = defaultAuditCredential
+	}
+	credential, err := auditCred(ctx)
 	if err != nil {
 		return accessConstraintAuditIdentitySet{}, err
 	}
 	var executor *auditevent.IdentityRef
-	if current, ok := ExecutorContextFromContext(ctx); ok && !current.IsZero() {
+	if current, ok := principal2.ExecutorContextFromContext(ctx); ok && !current.IsZero() {
 		identity := auditevent.IdentityRef{Kind: auditevent.IdentitySystem, ID: current.ID}
 		executor = &identity
 	}
@@ -249,6 +256,7 @@ func buildAccessConstraintCreateEvent(
 	req CommitRequest,
 	created *store.AccessConstraint,
 	classification string,
+	auditCred AuditCredentialFunc,
 ) (auditevent.EnvelopeV1, error) {
 	scope, projectID, err := accessConstraintAuditScope(created)
 	if err != nil {
@@ -258,12 +266,15 @@ func buildAccessConstraintCreateEvent(
 	if err != nil {
 		return auditevent.EnvelopeV1{}, err
 	}
-	credential, err := accessConstraintAuditCredential(ctx)
+	if auditCred == nil {
+		auditCred = defaultAuditCredential
+	}
+	credential, err := auditCred(ctx)
 	if err != nil {
 		return auditevent.EnvelopeV1{}, err
 	}
 	var executor *auditevent.IdentityRef
-	if current, ok := ExecutorContextFromContext(ctx); ok && !current.IsZero() {
+	if current, ok := principal2.ExecutorContextFromContext(ctx); ok && !current.IsZero() {
 		identity := auditevent.IdentityRef{Kind: auditevent.IdentitySystem, ID: current.ID}
 		executor = &identity
 	}
@@ -288,7 +299,7 @@ func accessConstraintAuditScope(constraint *store.AccessConstraint) (auditevent.
 	case store.RoleScopeSystem:
 		if constraint.ScopeID != "" {
 			return "", "", &GovernanceError{
-				Code:    ErrCodeInvalidRequest,
+				Code:    apierr.ErrCodeInvalidRequest,
 				Message: "system-scoped constraint must not include a project ID",
 			}
 		}
@@ -296,58 +307,34 @@ func accessConstraintAuditScope(constraint *store.AccessConstraint) (auditevent.
 	case store.RoleScopeProject:
 		if constraint.ScopeID == "" {
 			return "", "", &GovernanceError{
-				Code:    ErrCodeInvalidRequest,
+				Code:    apierr.ErrCodeInvalidRequest,
 				Message: "project-scoped constraint requires a project ID",
 			}
 		}
 		return auditevent.ResourceScopeProject, constraint.ScopeID, nil
 	default:
 		return "", "", &GovernanceError{
-			Code:    ErrCodeInvalidRequest,
+			Code:    apierr.ErrCodeInvalidRequest,
 			Message: "constraint scope must be system or project",
 		}
 	}
 }
 
-func accessConstraintAuditIdentity(kind PrincipalKind, id string) (auditevent.IdentityRef, error) {
+func accessConstraintAuditIdentity(kind authzkernel.PrincipalKind, id string) (auditevent.IdentityRef, error) {
 	var auditKind auditevent.IdentityKind
 	switch kind {
-	case PrincipalKindUser, PrincipalKindDev, PrincipalKindFederatedUser:
+	case authzkernel.PrincipalKindUser, authzkernel.PrincipalKindDev, authzkernel.PrincipalKindFederatedUser:
 		auditKind = auditevent.IdentityUser
-	case PrincipalKindAgent, PrincipalKindFederatedAgent:
+	case authzkernel.PrincipalKindAgent, authzkernel.PrincipalKindFederatedAgent:
 		auditKind = auditevent.IdentityAgent
-	case PrincipalKindBroker:
+	case authzkernel.PrincipalKindBroker:
 		auditKind = auditevent.IdentityBroker
-	case PrincipalKindFederatedService:
+	case authzkernel.PrincipalKindFederatedService:
 		auditKind = auditevent.IdentitySystem
 	default:
 		return auditevent.IdentityRef{}, fmt.Errorf("unsupported principal kind %q", kind)
 	}
 	return auditevent.IdentityRef{Kind: auditKind, ID: id}, nil
-}
-
-func accessConstraintAuditCredential(ctx context.Context) (*auditevent.CredentialRef, error) {
-	credential := GetCredentialContextFromContext(ctx)
-	if credential.Kind == "" {
-		return nil, nil
-	}
-	input := auditevent.CredentialRefInput{Kind: auditevent.CredentialKind(credential.Kind), ID: credential.ID}
-	if decoration, ok := CredentialDecorationFromContext(ctx); ok {
-		input.Name = decoration.TokenName
-		input.BoundaryKind = auditevent.CredentialBoundaryKind(decoration.Boundary.Kind)
-		input.BoundaryProjectID = decoration.Boundary.ProjectID
-		input.Labels = decoration.Labels
-	}
-	principalID := ""
-	if identity := GetIdentityFromContext(ctx); !isNilIdentity(identity) {
-		principalID = identity.ID()
-	}
-	input.SessionMode = viewAsMemberSessionModeFor(ctx, principalID)
-	ref, err := auditevent.NewCredentialRef(input)
-	if err != nil {
-		return nil, err
-	}
-	return &ref, nil
 }
 
 func accessConstraintHistoryFromEvent(event auditevent.EnvelopeV1) (*store.AccessConstraintHistory, error) {

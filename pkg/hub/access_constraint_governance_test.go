@@ -471,8 +471,8 @@ func TestGovernance_StoreFailure_RollsBack(t *testing.T) {
 		Store:               realStore,
 		createConstraintErr: errors.New("simulated store failure"),
 	}
-	gs := NewGovernanceService(errStore, ps, authz, slog.Default())
-	gs.nowFunc = ps.nowFunc
+	gs := NewGovernanceService(errStore, ps, newAccessConstraintPermissionSource(authz), slog.Default())
+	gs.SetNowFunc(ps.NowFunc())
 
 	draft := &store.AccessConstraint{
 		Name:                 "store-fail-test",
@@ -553,7 +553,7 @@ func TestGovernance_ProjectScopeContainment(t *testing.T) {
 	assert.Equal(t, "create", result.Operation)
 
 	// Verify governance resolves scope from draft.
-	scopeType, scopeID := gs.resolveScope(ctx, CommitRequest{Draft: draft})
+	scopeType, scopeID := gs.ResolveScope(ctx, CommitRequest{Draft: draft})
 	assert.Equal(t, store.RoleScopeProject, scopeType)
 	assert.Equal(t, projectID, scopeID)
 }
@@ -828,8 +828,9 @@ func TestConstraintAdminLockout_SuspendThenDowngradeRefused(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
 	projectID, users, bindings := lockoutProjectAdmins(t, s, "lockout-two-step", 2)
-	ps := NewPreviewServiceWithKey(s, srv.authzService, slog.Default(), []byte("test-governance-hmac-key-32byte!"))
-	gs := NewGovernanceService(s, ps, srv.authzService, slog.Default())
+	perms := newAccessConstraintPermissionSource(srv.authzService)
+	ps := NewPreviewServiceWithKey(s, perms, slog.Default(), []byte("test-governance-hmac-key-32byte!"))
+	gs := NewGovernanceService(s, ps, perms, slog.Default())
 
 	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/users/"+users[0],
 		map[string]string{"status": "suspended"})
@@ -1426,7 +1427,7 @@ func TestGovernance_WindowChangeNeedsRelaxationAuthority(t *testing.T) {
 	fullID := govSeedAdminUser(t, s, "gov-window-full")
 	userID := govSeedNonAdminUser(t, s, "gov-window-target")
 
-	base := gs.nowFunc().UTC().Truncate(time.Second)
+	base := gs.Now().UTC().Truncate(time.Second)
 	at := func(d time.Duration) *time.Time {
 		v := base.Add(d)
 		return &v
@@ -1518,7 +1519,7 @@ func TestGovernance_WindowSubSecondChange(t *testing.T) {
 	fullID := govSeedAdminUser(t, s, "gov-window-subsec-full")
 	userID := govSeedNonAdminUser(t, s, "gov-window-subsec-target")
 
-	expiresAt := gs.nowFunc().UTC().Truncate(time.Second).Add(72*time.Hour + 250*time.Millisecond)
+	expiresAt := gs.Now().UTC().Truncate(time.Second).Add(72*time.Hour + 250*time.Millisecond)
 	draft := func(purpose string, expires *time.Time) *store.AccessConstraint {
 		return &store.AccessConstraint{
 			Name:                 "gov-window-subsec",
@@ -1619,8 +1620,8 @@ func TestGovernance_CommitStoredConstraintNotFound(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	hidden := NewGovernanceService(hiddenConstraintStore{Store: s, hiddenID: created.ID}, ps, authz, slog.Default())
-	hidden.nowFunc = gs.nowFunc
+	hidden := NewGovernanceService(hiddenConstraintStore{Store: s, hiddenID: created.ID}, ps, newAccessConstraintPermissionSource(authz), slog.Default())
+	hidden.SetNowFunc(gs.NowFunc())
 	_, err = hidden.CommitBoundaryChange(ctx, CommitRequest{
 		Operation: "delete", ConstraintID: created.ID, BaseRevision: created.Revision,
 		PreviewToken: preview.PreviewToken, Actor: actor,
@@ -2358,7 +2359,7 @@ func TestConstraintAdminLockout_ReadFailureRefuses(t *testing.T) {
 			_, _, _, s := govTestSetup(t)
 			ctx := context.Background()
 			projectID, users, _ := lockoutProjectAdmins(t, s, "lockout-readerr-"+tc.name, 2)
-			rm := adminRemoval{userID: users[0], userAction: userRemovalSuspend}
+			rm := NewUserAdminRemoval(users[0], userRemovalSuspend)
 			require.NoError(t, checkConstraintAdminLockout(ctx, s, time.Now(),
 				store.RoleScopeProject, projectID, rm), "control: reads succeed")
 
@@ -2444,7 +2445,7 @@ func TestConstraintAdminLockout_UserRemovalInactiveAdmin(t *testing.T) {
 			}
 
 			err := checkConstraintAdminLockout(ctx, s, now, store.RoleScopeProject, projectID,
-				adminRemoval{userID: user, userAction: userRemovalSuspend})
+				NewUserAdminRemoval(user, userRemovalSuspend))
 			if !tc.refused {
 				assert.NoError(t, err)
 				return
@@ -2542,7 +2543,7 @@ func TestConstraintAdminLockout_MissingRoleDefinitionSkipped(t *testing.T) {
 	admins, _, err := resolveConstraintAdmins(ctx, st, now, store.RoleScopeProject, projectID)
 	require.NoError(t, err)
 	require.Len(t, admins, 1)
-	assert.Equal(t, userA, admins[0].userID)
+	assert.Equal(t, userA, admins[0].UserID())
 
 	// userB administers no scope once its role is missing, so removing
 	// userB runs no check; removing userA, the only remaining admin, is
@@ -2585,7 +2586,7 @@ func TestConstraintAdminLockout_SurvivorScopeReadFailureRefuses(t *testing.T) {
 func TestConstraintAdminLockout_PreviewCountsActiveBindings(t *testing.T) {
 	ps, authz, s := previewTestSetup(t)
 	ctx := context.Background()
-	now := ps.nowFunc()
+	now := ps.Now()
 	past := now.Add(-time.Hour)
 	projectID := pvSeedProject(t, s, "lockout-preview-project")
 	rd := createTestRoleDefinition(t, s, "lockout-preview-admin-role",
@@ -2611,7 +2612,7 @@ func TestConstraintAdminLockout_PreviewCountsActiveBindings(t *testing.T) {
 		MaximumPermissions:   []string{"agent.read"},
 	}
 	assess := func(p *PreviewService) LockoutAssessment {
-		return p.assessLockout(ctx, PreviewRequest{Operation: "create", Draft: draft,
+		return p.AssessLockout(ctx, PreviewRequest{Operation: "create", Draft: draft,
 			Actor: pvTestActor(inactive)}, nil, storeToHubAccessConstraint(draft), now)
 	}
 
@@ -2630,7 +2631,7 @@ func TestConstraintAdminLockout_PreviewCountsActiveBindings(t *testing.T) {
 	assert.Equal(t, 1, *l.RemainingActiveDirectAdmins)
 
 	eps := NewPreviewServiceWithKey(lockoutReadErrStore{Store: s, roleDefErr: errors.New("read failed")},
-		authz, slog.Default(), []byte("test-preview-hmac-key-32-bytes!!"))
+		newAccessConstraintPermissionSource(authz), slog.Default(), []byte("test-preview-hmac-key-32-bytes!!"))
 	l = assess(eps)
 	assert.Nil(t, l.Safe, "a role definition read error leaves the assessment undetermined")
 	assert.NotEmpty(t, l.UndeterminedReason)
@@ -2799,8 +2800,9 @@ func (s replaceTxStore) DeleteRoleBinding(ctx context.Context, id string) error 
 // replaceGovernance returns a GovernanceService over st.
 func replaceGovernance(t *testing.T, st store.Store, authz *AuthzService) *GovernanceService {
 	t.Helper()
-	ps := NewPreviewServiceWithKey(st, authz, slog.Default(), []byte("test-governance-hmac-key-32byte!"))
-	return NewGovernanceService(st, ps, authz, slog.Default())
+	perms := newAccessConstraintPermissionSource(authz)
+	ps := NewPreviewServiceWithKey(st, perms, slog.Default(), []byte("test-governance-hmac-key-32byte!"))
+	return NewGovernanceService(st, ps, perms, slog.Default())
 }
 
 // replaceDowngrade returns a non-admin binding for b's principal at b's
@@ -3007,7 +3009,7 @@ func TestConstraintAdminLockout_ReplaceMoveReadFailureRefuses(t *testing.T) {
 // removes nothing and is allowed for the sole admin.
 func TestConstraintAdminLockout_ReplaceNarrowedWindow(t *testing.T) {
 	const later, sooner, earlier = 24 * time.Hour, time.Hour, -time.Hour
-	// Window bounds are offsets from the pinned gs.nowFunc(); zero leaves
+	// Window bounds are offsets from the pinned gs.Now(); zero leaves
 	// the bound unset.
 	for _, tc := range []struct {
 		name          string
@@ -3029,7 +3031,7 @@ func TestConstraintAdminLockout_ReplaceNarrowedWindow(t *testing.T) {
 			gs, _, _, s := govTestSetup(t)
 			ctx := context.Background()
 			name := "replace-window-" + tc.name
-			now := gs.nowFunc()
+			now := gs.Now()
 			at := func(d time.Duration) *time.Time {
 				if d == 0 {
 					return nil
@@ -3124,7 +3126,7 @@ func TestConstraintAdminLockout_NestedGroupAdminRemovalJudged(t *testing.T) {
 	f := newNestedAdminFixture(t, s, "nested-removal", true)
 	err := checkConstraintAdminLockout(context.Background(), s, time.Now(),
 		store.RoleScopeProject, f.projectID,
-		adminRemoval{userID: f.member, userAction: userRemovalSuspend})
+		NewUserAdminRemoval(f.member, userRemovalSuspend))
 	requireLockoutErr(t, err)
 }
 
@@ -3150,7 +3152,7 @@ func TestConstraintAdminLockout_NestedGroupReadFailureRefuses(t *testing.T) {
 	f := newNestedAdminFixture(t, s, "nested-readerr", true)
 	other := pvSeedUser(t, s, "nested-readerr-other")
 	b := lockoutProjectBinding(t, s, f.roleID, "user", other, f.projectID)
-	suspend := adminRemoval{userID: f.member, userAction: userRemovalSuspend}
+	suspend := NewUserAdminRemoval(f.member, userRemovalSuspend)
 	require.NoError(t, checkRoleBindingRemovalAdminLockout(ctx, s, time.Now(), b),
 		"control: reads succeed")
 	require.NoError(t, checkConstraintAdminLockout(ctx, s, time.Now(),
@@ -3197,7 +3199,7 @@ func TestConstraintAdminLockout_NestedGroupCycleTerminates(t *testing.T) {
 	case r := <-done:
 		require.NoError(t, r.err)
 		require.Len(t, r.admins, 1)
-		assert.Equal(t, user, r.admins[0].userID)
+		assert.Equal(t, user, r.admins[0].UserID())
 	case <-time.After(30 * time.Second):
 		t.Fatal("resolution did not finish on nested groups that form a cycle")
 	}
@@ -3228,14 +3230,14 @@ func TestConstraintAdminLockout_NestedGroupMatchesIsConstraintAdmin(t *testing.T
 	require.NoError(t, err)
 	resolved := map[string]bool{}
 	for _, a := range admins {
-		resolved[a.userID] = true
+		resolved[a.UserID()] = true
 	}
 	var fromResolver, fromAllow []string
 	for _, id := range []string{deep, middle, fixture.ID, outsider} {
 		if resolved[id] {
 			fromResolver = append(fromResolver, id)
 		}
-		ok, err := gs.isConstraintAdmin(ctx, id)
+		ok, err := gs.IsConstraintAdmin(ctx, id)
 		require.NoError(t, err)
 		if ok {
 			fromAllow = append(fromAllow, id)
@@ -3268,14 +3270,14 @@ func TestConstraintAdminLockout_NestedGroupMatchesIsConstraintAdmin(t *testing.T
 	require.NoError(t, err)
 	resolved = map[string]bool{}
 	for _, a := range admins {
-		resolved[a.userID] = true
+		resolved[a.UserID()] = true
 	}
 	fromResolver, fromAllow = nil, nil
 	for _, id := range []string{pHuman, pFixture.ID, pOutsider} {
 		if resolved[id] {
 			fromResolver = append(fromResolver, id)
 		}
-		ok, err := gs.isConstraintAdmin(ctx, id)
+		ok, err := gs.IsConstraintAdmin(ctx, id)
 		require.NoError(t, err)
 		if ok {
 			fromAllow = append(fromAllow, id)
@@ -3438,7 +3440,7 @@ func TestConstraintAdminLockout_ScheduledScopeReadFailureRefuses(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	activation := now.Add(48 * time.Hour)
 	projectID, removed := scheduledFixture(t, s, "sched-readerr", now.Add(72*time.Hour), &activation)
-	rm := adminRemoval{userID: removed.PrincipalID, userAction: userRemovalSuspend}
+	rm := NewUserAdminRemoval(removed.PrincipalID, userRemovalSuspend)
 	require.NoError(t, checkConstraintAdminLockout(ctx, s, now, store.RoleScopeProject, projectID, rm),
 		"control: reads succeed")
 
@@ -3489,11 +3491,11 @@ func TestConstraintAdminLockout_GroupWalksAgree(t *testing.T) {
 	require.NoError(t, err)
 	var reached []string
 	for _, a := range admins {
-		reached = append(reached, a.userID)
-		groups, err := s.GetEffectiveGroups(ctx, a.userID)
+		reached = append(reached, a.UserID())
+		groups, err := s.GetEffectiveGroups(ctx, a.UserID())
 		require.NoError(t, err)
 		assert.Contains(t, groups, outer,
-			"user %s reached from the bound group has it among its effective groups", a.userID)
+			"user %s reached from the bound group has it among its effective groups", a.UserID())
 	}
 	assert.ElementsMatch(t, users, reached, "the walk reaches every user in the cycle")
 }

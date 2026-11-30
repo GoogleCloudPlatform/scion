@@ -144,7 +144,7 @@ func TestGovernanceUpdateHistory_SuccessWritesOneRow(t *testing.T) {
 	gs, ps, _, s := govTestSetup(t)
 	adminID, created := p6SeedUpdatableConstraint(t, gs, ps, s, "p6-update-success")
 	capture := auditevent.NewCaptureSink()
-	gs.auditSink = capture
+	gs.SetAuditSink(capture)
 	ctx := p6OperationContext(t, "request-p6-update")
 
 	result, preview, err := p6CommitUpdate(t, ctx, gs, ps, created, p6NarrowedDraft(created), pvTestActor(adminID))
@@ -198,10 +198,10 @@ func TestGovernanceUpdateHistory_StoreFaultLeavesNoMutationOrRow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			gs, ps, authz, realStore := govTestSetup(t)
 			adminID, created := p6SeedUpdatableConstraint(t, gs, ps, realStore, "p6-update-store-fault-"+tc.name)
-			faulty := NewGovernanceService(&p6UpdateFaultStore{Store: realStore, err: tc.err}, ps, authz, gs.logger)
-			faulty.nowFunc = gs.nowFunc
+			faulty := NewGovernanceService(&p6UpdateFaultStore{Store: realStore, err: tc.err}, ps, newAccessConstraintPermissionSource(authz), gs.Logger())
+			faulty.SetNowFunc(gs.NowFunc())
 			capture := auditevent.NewCaptureSink()
-			faulty.auditSink = capture
+			faulty.SetAuditSink(capture)
 
 			result, _, err := p6CommitUpdate(t, p6OperationContext(t, "request-p6-update-fault"), faulty, ps, created, p6NarrowedDraft(created), pvTestActor(adminID))
 			require.Error(t, err)
@@ -249,10 +249,10 @@ func (s *p6RevisionSkewStore) UpdateAccessConstraint(ctx context.Context, c *sto
 func TestGovernanceUpdateHistory_UnexpectedRevisionRefused(t *testing.T) {
 	gs, ps, authz, realStore := govTestSetup(t)
 	adminID, created := p6SeedUpdatableConstraint(t, gs, ps, realStore, "p6-update-revision-skew")
-	skewed := NewGovernanceService(&p6RevisionSkewStore{Store: realStore}, ps, authz, gs.logger)
-	skewed.nowFunc = gs.nowFunc
+	skewed := NewGovernanceService(&p6RevisionSkewStore{Store: realStore}, ps, newAccessConstraintPermissionSource(authz), gs.Logger())
+	skewed.SetNowFunc(gs.NowFunc())
 	capture := auditevent.NewCaptureSink()
-	skewed.auditSink = capture
+	skewed.SetAuditSink(capture)
 
 	result, _, err := p6CommitUpdate(t, p6OperationContext(t, "request-p6-update-skew"), skewed, ps, created, p6NarrowedDraft(created), pvTestActor(adminID))
 	require.Error(t, err)
@@ -277,10 +277,10 @@ func TestGovernanceUpdateHistory_HistoryFailuresRollBack(t *testing.T) {
 			gs, ps, authz, realStore := govTestSetup(t)
 			adminID, created := p6SeedUpdatableConstraint(t, gs, ps, realStore, "p6-update-history-fault-"+tc.name)
 			injected := errors.New("injected " + tc.name + " failure")
-			faulty := NewGovernanceService(&constraintHistoryFailureStore{Store: realStore, err: injected, afterAppend: tc.afterAppend}, ps, authz, gs.logger)
-			faulty.nowFunc = gs.nowFunc
+			faulty := NewGovernanceService(&constraintHistoryFailureStore{Store: realStore, err: injected, afterAppend: tc.afterAppend}, ps, newAccessConstraintPermissionSource(authz), gs.Logger())
+			faulty.SetNowFunc(gs.NowFunc())
 			capture := auditevent.NewCaptureSink()
-			faulty.auditSink = capture
+			faulty.SetAuditSink(capture)
 
 			result, _, err := p6CommitUpdate(t, p6OperationContext(t, "request-p6-update-history-fault"), faulty, ps, created, p6NarrowedDraft(created), pvTestActor(adminID))
 			require.ErrorIs(t, err, injected)
@@ -295,7 +295,7 @@ func TestGovernanceUpdateHistory_BuilderFailureRollsBack(t *testing.T) {
 	gs, ps, _, s := govTestSetup(t)
 	adminID, created := p6SeedUpdatableConstraint(t, gs, ps, s, "p6-update-builder-fault")
 	capture := auditevent.NewCaptureSink()
-	gs.auditSink = capture
+	gs.SetAuditSink(capture)
 	// A malformed trusted correlation fails envelope validation inside the
 	// update transaction.
 	ctx := auditevent.ContextWithOperation(context.Background(), auditevent.AuditOperationContext{CorrelationID: "bad\ncorrelation"})
