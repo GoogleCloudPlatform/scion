@@ -27,6 +27,7 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -381,6 +382,8 @@ func convertRunIsolated(
 		return outcome, FailureKindTransient, "", nil
 	}
 	defer func() { _ = streamParser.Close() }()
+	outcome.SpoolMode = streamParser.SpoolMode()
+	log.Printf("convjob: run=%s spool_mode=%s", snap.Key.RunID, outcome.SpoolMode)
 	streamParser.SetOnLineHook(cfg.onStdoutLineHook)
 
 	var extraEnv map[string]string
@@ -598,9 +601,9 @@ func convertRunIsolated(
 			var valErr *atifValidationError
 			if !errors.As(buildErr, &valErr) {
 				// Spool integrity failure is permanent (tampered spool); local
-				// I/O errors remain transient (except ENOSPC on snapshot runs,
-				// which is attempt-counted) so a complete release is never
-				// published with a degraded session.
+				// I/O errors (including post-Execute ENOSPC) remain transient
+				// per contract-v3 §F so a complete release is never published
+				// with a degraded session.
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = fmt.Sprintf("build ATIF for session %s: %v", sa.Meta.SessionID, buildErr)
 				fk, fc := classifyRunFailure(buildErr)
@@ -1150,18 +1153,19 @@ func (s *spoolTrackingWriter) Write(p []byte) (int, error) {
 // prevent decompression bombs, and verifies exact length and non-empty
 // raw_sha256 into spoolDir.
 //
-// For whole-file snapshot/export artifacts, only complete generations
+// For whole-file snapshot/export artifacts, only complete, verified generations
 // (contiguous byte ranges from 0 summing to manifest artifact_size, with
 // consistent artifact_kind, snapshot_method, artifact_size, and artifact_sha256
-// across all segments) are eligible. Up to maxSnapshotGens (default
-// DefaultMaxSnapshotGenerations = 3) complete generations per
+// across all segments, passing per-segment raw_sha256 and whole-file
+// artifact_sha256 verification) are eligible. Up to maxSnapshotGens (default
+// DefaultMaxSnapshotGenerations = 3) verified generations per
 // NativeRelativePath are selected in newest-first (descending Generation) order
 // so converters can fall back if the newest generation fails database integrity
-// checks while incomplete trailing generations never shadow a complete earlier
-// capture. If an older fallback generation fails manifest or whole-file
-// integrity verification while the newest complete generation is healthy, that
-// fallback generation is skipped rather than failing the run. For jsonl_append
-// artifacts, all generations are reassembled in ascending Generation order.
+// checks while incomplete or corrupt generations (including a corrupt newest
+// generation) fall back to the next verified older generation; the run fails
+// permanently only when no verified generation exists for a path. For
+// jsonl_append artifacts, all generations are reassembled in ascending
+// Generation order.
 func reassembleSegments(
 	ctx context.Context,
 	store storage.Storage,
@@ -1197,7 +1201,6 @@ func reassembleSegments(
 		artifactKind     string
 		snapshotMethod   string
 		isWholeFile      bool
-		isFallback       bool
 		wantArtifactSize int64
 		hasArtifactSize  bool
 		wantArtifactSHA  string
@@ -1444,7 +1447,14 @@ func reassembleSegments(
 				}
 			}
 			if genKindErr != nil {
-				if isWholeFile && len(wholeFileComplete) > 0 {
+				if isWholeFile {
+					sawWholeFile = true
+					if k.gen > latestWholeGen {
+						latestWholeGen = k.gen
+					}
+					if firstManifestErr == nil {
+						firstManifestErr = genKindErr
+					}
 					continue
 				}
 				return nil, genKindErr
@@ -1461,26 +1471,17 @@ func reassembleSegments(
 				if k.gen > latestWholeGen {
 					latestWholeGen = k.gen
 				}
-				recordOrFailManifest := func(mErr error) error {
-					if len(wholeFileComplete) > 0 {
-						// Newer complete generation exists: skip bad older fallback.
-						return nil
-					}
+				recordManifestErr := func(mErr error) {
 					if firstManifestErr == nil {
 						firstManifestErr = mErr
 					}
-					return mErr
 				}
 				if segs[0].Manifest.ArtifactSize == nil || *segs[0].Manifest.ArtifactSize < 0 {
-					if err := recordOrFailManifest(permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing valid artifact_size", artifactKind, k.path, k.gen))); err != nil {
-						return nil, err
-					}
+					recordManifestErr(permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing valid artifact_size", artifactKind, k.path, k.gen)))
 					continue
 				}
 				if strings.TrimSpace(segs[0].Manifest.ArtifactSHA256) == "" {
-					if err := recordOrFailManifest(permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing required artifact_sha256", artifactKind, k.path, k.gen))); err != nil {
-						return nil, err
-					}
+					recordManifestErr(permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing required artifact_sha256", artifactKind, k.path, k.gen)))
 					continue
 				}
 				wantArtifactSize = *segs[0].Manifest.ArtifactSize
@@ -1515,9 +1516,7 @@ func reassembleSegments(
 					}
 				}
 				if segMetaErr != nil {
-					if err := recordOrFailManifest(segMetaErr); err != nil {
-						return nil, err
-					}
+					recordManifestErr(segMetaErr)
 					continue
 				}
 				if expectedOffset != wantArtifactSize {
@@ -1571,19 +1570,23 @@ func reassembleSegments(
 				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no complete generation (latest gen %d incomplete)", path, latestWholeGen))
 			}
 			// wholeFileComplete is already ordered newest-first (descending Generation).
+			// Any generation (including the newest) that fails permanent
+			// integrity verification falls back to the next older complete
+			// generation; the run fails permanently only if zero generations
+			// verify for this path.
 			kept := 0
-			for i, grp := range wholeFileComplete {
+			var firstVerifyErr error
+			for _, grp := range wholeFileComplete {
 				if kept >= maxSnapshotGens {
 					break
 				}
-				grp.isFallback = i > 0
 				art, err := reassembleOne(outIdx, grp)
 				if err != nil {
-					// If an older fallback generation fails permanent integrity
-					// verification while the newest complete generation already
-					// verified, skip the bad fallback and try the next older one.
 					var ce *classifiedRunError
-					if grp.isFallback && errors.As(err, &ce) && ce.kind == FailureKindPermanent && ce.class == FailureClassReassemblyInvalid {
+					if errors.As(err, &ce) && ce.kind == FailureKindPermanent && ce.class == FailureClassReassemblyInvalid {
+						if firstVerifyErr == nil {
+							firstVerifyErr = err
+						}
 						continue
 					}
 					return nil, err
@@ -1591,6 +1594,12 @@ func reassembleSegments(
 				outIdx++
 				kept++
 				artifacts = append(artifacts, art)
+			}
+			if kept == 0 {
+				if firstVerifyErr != nil {
+					return nil, firstVerifyErr
+				}
+				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no verified generation (latest gen %d failed)", path, latestWholeGen))
 			}
 		} else {
 			// Restore ascending generation order for jsonl_append.

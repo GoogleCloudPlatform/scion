@@ -348,7 +348,7 @@ func WriteHandleIfAbsentVerify(
 		if _, sErr := f.Seek(0, io.SeekStart); sErr != nil {
 			return false, "", fmt.Errorf("rewind output handle for %s: %w", objectPath, sErr)
 		}
-		_, upErr = store.Upload(ctx, objectPath, f, storage.UploadOptions{
+		_, upErr = store.Upload(ctx, objectPath, io.LimitReader(f, wantSize), storage.UploadOptions{
 			ContentType:       contentType,
 			IfGenerationMatch: &zero,
 			Idempotent:        true,

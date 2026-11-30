@@ -679,8 +679,11 @@ func runEscapee(parentDir, pidOut string) {
 	forgedUsage := forgedGzip(` + "`" + `{"session_id":"INJECTED","dedupe_key":"INJECTED","input":999999999}` + "`" + ` + "\n")
 	forgedMarker := []byte(` + "`" + `{"schema_version":1,"INJECTED":true}` + "`" + `)
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(150 * time.Millisecond)
 	for time.Now().Before(deadline) {
+		if _, err := os.Stat(parentDir); os.IsNotExist(err) {
+			return
+		}
 		for _, sub := range []string{"atif-out", "usage-chunks"} {
 			dir := filepath.Join(parentDir, sub)
 			if entries, err := os.ReadDir(dir); err == nil {
@@ -956,12 +959,14 @@ func TestSpoolIntegrityMismatchFailsClosed(t *testing.T) {
 }
 
 // TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete verifies
-// incomplete latest snapshot generation fallback:
+// incomplete and corrupt latest snapshot generation fallback:
 //   - (a) gen0 complete + gen1 missing its last segment -> converts from gen0;
 //   - (b) gen0 complete + gen1 missing its first segment -> gen1 ignored as
 //     incomplete (not a gap failure), converts from gen0;
 //   - (c) only one generation and it is truncated -> parse_failed;
-//   - (d) gen1 complete with a wrong whole-file SHA -> permanent parse_failed.
+//   - (d) gen0 complete + gen1 complete with wrong whole-file SHA -> corrupt
+//     newest gen1 falls back to verified gen0 and converts;
+//   - (e) all generations have wrong whole-file SHA -> permanent parse_failed.
 func TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete(t *testing.T) {
 	const hubID = "hub-snap-r2"
 	rootDir := t.TempDir()
@@ -1017,7 +1022,7 @@ func TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete(t *testin
 		committedAt: tCommit,
 	})
 
-	// (d) gen0 complete + gen1 complete-length with wrong whole-file SHA -> permanent parse_failed.
+	// (d) gen0 complete + gen1 complete-length with wrong whole-file SHA -> falls back to gen0.
 	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
 		hubID: hubID, projectID: "proj-r2", agentID: "ag-d", runID: "run-bad-sha-gen1",
 		harness: "antigravity", relPath: relPath, generation: 0,
@@ -1034,6 +1039,25 @@ func TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete(t *testin
 		committedAt:         tCommit.Add(time.Minute),
 	})
 
+	// (e) all generations corrupt (wrong whole-file SHA) -> permanent parse_failed.
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-r2", agentID: "ag-e", runID: "run-all-bad-sha",
+		harness: "antigravity", relPath: relPath, generation: 0,
+		snapshotMethod:      telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:         gen0Bytes,
+		overrideArtifactSHA: "0000000000000000000000000000000000000000000000000000000000000000",
+		committedAt:         tCommit,
+	})
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-r2", agentID: "ag-e", runID: "run-all-bad-sha",
+		harness: "antigravity", relPath: relPath, generation: 1,
+		snapshotMethod:      telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:         gen1MultiSeg,
+		chunkSize:           4096,
+		overrideArtifactSHA: "1111111111111111111111111111111111111111111111111111111111111111",
+		committedAt:         tCommit.Add(time.Minute),
+	})
+
 	sum, err := Run(context.Background(), Options{
 		Storage:   loc,
 		HubID:     hubID,
@@ -1046,24 +1070,24 @@ func TestConvertJob_SnapshotIncompleteLatestFallsBackToEarlierComplete(t *testin
 	if err != nil {
 		t.Fatalf("Run fatal err: %v", err)
 	}
-	if sum.ConvertedRuns != 2 || sum.ParseFailedRuns != 2 {
-		t.Fatalf("expected 2 converted and 2 parse_failed runs, got %+v", sum)
+	if sum.ConvertedRuns != 3 || sum.ParseFailedRuns != 2 {
+		t.Fatalf("expected 3 converted and 2 parse_failed runs, got %+v", sum)
 	}
 
 	statusByRun := make(map[string]RunOutcome, len(sum.Runs))
 	for _, r := range sum.Runs {
 		statusByRun[r.RunID] = r
 	}
-	for _, okRun := range []string{"run-missing-last", "run-missing-first"} {
+	for _, okRun := range []string{"run-missing-last", "run-missing-first", "run-bad-sha-gen1"} {
 		if statusByRun[okRun].Status != RunStatusConverted {
 			t.Errorf("%s status = %q, want converted (err=%s)", okRun, statusByRun[okRun].Status, statusByRun[okRun].Error)
 		}
 		obs := fakeConv.observedByRun[okRun]
 		if len(obs) != 1 || obs[0].Generation != 0 || !bytes.Equal(obs[0].Payload, gen0Bytes) {
-			t.Errorf("%s expected only complete gen 0, got %+v", okRun, obs)
+			t.Errorf("%s expected only verified gen 0, got %+v", okRun, obs)
 		}
 	}
-	for _, failRun := range []string{"run-only-truncated", "run-bad-sha-gen1"} {
+	for _, failRun := range []string{"run-only-truncated", "run-all-bad-sha"} {
 		if statusByRun[failRun].Status != RunStatusParseFailed {
 			t.Errorf("%s status = %q, want parse_failed", failRun, statusByRun[failRun].Status)
 		}
