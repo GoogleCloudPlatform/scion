@@ -238,9 +238,11 @@ func TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			agentID := api.NewUUID()
+			seedExecutionAgent(t, s, agentID, tc.projID, []string{member.ID}, []string{member.ID})
 			agentIdent := &agentIdentityWrapper{AgentTokenClaims: &AgentTokenClaims{
 				ProjectID: tc.projID,
 				Scopes:    ScopesForRole(tc.role),
+				Ancestry:  []string{member.ID},
 			}}
 			agentIdent.Subject = agentID
 			rec := doEvalIdentityReq(t, srv, agentIdent, CredentialContext{
