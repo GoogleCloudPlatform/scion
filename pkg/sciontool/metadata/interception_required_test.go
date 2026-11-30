@@ -222,9 +222,11 @@ func freePort(t *testing.T) int {
 }
 
 // delayedCloseListener wraps a real TCP listener so that Close unblocks Accept
-// while the underlying socket stays bound until Accept finishes returning.
-// This reproduces Go's poll.FD.Accept / fd.Close race under CPU contention,
-// where net.Listener.Close returns before Accept runs its deferred fd.destroy.
+// while Accept takes 50ms to unwind and close the underlying listener.
+// In Go 1.26, poll.FD.Close already waits for fd destruction and
+// http.Server.Shutdown waits on listenerGroup once Serve has registered its
+// listener; this wrapper pins that Stop does not return while an in-progress
+// Accept is still unwinding.
 type delayedCloseListener struct {
 	net.Listener
 	acceptEntered chan struct{}
@@ -248,9 +250,11 @@ func (l *delayedCloseListener) Close() error {
 	return nil
 }
 
-// TestStop_WaitsForServeToExit verifies that Stop does not return while the
-// serving goroutine is still unwinding Accept and holding the underlying
-// listener socket open, or when Stop races ahead of Serve entering Accept.
+// TestStop_WaitsForServeToExit verifies that no Serve goroutine outlives Stop:
+// "accept in progress" pins that Stop waits while an active Accept is still
+// unwinding (covered by http.Server.Shutdown's listenerGroup wait), and
+// "immediate stop after start" guards the case where Stop runs before Serve
+// registers its listener with http.Server (covered by Server.serveWG.Wait).
 func TestStop_WaitsForServeToExit(t *testing.T) {
 	stubInterception(t, nil, nil)
 
@@ -341,10 +345,37 @@ func TestRestartHTTP_AfterStop(t *testing.T) {
 
 // TestRestartHTTP_RebindsAndStopsCleanly verifies that restartHTTP on a
 // running server started on an ephemeral port cleanly shuts down the previous
-// listener, rebinds the same port, serves health checks, and stops cleanly.
+// listener, requests a rebind of the previously bound port, serves health
+// checks, and stops cleanly. The second listenTCP call binds :0 instead of
+// re-binding the released ephemeral port to avoid racing external processes
+// sharing the host's ephemeral port pool.
 func TestRestartHTTP_RebindsAndStopsCleanly(t *testing.T) {
 	stubInterception(t, nil, nil)
-	getListeners := observeListeners(t)
+	origListen := listenTCP
+	var mu sync.Mutex
+	var listeners []*observedListener
+	var requestedAddrs []string
+	listenTCP = func(network, address string) (net.Listener, error) {
+		mu.Lock()
+		requestedAddrs = append(requestedAddrs, address)
+		callNum := len(requestedAddrs)
+		mu.Unlock()
+		bindAddr := address
+		if callNum > 1 {
+			bindAddr = "127.0.0.1:0"
+		}
+		ln, err := origListen(network, bindAddr)
+		if err != nil {
+			return nil, err
+		}
+		ol := &observedListener{Listener: ln}
+		mu.Lock()
+		listeners = append(listeners, ol)
+		mu.Unlock()
+		return ol, nil
+	}
+	t.Cleanup(func() { listenTCP = origListen })
+
 	s := New(Config{Mode: modeBlock, Port: 0})
 	if err := s.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -358,15 +389,18 @@ func TestRestartHTTP_RebindsAndStopsCleanly(t *testing.T) {
 	if err := s.restartHTTP(context.Background()); err != nil {
 		t.Fatalf("restartHTTP: %v", err)
 	}
-	lns := getListeners()
+	mu.Lock()
+	lns := append([]*observedListener(nil), listeners...)
+	reqs := append([]string(nil), requestedAddrs...)
+	mu.Unlock()
 	if len(lns) != 2 {
 		t.Fatalf("listen count = %d, want 2", len(lns))
 	}
 	if !lns[0].closed.Load() {
 		t.Fatal("original listener still open after restartHTTP")
 	}
-	if got := lns[1].Addr().String(); got != addr {
-		t.Fatalf("restarted listener addr = %s, want %s", got, addr)
+	if got := reqs[1]; got != addr {
+		t.Fatalf("restartHTTP requested addr = %s, want %s", got, addr)
 	}
 	s.Stop()
 	assertServeExited(t, s)

@@ -667,9 +667,9 @@ var (
 	listenTCP                 = net.Listen
 )
 
-// Stop gracefully shuts down the server. It closes the listener and waits for
-// all serving goroutines to exit so the port is released before Stop returns.
-// The background goroutine handles iptables cleanup separately.
+// Stop gracefully shuts down the server, closes the listener, and waits for
+// all serving goroutines to exit before returning. The background goroutine
+// handles iptables cleanup separately.
 //
 // Stop is idempotent: only the first call does anything, so sciontool init
 // can stop the server from a deferred call on every return path and again
@@ -950,6 +950,11 @@ func (s *Server) restartHTTP(ctx context.Context) error {
 	if err != nil {
 		s.lnMu.Unlock()
 		return fmt.Errorf("restart listen: %w", err)
+	}
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		s.boundPort = tcpAddr.Port
+		s.boundAddr = tcpAddr.String()
+		addr = tcpAddr.String()
 	}
 	srv := &http.Server{
 		Addr:    addr,
