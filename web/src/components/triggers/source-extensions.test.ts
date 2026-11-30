@@ -2562,6 +2562,14 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(p2MaxInFlight).toBe(6);
     expect(p2Resolvers.length).toBe(6);
 
+    // Resolve one proj-2 fetch and let its finally drain the queue before resolving the rest;
+    // if stale proj-1 finally blocks decremented activeEventFetches, this would launch >6 concurrent.
+    p2Resolvers.shift()!();
+    await vi.waitFor(() => {
+      expect(p2Resolvers.length).toBeGreaterThanOrEqual(6);
+    });
+    expect(p2MaxInFlight).toBeLessThanOrEqual(6);
+
     // Drain remaining proj-2 fetches cleanly.
     while (p2Resolvers.length > 0) {
       p2Resolvers.shift()!();
