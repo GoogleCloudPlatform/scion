@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -424,9 +425,6 @@ func (c *Client) listTreeWithSymlinks(ctx context.Context, s scmfetch.Source, co
 				continue
 			}
 		default:
-			if item.IsFolder {
-				continue
-			}
 			continue
 		}
 
@@ -664,14 +662,21 @@ func (c *Client) FetchFolder(ctx context.Context, s scmfetch.Source, cred scmfet
 
 	// Live Azure DevOps items?$format=zip returns flat entries at zip root for
 	// scopePath=/ and entries prefixed with path.Base(subPath)+"/" for any
-	// non-root scopePath.
+	// non-root scopePath. ADO zips do not support export-ignore, so every
+	// non-symlink file in the listing must be present in the archive.
+	expectedTopDir := ""
+	if subPath != "" {
+		expectedTopDir = path.Base(subPath)
+	}
 	res, err := scmfetch.ExtractZip(br, dst, scmfetch.ZipExtractOptions{
-		Provider:         scm.AzureDevOps,
-		Repo:             repoSlug,
-		StripTopDir:      subPath != "",
-		Tree:             &tree,
-		SkipSymlinkPaths: symlinkPaths,
-		Limits:           l,
+		Provider:            scm.AzureDevOps,
+		Repo:                repoSlug,
+		StripTopDir:         subPath != "",
+		ExpectedTopDir:      expectedTopDir,
+		Tree:                &tree,
+		RequireAllTreeFiles: true,
+		SkipSymlinkPaths:    symlinkPaths,
+		Limits:              l,
 	})
 	if err != nil {
 		return scmfetch.FolderResult{}, err

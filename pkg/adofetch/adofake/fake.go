@@ -46,14 +46,16 @@ func GitBlobSHA(content []byte) string {
 }
 
 // FileEntry represents one file (or special git entry) in a fake commit.
+// Live Azure DevOps zips write external_attr 0 (no Unix mode bits), so files
+// always extract as 0644.
 type FileEntry struct {
 	Content         []byte
-	Mode            fs.FileMode // 0 = ADO-style DOS/0 mode; set e.g. 0o755 for executable
-	Type            string      // default "blob"; "commit" for submodule
+	Type            string // default "blob"; "commit" for submodule
 	IsSymLink       bool
 	IncludeSize     bool   // when true, include "size" in items listing
 	OverrideBlobSHA string // if non-empty, returned as objectId instead of computed SHA
 	ArchiveContent  []byte // if non-nil, written into zip instead of Content
+	OmitFromZip     bool   // when true, omitted from generated zip (for incomplete-archive tests)
 }
 
 // ZipEntry injects a raw entry into the generated zip for security tests.
@@ -711,7 +713,7 @@ func (s *Server) serveZip(w http.ResponseWriter, r *http.Request, repo *Repo) {
 
 	for _, p := range paths {
 		fe := c.Files[p]
-		if fe.Type == "commit" {
+		if fe.Type == "commit" || fe.OmitFromZip {
 			continue
 		}
 		var zipPath string
@@ -723,15 +725,11 @@ func (s *Server) serveZip(w http.ResponseWriter, r *http.Request, repo *Repo) {
 		} else {
 			zipPath = p
 		}
+		// Match live Azure DevOps: external_attr is always 0 (no Unix mode or
+		// symlink bits).
 		hdr := &zip.FileHeader{
 			Name:   zipPath,
 			Method: zip.Deflate,
-		}
-		// Live Azure DevOps zips set external_attr to 0 (no Unix symlink or
-		// mode bits), so symlinks arrive as regular files containing the link
-		// target. Only set Mode when explicitly requested on non-symlink entries.
-		if !fe.IsSymLink && fe.Mode != 0 {
-			hdr.SetMode(fe.Mode)
 		}
 		ew, err := zw.CreateHeader(hdr)
 		if err != nil {

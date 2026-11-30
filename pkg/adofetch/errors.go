@@ -118,11 +118,17 @@ func ClassifyStatus(status int, header http.Header, body []byte, repo string, cr
 
 // ClassifyRemoteFetchError maps a remotefetch error (or generic transport
 // error) into a typed *scmfetch.Error using Azure DevOps's status classifier.
-// Because legitimate Azure DevOps API/blob/zip endpoints do not redirect and
-// unauthenticated/rejected requests receive a 302 redirect to the sign-in
-// portal, remotefetch.ReasonRedirects is classified as KindAuthRejected without
-// echoing any Location URL. Error strings never contain tokens, query strings,
-// or redirect URLs.
+//
+// Deliberate deviation from design §9 ("non-allowlisted redirect fails as
+// unreachable"): live verification confirmed that legitimate Azure DevOps
+// API/blob/zip endpoints on dev.azure.com do not redirect, whereas
+// unauthenticated or rejected requests receive a 302 redirect off
+// dev.azure.com to the sign-in portal (*.vssps.visualstudio.com/_signin).
+// Because the ADO doer refuses all redirects (DisableRedirects: true) and
+// remotefetch does not surface the Location header, any remotefetch
+// ReasonRedirects on ADO is classified as KindAuthRejected without echoing any
+// Location URL. Error strings never contain tokens, query strings, or redirect
+// URLs.
 func ClassifyRemoteFetchError(err error, repo string, cred scmfetch.Credential, now time.Time) *scmfetch.Error {
 	var fe *remotefetch.Error
 	if errors.As(err, &fe) && fe.Reason == remotefetch.ReasonRedirects {

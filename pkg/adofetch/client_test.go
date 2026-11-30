@@ -159,6 +159,52 @@ func TestResolveRef_DefaultBranchTagAnnotatedAndSHA(t *testing.T) {
 			t.Errorf("got %+v, want sha=%s RefSHA", res, testSHA1)
 		}
 	})
+
+	t.Run("exact ref name beats prefix-matched sibling listed first", func(t *testing.T) {
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/refs") && r.URL.Query().Get("filter") == "heads/main" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				// Return prefix-matching sibling refs/heads/main-old BEFORE exact refs/heads/main.
+				_, _ = w.Write([]byte(`{"count":2,"value":[{"name":"refs/heads/main-old","objectId":"` + testSHA2 + `"},{"name":"refs/heads/main","objectId":"` + testSHA1 + `"}]}`))
+				return true
+			}
+			return false
+		})
+		defer fake.SetOverride(nil)
+
+		src, err := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBmain")
+		if err != nil {
+			t.Fatalf("ParseWebURL: %v", err)
+		}
+		res, _, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
+		if err != nil {
+			t.Fatalf("ResolveRef: %v", err)
+		}
+		if res.CommitSHA != testSHA1 {
+			t.Fatalf("CommitSHA = %q, want exact match %q (not prefix sibling %q)", res.CommitSHA, testSHA1, testSHA2)
+		}
+	})
+
+	t.Run("commitId mismatch rejected as KindUpstream", func(t *testing.T) {
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/commits/"+testSHA1) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"commitId":"` + testSHA2 + `"}`))
+				return true
+			}
+			return false
+		})
+		defer fake.SetOverride(nil)
+
+		src, err := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GC" + testSHA1)
+		if err != nil {
+			t.Fatalf("ParseWebURL: %v", err)
+		}
+		_, _, err = client.ResolveRef(ctx, src, scmfetch.Credential{})
+		assertErrorKind(t, err, scmfetch.KindUpstream)
+	})
 }
 
 func TestListTree_SubPathSizesAndPolicies(t *testing.T) {
@@ -250,17 +296,46 @@ func TestFetchFile_BlobObjectIDAndVerification(t *testing.T) {
 		t.Errorf("Path = %q, want /blobs/%s", reqs[0].Path, file.BlobSHA)
 	}
 
-	// Tampered blob SHA must fail as KindUpstream.
-	badFile := scmfetch.File{
-		Path:    "hello.txt",
-		Size:    -1,
-		BlobSHA: adofake.GitBlobSHA([]byte("wrong")),
+	// Tampered blob bytes served with HTTP 200 for the expected objectId must
+	// fail with KindUpstream on BOTH the buffered (Size < 0) and streaming
+	// (Size >= 0) verification branches.
+	tampered := []byte("TAMPERED ado blob!!")
+	if len(tampered) != len(content) {
+		tampered = append(tampered, bytes.Repeat([]byte("x"), len(content)-len(tampered))...)
 	}
-	var out2 bytes.Buffer
-	err := client.FetchFile(context.Background(), src, testSHA1, badFile, cred, &out2)
-	if err == nil {
-		t.Fatal("expected error for wrong blob SHA")
-	}
+	fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.Contains(r.URL.Path, "/blobs/"+file.BlobSHA) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(tampered)
+			return true
+		}
+		return false
+	})
+	defer fake.SetOverride(nil)
+
+	t.Run("tampered 200 body fails buffered verification (Size < 0)", func(t *testing.T) {
+		var out2 bytes.Buffer
+		err := client.FetchFile(context.Background(), src, testSHA1, scmfetch.File{
+			Path:    "hello.txt",
+			Size:    -1,
+			BlobSHA: file.BlobSHA,
+		}, cred, &out2)
+		assertErrorKind(t, err, scmfetch.KindUpstream)
+		if out2.Len() != 0 {
+			t.Errorf("buffered verification wrote %d bytes before rejecting tampered blob", out2.Len())
+		}
+	})
+
+	t.Run("tampered 200 body fails streaming verification (Size >= 0)", func(t *testing.T) {
+		var out3 bytes.Buffer
+		err := client.FetchFile(context.Background(), src, testSHA1, scmfetch.File{
+			Path:    "hello.txt",
+			Size:    int64(len(content)),
+			BlobSHA: file.BlobSHA,
+		}, cred, &out3)
+		assertErrorKind(t, err, scmfetch.KindUpstream)
+	})
 }
 
 func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
@@ -272,13 +347,10 @@ func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
 		repo.Private = true
 		repo.AcceptedTokens = []string{"fake-ado-pat-123"}
 		repo.Branches["main"] = testSHA1
-		c := repo.AddCommit(testSHA1, map[string][]byte{
+		repo.AddCommit(testSHA1, map[string][]byte{
 			"tmpl/scion-template.yaml": []byte("name: demo\n"),
 			"tmpl/scripts/run.sh":      []byte("#!/bin/sh\n"),
 		})
-		sh := c.Files["tmpl/scripts/run.sh"]
-		sh.Mode = 0o755
-		c.Files["tmpl/scripts/run.sh"] = sh
 		fake.AddRepo(repo)
 
 		reg := scmfetch.NewRegistry(nil)
@@ -385,6 +457,70 @@ func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
 		assertErrorKind(t, err, scmfetch.KindAuthRejected)
 		if strings.Contains(err.Error(), secretPAT) {
 			t.Errorf("error leaked PAT: %q", err.Error())
+		}
+	})
+
+	t.Run("203 with non-HTML body classifies as auth_rejected", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Branches["main"] = testSHA1
+		repo.AddCommit(testSHA1, map[string][]byte{"a.txt": []byte("ok")})
+		fake.AddRepo(repo)
+
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.Contains(r.URL.RawQuery, "format=zip") {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.WriteHeader(http.StatusNonAuthoritativeInfo)
+				_, _ = w.Write([]byte("PK\x03\x04not-html"))
+				return true
+			}
+			return false
+		})
+
+		client := newTestClient(fake)
+		src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBmain")
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		_, err = client.FetchFolder(context.Background(), src, scmfetch.Credential{}, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindAuthRejected)
+	})
+
+	t.Run("incomplete zip missing a listed file fails with KindUpstream and cleans up", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Branches["main"] = testSHA1
+		c := repo.AddCommit(testSHA1, map[string][]byte{
+			"present.txt": []byte("ok"),
+			"missing.txt": []byte("expected"),
+		})
+		fe := c.Files["missing.txt"]
+		fe.OmitFromZip = true
+		c.Files["missing.txt"] = fe
+		fake.AddRepo(repo)
+
+		client := newTestClient(fake)
+		src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBmain")
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		_, err = client.FetchFolder(context.Background(), src, scmfetch.Credential{}, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindUpstream)
+		entries, _ := os.ReadDir(dir)
+		if len(entries) != 0 {
+			t.Errorf("expected empty dir after incomplete zip failure, got %d entries", len(entries))
 		}
 	})
 
