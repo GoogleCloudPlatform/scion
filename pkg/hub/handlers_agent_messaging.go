@@ -1993,6 +1993,9 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	} else {
 		outboundLogAttrs = append(outboundLogAttrs, structuredMsg.LogAttrs()...)
 	}
+	if client := logging.RequestClientFromContext(ctx); client != "" {
+		outboundLogAttrs = append(outboundLogAttrs, logging.AttrClient, client)
+	}
 	s.logMessage("outbound message sent", outboundLogAttrs...)
 
 	respBody := map[string]interface{}{
@@ -3095,6 +3098,9 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				logged.ConversationID = convID
 			}
 			logAttrs = append(logAttrs, logged.LogAttrs()...)
+		}
+		if client := logging.RequestClientFromContext(ctx); client != "" {
+			logAttrs = append(logAttrs, logging.AttrClient, client)
 		}
 		s.logMessage("message received for delivery", logAttrs...)
 	}

@@ -106,12 +106,14 @@ func NewCredentialRef(input CredentialRefInput) (CredentialRef, error) {
 	return credentialmeta.NewRef(input)
 }
 
-// RequestRef records bounded, trusted request metadata.
+// RequestRef records bounded, trusted request metadata (plus the sanitised,
+// logging-only client tag when present).
 type RequestRef struct {
 	ID      string `json:"id,omitempty"`
 	Method  string `json:"method,omitempty"`
 	Route   string `json:"route,omitempty"`
 	Surface string `json:"surface,omitempty"`
+	Client  string `json:"client,omitempty"`
 }
 
 // ResourceScope identifies whether an audited resource belongs to the system

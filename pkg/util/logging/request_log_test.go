@@ -531,3 +531,116 @@ func TestRequestLogMiddleware_StatusLevels(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeClientTag(t *testing.T) {
+	longInput := strings.Repeat("a", MaxClientTagBytes+40)
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "empty", raw: "", want: ""},
+		{name: "whitespace_only", raw: " \t\r\n ", want: ""},
+		{name: "mcp", raw: "mcp", want: "mcp"},
+		{name: "trimmed_valid", raw: "  scion-mcp/1.2.3_beta  ", want: "scion-mcp/1.2.3_beta"},
+		{name: "newline_and_json_injection", raw: "mcp\r\n{\"injected\":true}", want: "mcpinjectedtrue"},
+		{name: "control_and_ansi", raw: "\x00\x1b[31mmcp\x1b[0m", want: "31mmcp0m"},
+		{name: "all_hostile", raw: "\r\n\x00\t\"'{}[] :=", want: ""},
+		{name: "non_ascii_stripped", raw: "mcp-é-client", want: "mcp--client"},
+		{name: "length_capped", raw: longInput, want: strings.Repeat("a", MaxClientTagBytes)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SanitizeClientTag(tc.raw)
+			if got != tc.want {
+				t.Errorf("SanitizeClientTag(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+			if len(got) > MaxClientTagBytes {
+				t.Errorf("SanitizeClientTag(%q) len = %d, exceeds %d", tc.raw, len(got), MaxClientTagBytes)
+			}
+		})
+	}
+}
+
+func TestRequestLogMiddleware_ClientTag(t *testing.T) {
+	t.Run("records_mcp_header_and_context", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		var ctxClient string
+		handler := RequestLogMiddleware(logger, "hub", nil, 0)(
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctxClient = RequestClientFromContext(r.Context())
+				w.WriteHeader(http.StatusOK)
+			}),
+		)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+		req.Header.Set(HeaderScionClient, "mcp")
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+
+		if ctxClient != "mcp" {
+			t.Fatalf("RequestClientFromContext = %q, want %q", ctxClient, "mcp")
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+			t.Fatalf("unmarshal log line: %v", err)
+		}
+		if got, _ := entry[AttrClient].(string); got != "mcp" {
+			t.Fatalf("log line %q = %q, want %q", AttrClient, got, "mcp")
+		}
+	})
+
+	t.Run("sanitises_hostile_header", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		hostile := "mcp\r\n{\"evil\":true}\x00" + strings.Repeat("x", MaxClientTagBytes+20)
+		handler := RequestLogMiddleware(logger, "hub", nil, 0)(
+			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}),
+		)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+		req.Header.Set(HeaderScionClient, hostile)
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+
+		var entry map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+			t.Fatalf("unmarshal log line: %v", err)
+		}
+		got, _ := entry[AttrClient].(string)
+		if got == "" || len(got) > MaxClientTagBytes {
+			t.Fatalf("sanitised client = %q (len %d), want non-empty <= %d", got, len(got), MaxClientTagBytes)
+		}
+		if strings.ContainsAny(got, "\r\n\x00\"{} ") {
+			t.Fatalf("sanitised client %q still contains unsafe characters", got)
+		}
+	})
+
+	t.Run("omits_when_absent_or_empty_after_sanitise", func(t *testing.T) {
+		for _, hdr := range []string{"", "\r\n\x00\t \"'"} {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			handler := RequestLogMiddleware(logger, "hub", nil, 0)(
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				}),
+			)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+			if hdr != "" {
+				req.Header.Set(HeaderScionClient, hdr)
+			}
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+
+			var entry map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+				t.Fatalf("unmarshal log line: %v", err)
+			}
+			if _, ok := entry[AttrClient]; ok {
+				t.Fatalf("header %q: expected %q to be omitted, got %v", hdr, AttrClient, entry[AttrClient])
+			}
+		}
+	})
+}
