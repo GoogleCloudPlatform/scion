@@ -11,6 +11,8 @@ An **artifact** is a published file or folder (a *bundle*) with a stable referen
 
 This page covers what is available today: publishing files and folders, versions, fetching, reviews, the web pages, artifact references in messages, share links, grants, expiry and deletion.
 
+The hub settings this page names (`artifacts.*`, such as `max_file_bytes` or `default_retention_days`) are stored only in the hub database. A hub admin changes them in the **Artifacts** panel of **Admin → Server Config**, or with an `artifacts` object in `PUT /api/v1/admin/server-config`: each field sent replaces the stored value, a field set to `null` returns to its default, and `"artifacts": null` returns every artifact setting to its default.
+
 Each artifact has numbered **versions**. A version is an immutable snapshot of the bundle: its files, one **entry** file (the one the web page opens and `get` prints), an optional note, who published it, and its **kind**: `publish`, or `review` for a version that carries a reviewer's marks (see [Reviews](#reviews)). Publishing again under the same `--key` adds a version; the latest one is the artifact's **current** version, and `scion://artifact/<id>@<seq>` names one version for good.
 
 ## Ownership and access
@@ -19,7 +21,7 @@ Each artifact has numbered **versions**. A version is an immutable snapshot of t
 - It is **homed** in a project: an agent's own project, or the project a user publishes into. Members who may read in that project may read the artifact.
 - Anyone else gets `404` — the same answer as for an artifact that does not exist, so responses do not reveal whether an artifact exists.
 - Deleting the project does not delete its artifacts; the owner keeps access.
-- Deleting the owner does not delete its artifacts either. When the hub finds an artifact's owner gone (a deleted agent or user), it marks the artifact **owner deleted** (see [Owner deleted](#owner-deleted)); everything else about it stays the same.
+- Deleting the owner does not delete its artifacts either. When a child agent is deleted, its artifacts pass to its nearest live ancestor agent in the same project. When no ancestor can take them, or the owner was a user, the hub marks the artifact **owner deleted**, and everything else about it stays the same (see [Owner deleted](#owner-deleted)).
 - Only the owner (or a principal the owner gave write access) can add versions. A user with review access may add review versions only; see [Grants](#grants).
 
 ## `scion artifact`
@@ -338,7 +340,7 @@ Each of them must be a user whose credential allows `artifact.manage` in the hom
 
 ### Owner deleted
 
-When a child agent is deleted (soft or hard), each live artifact it owns whose home is the child's project passes automatically to its nearest live, eligible ancestor agent in that project (clearing any colliding `--key` into `former_key`, and leaving cross-project artifacts alone); if no eligible ancestor exists, the artifact remains with the deleted agent and is marked orphaned on the next maintenance pass.
+When a child agent is deleted (soft or hard), each live artifact it owns whose home is the child's project passes automatically to its nearest live, eligible ancestor agent in that project (clearing any colliding `--key` into `former_key`, and leaving cross-project artifacts alone); if no eligible ancestor exists, the artifact remains with the deleted agent and is marked orphaned on the next maintenance pass. An ancestor is eligible when it is not deleted or being deleted, is in the same project, is not in the middle of a reincarnation, is in good standing, and has a delegating user. If the hand-off after a soft delete did not run or did not finish, the maintenance pass below makes it before marking anything.
 
 Every 10 minutes the hub's maintenance pass checks the owners of live artifacts: an agent is live while it exists and is not soft-deleted, a user while it exists and is active. Where the owner is gone, the pass marks the artifact; where a marked artifact's owner is back (an agent restored from a soft delete, or a user made active again), it clears the mark. This covers every way an agent stops existing: a soft or hard delete, the purge of soft-deleted agents, and deleting its project. A marked artifact shows `ownerDeleted: true` in `GET`, list and `PATCH` responses. Nothing else changes: its expiry, grants, share links and readers stay as they were, and it is deleted only if someone deletes it (an admin of its home project can) or it expires. Marking and clearing are recorded in the artifact's history. If the hub cannot check owners, it changes nothing and tries again on the next pass.
 

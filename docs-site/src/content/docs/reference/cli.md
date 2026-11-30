@@ -814,6 +814,36 @@ scion usage --all --since 7d --by project
 scion usage --since 7d --json
 ```
 
+### `scion usage budgets`
+
+Shows raw-token budgets with their cap, consumption, state (`ok`, `warn` or `exhausted`), window and any override. Requires the `tokenomics.usage_ledger` and `tokenomics.token_budgets` [experiments](/scion/reference/experiments/) on the Hub. By default, it shows the current project's budgets when invoked inside one (or the calling agent's own project in agent mode), and otherwise your own user budgets (`/api/v1/me/usage/budgets`).
+
+**Usage:** `scion usage budgets [flags]`
+
+- **Flags:**
+    - `--project <slug|id>` (global flag): Show that project's budgets.
+    - `--user <id|me>`: Show a user's budgets (`me` for your own). Human mode only.
+    - `--group <id|slug>`: Show a group's pooled budgets. Human mode only.
+    - `--json` (or global `--format json`): Print the raw Hub API JSON response.
+    - At most one of `--project` (or `--global`), `--user` and `--group` may be given.
+
+`scion usage budgets override <budget-id>` sets or clears a temporary override on a budget, which returns it to `ok` until the override expires without raising the cap. It targets the current project (or `--project`): this needs `project.manage`, and only project and user-in-project budgets of that project can be overridden. `--user` targets a user's budget instead, which only a hub admin may override. The command reads the budget's current version first and retries once if the Hub reports a conflict (`412`).
+
+- **Flags:**
+    - `--until <ts|duration>`: When the override ends, as an RFC 3339 timestamp or a positive duration (`30m`, `2h`, `1d`). It may not be later than the end of the budget's window.
+    - `--clear`: Clear an active override. Exactly one of `--until` and `--clear` is required.
+    - `--user <id|me>`: Override a user's budget (hub admin only). Cannot be combined with `--project`.
+    - `--reason <text>`: A reason recorded in the audit log.
+    - `--json`: Print the raw Hub API JSON response.
+- Not available in agent mode (`scion usage budgets` itself is). Available on Windows.
+
+```bash
+scion usage budgets
+scion usage budgets --group platform
+scion usage budgets override <budget-id> --until 2h --reason "release crunch"
+scion usage budgets override <budget-id> --clear --project my-proj
+```
+
 ### `scion logs`
 
 Displays the logs of an agent.
@@ -1159,6 +1189,17 @@ Manages the Scion workspace (Project). `scion projects` is an alias of the group
     - `unset`: Clear the project default (mode and account), so new agents fall through to the hub default.
         - Flags: `--broker <name|slug|id>` (remove only that broker's default account; a stored broker ID also works for a Runtime Broker that has since been deleted), `--profile <name>` (remove only that profile's default account).
     - An account may be named by id, email or display name. The Hub resolves it as for `scion create --service-account`, and the command stores the account id, so the default keeps working after a rename. A reference that matches more than one account (the error lists the candidate ids and scopes) or none is refused before anything is written. Each write sends only the identity fields it changes, so every other project setting keeps its stored value. The Hub checks the account as for any project default: it must be available in the project and verified. Changing a default needs the `project.update` permission (the `project-owner` and `project-admin` roles); on a 403 the command prints the Hub's message and the role needed. `set` and `unset` print the stored identity defaults after the write (`--json` for JSON).
+- `scion project github`: Inspect and manage the current project's [GitHub App](/scion/hosted/single-node/github-app/) connection on the Hub. Every subcommand acts on the project the CLI resolves (see project resolution above) and takes the root `--format json` flag.
+    - `status`: Show the project's repository (owner and repository on the configured GitHub host), whether the Hub has a GitHub App configured, the installation the project is associated with, whether that association is authorized and on what basis (`admin_binding`, with who bound it and when; `creator_push`, write allowed; `creator_pull`, read-only), the stored GitHub App status, and the token permissions table described under `permissions` (`GET /api/v1/projects/{id}/github`).
+    - `bind`: Bind a GitHub App installation to the project as a hub administrator (`PUT /api/v1/projects/{id}/github-installation`; needs project update access and `hub.github_app.update`). Without `--installation`, the command lists the Hub's active installations and picks the one whose account matches the owner of the project's git remote; it fails when the remote is not on the configured GitHub host, when no installation matches, or when more than one matches (the error lists the candidates).
+        - Flags: `--installation <id>` (the installation ID to bind).
+    - `unbind`: Remove the project's installation association and any hub-admin binding (`DELETE /api/v1/projects/{id}/github-installation`; needs project update access).
+    - `permissions`: Show the project's GitHub App token permissions: the mode (custom or default), and for each of `contents`, `pull_requests`, `issues`, `checks`, `actions` and `metadata`, the requested level, the App's grant, the effective level, and a note when the grant caps the request.
+        - `set <permission=level>...`: Replace the permissions with a custom set (`PUT /api/v1/projects/{id}/github-permissions`). Each key is one of the six above and each level is `none`, `read` or `write`; keys you leave out are `none`, and at least one key must be `read` or `write`.
+        - `reset`: Return to the default permissions, capped to what the App was granted (`DELETE /api/v1/projects/{id}/github-permissions`).
+    - `repos`: Manage the extra read-only repositories, sibling repositories in the same installation, that the project's agents may clone and fetch and that Hub-side `gh://` skills may resolve from. Needs the `hub.github_extra_repos` [experiment](/scion/reference/experiments/) (the route answers `404` while it is off).
+        - `list` (also the default with no subcommand), `add <owner/repo>...`, `remove <owner/repo>...`. `add` and `remove` read the current list and save the changed list with its version, so a change saved by someone else in between makes the save fail instead of being lost.
+    - In agent mode only the read-only commands are available: `status`, `permissions` and `repos list` (and `repos` with no subcommand). `bind`, `unbind`, `permissions set`, `permissions reset`, `repos add` and `repos remove` are not. Available on Windows.
 - `scion project settings`: View and change the project's settings on the Hub (`/api/v1/projects/{id}/settings`): the defaults the Hub applies to agents created in the project (template, harness config and auth, model, thinking level, active profile, limits, resources, agent roles, telemetry, auto-expose ports, and the default GCP identity). Keys are the API names (`defaultTemplate`), matched in any letter case, or the same in snake_case or kebab-case (`default_template`, `default-template`). With a user access token, `get` needs `project:read` and `set`/`unset` need `project:read` and `project:update`, on a project or hub boundary (or a login with access to the project).
     - `get [key]`: List every setting with its value (`-` when not set), or print one key (a key below `defaultResources`, such as `defaultResources.limits.cpu`, works too). `--resolved` shows, for each setting, the value the project stores and whether the Hub has a default for it (`present`, `absent` or `unknown`).
     - `set <key> <value> [<key> <value> ...]`: Change settings in one save; only the keys given change. Values are read by the setting's type: text, a whole number or `true`/`false`. For `defaultMaxTurns` and `defaultMaxModelCalls`, `0` or `unlimited` means no limit. `defaultResources` takes a YAML or JSON object, or one of its keys (`defaultResources.limits.memory 8Gi`), which changes that part and saves the whole value. In text output, the Hub's warnings are printed after the save, on stderr.
