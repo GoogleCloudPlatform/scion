@@ -66,8 +66,14 @@ func envWithoutGit() []string {
 }
 
 // gitTrackedGoFiles lists tracked *.go files under root via `git ls-files -z`.
-// It returns (nil, false) when git is unavailable or root is not a git worktree.
+// It returns (nil, false) when root is not a git worktree root (no .git file or
+// directory), git is unavailable, or git ls-files fails. Checking for .git in
+// root prevents git from climbing into an enclosing repository (for example
+// when TMPDIR or an exported tree lives inside another checkout).
 func gitTrackedGoFiles(root string) ([]string, bool) {
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		return nil, false
+	}
 	if _, err := exec.LookPath("git"); err != nil {
 		return nil, false
 	}
@@ -442,6 +448,32 @@ func TestReadRepoGoFiles_TrackedOnlyAndFallback(t *testing.T) {
 		files, usedGit := readRepoGoFiles(t, tmpDir)
 		if usedGit {
 			t.Fatal("expected WalkDir fallback outside a git repository")
+		}
+		findings, _, err := Scan(files)
+		if err != nil {
+			t.Fatalf("Scan failed: %v", err)
+		}
+		if len(findings) != 1 || findings[0].File != "pkg/other/bad.go" || findings[0].Rule != RuleUnpinned {
+			t.Fatalf("expected 1 %s finding in pkg/other/bad.go, got %v", RuleUnpinned, findings)
+		}
+	})
+
+	t.Run("fallback_walks_nested_untracked_dir_inside_outer_git_repo", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not available in PATH")
+		}
+		outer := t.TempDir()
+		cmd := exec.Command("git", "-C", outer, "init", "-q")
+		cmd.Env = envWithoutGit()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v\n%s", err, out)
+		}
+		nested := filepath.Join(outer, "nested-export")
+		writeFile(t, nested, "pkg/other/bad.go", unpinnedGo)
+
+		files, usedGit := readRepoGoFiles(t, nested)
+		if usedGit {
+			t.Fatal("expected WalkDir fallback when root has no .git even inside an outer git repo")
 		}
 		findings, _, err := Scan(files)
 		if err != nil {
