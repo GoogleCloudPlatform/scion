@@ -774,17 +774,21 @@ func TestRelayRPC_TunnelNeedsRelayFeature(t *testing.T) {
 
 // TestRelayTunnelTargetRefusals: the answers the hub gives a relay for a
 // target that refuses the tunnel's stream follow the in-process mapping:
-// target not found is 404 agent_not_found, forbidden is 403 forbidden.
+// target not found is 404 agent_not_found, forbidden is 403 forbidden, and
+// 4504 upstream_unreachable is 503 upstream_unreachable (while non-target
+// 4504 reasons stay 503 agent_session_unavailable).
 func TestRelayTunnelTargetRefusals(t *testing.T) {
 	refusals, err := relayTunnelTargetRefusals()
 	require.NoError(t, err)
-	require.Len(t, refusals, 2)
+	require.Len(t, refusals, 3)
 	for code, want := range map[uint32]struct {
+		reason string
 		status int32
 		code   string
 	}{
-		relay.CloseTargetNotFound: {http.StatusNotFound, ErrCodeAgentNotFound},
-		conduit.CloseForbidden:    {http.StatusForbidden, ErrCodeForbidden},
+		relay.CloseTargetNotFound: {relay.ReasonTargetNotFound, http.StatusNotFound, ErrCodeAgentNotFound},
+		conduit.CloseForbidden:    {relay.ReasonForbidden, http.StatusForbidden, ErrCodeForbidden},
+		conduit.CloseRelayTimeout: {relay.ReasonUpstreamUnreachable, http.StatusServiceUnavailable, ErrCodeUpstreamUnreachable},
 	} {
 		resp := &conduitv1.RpcResponse{}
 		require.NoError(t, proto.Unmarshal(refusals[code], resp), "close code %d", code)
@@ -792,7 +796,17 @@ func TestRelayTunnelTargetRefusals(t *testing.T) {
 		assert.Contains(t, string(resp.GetBody()), want.code, "close code %d", code)
 		// The same mapping as a tunnel on a hub-held session.
 		var te *conduitTunnelError
-		require.ErrorAs(t, conduitTunnelOpenError(&conduit.CloseError{Code: code}), &te)
+		require.ErrorAs(t, conduitTunnelOpenError(&conduit.CloseError{Code: code, Reason: want.reason}), &te)
 		assert.Equal(t, want.status, int32(conduitTunnelFailures[te.failure].status), "in-process mapping for %d", code)
+		assert.Equal(t, want.code, conduitTunnelFailures[te.failure].code, "in-process code for %d", code)
+	}
+	for _, nonTargetReason := range []string{
+		"",
+		relay.ReasonRegistryUnavailable,
+		relay.ReasonUpstreamUnreachable + ": owner relay link failed",
+	} {
+		var te *conduitTunnelError
+		require.ErrorAs(t, conduitTunnelOpenError(&conduit.CloseError{Code: conduit.CloseRelayTimeout, Reason: nonTargetReason}), &te)
+		assert.Equal(t, tunnelSessionUnavailable, te.failure, "4504 reason %q must stay agent_session_unavailable", nonTargetReason)
 	}
 }

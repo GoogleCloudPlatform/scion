@@ -242,7 +242,8 @@ func (s *Server) relayTunnelRPC(ctx context.Context, rt *conduitExternalRuntime,
 // relayTunnelTargetRefusals are the answers a relay gives when the target
 // refuses the tunnel's stream, by close code, from the one mapping a tunnel
 // on a hub-held session uses too (conduitTunnelTargetCloses): target not
-// found is 404 agent_not_found and forbidden is 403 forbidden.
+// found is 404 agent_not_found, forbidden is 403 forbidden, and target
+// upstream unreachable (4504) is 503 upstream_unreachable.
 func relayTunnelTargetRefusals() (map[uint32][]byte, error) {
 	out := make(map[uint32][]byte, len(conduitTunnelTargetCloses))
 	for code := range conduitTunnelTargetCloses {

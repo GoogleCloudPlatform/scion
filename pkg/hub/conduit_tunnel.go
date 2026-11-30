@@ -118,6 +118,7 @@ const (
 	tunnelRateLimited
 	tunnelBrokerUnavailable
 	tunnelSessionUnavailable
+	tunnelUpstreamUnreachable
 	// Transient hub faults (503 unavailable, with details.reason).
 	tunnelStreamAuthzUnavailable
 	tunnelRegistryUnavailable
@@ -157,6 +158,7 @@ var conduitTunnelFailures = map[conduitTunnelFailure]struct {
 	tunnelRateLimited:              {http.StatusTooManyRequests, ErrCodeRateLimited, ""},
 	tunnelBrokerUnavailable:        {http.StatusServiceUnavailable, ErrCodeRuntimeBrokerUnavail, ""},
 	tunnelSessionUnavailable:       {http.StatusServiceUnavailable, ErrCodeAgentSessionUnavailable, ""},
+	tunnelUpstreamUnreachable:      {http.StatusServiceUnavailable, ErrCodeUpstreamUnreachable, ""},
 	tunnelStreamAuthzUnavailable:   {http.StatusServiceUnavailable, ErrCodeUnavailable, ptyReasonStreamAuthzDown},
 	tunnelRegistryUnavailable:      {http.StatusServiceUnavailable, ErrCodeUnavailable, ptyReasonRegistryUnavailable},
 	tunnelGrantKeysUnavailable:     {http.StatusServiceUnavailable, ErrCodeUnavailable, relay.ReasonGrantKeysUnavailable},
@@ -756,6 +758,7 @@ var conduitTunnelTargetCloses = map[uint32]struct {
 }{
 	relay.CloseTargetNotFound: {tunnelAgentNotFound, "agent not found"},
 	conduit.CloseForbidden:    {tunnelForbidden, "not permitted"},
+	conduit.CloseRelayTimeout: {tunnelUpstreamUnreachable, "tunnel target port is not reachable"},
 }
 
 // conduitTunnelTargetRefusal returns the refusal for a target close code
@@ -766,6 +769,21 @@ func conduitTunnelTargetRefusal(code uint32) *conduitTunnelError {
 		return nil
 	}
 	return tunnelRefusal(m.failure, "%s", m.message)
+}
+
+// conduitTunnelTargetCloseRefusal returns the refusal for a target CloseError.
+// For 4504 (CloseRelayTimeout), only an exact target upstream_unreachable
+// refusal maps to tunnelUpstreamUnreachable; relay-generated 4504 closes
+// (such as registry_unavailable or owner relay link errors) return nil so
+// they fall through to tunnelSessionUnavailable.
+func conduitTunnelTargetCloseRefusal(ce *conduit.CloseError) *conduitTunnelError {
+	if ce == nil {
+		return nil
+	}
+	if ce.Code == conduit.CloseRelayTimeout && !relay.IsTargetUpstreamUnreachable(ce) {
+		return nil
+	}
+	return conduitTunnelTargetRefusal(ce.Code)
 }
 
 // conduitTunnelOpenError maps a failed target open to its refusal.
@@ -801,8 +819,8 @@ func conduitTunnelOpenError(err error) error {
 		return tunnelRefusal(tunnelInternal, "internal error")
 	case errors.Is(err, errConduitTunnelGrantKeys):
 		return tunnelRefusal(tunnelGrantKeysUnavailable, "stream grants are temporarily unavailable")
-	case errors.As(err, &ce) && conduitTunnelTargetRefusal(ce.Code) != nil:
-		return conduitTunnelTargetRefusal(ce.Code)
+	case errors.As(err, &ce) && conduitTunnelTargetCloseRefusal(ce) != nil:
+		return conduitTunnelTargetCloseRefusal(ce)
 	case errors.Is(err, context.Canceled):
 		return err
 	default:
