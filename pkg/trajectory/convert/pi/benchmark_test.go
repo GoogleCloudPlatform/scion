@@ -28,20 +28,24 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/pi"
 )
 
-// syntheticPiReader streams a valid Pi 1.3.0 session JSONL of at least
-// targetBytes without allocating the entire input in memory.
+// syntheticPiReader streams a deterministic, valid Pi 1.3.0 session JSONL of
+// at least targetBytes without allocating the entire input in memory. It
+// implements io.ReadSeeker (supporting Seek(0, SeekCurrent) and Seek(0, SeekStart))
+// so memory-slope and 200 MB benchmarks exercise the real two-pass seekable
+// path on both linear and branched sessions.
 type syntheticPiReader struct {
 	targetBytes int64
 	written     int64
 	turn        int
-	phase       int // 0=header+model_change, 1=user, 2=assistant+toolCall, 3=toolResult
+	phase       int // 0=header+model_change(+optional abandoned branch), 1=user, 2=assistant+toolCall, 3=toolResult
 	buf         []byte
 	pos         int
 	padding     string
 	prevID      string
+	branched    bool
 }
 
-func newSyntheticPiReader(targetBytes int64, smallLines bool) *syntheticPiReader {
+func newSyntheticPiReader(targetBytes int64, smallLines bool, branched bool) *syntheticPiReader {
 	pad := strings.Repeat("0123456789abcdef", 256) // ~4 KiB per tool result
 	if smallLines {
 		pad = "ok" // compact lines (~200-300 B per line, dense API calls)
@@ -49,7 +53,28 @@ func newSyntheticPiReader(targetBytes int64, smallLines bool) *syntheticPiReader
 	return &syntheticPiReader{
 		targetBytes: targetBytes,
 		padding:     pad,
+		branched:    branched,
 	}
+}
+
+func (r *syntheticPiReader) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekCurrent:
+		if offset == 0 {
+			return r.written, nil
+		}
+	case io.SeekStart:
+		if offset == 0 {
+			r.written = 0
+			r.turn = 0
+			r.phase = 0
+			r.buf = nil
+			r.pos = 0
+			r.prevID = ""
+			return 0, nil
+		}
+	}
+	return 0, fmt.Errorf("syntheticPiReader: unsupported seek (%d, %d)", offset, whence)
 }
 
 func (r *syntheticPiReader) Read(p []byte) (int, error) {
@@ -71,6 +96,11 @@ func (r *syntheticPiReader) fillNextLine() {
 	case 0:
 		line = `{"type":"session","version":3,"id":"sess-bench-pi","timestamp":"2026-11-29T18:00:00Z","cwd":"/workspace"}` + "\n" +
 			`{"type":"model_change","id":"mc0","parentId":"","timestamp":"2026-11-29T18:00:00.1Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}` + "\n"
+		if r.branched {
+			// Insert an abandoned branch off mc0 so the converter exercises
+			// buildActiveLineBitset and tree-pass exclusion on large files.
+			line += `{"type":"message","id":"abandoned-0","parentId":"mc0","timestamp":"2026-11-29T18:00:00.5Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"ABANDONED_BENCH_BRANCH","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}` + "\n"
+		}
 		r.prevID = "mc0"
 		r.phase = 1
 	case 1:
@@ -104,7 +134,7 @@ func (r *syntheticPiReader) fillNextLine() {
 }
 
 // TestPiConverter_MemorySlope proves O(requests) memory on dense small-line
-// input at two sizes (25 MiB and 100 MiB) using kittest.CheckMemorySlope.
+// linear seekable input at two sizes (25 MiB and 100 MiB).
 func TestPiConverter_MemorySlope(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping memory slope test in -short mode")
@@ -114,7 +144,28 @@ func TestPiConverter_MemorySlope(t *testing.T) {
 			Files: []convert.File{{
 				NativeRelativePath: ".pi/agent/sessions/--workspace--/slope.jsonl",
 				Generation:         0,
-				Reader:             newSyntheticPiReader(targetBytes, true),
+				Reader:             newSyntheticPiReader(targetBytes, true, false),
+			}},
+		}
+	}, kittest.MemorySlopeConfig{
+		SmallBytes: 25 << 20,
+		LargeBytes: 100 << 20,
+	})
+}
+
+// TestPiConverter_BranchedMemorySlope proves O(requests) memory through the
+// seekable two-pass tree-resolution path on branched small-line input at two
+// sizes (25 MiB and 100 MiB).
+func TestPiConverter_BranchedMemorySlope(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping branched memory slope test in -short mode")
+	}
+	kittest.CheckMemorySlope(t, pi.New(), func(targetBytes int64) convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".pi/agent/sessions/--workspace--/slope-branched.jsonl",
+				Generation:         0,
+				Reader:             newSyntheticPiReader(targetBytes, true, true),
 			}},
 		}
 	}, kittest.MemorySlopeConfig{
@@ -124,61 +175,74 @@ func TestPiConverter_MemorySlope(t *testing.T) {
 }
 
 // TestPiConverter_200MBBenchmark streams a >= 200 MB synthetic Pi session
-// through the converter and logs wall time, throughput, Go peak HeapAlloc, and
-// OS peak RSS.
+// through the seekable two-pass converter and logs wall time, throughput, Go
+// peak HeapAlloc, and OS peak RSS for both linear and branched inputs.
 func TestPiConverter_200MBBenchmark(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping 200 MB benchmark in -short mode")
 	}
-	const targetBytes = 200 << 20
-	r := newSyntheticPiReader(targetBytes, false)
+	for _, tc := range []struct {
+		name     string
+		branched bool
+	}{
+		{name: "linear", branched: false},
+		{name: "branched", branched: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const targetBytes = 200 << 20
+			r := newSyntheticPiReader(targetBytes, false, tc.branched)
 
-	var (
-		usageCount int
-		stepCount  int
-		metaCount  int
-		peakHeap   uint64
-	)
-	start := time.Now()
-	err := pi.New().Convert(context.Background(), convert.Input{
-		Files: []convert.File{{
-			NativeRelativePath: ".pi/agent/sessions/--workspace--/bench-200mb.jsonl",
-			Generation:         0,
-			Reader:             r,
-		}},
-	}, func(rec convert.Record) error {
-		switch rec.Type {
-		case convert.RecordTypeUsage:
-			usageCount++
-		case convert.RecordTypeATIFStep:
-			stepCount++
-		case convert.RecordTypeSessionMeta:
-			metaCount++
-		}
-		if (usageCount+stepCount)%20000 == 0 {
+			var (
+				usageCount int
+				stepCount  int
+				metaCount  int
+				peakHeap   uint64
+			)
+			start := time.Now()
+			err := pi.New().Convert(context.Background(), convert.Input{
+				Files: []convert.File{{
+					NativeRelativePath: ".pi/agent/sessions/--workspace--/bench-200mb-" + tc.name + ".jsonl",
+					Generation:         0,
+					Reader:             r,
+				}},
+			}, func(rec convert.Record) error {
+				switch rec.Type {
+				case convert.RecordTypeUsage:
+					usageCount++
+				case convert.RecordTypeATIFStep:
+					stepCount++
+					if tc.branched && strings.Contains(rec.ATIFStep.Message.Text, "ABANDONED_BENCH_BRANCH") {
+						return fmt.Errorf("abandoned branch leaked into ATIF step %d", rec.ATIFStep.StepID)
+					}
+				case convert.RecordTypeSessionMeta:
+					metaCount++
+				}
+				if (usageCount+stepCount)%20000 == 0 {
+					var ms runtime.MemStats
+					runtime.ReadMemStats(&ms)
+					if ms.HeapAlloc > peakHeap {
+						peakHeap = ms.HeapAlloc
+					}
+				}
+				return nil
+			})
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("200 MB Convert (%s) failed: %v", tc.name, err)
+			}
+			if usageCount == 0 || stepCount == 0 || metaCount != 1 {
+				t.Fatalf("unexpected record counts (%s): usage=%d steps=%d meta=%d", tc.name, usageCount, stepCount, metaCount)
+			}
+
 			var ms runtime.MemStats
 			runtime.ReadMemStats(&ms)
 			if ms.HeapAlloc > peakHeap {
 				peakHeap = ms.HeapAlloc
 			}
-		}
-		return nil
-	})
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("200 MB Convert failed: %v", err)
+			osRSS := osPeakRSSMiB()
+			mb := float64(r.written) / (1 << 20)
+			t.Logf("200MB benchmark (%s): input=%.1f MiB wall=%v throughput=%.1f MiB/s usage=%d steps=%d peak_heap=%.1f MiB os_peak_rss=%.1f MiB",
+				tc.name, mb, elapsed, mb/elapsed.Seconds(), usageCount, stepCount, float64(peakHeap)/(1<<20), osRSS)
+		})
 	}
-	if usageCount == 0 || stepCount == 0 || metaCount != 1 {
-		t.Fatalf("unexpected record counts: usage=%d steps=%d meta=%d", usageCount, stepCount, metaCount)
-	}
-
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	if ms.HeapAlloc > peakHeap {
-		peakHeap = ms.HeapAlloc
-	}
-	osRSS := osPeakRSSMiB()
-	mb := float64(r.written) / (1 << 20)
-	t.Logf("200MB benchmark: input=%.1f MiB wall=%v throughput=%.1f MiB/s usage=%d steps=%d peak_heap=%.1f MiB os_peak_rss=%.1f MiB",
-		mb, elapsed, mb/elapsed.Seconds(), usageCount, stepCount, float64(peakHeap)/(1<<20), osRSS)
 }

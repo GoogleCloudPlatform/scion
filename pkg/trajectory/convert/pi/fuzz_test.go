@@ -52,7 +52,7 @@ func FuzzPiConverter(f *testing.F) {
 	// loosely typed fields, unmatched toolCallId, and replays.
 	f.Add([]byte(""))
 	f.Add([]byte("not-json\n{}\n[]\n123\n\"str\"\n"))
-	f.Add([]byte("{\"type\":\"session\",\"id\":\"\xff\xfe\x00\x01\",\"timestamp\":\"2026-11-29T18:00:00Z\"}\n{\"type\":\"message\",\"id\":\"e:1%2\",\"parentId\":\"e:1%2\",\"timestamp\":1795888809500,\"message\":{\"role\":\"assistant\",\"provider\":42,\"model\":\"m\",\"usage\":{\"input\":-5,\"output\":10,\"reasoning\":99,\"cost\":{\"total\":1e30}}}}\n"))
+	f.Add([]byte("{\"type\":\"session\",\"id\":\"\xff\xfe\x00\x01\",\"timestamp\":\"2026-11-29T18:00:00Z\"}\n{\"type\":\"message\",\"id\":\"e:1%2\",\"parentId\":\"e:1%2\",\"timestamp\":1795975209500,\"message\":{\"role\":\"assistant\",\"provider\":42,\"model\":\"m\",\"usage\":{\"input\":-5,\"output\":10,\"reasoning\":99,\"cost\":{\"total\":1e30}}}}\n"))
 	f.Add([]byte(
 		`{"type":"session","id":"` + strings.Repeat("a", 500) + `","timestamp":"2026-11-29T18:00:00Z"}` + "\n" +
 			`{"type":"message","id":"c1","parentId":"c2","timestamp":"2026-11-29T18:00:01Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"bash","arguments":"` + strings.Repeat("\\u0000\\n\\t", 100) + `"}],"usage":{"input":100,"output":20}}}` + "\n" +

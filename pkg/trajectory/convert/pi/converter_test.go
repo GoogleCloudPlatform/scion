@@ -18,6 +18,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,23 +98,21 @@ func TestPiConverter_GoldenBranchedSession(t *testing.T) {
 		}
 	}
 
-	// Expected usage_records (7 total):
+	// Expected usage_records (6 total):
 	// 1. e3 (assistant toolUse)
-	// 2. e4 (toolResult carrying usage)
-	// 3. e5-abandoned (abandoned branch assistant — MUST still be billed!)
-	// 4. e6 (compaction)
-	// 5. e7 (branch_summary)
-	// 6. e10 (final assistant with responseModel + Unix ms timestamp)
-	// 7. e11-err (error assistant with EMPTY_USAGE -> status=error, not_reported)
-	// e9-pending is skipped.
-	if len(usageRecs) != 7 {
-		t.Fatalf("usage_records = %d, want 7", len(usageRecs))
+	// 2. e5-abandoned (abandoned branch assistant — MUST still be billed!)
+	// 3. e6 (compaction)
+	// 4. e7 (branch_summary)
+	// 5. e10 (final assistant with responseModel + Unix ms timestamp)
+	// 6. e11-err (error assistant with EMPTY_USAGE -> status=error, not_reported)
+	if len(usageRecs) != 6 {
+		t.Fatalf("usage_records = %d, want 6", len(usageRecs))
 	}
 	if len(metas) != 1 {
 		t.Fatalf("session_meta = %d, want 1", len(metas))
 	}
-	if got, _ := metas[0].Stats["abandoned_branch_entries_skipped"].(int); got != 2 {
-		t.Errorf("abandoned_branch_entries_skipped = %v, want 2 (e5-abandoned + e9-pending)", metas[0].Stats["abandoned_branch_entries_skipped"])
+	if got, _ := metas[0].Stats["abandoned_branch_entries_skipped"].(int); got != 1 {
+		t.Errorf("abandoned_branch_entries_skipped = %v, want 1 (e5-abandoned)", metas[0].Stats["abandoned_branch_entries_skipped"])
 	}
 
 	gotUsage, err := json.MarshalIndent(usageRecs, "", "  ")
@@ -206,9 +206,9 @@ func TestPiConverter_ForkAndReplayDeduplication(t *testing.T) {
 		}
 	}
 
-	// 7 from main + 1 new (f1) from fork = 8 unique usage records.
-	if usageCount != 8 {
-		t.Fatalf("unique usage_records = %d, want 8", usageCount)
+	// 6 from main + 1 new (f1) from fork = 7 unique usage records.
+	if usageCount != 7 {
+		t.Fatalf("unique usage_records = %d, want 7", usageCount)
 	}
 	if len(metas) != 2 {
 		t.Fatalf("session_meta count = %d, want 2", len(metas))
@@ -222,11 +222,239 @@ func TestPiConverter_ForkAndReplayDeduplication(t *testing.T) {
 	if stepsBySess["sess-pi-forked-002"] != 3 {
 		t.Errorf("fork ATIF step count = %d, want 3", stepsBySess["sess-pi-forked-002"])
 	}
-	if dupSkipped, _ := metas["sess-pi-branched-001"].Stats["duplicate_usage_skipped"].(int); dupSkipped != 7 {
-		t.Errorf("main duplicate_usage_skipped = %v, want 7", metas["sess-pi-branched-001"].Stats["duplicate_usage_skipped"])
+	if dupSkipped, _ := metas["sess-pi-branched-001"].Stats["duplicate_usage_skipped"].(int); dupSkipped != 6 {
+		t.Errorf("main duplicate_usage_skipped = %v, want 6", metas["sess-pi-branched-001"].Stats["duplicate_usage_skipped"])
 	}
 	if dupSkipped, _ := metas["sess-pi-forked-002"].Stats["duplicate_usage_skipped"].(int); dupSkipped != 1 {
 		t.Errorf("fork duplicate_usage_skipped = %v, want 1", metas["sess-pi-forked-002"].Stats["duplicate_usage_skipped"])
+	}
+}
+
+// TestPiConverter_ToleranceToolResultUsageAndPending verifies tolerance for
+// synthetic/future toolResult entries carrying usage, non-terminal pending
+// placeholders, and errorMessage alongside stopReason:"stop" (matching
+// scion-bridge.js, which treats only stopReason "error"/"aborted" as errors).
+func TestPiConverter_ToleranceToolResultUsageAndPending(t *testing.T) {
+	raw := strings.Join([]string{
+		`{"type":"session","version":3,"id":"sess-tol","timestamp":"2026-11-29T18:00:00Z"}`,
+		`{"type":"message","id":"t1","parentId":"","timestamp":"2026-11-29T18:00:01Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"toolCall","id":"c1","name":"sub","arguments":{}}],"usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"toolUse"}}`,
+		`{"type":"message","id":"t2","parentId":"t1","timestamp":"2026-11-29T18:00:02Z","message":{"role":"toolResult","toolCallId":"c1","toolName":"sub","content":"ok","usage":{"input":50,"output":10,"cacheRead":0,"cacheWrite":0,"reasoning":0}}}`,
+		`{"type":"message","id":"t3-pend","parentId":"t2","timestamp":"2026-11-29T18:00:03Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"Streaming...","stopReason":"pending"}}`,
+		`{"type":"message","id":"t4-ok","parentId":"t2","timestamp":"2026-11-29T18:00:04Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"Done.","errorMessage":"transient warning","usage":{"input":80,"output":12,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`,
+	}, "\n") + "\n"
+
+	recs := runConvert(t, convert.Input{
+		HarnessVersion: "1.3.0",
+		Files: []convert.File{{
+			NativeRelativePath: ".pi/agent/sessions/--workspace--/sess-tol.jsonl",
+			Reader:             strings.NewReader(raw),
+		}},
+	})
+
+	var usage []telemetrycontract.UsageRecordInput
+	var steps []*atifv18.Step
+	for _, r := range recs {
+		switch r.Type {
+		case convert.RecordTypeUsage:
+			usage = append(usage, *r.Usage)
+		case convert.RecordTypeATIFStep:
+			steps = append(steps, r.ATIFStep)
+		}
+	}
+	if len(usage) != 3 {
+		t.Fatalf("usage count = %d, want 3 (t1 + toolResult t2 + t4-ok; t3-pend skipped)", len(usage))
+	}
+	if usage[2].Status != telemetrycontract.UsageRecordStatusOK {
+		t.Errorf("t4-ok with stopReason=stop and non-empty errorMessage got status %q, want ok (matching scion-bridge.js)", usage[2].Status)
+	}
+	if len(steps) != 2 {
+		t.Fatalf("ATIF step count = %d, want 2", len(steps))
+	}
+}
+
+func buildBranchedOver4MiBSession(activeTurns int) []byte {
+	var sb strings.Builder
+	sb.WriteString(`{"type":"session","version":3,"id":"sess-big-branch","timestamp":"2026-11-29T18:00:00Z","cwd":"/workspace"}` + "\n")
+	sb.WriteString(`{"type":"model_change","id":"mc0","parentId":"","timestamp":"2026-11-29T18:00:01Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}` + "\n")
+	sb.WriteString(`{"type":"message","id":"u0","parentId":"mc0","timestamp":"2026-11-29T18:00:02Z","message":{"role":"user","content":"Start task."}}` + "\n")
+	// Abandoned branch off u0 (must be billed in usage_records, NEVER emitted in ATIF).
+	sb.WriteString(`{"type":"message","id":"abandoned-1","parentId":"u0","timestamp":"2026-11-29T18:00:03Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ABANDONED_SENTINEL_TEXT"}],"usage":{"input":200,"output":25,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}` + "\n")
+
+	pad := strings.Repeat("x", 900)
+	prev := "u0"
+	for i := 1; i <= activeTurns; i++ {
+		id := fmt.Sprintf("a%06d", i)
+		fmt.Fprintf(&sb,
+			`{"type":"message","id":"%s","parentId":"%s","timestamp":"2026-11-29T18:00:04Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"text","text":"active %d %s"}],"usage":{"input":100,"output":10,"cacheRead":50,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`+"\n",
+			id, prev, i, pad,
+		)
+		prev = id
+	}
+	return []byte(sb.String())
+}
+
+// TestPiConverter_BranchedOver4MiB_Seekable verifies that a branched session
+// larger than 4 MiB converted via io.ReadSeeker uses the two-pass active-branch
+// path: emits only active steps, excludes abandoned branches from ATIF, records
+// abandoned_branch_entries_skipped, and bills all branches in usage_records.
+func TestPiConverter_BranchedOver4MiB_Seekable(t *testing.T) {
+	const activeTurns = 5000
+	data := buildBranchedOver4MiBSession(activeTurns)
+	if len(data) <= 4<<20 {
+		t.Fatalf("fixture size = %d bytes, want > 4 MiB", len(data))
+	}
+
+	recs := runConvert(t, convert.Input{
+		HarnessVersion: "1.3.0",
+		Files: []convert.File{{
+			NativeRelativePath: ".pi/agent/sessions/--workspace--/big-branched.jsonl",
+			Reader:             bytes.NewReader(data),
+		}},
+	})
+
+	var steps, usage int
+	var meta *convert.SessionMeta
+	for _, r := range recs {
+		switch r.Type {
+		case convert.RecordTypeATIFStep:
+			steps++
+			if strings.Contains(r.ATIFStep.Message.Text, "ABANDONED_SENTINEL_TEXT") {
+				t.Fatalf("abandoned branch leaked into ATIF step %d", r.ATIFStep.StepID)
+			}
+		case convert.RecordTypeUsage:
+			usage++
+		case convert.RecordTypeSessionMeta:
+			meta = r.SessionMeta
+		}
+	}
+	if steps != activeTurns+1 {
+		t.Fatalf("ATIF steps = %d, want %d (u0 + %d active turns)", steps, activeTurns+1, activeTurns)
+	}
+	if usage != activeTurns+1 {
+		t.Fatalf("usage_records = %d, want %d (abandoned-1 + %d active turns)", usage, activeTurns+1, activeTurns)
+	}
+	if meta == nil {
+		t.Fatal("missing session_meta")
+	}
+	if skipped, _ := meta.Stats["abandoned_branch_entries_skipped"].(int); skipped != 1 {
+		t.Errorf("abandoned_branch_entries_skipped = %v, want 1", meta.Stats["abandoned_branch_entries_skipped"])
+	}
+	if pe := meta.Stats["parse_error"]; pe != nil {
+		t.Errorf("unexpected parse_error on seekable >4MiB branched input: %#v", pe)
+	}
+}
+
+type readOnlyReader struct{ r io.Reader }
+
+func (ro readOnlyReader) Read(p []byte) (int, error) { return ro.r.Read(p) }
+
+// TestPiConverter_NonSeekableOver4MiB_NeverEmitsAbandonedBranches verifies that
+// a non-seekable reader larger than 4 MiB never emits abandoned branches into
+// ATIF: it still emits all Tier A usage_records and records a counted parse
+// error instead of emitting unverified ATIF steps.
+func TestPiConverter_NonSeekableOver4MiB_NeverEmitsAbandonedBranches(t *testing.T) {
+	const activeTurns = 5000
+	data := buildBranchedOver4MiBSession(activeTurns)
+	if len(data) <= 4<<20 {
+		t.Fatalf("fixture size = %d bytes, want > 4 MiB", len(data))
+	}
+
+	recs := runConvert(t, convert.Input{
+		HarnessVersion: "1.3.0",
+		Files: []convert.File{{
+			NativeRelativePath: ".pi/agent/sessions/--workspace--/big-nonseek.jsonl",
+			Reader:             readOnlyReader{r: bytes.NewReader(data)},
+		}},
+	})
+
+	var steps, usage int
+	var meta *convert.SessionMeta
+	for _, r := range recs {
+		switch r.Type {
+		case convert.RecordTypeATIFStep:
+			steps++
+			if strings.Contains(r.ATIFStep.Message.Text, "ABANDONED_SENTINEL_TEXT") {
+				t.Fatalf("abandoned branch leaked into ATIF step %d", r.ATIFStep.StepID)
+			}
+		case convert.RecordTypeUsage:
+			usage++
+		case convert.RecordTypeSessionMeta:
+			meta = r.SessionMeta
+		}
+	}
+	if steps != 0 {
+		t.Fatalf("ATIF steps on non-seekable >4MiB input = %d, want 0 (must not emit unverified/abandoned branches)", steps)
+	}
+	if usage != activeTurns+1 {
+		t.Fatalf("usage_records = %d, want %d (billing must still cover all lines)", usage, activeTurns+1)
+	}
+	if meta == nil {
+		t.Fatal("missing session_meta")
+	}
+	pe, _ := meta.Stats["parse_error"].(map[string]any)
+	if pe == nil || pe["count"] != 1 {
+		t.Fatalf("stats.parse_error = %#v, want count=1 for non-seekable >4MiB input", pe)
+	}
+}
+
+// TestPiConverter_ReplayDedupeBeyond8192Entries proves that exact 16-byte hash
+// per-session ATIF replay deduplication does not break past 8,192 entries: a
+// 10,000-entry session replayed across Generation 0 and Generation 1 yields
+// exactly 10,000 ATIF steps and 10,000 unique usage_records.
+func TestPiConverter_ReplayDedupeBeyond8192Entries(t *testing.T) {
+	const n = 10_000
+	var sb strings.Builder
+	sb.WriteString(`{"type":"session","version":3,"id":"sess-replay-10k","timestamp":"2026-11-29T18:00:00Z"}` + "\n")
+	prev := ""
+	for i := 1; i <= n; i++ {
+		id := fmt.Sprintf("e%06d", i)
+		fmt.Fprintf(&sb,
+			`{"type":"message","id":"%s","parentId":"%s","timestamp":"2026-11-29T18:00:01Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":"step %d","usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`+"\n",
+			id, prev, i,
+		)
+		prev = id
+	}
+	raw := []byte(sb.String())
+
+	recs := runConvert(t, convert.Input{
+		HarnessVersion: "1.3.0",
+		Files: []convert.File{
+			{
+				NativeRelativePath: ".pi/agent/sessions/--workspace--/replay-10k.jsonl",
+				Generation:         0,
+				Reader:             bytes.NewReader(raw),
+			},
+			{
+				NativeRelativePath: ".pi/agent/sessions/--workspace--/replay-10k.jsonl",
+				Generation:         1,
+				Reader:             bytes.NewReader(raw),
+			},
+		},
+	})
+
+	var steps, usage int
+	var meta *convert.SessionMeta
+	for _, r := range recs {
+		switch r.Type {
+		case convert.RecordTypeATIFStep:
+			steps++
+		case convert.RecordTypeUsage:
+			usage++
+		case convert.RecordTypeSessionMeta:
+			meta = r.SessionMeta
+		}
+	}
+	if steps != n {
+		t.Fatalf("ATIF steps across gen0+gen1 replay = %d, want exact %d", steps, n)
+	}
+	if usage != n {
+		t.Fatalf("usage_records across gen0+gen1 replay = %d, want exact %d", usage, n)
+	}
+	if meta == nil {
+		t.Fatal("missing session_meta")
+	}
+	if dup, _ := meta.Stats["duplicate_usage_skipped"].(int); dup != n {
+		t.Errorf("duplicate_usage_skipped = %v, want %d", meta.Stats["duplicate_usage_skipped"], n)
 	}
 }
 

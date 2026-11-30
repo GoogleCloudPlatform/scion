@@ -57,11 +57,12 @@ const (
 	AgentName = "pi"
 
 	// maxNonSeekableBufferBytes bounds how much of a non-seekable io.Reader is
-	// buffered in RAM to support two-pass active-branch resolution. Streams
-	// larger than this threshold (e.g. 25–200 MiB synthetic benchmarks) switch
-	// to single-pass linear streaming with O(1) body memory. Seekable inputs
-	// (*os.File in convjob, *bytes.Reader in tests) always use two-pass
-	// streaming with zero body buffering.
+	// buffered in RAM to run two-pass active-branch resolution. Streams larger
+	// than this threshold without io.Seeker cannot resolve the active parentId
+	// path without buffering unboundedly, so they emit Tier A usage_records
+	// only and record a counted parse error rather than emitting abandoned
+	// branches into ATIF. Seekable inputs always use the two-pass path at any
+	// size with zero body buffering.
 	maxNonSeekableBufferBytes = 4 << 20 // 4 MiB
 
 	// maxPendingToolCalls caps tool calls attached to one open assistant step.
@@ -74,10 +75,6 @@ const (
 	maxLineReadBytes = 32 << 20 // 32 MiB
 	// maxCostUSD guards against float64->int64 micro-dollar overflow.
 	maxCostUSD = 1e12
-	// seenATIFEntryIDCap bounds the per-session FIFO set of already-emitted
-	// entry IDs used to prevent duplicate ATIF steps across multi-generation
-	// replays while keeping memory strictly O(1) per session.
-	seenATIFEntryIDCap = 8192
 )
 
 // testedPiVersionPatterns lists the pi version globs validated against this
@@ -189,7 +186,14 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	}
 
 	files := kit.SortFiles(in.Files)
-	seenATIFBySess := make(map[string]*kit.BoundedSet)
+	// Exact per-session set of 16-byte entry ID hashes (O(entries), ~32–59
+	// B/entry, matching kit.DedupeGuard) used to suppress duplicate ATIF steps
+	// across multi-generation replays. Allocated only when a run contains more
+	// than one file so single-file conversions pay zero extra per-entry memory.
+	var seenATIFBySess map[string]map[[16]byte]struct{}
+	if len(files) > 1 {
+		seenATIFBySess = make(map[string]map[[16]byte]struct{})
+	}
 	for _, f := range files {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
@@ -205,15 +209,15 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	return em.EmitAllSessionMeta(explicitVer, defaultSessionStatKeys)
 }
 
-func convertFile(ctx context.Context, f convert.File, em *kit.Emitter, forceUnverified bool, seenATIFBySess map[string]*kit.BoundedSet) error {
+func convertFile(ctx context.Context, f convert.File, em *kit.Emitter, forceUnverified bool, seenATIFBySess map[string]map[[16]byte]struct{}) error {
 	if rs, ok := f.Reader.(io.ReadSeeker); ok {
 		return convertSeekableFile(ctx, f.NativeRelativePath, rs, em, forceUnverified, seenATIFBySess)
 	}
 
 	// Non-seekable io.Reader: buffer up to maxNonSeekableBufferBytes. If EOF is
 	// reached within the budget, run the exact two-pass active-branch path.
-	// Otherwise fall back to single-pass linear streaming so large streams stay
-	// strictly O(requests) with O(1) body memory.
+	// Otherwise emit Tier A usage_records in streaming mode and record a
+	// counted parse error rather than emitting unverified/abandoned ATIF steps.
 	lr := io.LimitReader(f.Reader, maxNonSeekableBufferBytes+1)
 	prefix, err := io.ReadAll(lr)
 	if err != nil {
@@ -224,13 +228,13 @@ func convertFile(ctx context.Context, f convert.File, em *kit.Emitter, forceUnve
 	}
 
 	combined := io.MultiReader(bytes.NewReader(prefix), f.Reader)
-	return convertStreamingLinear(ctx, f.NativeRelativePath, combined, em, forceUnverified, seenATIFBySess)
+	return convertNonSeekableUsageOnly(ctx, f.NativeRelativePath, combined, em, forceUnverified)
 }
 
 // convertSeekableFile runs Pass 1 (all-lines usage_records + branch detection)
 // and Pass 2 (active-branch ATIF steps). When no branching is detected, zero
 // tree maps are allocated so memory remains strictly O(requests).
-func convertSeekableFile(ctx context.Context, relPath string, rs io.ReadSeeker, em *kit.Emitter, forceUnverified bool, seenATIFBySess map[string]*kit.BoundedSet) error {
+func convertSeekableFile(ctx context.Context, relPath string, rs io.ReadSeeker, em *kit.Emitter, forceUnverified bool, seenATIFBySess map[string]map[[16]byte]struct{}) error {
 	startPos, err := rs.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return fmt.Errorf("pi converter: seek %s: %w", relPath, err)
@@ -262,6 +266,22 @@ func convertSeekableFile(ctx context.Context, relPath string, rs io.ReadSeeker, 
 		return fmt.Errorf("pi converter: rewind %s for ATIF pass: %w", relPath, err)
 	}
 	return runPass2ATIF(ctx, relPath, rs, em, p1.sess, active, forceUnverified, seenATIFBySess)
+}
+
+// convertNonSeekableUsageOnly handles non-seekable streams larger than
+// maxNonSeekableBufferBytes: it scans all lines to emit accurate Tier A
+// usage_records and records a counted parse error rather than emitting
+// potentially abandoned branches into ATIF.
+func convertNonSeekableUsageOnly(ctx context.Context, relPath string, r io.Reader, em *kit.Emitter, forceUnverified bool) error {
+	p1, err := runPass1UsageAndDetectBranch(ctx, relPath, r, em, forceUnverified)
+	if err != nil {
+		return err
+	}
+	if p1.sess == nil {
+		p1.sess = em.Sessions().Ensure(deriveSessionIDFromPath(relPath), relPath, false, "", "")
+	}
+	p1.sess.RecordParseError(fmt.Sprintf("non-seekable input exceeds %d byte buffer; ATIF skipped to avoid emitting abandoned branches", maxNonSeekableBufferBytes))
+	return nil
 }
 
 type pass1Result struct {
@@ -404,21 +424,27 @@ func runPass1UsageAndDetectBranch(
 	return res, nil
 }
 
+// treeNode stores compact per-entry tree linkage (8 bytes per id-bearing entry)
+// so blank/malformed lines consume zero tree memory.
+type treeNode struct {
+	lineIdx    int32
+	parentNode int32
+}
+
 // buildActiveLineBitset performs a lightweight tree-edge scan over a branched
-// session file, storing only compact [16]byte ID hashes and int32 parent
-// indices (no message bodies), then walks parentId pointers from the active
-// leaf to the root to produce the active-line bitset.
+// session file, indexing only id-bearing entries via compact [16]byte ID hashes
+// and 8-byte treeNode records (no message bodies, zero allocation for blank or
+// malformed lines), then walks parentId pointers from the active leaf to the
+// root to produce the active-line bitset.
 func buildActiveLineBitset(ctx context.Context, r io.Reader, totalLines int) (*lineBitset, error) {
 	br := bufio.NewReaderSize(r, 64*1024)
-	idToLine := make(map[[16]byte]int32, min(totalLines, 1024))
-	parentOf := make([]int32, totalLines+1)
-	for i := range parentOf {
-		parentOf[i] = -1
-	}
+	idToNode := make(map[[16]byte]int32, min(totalLines, 1024))
+	nodes := make([]treeNode, 0, min(totalLines, 1024))
 
 	var (
 		lineIdx    int
 		activeLeaf int32 = -1
+		maxLine    int
 	)
 
 	for {
@@ -433,9 +459,6 @@ func buildActiveLineBitset(ctx context.Context, r io.Reader, totalLines int) (*l
 			return nil, err
 		}
 		lineIdx++
-		if lineIdx > totalLines {
-			parentOf = append(parentOf, -1)
-		}
 		if tooLong {
 			if err == io.EOF {
 				break
@@ -475,13 +498,20 @@ func buildActiveLineBitset(ctx context.Context, r io.Reader, totalLines int) (*l
 			}
 			continue
 		}
+		var parentNode int32 = -1
 		if parentID != "" {
-			if pLine, ok := idToLine[kit.HashKey16(parentID)]; ok {
-				parentOf[lineIdx] = pLine
+			if pNode, ok := idToNode[kit.HashKey16(parentID)]; ok {
+				parentNode = pNode
 			}
 		}
-		idToLine[kit.HashKey16(entryID)] = int32(lineIdx)
-		activeLeaf = int32(lineIdx)
+		nodeIdx := int32(len(nodes))
+		nodes = append(nodes, treeNode{
+			lineIdx:    int32(lineIdx),
+			parentNode: parentNode,
+		})
+		idToNode[kit.HashKey16(entryID)] = nodeIdx
+		activeLeaf = nodeIdx
+		maxLine = lineIdx
 
 		if err == io.EOF {
 			break
@@ -492,24 +522,29 @@ func buildActiveLineBitset(ctx context.Context, r io.Reader, totalLines int) (*l
 		return nil, nil
 	}
 
-	bs := newLineBitset(len(parentOf))
+	bs := newLineBitset(maxLine + 1)
+	visited := newLineBitset(len(nodes))
 	cur := activeLeaf
-	for cur > 0 && int(cur) < len(parentOf) {
-		if bs.has(int(cur)) {
+	for cur >= 0 && int(cur) < len(nodes) {
+		if visited.has(int(cur)) {
 			// Cycle guard.
 			break
 		}
-		bs.set(int(cur))
-		cur = parentOf[cur]
+		visited.set(int(cur))
+		bs.set(int(nodes[cur].lineIdx))
+		cur = nodes[cur].parentNode
 	}
 	return bs, nil
 }
 
-func seenATIFSetFor(m map[string]*kit.BoundedSet, sid string) *kit.BoundedSet {
+func seenATIFSetFor(m map[string]map[[16]byte]struct{}, sid string) map[[16]byte]struct{} {
+	if m == nil {
+		return nil
+	}
 	if s, ok := m[sid]; ok {
 		return s
 	}
-	s := kit.NewBoundedSet(seenATIFEntryIDCap)
+	s := make(map[[16]byte]struct{})
 	m[sid] = s
 	return s
 }
@@ -522,7 +557,7 @@ func runPass2ATIF(
 	sess *kit.Session,
 	active *lineBitset,
 	forceUnverified bool,
-	seenATIFBySess map[string]*kit.BoundedSet,
+	seenATIFBySess map[string]map[[16]byte]struct{},
 ) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	state := &atifStreamState{
@@ -588,138 +623,6 @@ func runPass2ATIF(
 	}
 
 	return state.flushPending()
-}
-
-// convertStreamingLinear handles large non-seekable streams (> 4 MiB) in a
-// single pass, emitting usage_records and ATIF steps inline with O(1) body
-// memory.
-func convertStreamingLinear(
-	ctx context.Context,
-	relPath string,
-	r io.Reader,
-	em *kit.Emitter,
-	forceUnverified bool,
-	seenATIFBySess map[string]*kit.BoundedSet,
-) error {
-	br := bufio.NewReaderSize(r, 64*1024)
-	fallbackSID := deriveSessionIDFromPath(relPath)
-
-	var (
-		sess         *kit.Session
-		currentModel string
-		atifState    *atifStreamState
-		lineIdx      int
-	)
-
-	ensureSess := func(rawSID string) *kit.Session {
-		if sess != nil {
-			return sess
-		}
-		if rawSID == "" {
-			rawSID = fallbackSID
-		}
-		sess = em.Sessions().Ensure(rawSID, relPath, false, "", "")
-		atifState = &atifStreamState{
-			em:              em,
-			sess:            sess,
-			forceUnverified: forceUnverified,
-			seenEntryIDs:    seenATIFSetFor(seenATIFBySess, sess.SessionID),
-		}
-		return sess
-	}
-
-	for {
-		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		line, partial, tooLong, err := readLine(br, maxLineReadBytes)
-		if err == io.EOF && len(line) == 0 {
-			break
-		}
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("pi converter: stream %s: %w", relPath, err)
-		}
-		lineIdx++
-
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			if err == io.EOF {
-				break
-			}
-			continue
-		}
-
-		if tooLong {
-			s := ensureSess("")
-			s.AddStat("lines_read", 1)
-			s.RecordParseError(fmt.Sprintf("line %d exceeds %d byte limit", lineIdx, maxLineReadBytes))
-			if err == io.EOF {
-				break
-			}
-			continue
-		}
-
-		var entry rawEntry
-		if uerr := json.Unmarshal(trimmed, &entry); uerr != nil {
-			s := ensureSess("")
-			s.AddStat("lines_read", 1)
-			if partial {
-				s.AddStat("partial_trailing_lines", 1)
-			}
-			s.RecordParseError(fmt.Sprintf("line %d: %v", lineIdx, uerr))
-			if err == io.EOF {
-				break
-			}
-			continue
-		}
-
-		entryType := strings.TrimSpace(string(entry.Type))
-		entryID := kit.CapIdentifier(strings.TrimSpace(string(entry.ID)), kit.DefaultMaxIdentifierBytes)
-		if entryType == "session" && sess == nil && entryID != "" {
-			ensureSess(entryID)
-		}
-		s := ensureSess("")
-		s.AddStat("lines_read", 1)
-		if partial {
-			s.AddStat("partial_trailing_lines", 1)
-		}
-
-		switch entryType {
-		case "model_change":
-			if m := resolveProviderModel(string(entry.Provider), string(entry.ModelID), ""); m != "" {
-				currentModel = m
-				if s.DefaultModel == "" {
-					s.DefaultModel = m
-				}
-			}
-		case "message":
-			var msg rawMessage
-			if kit.DecodeJSONObjectIfObject(entry.Message, &msg) {
-				if emitErr := maybeEmitMessageUsage(em, s, &entry, &msg, lineIdx, currentModel, forceUnverified); emitErr != nil {
-					return emitErr
-				}
-			}
-		case "compaction", "branch_summary", "custom_message":
-			if emitErr := maybeEmitEntryUsage(em, s, &entry, lineIdx, currentModel, forceUnverified); emitErr != nil {
-				return emitErr
-			}
-		}
-
-		if entryType != "session" {
-			if err := atifState.processEntry(&entry, lineIdx); err != nil {
-				return err
-			}
-		}
-
-		if err == io.EOF {
-			break
-		}
-	}
-
-	if atifState != nil {
-		return atifState.flushPending()
-	}
-	return nil
 }
 
 // --- Usage extraction ---
@@ -871,7 +774,9 @@ func maybeEmitMessageUsage(
 		}
 	}
 
-	isError := stopReason == "error" || stopReason == "aborted" || strings.TrimSpace(string(msg.ErrorMessage)) != ""
+	// Match harnesses/pi/home/.pi/agent/extensions/scion-bridge.js: only
+	// stopReason "error" or "aborted" marks a failed model call.
+	isError := stopReason == "error" || stopReason == "aborted"
 	hasUsageObj := kit.HasNonNullJSON(msg.Usage)
 
 	switch role {
@@ -1001,7 +906,7 @@ type atifStreamState struct {
 	currentModel    string
 	pendingStep     *atifv18.Step
 	pendingCallIDs  map[string]struct{}
-	seenEntryIDs    *kit.BoundedSet
+	seenEntryIDs    map[[16]byte]struct{}
 }
 
 func (s *atifStreamState) flushPending() error {
@@ -1023,13 +928,15 @@ func (s *atifStreamState) processEntry(entry *rawEntry, lineIdx int) error {
 		return nil
 	}
 	// Deduplicate replayed ATIF entries across multi-generation files of the
-	// same session using entry.id (model_change still updates currentModel above).
+	// same session using an exact per-session set of 16-byte entry ID hashes
+	// (model_change still updates currentModel above).
 	if s.seenEntryIDs != nil {
 		if entryID := kit.CapIdentifier(strings.TrimSpace(string(entry.ID)), kit.DefaultMaxIdentifierBytes); entryID != "" {
-			if s.seenEntryIDs.Has(entryID) {
+			kh := kit.HashKey16(entryID)
+			if _, dup := s.seenEntryIDs[kh]; dup {
 				return nil
 			}
-			s.seenEntryIDs.Add(entryID)
+			s.seenEntryIDs[kh] = struct{}{}
 		}
 	}
 	switch entryType {
@@ -1147,7 +1054,9 @@ func (s *atifStreamState) processMessage(entry *rawEntry, msg *rawMessage, lineI
 			return err
 		}
 
-		isError := stopReason == "error" || stopReason == "aborted" || strings.TrimSpace(string(msg.ErrorMessage)) != ""
+		// Match harnesses/pi/home/.pi/agent/extensions/scion-bridge.js: only
+		// stopReason "error" or "aborted" marks a failed model call.
+		isError := stopReason == "error" || stopReason == "aborted"
 		text, thinking, toolCalls := extractContent(msg.Content)
 		if text == "" && isError && len(toolCalls) == 0 {
 			errMsg := strings.TrimSpace(string(msg.ErrorMessage))

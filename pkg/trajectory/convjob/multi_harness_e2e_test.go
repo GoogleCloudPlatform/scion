@@ -822,6 +822,24 @@ func TestConvertJob_MultiHarness_PiAndClaudeE2E(t *testing.T) {
 	}
 	verifyStampedUsageAndATIF(t, loc, hubID, "proj-pi-e2e", "agent-pi", "run-pi-e2e", "pi", "pi-1", 1, piOut.DT)
 
+	// Confirm the stamped Pi ATIF contains only the active branch (4 steps:
+	// user e2, agent e3+obs e4, compaction e6, agent e7) and excludes e5-abandoned.
+	piMarkerPath := l1.CompletionMarkerObjectPath(hubID, "proj-pi-e2e", "agent-pi", "run-pi-e2e", "pi-1", 1)
+	var piMarker l1.SessionIndex
+	if err := json.Unmarshal(readAllObject(t, loc, piMarkerPath), &piMarker); err != nil {
+		t.Fatalf("unmarshal pi marker: %v", err)
+	}
+	if len(piMarker.Sessions) != 1 || piMarker.Sessions[0].ATIFObject == nil {
+		t.Fatalf("unexpected pi marker sessions: %+v", piMarker.Sessions)
+	}
+	if piMarker.Sessions[0].StepCount != 4 {
+		t.Fatalf("pi ATIF step_count = %d, want 4 (active branch only)", piMarker.Sessions[0].StepCount)
+	}
+	piATIF := gunzipBytes(t, readAllObject(t, loc, *piMarker.Sessions[0].ATIFObject))
+	if bytes.Contains(piATIF, []byte("Abandoned draft.")) {
+		t.Fatalf("pi stamped ATIF unexpectedly contains abandoned branch text")
+	}
+
 	// Reconvert must verify byte-identical hashes and succeed without conflict.
 	reconvOpts := opts
 	reconvOpts.Reconvert = true

@@ -638,3 +638,111 @@ func TestInternalTrajectoryConvert_SeekableReaderAndSnapshotFields(t *testing.T)
 		t.Fatalf("missing parsed_offsets line in stdout:\n%s", stdout.String())
 	}
 }
+
+// TestInternalTrajectoryConvert_PiBranchedOver4MiB exercises a > 4 MiB branched
+// Pi session through the real `sciontool internal trajectory-convert` command
+// wrapping (`lastNewlineTracker`, which implements io.Seeker). It asserts that:
+//   - the abandoned branch NEVER leaks into any emitted atif_step;
+//   - all usage_records (including the abandoned branch) are emitted;
+//   - all active-branch ATIF steps are emitted with
+//     abandoned_branch_entries_skipped == 1 and zero parse errors.
+func TestInternalTrajectoryConvert_PiBranchedOver4MiB(t *testing.T) {
+	const activeTurns = 5000
+	var sb strings.Builder
+	sb.WriteString(`{"type":"session","version":3,"id":"sess-cmd-big-branch","timestamp":"2026-11-29T18:00:00Z","cwd":"/workspace"}` + "\n")
+	sb.WriteString(`{"type":"model_change","id":"mc0","parentId":"","timestamp":"2026-11-29T18:00:01Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}` + "\n")
+	sb.WriteString(`{"type":"message","id":"u0","parentId":"mc0","timestamp":"2026-11-29T18:00:02Z","message":{"role":"user","content":"Start task."}}` + "\n")
+	sb.WriteString(`{"type":"message","id":"abandoned-1","parentId":"u0","timestamp":"2026-11-29T18:00:03Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ABANDONED_CMD_SENTINEL"}],"usage":{"input":200,"output":25,"cacheRead":0,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}` + "\n")
+
+	pad := strings.Repeat("x", 900)
+	prev := "u0"
+	for i := 1; i <= activeTurns; i++ {
+		id := fmt.Sprintf("a%06d", i)
+		fmt.Fprintf(&sb,
+			`{"type":"message","id":"%s","parentId":"%s","timestamp":"2026-11-29T18:00:04Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"text","text":"active %d %s"}],"usage":{"input":100,"output":10,"cacheRead":50,"cacheWrite":0,"reasoning":0},"stopReason":"stop"}}`+"\n",
+			id, prev, i, pad,
+		)
+		prev = id
+	}
+	raw := []byte(sb.String())
+	if len(raw) <= 4<<20 {
+		t.Fatalf("fixture size = %d bytes, want > 4 MiB", len(raw))
+	}
+
+	dir := t.TempDir()
+	artPath := filepath.Join(dir, "0.jsonl")
+	if err := os.WriteFile(artPath, raw, 0o444); err != nil {
+		t.Fatalf("write artifact: %v", err)
+	}
+
+	reqBody, err := json.Marshal(trajectoryConvertRequest{
+		InterfaceVersion: 1,
+		Harness:          "pi",
+		HarnessVersion:   "1.3.0",
+		ParserVersion:    "pi-1",
+		Run:              trajectoryConvertRunInfo{RunID: "run-pi-4mb", AgentID: "agent-pi"},
+		Artifacts: []trajectoryConvertArtifact{{
+			Key:        ".pi/agent/sessions/--workspace--/sess-cmd-big-branch.jsonl",
+			Path:       artPath,
+			Kind:       "jsonl_append",
+			Generation: 0,
+			EndOffset:  int64(len(raw)),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+
+	cmd := newInternalTrajectoryConvertCmd()
+	var stdout, stderr bytes.Buffer
+	cmd.SetIn(bytes.NewReader(reqBody))
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"--harness", "pi", "--parser-version", "pi-1"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("internal trajectory-convert failed: %v (stderr=%s)", err, stderr.String())
+	}
+
+	var usageCount, stepCount int
+	var metaStats map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(stdout.Bytes()), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var env struct {
+			Type  string         `json:"type"`
+			Stats map[string]any `json:"stats"`
+		}
+		if err := json.Unmarshal(line, &env); err != nil {
+			t.Fatalf("unmarshal stdout line: %v", err)
+		}
+		switch env.Type {
+		case "usage_record":
+			usageCount++
+		case "atif_step":
+			stepCount++
+			if bytes.Contains(line, []byte("ABANDONED_CMD_SENTINEL")) {
+				t.Fatalf("abandoned branch leaked into ATIF step via real subcommand")
+			}
+		case "session_meta":
+			metaStats = env.Stats
+		}
+	}
+
+	if usageCount != activeTurns+1 {
+		t.Fatalf("usage_records = %d, want %d (abandoned + active)", usageCount, activeTurns+1)
+	}
+	if metaStats == nil {
+		t.Fatal("missing session_meta")
+	}
+
+	if stepCount != activeTurns+1 {
+		t.Fatalf("seekable subcommand ATIF steps = %d, want %d", stepCount, activeTurns+1)
+	}
+	if skipped, _ := metaStats["abandoned_branch_entries_skipped"].(float64); int(skipped) != 1 {
+		t.Errorf("abandoned_branch_entries_skipped = %v, want 1", metaStats["abandoned_branch_entries_skipped"])
+	}
+	if metaStats["parse_error"] != nil {
+		t.Errorf("unexpected parse_error on seekable subcommand: %#v", metaStats["parse_error"])
+	}
+}
