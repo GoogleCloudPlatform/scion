@@ -113,6 +113,7 @@ const (
 	FailureClassChildCrash              = "child_crash"
 	FailureClassFileSizeExceeded        = "file_size_exceeded"
 	FailureClassProtocolError           = "protocol_error"
+	FailureClassSpoolIntegrity          = "spool_integrity"
 	FailureClassHashConflict            = "hash_conflict"
 	FailureClassPanic                   = "panic"
 )
@@ -157,6 +158,9 @@ func classifyRunFailure(err error) (kind, class string) {
 	}
 	if errors.Is(err, stream.ErrProtocol) {
 		return FailureKindPermanent, FailureClassProtocolError
+	}
+	if errors.Is(err, stream.ErrSpoolIntegrity) {
+		return FailureKindPermanent, FailureClassSpoolIntegrity
 	}
 	if errors.Is(err, stream.ErrBudgetExceeded) {
 		return FailureKindAttempt, FailureClassBudgetExceeded

@@ -86,6 +86,12 @@ type NormalizeExecRequest struct {
 	Limits NormalizeLimits
 	// Timeout is the wall-clock timeout; <= 0 falls back to DefaultNormalizeTimeout.
 	Timeout time.Duration
+	// WorkDir, when non-empty, sets the subprocess working directory (cmd.Dir),
+	// HOME, and TMPDIR to this absolute directory path instead of the default
+	// ("/" and SandboxExecutorConfig.HomeDir). Used for snapshot-bearing runs
+	// where the converter has a non-zero RLIMIT_FSIZE and a private per-run
+	// scratch directory that is removed after the run.
+	WorkDir string
 	// ExtraEnv supplies optional non-secret runtime tuning environment
 	// variables appended to the from-scratch clean environment. Only keys in
 	// allowedNormalizeExtraEnv (GOMEMLIMIT, GOGC) are accepted; any other key
