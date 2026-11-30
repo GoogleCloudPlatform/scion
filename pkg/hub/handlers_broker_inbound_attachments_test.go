@@ -41,6 +41,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -644,6 +645,24 @@ func TestBrokerInbound_AttachmentDispatchFailureMarksMessage(t *testing.T) {
 	assert.Equal(t, store.MessageDispatchFailed, stored.DispatchState)
 }
 
+// TestBrokerInbound_NoAttachmentDispatchFailureWritesNoMessage: when
+// hub.conduit_deliver is off, a message without attachment ids is persisted
+// only after dispatch succeeds, so a failed dispatch writes no message row.
+func TestBrokerInbound_NoAttachmentDispatchFailureWritesNoMessage(t *testing.T) {
+	f := newSendFixture(t)
+	require.False(t, f.srv.conduitDeliverEnabled(), "precondition: hub.conduit_deliver defaults off")
+	sender := "user:" + f.ua.Email
+	f.disp.returnErr = errors.New("broker refused the dispatch")
+
+	rec := brokerInbound(t, f.srv, sender, f.target, nil)
+	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+	require.Len(t, f.disp.getCalls(), 1)
+
+	msgs, err := f.st.ListMessages(context.Background(), store.MessageFilter{AgentID: f.target.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, msgs.Items, "no message row should be written when dispatch fails without attachment ids")
+}
+
 // TestBrokerInbound_AttachmentsNotReadableByOtherUsersAgent (artifact
 // mode, multi-user): user B's agent in the same project cannot read user
 // A's upload by any path: not as an unsent upload, not by naming its id,
@@ -1004,6 +1023,74 @@ func TestResolveBrokerInboundSender_IdentityFields(t *testing.T) {
 	assert.Equal(t, f.ua.Role, got.Role())
 	assert.Equal(t, "user", got.Type())
 	assert.Equal(t, "integration", got.ClientType())
+}
+
+// TestResolveBrokerInboundSender_StoreErrorLoggedAndGeneric500: when the
+// store lookup fails with a non-ErrNotFound error, resolveBrokerInboundSender
+// logs the underlying cause on the hub message logger and returns a generic
+// 500 without leaking the store error into the HTTP response body.
+func TestResolveBrokerInboundSender_StoreErrorLoggedAndGeneric500(t *testing.T) {
+	sentinel := errors.New("db replica connection refused")
+	srv, st, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetUserByEmail: func(_ context.Context, _ string) (*store.User, error) {
+				return nil, sentinel
+			},
+		}
+	})
+
+	ctx := context.Background()
+	proj := &store.Project{ID: uuid.NewString(), Name: "InboundErr", Slug: "inbound-err"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	target := &store.Agent{
+		ID: uuid.NewString(), ProjectID: proj.ID, Name: "tgt", Slug: "tgt",
+		Phase: "running", MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, st.CreateAgent(ctx, target))
+
+	sender := "user:alice@test.com"
+	for route, call := range map[string]func() *httptest.ResponseRecorder{
+		"legacy": func() *httptest.ResponseRecorder { return brokerInbound(t, srv, sender, target, nil) },
+		"routed": func() *httptest.ResponseRecorder { return brokerInboundRouted(t, srv, sender, target) },
+	} {
+		t.Run(route, func(t *testing.T) {
+			var buf bytes.Buffer
+			srv.messageLog = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			fault.Arm()
+
+			rec := call()
+			require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+
+			var env struct {
+				Error struct {
+					Code    string                 `json:"code"`
+					Message string                 `json:"message"`
+					Details map[string]interface{} `json:"details"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+			assert.Equal(t, ErrCodeInternalError, env.Error.Code)
+			assert.Equal(t, "internal error resolving sender identity", env.Error.Message)
+			assert.Nil(t, env.Error.Details)
+			assert.NotContains(t, rec.Body.String(), sentinel.Error(), "store error must not leak into HTTP response")
+
+			var matched bool
+			for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+				if line == "" {
+					continue
+				}
+				var entry map[string]interface{}
+				require.NoError(t, json.Unmarshal([]byte(line), &entry))
+				if entry["level"] == "ERROR" && entry["error"] == sentinel.Error() && entry["sender"] == sender {
+					matched = true
+					break
+				}
+			}
+			assert.True(t, matched, "expected ERROR log entry with sender and underlying store error; got:\n%s", buf.String())
+		})
+	}
 }
 
 // brokerSenderContextRefs counts, per enclosing top-level function, the
