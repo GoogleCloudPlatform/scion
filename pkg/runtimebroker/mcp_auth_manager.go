@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -171,17 +172,25 @@ func exclusivityKey(b mcpauth.BrokerBinding) mcpAuthExclusivityKey {
 	}
 }
 
-func bindingMatches(a, b mcpauth.BrokerBinding) bool {
-	return a.HubID == b.HubID &&
-		a.ProjectID == b.ProjectID &&
-		a.AgentID == b.AgentID &&
-		a.ContainerID == b.ContainerID &&
-		a.AgentRunID == b.AgentRunID &&
-		a.AgentGeneration == b.AgentGeneration &&
-		a.ConfigSHA256 == b.ConfigSHA256 &&
-		a.AttemptID == b.AttemptID &&
-		a.ProcessNonce == b.ProcessNonce &&
-		a.ServerName == b.ServerName
+func bindingMatches(stored, incoming mcpauth.BrokerBinding) bool {
+	if incoming.ContainerID != "" {
+		if stored.ContainerID != incoming.ContainerID {
+			return false
+		}
+	} else if incoming.AgentRunID == "" && incoming.AgentID == "" {
+		// When ContainerID is blank (e.g. Hub Start receipt was never applied),
+		// require a non-empty run or agent pin just as Start does.
+		return false
+	}
+	return stored.HubID == incoming.HubID &&
+		stored.ProjectID == incoming.ProjectID &&
+		stored.AgentID == incoming.AgentID &&
+		stored.AgentRunID == incoming.AgentRunID &&
+		stored.AgentGeneration == incoming.AgentGeneration &&
+		stored.ConfigSHA256 == incoming.ConfigSHA256 &&
+		stored.AttemptID == incoming.AttemptID &&
+		stored.ProcessNonce == incoming.ProcessNonce &&
+		stored.ServerName == incoming.ServerName
 }
 
 // pruneExpiredReceiptsLocked removes terminal receipts older than 10 minutes.
@@ -386,7 +395,7 @@ func (m *MCPAuthManager) Start(ctx context.Context, target mcpAuthTarget, req mc
 	}
 
 	if mode == mcpauth.ModeCheck {
-		go m.runHealthCheck(sessCtx, sess, key, true)
+		go m.runHealthCheck(sessCtx, sess, key)
 	} else {
 		argv, err := m.adapter.LoginCommandArgv(req.Binding.ServerName)
 		if err != nil {
@@ -651,7 +660,7 @@ func (m *MCPAuthManager) watchDeadline(ctx context.Context, sess *mcpAuthSession
 	m.releaseActiveKey(key, sess.binding.AttemptID)
 }
 
-func (m *MCPAuthManager) runHealthCheck(ctx context.Context, sess *mcpAuthSession, key mcpAuthExclusivityKey, checkOnly bool) {
+func (m *MCPAuthManager) runHealthCheck(ctx context.Context, sess *mcpAuthSession, key mcpAuthExclusivityKey) {
 	defer func() {
 		sess.mu.Lock()
 		sess.checkRunning = false
@@ -674,9 +683,6 @@ func (m *MCPAuthManager) runHealthCheck(ctx context.Context, sess *mcpAuthSessio
 
 	exitCode, rawOutput, execErr := m.executor.RunExec(checkCtx, sess.target, sess.binding.ProcessNonce, argv)
 	outcome := m.adapter.ClassifyHealthCheck(exitCode, rawOutput, sess.binding.ExpectedServerURL)
-	// Discard rawOutput immediately (not stored or logged).
-	rawOutput = ""
-	_ = rawOutput
 
 	now := m.now()
 	sess.mu.Lock()
@@ -735,11 +741,8 @@ func (m *MCPAuthManager) runHealthCheck(ctx context.Context, sess *mcpAuthSessio
 		return
 	}
 
-	// verification_failed: in check-only mode if login_required wasn't matched,
-	// keep verification_failed so user sees "Account connected; access not verified"
-	// and can retry check while deadline is valid (or if checkOnly, keep nonterminal
-	// until deadline/retry).
-	_ = checkOnly
+	// verification_failed: keep nonterminal so user sees
+	// "Account connected; access not verified" and can retry check while deadline is valid.
 	ec := mcpauth.ErrVerificationFailed
 	if outcome.ErrorCode != nil {
 		ec = *outcome.ErrorCode
@@ -947,7 +950,7 @@ func (m *MCPAuthManager) TriggerCheck(req mcpauth.BrokerCheckRequest) (*mcpauth.
 	r := sess.receiptLocked()
 	sess.mu.Unlock()
 
-	go m.runHealthCheck(checkCtx, sess, key, false)
+	go m.runHealthCheck(checkCtx, sess, key)
 	return &r, nil
 }
 
@@ -992,6 +995,8 @@ func (m *MCPAuthManager) Cancel(binding mcpauth.BrokerBinding) (*mcpauth.BrokerA
 	sess.eventSeq++
 	cancelFn := sess.cancelFunc
 	proc := sess.loginProc
+	key := exclusivityKey(sess.binding)
+	attemptID := sess.binding.AttemptID
 	r := sess.receiptLocked()
 	sess.mu.Unlock()
 
@@ -1003,7 +1008,7 @@ func (m *MCPAuthManager) Cancel(binding mcpauth.BrokerBinding) (*mcpauth.BrokerA
 		proc.Terminate(termCtx)
 		termCancel()
 	}
-	m.releaseActiveKey(exclusivityKey(binding), binding.AttemptID)
+	m.releaseActiveKey(key, attemptID)
 	return &r, nil
 }
 
@@ -1148,7 +1153,7 @@ for p in /proc/[0-9]*/environ; do
     case "$cmd" in
       *claude*mcp*)
         if [ -n "$found" ]; then
-          echo ""
+          echo "AMBIGUOUS"
           exit 0
         fi
         found="$pid"
@@ -1174,7 +1179,12 @@ stime=$(echo "$rest" | cut -d' ' -f20)
 	if err != nil {
 		return
 	}
-	parts := strings.SplitN(strings.TrimSpace(string(out)), " ", 2)
+	trimmed := strings.TrimSpace(string(out))
+	if trimmed == "AMBIGUOUS" {
+		slog.Warn("MCP auth container cleanup skipped: multiple processes matched nonce", "container_id", target.ContainerID)
+		return
+	}
+	parts := strings.SplitN(trimmed, " ", 2)
 	if len(parts) != 2 {
 		return
 	}

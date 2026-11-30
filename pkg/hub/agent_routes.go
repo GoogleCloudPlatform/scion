@@ -376,7 +376,10 @@ var agentSubRouteTable = []agentSubRouteRow{
 		http.MethodDelete: opAgentDelegationCredentialRevoke,
 	}, paramNames: []string{"{grantId}", "{credentialId}"}},
 	// MCP client auth (ptone/scion#10066), behind hub.mcp_client_auth.
-	{id: AgentRouteMCPAuthAttempts, form: agentFormByID, segs: []string{"mcp-auth", "attempts"}, ops: postOp(opAgentMCPAuthCreate)},
+	{id: AgentRouteMCPAuthAttempts, form: agentFormByID, segs: []string{"mcp-auth", "attempts"}, ops: map[string]authzop.OperationID{
+		http.MethodPost: opAgentMCPAuthCreate,
+		http.MethodGet:  opAgentMCPAuthRead,
+	}},
 	{id: AgentRouteMCPAuthAttemptLink, form: agentFormByID, segs: []string{"mcp-auth", "attempts", agentRouteParam, "authorization-link"}, ops: postOp(opAgentMCPAuthAuthorizationLink), paramNames: []string{"{attemptId}"}},
 	{id: AgentRouteMCPAuthAttemptCheck, form: agentFormByID, segs: []string{"mcp-auth", "attempts", agentRouteParam, "check"}, ops: postOp(opAgentMCPAuthCheck), paramNames: []string{"{attemptId}"}},
 	{id: AgentRouteMCPAuthAttemptCancel, form: agentFormByID, segs: []string{"mcp-auth", "attempts", agentRouteParam, "cancel"}, ops: postOp(opAgentMCPAuthCancel), paramNames: []string{"{attemptId}"}},

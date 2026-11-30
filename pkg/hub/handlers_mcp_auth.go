@@ -23,7 +23,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpauth"
@@ -62,11 +61,14 @@ func (s *Server) handleMCPAuthRoutes(w http.ResponseWriter, r *http.Request, rou
 	s.requireExperiment(experiments.MCPClientAuth, func(w http.ResponseWriter, r *http.Request) {
 		switch route.RouteID {
 		case AgentRouteMCPAuthAttempts:
-			if r.Method != http.MethodPost {
-				MethodNotAllowed(w, http.MethodPost)
-				return
+			switch r.Method {
+			case http.MethodPost:
+				s.handleMCPAuthCreateAttempt(w, r, route.AgentID)
+			case http.MethodGet:
+				s.handleMCPAuthListAttempts(w, r, route.AgentID)
+			default:
+				MethodNotAllowed(w, http.MethodGet, http.MethodPost)
 			}
-			s.handleMCPAuthCreateAttempt(w, r, route.AgentID)
 		case AgentRouteMCPAuthAttemptItem:
 			if r.Method != http.MethodGet {
 				MethodNotAllowed(w, http.MethodGet)
@@ -123,6 +125,7 @@ func (s *Server) mcpAuthHumanCaller(w http.ResponseWriter, r *http.Request) User
 		storedUser, err := s.store.GetUser(ctx, user.ID())
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
+				s.revokeActiveMCPAuthAttemptsForUser(ctx, user.ID())
 				Unauthorized(w)
 				return nil
 			}
@@ -130,6 +133,7 @@ func (s *Server) mcpAuthHumanCaller(w http.ResponseWriter, r *http.Request) User
 			return nil
 		}
 		if storedUser == nil || (storedUser.Status != "" && storedUser.Status != "active") {
+			s.revokeActiveMCPAuthAttemptsForUser(ctx, user.ID())
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "user account is not active", nil)
 			return nil
 		}
@@ -155,6 +159,9 @@ func (s *Server) authorizeMCPAuthAgent(w http.ResponseWriter, ctx context.Contex
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			if errors.Is(err, store.ErrNotFound) {
+				s.invalidateActiveMCPAuthAttemptsForAgent(ctx, nil, agentID, "", mcpauth.ErrPlacementChanged)
+			}
 			NotFound(w, "Agent")
 			return nil, false
 		}
@@ -162,17 +169,24 @@ func (s *Server) authorizeMCPAuthAgent(w http.ResponseWriter, ctx context.Contex
 		return nil, false
 	}
 	if agent == nil || !agent.DeletedAt.IsZero() {
+		if agent != nil {
+			s.invalidateActiveMCPAuthAttemptsForAgent(ctx, agent, agent.ID, "", mcpauth.ErrPlacementChanged)
+		}
 		NotFound(w, "Agent")
 		return nil, false
 	}
 	// Strict v1 human-creator-only isolation (design.md §3).
 	if agent.CreatedBy == "" || agent.CreatedBy != user.ID() {
+		// If this caller previously owned an active attempt before creator changed,
+		// terminate only this caller's active attempts without touching another owner's.
+		s.invalidateActiveMCPAuthAttemptsForAgent(ctx, agent, agent.ID, user.ID(), mcpauth.ErrPermissionRevoked)
 		NotFound(w, "Agent")
 		return nil, false
 	}
 	if s.authzService != nil {
 		decision := s.authzService.CheckAccess(ctx, user, agentResource(agent), ActionAttach)
 		if !decision.Allowed {
+			s.invalidateActiveMCPAuthAttemptsForAgent(ctx, agent, agent.ID, user.ID(), mcpauth.ErrPermissionRevoked)
 			NotFound(w, "Agent")
 			return nil, false
 		}
@@ -201,8 +215,12 @@ func resolveMCPAuthServerConfig(agent *store.Agent, serverName string) (*resolve
 		ec := mcpauth.ErrConfigurationMismatch
 		return nil, &ec
 	}
-	transport := strings.ToLower(strings.TrimSpace(string(cfg.Transport)))
-	if transport != string(api.MCPTransportStreamableHTTP) && transport != "http" {
+	transport, ok := mcpauth.NormalizeHTTPTransport(string(cfg.Transport))
+	if !ok {
+		ec := mcpauth.ErrConfigurationMismatch
+		return nil, &ec
+	}
+	if _, _, scopeOK := mcpauth.NormalizeMCPAuthScope(string(cfg.Scope)); !scopeOK {
 		ec := mcpauth.ErrConfigurationMismatch
 		return nil, &ec
 	}
@@ -262,12 +280,16 @@ func (s *Server) mcpAuthBrokerEndpoint(ctx context.Context, brokerID string) (st
 }
 
 func (s *Server) buildMCPAuthBinding(agent *store.Agent, attempt *store.MCPAuthAttempt, serverURL string) mcpauth.BrokerBinding {
+	containerID := attempt.ContainerID
+	if isProvisionalPlacementToken(containerID) {
+		containerID = ""
+	}
 	return mcpauth.BrokerBinding{
 		HubID:                s.mcpAuthHubID(),
 		ProjectID:            attempt.ProjectID,
 		AgentID:              attempt.AgentID,
 		AgentSlug:            agent.Slug,
-		ContainerID:          attempt.ContainerID,
+		ContainerID:          containerID,
 		AgentRunID:           agent.RunID,
 		AgentGeneration:      agent.Generation,
 		AttemptID:            attempt.ID,
@@ -444,14 +466,21 @@ func (s *Server) handleMCPAuthCreateAttempt(w http.ResponseWriter, r *http.Reque
 	}
 
 	binding := s.buildMCPAuthBinding(agent, row, resolvedSrv.ServerURL)
-	if isProvisionalPlacementToken(binding.ContainerID) {
-		binding.ContainerID = ""
-	}
-	receipt, err := brokerClient.StartMCPAuthAttempt(ctx, row.BrokerID, endpoint, agent.Slug, mcpauth.BrokerStartRequest{
+	startReq := mcpauth.BrokerStartRequest{
 		Binding:  binding,
 		Mode:     mode,
 		Deadline: row.ExpiresAt,
-	})
+	}
+	receipt, err := brokerClient.StartMCPAuthAttempt(ctx, row.BrokerID, endpoint, agent.Slug, startReq)
+	if err != nil {
+		var be *mcpauth.BrokerError
+		if !errors.As(err, &be) && ctx.Err() == nil {
+			// Lost/transient start response (design.md §4): retry once with the
+			// exact same attempt UUID/nonce so broker idempotency recovers a live
+			// session without minting a second process.
+			receipt, err = brokerClient.StartMCPAuthAttempt(ctx, row.BrokerID, endpoint, agent.Slug, startReq)
+		}
+	}
 	if err != nil {
 		var be *mcpauth.BrokerError
 		if errors.As(err, &be) && mcpauth.ValidErrorCode(be.ErrorCode) {
@@ -463,7 +492,8 @@ func (s *Server) handleMCPAuthCreateAttempt(w http.ResponseWriter, r *http.Reque
 			writeError(w, status, string(be.ErrorCode), be.Message, nil)
 			return
 		}
-		s.failSingleAttempt(ctx, row, mcpauth.ErrSessionLost, time.Now().UTC())
+		failed := s.failSingleAttempt(ctx, row, mcpauth.ErrSessionLost, time.Now().UTC())
+		s.bestEffortBrokerCancel(ctx, agent, failed)
 		writeError(w, http.StatusServiceUnavailable, string(mcpauth.ErrSessionLost), "failed to start MCP auth attempt on runtime broker", nil)
 		return
 	}
@@ -489,6 +519,39 @@ func (s *Server) loadAuthorizedAttempt(w http.ResponseWriter, ctx context.Contex
 		return nil, false
 	}
 	return attempt, true
+}
+
+func (s *Server) handleMCPAuthListAttempts(w http.ResponseWriter, r *http.Request, agentID string) {
+	user := s.mcpAuthHumanCaller(w, r)
+	if user == nil {
+		return
+	}
+	ctx := r.Context()
+	agent, ok := s.authorizeMCPAuthAgent(w, ctx, user, agentID)
+	if !ok {
+		return
+	}
+	serverName := strings.TrimSpace(r.URL.Query().Get("server_name"))
+	if len(serverName) > mcpauth.MaxServerNameLen {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "server_name is too long", nil)
+		return
+	}
+	rows, err := s.store.ListMCPAuthAttemptsForOwner(ctx, agent.ID, user.ID(), serverName, 20)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	attempts := make([]mcpauth.SanitizedAttempt, 0, len(rows))
+	for _, a := range rows {
+		if !a.State.IsTerminal() {
+			a = s.reconcileMCPAuthAttempt(ctx, agent, a)
+		}
+		attempts = append(attempts, a.ToSanitized())
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"attempts": attempts,
+	})
 }
 
 func (s *Server) handleMCPAuthGetAttempt(w http.ResponseWriter, r *http.Request, agentID, attemptID string) {
@@ -917,7 +980,7 @@ func (s *Server) applyBrokerReceipt(ctx context.Context, attempt *store.MCPAuthA
 	if receipt.State == mcpauth.StateReady && !attempt.ExpiresAt.After(now) {
 		return s.expireSingleAttempt(ctx, attempt, now)
 	}
-	if receipt.State != attempt.State && !mcpauth.ValidTransition(attempt.State, receipt.State) {
+	if receipt.State != attempt.State && !mcpAuthReceiptTransitionAllowed(attempt.State, receipt.State) {
 		return attempt
 	}
 
@@ -1045,6 +1108,10 @@ func (s *Server) bestEffortBrokerCancel(ctx context.Context, agent *store.Agent,
 	if slug == "" {
 		return
 	}
+	containerID := attempt.ContainerID
+	if isProvisionalPlacementToken(containerID) {
+		containerID = ""
+	}
 	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_, _ = brokerClient.CancelMCPAuthAttempt(cancelCtx, attempt.BrokerID, endpoint, slug, attempt.ID, mcpauth.BrokerCancelRequest{
@@ -1053,7 +1120,7 @@ func (s *Server) bestEffortBrokerCancel(ctx context.Context, agent *store.Agent,
 			ProjectID:        attempt.ProjectID,
 			AgentID:          attempt.AgentID,
 			AgentSlug:        slug,
-			ContainerID:      attempt.ContainerID,
+			ContainerID:      containerID,
 			AgentRunID:       runID,
 			AgentGeneration:  attempt.AgentGeneration,
 			AttemptID:        attempt.ID,
@@ -1063,6 +1130,132 @@ func (s *Server) bestEffortBrokerCancel(ctx context.Context, agent *store.Agent,
 			InitiatingUserID: attempt.OwnerUserID,
 		},
 	})
+}
+
+// mcpAuthReceiptTransitionAllowed permits standard state transitions plus
+// post-authorization recovery transitions (e.g. Hub rolled back checking ->
+// authorized after a lost TriggerCheck response while the broker completed the
+// health check and reached ready or verification_failed). Login-only states
+// (starting, awaiting_authorization) can never jump directly to ready.
+func mcpAuthReceiptTransitionAllowed(from, to mcpauth.State) bool {
+	if mcpauth.ValidTransition(from, to) {
+		return true
+	}
+	if from == mcpauth.StateAuthorized || from == mcpauth.StateVerificationFailed {
+		return to == mcpauth.StateReady || to == mcpauth.StateVerificationFailed
+	}
+	return false
+}
+
+func (s *Server) invalidateActiveMCPAuthAttemptsForAgent(ctx context.Context, agent *store.Agent, agentID, ownerUserID string, reason mcpauth.ErrorCode) {
+	if s.store == nil || agentID == "" {
+		return
+	}
+	activeRows, err := s.store.ListActiveMCPAuthAttempts(ctx, agentID, "")
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	for _, a := range activeRows {
+		if ownerUserID != "" && a.OwnerUserID != ownerUserID {
+			continue
+		}
+		failed := s.failSingleAttempt(ctx, a, reason, now)
+		s.bestEffortBrokerCancel(ctx, agent, failed)
+	}
+}
+
+func (s *Server) revokeActiveMCPAuthAttemptsForUser(ctx context.Context, userID string) {
+	if s.store == nil || userID == "" {
+		return
+	}
+	activeRows, err := s.store.ListActiveMCPAuthAttempts(ctx, "", "")
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	for _, a := range activeRows {
+		if a.OwnerUserID != userID {
+			continue
+		}
+		failed := s.failSingleAttempt(ctx, a, mcpauth.ErrPermissionRevoked, now)
+		s.bestEffortBrokerCancel(ctx, nil, failed)
+	}
+}
+
+func (s *Server) sweepInvalidatedMCPAuthAttempts(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	activeRows, err := s.store.ListActiveMCPAuthAttempts(ctx, "", "")
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			slog.Warn("MCP auth active sweep list failed", "error", err)
+		}
+		return
+	}
+	now := time.Now().UTC()
+	for _, attempt := range activeRows {
+		if attempt.State.IsTerminal() {
+			continue
+		}
+		agent, aerr := s.store.GetAgent(ctx, attempt.AgentID)
+		if aerr != nil {
+			if errors.Is(aerr, store.ErrNotFound) {
+				failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrPlacementChanged, now)
+				s.bestEffortBrokerCancel(ctx, nil, failed)
+			}
+			continue
+		}
+		if agent == nil || !agent.DeletedAt.IsZero() {
+			failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrPlacementChanged, now)
+			s.bestEffortBrokerCancel(ctx, agent, failed)
+			continue
+		}
+		// Placement / generation check.
+		if agent.RuntimeBrokerID != attempt.BrokerID ||
+			agent.Generation != attempt.AgentGeneration ||
+			(isProvisionalPlacementToken(attempt.ContainerID) && agentPlacementToken(agent) != attempt.ContainerID) {
+			failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrPlacementChanged, now)
+			s.bestEffortBrokerCancel(ctx, agent, failed)
+			continue
+		}
+		// Server config fingerprint check.
+		resolvedSrv, cfgErr := resolveMCPAuthServerConfig(agent, attempt.ServerName)
+		if cfgErr != nil || resolvedSrv.ConfigSHA256 != attempt.ConfigSHA256 {
+			failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrConfigurationMismatch, now)
+			s.bestEffortBrokerCancel(ctx, agent, failed)
+			continue
+		}
+		// Creator ownership & live user status check.
+		if agent.CreatedBy == "" || agent.CreatedBy != attempt.OwnerUserID {
+			failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrPermissionRevoked, now)
+			s.bestEffortBrokerCancel(ctx, agent, failed)
+			continue
+		}
+		storedUser, uerr := s.store.GetUser(ctx, attempt.OwnerUserID)
+		if uerr != nil {
+			if errors.Is(uerr, store.ErrNotFound) {
+				failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrPermissionRevoked, now)
+				s.bestEffortBrokerCancel(ctx, agent, failed)
+			}
+			continue
+		}
+		if storedUser == nil || (storedUser.Status != "" && storedUser.Status != "active") {
+			failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrPermissionRevoked, now)
+			s.bestEffortBrokerCancel(ctx, agent, failed)
+			continue
+		}
+		// Live attach permission check.
+		if s.authzService != nil {
+			ownerIdent := NewAuthenticatedUser(storedUser.ID, storedUser.Email, storedUser.DisplayName, storedUser.Role, string(ClientTypeWeb))
+			if decision := s.authzService.CheckAccess(ctx, ownerIdent, agentResource(agent), ActionAttach); !decision.Allowed {
+				failed := s.failSingleAttempt(ctx, attempt, mcpauth.ErrPermissionRevoked, now)
+				s.bestEffortBrokerCancel(ctx, agent, failed)
+				continue
+			}
+		}
+	}
 }
 
 // runMCPAuthSweepLoop runs the 5s expiry sweeper and 24h terminal row purger
@@ -1104,4 +1297,5 @@ func (s *Server) expireMCPAuthAttemptsOnce(ctx context.Context) {
 	for _, attempt := range expired {
 		s.bestEffortBrokerCancel(ctx, nil, attempt)
 	}
+	s.sweepInvalidatedMCPAuthAttempts(ctx)
 }

@@ -2388,6 +2388,7 @@
 
 | Kind | Method | Pattern |
 |------|--------|---------|
+| http_route | GET | `/api/v1/agents/{id}/mcp-auth/attempts` |
 | http_route | GET | `/api/v1/agents/{id}/mcp-auth/attempts/{attemptId}` |
 
 **Principals:** `user`

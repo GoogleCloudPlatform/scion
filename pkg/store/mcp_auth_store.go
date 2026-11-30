@@ -113,8 +113,14 @@ type MCPAuthAttemptStore interface {
 	GetMCPAuthAttemptByRequestID(ctx context.Context, ownerUserID, requestID string) (*MCPAuthAttempt, error)
 
 	// ListActiveMCPAuthAttempts returns nonterminal attempts for agentID (and
-	// optional serverName when non-empty), newest first.
+	// optional serverName when non-empty), newest first. When agentID is empty,
+	// returns up to 200 active attempts across all agents for background sweeps.
 	ListActiveMCPAuthAttempts(ctx context.Context, agentID, serverName string) ([]*MCPAuthAttempt, error)
+
+	// ListMCPAuthAttemptsForOwner returns up to limit attempts (active and
+	// terminal) owned by ownerUserID for agentID (and optional serverName when
+	// non-empty), ordered newest first.
+	ListMCPAuthAttemptsForOwner(ctx context.Context, agentID, ownerUserID, serverName string, limit int) ([]*MCPAuthAttempt, error)
 
 	// TransitionMCPAuthAttempt applies a strict CAS state transition.
 	// Returns ErrVersionConflict if version, allowed states, or preconditions do not match.
