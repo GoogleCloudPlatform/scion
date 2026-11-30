@@ -430,19 +430,18 @@ func convertRunIsolated(
 
 	// recordStatfsSample measures the current filesystem free-space drop net
 	// of the parent's own spool bytes written and updates maxNetFSConsumed.
-	// Returns the current net consumed bytes (0 when statfs is unavailable or
-	// free space did not drop).
-	recordStatfsSample := func() int64 {
+	// Returns (netConsumed, availNow).
+	recordStatfsSample := func() (int64, int64) {
 		if availBefore <= 0 || convWorkDir == "" {
-			return 0
+			return 0, 0
 		}
 		availNow := statfsAvailBytesFn(convWorkDir)
 		if availNow < 0 {
-			return 0
+			return 0, 0
 		}
 		netConsumed := availBefore - availNow - streamParser.SpoolBytesWritten()
 		if netConsumed <= 0 {
-			return 0
+			return 0, availNow
 		}
 		for {
 			prev := maxNetFSConsumed.Load()
@@ -450,7 +449,19 @@ func convertRunIsolated(
 				break
 			}
 		}
-		return netConsumed
+		return netConsumed, availNow
+	}
+
+	// statfsThreatensExhaustion reports whether a live filesystem free-space
+	// drop indicates real converter-driven exhaustion (exceeding maxWorkDirBytes
+	// AND either consuming >= half of pre-run free space or leaving <=
+	// maxWorkDirBytes free), avoiding false positives from small ambient writes
+	// by unrelated processes on large shared filesystems.
+	statfsThreatensExhaustion := func(netFS, availNow int64) bool {
+		if availBefore <= 0 || maxWorkDirBytes <= 0 || netFS <= maxWorkDirBytes {
+			return false
+		}
+		return netFS >= availBefore/2 || availNow <= maxWorkDirBytes
 	}
 
 	safeOnStdoutLine := func(b []byte) (lineErr error) {
@@ -490,9 +501,10 @@ func convertRunIsolated(
 					return
 				case <-ticker.C:
 					// 1. Check filesystem free-space delta net of parent spool
-					// bytes: immune to chmod 000, unlinked-but-open files, and
-					// writes outside WorkDir on the same filesystem.
-					if netFS := recordStatfsSample(); netFS > maxWorkDirBytes {
+					// bytes: catches unlinked-but-open files, chmod-000 dirs,
+					// and writes outside WorkDir that threaten filesystem
+					// exhaustion on the work-dir volume.
+					if netFS, availNow := recordStatfsSample(); statfsThreatensExhaustion(netFS, availNow) {
 						liveQuotaBytes.Store(netFS)
 						liveQuotaExceeded.Store(true)
 						cancelExec()
@@ -572,8 +584,6 @@ func convertRunIsolated(
 				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("measure converter WorkDir size: %w", workDirMeasureErr))
 			} else if workDirUsed > maxWorkDirBytes {
 				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeds %d byte cap", workDirUsed, maxWorkDirBytes))
-			} else if fsDelta > maxWorkDirBytes {
-				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter filesystem usage %d exceeds %d byte cap", fsDelta, maxWorkDirBytes))
 			}
 		}
 		_ = os.RemoveAll(convWorkDir)

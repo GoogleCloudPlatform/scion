@@ -331,12 +331,13 @@ func TestConvertJob_LiveMonitorAndENOSPC_HiddenDiskFillAttemptCounted(t *testing
 		statfsAvailBytesFn = origStatfs
 	})
 
-	// (a) Unlinked-but-open fd fill: WorkDir walk sees 0 bytes, but statfs
-	// free space drops by 2 MiB (> 1 MiB cap) -> live monitor cancels AND
-	// attempt 1 marker is written.
+	// (a) Unlinked-but-open fd fill on a bounded work-dir volume (3 MiB free):
+	// WorkDir walk sees 0 bytes, but statfs free space drops by 2 MiB (> 1 MiB
+	// cap and >= half of free space) -> live monitor cancels AND attempt 1
+	// marker is written.
 	t.Run("unlinked_open_fd_canceled_live_and_attempt_counted", func(t *testing.T) {
 		var simulatedAvail atomic.Int64
-		simulatedAvail.Store(500 << 20)
+		simulatedAvail.Store(3 << 20)
 		statfsAvailBytesFn = func(_ string) int64 { return simulatedAvail.Load() }
 
 		var canceled atomic.Bool
