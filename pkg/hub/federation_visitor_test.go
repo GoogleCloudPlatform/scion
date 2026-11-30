@@ -301,6 +301,7 @@ var visitorRefusedProfileRoutes = []string{
 	"/api/v1/users/me/secret-requests",
 	"/api/v1/users/me/command-requests",
 	"/api/v1/users/me/inbox/summary",
+	"/api/v1/users/me/messages/stream",
 }
 
 // visitorRouteMethods returns the methods to try on a route pattern: the

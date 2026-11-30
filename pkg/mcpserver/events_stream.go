@@ -245,7 +245,7 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 		return
 	}
 
-	convID, filter, rpcErr := parseConversationEventArgs(params.Name, params.Arguments)
+	eventName, convID, filter, rpcErr := parseEventArgs(params.Name, params.Arguments)
 	if rpcErr != nil {
 		s.auditEventCall(nil, auth, "events/stream", convID, "invalid_input", http.StatusBadRequest, time.Since(start))
 		writeJSONRPCErrorResponse(w, http.StatusOK, rpcReq.ID, rpcErr)
@@ -325,6 +325,11 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request, rpcR
 	}
 
 	subID := decodeSubID(rpcReq.ID)
+
+	if eventName == EventNameInboxMessageCreated {
+		s.serveInboxEventsStream(w, r, rpcReq, auth, streamCtx, flusher, start, wait, cursor, subID)
+		return
+	}
 
 	// Open the initial upstream Hub connection BEFORE flushing SSE headers so
 	// synchronous errors (400 invalid cursor, 401/403, 404) return a JSON-RPC
@@ -996,4 +1001,354 @@ func writeJSONRPCErrorResponse(w http.ResponseWriter, httpStatus int, id json.Ra
 		resp["id"] = nil
 	}
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// serveInboxEventsStream serves events/stream for inbox.message.created
+// (design §12.2(2), ptone/scion#9665). It streams best-effort inbox messages
+// from GET /api/v1/users/me/messages/stream with cursor: null on active,
+// event, and heartbeat notifications, while each event occurrence carries
+// data.conversation_id and data.conversation_cursor for reconciliation via
+// read_messages / wait_for_messages.
+func (s *Server) serveInboxEventsStream(
+	w http.ResponseWriter,
+	r *http.Request,
+	rpcReq rawJSONRPCRequest,
+	auth requestAuth,
+	streamCtx context.Context,
+	flusher http.Flusher,
+	start time.Time,
+	wait time.Duration,
+	initialCursor string,
+	subID any,
+) {
+	// Open the initial upstream Hub inbox stream BEFORE flushing SSE headers
+	// so synchronous errors (401/403, 404 experiment off, 501) return a
+	// JSON-RPC error response immediately per SEP-3415.
+	var (
+		initialStream    *hubclient.UserMessageStream
+		initialTransient error
+	)
+	st, err := s.backend.InboxStream(streamCtx, auth.Credential)
+	if err != nil {
+		if isAuthOrNotFoundHubErr(err) || isInvalidCursorErr(err) {
+			s.auditEventCall(nil, auth, "events/stream", "", "error", hubStatusCode(err), time.Since(start))
+			writeJSONRPCErrorResponse(w, http.StatusOK, rpcReq.ID, mapHubErrorToJSONRPC(err))
+			return
+		}
+		initialTransient = err
+	} else {
+		initialStream = st
+	}
+
+	// Commit SSE response headers.
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache, no-store")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	writeSSEJSON := func(v any) error {
+		b, mErr := json.Marshal(v)
+		if mErr != nil {
+			return mErr
+		}
+		if _, wErr := fmt.Fprintf(w, "data: %s\n\n", b); wErr != nil {
+			return wErr
+		}
+		flusher.Flush()
+		return nil
+	}
+
+	sendNotification := func(method string, notifParams any) error {
+		return writeSSEJSON(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  method,
+			"params":  notifParams,
+		})
+	}
+
+	sendActive := func(truncated bool) error {
+		return sendNotification("notifications/events/active", map[string]any{
+			"cursor":      nil,
+			"truncated":   truncated,
+			"heartbeatMs": wait.Milliseconds(),
+			"_meta":       map[string]any{SubscriptionIDMetaKey: subID},
+		})
+	}
+
+	sendHeartbeat := func() error {
+		return sendNotification("notifications/events/heartbeat", map[string]any{
+			"cursor": nil,
+			"_meta":  map[string]any{SubscriptionIDMetaKey: subID},
+		})
+	}
+
+	sendInboxEvent := func(msg *hubclient.UserMessageStreamEvent) error {
+		return sendNotification("notifications/events/event", projectInboxEventOccurrence(msg, subID))
+	}
+
+	sendError := func(code int64, msg string, data map[string]any) error {
+		errObj := map[string]any{
+			"code":    code,
+			"message": msg,
+		}
+		if len(data) > 0 {
+			errObj["data"] = data
+		}
+		return sendNotification("notifications/events/error", map[string]any{
+			"error": errObj,
+			"_meta": map[string]any{SubscriptionIDMetaKey: subID},
+		})
+	}
+
+	sendTerminated := func(code int64, msg, reason, detail string, extraData map[string]any) {
+		data := make(map[string]any, len(extraData)+2)
+		for k, v := range extraData {
+			data[k] = v
+		}
+		if reason != "" {
+			data["reason"] = reason
+		}
+		if detail != "" {
+			data["detail"] = detail
+		}
+		_ = sendNotification("notifications/events/terminated", map[string]any{
+			"reason": reason,
+			"error": map[string]any{
+				"code":    code,
+				"message": msg,
+				"data":    data,
+			},
+			"_meta": map[string]any{SubscriptionIDMetaKey: subID},
+		})
+	}
+
+	sendFinalResult := func() {
+		if len(rpcReq.ID) == 0 {
+			return
+		}
+		_ = writeSSEJSON(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      json.RawMessage(rpcReq.ID),
+			"result": map[string]any{
+				"resultType": "complete",
+				"_meta":      map[string]any{SubscriptionIDMetaKey: subID},
+			},
+		})
+	}
+
+	resultLabel := "ok"
+	finalHubStatus := http.StatusOK
+	defer func() {
+		s.auditEventCall(nil, auth, "events/stream", "", resultLabel, finalHubStatus, time.Since(start))
+	}()
+
+	var consecutiveExpErrors int
+	checkExperimentEnabled := func() bool {
+		enabled, expErr := s.backend.ExperimentEnabled(streamCtx, auth.Credential, experiments.MCPServer)
+		if expErr != nil {
+			if streamCtx.Err() != nil {
+				return true
+			}
+			consecutiveExpErrors++
+			s.logger.Warn("MCP experiment re-check failed on active inbox stream", "error", expErr, "consecutive_errors", consecutiveExpErrors)
+			if consecutiveExpErrors >= maxConsecutiveExperimentCheckErrors {
+				resultLabel = "experiment_check_failed"
+				finalHubStatus = http.StatusServiceUnavailable
+				sendTerminated(jsonrpc.CodeInternalError, "unable to verify MCP server experiment status", "experiment_check_failed", "experiment status check failed repeatedly", nil)
+				sendFinalResult()
+				return false
+			}
+			return true
+		}
+		consecutiveExpErrors = 0
+		if !enabled {
+			resultLabel = "experiment_disabled"
+			finalHubStatus = http.StatusNotFound
+			sendTerminated(codeNotFound, "MCP server experiment is not enabled", "experiment_disabled", "", map[string]any{"kind": "event"})
+			sendFinalResult()
+			return false
+		}
+		return true
+	}
+
+	// Per SEP-3415, emit notifications/events/active immediately with
+	// cursor: null. If the caller supplied a non-empty cursor, set
+	// truncated: true to signal that inbox replay is not supported.
+	if err := sendActive(initialCursor != ""); err != nil {
+		if initialStream != nil {
+			_ = initialStream.Close()
+		}
+		return
+	}
+
+	backoff := streamBackoffInitial
+	if initialTransient != nil {
+		if err := sendError(jsonrpc.CodeInternalError, formatHubToolError(initialTransient), map[string]any{"reason": "upstream_error"}); err != nil {
+			return
+		}
+		if !sleepWithContext(streamCtx, backoff) {
+			if s.shuttingDown.Load() {
+				resultLabel = "shutdown"
+				sendFinalResult()
+			}
+			return
+		}
+		backoff = nextBackoff(backoff)
+	}
+
+	type inboxReadResult struct {
+		frame *hubclient.UserMessageStreamFrame
+		err   error
+	}
+
+	heartbeatTicker := time.NewTicker(wait)
+	defer heartbeatTicker.Stop()
+
+	var dummyCursor string
+	var dummyTruncated bool
+
+	for {
+		if streamCtx.Err() != nil {
+			if initialStream != nil {
+				_ = initialStream.Close()
+				initialStream = nil
+			}
+			if s.shuttingDown.Load() {
+				resultLabel = "shutdown"
+				sendFinalResult()
+			}
+			return
+		}
+
+		curStream := initialStream
+		initialStream = nil
+		if curStream == nil {
+			if !checkExperimentEnabled() {
+				return
+			}
+			var openErr error
+			curStream, openErr = s.backend.InboxStream(streamCtx, auth.Credential)
+			if openErr != nil {
+				if streamCtx.Err() != nil {
+					if s.shuttingDown.Load() {
+						resultLabel = "shutdown"
+						sendFinalResult()
+					}
+					return
+				}
+				if action := handleStreamHubError(openErr, &dummyCursor, &dummyTruncated, &finalHubStatus, &resultLabel, sendError, sendTerminated, sendFinalResult); action == streamActionStop {
+					return
+				} else if action == streamActionRetryImmediate {
+					continue
+				}
+				if !sleepWithContext(streamCtx, backoff) {
+					if s.shuttingDown.Load() {
+						resultLabel = "shutdown"
+						sendFinalResult()
+					}
+					return
+				}
+				backoff = nextBackoff(backoff)
+				continue
+			}
+		}
+
+		stopClose := context.AfterFunc(streamCtx, func() {
+			_ = curStream.Close()
+		})
+
+		readCh := make(chan inboxReadResult, 1)
+		go func(st *hubclient.UserMessageStream) {
+			defer close(readCh)
+			for {
+				fr, rErr := st.Next()
+				if rErr != nil {
+					readCh <- inboxReadResult{err: rErr}
+					return
+				}
+				readCh <- inboxReadResult{frame: fr}
+			}
+		}(curStream)
+
+		streamGotFrame := false
+		shouldReconnectImmediately := false
+	readLoop:
+		for {
+			select {
+			case <-streamCtx.Done():
+				break readLoop
+			case <-heartbeatTicker.C:
+				if !checkExperimentEnabled() {
+					stopClose()
+					_ = curStream.Close()
+					return
+				}
+				if err := sendHeartbeat(); err != nil {
+					stopClose()
+					_ = curStream.Close()
+					return
+				}
+			case rr, ok := <-readCh:
+				if !ok || rr.err != nil {
+					break readLoop
+				}
+				streamGotFrame = true
+				backoff = streamBackoffInitial
+				switch rr.frame.Kind {
+				case "message":
+					if rr.frame.Message != nil {
+						if err := sendInboxEvent(rr.frame.Message); err != nil {
+							stopClose()
+							_ = curStream.Close()
+							return
+						}
+					}
+				case "heartbeat":
+					if !checkExperimentEnabled() {
+						stopClose()
+						_ = curStream.Close()
+						return
+					}
+					if err := sendHeartbeat(); err != nil {
+						stopClose()
+						_ = curStream.Close()
+						return
+					}
+					heartbeatTicker.Reset(wait)
+				case "error", "timeout":
+					// Hub signaled credential/membership end ("error") or max
+					// stream age ("timeout"); break and reconnect immediately
+					// so 401/403 maps cleanly to notifications/events/terminated
+					// and timeout resumes seamlessly.
+					shouldReconnectImmediately = true
+					break readLoop
+				}
+			}
+		}
+
+		stopClose()
+		_ = curStream.Close()
+
+		if streamCtx.Err() != nil {
+			if s.shuttingDown.Load() {
+				resultLabel = "shutdown"
+				sendFinalResult()
+			}
+			return
+		}
+		if !streamGotFrame && !shouldReconnectImmediately {
+			if !sleepWithContext(streamCtx, backoff) {
+				if s.shuttingDown.Load() {
+					resultLabel = "shutdown"
+					sendFinalResult()
+				}
+				return
+			}
+			backoff = nextBackoff(backoff)
+		}
+	}
 }

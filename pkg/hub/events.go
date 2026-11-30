@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/ssemetrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -372,10 +373,15 @@ type UserMessageEvent struct {
 	// ConversationID mirrors the stored message (and the REST message
 	// JSON). The agent messages stream filters on it when the conversation
 	// setting is on.
-	ConversationID string          `json:"conversationId,omitempty"`
-	Read           bool            `json:"read"`
-	DispatchState  string          `json:"dispatchState,omitempty"`
-	Attachments    []AttachmentRef `json:"attachments,omitempty"`
+	ConversationID string `json:"conversationId,omitempty"`
+	// Cursor is the per-conversation eventfeed cursor for this message
+	// (v1.<conversationID>.<seq>), populated when ConversationID and
+	// ConversationSeq are known at publish time so best-effort inbox
+	// stream consumers can reconcile via conversation watch/read.
+	Cursor        string          `json:"cursor,omitempty"`
+	Read          bool            `json:"read"`
+	DispatchState string          `json:"dispatchState,omitempty"`
+	Attachments   []AttachmentRef `json:"attachments,omitempty"`
 
 	// DispatchFailureReason and DispatchFailureCode carry the same failure
 	// detail as chatMessageResponse (nc-delivery-unreachable review R2), so
@@ -1189,6 +1195,9 @@ func userMessageEvent(msg *store.Message, attachments []AttachmentRef) UserMessa
 		Read:           msg.Read,
 		DispatchState:  msg.DispatchState,
 		Attachments:    attachments,
+	}
+	if msg.ConversationID != "" && msg.ConversationSeq > 0 {
+		evt.Cursor = string(eventfeed.EncodeCursor(msg.ConversationID, msg.ConversationSeq))
 	}
 	// nc-delivery-unreachable review R2: carry the failure reason/code onto
 	// the event for a row that is already known to be failed at publish

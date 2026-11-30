@@ -91,6 +91,31 @@ var messagingOperations = []OperationSpec{
 		},
 	},
 	{
+		ID:          "inbox.messages.stream",
+		Domain:      "inbox",
+		Description: "Stream best-effort inbox messages for the authenticated user across conversations over SSE (user.<id>.chat.message, user.<id>.chat.dm, user.<id>.message), carrying each message's per-conversation eventfeed cursor. Admits interactive sessions, dev credentials, and user access tokens with inbox:read (project-boundary tokens receive only messages from their boundary project, and terminate on token revocation or lost project membership). Refuses agents, visitors, federated users, and UATs without inbox:read with 403; unsupported methods get 405; 404 while hub.mcp_server is off",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointSSE, Pattern: "/api/v1/users/me/messages/stream", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver: "self-principal",
+		BasePermission:   "inbox.read",
+		Effects:          []SecurityEffect{EffectListScoped},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestUserMeMessagesStream_AuthAndExperiment"},
+		},
+		Bearer: BearerDisposition{
+			Kind:       BearerAdmit,
+			Target:     BearerTargetSelfRecord,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub},
+			Pin:        "TestUserMeMessagesStream_AuthAndExperiment",
+		},
+	},
+	{
 		ID:          "inbox.message.read",
 		Domain:      "inbox",
 		Description: "List and read the caller's own inbox messages. A project token lists only messages of its boundary project",

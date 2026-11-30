@@ -48,6 +48,7 @@ type HubBackend interface {
 	GetMessage(ctx context.Context, c Credential, convID, msgID string) (*MessageDTO, error)
 	Watch(ctx context.Context, c Credential, convID string, o hubclient.WatchOptions) (*hubclient.WatchResult, error)
 	WatchStream(ctx context.Context, c Credential, convID string, o hubclient.WatchOptions) (*hubclient.WatchStream, error)
+	InboxStream(ctx context.Context, c Credential) (*hubclient.UserMessageStream, error)
 	ExperimentEnabled(ctx context.Context, c Credential, name string) (bool, error)
 }
 
@@ -593,6 +594,14 @@ func (b *hubBackend) WatchStream(ctx context.Context, c Credential, convID strin
 		return nil, err
 	}
 	return cl.Conversations().WatchStream(ctx, convID, o)
+}
+
+func (b *hubBackend) InboxStream(ctx context.Context, c Credential) (*hubclient.UserMessageStream, error) {
+	cl, err := b.clientFor(c)
+	if err != nil {
+		return nil, err
+	}
+	return cl.Messages().Stream(ctx)
 }
 
 func (b *hubBackend) ExperimentEnabled(ctx context.Context, c Credential, name string) (bool, error) {
