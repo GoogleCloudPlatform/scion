@@ -82,7 +82,8 @@ type e2eHomeRuntime struct {
 	log  []string
 }
 
-func (r *e2eHomeRuntime) Name() string { return "docker" }
+func (r *e2eHomeRuntime) Name() string     { return "docker" }
+func (r *e2eHomeRuntime) ExecUser() string { return "scion" }
 
 func (r *e2eHomeRuntime) ExecWithStdin(ctx context.Context, _ string, cmd []string, stdin io.Reader) (string, error) {
 	data, err := io.ReadAll(stdin)
