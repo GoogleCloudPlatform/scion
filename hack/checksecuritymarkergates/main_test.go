@@ -53,23 +53,23 @@ func TestGate_ParseDMKeyIDsInResolveOutboundRouting(t *testing.T) {
 	}
 }
 
-// TestGate_ValidateLegacyMessageInResolveOutboundRouting verifies that removing
-// ValidateLegacyMessage from resolveOutboundRouting causes a gate failure.
-func TestGate_ValidateLegacyMessageInResolveOutboundRouting(t *testing.T) {
+// TestGate_ValidateStructuredInResolveOutboundRouting verifies that removing
+// ValidateStructured from resolveOutboundRouting causes a gate failure.
+func TestGate_ValidateStructuredInResolveOutboundRouting(t *testing.T) {
 	hamPath := repoRelPath(t, "pkg/hub/handlers_agent_messaging.go")
 	fset := token.NewFileSet()
 	f := mustParseTest(t, fset, hamPath)
 
 	// Positive: the call exists in resolveOutboundRouting.
-	if n := countIdentsInFunc(f, "resolveOutboundRouting", "ValidateLegacyMessage"); n < 1 {
-		t.Fatalf("expected ValidateLegacyMessage in resolveOutboundRouting, found x%d", n)
+	if n := countIdentsInFunc(f, "resolveOutboundRouting", "ValidateStructured"); n < 1 {
+		t.Fatalf("expected ValidateStructured in resolveOutboundRouting, found x%d", n)
 	}
 
-	// Mutation: remove ValidateLegacyMessage and verify the count drops.
-	mutated := removeIdentFromFunc(t, hamPath, "resolveOutboundRouting", "ValidateLegacyMessage")
+	// Mutation: remove ValidateStructured and verify the count drops.
+	mutated := removeIdentFromFunc(t, hamPath, "resolveOutboundRouting", "ValidateStructured")
 	mf := mustParseSource(t, fset, mutated)
-	if n := countIdentsInFunc(mf, "resolveOutboundRouting", "ValidateLegacyMessage"); n != 0 {
-		t.Fatalf("mutated file should have 0 ValidateLegacyMessage in resolveOutboundRouting, found x%d", n)
+	if n := countIdentsInFunc(mf, "resolveOutboundRouting", "ValidateStructured"); n != 0 {
+		t.Fatalf("mutated file should have 0 ValidateStructured in resolveOutboundRouting, found x%d", n)
 	}
 }
 
@@ -109,12 +109,12 @@ func TestGate_FullBinaryMutationParseDMKeyIDs(t *testing.T) {
 		"resolveOutboundRouting", "parseDMKeyIDs")
 }
 
-// TestGate_FullBinaryMutationValidateLegacyMessage runs the actual gate-checker
-// binary against a mutated codebase where ValidateLegacyMessage is removed from
+// TestGate_FullBinaryMutationValidateStructured runs the actual gate-checker
+// binary against a mutated codebase where ValidateStructured is removed from
 // resolveOutboundRouting. The binary must exit non-zero.
-func TestGate_FullBinaryMutationValidateLegacyMessage(t *testing.T) {
+func TestGate_FullBinaryMutationValidateStructured(t *testing.T) {
 	runMutationBinaryTest(t, "pkg/hub/handlers_agent_messaging.go",
-		"resolveOutboundRouting", "ValidateLegacyMessage")
+		"resolveOutboundRouting", "ValidateStructured")
 }
 
 // TestGate_FullBinaryMutationValidateAttributed runs the actual gate-checker

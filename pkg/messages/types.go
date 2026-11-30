@@ -170,30 +170,32 @@ var validTypes = map[string]bool{
 
 // StructuredMessage represents a formatted Scion message.
 type StructuredMessage struct {
-	Version        int               `json:"version"`
-	Timestamp      string            `json:"timestamp"`
-	Sender         string            `json:"sender"`
-	SenderID       string            `json:"sender_id,omitempty"`
-	Recipient      string            `json:"recipient"`
-	RecipientID    string            `json:"recipient_id,omitempty"`
-	Recipients     string            `json:"recipients,omitempty"`
-	Msg            string            `json:"msg"`
-	Type           string            `json:"type"`
-	Plain          bool              `json:"plain,omitempty"`
-	Urgent         bool              `json:"urgent,omitempty"`
-	Broadcasted    bool              `json:"broadcasted,omitempty"`
-	ObserverOnly   bool              `json:"observer_only,omitempty"`
-	Status         string            `json:"status,omitempty"`
-	Attachments    []string          `json:"attachments,omitempty"`
-	Metadata       map[string]string `json:"metadata,omitempty"`
-	Channel        string            `json:"channel,omitempty"`
-	ThreadID       string            `json:"thread_id,omitempty"`
-	ConversationID string            `json:"conversation_id,omitempty"`
+	Version     int    `json:"version"`
+	Timestamp   string `json:"timestamp"`
+	Sender      string `json:"sender"`
+	SenderID    string `json:"sender_id,omitempty"`
+	Recipient   string `json:"recipient,omitempty"`
+	RecipientID string `json:"recipient_id,omitempty"`
+	// Recipients is hub-internal group fan-out bookkeeping; never serialized
+	// on the wire or accepted from client JSON.
+	Recipients  string `json:"-"`
+	Msg         string `json:"msg"`
+	Type        string `json:"type"`
+	Plain       bool   `json:"plain,omitempty"`
+	Urgent      bool   `json:"urgent,omitempty"`
+	Broadcasted bool   `json:"broadcasted,omitempty"`
+	// ObserverOnly is hub-internal loop prevention for observer copies; never
+	// serialized on the wire or accepted from client JSON.
+	ObserverOnly bool              `json:"-"`
+	Status       string            `json:"status,omitempty"`
+	Attachments  []string          `json:"attachments,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
+	// Channel is the hub-computed delivery channel (target spoke ID, including
+	// reply affinity). Never client-set on agent/user message ingress.
+	Channel        string `json:"channel,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
 	// Conversation carries the resolved conversation metadata for broker
-	// plugin routing (surface, external_ref, parent_ref, display_name).
-	// Populated by the hub alongside the legacy Channel/ThreadID fields
-	// during Phase 11 so plugins can route by conversation while older
-	// plugin binaries keep reading Channel/ThreadID.
+	// plugin routing (surface, external_ref, parent_ref, display_name, kind).
 	Conversation *Conversation `json:"conversation,omitempty"`
 
 	// ConversationAsserted records that ConversationID was NAMED BY THE CALLER
@@ -347,9 +349,6 @@ func (m *StructuredMessage) Validate() error {
 			return fmt.Errorf("metadata value for key %q exceeds maximum size of %d bytes", k, MaxMetadataValueSize)
 		}
 	}
-	if m.ThreadID != "" && m.Channel == "" {
-		return fmt.Errorf("thread_id requires channel to be set")
-	}
 	if m.Channel != "" {
 		if len(m.Channel) > MaxChannelLength {
 			return fmt.Errorf("channel exceeds maximum length of %d characters", MaxChannelLength)
@@ -475,9 +474,6 @@ func (m *StructuredMessage) LogAttrs() []any {
 	}
 	if m.Channel != "" {
 		attrs = append(attrs, "channel", m.Channel)
-	}
-	if m.ThreadID != "" {
-		attrs = append(attrs, "thread_id", m.ThreadID)
 	}
 	if m.ConversationID != "" {
 		attrs = append(attrs, "conversation_id", m.ConversationID)

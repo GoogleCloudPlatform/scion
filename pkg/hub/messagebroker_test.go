@@ -1018,12 +1018,12 @@ func TestDEF20_NativeTopicUsesTopicConversation(t *testing.T) {
 	defer proxy.Stop()
 	proxy.subscribeAgent(projectID, "test-agent")
 
-	// 5. Send a message with ThreadID = topicID. The proxy's deliverToAgent
-	// should resolve the topic's conversation_id via WithTopicLookup.
+	// 5. Send a message with ConversationID = convID. The proxy's deliverToAgent
+	// should carry the topic's conversation_id.
 	msg := messages.NewInstruction("user:alice", "agent:test-agent", "hello via topic")
 	msg.SenderID = tid("user-alice")
 	msg.RecipientID = agent.ID
-	msg.ThreadID = topicID
+	msg.ConversationID = convID
 	if err := proxy.PublishMessage(ctx, projectID, msg); err != nil {
 		t.Fatal(err)
 	}
@@ -1296,7 +1296,6 @@ func TestDeliverToUser_MentionExcludedFromDMActivity(t *testing.T) {
 	mention := messages.NewMention("user:alice", "user:bob", "you were mentioned", "agent:primary-dev")
 	mention.SenderID = senderID
 	mention.RecipientID = recipientID
-	mention.ThreadID = "space-thread-1" // non-dm ThreadID
 
 	proxy.deliverToUser(ctx, projectID, topic, mention)
 
@@ -1314,7 +1313,6 @@ func TestDeliverToUser_MentionExcludedFromDMActivity(t *testing.T) {
 	instruction := messages.NewInstruction("user:alice", "user:bob", "direct message")
 	instruction.SenderID = senderID
 	instruction.RecipientID = recipientID
-	instruction.ThreadID = "space-thread-2" // non-dm ThreadID
 
 	proxy.deliverToUser(ctx, projectID, topic, instruction)
 
@@ -1483,7 +1481,6 @@ func TestMessageBrokerProxy_EnrichConversationDualPopulatesLegacyFields(t *testi
 		Msg:            "build succeeded",
 		Type:           messages.TypeInstruction,
 		Channel:        "slack",
-		ThreadID:       "C0123ABC:1700000000.000100",
 		ConversationID: conv.ID,
 	}
 
@@ -1513,9 +1510,8 @@ func TestMessageBrokerProxy_EnrichConversationDualPopulatesLegacyFields(t *testi
 		assert.Equal(t, "C0123ABC", got.Conversation.ParentRef)
 		assert.Equal(t, "#engineering", got.Conversation.DisplayName)
 		assert.Equal(t, "group", got.Conversation.Kind)
-		// Legacy fields must remain populated alongside Conversation (P4 dual-population).
+		// Hub-set Channel and ConversationID remain populated alongside Conversation.
 		assert.Equal(t, "slack", got.Channel)
-		assert.Equal(t, "C0123ABC:1700000000.000100", got.ThreadID)
 		assert.Equal(t, conv.ID, got.ConversationID)
 	}
 	gotSpoofed := capBus.published[2]
@@ -1803,7 +1799,6 @@ func TestMessageBrokerProxy_EnrichConversation_RealOutboundAndDMRows(t *testing.
 			Msg:            "reply on " + tc.channel,
 			Type:           messages.TypeInstruction,
 			Channel:        tc.channel,
-			ThreadID:       tc.threadID,
 			ConversationID: convRes.ConversationID,
 		}
 		require.NoError(t, proxy.PublishUserMessage(ctx, projectID, userID, msg))
@@ -1831,7 +1826,6 @@ func TestMessageBrokerProxy_EnrichConversation_RealOutboundAndDMRows(t *testing.
 		Msg:            "dm reply with affinity",
 		Type:           messages.TypeInstruction,
 		Channel:        "discord",
-		ThreadID:       dmRef,
 		ConversationID: dmConvRes.ConversationID,
 		// Even a pre-existing Conversation must be cleared to nil for DM rows.
 		Conversation: &messages.Conversation{Surface: "discord", ExternalRef: "spoofed"},
@@ -1901,7 +1895,6 @@ func TestMessageBrokerProxy_EnrichConversation_RealOutboundAndDMRows(t *testing.
 		assert.Equal(t, tc.threadID, got.Conversation.ExternalRef, "channel %s must strip thread:<proj>: prefix", tc.channel)
 		assert.Equal(t, "group", got.Conversation.Kind)
 		assert.Equal(t, tc.channel, got.Channel)
-		assert.Equal(t, tc.threadID, got.ThreadID)
 		assert.NotEmpty(t, got.ConversationID)
 	}
 
@@ -1913,7 +1906,6 @@ func TestMessageBrokerProxy_EnrichConversation_RealOutboundAndDMRows(t *testing.
 	assert.Empty(t, gotDM.Conversation.ParentRef)
 	assert.Equal(t, dmConvRes.ConversationID, gotDM.ConversationID)
 	assert.Equal(t, "discord", gotDM.Channel)
-	assert.Equal(t, dmRef, gotDM.ThreadID)
 
 	gotNative := capBus.published[len(threadCases)+1]
 	require.NotNil(t, gotNative.Conversation)

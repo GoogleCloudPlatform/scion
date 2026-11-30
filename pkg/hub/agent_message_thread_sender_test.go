@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,17 +41,27 @@ import (
 
 // threadRequest is a message to target naming threadID, on the web channel
 // (a thread_id needs a channel).
+func canonicalThreadRef(threadID string) string {
+	if strings.HasPrefix(threadID, "spaces/") {
+		return threadID
+	}
+	return "spaces/test-space/threads/" + threadID
+}
+
+// threadRequest builds a MessageRequest targeting target with the given
+// Google Chat thread_ref (the P5d user-authenticated keyed thread post path).
 func threadRequest(target *store.Agent, threadID string) MessageRequest {
-	return MessageRequest{StructuredMessage: &messages.StructuredMessage{
-		Version:     messages.Version,
-		Timestamp:   time.Now().UTC().Format(time.RFC3339),
-		Recipient:   "agent:" + target.Slug,
-		RecipientID: target.ID,
-		Msg:         "to a thread",
-		Type:        messages.TypeInstruction,
-		ThreadID:    threadID,
-		Channel:     "web",
-	}}
+	return MessageRequest{
+		ThreadRef: canonicalThreadRef(threadID),
+		StructuredMessage: &messages.StructuredMessage{
+			Version:     messages.Version,
+			Timestamp:   time.Now().UTC().Format(time.RFC3339),
+			Recipient:   "agent:" + target.Slug,
+			RecipientID: target.ID,
+			Msg:         "to a thread",
+			Type:        messages.TypeInstruction,
+		},
+	}
 }
 
 // postThreadRequestAs posts req to target through the agent message
@@ -78,7 +89,7 @@ func unknownAgentLike(a *store.Agent) *store.Agent {
 // in projectID.
 func threadConversationAbsent(t *testing.T, s store.Store, projectID, threadID string) {
 	t.Helper()
-	extRef, err := messaging.ThreadConversationExternalRef(projectID, threadID)
+	extRef, err := messaging.ThreadConversationExternalRef(projectID, canonicalThreadRef(threadID))
 	require.NoError(t, err)
 	_, lookupErr := s.GetConversationByExternalRef(context.Background(), "native", extRef)
 	assert.True(t, errors.Is(lookupErr, store.ErrNotFound), "no thread conversation is created (err=%v)", lookupErr)
@@ -88,7 +99,7 @@ func threadConversationAbsent(t *testing.T, s store.Store, projectID, threadID s
 // projectID exists.
 func threadConversationPresent(t *testing.T, s store.Store, projectID, threadID string) {
 	t.Helper()
-	extRef, err := messaging.ThreadConversationExternalRef(projectID, threadID)
+	extRef, err := messaging.ThreadConversationExternalRef(projectID, canonicalThreadRef(threadID))
 	require.NoError(t, err)
 	_, lookupErr := s.GetConversationByExternalRef(context.Background(), "native", extRef)
 	assert.NoError(t, lookupErr, "the thread conversation exists")
@@ -156,39 +167,31 @@ func TestAgentMessageThread_UserWithProjectReadPosts(t *testing.T) {
 func TestAgentMessageThread_AgentSenderUsesMessageMode(t *testing.T) {
 	f := acceptanceSetup(t)
 
-	// A hub-mode agent of project A posts into a thread of project B: its
-	// message mode allows it, and no project read rule applies to it.
+	// Under P5d, thread_ref is restricted to user-authenticated callers; agent
+	// callers sending thread_ref are rejected with 400 and create no conversation.
 	hubA := accAgentIdentity(f.hubAgentA.ID, f.projectA, f.hubAgentA.Ancestry)
 	allowedThread := "thread-sender-hub-agent"
 	got := postThreadMessageAs(t, f.srv, hubA, f.hubAgentB, allowedThread)
-	require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, got.status, "the hub-mode agent's thread post is accepted: %s", got.body)
-	threadConversationPresent(t, f.store, f.projectB, allowedThread)
+	require.Equal(t, http.StatusBadRequest, got.status, got.body)
+	threadConversationAbsent(t, f.store, f.projectB, allowedThread)
 
-	// A none-mode agent is refused by its message mode, with no row.
 	noneA := accAgentIdentity(f.noneAgentA.ID, f.projectA, f.noneAgentA.Ancestry)
 	refusedThread := "thread-sender-none-agent"
 	before := agentMessageCount(t, f.store, f.projectAgentA.ID)
 	refused := postThreadMessageAs(t, f.srv, noneA, f.projectAgentA, refusedThread)
-	require.Equal(t, http.StatusForbidden, refused.status, refused.body)
-	assert.Contains(t, refused.body, ErrCodeMessageDenied)
+	require.Equal(t, http.StatusBadRequest, refused.status, refused.body)
 	threadConversationAbsent(t, f.store, f.projectA, refusedThread)
 	assert.Equal(t, before, agentMessageCount(t, f.store, f.projectAgentA.ID), "no message row is written")
 }
 
 func TestAgentMessageThread_OtherSenderKindRefused(t *testing.T) {
-	logs := captureSlog(t)
 	f := acceptanceSetup(t)
 	broker := NewBrokerIdentity(tid("thread-sender-broker"))
 	threadID := "thread-sender-broker"
 	before := agentMessageCount(t, f.store, f.hubAgentB.ID)
 
-	unknown := postThreadMessageAs(t, f.srv, broker, unknownAgentLike(f.hubAgentB), threadID)
-	require.Equal(t, http.StatusNotFound, unknown.status, unknown.body)
-
-	logs.Reset()
 	got := postThreadMessageAs(t, f.srv, broker, f.hubAgentB, threadID)
-	requireSameAnswer(t, unknown, got)
-	assert.Contains(t, logs.String(), "thread post: unsupported sender kind")
+	require.Equal(t, http.StatusBadRequest, got.status, got.body)
 	threadConversationAbsent(t, f.store, f.projectB, threadID)
 	assert.Equal(t, before, agentMessageCount(t, f.store, f.hubAgentB.ID), "no message row is written")
 }
@@ -346,9 +349,8 @@ func TestAgentMessageThread_ChatIntegrationThreadPostWritesNoConversation(t *tes
 		return req
 	}
 
-	unknown := postThreadRequestAs(t, f.srv, broker, unknownAgentLike(f.hubAgentB), request(unknownAgentLike(f.hubAgentB)))
-	require.Equal(t, http.StatusNotFound, unknown.status, unknown.body)
-	requireSameAnswer(t, unknown, postThreadRequestAs(t, f.srv, broker, f.hubAgentB, request(f.hubAgentB)))
+	got := postThreadRequestAs(t, f.srv, broker, f.hubAgentB, request(f.hubAgentB))
+	require.Equal(t, http.StatusBadRequest, got.status, got.body)
 	_, lookupErr := f.store.GetConversationByExternalRef(context.Background(), surface, externalRef)
 	assert.True(t, errors.Is(lookupErr, store.ErrNotFound), "no chat integration conversation is created (err=%v)", lookupErr)
 	threadConversationAbsent(t, f.store, f.projectB, threadID)
@@ -425,10 +427,10 @@ func TestAgentMessageThread_VisitorRefusalIsTheVisitorAnswer(t *testing.T) {
 	_, token := vf.visitor(t, "sub-thread", "thread-visitor@corp.example")
 	for _, path := range []string{agentMessagePath(vf.agent.ID), vf.projectMessagePath(vf.agent.Slug)} {
 		rec := vf.do(t, token, http.MethodPost, path, map[string]interface{}{
-			"structured_message": &messages.StructuredMessage{Msg: "hi", Type: messages.TypeInstruction, ThreadID: "thread-visitor"},
+			"structured_message": map[string]interface{}{"msg": "hi", "type": messages.TypeInstruction, "thread_id": "thread-visitor"},
 		})
 		require.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", path, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), "structured_message.thread_id is not available to visitors", path)
+		assert.Contains(t, rec.Body.String(), ErrCodeLegacyMessageField, path)
 	}
 	assert.Empty(t, vf.dispatcher.getCalls(), "no visitor thread post is dispatched")
 
@@ -502,6 +504,16 @@ func TestAgentMessageThread_RecipientWithoutProjectRefusesEverySender(t *testing
 	for _, c := range senders {
 		t.Run(c.name, func(t *testing.T) {
 			threadID := "thread-empty-project-" + c.name
+			if c.name != "user" {
+				// Under P5d, thread_ref is restricted to user-authenticated callers.
+				got := postThreadMessageAs(t, srv, c.identity, target, threadID)
+				require.Equal(t, http.StatusBadRequest, got.status, got.body)
+				convs, err := s.ListConversations(ctx, store.ConversationFilter{ProjectID: project.ID}, store.ListOptions{Limit: 50})
+				require.NoError(t, err)
+				assert.Empty(t, convs.Items, "no conversation row is written")
+				assert.Equal(t, 0, agentMessageCount(t, s, target.ID), "no message row is written")
+				return
+			}
 			unknown := postThreadMessageAs(t, srv, c.identity, unknownAgentLike(target), threadID)
 			require.Equal(t, http.StatusNotFound, unknown.status, unknown.body)
 			logs.Reset()

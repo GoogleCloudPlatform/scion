@@ -231,7 +231,7 @@ func TestOutboundMessage_RateLimitsFloodingAgent(t *testing.T) {
 // class must come from the closed enum, not from whatever the caller puts in
 // the body, so an unfamiliar label cannot buy the cheaper mirror reservation.
 // After the S3 validation audit (M2), outbound messages go through
-// ValidateLegacyMessage which rejects unknown message types.
+// ValidateStructured which rejects unknown message types.
 func TestOutboundMessage_UnknownTypeIsChargedAsAgentTraffic(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
@@ -267,7 +267,7 @@ func TestOutboundMessage_UnknownTypeIsChargedAsAgentTraffic(t *testing.T) {
 
 	rr := postOutboundTyped(t, srv, project.ID, agent.ID, "mislabelled", "not-a-real-type")
 	// After the S3 validation audit (M2), outbound messages go through
-	// ValidateLegacyMessage which rejects unknown message types.
+	// ValidateStructured which rejects unknown message types.
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected unknown message type to be rejected with 400, got %d: %s", rr.Code, rr.Body.String())
 	}
@@ -3017,7 +3017,7 @@ func TestAgentMessage_ThreadDerivedGroup_PrimaryAgentRegistered(t *testing.T) {
 	srv, s, projectID, targetAgent, userID := def49Setup(t)
 	ctx := context.Background()
 
-	threadID := "thread-derived-topic"
+	threadID := "spaces/test-space/threads/thread-derived-topic"
 	extRef, err := messaging.ThreadConversationExternalRef(projectID, threadID)
 	require.NoError(t, err)
 
@@ -3029,6 +3029,7 @@ func TestAgentMessage_ThreadDerivedGroup_PrimaryAgentRegistered(t *testing.T) {
 	rec := doRequest(t, srv, http.MethodPost,
 		"/api/v1/projects/"+targetAgent.ProjectID+"/agents/"+targetAgent.Slug+"/message",
 		MessageRequest{
+			ThreadRef: threadID,
 			StructuredMessage: &messages.StructuredMessage{
 				Version:   messages.Version,
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -3037,8 +3038,6 @@ func TestAgentMessage_ThreadDerivedGroup_PrimaryAgentRegistered(t *testing.T) {
 				Recipient: "agent:" + targetAgent.Slug,
 				Msg:       "hello via thread-derived group",
 				Type:      messages.TypeInstruction,
-				Channel:   "web",
-				ThreadID:  threadID,
 			},
 		})
 	require.Equal(t, http.StatusOK, rec.Code, "message to agent should succeed: %s", rec.Body.String())
@@ -3095,10 +3094,18 @@ func TestAgentMessage_ThreadDerivedGroup_PrimaryAgentRegistered_AgentSender(t *t
 		Recipient:   "agent:" + targetAgent.Slug,
 		RecipientID: targetAgent.ID,
 		Msg:         "hello via thread-derived group, agent sender",
-		Channel:     "web",
-		ThreadID:    threadID,
 	}
-	reqBody, err := json.Marshal(MessageRequest{StructuredMessage: sm})
+	reqBody, err := json.Marshal(map[string]interface{}{
+		"structured_message": map[string]interface{}{
+			"version":   messages.Version,
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
+			"type":      messages.TypeInstruction,
+			"sender":    "agent:" + senderAgent.Slug,
+			"recipient": "agent:" + targetAgent.Slug,
+			"msg":       "hello via thread-derived group, agent sender",
+			"thread_id": "thread-derived-topic-agent",
+		},
+	})
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodPost,
@@ -3112,22 +3119,13 @@ func TestAgentMessage_ThreadDerivedGroup_PrimaryAgentRegistered_AgentSender(t *t
 
 	rr := httptest.NewRecorder()
 	srv.handleAgentMessage(rr, req, targetAgent.ID)
-	require.Equal(t, http.StatusOK, rr.Code, "message to agent should succeed: %s", rr.Body.String())
+	// Under P5d, agent senders cannot send legacy thread_id on /agents/{id}/message.
+	require.Equal(t, http.StatusBadRequest, rr.Code, "legacy thread_id must be refused: %s", rr.Body.String())
+	require.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 
-	conv, err := s.GetConversationByExternalRef(ctx, "native", extRef)
-	require.NoError(t, err)
-	require.Equal(t, "group", conv.Kind)
-
-	parts, err := s.ListParticipants(ctx, conv.ID)
-	require.NoError(t, err)
-	var agentFound bool
-	for _, p := range parts {
-		if p.PrincipalKind == "agent" && p.PrincipalID == targetAgent.ID {
-			agentFound = true
-		}
-	}
-	require.True(t, agentFound,
-		"AC-11/G3: the primary agent dispatched into a thread-derived group (agent sender / ExecuteAgentDM fork) must become a participant")
+	_, err = s.GetConversationByExternalRef(ctx, "native", extRef)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	_ = sm
 }
 
 // TestAgentMessage_ThreadDerivedGroup_PrimaryAgentRegistered_ManagedRuntime is
@@ -3164,13 +3162,14 @@ func TestAgentMessage_ThreadDerivedGroup_PrimaryAgentRegistered_ManagedRuntime(t
 	targetAgent.Runtime = ManagedRuntimePrefix + "stub"
 	require.NoError(t, s.UpdateAgent(ctx, targetAgent))
 
-	threadID := "thread-derived-topic-managed-runtime"
+	threadID := "spaces/test-space/threads/thread-derived-topic-managed-runtime"
 	extRef, err := messaging.ThreadConversationExternalRef(projectID, threadID)
 	require.NoError(t, err)
 
 	rec := doRequest(t, srv, http.MethodPost,
 		"/api/v1/projects/"+targetAgent.ProjectID+"/agents/"+targetAgent.Slug+"/message",
 		MessageRequest{
+			ThreadRef: threadID,
 			StructuredMessage: &messages.StructuredMessage{
 				Version:   messages.Version,
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -3179,8 +3178,6 @@ func TestAgentMessage_ThreadDerivedGroup_PrimaryAgentRegistered_ManagedRuntime(t
 				Recipient: "agent:" + targetAgent.Slug,
 				Msg:       "hello via thread-derived group, managed runtime",
 				Type:      messages.TypeInstruction,
-				Channel:   "web",
-				ThreadID:  threadID,
 			},
 		})
 	require.Equal(t, http.StatusOK, rec.Code, "message to managed agent should succeed: %s", rec.Body.String())

@@ -485,9 +485,9 @@ func TestDEF158_AC7_OriginalValidation_StillRejects(t *testing.T) {
 	srv.handleAgentOutboundMessage(rr, req, agent.ID)
 
 	require.Equal(t, http.StatusBadRequest, rr.Code,
-		"AC-7: original validation site must still reject unregistered channels; body: %s",
+		"AC-7: explicit legacy channel/thread_id must be rejected with 400 legacy_message_field; body: %s",
 		rr.Body.String())
-	assert.Contains(t, rr.Body.String(), "nonexistent-spoke")
+	assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 }
 
 // ---------------------------------------------------------------------------

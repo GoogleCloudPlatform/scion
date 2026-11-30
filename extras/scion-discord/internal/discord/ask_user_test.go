@@ -155,7 +155,11 @@ func askUserQuestion(text, choicesJSON string) *messages.StructuredMessage {
 		Recipient: "user:alice@example.com",
 		Msg:       text,
 		Type:      messages.TypeInputNeeded,
-		ThreadID:  "930000000000000001",
+		Conversation: &messages.Conversation{
+			Surface:     "discord",
+			ExternalRef: "930000000000000001",
+			Kind:        "group",
+		},
 	}
 	if choicesJSON != "" {
 		msg.Metadata = map[string]string{"choices": choicesJSON}

@@ -20,10 +20,11 @@ import (
 type stubAgentService struct {
 	hubclient.AgentService // embed for compile-time interface satisfaction
 
-	getFunc                   func(ctx context.Context, id string) (*hubclient.Agent, error)
-	createFunc                func(ctx context.Context, req *hubclient.CreateAgentRequest) (*hubclient.CreateAgentResponse, error)
-	startFunc                 func(ctx context.Context, id string) error
-	sendStructuredMessageFunc func(ctx context.Context, id string, msg *messages.StructuredMessage, interrupt, notify, wake bool) (*hubclient.MessageResponse, error)
+	getFunc                              func(ctx context.Context, id string) (*hubclient.Agent, error)
+	createFunc                           func(ctx context.Context, req *hubclient.CreateAgentRequest) (*hubclient.CreateAgentResponse, error)
+	startFunc                            func(ctx context.Context, id string) error
+	sendStructuredMessageFunc            func(ctx context.Context, id string, msg *messages.StructuredMessage, interrupt, notify, wake bool) (*hubclient.MessageResponse, error)
+	sendStructuredMessageWithOptionsFunc func(ctx context.Context, id string, msg *messages.StructuredMessage, opts hubclient.SendMessageOptions) (*hubclient.MessageResponse, error)
 }
 
 func (s *stubAgentService) Get(ctx context.Context, id string) (*hubclient.Agent, error) {
@@ -50,6 +51,16 @@ func (s *stubAgentService) Start(ctx context.Context, id string) (*hubclient.Lif
 func (s *stubAgentService) SendStructuredMessage(ctx context.Context, id string, msg *messages.StructuredMessage, interrupt, notify, wake bool) (*hubclient.MessageResponse, error) {
 	if s.sendStructuredMessageFunc != nil {
 		return s.sendStructuredMessageFunc(ctx, id, msg, interrupt, notify, wake)
+	}
+	return &hubclient.MessageResponse{}, nil
+}
+
+func (s *stubAgentService) SendStructuredMessageWithOptions(ctx context.Context, id string, msg *messages.StructuredMessage, opts hubclient.SendMessageOptions) (*hubclient.MessageResponse, error) {
+	if s.sendStructuredMessageWithOptionsFunc != nil {
+		return s.sendStructuredMessageWithOptionsFunc(ctx, id, msg, opts)
+	}
+	if s.sendStructuredMessageFunc != nil {
+		return s.sendStructuredMessageFunc(ctx, id, msg, opts.Interrupt, opts.Notify, opts.Wake)
 	}
 	return &hubclient.MessageResponse{}, nil
 }

@@ -530,7 +530,7 @@ func TestValidateAttributed_CheckIsLoadBearing(t *testing.T) {
 // ---------- validateMessageContent (internal, shared core) ----------
 
 // TestValidateMessageContent_SkipsConversationIDCheck confirms that the shared
-// core validator (used by ValidateLegacyMessage) does not check ConversationID.
+// core validator (used by ValidateStructured) does not check ConversationID.
 // ConversationID is checked by ValidateAttributed (after attribution).
 func TestValidateMessageContent_SkipsConversationIDCheck(t *testing.T) {
 	msg := validTextMessage()

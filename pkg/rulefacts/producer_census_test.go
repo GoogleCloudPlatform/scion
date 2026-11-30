@@ -34,7 +34,7 @@
 //
 // Exhaustiveness by construction: discoverSystemCategoryConstants parses
 // pkg/messages/types.go via go/parser and asserts every SystemCategory* constant
-// is exercised in TestProducerCensus_OriginMatchesMapLegacyEnvelope.
+// is exercised in TestProducerCensus_OriginMatchesEnvelopeFromStructured.
 
 package rulefacts_test
 
@@ -106,11 +106,11 @@ func discoverSystemCategoryConstants(t *testing.T) map[string]string {
 	return found
 }
 
-// TestProducerCensus_OriginMatchesMapLegacyEnvelope verifies by construction
+// TestProducerCensus_OriginMatchesEnvelopeFromStructured verifies by construction
 // that every SystemCategory* constant in pkg/messages/types.go and every real
 // hub producer succeeds through FromMessage and derives an origin consistent
-// with messaging.MapLegacyEnvelope's From prefix.
-func TestProducerCensus_OriginMatchesMapLegacyEnvelope(t *testing.T) {
+// with messaging.EnvelopeFromStructured's From prefix.
+func TestProducerCensus_OriginMatchesEnvelopeFromStructured(t *testing.T) {
 	ts := fixedFixtureTime()
 
 	rawTriggerEvent, err := json.Marshal(messaging.EventBody{
@@ -187,7 +187,7 @@ func TestProducerCensus_OriginMatchesMapLegacyEnvelope(t *testing.T) {
 				t.Fatalf("uncovered SystemCategory constant %s = %q in pkg/messages/types.go; add its real producer shape here", constName, catVal)
 			}
 
-			mapped, _, err := messaging.MapLegacyEnvelope(msg, messaging.PersistedIdentity{MessageID: "id-" + catVal})
+			mapped, _, err := messaging.EnvelopeFromStructured(msg, messaging.PersistedIdentity{MessageID: "id-" + catVal})
 			require.NoError(t, err)
 
 			got, err := rulefacts.FromMessage(rulefacts.MessageInput{
@@ -213,9 +213,9 @@ func TestProducerCensus_OriginMatchesMapLegacyEnvelope(t *testing.T) {
 			case rulefacts.OriginScheduler:
 				assert.Equal(t, "system:SCHEDULER", from)
 			case rulefacts.OriginSystem:
-				assert.Truef(t, strings.HasPrefix(from, "system:"), "expected system: prefix in MapLegacyEnvelope.From, got %q", from)
+				assert.Truef(t, strings.HasPrefix(from, "system:"), "expected system: prefix in EnvelopeFromStructured.From, got %q", from)
 			case rulefacts.OriginAgent:
-				assert.Truef(t, strings.HasPrefix(from, "agent:"), "expected agent: prefix in MapLegacyEnvelope.From, got %q", from)
+				assert.Truef(t, strings.HasPrefix(from, "agent:"), "expected agent: prefix in EnvelopeFromStructured.From, got %q", from)
 			}
 		})
 	}
@@ -332,7 +332,7 @@ func TestProducerCensus_OriginMatchesMapLegacyEnvelope(t *testing.T) {
 		},
 		{
 			// C6 (working copy §0a): non-minted sender with folded " Trigger " category
-			// is neutralised identically to MapLegacyEnvelope (origin=agent, no trigger block).
+			// is neutralised identically to EnvelopeFromStructured (origin=agent, no trigger block).
 			name:     "agent_forged_folded_trigger_C6",
 			producer: "pkg/hub/handlers_agent_messaging.go:2407 (C6 folded trigger neutralisation)",
 			msg: &messages.StructuredMessage{
@@ -352,8 +352,8 @@ func TestProducerCensus_OriginMatchesMapLegacyEnvelope(t *testing.T) {
 
 	for _, tc := range nonSysCases {
 		t.Run(tc.name, func(t *testing.T) {
-			mapped, _, err := messaging.MapLegacyEnvelope(tc.msg, messaging.PersistedIdentity{MessageID: "id-" + tc.name})
-			require.NoErrorf(t, err, "producer %s: MapLegacyEnvelope failed", tc.producer)
+			mapped, _, err := messaging.EnvelopeFromStructured(tc.msg, messaging.PersistedIdentity{MessageID: "id-" + tc.name})
+			require.NoErrorf(t, err, "producer %s: EnvelopeFromStructured failed", tc.producer)
 
 			surf := tc.convSurface
 			if surf == "" {

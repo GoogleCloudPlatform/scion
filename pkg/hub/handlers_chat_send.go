@@ -754,7 +754,7 @@ func (s *Server) validateChatSendInputMode(ctx context.Context, user UserIdentit
 }
 
 // chatSendValidationEnvelope returns the message that a chat v2 send to
-// agents passes to messaging.ValidateLegacyMessage. The attachment files are
+// agents passes to messaging.ValidateStructured. The attachment files are
 // staged into msg.Attachments only after the message is stored
 // (stageChatAttachments), so an attachment-only send, whose body is empty
 // (ptone/scion#6146), is validated on a copy that names its attachment ids
@@ -772,7 +772,7 @@ func chatSendValidationEnvelope(msg *messages.StructuredMessage, refs []Attachme
 }
 
 // validationEnvelopeWithAttachmentIDs returns the message that an agent
-// message or outbound send passes to messaging.ValidateLegacyMessage.
+// message or outbound send passes to messaging.ValidateStructured.
 // Uploaded attachment IDs are resolved and authorized after envelope
 // validation and sender/routing checks, so an attachment-id-only send (empty
 // body, no inline attachment paths, ptone/scion#6154) is validated on a

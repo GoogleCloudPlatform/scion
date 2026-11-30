@@ -418,7 +418,8 @@ func TestChatPluginAuthzMatrix(t *testing.T) {
 	t.Run("inbound message sender", func(t *testing.T) {
 		send := func(t *testing.T, sender string) *httptest.ResponseRecorder {
 			return env.do(t, http.MethodPost, "/api/v1/broker/inbound", noUser, inboundMessageRequest{
-				Topic: "scion.project." + env.projectID + ".agent." + env.agentSlug + ".messages",
+				Topic:   "scion.project." + env.projectID + ".agent." + env.agentSlug + ".messages",
+				Surface: "slack",
 				Message: &messages.StructuredMessage{
 					Version:   messages.Version,
 					Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -458,6 +459,7 @@ func TestChatPluginAuthzMatrix(t *testing.T) {
 			return env.do(t, http.MethodPost, "/api/v1/broker/inbound/routed", noUser, routedInboundRequest{
 				ProjectID:    env.projectID,
 				DefaultAgent: env.agentSlug,
+				Surface:      "slack",
 				Message: &messages.StructuredMessage{
 					Version:   messages.Version,
 					Timestamp: time.Now().UTC().Format(time.RFC3339),

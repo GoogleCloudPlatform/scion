@@ -189,7 +189,7 @@ func TestGroupConversation_DMThreadID_Rejected_AllOutboundKinds(t *testing.T) {
 				rr := postOutboundRequest(t, srv, project.ID, agent.ID, req)
 				require.Equal(t, http.StatusBadRequest, rr.Code,
 					"dm: thread_id on %s (%s) must be rejected 400: %s", g.name, k.name, rr.Body.String())
-				assert.Contains(t, rr.Body.String(), "non-DM conversation",
+				assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField,
 					"error must explain dm: thread_id refusal: %s", rr.Body.String())
 
 				msgs, err := s.ListMessages(ctx, store.MessageFilter{SenderID: agent.ID}, store.ListOptions{Limit: 10})
@@ -279,7 +279,7 @@ func TestGroupConversation_DMThreadID_RawConversationID_Rejected(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, rr.Code,
 				"raw conversation_id (%s): dm: thread_id on group conversation must be rejected 400: %s",
 				tc.name, rr.Body.String())
-			assert.Contains(t, rr.Body.String(), "non-DM conversation")
+			assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 
 			msgs, err := s.ListMessages(ctx, store.MessageFilter{SenderID: agent.ID}, store.ListOptions{Limit: 10})
 			require.NoError(t, err)
@@ -308,36 +308,33 @@ func TestGroupConversation_ValidThreadID_StillAccepted(t *testing.T) {
 		rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
 			Msg:             "legacy group message",
 			ConversationRef: "conv:" + legacyGroup.ID,
-			Channel:         "web",
 		})
 		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	})
 
-	t.Run("legacy_group_non_dm_thread_id", func(t *testing.T) {
+	t.Run("legacy_group_non_dm_thread_id_rejected", func(t *testing.T) {
 		rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
 			Msg:             "legacy group message with topic thread_id",
 			ConversationRef: "conv:" + legacyGroup.ID,
 			ThreadID:        "group-dm-thread-legacy",
 			Channel:         "web",
 		})
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 	})
 
 	t.Run("native_group_empty_thread_id", func(t *testing.T) {
 		rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
 			Msg:             "native group message",
 			ConversationRef: "conv:" + nativeGroup.ID,
-			Channel:         "web",
 		})
 		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	})
 
-	t.Run("direct_conv_matching_dm_thread_id", func(t *testing.T) {
+	t.Run("direct_conv_without_legacy_fields", func(t *testing.T) {
 		rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
-			Msg:             "direct message with matching dm thread_id",
+			Msg:             "direct message via conv ref",
 			ConversationRef: "conv:" + dmConv.ID,
-			ThreadID:        dmKey,
-			Channel:         "web",
 		})
 		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	})
@@ -427,7 +424,7 @@ func TestDirectConversation_WhitespacePaddedDMThreadID_Rejected(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, rr.Code,
 				"%s: whitespace-padded dm: thread_id on direct conversation must be rejected 400: %s",
 				tc.name, rr.Body.String())
-			assert.Contains(t, rr.Body.String(), "does not match the direct conversation's key")
+			assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 
 			msgs, err := s.ListMessages(ctx, store.MessageFilter{SenderID: agent.ID}, store.ListOptions{Limit: 10})
 			require.NoError(t, err)
@@ -473,7 +470,7 @@ func TestDerivedGroupThread_WhitespacePaddedDMThreadID_Rejected(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, rr.Code,
 				"derived group thread (%s) with whitespace-padded dm: thread_id must be rejected 400: %s",
 				ch, rr.Body.String())
-			assert.Contains(t, rr.Body.String(), "non-DM conversation")
+			assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 
 			msgs, err := s.ListMessages(ctx, store.MessageFilter{SenderID: agent.ID}, store.ListOptions{Limit: 10})
 			require.NoError(t, err)
@@ -513,78 +510,66 @@ func TestAgentMessage_GroupAndDirect_DMThreadID_Rejected(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	postAgentMsg := func(t *testing.T, sm *messages.StructuredMessage) *httptest.ResponseRecorder {
-		t.Helper()
-		body, marshalErr := json.Marshal(MessageRequest{StructuredMessage: sm})
-		require.NoError(t, marshalErr)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		ident := NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, store.UserRoleAdmin, "web")
-		req = req.WithContext(contextWithIdentity(req.Context(), ident))
-		rr := httptest.NewRecorder()
-		srv.handleAgentMessage(rr, req, agent.ID)
-		return rr
-	}
-
 	cases := []struct {
-		name        string
-		msg         *messages.StructuredMessage
-		wantContain string
-		checkGroup  string
+		name       string
+		msg        map[string]interface{}
+		checkGroup string
 	}{
 		{
 			name: "legacy_group_conv_id_dm_thread_id",
-			msg: &messages.StructuredMessage{
-				Msg:            "group msg with dm thread_id",
-				Type:           messages.TypeInstruction,
-				Channel:        "web",
-				ConversationID: legacyGroup.ID,
-				ThreadID:       dmKey,
+			msg: map[string]interface{}{
+				"msg":             "group msg with dm thread_id",
+				"type":            messages.TypeInstruction,
+				"channel":         "web",
+				"conversation_id": legacyGroup.ID,
+				"thread_id":       dmKey,
 			},
-			wantContain: "non-DM conversation",
-			checkGroup:  legacyGroup.ID,
+			checkGroup: legacyGroup.ID,
 		},
 		{
 			name: "native_group_conv_id_whitespace_dm_thread_id",
-			msg: &messages.StructuredMessage{
-				Msg:            "native group msg with whitespace dm thread_id",
-				Type:           messages.TypeInstruction,
-				Channel:        "web",
-				ConversationID: nativeGroup.ID,
-				ThreadID:       " " + dmKey,
+			msg: map[string]interface{}{
+				"msg":             "native group msg with whitespace dm thread_id",
+				"type":            messages.TypeInstruction,
+				"channel":         "web",
+				"conversation_id": nativeGroup.ID,
+				"thread_id":       " " + dmKey,
 			},
-			wantContain: "non-DM conversation",
-			checkGroup:  nativeGroup.ID,
+			checkGroup: nativeGroup.ID,
 		},
 		{
 			name: "direct_conv_id_whitespace_mismatched_dm_thread_id",
-			msg: &messages.StructuredMessage{
-				Msg:            "direct msg with whitespace mismatched dm thread_id",
-				Type:           messages.TypeInstruction,
-				Channel:        "web",
-				ConversationID: dmConv.ID,
-				ThreadID:       " " + otherDMKey,
+			msg: map[string]interface{}{
+				"msg":             "direct msg with whitespace mismatched dm thread_id",
+				"type":            messages.TypeInstruction,
+				"channel":         "web",
+				"conversation_id": dmConv.ID,
+				"thread_id":       " " + otherDMKey,
 			},
-			wantContain: "does not match the direct conversation's key",
 		},
 		{
 			name: "derived_group_whitespace_dm_thread_id",
-			msg: &messages.StructuredMessage{
-				Msg:      "derived group msg with whitespace dm thread_id",
-				Type:     messages.TypeInstruction,
-				Channel:  "web",
-				ThreadID: " " + dmKey,
+			msg: map[string]interface{}{
+				"msg":       "derived group msg with whitespace dm thread_id",
+				"type":      messages.TypeInstruction,
+				"channel":   "web",
+				"thread_id": " " + dmKey,
 			},
-			wantContain: "non-DM conversation",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := postAgentMsg(t, tc.msg)
+			raw, err := json.Marshal(map[string]interface{}{"structured_message": tc.msg})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			rr := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rr, req)
 			require.Equal(t, http.StatusBadRequest, rr.Code,
 				"%s: expected 400 BadRequest, got %d: %s", tc.name, rr.Code, rr.Body.String())
-			assert.Contains(t, rr.Body.String(), tc.wantContain)
+			assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 
 			msgs, listErr := s.ListMessages(ctx, store.MessageFilter{RecipientID: agent.ID}, store.ListOptions{Limit: 10})
 			require.NoError(t, listErr)

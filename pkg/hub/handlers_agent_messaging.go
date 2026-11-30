@@ -221,12 +221,8 @@ const (
 // ChannelToSurface because the latter maps unknown channel names (plugins
 // can be registered under any name) to "native".
 //
-// An empty channel is gated on purpose, even though on a broker deployment
-// with no reply affinity it can fan out to plugin spokes (Slack and Teams
-// accept an empty channel and deliver to the ThreadID). A direct API caller
-// sending a plugin-format thread_id with no channel therefore gets a 422 and
-// must name the channel. The CLI cannot reach this case: --thread-id
-// requires --channel.
+// An empty channel is gated on purpose so a caller cannot target a
+// native conversation without a resolved conversation reference.
 func outboundThreadGateApplies(channel string) bool {
 	surface, err := messaging.ChannelToSurfaceStrict(channel)
 	return err == nil && surface == "native"
@@ -522,11 +518,10 @@ func (s *Server) resolveOutboundRouting(
 		Urgent:         req.Urgent,
 		Attachments:    req.Attachments,
 		Channel:        req.Channel,
-		ThreadID:       req.ThreadID,
 		Metadata:       stripClientAttachmentRefs(req.Metadata),
 		ConversationID: req.ConversationID,
 	}
-	if err := messaging.ValidateLegacyMessage(validationEnvelopeWithAttachmentIDs(validationMsg, req.AttachmentIDs)); err != nil {
+	if err := messaging.ValidateStructured(validationEnvelopeWithAttachmentIDs(validationMsg, req.AttachmentIDs)); err != nil {
 		ValidationError(w, err.Error(), nil)
 		return nil, err
 	}
@@ -973,6 +968,18 @@ func (s *Server) resolveOutboundRouting(
 				// Derive channel from surface when empty (DEF-158).
 				// This runs for both legacy and native group conversations.
 				if req.Channel == "" {
+					// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound.
+					// Native group rows created via scion-chat-app's user-authenticated
+					// /agents/{id}/message with thread_ref carry a Google Chat thread
+					// name in external_ref; route outbound replies to the registered
+					// chat-app spoke instead of "web" so FanOutEventBus reaches chat-app.
+					if _, isGChat := parseNativeGoogleChatThreadRef(convResult.Surface, convResult.Kind, convResult.ExternalRef); isGChat {
+						if gchatCh := s.registeredGChatSpokeChannel(); gchatCh != "" {
+							req.Channel = gchatCh
+						}
+					}
+				}
+				if req.Channel == "" {
 					derivedCh, derivErr := messaging.SurfaceToChannel(convResult.Surface)
 					if derivErr != nil {
 						s.messageLog.Error("DEF-158: cannot map surface to channel",
@@ -1266,6 +1273,9 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	}
 	if agentIdent.ID() != id {
 		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Agents can only send outbound messages as themselves", nil)
+		return
+	}
+	if s.rejectLegacyMessageFields(w, r, legacyPolicyOutboundMessage, apierr.DefaultMaxJSONBodyBytes) {
 		return
 	}
 
@@ -1642,7 +1652,6 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		Urgent:               storeMsg.Urgent,
 		Attachments:          req.Attachments,
 		Channel:              result.Channel,
-		ThreadID:             result.ThreadID,
 		Metadata:             stripClientAttachmentRefs(req.Metadata),
 		ConversationID:       result.ConversationID,
 		ConversationAsserted: result.Asserted,
@@ -1659,7 +1668,6 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	if result.ConvResult != nil && strings.HasPrefix(result.ConvResult.ExternalRef, "dm:") && storeMsg.ThreadID == "" {
 		extRef := result.ConvResult.ExternalRef
 		storeMsg.ThreadID = extRef
-		structuredMsg.ThreadID = extRef
 		// Backfill req.ThreadID so later thread-key guards see the DM key.
 		req.ThreadID = extRef
 
@@ -2439,6 +2447,13 @@ type MessageRequest struct {
 	ExternalRef string `json:"external_ref,omitempty"`
 	ParentRef   string `json:"parent_ref,omitempty"`
 	LegacyRef   string `json:"legacy_ref,omitempty"`
+
+	// ThreadRef carries a Google Chat thread resource name
+	// ("spaces/<space>/threads/<thread>") on user-authenticated requests from
+	// scion-chat-app so Google Chat threads keep working after P5d deletes
+	// StructuredMessage.ThreadID.
+	// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound.
+	ThreadRef string `json:"thread_ref,omitempty"`
 }
 
 func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id string) {
@@ -2460,6 +2475,10 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		}
 		s.logAgentMessageRefused(ctx, rw.statusCode, id, resolvedAgent, structuredMsg, senderStamped)
 	}()
+
+	if s.rejectLegacyMessageFields(w, r, legacyPolicyAgentMessage, rawTombstonePreAuthMaxBodyBytes) {
+		return
+	}
 
 	var req MessageRequest
 	if !readBoundedAgentJSON(w, r, maxSettingsBodySize, &req) {
@@ -2519,6 +2538,30 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		logReferenceRefused(ctx, logging.RequestPath(r), "external chat reference from a caller that is not a chat integration", GetIdentityFromContext(ctx))
 		ValidationError(w, "surface, external_ref, parent_ref and legacy_ref are set by chat integrations", nil)
 		return
+	}
+
+	// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound.
+	// Narrow scion-chat-app shim: thread_ref is accepted only from
+	// user-authenticated callers, strictly in Google Chat thread format
+	// ("spaces/<space>/threads/<thread>", <=1024 bytes), and is mutually
+	// exclusive with conversation_id and broker inbound fields.
+	if req.ThreadRef != "" {
+		if GetUserIdentityFromContext(ctx) == nil {
+			ValidationError(w, "thread_ref is only accepted from user-authenticated callers", map[string]interface{}{"field": "thread_ref"})
+			return
+		}
+		if req.Surface != "" || req.ExternalRef != "" || req.ParentRef != "" || req.LegacyRef != "" {
+			ValidationError(w, "thread_ref cannot be combined with surface, external_ref, parent_ref, or legacy_ref", map[string]interface{}{"field": "thread_ref"})
+			return
+		}
+		if req.StructuredMessage != nil && req.StructuredMessage.ConversationID != "" {
+			ValidationError(w, "thread_ref cannot be combined with conversation_id", map[string]interface{}{"field": "thread_ref"})
+			return
+		}
+		if !isGoogleChatThreadRef(req.ThreadRef) {
+			ValidationError(w, "thread_ref must be a valid Google Chat thread resource name (spaces/<space>/threads/<thread>)", map[string]interface{}{"field": "thread_ref"})
+			return
+		}
 	}
 
 	// Determine the message content and structured message to forward
@@ -2605,20 +2648,13 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 
 	// Validate the assembled message through the new envelope choke point.
 	// The structuredMsg is still the primary type during the transition;
-	// ValidateLegacyMessage converts internally and validates both old and
+	// ValidateStructured converts internally and validates both old and
 	// new invariants (Phase 7, AC-8).
-	if err := messaging.ValidateLegacyMessage(validationEnvelopeWithAttachmentIDs(structuredMsg, req.AttachmentIDs)); err != nil {
+	if err := messaging.ValidateStructured(validationEnvelopeWithAttachmentIDs(structuredMsg, req.AttachmentIDs)); err != nil {
 		ValidationError(w, err.Error(), nil)
 		return
 	}
 	messaging.RecordStep(ctx, "message_validated")
-
-	// Validate DM key format when the thread_id looks like a DM key.
-	if structuredMsg != nil && structuredMsg.ThreadID != "" &&
-		strings.HasPrefix(structuredMsg.ThreadID, "dm:") && !validDMKey(structuredMsg.ThreadID) {
-		BadRequest(w, "invalid DM key format")
-		return
-	}
 
 	// Cap mentions to avoid oversized responses and wasted server resources (R1).
 	if len(req.Mentions) > messages.MaxMentionRecipients {
@@ -2656,38 +2692,12 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	}
 
 	// Ownership check: verify the DM key IDs match the actual participants.
-	// The agent in the DM key must match the target agent; the user must match
-	// the AUTHENTICATED identity (not the client-supplied SenderID, which can
-	// be spoofed).
-	//
-	// parseDMKeyIDs's second slot is always semantically a USER (A25.7 R2):
-	// the authenticated principal must actually be a user, not merely have a
-	// UUID that happens to equal that slot's value — otherwise an agent
-	// sender can name its own UUID there and pass. See the commit history
-	// for the phantom-participant-row rationale.
-	if structuredMsg != nil && structuredMsg.ThreadID != "" &&
-		strings.HasPrefix(structuredMsg.ThreadID, "dm:") {
-		dmAgentID, dmUserID := parseDMKeyIDs(structuredMsg.ThreadID)
-		var authenticatedUserID string
-		isAuthenticatedUser := false
-		if user := GetUserIdentityFromContext(ctx); user != nil {
-			authenticatedUserID = user.ID()
-			isAuthenticatedUser = true
-		} else if agentIdent := GetAgentIdentityFromContext(ctx); agentIdent != nil {
-			authenticatedUserID = agentIdent.ID()
-		}
-		if !isAuthenticatedUser || dmAgentID != agent.ID || dmUserID != authenticatedUserID {
-			BadRequest(w, "DM thread_id does not match the sender and recipient")
-			return
-		}
-	}
-
 	// The sender of a post with no conversation_id is decided here, by the
 	// conversation key the request derives: after the recipient is loaded
-	// (its project decides) and after the DM key ownership check above, and
-	// before the wake, the phase answers, the broker availability answer, the
-	// chat integration reference and any row (decideKeyedPostSender).
-	if structuredMsg.ConversationID == "" && !s.decideKeyedPostSender(w, r, structuredMsg, agent) {
+	// (its project decides) and before the wake, the phase answers, the
+	// broker availability answer, the chat integration reference and any row
+	// (decideKeyedPostSender).
+	if structuredMsg.ConversationID == "" && !s.decideKeyedPostSender(w, r, req.ThreadRef, agent) {
 		return
 	}
 
@@ -2888,7 +2898,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		convResult, convErr := s.resolveBrokerInboundConversation(
 			ctx, s.messageLog, agent.ProjectID,
 			req.Surface, req.ExternalRef, req.ParentRef, "", agent.ID,
-			structuredMsg.Channel, req.LegacyRef, structuredMsg.ThreadID,
+			structuredMsg.Channel, req.LegacyRef, "",
 		)
 		if convErr != nil {
 			if externalRefOfOtherProject(convErr) {
@@ -3188,19 +3198,20 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			humanMsgDispatchState = store.MessageDispatchDeferred
 		}
 		storeMsg := &store.Message{
-			ID:            api.NewUUID(),
-			ProjectID:     agent.ProjectID,
-			Sender:        structuredMsg.Sender,
-			SenderID:      structuredMsg.SenderID,
-			Recipient:     structuredMsg.Recipient,
-			RecipientID:   structuredMsg.RecipientID,
-			Msg:           structuredMsg.Msg,
-			Type:          structuredMsg.Type,
-			Urgent:        structuredMsg.Urgent,
-			Broadcasted:   structuredMsg.Broadcasted,
-			AgentID:       agent.ID,
-			Channel:       structuredMsg.Channel,
-			ThreadID:      structuredMsg.ThreadID,
+			ID:          api.NewUUID(),
+			ProjectID:   agent.ProjectID,
+			Sender:      structuredMsg.Sender,
+			SenderID:    structuredMsg.SenderID,
+			Recipient:   structuredMsg.Recipient,
+			RecipientID: structuredMsg.RecipientID,
+			Msg:         structuredMsg.Msg,
+			Type:        structuredMsg.Type,
+			Urgent:      structuredMsg.Urgent,
+			Broadcasted: structuredMsg.Broadcasted,
+			AgentID:     agent.ID,
+			Channel:     structuredMsg.Channel,
+			// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound (and P5e drops messages.thread_id writes).
+			ThreadID:      req.ThreadRef,
 			DispatchState: humanMsgDispatchState,
 			CreatedAt:     time.Now(),
 		}
@@ -3301,9 +3312,6 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 					writeConversationIDNotFound(ctx, w, logging.RequestPath(r), "sender is not a participant of the direct conversation", authKind, authID)
 					return
 				}
-				if err := s.checkDirectThreadIDMatchesDMKey(w, conv.ID, conv.ExternalRef, structuredMsg.ThreadID); err != nil {
-					return
-				}
 			case "group":
 				// Deny when either project ID is unset (empty or zero UUID).
 				// Two unset IDs comparing equal would authorize a request
@@ -3338,10 +3346,6 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 						return
 					}
 					senderMayJoin = decision.MayJoin
-				}
-
-				if err := s.checkGroupThreadIDNotDMKey(w, conv.ID, structuredMsg.ThreadID); err != nil {
-					return
 				}
 
 				// Auto-register the sender (when its mode allows joining by
@@ -3415,7 +3419,8 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			// locally visible and satisfies the security-marker gate.
 			authKind, authID := authenticatedSender(ctx)
 			extRef, kind, projID, deriveErr := messaging.DeriveConversationKey(messaging.KeyInputs{
-				ThreadID:      structuredMsg.ThreadID,
+				// TODO(#9690): remove ThreadID: req.ThreadRef once scion-chat-app moves to broker-authenticated inbound.
+				ThreadID:      req.ThreadRef,
 				ProjectID:     agent.ProjectID,
 				SenderKind:    authKind,
 				SenderID:      authID,
@@ -3433,16 +3438,13 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				// no row (group_message_mode.go). Every other sender of a
 				// thread post was decided by decideKeyedPostSender.
 				if kind == "group" {
-					if err := s.checkGroupThreadIDNotDMKey(w, "", structuredMsg.ThreadID); err != nil {
-						return
-					}
 					if authKind == "agent" {
 						sender, ok := s.loadGroupPostSender(ctx, w, authID)
 						if !ok {
 							return
 						}
 						threadPostSender = sender
-						if !s.precheckThreadGroupPost(ctx, w, sender, agent.ProjectID, extRef, structuredMsg.ThreadID, "") {
+						if !s.precheckThreadGroupPost(ctx, w, sender, agent.ProjectID, extRef, "", "") {
 							return
 						}
 					}
@@ -3479,6 +3481,25 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		if convResult != nil && storeMsg.ConversationID == "" {
 			storeMsg.ConversationID = convResult.ConversationID
 		}
+		// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound.
+		// Record reply affinity to the server-registered chat-app spoke (never
+		// from client input) so subsequent agent user-DM replies route back to
+		// scion-chat-app.
+		if req.ThreadRef != "" {
+			if user := GetUserIdentityFromContext(ctx); user != nil {
+				if gchatCh := s.registeredGChatSpokeChannel(); gchatCh != "" {
+					s.mu.RLock()
+					wcsAff := s.webChatStore
+					s.mu.RUnlock()
+					if wcsAff != nil {
+						if err := wcsAff.RecordChannel(ctx, user.ID(), agent.ProjectID, agent.ID, gchatCh, storeMsg.CreatedAt); err != nil {
+							s.messageLog.Warn("Failed to record chat-app reply affinity",
+								"user_id", user.ID(), "agent_id", agent.ID, "channel", gchatCh, "error", err)
+						}
+					}
+				}
+			}
+		}
 		messaging.RecordStep(ctx, "conversation_resolved")
 		if convResult != nil {
 			if err := messaging.ValidateAttributed(storeMsg.ConversationID); err != nil {
@@ -3512,7 +3533,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			}
 		}
 		// Always log divergence — even when convResult is nil, that is a divergence signal.
-		oldRouting := messaging.OldRoutingFromMessage(structuredMsg.SenderID, agent.ID, structuredMsg.ThreadID)
+		oldRouting := messaging.OldRoutingFromMessage(structuredMsg.SenderID, agent.ID, storeMsg.ThreadID)
 		convID := ""
 		actualRef := ""
 		if convResult != nil {
@@ -3535,7 +3556,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		// off the request path with its own deadline.
 		messaging.GoConsistencyCheck(messaging.ConsistencyInput{
 			Store: s.store, Log: s.messageLog, MessageID: storeMsg.ID, ConversationID: convID,
-			ThreadID: structuredMsg.ThreadID, SenderID: structuredMsg.SenderID, RecipientID: agent.ID,
+			ThreadID: storeMsg.ThreadID, SenderID: structuredMsg.SenderID, RecipientID: agent.ID,
 		}, func(ctx context.Context, in messaging.ConsistencyInput) {
 			if consistent := messaging.CheckConversationConsistency(ctx, in.Store, in.MessageID, in.ConversationID, in.ThreadID, in.SenderID, in.RecipientID, in.Log); !consistent {
 				in.Log.Warn("DEF-3: conversation consistency mismatch (structured agent message)",
@@ -3586,7 +3607,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				ConvResult:     convResult,
 				Asserted:       structuredMsg.ConversationID != "" && storeMsg.ConversationID == structuredMsg.ConversationID,
 				Channel:        structuredMsg.Channel,
-				ThreadID:       structuredMsg.ThreadID,
+				ThreadID:       storeMsg.ThreadID,
 				ProjectID:      agent.ProjectID,
 				GroupID:        groupID,
 				Wake:           req.Wake,
@@ -3607,9 +3628,8 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 
 			// Review round 2 finding #2 (see registerGroupPrimary): the
 			// primary recipient `agent` was dispatched above via
-			// ExecuteAgentDM and must be registered on a thread-derived
-			// group — this is the agent-sender path (scion message
-			// --thread-id between agents).
+			// ExecuteAgentDM and must be registered on a group
+			// conversation — this is the agent-sender path.
 			if s.registerGroupPrimary(ctx, groupConversationID, agent) {
 				dmResult.copyAdmission.RecordAcknowledgedRegistration(agent.ID)
 			}
@@ -4695,6 +4715,9 @@ func (s *Server) handleProjectBroadcast(w http.ResponseWriter, r *http.Request, 
 		agentKeysAuditTarget{ProjectID: projectID}, "", apierr.DefaultMaxJSONBodyBytes, "structured_message") {
 		return
 	}
+	if s.rejectLegacyMessageFields(w, r, legacyPolicyBroadcast, apierr.DefaultMaxJSONBodyBytes) {
+		return
+	}
 
 	var req BroadcastMessageRequest
 	if !decodeJSON(w, r, &req) {
@@ -4713,7 +4736,8 @@ func (s *Server) handleProjectBroadcast(w http.ResponseWriter, r *http.Request, 
 		ValidationError(w, fmt.Sprintf("channel %q is reserved for internal use", req.StructuredMessage.Channel), nil)
 		return
 	}
-	// Strip client-supplied Conversation (hub-populated for outbound plugin delivery only).
+	// Strip client-supplied Channel and Conversation (hub-populated for outbound plugin delivery only).
+	req.StructuredMessage.Channel = ""
 	req.StructuredMessage.Conversation = nil
 	// A broadcast carries text: attachment ids are refused above, and the
 	// messages store accepts an empty body (attachment-only chat messages,
@@ -5227,10 +5251,6 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		mentionMsg.SenderID = originalMsg.SenderID
 		mentionMsg.RecipientID = mentionAgent.ID
 		mentionMsg.Channel = originalMsg.Channel
-		// A mention row's thread key comes only from the verified group
-		// conversation (if any); the primary message's thread_id is never
-		// copied onto it.
-		mentionMsg.ThreadID = groupConversationThreadKey
 		// #2257 P2: strip on this copy too (U5(a) row), even though
 		// NewMention's own metadata never carries client input today.
 		mentionMsg.Metadata = messaging.StripReservedMetadata(mentionMsg.Metadata)
@@ -5307,7 +5327,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 			Type:           mentionMsg.Type,
 			AgentID:        mentionAgent.ID,
 			Channel:        mentionMsg.Channel,
-			ThreadID:       mentionMsg.ThreadID,
+			ThreadID:       groupConversationThreadKey,
 			ConversationID: mentionConvID,
 			DispatchState:  mentionDispatchState,
 			CreatedAt:      time.Now(),
@@ -5463,11 +5483,11 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 //
 // It runs before every other answer that depends on the recipient, so a
 // refused sender cannot tell this agent from an unknown one by the answer.
-func (s *Server) decideKeyedPostSender(w http.ResponseWriter, r *http.Request, msg *messages.StructuredMessage, agent *store.Agent) bool {
+func (s *Server) decideKeyedPostSender(w http.ResponseWriter, r *http.Request, threadID string, agent *store.Agent) bool {
 	ctx := r.Context()
 	authKind, authID := authenticatedSender(ctx)
 	_, kind, _, err := messaging.DeriveConversationKey(messaging.KeyInputs{
-		ThreadID:      msg.ThreadID,
+		ThreadID:      threadID,
 		ProjectID:     agent.ProjectID,
 		SenderKind:    authKind,
 		SenderID:      authID,
@@ -5480,10 +5500,10 @@ func (s *Server) decideKeyedPostSender(w http.ResponseWriter, r *http.Request, m
 		// unreachable through the ent store, where project_id is a
 		// required edge of the agent schema. Such a thread post is refused
 		// for every sender kind, without evaluating the empty project. Any
-		// other failure is a direct key (a dm: thread_id, or the sender and
-		// recipient pair), which is not a post into a project's
-		// conversation and is refused during conversation resolution.
-		if msg.ThreadID != "" && !strings.HasPrefix(msg.ThreadID, "dm:") {
+		// other failure is a direct key (the sender and recipient pair),
+		// which is not a post into a project's conversation and is refused
+		// during conversation resolution.
+		if threadID != "" && !strings.HasPrefix(threadID, "dm:") {
 			s.refuseKeyedPostAsNotFound(w, r, agent.ProjectID, "thread post: conversation key not derived")
 			return false
 		}

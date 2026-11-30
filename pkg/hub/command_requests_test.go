@@ -1890,8 +1890,8 @@ func TestCommandRequests_ConversationApproverAndPendingCap(t *testing.T) {
 		},
 	})
 	f.srv.SetMessageBrokerProxy(nil)
-	assert.Equal(t, http.StatusBadRequest, rrSpoofDMThread.Code, "dm: thread_id on group conversation must be refused at send: %s", rrSpoofDMThread.Body.String())
-	assert.Contains(t, rrSpoofDMThread.Body.String(), "dm:", "expected dm: thread_id refusal, got: %s", rrSpoofDMThread.Body.String())
+	assert.Equal(t, http.StatusBadRequest, rrSpoofDMThread.Code, "legacy thread_id/channel on group conversation must be refused at send: %s", rrSpoofDMThread.Body.String())
+	assert.Contains(t, rrSpoofDMThread.Body.String(), ErrCodeLegacyMessageField, "expected legacy_message_field refusal, got: %s", rrSpoofDMThread.Body.String())
 
 	// 4. Conversation target with human participant Alice as --approver -> 200.
 	rrConvOK := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", OutboundMessageRequest{

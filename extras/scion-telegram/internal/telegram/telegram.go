@@ -151,18 +151,19 @@ func telegramInboundConversation(msg *messages.StructuredMessage) plugin.Inbound
 	if msg == nil {
 		return plugin.InboundConversation{}
 	}
-	conv := plugin.InboundConversation{
-		Surface:   "telegram",
-		LegacyRef: msg.ThreadID,
-	}
-	if msg.ThreadID == "" {
-		return conv
-	}
-	var chatID string
+	var chatID, threadID string
 	if msg.Metadata != nil {
 		chatID = msg.Metadata["telegram_chat_id"]
+		threadID = msg.Metadata["telegram_thread_id"]
 	}
-	conv.ExternalRef = msg.ThreadID
+	conv := plugin.InboundConversation{
+		Surface:   "telegram",
+		LegacyRef: threadID,
+	}
+	if threadID == "" {
+		return conv
+	}
+	conv.ExternalRef = threadID
 	conv.ParentRef = chatID
 	return conv
 }

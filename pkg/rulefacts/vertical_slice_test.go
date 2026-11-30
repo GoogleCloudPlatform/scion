@@ -32,7 +32,7 @@ import (
 // TestVerticalSlice_EventKind exercises the R1 vertical slice (contract v1 §8):
 // event kind end-to-end through FromMessage -> Project(policy_a2a) and
 // Project(trigger_chat) -> Declarations -> celengine compile & eval, and checks
-// parity with messaging.MapLegacyEnvelope.
+// parity with messaging.EnvelopeFromStructured.
 func TestVerticalSlice_EventKind(t *testing.T) {
 	fixedTime := time.Date(2026, 11, 28, 19, 0, 0, 0, time.UTC)
 
@@ -76,7 +76,7 @@ func TestVerticalSlice_EventKind(t *testing.T) {
 		Event: rawEvent,
 	}
 
-	mapped, _, err := messaging.MapLegacyEnvelope(legacy, messaging.PersistedIdentity{MessageID: "msg-001"})
+	mapped, _, err := messaging.EnvelopeFromStructured(legacy, messaging.PersistedIdentity{MessageID: "msg-001"})
 	require.NoError(t, err)
 
 	recipient := rulefacts.EndFromAgentWithLookup(
@@ -127,7 +127,7 @@ func TestVerticalSlice_EventKind(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	// Parity with MapLegacyEnvelope.
+	// Parity with EnvelopeFromStructured.
 	assert.Equal(t, rulefacts.MessageKind(mapped.Kind), facts.Message.Kind)
 	assert.Equal(t, rulefacts.OriginTrigger, facts.Message.Origin)
 	require.NotNil(t, facts.Message.Event)

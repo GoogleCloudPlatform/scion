@@ -536,7 +536,6 @@ func TestVisitorMessaging_RequestFieldsLimited(t *testing.T) {
 		assert.Equal(t, field, resp.Error.Details["field"], field)
 	}
 	for field, body := range map[string]interface{}{
-		"plain":                            map[string]interface{}{"message": "hi", "plain": true},
 		"interrupt":                        map[string]interface{}{"message": "hi", "interrupt": true},
 		"wake":                             map[string]interface{}{"message": "hi", "wake": true},
 		"notify":                           map[string]interface{}{"message": "hi", "notify": true},
@@ -547,26 +546,33 @@ func TestVisitorMessaging_RequestFieldsLimited(t *testing.T) {
 		"structured_message.urgent":        structured(func(sm *messages.StructuredMessage) { sm.Urgent = true }),
 		"structured_message.status":        structured(func(sm *messages.StructuredMessage) { sm.Status = "done" }),
 		"structured_message.recipient_id":  structured(func(sm *messages.StructuredMessage) { sm.RecipientID = tid("some-recipient") }),
-		"structured_message.recipients":    structured(func(sm *messages.StructuredMessage) { sm.Recipients = "agent:helper,agent:sealed" }),
 		"structured_message.broadcasted":   structured(func(sm *messages.StructuredMessage) { sm.Broadcasted = true }),
-		"structured_message.observer_only": structured(func(sm *messages.StructuredMessage) { sm.ObserverOnly = true }),
-		"structured_message.plain":         structured(func(sm *messages.StructuredMessage) { sm.Plain = true }),
 		"structured_message.type":          structured(func(sm *messages.StructuredMessage) { sm.Type = messages.TypeSystem }),
 		"structured_message.attachments":   structured(func(sm *messages.StructuredMessage) { sm.Attachments = []string{"gs://bucket/file"} }),
 		"structured_message.metadata":      structured(func(sm *messages.StructuredMessage) { sm.Metadata = map[string]string{"k": "v"} }),
 		"structured_message.recipient":     structured(func(sm *messages.StructuredMessage) { sm.Recipient = "group[agent:helper,agent:sealed]" }),
-		"structured_message.channel":       structured(func(sm *messages.StructuredMessage) { sm.Channel = "web" }),
 		"structured_message.delivery_text": structured(func(sm *messages.StructuredMessage) { sm.DeliveryText = "spoofed" }),
-		"structured_message.thread_id":     structured(func(sm *messages.StructuredMessage) { sm.ThreadID = ownDM }),
 		"structured_message.conversation_id": structured(func(sm *messages.StructuredMessage) {
 			sm.ConversationID = tid("some-conversation")
 		}),
 	} {
 		assertRefused(field, body)
 	}
-	// Any other thread ID is refused the same way.
-	assertRefused("structured_message.thread_id",
-		structured(func(sm *messages.StructuredMessage) { sm.ThreadID = "my-thread" }))
+	// Retired legacy wire fields are also refused with 400 legacy_message_field before dispatch.
+	for name, body := range map[string]interface{}{
+		"plain":                            map[string]interface{}{"message": "hi", "plain": true},
+		"structured_message.plain":         map[string]interface{}{"structured_message": map[string]interface{}{"msg": "hi", "type": messages.TypeInstruction, "plain": true}},
+		"structured_message.observer_only": map[string]interface{}{"structured_message": map[string]interface{}{"msg": "hi", "type": messages.TypeInstruction, "observer_only": true}},
+		"structured_message.channel":       map[string]interface{}{"structured_message": map[string]interface{}{"msg": "hi", "type": messages.TypeInstruction, "channel": "web"}},
+		"structured_message.thread_id":     map[string]interface{}{"structured_message": map[string]interface{}{"msg": "hi", "type": messages.TypeInstruction, "thread_id": ownDM}},
+		"structured_message.thread_id_any": map[string]interface{}{"structured_message": map[string]interface{}{"msg": "hi", "type": messages.TypeInstruction, "thread_id": "my-thread"}},
+	} {
+		rec := f.do(t, token, http.MethodPost, f.projectMessagePath(f.agent.Slug), body)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", name, rec.Body.String())
+		var resp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, ErrCodeLegacyMessageField, resp.Error.Code, name)
+	}
 	assert.Empty(t, f.dispatcher.getCalls(), "no refused request is dispatched")
 
 	const clientTimestamp = "2001-02-03T04:05:06Z"

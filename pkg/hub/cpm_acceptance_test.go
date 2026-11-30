@@ -574,7 +574,7 @@ func TestCPMAcceptance_AC3_MessageLength_ExceedsStructured(t *testing.T) {
 	rr := accPostMessage(t, f,
 		accAgentIdentity(f.hubAgentA.ID, f.projectA, f.hubAgentA.Ancestry),
 		f.projectAgentA, longMsg, false)
-	// The structured message path validates via ValidateLegacyMessage.
+	// The structured message path validates via ValidateStructured.
 	assert.NotEqual(t, http.StatusOK, rr.Code, "overlength message via structured path should be denied")
 }
 

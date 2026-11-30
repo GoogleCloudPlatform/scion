@@ -6835,6 +6835,11 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, a
 			rawInputRemovedReplacement, rawTombstonePreAuthMaxBodyBytes, "structured_message") {
 			return
 		}
+		if GetBrokerIdentityFromContext(r.Context()) == nil {
+			if s.rejectLegacyMessageFields(w, r, legacyPolicyAgentMessage, rawTombstonePreAuthMaxBodyBytes) {
+				return
+			}
+		}
 
 		allowed, reason, decision := s.authorizeAgentMessage(r.Context(), identity, targetAgent, isSystemPlane)
 		messaging.RecordStep(r.Context(), "message_authorized")

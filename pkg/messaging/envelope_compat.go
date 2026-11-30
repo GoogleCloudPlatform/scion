@@ -194,11 +194,11 @@ type PersistedIdentity struct {
 	ReplyToID string // a real reply target; "" means OMIT
 }
 
-// MapLegacyEnvelope converts a legacy StructuredMessage into the new Message
+// EnvelopeFromStructured converts a legacy StructuredMessage into the new Message
 // and Addressee types. The ident parameter supplies real identifiers from the
 // persisted message row; empty strings are treated as absent and the
 // corresponding fields are omitted rather than fabricated.
-func MapLegacyEnvelope(old *messages.StructuredMessage, ident PersistedIdentity) (*Message, []Addressee, error) {
+func EnvelopeFromStructured(old *messages.StructuredMessage, ident PersistedIdentity) (*Message, []Addressee, error) {
 	if old == nil {
 		return nil, nil, fmt.Errorf("cannot convert nil StructuredMessage")
 	}

@@ -87,7 +87,7 @@ type RenderDeliveryInput struct {
 //
 // Invariants:
 //   - Never fabricates an identifier. PersistedIdentity carries the real
-//     message ID into MapLegacyEnvelope so that both the Message and its
+//     message ID into EnvelopeFromStructured so that both the Message and its
 //     Addressees share the same genuine identity from the persisted row.
 //   - reply_to is omitted when PersistedIdentity.ReplyToID is empty. In
 //     this phase no genuine reply target exists yet; absent is correct.
@@ -104,16 +104,16 @@ func RenderDeliveryText(in RenderDeliveryInput) string {
 		return appendPlanLines(AppendArtifactFetchHints(in.Msg.Msg, in.Msg.Metadata), in.Plan, true)
 	}
 
-	// Pass the real persisted identity into MapLegacyEnvelope so the
+	// Pass the real persisted identity into EnvelopeFromStructured so the
 	// message ID reaches both the Message and its Addressees structurally,
 	// rather than overriding after the fact (which left addressees carrying
 	// the fabricated ID while the message carried the real one).
-	msg, addrs, err := MapLegacyEnvelope(in.Msg, PersistedIdentity{
+	msg, addrs, err := EnvelopeFromStructured(in.Msg, PersistedIdentity{
 		MessageID: in.MessageID,
 		ReplyToID: in.ReplyToID,
 	})
 	if err != nil {
-		// MapLegacyEnvelope only fails on nil input, which we checked.
+		// EnvelopeFromStructured only fails on nil input, which we checked.
 		return in.Msg.Msg
 	}
 
@@ -150,7 +150,7 @@ func RenderDeliveryText(in RenderDeliveryInput) string {
 	}
 
 	// If caller supplied explicit CoAddressees (mention routing), use
-	// those instead of the legacy-inferred addrs from MapLegacyEnvelope.
+	// those instead of the legacy-inferred addrs from EnvelopeFromStructured.
 	if len(in.CoAddressees) > 0 {
 		addrs = in.CoAddressees
 	}

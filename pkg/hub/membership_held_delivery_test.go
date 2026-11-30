@@ -139,7 +139,8 @@ func TestHeldTargetDelivery_BrokerInbound(t *testing.T) {
 	holdAgentFor(t, s, agent.ID, project.ID, user.ID)
 
 	payload := inboundMessageRequest{
-		Topic: "scion.project." + project.ID + ".agent." + agent.Slug + ".messages",
+		Surface: "discord",
+		Topic:   "scion.project." + project.ID + ".agent." + agent.Slug + ".messages",
 		Message: &messages.StructuredMessage{
 			Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339), Channel: "discord",
 			Sender: "user:" + user.Email, Recipient: "agent:" + agent.Slug, Msg: "hello", Type: messages.TypeInstruction,

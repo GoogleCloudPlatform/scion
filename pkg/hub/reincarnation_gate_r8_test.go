@@ -59,7 +59,7 @@ func outboundSendA258(t *testing.T, srv *Server, sender *store.Agent, recipientI
 	}
 	if threadID != "" {
 		body["thread_id"] = threadID
-		body["channel"] = "web" // ValidateLegacyMessage requires a channel when thread_id is set.
+		body["channel"] = "web" // ValidateStructured requires a channel when thread_id is set.
 	}
 	bodyBytes, err := json.Marshal(body)
 	require.NoError(t, err)
@@ -94,7 +94,7 @@ func outboundSendA259ConvRef(t *testing.T, srv *Server, sender *store.Agent, con
 
 // setupA258Broker wires a minimal MessageBrokerProxy with "web" registered as
 // a valid channel, mirroring TestDEF158_AC7_OriginalValidation_StillRejects.
-// ValidateLegacyMessage requires a non-empty Channel whenever ThreadID is
+// ValidateStructured requires a non-empty Channel whenever ThreadID is
 // set, and validateChannelRegistered requires a real broker for any
 // non-empty channel — deliverySetup's bare fixture has neither, so any
 // ThreadID-carrying request needs this to reach the recipient_id validation
@@ -221,7 +221,8 @@ func TestHandleAgentOutboundMessage_A258_R1_ThreadIDVariant_AgentUUID_Rejected(t
 
 	rec := outboundSendA258(t, srv, sender, target.ID, "", dmKey)
 
-	assertAddrUnknown(t, rec)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), ErrCodeLegacyMessageField)
 	assert.Empty(t, dispatcher.calls)
 
 	conv, convErr := s.GetConversationByExternalRef(ctx, "native", dmKey)
@@ -240,7 +241,8 @@ func TestHandleAgentOutboundMessage_A258_R1_ThreadIDVariant_NonexistentUUID_Reje
 
 	rec := outboundSendA258(t, srv, sender, ghostID, "", dmKey)
 
-	assertAddrUnknown(t, rec)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), ErrCodeLegacyMessageField)
 	assert.Empty(t, dispatcher.calls)
 
 	conv, convErr := s.GetConversationByExternalRef(ctx, "native", dmKey)
@@ -258,12 +260,15 @@ func TestHandleAgentOutboundMessage_A258_R1_ThreadIDVariant_RealUser_Allowed(t *
 	dmKey, err := messages.DMConversationKey("agent", sender.ID, "user", user.ID)
 	require.NoError(t, err)
 
-	rec := outboundSendA258(t, srv, sender, user.ID, "", dmKey)
+	// Under P5d, legacy thread_id/channel on outbound-message are rejected with 400;
+	// sending by RecipientID without legacy fields succeeds and registers participants.
+	recLegacy := outboundSendA258(t, srv, sender, user.ID, "", dmKey)
+	require.Equal(t, http.StatusBadRequest, recLegacy.Code, recLegacy.Body.String())
+	assert.Contains(t, recLegacy.Body.String(), ErrCodeLegacyMessageField)
+
+	rec := outboundSendA258(t, srv, sender, user.ID, "", "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	// The conversation is resolved (and participants registered) synchronously
-	// inside resolveOutboundRouting, before the broker publish — so this is
-	// safe to assert immediately without waiting on the async delivery path.
 	conv, convErr := s.GetConversationByExternalRef(ctx, "native", dmKey)
 	require.NoError(t, convErr)
 	require.NotNil(t, conv)

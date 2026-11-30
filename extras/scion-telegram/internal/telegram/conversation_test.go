@@ -98,7 +98,6 @@ func TestTelegramBrokerV2_Publish_ConversationRoutingAndFallback(t *testing.T) {
 		Msg:            "web user DM relayed by telegram",
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
-		ThreadID:       "dm:agent:a1:user:u1",
 		ConversationID: "conv-web-dm",
 		Conversation: &messages.Conversation{
 			Surface:     "native",
@@ -131,26 +130,6 @@ func TestTelegramBrokerV2_Publish_ConversationRoutingAndFallback(t *testing.T) {
 	require.NoError(t, err)
 	tgSrv.mu.Lock()
 	assert.Len(t, tgSrv.sentMessages, 3)
-	tgSrv.mu.Unlock()
-
-	// 4. Legacy fallback (older hub sends Channel/ThreadID/Metadata without Conversation).
-	err = b.Publish(context.Background(), topic, &messages.StructuredMessage{
-		Version:   messages.Version,
-		Sender:    "agent:coder",
-		Recipient: "user:alice",
-		Msg:       "legacy hub message",
-		Type:      messages.TypeInstruction,
-		Channel:   "telegram",
-		ThreadID:  "77",
-		Metadata: map[string]string{
-			"telegram_chat_id": "-100999888",
-		},
-	})
-	require.NoError(t, err)
-	tgSrv.mu.Lock()
-	require.Len(t, tgSrv.sentMessages, 4)
-	assert.Equal(t, int64(-100999888), tgSrv.sentMessages[3].ChatID)
-	assert.Equal(t, int64(77), tgSrv.sentMessages[3].MessageThreadID)
 	tgSrv.mu.Unlock()
 }
 
@@ -228,7 +207,6 @@ func TestTelegramBrokerV1_Publish_ConversationRoutingAndFallback(t *testing.T) {
 		Msg:       "v1 web DM relayed",
 		Type:      messages.TypeInstruction,
 		Channel:   "web",
-		ThreadID:  "dm:agent:a1:user:u1",
 		Conversation: &messages.Conversation{
 			Surface:     "native",
 			ExternalRef: "dm:agent:a1:user:u1",
@@ -289,9 +267,9 @@ func TestTelegramBroker_Inbound_SendsSurfaceExternalRefParentRef(t *testing.T) {
 		Recipient: "agent:coder",
 		Msg:       "hello from forum topic",
 		Type:      messages.TypeInstruction,
-		ThreadID:  "42",
 		Metadata: map[string]string{
-			"telegram_chat_id": "-100123456",
+			"telegram_chat_id":   "-100123456",
+			"telegram_thread_id": "42",
 		},
 	}
 	b2.deliverInbound("scion.project.p1.agent.coder.messages", threadedMsg)
@@ -386,7 +364,6 @@ func TestTelegramBroker_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		Msg:            "reply on telegram forum topic",
 		Type:           messages.TypeInstruction,
 		Channel:        "telegram",
-		ThreadID:       "-100123456:42",
 		ConversationID: "conv-tg-topic",
 		Conversation: &messages.Conversation{
 			Surface:     "telegram",
@@ -443,7 +420,6 @@ func TestTelegramBroker_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		Msg:            "dm reply via telegram",
 		Type:           messages.TypeInstruction,
 		Channel:        "telegram",
-		ThreadID:       "dm:agent:a1:user:u1",
 		ConversationID: "conv-dm-1",
 		Conversation:   nil,
 		Metadata: map[string]string{
@@ -751,7 +727,6 @@ func TestTelegramBrokerV2_Publish_HubEnrichedP5Contract(t *testing.T) {
 		Msg:            "dm reply ignoring stale thread_id",
 		Type:           messages.TypeInstruction,
 		Channel:        "telegram",
-		ThreadID:       "-100123456:42",
 		ConversationID: "conv-dm-alice",
 	}))
 
@@ -796,19 +771,5 @@ func TestTelegramBrokerV2_Publish_HubEnrichedP5Contract(t *testing.T) {
 	assert.Equal(t, int64(0), tgSrv.sentMessages[1].MessageThreadID)
 	assert.Equal(t, int64(-100123456), tgSrv.sentMessages[2].ChatID)
 	assert.Equal(t, int64(0), tgSrv.sentMessages[2].MessageThreadID)
-	tgSrv.mu.Unlock()
-
-	// 6. Pre-P5a hub (Conversation == nil, dm: ThreadID) for unmapped user must not broadcast.
-	require.NoError(t, b.Publish(ctx, "scion.project.p1.user.u2.messages", &messages.StructuredMessage{
-		Version:   messages.Version,
-		Sender:    "agent:coder",
-		Recipient: "user:bob@example.com",
-		Msg:       "pre-p5a dm for unmapped user",
-		Type:      messages.TypeInstruction,
-		Channel:   "telegram",
-		ThreadID:  dmKey,
-	}))
-	tgSrv.mu.Lock()
-	assert.Len(t, tgSrv.sentMessages, 3, "pre-P5a dm: ThreadID for unmapped user must not broadcast")
 	tgSrv.mu.Unlock()
 }

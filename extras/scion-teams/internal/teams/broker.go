@@ -993,13 +993,14 @@ func (b *TeamsBroker) handleMessage(ctx context.Context, activity *Activity) err
 
 	// Populate Channel on the structured message so the hub can correlate.
 	msg.Channel = "teams"
-
-	// Ensure ThreadID is set so the hub can route replies back to the
-	// correct Teams conversation.  resolveThreadID only sets it for
-	// thread replies (replyToId); for top-level messages we fall back to
-	// the normalized conversation ID, matching Discord's pattern.
-	if msg.ThreadID == "" {
-		msg.ThreadID = convID
+	if msg.Metadata == nil {
+		msg.Metadata = make(map[string]string)
+	}
+	if msg.Metadata["teams_conversation_id"] == "" && convID != "" {
+		msg.Metadata["teams_conversation_id"] = convID
+	}
+	if msg.Metadata["teams_reply_to_id"] == "" && convID != "" {
+		msg.Metadata["teams_legacy_ref"] = convID
 	}
 
 	topic := projectkeys.AgentTopic(link.ProjectID, agentSlug)

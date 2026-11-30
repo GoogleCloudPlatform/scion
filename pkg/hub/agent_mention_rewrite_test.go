@@ -318,7 +318,8 @@ func TestAgentMentionRewrite_BrokerInbound(t *testing.T) {
 			require.NoError(t, s.CreateAgent(ctx, agent))
 
 			body, err := json.Marshal(inboundMessageRequest{
-				Topic: "scion.project." + project.ID + ".agent." + agent.Slug + ".messages",
+				Topic:   "scion.project." + project.ID + ".agent." + agent.Slug + ".messages",
+				Surface: "discord",
 				Message: &messages.StructuredMessage{
 					Version:   messages.Version,
 					Timestamp: time.Now().UTC().Format(time.RFC3339),

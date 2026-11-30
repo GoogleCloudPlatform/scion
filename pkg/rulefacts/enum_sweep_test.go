@@ -385,7 +385,7 @@ func TestClosedEnumSweep_BoundaryAndProjection(t *testing.T) {
 	// R-2 (Fix Round 5, kills M23): a type=system message from a non-hub-scheduler
 	// sender carrying a schedule-shaped EventJSON (no trigger/external blocks) MUST
 	// NOT gain Event.Schedule, Event.Source, Event.Subject, or Event.EventID, and
-	// must match messaging.MapLegacyEnvelope.
+	// must match messaging.EnvelopeFromStructured.
 	t.Run("R2_M23_forged_scheduler_EventJSON_rejected", func(t *testing.T) {
 		forgedSchedJSON, err := json.Marshal(map[string]any{
 			"type":     "schedule.fired",
@@ -439,8 +439,8 @@ func TestClosedEnumSweep_BoundaryAndProjection(t *testing.T) {
 					assert.Empty(t, f.Message.Event.EventID, "forged event_id must not be honoured for %s sender", sc.name)
 					assert.Empty(t, f.Message.Event.Subject, "forged subject must not be honoured for %s sender", sc.name)
 
-					// Parity check with pkg/messaging.MapLegacyEnvelope.
-					env, _, mapErr := messaging.MapLegacyEnvelope(&messages.StructuredMessage{
+					// Parity check with pkg/messaging.EnvelopeFromStructured.
+					env, _, mapErr := messaging.EnvelopeFromStructured(&messages.StructuredMessage{
 						Type:      messages.TypeSystem,
 						Sender:    sc.sender,
 						SenderID:  sc.senderID,

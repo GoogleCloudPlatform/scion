@@ -177,7 +177,6 @@ func TestDeliverUserMessage_RoutedEnabled_CorrectPayload(t *testing.T) {
 	assert.Equal(t, "hello @beta what's up", p.Message.Msg, "body must be raw — mentions not stripped by adapter")
 	assert.Equal(t, "user:testuser@example.com", p.Message.Sender)
 	assert.Equal(t, "U-SENDER", p.Message.SenderID)
-	assert.Equal(t, "1726099200.000100", p.Message.ThreadID)
 	assert.Equal(t, "slack", p.Message.Channel)
 	assert.Equal(t, messages.TypeInstruction, p.Message.Type)
 	assert.Equal(t, "C-TEST", p.Message.Metadata["slack_channel_id"])

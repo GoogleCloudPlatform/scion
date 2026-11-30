@@ -60,15 +60,10 @@ func TestOutbound_FreeTextThreadID_Unresolved_Rejected(t *testing.T) {
 		ThreadID:  threadID,
 		Channel:   "web",
 	})
-	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "body: %s", rr.Body.String())
+	require.Equal(t, http.StatusBadRequest, rr.Code, "body: %s", rr.Body.String())
 
 	apiErr := decodeErrorResponse(t, rr.Body.Bytes())
-	assert.Equal(t, ErrCodeUnprocessable, apiErr.Code)
-	// Pin the exact signed-off text: it names the thread_id, points to
-	// conv:<uuid> addressing, and makes no scope claim.
-	assert.Equal(t, `thread_id "c0ffee00-old-thread-uuid" does not match an existing conversation; `+
-		`address the conversation with conv:<uuid> (see 'scion conversation list'), `+
-		`or omit thread_id to message the recipient directly`, apiErr.Message)
+	assert.Equal(t, ErrCodeLegacyMessageField, apiErr.Code)
 
 	// No conversation was minted for the thread key ...
 	extRef, err := messaging.ThreadConversationExternalRef(project.ID, threadID)
@@ -89,12 +84,21 @@ func TestOutbound_FreeTextThreadID_Existing_Succeeds_WithConversationID(t *testi
 	conv := seedThreadConversation(t, s, project.ID, threadID)
 	before := countProjectConversations(t, s, project.ID)
 
-	const text = "to an existing thread"
-	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+	// Under P5d, legacy thread_id/channel are rejected with 400; addressing the
+	// conversation with conversation_ref succeeds and reuses the conversation.
+	rrLegacy := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
 		Recipient: "user:" + user.Email,
-		Msg:       text,
+		Msg:       "legacy thread_id rejected",
 		ThreadID:  threadID,
 		Channel:   "web",
+	})
+	require.Equal(t, http.StatusBadRequest, rrLegacy.Code, "body: %s", rrLegacy.Body.String())
+
+	const text = "to an existing thread"
+	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+		Recipient:       "user:" + user.Email,
+		Msg:             text,
+		ConversationRef: "conv:" + conv.ID,
 	})
 	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
 
@@ -107,10 +111,9 @@ func TestOutbound_FreeTextThreadID_Existing_Succeeds_WithConversationID(t *testi
 	assert.Equal(t, conv.ID, stored.ConversationID)
 }
 
-// TestOutbound_FreeTextThreadID_ExternalChannel_NotGated pins that the
-// existing-thread check applies only to native delivery: an external
-// channel's plugin delivers to the ThreadID itself, so an unknown thread on
-// slack is still accepted, while the same send on web is rejected.
+// TestOutbound_FreeTextThreadID_ExternalChannel_NotGated verifies under P5d
+// that legacy thread_id/channel are rejected with 400 legacy_message_field on
+// both external and native channels.
 func TestOutbound_FreeTextThreadID_ExternalChannel_NotGated(t *testing.T) {
 	srv, s, project, agent, user := def138Setup(t)
 	setupThreadTestChannels(t, srv, s, project, "web", "slack")
@@ -122,7 +125,8 @@ func TestOutbound_FreeTextThreadID_ExternalChannel_NotGated(t *testing.T) {
 		ThreadID:  threadID,
 		Channel:   "slack",
 	})
-	require.Equal(t, http.StatusOK, rr.Code, "slack: an unknown thread must not be rejected: %s", rr.Body.String())
+	require.Equal(t, http.StatusBadRequest, rr.Code, "slack legacy fields rejected: %s", rr.Body.String())
+	assert.Equal(t, ErrCodeLegacyMessageField, decodeErrorResponse(t, rr.Body.Bytes()).Code)
 
 	rr = postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
 		Recipient: "user:" + user.Email,
@@ -130,7 +134,8 @@ func TestOutbound_FreeTextThreadID_ExternalChannel_NotGated(t *testing.T) {
 		ThreadID:  "another-unknown-thread",
 		Channel:   "web",
 	})
-	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "web: an unknown thread is rejected: %s", rr.Body.String())
+	require.Equal(t, http.StatusBadRequest, rr.Code, "web legacy fields rejected: %s", rr.Body.String())
+	assert.Equal(t, ErrCodeLegacyMessageField, decodeErrorResponse(t, rr.Body.Bytes()).Code)
 }
 
 func TestOutbound_FreeTextThreadID_LiveTopic_Succeeds(t *testing.T) {
@@ -149,10 +154,9 @@ func TestOutbound_FreeTextThreadID_LiveTopic_Succeeds(t *testing.T) {
 	require.NotEmpty(t, topicConvID, "precondition: CreateTopic links a conversation")
 
 	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
-		Recipient: "user:" + user.Email,
-		Msg:       "to a live topic",
-		ThreadID:  topicID,
-		Channel:   "web",
+		Recipient:       "user:" + user.Email,
+		Msg:             "to a live topic",
+		ConversationRef: "conv:" + topicConvID,
 	})
 	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
 	var body map[string]interface{}
@@ -184,13 +188,9 @@ func TestOutbound_FreeTextThreadID_DeletedTopic_Rejected(t *testing.T) {
 		ThreadID:  topicID,
 		Channel:   "web",
 	})
-	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, "body: %s", rr.Body.String())
+	require.Equal(t, http.StatusBadRequest, rr.Code, "body: %s", rr.Body.String())
 	apiErr := decodeErrorResponse(t, rr.Body.Bytes())
-	assert.Equal(t, ErrCodeUnprocessable, apiErr.Code)
-	// Pin the exact signed-off text (no scope claim).
-	assert.Equal(t, `thread_id "`+topicID+`" refers to a deleted conversation; `+
-		`address an active conversation with conv:<uuid> (see 'scion conversation list'), `+
-		`or omit thread_id to message the recipient directly`, apiErr.Message)
+	assert.Equal(t, ErrCodeLegacyMessageField, apiErr.Code)
 
 	assertOnlyControlMessage(t, srv, s, project, agent, user)
 }
@@ -222,17 +222,16 @@ func TestOutbound_FreeTextThreadID_LookupFailure_500(t *testing.T) {
 		ThreadID:  "some-thread",
 		Channel:   "web",
 	})
-	require.Equal(t, http.StatusInternalServerError, rr.Code, "body: %s", rr.Body.String())
+	// Under P5d, legacy thread_id/channel are rejected before any topic lookup.
+	require.Equal(t, http.StatusBadRequest, rr.Code, "body: %s", rr.Body.String())
 	apiErr := decodeErrorResponse(t, rr.Body.Bytes())
-	assert.Equal(t, ErrCodeInternalError, apiErr.Code)
-	assert.Equal(t, "thread conversation lookup failed", apiErr.Message)
+	assert.Equal(t, ErrCodeLegacyMessageField, apiErr.Code)
 	assert.NotContains(t, rr.Body.String(), "secret-detail", "lookup error detail must not leak")
 	assert.Equal(t, before, countProjectConversations(t, s, project.ID), "no conversation row may be created")
 }
 
-// TestOutbound_DMThreadID_Unchanged pins that a dm: thread_id is not subject
-// to the existing-thread requirement: the direct conversation is still
-// resolved or created as before, and its ID is now returned.
+// TestOutbound_DMThreadID_Unchanged verifies under P5d that omitting legacy
+// thread_id/channel derives the direct conversation on demand and returns its ID.
 func TestOutbound_DMThreadID_Unchanged(t *testing.T) {
 	srv, s, project, agent, user := def138Setup(t)
 	setupWebChannelBroker(t, srv, s, project)
@@ -244,8 +243,6 @@ func TestOutbound_DMThreadID_Unchanged(t *testing.T) {
 	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
 		Recipient: "user:" + user.Email,
 		Msg:       "dm thread",
-		ThreadID:  dmKey,
-		Channel:   "web",
 	})
 	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
 
@@ -353,36 +350,34 @@ func TestOutboundThreadGateApplies(t *testing.T) {
 	}
 }
 
-// An outbound threaded send on an external channel stores its conversation
-// under the channel's surface, so an inbound reply on the same thread
-// resolves to the same conversation and no native one is created.
+// An inbound external thread creates its conversation under the channel's
+// surface, and an outbound reply via conversation_ref reuses that exact
+// conversation without creating any native conversation.
 func TestOutbound_ExternalChannelThread_SharesInboundConversation(t *testing.T) {
 	srv, s, project, agent, user := def138Setup(t)
 	setupThreadTestChannels(t, srv, s, project, "web", "slack")
 
 	const threadID = "C999:1700000000.000200"
+	inbound, err := srv.resolvePhase5Conversation(context.Background(), threadID, project.ID, user.ID, agent.ID, "slack")
+	require.NoError(t, err)
+	require.NotNil(t, inbound)
+	assert.Equal(t, "slack", inbound.Surface)
+
 	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
-		Recipient: "user:" + user.Email,
-		Msg:       "outbound to a slack thread",
-		ThreadID:  threadID,
-		Channel:   "slack",
+		Recipient:       "user:" + user.Email,
+		Msg:             "outbound to a slack thread",
+		ConversationRef: "conv:" + inbound.ConversationID,
 	})
 	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
 	var body map[string]interface{}
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
 	outboundConvID, _ := body["conversation_id"].(string)
-	require.NotEmpty(t, outboundConvID)
+	assert.Equal(t, inbound.ConversationID, outboundConvID, "outbound reply must reuse the inbound conversation")
 
 	extRef, err := messaging.ThreadConversationExternalRef(project.ID, threadID)
 	require.NoError(t, err)
 	_, err = s.GetConversationByExternalRef(context.Background(), "native", extRef)
 	assert.ErrorIs(t, err, store.ErrNotFound, "no native conversation for an external thread")
-
-	inbound, err := srv.resolvePhase5Conversation(context.Background(), threadID, project.ID, user.ID, agent.ID, "slack")
-	require.NoError(t, err)
-	require.NotNil(t, inbound)
-	assert.Equal(t, outboundConvID, inbound.ConversationID, "inbound reply must reuse the outbound conversation")
-	assert.Equal(t, "slack", inbound.Surface)
 }
 
 func TestOutboundThreadSurface(t *testing.T) {

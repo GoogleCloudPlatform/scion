@@ -296,11 +296,12 @@ func TestAgentOutboundBrokerFallback_StampsTopicAndDMWatermarks(t *testing.T) {
 	f.srv.events = recordingWatermarkEvents{EventPublisher: f.srv.events, rec: rec}
 
 	// 1. Space topic message through !persisting broker fallback.
+	topicConvID, err := f.wcs.GetTopicConversationID(ctx, f.topicA)
+	require.NoError(t, err)
 	rrTopic := sendAgentOutboundJSON(t, f.srv, f.aa, OutboundMessageRequest{
-		Recipient: "user:" + f.ua.Email,
-		Msg:       "hello from broker fallback topic",
-		Channel:   "web",
-		ThreadID:  f.topicA,
+		Recipient:       "user:" + f.ua.Email,
+		Msg:             "hello from broker fallback topic",
+		ConversationRef: "conv:" + topicConvID,
 	})
 	require.Equal(t, http.StatusOK, rrTopic.Code, rrTopic.Body.String())
 	topicMsgID := decodeOutboundMessageID(t, rrTopic)

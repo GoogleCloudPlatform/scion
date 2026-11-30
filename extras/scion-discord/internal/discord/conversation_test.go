@@ -106,22 +106,8 @@ func TestDiscordBroker_Publish_ConversationRoutingAndFallback(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Len(t, sentChannelIDs(f.transport), 2)
-
-	// 4. Legacy fallback (older hub sends Channel/ThreadID without Conversation).
-	err = f.broker.Publish(context.Background(), topic, &messages.StructuredMessage{
-		Version:   messages.Version,
-		Sender:    "agent:coder",
-		Recipient: "user:" + dmTestEmail,
-		Msg:       "legacy hub message",
-		Type:      messages.TypeInstruction,
-		Channel:   "discord",
-		ThreadID:  "666666666666666666",
-	})
-	require.NoError(t, err)
 	got := sentChannelIDs(f.transport)
-	require.Len(t, got, 3)
 	assert.Equal(t, "555555555555555555", got[0])
-	assert.Equal(t, "666666666666666666", got[2])
 }
 
 func TestDiscordBroker_Inbound_SendsSurfaceExternalRefParentRef(t *testing.T) {
@@ -166,7 +152,6 @@ func TestDiscordBroker_Inbound_SendsSurfaceExternalRefParentRef(t *testing.T) {
 		Msg:       "hello from thread",
 		Type:      messages.TypeInstruction,
 		Channel:   "discord",
-		ThreadID:  "777777777777777777",
 		Metadata: map[string]string{
 			"discord_channel_id": "777777777777777777",
 		},
@@ -211,7 +196,6 @@ func TestDiscordBroker_Inbound_SendsSurfaceExternalRefParentRef(t *testing.T) {
 		Msg:       "hello from channel",
 		Type:      messages.TypeInstruction,
 		Channel:   "discord",
-		ThreadID:  "200000000000000001",
 		Metadata: map[string]string{
 			"discord_channel_id": "200000000000000001",
 		},
@@ -276,7 +260,6 @@ func TestDiscordBroker_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		Msg:            "reply on discord thread",
 		Type:           messages.TypeInstruction,
 		Channel:        "discord",
-		ThreadID:       "777777777777777777",
 		ConversationID: "conv-discord-thread",
 		Conversation: &messages.Conversation{
 			Surface:     "discord",
@@ -435,7 +418,6 @@ func TestDiscordBroker_Publish_HubEnrichedDirectConversationNeverBroadcasts(t *t
 			Msg:            "private dm without stored channel",
 			Type:           messages.TypeInstruction,
 			Channel:        "discord",
-			ThreadID:       dmKey,
 			ConversationID: "conv-dm-user",
 		})
 		require.NoError(t, err)
@@ -464,7 +446,6 @@ func TestDiscordBroker_Publish_HubEnrichedDirectConversationNeverBroadcasts(t *t
 			Msg:            "private dm with stored channel",
 			Type:           messages.TypeInstruction,
 			Channel:        "discord",
-			ThreadID:       dmKey,
 			ConversationID: "conv-dm-user",
 		})
 		require.NoError(t, err)
@@ -485,7 +466,6 @@ func TestDiscordBroker_Publish_HubEnrichedDirectConversationNeverBroadcasts(t *t
 			Msg:            "private dm to unlinked user",
 			Type:           messages.TypeInstruction,
 			Channel:        "discord",
-			ThreadID:       dmKey,
 			ConversationID: "conv-dm-user",
 		})
 		require.Error(t, err)
@@ -538,7 +518,6 @@ func TestDiscordBroker_Publish_HubEnrichedDirectConversationNeverBroadcasts(t *t
 			Msg:            "dm with stale snowflake thread_id",
 			Type:           messages.TypeInstruction,
 			Channel:        "discord",
-			ThreadID:       "777777777777777777",
 			ConversationID: "conv-dm-user",
 		})
 		require.NoError(t, err)

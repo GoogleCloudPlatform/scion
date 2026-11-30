@@ -510,7 +510,8 @@ func TestShellAgentBrokerInboundRefused(t *testing.T) {
 
 	// 1. Direct broker inbound -> 422 agent_not_messageable.
 	rec := postBroker("/api/v1/broker/inbound", inboundMessageRequest{
-		Topic: "scion.project." + project.ID + ".agent." + shellAgent.Slug + ".messages",
+		Surface: "slack",
+		Topic:   "scion.project." + project.ID + ".agent." + shellAgent.Slug + ".messages",
 		Message: &messages.StructuredMessage{
 			Version:   messages.Version,
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -526,6 +527,7 @@ func TestShellAgentBrokerInboundRefused(t *testing.T) {
 
 	// 2. Routed broker inbound -> recipient status "not_messageable".
 	rec = postBroker("/api/v1/broker/inbound/routed", routedInboundRequest{
+		Surface:      "slack",
 		ProjectID:    project.ID,
 		DefaultAgent: shellAgent.Slug,
 		Message: &messages.StructuredMessage{

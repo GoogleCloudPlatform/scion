@@ -4120,7 +4120,6 @@ func assertOnlyControlMessage(t *testing.T, srv *Server, s store.Store, project 
 	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
 		Recipient: "user:" + user.Email,
 		Msg:       control,
-		Channel:   "web",
 	})
 	require.Equal(t, http.StatusOK, rr.Code, "control send: %s", rr.Body.String())
 	waitForSenderMessage(t, s, agent.ID, control)
@@ -5921,6 +5920,13 @@ func (f *brokerAssocFixture) link(t *testing.T, broker *store.RuntimeBroker) {
 
 func (f def135Fixture) sendBrokerInbound(t *testing.T, msg *messages.StructuredMessage, surface, externalRef, parentRef string) *httptest.ResponseRecorder {
 	t.Helper()
+	if surface == "" {
+		if msg != nil && msg.Channel != "" && msg.Channel != "web" && msg.Channel != "native" {
+			surface = msg.Channel
+		} else {
+			surface = "slack"
+		}
+	}
 	payload := inboundMessageRequest{
 		Topic:       f.topic,
 		Message:     msg,
@@ -5942,6 +5948,13 @@ func (f def135Fixture) sendBrokerInbound(t *testing.T, msg *messages.StructuredM
 
 func (e routedTestEnv) doRoutedRequest(t *testing.T, req routedInboundRequest) *httptest.ResponseRecorder {
 	t.Helper()
+	if req.Surface == "" {
+		if req.Message != nil && req.Message.Channel != "" && req.Message.Channel != "web" && req.Message.Channel != "native" {
+			req.Surface = req.Message.Channel
+		} else {
+			req.Surface = "slack"
+		}
+	}
 	body, err := json.Marshal(req)
 	require.NoError(t, err)
 

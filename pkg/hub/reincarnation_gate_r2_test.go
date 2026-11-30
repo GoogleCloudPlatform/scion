@@ -144,7 +144,8 @@ func TestHandleBrokerInbound_F1_PersistFailureOnMigratingRecipientIs5xx(t *testi
 	srv.store = newCreateMessageFailStore(s)
 
 	reqBody := inboundMessageRequest{
-		Topic: "scion.project." + project.ID + ".agent." + target.Slug + ".messages",
+		Surface: "slack",
+		Topic:   "scion.project." + project.ID + ".agent." + target.Slug + ".messages",
 		Message: &messages.StructuredMessage{
 			Sender: "user:" + senderEmail, Recipient: "agent:" + target.Slug,
 			Msg: "hello from discord", Type: messages.TypeInstruction,

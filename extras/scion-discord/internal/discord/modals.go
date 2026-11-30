@@ -133,7 +133,6 @@ func HandleModalSubmit(
 			Version:   messages.Version,
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
 			Channel:   "discord",
-			ThreadID:  pending.ChannelID,
 			Sender:    onBehalfOf,
 			SenderID:  discordUserID,
 			Recipient: recipient,

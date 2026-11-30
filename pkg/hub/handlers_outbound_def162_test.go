@@ -308,11 +308,12 @@ func TestDEF162_AC9_AgentPrefixThreadID_NoMember(t *testing.T) {
 	}}))
 	rr := httptest.NewRecorder()
 	srv.handleAgentOutboundMessage(rr, req, agent.ID)
-	require.Equal(t, http.StatusOK, rr.Code, "agent-thread send must succeed: %s", rr.Body.String())
+	require.Equal(t, http.StatusBadRequest, rr.Code, "legacy agent-thread send must be rejected with 400: %s", rr.Body.String())
+	assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 
 	time.Sleep(def162Settle)
 	assert.False(t, isUserParticipant(t, s, threadConv.ID, human.ID),
-		"AC-9: an agent:-prefixed ThreadID must not record membership")
+		"AC-9: a rejected agent:-prefixed ThreadID must not record membership")
 	requireNoNotifications(t, s, human.ID)
 }
 
@@ -489,7 +490,7 @@ func TestDEF162_ReservedChannel_MentionMakesNoMember(t *testing.T) {
 		Channel:         eventbus.InProcessBusName,
 	})
 	require.Equal(t, http.StatusBadRequest, rr.Code, "body: %s", rr.Body.String())
-	require.Contains(t, rr.Body.String(), "reserved for internal use")
+	require.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 
 	time.Sleep(def162Settle)
 	assert.False(t, isUserParticipant(t, s, convID, human.ID),

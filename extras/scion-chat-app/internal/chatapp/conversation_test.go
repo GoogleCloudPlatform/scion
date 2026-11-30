@@ -119,7 +119,6 @@ func TestChatApp_PublishAndRelay_ConversationRoutingAndFallback(t *testing.T) {
 		Msg:            "web user DM",
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
-		ThreadID:       "dm:agent:a1:user:hub-user-1",
 		ConversationID: "conv-web-dm",
 		Conversation: &messages.Conversation{
 			Surface:     "native",
@@ -155,26 +154,6 @@ func TestChatApp_PublishAndRelay_ConversationRoutingAndFallback(t *testing.T) {
 	if len(fm.messages) != 3 {
 		t.Fatalf("expected a2a observer copy to be relayed, got %d total deliveries", len(fm.messages))
 	}
-
-	// 3. Legacy fallback (older hub sends Channel/ThreadID without Conversation).
-	err = broker.Publish(ctx, topic, &messages.StructuredMessage{
-		Version:     messages.Version,
-		Sender:      "agent:coder",
-		RecipientID: "hub-user-1",
-		Msg:         "legacy hub message",
-		Type:        messages.TypeInstruction,
-		Channel:     "gchat",
-		ThreadID:    "spaces/AAQAx/threads/thread-legacy",
-	})
-	if err != nil {
-		t.Fatalf("Publish (legacy fallback) failed: %v", err)
-	}
-	if len(fm.messages) != 4 {
-		t.Fatalf("expected 4 total deliveries after legacy fallback, got %d", len(fm.messages))
-	}
-	if fm.messages[3].ThreadID != "spaces/AAQAx/threads/thread-legacy" {
-		t.Errorf("expected legacy ThreadID spaces/AAQAx/threads/thread-legacy, got %q", fm.messages[3].ThreadID)
-	}
 }
 
 func TestChatApp_R3_PluginNameGoogleChatSingleGate(t *testing.T) {
@@ -209,7 +188,7 @@ func TestChatApp_R3_PluginNameGoogleChatSingleGate(t *testing.T) {
 
 	topic := "scion.project.project-abc.user.hub-user-1.messages"
 
-	// 1. Affinity reply carrying Channel:"googlechat" (routing key) must be relayed.
+	// 1. Affinity reply carrying Channel:"googlechat" (routing key) with Conversation must be relayed.
 	if err := broker.Publish(ctx, topic, &messages.StructuredMessage{
 		Version:     messages.Version,
 		Sender:      "agent:coder",
@@ -217,7 +196,11 @@ func TestChatApp_R3_PluginNameGoogleChatSingleGate(t *testing.T) {
 		Msg:         "affinity reply on googlechat",
 		Type:        messages.TypeInstruction,
 		Channel:     "googlechat",
-		ThreadID:    "spaces/AAQAx/threads/t1",
+		Conversation: &messages.Conversation{
+			Surface:     "gchat",
+			ExternalRef: "spaces/AAQAx/threads/t1",
+			Kind:        "group",
+		},
 	}); err != nil {
 		t.Fatalf("Publish(Channel=googlechat): %v", err)
 	}
@@ -406,7 +389,6 @@ func TestChatApp_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		Msg:            "reply in existing gchat thread",
 		Type:           messages.TypeInstruction,
 		Channel:        "googlechat",
-		ThreadID:       "spaces/AAQAx/threads/t-existing",
 		ConversationID: "conv-native-gchat-thread",
 	}); err != nil {
 		t.Fatalf("Publish(existing native-surface gchat thread): %v", err)
@@ -436,7 +418,6 @@ func TestChatApp_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		Msg:            "dm reply via web",
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
-		ThreadID:       dmKey,
 		ConversationID: "conv-dm-1",
 	}); err != nil {
 		t.Fatalf("Publish(web DM): %v", err)
@@ -469,18 +450,22 @@ func TestChatApp_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		t.Fatalf("Publish(a2a observer DM): %v", err)
 	}
 
-	// 6. Pre-P5a hub (Conversation == nil) DM with dm: ThreadID posts unthreaded.
+	// 6. Unlinked-space thread ref is refused by link-prefix check (posts unthreaded).
 	if err := broker.Publish(ctx, "scion.project.project-abc.user.hub-user-1.messages", &messages.StructuredMessage{
 		Version:     messages.Version,
 		Sender:      "agent:coder",
 		Recipient:   "user:alice@example.com",
 		RecipientID: "hub-user-1",
-		Msg:         "pre-p5a dm reply",
+		Msg:         "mismatched space thread ref",
 		Type:        messages.TypeInstruction,
-		Channel:     "web",
-		ThreadID:    dmKey,
+		Channel:     "googlechat",
+		Conversation: &messages.Conversation{
+			Surface:     "gchat",
+			ExternalRef: "spaces/OTHER_UNLINKED/threads/t-foreign",
+			Kind:        "group",
+		},
 	}); err != nil {
-		t.Fatalf("Publish(pre-p5a DM): %v", err)
+		t.Fatalf("Publish(unlinked space thread ref): %v", err)
 	}
 
 	if len(fm.messages) != 5 {
@@ -499,6 +484,6 @@ func TestChatApp_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		t.Errorf("msg 3 (a2a observer) expected card in spaces/AAQAx, got %+v", fm.messages[3])
 	}
 	if fm.messages[4].SpaceID != "spaces/AAQAx" || fm.messages[4].ThreadID != "" {
-		t.Errorf("msg 4 (pre-P5a DM) = (%q, %q), want unthreaded (spaces/AAQAx, \"\")", fm.messages[4].SpaceID, fm.messages[4].ThreadID)
+		t.Errorf("msg 4 (unlinked space ref) = (%q, %q), want unthreaded (spaces/AAQAx, \"\")", fm.messages[4].SpaceID, fm.messages[4].ThreadID)
 	}
 }

@@ -11,7 +11,7 @@
 #   - Known handler files contain authorizeAgentMessage (REQUIRED gates)
 #   - Any handlers_*.go file with dispatch calls also contains authorizeAgentMessage
 #     (fail-closed scan via glob, catches new files)
-#   - Known handler files contain ValidateLegacyMessage
+#   - Known handler files contain ValidateStructured
 #
 # It CANNOT detect a new dispatching function inside an already-covered file
 # that bypasses authorizeAgentMessage. That requires function-level AST
@@ -82,29 +82,29 @@ check_symbol_in_file \
     "authorizeAgentMessage in handlers_chat_v2.go (sendAgentRouted)"
 
 echo ""
-echo "--- Required gates (ValidateLegacyMessage — shape/content validation) ---"
+echo "--- Required gates (ValidateStructured — shape/content validation) ---"
 
-# V1-V3: ValidateLegacyMessage on all primary send paths (pre-attribution)
+# V1-V3: ValidateStructured on all primary send paths (pre-attribution)
 check_symbol_in_file \
     pkg/hub/handlers_agent_messaging.go \
-    ValidateLegacyMessage \
-    "ValidateLegacyMessage in handlers_agent_messaging.go"
+    ValidateStructured \
+    "ValidateStructured in handlers_agent_messaging.go"
 
 check_symbol_in_file \
     pkg/hub/handlers_broker_inbound.go \
-    ValidateLegacyMessage \
-    "ValidateLegacyMessage in handlers_broker_inbound.go"
+    ValidateStructured \
+    "ValidateStructured in handlers_broker_inbound.go"
 
 check_symbol_in_file \
     pkg/hub/handlers_chat_v2.go \
-    ValidateLegacyMessage \
-    "ValidateLegacyMessage in handlers_chat_v2.go"
+    ValidateStructured \
+    "ValidateStructured in handlers_chat_v2.go"
 
 echo ""
 echo "--- Required gates (ValidateAttributed — post-attribution validation) ---"
 
 # V4-V6: ValidateAttributed on all primary send paths (post-attribution).
-# DEF-41: the legacy validation split. ValidateLegacyMessage checks shape/content
+# DEF-41: the legacy validation split. ValidateStructured checks shape/content
 # before attribution; ValidateAttributed checks ConversationID after attribution
 # has set a real one. Both halves must be present on every path that attributes
 # a conversation — removing either half while the gate watches only the other

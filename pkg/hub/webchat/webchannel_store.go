@@ -1736,15 +1736,15 @@ SELECT COUNT(*)
 func (s *SqliteWebChatStore) TouchTopicActivity(ctx context.Context, topicID, messageID string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if messageID != "" {
-		const q = `UPDATE webchat_topic SET last_message_id = ?, last_activity_at = ? WHERE id = ?`
-		_, err := s.db.ExecContext(ctx, q, messageID, now, topicID)
+		const q = `UPDATE webchat_topic SET last_message_id = ?, last_activity_at = ? WHERE id = ? OR conversation_id = ?`
+		_, err := s.db.ExecContext(ctx, q, messageID, now, topicID, topicID)
 		if err != nil {
 			return fmt.Errorf("webchat store: touch topic activity: %w", err)
 		}
 		return nil
 	}
-	const q = `UPDATE webchat_topic SET last_activity_at = ? WHERE id = ?`
-	_, err := s.db.ExecContext(ctx, q, now, topicID)
+	const q = `UPDATE webchat_topic SET last_activity_at = ? WHERE id = ? OR conversation_id = ?`
+	_, err := s.db.ExecContext(ctx, q, now, topicID, topicID)
 	if err != nil {
 		return fmt.Errorf("webchat store: touch topic activity: %w", err)
 	}

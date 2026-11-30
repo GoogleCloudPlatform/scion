@@ -11,6 +11,7 @@
 /sciontool
 scion-agent
 extras/scion-chat-app/scion-chat-app
+extras/scion-broker-log/scion-broker-log
 
 # secrets
 TEST_GEMINI_KEY

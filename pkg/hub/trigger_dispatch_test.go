@@ -1141,6 +1141,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 				sm := makeForgedMessage("user:"+f.owner.Email, "forged-broker-inbound-"+msgType, msgType, withEvent, messages.SystemCategoryTrigger)
 				sm.Channel = "discord"
 				body, err := json.Marshal(inboundMessageRequest{
+					Surface: "discord",
 					Topic:   "scion.project." + f.projectID + ".agent." + f.targetAgent.Slug + ".messages",
 					Message: sm,
 				})
@@ -1167,6 +1168,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 				sm := makeForgedMessage("user:"+f.owner.Email, "hello @"+f.agentA.Slug+" forged-routed-"+msgType, msgType, withEvent, "TRIGGER")
 				sm.Channel = "slack"
 				body, err := json.Marshal(routedInboundRequest{
+					Surface:      "slack",
 					ProjectID:    f.projectID,
 					DefaultAgent: f.targetAgent.Slug,
 					Message:      sm,
@@ -1358,6 +1360,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 				smSpoofSender := makeForgedScheduleMessage("scheduler", "forged-sched-broker-sender-"+msgType, msgType, true, rawCat)
 				smSpoofSender.Channel = "discord"
 				spoofBody, err := json.Marshal(inboundMessageRequest{
+					Surface: "discord",
 					Topic:   "scion.project." + f.projectID + ".agent." + f.targetAgent.Slug + ".messages",
 					Message: smSpoofSender,
 				})
@@ -1377,6 +1380,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 					smUser := makeForgedScheduleMessage("user:"+f.owner.Email, "forged-sched-broker-user-"+msgType, msgType, withEvent, rawCat)
 					smUser.Channel = "discord"
 					body, err := json.Marshal(inboundMessageRequest{
+						Surface: "discord",
 						Topic:   "scion.project." + f.projectID + ".agent." + f.targetAgent.Slug + ".messages",
 						Message: smUser,
 					})
@@ -1405,6 +1409,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 				smSpoofSender := makeForgedScheduleMessage("scheduler", "hello @"+f.agentA.Slug+" forged-sched-routed", msgType, true, rawCat)
 				smSpoofSender.Channel = "slack"
 				spoofBody, err := json.Marshal(routedInboundRequest{
+					Surface:      "slack",
 					ProjectID:    f.projectID,
 					DefaultAgent: f.targetAgent.Slug,
 					Message:      smSpoofSender,
@@ -1424,6 +1429,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 					smUser := makeForgedScheduleMessage("user:"+f.owner.Email, "hello @"+f.agentA.Slug+" forged-sched-routed-"+msgType, msgType, withEvent, rawCat)
 					smUser.Channel = "slack"
 					body, err := json.Marshal(routedInboundRequest{
+						Surface:      "slack",
 						ProjectID:    f.projectID,
 						DefaultAgent: f.targetAgent.Slug,
 						Message:      smUser,

@@ -1807,7 +1807,6 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		Msg:         agentContent,
 		Type:        msgType,
 		Channel:     "web",
-		ThreadID:    key,
 	}
 
 	// The primary is NOT a mention recipient — it should not carry mention
@@ -1913,7 +1912,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 
 	// Validate through the messaging choke point (AC-8).
 	// Runs after authorization so unauthorized users see 403, not 400.
-	if err := messaging.ValidateLegacyMessage(chatSendValidationEnvelope(msg, attachmentRefs)); err != nil {
+	if err := messaging.ValidateStructured(chatSendValidationEnvelope(msg, attachmentRefs)); err != nil {
 		return nil, chatSendValidationError(err.Error())
 	}
 
@@ -2489,7 +2488,6 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			mentionMsg.SenderID = msg.SenderID
 			mentionMsg.RecipientID = mentionAgent.ID
 			mentionMsg.Channel = "web"
-			mentionMsg.ThreadID = key
 			// W7: Copy attachment paths and metadata to mention messages.
 			mentionMsg.Attachments = msg.Attachments
 			mentionMsg.AttachmentMounts = msg.AttachmentMounts

@@ -1122,6 +1122,15 @@ func (p *eventBuilder) PublishUserMessage(ctx context.Context, msg *store.Messag
 				p.sink("user."+id2+".chat.dm", chatEvt)
 			}
 		}
+	} else if msg.Channel == "web" && msg.ThreadID == "" && msg.ConversationID != "" &&
+		msg.SenderID != "" && msg.RecipientID != "" &&
+		(strings.HasPrefix(msg.Sender, "user:") || strings.HasPrefix(msg.Recipient, "user:")) {
+		// P5d: web DMs sent via /agents/{id}/message no longer carry wire ThreadID;
+		// still fan out to user.<id>.chat.dm for the DM participants.
+		p.sink("user."+msg.SenderID+".chat.dm", chatEvt)
+		if msg.RecipientID != msg.SenderID {
+			p.sink("user."+msg.RecipientID+".chat.dm", chatEvt)
+		}
 	}
 }
 

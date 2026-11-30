@@ -671,7 +671,7 @@ func TestSendMessageViaConversation_ValidationBeforeSend(t *testing.T) {
 		Raw:   "@builder",
 	}
 
-	// Send an empty message body — ValidateLegacyMessage rejects this because
+	// Send an empty message body — ValidateStructured rejects this because
 	// "msg field is required" when there are no attachments.
 	err = sendMessageViaConversation(hubCtx, ref, "", false, false, nil)
 	require.Error(t, err, "empty message must fail validation")
@@ -801,7 +801,7 @@ func TestSendMessageViaConversation_EmailEmptyMsgBeforeSend(t *testing.T) {
 		Raw:   "@user@example.com",
 	}
 
-	// Empty message body with attachments — ValidateLegacyMessage waives
+	// Empty message body with attachments — ValidateStructured waives
 	// empty-body when attachments are present, and the outbound path now
 	// transmits them.
 	err = sendMessageViaConversation(hubCtx, ref, "", false, false, msgAttach)

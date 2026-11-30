@@ -284,8 +284,6 @@ func TestOutboundMessageRequest_JSONRoundTrip(t *testing.T) {
 		Type:            "instruction",
 		Urgent:          true,
 		Attachments:     []string{"/tmp/a.txt"},
-		Channel:         "web",
-		ThreadID:        "dm:agent:x:agent:y",
 		Metadata:        map[string]string{"k": "v"},
 		ConversationID:  "conv-1",
 		ConversationRef: "",

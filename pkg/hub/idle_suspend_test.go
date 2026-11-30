@@ -1734,7 +1734,8 @@ func TestIdleSuspend_NonAutoWakePathsWithActiveClaimAndPreClaimMark(t *testing.T
 			name: "broker_inbound",
 			run: func(t *testing.T, srv *Server, _ store.Store, u *store.User, _ *store.Agent, target *store.Agent) {
 				bodyBytes, err := json.Marshal(inboundMessageRequest{
-					Topic: "scion.project." + target.ProjectID + ".agent." + target.Slug + ".messages",
+					Surface: "slack",
+					Topic:   "scion.project." + target.ProjectID + ".agent." + target.Slug + ".messages",
 					Message: &messages.StructuredMessage{
 						Version:   messages.Version,
 						Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -1758,6 +1759,7 @@ func TestIdleSuspend_NonAutoWakePathsWithActiveClaimAndPreClaimMark(t *testing.T
 			name: "routed_inbound",
 			run: func(t *testing.T, srv *Server, _ store.Store, u *store.User, _ *store.Agent, target *store.Agent) {
 				reqPayload := &routedInboundRequest{
+					Surface:   "slack",
 					ProjectID: target.ProjectID,
 					Message: &messages.StructuredMessage{
 						Version:   messages.Version,

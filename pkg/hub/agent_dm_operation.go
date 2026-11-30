@@ -79,7 +79,7 @@ type AgentDMInput struct {
 
 	// Plain requests that the target agent's runtime receive the message
 	// body verbatim, submitted normally (Enter), with no envelope.
-	// Deprecated client flag (`scion message --plain`), still functional.
+	// Hub-set delivery option (from trigger/scheduled payloads and AgentDM).
 	Plain bool
 
 	// Type is the message type (e.g. "input-needed", "instruction").
@@ -705,7 +705,6 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		Urgent:               storeMsg.Urgent,
 		Attachments:          input.Attachments,
 		Channel:              input.Channel,
-		ThreadID:             input.ThreadID,
 		Metadata:             input.Metadata,
 		ConversationID:       input.ConversationID,
 		ConversationAsserted: input.Asserted,

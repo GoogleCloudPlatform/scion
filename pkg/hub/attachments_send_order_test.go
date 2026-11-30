@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -32,19 +33,29 @@ import (
 // (ptone/scion#4596): a refused sender gets the sender check's answer and
 // learns nothing about the ids.
 
-// TestAgentSend_DMKeyMismatchRefusedBeforeAttachmentIDs: a send whose DM
-// thread_id names another agent, carrying another user's upload id, gets
-// the ownership check's 400, never an attachment answer, and binds nothing.
+// TestAgentSend_DMKeyMismatchRefusedBeforeAttachmentIDs: a send carrying a
+// legacy DM thread_id alongside another user's upload id gets the 400
+// legacy_message_field refusal before attachment validation, never an
+// attachment answer, and binds nothing.
 func TestAgentSend_DMKeyMismatchRefusedBeforeAttachmentIDs(t *testing.T) {
 	f := newSendFixture(t)
 	foreign := f.uploadAs(t, f.ub, f.projB.ID, "bob.txt", "bob's bytes")
-	body := f.messageBody(f.target, "with another agent's dm key", []string{foreign})
-	body.StructuredMessage.ThreadID = dmKeyFor(t, "agent", f.sender.ID, "user", f.ua.ID)
-	body.StructuredMessage.Channel = "web"
+	body := map[string]interface{}{
+		"attachment_ids": []string{foreign},
+		"structured_message": map[string]interface{}{
+			"version":   messages.Version,
+			"sender":    "user:" + f.ua.Email,
+			"recipient": "agent:" + f.target.Slug,
+			"msg":       "with another agent's dm key",
+			"type":      messages.TypeInstruction,
+			"thread_id": dmKeyFor(t, "agent", f.sender.ID, "user", f.ua.ID),
+			"channel":   "web",
+		},
+	}
 
 	rec := doRequestAsUser(t, f.srv, f.ua, http.MethodPost, "/api/v1/agents/"+f.target.ID+"/message", body)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), "DM thread_id does not match the sender and recipient")
+	require.Contains(t, rec.Body.String(), ErrCodeLegacyMessageField)
 	require.NotContains(t, rec.Body.String(), "attachment")
 	f.requireUnbound(t, foreign)
 }
@@ -86,20 +97,28 @@ func TestAgentSend_ThreadPostByNonReaderRefusedBeforeAttachmentIDs(t *testing.T)
 }
 
 // TestAgentSend_AgentSenderDMKeyRefusedBeforeAttachmentIDs: an agent sender
-// naming a dm: thread_id (a DM key's second slot is always a user, so the
-// ownership check refuses any agent sender), with another principal's upload
-// id, gets the ownership check's 400, never an attachment answer, and binds
-// nothing.
+// carrying a legacy dm: thread_id alongside another principal's upload id gets
+// the 400 legacy_message_field refusal before attachment validation, never an
+// attachment answer, and binds nothing.
 func TestAgentSend_AgentSenderDMKeyRefusedBeforeAttachmentIDs(t *testing.T) {
 	f := newSendFixture(t)
 	foreign := f.uploadAs(t, f.ub, f.projB.ID, "bob.txt", "bob's bytes")
-	body := f.messageBody(f.target, "an agent naming a dm key", []string{foreign})
-	body.StructuredMessage.ThreadID = dmKeyFor(t, "agent", f.target.ID, "user", f.ua.ID)
-	body.StructuredMessage.Channel = "web"
+	body := map[string]interface{}{
+		"attachment_ids": []string{foreign},
+		"structured_message": map[string]interface{}{
+			"version":   messages.Version,
+			"sender":    "agent:" + f.sender.Slug,
+			"recipient": "agent:" + f.target.Slug,
+			"msg":       "an agent naming a dm key",
+			"type":      messages.TypeInstruction,
+			"thread_id": dmKeyFor(t, "agent", f.target.ID, "user", f.ua.ID),
+			"channel":   "web",
+		},
+	}
 
 	rec := f.agentRequest(t, f.sender, jsonRequest(t, "/api/v1/agents/"+f.target.ID+"/message", body))
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), "DM thread_id does not match the sender and recipient")
+	require.Contains(t, rec.Body.String(), ErrCodeLegacyMessageField)
 	require.NotContains(t, rec.Body.String(), "attachment")
 	f.requireUnbound(t, foreign)
 }

@@ -123,6 +123,7 @@ func directMessage(t *testing.T, recipientEmail, recipientID string) *messages.S
 	t.Helper()
 	key, err := messages.DMConversationKey("agent", dmTestAgentID, "user", dmTestUserID)
 	require.NoError(t, err)
+	_ = key
 	return &messages.StructuredMessage{
 		Version:     messages.Version,
 		Channel:     "discord",
@@ -132,7 +133,10 @@ func directMessage(t *testing.T, recipientEmail, recipientID string) *messages.S
 		RecipientID: recipientID,
 		Msg:         fmt.Sprintf("hello %d", time.Now().UnixNano()),
 		Type:        messages.TypeInstruction,
-		ThreadID:    key,
+		Conversation: &messages.Conversation{
+			Surface: "native",
+			Kind:    "direct",
+		},
 	}
 }
 
@@ -190,11 +194,15 @@ func TestPublish_DirectMessage_OpenDMChannelFails_ReturnsErrorAndSendsNothing(t 
 	assert.Empty(t, sentChannelIDs(f.transport))
 }
 
-// Control: a Discord channel ID in ThreadID is still used as-is.
+// Control: a Discord channel ID in Conversation.ExternalRef is still used as-is.
 func TestPublish_DiscordThreadID_StillRoutesDirectly(t *testing.T) {
 	f := newDMRouteFixture(t)
 	msg := directMessage(t, dmTestEmail, dmTestUserID)
-	msg.ThreadID = "600000000000000001"
+	msg.Conversation = &messages.Conversation{
+		Surface:     "discord",
+		ExternalRef: "600000000000000001",
+		Kind:        "group",
+	}
 
 	require.NoError(t, f.broker.Publish(context.Background(), dmTestTopic(), msg))
 
@@ -282,12 +290,15 @@ func TestPublish_DirectMessage_UsesLatestProjectChannel(t *testing.T) {
 	assert.Empty(t, f.dmCreateCalls())
 }
 
-// Any thread ID that is not a Discord ID is resolved through the
+// Any non-Discord conversation (native direct) is resolved through the
 // recipient, never sent to Discord as a channel ID.
 func TestPublish_NonDiscordThreadID_ResolvesThroughRecipient(t *testing.T) {
 	f := newDMRouteFixture(t)
 	msg := directMessage(t, dmTestEmail, dmTestUserID)
-	msg.ThreadID = "agent:" + dmTestAgentID
+	msg.Conversation = &messages.Conversation{
+		Surface: "native",
+		Kind:    "direct",
+	}
 
 	require.NoError(t, f.broker.Publish(context.Background(), dmTestTopic(), msg))
 

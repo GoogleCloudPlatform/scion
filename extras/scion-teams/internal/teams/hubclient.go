@@ -79,13 +79,22 @@ func teamsInboundConversation(msg *messages.StructuredMessage) plugin.InboundCon
 	if msg == nil {
 		return plugin.InboundConversation{}
 	}
-	ic := plugin.InboundConversation{
-		Surface:   "teams",
-		LegacyRef: msg.ThreadID,
-	}
-	var convID string
+	var convID, replyToID, legacyOverride string
 	if msg.Metadata != nil {
 		convID = msg.Metadata["teams_conversation_id"]
+		replyToID = msg.Metadata["teams_reply_to_id"]
+		legacyOverride = msg.Metadata["teams_legacy_ref"]
+	}
+	legacyRef := replyToID
+	if legacyRef == "" {
+		legacyRef = legacyOverride
+	}
+	if legacyRef == "" {
+		legacyRef = convID
+	}
+	ic := plugin.InboundConversation{
+		Surface:   "teams",
+		LegacyRef: legacyRef,
 	}
 	if convID != "" {
 		ic.ExternalRef = convID
@@ -94,8 +103,8 @@ func teamsInboundConversation(msg *messages.StructuredMessage) plugin.InboundCon
 		}
 		return ic
 	}
-	if msg.ThreadID != "" {
-		ic.ExternalRef = msg.ThreadID
+	if replyToID != "" {
+		ic.ExternalRef = replyToID
 	}
 	return ic
 }

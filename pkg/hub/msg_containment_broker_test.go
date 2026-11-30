@@ -104,7 +104,8 @@ func (env *c2aTestEnv) c2aInboundRequest(t *testing.T, senderEmail string) *http
 	t.Helper()
 	topic := "scion.project." + env.project.ID + ".agent." + env.agent.Slug + ".messages"
 	payload := inboundMessageRequest{
-		Topic: topic,
+		Surface: "discord",
+		Topic:   topic,
 		Message: &messages.StructuredMessage{
 			Version:   messages.Version,
 			Timestamp: time.Now().UTC().Format(time.RFC3339),

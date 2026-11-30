@@ -423,7 +423,8 @@ func TestBrokerErrorBody_MessagePathsNotRelayed(t *testing.T) {
 		srv.SetDispatcher(&ctxHonoringDispatcher{fail: map[string]bool{target.Slug: true}, onFail: markerBrokerError})
 
 		bodyBytes, err := json.Marshal(inboundMessageRequest{
-			Topic: "scion.project." + project.ID + ".agent." + target.Slug + ".messages",
+			Surface: "slack",
+			Topic:   "scion.project." + project.ID + ".agent." + target.Slug + ".messages",
 			Message: &messages.StructuredMessage{
 				Sender: "user:" + senderEmail, Recipient: "agent:" + target.Slug,
 				Msg: "hello", Type: messages.TypeInstruction,

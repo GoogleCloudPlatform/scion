@@ -90,7 +90,7 @@ func TestWriteConversationTarget_Phase11Fields(t *testing.T) {
 	}
 }
 
-func TestWriteConversationTarget_LegacyFallback(t *testing.T) {
+func TestWriteConversationTarget_ChannelFallback(t *testing.T) {
 	msg := &messages.StructuredMessage{
 		Version:   messages.Version,
 		Sender:    "agent:coder",
@@ -98,19 +98,13 @@ func TestWriteConversationTarget_LegacyFallback(t *testing.T) {
 		Type:      messages.TypeInstruction,
 		Msg:       "legacy hub message",
 		Channel:   "slack",
-		ThreadID:  "C0123ABC:1700000000.000100",
 	}
 
 	var humanBuf bytes.Buffer
 	writeHumanLine(&humanBuf, "scion.project.p1.user.u1.messages", msg, false, nil)
 	human := humanBuf.String()
-	for _, want := range []string{
-		"surface=slack",
-		"external_ref=C0123ABC:1700000000.000100",
-	} {
-		if !strings.Contains(human, want) {
-			t.Errorf("human output missing %q:\n%s", want, human)
-		}
+	if !strings.Contains(human, "surface=slack") {
+		t.Errorf("human output missing surface=slack:\n%s", human)
 	}
 
 	var jsonBuf bytes.Buffer
@@ -122,8 +116,8 @@ func TestWriteConversationTarget_LegacyFallback(t *testing.T) {
 	if entry.Surface != "slack" {
 		t.Errorf("surface = %q, want %q", entry.Surface, "slack")
 	}
-	if entry.ExternalRef != "C0123ABC:1700000000.000100" {
-		t.Errorf("external_ref = %q, want %q", entry.ExternalRef, "C0123ABC:1700000000.000100")
+	if entry.ExternalRef != "" {
+		t.Errorf("external_ref = %q, want empty", entry.ExternalRef)
 	}
 }
 
@@ -267,7 +261,7 @@ func TestBrokerLog_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		t.Fatalf("PublishUserMessage(thread): %v", err)
 	}
 
-	// 2. Direct user DM with bogus ThreadID that must be ignored when Conversation != nil.
+	// 2. Direct user DM.
 	if err := proxy.PublishUserMessage(ctx, projectID, "u1", &messages.StructuredMessage{
 		Version:        messages.Version,
 		Sender:         "agent:coder",
@@ -275,7 +269,6 @@ func TestBrokerLog_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		Type:           messages.TypeInstruction,
 		Msg:            "dm reply",
 		Channel:        "slack",
-		ThreadID:       "bogus-stale-thread",
 		ConversationID: "conv-dm",
 	}); err != nil {
 		t.Fatalf("PublishUserMessage(dm): %v", err)

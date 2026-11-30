@@ -893,7 +893,6 @@ func (s *Server) handleSecretRequestFulfill(w http.ResponseWriter, r *http.Reque
 			RecipientID:    finRes.ResponseMessage.RecipientID,
 			Msg:            respText,
 			Type:           messages.TypeSecretResponse,
-			ThreadID:       chatKey,
 			ConversationID: finRes.ResponseMessage.ConversationID,
 		}
 		_, _ = s.dispatchActionResponse(ctx, actionResponse{
@@ -1178,7 +1177,6 @@ func (s *Server) handleSecretRequestDismiss(w http.ResponseWriter, r *http.Reque
 			RecipientID:    res.ResponseMessage.RecipientID,
 			Msg:            res.ResponseMessage.Msg,
 			Type:           messages.TypeSecretResponse,
-			ThreadID:       chatKey,
 			ConversationID: res.ResponseMessage.ConversationID,
 		}
 		_, _ = s.dispatchActionResponse(ctx, actionResponse{

@@ -80,7 +80,7 @@ func broadcastViaHub(hubCtx *HubContext, message string) error {
 		defer cancel()
 
 		msg := buildBroadcastMessage(sender, message)
-		if err := messaging.ValidateLegacyMessage(msg); err != nil {
+		if err := messaging.ValidateStructured(msg); err != nil {
 			return fmt.Errorf("message validation failed: %w", err)
 		}
 		bcastResp, err := agentSvc.BroadcastMessageWithOptions(ctx, msg, hubclient.BroadcastOptions{

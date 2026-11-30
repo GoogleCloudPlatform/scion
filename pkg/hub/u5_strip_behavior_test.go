@@ -238,7 +238,8 @@ func TestU5a_HandleBrokerInbound_StripsReservedMetadata(t *testing.T) {
 	srv.SetDispatcher(dispatcher)
 
 	reqBody := inboundMessageRequest{
-		Topic: "scion.project." + project.ID + ".agent." + target.Slug + ".messages",
+		Surface: "slack",
+		Topic:   "scion.project." + project.ID + ".agent." + target.Slug + ".messages",
 		Message: &messages.StructuredMessage{
 			Sender: "user:" + senderUser.Email, Recipient: "agent:" + target.Slug,
 			Msg: "plugin-relayed with spoofed metadata", Type: messages.TypeInstruction,
@@ -266,6 +267,7 @@ func TestU5a_DispatchRoutedRecipient_StripsReservedMetadata(t *testing.T) {
 	env := setupRoutedTestEnv(t)
 
 	rec := env.doRoutedRequest(t, routedInboundRequest{
+		Surface:      "slack",
 		ProjectID:    env.project.ID,
 		DefaultAgent: "alpha",
 		Message: &messages.StructuredMessage{

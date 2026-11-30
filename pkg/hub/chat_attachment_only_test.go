@@ -182,13 +182,13 @@ func TestChatHistoryMessageDeleted(t *testing.T) {
 func TestChatSendValidationEnvelope(t *testing.T) {
 	msg := &messages.StructuredMessage{
 		Version: messages.Version, Sender: "user:a", Recipient: "agent:b",
-		Type: messages.TypeInstruction, Channel: "web", ThreadID: "t",
+		Type: messages.TypeInstruction, Channel: "web",
 	}
-	require.Error(t, messaging.ValidateLegacyMessage(chatSendValidationEnvelope(msg, nil)))
+	require.Error(t, messaging.ValidateStructured(chatSendValidationEnvelope(msg, nil)))
 
 	refs := []AttachmentRef{{ID: "att-1"}, {ID: "att-2"}}
 	v := chatSendValidationEnvelope(msg, refs)
-	require.NoError(t, messaging.ValidateLegacyMessage(v))
+	require.NoError(t, messaging.ValidateStructured(v))
 	require.Equal(t, []string{"att-1", "att-2"}, v.Attachments)
 	require.Empty(t, msg.Attachments, "the message itself is not changed")
 
@@ -203,14 +203,14 @@ func TestChatSendValidationEnvelope(t *testing.T) {
 func TestValidationEnvelopeWithAttachmentIDs(t *testing.T) {
 	msg := &messages.StructuredMessage{
 		Version: messages.Version, Sender: "agent:a", Recipient: "agent:b",
-		Type: messages.TypeInstruction, Channel: "web", ThreadID: "t",
+		Type: messages.TypeInstruction, Channel: "web",
 	}
-	require.Error(t, messaging.ValidateLegacyMessage(validationEnvelopeWithAttachmentIDs(msg, nil)))
-	require.Error(t, messaging.ValidateLegacyMessage(validationEnvelopeWithAttachmentIDs(msg, []string{})))
+	require.Error(t, messaging.ValidateStructured(validationEnvelopeWithAttachmentIDs(msg, nil)))
+	require.Error(t, messaging.ValidateStructured(validationEnvelopeWithAttachmentIDs(msg, []string{})))
 
 	ids := []string{"att-1", "att-2"}
 	v := validationEnvelopeWithAttachmentIDs(msg, ids)
-	require.NoError(t, messaging.ValidateLegacyMessage(v))
+	require.NoError(t, messaging.ValidateStructured(v))
 	require.Equal(t, ids, v.Attachments)
 	require.Empty(t, msg.Attachments, "the message itself is not changed")
 

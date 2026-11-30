@@ -346,7 +346,7 @@ func validateEnd(label string, e *End) error {
 //
 // It validates every closed-enum input at the boundary (failing closed on
 // unknown, empty, or mis-cased values, with no normalisation or case folding)
-// and mirrors pkg/messaging.MapLegacyEnvelope's kind/intent/event mapping and
+// and mirrors pkg/messaging.EnvelopeFromStructured's kind/intent/event mapping and
 // hub-minted sender guards.
 //
 // C4 (working copy §0a) closed list of neutral fallbacks (absence):

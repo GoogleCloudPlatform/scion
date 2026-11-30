@@ -384,7 +384,8 @@ func TestHandleBrokerInbound_R3_MigratingRecipientDeferred(t *testing.T) {
 	srv.SetDispatcher(dispatcher)
 
 	reqBody := inboundMessageRequest{
-		Topic: fmt.Sprintf("scion.project.%s.agent.%s.messages", project.ID, target.Slug),
+		Surface: "slack",
+		Topic:   fmt.Sprintf("scion.project.%s.agent.%s.messages", project.ID, target.Slug),
 		Message: &messages.StructuredMessage{
 			Sender: "user:" + senderEmail, Recipient: "agent:" + target.Slug,
 			Msg: "hello from discord", Type: messages.TypeInstruction,

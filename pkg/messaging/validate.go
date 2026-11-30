@@ -30,7 +30,7 @@ type AgentProjectLookup interface {
 
 // validateMessageContent checks every Message invariant that does not depend
 // on conversation attribution. It is the shared core used by
-// ValidateLegacyMessage (legacy callers where attribution runs after
+// ValidateStructured (legacy callers where attribution runs after
 // validation). ConversationID is checked separately by ValidateAttributed
 // after the conversation attribution layer has set a real one.
 func validateMessageContent(msg *Message) error {
@@ -39,7 +39,7 @@ func validateMessageContent(msg *Message) error {
 	}
 	// Structural checks without the ID requirement. The ID check in
 	// Validate() was only ever satisfied by the fabricated "legacy-<ts>"
-	// value that MapLegacyEnvelope used to mint. Removing the fabrication
+	// value that EnvelopeFromStructured used to mint. Removing the fabrication
 	// exposed a gate propped up by the very thing we deleted. The
 	// pre-persistence path never has a real ID; the structural checks
 	// are the ones that actually validate content.
@@ -68,7 +68,7 @@ func validateMessageContent(msg *Message) error {
 
 // ValidateAttributed checks that a ConversationID was set by the conversation
 // attribution layer. This is the second half of the legacy validation split:
-// ValidateLegacyMessage runs shape/content checks before attribution;
+// ValidateStructured runs shape/content checks before attribution;
 // ValidateAttributed runs after attribution has had the chance to set a real
 // ConversationID.
 //
@@ -79,7 +79,7 @@ func validateMessageContent(msg *Message) error {
 // it becomes load-bearing at Tranche G when derivation failure becomes fatal
 // and the nil guard is removed.
 //
-// The sentinel that previously masked this check in ValidateLegacyMessage is
+// The sentinel that previously masked this check in ValidateStructured is
 // deleted (DEF-41). The check is correctly positioned; it is not yet reachable.
 func ValidateAttributed(conversationID string) error {
 	if conversationID == "" {

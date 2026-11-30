@@ -598,7 +598,6 @@ func (s *Server) deliverDecisionDismissResponse(ctx context.Context, asker *stor
 		Msg:            text,
 		Type:           messages.TypeDecisionResponse,
 		Channel:        m.Channel,
-		ThreadID:       m.ThreadID,
 		ConversationID: m.ConversationID,
 	}
 	held, err := s.dispatchDecisionResponse(ctx, asker, m, text, sm, func(meta map[string]string) {

@@ -3639,8 +3639,7 @@ func TestHandleAgentMessage_StructuredMessagePopulatesSender(t *testing.T) {
 	// Send a structured_message without sender (simulates web UI)
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]interface{}{
 		"structured_message": map[string]interface{}{
-			"msg":   "hello from web UI",
-			"plain": true,
+			"msg": "hello from web UI",
 		},
 		"interrupt": false,
 	})

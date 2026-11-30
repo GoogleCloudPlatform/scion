@@ -367,7 +367,8 @@ func TestHubMintedTypes_RefusedOnClientPaths(t *testing.T) {
 
 			t.Run("broker inbound", func(t *testing.T) {
 				body, _ := json.Marshal(inboundMessageRequest{
-					Topic: "scion.project." + f.project.ID + ".agent." + f.agent.Slug + ".messages",
+					Surface: "discord",
+					Topic:   "scion.project." + f.project.ID + ".agent." + f.agent.Slug + ".messages",
 					Message: &messages.StructuredMessage{
 						Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
 						Channel: "discord", Sender: "user:" + f.bob.Email, Recipient: "agent:" + f.agent.Slug,

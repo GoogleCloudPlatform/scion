@@ -344,17 +344,21 @@ func TestWebChannelBus_Publish_TopicThread(t *testing.T) {
 	log := slog.Default()
 	bus := NewWebChannelBus(log, store)
 
-	// Publish a message with a topic thread_id (UUID).
+	// Publish a message with a topic conversation_id (matched by id or conversation_id).
 	topic := "scion.project.proj1.user.user1.messages"
 	msg := &messages.StructuredMessage{
-		Version:   messages.Version,
-		Sender:    "agent:coder",
-		SenderID:  "agent-uuid-1",
-		Recipient: "user:alice",
-		Msg:       "topic message",
-		Type:      messages.TypeInstruction,
-		Channel:   "web",
-		ThreadID:  topicID,
+		Version:        messages.Version,
+		Sender:         "agent:coder",
+		SenderID:       "agent-uuid-1",
+		Recipient:      "user:alice",
+		Msg:            "topic message",
+		Type:           messages.TypeInstruction,
+		Channel:        "web",
+		ConversationID: topicID,
+		Conversation: &messages.Conversation{
+			Surface: "native",
+			Kind:    "group",
+		},
 	}
 
 	err = bus.Publish(ctx, topic, msg)
@@ -378,10 +382,12 @@ func TestWebChannelBus_Publish_DMThread(t *testing.T) {
 	defer db.Close() //nolint:errcheck
 
 	ctx := context.Background()
-	dmKey := "dm:agent:agent-uuid-1:user:user1"
+	agentUUID := "11111111-1111-4111-8111-111111111111"
+	userUUID := "22222222-2222-4222-8222-222222222222"
+	dmKey := "dm:agent:" + agentUUID + ":user:" + userUUID
 
 	// Pre-create DM rows so TouchDMActivity has rows to update.
-	for _, pid := range []string{"user1", "agent-uuid-1"} {
+	for _, pid := range []string{userUUID, agentUUID} {
 		_, err := db.ExecContext(ctx,
 			`INSERT INTO webchat_dm (conversation_key, participant_id, peer_id, peer_kind)
 			 VALUES (?, ?, 'peer', 'user')`, dmKey, pid)
@@ -391,16 +397,20 @@ func TestWebChannelBus_Publish_DMThread(t *testing.T) {
 	log := slog.Default()
 	bus := NewWebChannelBus(log, store)
 
-	topic := "scion.project.proj1.user.user1.messages"
+	topic := "scion.project.proj1.user." + userUUID + ".messages"
 	msg := &messages.StructuredMessage{
-		Version:   messages.Version,
-		Sender:    "agent:coder",
-		SenderID:  "agent-uuid-1",
-		Recipient: "user:alice",
-		Msg:       "DM message",
-		Type:      messages.TypeInstruction,
-		Channel:   "web",
-		ThreadID:  dmKey,
+		Version:     messages.Version,
+		Sender:      "agent:coder",
+		SenderID:    agentUUID,
+		Recipient:   "user:alice",
+		RecipientID: userUUID,
+		Msg:         "DM message",
+		Type:        messages.TypeInstruction,
+		Channel:     "web",
+		Conversation: &messages.Conversation{
+			Surface: "native",
+			Kind:    "direct",
+		},
 	}
 
 	err := bus.Publish(ctx, topic, msg)
@@ -408,15 +418,15 @@ func TestWebChannelBus_Publish_DMThread(t *testing.T) {
 
 	// Verify webchat_dm was updated (last_activity_at is non-NULL).
 	var activityAt sql.NullString
-	err = db.QueryRow(`SELECT last_activity_at FROM webchat_dm WHERE participant_id = 'user1'`).Scan(&activityAt)
+	err = db.QueryRow(`SELECT last_activity_at FROM webchat_dm WHERE participant_id = ?`, userUUID).Scan(&activityAt)
 	require.NoError(t, err)
 	require.True(t, activityAt.Valid, "TouchDMActivity should have updated last_activity_at")
 
-	// Verify webchat_thread was NOT updated (DM thread_id takes precedence).
+	// Verify webchat_thread was NOT updated (DM conversation path takes precedence).
 	var count int
 	err = db.QueryRow(`SELECT COUNT(*) FROM webchat_thread`).Scan(&count)
 	require.NoError(t, err)
-	require.Equal(t, 0, count, "DM thread_id should NOT touch webchat_thread")
+	require.Equal(t, 0, count, "DM conversation should NOT touch webchat_thread")
 }
 
 // When an agent is the first to speak in a DM, no webchat_dm rows exist yet.
@@ -427,34 +437,39 @@ func TestWebChannelBus_Publish_DMThread_RegistersMissingRows(t *testing.T) {
 	defer db.Close() //nolint:errcheck
 
 	ctx := context.Background()
-	dmKey := "dm:agent:agent-uuid-1:user:user1"
+	agentUUID := "11111111-1111-4111-8111-111111111111"
+	userUUID := "22222222-2222-4222-8222-222222222222"
 
 	bus := NewWebChannelBus(slog.Default(), store)
 
 	msg := &messages.StructuredMessage{
-		Version:   messages.Version,
-		Sender:    "agent:coder",
-		SenderID:  "agent-uuid-1",
-		Recipient: "user:alice",
-		Msg:       "agent speaks first",
-		Type:      messages.TypeInstruction,
-		Channel:   "web",
-		ThreadID:  dmKey,
+		Version:     messages.Version,
+		Sender:      "agent:coder",
+		SenderID:    agentUUID,
+		Recipient:   "user:alice",
+		RecipientID: userUUID,
+		Msg:         "agent speaks first",
+		Type:        messages.TypeInstruction,
+		Channel:     "web",
+		Conversation: &messages.Conversation{
+			Surface: "native",
+			Kind:    "direct",
+		},
 	}
 
-	require.NoError(t, bus.Publish(ctx, "scion.project.proj1.user.user1.messages", msg))
+	require.NoError(t, bus.Publish(ctx, "scion.project.proj1.user."+userUUID+".messages", msg))
 
 	// Both participant rows must exist, each pointing at the other peer.
-	dms, err := store.ListDMs(ctx, "user1")
+	dms, err := store.ListDMs(ctx, userUUID)
 	require.NoError(t, err)
 	require.Len(t, dms, 1, "user side of the DM should be registered")
-	require.Equal(t, "agent-uuid-1", dms[0].PeerID)
+	require.Equal(t, agentUUID, dms[0].PeerID)
 	require.Equal(t, "agent", dms[0].PeerKind)
 
-	dms, err = store.ListDMs(ctx, "agent-uuid-1")
+	dms, err = store.ListDMs(ctx, agentUUID)
 	require.NoError(t, err)
 	require.Len(t, dms, 1, "agent side of the DM should be registered")
-	require.Equal(t, "user1", dms[0].PeerID)
+	require.Equal(t, userUUID, dms[0].PeerID)
 	require.Equal(t, "user", dms[0].PeerKind)
 }
 
@@ -466,8 +481,8 @@ func TestWebChannelBus_Publish_LegacyAgentThread(t *testing.T) {
 	bus := NewWebChannelBus(log, store)
 
 	ctx := context.Background()
-	// Legacy agent:<slug> thread_id should fall through to the
-	// (userID, projectID, agentID) path and touch webchat_thread.
+	// Message with no Conversation or ConversationID falls through to the
+	// (userID, projectID, agentID) path and touches webchat_thread.
 	topic := "scion.project.proj1.user.user1.messages"
 	msg := &messages.StructuredMessage{
 		Version:   messages.Version,
@@ -477,7 +492,6 @@ func TestWebChannelBus_Publish_LegacyAgentThread(t *testing.T) {
 		Msg:       "legacy message",
 		Type:      messages.TypeInstruction,
 		Channel:   "web",
-		ThreadID:  "agent:coder",
 	}
 
 	err := bus.Publish(ctx, topic, msg)

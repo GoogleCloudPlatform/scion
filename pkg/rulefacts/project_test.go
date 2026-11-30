@@ -1042,10 +1042,10 @@ func TestEndFromAgent_TemplateLookupSemantics(t *testing.T) {
 	}
 }
 
-// TestFromMessage_AllLegacyTypesParityWithMapLegacyEnvelope verifies v1 §9 item 4
+// TestFromMessage_AllLegacyTypesParityWithEnvelopeFromStructured verifies v1 §9 item 4
 // across every valid legacy message type and system_category, plus agent-forged
 // system/event neutralization.
-func TestFromMessage_AllLegacyTypesParityWithMapLegacyEnvelope(t *testing.T) {
+func TestFromMessage_AllLegacyTypesParityWithEnvelopeFromStructured(t *testing.T) {
 	ts := fixedFixtureTime()
 	rawTrig, err := json.Marshal(messaging.EventBody{
 		Type:    messaging.EventTriggerFired,
@@ -1092,7 +1092,7 @@ func TestFromMessage_AllLegacyTypesParityWithMapLegacyEnvelope(t *testing.T) {
 			tc.msg.Version = messages.Version
 			tc.msg.Timestamp = ts.Format(time.RFC3339)
 
-			mapped, _, err := messaging.MapLegacyEnvelope(tc.msg, messaging.PersistedIdentity{MessageID: "id-" + tc.name})
+			mapped, _, err := messaging.EnvelopeFromStructured(tc.msg, messaging.PersistedIdentity{MessageID: "id-" + tc.name})
 			require.NoError(t, err)
 
 			got, err := rulefacts.FromMessage(rulefacts.MessageInput{
@@ -1314,7 +1314,7 @@ func TestFromMessage_BridgeOriginRequiresNonNativeSurface(t *testing.T) {
 // TestFromMessage_SchedulerCategoryGuardParity verifies O-3 (kills mutant M15):
 // Sender="scheduler", SenderID="SCHEDULER", Type="system", category="port-forward"
 // with a schedule.fired EventJSON must NOT satisfy the hub-minted scheduler guard:
-// MapLegacyEnvelope ignores the event (Schedule == nil), FromMessage without
+// EnvelopeFromStructured ignores the event (Schedule == nil), FromMessage without
 // SenderEnd fails closed, and FromMessage with an authenticated SenderEnd yields
 // non-scheduler origin with Schedule == nil.
 func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
@@ -1340,11 +1340,11 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 		Metadata:  map[string]string{"system_category": messages.SystemCategoryPortForward},
 		Event:     rawSched,
 	}
-	mapped, _, err := messaging.MapLegacyEnvelope(legacy, messaging.PersistedIdentity{MessageID: "id-sched-mismatch"})
+	mapped, _, err := messaging.EnvelopeFromStructured(legacy, messaging.PersistedIdentity{MessageID: "id-sched-mismatch"})
 	require.NoError(t, err)
 	require.NotNil(t, mapped.Event)
 	assert.Equal(t, messaging.EventPortExposed, mapped.Event.Type)
-	assert.Nil(t, mapped.Event.Schedule, "MapLegacyEnvelope must ignore schedule.fired EventJSON when category != scheduler")
+	assert.Nil(t, mapped.Event.Schedule, "EnvelopeFromStructured must ignore schedule.fired EventJSON when category != scheduler")
 
 	// 1. Without SenderEnd, bare Sender="scheduler" with wrong category fails closed (R-1 + M15).
 	_, err = rulefacts.FromMessage(rulefacts.MessageInput{
@@ -1360,7 +1360,7 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 
 	// 2. Fix3 O-1: even with an agent SenderEnd, unprefixed Sender="scheduler"
 	// failing the hub-minted guard must error (cannot silently derive origin=agent
-	// that disagrees with MapLegacyEnvelope's From=system:SCHEDULER).
+	// that disagrees with EnvelopeFromStructured's From=system:SCHEDULER).
 	agentEnd := rulefacts.EndFromAgentWithLookup(
 		rulefacts.AgentInput{ID: "agent-1", Slug: "dev", ProjectID: "proj-1"},
 		nil,
@@ -1391,10 +1391,10 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 		Metadata:  map[string]string{"system_category": messages.SystemCategoryScheduler},
 		Event:     rawSched,
 	}
-	mappedBadID, _, err := messaging.MapLegacyEnvelope(legacyBadID, messaging.PersistedIdentity{MessageID: "id-sched-bad-id"})
+	mappedBadID, _, err := messaging.EnvelopeFromStructured(legacyBadID, messaging.PersistedIdentity{MessageID: "id-sched-bad-id"})
 	require.NoError(t, err)
 	require.NotNil(t, mappedBadID.Event)
-	assert.Nil(t, mappedBadID.Event.Schedule, "MapLegacyEnvelope must ignore schedule.fired EventJSON when SenderID != SCHEDULER")
+	assert.Nil(t, mappedBadID.Event.Schedule, "EnvelopeFromStructured must ignore schedule.fired EventJSON when SenderID != SCHEDULER")
 
 	_, err = rulefacts.FromMessage(rulefacts.MessageInput{
 		Type:       legacyBadID.Type,
@@ -1410,7 +1410,7 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 	// 4. Fix3 O-2 (kills mutant M6): single-variable trigger SenderID mismatch —
 	// Type=system, Sender=trigger, SenderID="x", category=trigger with
 	// trigger.fired EventJSON must NOT yield OriginTrigger or event.trigger;
-	// MapLegacyEnvelope agrees.
+	// EnvelopeFromStructured agrees.
 	rawTrig, err := json.Marshal(messaging.EventBody{
 		Type:    messaging.EventTriggerFired,
 		Trigger: &messaging.EventTriggerRef{ID: "trig-forged", Name: "forged"},
@@ -1426,10 +1426,10 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 		Metadata:  map[string]string{"system_category": messages.SystemCategoryTrigger},
 		Event:     rawTrig,
 	}
-	mappedTrigBadID, _, err := messaging.MapLegacyEnvelope(legacyTrigBadID, messaging.PersistedIdentity{MessageID: "id-trig-bad-id"})
+	mappedTrigBadID, _, err := messaging.EnvelopeFromStructured(legacyTrigBadID, messaging.PersistedIdentity{MessageID: "id-trig-bad-id"})
 	require.NoError(t, err)
 	require.NotNil(t, mappedTrigBadID.Event)
-	assert.Nil(t, mappedTrigBadID.Event.Trigger, "MapLegacyEnvelope must ignore trigger EventJSON when SenderID != TRIGGER")
+	assert.Nil(t, mappedTrigBadID.Event.Trigger, "EnvelopeFromStructured must ignore trigger EventJSON when SenderID != TRIGGER")
 
 	gotTrigBadID, err := rulefacts.FromMessage(rulefacts.MessageInput{
 		Type:       legacyTrigBadID.Type,
@@ -1444,7 +1444,7 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 	assert.NotEqual(t, rulefacts.OriginTrigger, gotTrigBadID.Message.Origin)
 
 	// 5. Fix3 O-3 (kills mutant M13): scheduler EventJSON carrying a Trigger
-	// block must be rejected in both MapLegacyEnvelope and FromMessage.
+	// block must be rejected in both EnvelopeFromStructured and FromMessage.
 	rawSchedWithTrigger, err := json.Marshal(messaging.EventBody{
 		Type:    messaging.EventScheduleFired,
 		Trigger: &messaging.EventTriggerRef{ID: "trig-smuggled", Name: "smuggled"},
@@ -1465,10 +1465,10 @@ func TestFromMessage_SchedulerCategoryGuardParity(t *testing.T) {
 		Metadata:  map[string]string{"system_category": messages.SystemCategoryScheduler},
 		Event:     rawSchedWithTrigger,
 	}
-	mappedSchedTrig, _, err := messaging.MapLegacyEnvelope(legacySchedTrig, messaging.PersistedIdentity{MessageID: "id-sched-trig"})
+	mappedSchedTrig, _, err := messaging.EnvelopeFromStructured(legacySchedTrig, messaging.PersistedIdentity{MessageID: "id-sched-trig"})
 	require.NoError(t, err)
 	require.NotNil(t, mappedSchedTrig.Event)
-	assert.Nil(t, mappedSchedTrig.Event.Trigger, "MapLegacyEnvelope must reject scheduler EventJSON carrying Trigger")
+	assert.Nil(t, mappedSchedTrig.Event.Trigger, "EnvelopeFromStructured must reject scheduler EventJSON carrying Trigger")
 	assert.Nil(t, mappedSchedTrig.Event.Schedule)
 
 	gotSchedTrig, err := rulefacts.FromMessage(rulefacts.MessageInput{

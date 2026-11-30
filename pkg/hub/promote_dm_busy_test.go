@@ -138,10 +138,10 @@ func deliverAgentReplyViaBroker(t *testing.T, s store.Store, wcs WebChatStore, a
 	proxy := NewMessageBrokerProxy(b, s, events, func() AgentDispatcher { return nil }, slog.Default())
 	proxy.webChatStore = wcs
 
+	_ = dmKey
 	reply := messages.NewInstruction("agent:"+agent.Slug, "user:"+DevUserID, body)
 	reply.SenderID = agent.ID
 	reply.RecipientID = DevUserID
-	reply.ThreadID = dmKey
 	reply.Channel = "web"
 
 	proxy.deliverToUser(ctx, agent.ProjectID, "project."+agent.ProjectID+".user.message", reply)

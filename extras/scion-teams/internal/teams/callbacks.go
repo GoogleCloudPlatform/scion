@@ -401,7 +401,6 @@ func (h *CallbackHandler) deliverAskUserResponse(ctx context.Context, activity *
 		Msg:       responseText,
 		Type:      messages.TypeInstruction,
 		Channel:   "teams",
-		ThreadID:  conversationID,
 		Metadata: map[string]string{
 			"teams_conversation_id": conversationID,
 			"project_id":            pending.ProjectID,

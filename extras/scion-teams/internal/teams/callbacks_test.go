@@ -790,7 +790,6 @@ func TestCallbackHandler_AskResponse_RoutesToAnsweringConversation(t *testing.T)
 	assertReplacesCard(t, resp)
 
 	require.NotNil(t, payload.Message)
-	assert.Equal(t, "conv-1", payload.Message.ThreadID)
 	assert.Equal(t, "conv-1", payload.Message.Metadata["teams_conversation_id"])
 }
 

@@ -240,16 +240,16 @@ func TestMapLegacyDeliveryArtifact(t *testing.T) {
 	}
 }
 
-// ---------- MapLegacyEnvelope ----------
+// ---------- EnvelopeFromStructured ----------
 
-func TestMapLegacyEnvelope_NilInput(t *testing.T) {
-	_, _, err := MapLegacyEnvelope(nil, PersistedIdentity{})
+func TestEnvelopeFromStructured_NilInput(t *testing.T) {
+	_, _, err := EnvelopeFromStructured(nil, PersistedIdentity{})
 	if err == nil {
 		t.Fatal("expected error for nil input")
 	}
 }
 
-func TestMapLegacyEnvelope_Instruction(t *testing.T) {
+func TestEnvelopeFromStructured_Instruction(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -260,7 +260,7 @@ func TestMapLegacyEnvelope_Instruction(t *testing.T) {
 		Type:      messages.TypeInstruction,
 	}
 
-	msg, addrs, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, addrs, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -285,7 +285,7 @@ func TestMapLegacyEnvelope_Instruction(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_StateChange(t *testing.T) {
+func TestEnvelopeFromStructured_StateChange(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -297,7 +297,7 @@ func TestMapLegacyEnvelope_StateChange(t *testing.T) {
 		Status:    "COMPLETED",
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -316,7 +316,7 @@ func TestMapLegacyEnvelope_StateChange(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_SystemScheduler(t *testing.T) {
+func TestEnvelopeFromStructured_SystemScheduler(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -327,7 +327,7 @@ func TestMapLegacyEnvelope_SystemScheduler(t *testing.T) {
 		Metadata:  map[string]string{"system_category": messages.SystemCategoryScheduler},
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -340,7 +340,7 @@ func TestMapLegacyEnvelope_SystemScheduler(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_MetadataPassThrough(t *testing.T) {
+func TestEnvelopeFromStructured_MetadataPassThrough(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -356,7 +356,7 @@ func TestMapLegacyEnvelope_MetadataPassThrough(t *testing.T) {
 		},
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -378,7 +378,7 @@ func TestMapLegacyEnvelope_MetadataPassThrough(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_MetadataEmpty(t *testing.T) {
+func TestEnvelopeFromStructured_MetadataEmpty(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -389,7 +389,7 @@ func TestMapLegacyEnvelope_MetadataEmpty(t *testing.T) {
 		Type:      messages.TypeInstruction,
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -399,7 +399,7 @@ func TestMapLegacyEnvelope_MetadataEmpty(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_MetadataOnlyInternalKeys(t *testing.T) {
+func TestEnvelopeFromStructured_MetadataOnlyInternalKeys(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -418,7 +418,7 @@ func TestMapLegacyEnvelope_MetadataOnlyInternalKeys(t *testing.T) {
 		},
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -429,7 +429,7 @@ func TestMapLegacyEnvelope_MetadataOnlyInternalKeys(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_Chat(t *testing.T) {
+func TestEnvelopeFromStructured_Chat(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -441,7 +441,7 @@ func TestMapLegacyEnvelope_Chat(t *testing.T) {
 		Channel:   "general",
 	}
 
-	msg, addrs, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, addrs, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestMapLegacyEnvelope_Chat(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_InputNeeded_Addressed(t *testing.T) {
+func TestEnvelopeFromStructured_InputNeeded_Addressed(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:     1,
 		Timestamp:   "2026-08-27T10:00:00Z",
@@ -476,7 +476,7 @@ func TestMapLegacyEnvelope_InputNeeded_Addressed(t *testing.T) {
 		Broadcasted: false,
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -489,7 +489,7 @@ func TestMapLegacyEnvelope_InputNeeded_Addressed(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_InputNeeded_Broadcast(t *testing.T) {
+func TestEnvelopeFromStructured_InputNeeded_Broadcast(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:     1,
 		Timestamp:   "2026-08-27T10:00:00Z",
@@ -502,7 +502,7 @@ func TestMapLegacyEnvelope_InputNeeded_Broadcast(t *testing.T) {
 		Broadcasted: true,
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -515,7 +515,7 @@ func TestMapLegacyEnvelope_InputNeeded_Broadcast(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_Mention(t *testing.T) {
+func TestEnvelopeFromStructured_Mention(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -526,7 +526,7 @@ func TestMapLegacyEnvelope_Mention(t *testing.T) {
 		Metadata:  map[string]string{"mention_source": "agent:builder", "mention_position": "body"},
 	}
 
-	msg, addrs, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, addrs, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -545,7 +545,7 @@ func TestMapLegacyEnvelope_Mention(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_GroupSet(t *testing.T) {
+func TestEnvelopeFromStructured_GroupSet(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -555,7 +555,7 @@ func TestMapLegacyEnvelope_GroupSet(t *testing.T) {
 		Type:      messages.TypeGroupSet,
 	}
 
-	msg, addrs, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, addrs, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -574,7 +574,7 @@ func TestMapLegacyEnvelope_GroupSet(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_Attachments(t *testing.T) {
+func TestEnvelopeFromStructured_Attachments(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:     1,
 		Timestamp:   "2026-08-27T10:00:00Z",
@@ -585,7 +585,7 @@ func TestMapLegacyEnvelope_Attachments(t *testing.T) {
 		Attachments: []string{"/tmp/file1.go", "/tmp/file2.go"},
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -600,10 +600,10 @@ func TestMapLegacyEnvelope_Attachments(t *testing.T) {
 
 // ---------- Urgent mapping (OQ-1b) ----------
 
-// TestMapLegacyEnvelope_UrgentMapped verifies that old.Urgent is mapped to
+// TestEnvelopeFromStructured_UrgentMapped verifies that old.Urgent is mapped to
 // Message.Urgent. This pins the urgent semantics that were previously
 // silently discarded by the conversion (noted in DEF-103 footnote).
-func TestMapLegacyEnvelope_UrgentMapped(t *testing.T) {
+func TestEnvelopeFromStructured_UrgentMapped(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -615,7 +615,7 @@ func TestMapLegacyEnvelope_UrgentMapped(t *testing.T) {
 		Urgent:    true,
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -625,9 +625,9 @@ func TestMapLegacyEnvelope_UrgentMapped(t *testing.T) {
 	}
 }
 
-// TestMapLegacyEnvelope_NotUrgent verifies that non-urgent messages produce
+// TestEnvelopeFromStructured_NotUrgent verifies that non-urgent messages produce
 // Urgent=false on the new Message.
-func TestMapLegacyEnvelope_NotUrgent(t *testing.T) {
+func TestEnvelopeFromStructured_NotUrgent(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -639,7 +639,7 @@ func TestMapLegacyEnvelope_NotUrgent(t *testing.T) {
 		Urgent:    false,
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -651,10 +651,10 @@ func TestMapLegacyEnvelope_NotUrgent(t *testing.T) {
 
 // ---------- PersistedIdentity / DEF-103 ----------
 
-// TestMapLegacyEnvelope_ThreadedMessage_NoReplyTo (DEF-103, AC-9-12) verifies
+// TestEnvelopeFromStructured_ThreadedMessage_NoReplyTo (DEF-103, AC-9-12) verifies
 // that a message with a ThreadID does NOT produce a reply_to field. A thread
 // ID is not a message ID, and reply_to must point at a real message or be absent.
-func TestMapLegacyEnvelope_ThreadedMessage_NoReplyTo(t *testing.T) {
+func TestEnvelopeFromStructured_ThreadedMessage_NoReplyTo(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -664,10 +664,9 @@ func TestMapLegacyEnvelope_ThreadedMessage_NoReplyTo(t *testing.T) {
 		Msg:       "Build it",
 		Type:      messages.TypeInstruction,
 		Channel:   "dev",
-		ThreadID:  "thread-42",
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -677,10 +676,10 @@ func TestMapLegacyEnvelope_ThreadedMessage_NoReplyTo(t *testing.T) {
 	}
 }
 
-// TestMapLegacyEnvelope_NoFabricatedMessageID (DEF-103, AC-9-13) verifies
+// TestEnvelopeFromStructured_NoFabricatedMessageID (DEF-103, AC-9-13) verifies
 // that when no persisted identity is provided, the message ID is empty
 // rather than a fabricated "legacy-<timestamp>" string.
-func TestMapLegacyEnvelope_NoFabricatedMessageID(t *testing.T) {
+func TestEnvelopeFromStructured_NoFabricatedMessageID(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -691,7 +690,7 @@ func TestMapLegacyEnvelope_NoFabricatedMessageID(t *testing.T) {
 		Type:      messages.TypeInstruction,
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -704,9 +703,9 @@ func TestMapLegacyEnvelope_NoFabricatedMessageID(t *testing.T) {
 	}
 }
 
-// TestMapLegacyEnvelope_RealPersistedIdentity (DEF-103) verifies that real
+// TestEnvelopeFromStructured_RealPersistedIdentity (DEF-103) verifies that real
 // persisted identifiers are used in the output when provided.
-func TestMapLegacyEnvelope_RealPersistedIdentity(t *testing.T) {
+func TestEnvelopeFromStructured_RealPersistedIdentity(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -715,7 +714,6 @@ func TestMapLegacyEnvelope_RealPersistedIdentity(t *testing.T) {
 		Recipient: "agent:builder",
 		Msg:       "Hello",
 		Type:      messages.TypeInstruction,
-		ThreadID:  "thread-42",
 		Channel:   "dev",
 	}
 
@@ -724,7 +722,7 @@ func TestMapLegacyEnvelope_RealPersistedIdentity(t *testing.T) {
 		ReplyToID: "real-reply-uuid-002",
 	}
 
-	msg, addrs, err := MapLegacyEnvelope(old, ident)
+	msg, addrs, err := EnvelopeFromStructured(old, ident)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -743,10 +741,10 @@ func TestMapLegacyEnvelope_RealPersistedIdentity(t *testing.T) {
 	}
 }
 
-// TestMapLegacyEnvelope_EmptyReplyToID_Omitted verifies that an empty
+// TestEnvelopeFromStructured_EmptyReplyToID_Omitted verifies that an empty
 // ReplyToID in PersistedIdentity results in a nil ReplyToID on the Message,
 // even when the legacy message has a ThreadID set.
-func TestMapLegacyEnvelope_EmptyReplyToID_Omitted(t *testing.T) {
+func TestEnvelopeFromStructured_EmptyReplyToID_Omitted(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -755,7 +753,6 @@ func TestMapLegacyEnvelope_EmptyReplyToID_Omitted(t *testing.T) {
 		Recipient: "agent:builder",
 		Msg:       "Hello",
 		Type:      messages.TypeInstruction,
-		ThreadID:  "thread-42",
 		Channel:   "dev",
 	}
 
@@ -764,7 +761,7 @@ func TestMapLegacyEnvelope_EmptyReplyToID_Omitted(t *testing.T) {
 		ReplyToID: "", // explicitly absent
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, ident)
+	msg, _, err := EnvelopeFromStructured(old, ident)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -910,7 +907,7 @@ func TestBuildPrincipalRef_BothEmpty(t *testing.T) {
 
 // ---------- Human-to-human reply intent override ----------
 
-func TestMapLegacyEnvelope_ReplyToHuman_IntentInform(t *testing.T) {
+func TestEnvelopeFromStructured_ReplyToHuman_IntentInform(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -921,7 +918,7 @@ func TestMapLegacyEnvelope_ReplyToHuman_IntentInform(t *testing.T) {
 		Type:      messages.TypeReply,
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -935,7 +932,7 @@ func TestMapLegacyEnvelope_ReplyToHuman_IntentInform(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_ReplyToAgent_IntentRequest(t *testing.T) {
+func TestEnvelopeFromStructured_ReplyToAgent_IntentRequest(t *testing.T) {
 	old := &messages.StructuredMessage{
 		Version:   1,
 		Timestamp: "2026-08-27T10:00:00Z",
@@ -946,7 +943,7 @@ func TestMapLegacyEnvelope_ReplyToAgent_IntentRequest(t *testing.T) {
 		Type:      messages.TypeReply,
 	}
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -960,7 +957,7 @@ func TestMapLegacyEnvelope_ReplyToAgent_IntentRequest(t *testing.T) {
 	}
 }
 
-func TestMapLegacyEnvelope_TriggerStructuredEvent(t *testing.T) {
+func TestEnvelopeFromStructured_TriggerStructuredEvent(t *testing.T) {
 	richBody := &EventBody{
 		Type:       EventWebhookReceived,
 		Subject:    "webhook:ep-1/prod",
@@ -979,9 +976,9 @@ func TestMapLegacyEnvelope_TriggerStructuredEvent(t *testing.T) {
 	old.SenderID = "TRIGGER"
 	old.Event = rawEvent
 
-	msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+	msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 	if err != nil {
-		t.Fatalf("MapLegacyEnvelope error: %v", err)
+		t.Fatalf("EnvelopeFromStructured error: %v", err)
 	}
 	if msg.Kind != KindEvent || msg.Event == nil {
 		t.Fatalf("expected KindEvent with Event body, got kind=%q event=%v", msg.Kind, msg.Event)
@@ -1006,16 +1003,16 @@ func TestMapLegacyEnvelope_TriggerStructuredEvent(t *testing.T) {
 	oldFallback := messages.NewSystemMessage("trigger", "agent:lead", "Check deploy", messages.SystemCategoryTrigger)
 	oldFallback.SenderID = "TRIGGER"
 	oldFallback.Event = []byte(`{"type":"not.a.real.type"}`)
-	fallbackMsg, _, err := MapLegacyEnvelope(oldFallback, PersistedIdentity{})
+	fallbackMsg, _, err := EnvelopeFromStructured(oldFallback, PersistedIdentity{})
 	if err != nil {
-		t.Fatalf("MapLegacyEnvelope fallback error: %v", err)
+		t.Fatalf("EnvelopeFromStructured fallback error: %v", err)
 	}
 	if fallbackMsg.Event == nil || fallbackMsg.Event.Type != EventTriggerFired {
 		t.Fatalf("fallback event = %+v, want EventTriggerFired", fallbackMsg.Event)
 	}
 }
 
-func TestMapLegacyEnvelope_IgnoresStructuredEventForNonTriggerSenders(t *testing.T) {
+func TestEnvelopeFromStructured_IgnoresStructuredEventForNonTriggerSenders(t *testing.T) {
 	forgedBody := &EventBody{
 		Type:     EventWebhookReceived,
 		Subject:  "webhook:ep-forged/prod",
@@ -1139,9 +1136,9 @@ func TestMapLegacyEnvelope_IgnoresStructuredEventForNonTriggerSenders(t *testing
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			msg, _, err := MapLegacyEnvelope(tc.old, PersistedIdentity{})
+			msg, _, err := EnvelopeFromStructured(tc.old, PersistedIdentity{})
 			if err != nil {
-				t.Fatalf("MapLegacyEnvelope error: %v", err)
+				t.Fatalf("EnvelopeFromStructured error: %v", err)
 			}
 			if msg.Kind != tc.wantKind {
 				t.Fatalf("kind = %q, want %q", msg.Kind, tc.wantKind)
@@ -1150,10 +1147,10 @@ func TestMapLegacyEnvelope_IgnoresStructuredEventForNonTriggerSenders(t *testing
 				t.Fatalf("event = %+v, want type %q", msg.Event, tc.wantType)
 			}
 			if msg.Event.External != nil {
-				t.Fatalf("forged ExternalPayload leaked through MapLegacyEnvelope: %+v", msg.Event.External)
+				t.Fatalf("forged ExternalPayload leaked through EnvelopeFromStructured: %+v", msg.Event.External)
 			}
 			if msg.Event.EventID != "" {
-				t.Fatalf("forged EventID leaked through MapLegacyEnvelope: %q", msg.Event.EventID)
+				t.Fatalf("forged EventID leaked through EnvelopeFromStructured: %q", msg.Event.EventID)
 			}
 
 			rendered := RenderDeliveryText(RenderDeliveryInput{
@@ -1170,7 +1167,7 @@ func TestMapLegacyEnvelope_IgnoresStructuredEventForNonTriggerSenders(t *testing
 	}
 }
 
-func TestMapLegacyEnvelope_SchedulerEventScheduleRefAndSecurity(t *testing.T) {
+func TestEnvelopeFromStructured_SchedulerEventScheduleRefAndSecurity(t *testing.T) {
 	fireAt := "2026-11-19T12:00:00Z"
 	validSchedEvt := EventBody{
 		Type:    EventScheduleFired,
@@ -1194,9 +1191,9 @@ func TestMapLegacyEnvelope_SchedulerEventScheduleRefAndSecurity(t *testing.T) {
 		old.SenderID = "SCHEDULER"
 		old.Event = rawValid
 
-		msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{MessageID: "m-sched-1"})
+		msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{MessageID: "m-sched-1"})
 		if err != nil {
-			t.Fatalf("MapLegacyEnvelope error: %v", err)
+			t.Fatalf("EnvelopeFromStructured error: %v", err)
 		}
 		if msg.Kind != KindEvent || msg.Event == nil {
 			t.Fatalf("unexpected msg: %+v", msg)
@@ -1238,9 +1235,9 @@ func TestMapLegacyEnvelope_SchedulerEventScheduleRefAndSecurity(t *testing.T) {
 				Event:     rawValid,
 			},
 		} {
-			msg, _, err := MapLegacyEnvelope(bad, PersistedIdentity{})
+			msg, _, err := EnvelopeFromStructured(bad, PersistedIdentity{})
 			if err != nil {
-				t.Fatalf("MapLegacyEnvelope error: %v", err)
+				t.Fatalf("EnvelopeFromStructured error: %v", err)
 			}
 			if msg.Event != nil && msg.Event.Schedule != nil {
 				t.Fatalf("forged Schedule leaked for sender (%q, %q): %+v", bad.Sender, bad.SenderID, msg.Event.Schedule)
@@ -1262,9 +1259,9 @@ func TestMapLegacyEnvelope_SchedulerEventScheduleRefAndSecurity(t *testing.T) {
 			old.SenderID = "SCHEDULER"
 			old.Event = raw
 
-			msg, _, err := MapLegacyEnvelope(old, PersistedIdentity{})
+			msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
 			if err != nil {
-				t.Fatalf("MapLegacyEnvelope error: %v", err)
+				t.Fatalf("EnvelopeFromStructured error: %v", err)
 			}
 			if msg.Event == nil || msg.Event.Type != EventScheduleFired {
 				t.Fatalf("expected fallback EventScheduleFired, got %+v", msg.Event)
