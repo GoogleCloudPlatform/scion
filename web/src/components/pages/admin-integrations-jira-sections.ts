@@ -22,7 +22,8 @@ export interface JiraAdminSection {
 
 /**
  * Ordered section registry for Admin → Integrations → Jira.
- * Phase A1 ships Site and Webhook; later phases append Service accounts and Linked projects.
+ * Phase A1 ships Site and Webhook; Phase A2 adds Atlassian service accounts;
+ * later phases append Linked projects.
  */
 export const JIRA_ADMIN_SECTIONS: readonly JiraAdminSection[] = [
   {
@@ -34,5 +35,10 @@ export const JIRA_ADMIN_SECTIONS: readonly JiraAdminSection[] = [
     id: 'webhook',
     tag: 'scion-admin-jira-webhook',
     load: () => import('../admin/admin-jira-webhook.js'),
+  },
+  {
+    id: 'service-accounts',
+    tag: 'scion-admin-jira-service-accounts',
+    load: () => import('../admin/admin-jira-service-accounts.js'),
   },
 ];
