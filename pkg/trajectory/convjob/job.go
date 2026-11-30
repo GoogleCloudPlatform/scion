@@ -461,6 +461,16 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	// Executor/onStdoutLineHook mock is supplied by unit tests).
 	useSubprocess := !opts.InProcess && (opts.SingleRunExecutor != nil || (opts.Storage == nil && opts.StorageURL != "" && opts.Executor == nil && opts.onStdoutLineHook == nil))
 
+	if useSubprocess && !opts.DryRun {
+		// Mark the orchestrator as a Linux child subreaper so any converter
+		// descendant orphaned when a single-run worker is SIGKILLed or hits its
+		// reap timeout reparents here rather than PID 1, and is killed/reaped
+		// before the next run starts.
+		if err := enableChildSubreaper(); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -623,6 +633,33 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 					return err
 				}
 				singleRes, err = executeSingleRunChild(ctx, childExec, opts, cfg, cand, pv, settle, now)
+				// Always kill and reap any surviving descendants (e.g., setsid
+				// escapees reparented to this orchestrator after a worker
+				// SIGKILL or worker reap timeout) before inspecting the result
+				// or starting the next run.
+				if reapErr := killAndReapAllDescendants(ctx, descendantReapTimeout); reapErr != nil {
+					reapOutcome := singleRes.Outcome
+					if reapOutcome.RunID == "" {
+						reapOutcome = RunOutcome{
+							ProjectID:     cand.Key.ProjectID,
+							AgentID:       cand.Key.AgentID,
+							RunID:         cand.Key.RunID,
+							Harness:       cand.Harness,
+							ParserVersion: pv,
+							InventorySeq:  cand.InventorySeq,
+						}
+					}
+					reapOutcome.Status = RunStatusParseFailed
+					reapOutcome.Error = reapErr.Error()
+					_ = persistRunFailureMarker(
+						ctx, store, hubID, cand.Key, pv, cand.InventorySeq,
+						existingAttempts, hasCompletionMarker,
+						FailureKindAttempt, FailureClassDescendantAlive, &reapOutcome,
+					)
+					summary.ParseFailedRuns++
+					summary.Runs = append(summary.Runs, reapOutcome)
+					return fmt.Errorf("previous run %s left live descendants: %w", FormatRunKey(cand.Key), reapErr)
+				}
 				if err != nil {
 					return err
 				}

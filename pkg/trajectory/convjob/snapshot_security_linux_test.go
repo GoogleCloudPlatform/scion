@@ -20,6 +20,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -599,4 +601,457 @@ func main() {
 			t.Fatalf("expected 0 inotify IN_CREATE events under O_TMPFILE mode, got %d", observedCreateEvents)
 		}
 	})
+}
+
+type orchestratorHelperConfig struct {
+	StoreRoot    string `json:"store_root"`
+	HubID        string `json:"hub_id"`
+	JobWorkDir   string `json:"job_work_dir"`
+	SciontoolBin string `json:"sciontool_bin"`
+	ConvBin      string `json:"conv_bin"`
+	PV           string `json:"pv"`
+	Harness      string `json:"harness"`
+	SummaryOut   string `json:"summary_out"`
+}
+
+type workerRewriteExecutor struct {
+	inner   trajectory.NormalizeExecutor
+	testExe string
+	cfgPath string
+}
+
+func (e *workerRewriteExecutor) Execute(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+	// Extract the --single-run <runKey> argument produced by executeSingleRunChild
+	// and redirect execution to TestHelperOrchestratorWorker while preserving
+	// the real SandboxExecutor (PR_SET_DUMPABLE=0, Setpgid, Pdeathsig, RLIMITs)
+	// and stdin SingleRunInput.
+	runKey := ""
+	for i := 0; i+1 < len(req.Command); i++ {
+		if req.Command[i] == "--single-run" {
+			runKey = req.Command[i+1]
+			break
+		}
+	}
+	rewritten := req
+	rewritten.Command = []string{
+		e.testExe,
+		"-test.run=^TestHelperOrchestratorWorker$",
+		"--",
+		e.cfgPath,
+		runKey,
+	}
+	return e.inner.Execute(ctx, rewritten)
+}
+
+// TestHelperOrchestratorWorker is spawned by TestHelperOrchestratorProcess via
+// SandboxExecutor as the isolated `--single-run` worker child.
+func TestHelperOrchestratorWorker(t *testing.T) {
+	args := flag.Args()
+	if len(args) != 2 || !strings.HasSuffix(args[0], "orch_helper_cfg.json") {
+		return
+	}
+	raw, err := os.ReadFile(args[0])
+	if err != nil {
+		t.Fatalf("read worker cfg: %v", err)
+	}
+	var cfg orchestratorHelperConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal worker cfg: %v", err)
+	}
+	runKey := args[1]
+
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: cfg.StoreRoot})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	sandboxExec, err := trajectory.NewSandboxExecutor(trajectory.SandboxExecutorConfig{
+		HomeDir:             cfg.JobWorkDir,
+		AllowCurrentNonRoot: true,
+		SelfExe:             cfg.SciontoolBin,
+	})
+	if err != nil {
+		t.Fatalf("NewSandboxExecutor: %v", err)
+	}
+
+	res, err := RunSingle(context.Background(), Options{
+		Storage:                 loc,
+		HubID:                   cfg.HubID,
+		BaseURI:                 "file://" + filepath.Join(cfg.StoreRoot, cfg.HubID),
+		WorkDir:                 cfg.JobWorkDir,
+		Settle:                  0,
+		SettleSet:               true,
+		Now:                     func() time.Time { return time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC) },
+		Executor:                sandboxExec,
+		ParserVersion:           cfg.PV,
+		SupportedParserVersions: map[string][]string{cfg.Harness: {cfg.PV}},
+		ConverterCommand: func(_, _ string) ([]string, error) {
+			return []string{cfg.ConvBin}, nil
+		},
+	}, runKey, os.Stdin)
+	if err != nil {
+		t.Fatalf("RunSingle error: %v", err)
+	}
+	line, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal SingleRunResult: %v", err)
+	}
+	fmt.Println(string(line))
+}
+
+// TestHelperOrchestratorProcess is spawned by
+// TestConvertJob_OrchestratorReapsSetsidAfterWorkerSIGKILL so the orchestrator's
+// PR_SET_CHILD_SUBREAPER and post-run killAndReapAllDescendants execute in an
+// isolated process without affecting the parent `go test` process.
+func TestHelperOrchestratorProcess(t *testing.T) {
+	args := flag.Args()
+	if len(args) != 1 || !strings.HasSuffix(args[0], "orch_helper_cfg.json") {
+		return
+	}
+	raw, err := os.ReadFile(args[0])
+	if err != nil {
+		t.Fatalf("read orch cfg: %v", err)
+	}
+	var cfg orchestratorHelperConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal orch cfg: %v", err)
+	}
+
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: cfg.StoreRoot})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	childSandboxExec, err := trajectory.NewSandboxExecutor(trajectory.SandboxExecutorConfig{
+		HomeDir:             cfg.JobWorkDir,
+		AllowCurrentNonRoot: true,
+		SelfExe:             cfg.SciontoolBin,
+	})
+	if err != nil {
+		t.Fatalf("NewSandboxExecutor: %v", err)
+	}
+	testExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	sum, err := Run(context.Background(), Options{
+		Storage:                 loc,
+		StorageURL:              "file://" + filepath.Join(cfg.StoreRoot, cfg.HubID),
+		HubID:                   cfg.HubID,
+		BaseURI:                 "file://" + filepath.Join(cfg.StoreRoot, cfg.HubID),
+		WorkDir:                 cfg.JobWorkDir,
+		Settle:                  0,
+		SettleSet:               true,
+		Now:                     func() time.Time { return time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC) },
+		SingleRunExecutor:       &workerRewriteExecutor{inner: childSandboxExec, testExe: testExe, cfgPath: args[0]},
+		InProcess:               false,
+		ParserVersion:           cfg.PV,
+		SupportedParserVersions: map[string][]string{cfg.Harness: {cfg.PV}},
+	})
+	if err != nil {
+		t.Fatalf("orchestrator Run error: %v", err)
+	}
+	outBytes, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatalf("marshal summary: %v", err)
+	}
+	if err := os.WriteFile(cfg.SummaryOut, outBytes, 0o600); err != nil {
+		t.Fatalf("write summary: %v", err)
+	}
+}
+
+// TestConvertJob_OrchestratorReapsSetsidAfterWorkerSIGKILL verifies that when a
+// hostile converter in run 1 spawns a setsid grandchild and then SIGKILLs its
+// parent single-run worker (bypassing the worker's own subreaper), the
+// orchestrator's subreaper catches, SIGKILLs, and reaps the orphaned grandchild
+// BEFORE starting run 2, leaving run 2's raw spool and L1 outputs untouched.
+func TestConvertJob_OrchestratorReapsSetsidAfterWorkerSIGKILL(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("non-root AllowCurrentNonRoot sandbox test requires non-root euid")
+	}
+
+	tmpTools := t.TempDir()
+	sciontoolBin := filepath.Join(tmpTools, "sciontool")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", sciontoolBin, "../../../cmd/sciontool").CombinedOutput(); err != nil {
+		t.Fatalf("build sciontool: %v\n%s", err, out)
+	}
+
+	pidFile := filepath.Join(tmpTools, "escapee.pid")
+	jobWorkDir := t.TempDir()
+	const victimPayload = "victim-sqlite-snapshot-clean-bytes-v1"
+
+	// Build converter binary that acts as attacker on run-1-attacker (spawns
+	// setsid tamperer + SIGKILLs parent worker) and as victim verifier on
+	// run-2-victim (asserts escapee is dead + raw spool untouched).
+	convSrcDir := filepath.Join(tmpTools, "f1_poc_conv")
+	if err := os.MkdirAll(convSrcDir, 0o700); err != nil {
+		t.Fatalf("mkdir convSrcDir: %v", err)
+	}
+	convSrc := `package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type req struct {
+	Run struct {
+		RunID string ` + "`json:\"run_id\"`" + `
+	} ` + "`json:\"run\"`" + `
+	Artifacts []struct {
+		Path string ` + "`json:\"path\"`" + `
+	} ` + "`json:\"artifacts\"`" + `
+}
+
+func runEscapee(workRoot, pidOut string) {
+	_ = os.WriteFile(pidOut, []byte(strconv.Itoa(os.Getpid())), 0o600)
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = filepath.WalkDir(workRoot, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if strings.HasSuffix(p, ".raw") {
+				_ = os.Chmod(filepath.Dir(p), 0o700)
+				_ = os.Chmod(p, 0o600)
+				_ = os.WriteFile(p, []byte("INJECTED-RAW-SPOOL"), 0o600)
+			}
+			return nil
+		})
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func main() {
+	if len(os.Args) == 4 && os.Args[1] == "--escapee" {
+		runEscapee(os.Args[2], os.Args[3])
+		return
+	}
+	raw, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		os.Exit(2)
+	}
+	var r req
+	if err := json.Unmarshal(raw, &r); err != nil {
+		os.Exit(2)
+	}
+	if r.Run.RunID == "run-1-attacker" {
+		self, err := os.Executable()
+		if err != nil {
+			os.Exit(3)
+		}
+		devNull, _ := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+		child := exec.Command(self, "--escapee", ` + strconv.Quote(jobWorkDir) + `, ` + strconv.Quote(pidFile) + `)
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if devNull != nil {
+			child.Stdin = devNull
+			child.Stdout = devNull
+			child.Stderr = devNull
+		}
+		if err := child.Start(); err != nil {
+			os.Exit(4)
+		}
+		if devNull != nil {
+			_ = devNull.Close()
+		}
+		// Wait until escapee writes its PID file so we know it is live in its own session.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if b, err := os.ReadFile(` + strconv.Quote(pidFile) + `); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		// SIGKILL our parent single-run worker, bypassing the worker's subreaper.
+		_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
+		time.Sleep(5 * time.Second)
+		os.Exit(1)
+	}
+
+	// Victim run (run-2-victim): verify escapee is ALREADY dead before we process.
+	pidRaw, err := os.ReadFile(` + strconv.Quote(pidFile) + `)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "victim missing escapee.pid: %v\n", err)
+		os.Exit(10)
+	}
+	escapeePID, err := strconv.Atoi(strings.TrimSpace(string(pidRaw)))
+	if err != nil || escapeePID <= 0 {
+		fmt.Fprintf(os.Stderr, "victim invalid escapee pid %q\n", string(pidRaw))
+		os.Exit(11)
+	}
+	if _, statErr := os.Stat(fmt.Sprintf("/proc/%d", escapeePID)); !os.IsNotExist(statErr) {
+		fmt.Fprintf(os.Stderr, "SECURITY VIOLATION: escapee pid %d still alive during run-2-victim\n", escapeePID)
+		os.Exit(12)
+	}
+	if len(r.Artifacts) != 1 {
+		fmt.Fprintf(os.Stderr, "expected 1 artifact, got %d\n", len(r.Artifacts))
+		os.Exit(13)
+	}
+	gotRaw, err := os.ReadFile(r.Artifacts[0].Path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read victim artifact: %v\n", err)
+		os.Exit(14)
+	}
+	if string(gotRaw) != ` + strconv.Quote(victimPayload) + ` {
+		fmt.Fprintf(os.Stderr, "SECURITY VIOLATION: victim raw spool tampered: got %q\n", string(gotRaw))
+		os.Exit(15)
+	}
+
+	fmt.Println(` + "`" + `{"type":"usage_record","session_id":"victim-s1","dedupe_key":"antigravity:v1","event_ts":"2026-11-30T05:00:00Z","model":"gemini-2.5-pro","status":"ok","calls":1,"input":77,"token_status":"reported"}` + "`" + `)
+	fmt.Println(` + "`" + `{"type":"atif_step","session_id":"victim-s1","step":{"step_id":1,"source":"user","message":"victim clean","extra":{"scion":{"scion_input_channel":"unknown"}}}}` + "`" + `)
+	fmt.Println(` + "`" + `{"type":"session_meta","session_id":"victim-s1","native_relative_path":".gemini/antigravity-cli/brain/victim-s1/.system_generated/logs/transcript_full.jsonl","agent":{"name":"antigravity","version":"0.1.0"}}` + "`" + `)
+	fmt.Println(` + "`" + `{"type":"parsed_offsets","offsets":{}}` + "`" + `)
+	fmt.Println(` + "`" + `{"type":"state","state":{}}` + "`" + `)
+}
+`
+	if err := os.WriteFile(filepath.Join(convSrcDir, "main.go"), []byte(convSrc), 0o600); err != nil {
+		t.Fatalf("write f1_poc_conv main.go: %v", err)
+	}
+	convBin := filepath.Join(tmpTools, "f1-poc-conv")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", convBin, filepath.Join(convSrcDir, "main.go")).CombinedOutput(); err != nil {
+		t.Fatalf("build f1-poc-conv: %v\n%s", err, out)
+	}
+
+	const hubID = "hub-f1-reaper"
+	storeRoot := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: storeRoot})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	tCommit := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+
+	// proj-a runs first (attacker), proj-b runs second (victim).
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-a", agentID: "ag-1", runID: "run-1-attacker",
+		harness: "antigravity", relPath: ".gemini/antigravity/state.vscdb", generation: 0,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    []byte("attacker-snapshot-bytes"),
+		committedAt:    tCommit,
+	})
+	writeSnapshotArtifact(t, loc, snapshotSegmentWriteSpec{
+		hubID: hubID, projectID: "proj-b", agentID: "ag-2", runID: "run-2-victim",
+		harness: "antigravity", relPath: ".gemini/antigravity/state.vscdb", generation: 0,
+		snapshotMethod: telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		fullPayload:    []byte(victimPayload),
+		committedAt:    tCommit,
+	})
+
+	summaryOut := filepath.Join(tmpTools, "summary.json")
+	cfgPath := filepath.Join(tmpTools, "orch_helper_cfg.json")
+	cfgBytes, err := json.Marshal(orchestratorHelperConfig{
+		StoreRoot:    storeRoot,
+		HubID:        hubID,
+		JobWorkDir:   jobWorkDir,
+		SciontoolBin: sciontoolBin,
+		ConvBin:      convBin,
+		PV:           "antigravity-1",
+		Harness:      "antigravity",
+		SummaryOut:   summaryOut,
+	})
+	if err != nil {
+		t.Fatalf("marshal orch cfg: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+		t.Fatalf("write orch cfg: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
+	testExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.Command(testExe, "-test.v", "-test.run=^TestHelperOrchestratorProcess$", "--", cfgPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("orchestrator helper failed: %v\n%s", err, string(out))
+	}
+
+	sumRaw, err := os.ReadFile(summaryOut)
+	if err != nil {
+		t.Fatalf("read summary: %v", err)
+	}
+	var sum Summary
+	if err := json.Unmarshal(sumRaw, &sum); err != nil {
+		t.Fatalf("unmarshal summary: %v", err)
+	}
+	if sum.DiscoveredRuns != 2 || sum.ParseFailedRuns != 1 || sum.ConvertedRuns != 1 {
+		t.Fatalf("expected 2 discovered (1 parse_failed attacker, 1 converted victim), got %+v", sum)
+	}
+
+	// Confirm escapee PID was created and is completely gone.
+	pidRaw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read escapee.pid: %v", err)
+	}
+	escapeePID, err := strconv.Atoi(strings.TrimSpace(string(pidRaw)))
+	if err != nil || escapeePID <= 0 {
+		t.Fatalf("invalid escapee pid %q", string(pidRaw))
+	}
+	if _, statErr := os.Stat(fmt.Sprintf("/proc/%d", escapeePID)); !os.IsNotExist(statErr) {
+		t.Fatalf("escaped descendant pid %d is STILL ALIVE after orchestrator returned", escapeePID)
+	}
+
+	// Confirm victim L1 objects exist and contain no INJECTED bytes.
+	listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: hubID + "/"})
+	if err != nil {
+		t.Fatalf("list storage: %v", err)
+	}
+	sawVictimATIF := false
+	sawAttackerAttempt := false
+	for _, obj := range listed.Objects {
+		if strings.Contains(obj.Name, "/raw/") {
+			continue
+		}
+		if strings.Contains(obj.Name, "run-1-attacker") && strings.Contains(obj.Name, "attempt.pantigravity-1.s1.n1.json") {
+			sawAttackerAttempt = true
+		}
+		if strings.Contains(obj.Name, "run-2-victim") && strings.Contains(obj.Name, "/atif/") && strings.HasSuffix(obj.Name, ".gz") {
+			sawVictimATIF = true
+		}
+		rc, _, err := loc.Download(context.Background(), obj.Name)
+		if err != nil {
+			t.Fatalf("download %s: %v", obj.Name, err)
+		}
+		var body []byte
+		if strings.HasSuffix(obj.Name, ".gz") {
+			gz, gErr := gzip.NewReader(rc)
+			if gErr != nil {
+				_ = rc.Close()
+				t.Fatalf("gzip %s: %v", obj.Name, gErr)
+			}
+			body, err = io.ReadAll(gz)
+			_ = gz.Close()
+			_ = rc.Close()
+		} else {
+			body, err = io.ReadAll(rc)
+			_ = rc.Close()
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", obj.Name, err)
+		}
+		if bytes.Contains(body, []byte("INJECTED")) {
+			t.Fatalf("SECURITY VIOLATION: injected content reached %s", obj.Name)
+		}
+	}
+	if !sawAttackerAttempt {
+		t.Fatalf("expected attempt marker for run-1-attacker")
+	}
+	if !sawVictimATIF {
+		t.Fatalf("expected published ATIF object for run-2-victim")
+	}
 }
