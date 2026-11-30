@@ -560,4 +560,71 @@ describe('scion-system-one-instance-picker', () => {
       el.shadowRoot!.querySelector('[data-instance-option-preserved]')?.getAttribute('value')
     ).toBe('custom-ref');
   });
+
+  it('supports additive unboundHint prop (default, custom string, and false) in editable and readonly modes (#10122)', async () => {
+    fetchSpy.mockImplementation((input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/system-one/available-instances')) {
+        return Promise.resolve(
+          jsonResponse({
+            projectId: 'proj-1',
+            instances: [{ name: 'gemini-main', adapter: 'gemini', enabled: true }],
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: ['gemini-main'] }));
+    });
+
+    const el = document.createElement(
+      'scion-system-one-instance-picker'
+    ) as ScionSystemOneInstancePicker;
+    el.projectId = 'proj-1';
+    let loaded = false;
+    el.addEventListener('instances-loaded', () => {
+      loaded = true;
+    });
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(loaded).toBe(true);
+    });
+    await el.updateComplete;
+
+    // 1. Unset (default): preserves today's text
+    expect(el.shadowRoot!.querySelector('[data-instance-option-unbound]')?.textContent).toContain(
+      'Unbound — resolved at evaluation from project allowlist'
+    );
+    expect(el.shadowRoot!.querySelector('[data-instance-unbound-hint]')?.textContent).toContain(
+      'Resolved at evaluation from the project allowlist.'
+    );
+
+    // 2. Custom string: replaces unbound copy in option, hint, and readonly mode
+    el.unboundHint = 'Pool-bound — resolved from project pool';
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-instance-option-unbound]')?.textContent?.trim()
+    ).toBe('Pool-bound — resolved from project pool');
+    expect(el.shadowRoot!.querySelector('[data-instance-unbound-hint]')?.textContent).toContain(
+      'Pool-bound — resolved from project pool'
+    );
+
+    el.readonly = true;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-instance-unbound]')?.textContent?.trim()).toBe(
+      'Pool-bound — resolved from project pool'
+    );
+
+    // 3. false: hides unbound hint and readonly unbound copy; option stays terse
+    el.readonly = false;
+    el.unboundHint = false;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-instance-unbound-hint]')).toBeNull();
+    expect(
+      el.shadowRoot!.querySelector('[data-instance-option-unbound]')?.textContent?.trim()
+    ).toBe('Unbound');
+
+    el.readonly = true;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-instance-unbound]')).toBeNull();
+  });
 });

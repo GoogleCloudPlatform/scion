@@ -145,6 +145,15 @@ export class ScionSystemOneInstancePicker extends LitElement {
   @property({ type: Boolean })
   readonly = false;
 
+  /**
+   * Optional override for the unbound-instance copy (`#10122`):
+   * - `undefined` (default): renders the standard "Unbound — resolved at evaluation..." copy.
+   * - `string`: replaces the unbound copy with the supplied text.
+   * - `false`: hides the unbound hint line and uses a terse "Unbound" option label.
+   */
+  @property({ attribute: false })
+  unboundHint?: string | false | undefined;
+
   @state() private loading = false;
   @state() private instances: ClassifiedSystemOneInstance[] = [];
   @state() private accessHint: string | null = null;
@@ -351,9 +360,13 @@ export class ScionSystemOneInstancePicker extends LitElement {
                 `
               : isLoading
                 ? html`<span data-instance-loading>Loading instances…</span>`
-                : html`<span data-instance-unbound
-                    >Unbound (resolved at evaluation from project allowlist)</span
-                  >`}
+                : this.unboundHint === false
+                  ? nothing
+                  : html`<span data-instance-unbound
+                      >${typeof this.unboundHint === 'string'
+                        ? this.unboundHint
+                        : 'Unbound (resolved at evaluation from project allowlist)'}</span
+                    >`}
           </div>
           ${this.loadDone && !this.loading && this.accessHint
             ? html`
@@ -379,7 +392,11 @@ export class ScionSystemOneInstancePicker extends LitElement {
           @sl-change=${(e: Event): void => this.handleSelectChange(e)}
         >
           <sl-option value="" data-instance-option-unbound>
-            Unbound — resolved at evaluation from project allowlist
+            ${this.unboundHint === false
+              ? 'Unbound'
+              : typeof this.unboundHint === 'string'
+                ? this.unboundHint
+                : 'Unbound — resolved at evaluation from project allowlist'}
           </sl-option>
           ${preservedDuringLoad
             ? html` <sl-option value=${cur} data-instance-option-loading>${cur}</sl-option> `
@@ -414,11 +431,15 @@ export class ScionSystemOneInstancePicker extends LitElement {
               </div>
             `
           : nothing}
-        ${!isLoading && !cur
+        ${!isLoading && !cur && this.unboundHint !== false
           ? html`
               <div class="hint-line" data-instance-unbound-hint>
                 <sl-icon name="info-circle"></sl-icon>
-                <span>Resolved at evaluation from the project allowlist.</span>
+                <span
+                  >${typeof this.unboundHint === 'string'
+                    ? this.unboundHint
+                    : 'Resolved at evaluation from the project allowlist.'}</span
+                >
               </div>
             `
           : nothing}
