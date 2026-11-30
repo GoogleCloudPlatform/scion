@@ -278,6 +278,61 @@ func TestValidateNativeRelativePath(t *testing.T) {
 			}
 		})
 	}
+
+	museSpec, ok := shipper.HarnessSpecFor("muse-code")
+	if !ok {
+		t.Fatal("HarnessSpecFor(muse-code) = false, want true")
+	}
+	museTests := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{
+			name: "valid muse-code root session",
+			path: ".local/share/muse/sessions/2026/11/29/00000001-0000-4000-8000-000000000001/session.jsonl",
+		},
+		{
+			name: "valid muse-code nested subagent session",
+			path: ".local/share/muse/sessions/2026/11/29/00000001-0000-4000-8000-000000000001/subagents/00000002-0000-4000-8000-000000000002/session.jsonl",
+		},
+		{
+			name: "valid muse-code nested observer session",
+			path: ".local/share/muse/sessions/2026/11/29/00000001-0000-4000-8000-000000000001/observers/00000003-0000-4000-8000-000000000003/session.jsonl",
+		},
+		{
+			name:    "muse-code wrong root",
+			path:    ".config/muse/settings.jsonl",
+			wantErr: true,
+		},
+		{
+			name:    "muse-code wrong suffix",
+			path:    ".local/share/muse/sessions/2026/11/29/sid/session.json",
+			wantErr: true,
+		},
+		{
+			name:    "muse-code traversal",
+			path:    ".local/share/muse/sessions/../../etc/passwd.jsonl",
+			wantErr: true,
+		},
+	}
+	for _, tc := range museTests {
+		t.Run(tc.name, func(t *testing.T) {
+			kind, err := shipper.ValidateNativeRelativePath(tc.path, museSpec)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got kind=%q", tc.path, kind)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.path, err)
+			}
+			if kind != shipper.ArtifactKindJSONLAppend {
+				t.Fatalf("got kind=%q, want %q", kind, shipper.ArtifactKindJSONLAppend)
+			}
+		})
+	}
 }
 
 func TestBaselineSkipsPreExistingAndBackfillOption(t *testing.T) {
