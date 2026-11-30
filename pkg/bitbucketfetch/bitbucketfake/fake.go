@@ -607,7 +607,7 @@ func parseBitbucketNameFilter(q string) (exact bool, needle string) {
 		return true, unescapeBitbucketQueryValue(q[len(`name="`) : len(q)-1])
 	}
 	if strings.HasPrefix(q, `name~"`) && strings.HasSuffix(q, `"`) {
-		return false, unescapeBitbucketQueryValue(q[len(`name~"`):len(q)-1])
+		return false, unescapeBitbucketQueryValue(q[len(`name~"`) : len(q)-1])
 	}
 	return false, ""
 }
