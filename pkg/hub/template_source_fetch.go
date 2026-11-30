@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
@@ -240,6 +241,153 @@ func (s *Server) reimportTemplateSource(ctx context.Context, src githubfetch.Sou
 	return s.reimportTemplateSourceWithLimits(ctx, src, sourceURL, tmpl, progress, s.templateReimportLimits())
 }
 
+// templateRefCacheKey returns the canonical github_resolution_cache key for a
+// template ref lookup. Multi-segment /tree/<rest> RefAmbiguous URLs use an
+// "ambig:<joined>" ref prefix (':' is forbidden in git ref names, so it never
+// collides with unambiguous refs or skill ref rows, while still matching
+// githubfetch.RepoCacheKeyPrefixes for repo+scope denial purges).
+func templateRefCacheKey(apiHost string, src githubfetch.Source, scope string) string {
+	refSpec := src.Ref
+	if len(src.RefAmbiguous) > 0 {
+		refSpec = "ambig:" + strings.Join(src.RefAmbiguous, "/")
+	}
+	return githubfetch.RefCacheKey(apiHost, src.Owner, src.Repo, refSpec, scope)
+}
+
+// disambiguatedSourceFromCache reconstructs a disambiguated githubfetch.Source
+// from a cached RefAmbiguous row's BundleHash ("ref:<matchedRef>"). Returns
+// (Source{}, false) if the stored ref is missing or is not a valid segment
+// prefix of src.RefAmbiguous.
+func disambiguatedSourceFromCache(src githubfetch.Source, bundleHash string) (githubfetch.Source, bool) {
+	if !strings.HasPrefix(bundleHash, "ref:") {
+		return githubfetch.Source{}, false
+	}
+	refName := strings.TrimPrefix(bundleHash, "ref:")
+	if refName == "" {
+		return githubfetch.Source{}, false
+	}
+	refSegs := strings.Split(refName, "/")
+	if len(refSegs) > len(src.RefAmbiguous) {
+		return githubfetch.Source{}, false
+	}
+	for i := range refSegs {
+		if src.RefAmbiguous[i] != refSegs[i] {
+			return githubfetch.Source{}, false
+		}
+	}
+	resolved := src
+	resolved.Ref = refName
+	resolved.Path = strings.Join(src.RefAmbiguous[len(refSegs):], "/")
+	resolved.RefAmbiguous = nil
+	return resolved, true
+}
+
+// resolveTemplateGitHubRef resolves src using conditional If-None-Match
+// validation against the shared github_resolution_cache table (when wired).
+// On 304 Not Modified, it retains the cached commit SHA (and disambiguated
+// ref/path for RefAmbiguous URLs) and extends the cache TTL without burning
+// GitHub REST rate-limit quota. On stale/corrupted cache entries it falls back
+// to an unconditional resolve. On authoritative denial (401/403/404) it purges
+// cached entries for the principal scope (or only the single ref key on
+// anonymous 404).
+func (s *Server) resolveTemplateGitHubRef(
+	ctx context.Context,
+	client *githubfetch.Client,
+	src githubfetch.Source,
+	sourceURL string,
+	cred githubfetch.Credential,
+) (githubfetch.ResolvedRef, githubfetch.Source, error) {
+	if len(src.RefAmbiguous) == 0 && githubfetch.IsFullCommitSHA(src.Ref) {
+		return client.ResolveRef(ctx, src, cred)
+	}
+
+	ep := client.Endpoint()
+	scope := cred.EffectiveScope()
+	refKey := templateRefCacheKey(ep.APIHost(), src, scope)
+
+	var (
+		prevETag          string
+		cachedSHA         string
+		cachedDisambigSrc githubfetch.Source
+		hasCachedDisambig bool
+	)
+	if s.ghResolutionStore != nil {
+		if row, err := s.ghResolutionStore.load(ctx, refKey); err != nil {
+			slog.WarnContext(ctx, "github_resolution_cache: failed to load template ref entry",
+				"owner", src.Owner, "repo", src.Repo, "error", err)
+		} else if row != nil {
+			cachedSHA = validateSourceCommit(row.CommitSHA)
+			if len(src.RefAmbiguous) > 0 {
+				cachedDisambigSrc, hasCachedDisambig = disambiguatedSourceFromCache(src, row.BundleHash)
+			}
+			if cachedSHA != "" && row.ETag != "" && (len(src.RefAmbiguous) == 0 || hasCachedDisambig) {
+				prevETag = row.ETag
+			}
+		}
+	}
+
+	resolved, resolvedSrc, notMod, err := client.ResolveRefConditional(ctx, src, cred, prevETag)
+	if err != nil {
+		if isGHAuthoritativeDenial(err) {
+			var ghe *githubfetch.Error
+			if scope == githubfetch.AnonScope && errors.As(err, &ghe) && ghe.Kind == githubfetch.KindNotFound {
+				if s.ghResolutionStore != nil {
+					if derr := s.ghResolutionStore.Delete(ctx, refKey); derr != nil {
+						slog.WarnContext(ctx, "github_resolution_cache: failed to delete anon template ref entry on not_found",
+							"owner", src.Owner, "repo", src.Repo, "error", derr)
+					}
+				}
+			} else {
+				s.deleteGHRepoScopeCache(ctx, ep, src.Owner, src.Repo, scope)
+			}
+		}
+		return githubfetch.ResolvedRef{}, src, err
+	}
+
+	if notMod {
+		if cachedSHA == "" || (len(src.RefAmbiguous) > 0 && !hasCachedDisambig) {
+			resolved, resolvedSrc, err = client.ResolveRef(ctx, src, cred)
+			if err != nil {
+				return githubfetch.ResolvedRef{}, src, err
+			}
+		} else {
+			resolved.CommitSHA = cachedSHA
+			if len(src.RefAmbiguous) > 0 {
+				resolvedSrc = cachedDisambigSrc
+				resolved.Ref = cachedDisambigSrc.Ref
+			} else if src.Ref != "" {
+				resolvedSrc = src
+				resolved.Ref = src.Ref
+			}
+		}
+	}
+
+	if s.ghResolutionStore != nil && githubfetch.IsFullCommitSHA(resolved.CommitSHA) {
+		bundleHash := "ref:" + resolved.CommitSHA
+		if len(src.RefAmbiguous) > 0 && resolvedSrc.Ref != "" {
+			bundleHash = "ref:" + resolvedSrc.Ref
+		}
+		origURI := strings.TrimSpace(sourceURL)
+		if origURI == "" {
+			origURI = fmt.Sprintf("https://github.com/%s/%s", src.Owner, src.Repo)
+		}
+		entry := GitHubCacheEntry{
+			CommitSHA:   resolved.CommitSHA,
+			BundleHash:  bundleHash,
+			TokenScope:  scope,
+			ETag:        resolved.ETag,
+			ExpiresAt:   s.ghClockNow().Add(agent.JitteredTTL(agent.DefaultResolutionCacheTTL, s.ghRand())),
+			OriginalURI: origURI,
+		}
+		if err := s.ghResolutionStore.Put(ctx, refKey, entry); err != nil {
+			slog.WarnContext(ctx, "github_resolution_cache: failed to store template ref entry",
+				"owner", src.Owner, "repo", src.Repo, "error", err)
+		}
+	}
+
+	return resolved, resolvedSrc, nil
+}
+
 func (s *Server) reimportTemplateSourceWithLimits(ctx context.Context, src githubfetch.Source, sourceURL string, tmpl *store.Template, progress importProgressFunc, lim githubfetch.Limits) ([]string, error) {
 	kind := s.templateImportKind()
 	if s.GetStorage() == nil {
@@ -262,11 +410,22 @@ func (s *Server) reimportTemplateSourceWithLimits(ctx context.Context, src githu
 	})
 	client := s.getTemplateGitHubClient(lim)
 
-	resolved, resolvedSrc, err := client.ResolveRef(ctx, src, cred)
+	resolved, resolvedSrc, err := s.resolveTemplateGitHubRef(ctx, client, src, sourceURL, cred)
 	if err != nil {
 		s.resourceLog.Warn("template reimport: ref resolution failed",
 			"owner", src.Owner, "repo", src.Repo, "error", err)
 		return nil, mapTemplateReimportError(err)
+	}
+
+	// Skip tree listing, download, and storage write when the template already
+	// has stored content for this exact sourceURL at the exact same commit SHA.
+	prevCommit := validateSourceCommit(tmpl.SourceCommit)
+	if prevCommit != "" && tmpl.SourceURL == sourceURL && tmpl.ContentHash != "" && resolved.CommitSHA == prevCommit {
+		emit(progress, ResourceImportEvent{Type: ImportEventDiscovered, Total: 1, Names: []string{tmpl.Name}})
+		emit(progress, ResourceImportEvent{Type: ImportEventStarted, Name: tmpl.Name})
+		emit(progress, ResourceImportEvent{Type: ImportEventCompleted, Name: tmpl.Name, Completed: 1, Total: 1})
+		emit(progress, ResourceImportEvent{Type: ImportEventDone, Imported: []string{tmpl.Name}})
+		return []string{tmpl.Name}, nil
 	}
 
 	tree, err := client.ListTree(ctx, resolvedSrc, resolved.CommitSHA, cred, lim)
@@ -277,26 +436,17 @@ func (s *Server) reimportTemplateSourceWithLimits(ctx context.Context, src githu
 	}
 
 	// Skip tarball download and storage write when the template already has
-	// stored content for this exact sourceURL and the upstream folder tree SHA
-	// is unchanged (same commit, or a newer commit with an identical tree SHA).
-	prevCommit := validateSourceCommit(tmpl.SourceCommit)
-	if prevCommit != "" && tmpl.SourceURL == sourceURL && tmpl.ContentHash != "" {
-		unchanged := resolved.CommitSHA == prevCommit
-		if !unchanged && tree.TreeSHA != "" {
-			if prevTree, prevErr := client.ListTree(ctx, resolvedSrc, prevCommit, cred, lim); prevErr == nil && prevTree.TreeSHA != "" && prevTree.TreeSHA == tree.TreeSHA {
-				unchanged = true
+	// stored content for this exact sourceURL and a newer commit has an
+	// identical upstream folder tree SHA.
+	if prevCommit != "" && tmpl.SourceURL == sourceURL && tmpl.ContentHash != "" && tree.TreeSHA != "" {
+		if prevTree, prevErr := client.ListTree(ctx, resolvedSrc, prevCommit, cred, lim); prevErr == nil && prevTree.TreeSHA != "" && prevTree.TreeSHA == tree.TreeSHA {
+			precond := store.TemplateContentPrecondition{
+				ContentHash: tmpl.ContentHash,
+				Layout:      tmpl.Layout,
 			}
-		}
-		if unchanged {
-			if resolved.CommitSHA != prevCommit {
-				precond := store.TemplateContentPrecondition{
-					ContentHash: tmpl.ContentHash,
-					Layout:      tmpl.Layout,
-				}
-				tmpl.SourceCommit = resolved.CommitSHA
-				if err := s.store.UpdateTemplateContent(ctx, tmpl, precond); err != nil {
-					return nil, err
-				}
+			tmpl.SourceCommit = resolved.CommitSHA
+			if err := s.store.UpdateTemplateContent(ctx, tmpl, precond); err != nil {
+				return nil, err
 			}
 			emit(progress, ResourceImportEvent{Type: ImportEventDiscovered, Total: 1, Names: []string{tmpl.Name}})
 			emit(progress, ResourceImportEvent{Type: ImportEventStarted, Name: tmpl.Name})

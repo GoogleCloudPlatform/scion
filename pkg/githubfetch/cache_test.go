@@ -140,6 +140,289 @@ func TestResolveRefConditional_NotModified(t *testing.T) {
 	})
 }
 
+func TestResolveRefConditional_RefAmbiguous(t *testing.T) {
+	const sha1 = "1111111111111111111111111111111111111111"
+	const sha2 = "2222222222222222222222222222222222222222"
+
+	src, err := ParseURL("https://github.com/acme/repo/tree/main/templates/my-tmpl")
+	if err != nil {
+		t.Fatalf("ParseURL err = %v", err)
+	}
+	if len(src.RefAmbiguous) == 0 {
+		t.Fatalf("expected RefAmbiguous to be populated")
+	}
+
+	t.Run("first call returns ETag and disambiguates; second call sends If-None-Match and handles 304", func(t *testing.T) {
+		var inmHeaders []string
+		calls := 0
+		c := New(Options{
+			Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+				calls++
+				inm := r.Header.Get("If-None-Match")
+				inmHeaders = append(inmHeaders, inm)
+				if inm == `"e1"` {
+					return &Response{
+						Status: http.StatusNotModified,
+						Header: http.Header{"Etag": {`"e1"`}},
+						Body:   io.NopCloser(strings.NewReader("")),
+					}, nil
+				}
+				return &Response{
+					Status: http.StatusOK,
+					Header: http.Header{"Etag": {`"e1"`}},
+					Body: io.NopCloser(strings.NewReader(
+						`[{"ref":"refs/heads/main","object":{"type":"commit","sha":"` + sha1 + `"}}]`,
+					)),
+				}, nil
+			}),
+			Cooldown: NewCooldown(nil),
+		})
+
+		res1, out1, notMod1, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "")
+		if err != nil {
+			t.Fatalf("first call err = %v", err)
+		}
+		if notMod1 {
+			t.Fatalf("first call expected notModified=false")
+		}
+		if res1.CommitSHA != sha1 || res1.Ref != "main" || res1.ETag != `"e1"` {
+			t.Fatalf("first call res = %+v", res1)
+		}
+		if out1.Ref != "main" || out1.Path != "templates/my-tmpl" || len(out1.RefAmbiguous) != 0 {
+			t.Fatalf("first call out = %+v", out1)
+		}
+
+		res2, _, notMod2, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, res1.ETag)
+		if err != nil {
+			t.Fatalf("second call err = %v", err)
+		}
+		if !notMod2 {
+			t.Fatalf("second call expected notModified=true")
+		}
+		if res2.ETag != `"e1"` {
+			t.Fatalf("second call ETag = %q, want %q", res2.ETag, `"e1"`)
+		}
+		if len(inmHeaders) != 2 || inmHeaders[0] != "" || inmHeaders[1] != `"e1"` {
+			t.Fatalf("If-None-Match headers = %v", inmHeaders)
+		}
+	})
+
+	t.Run("remotefetch 304 error on RefAmbiguous", func(t *testing.T) {
+		var gotINM string
+		c := New(Options{
+			Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+				gotINM = r.Header.Get("If-None-Match")
+				return nil, &remotefetch.Error{
+					Reason: remotefetch.ReasonStatus,
+					Status: http.StatusNotModified,
+					Header: http.Header{"Etag": {`"e1-rf"`}},
+				}
+			}),
+			Cooldown: NewCooldown(nil),
+		})
+		res, _, notMod, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, `"e1"`)
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if !notMod || gotINM != `"e1"` || res.ETag != `"e1-rf"` {
+			t.Fatalf("got notMod=%v INM=%q ETag=%q", notMod, gotINM, res.ETag)
+		}
+	})
+
+	t.Run("200 on RefAmbiguous updates SHA and ETag", func(t *testing.T) {
+		var gotINM string
+		c := New(Options{
+			Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+				gotINM = r.Header.Get("If-None-Match")
+				return &Response{
+					Status: http.StatusOK,
+					Header: http.Header{"Etag": {`"e2"`}},
+					Body: io.NopCloser(strings.NewReader(
+						`[{"ref":"refs/heads/main","object":{"type":"commit","sha":"` + sha2 + `"}}]`,
+					)),
+				}, nil
+			}),
+			Cooldown: NewCooldown(nil),
+		})
+		res, out, notMod, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, `"e1"`)
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if notMod {
+			t.Fatalf("expected notModified=false")
+		}
+		if gotINM != `"e1"` || res.CommitSHA != sha2 || res.ETag != `"e2"` || out.Path != "templates/my-tmpl" {
+			t.Fatalf("got INM=%q res=%+v out=%+v", gotINM, res, out)
+		}
+	})
+
+	t.Run("annotated tag preserves matching-refs ETag", func(t *testing.T) {
+		tagSrc, err := ParseURL("https://github.com/acme/repo/tree/v1.0/templates/my-tmpl")
+		if err != nil {
+			t.Fatalf("ParseURL err = %v", err)
+		}
+		c := New(Options{
+			Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+				switch {
+				case strings.Contains(r.URL, "/git/matching-refs/heads/"):
+					return &Response{
+						Status: http.StatusOK,
+						Header: http.Header{},
+						Body:   io.NopCloser(strings.NewReader(`[]`)),
+					}, nil
+				case strings.Contains(r.URL, "/git/matching-refs/tags/"):
+					if r.Header.Get("If-None-Match") == `"tag-e1"` {
+						return &Response{
+							Status: http.StatusNotModified,
+							Header: http.Header{"Etag": {`"tag-e1"`}},
+							Body:   io.NopCloser(strings.NewReader("")),
+						}, nil
+					}
+					return &Response{
+						Status: http.StatusOK,
+						Header: http.Header{"Etag": {`"tag-e1"`}},
+						Body: io.NopCloser(strings.NewReader(
+							`[{"ref":"refs/tags/v1.0","object":{"type":"tag","sha":"` + sha1 + `"}}]`,
+						)),
+					}, nil
+				case strings.Contains(r.URL, "/commits/v1.0"):
+					return &Response{
+						Status: http.StatusOK,
+						Header: http.Header{"Etag": {`"commit-e1"`}},
+						Body:   io.NopCloser(strings.NewReader(sha2 + "\n")),
+					}, nil
+				default:
+					t.Fatalf("unexpected URL: %s", r.URL)
+					return nil, nil
+				}
+			}),
+			Cooldown: NewCooldown(nil),
+		})
+		res1, out1, notMod1, err := c.ResolveRefConditional(context.Background(), tagSrc, Credential{Scope: AnonScope}, "")
+		if err != nil {
+			t.Fatalf("first call err = %v", err)
+		}
+		if notMod1 || res1.CommitSHA != sha2 || res1.ETag != `"tag-e1"` || out1.Ref != "v1.0" {
+			t.Fatalf("first call got notMod=%v res=%+v out=%+v", notMod1, res1, out1)
+		}
+		res2, _, notMod2, err := c.ResolveRefConditional(context.Background(), tagSrc, Credential{Scope: AnonScope}, res1.ETag)
+		if err != nil {
+			t.Fatalf("second call err = %v", err)
+		}
+		if !notMod2 || res2.ETag != `"tag-e1"` {
+			t.Fatalf("second call got notMod=%v res=%+v", notMod2, res2)
+		}
+	})
+}
+
+func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
+	const sha = "3333333333333333333333333333333333333333"
+
+	for _, status := range []int{http.StatusPreconditionFailed, http.StatusBadRequest} {
+		t.Run("unambiguous fallback on status "+http.StatusText(status), func(t *testing.T) {
+			var inmHeaders []string
+			c := New(Options{
+				Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+					inm := r.Header.Get("If-None-Match")
+					inmHeaders = append(inmHeaders, inm)
+					if inm != "" {
+						return &Response{
+							Status: status,
+							Header: http.Header{},
+							Body:   io.NopCloser(strings.NewReader("invalid etag")),
+						}, nil
+					}
+					return &Response{
+						Status: http.StatusOK,
+						Header: http.Header{"Etag": {`"fresh"`}},
+						Body:   io.NopCloser(strings.NewReader(sha + "\n")),
+					}, nil
+				}),
+				Cooldown: NewCooldown(nil),
+			})
+			src := Source{Owner: "acme", Repo: "repo", Ref: "main", Path: "templates/x"}
+			res, out, notMod, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, `"bad-etag"`)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if notMod {
+				t.Fatalf("expected notModified=false on fallback")
+			}
+			if res.CommitSHA != sha || res.ETag != `"fresh"` || out.Ref != "main" {
+				t.Fatalf("got res=%+v out=%+v", res, out)
+			}
+			if len(inmHeaders) != 2 || inmHeaders[0] != `"bad-etag"` || inmHeaders[1] != "" {
+				t.Fatalf("If-None-Match headers = %v", inmHeaders)
+			}
+		})
+
+		t.Run("ambiguous fallback on status "+http.StatusText(status), func(t *testing.T) {
+			var inmHeaders []string
+			c := New(Options{
+				Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+					inm := r.Header.Get("If-None-Match")
+					inmHeaders = append(inmHeaders, inm)
+					if inm != "" {
+						return &Response{
+							Status: status,
+							Header: http.Header{},
+							Body:   io.NopCloser(strings.NewReader("invalid etag")),
+						}, nil
+					}
+					return &Response{
+						Status: http.StatusOK,
+						Header: http.Header{"Etag": {`"fresh-ambig"`}},
+						Body: io.NopCloser(strings.NewReader(
+							`[{"ref":"refs/heads/main","object":{"type":"commit","sha":"` + sha + `"}}]`,
+						)),
+					}, nil
+				}),
+				Cooldown: NewCooldown(nil),
+			})
+			src, err := ParseURL("https://github.com/acme/repo/tree/main/templates/x")
+			if err != nil {
+				t.Fatalf("ParseURL err = %v", err)
+			}
+			res, out, notMod, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, `"bad-etag"`)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if notMod {
+				t.Fatalf("expected notModified=false on fallback")
+			}
+			if res.CommitSHA != sha || res.ETag != `"fresh-ambig"` || out.Ref != "main" || out.Path != "templates/x" {
+				t.Fatalf("got res=%+v out=%+v", res, out)
+			}
+			if len(inmHeaders) != 2 || inmHeaders[0] != `"bad-etag"` || inmHeaders[1] != "" {
+				t.Fatalf("If-None-Match headers = %v", inmHeaders)
+			}
+		})
+	}
+
+	t.Run("CRLF in ETag is stripped and sent unconditionally", func(t *testing.T) {
+		var gotINM string
+		c := New(Options{
+			Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+				gotINM = r.Header.Get("If-None-Match")
+				return &Response{
+					Status: http.StatusOK,
+					Header: http.Header{"Etag": {`"clean"`}},
+					Body:   io.NopCloser(strings.NewReader(sha + "\n")),
+				}, nil
+			}),
+			Cooldown: NewCooldown(nil),
+		})
+		src := Source{Owner: "acme", Repo: "repo", Ref: "main"}
+		res, _, notMod, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "\"bad\"\r\nX-Injected: 1")
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if notMod || gotINM != "" || res.CommitSHA != sha || res.ETag != `"clean"` {
+			t.Fatalf("got notMod=%v INM=%q res=%+v", notMod, gotINM, res)
+		}
+	})
+}
+
 type doerFunc func(ctx context.Context, r Request) (*Response, error)
 
 func (f doerFunc) Open(ctx context.Context, r Request) (*Response, error) {
