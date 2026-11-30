@@ -91,12 +91,14 @@ export class ScionTriggerFireList extends LitElement {
   @state() private filterReason = '';
 
   private loadSeq = 0;
+  private firesFetchController: AbortController | null = null;
   private loadedColumnRegistrations = new WeakSet<object>();
   private eventCache = new Map<string, TriggerEventSummary | null>();
   private inflightEventIds = new Set<string>();
   private pendingEventIds: string[] = [];
   private activeEventFetches = 0;
   private eventFetchGen = 0;
+  private eventFetchController: AbortController | null = null;
 
   static override styles = [
     resourceStyles,
@@ -167,21 +169,47 @@ export class ScionTriggerFireList extends LitElement {
     }
   }
 
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.cancelFiresFetch();
+    this.cancelEventFetches();
+  }
+
   override updated(changed: Map<string, unknown>): void {
-    if (changed.has('projectId') && this.projectId) {
+    if (changed.has('projectId')) {
+      this.cancelFiresFetch();
+      this.cancelEventFetches();
       this.eventCache.clear();
-      this.inflightEventIds.clear();
-      this.pendingEventIds = [];
-      this.activeEventFetches = 0;
-      this.eventFetchGen++;
-      void this.loadFires(false);
-    } else if (
+      if (this.projectId) {
+        void this.loadFires(false);
+      }
+      return;
+    }
+    if (changed.has('active') && !this.active) {
+      this.cancelEventFetches();
+      return;
+    }
+    if (
       this.active &&
       (changed.has('active') || changed.has('triggers')) &&
       this.fires.length > 0
     ) {
       this.fetchMissingEventSummaries(this.filteredFires());
     }
+  }
+
+  private cancelFiresFetch(): void {
+    this.firesFetchController?.abort();
+    this.firesFetchController = null;
+  }
+
+  private cancelEventFetches(): void {
+    this.eventFetchController?.abort();
+    this.eventFetchController = null;
+    this.inflightEventIds.clear();
+    this.pendingEventIds = [];
+    this.activeEventFetches = 0;
+    this.eventFetchGen++;
   }
 
   private computeSinceIso(): string {
@@ -202,6 +230,9 @@ export class ScionTriggerFireList extends LitElement {
   async loadFires(append: boolean): Promise<void> {
     if (!this.projectId) return;
     const seq = ++this.loadSeq;
+    this.cancelFiresFetch();
+    const controller = new AbortController();
+    this.firesFetchController = controller;
     if (append) {
       this.loadingMore = true;
     } else {
@@ -217,15 +248,16 @@ export class ScionTriggerFireList extends LitElement {
       if (append && this.nextCursor) params.set('cursor', this.nextCursor);
 
       const res = await apiFetch(
-        `/api/v1/projects/${encodeURIComponent(this.projectId)}/trigger-fires?${params.toString()}`
+        `/api/v1/projects/${encodeURIComponent(this.projectId)}/trigger-fires?${params.toString()}`,
+        { signal: controller.signal }
       );
-      if (seq !== this.loadSeq) return;
+      if (seq !== this.loadSeq || controller.signal.aborted) return;
       if (!res.ok) {
         this.error = await extractApiError(res, `HTTP ${res.status}`);
         return;
       }
       const data = (await res.json()) as ListTriggerFiresResponse;
-      if (seq !== this.loadSeq) return;
+      if (seq !== this.loadSeq || controller.signal.aborted) return;
       const pageItems = Array.isArray(data.fires) ? data.fires : [];
       this.fires = append ? [...this.fires, ...pageItems] : pageItems;
       this.nextCursor = data.nextCursor ?? '';
@@ -234,9 +266,12 @@ export class ScionTriggerFireList extends LitElement {
         this.fetchMissingEventSummaries(this.filteredFires());
       }
     } catch (err) {
-      if (seq !== this.loadSeq) return;
+      if (seq !== this.loadSeq || controller.signal.aborted) return;
       this.error = err instanceof Error ? err.message : 'Failed to load fire history';
     } finally {
+      if (this.firesFetchController === controller) {
+        this.firesFetchController = null;
+      }
       if (seq === this.loadSeq) {
         this.loading = false;
         this.loadingMore = false;
@@ -300,15 +335,32 @@ export class ScionTriggerFireList extends LitElement {
       this.activeEventFetches < MAX_CONCURRENT_EVENT_FETCHES &&
       this.pendingEventIds.length > 0
     ) {
-      if (this.eventFetchGen !== gen || this.projectId !== projectId || !this.isConnected) return;
+      if (
+        this.eventFetchGen !== gen ||
+        this.projectId !== projectId ||
+        !this.isConnected ||
+        !this.active
+      ) {
+        return;
+      }
+      if (!this.eventFetchController) {
+        this.eventFetchController = new AbortController();
+      }
+      const { signal } = this.eventFetchController;
       const eventId = this.pendingEventIds.shift()!;
       this.activeEventFetches++;
       void apiFetch(
         `/api/v1/projects/${encodeURIComponent(projectId)}/trigger-events/${encodeURIComponent(eventId)}`,
-        { suppressAccessDeniedToast: true }
+        { suppressAccessDeniedToast: true, signal }
       )
         .then(async (res) => {
-          if (this.eventFetchGen !== gen || this.projectId !== projectId || !this.isConnected) {
+          if (
+            signal.aborted ||
+            this.eventFetchGen !== gen ||
+            this.projectId !== projectId ||
+            !this.isConnected ||
+            !this.active
+          ) {
             return;
           }
           if (!res.ok) {
@@ -319,20 +371,26 @@ export class ScionTriggerFireList extends LitElement {
             return;
           }
           const summary = (await res.json()) as TriggerEventSummary;
-          if (this.eventFetchGen !== gen || this.projectId !== projectId || !this.isConnected) {
+          if (
+            signal.aborted ||
+            this.eventFetchGen !== gen ||
+            this.projectId !== projectId ||
+            !this.isConnected ||
+            !this.active
+          ) {
             return;
           }
           this.eventCache.set(eventId, summary);
           this.requestUpdate();
         })
         .catch(() => {
-          // Transient network errors are left uncached so subsequent reloads can retry.
+          // Transient network errors and aborts are left uncached so subsequent reloads can retry.
         })
         .finally(() => {
           if (this.eventFetchGen !== gen) return;
           this.inflightEventIds.delete(eventId);
           this.activeEventFetches = Math.max(0, this.activeEventFetches - 1);
-          if (this.projectId === projectId && this.isConnected) {
+          if (!signal.aborted && this.projectId === projectId && this.isConnected && this.active) {
             this.drainEventFetchQueue(projectId, gen);
           }
         });

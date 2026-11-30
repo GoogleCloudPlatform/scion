@@ -17,6 +17,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import './trigger-fire-list.js';
 import type { ScionTriggerFireList } from './trigger-fire-list.js';
+import type { TriggerDefinition } from './types.js';
+import { clearSourceExtensionsForTests, registerEventColumns } from './source-extensions.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -27,6 +29,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe('scion-trigger-fire-list', () => {
   afterEach(() => {
+    clearSourceExtensionsForTests();
     vi.restoreAllMocks();
     document.body.innerHTML = '';
   });
@@ -255,5 +258,275 @@ describe('scion-trigger-fire-list', () => {
     expect(normalEventBtn).toBeTruthy();
     normalEventBtn.click();
     expect(inspected).toEqual(['ev-real-1234']);
+  });
+
+  it('aborts in-flight event fetches on project switch and ignores stale responses (#10168)', async () => {
+    registerEventColumns('demo-source', {
+      columns: () => [
+        {
+          id: 'repo',
+          header: 'Repo',
+          render: (ev): string => ev.attributes?.['repo'] ?? '—',
+        },
+      ],
+    });
+
+    const triggers: TriggerDefinition[] = [
+      {
+        id: 'tr-1',
+        projectId: 'proj-a',
+        name: 'Demo Rule',
+        source: { kind: 'demo-source', id: '' },
+        match: { types: ['push'], rules: [] },
+        actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
+        subject: { mode: 'new' },
+        status: 'active',
+        createdAt: '2026-11-28T00:00:00Z',
+        updatedAt: '2026-11-28T00:00:00Z',
+      },
+    ];
+
+    let projAEventSignal: AbortSignal | undefined;
+    let resolveProjAEvent!: (res: Response) => void;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/projects/proj-a/trigger-fires')) {
+          return Promise.resolve(
+            jsonResponse({
+              fires: [
+                {
+                  id: 'f-a',
+                  triggerId: 'tr-1',
+                  eventId: 'ev-shared',
+                  projectId: 'proj-a',
+                  actionType: 'message',
+                  status: 'fired',
+                  startedAt: '2026-11-28T10:00:00Z',
+                },
+              ],
+              totalCount: 1,
+            })
+          );
+        }
+        if (url.includes('/projects/proj-a/trigger-events/ev-shared')) {
+          projAEventSignal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve) => {
+            resolveProjAEvent = resolve;
+          });
+        }
+        if (url.includes('/projects/proj-b/trigger-fires')) {
+          return Promise.resolve(
+            jsonResponse({
+              fires: [
+                {
+                  id: 'f-b',
+                  triggerId: 'tr-1',
+                  eventId: 'ev-shared',
+                  projectId: 'proj-b',
+                  actionType: 'message',
+                  status: 'fired',
+                  startedAt: '2026-11-28T10:05:00Z',
+                },
+              ],
+              totalCount: 1,
+            })
+          );
+        }
+        if (url.includes('/projects/proj-b/trigger-events/ev-shared')) {
+          return Promise.resolve(
+            jsonResponse({
+              id: 'ev-shared',
+              projectId: 'proj-b',
+              type: 'push',
+              source: { kind: 'demo-source', id: '' },
+              status: 'processed',
+              receivedAt: '2026-11-28T10:05:00Z',
+              matchCount: 1,
+              fireCount: 1,
+              attributes: { repo: 'org/proj-b' },
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-a';
+    el.triggers = triggers;
+    el.active = true;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-fire-row="f-a"]')).toBeTruthy();
+      expect(resolveProjAEvent).toBeDefined();
+    });
+    expect(projAEventSignal).toBeDefined();
+    expect(projAEventSignal?.aborted).toBe(false);
+
+    // Switch project while proj-a event fetch is still in flight.
+    el.projectId = 'proj-b';
+
+    await vi.waitFor(() => {
+      const cell = el.shadowRoot?.querySelector('[data-fire-row="f-b"] [data-ext-col-cell="repo"]');
+      expect(cell?.textContent?.trim()).toBe('org/proj-b');
+    });
+    expect(projAEventSignal?.aborted).toBe(true);
+
+    // Resolve the stale proj-a event response — it must NOT overwrite proj-b's view.
+    resolveProjAEvent(
+      jsonResponse({
+        id: 'ev-shared',
+        projectId: 'proj-a',
+        type: 'push',
+        source: { kind: 'demo-source', id: '' },
+        status: 'processed',
+        receivedAt: '2026-11-28T10:00:00Z',
+        matchCount: 1,
+        fireCount: 1,
+        attributes: { repo: 'org/stale-proj-a' },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    const cell = el.shadowRoot?.querySelector('[data-fire-row="f-b"] [data-ext-col-cell="repo"]');
+    expect(cell?.textContent?.trim()).toBe('org/proj-b');
+  });
+
+  it('aborts in-flight event fetches on tab leave and re-fetches cleanly on return (#10168)', async () => {
+    registerEventColumns('demo-source', {
+      columns: () => [
+        {
+          id: 'repo',
+          header: 'Repo',
+          render: (ev): string => ev.attributes?.['repo'] ?? '—',
+        },
+      ],
+    });
+
+    const triggers: TriggerDefinition[] = [
+      {
+        id: 'tr-1',
+        projectId: 'proj-1',
+        name: 'Demo Rule',
+        source: { kind: 'demo-source', id: '' },
+        match: { types: ['push'], rules: [] },
+        actions: [{ type: 'message', agentId: 'ag-1', message: 'hi' }],
+        subject: { mode: 'new' },
+        status: 'active',
+        createdAt: '2026-11-28T00:00:00Z',
+        updatedAt: '2026-11-28T00:00:00Z',
+      },
+    ];
+
+    let eventFetchCount = 0;
+    let firstSignal: AbortSignal | undefined;
+    let secondSignal: AbortSignal | undefined;
+    let resolveFirstEvent!: (res: Response) => void;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/trigger-fires')) {
+          return Promise.resolve(
+            jsonResponse({
+              fires: [
+                {
+                  id: 'f-1',
+                  triggerId: 'tr-1',
+                  eventId: 'ev-1',
+                  projectId: 'proj-1',
+                  actionType: 'message',
+                  status: 'fired',
+                  startedAt: '2026-11-28T10:00:00Z',
+                },
+              ],
+              totalCount: 1,
+            })
+          );
+        }
+        if (url.includes('/trigger-events/ev-1')) {
+          eventFetchCount++;
+          if (eventFetchCount === 1) {
+            firstSignal = init?.signal ?? undefined;
+            return new Promise<Response>((resolve) => {
+              resolveFirstEvent = resolve;
+            });
+          }
+          secondSignal = init?.signal ?? undefined;
+          return Promise.resolve(
+            jsonResponse({
+              id: 'ev-1',
+              projectId: 'proj-1',
+              type: 'push',
+              source: { kind: 'demo-source', id: '' },
+              status: 'processed',
+              receivedAt: '2026-11-28T10:00:00Z',
+              matchCount: 1,
+              fireCount: 1,
+              attributes: { repo: 'org/fresh-after-return' },
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse({ fires: [], totalCount: 0 }));
+      })
+    );
+
+    const el = document.createElement('scion-trigger-fire-list') as ScionTriggerFireList;
+    el.projectId = 'proj-1';
+    el.triggers = triggers;
+    el.active = true;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-fire-row="f-1"]')).toBeTruthy();
+      expect(resolveFirstEvent).toBeDefined();
+    });
+    expect(firstSignal).toBeDefined();
+    expect(firstSignal?.aborted).toBe(false);
+
+    // Leave the History tab while the event fetch is in flight.
+    el.active = false;
+    await el.updateComplete;
+    expect(firstSignal?.aborted).toBe(true);
+
+    // Stale response resolving after tab leave must not populate the view or cache.
+    resolveFirstEvent(
+      jsonResponse({
+        id: 'ev-1',
+        projectId: 'proj-1',
+        type: 'push',
+        source: { kind: 'demo-source', id: '' },
+        status: 'processed',
+        receivedAt: '2026-11-28T10:00:00Z',
+        matchCount: 1,
+        fireCount: 1,
+        attributes: { repo: 'org/stale-after-leave' },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+    expect(
+      el.shadowRoot
+        ?.querySelector('[data-fire-row="f-1"] [data-ext-col-cell="repo"]')
+        ?.textContent?.trim()
+    ).toBe('—');
+
+    // Return to the History tab — should fetch fresh with a new non-aborted signal.
+    el.active = true;
+    await vi.waitFor(() => {
+      const cell = el.shadowRoot?.querySelector('[data-fire-row="f-1"] [data-ext-col-cell="repo"]');
+      expect(cell?.textContent?.trim()).toBe('org/fresh-after-return');
+    });
+    expect(eventFetchCount).toBe(2);
+    expect(secondSignal).toBeDefined();
+    expect(secondSignal?.aborted).toBe(false);
   });
 });
