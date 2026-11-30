@@ -443,7 +443,7 @@ func TestHandWritten(t *testing.T) {
 	write("pkg/ent/entc/old_drop.go", "package entc\n")
 	write("pkg/artifacts/schema.go", "package artifacts\nconst s1 = `CREATE TABLE a (x TEXT)`\n")
 	write("pkg/artifacts/migrate_review_ladder.go", "package artifacts\n")
-	write("pkg/hub/webchannel_store.go", "package hub\n")
+	write("pkg/hub/webchat/webchannel_store.go", "package webchat\n")
 	git("add", "-A")
 	git("commit", "-q", "-m", "base")
 	base := git("rev-parse", "HEAD")
@@ -461,9 +461,9 @@ func TestHandWritten(t *testing.T) {
 		"// DROP nothing here\n"+
 		"const s3 = `ALTER TABLE a ALTER COLUMN x DROP NOT NULL`\n")
 	write("pkg/artifacts/migrate_review_ladder.go", "package artifacts\n// step 0015\n")
-	write("pkg/hub/webchannel_store.go", "package hub\nconst w = `ALTER TABLE w ADD COLUMN y TEXT NOT NULL`\n"+
+	write("pkg/hub/webchat/webchannel_store.go", "package webchat\nconst w = `ALTER TABLE w ADD COLUMN y TEXT NOT NULL`\n"+
 		"const q = `UPDATE conversations SET title = ? WHERE id = ?`\n")
-	write("pkg/hub/webchat_star_store.go", "package hub\nconst d = `DELETE FROM stars WHERE id = ?`\n")
+	write("pkg/hub/webchat/webchat_star_store.go", "package webchat\nconst d = `DELETE FROM stars WHERE id = ?`\n")
 	write("pkg/store/entadapter/premigrate.go", "package entadapter\n")
 	write("cmd/boot_data_migrations.go", "package cmd\n")
 	write("cmd/server_dm_migration.go", "package cmd\n")
@@ -483,7 +483,7 @@ func TestHandWritten(t *testing.T) {
 		`drop logic changed in pkg/ent/entc/client.go: var q = "DROP TABLE legacy"`,
 		"hand-written migration added: pkg/ent/entc/migrate_new.go",
 		"hand-written migration modified: pkg/ent/entc/old_drop.go",
-		"destructive SQL migration step in pkg/hub/webchannel_store.go: const w = `ALTER TABLE w ADD COLUMN y TEXT NOT NULL`",
+		"destructive SQL migration step in pkg/hub/webchat/webchannel_store.go: const w = `ALTER TABLE w ADD COLUMN y TEXT NOT NULL`",
 		"hand-written migration added: pkg/store/entadapter/premigrate.go",
 	}
 	if !reflect.DeepEqual(got, want) {

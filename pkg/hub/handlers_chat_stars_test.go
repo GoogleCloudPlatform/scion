@@ -788,3 +788,51 @@ func TestChatReadError_WriteHistoryIsTotal(t *testing.T) {
 	assert.NotNil(t, page.Messages)
 	assert.Empty(t, page.Messages)
 }
+
+// TestStarredHistory_SQLiteLegacyTimeSuffix: on SQLite a message row
+// written before the UTC store boundary may carry a monotonic-clock suffix
+// in its created text. Starred history orders, bounds and parses such a
+// row at its instant.
+func TestStarredHistory_SQLiteLegacyTimeSuffix(t *testing.T) {
+	f := newStarFixture(t, false)
+	ctx := context.Background()
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	older := f.threadMsg(t, f.topicA, f.projA, "older", base)
+	legacy := f.threadMsg(t, f.topicA, f.projA, "legacy", base.Add(time.Minute))
+	newer := f.threadMsg(t, f.topicA, f.projA, "newer", base.Add(2*time.Minute))
+	topicConv := topicConversationID(t, f.wcs, f.topicA)
+	for _, id := range []string{older, legacy, newer} {
+		_, _, err := f.stars.AddMessageStar(ctx, f.admin, StarTarget{
+			MessageID: id,
+			ProjectID: f.projA,
+			Selector:  StarSelector{ConversationKey: f.topicA, Channel: "web", ConversationID: topicConv},
+		})
+		require.NoError(t, err)
+	}
+	_, err := f.db.Exec(`UPDATE messages SET created = created || ' m=+0.0336' WHERE id = ?`, legacy)
+	require.NoError(t, err)
+
+	historyIDs := func(p StarHistoryPage) []string {
+		ids := []string{}
+		for _, it := range p.Items {
+			ids = append(ids, it.ID)
+		}
+		return ids
+	}
+
+	q := StarHistoryQuery{
+		UserID:   f.admin,
+		Selector: StarSelector{ConversationKey: f.topicA, Channel: "web", ConversationID: topicConv},
+		Limit:    50,
+	}
+	page, err := f.stars.ListStarredHistory(ctx, q)
+	require.NoError(t, err)
+	assert.Equal(t, []string{newer, legacy, older}, historyIDs(page))
+	assert.True(t, page.Items[1].Created.Equal(base.Add(time.Minute)), "parsed without the suffix")
+
+	q.Cursor = &MessagePosition{Created: base.Add(time.Minute), ID: legacy}
+	q.Ascending = true
+	page, err = f.stars.ListStarredHistory(ctx, q)
+	require.NoError(t, err)
+	assert.Equal(t, []string{newer}, historyIDs(page), "the legacy row is at its own instant, not after it")
+}

@@ -676,7 +676,7 @@ func (s *Server) handleStarState(w http.ResponseWriter, r *http.Request, call st
 			}
 			decisions[ref.ConversationKey] = d
 		}
-		if d.allowed && ref.matches(d.target.starSelector()) {
+		if d.allowed && ref.Matches(d.target.starSelector()) {
 			starred[ref.MessageID] = true
 		}
 	}
@@ -862,18 +862,6 @@ func (s *Server) hydrateStarItems(ctx context.Context, wcs WebChatStore, sc star
 	return out, nil
 }
 
-// Neutral labels of the star routes, for a sender or DM peer whose record
-// has no name or no longer exists. A failed lookup never selects one: it
-// fails the request instead.
-const (
-	starLabelUser         = "User"
-	starLabelDeletedUser  = "Deleted user"
-	starLabelAgent        = "Agent"
-	starLabelDeletedAgent = "Deleted agent"
-	starLabelSomeone      = "Someone"
-	starLabelDM           = "DM"
-)
-
 // starLabels holds the batch-loaded records labels are taken from.
 type starLabels struct {
 	users  map[string]*store.User
@@ -922,18 +910,6 @@ func starKindLabel(kind string) string {
 func canonicalStarID(id string) bool {
 	u, err := uuid.Parse(id)
 	return err == nil && u.String() == id
-}
-
-// starUserLabel labels a looked-up user: its display name, "User" when
-// that is blank, "Deleted user" when it has no record.
-func starUserLabel(u *store.User) string {
-	if u == nil {
-		return starLabelDeletedUser
-	}
-	if name := strings.TrimSpace(u.DisplayName); name != "" {
-		return name
-	}
-	return starLabelUser
 }
 
 // starAgentLabel labels a looked-up agent (soft-deleted included): its

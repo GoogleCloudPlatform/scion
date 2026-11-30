@@ -389,7 +389,7 @@ func TestChatRetention_DeleteTopicSweepSQLite(t *testing.T) {
 	require.NoError(t, f.wcs.DeleteTopic(f.ctx, topicID))
 
 	// Both webchat_topic and conversations must now have deleted_at set.
-	snap := readIdentitySnapshot(t, f.db, "sqlite", topicID, convID)
+	snap := hubReadIdentitySnapshot(t, f.db, "sqlite", topicID, convID)
 	require.NotNil(t, snap.topicDeletedAt, "webchat_topic.deleted_at must be set by DeleteTopic")
 	require.NotNil(t, snap.convDeletedAt, "conversations.deleted_at must be set by DeleteTopic")
 
@@ -410,10 +410,10 @@ func TestChatRetention_DeleteTopicSweepSQLite(t *testing.T) {
 	assert.Equal(t, chatRetentionNoOrphans(), chatRetentionOrphans(t, f.db))
 
 	// Neither row is left live without the other after the sweep.
-	after := readIdentitySnapshot(t, f.db, "sqlite", topicID, convID)
+	after := hubReadIdentitySnapshot(t, f.db, "sqlite", topicID, convID)
 	assert.NotNil(t, after.topicDeletedAt, "webchat_topic stays soft-deleted")
 	assert.NotNil(t, after.convDeletedAt, "conversations stays soft-deleted")
-	keeperAfter := readIdentitySnapshot(t, f.db, "sqlite", keeperID, keeperConvID)
+	keeperAfter := hubReadIdentitySnapshot(t, f.db, "sqlite", keeperID, keeperConvID)
 	assert.Nil(t, keeperAfter.topicDeletedAt, "keeper topic remains live")
 	assert.Nil(t, keeperAfter.convDeletedAt, "keeper conversation remains live")
 }
