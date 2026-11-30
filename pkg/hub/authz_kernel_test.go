@@ -15,9 +15,14 @@
 package hub
 
 import (
+	"encoding/json"
 	"math/rand"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // --- Helper builders ---
@@ -1260,6 +1265,101 @@ func TestEvaluate_EmptyRoleDefinitionIDGrantsNothing(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("%s: expected the binding rejected as an unknown role definition, got %+v", perm, d.Provenance.RejectedCandidates)
+		}
+	}
+}
+
+func TestResource_InternalTargetsEncapsulation(t *testing.T) {
+	base := Resource{Type: "agent", ID: "agent-1"}
+	if base.LaunchedTarget() != nil || base.LabelEditTarget() != nil || base.DeliveryItem() != nil {
+		t.Fatal("expected zero Resource internal targets to be nil")
+	}
+
+	launched := &store.Agent{ID: "agent-1", ProjectID: "proj-1"}
+	withLaunched := base.WithLaunchedTarget(launched)
+	if base.LaunchedTarget() != nil {
+		t.Fatal("WithLaunchedTarget mutated receiver")
+	}
+	if withLaunched.LaunchedTarget() != launched {
+		t.Fatalf("LaunchedTarget() = %v, want %v", withLaunched.LaunchedTarget(), launched)
+	}
+	if withLaunched.WithLaunchedTarget(nil).LaunchedTarget() != nil {
+		t.Fatal("WithLaunchedTarget(nil) did not clear launchedTarget")
+	}
+
+	labelTarget := &store.Agent{ID: "agent-2", ProjectID: "proj-1"}
+	withLabel := base.WithLabelEditTarget(labelTarget)
+	if base.LabelEditTarget() != nil {
+		t.Fatal("WithLabelEditTarget mutated receiver")
+	}
+	if withLabel.LabelEditTarget() != labelTarget {
+		t.Fatalf("LabelEditTarget() = %v, want %v", withLabel.LabelEditTarget(), labelTarget)
+	}
+	if withLabel.WithLabelEditTarget(nil).LabelEditTarget() != nil {
+		t.Fatal("WithLabelEditTarget(nil) did not clear labelEditTarget")
+	}
+
+	item := &MaterialDeliveryItem{
+		Record:        MaterialRecordSecret,
+		Key:           "API_KEY",
+		Scope:         store.ScopeProject,
+		ScopeID:       "proj-1",
+		TargetAgentID: "agent-1",
+	}
+	withItem := base.WithDeliveryItem(item)
+	if base.DeliveryItem() != nil {
+		t.Fatal("WithDeliveryItem mutated receiver")
+	}
+	if withItem.DeliveryItem() != item {
+		t.Fatalf("DeliveryItem() = %v, want %v", withItem.DeliveryItem(), item)
+	}
+	if withItem.WithDeliveryItem(nil).DeliveryItem() != nil {
+		t.Fatal("WithDeliveryItem(nil) did not clear deliveryItem")
+	}
+}
+
+func TestResource_InternalTargetsNotJSONAccessible(t *testing.T) {
+	typ := reflect.TypeOf(Resource{})
+	for _, name := range []string{"launchedTarget", "labelEditTarget", "deliveryItem"} {
+		f, ok := typ.FieldByName(name)
+		if !ok {
+			t.Fatalf("expected Resource.%s field to exist", name)
+		}
+		if f.IsExported() {
+			t.Fatalf("security invariant violated: Resource.%s must remain unexported", name)
+		}
+	}
+
+	payload := `{
+		"Type": "agent",
+		"ID": "agent-1",
+		"launchedTarget": {"ID": "forged-1"},
+		"LaunchedTarget": {"ID": "forged-2"},
+		"labelEditTarget": {"ID": "forged-3"},
+		"LabelEditTarget": {"ID": "forged-4"},
+		"deliveryItem": {"Record": "secret", "Key": "FORGED", "Scope": "project", "ScopeID": "p", "TargetAgentID": "a"},
+		"DeliveryItem": {"Record": "secret", "Key": "FORGED", "Scope": "project", "ScopeID": "p", "TargetAgentID": "a"}
+	}`
+	var decoded Resource
+	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	if decoded.LaunchedTarget() != nil || decoded.LabelEditTarget() != nil || decoded.DeliveryItem() != nil {
+		t.Fatalf("JSON decoding must not populate unexported Resource fields: launched=%v label=%v delivery=%v",
+			decoded.LaunchedTarget(), decoded.LabelEditTarget(), decoded.DeliveryItem())
+	}
+
+	populated := (Resource{Type: "agent", ID: "agent-1"}).
+		WithLaunchedTarget(&store.Agent{ID: "secret-launched"}).
+		WithLabelEditTarget(&store.Agent{ID: "secret-label"}).
+		WithDeliveryItem(&MaterialDeliveryItem{Record: MaterialRecordSecret, Key: "SECRET_KEY"})
+	raw, err := json.Marshal(populated)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	for _, forbidden := range []string{"secret-launched", "secret-label", "SECRET_KEY", "launchedTarget", "labelEditTarget", "deliveryItem"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Fatalf("json.Marshal leaked %q in %s", forbidden, string(raw))
 		}
 	}
 }

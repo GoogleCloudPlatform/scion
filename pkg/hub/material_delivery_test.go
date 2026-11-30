@@ -154,7 +154,7 @@ func (m *ldFixture) secret(t *testing.T, name, value, secretType, scope, scopeID
 
 // decideItem runs one association deliver decision for the fixture agent
 // with explain on, through the production resource builder.
-func (m *ldFixture) decideItem(t *testing.T, a *AuthzService, h *hubDeliveryIdentity, kind MaterialKind, record materialRecordKind, id, key, scope, scopeID string) Decision {
+func (m *ldFixture) decideItem(t *testing.T, a *AuthzService, h *hubDeliveryIdentity, kind MaterialKind, record MaterialRecordKind, id, key, scope, scopeID string) Decision {
 	t.Helper()
 	grant, ok := grantForDeliveryScope(scope)
 	require.True(t, ok)
@@ -229,7 +229,7 @@ func TestMaterialAssociation_DecideAdmitted(t *testing.T) {
 	type item struct {
 		name   string
 		kind   MaterialKind
-		record materialRecordKind
+		record MaterialRecordKind
 		scope  string
 		id     string
 		key    string
@@ -237,11 +237,11 @@ func TestMaterialAssociation_DecideAdmitted(t *testing.T) {
 	var items []item
 	for _, scope := range []string{store.ScopeProject, store.ScopeHub, store.ScopeRuntimeBroker} {
 		sm := m.secret(t, "MD_SECRET_"+scope, "secret-"+scope, store.SecretTypeEnvironment, scope, m.scopeID(scope))
-		items = append(items, item{scope + "/secret", MaterialKindSecret, materialRecordSecret, scope, sm.ID, sm.Name})
+		items = append(items, item{scope + "/secret", MaterialKindSecret, MaterialRecordSecret, scope, sm.ID, sm.Name})
 		ev := m.env(t, "MD_ENV_"+scope, "env-"+scope, scope, m.scopeID(scope), false)
-		items = append(items, item{scope + "/env_var", MaterialKindEnvVar, materialRecordEnvVar, scope, ev.ID, ev.Key})
+		items = append(items, item{scope + "/env_var", MaterialKindEnvVar, MaterialRecordEnvVar, scope, ev.ID, ev.Key})
 		lv := m.env(t, "MD_LEGACY_"+scope, "legacy-"+scope, scope, m.scopeID(scope), true)
-		items = append(items, item{scope + "/legacy_secret_env", MaterialKindSecret, materialRecordEnvVar, scope, lv.ID, lv.Key})
+		items = append(items, item{scope + "/legacy_secret_env", MaterialKindSecret, MaterialRecordEnvVar, scope, lv.ID, lv.Key})
 	}
 
 	for _, it := range items {
@@ -283,14 +283,14 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 		return decidePerm(a, h, res, ActionDeliver, perm, true)
 	}
 	projectRes := func(m *ldFixture, base secret.SecretMeta) Resource {
-		return materialDeliveryResource(MaterialKindSecret, materialRecordSecret, base.ID, base.Name, store.ScopeProject, m.agent.ProjectID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
+		return materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret, base.ID, base.Name, store.ScopeProject, m.agent.ProjectID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
 	}
 	rows := []row{
 		{
 			name: "other_project_item",
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, _ secret.SecretMeta) Decision {
 				other := m.secret(t, "MD_OTHER_PROJECT", "v", store.SecretTypeEnvironment, store.ScopeProject, m.projectBeta.ID)
-				return m.decideItem(t, m.authz, h, MaterialKindSecret, materialRecordSecret, other.ID, other.Name, store.ScopeProject, m.projectBeta.ID)
+				return m.decideItem(t, m.authz, h, MaterialKindSecret, MaterialRecordSecret, other.ID, other.Name, store.ScopeProject, m.projectBeta.ID)
 			},
 			wantDetail: "delivery item is not associated with the target agent",
 		},
@@ -299,7 +299,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, _ secret.SecretMeta) Decision {
 				otherBroker := tid("md-fault-other-broker")
 				other := m.secret(t, "MD_OTHER_BROKER", "v", store.SecretTypeEnvironment, store.ScopeRuntimeBroker, otherBroker)
-				return m.decideItem(t, m.authz, h, MaterialKindSecret, materialRecordSecret, other.ID, other.Name, store.ScopeRuntimeBroker, otherBroker)
+				return m.decideItem(t, m.authz, h, MaterialKindSecret, MaterialRecordSecret, other.ID, other.Name, store.ScopeRuntimeBroker, otherBroker)
 			},
 			wantDetail: "delivery item is not associated with the target agent",
 		},
@@ -308,7 +308,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, _ secret.SecretMeta) Decision {
 				b := m.secret(t, "MD_BROKER_GONE", "v", store.SecretTypeEnvironment, store.ScopeRuntimeBroker, m.broker.ID)
 				a := hdWithStore(t, m.authz, &ldFaultStore{Store: m.store, getBrokerErr: store.ErrNotFound})
-				return m.decideItem(t, a, h, MaterialKindSecret, materialRecordSecret, b.ID, b.Name, store.ScopeRuntimeBroker, m.broker.ID)
+				return m.decideItem(t, a, h, MaterialKindSecret, MaterialRecordSecret, b.ID, b.Name, store.ScopeRuntimeBroker, m.broker.ID)
 			},
 			wantDetail: "target agent's runtime broker does not exist",
 		},
@@ -317,7 +317,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, _ secret.SecretMeta) Decision {
 				b := m.secret(t, "MD_BROKER_ERR", "v", store.SecretTypeEnvironment, store.ScopeRuntimeBroker, m.broker.ID)
 				a := hdWithStore(t, m.authz, &ldFaultStore{Store: m.store, getBrokerErr: injected})
-				return m.decideItem(t, a, h, MaterialKindSecret, materialRecordSecret, b.ID, b.Name, store.ScopeRuntimeBroker, m.broker.ID)
+				return m.decideItem(t, a, h, MaterialKindSecret, MaterialRecordSecret, b.ID, b.Name, store.ScopeRuntimeBroker, m.broker.ID)
 			},
 			wantDetail: "delivery association check failed (fail-closed): broker lookup failed",
 		},
@@ -333,7 +333,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			name: "hub_id_unknown",
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, _ secret.SecretMeta) Decision {
 				hs := m.secret(t, "MD_HUB_NOID", "v", store.SecretTypeEnvironment, store.ScopeHub, m.hubID)
-				return m.decideItem(t, m.authz, h, MaterialKindSecret, materialRecordSecret, hs.ID, hs.Name, store.ScopeHub, "")
+				return m.decideItem(t, m.authz, h, MaterialKindSecret, MaterialRecordSecret, hs.ID, hs.Name, store.ScopeHub, "")
 			},
 			wantDetail: "delivery item scope does not apply to the target agent",
 		},
@@ -342,7 +342,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, _ secret.SecretMeta) Decision {
 				otherHub := tid("md-fault-other-hub")
 				hs := m.secret(t, "MD_HUB_OTHER", "v", store.SecretTypeEnvironment, store.ScopeHub, otherHub)
-				return m.decideItem(t, m.authz, h, MaterialKindSecret, materialRecordSecret, hs.ID, hs.Name, store.ScopeHub, m.hubID)
+				return m.decideItem(t, m.authz, h, MaterialKindSecret, MaterialRecordSecret, hs.ID, hs.Name, store.ScopeHub, m.hubID)
 			},
 			wantDetail: "material record not found",
 		},
@@ -359,7 +359,9 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			name: "record_missing",
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, base secret.SecretMeta) Decision {
 				res := projectRes(m, base)
-				res.deliveryItem.Key = "MD_NO_SUCH_KEY"
+				item := *res.DeliveryItem()
+				item.Key = "MD_NO_SUCH_KEY"
+				res = res.WithDeliveryItem(&item)
 				return decideRes(t, m, m.authz, h, res, "secret.deliver")
 			},
 			wantDetail: "material record not found",
@@ -387,7 +389,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			name: "plain_env_requested_as_secret",
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, _ secret.SecretMeta) Decision {
 				ev := m.env(t, "MD_PLAIN_AS_SECRET", "v", store.ScopeProject, m.agent.ProjectID, false)
-				return m.decideItem(t, m.authz, h, MaterialKindSecret, materialRecordEnvVar, ev.ID, ev.Key, store.ScopeProject, m.agent.ProjectID)
+				return m.decideItem(t, m.authz, h, MaterialKindSecret, MaterialRecordEnvVar, ev.ID, ev.Key, store.ScopeProject, m.agent.ProjectID)
 			},
 			wantDetail: "material record does not match its kind",
 		},
@@ -395,7 +397,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			name: "secret_env_requested_as_env_var",
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, _ secret.SecretMeta) Decision {
 				ev := m.env(t, "MD_SECRET_AS_PLAIN", "v", store.ScopeProject, m.agent.ProjectID, true)
-				return m.decideItem(t, m.authz, h, MaterialKindEnvVar, materialRecordEnvVar, ev.ID, ev.Key, store.ScopeProject, m.agent.ProjectID)
+				return m.decideItem(t, m.authz, h, MaterialKindEnvVar, MaterialRecordEnvVar, ev.ID, ev.Key, store.ScopeProject, m.agent.ProjectID)
 			},
 			wantDetail: "material record does not match its kind",
 		},
@@ -404,7 +406,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, _ secret.SecretMeta) Decision {
 				ev := m.env(t, "MD_ENV_ERR", "v", store.ScopeProject, m.agent.ProjectID, false)
 				a := hdWithStore(t, m.authz, &ldFaultStore{Store: m.store, getEnvVarErr: injected})
-				return m.decideItem(t, a, h, MaterialKindEnvVar, materialRecordEnvVar, ev.ID, ev.Key, store.ScopeProject, m.agent.ProjectID)
+				return m.decideItem(t, a, h, MaterialKindEnvVar, MaterialRecordEnvVar, ev.ID, ev.Key, store.ScopeProject, m.agent.ProjectID)
 			},
 			wantDetail: "delivery association check failed (fail-closed): material lookup failed",
 		},
@@ -412,7 +414,9 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			name: "item_for_another_agent",
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, base secret.SecretMeta) Decision {
 				res := projectRes(m, base)
-				res.deliveryItem.TargetAgentID = m.agentAlpha.ID
+				item := *res.DeliveryItem()
+				item.TargetAgentID = m.agentAlpha.ID
+				res = res.WithDeliveryItem(&item)
 				return decideRes(t, m, m.authz, h, res, "secret.deliver")
 			},
 			wantDetail: "delivery item is for a different agent",
@@ -430,7 +434,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			name: "no_delivery_item",
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, base secret.SecretMeta) Decision {
 				res := projectRes(m, base)
-				res.deliveryItem = nil
+				res = res.WithDeliveryItem(nil)
 				return decideRes(t, m, m.authz, h, res, "secret.deliver")
 			},
 			noCandidate: true,
@@ -439,7 +443,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 			name: "user_scope_item",
 			run: func(t *testing.T, m *ldFixture, h *hubDeliveryIdentity, _ secret.SecretMeta) Decision {
 				us := m.secret(t, "MD_USER_ITEM", "v", store.SecretTypeEnvironment, store.ScopeUser, m.agent.OwnerID)
-				res := materialDeliveryResource(MaterialKindSecret, materialRecordSecret, us.ID, us.Name, store.ScopeUser, m.agent.OwnerID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
+				res := materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret, us.ID, us.Name, store.ScopeUser, m.agent.OwnerID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
 				return decideRes(t, m, m.authz, h, res, "secret.deliver")
 			},
 			noCandidate: true,
@@ -492,7 +496,7 @@ func TestMaterialAssociation_SingleFaultDenied(t *testing.T) {
 func TestMaterialAssociation_OnlyDeliveryCredential(t *testing.T) {
 	m := newLDFixture(t, "only-hd", ldOptions{})
 	base := m.secret(t, "MD_ONLY_HD", "v", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
-	res := materialDeliveryResource(MaterialKindSecret, materialRecordSecret, base.ID, base.Name, store.ScopeProject, m.agent.ProjectID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
+	res := materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret, base.ID, base.Name, store.ScopeProject, m.agent.ProjectID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
 
 	stored, err := m.store.GetAgent(context.Background(), m.agent.ID)
 	require.NoError(t, err)
@@ -597,7 +601,7 @@ func TestMaterialAssociation_AdmissionWalkDenies(t *testing.T) {
 			if r.authz != nil {
 				a = r.authz(m)
 			}
-			d := m.decideItem(t, a, h, MaterialKindSecret, materialRecordSecret, base.ID, base.Name, store.ScopeProject, m.agent.ProjectID)
+			d := m.decideItem(t, a, h, MaterialKindSecret, MaterialRecordSecret, base.ID, base.Name, store.ScopeProject, m.agent.ProjectID)
 			assert.False(t, d.Allowed, "reason %q", d.Reason)
 			assert.Equal(t, r.wantCause, d.DenyCause, "reason %q", d.Reason)
 			assert.Equal(t, DeniedByDelegationCeiling, d.DeniedBy)
@@ -982,7 +986,7 @@ func TestDeliveryAuthzRequest_NeverExplains(t *testing.T) {
 	m := newLDFixture(t, "explain", ldOptions{})
 	base := m.secret(t, "MD_EXPLAIN", "v", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
 	h := hdIdentity(t, m.authz, m.agent.ID)
-	res := materialDeliveryResource(MaterialKindSecret, materialRecordSecret, base.ID, base.Name, store.ScopeProject, m.agent.ProjectID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
+	res := materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret, base.ID, base.Name, store.ScopeProject, m.agent.ProjectID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
 	req := deliveryAuthzRequest(h, MaterialKindSecret, res)
 	assert.False(t, req.Explain)
 	assert.Equal(t, "secret.deliver", req.Permission)
@@ -1000,7 +1004,7 @@ func TestDeliveryAuthzRequest_NeverExplains(t *testing.T) {
 	require.False(t, d.Allowed)
 	assert.Empty(t, d.ExplainTrace)
 	sel := newDeliverySelector(m.authz, m.agent, PurposeRestart)
-	ok, err := sel.authorize(context.Background(), MaterialKindSecret, materialRecordSecret, base.ID, base.Name, store.ScopeProject, m.agent.ProjectID)
+	ok, err := sel.authorize(context.Background(), MaterialKindSecret, MaterialRecordSecret, base.ID, base.Name, store.ScopeProject, m.agent.ProjectID)
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -1008,14 +1012,14 @@ func TestDeliveryAuthzRequest_NeverExplains(t *testing.T) {
 // TestMaterialDeliveryResource_Shape pins the typed resource a launch
 // decision is made on.
 func TestMaterialDeliveryResource_Shape(t *testing.T) {
-	res := materialDeliveryResource(MaterialKindEnvVar, materialRecordEnvVar, "id-1", "KEY", store.ScopeRuntimeBroker, "broker-1", "agent-1", GrantBrokerAssociation, PurposeDispatch)
+	res := materialDeliveryResource(MaterialKindEnvVar, MaterialRecordEnvVar, "id-1", "KEY", store.ScopeRuntimeBroker, "broker-1", "agent-1", GrantBrokerAssociation, PurposeDispatch)
 	assert.Equal(t, "env_var", res.Type)
 	assert.Equal(t, "id-1", res.ID)
 	assert.Equal(t, "broker", res.ParentType)
 	assert.Equal(t, "broker-1", res.ParentID)
 	assert.Equal(t, map[string]string{"delivery_target": "agent-1", "grant": "broker_association", "purpose": "dispatch"}, res.Labels)
-	require.NotNil(t, res.deliveryItem)
-	assert.Equal(t, materialDeliveryItem{Record: materialRecordEnvVar, Key: "KEY", Scope: store.ScopeRuntimeBroker, ScopeID: "broker-1", TargetAgentID: "agent-1"}, *res.deliveryItem)
+	require.NotNil(t, res.DeliveryItem())
+	assert.Equal(t, MaterialDeliveryItem{Record: MaterialRecordEnvVar, Key: "KEY", Scope: store.ScopeRuntimeBroker, ScopeID: "broker-1", TargetAgentID: "agent-1"}, *res.DeliveryItem())
 
 	assert.Equal(t, "secret.deliver", deliverPermissionForKind(MaterialKindSecret))
 	assert.Equal(t, "env_var.deliver", deliverPermissionForKind(MaterialKindEnvVar))
@@ -1143,7 +1147,7 @@ func TestDeliverySelector_AdmissionWalkOncePerPermission(t *testing.T) {
 	resFor := func(sm secret.SecretMeta) Resource {
 		grant, ok := grantForDeliveryScope(sm.Scope)
 		require.True(t, ok)
-		return materialDeliveryResource(MaterialKindSecret, materialRecordSecret, sm.ID, sm.Name, sm.Scope, m.scopeID(sm.Scope), m.agent.ID, grant, PurposeRestart)
+		return materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret, sm.ID, sm.Name, sm.Scope, m.scopeID(sm.Scope), m.agent.ID, grant, PurposeRestart)
 	}
 
 	// Control: a credential without a memo walks for every item.
@@ -1159,7 +1163,7 @@ func TestDeliverySelector_AdmissionWalkOncePerPermission(t *testing.T) {
 	sel := newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	memo := edgeReads(func() {
 		for _, sm := range metas {
-			ok, err := sel.authorize(ctx, MaterialKindSecret, materialRecordSecret, sm.ID, sm.Name, sm.Scope, m.scopeID(sm.Scope))
+			ok, err := sel.authorize(ctx, MaterialKindSecret, MaterialRecordSecret, sm.ID, sm.Name, sm.Scope, m.scopeID(sm.Scope))
 			require.NoError(t, err)
 			require.True(t, ok, sm.Name)
 		}
@@ -1174,7 +1178,7 @@ func TestDeliverySelector_AdmissionWalkOncePerPermission(t *testing.T) {
 	assert.True(t, o.ok)
 	_, ok = sel.ident.admission.load("env_var.deliver")
 	assert.False(t, ok, "each permission has its own walk")
-	allowed, err := sel.authorize(ctx, MaterialKindEnvVar, materialRecordEnvVar, ev.ID, ev.Key, store.ScopeProject, m.agent.ProjectID)
+	allowed, err := sel.authorize(ctx, MaterialKindEnvVar, MaterialRecordEnvVar, ev.ID, ev.Key, store.ScopeProject, m.agent.ProjectID)
 	require.NoError(t, err)
 	assert.True(t, allowed)
 	_, ok = sel.ident.admission.load("env_var.deliver")
@@ -1471,7 +1475,7 @@ func TestDeliverySelection_DefensiveBranches(t *testing.T) {
 		moved := *m.agent
 		moved.ProjectID = tid("md-df-other-project")
 		sel := restartSel(m, &moved)
-		ok, err := sel.authorize(ctx, MaterialKindEnvVar, materialRecordEnvVar, "id", "MD_DF_KEY", store.ScopeProject, moved.ProjectID)
+		ok, err := sel.authorize(ctx, MaterialKindEnvVar, MaterialRecordEnvVar, "id", "MD_DF_KEY", store.ScopeProject, moved.ProjectID)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "project changed")
 		assert.False(t, ok)
@@ -1487,7 +1491,7 @@ func TestDeliverySelection_DefensiveBranches(t *testing.T) {
 	t.Run("user_scope_item_needs_no_credential", func(t *testing.T) {
 		m := newLDFixture(t, "df-userscope", ldOptions{})
 		sel := restartSel(m, m.agent)
-		ok, err := sel.authorize(ctx, MaterialKindEnvVar, materialRecordEnvVar, "id", "MD_DF_KEY", store.ScopeUser, m.agent.OwnerID)
+		ok, err := sel.authorize(ctx, MaterialKindEnvVar, MaterialRecordEnvVar, "id", "MD_DF_KEY", store.ScopeUser, m.agent.OwnerID)
 		require.NoError(t, err)
 		assert.False(t, ok, "user scope has no association grant")
 		assert.Nil(t, sel.ident, "nothing was minted")
@@ -1542,7 +1546,7 @@ func TestMaterialAssociation_FactDefensiveBranches(t *testing.T) {
 	m := newLDFixture(t, "fact-df", ldOptions{})
 	ctx := context.Background()
 	sm := m.secret(t, "MD_FACT_DF", "v", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
-	res := materialDeliveryResource(MaterialKindSecret, materialRecordSecret, sm.ID, sm.Name, store.ScopeProject, m.agent.ProjectID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
+	res := materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret, sm.ID, sm.Name, store.ScopeProject, m.agent.ProjectID, m.agent.ID, GrantProjectAssociation, PurposeRestart)
 	h := hdIdentity(t, m.authz, m.agent.ID)
 	rule := RelationshipRuleProjectAssociation
 
@@ -1617,7 +1621,7 @@ func TestDeliverySelector_AdmissionMemoKeepsDeny(t *testing.T) {
 
 	sel := newDeliverySelector(m.authz, m.agent, PurposeRestart)
 	first := edgeReads(func() {
-		ok, err := sel.authorize(ctx, MaterialKindSecret, materialRecordSecret, metas[0].ID, metas[0].Name, store.ScopeProject, m.agent.ProjectID)
+		ok, err := sel.authorize(ctx, MaterialKindSecret, MaterialRecordSecret, metas[0].ID, metas[0].Name, store.ScopeProject, m.agent.ProjectID)
 		require.NoError(t, err)
 		assert.False(t, ok, "control: the chain does not allow secret.deliver")
 	})
@@ -1632,7 +1636,7 @@ func TestDeliverySelector_AdmissionMemoKeepsDeny(t *testing.T) {
 
 	rest := edgeReads(func() {
 		for _, sm := range metas[1:] {
-			ok, err := sel.authorize(ctx, MaterialKindSecret, materialRecordSecret, sm.ID, sm.Name, sm.Scope, m.scopeID(sm.Scope))
+			ok, err := sel.authorize(ctx, MaterialKindSecret, MaterialRecordSecret, sm.ID, sm.Name, sm.Scope, m.scopeID(sm.Scope))
 			require.NoError(t, err)
 			assert.False(t, ok, "%s stays denied", sm.Name)
 		}
@@ -1641,7 +1645,7 @@ func TestDeliverySelector_AdmissionMemoKeepsDeny(t *testing.T) {
 
 	grant, ok := grantForDeliveryScope(store.ScopeHub)
 	require.True(t, ok)
-	res := materialDeliveryResource(MaterialKindSecret, materialRecordSecret, metas[1].ID, metas[1].Name, store.ScopeHub, m.hubID, m.agent.ID, grant, PurposeRestart)
+	res := materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret, metas[1].ID, metas[1].Name, store.ScopeHub, m.hubID, m.agent.ID, grant, PurposeRestart)
 	d := decidePerm(m.authz, sel.ident, res, ActionDeliver, "secret.deliver", false)
 	assert.False(t, d.Allowed)
 	assert.Equal(t, DenyCauseCeilingEffectExceeded, d.DenyCause, "a memoized deny keeps its cause: %s", d.Reason)

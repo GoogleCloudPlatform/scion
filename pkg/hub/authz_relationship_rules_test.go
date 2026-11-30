@@ -226,16 +226,16 @@ func TestRelationshipRules_FederatedAgentMatchesNoAgentRow(t *testing.T) {
 		// Association candidates are built only for the internal delivery
 		// credential (authz_material_association.go), never for a
 		// federated agent, even on a named delivery item.
-		"project_association": {RelationshipRuleProjectAssociation, materialDeliveryResource(MaterialKindSecret, materialRecordSecret,
+		"project_association": {RelationshipRuleProjectAssociation, materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret,
 			f.secretID, "golden-secret", store.ScopeProject, f.projectBeta.ID, fed.ID(), GrantProjectAssociation, PurposeRestart),
 			ActionDeliver, "secret.deliver", true},
-		"hub_association": {RelationshipRuleHubAssociation, materialDeliveryResource(MaterialKindEnvVar, materialRecordEnvVar,
+		"hub_association": {RelationshipRuleHubAssociation, materialDeliveryResource(MaterialKindEnvVar, MaterialRecordEnvVar,
 			f.envVarID, "golden-envvar", store.ScopeHub, tid("relrule-fedrow-hub"), fed.ID(), GrantHubAssociation, PurposeRestart),
 			ActionDeliver, "env_var.deliver", true},
-		"broker_association": {RelationshipRuleBrokerAssociation, materialDeliveryResource(MaterialKindSecret, materialRecordSecret,
+		"broker_association": {RelationshipRuleBrokerAssociation, materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret,
 			f.secretID, "golden-secret", store.ScopeRuntimeBroker, tid("relrule-fedrow-broker"), fed.ID(), GrantBrokerAssociation, PurposeRestart),
 			ActionDeliver, "secret.deliver", true},
-		"agent_association": {RelationshipRuleAgentAssociation, materialDeliveryResource(MaterialKindSecret, materialRecordSecret,
+		"agent_association": {RelationshipRuleAgentAssociation, materialDeliveryResource(MaterialKindSecret, MaterialRecordSecret,
 			f.secretID, "golden-secret", store.ScopeAgent, fed.ID(), fed.ID(), GrantAgentAssociation, PurposeRestart),
 			ActionDeliver, "secret.deliver", true},
 	}

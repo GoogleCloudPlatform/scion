@@ -251,7 +251,7 @@ func TestDispatchDelivery_LegacyCohortsDeliveredWithWarn(t *testing.T) {
 			// Outside launch selection the walk is still strict: the same
 			// item is refused to a credential without the fallback.
 			sm := m.secret(t, "LG_STRICT", "v", store.SecretTypeEnvironment, store.ScopeProject, m.agent.ProjectID)
-			d := m.decideItem(t, m.authz, hdIdentity(t, m.authz, m.agent.ID), MaterialKindSecret, materialRecordSecret, sm.ID, sm.Name, store.ScopeProject, m.agent.ProjectID)
+			d := m.decideItem(t, m.authz, hdIdentity(t, m.authz, m.agent.ID), MaterialKindSecret, MaterialRecordSecret, sm.ID, sm.Name, store.ScopeProject, m.agent.ProjectID)
 			assert.False(t, d.Allowed, "strict decision: %s", d.Reason)
 			assert.Equal(t, DeniedByDelegationCeiling, d.DeniedBy)
 		})

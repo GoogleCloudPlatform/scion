@@ -189,7 +189,7 @@ func (d *HTTPAgentDispatcher) resolveProvisionCredentials(ctx context.Context, a
 		if !isProvisionCredentialSecretType(m.SecretType) || !wanted[m.Name] {
 			continue
 		}
-		allowed, err := sel.authorize(ctx, MaterialKindSecret, materialRecordSecret, m.ID, m.Name, store.ScopeProject, agent.ProjectID)
+		allowed, err := sel.authorize(ctx, MaterialKindSecret, MaterialRecordSecret, m.ID, m.Name, store.ScopeProject, agent.ProjectID)
 		if err != nil {
 			if ctx.Err() == nil {
 				d.log.Warn(callerName+": ProvisionCredentials not authorized; none sent",

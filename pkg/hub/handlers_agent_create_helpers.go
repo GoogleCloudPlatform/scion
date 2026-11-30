@@ -3492,7 +3492,7 @@ func (s *Server) projectHasVerifiedGCPSA(ctx context.Context, projectID string) 
 func (s *Server) hasAnyKey(ctx context.Context, agent *store.Agent, keys []string) (bool, error) {
 	var sel *deliverySelector
 	selReady := false
-	probe := func(kind MaterialKind, record materialRecordKind, id, key, scope, scopeID string) (bool, error) {
+	probe := func(kind MaterialKind, record MaterialRecordKind, id, key, scope, scopeID string) (bool, error) {
 		if !selReady {
 			var err error
 			sel, err = s.newProbeDeliverySelector(ctx, agent)
@@ -3566,7 +3566,7 @@ func (s *Server) hasAnyKey(ctx context.Context, agent *store.Agent, keys []strin
 				return false, err
 			}
 			if ev != nil {
-				ok, err := probe(envVarDeliveryKind(*ev), materialRecordEnvVar, ev.ID, ev.Key, sc.scope, sc.scopeID)
+				ok, err := probe(envVarDeliveryKind(*ev), MaterialRecordEnvVar, ev.ID, ev.Key, sc.scope, sc.scopeID)
 				if err != nil {
 					return false, err
 				}
@@ -3586,7 +3586,7 @@ func (s *Server) hasAnyKey(ctx context.Context, agent *store.Agent, keys []strin
 				}
 			}
 			if sec != nil {
-				ok, err := probe(MaterialKindSecret, materialRecordSecret, sec.ID, sec.Key, sc.scope, sc.scopeID)
+				ok, err := probe(MaterialKindSecret, MaterialRecordSecret, sec.ID, sec.Key, sc.scope, sc.scopeID)
 				if err != nil {
 					return false, err
 				}

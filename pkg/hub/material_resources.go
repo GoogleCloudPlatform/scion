@@ -94,8 +94,8 @@ func grantForDeliveryScope(scope string) (GrantKind, bool) {
 // its broker), not a field copied from the record. The record itself is
 // named on the unexported deliveryItem, which the association rules re-read
 // from the store; labels are audit and constraint context only.
-func materialDeliveryResource(kind MaterialKind, record materialRecordKind, id, key, scope, scopeID, targetAgentID string, grant GrantKind, purpose MaterialPurpose) Resource {
-	return Resource{
+func materialDeliveryResource(kind MaterialKind, record MaterialRecordKind, id, key, scope, scopeID, targetAgentID string, grant GrantKind, purpose MaterialPurpose) Resource {
+	return (Resource{
 		Type:       string(kind),
 		ID:         id,
 		ParentType: scopeToResourceType(scope),
@@ -105,12 +105,11 @@ func materialDeliveryResource(kind MaterialKind, record materialRecordKind, id, 
 			"grant":           string(grant),
 			"purpose":         string(purpose),
 		},
-		deliveryItem: &materialDeliveryItem{
-			Record:        record,
-			Key:           key,
-			Scope:         scope,
-			ScopeID:       scopeID,
-			TargetAgentID: targetAgentID,
-		},
-	}
+	}).WithDeliveryItem(&MaterialDeliveryItem{
+		Record:        record,
+		Key:           key,
+		Scope:         scope,
+		ScopeID:       scopeID,
+		TargetAgentID: targetAgentID,
+	})
 }

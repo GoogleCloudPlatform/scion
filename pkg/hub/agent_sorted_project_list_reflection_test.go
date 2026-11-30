@@ -71,11 +71,11 @@ func TestResourceEqual_MutationCoversEveryField(t *testing.T) {
 				// directly by name.
 				switch field.Name {
 				case "launchedTarget":
-					mutated.launchedTarget = &store.Agent{ID: "x"}
+					mutated = mutated.WithLaunchedTarget(&store.Agent{ID: "x"})
 				case "labelEditTarget":
-					mutated.labelEditTarget = &store.Agent{ID: "x"}
+					mutated = mutated.WithLabelEditTarget(&store.Agent{ID: "x"})
 				case "deliveryItem":
-					mutated.deliveryItem = &materialDeliveryItem{Key: "x"}
+					mutated = mutated.WithDeliveryItem(&MaterialDeliveryItem{Key: "x"})
 				default:
 					t.Fatalf("unhandled unexported Resource field %s; extend this test", field.Name)
 				}
