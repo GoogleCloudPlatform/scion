@@ -33,9 +33,9 @@ At the top of the page, the status header summarizes:
 - **Repository**: the parsed `owner/repo` from the project's git remote.
 - **App**: the App's `@<app-slug>` mention handle.
 - **Installation**: the installation account, numeric ID (`account · #id`), and authorization basis.
-- **Triggers** readiness and **Routing** (when `hub.triggers` and `hub.github_triggers` are enabled).
+- **Triggers** readiness (with an **Automation →** shortcut link) and **Routing** (when `hub.triggers` and `hub.github_triggers` are enabled).
 
-While a project is disconnected, the page opens on the **Connection** tab and disables **Agent access** and **Automation** (`(connect first)`). Once connected, the tabs appear in order: **Automation** (when GitHub triggers are enabled), **Agent access**, and **Connection**.
+The tabs always appear in order: **Automation** (when GitHub triggers are enabled), **Agent access**, and **Connection**. While a project is disconnected, **Connection** is selected and **Automation** and **Agent access** are disabled with `(connect first)`.
 
 ## Connection
 
@@ -66,6 +66,7 @@ A Hub administrator can bind the installation directly so token minting does not
 3. Click **Bind installation** (or **Discover Installation** first if the Hub has not synced the new installation yet).
 4. If multiple active installations match the repository owner, choose the installation from the list and click **Bind #\<id\>**.
 5. Confirm the dialog. The **Authorized by** field updates to `Bound by <admin> on <date>`, and write permissions are allowed.
+6. Click **Check Status** to verify token minting and transition the status from **Unchecked** to **Active** (**Connected** in the header).
 
 CLI equivalent:
 
@@ -80,7 +81,7 @@ scion project github bind --installation 12345678
 If you are the user who created the project and do not have Hub admin privileges:
 
 1. Store a personal GitHub token named `GITHUB_TOKEN` with access to the project's repository in your [user secrets](/scion/hosted/user/secrets/) (`/profile/secrets`, or `scion hub secret set GITHUB_TOKEN <token>`). Only the project creator's token counts.
-2. Ask a Hub admin to run **Discover Installation** (or install the App on the account). When the Hub discovers an active installation covering the repository, it associates the project automatically.
+2. Ask a Hub admin to run Discover (the Hub admin's **Discover Installation** button) or install the App on the account. When the Hub discovers an active installation covering the repository, it associates the project automatically.
 3. Check **Authorized by** on the **Connection** tab:
    - `Creator proof (write allowed)` — your token has `push` access to the repository.
    - `Creator proof (read-only)` — your token has `pull` access only; every minted token is capped to read-only.
@@ -221,7 +222,7 @@ Row actions let you **Edit**, **Pause** / **Resume**, or delete (trash icon) any
 
 Click **Add command** to open the dialog:
 
-1. **Command & Trigger name**: enter the command word without a leading slash (for example `review`). The **Trigger name** auto-fills as `github-<command>` (you can customize it).
+1. **Command & Trigger name**: enter the command word without a leading slash (for example `review`). **Trigger name** defaults to `github-<command>` when left blank (or you can enter a custom name).
 2. **Applies to**: choose **Pull requests**, **Issues**, or **Both**.
 3. **Who may trigger**: select which GitHub author associations may invoke the command (defaults to `OWNER`, `MEMBER`, `COLLABORATOR`), and optional checkboxes:
    - **Allow bots**: allow bot accounts (`sender_type == "Bot"`). Off by default.
@@ -229,13 +230,13 @@ Click **Add command** to open the dialog:
    - **Include forks**: allow invocations on pull requests from forked repositories. Off by default.
    - **Include body**: also parse commands in the pull request or issue opening body, not just comments. Off by default.
 4. **Actions**: configure one or more actions (up to 8 per rule):
-   - **Dispatch agent** (default): start an agent from a template with a task prompt. Under **GitHub dispatch options**:
+   - **Dispatch agent** (default): start an agent from a template with a task prompt (**Template** is a free-text field—enter an existing template name such as `default` or `developer`). Optional fields (**Agent name template**, **Branch template**, **Name conflict**, **Add label**, **Ephemeral agent**, and **Reuse message** when **Reuse one** is selected) can be left at their defaults. Under **GitHub dispatch options**:
      - **GitHub token**: choose **Installation token** (default for GitHub sources—authenticates the agent as the App and suppresses user/project PATs), **User token preferred**, or **Default (Hub installation token)**.
      - **Acknowledge with a comment**: check to post an acknowledgement comment after the agent is dispatched. The **Acknowledgement comment body** supports `${result.agent_name}`, `${result.agent_url}`, and `${event.*}` placeholders and requires the `github_trigger.comment` permission.
      - **Agent role**: uses the project/Hub default role ladder (capped by the project maximum and the rule author's delegation ceiling) unless you set an explicit role on the action.
      <!-- TODO(M6): update installation-agent default role sentence after #9837 -->
    - **Message**: deliver an event envelope to an existing agent in the project.
-   - **Comment** (`github.comment`): click **Use GitHub comment instead** (or **Add GitHub comment action** to pair a comment with another action). Fill in **Comment body** (supports `${event.*}` placeholders; requires `github_trigger.comment`), keep **Target** set to **Issue / PR from event**, and optionally check **Reply in review comment thread** when the rule matches pull request review comments.
+   - **Comment** (`github.comment`): select **Comment** as the **Action type** in the action editor (or add another action and choose **Comment**). Fill in **Comment body** (supports `${event.*}` placeholders; requires `github_trigger.comment`), keep **Target** set to **Issue / PR from event**, and optionally check **Reply in review comment thread** when the rule matches pull request review comments.
 5. **Agent per PR/issue**:
    - **New each time** (`new`): starts a fresh agent for each invocation.
    - **Reuse one** (`reuse`): delivers follow-up invocations on the same PR or issue to the existing live agent holding the subject claim.
@@ -251,9 +252,9 @@ To set up an on-demand pull request reviewer triggered by `@<app-slug> /review`:
 
 1. Open `/projects/{id}/github` and select the **Automation** tab.
 2. In the **Commands** card, click **Add command**.
-3. Set **Command** to `review` (**Trigger name** fills in as `github-review`).
+3. Set **Command** to `review` (**Trigger name** defaults to `github-review` when left blank).
 4. Leave **Applies to** on **Pull requests** and **Who may trigger** on `OWNER`, `MEMBER`, `COLLABORATOR` (with **Allow bots** and **Include forks** unchecked).
-5. In the action editor, keep **Dispatch agent**, choose your review template, and enter a task prompt (for example, `Review PR #${event.attributes.number} in ${event.attributes.repo} and post your findings as a PR review.`).
+5. In the action editor, keep **Dispatch agent**, type your template name in **Template** (a free-text field, for example `default` or `developer`), and enter a task prompt (for example, `Review PR #${event.attributes.number} in ${event.attributes.repo} and post your findings as a PR review.`). The optional dispatch fields (**Agent name template**, **Branch template**, **Name conflict**, **Add label**, **Ephemeral agent**, and **Reuse message** when **Reuse one** is selected) can be left at their defaults.
 6. Under **GitHub dispatch options**, keep **GitHub token** on **Installation token** and check **Acknowledge with a comment** if you want the App to reply with a link to the started agent.
 7. Choose **Reuse one** under **Agent per PR/issue** if you want follow-up `/review` comments on the same PR to reach the same agent, or **New each time** for a fresh agent per invocation.
 8. Confirm the **Fires on:** sentence reads `@<app-slug> /review by OWNER, MEMBER, COLLABORATOR on a pull request (not from a bot, not from a fork, including review comments).`, then click **Save**.
@@ -283,7 +284,7 @@ Below **Commands**, the **Event automations** section reacts to repository lifec
 | **Label added** | `github.label_added` | Exact **Label name** added to a PR or issue | **Label name** (required), **Applies to** (**PRs & issues**, **Pull requests**, **Issues**), **Include forks**, **Allow bots**. Default subject mode: **New each time**. |
 | **Review submitted** | `github.review_submitted` | Pull request review submitted in selected states | **Review states** (`approved`, `changes_requested`, `commented`; default `changes_requested`), **Who may trigger**, **Include forks**, **Allow bots**. Default subject mode: **New each time**. |
 
-<!-- TODO(M6): document repository branch/label comboboxes in event automation dialogs after #10171 -->
+**Base branches** (in **PR opened** and **PR updated**), **Match any of these labels (optional)** (in **Issue opened**), and **Label name** (in **Label added**) load branch and label suggestions from the repository. You can also type custom values directly (press Enter or separate with commas for multi-value fields), and the inputs fall back to plain free text if suggestions are unavailable.
 
 Each configured automation appears as a card grouped under its event type, with **Edit**, **Pause** / **Resume**, and delete controls.
 
@@ -309,7 +310,7 @@ scion trigger github settings --unmatched-command-reply=true \
 ### Advanced rules and recent activity
 
 - **Advanced rules**: GitHub triggers authored with hand-written CEL (outside the preset forms) appear read-only under **Advanced rules** with a **View CEL** disclosure and **Edit on Triggers page** / **Open Triggers page** links.
-- **Recent trigger events and delivery history**: click **View trigger events** to open `/projects/{id}/triggers?tab=events` and inspect received events, attributes, and fire outcomes.
+- **Recent trigger events and delivery history**: click **View trigger events** to open the **Events** tab (`/projects/{id}/triggers?tab=events`) for received events, attributes, and match/fire counts; switch to the adjacent **History** tab for detailed per-fire outcomes.
 
 ### How GitHub rules appear on the Triggers page
 
@@ -317,8 +318,8 @@ On the project **Triggers** page (`/projects/{id}/triggers`):
 
 - A compact **GitHub** reference card at the top displays association status, command and event-automation counts, trigger readiness, and a **Manage on GitHub page →** link (with no inline configuration controls).
 - In the **Rules** tab, commands and event automations created on the project GitHub page show a **Managed on GitHub page** badge and an **Edit on GitHub page** link in place of the inline edit button. You can still **Preview render**, **Pause** / **Resume**, or **Delete** them from the Triggers page.
+- Click **Detach form** on a managed GitHub rule to convert it into a CEL-only rule editable on the Triggers page (and listed under **Advanced rules** on the GitHub page), keeping its compiled match rules and actions unchanged. Detaching is **one-way** from the Triggers page, is refused if the rule's stored match rules are corrupt, and if the rule was modified concurrently closes the dialog, refreshes the list, and reports *"This rule was changed elsewhere; reopen to detach."*
 - Choosing **GitHub** when creating a new rule on the Triggers page redirects to the project GitHub page's add dialog.
-<!-- TODO(M6): document detaching a managed GitHub rule to custom CEL after #10171 -->
 
 For generic webhook endpoints, ordered CEL/System One rules, templating, offline queues, and fire history, see [Triggers & Webhooks](/scion/hosted/user/triggers/).
 
