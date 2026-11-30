@@ -248,8 +248,22 @@ func (s *Server) runPreDeleteHarvest(
 	target *deleteTarget,
 	hubAgentID, projectID, runID, projectPath string,
 ) *harvest.Report {
+	rep, _ := s.runPreDeleteHarvestWithStopStatus(ctx, r, fence, target, hubAgentID, projectID, runID, projectPath)
+	return rep
+}
+
+// runPreDeleteHarvestWithStopStatus is like runPreDeleteHarvest and also
+// reports stopFailed=true if the pre-harvest StopTarget call failed (P6.2 O2)
+// so a subsequent 409 capture_pending tells the Hub not to mark phase=stopped.
+func (s *Server) runPreDeleteHarvestWithStopStatus(
+	ctx context.Context,
+	r *http.Request,
+	fence deleteFence,
+	target *deleteTarget,
+	hubAgentID, projectID, runID, projectPath string,
+) (*harvest.Report, bool) {
 	if target == nil {
-		return nil
+		return nil, false
 	}
 
 	effectiveAgentID := hubAgentID
@@ -283,7 +297,7 @@ func (s *Server) runPreDeleteHarvest(
 	if fence.set {
 		budget := fence.notAfter.Sub(s.deleteNow()) - deleteHarvestFenceMargin
 		if budget <= 0 {
-			return nil
+			return nil, false
 		}
 		if budget > harvest.DefaultAttemptTimeout {
 			budget = harvest.DefaultAttemptTimeout
@@ -294,7 +308,7 @@ func (s *Server) runPreDeleteHarvest(
 
 	eng, hubAdapter, hubID := s.resolveHarvestEngineAndHub(harvestCtx, r, effectiveProjectID)
 	if eng == nil {
-		return nil
+		return nil, false
 	}
 
 	var ht harvest.Target
@@ -329,8 +343,10 @@ func (s *Server) runPreDeleteHarvest(
 	// beginOwnedDelete so that if the post-harvest notAfter fence recheck
 	// refuses the delete, ownership state remains unmutated; in that rare
 	// deadline race the container is left stopped and the Hub retries the delete.
+	stopFailed := false
 	if ht.HomeReadable && ht.HomeDir != "" && target.containerID != "" && target.mgr != nil {
 		if stopErr := target.mgr.StopTarget(harvestCtx, deleteRunRef(target, runID)); stopErr != nil {
+			stopFailed = true
 			ht.ContainerRunning = isHarvestAgentRunning(harvestCtx, target.mgr, target.name, effectiveAgentID, effectiveProjectID)
 		}
 	}
@@ -349,7 +365,7 @@ func (s *Server) runPreDeleteHarvest(
 			"usage_events_drained", rep.UsageEventsDrained,
 			"error_code", rep.ErrorCode)
 	}
-	return &rep
+	return &rep, stopFailed
 }
 
 // shouldHoldPreDelete decides whether a pre_delete harvest Report warrants a

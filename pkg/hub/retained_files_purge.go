@@ -187,7 +187,7 @@ func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff
 	}
 
 	baseCtx := withPurgeRetained(ctx)
-	if s.shouldCaptureHold(ctx, row, false) {
+	if api.DeleteRemovesAgentFiles(true, false, false, true, false) && s.shouldCaptureHold(ctx, row, false) {
 		baseCtx = withCaptureHold(baseCtx)
 	}
 	dctx, cancel := context.WithTimeout(baseCtx, retainedPurgeDispatchTimeout)

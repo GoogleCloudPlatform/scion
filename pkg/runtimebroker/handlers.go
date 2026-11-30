@@ -3768,18 +3768,20 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 	// rechecked immediately after harvest before beginOwnedDelete/DeleteTarget
 	// so a slow harvest never pushes file deletion past the Hub's deadline.
 	//
-	// When captureHold=true and files would actually be removed (hard delete,
-	// NFS home delete, or purgeRetained; never softDelete or localOnly), a
+	// When captureHold=true and the delete will actually remove agent files
+	// (hard delete, soft delete with retain_files=false, NFS home delete, or
+	// purgeRetained; never soft delete with retained files or localOnly), a
 	// harvest leaving pending capture or failing to run refuses with
 	// 409 capture_pending while leaving the container stopped and all files
-	// intact (P6.2 H2).
+	// intact (P6.2 H2/R1).
 	willRemoveFiles := filesToDelete || (deleteFiles && projectPath == "" && deleteHubProjectID != "")
 	if (willRemoveFiles || softDelete) && !filesOfOtherRun && !localOnly {
-		rep := s.runPreDeleteHarvest(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
+		rep, harvestStopFailed := s.runPreDeleteHarvestWithStopStatus(ctx, r, fence, target, hubAgentID, deleteHubProjectID, runID, projectPath)
 		if s.refuseStaleDelete(w, fence, "harvested", id, projectID, runID) {
 			return
 		}
-		if captureHold && willRemoveFiles && !softDelete && shouldHoldPreDelete(rep) {
+		retainFiles := softDelete && !deleteFiles
+		if captureHold && api.DeleteRemovesAgentFiles(willRemoveFiles, softDelete, retainFiles, purgeRetained, localOnly) && shouldHoldPreDelete(rep) {
 			span.SetStatus(codes.Error, "capture pending custody hold")
 			if rep == nil {
 				// H2 ("the container stays stopped"): runPreDeleteHarvest
@@ -3824,8 +3826,8 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 				"agent_id", id, "project_id", agentProjectID, "run_id", runID,
 				"outcome", rep.Outcome, "trajectory", rep.Trajectory, "usage", rep.Usage,
 				"pending_bytes", rep.PendingBytes, "usage_events_pending", rep.UsageEventsPending,
-				"error_code", rep.ErrorCode)
-			CapturePending(w, rep.PendingBytes, rep.OldestPendingAt, rep.UsageEventsPending, rep.ErrorCode)
+				"error_code", rep.ErrorCode, "container_stop_failed", harvestStopFailed)
+			CapturePendingWithStopStatus(w, rep.PendingBytes, rep.OldestPendingAt, rep.UsageEventsPending, rep.ErrorCode, harvestStopFailed)
 			return
 		}
 	}

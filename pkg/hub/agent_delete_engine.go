@@ -1043,7 +1043,7 @@ func (e *deletionEngine) dispatch() (out deletionOutcome, ok bool) {
 	if req.Force {
 		ctx = api.ContextWithForceDelete(ctx)
 	}
-	if !req.Soft && req.DeleteFiles && s.shouldCaptureHold(ctx, agent, req.Force) {
+	if api.DeleteRemovesAgentFiles(req.DeleteFiles, req.Soft, req.Soft && !req.DeleteFiles, false, false) && s.shouldCaptureHold(ctx, agent, req.Force) {
 		ctx = withCaptureHold(ctx)
 	}
 	s.agentLifecycleLog.Debug("delete engine: dispatching fenced delete",

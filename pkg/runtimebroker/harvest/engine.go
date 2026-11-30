@@ -448,16 +448,22 @@ func (e *Engine) harvestTrajectory(
 
 	if target.RunID == "" {
 		acctCtx, cancel := accountingContext(parentCtx)
-		pb, ot := shipper.PendingBytesForTracked(acctCtx, target.HomeDir, spec, st)
+		pb, ot, incomplete := shipper.PendingBytesForTrackedChecked(acctCtx, target.HomeDir, spec, st)
 		cancel()
+		if incomplete {
+			report.PendingUnknown = true
+		}
 		report.Trajectory = TrajectoryError
 		return pb, ot, false, ErrCodeMissingRunID, "run_id is required for broker trajectory harvest"
 	}
 
 	if hubClient == nil {
 		acctCtx, cancel := accountingContext(parentCtx)
-		pb, ot := shipper.PendingBytesForTracked(acctCtx, target.HomeDir, spec, st)
+		pb, ot, incomplete := shipper.PendingBytesForTrackedChecked(acctCtx, target.HomeDir, spec, st)
 		cancel()
+		if incomplete {
+			report.PendingUnknown = true
+		}
 		report.Trajectory = TrajectoryError
 		return pb, ot, false, ErrCodeHubUnavailable, "hub client not configured"
 	}

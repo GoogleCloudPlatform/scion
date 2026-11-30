@@ -6580,12 +6580,15 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 
-		// Tokenomics P6.2 H4: check project.trajectory.force_delete before
-		// claiming when force=true targets an agent under custody hold or
-		// already in deletion_state=held. Audit and gap rows are written only
-		// after the claim succeeds so no false gap is recorded on a lost race,
-		// soft-deleted 204, or live-delete join (P6.2 R3).
-		if params.force && (agent.DeletionState == store.DeletionStateHeld || s.shouldCaptureHold(ctx, agent, false)) {
+		// Tokenomics P6.2 H4/O5: check project.trajectory.force_delete before
+		// claiming when force=true targets a delete that removes agent files
+		// under custody hold or already in deletion_state=held. Audit and gap
+		// rows are written only after the claim succeeds so no false gap is
+		// recorded on a lost race, soft-deleted 204, or live-delete join (R3).
+		retention, retainFiles := s.softDeleteSettings()
+		wouldSoft := retention > 0 && !params.force && !params.hard && !agent.IsIncompleteCreate()
+		preRemovesFiles := api.DeleteRemovesAgentFiles(params.deleteFiles, wouldSoft, retainFiles, false, false)
+		if params.force && preRemovesFiles && (agent.DeletionState == store.DeletionStateHeld || s.shouldCaptureHold(ctx, agent, false)) {
 			if !s.authorizeTrajectoryForceDelete(ctx, identity, agent) {
 				writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
 					"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
@@ -6619,7 +6622,8 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 		if plan != nil {
-			if plan.req.Force && !plan.skipDispatch && (plan.wasHeld || s.shouldCaptureHold(ctx, plan.snapshot, false)) {
+			planRemovesFiles := api.DeleteRemovesAgentFiles(plan.req.DeleteFiles, plan.req.Soft, plan.req.Soft && !plan.req.DeleteFiles, false, false)
+			if plan.req.Force && !plan.skipDispatch && planRemovesFiles && (plan.wasHeld || s.shouldCaptureHold(ctx, plan.snapshot, false)) {
 				if !s.authorizeTrajectoryForceDelete(ctx, identity, plan.snapshot) {
 					s.restoreClaimedDeletionAfterForceGateFailure(ctx, plan)
 					writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,

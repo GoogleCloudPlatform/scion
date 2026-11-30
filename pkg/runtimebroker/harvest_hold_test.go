@@ -778,6 +778,169 @@ func TestDeleteAgentFenced_CaptureHold_Modes(t *testing.T) {
 		}
 	})
 
+	t.Run("softDelete with deleteFiles=true (retain_files=false) holds with 409 capture_pending (R1)", func(t *testing.T) {
+		agentUUID := api.NewUUID()
+		projID := api.NewUUID()
+		projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-hold-soft-rm", projID)
+
+		fakeHub := &failingHoldFakeHub{
+			failPrepare: &harvest.HTTPError{Operation: "prepare", StatusCode: http.StatusServiceUnavailable, Code: "unavailable"},
+		}
+		rt := scionrt.NewDockerRuntime()
+		mgr := &harvestHandlerManager{
+			rt: rt,
+			listAgents: []api.AgentInfo{{
+				Name:        "ag-hold-soft-rm",
+				ContainerID: "cid-hold-soft-rm",
+				ProjectID:   projID,
+				ProjectPath: projDir,
+				RunID:       "run-soft-rm",
+				Labels:      map[string]string{api.LabelAgentID: agentUUID},
+			}},
+		}
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/v1/agents/ag-hold-soft-rm?projectId="+projID+"&agentId="+agentUUID+"&runId=run-soft-rm&deleteFiles=true&softDelete=true&captureHold=true&projectPath="+projDir,
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409 capture_pending for softDelete with deleteFiles=true (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !bytes.Contains(rec.Body.Bytes(), []byte(api.BrokerErrCodeCapturePending)) {
+			t.Fatalf("expected capture_pending body, got %s", rec.Body.String())
+		}
+		if mgr.deleteTargetCalls != 0 {
+			t.Fatalf("DeleteTarget called %d times, want 0 when softDelete+deleteFiles=true is held", mgr.deleteTargetCalls)
+		}
+		if _, err := os.Stat(filepath.Join(homeDir, ".claude", "projects", "p", "s.jsonl")); err != nil {
+			t.Fatalf("files must remain intact after 409 on softDelete+deleteFiles=true: %v", err)
+		}
+	})
+
+	t.Run("rep != nil with StopTarget failure reports container_stop_failed in 409 details (O2)", func(t *testing.T) {
+		agentUUID := api.NewUUID()
+		projID := api.NewUUID()
+		projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-hold-rep-stopfail", projID)
+
+		fakeHub := &failingHoldFakeHub{
+			failPrepare: &harvest.HTTPError{Operation: "prepare", StatusCode: http.StatusServiceUnavailable, Code: "unavailable"},
+		}
+		rt := scionrt.NewDockerRuntime()
+		mgr := &harvestHandlerManager{
+			rt:      rt,
+			stopErr: errors.New("docker stop timed out"),
+			listAgents: []api.AgentInfo{{
+				Name:        "ag-hold-rep-stopfail",
+				ContainerID: "cid-hold-rep-stopfail",
+				ProjectID:   projID,
+				ProjectPath: projDir,
+				RunID:       "run-rep-stopfail",
+				Labels:      map[string]string{api.LabelAgentID: agentUUID},
+			}},
+		}
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/v1/agents/ag-hold-rep-stopfail?projectId="+projID+"&agentId="+agentUUID+"&runId=run-rep-stopfail&deleteFiles=true&captureHold=true&projectPath="+projDir,
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409 capture_pending (body=%s)", rec.Code, rec.Body.String())
+		}
+		var errBody struct {
+			Error struct {
+				Code    string                 `json:"code"`
+				Details map[string]interface{} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+			t.Fatalf("unmarshal error body: %v", err)
+		}
+		if errBody.Error.Code != api.BrokerErrCodeCapturePending {
+			t.Fatalf("error.code = %q, want %q", errBody.Error.Code, api.BrokerErrCodeCapturePending)
+		}
+		if csf, _ := errBody.Error.Details["container_stop_failed"].(bool); !csf {
+			t.Fatalf("container_stop_failed = %v, want true when pre-harvest StopTarget failed (details=%+v)", errBody.Error.Details["container_stop_failed"], errBody.Error.Details)
+		}
+		if mgr.deleteTargetCalls != 0 {
+			t.Fatalf("DeleteTarget called %d times, want 0", mgr.deleteTargetCalls)
+		}
+		if _, err := os.Stat(filepath.Join(homeDir, ".claude", "projects", "p", "s.jsonl")); err != nil {
+			t.Fatalf("files must remain intact: %v", err)
+		}
+	})
+
+	t.Run("missing_run_id with unreadable tracked artifact sets PendingUnknown and holds under captureHold (O3)", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("chmod 0000 does not prevent root reads")
+		}
+		agentUUID := api.NewUUID()
+		projID := api.NewUUID()
+		projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-hold-missing-runid", projID)
+		artifactPath := filepath.Join(homeDir, ".claude", "projects", "p", "s.jsonl")
+		if err := os.Chmod(artifactPath, 0o000); err != nil {
+			t.Fatalf("chmod 0000: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(artifactPath, 0o600) })
+
+		fakeHub := &failingHoldFakeHub{}
+		rt := scionrt.NewDockerRuntime()
+		mgr := &harvestHandlerManager{
+			rt: rt,
+			listAgents: []api.AgentInfo{{
+				Name:        "ag-hold-missing-runid",
+				ContainerID: "cid-hold-missing-runid",
+				ProjectID:   projID,
+				ProjectPath: projDir,
+				RunID:       "",
+				Labels:      map[string]string{api.LabelAgentID: agentUUID},
+			}},
+		}
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		req := httptest.NewRequest(
+			http.MethodDelete,
+			"/api/v1/agents/ag-hold-missing-runid?projectId="+projID+"&agentId="+agentUUID+"&deleteFiles=true&captureHold=true&projectPath="+projDir,
+			nil,
+		)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409 capture_pending on missing_run_id with incomplete accounting (body=%s)", rec.Code, rec.Body.String())
+		}
+		var errBody struct {
+			Error struct {
+				Code    string                 `json:"code"`
+				Details map[string]interface{} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+			t.Fatalf("unmarshal error body: %v", err)
+		}
+		if errBody.Error.Code != api.BrokerErrCodeCapturePending {
+			t.Fatalf("error.code = %q, want %q", errBody.Error.Code, api.BrokerErrCodeCapturePending)
+		}
+		if ec, _ := errBody.Error.Details["error_code"].(string); ec != harvest.ErrCodeMissingRunID {
+			t.Fatalf("error_code = %q, want %q", ec, harvest.ErrCodeMissingRunID)
+		}
+		if mgr.deleteTargetCalls != 0 {
+			t.Fatalf("DeleteTarget called %d times, want 0 when missing_run_id has PendingUnknown", mgr.deleteTargetCalls)
+		}
+	})
+
 	t.Run("unknown pending from LoadState failure holds under captureHold (O5)", func(t *testing.T) {
 		agentUUID := api.NewUUID()
 		projID := api.NewUUID()

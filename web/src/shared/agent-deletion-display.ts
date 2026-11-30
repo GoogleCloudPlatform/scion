@@ -66,15 +66,12 @@ export function deletionBlocksStart(d: DeletionInfo | null | undefined): boolean
 export const DELETION_START_BLOCKED_HINT = 'Start is blocked; Force delete finishes it.';
 
 /**
- * Whether Force delete may be offered on a deletion view (ptone/scion#4844).
- * Placement refusals (`placement_conflict`) cannot be overridden with force;
- * held rows allow force only when the hub included the hold `code` (granted
- * to callers holding `project.trajectory.force_delete`).
+ * Whether Force delete may be offered on a failed deletion view
+ * (ptone/scion#4844). Placement refusals (`placement_conflict`) cannot be
+ * overridden with force, so offering Force delete is misleading.
  */
 export function deletionAllowsForce(d: DeletionInfo | null | undefined): boolean {
-  if (!d) return false;
-  if (d.state === 'held') return Boolean(d.code);
-  if (d.state !== 'failed') return false;
+  if (!d || d.state !== 'failed') return false;
   return d.code !== 'placement_conflict';
 }
 

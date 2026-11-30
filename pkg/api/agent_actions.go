@@ -147,9 +147,32 @@ const ForceDeleteQueryParam = "force"
 
 // CaptureHoldQueryParam is the query parameter ("true") on a hub-to-broker
 // delete requesting a Tokenomics P6.2 deletion custody hold (ptone/scion#9254).
-// When set on a delete that removes files (hard delete or purgeRetained, never
-// softDelete or localOnly), the broker runs the pre_delete harvest and refuses
-// with 409 BrokerErrCodeCapturePending if harvestable trajectory bytes or
+// When set on a delete that removes files (hard delete, soft delete with
+// retain_files=false, or purgeRetained; never soft delete with retained files
+// or localOnly), the broker runs the pre_delete harvest and refuses with
+// 409 BrokerErrCodeCapturePending if harvestable trajectory bytes or
 // deliverable usage events remain after a transient failure, leaving files
 // intact.
 const CaptureHoldQueryParam = "captureHold"
+
+// DeleteRemovesAgentFiles reports whether an agent delete will remove the
+// agent's files on the broker (and therefore requires a Tokenomics P6.2
+// custody hold or force-delete gate when full capture applies).
+//
+// Truth table:
+//   - localOnly=true           -> false (source cleanup after move; files live on target)
+//   - purgeRetained=true       -> true  (purging retained files of a soft-deleted agent)
+//   - soft=true && retainFiles -> false (soft delete retaining files for later purge)
+//   - otherwise                -> deleteFiles (hard delete, or soft delete with retainFiles=false)
+func DeleteRemovesAgentFiles(deleteFiles, soft, retainFiles, purgeRetained, localOnly bool) bool {
+	if localOnly {
+		return false
+	}
+	if purgeRetained {
+		return true
+	}
+	if soft && retainFiles {
+		return false
+	}
+	return deleteFiles
+}

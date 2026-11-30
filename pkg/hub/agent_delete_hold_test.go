@@ -41,6 +41,8 @@ type holdTestDispatcher struct {
 	deleteCalls      int
 	lastCaptureHold  bool
 	captureHoldCalls []bool
+	lastForceDelete  bool
+	forceDeleteCalls []bool
 	deleteErr        error
 }
 
@@ -48,9 +50,12 @@ func (d *holdTestDispatcher) DispatchAgentDelete(ctx context.Context, _ *store.A
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	ch := captureHoldFrom(ctx)
+	fd := api.IsForceDeleteFromContext(ctx)
 	d.deleteCalls++
 	d.lastCaptureHold = ch
 	d.captureHoldCalls = append(d.captureHoldCalls, ch)
+	d.lastForceDelete = fd
+	d.forceDeleteCalls = append(d.forceDeleteCalls, fd)
 	return d.deleteErr
 }
 
@@ -760,6 +765,7 @@ func TestAgentDeleteHold_R3_ForceDeleteOnlyWritesGapOnActualDispatch(t *testing.
 		require.Equal(t, http.StatusNoContent, recForce.Code, recForce.Body.String())
 		require.Equal(t, 1, disp.deleteCalls)
 		assert.False(t, disp.lastCaptureHold, "forced purge-held dispatch must send captureHold=false")
+		assert.True(t, disp.lastForceDelete, "forced purge-held dispatch must carry api.ContextWithForceDelete (O6.1)")
 
 		_, err = st.GetAgent(ctx, ag.ID)
 		assert.ErrorIs(t, err, store.ErrNotFound, "purge-held soft-deleted record must be purged")
@@ -858,4 +864,171 @@ func TestAgentDeleteHold_O2_ContainerStopFailedDoesNotMarkStopped(t *testing.T) 
 	assert.Contains(t, heldRow.DeletionError, "container_stop_failed")
 	assert.NotEqual(t, string(state.PhaseStopped), heldRow.Phase,
 		"Hub must not record phase=stopped when broker reported container_stop_failed (O2)")
+}
+
+func TestAgentDeleteHold_R1_SoftDeleteFileRemovalMatrix(t *testing.T) {
+	t.Run("soft_delete_retention>0 with retain_files=false sends captureHold=true and holds on 409", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		srv.config.SoftDeleteRetention = 7 * 24 * time.Hour
+		srv.config.SoftDeleteRetainFiles = false
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+		ctx := context.Background()
+
+		disp.deleteErr = capturePendingBrokerErr(1024, 1, "hub_unavailable")
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		require.Equal(t, 1, disp.deleteCalls)
+		assert.True(t, disp.lastCaptureHold, "soft delete with retain_files=false removes files and must send captureHold=true")
+
+		heldRow, err := st.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DeletionStateHeld, heldRow.DeletionState)
+		assert.Equal(t, store.DeletionCodeCapturePending, heldRow.DeletionCode)
+		assert.True(t, heldRow.DeletedAt.IsZero(), "held soft delete must not mark DeletedAt yet")
+
+		// Retry succeeds: stored request replays as soft delete and sets DeletedAt.
+		disp.deleteErr = nil
+		origClock := deleteClock
+		t.Cleanup(func() { deleteClock = origClock })
+		deleteClock = func() time.Time { return time.Now().UTC().Add(5 * time.Minute) }
+		srv.runDeletionHoldRetryTick(ctx)
+
+		softDeleted, err := st.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.False(t, softDeleted.DeletedAt.IsZero(), "held soft delete must replay as soft delete on retry")
+		assert.Equal(t, store.DeletionStateNone, softDeleted.DeletionState)
+	})
+
+	t.Run("soft_delete_retention>0 with retain_files=true sends captureHold=false and does not hold", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		srv.config.SoftDeleteRetention = 7 * 24 * time.Hour
+		srv.config.SoftDeleteRetainFiles = true
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+		require.Equal(t, 1, disp.deleteCalls)
+		assert.False(t, disp.lastCaptureHold, "soft delete with retain_files=true keeps files and must not send captureHold=true")
+	})
+}
+
+func TestAgentDeleteHold_O5_ForceWithDeleteFilesFalseSkipsGateAndGap(t *testing.T) {
+	srv, st, disp := newCaptureHoldTestServer(t, true)
+	proj, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+	ctx := context.Background()
+
+	// Create a regular member who owns the agent (can delete, lacks project.trajectory.force_delete).
+	memberID := api.NewUUID()
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID: memberID, Email: "o5-member@example.com", DisplayName: "O5 Member",
+		Role: store.UserRoleMember, Status: "active",
+	}))
+	memberRole, err := st.GetRoleDefinitionByName(ctx, "project-member", store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID: api.NewUUID(), RoleDefinitionID: memberRole.ID,
+		PrincipalType: "user", PrincipalID: memberID,
+		ScopeType: store.RoleScopeProject, ScopeID: proj.ID,
+	})
+	require.NoError(t, err)
+	ag.OwnerID = memberID
+	require.NoError(t, st.UpdateAgent(ctx, ag))
+
+	memberIdent := NewAuthenticatedUser(memberID, "o5-member@example.com", "O5 Member", store.UserRoleMember, "web")
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID+"?force=true&deleteFiles=false", nil)
+	req = req.WithContext(contextWithIdentity(req.Context(), memberIdent))
+	rec := httptest.NewRecorder()
+	srv.performAgentDelete(rec, req, ag)
+
+	require.Equal(t, http.StatusNoContent, rec.Code, "force=true&deleteFiles=false removes no files and must not return 403 (body=%s)", rec.Body.String())
+	require.Equal(t, 1, disp.deleteCalls)
+	assert.False(t, disp.lastCaptureHold)
+
+	// No force_delete audit or capture_gap harvest row should be written.
+	_, err = st.LatestTrajectoryHarvest(ctx, ag.ID, telemetrycontract.TrajectoryHarvestTriggerForceDelete)
+	assert.ErrorIs(t, err, store.ErrNotFound, "no capture_gap row when deleteFiles=false")
+	audits, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+		MutationType: mutationTypeTrajForceDelete,
+		TargetID:     ag.ID,
+		Limit:        10,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, audits, "no force_delete MutationAudit when deleteFiles=false")
+}
+
+func TestAgentDeleteHold_O6_ProjectOwnerAndAdminForceDeleteAuthorized(t *testing.T) {
+	for _, tc := range []struct {
+		roleName   string
+		wantStatus int
+		wantGap    bool
+	}{
+		{roleName: "project-owner", wantStatus: http.StatusNoContent, wantGap: true},
+		{roleName: "project-admin", wantStatus: http.StatusNoContent, wantGap: true},
+		{roleName: "project-member", wantStatus: http.StatusForbidden, wantGap: false},
+	} {
+		t.Run(tc.roleName, func(t *testing.T) {
+			srv, st, disp := newCaptureHoldTestServer(t, true)
+			proj, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+			ctx := context.Background()
+
+			userID := api.NewUUID()
+			email := tc.roleName + "@example.com"
+			require.NoError(t, st.CreateUser(ctx, &store.User{
+				ID: userID, Email: email, DisplayName: tc.roleName,
+				Role: store.UserRoleMember, Status: "active",
+			}))
+			roleDef, err := st.GetRoleDefinitionByName(ctx, tc.roleName, store.RoleScopeProject)
+			require.NoError(t, err)
+			_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+				ID: api.NewUUID(), RoleDefinitionID: roleDef.ID,
+				PrincipalType: "user", PrincipalID: userID,
+				ScopeType: store.RoleScopeProject, ScopeID: proj.ID,
+			})
+			require.NoError(t, err)
+			ag.OwnerID = userID
+			require.NoError(t, st.UpdateAgent(ctx, ag))
+
+			// Hold the agent first.
+			held := store.DeletionStateHeld
+			code := store.DeletionCodeCapturePending
+			summary := "awaiting trajectory capture harvest (512 B trajectory pending, hub_unavailable)"
+			n, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+				State: &held, Code: &code, Error: &summary, ClearLeaseAt: true, BumpClaim: true,
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			heldRow, err := st.GetAgent(ctx, ag.ID)
+			require.NoError(t, err)
+
+			ident := NewAuthenticatedUser(userID, email, tc.roleName, store.UserRoleMember, "web")
+			assert.Equal(t, tc.wantGap, srv.authorizeTrajectoryForceDelete(ctx, ident, heldRow),
+				"authorizeTrajectoryForceDelete(%s) mismatch", tc.roleName)
+
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID+"?force=true&reason=role-test", nil)
+			req = req.WithContext(contextWithIdentity(req.Context(), ident))
+			rec := httptest.NewRecorder()
+			srv.performAgentDelete(rec, req, heldRow)
+
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			if tc.wantGap {
+				require.Equal(t, 1, disp.deleteCalls)
+				assert.False(t, disp.lastCaptureHold)
+				assert.True(t, disp.lastForceDelete)
+				gap, err := st.LatestTrajectoryHarvest(ctx, ag.ID, telemetrycontract.TrajectoryHarvestTriggerForceDelete)
+				require.NoError(t, err)
+				assert.Equal(t, telemetrycontract.TrajectoryHarvestOutcomeForced, gap.Outcome)
+			} else {
+				assert.Contains(t, rec.Body.String(), ErrCodeCaptureForceDeleteForbidden)
+				assert.Equal(t, 0, disp.deleteCalls)
+			}
+		})
+	}
 }
