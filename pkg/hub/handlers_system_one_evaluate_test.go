@@ -1237,8 +1237,14 @@ func TestProjectSystemOneEvaluate_CancellationNoRetry(t *testing.T) {
 	}()
 
 	<-inFlight
+	cancelAt := time.Now()
 	cancel()
-	<-done
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not return promptly after request ctx cancel")
+	}
+	assert.Less(t, time.Since(cancelAt), 2*time.Second, "handler must abandon in-flight provider call promptly on cancel")
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var resp SystemOneEvaluateResponse
