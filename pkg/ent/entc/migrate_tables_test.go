@@ -99,6 +99,73 @@ func TestEntityTables_AllHaveSetID(t *testing.T) {
 	}
 }
 
+// TestEntityTables_AllFieldsHaveSetters guards against silent column drops:
+// for every Ent entity in ent.EntityTables, every exported persisted field on
+// ent.X must resolve to a compatible setter on *ent.XCreate via
+// resolveFieldSetter (the same helper applyFields uses at runtime).
+func TestEntityTables_AllFieldsHaveSetters(t *testing.T) {
+	clientType := reflect.TypeOf(ent.Client{})
+	for _, et := range ent.EntityTables {
+		f, ok := clientType.FieldByName(et.Client)
+		if !ok {
+			t.Errorf("%s: no field %q on ent.Client", et.Table, et.Client)
+			continue
+		}
+		createMethod, ok := f.Type.MethodByName("Create")
+		if !ok || createMethod.Type.NumOut() != 1 {
+			t.Errorf("%s (%s): missing Create() on %s", et.Table, et.Client, f.Type)
+			continue
+		}
+		builderType := createMethod.Type.Out(0) // *ent.XCreate
+
+		queryMethod, ok := f.Type.MethodByName("Query")
+		if !ok || queryMethod.Type.NumOut() != 1 {
+			t.Errorf("%s (%s): missing Query() on %s", et.Table, et.Client, f.Type)
+			continue
+		}
+		allMethod, ok := queryMethod.Type.Out(0).MethodByName("All")
+		if !ok || allMethod.Type.NumOut() < 1 {
+			t.Errorf("%s (%s): missing Query().All() on %s", et.Table, et.Client, f.Type)
+			continue
+		}
+		// All() returns ([]*ent.X, error) -> Elem() is *ent.X -> Elem() is ent.X.
+		entityType := allMethod.Type.Out(0).Elem().Elem()
+
+		for i := 0; i < entityType.NumField(); i++ {
+			sf := entityType.Field(i)
+			if isIgnoredEntityField(sf) {
+				continue
+			}
+			if _, ok := resolveFieldSetter(builderType, sf); !ok {
+				t.Errorf("%s (%s): field %s (%s) has no compatible setter on %s",
+					et.Table, et.Client, sf.Name, sf.Type, builderType)
+			}
+		}
+	}
+}
+
+// TestApplyFields_FailsLoudOnUnmappedField verifies that applyFields returns
+// an error rather than silently dropping any exported persisted field that has
+// no compatible setter on the target builder.
+func TestApplyFields_FailsLoudOnUnmappedField(t *testing.T) {
+	type syntheticRow struct {
+		ID            uuid.UUID
+		UnmappedField string
+	}
+	builder := reflect.ValueOf(ent.NewClient().User.Create())
+	row := reflect.ValueOf(syntheticRow{
+		ID:            uuid.New(),
+		UnmappedField: "must-not-be-silently-dropped",
+	})
+	err := applyFields(builder, row)
+	if err == nil {
+		t.Fatal("expected applyFields to fail on unmapped exported field, got nil")
+	}
+	if !strings.Contains(err.Error(), "UnmappedField") {
+		t.Errorf("expected error naming UnmappedField, got: %v", err)
+	}
+}
+
 // TestRowsPerStmt_WithinPostgresBindParamLimit guards design §6.1 item 5:
 // rowsPerStmt * len(Columns) must never exceed PostgreSQL's 65,535 bind
 // parameter limit for any Ent entity, even at an unbounded userMax.

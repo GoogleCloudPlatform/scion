@@ -351,54 +351,111 @@ func queryAll(ctx context.Context, client reflect.Value) ([]reflect.Value, error
 	return rows, nil
 }
 
+type fieldSetterKind int
+
+const (
+	_ fieldSetterKind = iota
+	// setterDirect calls m(fv) directly (SetNillable<F>(*T), Set<F>(*T), or Set<F>(T)).
+	setterDirect
+	// setterDeref calls m(fv.Elem()) when fv (and any underlying slice/map) is non-nil.
+	// Covers Ent Optional().Nillable() pointer fields whose generated builder exposes
+	// only Set<F>(T) without SetNillable<F>(*T), such as UploadSession.Head (*[]byte).
+	setterDeref
+)
+
+type resolvedFieldSetter struct {
+	methodName string
+	kind       fieldSetterKind
+}
+
+func isIgnoredEntityField(f reflect.StructField) bool {
+	if f.PkgPath != "" { // unexported field
+		return true
+	}
+	switch f.Name {
+	case "config", "Edges", "selectValues":
+		return true
+	}
+	return false
+}
+
+// resolveFieldSetter finds the generated create-builder setter method on
+// builderType (*ent.XCreate) for an exported persisted entity field f.
+func resolveFieldSetter(builderType reflect.Type, f reflect.StructField) (resolvedFieldSetter, bool) {
+	isPtr := f.Type.Kind() == reflect.Pointer
+	var candidates []string
+	if isPtr {
+		candidates = []string{"SetNillable" + f.Name, "Set" + f.Name}
+	} else {
+		candidates = []string{"Set" + f.Name}
+	}
+
+	// Pass 1: direct assignment (SetNillable<F>(*T), Set<F>(*T), or Set<F>(T)).
+	for _, mName := range candidates {
+		m, ok := builderType.MethodByName(mName)
+		if !ok {
+			continue
+		}
+		// Method on reflect.Type includes receiver as In(0), so 1 arg => NumIn() == 2.
+		if m.Type.NumIn() != 2 || m.Type.IsVariadic() {
+			continue
+		}
+		if f.Type.AssignableTo(m.Type.In(1)) {
+			return resolvedFieldSetter{methodName: mName, kind: setterDirect}, true
+		}
+	}
+
+	// Pass 2: pointer field dereferenced into Set<F>(T) when no SetNillable<F> exists
+	// (e.g. UploadSession.Head *[]byte -> SetHead([]byte)).
+	if isPtr {
+		mName := "Set" + f.Name
+		if m, ok := builderType.MethodByName(mName); ok && m.Type.NumIn() == 2 && !m.Type.IsVariadic() {
+			if f.Type.Elem().AssignableTo(m.Type.In(1)) {
+				return resolvedFieldSetter{methodName: mName, kind: setterDeref}, true
+			}
+		}
+	}
+
+	return resolvedFieldSetter{}, false
+}
+
 // applyFields copies every persisted field from a source entity struct (rowElem,
 // the dereferenced *X) onto a create builder by calling the matching generated
 // setter via reflection. Pointer fields use SetNillable<Field> when available
-// (scalar optionals) and fall back to Set<Field> (JSON pointer fields whose
-// setter already takes a pointer). The relationship FK columns (e.g. ProjectID,
-// OwnerID) are ordinary fields and are copied the same way, preserving edges.
+// (scalar optionals), fall back to Set<Field>(*T) (JSON pointer fields), or
+// dereference into Set<Field>(T) when non-nil (e.g. *[]byte). Any exported
+// persisted field with no compatible setter fails loud so no column can be
+// silently dropped. The relationship FK columns (e.g. ProjectID, OwnerID) are
+// ordinary fields and are copied the same way, preserving edges.
 func applyFields(builder, rowElem reflect.Value) error {
+	builderType := builder.Type()
 	t := rowElem.Type()
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		switch f.Name {
-		case "config", "Edges", "selectValues":
+		if isIgnoredEntityField(f) {
 			continue
 		}
-		if f.PkgPath != "" { // unexported field
-			continue
+		rs, ok := resolveFieldSetter(builderType, f)
+		if !ok {
+			return fmt.Errorf("no compatible setter found for %s.%s (%s)", t.Name(), f.Name, f.Type)
 		}
 		fv := rowElem.Field(i)
-
-		var candidates []string
-		if f.Type.Kind() == reflect.Pointer {
-			candidates = []string{"SetNillable" + f.Name, "Set" + f.Name}
-		} else {
-			candidates = []string{"Set" + f.Name}
-		}
-
-		applied := false
-		for _, mName := range candidates {
-			m := builder.MethodByName(mName)
-			if !m.IsValid() {
+		switch rs.kind {
+		case setterDirect:
+			builder.MethodByName(rs.methodName).Call([]reflect.Value{fv})
+		case setterDeref:
+			if fv.IsNil() {
 				continue
 			}
-			mt := m.Type()
-			if mt.NumIn() != 1 || mt.IsVariadic() {
+			elem := fv.Elem()
+			// Ent's scanner for nillable []byte (e.g. UploadSession.Head)
+			// allocates new([]byte), leaving a non-nil pointer to a nil slice
+			// when the SQL column is NULL. Leave the field unset so the target
+			// receives SQL NULL rather than an empty value.
+			if (elem.Kind() == reflect.Slice || elem.Kind() == reflect.Map) && elem.IsNil() {
 				continue
 			}
-			if !fv.Type().AssignableTo(mt.In(0)) {
-				continue
-			}
-			m.Call([]reflect.Value{fv})
-			applied = true
-			break
-		}
-		if !applied && f.Name == "ID" {
-			// Every Ent entity in this schema must have a settable primary key.
-			// A missing SetID would silently re-generate IDs and break FKs, so
-			// fail loud instead.
-			return fmt.Errorf("no SetID setter found for %s", t.Name())
+			builder.MethodByName(rs.methodName).Call([]reflect.Value{elem})
 		}
 	}
 	return nil

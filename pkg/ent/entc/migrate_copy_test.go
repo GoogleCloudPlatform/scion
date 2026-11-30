@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentsessionmetrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/uploadsession"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/user"
 )
 
@@ -295,4 +296,61 @@ func TestCopyEntityTable_SessionMetricsCollisionsKeepEarliest(t *testing.T) {
 		got[r.ID] = r.TurnCount
 	}
 	require.Equal(t, map[uuid.UUID]int{first: 10, tieLow: 1, segment2: 5}, got)
+}
+
+// TestCopyEntityTable_UploadSessionHeadBytesAndNull verifies that
+// UploadSession.Head (*[]byte, Optional().Nillable() with only SetHead([]byte))
+// copies byte-for-byte when non-nil and remains SQL NULL when unset.
+func TestCopyEntityTable_UploadSessionHeadBytesAndNull(t *testing.T) {
+	ctx := context.Background()
+	src, dst := openPairSQLite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	wantBytes := []byte("HEADBYTES\x00\xff")
+	require.NoError(t, src.UploadSession.Create().
+		SetID("sess-with-head").
+		SetHubID("hub-1").
+		SetOwnerKind("user").
+		SetOwnerID("user-1").
+		SetTargetKind(uploadsession.TargetKindChatAttachment).
+		SetFileName("a.bin").
+		SetDeclaredSize(128).
+		SetHead(wantBytes).
+		SetStagingRef("staging/a").
+		SetIdleExpiresAt(now.Add(time.Hour)).
+		SetHardExpiresAt(now.Add(2*time.Hour)).
+		SetCreatedAt(now).
+		SetUpdatedAt(now).
+		Exec(ctx))
+
+	require.NoError(t, src.UploadSession.Create().
+		SetID("sess-nil-head").
+		SetHubID("hub-1").
+		SetOwnerKind("user").
+		SetOwnerID("user-1").
+		SetTargetKind(uploadsession.TargetKindChatAttachment).
+		SetFileName("b.bin").
+		SetDeclaredSize(64).
+		SetStagingRef("staging/b").
+		SetIdleExpiresAt(now.Add(time.Hour)).
+		SetHardExpiresAt(now.Add(2*time.Hour)).
+		SetCreatedAt(now).
+		SetUpdatedAt(now).
+		Exec(ctx))
+
+	stats := copyInTx(t, ctx, src, dst, "upload_sessions", 10)
+	require.Equal(t, entc.CopyStats{Source: 2, Inserted: 2}, stats)
+
+	gotWithHead, err := dst.UploadSession.Get(ctx, "sess-with-head")
+	require.NoError(t, err)
+	require.NotNil(t, gotWithHead.Head)
+	require.Equal(t, wantBytes, *gotWithHead.Head)
+
+	// Confirm the NULL row is stored as SQL NULL (not an empty BLOB).
+	dstDrv, ok := entc.SQLDriver(dst.Driver())
+	require.True(t, ok)
+	var headIsNull bool
+	err = dstDrv.DB().QueryRowContext(ctx, `SELECT head IS NULL FROM upload_sessions WHERE id = ?`, "sess-nil-head").Scan(&headIsNull)
+	require.NoError(t, err)
+	require.True(t, headIsNull, "expected upload_sessions.head to remain SQL NULL when source was NULL")
 }
