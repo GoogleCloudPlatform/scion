@@ -423,7 +423,7 @@ type Server struct {
 	// by agentID + "\x00" + projectID until the waking message arrives or the
 	// TTL expires.
 	pendingResume    *pendingResumeRegistry
-	pendingResumeTTL time.Duration // zero uses defaultPendingResumeTTL (override in tests)
+	pendingResumeTTL time.Duration // zero uses ReadySpec-derived TTL (override in tests)
 
 	// shutdownContext, when set (SetShutdownContext), returns the context
 	// Start passes to Shutdown once its ctx ends (ptone/scion#5054).

@@ -33,7 +33,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -4571,16 +4570,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	s.pendingResume.drop(prKey)
 	if opts.WakeForMessage {
 		runID := opts.RunID
-		var (
-			preparedMu        sync.Mutex
-			prepared          bool
-			deferredReadySpec api.ReadySpec
-		)
 		opts.OnDeferredResumePrepare = func(wake, standalone string, ready api.ReadySpec) {
-			preparedMu.Lock()
-			prepared = true
-			deferredReadySpec = ready
-			preparedMu.Unlock()
 			s.pendingResume.putUnarmed(prKey, pendingResume{
 				agentID:    id,
 				projectID:  projectID,
@@ -4590,24 +4580,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 				readySpec:  ready,
 			})
 		}
-		opts.OnDeferredResume = func(wake, standalone string) {
-			preparedMu.Lock()
-			wasPrepared := prepared
-			ready := deferredReadySpec
-			preparedMu.Unlock()
-			ttl := s.effectivePendingResumeTTL(ready)
-			if wasPrepared {
-				s.pendingResume.arm(prKey, runID, ttl, s.deliverStandaloneResume)
-				return
-			}
-			s.pendingResume.put(prKey, pendingResume{
-				agentID:    id,
-				projectID:  projectID,
-				wake:       wake,
-				standalone: standalone,
-				runID:      runID,
-				readySpec:  ready,
-			}, ttl, s.deliverStandaloneResume)
+		opts.OnDeferredResume = func(_, _ string) {
+			s.pendingResume.arm(prKey, runID, s.effectivePendingResumeTTL, s.deliverStandaloneResume)
 		}
 		opts.OnDeferredResumeCancel = func() {
 			s.pendingResume.dropIfRun(prKey, runID)
@@ -5899,10 +5873,15 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 	if inbox != nil {
 		msgCtx = agent.WithPreDelivery(msgCtx, inbox)
 	}
-	if p, ok := s.pendingResume.take(pendingResumeKey(id, projectID)); ok {
-		msgCtx = agent.WithResumeSuffix(msgCtx, p.wake)
+	prKey := pendingResumeKey(id, projectID)
+	claimedResume, hasClaimedResume := s.pendingResume.take(prKey)
+	if hasClaimedResume {
+		msgCtx = agent.WithResumeSuffix(msgCtx, claimedResume.wake)
 	}
 	if err := mgr.Message(msgCtx, id, projectID, deliveryText, req.Interrupt); err != nil {
+		if hasClaimedResume {
+			s.pendingResume.restore(prKey, claimedResume, s.deliverStandaloneResume)
+		}
 		if inbox != nil {
 			inbox.Discard()
 		}
@@ -5930,6 +5909,9 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 		}
 		s.writeRuntimeOpError(w, ctx, "send message to agent", err, "agent_id", id, "project_id", projectID)
 		return
+	}
+	if hasClaimedResume {
+		s.pendingResume.commit(prKey, claimedResume.seq)
 	}
 
 	// Log message acceptance. Non-interrupt messages are buffered with a
