@@ -26,11 +26,13 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	triggithub "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
 )
 
 const (
 	// MaxCommentBodyBytes is GitHub's maximum comment body length in UTF-8 bytes.
-	MaxCommentBodyBytes = 65536
+	MaxCommentBodyBytes = triggithub.MaxCommentBodyBytes
 
 	// maxFireIDBytes bounds a trigger fire identifier embedded in a comment marker.
 	maxFireIDBytes = 256

@@ -177,3 +177,49 @@ func findHubDir(t *testing.T) string {
 	}
 	return wd
 }
+
+// preIsolationGoCacheEnv captures Go cache locations during package init,
+// before pkg/hub's TestMain calls testutil.IsolateHome to point $HOME at a
+// fresh empty temp directory. Passing these to packages.Config.Env prevents
+// packages.Load from re-downloading the entire module graph into an empty
+// $HOME/go/pkg/mod on every test run.
+var preIsolationGoCacheEnv = capturePreIsolationGoCacheEnv()
+
+type goCacheEnv struct {
+	gomodcache string
+	gocache    string
+}
+
+func capturePreIsolationGoCacheEnv() goCacheEnv {
+	var out goCacheEnv
+	if v := os.Getenv("GOMODCACHE"); v != "" {
+		out.gomodcache = v
+	} else if gopath := os.Getenv("GOPATH"); gopath != "" {
+		if paths := filepath.SplitList(gopath); len(paths) > 0 && paths[0] != "" {
+			out.gomodcache = filepath.Join(paths[0], "pkg", "mod")
+		}
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		out.gomodcache = filepath.Join(home, "go", "pkg", "mod")
+	}
+
+	if v := os.Getenv("GOCACHE"); v != "" {
+		out.gocache = v
+	} else if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		out.gocache = filepath.Join(cacheDir, "go-build")
+	}
+	return out
+}
+
+// guardPackagesEnv returns os.Environ() augmented with the pre-isolation
+// GOMODCACHE and GOCACHE values when not already set in the environment.
+// Shared by packages.Load-based AST guards in pkg/hub.
+func guardPackagesEnv() []string {
+	env := os.Environ()
+	if os.Getenv("GOMODCACHE") == "" && preIsolationGoCacheEnv.gomodcache != "" {
+		env = append(env, "GOMODCACHE="+preIsolationGoCacheEnv.gomodcache)
+	}
+	if os.Getenv("GOCACHE") == "" && preIsolationGoCacheEnv.gocache != "" {
+		env = append(env, "GOCACHE="+preIsolationGoCacheEnv.gocache)
+	}
+	return env
+}

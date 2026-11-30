@@ -105,6 +105,7 @@ func scanProviderActionFireSites(t *testing.T, overlay map[string][]byte, patter
 	cfg := &packages.Config{
 		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
 		Dir:     ".",
+		Env:     guardPackagesEnv(),
 		Tests:   false,
 		Overlay: overlay,
 	}
