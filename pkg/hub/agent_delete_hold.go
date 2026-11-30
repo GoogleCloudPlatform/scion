@@ -413,10 +413,11 @@ func (s *Server) forceDeletePurgeHeldAgent(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Best-effort purge dispatch with captureHold=false: force must be able to
-	// clear a purge-held record even if the broker is permanently unreachable.
+	// Best-effort purge dispatch with force=true and captureHold=false: force
+	// must be able to clear a purge-held record (including a locked last-sharer
+	// worktree) even if the broker is permanently unreachable.
 	if dispatcher := s.GetDispatcher(); dispatcher != nil && agent.RuntimeBrokerID != "" && agent.RunID != "" {
-		dctx, cancel := context.WithTimeout(withPurgeRetained(ctx), retainedPurgeDispatchTimeout)
+		dctx, cancel := context.WithTimeout(api.ContextWithForceDelete(withPurgeRetained(ctx)), retainedPurgeDispatchTimeout)
 		err := dispatcher.DispatchAgentDelete(dctx, agent, true, false, false, time.Time{})
 		cancel()
 		if err != nil {
