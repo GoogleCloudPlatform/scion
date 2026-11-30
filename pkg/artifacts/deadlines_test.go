@@ -17,7 +17,6 @@
 package artifacts
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -211,6 +210,10 @@ func TestPublishAndPutFile_ExtendDeadlinesThroughRealServer(t *testing.T) {
 	}))
 	hs.Config.ReadTimeout = serverTimeout
 	hs.Config.WriteTimeout = serverTimeout
+	// Disable keep-alive reuse across subtests: http.Server defaults IdleTimeout
+	// to ReadTimeout (200ms), so a gap between subtests could race an idle close
+	// on the next non-idempotent POST/PUT.
+	hs.Config.SetKeepAlivesEnabled(false)
 	hs.Start()
 	t.Cleanup(hs.Close)
 
@@ -263,7 +266,10 @@ func TestPublishAndPutFile_ExtendDeadlinesThroughRealServer(t *testing.T) {
 	})
 
 	t.Run("put_file_version_upload", func(t *testing.T) {
-		// Create a pending version first.
+		// Create a pending version directly through the service rather than the
+		// 200ms-timeout test server: create-pending is a metadata-only JSON call
+		// that does not extend upload deadlines, so a slow SQLite fsync under CI
+		// load can trip hs.Config.WriteTimeout and fail setup with EOF.
 		manifest := CreateVersionRequest{
 			Title: "slow version",
 			Entry: "blob.bin",
@@ -273,17 +279,14 @@ func TestPublishAndPutFile_ExtendDeadlinesThroughRealServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		createResp, err := hs.Client().Post(hs.URL+"/api/v1/artifacts", "application/json", bytes.NewReader(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = createResp.Body.Close() }()
-		if createResp.StatusCode != http.StatusCreated {
-			b, _ := io.ReadAll(createResp.Body)
-			t.Fatalf("create pending status = %d: %s", createResp.StatusCode, b)
+		createRec := f.do(&agentA, http.MethodPost, "/api/v1/artifacts", raw, map[string]string{
+			"Content-Type": "application/json",
+		})
+		if createRec.Code != http.StatusCreated {
+			t.Fatalf("create pending status = %d: %s", createRec.Code, createRec.Body.String())
 		}
 		var pending PendingVersionResponse
-		if err := json.NewDecoder(createResp.Body).Decode(&pending); err != nil {
+		if err := json.NewDecoder(createRec.Body).Decode(&pending); err != nil {
 			t.Fatal(err)
 		}
 
