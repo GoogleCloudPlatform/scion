@@ -439,11 +439,11 @@ type dryRunSourceEnricher struct {
 }
 
 func (e dryRunSourceEnricher) NeedsEnrichment(ev *hubfire.FireEvent) bool {
-	return serverTriggerCore{srv: e.srv}.NeedsEnrichment(ev)
+	return serverTriggerCore(e).NeedsEnrichment(ev)
 }
 
 func (e dryRunSourceEnricher) Enrich(ctx context.Context, ev *hubfire.FireEvent) (map[string]string, map[string][]string, error) {
-	return serverTriggerCore{srv: e.srv}.Enrich(withDryRunPreview(ctx), ev)
+	return serverTriggerCore(e).Enrich(withDryRunPreview(ctx), ev)
 }
 
 // dryRunRecordedAuthorityChecker runs M1 recorded-authority verification for
@@ -454,7 +454,7 @@ type dryRunRecordedAuthorityChecker struct {
 }
 
 func (c dryRunRecordedAuthorityChecker) CheckRecordedAuthority(ctx context.Context, tr *store.Trigger) (string, error) {
-	return serverTriggerCore{srv: c.srv}.CheckRecordedAuthority(withDryRunPreview(ctx), tr)
+	return serverTriggerCore(c).CheckRecordedAuthority(withDryRunPreview(ctx), tr)
 }
 
 // dryRunActionPreviewer validates each action and checks the trigger's recorded
