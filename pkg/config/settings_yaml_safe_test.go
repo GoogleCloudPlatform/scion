@@ -118,7 +118,7 @@ func TestMigrateSettingsFile_MergeKeyPanicIsError(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestValidateHarnessConfig_MergeKeyPanicIsError(t *testing.T) {
+func TestValidateHarnessConfig_MalformedMergeKeyIsParseError(t *testing.T) {
 	data := []byte("harness: claude\n" + mergeKeyWithSequenceKeyYAML)
 	var err error
 	require.NotPanics(t, func() { _, err = ValidateHarnessConfig(data) })
@@ -148,7 +148,6 @@ func TestNoBareSettingsYAMLUnmarshal(t *testing.T) {
 		"hub_config.go:embeddedAgentDefaultsKoanfMap":                  "embedded default settings",
 		"init.go:getDefaultSettingsDataForRuntime":                     "embedded default settings",
 		"init.go:writeProjectSettings":                                 "embedded default settings",
-		"legacy_grove_migration.go:parseLegacyKeyActions":              "parses into yaml.Node",
 		"no_auth_env_sidecar.go:applyNoAuthEnvSidecar":                 "non-settings sidecar file",
 		"project_marker.go:ReadProjectMarker":                          "non-settings project marker file",
 		"settings_overlay_retain.go:defaultBuiltinCatalog":             "embedded default settings",
