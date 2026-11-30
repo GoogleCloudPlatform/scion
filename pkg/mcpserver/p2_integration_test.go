@@ -845,6 +845,10 @@ func testIntegrationP2GroupConversationSendAndWait(t *testing.T, mode mcpMode) {
 	if err != nil {
 		t.Fatalf("hub.New: %v", err)
 	}
+	ep := hub.NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	t.Cleanup(func() { _ = hubSrv.Shutdown(context.Background()) })
+	hubSrv.SetEventPublisher(ep)
 	hubSrv.SetDispatcher(&noopMessageDispatcher{})
 	enableMCPExperimentOnHub(t, ctx, hubSrv, st)
 
@@ -1179,6 +1183,10 @@ func testIntegrationP2GroupSendCursorDoesNotSkipConcurrentMessage(t *testing.T, 
 	if err != nil {
 		t.Fatalf("hub.New: %v", err)
 	}
+	ep := hub.NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	t.Cleanup(func() { _ = hubSrv.Shutdown(context.Background()) })
+	hubSrv.SetEventPublisher(ep)
 	hubSrv.SetDispatcher(&noopMessageDispatcher{})
 	enableMCPExperimentOnHub(t, ctx, hubSrv, st)
 

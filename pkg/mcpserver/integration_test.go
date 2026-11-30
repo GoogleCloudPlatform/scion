@@ -94,7 +94,10 @@ func newIntegrationHub(t *testing.T) (*hub.Server, store.Store, *hub.Operational
 	if err != nil {
 		t.Fatalf("hub.New: %v", err)
 	}
+	ep := hub.NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	srv.SetEventPublisher(ep)
 	srv.SetDispatcher(&noopMessageDispatcher{})
 
 	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))

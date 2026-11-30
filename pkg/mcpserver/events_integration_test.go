@@ -88,6 +88,35 @@ func startStreamReader(body io.Reader) <-chan intSSEFrame {
 	return ch
 }
 
+// readNonHeartbeatIntSSEFrame reads frames from ch until a non-heartbeat frame
+// arrives, failing if the stream closes, more than maxHeartbeats heartbeats
+// intervene, or timeout elapses.
+func readNonHeartbeatIntSSEFrame(t *testing.T, ch <-chan intSSEFrame, timeout time.Duration, label string) intSSEFrame {
+	t.Helper()
+	const maxHeartbeats = 5
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	heartbeats := 0
+	for {
+		select {
+		case fr, ok := <-ch:
+			if !ok {
+				t.Fatalf("%s: stream closed before non-heartbeat frame (after %d heartbeats)", label, heartbeats)
+			}
+			if fr.Method == "notifications/events/heartbeat" {
+				heartbeats++
+				if heartbeats > maxHeartbeats {
+					t.Fatalf("%s: exceeded %d intervening heartbeats without expected frame", label, maxHeartbeats)
+				}
+				continue
+			}
+			return fr
+		case <-timer.C:
+			t.Fatalf("%s: timed out after %v waiting for non-heartbeat frame (saw %d heartbeats)", label, timeout, heartbeats)
+		}
+	}
+}
+
 type eventsFixture struct {
 	hubSrv        *hub.Server
 	st            store.Store
@@ -388,12 +417,7 @@ func TestIntegration_Events_B2_B3_B4_B5_B6(t *testing.T) {
 	replyStart := time.Now()
 	f.agentReply(t, ctx, sendOut.ConversationID, "PONG-b2")
 
-	var evFrame intSSEFrame
-	select {
-	case evFrame = <-frames:
-	case <-time.After(2 * time.Second):
-		t.Fatal("B2: timed out waiting for event within 2s")
-	}
+	evFrame := readNonHeartbeatIntSSEFrame(t, frames, 2*time.Second, "B2 event")
 	if evFrame.Method != "notifications/events/event" {
 		t.Fatalf("B2: second frame = %q, want notifications/events/event", evFrame.Method)
 	}
@@ -429,7 +453,7 @@ func TestIntegration_Events_B2_B3_B4_B5_B6(t *testing.T) {
 	b3Ctx1, b3Cancel1 := context.WithCancel(ctx)
 	r1, ch1 := f.openStream(t, b3Ctx1, f.endpoint, f.fullUAT.Token, sendOut.ConversationID, lastCursor)
 	<-ch1 // active
-	f1 := <-ch1
+	f1 := readNonHeartbeatIntSSEFrame(t, ch1, 3*time.Second, "B3 event 1")
 	if f1.Method != "notifications/events/event" {
 		t.Fatalf("B3: expected event 1, got %q", f1.Method)
 	}
@@ -494,7 +518,10 @@ func TestIntegration_Events_B2_B3_B4_B5_B6(t *testing.T) {
 	b4Ctx, b4Cancel := context.WithCancel(ctx)
 	r4, ch4 := f.openStream(t, b4Ctx, f.endpoint, f.fullUAT.Token, sendOut.ConversationID, pollRes.Cursor)
 	<-ch4 // active
-	f4 := <-ch4
+	f4 := readNonHeartbeatIntSSEFrame(t, ch4, 3*time.Second, "B4 stream event")
+	if f4.Method != "notifications/events/event" {
+		t.Fatalf("B4: expected event, got %q", f4.Method)
+	}
 	var o4 mcpserver.EventOccurrence
 	_ = json.Unmarshal(f4.Params, &o4)
 	b4Cancel()
@@ -548,7 +575,10 @@ func TestIntegration_Events_B2_B3_B4_B5_B6(t *testing.T) {
 	b5Ctx, b5Cancel := context.WithCancel(ctx)
 	r5, ch5 := f.openStream(t, b5Ctx, repTS.URL+"/mcp", f.fullUAT.Token, sendOut.ConversationID, readOut.NextCursor)
 	<-ch5 // active
-	f5 := <-ch5
+	f5 := readNonHeartbeatIntSSEFrame(t, ch5, 3*time.Second, "B5 cross-replica event")
+	if f5.Method != "notifications/events/event" {
+		t.Fatalf("B5: expected event, got %q", f5.Method)
+	}
 	var o5 mcpserver.EventOccurrence
 	_ = json.Unmarshal(f5.Params, &o5)
 	b5Cancel()
