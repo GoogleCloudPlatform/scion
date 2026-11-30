@@ -15,7 +15,8 @@
 // Package memsqliteguard finds in-memory SQLite databases opened with a
 // connection pool that is not pinned to one connection. The repository-wide
 // check is TestRepoMemorySQLiteOpensArePinned in this package; it runs with
-// the rest of the non-hub tests in CI (make test-fast-ci).
+// the rest of the non-hub tests in CI (the `Go tests (fast)` shards run
+// `make test-fast-ci-shard`; the union is `make test-fast-ci`).
 //
 // Why one connection: each connection database/sql opens to a private
 // ":memory:" database is a separate, empty database, so a second pooled

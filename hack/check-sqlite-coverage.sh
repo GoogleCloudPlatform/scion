@@ -2,8 +2,9 @@
 # Checks that every package with a `//go:build !no_sqlite` test file is
 # tested with SQLite enabled by a blocking CI job (ptone/scion#1088).
 #
-# Build & Test runs `make test-fast-ci`, which uses -tags no_sqlite, so it
-# never compiles those test files. They run only where a job tests the
+# The `Go tests (fast)` shards run `make test-fast-ci-shard` (whose union is
+# `make test-fast-ci`), which uses -tags no_sqlite, so it never compiles
+# those test files. They run only where a job tests the
 # package untagged; the package patterns those jobs cover are SQLITE_CI_PKGS
 # in the Makefile (printed by `make -s sqlite-ci-pkgs`). Six packages were
 # once left out and ran only in the non-blocking Full Test Suite. This
