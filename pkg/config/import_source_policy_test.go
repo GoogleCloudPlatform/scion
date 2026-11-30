@@ -293,7 +293,7 @@ func TestCheckHubImportSourceWithOptions_MultiProviderSCM(t *testing.T) {
 
 	// Azure DevOps web URLs may carry only "path" and "version" query keys when MultiProviderSCM=true.
 	for raw, want := range map[string]string{
-		"https://dev.azure.com/org/proj/_git/repo?path=/templates&version=GBmain":            "https://dev.azure.com/org/proj/_git/repo?path=/templates&version=GBmain",
+		"https://dev.azure.com/org/proj/_git/repo?path=/templates&version=GBmain":           "https://dev.azure.com/org/proj/_git/repo?path=/templates&version=GBmain",
 		"https://myorg.visualstudio.com/proj/_git/repo?path=/sub&version=GBrelease/2026/q4": "https://myorg.visualstudio.com/proj/_git/repo?path=/sub&version=GBrelease/2026/q4",
 	} {
 		got, err := CheckHubImportSourceWithOptions(raw, nil, opts)
