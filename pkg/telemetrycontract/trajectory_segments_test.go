@@ -82,7 +82,7 @@ func TestValidateTrajectoryRelativePath(t *testing.T) {
 		}
 	}
 
-	// Codex, Gemini CLI, Antigravity, and OpenCode path matching and rule kind resolution.
+	// Codex, Gemini CLI, Pi, Antigravity, and OpenCode path matching and rule kind resolution.
 	ruleTests := []struct {
 		harness  string
 		path     string
@@ -101,6 +101,11 @@ func TestValidateTrajectoryRelativePath(t *testing.T) {
 		{"gemini-cli", ".gemini/tmp/workspace/chats/session-001.json", "", true},
 		{"gemini-cli", ".gemini/tmp/workspace/session-001.jsonl", "", true},
 		{"gemini-cli", ".claude/projects/-workspace/a.jsonl", "", true},
+		{"pi", ".pi/agent/sessions/--workspace--/2026-11-29T18-00-00Z_abc123.jsonl", TrajectoryArtifactKindJSONLAppend, false},
+		{"pi", ".pi/agent/sessions/flat-session.jsonl", TrajectoryArtifactKindJSONLAppend, false},
+		{"pi", ".pi/agent/sessions/--workspace--/session.json", "", true},
+		{"pi", ".pi/agent/other/session.jsonl", "", true},
+		{"pi", ".pi/agent/sessions/../auth.jsonl", "", true},
 		{"antigravity", ".gemini/antigravity-cli/conversations/conv-1.db", TrajectoryArtifactKindSnapshot, false},
 		{"antigravity", ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl", TrajectoryArtifactKindJSONLAppend, false},
 		{"antigravity", ".gemini/antigravity-cli/brain/conv-1/other.jsonl", "", true},

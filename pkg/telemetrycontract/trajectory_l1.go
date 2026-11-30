@@ -206,6 +206,17 @@ var harnessTrajectoryRegistry = map[string]HarnessTrajectorySpec{
 		},
 		ConverterParserVersion: "gemini-cli-1",
 	},
+	"pi": {
+		Harness: "pi",
+		Rules: []TrajectoryArtifactRule{
+			{
+				Root:   ".pi/agent/sessions",
+				Suffix: ".jsonl",
+				Kind:   TrajectoryArtifactKindJSONLAppend,
+			},
+		},
+		ConverterParserVersion: "pi-1",
+	},
 	"antigravity": {
 		Harness: "antigravity",
 		Rules: []TrajectoryArtifactRule{

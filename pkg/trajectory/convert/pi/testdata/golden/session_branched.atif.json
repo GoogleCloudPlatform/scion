@@ -1,0 +1,160 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "sess-pi-branched-001",
+  "agent": {
+    "name": "pi",
+    "version": "1.3.0",
+    "model_name": "anthropic/claude-sonnet-4-5",
+    "extra": {
+      "scion": {
+        "parser_version": "pi-1"
+      }
+    }
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-11-29T18:00:02Z",
+      "source": "user",
+      "message": "Check the repository status and summarize."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-11-29T18:00:03Z",
+      "source": "agent",
+      "model_name": "anthropic/claude-sonnet-4-5",
+      "message": "Checking git status.",
+      "reasoning_content": "Run git status first.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_1",
+          "function_name": "bash",
+          "arguments": {
+            "command": "git status -sb"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call_1",
+            "content": "## main\n"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 525,
+        "completion_tokens": 45,
+        "cached_tokens": 120,
+        "cost_usd": 0.00245,
+        "extra": {
+          "scion": {
+            "cache_read": 120,
+            "cache_write": 25,
+            "dedupe_key": "pi:e3:2026-11-29T18%3A00%3A03Z:anthropic/claude-sonnet-4-5",
+            "input": 380,
+            "input_derivation": "reported",
+            "output": 45,
+            "reasoning": 15,
+            "token_status": "reported"
+          }
+        }
+      }
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-11-29T18:00:06Z",
+      "source": "agent",
+      "model_name": "anthropic/claude-sonnet-4-5",
+      "message": "Compacted git status check.",
+      "metrics": {
+        "prompt_tokens": 120,
+        "completion_tokens": 30,
+        "cached_tokens": 0,
+        "cost_usd": 0.0006,
+        "extra": {
+          "scion": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "dedupe_key": "pi:e6:2026-11-29T18%3A00%3A06Z:anthropic/claude-sonnet-4-5",
+            "input": 120,
+            "input_derivation": "reported",
+            "output": 30,
+            "reasoning": 0,
+            "token_status": "reported"
+          }
+        }
+      }
+    },
+    {
+      "step_id": 4,
+      "timestamp": "2026-11-29T18:00:07Z",
+      "source": "agent",
+      "model_name": "anthropic/claude-sonnet-4-5",
+      "message": "Switched away from abandoned draft.",
+      "metrics": {
+        "prompt_tokens": 80,
+        "completion_tokens": 18,
+        "cached_tokens": 0,
+        "cost_usd": 0.0004,
+        "extra": {
+          "scion": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "dedupe_key": "pi:e7:2026-11-29T18%3A00%3A07Z:anthropic/claude-sonnet-4-5",
+            "input": 80,
+            "input_derivation": "reported",
+            "output": 18,
+            "reasoning": 0,
+            "token_status": "reported"
+          }
+        }
+      }
+    },
+    {
+      "step_id": 5,
+      "timestamp": "2026-11-29T18:00:08Z",
+      "source": "system",
+      "message": "Workspace is clean."
+    },
+    {
+      "step_id": 6,
+      "timestamp": "2026-11-29T18:00:09.5Z",
+      "source": "agent",
+      "model_name": "anthropic/claude-sonnet-4-5-20261001",
+      "message": "Repository is clean on main.",
+      "metrics": {
+        "prompt_tokens": 300,
+        "completion_tokens": 22,
+        "cached_tokens": 90,
+        "cost_usd": 0.0011,
+        "extra": {
+          "scion": {
+            "cache_read": 90,
+            "cache_write": 0,
+            "dedupe_key": "pi:e10:2026-11-29T18%3A00%3A09.5Z:anthropic/claude-sonnet-4-5-20261001",
+            "input": 210,
+            "input_derivation": "reported",
+            "output": 22,
+            "reasoning": 4,
+            "token_status": "reported"
+          }
+        }
+      }
+    },
+    {
+      "step_id": 7,
+      "timestamp": "2026-11-29T18:00:11Z",
+      "source": "agent",
+      "model_name": "anthropic/claude-sonnet-4-5",
+      "message": "[error] 429 rate limited"
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 1025,
+    "total_completion_tokens": 115,
+    "total_cached_tokens": 210,
+    "total_cost_usd": 0.00455,
+    "total_steps": 7
+  }
+}

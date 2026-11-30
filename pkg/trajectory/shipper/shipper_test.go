@@ -437,6 +437,57 @@ func TestValidateNativeRelativePath(t *testing.T) {
 			}
 		})
 	}
+
+	piSpec, ok := shipper.HarnessSpecFor("pi")
+	if !ok {
+		t.Fatal("HarnessSpecFor(pi) = false, want true")
+	}
+	piTests := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{
+			name: "valid pi nested session",
+			path: ".pi/agent/sessions/--workspace--/2026-11-29T18-00-00Z_abc123.jsonl",
+		},
+		{
+			name: "valid pi flat session",
+			path: ".pi/agent/sessions/sess-001.jsonl",
+		},
+		{
+			name:    "pi wrong root",
+			path:    ".claude/projects/-workspace/sess-001.jsonl",
+			wantErr: true,
+		},
+		{
+			name:    "pi wrong suffix",
+			path:    ".pi/agent/sessions/--workspace--/sess-001.json",
+			wantErr: true,
+		},
+		{
+			name:    "pi traversal",
+			path:    ".pi/agent/sessions/../../etc/passwd.jsonl",
+			wantErr: true,
+		},
+	}
+	for _, tc := range piTests {
+		t.Run(tc.name, func(t *testing.T) {
+			kind, err := shipper.ValidateNativeRelativePath(tc.path, piSpec)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got kind=%q", tc.path, kind)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.path, err)
+			}
+			if kind != shipper.ArtifactKindJSONLAppend {
+				t.Fatalf("got kind=%q, want %q", kind, shipper.ArtifactKindJSONLAppend)
+			}
+		})
+	}
 }
 
 func TestBaselineSkipsPreExistingAndBackfillOption(t *testing.T) {
