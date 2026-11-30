@@ -74,6 +74,10 @@ const (
 	maxLineReadBytes = 32 << 20 // 32 MiB
 	// maxCostUSD guards against float64->int64 micro-dollar overflow.
 	maxCostUSD = 1e12
+	// seenATIFEntryIDCap bounds the per-session FIFO set of already-emitted
+	// entry IDs used to prevent duplicate ATIF steps across multi-generation
+	// replays while keeping memory strictly O(1) per session.
+	seenATIFEntryIDCap = 8192
 )
 
 // testedPiVersionPatterns lists the pi version globs validated against this
@@ -185,6 +189,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	}
 
 	files := kit.SortFiles(in.Files)
+	seenATIFBySess := make(map[string]*kit.BoundedSet)
 	for _, f := range files {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
@@ -192,7 +197,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if f.Reader == nil {
 			continue
 		}
-		if err := convertFile(ctx, f, em, forceUnverified); err != nil {
+		if err := convertFile(ctx, f, em, forceUnverified, seenATIFBySess); err != nil {
 			return err
 		}
 	}
@@ -200,9 +205,9 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	return em.EmitAllSessionMeta(explicitVer, defaultSessionStatKeys)
 }
 
-func convertFile(ctx context.Context, f convert.File, em *kit.Emitter, forceUnverified bool) error {
+func convertFile(ctx context.Context, f convert.File, em *kit.Emitter, forceUnverified bool, seenATIFBySess map[string]*kit.BoundedSet) error {
 	if rs, ok := f.Reader.(io.ReadSeeker); ok {
-		return convertSeekableFile(ctx, f.NativeRelativePath, rs, em, forceUnverified)
+		return convertSeekableFile(ctx, f.NativeRelativePath, rs, em, forceUnverified, seenATIFBySess)
 	}
 
 	// Non-seekable io.Reader: buffer up to maxNonSeekableBufferBytes. If EOF is
@@ -215,17 +220,17 @@ func convertFile(ctx context.Context, f convert.File, em *kit.Emitter, forceUnve
 		return fmt.Errorf("pi converter: read %s: %w", f.NativeRelativePath, err)
 	}
 	if int64(len(prefix)) <= maxNonSeekableBufferBytes {
-		return convertSeekableFile(ctx, f.NativeRelativePath, bytes.NewReader(prefix), em, forceUnverified)
+		return convertSeekableFile(ctx, f.NativeRelativePath, bytes.NewReader(prefix), em, forceUnverified, seenATIFBySess)
 	}
 
 	combined := io.MultiReader(bytes.NewReader(prefix), f.Reader)
-	return convertStreamingLinear(ctx, f.NativeRelativePath, combined, em, forceUnverified)
+	return convertStreamingLinear(ctx, f.NativeRelativePath, combined, em, forceUnverified, seenATIFBySess)
 }
 
 // convertSeekableFile runs Pass 1 (all-lines usage_records + branch detection)
 // and Pass 2 (active-branch ATIF steps). When no branching is detected, zero
 // tree maps are allocated so memory remains strictly O(requests).
-func convertSeekableFile(ctx context.Context, relPath string, rs io.ReadSeeker, em *kit.Emitter, forceUnverified bool) error {
+func convertSeekableFile(ctx context.Context, relPath string, rs io.ReadSeeker, em *kit.Emitter, forceUnverified bool, seenATIFBySess map[string]*kit.BoundedSet) error {
 	startPos, err := rs.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return fmt.Errorf("pi converter: seek %s: %w", relPath, err)
@@ -256,7 +261,7 @@ func convertSeekableFile(ctx context.Context, relPath string, rs io.ReadSeeker, 
 	if _, err := rs.Seek(startPos, io.SeekStart); err != nil {
 		return fmt.Errorf("pi converter: rewind %s for ATIF pass: %w", relPath, err)
 	}
-	return runPass2ATIF(ctx, relPath, rs, em, p1.sess, active, forceUnverified)
+	return runPass2ATIF(ctx, relPath, rs, em, p1.sess, active, forceUnverified, seenATIFBySess)
 }
 
 type pass1Result struct {
@@ -500,6 +505,15 @@ func buildActiveLineBitset(ctx context.Context, r io.Reader, totalLines int) (*l
 	return bs, nil
 }
 
+func seenATIFSetFor(m map[string]*kit.BoundedSet, sid string) *kit.BoundedSet {
+	if s, ok := m[sid]; ok {
+		return s
+	}
+	s := kit.NewBoundedSet(seenATIFEntryIDCap)
+	m[sid] = s
+	return s
+}
+
 func runPass2ATIF(
 	ctx context.Context,
 	relPath string,
@@ -508,12 +522,14 @@ func runPass2ATIF(
 	sess *kit.Session,
 	active *lineBitset,
 	forceUnverified bool,
+	seenATIFBySess map[string]*kit.BoundedSet,
 ) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	state := &atifStreamState{
 		em:              em,
 		sess:            sess,
 		forceUnverified: forceUnverified,
+		seenEntryIDs:    seenATIFSetFor(seenATIFBySess, sess.SessionID),
 	}
 
 	lineIdx := 0
@@ -583,6 +599,7 @@ func convertStreamingLinear(
 	r io.Reader,
 	em *kit.Emitter,
 	forceUnverified bool,
+	seenATIFBySess map[string]*kit.BoundedSet,
 ) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	fallbackSID := deriveSessionIDFromPath(relPath)
@@ -606,6 +623,7 @@ func convertStreamingLinear(
 			em:              em,
 			sess:            sess,
 			forceUnverified: forceUnverified,
+			seenEntryIDs:    seenATIFSetFor(seenATIFBySess, sess.SessionID),
 		}
 		return sess
 	}
@@ -983,6 +1001,7 @@ type atifStreamState struct {
 	currentModel    string
 	pendingStep     *atifv18.Step
 	pendingCallIDs  map[string]struct{}
+	seenEntryIDs    *kit.BoundedSet
 }
 
 func (s *atifStreamState) flushPending() error {
@@ -997,12 +1016,23 @@ func (s *atifStreamState) flushPending() error {
 
 func (s *atifStreamState) processEntry(entry *rawEntry, lineIdx int) error {
 	entryType := strings.TrimSpace(string(entry.Type))
-	switch entryType {
-	case "model_change":
+	if entryType == "model_change" {
 		if m := resolveProviderModel(string(entry.Provider), string(entry.ModelID), ""); m != "" {
 			s.currentModel = m
 		}
 		return nil
+	}
+	// Deduplicate replayed ATIF entries across multi-generation files of the
+	// same session using entry.id (model_change still updates currentModel above).
+	if s.seenEntryIDs != nil {
+		if entryID := kit.CapIdentifier(strings.TrimSpace(string(entry.ID)), kit.DefaultMaxIdentifierBytes); entryID != "" {
+			if s.seenEntryIDs.Has(entryID) {
+				return nil
+			}
+			s.seenEntryIDs.Add(entryID)
+		}
+	}
+	switch entryType {
 
 	case "message":
 		var msg rawMessage

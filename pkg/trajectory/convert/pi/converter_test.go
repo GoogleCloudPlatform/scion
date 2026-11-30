@@ -185,6 +185,7 @@ func TestPiConverter_ForkAndReplayDeduplication(t *testing.T) {
 	})
 
 	usageCount := 0
+	stepsBySess := map[string]int{}
 	seenDedupe := map[string]bool{}
 	metas := map[string]*convert.SessionMeta{}
 	for _, r := range recs {
@@ -195,6 +196,8 @@ func TestPiConverter_ForkAndReplayDeduplication(t *testing.T) {
 				t.Fatalf("duplicate dedupe_key emitted: %q", r.Usage.DedupeKey)
 			}
 			seenDedupe[r.Usage.DedupeKey] = true
+		case convert.RecordTypeATIFStep:
+			stepsBySess[r.SessionID]++
 		case convert.RecordTypeSessionMeta:
 			if _, dup := metas[r.SessionMeta.SessionID]; dup {
 				t.Fatalf("duplicate session_meta for %q", r.SessionMeta.SessionID)
@@ -209,6 +212,15 @@ func TestPiConverter_ForkAndReplayDeduplication(t *testing.T) {
 	}
 	if len(metas) != 2 {
 		t.Fatalf("session_meta count = %d, want 2", len(metas))
+	}
+	// Generation 1 replayed the same entries for sess-pi-branched-001; ATIF
+	// steps must NOT be duplicated across generations (7 steps, not 14).
+	if stepsBySess["sess-pi-branched-001"] != 7 {
+		t.Errorf("main ATIF step count across gen0+gen1 = %d, want 7 (no replay duplication)", stepsBySess["sess-pi-branched-001"])
+	}
+	// Forked session has its own session_id and keeps its full active path (3 steps: user e2, agent e3+obs e4, agent f1).
+	if stepsBySess["sess-pi-forked-002"] != 3 {
+		t.Errorf("fork ATIF step count = %d, want 3", stepsBySess["sess-pi-forked-002"])
 	}
 	if dupSkipped, _ := metas["sess-pi-branched-001"].Stats["duplicate_usage_skipped"].(int); dupSkipped != 7 {
 		t.Errorf("main duplicate_usage_skipped = %v, want 7", metas["sess-pi-branched-001"].Stats["duplicate_usage_skipped"])
