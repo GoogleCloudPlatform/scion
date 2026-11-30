@@ -669,7 +669,7 @@ Direct maintenance callers include:
 - `server recover-authz`: SQLite/PostgreSQL through `CompositeStore.Migrate`.
 - `hub secret migrate-names`: SQLite/PostgreSQL through `CompositeStore.Migrate`, except with `--dry-run`.
 - `server backfill` and `server migrate-dm-keys`: SQLite/PostgreSQL through `entc.AutoMigrate`, including their default dry-run mode.
-- `server migrate`: `entc.AutoMigrate` on the PostgreSQL destination only; the SQLite source is read-only and unaffected. Source decision-audit rows are not copied, as in the existing migration behavior.
+- `server migrate`: `entc.AutoMigrate` on the PostgreSQL destination only; the SQLite source is read-only and unaffected. If the source still contains a legacy `decision_audits` table, start the Hub once on the SQLite database with this `scion` version (or acknowledge it with `--ignore-source-table=decision_audits`).
 
 These direct calls run outside the Hub's advisory schema lock. Mixed old replicas may report degraded legacy health as well as write failures after the drop. Rolling back to an old binary can recreate an empty table but cannot restore the deleted data.
 :::

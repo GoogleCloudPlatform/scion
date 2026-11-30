@@ -20,9 +20,9 @@ package servermigrate
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"entgo.io/ent/dialect"
 
@@ -32,10 +32,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 )
 
-// ErrPhase1Incomplete is returned when tables outside the temporary Phase 1
-// allow-list remain unmigrated, ensuring a partial migration cannot be treated
-// as a completed cutover.
-var ErrPhase1Incomplete = errors.New("migration incomplete: tables remain outside Phase 1 vertical slice")
+// OperatorNotice is printed before the copy starts and repeated on success to
+// remind operators that external secret backends, encryption keys, and artifact
+// storage are not moved by server migrate (§7.5).
+const OperatorNotice = "Secrets ciphertext, secret references and artifact metadata were copied. The PostgreSQL Hub must use the same secret backend, encryption keys and artifact storage as the source Hub."
 
 // Options configures a servermigrate.Run execution.
 type Options struct {
@@ -48,18 +48,25 @@ type Options struct {
 	// acknowledged by the operator as non-migrated.
 	IgnoreSourceTables []string
 
+	// SourceRunningOK overrides the hub_instances liveness preflight when the
+	// source Hub crashed without recording stopped_at.
+	SourceRunningOK bool
+
 	// Logf, if non-nil, receives human-readable progress lines (table names
 	// and counts only; never row values).
 	Logf func(format string, args ...any)
 
-	// AllowPhase1Slice, when true, permits committing the Phase 1 allow-listed
-	// subset for vertical-slice integration testing. CLI callers leave this
-	// false so partial runs always roll back and exit non-zero.
-	AllowPhase1Slice bool
-
 	// injectAfterTable, when non-empty (tests only), aborts the transaction
 	// immediately after copying the named table to exercise rollback behavior.
 	injectAfterTable string
+
+	// currentVersion, when non-empty (tests only), overrides version.Short()
+	// for the hub_instances newer-source version preflight.
+	currentVersion string
+
+	// nowFunc, when non-nil (tests only), overrides time.Now for the
+	// hub_instances liveness preflight.
+	nowFunc func() time.Time
 }
 
 // Run migrates Hub data from src (read-only SQLite) to dst (PostgreSQL).
@@ -121,7 +128,25 @@ func Run(ctx context.Context, src, dst *ent.Client, opts Options) (*Report, erro
 		return nil, RedactError(err)
 	}
 
+	if err := checkEntSourceSchema(ctx, srcTx, plan); err != nil {
+		return nil, RedactError(err)
+	}
+
 	if err := checkLedgerCurrency(ctx, srcTx, dstDB, plan); err != nil {
+		return nil, RedactError(err)
+	}
+
+	srcEntTx := entc.ClientOnTx(srcTx, dialect.SQLite)
+
+	if err := checkSourceVersion(ctx, srcEntTx, opts.currentVersion, logf); err != nil {
+		return nil, RedactError(err)
+	}
+
+	now := time.Now().UTC()
+	if opts.nowFunc != nil {
+		now = opts.nowFunc()
+	}
+	if err := checkSourceLiveness(ctx, srcEntTx, now, opts.SourceRunningOK); err != nil {
 		return nil, RedactError(err)
 	}
 
@@ -139,7 +164,6 @@ func Run(ctx context.Context, src, dst *ent.Client, opts Options) (*Report, erro
 		return nil, RedactError(fmt.Errorf("disabling target idle_in_transaction_session_timeout: %w", err))
 	}
 
-	srcEntTx := entc.ClientOnTx(srcTx, dialect.SQLite)
 	dstEntTx := entc.ClientOnTx(dstTx, dialect.Postgres)
 
 	report := &Report{
@@ -216,7 +240,7 @@ func Run(ctx context.Context, src, dst *ent.Client, opts Options) (*Report, erro
 	}
 	report.Sequences = seqReports
 	for _, s := range seqReports {
-		logf("sequence %s.%s -> %d", s.Table, s.Column, s.Value)
+		logf("sequence %s.%s → %d", s.Table, s.Column, s.Value)
 	}
 
 	// Verify COUNT(*) on both sides inside the transactions before COMMIT.

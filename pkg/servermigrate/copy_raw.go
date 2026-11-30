@@ -130,7 +130,7 @@ func introspectSourceColumns(ctx context.Context, srcTx *sql.Tx, table string) (
 		return nil, nil, err
 	}
 	if len(cols) == 0 {
-		return nil, nil, fmt.Errorf("source table %s does not exist or has no columns", table)
+		return nil, nil, fmt.Errorf("source table %s: %w", table, errSourceTableMissing)
 	}
 	sort.Slice(pkCols, func(i, j int) bool { return pkCols[i].pk < pkCols[j].pk })
 	pkNames := make([]string, len(pkCols))

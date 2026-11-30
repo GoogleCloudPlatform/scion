@@ -559,15 +559,27 @@ func TestRedactDSN(t *testing.T) {
 		secret string
 	}{
 		{"postgres://scion:mySuperSecret@db.example.com:5432/scion?sslmode=require", "mySuperSecret"},
+		{"postgres://scion@db.example.com:5432/scion?password=querySecret&sslmode=require", "querySecret"},
+		{"postgres://scion:urlPass@db.example.com:5432/scion?sslmode=require&password=queryPass2", "urlPass"},
+		{"postgres://scion:urlPass@db.example.com:5432/scion?sslmode=require&password=queryPass2", "queryPass2"},
 		{"notpostgres://scion:mySuperSecret@bad host:5432/scion", "mySuperSecret"},
+		{"notpostgres://scion:p@ss@word@bad host:5432/scion?password=qSecret", "p@ss@word"},
+		{"notpostgres://scion:p@ss@word@bad host:5432/scion?password=qSecret", "qSecret"},
 		{"scion:hunter2@db.example.com:5432/scion", "hunter2"},
+		{"scion:p@ss@word@db.example.com:5432/scion", "p@ss@word"},
+		{"scion:ab/cd@db/x", "ab/cd"},
+		{"postgress://u:ab/cd@h", "ab/cd"},
+		{"scion:pa ss@db/scion", "pa ss"},
+		{"scion:pa ss@db/scion?sslmode=require", "pa ss"},
 		{"host=db.example.com user=scion password=kvSecretPassword dbname=scion", "kvSecretPassword"},
 		{"host=db.example.com password='quoted secret' dbname=scion", "quoted secret"},
+		{"hostaddr=1.2.3.4 sslpassword=SSLKW password=PW", "SSLKW"},
+		{"hostaddr=1.2.3.4 sslpassword=SSLKW password=PW", "PW"},
 	}
 	for _, tc := range cases {
 		out := RedactDSN(tc.in)
 		if strings.Contains(out, tc.secret) {
-			t.Errorf("RedactDSN(%q) leaked secret -> %q", tc.in, out)
+			t.Errorf("RedactDSN(%q) leaked secret %q -> %q", tc.in, tc.secret, out)
 		}
 	}
 }
@@ -576,7 +588,7 @@ func TestReport_FormatTable(t *testing.T) {
 	r := &Report{
 		Tables: []TableReport{
 			{Table: "users", Strategy: StrategyEntCopy, Source: 2, Target: 2, Status: StatusOK},
-			{Table: "agents", Strategy: StrategyEntCopy, Status: StatusNotYetMigrated},
+			{Table: "agents", Strategy: StrategyEntCopy, Status: StatusExcluded, Note: "test reason"},
 		},
 		Sequences: []SequenceReport{
 			{Table: "hub_encryption_policy", Column: "id", Sequence: "hub_encryption_policy_id_seq", Value: 1, IsCalled: true},
@@ -586,7 +598,7 @@ func TestReport_FormatTable(t *testing.T) {
 	var buf bytes.Buffer
 	r.FormatTable(&buf)
 	out := buf.String()
-	for _, want := range []string{"users", "agents", "not yet migrated", "hub_encryption_policy.id -> 1", "rolled back"} {
+	for _, want := range []string{"users", "agents", "excluded (test reason)", "sequence hub_encryption_policy.id → 1", "Summary: 1 tables copied, 1 excluded, 2 rows, 1 sequences reset — rolled back"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("FormatTable output missing %q:\n%s", want, out)
 		}
