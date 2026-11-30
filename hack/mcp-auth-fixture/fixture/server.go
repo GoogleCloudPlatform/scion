@@ -33,7 +33,7 @@ func New(cfg Config) (*Fixture, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, creds, err := newStore(cfg.RunID)
+	st, creds, err := newStore(cfg.RunID, cfg.UserAPassword)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +89,7 @@ func (f *Fixture) Reset(newRunID string) error {
 		}
 		newRunID = "run-" + id
 	}
-	creds, err := f.store.reset(newRunID)
+	creds, err := f.store.reset(newRunID, f.cfg.UserAPassword)
 	if err != nil {
 		return err
 	}

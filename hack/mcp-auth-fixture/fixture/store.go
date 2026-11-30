@@ -104,22 +104,22 @@ type store struct {
 	tokens   map[string]*accessToken    // keyed by sha256(token)
 }
 
-func newStore(runID string) (*store, []SyntheticCredential, error) {
+func newStore(runID, userAPassword string) (*store, []SyntheticCredential, error) {
 	s := &store{}
-	creds, err := s.resetLocked(runID)
+	creds, err := s.resetLocked(runID, userAPassword)
 	if err != nil {
 		return nil, nil, err
 	}
 	return s, creds, nil
 }
 
-func (s *store) reset(newRunID string) ([]SyntheticCredential, error) {
+func (s *store) reset(newRunID, userAPassword string) ([]SyntheticCredential, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.resetLocked(newRunID)
+	return s.resetLocked(newRunID, userAPassword)
 }
 
-func (s *store) resetLocked(runID string) ([]SyntheticCredential, error) {
+func (s *store) resetLocked(runID, userAPassword string) ([]SyntheticCredential, error) {
 	defs := []struct {
 		username string
 		subject  string
@@ -131,9 +131,15 @@ func (s *store) resetLocked(runID string) ([]SyntheticCredential, error) {
 	users := make(map[string]*storedUser, len(defs))
 	creds := make([]SyntheticCredential, 0, len(defs))
 	for _, d := range defs {
-		pw, err := randomToken(24) // 192 bits entropy
-		if err != nil {
-			return nil, fmt.Errorf("generate synthetic password: %w", err)
+		var pw string
+		var err error
+		if d.username == "user-a" && userAPassword != "" {
+			pw = userAPassword
+		} else {
+			pw, err = randomToken(24) // 192 bits entropy
+			if err != nil {
+				return nil, fmt.Errorf("generate synthetic password: %w", err)
+			}
 		}
 		salt := make([]byte, 16)
 		if _, err := rand.Read(salt); err != nil {
