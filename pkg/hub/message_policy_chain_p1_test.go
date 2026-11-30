@@ -234,8 +234,8 @@ func TestMessagePolicyChainsP1_AuthoringFlagOffAndValidatorMatrix(t *testing.T) 
 	assert.Empty(t, stored.SystemOneRule)
 	require.NotNil(t, stored.Chain)
 
-	// 3. W phase acceptance invariant: uncovered surfaces -> 400 surface_not_covered,
-	// judgment steps -> 400 not_yet_supported.
+	// 3. P4+P5 phase acceptance invariant: uncovered surfaces -> 400 surface_not_covered,
+	// judgment steps when System One is off -> 400 unsupported_dialect.
 	uncoveredScope := store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceGroupPost}}
 	rr = f.ownerReq(t, http.MethodPatch, base+"/"+created.ID, PatchMessagePolicyRequest{Scope: &uncoveredScope})
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -247,7 +247,7 @@ func TestMessagePolicyChainsP1_AuthoringFlagOffAndValidatorMatrix(t *testing.T) 
 	}
 	rr = f.ownerReq(t, http.MethodPatch, base+"/"+created.ID, PatchMessagePolicyRequest{Steps: &judgmentSteps})
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeUnsupportedDialect)
 
 	// 4. POST /test on chain policy succeeds in P3 with per-step results (never evaluates sentinel).
 	rr = f.ownerReq(t, http.MethodPost, base+"/"+created.ID+"/test", TestMessagePolicyRequest{

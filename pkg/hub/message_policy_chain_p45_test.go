@@ -732,8 +732,10 @@ func TestTest_PerStepJudgment_And_RuntimeParity_P45(t *testing.T) {
 			"name":    "test-inst-projsec",
 			"adapter": "typesafe",
 			"model":   "jev-1.14.0",
-			"auth":    map[string]any{"kind": "api_key", "secretName": "P45_PROJ_KEY"},
-			"options": map[string]string{"secret_scope": "project"},
+			"auth": map[string]any{
+				"kind":      "api_key",
+				"secretRef": map[string]any{"name": "P45_PROJ_KEY", "scope": "project"},
+			},
 		})
 		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
 		_, _, err = f.s.AddProjectSystemOneInstance(ctx, f.project.ID, "test-inst-projsec")
