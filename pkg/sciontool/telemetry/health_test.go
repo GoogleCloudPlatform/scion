@@ -29,7 +29,6 @@ import (
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricpb "go.opentelemetry.io/proto/otlp/metrics/v1"
-	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -1663,15 +1662,7 @@ func TestHealthLedgerMatchesWP2WritePaths(t *testing.T) {
 func TestAnalyticsLedgerLockTimeoutIsStatsFailure(t *testing.T) {
 	setAnalyticsEnv(t, "claude")
 	o := testOutbox(t)
-	f, err := os.OpenFile(filepath.Join(o.Dir(), "lock"), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = unix.Flock(int(f.Fd()), unix.LOCK_UN) }()
+	holdOutboxLock(t, o.Dir())
 	o.lockWait = 50 * time.Millisecond
 	c := analyticsHandles{native: NewUsageAnalytics(o, telemetrycontract.UsageSourceNative)}.counters(time.Now())
 	if !c.StatsFailed {
@@ -1723,20 +1714,7 @@ func TestDegradedSnapshotNeverWaitsOnOutboxLock(t *testing.T) {
 	o := testOutbox(t)
 	p := NewWithConfig(&Config{Enabled: true})
 	p.health.analyticsHandles = analyticsHandles{native: NewUsageAnalytics(o, telemetrycontract.UsageSourceNative), send: newCountingSend(nil)}
-	f, err := os.OpenFile(filepath.Join(o.Dir(), "lock"), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	unlocked := false
-	defer func() {
-		if !unlocked {
-			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-		}
-	}()
+	release := holdOutboxLock(t, o.Dir())
 
 	// A periodic snapshot blocked on the ledger read (outside diagnosticMu).
 	periodicDone := make(chan struct{})
@@ -1764,8 +1742,7 @@ func TestDegradedSnapshotNeverWaitsOnOutboxLock(t *testing.T) {
 		t.Fatal("the periodic snapshot finished early; the overlap was not exercised")
 	default:
 	}
-	_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-	unlocked = true
+	release()
 	<-periodicDone
 }
 
