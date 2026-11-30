@@ -778,9 +778,13 @@ func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNot
 	projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-f1", projID)
 	appendCrashLeftOutboxEvent(t, homeDir, "hub-1", agentUUID, "run-f1")
 
-	notAfter := time.Now().UTC().Add(2600 * time.Millisecond)
+	baseNow := time.Date(2026, 11, 28, 21, 0, 0, 0, time.UTC)
+	notAfter := baseNow.Add(10 * time.Second)
+	var wallStart time.Time
+	deleteNow := func() time.Time {
+		return baseNow.Add(time.Since(wallStart))
+	}
 
-	var deleteAt time.Time
 	rt := scionrt.NewDockerRuntime()
 	mgr := &harvestHandlerManager{
 		rt: rt,
@@ -796,13 +800,20 @@ func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNot
 	}
 	fakeHub := &seamFakeHub{
 		onPrepare: func(ctx context.Context) {
-			// Block until the reserved harvest attempt context expires.
+			// Block until the harvest attempt context expires.
 			<-ctx.Done()
 		},
 	}
 
-	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
-	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+	srv := New(ServerConfig{
+		BrokerID:    "b1",
+		DeleteClock: deleteNow,
+	}, mgr, rt, config.RuntimeBuildRecord{})
+	srv.SetHarvestEngine(harvest.New(harvest.Config{
+		Hub:            fakeHub,
+		HubID:          "hub-1",
+		AttemptTimeout: 20 * time.Millisecond,
+	}))
 
 	req := httptest.NewRequest(
 		http.MethodDelete,
@@ -810,8 +821,9 @@ func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNot
 		nil,
 	)
 	rec := httptest.NewRecorder()
+	wallStart = time.Now()
 	srv.Handler().ServeHTTP(rec, req)
-	deleteAt = time.Now().UTC()
+	deleteAt := deleteNow()
 
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
