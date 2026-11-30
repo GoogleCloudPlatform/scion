@@ -324,58 +324,64 @@ func deleteAgentFiles(agentName, sharerKey, projectPath, hubProjectID string, re
 	// in a goroutine that could block git subprocess I/O system-wide.
 	var dirsToDelete []string
 
-	// --- Refcount path: shared-worktree teardown (#168 I3) ---
+	// --- Refcount path: shared-worktree teardown (#168 I3, #5591) ---
 	//
 	// Before the legacy worktree-removal blocks, check the sharer registry.
 	// If this agent is registered as a sharer, unregister it and decide
 	// whether to remove the shared worktree based on remaining sharers.
 	//
-	// NOTE: teardown does not hold the per-project advisory lock. The
-	// provisioning path (ensureWorktree / ProvisionShared) holds the lock
-	// during registration. A concurrent provision+delete race on the same
-	// branch is unlikely in practice (the hub serialises agent lifecycle)
-	// but not structurally excluded. Acceptable for single-node local mode
-	// which has no advisory locker.
+	// Hold the provisioning/sharer lock across the registry lookup and
+	// teardownSharer (including the last-sharer worktree removal and
+	// unregister) so a concurrent ProvisionShared or ProvisionAgent join
+	// cannot register between ListSharers and worktree removal: either the
+	// join lands before the read (and delete keeps the worktree) or after
+	// teardown (and the join recreates it).
 	refcountHandled := false
 	// sharersRemain is set when other agents still share this agent's
 	// worktree; its entry then belongs to them and is left alone.
 	sharersRemain := false
 	if repoRoot != "" {
-		// Do NOT silently swallow registry errors and fall through to the legacy
-		// path — that path could delete the shared worktree out from under live
-		// joiners. On a real registry I/O error, fail loudly instead.
-		var branch, registeredKey string
-		found := false
-		for _, key := range sharerKeys(sharerKey, agentName) {
-			b, _, ok, findErr := provision.FindBranchForAgent(repoRoot, resolvedProjectDir, key)
-			if findErr != nil {
-				return branchDeleted, fmt.Errorf("delete: FindBranchForAgent for %s: %w", key, findErr)
+		lockErr := provision.WithSharerLock(context.Background(), repoRoot, layout.sharedBaseIsRepo, false, func(context.Context) error {
+			// Do NOT silently swallow registry errors and fall through to the legacy
+			// path — that path could delete the shared worktree out from under live
+			// joiners. On a real registry I/O error, fail loudly instead.
+			var branch, registeredKey string
+			found := false
+			for _, key := range sharerKeys(sharerKey, agentName) {
+				b, _, ok, findErr := provision.FindBranchForAgent(repoRoot, resolvedProjectDir, key)
+				if findErr != nil {
+					return fmt.Errorf("delete: FindBranchForAgent for %s: %w", key, findErr)
+				}
+				if ok {
+					branch, registeredKey, found = b, key, true
+					break
+				}
 			}
-			if ok {
-				branch, registeredKey, found = b, key, true
-				break
+			if found {
+				// The start-failure cleanup removes only a worktree at the
+				// key's own path (DeleteStartFailureFiles); nil means no
+				// such restriction.
+				var ownOnly []string
+				if startFailure {
+					ownOnly = startFailureOwnWorktreePaths(layout, resolvedProjectDir, registeredKey, agentName)
+				}
+				handled, err := teardownSharer(repoRoot, resolvedProjectDir, branch, registeredKey, removeBranch, ownOnly, guard)
+				if handled.branchDeleted {
+					branchDeleted = true
+				}
+				if err != nil {
+					return err
+				}
+				sharersRemain = handled.sharersRemain
+				if handled.worktreePath != "" {
+					ownWorktreePaths = append(ownWorktreePaths, handled.worktreePath)
+				}
+				refcountHandled = true
 			}
-		}
-		if found {
-			// The start-failure cleanup removes only a worktree at the
-			// key's own path (DeleteStartFailureFiles); nil means no
-			// such restriction.
-			var ownOnly []string
-			if startFailure {
-				ownOnly = startFailureOwnWorktreePaths(layout, resolvedProjectDir, registeredKey, agentName)
-			}
-			handled, err := teardownSharer(repoRoot, resolvedProjectDir, branch, registeredKey, removeBranch, ownOnly, guard)
-			if handled.branchDeleted {
-				branchDeleted = true
-			}
-			if err != nil {
-				return branchDeleted, err
-			}
-			sharersRemain = handled.sharersRemain
-			if handled.worktreePath != "" {
-				ownWorktreePaths = append(ownWorktreePaths, handled.worktreePath)
-			}
-			refcountHandled = true
+			return nil
+		})
+		if lockErr != nil {
+			return branchDeleted, lockErr
 		}
 	}
 
@@ -2275,7 +2281,6 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 	}
 
 	var workspaceSource string
-	shouldCreateWorktree := false
 	explicitWorkspace := false
 	// projectRepoRoot is the repository root recorded for a git project
 	// (Case 2), "" otherwise.
@@ -2402,7 +2407,9 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 		// A flat Runtime Broker instance serializes the repository's
 		// worktree and sharer changes with every instance of its host (the
 		// host's workspace lock), through the rest of provisioning.
+		var gitRepoRoot string
 		if repoRoot, rootErr := util.RepoRootDir(projectDir); rootErr == nil && repoRoot != "" {
+			gitRepoRoot = repoRoot
 			unlockRepo, lockErr := lockWorkspace(ctx, repoRoot)
 			if lockErr != nil {
 				return "", "", nil, fmt.Errorf("workspace lock: %w", lockErr)
@@ -2415,59 +2422,129 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 			targetBranch = api.Slugify(agentName)
 		}
 
-		// Check if we should use an existing worktree. The branch and
-		// worktree lookups run against the project's repository, not the
-		// process's current directory: a runtime broker runs outside the
-		// repository, and a CWD-relative lookup there misses the agent's
-		// existing branch (ptone/scion#4439). That matters most when a
-		// worktree-per-agent agent is resumed after its project switched to
-		// a shared workspace: agentWorkspace is empty in shared mode, so the
-		// agent's existing worktree is the only workspace it can reuse.
-		//
-		// Only attach to a worktree that is still in place: its directory
-		// and its .git entry exist. A registration that fails this is not
-		// pruned here: it may be another agent's worktree that this process
-		// cannot see. The create path below removes the entry at this
-		// agent's own workspace path, and git refuses to check the branch
-		// out while any other worktree still holds it (ptone/scion#5071).
-		usedExistingWorktree := false
-		repoRoot, repoRootErr := util.RepoRootDir(projectDir)
-		if repoRootErr == nil && util.BranchExistsIn(repoRoot, targetBranch) {
-			if existingPath, err := util.FindWorktreeByBranchIn(repoRoot, targetBranch); err == nil && existingPath != "" && worktreeInPlace(existingPath) {
-				workspaceSource = existingPath
-				agentWorkspace = "" // Using external worktree
-				usedExistingWorktree = true
-				fmt.Printf("Warning: Relying on existing worktree for branch '%s' at '%s'\n", targetBranch, existingPath)
-				// Register as sharer for refcounted teardown (I3). Fail loudly:
-				// an untracked agent breaks the refcount (premature/leaked removal).
-				if regErr := provision.RegisterSharer(repoRoot, projectDir, targetBranch, existingPath, agentName); regErr != nil {
-					return "", "", nil, fmt.Errorf("register sharer (attach): %w", regErr)
-				}
-				// Record, broker-side, that this worktree is the agent's own
-				// checkout (see isAgentOwnWorkspace), but only for a linked
-				// worktree that is neither the main checkout nor holds the
-				// project: the main checkout (e.g. --branch naming the
-				// branch the user has checked out) holds the project
-				// configuration the broker reads, so the agent is attached
-				// without the record and gets that .scion read-only.
-				if validAttachedWorktree(projectDir, resolvedClean(existingPath)) {
-					if err := writeAgentOwnWorkspace(agentDir, existingPath); err != nil {
-						return "", "", nil, fmt.Errorf("record the attached worktree: %w", err)
+		// Serialize worktree attach/create and sharer registration with
+		// concurrent deleteAgentFiles teardown on the same repository
+		// (ptone/scion#5591).
+		runGitWorktree := func(ctx context.Context) error {
+			// Check if we should use an existing worktree. The branch and
+			// worktree lookups run against the project's repository, not the
+			// process's current directory: a runtime broker runs outside the
+			// repository, and a CWD-relative lookup there misses the agent's
+			// existing branch (ptone/scion#4439). That matters most when a
+			// worktree-per-agent agent is resumed after its project switched to
+			// a shared workspace: agentWorkspace is empty in shared mode, so the
+			// agent's existing worktree is the only workspace it can reuse.
+			//
+			// Only attach to a worktree that is still in place: its directory
+			// and its .git entry exist. A registration that fails this is not
+			// pruned here: it may be another agent's worktree that this process
+			// cannot see. The create path below removes the entry at this
+			// agent's own workspace path, and git refuses to check the branch
+			// out while any other worktree still holds it (ptone/scion#5071).
+			usedExistingWorktree := false
+			repoRoot, repoRootErr := util.RepoRootDir(projectDir)
+			if repoRootErr == nil && util.BranchExistsIn(repoRoot, targetBranch) {
+				if existingPath, err := util.FindWorktreeByBranchIn(repoRoot, targetBranch); err == nil && existingPath != "" && worktreeInPlace(existingPath) {
+					workspaceSource = existingPath
+					agentWorkspace = "" // Using external worktree
+					usedExistingWorktree = true
+					fmt.Printf("Warning: Relying on existing worktree for branch '%s' at '%s'\n", targetBranch, existingPath)
+					// Register as sharer for refcounted teardown (I3). Fail loudly:
+					// an untracked agent breaks the refcount (premature/leaked removal).
+					if regErr := provision.RegisterSharer(repoRoot, projectDir, targetBranch, existingPath, agentName); regErr != nil {
+						return fmt.Errorf("register sharer (attach): %w", regErr)
 					}
-				} else {
-					removeAgentOwnWorkspace(agentDir)
-					slog.Warn("Attached to a worktree that is the main checkout or holds the project; its .scion is mounted read-only",
-						"agent", agentName, "worktree", existingPath)
+					// Record, broker-side, that this worktree is the agent's own
+					// checkout (see isAgentOwnWorkspace), but only for a linked
+					// worktree that is neither the main checkout nor holds the
+					// project: the main checkout (e.g. --branch naming the
+					// branch the user has checked out) holds the project
+					// configuration the broker reads, so the agent is attached
+					// without the record and gets that .scion read-only.
+					if validAttachedWorktree(projectDir, resolvedClean(existingPath)) {
+						if err := writeAgentOwnWorkspace(agentDir, existingPath); err != nil {
+							return fmt.Errorf("record the attached worktree: %w", err)
+						}
+					} else {
+						removeAgentOwnWorkspace(agentDir)
+						slog.Warn("Attached to a worktree that is the main checkout or holds the project; its .scion is mounted read-only",
+							"agent", agentName, "worktree", existingPath)
+					}
 				}
 			}
-		}
 
-		if !usedExistingWorktree {
-			// No attached worktree: a record from an earlier attach no
-			// longer applies.
-			removeAgentOwnWorkspace(agentDir)
-			shouldCreateWorktree = true
-			// agentWorkspace remains set to agents/<name>/workspace
+			if !usedExistingWorktree {
+				// No attached worktree: a record from an earlier attach no
+				// longer applies.
+				removeAgentOwnWorkspace(agentDir)
+				// Worktree Creation (if needed)
+				if agentWorkspace == "" {
+					// Shared-workspace mode has no per-agent workspace directory to
+					// create a worktree in. Refuse clearly instead of running git
+					// worktree creation with an empty path.
+					return fmt.Errorf("agent %q has no existing worktree for its branch in the project repository and the project uses a shared workspace, so there is no per-agent worktree path to create one in; pass a workspace path or re-create the agent", agentName)
+				}
+				worktreeStart := time.Now()
+				// Remove existing workspace dir if it exists to allow worktree add
+				if _, err := os.Lstat(agentWorkspace); err == nil {
+					if err := filesGuard().removeAll(agentWorkspace); err != nil && errors.Is(err, ErrAgentFilesDeleteRefused) {
+						return fmt.Errorf("failed to clear the workspace for the worktree: %w", err)
+					}
+				}
+				// Remove a stale entry for this agent's own workspace path, so git
+				// lets the worktree be added there again. Only that entry is
+				// touched; when no repository holds the workspace there is nothing
+				// of this agent's to remove (ptone/scion#5071).
+				removeWorkspaceWorktreeEntry(agentWorkspace)
+
+				worktreeBranch := branch
+				if worktreeBranch == "" {
+					// Use slugified agent name for valid git branch names
+					worktreeBranch = api.Slugify(agentName)
+				}
+
+				// Pin the git-lfs endpoint from the broker-recorded origin (the hub
+				// project's repository), not the live, agent-writable remote.origin.url.
+				// On the linked-checkout route GitClone is cleared, so the recorded origin
+				// arrives via the context; fall back to GitClone for the clone/hub-native
+				// paths.
+				recordedOrigin := api.RecordedOriginFromContext(ctx)
+				if recordedOrigin == "" && gitClone != nil {
+					recordedOrigin = gitClone.URL
+				}
+				if err := util.CreateWorktreeWithOrigin(agentWorkspace, worktreeBranch, recordedOrigin); err != nil {
+					return fmt.Errorf("failed to create git worktree: %w", err)
+				}
+				util.Debugf("provision: worktree created in %s", time.Since(worktreeStart))
+				// Register as sharer for refcounted teardown (I3). Fail loudly:
+				// an untracked agent breaks the refcount (premature/leaked removal).
+				root, rootErr := util.RepoRootDir(projectDir)
+				if rootErr != nil {
+					return fmt.Errorf("resolve repo root for sharer registration: %w", rootErr)
+				}
+				if regErr := provision.RegisterSharer(root, projectDir, worktreeBranch, agentWorkspace, agentName); regErr != nil {
+					return fmt.Errorf("register sharer (create): %w", regErr)
+				}
+
+				// Write a .scion project marker into the worktree so in-container CLI
+				// can discover the project context. Worktrees don't contain .scion
+				// (it's gitignored), so without this marker the CLI would report
+				// "not in a scion project" inside the container.
+				if projectID, err := config.ReadProjectID(projectDir); err == nil && projectID != "" {
+					projectSlug := api.Slugify(projectName)
+					if writeErr := config.WriteWorkspaceMarker(agentWorkspace, projectID, projectName, projectSlug); writeErr != nil {
+						util.Debugf("provision: failed to write workspace marker: %v", writeErr)
+					}
+				}
+			}
+			return nil
+		}
+		if gitRepoRoot != "" {
+			if err := provision.WithSharerLock(ctx, gitRepoRoot, false, true, runGitWorktree); err != nil {
+				return "", "", nil, err
+			}
+		} else if err := runGitWorktree(ctx); err != nil {
+			return "", "", nil, err
 		}
 
 	} else {
@@ -2518,68 +2595,6 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 				return "", "", nil, &ProjectPathNotInitializedError{Path: projectPathForError(projectPath, projectDir)}
 			}
 			workspaceSource = src
-		}
-	}
-
-	// Worktree Creation (if needed)
-	if shouldCreateWorktree && agentWorkspace == "" {
-		// Shared-workspace mode has no per-agent workspace directory to
-		// create a worktree in. Refuse clearly instead of running git
-		// worktree creation with an empty path.
-		return "", "", nil, fmt.Errorf("agent %q has no existing worktree for its branch in the project repository and the project uses a shared workspace, so there is no per-agent worktree path to create one in; pass a workspace path or re-create the agent", agentName)
-	}
-	if shouldCreateWorktree {
-		worktreeStart := time.Now()
-		// Remove existing workspace dir if it exists to allow worktree add
-		if _, err := os.Lstat(agentWorkspace); err == nil {
-			if err := filesGuard().removeAll(agentWorkspace); err != nil && errors.Is(err, ErrAgentFilesDeleteRefused) {
-				return "", "", nil, fmt.Errorf("failed to clear the workspace for the worktree: %w", err)
-			}
-		}
-		// Remove a stale entry for this agent's own workspace path, so git
-		// lets the worktree be added there again. Only that entry is
-		// touched; when no repository holds the workspace there is nothing
-		// of this agent's to remove (ptone/scion#5071).
-		removeWorkspaceWorktreeEntry(agentWorkspace)
-
-		worktreeBranch := branch
-		if worktreeBranch == "" {
-			// Use slugified agent name for valid git branch names
-			worktreeBranch = api.Slugify(agentName)
-		}
-
-		// Pin the git-lfs endpoint from the broker-recorded origin (the hub
-		// project's repository), not the live, agent-writable remote.origin.url.
-		// On the linked-checkout route GitClone is cleared, so the recorded origin
-		// arrives via the context; fall back to GitClone for the clone/hub-native
-		// paths.
-		recordedOrigin := api.RecordedOriginFromContext(ctx)
-		if recordedOrigin == "" && gitClone != nil {
-			recordedOrigin = gitClone.URL
-		}
-		if err := util.CreateWorktreeWithOrigin(agentWorkspace, worktreeBranch, recordedOrigin); err != nil {
-			return "", "", nil, fmt.Errorf("failed to create git worktree: %w", err)
-		}
-		util.Debugf("provision: worktree created in %s", time.Since(worktreeStart))
-		// Register as sharer for refcounted teardown (I3). Fail loudly:
-		// an untracked agent breaks the refcount (premature/leaked removal).
-		root, rootErr := util.RepoRootDir(projectDir)
-		if rootErr != nil {
-			return "", "", nil, fmt.Errorf("resolve repo root for sharer registration: %w", rootErr)
-		}
-		if regErr := provision.RegisterSharer(root, projectDir, worktreeBranch, agentWorkspace, agentName); regErr != nil {
-			return "", "", nil, fmt.Errorf("register sharer (create): %w", regErr)
-		}
-
-		// Write a .scion project marker into the worktree so in-container CLI
-		// can discover the project context. Worktrees don't contain .scion
-		// (it's gitignored), so without this marker the CLI would report
-		// "not in a scion project" inside the container.
-		if projectID, err := config.ReadProjectID(projectDir); err == nil && projectID != "" {
-			projectSlug := api.Slugify(projectName)
-			if writeErr := config.WriteWorkspaceMarker(agentWorkspace, projectID, projectName, projectSlug); writeErr != nil {
-				util.Debugf("provision: failed to write workspace marker: %v", writeErr)
-			}
 		}
 	}
 

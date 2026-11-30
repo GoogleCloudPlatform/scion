@@ -78,3 +78,78 @@ func WithWorkspaceProvisionLocks(ctx context.Context, workspacePath string, fn f
 	}()
 	return fn(held.ctx)
 }
+
+// WithSharerLock runs fn while holding the provisioning lock(s) that serialize
+// shared-worktree registration and teardown for repoRoot (ptone/scion#5591).
+//
+// When sharedBase is true (a worktree-per-agent shared base at
+// <projectRoot>/workspace), it acquires the lock in every existing directory
+// from WorkspaceProvisionLockDirs(repoRoot), in the same fixed order as
+// WithWorkspaceProvisionLocks (project root, then ProjectStateDir), so it
+// excludes any concurrent ProvisionShared regardless of which sentinel
+// directory that provisioner locks and cannot deadlock with it or with
+// WithWorkspaceProvisionLocks.
+//
+// When sharedBase is false (a local or linked git checkout whose worktrees are
+// provisioned by ProvisionAgent), it acquires the file lock inside
+// <repoRoot>/.git/scion-sharers. If createDir is false and that directory does
+// not exist yet (no sharers have been registered for this repository), fn runs
+// without creating the directory.
+func WithSharerLock(ctx context.Context, repoRoot string, sharedBase, createDir bool, fn func(ctx context.Context) error) (runErr error) {
+	if repoRoot == "" || !filepath.IsAbs(repoRoot) {
+		return errors.New("provision: an absolute repository root is required")
+	}
+	var dirs []string
+	if sharedBase {
+		for _, dir := range WorkspaceProvisionLockDirs(repoRoot) {
+			fi, err := os.Lstat(dir)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return fmt.Errorf("provision: sharer lock directory: %w", err)
+			}
+			if !fi.IsDir() {
+				return fmt.Errorf("provision: sharer lock directory %s is not a directory", dir)
+			}
+			dirs = append(dirs, dir)
+		}
+		if len(dirs) == 0 {
+			return fmt.Errorf("provision: no existing provisioning lock directory for %s", repoRoot)
+		}
+	} else {
+		dir := filepath.Join(repoRoot, ".git", sharerDir)
+		fi, err := os.Lstat(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				if !createDir {
+					return fn(ctx)
+				}
+				// Only create .git/scion-sharers when .git itself is an
+				// existing directory (never turn a non-git path into one).
+				gitFi, gitErr := os.Stat(filepath.Join(repoRoot, ".git"))
+				if gitErr != nil || !gitFi.IsDir() {
+					return fn(ctx)
+				}
+				dirs = []string{dir}
+			} else {
+				return fmt.Errorf("provision: sharer lock directory: %w", err)
+			}
+		} else {
+			if !fi.IsDir() {
+				return fmt.Errorf("provision: sharer lock directory %s is not a directory", dir)
+			}
+			dirs = []string{dir}
+		}
+	}
+	held, err := acquireOrderedFileLocks(ctx, dirs, defaultFileLockWait())
+	if err != nil {
+		return fmt.Errorf("provision: acquire sharer lock: %w", err)
+	}
+	defer func() {
+		if relErr := held.release(); relErr != nil && runErr == nil {
+			runErr = fmt.Errorf("provision: release sharer lock: %w", relErr)
+		}
+	}()
+	return fn(held.ctx)
+}
