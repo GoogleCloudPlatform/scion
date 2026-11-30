@@ -97,8 +97,8 @@ func TestDeleteLastSharer_JoinSerializedWithTeardown(t *testing.T) {
 			select {
 			case err := <-joinDone:
 				close(allowRemove)
-				<-deleteErr
-				t.Fatalf("concurrent join completed while last-sharer teardown was removing the worktree (joinErr=%v)", err)
+				delErr := <-deleteErr
+				t.Fatalf("concurrent join completed while last-sharer teardown was removing the worktree (joinErr=%v, deleteErr=%v)", err, delErr)
 			case <-time.After(150 * time.Millisecond):
 				// Expected: join is blocked on the provisioning lock.
 			}
