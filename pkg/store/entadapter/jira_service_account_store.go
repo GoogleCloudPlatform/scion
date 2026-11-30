@@ -285,8 +285,11 @@ func (s *JiraServiceAccountStore) ListJiraServiceAccounts(ctx context.Context) (
 	return out, nil
 }
 
-// UpdateJiraServiceAccount updates mutable fields of an existing ASA using
-// optimistic concurrency on expectedUpdated.
+// UpdateJiraServiceAccount updates admin-owned configuration fields of an
+// existing ASA using optimistic concurrency on expectedUpdated. Status,
+// display_name, granted_scopes, and account_id are intentionally not written
+// here so config edits cannot bypass UpdateJiraServiceAccountStatus's monotonic
+// checked_at guard.
 func (s *JiraServiceAccountStore) UpdateJiraServiceAccount(
 	ctx context.Context,
 	sa *store.JiraServiceAccount,
@@ -304,9 +307,8 @@ func (s *JiraServiceAccountStore) UpdateJiraServiceAccount(
 	}
 	name := strings.TrimSpace(sa.Name)
 	clientID := strings.TrimSpace(sa.ClientID)
-	accountID := strings.TrimSpace(sa.AccountID)
-	if name == "" || clientID == "" || accountID == "" {
-		return fmt.Errorf("%w: name, client_id, and account_id are required", store.ErrInvalidInput)
+	if name == "" || clientID == "" {
+		return fmt.Errorf("%w: name and client_id are required", store.ErrInvalidInput)
 	}
 
 	expected := expectedUpdated.UTC().Truncate(time.Microsecond)
@@ -315,11 +317,6 @@ func (s *JiraServiceAccountStore) UpdateJiraServiceAccount(
 		now = expected.Add(time.Microsecond)
 	}
 
-	scopes := append([]string(nil), sa.GrantedScopes...)
-	if scopes == nil {
-		scopes = []string{}
-	}
-	status := normalizeJiraASAStatus(sa.Status)
 	mcpKeySetAt := normalizeOptionalTime(sa.MCPKeySetAt)
 	mcpReadKeySetAt := normalizeOptionalTime(sa.MCPReadKeySetAt)
 
@@ -330,12 +327,8 @@ func (s *JiraServiceAccountStore) UpdateJiraServiceAccount(
 		).
 		SetName(name).
 		SetClientID(clientID).
-		SetAccountID(accountID).
-		SetDisplayName(sa.DisplayName).
-		SetGrantedScopes(scopes).
 		SetMcpKeyPresent(sa.MCPKeyPresent).
 		SetMcpReadKeyPresent(sa.MCPReadKeyPresent).
-		SetStatus(status).
 		SetUpdated(now)
 
 	if mcpKeySetAt != nil {
@@ -352,7 +345,7 @@ func (s *JiraServiceAccountStore) UpdateJiraServiceAccount(
 	n, err := upd.Save(ctx)
 	if err != nil {
 		if ent.IsConstraintError(err) {
-			return s.classifyJiraSAConstraintError(ctx, s.client, &uid, name, accountID, err)
+			return s.classifyJiraSAConstraintError(ctx, s.client, &uid, name, sa.AccountID, err)
 		}
 		return fmt.Errorf("update jira service account: %w", err)
 	}
@@ -371,11 +364,8 @@ func (s *JiraServiceAccountStore) UpdateJiraServiceAccount(
 
 	sa.Name = name
 	sa.ClientID = clientID
-	sa.AccountID = accountID
-	sa.GrantedScopes = scopes
 	sa.MCPKeySetAt = mcpKeySetAt
 	sa.MCPReadKeySetAt = mcpReadKeySetAt
-	sa.Status = status
 	sa.Updated = now
 	return nil
 }

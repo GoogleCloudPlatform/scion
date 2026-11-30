@@ -88,6 +88,9 @@ type fakeAtlassianServer struct {
 	mintCalls    int
 	myselfCalls  int
 	mcpCalls     int
+	// Optional hook invoked on /oauth/token before responding so concurrency
+	// tests can pause a request mid-flight while a competing request commits.
+	onMint func()
 }
 
 func newFakeAtlassianServer(t *testing.T) (*fakeAtlassianServer, *httptest.Server) {
@@ -102,12 +105,17 @@ func newFakeAtlassianServer(t *testing.T) (*fakeAtlassianServer, *httptest.Serve
 		mcpStatus:    map[string]int{},
 	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/oauth/token":
+			f.mu.Lock()
 			f.mintCalls++
+			hook := f.onMint
+			f.mu.Unlock()
+			if hook != nil {
+				hook()
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			if f.mintStatus != http.StatusOK {
 				w.WriteHeader(f.mintStatus)
@@ -125,6 +133,8 @@ func newFakeAtlassianServer(t *testing.T) (*fakeAtlassianServer, *httptest.Serve
 			})
 
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/rest/api/3/myself"):
+			f.mu.Lock()
+			defer f.mu.Unlock()
 			f.myselfCalls++
 			w.Header().Set("Content-Type", "application/json")
 			if f.myselfStatus != http.StatusOK {
@@ -140,6 +150,8 @@ func newFakeAtlassianServer(t *testing.T) (*fakeAtlassianServer, *httptest.Serve
 			})
 
 		case r.Method == http.MethodPost && r.URL.Path == "/v2/mcp":
+			f.mu.Lock()
+			defer f.mu.Unlock()
 			f.mcpCalls++
 			auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			status := http.StatusOK
@@ -397,6 +409,9 @@ func TestJiraASAAPI_CRUDAndVerify(t *testing.T) {
 	})
 	require.Equal(t, http.StatusConflict, mismatchRec.Code, mismatchRec.Body.String())
 	assert.Contains(t, mismatchRec.Body.String(), ErrCodeJiraASAAccountIDMismatch)
+	storedSecretAfterMismatch, err := srv.loadJiraASAClientSecret(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, clientSecret1, storedSecretAfterMismatch, "account_id mismatch must leave stored client_secret unchanged")
 
 	// PUT rename + rotate client_secret + clear mcp_read_api_key.
 	fake.mu.Lock()
@@ -468,4 +483,368 @@ func TestJiraASAAPI_CRUDAndVerify(t *testing.T) {
 	// Deleting again returns 404.
 	delAgainRec := doJiraASAAdminReq(t, srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+created.ID, nil)
 	assert.Equal(t, http.StatusNotFound, delAgainRec.Code)
+}
+
+func TestJiraASAAPI_ConcurrentPutAgainstDeleteLeavesNoOrphanSecrets(t *testing.T) {
+	srv, _ := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	fake, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+		"name":          "eng-del-race",
+		"client_id":     "cid-race",
+		"client_secret": "initial-secret-1",
+		"mcp_api_key":   "initial-mcp-1",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+
+	mintEntered := make(chan struct{})
+	mintRelease := make(chan struct{})
+	fake.mu.Lock()
+	fake.onMint = func() {
+		close(mintEntered)
+		<-mintRelease
+	}
+	fake.mu.Unlock()
+
+	putDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		putDone <- doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira/service-accounts/"+created.ID, map[string]any{
+			"client_secret": "rotated-secret-after-delete",
+			"mcp_api_key":   "rotated-mcp-after-delete",
+			"updated":       created.Updated,
+		})
+	}()
+
+	// Wait until PUT has loaded the row and is blocked in Atlassian mint.
+	<-mintEntered
+
+	// Commit DELETE while PUT is in flight.
+	delRec := doJiraASAAdminReq(t, srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+created.ID, nil)
+	require.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
+
+	// Release PUT; it must re-check under the lock, return 404, and write no secrets.
+	close(mintRelease)
+	putRec := <-putDone
+	assert.Equal(t, http.StatusNotFound, putRec.Code, putRec.Body.String())
+
+	ctx := context.Background()
+	assert.False(t, srv.HasJiraASASecret(ctx, created.ID, JiraASASecretFieldClientSecret))
+	assert.False(t, srv.HasJiraASASecret(ctx, created.ID, JiraASASecretFieldMCPAPIKey))
+	assert.False(t, srv.HasJiraASASecret(ctx, created.ID, JiraASASecretFieldMCPReadAPIKey))
+}
+
+func TestJiraASAAPI_ConcurrentPutConflictLeavesLoserSecretsUnapplied(t *testing.T) {
+	srv, _ := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	fake, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+		"name":          "eng-put-race",
+		"client_id":     "cid-put-race",
+		"client_secret": "original-secret",
+		"mcp_api_key":   "original-mcp",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+
+	mintEntered := make(chan struct{})
+	mintRelease := make(chan struct{})
+	fake.mu.Lock()
+	fake.onMint = func() {
+		close(mintEntered)
+		<-mintRelease
+	}
+	fake.mu.Unlock()
+
+	// Loser PUT rotates client_secret and clears mcp_api_key; blocks on Atlassian mint.
+	loserDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		loserDone <- doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira/service-accounts/"+created.ID, map[string]any{
+			"client_secret":     "loser-rotated-secret",
+			"clear_mcp_api_key": true,
+			"updated":           created.Updated,
+		})
+	}()
+
+	<-mintEntered
+
+	// Winner PUT updates name and rotates mcp_api_key without OAuth call.
+	winRec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira/service-accounts/"+created.ID, map[string]any{
+		"name":        "eng-put-winner",
+		"mcp_api_key": "winner-mcp-key",
+		"updated":     created.Updated,
+	})
+	require.Equal(t, http.StatusOK, winRec.Code, winRec.Body.String())
+
+	// Release loser PUT; it must fail with 409 version_conflict without touching secrets.
+	close(mintRelease)
+	loserRec := <-loserDone
+	require.Equal(t, http.StatusConflict, loserRec.Code, loserRec.Body.String())
+	assert.Contains(t, loserRec.Body.String(), ErrCodeJiraASAVersionConflict)
+
+	ctx := context.Background()
+	gotClientSecret, err := srv.loadJiraASAClientSecret(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "original-secret", gotClientSecret, "losing PUT must not overwrite client_secret")
+
+	gotMCPKey, err := srv.loadJiraASAMCPKey(ctx, created.ID, JiraASASecretFieldMCPAPIKey)
+	require.NoError(t, err)
+	assert.Equal(t, "winner-mcp-key", gotMCPKey, "losing PUT must not clear winner's mcp_api_key")
+}
+
+func TestJiraASAAPI_PutDoesNotRevertNewerStatusOrDecreaseCheckedAt(t *testing.T) {
+	t.Run("OAuth-changing PUT does not revert newer auth_failed status", func(t *testing.T) {
+		srv, s := testServer(t)
+		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+		fake, ts := newFakeAtlassianServer(t)
+		configureJiraTestSite(srv, ts)
+
+		t0 := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+		t1 := t0.Add(5 * time.Minute)
+		t2 := t0.Add(10 * time.Minute)
+		var clockMu sync.Mutex
+		now := t0
+		srv.jiraNowFn = func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+
+		rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+			"name":          "eng-status-race",
+			"client_id":     "cid-status",
+			"client_secret": "secret-1",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var created JiraServiceAccountResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+
+		mintEntered := make(chan struct{})
+		mintRelease := make(chan struct{})
+		fake.mu.Lock()
+		fake.onMint = func() {
+			close(mintEntered)
+			<-mintRelease
+		}
+		fake.mu.Unlock()
+
+		putDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			putDone <- doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira/service-accounts/"+created.ID, map[string]any{
+				"client_secret": "secret-2",
+				"updated":       created.Updated,
+			})
+		}()
+
+		<-mintEntered
+
+		// Simulate a concurrent status writer recording auth_failed at a newer checked_at (t2).
+		applied, err := s.UpdateJiraServiceAccountStatus(context.Background(), created.ID, store.JiraServiceAccountStatusUpdate{
+			Status: store.JiraServiceAccountStatus{
+				State:         store.JiraASAStateAuthFailed,
+				LastErrorCode: jiraapp.ErrCodeASAAuthFailed,
+			},
+			CheckedAt: t2,
+		})
+		require.NoError(t, err)
+		require.True(t, applied)
+
+		// Advance PUT's clock only to t1 (< t2) and release PUT.
+		clockMu.Lock()
+		now = t1
+		clockMu.Unlock()
+		close(mintRelease)
+
+		putRec := <-putDone
+		require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+		var resp JiraServiceAccountResponse
+		require.NoError(t, json.Unmarshal(putRec.Body.Bytes(), &resp))
+		assert.Equal(t, store.JiraASAStateAuthFailed, resp.Status.State, "PUT must not revert newer auth_failed status")
+		require.NotNil(t, resp.Status.CheckedAt)
+		assert.True(t, resp.Status.CheckedAt.Equal(t2), "checked_at must never decrease")
+	})
+
+	t.Run("rename-only PUT leaves concurrent status untouched", func(t *testing.T) {
+		srv, s := testServer(t)
+		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+		_, ts := newFakeAtlassianServer(t)
+		configureJiraTestSite(srv, ts)
+
+		rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+			"name":          "eng-rename-only",
+			"client_id":     "cid-rename",
+			"client_secret": "secret-1",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var created JiraServiceAccountResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+
+		newer := created.Status.CheckedAt.Add(2 * time.Minute)
+		applied, err := s.UpdateJiraServiceAccountStatus(context.Background(), created.ID, store.JiraServiceAccountStatusUpdate{
+			Status: store.JiraServiceAccountStatus{
+				State:         store.JiraASAStateAuthFailed,
+				LastErrorCode: jiraapp.ErrCodeASAAuthFailed,
+			},
+			CheckedAt: newer,
+		})
+		require.NoError(t, err)
+		require.True(t, applied)
+
+		updRec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira/service-accounts/"+created.ID, map[string]any{
+			"name":    "eng-renamed",
+			"updated": created.Updated,
+		})
+		require.Equal(t, http.StatusOK, updRec.Code, updRec.Body.String())
+		var resp JiraServiceAccountResponse
+		require.NoError(t, json.Unmarshal(updRec.Body.Bytes(), &resp))
+		assert.Equal(t, "eng-renamed", resp.Name)
+		assert.Equal(t, store.JiraASAStateAuthFailed, resp.Status.State)
+		require.NotNil(t, resp.Status.CheckedAt)
+		assert.True(t, resp.Status.CheckedAt.Equal(newer))
+	})
+}
+
+func TestJiraASAAPI_VerifyTransientErrorMarksUnverifiedNotAuthFailed(t *testing.T) {
+	srv, _ := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	fake, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+		"name":          "eng-transient",
+		"client_id":     "cid-transient",
+		"client_secret": "secret-1",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+
+	// Fake Atlassian returns 503 on both the initial attempt and retry.
+	fake.mu.Lock()
+	fake.mintStatus = http.StatusServiceUnavailable
+	fake.mintErr = "temporarily_unavailable"
+	fake.mu.Unlock()
+
+	verRec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts/"+created.ID+"/verify", nil)
+	require.Equal(t, http.StatusOK, verRec.Code, verRec.Body.String())
+	var verified JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(verRec.Body.Bytes(), &verified))
+	assert.Equal(t, store.JiraASAStateUnverified, verified.Status.State, "transient 503 must not mark ASA auth_failed")
+	assert.Equal(t, jiraapp.ErrCodeUpstreamError, verified.Status.LastErrorCode)
+}
+
+func TestJiraASAAPI_DeleteIdempotentlySweepsResidualSecretsOnMissingRow(t *testing.T) {
+	srv, _ := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	ctx := context.Background()
+	orphanID := uuid.New().String()
+	require.NoError(t, srv.SetJiraASASecret(ctx, orphanID, JiraASASecretFieldClientSecret, "orphan-secret", "admin"))
+	require.NoError(t, srv.SetJiraASASecret(ctx, orphanID, JiraASASecretFieldMCPAPIKey, "orphan-mcp", "admin"))
+	require.True(t, srv.HasJiraASASecret(ctx, orphanID, JiraASASecretFieldClientSecret))
+
+	delRec := doJiraASAAdminReq(t, srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+orphanID, nil)
+	assert.Equal(t, http.StatusNotFound, delRec.Code)
+	assert.False(t, srv.HasJiraASASecret(ctx, orphanID, JiraASASecretFieldClientSecret))
+	assert.False(t, srv.HasJiraASASecret(ctx, orphanID, JiraASASecretFieldMCPAPIKey))
+}
+
+func TestJiraASAAPI_CreateRowWriteFailureCleansUpSecrets(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	fake, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	mintEntered := make(chan struct{})
+	mintRelease := make(chan struct{})
+	fake.mu.Lock()
+	fake.onMint = func() {
+		close(mintEntered)
+		<-mintRelease
+	}
+	fake.mu.Unlock()
+
+	createDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		createDone <- doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+			"name":             "eng-create-race",
+			"client_id":        "cid-create-race",
+			"client_secret":    "secret-to-cleanup",
+			"mcp_api_key":      "mcp-to-cleanup",
+			"mcp_read_api_key": "mcp-read-to-cleanup",
+		})
+	}()
+
+	<-mintEntered
+
+	// Insert a colliding name after the early pre-check so CreateJiraServiceAccount
+	// fails AFTER the handler writes all three secrets.
+	ctx := context.Background()
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, &store.JiraServiceAccount{
+		Name:      "eng-create-race",
+		ClientID:  "cid-other",
+		AccountID: "712020:other-account",
+		Status:    store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}))
+
+	close(mintRelease)
+	createRec := <-createDone
+	require.Equal(t, http.StatusConflict, createRec.Code, createRec.Body.String())
+	assert.Contains(t, createRec.Body.String(), ErrCodeJiraASANameConflict)
+
+	// Confirm zero jira.asa.* secrets remain in the hub scope.
+	secrets, err := s.ListSecrets(ctx, store.SecretFilter{Scope: store.ScopeHub, ScopeID: srv.hubID})
+	require.NoError(t, err)
+	for _, sec := range secrets {
+		assert.False(t, strings.HasPrefix(sec.Key, "jira.asa."), "unexpected leftover ASA secret %q", sec.Key)
+	}
+}
+
+func TestJiraASAAPI_ClearFailingMCPKeyClearsMCPErrorCode(t *testing.T) {
+	srv, _ := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	fake, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	fake.mu.Lock()
+	fake.mcpStatus["bad-rw-key"] = http.StatusUnauthorized
+	fake.mcpStatus["good-ro-key"] = http.StatusOK
+	fake.mu.Unlock()
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+		"name":             "eng-mcp-clear",
+		"client_id":        "cid-mcp",
+		"client_secret":    "secret-1",
+		"mcp_api_key":      "bad-rw-key",
+		"mcp_read_api_key": "good-ro-key",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	require.NotNil(t, created.Status.MCPOK)
+	assert.False(t, *created.Status.MCPOK)
+	require.NotNil(t, created.Status.MCPReadOK)
+	assert.True(t, *created.Status.MCPReadOK)
+	assert.Equal(t, jiraapp.ErrCodeMCPAuthFailed, created.Status.MCPErrorCode)
+
+	// Clearing the failing RW key while the passing RO key remains must clear mcp_error_code.
+	updRec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira/service-accounts/"+created.ID, map[string]any{
+		"clear_mcp_api_key": true,
+		"updated":           created.Updated,
+	})
+	require.Equal(t, http.StatusOK, updRec.Code, updRec.Body.String())
+	var updated JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(updRec.Body.Bytes(), &updated))
+	assert.False(t, updated.MCPKeyPresent)
+	assert.True(t, updated.MCPReadKeyPresent)
+	assert.Nil(t, updated.Status.MCPOK)
+	require.NotNil(t, updated.Status.MCPReadOK)
+	assert.True(t, *updated.Status.MCPReadOK)
+	assert.Empty(t, updated.Status.MCPErrorCode, "clearing the failing MCP key must not leave a stale mcp_error_code")
 }

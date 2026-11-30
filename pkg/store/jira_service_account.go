@@ -100,12 +100,15 @@ type JiraServiceAccountStore interface {
 	// ordered by name ascending.
 	ListJiraServiceAccounts(ctx context.Context) ([]JiraServiceAccount, error)
 
-	// UpdateJiraServiceAccount updates mutable fields of an existing pool
-	// Atlassian service account using optimistic concurrency on expectedUpdated
-	// (must match the stored Updated timestamp). Returns ErrNotFound if absent,
+	// UpdateJiraServiceAccount updates admin-owned configuration fields
+	// (name, client_id, mcp_key_present, mcp_read_key_present, mcp_key_set_at,
+	// mcp_read_key_set_at) of an existing pool Atlassian service account using
+	// optimistic concurrency on expectedUpdated (must match the stored Updated
+	// timestamp). Status, display_name, and granted_scopes are owned by
+	// UpdateJiraServiceAccountStatus under its monotonic checked_at guard and
+	// are never overwritten here. Returns ErrNotFound if absent,
 	// ErrVersionConflict if the row was modified concurrently, or
-	// ErrJiraServiceAccountNameConflict / ErrJiraServiceAccountAccountIDConflict
-	// on uniqueness violation.
+	// ErrJiraServiceAccountNameConflict on uniqueness violation.
 	UpdateJiraServiceAccount(ctx context.Context, sa *JiraServiceAccount, expectedUpdated time.Time) error
 
 	// UpdateJiraServiceAccountStatus applies a status-only update (plus optional

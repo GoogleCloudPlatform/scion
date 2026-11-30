@@ -444,6 +444,13 @@ const (
 	// ExecuteUsageGroupEpisodeSeedPass. In the per-object range; not taken
 	// through AdvisoryLocker.
 	LockUsageGroupEpisode AdvisoryLockKey = 0x5C10100C
+
+	// LockJiraASAMutation is the CLASS ID for per-ASA credential and row
+	// mutation serialization (ptone/scion#10054, Phase A2): taken through
+	// AdvisoryLocker.TryAdvisoryLockObject(ctx, LockJiraASAMutation,
+	// StableProjectHash(asaID)) by PUT and DELETE handlers across Hub replicas
+	// so secret writes/deletes and row OCC checks/deletes cannot interleave.
+	LockJiraASAMutation AdvisoryLockKey = 0x5C10100D
 )
 
 // AdvisoryLocker is implemented by backends that can take a cluster-wide

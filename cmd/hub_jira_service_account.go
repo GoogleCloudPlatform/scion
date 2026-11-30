@@ -161,7 +161,7 @@ func printJiraServiceAccountDetail(out io.Writer, sa *hubclient.JiraServiceAccou
 	}
 	_, _ = fmt.Fprintf(out, "MCP Key (RW):     %s\n", formatJiraASAMCPKeyLine(sa.MCPKeyPresent, sa.MCPKeySetAt, sa.Status.MCPOK))
 	_, _ = fmt.Fprintf(out, "MCP Key (Read):   %s\n", formatJiraASAMCPKeyLine(sa.MCPReadKeyPresent, sa.MCPReadKeySetAt, sa.Status.MCPReadOK))
-	if sa.Status.MCPErrorCode != "" {
+	if sa.Status.MCPErrorCode != "" && hasFailingJiraASAMCPKey(sa) {
 		_, _ = fmt.Fprintf(out, "MCP Error Code:   %s\n", sa.Status.MCPErrorCode)
 	}
 	assigned := fmt.Sprintf("%d", sa.AssignedProjectCount)
@@ -171,6 +171,16 @@ func printJiraServiceAccountDetail(out io.Writer, sa *hubclient.JiraServiceAccou
 	_, _ = fmt.Fprintf(out, "Assigned Projects:%s\n", " "+assigned)
 	_, _ = fmt.Fprintf(out, "Created:          %s\n", sa.Created.UTC().Format(time.RFC3339))
 	_, _ = fmt.Fprintf(out, "Updated:          %s\n", sa.Updated.UTC().Format(time.RFC3339))
+}
+
+func hasFailingJiraASAMCPKey(sa *hubclient.JiraServiceAccount) bool {
+	if sa.MCPKeyPresent && sa.Status.MCPOK != nil && !*sa.Status.MCPOK {
+		return true
+	}
+	if sa.MCPReadKeyPresent && sa.Status.MCPReadOK != nil && !*sa.Status.MCPReadOK {
+		return true
+	}
+	return false
 }
 
 func formatJiraASAMCPKeyLine(present bool, setAt *time.Time, probeOK *bool) string {

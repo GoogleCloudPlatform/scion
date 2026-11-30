@@ -15,12 +15,14 @@
 package hub
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -37,10 +39,15 @@ const (
 	ErrCodeJiraASAAccountIDConflict = "asa_account_id_conflict"
 	ErrCodeJiraASAAccountIDMismatch = "asa_account_id_mismatch"
 	ErrCodeJiraASAVersionConflict   = "version_conflict"
+	ErrCodeJiraASAConcurrentUpdate  = "concurrent_update"
 	jiraASAMaxNameLen               = 128
 	jiraASAMaxClientIDLen           = 256
 	jiraASAMaxSecretLen             = 8192
+	jiraASALockWaitTimeout          = 2 * time.Second
+	jiraASALockPollInterval         = 25 * time.Millisecond
 )
+
+var errJiraASALockBusy = errors.New("concurrent mutation in progress for Atlassian service account")
 
 // JiraServiceAccountResponse is the API representation of a Hub-pool Atlassian
 // service account (ASA). Secret values are never included.
@@ -91,6 +98,130 @@ type JiraServiceAccountUpdateRequest struct {
 	ClearMCPAPIKey     bool       `json:"clear_mcp_api_key,omitempty"`
 	ClearMCPReadAPIKey bool       `json:"clear_mcp_read_api_key,omitempty"`
 	Updated            *time.Time `json:"updated,omitempty"`
+}
+
+func (s *Server) jiraASAMutex(asaID string) *sync.Mutex {
+	s.jiraASALocksMu.Lock()
+	defer s.jiraASALocksMu.Unlock()
+	if s.jiraASALocks == nil {
+		s.jiraASALocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := s.jiraASALocks[asaID]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.jiraASALocks[asaID] = mu
+	}
+	return mu
+}
+
+// acquireJiraASAMutationLock serializes credential and row mutations for a
+// single Atlassian service account across both concurrent goroutines in this
+// Hub process (including SQLite) and across multiple Hub replicas on Postgres
+// via store.LockJiraASAMutation. If the cross-replica advisory lock remains
+// busy past jiraASALockWaitTimeout, it returns errJiraASALockBusy.
+func (s *Server) acquireJiraASAMutationLock(ctx context.Context, asaID string) (func(), error) {
+	mu := s.jiraASAMutex(asaID)
+	mu.Lock()
+
+	locker, ok := s.store.(store.AdvisoryLocker)
+	if !ok {
+		return func() { mu.Unlock() }, nil
+	}
+
+	objID := store.StableProjectHash(asaID)
+	deadline := time.NewTimer(jiraASALockWaitTimeout)
+	defer deadline.Stop()
+
+	for {
+		acquired, releaseAdvisory, err := locker.TryAdvisoryLockObject(ctx, store.LockJiraASAMutation, objID)
+		if err != nil {
+			mu.Unlock()
+			return nil, fmt.Errorf("acquire jira ASA advisory lock: %w", err)
+		}
+		if acquired {
+			return func() {
+				if releaseErr := releaseAdvisory(); releaseErr != nil {
+					slog.Warn("Failed to release Jira ASA advisory lock", "asa_id", asaID, "error", releaseErr)
+				}
+				mu.Unlock()
+			}, nil
+		}
+		_ = releaseAdvisory()
+
+		select {
+		case <-ctx.Done():
+			mu.Unlock()
+			return nil, ctx.Err()
+		case <-deadline.C:
+			mu.Unlock()
+			return nil, errJiraASALockBusy
+		case <-time.After(jiraASALockPollInterval):
+		}
+	}
+}
+
+type jiraASASecretSnapshot struct {
+	field   string
+	present bool
+	value   string
+}
+
+func (s *Server) snapshotJiraASASecret(ctx context.Context, asaID, field string) jiraASASecretSnapshot {
+	var (
+		val string
+		err error
+	)
+	if field == JiraASASecretFieldClientSecret {
+		val, err = s.loadJiraASAClientSecret(ctx, asaID)
+	} else {
+		val, err = s.loadJiraASAMCPKey(ctx, asaID, field)
+	}
+	if err != nil || val == "" {
+		return jiraASASecretSnapshot{field: field, present: false}
+	}
+	return jiraASASecretSnapshot{field: field, present: true, value: val}
+}
+
+func (s *Server) restoreJiraASASecrets(ctx context.Context, asaID, userID string, snaps []jiraASASecretSnapshot) {
+	for i := len(snaps) - 1; i >= 0; i-- {
+		snap := snaps[i]
+		if snap.present {
+			if err := s.SetJiraASASecret(ctx, asaID, snap.field, snap.value, userID); err != nil {
+				slog.Warn("Failed to restore Jira ASA secret after update failure", "asa_id", asaID, "field", snap.field, "error", err)
+			}
+		} else {
+			if err := s.DeleteJiraASASecret(ctx, asaID, snap.field); err != nil {
+				slog.Warn("Failed to remove newly written Jira ASA secret after update failure", "asa_id", asaID, "field", snap.field, "error", err)
+			}
+		}
+	}
+}
+
+// recomputeJiraASAMCPErrorCode derives the single status.mcp_error_code from
+// both per-key MCP probe outcomes after both are known so clearing or fixing a
+// failing key never leaves a stale error code behind.
+func recomputeJiraASAMCPErrorCode(
+	mcpPresent, mcpReadPresent bool,
+	mcpOK, mcpReadOK *bool,
+	rwErrCode, roErrCode, prevErrCode string,
+) string {
+	if mcpPresent && mcpOK != nil && !*mcpOK {
+		if rwErrCode != "" {
+			return rwErrCode
+		}
+		if prevErrCode != "" {
+			return prevErrCode
+		}
+	}
+	if mcpReadPresent && mcpReadOK != nil && !*mcpReadOK {
+		if roErrCode != "" {
+			return roErrCode
+		}
+		if prevErrCode != "" {
+			return prevErrCode
+		}
+	}
+	return ""
 }
 
 func toJiraServiceAccountResponse(sa *store.JiraServiceAccount) JiraServiceAccountResponse {
@@ -295,29 +426,42 @@ func (s *Server) handleCreateJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	// Step (3): Non-blocking Rovo MCP initialize probe for any supplied MCP keys.
-	now := s.jiraNow().UTC().Truncate(time.Microsecond)
-	status := store.JiraServiceAccountStatus{
-		State:     store.JiraASAStateOK,
-		CheckedAt: &now,
-	}
-	var mcpKeySetAt, mcpReadKeySetAt *time.Time
+	var (
+		rwProbeOK, roProbeOK           *bool
+		rwProbeErrCode, roProbeErrCode string
+	)
 	if req.MCPAPIKey != "" {
 		probe := jc.ProbeMCP(ctx, req.MCPAPIKey)
 		ok := probe.OK
-		status.MCPOK = &ok
-		if !ok && probe.ErrorCode != "" {
-			status.MCPErrorCode = probe.ErrorCode
+		rwProbeOK = &ok
+		if !ok {
+			rwProbeErrCode = probe.ErrorCode
 		}
-		t := now
-		mcpKeySetAt = &t
 	}
 	if req.MCPReadAPIKey != "" {
 		probe := jc.ProbeMCP(ctx, req.MCPReadAPIKey)
 		ok := probe.OK
-		status.MCPReadOK = &ok
-		if !ok && status.MCPErrorCode == "" && probe.ErrorCode != "" {
-			status.MCPErrorCode = probe.ErrorCode
+		roProbeOK = &ok
+		if !ok {
+			roProbeErrCode = probe.ErrorCode
 		}
+	}
+
+	// Capture checked_at after all Atlassian and MCP probes finish.
+	now := s.jiraNow().UTC().Truncate(time.Microsecond)
+	status := store.JiraServiceAccountStatus{
+		State:        store.JiraASAStateOK,
+		CheckedAt:    &now,
+		MCPOK:        rwProbeOK,
+		MCPReadOK:    roProbeOK,
+		MCPErrorCode: recomputeJiraASAMCPErrorCode(req.MCPAPIKey != "", req.MCPReadAPIKey != "", rwProbeOK, roProbeOK, rwProbeErrCode, roProbeErrCode, ""),
+	}
+	var mcpKeySetAt, mcpReadKeySetAt *time.Time
+	if req.MCPAPIKey != "" {
+		t := now
+		mcpKeySetAt = &t
+	}
+	if req.MCPReadAPIKey != "" {
 		t := now
 		mcpReadKeySetAt = &t
 	}
@@ -408,7 +552,7 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}
 	asaID := strings.TrimSpace(r.PathValue("id"))
 	if asaID == "" {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "service account id is required", nil)
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Atlassian service account id is required", nil)
 		return
 	}
 
@@ -440,7 +584,7 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	// Resolve optimistic-concurrency timestamp from body.updated or If-Unmodified-Since.
-	expectedUpdated := existing.Updated
+	expectedUpdated := existing.Updated.UTC().Truncate(time.Microsecond)
 	if req.Updated != nil {
 		expectedUpdated = req.Updated.UTC().Truncate(time.Microsecond)
 	} else if rawHeader := r.Header.Get("If-Unmodified-Since"); strings.TrimSpace(rawHeader) != "" {
@@ -457,21 +601,7 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	next := *existing
-	next.GrantedScopes = append([]string(nil), existing.GrantedScopes...)
-	if existing.Status.CheckedAt != nil {
-		t := *existing.Status.CheckedAt
-		next.Status.CheckedAt = &t
-	}
-	if existing.Status.MCPOK != nil {
-		v := *existing.Status.MCPOK
-		next.Status.MCPOK = &v
-	}
-	if existing.Status.MCPReadOK != nil {
-		v := *existing.Status.MCPReadOK
-		next.Status.MCPReadOK = &v
-	}
-
+	var requestedName string
 	if req.Name != nil {
 		name, err := validateJiraASAName(*req.Name)
 		if err != nil {
@@ -490,7 +620,7 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 				return
 			}
 		}
-		next.Name = name
+		requestedName = name
 	}
 
 	oauthChanged := false
@@ -541,10 +671,16 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		mcpReadKeyProvided = true
 	}
 
-	now := s.jiraNow().UTC().Truncate(time.Microsecond)
+	// Run all external Atlassian and MCP network probes outside the mutation lock.
 	jc := s.JiraClient()
-
-	// Re-verify OAuth credentials when client_id or client_secret changes.
+	var (
+		verifiedDisplayName string
+		verifiedScopes      []string
+		rwProbeOK           *bool
+		roProbeOK           *bool
+		rwProbeErrCode      string
+		roProbeErrCode      string
+	)
 	if oauthChanged {
 		cfg := s.effectiveJiraConfig()
 		if strings.TrimSpace(cfg.CloudID) == "" {
@@ -577,61 +713,100 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		}
 		if myself.AccountID != existing.AccountID {
 			writeError(w, http.StatusConflict, ErrCodeJiraASAAccountIDMismatch,
-				"credentials belong to a different Atlassian service account; register a new service account instead",
+				"credentials belong to a different Atlassian service account; register a new Atlassian service account instead",
 				map[string]interface{}{"field": "account_id"})
 			return
 		}
-		next.ClientID = newClientID
-		next.DisplayName = myself.DisplayName
-		next.GrantedScopes = minted.GrantedScopes
-		next.Status.State = store.JiraASAStateOK
-		t := now
-		next.Status.CheckedAt = &t
-		next.Status.LastErrorCode = ""
+		verifiedDisplayName = myself.DisplayName
+		verifiedScopes = minted.GrantedScopes
 	}
 
-	// Probe any newly supplied MCP keys (non-blocking) before mutating secrets.
+	if mcpKeyProvided {
+		probe := jc.ProbeMCP(ctx, newMCPKey)
+		ok := probe.OK
+		rwProbeOK = &ok
+		if !ok {
+			rwProbeErrCode = probe.ErrorCode
+		}
+	}
+	if mcpReadKeyProvided {
+		probe := jc.ProbeMCP(ctx, newMCPReadKey)
+		ok := probe.OK
+		roProbeOK = &ok
+		if !ok {
+			roProbeErrCode = probe.ErrorCode
+		}
+	}
+
+	// Capture checked_at AFTER all Atlassian and MCP calls have completed.
+	checkedAt := s.jiraNow().UTC().Truncate(time.Microsecond)
+
+	// Serialize secret writes/deletes and the row OCC update per ASA ID across
+	// both goroutines and Hub replicas. Re-read the row under the lock before
+	// touching any secret so a concurrent DELETE or winning PUT aborts cleanly
+	// without mutating or orphaning secrets.
+	releaseLock, err := s.acquireJiraASAMutationLock(ctx, existing.ID)
+	if err != nil {
+		if errors.Is(err, errJiraASALockBusy) {
+			writeError(w, http.StatusConflict, ErrCodeJiraASAConcurrentUpdate,
+				"another update or deletion is in progress for this Atlassian service account; retry", nil)
+			return
+		}
+		slog.Error("Failed to acquire Jira ASA mutation lock for update", "asa_id", existing.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to lock Atlassian service account for update", nil)
+		return
+	}
+	defer releaseLock()
+
+	current, err := s.store.GetJiraServiceAccount(ctx, existing.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
+			return
+		}
+		slog.Error("Failed to re-read Jira service account under lock", "asa_id", existing.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load Atlassian service account", nil)
+		return
+	}
+	if !expectedUpdated.Equal(current.Updated.UTC().Truncate(time.Microsecond)) {
+		writeError(w, http.StatusConflict, ErrCodeJiraASAVersionConflict,
+			"Atlassian service account was modified concurrently; refresh and retry", nil)
+		return
+	}
+
+	next := *current
+	if req.Name != nil {
+		if requestedName != current.Name {
+			if other, err := s.store.GetJiraServiceAccountByName(ctx, requestedName); err == nil && other != nil && other.ID != current.ID {
+				writeError(w, http.StatusConflict, ErrCodeJiraASANameConflict,
+					fmt.Sprintf("Atlassian service account named %q already exists", requestedName),
+					map[string]interface{}{"field": "name"})
+				return
+			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+				slog.Error("Failed to re-check Jira service account name uniqueness under lock", "error", err)
+				writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to check Atlassian service account name", nil)
+				return
+			}
+		}
+		next.Name = requestedName
+	}
+	if oauthChanged {
+		next.ClientID = newClientID
+	}
 	if req.ClearMCPAPIKey {
 		next.MCPKeyPresent = false
 		next.MCPKeySetAt = nil
-		next.Status.MCPOK = nil
-		if !next.MCPReadKeyPresent && !mcpReadKeyProvided {
-			next.Status.MCPErrorCode = ""
-		}
 	} else if mcpKeyProvided {
-		probe := jc.ProbeMCP(ctx, newMCPKey)
-		ok := probe.OK
-		next.Status.MCPOK = &ok
-		if !ok && probe.ErrorCode != "" {
-			next.Status.MCPErrorCode = probe.ErrorCode
-		} else if ok && (next.Status.MCPReadOK == nil || *next.Status.MCPReadOK) {
-			next.Status.MCPErrorCode = ""
-		}
 		next.MCPKeyPresent = true
-		t := now
+		t := checkedAt
 		next.MCPKeySetAt = &t
 	}
-
 	if req.ClearMCPReadAPIKey {
 		next.MCPReadKeyPresent = false
 		next.MCPReadKeySetAt = nil
-		next.Status.MCPReadOK = nil
-		if !next.MCPKeyPresent {
-			next.Status.MCPErrorCode = ""
-		}
 	} else if mcpReadKeyProvided {
-		probe := jc.ProbeMCP(ctx, newMCPReadKey)
-		ok := probe.OK
-		next.Status.MCPReadOK = &ok
-		if !ok && probe.ErrorCode != "" {
-			if next.Status.MCPOK == nil || *next.Status.MCPOK {
-				next.Status.MCPErrorCode = probe.ErrorCode
-			}
-		} else if ok && (next.Status.MCPOK == nil || *next.Status.MCPOK) {
-			next.Status.MCPErrorCode = ""
-		}
 		next.MCPReadKeyPresent = true
-		t := now
+		t := checkedAt
 		next.MCPReadKeySetAt = &t
 	}
 
@@ -640,46 +815,68 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		userID = user.ID()
 	}
 
-	// Write/clear secrets before updating the row (§3.3).
+	// Snapshot prior secret values for any mutated fields so a mid-sequence
+	// secret failure or failed row commit can compensate back to a consistent
+	// state.
+	var writtenSnaps []jiraASASecretSnapshot
 	if clientSecretProvided {
-		if err := s.SetJiraASASecret(ctx, existing.ID, JiraASASecretFieldClientSecret, newClientSecret, userID); err != nil {
-			slog.Error("Failed to update Jira ASA client_secret", "asa_id", existing.ID, "error", err)
+		snap := s.snapshotJiraASASecret(ctx, current.ID, JiraASASecretFieldClientSecret)
+		if err := s.SetJiraASASecret(ctx, current.ID, JiraASASecretFieldClientSecret, newClientSecret, userID); err != nil {
+			slog.Error("Failed to update Jira ASA client_secret", "asa_id", current.ID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to store Atlassian service account credentials", nil)
 			return
 		}
+		writtenSnaps = append(writtenSnaps, snap)
 	}
 	if req.ClearMCPAPIKey {
-		if err := s.DeleteJiraASASecret(ctx, existing.ID, JiraASASecretFieldMCPAPIKey); err != nil {
-			slog.Error("Failed to clear Jira ASA mcp_api_key", "asa_id", existing.ID, "error", err)
+		snap := s.snapshotJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPAPIKey)
+		if err := s.DeleteJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPAPIKey); err != nil {
+			s.restoreJiraASASecrets(ctx, current.ID, userID, writtenSnaps)
+			slog.Error("Failed to clear Jira ASA mcp_api_key", "asa_id", current.ID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to clear MCP API key", nil)
 			return
 		}
+		writtenSnaps = append(writtenSnaps, snap)
 	} else if mcpKeyProvided {
-		if err := s.SetJiraASASecret(ctx, existing.ID, JiraASASecretFieldMCPAPIKey, newMCPKey, userID); err != nil {
-			slog.Error("Failed to update Jira ASA mcp_api_key", "asa_id", existing.ID, "error", err)
+		snap := s.snapshotJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPAPIKey)
+		if err := s.SetJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPAPIKey, newMCPKey, userID); err != nil {
+			s.restoreJiraASASecrets(ctx, current.ID, userID, writtenSnaps)
+			slog.Error("Failed to update Jira ASA mcp_api_key", "asa_id", current.ID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to store MCP API key", nil)
 			return
 		}
+		writtenSnaps = append(writtenSnaps, snap)
 	}
 	if req.ClearMCPReadAPIKey {
-		if err := s.DeleteJiraASASecret(ctx, existing.ID, JiraASASecretFieldMCPReadAPIKey); err != nil {
-			slog.Error("Failed to clear Jira ASA mcp_read_api_key", "asa_id", existing.ID, "error", err)
+		snap := s.snapshotJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPReadAPIKey)
+		if err := s.DeleteJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPReadAPIKey); err != nil {
+			s.restoreJiraASASecrets(ctx, current.ID, userID, writtenSnaps)
+			slog.Error("Failed to clear Jira ASA mcp_read_api_key", "asa_id", current.ID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to clear read-only MCP API key", nil)
 			return
 		}
+		writtenSnaps = append(writtenSnaps, snap)
 	} else if mcpReadKeyProvided {
-		if err := s.SetJiraASASecret(ctx, existing.ID, JiraASASecretFieldMCPReadAPIKey, newMCPReadKey, userID); err != nil {
-			slog.Error("Failed to update Jira ASA mcp_read_api_key", "asa_id", existing.ID, "error", err)
+		snap := s.snapshotJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPReadAPIKey)
+		if err := s.SetJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPReadAPIKey, newMCPReadKey, userID); err != nil {
+			s.restoreJiraASASecrets(ctx, current.ID, userID, writtenSnaps)
+			slog.Error("Failed to update Jira ASA mcp_read_api_key", "asa_id", current.ID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to store read-only MCP API key", nil)
 			return
 		}
+		writtenSnaps = append(writtenSnaps, snap)
 	}
 
+	// UpdateJiraServiceAccount writes only admin-owned configuration columns.
 	if err := s.store.UpdateJiraServiceAccount(ctx, &next, expectedUpdated); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			if len(writtenSnaps) > 0 {
+				_ = s.DeleteAllJiraASASecrets(ctx, current.ID)
+			}
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 			return
 		}
+		s.restoreJiraASASecrets(ctx, current.ID, userID, writtenSnaps)
 		if errors.Is(err, store.ErrVersionConflict) {
 			writeError(w, http.StatusConflict, ErrCodeJiraASAVersionConflict,
 				"Atlassian service account was modified concurrently; refresh and retry", nil)
@@ -697,21 +894,84 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 				map[string]interface{}{"field": "account_id"})
 			return
 		}
-		slog.Error("Failed to update Jira service account row", "asa_id", existing.ID, "error", err)
+		slog.Error("Failed to update Jira service account row", "asa_id", current.ID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to update Atlassian service account", nil)
 		return
 	}
 
-	s.InvalidateJiraASACache(existing.ID)
+	// Apply any status, display_name, or granted_scopes derived from OAuth
+	// verification or MCP key probes/clears through the monotonic checked_at
+	// status writer so concurrent status updates with a newer checked_at are
+	// never reverted. Rename-only updates skip this entirely.
+	statusMutated := oauthChanged || mcpKeyProvided || mcpReadKeyProvided || req.ClearMCPAPIKey || req.ClearMCPReadAPIKey
+	if statusMutated {
+		nextStatus := current.Status
+		if current.Status.MCPOK != nil {
+			v := *current.Status.MCPOK
+			nextStatus.MCPOK = &v
+		}
+		if current.Status.MCPReadOK != nil {
+			v := *current.Status.MCPReadOK
+			nextStatus.MCPReadOK = &v
+		}
+
+		var (
+			refreshedDisplayName *string
+			refreshedScopes      *[]string
+		)
+		if oauthChanged {
+			nextStatus.State = store.JiraASAStateOK
+			nextStatus.LastErrorCode = ""
+			dn := verifiedDisplayName
+			refreshedDisplayName = &dn
+			sc := append([]string(nil), verifiedScopes...)
+			refreshedScopes = &sc
+		}
+		if req.ClearMCPAPIKey {
+			nextStatus.MCPOK = nil
+		} else if mcpKeyProvided {
+			nextStatus.MCPOK = rwProbeOK
+		}
+		if req.ClearMCPReadAPIKey {
+			nextStatus.MCPReadOK = nil
+		} else if mcpReadKeyProvided {
+			nextStatus.MCPReadOK = roProbeOK
+		}
+		nextStatus.MCPErrorCode = recomputeJiraASAMCPErrorCode(
+			next.MCPKeyPresent, next.MCPReadKeyPresent,
+			nextStatus.MCPOK, nextStatus.MCPReadOK,
+			rwProbeErrCode, roProbeErrCode,
+			current.Status.MCPErrorCode,
+		)
+
+		statusUpdate := store.JiraServiceAccountStatusUpdate{
+			Status:        nextStatus,
+			CheckedAt:     checkedAt,
+			DisplayName:   refreshedDisplayName,
+			GrantedScopes: refreshedScopes,
+		}
+		if _, err := s.store.UpdateJiraServiceAccountStatus(ctx, current.ID, statusUpdate); err != nil {
+			slog.Warn("Failed to persist derived Jira ASA status after config update", "asa_id", current.ID, "error", err)
+		}
+	}
+
+	s.InvalidateJiraASACache(current.ID)
+
+	final, err := s.store.GetJiraServiceAccount(ctx, current.ID)
+	if err != nil {
+		slog.Error("Failed to reload Jira service account after update", "asa_id", current.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to reload Atlassian service account", nil)
+		return
+	}
 
 	slog.Info("Updated Jira Atlassian service account",
 		"user", userID,
-		"asa_id", next.ID,
-		"name", next.Name,
+		"asa_id", final.ID,
+		"name", final.Name,
 		"oauth_changed", oauthChanged,
 	)
 
-	writeJSON(w, http.StatusOK, toJiraServiceAccountResponse(&next))
+	writeJSON(w, http.StatusOK, toJiraServiceAccountResponse(final))
 }
 
 func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.Request) {
@@ -721,7 +981,7 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}
 	asaID := strings.TrimSpace(r.PathValue("id"))
 	if asaID == "" {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "service account id is required", nil)
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Atlassian service account id is required", nil)
 		return
 	}
 
@@ -738,9 +998,28 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	ctx := r.Context()
+	releaseLock, err := s.acquireJiraASAMutationLock(ctx, asaID)
+	if err != nil {
+		if errors.Is(err, errJiraASALockBusy) {
+			writeError(w, http.StatusConflict, ErrCodeJiraASAConcurrentUpdate,
+				"another update or deletion is in progress for this Atlassian service account; retry", nil)
+			return
+		}
+		slog.Error("Failed to acquire Jira ASA mutation lock for delete", "asa_id", asaID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to lock Atlassian service account for deletion", nil)
+		return
+	}
+	defer releaseLock()
+
 	existing, err := s.store.GetJiraServiceAccount(ctx, asaID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			// Idempotently sweep any residual hub-scoped secrets even when the
+			// row is already absent so no unreachable secret can remain.
+			if delErr := s.DeleteAllJiraASASecrets(ctx, asaID); delErr != nil {
+				slog.Warn("Failed to sweep residual Jira ASA secrets on missing row", "asa_id", asaID, "error", delErr)
+			}
+			s.InvalidateJiraASACache(asaID)
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 			return
 		}
@@ -752,8 +1031,18 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 	// TODO(jira-A3): Check jira_project_links referencing asaID. When links exist
 	// and !force, return 409 Conflict listing the assigned projects. When
 	// force==true, delete referencing links/bindings and the ASA row atomically
-	// inside a single transaction before removing hub-scoped secrets below.
+	// inside a single transaction after removing hub-scoped secrets below.
 	_ = force
+
+	// Delete hub-scoped secrets BEFORE removing the row so a transient secret
+	// backend failure leaves the row intact and a retried DELETE can complete
+	// cleanup cleanly.
+	if err := s.DeleteAllJiraASASecrets(ctx, asaID); err != nil {
+		slog.Error("Failed to delete Jira ASA secrets", "asa_id", asaID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to delete Atlassian service account secrets", nil)
+		return
+	}
+	s.InvalidateJiraASACache(asaID)
 
 	if err := s.store.DeleteJiraServiceAccount(ctx, asaID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -764,14 +1053,6 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to delete Atlassian service account", nil)
 		return
 	}
-
-	if err := s.DeleteAllJiraASASecrets(ctx, asaID); err != nil {
-		slog.Error("Failed to delete Jira ASA secrets after row removal", "asa_id", asaID, "error", err)
-		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to delete Atlassian service account secrets", nil)
-		return
-	}
-
-	s.InvalidateJiraASACache(asaID)
 
 	userID := ""
 	if user := GetUserIdentityFromContext(ctx); user != nil {
@@ -794,7 +1075,7 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}
 	asaID := strings.TrimSpace(r.PathValue("id"))
 	if asaID == "" {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "service account id is required", nil)
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Atlassian service account id is required", nil)
 		return
 	}
 
@@ -819,19 +1100,8 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 
 	s.InvalidateJiraASACache(asa.ID)
 
-	now := s.jiraNow().UTC().Truncate(time.Microsecond)
-	// Ensure checked_at strictly advances past any stored checked_at for an
-	// explicit admin-triggered verify (within microsecond resolution).
-	if asa.Status.CheckedAt != nil {
-		stored := asa.Status.CheckedAt.UTC().Truncate(time.Microsecond)
-		if !now.After(stored) {
-			now = stored.Add(time.Microsecond)
-		}
-	}
-
 	nextStatus := store.JiraServiceAccountStatus{
-		State:     store.JiraASAStateOK,
-		CheckedAt: &now,
+		State: store.JiraASAStateOK,
 	}
 	var refreshedDisplayName *string
 	var refreshedScopes *[]string
@@ -845,13 +1115,21 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 		minted, err := jc.MintToken(ctx, asa.ClientID, clientSecret, jiraapp.AccessLevelRegistration)
 		if err != nil {
 			code, _ := jiraAppSafeErrorCodeAndMessage(err)
-			nextStatus.State = store.JiraASAStateAuthFailed
+			if jiraapp.IsAuthFailure(err) {
+				nextStatus.State = store.JiraASAStateAuthFailed
+			} else {
+				nextStatus.State = store.JiraASAStateUnverified
+			}
 			nextStatus.LastErrorCode = code
 		} else {
 			myself, err := jc.GetMyself(ctx, cfg.CloudID, minted.AccessToken)
 			if err != nil {
 				code, _ := jiraAppSafeErrorCodeAndMessage(err)
-				nextStatus.State = store.JiraASAStateAuthFailed
+				if jiraapp.IsAuthFailure(err) {
+					nextStatus.State = store.JiraASAStateAuthFailed
+				} else {
+					nextStatus.State = store.JiraASAStateUnverified
+				}
 				nextStatus.LastErrorCode = code
 			} else if myself.AccountID != asa.AccountID {
 				// Never silently re-point the row to a different Atlassian account.
@@ -867,20 +1145,45 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	// Non-blocking Rovo MCP probes on stored keys (never exposes raw keys).
+	var (
+		rwPresent, roPresent           bool
+		rwProbeOK, roProbeOK           *bool
+		rwProbeErrCode, roProbeErrCode string
+	)
 	if probe, present := s.ProbeJiraASAMCPKey(ctx, asa.ID, JiraASASecretFieldMCPAPIKey); present {
+		rwPresent = true
 		ok := probe.OK
-		nextStatus.MCPOK = &ok
-		if !ok && probe.ErrorCode != "" {
-			nextStatus.MCPErrorCode = probe.ErrorCode
+		rwProbeOK = &ok
+		if !ok {
+			rwProbeErrCode = probe.ErrorCode
 		}
 	}
 	if probe, present := s.ProbeJiraASAMCPKey(ctx, asa.ID, JiraASASecretFieldMCPReadAPIKey); present {
+		roPresent = true
 		ok := probe.OK
-		nextStatus.MCPReadOK = &ok
-		if !ok && nextStatus.MCPErrorCode == "" && probe.ErrorCode != "" {
-			nextStatus.MCPErrorCode = probe.ErrorCode
+		roProbeOK = &ok
+		if !ok {
+			roProbeErrCode = probe.ErrorCode
 		}
 	}
+	nextStatus.MCPOK = rwProbeOK
+	nextStatus.MCPReadOK = roProbeOK
+	nextStatus.MCPErrorCode = recomputeJiraASAMCPErrorCode(
+		rwPresent, roPresent,
+		rwProbeOK, roProbeOK,
+		rwProbeErrCode, roProbeErrCode,
+		"",
+	)
+
+	// Capture checked_at after all external checks complete.
+	now := s.jiraNow().UTC().Truncate(time.Microsecond)
+	if asa.Status.CheckedAt != nil {
+		stored := asa.Status.CheckedAt.UTC().Truncate(time.Microsecond)
+		if !now.After(stored) {
+			now = stored.Add(time.Microsecond)
+		}
+	}
+	nextStatus.CheckedAt = &now
 
 	update := store.JiraServiceAccountStatusUpdate{
 		Status:        nextStatus,

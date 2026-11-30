@@ -100,6 +100,21 @@ func TestHubJiraServiceAccount_ListAndShow(t *testing.T) {
 	err := runHubJiraServiceAccountShow(context.Background(), svc, "missing", &out)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
+
+	// Show omits MCP Error Code when no present key is failing, and prints it when one is failing.
+	stale := sa
+	stale.Status.MCPErrorCode = "mcp_api_token_auth_disabled"
+	out.Reset()
+	printJiraServiceAccountDetail(&out, &stale)
+	assert.NotContains(t, out.String(), "MCP Error Code:", "must not print stale mcp_error_code when present keys are ok")
+
+	failing := sa
+	mcpFail := false
+	failing.Status.MCPOK = &mcpFail
+	failing.Status.MCPErrorCode = "mcp_api_token_auth_disabled"
+	out.Reset()
+	printJiraServiceAccountDetail(&out, &failing)
+	assert.Contains(t, out.String(), "MCP Error Code:   mcp_api_token_auth_disabled")
 }
 
 func TestHubJiraServiceAccount_AddReadsFilesAndStdinAndNeverPrintsSecrets(t *testing.T) {

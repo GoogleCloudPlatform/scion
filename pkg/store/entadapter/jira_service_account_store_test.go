@@ -165,11 +165,6 @@ func TestJiraServiceAccountStore_UniquenessConflicts(t *testing.T) {
 	sa2NameConflict.Name = "pool-one"
 	err = s.UpdateJiraServiceAccount(ctx, &sa2NameConflict, sa2.Updated)
 	assert.ErrorIs(t, err, store.ErrJiraServiceAccountNameConflict)
-
-	sa2AcctConflict := *sa2
-	sa2AcctConflict.AccountID = "acct-1"
-	err = s.UpdateJiraServiceAccount(ctx, &sa2AcctConflict, sa2.Updated)
-	assert.ErrorIs(t, err, store.ErrJiraServiceAccountAccountIDConflict)
 }
 
 func TestJiraServiceAccountStore_OptimisticConcurrency(t *testing.T) {
@@ -177,16 +172,27 @@ func TestJiraServiceAccountStore_OptimisticConcurrency(t *testing.T) {
 	s := NewCompositeStore(client)
 	ctx := context.Background()
 
+	t0 := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
 	sa := &store.JiraServiceAccount{
-		Name:      "pool-cas",
-		ClientID:  "cid-1",
-		AccountID: "acct-cas",
+		Name:          "pool-cas",
+		ClientID:      "cid-1",
+		AccountID:     "acct-cas",
+		DisplayName:   "Original Display",
+		GrantedScopes: []string{"read:jira-work"},
+		Status: store.JiraServiceAccountStatus{
+			State:     store.JiraASAStateOK,
+			CheckedAt: &t0,
+		},
 	}
 	require.NoError(t, s.CreateJiraServiceAccount(ctx, sa))
 	v1Updated := sa.Updated
 
-	// First update succeeds and advances Updated.
-	sa.DisplayName = "First Edit"
+	// First update succeeds, advances Updated, and leaves status/display_name/granted_scopes untouched.
+	sa.Name = "pool-cas-v2"
+	sa.ClientID = "cid-2"
+	sa.DisplayName = "Ignored Display"
+	sa.GrantedScopes = []string{"ignored:scope"}
+	sa.Status = store.JiraServiceAccountStatus{State: store.JiraASAStateAuthFailed}
 	sa.MCPKeyPresent = true
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	sa.MCPKeySetAt = &now
@@ -195,14 +201,20 @@ func TestJiraServiceAccountStore_OptimisticConcurrency(t *testing.T) {
 
 	// Stale update using v1Updated must fail with ErrVersionConflict.
 	stale := *sa
-	stale.DisplayName = "Stale Edit"
+	stale.Name = "pool-cas-stale"
 	err := s.UpdateJiraServiceAccount(ctx, &stale, v1Updated)
 	assert.ErrorIs(t, err, store.ErrVersionConflict)
 
-	// Confirm the row still holds "First Edit".
+	// Confirm the row holds the committed config edit and preserved status/display_name/granted_scopes.
 	got, err := s.GetJiraServiceAccount(ctx, sa.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "First Edit", got.DisplayName)
+	assert.Equal(t, "pool-cas-v2", got.Name)
+	assert.Equal(t, "cid-2", got.ClientID)
+	assert.Equal(t, "Original Display", got.DisplayName)
+	assert.Equal(t, []string{"read:jira-work"}, got.GrantedScopes)
+	assert.Equal(t, store.JiraASAStateOK, got.Status.State)
+	require.NotNil(t, got.Status.CheckedAt)
+	assert.True(t, got.Status.CheckedAt.Equal(t0))
 
 	// Clearing optional timestamps works with the current Updated.
 	got.MCPKeyPresent = false

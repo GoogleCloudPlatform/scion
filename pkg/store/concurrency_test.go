@@ -146,6 +146,7 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockTriggerOfflineQueue,
 		LockCommandRequestQuota,
 		LockUsageGroupEpisode,
+		LockJiraASAMutation,
 		testLockClassID,
 	}
 	for _, k := range classIDs {
@@ -259,6 +260,7 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockUploadQuota", LockUploadQuota},
 		{"LockUploadSessionSweep", LockUploadSessionSweep},
 		{"LockUsageGroupEpisode", LockUsageGroupEpisode},
+		{"LockJiraASAMutation", LockJiraASAMutation},
 	}
 
 	// --- Check 1: value uniqueness ---
