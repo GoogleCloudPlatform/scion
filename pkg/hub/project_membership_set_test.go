@@ -1035,13 +1035,13 @@ func TestSetMemberRoles_Escalation_TOCTOU_AuthoritySourceChangeRefused(t *testin
 	mmrSeedHubAdmin(t, f.store, f.owner.ID)
 
 	realStore := f.srv.membershipService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() {
 		for _, b := range mmrBindingsFor(t, realStore, "user", f.owner.ID, f.projectID) {
 			require.NoError(t, realStore.DeleteRoleBinding(ctx, b.ID))
 		}
 	}
-	f.srv.membershipService.store = sw
+	f.srv.membershipService.store = sw.asStore()
 	defer func() { f.srv.membershipService.store = realStore }()
 
 	svcCtx := mmrServiceCtx(f.owner.ID, f.owner.Email)
@@ -1085,7 +1085,7 @@ func TestSetMemberRoles_TOCTOU_PrincipalChangedBetweenPhases(t *testing.T) {
 	ctx := context.Background()
 
 	realStore := f.srv.membershipService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() {
 		_, err := realStore.CreateRoleBinding(ctx, &store.RoleBinding{
 			RoleDefinitionID: f.withinCeiling.ID,
@@ -1097,7 +1097,7 @@ func TestSetMemberRoles_TOCTOU_PrincipalChangedBetweenPhases(t *testing.T) {
 		})
 		require.NoError(t, err)
 	}
-	f.srv.membershipService.store = sw
+	f.srv.membershipService.store = sw.asStore()
 	defer func() { f.srv.membershipService.store = realStore }()
 
 	svcCtx := mmrServiceCtx(f.owner.ID, f.owner.Email)
@@ -1132,7 +1132,7 @@ func TestSetMemberRoles_TOCTOU_PrincipalChangedBetweenPhases_ExpectedRoleIDs(t *
 	ctx := context.Background()
 
 	realStore := f.srv.membershipService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() {
 		_, err := realStore.CreateRoleBinding(ctx, &store.RoleBinding{
 			RoleDefinitionID: f.withinCeiling.ID,
@@ -1144,7 +1144,7 @@ func TestSetMemberRoles_TOCTOU_PrincipalChangedBetweenPhases_ExpectedRoleIDs(t *
 		})
 		require.NoError(t, err)
 	}
-	f.srv.membershipService.store = sw
+	f.srv.membershipService.store = sw.asStore()
 	defer func() { f.srv.membershipService.store = realStore }()
 
 	expected := []string{f.memberRD.ID}
@@ -1198,14 +1198,14 @@ func TestSetMemberRoles_InTxRoleBindingGuard_CatchesDefinitionEditedBetweenPhase
 	}))
 
 	realStore := f.srv.membershipService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() {
 		edited := *editableRD
 		edited.Permissions = append(append([]string{}, editableRD.Permissions...), "role_binding.create")
 		_, err := realStore.UpdateRoleDefinition(ctx, &edited)
 		require.NoError(t, err)
 	}
-	f.srv.membershipService.store = sw
+	f.srv.membershipService.store = sw.asStore()
 	defer func() { f.srv.membershipService.store = realStore }()
 
 	svcCtx := mmrServiceCtx(f.owner.ID, f.owner.Email)
@@ -1252,9 +1252,9 @@ func TestSetMemberRoles_TOCTOU_HubAuthorityRevokedBetweenPhases(t *testing.T) {
 	require.NotEmpty(t, before, "fixture member must start with a binding to remove")
 
 	realStore := f.srv.membershipService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() { mmrDeleteSystemHubAdminBindings(t, realStore, hubAdminID) }
-	f.srv.membershipService.store = sw
+	f.srv.membershipService.store = sw.asStore()
 	defer func() { f.srv.membershipService.store = realStore }()
 
 	svcCtx := mmrServiceCtx(hubAdminID, hubAdminID+"@test.com")
@@ -1315,9 +1315,9 @@ func TestSetMemberRoles_TOCTOU_HubAuthorityRevokedBetweenPhases_Create(t *testin
 	before := roleDefIDs(mmrBindingsFor(t, f.store, "user", coOwnerID, f.projectID))
 
 	realStore := f.srv.membershipService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() { mmrDeleteSystemHubAdminBindings(t, realStore, hubAdminID) }
-	f.srv.membershipService.store = sw
+	f.srv.membershipService.store = sw.asStore()
 	defer func() { f.srv.membershipService.store = realStore }()
 
 	svcCtx := mmrServiceCtx(hubAdminID, hubAdminID+"@test.com")
@@ -1358,9 +1358,9 @@ func TestSetMemberRoles_TOCTOU_RoleDefinitionDeletedBetweenPhases(t *testing.T) 
 	}))
 
 	realStore := f.srv.membershipService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() { require.NoError(t, realStore.DeleteRoleDefinition(ctx, doomedRD.ID)) }
-	f.srv.membershipService.store = sw
+	f.srv.membershipService.store = sw.asStore()
 	defer func() { f.srv.membershipService.store = realStore }()
 
 	svcCtx := mmrServiceCtx(f.owner.ID, f.owner.Email)

@@ -429,8 +429,8 @@ func TestPutServerConfigDB_Layer1RoundTrip(t *testing.T) {
 				var audit *settingsAuditStore
 				var st store.Store
 				if sec.Name == "endpoints" {
-					audit = &settingsAuditStore{}
-					st = audit
+					audit = newSettingsAuditStore()
+					st = audit.asStore()
 				}
 				auditedURL := koanf == config.PublicURLKey || koanf == config.ContentURLKey
 				srv, fake, ops := newTestDBServerWithStore(t, st)
@@ -794,7 +794,7 @@ func TestPutServerConfigDB_AccessNoRowBaseFromSnapshot(t *testing.T) {
 		"image_registry":                "file.example.com",
 	})
 	ops := NewOperationalSettings(fake, fileK, emptyKoanf())
-	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: &settingsAuditStore{}}
+	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: newSettingsAuditStore().asStore()}
 	srv.SetOperationalSettings(ops)
 
 	rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"user_access_mode":"invite"},"hub":{"public_url":"https://hub.example.com"}}}`)
@@ -1383,7 +1383,7 @@ func TestSystemRegistry_UnchangedManagedRowNotRewritten(t *testing.T) {
 // env value into the written row.
 func TestPutServerConfigDB_EndpointsSeededRowEnvPinnedMonitoringURLNotCarried(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	srv, fake, ops := newTestDBServerWithStore(t, &settingsAuditStore{})
+	srv, fake, ops := newTestDBServerWithStore(t, newSettingsAuditStore().asStore())
 	ops.envOverrides = map[string]bool{config.MonitoringDashboardURLKey: true}
 	fake.seedWithOrigin("endpoints", json.RawMessage(`{"public_url":"https://old.example.com","monitoring_dashboard_url":"https://env.example.com/d"}`), "seeded")
 	_, err := ops.Refresh(context.Background())

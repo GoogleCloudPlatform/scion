@@ -87,7 +87,7 @@ func TestMonitoringDashboardURL_SaveAppliesLive(t *testing.T) {
 }
 
 func TestMonitoringDashboardURL_WriteSemantics(t *testing.T) {
-	srv, fakeStore, ops := newMonitoringDBServerWithStore(t, &settingsAuditStore{})
+	srv, fakeStore, ops := newMonitoringDBServerWithStore(t, newSettingsAuditStore().asStore())
 	rr := putMonitoringConfig(t, srv, ops, `{"server":{"hub":{"monitoring_dashboard_url":"`+testDashboardURL+`"}}}`)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 
@@ -180,7 +180,7 @@ func TestMonitoringDashboardURL_BootstrapAppliesAndIsKept(t *testing.T) {
 	ops := NewOperationalSettings(fakeStore, bootstrapK, emptyKoanf())
 	_, err := ops.Refresh(context.Background())
 	require.NoError(t, err)
-	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: &settingsAuditStore{}}
+	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: newSettingsAuditStore().asStore()}
 	srv.SetOperationalSettings(ops)
 	ops.server = srv
 	ApplySnapshot(srv, ops.Snapshot())
@@ -277,7 +277,7 @@ func TestMonitoringDashboardURL_EnvOverrideNotWrittenToRow(t *testing.T) {
 	ops := NewOperationalSettings(fakeStore, newFileKoanf(t, flat), newEnvKoanf(t, flat))
 	_, err := ops.Refresh(context.Background())
 	require.NoError(t, err)
-	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: &settingsAuditStore{}}
+	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: newSettingsAuditStore().asStore()}
 	srv.SetOperationalSettings(ops)
 	ops.server = srv
 

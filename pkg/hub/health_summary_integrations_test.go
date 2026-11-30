@@ -932,7 +932,7 @@ func TestHandleHealthSummary_StaleReplicaReportNotUsed(t *testing.T) {
 		},
 	}
 	srv, s, _, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *fakeClockHubInstanceStore {
-		return &fakeClockHubInstanceStore{Store: inner, rows: rows, now: now}
+		return newFakeClockHubInstanceStore(inner, rows, now, nil)
 	})
 	createHealthSummaryPluginRecord(t, s, "telegram")
 
@@ -962,7 +962,7 @@ func TestHandleHealthSummary_StaleReplicaReportNotUsed(t *testing.T) {
 // that says so, and the status does not change.
 func TestHandleHealthSummary_IntegrationsWhenRegistryReadFails(t *testing.T) {
 	srv, s, _, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *fakeClockHubInstanceStore {
-		return &fakeClockHubInstanceStore{Store: inner, err: errors.New("registry read failed")}
+		return newFakeClockHubInstanceStore(inner, nil, time.Time{}, errors.New("registry read failed"))
 	})
 	createHealthSummaryPluginRecord(t, s, "teams")
 

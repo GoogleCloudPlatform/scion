@@ -489,7 +489,7 @@ func TestChainEffectCeilingDevLocalHop(t *testing.T) {
 		f := newCeilingFixture(t, "dl-err")
 		a := f.agent(t, "dl-err", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, DevUserID, a.ID, ceilPrincip, provDevLocal)
-		_, err := f.authz(&getUserErrStore{Store: f.store, failID: DevUserID}, true, false).chainEffectCeiling(ctx, a)
+		_, err := f.authz(newGetUserErrStore(f.store, DevUserID), true, false).chainEffectCeiling(ctx, a)
 		require.Error(t, err)
 		assert.False(t, isStructuralProvenanceError(err))
 	})

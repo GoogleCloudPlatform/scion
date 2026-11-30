@@ -57,7 +57,7 @@ func TestHubInstanceState_FakeClockBoundary(t *testing.T) {
 // the store clock returned with the rows, not the serving replica's clock.
 func TestHandleHealthSummary_HubInstancesFakeClockStale(t *testing.T) {
 	srv, _, fake, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *fakeClockHubInstanceStore {
-		return &fakeClockHubInstanceStore{Store: inner, now: hubInstanceT0}
+		return newFakeClockHubInstanceStore(inner, nil, hubInstanceT0, nil)
 	})
 	fake.rows = []store.HubInstance{
 		{ID: srv.InstanceID(), Label: "hub-a", Version: "v1", Status: "healthy", StartedAt: hubInstanceT0.Add(-time.Hour), LastSeen: hubInstanceT0.Add(-44 * time.Second)},
@@ -90,7 +90,7 @@ func TestHandleHealthSummary_HubInstancesFakeClockStale(t *testing.T) {
 func TestHandleHealthSummary_HubInstancesSkewedStoreClock(t *testing.T) {
 	storeNow := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	srv, _, fake, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *fakeClockHubInstanceStore {
-		return &fakeClockHubInstanceStore{Store: inner, now: storeNow}
+		return newFakeClockHubInstanceStore(inner, nil, storeNow, nil)
 	})
 	fake.rows = []store.HubInstance{
 		{ID: srv.InstanceID(), Label: "hub-a", Version: "v1", Status: "healthy", StartedAt: storeNow.Add(-30 * time.Minute), LastSeen: storeNow.Add(-10 * time.Second)},
@@ -190,7 +190,7 @@ func TestHandleHealthSummary_HubInstancesTwoInstances(t *testing.T) {
 // keeps the store error out of the response.
 func TestHandleHealthSummary_HubInstancesNullWhenReadFails(t *testing.T) {
 	srv, _, _, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *fakeClockHubInstanceStore {
-		return &fakeClockHubInstanceStore{Store: inner, err: errors.New("registry read failed")}
+		return newFakeClockHubInstanceStore(inner, nil, time.Time{}, errors.New("registry read failed"))
 	})
 
 	rr := doRequest(t, srv, http.MethodGet, "/api/v1/admin/health/summary", nil)

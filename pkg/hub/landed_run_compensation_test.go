@@ -152,8 +152,8 @@ func TestLandedRunCompensation_RequestCancelled_StillCompensates(t *testing.T) {
 // counted as a failure and the caller gets a warning.
 func TestLandedRunCompensation_ReadFails_WarnsAndCounts(t *testing.T) {
 	f, c := newLandingFixture(t, "land-readfail")
-	fs := &failingGetStore{Store: f.store}
-	f.dispatcher = NewHTTPAgentDispatcherWithClient(fs, c, false, f.dispatcher.log)
+	fs := newFailingGetStore(f.store, false)
+	f.dispatcher = NewHTTPAgentDispatcherWithClient(fs.asStore(), c, false, f.dispatcher.log)
 	counters := compensationMetrics(t, f.dispatcher)
 	c.onLand = func() { fs.fail = true }
 	ctx, warns := withDispatchWarnings(context.Background())

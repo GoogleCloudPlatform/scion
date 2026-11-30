@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -116,43 +117,41 @@ func testServerWithStoreFault[W any](t *testing.T, wrap func(inner store.Store, 
 	return srv, s, wrapped, fault
 }
 
-// errProbeFault is returned by probeFaultStore while its switch is active.
+// errProbeFault is returned by newProbeFaultStore while its switch is active.
 var errProbeFault = errors.New("injected probe fault")
 
-// probeFaultStore is a minimal switch-gated wrapper used to pin the helper
-// semantics below.
-type probeFaultStore struct {
-	store.Store
-	fault *storeFaultSwitch
-}
-
-func (p *probeFaultStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if !p.fault.Active() {
-		return p.Store.GetUser(ctx, id)
+// newProbeFaultStore returns a minimal switch-gated HookStore used to pin the
+// store-fault helper semantics below.
+func newProbeFaultStore(inner store.Store, fault *storeFaultSwitch) *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnGetUser: func(_ context.Context, _ string) (*store.User, error) {
+			return nil, errProbeFault
+		},
 	}
-	return nil, errProbeFault
 }
 
-// faultProbeInnerStore answers GetUser without a database; any other method would
-// panic on the nil embedded store, which these tests never call.
-type faultProbeInnerStore struct {
-	store.Store
-}
-
-func (faultProbeInnerStore) GetUser(_ context.Context, id string) (*store.User, error) {
-	return &store.User{ID: id}, nil
+// newFaultProbeInnerStore answers GetUser without a database; any other method
+// would panic on the nil embedded store, which these tests never call.
+func newFaultProbeInnerStore() *hubstorefakes.HookStore {
+	return &hubstorefakes.HookStore{
+		OnGetUser: func(_ context.Context, id string) (*store.User, error) {
+			return &store.User{ID: id}, nil
+		},
+	}
 }
 
 // TestStoreFaultSwitch pins the switch semantics that wrappers rely on,
 // through the wrappers themselves. In particular a nil switch must stay
 // always-active: wrappers built without a switch depend on it to keep
 // failing unconditionally, e.g. the
-// srv.authConfig.CredentialStore = &erroringCredentialStore{...}
+// srv.authConfig.CredentialStore = newErroringCredentialStore(...)
 // assignments in agent_credential_status_test.go
 // (TestAgentAuthStoreErrorReturns503, TestAgentAuthNilCredentialNilErrorReturns503).
 func TestStoreFaultSwitch(t *testing.T) {
 	ctx := context.Background()
-	getUser := func(w *probeFaultStore) error {
+	getUser := func(w *hubstorefakes.HookStore) error {
 		t.Helper()
 		u, err := w.GetUser(ctx, "probe-user")
 		if err == nil && (u == nil || u.ID != "probe-user") {
@@ -161,28 +160,28 @@ func TestStoreFaultSwitch(t *testing.T) {
 		return err
 	}
 
-	switchless := &probeFaultStore{Store: faultProbeInnerStore{}}
+	switchless := newProbeFaultStore(newFaultProbeInnerStore(), nil)
 	if err := getUser(switchless); !errors.Is(err, errProbeFault) {
 		t.Fatalf("wrapper with nil switch: err = %v, want errProbeFault (nil switch must be always active)", err)
 	}
 
 	fault := &storeFaultSwitch{}
-	a := &probeFaultStore{Store: faultProbeInnerStore{}, fault: fault}
-	b := &probeFaultStore{Store: faultProbeInnerStore{}, fault: fault}
-	for name, w := range map[string]*probeFaultStore{"a": a, "b": b} {
+	a := newProbeFaultStore(newFaultProbeInnerStore(), fault)
+	b := newProbeFaultStore(newFaultProbeInnerStore(), fault)
+	for name, w := range map[string]*hubstorefakes.HookStore{"a": a, "b": b} {
 		if err := getUser(w); err != nil {
 			t.Fatalf("wrapper %s before Arm: err = %v, want delegation to the inner store", name, err)
 		}
 	}
 	fault.Arm()
 	fault.Arm() // idempotent
-	for name, w := range map[string]*probeFaultStore{"a": a, "b": b} {
+	for name, w := range map[string]*hubstorefakes.HookStore{"a": a, "b": b} {
 		if err := getUser(w); !errors.Is(err, errProbeFault) {
 			t.Fatalf("wrapper %s after Arm: err = %v, want errProbeFault (Arm must activate every wrapper sharing the switch)", name, err)
 		}
 	}
 
-	other := &probeFaultStore{Store: faultProbeInnerStore{}, fault: &storeFaultSwitch{}}
+	other := newProbeFaultStore(newFaultProbeInnerStore(), &storeFaultSwitch{})
 	if err := getUser(other); err != nil {
 		t.Fatalf("wrapper with a separate switch: err = %v, want delegation (switches must not be shared implicitly)", err)
 	}
@@ -192,13 +191,11 @@ func TestStoreFaultSwitch(t *testing.T) {
 // the returned wrapper is the one installed as srv.store, it delegates until
 // armed and fails afterwards, and the returned raw store bypasses it.
 func TestInstallStoreFault(t *testing.T) {
-	srv, s, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *probeFaultStore {
-		return &probeFaultStore{Store: inner, fault: f}
-	})
-	if got, ok := srv.store.(*probeFaultStore); !ok || got != wrapped {
+	srv, s, wrapped, fault := testServerWithStoreFault(t, newProbeFaultStore)
+	if got, ok := srv.store.(*hubstorefakes.HookStore); !ok || got != wrapped {
 		t.Fatalf("srv.store = %T (%p), want the returned wrapper %p", srv.store, srv.store, wrapped)
 	}
-	if wrapped.Store != s || wrapped.fault != fault {
+	if wrapped.Store != s || wrapped.Fault != fault {
 		t.Fatal("wrapper must wrap the raw store returned to the caller and share the returned switch")
 	}
 
@@ -228,9 +225,7 @@ func TestInstallStoreFault(t *testing.T) {
 	// installStoreFault on its own wraps whatever srv.store currently is.
 	srv2, _ := testServer(t)
 	before := srv2.store
-	w2, f2 := installStoreFault(t, srv2, func(inner store.Store, f *storeFaultSwitch) *probeFaultStore {
-		return &probeFaultStore{Store: inner, fault: f}
-	})
+	w2, f2 := installStoreFault(t, srv2, newProbeFaultStore)
 	if srv2.store != store.Store(w2) || w2.Store != before || f2 == nil || f2.Active() {
 		t.Fatal("installStoreFault must install a wrapper around the previous srv.store with a fresh, disarmed switch")
 	}

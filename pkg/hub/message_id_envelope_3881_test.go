@@ -299,9 +299,7 @@ func TestMessageID3881_AgentSenderDirect(t *testing.T) {
 // A broadcast recipient whose row could not be stored gets no message_id;
 // the other recipient's envelope names its stored row.
 func TestMessageID3881_BroadcastOmitsMessageIDWhenRowNotStored(t *testing.T) {
-	srv, s, failing, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *failCreateMessageForAgentStore {
-		return &failCreateMessageForAgentStore{Store: inner, fault: f}
-	})
+	srv, s, failing, fault := testServerWithStoreFault(t, newFailCreateMessageForAgentStore)
 	ctx := context.Background()
 	projectID := tid("msgid3881-bcast-project")
 	require.NoError(t, s.CreateProject(ctx, &store.Project{ID: projectID, Name: "msgid3881-bcast", Slug: "msgid3881-bcast"}))

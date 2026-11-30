@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -35,14 +36,26 @@ import (
 func authzSeesUserActive(t *testing.T, srv *Server, userID string) {
 	t.Helper()
 	require.NotNil(t, srv.authzService)
-	srv.authzService.store = &authzActiveUserView{Store: srv.authzService.store, userID: userID}
+	inner := srv.authzService.store
+	srv.authzService.store = &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			u, err := inner.GetUser(ctx, id)
+			if err != nil || u == nil || id != userID {
+				return u, err
+			}
+			active := *u
+			active.Status = store.UserStatusActive
+			return &active, nil
+		},
+	}
 	if srv.authConfig.UserStore != nil {
 		srv.authConfig.UserStore = &authActiveUserView{UserStore: srv.authConfig.UserStore, userID: userID}
 	}
 }
 
-// authActiveUserView is authzActiveUserView for the auth middleware's
-// store.UserStore.
+// authActiveUserView reports userID's users row with an active status for the
+// auth middleware's store.UserStore.
 type authActiveUserView struct {
 	store.UserStore
 	userID string
@@ -50,23 +63,6 @@ type authActiveUserView struct {
 
 func (v *authActiveUserView) GetUser(ctx context.Context, id string) (*store.User, error) {
 	u, err := v.UserStore.GetUser(ctx, id)
-	if err != nil || u == nil || id != v.userID {
-		return u, err
-	}
-	active := *u
-	active.Status = store.UserStatusActive
-	return &active, nil
-}
-
-// authzActiveUserView reports userID's users row with an active status
-// and passes every other call through unchanged.
-type authzActiveUserView struct {
-	store.Store
-	userID string
-}
-
-func (v *authzActiveUserView) GetUser(ctx context.Context, id string) (*store.User, error) {
-	u, err := v.Store.GetUser(ctx, id)
 	if err != nil || u == nil || id != v.userID {
 		return u, err
 	}

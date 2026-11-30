@@ -155,7 +155,7 @@ func TestHandleAgentMessage_R2_PersistFailureOnDeferredPathIsNot202(t *testing.T
 
 	// Swap in a store whose CreateMessage always fails, simulating a
 	// persistence failure for this specific request.
-	srv.store = &createMessageFailStore{Store: s}
+	srv.store = newCreateMessageFailStore(s)
 
 	body := map[string]interface{}{
 		"structured_message": &messages.StructuredMessage{

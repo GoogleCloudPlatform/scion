@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -73,10 +74,10 @@ func mintScopedUAT(t *testing.T, srv *Server, userID, projectID string, scopes [
 	return key
 }
 
-// noDBStore wraps a store.Store but does NOT expose DB(). This simulates
+// newNoDBStore wraps a store.Store without exposing DB(). This simulates
 // the case where the store doesn't support raw database access.
-type noDBStore struct {
-	store.Store
+func newNoDBStore(inner store.Store) store.Store {
+	return &hubstorefakes.HookStore{Store: inner}
 }
 
 func findRS1RepoRoot(t *testing.T) string {

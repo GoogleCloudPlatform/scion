@@ -488,8 +488,8 @@ func newExecuteAgentKeysFixtureWithFailingLookups(t *testing.T) (*agentKeysRoute
 	t.Helper()
 	f := newAgentKeysRouteFixture(t)
 	writeSpy := &agentKeysWriteSpyStore{Store: f.store}
-	lookupSpy := &agentKeysLookupSpyStore{Store: writeSpy, failLookups: true}
-	f.srv.store = lookupSpy
+	lookupSpy := newAgentKeysLookupSpyStore(writeSpy, true)
+	f.srv.store = lookupSpy.asStore()
 	f.srv.SetDispatcher(newFakeAgentKeysDispatcher())
 	events := &agentKeysEventSpy{}
 	f.srv.SetEventPublisher(events)

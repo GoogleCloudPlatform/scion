@@ -204,8 +204,8 @@ func TestSyncCreate_ProvisionOnly_DeleteClaimed_Answers409(t *testing.T) {
 func TestSyncCreate_ReReadFails_Answers201(t *testing.T) {
 	srv, s, project, client, broker := newRunBrokerServer(t)
 	pub := recordCreatedEvents(t, srv)
-	fs := &failingGetStore{Store: s}
-	srv.store = fs
+	fs := newFailingGetStore(s, false)
+	srv.store = fs.asStore()
 
 	var sent *RemoteCreateAgentRequest
 	client.answer = func(req *RemoteCreateAgentRequest) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {

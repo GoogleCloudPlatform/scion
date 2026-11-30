@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/require"
 )
@@ -86,17 +87,28 @@ func errorDetails(body map[string]interface{}) (string, map[string]interface{}) 
 	return code, details
 }
 
-// failRunningStatusStore fails the started-status write.
-type failRunningStatusStore struct {
-	store.Store
-	agentID string
-	fault   *storeFaultSwitch
+// newFailRunningStatusStore fails the started-status write for agentID once armed.
+func newFailRunningStatusStore(inner store.Store, agentID string, fault *storeFaultSwitch) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnUpdateAgentStatus: func(ctx context.Context, id string, u store.AgentStatusUpdate) error {
+			if id == agentID && u.ClearExit {
+				return errors.New("database is locked")
+			}
+			return inner.UpdateAgentStatus(ctx, id, u)
+		},
+	}
 }
 
-// claimRefusingStore refuses every start claim with err.
-type claimRefusingStore struct {
-	store.Store
-	err error
+// newClaimRefusingStore refuses every start claim with err.
+func newClaimRefusingStore(inner store.Store, err error) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnClaimAgentStart: func(context.Context, string, string, store.StartClaimKind, string, time.Duration) (store.StartClaim, error) {
+			return store.StartClaim{}, err
+		},
+	}
 }
 
 func (d *claimTestDispatcher) DispatchAgentStart(ctx context.Context, a *store.Agent, task string, resume bool) error {
@@ -116,15 +128,4 @@ func (d *stopHookDispatcher) DispatchAgentStop(ctx context.Context, a *store.Age
 		d.onStop(ctx, a)
 	}
 	return d.claimTestDispatcher.DispatchAgentStop(ctx, a)
-}
-
-func (s failRunningStatusStore) UpdateAgentStatus(ctx context.Context, id string, u store.AgentStatusUpdate) error {
-	if s.fault.Active() && id == s.agentID && u.ClearExit {
-		return errors.New("database is locked")
-	}
-	return s.Store.UpdateAgentStatus(ctx, id, u)
-}
-
-func (s claimRefusingStore) ClaimAgentStart(context.Context, string, string, store.StartClaimKind, string, time.Duration) (store.StartClaim, error) {
-	return store.StartClaim{}, s.err
 }

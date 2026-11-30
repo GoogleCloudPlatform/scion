@@ -958,7 +958,7 @@ func TestSchedStartClaimOutcomes(t *testing.T) {
 				f.srv.SetDispatcher(&createHookDispatcher{AgentDispatcher: f.srv.GetDispatcher(), after: tc.after(f, &run)})
 			}
 			if tc.claimErr != nil {
-				f.srv.store = claimRefusingStore{Store: f.srv.store, err: tc.claimErr}
+				f.srv.store = newClaimRefusingStore(f.srv.store, tc.claimErr)
 			}
 			slug := name + "-c"
 

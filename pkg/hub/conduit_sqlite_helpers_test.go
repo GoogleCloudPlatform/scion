@@ -47,6 +47,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport/ws"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	sconduit "github.com/GoogleCloudPlatform/scion/pkg/sciontool/conduit"
 	sciontoollog "github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -87,12 +88,43 @@ func newListenGapPublisher() *listenGapPublisher {
 
 // conduitFaultStore makes selected reads fail.
 type conduitFaultStore struct {
-	store.Store
+	hook             *hubstorefakes.HookStore
+	inner            store.Store
 	failGetAgent     atomic.Bool
 	getAgentOKCalls  atomic.Int32 // GetAgent calls that still succeed when failGetAgent is set
 	failGetUser      atomic.Bool
 	failBindingsList atomic.Bool
 }
+
+func newConduitFaultStore(inner store.Store) *conduitFaultStore {
+	s := &conduitFaultStore{inner: inner}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			if s.failGetAgent.Load() {
+				if s.getAgentOKCalls.Add(-1) < 0 {
+					return nil, errInjectedStoreFault
+				}
+			}
+			return inner.GetAgent(ctx, id)
+		},
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			if s.failGetUser.Load() {
+				return nil, errInjectedStoreFault
+			}
+			return inner.GetUser(ctx, id)
+		},
+		OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
+			if s.failBindingsList.Load() {
+				return nil, errInjectedStoreFault
+			}
+			return inner.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+		},
+	}
+	return s
+}
+
+func (s *conduitFaultStore) asStore() store.Store { return s.hook }
 
 // fakeBroker is a broker connected to srv's control channel through the
 // real upgrade path, so the hub runs its normal message loop for it.
@@ -620,29 +652,6 @@ func (m *metricWaiter) list() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.seen...)
-}
-
-func (s *conduitFaultStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if s.failGetAgent.Load() {
-		if s.getAgentOKCalls.Add(-1) < 0 {
-			return nil, errInjectedStoreFault
-		}
-	}
-	return s.Store.GetAgent(ctx, id)
-}
-
-func (s *conduitFaultStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if s.failGetUser.Load() {
-		return nil, errInjectedStoreFault
-	}
-	return s.Store.GetUser(ctx, id)
-}
-
-func (s *conduitFaultStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
-	if s.failBindingsList.Load() {
-		return nil, errInjectedStoreFault
-	}
-	return s.Store.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
 }
 
 // signedHeader returns the broker upgrade headers for path, signed with

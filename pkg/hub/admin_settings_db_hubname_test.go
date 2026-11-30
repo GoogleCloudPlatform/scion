@@ -48,7 +48,7 @@ func newHubNameDBServer(t *testing.T, bootstrapHubName string) (*Server, *fakeHu
 	_, err = ops.Refresh(context.Background())
 	require.NoError(t, err)
 
-	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: &settingsAuditStore{}}
+	srv := &Server{dbDriver: "postgres", maintenance: NewMaintenanceState(false, ""), store: newSettingsAuditStore().asStore()}
 	srv.SetOperationalSettings(ops)
 	return srv, fakeStore, ops
 }

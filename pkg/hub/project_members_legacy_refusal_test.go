@@ -155,9 +155,9 @@ func TestUpdateMember_LegacyPATCH_NoProjectRoleUnderLockRefusal(t *testing.T) {
 	require.Len(t, before, 1)
 
 	realStore := f.srv.membershipService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() { mmrDeleteSystemHubAdminBindings(t, realStore, hubAdminID) }
-	f.srv.membershipService.store = sw
+	f.srv.membershipService.store = sw.asStore()
 	defer func() { f.srv.membershipService.store = realStore }()
 
 	_, decision := f.srv.membershipService.UpdateMemberRole(mmrServiceCtx(hubAdminID, hubAdminID+"@test.com"), MembershipRequest{
@@ -221,9 +221,9 @@ func TestAddMember_LegacyPOST_NoProjectRoleUnderLockRefusal(t *testing.T) {
 	target := grpUser(t, f.store, t.Name()+"-target", "Target")
 
 	realStore := f.srv.membershipService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() { mmrDeleteSystemSuperAdminBindings(t, realStore, superID) }
-	f.srv.membershipService.store = sw
+	f.srv.membershipService.store = sw.asStore()
 	defer func() { f.srv.membershipService.store = realStore }()
 
 	_, decision := f.srv.membershipService.AddMember(mmrServiceCtx(superID, superID+"@test.com"), MembershipRequest{

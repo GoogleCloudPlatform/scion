@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -287,8 +288,15 @@ func builtInRoleRevision(t *testing.T, name string) int {
 	return 0
 }
 
-// mintAssignErrStore fails the assignment lookup.
-type mintAssignErrStore struct{ store.Store }
+// newMintAssignErrStore fails the assignment lookup.
+func newMintAssignErrStore(inner store.Store) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetActiveAgentServiceAccountAssignments: func(context.Context, string) ([]store.AgentServiceAccountAssignment, error) {
+			return nil, errSPCInjected
+		},
+	}
+}
 
 func activeAssignments(t *testing.T, s store.Store, agentID string) []store.AgentServiceAccountAssignment {
 	t.Helper()
@@ -447,19 +455,65 @@ func assertParentCeilingAllowed(t *testing.T, d ParentCeilingDecision) {
 	assert.Empty(t, d.DenyCause)
 }
 
-// spcTwoRowsStore reports two active assignments for every agent.
-type spcTwoRowsStore struct {
-	store.Store
+// newSPCTwoRowsStore reports two active assignments for every agent.
+func newSPCTwoRowsStore(inner store.Store) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetActiveAgentServiceAccountAssignments: func(ctx context.Context, agentID string) ([]store.AgentServiceAccountAssignment, error) {
+			rows, err := inner.GetActiveAgentServiceAccountAssignments(ctx, agentID)
+			if err != nil || len(rows) == 0 {
+				return rows, err
+			}
+			return append(rows, rows[0]), nil
+		},
+	}
 }
 
 // spcFaultStore fails one lookup.
 type spcFaultStore struct {
-	store.Store
+	Store    store.Store
 	agentID  string // GetAgent of this ID fails
 	assign   bool   // GetActiveAgentServiceAccountAssignments fails
 	sa       bool   // GetGCPServiceAccount fails
 	userID   string // GetUser of this ID fails
 	bindings bool   // ListRoleBindingsForPrincipals fails
+}
+
+func (s *spcFaultStore) asStore() store.Store {
+	inner := s.Store
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			if s.agentID != "" && id == s.agentID {
+				return nil, errSPCInjected
+			}
+			return inner.GetAgent(ctx, id)
+		},
+		OnGetActiveAgentServiceAccountAssignments: func(ctx context.Context, agentID string) ([]store.AgentServiceAccountAssignment, error) {
+			if s.assign {
+				return nil, errSPCInjected
+			}
+			return inner.GetActiveAgentServiceAccountAssignments(ctx, agentID)
+		},
+		OnGetGCPServiceAccount: func(ctx context.Context, id string) (*store.GCPServiceAccount, error) {
+			if s.sa {
+				return nil, errSPCInjected
+			}
+			return inner.GetGCPServiceAccount(ctx, id)
+		},
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			if s.userID != "" && id == s.userID {
+				return nil, errSPCInjected
+			}
+			return inner.GetUser(ctx, id)
+		},
+		OnListRoleBindingsForPrincipals: func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error) {
+			if s.bindings {
+				return nil, errSPCInjected
+			}
+			return inner.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
+		},
+	}
 }
 
 var errSPCInjected = errors.New("injected store fault")
@@ -473,10 +527,6 @@ type hubScopedAssignFixture struct {
 	member  *store.User // plain hub member, not project owner
 	admin   *store.User // hub admin
 	project *store.Project
-}
-
-func (s *mintAssignErrStore) GetActiveAgentServiceAccountAssignments(context.Context, string) ([]store.AgentServiceAccountAssignment, error) {
-	return nil, errSPCInjected
 }
 
 // assignModeAgent stores an agent in the fixture project whose applied GCP
@@ -543,47 +593,4 @@ func (f *spcFixture) setAppliedSA(t *testing.T, saID string) {
 	agent := mustGetAgent(t, f.s, f.agent.ID)
 	agent.AppliedConfig.GCPIdentity.ServiceAccountID = saID
 	require.NoError(t, f.s.UpdateAgent(context.Background(), agent))
-}
-
-func (s *spcTwoRowsStore) GetActiveAgentServiceAccountAssignments(ctx context.Context, agentID string) ([]store.AgentServiceAccountAssignment, error) {
-	rows, err := s.Store.GetActiveAgentServiceAccountAssignments(ctx, agentID)
-	if err != nil || len(rows) == 0 {
-		return rows, err
-	}
-	return append(rows, rows[0]), nil
-}
-
-func (s *spcFaultStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if s.agentID != "" && id == s.agentID {
-		return nil, errSPCInjected
-	}
-	return s.Store.GetAgent(ctx, id)
-}
-
-func (s *spcFaultStore) GetActiveAgentServiceAccountAssignments(ctx context.Context, agentID string) ([]store.AgentServiceAccountAssignment, error) {
-	if s.assign {
-		return nil, errSPCInjected
-	}
-	return s.Store.GetActiveAgentServiceAccountAssignments(ctx, agentID)
-}
-
-func (s *spcFaultStore) GetGCPServiceAccount(ctx context.Context, id string) (*store.GCPServiceAccount, error) {
-	if s.sa {
-		return nil, errSPCInjected
-	}
-	return s.Store.GetGCPServiceAccount(ctx, id)
-}
-
-func (s *spcFaultStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if s.userID != "" && id == s.userID {
-		return nil, errSPCInjected
-	}
-	return s.Store.GetUser(ctx, id)
-}
-
-func (s *spcFaultStore) ListRoleBindingsForPrincipals(ctx context.Context, principals []store.PrincipalRef, scopeTypes []string, scopeIDs []string) ([]*store.RoleBinding, error) {
-	if s.bindings {
-		return nil, errSPCInjected
-	}
-	return s.Store.ListRoleBindingsForPrincipals(ctx, principals, scopeTypes, scopeIDs)
 }

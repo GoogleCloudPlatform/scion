@@ -394,7 +394,7 @@ func TestNewFailureStopsBackgroundGoroutines(t *testing.T) {
 	_ = ok.Shutdown(context.Background())
 
 	before = liveGoroutines()
-	if _, err := New(cfg, &noDBStore{Store: s}); err == nil {
+	if _, err := New(cfg, newNoDBStore(s)); err == nil {
 		t.Fatal("New on a store without DB() succeeded; want the fail-closed D4 error")
 	}
 	deadline := time.Now().Add(5 * time.Second)

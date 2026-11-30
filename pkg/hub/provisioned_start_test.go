@@ -159,8 +159,8 @@ func TestProvisionedStart_StartedButStatusWriteFailedKeepsIntent(t *testing.T) {
 	a := f.addAgent("started-unrecorded", "created", "")
 	// The fixture and addAgent only write through the raw store, before any
 	// audited setup.
-	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) failRunningStatusStore {
-		return failRunningStatusStore{Store: inner, agentID: a.ID, fault: sw}
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) store.Store {
+		return newFailRunningStatusStore(inner, a.ID, sw)
 	})
 	_, err := f.s.SetRunIntent(context.Background(), a.ID, store.RunIntentStopped)
 	require.NoError(t, err)

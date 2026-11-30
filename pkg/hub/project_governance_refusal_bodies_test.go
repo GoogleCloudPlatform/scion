@@ -63,9 +63,9 @@ func pinRefusal(t *testing.T, gotStatus int, gotBody string, wantStatus int, wan
 func pinSwapMembershipStore(t *testing.T, f *mmrFixture, swap func(s store.Store)) *mmrAuthoritySwapStore {
 	t.Helper()
 	realStore := f.srv.membershipService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() { swap(realStore) }
-	f.srv.membershipService.store = sw
+	f.srv.membershipService.store = sw.asStore()
 	t.Cleanup(func() { f.srv.membershipService.store = realStore })
 	return sw
 }
@@ -74,9 +74,9 @@ func pinSwapMembershipStore(t *testing.T, f *mmrFixture, swap func(s store.Store
 func pinSwapDeletionStore(t *testing.T, f *mmrFixture, swap func(s store.Store)) *mmrAuthoritySwapStore {
 	t.Helper()
 	realStore := f.srv.deletionService.store
-	sw := &mmrAuthoritySwapStore{Store: realStore}
+	sw := newMMRAuthoritySwapStore(realStore)
 	sw.swap = func() { swap(realStore) }
-	f.srv.deletionService.store = sw
+	f.srv.deletionService.store = sw.asStore()
 	t.Cleanup(func() { f.srv.deletionService.store = realStore })
 	return sw
 }

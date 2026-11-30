@@ -317,7 +317,7 @@ func TestPortView_PortLinkUnchanged(t *testing.T) {
 		// s.store, which fails here, so no page link is created and the
 		// port link serves the page.
 		fs, _ := installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *conduitFaultStore {
-			return &conduitFaultStore{Store: inner}
+			return newConduitFaultStore(inner)
 		})
 		// The wrapper stays installed for the later subtests and passes
 		// every call through once the fault is off.

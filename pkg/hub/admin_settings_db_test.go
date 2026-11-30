@@ -2492,7 +2492,7 @@ func TestPutServerConfigDB_ExplicitEmptyNotificationChannels_ClearsField(t *test
 
 func TestPutServerConfigDB_ExplicitEmptyPublicURL_ClearsField(t *testing.T) {
 	// N6: Explicitly sending public_url as "" should clear it.
-	srv, fakeStore, ops := newTestDBServerWithStore(t, &settingsAuditStore{})
+	srv, fakeStore, ops := newTestDBServerWithStore(t, newSettingsAuditStore().asStore())
 
 	fakeStore.seed("endpoints", json.RawMessage(`{"public_url":"https://old.url","image_registry":"registry.test"}`))
 	_, _ = ops.Refresh(context.Background())

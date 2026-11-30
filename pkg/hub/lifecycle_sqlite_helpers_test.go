@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetryemit"
 	"github.com/stretchr/testify/require"
@@ -166,9 +167,26 @@ func calledFrom(suffix string) bool {
 // failReloadStore fails settleLifecycleWrite's reload of the row with a
 // database error that is not store.ErrNotFound.
 type failReloadStore struct {
-	store.Store
+	hook         *hubstorefakes.HookStore
 	failedReload atomic.Bool
 }
+
+func newFailReloadStore(inner store.Store) *failReloadStore {
+	p := &failReloadStore{}
+	p.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetAgent: func(ctx context.Context, id string) (*store.Agent, error) {
+			if calledFrom(".(*Server).settleLifecycleWrite") {
+				p.failedReload.Store(true)
+				return nil, errors.New("db unavailable")
+			}
+			return inner.GetAgent(ctx, id)
+		},
+	}
+	return p
+}
+
+func (p *failReloadStore) asStore() store.Store { return p.hook }
 
 func (m *mockTokenGenerator) GenerateAccessToken(_ context.Context, _ string, _ []string) (*GCPAccessToken, error) {
 	m.mu.Lock()
@@ -194,14 +212,6 @@ func (m *mockTokenGenerator) VerifyImpersonation(_ context.Context, _ string) er
 
 func (m *mockTokenGenerator) ServiceAccountEmail() string {
 	return m.email
-}
-
-func (p *failReloadStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if calledFrom(".(*Server).settleLifecycleWrite") {
-		p.failedReload.Store(true)
-		return nil, errors.New("db unavailable")
-	}
-	return p.Store.GetAgent(ctx, id)
 }
 
 type capturingAuditLogger struct {

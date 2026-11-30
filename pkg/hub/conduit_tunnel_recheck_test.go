@@ -286,7 +286,7 @@ func TestConduitTunnelRecheck_StoreFaultDefers(t *testing.T) {
 			var fs *conduitFaultStore
 			f := newRecheckFixture(t, nil, 60*time.Second, func(f *recheckFixture) {
 				fs, _ = installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *conduitFaultStore {
-					return &conduitFaultStore{Store: inner}
+					return newConduitFaultStore(inner)
 				})
 			})
 			w := f.openTunnel(t, f.u1, grant.StreamKindSSH, 2)
@@ -347,7 +347,7 @@ func TestConduitTunnelRecheck_TunnelActionFaultDefers(t *testing.T) {
 		var fs *conduitFaultStore
 		f := newRecheckFixture(t, nil, -1, func(f *recheckFixture) {
 			fs, _ = installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *conduitFaultStore {
-				return &conduitFaultStore{Store: inner}
+				return newConduitFaultStore(inner)
 			})
 		})
 		w := f.openTunnel(t, f.u1, grant.StreamKindSSH, 2)

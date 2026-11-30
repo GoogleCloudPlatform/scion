@@ -313,7 +313,7 @@ func TestSAParentCeiling_UnrecordedAssignmentDenies(t *testing.T) {
 func TestSAParentCeiling_TwoActiveAssignmentsDenies(t *testing.T) {
 	f := newSPCFixture(t)
 	f.record(t, nil)
-	d := f.authzOver(&spcTwoRowsStore{Store: f.s}).EvaluateServiceAccountParentCeiling(context.Background(), f.agent.ID, f.sa.ID)
+	d := f.authzOver(newSPCTwoRowsStore(f.s)).EvaluateServiceAccountParentCeiling(context.Background(), f.agent.ID, f.sa.ID)
 	assertParentCeilingDenied(t, d, DenyCauseCeilingProvenanceAmbiguous)
 }
 
@@ -703,7 +703,7 @@ func TestSAParentCeiling_HubScopeRuleGuardCatchesCopies(t *testing.T) {
 func spcEvalOver(t *testing.T, f *spcFixture, fault *spcFaultStore) ParentCeilingDecision {
 	t.Helper()
 	fault.Store = f.s
-	return f.authzOver(fault).EvaluateServiceAccountParentCeiling(context.Background(), f.agent.ID, f.sa.ID)
+	return f.authzOver(fault.asStore()).EvaluateServiceAccountParentCeiling(context.Background(), f.agent.ID, f.sa.ID)
 }
 
 func TestSAParentCeiling_AgentLookupErrorDenies(t *testing.T) {

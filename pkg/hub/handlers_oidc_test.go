@@ -729,9 +729,7 @@ func TestHandleAgentIdentityToken_DelegationStanding(t *testing.T) {
 	})
 
 	t.Run("standing lookup fault fails closed with 500", func(t *testing.T) {
-		f, _, fault := newMSFixtureWithStoreFault(t, "oidc-fault", func(inner store.Store, sw *storeFaultSwitch) *probeFaultStore {
-			return &probeFaultStore{Store: inner, fault: sw}
-		})
+		f, _, fault := newMSFixtureWithStoreFault(t, "oidc-fault", newProbeFaultStore)
 		installTestOIDCKeyManager(t, f.srv)
 		f.srv.oidcTokenLifetime = 15 * time.Minute
 

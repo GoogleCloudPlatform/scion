@@ -104,8 +104,8 @@ func TestAgentActionKeysRoute_ProjectScoped_CrossProjectNoLookup(t *testing.T) {
 	f := newAgentKeysRouteFixture(t)
 	token := f.agentToken(t, tid("agentkeys-route-caller-p1"), f.projectA.ID, ScopeAgentLifecycle)
 
-	spy := &agentKeysLookupSpyStore{Store: f.store}
-	f.srv.store = spy
+	spy := newAgentKeysLookupSpyStore(f.store, false)
+	f.srv.store = spy.asStore()
 
 	existing := doRequestWithAgentToken(t, f.srv, http.MethodPost,
 		"/api/v1/projects/"+f.projectB.ID+"/agents/"+f.agentInB.Slug+"/keys", validKeysBody, token)
@@ -156,8 +156,8 @@ func TestAgentActionKeysRoute_ProjectScoped_ProjectResolutionGate(t *testing.T) 
 	f := newAgentKeysRouteFixture(t)
 	agentCallerToken := f.agentToken(t, tid("agentkeys-route-caller-projgate"), f.projectA.ID, ScopeAgentLifecycle)
 
-	spy := &agentKeysLookupSpyStore{Store: f.store}
-	f.srv.store = spy
+	spy := newAgentKeysLookupSpyStore(f.store, false)
+	f.srv.store = spy.asStore()
 
 	unresolvableProjectSegments := map[string]string{
 		"AK-21e: nonexistent project UUID": tid("agentkeys-route-nonexistent-project"),
@@ -253,8 +253,8 @@ func TestAgentActionKeysRoute_ProjectScoped_StoreErrorIsNotA404(t *testing.T) {
 	f := newAgentKeysRouteFixture(t)
 	token := f.agentToken(t, tid("agentkeys-route-caller-p3"), f.projectA.ID, ScopeAgentLifecycle)
 
-	spy := &agentKeysLookupSpyStore{Store: f.store, failLookups: true}
-	f.srv.store = spy
+	spy := newAgentKeysLookupSpyStore(f.store, true)
+	f.srv.store = spy.asStore()
 
 	rec := doRequestWithAgentToken(t, f.srv, http.MethodPost,
 		"/api/v1/projects/"+f.projectA.ID+"/agents/"+f.agentInA.Slug+"/keys", validKeysBody, token)
@@ -269,8 +269,8 @@ func TestAgentActionKeysRoute_TopLevel_StoreErrorIsNotA404(t *testing.T) {
 	f := newAgentKeysRouteFixture(t)
 	token := f.agentToken(t, tid("agentkeys-route-caller-t3"), f.projectA.ID, ScopeAgentLifecycle)
 
-	spy := &agentKeysLookupSpyStore{Store: f.store, failLookups: true}
-	f.srv.store = spy
+	spy := newAgentKeysLookupSpyStore(f.store, true)
+	f.srv.store = spy.asStore()
 
 	rec := doRequestWithAgentToken(t, f.srv, http.MethodPost,
 		"/api/v1/agents/"+f.agentInA.ID+"/keys", validKeysBody, token)
@@ -557,8 +557,8 @@ func TestAgentActionKeysRoute_ExpiredAgentToken_NeverReachesTheGate(t *testing.T
 func newValidationOrderingFixture(t *testing.T) (*agentKeysRouteFixture, *agentKeysLookupSpyStore, *fakeAgentKeysDispatcher) {
 	t.Helper()
 	f := newAgentKeysRouteFixture(t)
-	spy := &agentKeysLookupSpyStore{Store: f.store}
-	f.srv.store = spy
+	spy := newAgentKeysLookupSpyStore(f.store, false)
+	f.srv.store = spy.asStore()
 	d := newFakeAgentKeysDispatcher()
 	f.srv.SetDispatcher(d)
 	return f, spy, d

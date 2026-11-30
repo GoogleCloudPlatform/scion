@@ -460,7 +460,7 @@ func newHoldE2EFixture(t *testing.T) *holdE2EFixture {
 	pf := newPTYConduitFixtureServer(t, func(srv *Server) {
 		srvPtr.Store(srv)
 		fs, _ = installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) *conduitFaultStore {
-			return &conduitFaultStore{Store: inner}
+			return newConduitFaultStore(inner)
 		})
 		if srv.authzService != nil {
 			srv.authzService.store = fs

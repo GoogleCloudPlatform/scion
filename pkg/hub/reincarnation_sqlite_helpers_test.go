@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,10 +68,26 @@ func rev2MentionSetup(t *testing.T) (*Server, store.Store, *store.Agent, *store.
 // primary's own persist check (:1496-1500, per p2a-r3 review) before the
 // secondary loop is ever reached.
 type failCreateMessageForAgentStore struct {
-	store.Store
-	fault   *storeFaultSwitch // nil: always active
+	hook    *hubstorefakes.HookStore
 	agentID string
 }
+
+func newFailCreateMessageForAgentStore(inner store.Store, fault *storeFaultSwitch) *failCreateMessageForAgentStore {
+	s := &failCreateMessageForAgentStore{}
+	s.hook = &hubstorefakes.HookStore{
+		Store: inner,
+		Fault: fault,
+		OnCreateMessage: func(ctx context.Context, msg *store.Message) error {
+			if msg.AgentID == s.agentID {
+				return errors.New("injected CreateMessage failure for target agent")
+			}
+			return inner.CreateMessage(ctx, msg)
+		},
+	}
+	return s
+}
+
+func (s *failCreateMessageForAgentStore) asStore() store.Store { return s.hook }
 
 // assertBothParticipants asserts that conversationID has exactly the two
 // named principals as active participants (order-independent), and that
@@ -110,25 +127,18 @@ func assertBothParticipants(t *testing.T, s store.Store, conversationID string, 
 	}
 }
 
-// getUserErrStore wraps a real store and makes GetUser return a non-NotFound
+// newGetUserErrStore wraps a real store and makes GetUser return a non-NotFound
 // error for one specific ID, simulating a transient store failure during
 // peer resolution — distinct from a ghost ID, which returns store.ErrNotFound
 // and is already covered by the shapes above.
-type getUserErrStore struct {
-	store.Store
-	failID string
-}
-
-func (s *failCreateMessageForAgentStore) CreateMessage(ctx context.Context, msg *store.Message) error {
-	if s.fault.Active() && msg.AgentID == s.agentID {
-		return errors.New("injected CreateMessage failure for target agent")
+func newGetUserErrStore(inner store.Store, failID string) store.Store {
+	return &hubstorefakes.HookStore{
+		Store: inner,
+		OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+			if id == failID {
+				return nil, errors.New("injected store error")
+			}
+			return inner.GetUser(ctx, id)
+		},
 	}
-	return s.Store.CreateMessage(ctx, msg)
-}
-
-func (s *getUserErrStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if id == s.failID {
-		return nil, errors.New("injected store error")
-	}
-	return s.Store.GetUser(ctx, id)
 }
