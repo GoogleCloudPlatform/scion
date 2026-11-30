@@ -300,7 +300,9 @@ func TestHubRollupSource_SessionsNeverSumsAcrossBuckets(t *testing.T) {
 
 	dbNow, err := cs.DBNow(ctx)
 	require.NoError(t, err)
-	day2TS := dbNow.Add(-2 * time.Hour).Truncate(time.Minute)
+	// Anchor to noon UTC on the previous two days so day1TS.Add(time.Hour)
+	// never spills across UTC midnight onto day2TS (e.g. during 01:00-01:59Z).
+	day2TS := dbNow.UTC().Truncate(24 * time.Hour).Add(-12 * time.Hour)
 	day1TS := day2TS.Add(-24 * time.Hour)
 
 	u1 := &store.User{ID: uuid.NewString(), Email: "dash-sess@example.com", DisplayName: "U1", Role: "member", Status: "active"}
@@ -696,13 +698,24 @@ func TestMetricsDashboard_SourceSelectionMatrix(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, doGET("/api/v1/metrics/?view=summary&groupBy=user").Code)
 }
 
-type sessionFailStore struct {
+type rollupTestStore struct {
 	store.Store
-	err error
+	sessionErr error
+	fixedNow   *time.Time
 }
 
-func (s *sessionFailStore) CountSessionMetrics(_ context.Context, _ store.SessionMetricsCountQuery) (*store.SessionMetricsCountResult, error) {
-	return nil, s.err
+func (s *rollupTestStore) CountSessionMetrics(ctx context.Context, q store.SessionMetricsCountQuery) (*store.SessionMetricsCountResult, error) {
+	if s.sessionErr != nil {
+		return nil, s.sessionErr
+	}
+	return s.Store.CountSessionMetrics(ctx, q)
+}
+
+func (s *rollupTestStore) DBNow(ctx context.Context) (time.Time, error) {
+	if s.fixedNow != nil {
+		return *s.fixedNow, nil
+	}
+	return s.Store.DBNow(ctx)
 }
 
 // TestHubRollupSource_TruncationDegradesAndDropsBoundaryDay pins R1 and O1:
@@ -879,7 +892,7 @@ func TestHubRollupSource_SessionQueryFailureEmitsNullAndPartialFailure(t *testin
 	proj := &store.Project{ID: uuid.NewString(), Name: "dash-o3", Slug: "dash-o3-" + uuid.NewString()[:8]}
 	require.NoError(t, cs.CreateProject(ctx, proj))
 
-	faulty := &sessionFailStore{Store: cs, err: errors.New("session db down")}
+	faulty := &rollupTestStore{Store: cs, sessionErr: errors.New("session db down")}
 	src := NewHubRollupSource(faulty)
 
 	sum, err := src.QuerySummary(ctx, 7, WithProjectID(proj.ID))
@@ -974,14 +987,53 @@ func TestHubRollupSource_SessionsMeasurementMatchesSummary(t *testing.T) {
 //   - Legacy-style all-NULL cache_write (100/50/NULL) computes true upper-bound
 //     50/150 with cacheHitRatePartial=true.
 func TestHubRollupSource_PartialCacheHitRateProbe(t *testing.T) {
+	runPartialCacheHitRateProbe(t, nil)
+}
+
+func TestHubRollupSource_PartialCacheHitRateProbe_ClockBoundaries(t *testing.T) {
+	// Exercise UTC clock boundaries that previously failed or could break the
+	// rolling 24h QueryProjectSummary window:
+	//   - 01:59:42Z: dbNow-2h is 23:59:42Z; truncating to the minute made +1m
+	//     cross UTC midnight into a second daily bucket (ptone/scion#10174).
+	//   - 00:00:30Z: immediately after UTC midnight.
+	//   - 13:30:00Z: afternoon UTC (verifies events stay within the rolling 24h
+	//     QueryProjectSummary window).
+	for _, tc := range []struct {
+		name string
+		now  time.Time
+	}{
+		{name: "01:59:42Z", now: time.Date(2026, 11, 30, 1, 59, 42, 0, time.UTC)},
+		{name: "00:00:30Z", now: time.Date(2026, 11, 30, 0, 0, 30, 0, time.UTC)},
+		{name: "13:30:00Z", now: time.Date(2026, 11, 30, 13, 30, 0, 0, time.UTC)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := tc.now
+			runPartialCacheHitRateProbe(t, &now)
+		})
+	}
+}
+
+func runPartialCacheHitRateProbe(t *testing.T, fixedNow *time.Time) {
+	t.Helper()
 	ctx := context.Background()
 	client := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(client)
 	t.Cleanup(func() { _ = cs.Close() })
 
-	dbNow, err := cs.DBNow(ctx)
-	require.NoError(t, err)
-	eventTS := dbNow.Add(-2 * time.Hour).Truncate(time.Minute)
+	var rollupStore store.Store = cs
+	var dbNow time.Time
+	var err error
+	if fixedNow != nil {
+		dbNow = fixedNow.UTC()
+		rollupStore = &rollupTestStore{Store: cs, fixedNow: &dbNow}
+	} else {
+		dbNow, err = cs.DBNow(ctx)
+		require.NoError(t, err)
+	}
+	// Truncate to the hour so eventTS (HH:00Z) and eventTS.Add(time.Minute)
+	// (HH:01Z) always share a UTC day while staying 2-3h before dbNow (inside
+	// both the 7d window and QueryProjectSummary's rolling 24h window).
+	eventTS := dbNow.UTC().Add(-2 * time.Hour).Truncate(time.Hour)
 
 	u1 := &store.User{ID: uuid.NewString(), Email: "partial-hr@example.com", DisplayName: "U1", Role: "member", Status: "active"}
 	require.NoError(t, cs.CreateUser(ctx, u1))
@@ -1052,7 +1104,7 @@ func TestHubRollupSource_PartialCacheHitRateProbe(t *testing.T) {
 	require.NoError(t, err)
 
 	setHourlyCoverageStartForTest(t, client, dbNow.AddDate(0, 0, -10))
-	src := NewHubRollupSource(cs)
+	src := NewHubRollupSource(rollupStore)
 
 	// 1. Mixed probe assertions
 	sumMixed, err := src.QuerySummary(ctx, 7, WithProjectID(projMixed.ID))
@@ -1241,11 +1293,12 @@ func TestHubRollupSource_PrePresenceLegacyMixedHitRate(t *testing.T) {
 
 	dbNow, err := cs.DBNow(ctx)
 	require.NoError(t, err)
-	todayDay := time.Date(dbNow.UTC().Year(), dbNow.UTC().Month(), dbNow.UTC().Day(), 0, 0, 0, 0, time.UTC)
-	eventTS := todayDay.Add(time.Hour)
-	if eventTS.After(dbNow) {
-		eventTS = dbNow.Add(-time.Minute)
-	}
+	// Anchor to noon yesterday UTC so eventTS and eventTS.Add(time.Second)
+	// always fall inside bucketDay and strictly before dbNow (avoiding the
+	// 00:00:00Z-00:00:59Z window where dbNow-1m crossed into yesterday while
+	// raw pre-presence rows used todayDay).
+	bucketDay := time.Date(dbNow.UTC().Year(), dbNow.UTC().Month(), dbNow.UTC().Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+	eventTS := bucketDay.Add(12 * time.Hour)
 
 	u1 := &store.User{ID: uuid.NewString(), Email: "legacy-mix@example.com", DisplayName: "U1", Role: "member", Status: "active"}
 	require.NoError(t, cs.CreateUser(ctx, u1))
@@ -1258,13 +1311,13 @@ func TestHubRollupSource_PrePresenceLegacyMixedHitRate(t *testing.T) {
 		require.NoError(t, cs.CreateProject(ctx, p))
 	}
 
-	agA, runA := seedDashboardAgentAndRun(t, cs, projProbeA.ID, u1.ID, "ag-la", "claude", string(state.PhaseRunning), todayDay)
-	agB, runB := seedDashboardAgentAndRun(t, cs, projProbeB.ID, u1.ID, "ag-lb", "claude", string(state.PhaseRunning), todayDay)
-	agTrk, runTrk := seedDashboardAgentAndRun(t, cs, projPureTrk.ID, u1.ID, "ag-lt", "claude", string(state.PhaseRunning), todayDay)
+	agA, runA := seedDashboardAgentAndRun(t, cs, projProbeA.ID, u1.ID, "ag-la", "claude", string(state.PhaseRunning), bucketDay)
+	agB, runB := seedDashboardAgentAndRun(t, cs, projProbeB.ID, u1.ID, "ag-lb", "claude", string(state.PhaseRunning), bucketDay)
+	agTrk, runTrk := seedDashboardAgentAndRun(t, cs, projPureTrk.ID, u1.ID, "ag-lt", "claude", string(state.PhaseRunning), bucketDay)
 
 	seedRawPrePresence := func(projectID string, events, nullEvents, in, cr, cw int64) {
 		_, sErr := client.UsageRollupDaily.Create().
-			SetBucketStart(todayDay).
+			SetBucketStart(bucketDay).
 			SetProjectID(projectID).
 			SetBillingUserID(u1.ID).
 			SetAgentID(uuid.NewString()).

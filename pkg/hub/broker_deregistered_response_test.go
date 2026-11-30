@@ -148,7 +148,9 @@ func TestDeleteRuntimeBroker_DisconnectsActiveControlChannel(t *testing.T) {
 	}))
 	var reply map[string]any
 	require.NoError(t, conn.ReadJSON(&reply))
-	require.True(t, f.srv.controlChannel.IsConnected(f.brokerID), "broker must be connected before deregister")
+	require.Eventually(t, func() bool {
+		return f.srv.controlChannel.IsConnected(f.brokerID)
+	}, 5*time.Second, 10*time.Millisecond, "broker must be connected before deregister")
 
 	// Deregister the broker through the HTTP handler as admin.
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/runtime-brokers/"+f.brokerID, nil)

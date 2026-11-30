@@ -116,6 +116,9 @@ func connectFakeBroker(t *testing.T, srv *Server, brokerID string) *fakeBroker {
 	require.NoError(t, ws.ReadJSON(&connected))
 	require.Equal(t, wsprotocol.TypeConnected, connected.Type)
 	require.NotEmpty(t, connected.SessionID)
+	require.Eventually(t, func() bool {
+		return srv.controlChannel.IsConnected(brokerID)
+	}, 5*time.Second, 10*time.Millisecond, "control channel did not register broker %s", brokerID)
 	return &fakeBroker{ws: ws, sessionID: connected.SessionID}
 }
 
