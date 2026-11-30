@@ -208,24 +208,21 @@ func attachEvalTestHarness(t *testing.T, srv *Server, s store.Store, handler htt
 	if handler == nil {
 		handler = func(w http.ResponseWriter, r *http.Request) {
 			var wireReq struct {
-				Questions []struct {
-					ID   string `json:"id"`
-					Type string `json:"type"`
-				} `json:"questions"`
+				Questions map[string]json.RawMessage `json:"questions"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&wireReq)
 			answers := make(map[string]any, len(wireReq.Questions))
-			for _, q := range wireReq.Questions {
-				switch q.ID {
+			for qid := range wireReq.Questions {
+				switch qid {
 				case "category":
-					answers[q.ID] = map[string]any{
+					answers[qid] = map[string]any{
 						"type":          "choice",
 						"choice":        "auth",
 						"confidence":    0.87,
 						"probabilities": map[string]float64{"auth": 0.87, "billing": 0.09, "other": 0.04},
 					}
 				default:
-					answers[q.ID] = map[string]any{"type": "noul", "noul": 0.91}
+					answers[qid] = map[string]any{"type": "noul", "noul": 0.91}
 				}
 			}
 			if len(answers) == 0 {
@@ -914,14 +911,14 @@ func TestProjectSystemOneEvaluate_InstanceResolutionOrderAndInlineChoice(t *test
 		Input: &SystemOneEvaluateInput{Text: &text},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var resp SystemOneEvaluateResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, string(systemone.ClassSuccess), resp.Class)
-	assert.Equal(t, "inst-default", resp.Instance.Name)
-	require.NotNil(t, resp.Outcome)
-	assert.Equal(t, string(spec.KindJudgmentBool), resp.Outcome.Kind)
-	require.NotNil(t, resp.Outcome.Bool)
-	assert.True(t, *resp.Outcome.Bool)
+	var resp1 SystemOneEvaluateResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp1))
+	assert.Equal(t, string(systemone.ClassSuccess), resp1.Class)
+	assert.Equal(t, "inst-default", resp1.Instance.Name)
+	require.NotNil(t, resp1.Outcome)
+	assert.Equal(t, string(spec.KindJudgmentBool), resp1.Outcome.Kind)
+	require.NotNil(t, resp1.Outcome.Bool)
+	assert.True(t, *resp1.Outcome.Bool)
 
 	// 2. Spec beats default.
 	rec = doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, SystemOneEvaluateRequest{
@@ -930,8 +927,10 @@ func TestProjectSystemOneEvaluate_InstanceResolutionOrderAndInlineChoice(t *test
 		Input: &SystemOneEvaluateInput{Text: &text},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, "inst-spec", resp.Instance.Name)
+	var resp2 SystemOneEvaluateResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp2))
+	assert.Equal(t, string(systemone.ClassSuccess), resp2.Class)
+	assert.Equal(t, "inst-spec", resp2.Instance.Name)
 
 	// 3. Request beats spec and default.
 	rec = doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, SystemOneEvaluateRequest{
@@ -941,8 +940,10 @@ func TestProjectSystemOneEvaluate_InstanceResolutionOrderAndInlineChoice(t *test
 		Input:    &SystemOneEvaluateInput{Text: &text},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, "inst-req", resp.Instance.Name)
+	var resp3 SystemOneEvaluateResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp3))
+	assert.Equal(t, string(systemone.ClassSuccess), resp3.Class)
+	assert.Equal(t, "inst-req", resp3.Instance.Name)
 
 	// 4. Inline-options choice question + input.json over HTTP.
 	choiceRule := json.RawMessage(`{
@@ -974,14 +975,15 @@ func TestProjectSystemOneEvaluate_InstanceResolutionOrderAndInlineChoice(t *test
 		},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, string(systemone.ClassSuccess), resp.Class)
-	require.NotNil(t, resp.Outcome)
-	assert.Equal(t, string(spec.KindJudgmentChoice), resp.Outcome.Kind)
-	assert.Equal(t, "auth", resp.Outcome.String)
-	require.Contains(t, resp.Answers, "category")
-	require.NotNil(t, resp.Answers["category"].Choice)
-	assert.Equal(t, "auth", *resp.Answers["category"].Choice)
+	var resp4 SystemOneEvaluateResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp4))
+	assert.Equal(t, string(systemone.ClassSuccess), resp4.Class)
+	require.NotNil(t, resp4.Outcome)
+	assert.Equal(t, string(spec.KindJudgmentChoice), resp4.Outcome.Kind)
+	assert.Equal(t, "auth", resp4.Outcome.String)
+	require.Contains(t, resp4.Answers, "category")
+	require.NotNil(t, resp4.Answers["category"].Choice)
+	assert.Equal(t, "auth", *resp4.Answers["category"].Choice)
 }
 
 // TestProjectSystemOneEvaluate_TwoProjectIsolation proves an agent in project A
@@ -1356,17 +1358,19 @@ func TestProjectSystemOneEvaluate_Seam3RuleRefAuditTraceMetrics(t *testing.T) {
 		sentinelRuleText  = "SENTINEL_RULE_INSTRUCTIONS_NEVER_LOG_7721"
 		sentinelInputText = "SENTINEL_CALLER_INPUT_TEXT_NEVER_LOG_8832"
 	)
-	rawRule := json.RawMessage(`{
+	var compactedRule bytes.Buffer
+	require.NoError(t, json.Compact(&compactedRule, []byte(`{
 		"dialect": "system_one",
 		"inputs": ["input.text"],
 		"spec": {
 			"version": 1,
 			"questions": [
-				{"id": "is_urgent", "type": "binary", "instructions": "` + sentinelRuleText + `"}
+				{"id": "is_urgent", "type": "binary", "instructions": "`+sentinelRuleText+`"}
 			],
 			"output": {"question": "is_urgent"}
 		}
-	}`)
+	}`)))
+	rawRule := json.RawMessage(compactedRule.Bytes())
 	expectedHash := hashSubmittedSystemOneRule(rawRule)
 	inputText := sentinelInputText
 	path := "/api/v1/projects/" + h.project.ID + "/system-one/evaluations"
