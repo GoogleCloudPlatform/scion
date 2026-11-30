@@ -2467,6 +2467,11 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 		// Serialize worktree attach/create and sharer registration with
 		// concurrent deleteAgentFiles teardown on the same repository
 		// (ptone/scion#5591).
+		//
+		// ProvisionAgent registers sharer entries keyed by agentName (unlike
+		// ProvisionShared, which keys shared-base entries by hub agent ID;
+		// see provision.RegisterSharer for the name-keyed scoping behavior
+		// and ptone/scion#6901).
 		registerSharer := func(root, branchName, wtPath, key string) error {
 			existing, _, listErr := provision.ListSharers(root, projectDir, branchName)
 			alreadyPresent := listErr == nil && slices.Contains(existing, key)

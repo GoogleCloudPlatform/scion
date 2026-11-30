@@ -480,6 +480,17 @@ func relocateDisplacedLegacyMarker(p, target string, raw []byte) error {
 // projectDir is passed through to the read boundary's shape check — see
 // readMarker; pass "" for callers with no ProvisionAgent-layout concept.
 //
+// Sharer-key convention (ptone/scion#6901):
+//   - Hosted / shared-base provisioning (ProvisionShared) keys sharer entries
+//     by hub agent ID (in.AgentID).
+//   - Local / linked-checkout provisioning (pkg/agent.ProvisionAgent) keys
+//     sharer entries by agent name (agentName), since local mode has no hub
+//     agent ID. DeleteHubAgentFiles looks up the hub agent ID first and falls
+//     back to agentName. Note that name-keyed entries are scoped to the
+//     repository's branch marker: reusing an agent name on the same branch
+//     treats it as an existing sharer, and two projects linked to the same
+//     checkout share the same marker namespace.
+//
 // Callers MUST hold the per-project provisioning lock.
 func RegisterSharer(base, projectDir, branch, worktreePath, agentID string) error {
 	p := sharerPath(base, branch)
