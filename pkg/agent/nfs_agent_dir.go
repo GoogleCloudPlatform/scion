@@ -581,14 +581,3 @@ func recordNFSAgentDir(agentDir, agentName string) {
 		slog.Warn("workspace_storage nfs: could not record the agent's NFS agent directory", "agent", agentName, "error", err)
 	}
 }
-
-// withEnvValue returns env with key set to value, replacing any entry for key.
-func withEnvValue(env []string, key, value string) []string {
-	out := make([]string, 0, len(env)+1)
-	for _, kv := range env {
-		if !strings.HasPrefix(kv, key+"=") {
-			out = append(out, kv)
-		}
-	}
-	return append(out, key+"="+value)
-}

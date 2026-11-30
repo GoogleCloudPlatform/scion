@@ -1179,6 +1179,19 @@ func TestCreateAgent_TemplateDriftWarning(t *testing.T) {
 		assert.Equal(t, "Bearer ghs_drift_app_token_1", reqs[0].auth)
 		callsAfterFirst := fg.callCount()
 
+		// Verify cache entries use the per-repo App scope ("app:<id>:<owner>/<repo>").
+		const wantAppScope = "app:7201:o/r"
+		f.srv.templateDrift.mu.Lock()
+		require.NotEmpty(t, f.srv.templateDrift.branchItems)
+		for k := range f.srv.templateDrift.branchItems {
+			assert.Equal(t, wantAppScope, k.scope, "branch cache entry must use per-repo App scope")
+		}
+		require.NotEmpty(t, f.srv.templateDrift.commitItems)
+		for k := range f.srv.templateDrift.commitItems {
+			assert.Equal(t, wantAppScope, k.scope, "commit cache entry must use per-repo App scope")
+		}
+		f.srv.templateDrift.mu.Unlock()
+
 		// 2. Warm drift cache within 60s TTL: 0 additional App token mints and 0 GitHub API calls
 		clockMu.Lock()
 		now = now.Add(20 * time.Second)
@@ -1192,7 +1205,7 @@ func TestCreateAgent_TemplateDriftWarning(t *testing.T) {
 		assert.Equal(t, callsAfterFirst, fg.callCount(), "warm drift cache hit must not make GitHub API calls")
 
 		// 3. Refused project B on the same installation (7201) and repo (o/r)
-		// must NEVER read project A's app:7201 cache entries.
+		// must NEVER read project A's app:7201:o/r cache entries.
 		fg.mu.Lock()
 		fg.override = func(w http.ResponseWriter, r *http.Request) bool {
 			if r.Header.Get("Authorization") == "" {
@@ -1223,8 +1236,8 @@ func TestCreateAgent_TemplateDriftWarning(t *testing.T) {
 		targetB := f.srv.resolveTemplateDriftTarget(projB, tmplB)
 		require.NotNil(t, targetB)
 		warnB := f.srv.checkTemplateDrift(context.Background(), projB, tmplB, targetB, "ag-refused-b")
-		assert.Empty(t, warnB, "refused project B must never read authorized project A's app:7201 cache entries")
-		assert.Greater(t, fg.callCount(), callsAfterFirst, "refused project B must miss app:7201 cache and query anonymously")
+		assert.Empty(t, warnB, "refused project B must never read authorized project A's app:7201:o/r cache entries")
+		assert.Greater(t, fg.callCount(), callsAfterFirst, "refused project B must miss app:7201:o/r cache and query anonymously")
 		reqsAfterB := fg.snapshotReqs()
 		assert.Empty(t, reqsAfterB[len(reqsAfterB)-1].auth)
 	})
@@ -1266,13 +1279,15 @@ func TestCreateAgent_TemplateDriftWarning(t *testing.T) {
 		secretGetsAfter1 := credBackend.gets
 		assert.Greater(t, secretGetsAfter1, 0)
 
-		// Verify no cache entry was stored under app:8801
+		// Verify no cache entry was stored under any app: scope (including app:8801:o/r)
 		f.srv.templateDrift.mu.Lock()
 		for k := range f.srv.templateDrift.branchItems {
-			assert.NotEqual(t, "app:8801", k.scope, "fallback credential result must never be stored under app:<id>")
+			assert.False(t, strings.HasPrefix(k.scope, "app:"), "fallback credential result must never be stored under app:<id>:<owner/repo>, got %q", k.scope)
+			assert.True(t, strings.HasPrefix(k.scope, "secret:"), "fallback credential result must be stored under secret scope, got %q", k.scope)
 		}
 		for k := range f.srv.templateDrift.commitItems {
-			assert.NotEqual(t, "app:8801", k.scope, "fallback credential commit tree must never be stored under app:<id>")
+			assert.False(t, strings.HasPrefix(k.scope, "app:"), "fallback credential commit tree must never be stored under app:<id>:<owner/repo>, got %q", k.scope)
+			assert.True(t, strings.HasPrefix(k.scope, "secret:"), "fallback credential commit tree must be stored under secret scope, got %q", k.scope)
 		}
 		f.srv.templateDrift.mu.Unlock()
 
@@ -1329,13 +1344,15 @@ func TestCreateAgent_TemplateDriftWarning(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(resourceBuf.String(), "GitHub App token mint failed"))
 		callsAfter1 := fg.callCount()
 
-		// Verify fallback result is never stored under app:9901
+		// Verify fallback result is never stored under any app: scope (including app:9901:o/r)
 		f.srv.templateDrift.mu.Lock()
 		for k := range f.srv.templateDrift.branchItems {
-			assert.NotEqual(t, "app:9901", k.scope)
+			assert.False(t, strings.HasPrefix(k.scope, "app:"), "fallback result must not use app scope, got %q", k.scope)
+			assert.True(t, strings.HasPrefix(k.scope, "secret:"), "fallback result must use secret scope, got %q", k.scope)
 		}
 		for k := range f.srv.templateDrift.commitItems {
-			assert.NotEqual(t, "app:9901", k.scope)
+			assert.False(t, strings.HasPrefix(k.scope, "app:"), "fallback commit tree must not use app scope, got %q", k.scope)
+			assert.True(t, strings.HasPrefix(k.scope, "secret:"), "fallback commit tree must use secret scope, got %q", k.scope)
 		}
 		f.srv.templateDrift.mu.Unlock()
 

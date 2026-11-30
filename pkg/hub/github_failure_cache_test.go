@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/stretchr/testify/assert"
@@ -468,4 +469,139 @@ func TestResolveGitHubSkill_RememberedErrorBodyIsBounded(t *testing.T) {
 	assert.LessOrEqual(t, len(err.Error()), 512,
 		"a remembered error must not carry the raw response body")
 	assert.NotContains(t, err.Error(), "<p>not found</p>")
+}
+
+// When GitHub returns HTTP 422 "No commit found for SHA: ..." on commits/{ref}
+// (for example after a branch is deleted), ClassifyStatus classifies it as
+// KindNotFound (non-transient authoritative denial), so a stale credentialed
+// cache entry is purged and NOT served stale.
+func TestResolveGitHubSkill_422UnknownRefNotServedStale(t *testing.T) {
+	const (
+		owner     = "acme"
+		repo      = "deleted-branch-repo"
+		skillPath = "skills/demo"
+		uri       = "gh://" + owner + "/" + repo + "/demo@deleted-branch"
+		commitSHA = "abababababababababababababababababababab"
+	)
+
+	srv, _, _, _, project := setupSkillAuthzTest(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	ctx := context.Background()
+
+	// Seed a project-scoped GITHUB_TOKEN so this uses a credentialed scope
+	// (where stale entries are only served on transient failures).
+	srv.SetSecretBackend(&importCredSecretBackend{
+		scope:     secret.ScopeProject,
+		projectID: project.ID,
+		values:    map[string]string{"GITHUB_TOKEN": "ghp_deleted_branch_test_token"},
+	})
+
+	var deleted atomic.Bool
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/"+owner+"/"+repo+"/commits/deleted-branch":
+			if deleted.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"message":"No commit found for SHA: deleted-branch"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/vnd.github.sha")
+			_, _ = w.Write([]byte(commitSHA))
+		case strings.HasPrefix(r.URL.Path, "/repos/"+owner+"/"+repo+"/git/trees/"+commitSHA+":"+skillPath):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(ghTreeTestSingleFile))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(gh.Close)
+	wireFakeSkillGitHub(srv, gh.URL)
+
+	// 1. Cold resolve populates the cache.
+	first, err := srv.resolveGitHubSkill(ctx, uri, project.ID, nil)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+
+	// 2. Expire the ref cache entry so it is stale (within MaxResolutionStaleAge).
+	ep := srv.skillGitHubEndpoint()
+	cred := srv.githubCredential(ctx, ghCredRequest{
+		Scope:   store.TemplateScopeProject,
+		ScopeID: project.ID,
+		Owner:   owner,
+		Repo:    repo,
+	})
+	refKey := githubfetch.RefCacheKey(ep.APIHost(), owner, repo, "deleted-branch", cred.EffectiveScope())
+	staleEntry, ok, err := srv.ghResolutionStore.Get(ctx, refKey)
+	require.NoError(t, err)
+	require.True(t, ok)
+	staleEntry.ExpiresAt = time.Now().Add(-time.Minute)
+	require.NoError(t, srv.ghResolutionStore.Put(ctx, refKey, *staleEntry))
+
+	// 3. Delete the branch on GitHub (422 "No commit found for SHA: deleted-branch").
+	deleted.Store(true)
+
+	// 4. Next resolve must NOT serve the stale entry; it must fail with KindNotFound.
+	_, err = srv.resolveGitHubSkill(ctx, uri, project.ID, nil)
+	require.Error(t, err)
+	var ghe *githubfetch.Error
+	require.ErrorAs(t, err, &ghe)
+	assert.Equal(t, githubfetch.KindNotFound, ghe.Kind)
+	assert.Equal(t, http.StatusUnprocessableEntity, ghe.Status)
+	assert.False(t, isGHTransientFailure(err))
+	assert.True(t, isGHAuthoritativeDenial(err))
+}
+
+// Hub-side gh:// skill resolution shares githubCredential / credentialForImport
+// and must admit on_demand GITHUB_TOKEN secrets (the recommended setup for
+// credentials used at provision/resolve time without container exposure).
+func TestResolveGitHubSkill_OnDemandGitHubTokenUsed(t *testing.T) {
+	const (
+		owner     = "acme"
+		repo      = "private-skills"
+		skillPath = "skills/demo"
+		uri       = "gh://" + owner + "/" + repo + "/demo@main"
+		commitSHA = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+		token     = "ghp_ondemand_skill_resolve_token"
+	)
+
+	srv, _, _, _, project := setupSkillAuthzTest(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	ctx := context.Background()
+
+	srv.SetSecretBackend(&importCredSecretBackend{
+		scope:     secret.ScopeProject,
+		projectID: project.ID,
+		values:    map[string]string{"GITHUB_TOKEN": token},
+		metas: map[string]secret.SecretMeta{
+			"GITHUB_TOKEN": {SecretType: store.SecretTypeOnDemand},
+		},
+	})
+
+	var authHeaders atomic.Int64
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, `{"message":"Requires authentication"}`, http.StatusUnauthorized)
+			return
+		}
+		authHeaders.Add(1)
+		switch {
+		case r.URL.Path == "/repos/"+owner+"/"+repo+"/commits/main":
+			w.Header().Set("Content-Type", "application/vnd.github.sha")
+			_, _ = w.Write([]byte(commitSHA))
+		case strings.HasPrefix(r.URL.Path, "/repos/"+owner+"/"+repo+"/git/trees/"+commitSHA+":"+skillPath):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(ghTreeTestSingleFile))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(gh.Close)
+	wireFakeSkillGitHub(srv, gh.URL)
+
+	resolved, err := srv.resolveGitHubSkill(ctx, uri, project.ID, nil)
+	require.NoError(t, err)
+	require.NotNil(t, resolved)
+	assert.Equal(t, commitSHA[:12], resolved.ResolvedVersion)
+	assert.Equal(t, int64(2), authHeaders.Load(), "both commits and trees requests must carry the on_demand Bearer token")
 }

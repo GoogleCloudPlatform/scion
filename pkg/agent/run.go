@@ -4765,18 +4765,6 @@ func refusedHostEnvWarning(name string) string {
 // sciontool presents to the hub's conduit endpoint as its launch id.
 const envLaunchID = "SCION_LAUNCH_ID"
 
-// withLaunchIDEnv returns env with every SCION_LAUNCH_ID entry replaced by
-// a single one set to runID.
-func withLaunchIDEnv(env []string, runID string) []string {
-	out := make([]string, 0, len(env)+1)
-	for _, kv := range env {
-		if !strings.HasPrefix(kv, envLaunchID+"=") {
-			out = append(out, kv)
-		}
-	}
-	return append(out, envLaunchID+"="+runID)
-}
-
 // isPriorStatusCompleted reports whether prior records a completed previous run.
 func isPriorStatusCompleted(prior *api.PriorStatus) bool {
 	return prior != nil && strings.EqualFold(strings.TrimSpace(prior.Activity), string(state.ActivityCompleted))

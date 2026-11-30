@@ -118,11 +118,12 @@ func githubTokenShaped(v string) bool {
 }
 
 // isProvisionCredentialSecretType reports whether a secret of type t may be
-// fetched as a broker-side ProvisionCredential for gh:// skill resolution.
-// on_demand is intentionally allowed here alongside environment, "" and file
-// because ProvisionCredentials are a broker-side consumer never forwarded to
-// the agent container environment (see pkg/runtimebroker/handlers.go).
-// Internal and unknown types are excluded on metadata before FetchValues.
+// used as a GitHub bearer credential — both for broker-side ProvisionCredentials
+// (gh:// skill resolution) and for Hub-side githubCredential lookups
+// (credentialForImport). on_demand is intentionally allowed here alongside
+// environment, "" and file because these credentials are never forwarded to the
+// agent container environment (see pkg/runtimebroker/handlers.go). Internal and
+// unknown types are excluded on metadata before use.
 func isProvisionCredentialSecretType(t string) bool {
 	return secret.DeliverableType(t) || t == store.SecretTypeOnDemand
 }

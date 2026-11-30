@@ -167,6 +167,11 @@ func TestParseGHShorthand(t *testing.T) {
 			uri:       "gh://owner/repo/skill?foo=bar",
 			wantError: true,
 		},
+		{
+			name:      "ref containing colon is rejected",
+			uri:       "gh://owner/repo/skill@main:skills/other",
+			wantError: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -254,6 +259,11 @@ func TestParseGitHubFullURL(t *testing.T) {
 		{
 			name:      "blob instead of tree",
 			uri:       "https://github.com/owner/repo/blob/main/file.go",
+			wantError: true,
+		},
+		{
+			name:      "ref containing colon is rejected",
+			uri:       "https://github.com/owner/repo/tree/main:bad/skills/skill",
 			wantError: true,
 		},
 		{
