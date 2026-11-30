@@ -26,6 +26,7 @@ Developer convenience scripts for local development, testing, and infrastructure
 | `go run ./hack/dbdiag` | Diagnoses database connection pool usage and active advisory locks |
 | `go run ./hack/pkgmove` | Generates behaviour-preserving package moves (git mv, export renames, alias file, safety report); see [`pkgmove/README.md`](pkgmove/README.md) |
 | `go run ./hack/minttoken` | Mints a long-lived user access-token JWT for local API integration testing |
+| `go run ./hack/mcp-events-probe` | Probes MCP Events (`events/stream`) scenarios B2, B3, and B7 against a live MCP endpoint; see [`mcp-events-probe/README.md`](mcp-events-probe/README.md) |
 | `go run ./hack/buildstats` | Measures compile/test cost (wall, user, peak RSS, actiongraph, compiler phases, test2json, dep counts) for refactor gates; see [`buildstats/README.md`](buildstats/README.md) |
 | `go run ./hack/hubshard` (or `hubshard/hubshard.sh`, which builds it once into a temp dir) | Splits the pkg/hub tests into build-tag shards, generated as a `go build -overlay` (no committed tags); `-parity` checks every test runs in exactly one shard; see [`hubshard/README.md`](hubshard/README.md) |
 | `go run ./hack/hubshard/extract` | Moves shared pkg/hub test helpers verbatim into `*_helpers_test.go` files and verifies the move (test sharding prep); see [`hubshard/extract/README.md`](hubshard/extract/README.md) |

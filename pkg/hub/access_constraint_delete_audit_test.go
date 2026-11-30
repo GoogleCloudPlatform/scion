@@ -438,6 +438,80 @@ func TestAccessConstraintMutationResponses_AuditIDIsUUID(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, gone.Code, "body: %s", gone.Body.String())
 }
 
+// TestAccessConstraintClientTagPropagation verifies that X-Scion-Client is
+// sanitised and propagated into AuditRequest.Client for both
+// createAccessConstraint (access_boundary/create) and deleteAccessConstraint
+// (access_boundary/delete).
+func TestAccessConstraintClientTagPropagation(t *testing.T) {
+	srv, s := b7TestServer(t)
+	srv.SetRequestLogger(slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	createSink := &p6DeleteAuditSink{store: s}
+	deleteSink := &p6DeleteAuditSink{store: s}
+	srv.governanceService.auditSink = createSink
+	srv.governanceService.deleteAuditSink = deleteSink
+
+	targetID := pvSeedUser(t, s, "client-tag-ac-target")
+	draft := map[string]any{
+		"name":    "client-tag-boundary",
+		"purpose": "verify client tag on create and delete audit events",
+		"subject": map[string]any{
+			"kind":          "principal",
+			"principalType": "user",
+			"principalId":   targetID,
+		},
+		"scope":              map[string]any{"type": "system"},
+		"maximumPermissions": []string{"agent.read"},
+	}
+
+	previewToken := func(body map[string]any) string {
+		t.Helper()
+		resp := doRequest(t, srv, http.MethodPost, "/api/v1/admin/access-constraint-previews", body)
+		require.Equal(t, http.StatusOK, resp.Code, "preview: %s", resp.Body.String())
+		var preview PreviewResult
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &preview))
+		require.NotEmpty(t, preview.PreviewToken)
+		return preview.PreviewToken
+	}
+
+	// 1. CREATE with clean X-Scion-Client: mcp.
+	createBody := map[string]any{
+		"name":               draft["name"],
+		"purpose":            draft["purpose"],
+		"subject":            draft["subject"],
+		"scope":              draft["scope"],
+		"maximumPermissions": draft["maximumPermissions"],
+		"previewToken":       previewToken(map[string]any{"operation": "create", "draft": draft}),
+	}
+	createResp := doRequestHeaders(t, srv, http.MethodPost, "/api/v1/admin/access-constraints", createBody,
+		map[string]string{logging.HeaderScionClient: "mcp"})
+	require.Equal(t, http.StatusCreated, createResp.Code, "create: %s", createResp.Body.String())
+	var created mutationResponse
+	require.NoError(t, json.Unmarshal(createResp.Body.Bytes(), &created))
+
+	require.Equal(t, 1, createSink.calls)
+	require.NotNil(t, createSink.events[0].Request)
+	assert.Equal(t, "mcp", createSink.events[0].Request.Client)
+
+	// 2. DELETE with hostile X-Scion-Client value -> sanitised and bounded.
+	deleteToken := previewToken(map[string]any{
+		"operation":    "delete",
+		"constraintId": created.ID,
+		"baseRevision": created.Revision,
+	})
+	hostile := "mcp\r\n{\"evil\":1}\x00" + strings.Repeat("z", logging.MaxClientTagBytes+20)
+	deleteResp := doRequestHeaders(t, srv, http.MethodDelete, "/api/v1/admin/access-constraints/"+created.ID, nil,
+		map[string]string{
+			"X-Preview-Token":         deleteToken,
+			logging.HeaderScionClient: hostile,
+		})
+	require.Equal(t, http.StatusOK, deleteResp.Code, "delete: %s", deleteResp.Body.String())
+
+	require.Equal(t, 1, deleteSink.calls)
+	require.NotNil(t, deleteSink.events[0].Request)
+	assert.Equal(t, logging.SanitizeClientTag(hostile), deleteSink.events[0].Request.Client)
+	assert.LessOrEqual(t, len(deleteSink.events[0].Request.Client), logging.MaxClientTagBytes)
+}
+
 // ---------------------------------------------------------------------------
 // FU-4 (ptone/scion#5852): atomic DELETE revision check under concurrent writes
 // ---------------------------------------------------------------------------

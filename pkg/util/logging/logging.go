@@ -33,6 +33,7 @@ const (
 	AttrRequestID = "request_id"
 	AttrUserID    = "user_id"
 	AttrAuthType  = "auth_type"
+	AttrClient    = "client"
 )
 
 // Setup initializes the global logger.
@@ -185,6 +186,20 @@ func RequestIDFromContext(ctx context.Context) string {
 	meta.mu.Lock()
 	defer meta.mu.Unlock()
 	return meta.RequestID
+}
+
+// RequestClientFromContext returns the sanitised X-Scion-Client tag recorded
+// on the request's RequestMeta (installed by RequestLogMiddleware), or ""
+// when absent or empty after sanitisation. The value is untrusted client
+// metadata and must be used for logging and audit attribution only.
+func RequestClientFromContext(ctx context.Context) string {
+	meta := RequestMetaFromContext(ctx)
+	if meta == nil {
+		return ""
+	}
+	meta.mu.Lock()
+	defer meta.mu.Unlock()
+	return meta.Client
 }
 
 // Subsystem returns a child logger with the given subsystem attribute.

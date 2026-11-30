@@ -316,11 +316,14 @@ func mapDecisionEnvelope(ctx context.Context, rec *store.DecisionAuditRecord) (a
 			Sampled:      strconv.FormatBool(rec.Sampled),
 		},
 	}
-	request := &auditevent.RequestRef{Route: rec.Route}
+	request := &auditevent.RequestRef{
+		Route:  rec.Route,
+		Client: logging.RequestClientFromContext(ctx),
+	}
 	if requestID == correlationID {
 		request.ID = requestID
 	}
-	if request.ID != "" || request.Route != "" {
+	if request.ID != "" || request.Route != "" || request.Client != "" {
 		env.Request = request
 	}
 	if kind, ok := decisionAuditExecutorKind(rec.ExecutorKind); ok && rec.ExecutorID != "" {

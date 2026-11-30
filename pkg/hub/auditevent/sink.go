@@ -121,7 +121,7 @@ func (snapshot renderSnapshot) slogAttrs() ([]slog.Attr, error) {
 }
 
 func requestSlogValue(request *RequestRef) slog.Value {
-	attrs := make([]slog.Attr, 0, 4)
+	attrs := make([]slog.Attr, 0, 5)
 	if request.ID != "" {
 		attrs = append(attrs, slog.String("id", request.ID))
 	}
@@ -133,6 +133,9 @@ func requestSlogValue(request *RequestRef) slog.Value {
 	}
 	if request.Surface != "" {
 		attrs = append(attrs, slog.String("surface", request.Surface))
+	}
+	if request.Client != "" {
+		attrs = append(attrs, slog.String("client", request.Client))
 	}
 	return slog.GroupValue(attrs...)
 }

@@ -49,6 +49,7 @@ const hostedUserGuide = {
 		{ label: 'Scheduled Chat Messages', slug: 'hosted/user/scheduled-send' },
 		{ label: 'External Channels', slug: 'hosted/user/external-channels' },
 		{ label: 'A2A Protocol Bridge', slug: 'hosted/user/a2a-bridge' },
+		{ label: 'MCP Server (Experimental)', slug: 'hosted/user/mcp-server' },
 		{ label: 'AWS Federation', slug: 'hosted/user/aws-federation' },
 	],
 };

@@ -1163,6 +1163,7 @@ func (s *Server) createAccessConstraint(w http.ResponseWriter, r *http.Request, 
 			Method:  r.Method,
 			Route:   "/api/v1/admin/access-constraints",
 			Surface: "api",
+			Client:  logging.RequestClientFromContext(r.Context()),
 		}
 	}
 	result, err := s.governanceService.CommitBoundaryChange(r.Context(), commitRequest)
@@ -1427,6 +1428,7 @@ func (s *Server) deleteAccessConstraint(w http.ResponseWriter, r *http.Request, 
 			Method:  r.Method,
 			Route:   "/api/v1/admin/access-constraints/{id}",
 			Surface: "api",
+			Client:  logging.RequestClientFromContext(r.Context()),
 		}
 	}
 	result, err := s.governanceService.CommitBoundaryChange(r.Context(), commitRequest)

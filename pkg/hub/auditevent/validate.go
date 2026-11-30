@@ -200,7 +200,10 @@ func validateRequest(request *RequestRef, correlationID string) error {
 	if err := validateOptionalBoundedString("request.route", request.Route, 256); err != nil {
 		return err
 	}
-	return validateOptionalBoundedString("request.surface", request.Surface, 64)
+	if err := validateOptionalBoundedString("request.surface", request.Surface, 64); err != nil {
+		return err
+	}
+	return validateOptionalBoundedString("request.client", request.Client, 64)
 }
 
 func validateIdentity(name string, identity *IdentityRef) error {
