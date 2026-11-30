@@ -110,6 +110,11 @@ func TestMessagePolicyCLI_HelpCoverageAndDefaults(t *testing.T) {
 	assert.Contains(t, testHelp, "(default: inline-test)")
 	assert.Contains(t, testHelp, "--steps-file")
 	assert.Contains(t, testHelp, "--rule")
+	assert.Contains(t, testHelp, "provider cost")
+	assert.Contains(t, testHelp, "no automatic")
+	assert.Contains(t, testHelp, "replay or retry")
+	assert.Contains(t, testHelp, "step_judgments")
+	assert.NotContains(t, testHelp, "system_one_rule")
 	assert.NotContains(t, testHelp, "in-memory only")
 }
 

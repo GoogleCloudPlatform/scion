@@ -61,10 +61,10 @@ against synthetic message facts without storing any policy, message, or
 decision row.
 
 The sample body is never persisted or echoed in the response. When the policy
-includes a system_one_rule and synthetic judgments are not supplied, this
-command executes a real System One evaluation that sends the selected sample
-fields to the configured provider, may incur provider cost, and has no automatic
-replay or retry.
+includes judgment steps (role: judgment / dialect: system_one) without synthetic
+sample.step_judgments entries, this command executes real System One evaluations
+that send the selected sample fields to the configured external provider, may
+incur provider cost, and perform no automatic replay or retry.
 
 Testing evaluates surfaces enforced by this Hub (when --surface is omitted,
 defaults to the policy's first surface or agent_to_user).
