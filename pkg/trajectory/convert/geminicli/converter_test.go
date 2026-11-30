@@ -456,7 +456,11 @@ func TestGeminiCLIConverter_SessionSwitchPropagatesEmitError(t *testing.T) {
 		`{"id":"u-2","timestamp":"2026-11-29T19:00:02Z","type":"user","content":[{"text":"Hello B"}]}`,
 	}, "\n") + "\n"
 
+	// Fail ONLY on the first emit call (which occurs inside flushAll during the
+	// mid-file sessionId switch). Subsequent emits succeed, so swallowing the
+	// flushAll error would cause Convert to return nil instead of wantErr.
 	wantErr := errors.New("sink broken pipe")
+	calls := 0
 	err := geminicli.New().Convert(context.Background(), convert.Input{
 		HarnessVersion: "0.71.1",
 		Files: []convert.File{{
@@ -465,10 +469,17 @@ func TestGeminiCLIConverter_SessionSwitchPropagatesEmitError(t *testing.T) {
 			Reader:             strings.NewReader(input),
 		}},
 	}, func(convert.Record) error {
-		return wantErr
+		calls++
+		if calls == 1 {
+			return wantErr
+		}
+		return nil
 	})
 	if !errors.Is(err, wantErr) {
-		t.Fatalf("Convert error = %v, want %v", err, wantErr)
+		t.Fatalf("Convert error = %v, want %v (emit calls=%d)", err, wantErr, calls)
+	}
+	if calls != 1 {
+		t.Fatalf("expected Convert to stop after first failed emit, got %d calls", calls)
 	}
 }
 
@@ -501,27 +512,133 @@ func TestGeminiCLIConverter_RewoundMessageUpsertedAfterRewindCountedOnce(t *test
 	}
 }
 
+func TestGeminiCLIConverter_RewoundMultipleCopiesLateUpsertCountedOnce(t *testing.T) {
+	// Sequence: call A (id=g-1) -> rewind A -> new call B (reusing id=g-1) ->
+	// rewind B -> late upsert of A (same ts + tokens as A).
+	// Both A and B must be counted exactly once (total input = 100 + 150 = 250).
+	input := strings.Join([]string{
+		`{"sessionId":"sess-rw-multi","startTime":"2026-11-29T19:00:00Z","kind":"main"}`,
+		`{"id":"u-1","timestamp":"2026-11-29T19:00:01Z","type":"user","content":[{"text":"Prompt A"}]}`,
+		`{"id":"g-1","timestamp":"2026-11-29T19:00:02Z","type":"gemini","content":"Resp A","tokens":{"input":100,"cached":0,"output":10,"thoughts":0,"tool":0,"total":110},"model":"gemini-2.5-pro"}`,
+		`{"$rewindTo":"g-1"}`,
+		`{"id":"g-1","timestamp":"2026-11-29T19:00:03Z","type":"gemini","content":"Resp B","tokens":{"input":150,"cached":0,"output":20,"thoughts":0,"tool":0,"total":170},"model":"gemini-2.5-pro"}`,
+		`{"$rewindTo":"g-1"}`,
+		// Late upsert of earlier rewound copy A:
+		`{"id":"g-1","timestamp":"2026-11-29T19:00:02Z","type":"gemini","content":"Resp A","toolCalls":[{"id":"tc-a","name":"run_shell_command","args":{"command":"true"},"status":"success","result":[{"functionResponse":{"id":"tc-a","name":"run_shell_command","response":{"output":"ok"}}}]}],"tokens":{"input":100,"cached":0,"output":10,"thoughts":0,"tool":0,"total":110},"model":"gemini-2.5-pro"}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, geminicli.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{{
+				NativeRelativePath: ".gemini/tmp/workspace/chats/session-rw-multi.jsonl",
+				Generation:         0,
+				Reader:             strings.NewReader(input),
+			}},
+		}
+	}, nil)
+
+	if len(res.Usage) != 2 {
+		t.Fatalf("usage count = %d, want 2 (A + B; late upsert of A must not double-count)", len(res.Usage))
+	}
+	var totalInput int64
+	for _, u := range res.Usage {
+		if u.Input != nil {
+			totalInput += *u.Input
+		}
+	}
+	if totalInput != 250 {
+		t.Fatalf("total input = %d, want 250", totalInput)
+	}
+}
+
+func TestGeminiCLIConverter_TruncatedToolArgsRetainsPreview(t *testing.T) {
+	largeBody := strings.Repeat("line of legitimate file content\n", 2500) // ~80 KiB > 64 KiB cap
+	bodyJSON, err := json.Marshal(largeBody)
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	argsJSON := `{"path":"/workspace/large_output.txt","content":` + string(bodyJSON) + `}`
+	input := strings.Join([]string{
+		`{"sessionId":"sess-preview","startTime":"2026-11-29T19:00:00Z","kind":"main"}`,
+		`{"id":"g-1","timestamp":"2026-11-29T19:00:02Z","type":"gemini","content":"Writing file","toolCalls":[{"id":"tc-wf","name":"write_file","args":` + argsJSON + `,"status":"success","result":[{"functionResponse":{"id":"tc-wf","name":"write_file","response":{"output":"written"}}}]}],"tokens":{"input":500,"cached":0,"output":50,"thoughts":0,"tool":0,"total":550},"model":"gemini-2.5-pro"}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, geminicli.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{{
+				NativeRelativePath: ".gemini/tmp/workspace/chats/session-preview.jsonl",
+				Generation:         0,
+				Reader:             strings.NewReader(input),
+			}},
+		}
+	}, nil)
+
+	if len(res.Steps) != 1 || len(res.Steps[0].ToolCalls) != 1 {
+		t.Fatalf("expected 1 step with 1 tool call, got %+v", res.Steps)
+	}
+	gotArgs := res.Steps[0].ToolCalls[0].Arguments
+	if trunc, _ := gotArgs["_truncated"].(bool); !trunc {
+		t.Fatalf("expected _truncated=true, got %+v", gotArgs)
+	}
+	preview, _ := gotArgs["_preview"].(string)
+	if !strings.Contains(preview, "/workspace/large_output.txt") || !strings.HasSuffix(preview, "... [truncated]") {
+		t.Fatalf("expected _preview to retain file path and truncation marker, got %q", preview)
+	}
+	if len(res.Metas) != 1 {
+		t.Fatalf("expected 1 session_meta, got %d", len(res.Metas))
+	}
+	if n, _ := res.Metas[0].Stats["truncated_tool_args"].(int); n != 1 {
+		t.Fatalf("truncated_tool_args = %v, want 1", res.Metas[0].Stats["truncated_tool_args"])
+	}
+}
+
 type hostilePendingUpdateReader struct {
-	totalLines int
-	curLine    int
-	buf        []byte
-	pos        int
-	bigArgs    string
-	bigText    string
+	totalLines  int
+	curLine     int
+	buf         []byte
+	pos         int
+	toolCalls   int
+	argsPayload string
+	textPayload string
+	resPayload  string
+	sampleEvery int
+	peakLive    uint64
 }
 
 func (r *hostilePendingUpdateReader) Read(p []byte) (int, error) {
 	if r.pos >= len(r.buf) {
+		if r.sampleEvery > 0 && r.curLine > 0 && r.curLine%r.sampleEvery == 0 {
+			runtime.GC()
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			if ms.HeapAlloc > r.peakLive {
+				r.peakLive = ms.HeapAlloc
+			}
+		}
 		if r.curLine > r.totalLines {
 			return 0, io.EOF
 		}
 		if r.curLine == 0 {
 			r.buf = []byte(`{"sessionId":"sess-hostile-upd","startTime":"2026-11-29T19:00:00Z","kind":"main"}` + "\n")
 		} else {
-			r.buf = []byte(fmt.Sprintf(
-				`{"type":"message_update","id":"missing-%04d","content":"%s","thoughts":[{"subject":"S","description":"%s"}],"toolCalls":[{"id":"t1","name":"exec","args":{"blob":"%s"},"result":[{"functionResponse":{"id":"t1","name":"exec","response":{"output":"%s"}}}]}],"tokens":{"input":100,"cached":0,"output":10}}`+"\n",
-				r.curLine, r.bigText, r.bigText, r.bigArgs, r.bigText,
-			))
+			var sb strings.Builder
+			fmt.Fprintf(&sb, `{"type":"message_update","id":"missing-%04d","content":"%s","thoughts":[{"subject":"S","description":"%s"}],"toolCalls":[`,
+				r.curLine, r.textPayload, r.textPayload)
+			tcCount := r.toolCalls
+			if tcCount <= 0 {
+				tcCount = 1
+			}
+			for i := 0; i < tcCount; i++ {
+				if i > 0 {
+					sb.WriteByte(',')
+				}
+				fmt.Fprintf(&sb, `{"id":"t%d","name":"exec","args":{"blob":"%s"},"result":[{"functionResponse":{"id":"t%d","name":"exec","response":{"output":"%s"}}}]}`,
+					i, r.argsPayload, i, r.resPayload)
+			}
+			sb.WriteString(`],"tokens":{"input":100,"cached":0,"output":10}}` + "\n")
+			r.buf = []byte(sb.String())
 		}
 		r.curLine++
 		r.pos = 0
@@ -535,61 +652,94 @@ func TestGeminiCLIConverter_PendingUpdatesMemoryBounded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping hostile pending_update memory test in -short mode")
 	}
-	// Stream 260 out-of-order message_update lines with unknown IDs, each carrying
-	// ~1 MiB of tool args + large content/thoughts/result (~300 MiB total input).
-	// Assert Convert succeeds without error, drops/truncates are counted, and
-	// live Go heap stays strictly bounded (< 128 MiB).
-	reader := &hostilePendingUpdateReader{
-		totalLines: 260,
-		bigArgs:    strings.Repeat("A", 1024*1024),
-		bigText:    strings.Repeat("B", 32*1024),
-	}
 
-	runtime.GC()
-	var peakHeapAlloc uint64
-	var metas []convert.SessionMeta
-
-	err := geminicli.New().Convert(context.Background(), convert.Input{
-		HarnessVersion: "0.71.1",
-		Files: []convert.File{{
-			NativeRelativePath: ".gemini/tmp/workspace/chats/session-hostile-upd.jsonl",
-			Generation:         0,
-			Reader:             reader,
-		}},
-	}, func(rec convert.Record) error {
-		if rec.Type == convert.RecordTypeSessionMeta && rec.SessionMeta != nil {
-			metas = append(metas, *rec.SessionMeta)
+	t.Run("oversized_args_capped", func(t *testing.T) {
+		// 260 out-of-order updates with 1 MiB args each -> exercises 64 KiB args cap.
+		reader := &hostilePendingUpdateReader{
+			totalLines:  260,
+			toolCalls:   1,
+			argsPayload: strings.Repeat("A", 1024*1024),
+			textPayload: strings.Repeat("B", 32*1024),
+			resPayload:  strings.Repeat("C", 32*1024),
+			sampleEvery: 40,
 		}
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		if ms.HeapAlloc > peakHeapAlloc {
-			peakHeapAlloc = ms.HeapAlloc
+		var metas []convert.SessionMeta
+		err := geminicli.New().Convert(context.Background(), convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{{
+				NativeRelativePath: ".gemini/tmp/workspace/chats/session-hostile-args.jsonl",
+				Generation:         0,
+				Reader:             reader,
+			}},
+		}, func(rec convert.Record) error {
+			if rec.Type == convert.RecordTypeSessionMeta && rec.SessionMeta != nil {
+				metas = append(metas, *rec.SessionMeta)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Convert failed: %v", err)
 		}
-		return nil
+		peakMiB := float64(reader.peakLive) / (1024 * 1024)
+		t.Logf("oversized_args_capped peak live HeapAlloc = %.1f MiB", peakMiB)
+		if peakMiB > 64.0 {
+			t.Fatalf("peak live HeapAlloc = %.1f MiB exceeds 64.0 MiB bound", peakMiB)
+		}
+		if len(metas) != 1 {
+			t.Fatalf("expected 1 session_meta, got %d", len(metas))
+		}
+		if dropped, _ := metas[0].Stats["pending_updates_dropped"].(int); dropped <= 0 {
+			t.Fatalf("expected pending_updates_dropped > 0, got %v", metas[0].Stats["pending_updates_dropped"])
+		}
+		if trunc, _ := metas[0].Stats["truncated_tool_args"].(int); trunc != 260 {
+			t.Fatalf("expected truncated_tool_args == 260, got %v", metas[0].Stats["truncated_tool_args"])
+		}
 	})
-	if err != nil {
-		t.Fatalf("Convert failed on hostile pending updates: %v", err)
-	}
-	runtime.GC()
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	if ms.HeapAlloc > peakHeapAlloc {
-		peakHeapAlloc = ms.HeapAlloc
-	}
 
-	const maxAllowedHeapMiB = 128.0
-	peakMiB := float64(peakHeapAlloc) / (1024 * 1024)
-	t.Logf("hostile pending_update peak HeapAlloc = %.1f MiB", peakMiB)
-	if peakMiB > maxAllowedHeapMiB {
-		t.Fatalf("peak HeapAlloc = %.1f MiB exceeds %.1f MiB bound", peakMiB, maxAllowedHeapMiB)
-	}
-	if len(metas) != 1 {
-		t.Fatalf("expected 1 session_meta, got %d", len(metas))
-	}
-	if dropped, _ := metas[0].Stats["pending_updates_dropped"].(int); dropped <= 0 {
-		t.Fatalf("expected pending_updates_dropped > 0, got %v", metas[0].Stats["pending_updates_dropped"])
-	}
-	if trunc, _ := metas[0].Stats["truncated_tool_args"].(int); trunc != 260 {
-		t.Fatalf("expected truncated_tool_args == 260, got %v", metas[0].Stats["truncated_tool_args"])
-	}
+	t.Run("under_cap_fat_updates_byte_budget", func(t *testing.T) {
+		// 120 unknown-id updates whose per-call args stay strictly UNDER the
+		// 64 KiB args cap (48 KiB args x 8 calls + 120 KiB results + 180 KiB
+		// content + 180 KiB thoughts per update). truncated_tool_args must be 0,
+		// so ONLY the pendingUpd byte budget and single-update strip bound heap.
+		// Without them, 120 updates retain > 150 MiB live heap.
+		reader := &hostilePendingUpdateReader{
+			totalLines:  120,
+			toolCalls:   8,
+			argsPayload: strings.Repeat("a", 48*1024),
+			textPayload: strings.Repeat("b", 180*1024),
+			resPayload:  strings.Repeat("c", 100*1024),
+			sampleEvery: 20,
+		}
+		var metas []convert.SessionMeta
+		err := geminicli.New().Convert(context.Background(), convert.Input{
+			HarnessVersion: "0.71.1",
+			Files: []convert.File{{
+				NativeRelativePath: ".gemini/tmp/workspace/chats/session-hostile-fat.jsonl",
+				Generation:         0,
+				Reader:             reader,
+			}},
+		}, func(rec convert.Record) error {
+			if rec.Type == convert.RecordTypeSessionMeta && rec.SessionMeta != nil {
+				metas = append(metas, *rec.SessionMeta)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Convert failed: %v", err)
+		}
+		peakMiB := float64(reader.peakLive) / (1024 * 1024)
+		t.Logf("under_cap_fat_updates_byte_budget peak live HeapAlloc = %.1f MiB", peakMiB)
+		if peakMiB > 64.0 {
+			t.Fatalf("peak live HeapAlloc = %.1f MiB exceeds 64.0 MiB bound", peakMiB)
+		}
+		if len(metas) != 1 {
+			t.Fatalf("expected 1 session_meta, got %d", len(metas))
+		}
+		if trunc, _ := metas[0].Stats["truncated_tool_args"].(int); trunc != 0 {
+			t.Fatalf("expected truncated_tool_args == 0 (all args under 64 KiB cap), got %d", trunc)
+		}
+		if dropped, _ := metas[0].Stats["pending_updates_dropped"].(int); dropped <= 0 {
+			t.Fatalf("expected pending_updates_dropped > 0 from byte budget, got %v", metas[0].Stats["pending_updates_dropped"])
+		}
+	})
 }

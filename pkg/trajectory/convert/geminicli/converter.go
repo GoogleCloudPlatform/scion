@@ -67,11 +67,13 @@ const (
 	maxMessageTextBytes    = 256 * 1024
 	maxThoughtsPerMessage  = 64
 	maxThoughtTextBytes    = 32 * 1024
-	maxToolCallsPerMessage = 64
-	maxToolArgsBytes       = 64 * 1024
-	maxToolResultBytes     = 128 * 1024
-	maxRewoundIDTrack      = 1024
-	maxEmittedStepIDTrack  = 4096
+	maxToolCallsPerMessage  = 64
+	maxToolArgsBytes        = 64 * 1024
+	maxToolArgsPreviewBytes = 4 * 1024
+	maxToolResultBytes      = 128 * 1024
+	maxRewoundIDTrack       = 1024
+	maxRewoundCopiesPerID   = 32
+	maxEmittedStepIDTrack   = 4096
 )
 
 // testedGeminiCLIVersionPatterns lists the Gemini CLI version globs validated
@@ -85,6 +87,7 @@ var defaultSessionStatKeys = []string{
 	"lines_read",
 	"partial_trailing_lines",
 	"rewound_messages",
+	"rewound_copies_evicted",
 	"pending_updates_dropped",
 	"truncated_tool_args",
 }
@@ -267,10 +270,24 @@ func makeTokenFingerprint(t *geminiTokens) tokenFingerprint {
 	}
 }
 
+type rewoundCopy struct {
+	ts        string
+	tok       tokenFingerprint
+	rewindGen int
+}
+
 type rewoundRecord struct {
-	count   int
-	lastTS  string
-	lastTok tokenFingerprint
+	count  int
+	copies []rewoundCopy
+}
+
+func (r *rewoundRecord) findCopy(ts string, tok tokenFingerprint) (int, bool) {
+	for _, c := range r.copies {
+		if c.ts == ts && c.tok == tok {
+			return c.rewindGen, true
+		}
+	}
+	return 0, false
 }
 
 type pendingUpdate struct {
@@ -793,13 +810,13 @@ func (fs *fileState) ingestMessage(lineType string, rl *rawLine) error {
 		}
 		if rec, ok := fs.rewoundInfo[id]; ok && rec.count > 0 {
 			// If a post-rewind line arrives for an already-rewound message ID
-			// with the exact same timestamp and token breakdown, treat it as a
-			// late upsert of the rewound call (keep RewindGen=0 so the kit's
-			// DedupeGuard deduplicates it rather than double-counting). A
+			// with a timestamp and token breakdown matching any tracked rewound
+			// copy for this ID, restore that copy's RewindGen so the kit's
+			// DedupeGuard deduplicates it rather than double-counting. A
 			// genuinely new post-rewind call reusing the ID gets an injective
 			// :rw<N> dedupe suffix.
-			if msg.Timestamp == rec.lastTS && makeTokenFingerprint(msg.Tokens) == rec.lastTok {
-				msg.RewindGen = 0
+			if matchedGen, matched := rec.findCopy(msg.Timestamp, makeTokenFingerprint(msg.Tokens)); matched {
+				msg.RewindGen = matchedGen
 			} else {
 				msg.RewindGen = rec.count
 			}
@@ -1016,7 +1033,7 @@ func (fs *fileState) applyRewind(targetID string) error {
 	sess.AddStat("rewound_messages", len(rewound))
 	for _, m := range rewound {
 		if m.ID != "" {
-			fs.recordRewoundID(m.ID, m.Timestamp, m.Tokens)
+			fs.recordRewoundID(sess, m.ID, m.Timestamp, m.Tokens, m.RewindGen)
 		}
 		if m.Type == "gemini" && m.Tokens != nil {
 			if _, err := fs.emitUsageForMessage(sess, m); err != nil {
@@ -1027,19 +1044,30 @@ func (fs *fileState) applyRewind(targetID string) error {
 	return nil
 }
 
-func (fs *fileState) recordRewoundID(id, ts string, tok *geminiTokens) {
+func (fs *fileState) recordRewoundID(sess *kit.Session, id, ts string, tok *geminiTokens, rewindGen int) {
 	rec, exists := fs.rewoundInfo[id]
 	if !exists {
 		if len(fs.rewoundInfo) >= maxRewoundIDTrack && len(fs.rewoundOrder) > 0 {
 			evict := fs.rewoundOrder[0]
 			fs.rewoundOrder = fs.rewoundOrder[1:]
 			delete(fs.rewoundInfo, evict)
+			sess.AddStat("rewound_copies_evicted", 1)
 		}
 		fs.rewoundOrder = append(fs.rewoundOrder, id)
 	}
 	rec.count++
-	rec.lastTS = ts
-	rec.lastTok = makeTokenFingerprint(tok)
+	fp := makeTokenFingerprint(tok)
+	if _, already := rec.findCopy(ts, fp); !already {
+		if len(rec.copies) >= maxRewoundCopiesPerID {
+			rec.copies = rec.copies[1:]
+			sess.AddStat("rewound_copies_evicted", 1)
+		}
+		rec.copies = append(rec.copies, rewoundCopy{
+			ts:        ts,
+			tok:       fp,
+			rewindGen: rewindGen,
+		})
+	}
 	fs.rewoundInfo[id] = rec
 }
 
@@ -1552,11 +1580,13 @@ func extractToolCalls(raw json.RawMessage) ([]geminiToolCall, int) {
 		trimmedArgs := bytes.TrimSpace(rtc.Args)
 		approxArgsB := 0
 		if len(trimmedArgs) > maxToolArgsBytes {
+			preview, _ := kit.TruncateText(string(trimmedArgs), maxToolArgsPreviewBytes)
 			args = map[string]any{
 				"_truncated":      true,
 				"_original_bytes": len(trimmedArgs),
+				"_preview":        preview,
 			}
-			approxArgsB = 96
+			approxArgsB = len(preview) + 128
 			truncArgs++
 		} else if len(trimmedArgs) > 0 {
 			if !kit.DecodeJSONObjectIfObject(trimmedArgs, &args) {
