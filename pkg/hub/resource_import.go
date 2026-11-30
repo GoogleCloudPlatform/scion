@@ -28,7 +28,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/templateimport"
-	"github.com/GoogleCloudPlatform/scion/pkg/ghauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -331,27 +330,25 @@ func checkResourceDirsContent(dirs []resourceDir, scope string, kind resourceImp
 // neither an App token is minted nor a credential read for them. Credential
 // values are never logged; only the credential name is.
 func (s *Server) importCredential(ctx context.Context, scope, scopeID, sourceURL string) string {
-	owner, repo, ok := config.GitHubRepoForURL(sourceURL)
-	if !ok {
+	if config.DetectRemoteType(sourceURL) == config.RemoteTypeArchive {
+		return ""
+	}
+	if !s.isSCMImportURL(sourceURL) {
+		return ""
+	}
+	reg := s.getImportSCMRegistry(s.templateReimportLimits())
+	_, src, err := reg.ForURL(sourceURL)
+	if err != nil {
 		return ""
 	}
 	// scope is a template or a harness-config scope: harness-config reimport
 	// passes store.HarnessConfigScope*, whose values equal the TemplateScope*
 	// ones matched here (pinned by TestImportCredential_ScopeConstantsAgree).
-	return s.githubCredential(ctx, ghCredRequest{
+	return s.scmCredential(ctx, scmCredRequest{
+		Repo:    src.Repo,
 		Scope:   scope,
 		ScopeID: scopeID,
-		Owner:   owner,
-		Repo:    repo,
 	}).Token
-}
-
-// ghConventionCredential returns the first GH_ convention credential set for
-// owner/repo in credScope/scopeID, and its name (see ghauth.Lookup).
-func (s *Server) ghConventionCredential(ctx context.Context, credScope, scopeID, owner, repo string) (value, name string) {
-	return ghauth.Lookup(owner, repo, func(key string) string {
-		return s.credentialForImport(ctx, credScope, scopeID, key)
-	})
 }
 
 // credentialForImport returns the value of the credential named key in

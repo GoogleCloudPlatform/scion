@@ -56,6 +56,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
@@ -3164,6 +3165,12 @@ type Server struct {
 	// templateGitHubClient fetches GitHub template sources for reimport. nil
 	// selects the default client (newTemplateGitHubClient); tests replace it.
 	templateGitHubClient *githubfetch.Client
+	// templateGitLabClient fetches GitLab template sources for import. nil
+	// selects the default client (getImportGitLabClient); tests replace it.
+	templateGitLabClient *gitlabfetch.Client
+	// glCooldown overrides the process-wide GitLab rate-limit cooldown tracker
+	// (tests only). nil uses sharedGitLabCooldown.
+	glCooldown *githubfetch.Cooldown
 	// skillGitHubDoer overrides the HTTP transport used by Hub skill resolution
 	// (tests only). nil uses remotefetch (NetworkVetted hosted, NetworkSystem
 	// workstation).
