@@ -56,15 +56,17 @@ func (d *txDriver) Dialect() string {
 }
 
 // ClientOnTx wraps an existing *sql.Tx in an *ent.Client bound to that
-// transaction. Only UTCTimeHook is attached so migration copies remain pure
-// data transfers without update-only lifecycle hooks.
+// transaction, registering the standard entc hook set (UTCTimeHook,
+// ClearLaunchResumePhaseHook, ClearSuspendReasonHook). The launch/suspend
+// hooks act only on updates, so CreateBulk migration copies remain pure data
+// transfers while preserving the entc constructor invariant.
 func ClientOnTx(tx *sql.Tx, dialectName string) *ent.Client {
 	drv := &txDriver{
 		Conn:    entsql.Conn{ExecQuerier: tx},
 		dialect: dialectName,
 	}
 	client := ent.NewClient(ent.Driver(drv))
-	client.Use(UTCTimeHook)
+	client.Use(UTCTimeHook, ClearLaunchResumePhaseHook, ClearSuspendReasonHook)
 	return client
 }
 
