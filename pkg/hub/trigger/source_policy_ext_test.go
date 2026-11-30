@@ -154,3 +154,23 @@ func TestSourceKindPolicy_ConflictPanicsAndIdempotentNoOp(t *testing.T) {
 		trigger.RegisterSourceKind(kind, conflictingFn)
 	})
 }
+
+func makeLabelClosure(label string) func(*hubfire.FireEvent) string {
+	return func(*hubfire.FireEvent) string { return label }
+}
+
+// TestSourceKindPolicy_ClosureCaptureLimitDocumented documents the O4
+// constraint on reflect.Value.Pointer() comparison: closures allocate distinct
+// runtime funcval descriptors per instantiation, so re-registering a closure
+// hook panics as a conflict rather than matching as an idempotent no-op.
+// Production registrations must therefore pass top-level package functions.
+func TestSourceKindPolicy_ClosureCaptureLimitDocumented(t *testing.T) {
+	const kind = "test-closure-limit-kind"
+	p1 := trigger.SourceKindPolicy{VerifiedLabel: makeLabelClosure("alpha")}
+	p2 := trigger.SourceKindPolicy{VerifiedLabel: makeLabelClosure("beta")}
+
+	trigger.RegisterTestSourceKind(t, kind, p1)
+	assert.Panics(t, func() {
+		trigger.RegisterSourceKind(kind, p2)
+	}, "distinct closure instances must be treated as conflicting; hooks must be top-level functions")
+}

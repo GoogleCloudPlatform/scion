@@ -208,6 +208,11 @@ func triggerSourceHubRegEqual(a, b TriggerSourceHubRegistration) bool {
 // RegisterTriggerSourceHub registers hub-layer hooks for a trigger source kind.
 // Re-registering an identical registration for the same kind is a no-op;
 // registering a conflicting registration for an already-registered kind panics.
+//
+// Hook functions MUST be top-level package functions (not closures capturing
+// state or bound method values) and Presets.Catalog implementations MUST be
+// stateless, because identical-registration detection compares function code
+// pointers (reflect.Value.Pointer()) and catalog dynamic types.
 func RegisterTriggerSourceHub(kind string, reg TriggerSourceHubRegistration) {
 	k := strings.TrimSpace(kind)
 	if k == "" {
@@ -287,10 +292,35 @@ func (s *Server) sourceKindPolicyEnabled(ctx context.Context, policy trigger.Sou
 	return policy.CheckExperiments(s.experimentEnabled)
 }
 
+// anyTriggerSourceSettingsEnabled reports whether at least one registered
+// trigger-source settings handler has its source-kind policy enabled.
+func (s *Server) anyTriggerSourceSettingsEnabled(ctx context.Context) bool {
+	triggerSourceHubMu.RLock()
+	kinds := make([]string, 0, len(triggerSourceHubOrder))
+	for _, k := range triggerSourceHubOrder {
+		if triggerSourceHubRegs[k].SettingsHandler != nil {
+			kinds = append(kinds, k)
+		}
+	}
+	triggerSourceHubMu.RUnlock()
+	for _, k := range kinds {
+		if policy, ok := trigger.LookupSourceKind(k); !ok || s.sourceKindPolicyEnabled(ctx, policy) {
+			return true
+		}
+	}
+	return false
+}
+
 // handleProjectTriggerSourcesRoutes dispatches
 // /api/v1/projects/{id}/trigger-sources/{kind} to the registered per-kind
 // settings handler after checking the source kind's experiment gate.
+// When no registered settings source kind is enabled, all paths under
+// trigger-sources return NotFound(w, "route") to avoid leaking route existence.
 func (s *Server) handleProjectTriggerSourcesRoutes(w http.ResponseWriter, r *http.Request, projectID, subPath string) {
+	if !s.anyTriggerSourceSettingsEnabled(r.Context()) {
+		NotFound(w, "route")
+		return
+	}
 	kind, ok := strings.CutPrefix(subPath, "trigger-sources/")
 	if !ok || kind == "" || strings.Contains(kind, "/") {
 		NotFound(w, "Trigger source")

@@ -173,6 +173,11 @@ func sourceKindPolicyEqual(a, b SourceKindPolicy) bool {
 // RegisterSourceKind registers dispatcher and hub policy for a trigger source
 // kind. Re-registering an identical policy for the same kind is a no-op;
 // registering a conflicting policy for an already-registered kind panics.
+//
+// Hook functions (Enabled, VerifiedLabel) MUST be top-level package functions
+// (not closures capturing state or bound method values) because identical-
+// registration detection compares function code pointers
+// (reflect.Value.Pointer()).
 func RegisterSourceKind(kind string, p SourceKindPolicy) {
 	k := strings.TrimSpace(kind)
 	if k == "" {

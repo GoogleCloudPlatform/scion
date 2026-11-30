@@ -978,7 +978,13 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 			return
 		}
 		resolvedSourceID = ep.ID
-	} else if reg, hasReg := LookupTriggerSourceHub(sourceKind); hasReg && reg.Authoring != nil && reg.Authoring.AuthorizeCreate != nil {
+	} else {
+		reg, hasReg := LookupTriggerSourceHub(sourceKind)
+		if !hasReg || reg.Authoring == nil || reg.Authoring.AuthorizeCreate == nil {
+			slog.ErrorContext(ctx, "trigger source kind missing required AuthorizeCreate hook", "source_kind", sourceKind)
+			InternalError(w)
+			return
+		}
 		var ok bool
 		resolvedSourceID, ok = reg.Authoring.AuthorizeCreate(w, r, s, project, req.Source.ID)
 		if !ok {
@@ -1323,13 +1329,15 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 				return
 			}
 			matchTypesProvided := req.Match != nil && req.Match.Types != nil && len(*req.Match.Types) > 0
-			resolvedSourceID := ""
-			if reg, hasReg := LookupTriggerSourceHub(sourceKind); hasReg && reg.Authoring != nil && reg.Authoring.ValidateAndAuthorizeUpdate != nil {
-				var ok bool
-				resolvedSourceID, ok = reg.Authoring.ValidateAndAuthorizeUpdate(w, r, s, projectID, oldSourceKind, req.Source.ID, matchTypesProvided)
-				if !ok {
-					return
-				}
+			reg, hasReg := LookupTriggerSourceHub(sourceKind)
+			if !hasReg || reg.Authoring == nil || reg.Authoring.ValidateAndAuthorizeUpdate == nil {
+				slog.ErrorContext(ctx, "trigger source kind missing required ValidateAndAuthorizeUpdate hook", "source_kind", sourceKind)
+				InternalError(w)
+				return
+			}
+			resolvedSourceID, ok := reg.Authoring.ValidateAndAuthorizeUpdate(w, r, s, projectID, oldSourceKind, req.Source.ID, matchTypesProvided)
+			if !ok {
+				return
 			}
 			tr.SourceKind = sourceKind
 			tr.SourceID = resolvedSourceID
@@ -1569,10 +1577,14 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 					unsupportedTriggerSourceKindError(w, tr.SourceKind)
 					return
 				}
-				if reg, hasReg := LookupTriggerSourceHub(tr.SourceKind); hasReg && reg.Authoring != nil && reg.Authoring.ReauthorizeStored != nil {
-					if !reg.Authoring.ReauthorizeStored(w, r, s, projectID, tr) {
-						return
-					}
+				reg, hasReg := LookupTriggerSourceHub(tr.SourceKind)
+				if !hasReg || reg.Authoring == nil || reg.Authoring.ReauthorizeStored == nil {
+					slog.ErrorContext(ctx, "trigger source kind missing required ReauthorizeStored hook", "source_kind", tr.SourceKind)
+					InternalError(w)
+					return
+				}
+				if !reg.Authoring.ReauthorizeStored(w, r, s, projectID, tr) {
+					return
 				}
 			}
 		}
@@ -1865,10 +1877,14 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 			unsupportedTriggerSourceKindError(w, tr.SourceKind)
 			return
 		}
-		if reg, hasReg := LookupTriggerSourceHub(tr.SourceKind); hasReg && reg.Authoring != nil && reg.Authoring.AuthorizeResume != nil {
-			if !reg.Authoring.AuthorizeResume(w, r, s, projectID, tr) {
-				return
-			}
+		reg, hasReg := LookupTriggerSourceHub(tr.SourceKind)
+		if !hasReg || reg.Authoring == nil || reg.Authoring.AuthorizeResume == nil {
+			slog.ErrorContext(ctx, "trigger source kind missing required AuthorizeResume hook", "source_kind", tr.SourceKind)
+			InternalError(w)
+			return
+		}
+		if !reg.Authoring.AuthorizeResume(w, r, s, projectID, tr) {
+			return
 		}
 	}
 	existingRules, rErr := triggerMatchRules(*tr)

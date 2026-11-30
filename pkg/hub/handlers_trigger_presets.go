@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 )
 
@@ -53,13 +54,19 @@ func (s *Server) handleListTriggerPresets(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	ctx := r.Context()
 	presets := make([]source.Preset, 0)
 	if sourceKind != "" {
-		if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Presets != nil && reg.Presets.Catalog != nil {
-			presets = append(presets, reg.Presets.Catalog.List()...)
+		if policy, hasPolicy := trigger.LookupSourceKind(sourceKind); !hasPolicy || s.sourceKindPolicyEnabled(ctx, policy) {
+			if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Presets != nil && reg.Presets.Catalog != nil {
+				presets = append(presets, reg.Presets.Catalog.List()...)
+			}
 		}
 	} else {
 		for _, kind := range registeredTriggerSourcePresetKinds() {
+			if policy, hasPolicy := trigger.LookupSourceKind(kind); hasPolicy && !s.sourceKindPolicyEnabled(ctx, policy) {
+				continue
+			}
 			if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Catalog != nil {
 				presets = append(presets, reg.Presets.Catalog.List()...)
 			}
@@ -116,24 +123,12 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	ctx := r.Context()
 	kind, _, hasDot := strings.Cut(presetID, ".")
 	var compiled any
 	var cErr *TriggerPresetCompileError
-	if hasDot {
-		if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Compile != nil {
-			compiled, cErr = reg.Presets.Compile(presetID, req.Fields)
-		} else {
-			cErr = &TriggerPresetCompileError{
-				Message: "preset validation failed",
-				Fields: []TriggerPresetFieldError{{
-					Field:   "preset",
-					Code:    "unknown_preset",
-					Message: "unknown trigger preset",
-				}},
-			}
-		}
-	} else {
-		cErr = &TriggerPresetCompileError{
+	unknownPresetErr := func() *TriggerPresetCompileError {
+		return &TriggerPresetCompileError{
 			Message: "preset validation failed",
 			Fields: []TriggerPresetFieldError{{
 				Field:   "preset",
@@ -141,6 +136,18 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 				Message: "unknown trigger preset",
 			}},
 		}
+	}
+	if hasDot {
+		policy, hasPolicy := trigger.LookupSourceKind(kind)
+		if hasPolicy && !s.sourceKindPolicyEnabled(ctx, policy) {
+			cErr = unknownPresetErr()
+		} else if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Compile != nil {
+			compiled, cErr = reg.Presets.Compile(presetID, req.Fields)
+		} else {
+			cErr = unknownPresetErr()
+		}
+	} else {
+		cErr = unknownPresetErr()
 	}
 	if cErr != nil {
 		ValidationError(w, cErr.Message, map[string]any{

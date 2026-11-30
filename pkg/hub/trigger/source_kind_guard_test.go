@@ -15,18 +15,22 @@
 package trigger_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
 )
 
 // allowedTriggerSourceKindGitHubFiles lists every non-test Go file under
@@ -274,10 +278,10 @@ func checkProductionGitHubRegistrationSites(repoRoot string) (sourceKindSites, h
 			return pErr
 		}
 		for _, ln := range skLines {
-			sourceKindSites = append(sourceKindSites, relSlash+":"+strconvItoa(ln))
+			sourceKindSites = append(sourceKindSites, relSlash+":"+strconv.Itoa(ln))
 		}
 		for _, ln := range hrLines {
-			hubRegSites = append(hubRegSites, relSlash+":"+strconvItoa(ln))
+			hubRegSites = append(hubRegSites, relSlash+":"+strconv.Itoa(ln))
 		}
 		return nil
 	})
@@ -317,42 +321,26 @@ func TestSingleProductionGitHubSourceRegistration_NegativeControl(t *testing.T) 
 	assert.Len(t, skSites, 2)
 }
 
-// findAckCommentAfterRecordCalls parses src and returns "file:func:line" for
-// every call expression invoking <expr>.AckComment.AfterRecord(...).
-func findAckCommentAfterRecordCalls(relSlash string, src []byte) ([]string, error) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, relSlash, src, 0)
-	if err != nil {
-		return nil, err
+// allowedAckCommentAfterRecordSites enumerates every permitted production
+// reference site in pkg/hub to TriggerSourceAckCommentHook.AfterRecord,
+// githubDispatchAgentAckAfterRecord, or (*Server).postDispatchAgentAckComment.
+var allowedAckCommentAfterRecordSites = map[string]string{
+	// Registration composite literal wiring GitHub's AckComment hook.
+	"pkg/hub/github_source_registration.go:registerGitHubTriggerSource": "GitHub AckComment registration literal",
+	// Single named D1 exception (app-shaped-source-seams.md §2.1 Amendment):
+	// dispatcher AfterRecord ack hook invocation.
+	"pkg/hub/action_dispatch_agent.go:(*dispatchAgentAction).fireTriggerDispatchAgent": "single D1-exception AfterRecord ack invocation",
+	// Bounded closure calling (*Server).postDispatchAgentAckComment.
+	"pkg/hub/github_source_registration.go:githubDispatchAgentAckAfterRecord": "GitHub AfterRecord closure invoking postDispatchAgentAckComment",
+	// Function-pointer equality comparison in conflict detector (never invokes AfterRecord).
+	"pkg/hub/trigger_source_registry.go:ackCommentHookEqual": "pointer-equality comparison in registration conflict detector",
+}
+
+func ackGuardFuncName(fd *ast.FuncDecl) string {
+	if fd.Recv == nil || len(fd.Recv.List) == 0 {
+		return fd.Name.Name
 	}
-	var hits []string
-	for _, decl := range file.Decls {
-		fd, ok := decl.(*ast.FuncDecl)
-		if !ok || fd.Body == nil {
-			continue
-		}
-		fnName := fd.Name.Name
-		if fd.Recv != nil && len(fd.Recv.List) > 0 {
-			fnName = "(" + ackGuardRecvExpr(fd.Recv.List[0].Type) + ")." + fnName
-		}
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			outer, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || outer.Sel.Name != "AfterRecord" {
-				return true
-			}
-			inner, ok := outer.X.(*ast.SelectorExpr)
-			if !ok || inner.Sel.Name != "AckComment" {
-				return true
-			}
-			hits = append(hits, relSlash+":"+fnName)
-			return true
-		})
-	}
-	return hits, nil
+	return fmt.Sprintf("(%s).%s", ackGuardRecvExpr(fd.Recv.List[0].Type), fd.Name.Name)
 }
 
 func ackGuardRecvExpr(expr ast.Expr) string {
@@ -361,15 +349,193 @@ func ackGuardRecvExpr(expr ast.Expr) string {
 		return "*" + ackGuardRecvExpr(e.X)
 	case *ast.Ident:
 		return e.Name
+	case *ast.SelectorExpr:
+		return ackGuardRecvExpr(e.X) + "." + e.Sel.Name
 	default:
-		return ""
+		return fmt.Sprintf("%T", expr)
 	}
 }
 
-func checkAckCommentAfterRecordSites(repoRoot string) ([]string, error) {
-	absRoot := filepath.Join(repoRoot, "pkg", "hub")
-	var hits []string
-	walkErr := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, wErr error) error {
+// scanAckCommentAfterRecordReferences loads pkg/hub with full type information
+// and returns every production reference site ("pkg/hub/<file>:<func>") to:
+//   - the struct field TriggerSourceAckCommentHook.AfterRecord (via Selections or Uses)
+//   - the function githubDispatchAgentAckAfterRecord
+//   - the method (*Server).postDispatchAgentAckComment
+//
+// Because it inspects types.Info.Selections and types.Info.Uses rather than
+// syntax shapes, it catches aliased variables (`h := reg.AckComment; h.AfterRecord(...)`),
+// method/field values (`f := reg.AckComment.AfterRecord; f(...)`), and direct
+// calls to githubDispatchAgentAckAfterRecord or postDispatchAgentAckComment.
+func scanAckCommentAfterRecordReferences(t *testing.T, repoRoot string, overlay map[string][]byte) map[string][]string {
+	t.Helper()
+
+	cfg := &packages.Config{
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:     repoRoot,
+		Tests:   false,
+		Overlay: overlay,
+	}
+	pkgs, err := packages.Load(cfg, "./pkg/hub")
+	require.NoError(t, err, "packages.Load ./pkg/hub")
+	require.Equal(t, 0, packages.PrintErrors(pkgs), "package load errors for ./pkg/hub")
+	require.Len(t, pkgs, 1)
+
+	pkg := pkgs[0]
+	require.NotNil(t, pkg.Types)
+	require.NotNil(t, pkg.TypesInfo)
+
+	// Locate target types.Objects.
+	hookObj := pkg.Types.Scope().Lookup("TriggerSourceAckCommentHook")
+	require.NotNil(t, hookObj, "TriggerSourceAckCommentHook not found in pkg/hub")
+	hookStruct, ok := hookObj.Type().Underlying().(*types.Struct)
+	require.True(t, ok, "TriggerSourceAckCommentHook must be a struct")
+	var afterRecordField *types.Var
+	for i := 0; i < hookStruct.NumFields(); i++ {
+		if f := hookStruct.Field(i); f.Name() == "AfterRecord" {
+			afterRecordField = f
+			break
+		}
+	}
+	require.NotNil(t, afterRecordField, "TriggerSourceAckCommentHook.AfterRecord field not found")
+
+	ghAfterRecordObj := pkg.Types.Scope().Lookup("githubDispatchAgentAckAfterRecord")
+	require.NotNil(t, ghAfterRecordObj, "githubDispatchAgentAckAfterRecord not found in pkg/hub")
+
+	srvObj := pkg.Types.Scope().Lookup("Server")
+	require.NotNil(t, srvObj, "Server not found in pkg/hub")
+	postAckMethod, _, _ := types.LookupFieldOrMethod(types.NewPointer(srvObj.Type()), true, pkg.Types, "postDispatchAgentAckComment")
+	require.NotNil(t, postAckMethod, "(*Server).postDispatchAgentAckComment not found in pkg/hub")
+
+	isTargetObj := func(obj types.Object) bool {
+		return obj != nil && (obj == afterRecordField || obj == ghAfterRecordObj || obj == postAckMethod)
+	}
+
+	sites := make(map[string][]string)
+	for _, f := range pkg.Syntax {
+		inspectNode := func(node ast.Node, enclosing string) {
+			ast.Inspect(node, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.SelectorExpr:
+					if sel := pkg.TypesInfo.Selections[x]; sel != nil && isTargetObj(sel.Obj()) {
+						pos := pkg.Fset.Position(x.Pos())
+						rel := "pkg/hub/" + filepath.Base(pos.Filename)
+						key := rel + ":" + enclosing
+						sites[key] = append(sites[key], fmt.Sprintf("%s:%d", rel, pos.Line))
+						return false // avoid double-counting x.Sel in *ast.Ident
+					}
+				case *ast.Ident:
+					if used := pkg.TypesInfo.Uses[x]; isTargetObj(used) {
+						pos := pkg.Fset.Position(x.Pos())
+						rel := "pkg/hub/" + filepath.Base(pos.Filename)
+						key := rel + ":" + enclosing
+						sites[key] = append(sites[key], fmt.Sprintf("%s:%d", rel, pos.Line))
+					}
+				}
+				return true
+			})
+		}
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Body != nil {
+					inspectNode(d.Body, ackGuardFuncName(d))
+				}
+			case *ast.GenDecl:
+				inspectNode(d, "<package-init>")
+			}
+		}
+	}
+	return sites
+}
+
+func disallowedAckCommentSites(sites map[string][]string) []string {
+	var bad []string
+	for site := range sites {
+		if _, ok := allowedAckCommentAfterRecordSites[site]; !ok {
+			bad = append(bad, site)
+		}
+	}
+	sort.Strings(bad)
+	return bad
+}
+
+// TestAckCommentAfterRecordHookCallSiteGuard enforces triggers-arch ruling (c)
+// and app-shaped-source-seams.md §2.1 Amendment via type-checked analysis:
+// every reference to TriggerSourceAckCommentHook.AfterRecord,
+// githubDispatchAgentAckAfterRecord, or (*Server).postDispatchAgentAckComment
+// must come from the explicit allowlist.
+func TestAckCommentAfterRecordHookCallSiteGuard(t *testing.T) {
+	root := findModuleRoot(t)
+	sites := scanAckCommentAfterRecordReferences(t, root, nil)
+
+	for _, bad := range disallowedAckCommentSites(sites) {
+		t.Errorf("disallowed AckComment AfterRecord reference at %s (%v)", bad, sites[bad])
+	}
+	for allowed := range allowedAckCommentAfterRecordSites {
+		assert.NotEmpty(t, sites[allowed], "stale allowlist entry %q no longer references AckComment AfterRecord", allowed)
+	}
+}
+
+// TestAckCommentAfterRecordHookCallSiteGuard_NegativeControls verifies that
+// aliased-variable, field-value, direct-function, and direct-method bypass
+// shapes are all caught by the type-aware guard.
+func TestAckCommentAfterRecordHookCallSiteGuard_NegativeControls(t *testing.T) {
+	root := findModuleRoot(t)
+	// Attach a virtual rogue file into pkg/hub via packages.Config.Overlay on
+	// an existing file path (append to trigger_source_registry.go in memory).
+	regPath := filepath.Join(root, "pkg", "hub", "trigger_source_registry.go")
+	baseSrc, err := os.ReadFile(regPath)
+	require.NoError(t, err)
+
+	rogueAppendix := `
+func rogueAliasedAckCall(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) func(context.Context) {
+	reg, _ := LookupTriggerSourceHub("github")
+	if h := reg.AckComment; h != nil && h.AfterRecord != nil {
+		return h.AfterRecord(srv, req, da, nil)
+	}
+	return nil
+}
+
+func rogueMethodValueAckCall(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) func(context.Context) {
+	reg, _ := LookupTriggerSourceHub("github")
+	fn := reg.AckComment.AfterRecord
+	return fn(srv, req, da, nil)
+}
+
+func rogueDirectFuncAckCall(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) func(context.Context) {
+	return githubDispatchAgentAckAfterRecord(srv, req, da, nil)
+}
+
+func rogueDirectMethodAckCall(ctx context.Context, srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized) {
+	srv.postDispatchAgentAckComment(ctx, req, da, nil)
+}
+`
+	overlay := map[string][]byte{
+		regPath: append(append([]byte(nil), baseSrc...), []byte(rogueAppendix)...),
+	}
+	sites := scanAckCommentAfterRecordReferences(t, root, overlay)
+	bad := disallowedAckCommentSites(sites)
+	assert.Contains(t, bad, "pkg/hub/trigger_source_registry.go:rogueAliasedAckCall")
+	assert.Contains(t, bad, "pkg/hub/trigger_source_registry.go:rogueMethodValueAckCall")
+	assert.Contains(t, bad, "pkg/hub/trigger_source_registry.go:rogueDirectFuncAckCall")
+	assert.Contains(t, bad, "pkg/hub/trigger_source_registry.go:rogueDirectMethodAckCall")
+}
+
+// allowedTriggerGitHubImportFiles lists every non-test Go file under pkg/hub
+// (outside pkg/hub/trigger/github/) permitted to import pkg/hub/trigger/github.
+var allowedTriggerGitHubImportFiles = map[string]string{
+	"pkg/hub/action_github_comment.go":         "GitHub-only comment action and post-fire hooks",
+	"pkg/hub/github_source_registration.go":    "GitHub source-kind and preset catalog registration",
+	"pkg/hub/github_source_seams.go":           "GitHub implementations of pkg/hub/trigger/source seams",
+	"pkg/hub/github_trigger_enrichment.go":     "GitHub PR-comment trigger enricher",
+	"pkg/hub/githubapp/githubapp.go":           "GitHub App webhook signature verification helper",
+	"pkg/hub/handlers_project_github_options.go": "GitHub-only project preset options endpoint",
+}
+
+func checkTriggerGitHubImports(repoRoot string) (violations []string, stale []string, err error) {
+	seen := map[string]bool{}
+	absHub := filepath.Join(repoRoot, "pkg", "hub")
+	walkErr := filepath.WalkDir(absHub, func(path string, d fs.DirEntry, wErr error) error {
 		if wErr != nil || d.IsDir() {
 			return wErr
 		}
@@ -382,43 +548,127 @@ func checkAckCommentAfterRecordSites(repoRoot string) ([]string, error) {
 			return rErr
 		}
 		relSlash := filepath.ToSlash(rel)
+		if strings.HasPrefix(relSlash, "pkg/hub/trigger/github/") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		f, pErr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if pErr != nil {
+			return pErr
+		}
+		for _, impSpec := range f.Imports {
+			imp, uErr := strconv.Unquote(impSpec.Path.Value)
+			if uErr != nil {
+				return uErr
+			}
+			if imp == triggerGitHubPkgPath || strings.HasPrefix(imp, triggerGitHubPkgPath+"/") {
+				if _, ok := allowedTriggerGitHubImportFiles[relSlash]; ok {
+					seen[relSlash] = true
+				} else {
+					violations = append(violations, relSlash+":"+strconv.Itoa(fset.Position(impSpec.Pos()).Line))
+				}
+			}
+		}
+		return nil
+	})
+	for allowed := range allowedTriggerGitHubImportFiles {
+		if !seen[allowed] {
+			stale = append(stale, allowed)
+		}
+	}
+	sort.Strings(violations)
+	sort.Strings(stale)
+	return violations, stale, walkErr
+}
+
+// TestNoTriggerGitHubImportInNeutralHubFiles enforces O5: non-allowlisted
+// neutral files under pkg/hub must not import pkg/hub/trigger/github.
+func TestNoTriggerGitHubImportInNeutralHubFiles(t *testing.T) {
+	root := findModuleRoot(t)
+	violations, stale, err := checkTriggerGitHubImports(root)
+	require.NoError(t, err)
+	for _, v := range violations {
+		t.Errorf("neutral file %s imports %s; dispatch via SourceKindPolicy or TriggerSourceHubRegistration instead", v, triggerGitHubPkgPath)
+	}
+	for _, s := range stale {
+		t.Errorf("stale allowlist entry %q no longer imports %s", s, triggerGitHubPkgPath)
+	}
+}
+
+func findRegisterTestCalls(relSlash string, src []byte) ([]string, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, relSlash, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	var hits []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		var fnName string
+		switch fun := call.Fun.(type) {
+		case *ast.Ident:
+			fnName = fun.Name
+		case *ast.SelectorExpr:
+			fnName = fun.Sel.Name
+		default:
+			return true
+		}
+		switch fnName {
+		case "RegisterTestSourceKind", "RegisterTestActionPolicy", "RegisterTestTriggerSourceHub":
+			hits = append(hits, relSlash+":"+strconv.Itoa(fset.Position(call.Pos()).Line)+":"+fnName)
+		}
+		return true
+	})
+	return hits, nil
+}
+
+// TestNoRegisterTestCallsInProductionCode enforces O5: test-only registration
+// helpers (RegisterTestSourceKind, RegisterTestActionPolicy,
+// RegisterTestTriggerSourceHub) must never be called from non-_test.go files.
+func TestNoRegisterTestCallsInProductionCode(t *testing.T) {
+	root := findModuleRoot(t)
+	absHub := filepath.Join(root, "pkg", "hub")
+	var hits []string
+	err := filepath.WalkDir(absHub, func(path string, d fs.DirEntry, wErr error) error {
+		if wErr != nil || d.IsDir() {
+			return wErr
+		}
+		name := d.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		rel, rErr := filepath.Rel(root, path)
+		if rErr != nil {
+			return rErr
+		}
 		src, readErr := os.ReadFile(path)
 		if readErr != nil {
 			return readErr
 		}
-		fileHits, pErr := findAckCommentAfterRecordCalls(relSlash, src)
+		fileHits, pErr := findRegisterTestCalls(filepath.ToSlash(rel), src)
 		if pErr != nil {
 			return pErr
 		}
 		hits = append(hits, fileHits...)
 		return nil
 	})
-	sort.Strings(hits)
-	return hits, walkErr
+	require.NoError(t, err)
+	assert.Empty(t, hits, "production code must not call RegisterTest* helpers")
 }
 
-// TestAckCommentAfterRecordHookCallSiteGuard enforces triggers-arch ruling (c)
-// and app-shaped-source-seams.md §2.1 Amendment: the AckComment.AfterRecord
-// hook may be invoked ONLY at the single D1-exception site in
-// pkg/hub/action_dispatch_agent.go:(*dispatchAgentAction).fireTriggerDispatchAgent.
-func TestAckCommentAfterRecordHookCallSiteGuard(t *testing.T) {
-	root := findModuleRoot(t)
-	sites, err := checkAckCommentAfterRecordSites(root)
-	require.NoError(t, err)
-	assert.Equal(t,
-		[]string{"pkg/hub/action_dispatch_agent.go:(*dispatchAgentAction).fireTriggerDispatchAgent"},
-		sites,
-		"AckComment.AfterRecord may only be called from pkg/hub/action_dispatch_agent.go:(*dispatchAgentAction).fireTriggerDispatchAgent",
-	)
-}
-
-func TestAckCommentAfterRecordHookCallSiteGuard_NegativeControl(t *testing.T) {
-	hits, err := findAckCommentAfterRecordCalls(
-		"pkg/hub/rogue_caller.go",
-		[]byte("package hub\nfunc rogue(reg TriggerSourceHubRegistration) { reg.AckComment.AfterRecord(nil, req, nil, nil) }\n"),
+func TestNoRegisterTestCallsInProductionCode_NegativeControl(t *testing.T) {
+	hits, err := findRegisterTestCalls(
+		"pkg/hub/rogue.go",
+		[]byte("package hub\nfunc bad() { trigger.RegisterTestSourceKind(nil, \"x\", p); RegisterTestTriggerSourceHub(nil, \"x\", r) }\n"),
 	)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"pkg/hub/rogue_caller.go:rogue"}, hits)
+	assert.Equal(t, []string{
+		"pkg/hub/rogue.go:2:RegisterTestSourceKind",
+		"pkg/hub/rogue.go:2:RegisterTestTriggerSourceHub",
+	}, hits)
 }
 
 // findStringLiteralLines parses src and returns 1-based line numbers of all
@@ -509,7 +759,7 @@ func TestCredentialInjectorNeutralDispatchGuard(t *testing.T) {
 			default:
 				return true
 			}
-			line := strconvItoa(fset.Position(call.Pos()).Line)
+			line := strconv.Itoa(fset.Position(call.Pos()).Line)
 			if fnName == "RegisterCredentialInjector" {
 				registerSites = append(registerSites, relSlash+":"+line)
 			}
@@ -539,18 +789,4 @@ func TestCredentialInjectorNeutralDispatchGuard_NegativeControl(t *testing.T) {
 	)
 	require.NoError(t, err)
 	assert.Equal(t, []int{2}, lines)
-}
-
-func strconvItoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits [20]byte
-	i := len(digits)
-	for n > 0 {
-		i--
-		digits[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(digits[i:])
 }

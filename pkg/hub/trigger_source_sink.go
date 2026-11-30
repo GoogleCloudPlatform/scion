@@ -19,7 +19,9 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -29,10 +31,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// Provider-neutral skip reasons returned by triggerSourceEventSink.
+// Provider-neutral skip reasons and header storage limits for triggerSourceEventSink.
 const (
 	TriggerSourceSkipReasonQueueFull    = "queue_full"
 	TriggerSourceSkipReasonInvalidEvent = "invalid_event"
+
+	maxTriggerSourceStoredUserAgentBytes = 512
+	maxTriggerSourceStoredHeaderBytes    = 256
 )
 
 var (
@@ -71,7 +76,7 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 	if sink.sanitizeHeaders != nil {
 		storedHeaders = sink.sanitizeHeaders(ev.Headers)
 	} else {
-		storedHeaders = sanitizeSourceEventHeaders(ev.Headers)
+		storedHeaders = sanitizeTriggerSourceHeaders(ev.Headers)
 	}
 	projectedPayload := string(ev.Payload)
 	receivedAt := ev.ReceivedAt
@@ -237,4 +242,33 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 	}
 
 	return results, nil
+}
+
+// sanitizeTriggerSourceHeaders strips NUL bytes / invalid UTF-8 and truncates
+// stored webhook delivery headers to bounded byte lengths.
+func sanitizeTriggerSourceHeaders(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		maxBytes := maxTriggerSourceStoredHeaderBytes
+		if strings.EqualFold(k, "User-Agent") {
+			maxBytes = maxTriggerSourceStoredUserAgentBytes
+		}
+		out[k] = sanitizeTriggerSourceHeaderValue(v, maxBytes)
+	}
+	return out
+}
+
+func sanitizeTriggerSourceHeaderValue(val string, maxBytes int) string {
+	val = strings.ToValidUTF8(val, "")
+	val = strings.ReplaceAll(val, "\x00", "")
+	if len(val) <= maxBytes {
+		return val
+	}
+	for maxBytes > 0 && !utf8.RuneStart(val[maxBytes]) {
+		maxBytes--
+	}
+	return val[:maxBytes]
 }

@@ -23,7 +23,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
@@ -44,10 +43,8 @@ const (
 	githubTargetMismatchAuditInterval = time.Minute
 	githubStalePrimaryWarnInterval    = time.Hour
 	githubUnknownIdentityWarnInterval = time.Hour
-	maxGitHubStalePrimaryWarnEntries  = 4096
-	githubCandidateProjectsPageSize   = 200
-	maxSourceStoredUserAgentBytes     = 512
-	maxSourceStoredHeaderBytes        = 256
+	maxGitHubStalePrimaryWarnEntries = 4096
+	githubCandidateProjectsPageSize  = 200
 )
 
 
@@ -406,7 +403,7 @@ func (s *Server) githubSourceRouteDeps(opts ...sourceRouteDepsOption) source.Rou
 		Normalizer: s.GitHubSourceNormalizer(),
 		Actor:      s.GitHubSourceActorIdentity(),
 		Secrets:    s.githubWebhookSecretSource(),
-		Sink:       &triggerSourceEventSink{srv: s, now: s.githubWebhookIngress.now, sanitizeHeaders: sanitizeSourceEventHeaders},
+		Sink:       &triggerSourceEventSink{srv: s, now: s.githubWebhookIngress.now},
 		Limiter:    githubRouteLimiter{st: &s.githubWebhookIngress},
 		Audit:      githubRouteAudit{st: &s.githubWebhookIngress},
 		Metrics:    serverTriggerMetrics{srv: s},
@@ -462,31 +459,4 @@ func (s *Server) listGitHubInstallationCandidateProjects(ctx context.Context, in
 		}
 		cursor = page.NextCursor
 	}
-}
-
-func sanitizeSourceEventHeaders(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return map[string]string{}
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		maxBytes := maxSourceStoredHeaderBytes
-		if strings.EqualFold(k, "User-Agent") {
-			maxBytes = maxSourceStoredUserAgentBytes
-		}
-		out[k] = sanitizeSourceHeaderValue(v, maxBytes)
-	}
-	return out
-}
-
-func sanitizeSourceHeaderValue(val string, maxBytes int) string {
-	val = strings.ToValidUTF8(val, "")
-	val = strings.ReplaceAll(val, "\x00", "")
-	if len(val) <= maxBytes {
-		return val
-	}
-	for maxBytes > 0 && !utf8.RuneStart(val[maxBytes]) {
-		maxBytes--
-	}
-	return val[:maxBytes]
 }

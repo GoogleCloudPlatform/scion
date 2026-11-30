@@ -36,6 +36,7 @@ func registerGitHubTestPolicies(t testing.TB) {
 	// this test, mirroring registerGitHubTriggerSource in pkg/hub.
 	trigger.RegisterTestSourceKind(t, store.TriggerSourceKindGitHub, trigger.SourceKindPolicy{
 		ExperimentName:          experiments.GitHubTriggers,
+		RequiredExperiments:     []string{experiments.Triggers, experiments.GitHubTriggers},
 		RequiresAssociationAuth: true,
 		MatchesAnySourceID:      true,
 		ReplayProtected:         true,

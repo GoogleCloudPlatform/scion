@@ -15,8 +15,11 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -180,4 +183,95 @@ func TestTriggerSourceEventSink_ValidationErrors(t *testing.T) {
 	emptyServerSink := &triggerSourceEventSink{srv: &Server{}}
 	_, err = emptyServerSink.EnqueueForTargets(ctx, source.Event{SourceKind: "custom"}, "sha", nil)
 	assert.ErrorIs(t, err, source.ErrUnavailable)
+}
+
+// TestProjectTriggerSourcesRoutes_GateOffMatchesBaseRouteNotFound verifies O1:
+// when no registered trigger-source settings kind is enabled, all paths under
+// /trigger-sources (including bare /trigger-sources and unknown kinds like
+// /trigger-sources/gitlab) return 404 "route not found", matching base
+// requireGitHubTriggers behaviour and avoiding route-existence leaks.
+func TestProjectTriggerSourcesRoutes_GateOffMatchesBaseRouteNotFound(t *testing.T) {
+	srv := &Server{} // experiments all off
+	for _, subPath := range []string{"trigger-sources", "trigger-sources/gitlab", "trigger-sources/github"} {
+		t.Run(subPath, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-1/"+subPath, nil)
+			srv.handleProjectTriggerSourcesRoutes(rec, req, "proj-1", subPath)
+			assert.Equal(t, http.StatusNotFound, rec.Code)
+			assert.Contains(t, rec.Body.String(), "route not found")
+		})
+	}
+}
+
+type testDisabledPresetCatalog struct{}
+
+func (testDisabledPresetCatalog) List() []source.Preset {
+	return []source.Preset{{ID: "disabledsrc.example", Source: "disabledsrc", Version: 1, Title: "Example"}}
+}
+
+func (testDisabledPresetCatalog) Compile(source.Preset, map[string]any) (source.CompiledMatch, source.SuggestedAction, error) {
+	return source.CompiledMatch{}, source.SuggestedAction{}, nil
+}
+
+func testDisabledPresetCompile(string, map[string]any) (any, *TriggerPresetCompileError) {
+	return map[string]any{"compiled": true}, nil
+}
+
+// TestTriggerPresets_PerKindExperimentGate verifies O3: a registered preset
+// provider whose SourceKindPolicy is disabled is omitted from
+// GET /api/v1/trigger-presets (both filtered and unfiltered) and returns
+// unknown_preset on POST /api/v1/trigger-presets/compile.
+func TestTriggerPresets_PerKindExperimentGate(t *testing.T) {
+	const disabledKind = "disabledsrc"
+	enabled := false
+	trigger.RegisterTestSourceKind(t, disabledKind, trigger.SourceKindPolicy{
+		Enabled: func(context.Context) bool { return enabled },
+	})
+	RegisterTestTriggerSourceHub(t, disabledKind, TriggerSourceHubRegistration{
+		Presets: &TriggerSourcePresetProvider{
+			Catalog: testDisabledPresetCatalog{},
+			Compile: testDisabledPresetCompile,
+		},
+	})
+
+	srv := &Server{} // GitHub triggers off too, so only our test kind's Enabled matters.
+
+	// Disabled: filtered list returns empty array.
+	rec := httptest.NewRecorder()
+	srv.handleListTriggerPresets(rec, httptest.NewRequest(http.MethodGet, "/api/v1/trigger-presets?source="+disabledKind, nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var listed []source.Preset
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listed))
+	assert.Empty(t, listed)
+
+	// Disabled: unfiltered list skips disabled kind.
+	rec = httptest.NewRecorder()
+	srv.handleListTriggerPresets(rec, httptest.NewRequest(http.MethodGet, "/api/v1/trigger-presets", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listed))
+	for _, p := range listed {
+		assert.NotEqual(t, disabledKind, p.Source)
+	}
+
+	// Disabled: compile returns 400 unknown_preset.
+	body := bytes.NewBufferString(`{"preset":"disabledsrc.example"}`)
+	rec = httptest.NewRecorder()
+	srv.handleCompileTriggerPreset(rec, httptest.NewRequest(http.MethodPost, "/api/v1/trigger-presets/compile", body))
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "unknown_preset")
+
+	// Enabled: list returns the preset and compile succeeds.
+	enabled = true
+	rec = httptest.NewRecorder()
+	srv.handleListTriggerPresets(rec, httptest.NewRequest(http.MethodGet, "/api/v1/trigger-presets?source="+disabledKind, nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listed))
+	require.Len(t, listed, 1)
+	assert.Equal(t, "disabledsrc.example", listed[0].ID)
+
+	body = bytes.NewBufferString(`{"preset":"disabledsrc.example"}`)
+	rec = httptest.NewRecorder()
+	srv.handleCompileTriggerPreset(rec, httptest.NewRequest(http.MethodPost, "/api/v1/trigger-presets/compile", body))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"compiled":true`)
 }
