@@ -6996,7 +6996,19 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		// As for stop and suspend, the dispatch is bounded by
 		// syncDispatch (ptone/scion#4247).
 		if err := syncDispatch(ctx, func(dctx context.Context) error {
-			return dispatcher.DispatchAgentStop(dctx, agent)
+			var (
+				outcome SuspendOutcome
+				derr    error
+			)
+			if sd := s.suspendDispatcher(dispatcher); sd != nil {
+				outcome, derr = sd.DispatchAgentSuspend(dctx, agent)
+			} else {
+				outcome, derr = stopOutcome(), dispatcher.DispatchAgentStop(dctx, agent)
+			}
+			if derr == nil {
+				slog.Info("Scheduler: auto-suspend dispatched", "agent_id", agent.ID, "suspend_mode", outcome.Mode)
+			}
+			return derr
 		}); err != nil {
 			s.logStopRunMismatch(agent, "auto-suspend", err)
 			slog.Error("Scheduler: auto-suspend dispatch failed",

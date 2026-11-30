@@ -87,6 +87,8 @@ type fakeControlClient struct {
 	createActorTemplate     func(*ateapipb.CreateActorTemplateRequest) (*ateapipb.ActorTemplate, error)
 	createActor             func(*ateapipb.CreateActorRequest) (*ateapipb.Actor, error)
 	createActorEgressPolicy func(*ateapipb.CreateActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error)
+	getActorEgressPolicy    func(*ateapipb.GetActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error)
+	updateActorEgressPolicy func(*ateapipb.UpdateActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error)
 	deleteActorEgressPolicy func(*ateapipb.DeleteActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error)
 	resumeActor             func(*ateapipb.ResumeActorRequest) (*ateapipb.ResumeActorResponse, error)
 	getActor                func(*ateapipb.GetActorRequest) (*ateapipb.Actor, error)
@@ -128,6 +130,12 @@ func newFakeControlClient(rec *callRecorder) *fakeControlClient {
 			return tmpl, nil
 		},
 		createActorEgressPolicy: func(*ateapipb.CreateActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+			return &ateapipb.EgressPolicy{}, nil
+		},
+		getActorEgressPolicy: func(*ateapipb.GetActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
+			return &ateapipb.EgressPolicy{}, nil
+		},
+		updateActorEgressPolicy: func(*ateapipb.UpdateActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
 			return &ateapipb.EgressPolicy{}, nil
 		},
 		deleteActorEgressPolicy: func(*ateapipb.DeleteActorEgressPolicyRequest) (*ateapipb.EgressPolicy, error) {
@@ -207,6 +215,14 @@ func (f *fakeControlClient) CreateActorEgressPolicy(ctx context.Context, in *ate
 	f.rec.record("CreateActorEgressPolicy")
 	return f.createActorEgressPolicy(in)
 }
+func (f *fakeControlClient) GetActorEgressPolicy(ctx context.Context, in *ateapipb.GetActorEgressPolicyRequest, opts ...grpc.CallOption) (*ateapipb.EgressPolicy, error) {
+	f.rec.record("GetActorEgressPolicy")
+	return f.getActorEgressPolicy(in)
+}
+func (f *fakeControlClient) UpdateActorEgressPolicy(ctx context.Context, in *ateapipb.UpdateActorEgressPolicyRequest, opts ...grpc.CallOption) (*ateapipb.EgressPolicy, error) {
+	f.rec.record("UpdateActorEgressPolicy")
+	return f.updateActorEgressPolicy(in)
+}
 func (f *fakeControlClient) DeleteActorEgressPolicy(ctx context.Context, in *ateapipb.DeleteActorEgressPolicyRequest, opts ...grpc.CallOption) (*ateapipb.EgressPolicy, error) {
 	f.rec.record("DeleteActorEgressPolicy")
 	return f.deleteActorEgressPolicy(in)
@@ -248,6 +264,7 @@ type fakeActorServer struct {
 	execStatus      int
 	execResp        execResponse
 	lastExec        *execRequest
+	onExec          func(req execRequest, authHeader string)
 }
 
 func newFakeActorServer(rec *callRecorder) *fakeActorServer {
@@ -286,6 +303,12 @@ func (s *fakeActorServer) handler() http.Handler {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		s.mu.Lock()
 		s.lastExec = &req
+		onExec := s.onExec
+		s.mu.Unlock()
+		if onExec != nil {
+			onExec(req, r.Header.Get("Authorization"))
+		}
+		s.mu.Lock()
 		code := s.execStatus
 		resp := s.execResp
 		s.mu.Unlock()
@@ -1427,8 +1450,8 @@ func TestSubstrateList_MappingAndLabelFilter(t *testing.T) {
 	if byName["agent-a"].Phase != "running" {
 		t.Errorf("agent-a phase = %q, want running", byName["agent-a"].Phase)
 	}
-	if byName["agent-b"].Phase != "stopped" {
-		t.Errorf("agent-b phase = %q, want stopped", byName["agent-b"].Phase)
+	if byName["agent-b"].Phase != "suspended" {
+		t.Errorf("agent-b phase = %q, want suspended", byName["agent-b"].Phase)
 	}
 	if byName["agent-c"].Phase != "error" {
 		t.Errorf("agent-c phase = %q, want error", byName["agent-c"].Phase)

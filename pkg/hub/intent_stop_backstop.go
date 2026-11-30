@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -29,10 +30,13 @@ const intentStopInterval = observationFreshness
 // stopAgentsRunningWithIntentStopped is the hub-side backstop for a start
 // that reached the broker after a stop: an agent the heartbeat lists as
 // running, whose run intent is stopped and which holds no start claim, is
-// stopped with normal grace. It runs once per heartbeat, after the
-// observations, and only for a complete inventory from a broker that was
-// online a moment ago. Agents with a lifecycle operation or a queued
-// dispatch in progress, being deleted, or mid-reincarnation are skipped.
+// stopped with normal grace (or re-suspended via DispatchAgentSuspend when
+// the agent is in Phase "suspended" and hub.native_suspend is enabled). It
+// runs once per heartbeat, after the observations, and only for a complete
+// inventory from a broker that was online a moment ago. Agents whose
+// heartbeat reports Phase "suspended" are already ObservedPresentTerminal and
+// skipped above; agents with a lifecycle operation or a queued dispatch in
+// progress, being deleted, or mid-reincarnation are skipped as well.
 // The stop runs under a short stop-kind claim pinned to the intent the
 // heartbeat saw, so a start accepted meanwhile is never stopped. Only an
 // intent written by code that maintains start claims is acted on (see
@@ -86,8 +90,9 @@ func (s *Server) stopAgentsRunningWithIntentStopped(ctx context.Context, brokerI
 	}
 }
 
-// stopForStoppedIntent stops a under a stop-kind claim pinned to the intent
-// time the heartbeat saw.
+// stopForStoppedIntent stops a (or re-suspends it when a is in Phase
+// "suspended" and hub.native_suspend is enabled) under a stop-kind claim
+// pinned to the intent time the heartbeat saw.
 func (s *Server) stopForStoppedIntent(ctx context.Context, a store.Agent) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -106,6 +111,15 @@ func (s *Server) stopForStoppedIntent(ctx context.Context, a store.Agent) {
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
 		return
+	}
+	if a.Phase == string(state.PhaseSuspended) {
+		if sd := s.suspendDispatcher(dispatcher); sd != nil {
+			slog.Info("Re-suspending an agent that runs although its run intent is stopped", "agent_id", a.ID)
+			if _, err := sd.DispatchAgentSuspend(ctx, &a); err != nil {
+				slog.Warn("Backstop suspend failed", "agent_id", a.ID, "error", err)
+			}
+			return
+		}
 	}
 	slog.Info("Stopping an agent that runs although its run intent is stopped", "agent_id", a.ID)
 	if err := dispatcher.DispatchAgentStop(ctx, &a); err != nil {

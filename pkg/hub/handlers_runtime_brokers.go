@@ -1977,6 +1977,20 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 					if curPhase.IsActivePhase() && hbPhase.IsActivePhase() &&
 						hbPhase.Ordinal() < curPhase.Ordinal() {
 						// Suppress the regression — keep the hub's phase.
+					} else if hbPhase == state.PhaseSuspended && agent.IdleSuspendClaimActive {
+						// Keep Hub lifecycle/recovery as the authoritative writer of
+						// Phase="suspended" + SuspendReason + credential revocation
+						// while an idle-suspend claim is in progress (either active
+						// on another Hub replica, or expired awaiting sweep/on-demand
+						// recovery). report.observed above already recorded
+						// ObservedPresentTerminal so the intent-stop backstop leaves
+						// the checkpointed actor alone; storing Phase="stopped" lets
+						// recordIdleSuspendCommit, ListExpiredIdleSuspendClaims, and
+						// recoverExpiredIdleClaimOnDemand settle the claim cleanly.
+						statusUpdate.Phase = string(state.PhaseStopped)
+						if statusUpdate.ContainerStatus == string(state.PhaseSuspended) {
+							statusUpdate.ContainerStatus = "stopped"
+						}
 					} else {
 						statusUpdate.Phase = agentHB.Phase
 					}
@@ -2218,7 +2232,18 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 				// runtime (ptone/scion#7928).
 				s.stopRunOnLimitsExceeded(ctx, agent, statusUpdate)
 				if updated, err := s.store.GetAgent(ctx, agent.ID); err == nil && updated.DeletedAt.IsZero() {
-					if !heldMessageTargetPhaseEligible(updated.Phase) {
+					if !agentSuspended && updated.Phase == string(state.PhaseSuspended) &&
+						updated.SuspendReason == "" && !updated.IdleSuspendClaimActive &&
+						updated.RunID == agent.RunID && updated.StartClaimID == "" {
+						// An unplanned runtime suspension (or a suspend whose Hub caller
+						// failed before recording) moved the row into PhaseSuspended with
+						// no active/pending idle-suspend claim: revoke active credentials
+						// and run delegation grants so a checkpointed guest never retains
+						// live Hub credentials.
+						revokeAgentCredentialsBestEffort(ctx, s.store, updated.ID, "agent_suspended")
+						s.revokeSuspendedRunDelegationGrantsBestEffort(ctx, updated.ID, agent.RunID)
+					}
+					if !heldMessageTargetPhaseEligible(updated.Phase) && !updated.IdleSuspendClaimActive {
 						s.expireHeldMessagesForAgent(ctx, updated.ID, holdFailReasonAgentStopped)
 					}
 					if agentStatusVisiblyChanged(agent, updated) {

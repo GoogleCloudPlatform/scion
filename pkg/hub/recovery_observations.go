@@ -52,7 +52,7 @@ func heartbeatObservedState(hb brokerAgentHeartbeat) store.RecoveryObservedState
 		return store.ObservedPresentTerminal
 	}
 	cs := strings.ToLower(strings.TrimSpace(hb.ContainerStatus))
-	for _, p := range []string{"exited", "dead", "stopped", "completed", "succeeded", "failed", "terminated"} {
+	for _, p := range []string{"exited", "dead", "stopped", "completed", "succeeded", "failed", "terminated", "suspended"} {
 		if strings.HasPrefix(cs, p) {
 			return store.ObservedPresentTerminal
 		}

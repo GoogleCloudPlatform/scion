@@ -437,6 +437,23 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	actorName := cfg.Name
 	id := atespace + "/" + actorName
 
+	// Resume: an actor that already exists (suspended, or still running)
+	// is resumed in place, keeping its memory snapshot and /workspace,
+	// instead of being re-created. pkg/agent's Start leaves a suspended
+	// entry in place for exactly this branch.
+	if cfg.Resume {
+		existing, err := r.client.GetActor(ctx, &ateapipb.GetActorRequest{
+			Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+		})
+		switch {
+		case err == nil:
+			return r.runResume(ctx, cfg, atespace, actorName, existing)
+		case status.Code(err) != codes.NotFound:
+			return "", r.redact(cfg, fmt.Errorf("substrate: get actor %s: %w", id, err))
+		}
+		// NotFound: nothing to resume; start fresh below.
+	}
+
 	// Step 1: atespace.
 	if err := r.ensureAtespace(ctx, atespace); err != nil {
 		return "", r.redact(cfg, err)
@@ -504,24 +521,17 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 			Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 			Options: deleteOptionsForUID(actorUID),
 		})
-		if r.router != nil {
-			r.router.DropActor(atespace, actorName)
-		}
+		r.dropRouterActor(atespace, actorName)
 	}
 
 	// Step 5: egress policy. (r.cfg was already validated at the top of
 	// Run; r.cfg is immutable for the lifetime of this call, so revalidating
 	// it here would only ever re-check the same result.)
 	env := buildBootstrapEnv(cfg)
-	hostnames, err := substrateEgressHostnames(cfg, env, r.cfg)
+	policy, err := r.egressPolicy(cfg, env, atespace, actorName)
 	if err != nil {
 		cleanup()
-		return "", r.redact(cfg, fmt.Errorf("substrate: resolve egress hosts for %s: %w", id, err))
-	}
-	policy, err := buildEgressPolicy(atespace, actorName, hostnames, cfg.TrustedHubEndpoint, r.cfg)
-	if err != nil {
-		cleanup()
-		return "", r.redact(cfg, fmt.Errorf("substrate: build egress policy for %s: %w", id, err))
+		return "", r.redact(cfg, err)
 	}
 	if _, err := r.client.CreateActorEgressPolicy(ctx, policy); err != nil {
 		cleanup()
@@ -598,6 +608,44 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 		return "", r.redact(cfg, err)
 	}
 
+	r.recordAgentState(id, actorUID, controlToken, cfg)
+
+	// Step 9.
+	return id, nil
+}
+
+// egressPolicy builds the actor's CreateActorEgressPolicyRequest from cfg,
+// env, and r.cfg.
+func (r *SubstrateRuntime) egressPolicy(cfg RunConfig, env map[string]string, atespace, actorName string) (*ateapipb.CreateActorEgressPolicyRequest, error) {
+	id := atespace + "/" + actorName
+	hostnames, err := substrateEgressHostnames(cfg, env, r.cfg)
+	if err != nil {
+		return nil, fmt.Errorf("substrate: resolve egress hosts for %s: %w", id, err)
+	}
+	policy, err := buildEgressPolicy(atespace, actorName, hostnames, cfg.TrustedHubEndpoint, r.cfg)
+	if err != nil {
+		return nil, fmt.Errorf("substrate: build egress policy for %s: %w", id, err)
+	}
+	return policy, nil
+}
+
+// recordAgentState updates the process-wide in-memory control token (when
+// controlToken is non-empty; empty preserves the existing token across a
+// memory-restored resume), exec secret redaction candidates, and UID-keyed
+// agent record for id.
+func (r *SubstrateRuntime) recordAgentState(id, actorUID, controlToken string, cfg RunConfig) {
+	r.recordAgentStateInternal(id, actorUID, controlToken, cfg, false)
+}
+
+// recordAgentStateMergingSecrets is recordAgentState for an in-place
+// memory-restored resume: it keeps prior secret redaction candidates alongside
+// this start's candidates because restored guest processes still hold
+// initial-boot secrets in memory.
+func (r *SubstrateRuntime) recordAgentStateMergingSecrets(id, actorUID, controlToken string, cfg RunConfig) {
+	r.recordAgentStateInternal(id, actorUID, controlToken, cfg, true)
+}
+
+func (r *SubstrateRuntime) recordAgentStateInternal(id, actorUID, controlToken string, cfg RunConfig, mergePriorSecrets bool) {
 	// The project path isn't a RunConfig field of its own (unlike Project/
 	// ProjectID) — pkg/agent/run.go carries it as an annotation
 	// ("scion.project_path", set unconditionally by Start from the
@@ -611,25 +659,31 @@ func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, erro
 	}
 
 	recordLabels := substrateRecordLabels(cfg)
+	nextSecrets := substrateSecretCandidates(cfg)
 	substrateAgentStateMu.Lock()
-	substrateControlTokens[id] = controlToken
-	substrateExecSecrets[id] = substrateSecretCandidates(cfg)
-	substrateAgentRecords[actorUID] = &substrateAgentRecord{
-		Labels: recordLabels,
-		// scion.harness_config is the same label key
-		// CloudRunSandboxRuntime.Run populates HarnessConfig from — see
-		// labelValue and its use in cloudrun_sandbox_runtime.go.
-		HarnessConfig: labelValue(recordLabels, "scion.harness_config"),
-		Template:      cfg.Template,
-		Project:       cfg.Project,
-		ProjectID:     cfg.ProjectID,
-		ProjectPath:   projectPath,
-		Image:         cfg.Image,
+	if controlToken != "" {
+		substrateControlTokens[id] = controlToken
+	}
+	if mergePriorSecrets {
+		substrateExecSecrets[id] = mergeSubstrateExecSecrets(substrateExecSecrets[id], nextSecrets)
+	} else {
+		substrateExecSecrets[id] = nextSecrets
+	}
+	if actorUID != "" {
+		substrateAgentRecords[actorUID] = &substrateAgentRecord{
+			Labels: recordLabels,
+			// scion.harness_config is the same label key
+			// CloudRunSandboxRuntime.Run populates HarnessConfig from — see
+			// labelValue and its use in cloudrun_sandbox_runtime.go.
+			HarnessConfig: labelValue(recordLabels, "scion.harness_config"),
+			Template:      cfg.Template,
+			Project:       cfg.Project,
+			ProjectID:     cfg.ProjectID,
+			ProjectPath:   projectPath,
+			Image:         cfg.Image,
+		}
 	}
 	substrateAgentStateMu.Unlock()
-
-	// Step 9.
-	return id, nil
 }
 
 // substrateRecordLabels returns the labels recorded for a Substrate actor.
@@ -734,21 +788,15 @@ func (r *SubstrateRuntime) Delete(ctx context.Context, ref RunRef) error {
 		delete(substrateAgentRecords, uid)
 	}
 	substrateAgentStateMu.Unlock()
-	if r.router != nil {
-		r.router.DropActor(atespace, actorName)
-	}
+	r.dropRouterActor(atespace, actorName)
 	return nil
 }
 
-// Stop is the same as Delete: nothing here suspends with MEMORY
-// fidelity yet, and faking a "stopped" state that just left the actor
-// running (or claiming a durable stop that instead discarded the actor's
-// state) would both be dishonest about what happened. See
-// substrate-runtime.md §4's Stop row.
-//
-// TODO: SuspendActor with MEMORY fidelity instead, once resume-from-
-// suspend and the $HOME durableDir layout (substrate-runtime.md §11) land, so Stop
-// keeps the workspace and frees the worker rather than deleting the actor.
+// Stop deletes the actor, discarding its runtime state; native checkpointing
+// (SuspendActor with MEMORY snapshot fidelity and durable /workspace) is
+// carried out through the optional Suspender capability (Suspend/Resume) when
+// hub.native_suspend dispatches the broker's /suspend route. See
+// substrate-runtime.md §4's Stop and Suspender rows.
 //
 // ref.RunID is passed through so Stop picks up Delete's run enforcement.
 // TODO(ptone/scion#2550 P4): Delete does not enforce ref.RunID yet.
@@ -1152,7 +1200,8 @@ func substratePhase(s ateapipb.ActorState) string {
 	case ateapipb.ActorState_ACTOR_STATE_SUSPENDING:
 		return "stopping"
 	case ateapipb.ActorState_ACTOR_STATE_SUSPENDED:
-		return "stopped"
+		// Checkpointed with its worker released (0 MiB), resumable in place.
+		return "suspended"
 	case ateapipb.ActorState_ACTOR_STATE_CRASHED:
 		return "error"
 	case ateapipb.ActorState_ACTOR_STATE_DELETING:
@@ -1318,26 +1367,33 @@ func (r *SubstrateRuntime) ensureAtespace(ctx context.Context, atespace string) 
 	return nil
 }
 
-// waitRunning polls GetActor until state is RUNNING, or defaultActorRunningTimeout
-// elapses. A CRASHED state fails fast rather than waiting out the timeout.
+// waitRunning polls GetActor until state is RUNNING, defaultActorRunningTimeout
+// elapses, or ctx is cancelled. Any state other than RUNNING or RESUMING
+// (including CRASHED, DELETING, SUSPENDED, SUSPENDING) fails fast rather than
+// waiting out the timeout.
 func (r *SubstrateRuntime) waitRunning(ctx context.Context, atespace, actorName string) error {
-	deadline := r.now().Add(defaultActorRunningTimeout)
+	deadline := r.nowNow().Add(defaultActorRunningTimeout)
 	for {
 		actor, err := r.client.GetActor(ctx, &ateapipb.GetActorRequest{Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName}})
 		if err != nil {
 			return fmt.Errorf("substrate: get actor %s/%s: %w", atespace, actorName, err)
 		}
 		state := actor.GetStatus().GetState()
-		if state == ateapipb.ActorState_ACTOR_STATE_RUNNING {
+		switch state {
+		case ateapipb.ActorState_ACTOR_STATE_RUNNING:
 			return nil
-		}
-		if state == ateapipb.ActorState_ACTOR_STATE_CRASHED {
+		case ateapipb.ActorState_ACTOR_STATE_RESUMING:
+		case ateapipb.ActorState_ACTOR_STATE_CRASHED:
 			return fmt.Errorf("substrate: actor %s/%s crashed while starting", atespace, actorName)
+		default:
+			return fmt.Errorf("substrate: actor %s/%s entered %s, not RUNNING, while starting", atespace, actorName, state)
 		}
-		if r.now().After(deadline) {
+		if r.nowNow().After(deadline) {
 			return fmt.Errorf("substrate: actor %s/%s did not reach RUNNING within %s (state: %s)", atespace, actorName, defaultActorRunningTimeout, state)
 		}
-		r.sleep(actorRunningPollInterval)
+		if err := r.sleepWithCtx(ctx, actorRunningPollInterval); err != nil {
+			return fmt.Errorf("substrate: wait for actor %s/%s to reach RUNNING: %w", atespace, actorName, err)
+		}
 	}
 }
 

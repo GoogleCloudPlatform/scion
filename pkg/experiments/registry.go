@@ -590,6 +590,14 @@ const ReincarnateHarnessSwitch = "hub.reincarnate_harness_switch"
 // is idle-suspended or woken without an explicit wake.
 const IdleSuspend = "lifecycle.idle_suspend"
 
+// NativeSuspend gates native runtime suspend: while it is on, a user
+// suspend and the hub's idle or stalled auto-suspend dispatch the Runtime
+// Broker's POST /api/v1/agents/{id}/suspend route instead of /stop, so a
+// runtime that can checkpoint an agent keeps it resumable. A broker whose
+// runtime cannot suspend natively answers as for a stop. It is checked in
+// hub server code. While it is off, every suspend dispatches /stop.
+const NativeSuspend = "hub.native_suspend"
+
 // NeverSuspend gates per-agent suspend policy (suspend_policy: auto|never,
 // ptone/scion#9178): exempting flagged agents from idle and stalled
 // auto-suspend. It is independent of lifecycle.idle_suspend because stalled
@@ -1484,6 +1492,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#7826",
+		Owner:       "lifecycle",
+		ReviewBy:    "2027-03-31",
+	},
+	{
+		Name:        NativeSuspend,
+		Title:       "Native runtime suspend",
+		Description: "A user suspend and the hub's idle or stalled auto-suspend dispatch the Runtime Broker's POST /api/v1/agents/{id}/suspend route instead of /stop. A runtime that supports native suspend checkpoints the agent and releases its compute, keeping it resumable; a broker whose runtime does not answers as for a stop, and the hub treats the suspend as a stop. While it is off, every suspend dispatches /stop.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "GoogleCloudPlatform/scion#5887",
 		Owner:       "lifecycle",
 		ReviewBy:    "2027-03-31",
 	},
