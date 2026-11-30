@@ -42,12 +42,19 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/shipper"
 )
 
+type readableMockRuntime struct {
+	*scionrt.MockRuntime
+}
+
+func (*readableMockRuntime) HomeReadableByBroker() bool { return true }
+
 type seamFakeHub struct {
 	mu             sync.Mutex
 	reports        []harvest.Report
 	segs           int
 	usageCalls     int
 	preparedRunIDs []string
+	prepared       []harvest.PrepareSegmentRequest
 	onPrepare      func(ctx context.Context)
 }
 
@@ -62,6 +69,7 @@ func (f *seamFakeHub) PrepareTrajectorySegment(ctx context.Context, _ string, re
 	defer f.mu.Unlock()
 	f.segs++
 	f.preparedRunIDs = append(f.preparedRunIDs, req.RunID)
+	f.prepared = append(f.prepared, req)
 	return &telemetrycontract.TrajectorySegmentPrepareResponse{
 		SegmentID: "seg-1",
 		State:     telemetrycontract.TrajectorySegmentStateCommitted,
@@ -154,7 +162,12 @@ func TestPreDeleteAndPreResetHarvestSeams(t *testing.T) {
 	projDir, _, _, sessPath := setupHarvestTestAgentHome(t, "ag-1", "proj-1")
 
 	fakeHub := &seamFakeHub{}
-	rt := scionrt.NewDockerRuntime()
+	rt := &readableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+		},
+	}
 	mgr := agent.NewManager(rt)
 	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
 	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
@@ -243,11 +256,22 @@ type harvestHandlerManager struct {
 	mu                sync.Mutex
 	events            []string
 	listAgents        []api.AgentInfo
+	stopErr           error
+	stopTargetCalls   int
 	deleteTargetCalls int
 	reprovisionCalls  int
 }
 
 func (m *harvestHandlerManager) managerRuntime() scionrt.Runtime { return m.rt }
+
+func (m *harvestHandlerManager) StopTarget(_ context.Context, _ scionrt.RunRef) error {
+	m.mu.Lock()
+	m.stopTargetCalls++
+	m.events = append(m.events, "stop_target")
+	err := m.stopErr
+	m.mu.Unlock()
+	return err
+}
 
 func (m *harvestHandlerManager) List(_ context.Context, _ map[string]string) ([]api.AgentInfo, error) {
 	m.mu.Lock()
@@ -661,7 +685,12 @@ func TestPreDeleteHarvest_EmptyRunIDResolvesFromHostState(t *testing.T) {
 	}
 
 	fakeHub := &seamFakeHub{}
-	rt := scionrt.NewDockerRuntime()
+	rt := &readableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+		},
+	}
 	mgr := agent.NewManager(rt)
 	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
 	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
@@ -1215,7 +1244,12 @@ func TestPreResetHarvest_UnresolvedProjectPathDoesNotHarvestOtherAgentHome(t *te
 	t.Chdir(cwdRoot)
 
 	fakeHub := &seamFakeHub{}
-	rt := scionrt.NewDockerRuntime()
+	rt := &readableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+		},
+	}
 	mgr := agent.NewManager(rt)
 	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
 	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
@@ -1267,7 +1301,12 @@ func TestHarvest_LinkedProjectWithDifferingLocalProjectIDRuns(t *testing.T) {
 	}
 
 	fakeHub := &seamFakeHub{}
-	rt := scionrt.NewDockerRuntime()
+	rt := &readableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+		},
+	}
 	mgr := agent.NewManager(rt)
 	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
 	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
@@ -1308,5 +1347,293 @@ func TestHarvest_LinkedProjectWithDifferingLocalProjectIDRuns(t *testing.T) {
 	})
 	if resetRep == nil || resetRep.Outcome != harvest.OutcomeComplete || resetRep.SegmentsCommitted != 1 {
 		t.Fatalf("pre_reset on linked project with differing local project-id failed: %+v", resetRep)
+	}
+}
+
+func TestPreResetHarvest_QuiescenceCheck(t *testing.T) {
+	projDir, _, _, _ := setupHarvestTestAgentHome(t, "ag-quiesce", "proj-q")
+	fakeHub := &seamFakeHub{}
+
+	t.Run("running_container_skips_with_not_quiescent", func(t *testing.T) {
+		rt := &readableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "docker" },
+				ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{
+						ID:              "aid-q",
+						Slug:            "ag-quiesce",
+						Name:            "ag-quiesce",
+						ProjectID:       "proj-q",
+						Phase:           "running",
+						ContainerStatus: "Up 2 minutes",
+					}}, nil
+				},
+			},
+		}
+		mgr := agent.NewManager(rt)
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		rep := srv.runPreResetHarvest(context.Background(), nil, mgr, "docker", CreateAgentRequest{
+			ID:        "aid-q",
+			Slug:      "ag-quiesce",
+			ProjectID: "proj-q",
+		}, api.StartOptions{
+			Name:        "ag-quiesce",
+			RunID:       "run-q",
+			ProjectPath: projDir,
+		})
+		if rep == nil || rep.Outcome != harvest.OutcomeUnavailable || rep.ErrorCode != harvest.ErrCodeNotQuiescent {
+			t.Fatalf("expected not_quiescent skip when container is running, got %+v", rep)
+		}
+	})
+
+	t.Run("list_error_fails_closed_to_not_quiescent", func(t *testing.T) {
+		rt := &readableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "docker" },
+				ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+					return nil, io.ErrUnexpectedEOF
+				},
+			},
+		}
+		mgr := agent.NewManager(rt)
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		rep := srv.runPreResetHarvest(context.Background(), nil, mgr, "docker", CreateAgentRequest{
+			ID:        "aid-q",
+			Slug:      "ag-quiesce",
+			ProjectID: "proj-q",
+		}, api.StartOptions{
+			Name:        "ag-quiesce",
+			RunID:       "run-q",
+			ProjectPath: projDir,
+		})
+		if rep == nil || rep.Outcome != harvest.OutcomeUnavailable || rep.ErrorCode != harvest.ErrCodeNotQuiescent {
+			t.Fatalf("expected not_quiescent fail-closed on mgr.List error, got %+v", rep)
+		}
+	})
+
+	t.Run("stopped_container_harvests_normally", func(t *testing.T) {
+		rt := &readableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "docker" },
+				ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{
+						ID:              "aid-q",
+						Slug:            "ag-quiesce",
+						Name:            "ag-quiesce",
+						ProjectID:       "proj-q",
+						Phase:           "stopped",
+						ContainerStatus: "Exited (0) 5 seconds ago",
+					}}, nil
+				},
+			},
+		}
+		mgr := agent.NewManager(rt)
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		rep := srv.runPreResetHarvest(context.Background(), nil, mgr, "docker", CreateAgentRequest{
+			ID:        "aid-q",
+			Slug:      "ag-quiesce",
+			ProjectID: "proj-q",
+		}, api.StartOptions{
+			Name:        "ag-quiesce",
+			RunID:       "run-q",
+			ProjectPath: projDir,
+		})
+		if rep == nil || rep.Outcome != harvest.OutcomeComplete || rep.SegmentsCommitted != 1 {
+			t.Fatalf("expected stopped container pre_reset harvest to complete, got %+v", rep)
+		}
+	})
+
+	t.Run("unlabelled_running_container_fails_closed_to_not_quiescent", func(t *testing.T) {
+		projDir2, _, _, _ := setupHarvestTestAgentHome(t, "ag-unlabelled", "proj-u")
+		rt := &readableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "docker" },
+				ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+					// Matching slug/name with empty ProjectID and no labels:
+					// mirrors Reprovision's refuse-when-in-doubt rule.
+					return []api.AgentInfo{{
+						Name:            "ag-unlabelled",
+						Slug:            "ag-unlabelled",
+						Phase:           "running",
+						ContainerStatus: "Up 1 minute",
+					}}, nil
+				},
+			},
+		}
+		mgr := agent.NewManager(rt)
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		rep := srv.runPreResetHarvest(context.Background(), nil, mgr, "docker", CreateAgentRequest{
+			ID:        "aid-u",
+			Slug:      "ag-unlabelled",
+			ProjectID: "proj-u",
+		}, api.StartOptions{
+			Name:        "ag-unlabelled",
+			RunID:       "run-u",
+			ProjectPath: projDir2,
+		})
+		if rep == nil || rep.Outcome != harvest.OutcomeUnavailable || rep.ErrorCode != harvest.ErrCodeNotQuiescent {
+			t.Fatalf("expected unlabelled running container to fail closed with not_quiescent, got %+v", rep)
+		}
+	})
+
+	t.Run("other_project_running_container_does_not_block", func(t *testing.T) {
+		projDir3, _, _, _ := setupHarvestTestAgentHome(t, "ag-shared-slug", "proj-a")
+		rt := &readableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "docker" },
+				ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{
+						Name:            "ag-shared-slug",
+						Slug:            "ag-shared-slug",
+						ProjectID:       "proj-b",
+						Phase:           "running",
+						ContainerStatus: "Up 3 minutes",
+					}}, nil
+				},
+			},
+		}
+		mgr := agent.NewManager(rt)
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		rep := srv.runPreResetHarvest(context.Background(), nil, mgr, "docker", CreateAgentRequest{
+			ID:        "aid-a",
+			Slug:      "ag-shared-slug",
+			ProjectID: "proj-a",
+		}, api.StartOptions{
+			Name:        "ag-shared-slug",
+			RunID:       "run-a",
+			ProjectPath: projDir3,
+		})
+		if rep == nil || rep.Outcome != harvest.OutcomeComplete || rep.SegmentsCommitted != 1 {
+			t.Fatalf("expected running container in another project not to block pre_reset, got %+v", rep)
+		}
+	})
+}
+
+// TestDeleteAgentFenced_StopFailureSkipsRawCopySnapshot verifies that when
+// pre_delete's StopTarget fails and the container is still running, the
+// harvest ships tracked JSONL segments but skips raw_copy_tar snapshots so a
+// live WAL SQLite database is never raw-copied mid-write.
+func TestDeleteAgentFenced_StopFailureSkipsRawCopySnapshot(t *testing.T) {
+	agentUUID := api.NewUUID()
+	projID := api.NewUUID()
+	slug := "ag-stopfail"
+
+	projDir := filepath.Join(t.TempDir(), ".scion")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "project-id"), []byte(projID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agentDir, err := config.AgentDirForProject(projDir, slug, true, projID)
+	if err != nil {
+		t.Fatalf("AgentDirForProject: %v", err)
+	}
+	homeDir := filepath.Join(agentDir, "home")
+	logRel := ".gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript_full.jsonl"
+	dbRel := ".gemini/antigravity-cli/conversations/conv-1.db"
+	logPath := filepath.Join(homeDir, filepath.FromSlash(logRel))
+	dbPath := filepath.Join(homeDir, filepath.FromSlash(dbRel))
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "scion-agent.json"), []byte(`{"harness":"antigravity"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sh, err := shipper.New(shipper.Config{HomeDir: homeDir, Harness: "antigravity"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sh.Baseline(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write both a tracked JSONL log and a tracked changed snapshot DB.
+	if err := os.WriteFile(logPath, []byte("{\"msg\":\"jsonl-before-delete\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte("live-sqlite-bytes-must-not-rawcopy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, ok, err := shipper.LoadState(homeDir)
+	if err != nil || !ok {
+		t.Fatalf("LoadState: ok=%v err=%v", ok, err)
+	}
+	st.Artifacts[logRel] = &shipper.ArtifactState{
+		NativeRelativePath: logRel,
+		ArtifactKind:       shipper.ArtifactKindJSONLAppend,
+	}
+	st.Artifacts[dbRel] = &shipper.ArtifactState{
+		NativeRelativePath: dbRel,
+		ArtifactKind:       shipper.ArtifactKindSnapshot,
+	}
+	if err := shipper.SaveState(homeDir, st); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := &readableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+		},
+	}
+	mgr := &harvestHandlerManager{
+		rt:      rt,
+		stopErr: io.ErrClosedPipe,
+		listAgents: []api.AgentInfo{{
+			ID:              agentUUID,
+			ContainerID:     "cid-stopfail",
+			Name:            slug,
+			Slug:            slug,
+			ProjectID:       projID,
+			ProjectPath:     projDir,
+			RunID:           "run-stopfail",
+			Phase:           "running",
+			ContainerStatus: "Up 5 minutes",
+			Labels:          map[string]string{api.LabelAgentID: agentUUID},
+		}},
+	}
+	fakeHub := &seamFakeHub{}
+	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+	req := httptest.NewRequest(
+		http.MethodDelete,
+		"/api/v1/agents/"+slug+"?projectId="+projID+"&agentId="+agentUUID+"&runId=run-stopfail&deleteFiles=true&projectPath="+projDir,
+		nil,
+	)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if mgr.stopTargetCalls == 0 {
+		t.Fatal("expected StopTarget to be attempted during pre_delete harvest")
+	}
+
+	fakeHub.mu.Lock()
+	prepared := append([]harvest.PrepareSegmentRequest(nil), fakeHub.prepared...)
+	fakeHub.mu.Unlock()
+
+	if len(prepared) != 1 {
+		t.Fatalf("expected exactly 1 prepared segment (JSONL only, snapshot skipped), got %d: %+v", len(prepared), prepared)
+	}
+	if prepared[0].ArtifactKind != telemetrycontract.TrajectoryArtifactKindJSONLAppend || prepared[0].NativeRelativePath != logRel {
+		t.Fatalf("expected JSONL segment %q, got kind=%q path=%q method=%q",
+			logRel, prepared[0].ArtifactKind, prepared[0].NativeRelativePath, prepared[0].SnapshotMethod)
 	}
 }

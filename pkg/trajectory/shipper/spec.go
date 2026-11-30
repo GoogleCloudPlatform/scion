@@ -67,6 +67,10 @@ const (
 	// SnapshotMethodRawCopy indicates a broker raw-copy snapshot.
 	SnapshotMethodRawCopy = telemetrycontract.TrajectorySnapshotMethodRawCopy
 
+	// SnapshotMethodRawCopyTar indicates a broker raw-copy snapshot packaged as
+	// an uncompressed deterministic POSIX tar containing "db" and optional "wal".
+	SnapshotMethodRawCopyTar = telemetrycontract.TrajectorySnapshotMethodRawCopyTar
+
 	// DefaultSnapshotMinInterval is the default minimum interval between
 	// periodic snapshot/export captures of the same artifact.
 	DefaultSnapshotMinInterval = telemetrycontract.DefaultTrajectorySnapshotMinInterval

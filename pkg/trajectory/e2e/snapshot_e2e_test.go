@@ -17,12 +17,15 @@
 package e2e
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,8 +36,18 @@ import (
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/trajectorysegment"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker/harvest"
 	scionhub "github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/shipper"
 )
@@ -170,4 +183,285 @@ func TestVerticalSlice_SnapshotShipReassembleAndDedupe(t *testing.T) {
 	require.NoError(t, re1DB.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&cnt1))
 	require.NoError(t, re1DB.Close())
 	assert.Equal(t, 41, cnt1)
+}
+
+func TestBrokerHarvest_RawCopyTarSnapshot_EndToEnd(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Real Hub with trajectory capture enabled + local storage.
+	entClient := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(entClient)
+
+	cur := experiments.Default()
+	var active []experiments.Experiment
+	for _, e := range cur.All() {
+		if e.Name == experiments.TokenomicsTrajectoryCapture {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, cur.Retired())
+	require.NoError(t, err)
+
+	srv, err := hub.New(hub.ServerConfig{
+		HubID:               "hub-e2e-snap-s4",
+		DevAuthToken:        "e2e-dev-token",
+		SharedSigningSecret: "test-e2e-snap-s4-secret-32bytes!",
+		BrokerAuthConfig:    hub.DefaultBrokerAuthConfig(),
+		Experiments:         reg,
+	}, st)
+	require.NoError(t, err)
+
+	loc, err := storage.NewLocal(storage.Config{
+		Provider:  storage.ProviderLocal,
+		Bucket:    "local",
+		LocalPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	srv.SetStorage(loc)
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	brokerID := api.NewUUID()
+	brokerKey := []byte("test-broker-snap-s4-hmac-key-012345")
+	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:   brokerID,
+		Name: "e2e-snap-s4-broker",
+		Slug: "e2e-snap-s4-broker",
+	}))
+	require.NoError(t, st.CreateBrokerSecret(ctx, &store.BrokerSecret{
+		BrokerID:  brokerID,
+		SecretKey: brokerKey,
+		Algorithm: store.BrokerSecretAlgorithmHMACSHA256,
+		CreatedAt: time.Now().UTC(),
+		Status:    store.BrokerSecretStatusActive,
+	}))
+
+	proj := &store.Project{
+		ID:   api.NewUUID(),
+		Name: "e2e-snap-s4-proj",
+		Slug: "e2e-snap-s4-proj",
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	runID := "run-" + api.NewUUID()
+	ag := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "e2e-snap-s4-agent",
+		Name:            "e2e-snap-s4-agent",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: brokerID,
+		RunID:           runID,
+		OwnerID:         hub.DevUserID,
+		CreatedBy:       hub.DevUserID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			Harness:       "opencode",
+			HarnessConfig: "opencode-default",
+		},
+		Template: "developer",
+	}
+	require.NoError(t, st.CreateAgent(ctx, ag))
+
+	hubID := srv.HubID()
+	_, err = st.EnsureRunAttribution(ctx, &store.RunAttribution{
+		RunID:         runID,
+		HubID:         hubID,
+		ProjectID:     proj.ID,
+		AgentID:       ag.ID,
+		AgentSlug:     ag.Slug,
+		Harness:       "opencode",
+		HarnessConfig: "opencode-default",
+		Template:      "developer",
+	})
+	require.NoError(t, err)
+
+	agentTok, cred, err := srv.GetAgentTokenService().SignAgentToken(hub.AgentTokenGrant{
+		AgentID:   ag.ID,
+		ProjectID: proj.ID,
+		Scopes:    []hub.AgentTokenScope{hub.ScopeAgentStatusUpdate},
+	}, runID)
+	require.NoError(t, err)
+	require.NoError(t, st.CreateAgentCredential(ctx, cred))
+
+	// 2. In-container shipper baselines empty home, then opencode creates its
+	//    SQLite DB in WAL mode and ships gen 0 via vacuum_into.
+	homeDir := t.TempDir()
+	rel := ".local/share/opencode/opencode.db"
+	dbPath := filepath.Join(homeDir, filepath.FromSlash(rel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
+
+	agentClient := scionhub.NewClientWithConfig(httpSrv.URL, agentTok, ag.ID)
+	inContainerShipper, err := shipper.New(shipper.Config{
+		HomeDir:     homeDir,
+		RunID:       runID,
+		Harness:     "opencode",
+		OriginHubID: hubID,
+		Uploader:    scionhub.NewTrajectoryUploader(agentClient),
+	})
+	require.NoError(t, err)
+	_, err = inContainerShipper.Baseline(ctx)
+	require.NoError(t, err)
+
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`PRAGMA journal_mode=WAL;`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL);`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO sessions(body) VALUES ('pre-crash-row');`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	r0, err := inContainerShipper.RunRound(ctx, shipper.RoundOptions{Reason: shipper.ReasonPeriodic})
+	require.NoError(t, err)
+	require.Empty(t, r0.ArtifactErrors)
+	require.Greater(t, r0.SegmentsShipped, 0)
+
+	// 3. Post-snapshot writes into WAL without checkpointing (simulating a
+	//    container crash leaving uncheckpointed frames in opencode.db-wal).
+	//    Hold a quiescent read transaction on a second handle so SQLite does
+	//    not auto-checkpoint and remove -wal when the writer closes.
+	pinDB, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pinDB.Close() })
+	pinTx, err := pinDB.Begin()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pinTx.Rollback() })
+	var pinCnt int
+	require.NoError(t, pinTx.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&pinCnt))
+	require.Equal(t, 1, pinCnt)
+
+	writerDB, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = writerDB.Exec(`PRAGMA wal_autocheckpoint=0;`)
+	require.NoError(t, err)
+	_, err = writerDB.Exec(`INSERT INTO sessions(body) VALUES ('post-crash-wal-row');`)
+	require.NoError(t, err)
+	require.NoError(t, writerDB.Close())
+
+	walStat, err := os.Stat(dbPath + "-wal")
+	require.NoError(t, err, "expected uncheckpointed -wal file on disk")
+	require.Greater(t, walStat.Size(), int64(0))
+
+	// 4. Container is now stopped ("dead"); broker runs pre_delete harvest.
+	hc, err := hubclient.New(httpSrv.URL, hubclient.WithHMACAuth(brokerID, brokerKey))
+	require.NoError(t, err)
+	bhc, ok := hc.(hubclient.BrokerHarvestClient)
+	require.True(t, ok)
+
+	eng := harvest.New(harvest.Config{
+		Hub:   harvest.NewHubClientAdapter(bhc, brokerID),
+		HubID: hubID,
+	})
+	rep := eng.Harvest(ctx, harvest.Target{
+		AgentID:      ag.ID,
+		Slug:         ag.Slug,
+		ProjectID:    proj.ID,
+		RunID:        runID,
+		Harness:      "opencode",
+		HomeDir:      homeDir,
+		RuntimeName:  "docker",
+		HomeReadable: true,
+	}, harvest.TriggerPreDelete)
+
+	require.Equal(t, harvest.OutcomeComplete, rep.Outcome, "report=%+v", rep)
+	require.Equal(t, harvest.TrajectoryShipped, rep.Trajectory)
+	require.Greater(t, rep.SegmentsCommitted, 0)
+
+	// 5. Verify gen 1 committed with snapshot_method="raw_copy_tar" and complete manifests.
+	rows, err := envQueryTrajectorySegments(ctx, entClient, ag.ID, runID)
+	require.NoError(t, err)
+
+	var gen1Rows []*ent.TrajectorySegment
+	var gen1Size int64
+	var gen1SHA string
+	for _, r := range rows {
+		if r.Generation != 1 {
+			continue
+		}
+		gen1Rows = append(gen1Rows, r)
+		require.Equal(t, telemetrycontract.TrajectoryArtifactKindSnapshot, r.ArtifactKind)
+		require.NotNil(t, r.SnapshotMethod)
+		assert.Equal(t, telemetrycontract.TrajectorySnapshotMethodRawCopyTar, *r.SnapshotMethod)
+		require.NotNil(t, r.ArtifactSize)
+		require.NotNil(t, r.ArtifactSha256)
+
+		mrc, _, derr := loc.Download(ctx, r.ManifestPath)
+		require.NoError(t, derr)
+		mBytes, rerr := io.ReadAll(mrc)
+		require.NoError(t, mrc.Close())
+		require.NoError(t, rerr)
+		var m telemetrycontract.TrajectorySegmentManifest
+		require.NoError(t, json.Unmarshal(mBytes, &m))
+		assert.Equal(t, telemetrycontract.TrajectoryArtifactKindSnapshot, m.ArtifactKind)
+		assert.Equal(t, telemetrycontract.TrajectorySnapshotMethodRawCopyTar, m.SnapshotMethod)
+		require.NotNil(t, m.ArtifactSize)
+		assert.Equal(t, *r.ArtifactSize, *m.ArtifactSize)
+		assert.Equal(t, *r.ArtifactSha256, m.ArtifactSHA256)
+		assert.False(t, m.IncompleteTail)
+		gen1Size = *m.ArtifactSize
+		gen1SHA = m.ArtifactSHA256
+	}
+	require.NotEmpty(t, gen1Rows, "expected gen 1 raw_copy_tar segments")
+
+	// 6. Reassemble gen 1 tar, verify SHA-256 and exact members ("db", "wal"),
+	//    extract to a fresh directory, open in SQLite, verify PRAGMA integrity_check
+	//    and confirm both pre-crash and post-crash WAL rows are present.
+	tarBytes := reassembleGeneration(t, ctx, loc, rows, 1)
+	require.Equal(t, gen1Size, int64(len(tarBytes)))
+	sum1 := sha256.Sum256(tarBytes)
+	require.Equal(t, gen1SHA, hex.EncodeToString(sum1[:]))
+
+	extractDir := t.TempDir()
+	tr := tar.NewReader(bytes.NewReader(tarBytes))
+	var memberNames []string
+	for {
+		hdr, terr := tr.Next()
+		if terr == io.EOF {
+			break
+		}
+		require.NoError(t, terr)
+		memberNames = append(memberNames, hdr.Name)
+		content, rerr := io.ReadAll(tr)
+		require.NoError(t, rerr)
+		switch hdr.Name {
+		case "db":
+			require.NoError(t, os.WriteFile(filepath.Join(extractDir, "recovered.db"), content, 0o600))
+		case "wal":
+			require.NoError(t, os.WriteFile(filepath.Join(extractDir, "recovered.db-wal"), content, 0o600))
+		default:
+			t.Fatalf("unexpected tar member %q", hdr.Name)
+		}
+	}
+	require.Equal(t, []string{"db", "wal"}, memberNames)
+
+	recDB, err := sql.Open("sqlite", filepath.Join(extractDir, "recovered.db"))
+	require.NoError(t, err)
+	defer func() { _ = recDB.Close() }()
+
+	var integrity string
+	require.NoError(t, recDB.QueryRow(`PRAGMA integrity_check;`).Scan(&integrity))
+	assert.Equal(t, "ok", integrity)
+
+	qRows, err := recDB.Query(`SELECT body FROM sessions ORDER BY id;`)
+	require.NoError(t, err)
+	var bodies []string
+	for qRows.Next() {
+		var body string
+		require.NoError(t, qRows.Scan(&body))
+		bodies = append(bodies, body)
+	}
+	require.NoError(t, qRows.Close())
+	require.NoError(t, qRows.Err())
+	assert.Equal(t, []string{"pre-crash-row", "post-crash-wal-row"}, bodies)
+}
+
+func envQueryTrajectorySegments(ctx context.Context, client *ent.Client, agentID, runID string) ([]*ent.TrajectorySegment, error) {
+	return client.TrajectorySegment.Query().
+		Where(
+			trajectorysegment.AgentIDEQ(agentID),
+			trajectorysegment.RunIDEQ(runID),
+		).
+		All(ctx)
 }

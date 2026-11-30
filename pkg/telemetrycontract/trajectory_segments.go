@@ -86,6 +86,7 @@ const (
 
 	TrajectorySnapshotMethodVacuumInto = "vacuum_into"
 	TrajectorySnapshotMethodRawCopy    = "raw_copy"
+	TrajectorySnapshotMethodRawCopyTar = "raw_copy_tar"
 
 	TrajectoryContentEncodingGzip = "gzip"
 )

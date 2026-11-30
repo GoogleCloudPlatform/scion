@@ -257,6 +257,19 @@ func (e *Engine) Harvest(ctx context.Context, target Target, trigger Trigger) Re
 		return report
 	}
 
+	// Pre-reset harvest requires a confirmed-stopped container so raw-copy
+	// snapshot reads never race a live SQLite writer.
+	if trigger == TriggerPreReset && target.ContainerRunning {
+		report.Outcome = OutcomeUnavailable
+		report.Trajectory = TrajectorySkipped
+		report.Usage = UsageSkipped
+		report.ErrorCode = ErrCodeNotQuiescent
+		report.Error = "agent container is running or could not be confirmed stopped"
+		report.FinishedAt = e.now().UTC().Format(time.RFC3339)
+		e.postReportBestEffort(ctx, hubClient, target.AgentID, report)
+		return report
+	}
+
 	homeInfo, statErr := os.Stat(target.HomeDir)
 	if statErr != nil || !homeInfo.IsDir() {
 		report.Outcome = OutcomeUnavailable
@@ -466,8 +479,9 @@ func (e *Engine) harvestTrajectory(
 		// Broker harvest mode: never walk the home directory (ships only
 		// state.json-tracked artifacts via pinned openArtifactNoFollow) and
 		// never create .scion / trajectory-shipper / state.lock.
-		HarvestMode:      true,
-		NoCreateStateDir: true,
+		HarvestMode:          true,
+		SkipHarvestSnapshots: target.ContainerRunning,
+		NoCreateStateDir:     true,
 		Uploader: &brokerUploader{
 			hub:     hubClient,
 			agentID: target.AgentID,

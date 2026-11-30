@@ -40,7 +40,7 @@ var (
 )
 
 func (u *brokerUploader) buildPrepareRequest(seg shipper.Segment) PrepareSegmentRequest {
-	return PrepareSegmentRequest{
+	req := PrepareSegmentRequest{
 		RunID:              u.runID,
 		Harness:            seg.Harness,
 		NativeRelativePath: seg.NativeRelativePath,
@@ -55,7 +55,14 @@ func (u *brokerUploader) buildPrepareRequest(seg shipper.Segment) PrepareSegment
 		IncompleteTail:     seg.IncompleteTail,
 		SessionID:          seg.SessionID,
 		OriginHubID:        seg.OriginHubID,
+		ArtifactSHA256:     seg.ArtifactSHA256,
+		SnapshotMethod:     seg.SnapshotMethod,
 	}
+	if seg.ArtifactSize != nil {
+		sz := *seg.ArtifactSize
+		req.ArtifactSize = &sz
+	}
+	return req
 }
 
 func (u *brokerUploader) Probe(ctx context.Context, seg shipper.Segment) (shipper.ShipResult, error) {

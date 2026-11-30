@@ -153,9 +153,23 @@
 //     shipped as one complete generation (`generation` = snapshot sequence
 //     number), sliced into contiguous segments with `incomplete_tail=false`,
 //     carrying `artifact_size`, `artifact_sha256`, and `snapshot_method`
-//     (`vacuum_into` or `raw_copy` for snapshots; omitted for exports). Readers
-//     and P7 converters treat a generation as complete only when committed
-//     segments cover `[0, artifact_size)` and ignore incomplete generations.
+//     (`vacuum_into`, `raw_copy`, or `raw_copy_tar` for snapshots; omitted for
+//     exports). Readers and P7 converters treat a generation as complete only
+//     when committed segments cover `[0, artifact_size)` and ignore incomplete
+//     generations.
+//   - Broker raw-copy harvest (`raw_copy_tar`, S4): in `HarvestMode` on a
+//     quiesced container (`pre_delete` stops first; `pre_reset` confirms the
+//     container is stopped or skips with `error_code=not_quiescent`), tracked,
+//     non-gapped (`SnapshotGap == ""`), non-in-progress (`SnapshotInProgress ==
+//     nil`) `snapshot` artifacts whose `db`+`wal` stat fingerprint changed since
+//     the last committed snapshot are read via pinned `openArtifactNoFollow` on
+//     both `<path>` and optional `<path>-wal`, packaged outside `<home>` into a
+//     deterministic uncompressed POSIX USTAR tar containing exact members `db`
+//     and optional `wal` (mode `0600`, uid/gid `0`, mtime `0`), and shipped as
+//     the next generation with `snapshot_method="raw_copy_tar"` in chunks
+//     bounded by `BrokerProxiedUploadMaxRawBytes`. In-progress in-container
+//     generations, gapped artifacts, untracked files, and `export` artifacts are
+//     never touched or shipped by broker harvest.
 //   - Private temp directory (`tmp/`): temporary snapshot/export outputs live
 //     under `<home>/.scion/trajectory-shipper/tmp/` (mode 0700, chowned to the
 //     home owner when created by root). Root opens temp files exclusively via
