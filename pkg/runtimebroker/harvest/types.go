@@ -75,6 +75,7 @@ const (
 	ErrCodeSegmentTooLarge = "segment_too_large"
 	ErrCodeSegmentConflict = "segment_conflict"
 	ErrCodeUsageRejected   = "usage_rejected"
+	ErrCodeNotQuiescent    = "not_quiescent"
 )
 
 // Target identifies the agent home and metadata to harvest.
@@ -87,6 +88,12 @@ type Target struct {
 	HomeDir      string
 	RuntimeName  string
 	HomeReadable bool
+
+	// ContainerRunning indicates the agent container is still running or could
+	// not be confirmed stopped. For TriggerPreReset, Engine skips harvesting
+	// and reports OutcomeUnavailable with ErrCodeNotQuiescent. For other
+	// triggers, Engine skips raw-copy snapshot harvesting.
+	ContainerRunning bool
 
 	// Hub, when non-nil, overrides the Engine's default HubClient for this
 	// harvest attempt (used by multi-hub brokers to route per connection).

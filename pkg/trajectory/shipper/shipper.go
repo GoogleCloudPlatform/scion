@@ -178,8 +178,14 @@ type Config struct {
 	// HarvestMode enables broker-harvest mode: RunRound skips directory
 	// discovery (never calls Discover/DiscoverContext) and ships only artifacts
 	// already tracked in state.json via pinned openArtifactNoFollow, skipping
-	// missing files cleanly. Implies NoCreateStateDir.
+	// missing files cleanly. Tracked, non-gapped, non-in-progress snapshot
+	// artifacts are packaged as deterministic raw_copy_tar archives; export
+	// artifacts are skipped. Implies NoCreateStateDir.
 	HarvestMode bool
+
+	// SkipHarvestSnapshots, when true in HarvestMode, skips raw-copy snapshot
+	// harvesting (for example when container quiescence could not be confirmed).
+	SkipHarvestSnapshots bool
 
 	// Uploader ships prepared segments. Required for RunRound and ResumeCatchup;
 	// may be nil if only Baseline or ResetForRun is called.
@@ -1075,7 +1081,10 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 			if entry == nil || entry.NeedsBaseline || entry.SnapshotGap != "" {
 				continue
 			}
-			if entry.ArtifactKind == ArtifactKindSnapshot || entry.ArtifactKind == ArtifactKindExport {
+			if entry.ArtifactKind == ArtifactKindExport {
+				continue
+			}
+			if entry.ArtifactKind == ArtifactKindSnapshot && (entry.SnapshotInProgress != nil || s.cfg.SkipHarvestSnapshots) {
 				continue
 			}
 			kind, verr := ValidateNativeRelativePath(rel, s.spec)
@@ -1086,9 +1095,13 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 				})
 				continue
 			}
-			// Broker harvest mode ships tracked jsonl_append artifacts only;
-			// snapshot and export kinds are skipped (never raw-copied or vacuumed).
-			if kind == ArtifactKindSnapshot || kind == ArtifactKindExport {
+			// Broker harvest mode ships tracked jsonl_append artifacts and
+			// tracked, non-gapped, non-in-progress snapshot artifacts (via
+			// raw_copy_tar); export artifacts are never executed or shipped.
+			if kind == ArtifactKindExport {
+				continue
+			}
+			if kind == ArtifactKindSnapshot && (entry.SnapshotInProgress != nil || s.cfg.SkipHarvestSnapshots) {
 				continue
 			}
 			disc.Artifacts = append(disc.Artifacts, DiscoveredArtifact{
@@ -1211,9 +1224,12 @@ func (s *Shipper) RunRound(ctx context.Context, opts RoundOptions) (*RoundResult
 			var stopRound bool
 			if art.Kind == ArtifactKindSnapshot || art.Kind == ArtifactKindExport {
 				if s.cfg.HarvestMode {
-					continue
+					if art.Kind == ArtifactKindSnapshot {
+						stopRound, err = s.shipHarvestSnapshotLocked(ctx, resolvedHome, st, art, effectiveMaxSeg, roundMaxBytes, &remainingBudget, res)
+					}
+				} else {
+					stopRound, err = s.shipSnapshotArtifactLocked(ctx, resolvedHome, st, art, effectiveMaxSeg, opts, &remainingBudget, res)
 				}
-				stopRound, err = s.shipSnapshotArtifactLocked(ctx, resolvedHome, st, art, effectiveMaxSeg, opts, &remainingBudget, res)
 			} else {
 				stopRound, err = s.shipArtifactLocked(ctx, resolvedHome, st, art, effectiveMaxSeg, opts.Final, &remainingBudget, res)
 			}

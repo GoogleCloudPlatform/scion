@@ -329,7 +329,9 @@ func (s *Server) runPreDeleteHarvest(
 	// refuses the delete, ownership state remains unmutated; in that rare
 	// deadline race the container is left stopped and the Hub retries the delete.
 	if ht.HomeReadable && ht.HomeDir != "" && target.containerID != "" && target.mgr != nil {
-		_ = target.mgr.StopTarget(harvestCtx, deleteRunRef(target, runID))
+		if stopErr := target.mgr.StopTarget(harvestCtx, deleteRunRef(target, runID)); stopErr != nil {
+			ht.ContainerRunning = isHarvestAgentRunning(harvestCtx, target.mgr, target.name, effectiveAgentID, effectiveProjectID)
+		}
 	}
 
 	rep := eng.Harvest(harvestCtx, ht, harvest.TriggerPreDelete)
@@ -396,6 +398,9 @@ func (s *Server) runPreResetHarvest(
 	)
 	ht.Hub = hubAdapter
 	ht.HubID = hubID
+	if ht.HomeReadable && ht.HomeDir != "" {
+		ht.ContainerRunning = isHarvestAgentRunning(ctx, mgr, slug, req.ID, req.ProjectID)
+	}
 
 	rep := eng.Harvest(ctx, ht, harvest.TriggerPreReset)
 	if s.agentLifecycleLog != nil {
@@ -412,4 +417,32 @@ func (s *Server) runPreResetHarvest(
 			"error_code", rep.ErrorCode)
 	}
 	return &rep
+}
+
+// isHarvestAgentRunning reports whether the target agent currently has a
+// running/starting container according to mgr.List. Fails closed (returns
+// true) when mgr is nil or List returns an error so pre_reset never raw-copies
+// a live SQLite database without confirming the container is stopped.
+func isHarvestAgentRunning(ctx context.Context, mgr agent.Manager, slug, agentID, projectID string) bool {
+	if mgr == nil {
+		return true
+	}
+	agents, err := mgr.List(ctx, map[string]string{"scion.agent": "true"})
+	if err != nil {
+		return true
+	}
+	for _, a := range agents {
+		matched := (slug != "" && matchesAgent(a, slug, projectID)) ||
+			(agentID != "" && matchesAgent(a, agentID, projectID))
+		if !matched {
+			continue
+		}
+		phase := strings.ToLower(strings.TrimSpace(a.Phase))
+		status := strings.ToLower(strings.TrimSpace(a.ContainerStatus))
+		if phase == "running" || phase == "starting" || phase == "cloning" ||
+			strings.HasPrefix(status, "up") || status == "running" {
+			return true
+		}
+	}
+	return false
 }

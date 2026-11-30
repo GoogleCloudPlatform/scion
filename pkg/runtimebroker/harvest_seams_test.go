@@ -42,6 +42,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/shipper"
 )
 
+type readableMockRuntime struct {
+	*scionrt.MockRuntime
+}
+
+func (*readableMockRuntime) HomeReadableByBroker() bool { return true }
+
 type seamFakeHub struct {
 	mu             sync.Mutex
 	reports        []harvest.Report
@@ -154,7 +160,12 @@ func TestPreDeleteAndPreResetHarvestSeams(t *testing.T) {
 	projDir, _, _, sessPath := setupHarvestTestAgentHome(t, "ag-1", "proj-1")
 
 	fakeHub := &seamFakeHub{}
-	rt := scionrt.NewDockerRuntime()
+	rt := &readableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+		},
+	}
 	mgr := agent.NewManager(rt)
 	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
 	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
@@ -661,7 +672,12 @@ func TestPreDeleteHarvest_EmptyRunIDResolvesFromHostState(t *testing.T) {
 	}
 
 	fakeHub := &seamFakeHub{}
-	rt := scionrt.NewDockerRuntime()
+	rt := &readableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+		},
+	}
 	mgr := agent.NewManager(rt)
 	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
 	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
@@ -1215,7 +1231,12 @@ func TestPreResetHarvest_UnresolvedProjectPathDoesNotHarvestOtherAgentHome(t *te
 	t.Chdir(cwdRoot)
 
 	fakeHub := &seamFakeHub{}
-	rt := scionrt.NewDockerRuntime()
+	rt := &readableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+		},
+	}
 	mgr := agent.NewManager(rt)
 	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
 	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
@@ -1267,7 +1288,12 @@ func TestHarvest_LinkedProjectWithDifferingLocalProjectIDRuns(t *testing.T) {
 	}
 
 	fakeHub := &seamFakeHub{}
-	rt := scionrt.NewDockerRuntime()
+	rt := &readableMockRuntime{
+		MockRuntime: &scionrt.MockRuntime{
+			NameFunc: func() string { return "docker" },
+			ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) { return nil, nil },
+		},
+	}
 	mgr := agent.NewManager(rt)
 	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
 	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
@@ -1309,4 +1335,104 @@ func TestHarvest_LinkedProjectWithDifferingLocalProjectIDRuns(t *testing.T) {
 	if resetRep == nil || resetRep.Outcome != harvest.OutcomeComplete || resetRep.SegmentsCommitted != 1 {
 		t.Fatalf("pre_reset on linked project with differing local project-id failed: %+v", resetRep)
 	}
+}
+
+func TestPreResetHarvest_QuiescenceCheck(t *testing.T) {
+	projDir, _, _, _ := setupHarvestTestAgentHome(t, "ag-quiesce", "proj-q")
+	fakeHub := &seamFakeHub{}
+
+	t.Run("running_container_skips_with_not_quiescent", func(t *testing.T) {
+		rt := &readableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "docker" },
+				ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{
+						ID:              "aid-q",
+						Slug:            "ag-quiesce",
+						Name:            "ag-quiesce",
+						ProjectID:       "proj-q",
+						Phase:           "running",
+						ContainerStatus: "Up 2 minutes",
+					}}, nil
+				},
+			},
+		}
+		mgr := agent.NewManager(rt)
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		rep := srv.runPreResetHarvest(context.Background(), nil, mgr, "docker", CreateAgentRequest{
+			ID:        "aid-q",
+			Slug:      "ag-quiesce",
+			ProjectID: "proj-q",
+		}, api.StartOptions{
+			Name:        "ag-quiesce",
+			RunID:       "run-q",
+			ProjectPath: projDir,
+		})
+		if rep == nil || rep.Outcome != harvest.OutcomeUnavailable || rep.ErrorCode != harvest.ErrCodeNotQuiescent {
+			t.Fatalf("expected not_quiescent skip when container is running, got %+v", rep)
+		}
+	})
+
+	t.Run("list_error_fails_closed_to_not_quiescent", func(t *testing.T) {
+		rt := &readableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "docker" },
+				ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+					return nil, io.ErrUnexpectedEOF
+				},
+			},
+		}
+		mgr := agent.NewManager(rt)
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		rep := srv.runPreResetHarvest(context.Background(), nil, mgr, "docker", CreateAgentRequest{
+			ID:        "aid-q",
+			Slug:      "ag-quiesce",
+			ProjectID: "proj-q",
+		}, api.StartOptions{
+			Name:        "ag-quiesce",
+			RunID:       "run-q",
+			ProjectPath: projDir,
+		})
+		if rep == nil || rep.Outcome != harvest.OutcomeUnavailable || rep.ErrorCode != harvest.ErrCodeNotQuiescent {
+			t.Fatalf("expected not_quiescent fail-closed on mgr.List error, got %+v", rep)
+		}
+	})
+
+	t.Run("stopped_container_harvests_normally", func(t *testing.T) {
+		rt := &readableMockRuntime{
+			MockRuntime: &scionrt.MockRuntime{
+				NameFunc: func() string { return "docker" },
+				ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{{
+						ID:              "aid-q",
+						Slug:            "ag-quiesce",
+						Name:            "ag-quiesce",
+						ProjectID:       "proj-q",
+						Phase:           "stopped",
+						ContainerStatus: "Exited (0) 5 seconds ago",
+					}}, nil
+				},
+			},
+		}
+		mgr := agent.NewManager(rt)
+		srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
+		srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+
+		rep := srv.runPreResetHarvest(context.Background(), nil, mgr, "docker", CreateAgentRequest{
+			ID:        "aid-q",
+			Slug:      "ag-quiesce",
+			ProjectID: "proj-q",
+		}, api.StartOptions{
+			Name:        "ag-quiesce",
+			RunID:       "run-q",
+			ProjectPath: projDir,
+		})
+		if rep == nil || rep.Outcome != harvest.OutcomeComplete || rep.SegmentsCommitted != 1 {
+			t.Fatalf("expected stopped container pre_reset harvest to complete, got %+v", rep)
+		}
+	})
 }

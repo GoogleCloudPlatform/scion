@@ -1680,13 +1680,43 @@ func TestTrajectorySegments_SnapshotAndExportValidation(t *testing.T) {
 		telemetrycontract.TrajectorySegmentsPrepareAgentPath(agent.ID), tok, brainReq)
 	require.Equal(t, http.StatusOK, brainRec.Code, brainRec.Body.String())
 
-	ocSrv, _, _, _, ocAgent, ocTok := setupTrajectorySegmentFixtureForHarness(t, "opencode")
+	ocSrv, _, ocLoc, _, ocAgent, ocTok := setupTrajectorySegmentFixtureForHarness(t, "opencode")
 	ocReq := validSnap
 	ocReq.Harness = "opencode"
 	ocReq.NativeRelativePath = ".local/share/opencode/opencode.db"
 	ocRec := doTrajectoryAgentJSON(t, ocSrv, http.MethodPost,
 		telemetrycontract.TrajectorySegmentsPrepareAgentPath(ocAgent.ID), ocTok, ocReq)
 	require.Equal(t, http.StatusOK, ocRec.Code, ocRec.Body.String())
+
+	// 2b. Valid snapshot with snapshot_method="raw_copy_tar" prepares, uploads,
+	// commits, and stamps snapshot_method="raw_copy_tar" into the manifest.
+	rawCopyReq := ocReq
+	rawCopyReq.Generation = 1
+	rawCopyReq.SnapshotMethod = telemetrycontract.TrajectorySnapshotMethodRawCopyTar
+	rcPrepRec := doTrajectoryAgentJSON(t, ocSrv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsPrepareAgentPath(ocAgent.ID), ocTok, rawCopyReq)
+	require.Equal(t, http.StatusOK, rcPrepRec.Code, rcPrepRec.Body.String())
+	var rcPrepResp telemetrycontract.TrajectorySegmentPrepareResponse
+	require.NoError(t, json.Unmarshal(rcPrepRec.Body.Bytes(), &rcPrepResp))
+	require.NotNil(t, rcPrepResp.Upload)
+	rcPutRec := doTrajectoryAgentPut(t, ocSrv, rcPrepResp.Upload.URL, ocTok, comp, rcPrepResp.Upload.Headers)
+	require.Equal(t, http.StatusOK, rcPutRec.Code, rcPutRec.Body.String())
+	rcCommitRec := doTrajectoryAgentJSON(t, ocSrv, http.MethodPost,
+		telemetrycontract.TrajectorySegmentsCommitAgentPath(ocAgent.ID), ocTok,
+		telemetrycontract.TrajectorySegmentCommitRequest{SegmentID: rcPrepResp.SegmentID})
+	require.Equal(t, http.StatusOK, rcCommitRec.Code, rcCommitRec.Body.String())
+	var rcCommitResp telemetrycontract.TrajectorySegmentCommitResponse
+	require.NoError(t, json.Unmarshal(rcCommitRec.Body.Bytes(), &rcCommitResp))
+	rcMrc, _, err := ocLoc.Download(ctx, rcCommitResp.ManifestPath)
+	require.NoError(t, err)
+	defer func() { _ = rcMrc.Close() }()
+	var rcManifest telemetrycontract.TrajectorySegmentManifest
+	require.NoError(t, json.NewDecoder(rcMrc).Decode(&rcManifest))
+	assert.Equal(t, telemetrycontract.TrajectoryArtifactKindSnapshot, rcManifest.ArtifactKind)
+	assert.Equal(t, telemetrycontract.TrajectorySnapshotMethodRawCopyTar, rcManifest.SnapshotMethod)
+	require.NotNil(t, rcManifest.ArtifactSize)
+	assert.Equal(t, artSize, *rcManifest.ArtifactSize)
+	assert.Equal(t, rawSHA, rcManifest.ArtifactSHA256)
 
 	// 3. Invalid requests all rejected with 400 invalid_segment.
 	zeroSize := int64(0)

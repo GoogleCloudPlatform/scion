@@ -988,3 +988,56 @@ func TestSanitizeReportError_StripsInvalidUTF8(t *testing.T) {
 		t.Fatalf("sanitizeReportError = %q, want %q", got, "analytics outbox: bad bytes")
 	}
 }
+
+func TestEngine_PreReset_NotQuiescent(t *testing.T) {
+	hub := newFakeHub()
+	eng := New(Config{Hub: hub, HubID: "hub-1"})
+
+	rep := eng.Harvest(context.Background(), Target{
+		AgentID:          "agent-1",
+		Slug:             "ag-1",
+		RunID:            "run-1",
+		Harness:          "antigravity",
+		HomeDir:          t.TempDir(),
+		HomeReadable:     true,
+		ContainerRunning: true,
+	}, TriggerPreReset)
+
+	if rep.Outcome != OutcomeUnavailable || rep.Trajectory != TrajectorySkipped || rep.Usage != UsageSkipped {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	if rep.ErrorCode != ErrCodeNotQuiescent {
+		t.Fatalf("ErrorCode = %q, want %q", rep.ErrorCode, ErrCodeNotQuiescent)
+	}
+	if len(hub.prepared) != 0 {
+		t.Fatalf("expected 0 prepared segments when not quiescent, got %d", len(hub.prepared))
+	}
+	if len(hub.reports) != 1 || hub.reports[0].ErrorCode != ErrCodeNotQuiescent {
+		t.Fatalf("expected not_quiescent report posted to Hub, got %+v", hub.reports)
+	}
+}
+
+func TestBrokerUploader_ForwardsSnapshotFields(t *testing.T) {
+	u := &brokerUploader{agentID: "ag-1", runID: "run-1"}
+	artSize := int64(4096)
+	req := u.buildPrepareRequest(shipper.Segment{
+		Harness:            "antigravity",
+		NativeRelativePath: ".gemini/antigravity-cli/conversations/c1.db",
+		ArtifactKind:       shipper.ArtifactKindSnapshot,
+		Generation:         1,
+		ByteStart:          0,
+		ByteEnd:            4096,
+		ArtifactSize:       &artSize,
+		ArtifactSHA256:     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		SnapshotMethod:     shipper.SnapshotMethodRawCopyTar,
+	})
+	if req.ArtifactSize == nil || *req.ArtifactSize != 4096 {
+		t.Fatalf("ArtifactSize = %v, want 4096", req.ArtifactSize)
+	}
+	if req.ArtifactSHA256 != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
+		t.Fatalf("ArtifactSHA256 = %q", req.ArtifactSHA256)
+	}
+	if req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodRawCopyTar {
+		t.Fatalf("SnapshotMethod = %q, want %q", req.SnapshotMethod, telemetrycontract.TrajectorySnapshotMethodRawCopyTar)
+	}
+}

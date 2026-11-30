@@ -789,7 +789,8 @@ func validateTrajectoryPrepareRequest(req *telemetrycontract.TrajectorySegmentPr
 		if req.ArtifactKind == telemetrycontract.TrajectoryArtifactKindSnapshot {
 			if req.SnapshotMethod != "" &&
 				req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodVacuumInto &&
-				req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodRawCopy {
+				req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodRawCopy &&
+				req.SnapshotMethod != telemetrycontract.TrajectorySnapshotMethodRawCopyTar {
 				return fmt.Errorf("unsupported snapshot_method %q", req.SnapshotMethod)
 			}
 		} else if req.SnapshotMethod != "" {
