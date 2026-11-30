@@ -329,7 +329,7 @@ func TestConvertJob_SnapshotArtifactsVacuumAndRawCopyTar(t *testing.T) {
 		Storage:   loc,
 		HubID:     hubID,
 		BaseURI:   "file://" + filepath.Join(rootDir, hubID),
-		Settle:    time.Hour,
+		Settle:    0,
 		SettleSet: true,
 		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
 		Executor:  exec,
@@ -431,7 +431,7 @@ func TestConvertJob_SnapshotIntegrityRejectsMismatch(t *testing.T) {
 	sum, err := Run(context.Background(), Options{
 		Storage:   loc,
 		HubID:     hubID,
-		Settle:    time.Hour,
+		Settle:    0,
 		SettleSet: true,
 		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
 		Executor:  &registryDispatchExecutor{},
