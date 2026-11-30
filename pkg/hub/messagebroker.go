@@ -1807,14 +1807,20 @@ func (p *MessageBrokerProxy) ListChannels() []eventbus.BusChannel {
 
 // declaredSurface returns the valid declared surface for a registered channel
 // (matching by RoutingKey first, then by spoke Name), or "" if none is declared.
+// When a spoke owns channel as its RoutingKey, that spoke is authoritative even
+// if it has no declared surface — we never fall through to a different spoke's
+// Name.
 func (p *MessageBrokerProxy) declaredSurface(channel string) string {
 	if p == nil || channel == "" {
 		return ""
 	}
 	channels := p.ListChannels()
 	for _, ch := range channels {
-		if ch.Surface != "" && ch.RoutingKey() == channel && messaging.IsValidSurface(ch.Surface) {
-			return ch.Surface
+		if ch.RoutingKey() == channel {
+			if ch.Surface != "" && messaging.IsValidSurface(ch.Surface) {
+				return ch.Surface
+			}
+			return ""
 		}
 	}
 	for _, ch := range channels {

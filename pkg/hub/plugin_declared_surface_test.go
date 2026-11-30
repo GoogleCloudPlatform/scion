@@ -168,3 +168,29 @@ func TestPluginDeclaredSurface_InvalidSurfaceRejected(t *testing.T) {
 	_, err = bp.ChannelToSurfaceStrict("bypassed-invalid")
 	require.Error(t, err)
 }
+
+// ptone/scion#10233 (review-1 Optional 1): when spoke A owns channel "b" as its
+// RoutingKey with no declared surface, and spoke B happens to have Name "b"
+// with a different ChannelID and a declared surface, spoke A is authoritative
+// and declaredSurface("b") must return "" rather than falling through to spoke B.
+func TestPluginDeclaredSurface_RoutingKeyOwnerIsAuthoritative(t *testing.T) {
+	srv, s, project, _, _ := def138Setup(t)
+	setupDeclaredSurfaceChannels(t, srv, s, project,
+		eventbus.NamedEventBus{Name: "a", ChannelID: "b", Surface: "", Bus: nullSpokeEventBus{}},
+		eventbus.NamedEventBus{Name: "b", ChannelID: "c", Surface: "slack", Bus: nullSpokeEventBus{}},
+	)
+
+	bp := srv.GetMessageBrokerProxy()
+	require.NotNil(t, bp)
+
+	assert.Equal(t, "", bp.declaredSurface("b"), "spoke A owns routing key 'b' with no surface; must not fall through to spoke B's Name")
+	_, err := bp.ChannelToSurfaceStrict("b")
+	require.Error(t, err)
+	assert.Equal(t, "native", bp.ChannelToSurface("b", slog.Default()))
+
+	// Spoke B's own routing key ("c") still resolves to its declared surface.
+	assert.Equal(t, "slack", bp.declaredSurface("c"))
+	surf, err := bp.ChannelToSurfaceStrict("c")
+	require.NoError(t, err)
+	assert.Equal(t, "slack", surf)
+}
