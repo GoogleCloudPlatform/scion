@@ -121,6 +121,7 @@ func TestRouteGuardOpsPermissions(t *testing.T) {
 		{"/api/v1/admin/conduit/grant-keys/revoke", "hub.conduit_grant_keys.execute", "hub", "execute"},
 		{"/api/v1/admin/diagnostics/logs", "hub.diagnostics.read", "hub", "read"},
 		{"/api/v1/admin/diagnostics/logs/stream", "hub.diagnostics.read", "hub", "read"},
+		{"/api/v1/admin/effective-access", "hub.audit.read", "hub", "read"},
 	}
 
 	// Hub-admin-accessible routes: hub-admin SHOULD be allowed (permission is in hub-admin role).
