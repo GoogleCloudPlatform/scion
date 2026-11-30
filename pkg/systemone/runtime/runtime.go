@@ -601,7 +601,7 @@ func (r *Runtime) resolveValidationCandidates(ctx context.Context, compiled *spe
 			}
 		}
 		if HubScopedCredentialsOnlyFromContext(ctx) && !provider.IsHubScopedCredentialOptions(inst.Options) {
-			return &spec.CompileError{
+			return nil, &spec.CompileError{
 				Path:     "spec.binding.instance",
 				Category: spec.CategoryBinding,
 				Message:  fmt.Sprintf("instance %q uses project-scoped credentials and is not eligible for hub-scoped-only evaluation", compiled.Spec.Binding.Instance),
@@ -638,7 +638,7 @@ func (r *Runtime) resolveValidationCandidates(ctx context.Context, compiled *spe
 			}
 		}
 		if HubScopedCredentialsOnlyFromContext(ctx) && !provider.IsHubScopedCredentialOptions(inst.Options) {
-			return &spec.CompileError{
+			return nil, &spec.CompileError{
 				Path:     "spec.binding",
 				Category: spec.CategoryBinding,
 				Message:  fmt.Sprintf("default instance %q uses project-scoped credentials and is not eligible for hub-scoped-only evaluation", r.defaultInstance),
