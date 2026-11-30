@@ -27,7 +27,6 @@ export type MessagePolicyClass = 'pass' | 'violation' | 'uncertain' | 'failed';
 export type MessagePolicyDecisionAction = 'admitted' | 'rejected' | 'shadow';
 export type MessagePolicyStepRole = 'guard' | 'violation' | 'judgment';
 export type MessagePolicyStepDialect = 'cel' | 'system_one';
-export type MessagePolicyChainSource = 'authored' | 'legacy_mapped';
 
 export const MAX_CHAIN_STEPS = 8;
 
@@ -91,11 +90,13 @@ export interface MessagePolicy {
   enabled: boolean;
   mode: string;
   scope: MessagePolicyScope;
-  violation_rule: string;
+  violation_rule?: string;
   system_one_rule?: string;
   system_one_refs?: string[];
   steps?: MessagePolicyStep[];
-  chain_source?: MessagePolicyChainSource;
+  needs_reauthoring?: boolean;
+  /** Read-only compatibility field from pre-R-A servers (`'legacy_mapped'` | `'authored'`); never sent on requests. */
+  readonly chain_source?: string;
   chain_authoring?: ChainAuthoringCapabilities;
   on_uncertain?: string;
   on_failed: string;
@@ -269,15 +270,30 @@ export function hasSystemOneRule(policy: MessagePolicy): boolean {
   );
 }
 
-export function isAuthoredChainPolicy(policy: MessagePolicy): boolean {
-  return policy.chain_source === 'authored';
+/**
+ * Returns true when a policy is an old-format (legacy) row returned read-only
+ * by GET:
+ * 1. `needs_reauthoring === true` (R-A server marker, including rows with mapped steps);
+ * 2. `chain_source === 'legacy_mapped'` (pre-R-A server shape with mapped steps);
+ * 3. No `steps[]` array with a legacy `violation_rule` or `system_one_rule` present.
+ */
+export function isLegacyFormatPolicy(policy: MessagePolicy): boolean {
+  if (policy.needs_reauthoring === true) return true;
+  if (policy.chain_source === 'legacy_mapped') return true;
+  const hasSteps = Array.isArray(policy.steps) && policy.steps.length > 0;
+  if (hasSteps) return false;
+  return Boolean(
+    (policy.violation_rule && policy.violation_rule.trim().length > 0) ||
+    (policy.system_one_rule && policy.system_one_rule.trim().length > 0)
+  );
 }
 
 /**
- * Returns the read-only chain projection for any policy:
- * - Authored chains return their `steps` directly.
- * - Legacy policies return `policy.steps` if the server returned `legacy_mapped`,
- *   otherwise synthesize `[judgment?, violation]` matching `MapLegacyToSteps` in Go.
+ * Returns the read-only steps view for any policy:
+ * - Current-format policies return their `steps` directly.
+ * - Legacy-format policies (no `steps[]`, read-only `violation_rule`/`system_one_rule`)
+ *   synthesize `[judgment?, violation]` for read-only display only (never used to
+ *   prefill an editor).
  */
 export function getPolicyStepsView(policy: MessagePolicy): MessagePolicyStep[] {
   if (Array.isArray(policy.steps) && policy.steps.length > 0) {
@@ -310,8 +326,7 @@ export interface CreateMessagePolicyRequest {
   enabled?: boolean;
   mode?: MessagePolicyMode;
   scope: MessagePolicyScope;
-  violation_rule?: string;
-  steps?: MessagePolicyStep[];
+  steps: MessagePolicyStep[];
   on_failed: MessagePolicyOutcome;
   on_failed_reasons?: Record<string, MessagePolicyOutcome>;
   reject_reason?: string;
@@ -324,7 +339,6 @@ export interface PatchMessagePolicyRequest {
   enabled?: boolean;
   mode?: MessagePolicyMode;
   scope?: MessagePolicyScope;
-  violation_rule?: string;
   steps?: MessagePolicyStep[];
   on_failed?: MessagePolicyOutcome;
   on_failed_reasons?: Record<string, MessagePolicyOutcome>;
@@ -338,8 +352,7 @@ export interface MessagePolicyInlineSpec {
   description?: string;
   mode?: MessagePolicyMode;
   scope?: MessagePolicyScope;
-  violation_rule?: string;
-  steps?: MessagePolicyStep[];
+  steps: MessagePolicyStep[];
   on_failed?: MessagePolicyOutcome;
   on_failed_reasons?: Record<string, MessagePolicyOutcome>;
   reject_reason?: string;

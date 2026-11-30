@@ -44,7 +44,7 @@ import {
   formatSurfaceLabel,
   getPolicyStepsView,
   hasSystemOneRule,
-  isAuthoredChainPolicy,
+  isLegacyFormatPolicy,
   parsePolicyApiError,
   type CoverageInfo,
   type ListMessagePoliciesResponse,
@@ -619,23 +619,37 @@ export class ScionMessagePolicyList extends LitElement {
     return sanitizeChainAuthoringCapabilities(this.chainCapabilities);
   }
 
+  private get canAuthorPolicies(): boolean {
+    const caps = this.effectiveCapabilities;
+    return (
+      caps.enabled &&
+      caps.max_steps > 0 &&
+      caps.surfaces.length > 0 &&
+      caps.modes.length > 0 &&
+      caps.step_kinds.some(
+        (pair) => pair.dialect === 'cel' && (pair.role === 'guard' || pair.role === 'violation')
+      )
+    );
+  }
+
   private canSwitchModeForPolicy(policy: MessagePolicy): boolean {
-    const targetMode: MessagePolicyMode = policy.mode === 'enforce' ? 'shadow' : 'enforce';
-    if (isAuthoredChainPolicy(policy)) {
-      const caps = this.effectiveCapabilities;
-      return caps.enabled && caps.modes.includes(targetMode);
+    // R-A: legacy-format rows are read-only (only enable/disable, delete, and Replace with steps).
+    if (isLegacyFormatPolicy(policy)) {
+      return false;
     }
-    return true;
+    const targetMode: MessagePolicyMode = policy.mode === 'enforce' ? 'shadow' : 'enforce';
+    const caps = this.effectiveCapabilities;
+    return caps.enabled && caps.modes.includes(targetMode);
   }
 
   public openCreateForm(): void {
-    if (!this.canManage) return;
+    if (!this.canManage || !this.canAuthorPolicies) return;
     this.editingPolicy = null;
     this.formOpen = true;
   }
 
   public openEditForm(policy: MessagePolicy): void {
-    if (!this.canManage) return;
+    if (!this.canManage || !this.canAuthorPolicies) return;
     this.detailOpen = false;
     this.editingPolicy = policy;
     this.formOpen = true;
@@ -904,12 +918,12 @@ export class ScionMessagePolicyList extends LitElement {
 
                 <sl-divider></sl-divider>
 
-                ${isAuthoredChainPolicy(p)
+                ${!isLegacyFormatPolicy(p)
                   ? html`
                       <div class="drawer-section" data-detail-chain-steps>
-                        <h4>Ordered chain steps</h4>
+                        <h4>Policy steps</h4>
                         <scion-step-list-editor
-                          heading="Chain steps"
+                          heading="Steps"
                           .steps=${getPolicyStepsView(p)}
                           .admittedDialects=${[{ dialect: 'cel', admitted: true, label: 'CEL' }]}
                           .readonly=${true}
@@ -919,12 +933,22 @@ export class ScionMessagePolicyList extends LitElement {
                       </div>
                     `
                   : html`
-                      <div class="drawer-section">
-                        <h4>Violation rule (CEL)</h4>
-                        <pre class="code-block" data-detail-violation-rule>${p.violation_rule}</pre>
+                      <div class="drawer-section" data-detail-legacy-notice>
+                        <sl-alert variant="warning" open>
+                          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                          <div>
+                            <strong>Legacy-format policy (read-only)</strong>
+                            <div>
+                              Legacy-format policies still present at the cleanup upgrade
+                              <strong>will be deleted</strong>. This policy cannot be edited
+                              directly — use <strong>Replace with steps</strong> to replace it in
+                              place with a complete steps rule.
+                            </div>
+                          </div>
+                        </sl-alert>
                       </div>
                       <div class="drawer-section" data-detail-legacy-chain-view>
-                        <h4>Legacy policy as chain (read-only)</h4>
+                        <h4>Mapped steps (read-only)</h4>
                         <scion-step-list-editor
                           heading="Mapped steps"
                           .steps=${getPolicyStepsView(p)}
@@ -1013,15 +1037,33 @@ ${p.system_one_rule}</pre
                 ${this.canManage
                   ? html`
                       <div slot="footer" class="drawer-footer-actions">
-                        <sl-button
-                          size="small"
-                          variant="primary"
-                          data-detail-edit-policy
-                          @click=${() => this.openEditForm(p)}
-                        >
-                          <sl-icon slot="prefix" name="pencil"></sl-icon>
-                          Edit
-                        </sl-button>
+                        ${isLegacyFormatPolicy(p)
+                          ? this.canAuthorPolicies
+                            ? html`
+                                <sl-button
+                                  size="small"
+                                  variant="primary"
+                                  data-detail-replace-steps
+                                  @click=${() => this.openEditForm(p)}
+                                >
+                                  <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+                                  Replace with steps
+                                </sl-button>
+                              `
+                            : nothing
+                          : this.canAuthorPolicies
+                            ? html`
+                                <sl-button
+                                  size="small"
+                                  variant="primary"
+                                  data-detail-edit-policy
+                                  @click=${() => this.openEditForm(p)}
+                                >
+                                  <sl-icon slot="prefix" name="pencil"></sl-icon>
+                                  Edit
+                                </sl-button>
+                              `
+                            : nothing}
                         <sl-button
                           size="small"
                           data-detail-test-policy
@@ -1049,11 +1091,14 @@ ${p.system_one_rule}</pre
 
   private renderFormDrawer() {
     if (!this.canManage) return nothing;
+    const formTitle = this.editingPolicy
+      ? isLegacyFormatPolicy(this.editingPolicy)
+        ? `Replace with steps: ${this.editingPolicy.name}`
+        : `Edit policy: ${this.editingPolicy.name}`
+      : 'New message policy';
     return html`
       <sl-drawer
-        label=${this.editingPolicy
-          ? `Edit policy: ${this.editingPolicy.name}`
-          : 'New message policy'}
+        label=${formTitle}
         ?open=${this.formOpen}
         style="--size: 46rem;"
         data-policy-form-drawer
@@ -1293,17 +1338,19 @@ ${p.system_one_rule}</pre
         </div>
 
         ${this.canManage
-          ? html`
-              <sl-button
-                size="small"
-                variant="primary"
-                data-new-policy-btn
-                @click=${() => this.openCreateForm()}
-              >
-                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-                New policy
-              </sl-button>
-            `
+          ? this.canAuthorPolicies
+            ? html`
+                <sl-button
+                  size="small"
+                  variant="primary"
+                  data-new-policy-btn
+                  @click=${() => this.openCreateForm()}
+                >
+                  <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                  New policy
+                </sl-button>
+              `
+            : nothing
           : html`
               <div class="readonly-banner" data-readonly-indicator>
                 <sl-icon name="eye"></sl-icon>
@@ -1312,6 +1359,22 @@ ${p.system_one_rule}</pre
             `}
       </div>
 
+      ${!this.loading && !this.error && this.canManage && !this.canAuthorPolicies
+        ? html`
+            <div class="alert-wrap" data-authoring-unavailable-banner>
+              <sl-alert variant="warning" open>
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                <div>
+                  <strong>Policy authoring is unavailable on this hub.</strong>
+                  <div>
+                    Policy authoring is disabled or not advertised by this hub. Existing policies
+                    remain readable and can still be disabled or deleted.
+                  </div>
+                </div>
+              </sl-alert>
+            </div>
+          `
+        : nothing}
       ${this.error
         ? html`
             <div class="alert-wrap" data-policies-error>
@@ -1349,7 +1412,7 @@ ${p.system_one_rule}</pre
                     ? 'Try clearing or adjusting the mode and enabled filters.'
                     : 'Message policies evaluate outbound agent sends on covered surfaces before they are stored or delivered.'}
                 </p>
-                ${!hasFilters && this.canManage
+                ${!hasFilters && this.canManage && this.canAuthorPolicies
                   ? html`
                       <sl-button
                         size="small"
@@ -1396,9 +1459,12 @@ ${p.system_one_rule}</pre
                               >
                                 ${p.name}
                               </button>
-                              ${isAuthoredChainPolicy(p)
-                                ? html`<sl-badge variant="primary" style="margin-left: 0.375rem;"
-                                    >chain</sl-badge
+                              ${isLegacyFormatPolicy(p)
+                                ? html`<sl-badge
+                                    variant="warning"
+                                    data-legacy-format-badge
+                                    style="margin-left: 0.375rem;"
+                                    >legacy format</sl-badge
                                   >`
                                 : nothing}
                               ${p.description
@@ -1444,12 +1510,27 @@ ${p.system_one_rule}</pre
                               ? html`
                                   <td class="row-actions-cell">
                                     <div class="row-actions-group">
-                                      <sl-icon-button
-                                        name="pencil"
-                                        label=${`Edit ${p.name}`}
-                                        data-policy-edit=${p.id}
-                                        @click=${() => this.openEditForm(p)}
-                                      ></sl-icon-button>
+                                      ${isLegacyFormatPolicy(p)
+                                        ? this.canAuthorPolicies
+                                          ? html`
+                                              <sl-icon-button
+                                                name="arrow-clockwise"
+                                                label=${`Replace ${p.name} with steps`}
+                                                data-policy-replace-steps=${p.id}
+                                                @click=${() => this.openEditForm(p)}
+                                              ></sl-icon-button>
+                                            `
+                                          : nothing
+                                        : this.canAuthorPolicies
+                                          ? html`
+                                              <sl-icon-button
+                                                name="pencil"
+                                                label=${`Edit ${p.name}`}
+                                                data-policy-edit=${p.id}
+                                                @click=${() => this.openEditForm(p)}
+                                              ></sl-icon-button>
+                                            `
+                                          : nothing}
                                       <sl-icon-button
                                         name="play-circle"
                                         label=${`Test ${p.name}`}

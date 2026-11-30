@@ -108,15 +108,28 @@ func TestMessagePolicyCLI_HelpCoverageAndDefaults(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, testHelp, "(default: message)")
 	assert.Contains(t, testHelp, "(default: inline-test)")
+	assert.Contains(t, testHelp, "--steps-file")
+	assert.Contains(t, testHelp, "--rule")
 	assert.Contains(t, testHelp, "provider cost")
 	assert.Contains(t, testHelp, "no automatic")
 	assert.Contains(t, testHelp, "replay or retry")
+	assert.Contains(t, testHelp, "step_judgments")
+	assert.NotContains(t, testHelp, "system_one_rule")
 	assert.NotContains(t, testHelp, "in-memory only")
 }
 
 func TestMessagePolicyCLI_CreateListGetDelete_TextAndJSON(t *testing.T) {
 	now := time.Date(2026, 11, 17, 7, 0, 0, 0, time.UTC)
 	cov := messagepolicy.Coverage()
+
+	sampleSteps := []store.MessagePolicyStep{
+		{
+			ID:      "violation",
+			Role:    messagepolicy.StepRoleViolation,
+			Dialect: messagepolicy.StepDialectCEL,
+			Expr:    "!message.has_choices && message.body.contains('Option A')",
+		},
+	}
 
 	samplePolicy := hubclient.MessagePolicyResponse{
 		MessagePolicy: store.MessagePolicy{
@@ -127,7 +140,6 @@ func TestMessagePolicyCLI_CreateListGetDelete_TextAndJSON(t *testing.T) {
 			Enabled:           true,
 			Mode:              "enforce",
 			Scope:             store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
-			ViolationRule:     "!message.has_choices && message.body.contains('Option A')",
 			OnFailed:          "reject",
 			RejectReason:      "Prose choices are not permitted.",
 			RejectRemediation: "Revise the message.",
@@ -135,6 +147,7 @@ func TestMessagePolicyCLI_CreateListGetDelete_TextAndJSON(t *testing.T) {
 			CreatedAt:         now,
 			UpdatedAt:         now,
 		},
+		Steps:    sampleSteps,
 		Coverage: cov,
 	}
 
@@ -147,6 +160,7 @@ func TestMessagePolicyCLI_CreateListGetDelete_TextAndJSON(t *testing.T) {
 			assert.Equal(t, "no-prose-choices", req.Name)
 			assert.Equal(t, []string{"agent_to_user"}, req.Scope.Surfaces)
 			assert.Equal(t, "reject", req.OnFailed)
+			assert.Equal(t, sampleSteps, req.Steps)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(samplePolicy)
 
@@ -192,7 +206,11 @@ mode: enforce
 scope:
   surfaces:
     - agent_to_user
-violation_rule: "!message.has_choices && message.body.contains('Option A')"
+steps:
+  - id: violation
+    role: violation
+    dialect: cel
+    expr: "!message.has_choices && message.body.contains('Option A')"
 on_failed: reject
 `), 0600))
 	jsonOut, err := runMessagePolicyCLI(t, "--format", "json", "create", "--file", specPath)
@@ -220,7 +238,8 @@ on_failed: reject
 	getOut, err := runMessagePolicyCLI(t, "get", "no-prose-choices")
 	require.NoError(t, err)
 	assert.Contains(t, getOut, "Name:               no-prose-choices")
-	assert.Contains(t, getOut, "Violation Rule:     !message.has_choices")
+	assert.Contains(t, getOut, "Steps (1):")
+	assert.Contains(t, getOut, "!message.has_choices")
 	assert.Contains(t, getOut, "enforced_surfaces:     agent_to_user, agent_to_conversation, agent_dm, mention_delivery")
 
 	getJSON, err := runMessagePolicyCLI(t, "get", "no-prose-choices", "--json")
@@ -463,7 +482,11 @@ policy:
   scope:
     surfaces:
       - agent_to_user
-  violation_rule: "message.body.contains('blocked')"
+  steps:
+    - id: violation
+      role: violation
+      dialect: cel
+      expr: "message.body.contains('blocked')"
   on_failed: admit
 sample:
   surface: agent_to_user
@@ -472,6 +495,14 @@ sample:
 
 	ruleFile := filepath.Join(t.TempDir(), "override.cel")
 	require.NoError(t, os.WriteFile(ruleFile, []byte(`true`), 0600))
+
+	stepsFile := filepath.Join(t.TempDir(), "override-steps.yaml")
+	require.NoError(t, os.WriteFile(stepsFile, []byte(`
+- id: violation
+  role: violation
+  dialect: cel
+  expr: "false"
+`), 0600))
 
 	serverCalls := 0
 	installMockMessagePolicyServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -495,6 +526,7 @@ sample:
 		{"--mode", "enforce"},
 		{"--rule", "false"},
 		{"--rule-file", ruleFile},
+		{"--steps-file", stepsFile},
 		{"--name", "other-name"},
 		{"--policy-surface", "agent_to_conversation"},
 		{"--on-uncertain", "reject"},
@@ -516,7 +548,11 @@ sample:
 	mixedFile := filepath.Join(t.TempDir(), "mixed-test.yaml")
 	require.NoError(t, os.WriteFile(mixedFile, []byte(`
 policy:
-  violation_rule: "true"
+  steps:
+    - id: violation
+      role: violation
+      dialect: cel
+      expr: "true"
   on_failed: admit
 mode: enforce
 sample:
@@ -541,53 +577,103 @@ func TestMessagePolicyCreateHelp_DocumentsContentTriggeredFailuresAndBodyTruncat
 	assert.Contains(t, out, "cost_limit, timeout, budget_exhausted and body_truncated can be triggered by message content; admit lets such messages through.")
 }
 
-func TestMessagePolicyCLI_CreateUpdateGetSystemOneRule(t *testing.T) {
+func TestMessagePolicyCLI_StepsFileRuleSugarAndRemovedFlags(t *testing.T) {
 	cov := messagepolicy.Coverage()
-	const s1Rule = `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"binding":{"instance":"ts-1"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Asks choice?"}]}}`
+	stepsListYAML := filepath.Join(t.TempDir(), "steps-list.yaml")
+	require.NoError(t, os.WriteFile(stepsListYAML, []byte(`
+- id: skip_short
+  role: guard
+  dialect: cel
+  expr: "message.body.size() >= 10"
+- id: block_prose
+  role: violation
+  dialect: cel
+  expr: "!message.has_choices && message.body.contains('Option A')"
+`), 0600))
+
+	stepsObjJSON := filepath.Join(t.TempDir(), "steps-obj.json")
+	require.NoError(t, os.WriteFile(stepsObjJSON, []byte(`{
+  "steps": [
+    {"id": "v1", "role": "violation", "dialect": "cel", "expr": "message.body.contains('forbidden')"}
+  ]
+}`), 0600))
 
 	var (
 		createdReq hubclient.CreateMessagePolicyRequest
 		patchedReq hubclient.PatchMessagePolicyRequest
+		testedReq  hubclient.TestMessagePolicyRequest
 	)
 	installMockMessagePolicyServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message-policies"):
+			createdReq = hubclient.CreateMessagePolicyRequest{}
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&createdReq))
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(hubclient.MessagePolicyResponse{
 				MessagePolicy: store.MessagePolicy{
-					ID:            "pol-s1-1",
-					ProjectID:     "proj-1",
-					Name:          createdReq.Name,
-					Enabled:       true,
-					Mode:          "shadow",
-					Scope:         createdReq.Scope,
-					ViolationRule: createdReq.ViolationRule,
-					SystemOneRule: createdReq.SystemOneRule,
-					SystemOneRefs: []string{"ts-1"},
-					OnUncertain:   createdReq.OnUncertain,
-					OnFailed:      createdReq.OnFailed,
-					Revision:      1,
+					ID:                "pol-chain-1",
+					ProjectID:         "proj-1",
+					Name:              createdReq.Name,
+					Enabled:           true,
+					Mode:              "shadow",
+					Scope:             createdReq.Scope,
+					OnFailed:          createdReq.OnFailed,
+					RejectReason:      createdReq.RejectReason,
+					RejectRemediation: createdReq.RejectRemediation,
+					Revision:          1,
 				},
+				Steps:    createdReq.Steps,
 				Coverage: cov,
 			})
-		case r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/message-policies/no-prose-s1"):
+		case r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/message-policies/chain-pol"):
+			patchedReq = hubclient.PatchMessagePolicyRequest{}
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&patchedReq))
+			respSteps := []store.MessagePolicyStep{
+				{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: "true"},
+			}
+			if patchedReq.Steps != nil {
+				respSteps = *patchedReq.Steps
+			}
 			_ = json.NewEncoder(w).Encode(hubclient.MessagePolicyResponse{
 				MessagePolicy: store.MessagePolicy{
-					ID:            "pol-s1-1",
+					ID:        "pol-chain-1",
+					ProjectID: "proj-1",
+					Name:      "chain-pol",
+					Enabled:   true,
+					Mode:      "enforce",
+					Scope:     store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
+					OnFailed:  "reject",
+					Revision:  2,
+				},
+				Steps:    respSteps,
+				Coverage: cov,
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message-policies/test"):
+			testedReq = hubclient.TestMessagePolicyRequest{}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&testedReq))
+			_ = json.NewEncoder(w).Encode(hubclient.TestMessagePolicyResponse{
+				PolicyName:   "inline",
+				Mode:         "shadow",
+				Surface:      "agent_to_user",
+				ScopeMatched: true,
+				Class:        "violation",
+				Outcome:      "reject",
+				Action:       "shadow",
+				BodyBytes:    len(testedReq.Sample.Body),
+			})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/message-policies/old-legacy"):
+			_ = json.NewEncoder(w).Encode(hubclient.MessagePolicyResponse{
+				MessagePolicy: store.MessagePolicy{
+					ID:            "pol-legacy-1",
 					ProjectID:     "proj-1",
-					Name:          "no-prose-s1",
+					Name:          "old-legacy",
 					Enabled:       true,
-					Mode:          "enforce",
+					Mode:          "shadow",
 					Scope:         store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
-					ViolationRule: "!message.has_choices && judgment_flags.asks_choice",
-					SystemOneRule: s1Rule,
-					SystemOneRefs: []string{"ts-1"},
-					OnUncertain:   "reject",
-					OnFailed:      "reject",
-					Revision:      2,
+					ViolationRule: "message.body.contains('old')",
+					OnFailed:      "admit",
+					Revision:      1,
 				},
 				Coverage: cov,
 			})
@@ -596,41 +682,104 @@ func TestMessagePolicyCLI_CreateUpdateGetSystemOneRule(t *testing.T) {
 		}
 	})
 
+	// 1. --steps-file with bare YAML list + chain-level reject defaults.
 	createOut, err := runMessagePolicyCLI(t,
-		"create", "no-prose-s1",
+		"create", "chain-pol",
 		"--surface", "agent_to_user",
-		"--rule", "!message.has_choices && judgment_flags.asks_choice",
-		"--system-one-rule", s1Rule,
-		"--on-uncertain", "admit",
+		"--steps-file", stepsListYAML,
+		"--on-failed", "reject",
+		"--reject-reason", "Blocked by chain",
+		"--reject-remediation", "Use structured choices",
+	)
+	require.NoError(t, err)
+	require.Len(t, createdReq.Steps, 2)
+	assert.Equal(t, "skip_short", createdReq.Steps[0].ID)
+	assert.Equal(t, messagepolicy.StepRoleGuard, createdReq.Steps[0].Role)
+	assert.Equal(t, "block_prose", createdReq.Steps[1].ID)
+	assert.Equal(t, messagepolicy.StepRoleViolation, createdReq.Steps[1].Role)
+	assert.Equal(t, "Blocked by chain", createdReq.RejectReason)
+	assert.Equal(t, "Use structured choices", createdReq.RejectRemediation)
+	assert.Contains(t, createOut, "Steps (2):")
+
+	// 2. --rule sugar produces a single-step CEL violation chain.
+	_, err = runMessagePolicyCLI(t,
+		"create", "sugar-pol",
+		"--surface", "agent_to_user",
+		"--rule", "message.body.contains('secret')",
 		"--on-failed", "reject",
 	)
 	require.NoError(t, err)
-	assert.Equal(t, s1Rule, createdReq.SystemOneRule)
-	assert.Equal(t, "admit", createdReq.OnUncertain)
-	assert.Contains(t, createOut, "System One Rule:")
-	assert.Contains(t, createOut, "System One Refs:    ts-1")
+	assert.Equal(t, []store.MessagePolicyStep{
+		{
+			ID:      "violation",
+			Role:    messagepolicy.StepRoleViolation,
+			Dialect: messagepolicy.StepDialectCEL,
+			Expr:    "message.body.contains('secret')",
+		},
+	}, createdReq.Steps)
 
+	// 3. --steps-file with {"steps": [...]} JSON wrapper on update + --expected-revision.
 	updateOut, err := runMessagePolicyCLI(t,
-		"update", "no-prose-s1",
+		"update", "chain-pol",
 		"--mode", "enforce",
-		"--on-uncertain", "reject",
+		"--steps-file", stepsObjJSON,
 		"--expected-revision", "1",
 	)
 	require.NoError(t, err)
 	require.NotNil(t, patchedReq.Mode)
 	assert.Equal(t, "enforce", *patchedReq.Mode)
-	require.NotNil(t, patchedReq.OnUncertain)
-	assert.Equal(t, "reject", *patchedReq.OnUncertain)
+	require.NotNil(t, patchedReq.Steps)
+	require.Len(t, *patchedReq.Steps, 1)
+	assert.Equal(t, "v1", (*patchedReq.Steps)[0].ID)
 	assert.Equal(t, int64(1), patchedReq.ExpectedRevision)
-	// O4: partial update must leave omitted fields nil so stored values are preserved.
-	assert.Nil(t, patchedReq.SystemOneRule)
-	assert.Nil(t, patchedReq.ViolationRule)
 	assert.Nil(t, patchedReq.OnFailed)
 	assert.Nil(t, patchedReq.Scope)
 	assert.Nil(t, patchedReq.Enabled)
-	assert.Contains(t, updateOut, "Updated message policy \"no-prose-s1\"")
-	assert.Contains(t, updateOut, "System One Refs:    ts-1")
+	assert.Contains(t, updateOut, "Updated message policy \"chain-pol\"")
 
-	// Agent mode must keep message-policy.update hidden (only list and get allowed).
+	// 4. --steps-file on test.
+	_, err = runMessagePolicyCLI(t,
+		"test",
+		"--steps-file", stepsObjJSON,
+		"--on-failed", "reject",
+		"--body", "forbidden text",
+	)
+	require.NoError(t, err)
+	require.Len(t, testedReq.Steps, 1)
+	assert.Equal(t, "v1", testedReq.Steps[0].ID)
+
+	// 5. --steps-file combined with --rule is refused.
+	_, err = runMessagePolicyCLI(t,
+		"create", "conflict",
+		"--surface", "agent_to_user",
+		"--steps-file", stepsListYAML,
+		"--rule", "true",
+		"--on-failed", "reject",
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--steps-file")
+
+	// 6. Removed --system-one-rule / --system-one-rule-file flags are rejected on create and update.
+	for _, args := range [][]string{
+		{"create", "s1", "--surface", "agent_to_user", "--rule", "true", "--system-one-rule", "{}", "--on-failed", "reject"},
+		{"create", "s1", "--surface", "agent_to_user", "--rule", "true", "--system-one-rule-file", stepsObjJSON, "--on-failed", "reject"},
+		{"update", "chain-pol", "--system-one-rule", "{}"},
+		{"update", "chain-pol", "--system-one-rule-file", stepsObjJSON},
+	} {
+		_, err := runMessagePolicyCLI(t, args...)
+		require.Error(t, err, "expected unknown flag error for %v", args)
+		assert.Contains(t, err.Error(), "unknown flag")
+	}
+
+	// 7. Old-format row returned by GET displays read-only notice and legacy rule.
+	legacyOut, err := runMessagePolicyCLI(t, "get", "old-legacy")
+	require.NoError(t, err)
+	assert.Contains(t, legacyOut, "Old-format policy")
+	assert.Contains(t, legacyOut, "Violation Rule:     message.body.contains('old')")
+
+	// 8. Agent mode keeps message-policy.update hidden (only list and get allowed).
 	assert.False(t, agentAllowed["message-policy.update"])
+	assert.True(t, agentAllowed["message-policy"])
+	assert.True(t, agentAllowed["message-policy.list"])
+	assert.True(t, agentAllowed["message-policy.get"])
 }

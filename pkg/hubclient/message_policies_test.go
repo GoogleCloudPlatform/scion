@@ -47,7 +47,11 @@ func TestMessagePolicies_CreateListGetUpdateDelete(t *testing.T) {
 			assert.Equal(t, "no-prose-choices", req.Name)
 			assert.Equal(t, "enforce", req.Mode)
 			assert.Equal(t, []string{"agent_to_user"}, req.Scope.Surfaces)
-			assert.Equal(t, "!message.has_choices && message.body.contains('Option A')", req.ViolationRule)
+			require.Len(t, req.Steps, 1)
+			assert.Equal(t, "violation", req.Steps[0].ID)
+			assert.Equal(t, messagepolicy.StepRoleViolation, req.Steps[0].Role)
+			assert.Equal(t, messagepolicy.StepDialectCEL, req.Steps[0].Dialect)
+			assert.Equal(t, "!message.has_choices && message.body.contains('Option A')", req.Steps[0].Expr)
 			assert.Equal(t, "reject", req.OnFailed)
 
 			w.Header().Set("Content-Type", "application/json")
@@ -60,7 +64,6 @@ func TestMessagePolicies_CreateListGetUpdateDelete(t *testing.T) {
 					Enabled:           true,
 					Mode:              req.Mode,
 					Scope:             req.Scope,
-					ViolationRule:     req.ViolationRule,
 					OnFailed:          req.OnFailed,
 					RejectReason:      req.RejectReason,
 					RejectRemediation: req.RejectRemediation,
@@ -68,6 +71,7 @@ func TestMessagePolicies_CreateListGetUpdateDelete(t *testing.T) {
 					CreatedAt:         now,
 					UpdatedAt:         now,
 				},
+				Steps:    req.Steps,
 				Coverage: cov,
 			})
 
@@ -151,10 +155,17 @@ func TestMessagePolicies_CreateListGetUpdateDelete(t *testing.T) {
 	ctx := context.Background()
 
 	created, err := svc.Create(ctx, &CreateMessagePolicyRequest{
-		Name:              "no-prose-choices",
-		Mode:              "enforce",
-		Scope:             store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
-		ViolationRule:     "!message.has_choices && message.body.contains('Option A')",
+		Name:  "no-prose-choices",
+		Mode:  "enforce",
+		Scope: store.MessagePolicyScope{Surfaces: []string{"agent_to_user"}},
+		Steps: []store.MessagePolicyStep{
+			{
+				ID:      "violation",
+				Role:    messagepolicy.StepRoleViolation,
+				Dialect: messagepolicy.StepDialectCEL,
+				Expr:    "!message.has_choices && message.body.contains('Option A')",
+			},
+		},
 		OnFailed:          "reject",
 		RejectReason:      "Prose choices are not permitted.",
 		RejectRemediation: "Send structured choice payloads.",
@@ -296,8 +307,15 @@ func TestMessagePolicies_TestAndDecisions(t *testing.T) {
 	ctx := context.Background()
 
 	inlineRes, err := svc.Test(ctx, &TestMessagePolicyRequest{
-		ViolationRule: "message.body.contains('Option A')",
-		OnFailed:      "reject",
+		Steps: []store.MessagePolicyStep{
+			{
+				ID:      "violation",
+				Role:    messagepolicy.StepRoleViolation,
+				Dialect: messagepolicy.StepDialectCEL,
+				Expr:    "message.body.contains('Option A')",
+			},
+		},
+		OnFailed: "reject",
 		Sample: &MessagePolicyTestSample{
 			Surface: "agent_to_user",
 			Body:    "Option A or Option B?",
@@ -359,7 +377,13 @@ func TestMessagePolicies_WritesDoNotRetry(t *testing.T) {
 		call func() error
 	}{
 		{"Create", func() error {
-			_, err := svc.Create(ctx, &CreateMessagePolicyRequest{Name: "p", ViolationRule: "true", OnFailed: "admit"})
+			_, err := svc.Create(ctx, &CreateMessagePolicyRequest{
+				Name: "p",
+				Steps: []store.MessagePolicyStep{
+					{ID: "violation", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: "true"},
+				},
+				OnFailed: "admit",
+			})
 			return err
 		}},
 		{"Update", func() error {
@@ -371,7 +395,12 @@ func TestMessagePolicies_WritesDoNotRetry(t *testing.T) {
 			return svc.Delete(ctx, "p")
 		}},
 		{"Test", func() error {
-			_, err := svc.Test(ctx, &TestMessagePolicyRequest{ViolationRule: "true", OnFailed: "admit"})
+			_, err := svc.Test(ctx, &TestMessagePolicyRequest{
+				Steps: []store.MessagePolicyStep{
+					{ID: "violation", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: "true"},
+				},
+				OnFailed: "admit",
+			})
 			return err
 		}},
 		{"TestPolicy", func() error {
@@ -405,9 +434,11 @@ func TestMessagePolicies_ErrorMappingAndLogRedaction(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = c.ProjectMessagePolicies("proj-1").Create(context.Background(), &CreateMessagePolicyRequest{
-		Name:          "bad",
-		ViolationRule: "1 == 1 && foo",
-		OnFailed:      "reject",
+		Name: "bad",
+		Steps: []store.MessagePolicyStep{
+			{ID: "violation", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: "1 == 1 && foo"},
+		},
+		OnFailed: "reject",
 	})
 	require.Error(t, err)
 	var apiErr *apiclient.APIError

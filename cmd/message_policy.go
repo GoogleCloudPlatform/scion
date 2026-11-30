@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"gopkg.in/yaml.v3"
@@ -158,8 +159,19 @@ func formatMessagePolicyAPIError(err error) error {
 	}
 
 	msg := strings.TrimSpace(apiErr.Message)
-	if apiErr.Code == "experiment_disabled" ||
-		(apiErr.StatusCode == http.StatusNotFound && strings.EqualFold(msg, "route not found")) {
+	if apiErr.Code == "experiment_disabled" {
+		if exp := detailString(apiErr.Details, "experiment"); exp != "" && exp != "hub.message_policies" {
+			return &formattedMessagePolicyError{
+				msg:   fmt.Sprintf("experiment_disabled: %s", safeText(msg)),
+				cause: err,
+			}
+		}
+		return &formattedMessagePolicyError{
+			msg:   errMsgMessagePoliciesExperimentRequired,
+			cause: err,
+		}
+	}
+	if apiErr.StatusCode == http.StatusNotFound && strings.EqualFold(msg, "route not found") {
 		return &formattedMessagePolicyError{
 			msg:   errMsgMessagePoliciesExperimentRequired,
 			cause: err,
@@ -363,9 +375,23 @@ func writeMessagePolicyDetail(out io.Writer, pol *hubclient.MessagePolicyRespons
 	if pol.RejectRemediation != "" {
 		_, _ = fmt.Fprintf(out, "Reject Remediation: %s\n", safeText(pol.RejectRemediation))
 	}
-	_, _ = fmt.Fprintf(out, "Violation Rule:     %s\n", collapseSingleLine(pol.ViolationRule))
-	if strings.TrimSpace(pol.SystemOneRule) != "" {
-		_, _ = fmt.Fprintf(out, "System One Rule:    %s\n", collapseSingleLine(pol.SystemOneRule))
+	if len(pol.Steps) > 0 {
+		_, _ = fmt.Fprintf(out, "Steps (%d):\n", len(pol.Steps))
+		for i, st := range pol.Steps {
+			detail := collapseSingleLine(st.Expr)
+			if detail == "" && len(st.SystemOne) > 0 {
+				detail = collapseSingleLine(string(st.SystemOne))
+			}
+			_, _ = fmt.Fprintf(out, "  %d. [%s/%s] %s: %s\n", i+1, safeText(st.Role), safeText(st.Dialect), safeText(st.ID), detail)
+		}
+	} else {
+		_, _ = fmt.Fprintln(out, "Notice:             Old-format policy (read-only); re-create with steps before the cleanup release.")
+		if strings.TrimSpace(pol.ViolationRule) != "" {
+			_, _ = fmt.Fprintf(out, "Violation Rule:     %s\n", collapseSingleLine(pol.ViolationRule))
+		}
+		if strings.TrimSpace(pol.SystemOneRule) != "" {
+			_, _ = fmt.Fprintf(out, "System One Rule:    %s\n", collapseSingleLine(pol.SystemOneRule))
+		}
 	}
 	if len(pol.SystemOneRefs) > 0 {
 		_, _ = fmt.Fprintf(out, "System One Refs:    %s\n", safeListOrNone(pol.SystemOneRefs))
@@ -431,6 +457,62 @@ func decodeYAMLOrJSONStrict(data []byte, out any, label string) error {
 		return fmt.Errorf("invalid %s: %w", label, err)
 	}
 	return nil
+}
+
+// oneStepViolationChain wraps a single CEL boolean violation expression as a
+// one-step ordered chain (CLI sugar for --rule / --rule-file).
+func oneStepViolationChain(expr string) []store.MessagePolicyStep {
+	return []store.MessagePolicyStep{
+		{
+			ID:      "violation",
+			Role:    store.MessagePolicyStepRoleViolation,
+			Dialect: store.MessagePolicyStepDialectCEL,
+			Expr:    expr,
+		},
+	}
+}
+
+// loadMessagePolicyStepsFile reads a YAML or JSON steps file (bounded by
+// maxMessagePolicySpecFileBytes; "-" reads stdin). It accepts either a bare
+// array of steps ([...]) or a wrapper object ({"steps": [...]}) and rejects
+// unknown fields strictly.
+func loadMessagePolicyStepsFile(cmd *cobra.Command, path string) ([]store.MessagePolicyStep, error) {
+	raw, err := readBoundedInput(cmd, path, maxMessagePolicySpecFileBytes, "steps file")
+	if err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("steps file is empty")
+	}
+	var probe any
+	if err := yaml.NewDecoder(bytes.NewReader(trimmed)).Decode(&probe); err != nil {
+		return nil, fmt.Errorf("failed to parse steps file: %w", err)
+	}
+	switch probe.(type) {
+	case []any:
+		var steps []store.MessagePolicyStep
+		if err := decodeYAMLOrJSONStrict(trimmed, &steps, "steps file"); err != nil {
+			return nil, err
+		}
+		if len(steps) == 0 {
+			return nil, fmt.Errorf("steps file must contain at least one step")
+		}
+		return steps, nil
+	case map[string]any:
+		var doc struct {
+			Steps []store.MessagePolicyStep `json:"steps"`
+		}
+		if err := decodeYAMLOrJSONStrict(trimmed, &doc, "steps file"); err != nil {
+			return nil, err
+		}
+		if len(doc.Steps) == 0 {
+			return nil, fmt.Errorf("steps file must contain at least one step under 'steps'")
+		}
+		return doc.Steps, nil
+	default:
+		return nil, fmt.Errorf("invalid steps file: expected a YAML/JSON list of steps or an object with a 'steps' list")
+	}
 }
 
 func parseKeyValuePairs(entries []string, flagName string) (map[string]string, error) {

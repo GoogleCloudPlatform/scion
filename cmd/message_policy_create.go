@@ -25,6 +25,7 @@ import (
 func newMessagePolicyCreateCmd() *cobra.Command {
 	var (
 		specFile          string
+		stepsFile         string
 		description       string
 		mode              string
 		enabled           bool
@@ -34,8 +35,6 @@ func newMessagePolicyCreateCmd() *cobra.Command {
 		recipientKinds    []string
 		rule              string
 		ruleFile          string
-		systemOneRule     string
-		systemOneRuleFile string
 		onUncertain       string
 		onFailed          string
 		onFailedReasons   []string
@@ -45,21 +44,22 @@ func newMessagePolicyCreateCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "create [name]",
-		Short: "Create a CEL message policy for the project",
-		Long: `Create a CEL message policy for the target project.
+		Short: "Create a message policy for the project",
+		Long: `Create an ordered-step message policy for the target project.
 
 Message policies evaluate ONLY outbound agent sends on surfaces enforced by
-this Hub (reported under 'Coverage (this Hub)' by 'scion message-policy list',
-currently agent_to_user and agent_to_conversation). Uncovered agent paths,
-broadcasts, scheduled deliveries, user-originated sends, and inbound external
-bridges are NOT evaluated. Supplying an uncovered surface returns 400
-surface_not_covered.
+this Hub (reported under 'Coverage (this Hub)' by 'scion message-policy list':
+agent_to_user, agent_to_conversation, agent_dm, and mention_delivery). Uncovered
+agent paths, broadcasts, scheduled deliveries, user-originated sends, and
+inbound external bridges are NOT evaluated. Supplying an uncovered surface
+returns 400 surface_not_covered.
 
-You may supply policy fields directly with flags or load a YAML/JSON spec file
-with --file (- for stdin) and optionally override fields via flags.
+Supply steps via --steps-file (YAML/JSON list or {"steps":[...]}), a full policy
+spec file via --file (- for stdin), or --rule / --rule-file as shorthand for a
+one-step CEL violation chain.
 
 Examples:
-  # Create a shadow policy flagging prose choices in agent-to-user messages
+  # Create a shadow policy using --rule shorthand (one-step violation chain)
   scion message-policy create no-prose-choices \
     --surface agent_to_user \
     --mode shadow \
@@ -68,15 +68,27 @@ Examples:
     --reject-reason 'Present discrete choices using structured options instead of prose.' \
     --reject-remediation 'Revise the message to avoid prose option menus.'
 
+  # Create a multi-step policy from a steps file
+  scion message-policy create guarded-policy \
+    --surface agent_to_user --mode enforce --on-failed reject \
+    --steps-file steps.yaml
+
   # Create a policy from a YAML or JSON specification file
   scion message-policy create --file policy.yaml`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if rule != "" && ruleFile != "" {
-				return newUsageError("--rule and --rule-file are mutually exclusive")
+			ruleSources := 0
+			if cmd.Flags().Changed("rule") {
+				ruleSources++
 			}
-			if systemOneRule != "" && systemOneRuleFile != "" {
-				return newUsageError("--system-one-rule and --system-one-rule-file are mutually exclusive")
+			if ruleFile != "" {
+				ruleSources++
+			}
+			if stepsFile != "" {
+				ruleSources++
+			}
+			if ruleSources > 1 {
+				return newUsageError("--steps-file, --rule, and --rule-file are mutually exclusive")
 			}
 
 			var req hubclient.CreateMessagePolicyRequest
@@ -115,23 +127,27 @@ Examples:
 			if cmd.Flags().Changed("recipient-kind") {
 				req.Scope.Recipient.Kinds = cleanStringSlice(recipientKinds)
 			}
-			if ruleFile != "" {
+			if stepsFile != "" {
+				loaded, err := loadMessagePolicyStepsFile(cmd, stepsFile)
+				if err != nil {
+					return err
+				}
+				req.Steps = loaded
+			} else if ruleFile != "" {
 				rawRule, err := readBoundedInput(cmd, ruleFile, maxMessagePolicySpecFileBytes, "rule file")
 				if err != nil {
 					return err
 				}
-				req.ViolationRule = strings.TrimSpace(string(rawRule))
-			} else if cmd.Flags().Changed("rule") {
-				req.ViolationRule = rule
-			}
-			if systemOneRuleFile != "" {
-				rawS1, err := readBoundedInput(cmd, systemOneRuleFile, maxMessagePolicySpecFileBytes, "system-one rule file")
-				if err != nil {
-					return err
+				expr := strings.TrimSpace(string(rawRule))
+				if expr == "" {
+					return newUsageError("rule file is empty")
 				}
-				req.SystemOneRule = strings.TrimSpace(string(rawS1))
-			} else if cmd.Flags().Changed("system-one-rule") {
-				req.SystemOneRule = systemOneRule
+				req.Steps = oneStepViolationChain(expr)
+			} else if cmd.Flags().Changed("rule") {
+				if strings.TrimSpace(rule) == "" {
+					return newUsageError("--rule must not be empty")
+				}
+				req.Steps = oneStepViolationChain(rule)
 			}
 			if cmd.Flags().Changed("on-uncertain") {
 				req.OnUncertain = strings.TrimSpace(onUncertain)
@@ -159,8 +175,8 @@ Examples:
 			if len(req.Scope.Surfaces) == 0 {
 				return newUsageError("at least one --surface is required (e.g. --surface agent_to_user)")
 			}
-			if strings.TrimSpace(req.ViolationRule) == "" {
-				return newUsageError("a CEL violation rule is required (pass --rule, --rule-file, or violation_rule in --file)")
+			if len(req.Steps) == 0 {
+				return newUsageError("at least one step is required (pass --steps-file, --rule, --rule-file, or steps in --file)")
 			}
 			if strings.TrimSpace(req.OnFailed) == "" {
 				return newUsageError("--on-failed is required (admit or reject)")
@@ -189,22 +205,21 @@ Examples:
 	}
 
 	cmd.Flags().StringVarP(&specFile, "file", "f", "", "YAML or JSON policy specification file (- for stdin)")
+	cmd.Flags().StringVar(&stepsFile, "steps-file", "", "YAML or JSON ordered steps file (- for stdin)")
 	cmd.Flags().StringVar(&description, "description", "", "Human-readable policy description")
 	cmd.Flags().StringVar(&mode, "mode", "", "Enforcement mode: shadow (default) or enforce")
 	cmd.Flags().BoolVar(&enabled, "enabled", true, "Whether the policy is active")
-	cmd.Flags().StringSliceVar(&surfaces, "surface", nil, "Covered surface(s) to evaluate on this Hub (e.g. agent_to_user, agent_to_conversation)")
+	cmd.Flags().StringSliceVar(&surfaces, "surface", nil, "Covered surface(s) to evaluate on this Hub (agent_to_user, agent_to_conversation, agent_dm, mention_delivery)")
 	cmd.Flags().StringSliceVar(&senderAgentIDs, "sender-agent", nil, "Restrict policy to specific project sender agent UUID(s)")
 	cmd.Flags().BoolVar(&allAgents, "all-agents", false, "Match all sender agents in the project")
-	cmd.Flags().StringSliceVar(&recipientKinds, "recipient-kind", nil, "Restrict recipient kind(s): user, conversation")
-	cmd.Flags().StringVar(&rule, "rule", "", "CEL boolean violation expression (true means violation)")
-	cmd.Flags().StringVar(&ruleFile, "rule-file", "", "Read CEL boolean violation expression from file (- for stdin)")
-	cmd.Flags().StringVar(&systemOneRule, "system-one-rule", "", "Optional System One judgments rule JSON (<= 16 KiB)")
-	cmd.Flags().StringVar(&systemOneRuleFile, "system-one-rule-file", "", "Read optional System One judgments rule JSON from file (- for stdin)")
+	cmd.Flags().StringSliceVar(&recipientKinds, "recipient-kind", nil, "Restrict recipient kind(s): user, conversation, agent")
+	cmd.Flags().StringVar(&rule, "rule", "", "Shorthand for a one-step CEL violation chain (true means violation)")
+	cmd.Flags().StringVar(&ruleFile, "rule-file", "", "Read shorthand one-step CEL violation expression from file (- for stdin)")
 	cmd.Flags().StringVar(&onUncertain, "on-uncertain", "", "Fallback outcome on uncertain evaluation: admit or reject")
-	cmd.Flags().StringVar(&onFailed, "on-failed", "", "Fallback outcome on failed evaluation: admit or reject. For CEL-only policies, messages longer than 16 KiB fail with body_truncated (policies with a system_one_rule use on_oversize / input_too_large); failures such as cost_limit, timeout, budget_exhausted and body_truncated can be triggered by message content; admit lets such messages through.")
+	cmd.Flags().StringVar(&onFailed, "on-failed", "", "Fallback outcome on failed evaluation: admit or reject. For CEL-only policies, messages longer than 16 KiB fail with body_truncated; failures such as cost_limit, timeout, budget_exhausted and body_truncated can be triggered by message content; admit lets such messages through.")
 	cmd.Flags().StringArrayVar(&onFailedReasons, "on-failed-reason", nil, "Per-reason failure fallback override REASON=OUTCOME (repeatable)")
-	cmd.Flags().StringVar(&rejectReason, "reject-reason", "", "Rejection reason template returned on HTTP 422")
-	cmd.Flags().StringVar(&rejectRemediation, "reject-remediation", "", "Advisory remediation template returned on HTTP 422")
+	cmd.Flags().StringVar(&rejectReason, "reject-reason", "", "Chain-level default rejection reason template returned on HTTP 422")
+	cmd.Flags().StringVar(&rejectRemediation, "reject-remediation", "", "Chain-level default advisory remediation template returned on HTTP 422")
 	cmd.Flags().Bool("json", false, "Output in JSON format")
 
 	return cmd

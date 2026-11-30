@@ -48,6 +48,7 @@ import {
 import {
   KNOWN_ENFORCED_SURFACES,
   formatSurfaceLabel,
+  isLegacyFormatPolicy,
   parsePolicyApiError,
   type MessagePolicy,
   type MessagePolicyInlineSpec,
@@ -185,11 +186,11 @@ export class ScionMessagePolicyTestPanel extends LitElement {
   private get availableSurfaces(): readonly string[] {
     const scopeSurfaces = this.policy?.scope?.surfaces ?? this.inlineSpec?.scope?.surfaces ?? [];
     const caps = sanitizeChainAuthoringCapabilities(this.chainCapabilities);
-    const isChain = Boolean(
-      this.policy?.chain_source === 'authored' ||
+    const isStepsPolicy = Boolean(
+      (this.policy && !isLegacyFormatPolicy(this.policy)) ||
       (this.inlineSpec?.steps && this.inlineSpec.steps.length > 0)
     );
-    const pool = isChain ? caps.surfaces : KNOWN_ENFORCED_SURFACES;
+    const pool = isStepsPolicy ? caps.surfaces : KNOWN_ENFORCED_SURFACES;
     const merged: string[] = [];
     for (const s of [...scopeSurfaces, ...pool]) {
       if (s && !NEVER_CHAIN_AUTHORABLE_SURFACES.has(s) && !merged.includes(s)) {

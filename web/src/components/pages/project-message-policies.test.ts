@@ -258,7 +258,7 @@ describe('scion-page-project-message-policies', () => {
     ) as HTMLButtonElement;
     topicBtn.click();
     await vi.waitFor(() => {
-      expect(listEl!.shadowRoot!.querySelector('[data-detail-violation-rule]')).toBeTruthy();
+      expect(listEl!.shadowRoot!.querySelector('[data-detail-legacy-chain-view]')).toBeTruthy();
     });
     expect(listEl!.shadowRoot!.querySelector('[data-detail-system-one-section]')).toBeNull();
   });
@@ -389,7 +389,7 @@ describe('scion-page-project-message-policies', () => {
     ) as HTMLButtonElement;
     polBtn.click();
     await vi.waitFor(() => {
-      expect(listEl!.shadowRoot!.querySelector('[data-detail-violation-rule]')).toBeTruthy();
+      expect(listEl!.shadowRoot!.querySelector('[data-detail-legacy-chain-view]')).toBeTruthy();
     });
     expect(listEl!.shadowRoot!.querySelector('[data-view-policy-outcomes]')).toBeNull();
   });

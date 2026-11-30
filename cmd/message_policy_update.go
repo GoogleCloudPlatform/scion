@@ -26,6 +26,7 @@ import (
 func newMessagePolicyUpdateCmd() *cobra.Command {
 	var (
 		specFile          string
+		stepsFile         string
 		name              string
 		description       string
 		mode              string
@@ -36,8 +37,6 @@ func newMessagePolicyUpdateCmd() *cobra.Command {
 		recipientKinds    []string
 		rule              string
 		ruleFile          string
-		systemOneRule     string
-		systemOneRuleFile string
 		onUncertain       string
 		onFailed          string
 		onFailedReasons   []string
@@ -53,7 +52,8 @@ func newMessagePolicyUpdateCmd() *cobra.Command {
 
 Only specified flags (or fields present in --file) are modified; omitted fields
 preserve their stored values. Every update increments the policy's revision.
-Use --expected-revision for optimistic concurrency control.
+Use --expected-revision for optimistic concurrency control (required when
+replacing an old-format policy in place with --steps-file or --rule).
 
 Requires project owner/admin or Hub admin permissions (human mode only).`,
 		Args: cobra.ExactArgs(1),
@@ -62,11 +62,18 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 			if policyRef == "" {
 				return newUsageError("policy id or name is required")
 			}
-			if rule != "" && ruleFile != "" {
-				return newUsageError("--rule and --rule-file are mutually exclusive")
+			ruleSources := 0
+			if cmd.Flags().Changed("rule") {
+				ruleSources++
 			}
-			if systemOneRule != "" && systemOneRuleFile != "" {
-				return newUsageError("--system-one-rule and --system-one-rule-file are mutually exclusive")
+			if ruleFile != "" {
+				ruleSources++
+			}
+			if stepsFile != "" {
+				ruleSources++
+			}
+			if ruleSources > 1 {
+				return newUsageError("--steps-file, --rule, and --rule-file are mutually exclusive")
 			}
 
 			var req hubclient.PatchMessagePolicyRequest
@@ -113,27 +120,29 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 					req.Scope.Recipient.Kinds = cleanStringSlice(recipientKinds)
 				}
 			}
-			if ruleFile != "" {
+			if stepsFile != "" {
+				loaded, err := loadMessagePolicyStepsFile(cmd, stepsFile)
+				if err != nil {
+					return err
+				}
+				req.Steps = &loaded
+			} else if ruleFile != "" {
 				rawRule, err := readBoundedInput(cmd, ruleFile, maxMessagePolicySpecFileBytes, "rule file")
 				if err != nil {
 					return err
 				}
-				v := strings.TrimSpace(string(rawRule))
-				req.ViolationRule = &v
-			} else if cmd.Flags().Changed("rule") {
-				v := rule
-				req.ViolationRule = &v
-			}
-			if systemOneRuleFile != "" {
-				rawS1, err := readBoundedInput(cmd, systemOneRuleFile, maxMessagePolicySpecFileBytes, "system-one rule file")
-				if err != nil {
-					return err
+				expr := strings.TrimSpace(string(rawRule))
+				if expr == "" {
+					return newUsageError("rule file is empty")
 				}
-				v := strings.TrimSpace(string(rawS1))
-				req.SystemOneRule = &v
-			} else if cmd.Flags().Changed("system-one-rule") {
-				v := systemOneRule
-				req.SystemOneRule = &v
+				steps := oneStepViolationChain(expr)
+				req.Steps = &steps
+			} else if cmd.Flags().Changed("rule") {
+				if strings.TrimSpace(rule) == "" {
+					return newUsageError("--rule must not be empty")
+				}
+				steps := oneStepViolationChain(rule)
+				req.Steps = &steps
 			}
 			if cmd.Flags().Changed("on-uncertain") {
 				v := strings.TrimSpace(onUncertain)
@@ -185,6 +194,7 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 	}
 
 	cmd.Flags().StringVarP(&specFile, "file", "f", "", "YAML or JSON policy patch file (- for stdin)")
+	cmd.Flags().StringVar(&stepsFile, "steps-file", "", "YAML or JSON ordered steps file (- for stdin)")
 	cmd.Flags().StringVar(&name, "name", "", "New canonical policy slug name")
 	cmd.Flags().StringVar(&description, "description", "", "Human-readable policy description")
 	cmd.Flags().StringVar(&mode, "mode", "", "Enforcement mode: shadow or enforce")
@@ -192,16 +202,14 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 	cmd.Flags().StringSliceVar(&surfaces, "surface", nil, "Covered surface(s) to evaluate on this Hub")
 	cmd.Flags().StringSliceVar(&senderAgentIDs, "sender-agent", nil, "Restrict policy to specific project sender agent UUID(s)")
 	cmd.Flags().BoolVar(&allAgents, "all-agents", false, "Match all sender agents in the project")
-	cmd.Flags().StringSliceVar(&recipientKinds, "recipient-kind", nil, "Restrict recipient kind(s): user, conversation")
-	cmd.Flags().StringVar(&rule, "rule", "", "CEL boolean violation expression (true means violation)")
-	cmd.Flags().StringVar(&ruleFile, "rule-file", "", "Read CEL boolean violation expression from file (- for stdin)")
-	cmd.Flags().StringVar(&systemOneRule, "system-one-rule", "", "System One judgments rule JSON (<= 16 KiB; pass empty string to clear)")
-	cmd.Flags().StringVar(&systemOneRuleFile, "system-one-rule-file", "", "Read System One judgments rule JSON from file (- for stdin)")
+	cmd.Flags().StringSliceVar(&recipientKinds, "recipient-kind", nil, "Restrict recipient kind(s): user, conversation, agent")
+	cmd.Flags().StringVar(&rule, "rule", "", "Shorthand for a one-step CEL violation chain (true means violation)")
+	cmd.Flags().StringVar(&ruleFile, "rule-file", "", "Read shorthand one-step CEL violation expression from file (- for stdin)")
 	cmd.Flags().StringVar(&onUncertain, "on-uncertain", "", "Fallback outcome on uncertain evaluation: admit or reject")
 	cmd.Flags().StringVar(&onFailed, "on-failed", "", "Fallback outcome on failed evaluation: admit or reject")
 	cmd.Flags().StringArrayVar(&onFailedReasons, "on-failed-reason", nil, "Per-reason failure fallback override REASON=OUTCOME (repeatable)")
-	cmd.Flags().StringVar(&rejectReason, "reject-reason", "", "Rejection reason template returned on HTTP 422")
-	cmd.Flags().StringVar(&rejectRemediation, "reject-remediation", "", "Advisory remediation template returned on HTTP 422")
+	cmd.Flags().StringVar(&rejectReason, "reject-reason", "", "Chain-level default rejection reason template returned on HTTP 422")
+	cmd.Flags().StringVar(&rejectRemediation, "reject-remediation", "", "Chain-level default advisory remediation template returned on HTTP 422")
 	cmd.Flags().Int64Var(&expectedRevision, "expected-revision", 0, "Require stored policy revision to match before updating")
 	cmd.Flags().Bool("json", false, "Output in JSON format")
 

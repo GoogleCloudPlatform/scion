@@ -26,8 +26,8 @@
  *   and never hard-code a rollout phase inside UI components.
  * - `chain_authoring` describes structural admission only: mutations still gate
  *   on `_capabilities.actions`, and server validation remains authoritative.
- * - If `chain_authoring` is ABSENT (older hub) or `enabled === false`, offer NO
- *   chain-authoring choices while keeping legacy CEL authoring available.
+ * - If `chain_authoring` is ABSENT (older hub) or `enabled === false`, policy
+ *   authoring is unavailable on this hub (no legacy fallback; read views stay).
  * - `group_post`, `group_set`, `mention_fanout`, and `broadcast` are NEVER
  *   chain-authorable and are stripped by `sanitizeChainAuthoringCapabilities`.
  */
@@ -64,9 +64,9 @@ const KNOWN_DIALECTS: ReadonlySet<string> = new Set<MessagePolicyStepDialect>([
 ]);
 
 /**
- * Capability state when `chain_authoring` is absent (older hub) or when the
- * chains experiment is disabled (`enabled: false`): no chain-authoring choices
- * are offered, while legacy CEL authoring remains available.
+ * Capability state when `chain_authoring` is absent (older hub) or when
+ * authoring is disabled (`enabled: false`): policy authoring is unavailable
+ * on this hub (no legacy fallback; read views stay).
  */
 export const DISABLED_CHAIN_CAPABILITIES: ChainAuthoringCapabilities = Object.freeze({
   enabled: false,
@@ -184,9 +184,9 @@ export function sanitizeChainAuthoringCapabilities(
  * merged in GoogleCloudPlatform/scion#5980 / `pkg/messagepolicy/validate.go`
  * `ChainAuthoringScopeInfo`).
  *
- * When the field is absent (older hub) or `enabled: false` (chains experiment off),
- * returns `DISABLED_CHAIN_CAPABILITIES` so no chain-authoring choices are offered
- * while legacy CEL authoring stays available.
+ * When the field is absent (older hub) or `enabled: false`, returns
+ * `DISABLED_CHAIN_CAPABILITIES` so policy authoring shows the unavailable state
+ * (no legacy fallback; read views stay).
  */
 export function extractChainAuthoringCapabilities(
   response: { chain_authoring?: Partial<ChainAuthoringCapabilities> | null } | null | undefined

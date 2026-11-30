@@ -15,17 +15,22 @@
  */
 
 /**
- * Create / edit form for Message Policies (U2: legacy CEL + ordered CEL chain editor).
+ * Create / edit form for Message Policies (R-A single-format ordered steps editor).
  *
- * - Reuses shared Base A `<scion-step-list-editor>` for ordered chains (`steps[]`).
- * - Admission-aware: chain surfaces, modes, roles, and dialects come strictly from
+ * - Reuses shared Base A `<scion-step-list-editor>` for ordered steps (`steps[]`).
+ * - Single authoring format: every new policy authors ordered steps (a single CEL
+ *   rule is a one-step `violation` chain).
+ * - Admission-aware: surfaces, modes, roles, and dialects come strictly from
  *   `chainCapabilities` (never inferred from `hub.message_policy_chains`).
- * - Supports one-way PATCH conversion from legacy CEL -> ordered chain (explicitly
- *   labelled in the UI).
+ * - When `chainCapabilities.enabled` is false (or absent), renders an unavailable
+ *   state with no legacy fallback.
+ * - Supports "Replace with steps" for legacy-format rows: opens with EMPTY steps
+ *   (no prefill from legacy rules) and saves as a full-`steps` PATCH with required
+ *   `expected_revision` under the usual confirmations.
  * - Sends `expected_revision` on every PATCH and handles `409 revision_conflict`
  *   with a conflict banner + reload button.
  * - Maps `400 invalid_rule` line/column and P3 `422 details.step/role` to the
- *   exact row or legacy CEL textarea.
+ *   exact step row.
  * - Validates on Save only (no debounced `/test` calls while typing).
  */
 
@@ -44,17 +49,14 @@ import type {
 } from '../shared/step-list-editor.js';
 import {
   DISABLED_CHAIN_CAPABILITIES,
-  NEVER_CHAIN_AUTHORABLE_SURFACES,
   sanitizeChainAuthoringCapabilities,
   type ChainAuthoringCapabilities,
 } from './capabilities.js';
 import {
   KNOWN_CEL_FAILURE_REASONS,
-  KNOWN_ENFORCED_SURFACES,
   formatSurfaceLabel,
   getPolicyStepsView,
-  hasSystemOneRule,
-  isAuthoredChainPolicy,
+  isLegacyFormatPolicy,
   parsePolicyApiError,
   type CoverageInfo,
   type CreateMessagePolicyRequest,
@@ -70,8 +72,6 @@ import {
   type StructuredPolicyError,
 } from './types.js';
 
-type AuthoringFormat = 'legacy' | 'chain';
-
 interface FailedReasonOverride {
   reason: string;
   outcome: MessagePolicyOutcome;
@@ -84,7 +84,7 @@ interface PendingSaveConfirm {
   toMode: MessagePolicyMode;
   fromEnabled: boolean;
   toEnabled: boolean;
-  converting: boolean;
+  replacingLegacy: boolean;
 }
 
 function stringArraysEqual(
@@ -133,7 +133,8 @@ const CEL_FIELDS_REFERENCE: ReadonlyArray<{ field: string; desc: string }> = [
 
 /**
  * Pure helper exported for unit testing: builds a `CreateMessagePolicyRequest`
- * or `PatchMessagePolicyRequest` from form state.
+ * or `PatchMessagePolicyRequest` from form state (steps-only, never emits
+ * legacy `violation_rule` or `chain_source`).
  */
 export function buildPolicyPayload(input: {
   isEdit: boolean;
@@ -141,7 +142,6 @@ export function buildPolicyPayload(input: {
   existingMode?: string | undefined;
   existingEnabled?: boolean | undefined;
   existingScope?: MessagePolicyScope | undefined;
-  format: AuthoringFormat;
   name: string;
   description: string;
   enabled: boolean;
@@ -151,7 +151,6 @@ export function buildPolicyPayload(input: {
   senderAgentIds: string[];
   recipientKinds: string[];
   recipientAgentIds: string[];
-  violationRule: string;
   steps: MessagePolicyStep[];
   onFailed: MessagePolicyOutcome;
   onFailedReasons: FailedReasonOverride[];
@@ -176,6 +175,15 @@ export function buildPolicyPayload(input: {
     }
   }
 
+  const cleanSteps: MessagePolicyStep[] = input.steps.map((s) => ({
+    id: s.id.trim(),
+    role: s.role,
+    dialect: s.dialect,
+    ...(s.expr !== undefined ? { expr: s.expr } : {}),
+    ...(s.reason?.trim() ? { reason: s.reason.trim() } : {}),
+    ...(s.remediation?.trim() ? { remediation: s.remediation.trim() } : {}),
+  }));
+
   const includeMode =
     !input.isEdit || input.existingMode === undefined || input.mode !== input.existingMode;
   const includeEnabled =
@@ -184,12 +192,13 @@ export function buildPolicyPayload(input: {
     !input.isEdit || input.existingScope === undefined || !scopesEqual(scope, input.existingScope);
 
   if (input.isEdit) {
-    const patchBase: PatchMessagePolicyRequest = {
+    return {
       name: input.name.trim(),
       description: input.description.trim(),
       ...(includeEnabled ? { enabled: input.enabled } : {}),
       ...(includeMode ? { mode: input.mode } : {}),
       ...(includeScope ? { scope } : {}),
+      steps: cleanSteps,
       on_failed: input.onFailed,
       // R2: always send on_failed_reasons on PATCH (even `{}`) so removing all
       // overrides clears them on the server instead of leaving old overrides intact.
@@ -200,73 +209,34 @@ export function buildPolicyPayload(input: {
         ? { expected_revision: input.existingRevision }
         : {}),
     };
-    if (input.format === 'chain') {
-      const cleanSteps: MessagePolicyStep[] = input.steps.map((s) => ({
-        id: s.id.trim(),
-        role: s.role,
-        dialect: s.dialect,
-        ...(s.expr !== undefined ? { expr: s.expr } : {}),
-        ...(s.reason?.trim() ? { reason: s.reason.trim() } : {}),
-        ...(s.remediation?.trim() ? { remediation: s.remediation.trim() } : {}),
-      }));
-      return {
-        ...patchBase,
-        steps: cleanSteps,
-      };
-    }
-    return {
-      ...patchBase,
-      violation_rule: input.violationRule,
-    };
   }
 
-  const createBase: CreateMessagePolicyRequest = {
+  return {
     name: input.name.trim(),
     description: input.description.trim(),
     enabled: input.enabled,
     mode: input.mode,
     scope,
+    steps: cleanSteps,
     on_failed: input.onFailed,
     ...(Object.keys(reasonMap).length > 0 ? { on_failed_reasons: reasonMap } : {}),
     reject_reason: input.rejectReason.trim(),
     reject_remediation: input.rejectRemediation.trim(),
   };
-
-  if (input.format === 'chain') {
-    const cleanSteps: MessagePolicyStep[] = input.steps.map((s) => ({
-      id: s.id.trim(),
-      role: s.role,
-      dialect: s.dialect,
-      ...(s.expr !== undefined ? { expr: s.expr } : {}),
-      ...(s.reason?.trim() ? { reason: s.reason.trim() } : {}),
-      ...(s.remediation?.trim() ? { remediation: s.remediation.trim() } : {}),
-    }));
-    return {
-      ...createBase,
-      steps: cleanSteps,
-    };
-  }
-
-  return {
-    ...createBase,
-    violation_rule: input.violationRule,
-  };
 }
 
 /**
  * Pure helper exported for unit testing: maps a `StructuredPolicyError` to
- * row-level errors (for Base A), legacy rule error, conflict state, or banner.
+ * row-level errors (for Base A), conflict state, or banner.
  */
 export function mapPolicyErrorToUi(
   err: StructuredPolicyError,
-  steps: readonly MessagePolicyStep[],
-  format: AuthoringFormat
+  steps: readonly MessagePolicyStep[]
 ): {
   isRevisionConflict: boolean;
   conflictExpected?: number | undefined;
   conflictCurrent?: number | undefined;
   rowErrors: Record<number, StepRowError>;
-  legacyRuleError: StepRowError | null;
   bannerMessage: string;
 } {
   if (
@@ -278,13 +248,11 @@ export function mapPolicyErrorToUi(
       conflictExpected: err.details?.expected_revision,
       conflictCurrent: err.details?.current_revision,
       rowErrors: {},
-      legacyRuleError: null,
       bannerMessage: err.message,
     };
   }
 
   const rowErrors: Record<number, StepRowError> = {};
-  let legacyRuleError: StepRowError | null = null;
   const details = err.details;
 
   // 1. P3 422 details.step / details.role targeting
@@ -302,7 +270,6 @@ export function mapPolicyErrorToUi(
     return {
       isRevisionConflict: false,
       rowErrors,
-      legacyRuleError: null,
       bannerMessage: `Step "${details.step}"${roleLabel}: ${err.message}`,
     };
   }
@@ -320,23 +287,11 @@ export function mapPolicyErrorToUi(
         message: err.message,
       };
     }
-  } else if (
-    format === 'legacy' &&
-    (err.code === 'invalid_rule' || details?.field === 'violation_rule')
-  ) {
-    const cat = details?.category || err.code || undefined;
-    legacyRuleError = {
-      ...(details?.line !== undefined ? { line: details.line } : {}),
-      ...(details?.column !== undefined ? { column: details.column } : {}),
-      ...(cat ? { category: cat } : {}),
-      message: err.message,
-    };
   }
 
   return {
     isRevisionConflict: false,
     rowErrors,
-    legacyRuleError,
     bannerMessage: err.message,
   };
 }
@@ -362,9 +317,7 @@ export class ScionMessagePolicyForm extends LitElement {
   @property({ type: Array })
   agents: ProjectAgentSummary[] = [];
 
-  @state() private format: AuthoringFormat = 'chain';
-  @state() private convertingFromLegacy = false;
-  @state() private showLegacyChainPreview = false;
+  @state() private replacingLegacy = false;
   @state() private showFieldsRef = false;
 
   @state() private name = '';
@@ -377,7 +330,6 @@ export class ScionMessagePolicyForm extends LitElement {
   @state() private recipientKinds: string[] = [];
   @state() private recipientAgentIds: string[] = [];
 
-  @state() private violationRule = '';
   @state() private steps: MessagePolicyStep[] = [];
   @state() private onFailed: MessagePolicyOutcome = 'reject';
   @state() private onFailedReasons: FailedReasonOverride[] = [];
@@ -387,9 +339,7 @@ export class ScionMessagePolicyForm extends LitElement {
   @state() private saving = false;
   @state() private reloading = false;
   @state() private formError: string | null = null;
-  @state() private conversionNote: string | null = null;
   @state() private rowErrors: Record<number, StepRowError> = {};
-  @state() private legacyRuleError: StepRowError | null = null;
   @state() private revisionConflict: {
     message: string;
     expected?: number | undefined;
@@ -636,20 +586,12 @@ export class ScionMessagePolicyForm extends LitElement {
     );
   }
 
-  private get legacySurfaces(): readonly string[] {
-    const raw =
-      this.coverage?.enforced_surfaces && this.coverage.enforced_surfaces.length > 0
-        ? this.coverage.enforced_surfaces
-        : KNOWN_ENFORCED_SURFACES;
-    return raw.filter((s) => !NEVER_CHAIN_AUTHORABLE_SURFACES.has(s));
-  }
-
   private get offeredSurfaces(): readonly string[] {
-    return this.format === 'chain' ? this.admittedChainSurfaces : this.legacySurfaces;
+    return this.admittedChainSurfaces;
   }
 
   private get offeredModes(): readonly MessagePolicyMode[] {
-    return this.format === 'chain' ? this.admittedChainModes : (['shadow', 'enforce'] as const);
+    return this.admittedChainModes;
   }
 
   private get defaultChainMode(): MessagePolicyMode {
@@ -661,16 +603,11 @@ export class ScionMessagePolicyForm extends LitElement {
   }
 
   private get storedModeNotAdmitted(): boolean {
-    return Boolean(
-      this.policy &&
-      this.format === 'chain' &&
-      !this.convertingFromLegacy &&
-      !this.admittedChainModes.includes(this.mode)
-    );
+    return Boolean(this.policy && !this.admittedChainModes.includes(this.mode));
   }
 
   private get storedSurfacesNotAdmitted(): string[] {
-    if (!this.policy || this.format !== 'chain' || this.convertingFromLegacy) {
+    if (!this.policy) {
       return [];
     }
     const admitted = new Set(this.admittedChainSurfaces);
@@ -690,7 +627,7 @@ export class ScionMessagePolicyForm extends LitElement {
       }
     }
     // Never silently clamp an existing stored policy when capabilities change (R1).
-    if (changed.has('chainCapabilities') && !this.policy && this.format === 'chain') {
+    if (changed.has('chainCapabilities') && !this.policy) {
       this.clampNewChainFieldsToCapabilities();
     }
   }
@@ -699,26 +636,21 @@ export class ScionMessagePolicyForm extends LitElement {
     const p = this.policy;
     this.initializedForId = p ? `${p.id}:${p.revision}` : null;
     this.formError = null;
-    this.conversionNote = null;
     this.rowErrors = {};
-    this.legacyRuleError = null;
     this.revisionConflict = null;
     this.pendingSaveConfirm = null;
-    this.convertingFromLegacy = false;
-    this.showLegacyChainPreview = false;
 
     if (!p) {
-      this.format = this.canAuthorChain ? 'chain' : 'legacy';
+      this.replacingLegacy = false;
       this.name = '';
       this.description = '';
       this.enabled = true;
-      this.mode = this.format === 'chain' ? this.defaultChainMode : 'shadow';
+      this.mode = this.defaultChainMode;
       this.selectedSurfaces = this.offeredSurfaces.length > 0 ? [this.offeredSurfaces[0]] : [];
       this.allSenders = true;
       this.senderAgentIds = [];
       this.recipientKinds = [];
       this.recipientAgentIds = [];
-      this.violationRule = '';
       this.steps = [this.makeDefaultStep('violation', 'violation')];
       this.onFailed = 'reject';
       this.onFailedReasons = [];
@@ -727,8 +659,8 @@ export class ScionMessagePolicyForm extends LitElement {
       return;
     }
 
-    const isChain = isAuthoredChainPolicy(p);
-    this.format = isChain ? 'chain' : 'legacy';
+    const isLegacy = isLegacyFormatPolicy(p);
+    this.replacingLegacy = isLegacy;
     this.name = p.name;
     this.description = p.description ?? '';
     this.enabled = p.enabled;
@@ -738,10 +670,10 @@ export class ScionMessagePolicyForm extends LitElement {
     this.senderAgentIds = [...(p.scope?.sender?.agent_ids ?? [])];
     this.recipientKinds = [...(p.scope?.recipient?.kinds ?? [])];
     this.recipientAgentIds = [...(p.scope?.recipient?.agent_ids ?? [])];
-    this.violationRule = p.violation_rule ?? '';
-    this.steps = isChain
-      ? (p.steps ?? []).map((s) => ({ ...s }))
-      : getPolicyStepsView(p).map((s) => ({ ...s }));
+    // R-A Update 2: "Replace with steps" opens with EMPTY steps (no prefill from legacy rules).
+    this.steps = isLegacy
+      ? [this.makeDefaultStep('violation', 'violation')]
+      : (p.steps ?? []).map((s) => ({ ...s }));
     this.onFailed = p.on_failed === 'admit' ? 'admit' : 'reject';
     this.onFailedReasons = Object.entries(p.on_failed_reasons ?? {}).map(([reason, outcome]) => ({
       reason,
@@ -787,62 +719,6 @@ export class ScionMessagePolicyForm extends LitElement {
       dialect: 'cel',
       expr: '',
     };
-  }
-
-  private handleSwitchFormat(next: AuthoringFormat): void {
-    if (this.policy) return; // Edit format only switches via explicit Convert button
-    this.format = next;
-    this.formError = null;
-    this.rowErrors = {};
-    this.legacyRuleError = null;
-    if (next === 'chain') {
-      this.mode = this.defaultChainMode;
-      this.clampNewChainFieldsToCapabilities();
-      if (this.steps.length === 0) {
-        this.steps = [this.makeDefaultStep('violation', 'violation')];
-      }
-    }
-  }
-
-  private handleConvertLegacyToChain(): void {
-    if (!this.policy || isAuthoredChainPolicy(this.policy) || !this.canAuthorChain) return;
-
-    const adjustments: string[] = [];
-    const admittedModes = this.admittedChainModes;
-    if (admittedModes.length > 0 && !admittedModes.includes(this.mode)) {
-      adjustments.push(`mode adjusted from "${this.mode}" to "${admittedModes[0]}"`);
-      this.mode = admittedModes[0];
-    }
-    const admittedSurfaces = new Set(this.admittedChainSurfaces);
-    const droppedSurfaces = this.selectedSurfaces.filter((s) => !admittedSurfaces.has(s));
-    if (droppedSurfaces.length > 0) {
-      const kept = this.selectedSurfaces.filter((s) => admittedSurfaces.has(s));
-      this.selectedSurfaces =
-        kept.length > 0
-          ? kept
-          : this.admittedChainSurfaces.length > 0
-            ? [this.admittedChainSurfaces[0]]
-            : [];
-      adjustments.push(`unsupported chain surfaces removed: ${droppedSurfaces.join(', ')}`);
-    }
-
-    this.steps = [
-      {
-        id: 'violation',
-        role: 'violation',
-        dialect: 'cel',
-        expr: this.violationRule,
-      },
-    ];
-    this.format = 'chain';
-    this.convertingFromLegacy = true;
-    this.formError = null;
-    this.rowErrors = {};
-    this.legacyRuleError = null;
-    this.conversionNote =
-      adjustments.length > 0
-        ? `One-way conversion prepared (${adjustments.join('; ')}). Save to convert this legacy policy into an ordered chain.`
-        : 'One-way conversion prepared. Save to convert this legacy policy into an ordered chain.';
   }
 
   private toggleSurface(surface: string, checked: boolean): void {
@@ -978,7 +854,6 @@ export class ScionMessagePolicyForm extends LitElement {
   public getInlineSpec(): MessagePolicyInlineSpec {
     const payload = buildPolicyPayload({
       isEdit: false,
-      format: this.format,
       name: this.name || 'inline-draft',
       description: this.description,
       enabled: this.enabled,
@@ -988,20 +863,18 @@ export class ScionMessagePolicyForm extends LitElement {
       senderAgentIds: this.senderAgentIds,
       recipientKinds: this.recipientKinds,
       recipientAgentIds: this.recipientAgentIds,
-      violationRule: this.violationRule,
       steps: this.steps,
       onFailed: this.onFailed,
       onFailedReasons: this.onFailedReasons,
       rejectReason: this.rejectReason,
       rejectRemediation: this.rejectRemediation,
-    });
+    }) as CreateMessagePolicyRequest;
     return {
       ...(payload.name !== undefined ? { name: payload.name } : {}),
       ...(payload.description !== undefined ? { description: payload.description } : {}),
       ...(payload.mode !== undefined ? { mode: payload.mode } : {}),
       ...(payload.scope !== undefined ? { scope: payload.scope } : {}),
-      ...(payload.violation_rule !== undefined ? { violation_rule: payload.violation_rule } : {}),
-      ...(payload.steps !== undefined ? { steps: payload.steps } : {}),
+      steps: payload.steps,
       ...(payload.on_failed !== undefined ? { on_failed: payload.on_failed } : {}),
       ...(payload.on_failed_reasons !== undefined
         ? { on_failed_reasons: payload.on_failed_reasons }
@@ -1017,13 +890,13 @@ export class ScionMessagePolicyForm extends LitElement {
     e?.preventDefault();
     if (this.saving || !this.projectId) return;
 
-    // O2: Do not allow saving an authored chain when chain authoring is unavailable on this hub.
-    if (this.policy && isAuthoredChainPolicy(this.policy) && !this.canAuthorChain) {
+    // R-A: Policy authoring requires `chain_authoring.enabled === true`; no legacy fallback.
+    if (!this.canAuthorChain) {
       return;
     }
 
-    // R1: Every mode or enable change on an existing policy (including legacy -> chain
-    // conversion that changes mode) requires an explicit confirmation dialog before PATCH.
+    // R1: Every mode or enable change on an existing policy (including legacy replacement
+    // that changes mode or enabled) requires an explicit confirmation dialog before PATCH.
     if (this.policy) {
       const modeChanged = this.mode !== this.policy.mode;
       const enabledChanged = this.enabled !== this.policy.enabled;
@@ -1035,7 +908,7 @@ export class ScionMessagePolicyForm extends LitElement {
           toMode: this.mode,
           fromEnabled: this.policy.enabled,
           toEnabled: this.enabled,
-          converting: this.convertingFromLegacy,
+          replacingLegacy: this.replacingLegacy,
         };
         return;
       }
@@ -1045,13 +918,12 @@ export class ScionMessagePolicyForm extends LitElement {
   }
 
   private async executeSave(): Promise<void> {
-    if (this.saving || !this.projectId) return;
+    if (this.saving || !this.projectId || !this.canAuthorChain) return;
 
     this.pendingSaveConfirm = null;
     this.saving = true;
     this.formError = null;
     this.rowErrors = {};
-    this.legacyRuleError = null;
     this.revisionConflict = null;
 
     const isEdit = Boolean(this.policy);
@@ -1061,7 +933,6 @@ export class ScionMessagePolicyForm extends LitElement {
       existingMode: this.policy?.mode,
       existingEnabled: this.policy?.enabled,
       existingScope: this.policy?.scope,
-      format: this.format,
       name: this.name,
       description: this.description,
       enabled: this.enabled,
@@ -1071,7 +942,6 @@ export class ScionMessagePolicyForm extends LitElement {
       senderAgentIds: this.senderAgentIds,
       recipientKinds: this.recipientKinds,
       recipientAgentIds: this.recipientAgentIds,
-      violationRule: this.violationRule,
       steps: this.steps,
       onFailed: this.onFailed,
       onFailedReasons: this.onFailedReasons,
@@ -1093,7 +963,7 @@ export class ScionMessagePolicyForm extends LitElement {
 
       if (!res.ok) {
         const parsed = await parsePolicyApiError(res, `HTTP ${res.status}`);
-        const mapped = mapPolicyErrorToUi(parsed, this.steps, this.format);
+        const mapped = mapPolicyErrorToUi(parsed, this.steps);
         if (mapped.isRevisionConflict) {
           this.revisionConflict = {
             message: mapped.bannerMessage,
@@ -1102,7 +972,6 @@ export class ScionMessagePolicyForm extends LitElement {
           };
         } else {
           this.rowErrors = mapped.rowErrors;
-          this.legacyRuleError = mapped.legacyRuleError;
           this.formError = mapped.bannerMessage;
         }
         return;
@@ -1184,8 +1053,8 @@ export class ScionMessagePolicyForm extends LitElement {
     if (pending) {
       if (pending.modeChanged) {
         if (pending.toMode === 'enforce') {
-          title = pending.converting
-            ? `Convert "${this.name}" to ENFORCE chain?`
+          title = pending.replacingLegacy
+            ? `Replace "${this.name}" with ENFORCE steps?`
             : `Switch "${this.name}" to ENFORCE?`;
           effects.push(
             'Matching agent sends will be REJECTED (HTTP 422) before they are stored or delivered. Senders will see the reject reason.'
@@ -1253,36 +1122,37 @@ export class ScionMessagePolicyForm extends LitElement {
 
   override render() {
     const isEdit = Boolean(this.policy);
-    const isAuthoredChain = Boolean(this.policy && isAuthoredChainPolicy(this.policy));
-    const isLegacyPolicy = Boolean(this.policy && !isAuthoredChain);
 
-    // O2: When CAP is absent or disabled, render a read-only state for authored chains
-    // instead of a broken empty form. Row Disable remains usable in the policy list.
-    if (isAuthoredChain && !this.canAuthorChain) {
+    // R-A: When `chain_authoring` is absent or disabled, policy authoring is unavailable
+    // on this hub (no legacy fallback; read views stay).
+    if (!this.canAuthorChain) {
       return html`
-        <div class="form-root" data-chain-authoring-unavailable>
+        <div class="form-root" data-policy-authoring-unavailable data-chain-authoring-unavailable>
           <sl-alert variant="warning" open>
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
             <div>
-              <strong>Chain authoring isn't available on this hub.</strong>
+              <strong>Policy authoring is unavailable on this hub.</strong>
               <div>
-                Ordered chain editing is disabled or not advertised by this hub. Existing chains
-                cannot be edited here, though you can still disable or delete this policy from the
-                policy list.
+                Policy authoring is disabled or not advertised by this hub. Existing policies remain
+                viewable and can still be disabled or deleted from the policy list.
               </div>
             </div>
           </sl-alert>
-          <div class="section">
-            <h3 class="section-title">Stored chain steps (read-only)</h3>
-            <scion-step-list-editor
-              heading="Chain steps"
-              .steps=${getPolicyStepsView(this.policy!)}
-              .admittedDialects=${[{ dialect: 'cel', admitted: true, label: 'CEL' }]}
-              .readonly=${true}
-              .roles=${CHAIN_ROLE_BADGES}
-              .renderers=${this.stepRenderers}
-            ></scion-step-list-editor>
-          </div>
+          ${this.policy
+            ? html`
+                <div class="section">
+                  <h3 class="section-title">Stored policy steps (read-only)</h3>
+                  <scion-step-list-editor
+                    heading="Steps"
+                    .steps=${getPolicyStepsView(this.policy)}
+                    .admittedDialects=${[{ dialect: 'cel', admitted: true, label: 'CEL' }]}
+                    .readonly=${true}
+                    .roles=${CHAIN_ROLE_BADGES}
+                    .renderers=${this.stepRenderers}
+                  ></scion-step-list-editor>
+                </div>
+              `
+            : nothing}
           <div class="form-footer">
             <div class="footer-actions">
               <sl-button
@@ -1299,27 +1169,37 @@ export class ScionMessagePolicyForm extends LitElement {
       `;
     }
 
-    const canConvert =
-      isLegacyPolicy &&
-      !this.convertingFromLegacy &&
-      this.canAuthorChain &&
-      !hasSystemOneRule(this.policy!);
     const unsupportedSurfaces = this.storedSurfacesNotAdmitted;
 
     return html`
       <form class="form-root" @submit=${(e: Event) => void this.handleSave(e)} data-policy-form>
+        ${this.replacingLegacy
+          ? html`
+              <sl-alert variant="warning" open data-replace-legacy-notice>
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                <div>
+                  <strong>Replacing legacy-format policy in place.</strong>
+                  <div>
+                    Legacy-format policies still present at the cleanup upgrade will be deleted.
+                    Author a complete steps rule below to replace this policy in place — no rules
+                    have been prefilled from the legacy policy.
+                  </div>
+                </div>
+              </sl-alert>
+            `
+          : nothing}
         ${this.storedModeNotAdmitted || unsupportedSurfaces.length > 0
           ? html`
               <sl-alert variant="warning" open data-chain-scope-not-admitted-banner>
                 <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
                 <div>
-                  <strong>Stored chain scope is not admitted on this hub.</strong>
+                  <strong>Stored policy scope is not admitted on this hub.</strong>
                   <div>
                     ${this.storedModeNotAdmitted
-                      ? `Stored mode "${this.mode}" is not currently admitted for chain authoring. `
+                      ? `Stored mode "${this.mode}" is not currently admitted on this hub. `
                       : ''}
                     ${unsupportedSurfaces.length > 0
-                      ? `Stored surfaces (${unsupportedSurfaces.join(', ')}) are not currently admitted for chain authoring. `
+                      ? `Stored surfaces (${unsupportedSurfaces.join(', ')}) are not currently admitted on this hub. `
                       : ''}
                     Stored values are preserved unchanged unless you explicitly modify them.
                   </div>
@@ -1365,41 +1245,10 @@ export class ScionMessagePolicyForm extends LitElement {
               </sl-alert>
             `
           : nothing}
-        ${this.conversionNote
-          ? html`
-              <sl-alert variant="warning" open data-conversion-warning>
-                <sl-icon slot="icon" name="info-circle"></sl-icon>
-                ${this.conversionNote}
-              </sl-alert>
-            `
-          : nothing}
 
         <div class="section">
           <div class="section-header">
             <h3 class="section-title">General</h3>
-            ${!isEdit
-              ? html`
-                  <sl-radio-group
-                    label="Policy format"
-                    size="small"
-                    .value=${this.format}
-                    data-format-select
-                    @sl-change=${(e: Event) => {
-                      const rg = e.target as HTMLInputElement;
-                      this.handleSwitchFormat(rg.value as AuthoringFormat);
-                    }}
-                  >
-                    ${this.canAuthorChain
-                      ? html`<sl-radio-button value="chain" data-format-chain
-                          >Ordered CEL chain</sl-radio-button
-                        >`
-                      : nothing}
-                    <sl-radio-button value="legacy" data-format-legacy
-                      >Legacy CEL rule</sl-radio-button
-                    >
-                  </sl-radio-group>
-                `
-              : nothing}
           </div>
 
           <div class="field-grid">
@@ -1540,23 +1389,8 @@ export class ScionMessagePolicyForm extends LitElement {
 
         <div class="section">
           <div class="section-header">
-            <h3 class="section-title">
-              ${this.format === 'chain' ? 'Ordered CEL chain steps' : 'Violation rule (legacy CEL)'}
-            </h3>
+            <h3 class="section-title">Policy steps</h3>
             <div style="display: flex; gap: 0.5rem; align-items: center;">
-              ${canConvert
-                ? html`
-                    <sl-button
-                      size="small"
-                      variant="warning"
-                      outline
-                      data-convert-to-chain
-                      @click=${() => this.handleConvertLegacyToChain()}
-                    >
-                      Convert to chain (one-way)
-                    </sl-button>
-                  `
-                : nothing}
               <sl-button
                 size="small"
                 variant="text"
@@ -1582,98 +1416,26 @@ export class ScionMessagePolicyForm extends LitElement {
                 </div>
               `
             : nothing}
-          ${this.format === 'chain'
-            ? html`
-                <p class="help-text">
-                  Steps run top to bottom. Validation runs on Save only. Guard false skips the
-                  policy; violation true rejects the send.
-                </p>
-                <scion-step-list-editor
-                  data-chain-step-editor
-                  heading="Chain steps"
-                  addLabel="Add CEL step"
-                  emptyText="Add at least one violation step."
-                  .steps=${this.steps}
-                  .admittedDialects=${this.admittedDialects}
-                  .rowErrors=${this.rowErrors}
-                  .maxSteps=${this.effectiveMaxSteps}
-                  .roles=${CHAIN_ROLE_BADGES}
-                  .renderers=${this.stepRenderers}
-                  .createStep=${() => this.makeDefaultStep()}
-                  @steps-changed=${(e: CustomEvent<{ steps: MessagePolicyStep[] }>) => {
-                    this.steps = e.detail.steps;
-                  }}
-                ></scion-step-list-editor>
-              `
-            : html`
-                <div>
-                  <label class="field-label" for="legacy-violation-rule">
-                    Violation rule (CEL — true = violation)
-                  </label>
-                  <textarea
-                    id="legacy-violation-rule"
-                    class="cel-textarea ${this.legacyRuleError ? 'has-error' : ''}"
-                    spellcheck="false"
-                    placeholder="!message.has_choices && message.body.contains('Option A')"
-                    .value=${this.violationRule}
-                    data-legacy-violation-rule
-                    @input=${(e: Event) => {
-                      this.violationRule = (e.target as HTMLTextAreaElement).value;
-                    }}
-                  ></textarea>
-                  ${this.legacyRuleError
-                    ? html`
-                        <div class="inline-error" role="alert" data-legacy-rule-error>
-                          ${this.legacyRuleError.line !== undefined
-                            ? html`<span class="error-pos"
-                                >${this.legacyRuleError.line}${this.legacyRuleError.column !==
-                                undefined
-                                  ? `:${this.legacyRuleError.column}`
-                                  : ''}</span
-                              >`
-                            : nothing}
-                          <span>
-                            ${this.legacyRuleError.category
-                              ? `[${this.legacyRuleError.category}] `
-                              : ''}${this.legacyRuleError.message}
-                          </span>
-                        </div>
-                      `
-                    : nothing}
-                </div>
-
-                ${isLegacyPolicy
-                  ? html`
-                      <div>
-                        <sl-button
-                          size="small"
-                          variant="text"
-                          data-toggle-legacy-chain-view
-                          @click=${() => {
-                            this.showLegacyChainPreview = !this.showLegacyChainPreview;
-                          }}
-                        >
-                          ${this.showLegacyChainPreview
-                            ? 'Hide read-only chain view'
-                            : 'Show read-only chain view'}
-                        </sl-button>
-                        ${this.showLegacyChainPreview
-                          ? html`
-                              <scion-step-list-editor
-                                data-legacy-readonly-chain
-                                heading="Legacy policy as chain (read-only)"
-                                .steps=${getPolicyStepsView(this.policy!)}
-                                .admittedDialects=${this.admittedDialects}
-                                .readonly=${true}
-                                .roles=${CHAIN_ROLE_BADGES}
-                                .renderers=${this.stepRenderers}
-                              ></scion-step-list-editor>
-                            `
-                          : nothing}
-                      </div>
-                    `
-                  : nothing}
-              `}
+          <p class="help-text">
+            Steps run top to bottom. Validation runs on Save only. Guard false skips the policy;
+            violation true rejects the send.
+          </p>
+          <scion-step-list-editor
+            data-chain-step-editor
+            heading="Steps"
+            addLabel="Add CEL step"
+            emptyText="Add at least one violation step."
+            .steps=${this.steps}
+            .admittedDialects=${this.admittedDialects}
+            .rowErrors=${this.rowErrors}
+            .maxSteps=${this.effectiveMaxSteps}
+            .roles=${CHAIN_ROLE_BADGES}
+            .renderers=${this.stepRenderers}
+            .createStep=${() => this.makeDefaultStep()}
+            @steps-changed=${(e: CustomEvent<{ steps: MessagePolicyStep[] }>) => {
+              this.steps = e.detail.steps;
+            }}
+          ></scion-step-list-editor>
         </div>
 
         <div class="section">
@@ -1808,8 +1570,8 @@ export class ScionMessagePolicyForm extends LitElement {
               data-form-save
             >
               ${isEdit
-                ? this.convertingFromLegacy
-                  ? 'Convert & Save'
+                ? this.replacingLegacy
+                  ? 'Replace with steps'
                   : 'Save changes'
                 : 'Create policy'}
             </sl-button>

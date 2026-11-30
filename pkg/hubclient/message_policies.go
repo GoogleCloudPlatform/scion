@@ -85,8 +85,10 @@ func (c *client) ProjectMessagePolicies(projectID string) MessagePolicyService {
 // chain-authoring capability signal.
 type MessagePolicyResponse struct {
 	store.MessagePolicy
-	Coverage       messagepolicy.CoverageInfo             `json:"coverage"`
-	ChainAuthoring *messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring,omitempty"`
+	Steps            []store.MessagePolicyStep              `json:"steps,omitempty"`
+	NeedsReauthoring bool                                   `json:"needs_reauthoring,omitempty"`
+	Coverage         messagepolicy.CoverageInfo             `json:"coverage"`
+	ChainAuthoring   *messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring,omitempty"`
 }
 
 // ListMessagePoliciesOptions configures filtering and pagination on
@@ -131,36 +133,34 @@ type ListMessagePolicyDecisionsResponse struct {
 // CreateMessagePolicyRequest is the request body for
 // POST /api/v1/projects/{id}/message-policies.
 type CreateMessagePolicyRequest struct {
-	Name              string                   `json:"name"`
-	Description       string                   `json:"description,omitempty"`
-	Enabled           *bool                    `json:"enabled,omitempty"`
-	Mode              string                   `json:"mode,omitempty"`
-	Scope             store.MessagePolicyScope `json:"scope"`
-	ViolationRule     string                   `json:"violation_rule"`
-	SystemOneRule     string                   `json:"system_one_rule,omitempty"`
-	OnUncertain       string                   `json:"on_uncertain,omitempty"`
-	OnFailed          string                   `json:"on_failed"`
-	OnFailedReasons   map[string]string        `json:"on_failed_reasons,omitempty"`
-	RejectReason      string                   `json:"reject_reason,omitempty"`
-	RejectRemediation string                   `json:"reject_remediation,omitempty"`
+	Name              string                    `json:"name"`
+	Description       string                    `json:"description,omitempty"`
+	Enabled           *bool                     `json:"enabled,omitempty"`
+	Mode              string                    `json:"mode,omitempty"`
+	Scope             store.MessagePolicyScope  `json:"scope"`
+	Steps             []store.MessagePolicyStep `json:"steps,omitempty"`
+	OnUncertain       string                    `json:"on_uncertain,omitempty"`
+	OnFailed          string                    `json:"on_failed"`
+	OnFailedReasons   map[string]string         `json:"on_failed_reasons,omitempty"`
+	RejectReason      string                    `json:"reject_reason,omitempty"`
+	RejectRemediation string                    `json:"reject_remediation,omitempty"`
 }
 
 // PatchMessagePolicyRequest is the request body for
 // PATCH /api/v1/projects/{id}/message-policies/{policyId}.
 type PatchMessagePolicyRequest struct {
-	Name              *string                   `json:"name,omitempty"`
-	Description       *string                   `json:"description,omitempty"`
-	Enabled           *bool                     `json:"enabled,omitempty"`
-	Mode              *string                   `json:"mode,omitempty"`
-	Scope             *store.MessagePolicyScope `json:"scope,omitempty"`
-	ViolationRule     *string                   `json:"violation_rule,omitempty"`
-	SystemOneRule     *string                   `json:"system_one_rule,omitempty"`
-	OnUncertain       *string                   `json:"on_uncertain,omitempty"`
-	OnFailed          *string                   `json:"on_failed,omitempty"`
-	OnFailedReasons   *map[string]string        `json:"on_failed_reasons,omitempty"`
-	RejectReason      *string                   `json:"reject_reason,omitempty"`
-	RejectRemediation *string                   `json:"reject_remediation,omitempty"`
-	ExpectedRevision  int64                     `json:"expected_revision,omitempty"`
+	Name              *string                    `json:"name,omitempty"`
+	Description       *string                    `json:"description,omitempty"`
+	Enabled           *bool                      `json:"enabled,omitempty"`
+	Mode              *string                    `json:"mode,omitempty"`
+	Scope             *store.MessagePolicyScope  `json:"scope,omitempty"`
+	Steps             *[]store.MessagePolicyStep `json:"steps,omitempty"`
+	OnUncertain       *string                    `json:"on_uncertain,omitempty"`
+	OnFailed          *string                    `json:"on_failed,omitempty"`
+	OnFailedReasons   *map[string]string         `json:"on_failed_reasons,omitempty"`
+	RejectReason      *string                    `json:"reject_reason,omitempty"`
+	RejectRemediation *string                    `json:"reject_remediation,omitempty"`
+	ExpectedRevision  int64                      `json:"expected_revision,omitempty"`
 }
 
 // MessagePolicyInlineSpec carries an inline policy definition for the policy
@@ -170,8 +170,7 @@ type MessagePolicyInlineSpec struct {
 	Description       string                    `json:"description,omitempty"`
 	Mode              string                    `json:"mode,omitempty"`
 	Scope             *store.MessagePolicyScope `json:"scope,omitempty"`
-	ViolationRule     string                    `json:"violation_rule,omitempty"`
-	SystemOneRule     string                    `json:"system_one_rule,omitempty"`
+	Steps             []store.MessagePolicyStep `json:"steps,omitempty"`
 	OnUncertain       string                    `json:"on_uncertain,omitempty"`
 	OnFailed          string                    `json:"on_failed,omitempty"`
 	OnFailedReasons   map[string]string         `json:"on_failed_reasons,omitempty"`
@@ -180,10 +179,7 @@ type MessagePolicyInlineSpec struct {
 }
 
 // MessagePolicyTestSample carries synthetic send facts for the policy test
-// endpoint. The sample body is never persisted or echoed in the response. When
-// the tested policy has a system_one_rule and synthetic judgments are not
-// supplied, selected sample fields are sent to the configured provider, which
-// may incur provider cost, with no automatic replay or retry.
+// endpoint. The sample body is never persisted or echoed in the response.
 type MessagePolicyTestSample struct {
 	Surface           string                           `json:"surface,omitempty"`
 	Body              string                           `json:"body"`
@@ -196,9 +192,7 @@ type MessagePolicyTestSample struct {
 	Sender            *messagepolicy.SenderFacts       `json:"sender,omitempty"`
 	Recipient         *messagepolicy.RecipientFacts    `json:"recipient,omitempty"`
 	Conversation      *messagepolicy.ConversationFacts `json:"conversation,omitempty"`
-	Judgments         *messagepolicy.Judgments         `json:"judgments,omitempty"`
-	JudgmentFlags     map[string]bool                  `json:"judgment_flags,omitempty"`
-	JudgmentLabels    map[string]string                `json:"judgment_labels,omitempty"`
+	StepJudgments     map[string]json.RawMessage       `json:"step_judgments,omitempty"`
 }
 
 // LogValue omits the synthetic sample body if the struct is ever passed to slog.
@@ -219,8 +213,7 @@ type TestMessagePolicyRequest struct {
 	Name              string                    `json:"name,omitempty"`
 	Mode              string                    `json:"mode,omitempty"`
 	Scope             *store.MessagePolicyScope `json:"scope,omitempty"`
-	ViolationRule     string                    `json:"violation_rule,omitempty"`
-	SystemOneRule     string                    `json:"system_one_rule,omitempty"`
+	Steps             []store.MessagePolicyStep `json:"steps,omitempty"`
 	OnUncertain       string                    `json:"on_uncertain,omitempty"`
 	OnFailed          string                    `json:"on_failed,omitempty"`
 	OnFailedReasons   map[string]string         `json:"on_failed_reasons,omitempty"`
@@ -250,25 +243,50 @@ func (r TestMessagePolicyRequest) LogValue() slog.Value {
 	)
 }
 
+// TestMessagePolicyDecidingStep identifies the step that terminated a chain
+// policy /test evaluation.
+type TestMessagePolicyDecidingStep struct {
+	ID   string `json:"id"`
+	Role string `json:"role"`
+}
+
+// TestMessagePolicyStepResult reports one step's outcome from a chain policy
+// /test evaluation.
+type TestMessagePolicyStepResult struct {
+	Index            int    `json:"index"`
+	ID               string `json:"id"`
+	Role             string `json:"role"`
+	Dialect          string `json:"dialect"`
+	Executed         bool   `json:"executed"`
+	Class            string `json:"class,omitempty"`
+	ConsumerHandling string `json:"consumer_handling,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	DurationMs       *int64 `json:"duration_ms,omitempty"`
+}
+
 // TestMessagePolicyResponse is the content-free policy test evaluation response.
 // It never echoes the sample message body.
 type TestMessagePolicyResponse struct {
-	PolicyID       string          `json:"policy_id,omitempty"`
-	PolicyName     string          `json:"policy_name"`
-	PolicyRevision int64           `json:"policy_revision,omitempty"`
-	Mode           string          `json:"mode"`
-	Surface        string          `json:"surface"`
-	ScopeMatched   bool            `json:"scope_matched"`
-	Class          string          `json:"class"`
-	ReasonCode     string          `json:"reason_code,omitempty"`
-	Outcome        string          `json:"outcome"`
-	Action         string          `json:"action"`
-	Reason         string          `json:"reason,omitempty"`
-	Remediation    string          `json:"remediation,omitempty"`
-	Evaluation     json.RawMessage `json:"evaluation,omitempty"`
-	ElapsedMs      int64           `json:"elapsed_ms"`
-	BodyBytes      int             `json:"body_bytes"`
-	BodyTruncated  bool            `json:"body_truncated"`
+	PolicyID       string                         `json:"policy_id,omitempty"`
+	PolicyName     string                         `json:"policy_name"`
+	PolicyRevision int64                          `json:"policy_revision,omitempty"`
+	Mode           string                         `json:"mode"`
+	Surface        string                         `json:"surface"`
+	ScopeMatched   bool                           `json:"scope_matched"`
+	Class          string                         `json:"class"`
+	ReasonCode     string                         `json:"reason_code,omitempty"`
+	Outcome        string                         `json:"outcome"`
+	Action         string                         `json:"action"`
+	Reason         string                         `json:"reason,omitempty"`
+	Remediation    string                         `json:"remediation,omitempty"`
+	Evaluation     json.RawMessage                `json:"evaluation,omitempty"`
+	ElapsedMs      int64                          `json:"elapsed_ms"`
+	BodyBytes      int                            `json:"body_bytes"`
+	BodyTruncated  bool                           `json:"body_truncated"`
+	Through        *int                           `json:"through,omitempty"`
+	DecidingStep   *TestMessagePolicyDecidingStep `json:"deciding_step,omitempty"`
+	Verdict        string                         `json:"verdict,omitempty"`
+	Steps          []TestMessagePolicyStepResult  `json:"steps,omitempty"`
 }
 
 func (s *messagePolicyService) basePath() string {

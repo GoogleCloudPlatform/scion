@@ -167,20 +167,18 @@ func TestMessagePolicyChainAuthoring_ExperimentOff(t *testing.T) {
 	f := newMPCapFixture(t, true, false)
 	base := "/api/v1/projects/" + f.project.ID + "/message-policies"
 
-	// Create a legacy policy while chains experiment is off.
-	legacyReq := CreateMessagePolicyRequest{
-		Name: "legacy-off-check",
-		Mode: store.MessagePolicyModeEnforce,
-		Scope: store.MessagePolicyScope{
-			Surfaces: []string{store.MessagePolicySurfaceAgentToUser},
-		},
+	// Seed an old-format policy directly in the store while chains experiment is off.
+	legacy := &store.MessagePolicy{
+		ProjectID:     f.project.ID,
+		Name:          "legacy-off-check",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 		ViolationRule: `message.body.contains("FORBIDDEN")`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
+		Revision:      1,
 	}
-	rr := f.userReq(t, f.owner, http.MethodPost, base, legacyReq)
-	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
-	var legacy MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &legacy))
+	require.NoError(t, f.s.CreateMessagePolicy(context.Background(), legacy))
 
 	const wantOffJSON = `{"enabled":false,"chain_version":1,"surfaces":[],"modes":[],"step_kinds":[],"max_steps":0,"max_judgment_steps":0,"judgment_mapping":{"ops":[],"verdicts":[],"portable_metrics":[]}}`
 
@@ -223,7 +221,8 @@ func TestMessagePolicyChainAuthoring_ExperimentOff(t *testing.T) {
 
 	// PATCH legacy policy with steps while experiment off -> 400 experiment_disabled.
 	patchChainRR := f.userReq(t, f.owner, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-		Steps: &chainSteps,
+		Steps:            &chainSteps,
+		ExpectedRevision: 1,
 	})
 	assert.Equal(t, http.StatusBadRequest, patchChainRR.Code, patchChainRR.Body.String())
 	assert.Contains(t, patchChainRR.Body.String(), ErrCodeExperimentDisabled)
@@ -341,7 +340,6 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 				"reason":  "Blocked secret.",
 			},
 		},
-		"chain_source": "authored",
 		"coverage": map[string]any{
 			"enforced_surfaces":     []any{"agent_to_user", "agent_to_conversation", "agent_dm", "mention_delivery"},
 			"uncovered_agent_paths": []any{"group_post", "group_set", "mention_fanout", "broadcast"},
@@ -481,8 +479,10 @@ func TestMessagePolicyChainAuthoring_AuthzAndNoNewRoute(t *testing.T) {
 		Scope: store.MessagePolicyScope{
 			Surfaces: []string{store.MessagePolicySurfaceAgentToUser},
 		},
-		ViolationRule: `false`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
+		Steps: []store.MessagePolicyStep{
+			{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `false`},
+		},
+		OnFailed: store.MessagePolicyOutcomeReject,
 	})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 	var created MessagePolicyResponse
