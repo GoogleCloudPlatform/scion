@@ -141,6 +141,7 @@ constants at the top of `pkg/hub/project_settings_handlers.go`:
 | `scion.io/default-resources-disk` | `defaultResources.disk` |
 | `scion.io/max-agent-role` | `maxAgentRole` |
 | `scion.io/default-agent-role` | `defaultAgentRole` |
+| `scion.io/default-installation-agent-role` | `defaultInstallationAgentRole` |
 
 `setOrDelete` / `setOrDeleteInt` mean an empty or zero value *removes* the
 annotation rather than storing a zero. Unset is genuinely absent, which is what
