@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -445,9 +446,9 @@ func TestExtractZip_HeaderSizeLie(t *testing.T) {
 	binary.LittleEndian.PutUint32(patched[cdIdx+24:cdIdx+28], 16)
 
 	// Case 1: Header lies downward (claims 16 bytes, deflate stream emits 200 KiB)
-	// with MaxFileBytes = 1024 so the header pre-check passes. Mid-stream
-	// decompression catches the lie immediately and cleans up partial output.
-	t.Run("mid-stream catches forged small header", func(t *testing.T) {
+	// with MaxFileBytes = 1024 so the header pre-check passes. archive/zip aborts
+	// mid-stream with ErrFormat -> KindUpstream and cleans up partial output.
+	t.Run("archive/zip rejects forged small header mid-stream", func(t *testing.T) {
 		dir := t.TempDir()
 		root, err := os.OpenRoot(dir)
 		if err != nil {
@@ -739,4 +740,247 @@ func assertDirEmpty(t *testing.T, dir string) {
 		}
 		t.Errorf("expected empty dir %q, found %v", dir, names)
 	}
+}
+
+type hookReader struct {
+	r         io.Reader
+	totalRead int64
+	threshold int64
+	fired     bool
+	onCross   func()
+}
+
+func (h *hookReader) Read(p []byte) (int, error) {
+	n, err := h.r.Read(p)
+	h.totalRead += int64(n)
+	if !h.fired && h.totalRead >= h.threshold {
+		h.fired = true
+		if h.onCross != nil {
+			h.onCross()
+		}
+	}
+	return n, err
+}
+
+func TestExtractZip_SpillTempDirPermissionsAndCleanup(t *testing.T) {
+	// 4.5 MiB stored payload forces bufferZipStream to spill past the 4 MiB RAM cap.
+	payload := make([]byte, (4<<20)+(512<<10))
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	data := buildTestZip(t, []testZipEntry{
+		{name: "big.bin", body: payload, mode: 0o644, useStore: true},
+	})
+
+	t.Run("success creates 0700 dir and 0600 file and removes temp dir on return", func(t *testing.T) {
+		customTmp := t.TempDir()
+		t.Setenv("TMPDIR", customTmp)
+
+		var sawSpillDir, sawSpillFile bool
+		// Trigger once the spill has started (> 4 MiB + 64 KiB read).
+		hr := &hookReader{
+			r:         bytes.NewReader(data),
+			threshold: (4 << 20) + (64 << 10),
+			onCross: func() {
+				entries, err := os.ReadDir(customTmp)
+				if err != nil {
+					return
+				}
+				for _, e := range entries {
+					if !strings.HasPrefix(e.Name(), "scion-zip-") {
+						continue
+					}
+					sawSpillDir = true
+					dPath := filepath.Join(customTmp, e.Name())
+					if runtime.GOOS != "windows" {
+						if info, statErr := os.Stat(dPath); statErr == nil && info.Mode().Perm() != 0o700 {
+							t.Errorf("spill dir mode = %o, want 0700", info.Mode().Perm())
+						}
+					}
+					files, _ := os.ReadDir(dPath)
+					for _, fe := range files {
+						sawSpillFile = true
+						if runtime.GOOS != "windows" {
+							if info, statErr := os.Stat(filepath.Join(dPath, fe.Name())); statErr == nil && info.Mode().Perm() != 0o600 {
+								t.Errorf("spill file mode = %o, want 0600", info.Mode().Perm())
+							}
+						}
+					}
+				}
+			},
+		}
+
+		dstDir := t.TempDir()
+		root, err := os.OpenRoot(dstDir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		lim := scmfetch.Limits{
+			MaxFiles:     10,
+			MaxNameBytes: 4096,
+			MaxFileBytes: 8 << 20,
+			MaxTotal:     8 << 20,
+			MaxDownload:  8 << 20,
+			MaxUnpacked:  8 << 20,
+		}
+		res, err := scmfetch.ExtractZip(hr, root, scmfetch.ZipExtractOptions{
+			Provider: scm.AzureDevOps,
+			Repo:     "org/proj/repo",
+			Limits:   lim,
+		})
+		if err != nil {
+			t.Fatalf("ExtractZip: %v", err)
+		}
+		if res.Files != 1 {
+			t.Fatalf("Files = %d, want 1", res.Files)
+		}
+		if !sawSpillDir || !sawSpillFile {
+			t.Errorf("expected spill dir & file to be created during read (sawDir=%v sawFile=%v)", sawSpillDir, sawSpillFile)
+		}
+		assertDirEmpty(t, customTmp)
+	})
+
+	t.Run("mid-stream MaxDownload failure after spill removes temp dir", func(t *testing.T) {
+		customTmp := t.TempDir()
+		t.Setenv("TMPDIR", customTmp)
+
+		dstDir := t.TempDir()
+		root, err := os.OpenRoot(dstDir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		lim := scmfetch.Limits{
+			MaxFiles:     10,
+			MaxNameBytes: 4096,
+			MaxFileBytes: 8 << 20,
+			MaxTotal:     8 << 20,
+			MaxDownload:  (4 << 20) + (64 << 10), // exceeds 4 MiB RAM cap so spill starts, then fails mid-stream
+			MaxUnpacked:  8 << 20,
+		}
+		_, err = scmfetch.ExtractZip(bytes.NewReader(data), root, scmfetch.ZipExtractOptions{
+			Provider: scm.AzureDevOps,
+			Repo:     "org/proj/repo",
+			Limits:   lim,
+		})
+		assertZipErrorKind(t, err, scmfetch.KindTooLarge)
+		assertDirEmpty(t, customTmp)
+		assertDirEmpty(t, dstDir)
+	})
+}
+
+func TestExtractZip_FileDirConflict(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []testZipEntry
+	}{
+		{
+			name: "file then nested file under same name",
+			entries: []testZipEntry{
+				{name: "a", body: []byte("file"), mode: 0o644},
+				{name: "a/b.txt", body: []byte("nested"), mode: 0o644},
+			},
+		},
+		{
+			name: "nested file then file with parent dir name",
+			entries: []testZipEntry{
+				{name: "a/b.txt", body: []byte("nested"), mode: 0o644},
+				{name: "a", body: []byte("file"), mode: 0o644},
+			},
+		},
+		{
+			name: "file then explicit dir with same name",
+			entries: []testZipEntry{
+				{name: "a", body: []byte("file"), mode: 0o644},
+				{name: "a/", mode: fs.ModeDir | 0o755},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := buildTestZip(t, tc.entries)
+			dir := t.TempDir()
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatalf("OpenRoot: %v", err)
+			}
+			defer func() { _ = root.Close() }()
+
+			_, err = scmfetch.ExtractZip(bytes.NewReader(data), root, scmfetch.ZipExtractOptions{
+				Provider: scm.AzureDevOps,
+				Repo:     "org/proj/repo",
+				Limits:   defaultTestZipLimits(),
+			})
+			assertZipErrorKind(t, err, scmfetch.KindUnsupportedContent)
+			assertDirEmpty(t, dir)
+		})
+	}
+}
+
+func TestExtractZip_SkipSymlinkPaths(t *testing.T) {
+	// Model Azure DevOps zip layout: symlink arrives with external_attr 0 (regular file)
+	// whose body is the symlink target path.
+	data := buildTestZip(t, []testZipEntry{
+		{name: "a.txt", body: []byte("hello")},
+		{name: "link", body: []byte("a.txt")}, // mode 0, just like ADO zip
+	})
+	tree := &scmfetch.Tree{
+		Files: []scmfetch.File{
+			{Path: "a.txt", Mode: 0o644, Size: -1, BlobSHA: testGitBlobSHA([]byte("hello"))},
+		},
+	}
+	symlinks := map[string]struct{}{"link": {}}
+
+	t.Run("PolicySkip skips listed symlink and passes tree verification", func(t *testing.T) {
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		lim := defaultTestZipLimits()
+		lim.OnSymlink = scmfetch.PolicySkip
+		res, err := scmfetch.ExtractZip(bytes.NewReader(data), root, scmfetch.ZipExtractOptions{
+			Provider:         scm.AzureDevOps,
+			Repo:             "org/proj/repo",
+			Tree:             tree,
+			SkipSymlinkPaths: symlinks,
+			Limits:           lim,
+		})
+		if err != nil {
+			t.Fatalf("ExtractZip: %v", err)
+		}
+		if res.Files != 1 || res.Skipped.Symlinks != 1 {
+			t.Errorf("got Files=%d Skipped.Symlinks=%d, want 1, 1", res.Files, res.Skipped.Symlinks)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "link")); !os.IsNotExist(err) {
+			t.Errorf("listed symlink should not be written")
+		}
+	})
+
+	t.Run("PolicyReject refuses listed symlink and cleans up", func(t *testing.T) {
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		lim := defaultTestZipLimits()
+		lim.OnSymlink = scmfetch.PolicyReject
+		_, err = scmfetch.ExtractZip(bytes.NewReader(data), root, scmfetch.ZipExtractOptions{
+			Provider:         scm.AzureDevOps,
+			Repo:             "org/proj/repo",
+			Tree:             tree,
+			SkipSymlinkPaths: symlinks,
+			Limits:           lim,
+		})
+		assertZipErrorKind(t, err, scmfetch.KindUnsupportedContent)
+		assertDirEmpty(t, dir)
+	})
 }

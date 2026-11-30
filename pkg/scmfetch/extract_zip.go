@@ -69,6 +69,14 @@ type ZipExtractOptions struct {
 	// Tree, when non-nil and not truncated, is verified against the written
 	// files and their git blob SHAs.
 	Tree *Tree
+	// SkipSymlinkPaths lists normalized destination-relative paths known from
+	// the provider's tree listing to be symlinks. Providers whose zip archives
+	// omit Unix mode bits (for example Azure DevOps with external_attr 0) pack
+	// symlinks as regular files; matching entries are handled per
+	// Limits.OnSymlink (skipped and counted in SkipCounts.Symlinks under
+	// PolicySkip, or rejected under PolicyReject) without writing them or
+	// failing tree verification.
+	SkipSymlinkPaths map[string]struct{}
 	// Limits bounds the download buffer, decompressed bytes, file sizes, and
 	// file counts.
 	Limits Limits
@@ -184,8 +192,18 @@ func ExtractZip(r io.Reader, dst *os.Root, opts ZipExtractOptions) (ExtractResul
 		totalUnpacked int64
 		skipped       SkipCounts
 		seenFiles     = make(map[string]struct{})
+		seenDirs      = make(map[string]struct{})
 		actualBlobs   = make(map[string]string)
 	)
+	markAncestors := func(p string) error {
+		for cur := path.Dir(p); cur != "." && cur != ""; cur = path.Dir(cur) {
+			if _, isFile := seenFiles[cur]; isFile {
+				return &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains conflicting file and directory paths"}
+			}
+			seenDirs[cur] = struct{}{}
+		}
+		return nil
+	}
 	budget := opts.Budget
 	if budget == nil {
 		budget = &ExtractBudget{}
@@ -217,7 +235,8 @@ func ExtractZip(r io.Reader, dst *os.Root, opts ZipExtractOptions) (ExtractResul
 			continue
 		}
 
-		if fmode&os.ModeSymlink != 0 {
+		_, listedSymlink := opts.SkipSymlinkPaths[rel]
+		if fmode&os.ModeSymlink != 0 || listedSymlink {
 			if l.OnSymlink == PolicyReject {
 				return fail(skipped, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains a symlink"})
 			}
@@ -242,6 +261,13 @@ func ExtractZip(r io.Reader, dst *os.Root, opts ZipExtractOptions) (ExtractResul
 		}
 
 		if isDir {
+			if _, isFile := seenFiles[rel]; isFile {
+				return fail(skipped, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains conflicting file and directory paths"})
+			}
+			if err := markAncestors(rel); err != nil {
+				return fail(skipped, err)
+			}
+			seenDirs[rel] = struct{}{}
 			if opts.SkipEmptyDirs {
 				continue
 			}
@@ -259,6 +285,12 @@ func ExtractZip(r io.Reader, dst *os.Root, opts ZipExtractOptions) (ExtractResul
 
 		if _, dup := seenFiles[rel]; dup {
 			return fail(skipped, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains duplicate file entry"})
+		}
+		if _, isDirConflict := seenDirs[rel]; isDirConflict {
+			return fail(skipped, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains conflicting file and directory paths"})
+		}
+		if err := markAncestors(rel); err != nil {
+			return fail(skipped, err)
 		}
 		seenFiles[rel] = struct{}{}
 
