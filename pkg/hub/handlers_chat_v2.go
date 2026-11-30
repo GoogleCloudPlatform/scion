@@ -2125,7 +2125,10 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		msg.Timestamp = now.UTC().Format(time.RFC3339)
 	}
 	if s.ShuttingDown() {
-		return nil, prePersistErr(newChatSendError(http.StatusServiceUnavailable, ErrCodeUnavailable, "the server is shutting down; retry shortly", nil))
+		serr := newChatSendError(http.StatusServiceUnavailable, ErrCodeUnavailable, "the server is shutting down; retry shortly", nil)
+		serr.RetryAfter = shutdownRetryAfterSeconds * time.Second
+		serr.notPersisted = true
+		return nil, serr
 	}
 	storeMsg.ChatV2Origin = true
 	if err := s.store.CreateMessage(ctx, storeMsg); err != nil {

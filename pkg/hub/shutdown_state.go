@@ -149,16 +149,16 @@ func writeShuttingDownWithMessageID(w http.ResponseWriter, msgID string) {
 
 type shutdownDrainDispatchKey struct{}
 
-// withShutdownDrainDispatch marks ctx so an in-flight message whose row was
-// already persisted before BeginShutdown can finish its broker dispatch during
-// HTTP drain instead of failing at dispatchShutdownGate and leaving a failed
-// row behind.
+// withShutdownDrainDispatch marks ctx so an in-flight message admitted before
+// shutdown and already persisted can finish its broker dispatch during HTTP
+// drain instead of failing at dispatchShutdownGate and leaving a failed row
+// behind.
 func withShutdownDrainDispatch(ctx context.Context) context.Context {
 	return context.WithValue(ctx, shutdownDrainDispatchKey{}, true)
 }
 
-// isShutdownDrainDispatch reports whether ctx carries the pre-shutdown
-// persisted-message drain-dispatch marker.
+// isShutdownDrainDispatch reports whether ctx carries the drain-dispatch
+// marker for an admitted, already-persisted message.
 func isShutdownDrainDispatch(ctx context.Context) bool {
 	v, _ := ctx.Value(shutdownDrainDispatchKey{}).(bool)
 	return v

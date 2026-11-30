@@ -3866,8 +3866,8 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			dispatchCtx := ctx
 			if persistedMsgID != "" {
 				dispatchCtx = withDispatchMessageID(ctx, persistedMsgID)
-				// The row was persisted before shutdown (checked before
-				// CreateMessage above); allow this in-flight dispatch to finish
+				// The request was admitted before shutdown and its row is
+				// already persisted; allow this in-flight dispatch to finish
 				// during HTTP drain rather than failing at dispatchShutdownGate.
 				dispatchCtx = withShutdownDrainDispatch(dispatchCtx)
 			} else if s.ShuttingDown() {

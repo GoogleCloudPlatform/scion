@@ -774,3 +774,42 @@ VALUES
 	require.NoError(t, err)
 	assert.True(t, freshOut.Wake)
 }
+
+// Regression test for ptone/scion#10327: a non-wake scheduled send already
+// claimed when BeginShutdown fires (sweeper halted, not yet aborted) must be
+// released back to pending rather than finalized as failed/delivery_error.
+func TestScheduledSend_ShuttingDownInFlightNoWake_ReleasesToPending(t *testing.T) {
+	wf := newScheduledWakeFixture(t, string(state.PhaseRunning))
+	ctx := context.Background()
+
+	sched := wf.scheduleWakeIn(t, wf.bob, wf.topicID, "in-flight scheduled send during drain", false)
+
+	// Claim the scheduled row as a worker already in flight when BeginShutdown fires.
+	claimedAt := time.Now().UTC()
+	ok, err := wf.sms.ClaimScheduledMessage(ctx, sched.ID, claimedAt)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	row, err := wf.sms.GetScheduledMessage(ctx, wf.bob.ID, sched.ID)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.Equal(t, ScheduledMessageSending, row.Status)
+	require.False(t, row.Wake)
+
+	// BeginShutdown halts new claims without aborting the sweeper runtime yet.
+	wf.srv.BeginShutdown()
+
+	released := wf.srv.fireScheduledMessage(ctx, wf.sms, row)
+	assert.True(t, released, "in-flight non-wake scheduled send refused for shutdown must be released back to pending")
+
+	after, err := wf.sms.GetScheduledMessage(ctx, wf.bob.ID, sched.ID)
+	require.NoError(t, err)
+	require.NotNil(t, after)
+	assert.Equal(t, ScheduledMessagePending, after.Status, "scheduled row must return to pending, not failed")
+	assert.Empty(t, after.FailureReason)
+	assert.Empty(t, after.MessageID)
+
+	msgs, err := wf.store.ListMessages(ctx, store.MessageFilter{RecipientID: wf.agent.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, msgs.Items, "no topic message row may be persisted when refused for shutdown")
+}

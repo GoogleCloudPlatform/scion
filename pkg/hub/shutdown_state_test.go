@@ -722,3 +722,128 @@ type errDispatchStub struct {
 func (e *errDispatchStub) DispatchAgentMessage(_ context.Context, _ *store.Agent, _ string, _ bool, _ *messages.StructuredMessage) error {
 	return e.err
 }
+
+// Regression tests for ptone/scion#10327: group, broadcast, and chat-v2 entry
+// points must also refuse with retryable 503 (Retry-After, unavailable) before
+// persisting any message rows once BeginShutdown has run.
+func TestEntryPoints_ShuttingDown_RefuseBeforePersistWith503(t *testing.T) {
+	t.Run("group", func(t *testing.T) {
+		srv, s := testServer(t)
+		proj, agent, userIdent, _, client := setupShutdownMessageFixture(t, srv, s)
+		ctx := context.Background()
+
+		agent2 := &store.Agent{
+			ID:              tid("shutdown-msg-agent-2"),
+			Slug:            "shutdown-msg-agent-2",
+			Name:            "shutdown-msg-agent-2",
+			ProjectID:       proj.ID,
+			RuntimeBrokerID: agent.RuntimeBrokerID,
+			Phase:           "running",
+			Activity:        "idle",
+			MessageMode:     store.MessageModeProject,
+			OwnerID:         agent.OwnerID,
+			Ancestry:        []string{agent.OwnerID},
+			CreatedBy:       agent.OwnerID,
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent2))
+
+		srv.BeginShutdown()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), userIdent))
+		rec := httptest.NewRecorder()
+		msg := &messages.StructuredMessage{
+			Sender:    "user:" + userIdent.Email(),
+			SenderID:  userIdent.ID(),
+			Recipient: "group[agent:" + agent.Slug + ",agent:" + agent2.Slug + "]",
+			Msg:       "group-during-shutdown",
+			Type:      messages.TypeInstruction,
+		}
+
+		srv.handleGroupMessage(rec, req, agent.ID, msg, msg.Msg, false)
+
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.Equal(t, "10", rec.Header().Get("Retry-After"))
+		assert.Equal(t, "close", rec.Header().Get("Connection"))
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeUnavailable, errResp.Error.Code)
+		assert.False(t, client.messageCalled)
+
+		msgs, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, msgs.Items)
+	})
+
+	t.Run("broadcast", func(t *testing.T) {
+		srv, s := testServer(t)
+		proj, agent, userIdent, _, client := setupShutdownMessageFixture(t, srv, s)
+		ctx := context.Background()
+
+		srv.BeginShutdown()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/broadcast", nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), userIdent))
+		rec := httptest.NewRecorder()
+		msg := &messages.StructuredMessage{
+			Sender:   "user:" + userIdent.Email(),
+			SenderID: userIdent.ID(),
+			Msg:      "broadcast-during-shutdown",
+			Type:     messages.TypeInstruction,
+		}
+
+		ok := srv.broadcastDirect(rec, req, proj.ID, msg, false, []store.Agent{*agent})
+		assert.False(t, ok)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.Equal(t, "10", rec.Header().Get("Retry-After"))
+		assert.Equal(t, "close", rec.Header().Get("Connection"))
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeUnavailable, errResp.Error.Code)
+		assert.False(t, client.messageCalled)
+
+		msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: agent.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, msgs.Items)
+	})
+
+	t.Run("chat_v2", func(t *testing.T) {
+		srv, s := testServer(t)
+		proj, agent, userIdent, _, client := setupShutdownMessageFixture(t, srv, s)
+		ctx := context.Background()
+
+		srv.BeginShutdown()
+
+		_, serr := srv.sendAgentRouted(
+			ctx,
+			"agent:"+agent.ID,
+			proj.ID,
+			userIdent,
+			"chat-v2-during-shutdown",
+			"user:"+userIdent.Email(),
+			[]*store.Agent{agent},
+			nil,
+			nil,
+			nil,
+			time.Now().UTC(),
+			"",
+			nil,
+			chatSendOptions{},
+		)
+		require.NotNil(t, serr)
+		assert.Equal(t, http.StatusServiceUnavailable, serr.Status)
+		assert.Equal(t, ErrCodeUnavailable, serr.Code)
+		assert.True(t, serr.notPersisted, "shutdown refusal must set notPersisted unconditionally")
+		assert.Equal(t, time.Duration(shutdownRetryAfterSeconds)*time.Second, serr.RetryAfter)
+
+		rec := httptest.NewRecorder()
+		serr.write(rec)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.Equal(t, "10", rec.Header().Get("Retry-After"))
+		assert.False(t, client.messageCalled)
+
+		msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: agent.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, msgs.Items)
+	})
+}
