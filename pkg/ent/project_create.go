@@ -273,6 +273,20 @@ func (_c *ProjectCreate) SetNillableCrossProjectInboundRevision(v *int64) *Proje
 	return _c
 }
 
+// SetSettingsRevision sets the "settings_revision" field.
+func (_c *ProjectCreate) SetSettingsRevision(v int64) *ProjectCreate {
+	_c.mutation.SetSettingsRevision(v)
+	return _c
+}
+
+// SetNillableSettingsRevision sets the "settings_revision" field if the given value is not nil.
+func (_c *ProjectCreate) SetNillableSettingsRevision(v *int64) *ProjectCreate {
+	if v != nil {
+		_c.SetSettingsRevision(*v)
+	}
+	return _c
+}
+
 // SetSystemOneAllowedInstances sets the "system_one_allowed_instances" field.
 func (_c *ProjectCreate) SetSystemOneAllowedInstances(v []string) *ProjectCreate {
 	_c.mutation.SetSystemOneAllowedInstances(v)
@@ -359,6 +373,10 @@ func (_c *ProjectCreate) defaults() {
 		v := project.DefaultCrossProjectInboundRevision
 		_c.mutation.SetCrossProjectInboundRevision(v)
 	}
+	if _, ok := _c.mutation.SettingsRevision(); !ok {
+		v := project.DefaultSettingsRevision
+		_c.mutation.SetSettingsRevision(v)
+	}
 	if _, ok := _c.mutation.ID(); !ok {
 		v := project.DefaultID()
 		_c.mutation.SetID(v)
@@ -399,6 +417,9 @@ func (_c *ProjectCreate) check() error {
 	}
 	if _, ok := _c.mutation.CrossProjectInboundRevision(); !ok {
 		return &ValidationError{Name: "cross_project_inbound_revision", err: errors.New(`ent: missing required field "Project.cross_project_inbound_revision"`)}
+	}
+	if _, ok := _c.mutation.SettingsRevision(); !ok {
+		return &ValidationError{Name: "settings_revision", err: errors.New(`ent: missing required field "Project.settings_revision"`)}
 	}
 	return nil
 }
@@ -515,6 +536,10 @@ func (_c *ProjectCreate) createSpec() (*Project, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.CrossProjectInboundRevision(); ok {
 		_spec.SetField(project.FieldCrossProjectInboundRevision, field.TypeInt64, value)
 		_node.CrossProjectInboundRevision = value
+	}
+	if value, ok := _c.mutation.SettingsRevision(); ok {
+		_spec.SetField(project.FieldSettingsRevision, field.TypeInt64, value)
+		_node.SettingsRevision = value
 	}
 	if value, ok := _c.mutation.SystemOneAllowedInstances(); ok {
 		_spec.SetField(project.FieldSystemOneAllowedInstances, field.TypeJSON, value)
@@ -855,6 +880,24 @@ func (u *ProjectUpsert) UpdateCrossProjectInboundRevision() *ProjectUpsert {
 // AddCrossProjectInboundRevision adds v to the "cross_project_inbound_revision" field.
 func (u *ProjectUpsert) AddCrossProjectInboundRevision(v int64) *ProjectUpsert {
 	u.Add(project.FieldCrossProjectInboundRevision, v)
+	return u
+}
+
+// SetSettingsRevision sets the "settings_revision" field.
+func (u *ProjectUpsert) SetSettingsRevision(v int64) *ProjectUpsert {
+	u.Set(project.FieldSettingsRevision, v)
+	return u
+}
+
+// UpdateSettingsRevision sets the "settings_revision" field to the value that was provided on create.
+func (u *ProjectUpsert) UpdateSettingsRevision() *ProjectUpsert {
+	u.SetExcluded(project.FieldSettingsRevision)
+	return u
+}
+
+// AddSettingsRevision adds v to the "settings_revision" field.
+func (u *ProjectUpsert) AddSettingsRevision(v int64) *ProjectUpsert {
+	u.Add(project.FieldSettingsRevision, v)
 	return u
 }
 
@@ -1248,6 +1291,27 @@ func (u *ProjectUpsertOne) AddCrossProjectInboundRevision(v int64) *ProjectUpser
 func (u *ProjectUpsertOne) UpdateCrossProjectInboundRevision() *ProjectUpsertOne {
 	return u.Update(func(s *ProjectUpsert) {
 		s.UpdateCrossProjectInboundRevision()
+	})
+}
+
+// SetSettingsRevision sets the "settings_revision" field.
+func (u *ProjectUpsertOne) SetSettingsRevision(v int64) *ProjectUpsertOne {
+	return u.Update(func(s *ProjectUpsert) {
+		s.SetSettingsRevision(v)
+	})
+}
+
+// AddSettingsRevision adds v to the "settings_revision" field.
+func (u *ProjectUpsertOne) AddSettingsRevision(v int64) *ProjectUpsertOne {
+	return u.Update(func(s *ProjectUpsert) {
+		s.AddSettingsRevision(v)
+	})
+}
+
+// UpdateSettingsRevision sets the "settings_revision" field to the value that was provided on create.
+func (u *ProjectUpsertOne) UpdateSettingsRevision() *ProjectUpsertOne {
+	return u.Update(func(s *ProjectUpsert) {
+		s.UpdateSettingsRevision()
 	})
 }
 
@@ -1811,6 +1875,27 @@ func (u *ProjectUpsertBulk) AddCrossProjectInboundRevision(v int64) *ProjectUpse
 func (u *ProjectUpsertBulk) UpdateCrossProjectInboundRevision() *ProjectUpsertBulk {
 	return u.Update(func(s *ProjectUpsert) {
 		s.UpdateCrossProjectInboundRevision()
+	})
+}
+
+// SetSettingsRevision sets the "settings_revision" field.
+func (u *ProjectUpsertBulk) SetSettingsRevision(v int64) *ProjectUpsertBulk {
+	return u.Update(func(s *ProjectUpsert) {
+		s.SetSettingsRevision(v)
+	})
+}
+
+// AddSettingsRevision adds v to the "settings_revision" field.
+func (u *ProjectUpsertBulk) AddSettingsRevision(v int64) *ProjectUpsertBulk {
+	return u.Update(func(s *ProjectUpsert) {
+		s.AddSettingsRevision(v)
+	})
+}
+
+// UpdateSettingsRevision sets the "settings_revision" field to the value that was provided on create.
+func (u *ProjectUpsertBulk) UpdateSettingsRevision() *ProjectUpsertBulk {
+	return u.Update(func(s *ProjectUpsert) {
+		s.UpdateSettingsRevision()
 	})
 }
 

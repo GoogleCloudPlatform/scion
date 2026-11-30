@@ -104,6 +104,10 @@ func (Project) Fields() []ent.Field {
 		field.Int64("cross_project_inbound_revision").
 			Default(1),
 
+		// Revision counter for optimistic concurrency on project settings mutations.
+		field.Int64("settings_revision").
+			Default(1),
+
 		// Per-project System One hub instance allowlist (ptone/scion#8045, D1).
 		// Empty/unset by default on every hub (hosted and workstation); explicit
 		// opt-in by project owner/admin or hub admin.

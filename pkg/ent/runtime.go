@@ -3082,6 +3082,10 @@ func init() {
 	projectDescCrossProjectInboundRevision := projectFields[18].Descriptor()
 	// project.DefaultCrossProjectInboundRevision holds the default value on creation for the cross_project_inbound_revision field.
 	project.DefaultCrossProjectInboundRevision = projectDescCrossProjectInboundRevision.Default.(int64)
+	// projectDescSettingsRevision is the schema descriptor for settings_revision field.
+	projectDescSettingsRevision := projectFields[19].Descriptor()
+	// project.DefaultSettingsRevision holds the default value on creation for the settings_revision field.
+	project.DefaultSettingsRevision = projectDescSettingsRevision.Default.(int64)
 	// projectDescID is the schema descriptor for id field.
 	projectDescID := projectFields[0].Descriptor()
 	// project.DefaultID holds the default value on creation for the id field.

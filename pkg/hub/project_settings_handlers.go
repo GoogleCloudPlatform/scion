@@ -227,16 +227,15 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 
-		out := s.projectSettingsForResponse(project)
-		if !s.experimentEnabled(experiments.TokenomicsTrajectoryCapture) {
-			writeJSON(w, http.StatusOK, out)
-			return
+		resp := projectSettingsWithWarnings{
+			ProjectSettings: s.projectSettingsForResponse(project),
+			Revision:        project.SettingsRevision,
 		}
-		status := s.resolveTrajectoryCapturePolicy(ctx, project)
-		writeJSON(w, http.StatusOK, projectSettingsWithWarnings{
-			ProjectSettings:   out,
-			TrajectoryCapture: &status,
-		})
+		if s.experimentEnabled(experiments.TokenomicsTrajectoryCapture) {
+			status := s.resolveTrajectoryCapturePolicy(ctx, project)
+			resp.TrajectoryCapture = &status
+		}
+		writeJSON(w, http.StatusOK, resp)
 
 	case http.MethodPut:
 		if userIdent, ok := identity.(UserIdentity); ok {
@@ -268,6 +267,13 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 		// but are never stored at the project layer.
 		if msg := projectSettingsNotStoredFieldError(body); msg != "" {
 			BadRequest(w, msg)
+			return
+		}
+		var revReq struct {
+			ExpectedRevision *int64 `json:"expected_revision"`
+		}
+		if err := json.Unmarshal(body, &revReq); err != nil {
+			BadRequest(w, "Invalid request body: "+err.Error())
 			return
 		}
 		stored := projectSettingsFromAnnotations(project)
@@ -403,10 +409,27 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 
 		applyProjectSettingsToAnnotations(project, merged)
 
-		if err := s.store.UpdateProject(ctx, project); err != nil {
+		updated, err := s.store.UpdateProjectSettings(ctx, project.ID, project.Annotations, revReq.ExpectedRevision)
+		if err != nil {
+			if errors.Is(err, store.ErrRevisionConflict) {
+				currentRev := project.SettingsRevision
+				if fresh, getErr := s.store.GetProject(ctx, project.ID); getErr == nil && fresh != nil {
+					currentRev = fresh.SettingsRevision
+				}
+				var expectedRev int64
+				if revReq.ExpectedRevision != nil {
+					expectedRev = *revReq.ExpectedRevision
+				}
+				writeSettingsRevisionConflict(w,
+					"Project settings changed concurrently; reload and save again.",
+					[]map[string]interface{}{settingsConflictEntry("project_settings", expectedRev, currentRev)},
+					nil)
+				return
+			}
 			writeErrorFromErr(w, err, "")
 			return
 		}
+		project = updated
 
 		s.events.PublishProjectUpdated(ctx, project)
 		if present[projectSettingsFieldActiveProfile] {
@@ -417,6 +440,7 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 		warnings = append(warnings, s.projectUnlimitedBrokerWarnings(ctx, project.ID, unlimitedSet)...)
 		resp := projectSettingsWithWarnings{
 			ProjectSettings: s.projectSettingsForResponse(project),
+			Revision:        project.SettingsRevision,
 			Warnings:        warnings,
 		}
 		if s.experimentEnabled(experiments.TokenomicsTrajectoryCapture) {

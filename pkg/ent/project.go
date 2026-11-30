@@ -59,6 +59,8 @@ type Project struct {
 	CrossProjectInbound project.CrossProjectInbound `json:"cross_project_inbound,omitempty"`
 	// CrossProjectInboundRevision holds the value of the "cross_project_inbound_revision" field.
 	CrossProjectInboundRevision int64 `json:"cross_project_inbound_revision,omitempty"`
+	// SettingsRevision holds the value of the "settings_revision" field.
+	SettingsRevision int64 `json:"settings_revision,omitempty"`
 	// SystemOneAllowedInstances holds the value of the "system_one_allowed_instances" field.
 	SystemOneAllowedInstances []string `json:"system_one_allowed_instances,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
@@ -94,7 +96,7 @@ func (*Project) scanValues(columns []string) ([]any, error) {
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
 		case project.FieldLabels, project.FieldAnnotations, project.FieldSystemOneAllowedInstances:
 			values[i] = new([]byte)
-		case project.FieldGithubInstallationID, project.FieldCrossProjectInboundRevision:
+		case project.FieldGithubInstallationID, project.FieldCrossProjectInboundRevision, project.FieldSettingsRevision:
 			values[i] = new(sql.NullInt64)
 		case project.FieldName, project.FieldSlug, project.FieldGitRemote, project.FieldDefaultRuntimeBrokerID, project.FieldSharedDirs, project.FieldCreatedBy, project.FieldOwnerID, project.FieldGithubPermissions, project.FieldGithubAppStatus, project.FieldGithubExtraRepos, project.FieldGitIdentity, project.FieldCrossProjectInbound:
 			values[i] = new(sql.NullString)
@@ -252,6 +254,12 @@ func (_m *Project) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.CrossProjectInboundRevision = value.Int64
 			}
+		case project.FieldSettingsRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field settings_revision", values[i])
+			} else if value.Valid {
+				_m.SettingsRevision = value.Int64
+			}
 		case project.FieldSystemOneAllowedInstances:
 			if value, ok := values[i].(*[]byte); !ok {
 				return fmt.Errorf("unexpected type %T for field system_one_allowed_instances", values[i])
@@ -370,6 +378,9 @@ func (_m *Project) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("cross_project_inbound_revision=")
 	builder.WriteString(fmt.Sprintf("%v", _m.CrossProjectInboundRevision))
+	builder.WriteString(", ")
+	builder.WriteString("settings_revision=")
+	builder.WriteString(fmt.Sprintf("%v", _m.SettingsRevision))
 	builder.WriteString(", ")
 	builder.WriteString("system_one_allowed_instances=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SystemOneAllowedInstances))

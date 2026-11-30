@@ -19,6 +19,7 @@ package hub
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -1239,4 +1240,89 @@ func TestProjectSettings_ModeOnlyPutSkipsStaleStoredSA(t *testing.T) {
 			assert.Equal(t, mode, got.DefaultGCPIdentityMode)
 		})
 	}
+}
+
+func TestProjectSettings_RevisionAndExpectedRevision(t *testing.T) {
+	srv, s := testServer(t)
+	project := createTestProjectForSettings(t, s)
+	path := "/api/v1/projects/" + project.ID + "/settings"
+
+	type settingsResp struct {
+		hubclient.ProjectSettings
+		Revision int64 `json:"revision"`
+	}
+
+	doGet := func() settingsResp {
+		t.Helper()
+		rec := doRequest(t, srv, http.MethodGet, path, nil)
+		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		var got settingsResp
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+		return got
+	}
+
+	assertConflict := func(rec *httptest.ResponseRecorder, wantExpected, wantCurrent int64) {
+		t.Helper()
+		require.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		var env struct {
+			Error struct {
+				Code    string `json:"code"`
+				Details struct {
+					Conflicted []struct {
+						Section          string `json:"section"`
+						ExpectedRevision int64  `json:"expected_revision"`
+						CurrentRevision  int64  `json:"current_revision"`
+					} `json:"conflicted"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env), "body: %s", rec.Body.String())
+		assert.Equal(t, ErrCodeRevisionConflict, env.Error.Code)
+		require.Len(t, env.Error.Details.Conflicted, 1)
+		c := env.Error.Details.Conflicted[0]
+		assert.Equal(t, "project_settings", c.Section)
+		assert.Equal(t, wantExpected, c.ExpectedRevision)
+		assert.Equal(t, wantCurrent, c.CurrentRevision)
+	}
+
+	// 1. Fresh project starts at revision 1.
+	got := doGet()
+	assert.Equal(t, int64(1), got.Revision)
+
+	// 2. PUT with matching expected_revision succeeds and increments to 2.
+	rec := doRequest(t, srv, http.MethodPut, path, json.RawMessage(`{"defaultTemplate":"tmpl-1","expected_revision":1}`))
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	var putResp settingsResp
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&putResp))
+	assert.Equal(t, int64(2), putResp.Revision)
+	assert.Equal(t, "tmpl-1", putResp.DefaultTemplate)
+	assert.Equal(t, int64(2), doGet().Revision)
+
+	// 3. PUT with stale expected_revision returns 409 revision_conflict and
+	//    leaves stored settings untouched.
+	rec = doRequest(t, srv, http.MethodPut, path, json.RawMessage(`{"defaultTemplate":"tmpl-stale","expected_revision":1}`))
+	assertConflict(rec, 1, 2)
+	got = doGet()
+	assert.Equal(t, int64(2), got.Revision)
+	assert.Equal(t, "tmpl-1", got.DefaultTemplate)
+
+	// 4. Negative expected_revision returns 409 revision_conflict.
+	rec = doRequest(t, srv, http.MethodPut, path, json.RawMessage(`{"defaultTemplate":"tmpl-neg","expected_revision":-1}`))
+	assertConflict(rec, -1, 2)
+
+	// 5. PUT without expected_revision preserves backwards-compatible behavior
+	//    and increments revision to 3.
+	rec = doRequest(t, srv, http.MethodPut, path, json.RawMessage(`{"defaultTemplate":"tmpl-2"}`))
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&putResp))
+	assert.Equal(t, int64(3), putResp.Revision)
+	assert.Equal(t, "tmpl-2", putResp.DefaultTemplate)
+
+	// 6. A client holding revision 2 now gets 409 revision_conflict (current 3).
+	rec = doRequest(t, srv, http.MethodPut, path, json.RawMessage(`{"defaultTemplate":"tmpl-3","expected_revision":2}`))
+	assertConflict(rec, 2, 3)
+
+	// 7. Invalid expected_revision type returns 400.
+	rec = doRequest(t, srv, http.MethodPut, path, json.RawMessage(`{"defaultTemplate":"tmpl-4","expected_revision":"bad"}`))
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
 }

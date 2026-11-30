@@ -2089,6 +2089,12 @@ type ProjectStore interface {
 	// the policy; generic UpdateProject must NOT update these fields.
 	UpdateProjectMessagingPolicy(ctx context.Context, projectID string, inbound string, expectedRevision int64) (*Project, error)
 
+	// UpdateProjectSettings atomically updates a project's annotations and
+	// increments its settings_revision counter. When expectedRevision is non-nil,
+	// the update succeeds only if the stored settings_revision matches
+	// *expectedRevision; otherwise ErrRevisionConflict is returned.
+	UpdateProjectSettings(ctx context.Context, projectID string, annotations map[string]string, expectedRevision *int64) (*Project, error)
+
 	// GetProjectSystemOneInstances returns the sorted, deduplicated list of
 	// System One hub instance names allowed for projectID (empty by default on
 	// every hub, hosted and workstation; ptone/scion#8045 D1). Returns

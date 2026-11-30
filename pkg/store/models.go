@@ -1266,6 +1266,9 @@ type Project struct {
 	CrossProjectInbound         string `json:"crossProjectInbound,omitempty"`         // none, members, any
 	CrossProjectInboundRevision int64  `json:"crossProjectInboundRevision,omitempty"` // optimistic concurrency revision
 
+	// Optimistic concurrency revision for project settings (annotations).
+	SettingsRevision int64 `json:"settingsRevision,omitempty"`
+
 	// Computed fields (not stored, populated on read)
 	AgentCount        int    `json:"agentCount,omitempty"`
 	ActiveBrokerCount int    `json:"activeBrokerCount,omitempty"`
