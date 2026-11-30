@@ -97,7 +97,7 @@ func (f *Fixture) validateAuthorizeQuery(q url.Values) (authRequest, string, err
 		return authRequest{}, "invalid_request", errors.New("code_challenge must be a valid S256 base64url digest")
 	}
 	state := q.Get("state")
-	if state == "" {
+	if strings.TrimSpace(state) == "" {
 		return authRequest{}, "invalid_request", errors.New("state must be non-empty")
 	}
 	return authRequest{

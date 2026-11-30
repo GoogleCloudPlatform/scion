@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -28,6 +29,7 @@ func main() {
 		credentialsFile = flag.String("credentials-file", "", "Path to write 0600 JSON manifest of run-generated synthetic credentials")
 		receiptsFile    = flag.String("receipts-file", "", "Path to append 0600 JSONL sanitized evidence receipts")
 		secureCookies   = flag.String("secure-cookies", "auto", "Cookie Secure attribute: auto (true for https base-url), true, or false")
+		userAPwStdin    = flag.Bool("user-a-password-stdin", false, "Read user-a password from stdin (rejects empty input; random by default)")
 	)
 	flag.Parse()
 
@@ -54,6 +56,15 @@ func main() {
 		log.Fatalf("invalid --secure-cookies value %q (want auto, true, or false)", *secureCookies)
 	}
 
+	var userAPassword string
+	if *userAPwStdin {
+		var err error
+		userAPassword, err = readUserAPasswordFromReader(os.Stdin)
+		if err != nil {
+			log.Fatalf("invalid configuration: %v", err)
+		}
+	}
+
 	fx, err := fixture.New(fixture.Config{
 		BaseURL:         *baseURL,
 		CallbackPort:    *callbackPort,
@@ -62,6 +73,7 @@ func main() {
 		SecureCookies:   securePtr,
 		CredentialsFile: *credentialsFile,
 		ReceiptsFile:    *receiptsFile,
+		UserAPassword:   userAPassword,
 	})
 	if err != nil {
 		log.Fatalf("initialize fixture: %v", err)
@@ -142,6 +154,18 @@ func requireLoopbackAddr(addr, flagName string) error {
 		return fmt.Errorf("%s must bind to a loopback address (127.0.0.1, ::1, or localhost), got %q", flagName, host)
 	}
 	return nil
+}
+
+func readUserAPasswordFromReader(r io.Reader) (string, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, 4096))
+	if err != nil {
+		return "", fmt.Errorf("read --user-a-password-stdin: %w", err)
+	}
+	pw := strings.TrimRight(string(raw), "\r\n")
+	if strings.TrimSpace(pw) == "" {
+		return "", errors.New("--user-a-password-stdin received empty input")
+	}
+	return pw, nil
 }
 
 func addrOrNone(ln net.Listener) string {

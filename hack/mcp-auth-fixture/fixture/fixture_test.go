@@ -1076,3 +1076,232 @@ func TestWrongUserIsolation_And_Reset(t *testing.T) {
 		}
 	}
 }
+
+func TestUserAPasswordOverride_And_UserBRemainsRandom(t *testing.T) {
+	const customPW = "p23-chosen-user-a-password-99!"
+	var srv *httptest.Server
+	var fx *Fixture
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fx.Handler().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	var err error
+	fx, err = New(Config{
+		BaseURL:       srv.URL,
+		RunID:         "run-override-1",
+		UserAPassword: customPW,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	creds := fx.SyntheticCredentials()
+	if len(creds) != 2 {
+		t.Fatalf("expected 2 synthetic credentials, got %d", len(creds))
+	}
+	userA, userB := creds[0], creds[1]
+	if userA.Username != "user-a" || userA.Password != customPW {
+		t.Fatalf("user-a password = %q, want %q", userA.Password, customPW)
+	}
+	if userB.Username != "user-b" || userB.Password == "" || userB.Password == customPW {
+		t.Fatalf("user-b must receive an independent random password, got %q", userB.Password)
+	}
+
+	// Verify user-a authenticates with customPW, fails with wrong password, and user-b works independently.
+	if subj, ok := fx.store.authenticateUser("user-a", customPW); !ok || subj != "synth:user-a" {
+		t.Fatalf("authenticateUser(user-a, customPW) = (%q, %v), want (synth:user-a, true)", subj, ok)
+	}
+	if _, ok := fx.store.authenticateUser("user-a", "wrong-password"); ok {
+		t.Fatalf("authenticateUser(user-a, wrong-password) unexpectedly succeeded")
+	}
+	if subj, ok := fx.store.authenticateUser("user-b", userB.Password); !ok || subj != "synth:user-b" {
+		t.Fatalf("authenticateUser(user-b, userB.Password) = (%q, %v), want (synth:user-b, true)", subj, ok)
+	}
+
+	// End-to-end authorize + token exchange with supplied user-a password succeeds.
+	verifier, challenge := pkcePair("override-verifier-0123456789abcdefghijklmnopqrstuvwxyz")
+	client := newTestClientNoRedirect(t)
+	loc := runOAuthFlow(t, client, srv.URL, userA, challenge, "state-override", "approve")
+	code := loc.Query().Get("code")
+	if code == "" {
+		t.Fatal("expected authorization code")
+	}
+	tokResp, err := http.PostForm(srv.URL+"/auth/token", url.Values{
+		"grant_type":    {"authorization_code"},
+		"client_id":     {DefaultClientID},
+		"redirect_uri":  {fx.Config().RedirectURI()},
+		"code":          {code},
+		"code_verifier": {verifier},
+		"resource":      {fx.Config().Resource()},
+	})
+	if err != nil {
+		t.Fatalf("POST /auth/token: %v", err)
+	}
+	defer tokResp.Body.Close()
+	if tokResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /auth/token status = %d, want 200", tokResp.StatusCode)
+	}
+
+	// Reset preserves configured UserAPassword while rotating user-b's random password.
+	if err := fx.Reset("run-override-2"); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	afterCreds := fx.SyntheticCredentials()
+	if afterCreds[0].Password != customPW {
+		t.Errorf("user-a password after reset = %q, want %q", afterCreds[0].Password, customPW)
+	}
+	if afterCreds[1].Password == userB.Password {
+		t.Errorf("user-b password must rotate on reset")
+	}
+}
+
+func TestNegativeProtocolCases_InvalidStateTokenErrorsAndUnauthorized(t *testing.T) {
+	var srv *httptest.Server
+	var fx *Fixture
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fx.Handler().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	var err error
+	fx, err = New(Config{
+		BaseURL: srv.URL,
+		RunID:   "run-neg-1",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	userA := fx.SyntheticCredentials()[0]
+
+	// 1. Missing/empty state on /auth/authorize is rejected with 400.
+	_, negChallenge := pkcePair("neg-verifier-0123456789abcdefghijklmnopqrstuvwxyz")
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {fx.Config().ClientID},
+		"redirect_uri":          {fx.Config().RedirectURI()},
+		"scope":                 {DefaultScope},
+		"resource":              {fx.Config().Resource()},
+		"code_challenge":        {negChallenge},
+		"code_challenge_method": {"S256"},
+		"state":                 {"   "},
+	}
+	resp, err := http.Get(srv.URL + "/auth/authorize?" + q.Encode())
+	if err != nil {
+		t.Fatalf("GET authorize empty state: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("empty state status = %d, want 400", resp.StatusCode)
+	}
+
+	// 2. Non-POST to /auth/token is rejected with 405.
+	resp, err = http.Get(srv.URL + "/auth/token")
+	if err != nil {
+		t.Fatalf("GET /auth/token: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("GET /auth/token status = %d, want 405", resp.StatusCode)
+	}
+
+	// 3. Token endpoint negative cases: unsupported grant_type, unknown code, missing code_verifier.
+	tokenCases := []struct {
+		name     string
+		form     url.Values
+		wantCode string
+	}{
+		{
+			name: "unsupported_grant_type",
+			form: url.Values{
+				"grant_type":    {"client_credentials"},
+				"client_id":     {fx.Config().ClientID},
+				"redirect_uri":  {fx.Config().RedirectURI()},
+				"code":          {"fake-code"},
+				"code_verifier": {"fake-verifier"},
+			},
+			wantCode: "unsupported_grant_type",
+		},
+		{
+			name: "missing_code_verifier",
+			form: url.Values{
+				"grant_type":   {"authorization_code"},
+				"client_id":    {fx.Config().ClientID},
+				"redirect_uri": {fx.Config().RedirectURI()},
+				"code":         {"fake-code"},
+			},
+			wantCode: "invalid_grant",
+		},
+		{
+			name: "unknown_code",
+			form: url.Values{
+				"grant_type":    {"authorization_code"},
+				"client_id":     {fx.Config().ClientID},
+				"redirect_uri":  {fx.Config().RedirectURI()},
+				"code":          {"definitely-not-a-valid-code"},
+				"code_verifier": {"neg-verifier-0123456789abcdefghijklmnopqrstuvwxyz"},
+			},
+			wantCode: "invalid_grant",
+		},
+	}
+	for _, tc := range tokenCases {
+		r, err := http.PostForm(srv.URL+"/auth/token", tc.form)
+		if err != nil {
+			t.Fatalf("%s POST /auth/token: %v", tc.name, err)
+		}
+		var errBody map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&errBody)
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s status = %d, want 400", tc.name, r.StatusCode)
+		}
+		if errBody["error"] != tc.wantCode {
+			t.Errorf("%s error = %q, want %q", tc.name, errBody["error"], tc.wantCode)
+		}
+	}
+
+	// 4. Wrong resource on token exchange fails with invalid_grant and does NOT mint a token.
+	verifier, challenge := pkcePair("neg-res-verifier-0123456789abcdefghijklmnopqrstuvwxyz")
+	client := newTestClientNoRedirect(t)
+	loc := runOAuthFlow(t, client, srv.URL, userA, challenge, "neg-res-state", "approve")
+	code := loc.Query().Get("code")
+	if code == "" {
+		t.Fatal("expected authorization code")
+	}
+
+	badResResp, err := http.PostForm(srv.URL+"/auth/token", url.Values{
+		"grant_type":    {"authorization_code"},
+		"client_id":     {fx.Config().ClientID},
+		"redirect_uri":  {fx.Config().RedirectURI()},
+		"code":          {code},
+		"code_verifier": {verifier},
+		"resource":      {"https://evil.example/mcp"},
+	})
+	if err != nil {
+		t.Fatalf("POST /auth/token wrong resource: %v", err)
+	}
+	badResResp.Body.Close()
+	if badResResp.StatusCode != http.StatusBadRequest {
+		t.Errorf("wrong resource token exchange status = %d, want 400", badResResp.StatusCode)
+	}
+
+	// 5. Malformed Authorization header on /mcp returns 401 with WWW-Authenticate challenge.
+	for _, hdr := range []string{"", "Basic dXNlcjpwYXNz", "Bearer ", "Bearer unknown-token-value"} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+		if hdr != "" {
+			req.Header.Set("Authorization", hdr)
+		}
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /mcp (%q): %v", hdr, err)
+		}
+		wwwAuth := r.Header.Get("WWW-Authenticate")
+		r.Body.Close()
+		if r.StatusCode != http.StatusUnauthorized {
+			t.Errorf("POST /mcp (%q) status = %d, want 401", hdr, r.StatusCode)
+		}
+		if !strings.Contains(wwwAuth, "resource_metadata=") {
+			t.Errorf("POST /mcp (%q) missing resource_metadata in WWW-Authenticate: %q", hdr, wwwAuth)
+		}
+	}
+}

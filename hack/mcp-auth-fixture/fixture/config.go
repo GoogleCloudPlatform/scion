@@ -56,6 +56,10 @@ type Config struct {
 	// credentials (0600 permissions) on startup and reset.
 	CredentialsFile string
 
+	// UserAPassword, if non-empty, overrides random password generation for
+	// synthetic user-a (still Argon2id-hashed; user-b remains random).
+	UserAPassword string
+
 	// Clock returns the current UTC time. Defaults to time.Now().UTC().
 	Clock func() time.Time
 }
