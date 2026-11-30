@@ -204,6 +204,9 @@ func (s *Server) healthChecks(ctx context.Context) map[string]string {
 	// (non-critical).
 	s.checkTransportProxyHealth(checks)
 
+	// Message policy startup cleanup (non-critical: degraded until retry succeeds).
+	s.checkMessagePolicyStartupHealth(checks)
+
 	return checks
 }
 
@@ -715,6 +718,16 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	// Check artifact store readiness when artifacts are enabled and startup
 	// expects a DB-backed artifact store (ptone/scion#5712).
 	if reason := s.artifactStoreNotReadyReason(); reason != "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"status": "not_ready",
+			"reason": reason,
+		})
+		return
+	}
+
+	// Check message policy startup cleanup readiness when hub.message_policies
+	// is enabled (R-C/R-F fail-closed gate).
+	if reason := s.messagePolicyGateNotReadyReason(); reason != "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"status": "not_ready",
 			"reason": reason,
