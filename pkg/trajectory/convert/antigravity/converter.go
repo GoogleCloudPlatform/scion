@@ -39,6 +39,7 @@ import (
 	"io"
 	"math"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -165,7 +166,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	sorted := kit.SortFiles(in.Files)
 
 	// Classify files into DB snapshots vs JSONL transcripts. For each .db
-	// NativeRelativePath, retain all generations sorted ascending so we can
+	// NativeRelativePath, retain all generations so we can try newest-first and
 	// select the latest VALID generation (falling back to an earlier generation
 	// if the latest snapshot fails unpack or PRAGMA integrity_check while
 	// counting the corrupt generation as a parse error).
@@ -258,11 +259,17 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 			joinMap = dbUsageBySession
 		}
 		// Try generations from highest (latest) to lowest until one passes
-		// unpack and PRAGMA integrity_check. Each corrupt/invalid generation
-		// records a counted parse error; older valid generations are never
-		// silently discarded by a torn latest snapshot.
-		for gi := len(grp.gens) - 1; gi >= 0; gi-- {
-			decoded, err := c.processDBFile(ctx, em, sess, grp.gens[gi], resolvedVersion, in.WorkDir, &remainingWorkDirBytes, sharedDedupe, joinMap)
+		// unpack and PRAGMA integrity_check. Sort explicitly descending by
+		// Generation so newest-first order holds regardless of whether
+		// kit.SortFiles received Kind=="snapshot" (descending) or Kind==""
+		// (ascending). Each corrupt/invalid generation records a counted parse
+		// error; older valid generations are never silently discarded by a torn
+		// latest snapshot.
+		sort.SliceStable(grp.gens, func(i, j int) bool {
+			return grp.gens[i].Generation > grp.gens[j].Generation
+		})
+		for _, genFile := range grp.gens {
+			decoded, err := c.processDBFile(ctx, em, sess, genFile, resolvedVersion, in.WorkDir, &remainingWorkDirBytes, sharedDedupe, joinMap)
 			if err != nil {
 				return err
 			}
