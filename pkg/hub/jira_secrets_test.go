@@ -143,9 +143,9 @@ func TestJiraReservedSecretGuard_GenericAPIsReject(t *testing.T) {
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 
 	// A1's JIRA_WEBHOOK_SECRET rotation continues to work through its internal path.
-	srv.SetExperiments(experiments.NewSnapshot(map[string]bool{
+	setExperimentOverrides(t, srv, map[string]bool{
 		experiments.JiraIntegration: true,
-	}))
+	})
 	rotRec := doRequest(t, srv, http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil)
 	require.Equal(t, http.StatusOK, rotRec.Code, rotRec.Body.String())
 	assert.True(t, srv.hasStoredJiraSecret(ctx, JiraSecretWebhookSecret))
