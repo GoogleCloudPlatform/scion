@@ -309,6 +309,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "404 while hub.system_one or hub.system_one_evaluate is off in this fixture; the dedicated test enables both experiments and drives session, project/hub/other-project UAT, and same/other-project agent callers",
 		Pin:    "TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate",
 	},
+	{OperationID: "project.systemone.evaluationinstances.list", Method: "GET", Pattern: "/api/v1/projects/{id}/system-one/evaluation-instances"}: {
+		Reason: "404 while hub.system_one or hub.system_one_evaluate is off in this fixture; the dedicated test enables both experiments and drives session, project/hub/other-project UAT, and same/other-project agent callers",
+		Pin:    "TestProjectSystemOneEvaluationInstances_RefusalMatrixZeroIO",
+	},
 	{OperationID: "project.messagepolicy.read", Method: "GET", Pattern: "/api/v1/projects/{id}/message-policies"}: {
 		Reason: "the route answers 404 while the hub.message_policies experiment is off, as in this fixture; the dedicated test enables the experiment and drives the full §4 credential matrix across session, dev, project/hub/other-project UATs, member, viewer, agent, delegated/broker/hub-delivery/federation/visitor, and hub admin",
 		Pin:    "TestMessagePolicyAuthz_Target7_CredentialMatrix",
