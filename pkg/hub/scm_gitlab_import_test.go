@@ -836,7 +836,7 @@ func TestSCMImport_ExperimentOffAndUnsupportedProviders(t *testing.T) {
 		assert.Empty(t, fake.Requests(), "gitlabfetch must not run while scm.multi_provider is off")
 	})
 
-	t.Run("experiment on fails unregistered ADO cleanly without generic fallback", func(t *testing.T) {
+	t.Run("experiment on registers all four providers and rejects malformed URLs without generic fallback", func(t *testing.T) {
 		setSCMMultiProviderExperiment(t, srv, true)
 		downloadCalled := false
 		origOverride := importDownloadOverride
@@ -846,12 +846,19 @@ func TestSCMImport_ExperimentOffAndUnsupportedProviders(t *testing.T) {
 		}
 		t.Cleanup(func() { importDownloadOverride = origOverride })
 
+		reg := srv.getImportSCMRegistry(scmfetch.ImportHostedLimits())
+		for _, prov := range []scm.Provider{scm.GitHub, scm.GitLab, scm.AzureDevOps, scm.Bitbucket} {
+			f, ok := reg.Fetcher(prov)
+			assert.True(t, ok && f != nil, "expected %s fetcher to be registered", prov)
+		}
+
 		cases := []struct {
 			url     string
 			wantMsg string
 		}{
-			{"https://dev.azure.com/org/proj/_git/repo", "Azure DevOps source imports are not yet supported"},
-			{"https://myorg.visualstudio.com/proj/_git/repo", "Azure DevOps source imports are not yet supported"},
+			{"https://dev.azure.com/org/proj", "invalid Azure DevOps source URL"},
+			{"https://myorg.visualstudio.com/proj", "invalid Azure DevOps source URL"},
+			{"https://bitbucket.org/ws/repo/unknown/path", "invalid Bitbucket source URL"},
 		}
 		for _, tc := range cases {
 			downloadCalled = false

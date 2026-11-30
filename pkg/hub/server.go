@@ -57,6 +57,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
@@ -3202,6 +3203,12 @@ type Server struct {
 	// bbCooldown overrides the process-wide Bitbucket rate-limit cooldown
 	// tracker (tests only). nil uses sharedBitbucketCooldown.
 	bbCooldown *scmfetch.Cooldown
+	// templateADOClient fetches Azure DevOps template sources for import. nil
+	// selects the default client (getImportADOClient); tests replace it.
+	templateADOClient *adofetch.Client
+	// adoCooldown overrides the process-wide Azure DevOps rate-limit cooldown
+	// tracker (tests only). nil uses sharedADOCooldown.
+	adoCooldown *scmfetch.Cooldown
 	// skillGitHubDoer overrides the HTTP transport used by Hub skill resolution
 	// (tests only). nil uses remotefetch (NetworkVetted hosted, NetworkSystem
 	// workstation).

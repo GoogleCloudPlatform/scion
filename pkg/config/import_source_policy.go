@@ -136,7 +136,7 @@ func CheckHubImportSource(raw string, allowlist []string) (string, error) {
 // flags supplied by the Hub (such as MultiProviderSCM when the
 // scm.multi_provider experiment is enabled).
 func CheckHubImportSourceWithOptions(raw string, allowlist []string, opts ImportSourcePolicyOptions) (string, error) {
-	src, err := parseImportSource(raw)
+	src, err := parseImportSourceWithOptions(raw, opts)
 	if err != nil {
 		return "", err
 	}
@@ -196,6 +196,10 @@ func importPrefixMatches(canon, entry string) bool {
 // allowed to fetch. Any other form, and any form with an ambiguous path,
 // wraps ErrImportSourceNotAllowed.
 func parseImportSource(raw string) (*importSource, error) {
+	return parseImportSourceWithOptions(raw, ImportSourcePolicyOptions{})
+}
+
+func parseImportSourceWithOptions(raw string, opts ImportSourcePolicyOptions) (*importSource, error) {
 	if raw == "" || strings.ContainsFunc(raw, unicode.IsControl) {
 		return nil, ErrImportSourceNotAllowed
 	}
@@ -205,7 +209,7 @@ func parseImportSource(raw string) (*importSource, error) {
 	case len(raw) >= len("gs://") && strings.EqualFold(raw[:len("gs://")], "gs://"):
 		return parseGCSImportSource(raw, raw[:len("gs://")])
 	default:
-		return parseHTTPSImportSource(raw)
+		return parseHTTPSImportSource(raw, opts)
 	}
 }
 
@@ -237,10 +241,11 @@ func parseGCSImportSource(raw, prefix string) (*importSource, error) {
 	return &importSource{canon: canon, fetch: fetch}, nil
 }
 
-// parseHTTPSImportSource parses an https:// URL source. github is set for
-// https://github.com. Query strings and fragments are refused on all HTTPS
-// sources (including github.com) so only clean paths are accepted.
-func parseHTTPSImportSource(raw string) (*importSource, error) {
+// parseHTTPSImportSource parses an https:// URL source. Query strings and
+// fragments are refused on all HTTPS sources except Azure DevOps web URLs
+// under MultiProviderSCM, where only the provider-required "path" and
+// "version" query keys are accepted.
+func parseHTTPSImportSource(raw string, opts ImportSourcePolicyOptions) (*importSource, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Opaque != "" || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
 		return nil, ErrImportSourceNotAllowed
@@ -257,13 +262,40 @@ func parseHTTPSImportSource(raw string) (*importSource, error) {
 	if lower := strings.ToLower(u.RawPath); strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
 		return nil, ErrImportSourceNotAllowed
 	}
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if u.Fragment != "" {
 		return nil, ErrImportSourceNotAllowed
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		if !opts.MultiProviderSCM || !isAllowedADOWebQuery(host, u.RawQuery) {
+			return nil, ErrImportSourceNotAllowed
+		}
 	}
 	u.Scheme = "https"
 	u.Host = host
 	canon := "https://" + host + u.Path
 	return &importSource{canon: canon, fetch: u.String(), host: host}, nil
+}
+
+// isAllowedADOWebQuery reports whether host is a built-in Azure DevOps web
+// host and rawQuery contains only single-valued "path" and/or "version" keys.
+func isAllowedADOWebQuery(host, rawQuery string) bool {
+	if rawQuery == "" || strings.Contains(rawQuery, ";") {
+		return false
+	}
+	provider, ok := DefaultAllowedSCMWebHost(host, true)
+	if !ok || provider != scm.AzureDevOps {
+		return false
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil || len(q) == 0 {
+		return false
+	}
+	for k, vals := range q {
+		if (k != "path" && k != "version") || len(vals) != 1 {
+			return false
+		}
+	}
+	return true
 }
 
 // cleanImportPath reports whether p (a path with no leading '/') has no "."
