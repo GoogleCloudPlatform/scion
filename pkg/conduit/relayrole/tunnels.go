@@ -195,11 +195,18 @@ func (ro *Role) openTunnel(ctx context.Context, userSessionID string, accepted *
 	case errors.Is(err, relay.ErrStaleRoute):
 		ro.log.Debug("Conduit tunnel target stale", "session_id", userSessionID, "target_session_id", in.TargetSessionID, "error", err)
 		return nil, &tunnelStaleError{err: err}
-	case errors.As(err, &ce) && in.TargetRefusals[ce.Code] != nil:
-		// The target refused the stream (target not found, forbidden): the
-		// hub's answer for that close code, as on a hub-held session.
+	case errors.As(err, &ce) && isTargetRefusal(in, ce):
+		// The target refused the stream (target not found, forbidden,
+		// upstream unreachable): the hub's answer for that close code,
+		// as on a hub-held session.
 		ro.log.Info("Conduit tunnel target refused the stream", "session_id", userSessionID, "target_session_id", in.TargetSessionID, "close_code", ce.Code)
 		return targetRefusal(in, ce.Code, unavailable), nil
+	case errors.As(err, &ce) && relay.IsTargetUpstreamUnreachable(ce):
+		// Fallback when the hub did not populate TargetRefusals[4504]:
+		// the agent session is connected, only the target port is not
+		// reachable yet.
+		ro.log.Info("Conduit tunnel target upstream unreachable", "session_id", userSessionID, "target_session_id", in.TargetSessionID, "close_code", ce.Code)
+		return tunnelUpstreamUnreachable(), nil
 	case err != nil:
 		ro.log.Info("Conduit tunnel target could not be opened", "session_id", userSessionID, "target_session_id", in.TargetSessionID, "error", err)
 		return unavailable, nil
@@ -293,6 +300,28 @@ func tunnelUnavailable(in *relay.HubTunnelOpen) *conduitv1.RpcResponse {
 		return &conduitv1.RpcResponse{Status: http.StatusServiceUnavailable, Body: body}
 	}
 	return resp
+}
+
+// isTargetRefusal reports whether ce should be answered with the hub's
+// TargetRefusals entry for ce.Code. For 4504 (CloseRelayTimeout), only an
+// exact target upstream_unreachable refusal matches so relay-generated 4504
+// closes (such as registry_unavailable or owner relay link errors) stay on
+// the unavailable path.
+func isTargetRefusal(in *relay.HubTunnelOpen, ce *conduit.CloseError) bool {
+	if ce == nil || in.TargetRefusals[ce.Code] == nil {
+		return false
+	}
+	if ce.Code == conduit.CloseRelayTimeout {
+		return relay.IsTargetUpstreamUnreachable(ce)
+	}
+	return true
+}
+
+// tunnelUpstreamUnreachable builds the fallback 503 upstream_unreachable
+// answer when the hub did not send a TargetRefusals entry for 4504.
+func tunnelUpstreamUnreachable() *conduitv1.RpcResponse {
+	body, _ := json.Marshal(map[string]any{"error": map[string]string{"code": relay.ReasonUpstreamUnreachable, "message": "tunnel target port is not reachable"}})
+	return &conduitv1.RpcResponse{Status: http.StatusServiceUnavailable, Body: body}
 }
 
 // targetRefusal decodes the hub's answer for a target refusal with code,

@@ -181,6 +181,7 @@ func TestExitCodeTableTunnelResponses(t *testing.T) {
 		{name: "1 agent_upgrade_required, no retry", handle: respond(409, "agent_upgrade_required", "stream_renewal_unsupported"), want: ExitError, calls: 1},
 		{name: "10 runtime_broker_unavailable", handle: respond(503, "runtime_broker_unavailable", ""), want: ExitTargetUnavailable, calls: 1},
 		{name: "10 agent_session_unavailable", handle: respond(503, "agent_session_unavailable", ""), want: ExitTargetUnavailable, calls: 1},
+		{name: "10 upstream_unreachable", handle: respond(503, "upstream_unreachable", ""), want: ExitTargetUnavailable, calls: 1},
 		{name: "11 404 without agent_not_found", handle: respond(404, "not_found", ""), want: ExitNoTunnelSupport, calls: 1},
 		{name: "11 405", handle: respond(405, "invalid_request", ""), want: ExitNoTunnelSupport, calls: 1},
 		{name: "11 unknown RPC (no handler)", noRPC: true, want: ExitNoTunnelSupport, calls: 0},
@@ -201,6 +202,34 @@ func TestExitCodeTableTunnelResponses(t *testing.T) {
 				assertOneLine(t, err.Error())
 			}
 		})
+	}
+}
+
+func TestUpstreamUnreachableMessageDistinctFromSessionUnavailable(t *testing.T) {
+	runCode := func(code string) error {
+		t.Helper()
+		h := newFakeHub(t)
+		h.set(func() { h.handle = respond(503, code, "") })
+		return Run(runCtx(t), testConfig(h, newFakeREST(), credSeq(oauth("tok1"))), stdioReq(strings.NewReader("x"), io.Discard))
+	}
+
+	portErr := runCode("upstream_unreachable")
+	if got := CodeOf(portErr); got != ExitTargetUnavailable {
+		t.Fatalf("upstream_unreachable exit %d (%v), want %d", got, portErr, ExitTargetUnavailable)
+	}
+	if !strings.Contains(portErr.Error(), "target port") || !strings.Contains(portErr.Error(), "upstream_unreachable") {
+		t.Fatalf("upstream_unreachable message = %q, want target port wording and error code", portErr.Error())
+	}
+	if strings.Contains(portErr.Error(), "agent_session_unavailable") || strings.Contains(portErr.Error(), "session is not connected") {
+		t.Fatalf("upstream_unreachable message = %q, must not report session unavailable", portErr.Error())
+	}
+
+	sessErr := runCode("agent_session_unavailable")
+	if got := CodeOf(sessErr); got != ExitTargetUnavailable {
+		t.Fatalf("agent_session_unavailable exit %d (%v), want %d", got, sessErr, ExitTargetUnavailable)
+	}
+	if !strings.Contains(sessErr.Error(), "session is not connected") || !strings.Contains(sessErr.Error(), "agent_session_unavailable") {
+		t.Fatalf("agent_session_unavailable message = %q, want session disconnected wording and error code", sessErr.Error())
 	}
 }
 

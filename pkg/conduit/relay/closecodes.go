@@ -95,3 +95,14 @@ func reject(code uint32, token, detail string) error {
 func closeErr(code uint32, token, detail string) *conduit.CloseError {
 	return &conduit.CloseError{Code: code, Reason: reason(token, detail)}
 }
+
+// IsTargetUpstreamUnreachable reports whether ce is a target refusal
+// indicating that the agent session is connected, but the tunnel's upstream
+// inside the agent (for example a loopback TCP port) could not be reached.
+// Relay-generated 4504 closes carry a different reason token
+// (registry_unavailable, open_timeout) or a ": <detail>" suffix on
+// upstream_unreachable (for example "upstream_unreachable: owner relay link
+// failed") and return false.
+func IsTargetUpstreamUnreachable(ce *conduit.CloseError) bool {
+	return ce != nil && ce.Code == conduit.CloseRelayTimeout && ce.Reason == ReasonUpstreamUnreachable
+}

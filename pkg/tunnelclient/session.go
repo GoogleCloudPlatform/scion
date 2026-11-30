@@ -45,6 +45,7 @@ const (
 	codeRateLimited              = "rate_limited"
 	codeRuntimeBrokerUnavailable = "runtime_broker_unavailable"
 	codeAgentSessionUnavailable  = "agent_session_unavailable"
+	codeUpstreamUnreachable      = "upstream_unreachable"
 	codeUnavailable              = "unavailable"
 	codeInternalError            = "internal_error"
 	codeForbidden                = "forbidden"
@@ -268,6 +269,8 @@ func classify(resp *conduitv1.RpcResponse) (outcome, *tunnelResponse, string, er
 			return fail(ExitTargetUnavailable, "the agent's runtime broker is not connected (%s)", code)
 		case codeAgentSessionUnavailable:
 			return fail(ExitTargetUnavailable, "the agent's session is not connected (%s)", code)
+		case codeUpstreamUnreachable:
+			return fail(ExitTargetUnavailable, "the target port is not reachable yet (%s)", code)
 		case codeUnavailable:
 			return outTransient, nil, reasonOr(reason, codeUnavailable), nil
 		}

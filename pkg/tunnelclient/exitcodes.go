@@ -55,7 +55,8 @@ const (
 	// ExitAgentNotRunning is an agent that is stopped or suspended.
 	ExitAgentNotRunning = 9
 	// ExitTargetUnavailable is a target that cannot be reached while the
-	// hub can: its broker or its session is not connected.
+	// hub can: its broker or its session is not connected, or the target
+	// port is not reachable yet.
 	ExitTargetUnavailable = 10
 	// ExitNoTunnelSupport is a hub without tunnels: a 404 without
 	// agent_not_found, an unknown-RPC response, or the conduit endpoint

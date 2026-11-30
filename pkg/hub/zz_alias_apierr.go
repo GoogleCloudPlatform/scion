@@ -42,6 +42,7 @@ const (
 	ErrCodeReservedTarget                   = apierr.ErrCodeReservedTarget
 	ErrCodeTaskNotSupported                 = apierr.ErrCodeTaskNotSupported
 	ErrCodeAgentSessionUnavailable          = apierr.ErrCodeAgentSessionUnavailable
+	ErrCodeUpstreamUnreachable              = apierr.ErrCodeUpstreamUnreachable
 	ErrCodeAgentUpgradeRequired             = apierr.ErrCodeAgentUpgradeRequired
 	ErrCodeBrokerAuthFailed                 = apierr.ErrCodeBrokerAuthFailed
 	ErrCodeBrokerDeregistered               = apierr.ErrCodeBrokerDeregistered

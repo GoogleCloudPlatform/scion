@@ -140,6 +140,10 @@ const (
 	// ErrCodeAgentSessionUnavailable is returned (503) when the agent is
 	// running but the conduit session a stream needs is not connected.
 	ErrCodeAgentSessionUnavailable = "agent_session_unavailable"
+	// ErrCodeUpstreamUnreachable is returned (503) when the agent's conduit
+	// session is connected, but the tunnel's upstream inside the agent (for
+	// example a loopback TCP port) is not reachable yet.
+	ErrCodeUpstreamUnreachable = "upstream_unreachable"
 	// ErrCodeAgentUpgradeRequired is returned (409) for a user stream open
 	// to an agent session that does not support stream renewal while the
 	// hub requires it (design §3.5, Q14).

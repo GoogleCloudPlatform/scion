@@ -1016,6 +1016,7 @@ func TestConduitTunnel_ErrorTable(t *testing.T) {
 		tunnelRateLimited:              {http.StatusTooManyRequests, "rate_limited", ""},
 		tunnelBrokerUnavailable:        {http.StatusServiceUnavailable, "runtime_broker_unavailable", ""},
 		tunnelSessionUnavailable:       {http.StatusServiceUnavailable, "agent_session_unavailable", ""},
+		tunnelUpstreamUnreachable:      {http.StatusServiceUnavailable, "upstream_unreachable", ""},
 		tunnelStreamAuthzUnavailable:   {http.StatusServiceUnavailable, "unavailable", "stream_authz_unavailable"},
 		tunnelRegistryUnavailable:      {http.StatusServiceUnavailable, "unavailable", "registry_unavailable"},
 		tunnelGrantKeysUnavailable:     {http.StatusServiceUnavailable, "unavailable", "grant_keys_unavailable"},

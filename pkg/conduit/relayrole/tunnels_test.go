@@ -398,31 +398,40 @@ func TestRoleTunnel_ReportsOpenTunnelsForCap(t *testing.T) {
 // refusingTarget is an agent session config that refuses every stream
 // with code, as a target refusing a grant does.
 func refusingTarget(code uint32, opened chan<- struct{}) conduit.Config {
+	return refusingTargetWithReason(code, "grant_invalid", opened)
+}
+
+func refusingTargetWithReason(code uint32, reason string, opened chan<- struct{}) conduit.Config {
 	return conduit.Config{StreamHandler: conduit.StreamHandlerFunc(func(_ context.Context, _ *conduitv1.StreamOpen, ps conduit.PendingStream) error {
 		opened <- struct{}{}
-		return ps.Reject(code, "grant_invalid")
+		return ps.Reject(code, reason)
 	})}
 }
 
 // TestRoleTunnel_TargetRefusalMapped: a target that refuses the tunnel's
-// stream with 4403 gets the user the hub's answer for that close code (403
-// forbidden, the in-process mapping), and no tunnel is recorded. A close
-// code the hub gave no answer for gets the unavailable answer.
+// stream with 4403, 4404, or 4504 upstream_unreachable gets the user the
+// hub's answer for that close code (the in-process mapping), and no tunnel
+// is recorded. A close code the hub gave no answer for (or a 4504 whose
+// reason is not a target-port refusal) gets the unavailable answer.
 func TestRoleTunnel_TargetRefusalMapped(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		code   uint32
+		reason string
 		status int32
 		want   string
 	}{
-		{name: "forbidden", code: conduit.CloseForbidden, status: http.StatusForbidden, want: "forbidden"},
-		{name: "target not found", code: relay.CloseTargetNotFound, status: http.StatusNotFound, want: "agent_not_found"},
-		{name: "unmapped", code: conduit.CloseRelayRestart, status: http.StatusServiceUnavailable, want: "agent_session_unavailable"},
+		{name: "forbidden", code: conduit.CloseForbidden, reason: "grant_invalid", status: http.StatusForbidden, want: "forbidden"},
+		{name: "target not found", code: relay.CloseTargetNotFound, reason: "target_not_found", status: http.StatusNotFound, want: "agent_not_found"},
+		{name: "upstream unreachable", code: conduit.CloseRelayTimeout, reason: relay.ReasonUpstreamUnreachable, status: http.StatusServiceUnavailable, want: "upstream_unreachable"},
+		{name: "4504 non-target reason", code: conduit.CloseRelayTimeout, reason: relay.ReasonRegistryUnavailable, status: http.StatusServiceUnavailable, want: "agent_session_unavailable"},
+		{name: "4504 relay link detail", code: conduit.CloseRelayTimeout, reason: relay.ReasonUpstreamUnreachable + ": opening the target stream failed", status: http.StatusServiceUnavailable, want: "agent_session_unavailable"},
+		{name: "unmapped", code: conduit.CloseRelayRestart, reason: "relay_restart", status: http.StatusServiceUnavailable, want: "agent_session_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRoleFixture(t)
 			opened := make(chan struct{}, 4)
-			rec := dialTarget(t, f.w, f.node, refusingTarget(tc.code, opened))
+			rec := dialTarget(t, f.w, f.node, refusingTargetWithReason(tc.code, tc.reason, opened))
 			ls, _ := userSessionFor(t, f, func(int, relay.HubRPCRequest) hubAnswer {
 				in := tunnelInstruction(t, rec, f.node.Internal.URL)
 				in.Tunnel.TargetRefusals = testTargetRefusals(t)
@@ -441,6 +450,25 @@ func TestRoleTunnel_TargetRefusalMapped(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRoleTunnel_UpstreamUnreachableFallbackWithoutTargetRefusals: even when
+// the hub does not populate TargetRefusals[4504], a target 4504
+// upstream_unreachable refusal still reports upstream_unreachable rather than
+// agent_session_unavailable.
+func TestRoleTunnel_UpstreamUnreachableFallbackWithoutTargetRefusals(t *testing.T) {
+	f := newRoleFixture(t)
+	opened := make(chan struct{}, 4)
+	rec := dialTarget(t, f.w, f.node, refusingTargetWithReason(conduit.CloseRelayTimeout, relay.ReasonUpstreamUnreachable, opened))
+	ls, _ := userSessionFor(t, f, func(int, relay.HubRPCRequest) hubAnswer {
+		in := tunnelInstruction(t, rec, f.node.Internal.URL)
+		return hubAnswer{status: http.StatusOK, body: in}
+	})
+	resp := requestTunnel(t, ls)
+	if resp.GetStatus() != http.StatusServiceUnavailable || !bytes.Contains(resp.GetBody(), []byte("upstream_unreachable")) {
+		t.Fatalf("answer %v, want 503 upstream_unreachable", resp)
+	}
+	relaytest.Wait(t, opened, "the target's StreamOpen")
 }
 
 // TestRoleTunnel_UserSessionDrainingAfterHubAnswer: when the user session
@@ -559,30 +587,33 @@ func testTargetRefusals(t *testing.T) map[uint32][]byte {
 	return map[uint32][]byte{
 		relay.CloseTargetNotFound: mustMarshalRPC(t, &conduitv1.RpcResponse{Status: http.StatusNotFound, Body: []byte(`{"error":{"code":"agent_not_found"}}`)}),
 		conduit.CloseForbidden:    mustMarshalRPC(t, &conduitv1.RpcResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"code":"forbidden"}}`)}),
+		conduit.CloseRelayTimeout: mustMarshalRPC(t, &conduitv1.RpcResponse{Status: http.StatusServiceUnavailable, Body: []byte(`{"error":{"code":"upstream_unreachable"}}`)}),
 	}
 }
 
 // TestRoleTunnel_TargetRefusalOverBridge: the bridge path. The owner relay
 // admits the bridge and opens the target stream, the target refuses it
 // (4403 grant_invalid when the stale-route race slips past the owner's
-// admission, or 4404), and the refusal reaches the user as the hub's
-// answer for that close code. No tunnel is recorded, and the hub is asked
-// once (a refusal is not a stale route).
+// admission, 4404, or 4504 upstream_unreachable), and the refusal reaches the
+// user as the hub's answer for that close code. No tunnel is recorded, and
+// the hub is asked once (a refusal is not a stale route).
 func TestRoleTunnel_TargetRefusalOverBridge(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		code   uint32
+		reason string
 		status int32
 		want   string
 	}{
-		{name: "forbidden", code: conduit.CloseForbidden, status: http.StatusForbidden, want: "forbidden"},
-		{name: "target not found", code: relay.CloseTargetNotFound, status: http.StatusNotFound, want: "agent_not_found"},
+		{name: "forbidden", code: conduit.CloseForbidden, reason: "grant_invalid", status: http.StatusForbidden, want: "forbidden"},
+		{name: "target not found", code: relay.CloseTargetNotFound, reason: "target_not_found", status: http.StatusNotFound, want: "agent_not_found"},
+		{name: "upstream unreachable", code: conduit.CloseRelayTimeout, reason: relay.ReasonUpstreamUnreachable, status: http.StatusServiceUnavailable, want: "upstream_unreachable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRoleFixture(t)
 			owner := f.w.StartNode("relay-1", nil)
 			opened := make(chan struct{}, 4)
-			rec := dialTarget(t, f.w, owner, refusingTarget(tc.code, opened))
+			rec := dialTarget(t, f.w, owner, refusingTargetWithReason(tc.code, tc.reason, opened))
 			ls, _ := userSessionFor(t, f, func(int, relay.HubRPCRequest) hubAnswer {
 				in := tunnelInstruction(t, rec, owner.Internal.URL)
 				in.Tunnel.TargetRefusals = testTargetRefusals(t)
