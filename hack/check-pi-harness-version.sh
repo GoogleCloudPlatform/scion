@@ -67,7 +67,11 @@ const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const errors = [];
 
 const dockerfile = fs.readFileSync(dockerfilePath, 'utf8');
-const code = dockerfile.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+const code = dockerfile
+  .split(/\r?\n/)
+  .filter((l) => !/^\s*#/.test(l))
+  .join('\n')
+  .replace(/\\\n/g, ' ');
 
 const declMatches = [...code.matchAll(/^[ \t]*(?:ARG|ENV)\b[^\n]*\bPI_VERSION\b/gim)];
 const argMatches = [...code.matchAll(/^[ \t]*ARG[ \t]+PI_VERSION=([^\s#]+)/gim)];
@@ -89,10 +93,10 @@ if (/@latest|:latest|PI_VERSION=latest/i.test(code)) {
 if (!/\bif\s+\[\s*"\$\{PI_VERSION\}"\s*=\s*"\$\{locked_ver\}"\s*\]/.test(code)) {
   errors.push(`${dockerfilePath}: missing locked-path guard 'if [ "\${PI_VERSION}" = "\${locked_ver}" ]'`);
 }
-if (!/\bnpm ci\b[^\n]*--ignore-scripts/.test(code)) {
+if (!/\bnpm ci\b[^;&|\n]*--ignore-scripts/.test(code)) {
   errors.push(`${dockerfilePath}: npm ci must use --ignore-scripts`);
 }
-if (!/\bnpm install -g\b[^\n]*--ignore-scripts/.test(code)) {
+if (!/\bnpm install -g\b[^;&|\n]*--ignore-scripts/.test(code)) {
   errors.push(`${dockerfilePath}: npm install -g must use --ignore-scripts`);
 }
 if (!code.includes(`${PKG_NAME}@\${PI_VERSION}`)) {
@@ -172,10 +176,12 @@ console.log(`  harnesses/pi pinned consistently to ${PKG_NAME}@${dockerVer}`);
 EOF
 }
 
+SELF_TEST_TMP=""
+
 self_test() {
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  SELF_TEST_TMP="$(mktemp -d)"
+  trap 'rm -rf "${SELF_TEST_TMP:-}"' EXIT
+  local tmp="$SELF_TEST_TMP"
 
   write_fixture() {
     local name="$1" dver="$2" pver="$3" lroot="$4" lver="$5" linteg="$6" lres="$7" extra_flags="${8:-ok}"
@@ -183,9 +189,9 @@ self_test() {
     mkdir -p "$dir"
 
     local arg_lines="ARG PI_VERSION=${dver}"
-    local guard_line='if [ "${PI_VERSION}" = "${locked_ver}" ]; then \'
-    local ci_line='     npm ci --prefix /opt/scion-pi --omit=dev --ignore-scripts --no-audit --no-fund \'
-    local global_line='     npm install -g --ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@${PI_VERSION}"; \'
+    local guard_line="if [ \"\${PI_VERSION}\" = \"\${locked_ver}\" ]; then"
+    local ci_line="     npm ci --prefix /opt/scion-pi --omit=dev --ignore-scripts --no-audit --no-fund"
+    local global_line="     npm install -g --ignore-scripts --no-audit --no-fund \"@earendil-works/pi-coding-agent@\${PI_VERSION}\";"
 
     case "$extra_flags" in
       ok) ;;
@@ -199,16 +205,19 @@ self_test() {
         arg_lines=$'ARG PI_VERSION='"${dver}"$'\nENV PI_VERSION=1.3.0'
         ;;
       no-ignore-scripts-ci)
-        ci_line='     npm ci --prefix /opt/scion-pi --omit=dev --no-audit --no-fund \'
+        ci_line="     npm ci --prefix /opt/scion-pi --omit=dev --no-audit --no-fund"
         ;;
       no-ignore-scripts-global)
-        global_line='     npm install -g --no-audit --no-fund "@earendil-works/pi-coding-agent@${PI_VERSION}"; \'
+        global_line="     npm install -g --no-audit --no-fund \"@earendil-works/pi-coding-agent@\${PI_VERSION}\";"
         ;;
       no-npm-ci)
-        ci_line='     npm install --prefix /opt/scion-pi --omit=dev --ignore-scripts --no-audit --no-fund \'
+        ci_line="     npm install --prefix /opt/scion-pi --omit=dev --ignore-scripts --no-audit --no-fund"
         ;;
       broken-if-guard)
-        guard_line='if false; then \'
+        guard_line="if false; then"
+        ;;
+      multiline-ci-ignore-scripts)
+        ci_line=$'     npm ci --prefix /opt/scion-pi --omit=dev \\\n       --ignore-scripts --no-audit --no-fund'
         ;;
       *)
         echo "self-test internal error: unknown extra_flags=$extra_flags" >&2
@@ -223,11 +232,11 @@ ${arg_lines}
 # Default builds (matching package.json) install via \`npm ci\` from the committed
 # package-lock.json so every transitive dependency is pinned to a verified
 RUN locked_ver="\$(node -p "require('/opt/scion-pi/package.json').dependencies['@earendil-works/pi-coding-agent']")" \\
-  && ${guard_line}
-  ${ci_line}
+  && ${guard_line} \\
+  ${ci_line} \\
      && ln -sf /opt/scion-pi/node_modules/.bin/pi /usr/local/bin/pi; \\
    else \\
-  ${global_line}
+  ${global_line} \\
    fi
 DOCKER
 
@@ -284,6 +293,7 @@ LOCK
     "missing-ignore-scripts-global|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|no-ignore-scripts-global|1"
     "missing-npm-ci|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|no-npm-ci|1"
     "broken-locked-if-guard|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|broken-if-guard|1"
+    "multiline-ci-ignore-scripts|1.6.1|1.6.1|1.6.1|1.6.1|${ok_integ}|${ok_res}|multiline-ci-ignore-scripts|0"
   )
 
   local c name dver pver lroot lver linteg lres extra want got failed=0

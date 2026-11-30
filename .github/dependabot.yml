@@ -19,6 +19,8 @@ updates:
     directory: "/harnesses/pi"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     # Disable scheduled version updates; security updates still run.
     open-pull-requests-limit: 0
     groups:

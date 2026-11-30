@@ -558,15 +558,19 @@ class StaticBundleTest(unittest.TestCase):
 
     def test_dockerfile_pins_version_and_ignores_scripts(self) -> None:
         d = self._read("Dockerfile")
-        code = "\n".join(line for line in d.splitlines() if not re.match(r"^\s*#", line))
+        code = re.sub(
+            r"\\\n",
+            " ",
+            "\n".join(line for line in d.splitlines() if not re.match(r"^\s*#", line)),
+        )
         decls = re.findall(r"(?im)^[ \t]*(?:ARG|ENV)\b[^\n]*\bPI_VERSION\b", code)
         self.assertEqual(len(decls), 1, f"expected 1 ARG/ENV PI_VERSION declaration, got {decls}")
         m = re.search(r"(?im)^[ \t]*ARG[ \t]+PI_VERSION=(\d+\.\d+\.\d+)\s*$", code)
         self.assertIsNotNone(m)
         pi_version = m.group(1)
         self.assertRegex(code, r'\bif\s+\[\s*"\$\{PI_VERSION\}"\s*=\s*"\$\{locked_ver\}"\s*\]')
-        self.assertRegex(code, r"\bnpm ci\b[^\n]*--ignore-scripts")
-        self.assertRegex(code, r"\bnpm install -g\b[^\n]*--ignore-scripts")
+        self.assertRegex(code, r"\bnpm ci\b[^;&|\n]*--ignore-scripts")
+        self.assertRegex(code, r"\bnpm install -g\b[^;&|\n]*--ignore-scripts")
         self.assertNotRegex(code, r"(?i)@latest|:latest|PI_VERSION=latest")
         self.assertIn("@earendil-works/pi-coding-agent@${PI_VERSION}", code)
 
