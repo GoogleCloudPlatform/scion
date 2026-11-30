@@ -718,7 +718,7 @@ func TestTest_PerStepJudgment_And_RuntimeParity_P45(t *testing.T) {
 		ctx := context.Background()
 		// Create a project-scoped named-secret instance allowlisted to f.project.
 		_, _, err := f.srv.secretBackend.Set(ctx, &secret.SetSecretInput{
-			Name:       "P45_PROJ_KEY",
+			Name:       "GEMINI_API_KEY",
 			Value:      "sk-p45-proj-secret",
 			SecretType: store.SecretTypeEnvironment,
 			Scope:      store.ScopeProject,
@@ -730,11 +730,11 @@ func TestTest_PerStepJudgment_And_RuntimeParity_P45(t *testing.T) {
 		require.NoError(t, err)
 		createRec := doRequestAsUser(t, f.srv, superAdmin, http.MethodPost, "/api/v1/admin/system-one/instances", map[string]any{
 			"name":    "test-inst-projsec",
-			"adapter": "typesafe",
-			"model":   "jev-1.14.0",
+			"adapter": "gemini_decisions",
+			"model":   "gemini-2.5-flash",
 			"auth": map[string]any{
 				"kind":      "api_key",
-				"secretRef": map[string]any{"name": "P45_PROJ_KEY", "scope": "project"},
+				"secretRef": map[string]any{"name": "GEMINI_API_KEY", "scope": "project"},
 			},
 		})
 		require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
@@ -801,7 +801,7 @@ func TestTest_PerStepJudgment_And_RuntimeParity_P45(t *testing.T) {
 				f.srv.messagePolicyTestLimiter = newKeysRateLimiter(messagePolicyTestRatePerSecond, messagePolicyTestBurst)
 				f.calls.Store(0)
 				rec := p45SessionPost(t, f.srv, hubAdmin, base, map[string]any{
-					"name":         "test-denied-" + tc.name,
+					"name":         "test-denied-policy",
 					"mode":         "enforce",
 					"scope":        map[string]any{"surfaces": []string{"agent_to_user"}},
 					"steps":        tc.steps,
