@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"runtime/debug"
 	"strconv"
@@ -479,69 +480,150 @@ func (e *Engine) EvaluateBatch(pending []*PendingStep) (BatchReport, error) {
 	return report, firstErr
 }
 
+// claimBatchStep atomically transitions p from Pending -> Dispatched under
+// ChainRun.mu and registers p's interest-withdrawal callback on interest,
+// returning the withdraw callback so executeBatchUnit can withdraw interest
+// if this item is removed before I/O (Finding 4 ruling).
+func claimBatchStep(p *PendingStep, interest *groupInterestCancel) (func(error), error) {
+	if p == nil || p.run == nil {
+		return nil, &FailedError{Reason: ReasonInvalidCompletion, Cause: errors.New("nil pending step")}
+	}
+	r := p.run
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p.consumed {
+		return nil, &FailedError{Reason: ReasonInvalidCompletion, Cause: errors.New("completion token already used")}
+	}
+	if r.state != chainStatePending || r.pending != p {
+		return nil, &FailedError{Reason: ReasonInvalidCompletion, Cause: errors.New("pending step not active for run")}
+	}
+	withdraw := interest.registerMember()
+	p.consumed = true
+	r.inflight = &inflightStep{
+		step:   p,
+		cancel: withdraw,
+	}
+	r.state = chainStateDispatched
+	return withdraw, nil
+}
+
 func (e *Engine) executeBatchUnit(u plannedUnit) ([]BatchSummary, error) {
 	allSteps := flattenPlannedItems(u.items)
-	inlineCtxs := make([]context.Context, len(allSteps))
 	inlineByStep := make(map[*PendingStep]context.Context, len(allSteps))
-	for i, p := range allSteps {
+	for _, p := range allSteps {
 		p.run.mu.Lock()
-		ic := p.run.domains.Inline.Ctx
+		inlineByStep[p] = p.run.domains.Inline.Ctx
 		p.run.mu.Unlock()
-		inlineCtxs[i] = ic
-		inlineByStep[p] = ic
 	}
 
 	// C1 & R-1: mint shared evalCtx and interest-withdrawal coordinator BEFORE
 	// claiming any member, holding dispatcher interest across the claim loop.
-	cascadedCtx, stopCascade := cascadeAllCanceledContext(u.ioDomain.Ctx, inlineCtxs)
-	evalCtx, cancelCause := context.WithCancelCause(cascadedCtx)
-	interest := &groupInterestCancel{cancel: cancelCause, stop: stopCascade}
+	evalCtx, cancelCause := context.WithCancelCause(u.ioDomain.Ctx)
+	interest := &groupInterestCancel{cancel: cancelCause}
 	defer interest.release()
 	releaseDispatcher := interest.registerMember()
 	defer releaseDispatcher(context.Canceled)
 
-	claimed := make([]*PendingStep, 0, len(allSteps))
-	for _, p := range allSteps {
-		if err := p.claimAndDispatchGroup(interest); err != nil {
-			for _, c := range claimed {
+	// Per-item claim loop (triggers-arch Finding 4 ruling): a pre-I/O claim
+	// failure removes ONLY the failing item (leader + collapsed same-GroupKey
+	// secondaries), leaving all other items untouched.
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	type claimedEntry struct {
+		item      plannedItem
+		withdraws []func(error)
+	}
+	claimedItems := make([]claimedEntry, 0, len(u.items))
+
+	for _, it := range u.items {
+		itemSteps := make([]*PendingStep, 0, 1+len(it.members))
+		itemSteps = append(itemSteps, it.leader)
+		itemSteps = append(itemSteps, it.members...)
+
+		var claimedSteps []*PendingStep
+		var itemWithdraws []func(error)
+		failedIdx := -1
+		var claimErr error
+
+		for idx, p := range itemSteps {
+			w, err := claimBatchStep(p, interest)
+			if err != nil {
+				failedIdx = idx
+				claimErr = err
+				break
+			}
+			claimedSteps = append(claimedSteps, p)
+			itemWithdraws = append(itemWithdraws, w)
+		}
+
+		if failedIdx >= 0 {
+			recordErr(claimErr)
+			failStep := itemSteps[failedIdx]
+			failStep.run.failInvalidCompletion(failStep, claimErr)
+
+			// For a group item (leader + collapsed secondaries), already-claimed
+			// and remaining live steps of THIS item fail with incompatible_group
+			// (mirroring EvaluateGroup chain.go:1284-1298); singleton items only
+			// have the single failing step which already got failInvalidCompletion.
+			for j, c := range claimedSteps {
 				c.run.completePending(c, StepOutcome{
 					Index:   c.index,
 					Dialect: c.dialect,
 					Kind:    c.kind,
 					Class:   StepClassFailed,
-					Reason:  ReasonInvalidCompletion,
+					Reason:  ReasonIncompatibleGroup,
 					Domain:  DomainIO,
-					Err:     err,
+					Err:     claimErr,
 				}, nil, nil)
+				itemWithdraws[j](context.Canceled)
 			}
-			p.run.failInvalidCompletion(p, err)
-			// Fail any remaining unclaimed live steps in this unit so none hang.
-			for _, rem := range allSteps[len(claimed)+1:] {
+			for _, rem := range itemSteps[failedIdx+1:] {
 				if rem.claimForCompletion() == nil {
 					rem.run.completePending(rem, StepOutcome{
 						Index:   rem.index,
 						Dialect: rem.dialect,
 						Kind:    rem.kind,
 						Class:   StepClassFailed,
-						Reason:  ReasonInvalidCompletion,
+						Reason:  ReasonIncompatibleGroup,
 						Domain:  DomainIO,
-						Err:     err,
+						Err:     &FailedError{Reason: ReasonIncompatibleGroup, Cause: claimErr},
 					}, nil, nil)
 				}
 			}
-			return nil, err
+			continue
 		}
-		claimed = append(claimed, p)
+		claimedItems = append(claimedItems, claimedEntry{item: it, withdraws: itemWithdraws})
 	}
 
-	// All members claimed; release dispatcher interest at dispatch.
-	releaseDispatcher(context.Canceled)
+	if len(claimedItems) == 0 {
+		releaseDispatcher(context.Canceled)
+		return nil, firstErr
+	}
 
-	// Re-check per-consumer dialect admission for every member before I/O.
-	for _, p := range claimed {
-		if _, admErr := e.resolveDialect(p.compiled.Consumer(), p.compiled.Dialect()); admErr != nil {
+	// Per-item dialect re-admission check before I/O (Finding 4 ruling):
+	// an admission failure fails ONLY that item with its admission reason and
+	// withdraws its interest, leaving surviving items untouched.
+	survivingItems := make([]plannedItem, 0, len(claimedItems))
+	for _, ce := range claimedItems {
+		itemSteps := make([]*PendingStep, 0, 1+len(ce.item.members))
+		itemSteps = append(itemSteps, ce.item.leader)
+		itemSteps = append(itemSteps, ce.item.members...)
+
+		var admErr error
+		for _, p := range itemSteps {
+			if _, err := e.resolveDialect(p.compiled.Consumer(), p.compiled.Dialect()); err != nil {
+				admErr = err
+				break
+			}
+		}
+		if admErr != nil {
 			reason := classifyErrorReason(admErr, StepClassFailed, Capabilities{})
-			for _, m := range claimed {
+			for j, m := range itemSteps {
 				m.run.completePending(m, StepOutcome{
 					Index:   m.index,
 					Dialect: m.dialect,
@@ -551,12 +633,29 @@ func (e *Engine) executeBatchUnit(u plannedUnit) ([]BatchSummary, error) {
 					Domain:  DomainIO,
 					Err:     admErr,
 				}, nil, nil)
+				ce.withdraws[j](context.Canceled)
 			}
-			return nil, nil
+			continue
 		}
+		survivingItems = append(survivingItems, ce.item)
 	}
 
-	return e.runClaimedBatchChunk(evalCtx, u, u.items, inlineByStep), nil
+	// All surviving members are claimed and admitted; release dispatcher interest
+	// and wire the all-inline-canceled cascade over surviving members only.
+	releaseDispatcher(context.Canceled)
+	if len(survivingItems) == 0 {
+		return nil, firstErr
+	}
+
+	survivingSteps := flattenPlannedItems(survivingItems)
+	survivingInlineCtxs := make([]context.Context, len(survivingSteps))
+	for i, p := range survivingSteps {
+		survivingInlineCtxs[i] = inlineByStep[p]
+	}
+	runCtx, stopCascade := cascadeAllCanceledContext(evalCtx, survivingInlineCtxs)
+	defer stopCascade()
+
+	return e.runClaimedBatchChunk(runCtx, u, survivingItems, inlineByStep), firstErr
 }
 
 func (e *Engine) runClaimedBatchChunk(
@@ -854,13 +953,23 @@ func (e *Engine) evaluateBatchCoreSafe(
 	req BatchRequest,
 	budget Budget,
 ) (res BatchResult, elapsed time.Duration, err error) {
+	nowFn := budget.nowFn()
+	start := nowFn()
 	defer func() {
 		if rec := recover(); rec != nil {
-			_ = debug.Stack()
+			elapsed = max(nowFn().Sub(start), time.Duration(0))
+			if budget.Tracker != nil {
+				budget.Tracker.Charge(elapsed)
+			}
+			slog.Error("ruleengine: batch dialect panic recovered",
+				"dialect", bd.Name(),
+				"panic", fmt.Sprint(rec),
+				"stack", string(debug.Stack()),
+			)
 			res = BatchResult{}
 			err = &FailedError{
 				Reason: ReasonEvalFailed,
-				Cause:  fmt.Errorf("ruleengine: batch dialect panicked: %v", rec),
+				Cause:  errDialectPanic,
 			}
 		}
 	}()

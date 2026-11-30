@@ -27,10 +27,12 @@ import (
 )
 
 // TestSingleSpec_NineQuestionsRejectedBeforeCall verifies O-6 / O-10:
-// even when an adapter advertises MaxQuestionsPerRequest == 64, the runtime
-// single-spec pre-check enforces SingleSpecQuestionLimit(caps) (<= 8) and fails
-// a 9-question single spec before any adapter Invoke call, while an 8-question
-// single spec proceeds normally.
+// even when an adapter advertises MaxQuestionsPerRequest == 64, a 9-question
+// single spec makes zero adapter Invoke calls. In the normal runtime flow,
+// resolveBinding's spec.ValidatePortable is the primary gate (returning
+// FailNoEligibleInstance), while an 8-question single spec proceeds normally.
+// See TestSingleSpec_Step4PrecheckBackstop below for direct coverage of the
+// Step 4 runtime.go:860 SingleSpecQuestionLimit backstop.
 func TestSingleSpec_NineQuestionsRejectedBeforeCall(t *testing.T) {
 	makeQs := func(n int) []spec.Question {
 		qs := make([]spec.Question, n)
@@ -122,4 +124,84 @@ func TestSingleSpec_NineQuestionsRejectedBeforeCall(t *testing.T) {
 	require.NotNil(t, dec8.Eval)
 	assert.Equal(t, runtime.ClassSuccess, dec8.Eval.Class)
 	assert.Equal(t, 1, adapter.callCount())
+}
+
+// TestSingleSpec_Step4PrecheckBackstop directly exercises the Step 4 pre-check
+// at runtime.go:860 (provider.SingleSpecQuestionLimit(caps)): an 8-question
+// spec passes resolveBinding's ValidatePortable check, after which the test
+// adapter's Validate hook appends a 9th question to compiled.Spec.Questions
+// before Step 4 executes. Disabling or reverting runtime.go:860 to
+// caps.MaxQuestionsPerRequest (64) causes this test to fail immediately
+// (kills mutants M11 and M12).
+func TestSingleSpec_Step4PrecheckBackstop(t *testing.T) {
+	adapter := newFakeAdapter(func(_ context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+		answers := make(map[string]provider.Answer, len(req.Rule.Questions))
+		bTrue := true
+		for _, q := range req.Rule.Questions {
+			answers[q.ID] = provider.Answer{
+				QuestionID:   q.ID,
+				Primitive:    spec.PrimitiveBinary,
+				Status:       provider.AnswerStatusAnswered,
+				Bool:         &bTrue,
+				Distribution: map[string]float64{"true": 0.9, "false": 0.1},
+			}
+		}
+		return provider.ModelResult{
+			Answers:       answers,
+			ResolvedModel: "jev-1.14.0",
+			HTTPStatus:    200,
+			Usage:         provider.Usage{InputTokens: 50, OutputTokens: 10},
+		}, nil
+	})
+	require.Equal(t, 64, adapter.caps.MaxQuestionsPerRequest)
+
+	compiled := compileTestSpec(t, `{
+		"version": 1,
+		"questions": [
+			{"id":"q1","type":"binary","instructions":"Q1 on probe.text?"},
+			{"id":"q2","type":"binary","instructions":"Q2 on probe.text?"},
+			{"id":"q3","type":"binary","instructions":"Q3 on probe.text?"},
+			{"id":"q4","type":"binary","instructions":"Q4 on probe.text?"},
+			{"id":"q5","type":"binary","instructions":"Q5 on probe.text?"},
+			{"id":"q6","type":"binary","instructions":"Q6 on probe.text?"},
+			{"id":"q7","type":"binary","instructions":"Q7 on probe.text?"},
+			{"id":"q8","type":"binary","instructions":"Q8 on probe.text?"}
+		]
+	}`, spec.KindJudgments)
+
+	// Run after ValidatePortable passes inside resolveBinding so Evaluate enters
+	// Step 4 (runtime.go:860) with 9 questions on a 64-cap adapter.
+	adapter.validateFn = func(provider.InstanceView, provider.RuleSpec) error {
+		compiled.Spec.Questions = append(compiled.Spec.Questions, spec.Question{
+			ID:           "q9",
+			Type:         spec.PrimitiveBinary,
+			Instructions: "Q9 on probe.text?",
+		})
+		return nil
+	}
+
+	reg := provider.NewRegistry()
+	reg.MustRegister(adapter)
+	rt := runtime.New(runtime.Config{
+		Registry:    reg,
+		Instances:   runtime.StaticInstances(defaultTestInstance()),
+		Credentials: runtime.StaticCredential("sk-never-touch-eval"),
+	})
+
+	in := runtime.Input{
+		Fields: []provider.InputField{
+			{Name: spec.ProbeFieldText, Kind: spec.FieldKindText, Value: "hello world", Trust: spec.TrustUntrusted},
+		},
+	}
+
+	dec, err := rt.Evaluate(context.Background(), compiled, in, runtime.EvalOptions{
+		Consumer:  "probe",
+		RuleID:    "rule-step4-backstop",
+		ProjectID: "proj-1",
+	})
+	require.Error(t, err)
+	require.NotNil(t, dec.Eval)
+	assert.Equal(t, runtime.ClassFailed, dec.Eval.Class)
+	assert.Equal(t, string(provider.FailUnsupported), dec.Eval.Reason)
+	assert.Equal(t, 0, adapter.callCount(), "Step 4 pre-check must reject 9 questions before adapter Invoke")
 }
