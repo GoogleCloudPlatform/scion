@@ -1035,6 +1035,8 @@ func TestTriggerSimulate(t *testing.T) {
 			return e
 		}
 		ghEvFail := mkGHEvent("sim-purity-gh-fail", false)
+		ghEvPermUnavail := mkGHEvent("sim-purity-gh-perm-unavail", false)
+		ghEvClientUnavail := mkGHEvent("sim-purity-gh-client-unavail", false)
 		ghEvRun := mkGHEvent("sim-purity-gh-run", false)
 		ghEvRunCacheHit := mkGHEvent("sim-purity-gh-cachehit", false)
 		ghEvStored := mkGHEvent("sim-purity-gh-stored", true)
@@ -1207,6 +1209,35 @@ func TestTriggerSimulate(t *testing.T) {
 		assert.Equal(t, trigger.ActionCheckOK, respGHFail.Candidates[0].Actions[0].Authority)
 		assert.Equal(t, trigger.ActionCheckRefused, respGHFail.Candidates[1].Actions[0].Authority)
 
+		// 5b. GitHub App permissions unavailable inside the purity census window (R1):
+		// project has no stored GitHubPermissions and AppID=0 makes GitHubAppIdentity unavailable ->
+		// Info with dry_run=true, project_id, error_code (0 Warn/Error, 0 DB writes, 0 new HTTP mints).
+		f.srv.mu.Lock()
+		origAppID := f.srv.config.GitHubAppConfig.AppID
+		f.srv.config.GitHubAppConfig.AppID = 0
+		f.srv.mu.Unlock()
+		respGHPermUnavail := simCall(ghEvPermUnavail.ID, []string{trGHCommentAllow.ID})
+		f.srv.mu.Lock()
+		f.srv.config.GitHubAppConfig.AppID = origAppID
+		f.srv.mu.Unlock()
+		assert.Contains(t, respGHPermUnavail.Notes, "enrichment: failed")
+		assert.Equal(t, int32(1), mintCount.Load(), "app-permissions-unavailable path must make 0 new HTTP mint calls")
+
+		// 5c. GitHub App client unavailable inside the purity census window (R1):
+		// keep AppID intact so cached GitHubAppIdentity from step 5 satisfies permission check,
+		// while an invalid PEM fails getGitHubAppClient() -> Info with dry_run=true, project_id,
+		// error_code=private_key_invalid (0 Warn/Error, 0 DB writes, 0 new HTTP mints).
+		f.srv.mu.Lock()
+		origPrivKey := f.srv.config.GitHubAppConfig.PrivateKey
+		f.srv.config.GitHubAppConfig.PrivateKey = "not-a-valid-pem"
+		f.srv.mu.Unlock()
+		respGHClientUnavail := simCall(ghEvClientUnavail.ID, []string{trGHCommentAllow.ID})
+		f.srv.mu.Lock()
+		f.srv.config.GitHubAppConfig.PrivateKey = origPrivKey
+		f.srv.mu.Unlock()
+		assert.Contains(t, respGHClientUnavail.Notes, "enrichment: failed")
+		assert.Equal(t, int32(1), mintCount.Load(), "client-unavailable path must make 0 new HTTP mint calls")
+
 		// 6. GitHub enrichment run (R2 success path, cache miss -> mint +1, PR fetch +1; defeats MH2).
 		mintFail.Store(false)
 		respGHRun := simCall(ghEvRun.ID, []string{trGHCommentAllow.ID})
@@ -1266,15 +1297,19 @@ func TestTriggerSimulate(t *testing.T) {
 
 		// === ASSERT EXHAUSTIVE PURITY ACROSS EVERY SEAM ===
 		pc := &dryRunPurityChecker{
-			ctx:                      ctx,
-			st:                       f.store,
-			projectID:                f.projectID,
-			beforeCensus:             beforeCensus,
-			auditSpy:                 auditSpy,
-			decSpy:                   decSpy,
-			evPub:                    evPub,
-			slogSpy:                  slogSpy,
-			expectedAllowedLogs:      1, // step 5 dry-run mint failure: Info + "GitHub App token mint failed" + dry_run=true
+			ctx:          ctx,
+			st:           f.store,
+			projectID:    f.projectID,
+			beforeCensus: beforeCensus,
+			auditSpy:     auditSpy,
+			decSpy:       decSpy,
+			evPub:        evPub,
+			slogSpy:      slogSpy,
+			expectedAllowedLogs: map[string]int{
+				"GitHub App token mint failed":                          1, // step 5 dry-run mint failure
+				"GitHub App token refused: app permissions unavailable": 1, // step 5b dry-run app permissions unavailable (R1)
+				"GitHub App client unavailable":                         1, // step 5c dry-run client unavailable (R1)
+			},
 			mintCount:                &mintCount,
 			expectedMints:            2,
 			allowedDecisionPrincipal: f.owner.ID,
@@ -1296,7 +1331,7 @@ func TestTriggerSimulate(t *testing.T) {
 					decSpy:                   &spySimulateDecisionAuditEmitter{},
 					evPub:                    &spySimulateEventPublisher{},
 					slogSpy:                  &spySimulateSlogHandler{},
-					expectedAllowedLogs:      0,
+					expectedAllowedLogs:      nil,
 					mintCount:                &atomic.Int32{},
 					expectedMints:            0,
 					allowedDecisionPrincipal: f.owner.ID,
@@ -1429,6 +1464,98 @@ func TestTriggerSimulate(t *testing.T) {
 			assert.True(t, sawError, "live mint failure must still emit slog.ErrorContext without dry_run=true; got=%+v", liveLogSpy.snapshot())
 		})
 
+		t.Run("R1 sibling mint logs: dry-run Info with dry_run/project_id/error_code, live keeps Error/Warn", func(t *testing.T) {
+			proj, err := f.store.GetProject(ctx, f.projectID)
+			require.NoError(t, err)
+
+			// Helper to capture slog records around one MintGitHubAppTokenWithPermissions call.
+			captureMint := func(callCtx context.Context, p *store.Project) []spySimulateSlogRecord {
+				spy := &spySimulateSlogHandler{}
+				prev := slog.Default()
+				slog.SetDefault(slog.New(spy))
+				defer slog.SetDefault(prev)
+				_, _, mintErr := f.srv.MintGitHubAppTokenWithPermissions(callCtx, p, githubapp.TokenPermissions{Issues: "write"})
+				require.Error(t, mintErr)
+				return spy.snapshot()
+			}
+
+			// 1. Live "GitHub App client unavailable" -> Error without dry_run=true.
+			// Keep AppID intact so cached GitHubAppIdentity passes permission check and reaches getGitHubAppClient().
+			f.srv.mu.Lock()
+			savedAppID := f.srv.config.GitHubAppConfig.AppID
+			savedPrivKey := f.srv.config.GitHubAppConfig.PrivateKey
+			f.srv.config.GitHubAppConfig.PrivateKey = "not-a-valid-pem"
+			f.srv.mu.Unlock()
+			liveClientRecs := captureMint(ctx, proj)
+			f.srv.mu.Lock()
+			f.srv.config.GitHubAppConfig.PrivateKey = savedPrivKey
+			f.srv.mu.Unlock()
+			var sawLiveClientErr bool
+			for _, rec := range liveClientRecs {
+				if rec.Level == slog.LevelError && rec.Message == "GitHub App client unavailable" && !rec.DryRun {
+					sawLiveClientErr = true
+				}
+			}
+			assert.True(t, sawLiveClientErr, "live client unavailable must log Error without dry_run=true; got=%+v", liveClientRecs)
+
+			// 2. "GitHub App token refused: app permissions unavailable" (no stored perms + AppID=0 so GitHubAppIdentity unavailable).
+			noPermProj := *proj
+			noPermProj.GitHubPermissions = nil
+			f.srv.mu.Lock()
+			f.srv.config.GitHubAppConfig.AppID = 0
+			f.srv.mu.Unlock()
+			dryPermRecs := captureMint(withDryRunPreview(ctx), &noPermProj)
+			livePermRecs := captureMint(ctx, &noPermProj)
+			f.srv.mu.Lock()
+			f.srv.config.GitHubAppConfig.AppID = savedAppID
+			f.srv.mu.Unlock()
+			var sawDryPermInfo, sawDryPermWarnOrErr bool
+			for _, rec := range dryPermRecs {
+				if rec.Level >= slog.LevelWarn {
+					sawDryPermWarnOrErr = true
+				}
+				if rec.Level == slog.LevelInfo && rec.Message == "GitHub App token refused: app permissions unavailable" &&
+					rec.DryRun && rec.ProjectID == proj.ID && rec.ErrorCode != "" {
+					sawDryPermInfo = true
+				}
+			}
+			assert.True(t, sawDryPermInfo, "dry-run app permissions unavailable must log Info with dry_run/project_id/error_code; got=%+v", dryPermRecs)
+			assert.False(t, sawDryPermWarnOrErr, "dry-run app permissions unavailable must emit zero Warn/Error; got=%+v", dryPermRecs)
+			var sawLivePermWarn bool
+			for _, rec := range livePermRecs {
+				if rec.Level == slog.LevelWarn && rec.Message == "GitHub App token refused: app permissions unavailable" && !rec.DryRun {
+					sawLivePermWarn = true
+				}
+			}
+			assert.True(t, sawLivePermWarn, "live app permissions unavailable must still log Warn without dry_run=true; got=%+v", livePermRecs)
+
+			// 3. "GitHub App token refused: installation association not authorized" (unbound installation ID).
+			badInstID := int64(77777)
+			badAssocProj := *proj
+			badAssocProj.GitHubInstallationID = &badInstID
+			dryAssocRecs := captureMint(withDryRunPreview(ctx), &badAssocProj)
+			liveAssocRecs := captureMint(ctx, &badAssocProj)
+			var sawDryAssocInfo, sawDryAssocWarnOrErr bool
+			for _, rec := range dryAssocRecs {
+				if rec.Level >= slog.LevelWarn {
+					sawDryAssocWarnOrErr = true
+				}
+				if rec.Level == slog.LevelInfo && rec.Message == "GitHub App token refused: installation association not authorized" &&
+					rec.DryRun && rec.ProjectID == proj.ID && rec.ErrorCode != "" {
+					sawDryAssocInfo = true
+				}
+			}
+			assert.True(t, sawDryAssocInfo, "dry-run association unauthorized must log Info with dry_run/project_id/error_code; got=%+v", dryAssocRecs)
+			assert.False(t, sawDryAssocWarnOrErr, "dry-run association unauthorized must emit zero Warn/Error; got=%+v", dryAssocRecs)
+			var sawLiveAssocWarn bool
+			for _, rec := range liveAssocRecs {
+				if rec.Level == slog.LevelWarn && rec.Message == "GitHub App token refused: installation association not authorized" && !rec.DryRun {
+					sawLiveAssocWarn = true
+				}
+			}
+			assert.True(t, sawLiveAssocWarn, "live association unauthorized must still log Warn without dry_run=true; got=%+v", liveAssocRecs)
+		})
+
 		// === DIFFERENTIAL TEST: Decide UNDER isDryRunPreview ===
 		t.Run("differential Decide under isDryRunPreview: identical decisions, only emitDecisionAudit suppressed", func(t *testing.T) {
 			diffSpy := &spySimulateDecisionAuditEmitter{}
@@ -1528,7 +1655,7 @@ type dryRunPurityChecker struct {
 	decSpy                   *spySimulateDecisionAuditEmitter
 	evPub                    *spySimulateEventPublisher
 	slogSpy                  *spySimulateSlogHandler
-	expectedAllowedLogs      int
+	expectedAllowedLogs      map[string]int
 	mintCount                *atomic.Int32
 	expectedMints            int32
 	allowedDecisionPrincipal string
@@ -1566,19 +1693,25 @@ func (c *dryRunPurityChecker) violations(t *testing.T) []string {
 		out = append(out, fmt.Sprintf("event_publisher calls: %v", calls))
 	}
 	if c.slogSpy != nil {
-		// Log ALLOWLIST (triggers-arch ruling #3 option b): ONLY slog.LevelInfo +
-		// "GitHub App token mint failed" + dry_run=true is permitted, with exact count.
-		// Any other Info+ record or any Warn/Error record during dry run fails.
-		allowedCount := 0
+		// Log ALLOWLIST (triggers-arch ruling #3 option b + R1): ONLY allowlisted
+		// slog.LevelInfo records carrying dry_run=true, project_id, and error_code
+		// are permitted, with exact per-message counts. Any other Info+ record or
+		// any Warn/Error record during dry run fails.
+		allowedCounts := make(map[string]int, len(c.expectedAllowedLogs))
 		for _, rec := range c.slogSpy.snapshot() {
-			if rec.Level == slog.LevelInfo && rec.Message == "GitHub App token mint failed" && rec.DryRun {
-				allowedCount++
-				continue
+			if rec.Level == slog.LevelInfo && rec.DryRun && rec.ProjectID != "" && rec.ErrorCode != "" {
+				if _, ok := c.expectedAllowedLogs[rec.Message]; ok {
+					allowedCounts[rec.Message]++
+					continue
+				}
 			}
-			out = append(out, fmt.Sprintf("slog_unexpected: level=%s msg=%q dry_run=%v", rec.Level.String(), rec.Message, rec.DryRun))
+			out = append(out, fmt.Sprintf("slog_unexpected: level=%s msg=%q dry_run=%v project_id=%q error_code=%q",
+				rec.Level.String(), rec.Message, rec.DryRun, rec.ProjectID, rec.ErrorCode))
 		}
-		if allowedCount != c.expectedAllowedLogs {
-			out = append(out, fmt.Sprintf("slog_allowed_count mismatch: got=%d want=%d", allowedCount, c.expectedAllowedLogs))
+		for msg, want := range c.expectedAllowedLogs {
+			if got := allowedCounts[msg]; got != want {
+				out = append(out, fmt.Sprintf("slog_allowed_count mismatch for %q: got=%d want=%d", msg, got, want))
+			}
 		}
 	}
 
@@ -1607,9 +1740,11 @@ func (c *dryRunPurityChecker) violations(t *testing.T) []string {
 }
 
 type spySimulateSlogRecord struct {
-	Level   slog.Level
-	Message string
-	DryRun  bool
+	Level     slog.Level
+	Message   string
+	DryRun    bool
+	ProjectID string
+	ErrorCode string
 }
 
 type spySimulateSlogHandler struct {
@@ -1623,18 +1758,31 @@ func (h *spySimulateSlogHandler) Enabled(_ context.Context, level slog.Level) bo
 
 func (h *spySimulateSlogHandler) Handle(_ context.Context, r slog.Record) error {
 	if r.Level >= slog.LevelInfo {
-		dryRun := false
+		var (
+			dryRun    bool
+			projectID string
+			errorCode string
+		)
 		r.Attrs(func(a slog.Attr) bool {
-			if a.Key == "dry_run" && a.Value.Kind() == slog.KindBool {
-				dryRun = a.Value.Bool()
+			switch a.Key {
+			case "dry_run":
+				if a.Value.Kind() == slog.KindBool {
+					dryRun = a.Value.Bool()
+				}
+			case "project_id":
+				projectID = a.Value.String()
+			case "error_code":
+				errorCode = a.Value.String()
 			}
 			return true
 		})
 		h.mu.Lock()
 		h.records = append(h.records, spySimulateSlogRecord{
-			Level:   r.Level,
-			Message: r.Message,
-			DryRun:  dryRun,
+			Level:     r.Level,
+			Message:   r.Message,
+			DryRun:    dryRun,
+			ProjectID: projectID,
+			ErrorCode: errorCode,
 		})
 		h.mu.Unlock()
 	}
