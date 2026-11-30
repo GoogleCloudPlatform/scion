@@ -25,7 +25,9 @@ import (
 // capability. Rules (P3-1 §2.2): read at call time, never snapshot; never
 // return a typed nil inside an interface; call the original function; no
 // side effects; no package state; value receiver (zero alloc).
-type baseDeps struct{ s *Server }
+type baseDeps struct {
+	s *Server //nolint:unused // reserved for A4/R2 getters (design §3.2.2)
+}
 
 var (
 	_ hubdeps.Attestor = baseDeps{}
