@@ -888,8 +888,8 @@ func TestPagination_LoopAndPageCapBounded(t *testing.T) {
 		src, _ := client.ParseWebURL("https://gitlab.com/grp/repo/-/tree/feature/x/dir")
 		_, _, err := client.ResolveRef(context.Background(), src, scmfetch.Credential{})
 		var se *scmfetch.Error
-		if !errors.As(err, &se) || se.Kind != scmfetch.KindNotFound {
-			t.Fatalf("bounded X-Next-Page err = %v, want KindNotFound", err)
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindTooLarge {
+			t.Fatalf("bounded X-Next-Page err = %v, want KindTooLarge", err)
 		}
 		if len(fake.Requests()) > 25 {
 			t.Errorf("expected ref search to stop at maxRefSearchPages (10 per namespace), got %d requests", len(fake.Requests()))
