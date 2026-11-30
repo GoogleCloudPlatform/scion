@@ -65,7 +65,7 @@ func init() {
 func buildHubJiraASAAddRequest(cmd *cobra.Command, name string) (*hubclient.CreateJiraServiceAccountRequest, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return nil, fmt.Errorf("Atlassian service account name is required")
+		return nil, fmt.Errorf("jira Atlassian service account name is required")
 	}
 	clientID := strings.TrimSpace(hubJiraASAAddClientID)
 	if clientID == "" {

@@ -93,7 +93,7 @@ func checkSingleStdinFlag(flagPaths ...[2]string) error {
 func findJiraServiceAccountByName(ctx context.Context, svc hubclient.JiraService, name string) (*hubclient.JiraServiceAccount, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return nil, fmt.Errorf("Atlassian service account name is required")
+		return nil, fmt.Errorf("jira Atlassian service account name is required")
 	}
 	resp, err := svc.ListServiceAccounts(ctx)
 	if err != nil {
@@ -104,7 +104,7 @@ func findJiraServiceAccountByName(ctx context.Context, svc hubclient.JiraService
 			return &resp.ServiceAccounts[i], nil
 		}
 	}
-	return nil, fmt.Errorf("Atlassian service account %q not found", name)
+	return nil, fmt.Errorf("jira Atlassian service account %q not found", name)
 }
 
 func printJiraServiceAccountList(out io.Writer, resp *hubclient.ListJiraServiceAccountsResponse) {

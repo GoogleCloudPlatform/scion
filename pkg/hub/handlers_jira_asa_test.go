@@ -203,8 +203,13 @@ func TestJiraASAAPI_AgentIdentityRefused(t *testing.T) {
 	require.NoError(t, s.CreateProject(ctx, proj))
 	agent := &store.Agent{ID: uuid.New().String(), Name: "jira-asa-agent", Slug: "jira-asa-agent", ProjectID: proj.ID, Phase: "running"}
 	require.NoError(t, s.CreateAgent(ctx, agent))
-	tok, err := srv.agentTokenService.GenerateAgentToken(agent.ID, proj.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+	tok, cred, err := srv.GetAgentTokenService().SignAgentToken(AgentTokenGrant{
+		AgentID:   agent.ID,
+		ProjectID: proj.ID,
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+	}, "run-jira-asa-1")
 	require.NoError(t, err)
+	require.NoError(t, s.CreateAgentCredential(ctx, cred))
 
 	id := uuid.New().String()
 	for _, tc := range []struct {
@@ -229,17 +234,8 @@ func TestJiraASAAPI_MutatingRoutesSessionOnly(t *testing.T) {
 	_, ts := newFakeAtlassianServer(t)
 	configureJiraTestSite(srv, ts)
 
-	ctx := context.Background()
-	admin := &store.User{
-		ID:          "user-jira-asa-admin",
-		Email:       "jira-asa-admin@example.com",
-		DisplayName: "Jira ASA Admin",
-		Role:        store.UserRoleAdmin,
-		Status:      "active",
-	}
-	require.NoError(t, s.CreateUser(ctx, admin))
-	_, readKey, err := srv.userTokenService.CreateToken(ctx, admin.ID, "jira-read-uat", "", []string{"hub_jira:read"}, nil)
-	require.NoError(t, err)
+	super := hubConfigTokenUser(t, s, "jira-asa-session-only-super", store.SystemRoleSuperAdmin)
+	readKey := mintHubConfigToken(t, srv, super, hubBoundary(), "hub_jira:read")
 
 	// Scoped UAT with hub_jira:read is admitted on GET /api/v1/jira/service-accounts.
 	rec := doRequestWithToken(t, srv, readKey, http.MethodGet, "/api/v1/jira/service-accounts", nil)
