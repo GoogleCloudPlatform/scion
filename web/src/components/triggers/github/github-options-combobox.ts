@@ -296,15 +296,42 @@ export class ScionGithubOptionsCombobox extends LitElement {
     this.activeIndex = -1;
   }
 
-  private commitFreeTextMulti(): void {
-    const trimmed = this.value.trim();
-    if (!trimmed) return;
-    if (!this.values.includes(trimmed)) {
-      this.emitMultiValues([...this.values, trimmed]);
+  /**
+   * Commits any non-empty draft text in multiple mode (splitting comma-separated
+   * entries and deduplicating against existing `values`). Returns true if any
+   * new value was added. Safe to call on blur or before form submission.
+   */
+  commitPendingDraft(): boolean {
+    if (!this.multiple || this.disabled) return false;
+    return this.commitFreeTextMulti();
+  }
+
+  private commitFreeTextMulti(): boolean {
+    const parts = this.value
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s !== '');
+    if (parts.length === 0) {
+      this.value = '';
+      this.open = false;
+      this.activeIndex = -1;
+      return false;
+    }
+    const next = [...this.values];
+    let changed = false;
+    for (const part of parts) {
+      if (!next.includes(part)) {
+        next.push(part);
+        changed = true;
+      }
     }
     this.value = '';
     this.open = false;
     this.activeIndex = -1;
+    if (changed) {
+      this.emitMultiValues(next);
+    }
+    return changed;
   }
 
   private removeMultiValue(target: string): void {
@@ -404,6 +431,10 @@ export class ScionGithubOptionsCombobox extends LitElement {
             }
           }}
           @sl-blur=${() => {
+            if (this.multiple && !this.disabled && this.value.trim() !== '') {
+              this.commitFreeTextMulti();
+              return;
+            }
             // Delay closing slightly so mousedown/click on an option fires first.
             setTimeout(() => {
               this.open = false;

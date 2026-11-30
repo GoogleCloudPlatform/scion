@@ -24,6 +24,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render } from 'lit';
 import {
   clearSourceExtensionsForTests,
+  getActionEditor,
   getCreateRedirectUrl,
   getEventColumns,
   getEventDetail,
@@ -43,8 +44,10 @@ import { registerGitHubExtensions } from './register.js';
 import type { TriggerDefinition, TriggerEventDetail } from '../types.js';
 import '../trigger-list.js';
 import '../../pages/project-triggers.js';
+import './github-advanced-rules.js';
 import type { ScionTriggerList } from '../trigger-list.js';
 import type { ScionPageProjectTriggers } from '../../pages/project-triggers.js';
+import type { ScionGithubAdvancedRules } from './github-advanced-rules.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -77,6 +80,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(getRegisteredSourceCards()).toEqual([]);
     expect(getEventColumns('github')).toEqual([]);
     expect(getEventDetail('github')).toBeUndefined();
+    expect(getActionEditor('github.comment')).toBeUndefined();
     expect(getRegisteredProjectGitHubTabs()).toEqual([]);
     expect(getCreateRedirectUrl('github', 'proj-1', 'github.command')).toBeNull();
   });
@@ -139,6 +143,11 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(badge).not.toBeNull();
     expect(badge!.textContent).toContain('enriched: failed');
     expect(badge!.getAttribute('variant')).toBe('danger');
+
+    const commentEditorExt = getActionEditor('github.comment');
+    expect(commentEditorExt).toBeDefined();
+    expect(commentEditorExt!.ownedKeys).toEqual(['body', 'target', 'replyInThread']);
+    expect(commentEditorExt!.sourceKinds).toEqual(['github']);
 
     const tabs = getRegisteredProjectGitHubTabs();
     expect(tabs.map((t) => t.id)).toEqual(['automation']);
@@ -217,6 +226,10 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       href: '/projects/proj-1/github',
       label: 'Edit on GitHub page',
       badge: 'Managed on GitHub page',
+      detach: {
+        label: 'Detach form',
+        confirmText: expect.stringContaining('one-way'),
+      },
     });
     // CLI-created event-preset rules (github.pr_opened) are now editable on the GitHub page (M5.3a)
     // and therefore managed on the Triggers page.
@@ -224,6 +237,10 @@ describe('GitHub trigger extension registration (M5.1)', () => {
       href: '/projects/proj-1/github',
       label: 'Edit on GitHub page',
       badge: 'Managed on GitHub page',
+      detach: {
+        label: 'Detach form',
+        confirmText: expect.stringContaining('GitHub page'),
+      },
     });
     expect(getManagedRuleLink(celOnlyRule)).toBeNull();
     // Malformed github.command forms and whitespace-only presets stay editable on the Triggers page.
@@ -434,5 +451,121 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(listEl.shadowRoot?.querySelector('[data-create-redirect-notice]')).toBeNull();
     expect(listEl.shadowRoot?.querySelector('[data-trigger-name-input]')).toBeTruthy();
     expect(listEl.shadowRoot?.querySelector('[data-submit-trigger]')).toBeTruthy();
+  });
+
+  it('detaches a managed GitHub rule on the Triggers page (form-only PATCH match.form=null, editable on Triggers and listed as advanced on GitHub page)', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+
+    const storedRules = [
+      { dialect: 'cel', expr: 'event.attributes.command == "review"' },
+      { dialect: 'cel', expr: 'event.attributes.is_pull_request == "true"' },
+    ];
+    let rule: TriggerDefinition = {
+      id: 'tr-gh-detach',
+      projectId: 'proj-1',
+      name: 'github-review',
+      source: { kind: 'github', id: '' },
+      match: {
+        types: ['github.issue_comment.created'],
+        rules: storedRules,
+        form: { preset: 'github.command', version: 1, fields: { command: 'review' } },
+      },
+      actions: [{ type: 'dispatch_agent', template: 'code-reviewer', task: 'Review PR' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 1,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+
+    const patchRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH' && url.endsWith('/triggers/tr-gh-detach')) {
+          const rawBody = typeof init.body === 'string' ? init.body : '{}';
+          const body = JSON.parse(rawBody) as Record<string, unknown>;
+          patchRequests.push({ url, body });
+          rule = {
+            ...rule,
+            match: {
+              types: rule.match.types,
+              rules: rule.match.rules,
+            },
+          };
+          return Promise.resolve(jsonResponse(rule));
+        }
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        if (url.includes('/triggers')) {
+          return Promise.resolve(jsonResponse({ triggers: [rule], totalCount: 1 }));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    listEl.projectId = 'proj-1';
+    document.body.appendChild(listEl);
+
+    await vi.waitFor(() => {
+      expect(listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-gh-detach"]')).toBeTruthy();
+    });
+    await listEl.updateComplete;
+
+    // Cancel sends no request.
+    (
+      listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-gh-detach"]') as HTMLElement
+    ).click();
+    await listEl.updateComplete;
+    (listEl.shadowRoot?.querySelector('[data-cancel-detach-trigger]') as HTMLElement).click();
+    await listEl.updateComplete;
+    expect(patchRequests).toHaveLength(0);
+
+    // Confirm sends form-only PATCH with match.form: null, expectedRevision, and no rules/types/actions.
+    (
+      listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-gh-detach"]') as HTMLElement
+    ).click();
+    await listEl.updateComplete;
+    (listEl.shadowRoot?.querySelector('[data-confirm-detach-trigger]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(patchRequests).toHaveLength(1);
+      expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-gh-detach"]')).toBeTruthy();
+    });
+    await listEl.updateComplete;
+
+    expect(patchRequests[0].body).toEqual({
+      match: {
+        form: null,
+      },
+      expectedRevision: 1,
+    });
+    expect(Object.prototype.hasOwnProperty.call(patchRequests[0].body, 'actions')).toBe(false);
+    const ghMatchPatch = patchRequests[0].body['match'] as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(ghMatchPatch, 'rules')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(ghMatchPatch, 'types')).toBe(false);
+
+    // Rule is now editable on the Triggers page and classified as an advanced rule on the GitHub page.
+    expect(listEl.shadowRoot?.querySelector('[data-managed-rule-badge="tr-gh-detach"]')).toBeNull();
+    expect(isGitHubPageManagedTrigger(rule)).toBe(false);
+    expect(isAdvancedGitHubRule(rule)).toBe(true);
+
+    const advEl = document.createElement('scion-github-advanced-rules') as ScionGithubAdvancedRules;
+    advEl.projectId = 'proj-1';
+    advEl.rules = [rule];
+    document.body.appendChild(advEl);
+    await advEl.updateComplete;
+    expect(
+      advEl.shadowRoot?.querySelector(
+        '[data-testid="advanced-rule-row"][data-rule-id="tr-gh-detach"]'
+      )
+    ).toBeTruthy();
   });
 });

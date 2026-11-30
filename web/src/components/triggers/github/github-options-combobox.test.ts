@@ -203,4 +203,70 @@ describe('scion-github-options-combobox (M5.2)', () => {
     await el.updateComplete;
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it('commits typed multi-value draft on blur and via commitPendingDraft in both normal and unavailable modes (R2)', async () => {
+    setGitHubTriggersFlag(true);
+    let unavailable = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
+      if (unavailable) {
+        return Promise.resolve(
+          jsonResponse({ kind: 'branches', values: [], error: 'unavailable' })
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({ kind: 'branches', values: ['main', 'develop'], truncated: false })
+      );
+    });
+
+    // Normal mode: typing without Enter then blurring commits the draft (including comma-separated)
+    const normalEl = document.createElement(
+      'scion-github-options-combobox'
+    ) as ScionGithubOptionsCombobox;
+    normalEl.projectId = 'proj-r2-normal';
+    normalEl.optionSource = 'github.branches';
+    normalEl.multiple = true;
+    document.body.appendChild(normalEl);
+    await vi.waitFor(() => {
+      expect(normalEl.shadowRoot!.querySelector('sl-icon[name="chevron-down"]')).not.toBeNull();
+    });
+
+    let normalValues: string[] = [];
+    normalEl.addEventListener('values-changed', (e: Event) => {
+      normalValues = (e as CustomEvent<{ values: string[] }>).detail.values;
+    });
+    const normalInput = normalEl.shadowRoot!.querySelector('[data-testid="combobox-input"]')!;
+    (normalInput as unknown as { value: string }).value = 'release, staging';
+    normalInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    normalInput.dispatchEvent(new CustomEvent('sl-blur', { bubbles: true, composed: true }));
+    await normalEl.updateComplete;
+    expect(normalValues).toEqual(['release', 'staging']);
+    expect(normalEl.value).toBe('');
+
+    // Unavailable mode: typing without Enter then calling commitPendingDraft commits the draft
+    unavailable = true;
+    const unavailEl = document.createElement(
+      'scion-github-options-combobox'
+    ) as ScionGithubOptionsCombobox;
+    unavailEl.projectId = 'proj-r2-unavail';
+    unavailEl.optionSource = 'github.branches';
+    unavailEl.multiple = true;
+    document.body.appendChild(unavailEl);
+    await vi.waitFor(() => {
+      expect(
+        unavailEl.shadowRoot!.querySelector('[data-testid="combobox-unavailable-hint"]')
+      ).not.toBeNull();
+    });
+
+    let unavailValues: string[] = [];
+    unavailEl.addEventListener('values-changed', (e: Event) => {
+      unavailValues = (e as CustomEvent<{ values: string[] }>).detail.values;
+    });
+    const unavailInput = unavailEl.shadowRoot!.querySelector('[data-testid="combobox-input"]')!;
+    (unavailInput as unknown as { value: string }).value = 'release';
+    unavailInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    expect(unavailEl.commitPendingDraft()).toBe(true);
+    await unavailEl.updateComplete;
+    expect(unavailValues).toEqual(['release']);
+    expect(unavailEl.value).toBe('');
+  });
 });

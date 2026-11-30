@@ -26,7 +26,7 @@
  * `githubTriggersEnabled()`): renders nothing and makes zero requests when off.
  */
 
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch, extractApiError } from '../../../client/api.js';
@@ -41,6 +41,7 @@ import {
 import '../action-editor.js';
 import '../where-editor.js';
 import './github-action-options.js';
+import { GITHUB_SOURCE_KIND } from './constants.js';
 import { createDefaultGitHubDispatchAction } from './github-action-options.js';
 import {
   AUTHOR_ASSOCIATIONS,
@@ -118,6 +119,7 @@ export class ScionGithubEventAutomations extends LitElement {
 
   @state() private saving = false;
   @state() private saveError: string | null = null;
+  @state() private comboboxReady = false;
 
   // Delete confirmation dialog state
   @state() private deleteTarget: TriggerDefinition | null = null;
@@ -126,6 +128,9 @@ export class ScionGithubEventAutomations extends LitElement {
   private nameManuallyEdited = false;
   private compileTimer: ReturnType<typeof setTimeout> | null = null;
   private compileSeq = 0;
+  private compileInFlight: Promise<void> | null = null;
+  private hasCompiledOnce = false;
+  private comboboxLoadFailed = false;
 
   static override styles = [
     resourceStyles,
@@ -330,6 +335,12 @@ export class ScionGithubEventAutomations extends LitElement {
     super.disconnectedCallback();
   }
 
+  override updated(changed: PropertyValues): void {
+    if (changed.has('presetSchemas') && this.dialogOpen) {
+      this.ensureComboboxLoaded();
+    }
+  }
+
   private clearCompileTimer(): void {
     if (this.compileTimer !== null) {
       clearTimeout(this.compileTimer);
@@ -348,6 +359,29 @@ export class ScionGithubEventAutomations extends LitElement {
 
   private schemaForPreset(presetId: GitHubEventPresetId): TriggerPresetSchema | undefined {
     return this.presetSchemas.find((p) => p.id === presetId);
+  }
+
+  private fieldOptionSource(presetId: GitHubEventPresetId, fieldName: string): string {
+    return (
+      this.schemaForPreset(presetId)?.fields.find((f) => f.name === fieldName)?.options?.source ??
+      ''
+    );
+  }
+
+  private ensureComboboxLoaded(): void {
+    if (this.comboboxReady || this.comboboxLoadFailed) return;
+    const schema = this.schemaForPreset(this.selectedPreset);
+    if (!schema || !schema.fields.some((f) => Boolean(f.options?.source))) return;
+    void import('./github-options-combobox.js')
+      .then(() => {
+        this.comboboxReady = true;
+      })
+      .catch((err: unknown) => {
+        if (!this.comboboxLoadFailed) {
+          this.comboboxLoadFailed = true;
+          console.warn('Failed to load GitHub options combobox; using free text input', err);
+        }
+      });
   }
 
   private initialListText(presetId: GitHubEventPresetId, fields: GitHubEventFormFields): string {
@@ -374,10 +408,12 @@ export class ScionGithubEventAutomations extends LitElement {
     this.formSubjectMode = EVENT_PRESET_META[presetId].defaultSubjectMode;
     this.compiled = null;
     this.compiling = false;
+    this.hasCompiledOnce = false;
     this.compileError = null;
     this.compileFieldErrors = {};
     this.saveError = null;
     this.dialogOpen = true;
+    this.ensureComboboxLoaded();
     if (this.canCompileCurrentFields()) {
       this.scheduleCompile();
     }
@@ -429,10 +465,12 @@ export class ScionGithubEventAutomations extends LitElement {
       form: storedForm,
     };
     this.compiling = false;
+    this.hasCompiledOnce = true;
     this.compileError = null;
     this.compileFieldErrors = {};
     this.saveError = null;
     this.dialogOpen = true;
+    this.ensureComboboxLoaded();
   }
 
   private closeDialog(): void {
@@ -455,8 +493,10 @@ export class ScionGithubEventAutomations extends LitElement {
     this.formSubjectMode = EVENT_PRESET_META[presetId].defaultSubjectMode;
     this.compiled = null;
     this.compiling = false;
+    this.hasCompiledOnce = false;
     this.compileError = null;
     this.compileFieldErrors = {};
+    this.ensureComboboxLoaded();
     if (this.canCompileCurrentFields()) {
       this.scheduleCompile();
     }
@@ -599,48 +639,71 @@ export class ScionGithubEventAutomations extends LitElement {
       fields: this.buildCompileFieldsPayload(),
     };
 
-    try {
-      const res = await apiFetch('/api/v1/trigger-presets/compile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        suppressAccessDeniedToast: true,
-      });
-      if (seq !== this.compileSeq) return;
-      if (!res.ok) {
-        const cloned = res.clone();
-        let parsedFieldErrors: Record<string, string> = {};
-        try {
-          const parsedBody = (await cloned.json()) as unknown;
-          parsedFieldErrors = parsePresetCompileFieldErrors(parsedBody);
-        } catch {
-          parsedFieldErrors = {};
-        }
-        const errMsg = await extractApiError(res, `HTTP ${res.status}`);
+    const run = (async () => {
+      try {
+        const res = await apiFetch('/api/v1/trigger-presets/compile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          suppressAccessDeniedToast: true,
+        });
         if (seq !== this.compileSeq) return;
-        this.compileFieldErrors = parsedFieldErrors;
+        if (!res.ok) {
+          const cloned = res.clone();
+          let parsedFieldErrors: Record<string, string> = {};
+          try {
+            const parsedBody = (await cloned.json()) as unknown;
+            parsedFieldErrors = parsePresetCompileFieldErrors(parsedBody);
+          } catch {
+            parsedFieldErrors = {};
+          }
+          const errMsg = await extractApiError(res, `HTTP ${res.status}`);
+          if (seq !== this.compileSeq) return;
+          this.compileFieldErrors = parsedFieldErrors;
+          this.compiled = null;
+          this.compileError = errMsg;
+          return;
+        }
+        const data = (await res.json()) as CompiledTriggerPreset;
+        if (seq !== this.compileSeq) return;
+        this.compiled = data;
+        this.hasCompiledOnce = true;
+        this.compileError = null;
+        this.compileFieldErrors = {};
+      } catch (err) {
+        if (seq !== this.compileSeq) return;
         this.compiled = null;
-        this.compileError = errMsg;
-        return;
+        this.compileError = err instanceof Error ? err.message : 'Failed to compile event preset';
+      } finally {
+        if (seq === this.compileSeq) {
+          this.compiling = false;
+          this.compileInFlight = null;
+        }
       }
-      const data = (await res.json()) as CompiledTriggerPreset;
-      if (seq !== this.compileSeq) return;
-      this.compiled = data;
-      this.compileError = null;
-      this.compileFieldErrors = {};
-    } catch (err) {
-      if (seq !== this.compileSeq) return;
-      this.compiled = null;
-      this.compileError = err instanceof Error ? err.message : 'Failed to compile event preset';
-    } finally {
-      if (seq === this.compileSeq) {
-        this.compiling = false;
-      }
-    }
+    })();
+    this.compileInFlight = run;
+    await run;
   }
 
   private async submitForm(): Promise<void> {
-    if (!this.enabled || !this.projectId || !this.compiled) return;
+    if (!this.enabled || !this.projectId) return;
+    let committedDraft = false;
+    const comboboxes = this.shadowRoot?.querySelectorAll('scion-github-options-combobox');
+    if (comboboxes) {
+      for (const node of comboboxes) {
+        const cb = node as HTMLElement & { commitPendingDraft?: () => boolean };
+        if (typeof cb.commitPendingDraft === 'function' && cb.commitPendingDraft()) {
+          committedDraft = true;
+        }
+      }
+    }
+    if (committedDraft || this.compileTimer !== null) {
+      this.clearCompileTimer();
+      await this.runCompile();
+    } else if (this.compileInFlight) {
+      await this.compileInFlight;
+    }
+    if (!this.compiled || Object.keys(this.compileFieldErrors).length > 0) return;
     const trimmedName = this.formName.trim();
     if (!trimmedName) {
       this.saveError = 'Trigger name is required.';
@@ -794,21 +857,45 @@ export class ScionGithubEventAutomations extends LitElement {
     switch (this.selectedPreset) {
       case GITHUB_PR_OPENED_PRESET_ID: {
         const f = this.formFields as GitHubPROpenedFormFields;
+        const branchesOptionSource = this.fieldOptionSource(
+          GITHUB_PR_OPENED_PRESET_ID,
+          'base_branches'
+        );
         return html`
           <div class="field-group">
-            <sl-input
-              label="Base branches"
-              size="small"
-              placeholder="default, release"
-              help-text="Comma-separated target branches ('default' matches the repository's default branch; leave blank for any branch)."
-              .value=${this.formListText}
-              data-testid="event-base-branches"
-              @sl-input=${(e: Event) => {
-                const raw = (e.target as HTMLInputElement).value;
-                this.formListText = raw;
-                this.updateFields({ base_branches: parseListInput(raw) });
-              }}
-            ></sl-input>
+            ${this.dialogOpen && this.comboboxReady && branchesOptionSource
+              ? html`
+                  <scion-github-options-combobox
+                    label="Base branches"
+                    placeholder="default, release"
+                    helpText="Target branches ('default' matches the repository's default branch; leave blank for any branch). Press Enter to add a custom branch."
+                    .projectId=${this.projectId}
+                    .optionSource=${branchesOptionSource}
+                    ?multiple=${true}
+                    .values=${f.base_branches}
+                    data-testid="event-base-branches"
+                    @values-changed=${(e: CustomEvent<{ values: string[] }>) => {
+                      const next = e.detail.values;
+                      this.formListText = next.join(', ');
+                      this.updateFields({ base_branches: next });
+                    }}
+                  ></scion-github-options-combobox>
+                `
+              : html`
+                  <sl-input
+                    label="Base branches"
+                    size="small"
+                    placeholder="default, release"
+                    help-text="Comma-separated target branches ('default' matches the repository's default branch; leave blank for any branch)."
+                    .value=${this.formListText}
+                    data-testid="event-base-branches"
+                    @sl-input=${(e: Event) => {
+                      const raw = (e.target as HTMLInputElement).value;
+                      this.formListText = raw;
+                      this.updateFields({ base_branches: parseListInput(raw) });
+                    }}
+                  ></sl-input>
+                `}
             ${this.compileFieldErrors['base_branches']
               ? html`<div class="field-error">${this.compileFieldErrors['base_branches']}</div>`
               : nothing}
@@ -851,22 +938,46 @@ export class ScionGithubEventAutomations extends LitElement {
 
       case GITHUB_PR_UPDATED_PRESET_ID: {
         const f = this.formFields as GitHubPRUpdatedFormFields;
+        const branchesOptionSource = this.fieldOptionSource(
+          GITHUB_PR_UPDATED_PRESET_ID,
+          'base_branches'
+        );
         return html`
           <div class="field-grid">
             <div class="field-group">
-              <sl-input
-                label="Base branches"
-                size="small"
-                placeholder="default"
-                help-text="Comma-separated target branches ('default' matches the repo default branch; blank matches any)."
-                .value=${this.formListText}
-                data-testid="event-base-branches"
-                @sl-input=${(e: Event) => {
-                  const raw = (e.target as HTMLInputElement).value;
-                  this.formListText = raw;
-                  this.updateFields({ base_branches: parseListInput(raw) });
-                }}
-              ></sl-input>
+              ${this.dialogOpen && this.comboboxReady && branchesOptionSource
+                ? html`
+                    <scion-github-options-combobox
+                      label="Base branches"
+                      placeholder="default"
+                      helpText="Target branches ('default' matches the repo default branch; blank matches any). Press Enter to add a custom branch."
+                      .projectId=${this.projectId}
+                      .optionSource=${branchesOptionSource}
+                      ?multiple=${true}
+                      .values=${f.base_branches}
+                      data-testid="event-base-branches"
+                      @values-changed=${(e: CustomEvent<{ values: string[] }>) => {
+                        const next = e.detail.values;
+                        this.formListText = next.join(', ');
+                        this.updateFields({ base_branches: next });
+                      }}
+                    ></scion-github-options-combobox>
+                  `
+                : html`
+                    <sl-input
+                      label="Base branches"
+                      size="small"
+                      placeholder="default"
+                      help-text="Comma-separated target branches ('default' matches the repo default branch; blank matches any)."
+                      .value=${this.formListText}
+                      data-testid="event-base-branches"
+                      @sl-input=${(e: Event) => {
+                        const raw = (e.target as HTMLInputElement).value;
+                        this.formListText = raw;
+                        this.updateFields({ base_branches: parseListInput(raw) });
+                      }}
+                    ></sl-input>
+                  `}
               ${this.compileFieldErrors['base_branches']
                 ? html`<div class="field-error">${this.compileFieldErrors['base_branches']}</div>`
                 : nothing}
@@ -926,21 +1037,45 @@ export class ScionGithubEventAutomations extends LitElement {
 
       case GITHUB_ISSUE_OPENED_PRESET_ID: {
         const f = this.formFields as GitHubIssueOpenedFormFields;
+        const labelsOptionSource = this.fieldOptionSource(
+          GITHUB_ISSUE_OPENED_PRESET_ID,
+          'labels_any'
+        );
         return html`
           <div class="field-group">
-            <sl-input
-              label="Match any of these labels (optional)"
-              size="small"
-              placeholder="bug, triage"
-              help-text="Comma-separated label names; leave blank to match all opened issues."
-              .value=${this.formListText}
-              data-testid="event-labels-any"
-              @sl-input=${(e: Event) => {
-                const raw = (e.target as HTMLInputElement).value;
-                this.formListText = raw;
-                this.updateFields({ labels_any: parseListInput(raw) });
-              }}
-            ></sl-input>
+            ${this.dialogOpen && this.comboboxReady && labelsOptionSource
+              ? html`
+                  <scion-github-options-combobox
+                    label="Match any of these labels (optional)"
+                    placeholder="bug, triage"
+                    helpText="Label names; leave blank to match all opened issues. Press Enter to add a custom label."
+                    .projectId=${this.projectId}
+                    .optionSource=${labelsOptionSource}
+                    ?multiple=${true}
+                    .values=${f.labels_any}
+                    data-testid="event-labels-any"
+                    @values-changed=${(e: CustomEvent<{ values: string[] }>) => {
+                      const next = e.detail.values;
+                      this.formListText = next.join(', ');
+                      this.updateFields({ labels_any: next });
+                    }}
+                  ></scion-github-options-combobox>
+                `
+              : html`
+                  <sl-input
+                    label="Match any of these labels (optional)"
+                    size="small"
+                    placeholder="bug, triage"
+                    help-text="Comma-separated label names; leave blank to match all opened issues."
+                    .value=${this.formListText}
+                    data-testid="event-labels-any"
+                    @sl-input=${(e: Event) => {
+                      const raw = (e.target as HTMLInputElement).value;
+                      this.formListText = raw;
+                      this.updateFields({ labels_any: parseListInput(raw) });
+                    }}
+                  ></sl-input>
+                `}
             ${this.compileFieldErrors['labels_any']
               ? html`<div class="field-error">${this.compileFieldErrors['labels_any']}</div>`
               : nothing}
@@ -963,20 +1098,39 @@ export class ScionGithubEventAutomations extends LitElement {
 
       case GITHUB_LABEL_ADDED_PRESET_ID: {
         const f = this.formFields as GitHubLabelAddedFormFields;
+        const labelOptionSource = this.fieldOptionSource(GITHUB_LABEL_ADDED_PRESET_ID, 'label');
         return html`
           <div class="field-group">
-            <sl-input
-              label="Label name"
-              size="small"
-              required
-              placeholder="agent:review"
-              help-text="Exact GitHub label name that triggers this automation when added."
-              .value=${f.label}
-              data-testid="event-label-input"
-              @sl-input=${(e: Event) => {
-                this.updateFields({ label: (e.target as HTMLInputElement).value });
-              }}
-            ></sl-input>
+            ${this.dialogOpen && this.comboboxReady && labelOptionSource
+              ? html`
+                  <scion-github-options-combobox
+                    label="Label name"
+                    placeholder="agent:review"
+                    helpText="Exact GitHub label name that triggers this automation when added."
+                    ?required=${true}
+                    .projectId=${this.projectId}
+                    .optionSource=${labelOptionSource}
+                    .value=${f.label}
+                    data-testid="event-label-input"
+                    @sl-input=${(e: Event) => {
+                      this.updateFields({ label: (e.target as HTMLInputElement).value });
+                    }}
+                  ></scion-github-options-combobox>
+                `
+              : html`
+                  <sl-input
+                    label="Label name"
+                    size="small"
+                    required
+                    placeholder="agent:review"
+                    help-text="Exact GitHub label name that triggers this automation when added."
+                    .value=${f.label}
+                    data-testid="event-label-input"
+                    @sl-input=${(e: Event) => {
+                      this.updateFields({ label: (e.target as HTMLInputElement).value });
+                    }}
+                  ></sl-input>
+                `}
             ${this.compileFieldErrors['label']
               ? html`<div class="field-error" data-testid="event-label-error">
                   ${this.compileFieldErrors['label']}
@@ -1099,14 +1253,9 @@ export class ScionGithubEventAutomations extends LitElement {
     };
     const wideningReasons = computeWideningReasons(wideningFields, this.formActions);
 
-    const allComments =
-      this.formActions.length > 0 &&
-      this.formActions.every((a) => a.type === GITHUB_COMMENT_ACTION_TYPE);
-
     const canSave =
       !this.saving &&
-      !this.compiling &&
-      Boolean(this.compiled) &&
+      (Boolean(this.compiled) || (this.hasCompiledOnce && this.compiling)) &&
       Boolean(this.formName.trim()) &&
       !hasBlankAckComment(this.formActions) &&
       Object.keys(this.compileFieldErrors).length === 0;
@@ -1178,20 +1327,17 @@ export class ScionGithubEventAutomations extends LitElement {
           ${this.renderPresetFields()}
 
           <div class="section-divider">
-            ${!allComments
-              ? html`
-                  <scion-trigger-action-editor
-                    .actions=${this.formActions}
-                    .agents=${this.agents}
-                    .subjectMode=${this.formSubjectMode}
-                    .multiActionEnabled=${true}
-                    data-testid="event-action-editor"
-                    @actions-changed=${(e: CustomEvent<{ actions: TriggerActionSpec[] }>) => {
-                      this.formActions = e.detail.actions;
-                    }}
-                  ></scion-trigger-action-editor>
-                `
-              : nothing}
+            <scion-trigger-action-editor
+              .actions=${this.formActions}
+              .agents=${this.agents}
+              .subjectMode=${this.formSubjectMode}
+              .sourceKind=${GITHUB_SOURCE_KIND}
+              .multiActionEnabled=${true}
+              data-testid="event-action-editor"
+              @actions-changed=${(e: CustomEvent<{ actions: TriggerActionSpec[] }>) => {
+                this.formActions = e.detail.actions;
+              }}
+            ></scion-trigger-action-editor>
             <scion-github-action-options
               .actions=${this.formActions}
               .agents=${this.agents}

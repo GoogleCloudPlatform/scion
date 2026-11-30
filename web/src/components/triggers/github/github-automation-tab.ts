@@ -58,11 +58,11 @@ import {
   isAdvancedGitHubRule,
   type ProjectGitHubTriggerSettings,
 } from './source-settings-types.js';
+import { GITHUB_SOURCE_KIND } from './constants.js';
 import {
   AUTHOR_ASSOCIATIONS,
   DEFAULT_ALLOWED_ASSOCIATIONS,
   GITHUB_COMMAND_PRESET_ID,
-  GITHUB_COMMENT_ACTION_TYPE,
   buildCommandFiresOnSentence,
   buildGitHubCommandCreateRequest,
   buildGitHubCommandPatchRequest,
@@ -1083,23 +1083,17 @@ export class ScionGithubAutomationTab extends LitElement {
           </div>
 
           <div class="section-divider">
-            ${!(
-              this.formActions.length > 0 &&
-              this.formActions.every((a) => a.type === GITHUB_COMMENT_ACTION_TYPE)
-            )
-              ? html`
-                  <scion-trigger-action-editor
-                    .actions=${this.formActions}
-                    .agents=${this.agents}
-                    .subjectMode=${this.formSubjectMode}
-                    .multiActionEnabled=${true}
-                    data-testid="command-action-editor"
-                    @actions-changed=${(e: CustomEvent<{ actions: TriggerActionSpec[] }>) => {
-                      this.formActions = e.detail.actions;
-                    }}
-                  ></scion-trigger-action-editor>
-                `
-              : nothing}
+            <scion-trigger-action-editor
+              .actions=${this.formActions}
+              .agents=${this.agents}
+              .subjectMode=${this.formSubjectMode}
+              .sourceKind=${GITHUB_SOURCE_KIND}
+              .multiActionEnabled=${true}
+              data-testid="command-action-editor"
+              @actions-changed=${(e: CustomEvent<{ actions: TriggerActionSpec[] }>) => {
+                this.formActions = e.detail.actions;
+              }}
+            ></scion-trigger-action-editor>
             <scion-github-action-options
               .actions=${this.formActions}
               .agents=${this.agents}

@@ -36,6 +36,13 @@ import type {
 
 export type SourceIdMode = 'endpoint' | 'none' | 'free';
 
+export interface ManagedRuleDetachConfig {
+  /** Button label shown on the managed rule row (e.g. "Detach form"). */
+  label: string;
+  /** Confirmation text shown before sending the one-way detach PATCH. */
+  confirmText: string;
+}
+
 export interface ManagedRuleLink {
   /** Same-origin app path (relative, starts with `/`, not `//`, no scheme). */
   href: string;
@@ -43,6 +50,14 @@ export interface ManagedRuleLink {
   label: string;
   /** Optional badge label shown on the rule row (defaults to "Managed externally"). */
   badge?: string;
+  /**
+   * Optional provider-signalled one-way detach action. When present with
+   * non-empty `label` and `confirmText`, the Rules list offers a detach button
+   * that confirms and sends a form-only trigger PATCH (`{ match: { form: null },
+   * expectedRevision }`) — recorded as a normal trigger update (no mutation
+   * audit yet; ptone/scion#10243); recorded authority unchanged.
+   */
+  detach?: ManagedRuleDetachConfig;
 }
 
 export interface SourceKindRegistration {
@@ -646,6 +661,17 @@ export function getManagedRuleLink(rule: TriggerDefinition): ManagedRuleLink | n
   try {
     const res = reg.manage(rule);
     if (!res || !isSafeAppPath(res.href)) return null;
+    if (res.detach !== undefined) {
+      const hasValidDetach =
+        typeof res.detach.label === 'string' &&
+        res.detach.label.trim() !== '' &&
+        typeof res.detach.confirmText === 'string' &&
+        res.detach.confirmText.trim() !== '';
+      if (!hasValidDetach) {
+        const { detach: _ignored, ...rest } = res;
+        return rest;
+      }
+    }
     return res;
   } catch (err) {
     console.error(`[triggers] manage hook failed for ${kind}:`, err);
