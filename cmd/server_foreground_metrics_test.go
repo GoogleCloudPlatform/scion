@@ -187,3 +187,33 @@ func assertNoDecisionWriterInstruments(t *testing.T, rm *metricdata.ResourceMetr
 		}
 	}
 }
+
+// TestWireHubCoreMetrics_TriggerInstallationRoleFallbackRegistered pins that
+// wireHubCoreMetrics registers the fire-time installation-role fallback
+// observable counter on the Hub's MeterProvider (ptone/scion#9837 O-c / H18).
+func TestWireHubCoreMetrics_TriggerInstallationRoleFallbackRegistered(t *testing.T) {
+	ctx := context.Background()
+	inner := newTestStore(t)
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+
+	srv, err := hub.New(hub.ServerConfig{}, inner)
+	if err != nil {
+		t.Fatalf("hub.New: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = srv.Shutdown(context.Background())
+	})
+
+	wireHubCoreMetrics(srv, mp)
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(ctx, &rm); err != nil {
+		t.Fatalf("collecting metrics: %v", err)
+	}
+	if !metricExported(&rm, "scion.hub.trigger.installation_role_fallback_total") {
+		t.Fatal("expected scion.hub.trigger.installation_role_fallback_total to be exported after wireHubCoreMetrics; is RegisterTriggerInstallationRoleFallbackMetrics still wired?")
+	}
+}

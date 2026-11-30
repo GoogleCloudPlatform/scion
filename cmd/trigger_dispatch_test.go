@@ -1101,7 +1101,7 @@ func TestTriggerUpdate_GithubTokenChangeClearsOnlyNonExplicitAgentRole(t *testin
 
 	const trigID = "11111111-2222-3333-4444-555555555555"
 
-	runCase := func(t *testing.T, existingRole, existingSource string) hubclient.UpdateTriggerRequest {
+	runCaseWithTokens := func(t *testing.T, existingToken, nextToken, existingRole, existingSource string) hubclient.UpdateTriggerRequest {
 		t.Helper()
 		var gotPatch hubclient.UpdateTriggerRequest
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1118,7 +1118,7 @@ func TestTriggerUpdate_GithubTokenChangeClearsOnlyNonExplicitAgentRole(t *testin
 						Type:            "dispatch_agent",
 						Template:        "developer",
 						Task:            "t",
-						GithubToken:     "installation",
+						GithubToken:     existingToken,
 						AgentRole:       existingRole,
 						AgentRoleSource: existingSource,
 					},
@@ -1147,7 +1147,7 @@ func TestTriggerUpdate_GithubTokenChangeClearsOnlyNonExplicitAgentRole(t *testin
 			return &HubContext{Client: client, Endpoint: srv.URL}, "proj-1", ctx, cancel, nil
 		}
 
-		require.NoError(t, triggerUpdateCmd.Flags().Set("github-token", "user_preferred"))
+		require.NoError(t, triggerUpdateCmd.Flags().Set("github-token", nextToken))
 		t.Cleanup(func() {
 			_ = triggerUpdateCmd.Flags().Set("github-token", "")
 			triggerUpdateCmd.Flags().Lookup("github-token").Changed = false
@@ -1156,6 +1156,9 @@ func TestTriggerUpdate_GithubTokenChangeClearsOnlyNonExplicitAgentRole(t *testin
 			require.NoError(t, runTriggerUpdate(triggerUpdateCmd, []string{trigID}))
 		})
 		return gotPatch
+	}
+	runCase := func(t *testing.T, existingRole, existingSource string) hubclient.UpdateTriggerRequest {
+		return runCaseWithTokens(t, "installation", "user_preferred", existingRole, existingSource)
 	}
 
 	t.Run("non_explicit_role_cleared_for_reresolution", func(t *testing.T) {
@@ -1187,5 +1190,13 @@ func TestTriggerUpdate_GithubTokenChangeClearsOnlyNonExplicitAgentRole(t *testin
 		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
 		assert.Equal(t, "readonly", patch.Action.AgentRole,
 			"legacy explicit role with empty agentRoleSource must survive --github-token change")
+	})
+
+	t.Run("unchanged_github_token_keeps_defaulted_role", func(t *testing.T) {
+		patch := runCaseWithTokens(t, "installation", "installation", "baseline", "installation_default")
+		require.NotNil(t, patch.Action)
+		assert.Equal(t, "installation", patch.Action.GithubToken)
+		assert.Equal(t, "baseline", patch.Action.AgentRole,
+			"when --github-token matches the hub-returned effective token, defaulted role must be preserved")
 	})
 }

@@ -271,11 +271,7 @@ func (a *dispatchAgentAction) validateForAuthoring(
 	// otherwise.
 	switch payload.GithubToken {
 	case "":
-		if opts.sourceKind == store.TriggerSourceKindGitHub {
-			payload.GithubToken = DispatchAgentGitHubTokenInstallation
-		} else {
-			payload.GithubToken = DispatchAgentGitHubTokenUserPreferred
-		}
+		payload.GithubToken = resolveEffectiveDispatchGitHubToken("", opts.sourceKind)
 	case DispatchAgentGitHubTokenUserPreferred, DispatchAgentGitHubTokenInstallation:
 	default:
 		return "", &dispatchAgentValidationError{
@@ -473,18 +469,35 @@ func (a *dispatchAgentAction) validateForAuthoring(
 
 	// O1 (§4.6): on PATCH, if the stored role came from a default ladder
 	// (installation_default or ladder), the submitted role echoes that stored
-	// role verbatim, and githubToken changed, treat the role as omitted so it
-	// re-resolves against the new token mode rather than sticking as explicit.
+	// role verbatim, and the effective githubToken changed, treat the role as
+	// omitted so it re-resolves against the new token mode rather than sticking
+	// as explicit. Compare normalized effective tokens so legacy empty-token
+	// rows do not falsely look like a token change on echo/resume (RQ1).
+	prevEffectiveGitHubToken := ""
+	if opts.prevPayload != nil {
+		prevEffectiveGitHubToken = resolveEffectiveDispatchGitHubToken(opts.prevPayload.GithubToken, opts.sourceKind)
+	}
 	if !payload.NoAuth && opts.prevPayload != nil &&
 		(opts.prevPayload.AgentRoleSource == AgentRoleSourceInstallationDefault ||
 			opts.prevPayload.AgentRoleSource == AgentRoleSourceLadder) &&
 		payload.AgentRole == opts.prevPayload.AgentRole &&
-		payload.GithubToken != opts.prevPayload.GithubToken {
+		payload.GithubToken != prevEffectiveGitHubToken {
 		payload.AgentRole = ""
 	}
 
 	// Caller authority, standing, role capping, and UAT-hop ceiling (§5.1, ptone/scion#9837).
+	// O-a: when preserving an unchanged stored role + effective token on PATCH/resume,
+	// pass the stored agentRoleSource so a defaulted role (installation_default/ladder)
+	// is kept without refusal even if live caps were lowered below it (fire caps it per O2).
 	roleOmitted := payload.AgentRole == "" && !payload.NoAuth
+	preservingStoredSource := !roleOmitted && !payload.NoAuth && opts.prevPayload != nil &&
+		opts.prevPayload.AgentRole == payload.AgentRole &&
+		prevEffectiveGitHubToken == payload.GithubToken &&
+		opts.prevPayload.AgentRoleSource != ""
+	authzRoleSource := ""
+	if preservingStoredSource {
+		authzRoleSource = opts.prevPayload.AgentRoleSource
+	}
 	resolvedRole, err := a.srv.validateDispatchAgentAuthoringAuthority(
 		ctx,
 		caller,
@@ -492,6 +505,7 @@ func (a *dispatchAgentAction) validateForAuthoring(
 		AgentRole(payload.AgentRole),
 		payload.NoAuth,
 		payload.GithubToken,
+		authzRoleSource,
 		opts.ceiling,
 		opts.provenance,
 	)
@@ -501,20 +515,20 @@ func (a *dispatchAgentAction) validateForAuthoring(
 
 	// Store the resolved effective role and its source at authoring so later
 	// project/hub default changes cannot re-point existing rules (ptone/scion#9837).
-	payload.AgentRole = string(resolvedRole)
+	// O-a: resume and unrelated edits never rewrite the stored role or source.
 	switch {
 	case roleOmitted:
+		payload.AgentRole = string(resolvedRole)
 		if payload.GithubToken == DispatchAgentGitHubTokenInstallation {
 			payload.AgentRoleSource = AgentRoleSourceInstallationDefault
 		} else {
 			payload.AgentRoleSource = AgentRoleSourceLadder
 		}
-	case !payload.NoAuth && opts.prevPayload != nil &&
-		opts.prevPayload.AgentRole == payload.AgentRole &&
-		opts.prevPayload.GithubToken == payload.GithubToken &&
-		opts.prevPayload.AgentRoleSource != "":
+	case preservingStoredSource:
+		payload.AgentRole = opts.prevPayload.AgentRole
 		payload.AgentRoleSource = opts.prevPayload.AgentRoleSource
 	default:
+		payload.AgentRole = string(resolvedRole)
 		payload.AgentRoleSource = AgentRoleSourceExplicit
 	}
 
@@ -668,6 +682,7 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 	requestedRole AgentRole,
 	noAuth bool,
 	githubToken string,
+	roleSource string,
 	ceiling *store.EffectCeiling,
 	prov *store.AuthorityProvenance,
 ) (AgentRole, error) {
@@ -706,7 +721,7 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 		PrincipalKind: principalKindForIdentity(caller),
 		PrincipalID:   caller.ID(),
 	}
-	preCapRole, roleExplicit, _, _, err := s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, githubToken, "")
+	preCapRole, roleExplicit, _, _, err := s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, githubToken, roleSource)
 	if err != nil {
 		return "", &dispatchAgentValidationError{
 			status:  http.StatusForbidden,
@@ -760,6 +775,84 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 	}
 
 	return effectiveRole, nil
+}
+
+// mutationTypeTriggerAgentRoleChange is emitted whenever a PATCH token switch
+// re-resolves and changes a dispatch_agent action's stored role (ptone/scion#9837 Condition B).
+const mutationTypeTriggerAgentRoleChange = "trigger_agent_role_change"
+
+type triggerAgentRoleChangeAuditSummary struct {
+	TriggerID             string `json:"trigger_id"`
+	ProjectID             string `json:"project_id"`
+	ActionIndex           int    `json:"action_index"`
+	AgentRoleBefore       string `json:"agent_role_before"`
+	AgentRoleAfter        string `json:"agent_role_after"`
+	AgentRoleSourceBefore string `json:"agent_role_source_before"`
+	AgentRoleSourceAfter  string `json:"agent_role_source_after"`
+	Cause                 string `json:"cause"`
+}
+
+func (s *Server) emitTriggerAgentRoleChangeAudits(
+	ctx context.Context,
+	projectID, triggerID string,
+	oldSourceKind string,
+	oldActions []store.TriggerAction,
+	newSourceKind string,
+	newActions []store.TriggerAction,
+) {
+	if s == nil {
+		return
+	}
+	identity := GetIdentityFromContext(ctx)
+	actorKind := principalKindForIdentity(identity)
+	actorID := ""
+	if identity != nil {
+		actorID = identity.ID()
+	}
+	n := len(oldActions)
+	if len(newActions) < n {
+		n = len(newActions)
+	}
+	for i := 0; i < n; i++ {
+		if oldActions[i].Type != store.TriggerActionDispatchAgent || newActions[i].Type != store.TriggerActionDispatchAgent {
+			continue
+		}
+		var prevP, nextP DispatchAgentEventPayload
+		if json.Unmarshal([]byte(oldActions[i].Payload), &prevP) != nil ||
+			json.Unmarshal([]byte(newActions[i].Payload), &nextP) != nil {
+			continue
+		}
+		if prevP.AgentRole == nextP.AgentRole {
+			continue
+		}
+		prevTok := resolveEffectiveDispatchGitHubToken(prevP.GithubToken, oldSourceKind)
+		nextTok := resolveEffectiveDispatchGitHubToken(nextP.GithubToken, newSourceKind)
+		if prevTok == nextTok {
+			continue
+		}
+		if nextP.AgentRoleSource != AgentRoleSourceInstallationDefault && nextP.AgentRoleSource != AgentRoleSourceLadder {
+			continue
+		}
+		summaryBytes, _ := json.Marshal(triggerAgentRoleChangeAuditSummary{
+			TriggerID:             triggerID,
+			ProjectID:             projectID,
+			ActionIndex:           i,
+			AgentRoleBefore:       prevP.AgentRole,
+			AgentRoleAfter:        nextP.AgentRole,
+			AgentRoleSourceBefore: prevP.AgentRoleSource,
+			AgentRoleSourceAfter:  nextP.AgentRoleSource,
+			Cause:                 "token_change",
+		})
+		s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+			MutationType:       mutationTypeTriggerAgentRoleChange,
+			ActorPrincipalKind: actorKind,
+			ActorPrincipalID:   actorID,
+			TargetType:         "trigger",
+			TargetID:           triggerID,
+			CanDelegateResult:  "allow",
+			AfterSummary:       string(summaryBytes),
+		})
+	}
 }
 
 func principalKindForIdentity(identity Identity) string {
@@ -1273,11 +1366,19 @@ func renderTemplateSlot(raw, slot string, vars triggertemplate.Vars, allowed []s
 	return rendered, nil
 }
 
+// resolveEffectiveDispatchGitHubToken normalizes a stored dispatch_agent
+// githubToken value for sourceKind: "" resolves to "installation" for github
+// sources and "user_preferred" otherwise; non-empty values are returned as-is.
+// Every hub comparison or decision on dispatch_agent githubToken uses this
+// single helper so legacy empty-token rows behave identically to normalized rows.
 func resolveEffectiveDispatchGitHubToken(stored, sourceKind string) string {
-	if stored == "" && sourceKind == store.TriggerSourceKindGitHub {
+	if stored != "" {
+		return stored
+	}
+	if sourceKind == store.TriggerSourceKindGitHub {
 		return DispatchAgentGitHubTokenInstallation
 	}
-	return stored
+	return DispatchAgentGitHubTokenUserPreferred
 }
 
 // hasProjectGitHubMintInstallation reports whether project itself has a

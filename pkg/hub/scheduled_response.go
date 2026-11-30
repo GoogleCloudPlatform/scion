@@ -132,6 +132,7 @@ type execRevealer struct {
 	never    bool
 	memo     map[string]bool
 	creators map[string]resolvedScheduleCreator
+	projects map[string]*store.Project
 }
 
 // newExecRevealer returns the revealer of the request in ctx. A revealer

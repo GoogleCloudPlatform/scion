@@ -131,6 +131,7 @@ export interface TriggerActionSpec {
   githubToken?: string;
   agentRole?: string;
   agentRoleSource?: string;
+  effectiveAgentRole?: string;
   reuseMessage?: string;
   untrustedVars?: string[];
   noAuth?: boolean;

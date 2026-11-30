@@ -600,8 +600,8 @@ describe('setActionGitHubToken — agentRoleSource preservation (ptone/scion#983
       agentRole: 'baseline',
       agentRoleSource: 'installation_default',
     };
-    const next = setActionGitHubToken(action, 'installation');
-    expect(next.agentRole).toBe('baseline');
-    expect(next.agentRoleSource).toBe('installation_default');
+    const same = setActionGitHubToken(action, 'installation');
+    expect(same.agentRole).toBe('baseline');
+    expect(same.agentRoleSource).toBe('installation_default');
   });
 });

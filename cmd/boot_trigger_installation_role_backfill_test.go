@@ -105,6 +105,7 @@ func TestTriggerInstallationRoleBackfill_WritesMarkerAndSkipsOnNextBoot(t *testi
 	require.NoError(t, json.Unmarshal([]byte(gotFirst.Actions[0].Payload), &p1))
 	assert.Equal(t, string(hub.AgentRoleBaseline), p1.AgentRole)
 	assert.Equal(t, hub.AgentRoleSourceInstallationDefault, p1.AgentRoleSource)
+	assert.Equal(t, hub.DispatchAgentGitHubTokenInstallation, p1.GithubToken, "backfill must stamp normalized githubToken on legacy empty-token rows")
 	assert.Equal(t, 4, gotFirst.AuthorizationRevision, "backfill must preserve AuthorizationRevision")
 
 	// Add another legacy trigger after the marker is written: a second boot must skip due to marker.

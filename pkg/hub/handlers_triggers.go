@@ -1765,6 +1765,9 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 
 	if changesFutureDispatch {
+		if oldActionsErr == nil {
+			s.emitTriggerAgentRoleChangeAudits(ctx, projectID, triggerID, oldSourceKind, oldActions, tr.SourceKind, tr.Actions)
+		}
 		s.invalidateTriggerRuleCache(projectID, triggerID, int64(prevRevision))
 	}
 
