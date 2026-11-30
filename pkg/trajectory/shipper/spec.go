@@ -573,7 +573,7 @@ func PendingBytesForTrackedChecked(ctx context.Context, homeDir string, spec Har
 		}
 		f, fi, err := openArtifactNoFollow(resolvedHome, rel)
 		if err != nil {
-			if !os.IsNotExist(err) {
+			if !errors.Is(err, os.ErrNotExist) {
 				incomplete = true
 			}
 			continue

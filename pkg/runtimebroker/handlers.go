@@ -3790,13 +3790,28 @@ func (s *Server) deleteAgentFenced(w http.ResponseWriter, r *http.Request, id, p
 				// the Hub does not falsely record phase=stopped (P6.2 O2).
 				stopFailed := false
 				if target.containerID != "" && target.mgr != nil {
-					stopCtx, stopCancel := context.WithTimeout(ctx, 5*time.Second)
-					stopErr := target.mgr.StopTarget(stopCtx, deleteRunRef(target, runID))
-					stopCancel()
-					if stopErr != nil {
-						stopFailed = true
-						s.agentLifecycleLog.Warn("Agent delete held (harvest_not_run): failed to stop container before 409",
-							"agent_id", id, "project_id", agentProjectID, "run_id", runID, "error", stopErr)
+					stopTimeout := 5 * time.Second
+					skipStop := false
+					if fence.set {
+						remaining := fence.notAfter.Sub(s.deleteNow())
+						if remaining <= 0 {
+							skipStop = true
+							stopFailed = true
+							s.agentLifecycleLog.Warn("Agent delete held (harvest_not_run): skipped container stop because notAfter fence already elapsed",
+								"agent_id", id, "project_id", agentProjectID, "run_id", runID)
+						} else if remaining < stopTimeout {
+							stopTimeout = remaining
+						}
+					}
+					if !skipStop {
+						stopCtx, stopCancel := context.WithTimeout(ctx, stopTimeout)
+						stopErr := target.mgr.StopTarget(stopCtx, deleteRunRef(target, runID))
+						stopCancel()
+						if stopErr != nil {
+							stopFailed = true
+							s.agentLifecycleLog.Warn("Agent delete held (harvest_not_run): failed to stop container before 409",
+								"agent_id", id, "project_id", agentProjectID, "run_id", runID, "error", stopErr)
+						}
 					}
 				}
 				s.agentLifecycleLog.Info("Agent delete held: pre_delete harvest did not run under captureHold; files kept intact",
