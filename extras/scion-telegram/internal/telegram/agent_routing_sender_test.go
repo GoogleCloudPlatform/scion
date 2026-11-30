@@ -348,8 +348,8 @@ func TestV2_UnresolvedSender_DefaultAgentReplyIsThrottledPerSender(t *testing.T)
 			b.handleGroupMessage(b.gen, plainGroupMessage(789, "hi"))
 			b.handleGroupMessage(b.gen, botMentionMessage(456, "are you there"))
 
-			assert.Equal(t, []string{sc.want, sc.want, sc.want}, sentTexts(tgSrv),
-				"one reply per sender for unaddressed text; addressing the bot is always answered")
+			assert.Equal(t, []string{sc.want, sc.want}, sentTexts(tgSrv),
+				"one reply per sender per group within the suppression window, including when addressing the bot")
 		})
 	}
 }
@@ -709,4 +709,225 @@ func TestV2_AgentList_WithoutHubClient(t *testing.T) {
 		assert.False(t, delivered)
 		assert.Equal(t, []string{"Couldn't fetch the agent list for this project. Please try again later."}, sentTexts(tgSrv))
 	})
+}
+
+func TestV2_UnresolvedSender_HintsAreThrottledPerSenderAndGroup(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		senderName string
+		kind       string
+	}{
+		{name: "unlinked", senderName: "unlinked", kind: "not_linked"},
+		{name: "stale link", senderName: "link without email", kind: "stale_link"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := unresolvedSenders[tc.senderName]
+			b, tgSrv, hub := newRoutingTestBroker(t)
+			saveTestGroupLink(t, b.store, -200, "proj-1", "my-project", "")
+			saveTestGroupLink(t, b.store, -201, "proj-2", "other-project", "")
+			sc.setup(t, b)
+			if tc.senderName == "link without email" {
+				require.NoError(t, b.store.SaveUserMapping(context.Background(), &TelegramUserMapping{
+					TelegramUserID: "789", ScionUserID: "u-789", LinkedAt: time.Now().UTC(),
+				}))
+			}
+
+			// Several addressed messages from the same sender in the same group
+			// within the suppression window produce a single hint.
+			b.handleGroupMessage(b.gen, botMentionMessage(456, "@unknown1 hello"))
+			b.handleGroupMessage(b.gen, botMentionMessage(456, "@unknown2 hello again"))
+			b.handleGroupMessage(b.gen, replyToBotMessage(456, "still here"))
+			assert.Equal(t, []string{sc.want}, sentTexts(tgSrv), "repeated messages in same group produce one hint")
+
+			// A different sender in the same group still receives their own hint.
+			b.handleGroupMessage(b.gen, botMentionMessage(789, "@unknown1 hi"))
+			assert.Len(t, tgSrv.getSentMessages(), 2, "different sender in same group is not suppressed")
+
+			// The same sender in a different group still receives a hint there.
+			otherGroupMsg := botMentionMessage(456, "@unknown1 hi from other group")
+			otherGroupMsg.Chat.ID = -201
+			b.handleGroupMessage(b.gen, otherGroupMsg)
+			assert.Len(t, tgSrv.getSentMessages(), 3, "same sender in different group is not suppressed")
+
+			// Once the suppression window expires, the original sender in group -200
+			// receives a hint again.
+			key := fmt.Sprintf("%d:%d:unresolved_sender:%s:%d", -200, 0, tc.kind, 456)
+			b.errorCooldownMu.Lock()
+			b.errorCooldown[key] = time.Now().Add(-2 * errorCooldownDuration)
+			b.errorCooldownMu.Unlock()
+
+			b.handleGroupMessage(b.gen, botMentionMessage(456, "@unknown3 after window"))
+			assert.Len(t, tgSrv.getSentMessages(), 4, "expired window allows a new hint")
+			assert.Empty(t, hub.agentCalls(), "unresolved senders never call hub")
+		})
+	}
+}
+
+func TestV2_AgentRefresh_RefusalCachedPerSender(t *testing.T) {
+	b, tgSrv, hub := newRoutingTestBroker(t)
+	saveTestGroupLink(t, b.store, -201, "proj-2", "other-project", "coder")
+	hub.listAgentsErr = forbiddenListAgents()
+	alice := linkTestUser(t, b.store, 456, "alice@example.com")
+	bob := linkTestUser(t, b.store, 789, "bob@example.com")
+	saveStaleAgentCache(t, b.store, alice, "proj-1", "coder")
+
+	delivered := false
+	b.InboundHandler = func(string, *messages.StructuredMessage) { delivered = true }
+
+	// Repeated messages from a refused sender within the cache window make
+	// only a single Hub call.
+	b.handleGroupMessage(b.gen, plainGroupMessage(456, "first"))
+	b.handleGroupMessage(b.gen, plainGroupMessage(456, "second"))
+	b.handleGroupMessage(b.gen, plainGroupMessage(456, "third"))
+
+	assert.False(t, delivered)
+	calls := hub.agentCalls()
+	require.Len(t, calls, 1, "repeated messages within refusal TTL make one Hub call")
+	assert.Equal(t, fakeListAgentsCall{ProjectID: "proj-1", OnBehalfOf: alice}, calls[0])
+	assert.Len(t, tgSrv.getSentMessages(), 1, "refusal reply itself is also throttled")
+
+	// Another sender in the same group is not affected by alice's cached refusal.
+	b.handleGroupMessage(b.gen, plainGroupMessage(789, "hi from bob"))
+	calls = hub.agentCalls()
+	require.Len(t, calls, 2)
+	assert.Equal(t, fakeListAgentsCall{ProjectID: "proj-1", OnBehalfOf: bob}, calls[1])
+
+	// Alice in a different project is cached independently per project.
+	otherGroupMsg := plainGroupMessage(456, "hello proj-2")
+	otherGroupMsg.Chat.ID = -201
+	b.handleGroupMessage(b.gen, otherGroupMsg)
+	calls = hub.agentCalls()
+	require.Len(t, calls, 3)
+	assert.Equal(t, fakeListAgentsCall{ProjectID: "proj-2", OnBehalfOf: alice}, calls[2])
+
+	// Once the refusal cache entry expires, the Hub is queried again.
+	b.agentListRefusalsMu.Lock()
+	key := agentListRefusalKey{telegramUserID: "456", projectID: "proj-1"}
+	entry := b.agentListRefusals[key]
+	entry.recordedAt = time.Now().Add(-2 * agentListRefusalTTL)
+	b.agentListRefusals[key] = entry
+	b.agentListRefusalsMu.Unlock()
+
+	hub.listAgentsErr = nil
+	hub.agents["proj-1"] = []AgentInfo{{Slug: "coder"}}
+	deliveredCh := make(chan string, 1)
+	b.InboundHandler = func(topic string, _ *messages.StructuredMessage) { deliveredCh <- topic }
+
+	b.handleGroupMessage(b.gen, plainGroupMessage(456, "after expiry"))
+	select {
+	case topic := <-deliveredCh:
+		assert.Equal(t, "scion.project.proj-1.agent.coder.messages", topic)
+	case <-time.After(2 * time.Second):
+		t.Fatal("message not routed after refusal cache expired")
+	}
+	assert.Len(t, hub.agentCalls(), 4)
+}
+
+func TestV2_AgentRefresh_RefusalCacheClearedOnLinkChange(t *testing.T) {
+	t.Run("unregister clears cached refusal", func(t *testing.T) {
+		b, _, hub := newRoutingTestBroker(t)
+		hub.listAgentsErr = staleLinkError("on-behalf-of principal not found")
+		linkTestUser(t, b.store, 456, "alice@example.com")
+
+		b.handleGroupMessage(b.gen, plainGroupMessage(456, "first"))
+		b.handleGroupMessage(b.gen, plainGroupMessage(456, "second"))
+		require.Len(t, hub.agentCalls(), 1)
+
+		// Unregistering clears the cached refusal for sender 456.
+		b.gen.registration.HandleUnregister(&TGMessage{
+			MessageID: 20,
+			From:      &TGUser{ID: 456, Username: "alice"},
+			Chat:      TGChat{ID: 456, Type: "private"},
+		})
+
+		// Re-link with the same email (even within the same second) and allow on Hub.
+		linkTestUser(t, b.store, 456, "alice@example.com")
+		hub.listAgentsErr = nil
+		hub.agents["proj-1"] = []AgentInfo{{Slug: "coder"}}
+		delivered := make(chan string, 1)
+		b.InboundHandler = func(topic string, _ *messages.StructuredMessage) { delivered <- topic }
+
+		b.handleGroupMessage(b.gen, plainGroupMessage(456, "after re-link"))
+		select {
+		case topic := <-delivered:
+			assert.Equal(t, "scion.project.proj-1.agent.coder.messages", topic)
+		case <-time.After(2 * time.Second):
+			t.Fatal("message not routed after unregister and re-link")
+		}
+		assert.Len(t, hub.agentCalls(), 2)
+	})
+
+	t.Run("registration completion clears cached refusal", func(t *testing.T) {
+		b, _, hub := newRoutingTestBroker(t)
+		hub.listAgentsErr = forbiddenListAgents()
+		linkTestUser(t, b.store, 456, "old@example.com")
+
+		b.handleGroupMessage(b.gen, plainGroupMessage(456, "first"))
+		b.handleGroupMessage(b.gen, plainGroupMessage(456, "second"))
+		require.Len(t, hub.agentCalls(), 1)
+
+		// Completing registration for sender 456 clears the cached refusal.
+		b.gen.registration.completeRegistration(
+			&TGMessage{From: &TGUser{ID: 456, Username: "alice"}},
+			&pendingLinkReg{TelegramUserID: "456", ChatID: 456},
+			&linkingStatusResponse{
+				Status: "confirmed",
+				User:   &linkingUser{ID: "u-new", Email: "new@example.com"},
+			},
+		)
+
+		hub.listAgentsErr = nil
+		hub.agents["proj-1"] = []AgentInfo{{Slug: "coder"}}
+		delivered := make(chan string, 1)
+		b.InboundHandler = func(topic string, _ *messages.StructuredMessage) { delivered <- topic }
+
+		b.handleGroupMessage(b.gen, plainGroupMessage(456, "after new registration"))
+		select {
+		case topic := <-delivered:
+			assert.Equal(t, "scion.project.proj-1.agent.coder.messages", topic)
+		case <-time.After(2 * time.Second):
+			t.Fatal("message not routed after registration completion")
+		}
+		calls := hub.agentCalls()
+		require.Len(t, calls, 2)
+		assert.Equal(t, "user:new@example.com", calls[1].OnBehalfOf)
+	})
+
+	t.Run("direct store mapping change bypasses stale refusal", func(t *testing.T) {
+		b, _, hub := newRoutingTestBroker(t)
+		hub.listAgentsErr = forbiddenListAgents()
+		linkTestUser(t, b.store, 456, "old@example.com")
+
+		b.handleGroupMessage(b.gen, plainGroupMessage(456, "first"))
+		require.Len(t, hub.agentCalls(), 1)
+
+		// Link changes directly in the store (e.g. another replica).
+		linkTestUser(t, b.store, 456, "new@example.com")
+		hub.listAgentsErr = nil
+		hub.agents["proj-1"] = []AgentInfo{{Slug: "coder"}}
+		delivered := make(chan string, 1)
+		b.InboundHandler = func(topic string, _ *messages.StructuredMessage) { delivered <- topic }
+
+		b.handleGroupMessage(b.gen, plainGroupMessage(456, "after store link change"))
+		select {
+		case topic := <-delivered:
+			assert.Equal(t, "scion.project.proj-1.agent.coder.messages", topic)
+		case <-time.After(2 * time.Second):
+			t.Fatal("message not routed after store mapping change")
+		}
+		calls := hub.agentCalls()
+		require.Len(t, calls, 2)
+		assert.Equal(t, "user:new@example.com", calls[1].OnBehalfOf)
+	})
+}
+
+func TestV2_AgentRefresh_TransientErrorNotCachedAsRefusal(t *testing.T) {
+	b, _, hub := newRoutingTestBroker(t)
+	hub.listAgentsErr = errors.New("list agents returned status 500")
+	linkTestUser(t, b.store, 456, "alice@example.com")
+
+	b.handleGroupMessage(b.gen, plainGroupMessage(456, "first"))
+	b.handleGroupMessage(b.gen, plainGroupMessage(456, "second"))
+
+	assert.Len(t, hub.agentCalls(), 2, "non-403 errors are not cached in the refusal cache")
 }

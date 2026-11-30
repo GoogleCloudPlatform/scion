@@ -137,6 +137,12 @@ type TelegramBrokerV2 struct {
 	userProjects      map[string]userProjectsEntry
 	userProjectsMu    sync.Mutex
 	userProjectsGroup singleflight.Group
+
+	// agentListRefusals caches, per sender and project, a recent hub refusal
+	// (403) of an agent-list request so repeated group messages from a
+	// refused sender do not repeat the hub call on every message.
+	agentListRefusals   map[agentListRefusalKey]agentListRefusalEntry
+	agentListRefusalsMu sync.Mutex
 }
 
 // configGen is one successful configuration. Handlers hold the generation
@@ -635,6 +641,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	b.gen.commands = NewCommandHandler(b.store, b.api, b.hubClient, bot.Username, b.log)
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
 	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
+	b.gen.registration.onLinkChange = b.clearAgentListRefusals
 
 	// Handle v1 migration: import chat routes as group links.
 	if routesJSON, ok := config["v1_chat_routes"]; ok && routesJSON != "" {
@@ -3152,12 +3159,118 @@ type senderLink struct {
 	err error
 }
 
+// agentListRefusalTTL bounds how long a per-sender hub refusal (403) of an
+// agent-list request is cached, avoiding repeated refused hub calls on every
+// group message when the sender has no fresh agent cache.
+const agentListRefusalTTL = time.Minute
+
+type agentListRefusalKey struct {
+	telegramUserID string
+	projectID      string
+}
+
+type agentListRefusalEntry struct {
+	err        error
+	principal  string
+	linkedAt   time.Time
+	recordedAt time.Time
+}
+
 // email returns the sender's linked Scion email, or "" when unknown.
 func (l *senderLink) email() string {
 	if l == nil || l.mapping == nil {
 		return ""
 	}
 	return l.mapping.ScionEmail
+}
+
+// telegramUserID returns the sender's Telegram user ID string, or "" when unknown.
+func (l *senderLink) telegramUserID() string {
+	if l == nil || l.mapping == nil {
+		return ""
+	}
+	return l.mapping.TelegramUserID
+}
+
+// linkedAt returns when the sender's current link was recorded, or the zero
+// time when unknown.
+func (l *senderLink) linkedAt() time.Time {
+	if l == nil || l.mapping == nil {
+		return time.Time{}
+	}
+	return l.mapping.LinkedAt
+}
+
+func agentListRefusalCacheKey(projectID string, link *senderLink) agentListRefusalKey {
+	senderID := link.telegramUserID()
+	if senderID == "" {
+		senderID = link.principal
+	}
+	return agentListRefusalKey{
+		telegramUserID: senderID,
+		projectID:      projectID,
+	}
+}
+
+func (b *TelegramBrokerV2) cachedAgentListRefusal(projectID string, link *senderLink) (error, bool) {
+	key := agentListRefusalCacheKey(projectID, link)
+	b.agentListRefusalsMu.Lock()
+	defer b.agentListRefusalsMu.Unlock()
+	e, ok := b.agentListRefusals[key]
+	if !ok {
+		return nil, false
+	}
+	if time.Since(e.recordedAt) >= agentListRefusalTTL ||
+		e.principal != link.principal ||
+		!e.linkedAt.Equal(link.linkedAt()) {
+		delete(b.agentListRefusals, key)
+		return nil, false
+	}
+	return e.err, true
+}
+
+func (b *TelegramBrokerV2) cacheAgentListRefusal(projectID string, link *senderLink, err error) {
+	key := agentListRefusalCacheKey(projectID, link)
+	now := time.Now()
+	b.agentListRefusalsMu.Lock()
+	defer b.agentListRefusalsMu.Unlock()
+	if b.agentListRefusals == nil {
+		b.agentListRefusals = make(map[agentListRefusalKey]agentListRefusalEntry)
+	}
+	for k, e := range b.agentListRefusals {
+		if now.Sub(e.recordedAt) >= agentListRefusalTTL {
+			delete(b.agentListRefusals, k)
+		}
+	}
+	b.agentListRefusals[key] = agentListRefusalEntry{
+		err:        err,
+		principal:  link.principal,
+		linkedAt:   link.linkedAt(),
+		recordedAt: now,
+	}
+}
+
+func (b *TelegramBrokerV2) clearAgentListRefusalForProject(projectID string, link *senderLink) {
+	key := agentListRefusalCacheKey(projectID, link)
+	b.agentListRefusalsMu.Lock()
+	delete(b.agentListRefusals, key)
+	b.agentListRefusalsMu.Unlock()
+}
+
+// clearAgentListRefusals drops all cached agent-list refusals for a Telegram
+// user so a link change (register, re-link, or unregister) takes effect
+// immediately.
+func (b *TelegramBrokerV2) clearAgentListRefusals(telegramUserID string) {
+	if telegramUserID == "" {
+		return
+	}
+	b.agentListRefusalsMu.Lock()
+	for k := range b.agentListRefusals {
+		if k.telegramUserID == telegramUserID {
+			delete(b.agentListRefusals, k)
+		}
+	}
+	b.agentListRefusalsMu.Unlock()
 }
 
 // lookupSender looks up the sender's link mapping and the principal to act
@@ -3205,9 +3318,16 @@ func (b *TelegramBrokerV2) getProjectAgents(ctx context.Context, projectID strin
 		return nil, errHubNotConfigured
 	}
 
+	if refusalErr, ok := b.cachedAgentListRefusal(projectID, link); ok {
+		return nil, refusalErr
+	}
+
 	agents, err := b.hubClient.ListAgents(ctx, projectID, link.principal)
 	if err != nil {
 		b.log.Warn("Failed to refresh agent list from hub", "project_id", projectID, "error", err)
+		if isForbiddenHubError(err) {
+			b.cacheAgentListRefusal(projectID, link, err)
+		}
 		// A stale cache covers an unavailable hub, not a denial: when the
 		// sender is denied (or their link is no longer accepted) the error
 		// is returned so they are told why and nothing is delivered.
@@ -3216,6 +3336,8 @@ func (b *TelegramBrokerV2) getProjectAgents(ctx context.Context, projectID strin
 		}
 		return nil, err
 	}
+
+	b.clearAgentListRefusalForProject(projectID, link)
 
 	saveErr := b.store.SaveProjectAgents(ctx, &ProjectAgents{
 		User:        link.principal,
@@ -3235,30 +3357,27 @@ func (b *TelegramBrokerV2) getProjectAgents(ctx context.Context, projectID strin
 // failure). Nothing derived from the agent cache is used. A sender who
 // addresses the bot is told what to do. A sender with a link that needs
 // re-registering, or whose link could not be read, is also told when the
-// message would go to the default agent. Other messages are ignored.
+// message would go to the default agent. Replies are throttled per sender
+// and group using the same suppression window as hub refusals. Other
+// messages are ignored.
 func (b *TelegramBrokerV2) replyUnresolvedSender(ctx context.Context, api *TelegramAPIClient, tgMsg *TGMessage, botUsername, effectiveDefault string, lookupErr error) {
 	addressed := isBotMentioned(tgMsg, botUsername) || b.isReplyToBot(tgMsg)
-	text, kind := registerHint, ""
+	text, kind, replyToDefault := registerHint, "not_linked", false
 	switch {
 	case errors.Is(lookupErr, errSenderLinkStale):
-		text, kind = staleLinkText, "stale_link"
+		text, kind, replyToDefault = staleLinkText, "stale_link", true
 	case errors.Is(lookupErr, errSenderLookupFailed):
-		text, kind = "Something went wrong. Please try again.", "lookup_failed"
+		text, kind, replyToDefault = "Something went wrong. Please try again.", "lookup_failed", true
 	}
-	if !addressed {
-		// A message that would go to the default agent is answered for a
-		// link that needs attention, at most once per suppression window
-		// per sender.
-		if kind == "" || !defaultAgentApplies(tgMsg, botUsername, effectiveDefault) {
-			return
-		}
-		key := "unresolved_sender:" + kind
-		if tgMsg.From != nil {
-			key += ":" + strconv.FormatInt(tgMsg.From.ID, 10)
-		}
-		if b.shouldSuppressError(tgMsg.Chat.ID, int(tgMsg.MessageThreadID), key) {
-			return
-		}
+	if !addressed && (!replyToDefault || !defaultAgentApplies(tgMsg, botUsername, effectiveDefault)) {
+		return
+	}
+	key := "unresolved_sender:" + kind
+	if tgMsg.From != nil {
+		key += ":" + strconv.FormatInt(tgMsg.From.ID, 10)
+	}
+	if b.shouldSuppressError(tgMsg.Chat.ID, int(tgMsg.MessageThreadID), key) {
+		return
 	}
 	api.SendMessage(ctx, tgMsg.Chat.ID, text, "") //nolint:errcheck
 }
