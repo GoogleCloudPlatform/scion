@@ -211,7 +211,7 @@ func buildEventPoolConfig(dsn string, maxConns int) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parsing postgres event dsn: %w", err)
 	}
-	applyEventPoolKeepalives(poolCfg)
+	applyEventPoolKeepalives(poolCfg, dsn)
 	if maxConns <= 0 {
 		maxConns = config.DefaultPostgresEventPoolMaxConns
 	}
@@ -879,26 +879,61 @@ func (p *PostgresEventPublisher) sleep(d time.Duration) bool {
 	}
 }
 
-// eventConnectTimeout bounds a single connection attempt for the event pool and
-// listener, so a network black-hole surfaces as a retryable error instead of a
-// hang.
-const eventConnectTimeout = 10 * time.Second
+const (
+	// eventConnectTimeout bounds a single connection attempt for the event pool and
+	// listener, so a network black-hole surfaces as a retryable error instead of a
+	// hang.
+	eventConnectTimeout = 10 * time.Second
+
+	// defaultEventPoolMaxConnIdleTime recycles idle event and command-bus pool
+	// connections well before CloudSQL's ~10m idle timeout.
+	defaultEventPoolMaxConnIdleTime = 5 * time.Minute
+
+	// defaultEventPoolMaxConnLifetime bounds total connection age for the event
+	// and command-bus pools.
+	defaultEventPoolMaxConnLifetime = 30 * time.Minute
+)
 
 // applyEventPoolKeepalives attaches TCP keepalive GUCs and a connect timeout to
 // the event pool's per-connection config, and bounds idle/total connection age.
 // CloudSQL (and NAT gateways) silently drop idle connections; keepalives let the
 // kernel detect a dead peer and the idle/lifetime caps recycle connections before
 // the remote does, so the listener and publishers don't stall on a dead socket.
-func applyEventPoolKeepalives(cfg *pgxpool.Config) {
+//
+// Explicit DSN parameters (pool_max_conn_idle_time, pool_max_conn_lifetime) take
+// precedence over the defaults above. Because pgxpool.ParseConfig always fills
+// those fields with pgx's own defaults (30m idle / 1h lifetime) when omitted, we
+// inspect the parsed DSN via pgx.ParseConfig (which preserves pool_* keys in
+// RuntimeParams) to distinguish explicit DSN settings from pgx defaults.
+func applyEventPoolKeepalives(cfg *pgxpool.Config, dsn string) {
+	if cfg == nil {
+		return
+	}
 	applyConnKeepalives(cfg.ConnConfig)
-	// Recycle idle event-pool connections well before CloudSQL's ~10m idle
-	// timeout, and bound total connection age.
-	if cfg.MaxConnIdleTime == 0 {
-		cfg.MaxConnIdleTime = 5 * time.Minute
+	hasIdleTime, hasLifetime := dsnExplicitPoolLifetimes(dsn)
+	if !hasIdleTime {
+		cfg.MaxConnIdleTime = defaultEventPoolMaxConnIdleTime
 	}
-	if cfg.MaxConnLifetime == 0 {
-		cfg.MaxConnLifetime = 30 * time.Minute
+	if !hasLifetime {
+		cfg.MaxConnLifetime = defaultEventPoolMaxConnLifetime
 	}
+}
+
+// dsnExplicitPoolLifetimes reports whether dsn explicitly sets
+// pool_max_conn_idle_time or pool_max_conn_lifetime. It uses pgx.ParseConfig
+// so URL query parameters and keyword/value pairs are parsed with the exact
+// same rules as pgxpool.ParseConfig without stripping pool_* keys.
+func dsnExplicitPoolLifetimes(dsn string) (hasIdleTime, hasLifetime bool) {
+	if dsn == "" {
+		return false, false
+	}
+	cc, err := pgx.ParseConfig(dsn)
+	if err != nil || cc == nil {
+		return false, false
+	}
+	_, hasIdleTime = cc.RuntimeParams["pool_max_conn_idle_time"]
+	_, hasLifetime = cc.RuntimeParams["pool_max_conn_lifetime"]
+	return hasIdleTime, hasLifetime
 }
 
 // applyConnKeepalives sets the connect timeout and server-side TCP keepalive GUCs

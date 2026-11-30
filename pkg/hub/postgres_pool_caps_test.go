@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -73,6 +74,86 @@ func TestBuildCommandBusPoolConfig_MaxConns(t *testing.T) {
 		assert.Equal(t, 3, o.maxConns)
 		assert.Equal(t, 3, ResolveCommandBusMaxConns(WithCommandBusMaxConns(3)))
 		assert.Equal(t, config.DefaultPostgresCommandBusMaxConns, ResolveCommandBusMaxConns())
+	})
+}
+
+func TestBuildEventPoolConfig_Keepalives(t *testing.T) {
+	t.Run("applies default idle time and lifetime when DSN omits them", func(t *testing.T) {
+		cfg, err := buildEventPoolConfig("postgres://user:pass@localhost:5432/scion?sslmode=disable", 0)
+		require.NoError(t, err)
+		assert.Equal(t, 5*time.Minute, cfg.MaxConnIdleTime)
+		assert.Equal(t, 30*time.Minute, cfg.MaxConnLifetime)
+		assert.Equal(t, eventConnectTimeout, cfg.ConnConfig.ConnectTimeout)
+		assert.Equal(t, "60", cfg.ConnConfig.RuntimeParams["tcp_keepalives_idle"])
+		assert.Equal(t, "15", cfg.ConnConfig.RuntimeParams["tcp_keepalives_interval"])
+		assert.Equal(t, "4", cfg.ConnConfig.RuntimeParams["tcp_keepalives_count"])
+	})
+
+	t.Run("preserves explicit URL DSN idle time and lifetime", func(t *testing.T) {
+		dsn := "postgres://user:pass@localhost:5432/scion?sslmode=disable&pool_max_conn_idle_time=2m&pool_max_conn_lifetime=15m"
+		cfg, err := buildEventPoolConfig(dsn, 0)
+		require.NoError(t, err)
+		assert.Equal(t, 2*time.Minute, cfg.MaxConnIdleTime)
+		assert.Equal(t, 15*time.Minute, cfg.MaxConnLifetime)
+	})
+
+	t.Run("preserves explicit URL DSN values that match pgx defaults", func(t *testing.T) {
+		dsn := "postgres://user:pass@localhost:5432/scion?sslmode=disable&pool_max_conn_idle_time=30m&pool_max_conn_lifetime=1h"
+		cfg, err := buildEventPoolConfig(dsn, 0)
+		require.NoError(t, err)
+		assert.Equal(t, 30*time.Minute, cfg.MaxConnIdleTime)
+		assert.Equal(t, time.Hour, cfg.MaxConnLifetime)
+	})
+
+	t.Run("preserves explicit zero durations in DSN", func(t *testing.T) {
+		dsn := "postgres://user:pass@localhost:5432/scion?sslmode=disable&pool_max_conn_idle_time=0s&pool_max_conn_lifetime=0s"
+		cfg, err := buildEventPoolConfig(dsn, 0)
+		require.NoError(t, err)
+		assert.Equal(t, time.Duration(0), cfg.MaxConnIdleTime)
+		assert.Equal(t, time.Duration(0), cfg.MaxConnLifetime)
+	})
+
+	t.Run("preserves explicit keyword/value DSN idle time while defaulting lifetime", func(t *testing.T) {
+		dsn := "host=localhost port=5432 dbname=scion sslmode=disable pool_max_conn_idle_time=90s"
+		cfg, err := buildEventPoolConfig(dsn, 0)
+		require.NoError(t, err)
+		assert.Equal(t, 90*time.Second, cfg.MaxConnIdleTime)
+		assert.Equal(t, 30*time.Minute, cfg.MaxConnLifetime)
+	})
+
+	t.Run("preserves explicit keyword/value DSN lifetime while defaulting idle time", func(t *testing.T) {
+		dsn := "host=localhost port=5432 dbname=scion sslmode=disable pool_max_conn_lifetime=20m"
+		cfg, err := buildEventPoolConfig(dsn, 0)
+		require.NoError(t, err)
+		assert.Equal(t, 5*time.Minute, cfg.MaxConnIdleTime)
+		assert.Equal(t, 20*time.Minute, cfg.MaxConnLifetime)
+	})
+
+	t.Run("preserves explicit DSN connect_timeout and tcp_keepalives", func(t *testing.T) {
+		dsn := "postgres://user:pass@localhost:5432/scion?sslmode=disable&connect_timeout=3&tcp_keepalives_idle=30"
+		cfg, err := buildEventPoolConfig(dsn, 0)
+		require.NoError(t, err)
+		assert.Equal(t, 3*time.Second, cfg.ConnConfig.ConnectTimeout)
+		assert.Equal(t, "30", cfg.ConnConfig.RuntimeParams["tcp_keepalives_idle"])
+		assert.Equal(t, "15", cfg.ConnConfig.RuntimeParams["tcp_keepalives_interval"])
+		assert.Equal(t, "4", cfg.ConnConfig.RuntimeParams["tcp_keepalives_count"])
+	})
+}
+
+func TestBuildCommandBusPoolConfig_Keepalives(t *testing.T) {
+	t.Run("applies default idle time and lifetime when DSN omits them", func(t *testing.T) {
+		cfg, err := buildCommandBusPoolConfig("postgres://user:pass@localhost:5432/scion?sslmode=disable", 0)
+		require.NoError(t, err)
+		assert.Equal(t, 5*time.Minute, cfg.MaxConnIdleTime)
+		assert.Equal(t, 30*time.Minute, cfg.MaxConnLifetime)
+	})
+
+	t.Run("preserves explicit DSN idle time and lifetime", func(t *testing.T) {
+		dsn := "postgres://user:pass@localhost:5432/scion?sslmode=disable&pool_max_conn_idle_time=3m&pool_max_conn_lifetime=45m"
+		cfg, err := buildCommandBusPoolConfig(dsn, 0)
+		require.NoError(t, err)
+		assert.Equal(t, 3*time.Minute, cfg.MaxConnIdleTime)
+		assert.Equal(t, 45*time.Minute, cfg.MaxConnLifetime)
 	})
 }
 
