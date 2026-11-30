@@ -47,7 +47,7 @@ func agentLabelsUpdateResource(a *store.Agent) Resource {
 // creatorLabelEditHolds reports whether caller is the direct creator of the
 // target agent of resource, in caller's project, for a label merge update.
 //
-// Every fact about the target comes from resource.labelEditTarget, the
+// Every fact about the target comes from resource.LabelEditTarget(), the
 // handler's stored record: target.CreatedBy is written once at create from
 // the creator's authenticated identity and is immutable in the schema.
 // Self-edits, grandparents, siblings, parents, cross-project targets, and

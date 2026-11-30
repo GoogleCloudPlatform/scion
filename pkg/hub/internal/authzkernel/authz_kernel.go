@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package authzkernel
 
 import (
 	"slices"
@@ -86,7 +86,7 @@ type RolePermissions struct {
 	System bool
 
 	// sortedPerms caches sortedKeys(Permissions) at construction time so
-	// evaluateBinding does not allocate and sort a fresh slice on every
+	// EvaluateBinding does not allocate and sort a fresh slice on every
 	// binding evaluation. Clipped and read-only after NewRolePermissions.
 	sortedPerms []string
 }
@@ -260,7 +260,7 @@ func Evaluate(req KernelRequest) KernelDecision {
 
 	for i := range req.CandidateBindings {
 		cb := &req.CandidateBindings[i]
-		prov := evaluateBinding(req, cb)
+		prov := EvaluateBinding(req, cb)
 
 		if prov.Contributed {
 			grantingBindings = append(grantingBindings, prov)
@@ -346,10 +346,10 @@ func Evaluate(req KernelRequest) KernelDecision {
 	}
 }
 
-// evaluateBinding checks whether a single candidate binding contributes to
+// EvaluateBinding checks whether a single candidate binding contributes to
 // the effective permission set. It checks principal closure membership,
 // activation conditions, scope containment, and role permission content.
-func evaluateBinding(req KernelRequest, cb *CandidateBinding) GrantProvenance {
+func EvaluateBinding(req KernelRequest, cb *CandidateBinding) GrantProvenance {
 	role := req.RoleDefinitions[cb.RoleDefinitionID]
 
 	// O2: Build typed composite key (type:id) early to prevent collisions
@@ -399,7 +399,7 @@ func evaluateBinding(req KernelRequest, cb *CandidateBinding) GrantProvenance {
 	}
 
 	// Check 3: Activation conditions (notBefore / expiresAt).
-	activation := evaluateActivation(cb, req.Now)
+	activation := EvaluateActivation(cb, req.Now)
 	prov.ActivationResult = activation
 	if !activation.Active {
 		if activation.FailClosedReason != "" {
@@ -439,8 +439,8 @@ func evaluateBinding(req KernelRequest, cb *CandidateBinding) GrantProvenance {
 	return prov
 }
 
-// evaluateActivation checks a binding's time-based activation conditions.
-func evaluateActivation(cb *CandidateBinding, now time.Time) ActivationResult {
+// EvaluateActivation checks a binding's time-based activation conditions.
+func EvaluateActivation(cb *CandidateBinding, now time.Time) ActivationResult {
 	result := ActivationResult{
 		NotBefore: cb.NotBefore,
 		ExpiresAt: cb.ExpiresAt,

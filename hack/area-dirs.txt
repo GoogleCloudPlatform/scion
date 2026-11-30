@@ -13,6 +13,8 @@
 # hack/check-scan-coverage.sh (shell). Each move PR adds its directory here
 # and to guardScanSubdirs (pkg/hub/ast_test_helpers_test.go) in the same PR.
 
+# Authorization kernel and vocabulary, moved out of package hub.
+area        internal/authzkernel
 # Health and maintenance operations, moved out of package hub.
 area        maintenance
 # OIDC signing keys and discovery, moved out of package hub.
