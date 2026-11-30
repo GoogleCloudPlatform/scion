@@ -397,6 +397,68 @@ func TestRenderDeliveryTextWithLookup_NilMsg(t *testing.T) {
 	}
 }
 
+func TestRenderDeliveryText_FirstDeliveryPreamble(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	baseMsg := &messages.StructuredMessage{
+		Version:   messages.Version,
+		Timestamp: now.Format(time.RFC3339),
+		Sender:    "user:alice",
+		Recipient: "agent:bot",
+		Msg:       "Hello agent",
+		Type:      messages.TypeInstruction,
+	}
+
+	t.Run("first delivery prepends preamble before intro and envelope", func(t *testing.T) {
+		result := RenderDeliveryText(RenderDeliveryInput{
+			MessageID:     "msg-first-1",
+			Msg:           baseMsg,
+			CreatedAt:     now,
+			FirstDelivery: true,
+		})
+		wantPrefix := messages.FirstDeliveryPreamble + "\n\n" + messages.DeliveryIntro + "\n\n" + beginDelimiter + "\n"
+		if !strings.HasPrefix(result, wantPrefix) {
+			t.Fatalf("first delivery does not start with preamble + intro + delimiter:\ngot:\n%s\nwant prefix:\n%s", result, wantPrefix)
+		}
+		if !strings.Contains(messages.FirstDeliveryPreamble, "scion-messaging") {
+			t.Errorf("FirstDeliveryPreamble must reference scion-messaging skill, got %q", messages.FirstDeliveryPreamble)
+		}
+		env := extractDeliveryEnvelope(t, result)
+		if env.Msg != "Hello agent" {
+			t.Errorf("env.Msg = %q, want %q", env.Msg, "Hello agent")
+		}
+	})
+
+	t.Run("subsequent delivery omits preamble", func(t *testing.T) {
+		result := RenderDeliveryText(RenderDeliveryInput{
+			MessageID:     "msg-second-1",
+			Msg:           baseMsg,
+			CreatedAt:     now,
+			FirstDelivery: false,
+		})
+		if strings.Contains(result, messages.FirstDeliveryPreamble) {
+			t.Fatalf("subsequent delivery must omit FirstDeliveryPreamble, got:\n%s", result)
+		}
+		wantPrefix := messages.DeliveryIntro + "\n\n" + beginDelimiter + "\n"
+		if !strings.HasPrefix(result, wantPrefix) {
+			t.Fatalf("subsequent delivery does not start with DeliveryIntro:\ngot:\n%s\nwant prefix:\n%s", result, wantPrefix)
+		}
+	})
+
+	t.Run("plain delivery bypasses preamble even when FirstDelivery is true", func(t *testing.T) {
+		plainMsg := *baseMsg
+		plainMsg.Plain = true
+		result := RenderDeliveryText(RenderDeliveryInput{
+			MessageID:     "msg-plain-1",
+			Msg:           &plainMsg,
+			CreatedAt:     now,
+			FirstDelivery: true,
+		})
+		if result != "Hello agent" {
+			t.Errorf("plain first delivery = %q, want %q", result, "Hello agent")
+		}
+	})
+}
+
 // ---------- Helpers (render_delivery_test only) ----------
 
 // extractDeliveryEnvelope parses a DeliveryEnvelope from the render output.

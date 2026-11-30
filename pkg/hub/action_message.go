@@ -574,10 +574,11 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		dispatchCtx = withDispatchMessageID(retryCtx, storeMsg.ID)
 	}
 	structuredMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-		MessageID:  renderMessageID,
-		ConvResult: nil,
-		Msg:        structuredMsg,
-		CreatedAt:  renderCreatedAt,
+		MessageID:     renderMessageID,
+		ConvResult:    nil,
+		Msg:           structuredMsg,
+		CreatedAt:     renderCreatedAt,
+		FirstDelivery: isFirstDeliveryForAgent(retryCtx, s.store, agent, renderMessageID),
 	})
 
 	if _, err := s.holdOrDispatch(dispatchCtx, agent, holdMsgID, storeMsg, func() error {

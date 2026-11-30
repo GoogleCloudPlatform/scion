@@ -575,11 +575,12 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 	// be nil for broadcasts or when resolution was skipped — the renderer
 	// correctly omits the conversation key (honest absence per §4.3).
 	renderInput := messaging.RenderDeliveryInput{
-		MessageID:  brokerInboundMsgID,
-		ConvResult: effectiveConv,
-		Msg:        req.Message,
-		CreatedAt:  now,
-		Plan:       req.Message.AttachmentPlan,
+		MessageID:     brokerInboundMsgID,
+		ConvResult:    effectiveConv,
+		Msg:           req.Message,
+		CreatedAt:     now,
+		Plan:          req.Message.AttachmentPlan,
+		FirstDelivery: isFirstDeliveryForAgent(r.Context(), s.store, agent, brokerInboundMsgID),
 	}
 	// Additive mention routing: read co-addressees from broker metadata
 	// so the delivery envelope includes the "to" field listing all

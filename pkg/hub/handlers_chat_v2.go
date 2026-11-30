@@ -2342,12 +2342,13 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// primary once, before any render (ptone/scion#4596).
 	s.applyAttachmentPlan(ctx, primaryAgent, msg)
 	renderInput := messaging.RenderDeliveryInput{
-		MessageID:  storeMsg.ID,
-		ConvResult: chatV2ConvResult,
-		Msg:        msg,
-		CreatedAt:  storeMsg.CreatedAt,
-		ReplyToID:  replyToID,
-		Plan:       msg.AttachmentPlan,
+		MessageID:     storeMsg.ID,
+		ConvResult:    chatV2ConvResult,
+		Msg:           msg,
+		CreatedAt:     storeMsg.CreatedAt,
+		ReplyToID:     replyToID,
+		Plan:          msg.AttachmentPlan,
+		FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, primaryAgent, storeMsg.ID),
 	}
 	if len(agents) > 1 {
 		renderInput.CoAddressees = groupCoAddressees(agents)
@@ -2632,14 +2633,15 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			s.applyAttachmentPlan(ctx, mentionAgent, mentionMsg)
 			if mentionPersisted {
 				mentionMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-					MessageID:    mentionStoreMsg.ID,
-					ConvResult:   mentionConvResult,
-					Msg:          mentionMsg,
-					CreatedAt:    mentionStoreMsg.CreatedAt,
-					IsMention:    true,
-					CoAddressees: groupCoAddressees(agents),
-					ReplyToID:    replyToID,
-					Plan:         mentionMsg.AttachmentPlan,
+					MessageID:     mentionStoreMsg.ID,
+					ConvResult:    mentionConvResult,
+					Msg:           mentionMsg,
+					CreatedAt:     mentionStoreMsg.CreatedAt,
+					IsMention:     true,
+					CoAddressees:  groupCoAddressees(agents),
+					ReplyToID:     replyToID,
+					Plan:          mentionMsg.AttachmentPlan,
+					FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, mentionAgent, mentionStoreMsg.ID),
 				})
 			}
 

@@ -916,6 +916,55 @@ func TestFormatNewDelivery_ExternalPayloadPromptInjectionFraming(t *testing.T) {
 	})
 }
 
+// ---------- First-delivery preamble ----------
+
+func TestFormatNewDelivery_FirstDeliveryPreamble(t *testing.T) {
+	msg := &Message{
+		ID:        "msg-first-preamble",
+		From:      PrincipalRef("user:alice"),
+		Kind:      KindText,
+		Body:      "Welcome!",
+		CreatedAt: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC),
+	}
+
+	first := FormatNewDelivery(msg, nil, nil, DeliveryOptions{FirstDelivery: true}, false, false)
+	wantFirst := messages.FirstDeliveryPreamble + "\n\n" + messages.DeliveryIntro + "\n\n" + beginDelimiter + "\n"
+	if !strings.HasPrefix(first, wantFirst) {
+		t.Fatalf("first delivery prefix mismatch:\ngot:\n%s\nwant prefix:\n%s", first, wantFirst)
+	}
+	env := extractEnvelope(t, first)
+	if env.Msg != "Welcome!" {
+		t.Errorf("env.Msg = %q, want %q", env.Msg, "Welcome!")
+	}
+
+	second := FormatNewDelivery(msg, nil, nil, DeliveryOptions{FirstDelivery: false}, false, false)
+	if strings.Contains(second, messages.FirstDeliveryPreamble) {
+		t.Fatalf("non-first delivery must omit FirstDeliveryPreamble:\n%s", second)
+	}
+	wantSecond := messages.DeliveryIntro + "\n\n" + beginDelimiter + "\n"
+	if !strings.HasPrefix(second, wantSecond) {
+		t.Fatalf("non-first delivery prefix mismatch:\ngot:\n%s\nwant prefix:\n%s", second, wantSecond)
+	}
+
+	// Event with external payload keeps preamble, intro, and external payload note.
+	eventMsg := &Message{
+		ID:   "msg-first-event",
+		From: PrincipalRef("system:trigger"),
+		Kind: KindEvent,
+		Event: &EventBody{
+			Type:     EventTriggerFired,
+			External: NewExternalPayload("scion-v1", []byte(`{"ok":true}`)),
+		},
+		Body:      "Triggered",
+		CreatedAt: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC),
+	}
+	firstEvent := FormatNewDelivery(eventMsg, nil, nil, DeliveryOptions{FirstDelivery: true}, false, false)
+	wantEventHeader := messages.FirstDeliveryPreamble + "\n\n" + messages.DeliveryIntro + "\n" + externalPayloadIntro + "\n\n" + beginDelimiter
+	if !strings.HasPrefix(firstEvent, wantEventHeader) {
+		t.Fatalf("first event delivery header mismatch:\ngot:\n%s\nwant prefix:\n%s", firstEvent, wantEventHeader)
+	}
+}
+
 // ---------- Helpers ----------
 
 // extractJSON pulls the JSON content from between the delimiters.

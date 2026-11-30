@@ -644,9 +644,10 @@ func (nd *NotificationDispatcher) dispatchToAgent(ctx context.Context, sub *stor
 		ts = t
 	}
 	structuredMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-		ConvResult: nil,
-		Msg:        structuredMsg,
-		CreatedAt:  ts,
+		ConvResult:    nil,
+		Msg:           structuredMsg,
+		CreatedAt:     ts,
+		FirstDelivery: isFirstDeliveryForAgent(ctx, nd.store, subscriber, ""),
 	})
 
 	retryCtx, retryCancel := context.WithTimeout(ctx, 30*time.Second)

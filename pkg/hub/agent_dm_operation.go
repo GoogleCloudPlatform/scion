@@ -799,13 +799,15 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	// target once, before any render; the dispatcher issues their
 	// capabilities from the plan (ptone/scion#4596).
 	s.applyAttachmentPlan(ctx, input.TargetAgent, structuredMsg)
+	firstDelivery := isFirstDeliveryForAgent(ctx, s.store, input.TargetAgent, storeMsg.ID)
 	structuredMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-		MessageID:  storeMsg.ID,
-		ConvResult: input.ConvResult,
-		Msg:        structuredMsg,
-		CreatedAt:  storeMsg.CreatedAt,
-		IsMention:  input.Type == messages.TypeMention,
-		Plan:       structuredMsg.AttachmentPlan,
+		MessageID:     storeMsg.ID,
+		ConvResult:    input.ConvResult,
+		Msg:           structuredMsg,
+		CreatedAt:     storeMsg.CreatedAt,
+		IsMention:     input.Type == messages.TypeMention,
+		Plan:          structuredMsg.AttachmentPlan,
+		FirstDelivery: firstDelivery,
 	})
 
 	// 11. Dispatch to target agent runtime (#1689).
@@ -854,12 +856,13 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		}, pol)
 		if off.Offloaded {
 			deliverMsg.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
-				MessageID:  storeMsg.ID,
-				ConvResult: input.ConvResult,
-				Msg:        deliverMsg,
-				CreatedAt:  storeMsg.CreatedAt,
-				IsMention:  input.Type == messages.TypeMention,
-				Plan:       deliverMsg.AttachmentPlan,
+				MessageID:     storeMsg.ID,
+				ConvResult:    input.ConvResult,
+				Msg:           deliverMsg,
+				CreatedAt:     storeMsg.CreatedAt,
+				IsMention:     input.Type == messages.TypeMention,
+				Plan:          deliverMsg.AttachmentPlan,
+				FirstDelivery: firstDelivery,
 			})
 			dispatchMsg = deliverMsg
 		}
