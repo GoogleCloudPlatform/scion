@@ -365,6 +365,7 @@ Only a Hub administrator can pin or change the primary project for a repository 
 
 ## See also
 
+- [GitHub triggers reference](/scion/hosted/user/github-triggers/): event types, normalized attributes, GitHub command grammar, PR enrichment, presets, execution semantics, push caps, and CLI reference.
 - [GitHub App Setup](/scion/hosted/single-node/github-app/): Hub-admin setup, installation sync, status codes, and key rotation.
 - [Auth & Tenancy: GitHub App Integration](/scion/hosted/single-node/auth/#github-app-integration): authorization model, re-validation at mint, and repository routing.
 - [Triggers & Webhooks](/scion/hosted/user/triggers/): webhook endpoints, CEL match rules, actions, templating, and fire history.
