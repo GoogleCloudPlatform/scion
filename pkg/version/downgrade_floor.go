@@ -75,7 +75,7 @@ package version
 //     policy rows store a fail-closed sentinel in violation_rule so older binaries
 //     cannot silently bypass them, and cannot honor the chain column.
 //
-// Current floor (nightly-20261130):
+// Current floor (nightly-20261201):
 //   - Widened message-policy chain authoring (W, SP1 §4): chain-native CEL
 //     policies may now target all four enforced surfaces (agent_to_user,
 //     agent_to_conversation, agent_dm, mention_delivery) in both enforce and
@@ -83,4 +83,4 @@ package version
 //     agent_dm/mention_delivery/shadow as failed/chain_unsupported through
 //     on_failed*, so a supported downgrade would stop enforcing widened enforce
 //     chains configured with on_failed=admit.
-const DowngradeFloor = "nightly-20261130"
+const DowngradeFloor = "nightly-20261201"
