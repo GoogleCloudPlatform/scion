@@ -301,6 +301,7 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 	if s.workstation {
 		return config.FetchRemoteTemplateWithResult(ctx, fetchURI, config.FetchOptions{
 			PrivateCacheDir: true,
+			SCMRegistry:     s.getImportSCMRegistry(s.templateReimportLimits()),
 		})
 	}
 
@@ -312,6 +313,7 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 		MaxFiles:         importMaxTreeFiles,
 		MaxUnpackedBytes: importMaxUnpackedBytes,
 		PrivateCacheDir:  true,
+		SCMRegistry:      s.getImportSCMRegistry(s.templateReimportLimits()),
 	})
 	if err != nil && strings.HasPrefix(fetchURI, ":gcs:") && !errors.Is(err, config.ErrRemoteFetchLimit) {
 		// Cloud Storage errors can name the Hub's service account and

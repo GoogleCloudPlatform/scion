@@ -24,15 +24,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch/gitlabfake"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -105,6 +108,16 @@ func (f p2bDoerFunc) Open(ctx context.Context, r scmfetch.Request) (*scmfetch.Re
 	return f(ctx, r)
 }
 
+type p2bCountingStorage struct {
+	*mockStorage
+	uploads atomic.Int64
+}
+
+func (c *p2bCountingStorage) Upload(ctx context.Context, objectPath string, reader io.Reader, opts storage.UploadOptions) (*storage.Object, error) {
+	c.uploads.Add(1)
+	return c.mockStorage.Upload(ctx, objectPath, reader, opts)
+}
+
 func p2bCountArchiveRequests(reqs []gitlabfake.RecordedRequest) int {
 	n := 0
 	for _, r := range reqs {
@@ -126,6 +139,8 @@ func p2bCountArchiveRequests(reqs []gitlabfake.RecordedRequest) int {
 //     (JSON and NDJSON) keeping the stored commit untouched.
 func TestGitLabTemplateReimport_NewCommitSameCommitContentHashAndRateLimit(t *testing.T) {
 	srv, s := p2bSetupServer(t, true, false)
+	stor := &p2bCountingStorage{mockStorage: newMockStorage("test-bucket")}
+	srv.SetStorage(stor)
 	ctx := context.Background()
 
 	project := &store.Project{ID: tid("gl-reimport-proj"), Name: "GL Reimport", Slug: "gl-reimport"}
@@ -186,25 +201,29 @@ func TestGitLabTemplateReimport_NewCommitSameCommitContentHashAndRateLimit(t *te
 	assert.Equal(t, initialHash, tmpl.ContentHash)
 
 	// 2. New commit with identical folder content: fetches archive (GitLab has
-	// no TreeSHA), detects content-hash match, skips storage overwrite, and
-	// advances SourceCommit to sha2.
+	// no TreeSHA), detects content-hash match via ResourceStore, performs zero
+	// blob uploads, and advances SourceCommit to sha2.
 	repo.Branches["release/v1"] = sha2
 	fake.ResetRequests()
+	uploadsBeforeNoOp := stor.uploads.Load()
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", map[string]any{})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, 1, p2bCountArchiveRequests(fake.Requests()), "GitLab without TreeSHA fetches to verify content hash")
+	assert.Equal(t, uploadsBeforeNoOp, stor.uploads.Load(), "identical folder on a newer commit must cause zero blob uploads")
 
 	tmpl, err = s.GetTemplate(ctx, tmpl.ID)
 	require.NoError(t, err)
 	assert.Equal(t, sha2, tmpl.SourceCommit)
 	assert.Equal(t, initialHash, tmpl.ContentHash)
 
-	// 3. New commit with modified folder content: updates ContentHash and
-	// SourceCommit to sha3.
+	// 3. New commit with modified folder content: uploads new blobs and updates
+	// ContentHash and SourceCommit to sha3.
 	repo.Branches["release/v1"] = sha3
 	fake.ResetRequests()
+	uploadsBeforeChange := stor.uploads.Load()
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", map[string]any{})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Greater(t, stor.uploads.Load(), uploadsBeforeChange, "modified folder must upload updated blobs")
 
 	tmpl, err = s.GetTemplate(ctx, tmpl.ID)
 	require.NoError(t, err)
@@ -741,6 +760,113 @@ func TestGitLabSkillsDiscoverDirectory_NestedGroupSlashedBranchRefTypeAndExperim
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "sourceUrl must be an https://github.com/... URL")
 	assert.Empty(t, fake.Requests())
+}
+
+// TestGitLabImport_ExperimentOffFallbackBlockedWorkstationAndHostedAllowlist
+// verifies that when scm.multi_provider is off, the Hub's non-SCM fallback into
+// config.FetchRemoteTemplateWithResult never dispatches GitLab URLs through
+// pkg/config's local registry — neither on a workstation Hub nor on a hosted
+// Hub whose allowed_import_sources covers gitlab.com. When the experiment is
+// enabled on a hosted Hub with an allowlist, the import routes through
+// fetchSCMForImport (Hub registry + project credential), not the local registry.
+func TestGitLabImport_ExperimentOffFallbackBlockedWorkstationAndHostedAllowlist(t *testing.T) {
+	const sha = "7777777777777777777777777777777777777777"
+	const (
+		tplURL = "https://gitlab.com/grp/repo/-/tree/main/templates/demo"
+		hcURL  = "https://gitlab.com/grp/repo/-/tree/main/harness-configs/my-claude"
+	)
+
+	// Install a fake GitLab fetcher into pkg/config's local test registry so
+	// any accidental fallback dispatch is observed directly rather than failing
+	// with a network timeout.
+	localFake := gitlabfake.New()
+	defer localFake.Close()
+	localRepo := gitlabfake.NewRepo("grp/repo")
+	localRepo.Branches["main"] = sha
+	localRepo.AddCommit(sha, map[string][]byte{
+		"templates/demo/scion-agent.yaml":       []byte("harness: claude\n"),
+		"harness-configs/my-claude/config.yaml": []byte("harness: claude\nimage: example.com/claude:v1\n"),
+	})
+	localFake.AddRepo(localRepo)
+	localReg := scmfetch.NewRegistry(nil)
+	gitlabfetch.Register(localReg, p2bNewGitLabClient(localFake, nil))
+	t.Cleanup(config.SetSCMRegistryForTest(localReg))
+
+	t.Run("workstation Hub experiment off refuses GitLab template and harness-config", func(t *testing.T) {
+		srv, s := p2bSetupServer(t, false, false)
+		srv.workstation = true
+		ctx := context.Background()
+
+		project := &store.Project{ID: tid("ws-off-proj"), Name: "WS Off", Slug: "ws-off"}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		localFake.ResetRequests()
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{SourceURL: tplURL})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "unsupported remote template type")
+		assert.Empty(t, localFake.Requests(), "workstation fallback must not dispatch GitLab with experiment off")
+
+		rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-harness-configs",
+			ImportHarnessConfigsRequest{SourceURL: hcURL})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "unsupported remote template type")
+		assert.Empty(t, localFake.Requests(), "workstation harness-config fallback must not dispatch GitLab with experiment off")
+	})
+
+	t.Run("hosted Hub with allowlist and experiment off refuses GitLab template and harness-config", func(t *testing.T) {
+		srv, s := p2bSetupServer(t, false, false)
+		srv.config.AllowedImportSources = []string{"https://gitlab.com/"}
+		ctx := context.Background()
+
+		project := &store.Project{ID: tid("hosted-al-off-proj"), Name: "Hosted AL Off", Slug: "hosted-al-off"}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		localFake.ResetRequests()
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{SourceURL: tplURL})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "unsupported remote template type")
+		assert.Empty(t, localFake.Requests(), "hosted allowlist fallback must not dispatch GitLab with experiment off")
+
+		rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-harness-configs",
+			ImportHarnessConfigsRequest{SourceURL: hcURL})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "unsupported remote template type")
+		assert.Empty(t, localFake.Requests(), "hosted allowlist harness-config fallback must not dispatch GitLab with experiment off")
+	})
+
+	t.Run("hosted Hub with allowlist and experiment on routes through fetchSCMForImport with scope credential", func(t *testing.T) {
+		srv, s := p2bSetupServer(t, true, false)
+		srv.config.AllowedImportSources = []string{"https://gitlab.com/"}
+		ctx := context.Background()
+
+		project := &store.Project{ID: tid("hosted-al-on-proj"), Name: "Hosted AL On", Slug: "hosted-al-on"}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		hubFake := gitlabfake.New()
+		defer hubFake.Close()
+		hubRepo := gitlabfake.NewRepo("grp/repo")
+		hubRepo.Private = true
+		hubRepo.AcceptedTokens = []string{"glpat-hub-allowlist-tok"}
+		hubRepo.Branches["main"] = sha
+		hubRepo.AddCommit(sha, map[string][]byte{
+			"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+		})
+		hubFake.AddRepo(hubRepo)
+		srv.templateGitLabClient = p2bNewGitLabClient(hubFake, nil)
+		p2bSetSecret(t, srv, secret.ScopeProject, project.ID, "GL_GRP__REPO", "glpat-hub-allowlist-tok")
+
+		localFake.ResetRequests()
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{SourceURL: tplURL})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Empty(t, localFake.Requests(), "hosted import must not use pkg/config local registry")
+		require.NotEmpty(t, hubFake.Requests())
+		for _, r := range hubFake.Requests() {
+			assert.Equal(t, "Bearer glpat-hub-allowlist-tok", r.Authorization)
+		}
+	})
 }
 
 // Keep githubfetch import referenced for compile-time verification of the
