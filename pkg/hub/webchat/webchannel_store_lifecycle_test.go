@@ -410,17 +410,8 @@ func testTopicArchiveAndDeleteParity(t *testing.T, wcs WebChatStore, db *sql.DB,
 }
 
 func TestTopicArchiveAndDelete_SQLite(t *testing.T) {
-	_, s := testServer(t)
-	type dbProvider interface {
-		DB() *sql.DB
-	}
-	p, ok := s.(dbProvider)
-	require.True(t, ok)
-
-	wcs := NewWebChatStore(p.DB(), "sqlite")
-	require.NoError(t, wcs.Init())
-
-	testTopicArchiveAndDeleteParity(t, wcs, p.DB(), false)
+	wcs, _, db := newEntWebChatStore(t)
+	testTopicArchiveAndDeleteParity(t, wcs, db, false)
 }
 
 func TestTopicArchiveAndDelete_Postgres(t *testing.T) {

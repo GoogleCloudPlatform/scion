@@ -605,6 +605,12 @@ func (s *SqliteWebChatStore) hasConversationArchivedAt() bool {
 	return false
 }
 
+// SearchDB returns the separate read-only search handle configured via
+// WithSearchDB, or nil when searching on the main handle.
+func (s *SqliteWebChatStore) SearchDB() *sql.DB {
+	return s.searchDB
+}
+
 // searchHandle returns the handle SearchChatMessages reads through.
 func (s *SqliteWebChatStore) searchHandle() *sql.DB {
 	if s.searchDB != nil {
