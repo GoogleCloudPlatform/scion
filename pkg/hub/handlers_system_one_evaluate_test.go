@@ -1557,3 +1557,38 @@ func TestProjectSystemOneEvaluate_QuestionCountCeilingAgreement(t *testing.T) {
 	assert.Equal(t, string(systemone.ClassSuccess), resp.Class)
 	assert.Len(t, resp.Answers, 8)
 }
+
+// TestProjectSystemOneEvaluate_EmptyRequiredRefusedZeroIO proves patching
+// spec.binding.instance does not perform a lossy struct round-trip: an explicit
+// "required": [] survives into spec.Compile and is refused with 400 invalid_rule
+// with 0 provider calls and 0 secret reads (review2 O1).
+func TestProjectSystemOneEvaluate_EmptyRequiredRefusedZeroIO(t *testing.T) {
+	h := newEvalTestHarness(t, nil)
+	h.seedHubInstance(t, "inst-req-empty", nil)
+	h.configureProjectEval(t, h.project, SystemOneEvaluationModeUsersAndAgents,
+		[]string{"inst-req-empty"}, []string{"inst-req-empty"}, "inst-req-empty")
+
+	path := "/api/v1/projects/" + h.project.ID + "/system-one/evaluations"
+	text := "synthetic empty required check"
+	ruleWithEmptyRequired := json.RawMessage(`{
+		"dialect": "system_one",
+		"inputs": ["input.text"],
+		"spec": {
+			"version": 1,
+			"questions": [
+				{"id": "is_urgent", "type": "binary", "instructions": "Is this synthetic message urgent?"}
+			],
+			"required": []
+		}
+	}`)
+
+	rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, SystemOneEvaluateRequest{
+		V:     1,
+		Rule:  ruleWithEmptyRequired,
+		Input: &SystemOneEvaluateInput{Text: &text},
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Equal(t, ErrCodeInvalidRule, decodeEvalAPIErrorCode(t, rec))
+	assert.Zero(t, h.providerCalls.Load(), "refusal must make 0 provider calls")
+	assert.Zero(t, h.secrets.reads.Load(), "refusal must make 0 secret reads")
+}

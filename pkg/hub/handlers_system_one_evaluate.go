@@ -199,6 +199,72 @@ func decodeStrictJSON(data []byte, dst any) error {
 	return nil
 }
 
+func findJSONObjectKey(m map[string]json.RawMessage, canonical string) string {
+	if _, ok := m[canonical]; ok {
+		return canonical
+	}
+	for k := range m {
+		if strings.EqualFold(k, canonical) {
+			return k
+		}
+	}
+	return canonical
+}
+
+// patchSystemOneRuleBindingInstance patches only spec.binding.instance on a
+// raw-JSON view of rawRule so empty-vs-absent fields (such as required: [],
+// inputs: [], payload_paths: [], params: {}) survive intact into spec.Compile
+// instead of being dropped by omitempty struct re-encoding.
+func patchSystemOneRuleBindingInstance(rawRule []byte, resolvedInstance string) ([]byte, error) {
+	var envMap map[string]json.RawMessage
+	if err := json.Unmarshal(rawRule, &envMap); err != nil || envMap == nil {
+		return nil, fmt.Errorf("decode rule envelope object: %w", err)
+	}
+	specKey := findJSONObjectKey(envMap, "spec")
+	rawSpec, ok := envMap[specKey]
+	if !ok {
+		return nil, errors.New("rule envelope missing spec object")
+	}
+	var specMap map[string]json.RawMessage
+	if err := json.Unmarshal(rawSpec, &specMap); err != nil || specMap == nil {
+		return nil, fmt.Errorf("decode rule spec object: %w", err)
+	}
+
+	bindingKey := findJSONObjectKey(specMap, "binding")
+	var bindingMap map[string]json.RawMessage
+	if rawBinding, hasBinding := specMap[bindingKey]; hasBinding &&
+		len(bytes.TrimSpace(rawBinding)) > 0 &&
+		!bytes.Equal(bytes.TrimSpace(rawBinding), []byte("null")) {
+		if err := json.Unmarshal(rawBinding, &bindingMap); err != nil {
+			return nil, fmt.Errorf("decode spec binding object: %w", err)
+		}
+	}
+	if bindingMap == nil {
+		bindingMap = make(map[string]json.RawMessage, 1)
+	}
+
+	instJSON, err := json.Marshal(resolvedInstance)
+	if err != nil {
+		return nil, fmt.Errorf("encode resolved instance: %w", err)
+	}
+	instKey := findJSONObjectKey(bindingMap, "instance")
+	bindingMap[instKey] = instJSON
+
+	patchedBinding, err := json.Marshal(bindingMap)
+	if err != nil {
+		return nil, fmt.Errorf("encode spec binding object: %w", err)
+	}
+	specMap[bindingKey] = patchedBinding
+
+	patchedSpec, err := json.Marshal(specMap)
+	if err != nil {
+		return nil, fmt.Errorf("encode rule spec object: %w", err)
+	}
+	envMap[specKey] = patchedSpec
+
+	return json.Marshal(envMap)
+}
+
 func resolveEvaluateKind(reqKind string, sp *spec.Spec) (spec.Kind, error) {
 	reqKind = strings.TrimSpace(reqKind)
 	if reqKind != "" {
@@ -494,10 +560,10 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// Write resolved instance into the compiled spec's binding before compile so
-	// the runtime evaluates that exact instance (design §4.3).
-	env.Spec.Binding.Instance = resolvedInstance
-	compiledRuleJSON, err := json.Marshal(&env)
+	// Patch only spec.binding.instance on a raw-JSON view of rawRule so
+	// empty-vs-absent slices (required, inputs, payload_paths, params) survive
+	// into spec.Compile while the runtime evaluates resolvedInstance (design §4.3).
+	compiledRuleJSON, err := patchSystemOneRuleBindingInstance(rawRule, resolvedInstance)
 	if err != nil {
 		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, "failed to encode compiled rule", nil)
