@@ -224,12 +224,8 @@ func NewPreRunChainProvenanceWithSource(source, engineClass, reason string) *Cha
 	}
 }
 
-func makeChainStepPolicy(steps []ChainStepInput) ruleengine.StepPolicy {
-	return makeChainStepPolicyWithRecorder(steps, nil)
-}
-
 // prepareCELChainEval normalizes ctx and runs the shared pre-run ctx/budget
-// checks for EvaluateLegacyCELChain, EvaluateChain, and EvaluateChainTest.
+// checks for EvaluateChain and EvaluateChainTest.
 func prepareCELChainEval(
 	ctx context.Context,
 	source string,
@@ -375,28 +371,6 @@ func (e *Evaluator) EvaluateChain(
 		facts,
 		cfg,
 	)
-}
-
-// driveChainRun advances an inline-only authored ChainRun to completion and
-// fails closed if any PendingStep is ever issued.
-func driveChainRun(
-	run *ruleengine.ChainRun,
-	steps []ChainStepInput,
-	chainRejectReason string,
-	chainRejectRemediation string,
-) Classification {
-	return driveChainRunWithSource(run, steps, ChainSourceAuthored, chainRejectReason, chainRejectRemediation)
-}
-
-func driveChainRunWithSource(
-	run *ruleengine.ChainRun,
-	steps []ChainStepInput,
-	source string,
-	chainRejectReason string,
-	chainRejectRemediation string,
-) Classification {
-	digest, _ := ComputeChainDigest(chainStepSpecsFromInputs(steps), chainRejectReason, chainRejectRemediation)
-	return driveChainRunWithMeta(run, steps, nil, source, digest, chainRejectReason, chainRejectRemediation)
 }
 
 func driveChainRunWithMeta(

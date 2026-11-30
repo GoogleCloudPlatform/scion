@@ -181,18 +181,6 @@ func (s *Server) startMessagePolicyStartupRetryLoop() {
 	}()
 }
 
-func (s *Server) stopMessagePolicyStartupRetry() {
-	rt := &s.messagePolicyGate
-	rt.mu.Lock()
-	cancel := rt.startupRetryCancel
-	rt.startupRetryCancel = nil
-	rt.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	rt.startupRetryWG.Wait()
-}
-
 func (s *Server) messagePolicyStartupFailed() bool {
 	if s == nil {
 		return false

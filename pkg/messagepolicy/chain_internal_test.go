@@ -79,7 +79,7 @@ func TestDriveChainRun_FailsClosedOnRealIOPendingStep(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	cls := driveChainRun(run, []ChainStepInput{{ID: "io_step", Role: StepRoleViolation, Dialect: dial.Name()}}, "", "")
+	cls := driveChainRunWithMeta(run, []ChainStepInput{{ID: "io_step", Role: StepRoleViolation, Dialect: dial.Name()}}, nil, ChainSourceAuthored, "", "", "")
 	assert.Equal(t, ClassFailed, cls.Class)
 	assert.Equal(t, int32(0), dial.evalCalls.Load(), "IO dialect must never be evaluated on P1 path")
 	require.NotNil(t, cls.ChainProvenance)

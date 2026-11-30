@@ -404,6 +404,22 @@ func TestRCRF_DowngradeWriteRegressions_AndMixedVersionChainUnsupported(t *testi
 	assert.Equal(t, 1, delTotal)
 }
 
+// stopMessagePolicyStartupRetryForTest cancels and joins the background
+// startup-cleanup retry goroutine in tests so tests can restart it with a
+// shortened backoff without calling Server.Shutdown. Production shutdown stops
+// the retry loop inside Server.stopMessagePolicyGate.
+func stopMessagePolicyStartupRetryForTest(srv *Server) {
+	rt := &srv.messagePolicyGate
+	rt.mu.Lock()
+	cancel := rt.startupRetryCancel
+	rt.startupRetryCancel = nil
+	rt.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	rt.startupRetryWG.Wait()
+}
+
 // TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry verifies all 4
 // required fail-closed & retry invariants from arch-policy-chain e6a3a153 for
 // BOTH a deletion-cleanup fault and an activation-audit fault:
@@ -455,7 +471,7 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 
 			// Speed up retry loop for deterministic testing: stop default 5s loop and restart with 25ms backoff.
-			srv.stopMessagePolicyStartupRetry()
+			stopMessagePolicyStartupRetryForTest(srv)
 			srv.messagePolicyGate.startupRetryInitial = 25 * time.Millisecond
 			srv.messagePolicyGate.startupRetryMax = 50 * time.Millisecond
 			srv.startMessagePolicyStartupRetryLoop()
@@ -584,7 +600,7 @@ func TestRCRF_StartupCleanupTimeout_HubStartsAndRetries(t *testing.T) {
 	assert.Less(t, elapsed, 3*time.Second, "hub.New must not hang past startup cleanup timeout")
 
 	// Speed up background retry loop for deterministic recovery.
-	srv.stopMessagePolicyStartupRetry()
+	stopMessagePolicyStartupRetryForTest(srv)
 	srv.messagePolicyGate.startupRetryInitial = 25 * time.Millisecond
 	srv.messagePolicyGate.startupRetryMax = 50 * time.Millisecond
 	srv.startMessagePolicyStartupRetryLoop()
@@ -619,6 +635,52 @@ func TestRCRF_StartupCleanupTimeout_HubStartsAndRetries(t *testing.T) {
 
 	rrOK := rcrfSendOutbound(t, srv, sender, alice.ID, "delivered after timeout recovery")
 	require.Equal(t, http.StatusOK, rrOK.Code, rrOK.Body.String())
+}
+
+// TestRCRF_StartupRetryStopsOnShutdown verifies that Server.Shutdown stops the
+// background startup-cleanup retry goroutine via stopMessagePolicyGate and no
+// further cleanup attempts occur after Shutdown returns.
+func TestRCRF_StartupRetryStopsOnShutdown(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "rcrf-retry-shutdown.db")
+	cs, _ := openRCRFFileStore(t, dbPath)
+	proj, _, _, _ := rcrfSeedMessagingActors(t, cs)
+
+	require.NoError(t, cs.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		ProjectID:     proj.ID,
+		Name:          "shutdown-legacy-row",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		ViolationRule: `true`,
+		OnFailed:      store.MessagePolicyOutcomeReject,
+	}))
+
+	var attempts atomic.Int64
+	cs.SetBeforeLegacyCleanupCommitHookForTest(func(context.Context) error {
+		attempts.Add(1)
+		return errors.New("persistent cleanup fault")
+	})
+
+	srv, err := New(testServerConfig(), cs)
+	require.NoError(t, err)
+
+	// Tighten backoff so retries fire rapidly before Shutdown.
+	stopMessagePolicyStartupRetryForTest(srv)
+	srv.messagePolicyGate.startupRetryInitial = 15 * time.Millisecond
+	srv.messagePolicyGate.startupRetryMax = 20 * time.Millisecond
+	srv.startMessagePolicyStartupRetryLoop()
+
+	require.Eventually(t, func() bool {
+		return attempts.Load() >= 2
+	}, 2*time.Second, 10*time.Millisecond, "retry loop must be actively attempting before Shutdown")
+
+	require.NoError(t, srv.Shutdown(ctx))
+	afterShutdown := attempts.Load()
+
+	// Wait longer than several retry intervals and verify zero attempts occur after Shutdown.
+	time.Sleep(120 * time.Millisecond)
+	assert.Equal(t, afterShutdown, attempts.Load(), "background retry loop must not run after Server.Shutdown")
 }
 
 // TestRCRF_ChainDisabledRetired_RefusedOnNewWrites_ToleratedWhenStored verifies:
