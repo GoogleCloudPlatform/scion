@@ -86,6 +86,7 @@ def _probe_agy_version(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
@@ -289,11 +290,12 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
     if method == "vertex-ai":
         # vertex-ai is now the ADC path: validate version and wire ADC environment.
         probe = _probe_agy_version()
+        min_ver_str = scion_harness.format_semver(AGY_MIN_VERTEX_VERSION)
         if probe.version is not None:
             if probe.version < AGY_MIN_VERTEX_VERSION:
                 ver_str = ".".join(str(v) for v in probe.version)
                 raise scion_harness.ProvisionError(
-                    f"vertex-ai auth requires AGY CLI >= 1.1.10, found {ver_str}"
+                    f"vertex-ai auth requires AGY CLI >= {min_ver_str}, found {ver_str}"
                 )
         elif probe.status == "timeout" and not AGY_VERSION_FAIL_CLOSED_ON_TIMEOUT:
             ctx.warn(
@@ -301,7 +303,7 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
             )
         else:
             raise scion_harness.ProvisionError(
-                f"vertex-ai auth requires AGY CLI >= 1.1.10: {probe.detail}"
+                f"vertex-ai auth requires AGY CLI >= {min_ver_str}: {probe.detail}"
             )
         is_adc = True
         env_overlay["AGY_ADC_AUTH"] = "true"

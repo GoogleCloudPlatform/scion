@@ -1118,6 +1118,23 @@ class AgyVersionProbeTest(unittest.TestCase):
                 logged = "".join(captured)
                 self.assertTrue(logged.strip(), "expected unparseable probe failure to log to stderr")
 
+    def test_probe_non_utf8_output_classified_as_unparseable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stub_agy = os.path.join(tmp, "agy")
+            with open(stub_agy, "w", encoding="utf-8") as f:
+                f.write("#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(b'\\xff\\xfe\\x80\\n')\n")
+            os.chmod(stub_agy, 0o755)
+            stderr = unittest.mock.MagicMock()
+            captured: list[str] = []
+            stderr.write.side_effect = captured.append
+            with unittest.mock.patch.dict(os.environ, {"PATH": tmp + os.pathsep + os.environ.get("PATH", "")}), \
+                    unittest.mock.patch.object(provision.sys, "stderr", stderr):
+                result = provision._probe_agy_version()
+        self.assertIsNone(result.version)
+        self.assertEqual(result.status, "unparseable")
+        self.assertIn("unparseable", result.detail.lower())
+        self.assertTrue("".join(captured).strip())
+
     def test_vertex_ai_gate_fails_closed_on_timeout_with_clear_message(self) -> None:
         exc = subprocess.TimeoutExpired(["agy", "--version"], provision.AGY_VERSION_PROBE_TIMEOUT)
         with tempfile.TemporaryDirectory() as tmp, \
@@ -1135,6 +1152,18 @@ class AgyVersionProbeTest(unittest.TestCase):
                 unittest.mock.patch.object(provision.subprocess, "run", side_effect=exc):
             env = self._invoke_vertex_ai(tmp)
         self.assertEqual(env.get("AGY_ADC_AUTH"), "true")
+
+    def test_vertex_ai_gate_fail_open_toggle_still_rejects_non_timeout_failures(self) -> None:
+        cases = (
+            ("not_installed", {"side_effect": FileNotFoundError(2, "No such file or directory", "agy")}),
+            ("unparseable", {"return_value": subprocess.CompletedProcess(["agy", "--version"], 0, "dev-build\n", "")}),
+        )
+        for label, run_kwargs in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp, \
+                    unittest.mock.patch.object(provision, "AGY_VERSION_FAIL_CLOSED_ON_TIMEOUT", False), \
+                    unittest.mock.patch.object(provision.subprocess, "run", **run_kwargs):
+                with self.assertRaises(scion_harness.ProvisionError):
+                    self._invoke_vertex_ai(tmp)
 
     def test_vertex_ai_gate_reports_not_installed(self) -> None:
         exc = FileNotFoundError(2, "No such file or directory", "agy")
