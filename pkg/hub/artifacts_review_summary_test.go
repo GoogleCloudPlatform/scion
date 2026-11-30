@@ -29,6 +29,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/plaintext"
@@ -390,6 +391,53 @@ func TestReviewerLabel(t *testing.T) {
 	got := f.srv.reviewerLabel(ctx, artifacts.PrincipalKindUser, long.ID)
 	assert.Equal(t, reviewerLabelMaxRunes, utf8.RuneCountInString(got))
 	assert.True(t, strings.HasSuffix(got, "…"))
+}
+
+// TestReviewSummary_EmptyStoreResultsDoNotPanic verifies that nil results with
+// nil errors from GetUser and GetAgent are handled as not-found without
+// panicking (ptone/scion#7470).
+func TestReviewSummary_EmptyStoreResultsDoNotPanic(t *testing.T) {
+	srv, st, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetUser: func(_ context.Context, _ string) (*store.User, error) {
+				return nil, nil
+			},
+			OnGetAgent: func(_ context.Context, _ string) (*store.Agent, error) {
+				return nil, nil
+			},
+		}
+	})
+	ctx := context.Background()
+	owner := createTestUser(t, st, "rs-nil-owner", "rs-nil-owner@test.com")
+	reviewer := createTestUser(t, st, "rs-nil-reviewer", "rs-nil-reviewer@test.com")
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	all, unsub := pub.Subscribe(">")
+	t.Cleanup(unsub)
+	srv.events = pub
+
+	fault.Arm()
+
+	notice := summaryNotice("Looks good.")
+	notice.OwnerRef = owner.ID
+	notice.ReviewerRef = reviewer.ID
+	assert.NotPanics(t, func() {
+		srv.notifyArtifactReviewSummary(ctx, notice)
+	})
+
+	notifs, err := st.GetNotifications(ctx, store.SubscriberTypeUser, owner.ID, false)
+	require.NoError(t, err)
+	assert.Empty(t, notifs, "nil owner with nil error must not store a notification")
+	select {
+	case evt := <-all:
+		t.Fatalf("unexpected notification event published: %+v", evt)
+	default:
+	}
+
+	assert.Equal(t, "a user", srv.reviewerLabel(ctx, artifacts.PrincipalKindUser, reviewer.ID))
+	assert.Equal(t, "an agent", srv.reviewerLabel(ctx, artifacts.PrincipalKindAgent, "agent-nil"))
 }
 
 // TestReviewSummaryEvents_ExcerptOnUserSubjectOnly: a review summary row

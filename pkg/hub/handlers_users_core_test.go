@@ -19,12 +19,14 @@ package hub
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -97,4 +99,70 @@ func TestDeleteUser_CascadesSkillInjections(t *testing.T) {
 	otherList, err := s.ListSkillInjections(ctx, store.SkillInjectionScopeUser, otherUser.ID)
 	require.NoError(t, err)
 	assert.Len(t, otherList, 1, "other user's skill injections should be unaffected")
+}
+
+// TestUpdateUser_PromoteSuperAdminRoleLookupNilOrErrorIsInternalError verifies
+// that checkUserPromotePermission fails closed with 500 Internal Server Error
+// (without panicking) when GetRoleDefinitionByName for super-admin returns
+// (nil, store.ErrNotFound) or (nil, nil) on the involvesSuper lookup
+// (ptone/scion#2945).
+func TestUpdateUser_PromoteSuperAdminRoleLookupNilOrErrorIsInternalError(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		nilNil bool
+	}{
+		{name: "err-not-found", nilNil: false},
+		{name: "nil-nil", nilNil: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var superAdminCalls atomic.Int32
+			srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{
+					Store: inner,
+					Fault: f,
+					OnGetRoleDefinitionByName: func(ctx context.Context, name, scopeType string) (*store.RoleDefinition, error) {
+						if name == store.SystemRoleSuperAdmin && scopeType == store.RoleScopeSystem {
+							// Call #1 is the pre-auth binding lookup in updateUser;
+							// let it succeed so execution reaches the involvesSuper
+							// lookup in checkUserPromotePermission (call #2).
+							if superAdminCalls.Add(1) >= 2 {
+								if tc.nilNil {
+									return nil, nil
+								}
+								return nil, store.ErrNotFound
+							}
+						}
+						return inner.GetRoleDefinitionByName(ctx, name, scopeType)
+					},
+				}
+			})
+
+			ctx := context.Background()
+			target := &store.User{
+				ID:          tid("user-promote-nil-rd-" + tc.name),
+				Email:       "promote-nil-rd-" + tc.name + "@example.com",
+				DisplayName: "Promote Target",
+				Role:        store.UserRoleMember,
+				Status:      "active",
+			}
+			require.NoError(t, s.CreateUser(ctx, target))
+
+			fault.Arm()
+			logs := captureSpaceMembersLogs(t)
+			rec := doRequest(t, srv, http.MethodPatch, "/api/v1/users/"+target.ID, map[string]string{
+				"role": store.UserRoleAdmin,
+			})
+
+			require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "super-admin role definition not found")
+			// The panic-recovery middleware also answers 500, so confirm the
+			// nil guard failed closed rather than dereferencing superAdminRD.
+			assert.NotContains(t, logs.String(), "Panic recovered")
+			assert.Equal(t, int32(2), superAdminCalls.Load(), "expected checkUserPromotePermission lookup to be reached")
+
+			got, err := s.GetUser(ctx, target.ID)
+			require.NoError(t, err)
+			assert.Equal(t, store.UserRoleMember, got.Role, "failed promotion must leave user role unchanged")
+		})
+	}
 }

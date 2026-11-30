@@ -17,7 +17,6 @@
 package plaintext
 
 import (
-	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -65,7 +64,11 @@ func Clean(s string, maxRunes int) string {
 	if len(out) <= maxRunes {
 		return string(out)
 	}
-	return strings.TrimRightFunc(string(out[:maxRunes-1]), unicode.IsSpace) + "…"
+	trunc := out[:maxRunes-1]
+	for len(trunc) > 0 && unicode.IsSpace(trunc[len(trunc)-1]) {
+		trunc = trunc[:len(trunc)-1]
+	}
+	return string(append(trunc, '…'))
 }
 
 // isBreak reports whether r separates words: Unicode white space, and the
