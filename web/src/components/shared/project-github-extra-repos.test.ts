@@ -439,6 +439,90 @@ describe('ScionProjectGithubExtraRepos', () => {
     });
   });
 
+  it('re-reads after 409 conflict on remove so the next remove succeeds with the fresh expected_version', async () => {
+    const refreshedInfo = makeProjectGitHubInfo({
+      extra_repos: {
+        policy: 'project_admin',
+        max: 20,
+        version: 'ver-2',
+        repos: [
+          {
+            repo: 'acme/shared-lib',
+            status: 'ok',
+            added_by: 'alice',
+            added_at: '2026-11-21T10:00:00Z',
+          },
+          {
+            repo: 'acme/other',
+            status: 'ok',
+            added_by: 'carol',
+            added_at: '2026-11-29T10:00:00Z',
+          },
+        ],
+      },
+    });
+    const afterRetryRemove = {
+      policy: 'project_admin' as const,
+      max: 20,
+      version: 'ver-3',
+      repos: [
+        {
+          repo: 'acme/other',
+          status: 'ok' as const,
+          added_by: 'carol',
+          added_at: '2026-11-29T10:00:00Z',
+        },
+      ],
+    };
+
+    fetchMock
+      // 1. First remove PUT fails with 409 conflict.
+      .mockResolvedValueOnce(
+        mockJsonResponse({ error: { code: 'conflict', message: 'stale version' } }, 409)
+      )
+      // 2. Card re-reads GET /api/v1/projects/proj-1/github.
+      .mockResolvedValueOnce(mockJsonResponse(refreshedInfo, 200))
+      // 3. Second remove PUT succeeds with fresh expected_version ver-2.
+      .mockResolvedValueOnce(mockJsonResponse(afterRetryRemove, 200));
+
+    const el = await mountCard(makeProjectGitHubInfo());
+    const changed = vi.fn();
+    el.addEventListener('github-info-changed', changed);
+
+    const removeBtn = el.shadowRoot!.querySelector(
+      '[data-repo="acme/shared-lib"] [data-testid="extra-repo-remove"]'
+    ) as HTMLElement;
+    removeBtn.click();
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="extra-repos-error"]')?.textContent
+      ).toContain('list has been refreshed');
+    });
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/projects/proj-1/github');
+    expect(changed).toHaveBeenCalledTimes(1);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-repo="acme/other"]')).not.toBeNull();
+
+    // Retry removing acme/shared-lib without reloading the page; must carry ver-2.
+    const retryRemoveBtn = el.shadowRoot!.querySelector(
+      '[data-repo="acme/shared-lib"] [data-testid="extra-repo-remove"]'
+    ) as HTMLElement;
+    retryRemoveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    const [retryUrl, retryInit] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(retryUrl).toBe('/api/v1/projects/proj-1/github-extra-repos');
+    expect(retryInit.method).toBe('PUT');
+    expect(JSON.parse(retryInit.body as string)).toEqual({
+      repos: ['acme/other'],
+      expected_version: 'ver-2',
+    });
+  });
+
   it('renders read-only when caller lacks edit_extra_repos or policy is off', async () => {
     const readOnly = await mountCard(
       makeProjectGitHubInfo({

@@ -5075,6 +5075,11 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 		if err := unset("--fixed-value", key, value); err != nil {
 			return fmt.Errorf("failed to remove a scoped git credential helper: %w", err)
 		}
+		if usePathPrefix, trimmed := strings.CutSuffix(key, ".helper"); trimmed {
+			if err := unset(usePathPrefix + ".useHttpPath"); err != nil {
+				return fmt.Errorf("failed to remove a scoped git credential useHttpPath: %w", err)
+			}
+		}
 	}
 
 	scope, scoped := provision.TokenRemoteCredentialScope(os.Getenv(api.EnvGitTokenRemote))

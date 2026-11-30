@@ -432,3 +432,28 @@ func TestInit_UseHttpPathInAgentHomeNotRepoConfig(t *testing.T) {
 		t.Fatalf("effective credential.https://github.com.useHttpPath = %q, want true", strings.TrimSpace(string(out)))
 	}
 }
+
+func TestInit_ReconcileRemovesStaleUseHttpPath(t *testing.T) {
+	t.Setenv(api.EnvGitTokenRemote, "https://github.com/acme/app.git")
+	t.Setenv("SCION_GITHUB_APP_ENABLED", "true")
+
+	home := t.TempDir()
+	gitconfig := filepath.Join(home, ".gitconfig")
+	if err := reconcileCloneCredentialHelper(gitconfig, func(*exec.Cmd) {}, true); err != nil {
+		t.Fatalf("reconcileCloneCredentialHelper(offer=true): %v", err)
+	}
+	if got := gitConfigGet(t, gitconfig, "credential.https://github.com.useHttpPath"); got != "true" {
+		t.Fatalf("useHttpPath before removal = %q, want true", got)
+	}
+
+	// Reconciling with offerToken=false removes both our helper and its stale useHttpPath.
+	if err := reconcileCloneCredentialHelper(gitconfig, func(*exec.Cmd) {}, false); err != nil {
+		t.Fatalf("reconcileCloneCredentialHelper(offer=false): %v", err)
+	}
+	if got := gitConfigGet(t, gitconfig, "credential.https://github.com.helper"); got != "" {
+		t.Fatalf("helper after removal = %q, want empty", got)
+	}
+	if got := gitConfigGet(t, gitconfig, "credential.https://github.com.useHttpPath"); got != "" {
+		t.Fatalf("useHttpPath after removal = %q, want empty", got)
+	}
+}
