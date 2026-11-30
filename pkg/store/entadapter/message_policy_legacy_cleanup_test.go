@@ -88,7 +88,7 @@ func snapshotRawRowStrings(t *testing.T, db *sql.DB, query string, args ...any) 
 	t.Helper()
 	rows, err := db.Query(query, args...)
 	require.NoError(t, err)
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	cols, err := rows.Columns()
 	require.NoError(t, err)
