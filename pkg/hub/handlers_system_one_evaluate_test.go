@@ -38,7 +38,14 @@ func setEvalExperimentOverrides(t *testing.T, srv *Server, overrides map[string]
 	require.NoError(t, err)
 	ops := srv.GetOperationalSettings()
 	require.NotNil(t, ops)
-	_, err = ops.Update(context.Background(), "experiments", json.RawMessage(raw), "test-admin", 0)
+	_, err = ops.Update(
+		context.Background(),
+		"experiments",
+		json.RawMessage(raw),
+		"test-admin",
+		ops.SectionRevision("experiments"),
+		"managed",
+	)
 	require.NoError(t, err)
 }
 
