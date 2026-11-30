@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -44,12 +45,15 @@ type wakeResumeFakeManager struct {
 	mu          sync.Mutex
 	startOpts   []api.StartOptions
 	startErr    error
+	msgErr      error
 	deliveries  []recordedBrokerDelivery
 	flushes     []string
 	flushCh     chan string
 	msgBuf      *agent.MessageBuffer
 	deferWake   string
 	deferSingle string
+	readySpec   api.ReadySpec
+	onRun       func()
 }
 
 func newWakeResumeFakeManager(t *testing.T) *wakeResumeFakeManager {
@@ -80,13 +84,24 @@ func (m *wakeResumeFakeManager) Start(_ context.Context, opts api.StartOptions) 
 	startErr := m.startErr
 	wake := m.deferWake
 	single := m.deferSingle
+	readySpec := m.readySpec
+	onRun := m.onRun
 	m.mu.Unlock()
 
-	if opts.WakeForMessage && opts.OnDeferredResume != nil {
-		opts.OnDeferredResume(wake, single)
+	if opts.WakeForMessage && opts.OnDeferredResumePrepare != nil {
+		opts.OnDeferredResumePrepare(wake, single, readySpec)
+	}
+	if onRun != nil {
+		onRun()
 	}
 	if startErr != nil {
+		if opts.WakeForMessage && opts.OnDeferredResumeCancel != nil {
+			opts.OnDeferredResumeCancel()
+		}
 		return nil, startErr
+	}
+	if opts.WakeForMessage && opts.OnDeferredResume != nil {
+		opts.OnDeferredResume(wake, single)
 	}
 	return &api.AgentInfo{
 		ID:          opts.Name,
@@ -121,6 +136,12 @@ func (m *wakeResumeFakeManager) List(context.Context, map[string]string) ([]api.
 }
 
 func (m *wakeResumeFakeManager) Message(ctx context.Context, agentID, projectID, message string, interrupt bool) error {
+	m.mu.Lock()
+	msgErr := m.msgErr
+	m.mu.Unlock()
+	if msgErr != nil {
+		return msgErr
+	}
 	suffix := agent.ResumeSuffixFromContext(ctx)
 	m.mu.Lock()
 	m.deliveries = append(m.deliveries, recordedBrokerDelivery{
@@ -406,6 +427,712 @@ func TestPendingResume_DropOnLifecycleTransitions(t *testing.T) {
 		case unexpected := <-mgr.flushCh:
 			t.Fatalf("expected failed start to drop pending resume, got %q", unexpected)
 		default:
+		}
+	})
+}
+
+type fakePendingResumeTimer struct {
+	clock    *fakePendingResumeClock
+	deadline time.Duration
+	fn       func()
+	stopped  bool
+	fired    bool
+}
+
+func (t *fakePendingResumeTimer) Stop() bool {
+	t.clock.mu.Lock()
+	defer t.clock.mu.Unlock()
+	wasActive := !t.stopped && !t.fired
+	t.stopped = true
+	return wasActive
+}
+
+type fakePendingResumeClock struct {
+	mu        sync.Mutex
+	now       time.Duration
+	timers    []*fakePendingResumeTimer
+	scheduled []time.Duration
+}
+
+func (c *fakePendingResumeClock) afterFunc(d time.Duration, f func()) pendingResumeTimer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.scheduled = append(c.scheduled, d)
+	tm := &fakePendingResumeTimer{
+		clock:    c,
+		deadline: c.now + d,
+		fn:       f,
+	}
+	c.timers = append(c.timers, tm)
+	return tm
+}
+
+func (c *fakePendingResumeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now += d
+	var ready []func()
+	for _, tm := range c.timers {
+		if !tm.stopped && !tm.fired && tm.deadline <= c.now {
+			tm.fired = true
+			ready = append(ready, tm.fn)
+		}
+	}
+	c.mu.Unlock()
+	for _, fn := range ready {
+		fn()
+	}
+}
+
+func (c *fakePendingResumeClock) scheduledDurations() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]time.Duration, len(c.scheduled))
+	copy(out, c.scheduled)
+	return out
+}
+
+func TestPendingResumeTTLForReadySpec(t *testing.T) {
+	cases := []struct {
+		name string
+		spec api.ReadySpec
+		want time.Duration
+	}{
+		{
+			name: "hook default 90s timeout gets 150s",
+			spec: api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: 1500 * time.Millisecond, Timeout: 90 * time.Second},
+			want: 150 * time.Second,
+		},
+		{
+			name: "hook short 20s timeout floors at 90s",
+			spec: api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: 1500 * time.Millisecond, Timeout: 20 * time.Second},
+			want: 90 * time.Second,
+		},
+		{
+			name: "hook long 10m timeout gets 11m",
+			spec: api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: 0, Timeout: 10 * time.Minute},
+			want: 11 * time.Minute,
+		},
+		{
+			name: "delay 8s settle (antigravity) floors at 90s",
+			spec: api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second},
+			want: 90 * time.Second,
+		},
+		{
+			name: "delay 45s settle gets 105s",
+			spec: api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 45 * time.Second},
+			want: 105 * time.Second,
+		},
+		{
+			name: "idle strategy floors at 90s",
+			spec: api.ReadySpec{Strategy: state.ReadyStrategyIdle},
+			want: 90 * time.Second,
+		},
+		{
+			name: "zero ReadySpec floors at 90s",
+			spec: api.ReadySpec{},
+			want: 90 * time.Second,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pendingResumeTTLForReadySpec(tc.spec); got != tc.want {
+				t.Errorf("pendingResumeTTLForReadySpec(%+v) = %v, want %v", tc.spec, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPendingResume_SlowRunThenLateMessageGetsWakeSuffix (ptone/scion#10320,
+// RC3 repro 5) verifies that a Runtime.Run taking >90s does not expire the
+// pending-resume entry because the TTL timer is armed only after Run succeeds
+// and uses the ReadySpec-derived TTL.
+func TestPendingResume_SlowRunThenLateMessageGetsWakeSuffix(t *testing.T) {
+	cases := []struct {
+		name            string
+		readySpec       api.ReadySpec
+		runDuration     time.Duration
+		postRunMsgDelay time.Duration
+		wantArmedTTL    time.Duration
+	}{
+		{
+			name:            "delay harness (antigravity): 120s Run then message at +80s",
+			readySpec:       api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second},
+			runDuration:     120 * time.Second,
+			postRunMsgDelay: 80 * time.Second,
+			wantArmedTTL:    90 * time.Second,
+		},
+		{
+			name:            "hook harness (90s timeout): 120s Run then message at +140s",
+			readySpec:       api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: 1500 * time.Millisecond, Timeout: 90 * time.Second},
+			runDuration:     120 * time.Second,
+			postRunMsgDelay: 140 * time.Second,
+			wantArmedTTL:    150 * time.Second,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := newWakeResumeFakeManager(t)
+			srv := newWakeResumeTestBroker(t, mgr)
+			clock := &fakePendingResumeClock{}
+			srv.pendingResume.afterFunc = clock.afterFunc
+			key := pendingResumeKey("agent-1", "proj-1")
+
+			mgr.readySpec = tc.readySpec
+			mgr.onRun = func() {
+				// During Run, the entry must exist unarmed with no timer scheduled.
+				if !srv.pendingResume.has(key) {
+					t.Errorf("expected unarmed pending resume entry during Run")
+				}
+				if srv.pendingResume.isArmed(key) {
+					t.Errorf("expected pending resume entry to be unarmed during Run")
+				}
+				clock.Advance(tc.runDuration)
+				if got := len(clock.scheduledDurations()); got != 0 {
+					t.Errorf("timers scheduled during Run = %d, want 0", got)
+				}
+			}
+
+			w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+				"resume":         true,
+				"wakeForMessage": true,
+			})
+			if w.Code != http.StatusOK && w.Code != http.StatusAccepted {
+				t.Fatalf("start status = %d, body = %s", w.Code, w.Body.String())
+			}
+			if !srv.pendingResume.isArmed(key) {
+				t.Fatal("expected pending resume entry to be armed after Run succeeds")
+			}
+			durs := clock.scheduledDurations()
+			if len(durs) != 1 || durs[0] != tc.wantArmedTTL {
+				t.Fatalf("scheduled TTLs = %v, want [%v]", durs, tc.wantArmedTTL)
+			}
+
+			// Advance past 90s (for hook) or close to TTL without hitting expiry.
+			clock.Advance(tc.postRunMsgDelay)
+			select {
+			case unexpected := <-mgr.flushCh:
+				t.Fatalf("standalone resume fired prematurely before TTL: %q", unexpected)
+			default:
+			}
+
+			const lateMsg = "waking message after slow resume"
+			w = doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
+				"message": lateMsg,
+			})
+			if w.Code != http.StatusOK {
+				t.Fatalf("message status = %d, body = %s", w.Code, w.Body.String())
+			}
+
+			select {
+			case flushed := <-mgr.flushCh:
+				if !strings.Contains(flushed, lateMsg) || !strings.Contains(flushed, mgr.deferWake) {
+					t.Fatalf("flush missing late message or wake suffix: %q", flushed)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for late message flush")
+			}
+
+			// Advancing well past the TTL after claim must not fire standalone resume.
+			clock.Advance(10 * time.Minute)
+			time.Sleep(60 * time.Millisecond)
+			mgr.mu.Lock()
+			flushCount := len(mgr.flushes)
+			mgr.mu.Unlock()
+			if flushCount != 1 {
+				t.Fatalf("expected exactly 1 flush, got %d", flushCount)
+			}
+		})
+	}
+}
+
+// TestPendingResume_SlowRunNoMessageFiresStandaloneAfterArmTTL verifies that
+// when no waking message arrives after a slow (>90s) Run, the standalone resume
+// fires once the derived TTL elapses from arm time (not from start time).
+func TestPendingResume_SlowRunNoMessageFiresStandaloneAfterArmTTL(t *testing.T) {
+	mgr := newWakeResumeFakeManager(t)
+	srv := newWakeResumeTestBroker(t, mgr)
+	clock := &fakePendingResumeClock{}
+	srv.pendingResume.afterFunc = clock.afterFunc
+
+	mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: 1500 * time.Millisecond, Timeout: 90 * time.Second}
+	mgr.onRun = func() {
+		clock.Advance(120 * time.Second)
+	}
+
+	w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+		"resume":         true,
+		"wakeForMessage": true,
+	})
+	if w.Code != http.StatusOK && w.Code != http.StatusAccepted {
+		t.Fatalf("start status = %d, body = %s", w.Code, w.Body.String())
+	}
+
+	// 149s after arm time: still inside 150s TTL, no standalone yet.
+	clock.Advance(149 * time.Second)
+	select {
+	case unexpected := <-mgr.flushCh:
+		t.Fatalf("standalone fired early at 149s: %q", unexpected)
+	default:
+	}
+
+	// Reaching 150s after arm time fires standalone resume once.
+	clock.Advance(1 * time.Second)
+	select {
+	case flushed := <-mgr.flushCh:
+		if flushed != mgr.deferSingle {
+			t.Fatalf("standalone flush = %q, want %q", flushed, mgr.deferSingle)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for standalone resume flush")
+	}
+}
+
+// TestPendingResume_MessageDuringRunClaimsUnarmedEntry verifies that a message
+// arriving while Runtime.Run is still in flight can claim the unarmed entry,
+// receives the wake suffix, and prevents arm() from scheduling a duplicate
+// standalone timer when Run finishes.
+func TestPendingResume_MessageDuringRunClaimsUnarmedEntry(t *testing.T) {
+	mgr := newWakeResumeFakeManager(t)
+	srv := newWakeResumeTestBroker(t, mgr)
+	clock := &fakePendingResumeClock{}
+	srv.pendingResume.afterFunc = clock.afterFunc
+
+	inRun := make(chan struct{})
+	finishRun := make(chan struct{})
+	mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second}
+	mgr.onRun = func() {
+		close(inRun)
+		<-finishRun
+	}
+
+	startDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		startDone <- doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+			"resume":         true,
+			"wakeForMessage": true,
+		})
+	}()
+
+	<-inRun
+
+	const earlyMsg = "message arrived while Run was still in flight"
+	w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
+		"message": earlyMsg,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("message status = %d, body = %s", w.Code, w.Body.String())
+	}
+
+	close(finishRun)
+	startW := <-startDone
+	if startW.Code != http.StatusOK && startW.Code != http.StatusAccepted {
+		t.Fatalf("start status = %d, body = %s", startW.Code, startW.Body.String())
+	}
+
+	select {
+	case flushed := <-mgr.flushCh:
+		if !strings.Contains(flushed, earlyMsg) || !strings.Contains(flushed, mgr.deferWake) {
+			t.Fatalf("flush missing early message or wake suffix: %q", flushed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for early message flush")
+	}
+
+	// Entry was already claimed while unarmed, so Run completing must not arm a timer.
+	if got := len(clock.scheduledDurations()); got != 0 {
+		t.Fatalf("expected 0 timers armed after unarmed claim, got %d (%v)", got, clock.scheduledDurations())
+	}
+	clock.Advance(10 * time.Minute)
+	time.Sleep(60 * time.Millisecond)
+	mgr.mu.Lock()
+	flushCount := len(mgr.flushes)
+	mgr.mu.Unlock()
+	if flushCount != 1 {
+		t.Fatalf("expected exactly 1 flush, got %d", flushCount)
+	}
+}
+
+// TestPendingResume_SlowRunErrorCancelsNoStandalone verifies that when
+// Runtime.Run fails after >90s, the unarmed entry is cancelled and no
+// standalone resume ever fires.
+func TestPendingResume_SlowRunErrorCancelsNoStandalone(t *testing.T) {
+	mgr := newWakeResumeFakeManager(t)
+	srv := newWakeResumeTestBroker(t, mgr)
+	clock := &fakePendingResumeClock{}
+	srv.pendingResume.afterFunc = clock.afterFunc
+	key := pendingResumeKey("agent-1", "proj-1")
+
+	mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second}
+	mgr.startErr = errors.New("container launch timed out")
+	mgr.onRun = func() {
+		clock.Advance(120 * time.Second)
+	}
+
+	w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+		"resume":         true,
+		"wakeForMessage": true,
+	})
+	if w.Code == http.StatusOK || w.Code == http.StatusAccepted {
+		t.Fatalf("expected start error, got %d", w.Code)
+	}
+	if srv.pendingResume.has(key) {
+		t.Fatal("expected pending resume entry to be cancelled on Run error")
+	}
+	if got := len(clock.scheduledDurations()); got != 0 {
+		t.Fatalf("expected 0 timers scheduled on Run error, got %d", got)
+	}
+
+	clock.Advance(10 * time.Minute)
+	time.Sleep(60 * time.Millisecond)
+	select {
+	case unexpected := <-mgr.flushCh:
+		t.Fatalf("expected no standalone resume after Run error, got %q", unexpected)
+	default:
+	}
+}
+
+// TestPendingResume_FailedMessageDuringRunRestoresEntry verifies that when a
+// message arrives while Runtime.Run is in flight and mgr.Message fails
+// synchronously (e.g. container not yet running / 404), the unarmed entry is
+// restored so Run's completion still arms it: a retried message receives the
+// wake suffix, and with no retried message the standalone resume fires once at
+// the derived TTL.
+func TestPendingResume_FailedMessageDuringRunRestoresEntry(t *testing.T) {
+	t.Run("retried message after Run carries wake suffix", func(t *testing.T) {
+		mgr := newWakeResumeFakeManager(t)
+		srv := newWakeResumeTestBroker(t, mgr)
+		clock := &fakePendingResumeClock{}
+		srv.pendingResume.afterFunc = clock.afterFunc
+		key := pendingResumeKey("agent-1", "proj-1")
+
+		inRun := make(chan struct{})
+		finishRun := make(chan struct{})
+		mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second}
+		mgr.onRun = func() {
+			mgr.mu.Lock()
+			mgr.msgErr = errors.New("agent not found")
+			mgr.mu.Unlock()
+			close(inRun)
+			<-finishRun
+			mgr.mu.Lock()
+			mgr.msgErr = nil
+			mgr.mu.Unlock()
+		}
+
+		startDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			startDone <- doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+				"resume":         true,
+				"wakeForMessage": true,
+			})
+		}()
+
+		<-inRun
+
+		// First attempt during Run fails synchronously with 404.
+		w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
+			"message": "first attempt while starting",
+		})
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("during-Run failed message status = %d, want 404", w.Code)
+		}
+		if !srv.pendingResume.has(key) || srv.pendingResume.isArmed(key) {
+			t.Fatalf("expected restored unarmed entry during Run; has=%v armed=%v", srv.pendingResume.has(key), srv.pendingResume.isArmed(key))
+		}
+
+		close(finishRun)
+		startW := <-startDone
+		if startW.Code != http.StatusOK && startW.Code != http.StatusAccepted {
+			t.Fatalf("start status = %d, body = %s", startW.Code, startW.Body.String())
+		}
+		if !srv.pendingResume.isArmed(key) {
+			t.Fatal("expected restored entry to be armed after Run succeeds")
+		}
+		if durs := clock.scheduledDurations(); len(durs) != 1 || durs[0] != 90*time.Second {
+			t.Fatalf("scheduled TTLs = %v, want [90s]", durs)
+		}
+
+		// Retried message after Run succeeds and carries the wake suffix.
+		const retryMsg = "retried waking message"
+		w = doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
+			"message": retryMsg,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("retried message status = %d, body = %s", w.Code, w.Body.String())
+		}
+		select {
+		case flushed := <-mgr.flushCh:
+			if !strings.Contains(flushed, retryMsg) || !strings.Contains(flushed, mgr.deferWake) {
+				t.Fatalf("retried flush missing message or wake suffix: %q", flushed)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for retried message flush")
+		}
+
+		clock.Advance(10 * time.Minute)
+		time.Sleep(60 * time.Millisecond)
+		mgr.mu.Lock()
+		flushCount := len(mgr.flushes)
+		mgr.mu.Unlock()
+		if flushCount != 1 {
+			t.Fatalf("expected exactly 1 flush, got %d", flushCount)
+		}
+	})
+
+	t.Run("no retried message fires standalone once at TTL", func(t *testing.T) {
+		mgr := newWakeResumeFakeManager(t)
+		srv := newWakeResumeTestBroker(t, mgr)
+		clock := &fakePendingResumeClock{}
+		srv.pendingResume.afterFunc = clock.afterFunc
+		key := pendingResumeKey("agent-1", "proj-1")
+
+		inRun := make(chan struct{})
+		finishRun := make(chan struct{})
+		mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: 1500 * time.Millisecond, Timeout: 90 * time.Second}
+		mgr.onRun = func() {
+			mgr.mu.Lock()
+			mgr.msgErr = errors.New("agent not found")
+			mgr.mu.Unlock()
+			close(inRun)
+			<-finishRun
+			mgr.mu.Lock()
+			mgr.msgErr = nil
+			mgr.mu.Unlock()
+		}
+
+		startDone := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			startDone <- doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+				"resume":         true,
+				"wakeForMessage": true,
+			})
+		}()
+
+		<-inRun
+
+		w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
+			"message": "failed attempt during Run",
+		})
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("during-Run failed message status = %d, want 404", w.Code)
+		}
+
+		close(finishRun)
+		startW := <-startDone
+		if startW.Code != http.StatusOK && startW.Code != http.StatusAccepted {
+			t.Fatalf("start status = %d, body = %s", startW.Code, startW.Body.String())
+		}
+		if !srv.pendingResume.isArmed(key) {
+			t.Fatal("expected entry to be armed after Run succeeds")
+		}
+
+		clock.Advance(149 * time.Second)
+		select {
+		case unexpected := <-mgr.flushCh:
+			t.Fatalf("standalone fired early at 149s: %q", unexpected)
+		default:
+		}
+
+		clock.Advance(1 * time.Second)
+		select {
+		case flushed := <-mgr.flushCh:
+			if flushed != mgr.deferSingle {
+				t.Fatalf("standalone flush = %q, want %q", flushed, mgr.deferSingle)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for standalone resume flush")
+		}
+
+		clock.Advance(10 * time.Minute)
+		time.Sleep(60 * time.Millisecond)
+		mgr.mu.Lock()
+		flushCount := len(mgr.flushes)
+		mgr.mu.Unlock()
+		if flushCount != 1 {
+			t.Fatalf("expected exactly 1 standalone flush, got %d", flushCount)
+		}
+	})
+}
+
+// TestPendingResume_FailedMessageAfterArmRestoresEntryAndTimer verifies that
+// when mgr.Message fails synchronously after the entry is armed, the armed
+// entry is restored with its TTL timer re-scheduled.
+func TestPendingResume_FailedMessageAfterArmRestoresEntryAndTimer(t *testing.T) {
+	t.Run("retried message gets wake suffix", func(t *testing.T) {
+		mgr := newWakeResumeFakeManager(t)
+		srv := newWakeResumeTestBroker(t, mgr)
+		clock := &fakePendingResumeClock{}
+		srv.pendingResume.afterFunc = clock.afterFunc
+		key := pendingResumeKey("agent-1", "proj-1")
+
+		mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second}
+		w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+			"resume":         true,
+			"wakeForMessage": true,
+		})
+		if w.Code != http.StatusOK && w.Code != http.StatusAccepted {
+			t.Fatalf("start status = %d, body = %s", w.Code, w.Body.String())
+		}
+
+		mgr.mu.Lock()
+		mgr.msgErr = errors.New("agent not found")
+		mgr.mu.Unlock()
+		w = doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
+			"message": "failed after arm",
+		})
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("failed message status = %d, want 404", w.Code)
+		}
+		if !srv.pendingResume.isArmed(key) {
+			t.Fatal("expected armed entry to be restored after synchronous message failure")
+		}
+		if durs := clock.scheduledDurations(); len(durs) != 2 || durs[1] != 90*time.Second {
+			t.Fatalf("scheduled TTLs = %v, want [90s 90s]", durs)
+		}
+
+		mgr.mu.Lock()
+		mgr.msgErr = nil
+		mgr.mu.Unlock()
+		const retryMsg = "retried after armed failure"
+		w = doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
+			"message": retryMsg,
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("retried message status = %d, body = %s", w.Code, w.Body.String())
+		}
+		select {
+		case flushed := <-mgr.flushCh:
+			if !strings.Contains(flushed, retryMsg) || !strings.Contains(flushed, mgr.deferWake) {
+				t.Fatalf("retried flush missing message or wake suffix: %q", flushed)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for retried message flush")
+		}
+	})
+
+	t.Run("no retry fires standalone once at restored TTL", func(t *testing.T) {
+		mgr := newWakeResumeFakeManager(t)
+		srv := newWakeResumeTestBroker(t, mgr)
+		clock := &fakePendingResumeClock{}
+		srv.pendingResume.afterFunc = clock.afterFunc
+
+		mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second}
+		w := doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/start?projectId=proj-1", map[string]any{
+			"resume":         true,
+			"wakeForMessage": true,
+		})
+		if w.Code != http.StatusOK && w.Code != http.StatusAccepted {
+			t.Fatalf("start status = %d, body = %s", w.Code, w.Body.String())
+		}
+
+		mgr.mu.Lock()
+		mgr.msgErr = errors.New("agent not found")
+		mgr.mu.Unlock()
+		w = doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
+			"message": "failed after arm",
+		})
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("failed message status = %d, want 404", w.Code)
+		}
+
+		mgr.mu.Lock()
+		mgr.msgErr = nil
+		mgr.mu.Unlock()
+
+		clock.Advance(89 * time.Second)
+		select {
+		case unexpected := <-mgr.flushCh:
+			t.Fatalf("standalone fired early at 89s: %q", unexpected)
+		default:
+		}
+
+		clock.Advance(1 * time.Second)
+		select {
+		case flushed := <-mgr.flushCh:
+			if flushed != mgr.deferSingle {
+				t.Fatalf("standalone flush = %q, want %q", flushed, mgr.deferSingle)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for standalone resume flush")
+		}
+	})
+}
+
+// TestPendingResume_RestoreRacingArmOrCancel verifies the registry's in-flight
+// state transitions when arm() or dropIfRun() executes between take() and
+// restore().
+func TestPendingResume_RestoreRacingArmOrCancel(t *testing.T) {
+	t.Run("arm while in flight restores entry armed with timer", func(t *testing.T) {
+		reg := newPendingResumeRegistry()
+		defer reg.close()
+		clock := &fakePendingResumeClock{}
+		reg.afterFunc = clock.afterFunc
+
+		key := pendingResumeKey("agent-1", "proj-1")
+		reg.putUnarmed(key, pendingResume{
+			agentID:    "agent-1",
+			projectID:  "proj-1",
+			wake:       "wake",
+			standalone: "standalone",
+			runID:      "run-1",
+			readySpec:  api.ReadySpec{Strategy: state.ReadyStrategyHook, Timeout: 90 * time.Second},
+		})
+
+		taken, ok := reg.take(key)
+		if !ok || taken.armed {
+			t.Fatalf("expected unarmed take, got ok=%v armed=%v", ok, taken.armed)
+		}
+
+		var expired atomic.Int32
+		onExpire := func(pendingResume) { expired.Add(1) }
+		if !reg.arm(key, "run-1", pendingResumeTTLForReadySpec, onExpire) {
+			t.Fatal("expected arm while in flight to record armed state")
+		}
+		if len(clock.scheduledDurations()) != 0 {
+			t.Fatalf("expected no timer scheduled while send is still in flight, got %v", clock.scheduledDurations())
+		}
+
+		if !reg.restore(key, taken, onExpire) {
+			t.Fatal("expected restore to succeed")
+		}
+		if !reg.isArmed(key) {
+			t.Fatal("expected restored entry to be armed")
+		}
+		if durs := clock.scheduledDurations(); len(durs) != 1 || durs[0] != 150*time.Second {
+			t.Fatalf("scheduled TTLs = %v, want [150s]", durs)
+		}
+
+		clock.Advance(150 * time.Second)
+		if got := expired.Load(); got != 1 {
+			t.Fatalf("expired = %d, want 1", got)
+		}
+	})
+
+	t.Run("dropIfRun while in flight prevents restore", func(t *testing.T) {
+		reg := newPendingResumeRegistry()
+		defer reg.close()
+
+		key := pendingResumeKey("agent-1", "proj-1")
+		reg.putUnarmed(key, pendingResume{
+			agentID:    "agent-1",
+			projectID:  "proj-1",
+			wake:       "wake",
+			standalone: "standalone",
+			runID:      "run-1",
+		})
+
+		taken, ok := reg.take(key)
+		if !ok {
+			t.Fatal("expected take to succeed")
+		}
+		reg.dropIfRun(key, "run-1")
+		if reg.restore(key, taken, nil) {
+			t.Fatal("expected restore to fail after dropIfRun")
+		}
+		if reg.has(key) {
+			t.Fatal("expected no entry in registry after dropIfRun + restore")
 		}
 	})
 }

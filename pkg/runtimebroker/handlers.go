@@ -4562,20 +4562,29 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 	opts.WakeForMessage = startReq.WakeForMessage
 
 	// Clear any stale deferred resume instruction from an earlier run before
-	// starting. When WakeForMessage is set, AgentManager.Start calls
-	// OnDeferredResume if it suppresses the harness's CLI resume prompt.
+	// starting. When WakeForMessage is set, AgentManager.Start registers an
+	// unarmed entry before Runtime.Run (OnDeferredResumePrepare), arms the TTL
+	// timer after Runtime.Run succeeds (OnDeferredResume), or drops it on
+	// failure/memory-restore (OnDeferredResumeCancel).
 	prKey := pendingResumeKey(id, projectID)
 	s.pendingResume.drop(prKey)
 	if opts.WakeForMessage {
 		runID := opts.RunID
-		opts.OnDeferredResume = func(wake, standalone string) {
-			s.pendingResume.put(prKey, pendingResume{
+		opts.OnDeferredResumePrepare = func(wake, standalone string, ready api.ReadySpec) {
+			s.pendingResume.putUnarmed(prKey, pendingResume{
 				agentID:    id,
 				projectID:  projectID,
 				wake:       wake,
 				standalone: standalone,
 				runID:      runID,
-			}, s.effectivePendingResumeTTL(), s.deliverStandaloneResume)
+				readySpec:  ready,
+			})
+		}
+		opts.OnDeferredResume = func(_, _ string) {
+			s.pendingResume.arm(prKey, runID, s.effectivePendingResumeTTL, s.deliverStandaloneResume)
+		}
+		opts.OnDeferredResumeCancel = func() {
+			s.pendingResume.dropIfRun(prKey, runID)
 		}
 	}
 
@@ -5864,10 +5873,15 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 	if inbox != nil {
 		msgCtx = agent.WithPreDelivery(msgCtx, inbox)
 	}
-	if p, ok := s.pendingResume.take(pendingResumeKey(id, projectID)); ok {
-		msgCtx = agent.WithResumeSuffix(msgCtx, p.wake)
+	prKey := pendingResumeKey(id, projectID)
+	claimedResume, hasClaimedResume := s.pendingResume.take(prKey)
+	if hasClaimedResume {
+		msgCtx = agent.WithResumeSuffix(msgCtx, claimedResume.wake)
 	}
 	if err := mgr.Message(msgCtx, id, projectID, deliveryText, req.Interrupt); err != nil {
+		if hasClaimedResume {
+			s.pendingResume.restore(prKey, claimedResume, s.deliverStandaloneResume)
+		}
 		if inbox != nil {
 			inbox.Discard()
 		}
@@ -5895,6 +5909,9 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 		}
 		s.writeRuntimeOpError(w, ctx, "send message to agent", err, "agent_id", id, "project_id", projectID)
 		return
+	}
+	if hasClaimedResume {
+		s.pendingResume.commit(prKey, claimedResume.seq)
 	}
 
 	// Log message acceptance. Non-interrupt messages are buffered with a
