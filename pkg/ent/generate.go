@@ -14,4 +14,4 @@
 
 package ent
 
-//go:generate go tool ent generate --feature sql/upsert,sql/lock ./schema
+//go:generate go tool ent generate --feature sql/upsert,sql/lock --template ./enttmpl/entitytables.tmpl ./schema

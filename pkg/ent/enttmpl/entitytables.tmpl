@@ -1,0 +1,34 @@
+{{/* gotype: entgo.io/ent/entc/gen.Graph */}}
+
+{{ define "entitytables" }}
+{{- $pkg := base $.Config.Package }}
+{{- template "header" $ }}
+
+import (
+{{- range $n := $.Nodes }}
+	"{{ $.Config.Package }}/{{ $n.Package }}"
+{{- end }}
+)
+
+// EntityTable maps a generated *ent.Client field to its underlying SQL table
+// metadata. It is generated from the Ent schema so migration and introspection
+// tooling cannot drift from the schema.
+type EntityTable struct {
+	Client  string   // field name on *ent.Client, e.g. "Agent"
+	Table   string   // SQL table name, e.g. agent.Table
+	PK      string   // primary-key storage column name, e.g. agent.FieldID
+	Columns []string // persisted column names, e.g. agent.Columns
+}
+
+// EntityTables lists every Ent node entity in schema order.
+var EntityTables = []EntityTable{
+{{- range $n := $.Nodes }}
+	{
+		Client:  {{ printf "%q" $n.Name }},
+		Table:   {{ $n.Package }}.Table,
+		PK:      {{ $n.Package }}.FieldID,
+		Columns: {{ $n.Package }}.Columns,
+	},
+{{- end }}
+}
+{{ end }}

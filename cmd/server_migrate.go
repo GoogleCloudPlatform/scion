@@ -21,16 +21,18 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
+	"github.com/GoogleCloudPlatform/scion/pkg/servermigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/spf13/cobra"
 )
 
 var (
-	migrateFrom       string
-	migrateTo         string
-	migrateDropSource bool
-	migrateKeepSource bool
-	migrateBatchSize  int
+	migrateFrom               string
+	migrateTo                 string
+	migrateDropSource         bool
+	migrateKeepSource         bool
+	migrateBatchSize          int
+	migrateIgnoreSourceTables []string
 )
 
 // serverMigrateCmd implements Migration β from the PostgreSQL strategy: an
@@ -82,7 +84,8 @@ func init() {
 	serverMigrateCmd.Flags().StringVar(&migrateTo, "to", "", "Destination PostgreSQL DSN (e.g. postgres://user:pass@host:5432/db?sslmode=require) [required]")
 	serverMigrateCmd.Flags().BoolVar(&migrateKeepSource, "keep-source", true, "Leave the source SQLite file untouched (default)")
 	serverMigrateCmd.Flags().BoolVar(&migrateDropSource, "drop-source", false, "Delete the source SQLite file after a successful migration (explicit cutover)")
-	serverMigrateCmd.Flags().IntVar(&migrateBatchSize, "batch-size", 0, "Max rows per bulk insert statement (0 = default)")
+	serverMigrateCmd.Flags().IntVar(&migrateBatchSize, "batch-size", 0, "Max rows per bulk insert statement (0 = default, clamped per table)")
+	serverMigrateCmd.Flags().StringArrayVar(&migrateIgnoreSourceTables, "ignore-source-table", nil, "Acknowledge and skip an unclassified table in the source SQLite database (repeatable)")
 
 	_ = serverMigrateCmd.MarkFlagRequired("from")
 	_ = serverMigrateCmd.MarkFlagRequired("to")
@@ -142,23 +145,20 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("destination relay role grants: %w", err)
 	}
 
-	_, _ = fmt.Fprintln(out, "Migrating entities...")
-	report, err := entc.MigrateData(ctx, src, dst, entc.MigrateOptions{
-		BatchSize: migrateBatchSize,
+	_, _ = fmt.Fprintln(out, "Migrating Hub tables...")
+	report, err := servermigrate.Run(ctx, src, dst, servermigrate.Options{
+		BatchSize:          migrateBatchSize,
+		IgnoreSourceTables: migrateIgnoreSourceTables,
 		Logf: func(format string, args ...any) {
 			_, _ = fmt.Fprintf(out, "  "+format+"\n", args...)
 		},
 	})
+	if report != nil {
+		report.FormatTable(out)
+	}
 	if err != nil {
 		return fmt.Errorf("migration failed: %w", err)
 	}
-
-	total := 0
-	for _, e := range report.Entities {
-		total += e.Dest
-	}
-	_, _ = fmt.Fprintf(out, "Migration complete: %d entities, %d rows total, %d child-group edges\n",
-		len(report.Entities), total, report.ChildGroupEdgs)
 
 	if migrateDropSource {
 		_ = src.Close()
@@ -226,7 +226,7 @@ func parsePostgresDestDSN(raw string) (string, error) {
 		strings.Contains(raw, "host=") {
 		return raw, nil
 	}
-	return "", newUsageError("--to must be a PostgreSQL DSN (postgres://... or host=...), got %q", raw)
+	return "", newUsageError("--to must be a PostgreSQL DSN (postgres://... or host=...), got %q", servermigrate.RedactDSN(raw))
 }
 
 // serverMigrateAllowShadowedSchema reads server.database.allow_shadowed_schema
