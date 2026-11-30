@@ -312,10 +312,12 @@ func TestMultiHarnessRoutingEndToEnd(t *testing.T) {
 	}
 	verifyStampedUsageAndATIF(t, loc, hubID, "proj-mh", "agent-ag", "run-ag-1", "antigravity", "antigravity-1", 1, agOut.DT)
 
-	// Verify OpenCode run skipped cleanly with counted reason.
-	ocOut := byRun["run-oc-1"]
-	if ocOut.Status != RunStatusSkippedNoConverter || ocOut.Harness != "opencode" || ocOut.ParserVersion != "" {
-		t.Fatalf("unexpected opencode outcome: %+v", ocOut)
+	// Verify OpenCode run skipped cleanly in SkipCounts (contract-v3 §G).
+	if sum.SkipCounts[RunStatusSkippedNoConverter] != 1 {
+		t.Fatalf("SkipCounts[%q] = %d, want 1 (SkipCounts=%+v)", RunStatusSkippedNoConverter, sum.SkipCounts[RunStatusSkippedNoConverter], sum.SkipCounts)
+	}
+	if len(sum.Runs) != 2 {
+		t.Fatalf("expected 2 per-run entries (routine skips aggregated in SkipCounts), got %d: %+v", len(sum.Runs), sum.Runs)
 	}
 
 	// Verify --parser-version antigravity-1 WITHOUT --harness works via registry
@@ -334,18 +336,14 @@ func TestMultiHarnessRoutingEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run --parser-version antigravity-1 failed: %v", err)
 	}
-	byRunPV := map[string]RunOutcome{}
-	for _, r := range sumPV.Runs {
-		byRunPV[r.RunID] = r
+	if len(sumPV.Runs) != 0 {
+		t.Fatalf("expected 0 per-run entries for routine skips, got %d: %+v", len(sumPV.Runs), sumPV.Runs)
 	}
-	if byRunPV["run-ag-1"].Status != RunStatusSkippedAlreadyDone {
-		t.Fatalf("expected run-ag-1 skipped_already_converted, got %+v", byRunPV["run-ag-1"])
+	if sumPV.SkipCounts[RunStatusSkippedAlreadyDone] != 1 {
+		t.Fatalf("expected SkipCounts[%q] = 1 (run-ag-1), got %+v", RunStatusSkippedAlreadyDone, sumPV.SkipCounts)
 	}
-	if byRunPV["run-claude-1"].Status != RunStatusSkippedFiltered {
-		t.Fatalf("expected run-claude-1 skipped_filtered for --parser-version antigravity-1, got %+v", byRunPV["run-claude-1"])
-	}
-	if byRunPV["run-oc-1"].Status != RunStatusSkippedFiltered {
-		t.Fatalf("expected run-oc-1 skipped_filtered for --parser-version antigravity-1, got %+v", byRunPV["run-oc-1"])
+	if sumPV.SkipCounts[RunStatusSkippedFiltered] != 2 {
+		t.Fatalf("expected SkipCounts[%q] = 2 (run-claude-1 + run-oc-1), got %+v", RunStatusSkippedFiltered, sumPV.SkipCounts)
 	}
 
 	// Unknown parser version must still fail fast.
