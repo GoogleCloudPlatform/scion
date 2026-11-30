@@ -67,6 +67,23 @@ func trackedHubServer(t *testing.T, h http.Handler) (string, func()) {
 	return srv.URL, severAll
 }
 
+// waitPTYEstablished proves the PTY leaf bridge has completed Open(), installed
+// u.st, and entered steady-state data forwarding before shutdown begins, by
+// writing a probe byte into the spawned fakePTY and reading a data message on
+// the client WebSocket.
+func waitPTYEstablished(t *testing.T, fp *fakePTY, clientConn *websocket.Conn) {
+	t.Helper()
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := fp.Write([]byte("ready"))
+		errCh <- err
+	}()
+	require.NoError(t, clientConn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, _, err := clientConn.ReadMessage()
+	require.NoError(t, err, "read initial PTY data message to confirm established leaf")
+	require.NoError(t, <-errCh, "write probe to fakePTY")
+}
+
 func assertPTYLeafClosed4503(t *testing.T, clientConn *websocket.Conn) {
 	t.Helper()
 	require.NoError(t, clientConn.SetReadDeadline(time.Now().Add(5*time.Second)))
@@ -106,9 +123,11 @@ func TestHubShutdown_FlushesDirectPTYLeaf4503BeforeExit(t *testing.T) {
 	require.NoError(t, err, "dial direct PTY leaf")
 	defer func() { _ = clientConn.Close() }()
 
-	// Wait until the fake PTY has spawned on the agent, proving runAgentPTY is
-	// actively bridging the client WebSocket to the conduit PTY stream.
-	_ = waitSpawn(t, f.spawned)
+	// Wait until the fake PTY has spawned and delivered a data frame to the
+	// client WebSocket, proving runAgentPTY has finished Open() and is actively
+	// bridging the client WebSocket to the conduit PTY stream.
+	fp := waitSpawn(t, f.spawned)
+	waitPTYEstablished(t, fp, clientConn)
 
 	// Drive shutdownConduitRelay with an expired context (mirroring teardownEnd
 	// expiring while a PTY stream is still open), then immediately sever all
@@ -145,7 +164,8 @@ func TestHubShutdown_FlushesDirectPTYLeaf4503_RemoteAgent(t *testing.T) {
 	require.NoError(t, err, "dial direct PTY leaf onto remote agent")
 	defer func() { _ = clientConn.Close() }()
 
-	_ = waitSpawn(t, f.spawned)
+	fp := waitSpawn(t, f.spawned)
+	waitPTYEstablished(t, fp, clientConn)
 
 	// Drain only f.srv (hub-a); hub-peer keeps holding the agent session.
 	sctx, scancel := context.WithCancel(context.Background())
