@@ -156,10 +156,7 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 				return false
 			}
 			allowed, _ := s.newSelfScopeCheck(ctx, identity, permInboxRead).decide(tokenBoundaryProject(token))
-			if !allowed {
-				return false
-			}
-			return true
+			return allowed
 		}
 		if s.store != nil && userID != "" {
 			if u, err := s.store.GetUser(ctx, userID); err == nil && u != nil && u.Status == store.UserStatusSuspended {
@@ -198,8 +195,12 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 
 	// underlyingUser is used for per-message project read checks so a
 	// hub-boundary UAT carrying inbox:read (without project:read) still checks
-	// the user's current project membership.
-	underlyingUser := NewAuthenticatedUser(userID, user.Email(), user.DisplayName(), user.Role(), "")
+	// the holder's current project membership without rebuilding the identity
+	// (preserving ViewAsMember and all identity attributes).
+	underlyingUser := user
+	if token != nil && token.UserIdentity != nil {
+		underlyingUser = token.UserIdentity
+	}
 	seen := newMessageIDRing(userMessagesStreamDedupCap)
 
 	for {
