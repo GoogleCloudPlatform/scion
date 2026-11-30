@@ -34,7 +34,11 @@ import (
 
 const (
 	defaultConversationWatchWait = 30 * time.Second
-	watchWriteDeadlineGrace      = 10 * time.Second
+	// minConversationWatchSSEWait is the minimum per-iteration wait (heartbeat
+	// cadence) for SSE /watch streams so callers cannot force a tight
+	// Poll/OnIdle loop with a sub-second wait (ptone/scion#10163).
+	minConversationWatchSSEWait = time.Second
+	watchWriteDeadlineGrace     = 10 * time.Second
 	// watchEarlyReturnRetryAfter is the pacing hint (retryAfterMs) returned on
 	// shutdown-drain and membership-revocation early returns so streaming
 	// clients do not tight-loop re-polls.
@@ -818,10 +822,7 @@ func (s *Server) handleConvWatchSSE(
 		return authorizer(authCtx, convID)
 	}
 
-	watchWait := wait
-	if watchWait <= 0 {
-		watchWait = defaultConversationWatchWait
-	}
+	watchWait := clampSSEWatchWait(wait)
 
 	watchErr := s.conversationFeed.Watch(ctx, principal, sseAuthorizer, eventfeed.PollRequest{
 		ConversationID: id,
@@ -877,4 +878,22 @@ func parseWatchWait(raw string) (time.Duration, error) {
 		d = eventfeed.DefaultMaxWait
 	}
 	return d, nil
+}
+
+// clampSSEWatchWait bounds the per-iteration wait (heartbeat cadence) for SSE
+// /watch streams to [minConversationWatchSSEWait, eventfeed.DefaultMaxWait].
+// Immediate mode (wait <= 0) is not meaningful for a persistent SSE stream
+// because handleConvWatchSSE already performs an initial immediate poll before
+// streaming; non-positive values fall back to defaultConversationWatchWait.
+func clampSSEWatchWait(wait time.Duration) time.Duration {
+	if wait <= 0 {
+		return defaultConversationWatchWait
+	}
+	if wait < minConversationWatchSSEWait {
+		return minConversationWatchSSEWait
+	}
+	if wait > eventfeed.DefaultMaxWait {
+		return eventfeed.DefaultMaxWait
+	}
+	return wait
 }
