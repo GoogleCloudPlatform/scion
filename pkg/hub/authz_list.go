@@ -433,8 +433,6 @@ func toCandidateBindings(bindings []*store.RoleBinding) []CandidateBinding {
 	return candidates
 }
 
-var setZeroBound = authzkernel.SetZeroBound
-
 // candidateActivationBounds converts a store RoleBinding's optional
 // activation bounds to the kernel's value form. Delegates to
 // authzkernel.CandidateActivationBounds so pkg/hub and its subpackages apply
