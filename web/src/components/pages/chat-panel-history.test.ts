@@ -25,6 +25,7 @@ import {
   type ChatPanel,
 } from './chat-panel-history.js';
 import { IN_PAGE_STATE_KEY } from '../../client/route-history.js';
+import { addLeaveGuard, noteShownEntry, vetoPopState } from '../../client/navigation.js';
 
 /**
  * A session history stack. `go` moves at once, as a traversal would; the
@@ -431,6 +432,79 @@ describe('ChatPanelHistory', () => {
       ph.observe();
       expect(ph.popped(fake.state, true)).toBeNull();
       expect(fake.goCalls).toEqual([]);
+    });
+  });
+
+  describe('leave-guard shownEntry integration (ptone/scion#5707)', () => {
+    afterEach(() => {
+      window.history.replaceState({}, '', '/');
+      noteShownEntry();
+    });
+
+    it('notes panel entries written by move() so a vetoed popstate restores the latest panel state', () => {
+      window.history.replaceState(
+        withPanelEntry({}, { panel: 'left', below: [], run: 1 }),
+        '',
+        '/chat/space/topic'
+      );
+      noteShownEntry();
+      const ph = new ChatPanelHistory();
+
+      expect(ph.move('left', 'center')).toBe('set');
+
+      const remove = addLeaveGuard(() => false);
+      try {
+        window.history.pushState({}, '', '/projects');
+        expect(vetoPopState()).toBe(true);
+        expect(window.location.pathname).toBe('/chat/space/topic');
+        expect(rec(window.history.state)).toEqual({ panel: 'center', below: ['left'] });
+      } finally {
+        remove();
+      }
+    });
+
+    it('notes panel entries replaced by sync() so a vetoed popstate restores the synced panel', () => {
+      window.history.replaceState(
+        withPanelEntry({}, { panel: 'left', below: [], run: 1 }),
+        '',
+        '/chat/space/topic'
+      );
+      noteShownEntry();
+      const ph = new ChatPanelHistory();
+
+      ph.sync('center');
+
+      const remove = addLeaveGuard(() => false);
+      try {
+        window.history.pushState({}, '', '/projects');
+        expect(vetoPopState()).toBe(true);
+        expect(window.location.pathname).toBe('/chat/space/topic');
+        expect(rec(window.history.state)).toEqual({ panel: 'center', below: [] });
+      } finally {
+        remove();
+      }
+    });
+
+    it('notes the rail URL rewritten by stateForPush() so a vetoed popstate does not restore a stale URL', () => {
+      window.history.replaceState(
+        withPanelEntry({}, { panel: 'left', below: [], run: 1 }),
+        '',
+        '/chat/space/old-topic'
+      );
+      noteShownEntry();
+      const ph = new ChatPanelHistory();
+
+      ph.stateForPush('center', '/chat/space/new-topic');
+
+      const remove = addLeaveGuard(() => false);
+      try {
+        window.history.pushState({}, '', '/projects');
+        expect(vetoPopState()).toBe(true);
+        expect(window.location.pathname).toBe('/chat/space/new-topic');
+        expect(rec(window.history.state)).toEqual({ panel: 'left', below: [] });
+      } finally {
+        remove();
+      }
     });
   });
 });

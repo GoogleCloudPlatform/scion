@@ -244,20 +244,24 @@ describe('leave guards (ptone/scion#3460)', () => {
   });
 
   it('on a vetoed popstate, puts back the URL and state last noted as on screen', () => {
-    window.history.replaceState({ page: 'editor' }, '', '/admin/access-boundaries/new');
+    window.history.replaceState({ page: 'editor' }, '', '/admin/access-boundaries/new#rules');
     const remove = addLeaveGuard(() => false);
-    // The page changes its own query after the guard was added.
-    replaceSearch('step=2');
-    // Back has already moved the browser to the previous entry.
-    window.history.pushState({}, '', '/admin/access-boundaries');
-    const before = window.history.length;
+    try {
+      // The page changes its own query after the guard was added.
+      replaceSearch('step=2');
+      // Back has already moved the browser to the previous entry.
+      window.history.pushState({}, '', '/admin/access-boundaries');
+      const before = window.history.length;
 
-    expect(vetoPopState()).toBe(true);
-    expect(window.location.pathname).toBe('/admin/access-boundaries/new');
-    expect(window.location.search).toBe('?step=2');
-    expect(window.history.state).toEqual({ page: 'editor' });
-    expect(window.history.length).toBe(before + 1);
-    remove();
+      expect(vetoPopState()).toBe(true);
+      expect(window.location.pathname).toBe('/admin/access-boundaries/new');
+      expect(window.location.search).toBe('?step=2');
+      expect(window.location.hash).toBe('#rules');
+      expect(window.history.state).toEqual({ page: 'editor' });
+      expect(window.history.length).toBe(before + 1);
+    } finally {
+      remove();
+    }
   });
 
   it('leaves the URL alone on a popstate every guard allows', () => {
