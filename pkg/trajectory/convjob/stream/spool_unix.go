@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && !linux
 
 // Copyright 2026 Google LLC
 //
@@ -22,10 +22,9 @@ import (
 )
 
 // OpenUnlinkedSpoolFile creates a private temporary file in dir and
-// immediately unlinks its directory entry so no sibling process (including a
-// same-UID converter subprocess with non-zero RLIMIT_FSIZE) can open or
-// overwrite the file by path. The open file descriptor remains usable for
-// both writes and seek-and-read until closed.
+// immediately unlinks its directory entry. On non-Linux Unix platforms
+// (such as macOS/BSD), O_TMPFILE is unavailable so CreateTemp+Remove is used
+// as a documented fallback alongside parent-memory SHA-256 read-back checks.
 func OpenUnlinkedSpoolFile(dir, pattern string) (*os.File, string, error) {
 	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
@@ -37,4 +36,8 @@ func OpenUnlinkedSpoolFile(dir, pattern string) (*os.File, string, error) {
 		return nil, "", fmt.Errorf("unlink spool file %s: %w", name, err)
 	}
 	return f, "", nil
+}
+
+func maxUnlinkedStepFDsForProcess() int {
+	return 64
 }

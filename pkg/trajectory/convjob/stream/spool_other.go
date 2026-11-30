@@ -29,3 +29,7 @@ func OpenUnlinkedSpoolFile(dir, pattern string) (*os.File, string, error) {
 	}
 	return f, f.Name(), nil
 }
+
+func maxUnlinkedStepFDsForProcess() int {
+	return 64
+}
