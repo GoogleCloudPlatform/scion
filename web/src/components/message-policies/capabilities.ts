@@ -34,13 +34,18 @@
 
 import type {
   ChainAuthoringCapabilities,
+  ChainAuthoringJudgmentMapping,
   ChainStepKind,
   MessagePolicyMode,
   MessagePolicyStepDialect,
   MessagePolicyStepRole,
+  PortableMetricDecl,
+  PortableMetricDirection,
+  VerdictMappingOp,
+  VerdictMappingVerdict,
 } from './types.js';
 
-export type { ChainAuthoringCapabilities, ChainStepKind };
+export type { ChainAuthoringCapabilities, ChainAuthoringJudgmentMapping, ChainStepKind };
 
 /**
  * Surfaces that are never covered for chain authoring (invariant).
@@ -62,6 +67,21 @@ const KNOWN_DIALECTS: ReadonlySet<string> = new Set<MessagePolicyStepDialect>([
   'cel',
   'system_one',
 ]);
+const KNOWN_MAPPING_OPS: ReadonlySet<string> = new Set<VerdictMappingOp>(['>=', '>', '<=', '<']);
+const KNOWN_MAPPING_VERDICTS: ReadonlySet<string> = new Set<VerdictMappingVerdict>([
+  'reject',
+  'skip_policy',
+]);
+const KNOWN_METRIC_DIRECTIONS: ReadonlySet<string> = new Set<PortableMetricDirection>([
+  'higher_stronger',
+  'lower_stronger',
+]);
+
+export const EMPTY_JUDGMENT_MAPPING: ChainAuthoringJudgmentMapping = Object.freeze({
+  ops: Object.freeze([]),
+  verdicts: Object.freeze([]),
+  portable_metrics: Object.freeze([]),
+});
 
 /**
  * Capability state when `chain_authoring` is absent (older hub) or when
@@ -75,6 +95,8 @@ export const DISABLED_CHAIN_CAPABILITIES: ChainAuthoringCapabilities = Object.fr
   modes: Object.freeze([]),
   step_kinds: Object.freeze([]),
   max_steps: 0,
+  max_judgment_steps: 0,
+  judgment_mapping: EMPTY_JUDGMENT_MAPPING,
 });
 
 /**
@@ -92,10 +114,12 @@ export const P3_BEFORE_W_CHAIN_CAPABILITIES: ChainAuthoringCapabilities = Object
     Object.freeze({ role: 'violation' as const, dialect: 'cel' as const }),
   ]),
   max_steps: 8,
+  max_judgment_steps: 0,
+  judgment_mapping: EMPTY_JUDGMENT_MAPPING,
 });
 
 /**
- * Fixture representing a Post-W (W-present) deployment:
+ * Fixture representing a Post-W (W-present, pre-P4+P5) deployment:
  * all four covered surfaces x `{enforce, shadow}` + CEL `{guard, cel}` /
  * `{violation, cel}` step kinds, max_steps = 8.
  */
@@ -114,7 +138,131 @@ export const W_PRESENT_CHAIN_CAPABILITIES: ChainAuthoringCapabilities = Object.f
     Object.freeze({ role: 'violation' as const, dialect: 'cel' as const }),
   ]),
   max_steps: 8,
+  max_judgment_steps: 0,
+  judgment_mapping: EMPTY_JUDGMENT_MAPPING,
 });
+
+/**
+ * Fixture representing a P4+P5 deployment with System One judgment steps admitted:
+ * all four covered surfaces x `{enforce, shadow}` + CEL guard/violation +
+ * `{judgment, system_one}`, max_steps = 8, max_judgment_steps = 2, and the
+ * authoritative portable metrics from `pkg/systemone/metrics/metrics.go`.
+ */
+export const P45_JUDGMENT_CHAIN_CAPABILITIES: ChainAuthoringCapabilities = Object.freeze({
+  enabled: true,
+  chain_version: 1,
+  surfaces: Object.freeze([
+    'agent_to_user',
+    'agent_to_conversation',
+    'agent_dm',
+    'mention_delivery',
+  ]),
+  modes: Object.freeze(['enforce', 'shadow'] as const),
+  step_kinds: Object.freeze([
+    Object.freeze({ role: 'guard' as const, dialect: 'cel' as const }),
+    Object.freeze({ role: 'violation' as const, dialect: 'cel' as const }),
+    Object.freeze({ role: 'judgment' as const, dialect: 'system_one' as const }),
+  ]),
+  max_steps: 8,
+  max_judgment_steps: 2,
+  judgment_mapping: Object.freeze({
+    ops: Object.freeze(['>=', '>', '<=', '<'] as const),
+    verdicts: Object.freeze(['reject', 'skip_policy'] as const),
+    portable_metrics: Object.freeze([
+      Object.freeze({
+        name: 'p_top',
+        unit: 'probability',
+        min: 0,
+        max: 1,
+        direction: 'higher_stronger' as const,
+        primitives: Object.freeze(['bool', 'choice']),
+        requires: 'returns_distribution',
+      }),
+      Object.freeze({
+        name: 'margin',
+        unit: 'probability',
+        min: 0,
+        max: 1,
+        direction: 'higher_stronger' as const,
+        primitives: Object.freeze(['bool', 'choice']),
+        requires: 'returns_distribution',
+      }),
+      Object.freeze({
+        name: 'norm_entropy',
+        unit: 'fraction',
+        min: 0,
+        max: 1,
+        direction: 'lower_stronger' as const,
+        primitives: Object.freeze(['bool', 'choice']),
+        requires: 'returns_distribution',
+      }),
+    ]),
+  }),
+});
+
+function sanitizeJudgmentMapping(
+  raw: Partial<ChainAuthoringJudgmentMapping> | null | undefined
+): ChainAuthoringJudgmentMapping {
+  if (!raw || typeof raw !== 'object') {
+    return EMPTY_JUDGMENT_MAPPING;
+  }
+
+  const ops: VerdictMappingOp[] = [];
+  for (const op of raw.ops ?? []) {
+    if (KNOWN_MAPPING_OPS.has(op) && !ops.includes(op)) {
+      ops.push(op);
+    }
+  }
+
+  const verdicts: VerdictMappingVerdict[] = [];
+  for (const v of raw.verdicts ?? []) {
+    if (KNOWN_MAPPING_VERDICTS.has(v) && !verdicts.includes(v)) {
+      verdicts.push(v);
+    }
+  }
+
+  const portableMetrics: PortableMetricDecl[] = [];
+  const seenNames = new Set<string>();
+  for (const m of raw.portable_metrics ?? []) {
+    if (!m || typeof m !== 'object') continue;
+    if (typeof m.name !== 'string' || !m.name || seenNames.has(m.name)) continue;
+    if (typeof m.min !== 'number' || !Number.isFinite(m.min)) continue;
+    if (typeof m.max !== 'number' || !Number.isFinite(m.max)) continue;
+    if (!KNOWN_METRIC_DIRECTIONS.has(m.direction)) continue;
+    seenNames.add(m.name);
+    portableMetrics.push({
+      name: m.name,
+      unit: typeof m.unit === 'string' ? m.unit : '',
+      min: m.min,
+      max: m.max,
+      direction: m.direction,
+      primitives: Array.isArray(m.primitives)
+        ? m.primitives.filter((p): p is string => typeof p === 'string')
+        : [],
+      requires: typeof m.requires === 'string' ? m.requires : '',
+    });
+  }
+
+  return { ops, verdicts, portable_metrics: portableMetrics };
+}
+
+/**
+ * Reports whether the current Hub AND client feature flag admit authoring new
+ * System One judgment steps (`{role: 'judgment', dialect: 'system_one'}` in
+ * `chain_authoring.step_kinds`, `max_judgment_steps > 0`, and `hub.system_one` on).
+ */
+export function hasJudgmentStepAdmission(
+  caps: ChainAuthoringCapabilities,
+  systemOneOn: boolean
+): boolean {
+  if (!systemOneOn || !caps.enabled) return false;
+  const admitsPair = caps.step_kinds.some(
+    (k) => k.role === 'judgment' && k.dialect === 'system_one'
+  );
+  if (!admitsPair) return false;
+  const maxJ = caps.max_judgment_steps ?? 0;
+  return Number.isInteger(maxJ) && maxJ > 0;
+}
 
 /**
  * Sanitizes a raw `chain_authoring` payload:
@@ -165,6 +313,18 @@ export function sanitizeChainAuthoringCapabilities(
     }
   }
 
+  const admitsJudgment = stepKinds.some((k) => k.role === 'judgment' && k.dialect === 'system_one');
+  const maxJudgmentSteps =
+    admitsJudgment &&
+    typeof raw.max_judgment_steps === 'number' &&
+    Number.isInteger(raw.max_judgment_steps) &&
+    raw.max_judgment_steps > 0
+      ? raw.max_judgment_steps
+      : 0;
+  const judgmentMapping = admitsJudgment
+    ? sanitizeJudgmentMapping(raw.judgment_mapping)
+    : EMPTY_JUDGMENT_MAPPING;
+
   return {
     enabled: true,
     chain_version:
@@ -175,6 +335,8 @@ export function sanitizeChainAuthoringCapabilities(
     modes,
     step_kinds: stepKinds,
     max_steps: maxSteps,
+    max_judgment_steps: maxJudgmentSteps,
+    judgment_mapping: judgmentMapping,
   };
 }
 

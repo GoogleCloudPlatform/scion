@@ -1,0 +1,1352 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * U2b Component & Unit Tests: System One judgment step authoring, typed
+ * `verdict_mapping` controls, discovery fallback, C1 overlap, Base B I1-I3,
+ * and synthetic/live `/test` (MOCK/component & SYN).
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+import './policy-form.js';
+import './policy-test-panel.js';
+import './policy-list.js';
+import './judgment-verdict-controls.js';
+import '../shared/step-trace.js';
+
+import type { ScionStepListEditor } from '../shared/step-list-editor.js';
+import type { ScionStepTrace } from '../shared/step-trace.js';
+import {
+  DISABLED_CHAIN_CAPABILITIES,
+  P45_JUDGMENT_CHAIN_CAPABILITIES,
+  W_PRESENT_CHAIN_CAPABILITIES,
+  hasJudgmentStepAdmission,
+  sanitizeChainAuthoringCapabilities,
+  type ChainAuthoringCapabilities,
+} from './capabilities.js';
+import {
+  buildAvailableMetrics,
+  computeInstanceAvailability,
+  computeMetricOverlap,
+  parseJudgmentSpec,
+  updateSpecBoundInstance,
+  type ScionJudgmentVerdictControls,
+} from './judgment-verdict-controls.js';
+import {
+  DEFAULT_JUDGMENT_SPEC,
+  buildPolicyPayload,
+  mapPolicyErrorToUi,
+  type ScionMessagePolicyForm,
+} from './policy-form.js';
+import {
+  buildSyntheticStepJudgmentsPayload,
+  type ScionMessagePolicyTestPanel,
+} from './policy-test-panel.js';
+import {
+  MAX_TRACE_STEPS,
+  POLICY_TRACE_DIALECT_LABELS,
+  POLICY_TRACE_OUTCOME_LABELS,
+  POLICY_TRACE_REASON_LABELS,
+  POLICY_TRACE_ROLE_LABELS,
+  adaptTestResponseToStepTrace,
+} from './trace-adapter.js';
+import type {
+  MessagePolicy,
+  MessagePolicyStep,
+  MessagePolicyVerdictMapping,
+  SystemOneAvailableInstanceMeta,
+  TestMessagePolicyResponse,
+} from './types.js';
+
+function jsonResponse(body: unknown, status = 200, headers?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...(headers ?? {}) },
+  });
+}
+
+function toUrl(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
+function toBodyText(body: BodyInit | null | undefined): string {
+  return typeof body === 'string' ? body : '{}';
+}
+
+const SAMPLE_JUDGMENT_SPEC = {
+  spec: {
+    version: 1,
+    binding: { instance: 'gemini-main' },
+    questions: [
+      { id: 'is_secret', type: 'binary', instructions: 'Does the message contain a secret?' },
+      {
+        id: 'severity',
+        type: 'choice',
+        instructions: 'Classify the severity level.',
+        options: [
+          { id: 'low', description: 'Low severity' },
+          { id: 'high', description: 'High severity' },
+        ],
+      },
+      {
+        id: 'numeric_score',
+        type: 'score',
+        instructions: 'Score question (excluded by PV9).',
+      },
+    ],
+  },
+  inputs: ['message.body'],
+};
+
+const SAMPLE_INSTANCE_COMPLETE: SystemOneAvailableInstanceMeta = {
+  name: 'gemini-main',
+  adapter: 'gemini',
+  model: 'gemini-2.5-flash',
+  enabled: true,
+  questionTypes: ['binary', 'choice'],
+  distributionCompleteness: { binary: 'complete', choice: 'partial' },
+  nativeMetrics: [
+    {
+      name: 'gemini.confidence',
+      unit: 'probability',
+      min: 0,
+      max: 1,
+      higher_means: 'higher model certainty',
+      source: 'provider-undocumented',
+    },
+  ],
+  abstains: true,
+};
+
+const SAMPLE_INSTANCE_DISABLED: SystemOneAvailableInstanceMeta = {
+  name: 'disabled-inst',
+  adapter: 'gemini',
+  model: 'gemini-2.5-pro',
+  enabled: false,
+  questionTypes: ['binary'],
+  distributionCompleteness: { binary: 'none' },
+  nativeMetrics: [
+    {
+      name: 'gemini.raw_score',
+      unit: 'logit',
+      min: -10,
+      max: 10,
+      source: 'provider-documented',
+    },
+  ],
+  abstains: false,
+};
+
+describe('U2b: verdict_mapping field mapping, round-trip & Base A reference preservation', () => {
+  it('maps verdict_mapping fields on create/PATCH/replace, preserves untouched step refs and unknown fields', () => {
+    const vm: MessagePolicyVerdictMapping = {
+      question: 'is_secret',
+      answer_match: { bool: true },
+      metric: 'p_top',
+      op: '>=',
+      threshold: 0.85,
+      verdict: 'reject',
+      floor: { metric: 'margin', op: '>=', value: 0.2 },
+    };
+
+    const untouchedGuard: MessagePolicyStep = {
+      id: 'g1',
+      role: 'guard',
+      dialect: 'cel',
+      expr: 'surface == "agent_to_user"',
+      x_unknown_vendor_ext: { nested: [1, 2, 3], flag: true },
+    };
+
+    const judgmentStep: MessagePolicyStep = {
+      id: 'j1',
+      role: 'judgment',
+      dialect: 'system_one',
+      system_one: JSON.stringify(SAMPLE_JUDGMENT_SPEC),
+      verdict_mapping: vm,
+      x_step_opaque: 'preserve-me',
+    };
+
+    // Create payload
+    const createPayload = buildPolicyPayload({
+      isEdit: false,
+      name: 'secret-check',
+      description: 'Judgment chain',
+      enabled: true,
+      mode: 'shadow',
+      surfaces: ['agent_to_user'],
+      allSenders: true,
+      senderAgentIds: [],
+      recipientKinds: [],
+      recipientAgentIds: [],
+      steps: [untouchedGuard, judgmentStep],
+      onUncertain: 'reject',
+      onFailed: 'reject',
+      onFailedReasons: [{ reason: 'system_one_cap_exceeded', outcome: 'admit' }],
+      rejectReason: 'Blocked',
+      rejectRemediation: 'Remove secrets',
+    });
+
+    expect(createPayload.on_uncertain).toBe('reject');
+    expect(createPayload.steps).toHaveLength(2);
+    expect(createPayload.steps![0].x_unknown_vendor_ext).toEqual({ nested: [1, 2, 3], flag: true });
+    expect(createPayload.steps![1].x_step_opaque).toBe('preserve-me');
+    expect(createPayload.steps![1].system_one).toEqual(SAMPLE_JUDGMENT_SPEC);
+    expect(createPayload.steps![1].verdict_mapping).toEqual(vm);
+
+    // PATCH payload with expected_revision
+    const patchPayload = buildPolicyPayload({
+      isEdit: true,
+      existingRevision: 7,
+      existingMode: 'shadow',
+      existingEnabled: true,
+      name: 'secret-check',
+      description: 'Updated',
+      enabled: true,
+      mode: 'shadow',
+      surfaces: ['agent_to_user'],
+      allSenders: true,
+      senderAgentIds: [],
+      recipientKinds: [],
+      recipientAgentIds: [],
+      steps: [untouchedGuard, judgmentStep],
+      onUncertain: 'admit',
+      onFailed: 'reject',
+      onFailedReasons: [],
+      rejectReason: 'Blocked',
+      rejectRemediation: '',
+    });
+
+    expect('expected_revision' in patchPayload && patchPayload.expected_revision).toBe(7);
+    expect(patchPayload.on_uncertain).toBe('admit');
+    expect(patchPayload.steps![0].x_unknown_vendor_ext).toEqual({ nested: [1, 2, 3], flag: true });
+    expect(patchPayload.steps![1].verdict_mapping).toEqual(vm);
+  });
+
+  it('excludes score questions from parsed spec and updates binding.instance cleanly', () => {
+    const parsed = parseJudgmentSpec(SAMPLE_JUDGMENT_SPEC);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.boundInstance).toBe('gemini-main');
+    expect(parsed.questions.map((q) => `${q.id}:${q.type}`)).toEqual([
+      'is_secret:binary',
+      'severity:choice',
+    ]);
+    expect(parsed.questions[1].options).toEqual(['low', 'high']);
+
+    const updated = updateSpecBoundInstance(SAMPLE_JUDGMENT_SPEC, 'claude-alt');
+    expect(parseJudgmentSpec(updated).boundInstance).toBe('claude-alt');
+
+    const unbound = updateSpecBoundInstance(updated, undefined);
+    expect(parseJudgmentSpec(unbound).boundInstance).toBeUndefined();
+  });
+
+  it('passes untouched rows by reference when editing a sibling step in scion-message-policy-form', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = toUrl(input);
+      if (url.endsWith('/available-instances')) {
+        return Promise.resolve(
+          jsonResponse({ projectId: 'proj-1', instances: [SAMPLE_INSTANCE_COMPLETE] })
+        );
+      }
+      return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: ['gemini-main'] }));
+    });
+
+    try {
+      const untouched: MessagePolicyStep = {
+        id: 'g1',
+        role: 'guard',
+        dialect: 'cel',
+        expr: 'surface == "agent_to_user"',
+        x_keep: { a: 1 },
+      };
+      const editable: MessagePolicyStep = {
+        id: 'v1',
+        role: 'violation',
+        dialect: 'cel',
+        expr: 'message.body.contains("bad")',
+      };
+      const policy: MessagePolicy = {
+        id: 'pol-1',
+        project_id: 'proj-1',
+        name: 'ref-check',
+        enabled: true,
+        mode: 'shadow',
+        scope: { surfaces: ['agent_to_user'], sender: { all_agents: true } },
+        steps: [untouched, editable],
+        on_failed: 'reject',
+        revision: 3,
+        created_at: '2026-11-30T00:00:00Z',
+        updated_at: '2026-11-30T00:00:00Z',
+      };
+
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.policy = policy;
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      expect(editor.steps[0]).toBe(untouched);
+      expect(editor.steps[1]).toBe(editable);
+
+      // Simulate editing row 1 only via Base A steps-changed event
+      const updatedRow1: MessagePolicyStep = {
+        ...editable,
+        expr: 'message.body.contains("worse")',
+      };
+      editor.dispatchEvent(
+        new CustomEvent('steps-changed', {
+          detail: { steps: [editor.steps[0], updatedRow1] },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await form.updateComplete;
+      expect(editor.steps[0]).toBe(untouched);
+    } finally {
+      fetchSpy.mockRestore();
+      document.body.innerHTML = '';
+    }
+  });
+});
+
+describe('U2b: judgment cap from server metadata, two-judgment warning, and 400/422/409 targeting', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = toUrl(input);
+      if (url.endsWith('/available-instances')) {
+        return Promise.resolve(
+          jsonResponse({ projectId: 'proj-1', instances: [SAMPLE_INSTANCE_COMPLETE] })
+        );
+      }
+      if (url.endsWith('/instances')) {
+        return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: ['gemini-main'] }));
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    document.body.innerHTML = '';
+  });
+
+  it('enforces judgment cap from server metadata (max=1 and max=2), shows time warning at 2, and maps crafted 3rd step 400', async () => {
+    // Fixture 1: max_judgment_steps = 1
+    const max1Caps: ChainAuthoringCapabilities = {
+      ...P45_JUDGMENT_CHAIN_CAPABILITIES,
+      max_judgment_steps: 1,
+    };
+
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.systemOneEnabled = true;
+    form.chainCapabilities = max1Caps;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
+      '0 of 1 judgment steps'
+    );
+    const addBtn = form.shadowRoot!.querySelector('[data-add-judgment-step]') as HTMLElement;
+    expect(addBtn.hasAttribute('disabled')).toBe(false);
+
+    addBtn.click();
+    await form.updateComplete;
+    expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
+      '1 of 1 judgment steps'
+    );
+    expect(addBtn.hasAttribute('disabled')).toBe(true);
+    expect(form.shadowRoot!.querySelector('[data-two-judgment-time-warning]')).toBeNull();
+
+    // Fixture 2: max_judgment_steps = 2
+    form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+    await form.updateComplete;
+    expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
+      '1 of 2 judgment steps'
+    );
+    expect(addBtn.hasAttribute('disabled')).toBe(false);
+
+    addBtn.click();
+    await form.updateComplete;
+    expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
+      '2 of 2 judgment steps'
+    );
+    expect(addBtn.hasAttribute('disabled')).toBe(true);
+    expect(form.shadowRoot!.querySelector('[data-two-judgment-time-warning]')).not.toBeNull();
+    expect(form.shadowRoot!.querySelector('[data-input-on-uncertain]')).not.toBeNull();
+
+    // Crafted 3rd judgment step server 400 maps to steps[2].role
+    const mappedCap = mapPolicyErrorToUi(
+      {
+        status: 400,
+        code: 'validation_error',
+        message: 'chain may contain at most 2 judgment steps',
+        details: { field: 'steps[2].role' },
+      },
+      [
+        { id: 'j1', role: 'judgment', dialect: 'system_one' },
+        { id: 'j2', role: 'judgment', dialect: 'system_one' },
+        { id: 'j3', role: 'judgment', dialect: 'system_one' },
+      ]
+    );
+    expect(mappedCap.rowErrors[2]?.message).toContain('at most 2 judgment steps');
+  });
+
+  it('targets 400 invalid_verdict_mapping, role_dialect_mismatch, unsupported_dialect, chain_has_no_verdict, CEL line/col, 422 step/role, and 409 conflict', () => {
+    const steps: MessagePolicyStep[] = [
+      { id: 'j1', role: 'judgment', dialect: 'system_one' },
+      { id: 'v1', role: 'violation', dialect: 'cel', expr: 'bad(' },
+    ];
+
+    const vmErr = mapPolicyErrorToUi(
+      {
+        status: 400,
+        code: 'invalid_verdict_mapping',
+        message: 'threshold 1.5 is outside metric "p_top" range [0, 1]',
+        details: { field: 'steps[0].verdict_mapping.threshold' },
+      },
+      steps
+    );
+    expect(vmErr.rowErrors[0]?.category).toBe('invalid_verdict_mapping');
+    expect(vmErr.verdictFieldErrors[0]?.threshold).toContain('outside metric');
+
+    const floorErr = mapPolicyErrorToUi(
+      {
+        status: 400,
+        code: 'invalid_verdict_mapping',
+        message: 'empty intersection',
+        details: { field: 'steps[0].verdict_mapping.floor' },
+      },
+      steps
+    );
+    expect(floorErr.verdictFieldErrors[0]?.floor).toBe('empty intersection');
+
+    const mismatchErr = mapPolicyErrorToUi(
+      {
+        status: 400,
+        code: 'role_dialect_mismatch',
+        message: 'step role "judgment" requires dialect "system_one"',
+        details: { field: 'steps[0].dialect' },
+      },
+      steps
+    );
+    expect(mismatchErr.rowErrors[0]?.category).toBe('role_dialect_mismatch');
+
+    const unsupportedErr = mapPolicyErrorToUi(
+      {
+        status: 400,
+        code: 'unsupported_dialect',
+        message: 'system_one dialect is not admitted',
+        details: { field: 'steps[0].dialect', category: 'dialect_not_allowed' },
+      },
+      steps
+    );
+    expect(unsupportedErr.rowErrors[0]?.category).toBe('dialect_not_allowed');
+
+    const noVerdictErr = mapPolicyErrorToUi(
+      {
+        status: 400,
+        code: 'chain_has_no_verdict',
+        message: 'chain must contain at least one verdict-capable step',
+        details: { field: 'steps' },
+      },
+      steps
+    );
+    expect(noVerdictErr.bannerMessage).toContain('at least one verdict-capable step');
+
+    const celErr = mapPolicyErrorToUi(
+      {
+        status: 400,
+        code: 'invalid_rule',
+        message: 'syntax error',
+        details: { field: 'steps[1].expr', line: 1, column: 5 },
+      },
+      steps
+    );
+    expect(celErr.rowErrors[1]).toMatchObject({ line: 1, column: 5, message: 'syntax error' });
+
+    const err422 = mapPolicyErrorToUi(
+      {
+        status: 422,
+        code: 'message_policy_rejected',
+        message: 'Rejected by policy',
+        details: { step: 'j1', role: 'judgment' },
+      },
+      steps
+    );
+    expect(err422.rowErrors[0]?.category).toBe('role:judgment');
+    expect(err422.bannerMessage).toContain('Step "j1" (judgment)');
+
+    const err409 = mapPolicyErrorToUi(
+      {
+        status: 409,
+        code: 'revision_conflict',
+        message: 'Revision mismatch',
+        details: { expected_revision: 2, current_revision: 3 },
+      },
+      steps
+    );
+    expect(err409.isRevisionConflict).toBe(true);
+    expect(err409.conflictCurrent).toBe(3);
+  });
+});
+
+describe('U2b: badges from server data only, portable/native metric rules, and C1 overlap', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('derives availability, metric list, undocumented-source warning from server data and renders NO calibration badge', async () => {
+    // 1. Disabled instance is NEVER usable, even if allowlisted and systemOneEnabled
+    const disabledAvail = computeInstanceAvailability(
+      'disabled-inst',
+      SAMPLE_INSTANCE_DISABLED,
+      ['disabled-inst'],
+      true
+    );
+    expect(disabledAvail).toEqual({
+      name: 'disabled-inst',
+      discovered: true,
+      enabled: false,
+      allowlisted: true,
+      usable: false,
+    });
+
+    // 2. Portable metrics absent when distributionCompleteness is "none"
+    const portableDecls = P45_JUDGMENT_CHAIN_CAPABILITIES.judgment_mapping!.portable_metrics;
+    const noneMetrics = buildAvailableMetrics({
+      questionType: 'binary',
+      boundInstanceMeta: SAMPLE_INSTANCE_DISABLED,
+      discoveryAvailable: true,
+      portableMetrics: portableDecls,
+    });
+    expect(noneMetrics.map((m) => m.name)).toEqual(['gemini.raw_score']);
+
+    // 3. Portable metrics present when distributionCompleteness is "complete" or "partial"
+    const completeMetrics = buildAvailableMetrics({
+      questionType: 'binary',
+      boundInstanceMeta: SAMPLE_INSTANCE_COMPLETE,
+      discoveryAvailable: true,
+      portableMetrics: portableDecls,
+    });
+    expect(completeMetrics.map((m) => m.name)).toEqual([
+      'p_top',
+      'margin',
+      'norm_entropy',
+      'gemini.confidence',
+    ]);
+    expect(completeMetrics.find((m) => m.name === 'norm_entropy')?.direction).toBe(
+      'lower_stronger'
+    );
+    expect(completeMetrics.find((m) => m.name === 'gemini.confidence')?.undocumented).toBe(true);
+
+    // 4. Component renders undocumented badge, direction label, missing-results note, and NO calibration badge
+    const el = document.createElement(
+      'scion-judgment-verdict-controls'
+    ) as ScionJudgmentVerdictControls;
+    el.questions = parseJudgmentSpec(SAMPLE_JUDGMENT_SPEC).questions;
+    el.judgmentMapping = P45_JUDGMENT_CHAIN_CAPABILITIES.judgment_mapping!;
+    el.boundInstanceName = 'gemini-main';
+    el.boundInstanceMeta = SAMPLE_INSTANCE_COMPLETE;
+    el.allowlistedNames = ['gemini-main'];
+    el.discoveryAvailable = true;
+    el.systemOneEnabled = true;
+    el.value = {
+      question: 'is_secret',
+      answer_match: { bool: true },
+      metric: 'gemini.confidence',
+      op: '>=',
+      threshold: 0.8,
+      verdict: 'reject',
+    };
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('[data-avail-badge="usable"]')?.textContent?.trim()).toBe(
+      'usable'
+    );
+    expect(el.shadowRoot!.querySelector('[data-undocumented-source-badge]')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-missing-results-note]')?.textContent).toContain(
+      'on_uncertain'
+    );
+    // EM resolution #7: NO calibration badge / claim
+    expect(el.shadowRoot!.textContent?.toLowerCase()).not.toContain('calibrat');
+
+    // Switch to disabled instance -> usable badge must say "not usable"
+    el.boundInstanceName = 'disabled-inst';
+    el.boundInstanceMeta = SAMPLE_INSTANCE_DISABLED;
+    el.allowlistedNames = ['disabled-inst'];
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-avail-badge="usable"]')?.textContent?.trim()).toBe(
+      'not usable'
+    );
+  });
+
+  it('computes C1 metric overlap: blocks empty range on save, allows floor>=0.9/verdict>=0.8 and cross-metric floors', async () => {
+    // Valid overlapping same-metric example (C1): floor >= 0.9 with verdict >= 0.8 -> [0.9, 1]
+    const valid = computeMetricOverlap({
+      metric: 'p_top',
+      op: '>=',
+      threshold: 0.8,
+      floor: { metric: 'p_top', op: '>=', value: 0.9 },
+      domainMin: 0,
+      domainMax: 1,
+    });
+    expect(valid.kind).toBe('same_metric');
+    expect(valid.empty).toBe(false);
+    expect(valid.rangeLabel).toContain('[0.9, 1]');
+
+    // Empty intersection: floor >= 0.9 with verdict < 0.8
+    const empty = computeMetricOverlap({
+      metric: 'p_top',
+      op: '<',
+      threshold: 0.8,
+      floor: { metric: 'p_top', op: '>=', value: 0.9 },
+      domainMin: 0,
+      domainMax: 1,
+    });
+    expect(empty.kind).toBe('same_metric');
+    expect(empty.empty).toBe(true);
+
+    // Cross-metric: never blocks, displays both conditions
+    const cross = computeMetricOverlap({
+      metric: 'p_top',
+      op: '>=',
+      threshold: 0.8,
+      floor: { metric: 'margin', op: '>=', value: 0.2 },
+      domainMin: 0,
+      domainMax: 1,
+    });
+    expect(cross.kind).toBe('cross_metric');
+    expect(cross.empty).toBe(false);
+    expect(cross.rangeLabel).toContain('margin >= 0.2');
+    expect(cross.rangeLabel).toContain('p_top >= 0.8');
+
+    // Verify form blocks POST/PATCH when overlap is empty (zero save fetches)
+    const saveFetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = toUrl(input);
+      if (url.endsWith('/available-instances') || url.endsWith('/instances')) {
+        return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+      }
+      return Promise.resolve(jsonResponse({ id: 'pol-1' }));
+    });
+
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      form.policy = {
+        id: 'pol-overlap',
+        project_id: 'proj-1',
+        name: 'overlap-test',
+        enabled: true,
+        mode: 'shadow',
+        scope: { surfaces: ['agent_to_user'], sender: { all_agents: true } },
+        steps: [
+          {
+            id: 'j1',
+            role: 'judgment',
+            dialect: 'system_one',
+            system_one: SAMPLE_JUDGMENT_SPEC,
+            verdict_mapping: {
+              question: 'is_secret',
+              answer_match: { bool: true },
+              metric: 'p_top',
+              op: '<',
+              threshold: 0.8,
+              verdict: 'reject',
+              floor: { metric: 'p_top', op: '>=', value: 0.9 },
+            },
+          },
+        ],
+        on_uncertain: 'admit',
+        on_failed: 'reject',
+        revision: 1,
+        created_at: '2026-11-30T00:00:00Z',
+        updated_at: '2026-11-30T00:00:00Z',
+      };
+      document.body.appendChild(form);
+      await form.updateComplete;
+      saveFetchSpy.mockClear();
+
+      await form.handleSave();
+      await form.updateComplete;
+
+      // Save was blocked client-side: no POST/PATCH sent to message-policies
+      const mutationCalls = saveFetchSpy.mock.calls.filter(([url, init]) => {
+        const u = toUrl(url);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        return u.includes('/message-policies') && (method === 'POST' || method === 'PATCH');
+      });
+      expect(mutationCalls).toHaveLength(0);
+      expect(form.shadowRoot!.querySelector('[data-form-error]')?.textContent).toContain(
+        'Empty range'
+      );
+    } finally {
+      saveFetchSpy.mockRestore();
+    }
+  });
+});
+
+describe('U2b: hub.system_one off, missing step_kind admission, and A2 403/404 discovery fallback', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('hides judgment controls, makes zero A2/allowlist calls when hub.system_one is off, and preserves existing judgment steps read-only', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const existingJudgment: MessagePolicyStep = {
+        id: 'j1',
+        role: 'judgment',
+        dialect: 'system_one',
+        system_one: SAMPLE_JUDGMENT_SPEC,
+        verdict_mapping: {
+          question: 'is_secret',
+          answer_match: { bool: true },
+          metric: 'p_top',
+          op: '>=',
+          threshold: 0.8,
+          verdict: 'reject',
+        },
+      };
+      const policy: MessagePolicy = {
+        id: 'pol-s1-off',
+        project_id: 'proj-1',
+        name: 's1-off-policy',
+        enabled: true,
+        mode: 'shadow',
+        scope: { surfaces: ['agent_to_user'], sender: { all_agents: true } },
+        steps: [existingJudgment],
+        on_uncertain: 'admit',
+        on_failed: 'reject',
+        revision: 4,
+        created_at: '2026-11-30T00:00:00Z',
+        updated_at: '2026-11-30T00:00:00Z',
+      };
+
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = false;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      form.policy = policy;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      // Zero judgment add controls and zero A2/allowlist calls
+      expect(form.shadowRoot!.querySelector('[data-add-judgment-step]')).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Test panel also hides synthetic judgment inputs and live test button when systemOneEnabled is false
+      const panel = document.createElement(
+        'scion-message-policy-test-panel'
+      ) as ScionMessagePolicyTestPanel;
+      panel.projectId = 'proj-1';
+      panel.policy = policy;
+      panel.systemOneEnabled = false;
+      panel.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(panel);
+      await panel.updateComplete;
+
+      expect(panel.shadowRoot!.querySelector('[data-synthetic-judgments-section]')).toBeNull();
+      expect(panel.shadowRoot!.querySelector('[data-open-live-test-dialog]')).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('hides judgment controls when chain_authoring omits judgment/system_one (pre-P4+P5, disabled, or absent)', async () => {
+    expect(hasJudgmentStepAdmission(W_PRESENT_CHAIN_CAPABILITIES, true)).toBe(false);
+    expect(hasJudgmentStepAdmission(DISABLED_CHAIN_CAPABILITIES, true)).toBe(false);
+    expect(hasJudgmentStepAdmission(sanitizeChainAuthoringCapabilities(undefined), true)).toBe(
+      false
+    );
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      expect(form.shadowRoot!.querySelector('[data-add-judgment-step]')).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('falls back gracefully on A2 403/404 and empty allowlist without speculating native metrics', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = toUrl(input);
+      if (url.endsWith('/available-instances')) {
+        return Promise.resolve(jsonResponse({ error: 'forbidden' }, 403));
+      }
+      if (url.endsWith('/instances')) {
+        return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+
+      await vi.waitFor(() => {
+        expect(form.shadowRoot!.querySelector('[data-no-providers-allowed-notice]')).not.toBeNull();
+      });
+
+      // Non-binder metric fallback: portable metrics only, zero speculated native metrics
+      const nonBinderMetrics = buildAvailableMetrics({
+        questionType: 'binary',
+        discoveryAvailable: false,
+        portableMetrics: P45_JUDGMENT_CHAIN_CAPABILITIES.judgment_mapping!.portable_metrics,
+      });
+      expect(nonBinderMetrics.every((m) => m.kind === 'portable')).toBe(true);
+      expect(nonBinderMetrics.map((m) => m.name)).toEqual(['p_top', 'margin', 'norm_entropy']);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe('U2b: Base B I1-I3 security invariants and synthetic/live /test (SYN)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('enforces Base B I1-I3 for P4+P5 reason/dialect tokens, unknown fallback, cap, and no-body invariant', async () => {
+    expect(Object.isFrozen(POLICY_TRACE_REASON_LABELS)).toBe(true);
+    expect(Object.isFrozen(POLICY_TRACE_DIALECT_LABELS)).toBe(true);
+    expect(Object.isFrozen(POLICY_TRACE_OUTCOME_LABELS)).toBe(true);
+    expect(Object.isFrozen(POLICY_TRACE_ROLE_LABELS)).toBe(true);
+
+    expect(POLICY_TRACE_DIALECT_LABELS.system_one_synthetic?.label).toBe('System One (synthetic)');
+    expect(POLICY_TRACE_REASON_LABELS.admitted_input_key_unavailable?.label).toBe(
+      'Admitted input key unavailable'
+    );
+    expect(POLICY_TRACE_REASON_LABELS.below_floor?.label).toBe('Below floor');
+    expect(POLICY_TRACE_OUTCOME_LABELS['reject:mapping']?.label).toBe('Reject (mapping)');
+    expect(POLICY_TRACE_OUTCOME_LABELS['outcome:on_uncertain:below_floor']?.label).toBe(
+      'On uncertain (Below floor)'
+    );
+
+    // Oversized steps array capped at MAX_TRACE_STEPS (I3)
+    const manySteps = Array.from({ length: MAX_TRACE_STEPS + 5 }, (_, i) => ({
+      index: i,
+      id: `javascript:alert(${i})`,
+      role: 'judgment',
+      dialect: 'system_one_synthetic',
+      executed: i < 2,
+      class: 'uncertain',
+      consumer_handling: 'outcome:on_uncertain:unmapped_future_token',
+      reason: 'unmapped_future_token',
+      duration_ms: 12,
+    }));
+
+    const adapted = adaptTestResponseToStepTrace({
+      policy_name: 'cap-test',
+      mode: 'shadow',
+      surface: 'agent_to_user',
+      scope_matched: true,
+      class: 'uncertain',
+      outcome: 'admit',
+      action: 'shadow',
+      elapsed_ms: 25,
+      body_bytes: 10,
+      body_truncated: false,
+      through: 1,
+      verdict: 'allow',
+      steps: manySteps,
+    });
+
+    expect(adapted.truncated).toBe(true);
+    expect(adapted.steps).toHaveLength(MAX_TRACE_STEPS);
+
+    const traceEl = document.createElement('scion-step-trace') as ScionStepTrace;
+    traceEl.steps = adapted.steps;
+    traceEl.unexecuted = adapted.unexecuted;
+    traceEl.outcomeLabels = POLICY_TRACE_OUTCOME_LABELS;
+    traceEl.reasonLabels = POLICY_TRACE_REASON_LABELS;
+    traceEl.roleLabels = POLICY_TRACE_ROLE_LABELS;
+    traceEl.dialectLabels = POLICY_TRACE_DIALECT_LABELS;
+    traceEl.mode = 'expanded';
+    document.body.appendChild(traceEl);
+    await traceEl.updateComplete;
+
+    // I1: unmapped token renders "unknown" (never raw server token)
+    expect(traceEl.shadowRoot!.textContent).not.toContain('unmapped_future_token');
+    expect(traceEl.shadowRoot!.textContent?.toLowerCase()).toContain('unknown');
+
+    // I2: step IDs never bound to href or src
+    expect(traceEl.shadowRoot!.querySelectorAll('[href], [src]')).toHaveLength(0);
+  });
+
+  it('sends synthetic step_judgments for EVERY judgment step, renders unreached steps and observed in test panel only', async () => {
+    const capturedBodies: TestMessagePolicyRequest[] = [];
+    const secretSampleBody = 'TOP-SECRET-BODY-NEVER-ECHOED';
+
+    const testResp: TestMessagePolicyResponse = {
+      policy_name: 'two-step-judgment',
+      mode: 'enforce',
+      surface: 'agent_to_user',
+      scope_matched: true,
+      class: 'violation',
+      outcome: 'reject',
+      action: 'rejected',
+      elapsed_ms: 14,
+      body_bytes: secretSampleBody.length,
+      body_truncated: false,
+      through: 0,
+      deciding_step: { id: 'j1', role: 'judgment' },
+      verdict: 'reject',
+      steps: [
+        {
+          index: 0,
+          id: 'j1',
+          role: 'judgment',
+          dialect: 'system_one_synthetic',
+          executed: true,
+          synthetic: true,
+          class: 'pass',
+          consumer_handling: 'reject:mapping',
+          observed: 0.93,
+          duration_ms: 10,
+        },
+        {
+          index: 1,
+          id: 'j2',
+          role: 'judgment',
+          dialect: 'system_one_synthetic',
+          executed: false,
+          synthetic: true,
+        },
+      ],
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      capturedBodies.push(JSON.parse(toBodyText(init?.body)) as TestMessagePolicyRequest);
+      return Promise.resolve(jsonResponse(testResp));
+    });
+
+    try {
+      const policy: MessagePolicy = {
+        id: 'pol-synth',
+        project_id: 'proj-1',
+        name: 'two-step-judgment',
+        enabled: true,
+        mode: 'enforce',
+        scope: { surfaces: ['agent_to_user'], sender: { all_agents: true } },
+        steps: [
+          {
+            id: 'j1',
+            role: 'judgment',
+            dialect: 'system_one',
+            system_one: SAMPLE_JUDGMENT_SPEC,
+            verdict_mapping: {
+              question: 'is_secret',
+              answer_match: { bool: true },
+              metric: 'p_top',
+              op: '>=',
+              threshold: 0.8,
+              verdict: 'reject',
+            },
+          },
+          {
+            id: 'j2',
+            role: 'judgment',
+            dialect: 'system_one',
+            system_one: SAMPLE_JUDGMENT_SPEC,
+          },
+        ],
+        on_uncertain: 'admit',
+        on_failed: 'reject',
+        revision: 1,
+        created_at: '2026-11-30T00:00:00Z',
+        updated_at: '2026-11-30T00:00:00Z',
+      };
+
+      const panel = document.createElement(
+        'scion-message-policy-test-panel'
+      ) as ScionMessagePolicyTestPanel;
+      panel.projectId = 'proj-1';
+      panel.policy = policy;
+      panel.systemOneEnabled = true;
+      panel.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(panel);
+      await panel.updateComplete;
+
+      const ta = panel.shadowRoot!.querySelector('[data-test-sample-body]') as HTMLTextAreaElement;
+      ta.value = secretSampleBody;
+      ta.dispatchEvent(new Event('input'));
+      await panel.updateComplete;
+
+      const runBtn = panel.shadowRoot!.querySelector('[data-run-synthetic-test]') as HTMLElement;
+      runBtn.click();
+      await vi.waitFor(() => {
+        expect(panel.shadowRoot!.querySelector('[data-test-result]')).not.toBeNull();
+      });
+
+      // Synthetic mode MUST send step_judgments for EVERY judgment step (j1 AND j2)
+      expect(capturedBodies).toHaveLength(1);
+      expect(Object.keys(capturedBodies[0].sample.step_judgments ?? {}).sort()).toEqual([
+        'j1',
+        'j2',
+      ]);
+
+      // Observed is displayed in test panel, sample body is NEVER echoed in result card
+      expect(panel.shadowRoot!.querySelector('[data-test-observed="j1"]')?.textContent).toContain(
+        '0.93'
+      );
+      expect(panel.shadowRoot!.querySelector('[data-test-met="j1"]')?.textContent?.trim()).toBe(
+        'met'
+      );
+      expect(panel.shadowRoot!.querySelector('[data-test-result]')?.textContent).not.toContain(
+        secretSampleBody
+      );
+
+      // Helper unit check: buildSyntheticStepJudgmentsPayload covers every judgment step even with empty drafts
+      const built = buildSyntheticStepJudgmentsPayload(policy.steps!, {});
+      expect(Object.keys(built).sort()).toEqual(['j1', 'j2']);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('gates live /test behind confirmation dialog, sends nothing on cancel, and displays 429 Retry-After', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        jsonResponse({ error: { code: 'rate_limited', message: 'rate limit exceeded' } }, 429, {
+          'Retry-After': '42',
+        })
+      )
+    );
+
+    try {
+      const policy: MessagePolicy = {
+        id: 'pol-live',
+        project_id: 'proj-1',
+        name: 'live-judgment',
+        enabled: true,
+        mode: 'shadow',
+        scope: { surfaces: ['agent_to_user'], sender: { all_agents: true } },
+        steps: [
+          {
+            id: 'j1',
+            role: 'judgment',
+            dialect: 'system_one',
+            system_one: SAMPLE_JUDGMENT_SPEC,
+          },
+        ],
+        on_uncertain: 'admit',
+        on_failed: 'reject',
+        revision: 1,
+        created_at: '2026-11-30T00:00:00Z',
+        updated_at: '2026-11-30T00:00:00Z',
+      };
+
+      const panel = document.createElement(
+        'scion-message-policy-test-panel'
+      ) as ScionMessagePolicyTestPanel;
+      panel.projectId = 'proj-1';
+      panel.policy = policy;
+      panel.systemOneEnabled = true;
+      panel.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(panel);
+      await panel.updateComplete;
+
+      // Opening the dialog sends NOTHING
+      const openBtn = panel.shadowRoot!.querySelector(
+        '[data-open-live-test-dialog]'
+      ) as HTMLElement;
+      openBtn.click();
+      await panel.updateComplete;
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Dialog states §2(d) facts
+      const facts =
+        panel.shadowRoot!.querySelector('[data-live-test-confirm-facts]')?.textContent ?? '';
+      expect(facts.toLowerCase()).toContain('cost');
+      expect(facts.toLowerCase()).toContain('no automatic retry');
+      expect(facts).toContain('project.secret_read');
+      expect(facts).toContain('30 requests per minute');
+
+      // Cancel sends NOTHING
+      const cancelBtn = panel.shadowRoot!.querySelector('[data-live-test-cancel]') as HTMLElement;
+      cancelBtn.click();
+      await panel.updateComplete;
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Confirm sends live request (WITHOUT step_judgments) and surfaces 429 Retry-After
+      openBtn.click();
+      await panel.updateComplete;
+      const confirmBtn = panel.shadowRoot!.querySelector('[data-live-test-confirm]') as HTMLElement;
+      confirmBtn.click();
+      await vi.waitFor(() => {
+        expect(panel.shadowRoot!.querySelector('[data-test-error]')).not.toBeNull();
+      });
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const sentBody = JSON.parse(toBodyText(fetchSpy.mock.calls[0][1]?.body)) as {
+        sample?: { step_judgments?: unknown };
+      };
+      expect(sentBody.sample?.step_judgments).toBeUndefined();
+
+      const errEl = panel.shadowRoot!.querySelector('[data-test-error]')!;
+      expect(errEl.getAttribute('data-rate-limit-retry')).toBe('42');
+      expect(errEl.textContent).toContain('42s');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('R1: pins dialect to role when driving [data-step-dialect] in both directions and prevents cap bypass', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = toUrl(input);
+      if (url.endsWith('/available-instances')) {
+        return Promise.resolve(
+          jsonResponse({ projectId: 'proj-1', instances: [SAMPLE_INSTANCE_COMPLETE] })
+        );
+      }
+      return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: ['gemini-main'] }));
+    });
+
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = { ...P45_JUDGMENT_CHAIN_CAPABILITIES, max_judgment_steps: 1 };
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      // Add 1 judgment step so we have row 0 (CEL violation) and row 1 (System One judgment) at cap (1 of 1)
+      const addJudgmentBtn = form.shadowRoot!.querySelector(
+        '[data-add-judgment-step]'
+      ) as HTMLElement;
+      addJudgmentBtn.click();
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+      expect(editor.steps).toHaveLength(2);
+      expect(editor.steps[0]).toMatchObject({ role: 'violation', dialect: 'cel' });
+      expect(editor.steps[1]).toMatchObject({ role: 'judgment', dialect: 'system_one' });
+
+      // Direction 1: attempt to switch CEL violation row 0's dialect select -> system_one
+      const celDialectSelect = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="0"]'
+      ) as HTMLSelectElement;
+      expect(celDialectSelect).not.toBeNull();
+      celDialectSelect.value = 'system_one';
+      celDialectSelect.dispatchEvent(
+        new CustomEvent('sl-change', { bubbles: true, composed: true })
+      );
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      // Must remain violation/cel and judgment cap counter must still be 1 of 1
+      expect(editor.steps[0]).toMatchObject({ role: 'violation', dialect: 'cel' });
+      expect(
+        form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()
+      ).toBe('1 of 1 judgment steps');
+
+      // Direction 2: attempt to switch judgment row 1's dialect select -> cel
+      const judgmentDialectSelect = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="1"]'
+      ) as HTMLSelectElement;
+      expect(judgmentDialectSelect).not.toBeNull();
+      judgmentDialectSelect.value = 'cel';
+      judgmentDialectSelect.dispatchEvent(
+        new CustomEvent('sl-change', { bubbles: true, composed: true })
+      );
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      // Must remain judgment/system_one
+      expect(editor.steps[1]).toMatchObject({ role: 'judgment', dialect: 'system_one' });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('R2: sends sample.step_judgments for all judgment steps on synthetic test even when hub.system_one is off, and blocks empty-ID judgment steps', async () => {
+    const capturedBodies: TestMessagePolicyRequest[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      capturedBodies.push(JSON.parse(toBodyText(init?.body)) as TestMessagePolicyRequest);
+      return Promise.resolve(
+        jsonResponse({
+          policy_name: 'two-judgment-off',
+          mode: 'shadow',
+          surface: 'agent_to_user',
+          scope_matched: true,
+          class: 'pass',
+          outcome: 'admit',
+          action: 'shadow',
+          elapsed_ms: 5,
+          body_bytes: 0,
+          body_truncated: false,
+          steps: [],
+        })
+      );
+    });
+
+    try {
+      const policy: MessagePolicy = {
+        id: 'pol-r2',
+        project_id: 'proj-1',
+        name: 'two-judgment-off',
+        enabled: true,
+        mode: 'shadow',
+        scope: { surfaces: ['agent_to_user'], sender: { all_agents: true } },
+        steps: [
+          { id: 'j1', role: 'judgment', dialect: 'system_one', system_one: SAMPLE_JUDGMENT_SPEC },
+          { id: 'j2', role: 'judgment', dialect: 'system_one', system_one: SAMPLE_JUDGMENT_SPEC },
+        ],
+        on_uncertain: 'admit',
+        on_failed: 'reject',
+        revision: 1,
+        created_at: '2026-11-30T00:00:00Z',
+        updated_at: '2026-11-30T00:00:00Z',
+      };
+
+      const panel = document.createElement(
+        'scion-message-policy-test-panel'
+      ) as ScionMessagePolicyTestPanel;
+      panel.projectId = 'proj-1';
+      panel.policy = policy;
+      panel.systemOneEnabled = false;
+      panel.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(panel);
+      await panel.updateComplete;
+
+      // Press Run synthetic test with systemOneEnabled = false -> MUST still attach step_judgments for j1 and j2
+      const runBtn = panel.shadowRoot!.querySelector('[data-run-synthetic-test]') as HTMLElement;
+      runBtn.click();
+      await vi.waitFor(() => {
+        expect(panel.shadowRoot!.querySelector('[data-test-result]')).not.toBeNull();
+      });
+      expect(capturedBodies).toHaveLength(1);
+      expect(Object.keys(capturedBodies[0].sample.step_judgments ?? {}).sort()).toEqual([
+        'j1',
+        'j2',
+      ]);
+
+      // Empty-ID judgment step must be blocked client-side (zero additional fetches)
+      panel.policy = {
+        ...policy,
+        id: 'pol-r2-empty-id',
+        steps: [
+          { id: '', role: 'judgment', dialect: 'system_one', system_one: SAMPLE_JUDGMENT_SPEC },
+        ],
+      };
+      await panel.updateComplete;
+      runBtn.click();
+      await panel.updateComplete;
+      expect(capturedBodies).toHaveLength(1);
+      expect(panel.shadowRoot!.querySelector('[data-test-error]')?.textContent).toContain(
+        'non-empty step ID'
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('R3: default "+ Judgment" scaffold uses only strict server Envelope/Spec/Question keys (instructions, no prompt)', async () => {
+    const allowedEnvelopeKeys = new Set([
+      'dialect',
+      'spec',
+      'inputs',
+      'payload_paths',
+      'params',
+      'on_oversize',
+      'timeout',
+    ]);
+    const allowedQuestionKeys = new Set([
+      'id',
+      'type',
+      'instructions',
+      'criteria',
+      'options',
+      'options_from',
+      'extra_options',
+      'levels',
+    ]);
+
+    for (const k of Object.keys(DEFAULT_JUDGMENT_SPEC)) {
+      expect(allowedEnvelopeKeys.has(k)).toBe(true);
+    }
+    expect(DEFAULT_JUDGMENT_SPEC.spec.version).toBe(1);
+    expect(DEFAULT_JUDGMENT_SPEC.inputs).toEqual(['message.body']);
+    expect(DEFAULT_JUDGMENT_SPEC.spec.questions).toHaveLength(1);
+
+    const q = DEFAULT_JUDGMENT_SPEC.spec.questions[0];
+    for (const k of Object.keys(q)) {
+      expect(allowedQuestionKeys.has(k)).toBe(true);
+    }
+    expect(Object.prototype.hasOwnProperty.call(q, 'prompt')).toBe(false);
+    expect(typeof q.instructions).toBe('string');
+    expect(q.instructions.trim().length).toBeGreaterThan(0);
+
+    // Also verify clicking "+ Judgment" in the form produces this exact schema-valid scaffold
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      (form.shadowRoot!.querySelector('[data-add-judgment-step]') as HTMLElement).click();
+      await form.updateComplete;
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+      // Regression (caught by C-UI): Base A property is `.rowSlots` (not `.slotRenderers`),
+      // so `<scion-judgment-verdict-controls>` must actually mount in the detail slot.
+      expect(editor.shadowRoot!.querySelector('scion-judgment-verdict-controls')).not.toBeNull();
+
+      const inline = form.getInlineSpec();
+      const jStep = inline.steps.find((s) => s.role === 'judgment');
+      expect(jStep?.system_one).toEqual(DEFAULT_JUDGMENT_SPEC);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});

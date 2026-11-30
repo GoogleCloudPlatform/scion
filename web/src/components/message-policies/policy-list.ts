@@ -75,6 +75,40 @@ const READONLY_STEP_RENDERERS: StepDialectRenderers<StepListStep> = {
       </div>
     `;
   },
+  system_one: (ctx) => {
+    const step = ctx.step as MessagePolicyStep;
+    const rawSpec =
+      typeof step.system_one === 'string'
+        ? step.system_one
+        : step.system_one !== undefined
+          ? JSON.stringify(step.system_one, null, 2)
+          : '';
+    const vm = step.verdict_mapping;
+    return html`
+      <div data-readonly-judgment-step=${ctx.index}>
+        ${step.id
+          ? html`<div class="muted mono" style="margin-bottom: 0.25rem;">id: ${step.id}</div>`
+          : nothing}
+        ${vm
+          ? html`
+              <div
+                class="muted mono"
+                style="margin-bottom: 0.25rem;"
+                data-readonly-step-vm=${ctx.index}
+              >
+                verdict_mapping: ${vm.question}
+                (${vm.answer_match?.choice ?? String(vm.answer_match?.bool ?? '')}) ${vm.metric}
+                ${vm.op} ${vm.threshold} →
+                ${vm.verdict}${vm.floor
+                  ? ` (floor: ${vm.floor.metric} ${vm.floor.op} ${vm.floor.value})`
+                  : ''}
+              </div>
+            `
+          : nothing}
+        <pre class="code-block" data-readonly-step-spec=${ctx.index}>${rawSpec}</pre>
+      </div>
+    `;
+  },
   '*': (ctx) => {
     const step = ctx.step as MessagePolicyStep;
     return html`<div class="muted mono">
@@ -1115,6 +1149,7 @@ ${p.system_one_rule}</pre
                 .coverage=${this.coverage}
                 .chainCapabilities=${this.effectiveCapabilities}
                 .agents=${this.agents}
+                .systemOneEnabled=${this.systemOneEnabled}
                 @policy-saved=${(e: CustomEvent<{ policy: MessagePolicy }>) => {
                   this.formOpen = false;
                   this.editingPolicy = null;
@@ -1163,6 +1198,7 @@ ${p.system_one_rule}</pre
                 .policy=${this.testPolicy}
                 .inlineSpec=${this.testInlineSpec}
                 .chainCapabilities=${this.effectiveCapabilities}
+                .systemOneEnabled=${this.systemOneEnabled}
               ></scion-message-policy-test-panel>
             `
           : nothing}

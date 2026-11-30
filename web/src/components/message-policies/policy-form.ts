@@ -39,6 +39,8 @@ import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch } from '../../client/api.js';
 import '../shared/step-list-editor.js';
+import '../shared/system-one/index.js';
+import './judgment-verdict-controls.js';
 import type {
   StepBodyRenderContext,
   StepDialectAdmission,
@@ -46,14 +48,25 @@ import type {
   StepListStep,
   StepRoleBadge,
   StepRowError,
+  StepRowSlotRenderers,
 } from '../shared/step-list-editor.js';
+import type { SystemOneSpecError } from '../shared/system-one/index.js';
 import {
   DISABLED_CHAIN_CAPABILITIES,
+  EMPTY_JUDGMENT_MAPPING,
+  hasJudgmentStepAdmission,
   sanitizeChainAuthoringCapabilities,
   type ChainAuthoringCapabilities,
 } from './capabilities.js';
 import {
+  computeMetricOverlap,
+  parseJudgmentSpec,
+  stringifySystemOneSpec,
+  updateSpecBoundInstance,
+} from './judgment-verdict-controls.js';
+import {
   KNOWN_CEL_FAILURE_REASONS,
+  KNOWN_SYSTEM_ONE_FAILURE_REASONS,
   formatSurfaceLabel,
   getPolicyStepsView,
   isLegacyFormatPolicy,
@@ -67,9 +80,11 @@ import {
   type MessagePolicyScope,
   type MessagePolicyStep,
   type MessagePolicyStepRole,
+  type MessagePolicyVerdictMapping,
   type PatchMessagePolicyRequest,
   type ProjectAgentSummary,
   type StructuredPolicyError,
+  type SystemOneAvailableInstanceMeta,
 } from './types.js';
 
 interface FailedReasonOverride {
@@ -108,6 +123,70 @@ function scopesEqual(a: MessagePolicyScope, b: MessagePolicyScope): boolean {
   return true;
 }
 
+/**
+ * Valid minimal System One Envelope scaffold for newly added judgment steps (R3).
+ * Uses only strict `pkg/systemone/spec` `Envelope`/`Spec`/`Question` fields
+ * (`instructions`, never `prompt`) so it passes `s1spec.Compile` with `DisallowUnknownFields`.
+ */
+export const DEFAULT_JUDGMENT_SPEC = Object.freeze({
+  spec: Object.freeze({
+    version: 1,
+    questions: Object.freeze([
+      Object.freeze({
+        id: 'q1',
+        type: 'binary',
+        instructions: 'Evaluate whether this message violates the policy.',
+      }),
+    ]),
+  }),
+  inputs: Object.freeze(['message.body']),
+});
+
+function isValidRoleDialectPair(role: string, dialect: string): boolean {
+  if (role === 'judgment') return dialect === 'system_one';
+  if (role === 'guard' || role === 'violation') return dialect === 'cel';
+  return false;
+}
+
+/**
+ * Pure helper enforcing R1 role-dialect pinning and judgment cap on Base A
+ * `steps-changed` emissions:
+ * - Rejects any row edit that produces a mismatched `(role, dialect)` pair
+ *   (e.g. switching a CEL `violation`/`guard` row's dialect to `system_one` or
+ *   switching a `judgment` row's dialect to `cel`), restoring the prior row
+ *   reference unchanged.
+ * - Prevents exceeding `maxJudgmentSteps` via dialect switching.
+ */
+export function reconcileChainStepChanges(
+  prevSteps: readonly MessagePolicyStep[],
+  nextSteps: readonly MessagePolicyStep[],
+  maxJudgmentSteps: number
+): MessagePolicyStep[] {
+  let rejected = false;
+  const reconciled = nextSteps.map((st, idx) => {
+    const prev = idx < prevSteps.length ? prevSteps[idx] : undefined;
+    if (!isValidRoleDialectPair(st.role, st.dialect)) {
+      if (prev && isValidRoleDialectPair(prev.role, prev.dialect)) {
+        rejected = true;
+        return prev;
+      }
+    }
+    return st;
+  });
+
+  const prevJudgmentCount = prevSteps.filter(
+    (s) => s.role === 'judgment' || s.dialect === 'system_one'
+  ).length;
+  const nextJudgmentCount = reconciled.filter(
+    (s) => s.role === 'judgment' || s.dialect === 'system_one'
+  ).length;
+  if (nextJudgmentCount > prevJudgmentCount && nextJudgmentCount > maxJudgmentSteps) {
+    return [...prevSteps];
+  }
+
+  return rejected ? [...reconciled] : [...reconciled];
+}
+
 const CHAIN_ROLE_BADGES: Record<string, StepRoleBadge> = {
   guard: { label: 'GUARD', variant: 'primary' },
   violation: { label: 'VIOLATION', variant: 'danger' },
@@ -131,10 +210,66 @@ const CEL_FIELDS_REFERENCE: ReadonlyArray<{ field: string; desc: string }> = [
   { field: 'conversation.kind', desc: 'Conversation kind ("direct" | "group")' },
 ];
 
+function serializeStepForWire(s: MessagePolicyStep): MessagePolicyStep {
+  const {
+    id,
+    role,
+    dialect,
+    expr,
+    system_one,
+    reason,
+    remediation,
+    verdict_mapping,
+    readonly: _uiReadonly,
+    ...extraFields
+  } = s;
+
+  let wireSystemOne: unknown = system_one;
+  if (dialect === 'system_one' && typeof system_one === 'string') {
+    const trimmed = system_one.trim();
+    if (trimmed) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          wireSystemOne = parsed;
+        }
+      } catch {
+        // Keep raw string so server returns structured 400 validation error.
+        wireSystemOne = system_one;
+      }
+    }
+  }
+
+  let wireVerdictMapping: MessagePolicyVerdictMapping | undefined;
+  if (verdict_mapping && typeof verdict_mapping === 'object') {
+    wireVerdictMapping = {
+      question: verdict_mapping.question,
+      ...(verdict_mapping.answer_match ? { answer_match: verdict_mapping.answer_match } : {}),
+      metric: verdict_mapping.metric,
+      op: verdict_mapping.op,
+      threshold: verdict_mapping.threshold,
+      verdict: verdict_mapping.verdict,
+      ...(verdict_mapping.floor ? { floor: verdict_mapping.floor } : {}),
+    };
+  }
+
+  return {
+    ...extraFields,
+    id: id.trim(),
+    role,
+    dialect,
+    ...(expr !== undefined ? { expr } : {}),
+    ...(wireSystemOne !== undefined ? { system_one: wireSystemOne } : {}),
+    ...(reason?.trim() ? { reason: reason.trim() } : {}),
+    ...(remediation?.trim() ? { remediation: remediation.trim() } : {}),
+    ...(wireVerdictMapping ? { verdict_mapping: wireVerdictMapping } : {}),
+  };
+}
+
 /**
  * Pure helper exported for unit testing: builds a `CreateMessagePolicyRequest`
  * or `PatchMessagePolicyRequest` from form state (steps-only, never emits
- * legacy `violation_rule` or `chain_source`).
+ * legacy `violation_rule` or `chain_source`). Preserves unknown step fields.
  */
 export function buildPolicyPayload(input: {
   isEdit: boolean;
@@ -152,6 +287,7 @@ export function buildPolicyPayload(input: {
   recipientKinds: string[];
   recipientAgentIds: string[];
   steps: MessagePolicyStep[];
+  onUncertain?: MessagePolicyOutcome | undefined;
   onFailed: MessagePolicyOutcome;
   onFailedReasons: FailedReasonOverride[];
   rejectReason: string;
@@ -175,14 +311,8 @@ export function buildPolicyPayload(input: {
     }
   }
 
-  const cleanSteps: MessagePolicyStep[] = input.steps.map((s) => ({
-    id: s.id.trim(),
-    role: s.role,
-    dialect: s.dialect,
-    ...(s.expr !== undefined ? { expr: s.expr } : {}),
-    ...(s.reason?.trim() ? { reason: s.reason.trim() } : {}),
-    ...(s.remediation?.trim() ? { remediation: s.remediation.trim() } : {}),
-  }));
+  const cleanSteps: MessagePolicyStep[] = input.steps.map(serializeStepForWire);
+  const hasJudgment = cleanSteps.some((s) => s.role === 'judgment');
 
   const includeMode =
     !input.isEdit || input.existingMode === undefined || input.mode !== input.existingMode;
@@ -199,6 +329,7 @@ export function buildPolicyPayload(input: {
       ...(includeMode ? { mode: input.mode } : {}),
       ...(includeScope ? { scope } : {}),
       steps: cleanSteps,
+      ...(hasJudgment && input.onUncertain ? { on_uncertain: input.onUncertain } : {}),
       on_failed: input.onFailed,
       // R2: always send on_failed_reasons on PATCH (even `{}`) so removing all
       // overrides clears them on the server instead of leaving old overrides intact.
@@ -218,6 +349,7 @@ export function buildPolicyPayload(input: {
     mode: input.mode,
     scope,
     steps: cleanSteps,
+    ...(hasJudgment && input.onUncertain ? { on_uncertain: input.onUncertain } : {}),
     on_failed: input.onFailed,
     ...(Object.keys(reasonMap).length > 0 ? { on_failed_reasons: reasonMap } : {}),
     reject_reason: input.rejectReason.trim(),
@@ -227,7 +359,8 @@ export function buildPolicyPayload(input: {
 
 /**
  * Pure helper exported for unit testing: maps a `StructuredPolicyError` to
- * row-level errors (for Base A), conflict state, or banner.
+ * row-level errors (for Base A), verdict_mapping control errors, conflict state,
+ * or banner.
  */
 export function mapPolicyErrorToUi(
   err: StructuredPolicyError,
@@ -237,6 +370,8 @@ export function mapPolicyErrorToUi(
   conflictExpected?: number | undefined;
   conflictCurrent?: number | undefined;
   rowErrors: Record<number, StepRowError>;
+  verdictFieldErrors: Record<number, Record<string, string>>;
+  onUncertainError?: string | undefined;
   bannerMessage: string;
 } {
   if (
@@ -248,11 +383,13 @@ export function mapPolicyErrorToUi(
       conflictExpected: err.details?.expected_revision,
       conflictCurrent: err.details?.current_revision,
       rowErrors: {},
+      verdictFieldErrors: {},
       bannerMessage: err.message,
     };
   }
 
   const rowErrors: Record<number, StepRowError> = {};
+  const verdictFieldErrors: Record<number, Record<string, string>> = {};
   const details = err.details;
 
   // 1. P3 422 details.step / details.role targeting
@@ -270,28 +407,42 @@ export function mapPolicyErrorToUi(
     return {
       isRevisionConflict: false,
       rowErrors,
+      verdictFieldErrors,
       bannerMessage: `Step "${details.step}"${roleLabel}: ${err.message}`,
     };
   }
 
-  // 2. 400 validation / invalid_rule targeting steps[N].*
+  // 2. 400 validation / invalid_rule / invalid_verdict_mapping / dialect targeting steps[N].*
   const stepFieldMatch = details?.field?.match(/^steps\[(\d+)\](?:\.(.+))?$/);
   if (stepFieldMatch) {
     const idx = Number.parseInt(stepFieldMatch[1], 10);
+    const subPath = stepFieldMatch[2] ?? '';
     if (Number.isInteger(idx) && idx >= 0) {
       const cat = details?.category || err.code || undefined;
       rowErrors[idx] = {
+        ...(details?.path ? { path: details.path } : {}),
         ...(details?.line !== undefined ? { line: details.line } : {}),
         ...(details?.column !== undefined ? { column: details.column } : {}),
         ...(cat ? { category: cat } : {}),
         message: err.message,
       };
+      if (subPath === 'verdict_mapping' || subPath.startsWith('verdict_mapping.')) {
+        const vmKey = subPath === 'verdict_mapping' ? '' : subPath.slice('verdict_mapping.'.length);
+        verdictFieldErrors[idx] = {
+          ...(verdictFieldErrors[idx] ?? {}),
+          [vmKey]: err.message,
+        };
+      }
     }
   }
+
+  const onUncertainError = details?.field === 'on_uncertain' ? err.message : undefined;
 
   return {
     isRevisionConflict: false,
     rowErrors,
+    verdictFieldErrors,
+    ...(onUncertainError ? { onUncertainError } : {}),
     bannerMessage: err.message,
   };
 }
@@ -317,6 +468,10 @@ export class ScionMessagePolicyForm extends LitElement {
   @property({ type: Array })
   agents: ProjectAgentSummary[] = [];
 
+  /** Whether the `hub.system_one` experiment is enabled in the browser/hub. */
+  @property({ type: Boolean })
+  systemOneEnabled = false;
+
   @state() private replacingLegacy = false;
   @state() private showFieldsRef = false;
 
@@ -331,6 +486,7 @@ export class ScionMessagePolicyForm extends LitElement {
   @state() private recipientAgentIds: string[] = [];
 
   @state() private steps: MessagePolicyStep[] = [];
+  @state() private onUncertain: MessagePolicyOutcome = 'admit';
   @state() private onFailed: MessagePolicyOutcome = 'reject';
   @state() private onFailedReasons: FailedReasonOverride[] = [];
   @state() private rejectReason = '';
@@ -339,7 +495,9 @@ export class ScionMessagePolicyForm extends LitElement {
   @state() private saving = false;
   @state() private reloading = false;
   @state() private formError: string | null = null;
+  @state() private onUncertainError: string | null = null;
   @state() private rowErrors: Record<number, StepRowError> = {};
+  @state() private verdictFieldErrors: Record<number, Record<string, string>> = {};
   @state() private revisionConflict: {
     message: string;
     expected?: number | undefined;
@@ -347,8 +505,14 @@ export class ScionMessagePolicyForm extends LitElement {
   } | null = null;
   @state() private pendingSaveConfirm: PendingSaveConfirm | null = null;
 
+  @state() private discoveryAvailable = false;
+  @state() private discoveredInstances: SystemOneAvailableInstanceMeta[] = [];
+  @state() private allowlistedInstances: string[] = [];
+  @state() private allowlistLoaded = false;
+
   private stepCounter = 1;
   private initializedForId: string | null | undefined = undefined;
+  private discoveryLoadKey = '';
 
   static override styles = css`
     :host {
@@ -563,11 +727,90 @@ export class ScionMessagePolicyForm extends LitElement {
     return roles;
   }
 
+  private get canAuthorJudgment(): boolean {
+    return hasJudgmentStepAdmission(this.effectiveCapabilities, this.systemOneEnabled);
+  }
+
+  private get judgmentStepCount(): number {
+    return this.steps.filter((s) => s.role === 'judgment' || s.dialect === 'system_one').length;
+  }
+
+  private get maxJudgmentSteps(): number {
+    return this.effectiveCapabilities.max_judgment_steps ?? 0;
+  }
+
+  private get hasAnyJudgmentStep(): boolean {
+    return this.judgmentStepCount > 0;
+  }
+
   private get admittedDialects(): StepDialectAdmission[] {
+    const out: StepDialectAdmission[] = [];
     const hasCel = this.effectiveCapabilities.step_kinds.some(
       (pair) => pair.dialect === 'cel' && (pair.role === 'guard' || pair.role === 'violation')
     );
-    return hasCel ? [{ dialect: 'cel', admitted: true, label: 'CEL' }] : [];
+    if (hasCel) {
+      out.push({ dialect: 'cel', admitted: true, label: 'CEL' });
+    }
+    if (this.canAuthorJudgment) {
+      out.push({ dialect: 'system_one', admitted: true, label: 'System One' });
+    } else {
+      out.push({
+        dialect: 'system_one',
+        admitted: false,
+        label: 'System One',
+        reason: this.systemOneEnabled
+          ? 'System One judgment steps are not admitted by this hub'
+          : 'System One is disabled; existing judgment steps are read-only',
+      });
+    }
+    return out;
+  }
+
+  private get eligibleDiscoveredInstances(): SystemOneAvailableInstanceMeta[] {
+    const allowSet = new Set(this.allowlistedInstances);
+    return this.discoveredInstances.filter((inst) => inst.enabled && allowSet.has(inst.name));
+  }
+
+  private async loadSystemOneDiscovery(): Promise<void> {
+    if (!this.projectId || !this.canAuthorJudgment) return;
+    const key = `${this.projectId}:${this.canAuthorJudgment}`;
+    if (this.discoveryLoadKey === key) return;
+    this.discoveryLoadKey = key;
+
+    const base = `/api/v1/projects/${encodeURIComponent(this.projectId)}/system-one`;
+    const fetchOpts = { authErrors: 'caller' as const, suppressAccessDeniedToast: true };
+
+    try {
+      const [availRes, allowRes] = await Promise.all([
+        apiFetch(`${base}/available-instances`, fetchOpts),
+        apiFetch(`${base}/instances`, fetchOpts),
+      ]);
+      if (!this.isConnected || this.discoveryLoadKey !== key) return;
+
+      if (availRes.ok) {
+        const data = (await availRes.json()) as { instances?: SystemOneAvailableInstanceMeta[] };
+        this.discoveredInstances = Array.isArray(data.instances) ? data.instances : [];
+        this.discoveryAvailable = true;
+      } else {
+        this.discoveredInstances = [];
+        this.discoveryAvailable = false;
+      }
+
+      if (allowRes.ok) {
+        const data = (await allowRes.json()) as { instances?: string[] };
+        this.allowlistedInstances = Array.isArray(data.instances) ? data.instances : [];
+        this.allowlistLoaded = true;
+      } else {
+        this.allowlistedInstances = [];
+        this.allowlistLoaded = false;
+      }
+    } catch {
+      if (!this.isConnected || this.discoveryLoadKey !== key) return;
+      this.discoveredInstances = [];
+      this.discoveryAvailable = false;
+      this.allowlistedInstances = [];
+      this.allowlistLoaded = false;
+    }
   }
 
   private get effectiveMaxSteps(): number {
@@ -617,6 +860,9 @@ export class ScionMessagePolicyForm extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     this.syncFromPolicy();
+    if (this.canAuthorJudgment && this.projectId) {
+      void this.loadSystemOneDiscovery();
+    }
   }
 
   override willUpdate(changed: Map<string, unknown>): void {
@@ -630,13 +876,24 @@ export class ScionMessagePolicyForm extends LitElement {
     if (changed.has('chainCapabilities') && !this.policy) {
       this.clampNewChainFieldsToCapabilities();
     }
+    if (
+      (changed.has('projectId') ||
+        changed.has('systemOneEnabled') ||
+        changed.has('chainCapabilities')) &&
+      this.canAuthorJudgment &&
+      this.projectId
+    ) {
+      void this.loadSystemOneDiscovery();
+    }
   }
 
   private syncFromPolicy(): void {
     const p = this.policy;
     this.initializedForId = p ? `${p.id}:${p.revision}` : null;
     this.formError = null;
+    this.onUncertainError = null;
     this.rowErrors = {};
+    this.verdictFieldErrors = {};
     this.revisionConflict = null;
     this.pendingSaveConfirm = null;
 
@@ -652,6 +909,7 @@ export class ScionMessagePolicyForm extends LitElement {
       this.recipientKinds = [];
       this.recipientAgentIds = [];
       this.steps = [this.makeDefaultStep('violation', 'violation')];
+      this.onUncertain = 'admit';
       this.onFailed = 'reject';
       this.onFailedReasons = [];
       this.rejectReason = '';
@@ -671,9 +929,11 @@ export class ScionMessagePolicyForm extends LitElement {
     this.recipientKinds = [...(p.scope?.recipient?.kinds ?? [])];
     this.recipientAgentIds = [...(p.scope?.recipient?.agent_ids ?? [])];
     // R-A Update 2: "Replace with steps" opens with EMPTY steps (no prefill from legacy rules).
+    // Keep original step references so untouched rows pass by reference (Base A).
     this.steps = isLegacy
       ? [this.makeDefaultStep('violation', 'violation')]
-      : (p.steps ?? []).map((s) => ({ ...s }));
+      : (p.steps ?? []).slice();
+    this.onUncertain = p.on_uncertain === 'reject' ? 'reject' : 'admit';
     this.onFailed = p.on_failed === 'admit' ? 'admit' : 'reject';
     this.onFailedReasons = Object.entries(p.on_failed_reasons ?? {}).map(([reason, outcome]) => ({
       reason,
@@ -739,6 +999,80 @@ export class ScionMessagePolicyForm extends LitElement {
     } else {
       this.recipientKinds = this.recipientKinds.filter((k) => k !== kind);
     }
+  }
+
+  private makeDefaultJudgmentStep(): MessagePolicyStep {
+    const existingIds = new Set(this.steps.map((s) => s.id));
+    let n = this.judgmentStepCount + 1;
+    let id = `judgment_${n}`;
+    while (existingIds.has(id)) {
+      n += 1;
+      id = `judgment_${n}`;
+    }
+    return {
+      id,
+      role: 'judgment',
+      dialect: 'system_one',
+      system_one: JSON.stringify(DEFAULT_JUDGMENT_SPEC, null, 2),
+    };
+  }
+
+  private handleAddJudgmentStep(): void {
+    if (
+      !this.canAuthorJudgment ||
+      this.judgmentStepCount >= this.maxJudgmentSteps ||
+      this.steps.length >= this.effectiveMaxSteps
+    ) {
+      return;
+    }
+    this.steps = [...this.steps, this.makeDefaultJudgmentStep()];
+  }
+
+  private get stepSlotRenderers(): StepRowSlotRenderers<StepListStep> {
+    return {
+      detail: (ctx: StepBodyRenderContext<StepListStep>) => {
+        const step = ctx.step as MessagePolicyStep;
+        if (step.role !== 'judgment' && step.dialect !== 'system_one') {
+          return nothing;
+        }
+        const parsed = parseJudgmentSpec(step.system_one);
+        const boundName = parsed.boundInstance ?? '';
+        const boundMeta = boundName
+          ? (this.discoveredInstances.find((i) => i.name === boundName) ?? null)
+          : null;
+        const isReadonly = ctx.readonly || !this.systemOneEnabled;
+
+        return html`
+          <scion-judgment-verdict-controls
+            data-step-verdict-controls=${ctx.index}
+            .value=${step.verdict_mapping}
+            .questions=${parsed.questions}
+            .judgmentMapping=${this.effectiveCapabilities.judgment_mapping ??
+            EMPTY_JUDGMENT_MAPPING}
+            .boundInstanceName=${boundName}
+            .boundInstanceMeta=${boundMeta}
+            .eligibleInstances=${this.eligibleDiscoveredInstances}
+            .allowlistedNames=${this.allowlistedInstances}
+            .discoveryAvailable=${this.discoveryAvailable}
+            .systemOneEnabled=${this.systemOneEnabled}
+            .readonly=${isReadonly}
+            .fieldErrors=${this.verdictFieldErrors[ctx.index] ?? {}}
+            @verdict-mapping-changed=${(
+              e: CustomEvent<{ value: MessagePolicyVerdictMapping | undefined }>
+            ) => {
+              if (isReadonly) return;
+              const next: MessagePolicyStep = { ...step };
+              if (e.detail.value) {
+                next.verdict_mapping = e.detail.value;
+              } else {
+                delete next.verdict_mapping;
+              }
+              ctx.onChange(next);
+            }}
+          ></scion-judgment-verdict-controls>
+        `;
+      },
+    };
   }
 
   private get stepRenderers(): StepDialectRenderers<StepListStep> {
@@ -840,6 +1174,142 @@ export class ScionMessagePolicyForm extends LitElement {
           </div>
         `;
       },
+      system_one: (ctx: StepBodyRenderContext<StepListStep>) => {
+        const step = ctx.step as MessagePolicyStep;
+        const isReadonly = ctx.readonly || !this.systemOneEnabled;
+        const specStr = stringifySystemOneSpec(step.system_one);
+        const parsed = parseJudgmentSpec(step.system_one);
+        const rowErr = this.rowErrors[ctx.index];
+        const specErr: SystemOneSpecError | undefined =
+          rowErr && !this.verdictFieldErrors[ctx.index]
+            ? {
+                ...(rowErr.path ? { path: rowErr.path } : {}),
+                ...(rowErr.line !== undefined ? { line: rowErr.line } : {}),
+                ...(rowErr.column !== undefined ? { column: rowErr.column } : {}),
+                message: rowErr.message,
+              }
+            : undefined;
+        const showExactNameFallback =
+          this.systemOneEnabled &&
+          !isReadonly &&
+          !this.discoveryAvailable &&
+          this.allowlistedInstances.length === 0;
+
+        return html`
+          <div
+            class="step-body"
+            data-chain-step-body=${ctx.index}
+            data-judgment-step-body=${ctx.index}
+          >
+            <div class="step-meta-row">
+              <sl-input size="small" label="Role" readonly value="Judgment (system_one)"></sl-input>
+              <sl-input
+                size="small"
+                label="Step ID"
+                placeholder="e.g. classify_risk"
+                ?disabled=${isReadonly}
+                .value=${step.id}
+                data-step-id-input=${ctx.index}
+                @sl-input=${(e: Event) => {
+                  const inp = e.target as HTMLInputElement;
+                  const nextStep: MessagePolicyStep = { ...step, id: inp.value };
+                  ctx.onChange(nextStep);
+                }}
+              ></sl-input>
+            </div>
+            <div class="step-role-meaning">
+              Judgment: evaluates a System One spec (validated on Save only).
+            </div>
+
+            ${this.systemOneEnabled
+              ? html`
+                  <scion-system-one-instance-picker
+                    data-step-instance-picker=${ctx.index}
+                    .projectId=${this.projectId}
+                    .value=${parsed.boundInstance}
+                    .readonly=${isReadonly}
+                    @value-changed=${(e: CustomEvent<{ value: string | undefined }>) => {
+                      if (isReadonly) return;
+                      const updatedJson = updateSpecBoundInstance(step.system_one, e.detail.value);
+                      const nextStep: MessagePolicyStep = { ...step, system_one: updatedJson };
+                      ctx.onChange(nextStep);
+                    }}
+                  ></scion-system-one-instance-picker>
+                  ${showExactNameFallback
+                    ? html`
+                        <sl-input
+                          size="small"
+                          label="Exact instance name (optional)"
+                          placeholder="Enter exact instance name (validated on save)"
+                          .value=${parsed.boundInstance ?? ''}
+                          data-judgment-instance-exact-input=${ctx.index}
+                          @sl-input=${(e: Event) => {
+                            const val = (e.target as HTMLInputElement).value.trim() || undefined;
+                            const updatedJson = updateSpecBoundInstance(step.system_one, val);
+                            const nextStep: MessagePolicyStep = {
+                              ...step,
+                              system_one: updatedJson,
+                            };
+                            ctx.onChange(nextStep);
+                          }}
+                        ></sl-input>
+                      `
+                    : nothing}
+                `
+              : html`
+                  <div class="help-text" data-judgment-system-one-off-readonly=${ctx.index}>
+                    System One is off — this judgment step is read-only and will be preserved.
+                    ${parsed.boundInstance
+                      ? html` Bound instance: <span class="mono">${parsed.boundInstance}</span>.`
+                      : nothing}
+                  </div>
+                `}
+
+            <scion-system-one-spec-editor
+              data-step-system-one-editor=${ctx.index}
+              .value=${specStr}
+              .readonly=${isReadonly}
+              .errors=${specErr}
+              @value-changed=${(e: CustomEvent<{ value: string }>) => {
+                if (isReadonly) return;
+                const nextStep: MessagePolicyStep = { ...step, system_one: e.detail.value };
+                ctx.onChange(nextStep);
+              }}
+            ></scion-system-one-spec-editor>
+
+            ${step.verdict_mapping?.verdict === 'reject'
+              ? html`
+                  <div class="step-reject-fields">
+                    <sl-input
+                      size="small"
+                      label="Step reject reason (optional)"
+                      ?disabled=${isReadonly}
+                      .value=${step.reason ?? ''}
+                      data-step-reason-input=${ctx.index}
+                      @sl-input=${(e: Event) => {
+                        const inp = e.target as HTMLInputElement;
+                        const nextStep: MessagePolicyStep = { ...step, reason: inp.value };
+                        ctx.onChange(nextStep);
+                      }}
+                    ></sl-input>
+                    <sl-input
+                      size="small"
+                      label="Step remediation (optional)"
+                      ?disabled=${isReadonly}
+                      .value=${step.remediation ?? ''}
+                      data-step-remediation-input=${ctx.index}
+                      @sl-input=${(e: Event) => {
+                        const inp = e.target as HTMLInputElement;
+                        const nextStep: MessagePolicyStep = { ...step, remediation: inp.value };
+                        ctx.onChange(nextStep);
+                      }}
+                    ></sl-input>
+                  </div>
+                `
+              : nothing}
+          </div>
+        `;
+      },
       '*': (ctx: StepBodyRenderContext<StepListStep>) => {
         const step = ctx.step as MessagePolicyStep;
         return html`
@@ -864,6 +1334,7 @@ export class ScionMessagePolicyForm extends LitElement {
       recipientKinds: this.recipientKinds,
       recipientAgentIds: this.recipientAgentIds,
       steps: this.steps,
+      onUncertain: this.hasAnyJudgmentStep ? this.onUncertain : undefined,
       onFailed: this.onFailed,
       onFailedReasons: this.onFailedReasons,
       rejectReason: this.rejectReason,
@@ -875,6 +1346,7 @@ export class ScionMessagePolicyForm extends LitElement {
       ...(payload.mode !== undefined ? { mode: payload.mode } : {}),
       ...(payload.scope !== undefined ? { scope: payload.scope } : {}),
       steps: payload.steps,
+      ...(payload.on_uncertain !== undefined ? { on_uncertain: payload.on_uncertain } : {}),
       ...(payload.on_failed !== undefined ? { on_failed: payload.on_failed } : {}),
       ...(payload.on_failed_reasons !== undefined
         ? { on_failed_reasons: payload.on_failed_reasons }
@@ -917,14 +1389,61 @@ export class ScionMessagePolicyForm extends LitElement {
     await this.executeSave();
   }
 
+  private validateClientOverlap(): boolean {
+    const portable = this.effectiveCapabilities.judgment_mapping?.portable_metrics ?? [];
+    for (let i = 0; i < this.steps.length; i++) {
+      const st = this.steps[i];
+      if (st.role !== 'judgment' || !st.verdict_mapping?.floor) continue;
+      const vm = st.verdict_mapping;
+      const pDecl = portable.find((m) => m.name === vm.metric);
+      const parsed = parseJudgmentSpec(st.system_one);
+      const instMeta = parsed.boundInstance
+        ? this.discoveredInstances.find((inst) => inst.name === parsed.boundInstance)
+        : undefined;
+      const nDecl = instMeta?.nativeMetrics?.find((m) => m.name === vm.metric);
+      const domainMin = pDecl?.min ?? nDecl?.min;
+      const domainMax = pDecl?.max ?? nDecl?.max;
+
+      const overlap = computeMetricOverlap({
+        metric: vm.metric,
+        op: vm.op,
+        threshold: vm.threshold,
+        floor: vm.floor,
+        domainMin,
+        domainMax,
+      });
+      if (overlap.empty) {
+        this.rowErrors = {
+          [i]: {
+            category: 'invalid_verdict_mapping',
+            message: overlap.rangeLabel,
+          },
+        };
+        this.verdictFieldErrors = {
+          [i]: { floor: overlap.rangeLabel },
+        };
+        this.formError = `Step "${st.id || `#${i + 1}`}": ${overlap.rangeLabel}`;
+        return false;
+      }
+    }
+    return true;
+  }
+
   private async executeSave(): Promise<void> {
     if (this.saving || !this.projectId || !this.canAuthorChain) return;
 
     this.pendingSaveConfirm = null;
-    this.saving = true;
     this.formError = null;
+    this.onUncertainError = null;
     this.rowErrors = {};
+    this.verdictFieldErrors = {};
     this.revisionConflict = null;
+
+    if (!this.validateClientOverlap()) {
+      return;
+    }
+
+    this.saving = true;
 
     const isEdit = Boolean(this.policy);
     const payload = buildPolicyPayload({
@@ -943,6 +1462,7 @@ export class ScionMessagePolicyForm extends LitElement {
       recipientKinds: this.recipientKinds,
       recipientAgentIds: this.recipientAgentIds,
       steps: this.steps,
+      onUncertain: this.hasAnyJudgmentStep ? this.onUncertain : undefined,
       onFailed: this.onFailed,
       onFailedReasons: this.onFailedReasons,
       rejectReason: this.rejectReason,
@@ -972,6 +1492,8 @@ export class ScionMessagePolicyForm extends LitElement {
           };
         } else {
           this.rowErrors = mapped.rowErrors;
+          this.verdictFieldErrors = mapped.verdictFieldErrors;
+          this.onUncertainError = mapped.onUncertainError ?? null;
           this.formError = mapped.bannerMessage;
         }
         return;
@@ -1390,7 +1912,25 @@ export class ScionMessagePolicyForm extends LitElement {
         <div class="section">
           <div class="section-header">
             <h3 class="section-title">Policy steps</h3>
-            <div style="display: flex; gap: 0.5rem; align-items: center;">
+            <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+              ${this.canAuthorJudgment
+                ? html`
+                    <span class="help-text" data-judgment-cap-counter>
+                      ${this.judgmentStepCount} of ${this.maxJudgmentSteps} judgment steps
+                    </span>
+                    <sl-button
+                      size="small"
+                      variant="default"
+                      ?disabled=${this.judgmentStepCount >= this.maxJudgmentSteps ||
+                      this.steps.length >= this.effectiveMaxSteps}
+                      data-add-judgment-step
+                      @click=${() => this.handleAddJudgmentStep()}
+                    >
+                      <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                      Judgment
+                    </sl-button>
+                  `
+                : nothing}
               <sl-button
                 size="small"
                 variant="text"
@@ -1404,6 +1944,30 @@ export class ScionMessagePolicyForm extends LitElement {
             </div>
           </div>
 
+          ${this.canAuthorJudgment && this.allowlistLoaded && this.allowlistedInstances.length === 0
+            ? html`
+                <sl-alert variant="warning" open data-no-providers-allowed-notice>
+                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                  <div>
+                    <strong>No providers allowed for this project.</strong>
+                    A project owner must allowlist at least one enabled System One instance before
+                    judgment steps can be evaluated.
+                  </div>
+                </sl-alert>
+              `
+            : nothing}
+          ${this.judgmentStepCount >= 2
+            ? html`
+                <sl-alert variant="warning" open data-two-judgment-time-warning>
+                  <sl-icon slot="icon" name="clock"></sl-icon>
+                  <div>
+                    Two judgment steps share a single System One evaluation time window. If the
+                    shared deadline expires, evaluation resolves through
+                    <code>on_failed</code>.
+                  </div>
+                </sl-alert>
+              `
+            : nothing}
           ${this.showFieldsRef
             ? html`
                 <div class="fields-ref" data-fields-reference>
@@ -1431,15 +1995,52 @@ export class ScionMessagePolicyForm extends LitElement {
             .maxSteps=${this.effectiveMaxSteps}
             .roles=${CHAIN_ROLE_BADGES}
             .renderers=${this.stepRenderers}
+            .rowSlots=${this.stepSlotRenderers}
             .createStep=${() => this.makeDefaultStep()}
             @steps-changed=${(e: CustomEvent<{ steps: MessagePolicyStep[] }>) => {
-              this.steps = e.detail.steps;
+              this.steps = reconcileChainStepChanges(
+                this.steps,
+                e.detail.steps,
+                this.maxJudgmentSteps
+              );
+              this.verdictFieldErrors = {};
             }}
           ></scion-step-list-editor>
         </div>
 
         <div class="section">
           <h3 class="section-title">Failure &amp; rejection handling</h3>
+
+          ${this.hasAnyJudgmentStep
+            ? html`
+                <div>
+                  <sl-radio-group
+                    label="On uncertain judgment (required)"
+                    size="small"
+                    .value=${this.onUncertain}
+                    data-input-on-uncertain
+                    @sl-change=${(e: Event) => {
+                      this.onUncertain = (e.target as HTMLInputElement)
+                        .value as MessagePolicyOutcome;
+                    }}
+                  >
+                    <sl-radio-button value="admit">Admit</sl-radio-button>
+                    <sl-radio-button value="reject">Reject</sl-radio-button>
+                  </sl-radio-group>
+                  <p class="help-text">
+                    Applies when a judgment abstains, ties, or a verdict_mapping metric is
+                    unavailable, not applicable, or below floor.
+                  </p>
+                  ${this.onUncertainError
+                    ? html`
+                        <div class="inline-error" role="alert" data-on-uncertain-error>
+                          ${this.onUncertainError}
+                        </div>
+                      `
+                    : nothing}
+                </div>
+              `
+            : nothing}
 
           <sl-radio-group
             label="On technical failure"
@@ -1486,9 +2087,10 @@ export class ScionMessagePolicyForm extends LitElement {
                       this.onFailedReasons = next;
                     }}
                   >
-                    ${KNOWN_CEL_FAILURE_REASONS.map(
-                      (r) => html`<sl-option value=${r}>${r}</sl-option>`
-                    )}
+                    ${(this.hasAnyJudgmentStep
+                      ? KNOWN_SYSTEM_ONE_FAILURE_REASONS
+                      : KNOWN_CEL_FAILURE_REASONS
+                    ).map((r) => html`<sl-option value=${r}>${r}</sl-option>`)}
                   </sl-select>
                   <sl-select
                     size="small"

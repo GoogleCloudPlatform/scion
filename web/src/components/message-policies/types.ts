@@ -27,8 +27,32 @@ export type MessagePolicyClass = 'pass' | 'violation' | 'uncertain' | 'failed';
 export type MessagePolicyDecisionAction = 'admitted' | 'rejected' | 'shadow';
 export type MessagePolicyStepRole = 'guard' | 'violation' | 'judgment';
 export type MessagePolicyStepDialect = 'cel' | 'system_one';
+export type VerdictMappingOp = '>=' | '>' | '<=' | '<';
+export type VerdictMappingVerdict = 'reject' | 'skip_policy';
+export type PortableMetricDirection = 'higher_stronger' | 'lower_stronger';
 
 export const MAX_CHAIN_STEPS = 8;
+
+export interface MessagePolicyAnswerMatch {
+  bool?: boolean | undefined;
+  choice?: string | undefined;
+}
+
+export interface MessagePolicyMetricFloor {
+  metric: string;
+  op: VerdictMappingOp;
+  value: number;
+}
+
+export interface MessagePolicyVerdictMapping {
+  question: string;
+  answer_match?: MessagePolicyAnswerMatch | undefined;
+  metric: string;
+  op: VerdictMappingOp;
+  threshold: number;
+  verdict: VerdictMappingVerdict;
+  floor?: MessagePolicyMetricFloor | undefined;
+}
 
 export interface MessagePolicyStep {
   id: string;
@@ -38,8 +62,10 @@ export interface MessagePolicyStep {
   system_one?: unknown;
   reason?: string;
   remediation?: string;
-  verdict_mapping?: unknown;
+  verdict_mapping?: MessagePolicyVerdictMapping | undefined;
   readonly?: boolean;
+  /** Preserves unknown fields on round-trip edits without altering them. */
+  [extraKey: string]: unknown;
 }
 
 export interface CoverageInfo {
@@ -68,9 +94,49 @@ export interface ChainStepKind {
   readonly dialect: MessagePolicyStepDialect;
 }
 
+export interface PortableMetricDecl {
+  readonly name: string;
+  readonly unit: string;
+  readonly min: number;
+  readonly max: number;
+  readonly direction: PortableMetricDirection;
+  readonly primitives: readonly string[];
+  readonly requires: string;
+}
+
+export interface ChainAuthoringJudgmentMapping {
+  readonly ops: readonly VerdictMappingOp[];
+  readonly verdicts: readonly VerdictMappingVerdict[];
+  readonly portable_metrics: readonly PortableMetricDecl[];
+}
+
+export interface NativeMetricDecl {
+  name: string;
+  unit: string;
+  min: number;
+  max: number;
+  higher_means?: string;
+  source: string;
+}
+
+/**
+ * Credential-free instance discovery projection from
+ * `GET /api/v1/projects/{id}/system-one/available-instances` (A2).
+ */
+export interface SystemOneAvailableInstanceMeta {
+  name: string;
+  adapter: string;
+  model?: string;
+  enabled: boolean;
+  questionTypes?: string[];
+  distributionCompleteness?: Record<string, string>;
+  nativeMetrics?: NativeMetricDecl[];
+  abstains?: boolean;
+}
+
 /**
  * Server-advertised structural admission for ordered rule-chain authoring
- * (CAP contract on GET list and GET single message-policy responses).
+ * (CAP + P4+P5 contract on GET list and GET single message-policy responses).
  * Describes structural admission only; mutations still gate on `_capabilities.actions`.
  */
 export interface ChainAuthoringCapabilities {
@@ -80,6 +146,8 @@ export interface ChainAuthoringCapabilities {
   readonly modes: readonly MessagePolicyMode[];
   readonly step_kinds: readonly ChainStepKind[];
   readonly max_steps: number;
+  readonly max_judgment_steps?: number;
+  readonly judgment_mapping?: ChainAuthoringJudgmentMapping;
 }
 
 export interface MessagePolicy {
@@ -327,6 +395,7 @@ export interface CreateMessagePolicyRequest {
   mode?: MessagePolicyMode;
   scope: MessagePolicyScope;
   steps: MessagePolicyStep[];
+  on_uncertain?: MessagePolicyOutcome;
   on_failed: MessagePolicyOutcome;
   on_failed_reasons?: Record<string, MessagePolicyOutcome>;
   reject_reason?: string;
@@ -340,6 +409,7 @@ export interface PatchMessagePolicyRequest {
   mode?: MessagePolicyMode;
   scope?: MessagePolicyScope;
   steps?: MessagePolicyStep[];
+  on_uncertain?: MessagePolicyOutcome;
   on_failed?: MessagePolicyOutcome;
   on_failed_reasons?: Record<string, MessagePolicyOutcome>;
   reject_reason?: string;
@@ -353,10 +423,25 @@ export interface MessagePolicyInlineSpec {
   mode?: MessagePolicyMode;
   scope?: MessagePolicyScope;
   steps: MessagePolicyStep[];
+  on_uncertain?: MessagePolicyOutcome;
   on_failed?: MessagePolicyOutcome;
   on_failed_reasons?: Record<string, MessagePolicyOutcome>;
   reject_reason?: string;
   reject_remediation?: string;
+}
+
+export interface SyntheticStepAnswer {
+  status?: 'answered' | 'refused' | 'abstained';
+  bool?: boolean;
+  choice?: string;
+  metrics?: Record<string, number>;
+  native_metrics?: Record<string, number>;
+}
+
+export interface SyntheticStepJudgment {
+  flags?: Record<string, boolean>;
+  labels?: Record<string, string>;
+  answers?: Record<string, SyntheticStepAnswer>;
 }
 
 export interface MessagePolicyTestSample {
@@ -376,6 +461,7 @@ export interface MessagePolicyTestSample {
     id?: string;
     slug?: string;
   };
+  step_judgments?: Record<string, SyntheticStepJudgment>;
 }
 
 export interface TestMessagePolicyRequest {
@@ -394,9 +480,11 @@ export interface TestMessagePolicyStepResult {
   role: string;
   dialect: string;
   executed: boolean;
+  synthetic?: boolean;
   class?: string;
   consumer_handling?: string;
   reason?: string;
+  observed?: number;
   duration_ms?: number;
 }
 
@@ -449,11 +537,13 @@ export interface StructuredPolicyError {
   code: string;
   message: string;
   details?: StructuredPolicyErrorDetails | undefined;
+  retryAfterSeconds?: number | undefined;
 }
 
 /**
  * Parses a non-OK Hub API response into a structured error carrying status,
- * error code, message, and typed `details` (line/column, step/role, revision).
+ * error code, message, typed `details` (line/column, step/role, revision),
+ * and `retryAfterSeconds` (from `Retry-After` on 429 responses).
  */
 export async function parsePolicyApiError(
   res: Response,
@@ -462,6 +552,11 @@ export async function parsePolicyApiError(
   let code = '';
   let message = fallbackMessage;
   let details: StructuredPolicyErrorDetails | undefined;
+
+  const rawRetryAfter = res.headers?.get('Retry-After');
+  const parsedRetry = rawRetryAfter ? Number.parseInt(rawRetryAfter, 10) : Number.NaN;
+  const retryAfterSeconds =
+    Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry : undefined;
 
   try {
     const data = (await res.json()) as {
@@ -500,7 +595,7 @@ export async function parsePolicyApiError(
     // Non-JSON error body: fall back to status/fallbackMessage.
   }
 
-  return { status: res.status, code, message, details };
+  return { status: res.status, code, message, details, retryAfterSeconds };
 }
 
 /**
@@ -531,3 +626,34 @@ export const KNOWN_CEL_FAILURE_REASONS: readonly string[] = [
   'unknown_dialect',
   'unsupported_dialect',
 ];
+
+/**
+ * Closed failure-reason set accepted in `on_failed_reasons` when any System One
+ * judgment step is present (mirrors `KnownSystemOneFailureReasons()` in
+ * `pkg/messagepolicy/validate.go`: CEL reasons + `dialect_disabled` +
+ * `provider.AllFailReasons()`). U3 uncertain reasons are intentionally excluded.
+ */
+export const KNOWN_SYSTEM_ONE_FAILURE_REASONS: readonly string[] = Object.freeze(
+  Array.from(
+    new Set([
+      ...KNOWN_CEL_FAILURE_REASONS,
+      'auth',
+      'capacity',
+      'circuit_open',
+      'content_blocked',
+      'dialect_disabled',
+      'egress_refused',
+      'input_too_large',
+      'internal',
+      'invalid_request',
+      'malformed_response',
+      'model_mismatch',
+      'no_eligible_instance',
+      'provider_refused',
+      'rate_limited',
+      'threshold_unvalidated',
+      'unavailable',
+      'unsupported',
+    ])
+  ).sort()
+);
