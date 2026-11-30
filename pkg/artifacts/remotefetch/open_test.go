@@ -40,6 +40,11 @@ func TestOpen_StreamingAndMidStreamMaxBytes(t *testing.T) {
 			gotSecret = r.Header.Get("X-Unlisted")
 			w.Header().Set("ETag", `"abc"`)
 			w.Header().Set("X-RateLimit-Remaining", "42")
+			w.Header().Set("RateLimit-Limit", "2000")
+			w.Header().Set("RateLimit-Remaining", "1999")
+			w.Header().Set("RateLimit-Reset", "1700000000")
+			w.Header().Set("Link", `<https://example.com/stream?page_token=2>; rel="next"`)
+			w.Header().Set("X-Next-Page", "2")
 			w.Header().Set("Set-Cookie", "session=secret")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("hello streaming world"))
@@ -80,6 +85,21 @@ func TestOpen_StreamingAndMidStreamMaxBytes(t *testing.T) {
 		}
 		if resp.Header.Get("X-RateLimit-Remaining") != "42" {
 			t.Errorf("X-RateLimit-Remaining = %q", resp.Header.Get("X-RateLimit-Remaining"))
+		}
+		if resp.Header.Get("RateLimit-Limit") != "2000" {
+			t.Errorf("RateLimit-Limit = %q", resp.Header.Get("RateLimit-Limit"))
+		}
+		if resp.Header.Get("RateLimit-Remaining") != "1999" {
+			t.Errorf("RateLimit-Remaining = %q", resp.Header.Get("RateLimit-Remaining"))
+		}
+		if resp.Header.Get("RateLimit-Reset") != "1700000000" {
+			t.Errorf("RateLimit-Reset = %q", resp.Header.Get("RateLimit-Reset"))
+		}
+		if resp.Header.Get("Link") != `<https://example.com/stream?page_token=2>; rel="next"` {
+			t.Errorf("Link = %q", resp.Header.Get("Link"))
+		}
+		if resp.Header.Get("X-Next-Page") != "2" {
+			t.Errorf("X-Next-Page = %q", resp.Header.Get("X-Next-Page"))
 		}
 		if resp.Header.Get("Set-Cookie") != "" {
 			t.Errorf("non-allowlisted response header leaked: %q", resp.Header.Get("Set-Cookie"))
