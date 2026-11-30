@@ -132,6 +132,19 @@ func TestImportBoundaryGuard_HubSeamFiles(t *testing.T) {
 		t.Fatalf("stat %s: %v", legacyPath, err)
 	}
 
+	for _, want := range []string{"pkg/hub/github_app_route.go", "pkg/hub/github_webhook_ingress.go"} {
+		found := false
+		for _, rel := range hubSeamOnlyFiles {
+			if rel == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("hubSeamOnlyFiles must contain %q", want)
+		}
+	}
+
 	for _, rel := range hubSeamOnlyFiles {
 		fullPath := filepath.Join(root, filepath.FromSlash(rel))
 		src, err := os.ReadFile(fullPath)

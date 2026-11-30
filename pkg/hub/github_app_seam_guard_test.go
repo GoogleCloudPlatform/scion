@@ -40,6 +40,49 @@ var seamGuardFiles = []string{
 	"github_webhook_ingress.go",
 }
 
+// preIsolationGoCacheEnv captures Go cache locations during package init,
+// before pkg/hub's TestMain calls testutil.IsolateHome to point $HOME at a
+// fresh empty temp directory. Passing these to packages.Config.Env prevents
+// packages.Load from re-downloading the entire module graph into an empty
+// $HOME/go/pkg/mod on every test run.
+var preIsolationGoCacheEnv = capturePreIsolationGoCacheEnv()
+
+type goCacheEnv struct {
+	gomodcache string
+	gocache    string
+}
+
+func capturePreIsolationGoCacheEnv() goCacheEnv {
+	var out goCacheEnv
+	if v := os.Getenv("GOMODCACHE"); v != "" {
+		out.gomodcache = v
+	} else if gopath := os.Getenv("GOPATH"); gopath != "" {
+		if paths := filepath.SplitList(gopath); len(paths) > 0 && paths[0] != "" {
+			out.gomodcache = filepath.Join(paths[0], "pkg", "mod")
+		}
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+		out.gomodcache = filepath.Join(home, "go", "pkg", "mod")
+	}
+
+	if v := os.Getenv("GOCACHE"); v != "" {
+		out.gocache = v
+	} else if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		out.gocache = filepath.Join(cacheDir, "go-build")
+	}
+	return out
+}
+
+func seamGuardPackagesEnv() []string {
+	env := os.Environ()
+	if os.Getenv("GOMODCACHE") == "" && preIsolationGoCacheEnv.gomodcache != "" {
+		env = append(env, "GOMODCACHE="+preIsolationGoCacheEnv.gomodcache)
+	}
+	if os.Getenv("GOCACHE") == "" && preIsolationGoCacheEnv.gocache != "" {
+		env = append(env, "GOCACHE="+preIsolationGoCacheEnv.gocache)
+	}
+	return env
+}
+
 var expectedGitHubSourceSeamAccessors = []string{
 	"GitHubSourceWireVerifier",
 	"GitHubSourceInstallationResolver",
@@ -144,11 +187,13 @@ type seamGuardScanResult struct {
 	seamAccessors map[string]bool
 }
 
-// scanGitHubRouteAndIngressSeamBoundaries type-checks pkg/hub (and, when
-// patterns is empty, every guardScanSubdirs area package) and verifies that
+// scanGitHubRouteAndIngressSeamBoundaries type-checks dir (and, when patterns
+// is empty, pkg/hub plus every guardScanSubdirs area package) and verifies that
 // github_app_route.go and github_webhook_ingress.go never import or reference
-// trigger/github or githubapp via any selector expression, identifier, or
-// same-package helper whose type exposes a provider type.
+// trigger/github or githubapp via any selector expression, bare identifier,
+// or same-package helper/var/alias whose type directly exposes a provider type.
+// Same-package named types (such as Server) are intentionally not descended
+// into, and same-package helpers with provider-free signatures are permitted.
 func scanGitHubRouteAndIngressSeamBoundaries(t *testing.T, overlay map[string][]byte, patterns ...string) seamGuardScanResult {
 	t.Helper()
 
@@ -166,6 +211,7 @@ func scanGitHubRouteAndIngressSeamBoundaries(t *testing.T, overlay map[string][]
 	cfg := &packages.Config{
 		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
 		Dir:     ".",
+		Env:     seamGuardPackagesEnv(),
 		Tests:   false,
 		Overlay: overlay,
 	}
@@ -236,6 +282,11 @@ func scanGitHubRouteAndIngressSeamBoundaries(t *testing.T, overlay map[string][]
 					if obj := pkg.TypesInfo.Uses[node]; obj != nil && obj.Pkg() != nil && isForbiddenSeamProviderPkg(obj.Pkg().Path()) {
 						pos := pkg.Fset.Position(node.Pos())
 						res.violations = append(res.violations, fmt.Sprintf("%s:%d identifier %s references %s.%s", base, pos.Line, node.Name, obj.Pkg().Path(), obj.Name()))
+						return true
+					}
+					if hit := typeMentionsForbiddenProviderPkg(pkg.TypesInfo.TypeOf(node), map[types.Type]bool{}); hit != "" {
+						pos := pkg.Fset.Position(node.Pos())
+						res.violations = append(res.violations, fmt.Sprintf("%s:%d identifier %s exposes provider type %s", base, pos.Line, node.Name, hit))
 					}
 				}
 				return true
@@ -266,58 +317,87 @@ func TestGitHubRouteAndIngressSeamGuard(t *testing.T) {
 }
 
 // TestGitHubRouteAndIngressSeamGuard_SelfTestMutants proves that the AST seam
-// guard catches direct imports, aliased imports, dot-imports, and same-package
-// helper calls whose signatures expose trigger/github or githubapp types.
+// guard catches direct imports, aliased imports, dot-imports, same-package
+// method selectors, and bare-identifier package-level helpers, vars, type
+// aliases, and generic pass-throughs exposing trigger/github or githubapp types.
 func TestGitHubRouteAndIngressSeamGuard_SelfTestMutants(t *testing.T) {
-	hubDir, err := filepath.Abs(".")
+	apierrDir, err := filepath.Abs("apierr")
 	require.NoError(t, err)
 
-	routePath := filepath.Join(hubDir, "github_app_route.go")
-	ingressPath := filepath.Join(hubDir, "github_webhook_ingress.go")
+	// Overlay three mutant files into the tiny ./apierr subpackage (inside the
+	// real module, against the real pkg/hub/githubapp and pkg/hub/trigger/github
+	// packages) so packages.Load exercises the exact same scanner without
+	// recompiling all of pkg/hub.
+	evadeHelper := `package apierr
 
-	origIngress, err := os.ReadFile(ingressPath)
-	require.NoError(t, err)
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 
-	// Combine all four mutant shapes into one packages.Load(".") pass:
+type mutantServer struct{}
+
+func (s *mutantServer) getGitHubAppClient() (*githubapp.Client, error) { return nil, nil }
+
+func evadeClientFn() *githubapp.Client { return nil }
+
+var evadeClientVar *githubapp.Client
+
+type evadeAlias = githubapp.Client
+
+func evadeGeneric[T any](v T) T { return v }
+`
+
+	// Combine all mutant shapes into one packages.Load("./apierr") pass:
 	//   - M1 (github_app_route.go): direct githubapp import + selector
 	//   - M2 (github_webhook_ingress.go): aliased trigger/github import + selector
-	//   - M3 (github_app_route.go): same-package helper exposing *githubapp.Client
+	//   - M3 (github_app_route.go): same-package method exposing *githubapp.Client
 	//   - M4 (github_app_route.go): dot-import of trigger/github + bare identifier
-	routeMutant := `package hub
+	//   - E1 (github_app_route.go): bare package-level func returning *githubapp.Client
+	//   - E2 (github_app_route.go): bare package-level var of type *githubapp.Client
+	//   - E4 (github_app_route.go): bare type alias for githubapp.Client
+	//   - E6 (github_app_route.go): bare generic pass-through of *githubapp.Client
+	routeMutant := `package apierr
 
 import (
-	"net/http"
-
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	. "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
 )
 
-func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
+func (s *mutantServer) handleGitHubWebhook() {
 	_ = githubapp.VerifyWebhookSignature(nil, "", "")
 	_, _ = s.getGitHubAppClient()
 	_ = EventInstallation
-	s.githubSourceRouteDeps().ServeHTTP(w, r)
+	_ = evadeClientFn()
+	_ = evadeClientVar
+	var _ *evadeAlias
+	_ = evadeGeneric(evadeClientFn())
 }
 `
-	ingressMutant := strings.Replace(
-		string(origIngress),
-		`"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"`,
-		"gh \""+seamGuardTriggerGitHubPkgPath+"\"\n\t\"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source\"",
-		1,
-	) + "\nvar _ = gh.EventInstallation\n"
+	ingressMutant := `package apierr
+
+import gh "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
+
+var _ = gh.EventInstallation
+`
 
 	res := scanGitHubRouteAndIngressSeamBoundaries(t, map[string][]byte{
-		routePath:   []byte(routeMutant),
-		ingressPath: []byte(ingressMutant),
-	}, ".")
+		filepath.Join(apierrDir, "zz_seam_guard_evade_helper.go"): []byte(evadeHelper),
+		filepath.Join(apierrDir, "github_app_route.go"):           []byte(routeMutant),
+		filepath.Join(apierrDir, "github_webhook_ingress.go"):     []byte(ingressMutant),
+	}, "./apierr")
+
+	require.True(t, res.foundFiles["github_app_route.go"], "mutant github_app_route.go must be scanned")
+	require.True(t, res.foundFiles["github_webhook_ingress.go"], "mutant github_webhook_ingress.go must be scanned")
 
 	assert.True(t, anyContains(res.violations, "github_app_route.go:", "imports forbidden package "+seamGuardGitHubAppPkgPath), "M1 import not caught: %v", res.violations)
 	assert.True(t, anyContains(res.violations, "github_app_route.go:", "selector githubapp.VerifyWebhookSignature"), "M1 selector not caught: %v", res.violations)
 	assert.True(t, anyContains(res.violations, "github_webhook_ingress.go:", "imports forbidden package "+seamGuardTriggerGitHubPkgPath), "M2 import not caught: %v", res.violations)
 	assert.True(t, anyContains(res.violations, "github_webhook_ingress.go:", "selector gh.EventInstallation"), "M2 selector not caught: %v", res.violations)
-	assert.True(t, anyContains(res.violations, "github_app_route.go:", "exposes provider type "+seamGuardGitHubAppPkgPath+".Client"), "M3 indirect helper not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_app_route.go:", "selector s.getGitHubAppClient exposes provider type "+seamGuardGitHubAppPkgPath+".Client"), "M3 indirect method not caught: %v", res.violations)
 	assert.True(t, anyContains(res.violations, "github_app_route.go:", "imports forbidden package "+seamGuardTriggerGitHubPkgPath), "M4 dot-import not caught: %v", res.violations)
 	assert.True(t, anyContains(res.violations, "github_app_route.go:", "identifier EventInstallation references "+seamGuardTriggerGitHubPkgPath+".EventInstallation"), "M4 identifier not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_app_route.go:", "identifier evadeClientFn exposes provider type "+seamGuardGitHubAppPkgPath+".Client"), "E1 bare func not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_app_route.go:", "identifier evadeClientVar exposes provider type "+seamGuardGitHubAppPkgPath+".Client"), "E2 bare var not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_app_route.go:", "identifier evadeAlias exposes provider type "+seamGuardGitHubAppPkgPath+".Client"), "E4 bare alias not caught: %v", res.violations)
+	assert.True(t, anyContains(res.violations, "github_app_route.go:", "identifier evadeGeneric exposes provider type "+seamGuardGitHubAppPkgPath+".Client"), "E6 generic pass-through not caught: %v", res.violations)
 }
 
 func anyContains(items []string, substrs ...string) bool {
