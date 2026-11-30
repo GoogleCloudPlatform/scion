@@ -178,7 +178,8 @@ func TestResolveRefConditional_RefAmbiguous(t *testing.T) {
 			Cooldown: NewCooldown(nil),
 		})
 
-		res1, out1, notMod1, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "")
+		restCred := Credential{Token: "tok-test", Scope: "env:etag-test", Kind: CredEnv}
+		res1, out1, notMod1, err := c.ResolveRefConditional(context.Background(), src, restCred, "")
 		if err != nil {
 			t.Fatalf("first call err = %v", err)
 		}
@@ -192,7 +193,7 @@ func TestResolveRefConditional_RefAmbiguous(t *testing.T) {
 			t.Fatalf("first call out = %+v", out1)
 		}
 
-		res2, _, notMod2, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, res1.ETag)
+		res2, _, notMod2, err := c.ResolveRefConditional(context.Background(), src, restCred, res1.ETag)
 		if err != nil {
 			t.Fatalf("second call err = %v", err)
 		}
@@ -298,14 +299,15 @@ func TestResolveRefConditional_RefAmbiguous(t *testing.T) {
 			}),
 			Cooldown: NewCooldown(nil),
 		})
-		res1, out1, notMod1, err := c.ResolveRefConditional(context.Background(), tagSrc, Credential{Scope: AnonScope}, "")
+		restCred := Credential{Token: "tok-test", Scope: "env:etag-test", Kind: CredEnv}
+		res1, out1, notMod1, err := c.ResolveRefConditional(context.Background(), tagSrc, restCred, "")
 		if err != nil {
 			t.Fatalf("first call err = %v", err)
 		}
 		if notMod1 || res1.CommitSHA != sha2 || res1.ETag != `"tag-e1"` || out1.Ref != "v1.0" {
 			t.Fatalf("first call got notMod=%v res=%+v out=%+v", notMod1, res1, out1)
 		}
-		res2, _, notMod2, err := c.ResolveRefConditional(context.Background(), tagSrc, Credential{Scope: AnonScope}, res1.ETag)
+		res2, _, notMod2, err := c.ResolveRefConditional(context.Background(), tagSrc, restCred, res1.ETag)
 		if err != nil {
 			t.Fatalf("second call err = %v", err)
 		}
@@ -423,6 +425,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 	})
 
 	t.Run("unconditional 400 and 412 do not retry", func(t *testing.T) {
+		restCred := Credential{Token: "tok-test", Scope: "env:etag-test", Kind: CredEnv}
 		for _, status := range []int{http.StatusBadRequest, http.StatusPreconditionFailed} {
 			t.Run("unambiguous "+http.StatusText(status), func(t *testing.T) {
 				calls := 0
@@ -441,7 +444,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 					Cooldown: NewCooldown(nil),
 				})
 				src := Source{Owner: "acme", Repo: "repo", Ref: "main", Path: "templates/x"}
-				_, _, _, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "")
+				_, _, _, err := c.ResolveRefConditional(context.Background(), src, restCred, "")
 				if err == nil {
 					t.Fatalf("expected error on unconditional %d", status)
 				}
@@ -470,7 +473,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 				if err != nil {
 					t.Fatalf("ParseURL err = %v", err)
 				}
-				_, _, _, err = c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "")
+				_, _, _, err = c.ResolveRefConditional(context.Background(), src, restCred, "")
 				if err == nil {
 					t.Fatalf("expected error on unconditional %d", status)
 				}
@@ -482,6 +485,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 	})
 
 	t.Run("ETag length is capped at MaxETagBytes on request and response", func(t *testing.T) {
+		restCred := Credential{Token: "tok-test", Scope: "env:etag-test", Kind: CredEnv}
 		exactETag := `"` + strings.Repeat("a", MaxETagBytes-2) + `"`
 		if len(exactETag) != MaxETagBytes {
 			t.Fatalf("exactETag len = %d, want %d", len(exactETag), MaxETagBytes)
@@ -508,7 +512,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 		})
 		src := Source{Owner: "acme", Repo: "repo", Ref: "main"}
 
-		res1, _, notMod1, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, oversizedETag)
+		res1, _, notMod1, err := c.ResolveRefConditional(context.Background(), src, restCred, oversizedETag)
 		if err != nil || notMod1 {
 			t.Fatalf("call 1: err=%v notMod=%v", err, notMod1)
 		}
@@ -516,7 +520,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 			t.Fatalf("oversized response ETag must be dropped, got len=%d", len(res1.ETag))
 		}
 
-		res2, _, notMod2, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, exactETag)
+		res2, _, notMod2, err := c.ResolveRefConditional(context.Background(), src, restCred, exactETag)
 		if err != nil || notMod2 {
 			t.Fatalf("call 2: err=%v notMod=%v", err, notMod2)
 		}
@@ -524,7 +528,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 			t.Fatalf("boundary-length response ETag must be preserved, got len=%d", len(res2.ETag))
 		}
 
-		res3, _, notMod3, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "")
+		res3, _, notMod3, err := c.ResolveRefConditional(context.Background(), src, restCred, "")
 		if err != nil || notMod3 {
 			t.Fatalf("call 3: err=%v notMod=%v", err, notMod3)
 		}
@@ -553,7 +557,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 			}),
 			Cooldown: NewCooldown(nil),
 		})
-		resAmbig, _, _, err := cAmbig.ResolveRefConditional(context.Background(), ambigSrc, Credential{Scope: AnonScope}, "")
+		resAmbig, _, _, err := cAmbig.ResolveRefConditional(context.Background(), ambigSrc, restCred, "")
 		if err != nil {
 			t.Fatalf("ambig call err = %v", err)
 		}

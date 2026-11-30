@@ -82,7 +82,7 @@ func TestClientDo_DeadlineShorterThanBackoffReturnsUpstreamError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
-	_, _, err := c.ResolveRef(ctx, Source{Owner: "acme", Repo: "repo", Ref: "main"}, Credential{Scope: AnonScope})
+	_, _, err := c.ResolveRef(ctx, Source{Owner: "acme", Repo: "repo", Ref: "main"}, Credential{Token: "tok-test", Scope: "env:retry-test", Kind: CredEnv})
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("calls = %d, want 1", got)
 	}
@@ -122,7 +122,7 @@ func TestClientDo_RetryAfterExceedingBudgetOrCapFailsFast(t *testing.T) {
 			defer cancel()
 
 			start := time.Now()
-			_, _, err := c.ResolveRef(ctx, Source{Owner: "acme", Repo: "repo", Ref: "main"}, Credential{Scope: AnonScope})
+			_, _, err := c.ResolveRef(ctx, Source{Owner: "acme", Repo: "repo", Ref: "main"}, Credential{Token: "tok-test", Scope: "env:retry-test", Kind: CredEnv})
 			if elapsed := time.Since(start); elapsed >= time.Second {
 				t.Fatalf("expected immediate fail-fast, took %s", elapsed)
 			}
@@ -211,7 +211,7 @@ func TestClientDo_DeadlineAndCancelDuringBackoff(t *testing.T) {
 		defer cancel()
 
 		start := time.Now()
-		_, _, err := c.ResolveRef(hideDeadlineCtx{baseCtx}, Source{Owner: "acme", Repo: "repo", Ref: "main"}, Credential{Scope: AnonScope})
+		_, _, err := c.ResolveRef(hideDeadlineCtx{baseCtx}, Source{Owner: "acme", Repo: "repo", Ref: "main"}, Credential{Token: "tok-test", Scope: "env:retry-test", Kind: CredEnv})
 		if elapsed := time.Since(start); elapsed >= time.Second {
 			t.Fatalf("expected deadline to abort 5s backoff promptly, took %s", elapsed)
 		}
@@ -247,7 +247,7 @@ func TestClientDo_DeadlineAndCancelDuringBackoff(t *testing.T) {
 		})
 
 		start := time.Now()
-		_, _, err := c.ResolveRef(ctx, Source{Owner: "acme", Repo: "repo", Ref: "main"}, Credential{Scope: AnonScope})
+		_, _, err := c.ResolveRef(ctx, Source{Owner: "acme", Repo: "repo", Ref: "main"}, Credential{Token: "tok-test", Scope: "env:retry-test", Kind: CredEnv})
 		if elapsed := time.Since(start); elapsed >= time.Second {
 			t.Fatalf("expected cancel to abort 5s backoff promptly, took %s", elapsed)
 		}

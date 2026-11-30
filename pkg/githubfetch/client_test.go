@@ -1090,6 +1090,7 @@ func TestClient_RetryTransientOnly(t *testing.T) {
 	const sha = "1111111111111111111111111111111111111111"
 	src := Source{Owner: "acme", Repo: "repo", Ref: "main"}
 
+	cred := Credential{Token: "tok-test", Scope: "env:retry-test", Kind: CredEnv}
 	for _, reason := range []remotefetch.Reason{remotefetch.ReasonConnect, remotefetch.ReasonTimeout} {
 		t.Run("retries transient "+string(reason), func(t *testing.T) {
 			attempts := 0
@@ -1101,7 +1102,7 @@ func TestClient_RetryTransientOnly(t *testing.T) {
 				return &Response{Status: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(sha + "\n"))}, nil
 			})
 			client := New(Options{Endpoint: DefaultEndpoint(), Doer: doer, Cooldown: NewCooldown(nil), MaxRetries: 1})
-			res, _, err := client.ResolveRef(context.Background(), src, Credential{})
+			res, _, err := client.ResolveRef(context.Background(), src, cred)
 			if err != nil {
 				t.Fatalf("expected retry to succeed, got %v", err)
 			}
@@ -1124,7 +1125,7 @@ func TestClient_RetryTransientOnly(t *testing.T) {
 				return nil, &remotefetch.Error{Reason: reason, Detail: "policy"}
 			})
 			client := New(Options{Endpoint: DefaultEndpoint(), Doer: doer, Cooldown: NewCooldown(nil), MaxRetries: 1})
-			_, _, err := client.ResolveRef(context.Background(), src, Credential{})
+			_, _, err := client.ResolveRef(context.Background(), src, cred)
 			if err == nil {
 				t.Fatal("expected error")
 			}

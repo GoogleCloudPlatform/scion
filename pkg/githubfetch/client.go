@@ -183,6 +183,19 @@ func (c *Client) ResolveRefConditional(ctx context.Context, s Source, cred Crede
 		}, s, false, nil
 	}
 
+	// Anonymous unconditional ref resolution: try git smart-HTTP info/refs
+	// first so public repos do not spend GitHub's 60/hr REST API quota. Any
+	// error, oversize response, malformed pkt-line, or unadvertised ref falls
+	// back to the REST API path below (unless ctx is already cancelled).
+	if cred.IsAnonymous() && cred.Kind == CredAnonymous && ifNoneMatch == "" {
+		if res, resolved, ok := c.tryResolveRefSmartHTTP(ctx, s); ok {
+			return res, resolved, false, nil
+		}
+		if ctx.Err() != nil {
+			return ResolvedRef{}, s, false, ClassifyRemoteFetchError(ctx.Err(), s.RepoSlug(), cred, c.clock())
+		}
+	}
+
 	// Disambiguate multi-segment /tree/<rest> URLs via git/matching-refs.
 	if len(s.RefAmbiguous) > 0 {
 		matched, sha, kind, objType, rest, etag, notMod, err := c.disambiguateRef(ctx, s, cred, ifNoneMatch)

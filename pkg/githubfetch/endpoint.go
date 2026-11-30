@@ -138,6 +138,25 @@ func (e Endpoint) ArchiveURL(s Source, commitSHA string) string {
 		"/archive/" + url.PathEscape(commitSHA) + ".tar.gz"
 }
 
+// InfoRefsURL returns the git smart-HTTP info/refs advertisement URL for
+// anonymous ref resolution (https://github.com/<owner>/<repo>.git/info/refs?service=git-upload-pack).
+// Returns "" when APIBase is overridden to a non-default host while WebHost
+// remains the default github.com, so custom/GHE or test-server endpoints never
+// leak repository names to public github.com.
+func (e Endpoint) InfoRefsURL(s Source) string {
+	e = e.withDefaults()
+	if !strings.EqualFold(e.APIBase, defaultAPIBase) && strings.EqualFold(e.WebHost, defaultWebHost) {
+		return ""
+	}
+	webBase := e.WebHost
+	if !strings.Contains(webBase, "://") {
+		webBase = "https://" + webBase
+	}
+	webBase = strings.TrimRight(webBase, "/")
+	return webBase + "/" + url.PathEscape(s.Owner) + "/" + url.PathEscape(s.Repo) +
+		".git/info/refs?service=git-upload-pack"
+}
+
 func extractHostname(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
