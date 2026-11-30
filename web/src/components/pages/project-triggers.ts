@@ -42,6 +42,7 @@ import {
   ensureExtensionLoaded,
   getCreateRedirectUrl,
   getRegisteredSourceCards,
+  renderSourceCard,
   type ProjectAgentOption,
   type TriggerDefinition,
   type WebhookEndpoint,
@@ -405,7 +406,7 @@ export class ScionPageProjectTriggers extends LitElement {
     const renderedCards = sourceCards
       .map(({ sourceKind, entry }) => ({
         sourceKind,
-        content: entry.render({
+        content: renderSourceCard(sourceKind, entry, {
           projectId: this.projectId,
           triggers: this.triggers,
           onNavigateToCreate: (opts) => this.handleNavigateToCreate(opts),

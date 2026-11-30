@@ -25,7 +25,7 @@
  * providers that lazy-load a custom element should render safely while loading.
  */
 
-import type { TemplateResult, nothing } from 'lit';
+import { nothing, type TemplateResult } from 'lit';
 import type {
   TriggerActionSpec,
   TriggerDefinition,
@@ -497,11 +497,47 @@ export function getRegisteredSourceCards(): Array<{
   return out;
 }
 
+/**
+ * Safely renders a source card, logging any synchronous exception and falling
+ * back to `nothing` so a faulty provider cannot break the Triggers page or
+ * sibling source cards.
+ */
+export function renderSourceCard(
+  sourceKind: string,
+  entry: SourceCardRegistration,
+  ctx: SourceCardContext
+): TemplateResult | typeof nothing {
+  try {
+    return entry.render(ctx);
+  } catch (err) {
+    console.error(`[triggers] source card render failed for ${sourceKind}:`, err);
+    return nothing;
+  }
+}
+
 /** Returns the enabled form-authoring registration for `sourceKind`, if any. */
 export function getFormAuthoring(sourceKind: string): FormAuthoringRegistration | undefined {
   const entry = formAuthorings.get(sourceKind);
   if (!entry || !isRegistrationEnabled(entry)) return undefined;
   return entry;
+}
+
+/**
+ * Safely renders a form-authoring pane, logging any synchronous exception and
+ * returning `null` so the caller can fall back to the CEL editor instead of
+ * breaking the Rules dialog.
+ */
+export function renderFormAuthoring(
+  sourceKind: string,
+  entry: FormAuthoringRegistration,
+  ctx: FormAuthoringContext
+): TemplateResult | typeof nothing | null {
+  try {
+    return entry.render(ctx);
+  } catch (err) {
+    console.error(`[triggers] form authoring render failed for ${sourceKind}:`, err);
+    return null;
+  }
 }
 
 /** Returns the enabled event-columns registration for `sourceKind`, if any. */
@@ -545,6 +581,24 @@ export function getEventDetail(sourceKind: string): EventDetailRegistration | un
   const entry = eventDetails.get(sourceKind);
   if (!entry || !isRegistrationEnabled(entry)) return undefined;
   return entry;
+}
+
+/**
+ * Safely renders a per-source event detail section, logging any synchronous
+ * exception and falling back to `nothing` so a faulty provider cannot break
+ * the Event detail dialog.
+ */
+export function renderEventDetail(
+  sourceKind: string,
+  entry: EventDetailRegistration,
+  event: TriggerEventDetail
+): TemplateResult | typeof nothing {
+  try {
+    return entry.render(event);
+  } catch (err) {
+    console.error(`[triggers] event detail render failed for ${sourceKind}:`, err);
+    return nothing;
+  }
 }
 
 /** Returns the enabled action-editor registration for `actionType`, if any. */
