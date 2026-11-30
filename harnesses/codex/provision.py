@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tomllib
 from typing import Any
@@ -471,6 +472,45 @@ def _reconcile_codex_toml(
 
 # --- MCP server emission ---------------------------------------------------
 
+_MCP_ENV_VAR_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+_MCP_BEARER_ENV_VAR_RE = re.compile(
+    r"^Bearer\s+\$\{([A-Za-z_][A-Za-z0-9_]*)\}$", re.IGNORECASE
+)
+
+
+def _split_mcp_headers(
+    headers: dict[Any, Any],
+) -> tuple[str | None, dict[str, str], dict[str, str]]:
+    """Split universal MCP HTTP headers into Codex's env-backed and literal fields.
+
+    Codex does not expand `${VAR}` inside `http_headers`; instead it reads
+    secrets from the environment via `bearer_token_env_var` and
+    `env_http_headers` so token values never appear in `~/.codex/config.toml`:
+      - `Authorization: Bearer ${VAR}` (case-insensitive) -> `bearer_token_env_var = "VAR"`
+      - Any other `${VAR}` header -> `env_http_headers["<Header>"] = "VAR"`
+      - Literal headers -> `http_headers["<Header>"] = "<value>"`
+    """
+    bearer_env_var: str | None = None
+    literal_headers: dict[str, str] = {}
+    env_headers: dict[str, str] = {}
+
+    for raw_key, raw_val in headers.items():
+        key = str(raw_key)
+        val = str(raw_val)
+        stripped = val.strip()
+        if key.strip().lower() == "authorization":
+            bearer_match = _MCP_BEARER_ENV_VAR_RE.match(stripped)
+            if bearer_match:
+                bearer_env_var = bearer_match.group(1)
+                continue
+        env_match = _MCP_ENV_VAR_RE.match(stripped)
+        if env_match:
+            env_headers[key] = env_match.group(1)
+        else:
+            literal_headers[key] = val
+
+    return bearer_env_var, literal_headers, env_headers
+
 
 def _build_mcp_section(name: str, spec: dict[str, Any]) -> str | None:
     """Translate a universal MCPServerConfig into a TOML section. None on skip."""
@@ -497,7 +537,13 @@ def _build_mcp_section(name: str, spec: dict[str, Any]) -> str | None:
         body.append(f'url = "{scion_harness.toml_escape(url)}"')
         headers = spec.get("headers")
         if isinstance(headers, dict) and headers:
-            body.append(f"http_headers = {scion_harness.toml_inline_table({str(k): str(v) for k, v in headers.items()})}")
+            bearer_env_var, literal_headers, env_headers = _split_mcp_headers(headers)
+            if bearer_env_var:
+                body.append(f'bearer_token_env_var = "{scion_harness.toml_escape(bearer_env_var)}"')
+            if literal_headers:
+                body.append(f"http_headers = {scion_harness.toml_inline_table(literal_headers)}")
+            if env_headers:
+                body.append(f"env_http_headers = {scion_harness.toml_inline_table(env_headers)}")
     else:
         print(f"codex provision: mcp server {name!r}: unsupported transport {transport!r}", file=sys.stderr)
         return None
