@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -43,7 +44,7 @@ func TestAuthoringSupportedKindWithoutHooksFailsClosed(t *testing.T) {
 
 	srv, s := testServer(t)
 	ctx := context.Background()
-	proj := &store.Project{ID: "proj-incomplete-hooks", Name: "incomplete-hooks", Slug: "incomplete-hooks"}
+	proj := &store.Project{ID: uuid.NewString(), Name: "incomplete-hooks", Slug: "incomplete-hooks"}
 	require.NoError(t, s.CreateProject(ctx, proj))
 
 	reqBody := `{
