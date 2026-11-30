@@ -517,12 +517,12 @@ func TestMentionFanout_FreeTextThreadIDNeverCopiedOntoMentionRow(t *testing.T) {
 				// assertion below is about the mention row, not the thread.
 				seedThreadConversation(t, s, project.ID, threadID)
 			}
-			body, _ := json.Marshal(OutboundMessageRequest{
-				Recipient: "user:" + owner.Email,
-				Msg:       "done — @" + mentionBystanderSlug + " please deploy",
-				Type:      "instruction",
-				ThreadID:  threadID,
-				Channel:   "web",
+			body, _ := json.Marshal(map[string]any{
+				"recipient": "user:" + owner.Email,
+				"msg":       "done — @" + mentionBystanderSlug + " please deploy",
+				"type":      "instruction",
+				"thread_id": threadID,
+				"channel":   "web",
 			})
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+sender.ID+"/outbound-message", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")

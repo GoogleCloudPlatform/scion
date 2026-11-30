@@ -495,7 +495,7 @@ func (f *brokerInboundFixture) post(t *testing.T, path string, body []byte) *htt
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, f.srv, body)))
 	rec := httptest.NewRecorder()
 	f.srv.mux.ServeHTTP(rec, req)
 	return rec

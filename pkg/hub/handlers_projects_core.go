@@ -3683,11 +3683,6 @@ func (s *Server) handleProjectAgentAction(w http.ResponseWriter, r *http.Request
 			rawInputRemovedProjectReplacement, rawTombstonePreAuthMaxBodyBytes, "structured_message") {
 			return
 		}
-		if GetBrokerIdentityFromContext(r.Context()) == nil {
-			if s.rejectLegacyMessageFields(w, r, legacyPolicyAgentMessage, rawTombstonePreAuthMaxBodyBytes) {
-				return
-			}
-		}
 
 		isSystemPlane := false
 		allowed, reason, decision := s.authorizeAgentMessage(r.Context(), identity, agent, isSystemPlane)

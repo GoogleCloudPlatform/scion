@@ -908,7 +908,7 @@ func TestHoldA2_3_ActiveHoldQueuesAllWritersAndDemotesInterrupt(t *testing.T) {
 		},
 	})
 	inReq := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(inboundBody))
-	inReq = inReq.WithContext(contextWithBrokerIdentity(ctx, NewBrokerIdentity(f.broker)))
+	inReq = inReq.WithContext(contextWithBrokerIdentity(ctx, testPluginBrokerIdentity(t, f.srv, "slack")))
 	inRR := httptest.NewRecorder()
 	f.srv.handleBrokerInbound(inRR, inReq)
 	require.Equal(t, http.StatusOK, inRR.Code, inRR.Body.String())
@@ -1863,7 +1863,11 @@ func postHoldBrokerJSON(t *testing.T, srv *Server, path string, payload any) *ht
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Scion-Plugin-Name", "test-plugin")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	var surf struct {
+		Surface string `json:"surface"`
+	}
+	_ = json.Unmarshal(raw, &surf)
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, surf.Surface)))
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
 	return rec

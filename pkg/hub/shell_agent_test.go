@@ -502,7 +502,11 @@ func TestShellAgentBrokerInboundRefused(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Scion-Plugin-Name", "test-plugin")
-		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+		var surf struct {
+			Surface string `json:"surface"`
+		}
+		_ = json.Unmarshal(raw, &surf)
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, surf.Surface)))
 		rec := httptest.NewRecorder()
 		srv.mux.ServeHTTP(rec, req)
 		return rec

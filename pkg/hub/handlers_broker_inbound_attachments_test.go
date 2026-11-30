@@ -65,10 +65,17 @@ type brokerAttFile struct {
 // tests).
 func brokerAttRequest(t *testing.T, srv *Server, path, contentType string, body io.Reader) *httptest.ResponseRecorder {
 	t.Helper()
+	brokerIdent := testPluginBrokerIdentity(t, srv, "slack")
+	if contentType == "application/json" && body != nil {
+		raw, err := io.ReadAll(body)
+		require.NoError(t, err)
+		body = bytes.NewReader(raw)
+		brokerIdent = testPluginBrokerIdentityForJSON(t, srv, raw)
+	}
 	req := httptest.NewRequest(http.MethodPost, path, body)
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("X-Scion-Plugin-Name", "test-plugin")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), brokerIdent))
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
 	return rec

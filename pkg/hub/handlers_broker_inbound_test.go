@@ -206,7 +206,7 @@ func TestHandleBrokerInbound_RejectsNonRunningAgent(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			// Inject broker identity directly to bypass HMAC middleware.
-			req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+			req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 			rec := httptest.NewRecorder()
 			srv.mux.ServeHTTP(rec, req)
@@ -362,7 +362,7 @@ func TestHandleBrokerInbound_ConversationResolution(t *testing.T) {
 
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
-			req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+			req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 			rec := httptest.NewRecorder()
 			srv.mux.ServeHTTP(rec, req)
@@ -482,7 +482,7 @@ func TestHandleBrokerInbound_ConversationResolution_PerPlugin_Regression(t *test
 
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
-			req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+			req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 			rec := httptest.NewRecorder()
 			srv.mux.ServeHTTP(rec, req)
@@ -561,7 +561,7 @@ func TestHandleBrokerInbound_AllowsRunningAgent(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
@@ -618,7 +618,7 @@ func TestHandleBrokerInbound_AgentSenderDenied(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
@@ -681,7 +681,7 @@ func TestHandleBrokerInbound_UnmappedExternalSenderDenied(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
@@ -779,7 +779,7 @@ func TestHandleBrokerInbound_CrossChannelDM_AdvancesSenderReadState(t *testing.T
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
@@ -932,7 +932,7 @@ func TestHandleBrokerInbound_MentionCoAddressees(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 		rec := httptest.NewRecorder()
 		srv.mux.ServeHTTP(rec, req)
@@ -1017,7 +1017,7 @@ func TestHandleBrokerInbound_MentionCoAddressees(t *testing.T) {
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 		rec := httptest.NewRecorder()
 		srv.mux.ServeHTTP(rec, req)
@@ -1157,7 +1157,7 @@ func TestHandleBrokerInbound_SurfaceExternalRefWithoutLegacyFields(t *testing.T)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
@@ -1251,7 +1251,7 @@ func TestHandleBrokerInbound_LegacyChannelThreadIDOnly(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
@@ -1325,7 +1325,7 @@ func TestHandleBrokerInbound_ParentRefWithoutExternalRef(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
@@ -1441,7 +1441,7 @@ func TestHandleBrokerInbound_R1_InboundAndOutboundShareConversation(t *testing.T
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 		rec := httptest.NewRecorder()
 		srv.mux.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
@@ -1694,7 +1694,7 @@ func TestHandleBrokerInbound_R2_PreP4LegacyFallback(t *testing.T) {
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 		rec := httptest.NewRecorder()
 		srv.mux.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
@@ -2315,7 +2315,7 @@ func TestHandleBrokerInbound_StripsClientSuppliedConversation(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentityForJSON(t, srv, body)))
 
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)

@@ -143,7 +143,7 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 	derivedChannel, ok := s.validateAndBindBrokerInboundSurface(
 		r.Context(), w, broker,
 		req.Surface, req.ExternalRef, req.ParentRef, req.DisplayName, req.LegacyRef,
-		req.Message.Channel, log,
+		req.Message.Channel,
 	)
 	if !ok {
 		return

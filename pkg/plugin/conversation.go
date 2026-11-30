@@ -39,7 +39,9 @@ import "github.com/GoogleCloudPlatform/scion/pkg/messages"
 //     ResolveConversationTarget falls back to msg.Channel with an empty
 //     ExternalRef.
 //   - Direct messages (target.Kind == "direct") route by Recipient/RecipientID
-//     without using ExternalRef.
+//     without using ExternalRef. Channel-targeted direct copies (where
+//     msg.Channel is set for a spoke) that are not addressed to a "user:"
+//     recipient are dropped rather than broadcast to linked channels.
 //   - On inbound HTTP delivery (/api/v1/broker/inbound and
 //     /api/v1/broker/inbound/routed), embed InboundConversation (surface,
 //     external_ref, optional parent_ref, display_name, and legacy_ref) at the

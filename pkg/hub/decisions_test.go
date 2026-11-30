@@ -377,7 +377,7 @@ func TestHubMintedTypes_RefusedOnClientPaths(t *testing.T) {
 				})
 				r := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 				r.Header.Set("Content-Type", "application/json")
-				r = r.WithContext(contextWithBrokerIdentity(r.Context(), NewBrokerIdentity("test-broker")))
+				r = r.WithContext(contextWithBrokerIdentity(r.Context(), testPluginBrokerIdentity(t, f.srv, "discord")))
 				rr := httptest.NewRecorder()
 				f.srv.mux.ServeHTTP(rr, r)
 				require.Equal(t, http.StatusBadRequest, rr.Code, "body: %s", rr.Body.String())

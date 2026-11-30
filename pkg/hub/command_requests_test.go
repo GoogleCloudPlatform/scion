@@ -1878,11 +1878,11 @@ func TestCommandRequests_ConversationApproverAndPendingCap(t *testing.T) {
 	t.Cleanup(spoofEvents.Close)
 	spoofProxy := NewMessageBrokerProxy(spoofFanout, f.store, spoofEvents, func() AgentDispatcher { return f.srv.GetDispatcher() }, slog.Default())
 	f.srv.SetMessageBrokerProxy(spoofProxy)
-	rrSpoofDMThread := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", OutboundMessageRequest{
-		ConversationRef: "conv:" + conv.ID,
-		ThreadID:        "dm:agent:" + f.agent.ID + ":user:" + f.alice.ID,
-		Channel:         "web",
-		CommandRequest: &messages.CommandRequestInput{
+	rrSpoofDMThread := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", map[string]any{
+		"conversation_ref": "conv:" + conv.ID,
+		"thread_id":        "dm:agent:" + f.agent.ID + ":user:" + f.alice.ID,
+		"channel":          "web",
+		"command_request": &messages.CommandRequestInput{
 			Key:                  "conv-dm-thread-spoof",
 			Script:               "echo spoof",
 			Approver:             "@" + f.alice.Email,

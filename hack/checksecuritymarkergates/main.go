@@ -200,6 +200,10 @@ func main() {
 		ham, hamPath, "handleAgentMessage", "CheckDMParticipantKey", 1)
 
 	assertRequired(
+		"rejectLegacyMessageFields in handleAgentMessage (P5d — typed 400 legacy_message_field)",
+		ham, hamPath, "handleAgentMessage", "rejectLegacyMessageFields", 1)
+
+	assertRequired(
 		"rejectLegacyMessageFields in handleAgentOutboundMessage (P5d — typed 400 legacy_message_field)",
 		ham, hamPath, "handleAgentOutboundMessage", "rejectLegacyMessageFields", 1)
 

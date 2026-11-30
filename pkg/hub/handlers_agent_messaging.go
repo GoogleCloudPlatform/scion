@@ -72,8 +72,8 @@ type OutboundMessageRequest struct {
 	Type        string            `json:"type,omitempty"`
 	Urgent      bool              `json:"urgent,omitempty"`
 	Attachments []string          `json:"attachments,omitempty"`
-	Channel     string            `json:"channel,omitempty"`
-	ThreadID    string            `json:"thread_id,omitempty"`
+	Channel     string            `json:"-"` // Hub-internal only; populated by hub routing, never decoded from client JSON.
+	ThreadID    string            `json:"-"` // Hub-internal only; populated by hub routing, never decoded from client JSON.
 	Metadata    map[string]string `json:"metadata,omitempty"`
 
 	// AttachmentIDs names attachments stored as artifacts that the sending
@@ -1281,11 +1281,21 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 
 	var payload struct {
 		OutboundMessageRequest
+		LegacyChannel       string         `json:"channel"`
+		LegacyThreadID      string         `json:"thread_id"`
 		LegacyChoices       jsonKeyPresent `json:"choices"`
 		LegacyChoicesUpdate jsonKeyPresent `json:"choices_update"`
 	}
 	if err := readJSON(r, &payload); err != nil {
 		BadRequest(w, "Invalid request body: "+err.Error())
+		return
+	}
+	if payload.LegacyChannel != "" || payload.Channel != "" {
+		writeLegacyMessageFieldError(w, "channel", legacyReplacementChannel)
+		return
+	}
+	if payload.LegacyThreadID != "" || payload.ThreadID != "" {
+		writeLegacyMessageFieldError(w, "thread_id", legacyReplacementThreadID)
 		return
 	}
 	if rejectLegacyChoicesFields(w, bool(payload.LegacyChoices), bool(payload.LegacyChoicesUpdate)) {
@@ -2484,6 +2494,9 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	if !readBoundedAgentJSON(w, r, maxSettingsBodySize, &req) {
 		return
 	}
+	if rejectDecodedLegacyMessageFields(w, req.Plain, req.StructuredMessage) {
+		return
+	}
 	messaging.RecordStep(ctx, "request_parsed")
 
 	// A project visitor sends a direct text message only
@@ -3104,7 +3117,14 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// Only tag as "web" when the authenticated user's client type is
 	// actually "web" — CLI and API callers should not be tagged.
 	if structuredMsg.Channel == "" {
-		if user := GetUserIdentityFromContext(ctx); user != nil {
+		if req.ThreadRef != "" {
+			// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound.
+			// Stamp hub-derived channel provenance from the registered Google Chat
+			// spoke so stored messages retain their "via" badge and decision surface.
+			if gchatCh := s.registeredGChatSpokeChannel(); gchatCh != "" {
+				structuredMsg.Channel = gchatCh
+			}
+		} else if user := GetUserIdentityFromContext(ctx); user != nil {
 			if au, ok := user.(*AuthenticatedUser); ok && au.ClientType() == "web" {
 				structuredMsg.Channel = "web"
 			}
@@ -3751,7 +3771,11 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			// Publish SSE event so connected browser clients can update the
 			// per-agent conversation view in real time — mirrors the agent→user
 			// publish path in handleAgentOutboundMessage.
-			s.events.PublishUserMessage(ctx, storeMsg, boundUserAttachments, recordedRefs)
+			var chatOpts []ChatEventOption
+			if convResult != nil && convResult.Kind != "" {
+				chatOpts = append(chatOpts, WithChatConversationKind(convResult.Kind))
+			}
+			s.events.PublishUserMessage(ctx, storeMsg, boundUserAttachments, recordedRefs, chatOpts...)
 			messaging.RecordStep(ctx, "sse_published")
 		}
 
@@ -4721,6 +4745,9 @@ func (s *Server) handleProjectBroadcast(w http.ResponseWriter, r *http.Request, 
 
 	var req BroadcastMessageRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if rejectDecodedLegacyMessageFields(w, false, req.StructuredMessage) {
 		return
 	}
 	if len(req.AttachmentIDs) > 0 {

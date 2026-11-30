@@ -102,7 +102,7 @@ func (f externalRefFixture) postLegacyInbound(t *testing.T, surface, ref string)
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, f.srv, surface)))
 	rec := httptest.NewRecorder()
 	f.srv.mux.ServeHTTP(rec, req)
 	return rec

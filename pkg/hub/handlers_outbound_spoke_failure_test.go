@@ -120,7 +120,7 @@ func (f *outboundSpokeFixture) sendRequest(t *testing.T, outReq OutboundMessageR
 // sendRequestWithContext is sendRequest with ctx as the request context.
 func (f *outboundSpokeFixture) sendRequestWithContext(t *testing.T, ctx context.Context, outReq OutboundMessageRequest) *httptest.ResponseRecorder {
 	t.Helper()
-	body, _ := json.Marshal(outReq)
+	body, _ := marshalTestOutboundRequest(outReq)
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost,
 		"/api/v1/agents/"+f.agent.ID+"/outbound-message", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

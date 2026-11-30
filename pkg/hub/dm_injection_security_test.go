@@ -131,13 +131,18 @@ func TestDMKeyIngress_UnauthorizedAgentCanInjectIntoForeignDM(t *testing.T) {
 	// ---------------------------------------------------------------
 	sendOutbound := func(agent *store.Agent, projectID, msg, channel, threadID string) *httptest.ResponseRecorder {
 		t.Helper()
-		body, err := json.Marshal(OutboundMessageRequest{
-			RecipientID: victimUserID,
-			Recipient:   "user:Victim User",
-			Msg:         msg,
-			Channel:     channel,
-			ThreadID:    threadID,
-		})
+		payload := map[string]any{
+			"recipient_id": victimUserID,
+			"recipient":    "user:Victim User",
+			"msg":          msg,
+		}
+		if channel != "" {
+			payload["channel"] = channel
+		}
+		if threadID != "" {
+			payload["thread_id"] = threadID
+		}
+		body, err := json.Marshal(payload)
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost,
 			"/api/v1/agents/"+agent.ID+"/outbound-message",

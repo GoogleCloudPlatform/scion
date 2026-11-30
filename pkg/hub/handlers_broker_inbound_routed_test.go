@@ -677,7 +677,7 @@ func TestHandleBrokerInboundRouted_ExternalRefWithoutSurface(t *testing.T) {
 	require.NoError(t, err)
 	httpReq := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(body))
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq = httpReq.WithContext(contextWithBrokerIdentity(httpReq.Context(), NewBrokerIdentity("test-broker")))
+	httpReq = httpReq.WithContext(contextWithBrokerIdentity(httpReq.Context(), testPluginBrokerIdentity(t, env.srv, "slack")))
 	rec := httptest.NewRecorder()
 	env.srv.mux.ServeHTTP(rec, httpReq)
 

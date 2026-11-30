@@ -329,7 +329,7 @@ func newMpgFixture(t *testing.T, policiesOn bool) *mpgFixture {
 
 func (f *mpgFixture) sendOutbound(t testing.TB, req OutboundMessageRequest) *httptest.ResponseRecorder {
 	t.Helper()
-	raw, err := json.Marshal(req)
+	raw, err := marshalTestOutboundRequest(req)
 	require.NoError(t, err)
 	httpReq := httptest.NewRequest(http.MethodPost,
 		"/api/v1/projects/"+f.project.ID+"/agents/"+f.sender.ID+"/outbound-message",
@@ -1910,11 +1910,22 @@ func TestMessagePolicyGate_UnstoredSendDoesNotRecordDanglingMessageID(t *testing
 	t.Cleanup(bp.Stop)
 	f.srv.SetMessageBrokerProxy(bp)
 
-	rrReserved := f.sendOutbound(t, OutboundMessageRequest{
-		Recipient: "user:" + f.alice.Email,
-		Channel:   eventbus.InProcessBusName,
-		Msg:       "reserved channel must fail with 400",
+	reservedRaw, err := json.Marshal(map[string]any{
+		"recipient": "user:" + f.alice.Email,
+		"channel":   eventbus.InProcessBusName,
+		"msg":       "reserved channel must fail with 400",
 	})
+	require.NoError(t, err)
+	reservedReq := httptest.NewRequest(http.MethodPost,
+		"/api/v1/projects/"+f.project.ID+"/agents/"+f.sender.ID+"/outbound-message",
+		bytes.NewReader(reservedRaw))
+	reservedReq.Header.Set("Content-Type", "application/json")
+	reservedReq = reservedReq.WithContext(contextWithIdentity(reservedReq.Context(), &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: f.sender.ID},
+		ProjectID: f.project.ID,
+	}}))
+	rrReserved := httptest.NewRecorder()
+	f.srv.handleAgentOutboundMessage(rrReserved, reservedReq, f.sender.ID)
 	require.Equal(t, http.StatusBadRequest, rrReserved.Code)
 	f.srv.SetMessageBrokerProxy(nil)
 

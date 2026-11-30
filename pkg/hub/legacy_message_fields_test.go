@@ -525,6 +525,13 @@ func TestChatAppThreadRef_EndToEnd_And_Validation(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "googlechat", affCh)
 
+		// O2: verify stored inbound message row retains hub-derived channel provenance.
+		storedMsgs, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: conv.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		require.NotEmpty(t, storedMsgs.Items, "inbound chat-app message must be stored")
+		assert.Equal(t, "googlechat", storedMsgs.Items[0].Channel,
+			"TODO(#9690) shim must stamp hub-derived googlechat spoke channel on stored message")
+
 		// 1. Agent replies by conversation_ref -> fan-out delivers to googlechat ONLY,
 		//    carrying Conversation{Surface:"gchat", ExternalRef:gchatThread, Kind:"group"}.
 		agentIdent := agentIdentityFor(agent.ID, proj.ID, ScopeAgentNotify)
@@ -591,23 +598,37 @@ func TestChatAppThreadRef_EndToEnd_And_Validation(t *testing.T) {
 			"msg": "hi", "type": messages.TypeInstruction,
 		}
 
+		assertThreadRefValidationError := func(t *testing.T, rec *httptest.ResponseRecorder, desc string) {
+			t.Helper()
+			require.Equal(t, http.StatusBadRequest, rec.Code, "%s: body=%s", desc, rec.Body.String())
+			var errResp struct {
+				Error struct {
+					Code    string                 `json:"code"`
+					Details map[string]interface{} `json:"details"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp), "%s: body=%s", desc, rec.Body.String())
+			assert.Equal(t, ErrCodeValidationError, errResp.Error.Code, "%s: body=%s", desc, rec.Body.String())
+			assert.Equal(t, "thread_ref", errResp.Error.Details["field"], "%s: body=%s", desc, rec.Body.String())
+		}
+
 		// Agent token refused.
 		rec := postRaw(agentIdentityFor(agent.ID, proj.ID, ScopeAgentNotify), map[string]interface{}{
 			"thread_ref": gchatThread, "structured_message": baseMsg,
 		})
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "agent token must be refused: %s", rec.Body.String())
+		assertThreadRefValidationError(t, rec, "agent token")
 
 		// Broker caller refused.
 		rec = postRaw(NewBrokerIdentity("broker-1"), map[string]interface{}{
 			"thread_ref": gchatThread, "structured_message": baseMsg,
 		})
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "broker caller must be refused: %s", rec.Body.String())
+		assertThreadRefValidationError(t, rec, "broker caller")
 
 		// Visitor refused.
 		rec = postRaw(NewVisitorIdentity("v-1", "https://iss", "sub", "v@example.com", "V"), map[string]interface{}{
 			"thread_ref": gchatThread, "structured_message": baseMsg,
 		})
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "visitor must be refused: %s", rec.Body.String())
+		assertThreadRefValidationError(t, rec, "visitor")
 
 		// Delegated agent credential refused.
 		delegated := &DelegatedAgentIdentity{
@@ -618,25 +639,35 @@ func TestChatAppThreadRef_EndToEnd_And_Validation(t *testing.T) {
 		rec = postRaw(delegated, map[string]interface{}{
 			"thread_ref": gchatThread, "structured_message": baseMsg,
 		})
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "delegated credential must be refused: %s", rec.Body.String())
+		assertThreadRefValidationError(t, rec, "delegated credential")
 
 		userIdent := NewAuthenticatedUser(DevUserID, "dev@localhost", "Dev", "admin", "cli")
 
-		// Combined with conversation_id refused.
+		// O1: combined with a REAL existing conversation_id refused by the
+		// thread_ref mutual-exclusion guard (not by conversation lookup).
+		existingConv := &store.Conversation{
+			ID:          "77777777-7777-4777-8777-777777777777",
+			ProjectID:   &proj.ID,
+			Surface:     "native",
+			Kind:        "group",
+			ExternalRef: "thread:" + proj.ID + ":existing-real-conv",
+			DisplayName: "Existing Real Conversation",
+		}
+		require.NoError(t, s.CreateConversation(ctx, existingConv))
 		msgWithConv := map[string]interface{}{
 			"version": 1, "sender": "user:dev@localhost", "recipient": "agent:" + agent.Slug,
-			"msg": "hi", "type": messages.TypeInstruction, "conversation_id": "conv-123",
+			"msg": "hi", "type": messages.TypeInstruction, "conversation_id": existingConv.ID,
 		}
 		rec = postRaw(userIdent, map[string]interface{}{
 			"thread_ref": gchatThread, "structured_message": msgWithConv,
 		})
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "thread_ref + conversation_id must be refused")
+		assertThreadRefValidationError(t, rec, "thread_ref + real conversation_id")
 
 		// Combined with broker fields refused.
 		rec = postRaw(userIdent, map[string]interface{}{
 			"thread_ref": gchatThread, "surface": "slack", "structured_message": baseMsg,
 		})
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "thread_ref + surface must be refused")
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "thread_ref + surface must be refused: %s", rec.Body.String())
 
 		// Bad formats and over-length (>1024) refused.
 		for _, bad := range []string{
@@ -650,7 +681,7 @@ func TestChatAppThreadRef_EndToEnd_And_Validation(t *testing.T) {
 			rec = postRaw(userIdent, map[string]interface{}{
 				"thread_ref": bad, "structured_message": baseMsg,
 			})
-			assert.Equal(t, http.StatusBadRequest, rec.Code, "bad thread_ref %q must be refused", bad)
+			assertThreadRefValidationError(t, rec, "bad thread_ref "+bad)
 		}
 	})
 
@@ -681,4 +712,321 @@ func TestChatAppThreadRef_EndToEnd_And_Validation(t *testing.T) {
 			assert.Empty(t, res.ParentRef)
 		}
 	})
+}
+
+// TestLegacyMessageField_CaseVariants_NoSideEffects pins R1: case-folded JSON
+// keys ("Channel", "CHANNEL", "Plain", "Thread_ID", "thread_ID",
+// "Observer_Only", "Structured_Message", and duplicate-key mixes) must return
+// 400 legacy_message_field on every ingress endpoint AND store zero message rows.
+func TestLegacyMessageField_CaseVariants_NoSideEffects(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	proj := &store.Project{
+		ID:      "88888888-8888-4888-8888-888888888888",
+		Name:    "Case Variant Project",
+		Slug:    "case-variant",
+		OwnerID: DevUserID,
+	}
+	require.NoError(t, s.CreateProject(ctx, proj))
+
+	rbID := "99999999-9999-4999-8999-999999999999"
+	require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID:      rbID,
+		Name:    "case-rb",
+		Slug:    "case-rb",
+		Status:  store.BrokerStatusOnline,
+		Created: time.Now(),
+		Updated: time.Now(),
+	}))
+	agent := &store.Agent{
+		ID:              "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		Slug:            "case-agent",
+		Name:            "case-agent",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: rbID,
+		Phase:           "running",
+		MessageMode:     store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+	srv.SetDispatcher(&brokerMockDispatcher{})
+
+	assertLegacy400AndNoRows := func(t *testing.T, rec *httptest.ResponseRecorder, wantField string) {
+		t.Helper()
+		require.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
+		var errResp struct {
+			Error struct {
+				Code    string                 `json:"code"`
+				Details map[string]interface{} `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp), "body=%s", rec.Body.String())
+		assert.Equal(t, ErrCodeLegacyMessageField, errResp.Error.Code, "body=%s", rec.Body.String())
+		assert.Equal(t, wantField, errResp.Error.Details["field"], "body=%s", rec.Body.String())
+
+		rows, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, rows.Items, "rejected request must not persist any message row")
+	}
+
+	agentMsgBodies := []struct {
+		name      string
+		body      string
+		wantField string
+	}{
+		{"Channel_nested", `{"structured_message":{"version":1,"sender":"user:dev@localhost","recipient":"agent:case-agent","msg":"hi","type":"instruction","Channel":"bogus-spoke"}}`, "channel"},
+		{"CHANNEL_top", `{"CHANNEL":"slack","structured_message":{"version":1,"msg":"hi"}}`, "channel"},
+		{"dup_channel_empty_then_Channel", `{"structured_message":{"version":1,"msg":"hi","channel":"","Channel":"bogus-spoke"}}`, "channel"},
+		{"Plain_top", `{"Plain":true,"structured_message":{"version":1,"msg":"hi"}}`, "plain"},
+		{"PLAIN_nested", `{"Structured_Message":{"version":1,"msg":"hi","PLAIN":true}}`, "plain"},
+		{"Thread_ID_nested", `{"structured_message":{"version":1,"msg":"hi","Thread_ID":"dm:bogus"}}`, "thread_id"},
+		{"thread_ID_top", `{"thread_ID":"t-1","structured_message":{"version":1,"msg":"hi"}}`, "thread_id"},
+		{"Observer_Only_nested", `{"structured_message":{"version":1,"msg":"hi","Observer_Only":true}}`, "observer_only"},
+	}
+
+	// 1. POST /api/v1/agents/{id}/message
+	for _, tc := range agentMsgBodies {
+		t.Run("agent_message/"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			assertLegacy400AndNoRows(t, rec, tc.wantField)
+		})
+	}
+
+	// 2. POST /api/v1/projects/{projectId}/agents/{id}/message
+	for _, tc := range agentMsgBodies {
+		t.Run("project_agent_message/"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/agents/"+agent.Slug+"/message", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			assertLegacy400AndNoRows(t, rec, tc.wantField)
+		})
+	}
+
+	// 3. POST /api/v1/agents/{id}/outbound-message
+	agentIdent := agentIdentityFor(agent.ID, proj.ID, ScopeAgentNotify)
+	outboundCases := []struct {
+		name      string
+		body      string
+		wantField string
+	}{
+		{"Channel", `{"recipient":"user:dev@localhost","msg":"hi","Channel":"slack"}`, "channel"},
+		{"CHANNEL", `{"recipient":"user:dev@localhost","msg":"hi","CHANNEL":"discord"}`, "channel"},
+		{"Thread_ID", `{"recipient":"user:dev@localhost","msg":"hi","Thread_ID":"dm:bogus"}`, "thread_id"},
+		{"thread_ID", `{"recipient":"user:dev@localhost","msg":"hi","thread_ID":"t-1"}`, "thread_id"},
+	}
+	for _, tc := range outboundCases {
+		t.Run("outbound/"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/outbound-message", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(contextWithIdentity(req.Context(), agentIdent))
+			rec := httptest.NewRecorder()
+			srv.handleAgentOutboundMessage(rec, req, agent.ID)
+			assertLegacy400AndNoRows(t, rec, tc.wantField)
+		})
+	}
+
+	// 4. POST /api/v1/projects/{projectId}/broadcast
+	broadcastCases := []struct {
+		name      string
+		body      string
+		wantField string
+	}{
+		{"Channel", `{"structured_message":{"version":1,"msg":"hi","Channel":"slack"}}`, "channel"},
+		{"Plain", `{"Structured_Message":{"version":1,"msg":"hi","Plain":true}}`, "plain"},
+		{"Thread_ID", `{"structured_message":{"version":1,"msg":"hi","Thread_ID":"t-1"}}`, "thread_id"},
+		{"Observer_Only", `{"structured_message":{"version":1,"msg":"hi","Observer_Only":true}}`, "observer_only"},
+	}
+	for _, tc := range broadcastCases {
+		t.Run("broadcast/"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/broadcast", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			assertLegacy400AndNoRows(t, rec, tc.wantField)
+		})
+	}
+
+	// 5. Scheduled payload validation (case variants rejected; Plain:true still allowed per D4).
+	t.Run("scheduled_payload_case_variants", func(t *testing.T) {
+		for _, tc := range []struct {
+			payload   string
+			wantField string
+		}{
+			{`{"agentName":"case-agent","message":"hi","Channel":"slack"}`, "channel"},
+			{`{"agentName":"case-agent","message":"hi","Thread_ID":"t-1"}`, "thread_id"},
+			{`{"agentName":"case-agent","message":"hi","Observer_Only":true}`, "observer_only"},
+		} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/scheduled-events", nil)
+			ok := srv.validateAndRejectScheduledPayload(rec, req, "message", tc.payload)
+			assert.False(t, ok)
+			assertLegacy400AndNoRows(t, rec, tc.wantField)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/scheduled-events", nil)
+		assert.True(t, srv.validateAndRejectScheduledPayload(rec, req, "message",
+			`{"agentName":"case-agent","message":"hi","Plain":true}`))
+	})
+}
+
+// TestBrokerInboundSurfaceBinding_FailClosedAndPluginLabel pins R2 (fail closed
+// with 503 on GetRuntimeBroker store error) and C1(b) (refuse runtime-broker
+// credentials without pluginBrokerLabel with 403) on both /broker/inbound and
+// /broker/inbound/routed.
+func TestBrokerInboundSurfaceBinding_FailClosedAndPluginLabel(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+
+	_, brokerFault := installBrokerReadFault(t, srv)
+
+	proj := &store.Project{
+		ID:      "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+		Name:    "Inbound Guard Project",
+		Slug:    "inbound-guard",
+		OwnerID: DevUserID,
+	}
+	require.NoError(t, s.CreateProject(ctx, proj))
+
+	// Plugin-labelled broker (discord).
+	pluginBroker := &store.RuntimeBroker{
+		ID:      "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+		Name:    "plugin-discord",
+		Slug:    "plugin-discord",
+		Status:  store.BrokerStatusOnline,
+		Labels:  map[string]string{pluginBrokerLabel: "discord"},
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, pluginBroker))
+
+	// Non-plugin runtime broker (no pluginBrokerLabel).
+	runtimeBroker := &store.RuntimeBroker{
+		ID:      "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+		Name:    "runtime-only",
+		Slug:    "runtime-only",
+		Status:  store.BrokerStatusOnline,
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, runtimeBroker))
+
+	agent := &store.Agent{
+		ID:              "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+		Slug:            "guard-bot",
+		Name:            "guard-bot",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: runtimeBroker.ID,
+		Phase:           "running",
+		MessageMode:     store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+
+	inboundBody := `{"topic":"scion.project.` + proj.ID + `.agent.` + agent.Slug + `.messages","surface":"slack","external_ref":"C123","message":{"version":1,"sender":"user:dev@localhost","recipient":"agent:` + agent.Slug + `","msg":"hi","type":"instruction"}}`
+	routedBody := `{"project_id":"` + proj.ID + `","surface":"slack","external_ref":"C123","external_chat_id":"C123","message":{"version":1,"sender":"user:dev@localhost","msg":"hi","type":"instruction"}}`
+
+	// C1(b): runtime-broker credential without pluginBrokerLabel must be refused with 403.
+	t.Run("C1b_unlabelled_runtime_broker_refused_403", func(t *testing.T) {
+		for _, ep := range []struct {
+			name string
+			path string
+			body string
+			call func(w http.ResponseWriter, r *http.Request)
+		}{
+			{"inbound", "/api/v1/broker/inbound", inboundBody, srv.handleBrokerInbound},
+			{"routed", "/api/v1/broker/inbound/routed", routedBody, srv.handleBrokerInboundRouted},
+		} {
+			req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(contextWithIdentity(req.Context(), NewBrokerIdentity(runtimeBroker.ID)))
+			rec := httptest.NewRecorder()
+			ep.call(rec, req)
+			require.Equal(t, http.StatusForbidden, rec.Code, "%s: body=%s", ep.name, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), ErrCodeForbidden, "%s: body=%s", ep.name, rec.Body.String())
+		}
+
+		rows, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, rows.Items, "unlabelled broker refusal must not persist any message row")
+	})
+
+	// R2: store fault during GetRuntimeBroker must fail closed with 503 on both endpoints.
+	t.Run("R2_store_fault_fails_closed_503", func(t *testing.T) {
+		brokerFault.Arm()
+
+		for _, ep := range []struct {
+			name string
+			path string
+			body string
+			call func(w http.ResponseWriter, r *http.Request)
+		}{
+			{"inbound", "/api/v1/broker/inbound", inboundBody, srv.handleBrokerInbound},
+			{"routed", "/api/v1/broker/inbound/routed", routedBody, srv.handleBrokerInboundRouted},
+		} {
+			req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(contextWithIdentity(req.Context(), NewBrokerIdentity(pluginBroker.ID)))
+			rec := httptest.NewRecorder()
+			ep.call(rec, req)
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s: body=%s", ep.name, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), ErrCodeUnavailable, "%s: body=%s", ep.name, rec.Body.String())
+		}
+
+		rows, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, rows.Items, "store-fault refusal must not persist any message row")
+	})
+}
+
+// TestPublishUserMessage_WebDMFanOut_DirectOnly pins C2: when storeMsg.ThreadID
+// is empty, the web SSE DM fan-out (user.<id>.chat.dm) fires ONLY for
+// kind="direct" conversations and never for kind="group" conversations.
+func TestPublishUserMessage_WebDMFanOut_DirectOnly(t *testing.T) {
+	pub := NewChannelEventPublisher()
+	defer pub.Close()
+
+	const userID = "u-c2-test"
+	const agentID = "a-c2-test"
+	ch, unsub := pub.Subscribe("user." + userID + ".chat.dm")
+	defer unsub()
+
+	msg := &store.Message{
+		ID:             "m-group-1",
+		ProjectID:      "p-c2",
+		ConversationID: "conv-group-1",
+		Channel:        "web",
+		Sender:         "user:alice@example.com",
+		SenderID:       userID,
+		Recipient:      "agent:bot",
+		RecipientID:    agentID,
+		AgentID:        agentID,
+		Msg:            "group post",
+		Type:           messages.TypeInstruction,
+	}
+
+	// Group conversation post: must NOT fan out to user.<id>.chat.dm.
+	pub.PublishUserMessage(context.Background(), msg, nil, nil, WithChatConversationKind("group"))
+	select {
+	case evt := <-ch:
+		t.Fatalf("unexpected DM SSE event published for group conversation: %+v", evt)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Direct conversation post: MUST fan out to user.<id>.chat.dm.
+	dmMsg := *msg
+	dmMsg.ID = "m-direct-1"
+	dmMsg.ConversationID = "conv-direct-1"
+	pub.PublishUserMessage(context.Background(), &dmMsg, nil, nil, WithChatConversationKind("direct"))
+	select {
+	case evt := <-ch:
+		assert.Equal(t, "user."+userID+".chat.dm", evt.Subject)
+	case <-time.After(time.Second):
+		t.Fatal("expected DM SSE event for direct conversation, got none")
+	}
 }

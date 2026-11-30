@@ -174,10 +174,10 @@ func TestDEF168_ExplicitChannelStillWinsOverSurface(t *testing.T) {
 
 	// Under P5d, client-supplied channel on outbound-message is retired and
 	// rejected with 400 legacy_message_field; routing is always hub-derived.
-	body, _ := json.Marshal(OutboundMessageRequest{
-		Msg:             "def168 explicit channel",
-		ConversationRef: "conv:" + dmConv.ID,
-		Channel:         "discord",
+	body, _ := json.Marshal(map[string]any{
+		"msg":              "def168 explicit channel",
+		"conversation_ref": "conv:" + dmConv.ID,
+		"channel":          "discord",
 	})
 	req := httptest.NewRequest(http.MethodPost,
 		"/api/v1/agents/"+agent.ID+"/outbound-message",

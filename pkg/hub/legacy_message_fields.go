@@ -21,11 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -112,33 +112,41 @@ func isTrueJSONBool(raw json.RawMessage) bool {
 }
 
 func checkLegacyMessageObject(obj map[string]json.RawMessage, policy legacyFieldPolicy) (field, replacement string) {
-	if policy.rejectChannel {
-		if raw, ok := obj["channel"]; ok && isNonEmptyJSONString(raw) {
-			return "channel", legacyReplacementChannel
+	// Match keys with strings.EqualFold — the same case-folding rule Go's
+	// encoding/json uses — and scan every entry so mixed-case or duplicate-key
+	// payloads (e.g. {"channel": "", "Channel": "slack"}) cannot bypass the 400.
+	var hasChannel, hasThreadID, hasObserverOnly, hasPlain bool
+	for k, raw := range obj {
+		switch {
+		case policy.rejectChannel && strings.EqualFold(k, "channel") && isNonEmptyJSONString(raw):
+			hasChannel = true
+		case policy.rejectThreadID && strings.EqualFold(k, "thread_id") && isNonEmptyJSONString(raw):
+			hasThreadID = true
+		case policy.rejectObserverOnly && strings.EqualFold(k, "observer_only") && isTrueJSONBool(raw):
+			hasObserverOnly = true
+		case policy.rejectPlain && strings.EqualFold(k, "plain") && isTrueJSONBool(raw):
+			hasPlain = true
 		}
 	}
-	if policy.rejectThreadID {
-		if raw, ok := obj["thread_id"]; ok && isNonEmptyJSONString(raw) {
-			return "thread_id", legacyReplacementThreadID
-		}
+	switch {
+	case hasChannel:
+		return "channel", legacyReplacementChannel
+	case hasThreadID:
+		return "thread_id", legacyReplacementThreadID
+	case hasObserverOnly:
+		return "observer_only", legacyReplacementObserverOnly
+	case hasPlain:
+		return "plain", legacyReplacementPlain
+	default:
+		return "", ""
 	}
-	if policy.rejectObserverOnly {
-		if raw, ok := obj["observer_only"]; ok && isTrueJSONBool(raw) {
-			return "observer_only", legacyReplacementObserverOnly
-		}
-	}
-	if policy.rejectPlain {
-		if raw, ok := obj["plain"]; ok && isTrueJSONBool(raw) {
-			return "plain", legacyReplacementPlain
-		}
-	}
-	return "", ""
 }
 
 // findLegacyMessageField inspects a JSON request body for non-zero legacy
 // message fields according to policy. It is value-sensitive (zero values such
 // as plain:false, channel:"", thread_id:"", observer_only:false, recipient:"",
-// and any recipients value are accepted).
+// and any recipients value are accepted) and matches keys case-insensitively
+// via strings.EqualFold to align with encoding/json.
 func findLegacyMessageField(body []byte, policy legacyFieldPolicy) (field, replacement string) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(body, &top); err != nil || top == nil {
@@ -148,19 +156,45 @@ func findLegacyMessageField(body []byte, policy legacyFieldPolicy) (field, repla
 		return f, r
 	}
 	for _, key := range policy.nested {
-		raw, ok := top[key]
-		if !ok {
-			continue
-		}
-		var sub map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &sub); err != nil || sub == nil {
-			continue
-		}
-		if f, r := checkLegacyMessageObject(sub, policy); f != "" {
-			return f, r
+		for k, raw := range top {
+			if !strings.EqualFold(k, key) {
+				continue
+			}
+			var sub map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &sub); err != nil || sub == nil {
+				continue
+			}
+			if f, r := checkLegacyMessageObject(sub, policy); f != "" {
+				return f, r
+			}
 		}
 	}
 	return "", ""
+}
+
+// rejectDecodedLegacyMessageFields enforces the retired-field 400 on decoded
+// struct values (defense-in-depth after encoding/json decode so no key-folding
+// or decoder quirk can populate retired fields on agent/broadcast ingress).
+func rejectDecodedLegacyMessageFields(w http.ResponseWriter, topPlain bool, sm *messages.StructuredMessage) bool {
+	if sm != nil {
+		if sm.Channel != "" {
+			writeLegacyMessageFieldError(w, "channel", legacyReplacementChannel)
+			return true
+		}
+		if sm.ObserverOnly {
+			writeLegacyMessageFieldError(w, "observer_only", legacyReplacementObserverOnly)
+			return true
+		}
+		if sm.Plain {
+			writeLegacyMessageFieldError(w, "plain", legacyReplacementPlain)
+			return true
+		}
+	}
+	if topPlain {
+		writeLegacyMessageFieldError(w, "plain", legacyReplacementPlain)
+		return true
+	}
+	return false
 }
 
 // rejectLegacyMessageFields buffers r.Body (bounded by maxBytes when positive),
@@ -220,7 +254,6 @@ func (s *Server) validateAndBindBrokerInboundSurface(
 	broker BrokerIdentity,
 	surface, externalRef, parentRef, displayName, legacyRef string,
 	bodyChannel string,
-	log *slog.Logger,
 ) (string, bool) {
 	if surface == "" {
 		writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceRequired,
@@ -261,66 +294,72 @@ func (s *Server) validateAndBindBrokerInboundSurface(
 		return "", false
 	}
 
-	// Resolve plugin identity -> spoke channel -> canonical surface.
-	var pluginName string
-	if broker != nil && s.store != nil {
-		if rb, rbErr := s.store.GetRuntimeBroker(ctx, broker.ID()); rbErr == nil && rb != nil {
-			pluginName = rb.Labels[pluginBrokerLabel]
+	// Resolve authenticated plugin identity -> spoke channel -> canonical surface.
+	// Fail closed on store errors (503) and refuse non-plugin runtime-broker
+	// credentials (403); only plugin-labelled broker identities may deliver
+	// chat inbound.
+	if broker == nil || s.store == nil {
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
+			"unable to verify plugin broker identity", nil)
+		return "", false
+	}
+	rb, rbErr := s.store.GetRuntimeBroker(ctx, broker.ID())
+	if rbErr != nil {
+		if errors.Is(rbErr, store.ErrNotFound) {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				"broker inbound requires a registered plugin broker identity", nil)
+			return "", false
 		}
+		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
+			"failed to verify plugin broker identity", nil)
+		return "", false
+	}
+	var pluginName string
+	if rb != nil && rb.Labels != nil {
+		pluginName = rb.Labels[pluginBrokerLabel]
+	}
+	if pluginName == "" {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"broker inbound requires a plugin-labelled broker identity", nil)
+		return "", false
 	}
 
-	if pluginName != "" {
-		spokeChannel := pluginName
-		if bp := s.GetMessageBrokerProxy(); bp != nil {
-			for _, ch := range bp.ListChannels() {
-				if ch.Name == pluginName {
-					spokeChannel = ch.RoutingKey()
-					break
-				}
+	spokeChannel := pluginName
+	if bp := s.GetMessageBrokerProxy(); bp != nil {
+		for _, ch := range bp.ListChannels() {
+			if ch.Name == pluginName {
+				spokeChannel = ch.RoutingKey()
+				break
 			}
 		}
-		if expectedSurface, mapErr := messaging.ChannelToSurfaceStrict(spokeChannel); mapErr == nil && expectedSurface != "" && expectedSurface != "native" {
-			if surface != expectedSurface {
+	}
+	if expectedSurface, mapErr := messaging.ChannelToSurfaceStrict(spokeChannel); mapErr == nil && expectedSurface != "" && expectedSurface != "native" {
+		if surface != expectedSurface {
+			writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
+				fmt.Sprintf("surface %q does not match authenticated plugin surface %q", surface, expectedSurface),
+				map[string]interface{}{"field": "surface", "expected": expectedSurface})
+			return "", false
+		}
+		if bodyChannel != "" && bodyChannel != spokeChannel {
+			bodySurf, bodyErr := messaging.ChannelToSurfaceStrict(bodyChannel)
+			if bodyErr != nil || bodySurf != expectedSurface {
 				writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
-					fmt.Sprintf("surface %q does not match authenticated plugin surface %q", surface, expectedSurface),
-					map[string]interface{}{"field": "surface", "expected": expectedSurface})
+					fmt.Sprintf("message.channel %q does not match authenticated plugin channel %q", bodyChannel, spokeChannel),
+					map[string]interface{}{"field": "channel", "expected": spokeChannel})
 				return "", false
 			}
-			if bodyChannel != "" && bodyChannel != spokeChannel {
-				bodySurf, bodyErr := messaging.ChannelToSurfaceStrict(bodyChannel)
-				if bodyErr != nil || bodySurf != expectedSurface {
-					writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
-						fmt.Sprintf("message.channel %q does not match authenticated plugin channel %q", bodyChannel, spokeChannel),
-						map[string]interface{}{"field": "channel", "expected": spokeChannel})
-					return "", false
-				}
-			}
-			return spokeChannel, true
-		}
-		// Custom plugin name without a built-in surface mapping: still bind
-		// bodyChannel if supplied and use the spoke's routing key.
-		if bodyChannel != "" && bodyChannel != spokeChannel && bodyChannel != surface && bodyChannel != surfaceChannel {
-			writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
-				fmt.Sprintf("message.channel %q does not match authenticated plugin channel %q", bodyChannel, spokeChannel),
-				map[string]interface{}{"field": "channel", "expected": spokeChannel})
-			return "", false
 		}
 		return spokeChannel, true
 	}
-
-	// Non-plugin broker identity (e.g. generic broker credential in tests):
-	// derive channel from validated surface and still enforce agreement with
-	// any supplied message.channel.
-	if bodyChannel != "" && bodyChannel != surfaceChannel && bodyChannel != surface {
-		bodySurf, bodyErr := messaging.ChannelToSurfaceStrict(bodyChannel)
-		if bodyErr != nil || bodySurf != surface {
-			writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
-				fmt.Sprintf("message.channel %q does not match surface %q", bodyChannel, surface),
-				map[string]interface{}{"field": "channel", "expected": surfaceChannel})
-			return "", false
-		}
+	// Custom plugin name without a built-in surface mapping: still bind
+	// bodyChannel if supplied and use the spoke's routing key.
+	if bodyChannel != "" && bodyChannel != spokeChannel && bodyChannel != surface && bodyChannel != surfaceChannel {
+		writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
+			fmt.Sprintf("message.channel %q does not match authenticated plugin channel %q", bodyChannel, spokeChannel),
+			map[string]interface{}{"field": "channel", "expected": spokeChannel})
+		return "", false
 	}
-	return surfaceChannel, true
+	return spokeChannel, true
 }
 
 // googleChatThreadRefRegexp matches Google Chat thread resource names

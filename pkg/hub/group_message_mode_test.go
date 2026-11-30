@@ -132,14 +132,20 @@ func postOutboundGroupMsg(t *testing.T, srv *Server, a *store.Agent, recipientEm
 func postOutboundGroupWith(t *testing.T, srv *Server, a *store.Agent, recipientEmail, conversationID, threadID, channel, msg string) *httptest.ResponseRecorder {
 	t.Helper()
 	srv.chatSendLimiter = newChatSendLimiter()
-	r := OutboundMessageRequest{
-		Recipient:      "user:" + recipientEmail,
-		Msg:            msg,
-		ConversationID: conversationID,
-		ThreadID:       threadID,
-		Channel:        channel,
+	payload := map[string]any{
+		"recipient": "user:" + recipientEmail,
+		"msg":       msg,
 	}
-	body, err := json.Marshal(r)
+	if conversationID != "" {
+		payload["conversation_id"] = conversationID
+	}
+	if threadID != "" {
+		payload["thread_id"] = threadID
+	}
+	if channel != "" {
+		payload["channel"] = channel
+	}
+	body, err := json.Marshal(payload)
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+a.ID+"/outbound-message", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

@@ -121,7 +121,7 @@ func (env *c2aTestEnv) c2aInboundRequest(t *testing.T, senderEmail string) *http
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("c2a-test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, env.srv, "discord")))
 	return req
 }
 

@@ -772,9 +772,6 @@ func isSlackTimestamp(s string) bool {
 // slackInboundConversation derives the Phase 11 / P5 top-level conversation
 // addressing (surface, external_ref, parent_ref, legacy_ref) for an inbound
 // Slack message. Surface is always set to "slack" when msg is non-nil, and
-// slackInboundConversation derives the Phase 11 / P5 top-level conversation
-// addressing (surface, external_ref, parent_ref, legacy_ref) for an inbound
-// Slack message. Surface is always set to "slack" when msg is non-nil, and
 // LegacyRef carries the exact pre-P4 message.thread_id value (thread_ts when
 // present, otherwise channel_id).
 func slackInboundConversation(msg *messages.StructuredMessage) plugin.InboundConversation {
