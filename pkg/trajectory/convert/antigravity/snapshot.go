@@ -40,9 +40,7 @@ const (
 
 	// SnapshotMethodRawCopyTar is the manifest snapshot_method for a broker
 	// raw-copy harvest tar containing members "db" and optional "wal".
-	// Defined locally until telemetrycontract.TrajectorySnapshotMethodRawCopyTar
-	// is available on this stack base (GoogleCloudPlatform/scion#6015).
-	SnapshotMethodRawCopyTar = "raw_copy_tar"
+	SnapshotMethodRawCopyTar = telemetrycontract.TrajectorySnapshotMethodRawCopyTar
 
 	// defaultMaxSnapshotBytes caps the unpacked size of a single snapshot DB
 	// (or raw_copy_tar archive + extracted members) so hostile inputs cannot
@@ -71,13 +69,18 @@ func (m *materializedSnapshot) Close() {
 }
 
 // materializeSnapshot reads a snapshot stream from r and prepares a local
-// SQLite DB file inside a private 0700 work directory.
+// SQLite DB file inside a private 0700 subdirectory of workDir.
+//
+// workDir MUST be non-empty (supplied via convert.Input.WorkDir); if empty,
+// materializeSnapshot returns an error without writing anywhere on disk.
 //
 // Dispatch rules (P6 §S4 / p7-followups #21):
 //   - method == "vacuum_into": single SQLite 3 file.
 //   - method == "raw_copy_tar": deterministic uncompressed POSIX tar with
 //     members "db" and optional "wal" ONLY (no other members, no path
 //     traversal, no links/directories, bounded size).
+//   - method == "raw_copy": explicitly rejected (unsupported legacy constant;
+//     GoogleCloudPlatform/scion#6015 broker harvest produces "raw_copy_tar").
 //   - method == "": sniff the first 512 bytes for SQLite magic vs USTAR tar
 //     magic ("ustar" at offset 257).
 //   - any other method: rejected as unsupported.
@@ -85,6 +88,7 @@ func materializeSnapshot(
 	ctx context.Context,
 	r io.Reader,
 	method string,
+	declaredSize int64,
 	convID string,
 	workDir string,
 	maxBytes int64,
@@ -92,8 +96,24 @@ func materializeSnapshot(
 	if r == nil {
 		return nil, errors.New("nil snapshot reader")
 	}
+	if strings.TrimSpace(workDir) == "" {
+		return nil, errors.New("snapshot requires non-empty WorkDir")
+	}
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxSnapshotBytes
+	}
+	if declaredSize > maxBytes {
+		return nil, fmt.Errorf("snapshot declared size %d exceeds max limit %d", declaredSize, maxBytes)
+	}
+
+	resolvedMethod := strings.TrimSpace(method)
+	switch resolvedMethod {
+	case "", SnapshotMethodVacuumInto, SnapshotMethodRawCopyTar:
+		// valid or auto-sniff
+	case telemetrycontract.TrajectorySnapshotMethodRawCopy:
+		return nil, fmt.Errorf("unsupported snapshot_method %q (expected %q or %q)", resolvedMethod, SnapshotMethodVacuumInto, SnapshotMethodRawCopyTar)
+	default:
+		return nil, fmt.Errorf("unsupported snapshot_method %q", resolvedMethod)
 	}
 
 	// Read up to 512 bytes to inspect magic when method is omitted (and to
@@ -109,9 +129,7 @@ func materializeSnapshot(
 	head := headBuf[:headN]
 	combined := io.MultiReader(bytes.NewReader(head), r)
 
-	resolvedMethod := strings.TrimSpace(method)
-	switch resolvedMethod {
-	case "":
+	if resolvedMethod == "" {
 		if len(head) >= len(sqliteMagic) && bytes.Equal(head[:len(sqliteMagic)], sqliteMagic) {
 			resolvedMethod = SnapshotMethodVacuumInto
 		} else if isTarHeader(head) {
@@ -119,10 +137,6 @@ func materializeSnapshot(
 		} else {
 			return nil, errors.New("unrecognized snapshot format (neither SQLite nor raw_copy_tar)")
 		}
-	case SnapshotMethodVacuumInto, SnapshotMethodRawCopyTar:
-		// explicit dispatch
-	default:
-		return nil, fmt.Errorf("unsupported snapshot_method %q", resolvedMethod)
 	}
 
 	tmpDir, err := os.MkdirTemp(workDir, "agy-snap-*")

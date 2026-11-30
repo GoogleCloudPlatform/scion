@@ -187,15 +187,22 @@ func TestAntigravityConverter_Track1Track2Parity(t *testing.T) {
 		HarnessVersion: "1.5.18",
 		RunID:          "run-parity",
 		AgentID:        "agent-parity",
+		WorkDir:        t.TempDir(),
 		Files: []convert.File{
 			{
 				NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-orig.db",
+				Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+				SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 				Generation:         0,
+				Size:               int64(len(origBytes)),
 				Reader:             bytes.NewReader(origBytes),
 			},
 			{
 				NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-fork.db",
+				Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+				SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 				Generation:         0,
+				Size:               int64(len(forkBytes)),
 				Reader:             bytes.NewReader(forkBytes),
 			},
 		},

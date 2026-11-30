@@ -173,6 +173,7 @@ func TestAntigravityConverter_MemorySlope(t *testing.T) {
 		t.Skip("skipping memory slope test in -short mode")
 	}
 	dbDir := t.TempDir()
+	workDir := t.TempDir()
 	res := kittest.CheckMemorySlope(t, antigravity.New(), func(targetBytes int64) convert.Input {
 		// Scale DB calls proportionally to targetBytes across realistic
 		// 500-call conversation DBs streamed from disk.
@@ -193,17 +194,21 @@ func TestAntigravityConverter_MemorySlope(t *testing.T) {
 			t.Cleanup(func() { _ = f.Close() })
 			files = append(files, convert.File{
 				NativeRelativePath: ".gemini/antigravity-cli/conversations/" + dbName,
+				Kind:               "snapshot",
+				SnapshotMethod:     antigravity.SnapshotMethodVacuumInto,
 				Generation:         0,
 				Reader:             f,
 			})
 		}
 		files = append(files, convert.File{
 			NativeRelativePath: ".gemini/antigravity-cli/brain/conv-slope-0/.system_generated/logs/transcript_full.jsonl",
+			Kind:               "jsonl_append",
 			Generation:         0,
 			Reader:             newSyntheticTranscriptReader(targetBytes, true),
 		})
 		return convert.Input{
 			HarnessVersion: "1.5.18",
+			WorkDir:        workDir,
 			Files:          files,
 		}
 	}, kittest.MemorySlopeConfig{
@@ -236,14 +241,19 @@ func TestAntigravityConverter_200MBBenchmark(t *testing.T) {
 	start := time.Now()
 	err := antigravity.New().Convert(context.Background(), convert.Input{
 		HarnessVersion: "1.5.18",
+		WorkDir:        t.TempDir(),
 		Files: []convert.File{
 			{
 				NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-bench-200mb.db",
+				Kind:               "snapshot",
+				SnapshotMethod:     antigravity.SnapshotMethodVacuumInto,
 				Generation:         0,
+				Size:               int64(len(dbBytes)),
 				Reader:             bytes.NewReader(dbBytes),
 			},
 			{
 				NativeRelativePath: ".gemini/antigravity-cli/brain/conv-bench-200mb/.system_generated/logs/transcript_full.jsonl",
+				Kind:               "jsonl_append",
 				Generation:         0,
 				Reader:             r,
 			},

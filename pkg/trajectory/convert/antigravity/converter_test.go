@@ -376,21 +376,28 @@ func TestAntigravityConverter_JoinedGoldenAndConformance(t *testing.T) {
 	}
 	dbBytes := standardJoinedDB(t)
 
+	workDir := t.TempDir()
 	conv := antigravity.New()
 	makeInput := func() convert.Input {
 		return convert.Input{
 			HarnessVersion: "1.5.18",
 			RunID:          "run-agy-golden",
 			AgentID:        "agent-agy-golden",
+			WorkDir:        workDir,
 			Files: []convert.File{
 				{
 					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-joined-1.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 					Generation:         0,
+					Size:               int64(len(dbBytes)),
 					Reader:             bytes.NewReader(dbBytes),
 				},
 				{
 					NativeRelativePath: ".gemini/antigravity-cli/brain/conv-joined-1/.system_generated/logs/transcript_full.jsonl",
+					Kind:               telemetrycontract.TrajectoryArtifactKindJSONLAppend,
 					Generation:         0,
+					Size:               int64(len(transcriptBytes)),
 					Reader:             bytes.NewReader(transcriptBytes),
 				},
 			},
@@ -513,18 +520,26 @@ func TestAntigravityConverter_ForkedDBsNoDoubleCount(t *testing.T) {
 		{"unknown_version", "", telemetrycontract.TokenStatusUnverified},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			workDir := t.TempDir()
 			res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
 				return convert.Input{
 					HarnessVersion: tc.version,
+					WorkDir:        workDir,
 					Files: []convert.File{
 						{
 							NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-a-orig.db",
+							Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+							SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 							Generation:         0,
+							Size:               int64(len(origDB)),
 							Reader:             bytes.NewReader(origDB),
 						},
 						{
 							NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-b-fork.db",
+							Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+							SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 							Generation:         0,
+							Size:               int64(len(forkDB)),
 							Reader:             bytes.NewReader(forkDB),
 						},
 					},
@@ -580,18 +595,26 @@ func TestAntigravityConverter_LatestGenerationOnly(t *testing.T) {
 		},
 	})
 
+	workDir := t.TempDir()
 	res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
 		return convert.Input{
 			HarnessVersion: "1.5.18",
+			WorkDir:        workDir,
 			Files: []convert.File{
 				{
 					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-gen.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 					Generation:         0,
+					Size:               int64(len(gen0DB)),
 					Reader:             bytes.NewReader(gen0DB),
 				},
 				{
 					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-gen.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 					Generation:         1,
+					Size:               int64(len(gen1DB)),
 					Reader:             bytes.NewReader(gen1DB),
 				},
 			},
@@ -612,13 +635,18 @@ func TestAntigravityConverter_RawCopyTarWithAndWithoutWAL(t *testing.T) {
 	t.Run("without_wal", func(t *testing.T) {
 		dbBytes := standardJoinedDB(t)
 		tarBytes := buildSyntheticRawCopyTar(t, dbBytes, nil)
+		workDir := t.TempDir()
 
 		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
 			return convert.Input{
 				HarnessVersion: "1.5.18",
+				WorkDir:        workDir,
 				Files: []convert.File{{
 					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-tar-nowal.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
 					Generation:         0,
+					Size:               int64(len(tarBytes)),
 					Reader:             bytes.NewReader(tarBytes),
 				}},
 			}
@@ -649,13 +677,18 @@ func TestAntigravityConverter_RawCopyTarWithAndWithoutWAL(t *testing.T) {
 		}
 		dbBytes, walBytes := buildSyntheticWALDBPair(t, baseRows, walRows)
 		tarBytes := buildSyntheticRawCopyTar(t, dbBytes, walBytes)
+		workDir := t.TempDir()
 
 		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
 			return convert.Input{
 				HarnessVersion: "1.5.18",
+				WorkDir:        workDir,
 				Files: []convert.File{{
 					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-tar-wal.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
 					Generation:         0,
+					Size:               int64(len(tarBytes)),
 					Reader:             bytes.NewReader(tarBytes),
 				}},
 			}
@@ -818,12 +851,16 @@ func TestAntigravityConverter_RefusedTarMembersAndIntegrityFailure(t *testing.T)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			workDir := t.TempDir()
 			res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
 				return convert.Input{
 					HarnessVersion: "1.5.18",
+					WorkDir:        workDir,
 					Files: []convert.File{{
 						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-bad.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
 						Generation:         0,
+						Size:               int64(len(tc.bytes)),
 						Reader:             bytes.NewReader(tc.bytes),
 					}},
 				}
@@ -844,15 +881,20 @@ func TestAntigravityConverter_RefusedTarMembersAndIntegrityFailure(t *testing.T)
 
 	t.Run("oversize_tar_refused", func(t *testing.T) {
 		tarBytes := buildSyntheticRawCopyTar(t, validDB, nil)
+		workDir := t.TempDir()
 		conv := antigravity.NewWithOptions(antigravity.Options{
 			MaxSnapshotBytes: 1024, // smaller than validDB
 		})
 		res := kittest.CheckConformance(t, conv, func() convert.Input {
 			return convert.Input{
 				HarnessVersion: "1.5.18",
+				WorkDir:        workDir,
 				Files: []convert.File{{
 					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-big.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
 					Generation:         0,
+					Size:               int64(len(tarBytes)),
 					Reader:             bytes.NewReader(tarBytes),
 				}},
 			}
@@ -864,18 +906,88 @@ func TestAntigravityConverter_RefusedTarMembersAndIntegrityFailure(t *testing.T)
 			t.Fatalf("expected stats.parse_error on oversize tar, got %+v", res.Metas[0].Stats)
 		}
 	})
+
+	t.Run("empty_workdir_parse_error_no_writes", func(t *testing.T) {
+		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "1.5.18",
+				WorkDir:        "", // empty WorkDir must produce counted parse error
+				Files: []convert.File{{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-noworkdir.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					Generation:         0,
+					Size:               int64(len(validDB)),
+					Reader:             bytes.NewReader(validDB),
+				}},
+			}
+		}, nil)
+		if len(res.Usage) != 0 {
+			t.Fatalf("expected 0 usage records when WorkDir is empty, got %d", len(res.Usage))
+		}
+		pe, ok := res.Metas[0].Stats["parse_error"].(map[string]any)
+		if !ok || pe["first_error"] == nil || !strings.Contains(pe["first_error"].(string), "WorkDir") {
+			t.Fatalf("expected WorkDir parse_error, got stats=%+v", res.Metas[0].Stats)
+		}
+	})
+
+	t.Run("unsupported_snapshot_methods_and_kind", func(t *testing.T) {
+		tarBytes := buildSyntheticRawCopyTar(t, validDB, nil)
+		workDir := t.TempDir()
+		subcases := []struct {
+			name   string
+			kind   string
+			method string
+			data   []byte
+		}{
+			{"raw_copy_rejected", telemetrycontract.TrajectoryArtifactKindSnapshot, telemetrycontract.TrajectorySnapshotMethodRawCopy, validDB},
+			{"unknown_method_rejected", telemetrycontract.TrajectoryArtifactKindSnapshot, "unknown_method", validDB},
+			{"vacuum_into_rejects_tar", telemetrycontract.TrajectoryArtifactKindSnapshot, telemetrycontract.TrajectorySnapshotMethodVacuumInto, tarBytes},
+			{"raw_copy_tar_rejects_sqlite", telemetrycontract.TrajectoryArtifactKindSnapshot, telemetrycontract.TrajectorySnapshotMethodRawCopyTar, validDB},
+			{"export_kind_rejected", telemetrycontract.TrajectoryArtifactKindExport, "", validDB},
+		}
+		for _, sc := range subcases {
+			t.Run(sc.name, func(t *testing.T) {
+				res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+					return convert.Input{
+						HarnessVersion: "1.5.18",
+						WorkDir:        workDir,
+						Files: []convert.File{{
+							NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-unsupported.db",
+							Kind:               sc.kind,
+							SnapshotMethod:     sc.method,
+							Generation:         0,
+							Size:               int64(len(sc.data)),
+							Reader:             bytes.NewReader(sc.data),
+						}},
+					}
+				}, nil)
+				if len(res.Usage) != 0 {
+					t.Fatalf("expected 0 usage records for %s, got %d", sc.name, len(res.Usage))
+				}
+				if _, ok := res.Metas[0].Stats["parse_error"].(map[string]any); !ok {
+					t.Fatalf("expected stats.parse_error for %s, got %+v", sc.name, res.Metas[0].Stats)
+				}
+			})
+		}
+	})
 }
 
 func TestAntigravityConverter_UnknownAgyVersion(t *testing.T) {
 	dbBytes := standardJoinedDB(t)
 	for _, ver := range []string{"", "9.9.9", "agy 2.0.0"} {
 		t.Run("ver_"+strings.ReplaceAll(ver, " ", "_"), func(t *testing.T) {
+			workDir := t.TempDir()
 			res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
 				return convert.Input{
 					HarnessVersion: ver,
+					WorkDir:        workDir,
 					Files: []convert.File{{
 						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-unver.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 						Generation:         0,
+						Size:               int64(len(dbBytes)),
 						Reader:             bytes.NewReader(dbBytes),
 					}},
 				}
@@ -921,18 +1033,25 @@ func TestAntigravityConverter_TranscriptAndDBDisagree(t *testing.T) {
 		`{"step_index":5,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-11-26T17:00:10Z","model":"gemini-4-neon","content":"Answer 2 without DB row"}`,
 	}, "\n") + "\n"
 
+	workDir := t.TempDir()
 	res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
 		return convert.Input{
 			HarnessVersion: "1.5.18",
+			WorkDir:        workDir,
 			Files: []convert.File{
 				{
 					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-disagree.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 					Generation:         0,
+					Size:               int64(len(dbBytes)),
 					Reader:             bytes.NewReader(dbBytes),
 				},
 				{
 					NativeRelativePath: ".gemini/antigravity-cli/brain/conv-disagree/.system_generated/logs/transcript_full.jsonl",
+					Kind:               telemetrycontract.TrajectoryArtifactKindJSONLAppend,
 					Generation:         0,
+					Size:               int64(len(transcript)),
 					Reader:             strings.NewReader(transcript),
 				},
 			},

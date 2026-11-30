@@ -86,9 +86,6 @@ func init() {
 
 // Options configures optional converter limits (primarily for testing).
 type Options struct {
-	// WorkDir overrides the parent directory used for private 0700 snapshot
-	// unpacking directories (defaults to os.TempDir()).
-	WorkDir string
 	// MaxSnapshotBytes overrides defaultMaxSnapshotBytes (512 MiB).
 	MaxSnapshotBytes int64
 }
@@ -151,14 +148,17 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 	// Classify files into DB snapshots vs JSONL transcripts, selecting ONLY
 	// the latest generation per .db NativeRelativePath (P6 §S2).
 	var (
-		dbLatestIdx   = make(map[string]int) // relPath -> index in dbFiles
-		dbFiles       []classifiedFile
-		transcripts   []classifiedFile
-		prefPathByID  = make(map[string]string) // convID -> preferred NativeRelativePath
-		hasTranscript = make(map[string]bool)
+		dbLatestIdx      = make(map[string]int) // relPath -> index in dbFiles
+		dbFiles          []classifiedFile
+		transcripts      []classifiedFile
+		unsupportedFiles []classifiedFile
+		prefPathByID     = make(map[string]string) // convID -> preferred NativeRelativePath
+		hasTranscript    = make(map[string]bool)
 	)
 	for _, f := range sorted {
-		if isDBArtifact(f.NativeRelativePath) {
+		kind := strings.TrimSpace(f.Kind)
+		switch {
+		case kind == telemetrycontract.TrajectoryArtifactKindSnapshot || (kind == "" && isDBArtifact(f.NativeRelativePath)):
 			convID := convIDFromDBPath(f.NativeRelativePath)
 			cf := classifiedFile{file: f, isDB: true, convID: convID}
 			if idx, exists := dbLatestIdx[f.NativeRelativePath]; exists {
@@ -171,7 +171,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 			if _, ok := prefPathByID[convID]; !ok {
 				prefPathByID[convID] = f.NativeRelativePath
 			}
-		} else {
+		case kind == telemetrycontract.TrajectoryArtifactKindJSONLAppend || kind == "":
 			convID := convIDFromTranscriptPath(f.NativeRelativePath)
 			transcripts = append(transcripts, classifiedFile{file: f, isDB: false, convID: convID})
 			hasTranscript[convID] = true
@@ -180,7 +180,19 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 			if prev, ok := prefPathByID[convID]; !ok || isDBArtifact(prev) {
 				prefPathByID[convID] = f.NativeRelativePath
 			}
+		default:
+			convID := convIDFromTranscriptPath(f.NativeRelativePath)
+			unsupportedFiles = append(unsupportedFiles, classifiedFile{file: f, isDB: false, convID: convID})
+			if _, ok := prefPathByID[convID]; !ok {
+				prefPathByID[convID] = f.NativeRelativePath
+			}
 		}
+	}
+
+	for _, cf := range unsupportedFiles {
+		relPath := prefPathByID[cf.convID]
+		sess := em.Sessions().Ensure(cf.convID, relPath, false, "", "")
+		sess.RecordParseError(fmt.Sprintf("unsupported artifact kind %q for %s", cf.file.Kind, path.Base(cf.file.NativeRelativePath)))
 	}
 
 	// Phase 1: Decode all latest-generation SQLite DBs in deterministic sorted
@@ -204,7 +216,7 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if hasTranscript[cf.convID] {
 			joinMap = dbUsageBySession
 		}
-		if err := c.processDBFile(ctx, em, sess, cf.file, in.HarnessVersion, sharedDedupe, joinMap); err != nil {
+		if err := c.processDBFile(ctx, em, sess, cf.file, in.HarnessVersion, in.WorkDir, sharedDedupe, joinMap); err != nil {
 			return err
 		}
 		if sharedDedupe != nil {
@@ -252,6 +264,7 @@ func (c *Converter) processDBFile(
 	sess *kit.Session,
 	file convert.File,
 	harnessVersion string,
+	workDir string,
 	sharedDedupe *agydecode.DedupeState,
 	dbUsageBySession map[string]map[int64][]dbStepUsage,
 ) error {
@@ -261,8 +274,9 @@ func (c *Converter) processDBFile(
 	}
 
 	// Materialize snapshot (vacuum_into or raw_copy_tar) into a private 0700
-	// temp work directory and run PRAGMA integrity_check before decoding.
-	snap, err := materializeSnapshot(ctx, file.Reader, "", sess.SessionID, c.opts.WorkDir, c.opts.MaxSnapshotBytes)
+	// subdirectory of workDir and run PRAGMA integrity_check before decoding.
+	// If workDir is empty, materializeSnapshot fails without writing outside it.
+	snap, err := materializeSnapshot(ctx, file.Reader, file.SnapshotMethod, file.Size, sess.SessionID, workDir, c.opts.MaxSnapshotBytes)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err

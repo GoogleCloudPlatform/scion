@@ -17,17 +17,118 @@ package convjob
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/antigravity" // register built-in antigravity converter
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"      // register built-in claude converter
 	"google.golang.org/protobuf/encoding/protowire"
 	_ "modernc.org/sqlite"
 )
+
+// snapshotAwareDispatchExecutor mirrors registryDispatchExecutor while also
+// supplying convert.Input.WorkDir and convert.File.Kind/Size for snapshot runs
+// (matching the convsnap converter interface).
+type snapshotAwareDispatchExecutor struct {
+	workDir string
+}
+
+func (e *snapshotAwareDispatchExecutor) Execute(ctx context.Context, req trajectory.NormalizeExecRequest) (*trajectory.NormalizeExecResult, error) {
+	var in converterRequest
+	if err := json.Unmarshal(req.Input, &in); err != nil {
+		return nil, fmt.Errorf("decode request: %w", err)
+	}
+	conv, ok := convert.Lookup(in.Harness, in.ParserVersion)
+	if !ok {
+		return &trajectory.NormalizeExecResult{
+			ExitCode: 1,
+			Stderr:   []byte(fmt.Sprintf("no converter registered for harness %q parser_version %q", in.Harness, in.ParserVersion)),
+		}, nil
+	}
+
+	var files []convert.File
+	var opened []*os.File
+	defer func() {
+		for _, f := range opened {
+			_ = f.Close()
+		}
+	}()
+	offsets := make(map[string]int64, len(in.Artifacts))
+	hasSnapshot := false
+	for _, art := range in.Artifacts {
+		f, err := os.Open(art.Path)
+		if err != nil {
+			return &trajectory.NormalizeExecResult{ExitCode: 1, Stderr: []byte(err.Error())}, nil
+		}
+		opened = append(opened, f)
+		kind := art.Kind
+		if strings.HasSuffix(art.Key, ".db") {
+			kind = telemetrycontract.TrajectoryArtifactKindSnapshot
+			hasSnapshot = true
+		}
+		files = append(files, convert.File{
+			NativeRelativePath: art.Key,
+			Kind:               kind,
+			Generation:         art.Generation,
+			Size:               art.EndOffset,
+			Reader:             f,
+			EndOffset:          art.EndOffset,
+		})
+		offsets[art.Key] = art.EndOffset
+	}
+
+	var outLines [][]byte
+	emitLine := func(b []byte) error {
+		if len(b) == 0 {
+			return nil
+		}
+		if req.OnStdoutLine != nil {
+			return req.OnStdoutLine(b)
+		}
+		outLines = append(outLines, b)
+		return nil
+	}
+
+	convIn := convert.Input{
+		Files:          files,
+		HarnessVersion: in.HarnessVersion,
+		RunID:          in.Run.RunID,
+		AgentID:        in.Run.AgentID,
+	}
+	if hasSnapshot {
+		convIn.WorkDir = e.workDir
+	}
+	err := conv.Convert(ctx, convIn, func(rec convert.Record) error {
+		b, err := convert.MarshalRecord(rec)
+		if err != nil {
+			return err
+		}
+		return emitLine(b)
+	})
+	if err != nil {
+		return &trajectory.NormalizeExecResult{ExitCode: 1, Stderr: []byte(err.Error())}, nil
+	}
+
+	po, _ := json.Marshal(map[string]any{"type": "parsed_offsets", "offsets": offsets})
+	if err := emitLine(po); err != nil {
+		return nil, err
+	}
+	st, _ := json.Marshal(map[string]any{"type": "state", "state": map[string]any{}})
+	if err := emitLine(st); err != nil {
+		return nil, err
+	}
+
+	return &trajectory.NormalizeExecResult{ExitCode: 0, StdoutLines: outLines}, nil
+}
 
 func buildE2EAntigravityDB(t *testing.T, tsSecs uint64) []byte {
 	t.Helper()
@@ -128,7 +229,7 @@ func TestAntigravityAndClaudeLocalStorageEndToEnd(t *testing.T) {
 		generation: 0, byteStart: 0, raw: agyTranscript, committedAt: tCommit.Add(2 * time.Minute), v2: true,
 	})
 
-	exec := &registryDispatchExecutor{}
+	exec := &snapshotAwareDispatchExecutor{workDir: t.TempDir()}
 	sum, err := Run(context.Background(), Options{
 		Storage:   loc,
 		HubID:     hubID,

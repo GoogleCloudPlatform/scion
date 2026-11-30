@@ -59,12 +59,15 @@ func FuzzAntigravityConverter(f *testing.F) {
 	})
 
 	f.Fuzz(func(t *testing.T, transcriptData []byte, dbData []byte, version string) {
+		workDir := t.TempDir()
 		makeInput := func() convert.Input {
 			var files []convert.File
 			if len(transcriptData) < 8 {
 				files = append(files, convert.File{
 					NativeRelativePath: ".gemini/antigravity-cli/brain/fuzz-conv/.system_generated/logs/transcript_full.jsonl",
+					Kind:               "jsonl_append",
 					Generation:         0,
+					Size:               int64(len(transcriptData)),
 					Reader:             bytes.NewReader(transcriptData),
 				})
 			} else {
@@ -72,12 +75,16 @@ func FuzzAntigravityConverter(f *testing.F) {
 				files = append(files,
 					convert.File{
 						NativeRelativePath: ".gemini/antigravity-cli/brain/fuzz-conv/.system_generated/logs/transcript_full.jsonl",
+						Kind:               "jsonl_append",
 						Generation:         0,
+						Size:               int64(mid),
 						Reader:             bytes.NewReader(transcriptData[:mid]),
 					},
 					convert.File{
 						NativeRelativePath: ".gemini/antigravity-cli/brain/fuzz-conv/.system_generated/logs/transcript_full.jsonl",
+						Kind:               "jsonl_append",
 						Generation:         1,
+						Size:               int64(len(transcriptData)),
 						Reader:             bytes.NewReader(transcriptData),
 					},
 				)
@@ -86,18 +93,23 @@ func FuzzAntigravityConverter(f *testing.F) {
 				files = append(files,
 					convert.File{
 						NativeRelativePath: ".gemini/antigravity-cli/conversations/fuzz-conv.db",
+						Kind:               "snapshot",
 						Generation:         0,
+						Size:               int64(len(dbData)),
 						Reader:             bytes.NewReader(dbData),
 					},
 					convert.File{
 						NativeRelativePath: ".gemini/antigravity-cli/conversations/fuzz-conv-fork.db",
+						Kind:               "snapshot",
 						Generation:         0,
+						Size:               int64(len(dbData)),
 						Reader:             bytes.NewReader(dbData),
 					},
 				)
 			}
 			return convert.Input{
 				HarnessVersion: version,
+				WorkDir:        workDir,
 				Files:          files,
 			}
 		}
