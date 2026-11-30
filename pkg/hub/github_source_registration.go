@@ -36,9 +36,9 @@ func init() {
 }
 
 // registerGitHubTriggerSource registers GitHub's SourceKindPolicy and
-// hub-layer sibling hooks. Called from init() so unit tests that exercise
-// trigger helpers without constructing a full Server see the registration, and
-// idempotently from Server.registerFireActions.
+// hub-layer sibling hooks. Called once from init() so both production startup
+// and unit tests that exercise trigger helpers without constructing a full
+// Server observe the sole GitHub registration.
 func registerGitHubTriggerSource() {
 	trigger.RegisterSourceKind(store.TriggerSourceKindGitHub, trigger.SourceKindPolicy{
 		ExperimentName:            experiments.GitHubTriggers,

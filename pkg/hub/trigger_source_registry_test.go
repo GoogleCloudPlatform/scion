@@ -275,3 +275,30 @@ func TestTriggerPresets_PerKindExperimentGate(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"compiled":true`)
 }
+
+// TestServerTriggerCore_AuthorizeEventSourceFailsClosedWithoutAuthorizer proves
+// that a source kind declaring SourceKindPolicy.RequiresAssociationAuth=true
+// without a registered hub Authorizer fails closed (returns false, nil), while
+// the positive control with RequiresAssociationAuth=false returns (true, nil).
+func TestServerTriggerCore_AuthorizeEventSourceFailsClosedWithoutAuthorizer(t *testing.T) {
+	ctx := context.Background()
+	core := serverTriggerCore{}
+
+	t.Run("RequiresAssociationAuth without hub authorizer fails closed", func(t *testing.T) {
+		trigger.RegisterTestSourceKind(t, "x-test", trigger.SourceKindPolicy{
+			RequiresAssociationAuth: true,
+		})
+		allowed, err := core.AuthorizeEventSource(ctx, &store.TriggerEvent{SourceKind: "x-test"})
+		require.NoError(t, err)
+		assert.False(t, allowed, "source kind with RequiresAssociationAuth=true and no hub Authorizer must fail closed")
+	})
+
+	t.Run("without RequiresAssociationAuth allows", func(t *testing.T) {
+		trigger.RegisterTestSourceKind(t, "x-test", trigger.SourceKindPolicy{
+			RequiresAssociationAuth: false,
+		})
+		allowed, err := core.AuthorizeEventSource(ctx, &store.TriggerEvent{SourceKind: "x-test"})
+		require.NoError(t, err)
+		assert.True(t, allowed, "source kind without RequiresAssociationAuth should allow when no Authorizer is registered")
+	})
+}

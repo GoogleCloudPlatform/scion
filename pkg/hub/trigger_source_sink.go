@@ -52,9 +52,8 @@ var (
 // enqueue in one transaction, and post-commit wake. It persists ev.SourceKind
 // from RouteDeps.Kind as the single source of truth.
 type triggerSourceEventSink struct {
-	srv             *Server
-	now             func() time.Time
-	sanitizeHeaders func(map[string]string) map[string]string
+	srv *Server
+	now func() time.Time
 }
 
 var _ source.EventSink = (*triggerSourceEventSink)(nil)
@@ -72,12 +71,7 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 	if sourceKind == "" {
 		return nil, errors.New("trigger source event sink: missing event source kind")
 	}
-	var storedHeaders map[string]string
-	if sink.sanitizeHeaders != nil {
-		storedHeaders = sink.sanitizeHeaders(ev.Headers)
-	} else {
-		storedHeaders = sanitizeTriggerSourceHeaders(ev.Headers)
-	}
+	storedHeaders := sanitizeTriggerSourceHeaders(ev.Headers)
 	projectedPayload := string(ev.Payload)
 	receivedAt := ev.ReceivedAt
 	if receivedAt.IsZero() {

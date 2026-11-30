@@ -17,6 +17,7 @@ package trigger_test
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -26,6 +27,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -153,9 +155,144 @@ func checkTriggerSourceKindGitHubTree(repoRoot string, roots []string) (violatio
 	return violations, stale, nil
 }
 
+// allowedGitHubLiteralNonTriggerFiles lists non-trigger files in pkg/hub that
+// legitimately reference the string literal or const "github" for unrelated
+// subsystems (OAuth login, GitHub App admin handlers, project subroutes, skill
+// resolution, and GitHub credential delivery). Every entry must remain active.
+var allowedGitHubLiteralNonTriggerFiles = map[string]string{
+	"pkg/hub/github_token_delivery.go":  "GitHub CredentialInjector provider key (githubCredentialProvider)",
+	"pkg/hub/handlers_auth.go":          "OAuth login provider name (unrelated to triggers)",
+	"pkg/hub/handlers_github_app.go":    "GitHub App admin handler (GitHub-specific file)",
+	"pkg/hub/handlers_projects_core.go": "project subroute dispatch for /github* endpoints (unrelated to triggers)",
+	"pkg/hub/oauth.go":                  "OAuth login provider name (unrelated to triggers)",
+	"pkg/hub/project_subroutes.go":      "project subroute kind table for /github endpoints (unrelated to triggers)",
+	"pkg/hub/skill_resolve_errors.go":   "skill-resolution source identifier (unrelated to triggers)",
+}
+
+var (
+	cachedHubTriggerPkgsOnce sync.Once
+	cachedHubTriggerPkgs     []*packages.Package
+	cachedHubTriggerPkgsErr  error
+)
+
+func loadHubAndTriggerPackages(t *testing.T, repoRoot string, overlay map[string][]byte) []*packages.Package {
+	t.Helper()
+	if len(overlay) == 0 {
+		cachedHubTriggerPkgsOnce.Do(func() {
+			cfg := &packages.Config{
+				Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+				Dir:   repoRoot,
+				Tests: false,
+			}
+			cachedHubTriggerPkgs, cachedHubTriggerPkgsErr = packages.Load(cfg, "./pkg/hub", "./pkg/hub/trigger")
+		})
+		require.NoError(t, cachedHubTriggerPkgsErr, "packages.Load ./pkg/hub ./pkg/hub/trigger")
+		require.Equal(t, 0, packages.PrintErrors(cachedHubTriggerPkgs), "package load errors")
+		return cachedHubTriggerPkgs
+	}
+	cfg := &packages.Config{
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:     repoRoot,
+		Tests:   false,
+		Overlay: overlay,
+	}
+	pkgs, err := packages.Load(cfg, "./pkg/hub", "./pkg/hub/trigger")
+	require.NoError(t, err, "packages.Load with overlay")
+	require.Equal(t, 0, packages.PrintErrors(pkgs), "package load errors with overlay")
+	return pkgs
+}
+
+func isAllowedGitHubConstOrLiteralPath(relSlash string) bool {
+	if isAllowedTriggerSourceKindGitHubPath(relSlash) {
+		return true
+	}
+	_, ok := allowedGitHubLiteralNonTriggerFiles[relSlash]
+	return ok
+}
+
+// scanGitHubConstOrLiteralRefs type-checks pkg/hub and pkg/hub/trigger and
+// returns disallowed neutral-file references to either:
+//   - any string literal equal to "github" (outside import specs and struct tags), or
+//   - any *types.Const whose constant string value equals "github" (catching
+//     store.TriggerSourceKindGitHub, triggithub.SourceKind, and any alias const).
+func scanGitHubConstOrLiteralRefs(t *testing.T, repoRoot string, overlay map[string][]byte) (violations map[string][]int, staleNonTrigger []string) {
+	t.Helper()
+	pkgs := loadHubAndTriggerPackages(t, repoRoot, overlay)
+	violations = map[string][]int{}
+	seenNonTrigger := map[string]bool{}
+
+	for _, pkg := range pkgs {
+		if pkg.TypesInfo == nil {
+			continue
+		}
+		for _, f := range pkg.Syntax {
+			posFile := pkg.Fset.File(f.Pos())
+			if posFile == nil {
+				continue
+			}
+			rel, err := filepath.Rel(repoRoot, posFile.Name())
+			require.NoError(t, err)
+			relSlash := filepath.ToSlash(rel)
+
+			var lines []int
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.ImportSpec:
+					return false
+				case *ast.Field:
+					// Inspect field type/names, skip struct tag literal.
+					for _, name := range node.Names {
+						ast.Inspect(name, func(sub ast.Node) bool { return true })
+					}
+					if node.Type != nil {
+						ast.Inspect(node.Type, func(sub ast.Node) bool { return true })
+					}
+					return false
+				case *ast.BasicLit:
+					if node.Kind == token.STRING {
+						if unq, uerr := strconv.Unquote(node.Value); uerr == nil && unq == "github" {
+							lines = append(lines, pkg.Fset.Position(node.Pos()).Line)
+						}
+					}
+				case *ast.Ident:
+					if used := pkg.TypesInfo.Uses[node]; used != nil {
+						if c, ok := used.(*types.Const); ok && c.Val() != nil && c.Val().Kind() == constant.String && constant.StringVal(c.Val()) == "github" {
+							lines = append(lines, pkg.Fset.Position(node.Pos()).Line)
+						}
+					}
+				}
+				return true
+			})
+			if len(lines) == 0 {
+				continue
+			}
+			if _, ok := allowedGitHubLiteralNonTriggerFiles[relSlash]; ok {
+				seenNonTrigger[relSlash] = true
+				continue
+			}
+			if isAllowedGitHubConstOrLiteralPath(relSlash) {
+				continue
+			}
+			violations[relSlash] = lines
+		}
+	}
+
+	if len(overlay) == 0 {
+		for allowed := range allowedGitHubLiteralNonTriggerFiles {
+			if !seenNonTrigger[allowed] {
+				staleNonTrigger = append(staleNonTrigger, allowed)
+			}
+		}
+		sort.Strings(staleNonTrigger)
+	}
+	return violations, staleNonTrigger
+}
+
 // TestNoTriggerSourceKindGitHubInNeutralCode enforces the B1 seam discipline
-// ruling: no neutral non-test Go file under pkg/hub or pkg/hub/trigger outside
-// the explicit GitHub allowlist may reference TriggerSourceKindGitHub.
+// ruling (extended per review round 2 O2): no neutral non-test Go file under
+// pkg/hub or pkg/hub/trigger outside the explicit allowlist may reference
+// TriggerSourceKindGitHub, any string literal "github", or any *types.Const
+// whose value is "github" (including aliases declared in allowlisted files).
 func TestNoTriggerSourceKindGitHubInNeutralCode(t *testing.T) {
 	root := findModuleRoot(t)
 	violations, stale, err := checkTriggerSourceKindGitHubTree(root, []string{"pkg/hub"})
@@ -174,11 +311,27 @@ func TestNoTriggerSourceKindGitHubInNeutralCode(t *testing.T) {
 	for _, s := range stale {
 		t.Errorf("stale allowlist entry %q no longer references TriggerSourceKindGitHub; remove it from allowedTriggerSourceKindGitHubFiles", s)
 	}
+
+	typedViolations, staleNonTrigger := scanGitHubConstOrLiteralRefs(t, root, nil)
+	if len(typedViolations) > 0 {
+		paths := make([]string, 0, len(typedViolations))
+		for p := range typedViolations {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		for _, p := range paths {
+			t.Errorf("neutral file %s references string literal or const \"github\" at lines %v; dispatch via SourceKindPolicy or TriggerSourceHubRegistration instead", p, typedViolations[p])
+		}
+	}
+	for _, s := range staleNonTrigger {
+		t.Errorf("stale allowlist entry %q no longer references \"github\"; remove it from allowedGitHubLiteralNonTriggerFiles", s)
+	}
 }
 
 // TestNoTriggerSourceKindGitHubInNeutralCode_NegativeControl verifies that the
-// guard catches a TriggerSourceKindGitHub reference planted in a neutral file
-// and ignores comments.
+// guard catches direct TriggerSourceKindGitHub references, bare "github"
+// literals (M2), and alias constants declared in allowlisted files (M3), while
+// ignoring comments.
 func TestNoTriggerSourceKindGitHubInNeutralCode_NegativeControl(t *testing.T) {
 	t.Run("catches selector reference in neutral file", func(t *testing.T) {
 		tmp := t.TempDir()
@@ -190,6 +343,32 @@ func TestNoTriggerSourceKindGitHubInNeutralCode_NegativeControl(t *testing.T) {
 		violations, _, err := checkTriggerSourceKindGitHubTree(tmp, []string{"pkg/hub"})
 		require.NoError(t, err)
 		assert.Equal(t, map[string][]int{"pkg/hub/neutral_handler.go": {3}}, violations)
+	})
+
+	t.Run("catches M2 literal github and M3 alias const in neutral files", func(t *testing.T) {
+		root := findModuleRoot(t)
+		handlersPath := filepath.Join(root, "pkg", "hub", "handlers_triggers.go")
+		ingressPath := filepath.Join(root, "pkg", "hub", "github_webhook_ingress.go")
+		metricsPath := filepath.Join(root, "pkg", "hub", "trigger_metrics.go")
+
+		handlersSrc, err := os.ReadFile(handlersPath)
+		require.NoError(t, err)
+		ingressSrc, err := os.ReadFile(ingressPath)
+		require.NoError(t, err)
+		metricsSrc, err := os.ReadFile(metricsPath)
+		require.NoError(t, err)
+
+		overlay := map[string][]byte{
+			// M2: bare "github" literal in neutral handlers_triggers.go.
+			handlersPath: append(append([]byte(nil), handlersSrc...), []byte("\nfunc zzM2LiteralCheck(k string) bool { return k == \"github\" }\n")...),
+			// M3: alias const declared in allowlisted github_webhook_ingress.go and used in neutral trigger_metrics.go.
+			ingressPath: append(append([]byte(nil), ingressSrc...), []byte("\nconst zzM3GitHubAlias = store.TriggerSourceKindGitHub\n")...),
+			metricsPath: append(append([]byte(nil), metricsSrc...), []byte("\nfunc zzM3AliasUse(k string) bool { return k == zzM3GitHubAlias }\n")...),
+		}
+
+		violations, _ := scanGitHubConstOrLiteralRefs(t, root, overlay)
+		assert.Contains(t, violations, "pkg/hub/handlers_triggers.go", "M2 literal \"github\" in neutral file must be caught")
+		assert.Contains(t, violations, "pkg/hub/trigger_metrics.go", "M3 alias const from allowlisted file must be caught")
 	})
 
 	t.Run("ignores comment-only mentions", func(t *testing.T) {
@@ -369,18 +548,15 @@ func ackGuardRecvExpr(expr ast.Expr) string {
 func scanAckCommentAfterRecordReferences(t *testing.T, repoRoot string, overlay map[string][]byte) map[string][]string {
 	t.Helper()
 
-	cfg := &packages.Config{
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:     repoRoot,
-		Tests:   false,
-		Overlay: overlay,
+	pkgs := loadHubAndTriggerPackages(t, repoRoot, overlay)
+	var pkg *packages.Package
+	for _, p := range pkgs {
+		if p.PkgPath == hubPkgPath {
+			pkg = p
+			break
+		}
 	}
-	pkgs, err := packages.Load(cfg, "./pkg/hub")
-	require.NoError(t, err, "packages.Load ./pkg/hub")
-	require.Equal(t, 0, packages.PrintErrors(pkgs), "package load errors for ./pkg/hub")
-	require.Len(t, pkgs, 1)
-
-	pkg := pkgs[0]
+	require.NotNil(t, pkg, "pkg/hub not found in loaded packages")
 	require.NotNil(t, pkg.Types)
 	require.NotNil(t, pkg.TypesInfo)
 
@@ -617,7 +793,7 @@ func findRegisterTestCalls(relSlash string, src []byte) ([]string, error) {
 			return true
 		}
 		switch fnName {
-		case "RegisterTestSourceKind", "RegisterTestActionPolicy", "RegisterTestTriggerSourceHub":
+		case "RegisterTestSourceKind", "RegisterTestActionPolicy", "RegisterTestTriggerSourceHub", "RegisterTestCredentialInjector":
 			hits = append(hits, relSlash+":"+strconv.Itoa(fset.Position(call.Pos()).Line)+":"+fnName)
 		}
 		return true
@@ -662,12 +838,13 @@ func TestNoRegisterTestCallsInProductionCode(t *testing.T) {
 func TestNoRegisterTestCallsInProductionCode_NegativeControl(t *testing.T) {
 	hits, err := findRegisterTestCalls(
 		"pkg/hub/rogue.go",
-		[]byte("package hub\nfunc bad() { trigger.RegisterTestSourceKind(nil, \"x\", p); RegisterTestTriggerSourceHub(nil, \"x\", r) }\n"),
+		[]byte("package hub\nfunc bad() { trigger.RegisterTestSourceKind(nil, \"x\", p); RegisterTestTriggerSourceHub(nil, \"x\", r); RegisterTestCredentialInjector(nil, c) }\n"),
 	)
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		"pkg/hub/rogue.go:2:RegisterTestSourceKind",
 		"pkg/hub/rogue.go:2:RegisterTestTriggerSourceHub",
+		"pkg/hub/rogue.go:2:RegisterTestCredentialInjector",
 	}, hits)
 }
 
