@@ -150,6 +150,7 @@ func TestConvertJob_HostileBatchIsolationProperty(t *testing.T) {
 	_ = gz.Close()
 	bombObj := telemetrycontract.TrajectoryRawObjectPath(hubID, "p1", "a4", "run-2-bomb", "claude", healthyRel, 0, 0)
 	_, _ = loc.Upload(context.Background(), bombObj, bytes.NewReader(gzBuf.Bytes()), storage.UploadOptions{IfGenerationMatch: &zero})
+	chtimesLocalObject(t, loc, bombObj, tCommit)
 	fakeSHA := sha256.Sum256([]byte("1234567890"))
 	bombMan, _ := json.Marshal(map[string]any{
 		"schema_version": "2", "hub_id": hubID, "project_id": "p1", "agent_id": "a4", "run_id": "run-2-bomb",
@@ -157,7 +158,9 @@ func TestConvertJob_HostileBatchIsolationProperty(t *testing.T) {
 		"byte_start": 0, "byte_end": 10, "raw_sha256": hex.EncodeToString(fakeSHA[:]),
 		"object_path": bombObj, "committed_at": tCommit.Format(time.RFC3339Nano),
 	})
-	_, _ = loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(bombObj), bytes.NewReader(bombMan), storage.UploadOptions{IfGenerationMatch: &zero})
+	bombManPath := telemetrycontract.TrajectoryRawManifestPath(bombObj)
+	_, _ = loc.Upload(context.Background(), bombManPath, bytes.NewReader(bombMan), storage.UploadOptions{IfGenerationMatch: &zero})
+	chtimesLocalObject(t, loc, bombManPath, tCommit)
 
 	// Hostile 5: manifest object_path points at healthyObj while all other identity fields match run-3-redirect.
 	redirObj := writeRawSegment(t, loc, testSegmentSpec{
@@ -172,7 +175,9 @@ func TestConvertJob_HostileBatchIsolationProperty(t *testing.T) {
 		"byte_start": 0, "byte_end": int64(len(goodRaw)), "raw_sha256": hex.EncodeToString(rawSum[:]),
 		"object_path": healthyObj, "committed_at": tCommit.Format(time.RFC3339Nano),
 	})
-	_, _ = loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(redirObj), bytes.NewReader(redirMan), storage.UploadOptions{IfGenerationMatch: &zero})
+	redirManPath := telemetrycontract.TrajectoryRawManifestPath(redirObj)
+	_, _ = loc.Upload(context.Background(), redirManPath, bytes.NewReader(redirMan), storage.UploadOptions{IfGenerationMatch: &zero})
+	chtimesLocalObject(t, loc, redirManPath, tCommit)
 
 	// Hostile 6: panic-inducing line in ProcessLine.
 	panicRaw := []byte(`{"kind":"user","text":"TRIGGER_PANIC_LINE"}` + "\n")

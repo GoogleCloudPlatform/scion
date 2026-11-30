@@ -319,6 +319,7 @@ func writeRawSegment(t *testing.T, store storage.Storage, sp testSegmentSpec) st
 	}); err != nil {
 		t.Fatalf("upload segment %s: %v", objPath, err)
 	}
+	chtimesLocalObject(t, store, objPath, sp.committedAt)
 	if sp.omitManif {
 		return objPath
 	}
@@ -369,7 +370,27 @@ func writeRawSegment(t *testing.T, store storage.Storage, sp testSegmentSpec) st
 	}); err != nil {
 		t.Fatalf("upload manifest %s: %v", manPath, err)
 	}
+	chtimesLocalObject(t, store, manPath, sp.committedAt)
 	return objPath
+}
+
+// chtimesLocalObject aligns a LocalStorage object's mtime with the synthetic
+// committedAt timestamp so LocalStorage.List's Created/Updated timestamps match
+// the test's fake clock instead of wall-clock time. Without this, listing-only
+// --settle pre-filtering compares real wall-clock mtimes against fake Now.
+func chtimesLocalObject(t *testing.T, store storage.Storage, objPath string, ts time.Time) {
+	t.Helper()
+	if ts.IsZero() {
+		return
+	}
+	loc, ok := store.(*storage.LocalStorage)
+	if !ok {
+		return
+	}
+	utc := ts.UTC()
+	if err := os.Chtimes(loc.ObjectFSPath(objPath), utc, utc); err != nil {
+		t.Fatalf("chtimes %s: %v", objPath, err)
+	}
 }
 
 func readAllObject(t *testing.T, store storage.Storage, path string) []byte {
@@ -942,6 +963,7 @@ func TestConvertJob_DecompressionBombBounded(t *testing.T) {
 	if _, err := loc.Upload(context.Background(), bombObjPath, bytes.NewReader(bombGZ), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
 		t.Fatalf("upload bomb segment: %v", err)
 	}
+	chtimesLocalObject(t, loc, bombObjPath, tCommit)
 	fakeSHA := sha256.Sum256([]byte("0123456789"))
 	bombMan, _ := json.Marshal(map[string]any{
 		"schema_version":       "2",
@@ -961,9 +983,11 @@ func TestConvertJob_DecompressionBombBounded(t *testing.T) {
 		"object_path":          bombObjPath,
 		"committed_at":         tCommit.Format(time.RFC3339Nano),
 	})
-	if _, err := loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(bombObjPath), bytes.NewReader(bombMan), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
+	bombManPath := telemetrycontract.TrajectoryRawManifestPath(bombObjPath)
+	if _, err := loc.Upload(context.Background(), bombManPath, bytes.NewReader(bombMan), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
 		t.Fatalf("upload bomb manifest: %v", err)
 	}
+	chtimesLocalObject(t, loc, bombManPath, tCommit)
 
 	// Healthy sibling run that sorts after run-a-bomb.
 	goodRaw := []byte(`{"kind":"user","text":"hello"}` + "\n" + `{"kind":"assistant","req_id":"r1","msg_id":"m1","ts":"2026-11-26T09:59:00Z","input":10,"output":5,"cache_read":0,"text":"ok"}` + "\n")
@@ -1148,9 +1172,11 @@ func TestConvertJob_ManifestIdentityCrossCheckAndPathEscape(t *testing.T) {
 		"committed_at":         tCommit.Format(time.RFC3339Nano),
 	})
 	zero := int64(0)
-	if _, err := loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(objPath), bytes.NewReader(forgedMan), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
+	forgedManPath := telemetrycontract.TrajectoryRawManifestPath(objPath)
+	if _, err := loc.Upload(context.Background(), forgedManPath, bytes.NewReader(forgedMan), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
 		t.Fatalf("upload forged manifest: %v", err)
 	}
+	chtimesLocalObject(t, loc, forgedManPath, tCommit)
 
 	sum, err := Run(context.Background(), Options{
 		StorageURL:       "file://" + filepath.Join(rootDir, hubID),
@@ -1218,9 +1244,11 @@ func TestConvertJob_ContiguityShortSegmentAndEmptyRawSHA(t *testing.T) {
 		"object_path":          shortObj,
 		"committed_at":         tCommit.Format(time.RFC3339Nano),
 	})
-	if _, err := loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(shortObj), bytes.NewReader(shortMan), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
+	shortManPath := telemetrycontract.TrajectoryRawManifestPath(shortObj)
+	if _, err := loc.Upload(context.Background(), shortManPath, bytes.NewReader(shortMan), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
 		t.Fatalf("upload short manifest: %v", err)
 	}
+	chtimesLocalObject(t, loc, shortManPath, tCommit)
 
 	// 3. Empty raw_sha256 (O7).
 	emptySHAObj := writeRawSegment(t, loc, testSegmentSpec{
@@ -1243,9 +1271,11 @@ func TestConvertJob_ContiguityShortSegmentAndEmptyRawSHA(t *testing.T) {
 		"object_path":          emptySHAObj,
 		"committed_at":         tCommit.Format(time.RFC3339Nano),
 	})
-	if _, err := loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(emptySHAObj), bytes.NewReader(emptySHAMan), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
+	emptySHAManPath := telemetrycontract.TrajectoryRawManifestPath(emptySHAObj)
+	if _, err := loc.Upload(context.Background(), emptySHAManPath, bytes.NewReader(emptySHAMan), storage.UploadOptions{IfGenerationMatch: &zero}); err != nil {
 		t.Fatalf("upload empty-sha manifest: %v", err)
 	}
+	chtimesLocalObject(t, loc, emptySHAManPath, tCommit)
 
 	sum, err := Run(context.Background(), Options{
 		Storage:          loc,
