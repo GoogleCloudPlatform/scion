@@ -1022,18 +1022,24 @@ func TestSandboxExecutor_NoNewPrivsLinux(t *testing.T) {
 		t.Skip("PR_SET_NO_NEW_PRIVS /proc/self/status check is Linux-only")
 	}
 	e := newTestExecutor(t)
-	res, err := e.Execute(context.Background(), NormalizeExecRequest{
-		Command: []string{"/bin/sh", "-c", `grep "^NoNewPrivs:" /proc/self/status`},
-		Timeout: 10 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("Execute: %v", err)
-	}
-	if res.ExitCode != 0 {
-		t.Fatalf("ExitCode = %d, stderr = %q", res.ExitCode, string(res.Stderr))
-	}
-	if len(res.StdoutLines) != 1 || strings.TrimSpace(string(res.StdoutLines[0])) != "NoNewPrivs:\t1" {
-		t.Fatalf("stdout = %q, want %q", res.StdoutLines, "NoNewPrivs:\t1")
+	// Run multiple iterations so any regression allowing Go scheduler thread
+	// migration between PR_SET_NO_NEW_PRIVS and SYS_EXECVE fails
+	// deterministically rather than intermittently.
+	const iterations = 50
+	for i := range iterations {
+		res, err := e.Execute(context.Background(), NormalizeExecRequest{
+			Command: []string{"/bin/sh", "-c", `grep "^NoNewPrivs:" /proc/self/status`},
+			Timeout: 10 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("iteration %d: Execute: %v", i, err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("iteration %d: ExitCode = %d, stderr = %q", i, res.ExitCode, string(res.Stderr))
+		}
+		if len(res.StdoutLines) != 1 || strings.TrimSpace(string(res.StdoutLines[0])) != "NoNewPrivs:\t1" {
+			t.Fatalf("iteration %d: stdout = %q, want %q", i, res.StdoutLines, "NoNewPrivs:\t1")
+		}
 	}
 }
 

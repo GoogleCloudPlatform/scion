@@ -77,9 +77,6 @@ func execWithNormalizeLimits(args []string, asMiB, cpuSeconds, fsizeMiB int) err
 		return fmt.Errorf("normalize-exec: envv: %w", err)
 	}
 
-	if err := setNoNewPrivs(); err != nil {
-		return fmt.Errorf("normalize-exec: set PR_SET_NO_NEW_PRIVS: %w", err)
-	}
 	if err := setRlimitClamped(unix.RLIMIT_NOFILE, normalizeExecNoFileLimit, normalizeExecNoFileLimit); err != nil {
 		return fmt.Errorf("normalize-exec: set RLIMIT_NOFILE: %w", err)
 	}
@@ -113,9 +110,9 @@ func execWithNormalizeLimits(args []string, asMiB, cpuSeconds, fsizeMiB int) err
 	// ceiling drops. debug.SetGCPercent(-1) prevents new GC cycles,
 	// runtime.GOMAXPROCS(1) stops the world and parks all other goroutines onto
 	// a single P, and runtime.LockOSThread pins this goroutine to the current
-	// OS thread. On Linux, rawSetRLimitASAndExecve then lowers RLIMIT_AS and
-	// invokes execve back-to-back via RawSyscall so entersyscall/exitsyscall
-	// never run in between.
+	// OS thread. On Linux, rawSetRLimitASAndExecve then sets PR_SET_NO_NEW_PRIVS,
+	// lowers RLIMIT_AS, and invokes execve back-to-back via RawSyscall on that
+	// locked OS thread so entersyscall/exitsyscall never run in between.
 	debug.SetGCPercent(-1)
 	runtime.GOMAXPROCS(1)
 	runtime.LockOSThread()
