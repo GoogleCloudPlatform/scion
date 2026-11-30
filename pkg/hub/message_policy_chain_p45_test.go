@@ -140,7 +140,7 @@ func newP45HubFixture(t *testing.T, instanceName string, handler http.HandlerFun
 		Name:      "sender-a",
 		Slug:      "sender-a",
 		ProjectID: project.ID,
-		Status:    store.AgentStatusRunning,
+		Phase:     "running",
 		Created:   time.Now().UTC(),
 		Updated:   time.Now().UTC(),
 	}
@@ -151,7 +151,7 @@ func newP45HubFixture(t *testing.T, instanceName string, handler http.HandlerFun
 		Name:      "peer-1",
 		Slug:      "peer-1",
 		ProjectID: project.ID,
-		Status:    store.AgentStatusRunning,
+		Phase:     "running",
 		Created:   time.Now().UTC(),
 		Updated:   time.Now().UTC(),
 	}
@@ -162,19 +162,19 @@ func newP45HubFixture(t *testing.T, instanceName string, handler http.HandlerFun
 		Name:      "peer-2",
 		Slug:      "peer-2",
 		ProjectID: project.ID,
-		Status:    store.AgentStatusRunning,
+		Phase:     "running",
 		Created:   time.Now().UTC(),
 		Updated:   time.Now().UTC(),
 	}
 	require.NoError(t, s.CreateAgent(ctx, peer2))
 
 	conv := &store.Conversation{
-		ID:        tid("p45-conv-" + instanceName),
-		ProjectID: project.ID,
-		Kind:      "group",
-		Title:     "p45-group",
-		Created:   time.Now().UTC(),
-		Updated:   time.Now().UTC(),
+		ID:          tid("p45-conv-" + instanceName),
+		ProjectID:   &project.ID,
+		Kind:        "group",
+		Surface:     "native",
+		DisplayName: "p45-group",
+		DriftState:  "active",
 	}
 	require.NoError(t, s.CreateConversation(ctx, conv))
 
