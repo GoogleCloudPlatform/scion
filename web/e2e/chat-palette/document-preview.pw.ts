@@ -200,8 +200,8 @@ test('Tab/Shift+Tab cycle through all four groups, including Documents, in readi
 
   await page.keyboard.press('Control+k');
   await expect(groupOptions(page, 'documents')).toHaveCount(1);
-  // Empty query: no row is active until the user picks one; the first Tab
-  // picks Agents, whose top row is AGENT_WITH_DM (its DM has lastActivityAt).
+  // Empty query: no row is active until the user picks one; Threads is empty
+  // in this fixture, so the first Tab picks Agents (AGENT_WITH_DM).
   await expect(groupOptions(page, 'agents')).toHaveCount(2);
   await expect(page.locator('scion-quick-palette .palette-option.active')).toHaveCount(0);
   await page.keyboard.press('Tab');
@@ -209,7 +209,7 @@ test('Tab/Shift+Tab cycle through all four groups, including Documents, in readi
     page.locator('scion-quick-palette .palette-option').filter({ hasText: AGENT_WITH_DM.name })
   ).toHaveClass(/active/);
 
-  await page.keyboard.press('Tab'); // -> Threads (empty, skipped) -> People (empty, skipped) -> Documents
+  await page.keyboard.press('Tab'); // -> People (empty, skipped) -> Documents
   await expect(groupOptions(page, 'documents').first()).toHaveClass(/active/);
 
   await page.keyboard.press('Tab'); // wraps back to Agents

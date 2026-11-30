@@ -14,7 +14,7 @@
 
 /**
  * Real-Chromium coverage for the multi-group palette's keyboard model: no
- * row is selected across Agents/Threads/People until the user picks one;
+ * row is selected across Threads/Agents/People until the user picks one;
  * Tab/Shift+Tab cycle in reading order and skip empties without escaping
  * the Shoelace modal; Up/Down wrap within group, Left/Right edit the input;
  * the active option is visible after expanding past ten rows; asynchronous
@@ -89,7 +89,7 @@ function groupOptions(page: Page, group: string) {
 
 /**
  * Open the palette and wait for *every* group's real async load to finish
- * before returning control to the test. Agents, Threads and People fetch
+ * before returning control to the test. Threads, Agents and People fetch
  * independently, so one group's rows say nothing about whether the others
  * have rendered theirs yet — and a key pressed before a group loads acts as
  * if it had no rows. Waiting for each group's real row count is what
@@ -106,7 +106,7 @@ async function openPaletteReady(
   await expect(groupOptions(page, 'people')).toHaveCount(expected.people);
 }
 
-test('no row is selected on open across Agents/Threads/People until the user picks one', async ({
+test('no row is selected on open across Threads/Agents/People until the user picks one', async ({
   page,
 }) => {
   await gotoChat(page);
@@ -115,29 +115,28 @@ test('no row is selected on open across Agents/Threads/People until the user pic
   // Empty query: nothing is active, so the input points at no option.
   await expect(page.locator('scion-quick-palette .palette-option.active')).toHaveCount(0);
   await expect(paletteInput(page)).not.toHaveAttribute('aria-activedescendant', /.+/);
-  // Recency order: AGENT_WITH_DM's DM has the only real activity timestamp
-  // in the fixture (2026-09-28T12:00:00Z); everything else defaults to
-  // activityMs=0, so the first ArrowDown picks it as the single active row.
+  // Threads is the first group in reading order; with nothing active, the
+  // first ArrowDown picks its top-ranked row (General/THREAD_ALPHA).
   await page.keyboard.press('ArrowDown');
-  await expect(activeOption(page)).toContainText(AGENT_WITH_DM.name);
+  await expect(activeOption(page)).toContainText(THREAD_ALPHA.name);
   // Every group actually rendered — this fixture isn't accidentally still
   // Agents-only.
-  await expect(groupHeading(page, 'agents')).toBeVisible();
   await expect(groupHeading(page, 'threads')).toBeVisible();
+  await expect(groupHeading(page, 'agents')).toBeVisible();
   await expect(groupHeading(page, 'people')).toBeVisible();
 });
 
-test('Tab/Shift+Tab cycle Agents -> Threads -> People in reading order, skip empties, and never escape the dialog', async ({
+test('Tab/Shift+Tab cycle Threads -> Agents -> People in reading order, skip empties, and never escape the dialog', async ({
   page,
 }) => {
   await gotoChat(page);
   await openPaletteReady(page, { threads: 2, people: 2 });
-  // With nothing active, the first Tab picks the first group, Agents.
-  await page.keyboard.press('Tab');
-  await expect(activeOption(page)).toContainText(AGENT_WITH_DM.name);
-
+  // With nothing active, the first Tab picks the first group, Threads.
   await page.keyboard.press('Tab');
   await expect(activeOption(page)).toContainText(THREAD_ALPHA.name);
+
+  await page.keyboard.press('Tab');
+  await expect(activeOption(page)).toContainText(AGENT_WITH_DM.name);
   // Focus never left the query input — a Shoelace Tab trap escape would move
   // it to the dialog's close button or another focusable element instead.
   await expect(paletteInput(page)).toBeFocused();
@@ -147,13 +146,13 @@ test('Tab/Shift+Tab cycle Agents -> Threads -> People in reading order, skip emp
   await expect(paletteInput(page)).toBeFocused();
 
   await page.keyboard.press('Tab');
-  await expect(activeOption(page)).toContainText(AGENT_WITH_DM.name);
+  await expect(activeOption(page)).toContainText(THREAD_ALPHA.name);
 
-  // Shift+Tab reverses: Agents -> People -> Threads -> Agents.
+  // Shift+Tab reverses: Threads -> People -> Agents -> Threads.
   await page.keyboard.press('Shift+Tab');
   await expect(activeOption(page)).toContainText(USER_WITH_DM.displayName);
   await page.keyboard.press('Shift+Tab');
-  await expect(activeOption(page)).toContainText(THREAD_ALPHA.name);
+  await expect(activeOption(page)).toContainText(AGENT_WITH_DM.name);
 });
 
 test('Tab skips groups with zero matches for the current query, wrapping back to the only populated one', async ({
@@ -177,18 +176,16 @@ test('Up/Down wrap within the active group only; Left/Right keep editing the que
 }) => {
   await gotoChat(page);
   await openPaletteReady(page, { threads: 2, people: 2 });
-  await page.keyboard.press('Tab');
-  await expect(activeOption(page)).toContainText(AGENT_WITH_DM.name);
-  // Threads has two rows (General/THREAD_ALPHA, Planning/THREAD_BETA), tied
-  // at activityMs=0 — Tab lands on the group's best-ranked (label-ascending)
-  // row, "General".
+  // Threads is first in reading order and has two rows (General/THREAD_ALPHA,
+  // Planning/THREAD_BETA), tied at activityMs=0 — the first Tab lands on its
+  // best-ranked (label-ascending) row, "General".
   await page.keyboard.press('Tab');
   await expect(activeOption(page)).toContainText(THREAD_ALPHA.name);
 
   await page.keyboard.press('ArrowDown');
   await expect(activeOption(page)).toContainText(THREAD_BETA.name);
 
-  // Wraps back to General, never crossing into People.
+  // Wraps back to General, never crossing into Agents.
   await page.keyboard.press('ArrowDown');
   await expect(activeOption(page)).toContainText(THREAD_ALPHA.name);
 
@@ -265,18 +262,16 @@ test('the active option is visible (in the scrollable viewport) after expanding 
     spaces: [SPACE_ALPHA],
     threadsByProjectId: { [SPACE_ALPHA.projectId]: manyThreads },
   });
-  // Scoped to the Threads group specifically — setupApiMocks always serves
-  // its fixed 2-viable-agent fixture regardless of overrides, so Agents is
-  // the first group and the first Tab picks it. Waiting for the Threads
-  // group's own capped count (10, since 12 > the visible limit) is the
-  // actual readiness signal here.
+  // Scoped to the Threads group specifically — Threads is the first group in
+  // reading order, so the first Tab picks it. Waiting for the Threads group's
+  // own capped count (10, since 12 > the visible limit) is the actual
+  // readiness signal here.
   await page.keyboard.press('Control+k');
   const threadOptions = groupOptions(page, 'threads');
   await expect(threadOptions).toHaveCount(10);
   await expect(groupOptions(page, 'agents')).toHaveCount(2);
   await page.keyboard.press('Tab');
   await expect(page.locator('scion-quick-palette .palette-option.active')).toBeVisible();
-  await page.keyboard.press('Tab');
   await expect(page.locator('scion-quick-palette .palette-show-more')).toBeVisible();
 
   // All threads share activityMs=0 (tied), so ranking falls back to label
@@ -319,8 +314,7 @@ test('an asynchronous group refresh preserves a manually-selected row that the r
   const threadOptions = groupOptions(page, 'threads');
   await expect(threadOptions).toHaveCount(10);
   await expect(groupOptions(page, 'agents')).toHaveCount(2);
-  // The first Tab picks Agents, the second Threads.
-  await page.keyboard.press('Tab');
+  // The first Tab picks Threads.
   await page.keyboard.press('Tab');
   // Navigate to the last (10th) row without ever exceeding the cap yet.
   await page.keyboard.press('ArrowUp');
@@ -359,8 +353,6 @@ test('an asynchronous group refresh preserves the manually-selected row by ID', 
 }) => {
   await gotoChat(page);
   await openPaletteReady(page, { threads: 2, people: 2 });
-  await page.keyboard.press('Tab'); // picks Agents' top row
-  await expect(activeOption(page)).toContainText(AGENT_WITH_DM.name);
   await page.keyboard.press('Tab'); // manually select Threads' best-ranked row, General
   await expect(activeOption(page)).toContainText(THREAD_ALPHA.name);
 

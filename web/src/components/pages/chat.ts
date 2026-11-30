@@ -890,7 +890,7 @@ export class ScionPageChat extends LitElement {
    * overwrite that fresh one out from under the next close.
    */
   private _paletteOpenEpoch = 0;
-  /** Per-group palette load state for Agents, Threads and People. */
+  /** Per-group palette load state for Threads, Agents and People. */
   @state()
   private v2PaletteGroups: Partial<Record<PaletteGroup, GroupState>> = {
     agents: { status: 'loading', candidates: [] },
@@ -6696,7 +6696,7 @@ export class ScionPageChat extends LitElement {
         ? html`
             <scion-quick-palette
               label="Quick switcher"
-              placeholder="Search agents, threads, people, documents…"
+              placeholder="Search threads, agents, people, documents…"
               .open=${this.v2PaletteOpen}
               .groups=${this.v2PaletteGroups}
               .typeahead=${this._paletteTypeahead}
@@ -6943,15 +6943,18 @@ export class ScionPageChat extends LitElement {
    */
   private _handlePaletteFooterClick(e: Event): void {
     const btn = e.currentTarget as HTMLElement;
-    // A click is a PointerEvent with its own pointerType in current engines
-    // ('' for one raised by Enter or Space). Only a click that is not one
-    // falls back to the latest pointerdown, and only if it came from a
-    // pointer (detail 0 marks a keyboard click).
+    // A click is a PointerEvent in current engines, but WebKit/iOS Safari
+    // dispatches the compatibility click after a touch tap with
+    // pointerType === 'mouse' (and detail === 1), while older engines use a
+    // MouseEvent with no pointerType. Treat the click as a tap if either the
+    // click itself reports touch/pen, or it is a pointer click (detail > 0)
+    // paired with a touch/pen pointerdown on this button. A subsequent mouse
+    // click overwrites _paletteFooterPointerType on its own pointerdown, and
+    // a keyboard click has detail === 0.
     const clickType = (e as Partial<PointerEvent>).pointerType;
     const byTouch =
-      clickType !== undefined
-        ? isTapPointer(clickType)
-        : (e as MouseEvent).detail > 0 && isTapPointer(this._paletteFooterPointerType);
+      isTapPointer(clickType) ||
+      ((e as MouseEvent).detail > 0 && isTapPointer(this._paletteFooterPointerType));
     this._paletteFooterPointerType = '';
     btn.focus({ preventScroll: true });
     this._paletteOpenByTouch = byTouch;

@@ -114,21 +114,51 @@ afterEach(() => {
 });
 
 describe('Tab/Shift+Tab: group cycling in reading order', () => {
-  it('Tab moves the active selection from Agents to Threads to People, then wraps back to Agents', async () => {
+  it('renders groups and aria-owns in reading order: Threads, Agents, People, Documents', async () => {
+    const el = await mountPalette({
+      agents: ready([agentCandidate('a1', 'Agent One')]),
+      threads: ready([threadCandidate('t1', 'Thread One')]),
+      people: ready([personCandidate('p1', 'Person One')]),
+      documents: ready([]),
+    });
+    const renderedGroups = Array.from(
+      el.shadowRoot!.querySelectorAll<HTMLElement>('[data-palette-group]')
+    ).map((cell) => cell.dataset.paletteGroup);
+    expect(renderedGroups).toEqual(['threads', 'agents', 'people', 'documents']);
+    expect(el.shadowRoot!.querySelector('#palette-result-list')?.getAttribute('aria-owns')).toBe(
+      'palette-group-region-threads palette-group-region-agents palette-group-region-people palette-group-region-documents'
+    );
+  });
+
+  it('default selection on a typed query prefers Threads over Agents on equal tier and recency', async () => {
+    const el = await mountPalette({
+      agents: ready([agentCandidate('a1', 'Alpha', 100)]),
+      threads: ready([threadCandidate('t1', 'Alpha', 100)]),
+    });
+    input(el).value = 'alpha';
+    input(el).dispatchEvent(new InputEvent('input'));
+    await el.updateComplete;
+    expect(activeText(el)).toContain('Alpha');
+    expect(
+      el.shadowRoot?.querySelector('[data-palette-group="threads"] .palette-option.active')
+    ).not.toBeNull();
+  });
+
+  it('Tab moves the active selection from Threads to Agents to People, then wraps back to Threads', async () => {
     const el = await mountPalette({
       agents: ready([agentCandidate('a1', 'Agent One')]),
       threads: ready([threadCandidate('t1', 'Thread One')]),
       people: ready([personCandidate('p1', 'Person One')]),
     });
-    // Nothing is active on an empty query until the first Tab picks Agents.
+    // Nothing is active on an empty query until the first Tab picks Threads.
     expect(activeText(el)).toBeUndefined();
     press(el, 'Tab');
     await el.updateComplete;
-    expect(activeText(el)).toContain('Agent One');
+    expect(activeText(el)).toContain('Thread One');
 
     press(el, 'Tab');
     await el.updateComplete;
-    expect(activeText(el)).toContain('Thread One');
+    expect(activeText(el)).toContain('Agent One');
 
     press(el, 'Tab');
     await el.updateComplete;
@@ -136,10 +166,10 @@ describe('Tab/Shift+Tab: group cycling in reading order', () => {
 
     press(el, 'Tab');
     await el.updateComplete;
-    expect(activeText(el)).toContain('Agent One');
+    expect(activeText(el)).toContain('Thread One');
   });
 
-  it('Shift+Tab cycles backward: Agents -> People -> Threads -> Agents', async () => {
+  it('Shift+Tab cycles backward: Threads -> People -> Agents -> Threads', async () => {
     const el = await mountPalette({
       agents: ready([agentCandidate('a1', 'Agent One')]),
       threads: ready([threadCandidate('t1', 'Thread One')]),
@@ -154,11 +184,11 @@ describe('Tab/Shift+Tab: group cycling in reading order', () => {
 
     press(el, 'Tab', { shiftKey: true });
     await el.updateComplete;
-    expect(activeText(el)).toContain('Thread One');
+    expect(activeText(el)).toContain('Agent One');
 
     press(el, 'Tab', { shiftKey: true });
     await el.updateComplete;
-    expect(activeText(el)).toContain('Agent One');
+    expect(activeText(el)).toContain('Thread One');
 
     // Wraps backward from the first group to the last.
     press(el, 'Tab', { shiftKey: true });
@@ -168,16 +198,16 @@ describe('Tab/Shift+Tab: group cycling in reading order', () => {
 
   it('Tab skips an empty group (no ranked matches) rather than landing on it', async () => {
     const el = await mountPalette({
-      agents: ready([agentCandidate('a1', 'Agent One')]),
-      threads: ready([]), // no candidates at all -> empty group
+      threads: ready([threadCandidate('t1', 'Thread One')]),
+      agents: ready([]), // no candidates at all -> empty group
       people: ready([personCandidate('p1', 'Person One')]),
     });
     press(el, 'Tab');
     await el.updateComplete;
-    expect(activeText(el)).toContain('Agent One');
+    expect(activeText(el)).toContain('Thread One');
     press(el, 'Tab');
     await el.updateComplete;
-    // Threads has no matches, so Tab from Agents must land on People, not Threads.
+    // Agents has no matches, so Tab from Threads must land on People, not Agents.
     expect(activeText(el)).toContain('Person One');
   });
 
@@ -190,7 +220,7 @@ describe('Tab/Shift+Tab: group cycling in reading order', () => {
     input(el).value = 'zulu';
     input(el).dispatchEvent(new InputEvent('input'));
     await el.updateComplete;
-    // Threads has no "zulu" match right now — Tab from Agents must skip it.
+    // Threads has no "zulu" match right now — Tab from Agents must land on People.
     expect(activeText(el)).toContain('Zulu');
     press(el, 'Tab');
     await el.updateComplete;
@@ -199,8 +229,9 @@ describe('Tab/Shift+Tab: group cycling in reading order', () => {
     // Now Threads gets a candidate that matches the current query — a later
     // Tab traversal must be able to reach it (recomputed fresh every press,
     // not cached from before the group had a match). Currently active is
-    // People (the last group in reading order), so Tab first wraps to
-    // Agents, then a second Tab reaches the newly nonempty Threads group.
+    // People (the last group in reading order), so Tab wraps to the newly
+    // nonempty Threads group (first in reading order), then a second Tab
+    // reaches Agents.
     el.groups = {
       ...el.groups,
       threads: ready([threadCandidate('t2', 'Zulu thread')]),
@@ -208,10 +239,10 @@ describe('Tab/Shift+Tab: group cycling in reading order', () => {
     await el.updateComplete;
     press(el, 'Tab');
     await el.updateComplete;
-    expect(activeText(el)).toContain('Zulu');
+    expect(activeText(el)).toContain('Zulu thread');
     press(el, 'Tab');
     await el.updateComplete;
-    expect(activeText(el)).toContain('Zulu thread');
+    expect(activeText(el)).toContain('Zulu');
   });
 
   it('Tab with matches in exactly one group keeps re-selecting that group (single-group wrap)', async () => {
@@ -582,13 +613,14 @@ describe('Multi-group status text', () => {
     // The single-loading-group test above never exercises the `.join(', ')`
     // in paletteStatusText's multi-group branch — with only one element to
     // join, a changed separator or a changed order produces the identical
-    // string. Two loading groups are required to actually distinguish it.
+    // string. Multiple loading groups in non-reading key order distinguish
+    // both the separator and the Threads -> Agents -> People reading order.
     const el = await mountPalette({
-      agents: ready([agentCandidate('a1', 'Agent One')]),
+      agents: { status: 'loading', candidates: [] },
       threads: { status: 'loading', candidates: [] },
-      people: { status: 'loading', candidates: [] },
+      people: ready([personCandidate('p1', 'Person One')]),
     });
-    expect(status(el)).toBe('1 matching result; Threads, People still loading');
+    expect(status(el)).toBe('1 matching result; Threads, Agents still loading');
   });
 
   it('reports which groups failed to load alongside the count from groups that succeeded', async () => {
