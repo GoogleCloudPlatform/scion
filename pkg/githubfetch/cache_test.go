@@ -319,6 +319,7 @@ func TestResolveRefConditional_RefAmbiguous(t *testing.T) {
 
 func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 	const sha = "3333333333333333333333333333333333333333"
+	restCred := Credential{Token: "tok-test", Scope: "env:etag-test", Kind: CredEnv}
 
 	for _, status := range []int{http.StatusPreconditionFailed, http.StatusBadRequest} {
 		t.Run("unambiguous fallback on status "+http.StatusText(status), func(t *testing.T) {
@@ -343,7 +344,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 				Cooldown: NewCooldown(nil),
 			})
 			src := Source{Owner: "acme", Repo: "repo", Ref: "main", Path: "templates/x"}
-			res, out, notMod, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, `"bad-etag"`)
+			res, out, notMod, err := c.ResolveRefConditional(context.Background(), src, restCred, `"bad-etag"`)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -385,7 +386,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseURL err = %v", err)
 			}
-			res, out, notMod, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, `"bad-etag"`)
+			res, out, notMod, err := c.ResolveRefConditional(context.Background(), src, restCred, `"bad-etag"`)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -415,7 +416,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 			Cooldown: NewCooldown(nil),
 		})
 		src := Source{Owner: "acme", Repo: "repo", Ref: "main"}
-		res, _, notMod, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "\"bad\"\r\nX-Injected: 1")
+		res, _, notMod, err := c.ResolveRefConditional(context.Background(), src, restCred, "\"bad\"\r\nX-Injected: 1")
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}
@@ -602,7 +603,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 		src := Source{Owner: "acme", Repo: "repo", Ref: "", Path: "templates/x"}
 
 		// First call: discovers default_branch="main", fetches commit with ETag.
-		res1, out1, notMod1, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "")
+		res1, out1, notMod1, err := c.ResolveRefConditional(context.Background(), src, restCred, "")
 		if err != nil {
 			t.Fatalf("call 1 err = %v", err)
 		}
@@ -612,7 +613,7 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 
 		// Second call with cached ETag: sends If-None-Match on default branch commit
 		// and returns 304 Not Modified with empty CommitSHA so caller keeps cached commit.
-		res2, out2, notMod2, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, res1.ETag)
+		res2, out2, notMod2, err := c.ResolveRefConditional(context.Background(), src, restCred, res1.ETag)
 		if err != nil {
 			t.Fatalf("call 2 err = %v", err)
 		}

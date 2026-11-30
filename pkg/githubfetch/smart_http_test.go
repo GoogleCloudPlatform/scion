@@ -324,6 +324,37 @@ func TestParseSmartHTTPInfoRefs_ValidAndHostile(t *testing.T) {
 			t.Fatalf("err = %v, want %v", err, errSmartHTTPTooManyRefs)
 		}
 	})
+
+	t.Run("huge tag ref count exceeds smartHTTPMaxRefs bound", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(pktLine("# service=git-upload-pack\n"))
+		b.WriteString("0000")
+		for i := 0; i <= smartHTTPMaxRefs; i++ {
+			b.WriteString(pktLine(fmt.Sprintf("%s refs/tags/t%d\n", shaLightTag, i)))
+		}
+		b.WriteString("0000")
+		// Pass a large byte limit so we specifically exercise the tags-side ref-count cap.
+		_, err := parseSmartHTTPInfoRefs(strings.NewReader(b.String()), 64<<20)
+		if !errors.Is(err, errSmartHTTPTooManyRefs) {
+			t.Fatalf("err = %v, want %v", err, errSmartHTTPTooManyRefs)
+		}
+	})
+
+	t.Run("excessive pkt-lines in ref loop exceeds smartHTTPMaxPktLines bound", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(pktLine("# service=git-upload-pack\n"))
+		b.WriteString("0000")
+		// Use an ignored namespace (refs/pull/*) so len(heads)+len(tags) stays 0
+		// and only the pkt-line cap in the ref loop can reject the stream.
+		for i := 0; i < smartHTTPMaxPktLines; i++ {
+			b.WriteString(pktLine(fmt.Sprintf("%s refs/pull/%d/head\n", shaPull, i)))
+		}
+		b.WriteString("0000")
+		_, err := parseSmartHTTPInfoRefs(strings.NewReader(b.String()), 64<<20)
+		if !errors.Is(err, errSmartHTTPTooManyRefs) {
+			t.Fatalf("err = %v, want %v", err, errSmartHTTPTooManyRefs)
+		}
+	})
 }
 
 func FuzzParseSmartHTTPInfoRefs(f *testing.F) {
@@ -625,11 +656,77 @@ func TestResolveRef_SmartHTTPAnonymous(t *testing.T) {
 		}
 	})
 
-	t.Run("conditional If-None-Match uses REST 304 directly without smart-HTTP", func(t *testing.T) {
+	t.Run("anonymous conditional If-None-Match tries smart-HTTP first and clears ETag", func(t *testing.T) {
 		reset(nil)
 		c := newClient(nil)
 		src := Source{Owner: "acme", Repo: "repo", Ref: "main"}
+		res, outSrc, notMod, err := c.ResolveRefConditional(context.Background(), src, anon, `"etag-main"`)
+		if err != nil {
+			t.Fatalf("ResolveRefConditional: %v", err)
+		}
+		if notMod || res.CommitSHA != shaMain || res.ETag != "" || outSrc.Ref != "main" {
+			t.Fatalf("got notMod=%v res=%+v src=%+v, want notMod=false sha=%q empty ETag", notMod, res, outSrc, shaMain)
+		}
+		if smartHTTPCalls != 1 || restCalls != 0 {
+			t.Fatalf("calls: smart=%d rest=%d, want 1 and 0", smartHTTPCalls, restCalls)
+		}
+	})
+
+	t.Run("anonymous conditional If-None-Match falls back to REST 304 when smart-HTTP fails", func(t *testing.T) {
+		reset(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+		c := newClient(nil)
+		src := Source{Owner: "acme", Repo: "repo", Ref: "main"}
 		res, _, notMod, err := c.ResolveRefConditional(context.Background(), src, anon, `"etag-main"`)
+		if err != nil {
+			t.Fatalf("ResolveRefConditional: %v", err)
+		}
+		if !notMod || res.ETag != `"etag-main"` || smartHTTPCalls != 1 || restCalls != 1 {
+			t.Fatalf("got notMod=%v res=%+v smart=%d rest=%d", notMod, res, smartHTTPCalls, restCalls)
+		}
+	})
+
+	t.Run("anonymous row with ETag from fallback returns to smart-HTTP and clears ETag on next refresh", func(t *testing.T) {
+		reset(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		c := newClient(nil)
+		src := Source{Owner: "acme", Repo: "repo", Ref: "main"}
+
+		// First refresh: smart-HTTP fails, falls back to REST, row stores ETag.
+		res1, _, notMod1, err := c.ResolveRefConditional(context.Background(), src, anon, "")
+		if err != nil {
+			t.Fatalf("first ResolveRefConditional: %v", err)
+		}
+		if notMod1 || res1.CommitSHA != shaRestOnly || res1.ETag != `"etag-main"` {
+			t.Fatalf("first call: notMod=%v res=%+v", notMod1, res1)
+		}
+		if smartHTTPCalls != 1 || restCalls != 1 {
+			t.Fatalf("first calls: smart=%d rest=%d, want 1 and 1", smartHTTPCalls, restCalls)
+		}
+
+		// Second refresh: smart-HTTP recovers; passing cached ETag still uses
+		// smart-HTTP, spends zero REST calls, and returns empty ETag to clear it.
+		reset(nil)
+		res2, _, notMod2, err := c.ResolveRefConditional(context.Background(), src, anon, res1.ETag)
+		if err != nil {
+			t.Fatalf("second ResolveRefConditional: %v", err)
+		}
+		if notMod2 || res2.CommitSHA != shaMain || res2.ETag != "" {
+			t.Fatalf("second call: notMod=%v res=%+v, want shaMain and cleared ETag", notMod2, res2)
+		}
+		if smartHTTPCalls != 1 || restCalls != 0 {
+			t.Fatalf("second calls: smart=%d rest=%d, want 1 and 0", smartHTTPCalls, restCalls)
+		}
+	})
+
+	t.Run("authenticated conditional If-None-Match uses REST 304 directly without smart-HTTP", func(t *testing.T) {
+		reset(nil)
+		c := newClient(nil)
+		src := Source{Owner: "acme", Repo: "repo", Ref: "main"}
+		authCred := Credential{Token: "ghp_env_tok", Scope: "env:abc", Kind: CredEnv}
+		res, _, notMod, err := c.ResolveRefConditional(context.Background(), src, authCred, `"etag-main"`)
 		if err != nil {
 			t.Fatalf("ResolveRefConditional: %v", err)
 		}

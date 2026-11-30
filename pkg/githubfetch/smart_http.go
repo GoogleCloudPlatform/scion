@@ -349,6 +349,8 @@ func (a *smartHTTPAdvertisement) resolve(s Source) (ResolvedRef, Source, bool) {
 		}
 		return ResolvedRef{}, s, false
 	}
+	// Heads precede tags to match GitHub's REST GET /repos/{o}/{r}/commits/{ref}
+	// resolution order (and Client.disambiguateRef).
 	if sha, ok := a.heads[s.Ref]; ok {
 		return ResolvedRef{CommitSHA: sha, Ref: s.Ref, Kind: RefBranch}, s, true
 	}
