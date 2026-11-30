@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -100,13 +101,14 @@ func (s *Server) githubScopeCapabilityKeys() capabilityKeys {
 // ghCredRequest identifies the resource scope, GitHub repository, and caller
 // for unified Hub GitHub credential resolution.
 type ghCredRequest struct {
-	Scope          string // store.TemplateScopeProject | store.TemplateScopeGlobal | store.TemplateScopeUser
-	ScopeID        string
-	Owner          string
-	Repo           string
-	Requester      UserIdentity                // optional; defaults to GetUserIdentityFromContext(ctx)
-	Quiet          bool                        // log credential selection at Debug instead of Info (e.g. per-agent-create drift checks, skill resolution)
-	AppPermissions *githubapp.TokenPermissions // optional; when set, narrows GitHub App installation token permissions
+	Scope           string // store.TemplateScopeProject | store.TemplateScopeGlobal | store.TemplateScopeUser
+	ScopeID         string
+	Owner           string
+	Repo            string
+	Requester       UserIdentity                // optional; defaults to GetUserIdentityFromContext(ctx)
+	Quiet           bool                        // log credential selection at Debug instead of Info (e.g. per-agent-create drift checks, skill resolution)
+	AppPermissions  *githubapp.TokenPermissions // optional; when set, narrows GitHub App installation token permissions
+	AllowExtraRepos bool                        // opt-in for Hub-side gh:// skill resolution to use MintGitHubAppExtraReadToken for configured extra repos
 }
 
 // githubCredential resolves the GitHub credential and principal scope for a
@@ -130,7 +132,7 @@ func (s *Server) githubCredential(ctx context.Context, r ghCredRequest) githubfe
 		if r.ScopeID == "" {
 			return githubfetch.Credential{Scope: githubfetch.AnonScope, Kind: githubfetch.CredAnonymous}
 		}
-		return s.projectGitHubCredential(ctx, r.ScopeID, r.Owner, r.Repo, r.Quiet, r.AppPermissions)
+		return s.projectGitHubCredential(ctx, r.ScopeID, r.Owner, r.Repo, r.Quiet, r.AppPermissions, r.AllowExtraRepos)
 	case store.TemplateScopeGlobal:
 		return s.scopedGitHubCredential(ctx, secret.ScopeHub, s.HubID(), r.Owner, r.Repo, r.Quiet)
 	case store.TemplateScopeUser:
@@ -157,7 +159,7 @@ func (s *Server) logGitHubCredentialSelection(quiet bool, msg string, args ...an
 	s.resourceLog.Info(msg, args...)
 }
 
-func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, repo string, quiet bool, appPerms *githubapp.TokenPermissions) githubfetch.Credential {
+func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, repo string, quiet bool, appPerms *githubapp.TokenPermissions, allowExtraRepos bool) githubfetch.Credential {
 	if val, key := s.ghConventionCredential(ctx, secret.ScopeProject, projectID, owner, repo); val != "" {
 		s.logGitHubCredentialSelection(quiet, "using project credential for resource import", "projectID", projectID, "secret", key)
 		return githubfetch.Credential{
@@ -172,8 +174,10 @@ func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, 
 	if err == nil && project != nil && project.GitHubInstallationID != nil {
 		// Each project's GitHub App token is strictly repository-scoped to the
 		// project's associated git remote (grant.Repo). Only mint/use the App
-		// credential when the requested owner/repo matches that associated repo,
-		// and include the repo slug in the credential scope
+		// credential when the requested owner/repo matches that associated repo
+		// (or, when allowExtraRepos is opted in by Hub-side gh:// skill
+		// resolution, a valid extra read-only repository of the project), and
+		// include the repo slug in the credential scope
 		// ("app:<installationID>:<lower(owner/repo)>") so distinct projects on
 		// the same installation never share cache rows, denial memos, or
 		// cooldowns across different repositories.
@@ -199,8 +203,27 @@ func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, 
 				}
 			}
 			if mintErr != nil {
-				s.resourceLog.Warn("GitHub App token mint failed; falling through to fallback credential",
-					"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+				if s.resourceLog != nil {
+					s.resourceLog.Warn("GitHub App token mint failed; falling through to fallback credential",
+						"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+				}
+				hint = "GitHub App token could not be minted"
+			}
+		} else if allowExtraRepos && projectHasActiveExtraRepo(project, owner, repo) {
+			token, _, repos, mintErr := s.MintGitHubAppExtraReadToken(ctx, project)
+			if mintErr == nil && token != "" && extraReposListContains(repos, owner, repo) {
+				return githubfetch.Credential{
+					Token: token,
+					Scope: "app:" + strconv.FormatInt(*project.GitHubInstallationID, 10) + ":" +
+						strings.ToLower(owner) + "/" + strings.ToLower(repo),
+					Kind: githubfetch.CredAppInstallation,
+				}
+			}
+			if mintErr != nil && !errors.Is(mintErr, ErrExtraReposDisabled) && !errors.Is(mintErr, ErrNoExtraRepos) {
+				if s.resourceLog != nil {
+					s.resourceLog.Warn("GitHub App extra-read token mint failed; falling through to fallback credential",
+						"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+				}
 				hint = "GitHub App token could not be minted"
 			}
 		}
@@ -224,6 +247,29 @@ func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, 
 		Kind:  githubfetch.CredAnonymous,
 		Hint:  hint,
 	}
+}
+
+func projectHasActiveExtraRepo(project *store.Project, owner, repo string) bool {
+	if project == nil || len(project.GitHubExtraRepos) == 0 {
+		return false
+	}
+	target := owner + "/" + repo
+	for _, entry := range project.GitHubExtraRepos {
+		if entry.RemovedFromInstallationAt == nil && strings.EqualFold(entry.Repo, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func extraReposListContains(repos []string, owner, repo string) bool {
+	target := owner + "/" + repo
+	for _, r := range repos {
+		if strings.EqualFold(r, target) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) scopedGitHubCredential(ctx context.Context, credScope, scopeID, owner, repo string, quiet bool) githubfetch.Credential {

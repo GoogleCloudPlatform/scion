@@ -402,6 +402,10 @@ func (c *githubReadModelInconclusiveCache) recent(key string) bool {
 }
 
 func (c *githubReadModelInconclusiveCache) put(key, projectID string) {
+	c.putWithTTL(key, projectID, githubReadModelInconclusiveTTL)
+}
+
+func (c *githubReadModelInconclusiveCache) putWithTTL(key, projectID string, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
@@ -415,7 +419,7 @@ func (c *githubReadModelInconclusiveCache) put(key, projectID string) {
 	}
 	c.entries[key] = githubReadModelInconclusiveEntry{
 		projectID: projectID,
-		expires:   now.Add(githubReadModelInconclusiveTTL),
+		expires:   now.Add(ttl),
 	}
 }
 
@@ -768,6 +772,7 @@ func (c *githubAssociationReportCache) invalidate(projectID string) {
 func (s *Server) invalidateGitHubAssociation(projectID string) {
 	s.githubAccessCache.invalidateProject(projectID)
 	s.githubReadModelInconclusive.invalidateProject(projectID)
+	s.githubExtraReposInconclusive.invalidateProject(projectID)
 	s.githubTokenCache.invalidateProject(projectID)
 	s.githubAssociationReportCache.invalidate(projectID)
 	s.githubAssociationRefusalLog.clear(projectID)

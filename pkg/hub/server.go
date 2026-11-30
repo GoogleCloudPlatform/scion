@@ -3180,6 +3180,15 @@ type Server struct {
 	// for inconclusive creator-access checks so project readers cannot force
 	// repeated creator-token GitHub calls (github_app_association_authz.go).
 	githubReadModelInconclusive githubReadModelInconclusiveCache
+	// githubExtraReposInconclusive is a short negative cache for inconclusive
+	// creator-access checks during extra-read token minting so a GitHub
+	// outage does not stall repeated extra-read mints. Entries expire quickly
+	// and only cause extra repos to be excluded (fail closed).
+	githubExtraReposInconclusive githubReadModelInconclusiveCache
+	// githubExtraReposCreatorCheckTimeout overrides the default overall
+	// deadline for creator-access checks in one extra-read token mint
+	// call (default githubExtraReposCreatorCheckBudget). Used by tests.
+	githubExtraReposCreatorCheckTimeout time.Duration
 	// githubReadModelSF collapses concurrent cold-cache creator-access checks
 	// for the same access-cache key on GET /api/v1/projects/{id}/github.
 	githubReadModelSF singleflight.Group

@@ -37,10 +37,13 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
@@ -690,13 +693,15 @@ func TestGitHubExtraRepos_NeverInEnvOrDisk(t *testing.T) {
 	}
 
 	// Structural caller-census: MintGitHubAppExtraReadToken must only be
-	// referenced in its definition file and the HTTP refresh-token handler so
-	// no launch/env/file delivery path can silently start calling it.
+	// referenced in its definition file, the HTTP refresh-token handler, and
+	// github_credential.go (opted in only by Hub-side gh:// skill resolution)
+	// so no launch/env/file delivery path can silently start calling it.
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
 	allowedCallFiles := map[string]bool{
 		"handlers_github_extra_repos.go": true,
 		"handlers_agent_messaging.go":    true,
+		"github_credential.go":           true,
 	}
 	for _, e := range entries {
 		name := e.Name()
@@ -1421,4 +1426,835 @@ func TestGitHubExtraRepos_CreatorProofEnforcement(t *testing.T) {
 	assert.NotEmpty(t, adminTok)
 	assert.Equal(t, []string{"acme/skills-private"}, adminRepos)
 	assert.Equal(t, privCallsBeforeAdmin, getCheckCount("acme/skills-private"), "admin_binding must not invoke creator repo access checks")
+}
+
+// TestGitHubExtraRepos_SkillResolution verifies M3.2 hub-side gh:// skill
+// resolution:
+//   - a gh://owner/sibling skill on a project where sibling is a valid extra
+//     repo resolves with the extra-read token (read-only perms);
+//   - primary repo still uses the primary token;
+//   - non-extra repo, experiment off, policy off, and creator-proof association
+//     where creator lacks access all behave as before or refuse as the mint does;
+//   - githubCredential without AllowExtraRepos (template/import callers) does
+//     not receive the extra-read token;
+//   - no token appears in logs or audit records.
+func TestGitHubExtraRepos_SkillResolution(t *testing.T) {
+	f := setupExtraReposFixture(t, nil)
+	setGitHubExtraReposExperiment(t, f.srv, true)
+	ctx := context.Background()
+
+	const shaMain = "1111111111111111111111111111111111111111"
+
+	var (
+		ghMu       sync.Mutex
+		mints      []extraReposMintRecord
+		mintSeq    int
+		validToks  = map[string]map[string]bool{} // token -> set of lowercase bare repo names
+		seenAuthBy = map[string][]string{}        // "owner/repo" -> list of Authorization headers
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":   1,
+			"slug": "test-extra-skill-bot",
+			"permissions": map[string]string{
+				"contents":      "write",
+				"pull_requests": "write",
+				"metadata":      "read",
+			},
+		})
+	})
+	mux.HandleFunc("/app/installations/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Repositories []string          `json:"repositories"`
+			Permissions  map[string]string `json:"permissions"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		ghMu.Lock()
+		mintSeq++
+		tok := fmt.Sprintf("ghs_skill_m32_tok_%d", mintSeq)
+		repoSet := map[string]bool{}
+		for _, rname := range body.Repositories {
+			repoSet[strings.ToLower(rname)] = true
+		}
+		validToks[tok] = repoSet
+		mints = append(mints, extraReposMintRecord{
+			Repos:       append([]string(nil), body.Repositories...),
+			Permissions: body.Permissions,
+			Token:       tok,
+		})
+		ghMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token":       tok,
+			"expires_at":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"permissions": body.Permissions,
+		})
+	})
+	mux.HandleFunc("/repos/", func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/"), "/")
+		if len(parts) < 4 {
+			http.NotFound(w, r)
+			return
+		}
+		owner, repo := parts[0], parts[1]
+		slug := strings.ToLower(owner + "/" + repo)
+		auth := r.Header.Get("Authorization")
+		tok := strings.TrimPrefix(auth, "Bearer ")
+
+		ghMu.Lock()
+		seenAuthBy[slug] = append(seenAuthBy[slug], auth)
+		allowed := strings.HasPrefix(auth, "Bearer ") && validToks[tok][strings.ToLower(repo)]
+		ghMu.Unlock()
+
+		if !allowed {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		if parts[2] == "commits" && parts[3] == "main" {
+			w.Header().Set("ETag", `"etag-`+repo+`"`)
+			_, _ = w.Write([]byte(shaMain))
+			return
+		}
+		if parts[2] == "git" && parts[3] == "trees" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"sha":"tree1","truncated":false,"tree":[
+				{"path":"SKILL.md","mode":"100644","type":"blob","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":10}
+			]}`))
+			return
+		}
+		http.NotFound(w, r)
+	})
+	skillGH := httptest.NewServer(mux)
+	t.Cleanup(skillGH.Close)
+
+	entClient := enttest.NewClient(t)
+	f.srv.ghResolutionStore = NewGitHubResolutionStore(entClient)
+	wireFakeSkillGitHub(f.srv, skillGH.URL)
+	f.srv.mu.Lock()
+	f.srv.config.GitHubAppConfig.APIBaseURL = skillGH.URL
+	f.srv.githubAppIdentity.reset()
+	f.srv.mu.Unlock()
+	newRemote := skillGH.URL + "/acme/primary"
+	bindingJSON, err := json.Marshal(githubInstallationBinding{
+		InstallationID: f.instID,
+		Remote:         util.NormalizeGitRemote(newRemote),
+		BoundBy:        f.hubAdmin.ID,
+		BoundAt:        time.Now().UTC(),
+	})
+	require.NoError(t, err)
+	f.project.GitRemote = newRemote
+	f.project.Annotations = map[string]string{
+		githubInstallationBindingAnnotation: string(bindingJSON),
+	}
+	require.NoError(t, f.st.UpdateProject(ctx, f.project))
+	_, ok := f.srv.GitHubAppIdentity(ctx)
+	require.True(t, ok)
+
+	// Configure acme/skills-private as an extra repo on f.project (admin-bound).
+	emptyVer := store.HashGitHubExtraRepos(nil)
+	putRec := doRequestAsUser(t, f.srv, f.projectAdmin, http.MethodPut,
+		"/api/v1/projects/"+f.project.ID+"/github-extra-repos",
+		map[string]any{
+			"repos":            []string{"acme/skills-private"},
+			"expected_version": emptyVer,
+		})
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	// Register an agent in f.project so we can verify DownloadToken delivery
+	// via POST /api/v1/skills/resolve (agent receives token; project user does not).
+	ag := &store.Agent{
+		ID:        tid("er-skill-agent"),
+		Slug:      tid("er-skill-agent"),
+		Name:      "er-skill-agent",
+		ProjectID: f.project.ID,
+		OwnerID:   f.projectAdmin.ID,
+		CreatedBy: f.projectAdmin.ID,
+	}
+	require.NoError(t, f.st.CreateAgent(ctx, ag))
+	agentToken := f.srv.generateRecordedAgentToken(t, ag.ID, f.project.ID, []AgentTokenScope{ScopeAgentTokenRefresh}, nil)
+
+	logs := captureJSONSlog(t)
+
+	// 1. Valid extra repo resolves with the extra-read token (read-only perms).
+	resp, err := f.srv.resolveGitHubSkill(ctx, "gh://acme/skills-private/my-skill@main", f.project.ID, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.DownloadToken)
+	extraTok := resp.DownloadToken
+
+	ghMu.Lock()
+	require.Len(t, mints, 1, "expected exactly 1 mint for extra repo skill")
+	assert.Equal(t, []string{"skills-private"}, mints[0].Repos)
+	assert.Equal(t, map[string]string{"contents": "read", "metadata": "read"}, mints[0].Permissions)
+	assert.Equal(t, extraTok, mints[0].Token)
+	assert.Contains(t, seenAuthBy["acme/skills-private"], "Bearer "+extraTok)
+	ghMu.Unlock()
+
+	// HTTP /api/v1/skills/resolve: project agent gets DownloadToken; project viewer gets "" (no raw token).
+	agentRec := doRequestWithToken(t, f.srv, agentToken, http.MethodPost, "/api/v1/skills/resolve",
+		ResolveSkillsRequest{
+			Skills:    []ResolveSkillRef{{URI: "gh://acme/skills-private/my-skill@main"}},
+			ProjectID: f.project.ID,
+		})
+	require.Equal(t, http.StatusOK, agentRec.Code, agentRec.Body.String())
+	var agentResolveResp ResolveSkillsResponse
+	require.NoError(t, json.Unmarshal(agentRec.Body.Bytes(), &agentResolveResp))
+	require.Len(t, agentResolveResp.Resolved, 1)
+	assert.Equal(t, extraTok, agentResolveResp.Resolved[0].DownloadToken)
+
+	viewerRec := doRequestAsUser(t, f.srv, f.projectAdmin, http.MethodPost, "/api/v1/skills/resolve",
+		ResolveSkillsRequest{
+			Skills:    []ResolveSkillRef{{URI: "gh://acme/skills-private/my-skill@main"}},
+			ProjectID: f.project.ID,
+		})
+	require.Equal(t, http.StatusOK, viewerRec.Code, viewerRec.Body.String())
+	var viewerResolveResp ResolveSkillsResponse
+	require.NoError(t, json.Unmarshal(viewerRec.Body.Bytes(), &viewerResolveResp))
+	require.Len(t, viewerResolveResp.Resolved, 1, viewerRec.Body.String())
+	assert.Empty(t, viewerResolveResp.Resolved[0].DownloadToken, "user callers must never receive raw DownloadToken")
+
+	// Non-opt-in githubCredential callers (template drift/import) must NOT receive the extra-read token.
+	nonOptInCred := f.srv.githubCredential(ctx, ghCredRequest{
+		Scope:   store.TemplateScopeProject,
+		ScopeID: f.project.ID,
+		Owner:   "acme",
+		Repo:    "skills-private",
+		Quiet:   true,
+	})
+	assert.Equal(t, githubfetch.CredAnonymous, nonOptInCred.Kind)
+	assert.Empty(t, nonOptInCred.Token)
+
+	// 2. Primary repo still uses primary token, not MintGitHubAppExtraReadToken.
+	mintsBeforePrimary := len(mints)
+	primaryResp, err := f.srv.resolveGitHubSkill(ctx, "gh://acme/primary/my-skill@main", f.project.ID, nil)
+	require.NoError(t, err)
+	assert.NotEmpty(t, primaryResp.DownloadToken)
+	assert.NotEqual(t, extraTok, primaryResp.DownloadToken)
+	ghMu.Lock()
+	require.Equal(t, mintsBeforePrimary+1, len(mints))
+	assert.Equal(t, []string{"primary"}, mints[len(mints)-1].Repos)
+	assert.Equal(t, map[string]string{"contents": "read", "metadata": "read"}, mints[len(mints)-1].Permissions)
+	ghMu.Unlock()
+
+	// 3. Non-extra repo (acme/lib-a is in installation, not in project's extra repos):
+	// resolves anonymously (no token, 0 mints, fails 404 on private fake repo).
+	mintsBeforeNonExtra := len(mints)
+	_, err = f.srv.resolveGitHubSkill(ctx, "gh://acme/lib-a/my-skill@main", f.project.ID, nil)
+	require.Error(t, err)
+	ghMu.Lock()
+	assert.Equal(t, mintsBeforeNonExtra, len(mints), "non-extra repo must not trigger a mint")
+	assert.Contains(t, seenAuthBy["acme/lib-a"], "")
+	ghMu.Unlock()
+
+	// 4. Experiment off: extra repo does NOT receive extra-read token.
+	f.srv.githubTokenCache.invalidateProject(f.project.ID)
+	setGitHubExtraReposExperiment(t, f.srv, false)
+	credExpOff := f.srv.githubCredential(ctx, ghCredRequest{
+		Scope:           store.TemplateScopeProject,
+		ScopeID:         f.project.ID,
+		Owner:           "acme",
+		Repo:            "skills-private",
+		Quiet:           true,
+		AppPermissions:  &skillGitHubReadOnlyPermissions,
+		AllowExtraRepos: true,
+	})
+	assert.Equal(t, githubfetch.CredAnonymous, credExpOff.Kind)
+	assert.Empty(t, credExpOff.Token)
+	assert.Empty(t, credExpOff.Hint, "experiment off must be byte-identical to today (no error hint)")
+	setGitHubExtraReposExperiment(t, f.srv, true)
+
+	// 5. Policy off: extra repo does NOT receive extra-read token.
+	f.srv.mu.Lock()
+	f.srv.config.GitHubAppConfig.ExtraReposPolicy = config.GitHubExtraReposPolicyOff
+	f.srv.mu.Unlock()
+	credPolicyOff := f.srv.githubCredential(ctx, ghCredRequest{
+		Scope:           store.TemplateScopeProject,
+		ScopeID:         f.project.ID,
+		Owner:           "acme",
+		Repo:            "skills-private",
+		Quiet:           true,
+		AppPermissions:  &skillGitHubReadOnlyPermissions,
+		AllowExtraRepos: true,
+	})
+	assert.Equal(t, githubfetch.CredAnonymous, credPolicyOff.Kind)
+	assert.Empty(t, credPolicyOff.Token)
+	assert.Empty(t, credPolicyOff.Hint, "policy off must be byte-identical to today (no error hint)")
+	f.srv.mu.Lock()
+	f.srv.config.GitHubAppConfig.ExtraReposPolicy = config.GitHubExtraReposPolicyProjectAdmin
+	f.srv.mu.Unlock()
+
+	// 6. Creator-proof association where creator has access to acme/lib-a but
+	// NOT acme/skills-private: gh:// for lib-a gets the extra-read token;
+	// gh:// for skills-private must NOT get any token even though the project's
+	// mint succeeds for lib-a.
+	f.srv.SetSecretBackend(secret.NewLocalBackend(f.st, "test-hub-id", "test-secret"))
+	creator := &store.User{
+		ID:          tid("er-skill-creator"),
+		Email:       "er-skill-creator@example.com",
+		DisplayName: "Skill Creator",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, f.st.CreateUser(ctx, creator))
+	require.NoError(t, f.st.CreateSecret(ctx, &store.Secret{
+		ID:             tid("er-skill-creator-tok"),
+		Key:            "GITHUB_TOKEN",
+		EncryptedValue: "ghp_skill_creator_tok",
+		SecretType:     store.SecretTypeEnvironment,
+		Target:         "GITHUB_TOKEN",
+		Scope:          store.ScopeUser,
+		ScopeID:        creator.ID,
+	}))
+	creatorProj := &store.Project{
+		ID:                   tid("er-skill-creator-proj"),
+		Name:                 "Creator Skill Project",
+		Slug:                 tid("er-skill-creator-proj"),
+		GitRemote:            skillGH.URL + "/acme/primary",
+		GitHubInstallationID: &f.instID,
+		CreatedBy:            creator.ID,
+		OwnerID:              creator.ID,
+		Created:              time.Now(),
+		Updated:              time.Now(),
+	}
+	require.NoError(t, f.st.CreateProject(ctx, creatorProj))
+	_, err = f.st.UpdateProjectGitHubExtraRepos(ctx, creatorProj.ID, store.HashGitHubExtraRepos(nil), []store.GitHubExtraRepo{
+		{Repo: "acme/lib-a", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+		{Repo: "acme/skills-private", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+	})
+	require.NoError(t, err)
+	f.srv.githubRepoAccessCheck = func(_ context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		switch strings.ToLower(owner + "/" + repo) {
+		case "acme/primary", "acme/lib-a":
+			return githubapp.RepoAccess{Pull: true}, nil
+		default:
+			return githubapp.RepoAccess{}, githubapp.ErrRepoAccessDenied
+		}
+	}
+
+	// Readable extra repo resolves with extra-read token scoped strictly to lib-a.
+	libAResp, err := f.srv.resolveGitHubSkill(ctx, "gh://acme/lib-a/my-skill@main", creatorProj.ID, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, libAResp.DownloadToken)
+	ghMu.Lock()
+	assert.Equal(t, []string{"lib-a"}, mints[len(mints)-1].Repos)
+	ghMu.Unlock()
+
+	// Unreadable extra repo must NOT receive the extra-read token.
+	deniedCred := f.srv.githubCredential(ctx, ghCredRequest{
+		Scope:           store.TemplateScopeProject,
+		ScopeID:         creatorProj.ID,
+		Owner:           "acme",
+		Repo:            "skills-private",
+		Quiet:           true,
+		AppPermissions:  &skillGitHubReadOnlyPermissions,
+		AllowExtraRepos: true,
+	})
+	assert.Equal(t, githubfetch.CredAnonymous, deniedCred.Kind)
+	assert.Empty(t, deniedCred.Token)
+
+	// 7. No token in logs or audit records.
+	allLogs := logs()
+	assert.NotContains(t, allLogs, extraTok, "extra-read token must never appear in logs")
+	assert.NotContains(t, allLogs, libAResp.DownloadToken, "extra-read token must never appear in logs")
+
+	auditRecs, _, err := f.st.ListMutationAudits(ctx, store.MutationAuditFilter{TargetID: f.project.ID})
+	require.NoError(t, err)
+	for _, ar := range auditRecs {
+		assert.NotContains(t, ar.BeforeSummary, extraTok)
+		assert.NotContains(t, ar.AfterSummary, extraTok)
+	}
+}
+
+// TestGitHubExtraRepos_CreatorCheckDeadlineAndNegativeCache verifies that
+// MintGitHubAppExtraReadToken bounds creator-access check latency with an
+// overall per-mint deadline (excluding unchecked/timed-out repos fail-closed)
+// and briefly negative-caches inconclusive results so repeated mints during a
+// GitHub outage do not stall.
+func TestGitHubExtraRepos_CreatorCheckDeadlineAndNegativeCache(t *testing.T) {
+	f := setupExtraReposFixture(t, nil)
+	setGitHubExtraReposExperiment(t, f.srv, true)
+	ctx := context.Background()
+
+	// Add 5 repos to the installation so we can test N slow checks.
+	inst, err := f.st.GetGitHubInstallation(ctx, f.instID)
+	require.NoError(t, err)
+	inst.Repositories = []string{
+		"acme/primary",
+		"acme/lib-a",
+		"acme/lib-b",
+		"acme/lib-c",
+		"acme/lib-d",
+		"acme/lib-e",
+	}
+	require.NoError(t, f.st.UpdateGitHubInstallation(ctx, inst))
+
+	f.srv.SetSecretBackend(secret.NewLocalBackend(f.st, "test-hub-id", "test-secret"))
+	creator := &store.User{
+		ID:          tid("er-lat-creator"),
+		Email:       "er-lat-creator@example.com",
+		DisplayName: "Latency Creator",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, f.st.CreateUser(ctx, creator))
+	require.NoError(t, f.st.CreateSecret(ctx, &store.Secret{
+		ID:             tid("er-lat-creator-tok"),
+		Key:            "GITHUB_TOKEN",
+		EncryptedValue: "ghp_lat_creator_tok",
+		SecretType:     store.SecretTypeEnvironment,
+		Target:         "GITHUB_TOKEN",
+		Scope:          store.ScopeUser,
+		ScopeID:        creator.ID,
+	}))
+
+	proj := &store.Project{
+		ID:                   tid("er-lat-proj"),
+		Name:                 "Latency Project",
+		Slug:                 tid("er-lat-proj"),
+		GitRemote:            f.fakeGH.srv.URL + "/acme/primary",
+		GitHubInstallationID: &f.instID,
+		CreatedBy:            creator.ID,
+		OwnerID:              creator.ID,
+		Created:              time.Now(),
+		Updated:              time.Now(),
+	}
+	require.NoError(t, f.st.CreateProject(ctx, proj))
+	_, err = f.st.UpdateProjectGitHubExtraRepos(ctx, proj.ID, store.HashGitHubExtraRepos(nil), []store.GitHubExtraRepo{
+		{Repo: "acme/lib-a", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+		{Repo: "acme/lib-b", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+		{Repo: "acme/lib-c", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+		{Repo: "acme/lib-d", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+		{Repo: "acme/lib-e", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+	})
+	require.NoError(t, err)
+	proj, err = f.st.GetProject(ctx, proj.ID)
+	require.NoError(t, err)
+
+	// Subtest 1: Overall deadline bounds N slow checks and excludes every
+	// timed-out and unchecked repo (fail closed).
+	// Removing the deadline would make 4 slow checks run serially (~2s > 400ms).
+	const budget = 100 * time.Millisecond
+	const slowCheckDelay = 500 * time.Millisecond
+	f.srv.githubExtraReposCreatorCheckTimeout = budget
+
+	var mu sync.Mutex
+	calls := map[string]int{}
+	f.srv.githubRepoAccessCheck = func(checkCtx context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		slug := strings.ToLower(owner + "/" + repo)
+		mu.Lock()
+		calls[slug]++
+		mu.Unlock()
+		switch slug {
+		case "acme/primary", "acme/lib-a":
+			return githubapp.RepoAccess{Pull: true}, nil
+		default:
+			select {
+			case <-time.After(slowCheckDelay):
+				return githubapp.RepoAccess{Pull: true}, nil
+			case <-checkCtx.Done():
+				return githubapp.RepoAccess{}, checkCtx.Err()
+			}
+		}
+	}
+
+	start := time.Now()
+	tok, _, repos, err := f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	assert.NotEmpty(t, tok)
+	assert.Less(t, elapsed, 400*time.Millisecond, "mint must complete within the overall creator-check deadline (elapsed=%s)", elapsed)
+	assert.Equal(t, []string{"acme/lib-a"}, repos, "only repos verified before deadline may be included")
+	assert.Equal(t, []string{"lib-a"}, f.fakeGH.lastMint().Repos)
+
+	mu.Lock()
+	assert.Equal(t, 1, calls["acme/lib-b"], "lib-b should have started and hit the deadline")
+	assert.Equal(t, 0, calls["acme/lib-c"], "unchecked repo lib-c must not be called after deadline")
+	assert.Equal(t, 0, calls["acme/lib-d"], "unchecked repo lib-d must not be called after deadline")
+	assert.Equal(t, 0, calls["acme/lib-e"], "unchecked repo lib-e must not be called after deadline")
+	mu.Unlock()
+
+	// Subtest 2: When ALL extra repos time out (none verified in time), mint
+	// returns ErrNoExtraRepos within the bound and triggers 0 GitHub mints.
+	f.srv.invalidateGitHubAssociation(proj.ID)
+	f.srv.githubTokenCache.invalidateProject(proj.ID)
+	f.srv.githubRepoAccessCheck = func(checkCtx context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		slug := strings.ToLower(owner + "/" + repo)
+		if slug == "acme/primary" {
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		select {
+		case <-time.After(slowCheckDelay):
+			return githubapp.RepoAccess{Pull: true}, nil
+		case <-checkCtx.Done():
+			return githubapp.RepoAccess{}, checkCtx.Err()
+		}
+	}
+	mintsBefore := f.fakeGH.mintCount()
+	start = time.Now()
+	_, _, _, err = f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	elapsed = time.Since(start)
+	assert.ErrorIs(t, err, ErrNoExtraRepos)
+	assert.Less(t, elapsed, 400*time.Millisecond, "all-slow mint must still complete within the deadline")
+	assert.Equal(t, mintsBefore, f.fakeGH.mintCount(), "timed-out repos must never be minted")
+
+	// Subtest 3: Short negative cache for inconclusive results avoids repeated
+	// GitHub calls during an outage and recovers once the TTL expires.
+	f.srv.invalidateGitHubAssociation(proj.ID)
+	f.srv.githubTokenCache.invalidateProject(proj.ID)
+	f.srv.githubExtraReposCreatorCheckTimeout = 5 * time.Second
+
+	fakeNow := time.Now().UTC()
+	origTimeNow := timeNow
+	timeNow = func() time.Time { return fakeNow }
+	t.Cleanup(func() { timeNow = origTimeNow })
+
+	inconclusive := true
+	mu.Lock()
+	calls = map[string]int{}
+	mu.Unlock()
+	f.srv.githubRepoAccessCheck = func(_ context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		slug := strings.ToLower(owner + "/" + repo)
+		mu.Lock()
+		calls[slug]++
+		inc := inconclusive
+		mu.Unlock()
+		if slug == "acme/primary" {
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		if slug == "acme/lib-b" {
+			if inc {
+				return githubapp.RepoAccess{}, errors.New("github 503 service unavailable")
+			}
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		return githubapp.RepoAccess{}, githubapp.ErrRepoAccessDenied
+	}
+
+	// First mint: lib-b is inconclusive -> excluded and negatively cached.
+	_, _, _, err = f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	assert.ErrorIs(t, err, ErrNoExtraRepos)
+	mu.Lock()
+	assert.Equal(t, 1, calls["acme/lib-b"])
+	mu.Unlock()
+
+	// Second mint within TTL: lib-b hits negative cache -> 0 new GitHub calls, still excluded.
+	_, _, _, err = f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	assert.ErrorIs(t, err, ErrNoExtraRepos)
+	mu.Lock()
+	assert.Equal(t, 1, calls["acme/lib-b"], "inconclusive negative cache must suppress repeat GitHub call within TTL")
+	mu.Unlock()
+
+	// Advance clock past TTL and recover GitHub -> lib-b is retried and included.
+	fakeNow = fakeNow.Add(githubExtraReposInconclusiveTTL + time.Second)
+	mu.Lock()
+	inconclusive = false
+	mu.Unlock()
+
+	tok, _, repos, err = f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	require.NoError(t, err)
+	assert.NotEmpty(t, tok)
+	assert.Equal(t, []string{"acme/lib-b"}, repos)
+	mu.Lock()
+	assert.Equal(t, 2, calls["acme/lib-b"], "lib-b should be re-checked after negative-cache TTL expiry")
+	mu.Unlock()
+
+	// Grant creator the project-admin role on proj for HTTP resolve & PUT tests below.
+	if rd, rdErr := f.st.GetRoleDefinitionByName(ctx, store.ProjectRoleAdmin, store.RoleScopeProject); rdErr == nil && rd != nil {
+		_, rbErr := f.st.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: rd.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      creator.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          proj.ID,
+			CreatedBy:        creator.ID,
+			CreatedAt:        time.Now(),
+		})
+		require.NoError(t, rbErr)
+	}
+
+	// Subtest 4: Multi-skill POST /api/v1/skills/resolve with N extra-repo URIs
+	// against a hanging GitHub completes within roughly one deadline budget
+	// (because deadline-skipped repos are negatively cached for the TTL).
+	// A mutant that does not negative-cache skipped repos runs ~5 budgets (>500ms)
+	// and calls every repo.
+	f.srv.invalidateGitHubAssociation(proj.ID)
+	f.srv.githubTokenCache.invalidateProject(proj.ID)
+	f.srv.githubExtraReposCreatorCheckTimeout = budget
+
+	// Wire fake skill GitHub to f.fakeGH.srv.URL (which returns 404 fast for
+	// /repos/... so anon fallback never touches the network).
+	wireFakeSkillGitHub(f.srv, f.fakeGH.srv.URL)
+	entClient := enttest.NewClient(t)
+	f.srv.ghResolutionStore = NewGitHubResolutionStore(entClient)
+
+	mu.Lock()
+	calls = map[string]int{}
+	mu.Unlock()
+	f.srv.githubRepoAccessCheck = func(checkCtx context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		slug := strings.ToLower(owner + "/" + repo)
+		mu.Lock()
+		calls[slug]++
+		mu.Unlock()
+		if slug == "acme/primary" {
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		<-checkCtx.Done()
+		return githubapp.RepoAccess{}, checkCtx.Err()
+	}
+
+	mintsBeforeMulti := f.fakeGH.mintCount()
+	start = time.Now()
+	resolveRec := doRequestAsUser(t, f.srv, creator, http.MethodPost, "/api/v1/skills/resolve",
+		ResolveSkillsRequest{
+			ProjectID: proj.ID,
+			Skills: []ResolveSkillRef{
+				{URI: "gh://acme/lib-a/s@main"},
+				{URI: "gh://acme/lib-b/s@main"},
+				{URI: "gh://acme/lib-c/s@main"},
+				{URI: "gh://acme/lib-d/s@main"},
+				{URI: "gh://acme/lib-e/s@main"},
+			},
+		})
+	elapsed = time.Since(start)
+	require.Equal(t, http.StatusOK, resolveRec.Code, resolveRec.Body.String())
+	assert.Less(t, elapsed, 350*time.Millisecond,
+		"multi-skill /skills/resolve against hanging GitHub must complete within ~1 deadline budget (elapsed=%s)", elapsed)
+	assert.Equal(t, mintsBeforeMulti, f.fakeGH.mintCount(), "hanging extra repos must never mint")
+	mu.Lock()
+	assert.Equal(t, 1, calls["acme/lib-a"], "only the first hanging extra repo should hit GitHub before the deadline")
+	assert.Equal(t, 0, calls["acme/lib-b"], "deadline-skipped lib-b must be negatively cached across subsequent mints in the request")
+	assert.Equal(t, 0, calls["acme/lib-c"], "deadline-skipped lib-c must be negatively cached across subsequent mints in the request")
+	assert.Equal(t, 0, calls["acme/lib-d"], "deadline-skipped lib-d must be negatively cached across subsequent mints in the request")
+	assert.Equal(t, 0, calls["acme/lib-e"], "deadline-skipped lib-e must be negatively cached across subsequent mints in the request")
+	mu.Unlock()
+
+	// Subtest 5: Updating the extra-repo list via PUT /github-extra-repos
+	// invalidates githubExtraReposInconclusive so a recovered repo is re-checked
+	// immediately without waiting for the 30s negative-cache TTL (catches m8).
+	f.srv.invalidateGitHubAssociation(proj.ID)
+	f.srv.githubTokenCache.invalidateProject(proj.ID)
+	f.srv.githubExtraReposCreatorCheckTimeout = 5 * time.Second
+
+	mu.Lock()
+	calls = map[string]int{}
+	inconclusive = true
+	mu.Unlock()
+	f.srv.githubRepoAccessCheck = func(_ context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		slug := strings.ToLower(owner + "/" + repo)
+		mu.Lock()
+		calls[slug]++
+		inc := inconclusive
+		mu.Unlock()
+		if slug == "acme/primary" {
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		if slug == "acme/lib-b" {
+			if inc {
+				return githubapp.RepoAccess{}, errors.New("github 503 service unavailable")
+			}
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		return githubapp.RepoAccess{}, githubapp.ErrRepoAccessDenied
+	}
+
+	// Mint while lib-b is inconclusive -> excluded and negatively cached.
+	_, _, _, err = f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	assert.ErrorIs(t, err, ErrNoExtraRepos)
+	mu.Lock()
+	assert.Equal(t, 1, calls["acme/lib-b"])
+	mu.Unlock()
+
+	// GitHub recovers for lib-b, clock does NOT advance (still within TTL),
+	// and project admin re-saves the extra-repos list.
+	mu.Lock()
+	inconclusive = false
+	mu.Unlock()
+
+	putRec := doRequestAsUser(t, f.srv, creator, http.MethodPut,
+		"/api/v1/projects/"+proj.ID+"/github-extra-repos",
+		map[string]any{
+			"repos":            []string{"acme/lib-b"},
+			"expected_version": store.HashGitHubExtraRepos(proj.GitHubExtraRepos),
+		})
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	// PUT itself checks creator access for acme/lib-b (which caches the grant in
+	// githubAccessCache); clear githubAccessCache only (NOT githubExtraReposInconclusive)
+	// so the mint below proves PUT actually cleared githubExtraReposInconclusive.
+	f.srv.githubAccessCache.invalidateProject(proj.ID)
+	reloadedProj, err := f.st.GetProject(ctx, proj.ID)
+	require.NoError(t, err)
+
+	callsBeforeMint := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls["acme/lib-b"]
+	}()
+	tok, _, repos, err = f.srv.MintGitHubAppExtraReadToken(ctx, reloadedProj)
+	require.NoError(t, err, "re-saving extra-repos list must invalidate githubExtraReposInconclusive")
+	assert.NotEmpty(t, tok)
+	assert.Equal(t, []string{"acme/lib-b"}, repos)
+	mu.Lock()
+	assert.Equal(t, callsBeforeMint+1, calls["acme/lib-b"], "mint must re-check lib-b after PUT invalidates negative cache")
+	mu.Unlock()
+}
+
+// TestGitHubExtraRepos_PolicyEmptyStringRejectedNoDivergence verifies that
+// PUT /api/v1/github-app rejects extra_repos_policy: "" (as well as unknown
+// values) consistently with the opsettings schema, so in-memory config and DB
+// operational settings can never diverge.
+func TestGitHubExtraRepos_PolicyEmptyStringRejectedNoDivergence(t *testing.T) {
+	f := setupExtraReposFixture(t, nil)
+	ctx := context.Background()
+
+	ops := NewOperationalSettings(f.st, config.LoadBootstrapKoanf(), emptyKoanf())
+	_, err := ops.Refresh(ctx)
+	require.NoError(t, err)
+	f.srv.SetOperationalSettings(ops)
+
+	// 1. Set policy to "off" via PUT /api/v1/github-app; verify both in-memory and DB store "off".
+	rec := doRequestAsUser(t, f.srv, f.hubAdmin, http.MethodPut, "/api/v1/github-app", map[string]any{
+		"extra_repos_policy": config.GitHubExtraReposPolicyOff,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, config.GitHubExtraReposPolicyOff, f.srv.githubExtraReposPolicy())
+	assert.Equal(t, config.GitHubExtraReposPolicyOff, ops.Snapshot().GitHubExtraReposPolicy)
+
+	// 2. PUT /api/v1/github-app with extra_repos_policy: "" must be rejected (400)
+	// and must leave BOTH in-memory and DB policy at "off" (no divergence).
+	rec = doRequestAsUser(t, f.srv, f.hubAdmin, http.MethodPut, "/api/v1/github-app", map[string]any{
+		"extra_repos_policy": "",
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Equal(t, config.GitHubExtraReposPolicyOff, f.srv.githubExtraReposPolicy(), "in-memory policy must not change on empty string")
+	assert.Equal(t, config.GitHubExtraReposPolicyOff, ops.Snapshot().GitHubExtraReposPolicy, "DB policy must not change on empty string")
+
+	// 3. Unknown values are also rejected consistently on both PUT /api/v1/github-app
+	// and opsettings.Validate("github_app", ...).
+	rec = doRequestAsUser(t, f.srv, f.hubAdmin, http.MethodPut, "/api/v1/github-app", map[string]any{
+		"extra_repos_policy": "everyone",
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Equal(t, config.GitHubExtraReposPolicyOff, f.srv.githubExtraReposPolicy())
+	assert.Equal(t, config.GitHubExtraReposPolicyOff, ops.Snapshot().GitHubExtraReposPolicy)
+
+	assert.NotEmpty(t, opsettings.Validate("github_app", json.RawMessage(`{"extra_repos_policy":""}`)),
+		"opsettings schema must reject empty extra_repos_policy")
+	assert.NotEmpty(t, opsettings.Validate("github_app", json.RawMessage(`{"extra_repos_policy":"everyone"}`)),
+		"opsettings schema must reject unknown extra_repos_policy")
+
+	// 4. Partial PUT omitting extra_repos_policy preserves "off" in both memory and DB.
+	rec = doRequestAsUser(t, f.srv, f.hubAdmin, http.MethodPut, "/api/v1/github-app", map[string]any{
+		"webhooks_enabled": true,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, config.GitHubExtraReposPolicyOff, f.srv.githubExtraReposPolicy())
+	assert.Equal(t, config.GitHubExtraReposPolicyOff, ops.Snapshot().GitHubExtraReposPolicy)
+}
+
+// TestGitHubExtraRepos_ClientCancelDoesNotPoisonNegativeCache verifies that
+// when a caller cancels its context mid-mint, neither the in-flight repo nor
+// any subsequent skipped repo is written to githubExtraReposInconclusive, so
+// the next mint immediately re-checks and includes both repos.
+func TestGitHubExtraRepos_ClientCancelDoesNotPoisonNegativeCache(t *testing.T) {
+	f := setupExtraReposFixture(t, nil)
+	setGitHubExtraReposExperiment(t, f.srv, true)
+	ctx := context.Background()
+
+	f.srv.SetSecretBackend(secret.NewLocalBackend(f.st, "test-hub-id", "test-secret"))
+	creator := &store.User{
+		ID:          tid("er-cancel-creator"),
+		Email:       "er-cancel-creator@example.com",
+		DisplayName: "Cancel Creator",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, f.st.CreateUser(ctx, creator))
+	require.NoError(t, f.st.CreateSecret(ctx, &store.Secret{
+		ID:             tid("er-cancel-creator-tok"),
+		Key:            "GITHUB_TOKEN",
+		EncryptedValue: "ghp_cancel_creator_tok",
+		SecretType:     store.SecretTypeEnvironment,
+		Target:         "GITHUB_TOKEN",
+		Scope:          store.ScopeUser,
+		ScopeID:        creator.ID,
+	}))
+
+	proj := &store.Project{
+		ID:                   tid("er-cancel-proj"),
+		Name:                 "Cancel Project",
+		Slug:                 tid("er-cancel-proj"),
+		GitRemote:            f.fakeGH.srv.URL + "/acme/primary",
+		GitHubInstallationID: &f.instID,
+		CreatedBy:            creator.ID,
+		OwnerID:              creator.ID,
+		Created:              time.Now(),
+		Updated:              time.Now(),
+	}
+	require.NoError(t, f.st.CreateProject(ctx, proj))
+	_, err := f.st.UpdateProjectGitHubExtraRepos(ctx, proj.ID, store.HashGitHubExtraRepos(nil), []store.GitHubExtraRepo{
+		{Repo: "acme/lib-a", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+		{Repo: "acme/lib-b", AddedBy: creator.ID, AddedAt: time.Now().UTC()},
+	})
+	require.NoError(t, err)
+	proj, err = f.st.GetProject(ctx, proj.ID)
+	require.NoError(t, err)
+
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+
+	var (
+		mu             sync.Mutex
+		calls          = map[string]int{}
+		cancelOnFirstA = true
+	)
+	f.srv.githubRepoAccessCheck = func(checkCtx context.Context, _, _, owner, repo string) (githubapp.RepoAccess, error) {
+		slug := strings.ToLower(owner + "/" + repo)
+		mu.Lock()
+		calls[slug]++
+		shouldCancel := slug == "acme/lib-a" && cancelOnFirstA
+		if shouldCancel {
+			cancelOnFirstA = false
+		}
+		mu.Unlock()
+		if slug == "acme/primary" {
+			return githubapp.RepoAccess{Pull: true}, nil
+		}
+		if shouldCancel {
+			// Simulate client cancelling the request while acme/lib-a is in flight.
+			// acme/lib-a exits via the in-flight error path; acme/lib-b hits the
+			// pre-call checkCtx.Err() != nil path. Neither may poison the negative cache.
+			cancelReq()
+			<-checkCtx.Done()
+			return githubapp.RepoAccess{}, checkCtx.Err()
+		}
+		return githubapp.RepoAccess{Pull: true}, nil
+	}
+
+	// Mint 1: client cancels mid-mint -> fails closed (ErrNoExtraRepos).
+	_, _, _, err = f.srv.MintGitHubAppExtraReadToken(reqCtx, proj)
+	assert.ErrorIs(t, err, ErrNoExtraRepos)
+	mu.Lock()
+	assert.Equal(t, 1, calls["acme/lib-a"], "lib-a should have been in flight when caller cancelled")
+	assert.Equal(t, 0, calls["acme/lib-b"], "lib-b should have been skipped after caller cancelled")
+	mu.Unlock()
+
+	// Mint 2: immediate retry with a fresh context (no clock advance) must
+	// re-check BOTH lib-a and lib-b rather than serving cached-inconclusive.
+	tok, _, repos, err := f.srv.MintGitHubAppExtraReadToken(ctx, proj)
+	require.NoError(t, err, "client cancellation must not poison githubExtraReposInconclusive")
+	assert.NotEmpty(t, tok)
+	assert.Equal(t, []string{"acme/lib-a", "acme/lib-b"}, repos,
+		"both in-flight lib-a and skipped lib-b must be re-checked and included after client cancel")
+	mu.Lock()
+	assert.Equal(t, 2, calls["acme/lib-a"], "lib-a must be re-checked after client cancel")
+	assert.Equal(t, 1, calls["acme/lib-b"], "lib-b must be checked after client cancel")
+	mu.Unlock()
 }
