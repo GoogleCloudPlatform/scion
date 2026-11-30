@@ -20,6 +20,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -78,11 +81,42 @@ func newInstDefaultRoleFixture(t *testing.T, tag string) *instDefaultRoleFixture
 	disp := NewHTTPAgentDispatcherWithClient(sf.store, client, false, slog.Default())
 	sf.srv.SetDispatcher(disp)
 
+	// Grant the fixture creator project-scoped trigger permissions (including
+	// trigger.update for PATCH/pause/resume) via a custom role so UAT scope
+	// ceilings remain enforced on UAT callers.
+	triggerRole := &store.RoleDefinition{
+		ID:        uuid.NewString(),
+		Name:      "fixture-trigger-author-" + tag,
+		ScopeType: store.RoleScopeProject,
+		Permissions: []string{
+			"trigger.create",
+			"trigger.read",
+			"trigger.update",
+			"trigger.delete",
+			"webhook_endpoint.read",
+		},
+	}
+	_, err = sf.store.CreateRoleDefinition(ctx, triggerRole)
+	require.NoError(t, err)
+	_, err = sf.store.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      sf.creator.ID,
+		RoleDefinitionID: triggerRole.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          sf.proj.ID,
+		CreatedBy:        store.SystemReconcileCreatedBy,
+	})
+	require.NoError(t, err)
+
 	// Create a replay-protected scion_v1 webhook endpoint in the fixture project.
 	ep := &store.WebhookEndpoint{
 		ID:                  uuid.NewString(),
 		ProjectID:           sf.proj.ID,
 		Name:                "ep-" + tag,
+		OwnerPrincipalKind:  store.DelegationPrincipalUser,
+		OwnerPrincipalID:    sf.creator.ID,
+		OwnerCredentialKind: store.InitiatorCredentialKindSession,
 		AuthMode:            store.WebhookAuthModeHMAC,
 		SignatureMode:       store.WebhookSignatureModeScionV1,
 		ReplayWindowSeconds: 300,
@@ -111,7 +145,31 @@ func (f *instDefaultRoleFixture) creatorAuthCtx() context.Context {
 
 func (f *instDefaultRoleFixture) uatAuthCtx(t *testing.T, scopes []string) context.Context {
 	t.Helper()
-	ident := legacyScopedIdentity(f.creatorIdentity(), f.proj.ID, scopes)
+	permIDs := permissions.NormalizeLegacyUATScopes(scopes)
+	// Include v1-only permission IDs for trigger/webhook scopes that aren't in
+	// the legacy UAT scope normalizer.
+	for _, sc := range scopes {
+		switch sc {
+		case "trigger:create":
+			permIDs = append(permIDs, "trigger.create")
+		case "trigger:update":
+			permIDs = append(permIDs, "trigger.update")
+		case "trigger:read":
+			permIDs = append(permIDs, "trigger.read")
+		case "webhook_endpoint:read":
+			permIDs = append(permIDs, "webhook_endpoint.read")
+		}
+	}
+	ident := NewScopedUserIdentityWithCeiling(
+		f.creatorIdentity(),
+		f.proj.ID,
+		scopes,
+		uuid.NewString(),
+		permissions.FrozenPermissionCeiling{
+			Version:       permissions.CeilingVersionV1,
+			PermissionIDs: sortedUniqueIDs(permIDs),
+		},
+	)
 	ctx := contextWithIdentity(context.Background(), ident)
 	return contextWithCredentialContext(ctx, credentialContextForIdentity(ident))
 }
@@ -295,10 +353,30 @@ func TestInstallationAgentDefaultRole_LadderMatrix(t *testing.T) {
 	assert.Equal(t, string(AgentRoleFull), resp.Action.AgentRole)
 	assert.Equal(t, AgentRoleSourceExplicit, resp.Action.AgentRoleSource)
 
-	// 10. Author UAT hop ceiling (readonly only) caps omitted installation default down to readonly,
-	// and refuses explicit agentRole: baseline above ceiling.
+	// 10. Author UAT hop ceiling (baseline-only bounded ceiling: in roleFitsCeiling,
+	// baseline's extra scopes over readonly are in selfOperationSet/ceilingOptionalRoleScopes,
+	// so the bounded-ceiling step boundary is full -> baseline) caps omitted installation
+	// default (configured to full) down to baseline, and refuses explicit agentRole: full.
+	f.setProjectAnnotation(t, projectSettingDefaultInstallationAgentRole, string(AgentRoleFull))
 	readonlyTriggerScopes := append([]string{"trigger:create", "webhook_endpoint:read"}, minimalSelectors(t)...)
-	uatCtx := f.uatAuthCtx(t, readonlyTriggerScopes)
+	readonlyPerms := append(
+		agentScopeCoverage(ScopesForRole(AgentRoleReadOnly)),
+		"agent.create",
+		"trigger.create",
+		"webhook_endpoint.read",
+	)
+	uatIdent := NewScopedUserIdentityWithCeiling(
+		f.creatorIdentity(),
+		f.proj.ID,
+		readonlyTriggerScopes,
+		uuid.NewString(),
+		permissions.FrozenPermissionCeiling{
+			Version:       permissions.CeilingVersionV1,
+			PermissionIDs: sortedUniqueIDs(readonlyPerms),
+		},
+	)
+	uatCtx := contextWithIdentity(context.Background(), uatIdent)
+	uatCtx = contextWithCredentialContext(uatCtx, credentialContextForIdentity(uatIdent))
 	rec, resp = createTrigger(t, uatCtx, "inst-uat-capped", TriggerActionSpec{
 		Type:        store.TriggerActionDispatchAgent,
 		Template:    "developer",
@@ -306,7 +384,7 @@ func TestInstallationAgentDefaultRole_LadderMatrix(t *testing.T) {
 		GithubToken: DispatchAgentGitHubTokenInstallation,
 	})
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	assert.Equal(t, string(AgentRoleReadOnly), resp.Action.AgentRole)
+	assert.Equal(t, string(AgentRoleBaseline), resp.Action.AgentRole)
 	assert.Equal(t, AgentRoleSourceInstallationDefault, resp.Action.AgentRoleSource)
 
 	rec, _ = createTrigger(t, uatCtx, "inst-uat-explicit-refused", TriggerActionSpec{
@@ -314,9 +392,10 @@ func TestInstallationAgentDefaultRole_LadderMatrix(t *testing.T) {
 		Template:    "developer",
 		Task:        "triage",
 		GithubToken: DispatchAgentGitHubTokenInstallation,
-		AgentRole:   string(AgentRoleBaseline),
+		AgentRole:   string(AgentRoleFull),
 	})
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	f.setProjectAnnotation(t, projectSettingDefaultInstallationAgentRole, "")
 
 	// 11. noAuth -> none (explicit).
 	rec, resp = createTrigger(t, f.creatorAuthCtx(), "inst-noauth", TriggerActionSpec{
@@ -373,6 +452,7 @@ func TestInstallationAgentDefaultRole_LadderMatrix(t *testing.T) {
 		Name:                "ep-agent-ladder",
 		OwnerPrincipalKind:  store.DelegationPrincipalAgent,
 		OwnerPrincipalID:    fullParent.ID,
+		OwnerCredentialKind: store.InitiatorCredentialKindAgent,
 		BoundAgentID:        fullParent.ID,
 		AuthMode:            store.WebhookAuthModeHMAC,
 		SignatureMode:       store.WebhookSignatureModeScionV1,
@@ -686,7 +766,7 @@ func TestInstallationAgentDefaultRole_StoredRoleAuthorityAuditReincarnationAndLe
 	// 3. Reincarnation preserves baseline even while project default is full.
 	proj, err := f.store.GetProject(ctx, f.proj.ID)
 	require.NoError(t, err)
-	freshCfg, _, err := f.srv.buildPatchedAppliedConfig(ctx, dispatched, proj, nil, nil, nil)
+	freshCfg, _, err := f.srv.buildPatchedAppliedConfig(ctx, dispatched, proj, func(string) string { return "" }, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, string(AgentRoleBaseline), freshCfg.AgentRole)
 	assert.Equal(t, DispatchAgentGitHubTokenInstallation, freshCfg.GitHubTokenPreference)
@@ -789,6 +869,7 @@ func TestInstallationAgentDefaultRole_EscalationClosedSet(t *testing.T) {
 		Name:                "ep-escalation-bound",
 		OwnerPrincipalKind:  store.DelegationPrincipalAgent,
 		OwnerPrincipalID:    instAgent.ID,
+		OwnerCredentialKind: store.InitiatorCredentialKindAgent,
 		BoundAgentID:        instAgent.ID,
 		AuthMode:            store.WebhookAuthModeHMAC,
 		SignatureMode:       store.WebhookSignatureModeScionV1,
@@ -868,7 +949,7 @@ func TestInstallationAgentDefaultRole_EscalationClosedSet(t *testing.T) {
 	assert.Equal(t, ErrCodeForbidden, createDenyErr.Error.Code)
 	assert.Contains(t, createDenyErr.Error.Message, "Missing required scope: "+string(ScopeAgentCreate))
 
-	// 3. Cannot directly author exec trigger (reaches agent.attach ceiling gate -> H2).
+	// 3. Cannot directly author exec trigger (reaches ScopeAgentLifecycle gate -> H2).
 	rec = f.doTrigger(t, agCtx, http.MethodPost, basePath, CreateTriggerRequest{
 		Name:   "agent-exec-attempt",
 		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindWebhook, ID: boundEP.ID},
@@ -880,7 +961,15 @@ func TestInstallationAgentDefaultRole_EscalationClosedSet(t *testing.T) {
 		},
 	})
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "agent.attach")
+	var execDenyErr struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &execDenyErr))
+	assert.Equal(t, ErrCodeForbidden, execDenyErr.Error.Code)
+	assert.Equal(t, "Missing required scope: "+string(ScopeAgentLifecycle), execDenyErr.Error.Message)
 
 	// 4. Real PAT-delivery check (R2 / H3; complements TestGitHubTokenDelivery_CreateStartRestartAndAsNeeded):
 	// deliverGitHubToken strips user GITHUB_TOKEN PAT from env, resolved secrets, and as-needed keys
@@ -915,8 +1004,22 @@ func TestInstallationAgentDefaultRole_EscalationClosedSet(t *testing.T) {
 
 type triggerBackfillConflictStore struct {
 	store.Store
-	fault      *storeFaultSwitch
-	conflictID string
+	fault           *storeFaultSwitch
+	conflictID      string
+	corruptActionID string
+}
+
+func (w *triggerBackfillConflictStore) ListTriggers(ctx context.Context, filter store.TriggerFilter, opts store.ListOptions) (*store.ListResult[store.Trigger], error) {
+	res, err := w.Store.ListTriggers(ctx, filter, opts)
+	if err != nil || res == nil || !w.fault.Active() || w.corruptActionID == "" {
+		return res, err
+	}
+	for i := range res.Items {
+		if res.Items[i].ID == w.corruptActionID && len(res.Items[i].Actions) > 0 {
+			res.Items[i].Actions[0].Payload = "{corrupt"
+		}
+	}
+	return res, nil
 }
 
 func (w *triggerBackfillConflictStore) UpdateTrigger(
@@ -929,6 +1032,14 @@ func (w *triggerBackfillConflictStore) UpdateTrigger(
 ) error {
 	if w.fault.Active() && tr != nil && tr.ID == w.conflictID {
 		return store.ErrRevisionConflict
+	}
+	if w.fault.Active() && tr != nil && tr.ID == w.corruptActionID && len(tr.Actions) > 0 && tr.Actions[0].Payload == "{corrupt" {
+		// entadapter validates action JSON on UpdateTrigger; sanitize only the
+		// synthetic corrupt action[0] while persisting the updated action[1].
+		cloned := *tr
+		cloned.Actions = append([]store.TriggerAction(nil), tr.Actions...)
+		cloned.Actions[0].Payload = "{}"
+		return w.Store.UpdateTrigger(ctx, &cloned, fields, prevRevision, prevRevisionKnown, attribution)
 	}
 	return w.Store.UpdateTrigger(ctx, tr, fields, prevRevision, prevRevisionKnown, attribution)
 }
@@ -1097,15 +1208,26 @@ func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
 	}
 	require.NoError(t, s.CreateTrigger(ctx, trAgentParent))
 
-	// 7. Recorded bounded AuthorityCeiling allowing only readonly -> capped to readonly.
+	// 7. Recorded bounded AuthorityCeiling on a project with default-installation-agent-role=full
+	// caps full down to baseline (in roleFitsCeiling, baseline's extra scopes over readonly
+	// are in selfOperationSet/ceilingOptionalRoleScopes, so the step boundary is full -> baseline).
+	projFullDefault := &store.Project{
+		ID:   uuid.NewString(),
+		Name: "bf-proj-full",
+		Slug: "bf-full-" + uuid.NewString()[:8],
+		Annotations: map[string]string{
+			projectSettingDefaultInstallationAgentRole: string(AgentRoleFull),
+		},
+	}
+	require.NoError(t, s.CreateProject(ctx, projFullDefault))
 	readonlyCeiling := store.EffectCeiling{
 		Kind:          store.EffectCeilingBounded,
 		Version:       permissions.CeilingVersionV1,
-		PermissionIDs: []string{"agent.read", "agent.list", "project.read", "message.read", "secret.read", "template.read", "workspace.read"},
+		PermissionIDs: sortedUniqueIDs(agentScopeCoverage(ScopesForRole(AgentRoleReadOnly))),
 	}
 	trBoundedCeiling := &store.Trigger{
 		ID:                   uuid.NewString(),
-		ProjectID:            proj.ID,
+		ProjectID:            projFullDefault.ID,
 		Name:                 "bounded-ceiling-capped",
 		SourceKind:           store.TriggerSourceKindGitHub,
 		MatchTypes:           []string{"github.pull_request.opened"},
@@ -1147,7 +1269,7 @@ func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
 		SourceKind: store.TriggerSourceKindGitHub,
 		MatchTypes: []string{"github.pull_request.opened"},
 		Actions: []store.TriggerAction{
-			{Type: store.TriggerActionDispatchAgent, Payload: "{corrupt"},
+			{Type: store.TriggerActionDispatchAgent, Payload: "{}"},
 			{Type: store.TriggerActionDispatchAgent, Payload: mustMarshal(DispatchAgentEventPayload{Template: "dev", Task: "ok", GithubToken: DispatchAgentGitHubTokenInstallation})},
 		},
 		SubjectMode:          store.TriggerSubjectModeNew,
@@ -1158,6 +1280,7 @@ func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
 		AuthorityCeiling:     store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
 	}
 	require.NoError(t, s.CreateTrigger(ctx, trMultiMixedSkip))
+	faultStore.corruptActionID = trMultiMixedSkip.ID
 
 	// 10. Legacy webhook trigger with empty githubToken -> stamped to user_preferred (RQ1), role stays empty.
 	trWebhookEmptyToken := &store.Trigger{
@@ -1271,7 +1394,7 @@ func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
 	require.NoError(t, err)
 	var p7 DispatchAgentEventPayload
 	require.NoError(t, json.Unmarshal([]byte(got7.Actions[0].Payload), &p7))
-	assert.Equal(t, string(AgentRoleReadOnly), p7.AgentRole)
+	assert.Equal(t, string(AgentRoleBaseline), p7.AgentRole)
 	assert.Equal(t, 6, got7.AuthorizationRevision)
 	assert.Equal(t, store.EffectCeilingBounded, got7.AuthorityCeiling.Kind)
 
@@ -1419,6 +1542,7 @@ func TestInstallationAgentDefaultRole_FireTimeCappingForDefaultedRoles(t *testin
 			Recorded:      req.Authority,
 			PrincipalKind: store.DelegationPrincipalUser,
 			PrincipalID:   f.creator.ID,
+			Ceiling:       tr.AuthorityCeiling,
 			Revision:      tr.AuthorizationRevision,
 		}
 		authz, refusal, aErr := action.Authorize(ctx, req, fireAuth, f.creatorIdentity())
@@ -1563,6 +1687,24 @@ func TestInstallationAgentDefaultRole_FireTimeCappingForDefaultedRoles(t *testin
 		},
 	}
 	require.NoError(t, f.store.CreateAgent(ctx, parentAgent))
+	require.NoError(t, f.store.CreateDelegationEdge(ctx, &store.DelegationEdge{
+		ID:            uuid.NewString(),
+		DelegatorType: store.DelegationPrincipalUser,
+		DelegatorID:   f.creator.ID,
+		DelegateType:  store.DelegationPrincipalAgent,
+		DelegateID:    parentAgent.ID,
+		ScopeType:     store.RoleScopeProject,
+		ScopeID:       f.proj.ID,
+		Role:          string(AgentRoleReadOnly),
+		Active:        true,
+		AuthorityProvenance: store.AuthorityProvenance{
+			ProvenanceVersion:    store.ProvenanceVersionV1,
+			SourcePrincipalKind:  store.DelegationPrincipalUser,
+			SourcePrincipalID:    f.creator.ID,
+			SourceCredentialKind: store.SourceCredentialSession,
+		},
+		EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+	}))
 	agentDefPayload, err := json.Marshal(DispatchAgentEventPayload{
 		AgentName:       "o2-child-of-agent",
 		Template:        "developer",
@@ -1623,6 +1765,7 @@ func TestInstallationAgentDefaultRole_FireTimeCappingForDefaultedRoles(t *testin
 		Recorded:      agentReq.Authority,
 		PrincipalKind: store.DelegationPrincipalAgent,
 		PrincipalID:   parentAgent.ID,
+		Ceiling:       trAgentDef.AuthorityCeiling,
 		Revision:      trAgentDef.AuthorizationRevision,
 		agent:         parentAgent,
 	}
@@ -1652,19 +1795,20 @@ func TestInstallationAgentDefaultRole_FireTimeCappingForDefaultedRoles(t *testin
 	assert.Equal(t, true, parentCapSum["agent_role_capped"])
 	assert.Equal(t, "parent_agent", parentCapSum["agent_role_cap_source"])
 
-	// H. delegation_ceiling cap source (O-b / H17): recorded bounded AuthorityCeiling allows only
-	// readonly while stored defaulted role is baseline and project/hub max is full.
+	// H. delegation_ceiling cap source (O-b / H17): recorded bounded AuthorityCeiling caps
+	// stored defaulted full down to baseline (in roleFitsCeiling, baseline's extra scopes over
+	// readonly are in selfOperationSet/ceilingOptionalRoleScopes, so the boundary is full -> baseline).
 	readonlyCeiling := store.EffectCeiling{
 		Kind:          store.EffectCeilingBounded,
 		Version:       permissions.CeilingVersionV1,
-		PermissionIDs: []string{"agent.read", "agent.list", "project.read", "message.read", "secret.read", "template.read", "workspace.read"},
+		PermissionIDs: sortedUniqueIDs(agentScopeCoverage(ScopesForRole(AgentRoleReadOnly))),
 	}
 	ceilPayload, err := json.Marshal(DispatchAgentEventPayload{
 		AgentName:       "o2-ceil-agent",
 		Template:        "developer",
 		Task:            "run",
 		GithubToken:     DispatchAgentGitHubTokenInstallation,
-		AgentRole:       string(AgentRoleBaseline),
+		AgentRole:       string(AgentRoleFull),
 		AgentRoleSource: AgentRoleSourceInstallationDefault,
 	})
 	require.NoError(t, err)
@@ -1695,7 +1839,7 @@ func TestInstallationAgentDefaultRole_FireTimeCappingForDefaultedRoles(t *testin
 	require.Equal(t, hubfire.FireStatusFired, outCeil.Status)
 	agCeil, err := f.store.GetAgent(ctx, outCeil.TargetAgentID)
 	require.NoError(t, err)
-	assert.Equal(t, string(AgentRoleReadOnly), agCeil.AppliedConfig.AgentRole)
+	assert.Equal(t, string(AgentRoleBaseline), agCeil.AppliedConfig.AgentRole)
 	ceilAudits, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{
 		MutationType: mutationTypeAgentDelegation,
 		TargetID:     agCeil.ID,
@@ -1704,7 +1848,7 @@ func TestInstallationAgentDefaultRole_FireTimeCappingForDefaultedRoles(t *testin
 	require.NotEmpty(t, ceilAudits)
 	var ceilSum map[string]any
 	require.NoError(t, json.Unmarshal([]byte(ceilAudits[0].AfterSummary), &ceilSum))
-	assert.Equal(t, string(AgentRoleReadOnly), ceilSum["agent_role_effective"])
+	assert.Equal(t, string(AgentRoleBaseline), ceilSum["agent_role_effective"])
 	assert.Equal(t, true, ceilSum["agent_role_capped"])
 	assert.Equal(t, "delegation_ceiling", ceilSum["agent_role_cap_source"])
 }
@@ -2204,6 +2348,8 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		ID:         evID,
 		ProjectID:  f.proj.ID,
 		SourceKind: store.TriggerSourceKindGitHub,
+		SourceID:   "983702",
+		DedupKey:   evID,
 		Type:       "github.pull_request.opened",
 		Subject:    "pr-1",
 		Payload:    `{"number":1}`,
@@ -2375,7 +2521,7 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "render_preview_on_defaulted_and_RQ_D_cap",
+			name:           "render_preview_on_defaulted_and_RQ_D_cap_read_only",
 			triggerID:      ghRule.ID,
 			expectedRole:   string(AgentRoleBaseline),
 			expectedSource: AgentRoleSourceInstallationDefault,
@@ -2391,7 +2537,7 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			},
 		},
 		{
-			name:           "fire_on_defaulted",
+			name:           "fire_on_defaulted_read_only",
 			triggerID:      ghRule.ID,
 			expectedRole:   string(AgentRoleBaseline),
 			expectedSource: AgentRoleSourceInstallationDefault,
@@ -2538,9 +2684,10 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 				assert.Equal(t, beforeSource, afterSource, "disallowed path %s must not change source", tc.name)
 				assert.Equal(t, 0, delta, "disallowed path %s must emit 0 trigger_agent_role_change audits", tc.name)
 			} else {
-				require.Equal(t, 1, delta, "allowed path %s must emit exactly 1 trigger_agent_role_change audit", tc.name)
+				newAudits := audits[beforeAudits:]
+				require.Len(t, newAudits, 1, "allowed path %s must emit exactly 1 trigger_agent_role_change audit", tc.name)
 				var sum map[string]any
-				require.NoError(t, json.Unmarshal([]byte(audits[0].AfterSummary), &sum))
+				require.NoError(t, json.Unmarshal([]byte(newAudits[0].AfterSummary), &sum))
 				assert.Equal(t, string(tc.allowedCause), sum["cause"])
 				assert.Equal(t, beforeRole, sum["agent_role_before"])
 				assert.Equal(t, afterRole, sum["agent_role_after"])
@@ -2549,4 +2696,479 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 			}
 		})
 	}
+
+	// Reset project default-installation-agent-role annotation raised earlier in the
+	// registry (for RQ-B echo test) so subsequent O4-4/O4-2 cases observe the default baseline.
+	f.setProjectAnnotation(t, projectSettingDefaultInstallationAgentRole, "")
+
+	// Additional registry paths for RQ4-3 (action pairing), RQ4-4 (legacy noAuth),
+	// O4-2 (combined token switch + clear cause), and O4-4 (explicit/empty token
+	// switch, create, backfill rerun).
+	readAllPayloads := func(t *testing.T, triggerID string) []DispatchAgentEventPayload {
+		t.Helper()
+		tr, gErr := f.store.GetTrigger(ctx, triggerID)
+		require.NoError(t, gErr)
+		out := make([]DispatchAgentEventPayload, 0, len(tr.Actions))
+		for _, a := range tr.Actions {
+			if a.Type != store.TriggerActionDispatchAgent {
+				continue
+			}
+			var p DispatchAgentEventPayload
+			require.NoError(t, json.Unmarshal([]byte(a.Payload), &p))
+			out = append(out, p)
+		}
+		return out
+	}
+
+	specFromPayload := func(p DispatchAgentEventPayload) TriggerActionSpec {
+		return TriggerActionSpec{
+			Type:            store.TriggerActionDispatchAgent,
+			Template:        p.Template,
+			Task:            p.Task,
+			GithubToken:     p.GithubToken,
+			AgentRole:       p.AgentRole,
+			AgentRoleSource: p.AgentRoleSource,
+			NoAuth:          p.NoAuth,
+		}
+	}
+
+	// RQ4-3a: Verbatim reorder [A(full, ladder), B(readonly, explicit)] -> [B, A]
+	// preserves both (role, source) verbatim with 0 audits.
+	t.Run("rq4_3_verbatim_reorder_unchanged_zero_audits", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq43-reorder",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a-defaulted", "githubToken": DispatchAgentGitHubTokenUserPreferred},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "b-explicit", "githubToken": DispatchAgentGitHubTokenUserPreferred, "agentRole": string(AgentRoleReadOnly)},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		require.Len(t, before, 2)
+		require.Equal(t, string(AgentRoleFull), before[0].AgentRole)
+		require.Equal(t, AgentRoleSourceLadder, before[0].AgentRoleSource)
+		require.Equal(t, string(AgentRoleReadOnly), before[1].AgentRole)
+		require.Equal(t, AgentRoleSourceExplicit, before[1].AgentRoleSource)
+
+		beforeAudits := len(countAudits(t, tr.ID))
+		swapped := []TriggerActionSpec{specFromPayload(before[1]), specFromPayload(before[0])}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &swapped})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, tr.ID)
+		require.Len(t, after, 2)
+		assert.Equal(t, string(AgentRoleReadOnly), after[0].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[0].AgentRoleSource)
+		assert.Equal(t, string(AgentRoleFull), after[1].AgentRole)
+		assert.Equal(t, AgentRoleSourceLadder, after[1].AgentRoleSource)
+		assert.Equal(t, 0, len(countAudits(t, tr.ID))-beforeAudits)
+	})
+
+	// RQ4-3b: Index shift [message, dispatch(empty)] -> [dispatch] keeps empty role
+	// empty (never takes create branch for non-empty prev list) with 0 audits.
+	t.Run("rq4_3_index_shift_keeps_empty_role_empty_zero_audits", func(t *testing.T) {
+		msgRaw, err := json.Marshal(map[string]any{"agentName": "someone", "message": "hi"})
+		require.NoError(t, err)
+		emptyRaw, err := json.Marshal(DispatchAgentEventPayload{
+			Template:    "developer",
+			Task:        "legacy-empty",
+			GithubToken: DispatchAgentGitHubTokenUserPreferred,
+		})
+		require.NoError(t, err)
+		trRow := &store.Trigger{
+			ID:         uuid.NewString(),
+			ProjectID:  f.proj.ID,
+			Name:       "reg-rq43-shift",
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   f.endpoint.ID,
+			MatchTypes: []string{"webhook.received"},
+			Actions: []store.TriggerAction{
+				{Type: store.TriggerActionMessage, Payload: string(msgRaw)},
+				{Type: store.TriggerActionDispatchAgent, Payload: string(emptyRaw)},
+			},
+			SubjectMode: store.TriggerSubjectModeNew,
+			Status:      store.TriggerStatusActive,
+			CreatedBy:   f.creator.ID,
+			CreatedAt:   time.Now().UTC(),
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+				InitiatorPrincipalID:    f.creator.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+				AttributionVersion:      1,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, trRow))
+
+		only := []TriggerActionSpec{{
+			Type:        store.TriggerActionDispatchAgent,
+			Template:    "developer",
+			Task:        "legacy-empty",
+			GithubToken: DispatchAgentGitHubTokenUserPreferred,
+		}}
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+trRow.ID, UpdateTriggerRequest{Actions: &only})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, trRow.ID)
+		require.Len(t, after, 1)
+		assert.Equal(t, "", after[0].AgentRole)
+		assert.Equal(t, "", after[0].AgentRoleSource)
+		assert.Empty(t, countAudits(t, trRow.ID))
+	})
+
+	// RQ4-3c: Reorder with a changed defaulted role and no explicit roles is refused
+	// with 400 invalid_rule {category: agent_role_pairing}.
+	t.Run("rq4_3_reorder_with_changed_defaulted_role_refused_400", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, map[string]any{
+			"name":   "reg-rq43-refuse",
+			"source": map[string]any{"kind": store.TriggerSourceKindWebhook, "id": f.endpoint.ID},
+			"match":  map[string]any{"types": []string{"webhook.received"}},
+			"actions": []map[string]any{
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "a-ladder", "githubToken": DispatchAgentGitHubTokenUserPreferred},
+				{"type": store.TriggerActionDispatchAgent, "template": "developer", "task": "b-inst", "githubToken": DispatchAgentGitHubTokenInstallation},
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		before := readAllPayloads(t, tr.ID)
+		require.Len(t, before, 2)
+
+		// Reorder [A, B] -> [B, A] while clearing agentRole on B (no explicit role).
+		badReorder := []TriggerActionSpec{
+			{Type: store.TriggerActionDispatchAgent, Template: "developer", Task: "b-inst", GithubToken: DispatchAgentGitHubTokenInstallation, AgentRole: ""},
+			specFromPayload(before[0]),
+		}
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{Actions: &badReorder})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		var apiErr struct {
+			Error struct {
+				Code    string         `json:"code"`
+				Message string         `json:"message"`
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &apiErr))
+		assert.Equal(t, ErrCodeInvalidRule, apiErr.Error.Code)
+		assert.Equal(t, "agent_role_pairing", apiErr.Error.Details["category"])
+		assert.Equal(t, "set agentRole explicitly on each dispatch_agent action, or reorder in a separate PATCH", apiErr.Error.Message)
+		assert.Empty(t, countAudits(t, tr.ID))
+	})
+
+	// RQ4-3d: Duplicate identical actions survive shift/reorder verbatim with 0 audits.
+	t.Run("rq4_3_duplicate_identical_actions_verbatim", func(t *testing.T) {
+		msgRaw, err := json.Marshal(map[string]any{"agentName": "someone", "message": "hi"})
+		require.NoError(t, err)
+		dupRaw, err := json.Marshal(DispatchAgentEventPayload{
+			Template:        "developer",
+			Task:            "dup",
+			GithubToken:     DispatchAgentGitHubTokenUserPreferred,
+			AgentRole:       string(AgentRoleFull),
+			AgentRoleSource: AgentRoleSourceLadder,
+		})
+		require.NoError(t, err)
+		trRow := &store.Trigger{
+			ID:         uuid.NewString(),
+			ProjectID:  f.proj.ID,
+			Name:       "reg-rq43-dups",
+			SourceKind: store.TriggerSourceKindWebhook,
+			SourceID:   f.endpoint.ID,
+			MatchTypes: []string{"webhook.received"},
+			Actions: []store.TriggerAction{
+				{Type: store.TriggerActionMessage, Payload: string(msgRaw)},
+				{Type: store.TriggerActionDispatchAgent, Payload: string(dupRaw)},
+				{Type: store.TriggerActionDispatchAgent, Payload: string(dupRaw)},
+			},
+			SubjectMode: store.TriggerSubjectModeNew,
+			Status:      store.TriggerStatusActive,
+			CreatedBy:   f.creator.ID,
+			CreatedAt:   time.Now().UTC(),
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+				InitiatorPrincipalID:    f.creator.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+				AttributionVersion:      1,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, trRow))
+		before := readAllPayloads(t, trRow.ID)
+		require.Len(t, before, 2)
+
+		// Drop leading message action so both identical dispatch actions shift index.
+		shifted := []TriggerActionSpec{specFromPayload(before[0]), specFromPayload(before[1])}
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+trRow.ID, UpdateTriggerRequest{Actions: &shifted})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		after := readAllPayloads(t, trRow.ID)
+		require.Len(t, after, 2)
+		assert.Equal(t, before[0].AgentRole, after[0].AgentRole)
+		assert.Equal(t, before[0].AgentRoleSource, after[0].AgentRoleSource)
+		assert.Equal(t, before[1].AgentRole, after[1].AgentRole)
+		assert.Equal(t, before[1].AgentRoleSource, after[1].AgentRoleSource)
+		assert.Empty(t, countAudits(t, trRow.ID))
+	})
+
+	// RQ4-4: Legacy noAuth row with source "" (and noAuth with source "explicit")
+	// survive match-only PATCH and resume unchanged with 0 audits.
+	t.Run("rq4_4_legacy_noauth_empty_and_explicit_source_unchanged", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			role   string
+			source string
+		}{
+			{name: "legacy_empty_source", role: "", source: ""},
+			{name: "explicit_source", role: string(AgentRoleNone), source: AgentRoleSourceExplicit},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				raw, err := json.Marshal(DispatchAgentEventPayload{
+					Template:        "developer",
+					Task:            "na",
+					GithubToken:     DispatchAgentGitHubTokenUserPreferred,
+					NoAuth:          true,
+					AgentRole:       tc.role,
+					AgentRoleSource: tc.source,
+				})
+				require.NoError(t, err)
+				trRow := &store.Trigger{
+					ID:          uuid.NewString(),
+					ProjectID:   f.proj.ID,
+					Name:        "reg-rq44-" + tc.name,
+					SourceKind:  store.TriggerSourceKindWebhook,
+					SourceID:    f.endpoint.ID,
+					MatchTypes:  []string{"webhook.received"},
+					Actions:     []store.TriggerAction{{Type: store.TriggerActionDispatchAgent, Payload: string(raw)}},
+					SubjectMode: store.TriggerSubjectModeNew,
+					Status:      store.TriggerStatusActive,
+					CreatedBy:   f.creator.ID,
+					CreatedAt:   time.Now().UTC(),
+					InitiatorAttribution: store.InitiatorAttribution{
+						InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+						InitiatorPrincipalID:    f.creator.ID,
+						InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+						AttributionVersion:      1,
+						AuthorizationRevision:   1,
+					},
+					AuthorityCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+				}
+				require.NoError(t, f.store.CreateTrigger(ctx, trRow))
+
+				mt := []string{"webhook.received", "webhook.other"}
+				rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+trRow.ID, UpdateTriggerRequest{Match: &TriggerMatchPatchSpec{Types: &mt}})
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				recP := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath+"/"+trRow.ID+"/pause", nil)
+				require.Equal(t, http.StatusOK, recP.Code, recP.Body.String())
+				recR := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath+"/"+trRow.ID+"/resume", nil)
+				require.Equal(t, http.StatusOK, recR.Code, recR.Body.String())
+
+				afterRole, afterSource := readStored(t, trRow.ID)
+				assert.Equal(t, tc.role, afterRole)
+				assert.Equal(t, tc.source, afterSource)
+				assert.Empty(t, countAudits(t, trRow.ID))
+			})
+		}
+	})
+
+	// O4-4a: Token switch on an explicit role keeps the explicit role unchanged with 0 audits.
+	t.Run("o4_4_token_switch_on_explicit_role_unchanged", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, CreateTriggerRequest{
+			Name:   "reg-o44-explicit-switch",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindGitHub},
+			Match:  &TriggerMatchSpec{Types: []string{"github.pull_request.opened"}},
+			Action: TriggerActionSpec{
+				Type:        store.TriggerActionDispatchAgent,
+				Template:    "developer",
+				Task:        "triage",
+				GithubToken: DispatchAgentGitHubTokenInstallation,
+				AgentRole:   string(AgentRoleReadOnly),
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{
+			Action: &TriggerActionSpec{
+				Type:        store.TriggerActionDispatchAgent,
+				Template:    "developer",
+				Task:        "triage",
+				GithubToken: DispatchAgentGitHubTokenUserPreferred,
+				AgentRole:   string(AgentRoleReadOnly),
+			},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		afterRole, afterSource := readStored(t, tr.ID)
+		assert.Equal(t, string(AgentRoleReadOnly), afterRole)
+		assert.Equal(t, AgentRoleSourceExplicit, afterSource)
+		assert.Empty(t, countAudits(t, tr.ID))
+	})
+
+	// O4-4b: Token switch on a pre-PR empty-role row resolves concretely with cause token_change (1 audit).
+	t.Run("o4_4_token_switch_on_empty_role_resolves_with_audit", func(t *testing.T) {
+		raw, err := json.Marshal(DispatchAgentEventPayload{
+			Template:    "developer",
+			Task:        "empty-switch",
+			GithubToken: DispatchAgentGitHubTokenUserPreferred,
+		})
+		require.NoError(t, err)
+		trRow := &store.Trigger{
+			ID:          uuid.NewString(),
+			ProjectID:   f.proj.ID,
+			Name:        "reg-o44-empty-switch",
+			SourceKind:  store.TriggerSourceKindGitHub,
+			MatchTypes:  []string{"github.pull_request.opened"},
+			Actions:     []store.TriggerAction{{Type: store.TriggerActionDispatchAgent, Payload: string(raw)}},
+			SubjectMode: store.TriggerSubjectModeNew,
+			Status:      store.TriggerStatusActive,
+			CreatedBy:   f.creator.ID,
+			CreatedAt:   time.Now().UTC(),
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind:  store.DelegationPrincipalUser,
+				InitiatorPrincipalID:    f.creator.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindSession,
+				AttributionVersion:      1,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, trRow))
+
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+trRow.ID, UpdateTriggerRequest{
+			Action: &TriggerActionSpec{
+				Type:        store.TriggerActionDispatchAgent,
+				Template:    "developer",
+				Task:        "empty-switch",
+				GithubToken: DispatchAgentGitHubTokenInstallation,
+				AgentRole:   "",
+			},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		afterRole, afterSource := readStored(t, trRow.ID)
+		assert.Equal(t, string(AgentRoleBaseline), afterRole)
+		assert.Equal(t, AgentRoleSourceInstallationDefault, afterSource)
+		audits := countAudits(t, trRow.ID)
+		require.Len(t, audits, 1)
+		var sum map[string]any
+		require.NoError(t, json.Unmarshal([]byte(audits[0].AfterSummary), &sum))
+		assert.Equal(t, string(dispatchRoleCauseTokenChange), sum["cause"])
+		assert.Equal(t, "", sum["agent_role_before"])
+		assert.Equal(t, string(AgentRoleBaseline), sum["agent_role_after"])
+	})
+
+	// O4-4c: Create (POST) is an allowed initial-resolution cause (0 change audits).
+	t.Run("o4_4_create_stores_initial_role_zero_change_audits", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, CreateTriggerRequest{
+			Name:   "reg-o44-create",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindGitHub},
+			Match:  &TriggerMatchSpec{Types: []string{"github.pull_request.opened"}},
+			Action: TriggerActionSpec{
+				Type:     store.TriggerActionDispatchAgent,
+				Template: "developer",
+				Task:     "triage",
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+		role, source := readStored(t, tr.ID)
+		assert.Equal(t, string(AgentRoleBaseline), role)
+		assert.Equal(t, AgentRoleSourceInstallationDefault, source)
+		assert.Empty(t, countAudits(t, tr.ID))
+	})
+
+	// O4-4d: Backfill rerun is idempotent (0 updated, 0 role-change audits).
+	t.Run("o4_4_backfill_rerun_idempotent_zero_audits", func(t *testing.T) {
+		_, err := f.srv.BackfillInstallationTriggerAgentRoles(ctx)
+		require.NoError(t, err)
+		beforeAudits := len(countAudits(t, ghRule.ID))
+		res, err := f.srv.BackfillInstallationTriggerAgentRoles(ctx)
+		require.NoError(t, err)
+		assert.Empty(t, res.Updated, "second backfill run must be idempotent")
+		assert.Equal(t, beforeAudits, len(countAudits(t, ghRule.ID)))
+	})
+
+	// O4-2: Combined token switch + explicit clear in one PATCH records cause=clear
+	// from nextDispatchRole (one source of truth, not re-derived token_change).
+	t.Run("o4_2_combined_token_switch_and_clear_records_clear_cause", func(t *testing.T) {
+		rec := f.doTrigger(t, f.creatorAuthCtx(), http.MethodPost, basePath, CreateTriggerRequest{
+			Name:   "reg-o42-switch-clear",
+			Source: TriggerSourceSpec{Kind: store.TriggerSourceKindGitHub},
+			Match:  &TriggerMatchSpec{Types: []string{"github.pull_request.opened"}},
+			Action: TriggerActionSpec{
+				Type:        store.TriggerActionDispatchAgent,
+				Template:    "developer",
+				Task:        "triage",
+				GithubToken: DispatchAgentGitHubTokenInstallation,
+				AgentRole:   string(AgentRoleReadOnly),
+			},
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var tr TriggerResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tr))
+
+		rec = f.doTrigger(t, f.creatorAuthCtx(), http.MethodPatch, basePath+"/"+tr.ID, UpdateTriggerRequest{
+			Action: &TriggerActionSpec{
+				Type:        store.TriggerActionDispatchAgent,
+				Template:    "developer",
+				Task:        "triage",
+				GithubToken: DispatchAgentGitHubTokenUserPreferred,
+				AgentRole:   "",
+			},
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		afterRole, afterSource := readStored(t, tr.ID)
+		assert.Equal(t, string(AgentRoleFull), afterRole)
+		assert.Equal(t, AgentRoleSourceLadder, afterSource)
+		audits := countAudits(t, tr.ID)
+		require.Len(t, audits, 1)
+		var sum map[string]any
+		require.NoError(t, json.Unmarshal([]byte(audits[0].AfterSummary), &sum))
+		assert.Equal(t, string(dispatchRoleCauseClear), sum["cause"])
+	})
+}
+
+// TestInstallationAgentDefaultRole_PairDispatchActionsNegativeControl proves
+// structurally that BOTH authorizeTriggerActionSpecs (handlers_triggers.go) and
+// emitTriggerAgentRoleChangeAudits (action_dispatch_agent.go) call
+// pairDispatchActions and neither indexes prevActions/oldActions directly (RQ4-3).
+func TestInstallationAgentDefaultRole_PairDispatchActionsNegativeControl(t *testing.T) {
+	checkFunc := func(t *testing.T, filePath, funcName, forbiddenIndexedIdent string) {
+		t.Helper()
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, filePath, nil, 0)
+		require.NoError(t, err)
+		var target *ast.FuncDecl
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == funcName {
+				target = fn
+				break
+			}
+		}
+		require.NotNil(t, target, "function %s not found in %s", funcName, filePath)
+
+		calledPair := false
+		ast.Inspect(target.Body, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.CallExpr:
+				if id, ok := node.Fun.(*ast.Ident); ok && id.Name == "pairDispatchActions" {
+					calledPair = true
+				}
+			case *ast.IndexExpr:
+				if id, ok := node.X.(*ast.Ident); ok && id.Name == forbiddenIndexedIdent {
+					t.Errorf("%s in %s directly indexes %s (raw array-index pairing forbidden by RQ4-3)", funcName, filePath, forbiddenIndexedIdent)
+				}
+			}
+			return true
+		})
+		assert.True(t, calledPair, "%s in %s must call pairDispatchActions", funcName, filePath)
+	}
+
+	checkFunc(t, "handlers_triggers.go", "authorizeTriggerActionSpecs", "prevActions")
+	checkFunc(t, "action_dispatch_agent.go", "emitTriggerAgentRoleChangeAudits", "oldActions")
 }

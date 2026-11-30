@@ -131,3 +131,78 @@ func (s *Server) otherFn(p *DispatchAgentEventPayload, cfg *AgentAppliedConfig) 
 		t.Fatalf("expected clean pass, got findings=%v stale=%v", findings, stale)
 	}
 }
+
+func TestCheckDispatchRole_CatchesEmbeddedWrapperAndWholeStructAssign(t *testing.T) {
+	const src = `package synthetic
+
+type DispatchAgentEventPayload struct {
+	AgentRole       string
+	AgentRoleSource string
+	Task            string
+}
+
+type wrapper struct {
+	DispatchAgentEventPayload
+}
+
+type Server struct{}
+
+func (s *Server) nextDispatchRole(p *DispatchAgentEventPayload) {
+	p.AgentRole = "baseline"
+}
+
+func (s *Server) embeddedWrite(w *wrapper) {
+	w.AgentRole = "full"
+}
+
+func (s *Server) wholeStructCopy(p, other *DispatchAgentEventPayload) {
+	*p = *other
+}
+
+func (s *Server) wholeStructZeroLit(p *DispatchAgentEventPayload) {
+	*p = DispatchAgentEventPayload{Task: p.Task}
+}
+`
+	allow := dispatchRoleAllowLists{
+		writeAllowed: map[string]map[string]bool{
+			"action_dispatch_agent.go": {"(*Server).nextDispatchRole": true},
+		},
+	}
+	findings, stale := checkSynthetic(t, "action_dispatch_agent.go", src, allow, true)
+	if len(stale) != 0 {
+		t.Fatalf("unexpected stale entries: %v", stale)
+	}
+	if len(findings) != 3 {
+		t.Fatalf("expected 3 findings (embedded + 2 whole-struct), got %d: %v", len(findings), findings)
+	}
+}
+
+func TestCheckDispatchRole_LiteralAllowListScopedToKey(t *testing.T) {
+	const src = `package synthetic
+
+type DispatchAgentEventPayload struct {
+	AgentRole       string
+	AgentRoleSource string
+}
+
+type Server struct{}
+
+func (s *Server) authorizeInput() DispatchAgentEventPayload {
+	return DispatchAgentEventPayload{AgentRole: "baseline", AgentRoleSource: "explicit"}
+}
+`
+	allow := dispatchRoleAllowLists{
+		literalAllowed: map[string]map[string]map[string]bool{
+			"trigger_authz.go": {
+				"(*Server).authorizeInput": {"AgentRole": true},
+			},
+		},
+	}
+	findings, stale := checkSynthetic(t, "trigger_authz.go", src, allow, true)
+	if len(stale) != 0 {
+		t.Fatalf("unexpected stale entries: %v", stale)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("expected 1 finding for disallowed AgentRoleSource literal key, got %d: %v", len(findings), findings)
+	}
+}

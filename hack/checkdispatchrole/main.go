@@ -52,11 +52,13 @@ const hubPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub"
 
 type dispatchRoleAllowLists struct {
 	// writeAllowed lists (relFile -> declKey) permitted to assign or take the
-	// address of DispatchAgentEventPayload.AgentRole or .AgentRoleSource.
+	// address of DispatchAgentEventPayload.AgentRole or .AgentRoleSource (or
+	// assign a whole DispatchAgentEventPayload value).
 	writeAllowed map[string]map[string]bool
-	// literalAllowed lists (relFile -> declKey) permitted to construct a
-	// DispatchAgentEventPayload composite literal setting AgentRole/AgentRoleSource.
-	literalAllowed map[string]map[string]bool
+	// literalAllowed lists (relFile -> declKey -> fieldName) permitted to
+	// construct a DispatchAgentEventPayload composite literal setting that
+	// specific guarded field.
+	literalAllowed map[string]map[string]map[string]bool
 }
 
 func defaultDispatchRoleAllowLists() dispatchRoleAllowLists {
@@ -65,8 +67,10 @@ func defaultDispatchRoleAllowLists() dispatchRoleAllowLists {
 			"action_dispatch_agent.go":              {"(*Server).nextDispatchRole": true},
 			"trigger_installation_role_backfill.go": {"(*Server).BackfillInstallationTriggerAgentRoles": true},
 		},
-		literalAllowed: map[string]map[string]bool{
-			"trigger_authz.go": {"(*Server).authorizeTriggerDispatchAgentAuthoring": true},
+		literalAllowed: map[string]map[string]map[string]bool{
+			"trigger_authz.go": {
+				"(*Server).authorizeTriggerDispatchAgentAuthoring": {"AgentRole": true},
+			},
 		},
 	}
 }
@@ -205,6 +209,16 @@ func isDispatchPayloadType(t, target types.Type) bool {
 	return types.Identical(t, target) || types.Identical(t.Underlying(), target.Underlying())
 }
 
+func isDispatchPayloadValueType(t, target types.Type) bool {
+	if t == nil || target == nil {
+		return false
+	}
+	if _, ok := t.(*types.Pointer); ok {
+		return false
+	}
+	return types.Identical(t, target) || types.Identical(t.Underlying(), target.Underlying())
+}
+
 func isGuardedField(name string) bool {
 	return name == "AgentRole" || name == "AgentRoleSource"
 }
@@ -274,10 +288,12 @@ func analyzePackages(
 			}
 		}
 		for file, decls := range allow.literalAllowed {
-			for d := range decls {
-				key := file + "::" + d
-				if !matchedLiteral[key] {
-					stale = append(stale, fmt.Sprintf("literalAllowed %s (%s) matched no guarded literal", file, d))
+			for d, fields := range decls {
+				for field := range fields {
+					key := file + "::" + d + "::" + field
+					if !matchedLiteral[key] {
+						stale = append(stale, fmt.Sprintf("literalAllowed %s (%s.%s) matched no guarded literal", file, d, field))
+					}
 				}
 			}
 		}
@@ -297,7 +313,7 @@ func inspectDecl(
 	findings *[]finding,
 ) {
 	isWriteAllowed := allow.writeAllowed[fileName][declKey]
-	isLiteralAllowed := allow.literalAllowed[fileName][declKey]
+	allowedLiteralFields := allow.literalAllowed[fileName][declKey]
 
 	recordWrite := func(pos token.Pos, field string) {
 		if isWriteAllowed {
@@ -312,9 +328,10 @@ func inspectDecl(
 	}
 
 	recordLiteral := func(pos token.Pos, field string) {
-		if isLiteralAllowed || isWriteAllowed {
-			if isLiteralAllowed {
-				matchedLiteral[fileName+"::"+declKey] = true
+		isFieldLiteralAllowed := allowedLiteralFields[field]
+		if isFieldLiteralAllowed || isWriteAllowed {
+			if isFieldLiteralAllowed {
+				matchedLiteral[fileName+"::"+declKey+"::"+field] = true
 			}
 			if isWriteAllowed {
 				matchedWrite[fileName+"::"+declKey] = true
@@ -334,7 +351,21 @@ func inspectDecl(
 			return "", false
 		}
 		if s, ok := info.Selections[sel]; ok && s != nil {
-			if isDispatchPayloadType(s.Recv(), payloadType) {
+			owner := s.Recv()
+			idx := s.Index()
+			if len(idx) > 1 {
+				for _, step := range idx[:len(idx)-1] {
+					if ptr, ok := owner.(*types.Pointer); ok {
+						owner = ptr.Elem()
+					}
+					st, ok := owner.Underlying().(*types.Struct)
+					if !ok || step < 0 || step >= st.NumFields() {
+						return "", false
+					}
+					owner = st.Field(step).Type()
+				}
+			}
+			if isDispatchPayloadType(owner, payloadType) {
 				return sel.Sel.Name, true
 			}
 		}
@@ -347,6 +378,10 @@ func inspectDecl(
 			for _, lhs := range node.Lhs {
 				if field, ok := checkGuardedSelector(lhs); ok {
 					recordWrite(lhs.Pos(), field)
+					continue
+				}
+				if node.Tok == token.ASSIGN && isDispatchPayloadValueType(info.TypeOf(lhs), payloadType) {
+					recordWrite(lhs.Pos(), "<whole-struct>")
 				}
 			}
 		case *ast.UnaryExpr:
@@ -393,6 +428,10 @@ type UnrelatedConfig struct {
 	AgentRoleSource string
 }
 
+type EmbeddedWrapper struct {
+	DispatchAgentEventPayload
+}
+
 type Server struct{}
 
 func (s *Server) nextDispatchRole(p *DispatchAgentEventPayload) {
@@ -400,14 +439,21 @@ func (s *Server) nextDispatchRole(p *DispatchAgentEventPayload) {
 	p.AgentRoleSource = "installation_default"
 }
 
-func (s *Server) rogueWriter(p *DispatchAgentEventPayload) {
+func (s *Server) rogueWriter(p, other *DispatchAgentEventPayload, w *EmbeddedWrapper) {
 	p.AgentRole = "full"
 	p.AgentRoleSource = "explicit"
 	_ = &p.AgentRole
+	w.AgentRole = "full"
+	*p = *other
+	*p = DispatchAgentEventPayload{Task: p.Task}
 }
 
 func (s *Server) rogueLiteral() DispatchAgentEventPayload {
 	return DispatchAgentEventPayload{AgentRole: "full"}
+}
+
+func (s *Server) partialLiteralAllowed() DispatchAgentEventPayload {
+	return DispatchAgentEventPayload{AgentRole: "baseline", AgentRoleSource: "explicit"}
 }
 
 func (s *Server) unrelatedWriter(u *UnrelatedConfig) {
@@ -439,6 +485,11 @@ func (s *Server) unrelatedWriter(u *UnrelatedConfig) {
 		writeAllowed: map[string]map[string]bool{
 			"action_dispatch_agent.go": {"(*Server).nextDispatchRole": true},
 		},
+		literalAllowed: map[string]map[string]map[string]bool{
+			"action_dispatch_agent.go": {
+				"(*Server).partialLiteralAllowed": {"AgentRole": true},
+			},
+		},
 	}
 	findings, stale := analyzePackages([]checkedPackage{{
 		fset:  fset,
@@ -449,8 +500,8 @@ func (s *Server) unrelatedWriter(u *UnrelatedConfig) {
 	if len(stale) != 0 {
 		return fmt.Errorf("unexpected stale entries: %v", stale)
 	}
-	if len(findings) != 4 {
-		return fmt.Errorf("expected 4 planted findings (2 writes + 1 addr-of + 1 literal), got %d: %v", len(findings), findings)
+	if len(findings) != 8 {
+		return fmt.Errorf("expected 8 planted findings (2 writes + 1 addr-of + 1 embedded + 2 whole-struct + 1 rogue literal + 1 disallowed literal key), got %d: %v", len(findings), findings)
 	}
 	for _, f := range findings {
 		if f.declKey == "(*Server).unrelatedWriter" || f.declKey == "(*Server).nextDispatchRole" {
