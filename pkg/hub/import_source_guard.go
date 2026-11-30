@@ -16,19 +16,26 @@ package hub
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 )
 
 // Limits of one hosted server-side non-GitHub import source fetch (allowlisted
@@ -72,6 +79,11 @@ var importDownloadOverride config.RemoteDownloadFunc
 // is nil. It exists for pkg/hub tests; production code never sets it.
 var importGitHubClientOverride *githubfetch.Client
 
+// sharedGitLabCooldown is the process-wide GitLab rate-limit cooldown tracker
+// (kept separate from GitHub's cooldown so anonymous GitLab rate limits never
+// throttle GitHub fetches).
+var sharedGitLabCooldown = scmfetch.NewCooldown(nil)
+
 // checkImportSource returns the URI to fetch for sourceURL, or an error
 // (wrapping config.ErrImportSourceNotAllowed, without the URL) when a hosted
 // Hub may not fetch it.
@@ -81,7 +93,9 @@ func (s *Server) checkImportSource(sourceURL string) (string, error) {
 	if s.workstation {
 		return sourceURL, nil
 	}
-	return config.CheckHubImportSource(sourceURL, s.config.AllowedImportSources)
+	return config.CheckHubImportSourceWithOptions(sourceURL, s.config.AllowedImportSources, config.ImportSourcePolicyOptions{
+		MultiProviderSCM: s.experimentEnabled(experiments.SCMMultiProvider),
+	})
 }
 
 // refuseImportSource writes a 400 invalid_request answer and returns true when
@@ -100,10 +114,10 @@ func (s *Server) refuseImportSource(w http.ResponseWriter, sourceURL string) boo
 	return true
 }
 
-// importFetchError carries a classified githubfetch failure with a caller-safe
+// importFetchError carries a classified scmfetch failure with a caller-safe
 // fixed message and optional Retry-After duration for 429 responses.
 type importFetchError struct {
-	Kind       githubfetch.Kind
+	Kind       scmfetch.Kind
 	RetryAfter time.Duration
 	Message    string
 	wrapped    error
@@ -112,76 +126,90 @@ type importFetchError struct {
 func (e *importFetchError) Error() string { return e.Message }
 func (e *importFetchError) Unwrap() error { return e.wrapped }
 
-// mapGitHubImportError maps a githubfetch error into a caller-safe fixed
-// message. Raw error details, tokens, and redirect URLs stay in server logs.
-func mapGitHubImportError(err error) error {
-	var ghe *githubfetch.Error
-	if !errors.As(err, &ghe) {
+// mapSCMImportError maps an scmfetch error (from GitHub, GitLab, or an
+// unregistered SCM provider) into a caller-safe fixed message. Raw error
+// details, tokens, and redirect URLs stay in server logs.
+func mapSCMImportError(err error, defaultProvider scm.Provider) error {
+	var scme *scmfetch.Error
+	hasSCME := errors.As(err, &scme)
+	provider := defaultProvider
+	if hasSCME && scme.Provider.Valid() {
+		provider = scme.Provider
+	}
+	name := provider.DisplayName()
+
+	if !hasSCME {
 		return &importFetchError{
-			Kind:    githubfetch.KindUnreachable,
-			Message: "could not download the GitHub source",
+			Kind:    scmfetch.KindUnreachable,
+			Message: fmt.Sprintf("could not download the %s source", name),
 		}
 	}
-	switch ghe.Kind {
-	case githubfetch.KindNotFound:
-		msg := "GitHub repository, ref, or folder was not found, or is private and no repository credential is configured"
-		if ghe.CredKind != githubfetch.CredAnonymous {
-			msg = "GitHub repository, ref, or folder was not found, or the configured repository credential cannot read it"
+	switch scme.Kind {
+	case scmfetch.KindNotFound:
+		msg := fmt.Sprintf("%s repository, ref, or folder was not found, or is private and no repository credential is configured", name)
+		if scme.CredKind != scmfetch.CredAnonymous {
+			msg = fmt.Sprintf("%s repository, ref, or folder was not found, or the configured repository credential cannot read it", name)
 		}
-		if ghe.Hint != "" {
-			msg += " (" + ghe.Hint + ")"
+		if scme.Hint != "" {
+			msg += " (" + scme.Hint + ")"
 		}
-		return &importFetchError{Kind: ghe.Kind, Message: msg}
-	case githubfetch.KindAuthRejected:
-		msg := "GitHub rejected the configured repository credential (it may be invalid or expired)"
-		if ghe.Hint != "" {
-			msg += " (" + ghe.Hint + ")"
+		return &importFetchError{Kind: scme.Kind, Message: msg}
+	case scmfetch.KindAuthRejected:
+		msg := fmt.Sprintf("%s rejected the configured repository credential (it may be invalid or expired)", name)
+		if scme.Hint != "" {
+			msg += " (" + scme.Hint + ")"
 		}
-		return &importFetchError{Kind: ghe.Kind, Message: msg}
-	case githubfetch.KindForbidden:
-		msg := "GitHub denied access to the repository"
-		if ghe.Hint != "" {
-			msg += " (" + ghe.Hint + ")"
+		return &importFetchError{Kind: scme.Kind, Message: msg}
+	case scmfetch.KindForbidden:
+		msg := fmt.Sprintf("%s denied access to the repository", name)
+		if scme.Hint != "" {
+			msg += " (" + scme.Hint + ")"
 		}
-		return &importFetchError{Kind: ghe.Kind, Message: msg}
-	case githubfetch.KindRateLimited:
+		return &importFetchError{Kind: scme.Kind, Message: msg}
+	case scmfetch.KindRateLimited:
 		return &importFetchError{
-			Kind:       ghe.Kind,
-			RetryAfter: ghe.RetryAfter,
-			Message:    "GitHub rate limit exceeded; retry later",
+			Kind:       scme.Kind,
+			RetryAfter: scme.RetryAfter,
+			Message:    fmt.Sprintf("%s rate limit exceeded; retry later", name),
 		}
-	case githubfetch.KindTooLarge:
+	case scmfetch.KindTooLarge:
 		return &importFetchError{
-			Kind:    ghe.Kind,
-			Message: "GitHub source exceeds the size or file count limit",
+			Kind:    scme.Kind,
+			Message: fmt.Sprintf("%s source exceeds the size or file count limit", name),
 			wrapped: config.ErrRemoteFetchLimit,
 		}
-	case githubfetch.KindTimeout:
+	case scmfetch.KindTimeout:
 		return &importFetchError{
-			Kind:    ghe.Kind,
-			Message: "timed out downloading the GitHub source",
+			Kind:    scme.Kind,
+			Message: fmt.Sprintf("timed out downloading the %s source", name),
 			wrapped: config.ErrRemoteDownloadTimeout,
 		}
-	case githubfetch.KindUnsupportedContent:
+	case scmfetch.KindUnsupportedContent:
 		return &importFetchError{
-			Kind:    ghe.Kind,
-			Message: "GitHub source contains unsupported content",
+			Kind:    scme.Kind,
+			Message: fmt.Sprintf("%s source contains unsupported content", name),
 		}
-	case githubfetch.KindUpstream:
+	case scmfetch.KindUpstream:
 		return &importFetchError{
-			Kind:    ghe.Kind,
-			Message: "GitHub returned an invalid or inconsistent archive",
+			Kind:    scme.Kind,
+			Message: fmt.Sprintf("%s returned an invalid or inconsistent archive", name),
 		}
-	case githubfetch.KindInvalidSource:
-		msg := "invalid GitHub source URL"
-		if ghe.Hint == "source URL must not include a username or password" {
-			msg = ghe.Hint
+	case scmfetch.KindInvalidSource:
+		if errors.Is(err, scmfetch.ErrProviderNotRegistered) {
+			return &importFetchError{
+				Kind:    scme.Kind,
+				Message: fmt.Sprintf("%s source imports are not yet supported", name),
+			}
 		}
-		return &importFetchError{Kind: ghe.Kind, Message: msg}
+		msg := fmt.Sprintf("invalid %s source URL", name)
+		if scme.Hint == "source URL must not include a username or password" {
+			msg = scme.Hint
+		}
+		return &importFetchError{Kind: scme.Kind, Message: msg}
 	default:
 		return &importFetchError{
-			Kind:    ghe.Kind,
-			Message: "could not download the GitHub source",
+			Kind:    scme.Kind,
+			Message: fmt.Sprintf("could not download the %s source", name),
 		}
 	}
 }
@@ -253,8 +281,8 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 		}
 	}
 
-	if config.DetectRemoteType(fetchURI) == config.RemoteTypeGitHub {
-		return s.fetchGitHubForImport(ctx, scope, scopeID, fetchURI)
+	if s.isSCMImportURL(fetchURI) {
+		return s.fetchSCMForImport(ctx, scope, scopeID, fetchURI)
 	}
 
 	if s.workstation {
@@ -283,12 +311,35 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 	return res, err
 }
 
-func (s *Server) fetchGitHubForImport(ctx context.Context, scope, scopeID, fetchURI string) (*config.RemoteFetchResult, error) {
-	src, err := githubfetch.ParseURL(fetchURI)
-	if err != nil {
-		return nil, mapGitHubImportError(err)
+// isSCMImportURL reports whether fetchURI should dispatch through
+// fetchSCMForImport (scmfetch.Registry + scmCredential). With scm.multi_provider
+// disabled, only non-archive GitHub URLs match (identical to main). With
+// scm.multi_provider enabled, non-archive GitLab URLs and all Azure DevOps /
+// Bitbucket web URLs also route here (ADO/Bitbucket have no fetcher yet in P1
+// and fail cleanly with a typed KindInvalidSource error instead of falling back
+// to generic archive fetch).
+func (s *Server) isSCMImportURL(fetchURI string) bool {
+	if config.DetectRemoteType(fetchURI) == config.RemoteTypeGitHub {
+		return true
 	}
+	if !s.experimentEnabled(experiments.SCMMultiProvider) {
+		return false
+	}
+	u, err := url.Parse(fetchURI)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" {
+		return false
+	}
+	provider, ok := config.DefaultAllowedSCMWebHost(u.Hostname(), true)
+	if !ok {
+		return false
+	}
+	if (provider == scm.GitHub || provider == scm.GitLab) && config.DetectRemoteType(fetchURI) == config.RemoteTypeArchive {
+		return false
+	}
+	return true
+}
 
+func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI string) (*config.RemoteFetchResult, error) {
 	lim := s.templateReimportLimits()
 	if lim.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -296,33 +347,106 @@ func (s *Server) fetchGitHubForImport(ctx context.Context, scope, scopeID, fetch
 		defer cancel()
 	}
 
-	cred := s.githubCredential(ctx, ghCredRequest{
+	defaultProvider := scm.Provider("")
+	if config.DetectRemoteType(fetchURI) == config.RemoteTypeGitHub {
+		defaultProvider = scm.GitHub
+	}
+
+	reg := s.getImportSCMRegistry(lim)
+	fetcher, src, err := reg.ForURL(fetchURI)
+	if err != nil {
+		// Handle legacy *.visualstudio.com ADO URLs (which are not in
+		// HostTable.LookupWebHost) as an unregistered Azure DevOps provider so
+		// callers get the same clean typed error as dev.azure.com.
+		if errors.Is(err, scmfetch.ErrUnknownHost) {
+			if u, uerr := url.Parse(fetchURI); uerr == nil {
+				if provider, ok := config.DefaultAllowedSCMWebHost(u.Hostname(), s.experimentEnabled(experiments.SCMMultiProvider)); ok {
+					err = &scmfetch.Error{
+						Kind:     scmfetch.KindInvalidSource,
+						Provider: provider,
+						Hint:     "SCM provider is not registered",
+						Err:      scmfetch.ErrProviderNotRegistered,
+					}
+				}
+			}
+		}
+		return nil, mapSCMImportError(err, defaultProvider)
+	}
+
+	cred := s.scmCredential(ctx, scmCredRequest{
+		Repo:    src.Repo,
 		Scope:   scope,
 		ScopeID: scopeID,
-		Owner:   src.Owner,
-		Repo:    src.Repo,
 	})
 
-	client := s.getImportGitHubClient(lim)
-	res, err := config.FetchRemoteTemplateWithResult(ctx, fetchURI, config.FetchOptions{
-		GitHubCredential: cred,
-		GitHubClient:     client,
-		GitHubLimits:     &lim,
-		PrivateCacheDir:  true,
-	})
+	stagingDir, err := createSCMImportStagingDir(fetchURI)
 	if err != nil {
+		if s.resourceLog != nil {
+			s.resourceLog.Warn("SCM import failed to create staging directory",
+				"provider", src.Repo.Provider, "repo", src.Repo.Canonical(), "error", err)
+		}
+		return nil, mapSCMImportError(err, src.Repo.Provider)
+	}
+	root, err := os.OpenRoot(stagingDir)
+	if err != nil {
+		_ = os.RemoveAll(stagingDir)
+		if s.resourceLog != nil {
+			s.resourceLog.Warn("SCM import failed to open staging directory",
+				"provider", src.Repo.Provider, "repo", src.Repo.Canonical(), "error", err)
+		}
+		return nil, mapSCMImportError(err, src.Repo.Provider)
+	}
+
+	res, fetchErr := fetcher.FetchFolder(ctx, src, cred, root, lim)
+	closeErr := root.Close()
+	if fetchErr != nil {
+		_ = os.RemoveAll(stagingDir)
 		kind := ""
-		var ghe *githubfetch.Error
-		if errors.As(err, &ghe) {
-			kind = string(ghe.Kind)
+		var scme *scmfetch.Error
+		if errors.As(fetchErr, &scme) {
+			kind = string(scme.Kind)
 		}
 		if s.resourceLog != nil {
-			s.resourceLog.Warn("GitHub import fetch failed",
-				"owner", src.Owner, "repo", src.Repo, "kind", kind, "error", err)
+			s.resourceLog.Warn("SCM import fetch failed",
+				"provider", src.Repo.Provider, "repo", src.Repo.Canonical(), "kind", kind, "error", fetchErr)
 		}
-		return nil, mapGitHubImportError(err)
+		return nil, mapSCMImportError(fetchErr, src.Repo.Provider)
 	}
-	return res, nil
+	if closeErr != nil {
+		_ = os.RemoveAll(stagingDir)
+		if s.resourceLog != nil {
+			s.resourceLog.Warn("SCM import failed to close staging directory",
+				"provider", src.Repo.Provider, "repo", src.Repo.Canonical(), "error", closeErr)
+		}
+		return nil, mapSCMImportError(closeErr, src.Repo.Provider)
+	}
+
+	return &config.RemoteFetchResult{
+		Path:   stagingDir,
+		Commit: res.CommitSHA,
+	}, nil
+}
+
+func createSCMImportStagingDir(fetchURI string) (string, error) {
+	globalDir, err := config.GetGlobalDir()
+	if err != nil {
+		return "", fmt.Errorf("failed to get cache directory: %w", err)
+	}
+	cacheDir := filepath.Join(globalDir, "cache", "remote-templates")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		return "", fmt.Errorf("failed to create cache directory: %w", err)
+	}
+	hash := sha256.Sum256([]byte(fetchURI))
+	return os.MkdirTemp(cacheDir, fmt.Sprintf("%x-*", hash[:8]))
+}
+
+func (s *Server) getImportSCMRegistry(lim scmfetch.Limits) *scmfetch.Registry {
+	reg := scmfetch.NewRegistry(nil)
+	reg.Register(githubfetch.NewFetcher(s.getImportGitHubClient(lim)))
+	if s.experimentEnabled(experiments.SCMMultiProvider) {
+		gitlabfetch.Register(reg, s.getImportGitLabClient(lim))
+	}
+	return reg
 }
 
 func (s *Server) getImportGitHubClient(lim githubfetch.Limits) *githubfetch.Client {
@@ -330,6 +454,36 @@ func (s *Server) getImportGitHubClient(lim githubfetch.Limits) *githubfetch.Clie
 		return importGitHubClientOverride
 	}
 	return s.getTemplateGitHubClient(lim)
+}
+
+func (s *Server) gitlabCooldown() *scmfetch.Cooldown {
+	if s.glCooldown != nil {
+		return s.glCooldown
+	}
+	return sharedGitLabCooldown
+}
+
+func (s *Server) getImportGitLabClient(lim scmfetch.Limits) *gitlabfetch.Client {
+	if s.templateGitLabClient != nil {
+		return s.templateGitLabClient
+	}
+	ep := gitlabfetch.DefaultEndpoint()
+	doer := s.newImportGitLabDoer(ep, lim)
+	return gitlabfetch.New(gitlabfetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		Cooldown:   s.gitlabCooldown(),
+		MaxRetries: 2,
+	})
+}
+
+func (s *Server) newImportGitLabDoer(ep gitlabfetch.Endpoint, lim scmfetch.Limits) scmfetch.Doer {
+	network := s.templateReimportNetworkMode()
+	reqTimeout := lim.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = lim.Timeout
+	}
+	return scmfetch.NewDoer(ep.AllowedHosts(), network, lim.MaxDownload, reqTimeout, s.resourceLog)
 }
 
 // errImportGCSFetchFailed is the caller-facing error for a failed Cloud

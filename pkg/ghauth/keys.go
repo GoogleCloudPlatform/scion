@@ -13,12 +13,13 @@
 // limitations under the License.
 
 // Package ghauth holds the naming convention for GitHub credentials stored
-// as project secrets. Skill resolution and remote template and harness-config
-// imports both look credentials up by these names, so they share this one
-// implementation.
+// as project secrets. It is a thin GitHub alias over pkg/scmauth.
 package ghauth
 
-import "strings"
+import (
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
+)
 
 // DefaultKey is the generic GitHub credential name, used when no
 // repo-specific or owner-level credential is set.
@@ -28,10 +29,7 @@ const DefaultKey = "GITHUB_TOKEN"
 // hyphens and dots with underscores, producing a valid env-var-style key
 // segment.
 func NormalizeName(name string) string {
-	s := strings.ToUpper(name)
-	s = strings.ReplaceAll(s, "-", "_")
-	s = strings.ReplaceAll(s, ".", "_")
-	return s
+	return scmauth.NormalizeName(name)
 }
 
 // RepoKey returns the repo-specific credential name for owner/repo:
@@ -40,15 +38,16 @@ func NormalizeName(name string) string {
 // "templates"; GitHub repository names cannot end in ".git". A repo named
 // exactly ".git" is kept as is rather than reduced to an empty name.
 func RepoKey(owner, repo string) string {
-	if len(repo) > len(".git") && strings.HasSuffix(strings.ToLower(repo), ".git") {
-		repo = repo[:len(repo)-len(".git")]
-	}
-	return "GH_" + NormalizeName(owner) + "__" + NormalizeName(repo)
+	keys := scmauth.Keys(scm.Repo{
+		Provider: scm.GitHub,
+		Path:     scm.RepoPath{owner, repo},
+	})
+	return keys[0]
 }
 
 // OwnerKey returns the owner-level credential name for owner: GH_{OWNER}.
 func OwnerKey(owner string) string {
-	return "GH_" + NormalizeName(owner)
+	return scmauth.Prefix(scm.GitHub) + scmauth.NormalizeName(owner)
 }
 
 // Lookup returns the first convention credential set for owner/repo: the
@@ -57,10 +56,8 @@ func OwnerKey(owner string) string {
 // name it was found under, or two empty strings when neither is set; it never
 // consults DefaultKey, whose place in the cascade differs between callers.
 func Lookup(owner, repo string, get func(name string) string) (value, name string) {
-	for _, key := range []string{RepoKey(owner, repo), OwnerKey(owner)} {
-		if val := get(key); val != "" {
-			return val, key
-		}
-	}
-	return "", ""
+	return scmauth.LookupConvention(scm.Repo{
+		Provider: scm.GitHub,
+		Path:     scm.RepoPath{owner, repo},
+	}, get)
 }

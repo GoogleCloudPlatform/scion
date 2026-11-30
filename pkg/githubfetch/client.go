@@ -33,44 +33,32 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/rootopen"
 )
 
 // Folder materialization strategy names reported in FolderResult.Strategy.
 const (
-	StrategyRaw     = "raw"
-	StrategyTarball = "tarball"
+	StrategyRaw     = scmfetch.StrategyRaw
+	StrategyTarball = scmfetch.StrategyTarball
 )
 
 // RefKind classifies what a ResolvedRef resolved from.
-type RefKind string
+type RefKind = scmfetch.RefKind
 
 const (
-	RefBranch  RefKind = "branch"
-	RefTag     RefKind = "tag"
-	RefSHA     RefKind = "sha"
-	RefDefault RefKind = "default"
+	RefBranch  = scmfetch.RefBranch
+	RefTag     = scmfetch.RefTag
+	RefSHA     = scmfetch.RefSHA
+	RefDefault = scmfetch.RefDefault
 )
 
 // ResolvedRef is the result of Client.ResolveRef.
-type ResolvedRef struct {
-	CommitSHA string
-	Ref       string
-	Kind      RefKind
-	ETag      string
-}
+type ResolvedRef = scmfetch.ResolvedRef
 
 // FolderResult describes a materialized folder returned by Client.FetchFolder.
-type FolderResult struct {
-	CommitSHA string
-	TreeSHA   string
-	Files     int
-	Bytes     int64
-	// Skipped records non-fatal skipped entries. Counts are populated by the
-	// tarball strategy only (the raw strategy leaves Skipped zero).
-	Skipped  SkipCounts
-	Strategy string
-}
+type FolderResult = scmfetch.FolderResult
 
 // Options configures a Client.
 type Options struct {
@@ -137,8 +125,6 @@ func New(opts Options) *Client {
 	}
 }
 
-func nowUTC() time.Time { return time.Now().UTC() }
-
 // Endpoint returns the client's effective Endpoint.
 func (c *Client) Endpoint() Endpoint { return c.endpoint }
 
@@ -153,10 +139,10 @@ func (c *Client) Endpoint() Endpoint { return c.endpoint }
 //     Accept: application/vnd.github.sha.
 func (c *Client) ResolveRef(ctx context.Context, s Source, cred Credential) (ResolvedRef, Source, error) {
 	if s.Owner == "" || s.Repo == "" {
-		return ResolvedRef{}, s, &Error{Kind: KindInvalidSource, Hint: "missing owner or repo"}
+		return ResolvedRef{}, s, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "missing owner or repo"}
 	}
 	if strings.Contains(s.Ref, ":") {
-		return ResolvedRef{}, s, &Error{Kind: KindInvalidSource, Repo: s.RepoSlug(), Hint: "ref must not contain ':'"}
+		return ResolvedRef{}, s, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "ref must not contain ':'"}
 	}
 
 	// Fast path: unambiguous full 40-hex commit SHA requires no network call.
@@ -240,7 +226,7 @@ func (c *Client) ResolveRefConditional(ctx context.Context, s Source, cred Crede
 // revoked credential / missing repo or commit).
 func (c *Client) CheckCommit(ctx context.Context, s Source, commitSHA string, cred Credential) error {
 	if s.Owner == "" || s.Repo == "" || commitSHA == "" {
-		return &Error{Kind: KindInvalidSource, Hint: "missing owner, repo, or commit SHA"}
+		return &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "missing owner, repo, or commit SHA"}
 	}
 	_, _, err := c.resolveCommitSHA(ctx, s, commitSHA, RefSHA, cred, "")
 	return err
@@ -284,7 +270,7 @@ func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential)
 		decErr := json.NewDecoder(io.LimitReader(resp.Body, maxTreeResponseBytes)).Decode(&entries)
 		_ = resp.Body.Close()
 		if decErr != nil {
-			return "", "", "", "", nil, &Error{Kind: KindUpstream, Repo: s.RepoSlug(), Hint: "invalid matching-refs response", err: decErr}
+			return "", "", "", "", nil, &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "invalid matching-refs response", Err: decErr}
 		}
 		bestSegs := 0
 		for _, e := range entries {
@@ -296,7 +282,7 @@ func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential)
 			if len(nameSegs) > len(s.RefAmbiguous) || len(nameSegs) <= bestSegs {
 				continue
 			}
-			if segmentsMatchPrefix(s.RefAmbiguous, nameSegs) {
+			if scmfetch.SegmentsMatchPrefix(s.RefAmbiguous, nameSegs) {
 				bestSegs = len(nameSegs)
 				refName = name
 				sha = e.Object.SHA
@@ -312,23 +298,12 @@ func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential)
 
 	return "", "", "", "", nil, &Error{
 		Kind:     KindNotFound,
+		Provider: scm.GitHub,
 		Status:   http.StatusNotFound,
 		Repo:     s.RepoSlug(),
 		CredKind: cred.Kind,
 		Hint:     cred.Hint,
 	}
-}
-
-func segmentsMatchPrefix(full, prefix []string) bool {
-	if len(prefix) > len(full) {
-		return false
-	}
-	for i := range prefix {
-		if full[i] != prefix[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func (c *Client) fetchDefaultBranch(ctx context.Context, s Source, cred Credential) (string, error) {
@@ -344,10 +319,10 @@ func (c *Client) fetchDefaultBranch(ctx context.Context, s Source, cred Credenti
 		DefaultBranch string `json:"default_branch"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
-		return "", &Error{Kind: KindUpstream, Repo: s.RepoSlug(), Hint: "invalid repository metadata response", err: err}
+		return "", &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "invalid repository metadata response", Err: err}
 	}
 	if meta.DefaultBranch == "" {
-		return "", &Error{Kind: KindUpstream, Repo: s.RepoSlug(), Hint: "repository metadata missing default_branch"}
+		return "", &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "repository metadata missing default_branch"}
 	}
 	return meta.DefaultBranch, nil
 }
@@ -386,7 +361,7 @@ func (c *Client) resolveCommitSHA(ctx context.Context, s Source, ref string, kin
 	}
 	sha := strings.TrimSpace(string(body))
 	if !IsFullCommitSHA(sha) {
-		return ResolvedRef{}, false, &Error{Kind: KindUpstream, Repo: s.RepoSlug(), Hint: "invalid commit SHA response"}
+		return ResolvedRef{}, false, &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "invalid commit SHA response"}
 	}
 	var etag string
 	if resp.Header != nil {
@@ -446,50 +421,11 @@ func (c *Client) FetchFile(ctx context.Context, s Source, commitSHA string, f Fi
 	return err
 }
 
-var errRawStreamTooLarge = errors.New("stream exceeds byte limit")
-
 // NewStreamCapReader returns an io.Reader that reads at most maxBytes from r
 // and returns tooLargeErr (or a default limit error if nil) as soon as r
 // produces a byte beyond maxBytes.
 func NewStreamCapReader(r io.Reader, maxBytes int64, tooLargeErr error) io.Reader {
-	return &streamCapReader{
-		r:           r,
-		remaining:   maxBytes,
-		tooLargeErr: tooLargeErr,
-	}
-}
-
-type streamCapReader struct {
-	r           io.Reader
-	remaining   int64
-	tooLargeErr error
-}
-
-func (c *streamCapReader) errLimit() error {
-	if c.tooLargeErr != nil {
-		return c.tooLargeErr
-	}
-	return errRawStreamTooLarge
-}
-
-func (c *streamCapReader) Read(p []byte) (int, error) {
-	if c.remaining < 0 {
-		return 0, c.errLimit()
-	}
-	if len(p) == 0 {
-		return 0, nil
-	}
-	if int64(len(p)) > c.remaining+1 {
-		p = p[:c.remaining+1]
-	}
-	n, err := c.r.Read(p)
-	if int64(n) > c.remaining {
-		allowed := int(c.remaining)
-		c.remaining = -1
-		return allowed, c.errLimit()
-	}
-	c.remaining -= int64(n)
-	return n, err
+	return scmfetch.NewStreamCapReader(r, maxBytes, tooLargeErr)
 }
 
 type writeErrTracker struct {
@@ -507,19 +443,19 @@ func (t *writeErrTracker) Write(p []byte) (int, error) {
 
 func (c *Client) fetchFile(ctx context.Context, s Source, commitSHA string, f File, cred Credential, w io.Writer, maxFileBytes int64) (int64, error) {
 	if s.Owner == "" || s.Repo == "" {
-		return 0, &Error{Kind: KindInvalidSource, Hint: "missing owner or repo"}
+		return 0, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Hint: "missing owner or repo"}
 	}
 	if !IsFullCommitSHA(commitSHA) {
-		return 0, &Error{Kind: KindInvalidSource, Repo: s.RepoSlug(), Hint: "commit SHA must be a full 40-character lowercase hex SHA"}
+		return 0, &Error{Kind: KindInvalidSource, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "commit SHA must be a full 40-character lowercase hex SHA"}
 	}
-	if !validRelativePath(f.Path) {
-		return 0, &Error{Kind: KindUnsupportedContent, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "unsafe file path"}
+	if !scmfetch.ValidRelativePath(f.Path) {
+		return 0, &Error{Kind: KindUnsupportedContent, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "unsafe file path"}
 	}
 	if f.Size < 0 {
-		return 0, &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "invalid file size"}
+		return 0, &Error{Kind: KindTooLarge, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "invalid file size"}
 	}
 	if maxFileBytes > 0 && f.Size > maxFileBytes {
-		return 0, &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "file exceeds MaxFileBytes"}
+		return 0, &Error{Kind: KindTooLarge, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "file exceeds MaxFileBytes"}
 	}
 
 	expectExactSize := f.Size > 0 || f.BlobSHA != ""
@@ -533,7 +469,7 @@ func (c *Client) fetchFile(ctx context.Context, s Source, commitSHA string, f Fi
 	reqMaxBytes := byteCap
 	if reqMaxBytes <= 0 {
 		// remotefetch treats MaxBytes == 0 as "fall back to fetcher default";
-		// 1 byte caps Content-Length early while streamCapReader enforces 0.
+		// 1 byte caps Content-Length early while StreamCapReader enforces 0.
 		reqMaxBytes = 1
 	}
 
@@ -553,7 +489,7 @@ func (c *Client) fetchFile(ctx context.Context, s Source, commitSHA string, f Fi
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	capR := &streamCapReader{r: resp.Body, remaining: byteCap}
+	capR := &scmfetch.StreamCapReader{R: resp.Body, Remaining: byteCap}
 	wt := &writeErrTracker{w: w}
 	var dst io.Writer = wt
 	var h io.Writer
@@ -571,19 +507,19 @@ func (c *Client) fetchFile(ctx context.Context, s Source, commitSHA string, f Fi
 		if wt.err != nil {
 			return n, wt.err
 		}
-		if errors.Is(copyErr, errRawStreamTooLarge) {
-			return n, &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "raw file exceeds size limit"}
+		if errors.Is(copyErr, scmfetch.ErrStreamTooLarge) {
+			return n, &Error{Kind: KindTooLarge, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "raw file exceeds size limit"}
 		}
 		return n, ClassifyRemoteFetchError(copyErr, s.RepoSlug(), cred, c.clock())
 	}
 
 	if expectExactSize && n != f.Size {
-		return n, &Error{Kind: KindUpstream, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "raw file size does not match git tree"}
+		return n, &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "raw file size does not match git tree"}
 	}
 	if blobHash != nil {
 		gotSHA := hex.EncodeToString(blobHash.Sum(nil))
 		if !strings.EqualFold(gotSHA, f.BlobSHA) {
-			return n, &Error{Kind: KindUpstream, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "raw file blob SHA mismatch"}
+			return n, &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "raw file blob SHA mismatch"}
 		}
 	}
 	return n, nil
@@ -595,7 +531,7 @@ func (c *Client) fetchFile(ctx context.Context, s Source, commitSHA string, f Fi
 // with bounded parallelism and git blob SHA verification; larger or truncated
 // folders stream a single-pass tarball by commit SHA.
 func (c *Client) FetchFolder(ctx context.Context, s Source, cred Credential, dst *os.Root, l Limits) (FolderResult, error) {
-	l = l.withDefaults()
+	l = l.WithDefaults()
 	if l.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, l.Timeout)
@@ -624,7 +560,7 @@ func (c *Client) FetchFolder(ctx context.Context, s Source, cred Credential, dst
 // or incomplete files on any error; callers must discard dst when
 // FetchFolderResolved returns a non-nil error.
 func (c *Client) FetchFolderResolved(ctx context.Context, s Source, commitSHA string, tree *Tree, cred Credential, dst *os.Root, l Limits) (FolderResult, error) {
-	l = l.withDefaults()
+	l = l.WithDefaults()
 	if l.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, l.Timeout)
@@ -679,7 +615,7 @@ func (c *Client) shouldUseRaw(tree *Tree, l Limits) bool {
 
 func (c *Client) fetchFolderRaw(ctx context.Context, s Source, commitSHA string, tree *Tree, cred Credential, dst *os.Root, l Limits) (FolderResult, error) {
 	if err := ctx.Err(); err != nil {
-		return FolderResult{}, &Error{Kind: KindTimeout, Repo: s.RepoSlug(), CredKind: cred.Kind, err: err}
+		return FolderResult{}, &Error{Kind: KindTimeout, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Err: err}
 	}
 
 	// Validate every tree entry, skip .git segments (matching decodeTree and
@@ -690,25 +626,25 @@ func (c *Client) fetchFolderRaw(ctx context.Context, s Source, commitSHA string,
 	createdDirs := make(map[string]struct{})
 	files := make([]File, 0, len(tree.Files))
 	for _, f := range tree.Files {
-		if !validRelativePath(f.Path) {
-			return FolderResult{}, &Error{Kind: KindUnsupportedContent, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "unsafe file path in git tree"}
+		if !scmfetch.ValidRelativePath(f.Path) {
+			return FolderResult{}, &Error{Kind: KindUnsupportedContent, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "unsafe file path in git tree"}
 		}
-		if hasDotGitSegment(f.Path) {
+		if scmfetch.HasDotGitSegment(f.Path) {
 			continue
 		}
 		if len(f.Path) > l.MaxNameBytes {
-			return FolderResult{}, &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "file path exceeds maximum name length"}
+			return FolderResult{}, &Error{Kind: KindTooLarge, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "file path exceeds maximum name length"}
 		}
 		if f.Size < 0 || (l.MaxFileBytes > 0 && f.Size > l.MaxFileBytes) {
-			return FolderResult{}, &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "file exceeds maximum file size"}
+			return FolderResult{}, &Error{Kind: KindTooLarge, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "file exceeds maximum file size"}
 		}
 		if f.Size > math.MaxInt64-plannedTotal || (l.MaxTotal > 0 && f.Size > l.MaxTotal-plannedTotal) {
-			return FolderResult{}, &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "directory exceeds maximum total size"}
+			return FolderResult{}, &Error{Kind: KindTooLarge, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "directory exceeds maximum total size"}
 		}
 		plannedTotal += f.Size
 		files = append(files, f)
 		if l.MaxFiles > 0 && len(files) > l.MaxFiles {
-			return FolderResult{}, &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "directory exceeds maximum file count"}
+			return FolderResult{}, &Error{Kind: KindTooLarge, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "directory exceeds maximum file count"}
 		}
 		if dir := path.Dir(f.Path); dir != "." && dir != "" {
 			if _, ok := createdDirs[dir]; !ok {
@@ -769,10 +705,10 @@ func (c *Client) fetchFolderRaw(ctx context.Context, s Source, commitSHA string,
 			defer wg.Done()
 			for f := range jobs {
 				if err := fetchCtx.Err(); err != nil {
-					recordErr(&Error{Kind: KindTimeout, Repo: s.RepoSlug(), CredKind: cred.Kind, err: err})
+					recordErr(&Error{Kind: KindTimeout, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Err: err})
 					return
 				}
-				mode := normalizeArchiveMode(int64(f.Mode))
+				mode := scmfetch.NormalizeArchiveMode(int64(f.Mode))
 				out, err := rootopen.OpenFileForWrite(dst, f.Path, uint32(mode), false)
 				if err != nil {
 					recordErr(fmt.Errorf("create raw file %q: %w", f.Path, err))
@@ -818,7 +754,7 @@ func (c *Client) fetchFolderRaw(ctx context.Context, s Source, commitSHA string,
 				}
 				mu.Unlock()
 				if over {
-					recordErr(&Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "fetched files exceed MaxTotal"})
+					recordErr(&Error{Kind: KindTooLarge, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "fetched files exceed MaxTotal"})
 					return
 				}
 			}
@@ -830,10 +766,10 @@ func (c *Client) fetchFolderRaw(ctx context.Context, s Source, commitSHA string,
 		return FolderResult{}, firstErr
 	}
 	if err := ctx.Err(); err != nil {
-		return FolderResult{}, &Error{Kind: KindTimeout, Repo: s.RepoSlug(), CredKind: cred.Kind, err: err}
+		return FolderResult{}, &Error{Kind: KindTimeout, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Err: err}
 	}
 	if completed != len(files) {
-		return FolderResult{}, &Error{Kind: KindTimeout, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "incomplete raw folder fetch"}
+		return FolderResult{}, &Error{Kind: KindTimeout, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "incomplete raw folder fetch"}
 	}
 
 	return FolderResult{
@@ -849,6 +785,7 @@ func (c *Client) fetchFolderTarball(ctx context.Context, s Source, commitSHA str
 	if l.MaxDownload <= 0 || l.MaxUnpacked <= 0 {
 		return FolderResult{}, &Error{
 			Kind:     KindTooLarge,
+			Provider: scm.GitHub,
 			Repo:     s.RepoSlug(),
 			CredKind: cred.Kind,
 			Hint:     "tarball fetch requires positive MaxDownload and MaxUnpacked limits",
@@ -877,10 +814,10 @@ func (c *Client) fetchFolderTarball(ctx context.Context, s Source, commitSHA str
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body := &streamCapReader{
-		r:           resp.Body,
-		remaining:   l.MaxDownload,
-		tooLargeErr: &Error{Kind: KindTooLarge, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "archive download exceeds MaxDownload"},
+	body := &scmfetch.StreamCapReader{
+		R:           resp.Body,
+		Remaining:   l.MaxDownload,
+		TooLargeErr: &Error{Kind: KindTooLarge, Provider: scm.GitHub, Repo: s.RepoSlug(), CredKind: cred.Kind, Hint: "archive download exceeds MaxDownload"},
 	}
 	files, written, skipped, err := extractTarGz(body, s.RepoSlug(), s.Path, commitSHA, tree, dst, l)
 	if err != nil {
@@ -921,6 +858,7 @@ func (c *Client) activeCooldownError(scope, repo string, cred Credential) *Error
 	}
 	return &Error{
 		Kind:       KindRateLimited,
+		Provider:   scm.GitHub,
 		Status:     http.StatusTooManyRequests,
 		RetryAfter: ra,
 		Repo:       repo,
@@ -929,31 +867,9 @@ func (c *Client) activeCooldownError(scope, repo string, cred Credential) *Error
 	}
 }
 
-// parseRetryAfterHeader parses a Retry-After header (non-negative integer
-// seconds or HTTP date) relative to now.
-func parseRetryAfterHeader(header http.Header, now time.Time) (raw string, d time.Duration, ok bool) {
-	if header == nil {
-		return "", 0, false
-	}
-	raw = strings.TrimSpace(header.Get("Retry-After"))
-	if raw == "" {
-		return "", 0, false
-	}
-	if secs, valid := ParseRetryAfterSeconds(raw); valid && secs >= 0 {
-		return raw, SecondsUpTo(secs, time.Duration(math.MaxInt64)), true
-	}
-	if t, err := http.ParseTime(raw); err == nil {
-		if !t.After(now) {
-			return raw, 0, true
-		}
-		return raw, t.Sub(now), true
-	}
-	return raw, 0, false
-}
-
 func (c *Client) do(ctx context.Context, req Request, repo string, cred Credential, checkCooldown bool) (*Response, error) {
 	if c.doer == nil {
-		return nil, &Error{Kind: KindUnreachable, Repo: repo, Hint: "no HTTP transport configured"}
+		return nil, &Error{Kind: KindUnreachable, Provider: scm.GitHub, Repo: repo, Hint: "no HTTP transport configured"}
 	}
 	scope := cred.EffectiveScope()
 	if checkCooldown {
@@ -994,7 +910,7 @@ func (c *Client) do(ctx context.Context, req Request, repo string, cred Credenti
 					if lastErr != nil {
 						return nil, lastErr
 					}
-					return nil, &Error{Kind: KindTimeout, Repo: repo, CredKind: cred.Kind}
+					return nil, &Error{Kind: KindTimeout, Provider: scm.GitHub, Repo: repo, CredKind: cred.Kind}
 				}
 			}
 			status := 0
@@ -1013,7 +929,7 @@ func (c *Client) do(ctx context.Context, req Request, repo string, cred Credenti
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) && lastErr != nil {
 					return nil, lastErr
 				}
-				return nil, &Error{Kind: KindTimeout, Repo: repo, CredKind: cred.Kind}
+				return nil, &Error{Kind: KindTimeout, Provider: scm.GitHub, Repo: repo, CredKind: cred.Kind}
 			case <-time.After(backoff):
 			}
 		}
@@ -1043,7 +959,7 @@ func (c *Client) do(ctx context.Context, req Request, repo string, cred Credenti
 			lastErr = ghe
 			lastRetryAfterRaw, lastRetryAfter, hasRetryAfter = "", 0, false
 			if isRemoteFetchErr && fe.Reason == remotefetch.ReasonStatus {
-				lastRetryAfterRaw, lastRetryAfter, hasRetryAfter = parseRetryAfterHeader(fe.Header, c.clock())
+				lastRetryAfterRaw, lastRetryAfter, hasRetryAfter = scmfetch.ParseRetryAfterHeader(fe.Header, c.clock())
 			}
 			if isRetryableError(ghe) && attempt+1 < attempts {
 				continue
@@ -1069,7 +985,7 @@ func (c *Client) do(ctx context.Context, req Request, repo string, cred Credenti
 				return nil, ghe
 			}
 			lastErr = ghe
-			lastRetryAfterRaw, lastRetryAfter, hasRetryAfter = parseRetryAfterHeader(resp.Header, c.clock())
+			lastRetryAfterRaw, lastRetryAfter, hasRetryAfter = scmfetch.ParseRetryAfterHeader(resp.Header, c.clock())
 			if isRetryableError(ghe) && attempt+1 < attempts {
 				continue
 			}
@@ -1086,7 +1002,7 @@ func isRetryableError(e *Error) bool {
 	if e == nil {
 		return false
 	}
-	if e.transient {
+	if e.Transient {
 		return true
 	}
 	if e.Kind == KindUpstream && e.Status >= 500 && e.Status <= 599 {

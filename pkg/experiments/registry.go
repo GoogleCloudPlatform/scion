@@ -302,6 +302,13 @@ const ConversationWatch = "hub.conversation_watch"
 // answer 404.
 const ConversationLifecycle = "hub.conversation_lifecycle"
 
+// SCMMultiProvider gates multi-provider SCM support (GitLab, Azure DevOps,
+// Bitbucket) in the Hub (ptone/scion#1421): default-allowing their SaaS web
+// hosts in CheckHubImportSource and routing their import URLs through the
+// scmfetch.Registry with provider-scoped credentials. While off, only GitHub
+// is default-allowed and routed through the SCM fetcher.
+const SCMMultiProvider = "scm.multi_provider"
+
 // PortView gates the page view mode of the agent port proxy
 // (ptone/scion#5569): a user who opens an exposed port's link from the hub
 // is sent to a short-lived page link under /api/v1/portview/, through
@@ -1644,6 +1651,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#9841",
 		Owner:       "native-chat",
 		ReviewBy:    "2027-03-31",
+	},
+	{
+		Name:        SCMMultiProvider,
+		Title:       "Multi-provider SCM",
+		Description: "Enables multi-provider SCM imports (GitLab, Azure DevOps, Bitbucket) and provider-scoped credential resolution (ptone/scion#1421). While off, only GitHub is default-allowed and routed through the SCM fetcher.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#1421",
+		Owner:       "@ptone",
+		ReviewBy:    "2027-05-31",
 	},
 }
 

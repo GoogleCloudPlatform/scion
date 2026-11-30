@@ -26,9 +26,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/ghauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -98,6 +100,164 @@ func (s *Server) githubScopeCapabilityKeys() capabilityKeys {
 	return s.githubScopeKeys
 }
 
+// Minter mints short-lived provider credentials (such as GitHub App
+// installation tokens) for a project and target repository. Returning
+// (cred, true, nil) selects cred; returning (_, false, nil) means no minted
+// credential applies; returning (_, false, err) records a non-secret mint
+// failure hint and falls through to the provider default key or anonymous.
+type Minter interface {
+	Mint(ctx context.Context, project *store.Project, repo scm.Repo) (scmfetch.Credential, bool, error)
+}
+
+var errGitHubAppMintFailed = errors.New("GitHub App token could not be minted")
+
+// scmMintFailureHint returns a fixed, caller-safe diagnostic hint when a
+// provider Minter fails. Raw mint errors stay in server logs.
+func scmMintFailureHint(provider scm.Provider) string {
+	if provider == scm.GitHub {
+		return "GitHub App token could not be minted"
+	}
+	return provider.DisplayName() + " token could not be minted"
+}
+
+// githubAppMinter is the GitHub App installation token Minter.
+type githubAppMinter struct {
+	srv             *Server
+	appPermissions  *githubapp.TokenPermissions
+	allowExtraRepos bool
+}
+
+func (m *githubAppMinter) Mint(ctx context.Context, project *store.Project, repo scm.Repo) (scmfetch.Credential, bool, error) {
+	if project == nil || project.GitHubInstallationID == nil || repo.Provider != scm.GitHub || len(repo.Path) != 2 {
+		return scmfetch.Credential{}, false, nil
+	}
+	owner, repoName := repo.Path[0], repo.Path[1]
+	// Each project's GitHub App token is strictly repository-scoped to the
+	// project's associated git remote (grant.Repo). Only mint/use the App
+	// credential when the requested owner/repo matches that associated repo
+	// (or, when allowExtraRepos is opted in by Hub-side gh:// skill
+	// resolution, a valid extra read-only repository of the project), and
+	// include the repo slug in the credential scope
+	// ("app:<installationID>:<lower(owner/repo)>") so distinct projects on
+	// the same installation never share cache rows, denial memos, or
+	// cooldowns across different repositories.
+	projOwner, projRepo, remoteOK := githubapp.RemoteOwnerRepo(project.GitRemote, m.srv.githubAppWebHost())
+	if !remoteOK {
+		return scmfetch.Credential{}, false, errGitHubAppMintFailed
+	}
+	if strings.EqualFold(projOwner, owner) && strings.EqualFold(projRepo, repoName) {
+		var (
+			token   string
+			mintErr error
+		)
+		if m.appPermissions != nil {
+			token, _, mintErr = m.srv.MintGitHubAppTokenWithPermissions(ctx, project, *m.appPermissions)
+		} else {
+			token, _, mintErr = m.srv.MintGitHubAppTokenForProject(ctx, project)
+		}
+		if mintErr == nil && token != "" {
+			return scmfetch.Credential{
+				Token: token,
+				Scope: "app:" + strconv.FormatInt(*project.GitHubInstallationID, 10) + ":" +
+					strings.ToLower(projOwner) + "/" + strings.ToLower(projRepo),
+				Kind: scmfetch.CredAppInstallation,
+			}, true, nil
+		}
+		if mintErr != nil {
+			if m.srv.resourceLog != nil {
+				m.srv.resourceLog.Warn("GitHub App token mint failed; falling through to fallback credential",
+					"projectID", project.ID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+			}
+			return scmfetch.Credential{}, false, errGitHubAppMintFailed
+		}
+		return scmfetch.Credential{}, false, nil
+	}
+	if m.allowExtraRepos && projectHasActiveExtraRepo(project, owner, repoName) {
+		token, _, repos, mintErr := m.srv.MintGitHubAppExtraReadToken(ctx, project)
+		if mintErr == nil && token != "" && extraReposListContains(repos, owner, repoName) {
+			return scmfetch.Credential{
+				Token: token,
+				Scope: "app:" + strconv.FormatInt(*project.GitHubInstallationID, 10) + ":" +
+					strings.ToLower(owner) + "/" + strings.ToLower(repoName),
+				Kind: scmfetch.CredAppInstallation,
+			}, true, nil
+		}
+		if mintErr != nil && !errors.Is(mintErr, ErrExtraReposDisabled) && !errors.Is(mintErr, ErrNoExtraRepos) {
+			if m.srv.resourceLog != nil {
+				m.srv.resourceLog.Warn("GitHub App extra-read token mint failed; falling through to fallback credential",
+					"projectID", project.ID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+			}
+			return scmfetch.Credential{}, false, errGitHubAppMintFailed
+		}
+	}
+	return scmfetch.Credential{}, false, nil
+}
+
+func (s *Server) scmMinterFor(provider scm.Provider, r scmCredRequest) Minter {
+	switch provider {
+	case scm.GitHub:
+		return &githubAppMinter{
+			srv:             s,
+			appPermissions:  r.AppPermissions,
+			allowExtraRepos: r.AllowExtraRepos,
+		}
+	default:
+		return nil
+	}
+}
+
+// scmCredRequest identifies the resource scope, SCM repository, and caller
+// for unified Hub SCM credential resolution.
+type scmCredRequest struct {
+	Repo            scm.Repo
+	Scope           string // store.TemplateScopeProject | store.TemplateScopeGlobal | store.TemplateScopeUser
+	ScopeID         string
+	Requester       UserIdentity                // optional; defaults to GetUserIdentityFromContext(ctx)
+	Quiet           bool                        // log credential selection at Debug instead of Info
+	AppPermissions  *githubapp.TokenPermissions // optional; GitHub App minter only
+	AllowExtraRepos bool                        // opt-in for Hub-side gh:// skill resolution; GitHub App minter only
+}
+
+// scmCredential resolves the SCM credential and principal scope for a Hub fetch
+// following the unified precedence for r.Repo.Provider:
+//
+//   - project: scmauth.Keys(repo) (deepest-first) > Minter (GitHub App only) > scmauth.DefaultKey(provider) > anon
+//   - global (hub): hub secret scmauth.Keys(repo) > scmauth.DefaultKey(provider) > anon
+//   - user: user secret scmauth.Keys(repo) > scmauth.DefaultKey(provider) > anon (only when requester == user)
+//
+// Keys are built exclusively from r.Repo.Provider so a credential for one
+// provider is never looked up for another.
+func (s *Server) scmCredential(ctx context.Context, r scmCredRequest) scmfetch.Credential {
+	if !r.Repo.Provider.Valid() || len(r.Repo.Path) < 2 {
+		return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
+	}
+	for _, seg := range r.Repo.Path {
+		if seg == "" {
+			return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
+		}
+	}
+
+	switch r.Scope {
+	case store.TemplateScopeProject:
+		if r.ScopeID == "" {
+			return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
+		}
+		return s.projectSCMCredential(ctx, r)
+	case store.TemplateScopeGlobal:
+		return s.scopedSCMCredential(ctx, secret.ScopeHub, s.HubID(), r.Repo, r.Quiet)
+	case store.TemplateScopeUser:
+		user := r.Requester
+		if user == nil {
+			user = GetUserIdentityFromContext(ctx)
+		}
+		if r.ScopeID == "" || user == nil || user.ID() != r.ScopeID {
+			return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
+		}
+		return s.scopedSCMCredential(ctx, secret.ScopeUser, r.ScopeID, r.Repo, r.Quiet)
+	}
+	return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
+}
+
 // ghCredRequest identifies the resource scope, GitHub repository, and caller
 // for unified Hub GitHub credential resolution.
 type ghCredRequest struct {
@@ -112,43 +272,27 @@ type ghCredRequest struct {
 }
 
 // githubCredential resolves the GitHub credential and principal scope for a
-// Hub fetch following the unified precedence:
-//
-//   - project: GH_{OWNER}__{REPO} > GH_{OWNER} > GitHub App installation token > GITHUB_TOKEN > anon
-//   - global (hub): hub secret GH_{OWNER}__{REPO} > GH_{OWNER} > GITHUB_TOKEN > anon
-//   - user: user secret GH_{OWNER}__{REPO} > GH_{OWNER} > GITHUB_TOKEN > anon (only when requester is that user)
-//
-// When a project has a GitHub App installation whose token mint fails,
-// resolution falls through to GITHUB_TOKEN (or anon) and records a non-secret
-// Hint on the returned Credential so downstream 401/403/404 errors can report
-// that the App token could not be minted.
+// Hub fetch via scmCredential.
 func (s *Server) githubCredential(ctx context.Context, r ghCredRequest) githubfetch.Credential {
 	if r.Owner == "" || r.Repo == "" {
 		return githubfetch.Credential{Scope: githubfetch.AnonScope, Kind: githubfetch.CredAnonymous}
 	}
-
-	switch r.Scope {
-	case store.TemplateScopeProject:
-		if r.ScopeID == "" {
-			return githubfetch.Credential{Scope: githubfetch.AnonScope, Kind: githubfetch.CredAnonymous}
-		}
-		return s.projectGitHubCredential(ctx, r.ScopeID, r.Owner, r.Repo, r.Quiet, r.AppPermissions, r.AllowExtraRepos)
-	case store.TemplateScopeGlobal:
-		return s.scopedGitHubCredential(ctx, secret.ScopeHub, s.HubID(), r.Owner, r.Repo, r.Quiet)
-	case store.TemplateScopeUser:
-		user := r.Requester
-		if user == nil {
-			user = GetUserIdentityFromContext(ctx)
-		}
-		if r.ScopeID == "" || user == nil || user.ID() != r.ScopeID {
-			return githubfetch.Credential{Scope: githubfetch.AnonScope, Kind: githubfetch.CredAnonymous}
-		}
-		return s.scopedGitHubCredential(ctx, secret.ScopeUser, r.ScopeID, r.Owner, r.Repo, r.Quiet)
-	}
-	return githubfetch.Credential{Scope: githubfetch.AnonScope, Kind: githubfetch.CredAnonymous}
+	return s.scmCredential(ctx, scmCredRequest{
+		Repo: scm.Repo{
+			Provider: scm.GitHub,
+			Host:     githubfetch.DefaultEndpoint().WebHost,
+			Path:     scm.RepoPath{r.Owner, r.Repo},
+		},
+		Scope:           r.Scope,
+		ScopeID:         r.ScopeID,
+		Requester:       r.Requester,
+		Quiet:           r.Quiet,
+		AppPermissions:  r.AppPermissions,
+		AllowExtraRepos: r.AllowExtraRepos,
+	})
 }
 
-func (s *Server) logGitHubCredentialSelection(quiet bool, msg string, args ...any) {
+func (s *Server) logSCMCredentialSelection(quiet bool, msg string, args ...any) {
 	if s.resourceLog == nil {
 		return
 	}
@@ -159,92 +303,62 @@ func (s *Server) logGitHubCredentialSelection(quiet bool, msg string, args ...an
 	s.resourceLog.Info(msg, args...)
 }
 
-func (s *Server) projectGitHubCredential(ctx context.Context, projectID, owner, repo string, quiet bool, appPerms *githubapp.TokenPermissions, allowExtraRepos bool) githubfetch.Credential {
-	if val, key := s.ghConventionCredential(ctx, secret.ScopeProject, projectID, owner, repo); val != "" {
-		s.logGitHubCredentialSelection(quiet, "using project credential for resource import", "projectID", projectID, "secret", key)
-		return githubfetch.Credential{
+func (s *Server) scmConventionCredential(ctx context.Context, credScope, scopeID string, repo scm.Repo) (value, name string) {
+	return scmauth.LookupConvention(repo, func(key string) string {
+		return s.credentialForImport(ctx, credScope, scopeID, key)
+	})
+}
+
+func (s *Server) projectSCMCredential(ctx context.Context, r scmCredRequest) scmfetch.Credential {
+	projectID := r.ScopeID
+	if val, key := s.scmConventionCredential(ctx, secret.ScopeProject, projectID, r.Repo); val != "" {
+		s.logSCMCredentialSelection(r.Quiet, "using project credential for resource import",
+			"provider", r.Repo.Provider, "projectID", projectID, "secret", key)
+		return scmfetch.Credential{
 			Token: val,
-			Scope: s.secretCredentialScope(val),
-			Kind:  githubfetch.CredSecret,
+			Scope: s.secretCredentialScopeForProvider(r.Repo.Provider, val),
+			Kind:  scmfetch.CredSecret,
 		}
 	}
 
 	var hint string
-	project, err := s.store.GetProject(ctx, projectID)
-	if err == nil && project != nil && project.GitHubInstallationID != nil {
-		// Each project's GitHub App token is strictly repository-scoped to the
-		// project's associated git remote (grant.Repo). Only mint/use the App
-		// credential when the requested owner/repo matches that associated repo
-		// (or, when allowExtraRepos is opted in by Hub-side gh:// skill
-		// resolution, a valid extra read-only repository of the project), and
-		// include the repo slug in the credential scope
-		// ("app:<installationID>:<lower(owner/repo)>") so distinct projects on
-		// the same installation never share cache rows, denial memos, or
-		// cooldowns across different repositories.
-		projOwner, projRepo, remoteOK := githubapp.RemoteOwnerRepo(project.GitRemote, s.githubAppWebHost())
-		if !remoteOK {
-			hint = "GitHub App token could not be minted"
-		} else if strings.EqualFold(projOwner, owner) && strings.EqualFold(projRepo, repo) {
-			var (
-				token   string
-				mintErr error
-			)
-			if appPerms != nil {
-				token, _, mintErr = s.MintGitHubAppTokenWithPermissions(ctx, project, *appPerms)
-			} else {
-				token, _, mintErr = s.MintGitHubAppTokenForProject(ctx, project)
-			}
-			if mintErr == nil && token != "" {
-				return githubfetch.Credential{
-					Token: token,
-					Scope: "app:" + strconv.FormatInt(*project.GitHubInstallationID, 10) + ":" +
-						strings.ToLower(projOwner) + "/" + strings.ToLower(projRepo),
-					Kind: githubfetch.CredAppInstallation,
-				}
+	if minter := s.scmMinterFor(r.Repo.Provider, r); minter != nil {
+		project, err := s.store.GetProject(ctx, projectID)
+		if err == nil && project != nil {
+			cred, ok, mintErr := minter.Mint(ctx, project, r.Repo)
+			if ok && cred.Token != "" {
+				return cred
 			}
 			if mintErr != nil {
-				if s.resourceLog != nil {
-					s.resourceLog.Warn("GitHub App token mint failed; falling through to fallback credential",
-						"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
+				if !errors.Is(mintErr, errGitHubAppMintFailed) && s.resourceLog != nil {
+					s.resourceLog.Warn("SCM credential mint failed; falling through to fallback credential",
+						"provider", r.Repo.Provider, "projectID", projectID, "error", mintErr)
 				}
-				hint = "GitHub App token could not be minted"
-			}
-		} else if allowExtraRepos && projectHasActiveExtraRepo(project, owner, repo) {
-			token, _, repos, mintErr := s.MintGitHubAppExtraReadToken(ctx, project)
-			if mintErr == nil && token != "" && extraReposListContains(repos, owner, repo) {
-				return githubfetch.Credential{
-					Token: token,
-					Scope: "app:" + strconv.FormatInt(*project.GitHubInstallationID, 10) + ":" +
-						strings.ToLower(owner) + "/" + strings.ToLower(repo),
-					Kind: githubfetch.CredAppInstallation,
-				}
-			}
-			if mintErr != nil && !errors.Is(mintErr, ErrExtraReposDisabled) && !errors.Is(mintErr, ErrNoExtraRepos) {
-				if s.resourceLog != nil {
-					s.resourceLog.Warn("GitHub App extra-read token mint failed; falling through to fallback credential",
-						"projectID", projectID, "installationID", *project.GitHubInstallationID, "error", mintErr)
-				}
-				hint = "GitHub App token could not be minted"
+				hint = scmMintFailureHint(r.Repo.Provider)
 			}
 		}
 	}
 
-	if val := s.credentialForImport(ctx, secret.ScopeProject, projectID, ghauth.DefaultKey); val != "" {
-		s.logGitHubCredentialSelection(quiet, "using project credential for resource import", "projectID", projectID, "secret", ghauth.DefaultKey)
-		if hint != "" {
-			hint += "; fell back to GITHUB_TOKEN"
-		}
-		return githubfetch.Credential{
-			Token: val,
-			Scope: s.secretCredentialScope(val),
-			Kind:  githubfetch.CredSecret,
-			Hint:  hint,
+	defaultKey := scmauth.DefaultKey(r.Repo.Provider)
+	if defaultKey != "" {
+		if val := s.credentialForImport(ctx, secret.ScopeProject, projectID, defaultKey); val != "" {
+			s.logSCMCredentialSelection(r.Quiet, "using project credential for resource import",
+				"provider", r.Repo.Provider, "projectID", projectID, "secret", defaultKey)
+			if hint != "" {
+				hint += "; fell back to " + defaultKey
+			}
+			return scmfetch.Credential{
+				Token: val,
+				Scope: s.secretCredentialScopeForProvider(r.Repo.Provider, val),
+				Kind:  scmfetch.CredSecret,
+				Hint:  hint,
+			}
 		}
 	}
 
-	return githubfetch.Credential{
-		Scope: githubfetch.AnonScope,
-		Kind:  githubfetch.CredAnonymous,
+	return scmfetch.Credential{
+		Scope: scmfetch.AnonScope,
+		Kind:  scmfetch.CredAnonymous,
 		Hint:  hint,
 	}
 }
@@ -272,19 +386,22 @@ func extraReposListContains(repos []string, owner, repo string) bool {
 	return false
 }
 
-func (s *Server) scopedGitHubCredential(ctx context.Context, credScope, scopeID, owner, repo string, quiet bool) githubfetch.Credential {
-	val, key := s.ghConventionCredential(ctx, credScope, scopeID, owner, repo)
+func (s *Server) scopedSCMCredential(ctx context.Context, credScope, scopeID string, repo scm.Repo, quiet bool) scmfetch.Credential {
+	val, key := s.scmConventionCredential(ctx, credScope, scopeID, repo)
 	if val == "" {
-		val, key = s.credentialForImport(ctx, credScope, scopeID, ghauth.DefaultKey), ghauth.DefaultKey
+		if defaultKey := scmauth.DefaultKey(repo.Provider); defaultKey != "" {
+			val, key = s.credentialForImport(ctx, credScope, scopeID, defaultKey), defaultKey
+		}
 	}
 	if val == "" {
-		return githubfetch.Credential{Scope: githubfetch.AnonScope, Kind: githubfetch.CredAnonymous}
+		return scmfetch.Credential{Scope: scmfetch.AnonScope, Kind: scmfetch.CredAnonymous}
 	}
-	s.logGitHubCredentialSelection(quiet, "using credential for resource import", "scope", credScope, "scopeID", scopeID, "secret", key)
-	return githubfetch.Credential{
+	s.logSCMCredentialSelection(quiet, "using credential for resource import",
+		"provider", repo.Provider, "scope", credScope, "scopeID", scopeID, "secret", key)
+	return scmfetch.Credential{
 		Token: val,
-		Scope: s.secretCredentialScope(val),
-		Kind:  githubfetch.CredSecret,
+		Scope: s.secretCredentialScopeForProvider(repo.Provider, val),
+		Kind:  scmfetch.CredSecret,
 	}
 }
 
@@ -317,6 +434,19 @@ func (s *Server) secretCredentialScope(token string) string {
 	_, _ = mac.Write([]byte(token))
 	sum := mac.Sum(nil)
 	return "secret:" + hex.EncodeToString(sum[:16])
+}
+
+// secretCredentialScopeForProvider returns the HMAC-keyed principal scope for
+// token on provider. GitHub keeps the unprefixed "secret:<16-byte-hex>" form
+// (avoiding github_resolution_cache churn per design Q5); all other providers
+// prefix the provider name ("<provider>:secret:<16-byte-hex>") so identical
+// tokens on different providers never share a cache or cooldown scope.
+func (s *Server) secretCredentialScopeForProvider(provider scm.Provider, token string) string {
+	base := s.secretCredentialScope(token)
+	if provider == "" || provider == scm.GitHub {
+		return base
+	}
+	return string(provider) + ":" + base
 }
 
 func (s *Server) ephemeralGitHubScopeKey() []byte {

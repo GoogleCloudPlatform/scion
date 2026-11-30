@@ -77,6 +77,7 @@ func TestOwnerKey(t *testing.T) {
 		{"GoogleCloudPlatform", "GH_GOOGLECLOUDPLATFORM"},
 		{"ptone", "GH_PTONE"},
 		{"my-org", "GH_MY_ORG"},
+		{"acme.git", "GH_ACME_GIT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.owner, func(t *testing.T) {
