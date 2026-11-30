@@ -744,9 +744,10 @@ func TestProjectSystemOneEvaluationInstances_RefusalMatrixZeroIO(t *testing.T) {
 
 // TestProjectSystemOneEvaluationInstances_QuestionCountBoundaryAgreement proves
 // that discovery's advertised capabilities.max_questions_per_request, portable
-// spec validation (spec.ValidatePortable), and the runtime evaluation pre-check
-// all agree at 8 accepted / 9 refused even though the underlying adapter
-// advertises raw MaxQuestionsPerRequest == 64 (ptone/scion#10139, design §4.7).
+// spec validation (spec.ValidatePortable), and the evaluate endpoint's spec
+// validation all agree at 8 accepted / 9 refused even though the underlying
+// adapter advertises raw MaxQuestionsPerRequest == 64 (ptone/scion#10139,
+// design §4.7).
 func TestProjectSystemOneEvaluationInstances_QuestionCountBoundaryAgreement(t *testing.T) {
 	h := newEvalInstTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
 		var wireReq struct {
@@ -823,7 +824,7 @@ func TestProjectSystemOneEvaluationInstances_QuestionCountBoundaryAgreement(t *t
 	require.NotEmpty(t, errs9, "spec validation must reject %d questions", discoveredCap+1)
 	assert.True(t, strings.Contains(errs9[0].Message, "1..8"), "unexpected validation error: %v", errs9)
 
-	// 3. Runtime evaluation endpoint agrees: 8 accepted (200 success), 9 refused (400 invalid_rule, 0 I/O).
+	// 3. Evaluate endpoint agrees (via spec validation): 8 accepted (200 success), 9 refused (400 invalid_rule, 0 I/O).
 	evalPath := "/api/v1/projects/" + h.project.ID + "/system-one/evaluations"
 	inputText := "boundary check input"
 

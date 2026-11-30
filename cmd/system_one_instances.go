@@ -50,7 +50,6 @@ in the project, along with their credential-free capability summaries.
 
 Exit codes:
   0   Success
-  4   Request refused: validation error (HTTP 400)
   5   Not permitted or not enabled (HTTP 401/403/404)
   75  Rate limited (HTTP 429; Retry-After printed)
   1   Client or transport error
