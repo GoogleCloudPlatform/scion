@@ -54,16 +54,17 @@ var nonCanonicalUploadPaths = []string{
 // NUL and empty cases, which local storage cannot hold; so only the path
 // rules, not the storage existence check, can reject them.
 var nonCanonicalManifests = map[string][]string{
-	"dot prefix":       {"SKILL.md", "./SKILL.md"},
-	"empty segment":    {"SKILL.md", "dir//f.txt"},
-	"inner dotdot":     {"SKILL.md", "dir/../SKILL.md"},
-	"parent reference": {"SKILL.md", "../sibling.txt"},
-	"absolute":         {"SKILL.md", "/SKILL.md"},
-	"backslash":        {"SKILL.md", `dir\f.txt`},
-	"trailing slash":   {"SKILL.md", "dir/"},
-	"repeated path":    {"SKILL.md", "SKILL.md"},
-	"nul byte":         {"SKILL.md", "dir/f\x00.txt"},
-	"empty":            {"SKILL.md", ""},
+	"dot prefix":                {"SKILL.md", "./SKILL.md"},
+	"empty segment":             {"SKILL.md", "dir//f.txt"},
+	"inner dotdot":              {"SKILL.md", "dir/../SKILL.md"},
+	"parent reference":          {"SKILL.md", "../sibling.txt"},
+	"absolute":                  {"SKILL.md", "/SKILL.md"},
+	"backslash":                 {"SKILL.md", `dir\f.txt`},
+	"trailing slash":            {"SKILL.md", "dir/"},
+	"repeated path":             {"SKILL.md", "SKILL.md"},
+	"directory prefix conflict": {"SKILL.md", "SKILL.md/x"},
+	"nul byte":                  {"SKILL.md", "dir/f\x00.txt"},
+	"empty":                     {"SKILL.md", ""},
 }
 
 // seedFinalizeObjects writes the objects named by nonCanonicalManifests

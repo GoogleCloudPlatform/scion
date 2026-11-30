@@ -158,7 +158,7 @@ func TestExternalIdentityStore_UniqueConstraint(t *testing.T) {
 		Email:    "user1@gmail.com",
 	}))
 
-	// Same (provider, issuer, subject) → different user: must fail.
+	// Same (provider, issuer, subject) → different user: must fail with ErrAlreadyExists.
 	err := s.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
 		ID:       uuid.New().String(),
 		Provider: "google",
@@ -167,7 +167,21 @@ func TestExternalIdentityStore_UniqueConstraint(t *testing.T) {
 		UserID:   userID2,
 		Email:    "user2@gmail.com",
 	})
-	assert.Error(t, err, "duplicate binding must fail")
+	require.Error(t, err, "duplicate binding must fail")
+	assert.ErrorIs(t, err, store.ErrAlreadyExists, "duplicate binding must wrap store.ErrAlreadyExists")
+	assert.Contains(t, err.Error(), "external identity binding already exists")
+
+	// Foreign-key violation (unknown user_id) is a constraint error, not ErrAlreadyExists.
+	fkErr := s.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:       uuid.New().String(),
+		Provider: "google",
+		Issuer:   "https://accounts.google.com",
+		Subject:  "dangling-user-sub",
+		UserID:   uuid.New().String(),
+		Email:    "nobody@gmail.com",
+	})
+	require.Error(t, fkErr, "dangling user_id must fail")
+	assert.NotErrorIs(t, fkErr, store.ErrAlreadyExists, "foreign-key violation must not wrap store.ErrAlreadyExists")
 }
 
 // ---------------------------------------------------------------------------

@@ -344,7 +344,7 @@ func (s *memExtIDStore) CreateExternalIdentity(_ context.Context, binding *store
 	defer s.mu.Unlock()
 	key := memExtIDKey(binding.Provider, binding.Issuer, binding.Subject)
 	if _, ok := s.bindings[key]; ok {
-		return fmt.Errorf("external identity binding already exists for %s", key)
+		return fmt.Errorf("external identity binding already exists for %s: %w", key, store.ErrAlreadyExists)
 	}
 	cp := *binding
 	s.bindings[key] = &cp

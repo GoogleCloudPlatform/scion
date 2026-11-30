@@ -101,9 +101,9 @@ func (s *ExternalIdentityStore) CreateExternalIdentity(ctx context.Context, bind
 		SetEmail(binding.Email).
 		Save(ctx)
 	if err != nil {
-		if ent.IsConstraintError(err) {
-			return fmt.Errorf("external identity binding already exists for %s:%s:%s: %w",
-				binding.Provider, binding.Issuer, binding.Subject, err)
+		if isUniqueViolation(err) {
+			return fmt.Errorf("external identity binding already exists for %s:%s:%s: %w: %w",
+				binding.Provider, binding.Issuer, binding.Subject, store.ErrAlreadyExists, err)
 		}
 		return fmt.Errorf("create external identity: %w", err)
 	}

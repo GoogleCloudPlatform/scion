@@ -151,16 +151,21 @@ const (
 )
 
 // invalidFilePathError reports that a request listed a resource file path
-// that is not canonical or is repeated. Its message names only the request
-// field, never the submitted value.
+// that is not canonical, is repeated, or conflicts with another path's
+// directory prefix. Its message names only the request field, never the
+// submitted value.
 type invalidFilePathError struct {
 	field     string
 	duplicate bool
+	conflict  bool
 }
 
 func (e *invalidFilePathError) Error() string {
 	if e.duplicate {
 		return e.field + " contains a duplicate path"
+	}
+	if e.conflict {
+		return e.field + " contains a path that conflicts with another path's directory prefix"
 	}
 	return e.field + " is not a canonical relative path"
 }
@@ -197,7 +202,8 @@ func validateUploadFilePaths(files []FileUploadRequest) error {
 }
 
 // validateManifestFilePaths requires the file count to stay within
-// importMaxTreeFiles and every manifest path to be canonical and listed once.
+// importMaxTreeFiles and every manifest path to be canonical, listed once, and
+// free of file/directory prefix conflicts (e.g. "SKILL.md" and "SKILL.md/x").
 // It stops at the first invalid path.
 func validateManifestFilePaths(files []store.TemplateFile) error {
 	if len(files) > importMaxTreeFiles {
@@ -212,6 +218,18 @@ func validateManifestFilePaths(files []store.TemplateFile) error {
 			return &invalidFilePathError{field: manifestFilePathField, duplicate: true}
 		}
 		seen[f.Path] = struct{}{}
+	}
+	for _, f := range files {
+		for idx := strings.IndexByte(f.Path, '/'); idx != -1; {
+			if _, exists := seen[f.Path[:idx]]; exists {
+				return &invalidFilePathError{field: manifestFilePathField, conflict: true}
+			}
+			next := strings.IndexByte(f.Path[idx+1:], '/')
+			if next == -1 {
+				break
+			}
+			idx += 1 + next
+		}
 	}
 	return nil
 }
