@@ -32,6 +32,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
 )
@@ -550,21 +551,28 @@ func (c *GitHubResolutionCache) snapshot() map[string]*resolutionCacheEntry {
 	return out
 }
 
-// validResolutionCacheKey reports whether key has the format
-// resolutionCacheKey produces today: "gh://..." optionally followed by "#"
-// and a full 64-character lowercase hex SHA-256 fingerprint. Keys written
-// by older builds (for example with a shorter fingerprint) can never be
-// looked up again and are dropped on load.
+// validResolutionCacheKey reports whether key has the githubfetch.TreeCacheKey
+// format resolutionCacheKey produces today: "tree:{host}/{owner}/{repo}@{ref}:{path}#{scope}"
+// where scope is either "anon" or "env:<32-char lowercase hex>". Keys written
+// by older builds (e.g. legacy "gh://..." keys) can never be looked up again
+// and are dropped on load (one cold miss after upgrade).
 func validResolutionCacheKey(key string) bool {
-	if !strings.HasPrefix(key, "gh://") {
+	if !strings.HasPrefix(key, "tree:") {
 		return false
 	}
-	i := strings.IndexByte(key, '#')
+	i := strings.LastIndexByte(key, '#')
 	if i < 0 {
+		return false
+	}
+	scope := key[i+1:]
+	if scope == githubfetch.AnonScope {
 		return true
 	}
-	fp := key[i+1:]
-	if len(fp) != 64 {
+	if !strings.HasPrefix(scope, "env:") {
+		return false
+	}
+	fp := strings.TrimPrefix(scope, "env:")
+	if len(fp) != 32 {
 		return false
 	}
 	for _, r := range fp {
@@ -925,7 +933,7 @@ func usableRetryAfter(v string) bool {
 	if v == "" {
 		return false
 	}
-	if secs, ok := parseRetryAfterSeconds(v); ok {
+	if secs, ok := githubfetch.ParseRetryAfterSeconds(v); ok {
 		return secs > 0
 	}
 	_, err := http.ParseTime(v)
@@ -1090,7 +1098,7 @@ func (c *GitHubResolutionCache) coalesceFetchAccept(
 //     failed within the last refreshFailureBackoff, in which case the stale
 //     value is served without starting another one. The same applies when
 //     refreshAllowed is non-nil and returns false (the credential is in a
-//     GitHub rate-limit cooldown, see GitHubCooldown): the stale value is
+//     GitHub rate-limit cooldown, see githubfetch.Cooldown): the stale value is
 //     served and no refresh is started, and likewise once Close has been
 //     called.
 //   - A not_found from a fetch for cacheKey within the last failureCacheTTL

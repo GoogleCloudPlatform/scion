@@ -100,7 +100,11 @@ func (e Endpoint) APIHost() string {
 }
 
 // RawURL builds the raw file URL for filePath at commitSHA.
+// Returns "" if commitSHA is not a full 40-character lowercase hex SHA.
 func (e Endpoint) RawURL(s Source, commitSHA, filePath string) string {
+	if !IsFullCommitSHA(commitSHA) {
+		return ""
+	}
 	e = e.withDefaults()
 	fullPath := filePath
 	if s.Path != "" {

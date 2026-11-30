@@ -445,12 +445,18 @@ func TestInstallFromDiskCacheHit_OwnerKeyCredentialLabelled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// No GitHub API request is expected: the disk entry is fresh.
+	server, _ := newTestGitHubServer(t)
 	dir := t.TempDir()
 	first, err := newTestResolutionCache(dir, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first.putEntry(resolutionCacheKey(ghRef, ownerTok), ResolvedSkill{
+	r := NewGitHubSkillResolverWithCredentials(fakeRejectedToken, creds, nil)
+	r.httpClient = server.Client()
+	r.apiBase = server.URL
+	r.rawBase = server.URL + "/raw"
+	first.putEntry(r.cacheKey(ghRef, brokerCredential(ownerTok)), ResolvedSkill{
 		Name: "s", URI: uri,
 		Files: []ResolvedFile{{Path: "SKILL.md", URL: fakeRawFileURL, Mode: "0644", Content: []byte("# skill")}},
 	}, true)
@@ -459,13 +465,7 @@ func TestInstallFromDiskCacheHit_OwnerKeyCredentialLabelled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// No GitHub API request is expected: the disk entry is fresh.
-	server, _ := newTestGitHubServer(t)
-	r := NewGitHubSkillResolverWithCredentials(fakeRejectedToken, creds, cache)
-	r.httpClient = server.Client()
-	r.apiBase = server.URL
-	r.rawBase = server.URL + "/raw"
+	r.resolutionCache = cache
 
 	fake := installGitHubRawFake(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

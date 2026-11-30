@@ -110,19 +110,12 @@ func ghErrorCode(err error) string {
 		case githubfetch.KindAuthRejected, githubfetch.KindForbidden:
 			return agent.SkillErrCodeCredentialRejected
 		case githubfetch.KindRateLimited:
-			return agent.GitHubRateLimitedCode
+			return agent.SkillErrCodeRateLimited
 		case githubfetch.KindUnsupportedContent, githubfetch.KindTooLarge:
 			return agent.SkillErrCodeUnsupportedContent
 		default:
 			return agent.SkillErrCodeResolveFailed
 		}
-	}
-	var rl *agent.GitHubRateLimitError
-	if errors.As(err, &rl) {
-		return agent.GitHubRateLimitedCode
-	}
-	if agent.IsGitHubSkillTreeError(err) {
-		return agent.SkillErrCodeUnsupportedContent
 	}
 	return agent.SkillErrCodeResolveFailed
 }

@@ -17,6 +17,7 @@ package githubfetch
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -127,14 +128,14 @@ func decodeTree(body io.Reader, repo string, l Limits) (Tree, error) {
 				Hint: "file exceeds maximum file size",
 			}
 		}
-		totalBytes += e.Size
-		if l.MaxTotal > 0 && totalBytes > l.MaxTotal {
+		if e.Size > math.MaxInt64-totalBytes || (l.MaxTotal > 0 && e.Size > l.MaxTotal-totalBytes) {
 			return Tree{}, &Error{
 				Kind: KindTooLarge,
 				Repo: repo,
 				Hint: "directory exceeds maximum total size",
 			}
 		}
+		totalBytes += e.Size
 		tree.Files = append(tree.Files, File{
 			Path:    e.Path,
 			Mode:    normalizeGitMode(e.Mode),

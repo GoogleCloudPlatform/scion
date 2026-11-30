@@ -15,10 +15,7 @@
 package githubfetch
 
 import (
-	"bytes"
 	"errors"
-	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -44,41 +41,6 @@ const (
 	secondaryLimitPeek = 4096
 )
 
-// RateLimitError reports that a GitHub request was not completed because the
-// credential scope in use is rate limited, either because this request got a
-// rate-limit response or because an earlier one did and the cooldown has not
-// ended yet (Sent is false in that case: no request went out). It carries no
-// credential-derived material.
-type RateLimitError struct {
-	Ref             string
-	RetryAt         time.Time
-	Sent            bool
-	Unauthenticated bool
-}
-
-func (e *RateLimitError) Error() string {
-	subject := "GitHub API"
-	if e.Ref != "" {
-		subject = e.Ref
-	}
-	verb := "is in a rate-limit cooldown"
-	if e.Sent {
-		verb = "was rate limited by GitHub"
-	}
-	msg := fmt.Sprintf("%s %s; retry after %s", subject, verb, e.RetryAt.UTC().Format(time.RFC3339))
-	if e.Unauthenticated {
-		msg += "; set GITHUB_TOKEN for higher limits"
-	}
-	return msg
-}
-
-// WithRef returns a copy of e naming ref.
-func (e *RateLimitError) WithRef(ref string) *RateLimitError {
-	cp := *e
-	cp.Ref = ref
-	return &cp
-}
-
 // Cooldown records, per credential scope, a "not before" time set by a GitHub
 // rate-limit response, and holds requests for that scope back until then.
 //
@@ -103,29 +65,6 @@ var sharedCooldown = NewCooldown(nil)
 
 // SharedCooldown returns the process-wide cooldown tracker.
 func SharedCooldown() *Cooldown { return sharedCooldown }
-
-// CooldownIdentity returns the legacy cooldown identity for token: the
-// credential fingerprint, or AnonScope when token is empty.
-func CooldownIdentity(token string) string {
-	if token == "" {
-		return AnonScope
-	}
-	return TokenFingerprint(token)
-}
-
-// CooldownIdentityForInstallation returns the cooldown identity for a GitHub
-// App installation ID. Empty or "public" maps to AnonScope.
-func CooldownIdentityForInstallation(installID string) string {
-	if installID == "" || installID == "public" {
-		return AnonScope
-	}
-	return "installation:" + installID
-}
-
-// CooldownIdentityIsAnonymous reports whether identity is AnonScope.
-func CooldownIdentityIsAnonymous(identity string) bool {
-	return identity == AnonScope
-}
 
 // Active reports whether scope is in a cooldown, and when it ends.
 func (c *Cooldown) Active(scope string) (time.Time, bool) {
@@ -183,37 +122,6 @@ func (c *Cooldown) ClearIfElapsed(scope string) {
 	}
 }
 
-// Do sends req with client on behalf of identity, unless identity is in a
-// cooldown, in which case it returns a *RateLimitError without sending
-// anything. Retained for existing pkg/agent and pkg/hub callers until Phases
-// 4–5 migrate them onto Client.
-func (c *Cooldown) Do(client *http.Client, req *http.Request, identity string) (*http.Response, error) {
-	if t, ok := c.Active(identity); ok {
-		return nil, &RateLimitError{RetryAt: t, Unauthenticated: CooldownIdentityIsAnonymous(identity)}
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	limited, err := IsHTTPResponseRateLimited(resp)
-	if err != nil {
-		if resp.Body != nil {
-			_ = resp.Body.Close()
-		}
-		return nil, err
-	}
-	if limited {
-		t := c.RecordUntil(identity, c.now().Add(CooldownDuration(resp.Header, c.now())))
-		if resp.Body != nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
-			_ = resp.Body.Close()
-		}
-		return nil, &RateLimitError{RetryAt: t, Sent: true, Unauthenticated: CooldownIdentityIsAnonymous(identity)}
-	}
-	c.ClearIfElapsed(identity)
-	return resp, nil
-}
-
 // IsRateLimitStatus reports whether a response status, headers, and optional
 // body snippet represent a GitHub rate-limit response (429, 403 with
 // X-RateLimit-Remaining: 0, or 403 with "secondary rate limit" in body).
@@ -230,33 +138,6 @@ func IsRateLimitStatus(status int, header http.Header, body []byte) bool {
 		}
 	}
 	return false
-}
-
-// IsHTTPResponseRateLimited reports whether resp is a GitHub rate-limit
-// response (429, 403 with X-RateLimit-Remaining: 0, or 403 with secondary rate
-// limit wording in its body, peeking and restoring up to 4 KiB).
-func IsHTTPResponseRateLimited(resp *http.Response) (bool, error) {
-	switch resp.StatusCode {
-	case http.StatusTooManyRequests:
-		return true, nil
-	case http.StatusForbidden:
-		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
-			return true, nil
-		}
-		if resp.Body == nil {
-			return false, nil
-		}
-		head, err := io.ReadAll(io.LimitReader(resp.Body, secondaryLimitPeek))
-		if err != nil {
-			return false, fmt.Errorf("failed to read GitHub 403 response: %w", err)
-		}
-		resp.Body = struct {
-			io.Reader
-			io.Closer
-		}{io.MultiReader(bytes.NewReader(head), resp.Body), resp.Body}
-		return strings.Contains(strings.ToLower(string(head)), "secondary rate limit"), nil
-	}
-	return false, nil
 }
 
 // CooldownDuration derives the cooldown length from a rate-limit response's

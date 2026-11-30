@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 )
 
 var validGitHubComponent = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
@@ -36,6 +37,16 @@ type GitHubSkillRef struct {
 	SkillPath       string // Full path within repo (default: "skills/{SkillName}")
 	Raw             string // Original URI for error messages
 	TokenSecretName string // Secret name from ?token= param; empty = use default credential
+}
+
+// Source converts r into a githubfetch.Source.
+func (r *GitHubSkillRef) Source() githubfetch.Source {
+	return githubfetch.Source{
+		Owner: r.Owner,
+		Repo:  r.Repo,
+		Ref:   r.Ref,
+		Path:  r.SkillPath,
+	}
 }
 
 // ParseGitHubSkillURI parses a gh:// shorthand or full GitHub URL

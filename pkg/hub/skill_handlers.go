@@ -2412,11 +2412,11 @@ func injectGHStaleServe(cacheKey string, refreshStarted bool) {
 // githubCooldown returns the rate-limit cooldown tracker for gh://
 // resolution: s.ghCooldown when set (tests), else the process-wide tracker
 // shared with the broker-side resolver.
-func (s *Server) githubCooldown() *agent.GitHubCooldown {
+func (s *Server) githubCooldown() *githubfetch.Cooldown {
 	if s.ghCooldown != nil {
 		return s.ghCooldown
 	}
-	return agent.SharedGitHubCooldown()
+	return githubfetch.SharedCooldown()
 }
 
 // resolveGitHubSkill resolves a gh:// skill URI via the Hub's GitHub resolution

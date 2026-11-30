@@ -371,7 +371,7 @@ func TestSkillRefLog_GitHubStaleServeWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cacheKey := resolutionCacheKey(ghRef, token)
+	cacheKey := r.cacheKey(ghRef, brokerCredential(token))
 	now := time.Now()
 	r.resolutionCache.mu.Lock()
 	r.resolutionCache.entries[cacheKey] = &resolutionCacheEntry{
@@ -382,7 +382,7 @@ func TestSkillRefLog_GitHubStaleServeWarning(t *testing.T) {
 		IsBranchRef: true,
 	}
 	r.resolutionCache.mu.Unlock()
-	r.cooldown.RecordUntil(GitHubCooldownIdentity(token), clock.Now().Add(time.Minute))
+	r.cooldown.RecordUntil(brokerCredential(token).EffectiveScope(), clock.Now().Add(time.Minute))
 
 	stderr := refLogCaptureStderr(t, func() {
 		res, err := r.Resolve(context.Background(), []api.SkillReference{{URI: uri}}, ResolveOpts{})
@@ -423,7 +423,7 @@ func TestSkillRefLog_GitHubModelessFallbackWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cacheKey := resolutionCacheKey(ghRef, token)
+	cacheKey := r.cacheKey(ghRef, brokerCredential(token))
 	now := time.Now()
 	r.resolutionCache.mu.Lock()
 	r.resolutionCache.entries[cacheKey] = &resolutionCacheEntry{
@@ -434,7 +434,7 @@ func TestSkillRefLog_GitHubModelessFallbackWarning(t *testing.T) {
 		IsBranchRef: true,
 	}
 	r.resolutionCache.mu.Unlock()
-	r.cooldown.RecordUntil(GitHubCooldownIdentity(token), clock.Now().Add(time.Minute))
+	r.cooldown.RecordUntil(brokerCredential(token).EffectiveScope(), clock.Now().Add(time.Minute))
 
 	stderr := refLogCaptureStderr(t, func() {
 		res, err := r.Resolve(context.Background(), []api.SkillReference{{URI: uri}}, ResolveOpts{})

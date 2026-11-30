@@ -114,9 +114,9 @@ const (
 
 	// SkillErrCodeUnsupportedContent is the code for a gh:// skill whose
 	// repository tree cannot be installed as a skill: it holds a git
-	// submodule, more than MaxGitHubSkillFiles files or an unsafe path, or
-	// GitHub truncated its listing (see IsGitHubSkillTreeError). The hub
-	// and the local resolver both use it (ptone/scion#5781).
+	// submodule, exceeds githubfetch.SkillLimits() (file count/size) or has an
+	// unsafe path, or GitHub truncated its listing. The hub and the local
+	// resolver both use it (ptone/scion#5781).
 	SkillErrCodeUnsupportedContent = "unsupported_skill_content"
 )
 
@@ -127,7 +127,7 @@ const (
 // the ref and the cause — instead of folding it into a generic 500/502.
 // RetryAfter is a delay in whole seconds, as text, when one is known: for
 // SkillErrCodeRateLimited, the time left on the credential's cooldown (see
-// GitHubCooldown); for other causes, the upstream Retry-After header, if
+// githubfetch.Cooldown); for other causes, the upstream Retry-After header, if
 // any. It is empty otherwise. The broker sends it as a Retry-After header
 // only for SkillErrCodeRateLimited. Status is the HTTP status of the
 // upstream response that failed the resolution, when one is known, else 0.

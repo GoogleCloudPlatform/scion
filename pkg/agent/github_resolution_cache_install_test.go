@@ -63,7 +63,11 @@ func newInstallTestResolver(t *testing.T, credential string) (r *GitHubSkillReso
 	if err != nil {
 		t.Fatal(err)
 	}
-	first.putEntry(resolutionCacheKey(ghRef, credential), ResolvedSkill{
+	r = NewGitHubSkillResolverWithCredentials(credential, nil, nil)
+	r.httpClient = server.Client()
+	r.apiBase = server.URL
+	r.rawBase = server.URL + "/raw"
+	first.putEntry(r.cacheKey(ghRef, brokerCredential(credential)), ResolvedSkill{
 		Name: "s", URI: installTestURI,
 		Files: []ResolvedFile{{Path: "SKILL.md", URL: "https://raw.githubusercontent.com/acme/private/x/SKILL.md", Mode: "0644", Content: []byte(content)}},
 	}, true)
@@ -73,10 +77,7 @@ func newInstallTestResolver(t *testing.T, credential string) (r *GitHubSkillReso
 	if err != nil {
 		t.Fatal(err)
 	}
-	r = NewGitHubSkillResolverWithCredentials(credential, nil, cache)
-	r.httpClient = server.Client()
-	r.apiBase = server.URL
-	r.rawBase = server.URL + "/raw"
+	r.resolutionCache = cache
 	return r, apiCalls
 }
 
@@ -218,15 +219,14 @@ func TestWithContentFlightKeyIsSeparate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A stale in-memory entry with content, which every caller accepts.
-	cache.putEntry(resolutionCacheKey(ghRef, credential), ResolvedSkill{
-		Name: "s", URI: installTestURI,
-		Files: []ResolvedFile{{Path: "SKILL.md", Mode: "0644", Content: []byte("# skill")}},
-	}, true)
-
 	r := newTestGitHubResolver(server)
 	r.token = credential
 	r.resolutionCache = cache
+	// A stale in-memory entry with content, which every caller accepts.
+	cache.putEntry(r.cacheKey(ghRef, brokerCredential(credential)), ResolvedSkill{
+		Name: "s", URI: installTestURI,
+		Files: []ResolvedFile{{Path: "SKILL.md", Mode: "0644", Content: []byte("# skill")}},
+	}, true)
 
 	type serve struct {
 		key     string

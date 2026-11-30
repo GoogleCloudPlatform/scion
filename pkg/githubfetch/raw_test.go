@@ -921,3 +921,85 @@ func TestSkillLimitsAndTarballZeroLimitsFailClosed(t *testing.T) {
 		wg.Wait()
 	})
 }
+
+func TestRawURLAndFetchFile_RejectsNonFullSHA(t *testing.T) {
+	ep := DefaultEndpoint()
+	src := Source{Owner: "acme", Repo: "repo", Path: "skills/demo"}
+	badSHAs := []string{
+		"",
+		"main",
+		"abc123",
+		strings.Repeat("A", 40), // uppercase
+		strings.Repeat("g", 40), // non-hex
+		strings.Repeat("a", 39),
+		strings.Repeat("a", 41),
+		"../main",
+	}
+	client := New(Options{
+		Endpoint: ep,
+		Doer: funcDoer(func(_ context.Context, _ Request) (*Response, error) {
+			return nil, errors.New("should not make network call for invalid SHA")
+		}),
+		Cooldown: NewCooldown(nil),
+	})
+	f := File{Path: "SKILL.md", Mode: 0o644, Size: 2}
+	for _, bad := range badSHAs {
+		if got := ep.RawURL(src, bad, "SKILL.md"); got != "" {
+			t.Errorf("RawURL(%q) = %q, want empty string", bad, got)
+		}
+		var buf bytes.Buffer
+		err := client.FetchFile(context.Background(), src, bad, f, Credential{}, &buf)
+		assertErrorKind(t, err, KindInvalidSource)
+	}
+}
+
+func TestSizeSumsOverflowSafe(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	big := int64(1 << 62) // 2*big overflows int64
+
+	client := New(Options{
+		Endpoint: DefaultEndpoint(),
+		Doer: funcDoer(func(_ context.Context, _ Request) (*Response, error) {
+			return nil, errors.New("should not make network call on overflow")
+		}),
+		Cooldown: NewCooldown(nil),
+	})
+
+	tree := &Tree{
+		TreeSHA: sha,
+		Files: []File{
+			{Path: "a.bin", Mode: 0o644, Size: big},
+			{Path: "b.bin", Mode: 0o644, Size: big},
+		},
+	}
+
+	// shouldUseRaw must return false instead of overflowing to a negative total.
+	lim := Limits{
+		RawMaxFiles: 10,
+		RawMaxBytes: big + 1,
+	}
+	if client.shouldUseRaw(tree, lim) {
+		t.Fatalf("shouldUseRaw returned true on overflowing sum")
+	}
+
+	// fetchFolderRaw must reject with KindTooLarge instead of overflowing plannedTotal.
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	_, err = client.fetchFolderRaw(context.Background(), Source{Owner: "acme", Repo: "repo"}, sha, tree, Credential{}, root, Limits{
+		MaxFiles:     10,
+		MaxFileBytes: 0, // unlimited per-file so plannedTotal check is exercised
+		MaxTotal:     big + 1,
+	})
+	assertErrorKind(t, err, KindTooLarge)
+
+	// decodeTree must also reject overflowing totalBytes with KindTooLarge.
+	body := `{"sha":"` + sha + `","truncated":false,"tree":[` +
+		`{"path":"a.bin","mode":"100644","type":"blob","sha":"` + sha + `","size":4611686018427387904},` +
+		`{"path":"b.bin","mode":"100644","type":"blob","sha":"` + sha + `","size":4611686018427387904}]}`
+	_, err = decodeTree(strings.NewReader(body), "acme/repo", Limits{MaxTotal: big + 1})
+	assertErrorKind(t, err, KindTooLarge)
+}

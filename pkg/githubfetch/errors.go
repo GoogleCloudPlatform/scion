@@ -145,6 +145,11 @@ func ClassifyStatus(status int, header http.Header, body []byte, repo string, cr
 		return base
 	default:
 		base.Kind = KindUpstream
+		if status >= 500 && status <= 599 {
+			if _, d, ok := parseRetryAfterHeader(header, now); ok {
+				base.RetryAfter = d
+			}
+		}
 		return base
 	}
 }

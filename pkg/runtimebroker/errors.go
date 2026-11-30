@@ -714,6 +714,11 @@ func Unprocessable(w http.ResponseWriter, message string) {
 //     TLS) rather than a response GitHub chose to send.
 //   - forbidden: 403, the Hub's per-URI code for a gh:// ref the caller may
 //     not resolve GitHub skills for in this project.
+//   - credential_rejected: 502, the upstream skill source (GitHub) rejected
+//     the configured credential (HTTP 401/403 from GitHub). 502 distinguishes
+//     an upstream credential failure from 403 forbidden (the Scion caller
+//     lacking permission in this project) so clients and Hub dispatch logic do
+//     not misread it as a broker auth rejection.
 //   - anything else — including an uncategorized local failure and the Hub's
 //     own per-URI codes for PreResolvedSkills (storage_error, internal_error,
 //     federation_error) — keeps the existing 500, not a client error: the
@@ -729,7 +734,7 @@ func skillResolutionHTTPStatus(code string) int {
 		return http.StatusTooManyRequests
 	case agent.SkillErrCodeTimeout:
 		return http.StatusGatewayTimeout
-	case agent.SkillErrCodeUpstreamUnavailable, agent.SkillErrCodeUnreachable:
+	case agent.SkillErrCodeUpstreamUnavailable, agent.SkillErrCodeUnreachable, agent.SkillErrCodeCredentialRejected:
 		return http.StatusBadGateway
 	default:
 		return http.StatusInternalServerError
