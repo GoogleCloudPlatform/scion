@@ -363,7 +363,7 @@ func binaryEvalRule(instance string) json.RawMessage {
 	}`)
 }
 
-func decodeAPIErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+func decodeEvalAPIErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	var env struct {
 		Error struct {
@@ -460,34 +460,34 @@ func TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate(t *testing.T) {
 	// 4c. Viewer lacks system_one.evaluate -> 403 forbidden (not evaluation_not_enabled).
 	rec = doRequestAsUser(t, srv, viewer, http.MethodPost, path, map[string]any{})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.NotEqual(t, ErrCodeEvaluationNotEnabled, decodeAPIErrorCode(t, rec))
+	assert.NotEqual(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
 
 	// 4d. Member with session JWT holds system_one.evaluate -> passes authz, hits opt-in off (403 evaluation_not_enabled).
 	rec = doRequestAsUser(t, srv, member, http.MethodPost, path, map[string]any{})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeAPIErrorCode(t, rec))
+	assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
 
 	// 4e. Scoped UAT: with system_one:evaluate on project/hub boundary -> passes authz (403 evaluation_not_enabled);
 	// without scope or wrong project -> 403 permission denial.
 	uatWithScope := mintEvalUAT(t, srv, member, projectBoundary(proj.ID), "system_one:evaluate")
 	rec = doEvalBearerReq(t, srv, http.MethodPost, path, uatWithScope, map[string]any{})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeAPIErrorCode(t, rec))
+	assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
 
 	uatHubWithScope := mintEvalUAT(t, srv, member, hubBoundary(), "system_one:evaluate")
 	rec = doEvalBearerReq(t, srv, http.MethodPost, path, uatHubWithScope, map[string]any{})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeAPIErrorCode(t, rec))
+	assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
 
 	uatNoScope := mintEvalUAT(t, srv, member, projectBoundary(proj.ID), "project:read")
 	rec = doEvalBearerReq(t, srv, http.MethodPost, path, uatNoScope, map[string]any{})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.NotEqual(t, ErrCodeEvaluationNotEnabled, decodeAPIErrorCode(t, rec))
+	assert.NotEqual(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
 
 	uatOtherProj := mintEvalUAT(t, srv, member, projectBoundary(otherProj.ID), "system_one:evaluate")
 	rec = doEvalBearerReq(t, srv, http.MethodPost, path, uatOtherProj, map[string]any{})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.NotEqual(t, ErrCodeEvaluationNotEnabled, decodeAPIErrorCode(t, rec))
+	assert.NotEqual(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
 
 	// 4f. Agent JWTs:
 	// - baseline & full in same project carry ScopeSystemOneEvaluate -> pass authz, hit evaluation_not_enabled
@@ -520,9 +520,9 @@ func TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate(t *testing.T) {
 			}, http.MethodPost, path, map[string]any{})
 			assert.Equal(t, tc.wantCode, rec.Code)
 			if tc.wantErr != "" {
-				assert.Equal(t, tc.wantErr, decodeAPIErrorCode(t, rec))
+				assert.Equal(t, tc.wantErr, decodeEvalAPIErrorCode(t, rec))
 			} else if tc.wantCode == http.StatusForbidden {
-				assert.NotEqual(t, ErrCodeEvaluationNotEnabled, decodeAPIErrorCode(t, rec))
+				assert.NotEqual(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
 			}
 		})
 	}
@@ -599,7 +599,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 		})
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, validReq("inst-hub"))
 		assert.Equal(t, http.StatusForbidden, rec.Code)
-		assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
@@ -615,28 +615,28 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 		agentIdent, cc := h.seedAgentIdent(t, h.project.ID, AgentRoleBaseline)
 		rec := doEvalIdentityReq(t, h.srv, agentIdent, cc, http.MethodPost, path, validReq("inst-hub"))
 		assert.Equal(t, http.StatusForbidden, rec.Code)
-		assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeEvaluationNotEnabled, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
 	t.Run("instance_not_in_subset", func(t *testing.T) {
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, validReq("inst-not-subset"))
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
 	t.Run("instance_removed_from_allowlist", func(t *testing.T) {
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, validReq("inst-removed-allowlist"))
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
 	t.Run("project_scoped_credential_instance_handler_refusal", func(t *testing.T) {
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, validReq("inst-proj-secret"))
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
@@ -651,7 +651,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 		})
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, validReq(""))
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeInstanceRequired, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeInstanceRequired, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
@@ -666,7 +666,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 		})
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, validReq(""))
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
@@ -679,7 +679,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 		}
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, badReq)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeInvalidRule, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeInvalidRule, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 
 		poolReq := SystemOneEvaluateRequest{
@@ -693,7 +693,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 		}
 		rec = doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, poolReq)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeInvalidRule, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeInvalidRule, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
@@ -706,7 +706,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 		}
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, celReq)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeUnsupportedDialect, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeUnsupportedDialect, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
@@ -719,14 +719,14 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 			Instance: "inst-hub",
 		})
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeInputTooLarge, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeInputTooLarge, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 
 		overBody := `{"v":1,"pad":"` + strings.Repeat("x", MaxSystemOneEvaluateBodyBytes+10) + `"}`
 		userIdent := NewAuthenticatedUser(h.member.ID, h.member.Email, h.member.DisplayName, h.member.Role, string(ClientTypeAPI))
 		rec = doEvalIdentityReq(t, h.srv, userIdent, CredentialContext{Kind: CredentialKindInteractive, ID: "sess-over"}, http.MethodPost, path, overBody)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeInputTooLarge, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeInputTooLarge, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
@@ -735,7 +735,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 		userIdent := NewAuthenticatedUser(h.member.ID, h.member.Email, h.member.DisplayName, h.member.Role, string(ClientTypeAPI))
 		rec := doEvalIdentityReq(t, h.srv, userIdent, CredentialContext{Kind: CredentialKindInteractive, ID: "sess-unk"}, http.MethodPost, path, raw)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
-		assert.Equal(t, ErrCodeValidationError, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeValidationError, decodeEvalAPIErrorCode(t, rec))
 		assertZeroIO(t)
 	})
 
@@ -745,7 +745,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 			req.V = badV
 			rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, req)
 			assert.Equal(t, http.StatusBadRequest, rec.Code)
-			assert.Equal(t, ErrCodeUnsupportedVersion, decodeAPIErrorCode(t, rec))
+			assert.Equal(t, ErrCodeUnsupportedVersion, decodeEvalAPIErrorCode(t, rec))
 			assertZeroIO(t)
 		}
 	})
@@ -763,7 +763,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, validReq("inst-hub"))
 		assert.Equal(t, http.StatusTooManyRequests, rec.Code)
-		assert.Equal(t, ErrCodeRateLimited, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeRateLimited, decodeEvalAPIErrorCode(t, rec))
 		assert.NotEmpty(t, rec.Header().Get("Retry-After"))
 		assertZeroIO(t)
 	})
@@ -779,7 +779,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, validReq("inst-hub"))
 		assert.Equal(t, http.StatusTooManyRequests, rec.Code)
-		assert.Equal(t, ErrCodeRateLimited, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeRateLimited, decodeEvalAPIErrorCode(t, rec))
 		assert.NotEmpty(t, rec.Header().Get("Retry-After"))
 		assertZeroIO(t)
 	})
@@ -795,7 +795,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 
 		rec := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, validReq("inst-hub"))
 		assert.Equal(t, http.StatusTooManyRequests, rec.Code)
-		assert.Equal(t, ErrCodeRateLimited, decodeAPIErrorCode(t, rec))
+		assert.Equal(t, ErrCodeRateLimited, decodeEvalAPIErrorCode(t, rec))
 		assert.NotEmpty(t, rec.Header().Get("Retry-After"))
 		assertZeroIO(t)
 	})
@@ -998,7 +998,7 @@ func TestProjectSystemOneEvaluate_TwoProjectIsolation(t *testing.T) {
 		Input:    &SystemOneEvaluateInput{Text: &text},
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeAPIErrorCode(t, rec))
+	assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeEvalAPIErrorCode(t, rec))
 	assert.Zero(t, h.providerCalls.Load())
 	assert.Zero(t, h.secrets.reads.Load())
 
@@ -1009,7 +1009,7 @@ func TestProjectSystemOneEvaluate_TwoProjectIsolation(t *testing.T) {
 		Input: &SystemOneEvaluateInput{Text: &text},
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeAPIErrorCode(t, rec))
+	assert.Equal(t, ErrCodeInstanceNotEnabledForEvaluation, decodeEvalAPIErrorCode(t, rec))
 	assert.Zero(t, h.providerCalls.Load())
 	assert.Zero(t, h.secrets.reads.Load())
 
@@ -1151,7 +1151,7 @@ func TestProjectSystemOneEvaluate_GateCapacityUnaffected(t *testing.T) {
 		Input: &SystemOneEvaluateInput{Text: &text},
 	})
 	assert.Equal(t, http.StatusTooManyRequests, secondStandalone.Code)
-	assert.Equal(t, ErrCodeRateLimited, decodeAPIErrorCode(t, secondStandalone))
+	assert.Equal(t, ErrCodeRateLimited, decodeEvalAPIErrorCode(t, secondStandalone))
 
 	// 3. Simultaneously run 3 concurrent message-policy-gate-style evaluations
 	// on the shared SystemOneRuntime for the SAME project while the standalone
@@ -1477,7 +1477,7 @@ func TestProjectSystemOneEvaluate_QuestionCountCeilingAgreement(t *testing.T) {
 		Input: &SystemOneEvaluateInput{Text: &text},
 	})
 	assert.Equal(t, http.StatusBadRequest, rec9.Code)
-	assert.Equal(t, ErrCodeInvalidRule, decodeAPIErrorCode(t, rec9))
+	assert.Equal(t, ErrCodeInvalidRule, decodeEvalAPIErrorCode(t, rec9))
 	assert.Zero(t, h.providerCalls.Load())
 	assert.Zero(t, h.secrets.reads.Load())
 
