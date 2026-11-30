@@ -20,9 +20,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,15 +41,37 @@ import (
 // standalone `--role relay` mode, when Server.Shutdown's context expires while
 // an agent session and a peer hub's internal-hop stream are open, Shutdown
 // waits (bounded) for the 4503 relay_restart frames to flush on both the
-// direct agent session and the internal hop before returning.
+// direct agent session and the internal hop before returning. Severing all
+// server-side raw TCP connections the instant Shutdown returns (modelling
+// os.Exit) must still leave both peers seeing 4503 relay_restart.
 func TestServer_ShutdownFlushes4503OnInternalHop(t *testing.T) {
+	var connMu sync.Mutex
+	var conns []net.Conn
+	recordConn := func(c net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			connMu.Lock()
+			conns = append(conns, c)
+			connMu.Unlock()
+		}
+	}
+	severAll := func() {
+		connMu.Lock()
+		snap := append([]net.Conn(nil), conns...)
+		connMu.Unlock()
+		for _, c := range snap {
+			_ = c.Close()
+		}
+	}
+
 	w := relaytest.NewWorld(t)
 	cfg := testConfig(t, w, newFakeExperiment(expAnswer{on: true}))
 	cfg.Clock = clock.Real()
+	cfg.testInternalConnState = recordConn
 	s := startServer(t, cfg)
 
-	// Serve one agent session directly on the standalone relay's Relay instance.
-	wsSrv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+	// Serve one agent session directly on the standalone relay's Relay instance,
+	// recording its raw server-side TCP conn so we can sever it on Shutdown return.
+	wsSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		conn, err := ws.Upgrade(rw, req, nil, ws.Options{})
 		if err != nil {
 			return
@@ -60,6 +84,8 @@ func TestServer_ShutdownFlushes4503OnInternalHop(t *testing.T) {
 			GrantKeys: []*conduitv1.GrantKey{},
 		})
 	}))
+	wsSrv.Config.ConnState = recordConn
+	wsSrv.Start()
 	defer wsSrv.Close()
 
 	dialCtx, dialCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -118,35 +144,25 @@ func TestServer_ShutdownFlushes4503OnInternalHop(t *testing.T) {
 		t.Fatalf("hop Read = %q, %v; want ping", buf, err)
 	}
 
-	ls, _, ok := s.Relay.Local(dialCtx, wel.GetSessionId())
-	if !ok {
-		t.Fatal("session not held locally by standalone relay")
-	}
-
 	// Drive standalone Server.Shutdown with an already-expired context so
-	// relay.ShutdownWith takes the closeLate path.
+	// relay.ShutdownWith takes the closeLate path, then immediately sever
+	// every server-side raw TCP conn to model os.Exit.
 	sctx, scancel := context.WithCancel(context.Background())
 	scancel()
 	err = s.Shutdown(sctx, true, time.Second)
+	severAll()
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Shutdown = %v, want context.Canceled", err)
 	}
 
-	// Local session must already be flushed/closed when Shutdown returns.
-	select {
-	case <-ls.Done():
-	default:
-		t.Fatal("standalone Server.Shutdown returned before closeLate flushed the late session")
-	}
-
-	// Peer hub on the internal hop must receive 4503 relay_restart.
+	// Peer hub on the internal hop must have received 4503 relay_restart before sever.
 	_, readErr := hopStream.Read(buf)
 	var ce *conduit.CloseError
 	if !errors.As(readErr, &ce) || ce.Code != conduit.CloseRelayRestart || !strings.HasPrefix(ce.Reason, relay.ReasonRelayRestart) {
 		t.Fatalf("internal hop Read err = %v, want CloseError{4503, relay_restart...}", readErr)
 	}
 
-	// Direct agent session must also end with 4503.
+	// Direct agent session must also have received 4503 before sever.
 	select {
 	case <-target.Done():
 		if got := conduit.CodeOf(target.Err(), 0); got != conduit.CloseRelayRestart {

@@ -20,7 +20,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -435,12 +439,75 @@ func TestShutdownGrace_ZeroBoundSendsAtOnce(t *testing.T) {
 // cross-relay internal-hop splice (serveStream) are open, closeLate waits
 // (bounded by closeLateFlushTimeout) for the 4503 close frames to flush on
 // both the direct session and the internal hop before ShutdownWith returns.
+// Severing every raw server-side TCP connection the instant ShutdownWith
+// returns (modelling os.Exit) must still leave both the cross-relay hop and
+// the direct agent session observing 4503 relay_restart.
 func TestCloseLate_FlushesDirectSessionAndInternalHop4503(t *testing.T) {
-	p := newPair(t, echoConfig())
+	var connMu sync.Mutex
+	var conns []net.Conn
+	recordConn := func(c net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			connMu.Lock()
+			conns = append(conns, c)
+			connMu.Unlock()
+		}
+	}
+	severAll := func() {
+		connMu.Lock()
+		snap := append([]net.Conn(nil), conns...)
+		connMu.Unlock()
+		for _, c := range snap {
+			_ = c.Close()
+		}
+	}
+
+	w := relaytest.NewWorld(t)
+	a := w.StartNode("relay-a", nil)
+	b := w.StartNode("relay-b", nil)
+
+	// Wrap relay A's public Serve and InternalHandler in unstarted servers so
+	// ConnState records every raw server-side TCP conn without mutating live servers.
+	pubSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		conn, err := ws.Upgrade(rw, req, nil, ws.Options{})
+		if err != nil {
+			return
+		}
+		_ = a.Relay.Serve(req.Context(), conn, agentPrincipal("L1", 1))
+	}))
+	pubSrv.Config.ConnState = recordConn
+	pubSrv.Start()
+	defer pubSrv.Close()
+
+	intSrv := httptest.NewUnstartedServer(a.Relay.InternalHandler())
+	intSrv.Config.ConnState = recordConn
+	intSrv.Start()
+	defer intSrv.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	remoteStream, err := p.remote().OpenStream(ctx, &conduitv1.StreamOpen{Kind: conduitv1.StreamKind_STREAM_KIND_PTY})
+	targetSess, wel, err := conduit.Dial(
+		ctx,
+		&ws.Dialer{URL: "ws" + strings.TrimPrefix(pubSrv.URL, "http")},
+		echoConfig(),
+		relaytest.AgentHello(agentID, "L1", "", "pty"),
+	)
+	if err != nil {
+		t.Fatalf("agent dial: %v", err)
+	}
+	target := targetSess.(conduit.LocalSession)
+	defer func() { _ = target.Close() }()
+
+	rec := registry.SessionRecord{
+		SessionID:       wel.GetSessionId(),
+		RelayInstanceID: "relay-a",
+		RelayGeneration: a.Relay.Generation(),
+		PrincipalKind:   registry.PrincipalAgent,
+		PrincipalID:     agentID,
+		ProjectID:       project,
+	}
+	want := registry.Want{ProjectID: project, Incarnation: "L1"}
+	remote := relay.NewRemoteSession(b.Peers, intSrv.URL, rec, want)
+	remoteStream, err := remote.OpenStream(ctx, &conduitv1.StreamOpen{Kind: conduitv1.StreamKind_STREAM_KIND_PTY})
 	if err != nil {
 		t.Fatalf("remote OpenStream: %v", err)
 	}
@@ -455,36 +522,27 @@ func TestCloseLate_FlushesDirectSessionAndInternalHop4503(t *testing.T) {
 		t.Fatalf("remote Read = %q, %v; want ping", buf, err)
 	}
 
-	ls, _, ok := p.a.Relay.Local(ctx, p.rec.SessionID)
-	if !ok {
-		t.Fatal("session not held locally by relay A")
-	}
-
 	// Cancel ShutdownWith immediately to drive closeLate while the session and
-	// internal-hop splice are still open.
+	// internal-hop splice are still open, then sever every raw server-side TCP
+	// connection the instant ShutdownWith returns (modelling os.Exit).
 	sctx, scancel := context.WithCancel(context.Background())
 	scancel()
-	err = p.a.Relay.ShutdownWith(sctx, relay.ShutdownOptions{CapDrain: true, DrainCap: time.Second})
+	err = a.Relay.ShutdownWith(sctx, relay.ShutdownOptions{CapDrain: true, DrainCap: time.Second})
+	severAll()
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("ShutdownWith = %v, want context.Canceled", err)
 	}
 
-	// By the time ShutdownWith returns, closeLate must already have waited for
-	// the local session to flush its 4503 GoAway and close ls.Done().
-	if !isClosed(ls.Done()) {
-		t.Fatal("ShutdownWith returned before closeLate finished flushing the late session")
-	}
-
-	// Peer relay B must receive 4503 relay_restart on the internal hop (not EOF/1006).
+	// Peer relay B must have received 4503 relay_restart on the internal hop before sever.
 	_, readErr := remoteStream.Read(buf)
 	var ce *conduit.CloseError
 	if !errors.As(readErr, &ce) || ce.Code != conduit.CloseRelayRestart || !strings.HasPrefix(ce.Reason, relay.ReasonRelayRestart) {
 		t.Fatalf("remote hop Read err = %v, want CloseError{4503, relay_restart...}", readErr)
 	}
 
-	// Direct agent session must also end with 4503.
-	relaytest.WaitClosed(t, p.target.Done(), "agent session to close with 4503")
-	if got := conduit.CodeOf(p.target.Err(), 0); got != conduit.CloseRelayRestart {
-		t.Fatalf("agent session close code = %d (%v), want 4503", got, p.target.Err())
+	// Direct agent session must also have received 4503 before sever.
+	relaytest.WaitClosed(t, target.Done(), "agent session to close with 4503")
+	if got := conduit.CodeOf(target.Err(), 0); got != conduit.CloseRelayRestart {
+		t.Fatalf("agent session close code = %d (%v), want 4503", got, target.Err())
 	}
 }

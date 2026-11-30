@@ -23,7 +23,9 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/grant"
@@ -553,6 +555,18 @@ func ptyStreamParams(cols, rows int) map[string]string {
 func (s *Server) runAgentPTY(ctx context.Context, conn *websocket.Conn, identity Identity, agent *store.Agent, q url.Values) {
 	cols, rows := ptyInitialSize(q)
 	up := &agentPTYUpstream{s: s, identity: identity, agent: agent}
+	untrackPTY, ok := s.trackAgentPTY(up)
+	if !ok {
+		_ = conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(int(conduit.CloseRelayRestart), relay.ReasonRelayRestart),
+			time.Now().Add(ptyWriteWait),
+		)
+		_ = conn.Close()
+		return
+	}
+	defer untrackPTY()
+
 	session := newPTYSessionWithUpstream(ctx, agent.Slug, conn, up, cols, rows)
 	session.credentialCheck = s.ptyTokenCredentialCheck(ctx, agent)
 	defer session.Close()
@@ -579,6 +593,7 @@ type agentPTYUpstream struct {
 	identity Identity
 	agent    *store.Agent
 
+	stMu      sync.Mutex
 	st        conduit.Stream
 	sessionID string
 	// route holds the routing log fields of the open stream
@@ -639,7 +654,9 @@ func (u *agentPTYUpstream) Open(ctx context.Context, cols, rows int) error {
 		if err != nil {
 			return err
 		}
+		u.stMu.Lock()
 		u.st = st
+		u.stMu.Unlock()
 		u.sessionID = res.Record.SessionID
 		u.route = conduitRouteLogAttrs(res)
 		target := conduitLeafTarget(res, st, bridge)
@@ -672,11 +689,17 @@ func (u *agentPTYUpstream) Open(ctx context.Context, cols, rows int) error {
 	return nil
 }
 
-// closeWithCode is the re-check's Close: it ends the stream on the target
-// with code and reason, and the client leg with the same code.
+// closeWithCode is the re-check's and shutdown flush's Close: it ends the
+// stream on the target with code and reason, and the client leg with the same
+// code.
 func (u *agentPTYUpstream) closeWithCode(code uint32, reason string) {
 	u.authzClose.CompareAndSwap(nil, &StreamClosedError{Code: int(code), Reason: reason})
-	_ = u.st.CloseWithCode(code, reason)
+	u.stMu.Lock()
+	st := u.st
+	u.stMu.Unlock()
+	if st != nil {
+		_ = st.CloseWithCode(code, reason)
+	}
 }
 
 func (u *agentPTYUpstream) Read(context.Context) ([]byte, error) {
@@ -708,8 +731,11 @@ func (u *agentPTYUpstream) Close() {
 	if u.untrack != nil {
 		u.untrack()
 	}
-	if u.st != nil {
-		_ = u.st.Close()
+	u.stMu.Lock()
+	st := u.st
+	u.stMu.Unlock()
+	if st != nil {
+		_ = st.Close()
 	}
 }
 

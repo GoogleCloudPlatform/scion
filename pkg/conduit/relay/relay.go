@@ -334,7 +334,9 @@ type Relay struct {
 	// through splice, excluding the trailing <-hop.linkClosed() wait) so
 	// ShutdownWith/closeLate can wait for 4503 StreamClose frames on
 	// internal hops to flush before returning. Added only under mu while
-	// state == stateServing; waited on only after state left stateServing.
+	// state == stateServing; waited on only after state left stateServing
+	// (including from a concurrent ShutdownWith hitting closeLate while
+	// state == stateDraining, which is safe by the same invariant).
 	hops sync.WaitGroup
 
 	// agentAdmitsLaunchID and agentAdmitsGeneration count the agent
@@ -1433,8 +1435,10 @@ func (r *Relay) boundCappedDrainWrites(sessions int, cancel context.CancelFunc) 
 // just closed to flush their 4503 GoAway/close frames (and for active
 // internal-hop splices to flush their 4503 StreamClose frames to peer hubs)
 // before ShutdownWith returns. 500ms fits inside the process shutdown unwind
-// window while leaving room for remaining teardown and preventing a stalled
-// peer socket from hanging exit.
+// window (teardownFlushGrace = 1s) for normal graces while leaving room for
+// remaining teardown and preventing a stalled peer socket from hanging exit.
+// For very small shutdown_grace values (< ~2s), the hub's exitWaitEnd unwind
+// window is shorter than 500ms and becomes the binding bound.
 const closeLateFlushTimeout = 500 * time.Millisecond
 
 // trackHop registers an active owner-side internal-hop splice while the relay

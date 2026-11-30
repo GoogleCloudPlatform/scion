@@ -2619,6 +2619,17 @@ type Server struct {
 	conduitShutdownGrace    time.Duration
 	conduitShutdownGraceSet bool
 
+	// agentPTYMu guards agentPTYClosing, agentPTYSessions, and agentPTYWG so
+	// shutdownConduitRelay can close and wait (bounded by ptyLeafFlushTimeout)
+	// for direct hub PTY leaf bridges (runAgentPTY) to flush their WS 4503
+	// close frames before exit. Added only under agentPTYMu while
+	// !agentPTYClosing; waited on only after agentPTYClosing is set under the
+	// same mutex.
+	agentPTYMu       sync.Mutex
+	agentPTYClosing  bool
+	agentPTYSessions map[*agentPTYUpstream]struct{}
+	agentPTYWG       sync.WaitGroup
+
 	// brokerWork admits and joins broker connection work (connect,
 	// disconnect, reconcile and notification drains), so shutdown stops
 	// it before the store closes (broker_work.go, ptone/scion#4869).
