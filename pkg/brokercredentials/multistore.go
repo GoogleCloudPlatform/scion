@@ -15,6 +15,8 @@
 package brokercredentials
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,9 +89,6 @@ func (s *MultiStore) Dir() string {
 func (s *MultiStore) Save(creds *BrokerCredentials) error {
 	if creds == nil {
 		return fmt.Errorf("credentials cannot be nil")
-	}
-	if creds.Name == "" {
-		return fmt.Errorf("%w: name is required", ErrInvalidName)
 	}
 	if err := ValidateName(creds.Name); err != nil {
 		return err
@@ -327,6 +326,9 @@ func (s *MultiStore) MigrateFromLegacy(legacyPath string) error {
 	if name == "" {
 		name = "default"
 	}
+	if err := ValidateName(name); err != nil {
+		return fmt.Errorf("cannot migrate legacy credentials with derived name %q: %w", name, err)
+	}
 	creds.Name = name
 
 	// Default to HMAC auth mode for legacy credentials
@@ -466,6 +468,8 @@ func (s *MultiStore) checkDevAuthLimit(name string) error {
 }
 
 // DeriveHubName derives a filesystem-safe name from a hub endpoint URL.
+// For any non-empty endpoint, the returned name is guaranteed to satisfy
+// ValidateName (including MaxNameLength). An empty endpoint returns "".
 // Examples:
 //   - https://hub.scion.dev → hub-scion-dev
 //   - http://localhost:8080 → localhost
@@ -513,7 +517,10 @@ func ValidateName(name string) error {
 	return nil
 }
 
-// slugifyString converts a string to a filesystem-safe slug.
+// slugifyString converts a string to a filesystem-safe slug that satisfies
+// ValidateName. Slugs longer than MaxNameLength are truncated and suffixed
+// with a deterministic 8-hex-character SHA-256 hash of the full slug so
+// distinct long endpoints do not collide.
 func slugifyString(s string) string {
 	s = strings.ToLower(s)
 	// Replace non-alphanumeric runs with hyphens
@@ -522,6 +529,17 @@ func slugifyString(s string) string {
 	s = strings.Trim(s, "-")
 	if s == "" {
 		return "default"
+	}
+	if len(s) > MaxNameLength {
+		const hashHexLen = 8
+		sum := sha256.Sum256([]byte(s))
+		suffix := hex.EncodeToString(sum[:hashHexLen/2])
+		maxPrefix := MaxNameLength - 1 - hashHexLen // reserve "-" + suffix
+		prefix := strings.TrimRight(s[:maxPrefix], "-")
+		if prefix == "" {
+			return suffix
+		}
+		return prefix + "-" + suffix
 	}
 	return s
 }
