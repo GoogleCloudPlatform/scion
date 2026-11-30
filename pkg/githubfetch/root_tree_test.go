@@ -140,6 +140,14 @@ func TestListRootTree_SliceSubpaths(t *testing.T) {
 		t.Fatalf("Slice(templates/missing): expected found=false err=nil, got found=%v err=%v", found, err)
 	}
 
+	// Subpath pointing to a blob or symlink (not a tree) must return found=false, err=nil.
+	for _, nonTree := range []string{"templates/alpha/scion-agent.yaml", "docs/link"} {
+		_, found, err = rt.Slice(nonTree, lim)
+		if found || err != nil {
+			t.Fatalf("Slice(%q): expected found=false err=nil for non-tree entry, got found=%v err=%v", nonTree, found, err)
+		}
+	}
+
 	// Repo root slice with permissive limits returns root TreeSHA.
 	rootLim := Limits{MaxFiles: 100, MaxFileBytes: 10000, MaxTotal: 20000, OnSymlink: PolicySkip, OnSubmodule: PolicySkip}
 	rootSlice, found, err := rt.Slice("", rootLim)

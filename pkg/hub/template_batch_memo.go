@@ -18,11 +18,13 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -197,7 +199,10 @@ func (m *templateBatchMemo) effectiveMaxSingleTreeBytes() int64 {
 // lookupRefForBatch returns a non-expired ref memo hit if callerPath has not
 // already been served by this entry. Repeat refreshes of the exact same
 // template path bypass the ref memo so they run conditional If-None-Match
-// validation against upstream.
+// validation against upstream. Once a new upstream flight completes, putRef
+// replaces the entry with the newly validated result and resets seenPaths to
+// {originPath} so the next batch of siblings can share that fresh validation;
+// staleness stays bounded by templateBatchMemoTTL (45s).
 func (m *templateBatchMemo) lookupRefForBatch(key templateBatchRefKey, callerPath string, now time.Time) (templateBatchRefEntry, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -269,6 +274,31 @@ func (m *templateBatchMemo) markRefSeenPath(key templateBatchRefKey, callerPath 
 	if len(entry.seenPaths) < templateBatchRefMaxSeenPaths {
 		entry.seenPaths[callerPath] = struct{}{}
 	}
+}
+
+// deleteRefIfMatches removes key from the ref memo when src matches the
+// memoized entry. For unambiguous refs it always removes key; for RefAmbiguous
+// keys ("first:<firstSeg>"), it removes key only if the memoized resolvedRef
+// is a segment prefix of src.RefAmbiguous so a missing sibling branch does not
+// evict a different valid branch sharing the same first segment.
+func (m *templateBatchMemo) deleteRefIfMatches(key templateBatchRefKey, src githubfetch.Source) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.refItems == nil {
+		return
+	}
+	elem, ok := m.refItems[key]
+	if !ok {
+		return
+	}
+	if len(src.RefAmbiguous) > 0 {
+		entry := elem.Value.(*templateBatchRefEntry)
+		if _, match := disambiguatedSourceFromCache(src, "ref:"+entry.resolvedRef); !match {
+			return
+		}
+	}
+	delete(m.refItems, key)
+	m.refOrder.Remove(elem)
 }
 
 func (m *templateBatchMemo) getTree(key templateBatchTreeKey, now time.Time) (templateBatchTreeEntry, bool) {
@@ -380,6 +410,26 @@ func classifyBatchFlightCtxErr(ctxErr error, repo string, cred githubfetch.Crede
 	return ctxErr
 }
 
+func isBatchFlightTimeoutOrCanceled(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var ghe *githubfetch.Error
+	return errors.As(err, &ghe) && ghe.Kind == githubfetch.KindTimeout
+}
+
+func missingRootTreePathError(resolvedSrc githubfetch.Source, cred githubfetch.Credential) error {
+	return &githubfetch.Error{
+		Kind:           githubfetch.KindNotFound,
+		Provider:       scm.GitHub,
+		Status:         http.StatusNotFound,
+		Repo:           resolvedSrc.RepoSlug(),
+		CredKind:       cred.Kind,
+		Hint:           cred.Hint,
+		RepoAccessible: true,
+	}
+}
+
 func detachedFlightContext(parent context.Context, fallback time.Duration) (context.Context, context.CancelFunc) {
 	timeout := fallback
 	if timeout <= 0 {
@@ -433,9 +483,11 @@ type templateBatchTreeFlightResult struct {
 // listTemplateGitHubTree resolves the git tree for resolvedSrc.Path at
 // commitSHA using the per-repo root-tree batch memo (coalesced via
 // singleflight and keyed by repo, commit, and credential principal scope).
-// When the root tree is truncated, exceeds the response byte cap, or does not
-// contain a matching tree entry for resolvedSrc.Path, it falls back cleanly to
-// per-path client.ListTree.
+// When the root tree is truncated or exceeds the response byte cap, it falls
+// back cleanly to per-path client.ListTree. When a non-truncated root tree is
+// obtained and does not contain a matching tree entry for resolvedSrc.Path, it
+// returns a synthesized KindNotFound with RepoAccessible=true without issuing
+// a redundant per-path request or purging the repo+scope memo.
 func (s *Server) listTemplateGitHubTree(
 	ctx context.Context,
 	client *githubfetch.Client,
@@ -459,53 +511,35 @@ func (s *Server) listTemplateGitHubTree(
 		if found {
 			return tree, nil
 		}
-		return s.listTemplateGitHubTreePerPath(ctx, client, resolvedSrc, commitSHA, cred, lim)
+		return githubfetch.Tree{}, missingRootTreePathError(resolvedSrc, cred)
 	}
 
+	isLeader := false
 	ch := s.templateBatch.treeFlight.DoChan(treeKey.flightKey(), func() (any, error) {
+		isLeader = true
 		flightCtx, cancel := detachedFlightContext(ctx, lim.Timeout)
 		defer cancel()
-
-		rt, err := client.ListRootTree(flightCtx, resolvedSrc, commitSHA, cred)
-		if err != nil {
-			var ghe *githubfetch.Error
-			if errors.As(err, &ghe) && ghe.Kind == githubfetch.KindTooLarge {
-				// Root tree JSON exceeded maxTreeResponseBytes: memoize as
-				// truncated so callers fall back to per-path ListTree.
-				s.templateBatch.putTree(treeKey, templateBatchTreeEntry{
-					key:       treeKey,
-					truncated: true,
-					estBytes:  128,
-				}, s.ghClockNow())
-				return templateBatchTreeFlightResult{truncated: true}, nil
-			}
-			if isGHAuthoritativeDenial(err) {
-				if scope == githubfetch.AnonScope && errors.As(err, &ghe) && ghe.Kind == githubfetch.KindNotFound {
-					s.templateBatch.deleteTree(treeKey)
-				} else {
-					s.deleteGHRepoScopeCache(flightCtx, ep, resolvedSrc.Owner, resolvedSrc.Repo, scope)
-				}
-			}
-			return nil, err
-		}
-
-		s.templateBatch.putTree(treeKey, templateBatchTreeEntry{
-			key:       treeKey,
-			rootTree:  rt,
-			truncated: rt.Truncated,
-			estBytes:  rt.EstimatedBytes(),
-		}, s.ghClockNow())
-		return templateBatchTreeFlightResult{rootTree: rt, truncated: rt.Truncated}, nil
+		return s.fetchTemplateGitHubRootTree(flightCtx, client, resolvedSrc, commitSHA, cred, treeKey)
 	})
 
 	r, waitErr := waitBatchFlight(ctx, ch)
 	if waitErr != nil {
 		return githubfetch.Tree{}, classifyBatchFlightCtxErr(waitErr, resolvedSrc.RepoSlug(), cred, s.ghClockNow())
 	}
+	var res templateBatchTreeFlightResult
 	if r.Err != nil {
-		return githubfetch.Tree{}, r.Err
+		if !isLeader && ctx.Err() == nil && isBatchFlightTimeoutOrCanceled(r.Err) {
+			var retryErr error
+			res, retryErr = s.fetchTemplateGitHubRootTree(ctx, client, resolvedSrc, commitSHA, cred, treeKey)
+			if retryErr != nil {
+				return githubfetch.Tree{}, retryErr
+			}
+		} else {
+			return githubfetch.Tree{}, r.Err
+		}
+	} else {
+		res = r.Val.(templateBatchTreeFlightResult)
 	}
-	res := r.Val.(templateBatchTreeFlightResult)
 	if res.truncated {
 		return s.listTemplateGitHubTreePerPath(ctx, client, resolvedSrc, commitSHA, cred, lim)
 	}
@@ -516,7 +550,49 @@ func (s *Server) listTemplateGitHubTree(
 	if found {
 		return tree, nil
 	}
-	return s.listTemplateGitHubTreePerPath(ctx, client, resolvedSrc, commitSHA, cred, lim)
+	return githubfetch.Tree{}, missingRootTreePathError(resolvedSrc, cred)
+}
+
+func (s *Server) fetchTemplateGitHubRootTree(
+	ctx context.Context,
+	client *githubfetch.Client,
+	resolvedSrc githubfetch.Source,
+	commitSHA string,
+	cred githubfetch.Credential,
+	treeKey templateBatchTreeKey,
+) (templateBatchTreeFlightResult, error) {
+	ep := client.Endpoint()
+	scope := cred.EffectiveScope()
+	rt, err := client.ListRootTree(ctx, resolvedSrc, commitSHA, cred)
+	if err != nil {
+		var ghe *githubfetch.Error
+		if errors.As(err, &ghe) && ghe.Kind == githubfetch.KindTooLarge {
+			// Root tree JSON exceeded maxTreeResponseBytes: memoize as
+			// truncated so callers fall back to per-path ListTree.
+			s.templateBatch.putTree(treeKey, templateBatchTreeEntry{
+				key:       treeKey,
+				truncated: true,
+				estBytes:  128,
+			}, s.ghClockNow())
+			return templateBatchTreeFlightResult{truncated: true}, nil
+		}
+		if isGHAuthoritativeDenial(err) {
+			if scope == githubfetch.AnonScope && errors.As(err, &ghe) && ghe.Kind == githubfetch.KindNotFound {
+				s.templateBatch.deleteTree(treeKey)
+			} else {
+				s.deleteGHRepoScopeCache(ctx, ep, resolvedSrc.Owner, resolvedSrc.Repo, scope)
+			}
+		}
+		return templateBatchTreeFlightResult{}, err
+	}
+
+	s.templateBatch.putTree(treeKey, templateBatchTreeEntry{
+		key:       treeKey,
+		rootTree:  rt,
+		truncated: rt.Truncated,
+		estBytes:  rt.EstimatedBytes(),
+	}, s.ghClockNow())
+	return templateBatchTreeFlightResult{rootTree: rt, truncated: rt.Truncated}, nil
 }
 
 func (s *Server) listTemplateGitHubTreePerPath(
@@ -532,7 +608,7 @@ func (s *Server) listTemplateGitHubTreePerPath(
 		ep := client.Endpoint()
 		scope := cred.EffectiveScope()
 		var ghe *githubfetch.Error
-		if scope != githubfetch.AnonScope || !errors.As(err, &ghe) || ghe.Kind != githubfetch.KindNotFound {
+		if !errors.As(err, &ghe) || ghe.Kind != githubfetch.KindNotFound || (scope != githubfetch.AnonScope && !ghe.RepoAccessible) {
 			s.deleteGHRepoScopeCache(ctx, ep, resolvedSrc.Owner, resolvedSrc.Repo, scope)
 		}
 	}

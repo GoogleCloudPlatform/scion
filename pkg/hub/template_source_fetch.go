@@ -315,13 +315,15 @@ func (s *Server) resolveTemplateGitHubRef(
 		}
 	}
 
+	isLeader := false
 	ch := s.templateBatch.refFlight.DoChan(memoKey.flightKey(), func() (any, error) {
+		isLeader = true
 		flightCtx, cancel := detachedFlightContext(ctx, templateBatchFlightTimeout)
 		defer cancel()
 
 		resolved, resolvedSrc, err := s.resolveTemplateGitHubRefUncached(flightCtx, client, src, sourceURL, cred)
 		if err != nil {
-			return nil, err
+			return templateBatchRefFlightResult{originPath: callerPath}, err
 		}
 		if githubfetch.IsFullCommitSHA(resolved.CommitSHA) {
 			refName := resolved.Ref
@@ -347,10 +349,34 @@ func (s *Server) resolveTemplateGitHubRef(
 	if waitErr != nil {
 		return githubfetch.ResolvedRef{}, src, classifyBatchFlightCtxErr(waitErr, src.RepoSlug(), cred, s.ghClockNow())
 	}
+	res, _ := r.Val.(templateBatchRefFlightResult)
 	if r.Err != nil {
+		if !isLeader && ctx.Err() == nil {
+			if isBatchFlightTimeoutOrCanceled(r.Err) {
+				resolved, resolvedSrc, retryErr := s.resolveTemplateGitHubRefUncached(ctx, client, src, sourceURL, cred)
+				if retryErr == nil && githubfetch.IsFullCommitSHA(resolved.CommitSHA) {
+					refName := resolved.Ref
+					if resolvedSrc.Ref != "" {
+						refName = resolvedSrc.Ref
+					}
+					s.templateBatch.putRef(memoKey, templateBatchRefEntry{
+						key:         memoKey,
+						resolvedRef: refName,
+						commitSHA:   resolved.CommitSHA,
+						kind:        resolved.Kind,
+						etag:        resolved.ETag,
+					}, callerPath, s.ghClockNow())
+				}
+				return resolved, resolvedSrc, retryErr
+			}
+			var ghe *githubfetch.Error
+			if len(src.RefAmbiguous) > 0 && callerPath != res.originPath &&
+				errors.As(r.Err, &ghe) && ghe.Kind == githubfetch.KindNotFound && ghe.RepoAccessible {
+				return s.resolveTemplateGitHubRefUncached(ctx, client, src, sourceURL, cred)
+			}
+		}
 		return githubfetch.ResolvedRef{}, src, r.Err
 	}
-	res := r.Val.(templateBatchRefFlightResult)
 	if callerPath == res.originPath {
 		return res.resolved, res.resolvedSrc, nil
 	}
@@ -434,6 +460,7 @@ func (s *Server) resolveTemplateGitHubRefUncached(
 		if isGHAuthoritativeDenial(err) {
 			var ghe *githubfetch.Error
 			if errors.As(err, &ghe) && ghe.Kind == githubfetch.KindNotFound && (scope == githubfetch.AnonScope || ghe.RepoAccessible) {
+				s.templateBatch.deleteRefIfMatches(newTemplateBatchRefKey(ep.APIHost(), src, scope), src)
 				if s.ghResolutionStore != nil {
 					if derr := s.ghResolutionStore.Delete(ctx, refKey); derr != nil {
 						slog.WarnContext(ctx, "github_resolution_cache: failed to delete template ref entry on not_found",
