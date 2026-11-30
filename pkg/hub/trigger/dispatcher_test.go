@@ -2393,6 +2393,7 @@ func TestDispatcher_LegacyScalarMatchRuleAndEmptyRulesBehavior(t *testing.T) {
 }
 
 func TestDispatcher_GitHubCandidateQueryMatchesEmptyAndExactSourceIDOnlyForGitHub(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ms := newMemTriggerStore()
 	now := time.Date(2026, 11, 18, 21, 0, 0, 0, time.UTC)
 
@@ -2497,6 +2498,7 @@ func TestDispatcher_GitHubCandidateQueryMatchesEmptyAndExactSourceIDOnlyForGitHu
 }
 
 func TestDispatcher_GitHubSourceAuthorizerRefusesAllMatchedCandidatesOnce(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ms := newMemTriggerStore()
 	now := time.Date(2026, 11, 18, 21, 5, 0, 0, time.UTC)
 
@@ -2629,6 +2631,7 @@ func TestDispatcher_GitHubSourceAuthorizerRefusesAllMatchedCandidatesOnce(t *tes
 }
 
 func TestDispatcher_GitHubEventWaitsWhenGitHubTriggersExperimentDisabled(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ms := newMemTriggerStore()
 	now := time.Date(2026, 11, 18, 21, 10, 0, 0, time.UTC)
 
@@ -2701,6 +2704,7 @@ func TestDispatcher_GitHubEventWaitsWhenGitHubTriggersExperimentDisabled(t *test
 }
 
 func TestDispatcher_GitHubSourceAuthorizerTransientErrorLeavesPendingAndRetries(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ms := newMemTriggerStore()
 	now := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 
@@ -2815,6 +2819,7 @@ func (c *coreWithoutSourceAuthorizer) Experiment(name string) bool {
 }
 
 func TestDispatcher_GitHubFailsClosedWithoutSourceAuthorizer(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ms := newMemTriggerStore()
 	now := time.Date(2026, 11, 20, 6, 15, 0, 0, time.UTC)
 
@@ -2927,6 +2932,7 @@ func TestDispatcher_GitHubFailsClosedWithoutSourceAuthorizer(t *testing.T) {
 }
 
 func TestDispatcher_GitHubSourceAuthorizationPrecedesRuleEvaluation(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	now := time.Date(2026, 11, 20, 12, 55, 0, 0, time.UTC)
 
 	setup := func(t *testing.T, authFn func(context.Context, *store.TriggerEvent) (bool, error)) (*memTriggerStore, *trigger.Dispatcher, string, string, string, string, string, *atomic.Int32, *atomic.Int32) {
@@ -3424,6 +3430,7 @@ func TestDispatcher_SubjectModeSkip_DerivedSubjectRuleCoalescesAndPreservesSourc
 }
 
 func TestDispatcher_GitHubSubjectModeSkip_UnauthorizedRefusesWithoutSkipClaimAndAuthorizedCoalesces(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	ms := newMemTriggerStore()
 	core := &fakeCore{}
