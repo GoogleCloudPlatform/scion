@@ -624,3 +624,151 @@ func TestCodexConverter_FallbackDedupeKeysConsistentAcrossGenerations(t *testing
 		}
 	}
 }
+
+func TestCodexConverter_TokenCountCumulativeReset_ResumedAndUnseededFork(t *testing.T) {
+	// (a) Mid-file resumed token_count-only rollout whose cumulative totals
+	//     reset below the previous peak (1000 -> 3000, task_started, then
+	//     1500 -> 2700), plus a post-reset heartbeat with no model output that
+	//     must still be skipped. Expect 4 real calls (1000, 2000, 1500, 1200).
+	resumed := strings.Join([]string{
+		`{"timestamp":"2026-11-29T17:00:00Z","type":"session_meta","payload":{"id":"sess-resume-tc","cli_version":"0.158.0","source":"cli"}}`,
+		`{"timestamp":"2026-11-29T17:00:01Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}`,
+		`{"timestamp":"2026-11-29T17:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Call 1"}}`,
+		`{"timestamp":"2026-11-29T17:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":20,"total_tokens":1020},"total_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":20,"total_tokens":1020}}}}`,
+		`{"timestamp":"2026-11-29T17:00:04Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Call 2"}}`,
+		`{"timestamp":"2026-11-29T17:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":2000,"cached_input_tokens":0,"output_tokens":30,"total_tokens":2030},"total_token_usage":{"input_tokens":3000,"cached_input_tokens":0,"output_tokens":50,"total_tokens":3050}}}}`,
+		// Resumed session: cumulative total_token_usage restarts from 0.
+		`{"timestamp":"2026-11-29T18:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t-resume"}}`,
+		`{"timestamp":"2026-11-29T18:00:01Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Resumed call 3"}}`,
+		`{"timestamp":"2026-11-29T18:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1500,"cached_input_tokens":0,"output_tokens":25,"total_tokens":1525},"total_token_usage":{"input_tokens":1500,"cached_input_tokens":0,"output_tokens":25,"total_tokens":1525}}}}`,
+		// Heartbeat with NO model output repeating 1500 after reset must still be skipped.
+		`{"timestamp":"2026-11-29T18:00:02.5Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1500,"cached_input_tokens":0,"output_tokens":25,"total_tokens":1525},"total_token_usage":{"input_tokens":1500,"cached_input_tokens":0,"output_tokens":25,"total_tokens":1525}}}}`,
+		`{"timestamp":"2026-11-29T18:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Resumed call 4"}}`,
+		`{"timestamp":"2026-11-29T18:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1200,"cached_input_tokens":0,"output_tokens":15,"total_tokens":1215},"total_token_usage":{"input_tokens":2700,"cached_input_tokens":0,"output_tokens":40,"total_tokens":2740}}}}`,
+	}, "\n") + "\n"
+
+	resResumed := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-resume-tc.jsonl",
+				Reader:             strings.NewReader(resumed),
+			}},
+		}
+	}, nil)
+
+	wantResumed := []int64{1000, 2000, 1500, 1200}
+	if len(resResumed.Usage) != len(wantResumed) {
+		t.Fatalf("resumed token_count usage = %d, want %d: %+v", len(resResumed.Usage), len(wantResumed), resResumed.Usage)
+	}
+	for i, want := range wantResumed {
+		if resResumed.Usage[i].Input == nil || *resResumed.Usage[i].Input != want {
+			t.Errorf("resumed usage[%d].Input = %v, want %d", i, resResumed.Usage[i].Input, want)
+		}
+	}
+
+	// (b) Unseeded fork: copied burst raises cumulative watermark to 3000 inside
+	//     1s, then live calls start from 0 (totals 1500 -> 2700), with a
+	//     heartbeat after the first live call. Expect 2 live calls (1500, 1200).
+	unseededFork := strings.Join([]string{
+		`{"timestamp":"2026-11-29T18:00:10.000Z","type":"session_meta","payload":{"id":"sess-unseeded-fork","timestamp":"2026-11-29T18:00:10.000Z","cli_version":"0.158.0","forked_from_id":"sess-parent"}}`,
+		`{"timestamp":"2026-11-29T18:00:10.050Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}`,
+		`{"timestamp":"2026-11-29T18:00:10.100Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Copied 1"}}`,
+		`{"timestamp":"2026-11-29T18:00:10.150Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":20,"total_tokens":1020},"total_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":20,"total_tokens":1020}}}}`,
+		`{"timestamp":"2026-11-29T18:00:10.200Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Copied 2"}}`,
+		`{"timestamp":"2026-11-29T18:00:10.250Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":2000,"cached_input_tokens":0,"output_tokens":30,"total_tokens":2030},"total_token_usage":{"input_tokens":3000,"cached_input_tokens":0,"output_tokens":50,"total_tokens":3050}}}}`,
+		// Live unseeded fork calls (cumulative totals start from 0, below 3000 peak).
+		`{"timestamp":"2026-11-29T18:00:15.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Live fork 1"}}`,
+		`{"timestamp":"2026-11-29T18:00:15.100Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1500,"cached_input_tokens":0,"output_tokens":25,"total_tokens":1525},"total_token_usage":{"input_tokens":1500,"cached_input_tokens":0,"output_tokens":25,"total_tokens":1525}}}}`,
+		// Heartbeat with no model output after reset must be skipped.
+		`{"timestamp":"2026-11-29T18:00:15.500Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1500,"cached_input_tokens":0,"output_tokens":25,"total_tokens":1525},"total_token_usage":{"input_tokens":1500,"cached_input_tokens":0,"output_tokens":25,"total_tokens":1525}}}}`,
+		`{"timestamp":"2026-11-29T18:00:20.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Live fork 2"}}`,
+		`{"timestamp":"2026-11-29T18:00:20.100Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1200,"cached_input_tokens":0,"output_tokens":15,"total_tokens":1215},"total_token_usage":{"input_tokens":2700,"cached_input_tokens":0,"output_tokens":40,"total_tokens":2740}}}}`,
+	}, "\n") + "\n"
+
+	resFork := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-unseeded-fork.jsonl",
+				Reader:             strings.NewReader(unseededFork),
+			}},
+		}
+	}, nil)
+
+	wantFork := []int64{1500, 1200}
+	if len(resFork.Usage) != len(wantFork) {
+		t.Fatalf("unseeded fork usage = %d, want %d: %+v", len(resFork.Usage), len(wantFork), resFork.Usage)
+	}
+	for i, want := range wantFork {
+		if resFork.Usage[i].Input == nil || *resFork.Usage[i].Input != want {
+			t.Errorf("unseeded fork usage[%d].Input = %v, want %d", i, resFork.Usage[i].Input, want)
+		}
+	}
+}
+
+func TestCodexConverter_SubagentOrdinalStripWithPostSpawnTimestamps(t *testing.T) {
+	// Dedicated test for subagent_history_start_ordinal when copied parent lines
+	// carry rewritten timestamps AFTER session_meta.timestamp (so only the
+	// ordinal check protects against double-counting, with parent absent).
+	subRollout := strings.Join([]string{
+		`{"timestamp":"2026-11-29T18:18:00.000Z","type":"session_meta","ordinal":0,"payload":{"id":"sess-sub-ord","timestamp":"2026-11-29T18:18:00.000Z","cli_version":"0.172.0","subagent_history_start_ordinal":4,"source":{"subagent":{"thread_spawn":{"parent_thread_id":"sess-parent-ord","agent_nickname":"ord-worker"}}}}}`,
+		// Copied lines with ordinal < 4 AND timestamps strictly AFTER session_meta.
+		`{"timestamp":"2026-11-29T18:18:05.000Z","type":"response_item","ordinal":1,"payload":{"type":"message","role":"assistant","content":"Copied parent reply"}}`,
+		`{"timestamp":"2026-11-29T18:18:06.000Z","type":"token_usage_record","ordinal":2,"payload":{"thread_id":"sess-sub-ord","response_id":"resp_copied_post_ts","usage":{"input_tokens":500,"cached_input_tokens":100,"output_tokens":20}}}`,
+		`{"timestamp":"2026-11-29T18:18:07.000Z","type":"event_msg","ordinal":3,"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":100,"output_tokens":20},"total_token_usage":{"input_tokens":500,"cached_input_tokens":100,"output_tokens":20}}}}`,
+		// Real child lines starting at ordinal 4.
+		`{"timestamp":"2026-11-29T18:18:08.000Z","type":"turn_context","ordinal":4,"payload":{"model":"gpt-5.1-codex-mini"}}`,
+		`{"timestamp":"2026-11-29T18:18:09.000Z","type":"response_item","ordinal":5,"payload":{"type":"message","role":"assistant","content":"Real child reply"}}`,
+		`{"timestamp":"2026-11-29T18:18:10.000Z","type":"token_usage_record","ordinal":6,"payload":{"thread_id":"sess-sub-ord","response_id":"resp_real_child","usage":{"input_tokens":800,"cached_input_tokens":200,"output_tokens":30}}}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-sub-ord.jsonl",
+				Reader:             strings.NewReader(subRollout),
+			}},
+		}
+	}, nil)
+
+	if len(res.Usage) != 1 {
+		t.Fatalf("usage records = %d, want 1 (copied ordinal<4 lines must be stripped even with post-spawn timestamps): %+v", len(res.Usage), res.Usage)
+	}
+	if res.Usage[0].DedupeKey != "codex:resp:resp_real_child" {
+		t.Errorf("DedupeKey = %q, want codex:resp:resp_real_child", res.Usage[0].DedupeKey)
+	}
+	if got, ok := res.Metas[0].Stats["copied_prefix_skipped"].(int); !ok || got != 3 {
+		t.Errorf("copied_prefix_skipped = %v (%T), want 3", res.Metas[0].Stats["copied_prefix_skipped"], res.Metas[0].Stats["copied_prefix_skipped"])
+	}
+}
+
+func TestCodexConverter_OutOfOrderRecordCountPairsNeverDoubleCount(t *testing.T) {
+	// Speculative out-of-order sequence: rec(r1), rec(r2), tc(r1), tc(r2).
+	// Both counts must match their respective records in the bounded window
+	// and be suppressed, yielding exactly 2 usage rows.
+	jsonl := strings.Join([]string{
+		`{"timestamp":"2026-11-29T18:00:00Z","type":"session_meta","payload":{"id":"sess-ooo","cli_version":"0.172.0"}}`,
+		`{"timestamp":"2026-11-29T18:00:01Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}`,
+		`{"timestamp":"2026-11-29T18:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Call 1"}}`,
+		`{"timestamp":"2026-11-29T18:00:02.1Z","type":"token_usage_record","payload":{"response_id":"resp_ooo_1","usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":20}}}`,
+		`{"timestamp":"2026-11-29T18:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Call 2"}}`,
+		`{"timestamp":"2026-11-29T18:00:03.1Z","type":"token_usage_record","payload":{"response_id":"resp_ooo_2","usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":30}}}`,
+		`{"timestamp":"2026-11-29T18:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":20},"total_token_usage":{"input_tokens":300,"cached_input_tokens":100,"output_tokens":20}}}}`,
+		`{"timestamp":"2026-11-29T18:00:04.1Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":30},"total_token_usage":{"input_tokens":800,"cached_input_tokens":300,"output_tokens":50}}}}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-ooo.jsonl",
+				Reader:             strings.NewReader(jsonl),
+			}},
+		}
+	}, nil)
+
+	if len(res.Usage) != 2 {
+		t.Fatalf("out-of-order record/count usage = %d, want 2: %+v", len(res.Usage), res.Usage)
+	}
+	if res.Usage[0].DedupeKey != "codex:resp:resp_ooo_1" || res.Usage[1].DedupeKey != "codex:resp:resp_ooo_2" {
+		t.Errorf("unexpected dedupe keys: %q, %q", res.Usage[0].DedupeKey, res.Usage[1].DedupeKey)
+	}
+}

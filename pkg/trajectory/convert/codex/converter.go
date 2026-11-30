@@ -62,6 +62,10 @@ const (
 	// maxPendingTextBytes caps buffered text/reasoning bytes on one open agent
 	// turn before flushing.
 	maxPendingTextBytes = 256 * 1024
+	// maxUnmatchedRecordSigs bounds the per-file window of emitted
+	// token_usage_record signatures awaiting their paired event_msg/token_count
+	// so out-of-order record/count pairs still suppress in O(1) memory.
+	maxUnmatchedRecordSigs = 16
 )
 
 // testedCodexVersionPatterns lists the cli_version globs validated against
@@ -249,18 +253,18 @@ type fileState struct {
 	// Per-call pairing between top-level token_usage_record and
 	// event_msg/token_count in O(1) memory:
 	//   - On the wire, token_usage_record precedes its matching token_count;
-	//     unmatchedRecordSig holds the last emitted record's usage signature so
-	//     the immediately following matching token_count is suppressed without
-	//     losing later count-only calls.
+	//     unmatchedRecordSigs holds up to maxUnmatchedRecordSigs recent emitted
+	//     record signatures so matching token_count snapshots (including
+	//     out-of-order pairs) are suppressed without losing standalone counts.
 	//   - pendingTC buffers at most one token_count so if a token_count precedes
 	//     its own token_usage_record with no intervening model output and the
 	//     same usage signature, the duplicate count is dropped; otherwise (e.g.
 	//     a mixed-era rollout switching from token_count to token_usage_record)
 	//     the buffered pre-record call is flushed before emitting the record.
-	unmatchedRecordSig *usageSignature
-	pendingTC          *pendingTokenCount
-	tcCallOrdinal      int
-	recFallbackOrdinal int
+	unmatchedRecordSigs []usageSignature
+	pendingTC           *pendingTokenCount
+	tcCallOrdinal       int
+	recFallbackOrdinal  int
 
 	// Positive-delta gating for event_msg/token_count snapshots.
 	hasPrevTotal    bool
@@ -631,8 +635,9 @@ func (st *fileState) handleSessionMeta(ev *rawLine, lineTS string) error {
 		}
 	}
 
-	// Only re-bind if we haven't bound yet; if a second session_meta appears
-	// later in the same file, flush any open step and bind to its session.
+	// If an earlier line (such as a token_usage_record or response_item) bound
+	// a fallback session before the first session_meta arrived, flush any open
+	// step/count and rebind to the canonical session_meta ID.
 	if st.sess != nil && st.sess.SessionID != kit.CapSessionID(rawSID) {
 		if err := st.flushPendingAgent(); err != nil {
 			return err
@@ -746,14 +751,19 @@ func (st *fileState) handleTokenUsageRecord(rawPayload json.RawMessage, lineTS s
 		return err
 	}
 
-	if matchedPrecedingTC {
-		st.unmatchedRecordSig = nil
-	} else {
-		sigCopy := recSig
-		st.unmatchedRecordSig = &sigCopy
+	if !matchedPrecedingTC {
+		if len(st.unmatchedRecordSigs) >= maxUnmatchedRecordSigs {
+			copy(st.unmatchedRecordSigs, st.unmatchedRecordSigs[1:])
+			st.unmatchedRecordSigs[len(st.unmatchedRecordSigs)-1] = recSig
+		} else {
+			st.unmatchedRecordSigs = append(st.unmatchedRecordSigs, recSig)
+		}
+		st.attachMetricsToPendingAgent(stepMetrics, lineTS, rawModel)
+	} else if st.pendingAgent != nil && stepMetrics != nil {
+		// The preceding token_count already incremented llmCalls for this call;
+		// refresh the attached metrics without double-counting llm_call_count.
+		st.pendingAgent.metrics = stepMetrics
 	}
-
-	st.attachMetricsToPendingAgent(stepMetrics, lineTS, rawModel)
 	st.sawModelOutput = false
 	return nil
 }
@@ -797,7 +807,7 @@ func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string, ordin
 	// this count carries the same per-call usage, suppress it as the record's
 	// pair while advancing the cumulative total_token_usage watermark so any
 	// subsequent duplicate heartbeat stays suppressed.
-	if st.unmatchedRecordSig != nil && *st.unmatchedRecordSig == tcSig {
+	if idx := st.matchUnmatchedRecordSig(tcSig); idx >= 0 {
 		if hasTotal {
 			totIn := kit.PtrVal(totalUsage.InputTokens.Val)
 			totOut := kit.PtrVal(totalUsage.OutputTokens.Val)
@@ -809,19 +819,20 @@ func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string, ordin
 				st.prevTotalTokens = totAll
 			}
 		}
-		st.unmatchedRecordSig = nil
+		st.unmatchedRecordSigs = append(st.unmatchedRecordSigs[:idx], st.unmatchedRecordSigs[idx+1:]...)
 		st.activeSess().AddStat("token_count_suppressed_by_record", 1)
 		return nil
 	}
 
-	// Gate on positive delta in total_token_usage or sawModelOutput so repeated
-	// heartbeat/rate-limit snapshots do not double-count.
+	// Gate on positive delta in total_token_usage OR sawModelOutput so repeated
+	// heartbeat/rate-limit snapshots do not double-count, while real calls after
+	// a cumulative total reset (e.g. resumed session or unseeded fork) are kept.
 	if hasTotal {
 		totIn := kit.PtrVal(totalUsage.InputTokens.Val)
 		totOut := kit.PtrVal(totalUsage.OutputTokens.Val)
 		totAll := kit.PtrVal(totalUsage.TotalTokens.Val)
 		if st.hasPrevTotal {
-			if totIn <= st.prevTotalInput && totOut <= st.prevTotalOutput && totAll <= st.prevTotalTokens {
+			if totIn <= st.prevTotalInput && totOut <= st.prevTotalOutput && totAll <= st.prevTotalTokens && !st.sawModelOutput {
 				st.activeSess().AddStat("token_count_duplicate_skipped", 1)
 				return nil
 			}
@@ -836,9 +847,6 @@ func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string, ordin
 		st.activeSess().AddStat("token_count_duplicate_skipped", 1)
 		return nil
 	}
-
-	// This token_count is a standalone call (not paired with the prior record).
-	st.unmatchedRecordSig = nil
 
 	sess := st.ensureSession()
 	if lineTS == "" {
@@ -886,6 +894,15 @@ func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string, ordin
 	st.attachMetricsToPendingAgent(stepMetrics, lineTS, rawModel)
 	st.sawModelOutput = false
 	return nil
+}
+
+func (st *fileState) matchUnmatchedRecordSig(sig usageSignature) int {
+	for i, s := range st.unmatchedRecordSigs {
+		if s == sig {
+			return i
+		}
+	}
+	return -1
 }
 
 func (st *fileState) flushPendingTokenCount() error {
