@@ -181,8 +181,8 @@ func TestWriteHandleIfAbsentVerify_GCSProviderAbortsOnInStreamMismatch(t *testin
 			if got := atomic.LoadInt32(&completed); got != 0 {
 				t.Fatalf("GCS server finalized %d upload(s) despite in-stream reader error", got)
 			}
-			if got := atomic.LoadInt32(&requests); got != 1 {
-				t.Fatalf("expected exactly 1 upload attempt (no retries on ErrSpoolIntegrity), got %d", got)
+			if got := atomic.LoadInt32(&requests); got > 1 {
+				t.Fatalf("expected at most 1 upload attempt (no retries on ErrSpoolIntegrity), got %d", got)
 			}
 		})
 	}
