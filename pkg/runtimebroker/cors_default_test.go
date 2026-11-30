@@ -17,6 +17,7 @@ package runtimebroker
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,6 +151,36 @@ func TestCORSDefault_GlobalConfigOff(t *testing.T) {
 	sc := DefaultServerConfig()
 	if sc.CORSEnabled || len(sc.CORSAllowedOrigins) != 0 {
 		t.Errorf("DefaultServerConfig CORS enabled=%v origins=%q, want off with none", sc.CORSEnabled, sc.CORSAllowedOrigins)
+	}
+}
+
+func TestCORSDefault_AllowedHeadersAgree(t *testing.T) {
+	rb := config.DefaultGlobalConfig().RuntimeBroker
+	sc := DefaultServerConfig()
+	want := config.DefaultBrokerCORSAllowedHeaders()
+
+	if !slices.Equal(rb.CORSAllowedHeaders, sc.CORSAllowedHeaders) {
+		t.Errorf("DefaultGlobalConfig().RuntimeBroker.CORSAllowedHeaders (%v) != DefaultServerConfig().CORSAllowedHeaders (%v)",
+			rb.CORSAllowedHeaders, sc.CORSAllowedHeaders)
+	}
+	if !slices.Equal(rb.CORSAllowedHeaders, want) {
+		t.Errorf("CORSAllowedHeaders = %v, want %v", rb.CORSAllowedHeaders, want)
+	}
+	for _, hmacHeader := range []string{
+		"X-Scion-Broker-ID",
+		"X-Scion-Timestamp",
+		"X-Scion-Nonce",
+		"X-Scion-Signature",
+		"X-Scion-Signed-Headers",
+	} {
+		if !slices.Contains(rb.CORSAllowedHeaders, hmacHeader) {
+			t.Errorf("default broker CORSAllowedHeaders missing HMAC header %q: %v", hmacHeader, rb.CORSAllowedHeaders)
+		}
+	}
+	// Mutating one returned slice must not affect subsequent default calls.
+	rb.CORSAllowedHeaders[0] = "X-Mutated"
+	if got := DefaultServerConfig().CORSAllowedHeaders[0]; got == "X-Mutated" {
+		t.Error("mutating DefaultGlobalConfig().RuntimeBroker.CORSAllowedHeaders mutated DefaultServerConfig()")
 	}
 }
 

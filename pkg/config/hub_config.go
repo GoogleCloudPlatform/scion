@@ -1914,6 +1914,24 @@ func validateMCPGlobalConfig(gc *GlobalConfig) error {
 // (server.broker.host) used when settings do not set one.
 const DefaultBrokerHost = "0.0.0.0"
 
+// DefaultBrokerCORSAllowedHeaders returns a fresh copy of the default CORS
+// allowed headers for the Runtime Broker, including the broker HMAC signing
+// headers. Both DefaultGlobalConfig and runtimebroker.DefaultServerConfig use
+// this so the two defaults cannot drift.
+func DefaultBrokerCORSAllowedHeaders() []string {
+	return []string{
+		"Authorization",
+		"Content-Type",
+		"X-Scion-Broker-Token",
+		"X-API-Key",
+		"X-Scion-Broker-ID",
+		"X-Scion-Timestamp",
+		"X-Scion-Nonce",
+		"X-Scion-Signature",
+		"X-Scion-Signed-Headers",
+	}
+}
+
 // DefaultGlobalConfig returns the default global configuration.
 func DefaultGlobalConfig() GlobalConfig {
 	return GlobalConfig{
@@ -1938,7 +1956,7 @@ func DefaultGlobalConfig() GlobalConfig {
 			CORSEnabled:                   false,             // off by default with no origins: nothing calls the broker from a browser (opt in with server.broker.cors)
 			CORSAllowedOrigins:            []string{},
 			CORSAllowedMethods:            []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-			CORSAllowedHeaders:            []string{"Authorization", "Content-Type", "X-Scion-Broker-Token", "X-API-Key"},
+			CORSAllowedHeaders:            DefaultBrokerCORSAllowedHeaders(),
 			CORSMaxAge:                    3600,
 			AllowContainerScriptHarnesses: true,
 		},
@@ -3030,6 +3048,25 @@ var commaSplitKoanfKeys = []string{
 	"server.hub.conduit.tcp_allowed_ports",
 	"server.hub.conduit.deny_ports",
 	"server.federation.algorithms",
+	"server.hub.cors.allowed_origins",
+	"server.hub.cors.allowed_methods",
+	"server.hub.cors.allowed_headers",
+	"server.broker.cors.allowed_origins",
+	"server.broker.cors.allowed_methods",
+	"server.broker.cors.allowed_headers",
+}
+
+// corsListKoanfKeys are the six CORS list settings whose string values are
+// always normalized with parseCommaSeparatedList (split on commas, trimmed,
+// empty entries dropped) even when no comma is present, matching
+// normalizeCORSList in the startup loader.
+var corsListKoanfKeys = map[string]bool{
+	"server.hub.cors.allowed_origins":    true,
+	"server.hub.cors.allowed_methods":    true,
+	"server.hub.cors.allowed_headers":    true,
+	"server.broker.cors.allowed_origins": true,
+	"server.broker.cors.allowed_methods": true,
+	"server.broker.cors.allowed_headers": true,
 }
 
 // envListConfigKeys are the GlobalConfig koanf keys (as mapped by
@@ -3063,7 +3100,7 @@ func splitKoanfListKeys(k *koanf.Koanf, keys []string) {
 		if !ok {
 			continue
 		}
-		if strings.Contains(s, ",") {
+		if strings.Contains(s, ",") || corsListKoanfKeys[key] {
 			parts := parseCommaSeparatedList(s)
 			sliceVal := make([]interface{}, len(parts))
 			for i, p := range parts {
