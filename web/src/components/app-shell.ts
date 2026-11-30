@@ -37,13 +37,13 @@ import type { PageTitleDetail } from '../client/page-title.js';
 import { enterAppFrame, exitAppFrame } from './shared/app-frame.js';
 import {
   agentSecretsEnabled,
+  ARTIFACTS_FLAG,
   commandRequestsEnabled,
   decisionsEnabled,
   isFeatureEnabled,
   messagePoliciesEnabled,
   triggersEnabled,
 } from '../utils/feature-flags.js';
-import { ARTIFACTS_FLAG } from '../client/artifacts-flag.js';
 import {
   TestHubBannerController,
   renderTestHubBanner,

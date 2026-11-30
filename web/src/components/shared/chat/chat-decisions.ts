@@ -100,9 +100,8 @@ import type {
   DecisionView,
   OtherOption,
 } from '../../../shared/types.js';
-import { ARTIFACTS_FLAG } from '../../../client/artifacts-flag.js';
 import type { MessageArtifactRef } from '../../../client/artifacts.js';
-import { isFeatureEnabled } from '../../../utils/feature-flags.js';
+import { ARTIFACTS_FLAG, isFeatureEnabled } from '../../../utils/feature-flags.js';
 
 /** Detail emitted when the viewer clicks an artifact chip on a decision card. */
 export interface DecisionArtifactOpenDetail {

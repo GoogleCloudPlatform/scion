@@ -547,3 +547,13 @@ describe('messagePoliciesEnabled (hub.message_policies)', () => {
     expect(messagePoliciesEnabled()).toBe(false);
   });
 });
+
+describe('ARTIFACTS_FLAG and ATTACHMENT_ARTIFACTS_FLAG (ptone/scion#7407)', () => {
+  it('exports ARTIFACTS_FLAG (default ON) and ATTACHMENT_ARTIFACTS_FLAG (default OFF)', async () => {
+    const { ARTIFACTS_FLAG, ATTACHMENT_ARTIFACTS_FLAG } = await import('./feature-flags.js');
+    expect(ARTIFACTS_FLAG).toBe('hub.artifacts');
+    expect(isFeatureEnabled(ARTIFACTS_FLAG)).toBe(true);
+    expect(ATTACHMENT_ARTIFACTS_FLAG).toBe('hub.attachment_artifacts');
+    expect(isFeatureEnabled(ATTACHMENT_ARTIFACTS_FLAG)).toBe(false);
+  });
+});

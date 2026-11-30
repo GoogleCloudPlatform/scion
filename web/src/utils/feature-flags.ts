@@ -186,6 +186,19 @@ export function setFeatureFlag(name: string, enabled: boolean): void {
 }
 
 /**
+ * Feature flag that gates every artifact surface in the web UI.
+ * Default ON.
+ */
+export const ARTIFACTS_FLAG = 'hub.artifacts';
+
+/**
+ * Feature flag for attachments stored via the artifact backend, including
+ * attachment references (`scion://attachment/<id>`) and saving attachments
+ * as artifacts (ptone/scion#4595, ptone/scion#4599). Default OFF.
+ */
+export const ATTACHMENT_ARTIFACTS_FLAG = 'hub.attachment_artifacts';
+
+/**
  * Edit agent page (ptone/scion#3952): the by-tier grouping of its fields
  * and the tier summary strip. The page and its by-function view are always
  * available. Default ON.
