@@ -429,18 +429,29 @@ exit 0
 // inboxCommand returns the exec vector that runs script with args as the
 // agent user on runtime rt. The Cloud Run sandbox's exec already runs as
 // the agent (uid 0 under gVisor) with an empty PATH, so it gets an absolute
-// shell; every other runtime goes through ExecAsUserCmd, which execs
-// directly when the exec user already is the agent and switches to it
-// otherwise (the Cloud Run connector runs as root).
+// shell. Runtimes whose ExecUser is "root" (single-UID rootless Podman,
+// where container UID 0 is the only mapped UID and podman exec sets
+// HOME=/home/scion) also run directly without ExecAsUserCmd, since the
+// scion UID is unmapped and su would fail with EINVAL. Every other runtime
+// goes through ExecAsUserCmd, which execs directly when the exec user
+// already is the agent and switches to it otherwise (the Cloud Run
+// connector runs as root).
 func inboxCommand(rt scionrt.Runtime, script string, args ...string) []string {
 	if rt.Name() == "cloudrun-sandbox" {
 		return append([]string{"/bin/sh", "-c", script, "scion-inbox"}, args...)
+	}
+	user := rt.ExecUser()
+	if user == "root" {
+		return append([]string{"/bin/sh", "-c", script, "scion-inbox"}, args...)
+	}
+	if user == "" {
+		user = inboxAgentUser
 	}
 	cmd := "sh -c " + shellQuote(script) + " scion-inbox"
 	for _, a := range args {
 		cmd += " " + shellQuote(a)
 	}
-	return scionrt.ExecAsUserCmd(inboxAgentUser, cmd)
+	return scionrt.ExecAsUserCmd(user, cmd)
 }
 
 // shellQuote quotes s for a POSIX shell.
