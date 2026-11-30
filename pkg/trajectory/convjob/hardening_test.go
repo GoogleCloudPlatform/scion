@@ -763,7 +763,9 @@ func TestConvertJob_RejectsEmptyManifestHubID(t *testing.T) {
 		"object_path": obj, "committed_at": tCommit.Format(time.RFC3339Nano),
 	})
 	zero := int64(0)
-	_, _ = loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(obj), bytes.NewReader(manBytes), storage.UploadOptions{IfGenerationMatch: &zero})
+	manPath := telemetrycontract.TrajectoryRawManifestPath(obj)
+	_, _ = loc.Upload(context.Background(), manPath, bytes.NewReader(manBytes), storage.UploadOptions{IfGenerationMatch: &zero})
+	chtimesLocalObject(t, loc, manPath, tCommit)
 
 	sum, err := Run(context.Background(), Options{
 		Storage:          loc,
@@ -811,7 +813,9 @@ func TestConvertJob_HarnessVersionFromFirstNonEmptyInSnapshotOrder(t *testing.T)
 		"object_path": obj1, "committed_at": tCommit.Format(time.RFC3339Nano),
 	})
 	zero := int64(0)
-	_, _ = loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(obj1), bytes.NewReader(man1), storage.UploadOptions{IfGenerationMatch: &zero})
+	man1Path := telemetrycontract.TrajectoryRawManifestPath(obj1)
+	_, _ = loc.Upload(context.Background(), man1Path, bytes.NewReader(man1), storage.UploadOptions{IfGenerationMatch: &zero})
+	chtimesLocalObject(t, loc, man1Path, tCommit)
 
 	// Segment 2 (later): v2 manifest WITH harness_version="2.1.88".
 	obj2 := writeRawSegment(t, loc, testSegmentSpec{
@@ -826,7 +830,9 @@ func TestConvertJob_HarnessVersionFromFirstNonEmptyInSnapshotOrder(t *testing.T)
 		"byte_start": int64(len(seg1Raw)), "byte_end": int64(len(seg1Raw) + len(seg2Raw)), "raw_sha256": hex.EncodeToString(sum2Raw[:]),
 		"object_path": obj2, "committed_at": tCommit.Add(time.Minute).Format(time.RFC3339Nano),
 	})
-	_, _ = loc.Upload(context.Background(), telemetrycontract.TrajectoryRawManifestPath(obj2), bytes.NewReader(man2), storage.UploadOptions{IfGenerationMatch: &zero})
+	man2Path := telemetrycontract.TrajectoryRawManifestPath(obj2)
+	_, _ = loc.Upload(context.Background(), man2Path, bytes.NewReader(man2), storage.UploadOptions{IfGenerationMatch: &zero})
+	chtimesLocalObject(t, loc, man2Path, tCommit.Add(time.Minute))
 
 	var gotHarnessVersion string
 	inner := &fakeClaudeExecutor{}
