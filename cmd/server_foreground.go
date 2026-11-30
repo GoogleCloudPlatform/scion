@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1081,6 +1082,9 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 								if cfg.Database.Driver != "" && cfg.Database.Driver != "sqlite" {
 									hubCreds["database_driver"] = cfg.Database.Driver
 									hubCreds["database_url"] = cfg.Database.URL
+									if cfg.Database.PluginMaxOpenConns > 0 {
+										hubCreds["database_max_open_conns"] = strconv.Itoa(cfg.Database.PluginMaxOpenConns)
+									}
 								}
 								// Inject chat integration secrets from the secret backend.
 								// Pass the plugin's merged config so secrets are only injected
@@ -3898,6 +3902,7 @@ func initHubServer(ctx context.Context, cfg *config.GlobalConfig, s store.Store,
 	hubSrv.SetRequestLogger(requestLogger)
 	hubSrv.SetPluginManager(pluginMgr)
 	hubSrv.SetIntegrationHA(cfg.Database.Driver, entClient, cfg.Database.URL)
+	hubSrv.SetPluginDBMaxOpenConns(cfg.Database.PluginMaxOpenConns)
 	if messageLogger != nil {
 		hubSrv.SetMessageLogger(messageLogger)
 	}
@@ -4589,7 +4594,7 @@ func newEventPublisher(ctx context.Context, cfg *config.GlobalConfig, dbRec dbme
 		if dbRec == nil {
 			dbRec = dbmetrics.NewDisabled()
 		}
-		pub, err := hub.NewPostgresEventPublisher(ctx, cfg.Database.URL, dbRec, logging.Subsystem("hub.events"))
+		pub, err := hub.NewPostgresEventPublisher(ctx, cfg.Database.URL, dbRec, logging.Subsystem("hub.events"), hub.WithEventPoolMaxConns(cfg.Database.EventPoolMaxConns))
 		if err != nil {
 			if hostedHAGuardsRequired(cfg) {
 				return nil, fmt.Errorf("failed to start required Postgres event publisher: %w", err)
@@ -4624,7 +4629,7 @@ func newCommandBus(ctx context.Context, cfg *config.GlobalConfig, hubSrv *hub.Se
 		}
 		return mgr.IsConnected(brokerID)
 	}
-	bus, err := startPostgresCommandBus(ctx, cfg.Database.URL, ownsLocally, hubSrv.EnqueueReconcileBroker, logging.Subsystem("hub.commandbus"))
+	bus, err := startPostgresCommandBus(ctx, cfg.Database.URL, ownsLocally, hubSrv.EnqueueReconcileBroker, logging.Subsystem("hub.commandbus"), hub.WithCommandBusMaxConns(cfg.Database.CommandBusMaxConns))
 	if err != nil {
 		overrideVal, explicit, _ := hubSrv.ConduitOverrideState()
 		if explicit && overrideVal && hostedHAGuardsRequired(cfg) {
@@ -4638,8 +4643,8 @@ func newCommandBus(ctx context.Context, cfg *config.GlobalConfig, hubSrv *hub.Se
 }
 
 // startPostgresCommandBus starts the Postgres command bus (a test seam).
-var startPostgresCommandBus = func(ctx context.Context, dsn string, ownsLocally func(string) bool, reconcile func(context.Context, string), logger *slog.Logger) (hub.CommandBus, error) {
-	return hub.NewPostgresCommandBus(ctx, dsn, ownsLocally, reconcile, logger)
+var startPostgresCommandBus = func(ctx context.Context, dsn string, ownsLocally func(string) bool, reconcile func(context.Context, string), logger *slog.Logger, opts ...hub.PostgresCommandBusOption) (hub.CommandBus, error) {
+	return hub.NewPostgresCommandBus(ctx, dsn, ownsLocally, reconcile, logger, opts...)
 }
 
 // hubNewFn constructs the hub.Server inside initHubServer (a test seam so

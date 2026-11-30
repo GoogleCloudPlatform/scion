@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/dbmetrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/ssemetrics"
 )
@@ -172,10 +173,41 @@ type pgExecutor interface {
 // compile-time check that PostgresEventPublisher satisfies EventPublisher.
 var _ EventPublisher = (*PostgresEventPublisher)(nil)
 
+// PostgresEventPublisherOption configures a PostgresEventPublisher.
+type PostgresEventPublisherOption func(*pgEventPublisherOptions)
+
+type pgEventPublisherOptions struct {
+	maxConns int
+}
+
+// WithEventPoolMaxConns caps pgxpool.Config.MaxConns for the event publisher
+// pool. A non-positive value uses config.DefaultPostgresEventPoolMaxConns.
+func WithEventPoolMaxConns(maxConns int) PostgresEventPublisherOption {
+	return func(o *pgEventPublisherOptions) {
+		o.maxConns = maxConns
+	}
+}
+
+// buildEventPoolConfig parses dsn and applies the event pool keepalives and
+// explicit MaxConns cap (defaulting to config.DefaultPostgresEventPoolMaxConns
+// when maxConns <= 0).
+func buildEventPoolConfig(dsn string, maxConns int) (*pgxpool.Config, error) {
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parsing postgres event dsn: %w", err)
+	}
+	applyEventPoolKeepalives(poolCfg)
+	if maxConns <= 0 {
+		maxConns = config.DefaultPostgresEventPoolMaxConns
+	}
+	poolCfg.MaxConns = int32(maxConns)
+	return poolCfg, nil
+}
+
 // NewPostgresEventPublisher connects to Postgres at dsn, ensures the
 // payload-offload table exists, and starts the listener and maintenance
 // goroutines. If metrics is nil a disabled (no-op) recorder is used.
-func NewPostgresEventPublisher(ctx context.Context, dsn string, metrics dbmetrics.Recorder, log *slog.Logger) (*PostgresEventPublisher, error) {
+func NewPostgresEventPublisher(ctx context.Context, dsn string, metrics dbmetrics.Recorder, log *slog.Logger, opts ...PostgresEventPublisherOption) (*PostgresEventPublisher, error) {
 	if metrics == nil {
 		metrics = dbmetrics.NewDisabled()
 	}
@@ -183,11 +215,17 @@ func NewPostgresEventPublisher(ctx context.Context, dsn string, metrics dbmetric
 		log = slog.Default()
 	}
 
-	poolCfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		return nil, fmt.Errorf("parsing postgres event dsn: %w", err)
+	var cfg pgEventPublisherOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
-	applyEventPoolKeepalives(poolCfg)
+
+	poolCfg, err := buildEventPoolConfig(dsn, cfg.maxConns)
+	if err != nil {
+		return nil, err
+	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {

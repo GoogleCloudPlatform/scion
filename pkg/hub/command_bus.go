@@ -25,6 +25,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 // CommandBus abstracts the inter-node command signal channel. The Postgres
@@ -82,6 +84,37 @@ type PostgresCommandBus struct {
 
 var _ CommandBus = (*PostgresCommandBus)(nil)
 
+// PostgresCommandBusOption configures a PostgresCommandBus.
+type PostgresCommandBusOption func(*pgCommandBusOptions)
+
+type pgCommandBusOptions struct {
+	maxConns int
+}
+
+// WithCommandBusMaxConns caps pgxpool.Config.MaxConns for the command bus
+// pool. A non-positive value uses config.DefaultPostgresCommandBusMaxConns.
+func WithCommandBusMaxConns(maxConns int) PostgresCommandBusOption {
+	return func(o *pgCommandBusOptions) {
+		o.maxConns = maxConns
+	}
+}
+
+// buildCommandBusPoolConfig parses dsn and applies keepalives and the explicit
+// MaxConns cap (defaulting to config.DefaultPostgresCommandBusMaxConns when
+// maxConns <= 0).
+func buildCommandBusPoolConfig(dsn string, maxConns int) (*pgxpool.Config, error) {
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parsing command bus dsn: %w", err)
+	}
+	applyEventPoolKeepalives(poolCfg)
+	if maxConns <= 0 {
+		maxConns = config.DefaultPostgresCommandBusMaxConns
+	}
+	poolCfg.MaxConns = int32(maxConns)
+	return poolCfg, nil
+}
+
 // NewPostgresCommandBus creates a command bus backed by Postgres LISTEN/NOTIFY.
 // ownsLocally should return true when this process holds the broker's control-
 // channel WebSocket (typically controlChannel.manager.IsConnected). onSignal
@@ -93,6 +126,7 @@ func NewPostgresCommandBus(
 	ownsLocally func(brokerID string) bool,
 	onSignal func(ctx context.Context, brokerID string),
 	log *slog.Logger,
+	opts ...PostgresCommandBusOption,
 ) (*PostgresCommandBus, error) {
 	if log == nil {
 		log = slog.Default()
@@ -104,11 +138,17 @@ func NewPostgresCommandBus(
 		onSignal = func(context.Context, string) {}
 	}
 
-	poolCfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		return nil, fmt.Errorf("parsing command bus dsn: %w", err)
+	var cfg pgCommandBusOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
-	applyEventPoolKeepalives(poolCfg)
+
+	poolCfg, err := buildCommandBusPoolConfig(dsn, cfg.maxConns)
+	if err != nil {
+		return nil, err
+	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {

@@ -28,14 +28,38 @@ type postgresStore struct {
 	db *sql.DB
 }
 
+// DefaultPostgresMaxOpenConns is the default database/sql MaxOpenConns cap for
+// the Teams Postgres store (1 connection may be held by the HA advisory lock
+// plus concurrent queries).
+const DefaultPostgresMaxOpenConns = 5
+
+func applyPostgresPoolCaps(db *sql.DB, maxOpenConns int) {
+	if maxOpenConns <= 0 {
+		maxOpenConns = DefaultPostgresMaxOpenConns
+	}
+	db.SetMaxOpenConns(maxOpenConns)
+	db.SetMaxIdleConns(min(2, maxOpenConns))
+	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+}
+
 // NewPostgresStore opens a PostgreSQL database using the given connection
-// string and initialises the schema. The returned Store must be closed when
-// no longer needed.
+// string and initialises the schema with the default pool cap. The returned
+// Store must be closed when no longer needed.
 func NewPostgresStore(connString string) (Store, error) {
+	return NewPostgresStoreWithMaxConns(connString, 0)
+}
+
+// NewPostgresStoreWithMaxConns opens a PostgreSQL database using the given
+// connection string, applies an explicit MaxOpenConns cap (defaulting to
+// DefaultPostgresMaxOpenConns when maxOpenConns <= 0), and initialises the
+// schema.
+func NewPostgresStoreWithMaxConns(connString string, maxOpenConns int) (Store, error) {
 	db, err := sql.Open("pgx", connString)
 	if err != nil {
 		return nil, fmt.Errorf("open postgres database: %w", err)
 	}
+	applyPostgresPoolCaps(db, maxOpenConns)
 
 	if err := db.Ping(); err != nil {
 		db.Close()

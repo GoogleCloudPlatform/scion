@@ -182,7 +182,13 @@ func serveStandalone() {
 	}
 	defer rt.Stop()
 
-	discordStore, err := discord.NewPostgresStore(databaseURL)
+	dbMaxOpenConns := 0
+	if v := os.Getenv("DATABASE_MAX_OPEN_CONNS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			dbMaxOpenConns = n
+		}
+	}
+	discordStore, err := discord.NewPostgresStoreWithMaxConns(databaseURL, dbMaxOpenConns)
 	if err != nil {
 		log.Error("Failed to open Discord Postgres store", "error", err)
 		os.Exit(1)
@@ -192,6 +198,9 @@ func serveStandalone() {
 	cfg := rt.Config()
 	cfg["database_driver"] = "postgres"
 	cfg["database_url"] = databaseURL
+	if dbMaxOpenConns > 0 {
+		cfg["database_max_open_conns"] = strconv.Itoa(dbMaxOpenConns)
+	}
 
 	if err := broker.Configure(cfg); err != nil {
 		log.Error("Failed to configure Discord broker", "error", err)
@@ -201,6 +210,9 @@ func serveStandalone() {
 	rt.SetReconfigure(func(newCfg map[string]string) error {
 		newCfg["database_driver"] = "postgres"
 		newCfg["database_url"] = databaseURL
+		if dbMaxOpenConns > 0 {
+			newCfg["database_max_open_conns"] = strconv.Itoa(dbMaxOpenConns)
+		}
 		return broker.Configure(newCfg)
 	})
 

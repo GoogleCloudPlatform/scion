@@ -42,6 +42,11 @@ import (
 // should re-read its config and apply any changes that can be applied without restart.
 type ReconfigureFunc func(cfg map[string]string) error
 
+// DefaultMaxOpenConns is the default Postgres connection pool cap for the
+// integration runtime's own control-plane DB handle (config reads and update
+// status writes).
+const DefaultMaxOpenConns = 2
+
 // Options configures a Runtime instance.
 type Options struct {
 	// Integration name (e.g. "discord", "telegram").
@@ -49,6 +54,10 @@ type Options struct {
 
 	// DatabaseURL is the Postgres connection string shared with the hub.
 	DatabaseURL string
+
+	// MaxOpenConns caps the runtime's Postgres connection pool. Values <= 0
+	// default to DefaultMaxOpenConns.
+	MaxOpenConns int
 
 	// ConfigFile is the optional local YAML config file path.
 	ConfigFile string
@@ -200,6 +209,16 @@ func (rt *Runtime) Stop() {
 	}
 }
 
+func applyRuntimePoolCaps(db *sql.DB, maxOpenConns int) {
+	if maxOpenConns <= 0 {
+		maxOpenConns = DefaultMaxOpenConns
+	}
+	db.SetMaxOpenConns(maxOpenConns)
+	db.SetMaxIdleConns(min(1, maxOpenConns))
+	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+}
+
 func (rt *Runtime) connectWithRetry(ctx context.Context) error {
 	backoff := 500 * time.Millisecond
 	attempt := 0
@@ -219,6 +238,7 @@ func (rt *Runtime) connectWithRetry(ctx context.Context) error {
 			backoff = min(backoff*2, 30*time.Second)
 			continue
 		}
+		applyRuntimePoolCaps(db, rt.opts.MaxOpenConns)
 
 		pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err = db.PingContext(pingCtx)

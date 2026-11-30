@@ -3304,6 +3304,9 @@ type Server struct {
 	// admin signal listener connection and for PublishAdminSignal calls
 	// outside a transaction (nil/empty when database is not Postgres).
 	databaseDSN string
+	// pluginDBMaxOpenConns is the Postgres MaxOpenConns cap injected into
+	// hub-managed broker plugins as database_max_open_conns.
+	pluginDBMaxOpenConns int
 	// updateTracker manages pending HA update timeouts and reconnect-based
 	// completion detection.
 	updateTracker *pendingUpdateTracker
@@ -5643,6 +5646,14 @@ func (s *Server) SetPluginManager(m IntegrationManager) {
 
 	s.registerReconnectCallbacks(m)
 	s.registerBrokerSupervision(m)
+}
+
+// SetPluginDBMaxOpenConns records the Postgres MaxOpenConns cap injected into
+// hub-managed broker plugins as database_max_open_conns.
+func (s *Server) SetPluginDBMaxOpenConns(maxOpenConns int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pluginDBMaxOpenConns = maxOpenConns
 }
 
 // SetIntegrationHA configures Mode 3 (HA) integration support on the server.

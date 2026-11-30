@@ -969,6 +969,15 @@ type RuntimeTargetConfig struct {
 	CredentialsFile           string   `json:"credentialsFile,omitempty" yaml:"credentialsFile,omitempty" koanf:"credentialsFile"`
 }
 
+// Default Postgres connection pool caps for auxiliary Hub pools and plugins.
+// Sized conservatively so multiple HA Hub replicas and co-deployed plugins
+// stay comfortably within a modest Cloud SQL max_connections budget (e.g. 100).
+const (
+	DefaultPostgresEventPoolMaxConns  = 4
+	DefaultPostgresCommandBusMaxConns = 2
+	DefaultPostgresPluginMaxOpenConns = 5
+)
+
 // DatabaseConfig holds database connection settings.
 type DatabaseConfig struct {
 	Driver string `json:"driver" yaml:"driver" koanf:"driver"` // sqlite, postgres
@@ -980,6 +989,18 @@ type DatabaseConfig struct {
 	MaxOpenConns int `json:"max_open_conns" yaml:"max_open_conns" koanf:"max_open_conns"`
 	// MaxIdleConns is the maximum number of idle connections in the pool.
 	MaxIdleConns int `json:"max_idle_conns" yaml:"max_idle_conns" koanf:"max_idle_conns"`
+	// EventPoolMaxConns caps pgxpool.Config.MaxConns for the Postgres
+	// LISTEN/NOTIFY event publisher pool (default 4 on Postgres; ignored on
+	// SQLite). The dedicated LISTEN connection is outside this pool.
+	EventPoolMaxConns int `json:"event_pool_max_conns,omitempty" yaml:"event_pool_max_conns,omitempty" koanf:"event_pool_max_conns"`
+	// CommandBusMaxConns caps pgxpool.Config.MaxConns for the Postgres
+	// command bus pool (default 2 on Postgres; ignored on SQLite). The
+	// dedicated LISTEN connection is outside this pool.
+	CommandBusMaxConns int `json:"command_bus_max_conns,omitempty" yaml:"command_bus_max_conns,omitempty" koanf:"command_bus_max_conns"`
+	// PluginMaxOpenConns caps database/sql MaxOpenConns for hub-managed
+	// Postgres broker plugins (default 5 on Postgres; ignored on SQLite).
+	// Injected into plugins as database_max_open_conns alongside database_url.
+	PluginMaxOpenConns int `json:"plugin_max_open_conns,omitempty" yaml:"plugin_max_open_conns,omitempty" koanf:"plugin_max_open_conns"`
 	// ConnMaxLifetime is the maximum amount of time a connection may be
 	// reused, parsed as a Go duration string (e.g. "30m"). Empty means unlimited.
 	ConnMaxLifetime string `json:"conn_max_lifetime" yaml:"conn_max_lifetime" koanf:"conn_max_lifetime"`
@@ -1979,6 +2000,15 @@ func applyDatabasePoolDefaults(db *DatabaseConfig) {
 		}
 		if db.MaxIdleConns <= 1 {
 			db.MaxIdleConns = 2
+		}
+		if db.EventPoolMaxConns <= 0 {
+			db.EventPoolMaxConns = DefaultPostgresEventPoolMaxConns
+		}
+		if db.CommandBusMaxConns <= 0 {
+			db.CommandBusMaxConns = DefaultPostgresCommandBusMaxConns
+		}
+		if db.PluginMaxOpenConns <= 0 {
+			db.PluginMaxOpenConns = DefaultPostgresPluginMaxOpenConns
 		}
 		if db.ConnMaxLifetime == "" {
 			db.ConnMaxLifetime = "30m"

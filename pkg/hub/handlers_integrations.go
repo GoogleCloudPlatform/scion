@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,7 +59,7 @@ var hubKeys = map[string]bool{
 	"hub_url": true, "public_url": true, "broker_id": true, "hmac_key": true,
 	"plugin_name": true, "project_slug_map": true,
 	"transport_mode": true, "transport_audience": true,
-	"database_driver": true, "database_url": true,
+	"database_driver": true, "database_url": true, "database_max_open_conns": true,
 	plugin.ConfigKeyHubInboundConversation: true,
 }
 
@@ -72,6 +73,7 @@ var reconfigureRuntimeKeys = map[string]bool{
 	"project_slug_map":                     true,
 	"database_url":                         true,
 	"database_driver":                      true,
+	"database_max_open_conns":              true,
 	plugin.ConfigKeyHubInboundConversation: true,
 	"bot_id":                               true,
 	"mode":                                 true,
@@ -1801,10 +1803,13 @@ func (s *Server) getPluginHubCredsChecked(ctx context.Context, name string) (map
 		}
 	}
 
-	// database_driver + database_url: only for Postgres backends.
+	// database_driver + database_url + database_max_open_conns: only for Postgres backends.
 	if s.dbDriver != "" && s.dbDriver != "sqlite" {
 		creds["database_driver"] = s.dbDriver
 		creds["database_url"] = s.databaseDSN
+		if s.pluginDBMaxOpenConns > 0 {
+			creds["database_max_open_conns"] = strconv.Itoa(s.pluginDBMaxOpenConns)
+		}
 	}
 
 	return creds, credsErr

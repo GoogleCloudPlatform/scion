@@ -196,7 +196,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 
 		orig := startPostgresCommandBus
 		t.Cleanup(func() { startPostgresCommandBus = orig })
-		startPostgresCommandBus = func(context.Context, string, func(string) bool, func(context.Context, string), *slog.Logger) (hub.CommandBus, error) {
+		startPostgresCommandBus = func(context.Context, string, func(string) bool, func(context.Context, string), *slog.Logger, ...hub.PostgresCommandBusOption) (hub.CommandBus, error) {
 			return nil, errors.New("listen refused")
 		}
 
@@ -285,7 +285,7 @@ func TestConduitDeploymentDefault(t *testing.T) {
 			orig := startPostgresCommandBus
 			t.Cleanup(func() { startPostgresCommandBus = orig })
 			busErr := errors.New("listen refused")
-			startPostgresCommandBus = func(context.Context, string, func(string) bool, func(context.Context, string), *slog.Logger) (hub.CommandBus, error) {
+			startPostgresCommandBus = func(context.Context, string, func(string) bool, func(context.Context, string), *slog.Logger, ...hub.PostgresCommandBusOption) (hub.CommandBus, error) {
 				return nil, busErr
 			}
 
@@ -413,7 +413,7 @@ func TestConduitDeploymentDefault_NotResolvedBeforeSetter(t *testing.T) {
 		origBus := startPostgresCommandBus
 		t.Cleanup(func() { startPostgresCommandBus = origBus })
 		busCalled := false
-		startPostgresCommandBus = func(context.Context, string, func(string) bool, func(context.Context, string), *slog.Logger) (hub.CommandBus, error) {
+		startPostgresCommandBus = func(context.Context, string, func(string) bool, func(context.Context, string), *slog.Logger, ...hub.PostgresCommandBusOption) (hub.CommandBus, error) {
 			busCalled = true
 			return nil, errors.New("listen refused")
 		}

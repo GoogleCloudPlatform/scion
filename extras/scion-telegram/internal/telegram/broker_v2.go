@@ -429,7 +429,13 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	// Initialize store: Postgres if database_url is set, otherwise SQLite.
 	var store Store
 	if databaseURL, ok := config["database_url"]; ok && databaseURL != "" {
-		s, err := NewPostgresStore(databaseURL)
+		maxOpenConns := 0
+		if v, ok := config["database_max_open_conns"]; ok && v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				maxOpenConns = n
+			}
+		}
+		s, err := NewPostgresStoreWithMaxConns(databaseURL, maxOpenConns)
 		if err != nil {
 			return nil, fmt.Errorf("init postgres store: %w", err)
 		}
