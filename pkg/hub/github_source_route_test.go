@@ -254,7 +254,7 @@ func TestSourceEventSink_UsesConfiguredKind(t *testing.T) {
 	ctx := context.Background()
 	proj := f.createCandidateProject(t, "sink-kind-proj", "https://github.com/acme/widgets.git", f.instID)
 
-	sink := &sourceEventSink{srv: f.srv}
+	sink := &triggerSourceEventSink{srv: f.srv}
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	ev := source.Event{
 		Handled:      true,
@@ -302,7 +302,7 @@ func TestSourceEventSink_TwoTargetFanOutWithEmptyDeliveryID(t *testing.T) {
 	projA := f.createCandidateProject(t, "fanout-empty-deliv-a", "https://github.com/acme/widgets.git", f.instID)
 	projB := f.createCandidateProject(t, "fanout-empty-deliv-b", "https://github.com/acme/widgets.git", f.instID)
 
-	sink := &sourceEventSink{srv: f.srv}
+	sink := &triggerSourceEventSink{srv: f.srv}
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	ev := source.Event{
 		Handled:      true,
