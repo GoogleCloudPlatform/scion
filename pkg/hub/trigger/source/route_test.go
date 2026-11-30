@@ -865,8 +865,8 @@ func TestRouteDeps_OversizedBodyReturns413WithoutEchoingBody(t *testing.T) {
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "request_too_large") {
-		t.Errorf("body = %q, want request_too_large", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), "payload_too_large") {
+		t.Errorf("body = %q, want payload_too_large", rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), canary) {
 		t.Errorf("413 response echoed request body canary: %s", rec.Body.String())

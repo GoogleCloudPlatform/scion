@@ -216,6 +216,9 @@ func TestWireVerifier_Conformance(t *testing.T) {
 		StripSignature: func(r *http.Request) {
 			r.Header.Del("X-Hub-Signature-256")
 		},
+		CorruptPostAuthHeaders: func(r *http.Request) {
+			r.Header.Add("X-GitHub-Event", triggithub.EventIssues)
+		},
 	})
 }
 

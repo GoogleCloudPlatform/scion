@@ -42,6 +42,12 @@ type WireVerifierFixture struct {
 	CorruptSignature func(r *http.Request)
 	// StripSignature removes the provider's signature header(s) from r.
 	StripSignature func(r *http.Request)
+	// CorruptPostAuthHeaders optionally mutates a validly signed request's
+	// provider headers so post-HMAC header validation fails (for example,
+	// duplicating an event header or breaking a delivery ID). When non-nil,
+	// conformance asserts the verifier returns a classified client sentinel
+	// rather than an unclassified error (which RouteDeps maps to 500).
+	CorruptPostAuthHeaders func(r *http.Request)
 }
 
 func assertNotSkip(t *testing.T, err error) {
@@ -49,6 +55,20 @@ func assertNotSkip(t *testing.T, err error) {
 	var skipErr source.ErrSkip
 	if errors.As(err, &skipErr) {
 		t.Fatalf("unauthenticated request must never return source.ErrSkip (got %v)", err)
+	}
+}
+
+func assertClassifiedClientError(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected classified client error, got nil")
+	}
+	assertNotSkip(t, err)
+	if !errors.Is(err, source.ErrInvalidSignature) &&
+		!errors.Is(err, source.ErrTargetMismatch) &&
+		!errors.Is(err, source.ErrInvalidHeaders) &&
+		!errors.Is(err, source.ErrInvalidDeliveryID) {
+		t.Fatalf("err = %v, want one of source.ErrInvalidSignature, ErrTargetMismatch, ErrInvalidHeaders, or ErrInvalidDeliveryID", err)
 	}
 }
 
@@ -168,9 +188,15 @@ func RunWireVerifierConformance(t *testing.T, f WireVerifierFixture) {
 
 	t.Run("nil_request_no_panic_and_fails_closed", func(t *testing.T) {
 		_, err := f.Verifier.Verify(nil, nil, validSecrets)
-		if err == nil {
-			t.Fatal("nil request must fail closed, got nil error")
-		}
-		assertNotSkip(t, err)
+		assertClassifiedClientError(t, err)
 	})
+
+	if f.CorruptPostAuthHeaders != nil {
+		t.Run("malformed_post_auth_headers_returns_classified_error", func(t *testing.T) {
+			req, body := f.NewValidRequest(t)
+			f.CorruptPostAuthHeaders(req)
+			_, err := f.Verifier.Verify(req, body, validSecrets)
+			assertClassifiedClientError(t, err)
+		})
+	}
 }

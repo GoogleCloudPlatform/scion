@@ -261,7 +261,7 @@ func (d RouteDeps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
 			d.recordMetric("error")
-			d.writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body too large")
+			d.writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body too large")
 			return
 		}
 		d.writeError(w, http.StatusBadRequest, "invalid_request", "failed to read request body")
