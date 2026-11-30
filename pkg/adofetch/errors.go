@@ -118,10 +118,7 @@ func isRateLimited(header http.Header) bool {
 			return true
 		}
 	}
-	if strings.TrimSpace(header.Get("Retry-After")) != "" {
-		return true
-	}
-	return false
+	return strings.TrimSpace(header.Get("Retry-After")) != ""
 }
 
 func isHTMLResponse(header http.Header, body []byte) bool {
