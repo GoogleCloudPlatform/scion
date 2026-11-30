@@ -151,10 +151,13 @@ function isValidRoleDialectPair(role: string, dialect: string): boolean {
 /**
  * Pure helper enforcing R1 role-dialect pinning and judgment cap on Base A
  * `steps-changed` emissions:
- * - Rejects any row edit that produces a mismatched `(role, dialect)` pair
- *   (e.g. switching a CEL `violation`/`guard` row's dialect to `system_one` or
- *   switching a `judgment` row's dialect to `cel`), restoring the prior row
- *   reference unchanged.
+ * - Keys reconciliation by step `id` (not array index) so structural moves and
+ *   deletes next to unknown `(role, dialect)` pairs pass through unchanged
+ *   without duplicating or dropping steps.
+ * - Rejects any in-place row edit that turns a valid `(role, dialect)` pair
+ *   into a mismatched pair (e.g. switching a CEL `violation`/`guard` row's
+ *   dialect to `system_one` or switching a `judgment` row's dialect to `cel`),
+ *   restoring the prior row reference unchanged.
  * - Prevents exceeding `maxJudgmentSteps` via dialect switching.
  */
 export function reconcileChainStepChanges(
@@ -162,14 +165,25 @@ export function reconcileChainStepChanges(
   nextSteps: readonly MessagePolicyStep[],
   maxJudgmentSteps: number
 ): MessagePolicyStep[] {
-  let rejected = false;
+  const prevById = new Map<string, MessagePolicyStep>();
+  for (const s of prevSteps) {
+    if (s.id) {
+      prevById.set(s.id, s);
+    }
+  }
+
+  const sameLength = nextSteps.length === prevSteps.length;
   const reconciled = nextSteps.map((st, idx) => {
-    const prev = idx < prevSteps.length ? prevSteps[idx] : undefined;
-    if (!isValidRoleDialectPair(st.role, st.dialect)) {
-      if (prev && isValidRoleDialectPair(prev.role, prev.dialect)) {
-        rejected = true;
-        return prev;
-      }
+    if (isValidRoleDialectPair(st.role, st.dialect)) {
+      return st;
+    }
+    const prev = st.id
+      ? prevById.get(st.id)
+      : sameLength && prevSteps[idx] && !prevSteps[idx].id
+        ? prevSteps[idx]
+        : undefined;
+    if (prev && isValidRoleDialectPair(prev.role, prev.dialect)) {
+      return prev;
     }
     return st;
   });
@@ -184,7 +198,7 @@ export function reconcileChainStepChanges(
     return [...prevSteps];
   }
 
-  return rejected ? [...reconciled] : [...reconciled];
+  return reconciled;
 }
 
 const CHAIN_ROLE_BADGES: Record<string, StepRoleBadge> = {
@@ -2073,8 +2087,18 @@ export class ScionMessagePolicyForm extends LitElement {
                 Add override
               </sl-button>
             </div>
-            ${this.onFailedReasons.map(
-              (ov, idx) => html`
+            ${this.onFailedReasons.map((ov, idx) => {
+              const selectableReasons = this.hasAnyJudgmentStep
+                ? KNOWN_SYSTEM_ONE_FAILURE_REASONS
+                : KNOWN_CEL_FAILURE_REASONS;
+              // Preserve any already-stored legacy reason (e.g. `chain_disabled`) on its
+              // existing row so it renders and round-trips untouched on save without being
+              // offered for new selections.
+              const rowReasons =
+                ov.reason && !selectableReasons.includes(ov.reason)
+                  ? [ov.reason, ...selectableReasons]
+                  : selectableReasons;
+              return html`
                 <div class="override-row" data-failed-reason-row=${idx}>
                   <sl-select
                     size="small"
@@ -2087,10 +2111,7 @@ export class ScionMessagePolicyForm extends LitElement {
                       this.onFailedReasons = next;
                     }}
                   >
-                    ${(this.hasAnyJudgmentStep
-                      ? KNOWN_SYSTEM_ONE_FAILURE_REASONS
-                      : KNOWN_CEL_FAILURE_REASONS
-                    ).map((r) => html`<sl-option value=${r}>${r}</sl-option>`)}
+                    ${rowReasons.map((r) => html`<sl-option value=${r}>${r}</sl-option>`)}
                   </sl-select>
                   <sl-select
                     size="small"
@@ -2117,8 +2138,8 @@ export class ScionMessagePolicyForm extends LitElement {
                     }}
                   ></sl-icon-button>
                 </div>
-              `
-            )}
+              `;
+            })}
           </div>
 
           <div class="field-grid">

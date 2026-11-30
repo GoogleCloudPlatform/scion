@@ -213,7 +213,13 @@ export function updateSpecBoundInstance(raw: unknown, instance: string | undefin
         spec: {
           version: 1,
           binding: { instance: nextInst },
-          questions: [],
+          questions: [
+            {
+              id: 'q1',
+              type: 'binary',
+              instructions: 'Evaluate whether this message violates the policy.',
+            },
+          ],
         },
         inputs: ['message.body'],
       },
