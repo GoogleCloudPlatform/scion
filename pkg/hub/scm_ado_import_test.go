@@ -585,3 +585,23 @@ func TestGetImportADOClient_HostedAndWorkstationTransport(t *testing.T) {
 		})
 	}
 }
+
+// TestMapSCMImportError_GitHubAnonymousAuthRejectedParity pins that GitHub
+// retains its exact base auth_rejected wording even for anonymous credentials,
+// while non-GitHub providers (Azure DevOps, GitLab) surface the no-credential
+// message when CredKind is CredAnonymous.
+func TestMapSCMImportError_GitHubAnonymousAuthRejectedParity(t *testing.T) {
+	ghErr := mapSCMImportError(&scmfetch.Error{
+		Kind:     scmfetch.KindAuthRejected,
+		Provider: scm.GitHub,
+		CredKind: scmfetch.CredAnonymous,
+	}, scm.GitHub)
+	assert.Equal(t, "GitHub rejected the configured repository credential (it may be invalid or expired)", importFetchErrorMessage(ghErr))
+
+	adoErr := mapSCMImportError(&scmfetch.Error{
+		Kind:     scmfetch.KindAuthRejected,
+		Provider: scm.AzureDevOps,
+		CredKind: scmfetch.CredAnonymous,
+	}, scm.AzureDevOps)
+	assert.Equal(t, "Azure DevOps requires authentication and no credential is configured for this repository", importFetchErrorMessage(adoErr))
+}
