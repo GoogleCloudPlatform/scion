@@ -896,6 +896,17 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if req.Server.Jira != nil {
+			jiraDoc, mErr := json.Marshal(req.Server.Jira)
+			if mErr != nil {
+				writeSettingsFieldError(w, "server.jira", fmt.Sprintf("invalid jira settings: %v", mErr))
+				return
+			}
+			if errs := opsettings.Validate("jira", jiraDoc); len(errs) > 0 {
+				writeSettingsValidation(w, "", sectionValidationEntries("jira", errs), nil)
+				return
+			}
+		}
 	}
 
 	// telemetry.cloud.tls unit rule, same as the DB-mode handler: checked

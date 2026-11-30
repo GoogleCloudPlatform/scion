@@ -22,6 +22,7 @@ import { loadAdminStatus } from '../../client/admin-status.js';
 import { pushUrl, replaceUrl } from '../../client/navigation.js';
 import { hasAnyPermission, type AdminStatus } from '../../lib/admin-permissions.js';
 import type { PageData } from '../../shared/types.js';
+import { FEATURE_FLAGS_CHANGED_EVENT, jiraIntegrationEnabled } from '../../utils/feature-flags.js';
 import {
   INTEGRATION_TABS,
   legacyIntegrationRedirect,
@@ -43,8 +44,10 @@ export class ScionPageAdminIntegrations extends LitElement {
 
   @state() private statusResolved = false;
   @state() private probingGitHub = true;
+  @state() private probingJira = false;
   @state() private canReadIntegrations = true;
   @state() private canReadGitHubApp = false;
+  @state() private canReadJira = false;
   @state() private activeTabId = 'chat';
   @state() private subPath: string | null = null;
   @state() private loadedTabs = new Set<string>();
@@ -55,6 +58,18 @@ export class ScionPageAdminIntegrations extends LitElement {
   private popstateHandler = () => {
     this.syncFromLocation();
     void this.ensureActiveTabLoaded();
+  };
+  private featureFlagsHandler = () => {
+    if (
+      jiraIntegrationEnabled() &&
+      this.canReadIntegrations &&
+      !this.canReadJira &&
+      !this.probingJira
+    ) {
+      void this.probeJira();
+    } else {
+      this.requestUpdate();
+    }
   };
 
   static override styles = css`
@@ -123,6 +138,7 @@ export class ScionPageAdminIntegrations extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener('popstate', this.popstateHandler);
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.featureFlagsHandler);
     this.syncFromLocation();
     void this.initTabs();
   }
@@ -130,12 +146,14 @@ export class ScionPageAdminIntegrations extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener('popstate', this.popstateHandler);
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.featureFlagsHandler);
   }
 
   private get visibleTabs(): IntegrationTab[] {
     const ctx = {
       canReadIntegrations: this.canReadIntegrations,
       canReadGitHubApp: this.canReadGitHubApp,
+      canReadJira: this.canReadJira,
     };
     return INTEGRATION_TABS.filter((tab) => tab.visible(ctx));
   }
@@ -168,30 +186,20 @@ export class ScionPageAdminIntegrations extends LitElement {
     this.statusResolved = true;
 
     // On a Chat detail route (/admin/integrations/chat/{name}) the tab bar is
-    // not rendered, so skip the GitHub probe and load Chat immediately.
+    // not rendered, so skip the GitHub and Jira probes and load Chat immediately.
     if (this.subPath !== null && this.activeTabId === 'chat' && this.canReadIntegrations) {
       this.probingGitHub = false;
+      this.probingJira = false;
       await this.ensureActiveTabLoaded();
       return;
     }
 
     // If the currently requested tab is already visible (e.g. Chat), start
-    // loading and rendering it immediately without waiting for the GitHub probe.
+    // loading and rendering it immediately without waiting for the GitHub/Jira probes.
     const activeAlreadyVisible = this.visibleTabs.some((t) => t.id === this.activeTabId);
     const preloadPromise = activeAlreadyVisible ? this.ensureActiveTabLoaded() : null;
 
-    this.probingGitHub = true;
-    try {
-      const res = await apiFetch('/api/v1/github-app', { suppressAccessDeniedToast: true });
-      // Hide the GitHub tab only when the caller is unauthorized (401/403).
-      // Transient 5xx or network errors keep the tab visible so the card can
-      // render its own load error and save guard.
-      this.canReadGitHubApp = res.status !== 401 && res.status !== 403;
-    } catch {
-      this.canReadGitHubApp = true;
-    } finally {
-      this.probingGitHub = false;
-    }
+    await Promise.all([this.probeGitHub(), this.probeJira()]);
 
     // Ensure activeTabId is actually visible to the caller; fall back to first visible tab.
     const visible = this.visibleTabs;
@@ -213,6 +221,41 @@ export class ScionPageAdminIntegrations extends LitElement {
       await preloadPromise;
     }
     await this.ensureActiveTabLoaded();
+  }
+
+  private async probeGitHub(): Promise<void> {
+    this.probingGitHub = true;
+    try {
+      const res = await apiFetch('/api/v1/github-app', { suppressAccessDeniedToast: true });
+      // Hide the GitHub tab only when the caller is unauthorized (401/403).
+      // Transient 5xx or network errors keep the tab visible so the card can
+      // render its own load error and save guard.
+      this.canReadGitHubApp = res.status !== 401 && res.status !== 403;
+    } catch {
+      this.canReadGitHubApp = true;
+    } finally {
+      this.probingGitHub = false;
+    }
+  }
+
+  private async probeJira(): Promise<void> {
+    if (!jiraIntegrationEnabled() || !this.canReadIntegrations) {
+      this.canReadJira = false;
+      this.probingJira = false;
+      return;
+    }
+    this.probingJira = true;
+    try {
+      const res = await apiFetch('/api/v1/jira', { suppressAccessDeniedToast: true });
+      // Hide the Jira tab on 401/403 (unauthorized) or 404 (experiment off on hub).
+      // Transient 5xx or network errors keep the tab visible so the card can
+      // render its own load error and save guard.
+      this.canReadJira = res.status !== 401 && res.status !== 403 && res.status !== 404;
+    } catch {
+      this.canReadJira = true;
+    } finally {
+      this.probingJira = false;
+    }
   }
 
   private async ensureActiveTabLoaded(): Promise<void> {
@@ -260,7 +303,7 @@ export class ScionPageAdminIntegrations extends LitElement {
   private syncElementSubPath(tab: IntegrationTab, el: HTMLElement): void {
     if (tab.id === 'chat') {
       (el as HTMLElement & { integrationName?: string | null }).integrationName = this.subPath;
-    } else if (tab.id === 'github') {
+    } else if (tab.id === 'github' || tab.id === 'jira') {
       const target = el as HTMLElement & {
         adminStatus?: AdminStatus | null;
         pageData?: PageData | undefined;
@@ -301,11 +344,13 @@ export class ScionPageAdminIntegrations extends LitElement {
     const activeTab = tabs.find((t) => t.id === this.activeTabId) ?? tabs[0];
 
     // Wait only until we know whether the active tab can render (e.g. a
-    // GitHub-only caller waiting for the GitHub probe). Chat list/detail views
-    // render immediately without waiting on GET /api/v1/github-app.
+    // GitHub-only caller waiting for the GitHub probe, or a deep-link to
+    // /admin/integrations/jira waiting for the Jira probe). Chat list/detail
+    // views render immediately without waiting on probes.
     if (
       !this.statusResolved ||
-      (this.probingGitHub && (!activeTab || activeTab.id !== this.activeTabId))
+      ((this.probingGitHub || this.probingJira) &&
+        (!activeTab || activeTab.id !== this.activeTabId))
     ) {
       return html`<div class="loading-container"><sl-spinner></sl-spinner></div>`;
     }

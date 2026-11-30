@@ -1697,6 +1697,9 @@ type V1ServerConfig struct {
 	// GitHubApp configures the Hub's GitHub App integration for agent git authentication.
 	GitHubApp *V1GitHubAppConfig `json:"github_app,omitempty" yaml:"github_app,omitempty" koanf:"github_app"`
 
+	// Jira configures the Hub's Jira Cloud site integration.
+	Jira *V1JiraConfig `json:"jira,omitempty" yaml:"jira,omitempty" koanf:"jira"`
+
 	// Scheduler configures the Hub background task scheduler.
 	Scheduler *V1SchedulerConfig `json:"scheduler,omitempty" yaml:"scheduler,omitempty" koanf:"scheduler"`
 
@@ -1726,6 +1729,18 @@ type V1GitHubAppConfig struct {
 	AppSlug               string   `json:"app_slug,omitempty" yaml:"app_slug,omitempty" koanf:"app_slug"`
 	CommandMentionAliases []string `json:"command_mention_aliases,omitempty" yaml:"command_mention_aliases,omitempty" koanf:"command_mention_aliases"`
 	ExtraReposPolicy      string   `json:"extra_repos_policy,omitempty" yaml:"extra_repos_policy,omitempty" koanf:"extra_repos_policy"`
+}
+
+// V1JiraConfig holds the Jira Cloud site configuration in settings.yaml format.
+// Secret material (webhook secret, service account credentials) is never stored here.
+type V1JiraConfig struct {
+	SiteURL         string `json:"site_url,omitempty" yaml:"site_url,omitempty" koanf:"site_url"`
+	CloudID         string `json:"cloud_id,omitempty" yaml:"cloud_id,omitempty" koanf:"cloud_id"`
+	WebhooksEnabled bool   `json:"webhooks_enabled,omitempty" yaml:"webhooks_enabled,omitempty" koanf:"webhooks_enabled"`
+	MCPEnabled      bool   `json:"mcp_enabled,omitempty" yaml:"mcp_enabled,omitempty" koanf:"mcp_enabled"`
+	MCPURL          string `json:"mcp_url,omitempty" yaml:"mcp_url,omitempty" koanf:"mcp_url"`
+	APIBaseURL      string `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty" koanf:"api_base_url"`
+	AuthURL         string `json:"auth_url,omitempty" yaml:"auth_url,omitempty" koanf:"auth_url"`
 }
 
 // V1SchedulerConfig holds configuration for the Hub background task scheduler.
@@ -5452,6 +5467,17 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		gc.GitHubApp.ExtraReposPolicy = v1.GitHubApp.ExtraReposPolicy
 	}
 
+	// Jira
+	if v1.Jira != nil {
+		gc.Jira.SiteURL = v1.Jira.SiteURL
+		gc.Jira.CloudID = v1.Jira.CloudID
+		gc.Jira.WebhooksEnabled = v1.Jira.WebhooksEnabled
+		gc.Jira.MCPEnabled = v1.Jira.MCPEnabled
+		gc.Jira.MCPURL = v1.Jira.MCPURL
+		gc.Jira.APIBaseURL = v1.Jira.APIBaseURL
+		gc.Jira.AuthURL = v1.Jira.AuthURL
+	}
+
 	// Scheduler
 	if v1.Scheduler != nil {
 		gc.Scheduler.IntervalSeconds = v1.Scheduler.IntervalSeconds
@@ -5931,6 +5957,19 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 			AppSlug:               gc.GitHubApp.AppSlug,
 			CommandMentionAliases: append([]string(nil), gc.GitHubApp.CommandMentionAliases...),
 			ExtraReposPolicy:      gc.GitHubApp.ExtraReposPolicy,
+		}
+	}
+
+	// Jira config
+	if gc.Jira.SiteURL != "" || gc.Jira.CloudID != "" || gc.Jira.WebhooksEnabled || gc.Jira.MCPEnabled || gc.Jira.MCPURL != "" || gc.Jira.APIBaseURL != "" || gc.Jira.AuthURL != "" {
+		v1.Jira = &V1JiraConfig{
+			SiteURL:         gc.Jira.SiteURL,
+			CloudID:         gc.Jira.CloudID,
+			WebhooksEnabled: gc.Jira.WebhooksEnabled,
+			MCPEnabled:      gc.Jira.MCPEnabled,
+			MCPURL:          gc.Jira.MCPURL,
+			APIBaseURL:      gc.Jira.APIBaseURL,
+			AuthURL:         gc.Jira.AuthURL,
 		}
 	}
 

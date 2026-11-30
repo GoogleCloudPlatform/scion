@@ -360,6 +360,16 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 		"server.github_app.command_mention_aliases": {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"command_mention_aliases":["scion","scion-probe"]}`, observe: observeGitHubApp},
 		"server.github_app.extra_repos_policy":      {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"extra_repos_policy":"hub_admin"}`, observe: observeGitHubApp},
 
+		// jira
+		"server.jira":                  {section: "jira", doc: `{"site_url":"https://probe.atlassian.net"}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
+		"server.jira.site_url":         {section: "jira", doc: `{"site_url":"https://probe.atlassian.net"}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
+		"server.jira.cloud_id":         {section: "jira", doc: `{"cloud_id":"11111111-2222-3333-4444-555555555555"}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
+		"server.jira.webhooks_enabled": {section: "jira", doc: `{"webhooks_enabled":true}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
+		"server.jira.mcp_enabled":      {section: "jira", doc: `{"mcp_enabled":true}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
+		"server.jira.mcp_url":          {section: "jira", doc: `{"mcp_url":"https://mcp.example.com/v2/mcp"}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
+		"server.jira.api_base_url":     {section: "jira", doc: `{"api_base_url":"https://api.example.com"}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
+		"server.jira.auth_url":         {section: "jira", doc: `{"auth_url":"https://auth.example.com"}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
+
 		// notifications
 		"server.notification_channels": {section: "notifications",
 			doc: `{"notification_channels":[{"type":"webhook","params":{"url":"http://127.0.0.1:9/probe"}}]}`,

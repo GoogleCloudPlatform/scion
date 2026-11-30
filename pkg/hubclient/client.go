@@ -135,6 +135,9 @@ type Client interface {
 	// GitHubApp returns the administrative GitHub App operations interface.
 	GitHubApp() GitHubAppService
 
+	// Jira returns the administrative Jira Cloud integration operations interface.
+	Jira() JiraService
+
 	// TriggerPresets returns the trigger rule preset schema and compilation service.
 	TriggerPresets() TriggerPresetService
 
@@ -234,6 +237,7 @@ type client struct {
 	adminSettings         *adminSettingsService
 	systemOne             *systemOneService
 	githubApp             *githubAppService
+	jira                  *jiraService
 	triggerPresets        *triggerPresetService
 	artifacts             *artifactService
 	testIdentities        *testIdentityService
@@ -306,6 +310,7 @@ func New(baseURL string, opts ...Option) (Client, error) {
 	c.adminSettings = &adminSettingsService{c: c}
 	c.systemOne = &systemOneService{c: c}
 	c.githubApp = &githubAppService{c: c}
+	c.jira = &jiraService{c: c}
 	c.triggerPresets = &triggerPresetService{c: c}
 	c.artifacts = &artifactService{c: c}
 	c.testIdentities = &testIdentityService{c: c}
@@ -483,6 +488,11 @@ func (c *client) SystemOne() SystemOneService {
 // GitHubApp returns the administrative GitHub App operations interface.
 func (c *client) GitHubApp() GitHubAppService {
 	return c.githubApp
+}
+
+// Jira returns the administrative Jira Cloud integration operations interface.
+func (c *client) Jira() JiraService {
+	return c.jira
 }
 
 // TriggerPresets returns the trigger rule preset schema and compilation service.

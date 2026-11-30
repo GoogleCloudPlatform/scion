@@ -150,6 +150,41 @@ type GitHubAppSettings struct {
 	ExtraReposPolicy      string   `json:"extra_repos_policy,omitempty"`
 }
 
+// Compiled defaults for JiraSettings.
+const (
+	JiraDefaultMCPURL     = "https://mcp.atlassian.com/v2/mcp"
+	JiraDefaultAPIBaseURL = "https://api.atlassian.com"
+	JiraDefaultAuthURL    = "https://auth.atlassian.com"
+)
+
+// JiraSettings holds the Layer-1 Jira Cloud site configuration.
+// Secret material (webhook_secret, client_secret, mcp_api_key, mcp_read_api_key)
+// is excluded — it stays in the secret backend.
+type JiraSettings struct {
+	SiteURL         string `json:"site_url,omitempty"`
+	CloudID         string `json:"cloud_id,omitempty"`
+	WebhooksEnabled *bool  `json:"webhooks_enabled,omitempty"`
+	MCPEnabled      *bool  `json:"mcp_enabled,omitempty"`
+	MCPURL          string `json:"mcp_url,omitempty"`
+	APIBaseURL      string `json:"api_base_url,omitempty"`
+	AuthURL         string `json:"auth_url,omitempty"`
+}
+
+// WithDefaults returns a copy of j with compiled defaults populated for any
+// empty URL fields.
+func (j JiraSettings) WithDefaults() JiraSettings {
+	if j.MCPURL == "" {
+		j.MCPURL = JiraDefaultMCPURL
+	}
+	if j.APIBaseURL == "" {
+		j.APIBaseURL = JiraDefaultAPIBaseURL
+	}
+	if j.AuthURL == "" {
+		j.AuthURL = JiraDefaultAuthURL
+	}
+	return j
+}
+
 // NotificationsSettings holds the Layer-1 notification channel configuration.
 type NotificationsSettings struct {
 	NotificationChannels []config.V1NotificationChannelConfig `json:"notification_channels,omitempty"`

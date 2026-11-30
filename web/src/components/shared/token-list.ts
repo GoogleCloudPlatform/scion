@@ -737,6 +737,13 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'hub_jira:read',
+    label: 'hub_jira:read',
+    description: 'Read Jira Cloud site configuration and readiness',
+    resource: 'hub',
+    isAlias: false,
+  },
+  {
     value: 'inbox:read',
     label: 'inbox:read',
     description: 'Read your own inbox, notifications and direct messages',

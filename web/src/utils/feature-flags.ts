@@ -490,6 +490,19 @@ export function isInboxDashboardEnabled(): boolean {
 }
 
 /**
+ * Jira Cloud integration (hub.jira_integration, ptone/scion#10054):
+ * gates the Admin -> Integrations -> Jira tab and Project Settings Jira card.
+ * Presentation only: the hub enforces the experiment on /api/v1/jira* (404 while off).
+ * Default OFF.
+ */
+export const JIRA_INTEGRATION_FLAG = 'hub.jira_integration';
+
+/** Whether Jira Cloud integration UI surfaces are enabled in this session. */
+export function jiraIntegrationEnabled(): boolean {
+  return isFeatureEnabled(JIRA_INTEGRATION_FLAG);
+}
+
+/**
  * Workload Identity setup for minted service accounts
  * (hub.k8s_workload_identity_setup, ptone/scion#3329 phase 5): shows the
  * per-target Workload Identity binding lines in the service account mint

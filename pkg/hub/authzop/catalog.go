@@ -708,6 +708,11 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/handlers_github_app.go", Function: "loadGitHubAppSecret", Symbol: "GetSecretValue", Exemption: &MutationExemption{Kind: ExemptionHubAdmin, Reason: "GitHub App secret read, hub-admin operation", Scope: "pkg/hub/handlers_github_app.go"}},
 
 	// -----------------------------------------------------------------------
+	// pkg/hub/handlers_jira.go — Jira Cloud admin
+	// -----------------------------------------------------------------------
+	{File: "pkg/hub/handlers_jira.go", Function: "loadJiraHubSecret", Symbol: "GetSecretValue", Exemption: &MutationExemption{Kind: ExemptionHubAdmin, Reason: "Jira webhook secret read during hub-admin secret rotation", Scope: "pkg/hub/handlers_jira.go"}},
+
+	// -----------------------------------------------------------------------
 	// pkg/hub/hub_secrets.go — shared Hub-scoped secret persistence
 	// -----------------------------------------------------------------------
 	{File: "pkg/hub/hub_secrets.go", Function: "setHubSecret", Symbol: "UpsertSecret", Exemption: &MutationExemption{Kind: ExemptionInternalOnly, Reason: "Shared Hub-scoped secret persistence, called only from route-guarded chat integration and GitHub App admin paths", Scope: "pkg/hub/hub_secrets.go"}},

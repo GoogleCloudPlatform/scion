@@ -1554,6 +1554,9 @@ type GlobalConfig struct {
 	// GitHub App settings
 	GitHubApp GitHubAppConfig `json:"githubApp" yaml:"githubApp" koanf:"githubApp"`
 
+	// Jira Cloud site settings
+	Jira JiraConfig `json:"jira" yaml:"jira" koanf:"jira"`
+
 	// Scheduler settings
 	Scheduler SchedulerConfig `json:"scheduler" yaml:"scheduler" koanf:"scheduler"`
 
@@ -1780,6 +1783,17 @@ type GitHubAppConfig struct {
 	AppSlug               string   `json:"appSlug,omitempty" yaml:"appSlug,omitempty" koanf:"appSlug"`
 	CommandMentionAliases []string `json:"commandMentionAliases,omitempty" yaml:"commandMentionAliases,omitempty" koanf:"commandMentionAliases"`
 	ExtraReposPolicy      string   `json:"extraReposPolicy,omitempty" yaml:"extraReposPolicy,omitempty" koanf:"extraReposPolicy"`
+}
+
+// JiraConfig holds configuration for the Hub's Jira Cloud site integration.
+type JiraConfig struct {
+	SiteURL         string `json:"siteUrl,omitempty" yaml:"siteUrl,omitempty" koanf:"siteUrl"`
+	CloudID         string `json:"cloudId,omitempty" yaml:"cloudId,omitempty" koanf:"cloudId"`
+	WebhooksEnabled bool   `json:"webhooksEnabled,omitempty" yaml:"webhooksEnabled,omitempty" koanf:"webhooksEnabled"`
+	MCPEnabled      bool   `json:"mcpEnabled,omitempty" yaml:"mcpEnabled,omitempty" koanf:"mcpEnabled"`
+	MCPURL          string `json:"mcpUrl,omitempty" yaml:"mcpUrl,omitempty" koanf:"mcpUrl"`
+	APIBaseURL      string `json:"apiBaseUrl,omitempty" yaml:"apiBaseUrl,omitempty" koanf:"apiBaseUrl"`
+	AuthURL         string `json:"authUrl,omitempty" yaml:"authUrl,omitempty" koanf:"authUrl"`
 }
 
 // SecretsConfig holds configuration for the secrets backend.

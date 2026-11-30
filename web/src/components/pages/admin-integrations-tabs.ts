@@ -14,9 +14,12 @@
  * limitations under the License.
  */
 
+import { jiraIntegrationEnabled } from '../../utils/feature-flags.js';
+
 export interface IntegrationTabContext {
   canReadIntegrations: boolean;
   canReadGitHubApp: boolean;
+  canReadJira: boolean;
 }
 
 export interface IntegrationTab {
@@ -49,6 +52,14 @@ export const INTEGRATION_TABS: readonly IntegrationTab[] = [
     tag: 'scion-admin-integrations-github',
     load: () => import('./admin-integrations-github.js'),
     visible: (ctx) => ctx.canReadGitHubApp,
+  },
+  {
+    id: 'jira',
+    label: 'Jira',
+    icon: 'list-check',
+    tag: 'scion-admin-integrations-jira',
+    load: () => import('./admin-integrations-jira.js'),
+    visible: (ctx) => jiraIntegrationEnabled() && ctx.canReadIntegrations && ctx.canReadJira,
   },
 ];
 

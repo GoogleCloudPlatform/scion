@@ -56,6 +56,10 @@ const (
 	// GitHub App
 	SecretGitHubAppPrivateKey    = "GITHUB_APP_PRIVATE_KEY"
 	SecretGitHubAppWebhookSecret = "GITHUB_APP_WEBHOOK_SECRET"
+
+	// Jira Cloud
+	SecretJiraWebhookSecret         = "JIRA_WEBHOOK_SECRET"
+	SecretJiraWebhookSecretPrevious = "JIRA_WEBHOOK_SECRET_PREVIOUS"
 )
 
 // IntegrationConfigProvider defines the interface for reading and writing

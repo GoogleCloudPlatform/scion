@@ -33,7 +33,7 @@ import (
 
 func TestRegistryHasAllSections(t *testing.T) {
 	expected := []string{"access", "lifecycle", "maintenance", "messaging",
-		"telemetry", "agent_defaults", "endpoints", "github_app", "notifications",
+		"telemetry", "agent_defaults", "endpoints", "github_app", "jira", "notifications",
 		"project_defaults", "auto_expose_ports", "quotas", "agent_secrets", "broker_policy", "federation", "experiments", "artifacts", "profiling",
 		"agent_delegation_policy", "chat_retention"}
 	for _, name := range expected {
@@ -550,6 +550,150 @@ func TestGitHubAppExtractExcludesSecrets(t *testing.T) {
 	}
 	if doc["private_key_path"] == nil {
 		t.Error("expected private_key_path in section doc (path only, not secret)")
+	}
+}
+
+func TestJiraExtractExcludesSecrets(t *testing.T) {
+	k := koanf.New(".")
+	_ = k.Load(confmap.Provider(map[string]interface{}{
+		"server.jira.site_url":         "https://acme.atlassian.net",
+		"server.jira.cloud_id":         "11111111-2222-3333-4444-555555555555",
+		"server.jira.webhooks_enabled": true,
+		"server.jira.mcp_enabled":      true,
+		"server.jira.mcp_url":          JiraDefaultMCPURL,
+		"server.jira.api_base_url":     JiraDefaultAPIBaseURL,
+		"server.jira.auth_url":         JiraDefaultAuthURL,
+		"server.jira.webhook_secret":   "jira_whsec_supersecret",
+		"server.jira.client_secret":    "jira_oauth_supersecret",
+		"server.jira.mcp_api_key":      "jira_mcp_key_supersecret",
+		"server.jira.mcp_read_api_key": "jira_mcp_read_supersecret",
+	}, "."), nil)
+
+	raw, err := ExtractSectionFromKoanf(k, "jira")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	for _, secretKey := range []string{"webhook_secret", "client_secret", "mcp_api_key", "mcp_read_api_key"} {
+		if _, ok := doc[secretKey]; ok {
+			t.Errorf("jira section doc must NOT contain %q (secret material)", secretKey)
+		}
+	}
+	if doc["site_url"] != "https://acme.atlassian.net" {
+		t.Errorf("expected site_url in section doc, got %v", doc["site_url"])
+	}
+	if doc["cloud_id"] != "11111111-2222-3333-4444-555555555555" {
+		t.Errorf("expected cloud_id in section doc, got %v", doc["cloud_id"])
+	}
+	if errs := Validate("jira", raw); len(errs) > 0 {
+		t.Fatalf("Validate(jira) failed: %v", errs)
+	}
+	// Secret fields must also be rejected by schema validation.
+	for _, secretKey := range []string{"webhook_secret", "client_secret", "mcp_api_key", "mcp_read_api_key"} {
+		bad := []byte(`{"site_url":"https://acme.atlassian.net","` + secretKey + `":"nope"}`)
+		if errs := Validate("jira", bad); len(errs) == 0 {
+			t.Errorf("Validate(jira) should reject %q", secretKey)
+		}
+	}
+}
+
+func TestJiraSettingsRoundTripAndDefaults(t *testing.T) {
+	if got := OwningSection("server.jira.site_url"); got != "jira" {
+		t.Fatalf("OwningSection(server.jira.site_url) = %q, want jira", got)
+	}
+	if got := OwningSection("server.jira.mcp_enabled"); got != "jira" {
+		t.Fatalf("OwningSection(server.jira.mcp_enabled) = %q, want jira", got)
+	}
+
+	d := (JiraSettings{}).WithDefaults()
+	if d.MCPURL != JiraDefaultMCPURL || d.APIBaseURL != JiraDefaultAPIBaseURL || d.AuthURL != JiraDefaultAuthURL {
+		t.Fatalf("WithDefaults() = %+v", d)
+	}
+
+	k := koanf.New(".")
+	_ = k.Load(confmap.Provider(map[string]interface{}{
+		"server.jira.site_url":         "https://acme.atlassian.net",
+		"server.jira.cloud_id":         "11111111-2222-3333-4444-555555555555",
+		"server.jira.webhooks_enabled": true,
+		"server.jira.mcp_enabled":      false,
+		"server.jira.mcp_url":          "https://mcp.atlassian.com/v2/mcp",
+		"server.jira.api_base_url":     "https://api.atlassian.com",
+		"server.jira.auth_url":         "https://auth.atlassian.com",
+	}, "."), nil)
+
+	raw, err := ExtractSectionFromKoanf(k, "jira")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	loaded, err := LoadSectionsIntoKoanf(map[string]json.RawMessage{"jira": raw})
+	if err != nil {
+		t.Fatalf("LoadSectionsIntoKoanf: %v", err)
+	}
+	if got := loaded.String("server.jira.site_url"); got != "https://acme.atlassian.net" {
+		t.Errorf("round-trip site_url = %q", got)
+	}
+	if got := loaded.Bool("server.jira.mcp_enabled"); got != false {
+		t.Errorf("round-trip mcp_enabled = %v, want false", got)
+	}
+	if !loaded.Exists("server.jira.mcp_enabled") {
+		t.Errorf("expected server.jira.mcp_enabled to exist after round-trip")
+	}
+}
+
+func TestJiraValidateCrossField(t *testing.T) {
+	invalidCases := []struct {
+		name string
+		doc  string
+	}{
+		{"http site_url", `{"site_url":"http://acme.atlassian.net"}`},
+		{"http link-local site_url", `{"site_url":"http://169.254.169.254"}`},
+		{"non-atlassian host", `{"site_url":"https://jira.example.com"}`},
+		{"bare atlassian.net", `{"site_url":"https://atlassian.net"}`},
+		{"nested subdomain", `{"site_url":"https://a.b.atlassian.net"}`},
+		{"site_url with port", `{"site_url":"https://acme.atlassian.net:8443"}`},
+		{"site_url with userinfo", `{"site_url":"https://user:pass@acme.atlassian.net"}`},
+		{"non-UUID cloud_id", `{"cloud_id":"not-a-uuid"}`},
+		{"http mcp_url", `{"mcp_url":"http://mcp.atlassian.com/v2/mcp"}`},
+		{"ftp mcp_url", `{"mcp_url":"ftp://mcp.atlassian.com/v2/mcp"}`},
+		{"http api_base_url", `{"api_base_url":"http://10.0.0.1:8080"}`},
+		{"ftp api_base_url", `{"api_base_url":"ftp://api.atlassian.com"}`},
+		{"http auth_url", `{"auth_url":"http://127.0.0.1"}`},
+		{"ftp auth_url", `{"auth_url":"ftp://auth.atlassian.com"}`},
+		{"non-canonical site_url with uppercase path query fragment", `{"site_url":"HTTPS://ACME.atlassian.net/foo?x=1#y"}`},
+		{"non-canonical site_url with whitespace and trailing slash", `{"site_url":" https://acme.atlassian.net/ "}`},
+		{"non-canonical mcp_url with trailing slash and query", `{"mcp_url":"https://mcp.atlassian.com/v2/mcp/?q=1"}`},
+		{"non-canonical trailing whitespace cloud_id", `{"cloud_id":"11111111-2222-3333-4444-555555555555 "}`},
+		{"non-canonical uppercase cloud_id hex", `{"cloud_id":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"}`},
+		{"non-canonical api_base_url trailing slash", `{"api_base_url":"https://api.atlassian.com/"}`},
+		{"non-canonical auth_url trailing slash", `{"auth_url":"https://auth.atlassian.com/"}`},
+	}
+	for _, tc := range invalidCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if errs := Validate("jira", json.RawMessage(tc.doc)); len(errs) == 0 {
+				t.Errorf("Validate(jira, %s) returned no errors, want rejection", tc.doc)
+			}
+		})
+	}
+
+	validCases := []struct {
+		name string
+		doc  string
+	}{
+		{"empty object", `{}`},
+		{"empty strings", `{"site_url":"","cloud_id":"","mcp_url":"","api_base_url":"","auth_url":""}`},
+		{"valid normalized doc", `{"site_url":"https://acme.atlassian.net","cloud_id":"11111111-2222-3333-4444-555555555555","webhooks_enabled":true,"mcp_enabled":true,"mcp_url":"https://mcp.atlassian.com/v2/mcp","api_base_url":"https://api.atlassian.com","auth_url":"https://auth.atlassian.com"}`},
+	}
+	for _, tc := range validCases {
+		t.Run("accept_"+tc.name, func(t *testing.T) {
+			if errs := Validate("jira", json.RawMessage(tc.doc)); len(errs) > 0 {
+				t.Errorf("Validate(jira, %s) returned unexpected errors: %v", tc.doc, errs)
+			}
+		})
 	}
 }
 

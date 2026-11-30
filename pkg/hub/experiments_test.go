@@ -171,6 +171,7 @@ func TestResolvedExperiments_WebLayerOnlyFromOneSnapshot(t *testing.T) {
 		experiments.FederationProjectVisitors: false,
 		experiments.WelcomeProject:            false,
 		experiments.GitHubTriggers:            false,
+		experiments.JiraIntegration:           false,
 		experiments.EffectivePermissions:      false,
 		experiments.AccessConstraints:         false,
 	}

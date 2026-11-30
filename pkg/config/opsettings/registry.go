@@ -316,6 +316,20 @@ func init() {
 			RestartRequired: []string{"server.github_app.app_id"},
 		},
 		{
+			Name: "jira",
+			KoanfPaths: []string{
+				"server.jira",
+				"server.jira.site_url",
+				"server.jira.cloud_id",
+				"server.jira.webhooks_enabled",
+				"server.jira.mcp_enabled",
+				"server.jira.mcp_url",
+				"server.jira.api_base_url",
+				"server.jira.auth_url",
+			},
+			New: func() any { return &JiraSettings{} },
+		},
+		{
 			Name:       "notifications",
 			KoanfPaths: []string{"server.notification_channels"},
 			New:        func() any { return &NotificationsSettings{} },
@@ -770,7 +784,10 @@ func compileSchemas() {
 		},
 		// github_app omits private_key and webhook_secret: secret material
 		// stays in the secret backend and is never stored in the DB section.
-		"github_app":       withoutProperties(schemaObject(getSchemaProperty(root, "server", "github_app")), "private_key", "webhook_secret"),
+		"github_app": withoutProperties(schemaObject(getSchemaProperty(root, "server", "github_app")), "private_key", "webhook_secret"),
+		// jira has no secret fields; strip known secret names defensively so
+		// secret material can never surface through opsettings reads or exports.
+		"jira":             withoutProperties(schemaObject(getSchemaProperty(root, "server", "jira")), "webhook_secret", "client_secret", "mcp_api_key", "mcp_read_api_key"),
 		"notifications":    buildNotificationsSchema(),
 		"project_defaults": schemaObject(getSchemaProperty(root, "project_defaults")),
 		// runtimes: map-of-objects — keys are runtime names, values are
@@ -1282,6 +1299,13 @@ func validateCrossField(section string, doc json.RawMessage) []config.Validation
 			return []config.ValidationError{{Path: "enforced", Message: err.Error()}}
 		}
 		return nil
+	case "jira":
+		var js JiraSettings
+		if err := json.Unmarshal(doc, &js); err != nil {
+			// ValidateSchema already reported any JSON or field-type error.
+			return nil
+		}
+		return js.Validate()
 	default:
 		return nil
 	}
