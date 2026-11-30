@@ -122,12 +122,27 @@ var testAdminPermissionPolicy = map[string]testAdminPolicy{
 	// (testAdminGrantableAtProjectScope) so built-in project-owner and
 	// project-admin bindings remain assignable by test admins.
 	"project.manage_system_one_instances": testAdminPolicyDeny,
-	// Standalone System One evaluation triggers external model egress and
-	// usage (ptone/scion#10138): deny, consistent with
-	// project.manage_system_one_instances and hub.system_one_evaluate. Still
-	// grantable at project scope (testAdminGrantableAtProjectScope) so built-in
-	// project roles remain assignable by test admins.
-	"system_one.evaluate": testAdminPolicyDeny,
+	// system_one.evaluate is a usage permission, not an administrative
+	// authority grant (ptone/scion#10138, arch-policy-chain 11ca3baf), held
+	// inside built-in project roles (including project-member) and mapped to
+	// the agent JWT scope ScopeSystemOneEvaluate. Allow, on four grounds:
+	// (1) usage, not authority — holding system_one.evaluate alone cannot
+	// enable evaluation or authorise egress; (2) egress also requires both
+	// hub-checked experiments (hub.system_one and hub.system_one_evaluate,
+	// both deny-classified for test admins) plus the human-only project
+	// opt-in (projectSettingSystemOneEvaluation) and instance subset
+	// (projectSettingSystemOneEvaluationInstances), whose writes refuse
+	// test-admin kinds via projectSystemOneOwnerOrAdminRule; (3) hub-scoped
+	// credentials only (D3: project-scoped secrets are never read or spent);
+	// (4) hub-class containment — the test admin tier runs only on
+	// test-class hubs. Allow also keeps built-in project roles and
+	// agent-scope invariants intact without exempting a deny permission on
+	// group-member grants.
+	// Re-review if: the project opt-in or evaluation instance subset becomes
+	// writable by agents or test admins; non-hub-scoped credentials are
+	// allowed for standalone evaluation; or standalone evaluation gains a
+	// route that skips the project opt-in check.
+	"system_one.evaluate": testAdminPolicyAllow,
 	// Pre-start hook writes, held by hub admins only: deny, matching
 	// hub.lifecycle_hooks.update. Admin-kind test identities can hold web
 	// sessions and must not be able to plant hooks that execute in every
@@ -368,7 +383,6 @@ var testAdminGrantableAtProjectScope = map[string]bool{
 	"agent.delegation.read":               true,
 	"project.manage_visitors":             true,
 	"project.manage_system_one_instances": true,
-	"system_one.evaluate":                 true,
 	"project.trajectory.read":             true,
 	"github_trigger.comment":              true,
 	"github_trigger.configure":            true,
