@@ -33,6 +33,18 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 )
 
+// resetForTest clears memoized ref and root-tree entries under m.mu without
+// overwriting the live mutex or singleflight groups.
+func (m *templateBatchMemo) resetForTest() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.refItems = nil
+	m.refOrder = nil
+	m.treeItems = nil
+	m.treeOrder = nil
+	m.treeBytes = 0
+}
+
 const defaultFakeReimportSHA = "1111111111111111111111111111111111111111"
 
 // fakeReimportGitHub is a test githubfetch.Doer that serves GitHub ref, tree,

@@ -16,8 +16,10 @@ package hub
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -246,13 +248,15 @@ type reviewFixDoer struct {
 	once    sync.Once
 	calls   atomic.Int32
 
-	mu              sync.Mutex
-	treeURLs        []string
-	authHeaders     []string
-	emptyMatchRefs  bool
-	forceTreeStatus int
-	byAuthCommitSHA map[string]string
-	byAuthTreeSHA   map[string]string
+	mu                     sync.Mutex
+	treeURLs               []string
+	authHeaders            []string
+	emptyMatchRefs         bool
+	forceTreeStatus        int
+	truncateRootTree       bool
+	forcePerPathTreeStatus int
+	byAuthCommitSHA        map[string]string
+	byAuthTreeSHA          map[string]string
 }
 
 func (d *reviewFixDoer) Open(ctx context.Context, r githubfetch.Request) (*githubfetch.Response, error) {
@@ -261,6 +265,8 @@ func (d *reviewFixDoer) Open(ctx context.Context, r githubfetch.Request) (*githu
 	d.authHeaders = append(d.authHeaders, r.Authorization)
 	emptyMatch := d.emptyMatchRefs
 	forceTree := d.forceTreeStatus
+	truncateRoot := d.truncateRootTree
+	forcePerPathTree := d.forcePerPathTreeStatus
 	commitSHA := d.byAuthCommitSHA[r.Authorization]
 	treeSHA := d.byAuthTreeSHA[r.Authorization]
 	d.mu.Unlock()
@@ -330,6 +336,13 @@ func (d *reviewFixDoer) Open(ctx context.Context, r githubfetch.Request) (*githu
 			t1SHA = strings.Repeat("1", 40)
 		}
 		if tail := r.URL[strings.Index(r.URL, "/git/trees/"):]; strings.Contains(tail, "recursive=1") && !strings.Contains(tail, "%3A") && !strings.Contains(tail, ":") {
+			if truncateRoot {
+				return js(http.StatusOK, map[string]any{
+					"sha":       strings.Repeat("9", 40),
+					"truncated": true,
+					"tree":      []map[string]any{},
+				})
+			}
 			return js(http.StatusOK, map[string]any{
 				"sha":       strings.Repeat("9", 40),
 				"truncated": false,
@@ -338,6 +351,9 @@ func (d *reviewFixDoer) Open(ctx context.Context, r githubfetch.Request) (*githu
 					{"path": "templates/t1/a.yaml", "mode": "100644", "type": "blob", "sha": strings.Repeat("2", 40), "size": 10},
 				},
 			})
+		}
+		if forcePerPathTree != 0 {
+			return js(forcePerPathTree, map[string]any{"message": "forced per-path"})
 		}
 		return js(http.StatusNotFound, map[string]any{"message": "Not Found"})
 	}
@@ -743,4 +759,205 @@ func TestTemplateBatchMemo_TreeFlightDenialPurgesRepoScope(t *testing.T) {
 	_, treeHit := srv.templateBatch.getTree(treeKeyA, srv.ghClockNow())
 	assert.False(t, refHit, "tree-flight 403 must purge repo+scope ref memo")
 	assert.False(t, treeHit, "tree-flight 403 must purge repo+scope tree memo")
+}
+
+type tagBranchDoer struct {
+	started   chan struct{}
+	release   chan struct{}
+	once      sync.Once
+	tagSHA    string
+	branchSHA string
+}
+
+func (d *tagBranchDoer) Open(ctx context.Context, r githubfetch.Request) (*githubfetch.Response, error) {
+	if d.started != nil && strings.Contains(r.URL, "/git/matching-refs/heads/rel") {
+		d.once.Do(func() { close(d.started) })
+		select {
+		case <-d.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	js := func(st int, v any) (*githubfetch.Response, error) {
+		b, _ := json.Marshal(v)
+		return &githubfetch.Response{
+			Status: st,
+			Header: http.Header{"Content-Type": {"application/json"}},
+			Body:   io.NopCloser(strings.NewReader(string(b))),
+		}, nil
+	}
+	switch {
+	case strings.Contains(r.URL, "/git/matching-refs/heads/rel"):
+		return js(http.StatusOK, []map[string]any{
+			{"ref": "refs/heads/rel/y", "object": map[string]any{"type": "commit", "sha": d.branchSHA}},
+		})
+	case strings.Contains(r.URL, "/git/matching-refs/tags/rel"):
+		return js(http.StatusOK, []map[string]any{
+			{"ref": "refs/tags/rel", "object": map[string]any{"type": "commit", "sha": d.tagSHA}},
+		})
+	default:
+		return js(http.StatusNotFound, map[string]any{"message": "Not Found"})
+	}
+}
+
+// Required 1 (r2): when a RefAmbiguous leader resolves to a tag (e.g. tag
+// "rel"), a sibling sharing firstSeg (e.g. [rel, y, t2]) must NOT reuse the
+// tag result because disambiguateRef checks branches before tags and a longer
+// branch (rel/y) takes precedence over a shorter tag (rel).
+func TestTemplateBatchMemo_AmbiguousTagDoesNotShadowSiblingBranch(t *testing.T) {
+	tagSHA := strings.Repeat("a", 40)
+	branchSHA := strings.Repeat("b", 40)
+	cred := githubfetch.Credential{Kind: githubfetch.CredSecret, Token: "tok"}
+	leaderSrc := githubfetch.Source{Owner: "acme", Repo: "repo", RefAmbiguous: []string{"rel", "x", "t1"}}
+	followerSrc := githubfetch.Source{Owner: "acme", Repo: "repo", RefAmbiguous: []string{"rel", "y", "t2"}}
+
+	t.Run("memo hit", func(t *testing.T) {
+		srv := &Server{}
+		client := newReviewFixClient(&tagBranchDoer{tagSHA: tagSHA, branchSHA: branchSHA})
+
+		lRes, lSrc, err := srv.resolveTemplateGitHubRef(context.Background(), client, leaderSrc, "u1", cred)
+		require.NoError(t, err)
+		assert.Equal(t, "rel", lSrc.Ref)
+		assert.Equal(t, "x/t1", lSrc.Path)
+		assert.Equal(t, githubfetch.RefTag, lRes.Kind)
+		assert.Equal(t, tagSHA, lRes.CommitSHA)
+
+		fRes, fSrc, err := srv.resolveTemplateGitHubRef(context.Background(), client, followerSrc, "u2", cred)
+		require.NoError(t, err)
+		assert.Equal(t, "rel/y", fSrc.Ref, "follower must resolve to branch rel/y, not cached tag rel")
+		assert.Equal(t, "t2", fSrc.Path)
+		assert.Equal(t, githubfetch.RefBranch, fRes.Kind)
+		assert.Equal(t, branchSHA, fRes.CommitSHA)
+	})
+
+	t.Run("coalesced follower", func(t *testing.T) {
+		srv := &Server{}
+		d := &tagBranchDoer{
+			started:   make(chan struct{}),
+			release:   make(chan struct{}),
+			tagSHA:    tagSHA,
+			branchSHA: branchSHA,
+		}
+		client := newReviewFixClient(d)
+
+		var lRes, fRes githubfetch.ResolvedRef
+		var lSrc, fSrc githubfetch.Source
+		var lErr, fErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			lRes, lSrc, lErr = srv.resolveTemplateGitHubRef(context.Background(), client, leaderSrc, "u1", cred)
+		}()
+		<-d.started
+		go func() {
+			defer wg.Done()
+			fRes, fSrc, fErr = srv.resolveTemplateGitHubRef(context.Background(), client, followerSrc, "u2", cred)
+		}()
+		time.Sleep(50 * time.Millisecond)
+		close(d.release)
+		wg.Wait()
+
+		require.NoError(t, lErr)
+		assert.Equal(t, "rel", lSrc.Ref)
+		assert.Equal(t, "x/t1", lSrc.Path)
+		assert.Equal(t, githubfetch.RefTag, lRes.Kind)
+		assert.Equal(t, tagSHA, lRes.CommitSHA)
+
+		require.NoError(t, fErr)
+		assert.Equal(t, "rel/y", fSrc.Ref, "coalesced follower must resolve to branch rel/y, not leader's tag rel")
+		assert.Equal(t, "t2", fSrc.Path)
+		assert.Equal(t, githubfetch.RefBranch, fRes.Kind)
+		assert.Equal(t, branchSHA, fRes.CommitSHA)
+	})
+}
+
+// Consider 3 (r2): when root tree is truncated and listTemplateGitHubTree falls
+// back to per-path ListTree, an authoritative denial (403) must purge the
+// repo+scope ref and tree memo without disturbing other principal scopes.
+func TestTemplateBatchMemo_TruncatedFallbackPerPathDenialPurgesRepoScope(t *testing.T) {
+	srv := &Server{}
+	d := &reviewFixDoer{
+		truncateRootTree:       true,
+		forcePerPathTreeStatus: http.StatusForbidden,
+	}
+	client := newReviewFixClient(d)
+	credA := githubfetch.Credential{Kind: githubfetch.CredSecret, Token: "ghp_perpath_alpha_111111"}
+	credB := githubfetch.Credential{Kind: githubfetch.CredSecret, Token: "ghp_perpath_bravo_222222"}
+	scopeA := credA.EffectiveScope()
+	scopeB := credB.EffectiveScope()
+	host := client.Endpoint().APIHost()
+	commitA := strings.Repeat("a", 40)
+	commitB := strings.Repeat("b", 40)
+	src := githubfetch.Source{Owner: "acme", Repo: "repo", Ref: "main", Path: "templates/t1"}
+
+	now := srv.ghClockNow()
+	refKeyA := newTemplateBatchRefKey(host, src, scopeA)
+	refKeyB := newTemplateBatchRefKey(host, src, scopeB)
+	treeKeyACommitA := newTemplateBatchTreeKey(host, "acme", "repo", commitA, scopeA)
+	treeKeyACommitB := newTemplateBatchTreeKey(host, "acme", "repo", commitB, scopeA)
+	treeKeyBCommitB := newTemplateBatchTreeKey(host, "acme", "repo", commitB, scopeB)
+
+	srv.templateBatch.putRef(refKeyA, templateBatchRefEntry{resolvedRef: "main", commitSHA: commitA, kind: githubfetch.RefBranch}, "path:templates/t1", now)
+	srv.templateBatch.putRef(refKeyB, templateBatchRefEntry{resolvedRef: "main", commitSHA: commitA, kind: githubfetch.RefBranch}, "path:templates/t1", now)
+	srv.templateBatch.putTree(treeKeyACommitB, templateBatchTreeEntry{estBytes: 128}, now)
+	srv.templateBatch.putTree(treeKeyBCommitB, templateBatchTreeEntry{estBytes: 128}, now)
+
+	_, err := srv.listTemplateGitHubTree(context.Background(), client, src, commitA, credA, githubfetch.ImportHostedLimits())
+	var ghe *githubfetch.Error
+	require.ErrorAs(t, err, &ghe)
+	assert.Equal(t, githubfetch.KindForbidden, ghe.Kind)
+
+	_, refHitA := srv.templateBatch.lookupRefForBatch(refKeyA, "path:templates/t2", now)
+	_, treeHitAA := srv.templateBatch.getTree(treeKeyACommitA, now)
+	_, treeHitAB := srv.templateBatch.getTree(treeKeyACommitB, now)
+	assert.False(t, refHitA, "per-path 403 after truncated root tree must purge repo+scope ref memo")
+	assert.False(t, treeHitAA, "per-path 403 after truncated root tree must purge truncated root-tree memo")
+	assert.False(t, treeHitAB, "per-path 403 after truncated root tree must purge other commit tree memos in same repo+scope")
+
+	_, refHitB := srv.templateBatch.lookupRefForBatch(refKeyB, "path:templates/t2", now)
+	_, treeHitBB := srv.templateBatch.getTree(treeKeyBCommitB, now)
+	assert.True(t, refHitB, "other principal scope ref memo must survive")
+	assert.True(t, treeHitBB, "other principal scope tree memo must survive")
+}
+
+// Consider 4 (r2): seenPaths stores fixed-size SHA-256 digests instead of raw
+// caller path strings while preserving per-path dedup semantics and the
+// templateBatchRefMaxSeenPaths cap.
+func TestTemplateBatchMemo_SeenPathsStoresBoundedDigest(t *testing.T) {
+	var m templateBatchMemo
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	k := templateBatchRefKey{apiHost: "api.github.com", owner: "acme", repo: "r1", refSpec: "ref:main", scope: githubfetch.AnonScope}
+
+	longOrigin := "path:" + strings.Repeat("seg/", 1024) + "t1"
+	longSibling := "path:" + strings.Repeat("seg/", 1024) + "t2"
+
+	m.putRef(k, templateBatchRefEntry{resolvedRef: "main", commitSHA: strings.Repeat("a", 40)}, longOrigin, now)
+
+	// Verify the stored key is the fixed-size SHA-256 digest of longOrigin.
+	m.mu.Lock()
+	elem := m.refItems[k]
+	require.NotNil(t, elem)
+	stored := elem.Value.(*templateBatchRefEntry)
+	wantOriginDigest := templateBatchPathDigest(sha256.Sum256([]byte(longOrigin)))
+	_, hasDigest := stored.seenPaths[wantOriginDigest]
+	assert.True(t, hasDigest, "seenPaths must key on SHA-256 digest of origin path")
+	assert.Len(t, stored.seenPaths, 1)
+	m.mu.Unlock()
+
+	// Origin misses; sibling hits once then misses.
+	_, hitOrigin := m.lookupRefForBatch(k, longOrigin, now)
+	assert.False(t, hitOrigin, "origin path must miss")
+	_, hitSib1 := m.lookupRefForBatch(k, longSibling, now)
+	assert.True(t, hitSib1, "distinct long sibling must hit once")
+	_, hitSib2 := m.lookupRefForBatch(k, longSibling, now)
+	assert.False(t, hitSib2, "repeat lookup of long sibling must miss")
+
+	// Cap at templateBatchRefMaxSeenPaths is still enforced.
+	for i := 0; i < templateBatchRefMaxSeenPaths+25; i++ {
+		m.markRefSeenPath(k, fmt.Sprintf("path:bulk/%d", i))
+	}
+	m.mu.Lock()
+	assert.Equal(t, templateBatchRefMaxSeenPaths, len(m.refItems[k].Value.(*templateBatchRefEntry).seenPaths))
+	m.mu.Unlock()
 }

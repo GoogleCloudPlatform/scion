@@ -409,6 +409,13 @@ func reconstructBatchRefHit(src githubfetch.Source, entry templateBatchRefEntry)
 		ETag:      entry.etag,
 	}
 	if len(src.RefAmbiguous) > 0 {
+		// Reuse across different ambiguous callers only when the memoized entry
+		// is a branch: git's D/F rule forbids branch "rel" alongside "rel/...",
+		// whereas a shorter tag "rel" can coexist with a longer branch "rel/y"
+		// that disambiguateRef (heads before tags) would pick.
+		if entry.kind != githubfetch.RefBranch {
+			return githubfetch.ResolvedRef{}, src, false
+		}
 		disambig, ok := disambiguatedSourceFromCache(src, "ref:"+entry.resolvedRef)
 		if !ok {
 			return githubfetch.ResolvedRef{}, src, false

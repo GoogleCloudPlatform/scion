@@ -1252,7 +1252,7 @@ func TestTemplateReimport_RateLimitedNDJSONKeepsPriorCommit(t *testing.T) {
 	// Without a prior SourceCommit, NDJSON must still emit an error event with code=rate_limited.
 	// Reset the in-memory batch memo from the earlier acme/repo@main reimport so
 	// this sub-scenario exercises the rate-limited upstream call.
-	srv.templateBatch = templateBatchMemo{}
+	srv.templateBatch.resetForTest()
 	noCommitTmpl := createReimportTemplate(t, s, "tmpl-rate-limit-ndjson-nocommit", "no-commit", store.TemplateScopeGlobal, "", reimportTestSource+"/no-commit")
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{
 		err: &remotefetch.Error{

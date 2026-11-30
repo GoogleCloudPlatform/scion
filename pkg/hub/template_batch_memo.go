@@ -17,6 +17,7 @@ package hub
 import (
 	"container/list"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strings"
@@ -94,6 +95,14 @@ func templateBatchCallerPath(src githubfetch.Source) string {
 	return "path:" + strings.Trim(src.Path, "/")
 }
 
+// templateBatchPathDigest is a fixed-size SHA-256 digest of a caller path,
+// bounding seenPaths memory regardless of raw caller path length.
+type templateBatchPathDigest [sha256.Size]byte
+
+func templateBatchCallerPathDigest(callerPath string) templateBatchPathDigest {
+	return sha256.Sum256([]byte(callerPath))
+}
+
 type templateBatchRefEntry struct {
 	key         templateBatchRefKey
 	resolvedRef string
@@ -101,7 +110,7 @@ type templateBatchRefEntry struct {
 	kind        githubfetch.RefKind
 	etag        string
 	expiresAt   time.Time
-	seenPaths   map[string]struct{}
+	seenPaths   map[templateBatchPathDigest]struct{}
 }
 
 // templateBatchTreeKey scopes a memoized recursive root git tree by GitHub API
@@ -219,11 +228,12 @@ func (m *templateBatchMemo) lookupRefForBatch(key templateBatchRefKey, callerPat
 		m.refOrder.Remove(elem)
 		return templateBatchRefEntry{}, false
 	}
-	if _, seen := entry.seenPaths[callerPath]; seen {
+	digest := templateBatchCallerPathDigest(callerPath)
+	if _, seen := entry.seenPaths[digest]; seen {
 		return templateBatchRefEntry{}, false
 	}
 	if len(entry.seenPaths) < templateBatchRefMaxSeenPaths {
-		entry.seenPaths[callerPath] = struct{}{}
+		entry.seenPaths[digest] = struct{}{}
 	}
 	m.refOrder.MoveToFront(elem)
 	return *entry, true
@@ -238,7 +248,7 @@ func (m *templateBatchMemo) putRef(key templateBatchRefKey, entry templateBatchR
 	}
 	entry.key = key
 	entry.expiresAt = now.Add(m.effectiveTTL())
-	entry.seenPaths = map[string]struct{}{originPath: {}}
+	entry.seenPaths = map[templateBatchPathDigest]struct{}{templateBatchCallerPathDigest(originPath): {}}
 
 	if elem, ok := m.refItems[key]; ok {
 		elem.Value = &entry
@@ -272,7 +282,7 @@ func (m *templateBatchMemo) markRefSeenPath(key templateBatchRefKey, callerPath 
 	}
 	entry := elem.Value.(*templateBatchRefEntry)
 	if len(entry.seenPaths) < templateBatchRefMaxSeenPaths {
-		entry.seenPaths[callerPath] = struct{}{}
+		entry.seenPaths[templateBatchCallerPathDigest(callerPath)] = struct{}{}
 	}
 }
 
