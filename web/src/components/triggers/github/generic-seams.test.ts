@@ -30,6 +30,8 @@ const WEB_SRC = resolve(__dirname, '../../..');
 const GENERIC_TRIGGER_FILES = [
   'components/triggers/trigger-list.ts',
   'components/triggers/action-editor.ts',
+  'components/triggers/trigger-fire-list.ts',
+  'components/triggers/trigger-event-list.ts',
   'components/pages/project-triggers.ts',
   'components/triggers/source-extensions.ts',
 ] as const;

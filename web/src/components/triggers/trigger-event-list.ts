@@ -39,6 +39,7 @@ import {
   getEventColumns,
   getEventColumnsRegistration,
   getEventDetail,
+  renderEventColumnCell,
   type EventColumnDef,
 } from './source-extensions.js';
 
@@ -434,9 +435,10 @@ export class ScionTriggerEventList extends LitElement {
                             >
                           </td>
                           <td>${ev.matchCount} / ${ev.fireCount}</td>
-                          ${extraCols.map(
-                            (col) => html`<td data-ext-col-cell=${col.id}>${col.render(ev)}</td>`
-                          )}
+                          ${extraCols.map((col) => {
+                            const text = renderEventColumnCell(col, ev);
+                            return html`<td data-ext-col-cell=${col.id}>${text}</td>`;
+                          })}
                         </tr>
                       `
                     )}

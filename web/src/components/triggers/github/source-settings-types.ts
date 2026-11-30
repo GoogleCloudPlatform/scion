@@ -22,7 +22,7 @@
 import type { Capabilities } from '../../../shared/types.js';
 import type { IntegrationReadiness } from '../../shared/integration-readiness.js';
 import type { TriggerDefinition } from '../types.js';
-import { GITHUB_SOURCE_KIND } from './constants.js';
+import { GITHUB_SOURCE_KIND, isGitHubPageManagedTrigger } from './constants.js';
 
 /** Matches `MaxGitHubTriggersUnmatchedTextBytes` in `pkg/hub/handlers_github_trigger_settings.go`. */
 export const MAX_UNMATCHED_COMMAND_TEXT_BYTES = 1024;
@@ -49,15 +49,14 @@ export interface ProjectGitHubTriggerSettings {
 }
 
 /**
- * Returns true if the trigger is a `github` trigger without a preset `Match.Form`
- * (hand-written CEL advanced rule).
+ * Returns true if the trigger is a `github` trigger that is not managed by the
+ * Project GitHub page's preset forms (hand-written CEL, empty/whitespace preset,
+ * or malformed preset form). Exact complement of `isGitHubPageManagedTrigger`
+ * for `github` triggers.
  */
 export function isAdvancedGitHubRule(tr: TriggerDefinition): boolean {
   if (tr.source?.kind !== GITHUB_SOURCE_KIND) return false;
-  const form = tr.match?.form;
-  if (!form || typeof form !== 'object') return true;
-  const preset = (form as Record<string, unknown>)['preset'];
-  return typeof preset !== 'string' || preset.trim() === '';
+  return !isGitHubPageManagedTrigger(tr);
 }
 
 /**

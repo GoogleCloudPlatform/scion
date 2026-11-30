@@ -23,6 +23,40 @@
 
 import type { TemplateResult } from 'lit';
 import type { ProjectGitHubInfo } from '../../shared/types.js';
+import { isProjectGitHubConnected } from '../../client/project-github.js';
+
+export interface GitHubAssociationDisplay {
+  dotClass: 'ok' | 'degraded' | 'error' | 'disconnected';
+  statusText: string;
+}
+
+/**
+ * Resolves the canonical association status indicator and text from
+ * `ProjectGitHubInfo`, shared between the Project GitHub page header and
+ * the Triggers page GitHub reference card (M5 §8 item 3).
+ */
+export function resolveGitHubAssociationDisplay(info: ProjectGitHubInfo): GitHubAssociationDisplay {
+  if (!isProjectGitHubConnected(info)) {
+    return { dotClass: 'disconnected', statusText: 'Not connected' };
+  }
+  if (!info.association.authorized) {
+    if (info.association.verified === false) {
+      return { dotClass: 'disconnected', statusText: 'Unverified' };
+    }
+    return { dotClass: 'error', statusText: 'Not authorized' };
+  }
+  switch (info.status?.state) {
+    case 'ok':
+      return { dotClass: 'ok', statusText: 'Connected' };
+    case 'degraded':
+      return { dotClass: 'degraded', statusText: 'Degraded' };
+    case 'error':
+      return { dotClass: 'error', statusText: 'Error' };
+    case 'unchecked':
+    default:
+      return { dotClass: 'disconnected', statusText: 'Unchecked' };
+  }
+}
 
 export interface ProjectGitHubSummary {
   id: string;

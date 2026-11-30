@@ -50,7 +50,10 @@ import {
 } from './types.js';
 import {
   ensureExtensionLoaded,
+  getActionEditor,
+  getCreateRedirectUrl,
   getFormAuthoring,
+  getManagedRuleLink,
   getRegisteredSourceKinds,
   getSourceKind,
   type FormAuthoringOutput,
@@ -124,6 +127,7 @@ export class ScionTriggerList extends LitElement {
   @state() private formAuthoringValid = true;
   @state() private formAuthoringErrors: string[] = [];
   @state() private formPresetId = '';
+  @state() private createRedirectBypassed = false;
 
   // Preview (render) dialog state
   @state() private previewDialogOpen = false;
@@ -152,6 +156,13 @@ export class ScionTriggerList extends LitElement {
         margin-bottom: 1rem;
       }
 
+      .rule-name-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.375rem;
+      }
+
       .rule-name {
         font-weight: 600;
         color: var(--scion-text);
@@ -164,6 +175,62 @@ export class ScionTriggerList extends LitElement {
 
       .actions-cell {
         white-space: nowrap;
+      }
+
+      .managed-edit-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        color: var(--scion-primary);
+        font-size: 0.8125rem;
+        font-weight: 500;
+        text-decoration: none;
+        padding: 0 0.375rem;
+        vertical-align: middle;
+      }
+
+      .managed-edit-link:hover {
+        text-decoration: underline;
+      }
+
+      .create-redirect-notice {
+        padding: 1rem 1.25rem;
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+
+      .create-redirect-text {
+        margin: 0;
+        font-size: 0.875rem;
+        color: var(--scion-text);
+      }
+
+      .create-redirect-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem;
+      }
+
+      .create-redirect-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        padding: 0.375rem 0.75rem;
+        background: var(--scion-primary);
+        color: var(--scion-surface);
+        border-radius: var(--scion-radius);
+        font-size: 0.8125rem;
+        font-weight: 600;
+        text-decoration: none;
+      }
+
+      .create-redirect-link:hover {
+        opacity: 0.9;
       }
 
       .expand-row td {
@@ -349,6 +416,7 @@ export class ScionTriggerList extends LitElement {
   private handleSourceKindChange(nextKind: string): void {
     const kind = nextKind.trim() || 'webhook';
     this.formSourceKind = kind;
+    this.createRedirectBypassed = false;
     const mode = this.sourceIdModeFor(kind);
     if (mode === 'none') {
       this.formSourceId = '';
@@ -412,6 +480,7 @@ export class ScionTriggerList extends LitElement {
     this.formMaxConcurrentDispatches = '';
     this.formNotify = createDefaultNotifySpec();
     this.formPresetId = presetId;
+    this.createRedirectBypassed = false;
     this.formError = null;
     this.whereRowErrors = {};
     this.formAuthoringValid = true;
@@ -529,7 +598,9 @@ export class ScionTriggerList extends LitElement {
   }
 
   private isReadOnlyActionType(type: string | undefined): boolean {
-    return type !== 'message' && type !== 'dispatch_agent';
+    if (type === 'message' || type === 'dispatch_agent') return false;
+    if (type && type !== 'exec' && getActionEditor(type)) return false;
+    return true;
   }
 
   private get hasReadOnlyActions(): boolean {
@@ -909,6 +980,23 @@ export class ScionTriggerList extends LitElement {
     return a.type;
   }
 
+  private formatActionDetailLine(a: TriggerActionSpec): string {
+    if (a.type === 'exec') {
+      return formatRedactedExecSummary(a);
+    }
+    if (a.type === 'message') {
+      const target = a.agentName || a.agentId || 'agent';
+      return a.message ? `message → ${target}: ${a.message}` : `message → ${target}`;
+    }
+    if (a.type === 'dispatch_agent') {
+      const target = a.template || 'template';
+      return a.task ? `dispatch_agent → ${target}: ${a.task}` : `dispatch_agent → ${target}`;
+    }
+    const targetSuffix = a.target ? ` (${a.target})` : '';
+    const bodySuffix = a.body ? `: ${a.body}` : '';
+    return `${a.type}${targetSuffix}${bodySuffix}`;
+  }
+
   private endpointLabel(source: { kind: string; id: string }): string {
     if (source.kind === 'webhook') {
       const found = this.endpoints.find((ep) => ep.id === source.id);
@@ -1012,6 +1100,7 @@ export class ScionTriggerList extends LitElement {
                 <tbody>
                   ${this.triggers.map((tr) => {
                     const expanded = this.expandedIds.has(tr.id);
+                    const managed = getManagedRuleLink(tr);
                     return html`
                       <tr data-trigger-row=${tr.id}>
                         <td>
@@ -1023,7 +1112,16 @@ export class ScionTriggerList extends LitElement {
                               @click=${() => this.toggleExpand(tr.id)}
                             ></sl-icon-button>
                             <div>
-                              <div class="rule-name">${tr.name}</div>
+                              <div class="rule-name-row">
+                                <span class="rule-name">${tr.name}</span>
+                                ${managed
+                                  ? html`
+                                      <sl-badge variant="neutral" data-managed-rule-badge=${tr.id}>
+                                        ${managed.badge || 'Managed externally'}
+                                      </sl-badge>
+                                    `
+                                  : nothing}
+                              </div>
                               <div class="rule-meta">${this.endpointLabel(tr.source)}</div>
                             </div>
                           </div>
@@ -1060,12 +1158,24 @@ export class ScionTriggerList extends LitElement {
                             data-preview-trigger=${tr.id}
                             @click=${() => this.openPreview(tr)}
                           ></sl-icon-button>
-                          <sl-icon-button
-                            name="pencil"
-                            label="Edit rule"
-                            data-edit-trigger=${tr.id}
-                            @click=${() => this.openEditDialog(tr)}
-                          ></sl-icon-button>
+                          ${managed
+                            ? html`
+                                <a
+                                  class="managed-edit-link"
+                                  href=${managed.href}
+                                  data-managed-rule-link=${tr.id}
+                                >
+                                  ${managed.label}
+                                </a>
+                              `
+                            : html`
+                                <sl-icon-button
+                                  name="pencil"
+                                  label="Edit rule"
+                                  data-edit-trigger=${tr.id}
+                                  @click=${() => this.openEditDialog(tr)}
+                                ></sl-icon-button>
+                              `}
                           <sl-icon-button
                             name=${tr.status === 'active' ? 'pause-circle' : 'play-circle'}
                             label=${tr.status === 'active' ? 'Pause rule' : 'Resume rule'}
@@ -1095,12 +1205,25 @@ export class ScionTriggerList extends LitElement {
                                   </div>
                                   <div>
                                     <div class="detail-label">Where Rules</div>
-                                    <div class="mono">
+                                    <div class="mono" data-trigger-detail-rules=${tr.id}>
                                       ${tr.match.rules.length === 0
                                         ? 'Types-only (no where rules)'
                                         : tr.match.rules.map(
                                             (r, i) =>
                                               html`<div>${i + 1}. [${r.dialect}] ${r.expr}</div>`
+                                          )}
+                                    </div>
+                                  </div>
+                                  <div data-trigger-detail-actions=${tr.id}>
+                                    <div class="detail-label">Actions</div>
+                                    <div class="mono">
+                                      ${getTriggerActions(tr).length === 0
+                                        ? '—'
+                                        : getTriggerActions(tr).map(
+                                            (a, i) =>
+                                              html`<div>
+                                                ${i + 1}. ${this.formatActionDetailLine(a)}
+                                              </div>`
                                           )}
                                     </div>
                                   </div>
@@ -1159,6 +1282,11 @@ export class ScionTriggerList extends LitElement {
   private renderFormDialog() {
     const isEdit = Boolean(this.editingTrigger);
     const formExt = getFormAuthoring(this.formSourceKind);
+    const createRedirectUrl =
+      !isEdit && !this.createRedirectBypassed
+        ? getCreateRedirectUrl(this.formSourceKind, this.projectId, this.formPresetId || undefined)
+        : null;
+    const sourceKindLabel = getSourceKind(this.formSourceKind)?.label || this.formSourceKind;
 
     return html`
       <sl-dialog
@@ -1181,28 +1309,31 @@ export class ScionTriggerList extends LitElement {
                 </sl-alert>
               `
             : nothing}
-
-          <div class="field-grid">
-            <sl-input
-              label="Rule name"
-              required
-              placeholder="notify-on-deploy"
-              .value=${this.formName}
-              data-trigger-name-input
-              @sl-input=${(e: Event) => {
-                this.formName = (e.target as HTMLInputElement).value;
-              }}
-            ></sl-input>
-            <sl-input
-              label="Description"
-              placeholder="Optional description"
-              .value=${this.formDescription}
-              data-trigger-description-input
-              @sl-input=${(e: Event) => {
-                this.formDescription = (e.target as HTMLInputElement).value;
-              }}
-            ></sl-input>
-          </div>
+          ${createRedirectUrl
+            ? nothing
+            : html`
+                <div class="field-grid">
+                  <sl-input
+                    label="Rule name"
+                    required
+                    placeholder="notify-on-deploy"
+                    .value=${this.formName}
+                    data-trigger-name-input
+                    @sl-input=${(e: Event) => {
+                      this.formName = (e.target as HTMLInputElement).value;
+                    }}
+                  ></sl-input>
+                  <sl-input
+                    label="Description"
+                    placeholder="Optional description"
+                    .value=${this.formDescription}
+                    data-trigger-description-input
+                    @sl-input=${(e: Event) => {
+                      this.formDescription = (e.target as HTMLInputElement).value;
+                    }}
+                  ></sl-input>
+                </div>
+              `}
 
           <div class="field-grid">
             <sl-select
@@ -1224,7 +1355,7 @@ export class ScionTriggerList extends LitElement {
                 ? html`<sl-option value=${this.formSourceKind}>${this.formSourceKind}</sl-option>`
                 : nothing}
             </sl-select>
-            ${this.sourceIdModeFor(this.formSourceKind) === 'none'
+            ${createRedirectUrl || this.sourceIdModeFor(this.formSourceKind) === 'none'
               ? nothing
               : this.sourceIdModeFor(this.formSourceKind) === 'endpoint' &&
                   this.endpoints.length > 0
@@ -1260,204 +1391,246 @@ export class ScionTriggerList extends LitElement {
                   `}
           </div>
 
-          ${formExt
+          ${createRedirectUrl
             ? html`
-                <sl-radio-group
-                  label="Authoring mode"
-                  size="small"
-                  .value=${this.activeAuthoringPane}
-                  data-authoring-mode
-                  @sl-change=${(e: Event) => {
-                    const group = e.target as HTMLInputElement;
-                    const next = group.value === 'form' ? 'form' : 'cel';
-                    if (next === 'form' && this.hasNonCelRules) {
-                      this.formAuthoringPane = 'cel';
-                      group.value = 'cel';
-                      return;
-                    }
-                    this.formAuthoringPane = next;
-                  }}
-                >
-                  <sl-radio-button value="form" ?disabled=${this.hasNonCelRules}
-                    >${formExt.label || 'Form'}</sl-radio-button
-                  >
-                  <sl-radio-button value="cel">Advanced (CEL)</sl-radio-button>
-                </sl-radio-group>
-                ${this.hasNonCelRules
-                  ? html`
-                      <sl-alert variant="neutral" open data-form-pane-disabled-notice>
-                        Form mode is disabled because this rule contains elements the form cannot
-                        represent. Edit CEL rules below, or use the CLI or API to edit other
-                        dialects.
-                      </sl-alert>
-                    `
-                  : nothing}
-              `
-            : nothing}
-          ${formExt && this.activeAuthoringPane === 'form'
-            ? html`
-                <div data-form-authoring-pane>
-                  ${formExt.render({
-                    projectId: this.projectId,
-                    sourceId: this.formSourceId,
-                    ...(this.formPresetId ? { presetId: this.formPresetId } : {}),
-                    initialForm: this.formMatchForm,
-                    initialTypes: this.formTypes,
-                    initialRules: this.formRules,
-                    onChange: (out) => this.handleFormAuthoringOutput(out),
-                  })}
-                </div>
-              `
-            : html`
-                <div>
-                  <div class="detail-label">Event Types</div>
-                  <div class="chips-row" style="margin-bottom: 0.5rem;">
-                    ${this.formTypes.map(
-                      (t) => html`
-                        <sl-tag size="small" removable @sl-remove=${() => this.removeTypeChip(t)}>
-                          ${t}
-                        </sl-tag>
-                      `
-                    )}
-                  </div>
-                  <div class="chip-input-row">
-                    <sl-input
+                <div class="create-redirect-notice" data-create-redirect-notice>
+                  <p class="create-redirect-text">
+                    ${sourceKindLabel} automations are configured on the ${sourceKindLabel} page.
+                  </p>
+                  <div class="create-redirect-actions">
+                    <a
+                      class="create-redirect-link"
+                      href=${createRedirectUrl}
+                      data-create-redirect-link
+                      @click=${() => {
+                        this.dialogOpen = false;
+                      }}
+                    >
+                      Open ${sourceKindLabel} page
+                      <sl-icon name="arrow-right"></sl-icon>
+                    </a>
+                    <sl-button
                       size="small"
-                      placeholder="Add event type (e.g. webhook.received)"
-                      .value=${this.formTypeDraft}
-                      @sl-input=${(e: Event) => {
-                        this.formTypeDraft = (e.target as HTMLInputElement).value;
+                      variant="default"
+                      data-create-redirect-cel-escape
+                      @click=${() => {
+                        this.createRedirectBypassed = true;
                       }}
-                      @keydown=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          this.addTypeChip();
-                        }
-                      }}
-                    ></sl-input>
-                    <sl-button size="small" variant="default" @click=${() => this.addTypeChip()}>
-                      Add type
+                    >
+                      Write a CEL rule instead
                     </sl-button>
                   </div>
                 </div>
+              `
+            : html`
+                ${formExt
+                  ? html`
+                      <sl-radio-group
+                        label="Authoring mode"
+                        size="small"
+                        .value=${this.activeAuthoringPane}
+                        data-authoring-mode
+                        @sl-change=${(e: Event) => {
+                          const group = e.target as HTMLInputElement;
+                          const next = group.value === 'form' ? 'form' : 'cel';
+                          if (next === 'form' && this.hasNonCelRules) {
+                            this.formAuthoringPane = 'cel';
+                            group.value = 'cel';
+                            return;
+                          }
+                          this.formAuthoringPane = next;
+                        }}
+                      >
+                        <sl-radio-button value="form" ?disabled=${this.hasNonCelRules}
+                          >${formExt.label || 'Form'}</sl-radio-button
+                        >
+                        <sl-radio-button value="cel">Advanced (CEL)</sl-radio-button>
+                      </sl-radio-group>
+                      ${this.hasNonCelRules
+                        ? html`
+                            <sl-alert variant="neutral" open data-form-pane-disabled-notice>
+                              Form mode is disabled because this rule contains elements the form
+                              cannot represent. Edit CEL rules below, or use the CLI or API to edit
+                              other dialects.
+                            </sl-alert>
+                          `
+                        : nothing}
+                    `
+                  : nothing}
+                ${formExt && this.activeAuthoringPane === 'form'
+                  ? html`
+                      <div data-form-authoring-pane>
+                        ${formExt.render({
+                          projectId: this.projectId,
+                          sourceId: this.formSourceId,
+                          ...(this.formPresetId ? { presetId: this.formPresetId } : {}),
+                          initialForm: this.formMatchForm,
+                          initialTypes: this.formTypes,
+                          initialRules: this.formRules,
+                          onChange: (out) => this.handleFormAuthoringOutput(out),
+                        })}
+                      </div>
+                    `
+                  : html`
+                      <div>
+                        <div class="detail-label">Event Types</div>
+                        <div class="chips-row" style="margin-bottom: 0.5rem;">
+                          ${this.formTypes.map(
+                            (t) => html`
+                              <sl-tag
+                                size="small"
+                                removable
+                                @sl-remove=${() => this.removeTypeChip(t)}
+                              >
+                                ${t}
+                              </sl-tag>
+                            `
+                          )}
+                        </div>
+                        <div class="chip-input-row">
+                          <sl-input
+                            size="small"
+                            placeholder="Add event type (e.g. webhook.received)"
+                            .value=${this.formTypeDraft}
+                            @sl-input=${(e: Event) => {
+                              this.formTypeDraft = (e.target as HTMLInputElement).value;
+                            }}
+                            @keydown=${(e: KeyboardEvent) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                this.addTypeChip();
+                              }
+                            }}
+                          ></sl-input>
+                          <sl-button
+                            size="small"
+                            variant="default"
+                            @click=${() => this.addTypeChip()}
+                          >
+                            Add type
+                          </sl-button>
+                        </div>
+                      </div>
 
-                <scion-trigger-where-editor
-                  .projectId=${this.projectId}
-                  .rules=${this.formRules}
-                  .admittedDialects=${this.admittedDialects}
-                  .rowErrors=${this.whereRowErrors}
-                  @rules-changed=${(e: CustomEvent<{ rules: TriggerMatchRuleSpec[] }>) => {
-                    this.handleWhereRulesChanged(e.detail.rules);
+                      <scion-trigger-where-editor
+                        .projectId=${this.projectId}
+                        .rules=${this.formRules}
+                        .admittedDialects=${this.admittedDialects}
+                        .rowErrors=${this.whereRowErrors}
+                        @rules-changed=${(e: CustomEvent<{ rules: TriggerMatchRuleSpec[] }>) => {
+                          this.handleWhereRulesChanged(e.detail.rules);
+                        }}
+                      ></scion-trigger-where-editor>
+                    `}
+
+                <div class="section-divider">${this.multiActionEnabled ? 'Actions' : 'Action'}</div>
+                ${this.hasReadOnlyActions
+                  ? html`
+                      <sl-alert variant="neutral" open data-readonly-actions-notice>
+                        This rule includes read-only action types; these actions can only be edited
+                        with the CLI or API. Other rule fields can still be updated here.
+                      </sl-alert>
+                    `
+                  : nothing}
+                <scion-trigger-action-editor
+                  .actions=${this.formActions}
+                  .agents=${this.agents}
+                  .subjectMode=${this.formSubjectMode}
+                  .sourceKind=${this.formSourceKind}
+                  .multiActionEnabled=${this.multiActionEnabled}
+                  .readonly=${this.hasReadOnlyActions}
+                  @actions-changed=${(e: CustomEvent<{ actions: TriggerActionSpec[] }>) => {
+                    this.formActions = e.detail.actions;
                   }}
-                ></scion-trigger-where-editor>
+                ></scion-trigger-action-editor>
+
+                <div class="section-divider">Subject &amp; Limits</div>
+                <div class="field-grid">
+                  <sl-select
+                    label="Subject mode"
+                    size="small"
+                    hoist
+                    .value=${this.formSubjectMode}
+                    @sl-change=${(e: Event) => {
+                      this.formSubjectMode = (e.target as HTMLSelectElement).value;
+                    }}
+                  >
+                    <sl-option value="new">New (always fire)</sl-option>
+                    <sl-option value="skip">Skip if subject active</sl-option>
+                    <sl-option value="reuse">Reuse live agent</sl-option>
+                  </sl-select>
+                  <sl-input
+                    label="Subject CEL expression (optional)"
+                    size="small"
+                    placeholder="event.subject"
+                    .value=${this.formSubjectExpr}
+                    @sl-input=${(e: Event) => {
+                      this.formSubjectExpr = (e.target as HTMLInputElement).value;
+                    }}
+                  ></sl-input>
+                </div>
+
+                ${this.formSubjectMode === 'reuse'
+                  ? html`
+                      <sl-input
+                        label="Coalesce window (optional)"
+                        size="small"
+                        placeholder="30s"
+                        help-text="Duration up to 10m (e.g. 30s, 2m)"
+                        .value=${this.formCoalesceWindow}
+                        @sl-input=${(e: Event) => {
+                          this.formCoalesceWindow = (e.target as HTMLInputElement).value;
+                        }}
+                      ></sl-input>
+                    `
+                  : nothing}
+
+                <div class="field-grid">
+                  <sl-input
+                    label="Max fires per minute (optional)"
+                    type="number"
+                    size="small"
+                    min="0"
+                    max="600"
+                    .value=${this.formMaxFiresPerMinute}
+                    data-trigger-max-fpm
+                    @sl-input=${(e: Event) => {
+                      this.formMaxFiresPerMinute = (e.target as HTMLInputElement).value;
+                    }}
+                  ></sl-input>
+                  <sl-input
+                    label="Max concurrent dispatches (optional)"
+                    type="number"
+                    size="small"
+                    min="0"
+                    max="50"
+                    .value=${this.formMaxConcurrentDispatches}
+                    data-trigger-max-concurrent
+                    @sl-input=${(e: Event) => {
+                      this.formMaxConcurrentDispatches = (e.target as HTMLInputElement).value;
+                    }}
+                  ></sl-input>
+                </div>
+
+                <div class="section-divider">Notify on Failure</div>
+                <scion-trigger-notify-editor
+                  .notify=${this.formNotify}
+                  .agents=${this.agents}
+                  @notify-changed=${(e: CustomEvent<{ notify: TriggerNotifySpec }>) => {
+                    this.formNotify = e.detail.notify;
+                  }}
+                ></scion-trigger-notify-editor>
+                ${this.activeAuthoringPane === 'form' &&
+                !this.formAuthoringValid &&
+                this.formAuthoringErrors.length > 0
+                  ? html`
+                      <sl-alert variant="warning" open data-form-authoring-errors>
+                        <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                        ${this.formAuthoringErrors.map((msg) => html`<div>${msg}</div>`)}
+                      </sl-alert>
+                    `
+                  : nothing}
               `}
-
-          <div class="section-divider">${this.multiActionEnabled ? 'Actions' : 'Action'}</div>
-          ${this.hasReadOnlyActions
-            ? html`
-                <sl-alert variant="neutral" open data-readonly-actions-notice>
-                  This rule includes read-only action types; these actions can only be edited with
-                  the CLI or API. Other rule fields can still be updated here.
-                </sl-alert>
-              `
-            : nothing}
-          <scion-trigger-action-editor
-            .actions=${this.formActions}
-            .agents=${this.agents}
-            .subjectMode=${this.formSubjectMode}
-            .multiActionEnabled=${this.multiActionEnabled}
-            .readonly=${this.hasReadOnlyActions}
-            @actions-changed=${(e: CustomEvent<{ actions: TriggerActionSpec[] }>) => {
-              this.formActions = e.detail.actions;
-            }}
-          ></scion-trigger-action-editor>
-
-          <div class="section-divider">Subject &amp; Limits</div>
-          <div class="field-grid">
-            <sl-select
-              label="Subject mode"
-              size="small"
-              hoist
-              .value=${this.formSubjectMode}
-              @sl-change=${(e: Event) => {
-                this.formSubjectMode = (e.target as HTMLSelectElement).value;
-              }}
-            >
-              <sl-option value="new">New (always fire)</sl-option>
-              <sl-option value="skip">Skip if subject active</sl-option>
-              <sl-option value="reuse">Reuse live agent</sl-option>
-            </sl-select>
-            <sl-input
-              label="Subject CEL expression (optional)"
-              size="small"
-              placeholder="event.subject"
-              .value=${this.formSubjectExpr}
-              @sl-input=${(e: Event) => {
-                this.formSubjectExpr = (e.target as HTMLInputElement).value;
-              }}
-            ></sl-input>
-          </div>
-
-          ${this.formSubjectMode === 'reuse'
-            ? html`
-                <sl-input
-                  label="Coalesce window (optional)"
-                  size="small"
-                  placeholder="30s"
-                  help-text="Duration up to 10m (e.g. 30s, 2m)"
-                  .value=${this.formCoalesceWindow}
-                  @sl-input=${(e: Event) => {
-                    this.formCoalesceWindow = (e.target as HTMLInputElement).value;
-                  }}
-                ></sl-input>
-              `
-            : nothing}
-
-          <div class="field-grid">
-            <sl-input
-              label="Max fires per minute (optional)"
-              type="number"
-              size="small"
-              min="0"
-              max="600"
-              .value=${this.formMaxFiresPerMinute}
-              data-trigger-max-fpm
-              @sl-input=${(e: Event) => {
-                this.formMaxFiresPerMinute = (e.target as HTMLInputElement).value;
-              }}
-            ></sl-input>
-            <sl-input
-              label="Max concurrent dispatches (optional)"
-              type="number"
-              size="small"
-              min="0"
-              max="50"
-              .value=${this.formMaxConcurrentDispatches}
-              data-trigger-max-concurrent
-              @sl-input=${(e: Event) => {
-                this.formMaxConcurrentDispatches = (e.target as HTMLInputElement).value;
-              }}
-            ></sl-input>
-          </div>
-
-          <div class="section-divider">Notify on Failure</div>
-          <scion-trigger-notify-editor
-            .notify=${this.formNotify}
-            .agents=${this.agents}
-            @notify-changed=${(e: CustomEvent<{ notify: TriggerNotifySpec }>) => {
-              this.formNotify = e.detail.notify;
-            }}
-          ></scion-trigger-notify-editor>
-          ${this.activeAuthoringPane === 'form' &&
-          !this.formAuthoringValid &&
-          this.formAuthoringErrors.length > 0
-            ? html`
-                <sl-alert variant="warning" open data-form-authoring-errors>
-                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                  ${this.formAuthoringErrors.map((msg) => html`<div>${msg}</div>`)}
-                </sl-alert>
-              `
-            : nothing}
         </div>
 
         <sl-button
@@ -1468,17 +1641,21 @@ export class ScionTriggerList extends LitElement {
           }}
           >Cancel</sl-button
         >
-        <sl-button
-          slot="footer"
-          variant="primary"
-          ?loading=${this.saving}
-          ?disabled=${this.saving ||
-          (this.activeAuthoringPane === 'form' && !this.formAuthoringValid)}
-          data-submit-trigger
-          @click=${() => this.submitTriggerForm()}
-        >
-          ${isEdit ? 'Save Rule' : 'Create Rule'}
-        </sl-button>
+        ${createRedirectUrl
+          ? nothing
+          : html`
+              <sl-button
+                slot="footer"
+                variant="primary"
+                ?loading=${this.saving}
+                ?disabled=${this.saving ||
+                (this.activeAuthoringPane === 'form' && !this.formAuthoringValid)}
+                data-submit-trigger
+                @click=${() => this.submitTriggerForm()}
+              >
+                ${isEdit ? 'Save Rule' : 'Create Rule'}
+              </sl-button>
+            `}
       </sl-dialog>
     `;
   }

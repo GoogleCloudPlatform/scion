@@ -28,12 +28,22 @@
 import type { TemplateResult, nothing } from 'lit';
 import type {
   TriggerActionSpec,
+  TriggerDefinition,
   TriggerEventDetail,
   TriggerEventSummary,
   TriggerMatchRuleSpec,
 } from './types.js';
 
 export type SourceIdMode = 'endpoint' | 'none' | 'free';
+
+export interface ManagedRuleLink {
+  /** Same-origin app path (relative, starts with `/`, not `//`, no scheme). */
+  href: string;
+  /** Link text shown in place of Edit. */
+  label: string;
+  /** Optional badge label shown on the rule row (defaults to "Managed externally"). */
+  badge?: string;
+}
 
 export interface SourceKindRegistration {
   /** Human-readable label shown in the source kind selector. */
@@ -51,10 +61,30 @@ export interface SourceKindRegistration {
   isEnabled?: () => boolean;
   /** Optional lazy loader invoked once before rendering. */
   load?: () => Promise<unknown>;
+  /**
+   * Optional presentation-only hook marking rules of this source kind as
+   * managed on a dedicated provider page. When it returns a valid same-origin
+   * link, the Rules list renders a badge and link instead of Edit while
+   * keeping pause/resume/delete available.
+   */
+  manage?: (rule: TriggerDefinition) => ManagedRuleLink | null;
+  /**
+   * Optional closed vocabulary of preset IDs recognized by `createRedirect`.
+   * Deep-link `?preset=` values are forwarded to `createRedirect` only when
+   * listed here; unlisted values are dropped (passed as `undefined`).
+   */
+  presetIds?: readonly string[];
+  /**
+   * Optional hook returning a same-origin app path where new rules of this
+   * source kind are authored. When non-null, deep links redirect there and
+   * the Create dialog shows a redirect notice with a CEL escape.
+   */
+  createRedirect?: (projectId: string, presetId?: string) => string | null;
 }
 
 export interface SourceCardContext {
   projectId: string;
+  triggers?: readonly TriggerDefinition[];
   onNavigateToCreate?: (opts: { sourceKind: string; presetId?: string }) => void;
 }
 
@@ -119,7 +149,8 @@ export interface FormAuthoringRegistration {
 export interface EventColumnDef {
   id: string;
   header: string;
-  render: (event: TriggerEventSummary) => TemplateResult | string | typeof nothing;
+  /** Renders plain text from hub-assigned event attributes (never raw HTML or payload bodies). */
+  render: (event: TriggerEventSummary) => string;
 }
 
 export interface EventColumnsRegistration {
@@ -140,12 +171,134 @@ export interface EventDetailRegistration {
   render: (event: TriggerEventDetail) => TemplateResult | typeof nothing;
 }
 
+/**
+ * Core/security action keys that a custom action editor may never own, overwrite,
+ * or delete (`type`, redacted `command`, `noAuth`, and hub-derived `untrustedVars`).
+ */
+export const FORBIDDEN_ACTION_EDITOR_OWNED_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'command',
+  'noAuth',
+  'untrustedVars',
+]);
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+export interface ActionEditorContext {
+  action: TriggerActionSpec;
+  onChange: (next: TriggerActionSpec) => void;
+  readonly: boolean;
+}
+
+export interface ActionEditorRegistration {
+  /** Human-readable label shown in the action type selector. */
+  label: string;
+  /**
+   * Explicit allow-list of action payload keys this editor owns. Only keys in
+   * `ownedKeys` (excluding `FORBIDDEN_ACTION_EDITOR_OWNED_KEYS`) are applied
+   * from editor output; emitting `undefined` for an owned key deletes it, while
+   * all foreign or unknown keys on the action are preserved byte-identically.
+   */
+  ownedKeys: readonly string[];
+  /**
+   * Optional list of source kinds for which this action type should be offered
+   * in the action type selector. When omitted or empty, the action type is
+   * offered for all source kinds. Existing actions always render their editor
+   * regardless of `sourceKinds`.
+   */
+  sourceKinds?: string[];
+  /** Optional factory returning a default action payload when switching to this type. */
+  createDefault?: () => TriggerActionSpec;
+  /** Provider-owned experiment/feature gate. */
+  isEnabled?: () => boolean;
+  /** Optional lazy loader invoked once before rendering. */
+  load?: () => Promise<unknown>;
+  /**
+   * Renders the per-row editor for a single action.
+   *
+   * Note: a synchronous throw in `render` (including before `load()` settles)
+   * disables this registration for the session and falls back to the read-only
+   * renderer. Providers using `load()` should render a custom-element tag or
+   * lightweight placeholder until `load()` resolves.
+   */
+  render: (ctx: ActionEditorContext) => TemplateResult | typeof nothing;
+}
+
+/**
+ * Merges a custom action editor's emitted `updated` spec into `current`:
+ * - Always pins `type` to `current.type`.
+ * - Applies ONLY keys in `ownedKeys` (ignoring any key in
+ *   `FORBIDDEN_ACTION_EDITOR_OWNED_KEYS`).
+ * - Deletes an owned key when present in `updated` as `undefined`.
+ * - Preserves all foreign and unknown keys from `current` byte-identically.
+ */
+export function mergeCustomActionUpdate(
+  current: TriggerActionSpec,
+  updated: TriggerActionSpec,
+  ownedKeys: readonly string[] | undefined
+): TriggerActionSpec {
+  const next: Record<string, unknown> = { ...(current as unknown as Record<string, unknown>) };
+  if (ownedKeys && ownedKeys.length > 0 && updated && typeof updated === 'object') {
+    const patch = updated as unknown as Record<string, unknown>;
+    for (const key of ownedKeys) {
+      if (!key || FORBIDDEN_ACTION_EDITOR_OWNED_KEYS.has(key) || UNSAFE_OBJECT_KEYS.has(key)) {
+        continue;
+      }
+      if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+      const val = patch[key];
+      if (val === undefined) {
+        delete next[key];
+      } else {
+        next[key] = val;
+      }
+    }
+  }
+  next['type'] = current.type;
+  return next as unknown as TriggerActionSpec;
+}
+
+/**
+ * Builds the default action payload when switching a row to a registered custom
+ * action type, always pinning `type` to `actionType` and copying only allowed
+ * `ownedKeys` from `createDefault()`.
+ */
+export function buildCustomActionDefault(
+  actionType: string,
+  custom: ActionEditorRegistration | undefined
+): TriggerActionSpec {
+  const base: TriggerActionSpec = { type: actionType };
+  if (!custom?.createDefault) return base;
+  try {
+    const raw = custom.createDefault();
+    return mergeCustomActionUpdate(base, raw, custom.ownedKeys);
+  } catch (err) {
+    console.error(`[triggers] action editor createDefault failed for ${actionType}:`, err);
+    return base;
+  }
+}
+
 const sourceKinds = new Map<string, SourceKindRegistration>();
 const sourceCards = new Map<string, SourceCardRegistration>();
 const formAuthorings = new Map<string, FormAuthoringRegistration>();
 const eventColumns = new Map<string, EventColumnsRegistration>();
 const eventDetails = new Map<string, EventDetailRegistration>();
+const actionEditors = new Map<string, ActionEditorRegistration>();
 const loadedEntries = new WeakMap<object, Promise<void>>();
+const failedActionEditors = new WeakSet<ActionEditorRegistration>();
+
+/**
+ * Marks a custom action editor registration as failed after a runtime error in
+ * its `render` hook so subsequent lookups treat the action type as read-only
+ * and omit it from the add menu.
+ */
+export function markActionEditorFailed(entry: ActionEditorRegistration): void {
+  failedActionEditors.add(entry);
+}
+
+/** Returns true if a custom action editor registration has failed at runtime. */
+export function isActionEditorFailed(entry: ActionEditorRegistration): boolean {
+  return failedActionEditors.has(entry);
+}
 
 /**
  * Registers a selectable source kind in the Rules create/edit dialog.
@@ -221,8 +374,65 @@ export function registerEventDetail(
   };
 }
 
+/**
+ * Registers a per-row editor for a custom action type (types other than
+ * built-in `message`, `dispatch_agent`, and redacted `exec`).
+ * Returns an unregister function.
+ */
+export function registerActionEditor(
+  actionType: string,
+  entry: ActionEditorRegistration
+): () => void {
+  const badKeys = (entry.ownedKeys ?? []).filter(
+    (k) => FORBIDDEN_ACTION_EDITOR_OWNED_KEYS.has(k) || UNSAFE_OBJECT_KEYS.has(k)
+  );
+  if (badKeys.length > 0) {
+    console.warn(
+      `[triggers] action editor ${actionType} declared forbidden ownedKeys (${badKeys.join(', ')}); they will be ignored.`
+    );
+  }
+  actionEditors.set(actionType, entry);
+  return () => {
+    if (actionEditors.get(actionType) === entry) {
+      actionEditors.delete(actionType);
+    }
+  };
+}
+
+/**
+ * Validates that a link or redirect target is a same-origin app path:
+ * relative, starting with a single `/`, not `//`, no scheme, no backslashes,
+ * no ASCII control characters, and unchanged under URL pathname normalization.
+ * Refuses external or hostile URLs.
+ */
+export function isSafeAppPath(target: string | null | undefined): target is string {
+  if (typeof target !== 'string' || target.length === 0) return false;
+  if (!target.startsWith('/') || target.startsWith('//')) return false;
+  if (target.includes('\\')) return false;
+  for (let i = 0; i < target.length; i++) {
+    const code = target.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  try {
+    const parsed = new URL(target, 'https://scion.invalid');
+    if (parsed.origin !== 'https://scion.invalid') return false;
+    if (parsed.pathname.startsWith('//')) return false;
+    const rawPathname = target.split(/[?#]/, 1)[0];
+    if (parsed.pathname !== rawPathname) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isRegistrationEnabled(entry: { isEnabled?: () => boolean }): boolean {
-  return entry.isEnabled ? entry.isEnabled() : true;
+  if (!entry.isEnabled) return true;
+  try {
+    return Boolean(entry.isEnabled());
+  } catch (err) {
+    console.error('[triggers] extension isEnabled hook failed:', err);
+    return false;
+  }
 }
 
 /**
@@ -307,7 +517,27 @@ export function getEventColumnsRegistration(
 export function getEventColumns(sourceKind: string): EventColumnDef[] {
   const entry = getEventColumnsRegistration(sourceKind);
   if (!entry) return [];
-  return entry.columns(sourceKind);
+  try {
+    const cols = entry.columns(sourceKind);
+    return Array.isArray(cols) ? cols : [];
+  } catch (err) {
+    console.error(`[triggers] event columns hook failed for ${sourceKind}:`, err);
+    return [];
+  }
+}
+
+/**
+ * Safely renders a single event column cell as plain text, catching any
+ * extension error so a faulty provider cannot break the Events or History table.
+ */
+export function renderEventColumnCell(col: EventColumnDef, event: TriggerEventSummary): string {
+  try {
+    const value = col.render(event);
+    return typeof value === 'string' ? value : String(value ?? '—');
+  } catch (err) {
+    console.error(`[triggers] event column render failed for ${col.id}:`, err);
+    return '—';
+  }
 }
 
 /** Returns the enabled event-detail registration for `sourceKind`, if any. */
@@ -315,6 +545,83 @@ export function getEventDetail(sourceKind: string): EventDetailRegistration | un
   const entry = eventDetails.get(sourceKind);
   if (!entry || !isRegistrationEnabled(entry)) return undefined;
   return entry;
+}
+
+/** Returns the enabled action-editor registration for `actionType`, if any. */
+export function getActionEditor(actionType: string): ActionEditorRegistration | undefined {
+  const entry = actionEditors.get(actionType);
+  if (!entry || failedActionEditors.has(entry) || !isRegistrationEnabled(entry)) return undefined;
+  return entry;
+}
+
+/**
+ * Returns all currently enabled custom action editors in registration order.
+ * When `sourceKind` is provided, entries with a non-empty `sourceKinds` filter
+ * are included only when they match `sourceKind`.
+ */
+export function getRegisteredActionEditors(sourceKind?: string): Array<{
+  actionType: string;
+  entry: ActionEditorRegistration;
+}> {
+  const out: Array<{ actionType: string; entry: ActionEditorRegistration }> = [];
+  for (const [actionType, entry] of actionEditors.entries()) {
+    if (failedActionEditors.has(entry) || !isRegistrationEnabled(entry)) continue;
+    if (
+      sourceKind &&
+      entry.sourceKinds &&
+      entry.sourceKinds.length > 0 &&
+      !entry.sourceKinds.includes(sourceKind)
+    ) {
+      continue;
+    }
+    out.push({ actionType, entry });
+  }
+  return out;
+}
+
+/**
+ * Evaluates a source kind's `manage` hook for `rule`, refusing any result
+ * whose `href` is not a safe same-origin app path. Exceptions are logged and
+ * fall back to `null` so a faulty extension cannot break the Rules table.
+ */
+export function getManagedRuleLink(rule: TriggerDefinition): ManagedRuleLink | null {
+  const kind = rule.source?.kind;
+  if (!kind) return null;
+  const reg = getSourceKind(kind);
+  if (!reg?.manage) return null;
+  try {
+    const res = reg.manage(rule);
+    if (!res || !isSafeAppPath(res.href)) return null;
+    return res;
+  } catch (err) {
+    console.error(`[triggers] manage hook failed for ${kind}:`, err);
+    return null;
+  }
+}
+
+/**
+ * Evaluates a source kind's `createRedirect` hook, forwarding `presetId` only
+ * when it appears in the registration's declared `presetIds` vocabulary, and
+ * refusing any target that is not a safe same-origin app path. Exceptions are
+ * logged and fall back to `null` so a faulty extension cannot break page boot.
+ */
+export function getCreateRedirectUrl(
+  sourceKind: string,
+  projectId: string,
+  presetId?: string
+): string | null {
+  if (!sourceKind || !projectId) return null;
+  const reg = getSourceKind(sourceKind);
+  if (!reg?.createRedirect) return null;
+  const validPresetId =
+    presetId && reg.presetIds && reg.presetIds.includes(presetId) ? presetId : undefined;
+  try {
+    const target = reg.createRedirect(projectId, validPresetId);
+    return isSafeAppPath(target) ? target : null;
+  } catch (err) {
+    console.error(`[triggers] createRedirect hook failed for ${sourceKind}:`, err);
+    return null;
+  }
 }
 
 /**
@@ -326,4 +633,5 @@ export function clearSourceExtensionsForTests(): void {
   formAuthorings.clear();
   eventColumns.clear();
   eventDetails.clear();
+  actionEditors.clear();
 }

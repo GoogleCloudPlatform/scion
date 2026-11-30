@@ -33,12 +33,31 @@ import { githubTriggersEnabled } from '../../../utils/feature-flags.js';
 import {
   registerEventColumns,
   registerEventDetail,
+  registerSourceCard,
   registerSourceKind,
   type EventColumnDef,
 } from '../source-extensions.js';
 import type { TriggerEventDetail, TriggerEventSummary } from '../types.js';
 import { registerProjectGitHubTab } from '../../pages/project-github-tabs.js';
-import { GITHUB_SOURCE_KIND } from './constants.js';
+import {
+  GITHUB_PRESET_IDS,
+  GITHUB_SOURCE_KIND,
+  getGitHubPageAvailable,
+  isGitHubPageManagedTrigger,
+  setGitHubPageAvailable,
+} from './constants.js';
+
+if (typeof window !== 'undefined') {
+  // Event name is kept as a string literal rather than importing
+  // PROJECT_GITHUB_VISIBILITY_EVENT from `client/project-github.ts` so Rollup
+  // does not emit an extra export binding from the `assets/main.js` entry chunk.
+  window.addEventListener('scion:project-github-visibility', (e: Event) => {
+    const detail = (e as CustomEvent<{ projectId?: string; visible?: boolean }>).detail;
+    if (detail?.projectId && typeof detail.visible === 'boolean') {
+      setGitHubPageAvailable(detail.projectId, detail.visible);
+    }
+  });
+}
 
 function formatGitHubRepoNumber(event: TriggerEventSummary): string {
   const repo = event.attributes?.['repo'] || '';
@@ -145,7 +164,7 @@ export function getGitHubEventColumns(): EventColumnDef[] {
 }
 
 /**
- * Registers all M5.1 GitHub trigger extensions and the Project GitHub Automation tab.
+ * Registers all GitHub trigger extensions and the Project GitHub Automation tab.
  * Idempotent: safe to re-invoke in tests after clearing registries.
  */
 export function registerGitHubExtensions(): void {
@@ -153,7 +172,33 @@ export function registerGitHubExtensions(): void {
     label: 'GitHub',
     sourceIdMode: 'none',
     defaultTypes: ['github.issue_comment.created'],
+    presetIds: GITHUB_PRESET_IDS,
     isEnabled: () => githubTriggersEnabled(),
+    manage: (rule) => {
+      if (!rule.projectId || !isGitHubPageManagedTrigger(rule)) return null;
+      return {
+        href: `/projects/${encodeURIComponent(rule.projectId)}/github`,
+        label: 'Edit on GitHub page',
+        badge: 'Managed on GitHub page',
+      };
+    },
+    createRedirect: (projectId, presetId) => {
+      if (!projectId) return null;
+      if (getGitHubPageAvailable(projectId) === false) return null;
+      const base = `/projects/${encodeURIComponent(projectId)}/github`;
+      return presetId ? `${base}?add=${encodeURIComponent(presetId)}` : base;
+    },
+  });
+
+  registerSourceCard(GITHUB_SOURCE_KIND, {
+    isEnabled: () => githubTriggersEnabled(),
+    load: () => import('./github-source-card.js'),
+    render: (ctx) => html`
+      <scion-github-source-card
+        .projectId=${ctx.projectId}
+        .triggers=${ctx.triggers ?? []}
+      ></scion-github-source-card>
+    `,
   });
 
   registerEventColumns(GITHUB_SOURCE_KIND, {
