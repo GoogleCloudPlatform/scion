@@ -240,8 +240,9 @@ func (f *mpChainWFixture) waitForDecisions(t *testing.T, filter store.MessagePol
 }
 
 // TestMessagePolicyChainsW_AuthoringMatrix verifies the full W authoring matrix:
-// all 4 covered surfaces x {enforce, shadow} x {create, PATCH scope/mode, convert, /test},
-// plus 400 rejections for uncovered surfaces, judgment steps, and scope.direction.
+// all 4 covered surfaces x {enforce, shadow} x {create, /test, PATCH scope/mode},
+// plus 400 rejections for uncovered surfaces, judgment steps, scope.direction,
+// and NULL-chain PATCHes.
 func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 	f := newMPChainWFixture(t, true, true)
 	base := "/api/v1/projects/" + f.project.ID + "/message-policies"
@@ -273,7 +274,7 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 
 	modes := []string{store.MessagePolicyModeEnforce, store.MessagePolicyModeShadow}
 
-	// 1. Positive matrix: 4 surfaces x {enforce, shadow} x {create, PATCH scope/mode, convert, /test}.
+	// 1. Positive matrix: 4 surfaces x {enforce, shadow} x {create, /test, PATCH scope/mode}.
 	idx := 0
 	for _, surface := range coveredSurfaces {
 		for _, mode := range modes {
@@ -456,25 +457,57 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 		assertDirectionRejected(t, f.ownerReq(t, http.MethodPost, base+"/test", testNestedBody))
 	})
 
-	// 5. PATCH on a transient NULL-chain (old-format) row -> 400 validation_error (R-C).
+	// 5. PATCH on a transient NULL-chain (old-format) row -> 400 validation_error
+	// with details.field="steps" and the stored row left completely unchanged (R-C / R4).
 	t.Run("null_chain_patch_rejected_400", func(t *testing.T) {
+		ctx := context.Background()
 		legacyNeg := &store.MessagePolicy{
 			ProjectID:     f.project.ID,
 			Name:          "w-null-chain-patch-400",
+			Description:   "initial-legacy-desc",
 			Enabled:       true,
 			Mode:          store.MessagePolicyModeEnforce,
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
 			ViolationRule: `false`,
 			OnFailed:      store.MessagePolicyOutcomeReject,
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(context.Background(), legacyNeg))
-		rr := f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, PatchMessagePolicyRequest{
-			Steps:            &celSteps,
-			ExpectedRevision: 1,
-		})
-		assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-		assert.Contains(t, rr.Body.String(), ErrCodeValidationError)
-		assert.Contains(t, rr.Body.String(), "old-format message policies are no longer supported")
+		require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyNeg))
+
+		disabled := false
+		newDesc := "x"
+		cases := []struct {
+			name string
+			req  PatchMessagePolicyRequest
+		}{
+			{name: "disable_only", req: PatchMessagePolicyRequest{Enabled: &disabled}},
+			{name: "description", req: PatchMessagePolicyRequest{Description: &newDesc}},
+			{name: "steps_convert", req: PatchMessagePolicyRequest{Steps: &celSteps, ExpectedRevision: 1}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rr := f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, tc.req)
+				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+
+				var errResp struct {
+					Error struct {
+						Code    string         `json:"code"`
+						Message string         `json:"message"`
+						Details map[string]any `json:"details"`
+					} `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &errResp))
+				assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
+				assert.Contains(t, errResp.Error.Message, "old-format message policies are no longer supported")
+				assert.Equal(t, "steps", errResp.Error.Details["field"])
+
+				after, err := f.s.GetMessagePolicy(ctx, legacyNeg.ID)
+				require.NoError(t, err)
+				assert.True(t, after.Enabled, "NULL-chain row enabled must remain unchanged")
+				assert.Equal(t, "initial-legacy-desc", after.Description, "NULL-chain row description must remain unchanged")
+				assert.Equal(t, int64(1), after.Revision, "NULL-chain row revision must remain unchanged")
+				assert.Nil(t, after.Chain, "NULL-chain row must remain NULL-chain")
+			})
+		}
 	})
 
 	// 6. Other unknown JSON fields remain tolerated (no regression for existing clients/legacy policies).
