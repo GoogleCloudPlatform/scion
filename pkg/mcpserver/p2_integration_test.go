@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -913,6 +914,15 @@ func runP2ShutdownWithoutCursor(t *testing.T, mode mcpMode) {
 	}
 	wantHeadCursor := headWatch.NextCursor
 
+	// Observe the Hub request log BEFORE startMCPServerForModeWithOpts builds
+	// hubSrv.Handler(), so we trigger shutdown deterministically once the
+	// cursorless wait_for_messages has completed its call-start head capture.
+	headCaptured := make(chan struct{}, 4)
+	hubSrv.SetRequestLogger(slog.New(&watchReqSignalHandler{
+		wantPath: "/api/v1/conversations/" + sendResp.ConversationID + "/watch",
+		ch:       headCaptured,
+	}))
+
 	endpoint, mcpSrv, cleanup := startMCPServerForModeWithOpts(t, ctx, mode, hubSrv, nil, func(o *mcpserver.Options) {
 		o.ShutdownContext = func(parent context.Context) (context.Context, context.CancelFunc) {
 			return context.WithTimeout(parent, 5*time.Second)
@@ -951,7 +961,12 @@ func runP2ShutdownWithoutCursor(t *testing.T, mode mcpMode) {
 		})
 		waitDone <- waitResult{res: res, err: err}
 	}()
-	time.Sleep(250 * time.Millisecond)
+
+	select {
+	case <-headCaptured:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("mode=%s: timed out waiting for call-start head capture /watch", mode)
+	}
 
 	if mode == modeEmbedded {
 		hubSrv.BeginShutdown()
@@ -993,6 +1008,31 @@ func runP2ShutdownWithoutCursor(t *testing.T, mode mcpMode) {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("mode=%s: cursorless wait_for_messages did not end on shutdown", mode)
 	}
+}
+
+type watchReqSignalHandler struct {
+	wantPath string
+	ch       chan<- struct{}
+}
+
+func (h *watchReqSignalHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *watchReqSignalHandler) WithAttrs([]slog.Attr) slog.Handler       { return h }
+func (h *watchReqSignalHandler) WithGroup(string) slog.Handler            { return h }
+func (h *watchReqSignalHandler) Handle(_ context.Context, r slog.Record) error {
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "httpRequest" && a.Value.Kind() == slog.KindGroup {
+			for _, sub := range a.Value.Group() {
+				if sub.Key == "requestUrl" && strings.Contains(sub.Value.String(), h.wantPath) {
+					select {
+					case h.ch <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}
+		return true
+	})
+	return nil
 }
 
 // TestIntegration_P2_GroupConversationSendAndWait exercises:

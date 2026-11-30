@@ -866,6 +866,169 @@ func TestWaitForMessages_CursorExpiredAndInvalidCursor(t *testing.T) {
 	}
 }
 
+// TestWaitForMessages_ShutdownBeforeAndDuringHeadCapture verifies O1: even when
+// graceful shutdown is already active before handleWaitForMessages begins or
+// triggers while the call-start head capture is in flight, wait_for_messages
+// without a cursor still returns the captured head cursor (never "") — and if
+// head capture itself fails, it returns a tool error rather than NextCursor="".
+func TestWaitForMessages_ShutdownBeforeAndDuringHeadCapture(t *testing.T) {
+	t.Run("shutdown_during_head_capture_still_returns_head_cursor", func(t *testing.T) {
+		headEntered := make(chan struct{})
+		releaseHead := make(chan struct{})
+
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/api/v1/auth/me":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-o1", "email": "o1@example.com"})
+			case strings.HasSuffix(r.URL.Path, "/watch"):
+				if r.URL.Query().Get("wait") == "0s" || r.URL.Query().Get("wait") == "0" {
+					close(headEntered)
+					<-releaseHead
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"events":     []any{},
+						"nextCursor": "v1.conv-o1.7",
+						"timedOut":   false,
+					})
+					return
+				}
+				t.Errorf("unexpected blocking /watch after shutdown began")
+				w.WriteHeader(http.StatusServiceUnavailable)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		backend := NewBackend(BackendOptions{
+			HubBaseURL: "http://in-process",
+			Transport:  &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+				return true, nil
+			},
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{Backend: backend, MaxStreamsPerPrincipal: 2})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cl := mcp.NewClient(&mcp.Implementation{Name: "o1-client", Version: "1.0"}, nil)
+		sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint: ts.URL + "/mcp",
+			HTTPClient: &http.Client{
+				Transport: &staticHeaderTransport{
+					base:    &http.Transport{DisableKeepAlives: true},
+					headers: map[string]string{"Authorization": "Bearer scion_pat_o1"},
+				},
+			},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		defer func() { _ = sess.Close() }()
+
+		type callRes struct {
+			res *mcp.CallToolResult
+			err error
+		}
+		done := make(chan callRes, 1)
+		go func() {
+			res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name: "wait_for_messages",
+				Arguments: map[string]any{
+					"conversation_id": "conv-o1",
+					"timeout_seconds": 30,
+				},
+			})
+			done <- callRes{res: res, err: err}
+		}()
+
+		select {
+		case <-headEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("head capture /watch did not start")
+		}
+		// Trigger MCP server shutdown WHILE head capture is in flight, then
+		// let the immediate Hub /watch finish.
+		srv.BeginShutdown()
+		close(releaseHead)
+
+		cr := <-done
+		if cr.err != nil || cr.res == nil || cr.res.IsError {
+			t.Fatalf("wait_for_messages failed: err=%v res=%+v", cr.err, cr.res)
+		}
+		var out WaitForMessagesOutput
+		if err := json.Unmarshal([]byte(cr.res.Content[0].(*mcp.TextContent).Text), &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if !out.TimedOut || out.NextCursor != "v1.conv-o1.7" {
+			t.Fatalf("got %+v, want TimedOut=true NextCursor=v1.conv-o1.7", out)
+		}
+	})
+
+	t.Run("head_capture_failure_returns_tool_error_not_empty_cursor", func(t *testing.T) {
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api/v1/auth/me" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-o1b", "email": "o1b@example.com"})
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "hub shutting down"}})
+		})
+
+		backend := NewBackend(BackendOptions{
+			HubBaseURL: "http://in-process",
+			Transport:  &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+				return true, nil
+			},
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{Backend: backend, MaxStreamsPerPrincipal: 2})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cl := mcp.NewClient(&mcp.Implementation{Name: "o1b-client", Version: "1.0"}, nil)
+		sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint: ts.URL + "/mcp",
+			HTTPClient: &http.Client{
+				Transport: &staticHeaderTransport{
+					base:    &http.Transport{DisableKeepAlives: true},
+					headers: map[string]string{"Authorization": "Bearer scion_pat_o1b"},
+				},
+			},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		defer func() { _ = sess.Close() }()
+
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name: "wait_for_messages",
+			Arguments: map[string]any{
+				"conversation_id": "conv-o1b",
+				"timeout_seconds": 30,
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected transport error: %v", err)
+		}
+		if res == nil || !res.IsError {
+			t.Fatalf("expected tool error when head capture fails, got %+v", res)
+		}
+	})
+}
+
 // TestResources_ErrorCodeMapping covers the resource error-code nit:
 // 400 -> -32602, 401 -> CodeResourceUnauthorized, 403 -> CodeResourceForbidden,
 // 404 -> ResourceNotFoundError (-32002).
