@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -591,13 +592,15 @@ func (o *OperationalSettings) refresh(ctx context.Context) (changed []string, re
 	seen := make(map[string]bool, len(rows))
 
 	for _, row := range rows {
-		if row.Section == "_meta" || row.Section == store.HubSettingsRevisionSection {
+		sec := opsettings.SectionByName(row.Section)
+		if sec == nil {
 			continue
 		}
 		seen[row.Section] = true
 
 		prev, exists := o.cache[row.Section]
-		if reset || !exists || prev.Revision != row.Revision {
+		if reset || !exists || prev.Revision != row.Revision ||
+			!bytes.Equal(prev.Value, row.Value) || !prev.UpdatedAt.Equal(row.UpdatedAt) {
 			changed = append(changed, row.Section)
 		}
 		malformed := !json.Valid(row.Value)
@@ -606,7 +609,7 @@ func (o *OperationalSettings) refresh(ctx context.Context) (changed []string, re
 				"section", row.Section,
 				"revision", row.Revision,
 			)
-		} else if sec := opsettings.SectionByName(row.Section); sec != nil && sec.New != nil {
+		} else if sec.New != nil {
 			// Syntactically valid JSON can still be semantically wrong (e.g.
 			// {"cross_project_messaging_enabled":"yes"} — valid JSON, but "yes"
 			// does not unmarshal into *bool). Detect at ingest so the failure
