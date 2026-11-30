@@ -50,9 +50,10 @@ func TestParser_SpoolBytesWrittenIncludesOverflowHeader(t *testing.T) {
 		cur := p.SpoolBytesWritten()
 		delta := cur - prev
 		prev = cur
-		if i == 1 {
+		switch i {
+		case 1:
 			directDelta = delta
-		} else if i == 3 {
+		case 3:
 			overflowDelta = delta
 		}
 	}
