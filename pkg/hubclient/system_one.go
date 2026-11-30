@@ -73,6 +73,12 @@ type SystemOneService interface {
 	// (POST /api/v1/projects/{projectId}/system-one/evaluations).
 	// Always sends v: 1, uses no-retry transport, and refuses unknown response v.
 	Evaluate(ctx context.Context, projectID string, req *SystemOneEvaluateRequest) (*SystemOneEvaluateResponse, error)
+
+	// ListEvaluationInstances returns credential-free capability summaries for
+	// System One provider instances enabled for standalone evaluation in a
+	// project (GET /api/v1/projects/{projectId}/system-one/evaluation-instances).
+	// Refuses unknown response v.
+	ListEvaluationInstances(ctx context.Context, projectID string) (*SystemOneEvaluationInstancesResponse, error)
 }
 
 type systemOneService struct {
