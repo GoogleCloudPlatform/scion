@@ -166,6 +166,9 @@ func mapSCMImportError(err error, defaultProvider scm.Provider) error {
 		return &importFetchError{Kind: scme.Kind, Message: msg}
 	case scmfetch.KindAuthRejected:
 		msg := fmt.Sprintf("%s rejected the configured repository credential (it may be invalid or expired)", name)
+		if scme.CredKind == scmfetch.CredAnonymous {
+			msg = fmt.Sprintf("%s requires authentication and no credential is configured for this repository", name)
+		}
 		if scme.Hint != "" {
 			msg += " (" + scme.Hint + ")"
 		}

@@ -361,49 +361,56 @@ func TestSCMImport_ADO_RedirectAndErrorKinds(t *testing.T) {
 	})
 	fake.AddRepo(repo)
 
-	t.Run("302 sign-in redirect classifies as auth_rejected without contacting vssps or leaking URL/token", func(t *testing.T) {
+	t.Run("anonymous vs configured auth failures (302, 203, 401) never contact vssps or leak URL/token", func(t *testing.T) {
 		vsspsHit := false
 		fake.AddHost("spsprodscus1.vssps.visualstudio.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			vsspsHit = true
 			w.WriteHeader(http.StatusNonAuthoritativeInfo)
 		}))
 
-		// Anonymous request to private repo -> 302 -> auth_rejected (not "could not reach").
-		recAnon := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
-			ImportTemplatesRequest{SourceURL: "https://dev.azure.com/acme/proj/_git/repo?path=/tmpl&version=GBmain"})
-		require.Equal(t, http.StatusBadRequest, recAnon.Code, recAnon.Body.String())
-		assert.Contains(t, recAnon.Body.String(), "Azure DevOps rejected the configured repository credential")
-		assert.NotContains(t, recAnon.Body.String(), "could not reach")
-		assert.NotContains(t, recAnon.Body.String(), "vssps")
-		assert.False(t, vsspsHit, "vssps sign-in host must never be contacted")
+		modes := []struct {
+			name           string
+			signInOnUnauth bool
+			signInStatus   int
+		}{
+			{name: "302 vssps sign-in redirect", signInOnUnauth: true, signInStatus: 0},
+			{name: "203 HTML sign-in", signInOnUnauth: true, signInStatus: http.StatusNonAuthoritativeInfo},
+			{name: "401 unauthorized", signInOnUnauth: false, signInStatus: 0},
+		}
 
-		// Invalid PAT -> 302 -> auth_rejected without leaking PAT or Location.
-		const badPAT = "fake-bad-ado-pat-302-secret"
-		setSecret(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT", badPAT)
-		t.Cleanup(func() { deleteSecretIfPresent(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT") })
+		for _, m := range modes {
+			t.Run(m.name, func(t *testing.T) {
+				repo.SignInOnUnauth = m.signInOnUnauth
+				repo.SignInStatus = m.signInStatus
+				t.Cleanup(func() {
+					repo.SignInOnUnauth = true
+					repo.SignInStatus = 0
+				})
 
-		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
-			ImportTemplatesRequest{SourceURL: "https://dev.azure.com/acme/proj/_git/repo?path=/tmpl&version=GBmain"})
-		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), "Azure DevOps rejected the configured repository credential")
-		assert.NotContains(t, rec.Body.String(), badPAT)
-		assert.NotContains(t, rec.Body.String(), "vssps")
-		assert.False(t, vsspsHit, "vssps sign-in host must never be contacted")
-	})
+				// Anonymous request -> "requires authentication and no credential is configured"
+				recAnon := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+					ImportTemplatesRequest{SourceURL: "https://dev.azure.com/acme/proj/_git/repo?path=/tmpl&version=GBmain"})
+				require.Equal(t, http.StatusBadRequest, recAnon.Code, recAnon.Body.String())
+				assert.Contains(t, recAnon.Body.String(), "Azure DevOps requires authentication and no credential is configured for this repository")
+				assert.NotContains(t, recAnon.Body.String(), "rejected the configured repository credential")
+				assert.NotContains(t, recAnon.Body.String(), "could not reach")
+				assert.NotContains(t, recAnon.Body.String(), "vssps")
+				assert.False(t, vsspsHit, "vssps sign-in host must never be contacted")
 
-	t.Run("203 HTML sign-in classifies as auth_rejected without leaking token", func(t *testing.T) {
-		repo.SignInStatus = http.StatusNonAuthoritativeInfo
-		t.Cleanup(func() { repo.SignInStatus = 0 })
+				// Configured invalid PAT -> "rejected the configured repository credential"
+				const badPAT = "fake-bad-ado-pat-secret"
+				setSecret(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT", badPAT)
+				t.Cleanup(func() { deleteSecretIfPresent(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT") })
 
-		const badPAT = "fake-bad-ado-pat-secret"
-		setSecret(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT", badPAT)
-		t.Cleanup(func() { deleteSecretIfPresent(t, srv, store.ScopeProject, project.ID, "AZURE_DEVOPS_EXT_PAT") })
-
-		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
-			ImportTemplatesRequest{SourceURL: "https://dev.azure.com/acme/proj/_git/repo?path=/tmpl&version=GBmain"})
-		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), "Azure DevOps rejected the configured repository credential")
-		assert.NotContains(t, rec.Body.String(), badPAT)
+				recCred := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+					ImportTemplatesRequest{SourceURL: "https://dev.azure.com/acme/proj/_git/repo?path=/tmpl&version=GBmain"})
+				require.Equal(t, http.StatusBadRequest, recCred.Code, recCred.Body.String())
+				assert.Contains(t, recCred.Body.String(), "Azure DevOps rejected the configured repository credential")
+				assert.NotContains(t, recCred.Body.String(), badPAT)
+				assert.NotContains(t, recCred.Body.String(), "vssps")
+				assert.False(t, vsspsHit, "vssps sign-in host must never be contacted")
+			})
+		}
 	})
 
 	t.Run("403 forbidden classifies cleanly", func(t *testing.T) {
@@ -566,6 +573,7 @@ func TestGetImportADOClient_HostedAndWorkstationTransport(t *testing.T) {
 			require.NotNil(t, rfd.Fetcher)
 			assert.Equal(t, []string{"dev.azure.com"}, rfd.Fetcher.AllowedHosts())
 			assert.Equal(t, tc.wantNetwork, rfd.Fetcher.NetworkMode())
+			assert.True(t, rfd.Fetcher.RedirectsDisabled(), "production ADO doer must refuse redirects")
 
 			_, err := client.Doer().Open(context.Background(), scmfetch.Request{
 				URL: "https://evil.example/org/proj/_apis/git/repositories/repo",
