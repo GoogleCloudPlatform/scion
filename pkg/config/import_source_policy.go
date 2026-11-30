@@ -21,6 +21,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 )
 
 // Hub import source policy.
@@ -60,6 +62,14 @@ var ErrImportSourceNotAllowed = errors.New(
 // letter or digit.
 var gcsBucketRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$`)
 
+// ImportSourcePolicyOptions configures optional Hub import source policy
+// behaviour (such as experiment-gated multi-provider SaaS hosts).
+type ImportSourcePolicyOptions struct {
+	// MultiProviderSCM, when true, default-allows built-in non-GitHub SaaS SCM
+	// web hosts (GitLab, Azure DevOps, Bitbucket) in addition to GitHub.
+	MultiProviderSCM bool
+}
+
 // importSource is a parsed, canonical import source.
 type importSource struct {
 	// canon is the form compared with allowlist entries: "https://host/path"
@@ -68,8 +78,51 @@ type importSource struct {
 	canon string
 	// fetch is the URI handed to FetchRemoteTemplate.
 	fetch string
-	// github is true for an https://github.com URL.
-	github bool
+	// host is the lowercased hostname for HTTPS sources.
+	host string
+	// explicitPort is true when an HTTPS source specified an explicit port
+	// (such as :443).
+	explicitPort bool
+}
+
+// DefaultAllowedSCMWebHost reports whether host is a built-in SaaS SCM web host
+// that CheckHubImportSourceWithOptions default-allows. With multiProvider false,
+// only GitHub's web host is matched; with multiProvider true, GitLab, Azure
+// DevOps (including single-label *.visualstudio.com web hosts, excluding SSH
+// hosts), and Bitbucket web hosts are matched as well.
+func DefaultAllowedSCMWebHost(host string, multiProvider bool) (scm.Provider, bool) {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return "", false
+	}
+	table := scm.DefaultHostTable()
+	if entry, ok := table.LookupWebHost(h); ok {
+		if !multiProvider && entry.Provider != scm.GitHub {
+			return "", false
+		}
+		return entry.Provider, true
+	}
+	if !multiProvider {
+		return "", false
+	}
+	// Azure DevOps legacy *.visualstudio.com web hosts are listed as wildcard
+	// APIHosts in DefaultHostTable (while SSH hosts such as
+	// vs-ssh.visualstudio.com are listed explicitly in GitHosts).
+	entry, ok := table.Lookup(h)
+	if !ok || entry.Provider != scm.AzureDevOps {
+		return "", false
+	}
+	for _, gh := range entry.GitHosts {
+		if gh == h {
+			return "", false
+		}
+	}
+	for _, ah := range entry.APIHosts {
+		if strings.HasPrefix(ah, "*.") && strings.HasSuffix(h, ah[1:]) {
+			return entry.Provider, true
+		}
+	}
+	return "", false
 }
 
 // CheckHubImportSource reports whether a hosted Hub may fetch raw, a template
@@ -79,12 +132,21 @@ type importSource struct {
 // source yields an error wrapping ErrImportSourceNotAllowed that never
 // repeats raw.
 func CheckHubImportSource(raw string, allowlist []string) (string, error) {
+	return CheckHubImportSourceWithOptions(raw, allowlist, ImportSourcePolicyOptions{})
+}
+
+// CheckHubImportSourceWithOptions is CheckHubImportSource with optional policy
+// flags supplied by the Hub (such as MultiProviderSCM when the
+// scm.multi_provider experiment is enabled).
+func CheckHubImportSourceWithOptions(raw string, allowlist []string, opts ImportSourcePolicyOptions) (string, error) {
 	src, err := parseImportSource(raw)
 	if err != nil {
 		return "", err
 	}
-	if src.github {
-		return src.fetch, nil
+	if src.host != "" && !src.explicitPort {
+		if _, ok := DefaultAllowedSCMWebHost(src.host, opts.MultiProviderSCM); ok {
+			return src.fetch, nil
+		}
 	}
 	for _, entry := range allowlist {
 		if importPrefixMatches(src.canon, entry) {
@@ -201,11 +263,11 @@ func parseHTTPSImportSource(raw string) (*importSource, error) {
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, ErrImportSourceNotAllowed
 	}
+	explicitPort := u.Port() != ""
 	u.Scheme = "https"
 	u.Host = host
-	isGitHub := host == "github.com" && u.Port() == ""
 	canon := "https://" + host + u.Path
-	return &importSource{canon: canon, fetch: u.String(), github: isGitHub}, nil
+	return &importSource{canon: canon, fetch: u.String(), host: host, explicitPort: explicitPort}, nil
 }
 
 // cleanImportPath reports whether p (a path with no leading '/') has no "."
