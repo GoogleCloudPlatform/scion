@@ -1123,3 +1123,208 @@ func TestAuthorizeConversationReadByID_VisitorDefenseInDepth(t *testing.T) {
 		})
 	}
 }
+
+// TestVisitorWatch_SSEModeAndRevocation verifies that GET /api/v1/conversations/{id}/watch
+// in SSE mode (Accept: text/event-stream):
+//   - admits a project visitor on their own DM (active frame + live message delivery);
+//   - refuses another user's DM and a group conversation (403 before SSE headers);
+//   - refuses when either federation.project_visitors or hub.mcp_server is off;
+//   - terminates an open SSE stream promptly when the visitor's grant is revoked.
+func TestVisitorWatch_SSEModeAndRevocation(t *testing.T) {
+	f := newVisitorMessagingFixture(t)
+	ep := NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	f.srv.SetEventPublisher(ep)
+	ctx := context.Background()
+	visitorSetExperiments(t, f.srv, true, true)
+
+	aliceID, aliceToken := f.visitor(t, "sub-sse-alice", "alice-sse@corp.example")
+	bobID, _ := f.visitor(t, "sub-sse-bob", "bob-sse@corp.example")
+
+	// Alice sends a message to create her canonical DM conversation with f.agent.
+	sendRec := f.do(t, aliceToken, http.MethodPost, f.projectMessagePath(f.agent.Slug), visitorTextBody("hello sse"))
+	require.Equal(t, http.StatusOK, sendRec.Code, sendRec.Body.String())
+	var sendResp MessageDeliveryResponse
+	require.NoError(t, json.Unmarshal(sendRec.Body.Bytes(), &sendResp))
+	ownDMID := sendResp.ConversationID
+	require.NotEmpty(t, ownDMID)
+
+	// Another user's DM and a group conversation in the same project.
+	bobDMKey, err := messages.DMConversationKey("agent", f.agent.ID, "user", bobID)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	bobDM := &store.Conversation{
+		ID: tid("sse-bob-dm"), Kind: "direct", Surface: "native",
+		ExternalRef: bobDMKey, DriftState: "active", LastActivityAt: now, CreatedAt: now,
+	}
+	require.NoError(t, f.st.CreateConversation(ctx, bobDM))
+	projID := f.projectID
+	groupConv := &store.Conversation{
+		ID: tid("sse-group"), Kind: "group", Surface: "native",
+		ProjectID: &projID, DisplayName: "SSE Group", DriftState: "active", LastActivityAt: now, CreatedAt: now,
+	}
+	require.NoError(t, f.st.CreateConversation(ctx, groupConv))
+
+	ts := httptest.NewServer(f.srv.Handler())
+	defer ts.Close()
+
+	// 1. Another user's DM and group conversation are refused with 403 JSON (not SSE).
+	for _, tc := range []struct {
+		name   string
+		convID string
+	}{
+		{"other user DM", bobDM.ID},
+		{"group conversation", groupConv.ID},
+	} {
+		t.Run("refused_"+tc.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/conversations/"+tc.convID+"/watch?wait=1s", nil)
+			require.NoError(t, err)
+			req.Header.Set(FederationTokenHeader, aliceToken)
+			req.Header.Set("Accept", "text/event-stream")
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+			assert.Contains(t, resp.Header.Get("Content-Type"), "application/json")
+		})
+	}
+
+	// 2. Experiment gates: turning either experiment off refuses SSE /watch.
+	for _, tc := range []struct {
+		name            string
+		projectVisitors bool
+		mcpServer       bool
+	}{
+		{"mcp_server off", true, false},
+		{"project_visitors off", false, true},
+	} {
+		t.Run("experiment_"+tc.name, func(t *testing.T) {
+			visitorSetExperiments(t, f.srv, tc.projectVisitors, tc.mcpServer)
+			defer visitorSetExperiments(t, f.srv, true, true)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/conversations/"+ownDMID+"/watch?wait=1s", nil)
+			require.NoError(t, err)
+			req.Header.Set(FederationTokenHeader, aliceToken)
+			req.Header.Set("Accept", "text/event-stream")
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+		})
+	}
+
+	// 3. Open SSE stream on Alice's own DM: expect active frame, live agent reply,
+	//    and immediate stream termination when Alice's visitor grant is revoked.
+	streamCtx, cancelStream := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelStream()
+
+	sseReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, ts.URL+"/api/v1/conversations/"+ownDMID+"/watch?wait=10s&filter=all", nil)
+	require.NoError(t, err)
+	sseReq.Header.Set(FederationTokenHeader, aliceToken)
+	sseReq.Header.Set("Accept", "text/event-stream")
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	require.NoError(t, err)
+	defer sseResp.Body.Close()
+	require.Equal(t, http.StatusOK, sseResp.StatusCode)
+	assert.Contains(t, sseResp.Header.Get("Content-Type"), "text/event-stream")
+
+	type sseFrame struct {
+		event string
+		id    string
+		data  string
+	}
+	frames := make(chan sseFrame, 16)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		buf := make([]byte, 4096)
+		var pending string
+		for {
+			n, rErr := sseResp.Body.Read(buf)
+			if n > 0 {
+				pending += string(buf[:n])
+				for {
+					idx := strings.Index(pending, "\n\n")
+					if idx < 0 {
+						break
+					}
+					raw := pending[:idx]
+					pending = pending[idx+2:]
+					var frame sseFrame
+					for _, line := range strings.Split(raw, "\n") {
+						switch {
+						case strings.HasPrefix(line, "event:"):
+							frame.event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+						case strings.HasPrefix(line, "id:"):
+							frame.id = strings.TrimSpace(strings.TrimPrefix(line, "id:"))
+						case strings.HasPrefix(line, "data:"):
+							frame.data = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+						}
+					}
+					if frame.event != "" || frame.data != "" {
+						frames <- frame
+					}
+				}
+			}
+			if rErr != nil {
+				return
+			}
+		}
+	}()
+
+	// Expect initial active frame.
+	select {
+	case active := <-frames:
+		assert.Equal(t, "active", active.event)
+		assert.NotEmpty(t, active.id)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SSE active frame")
+	}
+
+	// Agent posts a reply to Alice's DM and rings the doorbell.
+	reply := &store.Message{
+		ID:             tid("sse-agent-reply"),
+		ConversationID: ownDMID,
+		ProjectID:      f.projectID,
+		Sender:         "agent:" + f.agent.Slug,
+		SenderID:       f.agent.ID,
+		Recipient:      "user:" + aliceID,
+		RecipientID:    aliceID,
+		Msg:            "live sse reply to visitor",
+		Type:           messages.TypeReply,
+		CreatedAt:      time.Now().UTC(),
+	}
+	require.NoError(t, f.st.CreateMessage(ctx, reply))
+	require.NoError(t, (&feedNotifier{events: f.srv.getEventPublisher}).PublishUserMessage(ctx, reply))
+
+	select {
+	case msgFrame := <-frames:
+		assert.Equal(t, "message", msgFrame.event)
+		assert.NotEmpty(t, msgFrame.id)
+		assert.Contains(t, msgFrame.data, "live sse reply to visitor")
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SSE message frame")
+	}
+
+	// Revoke Alice's visitor grant while the SSE stream is still open (wait=10s).
+	// The open stream must end promptly rather than hanging for the full wait.
+	revokeStart := time.Now()
+	revRec := doRequestAsUser(t, f.srv, f.owner, http.MethodDelete, f.visitorsPath()+"/"+aliceID, nil)
+	require.Equal(t, http.StatusNoContent, revRec.Code, revRec.Body.String())
+
+	select {
+	case <-readDone:
+		assert.Less(t, time.Since(revokeStart), 3*time.Second, "open SSE stream must end promptly on visitor grant revocation")
+	case <-time.After(3 * time.Second):
+		t.Fatal("open SSE stream did not end after revoking visitor grant")
+	}
+
+	// Subsequent SSE /watch request after revocation is refused with 403.
+	afterReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/conversations/"+ownDMID+"/watch?wait=1s", nil)
+	require.NoError(t, err)
+	afterReq.Header.Set(FederationTokenHeader, aliceToken)
+	afterReq.Header.Set("Accept", "text/event-stream")
+	afterResp, err := http.DefaultClient.Do(afterReq)
+	require.NoError(t, err)
+	defer afterResp.Body.Close()
+	assert.Equal(t, http.StatusForbidden, afterResp.StatusCode)
+}

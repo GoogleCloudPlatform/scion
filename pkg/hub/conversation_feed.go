@@ -832,12 +832,8 @@ func (s *Server) handleConvWatchSSE(
 		StopCh:         stopCh,
 		StopRetryAfter: watchEarlyReturnRetryAfter,
 		OnIdle: func(nextCursor eventfeed.Cursor, _ bool) error {
-			if !s.experimentEnabled(experiments.MCPServer) {
-				return errStreamExperimentOff
-			}
-			if requestCredentialIsUAT(ctx) && !s.bearerStillValid(ctx) {
-				credEnded.Store(true)
-				return errStreamCredentialEnded
+			if _, authErr := sseAuthorizer(ctx, id); authErr != nil {
+				return authErr
 			}
 			return writeSSEFrame("heartbeat", nextCursor, map[string]any{
 				"cursor": string(nextCursor),

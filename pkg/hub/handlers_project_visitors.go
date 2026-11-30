@@ -526,6 +526,7 @@ func (s *Server) handleRemoveProjectVisitor(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.publishConduitAuthzChanged(conduitAuthzMatchForRoleBinding(removed))
+	s.publishMembershipChanged(visitorID, project.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
