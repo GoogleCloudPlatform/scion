@@ -62,12 +62,23 @@ func sampleFacts(body string) messagepolicy.Facts {
 	}
 }
 
-func TestEnvAndActivation_V1Contract(t *testing.T) {
+func singleViolationStep(expr string) []messagepolicy.ChainStepInput {
+	return []messagepolicy.ChainStepInput{
+		{
+			ID:      "v1",
+			Role:    messagepolicy.StepRoleViolation,
+			Dialect: messagepolicy.StepDialectCEL,
+			Expr:    expr,
+		},
+	}
+}
+
+func TestEnvAndActivation_ChainContract(t *testing.T) {
 	ev, err := messagepolicy.NewDefault()
 	require.NoError(t, err)
 	ctx := context.Background()
 
-	// Exercise all 10 declared v1 variables from consumer design §5.4.
+	// Exercise all declared chain v2 variables from SP1 §1.2.
 	rule := `
 		surface == "agent_to_user" &&
 		sender.kind == "agent" &&
@@ -83,15 +94,14 @@ func TestEnvAndActivation_V1Contract(t *testing.T) {
 		"agent-uuid-2" in mentioned_agent_ids &&
 		"user-uuid-1" in mentioned_user_ids &&
 		conversation.kind == "direct" &&
-		size(conversation.agent_participant_ids) == 1 &&
-		size(judgment_scores) == 0
+		size(conversation.agent_participant_ids) == 1
 	`
-	act := messagepolicy.NewActivation(sampleFacts("Please pick A or B."))
-	res := ev.EvaluateViolation(ctx, "pol-1", 1, rule, act)
+	facts := sampleFacts("Please pick A or B.")
+	res := ev.EvaluateChain(ctx, "pol-1", 1, singleViolationStep(rule), "", "", facts)
 	assert.Equal(t, messagepolicy.ClassViolation, res.Class)
 	assert.Empty(t, res.Reason)
 
-	passRes := ev.EvaluateViolation(ctx, "pol-2", 1, `message.has_choices`, act)
+	passRes := ev.EvaluateChain(ctx, "pol-2", 1, singleViolationStep(`message.has_choices`), "", "", facts)
 	assert.Equal(t, messagepolicy.ClassPass, passRes.Class)
 	assert.Empty(t, passRes.Reason)
 }
@@ -107,7 +117,8 @@ func TestActivation_BodyTruncationUTF8Safe(t *testing.T) {
 	rawBody := prefix + "🚀tail"
 	require.Greater(t, len(rawBody), messagepolicy.MaxBodyBytes)
 
-	act := messagepolicy.NewActivation(sampleFacts(rawBody))
+	facts := sampleFacts(rawBody)
+	act := messagepolicy.NewChainBaseActivation(facts)
 	msgMap, ok := act.Map()["message"].(map[string]any)
 	require.True(t, ok)
 	truncBody, ok := msgMap["body"].(string)
@@ -118,7 +129,7 @@ func TestActivation_BodyTruncationUTF8Safe(t *testing.T) {
 	assert.Equal(t, true, msgMap["body_truncated"])
 	assert.Equal(t, int64(len(rawBody)), msgMap["bytes"], "message.bytes must report original pre-truncation byte length")
 
-	res := ev.EvaluateViolation(ctx, "pol-trunc", 1, `message.body_truncated && message.bytes > 16384`, act)
+	res := ev.EvaluateChain(ctx, "pol-trunc", 1, singleViolationStep(`message.body_truncated && message.bytes > 16384`), "", "", facts)
 	assert.Equal(t, messagepolicy.ClassViolation, res.Class)
 }
 
@@ -128,10 +139,10 @@ func TestClassification_Target4_ErrorsMissingInputAndBudget(t *testing.T) {
 	ev, err := messagepolicy.NewDefault()
 	require.NoError(t, err)
 	ctx := context.Background()
-	act := messagepolicy.NewActivation(sampleFacts("hello"))
+	facts := sampleFacts("hello")
 
-	// 1. Reading an unevaluated judgment key MUST produce missing_input -> failed, never false.
-	missingRes := ev.EvaluateViolation(ctx, "pol-missing", 1, `judgment_flags.asks_choice`, act)
+	// 1. Reading an absent chain key MUST produce missing_input -> failed, never false.
+	missingRes := ev.EvaluateChain(ctx, "pol-missing", 1, singleViolationStep(`chain.j1.flags.asks_choice`), "", "", facts)
 	assert.Equal(t, messagepolicy.ClassFailed, missingRes.Class)
 	assert.Equal(t, celengine.ReasonMissingInput, missingRes.Reason)
 	assert.Equal(t, messagepolicy.OutcomeAdmit, messagepolicy.ResolveOutcome(
@@ -143,7 +154,7 @@ func TestClassification_Target4_ErrorsMissingInputAndBudget(t *testing.T) {
 	))
 
 	// 2. Runtime division-by-zero error in CEL -> class failed (reason "runtime").
-	divZeroRes := ev.EvaluateViolation(ctx, "pol-div0", 1, `(1 / (message.attachment_count - 1)) > 0`, act)
+	divZeroRes := ev.EvaluateChain(ctx, "pol-div0", 1, singleViolationStep(`(1 / (message.attachment_count - 1)) > 0`), "", "", facts)
 	assert.Equal(t, messagepolicy.ClassFailed, divZeroRes.Class)
 	assert.Equal(t, celengine.ReasonRuntime, divZeroRes.Reason)
 	assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(
@@ -155,7 +166,7 @@ func TestClassification_Target4_ErrorsMissingInputAndBudget(t *testing.T) {
 	tracker.Charge(messagepolicy.DefaultSendBudget)
 	require.True(t, tracker.Exhausted())
 
-	budgetRes := ev.EvaluateViolation(ctx, "pol-budget", 1, `true`, act, messagepolicy.WithBudget(tracker))
+	budgetRes := ev.EvaluateChain(ctx, "pol-budget", 1, singleViolationStep(`true`), "", "", facts, messagepolicy.WithBudget(tracker))
 	assert.Equal(t, messagepolicy.ClassFailed, budgetRes.Class)
 	assert.Equal(t, messagepolicy.ReasonBudgetExhausted, budgetRes.Reason)
 	assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(
@@ -173,11 +184,11 @@ func TestEngineBounds_Target4a_CostLimitTimeoutAndRegexCategories(t *testing.T) 
 	ctx := context.Background()
 
 	fullBody := strings.Repeat("word ", messagepolicy.MaxBodyBytes/5)
-	act := messagepolicy.NewActivation(sampleFacts(fullBody))
+	facts := sampleFacts(fullBody)
 
 	// 1. Expensive comprehension exceeding CostLimit (250k) -> class failed, reason "cost_limit".
 	costExpr := `[1,2,3,4,5,6,7,8,9,10].all(a, [1,2,3,4,5,6,7,8,9,10].all(b, (string(message.body) + string(message.body)).size() >= a + b - 20))`
-	costRes := ev.EvaluateViolation(ctx, "pol-cost", 1, costExpr, act)
+	costRes := ev.EvaluateChain(ctx, "pol-cost", 1, singleViolationStep(costExpr), "", "", facts)
 	assert.Equal(t, messagepolicy.ClassFailed, costRes.Class)
 	assert.Equal(t, celengine.ReasonCostLimit, costRes.Reason)
 	assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(
@@ -187,9 +198,10 @@ func TestEngineBounds_Target4a_CostLimitTimeoutAndRegexCategories(t *testing.T) 
 
 	// 2. Timeout outcome from shared engine -> class failed, reason "timeout".
 	heavyPattern := `(?i)\b(option|choice|select|pick|choose|prefer|alternative|decide|vote|confirm|approve|reject|abort|proceed|continue|cancel)\b`
-	timeoutRes := ev.EvaluateViolation(ctx, "pol-timeout", 1,
-		fmt.Sprintf("message.body.matches(%q)", heavyPattern),
-		act,
+	timeoutRes := ev.EvaluateChain(ctx, "pol-timeout", 1,
+		singleViolationStep(fmt.Sprintf("message.body.matches(%q)", heavyPattern)),
+		"", "",
+		facts,
 		messagepolicy.WithMaxEvalTime(1*time.Nanosecond),
 	)
 	assert.Equal(t, messagepolicy.ClassFailed, timeoutRes.Class)
@@ -197,7 +209,7 @@ func TestEngineBounds_Target4a_CostLimitTimeoutAndRegexCategories(t *testing.T) 
 
 	// 3. Non-literal regex at authoring -> ErrCodeInvalidRule with Category == "regex_literal_required".
 	baseSpec := validAuthoringSpec()
-	baseSpec.ViolationRule = `message.body.matches(sender.slug)`
+	baseSpec.Steps[0].Expr = `message.body.matches(sender.slug)`
 	_, err = ev.ValidateAuthoring(ctx, baseSpec)
 	var vErr *messagepolicy.ValidationError
 	require.ErrorAs(t, err, &vErr)
@@ -207,7 +219,7 @@ func TestEngineBounds_Target4a_CostLimitTimeoutAndRegexCategories(t *testing.T) 
 
 	// 4. Oversized literal regex (> 512 bytes) at authoring -> ErrCodeInvalidRule with Category == "size".
 	oversizedSpec := validAuthoringSpec()
-	oversizedSpec.ViolationRule = fmt.Sprintf(`message.body.matches("%s")`, strings.Repeat("a", 600))
+	oversizedSpec.Steps[0].Expr = fmt.Sprintf(`message.body.matches("%s")`, strings.Repeat("a", 600))
 	_, err = ev.ValidateAuthoring(ctx, oversizedSpec)
 	vErr = nil
 	require.ErrorAs(t, err, &vErr)
@@ -226,13 +238,13 @@ func TestBenignFullSizeBody_Target4b(t *testing.T) {
 
 	benign16K := strings.Repeat("Status update: build and unit tests completed cleanly on all packages.\n", 240)[:messagepolicy.MaxBodyBytes]
 	require.Len(t, benign16K, messagepolicy.MaxBodyBytes)
-	passRes := ev.EvaluateExpr(ctx, rule, messagepolicy.NewActivation(sampleFacts(benign16K)))
+	passRes := ev.EvaluateChainTest(ctx, singleViolationStep(rule), "", "", sampleFacts(benign16K))
 	assert.Equal(t, messagepolicy.ClassPass, passRes.Class)
 	assert.Empty(t, passRes.Reason)
 
 	violating16K := benign16K[:messagepolicy.MaxBodyBytes-40] + "\nPlease choose between Option A and B.  "
 	require.Len(t, violating16K, messagepolicy.MaxBodyBytes)
-	violRes := ev.EvaluateExpr(ctx, rule, messagepolicy.NewActivation(sampleFacts(violating16K)))
+	violRes := ev.EvaluateChainTest(ctx, singleViolationStep(rule), "", "", sampleFacts(violating16K))
 	assert.Equal(t, messagepolicy.ClassViolation, violRes.Class)
 	assert.Empty(t, violRes.Reason)
 }
@@ -284,7 +296,7 @@ func (s *spyCachedDialect) Invalidate(envName string, scope celengine.CacheScope
 // Target 5: Compile errors return line, column, category; policy edit bumps
 // revision and invalidates cached program with Consumer: "message_policy".
 func TestCompileErrorsAndScopedInvalidate_Target5(t *testing.T) {
-	celEng, err := messagepolicy.NewCELEngine()
+	celEng, err := messagepolicy.NewChainCELEngine()
 	require.NoError(t, err)
 	baseCEL, err := ruleengine.NewCELDialect(celEng)
 	require.NoError(t, err)
@@ -309,7 +321,7 @@ func TestCompileErrorsAndScopedInvalidate_Target5(t *testing.T) {
 	}
 	for _, tc := range errCases {
 		spec := validAuthoringSpec()
-		spec.ViolationRule = tc.expr
+		spec.Steps[0].Expr = tc.expr
 		_, err := ev.ValidateAuthoring(ctx, spec)
 		var vErr *messagepolicy.ValidationError
 		require.ErrorAs(t, err, &vErr, "expr=%s", tc.expr)
@@ -320,10 +332,10 @@ func TestCompileErrorsAndScopedInvalidate_Target5(t *testing.T) {
 	}
 
 	// 2. Cached compile + revision bump + Invalidate with Consumer: "message_policy" evicts the entry.
-	act := messagepolicy.NewActivation(sampleFacts("choose option A"))
+	facts := sampleFacts("choose option A")
 	assert.Equal(t, 0, celEng.CacheStats().Entries)
 
-	res1 := ev.EvaluateViolation(ctx, "policy-uuid-42", 1, `!message.has_choices && message.urgent`, act)
+	res1 := ev.EvaluateChain(ctx, "policy-uuid-42", 1, singleViolationStep(`!message.has_choices && message.urgent`), "", "", facts)
 	assert.Equal(t, messagepolicy.ClassViolation, res1.Class)
 	assert.Equal(t, 1, celEng.CacheStats().Entries)
 
@@ -338,7 +350,7 @@ func TestCompileErrorsAndScopedInvalidate_Target5(t *testing.T) {
 	assert.Equal(t, 0, celEng.CacheStats().Entries, "Invalidate must actually evict the scoped cache entry")
 
 	// Even if caller passes a CacheScope with empty Consumer to InvalidateScope, Consumer is populated.
-	_ = ev.EvaluateViolation(ctx, "policy-uuid-42", 2, `message.has_choices`, act)
+	_ = ev.EvaluateChain(ctx, "policy-uuid-42", 2, singleViolationStep(`message.has_choices`), "", "", facts)
 	assert.Equal(t, 1, celEng.CacheStats().Entries)
 	ev.InvalidateScope(celengine.CacheScope{ID: "policy-uuid-42", Revision: 2})
 	require.Len(t, spy.invalidated, 2)
@@ -359,7 +371,15 @@ func validAuthoringSpec() messagepolicy.AuthoringSpec {
 				Kinds: []string{"user", "conversation"},
 			},
 		},
-		ViolationRule:     `!message.has_choices`,
+		HasSteps: true,
+		Steps: []messagepolicy.ChainStepSpec{
+			{
+				ID:      "v1",
+				Role:    messagepolicy.StepRoleViolation,
+				Dialect: messagepolicy.StepDialectCEL,
+				Expr:    `!message.has_choices`,
+			},
+		},
 		OnFailed:          messagepolicy.OutcomeAdmit,
 		RejectReason:      "Policy {policy} blocked message to {recipient}",
 		RejectRemediation: "Use --choices.",
@@ -389,14 +409,34 @@ func TestAuthoringValidationAndCoverage(t *testing.T) {
 	assert.NotContains(t, cov.UncoveredAgentPaths, messagepolicy.SurfaceAgentDM)
 	assert.NotContains(t, cov.UncoveredAgentPaths, messagepolicy.SurfaceMentionDelivery)
 
-	// Non-empty system_one_rule requires explicit on_uncertain (lead decision).
+	// Legacy fields (violation_rule / system_one_rule) are refused in R-C.
 	s1 := validAuthoringSpec()
 	s1.SystemOneRule = `{"dialect":"system_one","inputs":["message.body"],"spec":{"version":1,"questions":[{"id":"asks_choice","type":"binary","instructions":"Does the message ask the recipient to choose?"}]}}`
 	_, err = ev.ValidateAuthoring(ctx, s1)
 	var vErr *messagepolicy.ValidationError
 	require.ErrorAs(t, err, &vErr)
 	assert.Equal(t, messagepolicy.ErrCodeValidation, vErr.Code)
-	assert.Equal(t, "on_uncertain", vErr.Field)
+	assert.Equal(t, "steps", vErr.Field)
+
+	// chain_disabled is refused on new writes, and tolerated only when explicitly
+	// marked as an already-stored retired key (PATCH of other fields).
+	assert.False(t, messagepolicy.IsValidFailureReason(messagepolicy.ReasonChainDisabled))
+	assert.True(t, messagepolicy.IsRetiredFailureReason(messagepolicy.ReasonChainDisabled))
+	retiredWrite := validAuthoringSpec()
+	retiredWrite.OnFailedReasons = map[string]string{
+		messagepolicy.ReasonChainDisabled: messagepolicy.OutcomeReject,
+	}
+	_, err = ev.ValidateAuthoring(ctx, retiredWrite)
+	vErr = nil
+	require.ErrorAs(t, err, &vErr)
+	assert.Equal(t, messagepolicy.ErrCodeValidation, vErr.Code)
+	assert.Equal(t, "on_failed_reasons", vErr.Field)
+
+	retiredWrite.ToleratedRetiredOnFailedReasons = map[string]bool{
+		messagepolicy.ReasonChainDisabled: true,
+	}
+	_, err = ev.ValidateAuthoring(ctx, retiredWrite)
+	require.NoError(t, err)
 
 	// Uncovered surfaces refused with surface_not_covered.
 	for _, uncovered := range []string{

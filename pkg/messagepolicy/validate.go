@@ -28,7 +28,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/provider"
-	s1spec "github.com/GoogleCloudPlatform/scion/pkg/systemone/spec"
 )
 
 // Authoring validation error codes (brief §§1, 1a, 3, 5; SP1 §1.2).
@@ -310,7 +309,6 @@ var knownCELFailureReasons = func() []string {
 		celengine.ReasonType,
 		ReasonBodyTruncated,
 		ReasonBudgetExhausted,
-		ReasonChainDisabled,
 		ReasonChainUnsupported,
 		ReasonCompileError,
 		ReasonFactsUnavailable,
@@ -400,6 +398,13 @@ func IsValidSystemOneFailureReason(reason string) bool {
 	return ok
 }
 
+// IsRetiredFailureReason reports whether reason is a retired-but-known
+// on_failed_reasons key that is refused on new writes but tolerated when
+// already persisted on a stored policy row (R-F: chain_disabled).
+func IsRetiredFailureReason(reason string) bool {
+	return reason == ReasonChainDisabled
+}
+
 // SenderSelector mirrors policy sender scope for authoring validation.
 type SenderSelector struct {
 	AgentIDs  []string
@@ -453,9 +458,15 @@ type AuthoringSpec struct {
 	// (Dialect.Compile / ValidateCompiled and the hub.system_one experiment
 	// check), running only syntax/schema/environment compilation via
 	// s1spec.Compile. Used strictly when PATCH results in a disabled policy
-	// with system_one_rule unchanged so operators can always disable a policy
+	// with judgment steps unchanged so operators can always disable a policy
 	// whose provider binding is broken or while hub.system_one is off.
 	SkipSystemOneBindingValidation bool
+
+	// ToleratedRetiredOnFailedReasons lists retired-but-known on_failed_reasons
+	// keys (such as chain_disabled) already persisted on an existing policy row
+	// being patched without modifying that key. New writes leave this nil so
+	// retired keys are rejected with ErrCodeValidation.
+	ToleratedRetiredOnFailedReasons map[string]bool
 }
 
 // ValidateAuthoring validates spec against M1 authoring rules and compiles
@@ -482,33 +493,29 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 		}
 	}
 
-	if spec.HasSteps && (strings.TrimSpace(spec.ViolationRule) != "" || strings.TrimSpace(spec.SystemOneRule) != "") {
+	if strings.TrimSpace(spec.ViolationRule) != "" || strings.TrimSpace(spec.SystemOneRule) != "" {
 		return "", &ValidationError{
 			Code:    ErrCodeValidation,
 			Field:   "steps",
-			Message: "steps cannot be combined with violation_rule or system_one_rule",
+			Message: "violation_rule and system_one_rule are no longer supported; author policies using steps",
+		}
+	}
+	if !spec.HasSteps {
+		return "", &ValidationError{
+			Code:    ErrCodeValidation,
+			Field:   "steps",
+			Message: "steps is required",
 		}
 	}
 
-	hasSystemOne := strings.TrimSpace(spec.SystemOneRule) != ""
 	hasChainJudgment := false
-	if spec.HasSteps {
-		for _, st := range spec.Steps {
-			if st.Role == StepRoleJudgment {
-				hasChainJudgment = true
-				break
-			}
+	for _, st := range spec.Steps {
+		if st.Role == StepRoleJudgment {
+			hasChainJudgment = true
+			break
 		}
 	}
-	requiresSystemOnePolicyFields := hasSystemOne || hasChainJudgment
-	if hasSystemOne && len(spec.SystemOneRule) > MaxSystemOneRuleBytes {
-		return "", &ValidationError{
-			Code:     ErrCodeInvalidRule,
-			Field:    "system_one_rule",
-			Category: string(s1spec.CategoryLimit),
-			Message:  fmt.Sprintf("system_one_rule length %d exceeds maximum %d bytes", len(spec.SystemOneRule), MaxSystemOneRuleBytes),
-		}
-	}
+	requiresSystemOnePolicyFields := hasChainJudgment
 
 	if len(spec.Scope.Surfaces) == 0 {
 		return "", &ValidationError{
@@ -587,15 +594,7 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 			Message: fmt.Sprintf("on_failed is required and must be %q or %q", OutcomeAdmit, OutcomeReject),
 		}
 	}
-	if hasSystemOne {
-		if spec.OnUncertain != OutcomeAdmit && spec.OnUncertain != OutcomeReject {
-			return "", &ValidationError{
-				Code:    ErrCodeValidation,
-				Field:   "on_uncertain",
-				Message: fmt.Sprintf("on_uncertain is required when system_one_rule is set and must be %q or %q", OutcomeAdmit, OutcomeReject),
-			}
-		}
-	} else if spec.OnUncertain != "" && spec.OnUncertain != OutcomeAdmit && spec.OnUncertain != OutcomeReject {
+	if spec.OnUncertain != "" && spec.OnUncertain != OutcomeAdmit && spec.OnUncertain != OutcomeReject {
 		return "", &ValidationError{
 			Code:    ErrCodeValidation,
 			Field:   "on_uncertain",
@@ -607,6 +606,9 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 		validReason := IsValidFailureReason(reason)
 		if requiresSystemOnePolicyFields {
 			validReason = IsValidSystemOneFailureReason(reason)
+		}
+		if !validReason && IsRetiredFailureReason(reason) && spec.ToleratedRetiredOnFailedReasons[reason] {
+			validReason = true
 		}
 		if !validReason {
 			return "", &ValidationError{
@@ -631,96 +633,9 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 		return "", err
 	}
 
-	if spec.HasSteps {
-		if err := e.validateChainAuthoring(ctx, mode, spec); err != nil {
-			return "", err
-		}
-		return mode, nil
+	if err := e.validateChainAuthoring(ctx, mode, spec); err != nil {
+		return "", err
 	}
-
-	if strings.TrimSpace(spec.ViolationRule) == "" {
-		return "", &ValidationError{
-			Code:    ErrCodeInvalidRule,
-			Field:   "violation_rule",
-			Message: "violation_rule is required",
-		}
-	}
-	if err := e.CompileViolation(ctx, spec.ViolationRule); err != nil {
-		var compErr *celengine.CompileError
-		if errors.As(err, &compErr) {
-			return "", &ValidationError{
-				Code:     ErrCodeInvalidRule,
-				Field:    "violation_rule",
-				Message:  compErr.Message,
-				Line:     compErr.Line,
-				Column:   compErr.Column,
-				Category: compErr.Category,
-				Cause:    err,
-			}
-		}
-		var unsupErr *ruleengine.UnsupportedDialectError
-		if errors.As(err, &unsupErr) {
-			return "", &ValidationError{
-				Code:     ErrCodeUnsupportedDialect,
-				Field:    "violation_rule",
-				Message:  unsupErr.Error(),
-				Category: unsupErr.Reason,
-				Cause:    err,
-			}
-		}
-		return "", &ValidationError{
-			Code:    ErrCodeInvalidRule,
-			Field:   "violation_rule",
-			Message: err.Error(),
-			Cause:   err,
-		}
-	}
-
-	if hasSystemOne {
-		var s1Err error
-		if spec.SkipSystemOneBindingValidation {
-			contentEnv := SystemOneContentEnv()
-			_, s1Err = s1spec.Compile([]byte(spec.SystemOneRule), s1spec.CompileOptions{
-				Kind:        s1spec.Kind(KindJudgments),
-				Environment: &contentEnv,
-			})
-		} else {
-			_, s1Err = e.CompileSystemOne(ctx, spec.SystemOneRule)
-		}
-		if s1Err != nil {
-			if compErr, ok := s1spec.AsCompileError(s1Err); ok {
-				code := ErrCodeInvalidRule
-				if compErr.Category == s1spec.CategoryCapability {
-					code = ErrCodeNotYetSupported
-				}
-				return "", &ValidationError{
-					Code:     code,
-					Field:    "system_one_rule",
-					Path:     compErr.Path,
-					Message:  compErr.Message,
-					Category: string(compErr.Category),
-					Cause:    s1Err,
-				}
-			}
-			var unsupErr *ruleengine.UnsupportedDialectError
-			if errors.As(s1Err, &unsupErr) {
-				return "", &ValidationError{
-					Code:     ErrCodeUnsupportedDialect,
-					Field:    "system_one_rule",
-					Message:  unsupErr.Error(),
-					Category: unsupErr.Reason,
-					Cause:    s1Err,
-				}
-			}
-			return "", &ValidationError{
-				Code:    ErrCodeInvalidRule,
-				Field:   "system_one_rule",
-				Message: s1Err.Error(),
-				Cause:   s1Err,
-			}
-		}
-	}
-
 	return mode, nil
 }
 

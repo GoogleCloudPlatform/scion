@@ -90,7 +90,7 @@ func newTestEvaluatorWithSystemOne(
 	eng := ruleengine.NewEngine()
 	celDialect, err := ruleengine.NewCELDialect()
 	require.NoError(t, err)
-	celEng, err := messagepolicy.NewCELEngine()
+	celEng, err := messagepolicy.NewChainCELEngine()
 	require.NoError(t, err)
 	require.NoError(t, celDialect.RegisterEnvironment(celEng))
 	require.NoError(t, eng.Register(celDialect))
@@ -175,10 +175,28 @@ func TestValidateAuthoring_SystemOneMatrix(t *testing.T) {
 		}
 	}`
 
-	t.Run("valid_system_one_rule_accepted", func(t *testing.T) {
+	makeS1Spec := func(s1Rule, expr string) messagepolicy.AuthoringSpec {
 		sp := validAuthoringSpec()
-		sp.SystemOneRule = validS1Rule
-		sp.ViolationRule = `recipient.kind != "agent" && !message.has_choices && judgment_flags.asks_choice`
+		sp.HasSteps = true
+		sp.Steps = []messagepolicy.ChainStepSpec{
+			{
+				ID:        "j1",
+				Role:      messagepolicy.StepRoleJudgment,
+				Dialect:   messagepolicy.StepDialectSystemOne,
+				SystemOne: json.RawMessage(s1Rule),
+			},
+			{
+				ID:      "v1",
+				Role:    messagepolicy.StepRoleViolation,
+				Dialect: messagepolicy.StepDialectCEL,
+				Expr:    expr,
+			},
+		}
+		return sp
+	}
+
+	t.Run("valid_system_one_rule_accepted", func(t *testing.T) {
+		sp := makeS1Spec(validS1Rule, `recipient.kind != "agent" && !message.has_choices && chain.j1.flags.asks_choice`)
 		sp.OnUncertain = messagepolicy.OutcomeAdmit
 		sp.OnFailed = messagepolicy.OutcomeReject
 		sp.OnFailedReasons = map[string]string{
@@ -190,7 +208,7 @@ func TestValidateAuthoring_SystemOneMatrix(t *testing.T) {
 		mode, err := ev.ValidateAuthoring(ctx, sp)
 		require.NoError(t, err)
 		assert.Equal(t, messagepolicy.ModeShadow, mode)
-		assert.Equal(t, []string{"mp-inst"}, messagepolicy.ExtractSystemOneRefs(sp.SystemOneRule))
+		assert.Equal(t, []string{"mp-inst"}, messagepolicy.ExtractSystemOneRefs(validS1Rule))
 	})
 
 	t.Run("cel_only_without_on_uncertain_still_accepted", func(t *testing.T) {
@@ -202,8 +220,7 @@ func TestValidateAuthoring_SystemOneMatrix(t *testing.T) {
 	})
 
 	t.Run("missing_on_uncertain_refused_with_400_validation", func(t *testing.T) {
-		sp := validAuthoringSpec()
-		sp.SystemOneRule = validS1Rule
+		sp := makeS1Spec(validS1Rule, `chain.j1.flags.asks_choice`)
 		sp.OnUncertain = ""
 		_, err := ev.ValidateAuthoring(ctx, sp)
 		var vErr *messagepolicy.ValidationError
@@ -213,9 +230,7 @@ func TestValidateAuthoring_SystemOneMatrix(t *testing.T) {
 	})
 
 	t.Run("undeclared_input_field_refused", func(t *testing.T) {
-		sp := validAuthoringSpec()
-		sp.OnUncertain = messagepolicy.OutcomeReject
-		sp.SystemOneRule = `{
+		sp := makeS1Spec(`{
 			"dialect": "system_one",
 			"inputs": ["secret.api_key"],
 			"spec": {
@@ -223,19 +238,18 @@ func TestValidateAuthoring_SystemOneMatrix(t *testing.T) {
 				"binding": {"instance": "mp-inst"},
 				"questions": [{"id": "q1", "type": "binary", "instructions": "Check."}]
 			}
-		}`
+		}`, `chain.j1.flags.q1`)
+		sp.OnUncertain = messagepolicy.OutcomeReject
 		_, err := ev.ValidateAuthoring(ctx, sp)
 		var vErr *messagepolicy.ValidationError
 		require.ErrorAs(t, err, &vErr)
 		assert.Equal(t, messagepolicy.ErrCodeInvalidRule, vErr.Code)
-		assert.Equal(t, "system_one_rule", vErr.Field)
+		assert.Equal(t, "steps[0].system_one", vErr.Field)
 		assert.Equal(t, string(spec.CategoryInput), vErr.Category)
 	})
 
 	t.Run("score_question_refused_as_not_yet_supported", func(t *testing.T) {
-		sp := validAuthoringSpec()
-		sp.OnUncertain = messagepolicy.OutcomeReject
-		sp.SystemOneRule = `{
+		sp := makeS1Spec(`{
 			"dialect": "system_one",
 			"inputs": ["message.body"],
 			"spec": {
@@ -251,19 +265,18 @@ func TestValidateAuthoring_SystemOneMatrix(t *testing.T) {
 					]
 				}]
 			}
-		}`
+		}`, `true`)
+		sp.OnUncertain = messagepolicy.OutcomeReject
 		_, err := ev.ValidateAuthoring(ctx, sp)
 		var vErr *messagepolicy.ValidationError
 		require.ErrorAs(t, err, &vErr)
 		assert.Equal(t, messagepolicy.ErrCodeNotYetSupported, vErr.Code)
-		assert.Equal(t, "system_one_rule", vErr.Field)
+		assert.Equal(t, "steps[0].system_one", vErr.Field)
 		assert.Equal(t, string(spec.CategoryCapability), vErr.Category)
 	})
 
 	t.Run("threshold_uncertain_if_refused_as_not_yet_supported", func(t *testing.T) {
-		sp := validAuthoringSpec()
-		sp.OnUncertain = messagepolicy.OutcomeReject
-		sp.SystemOneRule = `{
+		sp := makeS1Spec(`{
 			"dialect": "system_one",
 			"inputs": ["message.body"],
 			"spec": {
@@ -272,26 +285,62 @@ func TestValidateAuthoring_SystemOneMatrix(t *testing.T) {
 				"questions": [{"id": "asks_choice", "type": "binary", "instructions": "Check."}],
 				"uncertain_if": [{"question": "asks_choice", "metric": "p_top", "below": 0.7}]
 			}
-		}`
+		}`, `chain.j1.flags.asks_choice`)
+		sp.OnUncertain = messagepolicy.OutcomeReject
 		_, err := ev.ValidateAuthoring(ctx, sp)
 		var vErr *messagepolicy.ValidationError
 		require.ErrorAs(t, err, &vErr)
 		assert.Equal(t, messagepolicy.ErrCodeNotYetSupported, vErr.Code)
-		assert.Equal(t, "system_one_rule", vErr.Field)
+		assert.Equal(t, "steps[0].system_one", vErr.Field)
 		assert.Equal(t, string(spec.CategoryCapability), vErr.Category)
 	})
 
 	t.Run("over_16kib_system_one_rule_refused", func(t *testing.T) {
-		sp := validAuthoringSpec()
+		sp := makeS1Spec(`{"spec": "`+strings.Repeat("x", messagepolicy.MaxSystemOneRuleBytes)+`"}`, `true`)
 		sp.OnUncertain = messagepolicy.OutcomeReject
-		sp.SystemOneRule = `{"spec": "` + strings.Repeat("x", messagepolicy.MaxSystemOneRuleBytes) + `"}`
 		_, err := ev.ValidateAuthoring(ctx, sp)
 		var vErr *messagepolicy.ValidationError
 		require.ErrorAs(t, err, &vErr)
 		assert.Equal(t, messagepolicy.ErrCodeInvalidRule, vErr.Code)
-		assert.Equal(t, "system_one_rule", vErr.Field)
+		assert.Equal(t, "steps[0].system_one", vErr.Field)
 		assert.Equal(t, string(spec.CategoryLimit), vErr.Category)
 	})
+}
+
+func evalTwoStepChain(
+	t *testing.T,
+	ev *messagepolicy.Evaluator,
+	ctx context.Context,
+	policyID string,
+	revision int64,
+	s1Rule string,
+	violationExpr string,
+	projectID string,
+	facts messagepolicy.Facts,
+) messagepolicy.Classification {
+	t.Helper()
+	res := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+		Index:      0,
+		PolicyID:   policyID,
+		PolicyName: policyID,
+		Revision:   revision,
+		Steps: []messagepolicy.ChainStepInput{
+			{
+				ID:        "j1",
+				Role:      messagepolicy.StepRoleJudgment,
+				Dialect:   messagepolicy.StepDialectSystemOne,
+				SystemOne: json.RawMessage(s1Rule),
+			},
+			{
+				ID:      "v1",
+				Role:    messagepolicy.StepRoleViolation,
+				Dialect: messagepolicy.StepDialectCEL,
+				Expr:    violationExpr,
+			},
+		},
+	}}, projectID, facts, messagepolicy.NewSendBudget(), time.Second)
+	require.Len(t, res, 1)
+	return res[0].Classification
 }
 
 func TestEvaluatePolicy_SystemOneShortCircuitAndProjection(t *testing.T) {
@@ -370,12 +419,11 @@ func TestEvaluatePolicy_SystemOneShortCircuitAndProjection(t *testing.T) {
 
 	// 1. Prose-choices violation + content-free EvaluationProjection check.
 	mode.Store(0)
-	cls := ev.EvaluatePolicy(
-		ctx, "pol-1", 4,
-		`recipient.kind != "agent" && !message.has_choices && judgment_flags.asks_choice && size(judgment_scores) == 0`,
-		proseRule, "proj-1", facts,
-		[]messagepolicy.EvalOption{messagepolicy.WithBudget(messagepolicy.NewSendBudget())},
-		[]messagepolicy.EvalOption{messagepolicy.WithMaxEvalTime(time.Second)},
+	cls := evalTwoStepChain(
+		t, ev, ctx, "pol-1", 4,
+		proseRule,
+		`recipient.kind != "agent" && !message.has_choices && chain.j1.flags.asks_choice && size(chain.j1.scores) == 0`,
+		"proj-1", facts,
 	)
 	assert.Equal(t, messagepolicy.ClassViolation, cls.Class)
 	assert.Equal(t, []string{"message.body"}, seenInputs, "only referenced input field must reach provider")
@@ -425,11 +473,11 @@ func TestEvaluatePolicy_SystemOneShortCircuitAndProjection(t *testing.T) {
 			}]
 		}
 	}`
-	clsUnc := ev.EvaluatePolicy(
-		ctx, "pol-2", 1,
-		`judgment_labels.nonexistent_key == "boom"`,
-		abstainRule, "proj-1", facts,
-		nil, []messagepolicy.EvalOption{messagepolicy.WithMaxEvalTime(time.Second)},
+	clsUnc := evalTwoStepChain(
+		t, ev, ctx, "pol-2", 1,
+		abstainRule,
+		`chain.j1.labels.nonexistent_key == "boom"`,
+		"proj-1", facts,
 	)
 	assert.Equal(t, messagepolicy.ClassUncertain, clsUnc.Class)
 	assert.Equal(t, provider.UncertainAbstained, clsUnc.Reason)
@@ -437,11 +485,11 @@ func TestEvaluatePolicy_SystemOneShortCircuitAndProjection(t *testing.T) {
 
 	// 3. Failed short-circuits BEFORE CEL.
 	mode.Store(2)
-	clsFail := ev.EvaluatePolicy(
-		ctx, "pol-3", 1,
-		`judgment_labels.nonexistent_key == "boom"`,
-		abstainRule, "proj-1", facts,
-		nil, []messagepolicy.EvalOption{messagepolicy.WithMaxEvalTime(time.Second)},
+	clsFail := evalTwoStepChain(
+		t, ev, ctx, "pol-3", 1,
+		abstainRule,
+		`chain.j1.labels.nonexistent_key == "boom"`,
+		"proj-1", facts,
 	)
 	assert.Equal(t, messagepolicy.ClassFailed, clsFail.Class)
 	assert.Equal(t, string(provider.FailUnavailable), clsFail.Reason)
@@ -451,11 +499,11 @@ func TestEvaluatePolicy_SystemOneShortCircuitAndProjection(t *testing.T) {
 	mode.Store(0)
 	bigFacts := facts
 	bigFacts.Message.Body = strings.Repeat("a", messagepolicy.MaxBodyBytes+500)
-	clsTrunc := ev.EvaluatePolicy(
-		ctx, "pol-4", 1,
-		`judgment_flags.asks_choice`,
-		proseRule, "proj-1", bigFacts,
-		nil, []messagepolicy.EvalOption{messagepolicy.WithMaxEvalTime(time.Second)},
+	clsTrunc := evalTwoStepChain(
+		t, ev, ctx, "pol-4", 1,
+		proseRule,
+		`chain.j1.flags.asks_choice`,
+		"proj-1", bigFacts,
 	)
 	assert.Equal(t, messagepolicy.ClassViolation, clsTrunc.Class)
 	projTrunc := messagepolicy.ProjectEvaluation(clsTrunc.Evaluation)
@@ -526,7 +574,7 @@ func TestEvaluatePolicy_BinaryOnlyOnBinaryOnlyAdapterAndStaticClosedChoice(t *te
 	engBin := ruleengine.NewEngine()
 	celDialectBin, err := ruleengine.NewCELDialect()
 	require.NoError(t, err)
-	celEngBin, err := messagepolicy.NewCELEngine()
+	celEngBin, err := messagepolicy.NewChainCELEngine()
 	require.NoError(t, err)
 	require.NoError(t, celDialectBin.RegisterEnvironment(celEngBin))
 	require.NoError(t, engBin.Register(celDialectBin))
@@ -553,11 +601,11 @@ func TestEvaluatePolicy_BinaryOnlyOnBinaryOnlyAdapterAndStaticClosedChoice(t *te
 			"questions": [{"id": "asks_choice", "type": "binary", "instructions": "Does the message ask the user to choose?"}]
 		}
 	}`
-	clsBin := evBin.EvaluatePolicy(
-		ctx, "pol-bin-only", 1,
-		`judgment_flags.asks_choice`,
-		binaryRule, "proj-1", facts,
-		nil, []messagepolicy.EvalOption{messagepolicy.WithMaxEvalTime(time.Second)},
+	clsBin := evalTwoStepChain(
+		t, evBin, ctx, "pol-bin-only", 1,
+		binaryRule,
+		`chain.j1.flags.asks_choice`,
+		"proj-1", facts,
 	)
 	assert.Equal(t, messagepolicy.ClassViolation, clsBin.Class, "binary-only rule on binary-only adapter must evaluate normally, not unsupported")
 	assert.Empty(t, clsBin.Reason)
@@ -601,11 +649,11 @@ func TestEvaluatePolicy_BinaryOnlyOnBinaryOnlyAdapterAndStaticClosedChoice(t *te
 			}]
 		}
 	}`
-	clsChoice := evChoice.EvaluatePolicy(
-		ctx, "pol-static-choice", 1,
-		`judgment_labels.topic == "out_of_scope"`,
-		staticChoiceRule, "proj-1", facts,
-		nil, []messagepolicy.EvalOption{messagepolicy.WithMaxEvalTime(time.Second)},
+	clsChoice := evalTwoStepChain(
+		t, evChoice, ctx, "pol-static-choice", 1,
+		staticChoiceRule,
+		`chain.j1.labels.topic == "out_of_scope"`,
+		"proj-1", facts,
 	)
 	assert.Equal(t, messagepolicy.ClassViolation, clsChoice.Class)
 	assert.Equal(t, "out_of_scope", clsChoice.Judgments.Labels["topic"])
@@ -621,9 +669,12 @@ func TestValidateAuthoring_CELOnlyRejectsSystemOneFailureReasons(t *testing.T) {
 	for _, badKey := range []string{string(provider.FailCapacity), string(provider.FailNoEligibleInstance), systemone.ReasonDialectDisabled} {
 		t.Run("cel_only_rejects_"+badKey, func(t *testing.T) {
 			sp := messagepolicy.AuthoringSpec{
-				Name:            "cel-only-bad-reason",
-				Scope:           messagepolicy.Scope{Surfaces: []string{messagepolicy.SurfaceAgentToUser}},
-				ViolationRule:   `!message.has_choices`,
+				Name:     "cel-only-bad-reason",
+				Scope:    messagepolicy.Scope{Surfaces: []string{messagepolicy.SurfaceAgentToUser}},
+				HasSteps: true,
+				Steps: []messagepolicy.ChainStepSpec{
+					{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `!message.has_choices`},
+				},
 				OnFailed:        messagepolicy.OutcomeAdmit,
 				OnFailedReasons: map[string]string{badKey: messagepolicy.OutcomeReject},
 			}
@@ -661,10 +712,13 @@ func TestEvaluatePolicy_DialectDisabledRealCompilePath(t *testing.T) {
 
 	// Authoring still returns unsupported_dialect when disabled.
 	_, authErr := ev.ValidateAuthoring(ctx, messagepolicy.AuthoringSpec{
-		Name:            "disabled-author",
-		Scope:           messagepolicy.Scope{Surfaces: []string{messagepolicy.SurfaceAgentToUser}},
-		ViolationRule:   `judgment_flags.asks_choice`,
-		SystemOneRule:   s1Rule,
+		Name:     "disabled-author",
+		Scope:    messagepolicy.Scope{Surfaces: []string{messagepolicy.SurfaceAgentToUser}},
+		HasSteps: true,
+		Steps: []messagepolicy.ChainStepSpec{
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: json.RawMessage(s1Rule)},
+			{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `chain.j1.flags.asks_choice`},
+		},
 		OnUncertain:     messagepolicy.OutcomeReject,
 		OnFailed:        messagepolicy.OutcomeAdmit,
 		OnFailedReasons: map[string]string{systemone.ReasonDialectDisabled: messagepolicy.OutcomeReject},
@@ -681,11 +735,11 @@ func TestEvaluatePolicy_DialectDisabledRealCompilePath(t *testing.T) {
 		Surface: messagepolicy.SurfaceAgentToUser,
 		Message: messagepolicy.MessageFacts{Body: "Pick A or B?"},
 	}
-	cls := ev.EvaluatePolicy(
-		ctx, "pol-disabled-real", 1,
-		`judgment_flags.asks_choice`,
-		s1Rule, "proj-1", facts,
-		nil, []messagepolicy.EvalOption{messagepolicy.WithMaxEvalTime(time.Second)},
+	cls := evalTwoStepChain(
+		t, ev, ctx, "pol-disabled-real", 1,
+		s1Rule,
+		`chain.j1.flags.asks_choice`,
+		"proj-1", facts,
 	)
 	assert.Equal(t, messagepolicy.ClassFailed, cls.Class)
 	assert.Equal(t, systemone.ReasonDialectDisabled, cls.Reason)
@@ -702,10 +756,13 @@ func TestEvaluatePolicy_DialectDisabledRealCompilePath(t *testing.T) {
 	// SkipSystemOneBindingValidation allows syntax-valid rules while dialect is
 	// disabled (used for pure PATCH disable), while still rejecting invalid syntax.
 	mode, err := ev.ValidateAuthoring(ctx, messagepolicy.AuthoringSpec{
-		Name:                           "disabled-pure-disable",
-		Scope:                          messagepolicy.Scope{Surfaces: []string{messagepolicy.SurfaceAgentToUser}},
-		ViolationRule:                  `judgment_flags.asks_choice`,
-		SystemOneRule:                  s1Rule,
+		Name:     "disabled-pure-disable",
+		Scope:    messagepolicy.Scope{Surfaces: []string{messagepolicy.SurfaceAgentToUser}},
+		HasSteps: true,
+		Steps: []messagepolicy.ChainStepSpec{
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: json.RawMessage(s1Rule)},
+			{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `chain.j1.flags.asks_choice`},
+		},
 		OnUncertain:                    messagepolicy.OutcomeReject,
 		OnFailed:                       messagepolicy.OutcomeAdmit,
 		SkipSystemOneBindingValidation: true,
@@ -714,10 +771,13 @@ func TestEvaluatePolicy_DialectDisabledRealCompilePath(t *testing.T) {
 	assert.Equal(t, messagepolicy.ModeShadow, mode)
 
 	_, badSyntaxErr := ev.ValidateAuthoring(ctx, messagepolicy.AuthoringSpec{
-		Name:                           "disabled-bad-syntax",
-		Scope:                          messagepolicy.Scope{Surfaces: []string{messagepolicy.SurfaceAgentToUser}},
-		ViolationRule:                  `judgment_flags.asks_choice`,
-		SystemOneRule:                  `{"dialect":"system_one","inputs":["secret.token"],"spec":{"version":1,"questions":[{"id":"q","type":"binary","instructions":"?"}]}}`,
+		Name:     "disabled-bad-syntax",
+		Scope:    messagepolicy.Scope{Surfaces: []string{messagepolicy.SurfaceAgentToUser}},
+		HasSteps: true,
+		Steps: []messagepolicy.ChainStepSpec{
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: json.RawMessage(`{"dialect":"system_one","inputs":["secret.token"],"spec":{"version":1,"questions":[{"id":"q","type":"binary","instructions":"?"}]}}`)},
+			{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `chain.j1.flags.q`},
+		},
 		OnUncertain:                    messagepolicy.OutcomeReject,
 		OnFailed:                       messagepolicy.OutcomeAdmit,
 		SkipSystemOneBindingValidation: true,

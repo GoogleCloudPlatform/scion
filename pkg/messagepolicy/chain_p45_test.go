@@ -118,9 +118,6 @@ func newP45ChainEvaluator(
 	eng := ruleengine.NewEngine()
 	celDialect, err := ruleengine.NewCELDialect()
 	require.NoError(t, err)
-	v1Eng, err := messagepolicy.NewCELEngine()
-	require.NoError(t, err)
-	require.NoError(t, celDialect.RegisterEnvironment(v1Eng))
 	v2Eng, err := messagepolicy.NewChainCELEngine()
 	require.NoError(t, err)
 	require.NoError(t, celDialect.RegisterEnvironment(v2Eng))
@@ -369,9 +366,6 @@ func TestVerdictMapping_Validation(t *testing.T) {
 	eng := ruleengine.NewEngine()
 	celDialect, err := ruleengine.NewCELDialect()
 	require.NoError(t, err)
-	v1Eng, err := messagepolicy.NewCELEngine()
-	require.NoError(t, err)
-	require.NoError(t, celDialect.RegisterEnvironment(v1Eng))
 	v2Eng, err := messagepolicy.NewChainCELEngine()
 	require.NoError(t, err)
 	require.NoError(t, celDialect.RegisterEnvironment(v2Eng))
@@ -736,7 +730,7 @@ func TestVerdictMapping_Precedence_And_StepPolicyRoles(t *testing.T) {
 	})
 }
 
-func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
+func TestJudgmentClass_ClassificationMatrix(t *testing.T) {
 	ctx := systemone.WithProjectID(context.Background(), "proj-1")
 	s1On := true
 	var nextRes provider.ModelResult
@@ -757,18 +751,14 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 		Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: "u1", Slug: "u1"},
 		Message:   messagepolicy.MessageFacts{Type: "message", Body: "hello"},
 	}
-	req := systemone.Request{
-		Input:     messagepolicy.BuildSystemOneInput(facts),
-		ProjectID: "proj-1",
-		RuleID:    "pol-diff",
-		Revision:  1,
-	}
 
 	cases := []struct {
-		name string
-		s1On bool
-		res  provider.ModelResult
-		err  error
+		name       string
+		s1On       bool
+		res        provider.ModelResult
+		err        error
+		wantClass  string
+		wantReason string
 	}{
 		{
 			name: "pass",
@@ -777,6 +767,7 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 				QuestionID: "asks_choice", Primitive: spec.PrimitiveBinary, Status: provider.AnswerStatusAnswered,
 				Bool: boolPtr(true), Distribution: map[string]float64{"true": 0.9, "false": 0.1},
 			}}},
+			wantClass: messagepolicy.ClassPass,
 		},
 		{
 			name: "uncertain_abstained",
@@ -784,14 +775,16 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 			res: provider.ModelResult{Answers: map[string]provider.Answer{"asks_choice": {
 				QuestionID: "asks_choice", Primitive: spec.PrimitiveBinary, Status: provider.AnswerStatusAbstained,
 			}}},
+			wantClass: messagepolicy.ClassUncertain,
 		},
 		{
-			name: "uncertain_tie",
+			name: "failed_binary_tie",
 			s1On: true,
 			res: provider.ModelResult{Answers: map[string]provider.Answer{"asks_choice": {
 				QuestionID: "asks_choice", Primitive: spec.PrimitiveBinary, Status: provider.AnswerStatusAnswered,
 				Bool: boolPtr(true), Distribution: map[string]float64{"true": 0.5, "false": 0.5},
 			}}},
+			wantClass: messagepolicy.ClassFailed,
 		},
 		{
 			name: "failed_provider_refused",
@@ -799,15 +792,21 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 			res: provider.ModelResult{Answers: map[string]provider.Answer{"asks_choice": {
 				QuestionID: "asks_choice", Primitive: spec.PrimitiveBinary, Status: provider.AnswerStatusRefused,
 			}}},
+			wantClass:  messagepolicy.ClassFailed,
+			wantReason: string(provider.FailProviderRefused),
 		},
 		{
-			name: "failed_unavailable",
-			s1On: true,
-			err:  &provider.ProviderError{Reason: provider.FailUnavailable, Message: "down"},
+			name:       "failed_unavailable",
+			s1On:       true,
+			err:        &provider.ProviderError{Reason: provider.FailUnavailable, Message: "down"},
+			wantClass:  messagepolicy.ClassFailed,
+			wantReason: string(provider.FailUnavailable),
 		},
 		{
-			name: "failed_dialect_disabled",
-			s1On: false,
+			name:       "failed_dialect_disabled",
+			s1On:       false,
+			wantClass:  messagepolicy.ClassFailed,
+			wantReason: systemone.ReasonDialectDisabled,
 		},
 	}
 
@@ -817,7 +816,6 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 			nextRes = tc.res
 			nextErr = tc.err
 
-			_, legacyCls := ev.EvaluateSystemOne(ctx, rawRule, req, messagepolicy.WithMaxEvalTime(time.Second))
 			chainRes := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
 				Index: 0, PolicyID: "pol-diff", PolicyName: "pol-diff", Revision: 1,
 				Steps: []messagepolicy.ChainStepInput{{
@@ -828,8 +826,10 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 			require.Len(t, chainRes, 1)
 			chainCls := chainRes[0].Classification
 
-			assert.Equal(t, legacyCls.Class, chainCls.Class, "class mismatch between legacy and chain judgment")
-			assert.Equal(t, legacyCls.Reason, chainCls.Reason, "reason mismatch between legacy and chain judgment")
+			assert.Equal(t, tc.wantClass, chainCls.Class)
+			if tc.wantReason != "" {
+				assert.Equal(t, tc.wantReason, chainCls.Reason)
+			}
 		})
 	}
 }
@@ -1106,14 +1106,6 @@ func TestCopyAdmission_ChainDigest_Golden(t *testing.T) {
 	dMod, err := messagepolicy.ComputeChainDigest(stepsModified, "Blocked", "Fix it")
 	require.NoError(t, err)
 	assert.NotEqual(t, d1, dMod)
-
-	// Legacy digest stability.
-	dLeg1, err := messagepolicy.ComputeLegacyChainDigest(`message.body.contains("x")`, "", "No x", "")
-	require.NoError(t, err)
-	dLeg2, err := messagepolicy.ComputeLegacyChainDigest(`message.body.contains("x")`, "", "No x", "")
-	require.NoError(t, err)
-	assert.Equal(t, dLeg1, dLeg2)
-	assert.NotEqual(t, d1, dLeg1)
 }
 
 func TestSyntheticDialect_NotAdmittedForGate_OrTriggers(t *testing.T) {
