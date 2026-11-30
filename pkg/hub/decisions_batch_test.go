@@ -1252,28 +1252,47 @@ func TestDecisionSetAnswer_Comment_NoCommentGoldenEquality(t *testing.T) {
 	}
 }
 
-func TestDecisionSetAnswer_Comment_Validation400BeforeStateRead(t *testing.T) {
+func TestDecisionSetAnswer_Comment_Validation400AfterAuth(t *testing.T) {
 	f := newDecisionsFixture(t)
+	ctx := context.Background()
 	setDecisionsExperiment(t, f.srv, true)
+
+	promptMsg, promptRes := f.topicPrompt(t, `[
+		{"id":"val-a","question":"Pick A?","choices":["yes","no"]},
+		{"id":"val-b","question":"Pick B?","choices":["yes","no"]}
+	]`, false)
+	require.Len(t, promptRes.Decisions, 2)
+	r0, r1 := promptRes.Decisions[0].RowID, promptRes.Decisions[1].RowID
 
 	badCases := []struct {
 		name    string
 		comment string
 		code    string
 	}{
-		{name: "newline", comment: "line1\nline2", code: "invalid"},
-		{name: "tab", comment: "col1\tcol2", code: "invalid"},
-		{name: "bidi", comment: "hello \u202e world", code: "invalid"},
-		{name: "too_long", comment: strings.Repeat("x", messages.MaxDecisionCommentLen+1), code: "too_long"},
+		{name: "too_long", comment: strings.Repeat("é", messages.MaxDecisionCommentLen+1), code: messages.DecisionErrTooLong},
+		{name: "newline", comment: "line1\nline2", code: messages.DecisionErrInvalid},
+		{name: "tab", comment: "col1\tcol2", code: messages.DecisionErrInvalid},
+		{name: "control_nul", comment: "hi\x00there", code: messages.DecisionErrInvalid},
+		{name: "bidi", comment: "hello \u202e world", code: messages.DecisionErrInvalid},
 	}
 
+	// Authorize-before-read: a nonexistent prompt returns 404 before body decode/validation.
+	rrMissing := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+api.NewUUID()+"/answers", map[string]interface{}{
+		"comment": badCases[0].comment,
+		"answers": []map[string]interface{}{
+			{"decision_row_id": r0, "choice_id": "1"},
+			{"decision_row_id": r1, "choice_id": "2"},
+		},
+	})
+	require.Equal(t, http.StatusNotFound, rrMissing.Code, rrMissing.Body.String())
+
 	for _, tc := range badCases {
-		t.Run(tc.name, func(t *testing.T) {
-			// Non-existent prompt ID: 400 validation_error proves comment is validated before any state read.
-			rr := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/nonexistent-msg/answers", map[string]interface{}{
+		t.Run(tc.name+"/real-prompt-nothing-recorded", func(t *testing.T) {
+			rr := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+promptMsg.ID+"/answers", map[string]interface{}{
 				"comment": tc.comment,
 				"answers": []map[string]interface{}{
-					{"decision_row_id": "row-1", "choice_id": "1"},
+					{"decision_row_id": r0, "choice_id": "1"},
+					{"decision_row_id": r1, "choice_id": "2"},
 				},
 			})
 			require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
@@ -1288,6 +1307,13 @@ func TestDecisionSetAnswer_Comment_Validation400BeforeStateRead(t *testing.T) {
 			assert.Equal(t, "comment", errResp.Error.Details["field"])
 			assert.Equal(t, tc.code, errResp.Error.Details["code"])
 		})
+	}
+
+	for _, id := range []string{r0, r1} {
+		d, err := f.srv.store.GetDecision(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.DecisionStatusPending, d.Status)
+		assert.Empty(t, d.Answers)
 	}
 }
 
@@ -1355,6 +1381,19 @@ func TestDecisionSetAnswer_Comment_DeliveredStoredViewAndReplay(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, wantComment, setView.Comment)
 
+	// Made tab decision log entries carry both batchId (drives the "set comment" tag)
+	// and comment on every row of the set, and match case-insensitive comment search.
+	madeRR := doRequestAsUser(t, f.srv, f.bob, http.MethodGet,
+		"/api/v1/projects/"+f.project.ID+"/decisions?tab=made&q=CANARY", nil)
+	require.Equal(t, http.StatusOK, madeRR.Code, madeRR.Body.String())
+	var madeOut ProjectMadeDecisionsResponse
+	require.NoError(t, json.Unmarshal(madeRR.Body.Bytes(), &madeOut))
+	require.Len(t, madeOut.Entries, 2)
+	for _, entry := range madeOut.Entries {
+		assert.Equal(t, out.BatchID, entry.BatchID)
+		assert.Equal(t, wantComment, entry.Comment)
+	}
+
 	// Held-message redrive enrichment preserves set comment line and decision_comment metadata.
 	sm := &messages.StructuredMessage{
 		Metadata: map[string]string{messages.MetadataDecisionComment: "forged-by-client"},
@@ -1379,6 +1418,53 @@ func TestDecisionSetAnswer_Comment_DeliveredStoredViewAndReplay(t *testing.T) {
 	require.NoError(t, json.Unmarshal(repSame.Body.Bytes(), &repOut))
 	assert.True(t, repOut.Replayed)
 	assert.Equal(t, out.BatchID, repOut.BatchID)
+
+	// Replay with same key + original RAW untrimmed comment -> 200 replayed
+	// (pins normalization before idempotency replay comparison).
+	repRaw := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+promptMsg.ID+"/answers", map[string]interface{}{
+		"idempotency_key": "set-cmt-idem-1",
+		"comment":         rawComment,
+		"answers": []map[string]interface{}{
+			{"decision_row_id": r0, "choice_id": messages.ChoiceIDOther, "other_text": "europe-west4"},
+			{"decision_row_id": r1, "choice_id": "2"},
+		},
+	})
+	if assert.Equal(t, http.StatusOK, repRaw.Code, "raw untrimmed comment replay: %s", repRaw.Body.String()) {
+		var repRawOut DecisionSetAnswerResponse
+		require.NoError(t, json.Unmarshal(repRaw.Body.Bytes(), &repRawOut))
+		assert.True(t, repRawOut.Replayed)
+		assert.Equal(t, out.BatchID, repRawOut.BatchID)
+		assert.Equal(t, out.ResponseMessageID, repRawOut.ResponseMessageID)
+	}
+
+	// Replay with same key + invalid comment -> 400 validation_error (field=comment),
+	// not 422 idempotency_mismatch (pins comment validation before idempotency replay).
+	repBad := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+promptMsg.ID+"/answers", map[string]interface{}{
+		"idempotency_key": "set-cmt-idem-1",
+		"comment":         "hi\nthere",
+		"answers": []map[string]interface{}{
+			{"decision_row_id": r0, "choice_id": messages.ChoiceIDOther, "other_text": "europe-west4"},
+			{"decision_row_id": r1, "choice_id": "2"},
+		},
+	})
+	if assert.Equal(t, http.StatusBadRequest, repBad.Code, "invalid comment replay: %s", repBad.Body.String()) {
+		var badErr struct {
+			Error struct {
+				Code    string                 `json:"code"`
+				Details map[string]interface{} `json:"details"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(repBad.Body.Bytes(), &badErr))
+		assert.Equal(t, ErrCodeValidationError, badErr.Error.Code)
+		assert.Equal(t, "comment", badErr.Error.Details["field"])
+		assert.Equal(t, messages.DecisionErrInvalid, badErr.Error.Details["code"])
+	}
+	for _, id := range []string{r0, r1} {
+		dAfterBad, gerr := f.srv.store.GetDecision(context.Background(), id)
+		require.NoError(t, gerr)
+		assert.Len(t, dAfterBad.Answers, 1)
+		assert.Equal(t, wantComment, dAfterBad.EffectiveAnswer().Comment)
+	}
 
 	// Replay with same key + different comment returns 422 idempotency_mismatch.
 	repDiff := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+promptMsg.ID+"/answers", map[string]interface{}{
@@ -1413,7 +1499,7 @@ func TestDecisionSetAnswer_Comment_AllConfirmDeliveryAndAuth(t *testing.T) {
 		{"id":"conf-a","question":"Region?","choices":["us-central1","europe-west1"]},
 		{"id":"conf-b","question":"Notify?","choices":["Yes","No"]}
 	]`, false)
-	reply := f.storeUserReply(t, f.bob, f.topicID, "", "slack", "us-central1 and no")
+	reply := f.storeUserReply(t, f.bob, promptMsg.ThreadID, promptMsg.ConversationID, "slack", "us-central1 and no")
 	recRR := f.agentDecisionReq(t, f.agent, http.MethodPost, "/api/v1/agent/decisions/interpreted", RecordInterpretedRequest{
 		SourceMessageID: reply.ID,
 		Answers: []InterpretedAnswerInput{
@@ -1456,7 +1542,7 @@ func TestDecisionSetAnswer_Comment_AllConfirmDeliveryAndAuth(t *testing.T) {
 		{"id":"conf-deny-a","question":"Region?","choices":["us-central1","europe-west1"]},
 		{"id":"conf-deny-b","question":"Notify?","choices":["Yes","No"]}
 	]`, false)
-	reply2 := f.storeUserReply(t, f.bob, f.topicID, "", "slack", "us-central1 and no")
+	reply2 := f.storeUserReply(t, f.bob, promptMsg2.ThreadID, promptMsg2.ConversationID, "slack", "us-central1 and no")
 	recRR2 := f.agentDecisionReq(t, f.agent, http.MethodPost, "/api/v1/agent/decisions/interpreted", RecordInterpretedRequest{
 		SourceMessageID: reply2.ID,
 		Answers: []InterpretedAnswerInput{
