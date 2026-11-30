@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
+	"github.com/GoogleCloudPlatform/scion/pkg/plugin"
 	"github.com/GoogleCloudPlatform/scion/pkg/plugin/grpcbroker"
 	hubstore "github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -450,7 +451,8 @@ func TestChatApp_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		t.Fatalf("Publish(a2a observer DM): %v", err)
 	}
 
-	// 6. Unlinked-space thread ref is refused by link-prefix check (posts unthreaded).
+	// 6. Unlinked-space thread ref is refused (not delivered to unrelated linked spaces,
+	//    and resolveChatAppThreadID also rejects the mismatched space prefix).
 	if err := broker.Publish(ctx, "scion.project.project-abc.user.hub-user-1.messages", &messages.StructuredMessage{
 		Version:     messages.Version,
 		Sender:      "agent:coder",
@@ -468,8 +470,8 @@ func TestChatApp_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		t.Fatalf("Publish(unlinked space thread ref): %v", err)
 	}
 
-	if len(fm.messages) != 5 {
-		t.Fatalf("expected 5 relayed messages, got %d", len(fm.messages))
+	if len(fm.messages) != 4 {
+		t.Fatalf("expected 4 relayed messages (unlinked-space thread ref dropped), got %d", len(fm.messages))
 	}
 	if fm.messages[0].SpaceID != "spaces/AAQAx" || fm.messages[0].ThreadID != "spaces/AAQAx/threads/t-existing" {
 		t.Errorf("msg 0 = (%q, %q), want (spaces/AAQAx, spaces/AAQAx/threads/t-existing)", fm.messages[0].SpaceID, fm.messages[0].ThreadID)
@@ -483,7 +485,11 @@ func TestChatApp_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 	if fm.messages[3].SpaceID != "spaces/AAQAx" || fm.messages[3].Card == nil {
 		t.Errorf("msg 3 (a2a observer) expected card in spaces/AAQAx, got %+v", fm.messages[3])
 	}
-	if fm.messages[4].SpaceID != "spaces/AAQAx" || fm.messages[4].ThreadID != "" {
-		t.Errorf("msg 4 (unlinked space ref) = (%q, %q), want unthreaded (spaces/AAQAx, \"\")", fm.messages[4].SpaceID, fm.messages[4].ThreadID)
+	if got := resolveChatAppThreadID(plugin.ConversationTarget{
+		Surface:     "gchat",
+		ExternalRef: "spaces/OTHER_UNLINKED/threads/t-foreign",
+		Kind:        "group",
+	}, "spaces/AAQAx"); got != "" {
+		t.Errorf("resolveChatAppThreadID(mismatched space) = %q, want empty", got)
 	}
 }

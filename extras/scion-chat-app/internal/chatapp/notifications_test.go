@@ -973,11 +973,12 @@ func TestHandleUserMessage_ThreadConversationRelayed(t *testing.T) {
 				RecipientID:    "spaces/AAQAx/threads/t-group-3",
 				Msg:            "Hub-populated thread recipient message.",
 				Type:           messages.TypeInstruction,
-				ThreadID:       "spaces/AAQAx/threads/t-group-3",
 				ConversationID: "conv-gchat-3",
 				Conversation: &messages.Conversation{
-					Surface: "native",
-					Kind:    "group",
+					Surface:     "gchat",
+					Kind:        "group",
+					ExternalRef: "spaces/AAQAx/threads/t-group-3",
+					ParentRef:   "spaces/AAQAx",
 				},
 			},
 			wantSpaces:   []string{"spaces/AAQAx"},
@@ -1012,7 +1013,6 @@ func TestHandleUserMessage_ThreadConversationRelayed(t *testing.T) {
 				RecipientID:    "",
 				Msg:            decisionBody,
 				Type:           messages.TypeDecisionPrompt,
-				ThreadID:       "deploy-topic",
 				ConversationID: "conv-topic-1",
 				Conversation: &messages.Conversation{
 					Surface: "native",
@@ -1020,7 +1020,7 @@ func TestHandleUserMessage_ThreadConversationRelayed(t *testing.T) {
 				},
 			},
 			wantSpaces:    []string{"spaces/AAQAx", "spaces/BBQBz"},
-			wantThreadKey: "deploy-topic",
+			wantThreadKey: "conv-topic-1",
 		},
 		{
 			name:  "thread for unlinked space is not delivered to other linked spaces",

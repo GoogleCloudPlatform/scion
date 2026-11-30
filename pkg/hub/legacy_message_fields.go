@@ -333,7 +333,7 @@ func (s *Server) validateAndBindBrokerInboundSurface(
 			}
 		}
 	}
-	if expectedSurface, mapErr := messaging.ChannelToSurfaceStrict(spokeChannel); mapErr == nil && expectedSurface != "" && expectedSurface != "native" {
+	if expectedSurface, mapErr := s.channelToSurfaceStrict(spokeChannel); mapErr == nil && expectedSurface != "" && expectedSurface != "native" {
 		if surface != expectedSurface {
 			writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
 				fmt.Sprintf("surface %q does not match authenticated plugin surface %q", surface, expectedSurface),
@@ -341,7 +341,7 @@ func (s *Server) validateAndBindBrokerInboundSurface(
 			return "", false
 		}
 		if bodyChannel != "" && bodyChannel != spokeChannel {
-			bodySurf, bodyErr := messaging.ChannelToSurfaceStrict(bodyChannel)
+			bodySurf, bodyErr := s.channelToSurfaceStrict(bodyChannel)
 			if bodyErr != nil || bodySurf != expectedSurface {
 				writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
 					fmt.Sprintf("message.channel %q does not match authenticated plugin channel %q", bodyChannel, spokeChannel),
@@ -425,10 +425,10 @@ func (s *Server) registeredGChatSpokeChannel() string {
 		if isGChatSpokeIdentifier(rk) || isGChatSpokeIdentifier(ch.Name) {
 			return rk
 		}
-		if surf, err := messaging.ChannelToSurfaceStrict(rk); err == nil && surf == "gchat" {
+		if surf, err := s.channelToSurfaceStrict(rk); err == nil && surf == "gchat" {
 			return rk
 		}
-		if surf, err := messaging.ChannelToSurfaceStrict(ch.Name); err == nil && surf == "gchat" {
+		if surf, err := s.channelToSurfaceStrict(ch.Name); err == nil && surf == "gchat" {
 			return rk
 		}
 	}

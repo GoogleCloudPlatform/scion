@@ -60,19 +60,13 @@ func TestPluginDeclaredSurface_CustomNamedInstanceBindsToDeclaredSurface(t *test
 		eventbus.NamedEventBus{Name: "slack-eu", Surface: "slack", Bus: nullSpokeEventBus{}},
 	)
 
-	// Outbound thread send on custom-named channel "slack-eu".
+	// Inbound Phase 5 resolution on custom-named channel "slack-eu" creates
+	// the conversation on the declared "slack" surface (not "native").
 	const threadID = "C999:1700000000.000200"
-	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
-		Recipient: "user:" + user.Email,
-		Msg:       "outbound to custom-named slack-eu thread",
-		ThreadID:  threadID,
-		Channel:   "slack-eu",
-	})
-	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
-	var body map[string]interface{}
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
-	outboundConvID, _ := body["conversation_id"].(string)
-	require.NotEmpty(t, outboundConvID)
+	inbound, err := srv.resolvePhase5Conversation(context.Background(), threadID, project.ID, user.ID, agent.ID, "slack-eu")
+	require.NoError(t, err)
+	require.NotNil(t, inbound)
+	assert.Equal(t, "slack", inbound.Surface)
 
 	// No native conversation was created.
 	extRef, err := messaging.ThreadConversationExternalRef(project.ID, threadID)
@@ -83,15 +77,19 @@ func TestPluginDeclaredSurface_CustomNamedInstanceBindsToDeclaredSurface(t *test
 	// The conversation was created on the declared "slack" surface.
 	slackConv, err := s.GetConversationByExternalRef(context.Background(), "slack", extRef)
 	require.NoError(t, err)
-	assert.Equal(t, outboundConvID, slackConv.ID)
+	assert.Equal(t, inbound.ConversationID, slackConv.ID)
 	assert.Equal(t, "slack", slackConv.Surface)
 
-	// Inbound Phase 5 resolution on "slack-eu" reuses the exact same "slack" conversation.
-	inbound, err := srv.resolvePhase5Conversation(context.Background(), threadID, project.ID, user.ID, agent.ID, "slack-eu")
-	require.NoError(t, err)
-	require.NotNil(t, inbound)
-	assert.Equal(t, outboundConvID, inbound.ConversationID)
-	assert.Equal(t, "slack", inbound.Surface)
+	// Outbound reply addressed via conversation_ref reuses the exact same "slack" conversation.
+	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+		Msg:             "outbound to custom-named slack-eu thread",
+		ConversationRef: "conv:" + slackConv.ID,
+	})
+	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+	var body map[string]interface{}
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	outboundConvID, _ := body["conversation_id"].(string)
+	assert.Equal(t, slackConv.ID, outboundConvID)
 
 	// Read-switch endpoint resolves the thread on the declared "slack" surface.
 	readRec := doRequest(t, srv, http.MethodGet, "/api/v1/agents/"+agent.ID+"/messages?channel=slack-eu&thread_id="+threadID, nil)
