@@ -231,6 +231,7 @@ func TestRedactDSN(t *testing.T) {
 	}{
 		{"postgres://scion:mySuperSecret@db.example.com:5432/scion?sslmode=require", "mySuperSecret"},
 		{"notpostgres://scion:mySuperSecret@bad host:5432/scion", "mySuperSecret"},
+		{"scion:hunter2@db.example.com:5432/scion", "hunter2"},
 		{"host=db.example.com user=scion password=kvSecretPassword dbname=scion", "kvSecretPassword"},
 		{"host=db.example.com password='quoted secret' dbname=scion", "quoted secret"},
 	}

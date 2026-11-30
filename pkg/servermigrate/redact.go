@@ -25,8 +25,9 @@ import (
 )
 
 var (
-	urlPassRe = regexp.MustCompile(`(://[^/\s:@]+):[^/\s@]+@`)
-	kvPassRe  = regexp.MustCompile(`(?i)(\bpassword\s*=\s*)('(?:\\.|[^'])*'|"(?:\\.|[^"])*"|\S+)`)
+	urlPassRe        = regexp.MustCompile(`(://[^/\s:@]*):[^/\s@]+@`)
+	schemelessPassRe = regexp.MustCompile(`(^|[\s/])([^/\s:@]*):[^/\s@]+@`)
+	kvPassRe         = regexp.MustCompile(`(?i)(\bpassword\s*=\s*)('(?:\\.|[^'])*'|"(?:\\.|[^"])*"|\S+)`)
 )
 
 // RedactError sanitizes an error returned by the migration orchestrator so no
@@ -105,8 +106,8 @@ func (e *redactedPgError) Unwrap() error {
 }
 
 // RedactDSN returns raw with any embedded password replaced by "<redacted>".
-// It handles both URL-style DSNs (including malformed URLs) and libpq
-// keyword/value DSNs.
+// It handles URL-style DSNs (including malformed URLs), schemeless user:pass@
+// strings, and libpq keyword/value DSNs.
 func RedactDSN(raw string) string {
 	if raw == "" {
 		return ""
@@ -114,12 +115,12 @@ func RedactDSN(raw string) string {
 	if strings.Contains(raw, "://") {
 		if u, err := url.Parse(raw); err == nil && u.User != nil {
 			if _, hasPass := u.User.Password(); hasPass {
-				u.User = url.UserPassword(u.User.Username(), "REDACTED")
-				return strings.Replace(u.String(), ":REDACTED@", ":<redacted>@", 1)
+				return strings.Replace(u.Redacted(), ":xxxxx@", ":<redacted>@", 1)
 			}
 			return raw
 		}
 		return urlPassRe.ReplaceAllString(raw, "$1:<redacted>@")
 	}
-	return kvPassRe.ReplaceAllString(raw, "$1<redacted>")
+	out := kvPassRe.ReplaceAllString(raw, "$1<redacted>")
+	return schemelessPassRe.ReplaceAllString(out, "$1$2:<redacted>@")
 }
