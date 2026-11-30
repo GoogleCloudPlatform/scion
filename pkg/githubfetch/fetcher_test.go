@@ -40,8 +40,7 @@ func TestGitHubFetcherAdapter_ThroughRegistryAndInterface(t *testing.T) {
 	fileBytes := []byte("name: demo\n")
 	fileBlobSHA := gitBlobSHA(fileBytes)
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/templates/git/matching-refs/heads/feat":
 			w.Header().Set("Content-Type", "application/json")
