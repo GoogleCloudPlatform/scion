@@ -207,21 +207,37 @@ func attachEvalTestHarness(t *testing.T, srv *Server, s store.Store, handler htt
 
 	if handler == nil {
 		handler = func(w http.ResponseWriter, r *http.Request) {
+			var wireReq struct {
+				Questions []struct {
+					ID   string `json:"id"`
+					Type string `json:"type"`
+				} `json:"questions"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&wireReq)
+			answers := make(map[string]any, len(wireReq.Questions))
+			for _, q := range wireReq.Questions {
+				switch q.ID {
+				case "category":
+					answers[q.ID] = map[string]any{
+						"type":          "choice",
+						"choice":        "auth",
+						"confidence":    0.87,
+						"probabilities": map[string]float64{"auth": 0.87, "billing": 0.09, "other": 0.04},
+					}
+				default:
+					answers[q.ID] = map[string]any{"type": "noul", "noul": 0.91}
+				}
+			}
+			if len(answers) == 0 {
+				answers["is_urgent"] = map[string]any{"type": "noul", "noul": 0.91}
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-TypeSafe-Request-Id", "req_synthetic_provider_9999")
-			_, _ = w.Write([]byte(`{
-			  "model": "jev-1.14.0",
-			  "answers": {
-			    "is_urgent": {"type": "noul", "noul": 0.91},
-			    "category": {
-			      "type": "choice",
-			      "choice": "auth",
-			      "confidence": 0.87,
-			      "probabilities": {"auth": 0.87, "billing": 0.09, "other": 0.04}
-			    }
-			  },
-			  "usage": {"input_tokens": 25, "output_tokens": 5}
-			}`))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model":   "jev-1.14.0",
+				"answers": answers,
+				"usage":   map[string]any{"input_tokens": 25, "output_tokens": 5},
+			})
 		}
 	}
 
@@ -229,7 +245,10 @@ func attachEvalTestHarness(t *testing.T, srv *Server, s store.Store, handler htt
 		h.providerCalls.Add(1)
 		handler(w, r)
 	}))
-	t.Cleanup(h.tlsSrv.Close)
+	t.Cleanup(func() {
+		h.tlsSrv.CloseClientConnections()
+		h.tlsSrv.Close()
+	})
 
 	srv.SetSystemOneRuntimeOptionsForTesting(t,
 		systemoneruntime.WithEgressOptionsForTesting(
@@ -1030,34 +1049,8 @@ func TestProjectSystemOneEvaluate_TwoProjectIsolation(t *testing.T) {
 // endpoint, location, or secret names/values (design §§4.4, 6, 12).
 func TestProjectSystemOneEvaluate_ResponseExcludesAuthAndSecrets(t *testing.T) {
 	h := newEvalTestHarness(t, nil)
-	ctx := context.Background()
 
-	// Seed a hub-scoped named secret ref to verify neither its name nor value leaks.
-	const (
-		sentinelSecretName  = "hub_sentinel_eval_secret_ref"
-		sentinelSecretValue = "sk-SENTINEL-HUB-SECRET-VALUE-9988"
-	)
-	_, _, err := h.secrets.Set(ctx, &secret.SetSecretInput{
-		Name:       sentinelSecretName,
-		Value:      sentinelSecretValue,
-		SecretType: store.SecretTypeEnvironment,
-		Target:     sentinelSecretName,
-		Scope:      store.ScopeHub,
-		ScopeID:    h.srv.hubID,
-		CreatedBy:  h.member.ID,
-		UpdatedBy:  h.member.ID,
-	})
-	require.NoError(t, err)
-	h.srv.mu.Lock()
-	h.srv.systemOneExtraSecretNames = map[string][]string{"typesafe": {sentinelSecretName}}
-	h.srv.systemOneExtraSecretNamesSnapshotted = true
-	h.srv.rebuildSystemOneRuntimeLocked()
-	h.srv.mu.Unlock()
-
-	h.seedHubInstance(t, "inst-secret-check", map[string]string{
-		"secret_scope": "hub",
-		"secret_name":  sentinelSecretName,
-	})
+	inst := h.seedHubInstance(t, "inst-secret-check", nil)
 	h.configureProjectEval(t, h.project, SystemOneEvaluationModeUsersAndAgents,
 		[]string{"inst-secret-check"}, []string{"inst-secret-check"}, "inst-secret-check")
 
@@ -1080,8 +1073,8 @@ func TestProjectSystemOneEvaluate_ResponseExcludesAuthAndSecrets(t *testing.T) {
 		`"service_account_email"`,
 		`"quota_project"`,
 		"req_synthetic_provider_9999",
-		sentinelSecretName,
-		sentinelSecretValue,
+		inst.Auth.SecretName,
+		"sk-synthetic-inst-secret-check",
 		h.tlsSrv.URL,
 	} {
 		assert.NotContains(t, rawBody, forbidden, "response must not expose %q", forbidden)
@@ -1202,13 +1195,18 @@ func TestProjectSystemOneEvaluate_GateCapacityUnaffected(t *testing.T) {
 // reason=canceled, and starts no retry (design §§4.5, 12).
 func TestProjectSystemOneEvaluate_CancellationNoRetry(t *testing.T) {
 	inFlight := make(chan struct{})
+	stopHandler := make(chan struct{})
+	t.Cleanup(func() { close(stopHandler) })
 	h := newEvalTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-inFlight:
 		default:
 			close(inFlight)
 		}
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+		case <-stopHandler:
+		}
 	})
 	h.seedHubInstance(t, "inst-cancel", nil)
 	h.configureProjectEval(t, h.project, SystemOneEvaluationModeUsersAndAgents,
