@@ -36,7 +36,8 @@ import (
 // only through its own hub-issued token), an unknown email is refused, and
 // the user must be active. Every refusal is 403, except a store fault (500)
 // and a sender without the "user:" prefix (400). The caller logs the
-// refusal; no store write happens here.
+// refusal (a store lookup failure is logged here with the underlying error);
+// no store write happens here.
 func (s *Server) resolveBrokerInboundSender(ctx context.Context, sender string) (*AuthenticatedUser, *apiError) {
 	if !strings.HasPrefix(sender, "user:") {
 		return nil, &apiError{status: http.StatusBadRequest, code: ErrCodeValidationError,
@@ -52,6 +53,10 @@ func (s *Server) resolveBrokerInboundSender(ctx context.Context, sender string) 
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
 				message: "sender identity could not be resolved", details: map[string]interface{}{"sender": sender}}
+		}
+		if s.messageLog != nil {
+			s.messageLog.Error("broker inbound sender lookup failed",
+				"sender", sender, "error", err)
 		}
 		return nil, &apiError{status: http.StatusInternalServerError, code: ErrCodeInternalError,
 			message: "internal error resolving sender identity"}
