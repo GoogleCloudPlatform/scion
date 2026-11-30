@@ -5103,6 +5103,7 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 		return fmt.Errorf("failed to configure git credential helper: %w", err)
 	}
 	usePathCmd := exec.Command(gitPath, "config", "--file", gitconfigPath, "--replace-all", "credential."+scope+".useHttpPath", "true")
+	usePathCmd.Env = rootexec.Env()
 	setupGitCmd(usePathCmd)
 	if err := procreap.RunManaged(usePathCmd); err != nil {
 		return fmt.Errorf("failed to configure git credential useHttpPath: %w", err)
