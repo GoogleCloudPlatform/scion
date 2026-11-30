@@ -24,23 +24,27 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// setNoNewPrivs sets PR_SET_NO_NEW_PRIVS=1 on Linux so the exec'd child cannot
-// gain privileges via setuid/setgid binaries or file capabilities.
-func setNoNewPrivs() error {
-	return unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+// rawSetRLimitASAndExecve sets PR_SET_NO_NEW_PRIVS=1 via SYS_PRCTL, applies
+// RLIMIT_AS via SYS_PRLIMIT64, and immediately invokes SYS_EXECVE using raw
+// syscalls and pre-allocated C-string pointers. Because PR_SET_NO_NEW_PRIVS is
+// a per-thread attribute on Linux, invoking SYS_PRCTL inside the same
+// //go:nosplit raw-syscall sequence (with the caller already holding
+// runtime.LockOSThread) ensures PR_SET_NO_NEW_PRIVS and SYS_EXECVE execute on
+// the same OS thread without any scheduler preemption or entersyscall/exitsyscall
+// transition in between.
+//
+// Fails closed: if SYS_PRCTL returns a non-zero errno, neither SYS_PRLIMIT64
+// nor SYS_EXECVE is invoked; if SYS_PRLIMIT64 returns a non-zero errno,
+// SYS_EXECVE is not invoked.
+func rawSetRLimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) error {
+	return rawSetNoNewPrivsRLimitASAndExecve(1, lim, argv0, argv, envv)
 }
 
-// rawSetRLimitASAndExecve applies RLIMIT_AS via SYS_PRLIMIT64 and immediately
-// invokes SYS_EXECVE using raw syscalls and pre-allocated C-string pointers.
-// Neither call enters Go's entersyscall/exitsyscall scheduler path or allocates
-// on the Go heap, and rawPrlimitASAndExecve is //go:nosplit so async preemption
-// cannot preempt this goroutine between lowering RLIMIT_AS and replacing the
-// process image.
-//
-// Fails closed: if SYS_PRLIMIT64 returns a non-zero errno, SYS_EXECVE is not
-// invoked.
-func rawSetRLimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) error {
-	prlimitErr, execErr := rawPrlimitASAndExecve(lim, argv0, argv, envv)
+func rawSetNoNewPrivsRLimitASAndExecve(noNewPrivsVal uintptr, lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) error {
+	prctlErr, prlimitErr, execErr := rawPrlimitASAndExecve(noNewPrivsVal, lim, argv0, argv, envv)
+	if prctlErr != 0 {
+		return fmt.Errorf("normalize-exec: set PR_SET_NO_NEW_PRIVS: %w", prctlErr)
+	}
 	if prlimitErr != 0 {
 		return fmt.Errorf("normalize-exec: set RLIMIT_AS: %w", prlimitErr)
 	}
@@ -48,8 +52,24 @@ func rawSetRLimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) 
 }
 
 //go:nosplit
-func rawPrlimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) (prlimitErrno, execErrno unix.Errno) {
+func rawPrlimitASAndExecve(noNewPrivsVal uintptr, lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) (prctlErrno, prlimitErrno, execErrno unix.Errno) {
 	_, _, errno := unix.RawSyscall6(
+		unix.SYS_PRCTL,
+		unix.PR_SET_NO_NEW_PRIVS,
+		noNewPrivsVal,
+		0,
+		0,
+		0,
+		0,
+	)
+	if errno != 0 {
+		runtime.KeepAlive(lim)
+		runtime.KeepAlive(argv0)
+		runtime.KeepAlive(argv)
+		runtime.KeepAlive(envv)
+		return errno, 0, 0
+	}
+	_, _, errno = unix.RawSyscall6(
 		unix.SYS_PRLIMIT64,
 		0,
 		unix.RLIMIT_AS,
@@ -60,7 +80,10 @@ func rawPrlimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) (p
 	)
 	if errno != 0 {
 		runtime.KeepAlive(lim)
-		return errno, 0
+		runtime.KeepAlive(argv0)
+		runtime.KeepAlive(argv)
+		runtime.KeepAlive(envv)
+		return 0, errno, 0
 	}
 	_, _, errno = unix.RawSyscall(
 		unix.SYS_EXECVE,
@@ -72,7 +95,7 @@ func rawPrlimitASAndExecve(lim *unix.Rlimit, argv0 *byte, argv, envv []*byte) (p
 	runtime.KeepAlive(argv0)
 	runtime.KeepAlive(argv)
 	runtime.KeepAlive(envv)
-	return 0, errno
+	return 0, 0, errno
 }
 
 func execFallback(_, _ []string) error {

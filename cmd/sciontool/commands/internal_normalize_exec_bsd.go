@@ -23,10 +23,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func setNoNewPrivs() error {
-	return nil
-}
-
 // rawSetRLimitASAndExecve is Linux-only; non-Linux Unix platforms (e.g. macOS)
 // use unix.Setrlimit + execFallback because raw SYS_EXECVE is unsupported and
 // RLIMIT_AS is not enforced against Go runtime arenas in the same way.
