@@ -78,6 +78,8 @@
 - [project.update](#projectupdate) — Update project settings and metadata
 - [project.register](#projectregister) — Register a project from an external source. Register checks project.create as a collection-level create at the hub scope; a token needs project:create on a hub boundary. An existing project named by id or matched by slug needs project.update on it. The embedded-broker form (a broker in the request body) is session-only (CREDENTIAL_MANAGEMENT): a token or any other non-session credential is refused before any lookup or write
 - [project.clone](#projectclone) — Clone a project into a new project owned by the caller. The caller needs project.update on the source and project.create as a collection-level create at the hub scope; a token also needs the project:clone selector
+- [project.export](#projectexport) — Export a project as a portable .scion-project.tgz template bundle. Requires project.update on the source project; user identities only (404 while project.template_bundles is off)
+- [project.import](#projectimport) — Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; user identities only (404 while project.template_bundles is off)
 - [schedule.event.list](#scheduleeventlist) — List scheduled events or recurring schedules in a project
 - [schedule.event.read](#scheduleeventread) — Read a scheduled event, a recurring schedule or a schedule's run history
 - [schedule.event.create](#scheduleeventcreate) — Create a scheduled event or recurring schedule of any event type. A user access token needs scheduled_event:create and passes the event type's target checks
@@ -3526,6 +3528,84 @@
 - `pkg/hub/authzop:TestCatalogValidation`
 - `pkg/hub:TestOwnerBindingRequiresCanDelegate`
 - `pkg/hub:TestProjectCloneToken_RequiresSourceReadCloneAndCreate`
+
+---
+
+## project.export
+
+**Domain:** project
+
+**Description:** Export a project as a portable .scion-project.tgz template bundle. Requires project.update on the source project; user identities only (404 while project.template_bundles is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/export` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestProjectBundle_AuthzAndExperimentGate`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectBundle_AuthzAndExperimentGate`
+
+---
+
+## project.import
+
+**Domain:** project
+
+**Description:** Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; user identities only (404 while project.template_bundles is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/import` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_collection`; boundaries `hub`; pinned by `TestProjectBundle_AuthzAndExperimentGate`)
+
+**Base Permission:** `project.create`
+
+**Resource Resolver:** hub
+
+**Effects:** `create-resource`, `grant-authority`
+
+### Delegation
+
+- **Kind:** `non_amplification`
+- The caller is bound to the project-owner role on the imported project. A credential with a permission ceiling must cover every permission of that role before any write (authorizeProjectOwnerGrant); for other callers project.create gates the grant
+
+### Audit
+
+- **Event Type:** `project_member_add`
+- **Context Fields:** actor_id, project_id
+- **After Fields:** user_id, role
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectBundle_AuthzAndExperimentGate`
 
 ---
 

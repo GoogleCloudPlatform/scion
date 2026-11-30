@@ -3040,6 +3040,12 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Check for nested /export path (project template bundle export, ptone/scion#1174)
+	if subPath == "export" {
+		s.handleProjectExport(w, r, projectID)
+		return
+	}
+
 	// Check for nested /discover-templates path
 	if subPath == "discover-templates" {
 		s.handleProjectDiscoverTemplates(w, r, projectID)

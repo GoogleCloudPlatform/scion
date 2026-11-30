@@ -906,7 +906,8 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 			e.Name == experiments.TokenomicsTokenBudgets ||
 			e.Name == experiments.TokenomicsTrajectoryCapture ||
 			e.Name == experiments.AccessConstraints ||
-			e.Name == experiments.JiraIntegration {
+			e.Name == experiments.JiraIntegration ||
+			e.Name == experiments.ProjectTemplateBundles {
 			e.Default = true
 		}
 		active = append(active, e)

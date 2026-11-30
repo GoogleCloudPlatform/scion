@@ -656,6 +656,12 @@ var MutationClassifications = []MutationClassification{
 	{File: "pkg/hub/project_clone.go", Function: "cloneProjectGCPServiceAccounts", Symbol: "DeleteGCPServiceAccount", Exemption: &MutationExemption{Kind: ExemptionRouteGuarded, Reason: "Project clone rollback, deletes cloned GCP service accounts on failure", Scope: "pkg/hub/project_clone.go"}},
 
 	// -----------------------------------------------------------------------
+	// pkg/hub/project_import_executor.go
+	// -----------------------------------------------------------------------
+	{File: "pkg/hub/project_import_executor.go", Function: "executeProjectImport", Symbol: "DeleteProject", Exemption: &MutationExemption{Kind: ExemptionRouteGuarded, Reason: "Project import rollback, deletes on failure", Scope: "pkg/hub/project_import_executor.go"}},
+	{File: "pkg/hub/project_import_executor.go", Function: "executeProjectImport", Symbol: "DeleteRoleBindingsForScope", Exemption: &MutationExemption{Kind: ExemptionRouteGuarded, Reason: "Project import rollback, cleans up bindings on failure", Scope: "pkg/hub/project_import_executor.go"}},
+
+	// -----------------------------------------------------------------------
 	// pkg/hub/handlers_auth.go — auth flow user provisioning
 	// -----------------------------------------------------------------------
 	{File: "pkg/hub/handlers_auth.go", Function: "provisionUser", Symbol: "CreateUser", Exemption: &MutationExemption{Kind: ExemptionAuthenticationOnly, Reason: "User provisioning during auth login flow, pre-authorization", Scope: "pkg/hub/handlers_auth.go"}},
