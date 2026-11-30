@@ -2575,8 +2575,10 @@ type MessageHoldStore interface {
 	// awaiting_session) and syncing or deleting the agent's hold marker in the
 	// same transaction. When an active re-drive lease is held on agentID's
 	// marker, only the lease owner (passed via WithRedriveLeaseOwner) may
-	// claim rows.
-	ClaimHeldMessages(ctx context.Context, agentID string, limit int) ([]Message, error)
+	// claim rows. When holdKinds is non-empty, only rows whose hold_kind
+	// matches one of holdKinds ("" matches SQL NULL / session holds) are
+	// claimed.
+	ClaimHeldMessages(ctx context.Context, agentID string, limit int, holdKinds ...string) ([]Message, error)
 
 	// AcquireAgentRedriveLease acquires or re-enters an exclusive cross-replica
 	// re-drive lease (claim_owner, claim_until) on agentID's agent_delivery_holds
@@ -2614,11 +2616,13 @@ type MessageHoldStore interface {
 	// an agent_delivery_holds marker row, ordered by marker creation time.
 	ListAgentDeliveryHoldAgentIDs(ctx context.Context) ([]string, error)
 
-	// ExpireHeldMessagesForAgent atomically fails all awaiting_session rows
-	// for agentID with reason, removes the agent's hold marker in the same
-	// transaction, and returns the rows that transitioned so callers can send
-	// sender failure notices.
-	ExpireHeldMessagesForAgent(ctx context.Context, agentID, reason string) ([]Message, error)
+	// ExpireHeldMessagesForAgent atomically fails awaiting_session rows
+	// for agentID with reason, syncs or removes the agent's hold marker in
+	// the same transaction, and returns the rows that transitioned so callers
+	// can send sender failure notices. When holdKinds is non-empty, only rows
+	// whose hold_kind matches one of holdKinds ("" matches SQL NULL / session
+	// holds) are expired.
+	ExpireHeldMessagesForAgent(ctx context.Context, agentID, reason string, holdKinds ...string) ([]Message, error)
 
 	// ExpireHeldMessagesPastDeadline atomically fails up to limit
 	// awaiting_session rows whose hold_until <= database now with reason,
@@ -2659,31 +2663,6 @@ func RedriveLeaseOwnerFromContext(ctx context.Context) string {
 		return ""
 	}
 	v, _ := ctx.Value(redriveLeaseOwnerKey{}).(string)
-	return v
-}
-
-type claimHoldKindsKey struct{}
-
-// WithClaimHoldKinds restricts ClaimHeldMessages to rows whose hold_kind
-// matches one of kinds ("" matches SQL NULL / session holds, "ready" matches
-// ready holds). Omitting it claims all awaiting_session rows regardless of
-// hold_kind.
-func WithClaimHoldKinds(ctx context.Context, kinds ...string) context.Context {
-	if len(kinds) == 0 {
-		return ctx
-	}
-	cp := make([]string, len(kinds))
-	copy(cp, kinds)
-	return context.WithValue(ctx, claimHoldKindsKey{}, cp)
-}
-
-// ClaimHoldKindsFromContext returns the hold_kind filter attached by
-// WithClaimHoldKinds, or nil when unfiltered.
-func ClaimHoldKindsFromContext(ctx context.Context) []string {
-	if ctx == nil {
-		return nil
-	}
-	v, _ := ctx.Value(claimHoldKindsKey{}).([]string)
 	return v
 }
 

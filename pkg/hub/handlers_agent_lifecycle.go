@@ -264,9 +264,7 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 		if agent.DeletedAt.IsZero() {
 			s.events.PublishAgentStatus(ctx, agent)
 			s.logAgentErrorPhaseEntry(before, agent, errorPhaseSourceAgentStatus)
-			wasReady := before != nil && (state.AgentState{Phase: state.Phase(before.Phase), Activity: state.Activity(before.Activity)}).AcceptsInput()
-			nowReady := (state.AgentState{Phase: state.Phase(agent.Phase), Activity: state.Activity(agent.Activity)}).AcceptsInput()
-			if !wasReady && nowReady {
+			if !agentAcceptsInput(before) && agentAcceptsInput(agent) {
 				s.scheduleHeldMessageRedrive(agent.ID)
 			}
 		}

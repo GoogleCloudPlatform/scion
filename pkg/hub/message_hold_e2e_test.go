@@ -2206,8 +2206,8 @@ func (s *cancelAfterClaimHoldStore) HasAgentDeliveryHold(ctx context.Context, ag
 	return hasHold, err
 }
 
-func (s *cancelAfterClaimHoldStore) ClaimHeldMessages(ctx context.Context, agentID string, limit int) ([]store.Message, error) {
-	claimed, err := s.Store.ClaimHeldMessages(ctx, agentID, limit)
+func (s *cancelAfterClaimHoldStore) ClaimHeldMessages(ctx context.Context, agentID string, limit int, holdKinds ...string) ([]store.Message, error) {
+	claimed, err := s.Store.ClaimHeldMessages(ctx, agentID, limit, holdKinds...)
 	if s.fault.Active() && err == nil && len(claimed) > 0 {
 		s.once.Do(func() {
 			if s.cancel != nil {
@@ -2870,9 +2870,9 @@ type rv3CountingHoldStore struct {
 	failAgentExpiry atomic.Bool
 }
 
-func (s *rv3CountingHoldStore) ClaimHeldMessages(ctx context.Context, agentID string, limit int) ([]store.Message, error) {
+func (s *rv3CountingHoldStore) ClaimHeldMessages(ctx context.Context, agentID string, limit int, holdKinds ...string) ([]store.Message, error) {
 	s.claims.Add(1)
-	return s.Store.ClaimHeldMessages(ctx, agentID, limit)
+	return s.Store.ClaimHeldMessages(ctx, agentID, limit, holdKinds...)
 }
 
 func (s *rv3CountingHoldStore) AcquireAgentRedriveLease(ctx context.Context, agentID, ownerID string, ttl time.Duration) (bool, error) {
@@ -3790,5 +3790,92 @@ func TestHoldA2_SessionClosedAfterRequestTakenStaysPartialNeverHeld(t *testing.T
 		require.Len(t, pasted, 1)
 		assert.Contains(t, pasted[0], "control-after-reconnect")
 		assert.NotContains(t, pasted[0], "drop-after-taken-redrive")
+	})
+}
+
+// TestMessageHold_E2E_UnsupportedSessionCrossKindIsolation verifies that
+// Conduit session capability handling never crosses hold kinds:
+//   - A kind=ready hold survives an unsupported Conduit session (no
+//     deliver-message route) while the agent is still initializing across
+//     admission, sweeper, and redrive paths.
+//   - A kind=session hold still fails fast with
+//     holdFailReasonCannotReceiveConduit on sweeper and redrive paths even when
+//     the agent already AcceptsInput() (idle/working).
+func TestMessageHold_E2E_UnsupportedSessionCrossKindIsolation(t *testing.T) {
+	t.Run("ready_row_survives_unsupported_session_while_initializing", func(t *testing.T) {
+		f := newHoldE2EFixture(t)
+		ctx := context.Background()
+		require.NoError(t, f.store.UpdateAgentStatus(ctx, f.launched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityInitializing),
+		}))
+
+		// Seed a pending message and hold it with hold_kind=ready.
+		mReady := &store.Message{
+			ID:            uuid.NewString(),
+			ProjectID:     f.launched.ProjectID,
+			Sender:        "agent:" + f.agent.Slug,
+			SenderID:      f.agent.ID,
+			Recipient:     "agent:" + f.launched.Slug,
+			RecipientID:   f.launched.ID,
+			AgentID:       f.launched.ID,
+			Msg:           "ready-hold-must-survive-unsupported-session",
+			Type:          messages.TypeInstruction,
+			DispatchState: store.MessageDispatchPending,
+			CreatedAt:     time.Now().UTC(),
+		}
+		require.NoError(t, f.store.CreateMessage(ctx, mReady))
+		held, err := f.store.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+			MessageID: mReady.ID,
+			AgentID:   f.launched.ID,
+			HoldTTL:   5 * time.Minute,
+			MaxHeld:   100,
+			HoldKind:  store.MessageHoldKindReady,
+		})
+		require.NoError(t, err)
+		require.True(t, held)
+
+		// Connect a Conduit session without deliver-message (triggers admission callback).
+		f.connectDeliverSession(t, f.public.URL, false, nil)
+		// Also explicitly exercise sweeper and redrive while still initializing.
+		f.srv.sweepHeldMessages(ctx)
+		f.srv.redriveAgentHeldMessagesOnce(ctx, f.launched.ID)
+
+		got, err := f.store.GetMessage(ctx, mReady.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, got.DispatchState,
+			"kind=ready row must not be expired by an unsupported Conduit session while initializing")
+		assert.Equal(t, store.MessageHoldKindReady, got.HoldKind)
+		assert.Nil(t, got.DispatchFailureReason)
+	})
+
+	t.Run("session_row_fast_fails_when_agent_ready", func(t *testing.T) {
+		for _, mode := range []string{"sweeper", "redrive"} {
+			t.Run(mode, func(t *testing.T) {
+				f := newHoldE2EFixture(t)
+				ctx := context.Background()
+				require.NoError(t, f.store.UpdateAgentStatus(ctx, f.launched.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityIdle),
+				}))
+
+				// Connect an unsupported Conduit session first so admission runs before
+				// the session hold is seeded, isolating the sweeper/redrive path.
+				f.connectDeliverSession(t, f.public.URL, false, nil)
+
+				mSess := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "session-must-fast-fail-"+mode, time.Now().Add(10*time.Minute))
+
+				switch mode {
+				case "sweeper":
+					f.srv.sweepHeldMessages(ctx)
+				case "redrive":
+					f.srv.redriveAgentHeldMessagesOnce(ctx, f.launched.ID)
+				}
+
+				got := f.waitMessageState(t, mSess.ID, store.MessageDispatchFailed)
+				require.NotNil(t, got.DispatchFailureReason)
+				assert.Equal(t, holdFailReasonCannotReceiveConduit, *got.DispatchFailureReason)
+			})
+		}
 	})
 }

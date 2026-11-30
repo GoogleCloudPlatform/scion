@@ -264,3 +264,136 @@ func TestReadyHold_ExpiresPastDeadlineWithReadyTimeoutReason(t *testing.T) {
 	require.NotNil(t, got.DispatchFailureReason)
 	assert.Equal(t, holdFailReasonReadyTimeout, *got.DispatchFailureReason)
 }
+
+func TestExecPath_SecondSendQueuesBehindReadyHoldFIFO(t *testing.T) {
+	origTimeout := wakeReadyTimeout
+	wakeReadyTimeout = 1200 * time.Millisecond
+	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
+
+	t.Run("fifo_order_preserved_on_redrive", func(t *testing.T) {
+		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseSuspended))
+		ctx := context.Background()
+		_, err := s.SetAgentRunID(ctx, agent.ID, "run-p2a-fifo", nil)
+		require.NoError(t, err)
+		require.False(t, srv.conduitDeliverEnabled(), "precondition: default exec path with conduit_deliver off")
+
+		disp := &wakeRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			_ = s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityInitializing),
+			})
+		}()
+
+		// Message 1 wakes the agent and enters hold_kind=ready at wakeReadyTimeout.
+		rec1 := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]any{
+			"message": "first-msg-wake",
+			"wake":    true,
+		})
+		require.Equal(t, http.StatusOK, rec1.Code, "msg1 body: %s", rec1.Body.String())
+		var resp1 MessageDeliveryResponse
+		require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &resp1))
+		require.True(t, resp1.Held, "message 1 must be held")
+		require.Empty(t, disp.getCalls(), "message 1 must not dispatch before ready")
+
+		// Message 2 arrives while Message 1 is held on the exec path: must queue behind Message 1.
+		rec2 := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]any{
+			"message": "second-msg-live",
+		})
+		require.Equal(t, http.StatusOK, rec2.Code, "msg2 body: %s", rec2.Body.String())
+		var resp2 MessageDeliveryResponse
+		require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &resp2))
+		assert.True(t, resp2.Held, "message 2 must queue behind active ready hold")
+		assert.Empty(t, disp.getCalls(), "message 2 must not overtake message 1 before ready")
+
+		msg2, err := s.GetMessage(ctx, resp2.MessageID)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, msg2.DispatchState)
+		assert.Equal(t, store.MessageHoldKindReady, msg2.HoldKind)
+
+		// Agent reports ready -> redrive delivers Message 1 then Message 2 in FIFO order.
+		statusRec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/status", map[string]any{
+			"phase":    string(state.PhaseRunning),
+			"activity": string(state.ActivityIdle),
+		})
+		require.Equal(t, http.StatusOK, statusRec.Code)
+
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) == 2
+		}, 5*time.Second, 25*time.Millisecond, "both held messages must be redriven after ready")
+
+		calls := disp.getCalls()
+		assert.Equal(t, "first-msg-wake", calls[0].Message)
+		assert.Equal(t, "second-msg-live", calls[1].Message)
+	})
+
+	t.Run("hold_cap_fallback_dispatches", func(t *testing.T) {
+		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseSuspended))
+		ctx := context.Background()
+		_, err := s.SetAgentRunID(ctx, agent.ID, "run-p2a-cap", nil)
+		require.NoError(t, err)
+		rt := srv.holdRuntime()
+		rt.mu.Lock()
+		rt.maxHeldOverride = 1
+		rt.mu.Unlock()
+
+		disp := &wakeRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			_ = s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityInitializing),
+			})
+		}()
+
+		rec1 := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]any{
+			"message": "cap-first",
+			"wake":    true,
+		})
+		require.Equal(t, http.StatusOK, rec1.Code)
+		var resp1 MessageDeliveryResponse
+		require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &resp1))
+		require.True(t, resp1.Held)
+
+		// With cap=1 already full, message 2 falls through to broker dispatch.
+		rec2 := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", map[string]any{
+			"message": "cap-second-overflow",
+		})
+		require.Equal(t, http.StatusOK, rec2.Code)
+		var resp2 MessageDeliveryResponse
+		require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &resp2))
+		assert.False(t, resp2.Held)
+		calls := disp.getCalls()
+		require.Len(t, calls, 1)
+		assert.Equal(t, "cap-second-overflow", calls[0].Message)
+	})
+}
+
+func TestAwaitStartInProgress_StillInitializingWhileStarting(t *testing.T) {
+	origTimeout := wakeReadyTimeout
+	wakeReadyTimeout = 1200 * time.Millisecond
+	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
+
+	srv, s, agent := createWakeTestFixtures(t, string(state.PhaseStarting))
+	ctx := context.Background()
+	// Leave Phase="starting" with Activity="initializing" (concurrent start's
+	// AfterStart has not written Phase="running" yet).
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseStarting),
+		Activity: string(state.ActivityInitializing),
+	}))
+	fresh, err := s.GetAgent(ctx, agent.ID)
+	require.NoError(t, err)
+
+	stillInit, dmErr, awaitErr := srv.wakeOrAwaitStartWithStatus(ctx, fresh)
+	require.Nil(t, dmErr)
+	require.NoError(t, awaitErr)
+	assert.True(t, stillInit, "concurrent waiter timing out in starting/initializing must report stillInitializing=true")
+	assert.Equal(t, string(state.PhaseStarting), fresh.Phase)
+	assert.Equal(t, string(state.ActivityInitializing), fresh.Activity)
+}

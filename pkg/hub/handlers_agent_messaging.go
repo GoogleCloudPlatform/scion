@@ -3015,7 +3015,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		var cancelWakeSend context.CancelFunc
 		ctx, cancelWakeSend = detachDMWakeSend(ctx)
 		defer cancelWakeSend()
-		dmErr, awaitErr := s.wakeOrAwaitStart(ctx, agent)
+		stillInit, dmErr, awaitErr := s.wakeOrAwaitStartWithStatus(ctx, agent)
 		if dmErr != nil {
 			WriteAgentDMError(w, dmErr)
 			return
@@ -3024,7 +3024,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			WriteAgentDMError(w, startInProgressDMError(agent, awaitErr))
 			return
 		}
-		if agentStillInitializing(agent) {
+		if stillInit {
 			wakeStillInitializing = true
 		}
 	} else if userWake && !senderIsAgent && !delegatedSender && !deferDelivery {
@@ -3193,8 +3193,6 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		humanMsgDispatchState := store.MessageDispatchDispatched
 		if deferDelivery {
 			humanMsgDispatchState = store.MessageDispatchDeferred
-		} else if wakeStillInitializing {
-			humanMsgDispatchState = store.MessageDispatchPending
 		}
 		storeMsg := &store.Message{
 			ID:            api.NewUUID(),

@@ -182,33 +182,44 @@ func idleSuspendSettleBudget() time.Duration {
 // Nothing is started by the wait; the caller's delivery authorization
 // covers delivering to the run another start brought up.
 func (s *Server) wakeOrAwaitStart(ctx context.Context, agent *store.Agent) (dmErr *AgentDMError, awaitErr error) {
+	_, dmErr, awaitErr = s.wakeOrAwaitStartWithStatus(ctx, agent)
+	return dmErr, awaitErr
+}
+
+// wakeOrAwaitStartWithStatus is wakeOrAwaitStart that also reports whether the
+// target was still initializing when waitForAgentReady timed out
+// (errStillInitializing), even if the agent row has not yet transitioned from
+// starting to running.
+func (s *Server) wakeOrAwaitStartWithStatus(ctx context.Context, agent *store.Agent) (stillInitializing bool, dmErr *AgentDMError, awaitErr error) {
 	if s.isHubAutoSuspending(agent) || (agent != nil && agent.IdleSuspendClaimUntil != nil && !deletionActive(agent) && !reincarnationInFlight(agent)) {
 		if err := s.waitForHubAutoSuspendToSettle(ctx, agent); err != nil {
-			return nil, err
+			return false, nil, err
 		}
 		if state.Phase(agent.Phase) == state.PhaseRunning {
-			return nil, nil
+			return false, nil, nil
 		}
 		if dmErr := s.heldTargetRefusal(ctx, agent); dmErr != nil {
-			return dmErr, nil
+			return false, dmErr, nil
 		}
 		if s.autoWakeModeOf(agent) == autoWakeNone {
-			return s.validateAgentDeliverable(agent), nil
+			return false, s.validateAgentDeliverable(agent), nil
 		}
 	}
 	if state.Phase(agent.Phase) == state.PhaseStarting {
-		return nil, s.awaitStartInProgress(ctx, agent)
+		stillInit, err := s.awaitStartInProgressWithStatus(ctx, agent)
+		return stillInit, nil, err
 	}
 	result, dmErr := s.wakeAgentForDM(ctx, agent)
 	if dmErr != nil {
-		return dmErr, nil
+		return false, dmErr, nil
 	}
 	if result == nil || result.Outcome != WakeDeferred {
-		return nil, nil
+		return result != nil && result.StillInitializing, nil, nil
 	}
 	s.messageLog.Info("wake: another start of the target is in progress; waiting for it",
 		"agent_id", agent.ID, "holder", string(agent.StartClaimKind))
-	return nil, s.awaitStartInProgress(ctx, agent)
+	stillInit, err := s.awaitStartInProgressWithStatus(ctx, agent)
+	return stillInit, nil, err
 }
 
 // idleSuspendSettleMaxPollInterval caps exponential backoff when polling the
@@ -342,26 +353,32 @@ func startInProgressDMError(agent *store.Agent, awaitErr error) *AgentDMError {
 // the read error, so nothing is dispatched on the row read before that
 // start (its broker or phase may be stale).
 func (s *Server) awaitStartInProgress(ctx context.Context, agent *store.Agent) error {
+	_, err := s.awaitStartInProgressWithStatus(ctx, agent)
+	return err
+}
+
+func (s *Server) awaitStartInProgressWithStatus(ctx context.Context, agent *store.Agent) (bool, error) {
 	err := s.waitForStartToBegin(ctx, agent.ID, wakeReadyTimeout)
 	var activity state.Activity
 	if err == nil {
 		activity, err = s.waitForAgentReady(ctx, agent.ID, wakeReadyTimeout)
 	}
-	if err != nil && !errors.Is(err, errStillInitializing) {
+	stillInit := errors.Is(err, errStillInitializing)
+	if err != nil && !stillInit {
 		s.messageLog.Warn("wake: the start in progress did not bring the target up",
 			"agent_id", agent.ID, "error", err)
-		return errStartInProgressNotReady
+		return false, errStartInProgressNotReady
 	}
 	fresh, gerr := s.store.GetAgent(ctx, agent.ID)
 	if gerr == nil && fresh == nil {
 		gerr = store.ErrNotFound
 	}
 	if gerr != nil {
-		return fmt.Errorf("failed to refresh agent %s after the start in progress: %w", agent.Slug, gerr)
+		return false, fmt.Errorf("failed to refresh agent %s after the start in progress: %w", agent.Slug, gerr)
 	}
 	*agent = *fresh
 	agent.Activity = string(activity)
-	return nil
+	return stillInit, nil
 }
 
 // scheduledWakePollInterval is how often waitForStartToBegin re-reads the

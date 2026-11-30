@@ -613,14 +613,14 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 				// routine and the sender cannot know about them: wait for
 				// a start already in progress and deliver to it, instead
 				// of keeping the message deferred (wakeOrAwaitStart).
-				dmErr, awaitErr := s.wakeOrAwaitStart(ctx, input.TargetAgent)
+				stillInit, dmErr, awaitErr := s.wakeOrAwaitStartWithStatus(ctx, input.TargetAgent)
 				if dmErr != nil {
 					return nil, dmErr
 				}
 				if awaitErr != nil {
 					return nil, startInProgressDMError(input.TargetAgent, awaitErr)
 				}
-				if agentStillInitializing(input.TargetAgent) {
+				if stillInit {
 					wakeStillInitializing = true
 				}
 				break

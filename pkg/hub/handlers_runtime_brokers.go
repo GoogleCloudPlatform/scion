@@ -2251,9 +2251,7 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 					if !heldMessageTargetPhaseEligible(updated.Phase) && !updated.IdleSuspendClaimActive {
 						s.expireHeldMessagesForAgent(ctx, updated.ID, holdFailReasonAgentStopped)
 					}
-					wasReady := (state.AgentState{Phase: state.Phase(agent.Phase), Activity: state.Activity(agent.Activity)}).AcceptsInput()
-					nowReady := (state.AgentState{Phase: state.Phase(updated.Phase), Activity: state.Activity(updated.Activity)}).AcceptsInput()
-					if agentHB.InitRunID != "" && !wasReady && nowReady {
+					if agentHB.InitRunID != "" && !agentAcceptsInput(agent) && agentAcceptsInput(updated) {
 						s.scheduleHeldMessageRedrive(updated.ID)
 					}
 					if agentStatusVisiblyChanged(agent, updated) {

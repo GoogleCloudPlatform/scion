@@ -467,6 +467,9 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 						hu := holdUntil.UTC()
 						out.Held = true
 						out.HoldUntil = &hu
+						if hasReadyHold {
+							out.HoldKind = store.MessageHoldKindReady
+						}
 						return nil
 					}
 				}
@@ -622,7 +625,7 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 }
 
 // ClaimHeldMessages implements store.MessageHoldStore.
-func (s *BrokerDispatchStore) ClaimHeldMessages(ctx context.Context, agentID string, limit int) ([]store.Message, error) {
+func (s *BrokerDispatchStore) ClaimHeldMessages(ctx context.Context, agentID string, limit int, holdKinds ...string) ([]store.Message, error) {
 	if limit <= 0 || agentID == "" {
 		return nil, nil
 	}
@@ -631,7 +634,7 @@ func (s *BrokerDispatchStore) ClaimHeldMessages(ctx context.Context, agentID str
 		return nil, err
 	}
 	leaseOwner := store.RedriveLeaseOwnerFromContext(ctx)
-	holdKindPred := holdKindsPredicate(store.ClaimHoldKindsFromContext(ctx))
+	holdKindPred := holdKindsPredicate(holdKinds)
 
 	preNow, err := s.holdNow(ctx, s.client.Driver())
 	if err != nil {
@@ -942,10 +945,11 @@ func (s *BrokerDispatchStore) ListAgentDeliveryHoldAgentIDs(ctx context.Context)
 }
 
 // ExpireHeldMessagesForAgent implements store.MessageHoldStore.
-func (s *BrokerDispatchStore) ExpireHeldMessagesForAgent(ctx context.Context, agentID, reason string) ([]store.Message, error) {
+func (s *BrokerDispatchStore) ExpireHeldMessagesForAgent(ctx context.Context, agentID, reason string, holdKinds ...string) ([]store.Message, error) {
 	if agentID == "" {
 		return nil, nil
 	}
+	holdKindPred := holdKindsPredicate(holdKinds)
 	var expired []store.Message
 	err := s.withHoldTx(ctx, func(c *ent.Client, now time.Time) error {
 		if agentUID, pErr := parseUUID(agentID); pErr == nil {
@@ -967,11 +971,15 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesForAgent(ctx context.Context, ag
 				}
 			}
 		}
+		candPreds := []predicate.Message{
+			messageDispatchAwaitingSessionLiteral(),
+			message.RecipientIDEQ(agentID),
+		}
+		if holdKindPred != nil {
+			candPreds = append(candPreds, holdKindPred)
+		}
 		candidates, err := c.Message.Query().
-			Where(
-				messageDispatchAwaitingSessionLiteral(),
-				message.RecipientIDEQ(agentID),
-			).
+			Where(candPreds...).
 			Order(ent.Asc(message.FieldCreated), ent.Asc(message.FieldID)).
 			All(ctx)
 		if err != nil {
@@ -979,11 +987,15 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesForAgent(ctx context.Context, ag
 		}
 		expired = make([]store.Message, 0, len(candidates))
 		for _, cand := range candidates {
+			updPreds := []predicate.Message{
+				message.IDEQ(cand.ID),
+				messageDispatchAwaitingSessionLiteral(),
+			}
+			if holdKindPred != nil {
+				updPreds = append(updPreds, holdKindPred)
+			}
 			n, err := c.Message.Update().
-				Where(
-					message.IDEQ(cand.ID),
-					messageDispatchAwaitingSessionLiteral(),
-				).
+				Where(updPreds...).
 				SetDispatchState(store.MessageDispatchFailed).
 				SetNillableDispatchFailureReason(&reason).
 				ClearNotReached().
@@ -1003,8 +1015,10 @@ func (s *BrokerDispatchStore) ExpireHeldMessagesForAgent(ctx context.Context, ag
 			sm.NotReachedAt = nil
 			expired = append(expired, sm)
 		}
-		if marker, mErr := lockHoldMarker(ctx, c, agentID); mErr == nil && marker != nil && marker.ClaimOwner != "" {
-			_ = c.AgentDeliveryHold.UpdateOneID(agentID).SetClaimOwner("").ClearClaimUntil().Exec(ctx)
+		if len(holdKinds) == 0 {
+			if marker, mErr := lockHoldMarker(ctx, c, agentID); mErr == nil && marker != nil && marker.ClaimOwner != "" {
+				_ = c.AgentDeliveryHold.UpdateOneID(agentID).SetClaimOwner("").ClearClaimUntil().Exec(ctx)
+			}
 		}
 		return syncAgentDeliveryHold(ctx, c, agentID, time.Time{}, "", now)
 	})

@@ -2831,6 +2831,7 @@ type PrepareOrHoldResult struct {
 	Held         bool
 	HoldUntil    *time.Time
 	HoldLaunchID string
+	HoldKind     string
 }
 
 // MessageHoldKind values stored in messages.hold_kind (ptone/scion#10319).
@@ -3971,7 +3972,8 @@ type Message struct {
 	DispatchFailureReason *string    `json:"dispatchFailureReason,omitempty"`
 
 	// Hold-until-session re-drive fields (ptone/scion#7881). Internal store
-	// fields only — never serialized to API, history, or SSE responses.
+	// fields only — never serialized to API, history, or SSE responses, except
+	// HoldKind which is serialized with omitempty (ptone/scion#10319).
 	HoldUntil        *time.Time `json:"-"`
 	HoldLaunchID     string     `json:"-"`
 	HoldKind         string     `json:"holdKind,omitempty"`
