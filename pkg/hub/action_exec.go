@@ -144,6 +144,9 @@ func (a *execAction) ValidatePayload(req hubfire.FireRequest) error {
 }
 
 func (a *execAction) skipExecFire(ctx context.Context, req hubfire.FireRequest, p *scheduledExecPayload, reason, detail string) error {
+	if isDryRunPreview(ctx) {
+		return skipScheduledFire(reason)
+	}
 	if a != nil && a.srv != nil {
 		auditRec := newExecFireAudit(ctx, ScheduledExecAuditSkipped, req, p)
 		auditRec.Reason = detail
@@ -163,6 +166,9 @@ func (a *execAction) skipExecFire(ctx context.Context, req hubfire.FireRequest, 
 }
 
 func (a *execAction) refuseExecFire(ctx context.Context, req hubfire.FireRequest, auth FireAuthority, p *scheduledExecPayload, err error) {
+	if isDryRunPreview(ctx) {
+		return
+	}
 	if a != nil && a.srv != nil {
 		auditRec := newExecFireAudit(ctx, ScheduledExecAuditRefused, req, p)
 		auditRec.Reason = err.Error()

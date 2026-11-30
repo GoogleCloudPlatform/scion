@@ -175,29 +175,33 @@ func (a *messageAction) Authorize(
 		// project readers can see. A missing target, a lookup failure, and an
 		// authorization refusal below all record errScheduledMessageRefused;
 		// the specific cause is logged here.
-		if errors.Is(err, store.ErrNotFound) {
+		if !isDryRunPreview(ctx) {
+			if errors.Is(err, store.ErrNotFound) {
+				slog.Warn("Scheduler: target agent no longer exists",
+					"eventID", fireID,
+					"agentName", payload.AgentName,
+					"agent_id", payload.AgentID,
+					"projectID", req.ProjectID,
+					"cause", "target agent deleted")
+			} else {
+				slog.Warn("Scheduler: target agent lookup failed",
+					"eventID", fireID,
+					"agentName", targetName,
+					"projectID", req.ProjectID,
+					"error", err)
+			}
+		}
+		return nil, &FireRefusal{Reason: errScheduledMessageRefused.Error()}, nil
+	}
+	if agent == nil || !agent.DeletedAt.IsZero() {
+		if !isDryRunPreview(ctx) {
 			slog.Warn("Scheduler: target agent no longer exists",
 				"eventID", fireID,
 				"agentName", payload.AgentName,
 				"agent_id", payload.AgentID,
 				"projectID", req.ProjectID,
 				"cause", "target agent deleted")
-		} else {
-			slog.Warn("Scheduler: target agent lookup failed",
-				"eventID", fireID,
-				"agentName", targetName,
-				"projectID", req.ProjectID,
-				"error", err)
 		}
-		return nil, &FireRefusal{Reason: errScheduledMessageRefused.Error()}, nil
-	}
-	if agent == nil || !agent.DeletedAt.IsZero() {
-		slog.Warn("Scheduler: target agent no longer exists",
-			"eventID", fireID,
-			"agentName", payload.AgentName,
-			"agent_id", payload.AgentID,
-			"projectID", req.ProjectID,
-			"cause", "target agent deleted")
 		return nil, &FireRefusal{Reason: errScheduledMessageRefused.Error()}, nil
 	}
 
@@ -206,14 +210,16 @@ func (a *messageAction) Authorize(
 	// choke point (authorizeAgentMessage, isSystemPlane=false). No external
 	// effect occurs on denial.
 	if authErr := s.authorizeMessageFire(ctx, req.ProjectID, auth, identity, agent); authErr != nil {
-		slog.Warn("Scheduler: scheduled message refused at fire time",
-			"eventID", fireID,
-			"agent_id", agent.ID,
-			"projectID", req.ProjectID,
-			"principal_kind", auth.PrincipalKind,
-			"principal_id", auth.PrincipalID,
-			"authorization_revision", auth.Revision,
-			"error", authErr)
+		if !isDryRunPreview(ctx) {
+			slog.Warn("Scheduler: scheduled message refused at fire time",
+				"eventID", fireID,
+				"agent_id", agent.ID,
+				"projectID", req.ProjectID,
+				"principal_kind", auth.PrincipalKind,
+				"principal_id", auth.PrincipalID,
+				"authorization_revision", auth.Revision,
+				"error", authErr)
+		}
 		return nil, &FireRefusal{Reason: errScheduledMessageRefused.Error()}, nil
 	}
 	if err := s.fireStanding(ctx, auth, agent); err != nil {
@@ -245,14 +251,16 @@ func (a *messageAction) Authorize(
 	wake := !req.NoWake && (payload.Wake || autoWake)
 	if wake && !autoWake {
 		if wakeErr := s.authorizeScheduledWake(ctx, auth, identity, agent); wakeErr != nil {
-			slog.Warn("Scheduler: scheduled message wake refused at fire time",
-				"eventID", fireID,
-				"agent_id", agent.ID,
-				"projectID", req.ProjectID,
-				"principal_kind", auth.PrincipalKind,
-				"principal_id", auth.PrincipalID,
-				"authorization_revision", auth.Revision,
-				"error", wakeErr)
+			if !isDryRunPreview(ctx) {
+				slog.Warn("Scheduler: scheduled message wake refused at fire time",
+					"eventID", fireID,
+					"agent_id", agent.ID,
+					"projectID", req.ProjectID,
+					"principal_kind", auth.PrincipalKind,
+					"principal_id", auth.PrincipalID,
+					"authorization_revision", auth.Revision,
+					"error", wakeErr)
+			}
 			return nil, &FireRefusal{Reason: errScheduledMessageRefused.Error()}, nil
 		}
 	}

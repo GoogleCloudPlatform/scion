@@ -80,6 +80,9 @@ type TriggerService interface {
 	// Render compiles and renders all template slots of a trigger against a stored event without firing.
 	Render(ctx context.Context, id, eventID string) (*TriggerRenderResponse, error)
 
+	// Simulate dry-run evaluates triggers against a stored event without firing, claiming, or enqueuing.
+	Simulate(ctx context.Context, req *SimulateTriggersRequest) (*SimulateTriggersResponse, error)
+
 	// Dialects returns the admitted-dialect capability list for authoring new trigger match rules.
 	Dialects(ctx context.Context) ([]TriggerDialectCapability, error)
 }
@@ -763,6 +766,105 @@ func (s *triggerService) Render(ctx context.Context, id, eventID string) (*Trigg
 		return nil, err
 	}
 	return apiclient.DecodeRequired[TriggerRenderResponse](resp)
+}
+
+// SimulateTriggersRequest is the client-side request body for
+// POST /api/v1/projects/{projectId}/triggers/simulate.
+type SimulateTriggersRequest struct {
+	EventID       string   `json:"eventId"`
+	TriggerIDs    []string `json:"triggerIds,omitempty"`
+	IncludeValues *bool    `json:"includeValues,omitempty"`
+}
+
+// SimulateEventSummary describes the event evaluated by a simulate call.
+type SimulateEventSummary struct {
+	ID         string            `json:"id,omitempty"`
+	Type       string            `json:"type"`
+	Subject    string            `json:"subject,omitempty"`
+	Attributes map[string]string `json:"attributes,omitempty"`
+	Source     TriggerSourceSpec `json:"source"`
+	Synthetic  bool              `json:"synthetic"`
+	ReceivedAt *time.Time        `json:"receivedAt,omitempty"`
+}
+
+// CandidateTriggerRef identifies one candidate trigger in a simulate response.
+type CandidateTriggerRef struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Revision int    `json:"revision"`
+	Status   string `json:"status"`
+}
+
+// CandidateTypesResult reports whether match_types prefiltering matched the event type.
+type CandidateTypesResult struct {
+	Match bool `json:"match"`
+}
+
+// CandidateRuleElement describes one evaluated rule element in a candidate trace.
+type CandidateRuleElement struct {
+	Index      int    `json:"i"`
+	Dialect    string `json:"dialect"`
+	Class      string `json:"class"`
+	Reason     string `json:"reason,omitempty"`
+	DurationMs int64  `json:"duration_ms"`
+	Provenance string `json:"provenance,omitempty"`
+}
+
+// CandidateSubjectTrace reports the derived fire subject and subject-policy preview.
+type CandidateSubjectTrace struct {
+	Value   string `json:"value,omitempty"`
+	Mode    string `json:"mode,omitempty"`
+	Preview string `json:"preview,omitempty"`
+	AgentID string `json:"agent_id,omitempty"`
+}
+
+// CandidateActionTrace reports per-action validation and authority checks.
+type CandidateActionTrace struct {
+	Index     int    `json:"index"`
+	Type      string `json:"type"`
+	Validate  string `json:"validate"`
+	Authority string `json:"authority,omitempty"`
+	Note      string `json:"note,omitempty"`
+}
+
+// CandidateLimitsTrace reports read-only rate and concurrency limit previews.
+type CandidateLimitsTrace struct {
+	Rate        string `json:"rate,omitempty"`
+	Concurrency string `json:"concurrency,omitempty"`
+}
+
+// CandidateTrace is one candidate trigger's dry-run evaluation trace.
+type CandidateTrace struct {
+	Trigger        CandidateTriggerRef    `json:"trigger"`
+	Types          CandidateTypesResult   `json:"types"`
+	Elements       []CandidateRuleElement `json:"elements,omitempty"`
+	Unexecuted     []int                  `json:"unexecuted,omitempty"`
+	MatchedThrough string                 `json:"matched_through"`
+	DecidedDialect string                 `json:"decided_dialect,omitempty"`
+	Outcome        string                 `json:"outcome"`
+	Reason         string                 `json:"reason,omitempty"`
+	Subject        *CandidateSubjectTrace `json:"subject,omitempty"`
+	Actions        []CandidateActionTrace `json:"actions,omitempty"`
+	Limits         *CandidateLimitsTrace  `json:"limits,omitempty"`
+}
+
+// SimulateTriggersResponse is the response body of POST /triggers/simulate.
+type SimulateTriggersResponse struct {
+	Event        SimulateEventSummary `json:"event"`
+	Candidates   []CandidateTrace     `json:"candidates"`
+	Notes        []string             `json:"notes,omitempty"`
+	BudgetUsedMs int64                `json:"budgetUsedMs"`
+}
+
+func (s *triggerService) Simulate(ctx context.Context, req *SimulateTriggersRequest) (*SimulateTriggersResponse, error) {
+	if req == nil {
+		req = &SimulateTriggersRequest{}
+	}
+	resp, err := s.c.post(ctx, s.basePath()+"/simulate", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[SimulateTriggersResponse](resp)
 }
 
 func (s *triggerEventService) Get(ctx context.Context, id string) (*TriggerEventDetail, error) {

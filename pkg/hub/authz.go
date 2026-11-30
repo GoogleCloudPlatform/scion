@@ -528,7 +528,7 @@ func (a *AuthzService) CheckAccessWithEvidence(ctx context.Context, identity Ide
 // emits — only this wrapper does, once, after decide returns.
 func (a *AuthzService) Decide(ctx context.Context, request AuthzRequest) Decision {
 	decision := a.decide(ctx, request)
-	if a.decisionAuditEmitter != nil {
+	if a.decisionAuditEmitter != nil && !isDryRunPreview(ctx) {
 		a.emitDecisionAudit(ctx, request, decision)
 	}
 	return decision

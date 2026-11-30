@@ -288,15 +288,17 @@ func (a *providerFireAction) Authorize(
 	}
 	refusedText := a.Type() + " refused"
 	if authErr := a.authorizeProviderFire(ctx, req.ProjectID, auth, identity); authErr != nil {
-		slog.WarnContext(ctx, "provider action fire refused at authorization",
-			"action", a.Type(),
-			"fire_id", req.Authority.FireID,
-			"trigger_id", req.Authority.DefinitionID,
-			"project_id", req.ProjectID,
-			"principal_kind", auth.PrincipalKind,
-			"principal_id", auth.PrincipalID,
-			"authorization_revision", auth.Revision,
-			"error", authErr)
+		if !isDryRunPreview(ctx) {
+			slog.WarnContext(ctx, "provider action fire refused at authorization",
+				"action", a.Type(),
+				"fire_id", req.Authority.FireID,
+				"trigger_id", req.Authority.DefinitionID,
+				"project_id", req.ProjectID,
+				"principal_kind", auth.PrincipalKind,
+				"principal_id", auth.PrincipalID,
+				"authorization_revision", auth.Revision,
+				"error", authErr)
+		}
 		return nil, &FireRefusal{Reason: refusedText}, nil
 	}
 	if err := a.srv.fireStanding(ctx, auth, nil); err != nil {

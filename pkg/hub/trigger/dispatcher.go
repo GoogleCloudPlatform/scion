@@ -30,15 +30,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
-	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
-	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 )
 
@@ -336,6 +333,9 @@ type DispatcherConfig struct {
 	Metrics            DispatcherMetrics
 	Logger             *slog.Logger
 	Now                func() time.Time
+	// RuleNow is a test-only clock override for ruleengine eval/compile timing.
+	// Production callers must leave RuleNow nil.
+	RuleNow func() time.Time
 }
 
 // DrainerOptions configures a durablequeue.Drainer driving a Dispatcher.
@@ -382,6 +382,7 @@ type Dispatcher struct {
 	metrics            DispatcherMetrics
 	logger             *slog.Logger
 	now                func() time.Time
+	ruleNow            func() time.Time
 
 	statsMu       sync.Mutex
 	evalStats     map[RuleEvalKey]RuleEvalBucket
@@ -448,6 +449,7 @@ func NewDispatcher(cfg DispatcherConfig) (*Dispatcher, error) {
 		metrics:            cfg.Metrics,
 		logger:             logger,
 		now:                nowFn,
+		ruleNow:            cfg.RuleNow,
 		evalStats:          make(map[RuleEvalKey]RuleEvalBucket),
 		compileMisses:      make(map[string]int64),
 	}, nil
@@ -670,424 +672,166 @@ func (d *Dispatcher) HandleItem(ctx context.Context, item durablequeue.Item, lea
 		return durablequeue.Result{Err: errors.New("trigger: list candidates failed")}
 	}
 
-	var rawPayload []byte
-	if ev.Payload != "" {
-		rawPayload = []byte(ev.Payload)
+	baseEventPtr := FireEventFromStored(ev, nil)
+	trigPtrs := make([]*store.Trigger, len(candidates))
+	for i := range candidates {
+		trigPtrs[i] = &candidates[i]
 	}
-	baseEvent := hubfire.FireEvent{
-		ID:         ev.ID,
-		ProjectID:  ev.ProjectID,
-		SourceKind: ev.SourceKind,
-		SourceID:   ev.SourceID,
-		Type:       ev.Type,
-		Subject:    ev.Subject,
-		OccurredAt: ev.OccurredAt,
-		ReceivedAt: ev.ReceivedAt,
-		Attributes: ev.Attributes,
-		Lists:      ev.Lists,
-		Payload:    rawPayload,
+
+	var (
+		sourceAuth SourceAuthorizer
+		enricher   SourceEnricher
+		recAuth    RecordedAuthorityChecker
+	)
+	if sa, ok := d.core.(SourceAuthorizer); ok {
+		sourceAuth = sa
 	}
+	if enr, ok := d.core.(SourceEnricher); ok {
+		enricher = enr
+	}
+	if ra, ok := d.core.(RecordedAuthorityChecker); ok {
+		recAuth = ra
+	}
+
 	eventRuleBudget := d.ruleBudget
 	if anyMatchingCandidateHasSystemOne(candidates, ev.Type) {
 		eventRuleBudget += d.systemOneAllowance
 	}
-	budget := ruleengine.NewBudgetTracker(eventRuleBudget)
-	// SEC-3b2-01: separate per-event compile budget charged only on cache misses
-	// (never charged to eval budget, preserving F2).
-	compileBudget := ruleengine.NewBudgetTracker(d.compileBudget)
-	onCompileMiss := func(dialect string) {
-		d.recordRuleCompileMiss(ctx, dialect)
+
+	onBeforeIO := func(ioCtx context.Context) error {
+		if lease == nil {
+			return nil
+		}
+		held, lErr := lease.Renew(ioCtx)
+		if lErr != nil {
+			return errors.New("trigger: renew queue lease failed")
+		}
+		if !held {
+			return errors.New("trigger: queue lease lost")
+		}
+		return nil
+	}
+
+	evalRes, evalErr := Evaluate(ctx, EvalInput{
+		Event:         baseEventPtr,
+		StoredEvent:   ev,
+		Triggers:      trigPtrs,
+		Budget:        eventRuleBudget,
+		CompileBudget: d.compileBudget,
+		Mode:          EvalLive,
+	}, EvalDeps{
+		Rules:                    d.rules,
+		Store:                    d.store,
+		SubjectClaims:            d.claims,
+		SourcePolicy:             &sourcePolicy,
+		SourceAuthorizer:         sourceAuth,
+		SourceEnricher:           enricher,
+		RecordedAuthorityChecker: recAuth,
+		Logger:                   d.logger,
+		Now:                      d.now,
+		RuleNow:                  d.ruleNow,
+		OnBeforeIO:               onBeforeIO,
+		OnEnriched: func(eCtx context.Context, attrs map[string]string, lists map[string][]string) error {
+			ev.Attributes = attrs
+			ev.Lists = lists
+			if uErr := d.store.UpdateTriggerEventAttributes(eCtx, ev.ID, ev.Attributes, ev.Lists); uErr != nil &&
+				!errors.Is(uErr, store.ErrNotFound) {
+				d.logger.Warn("trigger: failed to persist enriched event attributes",
+					"eventID", ev.ID, "projectID", ev.ProjectID, "error", uErr)
+				return errors.New("trigger: persist enriched attributes failed")
+			}
+			return nil
+		},
+		OnRuleEval: func(eCtx context.Context, dialect, class string, elapsed time.Duration) {
+			d.recordRuleEval(eCtx, dialect, class, elapsed)
+		},
+		OnCompileMiss: func(dialect string) {
+			d.recordRuleCompileMiss(ctx, dialect)
+		},
+	})
+	if evalErr != nil {
+		return durablequeue.Result{Err: evalErr}
+	}
+
+	baseEvent := *evalRes.EnrichedEvent
+	var rawPayload []byte
+	if ev.Payload != "" {
+		rawPayload = []byte(ev.Payload)
 	}
 
 	var (
 		matchCount            int
 		fireCount             int
 		hadAnyFire            bool
-		sourceAuthChecked     bool
-		sourceAuthorized      bool
-		enrichmentChecked     bool
 		webhookEPChecked      bool
 		webhookEP             *store.WebhookEndpoint
 		earliestRetryAt       time.Time
 		stillCoalescingFires  = make(map[triggerActionKey]bool)
-		baseActBuilt          bool
-		soInputBuilt          bool
-		soInput               systemone.Input
 		overflowPreviewLoaded bool
 		overflowPreview       []byte
-		baseAct               triggerrule.Activation
-		actErr                error
 	)
 
-	for i := range candidates {
+	for _, cand := range evalRes.Candidates {
 		if ctx.Err() != nil {
 			return durablequeue.Result{Err: errors.New("trigger: event handler canceled")}
 		}
-		tr := &candidates[i]
-
-		typeStart := d.now()
-		matched := triggerrule.MatchTypes(tr.MatchTypes, ev.Type)
-		budget.Charge(max(d.now().Sub(typeStart), time.Duration(0)))
-		if !matched {
+		tr := cand.TriggerObj
+		if tr == nil {
 			continue
 		}
 
-		// Before any enrichment, rule evaluation, or fire on a source kind that
-		// requires association authorization, verify once per event that the
-		// project's source association is authorized now. Running this ahead of
-		// enrichment and rule evaluation ensures an unauthorized event never mints
-		// a token, never calls out to the provider, and never records rule-skip
-		// outcomes that mask the refusal.
-		if sourcePolicy.RequiresAssociationAuth {
-			if !sourceAuthChecked {
-				if lease != nil {
-					held, lErr := lease.Renew(ctx)
-					if lErr != nil {
-						return durablequeue.Result{Err: errors.New("trigger: renew queue lease failed")}
-					}
-					if !held {
-						return durablequeue.Result{Err: errors.New("trigger: queue lease lost")}
-					}
+		switch cand.Outcome {
+		case CandidateOutcomeNoMatch:
+			continue
+		case CandidateOutcomeSkipped:
+			if cand.SourceRefused || cand.RefusedByAuthority {
+				if cand.SourceRefused || cand.CountAsMatch {
+					matchCount++
 				}
-				sourceAuthChecked = true
-				sa, ok := d.core.(SourceAuthorizer)
-				if !ok {
-					d.logger.Error("trigger: core does not implement SourceAuthorizer for event",
-						"sourceKind", ev.SourceKind, "eventID", ev.ID, "projectID", ev.ProjectID, "sourceID", ev.SourceID)
-					return durablequeue.Result{Err: errors.New("trigger: source authorizer unavailable")}
-				}
-				var saErr error
-				sourceAuthorized, saErr = sa.AuthorizeEventSource(ctx, ev)
-				if saErr != nil {
-					d.logger.Warn("trigger: failed to authorize event source",
-						"sourceKind", ev.SourceKind, "eventID", ev.ID, "projectID", ev.ProjectID, "sourceID", ev.SourceID, "error", saErr)
-					return durablequeue.Result{Err: errors.New("trigger: authorize event source failed")}
-				}
-			}
-			if !sourceAuthorized {
-				matchCount++
 				hadAnyFire = true
 				if rErr := d.recordDirectFire(
-					ctx, tr, ev, deriveFireSubject(ev.Subject),
-					store.TriggerFireStatusRefused, ErrFireSourceAssociationUnauthorized,
-					"0/0", "", "", "source_association_unauthorized",
+					ctx, tr, ev, cand.FireSubject,
+					store.TriggerFireStatusRefused, cand.SkipReason,
+					cand.MatchedThrough, cand.DecidedDialect, cand.RuleTraceJSON, cand.AuditReason,
 				); rErr != nil {
 					return durablequeue.Result{Err: errors.New("trigger: record refused fire failed")}
 				}
 				continue
 			}
-		}
-
-		// Stage 3 §5.5: consult optional SourceEnricher once per event after
-		// MatchTypes prefiltering and AuthorizeEventSource succeed, and persist
-		// updated attributes/lists on the event row BEFORE any rule is evaluated.
-		if !enrichmentChecked {
-			enrichmentChecked = true
-			if enricher, ok := d.core.(SourceEnricher); ok && enricher.NeedsEnrichment(&baseEvent) {
-				if lease != nil {
-					held, lErr := lease.Renew(ctx)
-					if lErr != nil {
-						return durablequeue.Result{Err: errors.New("trigger: renew queue lease failed")}
-					}
-					if !held {
-						return durablequeue.Result{Err: errors.New("trigger: queue lease lost")}
-					}
-				}
-				enrichedAttrs, enrichedLists, enrichErr := enricher.Enrich(ctx, &baseEvent)
-				if ctx.Err() != nil {
-					return durablequeue.Result{Err: errors.New("trigger: event handler canceled")}
-				}
-				if enrichErr != nil {
-					d.logger.Warn("trigger: source enrichment failed",
-						"eventID", ev.ID, "projectID", ev.ProjectID, "sourceKind", ev.SourceKind, "error", enrichErr)
-					if enrichedAttrs != nil {
-						// Use the enricher's ceiling-checked failure attributes (normally
-						// carrying enriched="failed", or preserving existing attributes if
-						// adding enriched="failed" would exceed the 8 KiB bound).
-						ev.Attributes = enrichedAttrs
-						if enrichedLists != nil {
-							ev.Lists = enrichedLists
-						}
-					} else {
-						// Generic enricher error with no returned attribute map: mark
-						// enriched="failed" so lost-lease re-handles short-circuit.
-						if ev.Attributes == nil {
-							ev.Attributes = map[string]string{"enriched": "failed"}
-						} else if _, already := ev.Attributes["enriched"]; !already {
-							updated := maps.Clone(ev.Attributes)
-							updated["enriched"] = "failed"
-							ev.Attributes = updated
-						}
-					}
-				} else {
-					if enrichedAttrs != nil {
-						ev.Attributes = enrichedAttrs
-					}
-					if enrichedLists != nil {
-						ev.Lists = enrichedLists
-					}
-				}
-				if uErr := d.store.UpdateTriggerEventAttributes(ctx, ev.ID, ev.Attributes, ev.Lists); uErr != nil &&
-					!errors.Is(uErr, store.ErrNotFound) {
-					d.logger.Warn("trigger: failed to persist enriched event attributes",
-						"eventID", ev.ID, "projectID", ev.ProjectID, "error", uErr)
-					return durablequeue.Result{Err: errors.New("trigger: persist enriched attributes failed")}
-				}
-				baseEvent.Attributes = ev.Attributes
-				baseEvent.Lists = ev.Lists
+			if cand.Reason == CandidateReasonCorruptActions {
+				matchCount++
 			}
-		}
-
-		// Parse payload JSON once per event via NewEventActivation (after any
-		// enrichment has persisted) so every candidate trigger rule shares one
-		// parsed activation and one aggregate per-event BudgetTracker (§6.3, F5).
-		if !baseActBuilt {
-			parseStart := d.now()
-			baseAct, actErr = triggerrule.NewEventActivation(baseEvent)
-			budget.Charge(max(d.now().Sub(parseStart), time.Duration(0)))
-			baseActBuilt = true
-		}
-
-		// SEC-3b1rw-01: fail closed on corrupt stored match_rules before any fire.
-		matchRules, normErr := MatchRules(*tr)
-		if normErr != nil {
-			remMs := budget.Remaining().Milliseconds()
-			traceStr := triggerrule.EncodeRuleTrace(triggerrule.RuleTrace{
-				Elements: []triggerrule.RuleTraceElement{{
-					Index:   1,
-					Dialect: "unknown",
-					Class:   triggerrule.MatchClassFailed,
-					Reason:  triggerrule.MatchReasonCorruptRules,
-				}},
-				BudgetRemainingMs: &remMs,
-			})
-			d.recordRuleEval(ctx, "unknown", triggerrule.MatchClassFailed, 0)
 			hadAnyFire = true
 			if rErr := d.recordDirectFire(
-				ctx, tr, ev, deriveFireSubject(ev.Subject),
-				store.TriggerFireStatusSkipped, ErrFireRuleEvaluationFailed,
-				"0/0", "", traceStr, triggerrule.MatchReasonCorruptRules,
+				ctx, tr, ev, cand.FireSubject,
+				store.TriggerFireStatusSkipped, cand.SkipReason,
+				cand.MatchedThrough, cand.DecidedDialect, cand.RuleTraceJSON, cand.AuditReason,
 			); rErr != nil {
 				return durablequeue.Result{Err: errors.New("trigger: record skipped fire failed")}
 			}
 			continue
+		case CandidateOutcomeMatched:
+			// Proceed to side-effect execution below.
+		default:
+			continue
 		}
 
-		scope := celengine.CacheScope{
-			Consumer:  triggerrule.ConsumerName,
-			ProjectID: tr.ProjectID,
-			ID:        tr.ID,
-			Revision:  int64(tr.AuthorizationRevision),
-		}
+		matchCount++
+		hadAnyFire = true
+
+		matchedThrough := cand.MatchedThrough
+		decidedDialect := cand.DecidedDialect
+		ruleTraceStr := cand.RuleTraceJSON
+		fireSubject := cand.FireSubject
+		actions := cand.ResolvedActs
+
 		trigRef := hubfire.FireTriggerRef{
 			ID:                      tr.ID,
 			Name:                    tr.Name,
 			SubjectMode:             tr.SubjectMode,
 			MaxFiresPerMinute:       tr.MaxFiresPerMinute,
 			MaxConcurrentDispatches: tr.MaxConcurrentDispatches,
-		}
-		trigAct := baseAct.WithTrigger(trigRef)
-
-		matchedThrough := "0/0"
-		decidedDialect := ""
-		ruleTraceStr := ""
-
-		if len(matchRules) == 0 {
-			if budget.Exhausted() {
-				hadAnyFire = true
-				if rErr := d.recordDirectFire(
-					ctx, tr, ev, deriveFireSubject(ev.Subject),
-					store.TriggerFireStatusSkipped, ErrFireRuleBudgetExhausted,
-					"0/0", "", "", triggerrule.MatchReasonBudgetExhausted,
-				); rErr != nil {
-					return durablequeue.Result{Err: errors.New("trigger: record skipped fire failed")}
-				}
-				continue
-			}
-		} else {
-			if d.rules == nil || actErr != nil {
-				firstDialect := triggerrule.SafeDialectName(matchRules[0].Dialect)
-				remMs := budget.Remaining().Milliseconds()
-				traceStr := triggerrule.EncodeRuleTrace(triggerrule.RuleTrace{
-					Elements: []triggerrule.RuleTraceElement{{
-						Index:   1,
-						Dialect: firstDialect,
-						Class:   triggerrule.MatchClassFailed,
-						Reason:  triggerrule.MatchReasonEvalFailed,
-					}},
-					BudgetRemainingMs: &remMs,
-				})
-				d.recordRuleEval(ctx, firstDialect, triggerrule.MatchClassFailed, 0)
-				hadAnyFire = true
-				if rErr := d.recordDirectFire(
-					ctx, tr, ev, deriveFireSubject(ev.Subject),
-					store.TriggerFireStatusSkipped, ErrFireRuleEvaluationFailed,
-					fmt.Sprintf("1/%d", len(matchRules)), firstDialect, traceStr, triggerrule.MatchReasonEvalFailed,
-				); rErr != nil {
-					return durablequeue.Result{Err: errors.New("trigger: record skipped fire failed")}
-				}
-				continue
-			}
-
-			// D2 fire-time re-check under recorded principal: agent-authored
-			// triggers may not evaluate System One elements in v1 (zero I/O).
-			hasSystemOne := HasSystemOneMatchRule(matchRules)
-			if hasSystemOne && IsAgentInitiatedTrigger(tr) {
-				hadAnyFire = true
-				if rErr := d.recordDirectFire(
-					ctx, tr, ev, deriveFireSubject(ev.Subject),
-					store.TriggerFireStatusRefused, ErrFireAgentSystemOneNotAllow,
-					"0/0", systemone.DialectName, "", AuditReasonAgentNotAllowed,
-				); rErr != nil {
-					return durablequeue.Result{Err: errors.New("trigger: record refused fire failed")}
-				}
-				continue
-			}
-
-			// M1: for System One-bearing triggers, re-verify the recorded user
-			// authority before any model evaluation or egress (zero I/O on
-			// refusal or transient lookup error). CEL-only triggers bypass this
-			// check and keep Stage 1 fire-time timing unchanged.
-			if hasSystemOne {
-				ra, ok := d.core.(RecordedAuthorityChecker)
-				if !ok {
-					d.logger.Warn("trigger: recorded authority checker unavailable",
-						"eventID", ev.ID, "projectID", ev.ProjectID, "triggerID", tr.ID)
-					return durablequeue.Result{Err: errors.New("trigger: recorded authority checker unavailable")}
-				}
-				refusal, authErr := ra.CheckRecordedAuthority(ctx, tr)
-				if authErr != nil {
-					d.logger.Warn("trigger: recorded authority check failed",
-						"eventID", ev.ID, "projectID", ev.ProjectID, "triggerID", tr.ID, "error", authErr)
-					return durablequeue.Result{Err: errors.New("trigger: authority check failed")}
-				}
-				if refusal != "" {
-					matchCount++
-					hadAnyFire = true
-					if rErr := d.recordDirectFire(
-						ctx, tr, ev, deriveFireSubject(ev.Subject),
-						store.TriggerFireStatusRefused, refusal,
-						"0/0", systemone.DialectName, "", AuditReasonInitiatorNotAuthorized,
-					); rErr != nil {
-						return durablequeue.Result{Err: errors.New("trigger: record refused fire failed")}
-					}
-					continue
-				}
-			}
-
-			// SEC-3b1rw-01 & SEC-3b2-01: ALWAYS pass WithBudget(budget) and
-			// WithCompileBudget(compileBudget) so evaluation and miss-compiles
-			// are each bounded by their separate per-event trackers.
-			evalOpts := []triggerrule.EvalOption{
-				triggerrule.WithBudget(budget),
-				triggerrule.WithCompileBudget(compileBudget),
-				triggerrule.WithCompileMissObserver(onCompileMiss),
-			}
-			if hasSystemOne {
-				if !soInputBuilt {
-					soInput = BuildSystemOneInput(baseEvent)
-					soInputBuilt = true
-				}
-				evalOpts = append(evalOpts,
-					triggerrule.WithPayload(BuildSystemOneRequest(soInput, tr)),
-					triggerrule.WithEvalCompileContext(systemone.WithEvalCompile),
-					triggerrule.WithErrorProvenance(SystemOneErrorProvenance),
-				)
-			}
-			res, trace, evalErr := d.rules.MatchAllWithTrace(
-				ctx,
-				scope,
-				matchRules,
-				trigAct,
-				evalOpts...,
-			)
-			for _, el := range trace.Elements {
-				d.recordRuleEval(ctx, el.Dialect, el.Class, el.Elapsed)
-			}
-			matchedThrough = fmt.Sprintf("%d/%d", res.Through, len(matchRules))
-			decidedDialect = res.Dialect
-			ruleTraceStr = triggerrule.EncodeRuleTrace(trace)
-
-			if evalErr != nil {
-				skipReason, isSkip := triggerrule.SkipReason(evalErr)
-				if !isSkip {
-					if ctx.Err() != nil || res.Reason == celengine.ReasonCanceled {
-						return durablequeue.Result{Err: errors.New("trigger: event handler canceled")}
-					}
-					skipReason = ErrFireRuleEvaluationFailed
-				}
-				var ce *celengine.CompileError
-				if errors.As(evalErr, &ce) {
-					d.logger.Warn("trigger: stored match rule no longer compiles",
-						"triggerID", tr.ID,
-						"eventID", ev.ID,
-						"element", res.Through,
-						"dialect", res.Dialect,
-						"category", ce.Category,
-					)
-				}
-				hadAnyFire = true
-				if rErr := d.recordDirectFire(
-					ctx, tr, ev, deriveFireSubject(ev.Subject),
-					store.TriggerFireStatusSkipped, skipReason,
-					matchedThrough, decidedDialect, ruleTraceStr, res.Reason,
-				); rErr != nil {
-					return durablequeue.Result{Err: errors.New("trigger: record skipped fire failed")}
-				}
-				continue
-			}
-			if !res.Matched {
-				continue
-			}
-		}
-
-		matchCount++
-		hadAnyFire = true
-
-		// Derived subject_rule output applies to trigger_fires.subject and coalescing
-		// only; FireEvent.Subject for the agent envelope keeps the hub-shaped source
-		// event subject so sender-derived text stays inside external_payload framing
-		// (stage1-design rev 8.34, ledger L23).
-		fireSubject := deriveFireSubject(ev.Subject)
-		if strings.TrimSpace(tr.SubjectRule) != "" {
-			if d.rules == nil || actErr != nil {
-				d.logger.Warn("trigger subject_rule skipped; falling back to event subject",
-					"trigger_id", tr.ID,
-					"event_id", ev.ID,
-					"reason", "rule_engine_unavailable",
-				)
-			} else {
-				derived := d.rules.DeriveSubject(
-					ctx,
-					scope,
-					triggerrule.Rule{Dialect: tr.SubjectDialect, Expr: tr.SubjectRule},
-					trigAct,
-					"",
-					d.logger,
-					triggerrule.WithBudget(budget),
-					triggerrule.WithCompileBudget(compileBudget),
-					triggerrule.WithCompileMissObserver(onCompileMiss),
-				)
-				if ctx.Err() != nil {
-					return durablequeue.Result{Err: errors.New("trigger: event handler canceled")}
-				}
-				if derived != "" {
-					fireSubject = derived
-				}
-			}
-		}
-		trigRef.FireSubject = fireSubject
-
-		actions, actNormErr := Actions(*tr)
-		if actNormErr != nil {
-			if rErr := d.recordDirectFire(
-				ctx, tr, ev, fireSubject,
-				store.TriggerFireStatusSkipped, ErrFireRuleEvaluationFailed,
-				matchedThrough, decidedDialect, ruleTraceStr, "corrupt_actions",
-			); rErr != nil {
-				return durablequeue.Result{Err: errors.New("trigger: record skipped fire failed")}
-			}
-			continue
+			FireSubject:             fireSubject,
 		}
 
 		isErrStatus := func(s string) bool {
@@ -1674,13 +1418,11 @@ func (d *Dispatcher) sourceKindPolicy(kind string) (SourceKindPolicy, bool) {
 }
 
 func (d *Dispatcher) isSourceKindEnabled(ctx context.Context, policy SourceKindPolicy) bool {
-	if policy.Enabled != nil {
-		return policy.Enabled(ctx)
+	var exp func(string) bool
+	if d != nil && d.core != nil {
+		exp = d.core.Experiment
 	}
-	if policy.ExperimentName != "" && d != nil && d.core != nil {
-		return d.core.Experiment(policy.ExperimentName)
-	}
-	return true
+	return isSourceKindPolicyEnabled(ctx, policy, exp)
 }
 
 // deferReuseFire defers a reuse fire row non-terminally with bounded backoff
@@ -1829,20 +1571,7 @@ func (d *Dispatcher) isEventSourceReplayProtected(
 	checked *bool,
 	cachedEP **store.WebhookEndpoint,
 ) (bool, error) {
-	if ev.SourceKind == store.TriggerSourceKindWebhook {
-		if !*checked {
-			*checked = true
-			if ev.SourceID != "" {
-				ep, err := d.store.GetWebhookEndpoint(ctx, ev.SourceID)
-				if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrInvalidInput) {
-					return false, err
-				}
-				*cachedEP = ep
-			}
-		}
-		return SourceReplayProtected(ev.SourceKind, *cachedEP), nil
-	}
-	return SourceReplayProtected(ev.SourceKind, nil), nil
+	return checkEventSourceReplayProtected(ctx, d.store, ev, checked, cachedEP)
 }
 
 // subjectLive computes whether (triggerID, subject) is currently live across

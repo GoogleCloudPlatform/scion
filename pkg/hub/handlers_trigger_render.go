@@ -153,25 +153,11 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 			DefinitionKind: hubfire.DefinitionKindTrigger,
 			DefinitionID:   tr.ID,
 		},
-		Event: &hubfire.FireEvent{
-			ID:           ev.ID,
-			SourceKind:   ev.SourceKind,
-			SourceID:     ev.SourceID,
-			Type:         ev.Type,
-			Subject:      ev.Subject,
-			OccurredAt:   ev.OccurredAt,
-			ReceivedAt:   ev.ReceivedAt,
-			Attributes:   ev.Attributes,
-			Lists:        ev.Lists,
-			Payload:      []byte(ev.Payload),
-			PayloadBytes: ev.PayloadBytes,
-			PayloadRef:   ev.PayloadRef,
-			Trigger: &hubfire.FireTriggerRef{
-				ID:          tr.ID,
-				Name:        tr.Name,
-				SubjectMode: tr.SubjectMode,
-			},
-		},
+		Event: trigger.FireEventFromStored(ev, &hubfire.FireTriggerRef{
+			ID:          tr.ID,
+			Name:        tr.Name,
+			SubjectMode: tr.SubjectMode,
+		}),
 	}
 	vars := buildDispatchTemplateVars(fireReq, &dispatchAgentAuthorized{
 		projectName:   projectName,

@@ -848,10 +848,11 @@ func (e *Engine) evaluateInlineSafe(
 	caps Capabilities,
 	input Input,
 ) (dec Decision, elapsed time.Duration, err error) {
-	start := time.Now()
+	nowFn := dom.Budget.nowFn()
+	start := nowFn()
 	defer func() {
 		if rec := recover(); rec != nil {
-			elapsed = max(time.Since(start), time.Duration(0))
+			elapsed = max(nowFn().Sub(start), time.Duration(0))
 			if dom.Budget.Tracker != nil {
 				dom.Budget.Tracker.Charge(elapsed)
 			}
@@ -885,6 +886,8 @@ func (e *Engine) compileAndEvaluateSource(
 ) (Decision, time.Duration, error) {
 	src := spec.elem.Source
 
+	nowFn := dom.Budget.nowFn()
+
 	// Separate compile-budget path (used by trigger adapter SEC-3b2-01 / O2).
 	if src.CompileBudget != nil || src.OnCompileMiss != nil {
 		var beforeCompile func() error
@@ -896,7 +899,7 @@ func (e *Engine) compileAndEvaluateSource(
 				return nil
 			}
 		}
-		compileStart := time.Now()
+		compileStart := nowFn()
 		var (
 			compiled     Compiled
 			hit          bool
@@ -908,7 +911,7 @@ func (e *Engine) compileAndEvaluateSource(
 			defer func() {
 				if rec := recover(); rec != nil {
 					compilePanic = true
-					panicElapsed = max(time.Since(compileStart), time.Duration(0))
+					panicElapsed = max(nowFn().Sub(compileStart), time.Duration(0))
 					if src.CompileBudget != nil {
 						src.CompileBudget.Charge(panicElapsed)
 					}
@@ -932,7 +935,7 @@ func (e *Engine) compileAndEvaluateSource(
 		}
 		if !hit && !errors.Is(err, errSourceCompileBudgetExhausted) {
 			if src.CompileBudget != nil {
-				src.CompileBudget.Charge(max(time.Since(compileStart), time.Duration(0)))
+				src.CompileBudget.Charge(max(nowFn().Sub(compileStart), time.Duration(0)))
 			}
 			if src.OnCompileMiss != nil {
 				src.OnCompileMiss(spec.dialect)
@@ -962,7 +965,7 @@ func (e *Engine) compileAndEvaluateSource(
 		}
 	}
 
-	start := time.Now()
+	start := nowFn()
 	evalCtx := dom.Ctx
 	var cancel context.CancelFunc
 	if evalTimeout > 0 {
@@ -975,7 +978,7 @@ func (e *Engine) compileAndEvaluateSource(
 	}
 
 	compiled, err := e.CachedCompile(evalCtx, spec.dialect, src.Scope, src.Expr, src.Kind, src.EnvRef)
-	compileElapsed := max(time.Since(start), time.Duration(0))
+	compileElapsed := max(nowFn().Sub(start), time.Duration(0))
 	if err != nil {
 		if dom.Budget.Tracker != nil {
 			dom.Budget.Tracker.Charge(compileElapsed)
@@ -1033,7 +1036,7 @@ func (e *Engine) compileAndEvaluateSource(
 	}
 
 	dec, _, evalErr := e.evaluateCore(evalCtx, compiled, input, effBudget)
-	totalElapsed := max(time.Since(start), time.Duration(0))
+	totalElapsed := max(nowFn().Sub(start), time.Duration(0))
 	if dom.Budget.Tracker != nil {
 		dom.Budget.Tracker.Charge(totalElapsed)
 	}
@@ -1075,10 +1078,11 @@ func (e *sourceCompileError) Unwrap() error { return e.cause }
 // budget.Tracker and the stack is logged server-side at error level (never
 // serialized into ChainTrace or StepOutcome.Reason).
 func (e *Engine) evaluateCoreSafe(ctx context.Context, c Compiled, input Input, budget Budget) (dec Decision, elapsed time.Duration, err error) {
-	start := time.Now()
+	nowFn := budget.nowFn()
+	start := nowFn()
 	defer func() {
 		if rec := recover(); rec != nil {
-			elapsed = max(time.Since(start), time.Duration(0))
+			elapsed = max(nowFn().Sub(start), time.Duration(0))
 			if budget.Tracker != nil {
 				budget.Tracker.Charge(elapsed)
 			}

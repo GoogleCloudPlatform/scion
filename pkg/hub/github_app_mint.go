@@ -116,18 +116,24 @@ func (s *Server) mintGitHubAppTokenInternal(
 	// mints) is surfaced on the project status.
 	grant, authzErr := s.authorizeGitHubAppAssociation(ctx, project, *project.GitHubInstallationID)
 	if authzErr != nil {
-		if s.githubAssociationRefusalLog.shouldLog(project.ID, *project.GitHubInstallationID, authzErr.Error()) {
+		errCode := githubAssociationErrorCode(authzErr)
+		if isDryRunPreview(ctx) {
+			slog.InfoContext(ctx, "GitHub App token refused: installation association not authorized",
+				"dry_run", true, "project_id", project.ID, "error_code", errCode,
+				"installation_id", *project.GitHubInstallationID, "error", authzErr)
+		} else if s.githubAssociationRefusalLog.shouldLog(project.ID, *project.GitHubInstallationID, authzErr.Error()) {
 			slog.WarnContext(ctx, "GitHub App token refused: installation association not authorized",
 				"project_id", project.ID, "installation_id", *project.GitHubInstallationID, "error", authzErr)
 		}
 		if !extraRead {
-			errCode := githubAssociationErrorCode(authzErr)
 			s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateError,
 				errCode, githubAppStatusMessage(errCode))
 		}
 		return "", "", nil, authzErr
 	}
-	s.githubAssociationRefusalLog.clear(project.ID)
+	if !isDryRunPreview(ctx) {
+		s.githubAssociationRefusalLog.clear(project.ID)
+	}
 
 	var perms githubapp.TokenPermissions
 	if extraRead && requested != nil {
@@ -140,8 +146,14 @@ func (s *Server) mintGitHubAppTokenInternal(
 			id, hasID := s.GitHubAppIdentity(ctx)
 			if !hasID || id == nil {
 				const msg = "Unable to verify GitHub App permissions. See the hub log for details."
-				slog.WarnContext(ctx, "GitHub App token refused: app permissions unavailable",
-					"project_id", project.ID, "installation_id", *project.GitHubInstallationID)
+				if isDryRunPreview(ctx) {
+					slog.InfoContext(ctx, "GitHub App token refused: app permissions unavailable",
+						"dry_run", true, "project_id", project.ID, "error_code", githubapp.ErrCodeTokenMintFailed,
+						"installation_id", *project.GitHubInstallationID)
+				} else {
+					slog.WarnContext(ctx, "GitHub App token refused: app permissions unavailable",
+						"project_id", project.ID, "installation_id", *project.GitHubInstallationID)
+				}
 				s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateError,
 					githubapp.ErrCodeTokenMintFailed, msg)
 				return "", "", nil, &githubapp.TokenMintError{
@@ -169,8 +181,14 @@ func (s *Server) mintGitHubAppTokenInternal(
 		id, hasID := s.GitHubAppIdentity(ctx)
 		if !hasID || id == nil {
 			const msg = "Unable to verify GitHub App permissions. See the hub log for details."
-			slog.WarnContext(ctx, "GitHub App token refused: app permissions unavailable",
-				"project_id", project.ID, "installation_id", *project.GitHubInstallationID)
+			if isDryRunPreview(ctx) {
+				slog.InfoContext(ctx, "GitHub App token refused: app permissions unavailable",
+					"dry_run", true, "project_id", project.ID, "error_code", githubapp.ErrCodeTokenMintFailed,
+					"installation_id", *project.GitHubInstallationID)
+			} else {
+				slog.WarnContext(ctx, "GitHub App token refused: app permissions unavailable",
+					"project_id", project.ID, "installation_id", *project.GitHubInstallationID)
+			}
 			s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateError,
 				githubapp.ErrCodeTokenMintFailed, msg)
 			return "", "", nil, &githubapp.TokenMintError{
@@ -182,8 +200,14 @@ func (s *Server) mintGitHubAppTokenInternal(
 		perms, _, ok = effectiveGitHubTokenPermissions(project, grant, id.Permissions)
 		if !ok {
 			const msg = "GitHub App does not have any of the default permissions required for this project. Update the GitHub App's permissions or configure project token permissions."
-			slog.WarnContext(ctx, "GitHub App token refused: default permissions intersection with app grant is empty",
-				"project_id", project.ID, "installation_id", *project.GitHubInstallationID)
+			if isDryRunPreview(ctx) {
+				slog.InfoContext(ctx, "GitHub App token refused: default permissions intersection with app grant is empty",
+					"dry_run", true, "project_id", project.ID, "error_code", githubapp.ErrCodePermissionDenied,
+					"installation_id", *project.GitHubInstallationID)
+			} else {
+				slog.WarnContext(ctx, "GitHub App token refused: default permissions intersection with app grant is empty",
+					"project_id", project.ID, "installation_id", *project.GitHubInstallationID)
+			}
 			s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateDegraded,
 				githubapp.ErrCodePermissionDenied, msg)
 			return "", "", nil, &githubapp.TokenMintError{
@@ -230,8 +254,14 @@ func (s *Server) mintGitHubAppTokenInternal(
 		}
 		// The stored status is shown to users: fixed text for the code; the
 		// error itself reaches only the log, rendered (ptone/scion#7498).
-		slog.ErrorContext(ctx, "GitHub App client unavailable", "project_id", project.ID,
-			"error_code", errorCode, "error", upstreamText(err.Error()))
+		// Under dry-run preview (simulate), log at Info with dry_run=true.
+		if isDryRunPreview(ctx) {
+			slog.InfoContext(ctx, "GitHub App client unavailable", "dry_run", true, "project_id", project.ID,
+				"error_code", errorCode, "error", upstreamText(err.Error()))
+		} else {
+			slog.ErrorContext(ctx, "GitHub App client unavailable", "project_id", project.ID,
+				"error_code", errorCode, "error", upstreamText(err.Error()))
+		}
 		if !extraRead {
 			s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateError,
 				errorCode, githubAppStatusMessage(errorCode))
@@ -255,9 +285,16 @@ func (s *Server) mintGitHubAppTokenInternal(
 		}
 		// The stored status is shown to users: Message is fixed per code;
 		// GitHub's text and the error reach only the log, rendered
-		// (ptone/scion#7498).
-		slog.ErrorContext(ctx, "GitHub App token mint failed", "project_id", project.ID,
-			"error_code", errorCode, "error", upstreamText(err.Error()), "upstream", upstreamText(upstream))
+		// (ptone/scion#7498). Under dry-run preview (simulate), log at Info
+		// with dry_run=true rather than Error so dry-run mint failures never
+		// trigger operational error alerts while keeping diagnostics visible.
+		if isDryRunPreview(ctx) {
+			slog.InfoContext(ctx, "GitHub App token mint failed", "dry_run", true, "project_id", project.ID,
+				"error_code", errorCode, "error", upstreamText(err.Error()), "upstream", upstreamText(upstream))
+		} else {
+			slog.ErrorContext(ctx, "GitHub App token mint failed", "project_id", project.ID,
+				"error_code", errorCode, "error", upstreamText(err.Error()), "upstream", upstreamText(upstream))
+		}
 
 		if !extraRead {
 			state := store.GitHubAppStateError
@@ -288,9 +325,9 @@ func (s *Server) mintGitHubAppTokenInternal(
 		s.mu.Unlock()
 	}
 
-	// Success — update project status (primary mints only; extra-read mints
-	// never mutate the project's primary GitHubAppStatus).
-	if !extraRead {
+	// Success — update project status (primary mints only; extra-read mints and
+	// dry-run preview never mutate project.GitHubAppStatus or publish project-updated).
+	if !extraRead && !isDryRunPreview(ctx) {
 		now := timeNow()
 		project.GitHubAppStatus = &store.GitHubAppProjectStatus{
 			State:         store.GitHubAppStateOK,
@@ -309,7 +346,12 @@ func (s *Server) mintGitHubAppTokenInternal(
 
 // updateProjectGitHubAppStatus is a helper to update a project's GitHub App status
 // via a narrow status-only store write so concurrent project updates are never reverted.
+// In dry-run preview (isDryRunPreview(ctx)), it is a no-op so simulate never writes
+// project status or publishes project-updated events.
 func (s *Server) updateProjectGitHubAppStatus(ctx context.Context, project *store.Project, state, errorCode, errorMessage string) {
+	if isDryRunPreview(ctx) {
+		return
+	}
 	now := timeNow()
 	project.GitHubAppStatus = &store.GitHubAppProjectStatus{
 		State:        state,

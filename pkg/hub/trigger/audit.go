@@ -32,6 +32,7 @@ const (
 	AuditEventSignatureFailed = "trigger.webhook.signature_failed"
 	AuditFirePrefix           = "trigger.fire."
 	AuditFireTemplateRefused  = AuditFirePrefix + "template_refused"
+	AuditTriggerSimulate      = "trigger.simulate"
 
 	FailureAuditInterval   = time.Minute
 	maxFailureAuditEntries = 10000
@@ -348,4 +349,45 @@ func (s *SlogAuditSink) RecordTemplateRefusal(ctx context.Context, rec TemplateR
 		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))
 	}
 	s.log.LogAttrs(ctx, slog.LevelWarn, AuditFireTemplateRefused, attrs...)
+}
+
+// SimulateAuditRecord carries content-free metadata for a trigger.simulate
+// dry-run evaluation (test-events-and-simulate-design §3.3). It records IDs
+// and counts only; event payloads, attributes, subjects, and rendered values
+// never reach audit logs.
+type SimulateAuditRecord struct {
+	ProjectID      string
+	SourceKind     string
+	SourceID       string
+	EventID        string
+	Synthetic      bool
+	CandidateCount int
+	MatchedCount   int
+}
+
+// SimulateAuditSink records content-free trigger.simulate audit events.
+type SimulateAuditSink interface {
+	RecordSimulate(ctx context.Context, rec SimulateAuditRecord)
+}
+
+// RecordSimulate emits one content-free trigger.simulate audit record carrying
+// IDs and counts only.
+func (s *SlogAuditSink) RecordSimulate(ctx context.Context, rec SimulateAuditRecord) {
+	if s == nil {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("event_type", AuditTriggerSimulate),
+		slog.String("project_id", rec.ProjectID),
+		slog.String("source_kind", rec.SourceKind),
+		slog.String("source_id", rec.SourceID),
+		slog.String("event_id", rec.EventID),
+		slog.Bool("synthetic", rec.Synthetic),
+		slog.Int("candidates", rec.CandidateCount),
+		slog.Int("matched", rec.MatchedCount),
+	}
+	if reqID := logging.RequestIDFromContext(ctx); reqID != "" {
+		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))
+	}
+	s.log.LogAttrs(ctx, slog.LevelInfo, AuditTriggerSimulate, attrs...)
 }
