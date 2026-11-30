@@ -34,19 +34,9 @@ import (
 
 func setEvalExperimentOverrides(t *testing.T, srv *Server, overrides map[string]bool) {
 	t.Helper()
-	raw, err := json.Marshal(map[string]any{"overrides": overrides})
-	require.NoError(t, err)
-	ops := srv.GetOperationalSettings()
-	require.NotNil(t, ops)
-	_, err = ops.Update(
-		context.Background(),
-		"experiments",
-		json.RawMessage(raw),
-		"test-admin",
-		ops.SectionRevision("experiments"),
-		"managed",
-	)
-	require.NoError(t, err)
+	for name, on := range overrides {
+		setServerExperimentDefault(t, srv, name, on)
+	}
 }
 
 func bindEvalProjectRole(t *testing.T, s store.Store, userID, projectID, roleName string) {
