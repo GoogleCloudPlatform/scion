@@ -33,7 +33,7 @@ const (
 	//     message-policy gate).
 	systemOneEvalCallerRatePerSecond   = 30.0 / 60.0
 	systemOneEvalCallerBurst           = 10.0
-	systemOneEvalProjectRatePerSecond  = 60.0 / 60.0
+	systemOneEvalProjectRatePerSecond  = 1.0 // 60 per minute
 	systemOneEvalProjectBurst          = 60.0
 	systemOneEvalProjectMaxConcurrency = 1
 )
