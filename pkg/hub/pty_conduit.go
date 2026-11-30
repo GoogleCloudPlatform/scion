@@ -23,7 +23,9 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/grant"
@@ -553,6 +555,18 @@ func ptyStreamParams(cols, rows int) map[string]string {
 func (s *Server) runAgentPTY(ctx context.Context, conn *websocket.Conn, identity Identity, agent *store.Agent, q url.Values) {
 	cols, rows := ptyInitialSize(q)
 	up := &agentPTYUpstream{s: s, identity: identity, agent: agent}
+	untrackPTY, ok := s.trackAgentPTY(up)
+	if !ok {
+		_ = conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(int(conduit.CloseRelayRestart), relay.ReasonRelayRestart),
+			time.Now().Add(ptyWriteWait),
+		)
+		_ = conn.Close()
+		return
+	}
+	defer untrackPTY()
+
 	session := newPTYSessionWithUpstream(ctx, agent.Slug, conn, up, cols, rows)
 	session.credentialCheck = s.ptyTokenCredentialCheck(ctx, agent)
 	defer session.Close()
@@ -579,8 +593,10 @@ type agentPTYUpstream struct {
 	identity Identity
 	agent    *store.Agent
 
-	st        conduit.Stream
-	sessionID string
+	stMu       sync.Mutex
+	st         conduit.Stream
+	openCancel context.CancelFunc
+	sessionID  string
 	// route holds the routing log fields of the open stream
 	// (conduitRouteLogAttrs).
 	route   []any
@@ -608,7 +624,20 @@ func (u *agentPTYUpstream) Open(ctx context.Context, cols, rows int) error {
 	// remaining rows within the re-resolution budget, and the attach closes
 	// only when no row is left.
 	skipped := false
-	err := rtr.Do(ctx, agentPTYRequest(u.agent), func(ctx context.Context, res router.Resolved) error {
+	openCtx, openCancel := context.WithCancel(ctx)
+	u.stMu.Lock()
+	u.openCancel = openCancel
+	u.stMu.Unlock()
+	defer func() {
+		u.stMu.Lock()
+		u.openCancel = nil
+		u.stMu.Unlock()
+		openCancel()
+	}()
+	if ce := u.authzClose.Load(); ce != nil {
+		return ce
+	}
+	err := rtr.Do(openCtx, agentPTYRequest(u.agent), func(ctx context.Context, res router.Resolved) error {
 		if u.s.conduitTargetUpgradeRequiredFor(u.identity, conduitTargetRenews(res)) {
 			skipped = true
 			return fmt.Errorf("%w: %w", relay.ErrStaleRoute, errConduitAgentUpgradeRequired)
@@ -639,7 +668,16 @@ func (u *agentPTYUpstream) Open(ctx context.Context, cols, rows int) error {
 		if err != nil {
 			return err
 		}
+		u.stMu.Lock()
 		u.st = st
+		u.stMu.Unlock()
+		// If closeWithCode ran while openConduitTargetStream was in flight
+		// (when u.st was still nil), close the newly-installed stream at once
+		// so the leaf does not outlive flushAgentPTYLeaves's bound.
+		if ce := u.authzClose.Load(); ce != nil {
+			_ = st.CloseWithCode(uint32(ce.Code), ce.Reason)
+			return ce
+		}
 		u.sessionID = res.Record.SessionID
 		u.route = conduitRouteLogAttrs(res)
 		target := conduitLeafTarget(res, st, bridge)
@@ -659,6 +697,9 @@ func (u *agentPTYUpstream) Open(ctx context.Context, cols, rows int) error {
 		return nil
 	})
 	if err != nil {
+		if ce := u.authzClose.Load(); ce != nil {
+			return ce
+		}
 		if skipped && errors.Is(err, router.ErrNoSession) {
 			// Every row left lacked stream renewal (or none was left after
 			// one that did): no path is left.
@@ -672,11 +713,22 @@ func (u *agentPTYUpstream) Open(ctx context.Context, cols, rows int) error {
 	return nil
 }
 
-// closeWithCode is the re-check's Close: it ends the stream on the target
-// with code and reason, and the client leg with the same code.
+// closeWithCode is the re-check's and shutdown flush's Close: it ends the
+// stream on the target with code and reason, and the client leg with the same
+// code. If Open is still in flight, it cancels openCtx and records authzClose
+// so Open closes any stream it just opened and returns the recorded close code.
 func (u *agentPTYUpstream) closeWithCode(code uint32, reason string) {
 	u.authzClose.CompareAndSwap(nil, &StreamClosedError{Code: int(code), Reason: reason})
-	_ = u.st.CloseWithCode(code, reason)
+	u.stMu.Lock()
+	st := u.st
+	cancel := u.openCancel
+	u.stMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if st != nil {
+		_ = st.CloseWithCode(code, reason)
+	}
 }
 
 func (u *agentPTYUpstream) Read(context.Context) ([]byte, error) {
@@ -708,8 +760,11 @@ func (u *agentPTYUpstream) Close() {
 	if u.untrack != nil {
 		u.untrack()
 	}
-	if u.st != nil {
-		_ = u.st.Close()
+	u.stMu.Lock()
+	st := u.st
+	u.stMu.Unlock()
+	if st != nil {
+		_ = st.Close()
 	}
 }
 

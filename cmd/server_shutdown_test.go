@@ -68,8 +68,9 @@ func isDone(ctx context.Context) bool {
 
 // TestServerShutdownBudget_Phases: the budget comes from shutdown_grace
 // only (no default), and its phases end at S/2, 3S/4 and S after T0, with
-// S = G - 2s but at least G/2 (C3), and the exit watchdog at G - 250ms
-// (never before S).
+// S = G - 2s but at least G/2 (C3), exitWaitEnd = T0 + S + min(1s,
+// 2/3*(exitBy-teardownEnd)), and the exit watchdog at G - 250ms (never
+// before S).
 func TestServerShutdownBudget_Phases(t *testing.T) {
 	cfg := &config.GlobalConfig{}
 	assert.False(t, serverShutdownBudgetFor(cfg).set, "unset shutdown_grace gives no budget")
@@ -77,21 +78,29 @@ func TestServerShutdownBudget_Phases(t *testing.T) {
 	assert.Equal(t, serverShutdownBudget{grace: 10 * time.Second, set: true}, serverShutdownBudgetFor(cfg))
 
 	for _, tc := range []struct {
-		grace                       time.Duration
-		span, broker, drain, exitAt time.Duration
+		grace                                 time.Duration
+		span, broker, drain, exitWait, exitAt time.Duration
 	}{
-		{10 * time.Second, 8 * time.Second, 4 * time.Second, 6 * time.Second, 9750 * time.Millisecond},
-		{20 * time.Second, 18 * time.Second, 9 * time.Second, 13500 * time.Millisecond, 19750 * time.Millisecond},
-		{3 * time.Second, 1500 * time.Millisecond, 750 * time.Millisecond, 1125 * time.Millisecond, 2750 * time.Millisecond},
-		{time.Second, 500 * time.Millisecond, 250 * time.Millisecond, 375 * time.Millisecond, 750 * time.Millisecond},
-		{200 * time.Millisecond, 100 * time.Millisecond, 50 * time.Millisecond, 75 * time.Millisecond, 100 * time.Millisecond},
+		{15 * time.Second, 13 * time.Second, 6500 * time.Millisecond, 9750 * time.Millisecond, 14 * time.Second, 14750 * time.Millisecond},
+		{10 * time.Second, 8 * time.Second, 4 * time.Second, 6 * time.Second, 9 * time.Second, 9750 * time.Millisecond},
+		{20 * time.Second, 18 * time.Second, 9 * time.Second, 13500 * time.Millisecond, 19 * time.Second, 19750 * time.Millisecond},
+		{3 * time.Second, 1500 * time.Millisecond, 750 * time.Millisecond, 1125 * time.Millisecond, 1500*time.Millisecond + (1250*time.Millisecond)*2/3, 2750 * time.Millisecond},
+		{time.Second, 500 * time.Millisecond, 250 * time.Millisecond, 375 * time.Millisecond, 500*time.Millisecond + (250*time.Millisecond)*2/3, 750 * time.Millisecond},
+		{200 * time.Millisecond, 100 * time.Millisecond, 50 * time.Millisecond, 75 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond},
 	} {
 		b := serverShutdownBudget{grace: tc.grace, set: true}
 		assert.Equal(t, tc.span, b.span(), "span for %s", tc.grace)
 		assert.Equal(t, shutdownTestT0.Add(tc.broker), b.brokerPhaseEnd(shutdownTestT0), "broker phase for %s", tc.grace)
 		assert.Equal(t, shutdownTestT0.Add(tc.drain), b.httpDrainEnd(shutdownTestT0), "HTTP drain for %s", tc.grace)
 		assert.Equal(t, shutdownTestT0.Add(tc.span), b.teardownEnd(shutdownTestT0), "teardown for %s", tc.grace)
+		assert.Equal(t, shutdownTestT0.Add(tc.exitWait), b.exitWaitEnd(shutdownTestT0), "exitWaitEnd for %s", tc.grace)
 		assert.Equal(t, shutdownTestT0.Add(tc.exitAt), b.exitBy(shutdownTestT0), "exit watchdog for %s", tc.grace)
+		assert.False(t, b.exitWaitEnd(shutdownTestT0).After(b.exitBy(shutdownTestT0)), "exitWaitEnd must not exceed exitBy (%s)", tc.grace)
+		assert.False(t, b.exitWaitEnd(shutdownTestT0).Before(b.teardownEnd(shutdownTestT0)), "exitWaitEnd must not precede teardownEnd (%s)", tc.grace)
+		if tc.grace >= 3*time.Second {
+			// Relay closeLateFlushTimeout (500ms) fits inside the unwind window.
+			assert.GreaterOrEqual(t, b.exitWaitEnd(shutdownTestT0).Sub(b.teardownEnd(shutdownTestT0)), 500*time.Millisecond, "unwind window for %s", tc.grace)
+		}
 		assert.True(t, tc.exitAt <= tc.grace, "the process exits within the grace (%s)", tc.grace)
 	}
 }
@@ -152,27 +161,33 @@ func TestServerShutdownPlan_PhaseContexts(t *testing.T) {
 }
 
 // TestServerShutdownPlan_ExitSignal: runServerStart stops waiting for the
-// servers at T0+S with the budget set, on a force in any case, and never
-// on its own without a budget.
+// servers at exitWaitEnd (after T0+S, before exitBy) with the budget set,
+// on a force in any case, and never on its own without a budget.
 func TestServerShutdownPlan_ExitSignal(t *testing.T) {
-	t.Run("teardown deadline", func(t *testing.T) {
+	t.Run("exit wait deadline", func(t *testing.T) {
 		clk, q, p := newFakeShutdown(t, 10*time.Second, func() {})
 		done := make(chan struct{})
 		defer close(done)
 		exit := p.exitSignal(done)
 		q.begin(syscall.SIGTERM)
-		require.True(t, clk.WaitForTimer(shutdownTestWait, shutdownTestT0.Add(8*time.Second)))
-		clk.Advance(7999 * time.Millisecond)
+		require.True(t, clk.WaitForTimer(shutdownTestWait, shutdownTestT0.Add(9*time.Second)))
+		clk.Advance(8 * time.Second) // T0 + S (teardownEnd): must not fire yet
 		select {
 		case <-exit:
-			t.Fatal("exit signalled before T0+S")
+			t.Fatal("exit signalled at teardownEnd before the unwind window")
 		default:
 		}
-		clk.Advance(time.Millisecond)
+		clk.Advance(999 * time.Millisecond) // T0 + 8.999s
+		select {
+		case <-exit:
+			t.Fatal("exit signalled before exitWaitEnd")
+		default:
+		}
+		clk.Advance(time.Millisecond) // T0 + 9s (exitWaitEnd < 9.75s exitBy)
 		select {
 		case <-exit:
 		case <-time.After(shutdownTestWait):
-			t.Fatal("no exit signal at T0+S")
+			t.Fatal("no exit signal at exitWaitEnd")
 		}
 	})
 	t.Run("forced", func(t *testing.T) {
@@ -242,15 +257,15 @@ func TestShutdownExitSequence_WithinGrace(t *testing.T) {
 	}()
 
 	q.begin(syscall.SIGTERM) // T0; cancels the server context
-	require.True(t, clk.WaitForTimer(shutdownTestWait, shutdownTestT0.Add(8*time.Second)), "exit wait not armed")
-	clk.Advance(8 * time.Second) // T0 + S: stop waiting
+	require.True(t, clk.WaitForTimer(shutdownTestWait, shutdownTestT0.Add(9*time.Second)), "exit wait not armed")
+	clk.Advance(9 * time.Second) // T0 + exitWaitEnd: stop waiting
 	select {
 	case <-flushEntered:
 	case <-time.After(shutdownTestWait):
-		t.Fatal("the log flush did not start at T0+S")
+		t.Fatal("the log flush did not start at exitWaitEnd")
 	}
 	require.True(t, clk.WaitForTimer(shutdownTestWait, shutdownTestT0.Add(9750*time.Millisecond)), "close bound not armed")
-	clk.Advance(1750 * time.Millisecond) // T0 + G - 250ms
+	clk.Advance(750 * time.Millisecond) // T0 + G - 250ms
 
 	select {
 	case at := <-exits:

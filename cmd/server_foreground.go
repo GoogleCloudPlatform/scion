@@ -1277,8 +1277,9 @@ func installServerShutdownSignals(ctx context.Context, notify func(chan<- os.Sig
 // the close is bounded by the writer's own drain timeout.
 //
 // exit (may be nil) ends the wait early (ptone/scion#5054): it is closed
-// when a second signal forces the shutdown, or at the teardown deadline
-// of the shutdown budget (server.hub.conduit.shutdown_grace). The servers
+// when a second signal forces the shutdown, or at exitWaitEnd (after the
+// teardown deadline's unwind/flush window) of the shutdown budget
+// (server.hub.conduit.shutdown_grace). The servers
 // are then still running, so the store and the other deferred closes must
 // not run under them: awaitServerExit closes the audit writer, then
 // flushes the logs (flushLogs, may be nil), both within exitClose's bound,

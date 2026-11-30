@@ -406,24 +406,87 @@ func (s *Server) conduitShutdownGraceSetting() (time.Duration, bool) {
 	return s.conduitShutdownGrace, s.conduitShutdownGraceSet
 }
 
+// ptyLeafFlushTimeout bounds how long shutdownConduitRelay waits after
+// relay.ShutdownWith returns for hub PTY leaf bridge goroutines (runAgentPTY)
+// to finish writing their WebSocket 4503 relay_restart close frames to
+// directly-connected clients. Together with relay.closeLateFlushTimeout
+// (500ms), the combined flush wait (750ms) fits inside cmd's
+// teardownFlushGrace (1s) unwind window while leaving headroom for remaining
+// hub teardown and preventing a stalled client socket from hanging exit.
+const ptyLeafFlushTimeout = 250 * time.Millisecond
+
 // shutdownConduitRelay drains the relay (relay row draining, GoAway to every
-// session, wait until ctx is done). It runs first in CleanupResources. With
-// a shutdown grace recorded (SetConduitShutdownGrace), the GoAway drain
-// deadline is capped as in the SIGTERM drain; when that drain already ran,
-// this only waits for it. The relay marks session rows draining with a
-// bounded number of writes in flight; one batched per-relay UPDATE is
-// tracked in ptone/scion#2897.
+// session, wait until ctx is done) and then waits (bounded by
+// ptyLeafFlushTimeout) for direct hub PTY leaf bridges to flush their 4503
+// close frames. It runs first in CleanupResources. With a shutdown grace
+// recorded (SetConduitShutdownGrace), the GoAway drain deadline is capped as
+// in the SIGTERM drain; when that drain already ran, this only waits for it.
+// The relay marks session rows draining with a bounded number of writes in
+// flight; one batched per-relay UPDATE is tracked in ptone/scion#2897.
 func (s *Server) shutdownConduitRelay(ctx context.Context) {
 	rt := s.conduit.Load()
-	if rt == nil {
-		return
+	if rt != nil {
+		var opts relay.ShutdownOptions
+		if grace, ok := s.conduitShutdownGraceSetting(); ok {
+			opts = relay.ShutdownOptions{CapDrain: true, DrainCap: relay.ShutdownDrainCap(grace)}
+		}
+		if err := rt.relay.ShutdownWith(ctx, opts); err != nil {
+			slog.Warn("Conduit relay shutdown", "error", err)
+		}
 	}
-	var opts relay.ShutdownOptions
-	if grace, ok := s.conduitShutdownGraceSetting(); ok {
-		opts = relay.ShutdownOptions{CapDrain: true, DrainCap: relay.ShutdownDrainCap(grace)}
+	s.flushAgentPTYLeaves()
+}
+
+// trackAgentPTY registers an active runAgentPTY leaf bridge so
+// flushAgentPTYLeaves can close it with 4503 relay_restart and wait for its
+// WebSocket close frame to flush before exit. Returns (nil, false) once
+// flushAgentPTYLeaves has started.
+func (s *Server) trackAgentPTY(up *agentPTYUpstream) (func(), bool) {
+	s.agentPTYMu.Lock()
+	defer s.agentPTYMu.Unlock()
+	if s.agentPTYClosing {
+		return nil, false
 	}
-	if err := rt.relay.ShutdownWith(ctx, opts); err != nil {
-		slog.Warn("Conduit relay shutdown", "error", err)
+	if s.agentPTYSessions == nil {
+		s.agentPTYSessions = make(map[*agentPTYUpstream]struct{})
+	}
+	s.agentPTYSessions[up] = struct{}{}
+	s.agentPTYWG.Add(1)
+	return func() {
+		s.agentPTYMu.Lock()
+		delete(s.agentPTYSessions, up)
+		s.agentPTYMu.Unlock()
+		s.agentPTYWG.Done()
+	}, true
+}
+
+// flushAgentPTYLeaves closes any still-open direct hub PTY leaf bridges with
+// 4503 relay_restart and waits (bounded by ptyLeafFlushTimeout) for their
+// runAgentPTY goroutines to finish writing the WS close frame to the client.
+func (s *Server) flushAgentPTYLeaves() {
+	s.agentPTYMu.Lock()
+	s.agentPTYClosing = true
+	active := make([]*agentPTYUpstream, 0, len(s.agentPTYSessions))
+	for up := range s.agentPTYSessions {
+		active = append(active, up)
+	}
+	s.agentPTYMu.Unlock()
+
+	for _, up := range active {
+		up.closeWithCode(conduit.CloseRelayRestart, relay.ReasonRelayRestart)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.agentPTYWG.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(ptyLeafFlushTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		slog.Warn("Conduit PTY leaf flush deadline reached; proceeding with shutdown", "timeout", ptyLeafFlushTimeout)
 	}
 }
 

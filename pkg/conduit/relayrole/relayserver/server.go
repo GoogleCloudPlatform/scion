@@ -171,6 +171,10 @@ type Config struct {
 	Clock clock.Clock
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+	// testInternalConnState, when set by tests, is installed as ConnState on
+	// the internal HTTP listener so shutdown tests can sever raw connections
+	// immediately on return to model os.Exit.
+	testInternalConnState func(net.Conn, http.ConnState)
 }
 
 func (c *Config) validate() error {
@@ -330,7 +334,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	// listener's header timeout and size limit; admission is the same
 	// code path (relayrole.Role), with the ingress arrival.
 	var currentRole atomic.Pointer[relayrole.Role]
-	s.internal = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	s.internal = &http.Server{ReadHeaderTimeout: 10 * time.Second, ConnState: cfg.testInternalConnState, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r := current.Load()
 		if r == nil {
 			http.Error(w, "conduit relay not running", http.StatusServiceUnavailable)
