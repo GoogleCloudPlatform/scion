@@ -85,6 +85,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.github_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET and PUT with project- and hub-boundary tokens carrying and lacking project:read and github_trigger:configure",
 		Pin:    "TestProjectGitHubTriggerSettings_ScopedTokens",
 	},
+	{OperationID: "trigger.github.options.read", Method: "GET", Pattern: "/api/v1/projects/{id}/github/options"}: {
+		Reason: "the route answers 404 while the hub.github_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET with project- and hub-boundary tokens carrying and lacking trigger:create",
+		Pin:    "TestProjectGitHubOptions_ScopedTokens",
+	},
 	{OperationID: "project.github.write", Method: "PUT", Pattern: "/api/v1/projects/{id}/github-extra-repos"}: {
 		Reason: "the route answers 404 while the hub.github_extra_repos experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives PUT with project- and hub-boundary UATs carrying and lacking project:update and hub_github_app:update across project_admin and hub_admin policies",
 		Pin:    "TestGitHubExtraRepos_ScopedTokens",

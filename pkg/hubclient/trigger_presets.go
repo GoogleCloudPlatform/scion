@@ -55,14 +55,20 @@ type TriggerPreset struct {
 	ActionKinds []string             `json:"action_kinds"`
 }
 
+// TriggerPresetFieldOptions points a preset field at a provider-backed option source.
+type TriggerPresetFieldOptions struct {
+	Source string `json:"source"`
+}
+
 // TriggerPresetField describes one configurable field in a TriggerPreset.
 type TriggerPresetField struct {
-	Name     string   `json:"name"`
-	Type     string   `json:"type"`
-	Enum     []string `json:"enum,omitempty"`
-	Default  any      `json:"default,omitempty"`
-	Required bool     `json:"required"`
-	Help     string   `json:"help"`
+	Name     string                     `json:"name"`
+	Type     string                     `json:"type"`
+	Enum     []string                   `json:"enum,omitempty"`
+	Default  any                        `json:"default,omitempty"`
+	Required bool                       `json:"required"`
+	Help     string                     `json:"help"`
+	Options  *TriggerPresetFieldOptions `json:"options,omitempty"`
 }
 
 // CompileTriggerPresetRequest is the request body for TriggerPresetService.Compile.

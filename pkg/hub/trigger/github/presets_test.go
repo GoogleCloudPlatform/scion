@@ -262,13 +262,57 @@ func TestPresets_RegistryAndSchemaCompleteness(t *testing.T) {
 	_, ok := LookupPreset("github.nonexistent")
 	assert.False(t, ok)
 
-	// Returned slices must be defensive copies.
+	// Returned slices and option pointers must be defensive copies.
 	all[0].ActionKinds[0] = "mutated"
 	all[0].Fields[0].Name = "mutated"
+	require.NotNil(t, all[0].Fields[0].Options)
+	all[0].Fields[0].Options.Source = "mutated"
 	fresh, ok := LookupPreset(PresetCommand)
 	require.True(t, ok)
 	assert.Equal(t, ActionKindDispatchAgent, fresh.ActionKinds[0])
 	assert.Equal(t, "command", fresh.Fields[0].Name)
+	require.NotNil(t, fresh.Fields[0].Options)
+	assert.Equal(t, "github.commands_in_use", fresh.Fields[0].Options.Source)
+}
+
+func TestPresets_FieldOptionsAnnotations(t *testing.T) {
+	want := map[string]string{
+		PresetCommand + ".command":         "github.commands_in_use",
+		PresetPROpened + ".base_branches":  "github.branches",
+		PresetPRUpdated + ".base_branches": "github.branches",
+		PresetIssueOpened + ".labels_any":  "github.labels",
+		PresetLabelAdded + ".label":        "github.labels",
+	}
+
+	got := make(map[string]string)
+	for _, p := range Presets(SourceKind) {
+		for _, f := range p.Fields {
+			key := p.ID + "." + f.Name
+			if f.Options != nil {
+				got[key] = f.Options.Source
+			}
+			// Verify JSON omitempty behavior: unannotated fields must omit "options".
+			raw, err := json.Marshal(f)
+			require.NoError(t, err)
+			if _, expected := want[key]; expected {
+				assert.Contains(t, string(raw), `"options":{"source":"`+want[key]+`"}`, "field %s", key)
+			} else {
+				assert.NotContains(t, string(raw), `"options"`, "field %s", key)
+			}
+		}
+	}
+	assert.Equal(t, want, got)
+
+	// Verify PresetCatalog.List preserves Options identically on source.PresetField.
+	catalogGot := make(map[string]string)
+	for _, p := range (&PresetCatalog{}).List() {
+		for _, f := range p.Fields {
+			if f.Options != nil {
+				catalogGot[p.ID+"."+f.Name] = f.Options.Source
+			}
+		}
+	}
+	assert.Equal(t, want, catalogGot)
 }
 
 type presetGoldenCase struct {

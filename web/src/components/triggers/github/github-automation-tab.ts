@@ -111,6 +111,7 @@ export class ScionGithubAutomationTab extends LitElement {
 
   // Add / Edit dialog state
   @state() private dialogOpen = false;
+  @state() private comboboxReady = false;
   @state() private editingTrigger: TriggerDefinition | null = null;
   @state() private formName = '';
   @state() private formFields: GitHubCommandFormFields = createDefaultCommandFields();
@@ -130,6 +131,7 @@ export class ScionGithubAutomationTab extends LitElement {
   @state() private deleting = false;
 
   private nameManuallyEdited = false;
+  private comboboxLoadFailed = false;
   private compileTimer: ReturnType<typeof setTimeout> | null = null;
   private compileSeq = 0;
   private lastLoadedProjectId = '';
@@ -471,6 +473,9 @@ export class ScionGithubAutomationTab extends LitElement {
       if (Array.isArray(presets)) {
         this.allPresetSchemas = presets;
         this.presetSchema = presets.find((p) => p.id === GITHUB_COMMAND_PRESET_ID) ?? null;
+        if (this.dialogOpen) {
+          this.ensureComboboxLoaded();
+        }
       }
     } catch {
       // Non-fatal: built-in defaults remain usable if schema fetch fails.
@@ -522,6 +527,7 @@ export class ScionGithubAutomationTab extends LitElement {
     this.compileFieldErrors = {};
     this.saveError = null;
     this.dialogOpen = true;
+    this.ensureComboboxLoaded();
   }
 
   openEditDialog(tr: TriggerDefinition): void {
@@ -569,6 +575,25 @@ export class ScionGithubAutomationTab extends LitElement {
     this.compileFieldErrors = {};
     this.saveError = null;
     this.dialogOpen = true;
+    this.ensureComboboxLoaded();
+  }
+
+  private get commandOptionSource(): string {
+    return this.presetSchema?.fields.find((f) => f.name === 'command')?.options?.source ?? '';
+  }
+
+  private ensureComboboxLoaded(): void {
+    if (this.comboboxReady || this.comboboxLoadFailed || !this.commandOptionSource) return;
+    void import('./github-options-combobox.js')
+      .then(() => {
+        this.comboboxReady = true;
+      })
+      .catch((err: unknown) => {
+        if (!this.comboboxLoadFailed) {
+          this.comboboxLoadFailed = true;
+          console.warn('Failed to load GitHub options combobox; using free text input', err);
+        }
+      });
   }
 
   private closeDialog(): void {
@@ -907,19 +932,38 @@ export class ScionGithubAutomationTab extends LitElement {
 
           <div class="field-grid">
             <div class="field-group">
-              <sl-input
-                label="Command"
-                size="small"
-                placeholder="review"
-                help-text="Command word without leading slash (e.g. review, fix, plan)."
-                required
-                .value=${this.formFields.command}
-                data-testid="command-input"
-                @sl-input=${(e: Event) => {
-                  const val = (e.target as HTMLInputElement).value;
-                  this.updateFields({ command: val });
-                }}
-              ></sl-input>
+              ${this.dialogOpen && this.comboboxReady && this.commandOptionSource
+                ? html`
+                    <scion-github-options-combobox
+                      label="Command"
+                      placeholder="review"
+                      helpText="Command word without leading slash (e.g. review, fix, plan)."
+                      ?required=${true}
+                      .projectId=${this.projectId}
+                      .optionSource=${this.commandOptionSource}
+                      .value=${this.formFields.command}
+                      data-testid="command-input"
+                      @sl-input=${(e: Event) => {
+                        const val = (e.target as HTMLInputElement).value;
+                        this.updateFields({ command: val });
+                      }}
+                    ></scion-github-options-combobox>
+                  `
+                : html`
+                    <sl-input
+                      label="Command"
+                      size="small"
+                      placeholder="review"
+                      help-text="Command word without leading slash (e.g. review, fix, plan)."
+                      required
+                      .value=${this.formFields.command}
+                      data-testid="command-input"
+                      @sl-input=${(e: Event) => {
+                        const val = (e.target as HTMLInputElement).value;
+                        this.updateFields({ command: val });
+                      }}
+                    ></sl-input>
+                  `}
               ${this.compileFieldErrors['command']
                 ? html`<div class="field-error" data-testid="command-field-error">
                     ${this.compileFieldErrors['command']}

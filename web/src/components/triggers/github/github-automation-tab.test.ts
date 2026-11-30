@@ -1641,4 +1641,162 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     await el.updateComplete;
     expect(saveBtn.hasAttribute('disabled')).toBe(false);
   });
+
+  it('lazily loads commands_in_use options when the Commands dialog opens', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+    const optionsUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const path =
+          typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+        const method = (init?.method || 'GET').toUpperCase();
+        if (path.includes('/github/options') && method === 'GET') {
+          optionsUrls.push(url);
+          return Promise.resolve(
+            jsonResponse({
+              kind: 'commands_in_use',
+              values: ['fix', 'review'],
+              truncated: false,
+              fetched_at: '2026-11-29T12:00:00Z',
+            })
+          );
+        }
+        if (path.includes('/trigger-presets/compile') && method === 'POST') {
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const parsed = JSON.parse(rawBody) as {
+            fields?: Record<string, unknown>;
+          };
+          const rawCmd = parsed.fields?.['command'];
+          const cmd = typeof rawCmd === 'string' ? rawCmd : 'review';
+          return Promise.resolve(jsonResponse(makeCompiledReview(cmd)));
+        }
+        if (path.includes('/trigger-presets') && method === 'GET') {
+          return Promise.resolve(
+            jsonResponse([
+              {
+                id: 'github.command',
+                source: 'github',
+                version: 1,
+                title: 'Slash command mention',
+                description: 'desc',
+                fields: [
+                  {
+                    name: 'command',
+                    type: 'string',
+                    required: true,
+                    help: 'Command word',
+                    options: { source: 'github.commands_in_use' },
+                  },
+                ],
+                action_kinds: ['dispatch_agent', 'message'],
+              },
+            ])
+          );
+        }
+        if (path.includes('/triggers') && method === 'GET') {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        return Promise.resolve(jsonResponse([]));
+      })
+    );
+
+    const el = document.createElement('scion-github-automation-tab') as ScionGithubAutomationTab;
+    el.projectId = 'proj-gh-opt';
+    el.info = makeGitHubInfo();
+    el.compileDebounceMs = 0;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="add-command-btn"]')).not.toBeNull();
+    });
+    // No options request before dialog opens.
+    expect(optionsUrls).toEqual([]);
+
+    // Open Add dialog -> lazily loads combobox & fetches commands_in_use.
+    (el.shadowRoot!.querySelector('[data-testid="add-command-btn"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(optionsUrls).toEqual([
+        '/api/v1/projects/proj-gh-opt/github/options?kind=commands_in_use',
+      ]);
+    });
+  });
+
+  it('keeps plain sl-input and makes no options request when schema omits options annotation', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+    const optionsUrls: string[] = [];
+    let presetSchemaFetched = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const path =
+          typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+        const method = (init?.method || 'GET').toUpperCase();
+        if (path.includes('/github/options') && method === 'GET') {
+          optionsUrls.push(url);
+          return Promise.resolve(jsonResponse({ kind: 'commands_in_use', values: ['review'] }));
+        }
+        if (path.includes('/trigger-presets') && method === 'GET') {
+          presetSchemaFetched = true;
+          return Promise.resolve(
+            jsonResponse([
+              {
+                id: 'github.command',
+                source: 'github',
+                version: 1,
+                title: 'Slash command mention',
+                description: 'desc',
+                fields: [
+                  {
+                    name: 'command',
+                    type: 'string',
+                    required: true,
+                    help: 'Command word',
+                  },
+                ],
+                action_kinds: ['dispatch_agent', 'message'],
+              },
+            ])
+          );
+        }
+        if (path.includes('/triggers') && method === 'GET') {
+          return Promise.resolve(jsonResponse({ triggers: [], totalCount: 0 }));
+        }
+        return Promise.resolve(jsonResponse([]));
+      })
+    );
+
+    const el = document.createElement('scion-github-automation-tab') as ScionGithubAutomationTab;
+    el.projectId = 'proj-gh-no-opt';
+    el.info = makeGitHubInfo();
+    el.compileDebounceMs = 0;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(presetSchemaFetched).toBe(true);
+      expect(el.shadowRoot?.querySelector('[data-testid="commands-empty-state"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot!.querySelector('[data-testid="add-command-btn"]') as HTMLElement).click();
+    // Wait for the dialog to open and any lazy dynamic import + Lit update cycle to settle.
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="command-dialog"]')!.hasAttribute('open')
+      ).toBe(true);
+    });
+    await import('./github-options-combobox.js');
+    await el.updateComplete;
+    await Promise.resolve();
+    await el.updateComplete;
+
+    const cmdInput = el.shadowRoot!.querySelector('[data-testid="command-input"]');
+    expect(cmdInput).not.toBeNull();
+    expect(cmdInput!.tagName.toLowerCase()).toBe('sl-input');
+    expect(el.shadowRoot!.querySelector('scion-github-options-combobox')).toBeNull();
+    expect(optionsUrls).toEqual([]);
+  });
 });
