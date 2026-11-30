@@ -236,12 +236,14 @@ var execEnvAllowlist = map[execSite]string{
 	// runHarnessProvisionSteps runs as the workload uid under
 	// RequirePrivilegeDrop (buildDroppedProvisionCmd drops or refuses) and
 	// builds a controlled environment via minimalEnv (with SCION_* hints for
-	// the provisioner).
+	// the provisioner). Outside RequirePrivilegeDrop, it inherits the
+	// pre-start hook runner's credentials and non-enforced mode claims no
+	// root/workload boundary.
 	{
 		File: "cmd/sciontool/commands/harness.go",
 		Func: "runHarnessProvisionSteps",
 		Call: `exec.CommandContext(runCtx, prov.Command[0], prov.Command[1:]...)`,
-	}: "runs as workload uid under RequirePrivilegeDrop and sets cmd.Env = minimalEnv(home, manifest)",
+	}: "runs as workload uid under RequirePrivilegeDrop and sets cmd.Env = minimalEnv(home, manifest); non-enforced mode claims no root/workload boundary, so inherited PATH and SCION_* in minimalEnv are accepted",
 
 	// execViaFd constructs the /proc/self/fd command and returns it to
 	// LifecycleManager.buildEnforcedCmd, which sets hardenedRootHookEnv() when
@@ -254,12 +256,13 @@ var execEnvAllowlist = map[execSite]string{
 	}: "caller buildEnforcedCmd sets hardenedRootHookEnv() when root or drops Credential + sets dropped env",
 
 	// Non-enforced branch (EnforcePrivilegeDrop unset); sets cmd.Env =
-	// m.hookEnv(), which strips withheld keys and sets PATH/HOME.
+	// m.hookEnv() (os.Environ() minus withheld keys). Non-enforced mode claims
+	// no root/workload boundary, so inherited env is accepted.
 	{
 		File: "pkg/sciontool/hooks/lifecycle.go",
 		Func: "LifecycleManager.executeScript",
 		Call: `exec.Command(path)`,
-	}: "non-enforced branch (EnforcePrivilegeDrop unset); sets cmd.Env = m.hookEnv()",
+	}: "non-enforced branch (EnforcePrivilegeDrop unset) sets cmd.Env = m.hookEnv() (os.Environ() minus withheld keys); non-enforced mode claims no root/workload boundary, so inherited env is accepted",
 
 	// detectLocalMuseVersion delegates command hardening to
 	// configureMuseProbeCmd on the next line, which sets
@@ -723,8 +726,13 @@ func hasNestedUnsafeEnvOverwrite(stmt ast.Stmt, body *ast.BlockStmt, targetKey s
 // isProvenScrubbedEnvExpr reports whether rhs is provably a scrubbed
 // environment: a direct rootexec.Env(...) call, a local identifier whose
 // nearest preceding assignment in body is rootexec.Env(...), or (when
-// alreadyScrubbed is true) append(<targetKey>.Env, ...).
+// alreadyScrubbed is true) append(<targetKey>.Env, ...). Any expression whose
+// subtree contains an os.Environ() call is rejected so rootexec.Env(os.Environ()...)
+// and append(cmd.Env, os.Environ()...) cannot bypass the guard.
 func isProvenScrubbedEnvExpr(rhs ast.Expr, body *ast.BlockStmt, pos token.Pos, targetKey string, alreadyScrubbed bool) bool {
+	if containsOSEnvironCall(rhs) {
+		return false
+	}
 	switch e := ast.Unparen(rhs).(type) {
 	case *ast.CallExpr:
 		if isRootexecEnvCall(e) {
@@ -733,7 +741,7 @@ func isProvenScrubbedEnvExpr(rhs ast.Expr, body *ast.BlockStmt, pos token.Pos, t
 		return alreadyScrubbed && isAppendToTargetEnv(e, targetKey)
 	case *ast.Ident:
 		prev := lastAssignmentBefore(body, e.Name, pos)
-		if prev == nil {
+		if prev == nil || containsOSEnvironCall(prev) {
 			return false
 		}
 		call, ok := ast.Unparen(prev).(*ast.CallExpr)
@@ -741,6 +749,31 @@ func isProvenScrubbedEnvExpr(rhs ast.Expr, body *ast.BlockStmt, pos token.Pos, t
 	default:
 		return false
 	}
+}
+
+// containsOSEnvironCall reports whether expr contains any call to os.Environ().
+func containsOSEnvironCall(expr ast.Expr) bool {
+	var found bool
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pkgIdent, ok := sel.X.(*ast.Ident)
+		if ok && pkgIdent.Name == "os" && sel.Sel.Name == "Environ" {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 // isRootexecEnvCall reports whether call is exactly "rootexec.Env(...)".
@@ -2373,6 +2406,75 @@ func run(cond bool) {
 	cmd.Env = rootexec.Env()
 	if cond {
 		cmd.Env = os.Environ()
+	}
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "rootexec.Env(os.Environ()...) fails",
+			src: `package synthetic
+import (
+	"os"
+	"os/exec"
+	"rootexec"
+)
+func run() {
+	cmd := exec.Command("/bin/true")
+	cmd.Env = rootexec.Env(os.Environ()...)
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "local env from rootexec.Env(os.Environ()...) fails",
+			src: `package synthetic
+import (
+	"os"
+	"os/exec"
+	"rootexec"
+)
+func run() {
+	env := rootexec.Env(os.Environ()...)
+	cmd := exec.Command("/bin/true")
+	cmd.Env = env
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "append(cmd.Env, os.Environ()...) after scrub fails",
+			src: `package synthetic
+import (
+	"os"
+	"os/exec"
+	"rootexec"
+)
+func run() {
+	cmd := exec.Command("/bin/true")
+	cmd.Env = rootexec.Env()
+	cmd.Env = append(cmd.Env, os.Environ()...)
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "append(cmd.Env, os.Environ()...) inside nested if fails",
+			src: `package synthetic
+import (
+	"os"
+	"os/exec"
+	"rootexec"
+)
+func run(cond bool) {
+	cmd := exec.Command("/bin/true")
+	cmd.Env = rootexec.Env()
+	if cond {
+		cmd.Env = append(cmd.Env, os.Environ()...)
 	}
 	_ = cmd.Run()
 }
