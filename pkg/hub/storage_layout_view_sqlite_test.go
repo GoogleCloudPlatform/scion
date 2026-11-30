@@ -234,7 +234,7 @@ func TestStorageValues_AuthzErrorGivesPublicView(t *testing.T) {
 	admin := storageAdminCtx(t, s, "storage-authzerr-admin")
 	require.True(t, srv.storageValuesAllowed(admin), "precondition: the admin sees values with a working store")
 
-	srv.authzService = NewAuthzService(&failBindingsStore{Store: s, failErr: errors.New("injected binding resolution failure")}, slog.Default())
+	srv.authzService = NewAuthzService(newFailBindingsStore(s, errors.New("injected binding resolution failure")), slog.Default())
 	require.False(t, srv.storageValuesAllowed(admin), "an undecidable request must give the public view")
 	b := store.RuntimeBroker{ID: "b", WorkspaceStorage: &api.BrokerWorkspaceStorage{Backend: "nfs",
 		NFS: &api.BrokerNFSWorkspaceStorage{Server: "10.9.8.7", Export: "/fixture-export", SubPathRoot: "fixture-root", ExportID: "fixture-export-id"}}}

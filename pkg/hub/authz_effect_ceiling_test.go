@@ -401,7 +401,7 @@ func TestChainEffectCeilingFold(t *testing.T) {
 		c := f.agent(t, "fold-amb-c", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, f.userID, p.ID, ceilPrincip, provSession)
 		f.edge(t, store.DelegationPrincipalAgent, p.ID, c.ID, ceilPrincip, provAgent)
-		_, err := f.authz(&ambiguousEdgeStore{Store: f.store, dupID: p.ID}, false, false).chainEffectCeiling(ctx, c)
+		_, err := f.authz(newAmbiguousEdgeStore(f.store, p.ID), false, false).chainEffectCeiling(ctx, c)
 		assert.ErrorIs(t, err, ErrProvenanceAmbiguous)
 		cause, ok := ceilingDenyCauseForError(err)
 		assert.True(t, ok)
@@ -439,7 +439,7 @@ func TestChainEffectCeilingFold(t *testing.T) {
 	t.Run("lookup error is not structural", func(t *testing.T) {
 		f := newCeilingFixture(t, "fold-err")
 		a := f.agent(t, "fold-err", AgentRoleFull)
-		_, err := f.authz(&edgeLookupErrStore{Store: f.store, failID: a.ID}, false, false).chainEffectCeiling(ctx, a)
+		_, err := f.authz(newEdgeLookupErrStore(f.store, a.ID), false, false).chainEffectCeiling(ctx, a)
 		require.Error(t, err)
 		assert.False(t, isStructuralProvenanceError(err))
 	})
@@ -512,7 +512,7 @@ func TestParentDeliverEligibilityStructuralGivesNone(t *testing.T) {
 	require.NoError(t, err, "dev_local hop with dev auth disabled")
 	assert.Nil(t, ids)
 
-	ids, err = f.authz(&ambiguousEdgeStore{Store: f.store, dupID: p.ID}, true, false).parentDeliverEligibility(ctx, p)
+	ids, err = f.authz(newAmbiguousEdgeStore(f.store, p.ID), true, false).parentDeliverEligibility(ctx, p)
 	require.NoError(t, err, "ambiguous hop")
 	assert.Nil(t, ids)
 
@@ -520,7 +520,7 @@ func TestParentDeliverEligibilityStructuralGivesNone(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, hubDeliveryPermissionList, ids, "principal chain carries every delivery ID")
 
-	_, err = f.authz(&edgeLookupErrStore{Store: f.store, failID: p.ID}, true, false).parentDeliverEligibility(ctx, p)
+	_, err = f.authz(newEdgeLookupErrStore(f.store, p.ID), true, false).parentDeliverEligibility(ctx, p)
 	assert.Error(t, err, "lookup fault is returned")
 }
 

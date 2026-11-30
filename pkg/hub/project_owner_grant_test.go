@@ -317,7 +317,7 @@ func TestOwnerBindingAuditFailureRollsBack(t *testing.T) {
 	f := newOwnerGrantFixture(t, "audit")
 	setUserProjectQuotaCeiling(t, f.s, 5)
 	real := f.srv.store
-	f.srv.store = &createTxFaultStore{Store: real, auditErrFor: "project_member_add"}
+	f.srv.store = (&createTxFaultStore{auditErrFor: "project_member_add"}).wrap(real)
 
 	rec := requestAsIdentity(t, f.srv, authUser(f.user), http.MethodPost, "/api/v1/projects", CreateProjectRequest{Name: "og audit"})
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())

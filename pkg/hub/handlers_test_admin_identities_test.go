@@ -715,7 +715,7 @@ func TestTestAdmin_KindDiscipline(t *testing.T) {
 	adminID := resp.Identity.ID
 
 	// kindForPrincipal fails closed on a read error and on an unknown kind.
-	_, err := kindForPrincipalVia(ctx, kindErrStore{Store: s}, nil, adminID)
+	_, err := kindForPrincipalVia(ctx, newKindErrStore(s), nil, adminID)
 	require.Error(t, err)
 	_, err = classifyUserKind(&store.User{ID: "x", Kind: "bogus"})
 	require.ErrorIs(t, err, errUnknownPrincipalKind)
@@ -727,7 +727,7 @@ func TestTestAdmin_KindDiscipline(t *testing.T) {
 	}, func(string) bool { return true }, &store.User{ID: adminID}, store.UserRoleMember, time.Now())
 	require.Error(t, err, "the row block fails closed on a kind read error")
 	assert.Empty(t, reason)
-	errAuthz := NewAuthzService(kindErrStore{Store: s}, srv.authzService.logger)
+	errAuthz := NewAuthzService(newKindErrStore(s), srv.authzService.logger)
 	d := errAuthz.CanDelegate(ctx, NewAuthenticatedUser(super.ID, super.Email, "s", store.UserRoleAdmin, "web"),
 		GrantDescriptor{Type: GrantTypeRoleBinding, ScopeType: store.RoleScopeProject, ScopeID: "p", GranteeType: store.RoleBindingPrincipalUser, GranteeID: adminID})
 	assert.False(t, d.Allowed, "CanDelegate denies when the grantee's kind cannot be read")
@@ -985,7 +985,7 @@ func TestTestAdmin_SiblingClamp(t *testing.T) {
 	assert.Equal(t, hb, got)
 
 	// An unreadable kind fails closed.
-	errClamp := &testFixtureGrantClamp{Store: kindErrStore{Store: s}, cache: &testFixtureClampCache{}}
+	errClamp := &testFixtureGrantClamp{Store: newKindErrStore(s), cache: &testFixtureClampCache{}}
 	_, err = errClamp.clampTestAdmin(ctx, []store.PrincipalRef{hp}, hb)
 	require.Error(t, err)
 
@@ -1016,7 +1016,7 @@ func TestTestAdmin_ProvenanceRootAndHealthCount(t *testing.T) {
 	stamp, err = resolveFixtureRoot(ctx, s, fixturePrincipal{Kind: fixturePrincipalUser, ID: superKind})
 	require.NoError(t, err)
 	assert.Equal(t, superKind, stamp.RootID)
-	_, err = resolveFixtureRoot(ctx, kindErrStore{Store: s}, fixturePrincipal{Kind: fixturePrincipalUser, ID: resp.Identity.ID})
+	_, err = resolveFixtureRoot(ctx, newKindErrStore(s), fixturePrincipal{Kind: fixturePrincipalUser, ID: resp.Identity.ID})
 	require.Error(t, err)
 
 	// A group created by the identity carries the stamp.
@@ -1516,7 +1516,7 @@ func TestTestAdmin_MemberGranteeRefusalWithoutAuthz(t *testing.T) {
 	assert.Equal(t, testAdminGranteeReasonUnverified, testAdminGranteeRefusal(ctx, nil, nil, store.RoleBindingPrincipalUser, human.ID))
 	assert.Empty(t, testAdminGranteeRefusal(ctx, nil, nil, store.RoleBindingPrincipalGroup, generateID()))
 	assert.Equal(t, testAdminGranteeReasonRefused, testAdminGranteeRefusal(ctx, s, nil, store.RoleBindingPrincipalUser, resp.Identity.ID))
-	errSvc := NewProjectMembershipService(kindErrStore{Store: s}, nil, slog.Default())
+	errSvc := NewProjectMembershipService(newKindErrStore(s), nil, slog.Default())
 	d := errSvc.refuseTestAdminMemberGrantee(ctx, store.RoleBindingPrincipalUser, human.ID)
 	require.NotNil(t, d, "a kind read error refuses")
 	assert.Equal(t, http.StatusForbidden, d.HTTPStatus)

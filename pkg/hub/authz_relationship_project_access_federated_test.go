@@ -48,11 +48,11 @@ func installAgentOwnerOverride(t *testing.T, srv *Server) *agentOwnerOverrideSto
 	mu := &sync.Mutex{}
 	owners := map[string]string{}
 	origSrv := srv.store
-	srv.store = &agentOwnerOverrideStore{Store: origSrv, mu: mu, owners: owners}
+	srv.store = newAgentOwnerOverrideStore(origSrv, mu, owners).asStore()
 	t.Cleanup(func() { srv.store = origSrv })
 	origAuthz := srv.authzService.store
-	override := &agentOwnerOverrideStore{Store: origAuthz, mu: mu, owners: owners}
-	srv.authzService.store = override
+	override := newAgentOwnerOverrideStore(origAuthz, mu, owners)
+	srv.authzService.store = override.asStore()
 	t.Cleanup(func() { srv.authzService.store = origAuthz })
 	return override
 }

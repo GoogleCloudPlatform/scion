@@ -707,7 +707,7 @@ func TestUserSecretParentCeiling_DuplicateEdgesAmbiguous(t *testing.T) {
 	f := newUSPFixture(t, "dup")
 	dup := *f.edge
 	dup.ID = "usp-dup-edge"
-	a := NewAuthzService(&extraEdgeStore{Store: f.st, delegateID: f.agentID, extra: &dup}, slog.Default())
+	a := NewAuthzService(newExtraEdgeStore(f.st, f.agentID, &dup), slog.Default())
 	var explain []DecisionStep
 	d, _ := a.evaluateUserSecretParentCeiling(context.Background(), f.principal(), f.resource(), &explain)
 	assertUSPDeny(t, d, explain, DenyCauseCeilingProvenanceAmbiguous, "duplicate_edges")

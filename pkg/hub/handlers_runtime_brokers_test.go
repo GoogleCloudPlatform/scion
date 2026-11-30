@@ -646,7 +646,7 @@ func TestGetBrokerProjects_IsDefault(t *testing.T) {
 // getProjectErrStore failing with err; set projectID before arming.
 func getProjectErrWrap(err error) func(store.Store, *storeFaultSwitch) *getProjectErrStore {
 	return func(inner store.Store, fault *storeFaultSwitch) *getProjectErrStore {
-		return &getProjectErrStore{Store: inner, fault: fault, err: err}
+		return newGetProjectErrStore(inner, fault, "", err)
 	}
 }
 
@@ -1087,8 +1087,8 @@ func TestBrokerHeartbeat_BrokerLoadedOnceForCapabilitiesAndBackfill(t *testing.T
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent2))
 
-	counting := &countingBrokerLoadStore{Store: s}
-	srv.store = counting
+	counting := newCountingBrokerLoadStore(s, nil)
+	srv.store = counting.asStore()
 	defer func() { srv.store = s }()
 
 	hb := brokerHeartbeatRequest{
@@ -1175,8 +1175,8 @@ func TestBrokerHeartbeat_NoBrokerLoadWhenNothingNeedsIt(t *testing.T) {
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 
-	counting := &countingBrokerLoadStore{Store: s}
-	srv.store = counting
+	counting := newCountingBrokerLoadStore(s, nil)
+	srv.store = counting.asStore()
 	defer func() { srv.store = s }()
 
 	code := sendHeartbeat(t, srv, broker.ID, project.ID, brokerAgentHeartbeat{
@@ -1242,8 +1242,8 @@ func TestBrokerHeartbeat_BrokerLoadErrorDoesNotCrashOrBlockStatusUpdate(t *testi
 	}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 
-	counting := &countingBrokerLoadStore{Store: s, getRuntimeBrokerErr: errors.New("connection reset by peer")}
-	srv.store = counting
+	counting := newCountingBrokerLoadStore(s, errors.New("connection reset by peer"))
+	srv.store = counting.asStore()
 	defer func() { srv.store = s }()
 
 	hb := brokerHeartbeatRequest{

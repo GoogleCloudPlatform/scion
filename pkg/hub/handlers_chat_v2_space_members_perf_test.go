@@ -57,8 +57,9 @@ func TestSpaceMembers_MemoizedAttachMatchesUnmemoized(t *testing.T) {
 	var wants []want
 	sawAllow, sawDeny := false, false
 	legacyGroupLoads := 0
-	refStore := &spaceMembersStore{Store: s, onEffectiveGroups: func() { legacyGroupLoads++ }}
-	srv.authzService.store = refStore
+	refStore := newSpaceMembersStore(s, nil)
+	refStore.onEffectiveGroups = func() { legacyGroupLoads++ }
+	srv.authzService.store = refStore.asStore()
 	for i := range agents {
 		allowed := srv.authzService.CheckAccess(maskAllAuthzMemo(ctx), identity, agentResource(&agents[i]), ActionAttach).Allowed
 		sawAllow = sawAllow || allowed
@@ -82,7 +83,7 @@ func TestSpaceMembers_MemoizedAttachMatchesUnmemoized(t *testing.T) {
 		}
 	}
 	fault.Arm()
-	srv.authzService.store = wrapped
+	srv.authzService.store = wrapped.asStore()
 	emitter := &parityRecordingAuditEmitter{}
 	srv.authzService.SetDecisionAuditEmitter(emitter)
 	srv.authzService.DecisionAuditSampleRate = 1.0

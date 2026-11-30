@@ -107,8 +107,8 @@ func TestBrokerHeartbeat_HealthUnchangedNoWrite(t *testing.T) {
 	srv, s := testServer(t)
 	broker := newBrokerHealthTestBroker(t, s, "broker-health-nowrite")
 
-	counting := &countingBrokerLoadStore{Store: s}
-	srv.store = counting
+	counting := newCountingBrokerLoadStore(s, nil)
+	srv.store = counting.asStore()
 	defer func() { srv.store = s }()
 
 	path := "/api/v1/runtime-brokers/" + broker.ID + "/heartbeat"
@@ -178,8 +178,8 @@ func TestBrokerHeartbeat_HealthChecksCapped(t *testing.T) {
 	ctx := context.Background()
 	broker := newBrokerHealthTestBroker(t, s, "broker-health-cap")
 
-	counting := &countingBrokerLoadStore{Store: s}
-	srv.store = counting
+	counting := newCountingBrokerLoadStore(s, nil)
+	srv.store = counting.asStore()
 	defer func() { srv.store = s }()
 
 	checks := map[string]string{}

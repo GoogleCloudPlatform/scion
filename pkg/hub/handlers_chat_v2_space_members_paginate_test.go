@@ -35,8 +35,8 @@ func TestSpaceMembers_ReturnsAllAgentsAcrossStorePages(t *testing.T) {
 	proj := createSpaceMembersProject(t, s, "members-paginate-all")
 	want := createSpaceMembersAgents(t, s, proj.ID, DevUserID, "pg-all", 450)
 
-	counting := &spaceMembersStore{Store: s}
-	srv.store = counting
+	counting := newSpaceMembersStore(s, nil)
+	srv.store = counting.asStore()
 
 	rec := doRequest(t, srv, http.MethodGet, "/api/v1/chat/spaces/"+proj.ID+"/members", nil)
 	resp := decodeSpaceMembers(t, rec.Code, rec.Body.Bytes())
@@ -129,8 +129,8 @@ func TestSpaceMembers_SafetyCapStopsWalk(t *testing.T) {
 	createSpaceMembersAgents(t, s, proj.ID, DevUserID, "pg-cap", 450)
 	setSpaceMembersMaxAgents(t, 250)
 
-	counting := &spaceMembersStore{Store: s}
-	srv.store = counting
+	counting := newSpaceMembersStore(s, nil)
+	srv.store = counting.asStore()
 	logs := captureSpaceMembersLogs(t)
 
 	rec := doRequest(t, srv, http.MethodGet, "/api/v1/chat/spaces/"+proj.ID+"/members", nil)
@@ -179,13 +179,19 @@ func TestSpaceMembers_StoreErrorReturns500(t *testing.T) {
 		message string
 	}{
 		{"agents first page", func(s store.Store) *spaceMembersStore {
-			return &spaceMembersStore{Store: s, failListAgentsOnCall: 1}
+			w := newSpaceMembersStore(s, nil)
+			w.failListAgentsOnCall = 1
+			return w
 		}, "failed to list project agents"},
 		{"agents later page", func(s store.Store) *spaceMembersStore {
-			return &spaceMembersStore{Store: s, failListAgentsOnCall: 2}
+			w := newSpaceMembersStore(s, nil)
+			w.failListAgentsOnCall = 2
+			return w
 		}, "failed to list project agents"},
 		{"project members", func(s store.Store) *spaceMembersStore {
-			return &spaceMembersStore{Store: s, failProjectMembers: true}
+			w := newSpaceMembersStore(s, nil)
+			w.failProjectMembers = true
+			return w
 		}, "failed to list project members"},
 	}
 	for _, tc := range cases {
@@ -193,7 +199,7 @@ func TestSpaceMembers_StoreErrorReturns500(t *testing.T) {
 			srv, s := testServer(t)
 			proj := createSpaceMembersProject(t, s, "members-paginate-err")
 			createSpaceMembersAgents(t, s, proj.ID, DevUserID, "pg-err", 250)
-			srv.store = tc.store(s)
+			srv.store = tc.store(s).asStore()
 			logs := captureSpaceMembersLogs(t)
 
 			rec := doRequest(t, srv, http.MethodGet, "/api/v1/chat/spaces/"+proj.ID+"/members", nil)
@@ -233,21 +239,19 @@ func TestSpaceMembers_CancelledContextStopsAttachChecks(t *testing.T) {
 	// walk also makes a decision, so it must not count.
 	walkDone := false
 	attachReads := 0
-	wrapped := &spaceMembersStore{
-		Store:       s,
-		onAgentPage: func(_ int, last bool) { walkDone = walkDone || last },
-		onEffectiveGroups: func() {
-			if !walkDone {
-				return
-			}
-			attachReads++
-			if attachReads == 1 {
-				cancel()
-			}
-		},
+	wrapped := newSpaceMembersStore(s, nil)
+	wrapped.onAgentPage = func(_ int, last bool) { walkDone = walkDone || last }
+	wrapped.onEffectiveGroups = func() {
+		if !walkDone {
+			return
+		}
+		attachReads++
+		if attachReads == 1 {
+			cancel()
+		}
 	}
-	srv.store = wrapped
-	srv.authzService.store = wrapped
+	srv.store = wrapped.asStore()
+	srv.authzService.store = wrapped.asStore()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/chat/spaces/"+proj.ID+"/members", nil).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+testDevToken)
@@ -274,12 +278,13 @@ func TestSpaceMembers_CancelledDuringWalkIsSilent(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	wrapped := &spaceMembersStore{Store: s, onAgentPage: func(call int, last bool) {
+	wrapped := newSpaceMembersStore(s, nil)
+	wrapped.onAgentPage = func(call int, last bool) {
 		if call == 1 && !last {
 			cancel()
 		}
-	}}
-	srv.store = wrapped
+	}
+	srv.store = wrapped.asStore()
 	logs := captureSpaceMembersLogs(t)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/chat/spaces/"+proj.ID+"/members", nil).WithContext(ctx)

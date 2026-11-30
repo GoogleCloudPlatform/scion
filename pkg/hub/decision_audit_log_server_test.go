@@ -272,7 +272,7 @@ func TestDecisionLog_P1_6_OutcomesUnchangedWithWriterBlockedAndFull(t *testing.T
 	}
 	// Dependency-unavailable (H2-style) path: a delegation-edge store fault,
 	// emitting through the production decision logger.
-	faultyAuthz := NewAuthzService(&edgeLookupErrStore{Store: s, failID: errAgent}, slog.Default())
+	faultyAuthz := NewAuthzService(newEdgeLookupErrStore(s, errAgent), slog.Default())
 	faultyAuthz.SetDecisionAuditEmitter(l)
 	// A hub-delivery credential for the excluded_credential probe, built as
 	// a test-only literal in the same shape as authz_delivery_credential_test.go:

@@ -107,7 +107,7 @@ func createRollbackSites() []createRollbackSite {
 			name: "run intent",
 			disp: &createAgentDispatcher{},
 			setup: func(t *testing.T, srv *Server) {
-				srv.store = runIntentErrStore{srv.store}
+				srv.store = newRunIntentErrStore(srv.store)
 			},
 			wantStage: createStageRunIntent,
 		},
@@ -115,7 +115,7 @@ func createRollbackSites() []createRollbackSite {
 			name: "run intent with env gather",
 			disp: &createAgentDispatcher{},
 			setup: func(t *testing.T, srv *Server) {
-				srv.store = runIntentErrStore{srv.store}
+				srv.store = newRunIntentErrStore(srv.store)
 			},
 			req:       CreateAgentRequest{GatherEnv: true},
 			wantStage: createStageRunIntent,
@@ -201,7 +201,7 @@ func TestCreateCompensationFailureAtEachSite(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, srv)
 			}
-			srv.store = &createTxFaultStore{Store: srv.store, auditErrFor: mutationTypeAgentCreateDispatchFailed}
+			srv.store = (&createTxFaultStore{auditErrFor: mutationTypeAgentCreateDispatchFailed}).wrap(srv.store)
 
 			req := tc.req
 			req.Name = "comp-" + tidSlugSafe(tc.name)

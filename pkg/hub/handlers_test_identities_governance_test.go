@@ -115,7 +115,7 @@ func TestTestIdentity_ConstraintAdminResolutionFailsClosed(t *testing.T) {
 	_, authz, s := previewTestSetup(t)
 	ctx := context.Background()
 	tiConstraintAdminSetup(t, s, "ti-failclosed-gov")
-	ps := NewPreviewServiceWithKey(kindErrStore{Store: s}, authz, slog.Default(), []byte("test-preview-hmac-key-32-bytes!!"))
+	ps := NewPreviewServiceWithKey(newKindErrStore(s), authz, slog.Default(), []byte("test-preview-hmac-key-32-bytes!!"))
 	_, err := ps.resolveAdminUsers(ctx, time.Now(), store.RoleScopeSystem, "")
 	assert.Error(t, err, "an unreadable kind must not let a user count as an admin")
 }
@@ -165,7 +165,7 @@ func TestTestIdentity_NoHubRoleBindingAuthorityThroughGroup(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok, "control: a real member of the group holds the authority")
 
-	_, err = srv.membershipService.actorHasHubRoleBindingAuthorityTx(ctx, kindErrStore{Store: s}, human, MembershipOpAdd)
+	_, err = srv.membershipService.actorHasHubRoleBindingAuthorityTx(ctx, newKindErrStore(s), human, MembershipOpAdd)
 	assert.Error(t, err, "an unreadable kind fails closed")
 }
 

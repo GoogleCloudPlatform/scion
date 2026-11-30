@@ -680,14 +680,14 @@ func TestSchedulePauseDeleteAuditInTransaction(t *testing.T) {
 	owner := setupScopedDispatchAgentOwner(t, srv, s, projectID, tid("sched-audit-tx-owner"))
 	id := createOwnerSchedule(t, srv, owner, projectID, "audit-tx", "message")
 
-	srv.store = &createTxFaultStore{Store: s, auditErrFor: mutationTypeSchedulePause}
+	srv.store = (&createTxFaultStore{auditErrFor: mutationTypeSchedulePause}).wrap(s)
 	rec := doAuthoredScheduleRequest(t, srv, owner, projectID, id+"/pause", http.MethodPost, nil)
 	assert.NotEqual(t, http.StatusOK, rec.Code)
 	sc, err := s.GetSchedule(context.Background(), id)
 	require.NoError(t, err)
 	assert.Equal(t, store.ScheduleStatusActive, sc.Status, "a failed pause audit rolls the pause back")
 
-	srv.store = &createTxFaultStore{Store: s, auditErrFor: mutationTypeScheduleDelete}
+	srv.store = (&createTxFaultStore{auditErrFor: mutationTypeScheduleDelete}).wrap(s)
 	rec = doAuthoredScheduleRequest(t, srv, owner, projectID, id, http.MethodDelete, nil)
 	assert.NotEqual(t, http.StatusNoContent, rec.Code)
 	_, err = s.GetSchedule(context.Background(), id)
@@ -733,7 +733,7 @@ func TestCancelScheduledEventAuditInTransaction(t *testing.T) {
 		return rec
 	}
 
-	srv.store = &createTxFaultStore{Store: s, auditErrFor: mutationTypeScheduledEventCancel}
+	srv.store = (&createTxFaultStore{auditErrFor: mutationTypeScheduledEventCancel}).wrap(s)
 	rec = cancel()
 	assert.NotEqual(t, http.StatusNoContent, rec.Code)
 	evt, err := s.GetScheduledEvent(ctx, created.ID)

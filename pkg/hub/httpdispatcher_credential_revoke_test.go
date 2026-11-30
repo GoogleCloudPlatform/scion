@@ -140,7 +140,7 @@ func TestHTTPAgentDispatcher_DispatchAgentCreate_RevokeStoreErrorDoesNotMaskDisp
 	ctx := context.Background()
 	memStore := createTestStore(t)
 	broker := newTestBrokerForRevoke(t, memStore, "revoke-create-storeerr-host")
-	wrapped := &revokeFailingCredentialStore{Store: memStore, failWith: errors.New("revoke store down")}
+	wrapped := newRevokeFailingCredentialStore(memStore, errors.New("revoke store down"))
 
 	mockClient := &mockRuntimeBrokerClient{returnErr: errors.New("broker boom")}
 	dispatcher := NewHTTPAgentDispatcherWithClient(wrapped, mockClient, false, slog.Default())

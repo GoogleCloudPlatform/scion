@@ -234,7 +234,7 @@ func TestAgentAuthorityState_SoftDeletedAgent(t *testing.T) {
 func TestAgentAuthorityState_LookupFault(t *testing.T) {
 	f := newProvenanceFixture(t, "auth-fault", false)
 	ag := f.userChild(t, "auth-fault", ceilPrincip)
-	a := f.authz(&faultStore{Store: f.store, edges: true}, false, false)
+	a := f.authz((&faultStore{edges: true}).wrap(f.store), false, false)
 	_, err := a.AgentAuthorityState(context.Background(), ag)
 	assert.ErrorIs(t, err, errProvenanceStoreFault)
 }

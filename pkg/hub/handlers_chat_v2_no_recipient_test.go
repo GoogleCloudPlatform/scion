@@ -230,7 +230,7 @@ func TestNoRecipient_AgentDMMissingAgentRefused(t *testing.T) {
 // agentless: keep the previous state instead of a permanent no_recipient.
 func TestNoRecipient_RoutingPlanErrorKeepsPreviousState(t *testing.T) {
 	srv, s, topicID, _, d := noRecipientSetup(t)
-	srv.store = &errListAgentsStore{Store: s, err: errors.New("list agents: connection reset by peer")}
+	srv.store = newErrListAgentsStore(s, errors.New("list agents: connection reset by peer"))
 
 	_, resp, m := unreachableSend(t, srv, s, topicID, "thanks")
 	requireDispatchedNotNoRecipient(t, "plan error", resp, m)
@@ -250,7 +250,7 @@ func TestNoRecipient_TransientDefaultLookupKeepsPreviousState(t *testing.T) {
 		t.Fatal(err)
 	}
 	setTopicConversationID(t, db, s, topicID, proj.ID)
-	srv.store = &transientAgentLookupStore{Store: s, failSlug: "ghost-agent", err: errors.New("connection reset by peer")}
+	srv.store = newTransientAgentLookupStore(s, "ghost-agent", errors.New("connection reset by peer"))
 
 	_, resp, m := unreachableSend(t, srv, s, topicID, "hello")
 	requireDispatchedNotNoRecipient(t, "transient default lookup", resp, m)

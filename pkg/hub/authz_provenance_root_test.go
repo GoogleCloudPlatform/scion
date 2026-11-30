@@ -237,7 +237,7 @@ func TestProvenanceRoot_ZeroEdges(t *testing.T) {
 func TestProvenanceRoot_TwoEdges(t *testing.T) {
 	f := newProvenanceFixture(t, "two-edges", false)
 	ag := f.userChild(t, "two-edges", ceilPrincip)
-	a := f.authz(&ambiguousEdgeStore{Store: f.store, dupID: ag.ID}, false, false)
+	a := f.authz(newAmbiguousEdgeStore(f.store, ag.ID), false, false)
 	_, err := a.ResolveProvenanceRoot(context.Background(), ag.ID, ResolveProvenanceOptions{PermissionID: "agent.create"})
 	assert.ErrorIs(t, err, ErrProvenanceAmbiguous)
 	assert.Equal(t, DenyCauseCeilingOrphaned, DenyCauseForProvenanceError(err))
@@ -414,8 +414,7 @@ func TestProvenanceRoot_LookupError(t *testing.T) {
 			c := f.agentChild(t, "lookup-"+name+"-c", p, boundedCeiling("agent.create"))
 			// The target agent row is read before the fault for "agents",
 			// so resolve the chain directly from the loaded row.
-			fs.Store = f.store
-			a := f.authz(fs, false, false)
+			a := f.authz(fs.wrap(f.store), false, false)
 			_, err := a.resolveProvenanceChain(context.Background(), c, false)
 			require.Error(t, err)
 			assert.ErrorIs(t, err, errProvenanceStoreFault)
@@ -588,7 +587,7 @@ func TestAgentEffectCeiling_DevLocal(t *testing.T) {
 		f.devUserInProject(t, store.UserStatusActive)
 		ag := f.agent(t, "aec-dev-fault", AgentRoleFull)
 		f.edge(t, store.DelegationPrincipalUser, DevUserID, ag.ID, ceilPrincip, recordedProv(store.DelegationPrincipalUser, DevUserID, store.SourceCredentialDevLocal))
-		a := f.authz(&faultStore{Store: f.store, users: true, userID: DevUserID}, true, false)
+		a := f.authz((&faultStore{users: true, userID: DevUserID}).wrap(f.store), true, false)
 		ctx := context.Background()
 		_, err := a.AgentEffectCeiling(ctx, ag.ID, AgentAuthorityOptions{})
 		assert.ErrorIs(t, err, errProvenanceStoreFault)
@@ -717,7 +716,7 @@ func TestFContract_EffectiveAgentAuthority(t *testing.T) {
 	t.Run("lookup error is wrapped", func(t *testing.T) {
 		f := newProvenanceFixture(t, "fc-fault", false)
 		ag := f.userChild(t, "fc-fault", ceilPrincip)
-		a := f.authz(&faultStore{Store: f.store, edges: true}, false, false)
+		a := f.authz((&faultStore{edges: true}).wrap(f.store), false, false)
 		_, _, err := a.EffectiveAgentAuthority(ctx, ag, AgentAuthorityOptions{})
 		assert.ErrorIs(t, err, errProvenanceStoreFault)
 		assert.Equal(t, DenyCauseCeilingError, DenyCauseForProvenanceError(err))

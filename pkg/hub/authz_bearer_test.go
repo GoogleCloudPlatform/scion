@@ -187,9 +187,9 @@ func TestEvaluateBearerCeiling_StoreFaultDenies(t *testing.T) {
 	injected := errors.New("injected store fault")
 
 	stores := map[string]store.Store{
-		"role bindings":    &failBindingsStore{Store: f.store, failErr: injected},
-		"effective groups": &failEffectiveGroupsStore{Store: f.store, failErr: injected},
-		"constraints":      &failConstraintsStore{Store: f.store, failErr: injected},
+		"role bindings":    newFailBindingsStore(f.store, injected),
+		"effective groups": newFailEffectiveGroupsStore(f.store, injected),
+		"constraints":      newFailConstraintsStore(f.store, injected),
 	}
 	for name, failing := range stores {
 		t.Run(name, func(t *testing.T) {

@@ -163,7 +163,7 @@ func TestDecide_CeilingDenyEmitsOneAuditRecord(t *testing.T) {
 		cause   DenyCause
 	}{
 		{"non-live delegator", orphanAgentID, NewAuthzService(s, slog.Default()), DenyCauseCeilingOrphaned},
-		{"edge lookup error", errAgentID, NewAuthzService(&edgeLookupErrStore{Store: s, failID: errAgentID}, slog.Default()), DenyCauseCeilingError},
+		{"edge lookup error", errAgentID, NewAuthzService(newEdgeLookupErrStore(s, errAgentID), slog.Default()), DenyCauseCeilingError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			emitter := &recordingDecisionAuditEmitter{}

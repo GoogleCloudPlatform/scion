@@ -111,11 +111,11 @@ func TestExecutionProject_ProgenyParity(t *testing.T) {
 		{"two active edges", func(t *testing.T, f *goldenFixture) (AgentIdentity, *AuthzService) {
 			id := tid("exec-two-edges")
 			seedExecutionAgent(t, f.store, id, f.projectAlpha.ID, secretOwnerAncestry(f), []string{f.projectOwnerID})
-			st := &extraEdgeStore{Store: f.store, delegateID: id, extra: &store.DelegationEdge{
+			st := newExtraEdgeStore(f.store, id, &store.DelegationEdge{
 				DelegatorType: store.DelegationPrincipalUser, DelegatorID: f.projectAdminID,
 				DelegateType: store.DelegationPrincipalAgent, DelegateID: id,
 				ScopeType: store.RoleScopeProject, ScopeID: f.projectAlpha.ID, Role: string(AgentRoleFull), Active: true,
-			}}
+			})
 			return execAgent(id, f.projectAlpha.ID, secretOwnerAncestry(f)), NewAuthzService(st, f.authz.logger)
 		}, false},
 		{"super-admin source without project membership", func(t *testing.T, f *goldenFixture) (AgentIdentity, *AuthzService) {

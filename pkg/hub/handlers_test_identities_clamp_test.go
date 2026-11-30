@@ -172,7 +172,7 @@ func TestTestIdentity_ClampFailsClosedOnKindLookupError(t *testing.T) {
 	require.NoError(t, s.CreateUser(ctx, human))
 	tiAddToGroup(t, s, group.ID, human.ID, store.GroupMemberRoleMember)
 
-	authz := NewAuthzService(kindErrStore{Store: s}, srv.authzService.logger)
+	authz := NewAuthzService(newKindErrStore(s), srv.authzService.logger)
 	groups, err := s.GetEffectiveGroups(ctx, human.ID)
 	require.NoError(t, err)
 	principals := []store.PrincipalRef{{Type: store.RoleBindingPrincipalUser, ID: human.ID}}
@@ -183,7 +183,7 @@ func TestTestIdentity_ClampFailsClosedOnKindLookupError(t *testing.T) {
 	require.Error(t, err, "an unreadable kind must not resolve to an ordinary user")
 	assert.False(t, authz.IsHubAdmin(ctx, human.ID), "fails closed")
 
-	_, _, err = lookupUserKind(ctx, kindErrStore{Store: s}, human.ID)
+	_, _, err = lookupUserKind(ctx, newKindErrStore(s), human.ID)
 	assert.Error(t, err)
 	isFx, found, err := lookupUserKind(ctx, s, generateID())
 	require.NoError(t, err)

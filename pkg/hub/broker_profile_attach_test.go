@@ -97,8 +97,8 @@ func TestBrokerHeartbeat_ProfileAttachUnchangedNoWrite(t *testing.T) {
 	}
 	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
 
-	counting := &countingBrokerLoadStore{Store: s}
-	srv.store = counting
+	counting := newCountingBrokerLoadStore(s, nil)
+	srv.store = counting.asStore()
 	defer func() { srv.store = s }()
 
 	path := "/api/v1/runtime-brokers/" + broker.ID + "/heartbeat"

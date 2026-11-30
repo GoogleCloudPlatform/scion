@@ -278,7 +278,7 @@ func TestManagedCreateConflictRetry_RetryFails_RollsBack(t *testing.T) {
 			useManagedBackend(t, backend)
 			inner := s
 			if tc.compFails {
-				inner = &createTxFaultStore{Store: s, auditErrFor: mutationTypeAgentCreateDispatchFailed}
+				inner = (&createTxFaultStore{auditErrFor: mutationTypeAgentCreateDispatchFailed}).wrap(s)
 			}
 			fs := &managedConflictStore{
 				Store:       inner,

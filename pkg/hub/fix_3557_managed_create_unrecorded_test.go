@@ -419,7 +419,7 @@ func TestManagedCreate_Unrecorded_CompensationFails_ReportsCorrelationID(t *test
 	backend := newInteractionLedgerBackend()
 	useManagedBackend(t, backend)
 	srv.store = &managedRecordFaultStore{
-		Store:    &createTxFaultStore{Store: s, auditErrFor: mutationTypeAgentCreateDispatchFailed},
+		Store:    (&createTxFaultStore{auditErrFor: mutationTypeAgentCreateDispatchFailed}).wrap(s),
 		failures: 1,
 	}
 
@@ -469,7 +469,7 @@ func TestManagedCreate_Unrecorded_CompensationFails_ThenContended_LeavesRow(t *t
 	backend := newInteractionLedgerBackend()
 	useManagedBackend(t, backend)
 	fs := &managedRecordFaultStore{
-		Store:           &createTxFaultStore{Store: s, auditErrFor: mutationTypeAgentCreateDispatchFailed},
+		Store:           (&createTxFaultStore{auditErrFor: mutationTypeAgentCreateDispatchFailed}).wrap(s),
 		failures:        1,
 		finalizeErr:     fmt.Errorf("finalize agent deletion: %w", store.ErrVersionConflict),
 		finalizeErrFrom: 2,
@@ -502,7 +502,7 @@ func TestManagedCreate_Unrecorded_CompensationFails_ThenHeld_Answers409(t *testi
 	useManagedBackend(t, backend)
 	var agentID string
 	fs := &managedRecordFaultStore{
-		Store:    &createTxFaultStore{Store: s, auditErrFor: mutationTypeAgentCreateDispatchFailed},
+		Store:    (&createTxFaultStore{auditErrFor: mutationTypeAgentCreateDispatchFailed}).wrap(s),
 		failures: 1,
 		onFinalizeCall: func(call int, id string) {
 			if call == 2 {

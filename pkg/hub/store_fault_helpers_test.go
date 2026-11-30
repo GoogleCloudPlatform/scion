@@ -89,18 +89,27 @@ import (
 // background; testServer, testServerWithStore and bypassAgentsServer wait
 // for it to end before they return. For a server built by calling New()
 // directly, call waitUserScopedDataSweep first.
-func installStoreFault[W store.Store](t testing.TB, srv *Server, wrap func(inner store.Store, fault *storeFaultSwitch) W) (W, *storeFaultSwitch) {
+func installStoreFault[W any](t testing.TB, srv *Server, wrap func(inner store.Store, fault *storeFaultSwitch) W) (W, *storeFaultSwitch) {
 	t.Helper()
 	fault := &storeFaultSwitch{}
 	wrapped := wrap(srv.store, fault)
-	srv.store = wrapped
+	var st store.Store
+	switch s := any(wrapped).(type) {
+	case store.Store:
+		st = s
+	case interface{ asStore() store.Store }:
+		st = s.asStore()
+	default:
+		t.Fatalf("installStoreFault: wrapper %T must implement store.Store or asStore() store.Store", wrapped)
+	}
+	srv.store = st
 	return wrapped, fault
 }
 
 // testServerWithStoreFault is testServer followed immediately by
 // installStoreFault. It returns the unwrapped store, so setup that writes
 // through it bypasses the wrapper, plus the wrapper and its switch.
-func testServerWithStoreFault[W store.Store](t *testing.T, wrap func(inner store.Store, fault *storeFaultSwitch) W) (*Server, store.Store, W, *storeFaultSwitch) {
+func testServerWithStoreFault[W any](t *testing.T, wrap func(inner store.Store, fault *storeFaultSwitch) W) (*Server, store.Store, W, *storeFaultSwitch) {
 	t.Helper()
 	srv, s := testServer(t)
 	wrapped, fault := installStoreFault(t, srv, wrap)

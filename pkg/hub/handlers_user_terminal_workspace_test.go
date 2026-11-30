@@ -412,7 +412,7 @@ func TestTerminalWorkspace_Pruning_KeepsErrorDerivedDenies(t *testing.T) {
 		require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
 
 		srv.authzService = NewAuthzService(
-			&failEffectiveGroupsStore{Store: s, failErr: errors.New("injected principal resolution failure")},
+			newFailEffectiveGroupsStore(s, errors.New("injected principal resolution failure")),
 			slog.Default(),
 		)
 
@@ -432,7 +432,7 @@ func TestTerminalWorkspace_Pruning_KeepsErrorDerivedDenies(t *testing.T) {
 		require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
 
 		srv.authzService = NewAuthzService(
-			&failBindingsStore{Store: s, failErr: errors.New("injected binding resolution failure")},
+			newFailBindingsStore(s, errors.New("injected binding resolution failure")),
 			slog.Default(),
 		)
 
@@ -457,7 +457,7 @@ func TestTerminalWorkspace_Pruning_KeepsErrorDerivedDenies(t *testing.T) {
 		require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
 
 		srv.authzService = NewAuthzService(
-			&failRoleDefsStore{Store: s, failErr: errors.New("injected role-definition resolution failure")},
+			newFailRoleDefsStore(s, errors.New("injected role-definition resolution failure")),
 			slog.Default(),
 		)
 
@@ -477,7 +477,7 @@ func TestTerminalWorkspace_Pruning_KeepsErrorDerivedDenies(t *testing.T) {
 		require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
 
 		srv.authzService = NewAuthzService(
-			&failConstraintsStore{Store: s, failErr: errors.New("injected access-constraint load failure")},
+			newFailConstraintsStore(s, errors.New("injected access-constraint load failure")),
 			slog.Default(),
 		)
 

@@ -857,9 +857,9 @@ func TestAttachmentArtifacts_FederatedUploadEndToEnd(t *testing.T) {
 	st := enableAttachmentArtifacts(t, f)
 	ctx := context.Background()
 	fed := fedIdentity("att-upload")
-	fs := &federatedBindingStore{Store: f.srv.authzService.store, groups: map[string][]string{}, users: map[string]*store.User{}}
+	fs := newFederatedBindingStore(f.srv.authzService.store)
 	orig := f.srv.authzService.store
-	f.srv.authzService.store = fs
+	f.srv.authzService.store = fs.asStore()
 	t.Cleanup(func() { f.srv.authzService.store = orig })
 	rd, err := f.st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
 	require.NoError(t, err)

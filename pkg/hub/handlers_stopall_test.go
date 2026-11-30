@@ -625,8 +625,8 @@ func TestStopAllAgents_CustomProjectRoleOnly_Forbidden(t *testing.T) {
 }
 
 func TestStopAllAgents_MembershipStoreError_InternalError(t *testing.T) {
-	srv, s, alice, bob, project, _, fault := setupDemoPolicyTestWithFault(t, func(inner store.Store, f *storeFaultSwitch) *errorInjectingStore {
-		return &errorInjectingStore{Store: inner, fault: f, getEffectiveGroupsErr: errors.New("injected store fault")}
+	srv, s, alice, bob, project, _, fault := setupDemoPolicyTestWithFault(t, func(inner store.Store, f *storeFaultSwitch) store.Store {
+		return newErrorInjectingStore(inner, errorInjectingStoreOpts{fault: f, getEffectiveGroupsErr: errors.New("injected store fault")})
 	})
 
 	addProjectMemberViaAPI(t, srv, s, alice, project.ID, store.RoleBindingPrincipalUser, bob.ID, store.ProjectRoleMember)

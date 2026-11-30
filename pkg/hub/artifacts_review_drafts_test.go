@@ -511,7 +511,7 @@ func TestReapLostAccessReviewDraftsIndeterminateAuthzFailSafe(t *testing.T) {
 	// indeterminate Decision without mutating srv.store.
 	faultySrv := &Server{
 		store:        s,
-		authzService: NewAuthzService(&failEffectiveGroupsStore{Store: s, failErr: fmt.Errorf("injected authz store failure")}, slog.Default()),
+		authzService: NewAuthzService(newFailEffectiveGroupsStore(s, fmt.Errorf("injected authz store failure")), slog.Default()),
 	}
 
 	res, err := artifacts.ReapLostAccessReviewDrafts(ctx, st, newArtifactHost(faultySrv), nil, now, 100, nil)

@@ -36,7 +36,7 @@ import (
 func TestCreateAuditFailureRollsBack(t *testing.T) {
 	f := newUATCreateFixture(t, "audit-rollback")
 	real := f.store
-	f.srv.store = &createTxFaultStore{Store: real, auditErrFor: mutationTypeAgentDelegation}
+	f.srv.store = (&createTxFaultStore{auditErrFor: mutationTypeAgentDelegation}).wrap(real)
 
 	rec := f.create(t, authUser(f.creator), CreateAgentRequest{Name: "audit-rollback", Notify: true})
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
@@ -57,7 +57,7 @@ func TestCreateAuditFailureRollsBack(t *testing.T) {
 func TestCreateSubscriptionFailureRollsBack(t *testing.T) {
 	f := newUATCreateFixture(t, "sub-rollback")
 	real := f.store
-	f.srv.store = &createTxFaultStore{Store: real, subErr: errors.New("injected subscription write fault")}
+	f.srv.store = (&createTxFaultStore{subErr: errors.New("injected subscription write fault")}).wrap(real)
 
 	rec := f.create(t, authUser(f.creator), CreateAgentRequest{Name: "sub-rollback", Notify: true})
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
@@ -160,7 +160,7 @@ func TestDispatchCompensationFailureReportsCorrelationID(t *testing.T) {
 	client := f.withDispatcher(t)
 	client.returnErr = errors.New("broker unavailable")
 	real := f.store
-	f.srv.store = &createTxFaultStore{Store: real, deactErr: errors.New("injected deactivation fault")}
+	f.srv.store = (&createTxFaultStore{deactErr: errors.New("injected deactivation fault")}).wrap(real)
 
 	rec, logs := f.createWithRequestID(t, "req-comp-fail", CreateAgentRequest{Name: "comp-fail"})
 	require.NotNil(t, client.lastCreateReq)
@@ -187,7 +187,7 @@ func TestDispatchCompensationAuditFailureDeactivatesEdge(t *testing.T) {
 	client := f.withDispatcher(t)
 	client.returnErr = errors.New("broker unavailable")
 	real := f.store
-	f.srv.store = &createTxFaultStore{Store: real, auditErrFor: mutationTypeAgentCreateDispatchFailed}
+	f.srv.store = (&createTxFaultStore{auditErrFor: mutationTypeAgentCreateDispatchFailed}).wrap(real)
 
 	rec, logs := f.createWithRequestID(t, "req-comp-audit-fail", CreateAgentRequest{Name: "comp-audit-fail"})
 	require.NotNil(t, client.lastCreateReq)
@@ -213,11 +213,10 @@ func TestDispatchCompensationDeleteFailureKeepsRowAndEdge(t *testing.T) {
 	client := f.withDispatcher(t)
 	client.returnErr = errors.New("broker unavailable")
 	real := f.store
-	f.srv.store = &createTxFaultStore{
-		Store:          real,
+	f.srv.store = (&createTxFaultStore{
 		auditErrFor:    mutationTypeAgentCreateDispatchFailed,
 		outerDeleteErr: errors.New("injected agent delete fault"),
-	}
+	}).wrap(real)
 
 	rec, logs := f.createWithRequestID(t, "req-comp-delete-fail", CreateAgentRequest{Name: "comp-delete-fail"})
 	require.NotNil(t, client.lastCreateReq)

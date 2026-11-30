@@ -646,7 +646,7 @@ func TestHandleHealthSummary_UnhealthyNotDowngraded(t *testing.T) {
 		Slug:   "offline-broker",
 		Status: store.BrokerStatusOffline,
 	}))
-	srv.store = pingFailStore{srv.store}
+	srv.store = newPingFailStore(srv.store)
 	// The instance's tick records its failed database check in its row.
 	tickHubInstance(t, srv)
 

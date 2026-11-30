@@ -630,8 +630,8 @@ func TestAgentCompactView_SortedInvalidViewIs400AtSameCostAsOtherSorted400s(t *t
 			for _, c := range callers {
 				label := fmt.Sprintf("%s %s view=%q", c.name, base, bad)
 				measure := func(query string) (*httptest.ResponseRecorder, int, []string) {
-					spy := &globalCallSpyStore{Store: realStore}
-					f.srv.store = spy
+					spy := newGlobalCallSpyStore(realStore)
+					f.srv.store = spy.asStore()
 					em := &recordingDecisionAuditEmitter{}
 					f.srv.authzService.SetDecisionAuditEmitter(em)
 					rec := c.do(t, withQuery(base, query))
