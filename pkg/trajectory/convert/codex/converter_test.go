@@ -130,7 +130,7 @@ func TestCodexConverter_GoldenAndSubagent(t *testing.T) {
 
 	// Build complete ATIF-v1.8 trajectory and compare against golden files.
 	recs := runConvert(t, makeInput())
-	trajs, err := codex.BuildTrajectories(recs)
+	trajs, err := buildTrajectories(recs)
 	if err != nil {
 		t.Fatalf("BuildTrajectories: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestCodexConverter_TokenCountFallbackAndCost(t *testing.T) {
 	if len(res.Usage) != 2 {
 		t.Fatalf("usage records = %d, want 2: %+v", len(res.Usage), res.Usage)
 	}
-	if res.Usage[0].DedupeKey != "codex:tc:99999999-8888-7777-6666-555555555555:1" {
+	if res.Usage[0].DedupeKey != "codex:tc:seq:99999999-8888-7777-6666-555555555555:1" {
 		t.Errorf("u0.DedupeKey = %q", res.Usage[0].DedupeKey)
 	}
 	if res.Usage[0].Input == nil || *res.Usage[0].Input != 300 {
@@ -212,7 +212,7 @@ func TestCodexConverter_TokenCountFallbackAndCost(t *testing.T) {
 	if res.Usage[0].ReportedCostMicros == nil || *res.Usage[0].ReportedCostMicros != 2500 {
 		t.Errorf("u0.ReportedCostMicros = %v, want 2500 ($0.0025)", res.Usage[0].ReportedCostMicros)
 	}
-	if res.Usage[1].DedupeKey != "codex:tc:99999999-8888-7777-6666-555555555555:2" {
+	if res.Usage[1].DedupeKey != "codex:tc:seq:99999999-8888-7777-6666-555555555555:2" {
 		t.Errorf("u1.DedupeKey = %q", res.Usage[1].DedupeKey)
 	}
 	if res.Usage[1].Input == nil || *res.Usage[1].Input != 150 {
@@ -360,5 +360,267 @@ func TestCodexConverter_MalformedTokensAndHostileInput(t *testing.T) {
 	pe, ok := res.Metas[0].Stats["parse_error"].(map[string]any)
 	if !ok || pe["count"] == nil {
 		t.Fatalf("expected stats.parse_error on session_meta, got %+v", res.Metas[0].Stats)
+	}
+}
+
+func TestCodexConverter_RealisticForkBurst_TokenCountOnly(t *testing.T) {
+	parentRollout := strings.Join([]string{
+		`{"timestamp":"2026-11-29T18:00:00.000Z","type":"session_meta","payload":{"id":"sess-parent-tc","timestamp":"2026-11-29T18:00:00.000Z","cli_version":"0.158.0","source":"cli"}}`,
+		`{"timestamp":"2026-11-29T18:00:00.100Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}`,
+		`{"timestamp":"2026-11-29T18:00:01.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent call 1"}]}}`,
+		`{"timestamp":"2026-11-29T18:00:01.100Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"call_p1","name":"exec","input":"ls"}}`,
+		`{"timestamp":"2026-11-29T18:00:01.200Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110},"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110}}}}`,
+		`{"timestamp":"2026-11-29T18:00:02.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent call 2"}]}}`,
+		`{"timestamp":"2026-11-29T18:00:02.100Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":10,"total_tokens":210},"total_token_usage":{"input_tokens":300,"cached_input_tokens":0,"output_tokens":20,"total_tokens":320}}}}`,
+	}, "\n") + "\n"
+
+	// Realistic fork: copied assistant + tool_call + token_count lines arrive
+	// within 200ms of the fork's session_meta, followed by a post-burst
+	// heartbeat with identical totals, then a real post-burst call 5s later.
+	forkRollout := strings.Join([]string{
+		`{"timestamp":"2026-11-29T18:00:10.000Z","type":"session_meta","payload":{"id":"sess-fork-tc","timestamp":"2026-11-29T18:00:10.000Z","cli_version":"0.158.0","forked_from_id":"sess-parent-tc"}}`,
+		`{"timestamp":"2026-11-29T18:00:10.050Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}`,
+		`{"timestamp":"2026-11-29T18:00:10.100Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent call 1"}]}}`,
+		`{"timestamp":"2026-11-29T18:00:10.120Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"call_p1","name":"exec","input":"ls"}}`,
+		`{"timestamp":"2026-11-29T18:00:10.140Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110},"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110}}}}`,
+		`{"timestamp":"2026-11-29T18:00:10.180Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent call 2"}]}}`,
+		`{"timestamp":"2026-11-29T18:00:10.200Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":10,"total_tokens":210},"total_token_usage":{"input_tokens":300,"cached_input_tokens":0,"output_tokens":20,"total_tokens":320}}}}`,
+		// Post-burst heartbeat repeating cumulative total 300/20 must still be skipped.
+		`{"timestamp":"2026-11-29T18:00:12.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":10,"total_tokens":210},"total_token_usage":{"input_tokens":300,"cached_input_tokens":0,"output_tokens":20,"total_tokens":320}}}}`,
+		// Real post-burst call 5s later.
+		`{"timestamp":"2026-11-29T18:00:15.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fork real call"}]}}`,
+		`{"timestamp":"2026-11-29T18:00:15.100Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":400,"cached_input_tokens":0,"output_tokens":15,"total_tokens":415},"total_token_usage":{"input_tokens":700,"cached_input_tokens":0,"output_tokens":35,"total_tokens":735}}}}`,
+	}, "\n") + "\n"
+
+	// 1. Fork rollout ALONE (parent absent from run): only the 400-token call.
+	resAlone := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-fork-tc.jsonl",
+				Reader:             strings.NewReader(forkRollout),
+			}},
+		}
+	}, nil)
+	if len(resAlone.Usage) != 1 {
+		t.Fatalf("fork-only token_count usage = %d, want 1: %+v", len(resAlone.Usage), resAlone.Usage)
+	}
+	if resAlone.Usage[0].Input == nil || *resAlone.Usage[0].Input != 400 {
+		t.Fatalf("fork-only usage input = %v, want 400", resAlone.Usage[0].Input)
+	}
+	if resAlone.Usage[0].Model != "gpt-5.1-codex" {
+		t.Errorf("fork-only usage model = %q, want gpt-5.1-codex (inherited from turn_context)", resAlone.Usage[0].Model)
+	}
+
+	// 2. Parent + fork in the same run: 2 parent calls + 1 fork call = 3 rows.
+	resBoth := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".codex/sessions/2026/11/29/rollout-parent-tc.jsonl",
+					Reader:             strings.NewReader(parentRollout),
+				},
+				{
+					NativeRelativePath: ".codex/sessions/2026/11/29/rollout-fork-tc.jsonl",
+					Reader:             strings.NewReader(forkRollout),
+				},
+			},
+		}
+	}, nil)
+	if len(resBoth.Usage) != 3 {
+		t.Fatalf("parent+fork token_count usage = %d, want 3 (100, 200, 400): %+v", len(resBoth.Usage), resBoth.Usage)
+	}
+}
+
+func TestCodexConverter_RealisticForkBurst_TokenUsageRecords(t *testing.T) {
+	parentRollout := strings.Join([]string{
+		`{"timestamp":"2026-11-29T18:00:00.000Z","type":"session_meta","payload":{"id":"sess-parent-rec","timestamp":"2026-11-29T18:00:00.000Z","cli_version":"0.172.0","source":"cli"}}`,
+		`{"timestamp":"2026-11-29T18:00:00.100Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}`,
+		`{"timestamp":"2026-11-29T18:00:01.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent step"}]}}`,
+		`{"timestamp":"2026-11-29T18:00:01.100Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"call_r1","name":"exec","input":"pwd"}}`,
+		`{"timestamp":"2026-11-29T18:00:01.200Z","type":"token_usage_record","payload":{"thread_id":"sess-parent-rec","response_id":"resp_parent_1","usage":{"input_tokens":500,"cached_input_tokens":200,"cache_write_input_tokens":0,"output_tokens":25,"reasoning_output_tokens":5,"total_tokens":525}}}`,
+		`{"timestamp":"2026-11-29T18:00:01.300Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":200,"cache_write_input_tokens":0,"output_tokens":25,"reasoning_output_tokens":5,"total_tokens":525},"total_token_usage":{"input_tokens":500,"cached_input_tokens":200,"cache_write_input_tokens":0,"output_tokens":25,"reasoning_output_tokens":5,"total_tokens":525}}}}`,
+	}, "\n") + "\n"
+
+	// Realistic fork with copied parent session_meta + message/tool_call/record/count
+	// triple inside the <1000ms burst window, followed by a real post-burst call.
+	forkRollout := strings.Join([]string{
+		`{"timestamp":"2026-11-29T18:00:10.000Z","type":"session_meta","payload":{"id":"sess-fork-rec","timestamp":"2026-11-29T18:00:10.000Z","cli_version":"0.172.0","forked_from_id":"sess-parent-rec"}}`,
+		// Copied parent session_meta inside burst must NOT rebind the file.
+		`{"timestamp":"2026-11-29T18:00:10.050Z","type":"session_meta","payload":{"id":"sess-parent-rec","timestamp":"2026-11-29T18:00:00.000Z","cli_version":"0.172.0","source":"cli"}}`,
+		`{"timestamp":"2026-11-29T18:00:10.080Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}`,
+		`{"timestamp":"2026-11-29T18:00:10.100Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent step"}]}}`,
+		`{"timestamp":"2026-11-29T18:00:10.120Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"call_r1","name":"exec","input":"pwd"}}`,
+		`{"timestamp":"2026-11-29T18:00:10.150Z","type":"token_usage_record","payload":{"thread_id":"sess-parent-rec","response_id":"resp_parent_1","usage":{"input_tokens":500,"cached_input_tokens":200,"cache_write_input_tokens":0,"output_tokens":25,"reasoning_output_tokens":5,"total_tokens":525}}}`,
+		`{"timestamp":"2026-11-29T18:00:10.200Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":200,"cache_write_input_tokens":0,"output_tokens":25,"reasoning_output_tokens":5,"total_tokens":525},"total_token_usage":{"input_tokens":500,"cached_input_tokens":200,"cache_write_input_tokens":0,"output_tokens":25,"reasoning_output_tokens":5,"total_tokens":525}}}}`,
+		// Real post-burst call in the fork.
+		`{"timestamp":"2026-11-29T18:00:15.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fork step"}]}}`,
+		`{"timestamp":"2026-11-29T18:00:15.100Z","type":"token_usage_record","payload":{"thread_id":"sess-fork-rec","response_id":"resp_fork_1","usage":{"input_tokens":900,"cached_input_tokens":500,"cache_write_input_tokens":0,"output_tokens":40,"reasoning_output_tokens":10,"total_tokens":940}}}`,
+		`{"timestamp":"2026-11-29T18:00:15.200Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":900,"cached_input_tokens":500,"cache_write_input_tokens":0,"output_tokens":40,"reasoning_output_tokens":10,"total_tokens":940},"total_token_usage":{"input_tokens":1400,"cached_input_tokens":700,"cache_write_input_tokens":0,"output_tokens":65,"reasoning_output_tokens":15,"total_tokens":1465}}}}`,
+	}, "\n") + "\n"
+
+	// 1. Fork rollout ALONE (parent absent from run): only resp_fork_1 on sess-fork-rec.
+	resAlone := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-fork-rec.jsonl",
+				Reader:             strings.NewReader(forkRollout),
+			}},
+		}
+	}, nil)
+	if len(resAlone.Usage) != 1 {
+		t.Fatalf("fork-only record usage = %d, want 1: %+v", len(resAlone.Usage), resAlone.Usage)
+	}
+	if resAlone.Usage[0].DedupeKey != "codex:resp:resp_fork_1" || resAlone.Usage[0].SessionID != "sess-fork-rec" {
+		t.Fatalf("unexpected fork-only usage: %+v", resAlone.Usage[0])
+	}
+	if len(resAlone.Metas) != 1 || resAlone.Metas[0].SessionID != "sess-fork-rec" {
+		t.Fatalf("expected 1 session_meta bound to sess-fork-rec (never rebound to parent), got %+v", resAlone.Metas)
+	}
+
+	// 2. Parent + fork in the same run: 1 parent call + 1 fork call = 2 rows.
+	resBoth := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".codex/sessions/2026/11/29/rollout-parent-rec.jsonl",
+					Reader:             strings.NewReader(parentRollout),
+				},
+				{
+					NativeRelativePath: ".codex/sessions/2026/11/29/rollout-fork-rec.jsonl",
+					Reader:             strings.NewReader(forkRollout),
+				},
+			},
+		}
+	}, nil)
+	if len(resBoth.Usage) != 2 {
+		t.Fatalf("parent+fork record usage = %d, want 2: %+v", len(resBoth.Usage), resBoth.Usage)
+	}
+}
+
+func TestCodexConverter_SubagentCopiedSessionMetaDoesNotRebind(t *testing.T) {
+	subRollout := strings.Join([]string{
+		`{"timestamp":"2026-11-29T18:18:05.000Z","type":"session_meta","ordinal":0,"payload":{"id":"sess-child-1","timestamp":"2026-11-29T18:18:05.000Z","cli_version":"0.172.0","subagent_history_start_ordinal":4,"source":{"subagent":{"thread_spawn":{"parent_thread_id":"sess-parent-1","agent_nickname":"worker-a"}}}}}`,
+		// Copied parent session_meta inside ordinal < 4 must NOT rebind the child file.
+		`{"timestamp":"2026-11-29T18:17:00.000Z","type":"session_meta","ordinal":1,"payload":{"id":"sess-parent-1","timestamp":"2026-11-29T18:17:00.000Z","cli_version":"0.172.0","source":"cli"}}`,
+		`{"timestamp":"2026-11-29T18:17:10.000Z","type":"token_usage_record","ordinal":2,"payload":{"thread_id":"sess-parent-1","response_id":"resp_copied_p","usage":{"input_tokens":300,"cached_input_tokens":0,"output_tokens":10}}}`,
+		`{"timestamp":"2026-11-29T18:18:05.100Z","type":"turn_context","ordinal":4,"payload":{"model":"gpt-5.1-codex-mini"}}`,
+		`{"timestamp":"2026-11-29T18:18:06.000Z","type":"response_item","ordinal":5,"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Child result."}]}}`,
+		`{"timestamp":"2026-11-29T18:18:06.100Z","type":"token_usage_record","ordinal":6,"payload":{"thread_id":"sess-child-1","response_id":"resp_child_1","usage":{"input_tokens":500,"cached_input_tokens":100,"output_tokens":20}}}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-child-1.jsonl",
+				Reader:             strings.NewReader(subRollout),
+			}},
+		}
+	}, nil)
+
+	if len(res.Usage) != 1 {
+		t.Fatalf("usage records = %d, want 1", len(res.Usage))
+	}
+	if res.Usage[0].SessionID != "sess-child-1" || !res.Usage[0].IsSubagent || res.Usage[0].DedupeKey != "codex:resp:resp_child_1" {
+		t.Fatalf("child usage attributed wrongly: %+v", res.Usage[0])
+	}
+	if len(res.Metas) != 1 || res.Metas[0].SessionID != "sess-child-1" || !res.Metas[0].IsSubagent {
+		t.Fatalf("child session_meta corrupted: %+v", res.Metas)
+	}
+}
+
+func TestCodexConverter_MixedEra_TokenCountToRecordAndStandaloneCases(t *testing.T) {
+	// 1. Mixed-era file: 3 pre-record token_count calls (100, 200, 300),
+	//    followed by a 0.172.0 resume with token_usage_record (400) + paired
+	//    token_count (400), followed by a standalone token_count without a
+	//    record (500), followed by a trailing token_usage_record without a
+	//    count at EOF (600) => 6 total calls, zero lost and zero double-counted.
+	mixed := strings.Join([]string{
+		`{"timestamp":"2026-11-29T17:00:00Z","type":"session_meta","payload":{"id":"sess-mixed","cli_version":"0.150.0","source":"cli"}}`,
+		`{"timestamp":"2026-11-29T17:00:01Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}`,
+		// Old call 1 (100)
+		`{"timestamp":"2026-11-29T17:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Old 1"}}`,
+		`{"timestamp":"2026-11-29T17:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110},"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110}}}}`,
+		// Old call 2 (200)
+		`{"timestamp":"2026-11-29T17:00:04Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Old 2"}}`,
+		`{"timestamp":"2026-11-29T17:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":10,"total_tokens":210},"total_token_usage":{"input_tokens":300,"cached_input_tokens":0,"output_tokens":20,"total_tokens":320}}}}`,
+		// Old call 3 (300)
+		`{"timestamp":"2026-11-29T17:00:06Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Old 3"}}`,
+		`{"timestamp":"2026-11-29T17:00:07Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":300,"cached_input_tokens":0,"output_tokens":10,"total_tokens":310},"total_token_usage":{"input_tokens":600,"cached_input_tokens":0,"output_tokens":30,"total_tokens":630}}}}`,
+		// Upgraded resume: call 4 has record (400) + paired token_count (400)
+		`{"timestamp":"2026-11-29T18:00:01Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"New 4"}}`,
+		`{"timestamp":"2026-11-29T18:00:02Z","type":"token_usage_record","payload":{"thread_id":"sess-mixed","response_id":"resp_mix_4","usage":{"input_tokens":400,"cached_input_tokens":0,"output_tokens":10,"total_tokens":410}}}`,
+		`{"timestamp":"2026-11-29T18:00:02.1Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":400,"cached_input_tokens":0,"output_tokens":10,"total_tokens":410},"total_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":40,"total_tokens":1040}}}}`,
+		// Standalone count without a record: call 5 (500)
+		`{"timestamp":"2026-11-29T18:00:03Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Count only 5"}}`,
+		`{"timestamp":"2026-11-29T18:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":10,"total_tokens":510},"total_token_usage":{"input_tokens":1500,"cached_input_tokens":0,"output_tokens":50,"total_tokens":1550}}}}`,
+		// Trailing record without a count at EOF: call 6 (600)
+		`{"timestamp":"2026-11-29T18:00:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":"Record at EOF 6"}}`,
+		`{"timestamp":"2026-11-29T18:00:06Z","type":"token_usage_record","payload":{"thread_id":"sess-mixed","response_id":"resp_mix_6","usage":{"input_tokens":600,"cached_input_tokens":0,"output_tokens":10,"total_tokens":610}}}`,
+	}, "\n") + "\n"
+
+	res := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{{
+				NativeRelativePath: ".codex/sessions/2026/11/29/rollout-mixed.jsonl",
+				Reader:             strings.NewReader(mixed),
+			}},
+		}
+	}, nil)
+
+	wantInputs := []int64{100, 200, 300, 400, 500, 600}
+	if len(res.Usage) != len(wantInputs) {
+		t.Fatalf("mixed-era usage records = %d, want %d: %+v", len(res.Usage), len(wantInputs), res.Usage)
+	}
+	for i, want := range wantInputs {
+		if res.Usage[i].Input == nil || *res.Usage[i].Input != want {
+			t.Errorf("usage[%d].Input = %v, want %d (dedupe=%q)", i, res.Usage[i].Input, want, res.Usage[i].DedupeKey)
+		}
+	}
+}
+
+func TestCodexConverter_FallbackDedupeKeysConsistentAcrossGenerations(t *testing.T) {
+	// Id-less token_usage_record (both with ordinal and without ordinal) and
+	// token_count replayed across generation 0 and generation 1 must dedupe
+	// consistently without double-counting and without colliding across ord/seq.
+	gen0 := strings.Join([]string{
+		`{"timestamp":"2026-11-29T18:00:00Z","type":"session_meta","ordinal":0,"payload":{"id":"sess-dedupe","cli_version":"0.172.0"}}`,
+		`{"timestamp":"2026-11-29T18:00:01Z","type":"turn_context","ordinal":1,"payload":{"model":"gpt-5.1-codex"}}`,
+		`{"timestamp":"2026-11-29T18:00:02Z","type":"token_usage_record","ordinal":5,"payload":{"usage":{"input_tokens":110,"cached_input_tokens":0,"output_tokens":10}}}`,
+		`{"timestamp":"2026-11-29T18:00:03Z","type":"token_usage_record","payload":{"usage":{"input_tokens":120,"cached_input_tokens":0,"output_tokens":10}}}`,
+		`{"timestamp":"2026-11-29T18:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":130,"cached_input_tokens":0,"output_tokens":10},"total_token_usage":{"input_tokens":360,"cached_input_tokens":0,"output_tokens":30}}}}`,
+	}, "\n") + "\n"
+	gen1 := gen0 +
+		`{"timestamp":"2026-11-29T18:00:05Z","type":"token_usage_record","ordinal":9,"payload":{"usage":{"input_tokens":140,"cached_input_tokens":0,"output_tokens":10}}}` + "\n"
+
+	res := kittest.CheckConformance(t, codex.New(), func() convert.Input {
+		return convert.Input{
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".codex/sessions/2026/11/29/rollout-dedupe.jsonl",
+					Generation:         0,
+					Reader:             strings.NewReader(gen0),
+				},
+				{
+					NativeRelativePath: ".codex/sessions/2026/11/29/rollout-dedupe.jsonl",
+					Generation:         1,
+					Reader:             strings.NewReader(gen1),
+				},
+			},
+		}
+	}, nil)
+
+	if len(res.Usage) != 4 {
+		t.Fatalf("usage records across gen 0+1 = %d, want 4: %+v", len(res.Usage), res.Usage)
+	}
+	wantKeys := []string{
+		"codex:rec:ord:sess-dedupe:5",
+		"codex:rec:seq:sess-dedupe:1",
+		"codex:tc:seq:sess-dedupe:1",
+		"codex:rec:ord:sess-dedupe:9",
+	}
+	for i, wk := range wantKeys {
+		if res.Usage[i].DedupeKey != wk {
+			t.Errorf("usage[%d].DedupeKey = %q, want %q", i, res.Usage[i].DedupeKey, wk)
+		}
 	}
 }

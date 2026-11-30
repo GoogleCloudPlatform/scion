@@ -204,9 +204,29 @@ func (p *pendingAgentStep) isEmpty() bool {
 	return len(p.texts) == 0 && len(p.reasoning) == 0 && len(p.toolCalls) == 0 && len(p.observations) == 0 && p.metrics == nil
 }
 
+type usageSignature struct {
+	input      int64
+	cached     int64
+	cacheWrite int64
+	output     int64
+	reasoning  int64
+}
+
+func makeUsageSignature(u *codexTokenUsage) usageSignature {
+	return usageSignature{
+		input:      kit.PtrVal(u.InputTokens.Val),
+		cached:     kit.PtrVal(u.CachedInputTokens.Val),
+		cacheWrite: kit.PtrVal(u.CacheWriteInputTokens.Val),
+		output:     kit.PtrVal(u.OutputTokens.Val),
+		reasoning:  kit.PtrVal(u.ReasoningOutputTokens.Val),
+	}
+}
+
 type pendingTokenCount struct {
-	rec     telemetrycontract.UsageRecordInput
-	metrics *atifv18.Metrics
+	rec                 telemetrycontract.UsageRecordInput
+	metrics             *atifv18.Metrics
+	sig                 usageSignature
+	sawModelOutputAfter bool
 }
 
 type fileState struct {
@@ -214,7 +234,7 @@ type fileState struct {
 	file                convert.File
 	explicitVersion     string
 	sess                *kit.Session
-	sessionBound        bool // true once session_meta bound the canonical session_id
+	sessionBound        bool // true once the first session_meta bound the canonical session_id
 	pendingSess         *kit.Session
 	sessionMetaTS       time.Time
 	hasSessionMetaTS    bool
@@ -226,13 +246,21 @@ type fileState struct {
 	currentVer   string
 	lineNo       int64
 
-	// Usage source arbitration: token_usage_record is authoritative over
-	// event_msg/token_count whenever the file contains any token_usage_record.
-	// At most one pending token_count is buffered in O(1) memory so even if a
-	// token_count precedes the first token_usage_record, we never sum both.
-	sawTokenUsageRecord bool
-	pendingTC           *pendingTokenCount
-	tcCallOrdinal       int
+	// Per-call pairing between top-level token_usage_record and
+	// event_msg/token_count in O(1) memory:
+	//   - On the wire, token_usage_record precedes its matching token_count;
+	//     unmatchedRecordSig holds the last emitted record's usage signature so
+	//     the immediately following matching token_count is suppressed without
+	//     losing later count-only calls.
+	//   - pendingTC buffers at most one token_count so if a token_count precedes
+	//     its own token_usage_record with no intervening model output and the
+	//     same usage signature, the duplicate count is dropped; otherwise (e.g.
+	//     a mixed-era rollout switching from token_count to token_usage_record)
+	//     the buffered pre-record call is flushed before emitting the record.
+	unmatchedRecordSig *usageSignature
+	pendingTC          *pendingTokenCount
+	tcCallOrdinal      int
+	recFallbackOrdinal int
 
 	// Positive-delta gating for event_msg/token_count snapshots.
 	hasPrevTotal    bool
@@ -419,20 +447,41 @@ func (st *fileState) processLine(ev *rawLine) error {
 	lineType := string(ev.Type)
 	lineTS := kit.NormalizeTimestampStrict(string(ev.Timestamp))
 
-	// Always process session_meta first (even if ordinal is 0).
+	// The first session_meta in a file binds the session. Any later
+	// session_meta in the same rollout file (for example, a parent
+	// session_meta copied into a fork or subagent prefix) only links parent
+	// metadata and never rebinds the file away from its bound session.
+	// Note: exact real Codex fork wire shape is unverified without a live fork
+	// capture; this guard is defensive for both copied-prefix and repeated
+	// session_meta shapes.
 	if lineType == "session_meta" {
-		return st.handleSessionMeta(ev, lineTS)
+		if !st.sessionBound {
+			return st.handleSessionMeta(ev, lineTS)
+		}
+		st.linkParentFromCopiedSessionMeta(ev)
+		if st.isCopiedParentPrefix(ev, lineTS) {
+			st.activeSess().AddStat("copied_prefix_skipped", 1)
+		}
+		return nil
+	}
+
+	// Allow turn_context inside a copied prefix to seed currentModel so
+	// post-prefix calls inherit the active model without emitting steps/usage.
+	if lineType == "turn_context" {
+		return st.handleTurnContext(ev)
 	}
 
 	// Subagent/fork copied parent prefix stripping (fact sheet §1.4).
+	// Strip all copied response items, usage records, and token_count snapshots
+	// without letting copied items set sawModelOutput. Advance total_token_usage
+	// watermark from stripped token_counts so post-burst heartbeats stay gated.
 	if st.isCopiedParentPrefix(ev, lineTS) {
+		st.advanceWatermarkFromStrippedTokenCount(ev)
 		st.activeSess().AddStat("copied_prefix_skipped", 1)
 		return nil
 	}
 
 	switch lineType {
-	case "turn_context":
-		return st.handleTurnContext(ev)
 	case "token_usage_record":
 		return st.handleTokenUsageRecord(ev.Payload, lineTS, ev.Ordinal.Val)
 	case "event_msg":
@@ -465,20 +514,65 @@ func (st *fileState) isCopiedParentPrefix(ev *rawLine, lineTS string) bool {
 	if t.Before(st.sessionMetaTS) {
 		return true
 	}
-	// Fork burst (< 1000ms after session_meta) without new model output: strip
-	// copied token_count / token_usage_record / response_item history bursts.
-	if st.isForked && t.Sub(st.sessionMetaTS) < forkBurstWindow && !st.sawModelOutput {
-		switch string(ev.Type) {
-		case "token_usage_record":
-			return true
-		case "event_msg":
-			var em eventMsgPayload
-			if kit.DecodeJSONObjectIfObject(ev.Payload, &em) && string(em.Type) == "token_count" {
-				return true
-			}
-		}
+	// Fork burst (< 1000ms after the fork's session_meta.timestamp): strip all
+	// copied parent lines structurally, ignoring copied response items rather
+	// than gating on sawModelOutput.
+	if st.isForked && t.Sub(st.sessionMetaTS) < forkBurstWindow {
+		return true
 	}
 	return false
+}
+
+// linkParentFromCopiedSessionMeta extracts the parent session ID from a copied
+// parent session_meta line inside a subagent/fork prefix without rebinding the
+// file's session.
+func (st *fileState) linkParentFromCopiedSessionMeta(ev *rawLine) {
+	if st.sess == nil || st.sess.ParentSessionID != "" {
+		return
+	}
+	var meta sessionMetaPayload
+	if !kit.DecodeJSONObjectIfObject(ev.Payload, &meta) {
+		return
+	}
+	rawParent := kit.FirstNonEmpty(strings.TrimSpace(string(meta.ID)), strings.TrimSpace(string(meta.SessionID)))
+	if rawParent == "" {
+		return
+	}
+	normParent := kit.CapSessionID(rawParent)
+	if normParent != st.sess.SessionID {
+		st.sess.ParentSessionID = normParent
+	}
+}
+
+// advanceWatermarkFromStrippedTokenCount updates the total_token_usage
+// watermark from a stripped token_count line so that a repeated post-prefix
+// heartbeat snapshot with the same cumulative totals does not emit a spurious
+// usage row.
+func (st *fileState) advanceWatermarkFromStrippedTokenCount(ev *rawLine) {
+	if string(ev.Type) != "event_msg" {
+		return
+	}
+	var msg eventMsgPayload
+	if !kit.DecodeJSONObjectIfObject(ev.Payload, &msg) || string(msg.Type) != "token_count" {
+		return
+	}
+	var info tokenCountInfo
+	if !kit.DecodeJSONObjectIfObject(msg.Info, &info) {
+		return
+	}
+	var totalUsage codexTokenUsage
+	if !kit.DecodeJSONObjectIfObject(info.TotalTokenUsage, &totalUsage) {
+		return
+	}
+	totIn := kit.PtrVal(totalUsage.InputTokens.Val)
+	totOut := kit.PtrVal(totalUsage.OutputTokens.Val)
+	totAll := kit.PtrVal(totalUsage.TotalTokens.Val)
+	if !st.hasPrevTotal || totIn > st.prevTotalInput || totOut > st.prevTotalOutput || totAll > st.prevTotalTokens {
+		st.hasPrevTotal = true
+		st.prevTotalInput = totIn
+		st.prevTotalOutput = totOut
+		st.prevTotalTokens = totAll
+	}
 }
 
 func (st *fileState) handleSessionMeta(ev *rawLine, lineTS string) error {
@@ -578,14 +672,6 @@ func (st *fileState) handleTokenUsageRecord(rawPayload json.RawMessage, lineTS s
 		return nil
 	}
 
-	// Mark file as having authoritative token_usage_record entries and drop any
-	// buffered token_count so we never double-count.
-	st.sawTokenUsageRecord = true
-	if st.pendingTC != nil {
-		st.pendingTC = nil
-		st.activeSess().AddStat("token_count_suppressed_by_record", 1)
-	}
-
 	if st.sess == nil {
 		if tid := kit.FirstNonEmpty(strings.TrimSpace(string(rec.ThreadID)), strings.TrimSpace(string(rec.SessionID))); tid != "" {
 			st.bindSession(tid, false, "", "")
@@ -603,6 +689,27 @@ func (st *fileState) handleTokenUsageRecord(rawPayload json.RawMessage, lineTS s
 		sess.RecordParseError(fmt.Sprintf("line %d: token_usage_record missing usage object", st.lineNo))
 		return nil
 	}
+	recSig := makeUsageSignature(&usage)
+
+	// Reconcile against any buffered token_count:
+	//   - If a token_count immediately preceded this record with no intervening
+	//     model output and identical token counts, they represent the same call:
+	//     drop the buffered count and do not expect another count after this record.
+	//   - Otherwise (e.g. a mixed-era rollout transitioning from token_count-only
+	//     to token_usage_record), flush the buffered pre-record call first so it
+	//     is never lost, then expect this record's following token_count.
+	matchedPrecedingTC := false
+	if st.pendingTC != nil {
+		if !st.pendingTC.sawModelOutputAfter && st.pendingTC.sig == recSig {
+			st.pendingTC = nil
+			sess.AddStat("token_count_suppressed_by_record", 1)
+			matchedPrecedingTC = true
+		} else {
+			if err := st.flushPendingTokenCount(); err != nil {
+				return err
+			}
+		}
+	}
 
 	rawModel := kit.FirstNonEmpty(strings.TrimSpace(string(rec.Model)), st.currentModel)
 	if rawModel != "" {
@@ -617,12 +724,11 @@ func (st *fileState) handleTokenUsageRecord(rawPayload json.RawMessage, lineTS s
 	var dedupeKey string
 	if rawRespID != "" {
 		dedupeKey = kit.BuildDedupeKey(HarnessName, "resp", kit.CapIdentifier(rawRespID, kit.DefaultMaxIdentifierBytes))
+	} else if ordinal != nil {
+		dedupeKey = kit.BuildDedupeKey(HarnessName, "rec", "ord", sess.SessionID, strconv.FormatInt(*ordinal, 10))
 	} else {
-		ord := st.lineNo
-		if ordinal != nil {
-			ord = *ordinal
-		}
-		dedupeKey = kit.BuildDedupeKey(HarnessName, "rec", sess.SessionID, strconv.Itoa(st.file.Generation), strconv.FormatInt(ord, 10))
+		st.recFallbackOrdinal++
+		dedupeKey = kit.BuildDedupeKey(HarnessName, "rec", "seq", sess.SessionID, strconv.Itoa(st.recFallbackOrdinal))
 	}
 
 	costUSD := rec.CostUSD.Val
@@ -638,6 +744,13 @@ func (st *fileState) handleTokenUsageRecord(rawPayload json.RawMessage, lineTS s
 
 	if err := st.em.EmitUsage(usageRec); err != nil {
 		return err
+	}
+
+	if matchedPrecedingTC {
+		st.unmatchedRecordSig = nil
+	} else {
+		sigCopy := recSig
+		st.unmatchedRecordSig = &sigCopy
 	}
 
 	st.attachMetricsToPendingAgent(stepMetrics, lineTS, rawModel)
@@ -657,18 +770,13 @@ func (st *fileState) handleEventMsg(ev *rawLine, lineTS string) error {
 	case "token_usage_record":
 		return st.handleTokenUsageRecord(ev.Payload, lineTS, ev.Ordinal.Val)
 	case "token_count":
-		return st.handleTokenCount(&msg, lineTS)
+		return st.handleTokenCount(&msg, lineTS, ev.Ordinal.Val)
 	default:
 		return nil
 	}
 }
 
-func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string) error {
-	if st.sawTokenUsageRecord {
-		st.activeSess().AddStat("token_count_suppressed_by_record", 1)
-		return nil
-	}
-
+func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string, ordinal *int64) error {
 	var info tokenCountInfo
 	if !kit.DecodeJSONObjectIfObject(msg.Info, &info) {
 		// Null or absent info (e.g. initial empty token_count snapshot): skip.
@@ -681,6 +789,28 @@ func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string) error
 	hasTotal := kit.DecodeJSONObjectIfObject(info.TotalTokenUsage, &totalUsage)
 
 	if !hasLast {
+		return nil
+	}
+	tcSig := makeUsageSignature(&lastUsage)
+
+	// If a preceding token_usage_record is awaiting its paired token_count and
+	// this count carries the same per-call usage, suppress it as the record's
+	// pair while advancing the cumulative total_token_usage watermark so any
+	// subsequent duplicate heartbeat stays suppressed.
+	if st.unmatchedRecordSig != nil && *st.unmatchedRecordSig == tcSig {
+		if hasTotal {
+			totIn := kit.PtrVal(totalUsage.InputTokens.Val)
+			totOut := kit.PtrVal(totalUsage.OutputTokens.Val)
+			totAll := kit.PtrVal(totalUsage.TotalTokens.Val)
+			if !st.hasPrevTotal || totIn > st.prevTotalInput || totOut > st.prevTotalOutput || totAll > st.prevTotalTokens {
+				st.hasPrevTotal = true
+				st.prevTotalInput = totIn
+				st.prevTotalOutput = totOut
+				st.prevTotalTokens = totAll
+			}
+		}
+		st.unmatchedRecordSig = nil
+		st.activeSess().AddStat("token_count_suppressed_by_record", 1)
 		return nil
 	}
 
@@ -707,6 +837,9 @@ func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string) error
 		return nil
 	}
 
+	// This token_count is a standalone call (not paired with the prior record).
+	st.unmatchedRecordSig = nil
+
 	sess := st.ensureSession()
 	if lineTS == "" {
 		sess.RecordParseError(fmt.Sprintf("line %d: token_count missing valid RFC3339 timestamp", st.lineNo))
@@ -718,8 +851,13 @@ func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string) error
 		return err
 	}
 
-	st.tcCallOrdinal++
-	dedupeKey := kit.BuildDedupeKey(HarnessName, "tc", sess.SessionID, strconv.Itoa(st.tcCallOrdinal))
+	var dedupeKey string
+	if ordinal != nil {
+		dedupeKey = kit.BuildDedupeKey(HarnessName, "tc", "ord", sess.SessionID, strconv.FormatInt(*ordinal, 10))
+	} else {
+		st.tcCallOrdinal++
+		dedupeKey = kit.BuildDedupeKey(HarnessName, "tc", "seq", sess.SessionID, strconv.Itoa(st.tcCallOrdinal))
+	}
 
 	rawModel := kit.FirstNonEmpty(strings.TrimSpace(string(msg.Model)), st.currentModel)
 	if rawModel != "" {
@@ -743,6 +881,7 @@ func (st *fileState) handleTokenCount(msg *eventMsgPayload, lineTS string) error
 	st.pendingTC = &pendingTokenCount{
 		rec:     usageRec,
 		metrics: stepMetrics,
+		sig:     tcSig,
 	}
 	st.attachMetricsToPendingAgent(stepMetrics, lineTS, rawModel)
 	st.sawModelOutput = false
@@ -755,10 +894,6 @@ func (st *fileState) flushPendingTokenCount() error {
 	}
 	ptc := st.pendingTC
 	st.pendingTC = nil
-	if st.sawTokenUsageRecord {
-		st.activeSess().AddStat("token_count_suppressed_by_record", 1)
-		return nil
-	}
 	return st.em.EmitUsage(ptc.rec)
 }
 
@@ -1095,6 +1230,9 @@ func (st *fileState) handleToolOutputItem(item *responseItemPayload, lineTS stri
 }
 
 func (st *fileState) prepareForModelOutput(lineTS string) error {
+	if st.pendingTC != nil {
+		st.pendingTC.sawModelOutputAfter = true
+	}
 	// If the open agent step already closed a model call (received usage) or
 	// already received tool observations, flush it so the next model call starts
 	// a fresh ATIF step.
