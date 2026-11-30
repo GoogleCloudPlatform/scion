@@ -3366,10 +3366,15 @@ func buildSingleSectionDoc(req *ServerConfigUpdateRequest, secName string, fp *f
 			jc := req.Server.Jira
 			d.SiteURL = jc.SiteURL
 			d.CloudID = jc.CloudID
-			wh := jc.WebhooksEnabled
-			d.WebhooksEnabled = &wh
-			mc := jc.MCPEnabled
-			d.MCPEnabled = &mc
+			jp := jiraPresenceFromTop(fp)
+			if v, sent := jp.sentFold("webhooks_enabled"); jc.WebhooksEnabled || (sent && !isJSONNull(v)) {
+				wh := jc.WebhooksEnabled
+				d.WebhooksEnabled = &wh
+			}
+			if v, sent := jp.sentFold("mcp_enabled"); jc.MCPEnabled || (sent && !isJSONNull(v)) {
+				mc := jc.MCPEnabled
+				d.MCPEnabled = &mc
+			}
 			d.MCPURL = jc.MCPURL
 			d.APIBaseURL = jc.APIBaseURL
 			d.AuthURL = jc.AuthURL

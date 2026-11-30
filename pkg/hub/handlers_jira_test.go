@@ -574,3 +574,165 @@ func TestJiraAPI_MutatingRoutesSessionOnly(t *testing.T) {
 	requireNoSessionOnlyRefusal(t, rec)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
+
+func TestJiraAPI_ServerConfigPartialPUTPreservesUnsentFields(t *testing.T) {
+	srv, _ := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	require.NotNil(t, srv.GetOperationalSettings())
+
+	validUUID := "55555555-6666-7777-8888-999999999999"
+	seedRec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"server": map[string]any{
+			"jira": map[string]any{
+				"site_url":         "https://acme.atlassian.net",
+				"cloud_id":         validUUID,
+				"webhooks_enabled": true,
+				"mcp_enabled":      false,
+				"mcp_url":          "https://mcp.atlassian.com/v2/mcp",
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, seedRec.Code, seedRec.Body.String())
+
+	// Partial PUT touching only mcp_enabled must preserve all unsent fields.
+	partRec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"server": map[string]any{
+			"jira": map[string]any{
+				"mcp_enabled": true,
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, partRec.Code, partRec.Body.String())
+
+	// Apply the updated operational settings snapshot (setExperimentOverrides
+	// constructs ops without wiring SetOnChange) and verify both snapshot and GET.
+	snap := srv.GetOperationalSettings().Snapshot()
+	ApplySnapshot(srv, snap)
+
+	getRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira", nil)
+	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+	var resp JiraConfigResponse
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &resp))
+	assert.Equal(t, "https://acme.atlassian.net", resp.SiteURL)
+	assert.Equal(t, validUUID, resp.CloudID)
+	assert.True(t, resp.WebhooksEnabled, "unsent webhooks_enabled must be preserved")
+	assert.True(t, resp.MCPEnabled, "sent mcp_enabled must be updated")
+	assert.Equal(t, "https://mcp.atlassian.com/v2/mcp", resp.MCPURL)
+}
+
+func TestJiraAPI_PutNormalizesStoredValuesAndMapsInvalidStoredTo422(t *testing.T) {
+	canonicalUUID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+	cases := []struct {
+		name     string
+		initial  JiraServerConfig
+		putBody  map[string]any
+		wantSite string
+		wantID   string
+		wantMCP  string
+	}{
+		{
+			name: "stored site_url trailing slash via CLI partial PUT",
+			initial: JiraServerConfig{
+				SiteURL: "https://acme.atlassian.net/",
+				CloudID: canonicalUUID,
+			},
+			putBody:  map[string]any{"mcp_enabled": true},
+			wantSite: "https://acme.atlassian.net",
+			wantID:   canonicalUUID,
+			wantMCP:  opsettings.JiraDefaultMCPURL,
+		},
+		{
+			name: "stored site_url trailing slash via web PUT",
+			initial: JiraServerConfig{
+				SiteURL: "https://acme.atlassian.net/",
+				CloudID: canonicalUUID,
+			},
+			putBody:  map[string]any{"site_url": "https://acme.atlassian.net/", "webhooks_enabled": true, "mcp_enabled": true},
+			wantSite: "https://acme.atlassian.net",
+			wantID:   canonicalUUID,
+			wantMCP:  opsettings.JiraDefaultMCPURL,
+		},
+		{
+			name: "stored mcp_url trailing slash via CLI partial PUT",
+			initial: JiraServerConfig{
+				SiteURL: "https://acme.atlassian.net",
+				CloudID: canonicalUUID,
+				MCPURL:  "https://mcp.atlassian.com/v2/mcp/",
+			},
+			putBody:  map[string]any{"webhooks_enabled": true},
+			wantSite: "https://acme.atlassian.net",
+			wantID:   canonicalUUID,
+			wantMCP:  "https://mcp.atlassian.com/v2/mcp",
+		},
+		{
+			name: "stored mcp_url trailing slash via web PUT",
+			initial: JiraServerConfig{
+				SiteURL: "https://acme.atlassian.net",
+				CloudID: canonicalUUID,
+				MCPURL:  "https://mcp.atlassian.com/v2/mcp/",
+			},
+			putBody:  map[string]any{"site_url": "https://acme.atlassian.net", "mcp_enabled": true, "webhooks_enabled": false},
+			wantSite: "https://acme.atlassian.net",
+			wantID:   canonicalUUID,
+			wantMCP:  "https://mcp.atlassian.com/v2/mcp",
+		},
+		{
+			name: "stored uppercase cloud_id via CLI partial PUT",
+			initial: JiraServerConfig{
+				SiteURL: "https://acme.atlassian.net",
+				CloudID: strings.ToUpper(canonicalUUID),
+			},
+			putBody:  map[string]any{"mcp_enabled": true},
+			wantSite: "https://acme.atlassian.net",
+			wantID:   canonicalUUID,
+			wantMCP:  opsettings.JiraDefaultMCPURL,
+		},
+		{
+			name: "stored uppercase cloud_id via web PUT",
+			initial: JiraServerConfig{
+				SiteURL: "https://acme.atlassian.net",
+				CloudID: strings.ToUpper(canonicalUUID),
+			},
+			putBody:  map[string]any{"site_url": "https://acme.atlassian.net", "webhooks_enabled": true, "mcp_enabled": false},
+			wantSite: "https://acme.atlassian.net",
+			wantID:   canonicalUUID,
+			wantMCP:  opsettings.JiraDefaultMCPURL,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := testServer(t)
+			setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+			srv.mu.Lock()
+			srv.config.JiraConfig = tc.initial
+			srv.mu.Unlock()
+
+			rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/jira", tc.putBody)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			var resp JiraConfigResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Equal(t, tc.wantSite, resp.SiteURL)
+			assert.Equal(t, tc.wantID, resp.CloudID)
+			assert.Equal(t, tc.wantMCP, resp.MCPURL)
+		})
+	}
+
+	t.Run("truly invalid http stored value returns 422 naming field", func(t *testing.T) {
+		srv, _ := testServer(t)
+		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+		srv.mu.Lock()
+		srv.config.JiraConfig = JiraServerConfig{
+			SiteURL: "https://acme.atlassian.net",
+			CloudID: canonicalUUID,
+			AuthURL: "http://auth.atlassian.com",
+		}
+		srv.mu.Unlock()
+
+		rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{"mcp_enabled": true})
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "auth_url")
+	})
+}

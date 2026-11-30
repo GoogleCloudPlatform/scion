@@ -206,6 +206,14 @@ var layer1RoundTripSamples = map[string]string{
 	"server.github_app.app_slug":                `"scion-enterprise"`,
 	"server.github_app.command_mention_aliases": `["scion","scion-bot"]`,
 	"server.github_app.extra_repos_policy":      `"hub_admin"`,
+	// jira
+	"server.jira.site_url":         `"https://acme.atlassian.net"`,
+	"server.jira.cloud_id":         `"11111111-2222-3333-4444-555555555555"`,
+	"server.jira.webhooks_enabled": `true`,
+	"server.jira.mcp_enabled":      `true`,
+	"server.jira.mcp_url":          `"https://mcp.atlassian.com/v2/mcp"`,
+	"server.jira.api_base_url":     `"https://api.atlassian.com"`,
+	"server.jira.auth_url":         `"https://auth.atlassian.com"`,
 	// notifications
 	"server.notification_channels": `[{"type":"slack","params":{"channel":"#ops"}}]`,
 	// project_defaults (PUT /api/v1/admin/project-defaults)
@@ -228,6 +236,7 @@ var layer1RoundTripExempt = map[string]string{
 	"default_max_agent_role": "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"default_agent_role":     "read-only through server-config: accepted only as an unchanged echo of GET (dbUnwrittenLayer1Paths)",
 	"server.github_app":      "the whole github_app object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
+	"server.jira":            "the whole jira object; each of its fields is covered on its own, and a null object is not a clear (as for telemetry)",
 	"server.hub.branding":    "the whole branding object; each of its fields is covered on its own",
 	"server.hub.gcp_iam_check_mode": "gcp_iam is built by buildGCPIAMDoc: a sent key must carry a recognised value (validateGCPIAMRequest), so it has no explicit clear, " +
 		"and changes are audited; covered by gcp_iam_settings_test.go",

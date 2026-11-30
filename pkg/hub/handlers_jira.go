@@ -120,6 +120,35 @@ func withJiraDefaults(cfg JiraServerConfig) JiraServerConfig {
 	return cfg
 }
 
+func normalizeJiraServerConfig(cfg *JiraServerConfig) (string, error) {
+	if norm, err := opsettings.NormalizeJiraSiteURL(cfg.SiteURL); err != nil {
+		return "site_url", err
+	} else {
+		cfg.SiteURL = norm
+	}
+	if norm, err := opsettings.NormalizeJiraCloudID(cfg.CloudID); err != nil {
+		return "cloud_id", err
+	} else {
+		cfg.CloudID = norm
+	}
+	if norm, err := opsettings.NormalizeJiraHTTPSURL("mcp_url", cfg.MCPURL); err != nil {
+		return "mcp_url", err
+	} else {
+		cfg.MCPURL = norm
+	}
+	if norm, err := opsettings.NormalizeJiraHTTPSURL("api_base_url", cfg.APIBaseURL); err != nil {
+		return "api_base_url", err
+	} else {
+		cfg.APIBaseURL = norm
+	}
+	if norm, err := opsettings.NormalizeJiraHTTPSURL("auth_url", cfg.AuthURL); err != nil {
+		return "auth_url", err
+	} else {
+		cfg.AuthURL = norm
+	}
+	return "", nil
+}
+
 func (s *Server) effectiveJiraConfig() JiraServerConfig {
 	s.mu.RLock()
 	cfg := s.config.JiraConfig
@@ -186,6 +215,9 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	s.mu.RUnlock()
 
 	prevSiteURL := next.SiteURL
+	if normPrev, err := opsettings.NormalizeJiraSiteURL(prevSiteURL); err == nil {
+		prevSiteURL = normPrev
+	}
 	siteChanged := false
 	explicitCloudID := false
 
@@ -247,6 +279,14 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 		next.MCPEnabled = *req.MCPEnabled
 	}
 
+	// Normalize all fields of next before persisting so pre-existing
+	// non-canonical stored values self-heal, while truly invalid stored values
+	// fail with 422 naming the offending field rather than a 500.
+	if errField, err := normalizeJiraServerConfig(&next); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), map[string]interface{}{"field": errField})
+		return
+	}
+
 	// Resolve cloud_id from {site_url}/_edge/tenant_info unless the caller
 	// explicitly supplied a cloud_id override.
 	var cloudIDError string
@@ -268,6 +308,10 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	// does not leave stale in-memory state behind.
 	if ops := s.GetOperationalSettings(); ops != nil {
 		if err := s.persistJiraConfigToDB(ctx, ops, next, updatedBy); err != nil {
+			if errors.Is(err, ErrSectionValidation) {
+				writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), nil)
+				return
+			}
 			slog.Error("Failed to persist Jira config to DB", "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
 				"Failed to persist Jira configuration", nil)
