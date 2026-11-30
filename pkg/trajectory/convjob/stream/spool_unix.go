@@ -24,18 +24,27 @@ import (
 // OpenUnlinkedSpoolFile creates a private temporary file in dir and
 // immediately unlinks its directory entry. On non-Linux Unix platforms
 // (such as macOS/BSD), O_TMPFILE is unavailable so CreateTemp+Remove is used
-// as a documented fallback alongside parent-memory SHA-256 read-back checks.
+// as a documented fallback: in-place tampering during the brief window is
+// detected by parent-held size+SHA-256 verification on read-back (failing
+// closed with ErrSpoolIntegrity) rather than prevented by path absence.
 func OpenUnlinkedSpoolFile(dir, pattern string) (*os.File, string, error) {
+	f, namedPath, _, err := OpenUnlinkedSpoolFileWithMode(dir, pattern)
+	return f, namedPath, err
+}
+
+// OpenUnlinkedSpoolFileWithMode behaves like OpenUnlinkedSpoolFile and also
+// reports SpoolModeCreateUnlink.
+func OpenUnlinkedSpoolFileWithMode(dir, pattern string) (*os.File, string, string, error) {
 	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	name := f.Name()
 	if err := os.Remove(name); err != nil {
 		_ = f.Close()
-		return nil, "", fmt.Errorf("unlink spool file %s: %w", name, err)
+		return nil, "", "", fmt.Errorf("unlink spool file %s: %w", name, err)
 	}
-	return f, "", nil
+	return f, "", SpoolModeCreateUnlink, nil
 }
 
 func maxUnlinkedStepFDsForProcess() int {

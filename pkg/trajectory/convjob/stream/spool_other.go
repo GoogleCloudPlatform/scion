@@ -19,15 +19,23 @@ package stream
 import "os"
 
 // OpenUnlinkedSpoolFile creates a temporary spool file in dir. On non-Unix
-// platforms where an open file cannot be unlinked while held, it returns the
-// file path so callers can remove it on Close; integrity is still enforced via
-// the parent's in-memory SHA-256 and byte-count verification on read-back.
+// platforms where O_TMPFILE and open-file unlink are unavailable, it returns
+// the file path so callers can remove it on Close; in-place tampering is
+// detected by parent-held size+SHA-256 verification on read-back (failing
+// closed with ErrSpoolIntegrity) rather than prevented by path absence.
 func OpenUnlinkedSpoolFile(dir, pattern string) (*os.File, string, error) {
+	f, namedPath, _, err := OpenUnlinkedSpoolFileWithMode(dir, pattern)
+	return f, namedPath, err
+}
+
+// OpenUnlinkedSpoolFileWithMode behaves like OpenUnlinkedSpoolFile and also
+// reports SpoolModeNamed.
+func OpenUnlinkedSpoolFileWithMode(dir, pattern string) (*os.File, string, string, error) {
 	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
-	return f, f.Name(), nil
+	return f, f.Name(), SpoolModeNamed, nil
 }
 
 func maxUnlinkedStepFDsForProcess() int {

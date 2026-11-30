@@ -200,6 +200,7 @@ type RunOutcome struct {
 	FirstDropError        string `json:"first_drop_error,omitempty"`
 	StrippedDimensions    int    `json:"stripped_dimensions,omitempty"`
 	DuplicateUsageMerged  int    `json:"duplicate_usage_merged,omitempty"`
+	SpoolMode             string `json:"spool_mode,omitempty"`
 	MarkerPath            string `json:"marker_path,omitempty"`
 	Error                 string `json:"error,omitempty"`
 }

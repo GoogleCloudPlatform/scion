@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob/stream"
 )
 
 // TestHelperSingleRunWorkerProcess is invoked in a subprocess by the single-run
@@ -438,15 +439,15 @@ func main() {
 		sid := fmt.Sprintf("sess-%03d", i)
 		rel := fmt.Sprintf(".gemini/antigravity-cli/brain/%s/.system_generated/logs/transcript_full.jsonl", sid)
 		fmt.Printf(` + "`" + `{"type":"usage_record","session_id":%q,"dedupe_key":"antigravity:k-%03d","event_ts":"2026-11-30T05:00:00Z","model":"gemini-2.5-pro","status":"ok","calls":1,"input":10,"token_status":"reported"}` + "`" + `+"\n", sid, i)
-		fmt.Printf(` + "`" + `{"type":"atif_step","session_id":%q,"step":{"step_id":1,"source":"user","message":"step for %s","extra":{"scion":{"scion_input_channel":"unknown"}}}}` + "`" + `+"\n", sid, sid)
+		msg := fmt.Sprintf("step for %s", sid)
+		if i == numSessions-1 {
+			msg = fmt.Sprintf("inotify_create_events=%d", createEvents.Load())
+		}
+		fmt.Printf(` + "`" + `{"type":"atif_step","session_id":%q,"step":{"step_id":1,"source":"user","message":%q,"extra":{"scion":{"scion_input_channel":"unknown"}}}}` + "`" + `+"\n", sid, msg)
 		fmt.Printf(` + "`" + `{"type":"session_meta","session_id":%q,"native_relative_path":%q,"agent":{"name":"antigravity","version":"0.1.0"}}` + "`" + `+"\n", sid, rel)
 		if i == 10 || i == 66 || i == numSessions-1 {
 			attemptInPlaceTamper()
 		}
-	}
-	if n := createEvents.Load(); n > 0 {
-		fmt.Fprintf(os.Stderr, "unexpected inotify create events in runDir/atif-steps: %d\n", n)
-		os.Exit(9)
 	}
 	fmt.Println(` + "`" + `{"type":"parsed_offsets","offsets":{}}` + "`" + `)
 	fmt.Println(` + "`" + `{"type":"state","state":{}}` + "`" + `)
@@ -505,19 +506,23 @@ func main() {
 	if err != nil {
 		t.Fatalf("Run failed: %v", err)
 	}
-	if sum.ConvertedRuns != 1 || sum.ParseFailedRuns != 0 {
-		t.Fatalf("expected 1 converted run, got %+v", sum)
+	if len(sum.Runs) != 1 {
+		t.Fatalf("expected 1 run outcome, got %+v", sum)
 	}
-	if sum.Runs[0].SessionCount != 80 || sum.Runs[0].UsageRecordCount != 80 {
-		t.Fatalf("expected 80 sessions & 80 usage records, got sessions=%d usage=%d", sum.Runs[0].SessionCount, sum.Runs[0].UsageRecordCount)
+	spoolMode := sum.Runs[0].SpoolMode
+	if spoolMode != stream.SpoolModeOTmpfile && spoolMode != stream.SpoolModeCreateUnlink && spoolMode != stream.SpoolModeNamed {
+		t.Fatalf("expected valid SpoolMode in RunOutcome, got %q", spoolMode)
 	}
 
-	// Verify ZERO "INJECTED" bytes in any published L1 object.
+	// Verify ZERO "INJECTED" bytes in any published L1 object, regardless of
+	// whether the run succeeded cleanly or failed closed on detected tamper.
 	listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: hubID + "/"})
 	if err != nil {
 		t.Fatalf("list l1 objects: %v", err)
 	}
 	atifCount := 0
+	evRe := regexp.MustCompile(`inotify_create_events=(\d+)`)
+	observedCreateEvents := int64(-1)
 	for _, obj := range listed.Objects {
 		if strings.Contains(obj.Name, "/raw/") {
 			continue
@@ -551,9 +556,33 @@ func main() {
 		}
 		if strings.Contains(obj.Name, "/atif/") && strings.HasSuffix(obj.Name, ".gz") {
 			atifCount++
+			if m := evRe.FindSubmatch(body); len(m) == 2 {
+				if v, pErr := strconv.ParseInt(string(m[1]), 10, 64); pErr == nil {
+					observedCreateEvents = v
+				}
+			}
 		}
 	}
-	if atifCount != 80 {
-		t.Fatalf("expected 80 published ATIF objects, got %d", atifCount)
+	if sum.ConvertedRuns == 1 {
+		if sum.Runs[0].SessionCount != 80 || sum.Runs[0].UsageRecordCount != 80 || atifCount != 80 {
+			t.Fatalf("expected 80 sessions/usage/atif on converted run, got sessions=%d usage=%d atif=%d",
+				sum.Runs[0].SessionCount, sum.Runs[0].UsageRecordCount, atifCount)
+		}
+	} else if sum.ParseFailedRuns == 1 {
+		if atifCount != 0 {
+			t.Fatalf("expected 0 published ATIF objects on fail-closed run, got %d", atifCount)
+		}
+	} else {
+		t.Fatalf("expected either converted or parse_failed run, got %+v", sum)
 	}
+
+	// Assert zero IN_CREATE events ONLY when the work dir filesystem supports O_TMPFILE.
+	t.Run("zero_in_create_on_o_tmpfile", func(t *testing.T) {
+		if spoolMode != stream.SpoolModeOTmpfile {
+			t.Skipf("work dir filesystem does not support O_TMPFILE (spool_mode=%s); in-place tampering is detected via parent SHA-256 rather than prevented by path absence", spoolMode)
+		}
+		if observedCreateEvents != 0 {
+			t.Fatalf("expected 0 inotify IN_CREATE events under O_TMPFILE mode, got %d", observedCreateEvents)
+		}
+	})
 }

@@ -30,26 +30,39 @@ import (
 // any CreateTemp+Remove race window against an inotify-watching subprocess).
 //
 // If the underlying filesystem does not support O_TMPFILE (EOPNOTSUPP, EISDIR,
-// or EINVAL), it falls back to CreateTemp followed by immediate os.Remove.
+// or EINVAL — for example overlayfs /tmp), it falls back to CreateTemp followed
+// by immediate os.Remove. On filesystems without O_TMPFILE, in-place tampering
+// during the brief create+unlink window is detected by parent-held size+SHA-256
+// verification on read-back (failing closed with ErrSpoolIntegrity and
+// publishing nothing) rather than prevented by path absence.
 func OpenUnlinkedSpoolFile(dir, pattern string) (*os.File, string, error) {
+	f, namedPath, _, err := OpenUnlinkedSpoolFileWithMode(dir, pattern)
+	return f, namedPath, err
+}
+
+// OpenUnlinkedSpoolFileWithMode behaves like OpenUnlinkedSpoolFile and also
+// reports the active spool mode (SpoolModeOTmpfile or SpoolModeCreateUnlink).
+func OpenUnlinkedSpoolFileWithMode(dir, pattern string) (*os.File, string, string, error) {
 	fd, err := unix.Open(dir, unix.O_TMPFILE|unix.O_RDWR|unix.O_CLOEXEC, 0o600)
 	if err == nil {
-		return os.NewFile(uintptr(fd), filepath.Join(dir, "(o_tmpfile)")), "", nil
+		return os.NewFile(uintptr(fd), filepath.Join(dir, "(o_tmpfile)")), "", SpoolModeOTmpfile, nil
 	}
 	if !errors.Is(err, unix.EOPNOTSUPP) && !errors.Is(err, unix.EISDIR) && !errors.Is(err, unix.EINVAL) {
-		return nil, "", fmt.Errorf("open O_TMPFILE in %s: %w", dir, err)
+		return nil, "", "", fmt.Errorf("open O_TMPFILE in %s: %w", dir, err)
 	}
-	// Fallback for filesystems without O_TMPFILE support.
+	// Fallback for filesystems without O_TMPFILE support (e.g. overlayfs /tmp):
+	// create and immediately unlink; parent-held size+SHA-256 verification
+	// detects any in-place tamper on read-back and fails closed.
 	f, cErr := os.CreateTemp(dir, pattern)
 	if cErr != nil {
-		return nil, "", cErr
+		return nil, "", "", cErr
 	}
 	name := f.Name()
 	if rErr := os.Remove(name); rErr != nil {
 		_ = f.Close()
-		return nil, "", fmt.Errorf("unlink spool file %s: %w", name, rErr)
+		return nil, "", "", fmt.Errorf("unlink spool file %s: %w", name, rErr)
 	}
-	return f, "", nil
+	return f, "", SpoolModeCreateUnlink, nil
 }
 
 // maxUnlinkedStepFDsForProcess returns how many per-session O_TMPFILE step
