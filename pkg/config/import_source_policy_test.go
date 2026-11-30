@@ -37,6 +37,7 @@ import (
 func TestCheckHubImportSource_Default(t *testing.T) {
 	allowed := map[string]string{
 		"https://github.com/acme/repo/tree/main/templates": "https://github.com/acme/repo/tree/main/templates",
+		"https://github.com:443/acme/repo/tree/main/t":     "https://github.com/acme/repo/tree/main/t",
 		"https://GitHub.com/acme/repo/tree/main/templates": "https://github.com/acme/repo/tree/main/templates",
 		"HTTPS://github.com/acme/repo":                     "https://github.com/acme/repo",
 		"https://github.com/acme/repo/archive/main.tar.gz": "https://github.com/acme/repo/archive/main.tar.gz",
@@ -258,6 +259,7 @@ func TestAllowedImportSources_V1YAMLRoundTrip(t *testing.T) {
 func TestCheckHubImportSourceWithOptions_MultiProviderSCM(t *testing.T) {
 	multiAllowed := map[string]string{
 		"https://gitlab.com/grp/sub/templates/-/tree/main/tmpl": "https://gitlab.com/grp/sub/templates/-/tree/main/tmpl",
+		"https://gitlab.com:443/grp/proj":                       "https://gitlab.com/grp/proj",
 		"https://GitLab.com/grp/proj":                           "https://gitlab.com/grp/proj",
 		"https://dev.azure.com/org/proj/_git/repo":              "https://dev.azure.com/org/proj/_git/repo",
 		"https://myorg.visualstudio.com/proj/_git/repo":         "https://myorg.visualstudio.com/proj/_git/repo",
@@ -279,10 +281,15 @@ func TestCheckHubImportSourceWithOptions_MultiProviderSCM(t *testing.T) {
 		require.NoError(t, err, raw)
 		assert.Equal(t, want, got, raw)
 	}
-	// GitHub remains allowed with MultiProviderSCM=true.
-	got, err := CheckHubImportSourceWithOptions("https://github.com/acme/repo/tree/main/templates", nil, opts)
-	require.NoError(t, err)
-	assert.Equal(t, "https://github.com/acme/repo/tree/main/templates", got)
+	// GitHub remains allowed with MultiProviderSCM=true, including explicit :443.
+	for raw, want := range map[string]string{
+		"https://github.com/acme/repo/tree/main/templates": "https://github.com/acme/repo/tree/main/templates",
+		"https://github.com:443/acme/repo/tree/main/t":     "https://github.com/acme/repo/tree/main/t",
+	} {
+		got, err := CheckHubImportSourceWithOptions(raw, nil, opts)
+		require.NoError(t, err, raw)
+		assert.Equal(t, want, got, raw)
+	}
 
 	// Non-web hosts (SSH, API, multi-label subdomains, spoofed hosts, bad ports/schemes/userinfo/query) stay refused.
 	alwaysRefused := []string{

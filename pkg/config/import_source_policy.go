@@ -80,9 +80,6 @@ type importSource struct {
 	fetch string
 	// host is the lowercased hostname for HTTPS sources.
 	host string
-	// explicitPort is true when an HTTPS source specified an explicit port
-	// (such as :443).
-	explicitPort bool
 }
 
 // DefaultAllowedSCMWebHost reports whether host is a built-in SaaS SCM web host
@@ -143,7 +140,7 @@ func CheckHubImportSourceWithOptions(raw string, allowlist []string, opts Import
 	if err != nil {
 		return "", err
 	}
-	if src.host != "" && !src.explicitPort {
+	if src.host != "" {
 		if _, ok := DefaultAllowedSCMWebHost(src.host, opts.MultiProviderSCM); ok {
 			return src.fetch, nil
 		}
@@ -263,11 +260,10 @@ func parseHTTPSImportSource(raw string) (*importSource, error) {
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, ErrImportSourceNotAllowed
 	}
-	explicitPort := u.Port() != ""
 	u.Scheme = "https"
 	u.Host = host
 	canon := "https://" + host + u.Path
-	return &importSource{canon: canon, fetch: u.String(), host: host, explicitPort: explicitPort}, nil
+	return &importSource{canon: canon, fetch: u.String(), host: host}, nil
 }
 
 // cleanImportPath reports whether p (a path with no leading '/') has no "."
