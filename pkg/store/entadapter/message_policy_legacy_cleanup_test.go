@@ -252,7 +252,7 @@ func TestDeleteLegacyMessagePolicies_PreCommitFaultRollbackAndRetry(t *testing.T
 	require.NoError(t, mpStore.CreateMessagePolicy(ctx, legacy))
 
 	injected := errors.New("simulated pre-commit audit failure")
-	mpStore.SetBeforeLegacyCleanupCommitHookForTest(func() error { return injected })
+	mpStore.SetBeforeLegacyCleanupCommitHookForTest(func(context.Context) error { return injected })
 
 	deleted, err := mpStore.DeleteLegacyMessagePolicies(ctx)
 	require.ErrorIs(t, err, injected)
@@ -473,7 +473,7 @@ func TestAuditFlagFoldedMessagePolicies_PreCommitFaultRollbackAndRetry(t *testin
 	require.NoError(t, mpStore.CreateMessagePolicy(ctx, sampleChainPolicy(projectID, "chain-fault", false)))
 
 	injected := errors.New("simulated activation audit commit failure")
-	mpStore.SetBeforeActivationAuditCommitHookForTest(func() error { return injected })
+	mpStore.SetBeforeActivationAuditCommitHookForTest(func(context.Context) error { return injected })
 
 	activated, err := mpStore.AuditFlagFoldedMessagePolicies(ctx)
 	require.ErrorIs(t, err, injected)

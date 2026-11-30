@@ -437,7 +437,7 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 
 			var failOn atomic.Bool
 			failOn.Store(true)
-			faultHook := func() error {
+			faultHook := func(context.Context) error {
 				if failOn.Load() {
 					return errors.New("injected " + faultKind)
 				}
@@ -470,12 +470,23 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			health := srv.GetHealthInfo(ctx)
 			assert.Contains(t, health.Checks[messagePolicyStartupCheckKey], "degraded")
 
+			countDelivered := func() (int, int) {
+				msgs, lErr := cs.ListMessages(ctx, store.MessageFilter{SenderID: sender.ID}, store.ListOptions{Limit: 10})
+				require.NoError(t, lErr)
+				var dmRows int
+				require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_dm`).Scan(&dmRows))
+				return len(msgs.Items), dmRows
+			}
+
 			// (1) Policies ON + fault -> 503 message_policy_gate_unavailable, zero deliveries,
 			//     while /readyz stays HTTP 200 with non-failing degraded detail (R1 / arch e6a3a153 #1).
 			setServerExperimentDefault(t, srv, experiments.MessagePolicies, true)
 			rr1 := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked by startup fault")
 			require.Equal(t, http.StatusServiceUnavailable, rr1.Code, rr1.Body.String())
 			assert.Contains(t, rr1.Body.String(), messagePolicyGateUnavailableCode)
+			msgCount, dmCount := countDelivered()
+			assert.Equal(t, 0, msgCount, "503 fail-closed must persist zero messages to inbox")
+			assert.Equal(t, 0, dmCount, "503 fail-closed must persist zero webchat DM rows")
 
 			readyRR := httptest.NewRecorder()
 			srv.handleReadyz(readyRR, httptest.NewRequest(http.MethodGet, "/readyz", nil))
@@ -489,14 +500,19 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			setServerExperimentDefault(t, srv, experiments.MessagePolicies, false)
 			rr2 := rcrfSendOutbound(t, srv, sender, alice.ID, "delivered while policies off")
 			require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
+			msgCount, dmCount = countDelivered()
+			assert.Equal(t, 1, msgCount, "policies OFF must deliver message to inbox")
+			assert.Equal(t, 1, dmCount, "policies OFF must create webchat DM row")
 			healthOff := srv.GetHealthInfo(ctx)
 			assert.Contains(t, healthOff.Checks[messagePolicyStartupCheckKey], "degraded")
 
-			// (3) Policies turned ON while failing -> 503 immediately.
+			// (3) Policies turned ON while failing -> 503 immediately, zero new deliveries.
 			setServerExperimentDefault(t, srv, experiments.MessagePolicies, true)
 			rr3 := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked when re-enabled")
 			require.Equal(t, http.StatusServiceUnavailable, rr3.Code, rr3.Body.String())
 			assert.Contains(t, rr3.Body.String(), messagePolicyGateUnavailableCode)
+			msgCount, _ = countDelivered()
+			assert.Equal(t, 1, msgCount, "re-enabled 503 fail-closed must persist zero additional messages")
 
 			// (4) Clear fault -> background retry succeeds, clears startupFailed, dispatch resumes.
 			failOn.Store(false)
@@ -522,6 +538,87 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			require.Equal(t, http.StatusUnprocessableEntity, rrRej.Code, rrRej.Body.String())
 		})
 	}
+}
+
+// TestRCRF_StartupCleanupTimeout_HubStartsAndRetries verifies O2:
+// when startup cleanup blocks past messagePolicyStartupCleanupTimeout (e.g. a
+// blocked advisory lock or hung DB connection), hub.New still returns promptly,
+// records startupFailed + error counter, fails gated dispatch closed with 503
+// (zero deliveries), keeps /readyz 200 with degraded detail, and arms the
+// background retry loop which recovers once unblocked.
+func TestRCRF_StartupCleanupTimeout_HubStartsAndRetries(t *testing.T) {
+	prevTimeout := messagePolicyStartupCleanupTimeout
+	messagePolicyStartupCleanupTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { messagePolicyStartupCleanupTimeout = prevTimeout })
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "rcrf-startup-timeout.db")
+	cs, _ := openRCRFFileStore(t, dbPath)
+	proj, _, alice, sender := rcrfSeedMessagingActors(t, cs)
+
+	require.NoError(t, cs.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		ProjectID:     proj.ID,
+		Name:          "timeout-legacy-row",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		ViolationRule: `true`,
+		OnFailed:      store.MessagePolicyOutcomeReject,
+	}))
+
+	var blockOn atomic.Bool
+	blockOn.Store(true)
+	cs.SetBeforeLegacyCleanupCommitHookForTest(func(hookCtx context.Context) error {
+		if blockOn.Load() {
+			<-hookCtx.Done()
+			return hookCtx.Err()
+		}
+		return nil
+	})
+
+	start := time.Now()
+	srv, err := New(testServerConfig(), cs)
+	elapsed := time.Since(start)
+	require.NoError(t, err, "hub.New must return cleanly even when startup cleanup times out")
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	assert.Less(t, elapsed, 3*time.Second, "hub.New must not hang past startup cleanup timeout")
+
+	// Speed up background retry loop for deterministic recovery.
+	srv.stopMessagePolicyStartupRetry()
+	srv.messagePolicyGate.startupRetryInitial = 25 * time.Millisecond
+	srv.messagePolicyGate.startupRetryMax = 50 * time.Millisecond
+	srv.startMessagePolicyStartupRetryLoop()
+
+	db := openTestMemorySQLite(t, "sqlite")
+	wcs := NewWebChatStore(db, "sqlite")
+	require.NoError(t, wcs.Init())
+	srv.SetWebChatStore(wcs)
+	setServerExperimentDefault(t, srv, experiments.MessagePolicies, true)
+
+	assert.True(t, srv.messagePolicyStartupFailed())
+	assert.GreaterOrEqual(t, srv.messagePolicyGate.startupCleanupErrCount.Load(), int64(1))
+
+	// Gated dispatch fails closed with 503 and zero persisted messages; /readyz stays 200.
+	rr := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked while timed out")
+	require.Equal(t, http.StatusServiceUnavailable, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), messagePolicyGateUnavailableCode)
+
+	msgs, err := cs.ListMessages(ctx, store.MessageFilter{SenderID: sender.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, msgs.Items, "503 after timeout must persist zero messages")
+
+	readyRR := httptest.NewRecorder()
+	srv.handleReadyz(readyRR, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	require.Equal(t, http.StatusOK, readyRR.Code)
+
+	// Unblock hook -> retry succeeds, clears startupFailed, and dispatch resumes.
+	blockOn.Store(false)
+	require.Eventually(t, func() bool {
+		return !srv.messagePolicyStartupFailed()
+	}, 3*time.Second, 15*time.Millisecond, "background retry must recover after timeout unblocks")
+
+	rrOK := rcrfSendOutbound(t, srv, sender, alice.ID, "delivered after timeout recovery")
+	require.Equal(t, http.StatusOK, rrOK.Code, rrOK.Body.String())
 }
 
 // TestRCRF_ChainDisabledRetired_RefusedOnNewWrites_ToleratedWhenStored verifies:
@@ -618,12 +715,18 @@ func TestRCRF_SupportedDowngradeHarness(t *testing.T) {
 		ViolationRule: `true`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 	}
+	// Row (iv): in-place re-created chain policy (carries legacy sentinel columns + Chain).
+	polRecreated := rcrfChainPolicy(proj.ID, "d-recreated-chain", store.MessagePolicyModeEnforce, `message.body.contains("BAD")`, store.MessagePolicyOutcomeReject, nil)
 	require.NoError(t, cs.CreateMessagePolicy(ctx, polAdmit))
 	require.NoError(t, cs.CreateMessagePolicy(ctx, polReject))
 	require.NoError(t, cs.CreateMessagePolicy(ctx, polLegacy))
+	require.NoError(t, cs.CreateMessagePolicy(ctx, polRecreated))
 
 	const expSQL = `SELECT id, section, value, revision, updated_by, origin, create_time, update_time FROM hub_settings WHERE section = 'experiments'`
+	const chainRowsSQL = `SELECT id, project_id, name, description, enabled, mode, scope, violation_rule, system_one_rule, system_one_refs, on_uncertain, on_failed, on_failed_reasons, reject_reason, reject_remediation, chain, revision, created_by, updated_by, create_time, update_time FROM message_policies WHERE chain IS NOT NULL ORDER BY name`
 	beforeExp := snapshotRCRFRawRows(t, rawDB, expSQL)
+	beforeChainRows := snapshotRCRFRawRows(t, rawDB, chainRowsSQL)
+	require.Len(t, beforeChainRows, 3)
 
 	// Upgrade to R-C+R-F.
 	srvUp1, err := New(testServerConfig(), cs)
@@ -631,6 +734,7 @@ func TestRCRF_SupportedDowngradeHarness(t *testing.T) {
 	require.NoError(t, srvUp1.Shutdown(ctx))
 
 	assert.Equal(t, beforeExp, snapshotRCRFRawRows(t, rawDB, expSQL))
+	assert.Equal(t, beforeChainRows, snapshotRCRFRawRows(t, rawDB, chainRowsSQL), "all 3 retained chain rows (including in-place re-created row iv) must survive byte-identically")
 
 	// Simulated supported-floor binary (nightly-20261201) reads the same SQLite DB.
 	expSetting, err := cs.GetHubSetting(ctx, "experiments")
@@ -643,12 +747,12 @@ func TestRCRF_SupportedDowngradeHarness(t *testing.T) {
 
 	pols, err := cs.ListMessagePolicies(ctx, store.MessagePolicyFilter{ProjectID: proj.ID}, store.ListOptions{})
 	require.NoError(t, err)
-	require.Len(t, pols.Items, 2, "legacy row must be absent; both chain rows retained")
+	require.Len(t, pols.Items, 3, "legacy row must be absent; all 3 chain rows retained")
 
-	outcomes := make(map[string]string, 2)
+	outcomes := make(map[string]string, 3)
 	for _, p := range pols.Items {
 		// Floor binary with hub.message_policy_chains=false classifies every chain row
-		// as ClassFailed / ReasonChainDisabled and resolves through retained on_failed_reasons.
+		// as ClassFailed / ReasonChainDisabled and resolves through retained on_failed_reasons / on_failed.
 		outcomes[p.Name] = messagepolicy.ResolveOutcome(
 			messagepolicy.ClassFailed,
 			messagepolicy.ReasonChainDisabled,
@@ -659,8 +763,9 @@ func TestRCRF_SupportedDowngradeHarness(t *testing.T) {
 	}
 	assert.Equal(t, messagepolicy.OutcomeAdmit, outcomes["a-downgrade-admit"])
 	assert.Equal(t, messagepolicy.OutcomeReject, outcomes["b-downgrade-reject"])
+	assert.Equal(t, messagepolicy.OutcomeReject, outcomes["d-recreated-chain"])
 
-	// Re-upgrade to R-C+R-F -> marker persists, ZERO new activation audits emitted.
+	// Re-upgrade to R-C+R-F -> marker persists, ZERO new activation audits emitted (total stays 3).
 	srvUp2, err := New(testServerConfig(), cs)
 	require.NoError(t, err)
 	require.NoError(t, srvUp2.Shutdown(ctx))
@@ -669,7 +774,7 @@ func TestRCRF_SupportedDowngradeHarness(t *testing.T) {
 		MutationType: store.MutationTypeMessagePolicyFlagFoldActivated,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 2, actTotal, "re-upgrade after downgrade must not emit duplicate activation audits")
+	assert.Equal(t, 3, actTotal, "re-upgrade after downgrade must not emit duplicate activation audits")
 }
 
 // TestRCRF_LegacyRuntimeRemoved_ASTGuard verifies:

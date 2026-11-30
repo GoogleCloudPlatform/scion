@@ -35,7 +35,23 @@ const (
 	// Exponential backoff bounds for retrying failed startup cleanup.
 	messagePolicyStartupRetryInitial = 5 * time.Second
 	messagePolicyStartupRetryMax     = 5 * time.Minute
+
+	// messagePolicyStartupCleanupDefaultTimeout bounds each synchronous startup
+	// cleanup / activation-audit attempt so a blocked advisory lock or hung DB
+	// connection cannot prevent hub.New from returning (O2 / arch e6a3a153 #1).
+	messagePolicyStartupCleanupDefaultTimeout = 30 * time.Second
 )
+
+// messagePolicyStartupCleanupTimeout is the per-attempt deadline for startup
+// cleanup and background retries; tests may shorten it deterministically.
+var messagePolicyStartupCleanupTimeout = messagePolicyStartupCleanupDefaultTimeout
+
+func effectiveMessagePolicyStartupTimeout() time.Duration {
+	if messagePolicyStartupCleanupTimeout > 0 {
+		return messagePolicyStartupCleanupTimeout
+	}
+	return messagePolicyStartupCleanupDefaultTimeout
+}
 
 // runMessagePolicyStartupCleanup runs legacy old-format (chain IS NULL) policy
 // deletion and one-time D-3 flag-fold activation auditing during Hub startup,
@@ -56,7 +72,9 @@ func (s *Server) runMessagePolicyStartupCleanup(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.tryMessagePolicyStartupCleanup(ctx); err != nil {
+	attemptCtx, cancel := context.WithTimeout(ctx, effectiveMessagePolicyStartupTimeout())
+	defer cancel()
+	if err := s.tryMessagePolicyStartupCleanup(attemptCtx); err != nil {
 		s.recordMessagePolicyStartupFailure(err)
 		s.startMessagePolicyStartupRetryLoop()
 		return
@@ -141,7 +159,10 @@ func (s *Server) startMessagePolicyStartupRetryLoop() {
 			case <-timer.C:
 			}
 
-			if err := s.tryMessagePolicyStartupCleanup(retryCtx); err != nil {
+			attemptCtx, attemptCancel := context.WithTimeout(retryCtx, effectiveMessagePolicyStartupTimeout())
+			err := s.tryMessagePolicyStartupCleanup(attemptCtx)
+			attemptCancel()
+			if err != nil {
 				if retryCtx.Err() != nil {
 					return
 				}

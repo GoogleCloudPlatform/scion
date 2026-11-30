@@ -149,7 +149,7 @@ func TestDeleteLegacyMessagePolicies_PreCommitFaultRollbackAndRetry_Postgres(t *
 	require.NoError(t, cs.CreateMessagePolicy(ctx, chainRow))
 
 	injected := errors.New("injected postgres pre-commit legacy cleanup fault")
-	cs.SetBeforeLegacyCleanupCommitHookForTest(func() error { return injected })
+	cs.SetBeforeLegacyCleanupCommitHookForTest(func(context.Context) error { return injected })
 	_, err := cs.DeleteLegacyMessagePolicies(ctx)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, injected.Error())
@@ -198,7 +198,7 @@ func TestAuditFlagFoldedMessagePolicies_PreCommitFaultRollbackAndRetry_Postgres(
 	require.NoError(t, cs.CreateMessagePolicy(ctx, c2))
 
 	injected := errors.New("injected postgres pre-commit activation audit fault")
-	cs.SetBeforeActivationAuditCommitHookForTest(func() error { return injected })
+	cs.SetBeforeActivationAuditCommitHookForTest(func(context.Context) error { return injected })
 	_, err = cs.AuditFlagFoldedMessagePolicies(ctx)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, injected.Error())

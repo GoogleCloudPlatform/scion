@@ -130,14 +130,14 @@ type MessagePolicyStore struct {
 	decisionTrimPassLimit int // test override; <= 0 uses messagePolicyDecisionTrimPassLimit
 
 	hookMu                          sync.RWMutex
-	beforeLegacyCleanupCommitHook   func() error // test-only pre-commit fault injection; nil in production
-	beforeActivationAuditCommitHook func() error // test-only pre-commit fault injection; nil in production
+	beforeLegacyCleanupCommitHook   func(ctx context.Context) error // test-only pre-commit fault injection; nil in production
+	beforeActivationAuditCommitHook func(ctx context.Context) error // test-only pre-commit fault injection; nil in production
 }
 
 // SetBeforeLegacyCleanupCommitHookForTest installs a test-only pre-commit hook
 // invoked inside DeleteLegacyMessagePolicies right before transaction commit.
 // Returning a non-nil error rolls back both row deletes and audit inserts.
-func (s *MessagePolicyStore) SetBeforeLegacyCleanupCommitHookForTest(fn func() error) {
+func (s *MessagePolicyStore) SetBeforeLegacyCleanupCommitHookForTest(fn func(ctx context.Context) error) {
 	s.hookMu.Lock()
 	defer s.hookMu.Unlock()
 	s.beforeLegacyCleanupCommitHook = fn
@@ -147,28 +147,28 @@ func (s *MessagePolicyStore) SetBeforeLegacyCleanupCommitHookForTest(fn func() e
 // hook invoked inside AuditFlagFoldedMessagePolicies right before transaction
 // commit. Returning a non-nil error rolls back both audit inserts and the
 // durable activation marker.
-func (s *MessagePolicyStore) SetBeforeActivationAuditCommitHookForTest(fn func() error) {
+func (s *MessagePolicyStore) SetBeforeActivationAuditCommitHookForTest(fn func(ctx context.Context) error) {
 	s.hookMu.Lock()
 	defer s.hookMu.Unlock()
 	s.beforeActivationAuditCommitHook = fn
 }
 
-func (s *MessagePolicyStore) runBeforeLegacyCleanupCommitHook() error {
+func (s *MessagePolicyStore) runBeforeLegacyCleanupCommitHook(ctx context.Context) error {
 	s.hookMu.RLock()
 	fn := s.beforeLegacyCleanupCommitHook
 	s.hookMu.RUnlock()
 	if fn != nil {
-		return fn()
+		return fn(ctx)
 	}
 	return nil
 }
 
-func (s *MessagePolicyStore) runBeforeActivationAuditCommitHook() error {
+func (s *MessagePolicyStore) runBeforeActivationAuditCommitHook(ctx context.Context) error {
 	s.hookMu.RLock()
 	fn := s.beforeActivationAuditCommitHook
 	s.hookMu.RUnlock()
 	if fn != nil {
-		return fn()
+		return fn(ctx)
 	}
 	return nil
 }
@@ -1123,7 +1123,7 @@ func (s *MessagePolicyStore) DeleteLegacyMessagePolicies(ctx context.Context) ([
 			}
 		}
 
-		if err := s.runBeforeLegacyCleanupCommitHook(); err != nil {
+		if err := s.runBeforeLegacyCleanupCommitHook(ctx); err != nil {
 			return err
 		}
 
@@ -1244,7 +1244,7 @@ func (s *MessagePolicyStore) AuditFlagFoldedMessagePolicies(ctx context.Context)
 			return fmt.Errorf("write flag-fold activation marker: %w", err)
 		}
 
-		if err := s.runBeforeActivationAuditCommitHook(); err != nil {
+		if err := s.runBeforeActivationAuditCommitHook(ctx); err != nil {
 			return err
 		}
 
