@@ -136,6 +136,28 @@ func TestHarnessTrajectorySpecFor(t *testing.T) {
 		t.Fatal("expected hermes harness not to be registered in P6.3b")
 	}
 
+	// Gemini CLI: append-only JSONL sessions under .gemini/tmp/<workspace>/chats/session-*.jsonl.
+	gemini, ok := HarnessTrajectorySpecFor("gemini-cli")
+	if !ok {
+		t.Fatal("HarnessTrajectorySpecFor(gemini-cli) = false, want true")
+	}
+	if gemini.ConverterParserVersion != "gemini-cli-1" {
+		t.Fatalf("gemini-cli ConverterParserVersion = %q, want %q", gemini.ConverterParserVersion, "gemini-cli-1")
+	}
+	if err := ValidateParserVersion(gemini.ConverterParserVersion); err != nil {
+		t.Fatalf("gemini-cli ConverterParserVersion %q failed validation: %v", gemini.ConverterParserVersion, err)
+	}
+	if gemini.RequestIDScope != "" || gemini.RequestIDEvent != "" {
+		t.Fatalf("gemini-cli must not set RequestIDScope/RequestIDEvent, got %q / %q", gemini.RequestIDScope, gemini.RequestIDEvent)
+	}
+	if len(gemini.Rules) != 1 ||
+		gemini.Rules[0].Root != ".gemini/tmp" ||
+		gemini.Rules[0].Suffix != ".jsonl" ||
+		gemini.Rules[0].PathPattern != "*/chats/session-*.jsonl" ||
+		gemini.Rules[0].Kind != TrajectoryArtifactKindJSONLAppend {
+		t.Fatalf("unexpected gemini-cli rules: %+v", gemini.Rules)
+	}
+
 	// Antigravity: SQLite conversations (snapshot) + brain transcript_full.jsonl (jsonl_append).
 	agy, ok := HarnessTrajectorySpecFor("antigravity")
 	if !ok {

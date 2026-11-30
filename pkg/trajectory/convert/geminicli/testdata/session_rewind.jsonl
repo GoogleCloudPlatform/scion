@@ -1,0 +1,18 @@
+{"sessionId":"22222222-3333-4444-8555-666666666666","projectHash":"projhash0001","startTime":"2026-11-29T19:00:00.000Z","lastUpdated":"2026-11-29T19:00:00.000Z","kind":"main"}
+{"id":"u-1","timestamp":"2026-11-29T19:00:01.000Z","type":"user","content":[{"text":"First question"}]}
+{"$set":{"lastUpdated":"2026-11-29T19:00:01.050Z"}}
+{"id":"g-1","timestamp":"2026-11-29T19:00:02.000Z","type":"gemini","content":"First answer","thoughts":[{"subject":"Think","description":"Answering first question.","timestamp":"2026-11-29T19:00:01.900Z"}],"tokens":{"input":1000,"output":40,"cached":200,"thoughts":10,"tool":0,"total":1050},"model":"gemini-2.5-pro"}
+{"$set":{"lastUpdated":"2026-11-29T19:00:02.100Z"}}
+{"id":"u-2","timestamp":"2026-11-29T19:00:03.000Z","type":"user","content":[{"text":"Wrong direction"}]}
+{"$set":{"lastUpdated":"2026-11-29T19:00:03.050Z"}}
+{"id":"g-2","timestamp":"2026-11-29T19:00:04.000Z","type":"gemini","content":"Draft response to be rewound","thoughts":[{"subject":"Draft","description":"Trying a shell command.","timestamp":"2026-11-29T19:00:03.900Z"}],"tokens":{"input":1200,"output":60,"cached":800,"thoughts":15,"tool":0,"total":1275},"model":"gemini-2.5-pro"}
+{"$set":{"lastUpdated":"2026-11-29T19:00:04.100Z"}}
+{"id":"g-2","timestamp":"2026-11-29T19:00:04.000Z","type":"gemini","content":"Draft response to be rewound","thoughts":[{"subject":"Draft","description":"Trying a shell command.","timestamp":"2026-11-29T19:00:03.900Z"}],"toolCalls":[{"id":"run_shell_command__rw_001","name":"run_shell_command","args":{"command":"echo draft"},"status":"scheduled","timestamp":"2026-11-29T19:00:04.150Z"}],"tokens":{"input":1200,"output":60,"cached":800,"thoughts":15,"tool":0,"total":1275},"model":"gemini-2.5-pro"}
+{"id":"g-2","timestamp":"2026-11-29T19:00:04.000Z","type":"gemini","content":"Draft response to be rewound","thoughts":[{"subject":"Draft","description":"Trying a shell command.","timestamp":"2026-11-29T19:00:03.900Z"}],"toolCalls":[{"id":"run_shell_command__rw_001","name":"run_shell_command","args":{"command":"echo draft"},"status":"success","result":[{"functionResponse":{"id":"run_shell_command__rw_001","name":"run_shell_command","response":{"output":"draft\n"}}}],"resultDisplay":"draft","timestamp":"2026-11-29T19:00:04.150Z"}],"tokens":{"input":1200,"output":60,"cached":800,"thoughts":15,"tool":0,"total":1275},"model":"gemini-2.5-pro"}
+{"id":"u-2-fr","timestamp":"2026-11-29T19:00:04.500Z","type":"user","content":[{"functionResponse":{"id":"run_shell_command__rw_001","name":"run_shell_command","response":{"output":"draft\n"}}}]}
+{"$set":{"lastUpdated":"2026-11-29T19:00:04.550Z"}}
+{"$rewindTo":"u-2"}
+{"id":"u-2","timestamp":"2026-11-29T19:00:05.000Z","type":"user","content":[{"text":"Corrected second question"}]}
+{"$set":{"lastUpdated":"2026-11-29T19:00:05.050Z"}}
+{"id":"g-2","timestamp":"2026-11-29T19:00:06.000Z","type":"gemini","content":"Final corrected answer","thoughts":[{"subject":"Final","description":"Giving the right answer.","timestamp":"2026-11-29T19:00:05.900Z"}],"tokens":{"input":1100,"output":50,"cached":700,"thoughts":5,"tool":20,"total":1175},"model":"gemini-2.5-pro"}
+{"$set":{"lastUpdated":"2026-11-29T19:00:06.100Z"}}

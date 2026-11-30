@@ -183,6 +183,18 @@ var harnessTrajectoryRegistry = map[string]HarnessTrajectorySpec{
 		RequestIDScope:         ClaudeRequestIDScope,
 		RequestIDEvent:         ClaudeRequestIDEvent,
 	},
+	"gemini-cli": {
+		Harness: "gemini-cli",
+		Rules: []TrajectoryArtifactRule{
+			{
+				Root:        ".gemini/tmp",
+				Suffix:      ".jsonl",
+				PathPattern: "*/chats/session-*.jsonl",
+				Kind:        TrajectoryArtifactKindJSONLAppend,
+			},
+		},
+		ConverterParserVersion: "gemini-cli-1",
+	},
 	"antigravity": {
 		Harness: "antigravity",
 		Rules: []TrajectoryArtifactRule{

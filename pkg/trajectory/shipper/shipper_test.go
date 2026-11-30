@@ -333,6 +333,63 @@ func TestValidateNativeRelativePath(t *testing.T) {
 			}
 		})
 	}
+
+	geminiSpec, ok := shipper.HarnessSpecFor("gemini-cli")
+	if !ok {
+		t.Fatal("HarnessSpecFor(gemini-cli) = false, want true")
+	}
+	geminiTests := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{
+			name: "valid gemini-cli session path",
+			path: ".gemini/tmp/workspace/chats/session-2026-11-29T18-18-1c1f772f.jsonl",
+		},
+		{
+			name:    "gemini-cli nested project dir rejected",
+			path:    ".gemini/tmp/a/b/chats/session-001.jsonl",
+			wantErr: true,
+		},
+		{
+			name:    "gemini-cli non-session jsonl rejected",
+			path:    ".gemini/tmp/workspace/chats/notes.jsonl",
+			wantErr: true,
+		},
+		{
+			name:    "gemini-cli legacy json rejected",
+			path:    ".gemini/tmp/workspace/chats/session-001.json",
+			wantErr: true,
+		},
+		{
+			name:    "gemini-cli wrong root",
+			path:    ".claude/projects/-workspace/sess-001.jsonl",
+			wantErr: true,
+		},
+		{
+			name:    "gemini-cli traversal",
+			path:    ".gemini/tmp/workspace/chats/../../etc/session-x.jsonl",
+			wantErr: true,
+		},
+	}
+	for _, tc := range geminiTests {
+		t.Run(tc.name, func(t *testing.T) {
+			kind, err := shipper.ValidateNativeRelativePath(tc.path, geminiSpec)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got kind=%q", tc.path, kind)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.path, err)
+			}
+			if kind != shipper.ArtifactKindJSONLAppend {
+				t.Fatalf("got kind=%q, want %q", kind, shipper.ArtifactKindJSONLAppend)
+			}
+		})
+	}
 }
 
 func TestBaselineSkipsPreExistingAndBackfillOption(t *testing.T) {

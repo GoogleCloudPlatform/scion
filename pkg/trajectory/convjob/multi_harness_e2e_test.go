@@ -32,7 +32,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
-	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude" // register built-in claude converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/claude"    // register built-in claude converter
+	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/geminicli" // register built-in gemini-cli converter
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit"
 	_ "github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/musecode" // register built-in muse-code converter
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1"
@@ -519,6 +520,102 @@ func TestMuseCodeEndToEndNextToClaude(t *testing.T) {
 	}
 	if sumReconv.ExitCode() != ExitCodeOK || sumReconv.ConvertedRuns != 2 {
 		t.Fatalf("unexpected reconvert summary: %+v", sumReconv)
+	}
+}
+
+// TestGeminiCLIAndClaudeEndToEnd converts a gemini-cli run (main + subagent
+// raw segments with harness: gemini-cli) alongside a claude run over
+// LocalStorage, verifying stamped usage_records, ATIF-v1.8 validity,
+// parser_version, harness stamping, and idempotent re-run behavior.
+func TestGeminiCLIAndClaudeEndToEnd(t *testing.T) {
+	const hubID = "hub-geminicli-e2e"
+	rootDir := t.TempDir()
+	loc, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: rootDir})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+
+	claudeFixture, err := os.ReadFile(filepath.Join("..", "convert", "claude", "testdata", "sess-alpha.jsonl"))
+	if err != nil {
+		t.Fatalf("read claude fixture: %v", err)
+	}
+	geminiMain, err := os.ReadFile(filepath.Join("..", "convert", "geminicli", "testdata", "session_basic.jsonl"))
+	if err != nil {
+		t.Fatalf("read gemini session_basic.jsonl: %v", err)
+	}
+	geminiSub, err := os.ReadFile(filepath.Join("..", "convert", "geminicli", "testdata", "session_subagent.jsonl"))
+	if err != nil {
+		t.Fatalf("read gemini session_subagent.jsonl: %v", err)
+	}
+
+	tCommit := time.Date(2026, 11, 29, 18, 30, 0, 0, time.UTC)
+
+	// Claude run.
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-e2e", agentID: "agent-claude", runID: "run-claude-e2e",
+		harness: "claude", relPath: ".claude/projects/-workspace/sess-alpha.jsonl",
+		generation: 0, byteStart: 0, raw: claudeFixture, committedAt: tCommit, v2: true,
+	})
+	// Gemini CLI run (2 segments: main + subagent).
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-e2e", agentID: "agent-gemini", runID: "run-gemini-e2e",
+		harness: "gemini-cli", relPath: ".gemini/tmp/workspace/chats/session-2026-11-29T18-18-11111111.jsonl",
+		generation: 0, byteStart: 0, raw: geminiMain, committedAt: tCommit.Add(time.Minute), v2: true,
+	})
+	writeRawSegment(t, loc, testSegmentSpec{
+		hubID: hubID, projectID: "proj-e2e", agentID: "agent-gemini", runID: "run-gemini-e2e",
+		harness: "gemini-cli", relPath: ".gemini/tmp/workspace/chats/session-2026-11-29T18-18-aaaaaaaa.jsonl",
+		generation: 0, byteStart: 0, raw: geminiSub, committedAt: tCommit.Add(2 * time.Minute), v2: true,
+	})
+
+	exec := &registryDispatchExecutor{}
+	opts := Options{
+		Storage:   loc,
+		HubID:     hubID,
+		BaseURI:   "file://" + filepath.Join(rootDir, hubID),
+		Settle:    time.Hour,
+		SettleSet: true,
+		Now:       func() time.Time { return tCommit.Add(4 * time.Hour) },
+		Executor:  exec,
+		InProcess: true,
+	}
+
+	sum, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if sum.ExitCode() != ExitCodeOK {
+		t.Fatalf("ExitCode = %d, want 0 (summary=%+v)", sum.ExitCode(), sum)
+	}
+	if sum.DiscoveredRuns != 2 || sum.ConvertedRuns != 2 || sum.SkippedRuns != 0 || sum.ParseFailedRuns != 0 {
+		t.Fatalf("unexpected summary counts: discovered=%d converted=%d skipped=%d failed=%d runs=%+v",
+			sum.DiscoveredRuns, sum.ConvertedRuns, sum.SkippedRuns, sum.ParseFailedRuns, sum.Runs)
+	}
+
+	byRun := map[string]RunOutcome{}
+	for _, r := range sum.Runs {
+		byRun[r.RunID] = r
+	}
+
+	claudeOut := byRun["run-claude-e2e"]
+	if claudeOut.Status != RunStatusConverted || claudeOut.Harness != "claude" || claudeOut.ParserVersion != "claude-1" {
+		t.Fatalf("unexpected claude outcome: %+v", claudeOut)
+	}
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-e2e", "agent-claude", "run-claude-e2e", "claude", "claude-1", 1, claudeOut.DT)
+
+	geminiOut := byRun["run-gemini-e2e"]
+	if geminiOut.Status != RunStatusConverted || geminiOut.Harness != "gemini-cli" || geminiOut.ParserVersion != "gemini-cli-1" || geminiOut.UsageRecordCount != 3 {
+		t.Fatalf("unexpected gemini-cli outcome: %+v", geminiOut)
+	}
+	verifyStampedUsageAndATIF(t, loc, hubID, "proj-e2e", "agent-gemini", "run-gemini-e2e", "gemini-cli", "gemini-cli-1", 2, geminiOut.DT)
+
+	// Re-run without --reconvert: both runs must be skipped_already_done.
+	sum2, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("second Run failed: %v", err)
+	}
+	if sum2.ConvertedRuns != 0 || sum2.SkipCounts[string(RunStatusSkippedAlreadyDone)] != 2 {
+		t.Fatalf("second Run unexpected summary: converted=%d skip_counts=%+v", sum2.ConvertedRuns, sum2.SkipCounts)
 	}
 }
 

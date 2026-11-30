@@ -1,0 +1,49 @@
+[
+  {
+    "session_id": "11111111-2222-4333-8444-555555555555",
+    "dedupe_key": "gemini-cli:11111111-2222-4333-8444-555555555555:g-001",
+    "event_ts": "2026-11-29T18:18:02Z",
+    "model": "gemini-2.5-pro",
+    "model_source": "event",
+    "status": "ok",
+    "calls": 1,
+    "input": 550,
+    "output": 100,
+    "cache_read": 1000,
+    "reasoning": 20,
+    "input_derivation": "derived",
+    "token_status": "reported"
+  },
+  {
+    "session_id": "11111111-2222-4333-8444-555555555555",
+    "dedupe_key": "gemini-cli:11111111-2222-4333-8444-555555555555:g-002",
+    "event_ts": "2026-11-29T18:18:04Z",
+    "model": "gemini-2.5-pro",
+    "model_source": "event",
+    "status": "ok",
+    "calls": 1,
+    "input": 500,
+    "output": 55,
+    "cache_read": 1500,
+    "reasoning": 10,
+    "input_derivation": "derived",
+    "token_status": "reported"
+  },
+  {
+    "session_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "dedupe_key": "gemini-cli:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee:sg-001",
+    "event_ts": "2026-11-29T18:18:06Z",
+    "model": "gemini-2.5-flash",
+    "model_source": "event",
+    "status": "ok",
+    "calls": 1,
+    "input": 200,
+    "output": 30,
+    "cache_read": 400,
+    "reasoning": 5,
+    "input_derivation": "derived",
+    "token_status": "reported",
+    "is_subagent": true,
+    "subagent_id": "helper-1"
+  }
+]
