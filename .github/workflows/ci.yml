@@ -2256,14 +2256,15 @@ jobs:
   # only when web/** or this workflow changed, and always on push to main.
   # Fails open: if the changes job did not succeed, the suite runs anyway.
   #
-  # Sharded in two with Playwright's --shard: the config pins workers: 1
-  # (the CDP touch-gesture tests are timing sensitive), and the full
-  # four-project pass takes ~20 minutes in one job. --shard=N/2 splits it
-  # ~9.5m / ~11m of test time today, and new tests and projects join a
-  # shard automatically. Two shards cost less runner time than one job per
-  # project (each job pays ~2m of setup; desktop-1440 alone is ~1m of tests).
+  # Sharded in three with Playwright's --shard: the config pins workers: 1
+  # (the CDP touch-gesture tests are timing sensitive), and as the suite
+  # grew shard 2/2 reached ~19m avg against the 20m CI globalTimeout.
+  # --shard=N/3 restores headroom below globalTimeout, and new tests and
+  # projects join a shard automatically. Three shards still cost less runner
+  # time than one job per project (each job pays ~2-4m of setup; desktop-1440
+  # alone is much smaller than the mobile projects).
   chat-mobile-e2e:
-    name: Chat mobile E2E (shard ${{ matrix.shard }}/2)
+    name: Chat mobile E2E (shard ${{ matrix.shard }}/3)
     needs: changes
     if: ${{ ((github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion') && (!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true')) }}
     runs-on: ubuntu-latest
@@ -2275,7 +2276,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -2305,7 +2306,7 @@ jobs:
         working-directory: ./web
         env:
           SHARD: ${{ matrix.shard }}
-        run: npm run test:e2e:chat-mobile -- --shard="${SHARD}/2"
+        run: npm run test:e2e:chat-mobile -- --shard="${SHARD}/3"
 
       # Whenever the suite ran, not only on failure: with one CI retry, a
       # flaky test passes the shard, and its retry trace is only in here.
