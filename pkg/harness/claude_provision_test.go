@@ -872,6 +872,179 @@ func TestClaudeProvisionScript_Integration_MCP(t *testing.T) {
 	}
 }
 
+// TestClaudeProvisionScript_Integration_MCPOAuthPreservation verifies that
+// Claude's provision.py normalizes streamable-http -> http and preserves only
+// supported non-secret OAuth fields (clientId, callbackPort) across restarts
+// when the server URL is unchanged, without copying credentials or preserving
+// OAuth config after a URL change (ptone/scion#10067).
+func TestClaudeProvisionScript_Integration_MCPOAuthPreservation(t *testing.T) {
+	pyPath, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available; skipping script integration test")
+	}
+
+	dir := seedClaudeDir(t)
+	scriptPath := filepath.Join(dir, "provision.py")
+	if err := os.WriteFile(filepath.Join(dir, "scion_harness.py"), SharedHarnessHelperSource(), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	bundle := filepath.Join(home, ".scion", "harness")
+	for _, sub := range []string{"inputs", "outputs", "secrets"} {
+		if err := os.MkdirAll(filepath.Join(bundle, sub), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "scion_harness.py"), SharedHarnessHelperSource(), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-populate .claude.json as if `claude mcp add --transport http --scope user
+	// --callback-port 18541 --client-id scion-mcp-auth-test auth-probe ...` ran
+	// prior to container restart, plus extra credential fields that MUST NOT be copied.
+	claudeJSON := map[string]any{
+		"mcpServers": map[string]any{
+			"auth-probe": map[string]any{
+				"type": "http",
+				"url":  "https://fixture.test/mcp",
+				"oauth": map[string]any{
+					"clientId":     "scion-mcp-auth-test",
+					"callbackPort": 18541,
+					"clientSecret": "MUST_NOT_BE_COPIED",
+					"accessToken":  "tok_secret_123",
+				},
+			},
+			"moved-server": map[string]any{
+				"type": "http",
+				"url":  "https://old.example/mcp",
+				"oauth": map[string]any{
+					"clientId":     "old-client",
+					"callbackPort": 19999,
+				},
+			},
+		},
+		"projects": map[string]any{
+			"/workspace": map[string]any{
+				"mcpServers":             map[string]any{},
+				"hasTrustDialogAccepted": true,
+			},
+		},
+	}
+	claudeBytes, _ := json.MarshalIndent(claudeJSON, "", "  ")
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), claudeBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := map[string]any{
+		"schema_version":     1,
+		"command":            "provision",
+		"agent_name":         "test-agent",
+		"agent_home":         home,
+		"agent_workspace":    "/workspace",
+		"harness_bundle_dir": bundle,
+		"harness_config":     map[string]any{"harness": "claude"},
+		"inputs":             map[string]any{},
+		"outputs": map[string]any{
+			"env":           filepath.Join(bundle, "outputs", "env.json"),
+			"resolved_auth": filepath.Join(bundle, "outputs", "resolved-auth.json"),
+		},
+		"platform": map[string]any{"goos": "linux", "goarch": "amd64"},
+	}
+	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
+	if err := os.WriteFile(filepath.Join(bundle, "manifest.json"), manifestBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+	candidates := map[string]any{
+		"schema_version":  1,
+		"explicit_type":   "",
+		"resolved_method": "container-script",
+		"env_vars":        []string{"ANTHROPIC_API_KEY"},
+		"files":           []any{},
+	}
+	candBytes, _ := json.MarshalIndent(candidates, "", "  ")
+	if err := os.WriteFile(filepath.Join(bundle, "inputs", "auth-candidates.json"), candBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	mcp := map[string]any{
+		"schema_version": 1,
+		"mcp_servers": map[string]any{
+			"auth-probe": map[string]any{
+				"transport": "streamable-http",
+				"url":       "https://fixture.test/mcp",
+				"scope":     "global",
+			},
+			"moved-server": map[string]any{
+				"transport": "streamable-http",
+				"url":       "https://new.example/mcp",
+				"scope":     "global",
+			},
+		},
+	}
+	mcpBytes, _ := json.MarshalIndent(mcp, "", "  ")
+	if err := os.WriteFile(filepath.Join(bundle, "inputs", "mcp-servers.json"), mcpBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(pyPath, scriptPath, "--manifest", filepath.Join(bundle, "manifest.json"))
+	cmd.Env = append(os.Environ(), "HOME="+home, "PYTHONDONTWRITEBYTECODE=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("provision script failed: %v\noutput: %s", err, out)
+	}
+
+	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		t.Fatalf(".claude.json not readable: %v", err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatalf(".claude.json invalid JSON: %v", err)
+	}
+	mcpBlock, ok := cfg["mcpServers"].(map[string]any)
+	if !ok {
+		t.Fatalf("mcpServers block missing: %v", cfg["mcpServers"])
+	}
+
+	// auth-probe: normalized to type=http, safe oauth preserved, secrets stripped.
+	ap, ok := mcpBlock["auth-probe"].(map[string]any)
+	if !ok {
+		t.Fatal("auth-probe entry missing")
+	}
+	if ap["type"] != "http" {
+		t.Errorf("auth-probe type=%v want http", ap["type"])
+	}
+	oauth, ok := ap["oauth"].(map[string]any)
+	if !ok {
+		t.Fatalf("auth-probe oauth block was stripped: %#v", ap)
+	}
+	if oauth["clientId"] != "scion-mcp-auth-test" {
+		t.Errorf("clientId=%v want scion-mcp-auth-test", oauth["clientId"])
+	}
+	if oauth["callbackPort"] != float64(18541) {
+		t.Errorf("callbackPort=%v want 18541", oauth["callbackPort"])
+	}
+	if _, leaked := oauth["clientSecret"]; leaked {
+		t.Errorf("clientSecret must not be copied: %#v", oauth)
+	}
+	if _, leaked := oauth["accessToken"]; leaked {
+		t.Errorf("accessToken must not be copied: %#v", oauth)
+	}
+
+	// moved-server: URL changed, so old oauth must NOT be preserved.
+	moved, ok := mcpBlock["moved-server"].(map[string]any)
+	if !ok {
+		t.Fatal("moved-server entry missing")
+	}
+	if moved["type"] != "http" {
+		t.Errorf("moved-server type=%v want http", moved["type"])
+	}
+	if _, hasOAuth := moved["oauth"]; hasOAuth {
+		t.Errorf("moved-server oauth must not be preserved after URL change: %#v", moved["oauth"])
+	}
+}
+
 // TestClaudeContainerScriptResolveAuthShape verifies the container-script
 // ResolveAuth surfaces the values the script will need.
 func TestClaudeContainerScriptResolveAuthShape(t *testing.T) {

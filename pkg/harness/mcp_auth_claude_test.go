@@ -242,4 +242,57 @@ func TestClaudeMCPAuthAdapter_ClassifyHealthCheck(t *testing.T) {
 		require.NotNil(t, res.ErrorCode, "phrase %q", phrase)
 		assert.Equal(t, mcpauth.ErrLoginRequired, *res.ErrorCode, "phrase %q", phrase)
 	}
+
+	// Ambiguous / disconnected / pending-approval outputs must NEVER reach ready.
+	for _, tc := range []struct {
+		name   string
+		exit   int
+		output string
+	}{
+		{"disconnected", 0, "auth-probe:\n  Status: Disconnected\n  URL: " + expectedURL + "\n"},
+		{"failed_to_connect", 0, "auth-probe:\n  Status: Connected (failed to connect)\n  URL: " + expectedURL + "\n"},
+		{"pending_approval", 0, "auth-probe:\n  Status: Connected - pending approval\n  URL: " + expectedURL + "\n"},
+		{"nonzero_exit_with_connected", 1, "auth-probe:\n  Status: ✓ Connected\n  URL: " + expectedURL + "\n"},
+		{"empty_output", 0, ""},
+	} {
+		res = a.ClassifyHealthCheck(tc.exit, tc.output, expectedURL)
+		assert.Equal(t, mcpauth.StateVerificationFailed, res.State, tc.name)
+		require.NotNil(t, res.ErrorCode, tc.name)
+		assert.Equal(t, mcpauth.ErrVerificationFailed, *res.ErrorCode, tc.name)
+	}
+
+	// Connected output missing URL when expectedServerURL is provided -> configuration_mismatch.
+	res = a.ClassifyHealthCheck(0, "auth-probe:\n  Status: ✓ Connected\n", expectedURL)
+	assert.Equal(t, mcpauth.StateFailed, res.State)
+	require.NotNil(t, res.ErrorCode)
+	assert.Equal(t, mcpauth.ErrConfigurationMismatch, *res.ErrorCode)
+}
+
+func TestClaudeMCPAuthAdapter_UnknownVersionAndUnknownLoginOutput(t *testing.T) {
+	a := NewClaudeMCPAuthAdapter()
+
+	for _, badVer := range []string{"", "2.1.331 (Claude Code)", "2.1.333 (Claude Code)", "3.0.0", "claude: command not found"} {
+		err := a.ValidateVersion(badVer)
+		var be *mcpauth.BrokerError
+		require.ErrorAs(t, err, &be, "version %q", badVer)
+		assert.Equal(t, mcpauth.ErrUnsupportedClient, be.ErrorCode, "version %q", badVer)
+	}
+
+	// Exit 0 without URL and without any auth confirmation -> url_parse_failed (never authorized/ready).
+	st, ec := a.ClassifyLoginExit(0, false, "unexpected claude output")
+	assert.Equal(t, mcpauth.StateFailed, st)
+	require.NotNil(t, ec)
+	assert.Equal(t, mcpauth.ErrURLParseFailed, *ec)
+
+	// Non-zero exit without URL -> url_parse_failed.
+	st, ec = a.ClassifyLoginExit(1, false, "some error")
+	assert.Equal(t, mcpauth.StateFailed, st)
+	require.NotNil(t, ec)
+	assert.Equal(t, mcpauth.ErrURLParseFailed, *ec)
+
+	// Non-zero exit after URL -> login_failed.
+	st, ec = a.ClassifyLoginExit(1, true, "callback timeout")
+	assert.Equal(t, mcpauth.StateFailed, st)
+	require.NotNil(t, ec)
+	assert.Equal(t, mcpauth.ErrLoginFailed, *ec)
 }
