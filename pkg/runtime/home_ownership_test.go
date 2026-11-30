@@ -781,15 +781,24 @@ func TestDockerRuntime_RepairAgentHomeOwnershipSweepFailures(t *testing.T) {
 				t.Errorf("log %q lacks %q", logs.String(), tc.wantLog)
 			}
 			// Rejected ids are reported in one warning, at most three of
-			// them quoted.
-			if n := strings.Count(logs.String(), "Ignoring unexpected leftover"); n > 1 {
-				t.Errorf("rejected ids logged in %d warnings, want 1: %s", n, logs.String())
+			// them quoted. Scope the absence checks to that warning line so
+			// unrelated log output cannot cause false positives.
+			var rejectedLines []string
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if strings.Contains(line, "Ignoring unexpected leftover") {
+					rejectedLines = append(rejectedLines, line)
+				}
 			}
-			if strings.Contains(logs.String(), "TAILTAIL") {
-				t.Errorf("log quotes the tail of an overlong rejected id: %s", logs.String())
+			if len(rejectedLines) > 1 {
+				t.Errorf("rejected ids logged in %d warnings, want 1: %s", len(rejectedLines), logs.String())
 			}
-			if strings.Contains(logs.String(), "zz4") {
-				t.Errorf("log quotes more than the first three rejected ids: %s", logs.String())
+			for _, line := range rejectedLines {
+				if strings.Contains(line, "TAILTAIL") {
+					t.Errorf("log quotes the tail of an overlong rejected id: %s", line)
+				}
+				if strings.Contains(line, "zz4") {
+					t.Errorf("log quotes more than the first three rejected ids: %s", line)
+				}
 			}
 		})
 	}
