@@ -1995,7 +1995,7 @@ export class ScionMessagePolicyForm extends LitElement {
             .maxSteps=${this.effectiveMaxSteps}
             .roles=${CHAIN_ROLE_BADGES}
             .renderers=${this.stepRenderers}
-            .slotRenderers=${this.stepSlotRenderers}
+            .rowSlots=${this.stepSlotRenderers}
             .createStep=${() => this.makeDefaultStep()}
             @steps-changed=${(e: CustomEvent<{ steps: MessagePolicyStep[] }>) => {
               this.steps = reconcileChainStepChanges(

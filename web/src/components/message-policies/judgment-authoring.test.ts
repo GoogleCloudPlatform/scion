@@ -1334,6 +1334,14 @@ describe('U2b: Base B I1-I3 security invariants and synthetic/live /test (SYN)',
 
       (form.shadowRoot!.querySelector('[data-add-judgment-step]') as HTMLElement).click();
       await form.updateComplete;
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+      // Regression (caught by C-UI): Base A property is `.rowSlots` (not `.slotRenderers`),
+      // so `<scion-judgment-verdict-controls>` must actually mount in the detail slot.
+      expect(editor.shadowRoot!.querySelector('scion-judgment-verdict-controls')).not.toBeNull();
+
       const inline = form.getInlineSpec();
       const jStep = inline.steps.find((s) => s.role === 'judgment');
       expect(jStep?.system_one).toEqual(DEFAULT_JUDGMENT_SPEC);
