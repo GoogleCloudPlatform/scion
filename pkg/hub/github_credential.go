@@ -405,15 +405,6 @@ func (s *Server) scopedSCMCredential(ctx context.Context, credScope, scopeID str
 // rather than falling back to unkeyed SHA-256, so persisted cache keys never
 // allow offline PAT confirmation.
 func (s *Server) secretCredentialScope(token string) string {
-	return s.secretCredentialScopeForProvider(scm.GitHub, token)
-}
-
-// secretCredentialScopeForProvider returns the HMAC-keyed principal scope for
-// token on provider. GitHub keeps the unprefixed "secret:<16-byte-hex>" form
-// (avoiding github_resolution_cache churn per design Q5); all other providers
-// prefix the provider name ("<provider>:secret:<16-byte-hex>") so identical
-// tokens on different providers never share a cache or cooldown scope.
-func (s *Server) secretCredentialScopeForProvider(provider scm.Provider, token string) string {
 	var mat []byte
 	keys := s.githubScopeCapabilityKeys()
 	if keys.configured() {
@@ -429,7 +420,16 @@ func (s *Server) secretCredentialScopeForProvider(provider scm.Provider, token s
 	mac := hmac.New(sha256.New, mat)
 	_, _ = mac.Write([]byte(token))
 	sum := mac.Sum(nil)
-	base := "secret:" + hex.EncodeToString(sum[:16])
+	return "secret:" + hex.EncodeToString(sum[:16])
+}
+
+// secretCredentialScopeForProvider returns the HMAC-keyed principal scope for
+// token on provider. GitHub keeps the unprefixed "secret:<16-byte-hex>" form
+// (avoiding github_resolution_cache churn per design Q5); all other providers
+// prefix the provider name ("<provider>:secret:<16-byte-hex>") so identical
+// tokens on different providers never share a cache or cooldown scope.
+func (s *Server) secretCredentialScopeForProvider(provider scm.Provider, token string) string {
+	base := s.secretCredentialScope(token)
 	if provider == "" || provider == scm.GitHub {
 		return base
 	}
