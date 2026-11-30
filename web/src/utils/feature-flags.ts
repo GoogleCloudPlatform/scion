@@ -185,33 +185,50 @@ export function setFeatureFlag(name: string, enabled: boolean): void {
   announceFlagsChanged();
 }
 
-/**
- * Feature flag that gates every artifact surface in the web UI.
- * Default ON.
- */
-export const ARTIFACTS_FLAG = 'hub.artifacts';
+// ---------------------------------------------------------------------------
+// Feature flag constants and helpers
+//
+// Keep declarations sorted alphabetically by constant name (and keep each
+// `*Enabled()` helper directly below its `*_FLAG` constant) so concurrent PRs
+// adding flags land in different places instead of conflicting at EOF.
+// Keep `DEFAULT_ON_FLAGS` above sorted alphabetically as well.
+// Run `npx vitest run src/utils/feature-flags.test.ts` to verify ordering.
+// ---------------------------------------------------------------------------
 
 /**
- * Feature flag for attachments stored via the artifact backend, including
- * attachment references (`scion://attachment/<id>`) and saving attachments
- * as artifacts (ptone/scion#4595, ptone/scion#4599). Default OFF.
+ * Access constraints management UI (hub.access_constraints, ptone/scion#9080):
+ * gates the Access Constraints admin nav item, /admin/access-boundaries* pages,
+ * and cross-links/notices. Presentation only: the hub enforces the experiment
+ * on /api/v1/admin/access-constraints* and /api/v1/admin/access-constraint-previews*
+ * (404 while off) while any stored constraints remain unconditionally enforced.
+ * Default OFF.
  */
-export const ATTACHMENT_ARTIFACTS_FLAG = 'hub.attachment_artifacts';
+export const ACCESS_CONSTRAINTS_FLAG = 'hub.access_constraints';
+
+/** Whether Access Constraints UI surfaces are enabled in this session. */
+export function accessConstraintsEnabled(): boolean {
+  return isFeatureEnabled(ACCESS_CONSTRAINTS_FLAG);
+}
 
 /**
- * Edit agent page (ptone/scion#3952): the by-tier grouping of its fields
- * and the tier summary strip. The page and its by-function view are always
- * available. Default ON.
+ * Admin-managed Runtime Brokers only (hub.admin_managed_brokers): shows the
+ * Runtime Broker Policy section in Admin > Server Config. Presentation only:
+ * the hub enforces broker_policy.admin_managed_only and experiment gating on
+ * save and at runtime. Default OFF.
  */
-export const AGENT_EDIT_FLAG = 'web.agent_edit';
+export const ADMIN_MANAGED_BROKERS_FLAG = 'hub.admin_managed_brokers';
 
 /**
- * Brokers area (broker UI Option A, slice A1): with the registered
- * experiment hub.flat_runtime_brokers on, /brokers and /brokers/{id} render
- * the new Brokers area; with it off, the existing pages. Presentation only:
- * every hub check is server-side. Default ON.
+ * Agents list column picker (web.agents_column_picker, ptone/scion#9577):
+ * shows the Columns visibility picker on the hub-wide and project agents list
+ * tables, persisted per browser in localStorage. Presentation only. Default OFF.
  */
-export const FLAT_BROKERS_FLAG = 'hub.flat_runtime_brokers';
+export const AGENTS_COLUMN_PICKER_FLAG = 'web.agents_column_picker';
+
+/** Whether the agents list column picker is enabled in this session. */
+export function agentsColumnPickerEnabled(): boolean {
+  return isFeatureEnabled(AGENTS_COLUMN_PICKER_FLAG);
+}
 
 /**
  * Agent badges (ptone/scion#5503): the harness vendor mark and model size
@@ -221,29 +238,45 @@ export const FLAT_BROKERS_FLAG = 'hub.flat_runtime_brokers';
 export const AGENT_BADGES_FLAG = 'web.agent_badges';
 
 /**
- * Hidden-tab stream close (ptone/scion#5235): a tab hidden for 60 s closes
- * its events streams (view, agent feed, terminal metadata) and reopens them
- * with a resync when shown. PTY sockets are unaffected. Presentation only:
- * the hub behaves the same either way. Default ON.
+ * Edit agent page (ptone/scion#3952): the by-tier grouping of its fields
+ * and the tier summary strip. The page and its by-function view are always
+ * available. Default ON.
  */
-export const SSE_HIDDEN_TAB_CLOSE_FLAG = 'web.sse_hidden_tab_close';
+export const AGENT_EDIT_FLAG = 'web.agent_edit';
 
 /**
- * Graphical review editor (ptone/scion#5913): a Markdown artifact review
- * opens in a graphical editor with marks inline, where typing is recorded
- * as suggestions, with a Graphical and Source toggle. Presentation only:
- * every save goes through the unchanged review publish, which the hub
- * checks. Default ON.
+ * Agent limit ceilings (agent_policy.limit_ceilings, ptone/scion#9371):
+ * shows the Admin Server Config Agent Limit Ceilings panel and ceiling hints.
+ * Presentation only: Hub enforces ceilings on create/PUT/dispatch and returns
+ * ceilings in resolved settings only while enabled. Default OFF.
  */
-export const ARTIFACT_REVIEW_EDITOR_FLAG = 'web.artifact_review_editor';
+export const AGENT_LIMIT_CEILINGS_FLAG = 'agent_policy.limit_ceilings';
+
+/** Whether the Agent Limit Ceilings admin UI is enabled in this session. */
+export function agentLimitCeilingsEnabled(): boolean {
+  return isFeatureEnabled(AGENT_LIMIT_CEILINGS_FLAG);
+}
 
 /**
- * Manage access dialog (ptone/scion#7107): one Manage access button and
- * dialog on the artifact page instead of Share, Grant review access and
- * Retention…. Presentation only: every change goes through the existing
- * routes, which the hub decides. Default ON.
+ * Agent-scoped secrets (hub.agent_secrets, ptone/scion#8742): shows the
+ * Secrets management tab on the agent detail and edit pages, the Secrets
+ * tab inside Additional Options on the create-agent page, and secret-request
+ * cards and standalone page. Presentation only: the hub enforces the
+ * experiment on every agent-scope secret route, create-time secrets field,
+ * and secret-request route. Default OFF.
  */
-export const ARTIFACT_MANAGE_ACCESS_FLAG = 'web.artifact_manage_access';
+export const AGENT_SECRETS_FLAG = 'hub.agent_secrets';
+
+/** Whether agent-scoped secrets UI surfaces are enabled in this session. */
+export function agentSecretsEnabled(): boolean {
+  return isFeatureEnabled(AGENT_SECRETS_FLAG);
+}
+
+/**
+ * Feature flag that gates every artifact surface in the web UI.
+ * Default ON.
+ */
+export const ARTIFACTS_FLAG = 'hub.artifacts';
 
 /**
  * Open review check (ptone/scion#6849): Review mode on the artifact page
@@ -273,12 +306,28 @@ export const ARTIFACTS_REVIEW_DRAFTS_FLAG = 'hub.artifacts_review_drafts';
 export const ARTIFACTS_REVIEW_REQUESTS_FLAG = 'hub.artifacts_review_requests';
 
 /**
- * Force user delete (ptone/scion#2143): the admin users page offers to
- * force-delete a user who has agents and shows a deletion in
- * progress. Presentation only: the hub checks the experiment on the force
- * request and on the deletion resource. Default ON.
+ * Manage access dialog (ptone/scion#7107): one Manage access button and
+ * dialog on the artifact page instead of Share, Grant review access and
+ * Retention…. Presentation only: every change goes through the existing
+ * routes, which the hub decides. Default ON.
  */
-export const USER_DELETE_FORCE_CASCADE_FLAG = 'hub.user_delete_force_cascade';
+export const ARTIFACT_MANAGE_ACCESS_FLAG = 'web.artifact_manage_access';
+
+/**
+ * Graphical review editor (ptone/scion#5913): a Markdown artifact review
+ * opens in a graphical editor with marks inline, where typing is recorded
+ * as suggestions, with a Graphical and Source toggle. Presentation only:
+ * every save goes through the unchanged review publish, which the hub
+ * checks. Default ON.
+ */
+export const ARTIFACT_REVIEW_EDITOR_FLAG = 'web.artifact_review_editor';
+
+/**
+ * Feature flag for attachments stored via the artifact backend, including
+ * attachment references (`scion://attachment/<id>`) and saving attachments
+ * as artifacts (ptone/scion#4595, ptone/scion#4599). Default OFF.
+ */
+export const ATTACHMENT_ARTIFACTS_FLAG = 'hub.attachment_artifacts';
 
 /**
  * Chat message retention (hub.chat_retention): the Chat retention panel in
@@ -290,19 +339,42 @@ export const USER_DELETE_FORCE_CASCADE_FLAG = 'hub.user_delete_force_cascade';
 export const CHAT_RETENTION_FLAG = 'hub.chat_retention';
 
 /**
- * Decision retention (hub.decision_retention, ptone/scion#8984): the Decision
- * retention panel in Admin > Server Config and the retention notice on Made
- * views. Presentation only: the hub checks the experiment on the settings API,
- * maintenance operations, and background sweep. Default OFF.
+ * Code-span mentions (hub.code_span_mentions, ptone/scion#8783): promotes
+ * standalone single-mention inline code spans (such as `` `@coordinator` ``)
+ * to mention pills when the token resolves to a known project agent or human
+ * member, and includes them in Reply all. Presentation only: the hub enforces
+ * notification dispatch, routing, and translation under the same flag.
+ * Default OFF.
  */
-export const DECISION_RETENTION_FLAG = 'hub.decision_retention';
+export const CODE_SPAN_MENTIONS_FLAG = 'hub.code_span_mentions';
+
+/** Whether standalone inline code-span mentions are enabled in this session. */
+export function codeSpanMentionsEnabled(): boolean {
+  return isFeatureEnabled(CODE_SPAN_MENTIONS_FLAG);
+}
 
 /**
- * Welcome project (hub.welcome_project): the Welcome project step of the
- * workstation setup wizard. Presentation only: the hub checks the
- * experiment on the welcome preview, install and skip routes. Default OFF.
+ * Human-approved command execution (hub.command_requests, ptone/scion#9278):
+ * shows inline command-request cards in chat and the standalone
+ * /command-requests/:id page. Presentation only: the hub enforces the
+ * experiment on every command-request route and command-run dispatch.
+ * Default OFF.
  */
-export const WELCOME_PROJECT_FLAG = 'hub.welcome_project';
+export const COMMAND_REQUESTS_FLAG = 'hub.command_requests';
+
+/** Whether command-request UI surfaces are enabled in this session. */
+export function commandRequestsEnabled(): boolean {
+  return isFeatureEnabled(COMMAND_REQUESTS_FLAG);
+}
+
+/**
+ * Custom default user role (hub.custom_default_user_role): shows eligible
+ * custom system-scope roles in the Default User Role selector on Admin > Server
+ * Config and documents custom-role behavior. Presentation only: the hub
+ * enforces eligibility, CanDelegate, and experiment gating on save and at
+ * runtime. Default OFF.
+ */
+export const CUSTOM_DEFAULT_USER_ROLE_FLAG = 'hub.custom_default_user_role';
 
 /**
  * Decisions (web.decisions, ptone/scion#8223): interactive decision cards in
@@ -323,6 +395,38 @@ export function decisionsEnabled(): boolean {
 }
 
 /**
+ * Decision retention (hub.decision_retention, ptone/scion#8984): the Decision
+ * retention panel in Admin > Server Config and the retention notice on Made
+ * views. Presentation only: the hub checks the experiment on the settings API,
+ * maintenance operations, and background sweep. Default OFF.
+ */
+export const DECISION_RETENTION_FLAG = 'hub.decision_retention';
+
+/**
+ * Effective permissions viewer (hub.effective_permissions, ptone/scion#8439):
+ * shows the two-tab Roles dialog (Effective roles + Effective permissions) on
+ * the admin Users page. Presentation only: the hub gates GET/HEAD
+ * /api/v1/admin/effective-permissions with requireExperiment (404 while off).
+ * Default OFF.
+ */
+export const EFFECTIVE_PERMISSIONS_FLAG = 'hub.effective_permissions';
+
+/**
+ * Execution containers (hub.exec_containers, ptone/scion#8812 / #8819):
+ * shows the Execution container card in Profile Settings, the Execution
+ * container (shell) harness option in New Agent, and the Execution container
+ * badge on the agent detail page. Presentation only: the hub enforces the
+ * experiment on shell agent creation and GET/PUT /api/v1/users/me/exec-container.
+ * Default OFF.
+ */
+export const EXEC_CONTAINERS_FLAG = 'hub.exec_containers';
+
+/** Whether execution container UI surfaces are enabled in this session. */
+export function execContainersEnabled(): boolean {
+  return isFeatureEnabled(EXEC_CONTAINERS_FLAG);
+}
+
+/**
  * Scheduled command execution (hub.exec_schedules, ptone/scion#7886):
  * offers the `exec` event type in the recurring schedule and one-shot
  * scheduled event create dialogs. Presentation only: the hub checks
@@ -334,6 +438,55 @@ export const EXEC_SCHEDULES_FLAG = 'hub.exec_schedules';
 /** Whether authoring `exec` schedules and events is offered in this session. */
 export function execSchedulesEnabled(): boolean {
   return isFeatureEnabled(EXEC_SCHEDULES_FLAG);
+}
+
+/**
+ * Brokers area (broker UI Option A, slice A1): with the registered
+ * experiment hub.flat_runtime_brokers on, /brokers and /brokers/{id} render
+ * the new Brokers area; with it off, the existing pages. Presentation only:
+ * every hub check is server-side. Default ON.
+ */
+export const FLAT_BROKERS_FLAG = 'hub.flat_runtime_brokers';
+
+/**
+ * GitHub App events as triggers (hub.github_triggers, ptone/scion#836):
+ * gates GitHub trigger authoring, readiness reporting, and admin repository
+ * routing UI surfaces. Requires `hub.triggers` to be enabled as well: the hub
+ * checks both flags server-side, while the web flag affects presentation only.
+ * Default OFF.
+ */
+export const GITHUB_TRIGGERS_FLAG = 'hub.github_triggers';
+
+/** Whether GitHub App trigger UI surfaces are enabled in this session. */
+export function githubTriggersEnabled(): boolean {
+  return triggersEnabled() && isFeatureEnabled(GITHUB_TRIGGERS_FLAG);
+}
+
+/**
+ * Idle suspend and auto-wake (lifecycle.idle_suspend, ptone/scion#7826):
+ * offers "Keep suspended" on an agent the hub suspended (reason idle or
+ * stalled), which converts it to a user suspension. Presentation only: the
+ * hub checks the experiment before converting. Default OFF.
+ */
+export const IDLE_SUSPEND_FLAG = 'lifecycle.idle_suspend';
+
+/** Whether idle-suspend UI surfaces are enabled in this session. */
+export function idleSuspendEnabled(): boolean {
+  return isFeatureEnabled(IDLE_SUSPEND_FLAG);
+}
+
+/**
+ * Top-level Inbox dashboard (web.inbox_dashboard, ptone/scion#8962):
+ * gates the Profile Inbox page, Inbox nav section/badge, and bell discovery
+ * link. Presentation only: the hub enforces the experiment on
+ * GET /api/v1/users/me/inbox/summary (404 while off) and user.*.inbox SSE
+ * invalidation hints. Default OFF.
+ */
+export const INBOX_DASHBOARD_FLAG = 'web.inbox_dashboard';
+
+/** Whether the Inbox dashboard UI surfaces are enabled in this session. */
+export function isInboxDashboardEnabled(): boolean {
+  return isFeatureEnabled(INBOX_DASHBOARD_FLAG);
 }
 
 /**
@@ -353,17 +506,40 @@ export function k8sWorkloadIdentitySetupEnabled(): boolean {
 }
 
 /**
- * Idle suspend and auto-wake (lifecycle.idle_suspend, ptone/scion#7826):
- * offers "Keep suspended" on an agent the hub suspended (reason idle or
- * stalled), which converts it to a user suspension. Presentation only: the
- * hub checks the experiment before converting. Default OFF.
+ * Project message policies (hub.message_policies, ptone/scion#8047):
+ * exposes the message-policies experiment flag for UI presentation.
+ * Presentation only: the hub enforces the experiment (404 when off) and
+ * permissions on every /api/v1/projects/{id}/message-policies* route.
+ * Default OFF.
  */
-export const IDLE_SUSPEND_FLAG = 'lifecycle.idle_suspend';
+export const MESSAGE_POLICIES_FLAG = 'hub.message_policies';
 
-/** Whether idle-suspend UI surfaces are enabled in this session. */
-export function idleSuspendEnabled(): boolean {
-  return isFeatureEnabled(IDLE_SUSPEND_FLAG);
+/** Whether project message policies UI surfaces are enabled in this session. */
+export function messagePoliciesEnabled(): boolean {
+  return isFeatureEnabled(MESSAGE_POLICIES_FLAG);
 }
+
+/**
+ * Never-suspend agents (lifecycle.never_suspend, ptone/scion#9178):
+ * gates the Never suspend create checkbox, badge, edit toggle, force-suspend
+ * confirmation dialog, and hub-wide agent list Traits pill. Presentation
+ * only: the hub enforces the experiment on create, PATCH, suspend, and
+ * auto-suspend sweeps. Default OFF.
+ */
+export const NEVER_SUSPEND_FLAG = 'lifecycle.never_suspend';
+
+/** Whether Never-suspend UI surfaces are enabled in this session. */
+export function neverSuspendEnabled(): boolean {
+  return isFeatureEnabled(NEVER_SUSPEND_FLAG);
+}
+
+/**
+ * Hidden-tab stream close (ptone/scion#5235): a tab hidden for 60 s closes
+ * its events streams (view, agent feed, terminal metadata) and reopens them
+ * with a resync when shown. PTY sockets are unaffected. Presentation only:
+ * the hub behaves the same either way. Default ON.
+ */
+export const SSE_HIDDEN_TAB_CLOSE_FLAG = 'web.sse_hidden_tab_close';
 
 /**
  * System One provider administration (hub.system_one, ptone/scion#8044 / #8779):
@@ -379,110 +555,17 @@ export function systemOneEnabled(): boolean {
 }
 
 /**
- * Project message policies (hub.message_policies, ptone/scion#8047):
- * exposes the message-policies experiment flag for UI presentation.
- * Presentation only: the hub enforces the experiment (404 when off) and
- * permissions on every /api/v1/projects/{id}/message-policies* route.
- * Default OFF.
+ * Hub-enforced telemetry (agent_policy.telemetry_enforcement, ptone/scion#9370):
+ * shows the Admin Server Config "Enforce telemetry for all agents" toggle
+ * (or a mismatch warning when stored while the experiment is off).
+ * Presentation only: Hub enforces telemetry on create/PATCH/PUT/dispatch only
+ * while the experiment is enabled. Default OFF.
  */
-export const MESSAGE_POLICIES_FLAG = 'hub.message_policies';
+export const TELEMETRY_ENFORCEMENT_FLAG = 'agent_policy.telemetry_enforcement';
 
-/** Whether project message policies UI surfaces are enabled in this session. */
-export function messagePoliciesEnabled(): boolean {
-  return isFeatureEnabled(MESSAGE_POLICIES_FLAG);
-}
-
-/**
- * Effective permissions viewer (hub.effective_permissions, ptone/scion#8439):
- * shows the two-tab Roles dialog (Effective roles + Effective permissions) on
- * the admin Users page. Presentation only: the hub gates GET/HEAD
- * /api/v1/admin/effective-permissions with requireExperiment (404 while off).
- * Default OFF.
- */
-export const EFFECTIVE_PERMISSIONS_FLAG = 'hub.effective_permissions';
-
-/**
- * Custom default user role (hub.custom_default_user_role): shows eligible
- * custom system-scope roles in the Default User Role selector on Admin > Server
- * Config and documents custom-role behavior. Presentation only: the hub
- * enforces eligibility, CanDelegate, and experiment gating on save and at
- * runtime. Default OFF.
- */
-export const CUSTOM_DEFAULT_USER_ROLE_FLAG = 'hub.custom_default_user_role';
-
-/**
- * Code-span mentions (hub.code_span_mentions, ptone/scion#8783): promotes
- * standalone single-mention inline code spans (such as `` `@coordinator` ``)
- * to mention pills when the token resolves to a known project agent or human
- * member, and includes them in Reply all. Presentation only: the hub enforces
- * notification dispatch, routing, and translation under the same flag.
- * Default OFF.
- */
-export const CODE_SPAN_MENTIONS_FLAG = 'hub.code_span_mentions';
-
-/** Whether standalone inline code-span mentions are enabled in this session. */
-export function codeSpanMentionsEnabled(): boolean {
-  return isFeatureEnabled(CODE_SPAN_MENTIONS_FLAG);
-}
-
-/**
- * Admin-managed Runtime Brokers only (hub.admin_managed_brokers): shows the
- * Runtime Broker Policy section in Admin > Server Config. Presentation only:
- * the hub enforces broker_policy.admin_managed_only and experiment gating on
- * save and at runtime. Default OFF.
- */
-export const ADMIN_MANAGED_BROKERS_FLAG = 'hub.admin_managed_brokers';
-
-/**
- * Agent-scoped secrets (hub.agent_secrets, ptone/scion#8742): shows the
- * Secrets management tab on the agent detail and edit pages, the Secrets
- * tab inside Additional Options on the create-agent page, and secret-request
- * cards and standalone page. Presentation only: the hub enforces the
- * experiment on every agent-scope secret route, create-time secrets field,
- * and secret-request route. Default OFF.
- */
-export const AGENT_SECRETS_FLAG = 'hub.agent_secrets';
-
-/** Whether agent-scoped secrets UI surfaces are enabled in this session. */
-export function agentSecretsEnabled(): boolean {
-  return isFeatureEnabled(AGENT_SECRETS_FLAG);
-}
-
-/**
- * Top-level Inbox dashboard (web.inbox_dashboard, ptone/scion#8962):
- * gates the Profile Inbox page, Inbox nav section/badge, and bell discovery
- * link. Presentation only: the hub enforces the experiment on
- * GET /api/v1/users/me/inbox/summary (404 while off) and user.*.inbox SSE
- * invalidation hints. Default OFF.
- */
-export const INBOX_DASHBOARD_FLAG = 'web.inbox_dashboard';
-
-/** Whether the Inbox dashboard UI surfaces are enabled in this session. */
-export function isInboxDashboardEnabled(): boolean {
-  return isFeatureEnabled(INBOX_DASHBOARD_FLAG);
-}
-
-/**
- * View as member session toggle (hub.view_as_member, ptone/scion#8648):
- * shows the "View as member" switch in the profile sidebar for hub admins.
- * Presentation only: the hub enforces the experiment on enter; exit and the
- * active-mode banner are always available regardless of this flag. Default OFF.
- */
-export const VIEW_AS_MEMBER_FLAG = 'hub.view_as_member';
-
-/**
- * Execution containers (hub.exec_containers, ptone/scion#8812 / #8819):
- * shows the Execution container card in Profile Settings, the Execution
- * container (shell) harness option in New Agent, and the Execution container
- * badge on the agent detail page. Presentation only: the hub enforces the
- * experiment on shell agent creation and GET/PUT /api/v1/users/me/exec-container.
- * Default OFF.
- */
-export const EXEC_CONTAINERS_FLAG = 'hub.exec_containers';
-
-/** Whether execution container UI surfaces are enabled in this session. */
-export function execContainersEnabled(): boolean {
-  return isFeatureEnabled(EXEC_CONTAINERS_FLAG);
+/** Whether Hub-enforced telemetry admin UI is enabled in this session. */
+export function telemetryEnforcementEnabled(): boolean {
+  return isFeatureEnabled(TELEMETRY_ENFORCEMENT_FLAG);
 }
 
 /**
@@ -491,19 +574,6 @@ export function execContainersEnabled(): boolean {
  * with a collapse toggle inside the bar. Presentation only. Default OFF.
  */
 export const TERMINAL_KEY_BAR_FLAG = 'web.terminal_key_bar';
-
-/**
- * Tokenomics Track 1 usage ledger (tokenomics.usage_ledger, ptone/scion#9235):
- * shows the Usage panel on the agent detail page. Presentation only: the hub
- * enforces the experiment on GET /api/v1/agents/{id}/usage (404 while off) and
- * on ingest/attribution routes. Default OFF.
- */
-export const TOKENOMICS_USAGE_LEDGER_FLAG = 'tokenomics.usage_ledger';
-
-/** Whether the Tokenomics usage ledger UI surfaces are enabled in this session. */
-export function usageLedgerEnabled(): boolean {
-  return isFeatureEnabled(TOKENOMICS_USAGE_LEDGER_FLAG);
-}
 
 /**
  * Tokenomics raw-token budgets (tokenomics.token_budgets, ptone/scion#9243):
@@ -538,6 +608,19 @@ export function trajectoryCaptureEnabled(): boolean {
 }
 
 /**
+ * Tokenomics Track 1 usage ledger (tokenomics.usage_ledger, ptone/scion#9235):
+ * shows the Usage panel on the agent detail page. Presentation only: the hub
+ * enforces the experiment on GET /api/v1/agents/{id}/usage (404 while off) and
+ * on ingest/attribution routes. Default OFF.
+ */
+export const TOKENOMICS_USAGE_LEDGER_FLAG = 'tokenomics.usage_ledger';
+
+/** Whether the Tokenomics usage ledger UI surfaces are enabled in this session. */
+export function usageLedgerEnabled(): boolean {
+  return isFeatureEnabled(TOKENOMICS_USAGE_LEDGER_FLAG);
+}
+
+/**
  * Triggers and webhook endpoints (hub.triggers, ptone/scion#8064):
  * gates the Project Triggers page (/projects/:id/triggers) and the Triggers
  * header button on Project Detail. Presentation only: the hub enforces
@@ -552,97 +635,24 @@ export function triggersEnabled(): boolean {
 }
 
 /**
- * GitHub App events as triggers (hub.github_triggers, ptone/scion#836):
- * gates GitHub trigger authoring, readiness reporting, and admin repository
- * routing UI surfaces. Requires `hub.triggers` to be enabled as well: the hub
- * checks both flags server-side, while the web flag affects presentation only.
- * Default OFF.
+ * Force user delete (ptone/scion#2143): the admin users page offers to
+ * force-delete a user who has agents and shows a deletion in
+ * progress. Presentation only: the hub checks the experiment on the force
+ * request and on the deletion resource. Default ON.
  */
-export const GITHUB_TRIGGERS_FLAG = 'hub.github_triggers';
-
-/** Whether GitHub App trigger UI surfaces are enabled in this session. */
-export function githubTriggersEnabled(): boolean {
-  return triggersEnabled() && isFeatureEnabled(GITHUB_TRIGGERS_FLAG);
-}
+export const USER_DELETE_FORCE_CASCADE_FLAG = 'hub.user_delete_force_cascade';
 
 /**
- * Access constraints management UI (hub.access_constraints, ptone/scion#9080):
- * gates the Access Constraints admin nav item, /admin/access-boundaries* pages,
- * and cross-links/notices. Presentation only: the hub enforces the experiment
- * on /api/v1/admin/access-constraints* and /api/v1/admin/access-constraint-previews*
- * (404 while off) while any stored constraints remain unconditionally enforced.
- * Default OFF.
+ * View as member session toggle (hub.view_as_member, ptone/scion#8648):
+ * shows the "View as member" switch in the profile sidebar for hub admins.
+ * Presentation only: the hub enforces the experiment on enter; exit and the
+ * active-mode banner are always available regardless of this flag. Default OFF.
  */
-export const ACCESS_CONSTRAINTS_FLAG = 'hub.access_constraints';
-
-/** Whether Access Constraints UI surfaces are enabled in this session. */
-export function accessConstraintsEnabled(): boolean {
-  return isFeatureEnabled(ACCESS_CONSTRAINTS_FLAG);
-}
+export const VIEW_AS_MEMBER_FLAG = 'hub.view_as_member';
 
 /**
- * Human-approved command execution (hub.command_requests, ptone/scion#9278):
- * shows inline command-request cards in chat and the standalone
- * /command-requests/:id page. Presentation only: the hub enforces the
- * experiment on every command-request route and command-run dispatch.
- * Default OFF.
+ * Welcome project (hub.welcome_project): the Welcome project step of the
+ * workstation setup wizard. Presentation only: the hub checks the
+ * experiment on the welcome preview, install and skip routes. Default OFF.
  */
-export const COMMAND_REQUESTS_FLAG = 'hub.command_requests';
-
-/** Whether command-request UI surfaces are enabled in this session. */
-export function commandRequestsEnabled(): boolean {
-  return isFeatureEnabled(COMMAND_REQUESTS_FLAG);
-}
-
-/**
- * Agent limit ceilings (agent_policy.limit_ceilings, ptone/scion#9371):
- * shows the Admin Server Config Agent Limit Ceilings panel and ceiling hints.
- * Presentation only: Hub enforces ceilings on create/PUT/dispatch and returns
- * ceilings in resolved settings only while enabled. Default OFF.
- */
-export const AGENT_LIMIT_CEILINGS_FLAG = 'agent_policy.limit_ceilings';
-
-/** Whether the Agent Limit Ceilings admin UI is enabled in this session. */
-export function agentLimitCeilingsEnabled(): boolean {
-  return isFeatureEnabled(AGENT_LIMIT_CEILINGS_FLAG);
-}
-
-/**
- * Hub-enforced telemetry (agent_policy.telemetry_enforcement, ptone/scion#9370):
- * shows the Admin Server Config "Enforce telemetry for all agents" toggle
- * (or a mismatch warning when stored while the experiment is off).
- * Presentation only: Hub enforces telemetry on create/PATCH/PUT/dispatch only
- * while the experiment is enabled. Default OFF.
- */
-export const TELEMETRY_ENFORCEMENT_FLAG = 'agent_policy.telemetry_enforcement';
-
-/** Whether Hub-enforced telemetry admin UI is enabled in this session. */
-export function telemetryEnforcementEnabled(): boolean {
-  return isFeatureEnabled(TELEMETRY_ENFORCEMENT_FLAG);
-}
-
-/**
- * Never-suspend agents (lifecycle.never_suspend, ptone/scion#9178):
- * gates the Never suspend create checkbox, badge, edit toggle, force-suspend
- * confirmation dialog, and hub-wide agent list Traits pill. Presentation
- * only: the hub enforces the experiment on create, PATCH, suspend, and
- * auto-suspend sweeps. Default OFF.
- */
-export const NEVER_SUSPEND_FLAG = 'lifecycle.never_suspend';
-
-/** Whether Never-suspend UI surfaces are enabled in this session. */
-export function neverSuspendEnabled(): boolean {
-  return isFeatureEnabled(NEVER_SUSPEND_FLAG);
-}
-
-/**
- * Agents list column picker (web.agents_column_picker, ptone/scion#9577):
- * shows the Columns visibility picker on the hub-wide and project agents list
- * tables, persisted per browser in localStorage. Presentation only. Default OFF.
- */
-export const AGENTS_COLUMN_PICKER_FLAG = 'web.agents_column_picker';
-
-/** Whether the agents list column picker is enabled in this session. */
-export function agentsColumnPickerEnabled(): boolean {
-  return isFeatureEnabled(AGENTS_COLUMN_PICKER_FLAG);
-}
+export const WELCOME_PROJECT_FLAG = 'hub.welcome_project';
