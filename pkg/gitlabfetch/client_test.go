@@ -951,3 +951,119 @@ func TestFetcher_EndToEndThroughRegistry(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestNew_DefaultCooldownIsolatedFromShared(t *testing.T) {
+	fake := gitlabfake.New()
+	defer fake.Close()
+
+	fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return true
+	})
+
+	// Construct client with Options.Cooldown == nil to exercise the default cooldown.
+	client := gitlabfetch.New(gitlabfetch.Options{
+		Doer:       fake.Doer(),
+		MaxRetries: 0,
+	})
+
+	src, err := gitlabfetch.ParseWebURL("https://gitlab.com/grp/proj/-/tree/main/tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = client.ResolveRef(context.Background(), src, scmfetch.Credential{Kind: scmfetch.CredAnonymous})
+	var se *scmfetch.Error
+	if !errors.As(err, &se) || se.Kind != scmfetch.KindRateLimited {
+		t.Fatalf("ResolveRef err = %v, want KindRateLimited", err)
+	}
+
+	if _, ghCooling := scmfetch.SharedCooldown().Active(scmfetch.AnonScope); ghCooling {
+		t.Fatalf("GitLab anonymous 429 must not activate scmfetch.SharedCooldown() (GitHub)")
+	}
+}
+
+func TestResolveRef_DisambiguateRefPageCapReturnsError(t *testing.T) {
+	fake := gitlabfake.New()
+	defer fake.Close()
+
+	const shaShort = "1111111111111111111111111111111111111111"
+	fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/repository/branches") {
+			pageStr := r.URL.Query().Get("page")
+			if pageStr == "" {
+				pageStr = "1"
+			}
+			// Always advertise a next page so page 10 hits maxRefSearchPages with more pages pending.
+			next := "2"
+			if p, err := strconv.Atoi(pageStr); err == nil {
+				next = strconv.Itoa(p + 1)
+			}
+			w.Header().Set("X-Next-Page", next)
+			w.Header().Set("Content-Type", "application/json")
+			if pageStr == "1" {
+				// Return a shorter matching branch on page 1; truncation must NOT silently pick it.
+				_, _ = w.Write([]byte(`[{"name":"feature","commit":{"id":"` + shaShort + `"}}]`))
+				return true
+			}
+			_, _ = w.Write([]byte(`[{"name":"feature-other","commit":{"id":"` + shaShort + `"}}]`))
+			return true
+		}
+		return false
+	})
+
+	client := newTestClient(fake)
+	src, err := gitlabfetch.ParseWebURL("https://gitlab.com/grp/proj/-/tree/feature/sub/tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = client.ResolveRef(context.Background(), src, scmfetch.Credential{Kind: scmfetch.CredAnonymous})
+	var se *scmfetch.Error
+	if !errors.As(err, &se) || se.Kind != scmfetch.KindTooLarge {
+		t.Fatalf("ResolveRef err = %v, want *scmfetch.Error with KindTooLarge", err)
+	}
+}
+
+func TestListTree_RejectsCrossHostLinkEvenWhenAllowlistedInDoer(t *testing.T) {
+	fake := gitlabfake.New()
+	defer fake.Close()
+
+	const sha = "2222222222222222222222222222222222222222"
+	otherHit := false
+	fake.AddHost("other.gitlab.example", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHit = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/repository/tree") {
+			w.Header().Set("Link", `<https://other.gitlab.example/api/v4/projects/grp%2Fproj/repository/tree?page_token=2>; rel="next"`)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"id":"` + gitlabfake.GitBlobSHA([]byte("a")) + `","name":"a.txt","type":"blob","path":"a.txt","mode":"100644"}]`))
+			return true
+		}
+		return false
+	})
+
+	ep := gitlabfetch.DefaultEndpoint()
+	ep.ExtraAllowedHosts = []string{"other.gitlab.example"}
+	client := gitlabfetch.New(gitlabfetch.Options{
+		Endpoint:   ep,
+		Doer:       fake.Doer("other.gitlab.example"),
+		Cooldown:   scmfetch.NewCooldown(nil),
+		MaxRetries: 0,
+	})
+
+	src, err := gitlabfetch.ParseWebURL("https://gitlab.com/grp/proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.ListTree(context.Background(), src, sha, scmfetch.Credential{Kind: scmfetch.CredAnonymous}, scmfetch.ImportHostedLimits())
+	var se *scmfetch.Error
+	if !errors.As(err, &se) || se.Kind != scmfetch.KindUnreachable || se.Hint != "invalid pagination link" {
+		t.Fatalf("ListTree err = %v, want *scmfetch.Error with KindUnreachable (invalid pagination link)", err)
+	}
+	if otherHit {
+		t.Fatalf("validateNextTreeURL failed to block cross-host Link before Doer contacted other.gitlab.example")
+	}
+}

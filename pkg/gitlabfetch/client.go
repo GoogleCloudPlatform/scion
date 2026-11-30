@@ -70,12 +70,17 @@ type Client struct {
 	maxRetries int
 }
 
+// defaultCooldown is the package-level GitLab rate-limit cooldown tracker used
+// when Options.Cooldown is nil, kept separate from scmfetch.SharedCooldown() so
+// GitLab rate limits never throttle GitHub fetches (and vice versa).
+var defaultCooldown = scmfetch.NewCooldown(nil)
+
 // New constructs a Client with defaults for omitted fields.
 func New(opts Options) *Client {
 	ep := opts.Endpoint.withDefaults()
 	cd := opts.Cooldown
 	if cd == nil {
-		cd = scmfetch.SharedCooldown()
+		cd = defaultCooldown
 	}
 	clk := opts.Clock
 	if clk == nil {
@@ -294,6 +299,14 @@ func (c *Client) disambiguateRef(ctx context.Context, s scmfetch.Source, repoSlu
 			nextNum, parseErr := strconv.Atoi(nextPage)
 			if parseErr != nil || nextNum <= page {
 				break
+			}
+			if nextNum > maxRefSearchPages {
+				return "", "", "", nil, &scmfetch.Error{
+					Kind:     scmfetch.KindTooLarge,
+					Provider: scm.GitLab,
+					Repo:     repoSlug,
+					Hint:     "repository has too many matching refs to disambiguate",
+				}
 			}
 			page = nextNum
 		}
@@ -910,7 +923,7 @@ func snapshotRootEntries(dst *os.Root) map[string]struct{} {
 }
 
 func cleanupNewRootEntries(dst *os.Root, preExisting map[string]struct{}) {
-	if dst == nil {
+	if dst == nil || preExisting == nil {
 		return
 	}
 	f, err := rootopen.OpenDir(dst, ".")

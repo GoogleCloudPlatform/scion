@@ -47,11 +47,7 @@ func RepoKey(owner, repo string) string {
 
 // OwnerKey returns the owner-level credential name for owner: GH_{OWNER}.
 func OwnerKey(owner string) string {
-	keys := scmauth.Keys(scm.Repo{
-		Provider: scm.GitHub,
-		Path:     scm.RepoPath{owner},
-	})
-	return keys[0]
+	return scmauth.Prefix(scm.GitHub) + scmauth.NormalizeName(owner)
 }
 
 // Lookup returns the first convention credential set for owner/repo: the
