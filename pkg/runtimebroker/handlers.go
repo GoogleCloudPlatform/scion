@@ -4682,6 +4682,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeImageLacksNetnsSetup, launchFailureText[api.LaunchCodeImageLacksNetnsSetup], details)
 		case errors.Is(err, agent.ErrInvalidMaxDuration):
 			writeError(w, http.StatusUnprocessableEntity, api.LaunchCodeInvalidMaxDuration, launchFailureText[api.LaunchCodeInvalidMaxDuration], details)
+		case errors.Is(err, config.ErrHarnessConfigNotFound), errors.Is(err, config.ErrTemplateNotFound):
+			writeError(w, http.StatusNotFound, ErrCodeNotFound, notFoundMessage("start agent", err, opts.TemplateName), details)
 		default:
 			writeError(w, http.StatusInternalServerError, ErrCodeRuntimeError, runtimeOpError("start agent", err).Error(), details)
 		}
@@ -8707,7 +8709,7 @@ func (s *Server) logSavedProfileUnresolved(opts api.StartOptions, projectDir str
 // Retry-After: 30): the runtime the dispatch needs is not available on this
 // broker until its profile resolves. The suffix says what to fix for each
 // case. When the cause is one of the Hub's stored-profile errors
-// (config.IsStoredProfileError), the details carry
+// (storedProfileErrorDetails), the details carry
 // api.BrokerErrorReasonProfileUnresolved and the profile, so the Hub can
 // write its own text naming it (ptone/scion#4955).
 func writeProfileUnresolved(w http.ResponseWriter, err error) {

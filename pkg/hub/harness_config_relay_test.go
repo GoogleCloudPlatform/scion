@@ -78,6 +78,9 @@ var brokerRefusals = []struct {
 	// A broker that does not see the project storage share
 	// (ptone/scion#5823): its path-free text and code reach the client.
 	{name: "503 project storage", status: http.StatusServiceUnavailable, code: "project_storage_unavailable", message: projectStorageMessage},
+	// A missing harness-config or template on create, start, or restart
+	// (ptone/scion#5682): relayed as 404 not_found with the broker's message.
+	{name: "404 not_found", status: http.StatusNotFound, code: ErrCodeNotFound, message: `Failed to start agent: harness-config "claude-custom" not found`},
 }
 
 func TestDispatchCreateErrorResponse_RelaysHarnessConfigRefusal(t *testing.T) {
@@ -110,6 +113,7 @@ func TestDispatchCreateErrorResponse_OtherBrokerErrorsStay502(t *testing.T) {
 		{name: "400 other code", err: brokerHarnessConfigErr(http.StatusBadRequest, "bad_request", "boom")},
 		{name: "400 without broker envelope", err: &brokerStatusError{StatusCode: http.StatusBadRequest, Body: "<html>Bad Request</html>"}},
 		{name: "500 validation_error", err: brokerHarnessConfigErr(http.StatusInternalServerError, "validation_error", "boom")},
+		{name: "500 not_found", err: brokerHarnessConfigErr(http.StatusInternalServerError, ErrCodeNotFound, "boom")},
 		{name: "transport error", err: errors.New("dial tcp: connection refused")},
 	}
 	for _, tc := range tests {
@@ -137,6 +141,23 @@ func TestAgentLifecycle_StartRelaysHarnessConfigRefusal(t *testing.T) {
 				assertBrokerRefusalRelayed(t, rec, tc.status, tc.code, tc.message)
 			})
 		}
+	}
+
+	// Only 404 not_found is relayed on start/restart; 404 agent_not_found
+	// keeps the generic 502 runtime_error mapping (ptone/scion#5682).
+	for _, action := range []string{"start", "restart"} {
+		t.Run("404 agent_not_found stays 502/"+action, func(t *testing.T) {
+			disp := &skillFailDispatcher{startErr: brokerHarnessConfigErr(http.StatusNotFound, ErrCodeAgentNotFound, "Agent not found")}
+			srv, s, project := setupCreateAgentServer(t, disp)
+			agent := createLifecycleTestAgent(t, s, project, "lc-anf-"+action, state.PhaseStopped)
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/"+action, nil)
+
+			require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+			var resp ErrorResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Equal(t, ErrCodeRuntimeError, resp.Error.Code)
+		})
 	}
 }
 
