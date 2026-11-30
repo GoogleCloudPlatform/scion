@@ -1998,3 +1998,112 @@ func TestTemplateReimport_PrincipalIsolationAndDenialPurge(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, rowOtherAnon, "anon 404 must NOT purge unrelated anon rows for the same repo")
 }
+
+// TestTemplateReimport_ETagCacheRateLimitedReturnsNotRefreshedAndPreservesCache
+// verifies the interaction between PR2a's ETag/ref cache and PR3's transient
+// not_refreshed rate-limit status:
+//  1. A rate limit (429) on a conditional If-None-Match reimport returns HTTP 200
+//     status=not_refreshed keeping the prior commit and preserves the cached ETag.
+//  2. An immediate follow-up during active cooldown also returns not_refreshed
+//     without making a new upstream call.
+//  3. Once cooldown expires and the rate limit lifts, the preserved ETag still
+//     yields a 304 Not Modified normal refresh (status="", count=1) without
+//     calling ListTree.
+func TestTemplateReimport_ETagCacheRateLimitedReturnsNotRefreshedAndPreservesCache(t *testing.T) {
+	srv, s, _ := testTemplateBootstrapServer(t)
+	srv.ghResolutionStore = NewGitHubResolutionStore(enttest.NewClient(t))
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	srv.ghNow = func() time.Time { return now }
+	srv.ghRandFloat64 = func() float64 { return 0.5 }
+
+	ctx := context.Background()
+	admin := newReimportAdmin(t, s)
+	sourceURL := reimportTestSource + "/my-template"
+	tmpl := createReimportTemplate(t, s, "tmpl-etag-rate-limit", "my-template", store.TemplateScopeGlobal, "", sourceURL)
+
+	const commitA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	inner := &fakeReimportGitHub{}
+	inner.setCommitBody(commitA, buildTarGz(t, []tarEntry{
+		{name: "pax_global_header", typeflag: tar.TypeXGlobalHeader, body: commitA},
+		{name: "repo-main/templates/my-template/scion-agent.yaml", body: "schema_version: \"1\"\nharness: claude\n"},
+		{name: "repo-main/templates/my-template/README.md", body: "v1"},
+	}))
+	doer := &etagReimportDoer{inner: inner, etag: `"etag-rl"`}
+	cd := githubfetch.NewCooldown(func() time.Time { return now })
+	srv.templateGitHubClient = githubfetch.New(githubfetch.Options{
+		Endpoint:   githubfetch.DefaultEndpoint(),
+		Doer:       doer,
+		Cooldown:   cd,
+		Clock:      func() time.Time { return now },
+		MaxRetries: 0,
+	})
+	reimportPath := "/api/v1/templates/" + tmpl.ID + "/reimport"
+
+	// 1. Initial reimport populates SourceCommit, ContentHash, and ETag cache.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	refKey := githubfetch.RefCacheKey(githubfetch.DefaultEndpoint().APIHost(), "acme", "repo", "ambig:main/templates/my-template", githubfetch.AnonScope)
+	row1, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	require.NotNil(t, row1)
+	assert.Equal(t, `"etag-rl"`, row1.ETag)
+
+	// 2. Conditional If-None-Match request hits HTTP 429: must return
+	// status=not_refreshed keeping commitA and preserve the ETag cache row.
+	doer.setForceStatus(http.StatusTooManyRequests, true)
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var rlResp ImportTemplatesResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rlResp))
+	assert.Equal(t, ReimportStatusNotRefreshed, rlResp.Status)
+	assert.Equal(t, commitA, rlResp.KeptCommit)
+	assert.Greater(t, rlResp.RetryAfterSeconds, int64(0))
+	assert.Equal(t, 0, rlResp.Count)
+	assert.Empty(t, rlResp.Templates)
+
+	refCallsAfter429, treeCallsAfter429, _, inmsAfter429 := doer.stats()
+	assert.Equal(t, 2, refCallsAfter429)
+	assert.Equal(t, 1, treeCallsAfter429)
+	assert.Equal(t, []string{"", `"etag-rl"`}, inmsAfter429)
+
+	rowAfter429, err := srv.ghResolutionStore.load(ctx, refKey)
+	require.NoError(t, err)
+	require.NotNil(t, rowAfter429, "rate limit must NOT purge ETag cache row")
+	assert.Equal(t, `"etag-rl"`, rowAfter429.ETag)
+	assert.Equal(t, commitA, rowAfter429.CommitSHA)
+
+	// 3. Immediate follow-up during active cooldown short-circuits upstream and
+	// still returns status=not_refreshed.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var cdResp ImportTemplatesResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cdResp))
+	assert.Equal(t, ReimportStatusNotRefreshed, cdResp.Status)
+	assert.Equal(t, commitA, cdResp.KeptCommit)
+	assert.Greater(t, cdResp.RetryAfterSeconds, int64(0))
+
+	refCallsDuringCD, _, _, _ := doer.stats()
+	assert.Equal(t, refCallsAfter429, refCallsDuringCD, "active cooldown must not make upstream calls")
+
+	// 4. After cooldown expires and rate limit lifts, preserved ETag yields 304
+	// Not Modified and a normal up-to-date refresh (status="", count=1, no ListTree).
+	now = now.Add(2 * time.Minute)
+	doer.setForceStatus(0, false)
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, reimportPath, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var okResp ImportTemplatesResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &okResp))
+	assert.Empty(t, okResp.Status)
+	assert.Equal(t, 1, okResp.Count)
+	assert.Equal(t, []string{"my-template"}, okResp.Templates)
+
+	refCallsAfter304, treeCallsAfter304, s304, inmsAfter304 := doer.stats()
+	assert.Equal(t, 3, refCallsAfter304)
+	assert.Equal(t, 1, treeCallsAfter304, "ListTree must be skipped on 304 after rate limit lifts")
+	assert.Equal(t, 1, s304)
+	assert.Equal(t, []string{"", `"etag-rl"`, `"etag-rl"`}, inmsAfter304)
+}

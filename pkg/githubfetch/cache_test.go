@@ -561,6 +561,64 @@ func TestResolveRefConditional_StaleOrInvalidETagFallback(t *testing.T) {
 			t.Fatalf("oversized ambiguous response ETag must be dropped, got len=%d", len(resAmbig.ETag))
 		}
 	})
+
+	t.Run("empty ref default branch sends If-None-Match and 304 preserves cached commit", func(t *testing.T) {
+		var commitINMs []string
+		c := New(Options{
+			Doer: doerFunc(func(_ context.Context, r Request) (*Response, error) {
+				if strings.HasSuffix(r.URL, "/repos/acme/repo") {
+					return &Response{
+						Status: http.StatusOK,
+						Header: http.Header{},
+						Body:   io.NopCloser(strings.NewReader(`{"default_branch":"main"}`)),
+					}, nil
+				}
+				if strings.Contains(r.URL, "/commits/main") {
+					inm := r.Header.Get("If-None-Match")
+					commitINMs = append(commitINMs, inm)
+					if inm == `"def-etag"` {
+						return &Response{
+							Status: http.StatusNotModified,
+							Header: http.Header{"Etag": {`"def-etag"`}},
+							Body:   io.NopCloser(strings.NewReader("")),
+						}, nil
+					}
+					return &Response{
+						Status: http.StatusOK,
+						Header: http.Header{"Etag": {`"def-etag"`}},
+						Body:   io.NopCloser(strings.NewReader(sha + "\n")),
+					}, nil
+				}
+				t.Fatalf("unexpected URL %q", r.URL)
+				return nil, nil
+			}),
+			Cooldown: NewCooldown(nil),
+		})
+
+		src := Source{Owner: "acme", Repo: "repo", Ref: "", Path: "templates/x"}
+
+		// First call: discovers default_branch="main", fetches commit with ETag.
+		res1, out1, notMod1, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, "")
+		if err != nil {
+			t.Fatalf("call 1 err = %v", err)
+		}
+		if notMod1 || res1.CommitSHA != sha || res1.ETag != `"def-etag"` || res1.Kind != RefDefault || out1.Ref != "main" {
+			t.Fatalf("call 1 got notMod=%v res=%+v out=%+v", notMod1, res1, out1)
+		}
+
+		// Second call with cached ETag: sends If-None-Match on default branch commit
+		// and returns 304 Not Modified with empty CommitSHA so caller keeps cached commit.
+		res2, out2, notMod2, err := c.ResolveRefConditional(context.Background(), src, Credential{Scope: AnonScope}, res1.ETag)
+		if err != nil {
+			t.Fatalf("call 2 err = %v", err)
+		}
+		if !notMod2 || res2.CommitSHA != "" || res2.ETag != `"def-etag"` || res2.Kind != RefDefault || out2.Ref != "main" {
+			t.Fatalf("call 2 got notMod=%v res=%+v out=%+v", notMod2, res2, out2)
+		}
+		if len(commitINMs) != 2 || commitINMs[0] != "" || commitINMs[1] != `"def-etag"` {
+			t.Fatalf("If-None-Match headers on default branch commit = %q", commitINMs)
+		}
+	})
 }
 
 type doerFunc func(ctx context.Context, r Request) (*Response, error)
