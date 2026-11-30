@@ -77,13 +77,11 @@ func sanitizeUTF8(s string) string {
 	return strings.ToValidUTF8(s, "\ufffd")
 }
 
-// CapIdentifier normalizes an ingested identifier string to valid UTF-8 and
-// caps its length at maxBytes. If len(s) <= maxBytes, the UTF-8-sanitized
-// string is returned. Otherwise it is replaced with a deterministic hash
-// stand-in ("h:<32-hex-chars>") so uniqueness and determinism survive while
-// bounding encoded line size.
+// CapIdentifier bounds an ingested identifier string to maxBytes. If
+// len(s) <= maxBytes it is returned as-is; otherwise it is replaced with a
+// deterministic hash stand-in ("h:<32-hex-chars>") so uniqueness and
+// determinism survive while bounding encoded line size.
 func CapIdentifier(s string, maxBytes int) string {
-	s = sanitizeUTF8(s)
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxIdentifierBytes
 	}
