@@ -516,6 +516,10 @@ func (s *AccessConstraintStore) ListAccessConstraintsFiltered(ctx context.Contex
 	}
 
 	sortDesc := strings.EqualFold(opts.SortOrder, "desc")
+	sortDir := "asc"
+	if sortDesc {
+		sortDir = "desc"
+	}
 
 	// Count total matching records.
 	totalQuery := s.client.AccessConstraint.Query()
@@ -535,17 +539,9 @@ func (s *AccessConstraintStore) ListAccessConstraintsFiltered(ctx context.Contex
 
 	// Apply cursor.
 	if opts.PageToken != "" {
-		cursorVal, cursorID, err := decodeConstraintCursor(opts.PageToken)
+		cursorVal, cursorID, err := decodeConstraintCursor(opts.PageToken, sortField, sortDir)
 		if err != nil {
 			return nil, "", 0, fmt.Errorf("invalid page token: %w", err)
-		}
-		// Time-sorted tokens carry an RFC3339Nano sort value. Reject a corrupt
-		// one here instead of letting mustParseCursorTime page from the zero
-		// time.
-		if sortField != accessconstraint.FieldName {
-			if _, err := time.Parse(time.RFC3339Nano, cursorVal); err != nil {
-				return nil, "", 0, fmt.Errorf("invalid page token: %w: parse sort value: %w", store.ErrInvalidCursor, err)
-			}
 		}
 		// Keyset pagination: for asc, get records where (sort_field, id) > (cursor_val, cursor_id)
 		if sortDesc {
@@ -602,7 +598,7 @@ func (s *AccessConstraintStore) ListAccessConstraintsFiltered(ctx context.Contex
 		default:
 			cursorVal = last.Created.UTC().Format(time.RFC3339Nano)
 		}
-		nextPageToken = encodeConstraintCursor(cursorVal, last.ID.String())
+		nextPageToken = encodeConstraintCursor(sortField, sortDir, cursorVal, last.ID.String())
 	}
 
 	return result, nextPageToken, totalCount, nil
@@ -735,32 +731,56 @@ func (s *AccessConstraintStore) DisableAccessConstraint(ctx context.Context, id 
 // Cursor helpers for access constraint pagination
 // ---------------------------------------------------------------------------
 
-func encodeConstraintCursor(sortVal string, id string) string {
-	raw := sortVal + "," + id
+// constraintCursorV2Prefix marks a sort-bound access constraint cursor.
+// Pre-existing "value,id" tokens lack this prefix and are rejected as
+// store.ErrInvalidCursor (cursors are short-lived page tokens).
+const constraintCursorV2Prefix = "v2"
+
+func encodeConstraintCursor(sortField, sortDir, sortVal, id string) string {
+	raw := constraintCursorV2Prefix + "," + sortField + "," + sortDir + "," + sortVal + "," + id
 	return base64.URLEncoding.EncodeToString([]byte(raw))
 }
 
 // decodeConstraintCursor is the inverse of encodeConstraintCursor. Every
-// failure wraps store.ErrInvalidCursor: a malformed pageToken is caller error,
-// which the hub maps to HTTP 400 rather than 500 (ptone/scion#1957).
-func decodeConstraintCursor(cursor string) (string, uuid.UUID, error) {
+// failure wraps store.ErrInvalidCursor: a malformed, legacy, or
+// sort-mismatched pageToken is caller error, which the hub maps to HTTP 400
+// invalid_cursor rather than 500 (ptone/scion#1957, ptone/scion#3066).
+func decodeConstraintCursor(cursor, sortField, sortDir string) (string, uuid.UUID, error) {
 	raw, err := base64.URLEncoding.DecodeString(cursor)
 	if err != nil {
 		return "", uuid.UUID{}, fmt.Errorf("%w: base64 decode: %w", store.ErrInvalidCursor, err)
 	}
-	s := string(raw)
-	// Split at the last comma — UUIDs never contain commas, so the sort
-	// value (which may contain commas, e.g. in constraint names) is
-	// everything before the last comma.
-	lastComma := strings.LastIndex(s, ",")
+	// Format: v2,<sortField>,<sortDir>,<sortVal>,<uuid>
+	// The prefix, sortField, and sortDir never contain commas, while sortVal
+	// (e.g. a constraint name) may. SplitN(4) isolates the fixed header, and
+	// LastIndex(",") splits off the trailing UUID (which never contains commas).
+	parts := strings.SplitN(string(raw), ",", 4)
+	if len(parts) != 4 || parts[0] != constraintCursorV2Prefix {
+		return "", uuid.UUID{}, fmt.Errorf("%w: expected 'v2,sort,dir,value,id' format", store.ErrInvalidCursor)
+	}
+	if parts[1] != sortField || parts[2] != sortDir {
+		return "", uuid.UUID{}, fmt.Errorf("%w: sort/dir mismatch", store.ErrInvalidCursor)
+	}
+	rest := parts[3]
+	lastComma := strings.LastIndex(rest, ",")
 	if lastComma < 0 {
-		return "", uuid.UUID{}, fmt.Errorf("%w: expected 'value,id' format", store.ErrInvalidCursor)
+		return "", uuid.UUID{}, fmt.Errorf("%w: expected 'value,id' payload", store.ErrInvalidCursor)
 	}
-	id, err := uuid.Parse(s[lastComma+1:])
-	if err != nil {
-		return "", uuid.UUID{}, fmt.Errorf("%w: parse id: %w", store.ErrInvalidCursor, err)
+	sortVal := rest[:lastComma]
+	idStr := rest[lastComma+1:]
+	id, err := uuid.Parse(idStr)
+	if err != nil || id.String() != idStr {
+		return "", uuid.UUID{}, fmt.Errorf("%w: parse id", store.ErrInvalidCursor)
 	}
-	return s[:lastComma], id, nil
+	// Time-sorted tokens carry an RFC3339Nano sort value. Reject a corrupt
+	// one here instead of letting mustParseCursorTime page from the zero
+	// time.
+	if sortField != accessconstraint.FieldName {
+		if _, err := time.Parse(time.RFC3339Nano, sortVal); err != nil {
+			return "", uuid.UUID{}, fmt.Errorf("%w: parse sort value: %w", store.ErrInvalidCursor, err)
+		}
+	}
+	return sortVal, id, nil
 }
 
 // ---------------------------------------------------------------------------

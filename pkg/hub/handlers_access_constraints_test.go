@@ -25,6 +25,7 @@ import (
 	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,6 +115,47 @@ func TestB7_ListAccessConstraints_Pagination(t *testing.T) {
 	assert.NotEmpty(t, result.NextPageToken, "should have next page token")
 }
 
+func TestB7_ListAccessConstraints_SortMismatchCursorReturns400(t *testing.T) {
+	srv, s := b7TestServer(t)
+
+	for _, name := range []string{"alpha-boundary", "bravo-boundary", "charlie-boundary"} {
+		b7SeedConstraint(t, s, name)
+	}
+
+	// Mint a pageToken under sortBy=created&sortOrder=asc.
+	first := doRequest(t, srv, http.MethodGet,
+		"/api/v1/admin/access-constraints?pageSize=1&sortBy=created&sortOrder=asc", nil)
+	require.Equal(t, http.StatusOK, first.Code, "body: %s", first.Body.String())
+
+	var page1 accessBoundaryListResponse
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page1))
+	require.NotEmpty(t, page1.NextPageToken)
+
+	escapedToken := url.QueryEscape(page1.NextPageToken)
+
+	// Replaying under a different sortBy or sortOrder must return 400 invalid_cursor.
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{name: "sortBy=name", query: "sortBy=name&sortOrder=asc"},
+		{name: "sortBy=updated", query: "sortBy=updated&sortOrder=asc"},
+		{name: "sortOrder=desc", query: "sortBy=created&sortOrder=desc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := doRequest(t, srv, http.MethodGet,
+				"/api/v1/admin/access-constraints?pageSize=1&"+tc.query+"&pageToken="+escapedToken, nil)
+			assert.Equal(t, http.StatusBadRequest, resp.Code, "body: %s", resp.Body.String())
+			assertInvalidCursorBody(t, resp)
+		})
+	}
+
+	// Replaying with the matching sortBy/sortOrder succeeds.
+	second := doRequest(t, srv, http.MethodGet,
+		"/api/v1/admin/access-constraints?pageSize=1&sortBy=created&sortOrder=asc&pageToken="+escapedToken, nil)
+	assert.Equal(t, http.StatusOK, second.Code, "body: %s", second.Body.String())
+}
+
 // ---------------------------------------------------------------------------
 // 2. Detail endpoint
 // ---------------------------------------------------------------------------
@@ -191,6 +233,26 @@ func TestB7_GetAffectedPrincipals_NotFound(t *testing.T) {
 	resp := doRequest(t, srv, http.MethodGet,
 		"/api/v1/admin/access-constraints/nonexistent/affected-principals", nil)
 	assert.Equal(t, http.StatusNotFound, resp.Code)
+}
+
+func TestB7_GetAffectedPrincipals_MalformedPageTokenReturns400(t *testing.T) {
+	srv, s := b7TestServer(t)
+	created := b7SeedConstraint(t, s, "affected-malformed-token")
+
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{name: "not base64", token: "not-base64!"},
+		{name: "padding only", token: "===="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := doRequest(t, srv, http.MethodGet,
+				"/api/v1/admin/access-constraints/"+created.ID+"/affected-principals?pageToken="+url.QueryEscape(tc.token), nil)
+			assert.Equal(t, http.StatusBadRequest, resp.Code, "body: %s", resp.Body.String())
+			assertInvalidCursorBody(t, resp)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
