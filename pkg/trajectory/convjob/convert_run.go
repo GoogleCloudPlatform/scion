@@ -24,7 +24,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -57,7 +59,67 @@ const (
 	// DefaultMaxSessionsPerRun caps full ATIF-emitting sessions per run
 	// (contract-v3 §F).
 	DefaultMaxSessionsPerRun = stream.DefaultMaxSessionsPerRun
+
+	// maxUnlinkedOutputFDs caps simultaneously open unlinked ATIF output FDs
+	// during Step 4/5; runs exceeding this count spill additional ATIF files
+	// to atif-out/ and upload them via WriteVerifiedFileIfAbsent (verifying
+	// parent-recorded size and SHA-256 on the open fd before upload).
+	maxUnlinkedOutputFDs = 64
+
+	// descendantReapTimeout bounds how long we wait after SIGKILLing surviving
+	// converter descendants before failing the run attempt-counted.
+	descendantReapTimeout = 5 * time.Second
 )
+
+type outputHashingWriter struct {
+	w io.Writer
+	h hash.Hash
+	n int64
+}
+
+func (hw *outputHashingWriter) Write(p []byte) (int, error) {
+	n, err := hw.w.Write(p)
+	if n > 0 {
+		_, _ = hw.h.Write(p[:n])
+		hw.n += int64(n)
+	}
+	return n, err
+}
+
+func dirTotalBytes(root string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if os.IsNotExist(walkErr) {
+				return nil
+			}
+			return walkErr
+		}
+		if d.Type().IsRegular() {
+			info, err := d.Info()
+			if err != nil {
+				if os.IsNotExist(err) {
+					return nil
+				}
+				return err
+			}
+			total += info.Size()
+		}
+		return nil
+	})
+	return total, err
+}
+
+// classifyRunFailureForMode wraps classifyRunFailure, additionally treating
+// ENOSPC on snapshot-bearing runs (where the converter had non-zero
+// RLIMIT_FSIZE and a writable WorkDir) as attempt-counted file_size_exceeded
+// so a hostile snapshot run cannot retry forever after filling disk.
+func classifyRunFailureForMode(err error, hasSnapshot bool) (string, string) {
+	if hasSnapshot && isNoSpaceErr(err) {
+		return FailureKindAttempt, FailureClassFileSizeExceeded
+	}
+	return classifyRunFailure(err)
+}
 
 type atifValidationError = stream.ATIFValidationError
 type parsedOutput = stream.ParsedOutput
@@ -258,8 +320,17 @@ func convertRunIsolated(
 	}
 
 	var convWorkDir string
+	var maxWorkDirBytes int64
 	execLimits := cfg.limits
 	if hasSnapshot {
+		// Ensure this process is a Linux child subreaper before launching a
+		// converter with non-zero RLIMIT_FSIZE so any setsid/setpgid escapee is
+		// reparented here and killed/reaped before outputs are built.
+		if err := enableChildSubreaper(); err != nil {
+			outcome.Status = RunStatusParseFailed
+			outcome.Error = fmt.Sprintf("enable child subreaper: %v", err)
+			return outcome, FailureKindTransient, "", nil
+		}
 		convWorkDir = filepath.Join(runDir, "conv-work")
 		if err := os.MkdirAll(convWorkDir, 0o700); err != nil {
 			outcome.Status = RunStatusParseFailed
@@ -269,6 +340,7 @@ func convertRunIsolated(
 		if execLimits.MaxFileSizeMiB <= 0 {
 			execLimits.MaxFileSizeMiB = computeSnapshotFSizeMiB(maxSnapshotBytes, cfg.snapshotFSizeFactor, cfg.singleRunMaxFileSizeMiB)
 		}
+		maxWorkDirBytes = int64(execLimits.MaxFileSizeMiB) << 20
 	}
 
 	req := converterRequest{
@@ -342,9 +414,28 @@ func convertRunIsolated(
 		MaxStdoutTotalBytes: cfg.maxStdoutBytes,
 		OnStdoutLine:        safeOnStdoutLine,
 	})
-	if convWorkDir != "" {
-		_ = makeTreeWritable(convWorkDir)
-		_ = os.RemoveAll(convWorkDir)
+	var reapErr error
+	var workDirQuotaErr error
+	if hasSnapshot {
+		// Kill and reap ALL surviving descendants (including setsid/setpgid
+		// escapees) and confirm none remain BEFORE inspecting WorkDir or
+		// building/uploading any output object.
+		reapErr = killAndReapAllDescendants(ctx, descendantReapTimeout)
+		if convWorkDir != "" {
+			if maxWorkDirBytes > 0 {
+				if usedBytes, szErr := dirTotalBytes(convWorkDir); szErr == nil && usedBytes > maxWorkDirBytes {
+					workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeds %d byte cap", usedBytes, maxWorkDirBytes))
+				}
+			}
+			_ = makeTreeWritable(convWorkDir)
+			_ = os.RemoveAll(convWorkDir)
+		}
+	}
+	if reapErr != nil {
+		outcome.Status = RunStatusParseFailed
+		outcome.Error = reapErr.Error()
+		fk, fc := classifyRunFailureForMode(reapErr, hasSnapshot)
+		return outcome, fk, fc, nil
 	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -352,9 +443,15 @@ func convertRunIsolated(
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("execute converter: %v", err)
-		// Unclassified errors (e.g. local spool ENOSPC or fork EAGAIN/ENOMEM)
-		// remain FailureKindTransient per contract-v3 §F.
-		fk, fc := classifyRunFailure(err)
+		// Unclassified errors remain FailureKindTransient per contract-v3 §F,
+		// except ENOSPC on snapshot runs which is attempt-counted.
+		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+		return outcome, fk, fc, nil
+	}
+	if workDirQuotaErr != nil {
+		outcome.Status = RunStatusParseFailed
+		outcome.Error = workDirQuotaErr.Error()
+		fk, fc := classifyRunFailureForMode(workDirQuotaErr, hasSnapshot)
 		return outcome, fk, fc, nil
 	}
 	outcome.PeakRSSBytes = execRes.PeakRSSBytes
@@ -419,41 +516,103 @@ func convertRunIsolated(
 		sessionURIByID[sid] = buildTrajectoryURI(cfg.baseURI, objPath)
 	}
 
-	// 4. Stream-build and validate all eligible ATIF objects to disk before
-	// writing anything to storage.
+	// 4. Stream-build and validate all eligible ATIF objects to unlinked FDs
+	// (up to maxUnlinkedOutputFDs; spilled files beyond that cap record their
+	// exact size and SHA-256 in parent memory and are verified on the open fd
+	// immediately before upload) before writing anything to storage.
 	type preparedSession struct {
-		session *sessionAccum
-		objPath string // empty for zero-step or degraded sessions
-		gzPath  string // empty for zero-step or degraded sessions
+		session  *sessionAccum
+		objPath  string   // empty for zero-step or degraded sessions
+		gzFile   *os.File // unlinked open fd when non-nil
+		gzPath   string   // named path only on non-Unix or >maxUnlinkedOutputFDs
+		gzSize   int64
+		gzSHA256 string
 	}
 	atifOutDir := filepath.Join(runDir, "atif-out")
 	if err := os.MkdirAll(atifOutDir, 0o700); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create atif out dir: %v", err)
-		return outcome, FailureKindTransient, "", nil
+		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+		return outcome, fk, fc, nil
 	}
 	preparedSessions := make([]preparedSession, 0, len(orderedSessions))
+	defer func() {
+		for _, ps := range preparedSessions {
+			if ps.gzFile != nil {
+				_ = ps.gzFile.Close()
+			}
+			if ps.gzPath != "" {
+				_ = os.Remove(ps.gzPath)
+			}
+		}
+	}()
+	unlinkedATIFCount := 0
 	for i, sa := range orderedSessions {
 		if !sa.ShouldEmitATIF() {
 			preparedSessions = append(preparedSessions, preparedSession{session: sa})
 			continue
 		}
-		outFile := filepath.Join(atifOutDir, fmt.Sprintf("%04d.atif.json.gz", i))
-		if err := buildAndValidateATIFToFile(sa, attr, parserVersion, outFile); err != nil {
-			_ = os.Remove(outFile)
-			var valErr *atifValidationError
-			if !errors.As(err, &valErr) {
-				// Spool integrity failure is permanent (tampered spool); local
-				// I/O errors (e.g. ENOSPC) remain transient so a complete release
-				// is never published with a degraded session.
+		var (
+			gzFile   *os.File
+			gzPath   string
+			gzSize   int64
+			gzSHA256 string
+			buildErr error
+		)
+		if unlinkedATIFCount < maxUnlinkedOutputFDs {
+			f, namedPath, oErr := stream.OpenUnlinkedSpoolFile(atifOutDir, fmt.Sprintf("atif-%04d-*.json.gz", i))
+			if oErr != nil {
 				outcome.Status = RunStatusParseFailed
-				outcome.Error = fmt.Sprintf("build ATIF for session %s: %v", sa.Meta.SessionID, err)
-				fk, fc := classifyRunFailure(err)
+				outcome.Error = fmt.Sprintf("create ATIF output spool for session %s: %v", sa.Meta.SessionID, oErr)
+				fk, fc := classifyRunFailureForMode(oErr, hasSnapshot)
+				return outcome, fk, fc, nil
+			}
+			gzSize, gzSHA256, buildErr = stream.BuildAndValidateATIFToHandle(sa, attr, parserVersion, f)
+			if buildErr != nil {
+				_ = f.Close()
+				if namedPath != "" {
+					_ = os.Remove(namedPath)
+				}
+			} else {
+				gzFile = f
+				gzPath = namedPath
+				unlinkedATIFCount++
+			}
+		} else {
+			outFile := filepath.Join(atifOutDir, fmt.Sprintf("%04d.atif.json.gz", i))
+			f, oErr := os.OpenFile(outFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			if oErr != nil {
+				outcome.Status = RunStatusParseFailed
+				outcome.Error = fmt.Sprintf("create ATIF output file for session %s: %v", sa.Meta.SessionID, oErr)
+				fk, fc := classifyRunFailureForMode(oErr, hasSnapshot)
+				return outcome, fk, fc, nil
+			}
+			gzSize, gzSHA256, buildErr = stream.BuildAndValidateATIFToHandle(sa, attr, parserVersion, f)
+			cErr := f.Close()
+			if buildErr == nil && cErr != nil {
+				buildErr = fmt.Errorf("close ATIF file: %w", cErr)
+			}
+			if buildErr != nil {
+				_ = os.Remove(outFile)
+			} else {
+				gzPath = outFile
+			}
+		}
+		if buildErr != nil {
+			var valErr *atifValidationError
+			if !errors.As(buildErr, &valErr) {
+				// Spool integrity failure is permanent (tampered spool); local
+				// I/O errors remain transient (except ENOSPC on snapshot runs,
+				// which is attempt-counted) so a complete release is never
+				// published with a degraded session.
+				outcome.Status = RunStatusParseFailed
+				outcome.Error = fmt.Sprintf("build ATIF for session %s: %v", sa.Meta.SessionID, buildErr)
+				fk, fc := classifyRunFailureForMode(buildErr, hasSnapshot)
 				return outcome, fk, fc, nil
 			}
 			// Schema validation failure: degrade ONLY this session to an
 			// index-only entry rather than losing the run's Tier A usage records.
-			streamParser.AddSessionErrors(sa.Meta.SessionID, 1, fmt.Sprintf("ATIF validation failed: %v", err))
+			streamParser.AddSessionErrors(sa.Meta.SessionID, 1, fmt.Sprintf("ATIF validation failed: %v", buildErr))
 			sa.ATIFDegraded = true
 			sa.DroppedStepCount++
 			delete(sessionURIByID, sa.Meta.SessionID)
@@ -462,17 +621,20 @@ func convertRunIsolated(
 			continue
 		}
 		preparedSessions = append(preparedSessions, preparedSession{
-			session: sa,
-			objPath: atifPathByID[sa.Meta.SessionID],
-			gzPath:  outFile,
+			session:  sa,
+			objPath:  atifPathByID[sa.Meta.SessionID],
+			gzFile:   gzFile,
+			gzPath:   gzPath,
+			gzSize:   gzSize,
+			gzSHA256: gzSHA256,
 		})
 	}
 
 	// 5. Write order (contract-v3 §C):
-	//    (a) usage_records chunks (streamed from disk spool -> gzip temp file -> storage)
-	//    (b) run_inventory (streamed to temp file -> storage, final=true in Phase 1)
-	//    (c) ATIF objects (non-empty, non-degraded sessions only)
-	//    (d) completion marker last (streamed to temp file -> storage, no converter_version)
+	//    (a) usage_records chunks (streamed from disk spool -> unlinked gzip fd -> storage)
+	//    (b) run_inventory (streamed to unlinked fd -> storage, final=true in Phase 1)
+	//    (c) ATIF objects (non-empty, non-degraded sessions only, from unlinked/verified fd)
+	//    (d) completion marker last (streamed to unlinked fd -> storage, no converter_version)
 	var objectsWritten int
 	var objectsVerified int
 
@@ -494,35 +656,37 @@ func convertRunIsolated(
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = streamErr.Error()
-		fk, fc := classifyRunFailure(streamErr)
+		fk, fc := classifyRunFailureForMode(streamErr, hasSnapshot)
 		return outcome, fk, fc, nil
 	}
 	objectsWritten += wCount
 	objectsVerified += vCount
 	outcome.UsageRecordCount = parsed.UsageRecordCount
 
-	// (c) ATIF objects streamed from disk (skipped for zero-step or degraded sessions),
-	// while streaming the session index entries straight to a temp file so we
-	// never hold or json.Marshal the full sessions array in memory (contract-v3 §F).
-	markerFilePath := filepath.Join(runDir, "sessions-index.json")
-	markerFile, err := os.OpenFile(markerFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	// (c) ATIF objects streamed from parent-held unlinked/verified handles
+	// (skipped for zero-step or degraded sessions), while streaming the session
+	// index entries straight to an unlinked temp file so we never hold or
+	// json.Marshal the full sessions array in memory (contract-v3 §F).
+	markerFile, markerFilePath, err := stream.OpenUnlinkedSpoolFile(runDir, "sessions-index-*.json")
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create session index temp file: %v", err)
-		return outcome, FailureKindTransient, "", nil
+		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+		return outcome, fk, fc, nil
 	}
-	markerClosed := false
 	defer func() {
-		if !markerClosed {
-			_ = markerFile.Close()
+		_ = markerFile.Close()
+		if markerFilePath != "" {
+			_ = os.Remove(markerFilePath)
 		}
-		_ = os.Remove(markerFilePath)
 	}()
-	markerBuf := bufio.NewWriterSize(markerFile, 64*1024)
+	markerHW := &outputHashingWriter{w: markerFile, h: sha256.New()}
+	markerBuf := bufio.NewWriterSize(markerHW, 64*1024)
 	if err := writeSessionIndexHeader(markerBuf, snap.Key.RunID, parserVersion, snap.InventorySeq); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("write session index header: %v", err)
-		return outcome, FailureKindTransient, "", nil
+		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+		return outcome, fk, fc, nil
 	}
 
 	for idx, ps := range preparedSessions {
@@ -532,18 +696,28 @@ func convertRunIsolated(
 		var atifObjPtr *string
 		stepCount := ps.session.StepCount
 		if ps.objPath != "" {
-			w, _, err := WriteFileIfAbsentVerify(ctx, store, ps.objPath, ps.gzPath, "application/gzip")
-			if err != nil {
+			var (
+				w     bool
+				upErr error
+			)
+			if ps.gzFile != nil {
+				w, _, upErr = WriteHandleIfAbsentVerify(ctx, store, ps.objPath, ps.gzFile, ps.gzSize, ps.gzSHA256, "application/gzip")
+				_ = ps.gzFile.Close()
+				preparedSessions[idx].gzFile = nil
+			} else {
+				w, _, upErr = WriteVerifiedFileIfAbsent(ctx, store, ps.objPath, ps.gzPath, ps.gzSize, ps.gzSHA256, "application/gzip")
+			}
+			if upErr != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return outcome, FailureKindFatalCancel, "", ctxErr
 				}
 				var authErr *fatalStorageAuthError
-				if errors.As(err, &authErr) {
+				if errors.As(upErr, &authErr) {
 					return outcome, FailureKindFatalAuth, "", authErr
 				}
 				outcome.Status = RunStatusParseFailed
-				outcome.Error = err.Error()
-				fk, fc := classifyRunFailure(err)
+				outcome.Error = upErr.Error()
+				fk, fc := classifyRunFailureForMode(upErr, hasSnapshot)
 				return outcome, fk, fc, nil
 			}
 			if w {
@@ -582,48 +756,48 @@ func convertRunIsolated(
 			if err := markerBuf.WriteByte(','); err != nil {
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = fmt.Sprintf("write session index separator: %v", err)
-				return outcome, FailureKindTransient, "", nil
+				fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+				return outcome, fk, fc, nil
 			}
 		}
 		entryBytes, err := json.Marshal(entry)
 		if err != nil {
 			outcome.Status = RunStatusParseFailed
 			outcome.Error = fmt.Sprintf("marshal session index entry: %v", err)
-			return outcome, FailureKindTransient, "", nil
+			fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+			return outcome, fk, fc, nil
 		}
 		if _, err := markerBuf.Write(entryBytes); err != nil {
 			outcome.Status = RunStatusParseFailed
 			outcome.Error = fmt.Sprintf("write session index entry: %v", err)
-			return outcome, FailureKindTransient, "", nil
+			fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+			return outcome, fk, fc, nil
 		}
 	}
 	outcome.SessionCount = len(preparedSessions)
 
-	// (d) Finish spooled completion marker and upload LAST (no converter_version
-	// or wall-clock fields per contract-v3 §F).
+	// (d) Finish spooled completion marker and upload LAST from the unlinked fd
+	// (no converter_version or wall-clock fields per contract-v3 §F).
 	convertedAt := snap.NewestCommittedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
 	if err := writeSessionIndexFooter(markerBuf, attr.Conflicts, attr.Incomplete, parsed, convertedAt); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("write session index footer: %v", err)
-		return outcome, FailureKindTransient, "", nil
+		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+		return outcome, fk, fc, nil
 	}
 	if err := markerBuf.Flush(); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("flush session index: %v", err)
-		return outcome, FailureKindTransient, "", nil
-	}
-	markerClosed = true
-	if err := markerFile.Close(); err != nil {
-		outcome.Status = RunStatusParseFailed
-		outcome.Error = fmt.Sprintf("close session index: %v", err)
-		return outcome, FailureKindTransient, "", nil
+		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+		return outcome, fk, fc, nil
 	}
 
 	markerPath := l1.CompletionMarkerObjectPath(
 		cfg.hubID, snap.Key.ProjectID, snap.Key.AgentID, snap.Key.RunID,
 		parserVersion, snap.InventorySeq,
 	)
-	w, _, err := WriteFileIfAbsentVerify(ctx, store, markerPath, markerFilePath, "application/json")
+	markerSHA := hex.EncodeToString(markerHW.h.Sum(nil))
+	w, _, err := WriteHandleIfAbsentVerify(ctx, store, markerPath, markerFile, markerHW.n, markerSHA, "application/json")
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return outcome, FailureKindFatalCancel, "", ctxErr
@@ -634,7 +808,7 @@ func convertRunIsolated(
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = err.Error()
-		fk, fc := classifyRunFailure(err)
+		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
 		return outcome, fk, fc, nil
 	}
 	if w {
@@ -737,20 +911,19 @@ func streamUsageChunksAndInventory(
 		defer func() { _ = spoolFile.Close() }()
 	}
 
-	invFilePath := filepath.Join(runDir, "run_inventory.json")
-	invFile, err := os.OpenFile(invFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	invFile, invFilePath, err := stream.OpenUnlinkedSpoolFile(runDir, "run-inventory-*.json")
 	if err != nil {
 		return 0, 0, fmt.Errorf("create run_inventory temp file: %w", err)
 	}
-	invClosed := false
 	defer func() {
-		if !invClosed {
-			_ = invFile.Close()
+		_ = invFile.Close()
+		if invFilePath != "" {
+			_ = os.Remove(invFilePath)
 		}
-		_ = os.Remove(invFilePath)
 	}()
 
-	invBuf := bufio.NewWriterSize(invFile, 64*1024)
+	invHW := &outputHashingWriter{w: invFile, h: sha256.New()}
+	invBuf := bufio.NewWriterSize(invHW, 64*1024)
 	runIDJSON, err := json.Marshal(snap.Key.RunID)
 	if err != nil {
 		return 0, 0, fmt.Errorf("marshal run_id: %w", err)
@@ -777,6 +950,7 @@ func streamUsageChunksAndInventory(
 		chunkID       string
 		chunkFilePath string
 		chunkFile     *os.File
+		chunkHW       *outputHashingWriter
 		chunkBuf      *bufio.Writer
 		chunkGZ       *gzip.Writer
 		chunkRows     int
@@ -784,13 +958,14 @@ func streamUsageChunksAndInventory(
 
 	openChunk := func() error {
 		chunkID = l1.ChunkID(snap.Key.RunID, parserVersion, snap.InventorySeq, ordinal)
-		chunkFilePath = filepath.Join(chunkDir, fmt.Sprintf("chunk-%06d.jsonl.gz", ordinal))
-		f, oErr := os.OpenFile(chunkFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		f, namedPath, oErr := stream.OpenUnlinkedSpoolFile(chunkDir, fmt.Sprintf("chunk-%06d-*.jsonl.gz", ordinal))
 		if oErr != nil {
 			return fmt.Errorf("create usage chunk temp file: %w", oErr)
 		}
 		chunkFile = f
-		chunkBuf = bufio.NewWriterSize(f, 64*1024)
+		chunkFilePath = namedPath
+		chunkHW = &outputHashingWriter{w: f, h: sha256.New()}
+		chunkBuf = bufio.NewWriterSize(chunkHW, 64*1024)
 		chunkGZ = gzip.NewWriter(chunkBuf)
 		chunkGZ.ModTime = time.Time{}
 		chunkGZ.Name = ""
@@ -814,6 +989,7 @@ func streamUsageChunksAndInventory(
 			_ = os.Remove(chunkFilePath)
 			chunkFilePath = ""
 		}
+		chunkHW = nil
 		chunkBuf = nil
 	}
 
@@ -823,15 +999,22 @@ func streamUsageChunksAndInventory(
 		}
 		gzErr := chunkGZ.Close()
 		bufErr := chunkBuf.Flush()
-		closeErr := chunkFile.Close()
-		pathToUpload := chunkFilePath
+		f := chunkFile
+		hw := chunkHW
+		pathToRemove := chunkFilePath
 		cid := chunkID
 		rows := chunkRows
 		chunkGZ = nil
 		chunkBuf = nil
+		chunkHW = nil
 		chunkFile = nil
 		chunkFilePath = ""
-		defer func() { _ = os.Remove(pathToUpload) }()
+		defer func() {
+			_ = f.Close()
+			if pathToRemove != "" {
+				_ = os.Remove(pathToRemove)
+			}
+		}()
 
 		if gzErr != nil {
 			return fmt.Errorf("close gzip usage chunk %d: %w", ordinal, gzErr)
@@ -839,15 +1022,13 @@ func streamUsageChunksAndInventory(
 		if bufErr != nil {
 			return fmt.Errorf("flush usage chunk %d: %w", ordinal, bufErr)
 		}
-		if closeErr != nil {
-			return fmt.Errorf("close usage chunk %d: %w", ordinal, closeErr)
-		}
 
 		chunkObjPath := l1.UsageRecordsObjectPath(
 			cfg.hubID, snap.DT, snap.Key.ProjectID, snap.Key.AgentID, snap.Key.RunID,
 			parserVersion, snap.InventorySeq, cid,
 		)
-		written, sha, upErr := WriteFileIfAbsentVerify(ctx, store, chunkObjPath, pathToUpload, "application/gzip")
+		wantChunkSHA := hex.EncodeToString(hw.h.Sum(nil))
+		written, sha, upErr := WriteHandleIfAbsentVerify(ctx, store, chunkObjPath, f, hw.n, wantChunkSHA, "application/gzip")
 		if upErr != nil {
 			return upErr
 		}
@@ -922,23 +1103,20 @@ func streamUsageChunksAndInventory(
 		return objectsWritten, objectsVerified, err
 	}
 
-	// Finish and upload run_inventory (final=true in Phase 1 per contract-v3 §C).
+	// Finish and upload run_inventory from the unlinked fd (final=true in Phase 1 per contract-v3 §C).
 	if _, err := invBuf.WriteString(`],"final":true}`); err != nil {
 		return objectsWritten, objectsVerified, fmt.Errorf("write run_inventory footer: %w", err)
 	}
 	if err := invBuf.Flush(); err != nil {
 		return objectsWritten, objectsVerified, fmt.Errorf("flush run_inventory: %w", err)
 	}
-	invClosed = true
-	if err := invFile.Close(); err != nil {
-		return objectsWritten, objectsVerified, fmt.Errorf("close run_inventory: %w", err)
-	}
 
 	invPath := l1.RunInventoryObjectPath(
 		cfg.hubID, snap.DT, snap.Key.ProjectID, snap.Key.AgentID, snap.Key.RunID,
 		parserVersion, snap.InventorySeq,
 	)
-	written, _, err := WriteFileIfAbsentVerify(ctx, store, invPath, invFilePath, "application/json")
+	wantInvSHA := hex.EncodeToString(invHW.h.Sum(nil))
+	written, _, err := WriteHandleIfAbsentVerify(ctx, store, invPath, invFile, invHW.n, wantInvSHA, "application/json")
 	if err != nil {
 		return objectsWritten, objectsVerified, err
 	}
@@ -980,7 +1158,8 @@ func (s *spoolTrackingWriter) Write(p []byte) (int, error) {
 // checks contiguity starting at byte_start=0, enforces per-segment and per-run
 // raw byte budgets, downloads strictly from the authoritative listed path,
 // streams each decompressed segment through io.LimitReader(gz, wantLen+1) to
-// reassembleSegments downloads and verifies raw L0 segments into spoolDir.
+// prevent decompression bombs, and verifies exact length and non-empty
+// raw_sha256 into spoolDir.
 //
 // For whole-file snapshot/export artifacts, only complete generations
 // (contiguous byte ranges from 0 summing to manifest artifact_size, with
@@ -990,8 +1169,10 @@ func (s *spoolTrackingWriter) Write(p []byte) (int, error) {
 // NativeRelativePath are selected in newest-first (descending Generation) order
 // so converters can fall back if the newest generation fails database integrity
 // checks while incomplete trailing generations never shadow a complete earlier
-// capture. For jsonl_append artifacts, all generations are reassembled in
-// ascending Generation order.
+// capture. If an older fallback generation fails manifest or whole-file
+// integrity verification while the newest complete generation is healthy, that
+// fallback generation is skipped rather than failing the run. For jsonl_append
+// artifacts, all generations are reassembled in ascending Generation order.
 func reassembleSegments(
 	ctx context.Context,
 	store storage.Storage,
@@ -1027,12 +1208,207 @@ func reassembleSegments(
 		artifactKind     string
 		snapshotMethod   string
 		isWholeFile      bool
+		isFallback       bool
 		wantArtifactSize int64
 		hasArtifactSize  bool
 		wantArtifactSHA  string
 	}
 
-	var selected []preparedGroup
+	var totalDeclaredBytes int64
+	reassembleOne := func(idx int, grp preparedGroup) (converterArtifact, error) {
+		k := grp.key
+		segs := grp.segs
+		artifactKind := grp.artifactKind
+		snapshotMethod := grp.snapshotMethod
+		isWholeFile := grp.isWholeFile
+		wantArtifactSize := grp.wantArtifactSize
+		hasArtifactSize := grp.hasArtifactSize
+		wantArtifactSHA := grp.wantArtifactSHA
+
+		outPath := filepath.Join(spoolDir, fmt.Sprintf("%04d.raw", idx))
+		outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return converterArtifact{}, fmt.Errorf("create spool file: %w", err)
+		}
+
+		var expectedOffset int64
+		wholeSHA := sha256.New()
+
+		for _, vs := range segs {
+			if err := ctx.Err(); err != nil {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, err
+			}
+			seg := vs.Manifest
+			listedPath := vs.ListedPath
+			if seg.ByteEnd < seg.ByteStart {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s has invalid byte range [%d,%d)", listedPath, seg.ByteStart, seg.ByteEnd))
+			}
+			if seg.ByteStart != expectedOffset {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment contiguity error for %s gen %d: got byte_start=%d, want %d",
+					k.path, k.gen, seg.ByteStart, expectedOffset))
+			}
+			if strings.TrimSpace(seg.RawSHA256) == "" {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s missing required raw_sha256", listedPath))
+			}
+			wantLen := seg.ByteEnd - seg.ByteStart
+			if wantLen > telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s declared raw length %d exceeds per-segment cap %d",
+					listedPath, wantLen, telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes))
+			}
+			if totalDeclaredBytes+wantLen > telemetrycontract.DefaultTrajectoryMaxRunRawBytes {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("run declared raw size %d exceeds per-run cap %d",
+					totalDeclaredBytes+wantLen, telemetrycontract.DefaultTrajectoryMaxRunRawBytes))
+			}
+
+			// Always read from the authoritative listedPath, never trusting
+			// the manifest's object_path field.
+			rc, _, dlErr := store.Download(ctx, listedPath)
+			if dlErr != nil {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				if IsStorageAuthError(dlErr) {
+					return converterArtifact{}, &fatalStorageAuthError{err: fmt.Errorf("download segment %s: %w", listedPath, dlErr)}
+				}
+				return converterArtifact{}, fmt.Errorf("download segment %s: %w", listedPath, dlErr)
+			}
+
+			srcR := &sourceTrackingReader{r: rc}
+			gz, err := gzip.NewReader(srcR)
+			if err != nil {
+				_ = rc.Close()
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				if srcR.err != nil {
+					if IsStorageAuthError(srcR.err) {
+						return converterArtifact{}, &fatalStorageAuthError{err: fmt.Errorf("read segment %s: %w", listedPath, srcR.err)}
+					}
+					return converterArtifact{}, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
+				}
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("corrupt gzip segment %s: %w", listedPath, err))
+			}
+
+			h := sha256.New()
+			dstW := &spoolTrackingWriter{w: outFile}
+			copyDst := io.MultiWriter(dstW, h)
+			if isWholeFile {
+				copyDst = io.MultiWriter(dstW, h, wholeSHA)
+			}
+			n, copyErr := io.Copy(copyDst, io.LimitReader(gz, wantLen+1))
+			if srcR.err != nil {
+				_ = gz.Close()
+				_ = rc.Close()
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				if IsStorageAuthError(srcR.err) {
+					return converterArtifact{}, &fatalStorageAuthError{err: fmt.Errorf("read segment %s: %w", listedPath, srcR.err)}
+				}
+				return converterArtifact{}, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
+			}
+			if dstW.err != nil {
+				_ = gz.Close()
+				_ = rc.Close()
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, fmt.Errorf("write spool segment %s: %w", listedPath, dstW.err)
+			}
+			if n > wantLen {
+				_ = gz.Close()
+				_ = rc.Close()
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s decompressed size exceeds declared length %d", listedPath, wantLen))
+			}
+			gzCloseErr := gz.Close()
+			rcCloseErr := rc.Close()
+			if copyErr != nil {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				if srcR.err != nil {
+					return converterArtifact{}, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
+				}
+				if dstW.err != nil {
+					return converterArtifact{}, fmt.Errorf("write spool segment %s: %w", listedPath, dstW.err)
+				}
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("decompress segment %s: %w", listedPath, copyErr))
+			}
+			if gzCloseErr != nil {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				if srcR.err != nil {
+					return converterArtifact{}, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
+				}
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("corrupt gzip trailer %s: %w", listedPath, gzCloseErr))
+			}
+			if rcCloseErr != nil {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, fmt.Errorf("close segment %s: %w", listedPath, rcCloseErr)
+			}
+
+			if n != wantLen {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw length mismatch: got %d, manifest says %d", listedPath, n, wantLen))
+			}
+			gotSHA := hex.EncodeToString(h.Sum(nil))
+			if !strings.EqualFold(gotSHA, seg.RawSHA256) {
+				_ = outFile.Close()
+				_ = os.Remove(outPath)
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw_sha256 mismatch: got %s, manifest says %s", listedPath, gotSHA, seg.RawSHA256))
+			}
+			expectedOffset = seg.ByteEnd
+			totalDeclaredBytes += wantLen
+		}
+
+		if err := outFile.Close(); err != nil {
+			_ = os.Remove(outPath)
+			return converterArtifact{}, fmt.Errorf("close spool file: %w", err)
+		}
+		if hasArtifactSize && expectedOffset != wantArtifactSize {
+			_ = os.Remove(outPath)
+			return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d reassembled size %d does not match manifest artifact_size %d",
+				k.path, k.gen, expectedOffset, wantArtifactSize))
+		}
+		if isWholeFile && wantArtifactSHA != "" {
+			gotWholeSHA := hex.EncodeToString(wholeSHA.Sum(nil))
+			if !strings.EqualFold(gotWholeSHA, wantArtifactSHA) {
+				_ = os.Remove(outPath)
+				return converterArtifact{}, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d whole-file sha256 mismatch: got %s, manifest says %s",
+					k.path, k.gen, gotWholeSHA, wantArtifactSHA))
+			}
+		}
+		// Mark spooled artifact read-only for the converter subprocess (contract v1 §2).
+		if err := os.Chmod(outPath, 0o444); err != nil { //winsec:not-protection unix-only sciontool converter spool file read-only guard
+			_ = os.Remove(outPath)
+			return converterArtifact{}, fmt.Errorf("chmod spool file: %w", err)
+		}
+		return converterArtifact{
+			Key:            k.path,
+			Path:           outPath,
+			Kind:           artifactKind,
+			SnapshotMethod: snapshotMethod,
+			Generation:     k.gen,
+			Size:           expectedOffset,
+			ParsedOffset:   0,
+			EndOffset:      expectedOffset,
+			FileOffsetBase: 0,
+		}, nil
+	}
+
+	artifacts := make([]converterArtifact, 0, len(groups))
+	outIdx := 0
 	for _, path := range paths {
 		pathKeys := keysByPath[path]
 		sort.Slice(pathKeys, func(i, j int) bool {
@@ -1042,14 +1418,20 @@ func reassembleSegments(
 		var (
 			wholeFileComplete []preparedGroup
 			sawWholeFile      bool
+			sawJSONL          bool
 			latestWholeGen    int
+			firstManifestErr  error
 			jsonlGroups       []preparedGroup
 		)
 
-		for _, k := range pathKeys {
+		// Iterate newest-to-oldest for whole-file candidate inspection so a
+		// malformed older fallback generation is skipped when a newer complete
+		// generation is valid.
+		for i := len(pathKeys) - 1; i >= 0; i-- {
+			k := pathKeys[i]
 			segs := groups[k]
-			sort.Slice(segs, func(i, j int) bool {
-				return segs[i].Manifest.ByteStart < segs[j].Manifest.ByteStart
+			sort.Slice(segs, func(a, b int) bool {
+				return segs[a].Manifest.ByteStart < segs[b].Manifest.ByteStart
 			})
 
 			artifactKind := segs[0].Manifest.ArtifactKind
@@ -1061,14 +1443,22 @@ func reassembleSegments(
 			isWholeFile := isSnapshot || isExport
 
 			// Validate per-segment artifact_kind agreement for every generation.
+			var genKindErr error
 			for _, vs := range segs {
 				segKind := vs.Manifest.ArtifactKind
 				if segKind == "" {
 					segKind = telemetrycontract.TrajectoryArtifactKindJSONLAppend
 				}
 				if segKind != artifactKind {
-					return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s artifact_kind %q disagrees with generation kind %q", vs.ListedPath, segKind, artifactKind))
+					genKindErr = permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s artifact_kind %q disagrees with generation kind %q", vs.ListedPath, segKind, artifactKind))
+					break
 				}
+			}
+			if genKindErr != nil {
+				if isWholeFile && len(wholeFileComplete) > 0 {
+					continue
+				}
+				return nil, genKindErr
 			}
 
 			snapshotMethod := segs[0].Manifest.SnapshotMethod
@@ -1082,34 +1472,52 @@ func reassembleSegments(
 				if k.gen > latestWholeGen {
 					latestWholeGen = k.gen
 				}
+				recordOrFailManifest := func(mErr error) error {
+					if len(wholeFileComplete) > 0 {
+						// Newer complete generation exists: skip bad older fallback.
+						return nil
+					}
+					if firstManifestErr == nil {
+						firstManifestErr = mErr
+					}
+					return mErr
+				}
 				if segs[0].Manifest.ArtifactSize == nil || *segs[0].Manifest.ArtifactSize < 0 {
-					return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing valid artifact_size", artifactKind, k.path, k.gen))
+					if err := recordOrFailManifest(permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing valid artifact_size", artifactKind, k.path, k.gen))); err != nil {
+						return nil, err
+					}
+					continue
 				}
 				if strings.TrimSpace(segs[0].Manifest.ArtifactSHA256) == "" {
-					return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing required artifact_sha256", artifactKind, k.path, k.gen))
+					if err := recordOrFailManifest(permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing required artifact_sha256", artifactKind, k.path, k.gen))); err != nil {
+						return nil, err
+					}
+					continue
 				}
 				wantArtifactSize = *segs[0].Manifest.ArtifactSize
 				hasArtifactSize = true
 				wantArtifactSHA = segs[0].Manifest.ArtifactSHA256
 
-				// Validate per-segment metadata agreement and manifest-level
-				// completeness (contiguous from 0 summing to artifact_size)
-				// before downloading any segment bytes.
 				var expectedOffset int64
 				complete := len(segs) > 0
+				var segMetaErr error
 				for _, vs := range segs {
 					seg := vs.Manifest
 					if seg.SnapshotMethod != snapshotMethod {
-						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s segment %s snapshot_method %q disagrees with %q", artifactKind, vs.ListedPath, seg.SnapshotMethod, snapshotMethod))
+						segMetaErr = permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s segment %s snapshot_method %q disagrees with %q", artifactKind, vs.ListedPath, seg.SnapshotMethod, snapshotMethod))
+						break
 					}
 					if seg.ArtifactSize == nil || *seg.ArtifactSize != wantArtifactSize {
-						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s segment %s artifact_size disagrees with generation size %d", artifactKind, vs.ListedPath, wantArtifactSize))
+						segMetaErr = permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s segment %s artifact_size disagrees with generation size %d", artifactKind, vs.ListedPath, wantArtifactSize))
+						break
 					}
 					if !strings.EqualFold(seg.ArtifactSHA256, wantArtifactSHA) {
-						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s segment %s artifact_sha256 disagrees with generation sha256", artifactKind, vs.ListedPath))
+						segMetaErr = permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s segment %s artifact_sha256 disagrees with generation sha256", artifactKind, vs.ListedPath))
+						break
 					}
 					if seg.ByteEnd < seg.ByteStart {
-						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s has invalid byte range [%d,%d)", vs.ListedPath, seg.ByteStart, seg.ByteEnd))
+						segMetaErr = permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s has invalid byte range [%d,%d)", vs.ListedPath, seg.ByteStart, seg.ByteEnd))
+						break
 					}
 					if seg.ByteStart != expectedOffset {
 						complete = false
@@ -1117,14 +1525,16 @@ func reassembleSegments(
 						expectedOffset = seg.ByteEnd
 					}
 				}
+				if segMetaErr != nil {
+					if err := recordOrFailManifest(segMetaErr); err != nil {
+						return nil, err
+					}
+					continue
+				}
 				if expectedOffset != wantArtifactSize {
 					complete = false
 				}
 				if !complete {
-					// Incomplete generation (for example a trailing upload
-					// interrupted before its final segment or missing its
-					// opening segment): ignore so an earlier complete
-					// generation can still be converted.
 					continue
 				}
 				wholeFileComplete = append(wholeFileComplete, preparedGroup{
@@ -1138,6 +1548,7 @@ func reassembleSegments(
 					wantArtifactSHA:  wantArtifactSHA,
 				})
 			} else {
+				sawJSONL = true
 				if segs[0].Manifest.ArtifactSize != nil {
 					if *segs[0].Manifest.ArtifactSize < 0 {
 						return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d has negative artifact_size %d", k.path, k.gen, *segs[0].Manifest.ArtifactSize))
@@ -1159,200 +1570,50 @@ func reassembleSegments(
 			}
 		}
 
+		if sawWholeFile && sawJSONL {
+			return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s mixes whole-file and jsonl_append artifact_kind across generations", path))
+		}
+
 		if sawWholeFile {
 			if len(wholeFileComplete) == 0 {
+				if firstManifestErr != nil {
+					return nil, firstManifestErr
+				}
 				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no complete generation (latest gen %d incomplete)", path, latestWholeGen))
 			}
-			// Order newest-first (descending Generation) and keep at most K.
-			sort.Slice(wholeFileComplete, func(i, j int) bool {
-				return wholeFileComplete[i].key.gen > wholeFileComplete[j].key.gen
-			})
-			if len(wholeFileComplete) > maxSnapshotGens {
-				wholeFileComplete = wholeFileComplete[:maxSnapshotGens]
-			}
-			selected = append(selected, wholeFileComplete...)
-		}
-		selected = append(selected, jsonlGroups...)
-	}
-
-	var totalDeclaredBytes int64
-	artifacts := make([]converterArtifact, 0, len(selected))
-	for idx, grp := range selected {
-		k := grp.key
-		segs := grp.segs
-		artifactKind := grp.artifactKind
-		snapshotMethod := grp.snapshotMethod
-		isWholeFile := grp.isWholeFile
-		wantArtifactSize := grp.wantArtifactSize
-		hasArtifactSize := grp.hasArtifactSize
-		wantArtifactSHA := grp.wantArtifactSHA
-
-		outPath := filepath.Join(spoolDir, fmt.Sprintf("%04d.raw", idx))
-		outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("create spool file: %w", err)
-		}
-
-		var expectedOffset int64
-		wholeSHA := sha256.New()
-
-		for _, vs := range segs {
-			if err := ctx.Err(); err != nil {
-				_ = outFile.Close()
-				return nil, err
-			}
-			seg := vs.Manifest
-			listedPath := vs.ListedPath
-			if seg.ByteEnd < seg.ByteStart {
-				_ = outFile.Close()
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s has invalid byte range [%d,%d)", listedPath, seg.ByteStart, seg.ByteEnd))
-			}
-			if seg.ByteStart != expectedOffset {
-				_ = outFile.Close()
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment contiguity error for %s gen %d: got byte_start=%d, want %d",
-					k.path, k.gen, seg.ByteStart, expectedOffset))
-			}
-			if strings.TrimSpace(seg.RawSHA256) == "" {
-				_ = outFile.Close()
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s missing required raw_sha256", listedPath))
-			}
-			wantLen := seg.ByteEnd - seg.ByteStart
-			if wantLen > telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes {
-				_ = outFile.Close()
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s declared raw length %d exceeds per-segment cap %d",
-					listedPath, wantLen, telemetrycontract.DefaultTrajectoryMaxSegmentRawBytes))
-			}
-			totalDeclaredBytes += wantLen
-			if totalDeclaredBytes > telemetrycontract.DefaultTrajectoryMaxRunRawBytes {
-				_ = outFile.Close()
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("run declared raw size %d exceeds per-run cap %d",
-					totalDeclaredBytes, telemetrycontract.DefaultTrajectoryMaxRunRawBytes))
-			}
-
-			// Always read from the authoritative listedPath, never trusting
-			// the manifest's object_path field.
-			rc, _, dlErr := store.Download(ctx, listedPath)
-			if dlErr != nil {
-				_ = outFile.Close()
-				if IsStorageAuthError(dlErr) {
-					return nil, &fatalStorageAuthError{err: fmt.Errorf("download segment %s: %w", listedPath, dlErr)}
+			// wholeFileComplete is already ordered newest-first (descending Generation).
+			kept := 0
+			for i, grp := range wholeFileComplete {
+				if kept >= maxSnapshotGens {
+					break
 				}
-				return nil, fmt.Errorf("download segment %s: %w", listedPath, dlErr)
-			}
-
-			srcR := &sourceTrackingReader{r: rc}
-			gz, err := gzip.NewReader(srcR)
-			if err != nil {
-				_ = rc.Close()
-				_ = outFile.Close()
-				if srcR.err != nil {
-					if IsStorageAuthError(srcR.err) {
-						return nil, &fatalStorageAuthError{err: fmt.Errorf("read segment %s: %w", listedPath, srcR.err)}
+				grp.isFallback = i > 0
+				art, err := reassembleOne(outIdx, grp)
+				if err != nil {
+					// If an older fallback generation fails permanent integrity
+					// verification while the newest complete generation already
+					// verified, skip the bad fallback and try the next older one.
+					var ce *classifiedRunError
+					if grp.isFallback && errors.As(err, &ce) && ce.kind == FailureKindPermanent && ce.class == FailureClassReassemblyInvalid {
+						continue
 					}
-					// Source read error (e.g. mid-stream 503/reset) is transient.
-					return nil, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
+					return nil, err
 				}
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("corrupt gzip segment %s: %w", listedPath, err))
+				outIdx++
+				kept++
+				artifacts = append(artifacts, art)
 			}
-
-			h := sha256.New()
-			dstW := &spoolTrackingWriter{w: outFile}
-			// Bound decompression to wantLen+1 bytes (contract-v3 §E) so an
-			// agent-uploaded gzip bomb cannot fill disk or OOM the job.
-			copyDst := io.MultiWriter(dstW, h)
-			if isWholeFile {
-				copyDst = io.MultiWriter(dstW, h, wholeSHA)
-			}
-			n, copyErr := io.Copy(copyDst, io.LimitReader(gz, wantLen+1))
-			if srcR.err != nil {
-				_ = gz.Close()
-				_ = rc.Close()
-				_ = outFile.Close()
-				if IsStorageAuthError(srcR.err) {
-					return nil, &fatalStorageAuthError{err: fmt.Errorf("read segment %s: %w", listedPath, srcR.err)}
+		} else {
+			// Restore ascending generation order for jsonl_append.
+			for i := len(jsonlGroups) - 1; i >= 0; i-- {
+				art, err := reassembleOne(outIdx, jsonlGroups[i])
+				if err != nil {
+					return nil, err
 				}
-				// Mid-body storage read error is transient (never poisons the run).
-				return nil, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
-			}
-			if dstW.err != nil {
-				_ = gz.Close()
-				_ = rc.Close()
-				_ = outFile.Close()
-				// Local work-dir spool write error (e.g. ENOSPC) is transient.
-				return nil, fmt.Errorf("write spool segment %s: %w", listedPath, dstW.err)
-			}
-			if n > wantLen {
-				_ = gz.Close()
-				_ = rc.Close()
-				_ = outFile.Close()
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s decompressed size exceeds declared length %d", listedPath, wantLen))
-			}
-			gzCloseErr := gz.Close()
-			rcCloseErr := rc.Close()
-			if copyErr != nil {
-				_ = outFile.Close()
-				if srcR.err != nil {
-					return nil, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
-				}
-				if dstW.err != nil {
-					return nil, fmt.Errorf("write spool segment %s: %w", listedPath, dstW.err)
-				}
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("decompress segment %s: %w", listedPath, copyErr))
-			}
-			if gzCloseErr != nil {
-				_ = outFile.Close()
-				if srcR.err != nil {
-					return nil, fmt.Errorf("read segment %s: %w", listedPath, srcR.err)
-				}
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("corrupt gzip trailer %s: %w", listedPath, gzCloseErr))
-			}
-			if rcCloseErr != nil {
-				_ = outFile.Close()
-				return nil, fmt.Errorf("close segment %s: %w", listedPath, rcCloseErr)
-			}
-
-			if n != wantLen {
-				_ = outFile.Close()
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw length mismatch: got %d, manifest says %d", listedPath, n, wantLen))
-			}
-			gotSHA := hex.EncodeToString(h.Sum(nil))
-			if !strings.EqualFold(gotSHA, seg.RawSHA256) {
-				_ = outFile.Close()
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("segment %s raw_sha256 mismatch: got %s, manifest says %s", listedPath, gotSHA, seg.RawSHA256))
-			}
-			expectedOffset = seg.ByteEnd
-		}
-
-		if err := outFile.Close(); err != nil {
-			return nil, fmt.Errorf("close spool file: %w", err)
-		}
-		if hasArtifactSize && expectedOffset != wantArtifactSize {
-			return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d reassembled size %d does not match manifest artifact_size %d",
-				k.path, k.gen, expectedOffset, wantArtifactSize))
-		}
-		if isWholeFile && wantArtifactSHA != "" {
-			gotWholeSHA := hex.EncodeToString(wholeSHA.Sum(nil))
-			if !strings.EqualFold(gotWholeSHA, wantArtifactSHA) {
-				return nil, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d whole-file sha256 mismatch: got %s, manifest says %s",
-					k.path, k.gen, gotWholeSHA, wantArtifactSHA))
+				outIdx++
+				artifacts = append(artifacts, art)
 			}
 		}
-		// Mark spooled artifact read-only for the converter subprocess (contract v1 §2).
-		if err := os.Chmod(outPath, 0o444); err != nil { //winsec:not-protection unix-only sciontool converter spool file read-only guard
-			return nil, fmt.Errorf("chmod spool file: %w", err)
-		}
-
-		artifacts = append(artifacts, converterArtifact{
-			Key:            k.path,
-			Path:           outPath,
-			Kind:           artifactKind,
-			SnapshotMethod: snapshotMethod,
-			Generation:     k.gen,
-			Size:           expectedOffset,
-			ParsedOffset:   0,
-			EndOffset:      expectedOffset,
-			FileOffsetBase: 0,
-		})
 	}
 	return artifacts, nil
 }

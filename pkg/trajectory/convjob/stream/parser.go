@@ -263,7 +263,7 @@ type Parser struct {
 // Unix so same-UID converter subprocesses cannot open or overwrite it by path.
 func NewParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxATIFBytes int64, maxSessionsPerRun int) (*Parser, error) {
 	spoolDir := filepath.Dir(usageSpoolPath)
-	f, namedPath, err := openUnlinkedSpoolFile(spoolDir, "usage-spool-*.jsonl")
+	f, namedPath, err := OpenUnlinkedSpoolFile(spoolDir, "usage-spool-*.jsonl")
 	if err != nil {
 		return nil, fmt.Errorf("create usage spool: %w", err)
 	}
@@ -381,7 +381,7 @@ func (p *Parser) writeStepLine(sessionID string, sa *SessionAccum, line []byte) 
 	if !ok {
 		if sa.StepsHandle == nil && sa.StepsFile == "" {
 			if p.unlinkedStepFDs < maxUnlinkedStepFDs {
-				f, namedPath, err := openUnlinkedSpoolFile(p.stepsDir, "atif-step-*.jsonl")
+				f, namedPath, err := OpenUnlinkedSpoolFile(p.stepsDir, "atif-step-*.jsonl")
 				if err != nil {
 					return err
 				}
@@ -835,6 +835,12 @@ func VerifyUsageSpool(out *ParsedOutput) (file *os.File, mustClose bool, err err
 		}
 		return nil, false, fmt.Errorf("seek usage spool: %w", sErr)
 	}
+	if out.UsageSpoolBytes > 0 && out.UsageSpoolSHA256 == "" {
+		if mustClose {
+			_ = file.Close()
+		}
+		return nil, false, spoolIntegrityErr(errors.New("usage spool missing expected sha256 digest"))
+	}
 	if out.UsageSpoolSHA256 != "" {
 		h := sha256.New()
 		n, cErr := io.Copy(h, file)
@@ -978,8 +984,31 @@ func AssignATIFObjects(
 // directly into a deterministic gzip file on disk without holding the full
 // steps slice or marshalled JSON in memory.
 func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parserVersion, outPath string) error {
+	outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create ATIF output file: %w", err)
+	}
+	_, _, buildErr := BuildAndValidateATIFToHandle(sa, attr, parserVersion, outFile)
+	closeErr := outFile.Close()
+	if buildErr != nil {
+		return buildErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close ATIF file: %w", closeErr)
+	}
+	return nil
+}
+
+// BuildAndValidateATIFToHandle streams the assembled ATIF-v1.8 JSON trajectory
+// directly into dst (for example an unlinked *os.File) as deterministic gzip
+// without holding the full steps slice or marshalled JSON in memory, returning
+// the exact compressed byte count and SHA-256 hex digest written to dst.
+func BuildAndValidateATIFToHandle(sa *SessionAccum, attr l1.RunAttribution, parserVersion string, dst io.Writer) (int64, string, error) {
 	if sa.StepCount <= 0 {
-		return &ATIFValidationError{Err: errors.New("cannot build ATIF trajectory with 0 steps")}
+		return 0, "", &ATIFValidationError{Err: errors.New("cannot build ATIF trajectory with 0 steps")}
+	}
+	if sa.StepsHandle != nil && sa.StepsBytes > 0 && sa.StepsSHA256 == "" {
+		return 0, "", spoolIntegrityErr(fmt.Errorf("step spool for session %s missing expected sha256 digest", sa.Meta.SessionID))
 	}
 
 	agent := telemetrycontract.ATIFAgent{
@@ -1011,40 +1040,40 @@ func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parser
 	}
 	envJSON, err := json.Marshal(envelope)
 	if err != nil {
-		return fmt.Errorf("marshal ATIF envelope: %w", err)
+		return 0, "", fmt.Errorf("marshal ATIF envelope: %w", err)
 	}
 	if err := v1_8.ValidateTrajectoryJSON(envJSON); err != nil {
-		return &ATIFValidationError{Err: err}
+		return 0, "", &ATIFValidationError{Err: err}
 	}
 
 	schemaJSON, err := json.Marshal(telemetrycontract.ATIFSchemaVersionV18)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	sessIDJSON, err := json.Marshal(sa.Meta.SessionID)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	agentJSON, err := json.Marshal(agent)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	fmJSON, err := json.Marshal(fm)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 
 	var inFile *os.File
 	var closeInFile bool
 	if sa.StepsHandle != nil {
 		if _, err := sa.StepsHandle.Seek(0, io.SeekStart); err != nil {
-			return fmt.Errorf("seek spooled steps: %w", err)
+			return 0, "", fmt.Errorf("seek spooled steps: %w", err)
 		}
 		inFile = sa.StepsHandle
 	} else {
 		f, err := os.Open(sa.StepsFile)
 		if err != nil {
-			return fmt.Errorf("open spooled steps: %w", err)
+			return 0, "", fmt.Errorf("open spooled steps: %w", err)
 		}
 		inFile = f
 		closeInFile = true
@@ -1053,11 +1082,8 @@ func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parser
 		defer func() { _ = inFile.Close() }()
 	}
 
-	outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("create ATIF output file: %w", err)
-	}
-	bufOut := bufio.NewWriterSize(outFile, 64*1024)
+	hw := &hashingWriter{w: dst, h: sha256.New()}
+	bufOut := bufio.NewWriterSize(hw, 64*1024)
 	gz := gzip.NewWriter(bufOut)
 	gz.ModTime = time.Time{}
 	gz.Name = ""
@@ -1111,7 +1137,11 @@ func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parser
 		}
 		if writeErr == nil {
 			if err := scanner.Err(); err != nil {
-				writeErr = fmt.Errorf("read spooled steps: %w", err)
+				if errors.Is(err, bufio.ErrTooLong) && sa.StepsSHA256 != "" {
+					writeErr = spoolIntegrityErr(fmt.Errorf("step spool line exceeds maximum length for session %s: %w", sa.Meta.SessionID, err))
+				} else {
+					writeErr = fmt.Errorf("read spooled steps: %w", err)
+				}
 			}
 		}
 		if writeErr == nil && sa.StepsSHA256 != "" {
@@ -1133,20 +1163,16 @@ func BuildAndValidateATIFToFile(sa *SessionAccum, attr l1.RunAttribution, parser
 
 	gzCloseErr := gz.Close()
 	flushErr := bufOut.Flush()
-	fileCloseErr := outFile.Close()
 	if writeErr != nil {
-		return writeErr
+		return 0, "", writeErr
 	}
 	if gzCloseErr != nil {
-		return fmt.Errorf("close ATIF gzip writer: %w", gzCloseErr)
+		return 0, "", fmt.Errorf("close ATIF gzip writer: %w", gzCloseErr)
 	}
 	if flushErr != nil {
-		return fmt.Errorf("flush ATIF buffer: %w", flushErr)
+		return 0, "", fmt.Errorf("flush ATIF buffer: %w", flushErr)
 	}
-	if fileCloseErr != nil {
-		return fmt.Errorf("close ATIF file: %w", fileCloseErr)
-	}
-	return nil
+	return hw.n, hex.EncodeToString(hw.h.Sum(nil)), nil
 }
 
 func compactCanonicalJSON(raw []byte) ([]byte, error) {

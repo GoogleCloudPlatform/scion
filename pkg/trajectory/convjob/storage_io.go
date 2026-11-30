@@ -26,6 +26,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
@@ -112,6 +114,7 @@ const (
 	FailureClassConverterExit           = "converter_exit"
 	FailureClassChildCrash              = "child_crash"
 	FailureClassFileSizeExceeded        = "file_size_exceeded"
+	FailureClassDescendantAlive         = "descendant_alive"
 	FailureClassProtocolError           = "protocol_error"
 	FailureClassSpoolIntegrity          = "spool_integrity"
 	FailureClassHashConflict            = "hash_conflict"
@@ -293,6 +296,92 @@ func WriteFileIfAbsentVerify(
 		}
 	}
 	return handleWritePreconditionOrErr(ctx, store, objectPath, wantHash, upErr)
+}
+
+// WriteHandleIfAbsentVerify streams an open, parent-held *os.File (typically an
+// immediately-unlinked anonymous file) into objectPath using create-if-absent
+// (IfGenerationMatch=0) with bounded retries on transient upload errors.
+//
+// Immediately before uploading (and on every retry), it seeks f to 0, verifies
+// its full byte count and SHA-256 against wantSize and wantHash (recorded in
+// parent memory when building the output), rewinds that same open descriptor to
+// 0, and streams from it directly. Any mismatch or missing digest fails closed
+// with stream.ErrSpoolIntegrity and publishes nothing.
+func WriteHandleIfAbsentVerify(
+	ctx context.Context,
+	store storage.Storage,
+	objectPath string,
+	f *os.File,
+	wantSize int64,
+	wantHash string,
+	contentType string,
+) (written bool, sha256Hex string, err error) {
+	if f == nil || wantHash == "" {
+		return false, "", fmt.Errorf("output handle integrity error for %s: missing handle or digest: %w", objectPath, stream.ErrSpoolIntegrity)
+	}
+	zero := int64(0)
+	maxAttempts := uploadRetryMaxAttempts
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	var upErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := uploadRetryBaseDelay << (attempt - 1)
+			if sErr := sleepWithContext(ctx, delay); sErr != nil {
+				return false, "", sErr
+			}
+		}
+		if _, sErr := f.Seek(0, io.SeekStart); sErr != nil {
+			return false, "", fmt.Errorf("seek output handle for %s: %w", objectPath, sErr)
+		}
+		h := sha256.New()
+		n, cErr := io.Copy(h, f)
+		if cErr != nil {
+			return false, "", fmt.Errorf("hash output handle for %s: %w", objectPath, cErr)
+		}
+		gotHash := hex.EncodeToString(h.Sum(nil))
+		if n != wantSize || !strings.EqualFold(gotHash, wantHash) {
+			return false, "", fmt.Errorf("output spool integrity mismatch for %s (got %d bytes sha256=%s, want %d bytes sha256=%s): %w",
+				objectPath, n, gotHash, wantSize, wantHash, stream.ErrSpoolIntegrity)
+		}
+		if _, sErr := f.Seek(0, io.SeekStart); sErr != nil {
+			return false, "", fmt.Errorf("rewind output handle for %s: %w", objectPath, sErr)
+		}
+		_, upErr = store.Upload(ctx, objectPath, f, storage.UploadOptions{
+			ContentType:       contentType,
+			IfGenerationMatch: &zero,
+			Idempotent:        true,
+		})
+		if upErr == nil {
+			return true, wantHash, nil
+		}
+		if !isRetryableUploadError(upErr) {
+			break
+		}
+	}
+	return handleWritePreconditionOrErr(ctx, store, objectPath, wantHash, upErr)
+}
+
+// WriteVerifiedFileIfAbsent opens filePath once, verifies its full size and
+// SHA-256 against wantSize and wantHash on the open descriptor, and uploads
+// from that same descriptor via WriteHandleIfAbsentVerify (eliminating
+// path-reopen TOCTOU).
+func WriteVerifiedFileIfAbsent(
+	ctx context.Context,
+	store storage.Storage,
+	objectPath string,
+	filePath string,
+	wantSize int64,
+	wantHash string,
+	contentType string,
+) (written bool, sha256Hex string, err error) {
+	f, err := openFileReadOnly(filePath)
+	if err != nil {
+		return false, "", fmt.Errorf("open %s: %w", filePath, err)
+	}
+	defer func() { _ = f.Close() }()
+	return WriteHandleIfAbsentVerify(ctx, store, objectPath, f, wantSize, wantHash, contentType)
 }
 
 func writeIfAbsentVerifyReader(

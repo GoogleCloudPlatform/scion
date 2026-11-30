@@ -18,11 +18,11 @@ package stream
 
 import "os"
 
-// openUnlinkedSpoolFile creates a temporary spool file in dir. On non-Unix
+// OpenUnlinkedSpoolFile creates a temporary spool file in dir. On non-Unix
 // platforms where an open file cannot be unlinked while held, it returns the
 // file path so callers can remove it on Close; integrity is still enforced via
 // the parent's in-memory SHA-256 and byte-count verification on read-back.
-func openUnlinkedSpoolFile(dir, pattern string) (*os.File, string, error) {
+func OpenUnlinkedSpoolFile(dir, pattern string) (*os.File, string, error) {
 	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return nil, "", err

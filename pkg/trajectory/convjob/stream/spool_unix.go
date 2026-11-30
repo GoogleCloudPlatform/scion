@@ -21,12 +21,12 @@ import (
 	"os"
 )
 
-// openUnlinkedSpoolFile creates a private temporary file in dir and
+// OpenUnlinkedSpoolFile creates a private temporary file in dir and
 // immediately unlinks its directory entry so no sibling process (including a
 // same-UID converter subprocess with non-zero RLIMIT_FSIZE) can open or
-// overwrite the spool by path. The open file descriptor remains usable for
+// overwrite the file by path. The open file descriptor remains usable for
 // both writes and seek-and-read until closed.
-func openUnlinkedSpoolFile(dir, pattern string) (*os.File, string, error) {
+func OpenUnlinkedSpoolFile(dir, pattern string) (*os.File, string, error) {
 	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return nil, "", err
