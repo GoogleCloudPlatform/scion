@@ -543,6 +543,26 @@ jobs:
       - name: Check Conversation Upsert Guard
         run: ./hack/check-conversation-upsert-guard.sh
 
+      - name: Check Hub Store Embeds Guard
+        run: |
+          set +e
+          ./hack/check-hub-store-embeds.sh --self-test
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            set -e
+            echo "::error title=Hub store embeds NOT checked::check-hub-store-embeds --self-test failed (exit $rc) — the guard itself is broken or could not run, so nothing was analysed."
+            exit "$rc"
+          fi
+          ./hack/check-hub-store-embeds.sh
+          rc=$?
+          set -e
+          if [ "$rc" -eq 1 ]; then
+            echo "::error title=Hub store embeds::pkg/hub/*_test.go store.Store embeds do not match hack/hub-store-embeds-baseline.txt. For new test doubles, use hubstorefakes.HookStore (pkg/hub/internal/hubstorefakes); if embeds were removed, lower or delete the entry in hack/hub-store-embeds-baseline.txt. Details are in the step log."
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error title=Hub store embeds NOT checked::check-hub-store-embeds could not run (exit $rc) — nothing was analysed."
+          fi
+          exit "$rc"
+
       - name: Check Hub Store Reassignment Guard
         run: |
           set +e
