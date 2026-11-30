@@ -50,16 +50,18 @@ const (
 
 // Closed CandidateTrace.Reason values (test-events-and-simulate-design §3.1).
 const (
-	CandidateReasonTypes              = "types"
-	CandidateReasonElementFalse       = "element_false"
-	CandidateReasonUncertain          = "uncertain"
-	CandidateReasonFailed             = "failed"
-	CandidateReasonBudget             = "budget"
-	CandidateReasonPaused             = "paused"
-	CandidateReasonNotEvaluated       = "not_evaluated"
-	CandidateReasonSourceUnauthorized = "source_unauthorized"
-	CandidateReasonSourceMismatch     = "source_mismatch"
-	CandidateReasonCorruptActions     = "corrupt_actions"
+	CandidateReasonTypes                  = "types"
+	CandidateReasonElementFalse           = "element_false"
+	CandidateReasonUncertain              = "uncertain"
+	CandidateReasonFailed                 = "failed"
+	CandidateReasonBudget                 = "budget"
+	CandidateReasonPaused                 = "paused"
+	CandidateReasonNotEvaluated           = "not_evaluated"
+	CandidateReasonSourceUnauthorized     = "source_unauthorized"
+	CandidateReasonSourceMismatch         = "source_mismatch"
+	CandidateReasonCorruptActions         = "corrupt_actions"
+	CandidateReasonAgentNotAllowed        = AuditReasonAgentNotAllowed
+	CandidateReasonInitiatorNotAuthorized = AuditReasonInitiatorNotAuthorized
 )
 
 // Closed CandidateSubjectTrace.Preview values.
@@ -653,7 +655,7 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 			hasSystemOne := HasSystemOneMatchRule(matchRules)
 			if hasSystemOne && IsAgentInitiatedTrigger(tr) {
 				cand.Outcome = CandidateOutcomeSkipped
-				cand.Reason = AuditReasonAgentNotAllowed
+				cand.Reason = CandidateReasonAgentNotAllowed
 				cand.RefusedByAuthority = true
 				cand.FireSubject = deriveFireSubject(baseEvent.Subject)
 				cand.SkipReason = ErrFireAgentSystemOneNotAllow
@@ -704,7 +706,7 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 				}
 				if refusal != "" {
 					cand.Outcome = CandidateOutcomeSkipped
-					cand.Reason = AuditReasonInitiatorNotAuthorized
+					cand.Reason = CandidateReasonInitiatorNotAuthorized
 					cand.RefusedByAuthority = true
 					cand.CountAsMatch = true
 					cand.FireSubject = deriveFireSubject(baseEvent.Subject)
