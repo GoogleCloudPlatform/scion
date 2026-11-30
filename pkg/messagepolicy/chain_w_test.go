@@ -29,7 +29,8 @@ import (
 // (SP1 §4): all four covered surfaces (Coverage().EnforcedSurfaces) are
 // admitted in both enforce and shadow modes (and empty mode defaults to
 // shadow), uncovered surfaces return ErrCodeSurfaceNotCovered, judgment steps
-// stay ErrCodeNotYetSupported, and recipient selector rules match legacy.
+// return ErrCodeUnsupportedDialect when System One is off, and recipient
+// selector rules match legacy.
 func TestChainAuthoringW_WidenedSurfaceAndModeMatrix(t *testing.T) {
 	ev := newTestChainEvaluator(t)
 	ctx := context.Background()
@@ -96,7 +97,7 @@ func TestChainAuthoringW_WidenedSurfaceAndModeMatrix(t *testing.T) {
 		})
 	}
 
-	// 3. Judgment step stays 400 not_yet_supported on all covered surfaces/modes.
+	// 3. Judgment step returns 400 unsupported_dialect on all covered surfaces/modes when System One is off.
 	for _, surface := range messagepolicy.Coverage().EnforcedSurfaces {
 		t.Run("judgment/"+surface, func(t *testing.T) {
 			_, err := ev.ValidateAuthoring(ctx, messagepolicy.AuthoringSpec{
