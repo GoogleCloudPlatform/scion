@@ -6345,11 +6345,11 @@
 
 ### Audit
 
-- **Event Type:** `systemone.evaluation`
-- **Context Fields:** project_id, actor_id, actor_kind
+- **Event Type:** `system_one.evaluate`
+- **Context Fields:** project_id, caller_id, caller_kind
 - **After Fields:** eval_id, instance_name, result_class, usage
 - **Atomic:** No
-- **Non-Atomic Justification:** Stateless outbound provider evaluation mutates no hub database state; content-free audit event and usage metrics are emitted after evaluation
+- **Non-Atomic Justification:** Stateless outbound provider evaluation mutates no hub database state; content-free structured audit event (event_type=system_one_evaluation, audit_action=system_one.evaluate) and usage metrics are emitted after evaluation
 
 ### External Effect Policy
 
@@ -6359,7 +6359,7 @@
 - **Retry:** single bounded evaluation within server.hub.system_one.max_eval_time
 - **Auth Before Emit:** Yes
 
-**Denial Codes:** `forbidden`
+**Denial Codes:** `forbidden`, `rate_limited`, `not_found`
 
 ### Tests
 
