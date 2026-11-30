@@ -702,6 +702,113 @@ func TestAsyncStartGate_CancelledRefreshClearsInFlight(t *testing.T) {
 	assert.Empty(t, rec.records, "nothing is logged")
 }
 
+// blockingGateLogHandler signals entered on its first Handle call and blocks
+// until release is closed.
+type blockingGateLogHandler struct {
+	enterOnce sync.Once
+	entered   chan struct{}
+	release   chan struct{}
+}
+
+func (h *blockingGateLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *blockingGateLogHandler) Handle(context.Context, slog.Record) error {
+	h.enterOnce.Do(func() { close(h.entered) })
+	<-h.release
+	return nil
+}
+func (h *blockingGateLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *blockingGateLogHandler) WithGroup(string) slog.Handler      { return h }
+
+// TestAsyncStartGate_StartDoesNotBlockOnSlowLogger pins ptone/scion#7422:
+// refreshAsyncStartGate releases g.mu before writing any log line, so a
+// concurrent start (asyncStartAllowed / allLiveHubsHaveAsyncStart) never
+// blocks behind a slow logger on any gate log path.
+func TestAsyncStartGate_StartDoesNotBlockOnSlowLogger(t *testing.T) {
+	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
+	f := api.HubInstanceFeatureAsyncStartV1
+	cases := []struct {
+		name        string
+		rows        []store.HubInstance
+		err         error
+		panicRead   bool
+		wantAllowed bool
+	}{
+		{
+			name:        "enabled change",
+			rows:        []store.HubInstance{hubRow(t, "a", now, time.Second, false, f)},
+			wantAllowed: true,
+		},
+		{
+			name:        "disabled change",
+			rows:        []store.HubInstance{hubRow(t, "old", now, time.Second, false)},
+			wantAllowed: false,
+		},
+		{
+			name:        "read error",
+			err:         errors.New("db down"),
+			wantAllowed: false,
+		},
+		{
+			name:        "refresh panic",
+			panicRead:   true,
+			wantAllowed: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeAsyncStartGateClock(t, now)
+			st := &hubInstanceListStore{now: now, rows: tc.rows, err: tc.err}
+			if tc.panicRead {
+				st.panicNext.Store(true)
+			}
+			h := &blockingGateLogHandler{
+				entered: make(chan struct{}),
+				release: make(chan struct{}),
+			}
+			var releaseOnce sync.Once
+			releaseLogger := func() { releaseOnce.Do(func() { close(h.release) }) }
+			t.Cleanup(releaseLogger)
+
+			srv := &Server{store: st, agentLifecycleLog: slog.New(h)}
+			setAsyncStartExperiment(t, srv, true)
+
+			refreshDone := make(chan struct{})
+			go func() {
+				defer close(refreshDone)
+				srv.asyncStartGateRefreshTick(context.Background())
+			}()
+
+			select {
+			case <-h.entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("refresh did not reach the logger")
+			}
+
+			startDone := make(chan bool, 1)
+			go func() { startDone <- srv.asyncStartAllowed() }()
+			select {
+			case got := <-startDone:
+				assert.Equal(t, tc.wantAllowed, got)
+			case <-time.After(5 * time.Second):
+				t.Fatal("asyncStartAllowed blocked while refresh was writing a log line")
+			}
+
+			select {
+			case <-refreshDone:
+				t.Fatal("refresh finished before logger was released")
+			default:
+			}
+
+			releaseLogger()
+			select {
+			case <-refreshDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("refresh did not finish after logger was released")
+			}
+		})
+	}
+}
+
 // TestAsyncStartAllowed_DefaultOn pins the default-on of
 // hub.async_agent_start (ptone/scion#7250): with no override (the registry
 // default), both experiment checks see it on. A start consults the registry
