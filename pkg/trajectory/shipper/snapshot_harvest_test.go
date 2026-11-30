@@ -607,7 +607,7 @@ func TestShipper_HarvestMode_RawCopyTar_RefusesHostileDBAndWAL(t *testing.T) {
 	})
 }
 
-func TestShipper_HarvestMode_RawCopyTar_CapsAndBrokerChunkSize(t *testing.T) {
+func TestShipper_HarvestMode_RawCopyTar_EnforcesRunCap(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
 	spec := testRawCopyHarvestSpec()
@@ -661,5 +661,80 @@ func TestShipper_HarvestMode_RawCopyTar_CapsAndBrokerChunkSize(t *testing.T) {
 	}
 	if len(up.shipped) != 0 || res.ArtifactErrors[dbRel] == nil {
 		t.Fatalf("expected run cap refusal, shipped=%d errs=%v", len(up.shipped), res.ArtifactErrors)
+	}
+}
+
+func TestShipper_HarvestMode_SkipHarvestSnapshots_ShipsJSONLOnly(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	spec := testRawCopyHarvestSpec()
+
+	dbRel := ".test/db/store.db"
+	logRel := ".test/logs/session.jsonl"
+	dbPath := filepath.Join(home, filepath.FromSlash(dbRel))
+	logPath := filepath.Join(home, filepath.FromSlash(logRel))
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	base, err := New(Config{HomeDir: home, RunID: "run-skip-snap", Spec: spec, Uploader: &rawCopyFakeUploader{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.Baseline(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write both an eligible changed snapshot DB and a tracked JSONL log.
+	if err := os.WriteFile(dbPath, []byte("live-db-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte("{\"msg\":\"jsonl-still-ships\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, ok, err := LoadState(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadState: ok=%v err=%v", ok, err)
+	}
+	st.Artifacts[dbRel] = &ArtifactState{
+		NativeRelativePath: dbRel,
+		ArtifactKind:       ArtifactKindSnapshot,
+	}
+	st.Artifacts[logRel] = &ArtifactState{
+		NativeRelativePath: logRel,
+		ArtifactKind:       ArtifactKindJSONLAppend,
+	}
+	if err := SaveState(home, st); err != nil {
+		t.Fatal(err)
+	}
+
+	up := &rawCopyFakeUploader{}
+	harvester, err := New(Config{
+		HomeDir:              home,
+		RunID:                "run-skip-snap",
+		Spec:                 spec,
+		HarvestMode:          true,
+		SkipHarvestSnapshots: true,
+		NoCreateStateDir:     true,
+		Uploader:             up,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := harvester.RunRound(ctx, RoundOptions{Final: true, Reason: "broker_harvest_pre_delete"})
+	if err != nil {
+		t.Fatalf("RunRound: %v", err)
+	}
+	if len(res.ArtifactErrors) != 0 {
+		t.Fatalf("unexpected artifact errors: %v", res.ArtifactErrors)
+	}
+	if len(up.shipped) != 1 {
+		t.Fatalf("expected exactly 1 shipped segment (JSONL only), got %d: %+v", len(up.shipped), up.shipped)
+	}
+	if up.shipped[0].NativeRelativePath != logRel || up.shipped[0].ArtifactKind != ArtifactKindJSONLAppend {
+		t.Fatalf("unexpected shipped segment: path=%q kind=%q", up.shipped[0].NativeRelativePath, up.shipped[0].ArtifactKind)
 	}
 }

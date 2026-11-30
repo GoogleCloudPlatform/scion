@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker/harvest"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -419,10 +420,37 @@ func (s *Server) runPreResetHarvest(
 	return &rep
 }
 
+// agentInfoLooksRunning reports whether a listed container entry appears to be
+// running or starting.
+func agentInfoLooksRunning(a api.AgentInfo) bool {
+	phase := strings.ToLower(strings.TrimSpace(a.Phase))
+	status := strings.ToLower(strings.TrimSpace(a.ContainerStatus))
+	return phase == "running" || phase == "starting" || phase == "cloning" ||
+		strings.HasPrefix(status, "up") || status == "running"
+}
+
+// harvestEntryMayBelongToProject mirrors agent.mayBeProjectsEntry's
+// refuse-when-in-doubt rule: skip only entries positively identified as
+// belonging to another project. Unlabelled or legacy entries with no project
+// identity still count as potentially ours so quiescence fails closed.
+func harvestEntryMayBelongToProject(a api.AgentInfo, projectID string) bool {
+	if projectID == "" {
+		return true
+	}
+	if labelProjectID := projectkeys.ProjectIDFromLabels(a.Labels); labelProjectID != "" {
+		return labelProjectID == projectID
+	}
+	if a.ProjectID != "" {
+		return a.ProjectID == projectID
+	}
+	return true
+}
+
 // isHarvestAgentRunning reports whether the target agent currently has a
 // running/starting container according to mgr.List. Fails closed (returns
-// true) when mgr is nil or List returns an error so pre_reset never raw-copies
-// a live SQLite database without confirming the container is stopped.
+// true) when mgr is nil, List returns an error, or a running container matches
+// by name/slug/ID without positively belonging to a different project (mirroring
+// Reprovision's refuse-when-in-doubt quiescence check).
 func isHarvestAgentRunning(ctx context.Context, mgr agent.Manager, slug, agentID, projectID string) bool {
 	if mgr == nil {
 		return true
@@ -431,16 +459,21 @@ func isHarvestAgentRunning(ctx context.Context, mgr agent.Manager, slug, agentID
 	if err != nil {
 		return true
 	}
+	matchesID := func(a api.AgentInfo, id string) bool {
+		if id == "" {
+			return false
+		}
+		return a.Name == id || strings.TrimPrefix(a.Name, "/") == id || strings.EqualFold(a.Name, id) ||
+			a.Slug == id || a.ID == id || a.ContainerID == id
+	}
 	for _, a := range agents {
-		matched := (slug != "" && matchesAgent(a, slug, projectID)) ||
-			(agentID != "" && matchesAgent(a, agentID, projectID))
-		if !matched {
+		if !matchesID(a, slug) && !matchesID(a, agentID) {
 			continue
 		}
-		phase := strings.ToLower(strings.TrimSpace(a.Phase))
-		status := strings.ToLower(strings.TrimSpace(a.ContainerStatus))
-		if phase == "running" || phase == "starting" || phase == "cloning" ||
-			strings.HasPrefix(status, "up") || status == "running" {
+		if !harvestEntryMayBelongToProject(a, projectID) {
+			continue
+		}
+		if agentInfoLooksRunning(a) {
 			return true
 		}
 	}

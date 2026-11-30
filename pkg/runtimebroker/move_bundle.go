@@ -255,10 +255,7 @@ func (s *Server) isMoveBundleAgentRunning(ctx context.Context, id, projectID str
 		if !matchesAgent(a, id, projectID) {
 			continue
 		}
-		phase := strings.ToLower(strings.TrimSpace(a.Phase))
-		status := strings.ToLower(strings.TrimSpace(a.ContainerStatus))
-		if phase == "running" || phase == "starting" || phase == "cloning" ||
-			strings.HasPrefix(status, "up") || status == "running" {
+		if agentInfoLooksRunning(a) {
 			return true, nil
 		}
 	}

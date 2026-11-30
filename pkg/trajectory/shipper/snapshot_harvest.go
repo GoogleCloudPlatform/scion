@@ -177,6 +177,9 @@ func (s *Shipper) shipHarvestSnapshotLocked(
 	if !tracked || entry == nil || entry.NeedsBaseline || entry.SnapshotGap != "" || entry.SnapshotInProgress != nil {
 		return false, nil
 	}
+	// Defense in depth: pre-baseline snapshots normally arrive with
+	// SnapshotGap or NeedsBaseline set; keep this guard so a baseline entry
+	// can never slip through if BackfillExisting is false.
 	if entry.Baseline && !st.BackfillExisting && !s.cfg.BackfillExisting {
 		return false, nil
 	}
