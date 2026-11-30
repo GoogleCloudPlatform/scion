@@ -75,6 +75,13 @@ const (
 	// retained in memory for joining onto transcript PLANNER_RESPONSE steps.
 	maxDBJoinEntriesPerSession = 8192
 
+	// maxSharedDedupeRoots bounds the cross-DB agydecode.DedupeState when a
+	// run has many conversation DBs so peak live heap stays within O(requests)
+	// memory slope bounds while preserving full union-find bridging and growth
+	// deltas for large (>4096-root) forks. Beyond this bound, kit.DedupeGuard
+	// still enforces run-wide dedupe_key uniqueness in ~32 B/request.
+	maxSharedDedupeRoots = 8192
+
 	// maxObsResultsPerStep caps observation results attached to one pending
 	// agent step before flushing so a burst cannot exceed the 1 MiB line cap.
 	maxObsResultsPerStep = 64
@@ -145,11 +152,19 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 
 	sorted := kit.SortFiles(in.Files)
 
-	// Classify files into DB snapshots vs JSONL transcripts, selecting ONLY
-	// the latest generation per .db NativeRelativePath (P6 §S2).
+	// Classify files into DB snapshots vs JSONL transcripts. For each .db
+	// NativeRelativePath, retain all generations sorted ascending so we can
+	// select the latest VALID generation (falling back to an earlier generation
+	// if the latest snapshot fails unpack or PRAGMA integrity_check while
+	// counting the corrupt generation as a parse error).
+	type dbPathGroup struct {
+		relPath string
+		convID  string
+		gens    []convert.File
+	}
 	var (
-		dbLatestIdx      = make(map[string]int) // relPath -> index in dbFiles
-		dbFiles          []classifiedFile
+		dbGroupIdx       = make(map[string]int) // relPath -> index in dbGroups
+		dbGroups         []dbPathGroup
 		transcripts      []classifiedFile
 		unsupportedFiles []classifiedFile
 		prefPathByID     = make(map[string]string) // convID -> preferred NativeRelativePath
@@ -160,13 +175,15 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		switch {
 		case kind == telemetrycontract.TrajectoryArtifactKindSnapshot || (kind == "" && isDBArtifact(f.NativeRelativePath)):
 			convID := convIDFromDBPath(f.NativeRelativePath)
-			cf := classifiedFile{file: f, isDB: true, convID: convID}
-			if idx, exists := dbLatestIdx[f.NativeRelativePath]; exists {
-				// sorted is ascending by Generation, so later entry has >= Generation.
-				dbFiles[idx] = cf
+			if idx, exists := dbGroupIdx[f.NativeRelativePath]; exists {
+				dbGroups[idx].gens = append(dbGroups[idx].gens, f)
 			} else {
-				dbLatestIdx[f.NativeRelativePath] = len(dbFiles)
-				dbFiles = append(dbFiles, cf)
+				dbGroupIdx[f.NativeRelativePath] = len(dbGroups)
+				dbGroups = append(dbGroups, dbPathGroup{
+					relPath: f.NativeRelativePath,
+					convID:  convID,
+					gens:    []convert.File{f},
+				})
 			}
 			if _, ok := prefPathByID[convID]; !ok {
 				prefPathByID[convID] = f.NativeRelativePath
@@ -195,32 +212,44 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		sess.RecordParseError(fmt.Sprintf("unsupported artifact kind %q for %s", cf.file.Kind, path.Base(cf.file.NativeRelativePath)))
 	}
 
-	// Phase 1: Decode all latest-generation SQLite DBs in deterministic sorted
-	// order with ONE shared agydecode.DedupeState across the entire run
-	// (forked-DB deduplication, ptone/scion#9563). When a run has only one DB,
-	// DecodeFile's internal per-file DedupeState is sufficient without retaining
-	// DedupeState maps across files.
+	// Phase 1: Decode all SQLite DBs in deterministic sorted order with ONE
+	// shared agydecode.DedupeState across all DBs in the run (forked-DB
+	// deduplication, union-find bridging, and growth-delta max-merge,
+	// ptone/scion#9563). Never prune sharedDedupe per-DB so large (>4096-root)
+	// forks retain every root for cross-DB delta and bridging accuracy. When a
+	// run has only one DB path, DecodeFile's internal per-file DedupeState is
+	// sufficient without retaining DedupeState maps across files.
 	var sharedDedupe *agydecode.DedupeState
-	if len(dbFiles) > 1 {
+	if len(dbGroups) > 1 {
 		sharedDedupe = agydecode.NewDedupeState()
 	}
 	dbUsageBySession := make(map[string]map[int64][]dbStepUsage)
 
-	for _, cf := range dbFiles {
+	for _, grp := range dbGroups {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		relPath := prefPathByID[cf.convID]
-		sess := em.Sessions().Ensure(cf.convID, relPath, false, "", "")
+		relPath := prefPathByID[grp.convID]
+		sess := em.Sessions().Ensure(grp.convID, relPath, false, "", "")
 		var joinMap map[string]map[int64][]dbStepUsage
-		if hasTranscript[cf.convID] {
+		if hasTranscript[grp.convID] {
 			joinMap = dbUsageBySession
 		}
-		if err := c.processDBFile(ctx, em, sess, cf.file, in.HarnessVersion, in.WorkDir, sharedDedupe, joinMap); err != nil {
-			return err
+		// Try generations from highest (latest) to lowest until one passes
+		// unpack and PRAGMA integrity_check. Each corrupt/invalid generation
+		// records a counted parse error; older valid generations are never
+		// silently discarded by a torn latest snapshot.
+		for gi := len(grp.gens) - 1; gi >= 0; gi-- {
+			decoded, err := c.processDBFile(ctx, em, sess, grp.gens[gi], in.HarnessVersion, in.WorkDir, sharedDedupe, joinMap)
+			if err != nil {
+				return err
+			}
+			if decoded || strings.TrimSpace(in.WorkDir) == "" {
+				break
+			}
 		}
-		if sharedDedupe != nil {
-			sharedDedupe.Prune(agydecode.DefaultMaxDedupeRoots)
+		if sharedDedupe != nil && len(sharedDedupe.Emitted) > maxSharedDedupeRoots {
+			sharedDedupe.Prune(maxSharedDedupeRoots)
 		}
 	}
 	sharedDedupe = nil
@@ -267,10 +296,10 @@ func (c *Converter) processDBFile(
 	workDir string,
 	sharedDedupe *agydecode.DedupeState,
 	dbUsageBySession map[string]map[int64][]dbStepUsage,
-) error {
+) (bool, error) {
 	if file.Reader == nil {
 		sess.RecordParseError(fmt.Sprintf("db %s: nil reader", file.NativeRelativePath))
-		return nil
+		return false, nil
 	}
 
 	// Materialize snapshot (vacuum_into or raw_copy_tar) into a private 0700
@@ -279,19 +308,19 @@ func (c *Converter) processDBFile(
 	snap, err := materializeSnapshot(ctx, file.Reader, file.SnapshotMethod, file.Size, sess.SessionID, workDir, c.opts.MaxSnapshotBytes)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
+			return false, err
 		}
 		sess.RecordParseError(fmt.Sprintf("db %s: %v", path.Base(file.NativeRelativePath), err))
-		return nil
+		return false, nil
 	}
 	defer snap.Close()
 
 	if err := checkSQLiteIntegrity(ctx, snap.DBPath, snap.HasWAL); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
+			return false, err
 		}
 		sess.RecordParseError(fmt.Sprintf("db %s: %v", path.Base(file.NativeRelativePath), err))
-		return nil
+		return false, nil
 	}
 
 	res, err := agydecode.DecodeFile(ctx, snap.DBPath, agydecode.Options{
@@ -300,10 +329,10 @@ func (c *Converter) processDBFile(
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
+			return false, err
 		}
 		sess.RecordParseError(fmt.Sprintf("decode %s: %v", path.Base(file.NativeRelativePath), err))
-		return nil
+		return false, nil
 	}
 
 	for _, decErr := range res.Errors {
@@ -312,7 +341,7 @@ func (c *Converter) processDBFile(
 
 	for _, rec := range res.Records {
 		if err := ctx.Err(); err != nil {
-			return err
+			return true, err
 		}
 		if rec.Status == agydecode.StatusMalformed {
 			msg := rec.Error
@@ -367,12 +396,14 @@ func (c *Converter) processDBFile(
 		}
 
 		if err := em.EmitUsage(usageRec); err != nil {
-			return err
+			return true, err
 		}
 
-		// Record compact per-step usage for joining onto transcript steps
-		// (only when this conversation also has a transcript in the run).
-		if dbUsageBySession != nil {
+		// Record compact per-step usage for joining onto transcript steps.
+		// Only records originating from the steps table share the transcript's
+		// step_index coordinate space; gen_metadata.idx is a separate
+		// generation index and must not attach to a transcript step_index.
+		if dbUsageBySession != nil && rec.Source == agydecode.SourceSteps {
 			byIdx := dbUsageBySession[sess.SessionID]
 			if byIdx == nil {
 				byIdx = make(map[int64][]dbStepUsage)
@@ -393,7 +424,7 @@ func (c *Converter) processDBFile(
 			}
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func buildUsageDedupeKey(sessionID string, rec agydecode.Record) string {

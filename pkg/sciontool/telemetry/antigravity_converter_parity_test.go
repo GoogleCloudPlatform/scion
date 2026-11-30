@@ -17,28 +17,70 @@ package telemetry
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
-	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/agydecode"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/antigravity"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
+func encodeTestAgyUsageWithID12(u testAgyUsage, id12 string) []byte {
+	b := encodeTestAgyUsage(u)
+	if id12 != "" {
+		b = protowire.AppendTag(b, 12, protowire.BytesType)
+		b = protowire.AppendString(b, id12)
+	}
+	return b
+}
+
+func encodeTestGenMetaRawUsage(modelID uint64, modelName string, tsSecs uint64, usagePB []byte) []byte {
+	var d []byte
+	if modelID > 0 {
+		d = protowire.AppendTag(d, 3, protowire.VarintType)
+		d = protowire.AppendVarint(d, modelID)
+	}
+	if len(usagePB) > 0 {
+		d = protowire.AppendTag(d, 4, protowire.BytesType)
+		d = protowire.AppendBytes(d, usagePB)
+	}
+	if tsSecs > 0 {
+		var ts []byte
+		ts = protowire.AppendTag(ts, 1, protowire.VarintType)
+		ts = protowire.AppendVarint(ts, tsSecs)
+		var f9 []byte
+		f9 = protowire.AppendTag(f9, 4, protowire.BytesType)
+		f9 = protowire.AppendBytes(f9, ts)
+		d = protowire.AppendTag(d, 9, protowire.BytesType)
+		d = protowire.AppendBytes(d, f9)
+	}
+	if modelName != "" {
+		d = protowire.AppendTag(d, 19, protowire.BytesType)
+		d = protowire.AppendString(d, modelName)
+	}
+	var root []byte
+	root = protowire.AppendTag(root, 1, protowire.BytesType)
+	root = protowire.AppendBytes(root, d)
+	return root
+}
+
 // TestAntigravityConverter_Track1Track2Parity drives the same synthetic
-// Antigravity SQLite databases (including a forked-DB pair sharing protobuf
-// identities [11, 12, 7]) through both:
-//   - Track 1: agydecode.DecodeFile with shared DedupeState -> agyRecordToObservation
-//     (the exact AntigravitySQLiteTailer conversion path);
+// Antigravity SQLite databases (including a forked-DB pair with BOTH a
+// growth-delta shared call and an identity-key-bridged shared call) through:
+//   - Track 1: the real AntigravitySQLiteTailer.PollOnce -> agyRecordToObservation
+//     -> UsageAnalytics -> AnalyticsOutbox pipeline;
 //   - Track 2: pkg/trajectory/convert/antigravity.New().Convert;
 //
 // and asserts exact per-model token parity across input, output, cache_read,
 // cache_write, and reasoning, plus confirms RequestIDScope/RequestIDEvent stay
 // unset on the antigravity registry spec.
+//
+// Because the fork includes both a growth-delta call (100 -> 150) and a
+// key-bridged call ({id11, id12} vs {id12, id7}), this test FAILS if the
+// converter's cross-DB shared agydecode.DedupeState is disabled.
 func TestAntigravityConverter_Track1Track2Parity(t *testing.T) {
 	spec, ok := telemetrycontract.HarnessTrajectorySpecFor("antigravity")
 	if !ok {
@@ -51,96 +93,78 @@ func TestAntigravityConverter_Track1Track2Parity(t *testing.T) {
 		t.Fatalf("antigravity must not set RequestIDScope/RequestIDEvent, got %q/%q", spec.RequestIDScope, spec.RequestIDEvent)
 	}
 
-	dir := t.TempDir()
+	setTestAgyEnv(t)
+	home := t.TempDir()
+	outbox, err := OpenAnalyticsOutbox(HubAnalyticsOutboxDirFor(home))
+	if err != nil {
+		t.Fatalf("open outbox: %v", err)
+	}
+	analytics := NewUsageAnalytics(outbox, telemetrycontract.UsageSourceSQLiteNative)
+	seedEmptyAgyState(t, home)
+
+	tailer := NewAntigravitySQLiteTailer(AntigravitySQLiteConfig{
+		AgentHome:         home,
+		DisableWakeSocket: true,
+		Analytics:         analytics,
+		DetectVersion:     func(context.Context) (string, error) { return "1.5.18", nil },
+	})
+
+	// Baseline empty conversations dir before creating orig and fork DBs so
+	// baselining does not swallow them.
+	if err := tailer.PollOnce(context.Background()); err != nil {
+		t.Fatalf("baseline PollOnce: %v", err)
+	}
+
 	baseSec := uint64(time.Date(2026, 11, 26, 18, 0, 0, 0, time.UTC).Unix())
+	convDir := AgyConversationsDir(home)
 
-	writeDB := func(name string, rows []struct {
-		idx       int64
-		modelID   uint64
-		modelName string
-		tsSecs    uint64
-		usage     testAgyUsage
-	}) (string, []byte) {
-		dbPath := filepath.Join(dir, name)
-		db, err := sql.Open("sqlite", dbPath)
-		if err != nil {
-			t.Fatalf("open sqlite %s: %v", name, err)
-		}
-		db.SetMaxOpenConns(1)
-		if _, err := db.Exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);`); err != nil {
-			t.Fatalf("create schema: %v", err)
-		}
-		for _, r := range rows {
-			blob := encodeTestGenMeta(r.modelID, r.modelName, r.tsSecs, r.usage)
-			if _, err := db.Exec(`INSERT INTO gen_metadata (idx, data) VALUES (?, ?)`, r.idx, blob); err != nil {
-				t.Fatalf("insert gen_metadata: %v", err)
-			}
-		}
-		if err := db.Close(); err != nil {
-			t.Fatalf("close sqlite: %v", err)
-		}
-		raw, err := os.ReadFile(dbPath)
-		if err != nil {
-			t.Fatalf("read sqlite %s: %v", name, err)
-		}
-		return dbPath, raw
+	// 1. Original DB:
+	//    - growth call (id11="req-parity-grow", in=100, out=20)
+	//    - bridged call ({id11="req-b11", id12="req-b12"}, in=200, out=30, cacheRead=500)
+	origPath := filepath.Join(convDir, "conv-a-orig.db")
+	origDB := createTestAgyDB(t, origPath)
+	growOrig := encodeTestGenMeta(1466, "gemini-4-neon", baseSec, testAgyUsage{
+		modelID: 1466, input: 100, output: 20, reasoning: 5, id11: "req-parity-grow",
+	})
+	bridgeOrig := encodeTestGenMetaRawUsage(1466, "gemini-4-neon", baseSec+10, encodeTestAgyUsageWithID12(testAgyUsage{
+		modelID: 1466, input: 200, output: 30, cacheRead: 500, id11: "req-b11",
+	}, "req-b12"))
+	if _, err := origDB.Exec(`INSERT INTO gen_metadata(idx, data, size) VALUES (0, ?, ?), (1, ?, ?)`,
+		growOrig, len(growOrig), bridgeOrig, len(bridgeOrig)); err != nil {
+		t.Fatalf("insert orig rows: %v", err)
+	}
+	if err := origDB.Close(); err != nil {
+		t.Fatalf("close origDB: %v", err)
 	}
 
-	sharedRow := struct {
-		idx       int64
-		modelID   uint64
-		modelName string
-		tsSecs    uint64
-		usage     testAgyUsage
-	}{
-		idx: 0, modelID: 1466, modelName: "gemini-4-neon", tsSecs: baseSec,
-		usage: testAgyUsage{
-			modelID: 1466, input: 12000, output: 340, cacheRead: 8000, reasoning: 110,
-			id11: "req-parity-shared", id7: "req-parity-shared",
-		},
+	// 2. Forked DB:
+	//    - growth call grown to in=150, out=35, reasoning=12 (same id11)
+	//    - bridged call with {id12="req-b12", id7="req-b7"} (same counts, must merge!)
+	//    - fork-only call on claude-sonnet-4-5
+	forkPath := filepath.Join(convDir, "conv-b-fork.db")
+	forkDB := createTestAgyDB(t, forkPath)
+	growFork := encodeTestGenMeta(1466, "gemini-4-neon", baseSec+15, testAgyUsage{
+		modelID: 1466, input: 150, output: 35, reasoning: 12, id11: "req-parity-grow",
+	})
+	bridgeFork := encodeTestGenMetaRawUsage(1466, "gemini-4-neon", baseSec+20, encodeTestAgyUsageWithID12(testAgyUsage{
+		modelID: 1466, input: 200, output: 30, cacheRead: 500, id7: "req-b7",
+	}, "req-b12"))
+	forkOnly := encodeTestGenMeta(333, "claude-sonnet-4-5", baseSec+25, testAgyUsage{
+		modelID: 333, input: 800, output: 120, cacheRead: 400, cacheWrite: 2400, reasoning: 30,
+		id11: "req-parity-fork-only", id7: "req-parity-fork-only",
+	})
+	if _, err := forkDB.Exec(`INSERT INTO gen_metadata(idx, data, size) VALUES (0, ?, ?), (1, ?, ?), (2, ?, ?)`,
+		growFork, len(growFork), bridgeFork, len(bridgeFork), forkOnly, len(forkOnly)); err != nil {
+		t.Fatalf("insert fork rows: %v", err)
 	}
-	origOnlyRow := struct {
-		idx       int64
-		modelID   uint64
-		modelName string
-		tsSecs    uint64
-		usage     testAgyUsage
-	}{
-		idx: 1, modelID: 1466, modelName: "gemini-4-neon", tsSecs: baseSec + 10,
-		usage: testAgyUsage{
-			modelID: 1466, input: 1500, output: 190, cacheRead: 10000, reasoning: 40,
-			id11: "req-parity-orig-2", id7: "req-parity-orig-2",
-		},
-	}
-	forkOnlyRow := struct {
-		idx       int64
-		modelID   uint64
-		modelName string
-		tsSecs    uint64
-		usage     testAgyUsage
-	}{
-		idx: 1, modelID: 333, modelName: "claude-sonnet-4-5", tsSecs: baseSec + 25,
-		usage: testAgyUsage{
-			modelID: 333, input: 800, output: 120, cacheRead: 500, cacheWrite: 2400, reasoning: 30,
-			id11: "req-parity-fork-only", id7: "req-parity-fork-only",
-		},
+	if err := forkDB.Close(); err != nil {
+		t.Fatalf("close forkDB: %v", err)
 	}
 
-	origPath, origBytes := writeDB("conv-orig.db", []struct {
-		idx       int64
-		modelID   uint64
-		modelName string
-		tsSecs    uint64
-		usage     testAgyUsage
-	}{sharedRow, origOnlyRow})
-
-	forkPath, forkBytes := writeDB("conv-fork.db", []struct {
-		idx       int64
-		modelID   uint64
-		modelName string
-		tsSecs    uint64
-		usage     testAgyUsage
-	}{sharedRow, forkOnlyRow})
+	// Drive real Track 1 tailer over both DBs.
+	if err := tailer.PollOnce(context.Background()); err != nil {
+		t.Fatalf("PollOnce: %v", err)
+	}
 
 	type modelTotals struct {
 		Input      int64
@@ -148,7 +172,6 @@ func TestAntigravityConverter_Track1Track2Parity(t *testing.T) {
 		CacheRead  int64
 		CacheWrite int64
 		Reasoning  int64
-		Records    int
 	}
 	addPtr := func(dst *int64, p *int64) {
 		if p != nil {
@@ -156,41 +179,43 @@ func TestAntigravityConverter_Track1Track2Parity(t *testing.T) {
 		}
 	}
 
-	// Track 1: shared DedupeState across both DBs -> agyRecordToObservation.
-	t1Dedupe := agydecode.NewDedupeState()
 	t1ByModel := map[string]modelTotals{}
-	now := time.Date(2026, 11, 26, 19, 0, 0, 0, time.UTC)
-	for _, p := range []string{origPath, forkPath} {
-		res, err := agydecode.DecodeFile(context.Background(), p, agydecode.Options{
-			AgyVersion: "1.5.18",
-			Dedupe:     t1Dedupe,
-		})
-		if err != nil {
-			t.Fatalf("Track 1 DecodeFile(%s): %v", p, err)
+	events := drainOutboxEvents(t, outbox)
+	if len(events) == 0 {
+		t.Fatal("Track 1 tailer emitted 0 events")
+	}
+	for _, ev := range events {
+		if ev.UsageSource != telemetrycontract.UsageSourceSQLiteNative {
+			continue
 		}
-		for _, rec := range res.Records {
-			obs := agyRecordToObservation(rec, "1.5.18", now)
-			tot := t1ByModel[obs.Model]
-			addPtr(&tot.Input, obs.Input)
-			addPtr(&tot.Output, obs.Output)
-			addPtr(&tot.CacheRead, obs.CacheRead)
-			addPtr(&tot.CacheWrite, obs.CacheWrite)
-			addPtr(&tot.Reasoning, obs.Reasoning)
-			tot.Records++
-			t1ByModel[obs.Model] = tot
-		}
+		tot := t1ByModel[ev.Model]
+		addPtr(&tot.Input, ev.Input)
+		addPtr(&tot.Output, ev.Output)
+		addPtr(&tot.CacheRead, ev.CacheRead)
+		addPtr(&tot.CacheWrite, ev.CacheWrite)
+		addPtr(&tot.Reasoning, ev.Reasoning)
+		t1ByModel[ev.Model] = tot
 	}
 
-	// Track 2: antigravity.New().Convert on the exact same two DBs.
+	// Read exact on-disk bytes of both DBs for Track 2 conversion.
+	origBytes, err := os.ReadFile(origPath)
+	if err != nil {
+		t.Fatalf("read origPath: %v", err)
+	}
+	forkBytes, err := os.ReadFile(forkPath)
+	if err != nil {
+		t.Fatalf("read forkPath: %v", err)
+	}
+
 	t2ByModel := map[string]modelTotals{}
-	err := antigravity.New().Convert(context.Background(), convert.Input{
+	err = antigravity.New().Convert(context.Background(), convert.Input{
 		HarnessVersion: "1.5.18",
 		RunID:          "run-parity",
 		AgentID:        "agent-parity",
 		WorkDir:        t.TempDir(),
 		Files: []convert.File{
 			{
-				NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-orig.db",
+				NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-a-orig.db",
 				Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
 				SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 				Generation:         0,
@@ -198,7 +223,7 @@ func TestAntigravityConverter_Track1Track2Parity(t *testing.T) {
 				Reader:             bytes.NewReader(origBytes),
 			},
 			{
-				NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-fork.db",
+				NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-b-fork.db",
 				Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
 				SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
 				Generation:         0,
@@ -217,7 +242,6 @@ func TestAntigravityConverter_Track1Track2Parity(t *testing.T) {
 		addPtr(&tot.CacheRead, u.CacheRead)
 		addPtr(&tot.CacheWrite, u.CacheWrite)
 		addPtr(&tot.Reasoning, u.Reasoning)
-		tot.Records++
 		t2ByModel[u.Model] = tot
 		return nil
 	})
@@ -225,8 +249,18 @@ func TestAntigravityConverter_Track1Track2Parity(t *testing.T) {
 		t.Fatalf("Track 2 Convert: %v", err)
 	}
 
-	if len(t1ByModel) != 2 || len(t2ByModel) != 2 {
-		t.Fatalf("expected 2 models in both tracks; t1=%+v t2=%+v", t1ByModel, t2ByModel)
+	// Sanity-check exact expected totals so both tracks can't agree on a wrong number.
+	wantGemini := modelTotals{Input: 350, Output: 65, CacheRead: 500, Reasoning: 12}
+	wantClaude := modelTotals{Input: 800, Output: 120, CacheRead: 400, CacheWrite: 2400, Reasoning: 30}
+	if t1ByModel["gemini-4-neon"] != wantGemini {
+		t.Fatalf("Track 1 gemini-4-neon = %+v, want %+v", t1ByModel["gemini-4-neon"], wantGemini)
+	}
+	if t1ByModel["claude-sonnet-4-5"] != wantClaude {
+		t.Fatalf("Track 1 claude-sonnet-4-5 = %+v, want %+v", t1ByModel["claude-sonnet-4-5"], wantClaude)
+	}
+
+	if len(t1ByModel) != len(t2ByModel) {
+		t.Fatalf("model count mismatch: t1=%+v t2=%+v", t1ByModel, t2ByModel)
 	}
 	for model, want := range t1ByModel {
 		got, ok := t2ByModel[model]
@@ -234,7 +268,7 @@ func TestAntigravityConverter_Track1Track2Parity(t *testing.T) {
 			t.Fatalf("model %q missing from Track 2 totals", model)
 		}
 		if got != want {
-			t.Errorf("model %q parity mismatch:\n  Track 1: %+v\n  Track 2: %+v", model, want, got)
+			t.Errorf("model %q parity mismatch:\n  Track 1 (tailer): %+v\n  Track 2 (conv):   %+v", model, want, got)
 		}
 	}
 }

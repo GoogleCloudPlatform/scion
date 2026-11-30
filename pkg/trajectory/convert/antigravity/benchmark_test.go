@@ -176,9 +176,11 @@ func TestAntigravityConverter_MemorySlope(t *testing.T) {
 	workDir := t.TempDir()
 	res := kittest.CheckMemorySlope(t, antigravity.New(), func(targetBytes int64) convert.Input {
 		// Scale DB calls proportionally to targetBytes across realistic
-		// 500-call conversation DBs streamed from disk.
+		// 500-call conversation DBs streamed from disk (~13k calls at 25 MiB,
+		// ~52k calls at 100 MiB, measuring steady-state slope past the
+		// 8192-root sharedDedupe cap).
 		const callsPerDB = 500
-		totalCalls := int(targetBytes / 4096)
+		totalCalls := int(targetBytes / 2048)
 		numDBs := (totalCalls + callsPerDB - 1) / callsPerDB
 		if numDBs < 2 {
 			numDBs = 2
@@ -212,8 +214,9 @@ func TestAntigravityConverter_MemorySlope(t *testing.T) {
 			Files:          files,
 		}
 	}, kittest.MemorySlopeConfig{
-		SmallBytes: 25 << 20,
-		LargeBytes: 100 << 20,
+		SmallBytes:         25 << 20,
+		LargeBytes:         100 << 20,
+		SampleEveryRecords: 5000,
 	})
 	t.Logf("memory slope: small=%d KiB (%d usage, %d steps) large=%d KiB (%d usage, %d steps) slope=%.2f B/req projected_2GiB=%.1f MiB",
 		res.SmallHeapBytes/1024, res.SmallUsage, res.SmallSteps,

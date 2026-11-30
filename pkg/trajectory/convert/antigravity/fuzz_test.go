@@ -15,12 +15,15 @@
 package antigravity_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/antigravity"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/kit/kittest"
@@ -28,44 +31,78 @@ import (
 
 // FuzzAntigravityConverter exercises the Antigravity converter against
 // arbitrary and adversarial transcript JSONL, SQLite DB, and raw_copy_tar
-// streams, asserting all Track 2 L1 output invariants via
-// kittest.CheckFuzzInvariants:
-//   - no panic and no unexpected error;
-//   - every encoded JSONL line <= 1 MiB;
-//   - valid L1 usage_record, atif_step (ATIF-v1.8 JSON Schema), and session_meta;
-//   - unique dedupe_key across all files and generations;
-//   - monotonic step_id per session;
-//   - exactly one session_meta per session_id (<= 256 bytes);
-//   - byte-identical output under reversed input file order.
+// streams (seeded with valid SQLite DBs, valid raw_copy_tar archives with and
+// without WAL, crafted tars, and corrupt DBs), asserting all Track 2 L1 output
+// invariants via kittest.CheckFuzzInvariants.
 func FuzzAntigravityConverter(f *testing.F) {
-	if b, err := os.ReadFile(filepath.Join("testdata", "transcript_session.jsonl")); err == nil {
-		f.Add(b, []byte(nil), "1.5.18")
-	}
+	transcriptSeed, _ := os.ReadFile(filepath.Join("testdata", "transcript_session.jsonl"))
 
-	// Adversarial transcript seeds: invalid UTF-8, escapable control bytes,
-	// huge strings, loosely typed fields, non-terminal snapshot bursts,
-	// missing timestamps, and tool-call bursts.
-	f.Add([]byte(""), []byte(""), "")
-	f.Add([]byte("not-json\n{}\n[]\n123\n\"str\"\n"), []byte("not-sqlite"), "1.5.18")
+	// Synthesize valid SQLite DB, raw_copy_tar (no WAL), raw_copy_tar (with WAL),
+	// and crafted invalid tar seeds so fuzzing reaches the full SQLite, WAL
+	// replay, agydecode, and tar-unpack code paths.
+	validDB := standardJoinedDB(f)
+	validTarNoWAL := buildSyntheticRawCopyTar(f, validDB, nil)
+
+	baseSec := uint64(time.Date(2026, 11, 26, 16, 0, 0, 0, time.UTC).Unix())
+	walDBBytes, walBytes := buildSyntheticWALDBPair(f,
+		[]testStepRow{{
+			idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec,
+			primary: &testPBUsage{modelID: 1466, hasInput: true, input: 100, hasOutput: true, output: 10, id11: "req-fz-base"},
+		}},
+		[]testStepRow{{
+			idx: 2, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec + 5,
+			primary: &testPBUsage{modelID: 1466, hasInput: true, input: 200, hasOutput: true, output: 20, id11: "req-fz-wal"},
+		}},
+	)
+	validTarWithWAL := buildSyntheticRawCopyTar(f, walDBBytes, walBytes)
+
+	var craftedTarBuf bytes.Buffer
+	tw := tar.NewWriter(&craftedTarBuf)
+	_ = tw.WriteHeader(&tar.Header{
+		Typeflag: tar.TypeSymlink, Name: "db", Linkname: "/etc/passwd", Mode: 0o600, Format: tar.FormatUSTAR,
+	})
+	_ = tw.Close()
+	craftedTar := craftedTarBuf.Bytes()
+
+	// Valid DB & tar seeds across explicit and auto-sniffed snapshot methods.
+	f.Add(transcriptSeed, validDB, "1.5.18", uint8(1))         // vacuum_into
+	f.Add(transcriptSeed, validTarNoWAL, "1.5.18", uint8(2))   // raw_copy_tar (no WAL)
+	f.Add(transcriptSeed, validTarWithWAL, "1.5.18", uint8(2)) // raw_copy_tar (with WAL)
+	f.Add([]byte(nil), validDB, "", uint8(0))                  // auto-sniff + unknown version
+	f.Add([]byte(nil), craftedTar, "1.5.18", uint8(2))         // crafted symlink tar
+	f.Add([]byte(nil), validDB, "1.5.18", uint8(3))            // rejected raw_copy method
+
+	// Adversarial transcript & corrupt DB seeds.
+	f.Add([]byte(""), []byte(""), "", uint8(0))
+	f.Add([]byte("not-json\n{}\n[]\n123\n\"str\"\n"), []byte("not-sqlite"), "1.5.18", uint8(1))
 	f.Add([]byte(
 		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"2026-11-26T13:33:20Z","content":"hello \xff\xfe\x00"}`+"\n"+
 			`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"RUNNING","created_at":1795700001,"model":42,"thinking":"...","tool_calls":[{"name":"read","args":"not-an-object"}]}`+"\n"+
 			`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":1795700002000,"model":"gemini-4-neon","tool_calls":[{"name":"`+strings.Repeat("x", 400)+`","args":{"k":"`+strings.Repeat("\\u0000\\n", 100)+`"}}]}`+"\n"+
 			`{"step_index":2,"type":"GENERIC","source":"MODEL","status":"ERROR","created_at":"bad-ts","content":{"text":"boom"},"error":"failed","exit_code":1}`+"\n",
-	), []byte("SQLite format 3\x00corrupt-body"), "9.9.9")
+	), []byte("SQLite format 3\x00corrupt-body"), "9.9.9", uint8(4))
+
+	methods := []string{
+		"",
+		telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		telemetrycontract.TrajectorySnapshotMethodRawCopyTar,
+		telemetrycontract.TrajectorySnapshotMethodRawCopy,
+		"bogus_method",
+	}
 
 	conv := antigravity.NewWithOptions(antigravity.Options{
 		MaxSnapshotBytes: 2 << 20, // 2 MiB cap for fast fuzz iterations
 	})
 
-	f.Fuzz(func(t *testing.T, transcriptData []byte, dbData []byte, version string) {
+	f.Fuzz(func(t *testing.T, transcriptData []byte, dbData []byte, version string, methodIdx uint8) {
 		workDir := t.TempDir()
+		method := methods[int(methodIdx)%len(methods)]
 		makeInput := func() convert.Input {
 			var files []convert.File
 			if len(transcriptData) < 8 {
 				files = append(files, convert.File{
 					NativeRelativePath: ".gemini/antigravity-cli/brain/fuzz-conv/.system_generated/logs/transcript_full.jsonl",
-					Kind:               "jsonl_append",
+					Kind:               telemetrycontract.TrajectoryArtifactKindJSONLAppend,
 					Generation:         0,
 					Size:               int64(len(transcriptData)),
 					Reader:             bytes.NewReader(transcriptData),
@@ -75,14 +112,14 @@ func FuzzAntigravityConverter(f *testing.F) {
 				files = append(files,
 					convert.File{
 						NativeRelativePath: ".gemini/antigravity-cli/brain/fuzz-conv/.system_generated/logs/transcript_full.jsonl",
-						Kind:               "jsonl_append",
+						Kind:               telemetrycontract.TrajectoryArtifactKindJSONLAppend,
 						Generation:         0,
 						Size:               int64(mid),
 						Reader:             bytes.NewReader(transcriptData[:mid]),
 					},
 					convert.File{
 						NativeRelativePath: ".gemini/antigravity-cli/brain/fuzz-conv/.system_generated/logs/transcript_full.jsonl",
-						Kind:               "jsonl_append",
+						Kind:               telemetrycontract.TrajectoryArtifactKindJSONLAppend,
 						Generation:         1,
 						Size:               int64(len(transcriptData)),
 						Reader:             bytes.NewReader(transcriptData),
@@ -93,14 +130,16 @@ func FuzzAntigravityConverter(f *testing.F) {
 				files = append(files,
 					convert.File{
 						NativeRelativePath: ".gemini/antigravity-cli/conversations/fuzz-conv.db",
-						Kind:               "snapshot",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     method,
 						Generation:         0,
 						Size:               int64(len(dbData)),
 						Reader:             bytes.NewReader(dbData),
 					},
 					convert.File{
 						NativeRelativePath: ".gemini/antigravity-cli/conversations/fuzz-conv-fork.db",
-						Kind:               "snapshot",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     method,
 						Generation:         0,
 						Size:               int64(len(dbData)),
 						Reader:             bytes.NewReader(dbData),

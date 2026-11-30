@@ -1141,3 +1141,365 @@ func TestAntigravityConverter_RegisteredAndContextCancel(t *testing.T) {
 		t.Fatal("expected error on canceled context")
 	}
 }
+
+// TestAntigravityConverter_ForkedDBsGrowthDeltaAndBridging verifies cross-DB
+// shared agydecode.DedupeState behaviour that kit.DedupeGuard alone cannot
+// mask:
+//   - growth_delta: same id11 in orig (in=100) and fork (in=150) must sum to
+//     150 via agydecode's delta emission (without shared state, kit drops fork
+//     and total is 100);
+//   - identity_key_bridging: {id11, id12} in orig and {id12, id7} in fork must
+//     merge via union-find to 200 (without shared state, fork emits under id12
+//     and total doubles to 400);
+//   - large_fork_over_4096_roots: orig with 4200 calls at in=100 + fork where
+//     call-0 grows to in=150 must sum to 420050 (verifies no per-DB prune
+//     eviction drops the delta).
+func TestAntigravityConverter_ForkedDBsGrowthDeltaAndBridging(t *testing.T) {
+	baseSec := uint64(time.Date(2026, 11, 26, 14, 30, 0, 0, time.UTC).Unix())
+
+	t.Run("growth_delta", func(t *testing.T) {
+		origDB := buildSyntheticDBBytes(t, nil, []testStepRow{
+			{
+				idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec,
+				primary: &testPBUsage{
+					modelID: 1466, hasInput: true, input: 100, hasOutput: true, output: 20,
+					id11: "req-grow-1",
+				},
+			},
+		})
+		forkDB := buildSyntheticDBBytes(t, nil, []testStepRow{
+			{
+				idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec + 5,
+				primary: &testPBUsage{
+					modelID: 1466, hasInput: true, input: 150, hasOutput: true, output: 35,
+					id11: "req-grow-1",
+				},
+			},
+		})
+		workDir := t.TempDir()
+		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "1.5.18",
+				WorkDir:        workDir,
+				Files: []convert.File{
+					{
+						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-a-orig.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+						Size:               int64(len(origDB)),
+						Reader:             bytes.NewReader(origDB),
+					},
+					{
+						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-b-fork.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+						Size:               int64(len(forkDB)),
+						Reader:             bytes.NewReader(forkDB),
+					},
+				},
+			}
+		}, nil)
+
+		var totalIn, totalOut int64
+		for _, u := range res.Usage {
+			if u.Input != nil {
+				totalIn += *u.Input
+			}
+			if u.Output != nil {
+				totalOut += *u.Output
+			}
+		}
+		if totalIn != 150 || totalOut != 35 {
+			t.Fatalf("growth_delta totals = (in=%d, out=%d), want (150, 35)", totalIn, totalOut)
+		}
+	})
+
+	t.Run("identity_key_bridging", func(t *testing.T) {
+		origDB := buildSyntheticDBBytes(t, nil, []testStepRow{
+			{
+				idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec,
+				primary: &testPBUsage{
+					modelID: 1466, hasInput: true, input: 200, hasOutput: true, output: 30,
+					id11: "req-b11", id12: "req-b12",
+				},
+			},
+		})
+		forkDB := buildSyntheticDBBytes(t, nil, []testStepRow{
+			{
+				idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec + 5,
+				primary: &testPBUsage{
+					modelID: 1466, hasInput: true, input: 200, hasOutput: true, output: 30,
+					id12: "req-b12", id7: "req-b7",
+				},
+			},
+		})
+		workDir := t.TempDir()
+		res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+			return convert.Input{
+				HarnessVersion: "1.5.18",
+				WorkDir:        workDir,
+				Files: []convert.File{
+					{
+						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-a-orig.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+						Size:               int64(len(origDB)),
+						Reader:             bytes.NewReader(origDB),
+					},
+					{
+						NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-b-fork.db",
+						Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+						SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+						Size:               int64(len(forkDB)),
+						Reader:             bytes.NewReader(forkDB),
+					},
+				},
+			}
+		}, nil)
+
+		var totalIn, totalOut int64
+		for _, u := range res.Usage {
+			if u.Input != nil {
+				totalIn += *u.Input
+			}
+			if u.Output != nil {
+				totalOut += *u.Output
+			}
+		}
+		if len(res.Usage) != 1 || totalIn != 200 || totalOut != 30 {
+			t.Fatalf("identity_key_bridging got %d records (in=%d, out=%d), want 1 record (200, 30)", len(res.Usage), totalIn, totalOut)
+		}
+	})
+
+	t.Run("large_fork_over_4096_roots", func(t *testing.T) {
+		const nCalls = 4200
+		dir := t.TempDir()
+		origPath := filepath.Join(dir, "orig-4200.db")
+		db, err := sql.Open("sqlite", origPath)
+		if err != nil {
+			t.Fatalf("open sqlite: %v", err)
+		}
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);`); err != nil {
+			t.Fatalf("create schema: %v", err)
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatalf("begin tx: %v", err)
+		}
+		stmt, err := tx.Prepare(`INSERT INTO steps (idx, step_type, metadata) VALUES (?, 15, ?)`)
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		for i := 0; i < nCalls; i++ {
+			// Deterministic unique id11: "req-many-0000" .. "req-many-4199".
+			blob := encodeTestStepMeta(testStepRow{
+				idx: int64(i + 1), stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec + uint64(i),
+				primary: &testPBUsage{
+					modelID: 1466, hasInput: true, input: 100, hasOutput: true, output: 10,
+					id11: formatManyID(i),
+				},
+			})
+			if _, err := stmt.Exec(i+1, blob); err != nil {
+				t.Fatalf("insert step %d: %v", i, err)
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			t.Fatalf("close stmt: %v", err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		origBytes, err := os.ReadFile(origPath)
+		if err != nil {
+			t.Fatalf("read orig: %v", err)
+		}
+
+		// Fork DB carries call-0 grown from in=100 to in=150.
+		forkBytes := buildSyntheticDBBytes(t, nil, []testStepRow{
+			{
+				idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec + 5000,
+				primary: &testPBUsage{
+					modelID: 1466, hasInput: true, input: 150, hasOutput: true, output: 10,
+					id11: formatManyID(0),
+				},
+			},
+		})
+
+		var totalIn int64
+		err = antigravity.New().Convert(context.Background(), convert.Input{
+			HarnessVersion: "1.5.18",
+			WorkDir:        t.TempDir(),
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-a-4200.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					Size:               int64(len(origBytes)),
+					Reader:             bytes.NewReader(origBytes),
+				},
+				{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-b-fork.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					Size:               int64(len(forkBytes)),
+					Reader:             bytes.NewReader(forkBytes),
+				},
+			},
+		}, func(rec convert.Record) error {
+			if rec.Type == convert.RecordTypeUsage && rec.Usage != nil && rec.Usage.Input != nil {
+				totalIn += *rec.Usage.Input
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Convert failed: %v", err)
+		}
+		if totalIn != 420050 {
+			t.Fatalf("large_fork_over_4096_roots total input = %d, want 420050", totalIn)
+		}
+	})
+}
+
+func formatManyID(i int) string {
+	digits := [4]byte{
+		byte('0' + (i/1000)%10),
+		byte('0' + (i/100)%10),
+		byte('0' + (i/10)%10),
+		byte('0' + i%10),
+	}
+	return "req-many-" + string(digits[:])
+}
+
+// TestAntigravityConverter_GenMetadataOnlyDoesNotMisattachATIFStep verifies
+// that gen_metadata-only records (whose idx is a generation ordinal, not a
+// transcript step_index) still emit usage_records but never attach to an
+// unrelated transcript PLANNER_RESPONSE step.
+func TestAntigravityConverter_GenMetadataOnlyDoesNotMisattachATIFStep(t *testing.T) {
+	baseSec := uint64(time.Date(2026, 11, 26, 17, 30, 0, 0, time.UTC).Unix())
+
+	// gen_metadata idx=0 (req-a, in=1000) and idx=1 (req-b, in=7, gen_metadata-only);
+	// steps idx=1 (req-a, in=1000) and idx=4 (no usage).
+	dbBytes := buildSyntheticDBBytes(t,
+		[]testGenMetaRow{
+			{
+				idx: 0, modelID: 1466, modelName: "gemini-4-neon", tsSecs: baseSec,
+				primary: &testPBUsage{modelID: 1466, hasInput: true, input: 1000, hasOutput: true, output: 10, id11: "req-a"},
+			},
+			{
+				idx: 1, modelID: 1466, modelName: "gemini-4-neon", tsSecs: baseSec + 5,
+				primary: &testPBUsage{modelID: 1466, hasInput: true, input: 7, hasOutput: true, output: 2, id11: "req-b"},
+			},
+		},
+		[]testStepRow{
+			{
+				idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec,
+				primary: &testPBUsage{modelID: 1466, hasInput: true, input: 1000, hasOutput: true, output: 10, id11: "req-a"},
+			},
+			{idx: 4, stepType: 15},
+		},
+	)
+
+	transcript := strings.Join([]string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-11-26T17:30:00Z","model":"gemini-4-neon","content":"Step 1"}`,
+		`{"step_index":4,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-11-26T17:30:10Z","model":"gemini-4-neon","content":"Step 4"}`,
+	}, "\n") + "\n"
+
+	workDir := t.TempDir()
+	res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "1.5.18",
+			WorkDir:        workDir,
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-genonly.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					Size:               int64(len(dbBytes)),
+					Reader:             bytes.NewReader(dbBytes),
+				},
+				{
+					NativeRelativePath: ".gemini/antigravity-cli/brain/conv-genonly/.system_generated/logs/transcript_full.jsonl",
+					Kind:               telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+					Size:               int64(len(transcript)),
+					Reader:             strings.NewReader(transcript),
+				},
+			},
+		}
+	}, nil)
+
+	if len(res.Usage) != 2 {
+		t.Fatalf("usage count = %d, want 2 (req-a + req-b)", len(res.Usage))
+	}
+	if len(res.Steps) != 2 {
+		t.Fatalf("step count = %d, want 2", len(res.Steps))
+	}
+	if res.Steps[0].Metrics == nil || res.Steps[0].Metrics.PromptTokens == nil || *res.Steps[0].Metrics.PromptTokens != 1000 {
+		t.Fatalf("step 1 prompt_tokens = %+v, want 1000 (must not sum gen_metadata-only req-b)", res.Steps[0].Metrics)
+	}
+	if res.Steps[1].Metrics != nil {
+		t.Fatalf("step 4 metrics = %+v, want nil", res.Steps[1].Metrics)
+	}
+}
+
+// TestAntigravityConverter_CorruptLatestGenFallsBackToEarlierValidGen verifies
+// that when the latest snapshot generation fails integrity_check, the converter
+// counts the corrupt generation in stats.parse_error and falls back to the
+// latest valid earlier generation rather than silently dropping usage.
+func TestAntigravityConverter_CorruptLatestGenFallsBackToEarlierValidGen(t *testing.T) {
+	baseSec := uint64(time.Date(2026, 11, 26, 15, 30, 0, 0, time.UTC).Unix())
+
+	gen0Valid := buildSyntheticDBBytes(t, nil, []testStepRow{
+		{
+			idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec,
+			primary: &testPBUsage{
+				modelID: 1466, hasInput: true, input: 420, hasOutput: true, output: 42,
+				id11: "req-gen0-valid",
+			},
+		},
+	})
+	gen1Corrupt := append([]byte(nil), gen0Valid...)
+	for i := 4096; i < len(gen1Corrupt); i++ {
+		gen1Corrupt[i] ^= 0xFF
+	}
+
+	workDir := t.TempDir()
+	res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+		return convert.Input{
+			HarnessVersion: "1.5.18",
+			WorkDir:        workDir,
+			Files: []convert.File{
+				{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-fallback.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					Generation:         0,
+					Size:               int64(len(gen0Valid)),
+					Reader:             bytes.NewReader(gen0Valid),
+				},
+				{
+					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-fallback.db",
+					Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+					SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+					Generation:         1,
+					Size:               int64(len(gen1Corrupt)),
+					Reader:             bytes.NewReader(gen1Corrupt),
+				},
+			},
+		}
+	}, nil)
+
+	if len(res.Usage) != 1 || res.Usage[0].Input == nil || *res.Usage[0].Input != 420 {
+		t.Fatalf("expected 1 usage record with input=420 from gen 0 fallback, got %+v", res.Usage)
+	}
+	if len(res.Metas) != 1 {
+		t.Fatalf("expected 1 session_meta, got %d", len(res.Metas))
+	}
+	pe, ok := res.Metas[0].Stats["parse_error"].(map[string]any)
+	if !ok || pe["count"] == nil {
+		t.Fatalf("expected corrupt gen 1 counted in stats.parse_error, got %+v", res.Metas[0].Stats)
+	}
+}
