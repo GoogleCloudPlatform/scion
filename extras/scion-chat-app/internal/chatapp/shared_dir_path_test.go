@@ -245,7 +245,7 @@ func sendOversizeTestCards(t *testing.T) *fakeMessenger {
 	relay := NewNotificationRelay(nil, fm, slog.New(slog.DiscardHandler))
 	links := []state.SpaceLink{{SpaceID: "spaces/AAA", ProjectID: sharedDirTestProjectID, Platform: "googlechat"}}
 	relay.sendOversizeErrorCards(context.Background(), []string{"/scion-volumes/scratchpad/big.bin"},
-		"my-project", sharedDirTestProjectID, "googlechat", links)
+		"my-project", sharedDirTestProjectID, "googlechat", "", "", "", links)
 	return fm
 }
 

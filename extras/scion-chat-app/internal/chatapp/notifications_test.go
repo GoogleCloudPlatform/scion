@@ -1122,3 +1122,123 @@ func TestHandleUserMessage_ThreadConversationRelayed(t *testing.T) {
 		})
 	}
 }
+
+// TestHandleUserMessage_OversizeAttachmentFollowsThreadTarget verifies that
+// oversize-attachment error cards follow the same space and thread targeting
+// as the message they belong to: in a two-space project, a thread-bound message
+// posts its error card only to the mapped space and thread, and an unlinked
+// thread space emits no error card to unrelated linked spaces.
+func TestHandleUserMessage_OversizeAttachmentFollowsThreadTarget(t *testing.T) {
+	home := useLocalSharedDirs(t)
+	writeTestFile(t, filepath.Join(localSharedDir(home, "scratchpad"), "huge.bin"), MaxAttachmentSize+1)
+
+	store := newTestStore(t)
+	for _, spaceID := range []string{"spaces/AAQAx", "spaces/BBQBz"} {
+		if err := store.SetSpaceLink(&state.SpaceLink{
+			SpaceID:     spaceID,
+			Platform:    "googlechat",
+			ProjectID:   sharedDirTestProjectID,
+			ProjectSlug: "my-project",
+			LinkedBy:    "test",
+		}); err != nil {
+			t.Fatalf("setting space link %s: %v", spaceID, err)
+		}
+	}
+
+	t.Run("mapped thread space receives error card in same space and thread only", func(t *testing.T) {
+		fm := &fakeMessenger{}
+		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		relay := NewNotificationRelay(store, fm, log)
+		broker := NewBrokerServer(relay.HandleBrokerMessage, log)
+		if err := broker.Configure(map[string]string{"plugin_name": "googlechat"}); err != nil {
+			t.Fatalf("Configure: %v", err)
+		}
+
+		msg := &messages.StructuredMessage{
+			Version:        messages.Version,
+			Sender:         "agent:coder",
+			Recipient:      "thread:spaces/AAQAx/threads/t-oversize",
+			RecipientID:    "",
+			Msg:            "Attached report.",
+			Type:           messages.TypeInstruction,
+			Attachments:    []string{"/scion-volumes/scratchpad/huge.bin"},
+			ConversationID: "conv-oversize-1",
+			Conversation: &messages.Conversation{
+				Surface:     "gchat",
+				Kind:        "group",
+				ExternalRef: "spaces/AAQAx/threads/t-oversize",
+				ParentRef:   "spaces/AAQAx",
+			},
+		}
+
+		topic := "scion.project." + sharedDirTestProjectID + ".user.thread-oversize.messages"
+		if err := broker.Publish(context.Background(), topic, msg); err != nil {
+			t.Fatalf("Publish: %v", err)
+		}
+
+		// Expect 2 sends to spaces/AAQAx in thread t-oversize: the oversize error card and the message card.
+		if len(fm.messages) != 2 {
+			t.Fatalf("got %d sends, want 2 (oversize error card + message card); sends=%+v", len(fm.messages), fm.messages)
+		}
+		var sawErrorCard, sawAgentCard bool
+		for _, got := range fm.messages {
+			if got.SpaceID != "spaces/AAQAx" {
+				t.Errorf("SpaceID = %q, want %q (must not leak to other linked spaces)", got.SpaceID, "spaces/AAQAx")
+			}
+			if got.ThreadID != "spaces/AAQAx/threads/t-oversize" {
+				t.Errorf("ThreadID = %q, want %q", got.ThreadID, "spaces/AAQAx/threads/t-oversize")
+			}
+			if got.Card == nil {
+				t.Fatal("expected Card")
+			}
+			if strings.Contains(got.Card.Header.Title, "Attachment Too Large") {
+				sawErrorCard = true
+			}
+			if got.Card.Header.Title == "\U0001F916 coder" {
+				sawAgentCard = true
+			}
+		}
+		if !sawErrorCard {
+			t.Error("expected oversize attachment error card in mapped space and thread")
+		}
+		if !sawAgentCard {
+			t.Error("expected agent message card in mapped space and thread")
+		}
+	})
+
+	t.Run("unlinked thread space emits no oversize error card to other linked spaces", func(t *testing.T) {
+		fm := &fakeMessenger{}
+		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		relay := NewNotificationRelay(store, fm, log)
+		broker := NewBrokerServer(relay.HandleBrokerMessage, log)
+		if err := broker.Configure(map[string]string{"plugin_name": "googlechat"}); err != nil {
+			t.Fatalf("Configure: %v", err)
+		}
+
+		msg := &messages.StructuredMessage{
+			Version:        messages.Version,
+			Sender:         "agent:coder",
+			Recipient:      "thread:spaces/UNLINKED/threads/t-oversize",
+			RecipientID:    "",
+			Msg:            "Attached report.",
+			Type:           messages.TypeInstruction,
+			Attachments:    []string{"/scion-volumes/scratchpad/huge.bin"},
+			ConversationID: "conv-oversize-unlinked",
+			Conversation: &messages.Conversation{
+				Surface:     "gchat",
+				Kind:        "group",
+				ExternalRef: "spaces/UNLINKED/threads/t-oversize",
+				ParentRef:   "spaces/UNLINKED",
+			},
+		}
+
+		topic := "scion.project." + sharedDirTestProjectID + ".user.thread-oversize-unlinked.messages"
+		if err := broker.Publish(context.Background(), topic, msg); err != nil {
+			t.Fatalf("Publish: %v", err)
+		}
+
+		if len(fm.messages) != 0 {
+			t.Fatalf("got %d sends for unlinked space, want 0; sends=%+v", len(fm.messages), fm.messages)
+		}
+	})
+}

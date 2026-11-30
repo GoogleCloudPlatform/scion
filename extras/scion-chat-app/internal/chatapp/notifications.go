@@ -341,24 +341,8 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 		recipientPlatformID = mapping.PlatformUserID
 	}
 
-	// Resolve outbound attachments from agent-side paths.
-	var attachments []Attachment
-	var projectSlug string
-	if len(msg.Attachments) > 0 {
-		for _, link := range links {
-			if link.ProjectID == projectID {
-				projectSlug = link.ProjectSlug
-				attachments = ResolveOutboundAttachments(n.log, msg.Attachments, link.ProjectSlug, link.ProjectID)
-				break
-			}
-		}
-
-		// Check for oversized files and send error cards.
-		if projectSlug != "" {
-			n.sendOversizeErrorCards(ctx, msg.Attachments, projectSlug, projectID, platform, links)
-		}
-	}
-
+	// Filter links to the spaces targeted by this message.
+	var targetLinks []state.SpaceLink
 	for _, link := range links {
 		if link.ProjectID != projectID {
 			continue
@@ -369,6 +353,25 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 		if targetSpaceID != "" && link.SpaceID != targetSpaceID {
 			continue
 		}
+		targetLinks = append(targetLinks, link)
+	}
+	if len(targetLinks) == 0 {
+		return nil
+	}
+
+	// Resolve outbound attachments from agent-side paths.
+	var attachments []Attachment
+	if len(msg.Attachments) > 0 {
+		projectSlug := targetLinks[0].ProjectSlug
+		attachments = ResolveOutboundAttachments(n.log, msg.Attachments, projectSlug, projectID)
+
+		// Check for oversized files and send error cards to the same target spaces and thread.
+		if projectSlug != "" {
+			n.sendOversizeErrorCards(ctx, msg.Attachments, projectSlug, projectID, platform, targetSpaceID, threadID, threadKey, targetLinks)
+		}
+	}
+
+	for _, link := range targetLinks {
 
 		card := Card{
 			Header: CardHeader{
@@ -712,8 +715,8 @@ func (n *NotificationRelay) resolveOutboundMentions(text string) string {
 }
 
 // sendOversizeErrorCards checks agent-side attachment paths for files exceeding
-// the size limit and sends error cards to the relevant spaces.
-func (n *NotificationRelay) sendOversizeErrorCards(ctx context.Context, attachPaths []string, projectSlug, projectID, platform string, links []state.SpaceLink) {
+// the size limit and sends error cards to the relevant spaces and thread.
+func (n *NotificationRelay) sendOversizeErrorCards(ctx context.Context, attachPaths []string, projectSlug, projectID, platform, targetSpaceID, threadID, threadKey string, links []state.SpaceLink) {
 	for _, agentPath := range attachPaths {
 		if agentPath == "" {
 			continue
@@ -734,10 +737,30 @@ func (n *NotificationRelay) sendOversizeErrorCards(ctx context.Context, attachPa
 		if fi.Size() > MaxAttachmentSize {
 			errCard := SizeLimitErrorCard(fi.Name(), fi.Size())
 			for _, link := range links {
-				if link.ProjectID != projectID || (platform != "" && link.Platform != platform) {
+				if link.ProjectID != projectID {
 					continue
 				}
-				if _, sendErr := n.messenger.SendCard(ctx, link.SpaceID, errCard); sendErr != nil {
+				if platform != "" && link.Platform != platform {
+					continue
+				}
+				if targetSpaceID != "" && link.SpaceID != targetSpaceID {
+					continue
+				}
+				req := SendMessageRequest{
+					SpaceID:   link.SpaceID,
+					ThreadID:  threadID,
+					ThreadKey: threadKey,
+					Card:      &errCard,
+				}
+				var sendErr error
+				if n.sendQueue != nil {
+					_, sendErr = n.sendQueue.Send(ctx, req)
+				} else if n.messenger != nil {
+					_, sendErr = n.messenger.SendMessage(ctx, req)
+				} else {
+					continue
+				}
+				if sendErr != nil {
 					n.log.Error("failed to send size limit error card",
 						"space_id", link.SpaceID, "error", sendErr)
 				}
