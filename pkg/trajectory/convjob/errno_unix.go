@@ -24,3 +24,7 @@ import (
 func isFileSizeLimitErr(err error) bool {
 	return errors.Is(err, syscall.EFBIG)
 }
+
+func isNoSpaceErr(err error) bool {
+	return errors.Is(err, syscall.ENOSPC)
+}

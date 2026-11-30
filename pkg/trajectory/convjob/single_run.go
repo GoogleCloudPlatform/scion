@@ -125,6 +125,13 @@ type SingleRunResult struct {
 // parent orchestrator, it uses that candidate directly; when stdin is empty, it
 // discovers the target run from storage.
 func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Reader) (*SingleRunResult, error) {
+	// Mark the single-run worker as a Linux child subreaper so any converter
+	// descendant that escapes the process group (e.g. via setsid) is reparented
+	// to this worker and killed/reaped before any output is built or uploaded.
+	if err := enableChildSubreaper(); err != nil {
+		return nil, err
+	}
+
 	key, err := ParseRunKey(runKeyStr)
 	if err != nil {
 		return nil, err
