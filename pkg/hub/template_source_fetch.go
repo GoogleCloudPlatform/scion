@@ -221,9 +221,22 @@ func (p *targetTemplatePersistence) Create(context.Context, *ResourceRecord, *co
 // created or updated.
 func (p *targetTemplatePersistence) PostFinalize(context.Context, *ResourceRecord, *collectedDir) {}
 
-// OnHashMatch does nothing for the same reason.
-func (p *targetTemplatePersistence) OnHashMatch(context.Context, *ResourceRecord, *collectedDir) (bool, error) {
-	return false, nil
+// OnHashMatch skips storage uploads when a reimport fetched identical content
+// (used for providers without Tree.TreeSHA) and advances SourceCommit if the
+// resolved commit changed.
+func (p *targetTemplatePersistence) OnHashMatch(ctx context.Context, rec *ResourceRecord, _ *collectedDir) (bool, error) {
+	if p.model == nil || rec.SourceCommit == "" || rec.SourceCommit == p.model.SourceCommit {
+		return false, nil
+	}
+	precond := store.TemplateContentPrecondition{
+		ContentHash: p.model.ContentHash,
+		Layout:      p.model.Layout,
+	}
+	p.model.SourceCommit = rec.SourceCommit
+	if err := p.s.store.UpdateTemplateContent(ctx, p.model, precond); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // targetTemplateStore returns a ResourceStore that writes only into the
@@ -698,38 +711,13 @@ func (s *Server) reimportTemplateSourceWithLimits(ctx context.Context, fetcher s
 		return nil, err
 	}
 
-	// For providers without a populated Tree.TreeSHA (e.g. GitLab), compare
-	// the collected content hash after fetch so unchanged folder content on a
-	// newer commit skips storage writes and only advances SourceCommit.
-	if tree.TreeSHA == "" && prevCommit != "" && tmpl.SourceURL == sourceURL && tmpl.ContentHash != "" {
-		rs := s.targetTemplateStore(tmpl.ID)
-		if cd, collectErr := rs.normalizeAndCollect(selected.path); collectErr == nil {
-			newHash := s.computeContentHash(toResourceFiles(cd.files))
-			_ = cd.root.Close()
-			if newHash == tmpl.ContentHash {
-				if res.CommitSHA != "" && res.CommitSHA != prevCommit {
-					precond := store.TemplateContentPrecondition{
-						ContentHash: tmpl.ContentHash,
-						Layout:      tmpl.Layout,
-					}
-					tmpl.SourceCommit = res.CommitSHA
-					if err := s.store.UpdateTemplateContent(ctx, tmpl, precond); err != nil {
-						return nil, err
-					}
-				}
-				emit(progress, ResourceImportEvent{Type: ImportEventDiscovered, Total: 1, Names: []string{tmpl.Name}})
-				emit(progress, ResourceImportEvent{Type: ImportEventStarted, Name: tmpl.Name})
-				emit(progress, ResourceImportEvent{Type: ImportEventCompleted, Name: tmpl.Name, Completed: 1, Total: 1})
-				emit(progress, ResourceImportEvent{Type: ImportEventDone, Imported: []string{tmpl.Name}})
-				return []string{tmpl.Name}, nil
-			}
-		}
-	}
-
 	// Report and write under the target's own name; the store resolves the
-	// record by tmpl.ID regardless of the folder name.
+	// record by tmpl.ID regardless of the folder name. For providers without a
+	// populated Tree.TreeSHA (e.g. GitLab), let ResourceStore's hash-match path
+	// skip blob uploads and only advance SourceCommit when content is unchanged.
 	selected.name = tmpl.Name
 	selected.sourceCommit = res.CommitSHA
+	kind.skipUploadOnHashMatch = tree.TreeSHA == "" && prevCommit != "" && tmpl.SourceURL == sourceURL && tmpl.ContentHash != ""
 	kind.newStore = func(string) (*ResourceStore, error) { return s.targetTemplateStore(tmpl.ID), nil }
 	return s.importResourceDirs(ctx, []resourceDir{selected}, nil, tmpl.Scope, tmpl.ScopeID, kind, progress), nil
 }
