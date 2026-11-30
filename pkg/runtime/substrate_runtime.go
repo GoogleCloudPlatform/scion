@@ -932,6 +932,7 @@ func (r *SubstrateRuntime) List(ctx context.Context, labelFilter map[string]stri
 		}
 
 		agents = append(agents, api.AgentInfo{
+			ID:          labels[api.LabelAgentID],
 			ContainerID: atespace + "/" + actorName,
 			// Name is the agent slug (labels["scion.name"]), matching every
 			// other runtime's convention (e.g. DockerRuntime.List) — not

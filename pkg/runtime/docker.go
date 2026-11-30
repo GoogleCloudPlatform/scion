@@ -306,6 +306,7 @@ func (r *DockerRuntime) List(ctx context.Context, labelFilter map[string]string)
 				agentName = d.Names
 			}
 			info := api.AgentInfo{
+				ID:              labels[api.LabelAgentID],
 				ContainerID:     d.ID,
 				RunID:           labels[api.LabelRunID],
 				Name:            agentName,
