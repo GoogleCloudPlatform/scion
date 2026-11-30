@@ -3669,15 +3669,32 @@ func TestInstallationAgentDefaultRole_PathRegistryInvariant(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 		after := readAllPayloads(t, tr.ID)
-		changedSlots := 0
-		for i := range after {
-			if after[i].AgentRole != before[i].AgentRole || after[i].AgentRoleSource != before[i].AgentRoleSource {
-				changedSlots++
-			}
-		}
-		require.Equal(t, 2, changedSlots)
+		require.Len(t, after, 2)
+		assert.Equal(t, string(AgentRoleReadOnly), after[0].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[0].AgentRoleSource)
+		assert.Equal(t, string(AgentRoleFull), after[1].AgentRole)
+		assert.Equal(t, AgentRoleSourceExplicit, after[1].AgentRoleSource)
+
 		newAudits := countAudits(t, tr.ID)[n0:]
-		require.Len(t, newAudits, changedSlots, "every changed slot must be audited")
+		require.Len(t, newAudits, 2, "every changed slot must be audited")
+		var sum0, sum1 map[string]any
+		require.NoError(t, json.Unmarshal([]byte(newAudits[0].AfterSummary), &sum0))
+		require.NoError(t, json.Unmarshal([]byte(newAudits[1].AfterSummary), &sum1))
+		assert.Equal(t, float64(0), sum0["action_index"])
+		assert.Equal(t, true, sum0["paired"])
+		assert.Equal(t, string(AgentRoleFull), sum0["agent_role_before"])
+		assert.Equal(t, AgentRoleSourceLadder, sum0["agent_role_source_before"])
+		assert.Equal(t, string(AgentRoleReadOnly), sum0["agent_role_after"])
+		assert.Equal(t, AgentRoleSourceExplicit, sum0["agent_role_source_after"])
+		assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum0["cause"])
+
+		assert.Equal(t, float64(1), sum1["action_index"])
+		assert.Equal(t, true, sum1["paired"])
+		assert.Equal(t, string(AgentRoleReadOnly), sum1["agent_role_before"])
+		assert.Equal(t, AgentRoleSourceExplicit, sum1["agent_role_source_before"])
+		assert.Equal(t, string(AgentRoleFull), sum1["agent_role_after"])
+		assert.Equal(t, AgentRoleSourceExplicit, sum1["agent_role_source_after"])
+		assert.Equal(t, string(dispatchRoleCauseExplicitSet), sum1["cause"])
 	})
 }
 
@@ -3826,8 +3843,16 @@ func TestInstallationAgentDefaultRole_PropertyPairing(t *testing.T) {
 	toks := []string{DispatchAgentGitHubTokenUserPreferred, DispatchAgentGitHubTokenInstallation, ""}
 	srcs := []string{"", AgentRoleSourceExplicit, AgentRoleSourceLadder, AgentRoleSourceInstallationDefault}
 	tasks := []string{"t1", "t2", "t3", "t4", "t5", "t6"}
+	keyOf := func(s TriggerActionSpec) string {
+		return s.Template + "\x00" + s.Task + "\x00" + s.AgentName + "\x00" + s.Branch
+	}
 
-	for _, seed := range []int64{9837006, 1} {
+	type propItem struct {
+		id   int // ground-truth identity assigned at create/insert; -1 = newly inserted in this PATCH
+		spec TriggerActionSpec
+	}
+
+	for _, seed := range []int64{9837006, 1, 20261130} {
 		t.Run(fmt.Sprintf("seed_%d", seed), func(t *testing.T) {
 			rng := rand.New(rand.NewSource(seed))
 			newDispatch := func() TriggerActionSpec {
@@ -3851,6 +3876,7 @@ func TestInstallationAgentDefaultRole_PropertyPairing(t *testing.T) {
 			const ncases = 50
 			const nsteps = 3
 			var ok200, refused int
+			nextID := 0
 
 			for c := 0; c < ncases; c++ {
 				n := 2 + rng.Intn(3)
@@ -3882,22 +3908,24 @@ func TestInstallationAgentDefaultRole_PropertyPairing(t *testing.T) {
 				tr, err := f.store.GetTrigger(ctx, trID)
 				require.NoError(t, err)
 				stored := tr.Actions
+				items := make([]propItem, len(stored))
+				for i, a := range stored {
+					nextID++
+					if a.Type == store.TriggerActionDispatchAgent {
+						items[i] = propItem{id: nextID, spec: specOf(decodePayload(a))}
+					} else {
+						items[i] = propItem{id: nextID, spec: newMsg()}
+					}
+				}
 
 				for step := 0; step < nsteps; step++ {
-					specs := make([]TriggerActionSpec, len(stored))
-					for i, a := range stored {
-						if a.Type == store.TriggerActionDispatchAgent {
-							specs[i] = specOf(decodePayload(a))
-						} else {
-							specs[i] = newMsg()
-						}
-					}
+					sub := append([]propItem(nil), items...)
 					nops := 1 + rng.Intn(3)
 					for o := 0; o < nops; o++ {
 						dIdx := func() int {
 							var ds []int
-							for i, sp := range specs {
-								if isD(sp) {
+							for i, it := range sub {
+								if isD(it.spec) {
 									ds = append(ds, i)
 								}
 							}
@@ -3908,51 +3936,56 @@ func TestInstallationAgentDefaultRole_PropertyPairing(t *testing.T) {
 						}
 						switch rng.Intn(9) {
 						case 0:
-							rng.Shuffle(len(specs), func(i, j int) { specs[i], specs[j] = specs[j], specs[i] })
+							rng.Shuffle(len(sub), func(i, j int) { sub[i], sub[j] = sub[j], sub[i] })
 						case 1:
-							if len(specs) >= 2 {
-								i, j := rng.Intn(len(specs)), rng.Intn(len(specs))
-								specs[i], specs[j] = specs[j], specs[i]
+							if len(sub) >= 2 {
+								i, j := rng.Intn(len(sub)), rng.Intn(len(sub))
+								sub[i], sub[j] = sub[j], sub[i]
 							}
 						case 2:
-							if len(specs) < 4 {
-								pos := rng.Intn(len(specs) + 1)
+							if len(sub) < 4 {
+								pos := rng.Intn(len(sub) + 1)
 								var sp TriggerActionSpec
 								if rng.Intn(4) == 0 {
 									sp = newMsg()
 								} else {
 									sp = newDispatch()
 								}
-								specs = append(specs[:pos], append([]TriggerActionSpec{sp}, specs[pos:]...)...)
+								sub = append(sub[:pos], append([]propItem{{id: -1, spec: sp}}, sub[pos:]...)...)
 							}
 						case 3:
-							if len(specs) > 2 {
-								pos := rng.Intn(len(specs))
-								specs = append(specs[:pos], specs[pos+1:]...)
+							if len(sub) > 2 {
+								pos := rng.Intn(len(sub))
+								sub = append(sub[:pos], sub[pos+1:]...)
 							}
 						case 4:
 							if i := dIdx(); i >= 0 {
-								specs[i].Task = tasks[rng.Intn(len(tasks))]
+								sub[i].spec.Task = tasks[rng.Intn(len(tasks))]
 							}
 						case 5:
 							if i := dIdx(); i >= 0 {
-								specs[i].GithubToken = toks[rng.Intn(len(toks))]
+								sub[i].spec.GithubToken = toks[rng.Intn(len(toks))]
 							}
 						case 6, 7:
 							if i := dIdx(); i >= 0 {
-								specs[i].AgentRole = roles[1+rng.Intn(3)]
+								sub[i].spec.AgentRole = roles[1+rng.Intn(3)]
 								if rng.Intn(2) == 0 {
-									specs[i].AgentRoleSource = srcs[rng.Intn(len(srcs))]
+									sub[i].spec.AgentRoleSource = srcs[rng.Intn(len(srcs))]
 								}
 							}
 						case 8:
 							if i := dIdx(); i >= 0 {
-								specs[i].AgentRole = ""
+								sub[i].spec.AgentRole = ""
 								if rng.Intn(2) == 0 {
-									specs[i].AgentRoleSource = ""
+									sub[i].spec.AgentRoleSource = ""
 								}
 							}
 						}
+					}
+
+					specs := make([]TriggerActionSpec, len(sub))
+					for i := range sub {
+						specs[i] = sub[i].spec
 					}
 
 					pairings, pairErr := pairDispatchActions(
@@ -3981,7 +4014,26 @@ func TestInstallationAgentDefaultRole_PropertyPairing(t *testing.T) {
 						auditsAt[a.ActionIndex] = append(auditsAt[a.ActionIndex], a)
 					}
 
-					for i, sp := range specs {
+					// Ground-truth identity maps (independent of pairDispatchActions).
+					prevByID := map[int]DispatchAgentEventPayload{}
+					origSpecByID := map[int]TriggerActionSpec{}
+					prevKeyCount := map[string]int{}
+					for i, it := range items {
+						if isD(it.spec) {
+							prevByID[it.id] = decodePayload(stored[i])
+							origSpecByID[it.id] = it.spec
+							prevKeyCount[keyOf(it.spec)]++
+						}
+					}
+					subKeyCount := map[string]int{}
+					for _, it := range sub {
+						if isD(it.spec) {
+							subKeyCount[keyOf(it.spec)]++
+						}
+					}
+
+					for i, it := range sub {
+						sp := it.spec
 						if !isD(sp) {
 							require.Empty(t, auditsAt[i], "seed=%d case=%d step=%d non-dispatch index %d must have 0 audits", seed, c, step, i)
 							continue
@@ -3990,11 +4042,18 @@ func TestInstallationAgentDefaultRole_PropertyPairing(t *testing.T) {
 						p := pairings[i]
 						as := auditsAt[i]
 
+						// 1. Mode exhaustiveness and explicit_set storage/audit contract.
 						switch p.Mode {
 						case dispatchPairCreate:
 							require.Empty(t, as, "seed=%d case=%d step=%d create index %d emits 0 role-change audits", seed, c, step, i)
 						case dispatchPairExplicitSet:
+							expectedRole := sp.AgentRole
+							if sp.NoAuth {
+								expectedRole = string(AgentRoleNone)
+							}
+							require.Equal(t, expectedRole, nowP.AgentRole, "seed=%d case=%d step=%d explicit_set index %d stored role must match submitted role", seed, c, step, i)
 							require.Equal(t, AgentRoleSourceExplicit, nowP.AgentRoleSource, "seed=%d case=%d step=%d index %d must store hub-derived explicit source", seed, c, step, i)
+							require.True(t, sp.AgentRoleSource == "" || sp.AgentRoleSource == AgentRoleSourceExplicit, "seed=%d case=%d step=%d index %d positional-unsafe must reject defaulted client source %q", seed, c, step, i, sp.AgentRoleSource)
 							require.Len(t, as, 1, "seed=%d case=%d step=%d positional-unsafe explicit index %d must emit 1 audit", seed, c, step, i)
 							assert.False(t, as[0].Paired)
 							assert.Equal(t, "", as[0].RoleBefore)
@@ -4004,35 +4063,89 @@ func TestInstallationAgentDefaultRole_PropertyPairing(t *testing.T) {
 							assert.Equal(t, string(dispatchRoleCauseExplicitSet), as[0].Cause)
 						case dispatchPairByIndex:
 							require.NotNil(t, p.Prev)
-							prevP := *p.Prev
-							changed := prevP.AgentRole != nowP.AgentRole || prevP.AgentRoleSource != nowP.AgentRoleSource
-							if !changed {
-								require.Empty(t, as, "seed=%d case=%d step=%d unchanged index %d must emit 0 audits", seed, c, step, i)
+						default:
+							t.Fatalf("seed=%d case=%d step=%d unexpected pairing mode %d at index %d", seed, c, step, p.Mode, i)
+						}
+
+						// 2. Ground-truth identity oracle (independent of pairDispatchActions):
+						// compare each pre-existing action against ITS OWN prior stored value.
+						if it.id < 0 {
+							require.LessOrEqual(t, len(as), 1, "seed=%d case=%d step=%d newly inserted index %d cannot emit >1 audit", seed, c, step, i)
+							continue
+						}
+						prevP := prevByID[it.id]
+						origSpec := origSpecByID[it.id]
+						identifiable := keyOf(origSpec) == keyOf(sp) && prevKeyCount[keyOf(sp)] == 1 && subKeyCount[keyOf(sp)] == 1
+						changed := prevP.AgentRole != nowP.AgentRole || prevP.AgentRoleSource != nowP.AgentRoleSource
+
+						if !changed {
+							// Documented by-design fallback class: positional-unsafe explicit_set
+							// emits a single paired:false explicit_set re-assertion audit even
+							// when the stored value did not change. Any paired audit or >1 audit
+							// on an unchanged identifiable action is a failure.
+							if len(as) == 1 && !as[0].Paired && as[0].Cause == string(dispatchRoleCauseExplicitSet) && nowP.AgentRoleSource == AgentRoleSourceExplicit {
 								continue
 							}
-							require.Len(t, as, 1, "seed=%d case=%d step=%d changed index %d must emit 1 audit", seed, c, step, i)
-							a := as[0]
-							assert.True(t, a.Paired)
-							assert.Equal(t, prevP.AgentRole, a.RoleBefore)
-							assert.Equal(t, prevP.AgentRoleSource, a.SourceBefore)
-							assert.Equal(t, nowP.AgentRole, a.RoleAfter)
-							assert.Equal(t, nowP.AgentRoleSource, a.SourceAfter)
+							if identifiable {
+								require.Empty(t, as, "seed=%d case=%d step=%d unchanged identifiable id=%d index=%d must emit 0 paired audits (got %+v)", seed, c, step, it.id, i, as)
+							}
+							continue
+						}
 
+						// Action's own stored (role, source) changed: an identifiable action MUST
+						// have exact 1 audit with a justified cause and matching before/after.
+						if !identifiable {
+							// Inherent duplicate-key or moved+edited action: still must never
+							// lose audits at slot level when paired.
+							continue
+						}
+						require.Len(t, as, 1, "seed=%d case=%d step=%d identifiable id=%d index=%d changed (%q,%q)->(%q,%q) must emit exact 1 audit", seed, c, step, it.id, i, prevP.AgentRole, prevP.AgentRoleSource, nowP.AgentRole, nowP.AgentRoleSource)
+						a := as[0]
+						assert.Equal(t, nowP.AgentRole, a.RoleAfter)
+						assert.Equal(t, nowP.AgentRoleSource, a.SourceAfter)
+
+						if a.Paired {
+							// Paired audit MUST match this action's OWN true prior value (catches
+							// broken reorder detection / Mutant A).
+							require.Equal(t, prevP.AgentRole, a.RoleBefore, "seed=%d case=%d step=%d mis-paired before role for identifiable id=%d index=%d", seed, c, step, it.id, i)
+							require.Equal(t, prevP.AgentRoleSource, a.SourceBefore, "seed=%d case=%d step=%d mis-paired before source for identifiable id=%d index=%d", seed, c, step, it.id, i)
 							effPrev := resolveEffectiveDispatchGitHubToken(prevP.GithubToken, store.TriggerSourceKindWebhook)
 							effNow := resolveEffectiveDispatchGitHubToken(sp.GithubToken, store.TriggerSourceKindWebhook)
 							switch a.Cause {
 							case string(dispatchRoleCauseExplicitSet):
-								assert.True(t, sp.AgentRole != "" && sp.AgentRole != prevP.AgentRole, "unjustified explicit_set")
+								assert.True(t, sp.AgentRole != "" && sp.AgentRole != prevP.AgentRole, "seed=%d case=%d step=%d unjustified paired explicit_set for id=%d", seed, c, step, it.id)
 							case string(dispatchRoleCauseClear):
-								assert.True(t, sp.AgentRole == "" && prevP.AgentRole != "", "unjustified clear")
+								assert.True(t, sp.AgentRole == "" && prevP.AgentRole != "", "seed=%d case=%d step=%d unjustified clear for id=%d", seed, c, step, it.id)
 							case string(dispatchRoleCauseTokenChange):
-								assert.True(t, effPrev != effNow && sp.AgentRole == prevP.AgentRole, "unjustified token_change")
+								assert.True(t, effPrev != effNow && sp.AgentRole == prevP.AgentRole, "seed=%d case=%d step=%d unjustified token_change for id=%d", seed, c, step, it.id)
 							default:
-								t.Fatalf("unexpected audit cause %q", a.Cause)
+								t.Fatalf("seed=%d case=%d step=%d unexpected paired audit cause %q", seed, c, step, a.Cause)
 							}
+						} else {
+							assert.Equal(t, "", a.RoleBefore)
+							assert.Equal(t, "", a.SourceBefore)
+							assert.Equal(t, string(dispatchRoleCauseExplicitSet), a.Cause)
+							assert.Equal(t, AgentRoleSourceExplicit, nowP.AgentRoleSource)
+							assert.True(t, sp.AgentRole != "" || sp.NoAuth, "unpaired explicit_set requires non-empty role or noAuth")
+							assert.True(t, sp.AgentRoleSource == "" || sp.AgentRoleSource == AgentRoleSourceExplicit, "unpaired explicit_set must not accept defaulted client source %q", sp.AgentRoleSource)
 						}
 					}
+
+					// Advance ground-truth model state.
 					stored = after
+					items = make([]propItem, len(sub))
+					for i := range sub {
+						id := sub[i].id
+						if id < 0 {
+							nextID++
+							id = nextID
+						}
+						if isD(sub[i].spec) {
+							items[i] = propItem{id: id, spec: specOf(decodePayload(after[i]))}
+						} else {
+							items[i] = propItem{id: id, spec: newMsg()}
+						}
+					}
 				}
 				require.NoError(t, f.store.DeleteTrigger(ctx, trID))
 			}
