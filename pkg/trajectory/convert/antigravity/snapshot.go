@@ -218,7 +218,8 @@ func unpackRawCopyTar(ctx context.Context, r io.Reader, dbPath string, maxBytes 
 		}
 
 		// Refuse non-regular entries (symlinks, hard links, dirs, FIFOs, etc.).
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+		// Go's tar.Reader normalizes legacy NUL ('\x00') typeflags to tar.TypeReg.
+		if hdr.Typeflag != tar.TypeReg {
 			return false, fmt.Errorf("refused non-regular tar member %q (type %q)", hdr.Name, hdr.Typeflag)
 		}
 
