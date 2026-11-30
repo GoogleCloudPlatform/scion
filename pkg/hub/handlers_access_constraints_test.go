@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -744,7 +745,12 @@ func TestB7_PreviewTokenCodes_SameStatusOnCommitPath(t *testing.T) {
 	fset := token.NewFileSet()
 	codes := map[string]string{}
 	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
+		base := filepath.Base(f)
+		// Skip test files and generated pkgmove alias shims (which re-export
+		// constants as selector expressions); the canonical string-literal
+		// declarations in the moved area package are still scanned via
+		// guardScanSubdirs.
+		if strings.HasSuffix(base, "_test.go") || strings.HasPrefix(base, "zz_alias_") {
 			continue
 		}
 		file, err := parser.ParseFile(fset, f, nil, parser.SkipObjectResolution)
@@ -773,6 +779,7 @@ func TestB7_PreviewTokenCodes_SameStatusOnCommitPath(t *testing.T) {
 		}
 	}
 	require.Contains(t, codes, "ErrCodePreviewConstraintMismatch", "the source scan must find the preview codes")
+	require.GreaterOrEqual(t, len(codes), 10, "the source scan must find all ErrCodePreview* constants")
 	for name, code := range codes {
 		got := governanceErrorStatus(code)
 		assert.Equal(t, tokenErrorStatus(code), got, "%s (%s)", name, code)
