@@ -626,3 +626,21 @@ describe('multi-word queries: a space matches a word separator', () => {
     expect(ranked[0].highlight).toEqual([{ start: 0, end: 11 }]);
   });
 });
+
+describe('rankCandidates: group tie-break order', () => {
+  it('breaks tier and recency ties in reading order: Threads, Agents, People, Documents', () => {
+    const candidates: PaletteCandidate[] = [
+      agentCandidate({ id: 'doc-1', group: 'documents', label: 'Same', activityMs: 500 }),
+      agentCandidate({ id: 'person-1', group: 'people', label: 'Same', activityMs: 500 }),
+      agentCandidate({ id: 'agent-1', group: 'agents', label: 'Same', activityMs: 500 }),
+      agentCandidate({ id: 'thread-1', group: 'threads', label: 'Same', activityMs: 500 }),
+    ];
+    const ranked = rankCandidates('same', candidates);
+    expect(ranked.map((r) => r.candidate.group)).toEqual([
+      'threads',
+      'agents',
+      'people',
+      'documents',
+    ]);
+  });
+});

@@ -97,19 +97,19 @@ export type PaletteTarget =
   | PaletteAgentTarget;
 
 /**
- * The four groups the full palette renders (Agents, Threads, People,
+ * The four groups the full palette renders (Threads, Agents, People,
  * Documents, in that reading order). This exact array is the single source
  * of truth for that reading/Tab order — the ranking comparator
- * (`palette-match.ts`) and the palette's own Tab/Shift+Tab cycling
- * (`quick-palette.ts`) both derive their group ordering from it so the two
- * can never independently drift apart.
+ * (`palette-match.ts`), rendered DOM/grid order, status summary, and
+ * Tab/Shift+Tab cycling (`quick-palette.ts`) all derive their group ordering
+ * from it so they can never independently drift apart.
  */
-export type PaletteGroup = 'agents' | 'threads' | 'people' | 'documents';
+export type PaletteGroup = 'threads' | 'agents' | 'people' | 'documents';
 
-/** Reading/Tab order for the four palette groups: Agents, Threads, People, Documents. */
+/** Reading/Tab order for the four palette groups: Threads, Agents, People, Documents. */
 export const PALETTE_GROUP_ORDER: readonly PaletteGroup[] = [
-  'agents',
   'threads',
+  'agents',
   'people',
   'documents',
 ];

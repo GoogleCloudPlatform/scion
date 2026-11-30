@@ -2502,6 +2502,57 @@ describe('a finger tap on a quick-switcher button holds the on-screen keyboard o
     await vi.waitFor(() => expect(page.v2PaletteOpen).toBe(true));
   });
 
+  it('a touch pointerdown before a WebKit compatibility click (pointerType "mouse", detail 1) counts as a tap', async () => {
+    stubNotTouchPrimary();
+    const page = createEligiblePage();
+    document.body.appendChild(page);
+    const button = await footerButton(page);
+    const focusedInTap = focusAtClickEnd(button);
+
+    // WebKit / iOS Safari dispatches pointerdown(touch) followed by a
+    // PointerEvent click with pointerType === 'mouse' and detail === 1.
+    button.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }));
+    button.dispatchEvent(
+      new PointerEvent('click', { pointerType: 'mouse', detail: 1, bubbles: true, composed: true })
+    );
+
+    expect(isTextInput(focusedInTap())).toBe(true);
+    await vi.waitFor(() => expect(page.v2PaletteOpen).toBe(true));
+  });
+
+  it('a touch pointerdown before a PointerEvent click with empty pointerType and detail > 0 counts as a tap', async () => {
+    stubNotTouchPrimary();
+    const page = createEligiblePage();
+    document.body.appendChild(page);
+    const button = await footerButton(page);
+    const focusedInTap = focusAtClickEnd(button);
+
+    button.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }));
+    button.dispatchEvent(
+      new PointerEvent('click', { pointerType: '', detail: 1, bubbles: true, composed: true })
+    );
+
+    expect(isTextInput(focusedInTap())).toBe(true);
+    await vi.waitFor(() => expect(page.v2PaletteOpen).toBe(true));
+  });
+
+  it('a keyboard PointerEvent click (empty pointerType, detail 0) after a touch pointerdown does not count as a tap', async () => {
+    stubNotTouchPrimary();
+    const page = createEligiblePage();
+    document.body.appendChild(page);
+    const button = await footerButton(page);
+    const focusedInTap = focusAtClickEnd(button);
+
+    button.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }));
+    button.dispatchEvent(
+      new PointerEvent('click', { pointerType: '', detail: 0, bubbles: true, composed: true })
+    );
+
+    expect(focusedInTap()).toBe(button);
+    expect(document.querySelector('input[data-palette-keyboard-proxy]')).toBeNull();
+    await vi.waitFor(() => expect(page.v2PaletteOpen).toBe(true));
+  });
+
   it('a touch pointerdown counts for one click only', async () => {
     stubNotTouchPrimary();
     const page = createEligiblePage();
@@ -2581,6 +2632,26 @@ describe('a finger tap on a quick-switcher button holds the on-screen keyboard o
     button.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }));
     button.dispatchEvent(
       new PointerEvent('click', { pointerType: 'mouse', bubbles: true, composed: true })
+    );
+
+    expect(focusedInTap()).toBe(button);
+    expect(document.querySelector('input[data-palette-keyboard-proxy]')).toBeNull();
+    await vi.waitFor(() => expect(page.v2PaletteOpen).toBe(true));
+  });
+
+  it('on a hybrid device, a real mouse click (pointerdown mouse + click mouse, detail 1) after a stray touch pointerdown is not a tap', async () => {
+    stubNotTouchPrimary();
+    const page = createEligiblePage();
+    document.body.appendChild(page);
+    const button = await footerButton(page);
+    const focusedInTap = focusAtClickEnd(button);
+
+    // Stray touch press followed by a real mouse click whose pointerdown
+    // overwrites _paletteFooterPointerType before click(detail: 1) fires.
+    button.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }));
+    button.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true }));
+    button.dispatchEvent(
+      new PointerEvent('click', { pointerType: 'mouse', detail: 1, bubbles: true, composed: true })
     );
 
     expect(focusedInTap()).toBe(button);

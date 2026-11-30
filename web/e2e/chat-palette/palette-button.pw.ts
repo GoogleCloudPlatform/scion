@@ -234,7 +234,7 @@ test('clicking the button opens the palette with the query input focused', async
   await expect(paletteInput(page)).toBeFocused();
   await expect(paletteInput(page)).toHaveAttribute(
     'placeholder',
-    'Search agents, threads, people, documents…'
+    'Search threads, agents, people, documents…'
   );
 });
 
@@ -252,7 +252,7 @@ test('typing straight after a button click becomes the query, even while the mod
   await expect(page.locator('scion-quick-palette .palette-option')).toHaveText([/Coder One/]);
 });
 
-test('at desktop width, the multi-group palette lays its groups out in two columns', async ({
+test('at desktop width, the multi-group palette lays its groups out in two columns (Threads, Agents / People, Documents)', async ({
   page,
 }) => {
   await gotoShell(page);
@@ -265,15 +265,59 @@ test('at desktop width, the multi-group palette lays its groups out in two colum
     const results = root.querySelector('.palette-results')!;
     const box = (group: string): DOMRect =>
       root.querySelector(`[data-palette-group="${group}"]`)!.getBoundingClientRect();
-    const agents = box('agents');
     const threads = box('threads');
+    const agents = box('agents');
+    const people = box('people');
+    const documents = box('documents');
     return {
       columns: getComputedStyle(results).gridTemplateColumns.split(' ').length,
-      sameRow: Math.abs(threads.top - agents.top) < 1,
-      threadsRightOfAgents: threads.left >= agents.right - 1,
+      topRowSameTop: Math.abs(threads.top - agents.top) < 1,
+      agentsRightOfThreads: agents.left >= threads.right - 1,
+      bottomRowSameTop: Math.abs(people.top - documents.top) < 1,
+      documentsRightOfPeople: documents.left >= people.right - 1,
+      peopleBelowThreads: people.top >= threads.bottom - 1,
     };
   });
-  expect(layout).toEqual({ columns: 2, sameRow: true, threadsRightOfAgents: true });
+  expect(layout).toEqual({
+    columns: 2,
+    topRowSameTop: true,
+    agentsRightOfThreads: true,
+    bottomRowSameTop: true,
+    documentsRightOfPeople: true,
+    peopleBelowThreads: true,
+  });
+});
+
+test('at mobile width, the multi-group palette stacks groups in order Threads, Agents, People, Documents', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoShell(page);
+  await paletteButton(page).click();
+  await expect(paletteDialog(page)).toBeVisible();
+
+  const layout = await page.locator('scion-quick-palette').evaluate((host) => {
+    const root = host.shadowRoot!;
+    const results = root.querySelector('.palette-results')!;
+    const box = (group: string): DOMRect =>
+      root.querySelector(`[data-palette-group="${group}"]`)!.getBoundingClientRect();
+    const threads = box('threads');
+    const agents = box('agents');
+    const people = box('people');
+    const documents = box('documents');
+    return {
+      columns: getComputedStyle(results).gridTemplateColumns.split(' ').length,
+      agentsBelowThreads: agents.top >= threads.bottom - 1,
+      peopleBelowAgents: people.top >= agents.bottom - 1,
+      documentsBelowPeople: documents.top >= people.bottom - 1,
+    };
+  });
+  expect(layout).toEqual({
+    columns: 1,
+    agentsBelowThreads: true,
+    peopleBelowAgents: true,
+    documentsBelowPeople: true,
+  });
 });
 
 test('Escape after a button-driven open returns focus to the button', async ({ page }) => {

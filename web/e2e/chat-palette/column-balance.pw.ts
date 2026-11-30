@@ -146,8 +146,8 @@ test('a long unbreakable document path keeps both columns the same width', async
   expect(Math.abs(agents.width - threads.width)).toBeLessThanOrEqual(TOLERANCE_PX);
   expect(Math.abs(people.width - documents.width)).toBeLessThanOrEqual(TOLERANCE_PX);
   expect(Math.abs(agents.width - documents.width)).toBeLessThanOrEqual(TOLERANCE_PX);
-  // Two columns side by side, not stacked.
-  expect(documents.left).toBeGreaterThan(agents.left + agents.width - TOLERANCE_PX);
+  // Two columns side by side, not stacked (People left, Documents right).
+  expect(documents.left).toBeGreaterThan(people.left + people.width - TOLERANCE_PX);
 
   expect(layout.overflowingRows).toEqual([]);
   expect(layout.results.scrollWidth).toBeLessThanOrEqual(layout.results.clientWidth + 1);

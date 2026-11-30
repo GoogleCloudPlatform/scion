@@ -18,7 +18,7 @@
  * Surface-neutral quick command palette component (Cmd/Ctrl-K and friends).
  *
  * Renders a labeled sl-dialog with a combobox query input and up to four
- * grouped result regions (Agents, Threads, People, Documents) — only the
+ * grouped result regions (Threads, Agents, People, Documents) — only the
  * groups a caller actually supplies via `groups` are rendered, so a host
  * that only ever populates `agents` gets a single-group palette for free —
  * one global keyboard model across every rendered group, and typed
@@ -27,7 +27,7 @@
  * `label`/`placeholder`) and reacts to its events.
  *
  * Shared by every host that needs a quick-jump palette (chat's full
- * Agents/Threads/People/Documents switcher today; an agents-only "Jump to
+ * Threads/Agents/People/Documents switcher today; an agents-only "Jump to
  * agent" palette in the terminal view) — do not fork or copy this
  * component for a new surface; configure it instead.
  */
@@ -58,16 +58,16 @@ const PALETTE_GROUP_VISIBLE_LIMIT = 10;
 
 /** Display heading for each group, in the same reading order as {@link PALETTE_GROUP_ORDER}. */
 const PALETTE_GROUP_LABELS: Record<PaletteGroup, string> = {
-  agents: 'Agents',
   threads: 'Threads',
+  agents: 'Agents',
   people: 'People',
   documents: 'Documents',
 };
 
-/** Singular/plural noun for the status region's match-count text (e.g. "1 matching agent" / "2 matching agents"). */
+/** Singular/plural noun for the status region's match-count text (e.g. "1 matching thread" / "2 matching threads"). */
 const PALETTE_GROUP_NOUN: Record<PaletteGroup, { singular: string; plural: string }> = {
-  agents: { singular: 'agent', plural: 'agents' },
   threads: { singular: 'thread', plural: 'threads' },
+  agents: { singular: 'agent', plural: 'agents' },
   people: { singular: 'person', plural: 'people' },
   documents: { singular: 'document', plural: 'documents' },
 };
@@ -194,9 +194,9 @@ export class ScionQuickPalette extends LitElement {
         max-height: 50vh;
         overflow-y: auto;
         padding-bottom: 0.5rem;
-        /* Two-column grid in reading order (Agents, Threads, People,
+        /* Two-column grid in reading order (Threads, Agents, People,
          * Documents) — the groups are rendered in that order as siblings, so
-         * a plain row-major grid places Agents/Threads on the first row and
+         * a plain row-major grid places Threads/Agents on the first row and
          * People/Documents on the second without extra markup. */
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -1127,8 +1127,7 @@ export class ScionQuickPalette extends LitElement {
           aria-owns=${this.paletteListboxOwnedIds()}
         ></div>
         <div class="palette-results ${singleGroup ? 'single-group' : ''}">
-          ${this.renderPaletteGroup('agents')} ${this.renderPaletteGroup('threads')}
-          ${this.renderPaletteGroup('people')} ${this.renderPaletteGroup('documents')}
+          ${PALETTE_GROUP_ORDER.map((group) => this.renderPaletteGroup(group))}
           ${this.paletteHasNoResultsAnywhere()
             ? html`<div
                 id="palette-empty-overall"
