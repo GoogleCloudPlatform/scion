@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -763,38 +764,45 @@ func runRealClaudeConverterPeakRSSTest(t *testing.T, cfg peakRSSTestConfig) {
 	} else if runOut.ChildPeakRSSBytes > cfg.maxChildRSS {
 		t.Errorf("single-run child peak RSS = %.1f MiB, exceeds %.1f MiB cap", float64(runOut.ChildPeakRSSBytes)/(1<<20), float64(cfg.maxChildRSS)/(1<<20))
 	}
-	if runOut.PeakRSSBytes > cfg.maxConvRSS {
+	if runOut.PeakRSSBytes <= 0 {
+		t.Errorf("expected converter PeakRSSBytes > 0 from real sandbox subprocess, got %d", runOut.PeakRSSBytes)
+	} else if runOut.PeakRSSBytes > cfg.maxConvRSS {
 		t.Errorf("converter subprocess peak RSS = %.1f MiB, exceeds %.1f MiB cap", float64(runOut.PeakRSSBytes)/(1<<20), float64(cfg.maxConvRSS)/(1<<20))
 	}
 }
 
 type hostileSessionIDsTestConfig struct {
-	hubID        string
-	numSessions  int
-	sessionIDLen int
-	segCap       int
-	maxParentRSS int64
-	maxChildRSS  int64
-	label        string
+	hubID             string
+	numSessions       int
+	sessionIDLen      int
+	segCap            int
+	maxSessionsPerRun int // 0 uses CLI default (DefaultMaxSessionsPerRun)
+	maxParentRSS      int64
+	maxChildRSS       int64
 }
 
 // TestRealClaudeConverter_HostileSessionIDsProcessIsolation is the default-run
 // fast variant of TestRealClaudeConverter_Hostile12kSessionIDsProcessIsolation.
-// It runs a smaller hostile batch (250 x 64 KiB sessionId, ~16 MiB raw) sorted
-// before a healthy run through the real `sciontool trajectory convert` CLI and
-// verifies parent memory stays bounded while the healthy run converts cleanly.
+// It runs a smaller hostile batch (2,000 x 64 KiB sessionId, ~125 MiB raw,
+// exceeding the 96 MiB parent RSS cap minus ~38 MiB baseline) with
+// --max-sessions-per-run=1000 sorted before a healthy run through the real
+// `sciontool trajectory convert` CLI and verifies:
+//   - parent peak RSS stays <= 96 MiB (proving the parent does not retain per-session state);
+//   - the hostile run either converts with 1,000 sessions degraded by the per-run cap
+//     or fails with parse_failed;
+//   - the healthy run sorted after the hostile run converts cleanly.
 func TestRealClaudeConverter_HostileSessionIDsProcessIsolation(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("AllowCurrentNonRoot requires non-root euid")
 	}
 	runHostileSessionIDsProcessIsolationTest(t, hostileSessionIDsTestConfig{
-		hubID:        "hub-sessbomb-small",
-		numSessions:  250,
-		sessionIDLen: 65_536,
-		segCap:       10 << 20,
-		maxParentRSS: 256 << 20,
-		maxChildRSS:  1 << 30,
-		label:        "250 x 64 KiB sessionId hostile batch",
+		hubID:             "hub-sessbomb-small",
+		numSessions:       2_000,
+		sessionIDLen:      65_536,
+		segCap:            15 << 20,
+		maxSessionsPerRun: 1_000,
+		maxParentRSS:      96 << 20,
+		maxChildRSS:       1 << 30,
 	})
 }
 
@@ -820,12 +828,13 @@ func TestRealClaudeConverter_Hostile12kSessionIDsProcessIsolation(t *testing.T) 
 		segCap:       15 << 20,
 		maxParentRSS: 256 << 20,
 		maxChildRSS:  1 << 30,
-		label:        "12k x 64 KiB sessionId hostile batch",
 	})
 }
 
 func runHostileSessionIDsProcessIsolationTest(t *testing.T, cfg hostileSessionIDsTestConfig) {
 	t.Helper()
+
+	label := fmt.Sprintf("%d x %d KiB sessionId hostile batch", cfg.numSessions, cfg.sessionIDLen>>10)
 
 	binDir := t.TempDir()
 	sciontoolBin := filepath.Join(binDir, "sciontool")
@@ -900,7 +909,7 @@ func runHostileSessionIDsProcessIsolationTest(t *testing.T, cfg hostileSessionID
 	}
 	flushSeg()
 	t.Logf("generated %s: %.1f MiB raw in %d segments (%s)",
-		cfg.label, float64(byteStart)/(1<<20), segSeq, time.Since(genStart).Round(time.Millisecond))
+		label, float64(byteStart)/(1<<20), segSeq, time.Since(genStart).Round(time.Millisecond))
 
 	// 2. Healthy run sorted AFTER the hostile run.
 	alphaBytes, err := os.ReadFile(filepath.Join("..", "convert", "claude", "testdata", "sess-alpha.jsonl"))
@@ -913,13 +922,17 @@ func runHostileSessionIDsProcessIsolationTest(t *testing.T, cfg hostileSessionID
 		generation: 0, byteStart: 0, raw: alphaBytes, committedAt: tCommit, v2: true,
 	})
 
-	cmd := exec.Command(
-		sciontoolBin, "trajectory", "convert",
-		"--storage", "file://"+filepath.Join(rootDir, cfg.hubID),
+	args := []string{
+		"trajectory", "convert",
+		"--storage", "file://" + filepath.Join(rootDir, cfg.hubID),
 		"--settle", "0s",
 		"--work-dir", t.TempDir(),
 		"--format", "json",
-	)
+	}
+	if cfg.maxSessionsPerRun > 0 {
+		args = append(args, "--max-sessions-per-run", strconv.Itoa(cfg.maxSessionsPerRun))
+	}
+	cmd := exec.Command(sciontoolBin, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -967,10 +980,16 @@ func runHostileSessionIDsProcessIsolationTest(t *testing.T, cfg hostileSessionID
 		byRun[r.RunID] = r
 	}
 
-	bombOut := byRun["run-0-sessbomb"]
-	healthyOut := byRun["run-1-healthy-after"]
+	bombOut, ok := byRun["run-0-sessbomb"]
+	if !ok {
+		t.Fatalf("missing run-0-sessbomb in summary: %+v", sum.Runs)
+	}
+	healthyOut, ok := byRun["run-1-healthy-after"]
+	if !ok {
+		t.Fatalf("missing run-1-healthy-after in summary: %+v", sum.Runs)
+	}
 	t.Logf("%s: wall=%s, parent_peak_rss=%.1f MiB, bomb_status=%s (child_peak_rss=%.1f MiB, conv_peak_rss=%.1f MiB, sessions=%d), healthy_status=%s",
-		cfg.label,
+		label,
 		wall.Round(time.Millisecond),
 		float64(parentPeakRSSBytes)/(1<<20),
 		bombOut.Status,
@@ -980,7 +999,48 @@ func runHostileSessionIDsProcessIsolationTest(t *testing.T, cfg hostileSessionID
 		healthyOut.Status,
 	)
 
-	// Parent orchestrator RSS must stay tiny (well under 256 MiB, vs 5,837 MiB before).
+	// Hostile run must either convert with session caps applied or fail with parse_failed.
+	switch bombOut.Status {
+	case RunStatusConverted:
+		if bombOut.SessionCount != cfg.numSessions {
+			t.Errorf("hostile run SessionCount = %d, want %d", bombOut.SessionCount, cfg.numSessions)
+		}
+		var marker l1.SessionIndex
+		if err := json.Unmarshal(readAllObject(t, loc, bombOut.MarkerPath), &marker); err != nil {
+			t.Fatalf("unmarshal hostile run marker: %v", err)
+		}
+		if len(marker.Sessions) != cfg.numSessions {
+			t.Errorf("hostile marker sessions = %d, want %d", len(marker.Sessions), cfg.numSessions)
+		}
+		effectiveCap := cfg.maxSessionsPerRun
+		if effectiveCap <= 0 {
+			effectiveCap = DefaultMaxSessionsPerRun
+		}
+		capErrSubstr := fmt.Sprintf("session count exceeds %d per-run cap", effectiveCap)
+		var cappedCount int
+		for _, s := range marker.Sessions {
+			if !strings.HasPrefix(s.SessionID, "h:") || len(s.SessionID) > MaxSessionIDBytes {
+				t.Errorf("expected hashed session_id <= %d B with h: prefix, got len=%d %q", MaxSessionIDBytes, len(s.SessionID), s.SessionID)
+				break
+			}
+			if s.ATIFObject == nil && strings.Contains(s.FirstError, capErrSubstr) {
+				cappedCount++
+			}
+		}
+		wantCapped := cfg.numSessions - effectiveCap
+		if wantCapped < 0 {
+			wantCapped = 0
+		}
+		if cappedCount != wantCapped {
+			t.Errorf("hostile run cap-degraded sessions = %d, want %d (cap=%d, total=%d)", cappedCount, wantCapped, effectiveCap, cfg.numSessions)
+		}
+	case RunStatusParseFailed:
+		// Acceptable per §F when the child exceeds its memory or time budget.
+	default:
+		t.Errorf("hostile run Status = %q, want %q or %q", bombOut.Status, RunStatusConverted, RunStatusParseFailed)
+	}
+
+	// Parent orchestrator RSS must stay bounded (vs 5,837 MiB before process isolation).
 	if parentPeakRSSBytes <= 0 || parentPeakRSSBytes > cfg.maxParentRSS {
 		t.Errorf("parent peak RSS = %.1f MiB, want (0, %.1f MiB]", float64(parentPeakRSSBytes)/(1<<20), float64(cfg.maxParentRSS)/(1<<20))
 	}
