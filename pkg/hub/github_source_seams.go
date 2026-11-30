@@ -295,89 +295,113 @@ func githubTargetFromStoredProject(project *store.Project) (source.Target, error
 	}, nil
 }
 
+// classifyGitHubCommentMintError maps GitHub installation token mint errors
+// into a terminal ActionFireResult. Returns handled=false for unclassified
+// errors so the caller logs and fails closed with "github comment failed".
+func classifyGitHubCommentMintError(err error) (source.ActionFireResult, bool) {
+	switch {
+	case errors.Is(err, ErrGitHubWriteNotPermitted):
+		return source.ActionFireResult{
+			Status: "refused",
+			Error:  "github write not permitted",
+		}, true
+	case errors.Is(err, ErrGitHubPermissionNotPermitted):
+		return source.ActionFireResult{
+			Status: "refused",
+			Error:  "github permission not permitted",
+		}, true
+	case errors.Is(err, errGitHubAssociationUnauthorized):
+		return source.ActionFireResult{
+			Status: "refused",
+			Error:  "github association not authorized",
+		}, true
+	default:
+		var mintErr *githubapp.TokenMintError
+		if errors.As(err, &mintErr) && mintErr.ErrorCode == githubapp.ErrCodePermissionDenied {
+			return source.ActionFireResult{
+				Status: "failed",
+				Error:  "github comment refused",
+			}, true
+		}
+		return source.ActionFireResult{}, false
+	}
+}
+
+// classifyGitHubCommentPostError classifies a GitHub comment post failure,
+// emits content-free warning logs, and degrades the project's GitHub App
+// status on ErrCommentRefused. If project is nil on refusal, it is loaded from
+// s.store using projectID.
+func (s *Server) classifyGitHubCommentPostError(
+	ctx context.Context,
+	project *store.Project,
+	projectID, fireID, repoFullName string,
+	number int,
+	err error,
+) source.ActionFireResult {
+	var commentErr *githubapp.CommentAPIError
+	upstream := ""
+	if errors.As(err, &commentErr) {
+		upstream = commentErr.UpstreamDetail()
+	}
+	switch {
+	case errors.Is(err, githubapp.ErrCommentRefused):
+		slog.WarnContext(ctx, "github.comment refused by GitHub",
+			"project_id", projectID,
+			"fire_id", fireID,
+			"repo", repoFullName,
+			"number", number,
+			"error", err,
+			"upstream", upstreamText(upstream))
+		if project == nil && s.store != nil && projectID != "" {
+			if p, pErr := s.store.GetProject(ctx, projectID); pErr == nil {
+				project = p
+			}
+		}
+		if project != nil {
+			s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateDegraded,
+				githubapp.ErrCodePermissionDenied, githubAppStatusMessage(githubapp.ErrCodePermissionDenied))
+		}
+		return source.ActionFireResult{
+			Status: "failed",
+			Error:  "github comment refused",
+		}
+	case errors.Is(err, githubapp.ErrRateLimited):
+		slog.WarnContext(ctx, "github.comment rate limited by GitHub",
+			"project_id", projectID,
+			"fire_id", fireID,
+			"repo", repoFullName,
+			"number", number,
+			"error", err)
+		return source.ActionFireResult{
+			Status: "failed",
+			Error:  "github rate limited",
+		}
+	default:
+		slog.WarnContext(ctx, "github.comment post failed",
+			"project_id", projectID,
+			"fire_id", fireID,
+			"repo", repoFullName,
+			"number", number,
+			"error", err,
+			"upstream", upstreamText(upstream))
+		return source.ActionFireResult{
+			Status: "failed",
+			Error:  "github comment failed",
+		}
+	}
+}
+
 // GitHubSourceCommentAction returns GitHub's source.ProviderAction for
 // github.comment, backed by Server's idempotent comment poster and error
 // classification/project-status hooks.
 func (s *Server) GitHubSourceCommentAction() source.ProviderAction {
 	return &triggithub.CommentAction{
 		Poster: githubSourceCommentPoster{srv: s},
-		ClassifyMintError: func(ctx context.Context, req source.ActionFireRequest, err error) (source.ActionFireResult, bool) {
-			switch {
-			case errors.Is(err, ErrGitHubWriteNotPermitted):
-				return source.ActionFireResult{
-					Status: "refused",
-					Error:  "github write not permitted",
-				}, true
-			case errors.Is(err, ErrGitHubPermissionNotPermitted):
-				return source.ActionFireResult{
-					Status: "refused",
-					Error:  "github permission not permitted",
-				}, true
-			case errors.Is(err, errGitHubAssociationUnauthorized):
-				return source.ActionFireResult{
-					Status: "refused",
-					Error:  "github association not authorized",
-				}, true
-			default:
-				var mintErr *githubapp.TokenMintError
-				if errors.As(err, &mintErr) && mintErr.ErrorCode == githubapp.ErrCodePermissionDenied {
-					return source.ActionFireResult{
-						Status: "failed",
-						Error:  "github comment refused",
-					}, true
-				}
-				return source.ActionFireResult{}, false
-			}
+		ClassifyMintError: func(_ context.Context, _ source.ActionFireRequest, err error) (source.ActionFireResult, bool) {
+			return classifyGitHubCommentMintError(err)
 		},
 		ClassifyPostError: func(ctx context.Context, req source.ActionFireRequest, target triggithub.CommentTarget, err error) (source.ActionFireResult, bool) {
-			var commentErr *githubapp.CommentAPIError
-			upstream := ""
-			if errors.As(err, &commentErr) {
-				upstream = commentErr.UpstreamDetail()
-			}
-			switch {
-			case errors.Is(err, githubapp.ErrCommentRefused):
-				slog.WarnContext(ctx, "github.comment refused by GitHub",
-					"project_id", req.Target.ProjectID,
-					"fire_id", req.FireID,
-					"repo", target.RepoFullName,
-					"number", target.Number,
-					"error", err,
-					"upstream", upstreamText(upstream))
-				if s.store != nil && req.Target.ProjectID != "" {
-					if project, pErr := s.store.GetProject(ctx, req.Target.ProjectID); pErr == nil && project != nil {
-						s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateDegraded,
-							githubapp.ErrCodePermissionDenied, githubAppStatusMessage(githubapp.ErrCodePermissionDenied))
-					}
-				}
-				return source.ActionFireResult{
-					Status: "failed",
-					Error:  "github comment refused",
-				}, true
-			case errors.Is(err, githubapp.ErrRateLimited):
-				slog.WarnContext(ctx, "github.comment rate limited by GitHub",
-					"project_id", req.Target.ProjectID,
-					"fire_id", req.FireID,
-					"repo", target.RepoFullName,
-					"number", target.Number,
-					"error", err)
-				return source.ActionFireResult{
-					Status: "failed",
-					Error:  "github rate limited",
-				}, true
-			default:
-				slog.WarnContext(ctx, "github.comment post failed",
-					"project_id", req.Target.ProjectID,
-					"fire_id", req.FireID,
-					"repo", target.RepoFullName,
-					"number", target.Number,
-					"error", err,
-					"upstream", upstreamText(upstream))
-				return source.ActionFireResult{
-					Status: "failed",
-					Error:  "github comment failed",
-				}, true
-			}
+			return s.classifyGitHubCommentPostError(ctx, nil, req.Target.ProjectID, req.FireID, target.RepoFullName, target.Number, err), true
 		},
 	}
 }

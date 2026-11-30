@@ -26,7 +26,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
@@ -50,11 +49,11 @@ const (
 	// dispatch_agent ackComment bodies (§7.1, §7.2).
 	TriggerTemplateSlotGitHubAckCommentBody = "github.ackComment.body"
 
-	githubCommentTargetEvent = "event"
+	githubCommentTargetEvent = githubtrigger.CommentTargetEvent
 
 	githubCommentAuditEventType = "trigger.fire.github_comment"
 
-	githubReviewCommentEventPrefix = "github.pull_request_review_comment."
+	githubReviewCommentEventPrefix = githubtrigger.ReviewCommentEventPrefix
 
 	unmatchedCommandRateWindow    = time.Minute
 	unmatchedCommandBucketIdleTTL = 10 * time.Minute
@@ -71,15 +70,15 @@ func init() {
 		{
 			Name:     TriggerTemplateSlotGitHubCommentBody,
 			Phase:    triggertemplate.PhasePre,
-			MaxBytes: githubapp.MaxCommentBodyBytes,
-			Accept:   acceptGitHubCommentUTF8NoNUL,
+			MaxBytes: githubtrigger.MaxCommentBodyBytes,
+			Accept:   githubtrigger.ValidateCommentBodyUTF8NoNUL,
 			Frame:    false,
 		},
 		{
 			Name:     TriggerTemplateSlotGitHubAckCommentBody,
 			Phase:    triggertemplate.PhasePost,
-			MaxBytes: githubapp.MaxCommentBodyBytes,
-			Accept:   acceptGitHubCommentUTF8NoNUL,
+			MaxBytes: githubtrigger.MaxCommentBodyBytes,
+			Accept:   githubtrigger.ValidateCommentBodyUTF8NoNUL,
 			Frame:    false,
 		},
 	}
@@ -90,24 +89,9 @@ func init() {
 	}
 }
 
-func acceptGitHubCommentUTF8NoNUL(rendered string) error {
-	if !utf8.ValidString(rendered) {
-		return errors.New("rendered comment body is not valid UTF-8")
-	}
-	if strings.IndexByte(rendered, 0) >= 0 {
-		return errors.New("rendered comment body must not contain NUL bytes")
-	}
-	return nil
-}
-
-// GitHubCommentActionPayload is the stored JSON payload for a github.comment
-// trigger action (§7.1).
-type GitHubCommentActionPayload struct {
-	Body          string   `json:"body"`
-	Target        string   `json:"target,omitempty"`
-	ReplyInThread bool     `json:"replyInThread,omitempty"`
-	UntrustedVars []string `json:"untrustedVars,omitempty"`
-}
+// GitHubCommentActionPayload is an alias for githubtrigger.CommentActionPayload,
+// the stored JSON payload for a github.comment trigger action (§7.1).
+type GitHubCommentActionPayload = githubtrigger.CommentActionPayload
 
 // newGitHubCommentFireAction constructs the generic providerFireAction adapter
 // wrapping GitHub's source.ProviderAction (githubtrigger.CommentAction).
@@ -319,86 +303,28 @@ func (s *Server) postGitHubTriggerComment(
 	}
 	token, _, err := s.MintGitHubAppTokenWithPermissions(ctx, project, commentPerms)
 	if err != nil {
-		switch {
-		case errors.Is(err, ErrGitHubWriteNotPermitted):
+		if res, handled := classifyGitHubCommentMintError(err); handled {
 			return nil, &hubfire.FireOutcome{
-				Status: hubfire.FireStatusRefused,
-				Error:  "github write not permitted",
+				Status: hubfire.FireStatus(res.Status),
+				Error:  res.Error,
 			}
-		case errors.Is(err, ErrGitHubPermissionNotPermitted):
-			return nil, &hubfire.FireOutcome{
-				Status: hubfire.FireStatusRefused,
-				Error:  "github permission not permitted",
-			}
-		case errors.Is(err, errGitHubAssociationUnauthorized):
-			return nil, &hubfire.FireOutcome{
-				Status: hubfire.FireStatusRefused,
-				Error:  "github association not authorized",
-			}
-		default:
-			var mintErr *githubapp.TokenMintError
-			if errors.As(err, &mintErr) && mintErr.ErrorCode == githubapp.ErrCodePermissionDenied {
-				return nil, &hubfire.FireOutcome{
-					Status: hubfire.FireStatusFailed,
-					Error:  "github comment refused",
-				}
-			}
-			slog.WarnContext(ctx, "github.comment installation token mint failed",
-				"project_id", project.ID,
-				"fire_id", opts.FireID,
-				"error", err)
-			return nil, &hubfire.FireOutcome{
-				Status: hubfire.FireStatusFailed,
-				Error:  "github comment failed",
-			}
+		}
+		slog.WarnContext(ctx, "github.comment installation token mint failed",
+			"project_id", project.ID,
+			"fire_id", opts.FireID,
+			"error", err)
+		return nil, &hubfire.FireOutcome{
+			Status: hubfire.FireStatusFailed,
+			Error:  "github comment failed",
 		}
 	}
 
 	comment, err := s.PostGitHubCommentIdempotent(ctx, token, opts)
 	if err != nil {
-		var commentErr *githubapp.CommentAPIError
-		upstream := ""
-		if errors.As(err, &commentErr) {
-			upstream = commentErr.UpstreamDetail()
-		}
-		switch {
-		case errors.Is(err, githubapp.ErrCommentRefused):
-			slog.WarnContext(ctx, "github.comment refused by GitHub",
-				"project_id", project.ID,
-				"fire_id", opts.FireID,
-				"repo", opts.Owner+"/"+opts.Repo,
-				"number", opts.IssueNumber,
-				"error", err,
-				"upstream", upstreamText(upstream))
-			s.updateProjectGitHubAppStatus(ctx, project, store.GitHubAppStateDegraded,
-				githubapp.ErrCodePermissionDenied, githubAppStatusMessage(githubapp.ErrCodePermissionDenied))
-			return nil, &hubfire.FireOutcome{
-				Status: hubfire.FireStatusFailed,
-				Error:  "github comment refused",
-			}
-		case errors.Is(err, githubapp.ErrRateLimited):
-			slog.WarnContext(ctx, "github.comment rate limited by GitHub",
-				"project_id", project.ID,
-				"fire_id", opts.FireID,
-				"repo", opts.Owner+"/"+opts.Repo,
-				"number", opts.IssueNumber,
-				"error", err)
-			return nil, &hubfire.FireOutcome{
-				Status: hubfire.FireStatusFailed,
-				Error:  "github rate limited",
-			}
-		default:
-			slog.WarnContext(ctx, "github.comment post failed",
-				"project_id", project.ID,
-				"fire_id", opts.FireID,
-				"repo", opts.Owner+"/"+opts.Repo,
-				"number", opts.IssueNumber,
-				"error", err,
-				"upstream", upstreamText(upstream))
-			return nil, &hubfire.FireOutcome{
-				Status: hubfire.FireStatusFailed,
-				Error:  "github comment failed",
-			}
+		res := s.classifyGitHubCommentPostError(ctx, project, project.ID, opts.FireID, opts.Owner+"/"+opts.Repo, opts.IssueNumber, err)
+		return nil, &hubfire.FireOutcome{
+			Status: hubfire.FireStatus(res.Status),
+			Error:  res.Error,
 		}
 	}
 	return comment, nil
@@ -671,14 +597,14 @@ func parseGitHubAckCommentPayload(ack *DispatchAgentAckComment) (*triggertemplat
 			message: "action.ackComment.body is required when ackComment is set",
 		}
 	}
-	if len(ack.Body) > githubapp.MaxCommentBodyBytes {
+	if len(ack.Body) > githubtrigger.MaxCommentBodyBytes {
 		return nil, &dispatchAgentValidationError{
 			status:  http.StatusBadRequest,
 			code:    ErrCodeValidationError,
-			message: fmt.Sprintf("action.ackComment.body exceeds %d-byte limit", githubapp.MaxCommentBodyBytes),
+			message: fmt.Sprintf("action.ackComment.body exceeds %d-byte limit", githubtrigger.MaxCommentBodyBytes),
 		}
 	}
-	if err := acceptGitHubCommentUTF8NoNUL(ack.Body); err != nil {
+	if err := githubtrigger.ValidateCommentBodyUTF8NoNUL(ack.Body); err != nil {
 		return nil, &dispatchAgentValidationError{
 			status:  http.StatusBadRequest,
 			code:    ErrCodeValidationError,
