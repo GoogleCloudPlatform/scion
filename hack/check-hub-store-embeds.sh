@@ -27,7 +27,8 @@
 # a struct that itself embeds `store.Store` synthesizes the same ~1,976 promoted
 # wrapper methods; hold a named `hook *hubstorefakes.HookStore` field instead).
 # It also enforces hard caps on the internal test-support packages:
-#   - pkg/hub/internal/hubtestutil:   0 store.Store embeds
+#   - pkg/hub/internal/hubtest:       0 store.Store / HookStore embeds
+#   - pkg/hub/internal/hubtestutil:   0 store.Store / HookStore embeds
 #   - pkg/hub/internal/hubstorefakes: <= 1 store.Store embed (HookStore only)
 #
 # LIMITATIONS: the check is textual and line-oriented. It matches standalone
@@ -68,8 +69,8 @@ trap 'rm -rf "$work"' EXIT
 embed_type='(store\.Store|\*?hubstorefakes\.HookStore|\*?proxyAuthStore)'
 pattern="(struct[[:space:]]*\{[[:space:]]*${embed_type}([[:space:];}]|\$)|^[[:space:]]*${embed_type}([[:space:]]*(//.*)?\$))"
 
-# Matches store.Store (or HookStore) embeds inside pkg/hub/internal/hubtestutil
-# and pkg/hub/internal/hubstorefakes.
+# Matches store.Store (or HookStore) embeds inside pkg/hub/internal/hubtest,
+# pkg/hub/internal/hubtestutil, and pkg/hub/internal/hubstorefakes.
 internal_embed_type='(store\.Store|\*?hubstorefakes\.HookStore|\*?HookStore)'
 internal_pattern="(struct[[:space:]]*\{[[:space:]]*${internal_embed_type}([[:space:];}]|\$)|^[[:space:]]*${internal_embed_type}([[:space:]]*(//.*)?\$))"
 
@@ -155,6 +156,14 @@ scan() {
   fi
 
   # Enforce hard caps on internal test-support packages when present.
+  if [[ -d "$root/pkg/hub/internal/hubtest" ]]; then
+    local hubtest_count
+    hubtest_count="$(count_dir_embeds "$root" "pkg/hub/internal/hubtest" "$internal_pattern")"
+    if [[ "$hubtest_count" -gt 0 ]]; then
+      echo "$name: pkg/hub/internal/hubtest must have 0 store.Store embeds (found ${hubtest_count})" >&2
+      rc=1
+    fi
+  fi
   if [[ -d "$root/pkg/hub/internal/hubtestutil" ]]; then
     local util_count
     util_count="$(count_dir_embeds "$root" "pkg/hub/internal/hubtestutil" "$internal_pattern")"
@@ -176,7 +185,15 @@ scan() {
 
 self_test() {
   local dir="$work/fixture" failed=0 rc out
-  mkdir -p "$dir/pkg/hub/subpkg" "$dir/pkg/hub/internal/hubtestutil" "$dir/pkg/hub/internal/hubstorefakes"
+  mkdir -p "$dir/pkg/hub/subpkg" "$dir/pkg/hub/internal/hubtest" "$dir/pkg/hub/internal/hubtestutil" "$dir/pkg/hub/internal/hubstorefakes"
+
+  cat >"$dir/pkg/hub/internal/hubtest/env.go" <<'EOF'
+package hubtest
+type Env struct {
+	Store store.Store
+	hook  *hubstorefakes.HookStore
+}
+EOF
 
   cat >"$dir/pkg/hub/internal/hubtestutil/util.go" <<'EOF'
 package hubtestutil
@@ -273,6 +290,17 @@ EOF
   rc=0; scan "$dir" "$dir/baseline" fixture 2>/dev/null || rc=$?
   [[ $rc -eq 1 ]] || { echo "self-test FAIL: indirect *proxyAuthStore embed: rc=$rc (want 1)" >&2; failed=1; }
   rm -f "$dir/pkg/hub/c_test.go"
+
+  # hubtest must stay at 0 store.Store / HookStore embeds.
+  printf 'package hubtest\ntype bad struct {\n\tstore.Store\n}\n' >"$dir/pkg/hub/internal/hubtest/bad.go"
+  rc=0; out="$(scan "$dir" "$dir/baseline" fixture 2>&1)" || rc=$?
+  [[ $rc -eq 1 && "$out" == *"hubtest must have 0"* ]] ||
+    { echo "self-test FAIL: hubtest direct embed cap: rc=$rc (want 1 with cap error)" >&2; failed=1; }
+  printf 'package hubtest\ntype badHook struct {\n\t*hubstorefakes.HookStore\n}\n' >"$dir/pkg/hub/internal/hubtest/bad.go"
+  rc=0; out="$(scan "$dir" "$dir/baseline" fixture 2>&1)" || rc=$?
+  [[ $rc -eq 1 && "$out" == *"hubtest must have 0"* ]] ||
+    { echo "self-test FAIL: hubtest indirect HookStore embed cap: rc=$rc (want 1 with cap error)" >&2; failed=1; }
+  rm -f "$dir/pkg/hub/internal/hubtest/bad.go"
 
   # hubtestutil must stay at 0 store.Store embeds.
   printf 'package hubtestutil\ntype bad struct {\n\tstore.Store\n}\n' >"$dir/pkg/hub/internal/hubtestutil/bad.go"
