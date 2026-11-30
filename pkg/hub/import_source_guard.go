@@ -319,10 +319,10 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 // isSCMImportURL reports whether fetchURI should dispatch through
 // fetchSCMForImport (scmfetch.Registry + scmCredential). With scm.multi_provider
 // disabled, only non-archive GitHub URLs match (identical to main). With
-// scm.multi_provider enabled, non-archive GitLab URLs and all Azure DevOps /
-// Bitbucket web URLs also route here (ADO/Bitbucket have no fetcher yet in P1
-// and fail cleanly with a typed KindInvalidSource error instead of falling back
-// to generic archive fetch).
+// scm.multi_provider enabled, non-archive GitLab and Bitbucket web URLs plus
+// Azure DevOps web URLs route here (archive URLs on GitHub, GitLab, and
+// Bitbucket stay on the generic archive path with no credential; Azure DevOps
+// has no fetcher yet and fails cleanly with a typed KindInvalidSource error).
 func (s *Server) isSCMImportURL(fetchURI string) bool {
 	if config.DetectRemoteType(fetchURI) == config.RemoteTypeGitHub {
 		return true

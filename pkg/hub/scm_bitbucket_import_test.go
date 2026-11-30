@@ -458,6 +458,11 @@ func TestBitbucketImport_RedirectNeverCarriesAuth(t *testing.T) {
 	var archiveBuf bytes.Buffer
 	gzw := gzip.NewWriter(&archiveBuf)
 	tw := tar.NewWriter(gzw)
+	require.NoError(t, tw.WriteHeader(&tar.Header{
+		Name:       "pax_global_header",
+		Typeflag:   tar.TypeXGlobalHeader,
+		PAXRecords: map[string]string{"comment": sha},
+	}))
 	tmplBody := []byte("harness: claude\n")
 	require.NoError(t, tw.WriteHeader(&tar.Header{
 		Name:     "myws-redir-" + sha[:12] + "/tmpl/scion-agent.yaml",
@@ -486,7 +491,13 @@ func TestBitbucketImport_RedirectNeverCarriesAuth(t *testing.T) {
 
 	t.Run("allowlisted redirect strips Authorization", func(t *testing.T) {
 		fake.ResetRequests()
-		srv.templateBitbucketClient = newFakeBitbucketClient(fake, "cdn.bitbucket.example")
+		c := newFakeBitbucketClient(fake, "cdn.bitbucket.example")
+		srv.templateBitbucketClient = bitbucketfetch.New(bitbucketfetch.Options{
+			Endpoint:    c.Endpoint(),
+			Doer:        c.Doer(),
+			Cooldown:    scmfetch.NewCooldown(nil),
+			RawMaxFiles: -1,
+		})
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
 			ImportTemplatesRequest{SourceURL: "https://bitbucket.org/myws/redir/src/main/tmpl"})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -502,7 +513,13 @@ func TestBitbucketImport_RedirectNeverCarriesAuth(t *testing.T) {
 	})
 
 	t.Run("non-allowlisted redirect fails cleanly without leaking token or host", func(t *testing.T) {
-		srv.templateBitbucketClient = newFakeBitbucketClient(fake)
+		c := newFakeBitbucketClient(fake)
+		srv.templateBitbucketClient = bitbucketfetch.New(bitbucketfetch.Options{
+			Endpoint:    c.Endpoint(),
+			Doer:        c.Doer(),
+			Cooldown:    scmfetch.NewCooldown(nil),
+			RawMaxFiles: -1,
+		})
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
 			ImportTemplatesRequest{SourceURL: "https://bitbucket.org/myws/redir/src/main/tmpl"})
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
@@ -676,7 +693,13 @@ func TestBitbucketImport_ErrorKindsAndExperimentOff(t *testing.T) {
 		c.OverrideTopDir = "myws-badtop-000000000000"
 		repo.Branches["main"] = sha
 		fake.AddRepo(repo)
-		srv.templateBitbucketClient = newFakeBitbucketClient(fake)
+		baseClient := newFakeBitbucketClient(fake)
+		srv.templateBitbucketClient = bitbucketfetch.New(bitbucketfetch.Options{
+			Endpoint:    baseClient.Endpoint(),
+			Doer:        baseClient.Doer(),
+			Cooldown:    scmfetch.NewCooldown(nil),
+			RawMaxFiles: -1,
+		})
 
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
 			ImportTemplatesRequest{SourceURL: "https://bitbucket.org/myws/badtop/src/main/tmpl"})
