@@ -1146,7 +1146,7 @@ func reassembleSegments(
 			dstW := &spoolTrackingWriter{w: outFile}
 			// Bound decompression to wantLen+1 bytes (contract-v3 §E) so an
 			// agent-uploaded gzip bomb cannot fill disk or OOM the job.
-			var copyDst io.Writer = io.MultiWriter(dstW, h)
+			copyDst := io.MultiWriter(dstW, h)
 			if isWholeFile {
 				copyDst = io.MultiWriter(dstW, h, wholeSHA)
 			}
