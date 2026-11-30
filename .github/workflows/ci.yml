@@ -283,12 +283,16 @@ jobs:
     # cache after the tests passed. Worst case under the Run Tests watchdog
     # below is ~37m (21.0m max pre-test steps + 15m deadline + 1m grace +
     # Build Binary).
-    # Budget: the watchdog's diagnostics end ~16.1m into Run Tests, so this
-    # timeout cuts them off if the steps before Run Tests take more than
-    # ~28.9m (max 21.0m on 2026-11-03). Keep timeout > pre-test max + ~17m
-    # (21.0m + ~17m = ~38m < 45m on 2026-11-03): raise it if steps are added
-    # before Run Tests or they grow.
-    timeout-minutes: 45
+    # Resized (ptone/scion#10285): over 13 completed upstream main-push runs
+    # on 2026-11-30, pre-test steps took 18.1m-27.5m (p50 25.4m), Run Tests
+    # took 10.4m-15.0m (p50 14.7m, max 900s), and 2 main runs plus 2 PR runs
+    # were killed at the 900s watchdog while pkg/util was ~1m into its ~1.3m
+    # run near the end of the 265-package suite. Raising the Run Tests watchdog
+    # to 25m (1500s, ~1.6x max) puts watchdog diagnostic end at ~26.1m into
+    # Run Tests, so keep job timeout > pre-test max + ~27m (27.5m + ~27m =
+    # ~54.5m < 60m on 2026-11-30): raise it if steps are added before Run Tests
+    # or they grow.
+    timeout-minutes: 60
     # needs: changes gates the web checks below (typecheck, e2e-perf
     # lint/test, Vitest) on changes.outputs.web_checks (ptone/scion#4256):
     # true when a PR touches web/, harnesses/, any pkg/**/testdata/ or this
@@ -1000,16 +1004,17 @@ jobs:
       # Run Tests with a diagnostic hang watchdog (ptone/scion#3183). It is
       # diagnostic only: no retries, and on a normal pass or fail the step
       # exits with make test-fast-ci's own exit code. If the tests are still
-      # running at the deadline (15m, ~3x the slowest successful Run Tests
-      # of 5.1m), it logs the test process tree, the full process tree and
+      # running at the deadline (25m, resized from 15m in ptone/scion#10285
+      # after Run Tests grew to 10.4m-15.0m across 265 packages on 2026-11-30),
+      # it logs the test process tree, the full process tree and
       # every pipe fd with its owning PID, sends SIGQUIT to the Go test
       # binaries (goroutine dumps), then to the whole tree, SIGKILLs what is
       # left, and fails with exit 124.
       # The step timeout is only a backstop in case the watchdog itself fails.
       - name: Run Tests
-        timeout-minutes: 18
+        timeout-minutes: 28
         run: |
-          deadline_secs=900   # 15m
+          deadline_secs=1500  # 25m
           grace_secs=30       # per escalation stage (QUIT binaries, QUIT tree)
           test_cmd=(make test-fast-ci)
 
@@ -1190,7 +1195,7 @@ jobs:
           fi
           set +e; wait "$test_pid" 2>/dev/null; set -e
           kill_escaped "after the watchdog killed make test-fast-ci, and were killed"
-          echo "::error title=Run Tests timed out::make test-fast-ci was still running after ${deadline_secs}s (the deadline is ~3x the slowest successful Run Tests when it was sized) and was killed by the hang watchdog. Process tree, pipe holders and goroutine dumps are in the step log above. Not retried (ptone/scion#3183)."
+          echo "::error title=Run Tests timed out::make test-fast-ci was still running after ${deadline_secs}s (sized with headroom above recent Run Tests timings; see ptone/scion#10285) and was killed by the hang watchdog. Process tree, pipe holders and goroutine dumps are in the step log above. Not retried (ptone/scion#3183)."
           exit 124
 
       - name: Build Binary
