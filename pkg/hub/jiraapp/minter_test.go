@@ -1,0 +1,187 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package jiraapp
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+type fakeStatusRecorder struct {
+	mu      sync.Mutex
+	calls   []store.JiraServiceAccountStatusUpdate
+	stored  *time.Time
+	retErr  error
+}
+
+func (f *fakeStatusRecorder) UpdateJiraServiceAccountStatus(_ context.Context, _ string, upd store.JiraServiceAccountStatusUpdate) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.retErr != nil {
+		return false, f.retErr
+	}
+	f.calls = append(f.calls, upd)
+	if f.stored != nil && !upd.CheckedAt.After(*f.stored) {
+		return false, nil
+	}
+	t := upd.CheckedAt
+	f.stored = &t
+	return true, nil
+}
+
+func (f *fakeStatusRecorder) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func TestMinter_CacheSingleflightAndInvalidate(t *testing.T) {
+	var nowMu sync.Mutex
+	curNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curNow
+	}
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		curNow = curNow.Add(d)
+	}
+
+	var mintCalls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := mintCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "tok-" + string(rune('0'+n)),
+			"expires_in":   3600,
+			"scope":        ReadScopes,
+		})
+	}))
+	defer ts.Close()
+
+	client := NewClient(ClientConfig{
+		Endpoints:  Endpoints{AuthURL: ts.URL},
+		HTTPClient: ts.Client(),
+		Now:        getNow,
+	})
+	minter := NewMinter(MinterConfig{
+		Client: client,
+		Credentials: func(_ context.Context, _ string) (string, string, error) {
+			return "cid", "csec", nil
+		},
+		Now: getNow,
+	})
+
+	// First mint hits upstream.
+	tok1, err := minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), mintCalls.Load())
+
+	// Second mint within validity window serves from cache.
+	tok2, err := minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+	require.NoError(t, err)
+	assert.Equal(t, tok1.AccessToken, tok2.AccessToken)
+	assert.Equal(t, int32(1), mintCalls.Load())
+
+	// Different access level uses a separate cache slot.
+	_, err = minter.MintForASA(context.Background(), "asa-1", AccessLevelReadWrite)
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), mintCalls.Load())
+
+	// Advance to within 5 minutes of expiry -> refreshes.
+	advance(56 * time.Minute)
+	tok3, err := minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+	require.NoError(t, err)
+	assert.NotEqual(t, tok1.AccessToken, tok3.AccessToken)
+	assert.Equal(t, int32(3), mintCalls.Load())
+
+	// Invalidate evicts cached tokens.
+	minter.Invalidate("asa-1")
+	_, err = minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+	require.NoError(t, err)
+	assert.Equal(t, int32(4), mintCalls.Load())
+}
+
+func TestMinter_AuthFailureDebounceAndInvalidScopeIsolation(t *testing.T) {
+	curNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time { return curNow }
+
+	var responseStatus atomic.Int32
+	var responseBody atomic.Value
+	responseStatus.Store(http.StatusUnauthorized)
+	responseBody.Store(`{"error":"invalid_client"}`)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(int(responseStatus.Load()))
+		_, _ = w.Write([]byte(responseBody.Load().(string)))
+	}))
+	defer ts.Close()
+
+	rec := &fakeStatusRecorder{}
+	client := NewClient(ClientConfig{
+		Endpoints:  Endpoints{AuthURL: ts.URL},
+		HTTPClient: ts.Client(),
+		Now:        getNow,
+	})
+	minter := NewMinter(MinterConfig{
+		Client: client,
+		Credentials: func(_ context.Context, _ string) (string, string, error) {
+			return "cid", "bad-secret", nil
+		},
+		StatusRecorder: rec,
+		Now:            getNow,
+	})
+
+	// First auth failure writes auth_failed status.
+	_, err := minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+	require.Error(t, err)
+	assert.True(t, IsAuthFailure(err))
+	assert.Equal(t, 1, rec.callCount())
+	assert.Equal(t, store.JiraASAStateAuthFailed, rec.calls[0].Status.State)
+	assert.Equal(t, ErrCodeASAAuthFailed, rec.calls[0].Status.LastErrorCode)
+
+	// Second auth failure 30 seconds later is debounced (no second store write).
+	curNow = curNow.Add(30 * time.Second)
+	_, err = minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+	require.Error(t, err)
+	assert.Equal(t, 1, rec.callCount(), "auth_failed write must be debounced within 1 minute")
+
+	// After 1 minute, auth failure writes again.
+	curNow = curNow.Add(31 * time.Second)
+	_, err = minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+	require.Error(t, err)
+	assert.Equal(t, 2, rec.callCount())
+
+	// invalid_scope does NOT mark the whole ASA auth_failed (§3.6.2).
+	curNow = curNow.Add(2 * time.Minute)
+	responseBody.Store(`{"error":"invalid_scope"}`)
+	_, err = minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+	require.Error(t, err)
+	assert.True(t, IsInvalidScope(err))
+	assert.Equal(t, 2, rec.callCount(), "invalid_scope must not trigger auth_failed status write")
+}

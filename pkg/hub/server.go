@@ -61,6 +61,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/imagecheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/keymaterial"
@@ -3298,6 +3299,9 @@ type Server struct {
 	jiraHTTPClient *http.Client
 	// jiraNowFn overrides time.Now for Jira webhook secret expiry (test seam).
 	jiraNowFn func() time.Time
+	// jiraMinter caches minted Atlassian OAuth tokens and debounces auth_failed
+	// status writes across requests (lazily initialized by JiraMinter).
+	jiraMinter *jiraapp.Minter
 	// githubAppIdentity caches GET /app metadata, subscribed events, and
 	// permissions for GitHub App trigger readiness and mention detection
 	// (github_app_identity.go).

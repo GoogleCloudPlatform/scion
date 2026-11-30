@@ -1,0 +1,82 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"context"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// JiraClient returns an Atlassian Cloud client configured from the Hub's
+// effective Jira operational settings (read dynamically on every call so
+// opsettings changes take effect without restart, §3.2). In production it uses
+// the SSRF-safe transport and Atlassian redirect guard; tests may inject
+// s.jiraHTTPClient.
+func (s *Server) JiraClient() *jiraapp.Client {
+	return jiraapp.NewClient(jiraapp.ClientConfig{
+		EndpointsFunc: func() jiraapp.Endpoints {
+			cfg := s.effectiveJiraConfig()
+			return jiraapp.Endpoints{
+				AuthURL:    cfg.AuthURL,
+				APIBaseURL: cfg.APIBaseURL,
+				MCPURL:     cfg.MCPURL,
+			}
+		},
+		HTTPClient: s.jiraHTTPClient,
+		Now:        s.jiraNow,
+	})
+}
+
+// JiraMinter returns the Hub's shared Atlassian service account token minter
+// (in-memory token cache + per-ASA 1-minute auth_failed debounce).
+func (s *Server) JiraMinter() *jiraapp.Minter {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.jiraMinter == nil {
+		s.jiraMinter = jiraapp.NewMinter(jiraapp.MinterConfig{
+			Client: s.JiraClient(),
+			Credentials: func(ctx context.Context, asaID string) (string, string, error) {
+				if s.store == nil {
+					return "", "", store.ErrNotFound
+				}
+				asa, err := s.store.GetJiraServiceAccount(ctx, asaID)
+				if err != nil {
+					return "", "", err
+				}
+				clientSecret, err := s.loadJiraASAClientSecret(ctx, asaID)
+				if err != nil {
+					return "", "", err
+				}
+				return asa.ClientID, clientSecret, nil
+			},
+			StatusRecorder: s.store,
+			Now:            s.jiraNow,
+		})
+	}
+	return s.jiraMinter
+}
+
+// InvalidateJiraASACache evicts cached tokens and auth-failure debounce state
+// for asaID. Step 2 handlers call this on ASA update, verify, and delete.
+func (s *Server) InvalidateJiraASACache(asaID string) {
+	s.mu.RLock()
+	m := s.jiraMinter
+	s.mu.RUnlock()
+	if m != nil {
+		m.Invalidate(asaID)
+	}
+}
