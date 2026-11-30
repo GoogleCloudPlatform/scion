@@ -84,7 +84,15 @@ func TestDeleteLastSharer_JoinSerializedWithTeardown(t *testing.T) {
 				deleteErr <- err
 			}()
 
-			<-enteredRemove
+			const waitTimeout = 30 * time.Second
+
+			select {
+			case <-enteredRemove:
+			case err := <-deleteErr:
+				t.Fatalf("DeleteHubAgentFiles returned before entering removeWorktree (err=%v)", err)
+			case <-time.After(waitTimeout):
+				t.Fatalf("timed out after %v waiting for DeleteHubAgentFiles to enter removeWorktree", waitTimeout)
+			}
 
 			// Start a concurrent join while delete is paused between ListSharers
 			// and removing the worktree. With proper locking, the join must block
@@ -97,18 +105,32 @@ func TestDeleteLastSharer_JoinSerializedWithTeardown(t *testing.T) {
 			select {
 			case err := <-joinDone:
 				close(allowRemove)
-				delErr := <-deleteErr
-				t.Fatalf("concurrent join completed while last-sharer teardown was removing the worktree (joinErr=%v, deleteErr=%v)", err, delErr)
+				select {
+				case delErr := <-deleteErr:
+					t.Fatalf("concurrent join completed while last-sharer teardown was removing the worktree (joinErr=%v, deleteErr=%v)", err, delErr)
+				case <-time.After(waitTimeout):
+					t.Fatalf("concurrent join completed while last-sharer teardown was removing the worktree (joinErr=%v; DeleteHubAgentFiles timed out after %v)", err, waitTimeout)
+				}
 			case <-time.After(150 * time.Millisecond):
 				// Expected: join is blocked on the provisioning lock.
 			}
 
 			close(allowRemove)
-			if err := <-deleteErr; err != nil {
-				t.Fatalf("DeleteHubAgentFiles: %v", err)
+			select {
+			case err := <-deleteErr:
+				if err != nil {
+					t.Fatalf("DeleteHubAgentFiles: %v", err)
+				}
+			case <-time.After(waitTimeout):
+				t.Fatalf("timed out after %v waiting for DeleteHubAgentFiles to complete (possible deadlock)", waitTimeout)
 			}
-			if err := <-joinDone; err != nil {
-				t.Fatalf("concurrent ProvisionShared join: %v", err)
+			select {
+			case err := <-joinDone:
+				if err != nil {
+					t.Fatalf("concurrent ProvisionShared join: %v", err)
+				}
+			case <-time.After(waitTimeout):
+				t.Fatalf("timed out after %v waiting for concurrent ProvisionShared join to complete (possible deadlock)", waitTimeout)
 			}
 
 			// After both finish, id-b must be registered and its worktree must exist.
@@ -174,11 +196,22 @@ func TestDeleteLastSharer_ConcurrentJoinRace(t *testing.T) {
 
 	close(start)
 
-	if err := <-delErr; err != nil {
-		t.Fatalf("DeleteHubAgentFiles: %v", err)
+	const waitTimeout = 30 * time.Second
+	select {
+	case err := <-delErr:
+		if err != nil {
+			t.Fatalf("DeleteHubAgentFiles: %v", err)
+		}
+	case <-time.After(waitTimeout):
+		t.Fatalf("timed out after %v waiting for DeleteHubAgentFiles (possible deadlock)", waitTimeout)
 	}
-	if err := <-joinErr; err != nil {
-		t.Fatalf("ProvisionShared join: %v", err)
+	select {
+	case err := <-joinErr:
+		if err != nil {
+			t.Fatalf("ProvisionShared join: %v", err)
+		}
+	case <-time.After(waitTimeout):
+		t.Fatalf("timed out after %v waiting for ProvisionShared join (possible deadlock)", waitTimeout)
 	}
 
 	sharers, wtPath, err := provision.ListSharers(p.base, p.scionDir, "race-branch")

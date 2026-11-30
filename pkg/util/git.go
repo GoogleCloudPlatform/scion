@@ -1014,7 +1014,7 @@ func removeWorktreeEntry(ctx context.Context, path string, newCmd func(ctx conte
 	return err
 }
 
-// removeWorktreeEntryAt runs "git worktree remove [-f -f] target" through newCmd.
+// removeWorktreeEntryAt runs "git worktree remove [-f -f] -- target" through newCmd.
 // It reports known=false, with no error, when git has no worktree at
 // target.
 func removeWorktreeEntryAt(ctx context.Context, newCmd func(ctx context.Context, args ...string) (*exec.Cmd, error), target string, force bool) (known bool, err error) {
@@ -1022,7 +1022,7 @@ func removeWorktreeEntryAt(ctx context.Context, newCmd func(ctx context.Context,
 	if force {
 		args = append(args, "-f", "-f")
 	}
-	args = append(args, target)
+	args = append(args, "--", target)
 	cmd, err := newCmd(ctx, args...)
 	if err != nil {
 		return true, fmt.Errorf("git worktree remove %s: %w", target, err)
