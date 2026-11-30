@@ -29,6 +29,7 @@ import (
 
 	triggithub "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source/sourcetest"
 )
 
 func signTestWebhook(body []byte, secret string) string {
@@ -191,6 +192,31 @@ func TestWireVerifier_VerifyAndDedupKey(t *testing.T) {
 	if !triggithub.IsDeliveryGUID("11111111-2222-3333-4444-555555555555") || triggithub.IsDeliveryGUID("not-a-guid") {
 		t.Error("unexpected IsDeliveryGUID result")
 	}
+}
+
+func TestWireVerifier_Conformance(t *testing.T) {
+	const secret = "conformance-github-secret"
+	sourcetest.RunWireVerifierConformance(t, sourcetest.WireVerifierFixture{
+		Verifier: &triggithub.WireVerifier{ExpectedAppID: 12345},
+		Secret:   secret,
+		NewValidRequest: func(t *testing.T) (*http.Request, []byte) {
+			t.Helper()
+			body := []byte(`{"action":"created"}`)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", bytes.NewReader(body))
+			req.Header.Set("X-Hub-Signature-256", signTestWebhook(body, secret))
+			req.Header.Set("X-GitHub-Event", triggithub.EventIssueComment)
+			req.Header.Set("X-GitHub-Delivery", "11111111-2222-3333-4444-555555555555")
+			req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "12345")
+			return req, body
+		},
+		CorruptSignature: func(r *http.Request) {
+			r.Header.Set("X-Hub-Signature-256", signTestWebhook([]byte(`{"action":"created"}`), "wrong-secret"))
+		},
+		StripSignature: func(r *http.Request) {
+			r.Header.Del("X-Hub-Signature-256")
+		},
+	})
 }
 
 type stubNormalizer struct{ calls int }
@@ -452,6 +478,102 @@ func TestWireVerifier_RouteDeps_SignatureFailureReasons_Uniform401(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestWireVerifier_RouteDeps_ClientInputNeverProduces500AndSecretErrorProduces500(t *testing.T) {
+	const secret = "client-input-guard-secret"
+
+	clientCases := []struct {
+		name       string
+		body       []byte
+		setHeaders func(h http.Header)
+	}{
+		{
+			name:       "missing_all_headers_empty_body",
+			body:       nil,
+			setHeaders: func(h http.Header) {},
+		},
+		{
+			name: "malformed_sig_and_duplicate_event_and_bad_delivery",
+			body: []byte("not-json-\x00\xff"),
+			setHeaders: func(h http.Header) {
+				h.Set("X-Hub-Signature-256", "garbage")
+				h.Add("X-GitHub-Event", "issue_comment")
+				h.Add("X-GitHub-Event", "issues")
+				h.Set("X-GitHub-Delivery", "not-a-guid")
+				h.Set("X-GitHub-Hook-Installation-Target-Type", "wrong")
+				h.Set("X-GitHub-Hook-Installation-Target-ID", "not-a-number")
+			},
+		},
+		{
+			name: "duplicated_signature_headers",
+			body: []byte(`{"action":"created"}`),
+			setHeaders: func(h http.Header) {
+				wrong := signTestWebhook([]byte(`{"action":"created"}`), "other-secret")
+				h.Add("X-Hub-Signature-256", wrong)
+				h.Add("X-Hub-Signature-256", wrong)
+				h.Set("X-GitHub-Event", triggithub.EventIssueComment)
+			},
+		},
+		{
+			name: "valid_format_wrong_secret",
+			body: []byte(`{"action":"created"}`),
+			setHeaders: func(h http.Header) {
+				h.Set("X-Hub-Signature-256", signTestWebhook([]byte(`{"action":"created"}`), "wrong-secret"))
+				h.Set("X-GitHub-Event", triggithub.EventIssueComment)
+			},
+		},
+	}
+
+	for _, tc := range clientCases {
+		t.Run("client_input/"+tc.name, func(t *testing.T) {
+			aud := &stubAudit{}
+			deps := source.RouteDeps{
+				Kind:     triggithub.SourceKind,
+				Verifier: &triggithub.WireVerifier{ExpectedAppID: 12345},
+				Audit:    aud,
+				Secrets:  source.SecretFunc(func(context.Context) (string, error) { return secret, nil }),
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", bytes.NewReader(tc.body))
+			tc.setHeaders(req.Header)
+			rec := httptest.NewRecorder()
+			deps.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401 (client input must never produce 500): %s", rec.Code, rec.Body.String())
+			}
+			if len(aud.sigFailures) != 1 {
+				t.Errorf("sigFailures = %v, want 1 audit record", aud.sigFailures)
+			}
+		})
+	}
+
+	t.Run("transient_secret_source_error_returns_500_without_sig_audit", func(t *testing.T) {
+		const canary = "CANARY_KMS_ERROR_DETAIL"
+		aud := &stubAudit{}
+		deps := source.RouteDeps{
+			Kind:     triggithub.SourceKind,
+			Verifier: &triggithub.WireVerifier{ExpectedAppID: 12345},
+			Audit:    aud,
+			Secrets: source.SecretFunc(func(context.Context) (string, error) {
+				return "", errors.New("kms unavailable: " + canary)
+			}),
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", bytes.NewReader([]byte(`{}`)))
+		req.Header.Set("X-GitHub-Event", triggithub.EventPing)
+		rec := httptest.NewRecorder()
+		deps.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500: %s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), canary) {
+			t.Errorf("500 response leaked secret backend error detail: %s", rec.Body.String())
+		}
+		if len(aud.sigFailures) != 0 {
+			t.Errorf("transient secret error must not emit signature-failure audit, got %v", aud.sigFailures)
+		}
+	})
 }
 
 func TestInstallationResolver(t *testing.T) {

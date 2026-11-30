@@ -23,6 +23,11 @@ import (
 )
 
 // SecretSource resolves a hub-held webhook signing secret for a provider.
+// Returning an empty secret with a nil error signals that the webhook secret
+// is not configured (HTTP 503). Returning a non-nil error signals a transient
+// backend failure: RouteDeps.ServeHTTP maps unclassified Verify errors to
+// HTTP 500 so the provider retries the delivery rather than treating it as a
+// permanent 401 auth misconfiguration.
 type SecretSource interface {
 	WebhookSecret(ctx context.Context) (string, error)
 }
@@ -65,10 +70,21 @@ type Delivery struct {
 type WireVerifier interface {
 	// Verify authenticates the raw delivery with the hub-held provider secret and
 	// returns the provider delivery ID, app/target ID (or "" if none), and event name.
+	//
+	// Security contract: Verify MUST authenticate r and body with the hub-held
+	// secret before returning a nil error or ErrSkip. Unauthenticated requests
+	// must fail closed with an error wrapping ErrInvalidSignature or
+	// ErrSecretNotConfigured. RouteDeps.ServeHTTP trusts a nil or ErrSkip return
+	// as authenticated.
 	Verify(r *http.Request, body []byte, secrets SecretSource) (Delivery, error)
-	// DedupKey returns a deterministic provider-level deduplication key for a
-	// verified delivery (e.g. GitHub: delivery ID + sha256(body); Jira: hash of
-	// event, issue.id, timestamp, comment/changelog id).
+	// DedupKey returns a deterministic, delivery-scoped provider deduplication
+	// key for a verified delivery (e.g. GitHub: delivery ID + sha256(body);
+	// Jira: hash of event, issue.id, timestamp, comment/changelog id).
+	//
+	// RouteDeps.ServeHTTP calls DedupKey(deliv, body) when Normalizer.Normalize
+	// leaves Event.DedupKey empty (falling back to Delivery.ID if DedupKey also
+	// returns ""). DedupKey must be delivery-scoped (never per-target); EventSink
+	// appends "/<ProjectID>" during fan-out.
 	DedupKey(d Delivery, body []byte) string
 }
 
@@ -142,9 +158,13 @@ type Event struct {
 	SourceID string
 	// DeliveryID is the provider delivery identifier.
 	DeliveryID string
-	// DedupKey is the delivery-scoped deduplication key emitted by the Normalizer
-	// (e.g. lowercased delivery ID for GitHub, or a composite event hash for Jira).
-	// EventSink composes the per-target key "<DedupKey>/<ProjectID>" during fan-out.
+	// DedupKey is the delivery-scoped deduplication key (e.g. lowercased
+	// delivery ID for GitHub, or a composite event hash for Jira). When
+	// Normalizer.Normalize leaves it empty, RouteDeps.ServeHTTP populates it
+	// from WireVerifier.DedupKey(deliv, body) (falling back to Delivery.ID).
+	// EventSink composes the per-target key "<DedupKey>/<ProjectID>" during
+	// fan-out. Callers passing an Event directly to EventSink must supply a
+	// delivery-scoped DedupKey (normalize with a zero Target).
 	DedupKey string
 	// Type is the canonical trigger event type (e.g. "github.issue_comment.created").
 	Type string
@@ -176,6 +196,8 @@ type Event struct {
 }
 
 // Normalizer converts a verified provider delivery into a provider-neutral Event.
+// RouteDeps.ServeHTTP always invokes Normalize with a zero Target so Event.DedupKey
+// remains delivery-scoped; per-target dedup keys are composed by EventSink.
 type Normalizer interface {
 	Normalize(ctx context.Context, d Delivery, payload any, t Target) (Event, error)
 }

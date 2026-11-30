@@ -32,21 +32,17 @@ import (
 // GitHubSourceWireVerifier returns GitHub's source.WireVerifier backed by the
 // Server's live configured AppID and clock.
 func (s *Server) GitHubSourceWireVerifier() source.WireVerifier {
-	var v source.WireVerifier = &triggithub.WireVerifier{
+	return &triggithub.WireVerifier{
 		ExpectedAppIDFn: s.githubAppConfiguredID,
 		Now:             s.githubWebhookIngress.now,
 	}
-	if wrap := s.githubWebhookIngress.getWrapWireVerifier(); wrap != nil {
-		v = wrap(v)
-	}
-	return v
 }
 
 // GitHubSourceInstallationResolver returns GitHub's source.InstallationResolver
 // backed by Server's installation store lookup, candidate/primary routing, and
 // installation/installation_repositories lifecycle handlers.
 func (s *Server) GitHubSourceInstallationResolver() source.InstallationResolver {
-	var r source.InstallationResolver = &triggithub.InstallationResolver{
+	return &triggithub.InstallationResolver{
 		LookupInstallation: func(ctx context.Context, installationID int64) (source.Installation, error) {
 			if s.store == nil {
 				return source.Installation{}, fmt.Errorf("%w: trigger store is not available", source.ErrUnavailable)
@@ -125,17 +121,13 @@ func (s *Server) GitHubSourceInstallationResolver() source.InstallationResolver 
 			}
 		},
 	}
-	if wrap := s.githubWebhookIngress.getWrapResolver(); wrap != nil {
-		r = wrap(r)
-	}
-	return r
 }
 
 // GitHubSourceNormalizer returns GitHub's source.Normalizer wired to Server's
 // in-memory App mention identity cache (pure, no DB or network I/O, matching
 // webhook ingress step 4).
 func (s *Server) GitHubSourceNormalizer() source.Normalizer {
-	var n source.Normalizer = &triggithub.EventNormalizer{
+	return &triggithub.EventNormalizer{
 		OptionsFn: func(_ context.Context, d source.Delivery) triggithub.Options {
 			slug, aliases, _ := s.peekGitHubAppMentionIdentities()
 			return triggithub.Options{
@@ -152,16 +144,12 @@ func (s *Server) GitHubSourceNormalizer() source.Normalizer {
 			return slug, aliases, true
 		},
 	}
-	if wrap := s.githubWebhookIngress.getWrapNormalizer(); wrap != nil {
-		n = wrap(n)
-	}
-	return n
 }
 
 // GitHubSourceActorIdentity returns GitHub's source.ActorIdentity backed by
 // Server's App bot login and configured AppID.
 func (s *Server) GitHubSourceActorIdentity() source.ActorIdentity {
-	var a source.ActorIdentity = &triggithub.AppActorIdentity{
+	return &triggithub.AppActorIdentity{
 		Resolve: func(ctx context.Context) (string, int64) {
 			botLogin := s.GitHubAppBotLogin(ctx)
 			appID := s.githubAppConfiguredID()
@@ -171,10 +159,6 @@ func (s *Server) GitHubSourceActorIdentity() source.ActorIdentity {
 			return botLogin, appID
 		},
 	}
-	if wrap := s.githubWebhookIngress.getWrapActor(); wrap != nil {
-		a = wrap(a)
-	}
-	return a
 }
 
 // GitHubSourceIdentityMinter returns GitHub's source.IdentityMinter backed by

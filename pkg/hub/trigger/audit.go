@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggerrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -54,9 +55,9 @@ type ReceiptAuditRecord struct {
 // constants so hub-side audit records and logs stay bounded and never carry
 // free-text errors, signatures, secrets, headers, or payload content.
 const (
-	SignatureFailureReasonPrecheck = "precheck"
-	SignatureFailureReasonReplay   = "replay"
-	SignatureFailureReasonMismatch = "mismatch"
+	SignatureFailureReasonPrecheck = source.SignatureFailureReasonPrecheck
+	SignatureFailureReasonReplay   = source.SignatureFailureReasonReplay
+	SignatureFailureReasonMismatch = source.SignatureFailureReasonMismatch
 )
 
 // NormalizeSignatureFailureReason returns reason if it is one of the closed

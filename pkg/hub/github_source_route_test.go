@@ -24,6 +24,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -129,25 +131,35 @@ func TestGitHubWebhookIngress_RoutesThroughSeamAccessors(t *testing.T) {
 		actorCalls     atomic.Int64
 	)
 
-	f.srv.githubWebhookIngress.mu.Lock()
-	f.srv.githubWebhookIngress.wrapWireVerifier = func(v source.WireVerifier) source.WireVerifier {
-		return &spyWireVerifier{inner: v, calls: &verifyCalls}
-	}
-	f.srv.githubWebhookIngress.wrapResolver = func(r source.InstallationResolver) source.InstallationResolver {
-		return &spyInstallationResolver{
-			inner:          r,
+	deps := f.srv.githubSourceRouteDeps(func(d *source.RouteDeps) {
+		require.NotNil(t, d.Verifier, "githubSourceRouteDeps must populate Verifier")
+		require.NotNil(t, d.Resolver, "githubSourceRouteDeps must populate Resolver")
+		require.NotNil(t, d.Normalizer, "githubSourceRouteDeps must populate Normalizer")
+		require.NotNil(t, d.Actor, "githubSourceRouteDeps must populate Actor")
+		d.Verifier = &spyWireVerifier{inner: d.Verifier, calls: &verifyCalls}
+		d.Resolver = &spyInstallationResolver{
+			inner:          d.Resolver,
 			lifecycleCalls: &lifecycleCalls,
 			instCalls:      &instCalls,
 			targetsCalls:   &targetsCalls,
 		}
+		d.Normalizer = &spyNormalizer{inner: d.Normalizer, calls: &normalizeCalls}
+		d.Actor = &spyActorIdentity{inner: d.Actor, calls: &actorCalls}
+	})
+
+	postViaDeps := func(t *testing.T, event, delivery string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/github", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-GitHub-Event", event)
+		req.Header.Set("X-GitHub-Delivery", delivery)
+		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", strconv.FormatInt(f.appID, 10))
+		req.Header.Set("X-Hub-Signature-256", signWebhookPayload(body, f.webhookSecret))
+		rec := httptest.NewRecorder()
+		deps.ServeHTTP(rec, req)
+		return rec
 	}
-	f.srv.githubWebhookIngress.wrapNormalizer = func(n source.Normalizer) source.Normalizer {
-		return &spyNormalizer{inner: n, calls: &normalizeCalls}
-	}
-	f.srv.githubWebhookIngress.wrapActor = func(a source.ActorIdentity) source.ActorIdentity {
-		return &spyActorIdentity{inner: a, calls: &actorCalls}
-	}
-	f.srv.githubWebhookIngress.mu.Unlock()
 
 	resetCounts := func() {
 		verifyCalls.Store(0)
@@ -162,7 +174,7 @@ func TestGitHubWebhookIngress_RoutesThroughSeamAccessors(t *testing.T) {
 		resetCounts()
 		deliv := uuid.NewString()
 		body := sampleIssueCommentPayload(t, f.instID, "acme/widgets", "alice", "User", "@scion-bot /review", f.currentTime())
-		rec := f.postDelivery(t, "issue_comment", deliv, body, nil)
+		rec := postViaDeps(t, "issue_comment", deliv, body)
 		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 
 		var accepted GitHubWebhookAcceptedResponse
@@ -195,7 +207,7 @@ func TestGitHubWebhookIngress_RoutesThroughSeamAccessors(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		rec := f.postDelivery(t, "installation", uuid.NewString(), instBody, nil)
+		rec := postViaDeps(t, "installation", uuid.NewString(), instBody)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.JSONEq(t, `{"status":"ok"}`, rec.Body.String())
 
@@ -213,7 +225,7 @@ func TestGitHubWebhookIngress_RoutesThroughSeamAccessors(t *testing.T) {
 
 	t.Run("ping delivery routes through Verifier and OnLifecycle and returns pong", func(t *testing.T) {
 		resetCounts()
-		rec := f.postDelivery(t, "ping", uuid.NewString(), []byte(`{"zen":"ok"}`), nil)
+		rec := postViaDeps(t, "ping", uuid.NewString(), []byte(`{"zen":"ok"}`))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.JSONEq(t, `{"status":"pong"}`, rec.Body.String())
 
@@ -221,6 +233,16 @@ func TestGitHubWebhookIngress_RoutesThroughSeamAccessors(t *testing.T) {
 		assert.Equal(t, int64(1), lifecycleCalls.Load())
 		assert.Equal(t, int64(0), normalizeCalls.Load())
 	})
+}
+
+// TestGitHubWebhookIngressState_NoTestWrapperHooks guards against reintroducing
+// mutable test-only seam wrapper fields onto production githubWebhookIngressState.
+func TestGitHubWebhookIngressState_NoTestWrapperHooks(t *testing.T) {
+	rt := reflect.TypeOf(githubWebhookIngressState{})
+	for i := 0; i < rt.NumField(); i++ {
+		name := rt.Field(i).Name
+		assert.False(t, strings.HasPrefix(name, "wrap"), "production githubWebhookIngressState must not hold test-only wrapper field %q", name)
+	}
 }
 
 // TestSourceEventSink_UsesConfiguredKind verifies that sourceEventSink persists
