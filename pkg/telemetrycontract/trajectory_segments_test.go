@@ -73,7 +73,8 @@ func TestValidateTrajectoryRelativePath(t *testing.T) {
 		{"bare suffix", "claude", ".claude/projects/.jsonl"},
 		{"seg.gz element", "claude", ".claude/projects/a.jsonl/g0-0000000000000000.seg.gz/x.jsonl"},
 		{"manifest.json element", "claude", ".claude/projects/a.jsonl/g0-0000000000000000.seg.gz.manifest.json/x.jsonl"},
-		{"unsupported harness", "codex", ".claude/projects/-workspace/a.jsonl"},
+		{"wrong root for codex", "codex", ".claude/projects/-workspace/a.jsonl"},
+		{"unsupported harness", "unknown-harness", ".claude/projects/-workspace/a.jsonl"},
 	}
 	for _, tc := range invalid {
 		if err := ValidateTrajectoryRelativePath(tc.harness, tc.path); err == nil {
@@ -81,13 +82,18 @@ func TestValidateTrajectoryRelativePath(t *testing.T) {
 		}
 	}
 
-	// Gemini CLI, Antigravity, and OpenCode path matching and rule kind resolution.
+	// Codex, Gemini CLI, Antigravity, and OpenCode path matching and rule kind resolution.
 	ruleTests := []struct {
 		harness  string
 		path     string
 		wantKind string
 		wantErr  bool
 	}{
+		{"codex", ".codex/sessions/2026/11/29/rollout-2026-11-29T18-17-56-01a22887-29eb-7a42-8f7d-5c4ed483a532.jsonl", TrajectoryArtifactKindJSONLAppend, false},
+		{"codex", ".codex/sessions/rollout-flat.jsonl", TrajectoryArtifactKindJSONLAppend, false},
+		{"codex", ".codex/sessions/.jsonl", "", true},
+		{"codex", ".codex/sessions/2026/11/29/rollout.json", "", true},
+		{"codex", ".codex/other/rollout.jsonl", "", true},
 		{"gemini-cli", ".gemini/tmp/workspace/chats/session-2026-11-29T18-18-1c1f772f.jsonl", TrajectoryArtifactKindJSONLAppend, false},
 		{"gemini-cli", ".gemini/tmp/proj-hash-abc/chats/session-001.jsonl", TrajectoryArtifactKindJSONLAppend, false},
 		{"gemini-cli", ".gemini/tmp/a/b/chats/session-001.jsonl", "", true},
