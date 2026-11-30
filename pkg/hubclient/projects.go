@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -107,6 +108,15 @@ type ProjectService interface {
 
 	// Clone creates a new project seeded from an existing project's configuration.
 	Clone(ctx context.Context, sourceID string, req CloneProjectRequest) (*Project, error)
+
+	// Export downloads a portable .scion-project.tgz template bundle for a project.
+	Export(ctx context.Context, projectID string, req *ExportProjectBundleRequest) (*ExportProjectBundleResult, error)
+
+	// ImportDryRun uploads a bundle with dryRun=true and returns the import plan.
+	ImportDryRun(ctx context.Context, req ImportProjectBundleRequest, bundle io.Reader) (*ImportProjectBundlePlan, error)
+
+	// Import uploads and imports a bundle into a new project.
+	Import(ctx context.Context, req ImportProjectBundleRequest, bundle io.Reader) (*ImportProjectBundleResponse, error)
 
 	// GetGitHubTriggerSettings retrieves the project's GitHub trigger source
 	// settings, readiness, and repository routing status

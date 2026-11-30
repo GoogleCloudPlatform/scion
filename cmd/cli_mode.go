@@ -65,6 +65,10 @@ func warnRemovedMode(source string) {
 //
 // Deliberately absent: "login". Human-mode only (ptone/scion#9744): top-level
 // alias for 'scion hub auth login', which performs interactive user OAuth.
+//
+// Deliberately absent: "project.export" and "project.import" (ptone/scion#1174,
+// decision OQ-10). Human-mode only: export carries non-sensitive env values and
+// hook scripts; import creates projects and accepts executable content.
 var agentAllowed = map[string]bool{
 	"create":                      true,
 	"delete":                      true,
