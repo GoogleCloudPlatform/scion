@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/rootopen"
 )
 
 const (
@@ -892,7 +893,7 @@ func snapshotRootEntries(dst *os.Root) map[string]struct{} {
 	if dst == nil {
 		return nil
 	}
-	f, err := dst.Open(".")
+	f, err := rootopen.OpenDir(dst, ".")
 	if err != nil {
 		return nil
 	}
@@ -912,7 +913,7 @@ func cleanupNewRootEntries(dst *os.Root, preExisting map[string]struct{}) {
 	if dst == nil {
 		return
 	}
-	f, err := dst.Open(".")
+	f, err := rootopen.OpenDir(dst, ".")
 	if err != nil {
 		return
 	}
