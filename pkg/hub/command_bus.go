@@ -122,7 +122,7 @@ func buildCommandBusPoolConfig(dsn string, maxConns int) (*pgxpool.Config, error
 	if err != nil {
 		return nil, fmt.Errorf("parsing command bus dsn: %w", err)
 	}
-	applyEventPoolKeepalives(poolCfg)
+	applyEventPoolKeepalives(poolCfg, dsn)
 	if maxConns <= 0 {
 		maxConns = config.DefaultPostgresCommandBusMaxConns
 	}
