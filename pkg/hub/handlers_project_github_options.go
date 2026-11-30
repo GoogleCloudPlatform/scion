@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -37,6 +38,8 @@ const (
 	githubOptionsErrorUnavailable = "unavailable"
 
 	githubOptionsCacheTTL        = 60 * time.Second
+	githubOptionsFailureCacheTTL = 15 * time.Second
+	githubOptionsFillTimeout     = 15 * time.Second
 	githubOptionsCacheMaxEntries = 1024
 )
 
@@ -56,11 +59,12 @@ type githubOptionsCacheKey struct {
 }
 
 type githubOptionsCacheEntry struct {
-	ownerRepo string
-	values    []string
-	truncated bool
-	fetchedAt time.Time
-	expiresAt time.Time
+	ownerRepo   string
+	values      []string
+	truncated   bool
+	unavailable bool
+	fetchedAt   time.Time
+	expiresAt   time.Time
 }
 
 // githubOptionsCache is a bounded, per-replica in-memory cache for GitHub
@@ -87,25 +91,28 @@ func (c *githubOptionsCache) capLimit() int {
 	return githubOptionsCacheMaxEntries
 }
 
-func (c *githubOptionsCache) get(projectID, kind, ownerRepo string) ([]string, bool, time.Time, bool) {
+func (c *githubOptionsCache) get(projectID, kind, ownerRepo string) ([]string, bool, time.Time, bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if c.entries == nil {
-		return nil, false, time.Time{}, false
+		return nil, false, time.Time{}, false, false
 	}
 	key := githubOptionsCacheKey{projectID: projectID, kind: kind}
 	entry, ok := c.entries[key]
 	if !ok {
-		return nil, false, time.Time{}, false
+		return nil, false, time.Time{}, false, false
 	}
 	if !c.clock().Before(entry.expiresAt) || !strings.EqualFold(entry.ownerRepo, ownerRepo) {
 		delete(c.entries, key)
-		return nil, false, time.Time{}, false
+		return nil, false, time.Time{}, false, false
+	}
+	if entry.unavailable {
+		return nil, false, time.Time{}, true, true
 	}
 	cp := make([]string, len(entry.values))
 	copy(cp, entry.values)
-	return cp, entry.truncated, entry.fetchedAt, true
+	return cp, entry.truncated, entry.fetchedAt, false, true
 }
 
 func (c *githubOptionsCache) set(projectID, kind, ownerRepo string, values []string, truncated bool, fetchedAt time.Time) {
@@ -128,6 +135,26 @@ func (c *githubOptionsCache) set(projectID, kind, ownerRepo string, values []str
 		truncated: truncated,
 		fetchedAt: fetchedAt,
 		expiresAt: now.Add(githubOptionsCacheTTL),
+	}
+}
+
+func (c *githubOptionsCache) setFailure(projectID, kind, ownerRepo string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.entries == nil {
+		c.entries = make(map[githubOptionsCacheKey]githubOptionsCacheEntry)
+	}
+	now := c.clock()
+	key := githubOptionsCacheKey{projectID: projectID, kind: kind}
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.capLimit() {
+		c.evictLocked(now)
+	}
+	c.entries[key] = githubOptionsCacheEntry{
+		ownerRepo:   ownerRepo,
+		unavailable: true,
+		fetchedAt:   now,
+		expiresAt:   now.Add(githubOptionsFailureCacheTTL),
 	}
 }
 
@@ -283,27 +310,31 @@ func (s *Server) serveProjectGitHubCommandsInUse(w http.ResponseWriter, r *http.
 
 func (s *Server) serveProjectGitHubRepoOptions(w http.ResponseWriter, r *http.Request, project *store.Project, kind string) {
 	ctx := r.Context()
-	writeUnavailable := func(errorCode string) {
-		slog.WarnContext(ctx, "github preset options unavailable",
-			"project_id", project.ID,
-			"kind", kind,
-			"error_code", errorCode,
-		)
-		writeJSON(w, http.StatusOK, ProjectGitHubOptionsResponse{
+	unavailableResp := func() ProjectGitHubOptionsResponse {
+		return ProjectGitHubOptionsResponse{
 			Kind:   kind,
 			Values: []string{},
 			Error:  githubOptionsErrorUnavailable,
-		})
+		}
 	}
 
 	owner, repo, ok := githubapp.RemoteOwnerRepo(project.GitRemote, s.githubAppWebHost())
 	if !ok {
-		writeUnavailable("no_github_remote")
+		slog.WarnContext(ctx, "github preset options unavailable",
+			"project_id", project.ID,
+			"kind", kind,
+			"error_code", "no_github_remote",
+		)
+		writeJSON(w, http.StatusOK, unavailableResp())
 		return
 	}
 	ownerRepo := strings.ToLower(owner + "/" + repo)
 
-	if values, truncated, fetchedAt, hit := s.githubOptionsCache.get(project.ID, kind, ownerRepo); hit {
+	if values, truncated, fetchedAt, unavailable, hit := s.githubOptionsCache.get(project.ID, kind, ownerRepo); hit {
+		if unavailable {
+			writeJSON(w, http.StatusOK, unavailableResp())
+			return
+		}
 		writeJSON(w, http.StatusOK, ProjectGitHubOptionsResponse{
 			Kind:      kind,
 			Values:    values,
@@ -313,51 +344,80 @@ func (s *Server) serveProjectGitHubRepoOptions(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	var perms githubapp.TokenPermissions
-	switch kind {
-	case githubOptionsKindBranches:
-		perms = githubapp.TokenPermissions{Metadata: "read", Contents: "read"}
-	case githubOptionsKindLabels:
-		perms = githubapp.TokenPermissions{Metadata: "read", Issues: "read"}
-	}
+	sfKey := project.ID + "\x00" + kind + "\x00" + ownerRepo
+	v, _, _ := s.githubOptionsFill.Do(sfKey, func() (any, error) {
+		if values, truncated, fetchedAt, unavailable, hit := s.githubOptionsCache.get(project.ID, kind, ownerRepo); hit {
+			if unavailable {
+				return unavailableResp(), nil
+			}
+			return ProjectGitHubOptionsResponse{
+				Kind:      kind,
+				Values:    values,
+				Truncated: truncated,
+				FetchedAt: &fetchedAt,
+			}, nil
+		}
 
-	token, _, err := s.MintGitHubAppTokenWithPermissions(ctx, project, perms)
-	if err != nil {
-		writeUnavailable(extractGitHubOptionsErrorCode(err, "token_mint_failed"))
-		return
-	}
+		// Detach from a single caller's cancellation so one aborted request does
+		// not fail all coalesced waiters, while keeping a hard timeout.
+		fillCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubOptionsFillTimeout)
+		defer cancel()
 
-	client, err := s.getGitHubAppClient()
-	if err != nil {
-		writeUnavailable("client_unavailable")
-		return
-	}
+		recordUnavailable := func(errorCode string) ProjectGitHubOptionsResponse {
+			slog.WarnContext(fillCtx, "github preset options unavailable",
+				"project_id", project.ID,
+				"kind", kind,
+				"error_code", errorCode,
+			)
+			s.githubOptionsCache.setFailure(project.ID, kind, ownerRepo)
+			return unavailableResp()
+		}
 
-	var values []string
-	var truncated bool
-	switch kind {
-	case githubOptionsKindLabels:
-		values, truncated, err = client.ListLabels(ctx, token, owner, repo)
-	case githubOptionsKindBranches:
-		values, truncated, err = client.ListBranches(ctx, token, owner, repo)
-	}
-	if err != nil {
-		writeUnavailable(extractGitHubOptionsErrorCode(err, githubapp.ErrCodeOptionsRequestFailed))
-		return
-	}
+		var perms githubapp.TokenPermissions
+		switch kind {
+		case githubOptionsKindBranches:
+			perms = githubapp.TokenPermissions{Metadata: "read", Contents: "read"}
+		case githubOptionsKindLabels:
+			perms = githubapp.TokenPermissions{Metadata: "read", Issues: "read"}
+		}
 
-	if values == nil {
-		values = []string{}
-	}
-	fetchedAt := s.githubOptionsCache.clock().UTC()
-	s.githubOptionsCache.set(project.ID, kind, ownerRepo, values, truncated, fetchedAt)
+		token, _, err := s.MintGitHubAppTokenWithPermissions(fillCtx, project, perms)
+		if err != nil {
+			return recordUnavailable(extractGitHubOptionsErrorCode(err, "token_mint_failed")), nil
+		}
 
-	writeJSON(w, http.StatusOK, ProjectGitHubOptionsResponse{
-		Kind:      kind,
-		Values:    values,
-		Truncated: truncated,
-		FetchedAt: &fetchedAt,
+		client, err := s.getGitHubAppClient()
+		if err != nil {
+			return recordUnavailable("client_unavailable"), nil
+		}
+
+		var values []string
+		var truncated bool
+		switch kind {
+		case githubOptionsKindLabels:
+			values, truncated, err = client.ListLabels(fillCtx, token, owner, repo)
+		case githubOptionsKindBranches:
+			values, truncated, err = client.ListBranches(fillCtx, token, owner, repo)
+		}
+		if err != nil {
+			return recordUnavailable(extractGitHubOptionsErrorCode(err, githubapp.ErrCodeOptionsRequestFailed)), nil
+		}
+
+		if values == nil {
+			values = []string{}
+		}
+		fetchedAt := s.githubOptionsCache.clock().UTC()
+		s.githubOptionsCache.set(project.ID, kind, ownerRepo, values, truncated, fetchedAt)
+
+		return ProjectGitHubOptionsResponse{
+			Kind:      kind,
+			Values:    values,
+			Truncated: truncated,
+			FetchedAt: &fetchedAt,
+		}, nil
 	})
+
+	writeJSON(w, http.StatusOK, v.(ProjectGitHubOptionsResponse))
 }
 
 func extractGitHubOptionsErrorCode(err error, fallback string) string {

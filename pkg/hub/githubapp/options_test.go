@@ -138,7 +138,7 @@ func TestClient_ListLabels_EndlessRepeatingPagesBoundedToMaxRequests(t *testing.
 	require.NoError(t, err)
 	assert.False(t, truncated)
 	assert.Equal(t, []string{"same"}, vals)
-	assert.LessOrEqual(t, requests.Load(), int32(maxOptionsRequests), "endless repeating pages must be bounded to 3 requests")
+	assert.LessOrEqual(t, requests.Load(), int32(3), "endless repeating pages must be bounded to 3 requests")
 }
 
 func TestClient_ListLabels_ErrorOmitsUpstreamText(t *testing.T) {

@@ -1727,6 +1727,7 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
   it('keeps plain sl-input and makes no options request when schema omits options annotation', async () => {
     setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
     const optionsUrls: string[] = [];
+    let presetSchemaFetched = false;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -1740,6 +1741,7 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
           return Promise.resolve(jsonResponse({ kind: 'commands_in_use', values: ['review'] }));
         }
         if (path.includes('/trigger-presets') && method === 'GET') {
+          presetSchemaFetched = true;
           return Promise.resolve(
             jsonResponse([
               {
@@ -1775,10 +1777,20 @@ describe('ScionGithubAutomationTab (M5.1)', () => {
     document.body.appendChild(el);
 
     await vi.waitFor(() => {
-      expect(el.shadowRoot?.querySelector('[data-testid="add-command-btn"]')).not.toBeNull();
+      expect(presetSchemaFetched).toBe(true);
+      expect(el.shadowRoot?.querySelector('[data-testid="commands-empty-state"]')).not.toBeNull();
     });
 
     (el.shadowRoot!.querySelector('[data-testid="add-command-btn"]') as HTMLElement).click();
+    // Wait for the dialog to open and any lazy dynamic import + Lit update cycle to settle.
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="command-dialog"]')!.hasAttribute('open')
+      ).toBe(true);
+    });
+    await import('./github-options-combobox.js');
+    await el.updateComplete;
+    await Promise.resolve();
     await el.updateComplete;
 
     const cmdInput = el.shadowRoot!.querySelector('[data-testid="command-input"]');

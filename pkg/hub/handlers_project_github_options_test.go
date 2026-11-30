@@ -382,7 +382,8 @@ func TestProjectGitHubOptions_AuthzGatingAndKinds(t *testing.T) {
 	assert.Empty(t, truncResp.Error)
 
 	// 9. Failure returns 200 {kind, values: [], error: "unavailable"} with no upstream text,
-	// and failures are not cached so a subsequent call immediately recovers.
+	// is negatively cached for 15 s so immediate retries do not hammer GitHub,
+	// and retries against GitHub once the failure TTL expires.
 	now = now.Add(65 * time.Second)
 	labelsMode.Store(2)
 	callsBeforeFail := labelsCalls.Load()
@@ -399,15 +400,119 @@ func TestProjectGitHubOptions_AuthzGatingAndKinds(t *testing.T) {
 	assert.Equal(t, "unavailable", errResp.Error)
 	assert.Nil(t, errResp.FetchedAt)
 
-	// Immediate follow-up without advancing clock must hit GitHub again and succeed.
+	// Immediate retry within the 15 s failure TTL must be served from the
+	// negative cache without calling GitHub again.
 	labelsMode.Store(0)
+	now = now.Add(5 * time.Second)
 	rr = doRequestAsUser(t, srv, author, http.MethodGet, basePath+"?kind=labels", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	assert.Equal(t, callsBeforeFail+2, labelsCalls.Load(), "failures must not be cached")
+	assert.Equal(t, callsBeforeFail+1, labelsCalls.Load(), "failure must be negatively cached within TTL")
+	var cachedErrResp ProjectGitHubOptionsResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &cachedErrResp))
+	assert.Equal(t, "unavailable", cachedErrResp.Error)
+	assert.Empty(t, cachedErrResp.Values)
+
+	// Once the 15 s failure TTL expires, the next request hits GitHub again and recovers.
+	now = now.Add(11 * time.Second) // 16 s since failure
+	rr = doRequestAsUser(t, srv, author, http.MethodGet, basePath+"?kind=labels", nil)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Equal(t, callsBeforeFail+2, labelsCalls.Load(), "retry after failure TTL must hit GitHub again")
 	var recovResp ProjectGitHubOptionsResponse
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &recovResp))
 	assert.Equal(t, []string{"bug", "agent:review"}, recovResp.Values)
 	assert.Empty(t, recovResp.Error)
+}
+
+func TestProjectGitHubOptions_ConcurrentMissesSingleflight(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setGitHubOptionsExperiments(t, srv, true, true)
+
+	now := time.Date(2026, 11, 29, 14, 0, 0, 0, time.UTC)
+	srv.githubOptionsCache.now = func() time.Time { return now }
+	srv.githubTokenCache.now = func() time.Time { return now }
+
+	var labelsCalls atomic.Int32
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/app", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":          42,
+			"slug":        "sf-test-app",
+			"permissions": map[string]string{"issues": "read", "metadata": "read"},
+		})
+	})
+	mux.HandleFunc("/app/installations/9003/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token":       "ghs_sf_token",
+			"expires_at":  now.Add(time.Hour).Format(time.RFC3339),
+			"permissions": map[string]string{"issues": "read", "metadata": "read"},
+		})
+	})
+	mux.HandleFunc("/repos/acme/sf-repo/labels", func(w http.ResponseWriter, r *http.Request) {
+		if labelsCalls.Add(1) == 1 {
+			close(inFlight)
+			<-release
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]string{{"name": "coalesced"}})
+	})
+	gh := httptest.NewServer(mux)
+	t.Cleanup(gh.Close)
+
+	admin := createUserForGitHubOptionsTest(t, s, "ghopt-sf-admin", store.UserRoleAdmin)
+	superRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: superRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      admin.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        store.SystemReconcileCreatedBy,
+	})
+	require.NoError(t, err)
+	author := createUserForGitHubOptionsTest(t, s, "ghopt-sf-author", store.UserRoleMember)
+
+	proj := setupBoundGitHubOptionsProject(t, srv, s, gh.URL, admin.ID, 9003, "acme", "sf-repo")
+	bindProjectRoleForGitHubOptionsTest(t, s, proj.ID, author.ID, store.ProjectRoleMember)
+
+	const concurrency = 8
+	path := "/api/v1/projects/" + proj.ID + "/github/options?kind=labels"
+	results := make([]*httptest.ResponseRecorder, concurrency)
+	var wg sync.WaitGroup
+	wg.Add(concurrency)
+
+	// Start the first caller and wait until it is inside the GitHub ListLabels call,
+	// then launch the remaining callers concurrently so they all coalesce in singleflight.
+	go func() {
+		defer wg.Done()
+		results[0] = doRequestAsUser(t, srv, author, http.MethodGet, path, nil)
+	}()
+	<-inFlight
+
+	for i := 1; i < concurrency; i++ {
+		idx := i
+		go func() {
+			defer wg.Done()
+			results[idx] = doRequestAsUser(t, srv, author, http.MethodGet, path, nil)
+		}()
+	}
+
+	// Give concurrent callers a moment to enter singleflight, then release GitHub.
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	assert.Equal(t, int32(1), labelsCalls.Load(), "N concurrent cache misses must collapse to 1 GitHub call")
+	for i, rr := range results {
+		require.Equal(t, http.StatusOK, rr.Code, "caller %d: %s", i, rr.Body.String())
+		var resp ProjectGitHubOptionsResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		assert.Equal(t, []string{"coalesced"}, resp.Values)
+		assert.Empty(t, resp.Error)
+	}
 }
 
 func TestProjectGitHubOptions_CacheIsolatedAcrossProjects(t *testing.T) {

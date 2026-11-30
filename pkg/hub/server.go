@@ -3213,6 +3213,9 @@ type Server struct {
 	// githubOptionsCache caches per-project GitHub label and branch option lists
 	// in memory for 60 s per replica (handlers_project_github_options.go).
 	githubOptionsCache githubOptionsCache
+	// githubOptionsFill collapses concurrent cache misses for the same
+	// (project, kind, ownerRepo) on GET /api/v1/projects/{id}/github/options.
+	githubOptionsFill singleflight.Group
 	// githubCommentLimiter bounds outbound GitHub App comments per project
 	// at 1/s, burst 5 (github_trigger_client_support.go).
 	githubCommentLimiter githubCommentRateLimiter
