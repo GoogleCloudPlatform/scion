@@ -690,6 +690,19 @@ INTEGRATIONS_HA_POSTGRES_TESTS := TestUpdateIntegration_HA_Accepted \
 	TestGetIntegration_HA_ReadsFromPostgres \
 	TestUpdateConfig_NoStoredConfigStoresNewKeys
 
+# HUB_SETTINGS_HA_POSTGRES_TESTS are the pkg/hub settings HA e2e tests
+# (pkg/hub/ha_e2e_test.go) that exercise two hub instances sharing Postgres
+# (settings propagation, concurrent seeding advisory lock, maintenance
+# persistence across restart, env overrides, concurrent CAS, poll backstop
+# on LISTEN disruption, and rollback safety).
+HUB_SETTINGS_HA_POSTGRES_TESTS := TestHA_AC1_SettingsPropagation \
+	TestHA_AC2_ConcurrentSeedingAdvisoryLock \
+	TestHA_AC3_MaintenanceSurvivesRestart \
+	TestHA_AC5_EnvOverrideOneHub \
+	TestHA_AC7_ConcurrentCAS \
+	TestHA_AC9_PollBackstopOnListenDisruption \
+	TestHA_AC10_RollbackSafety
+
 # HUB_INTEGRATION_POSTGRES_TESTS are the pkg/hub Postgres tests that need
 # -tags integration (the integration TestMain sets up the ent test
 # database): the project-delete lock-order test, the two-replica scheduled
@@ -699,9 +712,12 @@ INTEGRATIONS_HA_POSTGRES_TESTS := TestUpdateIntegration_HA_Accepted \
 # race, the broker reservation transfer tests
 # (BROKER_RESERVATION_TRANSFER_POSTGRES_TESTS), the forced user delete
 # tests (USER_DELETION_POSTGRES_TESTS), the integrations HA tests
-# (INTEGRATIONS_HA_POSTGRES_TESTS), the chat retention cascade and
+# (INTEGRATIONS_HA_POSTGRES_TESTS), the hub settings HA e2e tests
+# (HUB_SETTINGS_HA_POSTGRES_TESTS), the chat retention cascade and
 # replica race and deleted-conversation tests, the two-replica project
-# quota admission test, and the 2-node Postgres conduit HA harness tests
+# quota admission test, the encryption scan, audit and verify tests
+# (TestEncryptionScan_*, TestEncryptionAudit_*, TestVerifyEncryption_*),
+# and the 2-node Postgres conduit HA harness tests
 # (TestConduitHA_DeliverCrossNode, TestConduitHA_FaultHooks,
 # TestConduitHA_MessageForward_RoundRobinLB,
 # TestConduitHA_MessageForward_TimeoutAndTypedError,
@@ -716,6 +732,7 @@ HUB_INTEGRATION_POSTGRES_TESTS := TestProjectDeletionService_LockOrderNoDeadlock
 	$(BROKER_RESERVATION_TRANSFER_POSTGRES_TESTS) \
 	$(USER_DELETION_POSTGRES_TESTS) \
 	$(INTEGRATIONS_HA_POSTGRES_TESTS) \
+	$(HUB_SETTINGS_HA_POSTGRES_TESTS) \
 	TestHubInternal_ReplayAcrossHubReplicas \
 	TestChatRetention_Postgres_CascadeAndReplicaRace \
 	TestChatRetention_Postgres_DeletedConversationsAndAttachments \
