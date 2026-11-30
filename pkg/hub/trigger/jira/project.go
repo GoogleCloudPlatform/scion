@@ -15,16 +15,14 @@
 package jira
 
 import (
+	"bytes"
 	"encoding/json"
 )
 
 const (
-	maxChangelogItems       = 50
-	maxChangelogFieldBytes  = 128
-	maxChangelogValueBytes  = 1024
-	maxProjectedLabels      = 100
-	maxProjectedLabelBytes  = 128
-	maxProjectedScalarBytes = 256
+	maxChangelogItems      = 50
+	maxChangelogFieldBytes = 128
+	maxChangelogValueBytes = 1024
 )
 
 type projectedPayload struct {
@@ -88,6 +86,18 @@ type projectedChangelogItem struct {
 	ToString   string `json:"toString,omitempty"`
 }
 
+// marshalCompactJSON encodes v as compact JSON without HTML-escaping '<', '>',
+// or '&', avoiding 6x byte expansion on angle-bracket prose.
+func marshalCompactJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
 // marshalBoundedPayload encodes p into JSON guaranteed to fit within maxBytes,
 // progressively shrinking prose, changelog items, labels, summary, and optional
 // fields while tracking truncation. If the minimal encoded payload still
@@ -98,7 +108,7 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 	}
 	truncated := alreadyTruncated
 
-	encoded, err := json.Marshal(p)
+	encoded, err := marshalCompactJSON(p)
 	if err != nil {
 		return nil, truncated, err
 	}
@@ -106,16 +116,13 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 		return encoded, truncated, nil
 	}
 
-	// Tier 1: shrink comment body_text or description_text.
+	// Tier 1: shrink comment body_text or description_text progressively so
+	// prose is trimmed rather than dropped outright.
 	if p.Comment != nil && p.Comment.BodyText != "" {
 		for len(encoded) > maxBytes && len(p.Comment.BodyText) > 0 {
-			nextLen := len(p.Comment.BodyText) / 2
-			if len(encoded)-maxBytes >= len(p.Comment.BodyText) {
-				nextLen = 0
-			}
-			p.Comment.BodyText, _ = truncateUTF8Bytes(p.Comment.BodyText, nextLen)
+			p.Comment.BodyText, _ = truncateUTF8Bytes(p.Comment.BodyText, len(p.Comment.BodyText)/2)
 			truncated = true
-			encoded, err = json.Marshal(p)
+			encoded, err = marshalCompactJSON(p)
 			if err != nil {
 				return nil, truncated, err
 			}
@@ -123,13 +130,9 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 	}
 	if len(encoded) > maxBytes && p.DescriptionText != "" {
 		for len(encoded) > maxBytes && len(p.DescriptionText) > 0 {
-			nextLen := len(p.DescriptionText) / 2
-			if len(encoded)-maxBytes >= len(p.DescriptionText) {
-				nextLen = 0
-			}
-			p.DescriptionText, _ = truncateUTF8Bytes(p.DescriptionText, nextLen)
+			p.DescriptionText, _ = truncateUTF8Bytes(p.DescriptionText, len(p.DescriptionText)/2)
 			truncated = true
-			encoded, err = json.Marshal(p)
+			encoded, err = marshalCompactJSON(p)
 			if err != nil {
 				return nil, truncated, err
 			}
@@ -144,7 +147,7 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 				p.Changelog = nil
 			}
 			truncated = true
-			encoded, err = json.Marshal(p)
+			encoded, err = marshalCompactJSON(p)
 			if err != nil {
 				return nil, truncated, err
 			}
@@ -156,7 +159,7 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 		for len(encoded) > maxBytes && len(p.Issue.Fields.Labels) > 0 {
 			p.Issue.Fields.Labels = p.Issue.Fields.Labels[:len(p.Issue.Fields.Labels)/2]
 			truncated = true
-			encoded, err = json.Marshal(p)
+			encoded, err = marshalCompactJSON(p)
 			if err != nil {
 				return nil, truncated, err
 			}
@@ -168,7 +171,7 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 		for len(encoded) > maxBytes && len(p.Issue.Fields.Summary) > 0 {
 			p.Issue.Fields.Summary, _ = truncateUTF8Bytes(p.Issue.Fields.Summary, len(p.Issue.Fields.Summary)/2)
 			truncated = true
-			encoded, err = json.Marshal(p)
+			encoded, err = marshalCompactJSON(p)
 			if err != nil {
 				return nil, truncated, err
 			}
@@ -179,7 +182,7 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 	if len(encoded) > maxBytes && p.Comment != nil {
 		p.Comment = nil
 		truncated = true
-		encoded, err = json.Marshal(p)
+		encoded, err = marshalCompactJSON(p)
 		if err != nil {
 			return nil, truncated, err
 		}
@@ -187,7 +190,7 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 	if len(encoded) > maxBytes && p.Issue != nil && p.Issue.Fields != nil {
 		p.Issue.Fields = nil
 		truncated = true
-		encoded, err = json.Marshal(p)
+		encoded, err = marshalCompactJSON(p)
 		if err != nil {
 			return nil, truncated, err
 		}
@@ -195,7 +198,7 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 	if len(encoded) > maxBytes && p.Issue != nil && p.Issue.Self != "" {
 		p.Issue.Self = ""
 		truncated = true
-		encoded, err = json.Marshal(p)
+		encoded, err = marshalCompactJSON(p)
 		if err != nil {
 			return nil, truncated, err
 		}

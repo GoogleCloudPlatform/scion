@@ -385,6 +385,177 @@ func TestNormalize_TruncationAndHostileInputBounds(t *testing.T) {
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, ErrListsCeilingExceeded))
 	})
+
+	t.Run("angle-bracket 16 KiB comment body and description preserve text and author under payload bound", func(t *testing.T) {
+		ltBody := strings.Repeat("<", DefaultMaxTextBytes)
+
+		commentRaw, err := json.Marshal(map[string]any{
+			"webhookEvent": EventCommentCreated,
+			"timestamp":    ts,
+			"comment": map[string]any{
+				"id": "20050",
+				"author": map[string]any{
+					"accountId":   "acct-alice",
+					"displayName": "Alice",
+					"accountType": "atlassian",
+				},
+				"body": ltBody,
+			},
+			"issue": map[string]any{
+				"id":   "10042",
+				"key":  "ENG-42",
+				"self": "https://acme.atlassian.net/rest/api/3/issue/10042",
+				"fields": map[string]any{
+					"summary": "Angle brackets",
+					"project": map[string]any{"id": "10000", "key": "ENG"},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		// Default 64 KiB cap preserves full 16 KiB text without HTML-escaping bloat.
+		res, err := Normalize(commentRaw, Options{Now: now, ExpectedSiteHost: "acme.atlassian.net"})
+		require.NoError(t, err)
+		assert.True(t, res.Handled)
+		assert.LessOrEqual(t, res.Event.PayloadBytes, DefaultMaxPayloadBytes)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal(res.Event.Payload, &decoded))
+		commentObj, ok := decoded["comment"].(map[string]any)
+		require.True(t, ok)
+		assert.NotEmpty(t, commentObj["body_text"])
+		assert.NotNil(t, commentObj["author"])
+
+		// Tight 4 KiB cap exercises Tier 1 shrinking: trims body_text rather than dropping it.
+		resTight, err := Normalize(commentRaw, Options{
+			Now:              now,
+			ExpectedSiteHost: "acme.atlassian.net",
+			MaxPayloadBytes:  4096,
+		})
+		require.NoError(t, err)
+		assert.True(t, resTight.Handled)
+		assert.True(t, resTight.Event.Truncated)
+		assert.LessOrEqual(t, resTight.Event.PayloadBytes, 4096)
+		var decodedTight map[string]any
+		require.NoError(t, json.Unmarshal(resTight.Event.Payload, &decodedTight))
+		commentTight, ok := decodedTight["comment"].(map[string]any)
+		require.True(t, ok)
+		assert.NotEmpty(t, commentTight["body_text"])
+		assert.NotNil(t, commentTight["author"])
+
+		// Same check for issue_created description.
+		issueRaw, err := json.Marshal(map[string]any{
+			"webhookEvent": EventIssueCreated,
+			"timestamp":    ts,
+			"user": map[string]any{
+				"accountId":   "acct-alice",
+				"displayName": "Alice",
+				"accountType": "atlassian",
+			},
+			"issue": map[string]any{
+				"id":   "10042",
+				"key":  "ENG-42",
+				"self": "https://acme.atlassian.net/rest/api/3/issue/10042",
+				"fields": map[string]any{
+					"summary":     "Angle brackets description",
+					"description": ltBody,
+					"project":     map[string]any{"id": "10000", "key": "ENG"},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		resDesc, err := Normalize(issueRaw, Options{Now: now, ExpectedSiteHost: "acme.atlassian.net"})
+		require.NoError(t, err)
+		assert.True(t, resDesc.Handled)
+		assert.LessOrEqual(t, resDesc.Event.PayloadBytes, DefaultMaxPayloadBytes)
+		var decodedDesc map[string]any
+		require.NoError(t, json.Unmarshal(resDesc.Event.Payload, &decodedDesc))
+		assert.NotEmpty(t, decodedDesc["description_text"])
+
+		resDescTight, err := Normalize(issueRaw, Options{
+			Now:              now,
+			ExpectedSiteHost: "acme.atlassian.net",
+			MaxPayloadBytes:  4096,
+		})
+		require.NoError(t, err)
+		assert.True(t, resDescTight.Handled)
+		assert.True(t, resDescTight.Event.Truncated)
+		assert.LessOrEqual(t, resDescTight.Event.PayloadBytes, 4096)
+		var decodedDescTight map[string]any
+		require.NoError(t, json.Unmarshal(resDescTight.Event.Payload, &decodedDescTight))
+		assert.NotEmpty(t, decodedDescTight["description_text"])
+	})
+
+	t.Run("more than 100 distinct ADF mentions caps at 100 and oversized changelog label is capped at 128 bytes", func(t *testing.T) {
+		mentionNodes := make([]any, 0, 120)
+		for i := 0; i < 120; i++ {
+			mentionNodes = append(mentionNodes, map[string]any{
+				"type":  "mention",
+				"attrs": map[string]any{"id": fmt.Sprintf("acct-%03d", i), "text": fmt.Sprintf("@U%d", i)},
+			})
+		}
+		commentRaw, err := json.Marshal(map[string]any{
+			"webhookEvent": EventCommentCreated,
+			"timestamp":    ts,
+			"comment": map[string]any{
+				"id": "20060",
+				"body": map[string]any{
+					"version": 1,
+					"type":    "doc",
+					"content": []any{
+						map[string]any{"type": "paragraph", "content": mentionNodes},
+					},
+				},
+			},
+			"issue": map[string]any{
+				"id":   "10042",
+				"key":  "ENG-42",
+				"self": "https://acme.atlassian.net/rest/api/3/issue/10042",
+				"fields": map[string]any{
+					"project": map[string]any{"id": "10000", "key": "ENG"},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		res, err := Normalize(commentRaw, Options{Now: now, ExpectedSiteHost: "acme.atlassian.net"})
+		require.NoError(t, err)
+		assert.True(t, res.Handled)
+		assert.True(t, res.Event.Truncated)
+		assert.Len(t, res.Event.Lists["mentions"], maxListItems)
+
+		longLabel := strings.Repeat("z", 200)
+		updateRaw, err := json.Marshal(map[string]any{
+			"webhookEvent": EventIssueUpdated,
+			"timestamp":    ts,
+			"issue": map[string]any{
+				"id":   "10042",
+				"key":  "ENG-42",
+				"self": "https://acme.atlassian.net/rest/api/3/issue/10042",
+				"fields": map[string]any{
+					"project": map[string]any{"id": "10000", "key": "ENG"},
+				},
+			},
+			"changelog": map[string]any{
+				"items": []any{
+					map[string]any{
+						"field":      "labels",
+						"fieldId":    "labels",
+						"fromString": "",
+						"toString":   longLabel,
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		resUpd, err := Normalize(updateRaw, Options{Now: now, ExpectedSiteHost: "acme.atlassian.net"})
+		require.NoError(t, err)
+		assert.True(t, resUpd.Handled)
+		assert.True(t, resUpd.Event.Truncated)
+		require.Len(t, resUpd.Event.Lists["labels_added"], 1)
+		assert.Equal(t, maxListElementBytes, len(resUpd.Event.Lists["labels_added"][0]))
+	})
 }
 
 func TestNormalize_ChangelogPrefersFieldID(t *testing.T) {
