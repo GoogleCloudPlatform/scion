@@ -445,6 +445,7 @@ func newTestBrokerV2WithHub(t *testing.T, tgSrv *fakeTGServerV2, hub *fakeHubCli
 	t.Helper()
 	b := newTestBrokerV2(t, tgSrv)
 	b.hubClient = hub
+	b.gen.hubClient = hub
 	b.gen.commands = NewCommandHandler(b.store, b.api, hub, b.botInfo.Username, b.log)
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, hub, b.log)
 	return b
@@ -3711,31 +3712,31 @@ func TestResolveRecipientChats(t *testing.T) {
 	}
 
 	t.Run("email lookup succeeds", func(t *testing.T) {
-		chats, _ := b.resolveRecipientChats(ctx, "user:alice@example.com", "", "proj-1", "coder")
+		chats, _ := b.resolveRecipientChats(ctx, b.store, b.hubClient, "user:alice@example.com", "", "proj-1", "coder")
 		assert.Equal(t, []int64{12345}, chats)
 	})
 
 	t.Run("display name with recipientID fallback", func(t *testing.T) {
 		// Hub rewrites recipient to display name; email lookup fails,
 		// but recipientID-based fallback finds the correct mapping.
-		chats, _ := b.resolveRecipientChats(ctx, "user:Alice", "scion-uuid-456", "proj-1", "coder")
+		chats, _ := b.resolveRecipientChats(ctx, b.store, b.hubClient, "user:Alice", "scion-uuid-456", "proj-1", "coder")
 		assert.Equal(t, []int64{12345}, chats)
 	})
 
 	t.Run("display name without recipientID returns nil", func(t *testing.T) {
 		// No recipientID provided — fallback cannot execute.
-		chats, _ := b.resolveRecipientChats(ctx, "user:Alice", "", "proj-1", "coder")
+		chats, _ := b.resolveRecipientChats(ctx, b.store, b.hubClient, "user:Alice", "", "proj-1", "coder")
 		assert.Nil(t, chats)
 	})
 
 	t.Run("non-user recipient returns nil", func(t *testing.T) {
-		chats, _ := b.resolveRecipientChats(ctx, "agent:coder", "", "proj-1", "coder")
+		chats, _ := b.resolveRecipientChats(ctx, b.store, b.hubClient, "agent:coder", "", "proj-1", "coder")
 		assert.Nil(t, chats)
 	})
 
 	t.Run("email lookup preferred over recipientID", func(t *testing.T) {
 		// When email lookup succeeds, recipientID is not used.
-		chats, _ := b.resolveRecipientChats(ctx, "user:alice@example.com", "scion-uuid-456", "proj-1", "coder")
+		chats, _ := b.resolveRecipientChats(ctx, b.store, b.hubClient, "user:alice@example.com", "scion-uuid-456", "proj-1", "coder")
 		assert.Equal(t, []int64{12345}, chats)
 	})
 }

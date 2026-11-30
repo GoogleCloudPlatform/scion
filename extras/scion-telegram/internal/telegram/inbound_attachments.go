@@ -181,7 +181,11 @@ func (b *TelegramBrokerV2) postToHub(ctx context.Context, path, contentType stri
 	if err != nil {
 		return 0, nil, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			b.log.Debug("Failed to close hub response body", "error", closeErr)
+		}
+	}()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, hubAnswerMaxBytes))
 	if err != nil {
 		return resp.StatusCode, nil, fmt.Errorf("read answer: %w", err)
@@ -486,7 +490,7 @@ type inboundAttachment struct {
 	scratchpad projectfs.Resolved
 	entry      string
 	accepted   bool // some recipient accepted a send naming agentPath
-	unknown    bool // some send naming agentPath got no hub answer
+	unknown    bool // some send naming agentPath had an unknown outcome (no hub answer, 502, or 504)
 }
 
 // inboundAttachmentPlan is the outcome of preparing a message's attachment.
@@ -586,7 +590,11 @@ func (b *TelegramBrokerV2) downloadAttachmentBytes(ctx context.Context, api *Tel
 	if err != nil {
 		return nil, err
 	}
-	defer body.Close()
+	defer func() {
+		if closeErr := body.Close(); closeErr != nil {
+			b.log.Debug("Failed to close telegram download body", "error", closeErr)
+		}
+	}()
 	return io.ReadAll(body)
 }
 
@@ -608,7 +616,11 @@ func (b *TelegramBrokerV2) stageInboundAttachment(ctx context.Context, api *Tele
 	if err != nil {
 		return fail(err)
 	}
-	defer body.Close()
+	defer func() {
+		if closeErr := body.Close(); closeErr != nil {
+			b.log.Debug("Failed to close telegram download body", "error", closeErr)
+		}
+	}()
 	staged, err := legacyStage(link.ProjectSlug, link.ProjectID, att.Name, body)
 	if err != nil {
 		// A write that failed part way (the size bound, a write error) can
@@ -694,9 +706,10 @@ func (b *TelegramBrokerV2) sendInbound(ctx context.Context, api *TelegramAPIClie
 		var answered bool
 		status, errMsg, answered = b.deliverInboundOutcome(ctx, topic, msg, nil)
 		switch {
-		case !answered:
-			// No hub answer: the hub may still deliver the path, so the
-			// entry is kept.
+		case !answered || status == http.StatusBadGateway || status == http.StatusGatewayTimeout:
+			// No definitive hub answer (transport error, timeout, or gateway
+			// 502/504): the hub may still deliver the path, so the entry is
+			// kept.
 			a.unknown = true
 		case status >= 200 && status < 300:
 			a.accepted = true
@@ -737,16 +750,16 @@ func (b *TelegramBrokerV2) uploadForSend(ctx context.Context, sender, projectID,
 }
 
 // finishInboundAttachment removes a staged legacy entry that every
-// recipient refused with a real hub answer. A send that got no answer (a
-// transport error, a timeout) is an unknown outcome: the hub may still
-// deliver the path, so the entry is kept, and the projection sweep ages it.
-// A removal failure is logged with counts only.
+// recipient refused with a real hub answer. A send that got no definitive
+// answer (a transport error, a timeout, or a gateway 502/504) is an unknown
+// outcome: the hub may still deliver the path, so the entry is kept, and the
+// projection sweep ages it. A removal failure is logged with counts only.
 func (b *TelegramBrokerV2) finishInboundAttachment(a *inboundAttachment) {
 	if a == nil || !a.legacy || a.accepted {
 		return
 	}
 	if a.unknown {
-		b.log.Info("Kept a staged attachment entry: a send got no hub answer", "entries", 1)
+		b.log.Info("Kept a staged attachment entry: a send had an unknown hub outcome", "entries", 1)
 		return
 	}
 	removed, err := projectfs.RemoveAttachmentEntry(a.scratchpad, projectfs.AttachmentChannelTelegram, a.entry)

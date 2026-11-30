@@ -932,6 +932,55 @@ func TestInboundAttachment_LegacyNoAnswerKeepsEntry(t *testing.T) {
 	}
 }
 
+// In legacy mode a 502 Bad Gateway or 504 Gateway Timeout from the hub's
+// inbound route is also an unknown outcome: the hub may still deliver the
+// path, so the staged entry is kept, alone or next to a recipient that refused.
+func TestInboundAttachment_LegacyGatewayErrorKeepsEntry(t *testing.T) {
+	cases := []struct {
+		name     string
+		caption  string
+		agents   []string
+		statuses map[string]int
+	}{
+		{
+			name:     "502 single recipient",
+			caption:  "please review this file",
+			agents:   []string{"coder"},
+			statuses: map[string]int{"agent:coder": http.StatusBadGateway},
+		},
+		{
+			name:     "504 single recipient",
+			caption:  "please review this file",
+			agents:   []string{"coder"},
+			statuses: map[string]int{"agent:coder": http.StatusGatewayTimeout},
+		},
+		{
+			name:     "502 plus refused",
+			caption:  "@coder @reviewer please review this file",
+			agents:   []string{"coder", "reviewer"},
+			statuses: map[string]int{"agent:coder": http.StatusBadGateway, "agent:reviewer": http.StatusConflict},
+		},
+		{
+			name:     "504 plus refused",
+			caption:  "@coder @reviewer please review this file",
+			agents:   []string{"coder", "reviewer"},
+			statuses: map[string]int{"agent:coder": http.StatusGatewayTimeout, "agent:reviewer": http.StatusConflict},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newIASpecHub(t, "legacy", true, tc.agents...)
+			hub.set(func() { hub.inboundStatus = tc.statuses })
+			env := newIAEnv(t, hub)
+
+			env.iaSendCaption(t, tc.caption)
+
+			require.Len(t, env.telegramEntries(t), 1, "the entry is kept when a send gets HTTP 502 or 504")
+			assert.NotEmpty(t, iaSpecFilesHolding(t, env.scratchpad, env.tg.content))
+		})
+	}
+}
+
 // An upload the hub refuses per file (an HTML document) shows the hub's
 // reason in the chat; nothing is stored and nothing is sent to that agent.
 func TestInboundAttachment_PerFileUploadRefusalShown(t *testing.T) {

@@ -147,8 +147,9 @@ type TelegramBrokerV2 struct {
 
 // configGen is one successful configuration. Handlers hold the generation
 // that was current when they started until they finish, and use its API
-// client and component handlers throughout, so a reconfigure does not
-// switch a running handler to another client or bot.
+// client, store, hub client, agent cache TTL and component handlers
+// throughout, so a reconfigure does not switch a running handler to another
+// client, bot or configuration snapshot.
 //
 // The fields below active are set under b.mu before b.mu is released by
 // the Configure that created the generation, and are not changed after.
@@ -160,11 +161,14 @@ type TelegramBrokerV2 struct {
 type configGen struct {
 	active sync.WaitGroup
 
-	api          *TelegramAPIClient
-	botID        int64
-	commands     *CommandHandler
-	callbacks    *CallbackHandler
-	registration *RegistrationHandler
+	api           *TelegramAPIClient
+	botID         int64
+	store         Store
+	hubClient     HubClient
+	agentCacheTTL time.Duration
+	commands      *CommandHandler
+	callbacks     *CallbackHandler
+	registration  *RegistrationHandler
 }
 
 // acquireGen registers a handler with the current configuration and returns
@@ -248,14 +252,11 @@ func waitForHandlers(g *configGen, log *slog.Logger, what string) {
 // then closes its send queue (messages still queued are sent first) and its
 // store.
 //
-// Handlers keep their configuration's API client and component handlers.
-// The component handlers (command, callback and registration) hold the store
-// that was current when they were created, so waiting for this
-// configuration's handlers keeps this store open until they have finished.
-// The broker's own handler code reads the broker's current store at each
-// use, so a handler of an older configuration may also be using this store;
-// waiting for the previous retirement, which itself waited for the older
-// handlers, keeps it open until those handlers have finished too.
+// Handlers keep their configuration's API client, store, hub client,
+// agent cache TTL and component handlers, so waiting for this
+// configuration's handlers keeps its store open until they have finished.
+// Waiting for the previous retirement keeps resource shutdown ordered
+// across consecutive reconfigures.
 func (r *retiredConfig) shutdown(log *slog.Logger) {
 	if r.done != nil {
 		defer close(r.done)
@@ -538,7 +539,12 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		prev: b.lastRetired, done: make(chan struct{}),
 	}
 	b.lastRetired = retired.done
-	b.gen = &configGen{api: api, botID: bot.ID}
+	b.gen = &configGen{
+		api:           api,
+		botID:         bot.ID,
+		store:         store,
+		agentCacheTTL: agentCacheTTL,
+	}
 
 	b.api = api
 	b.store = store
@@ -636,6 +642,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 
 	// Create hub client, sharing the broker's (possibly wrapped) httpClient.
 	b.hubClient = NewHTTPHubClient(b.hubURL, b.hmacKey, b.brokerID, b.httpClient)
+	b.gen.hubClient = b.hubClient
 
 	// Create component handlers.
 	b.gen.commands = NewCommandHandler(b.store, b.api, b.hubClient, bot.Username, b.log)
@@ -979,8 +986,14 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	}
 	api := b.api
 	store := b.store
+	hubClient := b.hubClient
 	sq := b.sendQueue
-	_, release := b.acquireGenLocked()
+	g, release := b.acquireGenLocked()
+	if g != nil {
+		api = g.api
+		store = g.store
+		hubClient = g.hubClient
+	}
 	b.mu.RUnlock()
 	defer release()
 
@@ -1038,7 +1051,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	if msg != nil && msg.Type == messages.TypeStateChange {
 		// Route state changes to the recipient's personal DM AND to any
 		// linked groups that have notify_in_group enabled.
-		dmErr := b.publishStateChangeDM(ctx, api, sq, store, msg, projectID, agentSlug)
+		dmErr := b.publishStateChangeDM(ctx, api, sq, store, hubClient, msg, projectID, agentSlug)
 		if store != nil && projectID != "" {
 			links, _ := store.GetGroupLinksForProject(ctx, projectID)
 			for _, link := range links {
@@ -1066,12 +1079,15 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	// when there is no user recipient (e.g. metadata-based routing).
 	if msg != nil && msg.Type == messages.TypeInputNeeded &&
 		strings.HasPrefix(msg.Recipient, "user:") {
-		dmErr := b.publishInputNeededDM(ctx, api, sq, store, msg, projectID, agentSlug)
+		dmErr := b.publishInputNeededDM(ctx, api, sq, store, hubClient, msg, projectID, agentSlug)
 		if store != nil && projectID != "" {
 			links, _ := store.GetGroupLinksForProject(ctx, projectID)
 			for _, link := range links {
 				if link.Active && link.NotifyInGroup {
-					b.publishInputNeeded(ctx, api, sq, []int64{link.ChatID}, msg, agentSlug, projectID)
+					if err := b.publishInputNeeded(ctx, api, sq, store, []int64{link.ChatID}, msg, agentSlug, projectID); err != nil {
+						b.log.Warn("Failed to send input-needed group notification",
+							"chat_id", link.ChatID, "error", err)
+					}
 				}
 			}
 		}
@@ -1129,7 +1145,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 			ccSlug = strings.TrimPrefix(msg.Sender, "agent:")
 		}
 		var denied bool
-		chatIDs, denied = b.resolveRecipientChats(ctx, msg.Recipient, msg.RecipientID, projectID, ccSlug)
+		chatIDs, denied = b.resolveRecipientChats(ctx, store, hubClient, msg.Recipient, msg.RecipientID, projectID, ccSlug)
 		if denied {
 			// The recipient is a linked user who cannot read the project
 			// (or the check failed): drop rather than broadcast. The reason
@@ -1191,7 +1207,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 
 	// Handle InputNeeded messages with inline keyboards.
 	if msg != nil && msg.Type == messages.TypeInputNeeded {
-		return b.publishInputNeeded(ctx, api, sq, chatIDs, msg, agentSlug, projectID)
+		return b.publishInputNeeded(ctx, api, sq, store, chatIDs, msg, agentSlug, projectID)
 	}
 
 	// Determine thread ID for Telegram forum topics.
@@ -1396,14 +1412,14 @@ func resolveOutboundMentions(ctx context.Context, store Store, text string) stri
 // denied is true when the recipient is a linked user who cannot read the
 // project (or the check failed); the message must then not be sent to any
 // chat for that recipient.
-func (b *TelegramBrokerV2) resolveRecipientChats(ctx context.Context, recipient, recipientID, projectID, agentSlug string) (chats []int64, denied bool) {
+func (b *TelegramBrokerV2) resolveRecipientChats(ctx context.Context, store Store, hubClient HubClient, recipient, recipientID, projectID, agentSlug string) (chats []int64, denied bool) {
 	// Extract email from "user:email@example.com" format.
 	email := strings.TrimPrefix(recipient, "user:")
 	if email == recipient {
 		return nil, false
 	}
 
-	mapping, err := b.store.GetUserMappingByEmail(ctx, email)
+	mapping, err := store.GetUserMappingByEmail(ctx, email)
 	if err != nil {
 		b.log.Error("Failed to look up user mapping by email", "email", email, "error", err)
 	}
@@ -1411,7 +1427,7 @@ func (b *TelegramBrokerV2) resolveRecipientChats(ctx context.Context, recipient,
 	// Fallback: try scion user ID lookup (handles display-name recipients).
 	if (err != nil || mapping == nil) && recipientID != "" {
 		var fallbackErr error
-		mapping, fallbackErr = b.store.GetUserMappingByScionUserID(ctx, recipientID)
+		mapping, fallbackErr = store.GetUserMappingByScionUserID(ctx, recipientID)
 		if fallbackErr != nil {
 			b.log.Error("Failed to look up user mapping by scion user ID", "recipientID", recipientID, "error", fallbackErr)
 			err = fallbackErr
@@ -1424,12 +1440,12 @@ func (b *TelegramBrokerV2) resolveRecipientChats(ctx context.Context, recipient,
 		return nil, false
 	}
 
-	if ok, reason := b.recipientCanReadProject(ctx, mapping, projectID); !ok {
+	if ok, reason := b.recipientCanReadProject(ctx, hubClient, mapping, projectID); !ok {
 		b.logReadDenial("Not routing to recipient's chat", reason, projectID)
 		return nil, true
 	}
 
-	cc, err := b.store.GetConversationContext(ctx, mapping.TelegramUserID, projectID, agentSlug)
+	cc, err := store.GetConversationContext(ctx, mapping.TelegramUserID, projectID, agentSlug)
 	if err != nil || cc == nil {
 		return nil, false
 	}
@@ -1438,10 +1454,10 @@ func (b *TelegramBrokerV2) resolveRecipientChats(ctx context.Context, recipient,
 }
 
 // publishInputNeeded sends an InputNeeded message with an inline keyboard.
-func (b *TelegramBrokerV2) publishInputNeeded(ctx context.Context, api *TelegramAPIClient, sq *SendQueue, chatIDs []int64, msg *messages.StructuredMessage, agentSlug, projectID string) error {
+func (b *TelegramBrokerV2) publishInputNeeded(ctx context.Context, api *TelegramAPIClient, sq *SendQueue, store Store, chatIDs []int64, msg *messages.StructuredMessage, agentSlug, projectID string) error {
 	recipientUsername := ""
 	if msg != nil && strings.HasPrefix(msg.Sender, "agent:") && strings.HasPrefix(msg.Recipient, "user:") {
-		recipientUsername = b.resolveRecipientUsername(ctx, b.store, msg.Recipient)
+		recipientUsername = b.resolveRecipientUsername(ctx, store, msg.Recipient)
 	}
 	text := FormatMessageV2(msg, agentSlug, recipientUsername)
 	if text == "" {
@@ -1481,8 +1497,8 @@ func (b *TelegramBrokerV2) publishInputNeeded(ctx context.Context, api *Telegram
 				newChatID := apiErr.MigrateToChatID
 				b.log.Info("Group upgraded to supergroup, migrating",
 					"old_chat_id", chatID, "new_chat_id", newChatID)
-				if b.store != nil {
-					if merr := b.store.MigrateGroupLink(ctx, chatID, newChatID); merr != nil {
+				if store != nil {
+					if merr := store.MigrateGroupLink(ctx, chatID, newChatID); merr != nil {
 						b.log.Error("Failed to migrate group_link", "error", merr)
 					}
 				}
@@ -1510,8 +1526,10 @@ func (b *TelegramBrokerV2) publishInputNeeded(ctx context.Context, api *Telegram
 					Choices:   choices,
 					ExpiresAt: time.Now().Add(askUserExpiry),
 				}
-				if perr := b.store.SavePendingAskUser(ctx, pending); perr != nil {
-					b.log.Error("Failed to save pending ask user after migration", "error", perr)
+				if store != nil {
+					if perr := store.SavePendingAskUser(ctx, pending); perr != nil {
+						b.log.Error("Failed to save pending ask user after migration", "error", perr)
+					}
 				}
 				continue
 			}
@@ -1531,8 +1549,10 @@ func (b *TelegramBrokerV2) publishInputNeeded(ctx context.Context, api *Telegram
 			Choices:   choices,
 			ExpiresAt: time.Now().Add(askUserExpiry),
 		}
-		if err := b.store.SavePendingAskUser(ctx, pending); err != nil {
-			b.log.Error("Failed to save pending ask user", "error", err)
+		if store != nil {
+			if err := store.SavePendingAskUser(ctx, pending); err != nil {
+				b.log.Error("Failed to save pending ask user", "error", err)
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -1542,7 +1562,7 @@ func (b *TelegramBrokerV2) publishInputNeeded(ctx context.Context, api *Telegram
 // user's personal Telegram DM (private chat). The DM chat ID equals the
 // user's Telegram user ID. If the recipient cannot be resolved to a
 // Telegram user, the message is silently dropped.
-func (b *TelegramBrokerV2) publishStateChangeDM(ctx context.Context, api *TelegramAPIClient, sq *SendQueue, store Store, msg *messages.StructuredMessage, projectID, agentSlug string) error {
+func (b *TelegramBrokerV2) publishStateChangeDM(ctx context.Context, api *TelegramAPIClient, sq *SendQueue, store Store, hubClient HubClient, msg *messages.StructuredMessage, projectID, agentSlug string) error {
 	if store == nil {
 		return nil
 	}
@@ -1587,7 +1607,7 @@ func (b *TelegramBrokerV2) publishStateChangeDM(ctx context.Context, api *Telegr
 		}
 	}
 
-	if ok, reason := b.recipientCanReadProject(ctx, mapping, projectID); !ok {
+	if ok, reason := b.recipientCanReadProject(ctx, hubClient, mapping, projectID); !ok {
 		b.logReadDenial("Dropping state-change DM", reason, projectID)
 		return nil
 	}
@@ -1628,7 +1648,7 @@ func (b *TelegramBrokerV2) publishStateChangeDM(ctx context.Context, api *Telegr
 // keyboard buttons are shown; otherwise Telegram's ForceReply markup is used
 // to pre-focus the reply input. A PendingAskUser record is saved so the
 // callback handler can route the user's response back.
-func (b *TelegramBrokerV2) publishInputNeededDM(ctx context.Context, api *TelegramAPIClient, sq *SendQueue, store Store, msg *messages.StructuredMessage, projectID, agentSlug string) error {
+func (b *TelegramBrokerV2) publishInputNeededDM(ctx context.Context, api *TelegramAPIClient, sq *SendQueue, store Store, hubClient HubClient, msg *messages.StructuredMessage, projectID, agentSlug string) error {
 	if store == nil {
 		return nil
 	}
@@ -1658,7 +1678,7 @@ func (b *TelegramBrokerV2) publishInputNeededDM(ctx context.Context, api *Telegr
 		return nil
 	}
 
-	if ok, reason := b.recipientCanReadProject(ctx, mapping, projectID); !ok {
+	if ok, reason := b.recipientCanReadProject(ctx, hubClient, mapping, projectID); !ok {
 		b.logReadDenial("Dropping input-needed DM", reason, projectID)
 		return nil
 	}
@@ -1715,7 +1735,7 @@ func (b *TelegramBrokerV2) publishInputNeededDM(ctx context.Context, api *Telegr
 		Choices:   choices,
 		ExpiresAt: time.Now().Add(askUserExpiry),
 	}
-	if err := b.store.SavePendingAskUser(ctx, pending); err != nil {
+	if err := store.SavePendingAskUser(ctx, pending); err != nil {
 		b.log.Error("Failed to save pending ask user for DM", "error", err)
 	}
 
@@ -2335,7 +2355,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	defer cancel()
 
 	// Look up group link.
-	link, err := b.store.GetGroupLink(ctx, chatID)
+	link, err := g.store.GetGroupLink(ctx, chatID)
 	if err != nil {
 		b.log.Error("Failed to get group link", "chat_id", chatID, "error", err)
 		return
@@ -2356,7 +2376,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	// Resolve effective default agent: topic-level override first, then chat-level.
 	effectiveDefault := link.DefaultAgent
 	if tgMsg.MessageThreadID != 0 {
-		if topicDefault, err := b.store.GetTopicDefault(ctx, chatID, tgMsg.MessageThreadID); err != nil {
+		if topicDefault, err := g.store.GetTopicDefault(ctx, chatID, tgMsg.MessageThreadID); err != nil {
 			b.log.Error("Failed to get topic default", "error", err)
 		} else if topicDefault != "" {
 			effectiveDefault = topicDefault
@@ -2365,7 +2385,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 
 	// Resolve the sender's link before any agent-cache access: a sender
 	// the plugin cannot act as is never routed nor served cached data.
-	senderLookup := b.lookupSender(ctx, tgMsg.From)
+	senderLookup := b.lookupSender(ctx, g.store, tgMsg.From)
 	if senderLookup.err != nil {
 		b.log.Debug("Message from unresolved sender not routed", "chat_id", chatID, "reason", senderLookup.err)
 		b.replyUnresolvedSender(ctx, api, tgMsg, botUsername, effectiveDefault, senderLookup.err)
@@ -2373,7 +2393,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	}
 
 	// Get project agents (cached per user, refreshed as the sender).
-	agents, agentsErr := b.getProjectAgents(ctx, link.ProjectID, senderLookup)
+	agents, agentsErr := b.getProjectAgents(ctx, g, link.ProjectID, senderLookup)
 	listUnavailable := func(replyTo int64) {
 		b.replyAgentListUnavailable(ctx, api, chatID, replyTo, agentsErr, senderLookup.email(), link.ProjectSlug)
 	}
@@ -2419,7 +2439,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 		if b.isReplyToBot(tgMsg) {
 			if tgMsg.From != nil {
 				senderIDStr := strconv.FormatInt(tgMsg.From.ID, 10)
-				cc, err := b.store.GetLatestConversationContext(ctx, senderIDStr, link.ProjectID)
+				cc, err := g.store.GetLatestConversationContext(ctx, senderIDStr, link.ProjectID)
 				ccSlug := ""
 				if err == nil && cc != nil {
 					ccSlug = cc.AgentSlug
@@ -2538,7 +2558,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 
 	// Resolve @username mentions to scion user identities and replace
 	// text_mention display names with "user:email" in the message text.
-	resolvedText, resolvedMentionsJSON := b.resolveUserMentions(ctx, tgMsg)
+	resolvedText, resolvedMentionsJSON := b.resolveUserMentions(ctx, g.store, tgMsg)
 
 	// Classify mentions by position (start vs. body) for mention notifications.
 	// Skip classification for @all broadcasts — those are handled by existing logic.
@@ -2675,7 +2695,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 				LastChatID:     chatID,
 				LastMessageAt:  time.Now(),
 			}
-			if err := b.store.SaveConversationContext(ctx, cc); err != nil {
+			if err := g.store.SaveConversationContext(ctx, cc); err != nil {
 				b.log.Warn("Failed to save conversation context", "error", err)
 			}
 		}
@@ -2833,7 +2853,7 @@ func inboundRecipients(targets []string, classified ClassifiedMentions, isAll bo
 //     field and stores the formatting as entities)
 //   - resolvedJSON: a JSON string mapping display names → "user:email" for all
 //     resolved mentions (empty string if none resolve)
-func (b *TelegramBrokerV2) resolveUserMentions(ctx context.Context, tgMsg *TGMessage) (string, string) {
+func (b *TelegramBrokerV2) resolveUserMentions(ctx context.Context, store Store, tgMsg *TGMessage) (string, string) {
 	if len(tgMsg.Entities) == 0 {
 		return tgMsg.Text, ""
 	}
@@ -2865,7 +2885,7 @@ func (b *TelegramBrokerV2) resolveUserMentions(ctx context.Context, tgMsg *TGMes
 			if username == "" {
 				continue
 			}
-			mapping, err := b.store.GetUserMappingByUsername(ctx, username)
+			mapping, err := store.GetUserMappingByUsername(ctx, username)
 			if err != nil {
 				b.log.Warn("Failed to look up mention username", "username", username, "error", err)
 				continue
@@ -2887,7 +2907,7 @@ func (b *TelegramBrokerV2) resolveUserMentions(ctx context.Context, tgMsg *TGMes
 				continue
 			}
 			tgUserID := strconv.FormatInt(ent.User.ID, 10)
-			mapping, err := b.store.GetUserMapping(ctx, tgUserID)
+			mapping, err := store.GetUserMapping(ctx, tgUserID)
 			if err != nil {
 				b.log.Warn("Failed to look up text_mention user", "telegram_user_id", tgUserID, "error", err)
 				continue
@@ -2990,7 +3010,7 @@ func (b *TelegramBrokerV2) handleCallbackQuery(ctx context.Context, g *configGen
 			sender = "telegram:" + senderID
 		}
 
-		mapping, mErr := b.store.GetUserMapping(ctx, senderID)
+		mapping, mErr := g.store.GetUserMapping(ctx, senderID)
 		if mErr == nil && mapping != nil {
 			if mapping.ScionEmail != "" {
 				sender = "user:" + mapping.ScionEmail
@@ -3027,10 +3047,10 @@ func (b *TelegramBrokerV2) handleCallbackQuery(ctx context.Context, g *configGen
 // failures are cached briefly per user. It returns false when the user
 // cannot be acted as or the list cannot be fetched, so notifications are
 // not sent for projects the user may not be able to read.
-func (b *TelegramBrokerV2) recipientCanReadProject(ctx context.Context, mapping *TelegramUserMapping, projectID string) (bool, readDenial) {
+func (b *TelegramBrokerV2) recipientCanReadProject(ctx context.Context, hubClient HubClient, mapping *TelegramUserMapping, projectID string) (bool, readDenial) {
 	principal := linkedUserPrincipal(mapping)
 	// Agent topics always carry a project; an empty one fails closed.
-	if principal == "" || projectID == "" || b.hubClient == nil {
+	if principal == "" || projectID == "" || hubClient == nil {
 		return false, readDenialCheckFailed
 	}
 
@@ -3046,7 +3066,7 @@ func (b *TelegramBrokerV2) recipientCanReadProject(ctx context.Context, mapping 
 			// finish and fill the cache after any one caller stops waiting.
 			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), userProjectsFetchTimeout)
 			defer cancel()
-			return b.fetchUserProjects(fetchCtx, principal), nil
+			return b.fetchUserProjects(fetchCtx, hubClient, principal), nil
 		})
 		select {
 		case res := <-ch:
@@ -3106,9 +3126,9 @@ const userProjectsFetchTimeout = 10 * time.Second
 
 // fetchUserProjects lists the user's projects as that user and caches the
 // result or any failure (including a timeout), evicting expired entries.
-func (b *TelegramBrokerV2) fetchUserProjects(ctx context.Context, principal string) userProjectsEntry {
+func (b *TelegramBrokerV2) fetchUserProjects(ctx context.Context, hubClient HubClient, principal string) userProjectsEntry {
 	entry := userProjectsEntry{fetchedAt: time.Now()}
-	projects, err := b.hubClient.ListProjectsForUser(ctx, principal)
+	projects, err := hubClient.ListProjectsForUser(ctx, principal)
 	if err != nil {
 		b.log.Warn("Failed to list projects for notification recipient", "error", err)
 		entry.failed = true
@@ -3275,11 +3295,11 @@ func (b *TelegramBrokerV2) clearAgentListRefusals(telegramUserID string) {
 
 // lookupSender looks up the sender's link mapping and the principal to act
 // as.
-func (b *TelegramBrokerV2) lookupSender(ctx context.Context, sender *TGUser) *senderLink {
+func (b *TelegramBrokerV2) lookupSender(ctx context.Context, store Store, sender *TGUser) *senderLink {
 	if sender == nil {
 		return &senderLink{err: errSenderNotLinked}
 	}
-	mapping, err := b.store.GetUserMapping(ctx, strconv.FormatInt(sender.ID, 10))
+	mapping, err := store.GetUserMapping(ctx, strconv.FormatInt(sender.ID, 10))
 	switch {
 	case err != nil:
 		b.log.Warn("Failed to look up sender mapping", "error", err)
@@ -3302,16 +3322,16 @@ func (b *TelegramBrokerV2) lookupSender(ctx context.Context, sender *TGUser) *se
 // from the hub as the sender; a stale entry also covers a failed refresh,
 // except when the hub denies the sender. A non-nil error is the hub error
 // when no list is available.
-func (b *TelegramBrokerV2) getProjectAgents(ctx context.Context, projectID string, link *senderLink) ([]string, error) {
-	cached, cacheErr := b.store.GetProjectAgents(ctx, link.principal, projectID)
+func (b *TelegramBrokerV2) getProjectAgents(ctx context.Context, g *configGen, projectID string, link *senderLink) ([]string, error) {
+	cached, cacheErr := g.store.GetProjectAgents(ctx, link.principal, projectID)
 	if cacheErr != nil {
 		b.log.Warn("Failed to read agent cache", "project_id", projectID, "error", cacheErr)
 	}
-	if cached != nil && time.Since(cached.RefreshedAt) < b.agentCacheTTL {
+	if cached != nil && time.Since(cached.RefreshedAt) < g.agentCacheTTL {
 		return agentSlugs(cached.Agents), nil
 	}
 
-	if b.hubClient == nil {
+	if g.hubClient == nil {
 		if cached != nil {
 			return agentSlugs(cached.Agents), nil
 		}
@@ -3322,7 +3342,7 @@ func (b *TelegramBrokerV2) getProjectAgents(ctx context.Context, projectID strin
 		return nil, refusalErr
 	}
 
-	agents, err := b.hubClient.ListAgents(ctx, projectID, link.principal)
+	agents, err := g.hubClient.ListAgents(ctx, projectID, link.principal)
 	if err != nil {
 		b.log.Warn("Failed to refresh agent list from hub", "project_id", projectID, "error", err)
 		if isForbiddenHubError(err) {
@@ -3339,7 +3359,7 @@ func (b *TelegramBrokerV2) getProjectAgents(ctx context.Context, projectID strin
 
 	b.clearAgentListRefusalForProject(projectID, link)
 
-	saveErr := b.store.SaveProjectAgents(ctx, &ProjectAgents{
+	saveErr := g.store.SaveProjectAgents(ctx, &ProjectAgents{
 		User:        link.principal,
 		ProjectID:   projectID,
 		Agents:      agents,
@@ -3450,6 +3470,7 @@ func (b *TelegramBrokerV2) deliverInbound(topic string, msg *messages.Structured
 	brokerID := b.brokerID
 	pluginName := b.pluginName
 	hubInboundConv := b.hubInboundConversation
+	client := b.httpClient
 	b.mu.RUnlock()
 
 	if handler != nil {
@@ -3492,7 +3513,7 @@ func (b *TelegramBrokerV2) deliverInbound(topic string, msg *messages.Structured
 		}
 	}
 
-	resp, err := b.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		b.log.Error("Failed to deliver inbound message", "error", err, "topic", topic)
 		return
@@ -3563,6 +3584,7 @@ func (b *TelegramBrokerV2) deliverInboundOutcome(ctx context.Context, topic stri
 	brokerID := b.brokerID
 	pluginName := b.pluginName
 	hubInboundConv := b.hubInboundConversation
+	client := b.httpClient
 	b.mu.RUnlock()
 
 	if handler != nil {
@@ -3606,7 +3628,7 @@ func (b *TelegramBrokerV2) deliverInboundOutcome(ctx context.Context, topic stri
 		}
 	}
 
-	resp, err := b.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		b.log.Error("Failed to deliver inbound message", "error", err, "topic", topic)
 		return http.StatusBadGateway, "delivery failed", false
