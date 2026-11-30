@@ -21,7 +21,7 @@
 # build-scion-hub runs immediately after build-scion-base so a failing harness
 # image can never block scion-hub from building and pushing. Each harness step
 # runs sequentially after the previous one (to avoid concurrent multi-arch QEMU
-# buildx contention on E2_HIGHCPU_8) with allowFailure: true so a single broken
+# buildx contention on the build worker) with allowFailure: true so a single broken
 # harness does not prevent subsequent harnesses from building and pushing.
 # Each harness records its pushed digest under /builder/home/.build-step-status
 # via buildx-record-digest.sh, and verify-harness-builds fails the overall
@@ -229,5 +229,5 @@ substitutions:
   _SCION_RELEASE_TAG: ''
 options:
   dynamicSubstitutions: true
-  machineType: 'E2_HIGHCPU_8'
+  machineType: 'E2_HIGHCPU_32'
 timeout: 7200s # 2 hours - scion-base step alone took ~40m (build 14e5e1c1)
