@@ -36,6 +36,13 @@ const (
 	systemOneEvalProjectRatePerSecond  = 1.0 // 60 per minute
 	systemOneEvalProjectBurst          = 60.0
 	systemOneEvalProjectMaxConcurrency = 1
+
+	// Standalone System One evaluation refusal-log attribution bound
+	// (ptone/scion#10287): per-caller token bucket of 10 lines/min (burst 10)
+	// per Hub replica so repeated refusals cannot flood logs while preserving
+	// initial attribution for investigative triage.
+	systemOneEvalRefusalLogRatePerSecond = 10.0 / 60.0
+	systemOneEvalRefusalLogBurst         = 10.0
 )
 
 // systemOneEvalConcurrencyLimiter enforces per-project standalone System One
@@ -144,14 +151,14 @@ func (s *Server) acquireSystemOneEvaluateLimits(
 	ctx := r.Context()
 	callerKey, ok := systemOneEvalCallerBucketKey(ctx, projectID)
 	if !ok {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeUnauthorized)
+		s.recordSystemOneEvaluateRefusal(ctx, projectID, ErrCodeUnauthorized)
 		Unauthorized(w)
 		return nil, false
 	}
 
 	if s.systemOneEvalCallerLimiter != nil {
 		if allowed, retryAfter := s.systemOneEvalCallerLimiter.Allow(callerKey); !allowed {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeRateLimited)
+			s.recordSystemOneEvaluateRefusal(ctx, projectID, ErrCodeRateLimited)
 			writeSystemOneEvalRateLimited(w, retryAfter, "standalone System One evaluation caller rate limit exceeded (30 per minute)")
 			return nil, false
 		}
@@ -159,7 +166,7 @@ func (s *Server) acquireSystemOneEvaluateLimits(
 
 	if s.systemOneEvalProjectLimiter != nil {
 		if allowed, retryAfter := s.systemOneEvalProjectLimiter.Allow(projectID); !allowed {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeRateLimited)
+			s.recordSystemOneEvaluateRefusal(ctx, projectID, ErrCodeRateLimited)
 			writeSystemOneEvalRateLimited(w, retryAfter, "standalone System One evaluation project rate limit exceeded (60 per minute)")
 			return nil, false
 		}
@@ -169,10 +176,10 @@ func (s *Server) acquireSystemOneEvaluateLimits(
 	release, acquired, ctxCanceled := s.systemOneEvalConcurrency.acquire(ctx, projectID, admissionWait)
 	if !acquired {
 		if ctxCanceled {
-			s.recordSystemOneEvaluateRefusal(ctx, "canceled")
+			s.recordSystemOneEvaluateRefusal(ctx, projectID, "canceled")
 			return nil, false
 		}
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeRateLimited)
+		s.recordSystemOneEvaluateRefusal(ctx, projectID, ErrCodeRateLimited)
 		writeSystemOneEvalRateLimited(w, time.Second, "standalone System One evaluation concurrency limit exceeded (1 concurrent per project)")
 		return nil, false
 	}
