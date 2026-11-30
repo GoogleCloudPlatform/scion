@@ -33,11 +33,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -5878,17 +5880,34 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 		if projID == "" {
 			projID = req.ProjectID
 		}
-		// Report successful session injection back to the hub so the
-		// message moves from "dispatched" (Accepted) to "delivered"
-		// (ptone/scion#9015). AgentManager only invokes this on the exec
-		// injection path, never on conduit deliveries which the hub
-		// already finalizes directly.
+		// Report delivery outcomes back to the hub so the message moves from
+		// "dispatched" (Accepted) to "delivered" (with outcome/verified) or
+		// "partial" (unconfirmed) (ptone/scion#9015, #4484). AgentManager only
+		// invokes this on the exec injection path, never on conduit deliveries
+		// which the hub already finalizes directly.
 		delivery := hubclient.MessageDelivery{
 			MessageID: req.MessageID,
 			AgentID:   id,
 			ProjectID: projID,
 		}
+		var deliveryReported atomic.Bool
+		msgCtx = agent.WithDeliveryOutcomeHandler(msgCtx, func(res tmuxdeliver.Result) {
+			if !deliveryReported.CompareAndSwap(false, true) {
+				return
+			}
+			d := delivery
+			d.Outcome = res.Outcome
+			d.Stage = res.Stage
+			v := res.Verified
+			d.Verified = &v
+			d.Verify = res.Verify
+			d.Attempts = res.Attempts
+			go s.reportMessageDelivery(connName, d)
+		})
 		msgCtx = agent.WithDeliverySuccessHandler(msgCtx, func() {
+			if !deliveryReported.CompareAndSwap(false, true) {
+				return
+			}
 			go s.reportMessageDelivery(connName, delivery)
 		})
 		if !req.Interrupt {
@@ -5906,7 +5925,11 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 				if errors.Is(deliveryErr, agent.ErrAwaitingSession) {
 					f.Code = hubclient.MessageFailureCodeAwaitingSession
 				}
-				f.Reason = "broker delivery failed: " + deliveryErr.Error()
+				if errors.Is(deliveryErr, agent.ErrHarnessNotReady) {
+					f.Reason = "not_ready"
+				} else {
+					f.Reason = "broker delivery failed: " + deliveryErr.Error()
+				}
 				go s.reportMessageFailure(connName, f)
 			})
 		}
@@ -5936,12 +5959,16 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 			if projID == "" {
 				projID = req.ProjectID
 			}
+			reason := "broker delivery failed: " + err.Error()
+			if errors.Is(err, agent.ErrHarnessNotReady) {
+				reason = "not_ready"
+			}
 			if _, held := s.reportMessageFailureSync(connName, hubclient.MessageFailure{
 				MessageID: req.MessageID,
 				AgentID:   id,
 				ProjectID: projID,
 				Code:      hubclient.MessageFailureCodeAwaitingSession,
-				Reason:    "broker delivery failed: " + err.Error(),
+				Reason:    reason,
 			}); held {
 				w.WriteHeader(http.StatusOK)
 				return

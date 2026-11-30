@@ -492,9 +492,13 @@ func (m *AgentManager) deliverSplit(ctx context.Context, agent *api.AgentInfo, h
 		sub := d
 		sub.message, sub.messageIDs, sub.parts = text, ids, nil
 		sub.onSuccess = make([]DeliverySuccessHandler, 0, g[1]-g[0])
+		sub.onOutcome = make([]DeliveryOutcomeHandler, 0, g[1]-g[0])
 		for _, p := range d.parts[g[0]:g[1]] {
 			if p.onSuccess != nil {
 				sub.onSuccess = append(sub.onSuccess, p.onSuccess)
+			}
+			if p.onOutcome != nil {
+				sub.onOutcome = append(sub.onOutcome, p.onOutcome)
 			}
 		}
 		sub.readyWanted = d.readyWanted && i == 0

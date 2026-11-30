@@ -245,6 +245,13 @@ type MessageDelivery struct {
 	MessageID string `json:"messageId"`
 	AgentID   string `json:"agentId,omitempty"`
 	ProjectID string `json:"projectId,omitempty"`
+	// Outcome fields (ptone/scion#4484 / #9749). Optional and additive;
+	// older hubs ignore unknown JSON fields.
+	Outcome  string `json:"outcome,omitempty"`
+	Stage    string `json:"stage,omitempty"`
+	Verified *bool  `json:"verified,omitempty"`
+	Verify   string `json:"verify,omitempty"`
+	Attempts int    `json:"attempts,omitempty"`
 }
 
 // MessageFailuresReport is the body of a message-failures report.
