@@ -451,15 +451,20 @@ func (s *Server) serveWeb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Live Bitbucket Cloud rejects any Authorization header on bitbucket.org/get/
+	// with 403 ("This API is not accessible by this authentication mechanism").
+	if r.Header.Get("Authorization") != "" {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("This API is not accessible by this authentication mechanism"))
+		return
+	}
+
 	s.mu.RLock()
 	repo := s.repos[strings.ToLower(ws+"/"+slug)]
 	s.mu.RUnlock()
-	if repo == nil {
+	if repo == nil || repo.Private {
 		writeJSONError(w, http.StatusNotFound, "repository not found")
-		return
-	}
-	if status, msg := s.authorize(repo, r.Header.Get("Authorization")); status != 0 {
-		writeJSONError(w, status, msg)
 		return
 	}
 	s.handleArchive(w, repo, sha)

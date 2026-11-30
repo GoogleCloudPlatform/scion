@@ -700,7 +700,92 @@ func TestFetchFolder(t *testing.T) {
 		}
 	})
 
-	t.Run("large folder over RawMaxFiles uses tarball strategy", func(t *testing.T) {
+	t.Run("large private folder with token uses raw strategy and never hits /get/", func(t *testing.T) {
+		fake.ResetRequests()
+		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
+			if host == "bitbucket.org" {
+				t.Errorf("credentialed FetchFolder must never contact bitbucket.org: %s", r.URL.Path)
+				w.WriteHeader(http.StatusForbidden)
+				return true
+			}
+			return false
+		})
+		defer fake.SetOverride(nil)
+
+		for _, rawMax := range []int{1, -1} {
+			dir := t.TempDir()
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src, err := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/myrepo/src/release/v2/templates/foo")
+			if err != nil {
+				_ = root.Close()
+				t.Fatal(err)
+			}
+			lim := scmfetch.ImportHostedLimits()
+			lim.RawMaxFiles = rawMax // over raw threshold or raw disabled -> credentialed still uses API raw
+			res, err := client.FetchFolder(ctx, src, cred, root, lim)
+			if err != nil {
+				_ = root.Close()
+				t.Fatalf("FetchFolder(RawMaxFiles=%d) err = %v", rawMax, err)
+			}
+			if res.CommitSHA != testSHA1 || res.Files != 2 || res.Strategy != scmfetch.StrategyRaw {
+				t.Errorf("FolderResult(RawMaxFiles=%d) = %+v, want StrategyRaw with 2 files", rawMax, res)
+			}
+			got, err := root.ReadFile("scion-agent.yaml")
+			if err != nil || string(got) != "name: foo\n" {
+				t.Errorf("scion-agent.yaml = (%q, %v)", string(got), err)
+			}
+			if _, err := root.Stat("README.md"); !os.IsNotExist(err) {
+				t.Errorf("outside-subpath README.md should not be extracted")
+			}
+			_ = root.Close()
+		}
+
+		for _, req := range fake.Requests() {
+			if req.Host != "api.bitbucket.org" {
+				t.Errorf("credentialed request hit non-API host %q path %q", req.Host, req.Path)
+			}
+			if req.Authorization != "Bearer "+tok {
+				t.Errorf("host %s path %s Authorization = %q, want Bearer %s", req.Host, req.Path, req.Authorization, tok)
+			}
+		}
+	})
+
+	t.Run("over-limit private folder with token fails with KindTooLarge without hitting /get/", func(t *testing.T) {
+		fake.ResetRequests()
+		dir := t.TempDir()
+		root, _ := os.OpenRoot(dir)
+		defer func() { _ = root.Close() }()
+
+		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/myrepo/src/main/templates/foo")
+		lim := scmfetch.ImportHostedLimits()
+		lim.MaxFiles = 1 // 2 files in templates/foo exceeds MaxFiles
+		_, err := client.FetchFolder(ctx, src, cred, root, lim)
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindTooLarge {
+			t.Fatalf("over-limit private err = %v, want KindTooLarge", err)
+		}
+		for _, req := range fake.Requests() {
+			if req.Host == "bitbucket.org" {
+				t.Errorf("unexpected bitbucket.org request %s", req.Path)
+			}
+		}
+	})
+
+	t.Run("large public folder anonymously uses tarball strategy", func(t *testing.T) {
+		pubRepo := bitbucketfake.NewRepo("pubws", "pubrepo")
+		pubRepo.Private = false
+		pubRepo.DefaultBranch = "main"
+		pubRepo.AddCommit(testSHA1, map[string][]byte{
+			"templates/foo/scion-agent.yaml": []byte("name: foo\n"),
+			"templates/foo/run.sh":           []byte("#!/bin/sh\necho ok\n"),
+			"README.md":                      []byte("root readme"),
+		})
+		pubRepo.Branches["main"] = testSHA1
+		fake.AddRepo(pubRepo)
+
 		fake.ResetRequests()
 		dir := t.TempDir()
 		root, err := os.OpenRoot(dir)
@@ -709,13 +794,13 @@ func TestFetchFolder(t *testing.T) {
 		}
 		defer func() { _ = root.Close() }()
 
-		src, err := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/myrepo/src/release/v2/templates/foo")
+		src, err := bitbucketfetch.ParseWebURL("https://bitbucket.org/pubws/pubrepo/src/main/templates/foo")
 		if err != nil {
 			t.Fatal(err)
 		}
 		lim := scmfetch.ImportHostedLimits()
-		lim.RawMaxFiles = 1 // 2 files > 1 -> must use tarball
-		res, err := client.FetchFolder(ctx, src, cred, root, lim)
+		lim.RawMaxFiles = 1 // 2 files > 1 -> anonymous fetch uses tarball
+		res, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, lim)
 		if err != nil {
 			t.Fatalf("FetchFolder err = %v", err)
 		}
@@ -732,18 +817,31 @@ func TestFetchFolder(t *testing.T) {
 
 		var sawTarball bool
 		for _, req := range fake.Requests() {
-			if req.Host != "api.bitbucket.org" && req.Host != "bitbucket.org" {
-				t.Errorf("unexpected host %q", req.Host)
+			if req.Authorization != "" {
+				t.Errorf("anonymous request to %s carried Authorization %q", req.Host, req.Authorization)
 			}
 			if req.Host == "bitbucket.org" && strings.Contains(req.Path, "/get/") {
 				sawTarball = true
 			}
-			if req.Authorization != "Bearer "+tok {
-				t.Errorf("host %s path %s Authorization = %q, want Bearer %s", req.Host, req.Path, req.Authorization, tok)
-			}
 		}
 		if !sawTarball {
-			t.Errorf("expected /get/ tarball request for folder exceeding RawMaxFiles")
+			t.Errorf("expected /get/ tarball request for large anonymous folder")
+		}
+	})
+
+	t.Run("bitbucketfake rejects any Authorization on /get/ with 403", func(t *testing.T) {
+		resp, err := fake.Doer().Open(ctx, scmfetch.Request{
+			URL:           "https://bitbucket.org/myws/myrepo/get/" + testSHA1 + ".tar.gz",
+			Authorization: "Bearer " + tok,
+		})
+		if err != nil {
+			t.Fatalf("Doer.Open err = %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		if resp.Status != http.StatusForbidden || !strings.Contains(buf.String(), "This API is not accessible by this authentication mechanism") {
+			t.Errorf("got status=%d body=%q, want 403 with auth-mechanism message", resp.Status, buf.String())
 		}
 	})
 
@@ -865,8 +963,8 @@ func TestFetchFolder(t *testing.T) {
 		root, _ := os.OpenRoot(dir)
 		defer func() { _ = root.Close() }()
 
-		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/myrepo/src/main/templates/foo")
-		_, err := client.FetchFolder(ctx, src, cred, root, tarballLim())
+		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/pubws/pubrepo/src/main/templates/foo")
+		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, tarballLim())
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindAuthRejected {
 			t.Fatalf("err = %v, want KindAuthRejected", err)

@@ -690,13 +690,17 @@ func (c *Client) FetchFile(ctx context.Context, s scmfetch.Source, commitSHA str
 }
 
 // FetchFolder resolves s, lists its tree, and materializes its files into dst
-// (*os.Root) exclusively through pkg/scmfetch. Small folders within
-// RawMaxFiles/RawMaxBytes are fetched per-file via api.bitbucket.org
-// (src/{sha}/{path}) using scmfetch.WriteRawFiles; larger folders download
-// bitbucket.org/{ws}/{repo}/get/{sha}.tar.gz and extract via
-// scmfetch.ExtractTarGz with PAX commit SHA, top-dir SHA prefix, and listing
-// size verification. On any error, newly created entries in dst are removed so
-// nothing is left behind.
+// (*os.Root) exclusively through pkg/scmfetch.
+//
+// Authenticated fetches always use the per-file API raw strategy
+// (api.bitbucket.org src/{sha}/{path} via scmfetch.WriteRawFiles) within the
+// configured Limits (MaxFiles, MaxTotal, MaxFileBytes), regardless of
+// RawMaxFiles/RawMaxBytes, because bitbucket.org /get/{sha}.tar.gz rejects
+// Bearer access tokens. Anonymous fetches use the raw strategy when within
+// RawMaxFiles/RawMaxBytes and fall back to bitbucket.org/{ws}/{repo}/get/{sha}.tar.gz
+// via scmfetch.ExtractTarGz (with PAX commit SHA, top-dir SHA prefix, and
+// listing size verification) for larger folders. On any error, newly created
+// entries in dst are removed so nothing is left behind.
 func (c *Client) FetchFolder(ctx context.Context, s scmfetch.Source, cred scmfetch.Credential, dst *os.Root, l scmfetch.Limits) (scmfetch.FolderResult, error) {
 	l = l.WithDefaults()
 	if l.Timeout > 0 {
@@ -720,7 +724,10 @@ func (c *Client) FetchFolder(ctx context.Context, s scmfetch.Source, cred scmfet
 		return scmfetch.FolderResult{}, err
 	}
 
-	if scmfetch.ShouldUseRaw(&tree, l, c.rawMaxFiles, c.rawMaxBytes) {
+	// Authenticated fetches always use api.bitbucket.org per-file raw downloads
+	// (bounded by Limits.MaxFiles/MaxTotal/MaxFileBytes, already checked by
+	// ListTree and re-checked by WriteRawFiles). Tarball /get/ is anonymous-only.
+	if !cred.IsAnonymous() || scmfetch.ShouldUseRaw(&tree, l, c.rawMaxFiles, c.rawMaxBytes) {
 		res, err := scmfetch.WriteRawFiles(ctx, &tree, dst, scmfetch.RawWriteOptions{
 			Provider:    scm.Bitbucket,
 			Repo:        repoSlug,
@@ -873,6 +880,16 @@ func (c *Client) doJSONWithHeader(ctx context.Context, rawURL, repo string, cred
 
 func (c *Client) doAPI(ctx context.Context, req scmfetch.Request, repo string, cred scmfetch.Credential) (*scmfetch.Response, error) {
 	if !cred.IsAnonymous() {
+		u, err := url.Parse(req.URL)
+		if err != nil || !strings.EqualFold(u.Hostname(), c.endpoint.APIHost()) {
+			return nil, &scmfetch.Error{
+				Kind:     scmfetch.KindUnreachable,
+				Provider: scm.Bitbucket,
+				Repo:     repo,
+				CredKind: cred.Kind,
+				Hint:     "credentials may only be sent to the Bitbucket API host",
+			}
+		}
 		req.Authorization = scm.Bitbucket.APIAuth(cred.Token)
 	}
 	return c.do(ctx, req, repo, cred)

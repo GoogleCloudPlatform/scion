@@ -455,35 +455,15 @@ func TestBitbucketImport_RedirectNeverCarriesAuth(t *testing.T) {
 	repo.Branches["main"] = sha
 	fake.AddRepo(repo)
 
-	var archiveBuf bytes.Buffer
-	gzw := gzip.NewWriter(&archiveBuf)
-	tw := tar.NewWriter(gzw)
-	require.NoError(t, tw.WriteHeader(&tar.Header{
-		Name:       "pax_global_header",
-		Typeflag:   tar.TypeXGlobalHeader,
-		PAXRecords: map[string]string{"comment": sha},
-	}))
 	tmplBody := []byte("harness: claude\n")
-	require.NoError(t, tw.WriteHeader(&tar.Header{
-		Name:     "myws-redir-" + sha[:12] + "/tmpl/scion-agent.yaml",
-		Typeflag: tar.TypeReg,
-		Mode:     0o644,
-		Size:     int64(len(tmplBody)),
-	}))
-	_, err := tw.Write(tmplBody)
-	require.NoError(t, err)
-	require.NoError(t, tw.Close())
-	require.NoError(t, gzw.Close())
-	archiveBytes := archiveBuf.Bytes()
-
 	fake.AddHost("cdn.bitbucket.example", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/x-tar-gz")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(archiveBytes)
+		_, _ = w.Write(tmplBody)
 	}))
 	fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
-		if host == "bitbucket.org" && strings.Contains(r.URL.Path, "/get/") {
-			http.Redirect(w, r, "https://cdn.bitbucket.example/archive.tar.gz", http.StatusFound)
+		if host == "api.bitbucket.org" && strings.HasSuffix(r.URL.Path, "/tmpl/scion-agent.yaml") {
+			http.Redirect(w, r, "https://cdn.bitbucket.example/raw/scion-agent.yaml", http.StatusFound)
 			return true
 		}
 		return false
@@ -491,19 +471,14 @@ func TestBitbucketImport_RedirectNeverCarriesAuth(t *testing.T) {
 
 	t.Run("allowlisted redirect strips Authorization", func(t *testing.T) {
 		fake.ResetRequests()
-		c := newFakeBitbucketClient(fake, "cdn.bitbucket.example")
-		srv.templateBitbucketClient = bitbucketfetch.New(bitbucketfetch.Options{
-			Endpoint:    c.Endpoint(),
-			Doer:        c.Doer(),
-			Cooldown:    scmfetch.NewCooldown(nil),
-			RawMaxFiles: -1,
-		})
+		srv.templateBitbucketClient = newFakeBitbucketClient(fake, "cdn.bitbucket.example")
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
 			ImportTemplatesRequest{SourceURL: "https://bitbucket.org/myws/redir/src/main/tmpl"})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 		var sawCDN bool
 		for _, rq := range fake.Requests() {
+			assert.NotEqual(t, "bitbucket.org", rq.Host, "credentialed import must never contact bitbucket.org")
 			if rq.Host == "cdn.bitbucket.example" {
 				sawCDN = true
 				assert.Empty(t, rq.Authorization, "redirect must never carry Authorization")
@@ -513,13 +488,7 @@ func TestBitbucketImport_RedirectNeverCarriesAuth(t *testing.T) {
 	})
 
 	t.Run("non-allowlisted redirect fails cleanly without leaking token or host", func(t *testing.T) {
-		c := newFakeBitbucketClient(fake)
-		srv.templateBitbucketClient = bitbucketfetch.New(bitbucketfetch.Options{
-			Endpoint:    c.Endpoint(),
-			Doer:        c.Doer(),
-			Cooldown:    scmfetch.NewCooldown(nil),
-			RawMaxFiles: -1,
-		})
+		srv.templateBitbucketClient = newFakeBitbucketClient(fake)
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
 			ImportTemplatesRequest{SourceURL: "https://bitbucket.org/myws/redir/src/main/tmpl"})
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())

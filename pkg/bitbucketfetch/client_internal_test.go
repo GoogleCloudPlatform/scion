@@ -15,9 +15,13 @@
 package bitbucketfetch
 
 import (
+	"context"
+	"errors"
 	"net/url"
 	"os"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 )
 
 func TestCleanupNewRootEntries_NilSnapshotPreservesExisting(t *testing.T) {
@@ -91,5 +95,29 @@ func TestEscapeBitbucketQueryValue(t *testing.T) {
 		if got := escapeBitbucketQueryValue(tc.in); got != tc.want {
 			t.Errorf("escapeBitbucketQueryValue(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+type failDoer struct {
+	t *testing.T
+}
+
+func (d failDoer) Open(ctx context.Context, r scmfetch.Request) (*scmfetch.Response, error) {
+	d.t.Fatalf("unexpected transport call to %s", r.URL)
+	return nil, errors.New("unexpected call")
+}
+
+func TestDoAPI_RefusesCredentialToWebHost(t *testing.T) {
+	c := New(Options{
+		Doer:     failDoer{t: t},
+		Cooldown: scmfetch.NewCooldown(nil),
+	})
+	cred := scmfetch.Credential{Token: "bb-secret-tok", Kind: scmfetch.CredSecret}
+	_, err := c.doAPI(context.Background(), scmfetch.Request{
+		URL: "https://bitbucket.org/myws/myrepo/get/1111111111111111111111111111111111111111.tar.gz",
+	}, "myws/myrepo", cred)
+	var se *scmfetch.Error
+	if !errors.As(err, &se) || se.Kind != scmfetch.KindUnreachable {
+		t.Fatalf("doAPI(bitbucket.org, cred) = %v, want KindUnreachable", err)
 	}
 }
