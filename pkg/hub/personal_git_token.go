@@ -80,15 +80,16 @@ func (d *HTTPAgentDispatcher) personalTokenGitHubHost() string {
 }
 
 // gitTokenDispatch is what a dispatch knows about the GITHUB_TOKEN git will
-// see in the agent: the env and secrets it sends, the App installation token
-// it minted for the agent's own project ("" when none), and the project-scope
-// GITHUB_TOKEN it put into the env itself ("" when none; the no-auth path).
+// see in the agent: the env and secrets it sends, any own-project tokens
+// minted by registered CredentialInjectors for the agent's own project, and
+// the project-scope GITHUB_TOKEN it put into the env itself ("" when none; the
+// no-auth path).
 type gitTokenDispatch struct {
 	projectID    string
 	gitRemote    string
 	env          map[string]string
 	secrets      []ResolvedSecret
-	appToken     string
+	boundTokens  []string
 	projectToken string
 }
 
@@ -118,7 +119,9 @@ func (d *HTTPAgentDispatcher) withholdTokenRemote(td gitTokenDispatch) bool {
 // comes from somewhere the hub does not see (the caller's env at gather, or
 // the broker).
 func gitTokenProjectBound(td gitTokenDispatch) bool {
-	bound := []string{td.appToken, td.projectToken}
+	bound := make([]string, 0, len(td.boundTokens)+1)
+	bound = append(bound, td.boundTokens...)
+	bound = append(bound, td.projectToken)
 	candidates := 0
 	for _, s := range td.secrets {
 		if s.Type != "" && s.Type != "environment" {
@@ -186,7 +189,7 @@ func (d *HTTPAgentDispatcher) restrictCreateRequestTokenRemote(req *RemoteCreate
 		gitRemote:    req.projectGitRemote,
 		env:          req.ResolvedEnv,
 		secrets:      req.ResolvedSecrets,
-		appToken:     req.githubAppToken,
+		boundTokens:  req.projectBoundTokens,
 		projectToken: req.noAuthProjectToken,
 	}, &req.Config.GitClone, &req.Config.SharedWorkspaceClone)
 }

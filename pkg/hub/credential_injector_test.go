@@ -235,6 +235,18 @@ func TestCredentialInjectorRegistry_FailureIsolationAndOrder(t *testing.T) {
 	assert.Equal(t, "first-own-token", res.OwnProjectToken("first"))
 	assert.Empty(t, res.OwnProjectToken("failing"), "failed injector's OwnProjectToken must be discarded")
 	assert.Equal(t, "third-own-token", res.OwnProjectToken("third"))
+	assert.Equal(t, []string{"first-own-token", "third-own-token"}, res.ProjectBoundTokens(),
+		"ProjectBoundTokens must return non-empty own-project tokens in registration order, excluding failed injectors")
+
+	// Verify nil ResolvedEnv and EnvClassifications are initialized by Run.
+	nilReq := &CredentialInjectionRequest{
+		Agent:     &store.Agent{ID: "agent-nil", ProjectID: "proj-1"},
+		Operation: "buildCreateRequest",
+	}
+	reg.Run(t.Context(), disp, nilReq)
+	assert.NotNil(t, nilReq.ResolvedEnv)
+	assert.NotNil(t, nilReq.EnvClassifications)
+	assert.Equal(t, "ok", nilReq.ResolvedEnv["FIRST_VAR"])
 
 	// InlineConfig on the dispatch request received the new MCP entry, while
 	// the stored Agent.AppliedConfig.InlineConfig was never mutated.
@@ -527,11 +539,26 @@ func TestGitHubCredentialInjector_MatchesDeliverGitHubToken(t *testing.T) {
 			injRes := injDisp.runCredentialInjectors(ctx, &injReq)
 
 			// Assert exact parity between deliverGitHubToken and CredentialInjector.
-			assert.Equal(t, directEnv, injReq.ResolvedEnv, "ResolvedEnv mismatch")
-			assert.Equal(t, directClasses, injReq.EnvClassifications, "EnvClassifications mismatch")
+			// Run initializes nil maps before invoking injectors, so treat nil and
+			// empty maps as equivalent when no entries were written.
+			if len(directEnv) == 0 {
+				assert.Empty(t, injReq.ResolvedEnv, "ResolvedEnv mismatch")
+			} else {
+				assert.Equal(t, directEnv, injReq.ResolvedEnv, "ResolvedEnv mismatch")
+			}
+			if len(directClasses) == 0 {
+				assert.Empty(t, injReq.EnvClassifications, "EnvClassifications mismatch")
+			} else {
+				assert.Equal(t, directClasses, injReq.EnvClassifications, "EnvClassifications mismatch")
+			}
 			assert.Equal(t, gotDirectSecrets, injReq.ResolvedSecrets, "ResolvedSecrets mismatch")
 			assert.Equal(t, gotDirectAsNeeded, injReq.AvailableAsNeededKeys, "AvailableAsNeededKeys mismatch")
 			assert.Equal(t, gotDirectToken, injRes.OwnProjectToken(githubCredentialProvider), "OwnProjectToken mismatch")
+			if gotDirectToken == "" {
+				assert.Empty(t, injRes.ProjectBoundTokens(), "ProjectBoundTokens mismatch")
+			} else {
+				assert.Equal(t, []string{gotDirectToken}, injRes.ProjectBoundTokens(), "ProjectBoundTokens mismatch")
+			}
 			assert.Equal(t, directLog.String(), injLog.String(), "log output mismatch")
 
 			// Spot-check expected outcome for the scenario.

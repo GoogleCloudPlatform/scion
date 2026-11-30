@@ -421,6 +421,126 @@ func TestAckCommentAfterRecordHookCallSiteGuard_NegativeControl(t *testing.T) {
 	assert.Equal(t, []string{"pkg/hub/rogue_caller.go:rogue"}, hits)
 }
 
+// findStringLiteralLines parses src and returns 1-based line numbers of all
+// Go string literals whose unquoted value equals target (outside import specs).
+func findStringLiteralLines(filename string, src []byte, target string) ([]int, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	wantQuoted := `"` + target + `"`
+	wantRaw := "`" + target + "`"
+	var lines []int
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.ImportSpec:
+			return false
+		case *ast.BasicLit:
+			if node.Kind == token.STRING && (node.Value == wantQuoted || node.Value == wantRaw) {
+				lines = append(lines, fset.Position(node.Pos()).Line)
+			}
+		}
+		return true
+	})
+	return lines, nil
+}
+
+// TestCredentialInjectorNeutralDispatchGuard enforces triggers-arch's B1 part 2
+// ruling:
+//  1. Neutral dispatch files (credential_injector.go, httpdispatcher.go,
+//     personal_git_token.go) contain no "github" provider string literal.
+//  2. RegisterCredentialInjector has exactly one production call site
+//     (pkg/hub/github_token_delivery.go).
+//  3. deliverGitHubToken is never called directly in production code outside
+//     pkg/hub/github_token_delivery.go.
+func TestCredentialInjectorNeutralDispatchGuard(t *testing.T) {
+	root := findModuleRoot(t)
+
+	neutralFiles := []string{
+		"pkg/hub/credential_injector.go",
+		"pkg/hub/httpdispatcher.go",
+		"pkg/hub/personal_git_token.go",
+	}
+	for _, rel := range neutralFiles {
+		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		require.NoError(t, err)
+		lines, err := findStringLiteralLines(rel, src, "github")
+		require.NoError(t, err)
+		assert.Empty(t, lines, "neutral dispatch file %s must not contain literal \"github\" (lines %v)", rel, lines)
+	}
+
+	var registerSites []string
+	var directDeliverSites []string
+	absHub := filepath.Join(root, "pkg", "hub")
+	err := filepath.WalkDir(absHub, func(path string, d fs.DirEntry, wErr error) error {
+		if wErr != nil || d.IsDir() {
+			return wErr
+		}
+		name := d.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		rel, rErr := filepath.Rel(root, path)
+		if rErr != nil {
+			return rErr
+		}
+		relSlash := filepath.ToSlash(rel)
+		src, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		fset := token.NewFileSet()
+		file, pErr := parser.ParseFile(fset, relSlash, src, 0)
+		if pErr != nil {
+			return pErr
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			var fnName string
+			switch fun := call.Fun.(type) {
+			case *ast.Ident:
+				fnName = fun.Name
+			case *ast.SelectorExpr:
+				fnName = fun.Sel.Name
+			default:
+				return true
+			}
+			line := strconvItoa(fset.Position(call.Pos()).Line)
+			if fnName == "RegisterCredentialInjector" {
+				registerSites = append(registerSites, relSlash+":"+line)
+			}
+			if fnName == "deliverGitHubToken" && relSlash != "pkg/hub/github_token_delivery.go" {
+				directDeliverSites = append(directDeliverSites, relSlash+":"+line)
+			}
+			return true
+		})
+		return nil
+	})
+	require.NoError(t, err)
+	sort.Strings(registerSites)
+	sort.Strings(directDeliverSites)
+
+	assert.Len(t, registerSites, 1, "expected exactly 1 production RegisterCredentialInjector call site, got %v", registerSites)
+	if len(registerSites) == 1 {
+		assert.True(t, strings.HasPrefix(registerSites[0], "pkg/hub/github_token_delivery.go:"), "unexpected registration site %s", registerSites[0])
+	}
+	assert.Empty(t, directDeliverSites, "production code outside pkg/hub/github_token_delivery.go must not call deliverGitHubToken directly; use runCredentialInjectors")
+}
+
+func TestCredentialInjectorNeutralDispatchGuard_NegativeControl(t *testing.T) {
+	lines, err := findStringLiteralLines(
+		"pkg/hub/httpdispatcher.go",
+		[]byte("package hub\nfunc f(r CredentialInjectionRunResult) string { return r.OwnProjectToken(\"github\") }\n"),
+		"github",
+	)
+	require.NoError(t, err)
+	assert.Equal(t, []int{2}, lines)
+}
+
 func strconvItoa(n int) string {
 	if n == 0 {
 		return "0"

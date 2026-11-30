@@ -68,6 +68,9 @@ type CredentialInjectionRunResult struct {
 	// OwnProjectTokens maps each provider key to the non-empty OwnProjectToken
 	// returned by that provider's injector, if any.
 	OwnProjectTokens map[string]string
+	// projectBoundTokens holds all non-empty OwnProjectToken values in
+	// deterministic injector registration order.
+	projectBoundTokens []string
 }
 
 // OwnProjectToken returns the own-project token reported by provider, or "".
@@ -78,15 +81,33 @@ func (r CredentialInjectionRunResult) OwnProjectToken(provider string) string {
 	return r.OwnProjectTokens[provider]
 }
 
+// ProjectBoundTokens returns all non-empty own-project tokens reported by
+// registered injectors, in deterministic registration order. Callers in neutral
+// dispatch code use this instead of looking up a specific provider key.
+func (r CredentialInjectionRunResult) ProjectBoundTokens() []string {
+	if len(r.projectBoundTokens) == 0 {
+		return nil
+	}
+	return append([]string(nil), r.projectBoundTokens...)
+}
+
 // CredentialInjector injects provider-specific credentials, environment
 // variables, secrets, and optional InlineConfig overrides during agent
 // dispatch (app-shaped-source-seams.md §3).
 //
-// Failure isolation: each registered injector runs independently in
-// deterministic registration order. If an injector returns a non-nil error,
-// the runner logs a warning (never including token values), discards any
-// OwnProjectToken from that injector, continues running remaining injectors,
-// and never blocks the agent dispatch.
+// Failure isolation and fail-closed contract:
+//   - Each registered injector runs independently in deterministic registration
+//     order.
+//   - Error semantics are fail-closed and injector-owned: on error, the request
+//     must contain no credential material the injector added (env keys, secrets,
+//     as-needed keys, InlineConfig entries, or token); removals/strips performed
+//     before the failure stand. Injectors must stage additions and commit them
+//     only on success (e.g. clone InlineConfig and swap it in on success).
+//   - Injector errors must not embed credential values (the runner logs err
+//     verbatim).
+//   - The runner performs no rollback: on a non-nil error it logs a warning,
+//     discards any OwnProjectToken returned by that injector, continues running
+//     remaining injectors, and never blocks the agent dispatch.
 type CredentialInjector interface {
 	source.CredentialInjectorMeta
 	Inject(ctx context.Context, d *HTTPAgentDispatcher, req *CredentialInjectionRequest) (source.CredentialInjectionResult, error)
@@ -174,12 +195,19 @@ func (r *credentialInjectorRegistry) snapshot() []CredentialInjector {
 }
 
 // Run invokes every registered CredentialInjector in deterministic registration
-// order. Each injector failure is isolated: a returned error is logged as a
-// warning, its OwnProjectToken is ignored, remaining injectors still run, and
-// agent dispatch proceeds.
+// order. Nil ResolvedEnv and EnvClassifications maps on req are initialized
+// before the first injector runs. Each injector failure is isolated: a returned
+// error is logged as a warning, its OwnProjectToken is discarded, remaining
+// injectors still run, and agent dispatch proceeds without rollback.
 func (r *credentialInjectorRegistry) Run(ctx context.Context, d *HTTPAgentDispatcher, req *CredentialInjectionRequest) CredentialInjectionRunResult {
 	if req == nil {
 		return CredentialInjectionRunResult{}
+	}
+	if req.ResolvedEnv == nil {
+		req.ResolvedEnv = make(map[string]string)
+	}
+	if req.EnvClassifications == nil {
+		req.EnvClassifications = make(map[string]api.EnvKind)
 	}
 	injectors := r.snapshot()
 	var result CredentialInjectionRunResult
@@ -207,6 +235,7 @@ func (r *credentialInjectorRegistry) Run(ctx context.Context, d *HTTPAgentDispat
 				result.OwnProjectTokens = make(map[string]string, 1)
 			}
 			result.OwnProjectTokens[provider] = res.OwnProjectToken
+			result.projectBoundTokens = append(result.projectBoundTokens, res.OwnProjectToken)
 		}
 	}
 	return result
