@@ -131,9 +131,13 @@ func validateSource(s scmfetch.Source) (string, error) {
 //   - Empty ref: queries repository metadata for defaultBranch, then resolves
 //     that branch via refs?filter=heads/<branch>.
 //   - Full 40-hex SHA: verified against commits/{sha}.
-//   - Named ref: queries refs?filter=heads/<ref> first (exact match), then
-//     refs?filter=tags/<ref>&peelTags=true (exact match, using peeledObjectId
-//     for annotated tags when present).
+//   - Fully qualified branch ("refs/heads/<branch>", from ParseWebURL version=GB):
+//     queries only refs?filter=heads/<branch> (exact match, no tag fallback).
+//   - Fully qualified tag ("refs/tags/<tag>", from ParseWebURL version=GT):
+//     queries only refs?filter=tags/<tag>&peelTags=true (exact match, using
+//     peeledObjectId for annotated tags, no branch fallback).
+//   - Bare ref (non-URL callers): queries refs?filter=heads/<ref> first, then
+//     refs?filter=tags/<ref>&peelTags=true.
 func (c *Client) ResolveRef(ctx context.Context, s scmfetch.Source, cred scmfetch.Credential) (scmfetch.ResolvedRef, scmfetch.Source, error) {
 	repoSlug, err := validateSource(s)
 	if err != nil {
@@ -165,6 +169,60 @@ func (c *Client) ResolveRef(ctx context.Context, s scmfetch.Source, cred scmfetc
 			CommitSHA: sha,
 			Ref:       defBranch,
 			Kind:      scmfetch.RefDefault,
+		}, resolved, nil
+	}
+
+	if branch, ok := strings.CutPrefix(s.Ref, "refs/heads/"); ok {
+		if !validRefName(branch) {
+			return scmfetch.ResolvedRef{}, s, &scmfetch.Error{Kind: scmfetch.KindInvalidSource, Provider: scm.AzureDevOps, Repo: repoSlug, Hint: "invalid branch ref"}
+		}
+		sha, found, err := c.lookupRef(ctx, s, repoSlug, "heads/", branch, false, cred)
+		if err != nil {
+			return scmfetch.ResolvedRef{}, s, err
+		}
+		if !found {
+			return scmfetch.ResolvedRef{}, s, &scmfetch.Error{
+				Kind:     scmfetch.KindNotFound,
+				Provider: scm.AzureDevOps,
+				Status:   http.StatusNotFound,
+				Repo:     repoSlug,
+				CredKind: cred.Kind,
+				Hint:     cred.Hint,
+			}
+		}
+		resolved := s
+		resolved.Ref = branch
+		return scmfetch.ResolvedRef{
+			CommitSHA: sha,
+			Ref:       branch,
+			Kind:      scmfetch.RefBranch,
+		}, resolved, nil
+	}
+
+	if tag, ok := strings.CutPrefix(s.Ref, "refs/tags/"); ok {
+		if !validRefName(tag) {
+			return scmfetch.ResolvedRef{}, s, &scmfetch.Error{Kind: scmfetch.KindInvalidSource, Provider: scm.AzureDevOps, Repo: repoSlug, Hint: "invalid tag ref"}
+		}
+		sha, found, err := c.lookupRef(ctx, s, repoSlug, "tags/", tag, true, cred)
+		if err != nil {
+			return scmfetch.ResolvedRef{}, s, err
+		}
+		if !found {
+			return scmfetch.ResolvedRef{}, s, &scmfetch.Error{
+				Kind:     scmfetch.KindNotFound,
+				Provider: scm.AzureDevOps,
+				Status:   http.StatusNotFound,
+				Repo:     repoSlug,
+				CredKind: cred.Kind,
+				Hint:     cred.Hint,
+			}
+		}
+		resolved := s
+		resolved.Ref = tag
+		return scmfetch.ResolvedRef{
+			CommitSHA: sha,
+			Ref:       tag,
+			Kind:      scmfetch.RefTag,
 		}, resolved, nil
 	}
 

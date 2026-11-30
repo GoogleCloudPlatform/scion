@@ -131,9 +131,13 @@ func parseWebURLForHost(raw, expectedHost string) (scmfetch.Source, error) {
 }
 
 // parseADOVersionParam parses ADO's web URL version descriptor:
-//   - GB<branch> (branch name, may contain '/')
-//   - GT<tag>    (tag name, may contain '/')
-//   - GC<sha>    (full 40-hex commit SHA)
+//   - GB<branch> -> "refs/heads/<branch>" (explicit branch ref, may contain '/')
+//   - GT<tag>    -> "refs/tags/<tag>"     (explicit tag ref, may contain '/')
+//   - GC<sha>    -> "<40-hex sha>"        (full 40-hex commit SHA)
+//
+// Preserving the "refs/heads/" or "refs/tags/" prefix in Source.Ref ensures
+// ResolveRef resolves the exact ref type requested by the URL even when a
+// branch and a tag share the same name.
 func parseADOVersionParam(v string) (string, bool) {
 	if len(v) < 3 {
 		return "", false
@@ -141,11 +145,16 @@ func parseADOVersionParam(v string) (string, bool) {
 	prefix := v[:2]
 	rest := v[2:]
 	switch prefix {
-	case "GB", "GT":
+	case "GB":
 		if !validRefName(rest) {
 			return "", false
 		}
-		return rest, true
+		return "refs/heads/" + rest, true
+	case "GT":
+		if !validRefName(rest) {
+			return "", false
+		}
+		return "refs/tags/" + rest, true
 	case "GC":
 		sha := strings.ToLower(rest)
 		if !scmfetch.IsFullCommitSHA(sha) {

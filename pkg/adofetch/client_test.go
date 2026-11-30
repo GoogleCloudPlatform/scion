@@ -15,6 +15,7 @@
 package adofetch_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -490,6 +491,69 @@ func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
 
 		_, err = client.FetchFolder(context.Background(), src, scmfetch.Credential{}, root, testLimits())
 		assertErrorKind(t, err, scmfetch.KindAuthRejected)
+	})
+
+	t.Run("200 octet-stream with HTML body sniffed as auth_rejected", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Branches["main"] = testSHA1
+		repo.AddCommit(testSHA1, map[string][]byte{"a.txt": []byte("ok")})
+		fake.AddRepo(repo)
+
+		fake.SetOverride(func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.Contains(r.URL.RawQuery, "format=zip") {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("<!DOCTYPE html><html><body>Sign in</body></html>"))
+				return true
+			}
+			return false
+		})
+
+		client := newTestClient(fake)
+		src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBmain")
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		_, err = client.FetchFolder(context.Background(), src, scmfetch.Credential{}, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindAuthRejected)
+	})
+
+	t.Run("subfolder zip with unexpected top-level directory fails with KindUnsupportedContent", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Branches["main"] = testSHA1
+		c := repo.AddCommit(testSHA1, map[string][]byte{"a/b/file.txt": []byte("hello")})
+		var zbuf bytes.Buffer
+		zw := zip.NewWriter(&zbuf)
+		ew, err := zw.Create("x/file.txt")
+		if err != nil {
+			t.Fatalf("zip.Create: %v", err)
+		}
+		_, _ = ew.Write([]byte("hello"))
+		_ = zw.Close()
+		c.RawZip = zbuf.Bytes()
+		fake.AddRepo(repo)
+
+		client := newTestClient(fake)
+		src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?path=/a/b&version=GBmain")
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		_, err = client.FetchFolder(context.Background(), src, scmfetch.Credential{}, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindUnsupportedContent)
 	})
 
 	t.Run("incomplete zip missing a listed file fails with KindUpstream and cleans up", func(t *testing.T) {
