@@ -610,20 +610,14 @@ export function setActionGitHubToken(
   action: TriggerActionSpec,
   token: GitHubTokenPolicy
 ): TriggerActionSpec {
-  const prev = getActionGitHubToken(action);
   const copy = { ...(action as unknown as Record<string, unknown>) };
   if (token === '') {
     delete copy['githubToken'];
   } else {
     copy['githubToken'] = token;
   }
-  if (
-    prev !== token &&
-    (copy['agentRoleSource'] === 'installation_default' || copy['agentRoleSource'] === 'ladder')
-  ) {
-    delete copy['agentRole'];
-    delete copy['agentRoleSource'];
-  }
+  // RQ-B / Condition A (ptone/scion#9837): clients never clear or derive
+  // agentRole/agentRoleSource; echo verbatim and let Hub nextDispatchRole decide.
   return copy as unknown as TriggerActionSpec;
 }
 

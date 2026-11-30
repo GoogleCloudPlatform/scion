@@ -835,16 +835,11 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 					if gt != "" && gt != "installation" && gt != "user_preferred" {
 						return newUsageError("invalid --github-token %q (supported: installation, user_preferred)", triggerTerminalText(gt, false))
 					}
+					// RQ-B / Condition A (ptone/scion#9837): clients never clear
+					// or derive agentRole; echo stored agentRole verbatim and let
+					// the Hub's nextDispatchRole re-resolve on real effective-token
+					// switches only.
 					spec.GithubToken = gt
-					// Condition A (ptone/scion#9837): the Hub returns the effective
-					// normalized githubToken on GET; compare directly without
-					// client-side token normalization.
-					if !flags.Changed("agent-role") &&
-						gt != existingFirst.GithubToken &&
-						(existingFirst.AgentRoleSource == "installation_default" || existingFirst.AgentRoleSource == "ladder") {
-						spec.AgentRole = ""
-						spec.AgentRoleSource = ""
-					}
 				}
 				if flags.Changed("agent-role") {
 					spec.AgentRole = strings.TrimSpace(triggerUpdateDispatch.agentRole)

@@ -371,6 +371,7 @@ type TriggerRenderResponse struct {
 	Errors             []TriggerRenderError `json:"errors"`
 	Notes              []string             `json:"notes,omitempty"`
 	EffectiveAgentRole string               `json:"effectiveAgentRole,omitempty"`
+	StoredAgentRole    string               `json:"storedAgentRole,omitempty"`
 	AgentRoleSource    string               `json:"agentRoleSource,omitempty"`
 }
 

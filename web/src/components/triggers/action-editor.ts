@@ -631,15 +631,35 @@ export class ScionTriggerActionEditor extends LitElement {
             ></sl-textarea>
           `
         : nothing}
-      ${action.agentRole
+      ${action.effectiveAgentRole || action.agentRole
         ? html`
             <div class="effective-role-row" data-action-effective-role=${index}>
               <span class="effective-role-label">Effective role:</span>
               <span class="effective-role-value"
-                >${action.agentRole}${action.agentRoleSource
+                >${action.effectiveAgentRole || action.agentRole}${action.agentRole &&
+                (!action.effectiveAgentRole || action.effectiveAgentRole === action.agentRole) &&
+                action.agentRoleSource
                   ? ` (${action.agentRoleSource})`
                   : ''}</span
               >
+              ${!action.agentRole && action.effectiveAgentRole
+                ? html`
+                    <span class="stored-role-label" data-action-stored-role=${index}>
+                      · Stored role: default (resolved at fire)
+                    </span>
+                  `
+                : action.effectiveAgentRole &&
+                    action.agentRole &&
+                    action.effectiveAgentRole !== action.agentRole
+                  ? html`
+                      <span class="stored-role-label" data-action-stored-role=${index}>
+                        · Stored role:
+                        ${action.agentRole}${action.agentRoleSource
+                          ? ` (${action.agentRoleSource})`
+                          : ''}
+                      </span>
+                    `
+                  : nothing}
             </div>
           `
         : nothing}

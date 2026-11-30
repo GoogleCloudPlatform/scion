@@ -1094,9 +1094,53 @@ func TestTriggerGetAndRender_DisplaysEffectiveAgentRoleAndSource(t *testing.T) {
 		require.NoError(t, runTriggerRender(triggerRenderCmd, []string{trigID}))
 	})
 	assert.Contains(t, renderOut, "Effective Role: baseline (installation_default)")
+
+	// RQ-D & RQ-C: capped effectiveAgentRole differs from stored role; empty stored role shows default (resolved at fire).
+	cappedOut := captureStdout(t, func() {
+		printTriggerActionDetail(hubclient.TriggerActionSpec{
+			Type:               "dispatch_agent",
+			Template:           "developer",
+			GithubToken:        "installation",
+			AgentRole:          "baseline",
+			AgentRoleSource:    "installation_default",
+			EffectiveAgentRole: "readonly",
+		}, "  ")
+	})
+	assert.Contains(t, cappedOut, "Agent Role:  baseline (installation_default)")
+	assert.Contains(t, cappedOut, "Effective Role: readonly")
+
+	emptyStoredOut := captureStdout(t, func() {
+		printTriggerActionDetail(hubclient.TriggerActionSpec{
+			Type:               "dispatch_agent",
+			Template:           "developer",
+			GithubToken:        "user_preferred",
+			EffectiveAgentRole: "full",
+		}, "  ")
+	})
+	assert.Contains(t, emptyStoredOut, "Agent Role:  default (resolved at fire)")
+	assert.Contains(t, emptyStoredOut, "Effective Role: full")
+
+	cappedRenderOut := captureStdout(t, func() {
+		printTriggerRenderResult(&hubclient.TriggerRenderResponse{
+			EffectiveAgentRole: "readonly",
+			StoredAgentRole:    "baseline",
+			AgentRoleSource:    "installation_default",
+		})
+	})
+	assert.Contains(t, cappedRenderOut, "Effective Role: readonly (installation_default)")
+	assert.Contains(t, cappedRenderOut, "Stored Role:    baseline")
+
+	emptyRenderOut := captureStdout(t, func() {
+		printTriggerRenderResult(&hubclient.TriggerRenderResponse{
+			EffectiveAgentRole: "full",
+			AgentRoleSource:    "ladder",
+		})
+	})
+	assert.Contains(t, emptyRenderOut, "Effective Role: full (ladder)")
+	assert.Contains(t, emptyRenderOut, "Stored Role:    default (resolved at fire)")
 }
 
-func TestTriggerUpdate_GithubTokenChangeClearsOnlyNonExplicitAgentRole(t *testing.T) {
+func TestTriggerUpdate_GithubTokenEchoesAgentRoleVerbatim(t *testing.T) {
 	resetTriggerDispatchTestFlags(t)
 
 	const trigID = "11111111-2222-3333-4444-555555555555"
@@ -1157,46 +1201,38 @@ func TestTriggerUpdate_GithubTokenChangeClearsOnlyNonExplicitAgentRole(t *testin
 		})
 		return gotPatch
 	}
-	runCase := func(t *testing.T, existingRole, existingSource string) hubclient.UpdateTriggerRequest {
-		return runCaseWithTokens(t, "installation", "user_preferred", existingRole, existingSource)
-	}
 
-	t.Run("non_explicit_role_cleared_for_reresolution", func(t *testing.T) {
-		patch := runCase(t, "baseline", "installation_default")
+	// RQ-B / Condition A: CLI never clears or derives agentRole; every --github-token
+	// update (including "" and real switches) echoes stored agentRole verbatim so Hub
+	// nextDispatchRole is the single authority.
+	t.Run("empty_github_token_echoes_installation_default_verbatim", func(t *testing.T) {
+		patch := runCaseWithTokens(t, "installation", "", "baseline", "installation_default")
 		require.NotNil(t, patch.Action)
-		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
-		assert.Empty(t, patch.Action.AgentRole)
-		assert.Empty(t, patch.Action.AgentRoleSource)
+		assert.Equal(t, "", patch.Action.GithubToken)
+		assert.Equal(t, "baseline", patch.Action.AgentRole)
 	})
 
-	t.Run("ladder_role_cleared_for_reresolution", func(t *testing.T) {
-		patch := runCase(t, "full", "ladder")
+	t.Run("user_preferred_switch_echoes_installation_default_verbatim", func(t *testing.T) {
+		patch := runCaseWithTokens(t, "installation", "user_preferred", "baseline", "installation_default")
 		require.NotNil(t, patch.Action)
 		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
-		assert.Empty(t, patch.Action.AgentRole)
-		assert.Empty(t, patch.Action.AgentRoleSource)
+		assert.Equal(t, "baseline", patch.Action.AgentRole)
 	})
 
-	t.Run("explicit_role_preserved_across_token_change", func(t *testing.T) {
-		patch := runCase(t, "readonly", "explicit")
-		require.NotNil(t, patch.Action)
-		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
-		assert.Equal(t, "readonly", patch.Action.AgentRole)
-	})
-
-	t.Run("legacy_explicit_role_with_empty_source_preserved", func(t *testing.T) {
-		patch := runCase(t, "readonly", "")
-		require.NotNil(t, patch.Action)
-		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
-		assert.Equal(t, "readonly", patch.Action.AgentRole,
-			"legacy explicit role with empty agentRoleSource must survive --github-token change")
-	})
-
-	t.Run("unchanged_github_token_keeps_defaulted_role", func(t *testing.T) {
-		patch := runCaseWithTokens(t, "installation", "installation", "baseline", "installation_default")
+	t.Run("ladder_role_echoed_verbatim", func(t *testing.T) {
+		patch := runCaseWithTokens(t, "user_preferred", "installation", "full", "ladder")
 		require.NotNil(t, patch.Action)
 		assert.Equal(t, "installation", patch.Action.GithubToken)
-		assert.Equal(t, "baseline", patch.Action.AgentRole,
-			"when --github-token matches the hub-returned effective token, defaulted role must be preserved")
+		assert.Equal(t, "full", patch.Action.AgentRole)
+	})
+
+	t.Run("explicit_and_legacy_empty_source_echoed_verbatim", func(t *testing.T) {
+		pExp := runCaseWithTokens(t, "installation", "user_preferred", "readonly", "explicit")
+		require.NotNil(t, pExp.Action)
+		assert.Equal(t, "readonly", pExp.Action.AgentRole)
+
+		pLeg := runCaseWithTokens(t, "installation", "user_preferred", "readonly", "")
+		require.NotNil(t, pLeg.Action)
+		assert.Equal(t, "readonly", pLeg.Action.AgentRole)
 	})
 }
