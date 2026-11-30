@@ -15,14 +15,33 @@
 # import only declared packages). Undeclared pkg/hub subpackages are not
 # checked, but a declared package may not import one.
 
-leaf        apierr
+leaf        apierr                  # imports internal/principal
+leaf        auditevent
+leaf        auth
+leaf        authctx
+leaf        authzop                 # tests import permissions
+leaf        brokersettings
+leaf        capacityplan
+leaf        eventfeed
+leaf        eventstreams
+leaf        githubapp               # imports trigger/github, trigger/source
+leaf        hubfire                 # imports internal/principal
+leaf        imagecheck
 leaf        internal/keymaterial
+leaf        internal/portview
 leaf        internal/principal      # imports permissions
 leaf        permissions             # imported by internal/principal
 leaf        rebuildpreflight        # imported by maintenance
+leaf        trigger/github          # imports trigger/source
+leaf        trigger/source          # imports hubfire
 leaf        unitdrift               # imported by maintenance
 
 area        maintenance
 area        oidckeys
+area        trigger                 # imports apierr, hubfire, trigger/source
 
 testsupport internal/hubtestutil
+
+# Intentionally undeclared standalone test-only subpackages (no production
+# library code imported by pkg/hub): attache2e, proxye2e (tests import
+# pkg/hub), tzcontract, uploadha.
