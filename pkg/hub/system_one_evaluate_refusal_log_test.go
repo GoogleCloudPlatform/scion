@@ -64,24 +64,24 @@ func (c *refusalCountingSecretBackend) GetMeta(ctx context.Context, key, scope, 
 	return c.SecretBackend.GetMeta(ctx, key, scope, scopeID)
 }
 
-type syncLogBuffer struct {
+type refusalSyncLogBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
 }
 
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
+func (b *refusalSyncLogBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
 }
 
-func (b *syncLogBuffer) Reset() {
+func (b *refusalSyncLogBuffer) Reset() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.buf.Reset()
 }
 
-func (b *syncLogBuffer) String() string {
+func (b *refusalSyncLogBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
@@ -93,7 +93,7 @@ type refusalLogHarness struct {
 	secrets       *refusalCountingSecretBackend
 	providerCalls atomic.Int64
 	tlsSrv        *httptest.Server
-	logBuf        *syncLogBuffer
+	logBuf        *refusalSyncLogBuffer
 	member        *store.User
 	viewer        *store.User
 	project       *store.Project
@@ -109,7 +109,7 @@ func newRefusalLogHarness(t *testing.T) *refusalLogHarness {
 	countingSecrets := &refusalCountingSecretBackend{SecretBackend: localBackend}
 	srv.SetSecretBackend(countingSecrets)
 
-	logBuf := &syncLogBuffer{}
+	logBuf := &refusalSyncLogBuffer{}
 	srv.SetAuditLogger(&LogAuditLogger{
 		prefix: "[RefusalTestAudit]",
 		log:    slog.New(slog.NewJSONHandler(logBuf, nil)),
