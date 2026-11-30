@@ -1402,8 +1402,8 @@ func TestUserMeMessagesStream_ArtifactAttachmentStripping(t *testing.T) {
 		assert.Equal(t, artifactRef.ID, ev.Attachments[0].ID)
 	})
 
-	// 2. Token caller strips the session-only artifact attachment.
-	t.Run("token_strips_session_only_artifact_attachment", func(t *testing.T) {
+	// 2. Token caller drops an unbound artifact attachment not returned by REST stores.
+	t.Run("token_drops_unbound_artifact_attachment", func(t *testing.T) {
 		tok := f.mint(t, f.member, hubBoundary(), "inbox:read", "project:read", "agent:read")
 		sCtx, sCancel := context.WithCancel(ctx)
 		defer sCancel()
@@ -1428,10 +1428,59 @@ func TestUserMeMessagesStream_ArtifactAttachmentStripping(t *testing.T) {
 		require.True(t, ok)
 		var ev UserMessageEvent
 		require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
-		assert.Empty(t, ev.Attachments, "session-only artifact attachment must be stripped for UAT callers")
+		assert.Empty(t, ev.Attachments, "unbound artifact attachment must be dropped for UAT callers")
 	})
 
-	// 3. Visitor caller strips the artifact attachment even when the chat.dm
+	// 3. Token caller keeps a linked AttachmentStore attachment (REST parity)
+	// while dropping an unbound artifact ref (kills the payload.Attachments = nil mutant).
+	t.Run("token_keeps_linked_store_attachment_and_drops_unbound_artifact", func(t *testing.T) {
+		msgID := "msg-att-token-both"
+		legacy := AttachmentMeta{
+			ID:         "att-legacy-linked",
+			Filename:   "legacy.txt",
+			MimeType:   "text/plain",
+			Size:       6,
+			UploadedBy: f.member,
+			ProjectID:  f.projA,
+			CreatedAt:  time.Now().UTC(),
+		}
+		require.NoError(t, f.wcs.CreateAttachment(ctx, legacy))
+		require.NoError(t, f.wcs.LinkAttachmentToMessage(ctx, msgID, legacy.ID))
+
+		tok := f.mint(t, f.member, hubBoundary(), "inbox:read", "project:read", "agent:read")
+		sCtx, sCancel := context.WithCancel(ctx)
+		defer sCancel()
+		resp, frames, cleanup := startUserMessagesSSE(t, f.srv, sCtx, tok, nil)
+		defer cleanup()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		ep.PublishChatMemberMessage(ctx, &store.Message{
+			ID:              msgID,
+			ProjectID:       f.projA,
+			Sender:          "agent:" + f.agentA.Slug,
+			SenderID:        f.agentA.ID,
+			Recipient:       "thread:att-strip",
+			Msg:             "with both",
+			Type:            "instruction",
+			ConversationID:  groupConv.ID,
+			ConversationSeq: 3,
+			CreatedAt:       time.Now().UTC(),
+		}, []AttachmentRef{
+			{ID: legacy.ID, Name: legacy.Filename, MimeType: legacy.MimeType, Size: legacy.Size},
+			artifactRef,
+		}, nil, []string{f.member})
+
+		fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+		require.True(t, ok)
+		var ev UserMessageEvent
+		require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
+		require.Len(t, ev.Attachments, 1, "token stream must keep the linked AttachmentStore attachment only")
+		assert.Equal(t, legacy.ID, ev.Attachments[0].ID)
+		assert.Equal(t, legacy.Filename, ev.Attachments[0].Name)
+		assert.Equal(t, legacy.MimeType, ev.Attachments[0].MimeType)
+	})
+
+	// 4. Visitor caller strips the artifact attachment even when the chat.dm
 	// payload arrives directly (not shadowed by user.<id>.message).
 	t.Run("visitor_strips_artifact_attachment", func(t *testing.T) {
 		visitor := NewVisitorIdentity(visitorID, visitorIssuer, "sub-att-strip", visitorEmail, "Visitor AttStrip")
