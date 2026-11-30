@@ -618,16 +618,9 @@ Administrators can manage available Service Accounts through the **Service Accou
 
 ## GitHub App Integration
 
-Scion supports native GitHub App integration for secure, automated agent authentication with GitHub repositories. This provides a robust alternative to static personal access tokens.
+Scion supports native GitHub App integration for short-lived, repository-scoped agent authentication with GitHub repositories. This section describes the **authorization model** behind project associations, token minting, and cross-project token sources.
 
-To register the App, configure it on the Hub, install it and associate projects step by step, see [GitHub App Setup](/scion/hosted/single-node/github-app/).
-
-### Features
-- **Native Auth**: Uses JWT-based authentication and automated installation token minting.
-- **Automated Token Refresh**: A background refresh loop ensures long-running agents always have valid git credentials.
-- **Git Credential Helper**: The `sciontool` injects a credential helper into the agent environment, providing fresh tokens to `git` on-demand.
-- **Commit Attribution**: Supports per-project git identity configuration to ensure commits are authored correctly.
-- **Admin Management**: Global monitoring of installations, rate limits, and status via the "GitHub" tab in the Admin → Integrations UI.
+For Hub-level setup, credentials, installations, extra-repos policy, repository routing, and troubleshooting, see [GitHub App Setup](/scion/hosted/single-node/github-app/). For project-level connection, token permissions, extra read-only repositories, and GitHub automation, see [Working with GitHub](/scion/hosted/user/github/).
 
 ### Project Association
 Projects can be linked to a GitHub App installation only when the association is authorized. The Hub runs the same authorization check when an association is recorded automatically (on project creation, installation webhooks, and `POST /api/v1/github-app/installations/discover`) and on every token mint (agent create, start, restart, token refresh, status checks, Hub-side clones/pulls, skill/resource imports, trigger enrichment, and `github.comment`):
@@ -635,66 +628,37 @@ Projects can be linked to a GitHub App installation only when the association is
 - **Host**: The project's `gitRemote` must parse as `owner/repo` on the configured GitHub host (`github.com`, or the host derived from `github_app.api_base_url`).
 - **Coverage**: The installation must exist in the Hub store, have status `active`, and have `account_login` matching the remote owner (case-insensitive).
 - **Proof** (one of):
-  - **Admin binding**: A Hub user holding project update access and `hub.github_app.update` on the `hub` resource explicitly binds the installation via `PUT /api/v1/projects/{id}/github-installation` (`{"installation_id": <int>}`), recording the server-owned `scion.dev/github-installation-binding` annotation (`installation_id`, normalized `remote`, `bound_by`, and `bound_at`). Admin bindings allow write-capable token permissions.
+  - **Admin binding**: A Hub user holding project update access and `hub.github_app.update` on the `hub` resource explicitly binds the installation (in the project GitHub page's **Connection** tab, via `scion project github bind`, or via `PUT /api/v1/projects/{id}/github-installation` with `{"installation_id": <int>}`), recording the server-owned `scion.dev/github-installation-binding` annotation (`installation_id`, normalized `remote`, `bound_by`, and `bound_at`). Admin bindings allow write-capable token permissions.
   - **Creator GitHub identity**: The project creator's user-scope `GITHUB_TOKEN` secret proves at least `pull` access to `owner/repo` via `GET /repos/{owner}/{repo}` on GitHub (`push` access allows write permissions; `pull`-only proof caps minted tokens to read-only). The App's own installation token is never used as proof.
 - **Fail-closed**: Any inconclusive check (store or secret lookup error, GitHub API error, timeout, or rate limit) refuses with `association_check_failed` and mints no token; definitive failures refuse with `association_unauthorized`. Repeated identical token-mint refusals for the same project, installation, and reason are logged once per state change (logging again if the installation or refusal reason changes, or after a successful authorization).
 
 #### Automation-created projects
-Because auto-association at project creation, on webhooks, and via `POST /api/v1/github-app/installations/discover` enforces the same proof rules, a project with no creator or whose creator has no user-scope `GITHUB_TOKEN` secret with repository access (for example, a project created by a service account or automation) is never auto-associated. Bind these projects explicitly with `PUT /api/v1/projects/{id}/github-installation` from a caller holding project update access and `hub.github_app.update` on the `hub` resource.
+Because auto-association at project creation, on webhooks, and via `POST /api/v1/github-app/installations/discover` enforces the same proof rules, a project with no creator or whose creator has no user-scope `GITHUB_TOKEN` secret with repository access (for example, a project created by a service account or automation) is never auto-associated. Bind these projects explicitly as an administrator (see [Hub admin binding](/scion/hosted/user/github/#option-1-hub-admin-binding-recommended)).
 
 #### Re-validation at token mint
 Every token mint re-validates the association live (creator GitHub repository-access checks are cached for 10 minutes on grants and 1 minute on denials, and invalidated whenever the association changes). For an admin binding, minting verifies that the annotation's `installation_id` matches the project's installation, its `remote` still matches the project's normalized `gitRemote`, and the `bound_by` user still exists, has `active` status, and is still granted `hub.github_app.update` on the `hub` resource by the Hub's authorization service (role bindings, not only `User.Role`).
 
-If the binder is deactivated, deleted, or loses `hub.github_app.update`—or if the project's `gitRemote` changes—the admin binding stops validating. Unless the project creator's own user-scope `GITHUB_TOKEN` independently proves repository access, subsequent token mints are refused (`association_unauthorized`), the project's `githubAppStatus` is set to `error` (`association_unauthorized`), and another authorized administrator must re-bind the installation via `PUT /api/v1/projects/{id}/github-installation`.
+If the binder is deactivated, deleted, or loses `hub.github_app.update`—or if the project's `gitRemote` changes—the admin binding stops validating. Unless the project creator's own user-scope `GITHUB_TOKEN` independently proves repository access, subsequent token mints are refused (`association_unauthorized`), the project's `githubAppStatus` is set to `error` (`association_unauthorized`), and another authorized administrator must re-bind the installation.
 
 #### Cross-project token source and auditing existing associations
 On agent create, start, restart, and token refresh, the Hub mints GitHub App installation tokens from the agent's own project, or, when the agent's project has no installation configured, from the project named by the `scion.dev/github-token-source-project` label only when the agent's authoritative source user is active and holds `agent.create` in that source project (and that source project's installation association is authorized).
 
-Associations recorded before association authorization enforcement existed are not migrated; at their next token mint they are re-validated against the rules above and stop yielding tokens if neither an active admin binding nor creator `GITHUB_TOKEN` proof holds. Administrators holding `hub.github_app.read` can audit every associated project across the Hub at `GET /api/v1/github-app/installations/association-report` (cached for 10 minutes; optional `?refresh=true` forces a full rebuild, rate-limited to once per minute with `429` and `Retry-After`). Each entry reports `authorized`, `basis` (`admin_binding`, `creator_push`, or `creator_pull`), `write_allowed`, `error_code`, and `reason`. Administrators can also refresh installations and repositories from GitHub via `POST /api/v1/github-app/installations/discover` (if repository listing fails for an installation, its last known repository list is preserved and the request returns `502` with per-installation error details). To remediate an unauthorized project, bind it via `PUT /api/v1/projects/{id}/github-installation` or have the project creator store a user-scope `GITHUB_TOKEN` secret with access to the repository. Project settings provide visual indicators and permission badges for real-time feedback on integration health.
+Associations recorded before association authorization enforcement existed are not migrated; at their next token mint they are re-validated against the rules above and stop yielding tokens if neither an active admin binding nor creator `GITHUB_TOKEN` proof holds. Administrators holding `hub.github_app.read` can audit every associated project in the **Project Associations** section on **Admin → Integrations → GitHub** or at `GET /api/v1/github-app/installations/association-report` (cached for 10 minutes; optional `?refresh=true` forces a full rebuild, rate-limited to once per minute with `429` and `Retry-After`). Each entry reports `authorized`, `basis` (`admin_binding`, `creator_push`, or `creator_pull`), `write_allowed`, `error_code`, and `reason`. To remediate an unauthorized project, see [Connecting a project](/scion/hosted/user/github/#connecting-a-project).
 
 ### Default Token Permissions
-When a project has no stored per-project GitHub token permissions (`PUT /api/v1/projects/{id}/github-permissions`), token minting starts from the default permission set (`contents: write`, `pull_requests: write`, `issues: write`, `metadata: read`) and intersects it with the permissions actually granted to the GitHub App (fetched via `GET /app`, then further capped to read-only for `pull`-only association proofs). Read-only Apps (for example `contents: read`, `metadata: read`) and git-only Apps without `issues` permission can therefore mint scoped installation tokens without requesting ungranted permissions. When the App does not cover the full default set, both token minting and permission sync (`POST /api/v1/github-app/sync-permissions` and periodic health checks) mark the project's GitHub App status as `degraded` (`permission_denied`) until either the App is granted the missing defaults or the project stores an explicit permission set matching the App. If the App's permissions cannot be verified or have no overlap with the defaults, token minting fails closed and marks the project status visibly. Projects with explicit stored permissions continue to request their stored permission set unchanged.
+When a project has no stored per-project GitHub token permissions, token minting intersects the default permission set (`contents: write`, `pull_requests: write`, `issues: write`, `metadata: read`) with the permissions granted to the GitHub App and caps any `write` to `read` for `pull`-only creator proofs. Projects with explicit stored permissions request their stored set unchanged (still capped to read-only under a `pull`-only proof). See [Token permissions](/scion/hosted/user/github/#token-permissions) in Working with GitHub.
 
 ### Webhook Secret
-GitHub App webhook deliveries must be signed. Set the webhook secret in the "GitHub" tab of the Admin → Integrations UI; the Hub stores it as a hub-scoped secret. Use the same value as the webhook secret in your GitHub App's settings. If no webhook secret is configured, the Hub rejects every webhook event with `503 Service Unavailable` instead of processing it unsigned.
-
-Incoming requests to `/api/v1/webhooks/github` are accepted whenever a valid webhook secret is configured. The `webhooks_enabled` setting does not gate webhook reception; it tells the Hub that webhooks are active on GitHub, which switches the background installation health-check interval from 6 hours to 24 hours and contributes to GitHub triggers readiness.
+Moved to [Where the secrets live](/scion/hosted/single-node/github-app/#where-the-secrets-live), [Webhook failures](/scion/hosted/single-node/github-app/#webhook-failures), and [Running without webhooks](/scion/hosted/single-node/github-app/#running-without-webhooks) in GitHub App Setup.
 
 ### Private Key Precedence
-The Hub resolves the GitHub App private key in the following order (highest precedence first):
-
-1. **In-memory configuration** (`server.github_app.private_key`, set via config file or environment variable).
-2. **Private key file** (`server.github_app.private_key_path`, set via operational settings, config file, or environment variable).
-3. **Stored hub secret** (`GITHUB_APP_PRIVATE_KEY`, uploaded via the Admin UI).
-
-Uploading a key in the Admin UI stores it as the `GITHUB_APP_PRIVATE_KEY` hub secret and activates it immediately in memory for the running process. After a Hub restart, however, a configured private key or `private_key_path` takes precedence over the stored secret. When this happens, the Hub logs a warning and displays an override notice (along with the active key source) in the Admin UI. Remove the configured private key or `private_key_path` to rely on the UI-uploaded secret.
+Moved to [Where the secrets live](/scion/hosted/single-node/github-app/#where-the-secrets-live) in GitHub App Setup.
 
 ### Permissions and Events for GitHub Triggers
-
-When GitHub triggers are used (behind the [`hub.github_triggers`](/scion/reference/experiments/#server-experiments-with-notes) experiment), configure your GitHub App with the following baseline settings in addition to standard Git authentication:
-
-- **Webhooks**: Active webhook pointed at `https://<hub-public-url>/api/v1/webhooks/github` with a configured webhook secret and `webhooks_enabled: true` on the Hub.
-- **Repository permissions**:
-  - **Contents**: Read and write
-  - **Pull requests**: Read and write
-  - **Issues**: Read and write (required when triggers are used; `Issues` read access is required for GitHub to deliver `issue_comment` deliveries on both issues and pull request conversations, and write access is required for comment replies)
-  - **Metadata**: Read-only
-- **Subscribed events**:
-  - `installation` and `installation_repositories`
-  - `pull_request`, `issues`, `issue_comment`, `pull_request_review`, and `pull_request_review_comment` (plus `push` if push triggers are used)
-- **App mention identity (`github_app` settings)**: The Hub caches the App's `slug`, `bot_login`, subscribed `events`, and `permissions` from `GET /app` (refreshed on startup, during periodic health checks, via `POST /api/v1/github-app/sync-permissions`, and on `installation.new_permissions_accepted`). Administrators can optionally set `app_slug` (fallback override when `GET /app` is unavailable) and `command_mention_aliases` (additional `@<alias>` handles accepted alongside `@<app-slug>`) in the `github_app` operational settings section.
-- **Primary-project repository routing**: When multiple projects on the same Hub are bound to the same installation and git remote (`owner/repo`), Hub administrators can inspect multi-project repositories and pin a primary project for trigger fan-out (with `hub.github_triggers` enabled) via `GET /api/v1/github-app/repo-routing` (with optional `?installation=<id>`), `PUT /api/v1/github-app/repo-routing/{owner}/{repo}` (`{"installation_id": <id>, "primary_project_id": "<project-id>"}`), and `DELETE /api/v1/github-app/repo-routing/{owner}/{repo}?installation=<id>`, or via `scion trigger github primary` (see [Triggers & Webhooks](/scion/hosted/user/triggers/#github-app-event-triggers)). If a configured primary project is no longer an active candidate, routing reports `stale_primary` and falls back to all candidate projects rather than dropping events; deleting a project automatically clears its primary-routing entries.
+Moved to [Step 1: Register the GitHub App on GitHub](/scion/hosted/single-node/github-app/#step-1-register-the-github-app-on-github) and [Repository routing](/scion/hosted/single-node/github-app/#repository-routing) in GitHub App Setup. For project-level trigger rules and commands, see [Working with GitHub](/scion/hosted/user/github/#automation).
 
 ### Upgrading an Existing App for Triggers
-
-To upgrade an existing GitHub App that was originally configured for Git authentication alone:
-
-1. **Enable webhooks** on the GitHub App (`https://<hub-public-url>/api/v1/webhooks/github`) and ensure `webhooks_enabled: true` and the matching webhook secret are configured on the Hub.
-2. **Edit Permissions & events** in your GitHub App settings on GitHub:
-   - Raise **Issues** repository permission to **Read and write** (keeping **Contents: Read and write**, **Pull requests: Read and write**, and **Metadata: Read-only**).
-   - Subscribe to **Pull requests**, **Issues**, **Issue comments**, **Pull request reviews**, and **Pull request review comments** (and **Push** if needed), keeping **Installation** and **Installation repositories** enabled, then save changes.
-3. **Have installation owners accept the new permissions**: Adding events covered by already-granted permissions takes effect immediately, whereas adding or raising a repository permission prompts each installation's organization or account owner on GitHub to accept the updated permissions. Until an installation's owner accepts, installation token mints requesting `issues: write` fail and GitHub withholds the newly added events for that installation. Once accepted, GitHub sends the `installation` webhook with `action: "new_permissions_accepted"`; while `hub.github_triggers` is enabled, this refreshes the Hub's cached App metadata and resets affected projects' GitHub App status from `degraded` (`permission_denied`) back to `unchecked`.
-4. **Verify readiness**: With `hub.github_triggers` enabled, run `POST /api/v1/github-app/sync-permissions` (if webhooks have not already refreshed it) and inspect `GET /api/v1/github-app` to confirm `triggers.ready` is `true` and `triggers.missing_events` and `triggers.missing_permissions` are empty, or run `scion trigger github status` (see [Triggers & Webhooks](/scion/hosted/user/triggers/#github-app-event-triggers)).
+Moved to [Upgrading an existing App for triggers](/scion/hosted/single-node/github-app/#upgrading-an-existing-app-for-triggers) in GitHub App Setup.
 
 
 ## Session Revocation
