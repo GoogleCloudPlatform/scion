@@ -331,7 +331,7 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 // web URLs route here (archive URLs on GitHub, GitLab, Bitbucket, and Azure
 // DevOps stay on the generic archive path with no credential).
 func (s *Server) isSCMImportURL(fetchURI string) bool {
-	if config.DetectRemoteType(fetchURI) == config.RemoteTypeGitHub {
+	if typ, prov := config.DetectRemoteSource(fetchURI); typ == config.RemoteTypeSCM && prov == scm.GitHub {
 		return true
 	}
 	if !s.experimentEnabled(experiments.SCMMultiProvider) {
@@ -375,8 +375,8 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 	}
 
 	defaultProvider := scm.Provider("")
-	if config.DetectRemoteType(fetchURI) == config.RemoteTypeGitHub {
-		defaultProvider = scm.GitHub
+	if typ, prov := config.DetectRemoteSource(fetchURI); typ == config.RemoteTypeSCM {
+		defaultProvider = prov
 	}
 
 	reg := s.getImportSCMRegistry(lim)
