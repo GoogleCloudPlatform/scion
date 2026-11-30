@@ -22,9 +22,13 @@
  */
 
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import { clearSourceExtensionsForTests, getActionEditor } from '../source-extensions.js';
+import { resetServerFlagStateForTests, setServerFlags } from '../../../utils/feature-flags.js';
+import type { ScionTriggerActionEditor } from '../action-editor.js';
 import type { TriggerActionSpec, TriggerDefinition } from '../types.js';
 import type { ScionGithubCommentEditor } from './github-comment-editor.js';
 import type { ScionGithubActionOptions } from './github-action-options.js';
+import { registerGitHubExtensions } from './register.js';
 import {
   GITHUB_COMMENT_ACTION_TYPE,
   buildGitHubPresetPatchRequest,
@@ -163,12 +167,14 @@ describe('ScionGithubCommentEditor (M5.3a)', () => {
     expect(emitted).toHaveLength(0);
   });
 
-  it('exports a registerActionEditor-compatible descriptor (M5.4 hook shape)', async () => {
+  it('exports a registerActionEditor-compatible descriptor with ownedKeys and sourceKinds (M5.7)', async () => {
     const { render } = await import('lit');
     const { createGitHubCommentActionEditorRegistration } =
       await import('./github-comment-editor.js');
     const reg = createGitHubCommentActionEditorRegistration();
     expect(reg.label).toBe('Comment');
+    expect(reg.ownedKeys).toEqual(['body', 'target', 'replyInThread']);
+    expect(reg.sourceKinds).toEqual(['github']);
     expect(reg.createDefault()).toEqual({
       type: 'github.comment',
       body: '',
@@ -392,7 +398,7 @@ describe('ScionGithubActionOptions — ackComment and githubToken (M5.3a)', () =
     expect(hasBlankAckComment(emitted[emitted.length - 1])).toBe(false);
   });
 
-  it('labels numbered cards and clarifies the editable comment surface in mixed action lists', async () => {
+  it('renders only dispatch options in mixed action lists with no duplicate comment surface (M5.7)', async () => {
     const { createDefaultGitHubDispatchAction } = await import('./github-action-options.js');
     const el = document.createElement('scion-github-action-options') as ScionGithubActionOptions;
     el.actions = [
@@ -403,12 +409,123 @@ describe('ScionGithubActionOptions — ackComment and githubToken (M5.3a)', () =
     await el.updateComplete;
 
     const dispatchCard = el.shadowRoot!.querySelector('[data-testid="dispatch-github-options"]')!;
-    const commentCard = el.shadowRoot!.querySelector('[data-testid="github-comment-row"]')!;
-    const mixedHint = el.shadowRoot!.querySelector('[data-testid="github-comment-mixed-hint"]')!;
-
     expect(dispatchCard.textContent).toContain('Action #1');
-    expect(commentCard.textContent).toContain('Action #2 — GitHub comment');
-    expect(mixedHint).not.toBeNull();
-    expect(mixedHint.textContent).toContain('action #2');
+    expect(el.shadowRoot!.querySelector('[data-testid="github-comment-row"]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-testid="github-comment-mixed-hint"]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('scion-github-comment-editor')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-testid="switch-to-github-comment-btn"]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-testid="add-github-comment-btn"]')).toBeNull();
+
+    // All-comment action list renders nothing from github-action-options.
+    el.actions = [{ type: 'github.comment', body: 'Only comment', target: 'event' }];
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="github-action-options"]')).toBeNull();
+  });
+});
+
+describe('github.comment via registerActionEditor in ScionTriggerActionEditor (M5.7)', () => {
+  beforeAll(async () => {
+    await import('../action-editor.js');
+    await import('./github-comment-editor.js');
+    await import('./github-action-options.js');
+  }, 30_000);
+
+  afterEach(() => {
+    clearSourceExtensionsForTests();
+    resetServerFlagStateForTests();
+    delete window.__SCION_FEATURES__;
+    document.body.innerHTML = '';
+  });
+
+  it('edits github.comment through the registry with one surface per row, owned-key isolation, and sourceKinds scoping', async () => {
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+    clearSourceExtensionsForTests();
+    registerGitHubExtensions();
+
+    expect(getActionEditor(GITHUB_COMMENT_ACTION_TYPE)).toBeDefined();
+
+    // Mixed [dispatch_agent, github.comment] list on sourceKind='github'
+    // Note: owned keys `target` and `replyInThread` are intentionally omitted on row 1,
+    // while `foreignKey` is an unknown/foreign key that must be preserved byte-identically.
+    const foreignPayload = { nested: ['keep', 42] };
+    const initialActions: TriggerActionSpec[] = [
+      { type: 'dispatch_agent', template: 'code-reviewer', task: 'Review PR' },
+      {
+        type: GITHUB_COMMENT_ACTION_TYPE,
+        body: 'Initial comment',
+        ...({ foreignKey: foreignPayload } as Record<string, unknown>),
+      },
+    ];
+
+    const emitted: TriggerActionSpec[][] = [];
+    const editorEl = document.createElement(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    editorEl.sourceKind = 'github';
+    editorEl.actions = initialActions;
+    editorEl.addEventListener('actions-changed', (e: Event) => {
+      emitted.push((e as CustomEvent<{ actions: TriggerActionSpec[] }>).detail.actions);
+    });
+    document.body.appendChild(editorEl);
+    await editorEl.updateComplete;
+
+    // Exactly one editable surface per row: row 0 is dispatch_agent, row 1 is registered comment editor
+    expect(editorEl.shadowRoot!.querySelectorAll('[data-action-row]')).toHaveLength(2);
+    expect(
+      editorEl.shadowRoot!.querySelector(
+        '[data-action-custom-editor="1"][data-action-custom-type="github.comment"]'
+      )
+    ).not.toBeNull();
+    expect(editorEl.shadowRoot!.querySelectorAll('scion-github-comment-editor')).toHaveLength(1);
+    expect(
+      editorEl.shadowRoot!.querySelector(
+        '[data-action-type="0"] sl-radio-button[value="github.comment"]'
+      )
+    ).not.toBeNull();
+
+    // Paired <scion-github-action-options> renders no duplicate comment surface
+    const extrasEl = document.createElement(
+      'scion-github-action-options'
+    ) as ScionGithubActionOptions;
+    extrasEl.actions = initialActions;
+    document.body.appendChild(extrasEl);
+    await extrasEl.updateComplete;
+    expect(extrasEl.shadowRoot!.querySelector('scion-github-comment-editor')).toBeNull();
+    expect(extrasEl.shadowRoot!.querySelector('[data-testid="github-comment-row"]')).toBeNull();
+
+    // Editing `body` updates only `body`, leaves omitted owned keys omitted, and preserves foreignKey
+    const commentEditor = editorEl.shadowRoot!.querySelector(
+      'scion-github-comment-editor'
+    ) as ScionGithubCommentEditor;
+    await commentEditor.updateComplete;
+    setSlInputValue(
+      commentEditor.shadowRoot!.querySelector('[data-testid="github-comment-body"]')!,
+      'Updated via registry'
+    );
+    await editorEl.updateComplete;
+
+    expect(emitted.length).toBeGreaterThan(0);
+    const updatedComment = emitted[emitted.length - 1][1] as unknown as Record<string, unknown>;
+    expect(updatedComment['type']).toBe(GITHUB_COMMENT_ACTION_TYPE);
+    expect(updatedComment['body']).toBe('Updated via registry');
+    expect(Object.prototype.hasOwnProperty.call(updatedComment, 'target')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(updatedComment, 'replyInThread')).toBe(false);
+    expect(updatedComment['foreignKey']).toBe(foreignPayload);
+
+    // Not offered in the action type selector on webhook rules
+    const webhookEditor = document.createElement(
+      'scion-trigger-action-editor'
+    ) as ScionTriggerActionEditor;
+    webhookEditor.sourceKind = 'webhook';
+    webhookEditor.actions = [{ type: 'message', agentId: 'a1', message: 'hi' }];
+    document.body.appendChild(webhookEditor);
+    await webhookEditor.updateComplete;
+    expect(
+      webhookEditor.shadowRoot!.querySelector('sl-radio-button[value="github.comment"]')
+    ).toBeNull();
+
+    // Flag off hides the registered action editor
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': false });
+    expect(getActionEditor(GITHUB_COMMENT_ACTION_TYPE)).toBeUndefined();
   });
 });

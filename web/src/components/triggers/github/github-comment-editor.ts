@@ -24,33 +24,33 @@
 
 import { LitElement, html, css, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
+import type { ActionEditorContext, ActionEditorRegistration } from '../source-extensions.js';
 import type { TriggerActionSpec } from '../types.js';
 import { githubTriggersEnabled } from '../../../utils/feature-flags.js';
 import '../action-editor.js';
+import { GITHUB_SOURCE_KIND } from './constants.js';
 import { GITHUB_COMMENT_DEFAULT_TARGET, createDefaultGitHubCommentAction } from './types.js';
 
-export interface GitHubActionEditorRenderContext {
-  action: TriggerActionSpec;
-  onChange: (next: TriggerActionSpec) => void;
-  readonly: boolean;
-}
+export const GITHUB_COMMENT_OWNED_KEYS = ['body', 'target', 'replyInThread'] as const;
 
-export interface GitHubActionEditorRegistrationShape {
-  label: string;
+export type GitHubActionEditorRenderContext = ActionEditorContext;
+
+export interface GitHubActionEditorRegistrationShape extends ActionEditorRegistration {
   createDefault: () => TriggerActionSpec;
   isEnabled: () => boolean;
   load: () => Promise<unknown>;
-  render: (ctx: GitHubActionEditorRenderContext) => TemplateResult;
+  render: (ctx: ActionEditorContext) => TemplateResult;
 }
 
 /**
- * Returns the `registerActionEditor('github.comment', ...)` descriptor matching
- * M5.4's generic hook signature so it can be registered without modifying the
- * editor component once M5.4 merges.
+ * Returns the `registerActionEditor('github.comment', ...)` descriptor wired
+ * into M5.4's generic action-editor registry (`ownedKeys` + `sourceKinds`).
  */
 export function createGitHubCommentActionEditorRegistration(): GitHubActionEditorRegistrationShape {
   return {
     label: 'Comment',
+    ownedKeys: GITHUB_COMMENT_OWNED_KEYS,
+    sourceKinds: [GITHUB_SOURCE_KIND],
     createDefault: createDefaultGitHubCommentAction,
     isEnabled: () => githubTriggersEnabled(),
     load: () => import('./github-comment-editor.js'),

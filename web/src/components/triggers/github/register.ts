@@ -31,6 +31,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { githubTriggersEnabled } from '../../../utils/feature-flags.js';
 import {
+  registerActionEditor,
   registerEventColumns,
   registerEventDetail,
   registerSourceCard,
@@ -40,12 +41,14 @@ import {
 import type { TriggerEventDetail, TriggerEventSummary } from '../types.js';
 import { registerProjectGitHubTab } from '../../pages/project-github-tabs.js';
 import {
+  GITHUB_COMMENT_ACTION_TYPE,
   GITHUB_PRESET_IDS,
   GITHUB_SOURCE_KIND,
   getGitHubPageAvailable,
   isGitHubPageManagedTrigger,
   setGitHubPageAvailable,
 } from './constants.js';
+import { createGitHubCommentActionEditorRegistration } from './github-comment-editor.js';
 
 if (typeof window !== 'undefined') {
   // Event name is kept as a string literal rather than importing
@@ -180,6 +183,11 @@ export function registerGitHubExtensions(): void {
         href: `/projects/${encodeURIComponent(rule.projectId)}/github`,
         label: 'Edit on GitHub page',
         badge: 'Managed on GitHub page',
+        detach: {
+          label: 'Detach form',
+          confirmText:
+            'Detach this rule from its GitHub preset form and convert it to a CEL-only rule? Its compiled match rules and actions will stay unchanged, and it will become editable on the Triggers page (and appear under Advanced rules on the GitHub page). This is one-way from the Triggers page — re-attaching a preset form can only be done on the GitHub page.',
+        },
       };
     },
     createRedirect: (projectId, presetId) => {
@@ -210,6 +218,8 @@ export function registerGitHubExtensions(): void {
     isEnabled: () => githubTriggersEnabled(),
     render: (ev) => renderGitHubEventDetail(ev),
   });
+
+  registerActionEditor(GITHUB_COMMENT_ACTION_TYPE, createGitHubCommentActionEditorRegistration());
 
   registerProjectGitHubTab({
     id: 'automation',

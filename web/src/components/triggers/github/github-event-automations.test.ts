@@ -30,11 +30,14 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 
+import { clearSourceExtensionsForTests } from '../source-extensions.js';
 import type { TriggerDefinition } from '../types.js';
 import { resetServerFlagStateForTests, setServerFlags } from '../../../utils/feature-flags.js';
-import type { CompiledTriggerPreset, GitHubEventPresetId } from './types.js';
+import { registerGitHubExtensions } from './register.js';
+import type { CompiledTriggerPreset, GitHubEventPresetId, TriggerPresetSchema } from './types.js';
 import type { ScionGithubEventAutomations } from './github-event-automations.js';
 import type { ScionGithubAutomationTab } from './github-automation-tab.js';
+import type { ScionGithubOptionsCombobox } from './github-options-combobox.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PRESETS_TESTDATA_DIR = resolve(
@@ -171,11 +174,17 @@ describe('ScionGithubEventAutomations (M5.3a)', () => {
   }, 30_000);
 
   beforeEach(() => {
+    clearSourceExtensionsForTests();
     resetServerFlagStateForTests();
     delete window.__SCION_FEATURES__;
+    setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
+    registerGitHubExtensions();
   });
 
   afterEach(() => {
+    clearSourceExtensionsForTests();
+    resetServerFlagStateForTests();
+    delete window.__SCION_FEATURES__;
     vi.restoreAllMocks();
     document.body.innerHTML = '';
   });
@@ -286,21 +295,26 @@ describe('ScionGithubEventAutomations (M5.3a)', () => {
       normalizeCliCreateGolden(CLI_CREATE_GOLDENS['github.pr_updated'])
     );
 
-    // 3. github.issue_opened: github.comment action via GitHub-local comment editor
+    // 3. github.issue_opened: github.comment action via registered action editor (single surface)
     el.openAddDialog('github.issue_opened');
     await waitSaveEnabled();
 
+    const actionEditor3 = el.shadowRoot!.querySelector('[data-testid="event-action-editor"]')!;
+    await (actionEditor3 as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    setSlRadioValue(
+      actionEditor3.shadowRoot!.querySelector('[data-action-type="0"]')!,
+      'github.comment'
+    );
+    await el.updateComplete;
+    await (actionEditor3 as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+
+    // No duplicate comment editor in event-github-action-options
     const extras3 = el.shadowRoot!.querySelector('[data-testid="event-github-action-options"]')!;
     await (extras3 as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-    (
-      extras3.shadowRoot!.querySelector(
-        '[data-testid="switch-to-github-comment-btn"]'
-      ) as HTMLElement
-    ).click();
-    await el.updateComplete;
-    await (extras3 as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(extras3.shadowRoot!.querySelector('scion-github-comment-editor')).toBeNull();
 
-    const commentEditor = extras3.shadowRoot!.querySelector('scion-github-comment-editor')!;
+    const commentEditor = actionEditor3.shadowRoot!.querySelector('scion-github-comment-editor')!;
+    expect(commentEditor).not.toBeNull();
     await (commentEditor as unknown as { updateComplete: Promise<boolean> }).updateComplete;
     setSlInputValue(
       commentEditor.shadowRoot!.querySelector('[data-testid="github-comment-body"]')!,
@@ -654,5 +668,294 @@ describe('ScionGithubEventAutomations (M5.3a)', () => {
     );
     await el.updateComplete;
     expect(saveBtn.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('wires lazy options comboboxes into event dialogs when annotated (multiple for lists, single for label), falls back to free text when unavailable, and skips requests without annotations (M5.7)', async () => {
+    const annotatedSchemas: TriggerPresetSchema[] = [
+      {
+        id: 'github.pr_opened',
+        version: 1,
+        source: 'github',
+        title: 'PR opened',
+        fields: [
+          {
+            name: 'base_branches',
+            type: 'string_list',
+            options: { source: 'github.branches' },
+          },
+        ],
+      },
+      {
+        id: 'github.pr_updated',
+        version: 1,
+        source: 'github',
+        title: 'PR updated',
+        fields: [
+          {
+            name: 'base_branches',
+            type: 'string_list',
+            options: { source: 'github.branches' },
+          },
+        ],
+      },
+      {
+        id: 'github.issue_opened',
+        version: 1,
+        source: 'github',
+        title: 'Issue opened',
+        fields: [
+          {
+            name: 'labels_any',
+            type: 'string_list',
+            options: { source: 'github.labels' },
+          },
+        ],
+      },
+      {
+        id: 'github.label_added',
+        version: 1,
+        source: 'github',
+        title: 'Label added',
+        fields: [
+          {
+            name: 'label',
+            type: 'string',
+            required: true,
+            options: { source: 'github.labels' },
+          },
+        ],
+      },
+    ];
+
+    let unavailableMode = false;
+    const optionRequests: string[] = [];
+    const compiledPayloads: Array<{ preset: string; fields: Record<string, unknown> }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path =
+          typeof url === 'string' ? url : url instanceof URL ? url.pathname + url.search : url.url;
+        const method = init?.method || 'GET';
+        if (path.includes('/github/options')) {
+          optionRequests.push(path);
+          if (unavailableMode) {
+            return Promise.resolve(
+              jsonResponse({ kind: 'branches', values: [], truncated: false, error: 'unavailable' })
+            );
+          }
+          if (path.includes('kind=branches')) {
+            return Promise.resolve(
+              jsonResponse({
+                kind: 'branches',
+                values: ['main', 'release/v1'],
+                truncated: false,
+              })
+            );
+          }
+          if (path.includes('kind=labels')) {
+            return Promise.resolve(
+              jsonResponse({
+                kind: 'labels',
+                values: ['bug', 'agent:review'],
+                truncated: false,
+              })
+            );
+          }
+        }
+        if (path.includes('/trigger-presets/compile') && method === 'POST') {
+          const req = JSON.parse(bodyToString(init?.body) || '{}') as {
+            preset: GitHubEventPresetId;
+            fields: Record<string, unknown>;
+          };
+          compiledPayloads.push(req);
+          return Promise.resolve(jsonResponse(COMPILED_GOLDENS[req.preset]));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const el = document.createElement(
+      'scion-github-event-automations'
+    ) as ScionGithubEventAutomations;
+    el.enabled = true;
+    el.projectId = 'proj-gh-1';
+    el.compileDebounceMs = 0;
+    el.presetSchemas = annotatedSchemas;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // 1. pr_opened: base_branches combobox in multiple mode
+    el.openAddDialog('github.pr_opened');
+    await vi.waitFor(() => {
+      const cb = el.shadowRoot!.querySelector(
+        'scion-github-options-combobox[data-testid="event-base-branches"]'
+      ) as ScionGithubOptionsCombobox | null;
+      expect(cb).not.toBeNull();
+      expect(cb!.multiple).toBe(true);
+      expect(cb!.optionSource).toBe('github.branches');
+    });
+    const prOpenedCb = el.shadowRoot!.querySelector(
+      'scion-github-options-combobox[data-testid="event-base-branches"]'
+    ) as ScionGithubOptionsCombobox;
+    await vi.waitFor(() => {
+      expect(optionRequests.some((u) => u.includes('kind=branches'))).toBe(true);
+    });
+    prOpenedCb.dispatchEvent(
+      new CustomEvent('values-changed', {
+        bubbles: true,
+        composed: true,
+        detail: { values: ['default', 'release/v1'] },
+      })
+    );
+    await vi.waitFor(() => {
+      expect(
+        compiledPayloads.some(
+          (p) =>
+            p.preset === 'github.pr_opened' &&
+            JSON.stringify(p.fields['base_branches']) === JSON.stringify(['default', 'release/v1'])
+        )
+      ).toBe(true);
+    });
+
+    // 2. pr_updated: base_branches combobox in multiple mode
+    el.openAddDialog('github.pr_updated');
+    await vi.waitFor(() => {
+      const cb = el.shadowRoot!.querySelector(
+        'scion-github-options-combobox[data-testid="event-base-branches"]'
+      ) as ScionGithubOptionsCombobox | null;
+      expect(cb).not.toBeNull();
+      expect(cb!.multiple).toBe(true);
+      expect(cb!.optionSource).toBe('github.branches');
+    });
+
+    // 3. issue_opened: labels_any combobox in multiple mode
+    el.openAddDialog('github.issue_opened');
+    await vi.waitFor(() => {
+      const cb = el.shadowRoot!.querySelector(
+        'scion-github-options-combobox[data-testid="event-labels-any"]'
+      ) as ScionGithubOptionsCombobox | null;
+      expect(cb).not.toBeNull();
+      expect(cb!.multiple).toBe(true);
+      expect(cb!.optionSource).toBe('github.labels');
+    });
+    await vi.waitFor(() => {
+      expect(optionRequests.some((u) => u.includes('kind=labels'))).toBe(true);
+    });
+
+    // 4. label_added: label combobox in single mode
+    el.openAddDialog('github.label_added');
+    await vi.waitFor(() => {
+      const cb = el.shadowRoot!.querySelector(
+        'scion-github-options-combobox[data-testid="event-label-input"]'
+      ) as ScionGithubOptionsCombobox | null;
+      expect(cb).not.toBeNull();
+      expect(cb!.multiple).toBe(false);
+      expect(cb!.optionSource).toBe('github.labels');
+    });
+    const labelCb = el.shadowRoot!.querySelector(
+      'scion-github-options-combobox[data-testid="event-label-input"]'
+    ) as ScionGithubOptionsCombobox;
+    labelCb.value = 'agent:review';
+    labelCb.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await vi.waitFor(() => {
+      expect(
+        compiledPayloads.some(
+          (p) => p.preset === 'github.label_added' && p.fields['label'] === 'agent:review'
+        )
+      ).toBe(true);
+    });
+
+    // 5. Unavailable options -> falls back to free text (Enter commits custom chip in multiple mode)
+    unavailableMode = true;
+    const unavailEl = document.createElement(
+      'scion-github-event-automations'
+    ) as ScionGithubEventAutomations;
+    unavailEl.enabled = true;
+    unavailEl.projectId = 'proj-unavail';
+    unavailEl.compileDebounceMs = 0;
+    unavailEl.presetSchemas = annotatedSchemas;
+    document.body.appendChild(unavailEl);
+    await unavailEl.updateComplete;
+    unavailEl.openAddDialog('github.pr_opened');
+    await vi.waitFor(() => {
+      const cb = unavailEl.shadowRoot!.querySelector(
+        'scion-github-options-combobox[data-testid="event-base-branches"]'
+      ) as ScionGithubOptionsCombobox | null;
+      expect(
+        cb?.shadowRoot?.querySelector('[data-testid="combobox-unavailable-hint"]')
+      ).toBeTruthy();
+    });
+    const unavailCb = unavailEl.shadowRoot!.querySelector(
+      'scion-github-options-combobox[data-testid="event-base-branches"]'
+    ) as ScionGithubOptionsCombobox;
+    const innerInput = unavailCb.shadowRoot!.querySelector(
+      '[data-testid="combobox-input"]'
+    ) as HTMLInputElement;
+    innerInput.value = 'hotfix';
+    innerInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    innerInput.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true })
+    );
+    await vi.waitFor(() => {
+      expect(unavailCb.values).toContain('hotfix');
+    });
+
+    // 6. When options.source annotation is absent -> plain <sl-input>, zero /github/options requests
+    const countBeforeNoAnnotation = optionRequests.length;
+    const plainEl = document.createElement(
+      'scion-github-event-automations'
+    ) as ScionGithubEventAutomations;
+    plainEl.enabled = true;
+    plainEl.projectId = 'proj-plain';
+    plainEl.compileDebounceMs = 0;
+    plainEl.presetSchemas = [
+      {
+        id: 'github.pr_opened',
+        version: 1,
+        source: 'github',
+        title: 'PR opened',
+        fields: [{ name: 'base_branches', type: 'string_list' }],
+      },
+      {
+        id: 'github.issue_opened',
+        version: 1,
+        source: 'github',
+        title: 'Issue opened',
+        fields: [{ name: 'labels_any', type: 'string_list' }],
+      },
+      {
+        id: 'github.label_added',
+        version: 1,
+        source: 'github',
+        title: 'Label added',
+        fields: [{ name: 'label', type: 'string', required: true }],
+      },
+    ];
+    document.body.appendChild(plainEl);
+    await plainEl.updateComplete;
+
+    plainEl.openAddDialog('github.pr_opened');
+    await plainEl.updateComplete;
+    expect(plainEl.shadowRoot!.querySelector('scion-github-options-combobox')).toBeNull();
+    expect(
+      plainEl.shadowRoot!.querySelector('sl-input[data-testid="event-base-branches"]')
+    ).not.toBeNull();
+
+    plainEl.openAddDialog('github.issue_opened');
+    await plainEl.updateComplete;
+    expect(plainEl.shadowRoot!.querySelector('scion-github-options-combobox')).toBeNull();
+    expect(
+      plainEl.shadowRoot!.querySelector('sl-input[data-testid="event-labels-any"]')
+    ).not.toBeNull();
+
+    plainEl.openAddDialog('github.label_added');
+    await plainEl.updateComplete;
+    expect(plainEl.shadowRoot!.querySelector('scion-github-options-combobox')).toBeNull();
+    expect(
+      plainEl.shadowRoot!.querySelector('sl-input[data-testid="event-label-input"]')
+    ).not.toBeNull();
+
+    expect(optionRequests.length).toBe(countBeforeNoAnnotation);
   });
 });
