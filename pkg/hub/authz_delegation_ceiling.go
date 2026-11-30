@@ -538,7 +538,7 @@ func (a *AuthzService) walkDelegationChainHops(
 		switch edge.DelegatorType {
 		case store.DelegationPrincipalUser:
 			allowed, reason, err := a.resolveUserDelegatorAuthority(ctx, edge.DelegatorID, resource, action, permissionID, edge.ScopeType, edge.ScopeID)
-			if errors.Is(err, errCeilingProjectAccessFault) {
+			if errors.Is(err, errCeilingProjectAccessFault) || errors.Is(err, errCeilingRelationshipLookupFault) {
 				addStep("delegation_ceiling_error", fmt.Sprintf("delegator user %s: %s", edge.DelegatorID, reason))
 				setCause(DenyCauseResolutionError)
 				return false, "delegation ceiling check failed (fail-closed): " + reason, nil
@@ -1051,6 +1051,11 @@ func (a *AuthzService) evaluateUserDelegatorAuthority(
 // The chain walk records it as DenyCauseResolutionError.
 var errCeilingProjectAccessFault = errors.New("delegator project access check failed")
 
+// errCeilingRelationshipLookupFault is returned by userRelationshipAuthority
+// when a relationship fact or source-active lookup failed on a store error.
+// The chain walk records it as DenyCauseResolutionError.
+var errCeilingRelationshipLookupFault = errors.New("delegator relationship lookup failed")
+
 // errCeilingHoldLookup is returned by checkAgentHoldsPermission when the
 // agent hold lookup fails. Like every other ceiling lookup fault it is
 // returned by the chain walk, so the decision denies with
@@ -1099,6 +1104,10 @@ func (a *AuthzService) userRelationshipAuthority(
 	if out.projectAccessFault {
 		// The project-access lookup failed: indeterminate, fail closed.
 		return false, "relationship project access check failed (fail-closed)", errCeilingProjectAccessFault
+	}
+	if out.lookupFault {
+		// A relationship fact or source-active lookup failed: indeterminate, fail closed.
+		return false, "relationship lookup failed (fail-closed)", errCeilingRelationshipLookupFault
 	}
 	if out.restrictedBy != "" {
 		return false, "relationship grant restricted by " + out.restrictedBy, nil

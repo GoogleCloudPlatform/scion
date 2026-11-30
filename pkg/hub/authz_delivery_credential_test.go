@@ -868,7 +868,7 @@ func TestHubDelivery_Stage2RejectsNonDeliverPermission(t *testing.T) {
 		c := progenyCandidate(t, principal, action, permissionID)
 		var rejectedBy, detail string
 		policyKind := permissions.RelationshipPrincipalKind(string(principal.Kind))
-		_, ok := f.authz.runRelationshipStages(ctx, principal, policyKind, secretRes, action, permissionID, nil, c, nil,
+		_, ok, _ := f.authz.runRelationshipStages(ctx, principal, policyKind, secretRes, action, permissionID, nil, c, nil,
 			func(kind, d string) { rejectedBy, detail = kind, d })
 		return ok, rejectedBy, detail
 	}
@@ -928,12 +928,14 @@ func TestHubDelivery_Stage2RejectsNonDeliverPermission(t *testing.T) {
 		// ancestry.
 		withEvidence := progenyCandidate(t, principalFor(h), ActionDeliver, "secret.deliver")
 		require.NotNil(t, withEvidence.fact)
-		_, holds, detail := withEvidence.fact(ctx)
+		_, holds, detail, err := withEvidence.fact(ctx)
+		require.NoError(t, err)
 		require.True(t, holds, "positive control: the fact holds with stored-agent evidence: %q", detail)
 
 		c := progenyCandidate(t, principalFor(&noEvidence), ActionDeliver, "secret.deliver")
 		require.NotNil(t, c.fact)
-		src, holds, detail := c.fact(ctx)
+		src, holds, detail, err := c.fact(ctx)
+		require.NoError(t, err)
 		assert.False(t, holds)
 		assert.Nil(t, src)
 		assert.Equal(t, "delivery credential has no stored-agent evidence", detail)

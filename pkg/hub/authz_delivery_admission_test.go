@@ -109,7 +109,7 @@ func TestHubDelivery_Stage4ParityForOtherPrincipals(t *testing.T) {
 			for _, action := range []Action{ActionDeliver, ActionRead} {
 				t.Run(pName+"/"+src.name+"/"+string(action), func(t *testing.T) {
 					s := &SharingSource{Kind: "secret", ID: f.secretID, OwnerID: src.ownerID, Policy: SharingPolicyOptInRequired, OptedIn: true}
-					holds, detail := f.authz.relationshipSourceStage(ctx, principal, s, resource, action, "secret.deliver")
+					holds, detail, _ := f.authz.relationshipSourceStage(ctx, principal, s, resource, action, "secret.deliver")
 					assert.Equal(t, src.wantHolds, holds, "detail %q", detail)
 					assert.Equal(t, src.wantDetail, detail)
 				})
@@ -1071,7 +1071,7 @@ func TestHubDelivery_Stage4SourceHoldsDirect(t *testing.T) {
 	// The routing: relationshipSourceStage sends every hub_delivery
 	// principal, a typed nil included, to the arm.
 	t.Run("routing", func(t *testing.T) {
-		holds, detail := f.authz.relationshipSourceStage(ctx, PrincipalContext{Kind: PrincipalKindAgent, Identity: (*hubDeliveryIdentity)(nil)},
+		holds, detail, _ := f.authz.relationshipSourceStage(ctx, PrincipalContext{Kind: PrincipalKindAgent, Identity: (*hubDeliveryIdentity)(nil)},
 			src(f.projectOwnerID), secret, ActionDeliver, "secret.deliver")
 		assert.False(t, holds)
 		assert.Equal(t, "delivery credential is missing", detail)

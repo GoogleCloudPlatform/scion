@@ -136,8 +136,9 @@ type relationshipCandidate struct {
 	// require hub-attested ancestry.
 	usesAncestry bool
 	// fact, when set, resolves the rule's store fact. It returns the
-	// sharing source (if any), whether the fact holds, and a detail.
-	fact func(ctx context.Context) (*SharingSource, bool, string)
+	// sharing source (if any), whether the fact holds, a detail, and any
+	// store/lookup error (non-nil errors mark the deny indeterminate).
+	fact func(ctx context.Context) (*SharingSource, bool, string, error)
 	// decision is the allow decision the candidate produces when accepted.
 	decision Decision
 }
@@ -153,6 +154,10 @@ type relationshipOutcome struct {
 	// RelationshipRejectProjectAccessError. Decide tags a resulting deny as
 	// DenyCauseResolutionError.
 	projectAccessFault bool
+	// lookupFault is set when any candidate's stage 3 fact or stage 4
+	// source-active check failed due to a store/lookup error. Decide tags a
+	// resulting deny as DenyCauseResolutionError.
+	lookupFault bool
 }
 
 // relationshipProjectAccess enables the project-access stage (2c) for one
@@ -237,11 +242,15 @@ func (a *AuthzService) relationshipCandidates(principal PrincipalContext, resour
 		userID := principal.ID
 		out = append(out, relationshipCandidate{
 			rule: RelationshipRuleHubMemberSAAssign,
-			fact: func(ctx context.Context) (*SharingSource, bool, string) {
-				if a.isCurrentHubMember(ctx, userID) {
-					return nil, true, ""
+			fact: func(ctx context.Context) (*SharingSource, bool, string, error) {
+				member, err := a.isCurrentHubMember(ctx, userID)
+				if err != nil {
+					return nil, false, "hub membership lookup failed", err
 				}
-				return nil, false, "principal is not a current hub member"
+				if member {
+					return nil, true, "", nil
+				}
+				return nil, false, "principal is not a current hub member", nil
 			},
 			decision: Decision{
 				Allowed:      true,
@@ -291,9 +300,9 @@ func (a *AuthzService) relationshipCandidates(principal PrincipalContext, resour
 					out = append(out, relationshipCandidate{
 						rule:         RelationshipRuleProgeny,
 						usesAncestry: true,
-						fact: func(ctx context.Context) (*SharingSource, bool, string) {
+						fact: func(ctx context.Context) (*SharingSource, bool, string, error) {
 							if noEvidence {
-								return nil, false, "delivery credential has no stored-agent evidence"
+								return nil, false, "delivery credential has no stored-agent evidence", nil
 							}
 							return a.progenySourceFor(ctx, factAgent, resourceType, resourceID, permissionID)
 						},
@@ -365,7 +374,10 @@ func (a *AuthzService) evaluateRelationshipCandidates(
 			}
 		}
 
-		src, ok := a.runRelationshipStages(ctx, principal, policyKind, resource, action, permissionID, restrictions, c, projectAccess, reject)
+		src, ok, fault := a.runRelationshipStages(ctx, principal, policyKind, resource, action, permissionID, restrictions, c, projectAccess, reject)
+		if fault {
+			out.lookupFault = true
+		}
 		if src != nil {
 			res.Source = &RelationshipSource{Kind: src.Kind}
 		}
@@ -390,9 +402,10 @@ func (a *AuthzService) evaluateRelationshipCandidates(
 }
 
 // runRelationshipStages applies the ordered stages to one candidate. It
-// calls reject for the first failing stage and returns false; otherwise it
-// returns true. The sharing source, when the rule has one, is returned
-// once resolved.
+// calls reject for the first failing stage and returns accepted=false;
+// otherwise it returns accepted=true. The third return reports whether the
+// rejection was caused by a store or lookup fault (stages 3 or 4). The
+// sharing source, when the rule has one, is returned once resolved.
 func (a *AuthzService) runRelationshipStages(
 	ctx context.Context,
 	principal PrincipalContext,
@@ -404,11 +417,11 @@ func (a *AuthzService) runRelationshipStages(
 	c relationshipCandidate,
 	projectAccess *relationshipProjectAccess,
 	reject func(kind, detail string),
-) (*SharingSource, bool) {
+) (*SharingSource, bool, bool) {
 	// Stage 1: relationship policy.
 	if !permissions.RelationshipPolicyAllows(string(c.rule), policyKind, resource.Type, permissionID) {
 		reject(RelationshipRejectPolicy, "permission is not listed for this relationship")
-		return nil, false
+		return nil, false, false
 	}
 
 	// Stage 2: hub-attested ancestry. relationshipStageAncestryAttested
@@ -418,7 +431,7 @@ func (a *AuthzService) runRelationshipStages(
 	// deliver permissions (ptone/scion#2228 part 2).
 	if c.usesAncestry && !relationshipStageAncestryAttested(principal, permissionID) {
 		reject(RelationshipRejectUntrustedAncestry, "ancestry is not hub-attested")
-		return nil, false
+		return nil, false, false
 	}
 
 	// Stage 2b: execution project. An agent's access to its source user's
@@ -427,7 +440,7 @@ func (a *AuthzService) runRelationshipStages(
 	if isAgentPrincipal(principal.Kind) && executionProjectRule(c.rule) {
 		if ok, detail := a.executionProjectAdmission(ctx, principal, permissionID); !ok {
 			reject(RelationshipRejectExecutionProject, detail)
-			return nil, false
+			return nil, false, false
 		}
 	}
 
@@ -441,7 +454,7 @@ func (a *AuthzService) runRelationshipStages(
 		}
 		if kind, detail := a.relationshipProjectAccessStage(stageCtx, principal, resource, permissionID, c.rule, projectAccess.memo); kind != "" {
 			reject(kind, detail)
-			return nil, false
+			return nil, false, false
 		}
 	}
 
@@ -450,18 +463,19 @@ func (a *AuthzService) runRelationshipStages(
 	if c.fact != nil {
 		var holds bool
 		var detail string
-		src, holds, detail = c.fact(ctx)
+		var factErr error
+		src, holds, detail, factErr = c.fact(ctx)
 		if !holds {
 			reject(RelationshipRejectFact, detail)
-			return src, false
+			return src, false, factErr != nil
 		}
 	}
 
 	// Stage 4: sharing-source owner is active and holds the permission.
 	if src != nil {
-		if holds, detail := a.relationshipSourceStage(ctx, principal, src, resource, action, permissionID); !holds {
+		if holds, detail, srcErr := a.relationshipSourceStage(ctx, principal, src, resource, action, permissionID); !holds {
 			reject(RelationshipRejectSourceInactive, detail)
-			return src, false
+			return src, false, srcErr != nil
 		}
 	}
 
@@ -469,10 +483,10 @@ func (a *AuthzService) runRelationshipStages(
 	for _, r := range restrictions {
 		if r.Check == nil || !r.Check(permissionID) {
 			reject(r.Kind, r.Description)
-			return src, false
+			return src, false, false
 		}
 	}
-	return src, true
+	return src, true, false
 }
 
 // projectAccessRelationshipRule reports whether rule is a user resource
@@ -560,59 +574,67 @@ func (a *AuthzService) relationshipProjectAccessStage(
 // gets them unchanged: the owner must be active (relationshipSourceActive),
 // and an agent-owned source must hold the permission through its
 // delegation chain (relationshipSourceDelegationHolds).
-func (a *AuthzService) relationshipSourceStage(ctx context.Context, principal PrincipalContext, src *SharingSource, resource Resource, action Action, permissionID string) (bool, string) {
+func (a *AuthzService) relationshipSourceStage(ctx context.Context, principal PrincipalContext, src *SharingSource, resource Resource, action Action, permissionID string) (bool, string, error) {
 	if h, ok := principal.Identity.(*hubDeliveryIdentity); ok {
-		return a.hubDeliverySourceHolds(ctx, h, src, resource, action, permissionID)
+		holds, detail := a.hubDeliverySourceHolds(ctx, h, src, resource, action, permissionID)
+		return holds, detail, nil
 	}
-	if active, detail := a.relationshipSourceActive(ctx, src.OwnerID); !active {
-		return false, detail
+	if active, detail, err := a.relationshipSourceActive(ctx, src.OwnerID); !active {
+		return false, detail, err
 	}
 	// An agent-owned source must hold the permission through its
 	// delegation chain.
 	if holds, detail := a.relationshipSourceDelegationHolds(ctx, src.OwnerID, resource, permissionID); !holds {
-		return false, detail
+		return false, detail, nil
 	}
-	return true, ""
+	return true, "", nil
 }
 
 // relationshipSourceActive reports whether a sharing-source owner is
 // active. A user owner must exist with active status. An agent owner must
 // exist, not be deleted, and have an active root user (the first entry of
 // its ancestry chain). Any lookup failure, including a missing store,
-// reports inactive.
-func (a *AuthzService) relationshipSourceActive(ctx context.Context, ownerID string) (bool, string) {
+// reports inactive and returns a non-nil error so callers can tag the deny
+// as indeterminate.
+func (a *AuthzService) relationshipSourceActive(ctx context.Context, ownerID string) (bool, string, error) {
 	if ownerID == "" {
-		return false, "sharing source has no owner"
+		return false, "sharing source has no owner", nil
 	}
 	if a.store == nil {
-		return false, "store not available"
+		return false, "store not available", errors.New("store not available")
 	}
 	user, err := a.store.GetUser(ctx, ownerID)
 	if err == nil && user != nil {
 		if user.Status != store.UserStatusActive {
-			return false, "sharing source owner is not active"
+			return false, "sharing source owner is not active", nil
 		}
-		return true, ""
+		return true, "", nil
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return false, "sharing source owner lookup failed"
+		return false, "sharing source owner lookup failed", err
 	}
 
 	agent, err := a.store.GetAgent(ctx, ownerID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return false, "sharing source owner lookup failed", err
+	}
 	if err != nil || agent == nil {
-		return false, "sharing source owner not found"
+		return false, "sharing source owner not found", nil
 	}
 	if !agent.DeletedAt.IsZero() {
-		return false, "sharing source owner agent is deleted"
+		return false, "sharing source owner agent is deleted", nil
 	}
 	if len(agent.Ancestry) == 0 || agent.Ancestry[0] == ownerID {
-		return false, "sharing source owner agent has no root user"
+		return false, "sharing source owner agent has no root user", nil
 	}
 	root, err := a.store.GetUser(ctx, agent.Ancestry[0])
-	if err != nil || root == nil || root.Status != store.UserStatusActive {
-		return false, "sharing source owner agent's root user is not active"
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return false, "sharing source owner agent's root user is not active", err
 	}
-	return true, ""
+	if err != nil || root == nil || root.Status != store.UserStatusActive {
+		return false, "sharing source owner agent's root user is not active", nil
+	}
+	return true, "", nil
 }
 
 // relationshipSourceDelegationHolds reports whether an agent-owned sharing
@@ -1046,7 +1068,7 @@ func (a *AuthzService) ProgenyListPredicate(ctx context.Context, principal Princ
 		Kind:             kind,
 		AttestedAncestry: append([]string(nil), agent.Ancestry()...),
 		SourceActive: func(ownerID string) bool {
-			if active, _ := a.relationshipSourceActive(ctx, ownerID); !active {
+			if active, _, _ := a.relationshipSourceActive(ctx, ownerID); !active {
 				return false
 			}
 			// An agent-owned source must hold at least one of the kind's
@@ -1078,25 +1100,26 @@ func (a *AuthzService) EvaluateProgeny(ctx context.Context, principal PrincipalC
 // progenySourceFor resolves the progeny fact for one resource: the
 // sharing source for resourceID, if the adapter serves permissionID, the
 // ancestry chain can see the source and its sharing policy is satisfied.
-// Attestation has already been checked.
-func (a *AuthzService) progenySourceFor(ctx context.Context, agent AgentIdentity, kind, resourceID, permissionID string) (*SharingSource, bool, string) {
+// Attestation has already been checked. A store/adapter error is returned
+// so callers can tag the resulting deny as indeterminate.
+func (a *AuthzService) progenySourceFor(ctx context.Context, agent AgentIdentity, kind, resourceID, permissionID string) (*SharingSource, bool, string, error) {
 	ancestry := agent.Ancestry()
 	if len(ancestry) == 0 {
-		return nil, false, "agent has no ancestry chain"
+		return nil, false, "agent has no ancestry chain", nil
 	}
 	adapter, perms := a.progenyAdapter(kind)
 	if adapter == nil {
-		return nil, false, "no sharing-source adapter for " + kind
+		return nil, false, "no sharing-source adapter for " + kind, nil
 	}
 	if !adapterServesPermission(perms, permissionID) {
-		return nil, false, "permission is not served by the sharing-source adapter"
+		return nil, false, "permission is not served by the sharing-source adapter", nil
 	}
 	sources, err := adapter.Sources(ctx, ProgenyQuery{Kind: kind, ResourceID: resourceID, Ancestry: ancestry})
 	if err != nil {
 		if a.logger != nil {
 			a.logger.Warn("progeny source lookup failed", "kind", kind, "error", err)
 		}
-		return nil, false, "sharing-source lookup failed"
+		return nil, false, "sharing-source lookup failed", err
 	}
 	pred := ProgenyPredicate{Kind: kind, AttestedAncestry: ancestry}
 	for i := range sources {
@@ -1105,9 +1128,9 @@ func (a *AuthzService) progenySourceFor(ctx context.Context, agent AgentIdentity
 		}
 		src := sources[i]
 		if !pred.shared(src) {
-			return &src, false, "sharing source is not shared with this ancestry chain"
+			return &src, false, "sharing source is not shared with this ancestry chain", nil
 		}
-		return &src, true, ""
+		return &src, true, "", nil
 	}
-	return nil, false, "resource is not a sharing source for this ancestry chain"
+	return nil, false, "resource is not a sharing source for this ancestry chain", nil
 }

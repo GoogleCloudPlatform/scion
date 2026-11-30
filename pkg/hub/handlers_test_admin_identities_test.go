@@ -1316,7 +1316,9 @@ func TestTestAdmin_DecideHelpersHonourTierAndActivation(t *testing.T) {
 		assert.Equal(t, want, srv.authzService.isProjectOwnerOrAdmin(ctx, adminID, projectID), "isProjectOwnerOrAdmin: %s", why)
 		assert.Equal(t, want, srv.isActiveMember(ctx, adminID, projectID), "isActiveMember: %s", why)
 		assert.Equal(t, want, srv.isProjectOwner(ctx, adminID, projectID), "isProjectOwner: %s", why)
-		assert.Equal(t, want, srv.authzService.isCurrentHubMember(ctx, adminID), "isCurrentHubMember: %s", why)
+		gotHubMember, err := srv.authzService.isCurrentHubMember(ctx, adminID)
+		require.NoError(t, err, "isCurrentHubMember: %s", why)
+		assert.Equal(t, want, gotHubMember, "isCurrentHubMember: %s", why)
 	}
 	check(true, "tier on, identity live")
 	srv.testAdminGate = testAdminGate{}

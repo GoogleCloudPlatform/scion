@@ -637,24 +637,29 @@ func TestRelationshipSourceActive_OwnerShapes(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, ownerID, detail string
-		active                bool
+		active, wantErr       bool
 	}{
-		{"active user", activeRoot, "", true},
-		{"suspended user", suspendedRoot, "sharing source owner is not active", false},
-		{"user lookup error", tid("srcact-user-error"), "sharing source owner lookup failed", false},
-		{"unknown owner", tid("srcact-unknown"), "sharing source owner not found", false},
-		{"agent with active root", tid("srcact-agent-ok"), "", true},
-		{"agent with suspended root", tid("srcact-agent-root-susp"), "sharing source owner agent's root user is not active", false},
-		{"deleted agent", tid("srcact-agent-deleted"), "sharing source owner agent is deleted", false},
-		{"agent without ancestry", tid("srcact-agent-no-chain"), "sharing source owner agent has no root user", false},
-		{"agent that is its own root", tid("srcact-agent-self-root"), "sharing source owner agent has no root user", false},
-		{"agent whose root lookup fails", tid("srcact-agent-root-error"), "sharing source owner agent's root user is not active", false},
-		{"no owner", "", "sharing source has no owner", false},
+		{"active user", activeRoot, "", true, false},
+		{"suspended user", suspendedRoot, "sharing source owner is not active", false, false},
+		{"user lookup error", tid("srcact-user-error"), "sharing source owner lookup failed", false, true},
+		{"unknown owner", tid("srcact-unknown"), "sharing source owner not found", false, false},
+		{"agent with active root", tid("srcact-agent-ok"), "", true, false},
+		{"agent with suspended root", tid("srcact-agent-root-susp"), "sharing source owner agent's root user is not active", false, false},
+		{"deleted agent", tid("srcact-agent-deleted"), "sharing source owner agent is deleted", false, false},
+		{"agent without ancestry", tid("srcact-agent-no-chain"), "sharing source owner agent has no root user", false, false},
+		{"agent that is its own root", tid("srcact-agent-self-root"), "sharing source owner agent has no root user", false, false},
+		{"agent whose root lookup fails", tid("srcact-agent-root-error"), "sharing source owner agent's root user is not active", false, true},
+		{"no owner", "", "sharing source has no owner", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			active, detail := authz.relationshipSourceActive(ctx, tc.ownerID)
+			active, detail, err := authz.relationshipSourceActive(ctx, tc.ownerID)
 			assert.Equal(t, tc.active, active)
 			assert.Equal(t, tc.detail, detail)
+			if tc.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
 		})
 	}
 }

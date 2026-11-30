@@ -381,14 +381,14 @@ func TestRelationshipProjectAccess_StagePlacement(t *testing.T) {
 	factCalled := false
 	c := relationshipCandidate{
 		rule: RelationshipRuleOwner,
-		fact: func(context.Context) (*SharingSource, bool, string) {
+		fact: func(context.Context) (*SharingSource, bool, string, error) {
 			factCalled = true
-			return nil, true, ""
+			return nil, true, "", nil
 		},
 		decision: Decision{Allowed: true},
 	}
 	var rejectedBy string
-	_, ok := f.srv.authzService.runRelationshipStages(ctx, principal, "user", res, ActionAttach, "agent.attach", nil, c, access,
+	_, ok, _ := f.srv.authzService.runRelationshipStages(ctx, principal, "user", res, ActionAttach, "agent.attach", nil, c, access,
 		func(kind, _ string) { rejectedBy = kind })
 	assert.False(t, ok)
 	assert.Equal(t, RelationshipRejectProjectAccess, rejectedBy)
@@ -397,7 +397,7 @@ func TestRelationshipProjectAccess_StagePlacement(t *testing.T) {
 	// A permission outside the relationship policy is rejected at stage 1,
 	// before the project-access stage reads anything.
 	before := f.counting.calls(userID)
-	_, ok = f.srv.authzService.runRelationshipStages(ctx, principal, "user", res, ActionDelete, "project.delete", nil, c, access,
+	_, ok, _ = f.srv.authzService.runRelationshipStages(ctx, principal, "user", res, ActionDelete, "project.delete", nil, c, access,
 		func(kind, _ string) { rejectedBy = kind })
 	assert.False(t, ok)
 	assert.Equal(t, RelationshipRejectPolicy, rejectedBy)

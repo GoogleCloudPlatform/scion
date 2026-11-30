@@ -92,15 +92,15 @@ func (a *AuthzService) creatorLabelCandidate(principal PrincipalContext, resourc
 	callerID := caller.ID()
 	return relationshipCandidate{
 		rule: RelationshipRuleCreatorLabel,
-		fact: func(ctx context.Context) (*SharingSource, bool, string) {
+		fact: func(ctx context.Context) (*SharingSource, bool, string, error) {
 			if a == nil || a.store == nil {
-				return nil, false, "creator agent store unavailable"
+				return nil, false, "creator agent store unavailable", nil
 			}
 			creator, err := a.store.GetAgent(ctx, callerID)
 			if err != nil || creator == nil || !creator.DeletedAt.IsZero() {
-				return nil, false, "creator agent is not live"
+				return nil, false, "creator agent is not live", nil
 			}
-			return nil, true, ""
+			return nil, true, "", nil
 		},
 		decision: Decision{
 			Allowed:      true,
