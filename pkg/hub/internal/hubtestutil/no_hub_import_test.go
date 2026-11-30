@@ -86,22 +86,43 @@ func TestFindImportDetectsHub(t *testing.T) {
 	}
 }
 
+// allowedTestSupportDirs lists sibling testsupport packages under pkg/hub
+// (declared `testsupport` in hack/areadag/dag.txt) that may import
+// hubtestutil from non-test files. TestOnlyTestCodeImportsHubtestutil also
+// verifies that no production file under pkg/hub imports any of them.
+var allowedTestSupportDirs = map[string]bool{
+	"internal/hubstorefakes": true,
+}
+
 // TestOnlyTestCodeImportsHubtestutil fails if a non-test .go file anywhere
-// under pkg/hub imports this package: it holds test helpers (and imports
+// under pkg/hub (outside declared sibling testsupport packages) imports this
+// package or a sibling testsupport package: it holds test helpers (and imports
 // testing), so production code must never link it. Go's internal rule
 // already keeps importers inside pkg/hub/...
 func TestOnlyTestCodeImportsHubtestutil(t *testing.T) {
-	bad, err := nonTestImporters(filepath.Join(moduleRoot(t), "pkg", "hub"), selfPath)
+	hubDir := filepath.Join(moduleRoot(t), "pkg", "hub")
+	bad, err := nonTestImporters(hubDir, selfPath, allowedTestSupportDirs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(bad) > 0 {
-		t.Fatalf("non-test files import %s; only _test.go files may:\n  %s", selfPath, strings.Join(bad, "\n  "))
+		t.Fatalf("non-test files import %s; only _test.go files (and testsupport packages) may:\n  %s", selfPath, strings.Join(bad, "\n  "))
+	}
+	for sub := range allowedTestSupportDirs {
+		target := hubPath + "/" + sub
+		bad, err := nonTestImporters(hubDir, target, allowedTestSupportDirs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bad) > 0 {
+			t.Fatalf("non-test files import testsupport package %s; only _test.go files may:\n  %s", target, strings.Join(bad, "\n  "))
+		}
 	}
 }
 
 // TestNonTestImportersDetects checks the scan against a fixture tree: a
-// production file importing the package is reported, a _test.go file is not.
+// production file importing the package is reported, a _test.go file or
+// allowed testsupport package is not.
 func TestNonTestImportersDetects(t *testing.T) {
 	root := t.TempDir()
 	write := func(rel, src string) {
@@ -115,16 +136,17 @@ func TestNonTestImportersDetects(t *testing.T) {
 	}
 	write("pkg/hub/ok_test.go", "package hub\n\nimport _ \""+selfPath+"\"\n")
 	write("pkg/hub/area/ok.go", "package area\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint\n")
-	bad, err := nonTestImporters(filepath.Join(root, "pkg", "hub"), selfPath)
+	write("pkg/hub/internal/hubstorefakes/ok.go", "package hubstorefakes\n\nimport _ \""+selfPath+"\"\n")
+	bad, err := nonTestImporters(filepath.Join(root, "pkg", "hub"), selfPath, allowedTestSupportDirs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(bad) != 0 {
-		t.Fatalf("bad = %v, want none (only a _test.go file imports it)", bad)
+		t.Fatalf("bad = %v, want none (only _test.go and allowed testsupport import it)", bad)
 	}
 
 	write("pkg/hub/area/prod.go", "//go:build linux\n\npackage area\n\nimport hu \""+selfPath+"\"\n\nvar _ = hu.TID\n")
-	bad, err = nonTestImporters(filepath.Join(root, "pkg", "hub"), selfPath)
+	bad, err = nonTestImporters(filepath.Join(root, "pkg", "hub"), selfPath, allowedTestSupportDirs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +156,9 @@ func TestNonTestImportersDetects(t *testing.T) {
 }
 
 // nonTestImporters returns the non-test .go files under dir (recursively,
-// regardless of build tags) that import path.
-func nonTestImporters(dir, path string) ([]string, error) {
+// regardless of build tags) that import path, excluding packages whose
+// slash-separated path relative to dir is in allowDirs.
+func nonTestImporters(dir, path string, allowDirs map[string]bool) ([]string, error) {
 	var out []string
 	fset := token.NewFileSet()
 	// pkgmove:scan-covers pkg/hub/...
@@ -152,6 +175,11 @@ func nonTestImporters(dir, path string) ([]string, error) {
 		}
 		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return nil
+		}
+		if len(allowDirs) > 0 {
+			if rel, rerr := filepath.Rel(dir, filepath.Dir(p)); rerr == nil && allowDirs[filepath.ToSlash(rel)] {
+				return nil
+			}
 		}
 		f, err := parser.ParseFile(fset, p, nil, parser.ImportsOnly)
 		if err != nil {
