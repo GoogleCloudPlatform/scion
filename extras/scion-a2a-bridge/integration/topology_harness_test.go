@@ -35,7 +35,10 @@ const (
 	helperListenerFDEnv = "SCION_INTEGRATION_HELPER_LISTENER_FD"
 	helperReadyFDEnv    = "SCION_INTEGRATION_HELPER_READY_FD"
 	helperReadySignal   = "ready\n"
-	helperReadyTimeout  = 15 * time.Second
+	// Ceiling for explicit pipe-based readiness signaling; healthy helpers
+	// return immediately on write and crashed helpers fail immediately on EOF,
+	// so extra headroom prevents -race startup flakes on loaded CI runners.
+	helperReadyTimeout = 30 * time.Second
 )
 
 type processSpec struct {
@@ -116,6 +119,7 @@ func (t *processTopology) start(tb testing.TB, spec processSpec) *testProcess {
 	}
 	cmd.Stdout = t.logs
 	cmd.Stderr = t.logs
+	startTime := time.Now()
 	if err := cmd.Start(); err != nil {
 		_ = listenerFile.Close()
 		_ = readyWrite.Close()
@@ -137,7 +141,7 @@ func (t *processTopology) start(tb testing.TB, spec processSpec) *testProcess {
 		tb.Fatalf("wait for %s readiness (PID %d): %v\nlogs:\n%s", spec.Name, process.PID, err, t.logs.String())
 	}
 	process.Ready = true
-	tb.Logf("helper ready name=%s pid=%d port=%d", process.Name, process.PID, process.Port)
+	tb.Logf("helper ready name=%s pid=%d port=%d elapsed=%s", process.Name, process.PID, process.Port, time.Since(startTime).Round(time.Millisecond))
 	t.observations.record(observation{ReplicaID: spec.ReplicaID, Outcome: "ready"})
 	return process
 }
