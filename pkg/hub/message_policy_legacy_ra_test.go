@@ -196,6 +196,32 @@ func TestMessagePolicyLegacyRA_RetiredFieldsRejected400(t *testing.T) {
 	assert.Equal(t, "Chain default reason for {policy}", chainPol.RejectReason)
 	assert.Equal(t, "Chain default remediation", chainPol.RejectRemediation)
 
+	// O2: PATCH with reject_reason / reject_remediation WITHOUT steps on an existing steps row
+	// is accepted (the row already has steps), updates only Chain.RejectReason/RejectRemediation,
+	// leaves steps unchanged, and bumps revision.
+	t.Run("patch_chain_reject_defaults_without_steps_allowed", func(t *testing.T) {
+		updReason := "Updated chain default reason"
+		updRem := "Updated chain default remediation"
+		patchRec := f.ownerReq(t, http.MethodPatch, base+"/"+chainPol.ID, PatchMessagePolicyRequest{
+			RejectReason:      &updReason,
+			RejectRemediation: &updRem,
+		})
+		require.Equal(t, http.StatusOK, patchRec.Code, patchRec.Body.String())
+		var patched MessagePolicyResponse
+		require.NoError(t, json.Unmarshal(patchRec.Body.Bytes(), &patched))
+		assert.Equal(t, int64(2), patched.Revision)
+		assert.Equal(t, updReason, patched.RejectReason)
+		assert.Equal(t, updRem, patched.RejectRemediation)
+		assert.Equal(t, chainPol.Steps, patched.Steps)
+
+		stored, err := f.s.GetMessagePolicy(ctx, chainPol.ID)
+		require.NoError(t, err)
+		require.NotNil(t, stored.Chain)
+		assert.Equal(t, updReason, stored.Chain.RejectReason)
+		assert.Equal(t, updRem, stored.Chain.RejectRemediation)
+		assert.Equal(t, chainPol.Steps, stored.Chain.Steps)
+	})
+
 	// Seed an old-format row for PATCH and /:id/test checks.
 	legacyPol := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
@@ -490,7 +516,43 @@ func TestMessagePolicyLegacyRA_OldFormatReadOnlyAndInPlaceReplacement(t *testing
 	newSend := f.sendOutbound(t, "contains NEW_TOKEN")
 	require.Equal(t, http.StatusUnprocessableEntity, newSend.Code, newSend.Body.String())
 
-	// 8. Delete of an old-format row succeeds even with chains OFF.
+	// 8. O3: Replacing a legacy row with RejectReason="Old" using PATCH {steps, expected_revision}
+	//    with NO reject_* fields clears chain-level reasons (does not inherit legacy RejectReason)
+	//    and never exposes the downgrade sentinel.
+	t.Run("replace_legacy_omitting_reject_defaults_clears_chain_reason", func(t *testing.T) {
+		legacyWithOldReason := &store.MessagePolicy{
+			ProjectID:         f.project.ID,
+			Name:              "ra-old-reason-omit",
+			Enabled:           true,
+			Mode:              store.MessagePolicyModeEnforce,
+			Scope:             store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+			ViolationRule:     `message.body.contains("OLD")`,
+			OnFailed:          store.MessagePolicyOutcomeReject,
+			RejectReason:      "Old",
+			RejectRemediation: "Old remediation",
+		}
+		require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyWithOldReason))
+
+		repRec := f.ownerReq(t, http.MethodPatch, base+"/"+legacyWithOldReason.ID, PatchMessagePolicyRequest{
+			Steps:            &newSteps,
+			ExpectedRevision: 1,
+		})
+		require.Equal(t, http.StatusOK, repRec.Code, repRec.Body.String())
+		assert.NotContains(t, repRec.Body.String(), "requires a newer Hub")
+		assert.NotContains(t, repRec.Body.String(), `"needs_reauthoring"`)
+		var repResp MessagePolicyResponse
+		require.NoError(t, json.Unmarshal(repRec.Body.Bytes(), &repResp))
+		assert.Empty(t, repResp.RejectReason)
+		assert.Empty(t, repResp.RejectRemediation)
+
+		storedRep, err := f.s.GetMessagePolicy(ctx, legacyWithOldReason.ID)
+		require.NoError(t, err)
+		require.NotNil(t, storedRep.Chain)
+		assert.Empty(t, storedRep.Chain.RejectReason)
+		assert.Empty(t, storedRep.Chain.RejectRemediation)
+	})
+
+	// 9. Delete of an old-format row succeeds even with chains OFF.
 	legacyToDelete := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "ra-old-delete",

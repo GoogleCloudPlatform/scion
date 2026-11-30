@@ -104,7 +104,7 @@ func TestChainConvert_LegacyToChainAndGuards(t *testing.T) {
 	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, true)
 
 	// 4. Valid convert with matching expected_revision -> 200, single revision bump (1->2),
-	// sentinel in DB row, chain-level reasons preserved, system_one_refs cleared.
+	// sentinel in DB row, legacy reject_reason/remediation not inherited when omitted, system_one_refs cleared.
 	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
 		Steps:            &steps,
 		ExpectedRevision: 1,
@@ -116,8 +116,8 @@ func TestChainConvert_LegacyToChainAndGuards(t *testing.T) {
 	assert.Equal(t, int64(2), resp.Revision)
 	assert.NotContains(t, rr.Body.String(), `"chain_source"`)
 	require.Len(t, resp.Steps, 2)
-	assert.Equal(t, "Inherited legacy reason", resp.RejectReason)
-	assert.Equal(t, "Inherited legacy remediation", resp.RejectRemediation)
+	assert.Empty(t, resp.RejectReason)
+	assert.Empty(t, resp.RejectRemediation)
 	assert.Empty(t, resp.SystemOneRefs)
 	assert.Empty(t, resp.ViolationRule)
 	assert.Nil(t, resp.Chain)
@@ -127,8 +127,8 @@ func TestChainConvert_LegacyToChainAndGuards(t *testing.T) {
 	assert.Equal(t, int64(2), stored.Revision)
 	require.NotNil(t, stored.Chain)
 	assert.Equal(t, store.MessagePolicyChainVersion, stored.Chain.Version)
-	assert.Equal(t, "Inherited legacy reason", stored.Chain.RejectReason)
-	assert.Equal(t, "Inherited legacy remediation", stored.Chain.RejectRemediation)
+	assert.Empty(t, stored.Chain.RejectReason)
+	assert.Empty(t, stored.Chain.RejectRemediation)
 	assert.Equal(t, messagepolicy.ChainLegacySentinelViolationRule, stored.ViolationRule)
 	assert.Empty(t, stored.SystemOneRule)
 	assert.Empty(t, stored.SystemOneRefs)
