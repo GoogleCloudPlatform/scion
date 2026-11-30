@@ -62,6 +62,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
@@ -73,6 +74,12 @@ const (
 	DefaultTimeout              = 10 * time.Second
 	DefaultConnectTimeout       = 5 * time.Second
 	DefaultMaxRedirects         = 3
+
+	// systemIdleConnTimeout caps how long an idle NetworkSystem keep-alive
+	// connection stays open when a caller does not invoke CloseIdleConnections.
+	// 15 s covers multi-file fetches within one operation while limiting FD and
+	// goroutine linger for per-operation Fetchers.
+	systemIdleConnTimeout = 15 * time.Second
 )
 
 // Reason classifies why a fetch failed. It is for server-side logs only.
@@ -205,7 +212,7 @@ type Fetcher struct {
 	// and parallel calls reuse TCP/TLS connections. NetworkVetted never uses
 	// this field and keeps a per-hop IP-pinned transport with DisableKeepAlives.
 	systemTransportOnce sync.Once
-	systemTransport     *http.Transport
+	systemTransport     atomic.Pointer[http.Transport]
 
 	// Test seams, unexported so production code cannot relax them. In
 	// production denied is isDenied, port is "443" and rootCAs is nil (the
@@ -723,12 +730,22 @@ func (f *Fetcher) getSystemTransport() *http.Transport {
 		if transport.MaxIdleConnsPerHost < 8 {
 			transport.MaxIdleConnsPerHost = 8
 		}
-		if transport.IdleConnTimeout == 0 {
-			transport.IdleConnTimeout = 90 * time.Second
+		if transport.IdleConnTimeout == 0 || transport.IdleConnTimeout > systemIdleConnTimeout {
+			transport.IdleConnTimeout = systemIdleConnTimeout
 		}
-		f.systemTransport = transport
+		f.systemTransport.Store(transport)
 	})
-	return f.systemTransport
+	return f.systemTransport.Load()
+}
+
+// CloseIdleConnections closes any idle keep-alive connections held by this
+// Fetcher's NetworkSystem transport. It is safe for concurrent use, does not
+// interrupt active requests, and is a no-op in NetworkVetted mode or before
+// any NetworkSystem request has been made.
+func (f *Fetcher) CloseIdleConnections() {
+	if t := f.systemTransport.Load(); t != nil {
+		t.CloseIdleConnections()
+	}
 }
 
 // getSystem sends one request using the Fetcher's shared clone of

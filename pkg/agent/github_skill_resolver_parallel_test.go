@@ -22,7 +22,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
@@ -832,4 +834,220 @@ func TestGitHubSkillResolver_ParallelFileFetch_CancelsOnFirstError(t *testing.T)
 			}
 		})
 	}
+}
+
+// TestGitHubSkillResolver_ParallelFileFetch_RecoversPanic checks that a panic
+// inside a parallel raw-file download worker is recovered per ref, returns a
+// generic resolve_failed error without leaking the panic value or credentials,
+// cancels sibling workers, leaks no goroutines, and lets other refs resolve.
+func TestGitHubSkillResolver_ParallelFileFetch_RecoversPanic(t *testing.T) {
+	var canceledSiblings atomic.Int32
+	siblingEntered := make(chan struct{})
+	var enteredOnce sync.Once
+
+	d := &parallelFileDoer{fileCount: 20}
+	d.onRaw = func(ctx context.Context, skillName, fileName string) (*githubfetch.Response, error) {
+		if skillName != "boom" {
+			return nil, nil
+		}
+		if fileName == "file-05.txt" {
+			select {
+			case <-siblingEntered:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(2 * time.Second):
+			}
+			panic("raw-download-secret-must-not-leak")
+		}
+		enteredOnce.Do(func() { close(siblingEntered) })
+		<-ctx.Done()
+		if errors.Is(ctx.Err(), context.Canceled) {
+			canceledSiblings.Add(1)
+		}
+		return nil, ctx.Err()
+	}
+
+	r := &GitHubSkillResolver{
+		doer:            d,
+		token:           "test-token",
+		apiBase:         "http://github.invalid",
+		rawBase:         "http://github.invalid/raw",
+		resolveBudget:   5 * time.Second,
+		downloadTimeout: 5 * time.Second,
+	}
+
+	refs := []api.SkillReference{skillRef("skill-0"), skillRef("boom")}
+	res, err := r.Resolve(context.Background(), refs, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if got, want := resolvedNames(res), []string{"skill-0"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("resolved = %v, want %v", got, want)
+	}
+	if len(res.Errors) != 1 {
+		t.Fatalf("got %d errors, want 1: %+v", len(res.Errors), res.Errors)
+	}
+	e := res.Errors[0]
+	if e.URI != refs[1].URI || e.Code != SkillErrCodeResolveFailed {
+		t.Errorf("error = %+v, want %s for %s", e, SkillErrCodeResolveFailed, refs[1].URI)
+	}
+	if strings.Contains(e.Message, "raw-download-secret") || strings.Contains(e.Message, "test-token") {
+		t.Errorf("error message carries panic or credential material: %q", e.Message)
+	}
+	if canceledSiblings.Load() == 0 {
+		t.Errorf("expected sibling downloads to observe ctx cancellation, got 0")
+	}
+	if got := d.inFlight.Load(); got != 0 {
+		t.Errorf("inFlight = %d after Resolve returned, want 0 (goroutine leak)", got)
+	}
+}
+
+// httpCloseableDoer wraps an *http.Client backed by an *http.Transport and
+// implements CloseIdleConnections so tests can verify whether Resolve closes
+// idle keep-alive connections on its own defaultDoer vs an externally shared
+// doer.
+type httpCloseableDoer struct {
+	client          *http.Client
+	closeIdleCalled atomic.Int32
+}
+
+func (d *httpCloseableDoer) Open(ctx context.Context, req githubfetch.Request) (*githubfetch.Response, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if req.Authorization != "" {
+		httpReq.Header.Set("Authorization", req.Authorization)
+	}
+	for k, vals := range req.Header {
+		for _, v := range vals {
+			httpReq.Header.Add(k, v)
+		}
+	}
+	resp, err := d.client.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	return &githubfetch.Response{
+		Status: resp.StatusCode,
+		Header: resp.Header,
+		Body:   resp.Body,
+	}, nil
+}
+
+func (d *httpCloseableDoer) CloseIdleConnections() {
+	d.closeIdleCalled.Add(1)
+	d.client.CloseIdleConnections()
+}
+
+func newSkillHTTPTestServer(t *testing.T) (*httptest.Server, *atomic.Int64, <-chan struct{}) {
+	t.Helper()
+	var newConns atomic.Int64
+	closedCh := make(chan struct{}, 8)
+
+	content := []byte("# hello skill\n")
+	treeBody, err := testTreeJSON([]fakeTreeFile{{
+		Name: "SKILL.md",
+		Path: "skills/demo/SKILL.md",
+		Type: "file",
+		Size: len(content),
+		SHA:  testGitBlobSHA1(content),
+	}})
+	if err != nil {
+		t.Fatalf("testTreeJSON: %v", err)
+	}
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/owner/repo/git/trees/" + testCommitSHA + ":skills/demo":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(treeBody)
+		case "/raw/owner/repo/" + testCommitSHA + "/skills/demo/SKILL.md":
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(content)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		switch s {
+		case http.StateNew:
+			newConns.Add(1)
+		case http.StateClosed:
+			select {
+			case closedCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv, &newConns, closedCh
+}
+
+func TestGitHubSkillResolver_Resolve_ClosesOwnIdleConnectionsOnly(t *testing.T) {
+	t.Run("closes owned defaultDoer idle connections on Resolve return", func(t *testing.T) {
+		srv, newConns, closedCh := newSkillHTTPTestServer(t)
+		client := srv.Client()
+		t.Cleanup(client.CloseIdleConnections)
+		doer := &httpCloseableDoer{client: client}
+
+		r := &GitHubSkillResolver{
+			defaultDoer: doer,
+			token:       "test-token",
+			apiBase:     srv.URL,
+			rawBase:     srv.URL + "/raw",
+		}
+
+		res, err := r.Resolve(context.Background(), []api.SkillReference{skillRef("demo")}, ResolveOpts{})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if len(res.Errors) != 0 || len(res.Resolved) != 1 {
+			t.Fatalf("unexpected result: resolved=%d errors=%+v", len(res.Resolved), res.Errors)
+		}
+		if got := newConns.Load(); got != 1 {
+			t.Fatalf("newConns = %d, want 1 (connection reused across tree + raw)", got)
+		}
+		if got := doer.closeIdleCalled.Load(); got != 1 {
+			t.Fatalf("CloseIdleConnections calls = %d, want 1", got)
+		}
+		select {
+		case <-closedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for server to observe StateClosed after Resolve returned")
+		}
+	})
+
+	t.Run("does not close externally injected shared doer", func(t *testing.T) {
+		srv, newConns, _ := newSkillHTTPTestServer(t)
+		client := srv.Client()
+		t.Cleanup(client.CloseIdleConnections)
+		sharedDoer := &httpCloseableDoer{client: client}
+
+		r := &GitHubSkillResolver{
+			doer:    sharedDoer,
+			token:   "test-token",
+			apiBase: srv.URL,
+			rawBase: srv.URL + "/raw",
+		}
+
+		for i := 0; i < 2; i++ {
+			res, err := r.Resolve(context.Background(), []api.SkillReference{skillRef("demo")}, ResolveOpts{})
+			if err != nil {
+				t.Fatalf("Resolve #%d: %v", i, err)
+			}
+			if len(res.Errors) != 0 || len(res.Resolved) != 1 {
+				t.Fatalf("Resolve #%d unexpected result: resolved=%d errors=%+v", i, len(res.Resolved), res.Errors)
+			}
+		}
+		if got := sharedDoer.closeIdleCalled.Load(); got != 0 {
+			t.Fatalf("CloseIdleConnections called %d times on externally injected shared doer, want 0", got)
+		}
+		if got := newConns.Load(); got != 1 {
+			t.Fatalf("newConns = %d across two Resolve calls on shared doer, want 1 (connection remained pooled)", got)
+		}
+	})
 }

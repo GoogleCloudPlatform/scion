@@ -80,8 +80,8 @@ type GitHubSkillResolver struct {
 	cooldown     *githubfetch.Cooldown
 	cooldownOnce sync.Once
 
-	defaultDoer     githubfetch.Doer
-	defaultDoerOnce sync.Once
+	defaultDoerMu sync.Mutex
+	defaultDoer   githubfetch.Doer
 
 	// Zero values fall back to githubResolveBudget, githubRequestTimeout and
 	// githubDownloadRequestTimeout; tests shrink them to run quickly.
@@ -134,10 +134,26 @@ func (r *GitHubSkillResolver) effectiveDoer(ep githubfetch.Endpoint, attemptTime
 	if r.httpClient != nil {
 		return &causeRecordingDoer{inner: &httpClientDoer{client: r.httpClient, timeout: attemptTimeout}}
 	}
-	r.defaultDoerOnce.Do(func() {
+	r.defaultDoerMu.Lock()
+	if r.defaultDoer == nil {
 		r.defaultDoer = githubfetch.NewDoer(ep, remotefetch.NetworkSystem, githubMaxTreeResponseBytes, durationOr(r.downloadTimeout, githubDownloadRequestTimeout), nil)
-	})
-	return &causeRecordingDoer{inner: &timeoutDoer{inner: r.defaultDoer, timeout: attemptTimeout}}
+	}
+	doer := r.defaultDoer
+	r.defaultDoerMu.Unlock()
+	return &causeRecordingDoer{inner: &timeoutDoer{inner: doer, timeout: attemptTimeout}}
+}
+
+// closeIdleConnections closes idle keep-alive connections held by this
+// resolver's own lazily-created defaultDoer. Externally supplied doers
+// (r.doer, r.httpClient) are left untouched so a shared transport is never
+// closed under other callers.
+func (r *GitHubSkillResolver) closeIdleConnections() {
+	r.defaultDoerMu.Lock()
+	doer := r.defaultDoer
+	r.defaultDoerMu.Unlock()
+	if closer, ok := doer.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 // timeoutDoer wraps a githubfetch.Doer with a per-attempt context deadline
@@ -582,6 +598,7 @@ func (r *GitHubSkillResolver) PreferFallback(ref api.SkillReference) bool {
 }
 
 func (r *GitHubSkillResolver) Resolve(ctx context.Context, refs []api.SkillReference, opts ResolveOpts) (*ResolveResult, error) {
+	defer r.closeIdleConnections()
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, durationOr(r.resolveBudget, githubResolveBudget))
@@ -596,11 +613,12 @@ func (r *GitHubSkillResolver) Resolve(ctx context.Context, refs []api.SkillRefer
 const githubResolveConcurrency = 4
 
 // githubFileFetchConcurrency bounds the total number of raw-file downloads
-// a GitHubSkillResolver runs concurrently across all in-flight skill
-// resolutions. Sharing one semaphore across the resolver prevents
-// multiplicative concurrency (githubResolveConcurrency × per-skill workers),
-// avoiding GitHub secondary rate limits and file-descriptor spikes while
-// keeping large skills (50-100+ files) well within githubResolveBudget.
+// a single GitHubSkillResolver instance runs concurrently across its
+// in-flight skill resolutions (per agent provision on the broker, not
+// process-wide). Sharing one semaphore per resolver prevents multiplicative
+// concurrency (githubResolveConcurrency × per-skill workers) within a
+// provision while keeping large skills (50-100+ files) well within
+// githubResolveBudget.
 const githubFileFetchConcurrency = 8
 
 // refOutcome is the result of resolving one ref: exactly one of skill and
@@ -660,7 +678,8 @@ func (r *GitHubSkillResolver) concurrency() int {
 	return githubResolveConcurrency
 }
 
-// fileConcurrency returns the resolver-wide bound on concurrent raw-file downloads.
+// fileConcurrency returns this resolver's bound on concurrent raw-file
+// downloads (per agent provision on the broker, not process-wide).
 func (r *GitHubSkillResolver) fileConcurrency() int {
 	if r.maxFileConcurrent > 0 {
 		return r.maxFileConcurrent
@@ -668,8 +687,9 @@ func (r *GitHubSkillResolver) fileConcurrency() int {
 	return githubFileFetchConcurrency
 }
 
-// fileDownloadSem returns the resolver-wide semaphore bounding concurrent
-// FetchFile calls across all in-flight skill resolutions.
+// fileDownloadSem returns this resolver's semaphore bounding concurrent
+// FetchFile calls across its in-flight skill resolutions (per agent
+// provision on the broker, not process-wide).
 func (r *GitHubSkillResolver) fileDownloadSem() chan struct{} {
 	r.fileSemOnce.Do(func() {
 		r.fileSem = make(chan struct{}, r.fileConcurrency())
@@ -905,8 +925,8 @@ func (r *GitHubSkillResolver) fetchOne(ctx context.Context, ghRef *GitHubSkillRe
 	recordErr := func(repoPath string, err error) {
 		errMu.Lock()
 		if firstErr == nil {
-			// Classify against the parent ctx so our own sibling cancellation
-			// on fetchCtx does not mask the triggering fetch error as Canceled.
+			// Classify the first error against the parent ctx before canceling
+			// sibling workers on fetchCtx.
 			firstErr = fmt.Errorf("failed to download %s for skill %s: %w",
 				repoPath, ghRef.Raw, r.classifyGitHubFetchError(ctx, err, true))
 		}
@@ -954,6 +974,13 @@ func (r *GitHubSkillResolver) fetchOne(ctx context.Context, ghRef *GitHubSkillRe
 	for range workers {
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if p := recover(); p != nil {
+					slog.Error("github: panic during skill file download",
+						"skill", LoggedSkillRef(ghRef.Raw), "panic_type", fmt.Sprintf("%T", p))
+					recordErr("(file)", errors.New("internal error during file download"))
+				}
+			}()
 			for idx := range jobs {
 				if !downloadOne(idx) {
 					return

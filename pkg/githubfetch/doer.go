@@ -73,6 +73,15 @@ func (d *RemoteFetchDoer) Open(ctx context.Context, r Request) (*Response, error
 	}, nil
 }
 
+// CloseIdleConnections closes any idle keep-alive connections held by the
+// underlying remotefetch.Fetcher. It does not interrupt active requests and
+// is a no-op in NetworkVetted mode or before any request has been made.
+func (d *RemoteFetchDoer) CloseIdleConnections() {
+	if d != nil && d.Fetcher != nil {
+		d.Fetcher.CloseIdleConnections()
+	}
+}
+
 // NewDoer builds a production Doer backed by remotefetch.Fetcher with the
 // endpoint's AllowedHosts, the requested network mode, and a redirect cap of 3.
 func NewDoer(ep Endpoint, network remotefetch.NetworkMode, maxBytes int64, timeout time.Duration, logger *slog.Logger) Doer {

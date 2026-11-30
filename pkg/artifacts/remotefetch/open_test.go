@@ -28,6 +28,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestOpen_StreamingAndMidStreamMaxBytes(t *testing.T) {
@@ -541,5 +542,93 @@ func TestOpen_NetworkVetted_DoesNotReuseConnections(t *testing.T) {
 
 	if got := env.connections(); got != n {
 		t.Fatalf("NetworkVetted opened %d connections for %d sequential requests, want %d (IP-pinned per-hop transport must disable keep-alives)", got, n, n)
+	}
+}
+
+func TestOpen_NetworkSystem_CloseIdleConnections(t *testing.T) {
+	var newConns, closedConns atomic.Int64
+	idleCh := make(chan struct{}, 4)
+	closedCh := make(chan struct{}, 4)
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		switch s {
+		case http.StateNew:
+			newConns.Add(1)
+		case http.StateIdle:
+			select {
+			case idleCh <- struct{}{}:
+			default:
+			}
+		case http.StateClosed:
+			closedConns.Add(1)
+			select {
+			case closedCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	f := New(Config{
+		Network:      NetworkSystem,
+		MaxBytes:     1024,
+		AllowedHosts: []string{"127.0.0.1"},
+	})
+	f.rootCAs = srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	t.Cleanup(f.CloseIdleConnections)
+
+	// Calling CloseIdleConnections before any request must be a safe no-op
+	// and must not eagerly initialize systemTransport.
+	f.CloseIdleConnections()
+	if f.systemTransport.Load() != nil {
+		t.Fatalf("CloseIdleConnections on unused Fetcher initialized systemTransport")
+	}
+
+	openAndDrain := func() {
+		t.Helper()
+		resp, err := f.Open(context.Background(), Request{URL: srv.URL + "/ping"})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		_, err = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+	}
+
+	// Two sequential requests reuse one keep-alive connection.
+	openAndDrain()
+	openAndDrain()
+	if got := newConns.Load(); got != 1 {
+		t.Fatalf("newConns = %d, want 1 before CloseIdleConnections", got)
+	}
+	if got := f.getSystemTransport().IdleConnTimeout; got != systemIdleConnTimeout {
+		t.Errorf("IdleConnTimeout = %v, want %v", got, systemIdleConnTimeout)
+	}
+
+	select {
+	case <-idleCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for server connection to reach StateIdle")
+	}
+
+	// Closing idle connections drops the pooled keep-alive connection promptly.
+	f.CloseIdleConnections()
+	select {
+	case <-closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for server to observe StateClosed after CloseIdleConnections (closedConns=%d)", closedConns.Load())
+	}
+
+	// A subsequent request still succeeds by dialing a fresh connection.
+	openAndDrain()
+	if got := newConns.Load(); got != 2 {
+		t.Fatalf("newConns = %d after re-opening post-CloseIdleConnections, want 2", got)
 	}
 }
