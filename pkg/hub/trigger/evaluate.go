@@ -269,8 +269,8 @@ func isSourceKindPolicyEnabled(ctx context.Context, policy SourceKindPolicy, exp
 	if policy.Enabled != nil {
 		return policy.Enabled(ctx)
 	}
-	if policy.ExperimentName != "" && experiment != nil {
-		return experiment(policy.ExperimentName)
+	if experiment != nil {
+		return policy.CheckExperiments(experiment)
 	}
 	return true
 }
