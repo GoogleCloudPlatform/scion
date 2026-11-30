@@ -422,6 +422,7 @@ pkg/hub/template_blob_layout_test.go | 1
 pkg/hub/template_conflict_test.go | 1
 pkg/hub/template_source_commit_test.go | 1
 pkg/hub/test_admin_a3_test.go | 2
+pkg/hub/test_admin_policy_test.go | 1
 pkg/hub/test_identity_offline_admin_delegation_test.go | 1
 pkg/hub/test_identity_offline_delegation_test.go | 3
 pkg/hub/test_identity_workload_admin_test.go | 2
