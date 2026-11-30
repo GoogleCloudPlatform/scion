@@ -167,8 +167,9 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 	var senderIdentity Identity
 	var senderUser *AuthenticatedUser
 	if strings.HasPrefix(req.Message.Sender, "user:") {
+		var senderRecord *store.User
 		var refusal *apiError
-		senderUser, refusal = s.resolveBrokerInboundSender(r.Context(), req.Message.Sender)
+		senderUser, senderRecord, refusal = s.resolveBrokerInboundSenderWithUser(r.Context(), req.Message.Sender)
 		if refusal != nil {
 			log.Warn("broker inbound sender refused",
 				"sender", req.Message.Sender, "refusal", brokerRefusalLogText(refusal))
@@ -179,8 +180,9 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 		// persistence blocks can reuse it without redundant DB lookups.
 		req.Message.SenderID = senderUser.ID()
 		// The sender's profile time zone travels with the message (the
-		// reserved-key strip above removed any plugin-supplied value).
-		req.Message.Metadata = s.stampSenderTimezone(r.Context(), req.Message.Metadata, req.Message.Sender, senderUser.ID())
+		// reserved-key strip above removed any plugin-supplied value). Reuse
+		// the already-loaded user record (ptone/scion#7034).
+		req.Message.Metadata = stampSenderTimezoneForUser(req.Message.Metadata, req.Message.Sender, senderRecord, "")
 		senderIdentity = senderUser
 	} else {
 		// Non-user senders use the broker identity (non-nil by the HMAC

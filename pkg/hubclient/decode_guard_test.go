@@ -53,7 +53,7 @@ var decodeResponseAllowlist = map[string]string{
 	// Treat no body as a valid outcome.
 	"secrets.go:secretService.AgentSet":                       "handles the 204 update response before decoding",
 	"agents.go:agentService.SendOutboundMessage":              "the CLI prints a minimal confirmation on a 204",
-	"agents.go:agentService.BroadcastMessage":                 "the CLI prints \"Broadcast accepted.\" on a nil result",
+	"agents.go:agentService.BroadcastMessageWithOptions":      "the CLI prints \"Broadcast accepted.\" on a nil result",
 	"workspace.go:workspaceService.FinalizeSyncTo":            "sync treats a nil finalize body as empty",
 	"skills.go:skillService.Resolve":                          "a nil result means nothing resolved",
 	"client.go:client.Health":                                 "reachability probe; the body is optional",

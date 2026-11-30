@@ -173,7 +173,7 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 	}
 
 	// --- Resolve sender identity ---
-	senderIdentity, refusal := s.resolveBrokerInboundSender(r.Context(), req.Message.Sender)
+	senderIdentity, senderRecord, refusal := s.resolveBrokerInboundSenderWithUser(r.Context(), req.Message.Sender)
 	if refusal != nil {
 		log.Warn("routed inbound sender refused",
 			"sender", req.Message.Sender, "refusal", brokerRefusalLogText(refusal))
@@ -274,6 +274,7 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 		agent:        primaryAgent,
 		isPrimary:    true,
 		sender:       senderIdentity,
+		senderRecord: senderRecord,
 		req:          &req,
 		plan:         &plan,
 		coAddressees: coAddressees,
@@ -346,6 +347,7 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 			agent:            agent,
 			isPrimary:        false,
 			sender:           senderIdentity,
+			senderRecord:     senderRecord,
 			req:              &req,
 			plan:             &plan,
 			coAddressees:     coAddressees,
@@ -373,6 +375,7 @@ type dispatchRoutedParams struct {
 	agent            *store.Agent
 	isPrimary        bool
 	sender           Identity
+	senderRecord     *store.User // loaded once per request; avoids per-recipient GetUser (#7034)
 	req              *routedInboundRequest
 	plan             *RoutingPlan
 	coAddressees     []messaging.Addressee
@@ -508,8 +511,13 @@ func (s *Server) dispatchRoutedRecipient(
 	// offload metadata keys — the switch above doesn't exclude them, so a
 	// plugin could otherwise spoof body_offloaded/body_chars/body_sha256.
 	msg.Metadata = messaging.StripReservedMetadata(msg.Metadata)
-	// A human sender's profile time zone travels with the message.
-	msg.Metadata = s.stampSenderTimezone(ctx, msg.Metadata, msg.Sender, msg.SenderID)
+	// A human sender's profile time zone travels with the message. Reuse the
+	// already-loaded user record when available (ptone/scion#7034).
+	if params.senderRecord != nil {
+		msg.Metadata = stampSenderTimezoneForUser(msg.Metadata, msg.Sender, params.senderRecord, "")
+	} else {
+		msg.Metadata = s.stampSenderTimezone(ctx, msg.Metadata, msg.Sender, msg.SenderID, "")
+	}
 
 	// --- Validate through envelope choke point ---
 	if err := messaging.ValidateLegacyMessage(msg); err != nil {

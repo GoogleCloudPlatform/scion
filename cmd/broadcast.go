@@ -83,7 +83,10 @@ func broadcastViaHub(hubCtx *HubContext, message string) error {
 		if err := messaging.ValidateLegacyMessage(msg); err != nil {
 			return fmt.Errorf("message validation failed: %w", err)
 		}
-		bcastResp, err := agentSvc.BroadcastMessage(ctx, msg, bcastInterrupt)
+		bcastResp, err := agentSvc.BroadcastMessageWithOptions(ctx, msg, hubclient.BroadcastOptions{
+			Interrupt:      bcastInterrupt,
+			ClientTimezone: cliClientTimezone(),
+		})
 		if err != nil {
 			return wrapHubError(fmt.Errorf("failed to broadcast message via Hub: %w", err))
 		}
@@ -123,7 +126,10 @@ func broadcastViaHub(hubCtx *HubContext, message string) error {
 
 			msg := buildBroadcastMessage(sender, message)
 			msg.Recipient = "agent:" + name
-			if _, err := agentSvc.SendStructuredMessage(ctx, name, msg, bcastInterrupt, false, false); err != nil {
+			if _, err := agentSvc.SendStructuredMessageWithOptions(ctx, name, msg, hubclient.SendMessageOptions{
+				Interrupt:      bcastInterrupt,
+				ClientTimezone: cliClientTimezone(),
+			}); err != nil {
 				fmt.Printf("Warning: failed to send message to agent '%s' via Hub: %s\n", name, err)
 				return
 			}

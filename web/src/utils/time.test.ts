@@ -42,6 +42,7 @@ import { join } from 'node:path';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import {
   FORMAT_LOCALE,
+  autoDetectedClientTimeZone,
   browserTimeZone,
   isValidTimeZone,
   listTimeZones,
@@ -76,6 +77,22 @@ describe('browserTimeZone', () => {
   it('returns the ambient (vitest-pinned) zone', () => {
     // web/vitest.config.ts pins TZ=UTC for exactly this reason.
     expect(browserTimeZone()).toBe('UTC');
+  });
+});
+
+describe('autoDetectedClientTimeZone', () => {
+  afterEach(() => {
+    setPreferredTimeZone('');
+  });
+
+  it('returns the browser-detected IANA zone when preference is Auto', () => {
+    setPreferredTimeZone('');
+    expect(autoDetectedClientTimeZone()).toBe(browserTimeZone());
+  });
+
+  it('returns undefined when a profile time zone is pinned', () => {
+    setPreferredTimeZone('Europe/Berlin');
+    expect(autoDetectedClientTimeZone()).toBeUndefined();
   });
 });
 

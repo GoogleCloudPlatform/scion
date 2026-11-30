@@ -97,6 +97,10 @@ type AgentService interface {
 	// or performs direct fan-out as a fallback.
 	BroadcastMessage(ctx context.Context, msg *messages.StructuredMessage, interrupt bool) (*BroadcastResponse, error)
 
+	// BroadcastMessageWithOptions broadcasts a structured message with optional
+	// parameters such as the client's auto-detected time zone.
+	BroadcastMessageWithOptions(ctx context.Context, msg *messages.StructuredMessage, opts BroadcastOptions) (*BroadcastResponse, error)
+
 	// SubmitEnv submits gathered environment variables for an agent after a 202 env-gather response.
 	SubmitEnv(ctx context.Context, agentID string, req *SubmitEnvRequest) (*CreateAgentResponse, error)
 
@@ -1050,6 +1054,20 @@ type SendMessageOptions struct {
 	// AttachmentIDs names attachments the sender uploaded
 	// (AttachmentUploader.UploadAttachments), by id (ptone/scion#4596).
 	AttachmentIDs []string
+	// ClientTimezone is the client's auto-detected IANA time zone name, used
+	// by the hub when the human sender has no pinned profile time zone
+	// (ptone/scion#10366).
+	ClientTimezone string
+}
+
+// BroadcastOptions holds optional parameters for BroadcastMessageWithOptions.
+type BroadcastOptions struct {
+	// Interrupt the harness before sending.
+	Interrupt bool
+	// ClientTimezone is the client's auto-detected IANA time zone name, used
+	// by the hub when the human sender has no pinned profile time zone
+	// (ptone/scion#10366).
+	ClientTimezone string
 }
 
 // SendStructuredMessage sends a structured message to an agent.
@@ -1073,6 +1091,7 @@ func (s *agentService) SendStructuredMessageWithOptions(ctx context.Context, age
 		Wake              bool                        `json:"wake,omitempty"`
 		Mentions          []string                    `json:"mentions,omitempty"`
 		AttachmentIDs     []string                    `json:"attachment_ids,omitempty"`
+		ClientTimezone    string                      `json:"client_timezone,omitempty"`
 	}{
 		StructuredMessage: msg,
 		Interrupt:         opts.Interrupt,
@@ -1080,6 +1099,7 @@ func (s *agentService) SendStructuredMessageWithOptions(ctx context.Context, age
 		Wake:              opts.Wake,
 		Mentions:          opts.Mentions,
 		AttachmentIDs:     opts.AttachmentIDs,
+		ClientTimezone:    opts.ClientTimezone,
 	}
 	resp, err := s.c.post(ctx, s.agentPath(agentID)+"/message", body, nil)
 	if err != nil {
@@ -1292,15 +1312,23 @@ type BroadcastResponse struct {
 
 // BroadcastMessage broadcasts a structured message to all running agents in the project.
 func (s *agentService) BroadcastMessage(ctx context.Context, msg *messages.StructuredMessage, interrupt bool) (*BroadcastResponse, error) {
+	return s.BroadcastMessageWithOptions(ctx, msg, BroadcastOptions{Interrupt: interrupt})
+}
+
+// BroadcastMessageWithOptions broadcasts a structured message to all running
+// agents in the project with optional parameters.
+func (s *agentService) BroadcastMessageWithOptions(ctx context.Context, msg *messages.StructuredMessage, opts BroadcastOptions) (*BroadcastResponse, error) {
 	if s.projectID == "" {
 		return nil, fmt.Errorf("broadcast requires a project-scoped agent service")
 	}
 	body := struct {
 		StructuredMessage *messages.StructuredMessage `json:"structured_message"`
 		Interrupt         bool                        `json:"interrupt,omitempty"`
+		ClientTimezone    string                      `json:"client_timezone,omitempty"`
 	}{
 		StructuredMessage: msg,
-		Interrupt:         interrupt,
+		Interrupt:         opts.Interrupt,
+		ClientTimezone:    opts.ClientTimezone,
 	}
 	resp, err := s.c.post(ctx, "/api/v1/projects/"+url.PathEscape(s.projectID)+"/broadcast", body, nil)
 	if err != nil {

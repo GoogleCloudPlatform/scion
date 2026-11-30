@@ -24,10 +24,10 @@ Every timestamp the Hub returns, over REST, SSE and the Hub↔broker wire, is an
 
 Each user picks a zone with the **Display timezone** card on the profile settings page (see [Web Dashboard](/scion/workstation/dashboard/#display-timezone--clock)).
 
-- **Auto**, the default, follows the browser's zone for display only; the browser-detected zone stays in the browser and is not shared with agents.
+- **Auto**, the default, follows the browser's zone for display and sends the browser-detected IANA zone with messages to agents so the Hub can stamp `sender_timezone` (marked with `sender_timezone_source: "auto"`).
 - The value is stored as the `timezone` user preference, an IANA name; empty means Auto. `PATCH /api/v1/users/:id` with an invalid name returns `400` (see the [Users API](/scion/reference/api/)).
 - The display zone never changes an agent's `TZ`.
-- Only a pinned (non-empty) `timezone` preference is shared with agents you message: when you send a message to an agent, the Hub attaches it as `sender_timezone` in the message's `metadata`, whereas **Auto** sends no `sender_timezone` (see [Inbound Message Type Discrimination](/scion/hosted/user/messaging/#3-inbound-message-type-discrimination)).
+- A pinned (non-empty) `timezone` preference always takes precedence and is attached as `sender_timezone` in message `metadata`; when set to **Auto**, the client's detected IANA zone is validated by the Hub and stamped as `sender_timezone` with `sender_timezone_source: "auto"`, while invalid client values are ignored (see [Inbound Message Type Discrimination](/scion/hosted/user/messaging/#3-inbound-message-type-discrimination)).
 
 ### Metrics dashboard day buckets
 
@@ -52,7 +52,8 @@ The CLI shows times in the local zone of the machine it runs on. Inside an agent
 - The two flags are mutually exclusive.
 - `--tz Local` and names that are not IANA zones are rejected.
 - JSON output (`--format json`) is unchanged by either flag; it always carries UTC `Z` timestamps.
-- There is no environment-variable override. The CLI does not read the Hub display preference.
+- There is no environment-variable override for CLI display formatting. The CLI does not read the Hub display preference.
+- When you send a message from the CLI (`scion message` or `scion broadcast`) and have no pinned profile time zone, the CLI sends the host's local IANA zone (from `TZ` or the system zone) so the Hub can stamp `sender_timezone` with `sender_timezone_source: "auto"`. A pinned profile time zone still takes precedence.
 
 ### 24-hour clock
 

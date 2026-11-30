@@ -2426,6 +2426,12 @@ type MessageRequest struct {
 	// The primary recipient is automatically excluded from mention fan-out.
 	Mentions []string `json:"mentions,omitempty"`
 
+	// ClientTimezone is an optional IANA time zone name auto-detected by the
+	// sending client (CLI or browser). Used as a fallback for sender_timezone
+	// (marked auto-detected) only when the human sender has no pinned profile
+	// time zone (ptone/scion#10366).
+	ClientTimezone string `json:"client_timezone,omitempty"`
+
 	// Conversation resolution fields (Phase 11).
 	// When Surface and ExternalRef are set, the hub resolves (or creates) a
 	// conversation before dispatching the message.
@@ -2627,7 +2633,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			ValidationError(w, "attachment_ids are not accepted on group sends; send to each recipient", nil)
 			return
 		}
-		s.handleGroupMessage(w, r, id, structuredMsg, plainMessage, req.Interrupt)
+		s.handleGroupMessage(w, r.WithContext(withClientTimezone(ctx, req.ClientTimezone)), id, structuredMsg, plainMessage, req.Interrupt)
 		return
 	}
 
@@ -3687,8 +3693,9 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		// envelope rendered below tells the agent that a project visitor
 		// sent it.
 		structuredMsg.Metadata = stampVisitorSender(structuredMsg.Metadata, GetIdentityFromContext(ctx))
-		// A human sender's profile time zone travels with the message.
-		structuredMsg.Metadata = s.stampSenderTimezone(ctx, structuredMsg.Metadata, structuredMsg.Sender, structuredMsg.SenderID)
+		// A human sender's time zone (pinned profile zone or validated client zone)
+		// travels with the message.
+		structuredMsg.Metadata = s.stampSenderTimezone(ctx, structuredMsg.Metadata, structuredMsg.Sender, structuredMsg.SenderID, req.ClientTimezone)
 
 		if err := s.store.CreateMessage(ctx, storeMsg); err != nil {
 			s.messageLog.Error("Failed to persist message", "error", err)
@@ -4004,7 +4011,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// applies its own migration gate per mentioned recipient.
 	var mentionResults []messages.MentionResult
 	if len(req.Mentions) > 0 && structuredMsg != nil {
-		mentionResults = s.processMentions(ctx, req.Mentions, agent, structuredMsg, mentionParticipantGroupID, groupConversationThreadKey)
+		mentionResults = s.processMentions(withClientTimezone(ctx, req.ClientTimezone), req.Mentions, agent, structuredMsg, mentionParticipantGroupID, groupConversationThreadKey)
 	}
 
 	// Every sender learns the conversation its message landed in, so it
@@ -4121,8 +4128,9 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 	// dispatched. Every `agentMsg := *msg` copy below aliases msg.Metadata's
 	// map, so stripping it once here covers all of them.
 	msg.Metadata = messaging.StripReservedMetadata(msg.Metadata)
-	// A human sender's profile time zone travels with every member's copy.
-	msg.Metadata = s.stampSenderTimezone(ctx, msg.Metadata, msg.Sender, msg.SenderID)
+	// A human sender's time zone (pinned profile zone or validated client zone)
+	// travels with every member's copy.
+	msg.Metadata = s.stampSenderTimezone(ctx, msg.Metadata, msg.Sender, msg.SenderID, clientTimezoneFromContext(ctx))
 
 	recipients, err := messages.ParseGroupRecipient(msg.Recipient)
 	if err != nil {
@@ -4619,6 +4627,11 @@ type BroadcastMessageRequest struct {
 	// AttachmentIDs is refused on a broadcast (ptone/scion#4596): an
 	// attachment binds to one message. Declared so the refusal is explicit.
 	AttachmentIDs []string `json:"attachment_ids,omitempty"`
+	// ClientTimezone is an optional IANA time zone name auto-detected by the
+	// sending client (CLI or browser). Used as a fallback for sender_timezone
+	// (marked auto-detected) only when the human sender has no pinned profile
+	// time zone (ptone/scion#10366).
+	ClientTimezone string `json:"client_timezone,omitempty"`
 }
 
 // handleProjectBroadcast handles POST /api/v1/projects/{projectId}/broadcast.
@@ -4848,17 +4861,23 @@ func (s *Server) handleProjectBroadcast(w http.ResponseWriter, r *http.Request, 
 	proxy := s.GetMessageBrokerProxy()
 	if proxy == nil {
 		// No broker configured — use direct fan-out with pre-filtered list.
-		if !s.broadcastDirect(w, r, projectID, req.StructuredMessage, req.Interrupt, runningAgents) {
+		if !s.broadcastDirect(w, r.WithContext(withClientTimezone(ctx, req.ClientTimezone)), projectID, req.StructuredMessage, req.Interrupt, runningAgents) {
 			return
 		}
 	} else {
 		// Phase 3 msg-authz: Broker is available. PublishBroadcast fans out to
 		// ALL subscribed agents, which bypasses our per-recipient filter. Instead,
 		// publish per-agent messages through the broker for each authorized agent.
+		// Resolve the sender time zone once and attach it via hub-internal
+		// json:"-" fields so deliverToAgent re-applies it after stripping
+		// untrusted metadata from the bus (ptone/scion#6917).
+		senderTZ, senderTZSource := s.resolveSenderTimezone(ctx, req.StructuredMessage.Sender, req.StructuredMessage.SenderID, req.ClientTimezone)
 		for _, agent := range runningAgents {
 			agentMsg := *req.StructuredMessage
 			agentMsg.Recipient = "agent:" + agent.Slug
 			agentMsg.RecipientID = agent.ID
+			agentMsg.HubStampedSenderTimezone = senderTZ
+			agentMsg.HubStampedSenderTimezoneSource = senderTZSource
 			if err := proxy.PublishMessage(ctx, projectID, &agentMsg); err != nil {
 				s.messageLog.Error("Failed to publish filtered broadcast to agent",
 					"agent_id", agent.ID, "agent_slug", agent.Slug, "error", err)
@@ -4916,8 +4935,9 @@ func (s *Server) broadcastDirect(w http.ResponseWriter, r *http.Request, project
 	// map, so stripping it once here covers all of them. No offload here —
 	// broadcast rows have no ConversationID (design §10 P4 site 2).
 	msg.Metadata = messaging.StripReservedMetadata(msg.Metadata)
-	// A human sender's profile time zone travels with every copy.
-	msg.Metadata = s.stampSenderTimezone(ctx, msg.Metadata, msg.Sender, msg.SenderID)
+	// A human sender's time zone (pinned profile zone or validated client zone)
+	// travels with every copy.
+	msg.Metadata = s.stampSenderTimezone(ctx, msg.Metadata, msg.Sender, msg.SenderID, clientTimezoneFromContext(ctx))
 
 	for _, agent := range runningAgents {
 		if isShellAgent(&agent) {
@@ -5214,7 +5234,7 @@ func (s *Server) processMentions(ctx context.Context, mentionSlugs []string, pri
 		// #2257 P2: strip on this copy too (U5(a) row), even though
 		// NewMention's own metadata never carries client input today.
 		mentionMsg.Metadata = messaging.StripReservedMetadata(mentionMsg.Metadata)
-		mentionMsg.Metadata = s.stampSenderTimezone(ctx, mentionMsg.Metadata, mentionMsg.Sender, mentionMsg.SenderID)
+		mentionMsg.Metadata = s.stampSenderTimezone(ctx, mentionMsg.Metadata, mentionMsg.Sender, mentionMsg.SenderID, clientTimezoneFromContext(ctx))
 
 		// Migration gate (design agent-reincarnate §3.7, R3 p2a-r1 review):
 		// a mentioned agent is a recipient in its own right, independent of

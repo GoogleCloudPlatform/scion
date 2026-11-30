@@ -375,7 +375,7 @@ func TestFormatForDelivery_ForwardsVisitorSenderKeys(t *testing.T) {
 	}
 }
 
-// The legacy renderer forwards the hub-set sender time zone.
+// The legacy renderer forwards the hub-set sender time zone and source.
 func TestFormatForDelivery_ForwardsSenderTimezone(t *testing.T) {
 	msg := &StructuredMessage{
 		Version:   Version,
@@ -384,10 +384,17 @@ func TestFormatForDelivery_ForwardsSenderTimezone(t *testing.T) {
 		Recipient: "agent:dev",
 		Msg:       "hi",
 		Type:      TypeInstruction,
-		Metadata:  map[string]string{MetadataSenderTimezone: "Europe/Berlin"},
+		Metadata: map[string]string{
+			MetadataSenderTimezone:       "Europe/Berlin",
+			MetadataSenderTimezoneSource: SenderTimezoneSourceAuto,
+		},
 	}
-	if result := FormatForDelivery(msg); !strings.Contains(result, `"sender_timezone": "Europe/Berlin"`) {
+	result := FormatForDelivery(msg)
+	if !strings.Contains(result, `"sender_timezone": "Europe/Berlin"`) {
 		t.Errorf("delivery lacks sender_timezone:\n%s", result)
+	}
+	if !strings.Contains(result, `"sender_timezone_source": "auto"`) {
+		t.Errorf("delivery lacks sender_timezone_source:\n%s", result)
 	}
 }
 

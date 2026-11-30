@@ -221,6 +221,18 @@ export function getPreferredTimeZone(): string {
 }
 
 /**
+ * Returns the browser-detected IANA time zone when the user's Display timezone
+ * preference is Auto (no pinned zone), or `undefined` when a zone is pinned
+ * (the hub stamps the pinned profile zone itself). Sent as `client_timezone`
+ * on chat and agent message sends (ptone/scion#10366).
+ */
+export function autoDetectedClientTimeZone(): string | undefined {
+  if (preferredTimeZone) return undefined;
+  const tz = currentBrowserTimeZone();
+  return tz && isValidTimeZone(tz) ? tz : undefined;
+}
+
+/**
  * Returns the *effective* display zone: `preferences.timezone` if set, else
  * `browserTimeZone()` (design.md §3 A (a)). Every formatter in this module
  * that renders an absolute time uses this.

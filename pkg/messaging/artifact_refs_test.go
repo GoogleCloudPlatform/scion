@@ -174,12 +174,19 @@ func TestRenderDeliveryText_KeepsVisitorSenderKeys(t *testing.T) {
 	}
 }
 
-// The sender time zone key is hub-reserved: StripReservedMetadata removes a
-// client-supplied value, so only the hub sets it, after the strip.
+// The sender time zone keys are hub-reserved: StripReservedMetadata removes
+// client-supplied values, so only the hub sets them, after the strip.
 func TestStripReservedMetadata_StripsSenderTimezone(t *testing.T) {
-	out := StripReservedMetadata(map[string]string{"foo": "bar", messages.MetadataSenderTimezone: "Europe/Berlin"})
+	out := StripReservedMetadata(map[string]string{
+		"foo":                                 "bar",
+		messages.MetadataSenderTimezone:       "Europe/Berlin",
+		messages.MetadataSenderTimezoneSource: messages.SenderTimezoneSourceAuto,
+	})
 	if _, ok := out[messages.MetadataSenderTimezone]; ok {
 		t.Errorf("%s survived the strip: %v", messages.MetadataSenderTimezone, out)
+	}
+	if _, ok := out[messages.MetadataSenderTimezoneSource]; ok {
+		t.Errorf("%s survived the strip: %v", messages.MetadataSenderTimezoneSource, out)
 	}
 	if out["foo"] != "bar" {
 		t.Errorf("unrelated key lost: %v", out)

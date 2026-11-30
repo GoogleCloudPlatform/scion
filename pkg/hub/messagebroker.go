@@ -1411,6 +1411,12 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 	msg = &copied
 	clearInboundClientEvent(msg)
 	msg.Metadata = messaging.StripReservedMetadata(msg.Metadata)
+	// Re-apply a hub-resolved sender time zone carried across the in-process
+	// broker boundary (ptone/scion#6917). HubStampedSenderTimezone is json:"-"
+	// so external/plugin traffic on the same bus cannot set it.
+	if msg.HubStampedSenderTimezone != "" && strings.HasPrefix(msg.Sender, "user:") {
+		msg.Metadata = applySenderTimezone(msg.Metadata, msg.HubStampedSenderTimezone, msg.HubStampedSenderTimezoneSource)
+	}
 
 	// A leading "!" in the message body acts as an inline interrupt signal:
 	// strip the prefix and promote to urgent so the harness is interrupted
