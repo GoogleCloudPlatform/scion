@@ -25,8 +25,9 @@ import (
 )
 
 var (
-	urlPassRe        = regexp.MustCompile(`(://[^/\s:@]*):[^/\s@]+@`)
-	schemelessPassRe = regexp.MustCompile(`(^|[\s/])([^/\s:@]*):[^/\s@]+@`)
+	urlPassRe        = regexp.MustCompile(`(://[^/\s:@]*):[^/\s]+@`)
+	schemelessPassRe = regexp.MustCompile(`(^|[\s/])([^/\s:@]*):[^/\s]+@`)
+	queryPassRe      = regexp.MustCompile(`(?i)([?&]password=)([^&#\s]*)`)
 	kvPassRe         = regexp.MustCompile(`(?i)(\bpassword\s*=\s*)('(?:\\.|[^'])*'|"(?:\\.|[^"])*"|\S+)`)
 )
 
@@ -106,21 +107,27 @@ func (e *redactedPgError) Unwrap() error {
 }
 
 // RedactDSN returns raw with any embedded password replaced by "<redacted>".
-// It handles URL-style DSNs (including malformed URLs), schemeless user:pass@
-// strings, and libpq keyword/value DSNs.
+// It handles URL-style DSNs (including query-parameter passwords and malformed
+// URLs), schemeless user:pass@ strings (including passwords containing '@'),
+// and libpq keyword/value DSNs.
 func RedactDSN(raw string) string {
 	if raw == "" {
 		return ""
 	}
 	if strings.Contains(raw, "://") {
-		if u, err := url.Parse(raw); err == nil && u.User != nil {
-			if _, hasPass := u.User.Password(); hasPass {
-				return strings.Replace(u.Redacted(), ":xxxxx@", ":<redacted>@", 1)
+		out := raw
+		if u, err := url.Parse(raw); err == nil {
+			if u.User != nil {
+				if _, hasPass := u.User.Password(); hasPass {
+					out = strings.Replace(u.Redacted(), ":xxxxx@", ":<redacted>@", 1)
+				}
 			}
-			return raw
+		} else {
+			out = urlPassRe.ReplaceAllString(out, "$1:<redacted>@")
 		}
-		return urlPassRe.ReplaceAllString(raw, "$1:<redacted>@")
+		return queryPassRe.ReplaceAllString(out, "${1}<redacted>")
 	}
 	out := kvPassRe.ReplaceAllString(raw, "$1<redacted>")
+	out = queryPassRe.ReplaceAllString(out, "${1}<redacted>")
 	return schemelessPassRe.ReplaceAllString(out, "$1$2:<redacted>@")
 }

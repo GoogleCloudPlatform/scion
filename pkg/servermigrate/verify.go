@@ -24,10 +24,9 @@ import (
 )
 
 const (
-	StatusOK             = "ok"
-	StatusExcluded       = "excluded"
-	StatusNotYetMigrated = "not yet migrated"
-	StatusMismatch       = "mismatch"
+	StatusOK       = "ok"
+	StatusExcluded = "excluded"
+	StatusMismatch = "mismatch"
 )
 
 // TableReport captures the per-table outcome of a migration run.
@@ -53,7 +52,6 @@ func (r *Report) FormatTable(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "%-36s %8s %8s %8s  %s\n", "TABLE", "SOURCE", "FILTERED", "TARGET", "STATUS")
 	copied := 0
 	excluded := 0
-	unmigrated := 0
 	totalRows := 0
 	for _, t := range r.Tables {
 		status := t.Status
@@ -67,19 +65,17 @@ func (r *Report) FormatTable(w io.Writer) {
 			totalRows += t.Target
 		case StatusExcluded:
 			excluded++
-		case StatusNotYetMigrated:
-			unmigrated++
 		}
 	}
 	for _, s := range r.Sequences {
-		_, _ = fmt.Fprintf(w, "sequence %s.%s -> %d (is_called=%v)\n", s.Table, s.Column, s.Value, s.IsCalled)
+		_, _ = fmt.Fprintf(w, "sequence %s.%s → %d\n", s.Table, s.Column, s.Value)
 	}
 	outcome := "rolled back"
 	if r.Committed {
 		outcome = "committed"
 	}
-	_, _ = fmt.Fprintf(w, "Summary: %d tables copied, %d excluded, %d not yet migrated, %d rows, %d sequences reset — %s\n",
-		copied, excluded, unmigrated, totalRows, len(r.Sequences), outcome)
+	_, _ = fmt.Fprintf(w, "Summary: %d tables copied, %d excluded, %d rows, %d sequences reset — %s\n",
+		copied, excluded, totalRows, len(r.Sequences), outcome)
 }
 
 func countTableSQLite(ctx context.Context, tx *sql.Tx, table string) (int, error) {

@@ -144,6 +144,65 @@ func TestEntityTables_AllFieldsHaveSetters(t *testing.T) {
 	}
 }
 
+// TestEntityTables_AllColumnsCoveredByExportedFields guards against Ent edges
+// declared without .Field(): such edges add a database column to et.Columns
+// (and an unexported FK field on ent.X) that applyFields would skip because
+// only exported fields are copied. Keying on et.Columns catches any column
+// that does not correspond to a persisted exported field with a setter.
+func TestEntityTables_AllColumnsCoveredByExportedFields(t *testing.T) {
+	clientType := reflect.TypeOf(ent.Client{})
+	for _, et := range ent.EntityTables {
+		f, ok := clientType.FieldByName(et.Client)
+		if !ok {
+			t.Errorf("%s: no field %q on ent.Client", et.Table, et.Client)
+			continue
+		}
+		createMethod, ok := f.Type.MethodByName("Create")
+		if !ok || createMethod.Type.NumOut() != 1 {
+			continue
+		}
+		builderType := createMethod.Type.Out(0)
+		queryMethod, ok := f.Type.MethodByName("Query")
+		if !ok || queryMethod.Type.NumOut() != 1 {
+			continue
+		}
+		allMethod, ok := queryMethod.Type.Out(0).MethodByName("All")
+		if !ok || allMethod.Type.NumOut() < 1 {
+			continue
+		}
+		entityType := allMethod.Type.Out(0).Elem().Elem()
+
+		// Count exported persisted fields that have a compatible setter, and
+		// collect any unexported FK-like fields (which Ent emits for edges
+		// without .Field()).
+		mappedFields := 0
+		var unexportedFKs []string
+		for i := 0; i < entityType.NumField(); i++ {
+			sf := entityType.Field(i)
+			if sf.PkgPath != "" {
+				if sf.Name != "config" && sf.Name != "selectValues" {
+					unexportedFKs = append(unexportedFKs, sf.Name)
+				}
+				continue
+			}
+			if isIgnoredEntityField(sf) {
+				continue
+			}
+			if _, ok := resolveFieldSetter(builderType, sf); ok {
+				mappedFields++
+			}
+		}
+		if len(unexportedFKs) > 0 {
+			t.Errorf("%s (%s): unexported entity fields %v (likely edge without .Field()); applyFields would silently skip those columns",
+				et.Table, et.Client, unexportedFKs)
+		}
+		if mappedFields != len(et.Columns) {
+			t.Errorf("%s (%s): exported mapped fields = %d, want len(et.Columns) = %d (columns=%v)",
+				et.Table, et.Client, mappedFields, len(et.Columns), et.Columns)
+		}
+	}
+}
+
 // TestApplyFields_FailsLoudOnUnmappedField verifies that applyFields returns
 // an error rather than silently dropping any exported persisted field that has
 // no compatible setter on the target builder.

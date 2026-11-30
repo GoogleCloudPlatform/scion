@@ -596,7 +596,7 @@ test-store-postgres-tail: test-store-postgres-env-check
 		exit 1; \
 	fi
 	@go test -tags integration -count=1 -timeout 10m -v \
-		-run '^TestServerMigrate_Phase1_Postgres$$' \
+		-run '^TestServerMigrate_AllTables_Postgres$$' \
 		./pkg/servermigrate/ > /tmp/test-launch-store-postgres-servermigrate.log 2>&1; \
 	status=$$?; \
 	cat /tmp/test-launch-store-postgres-servermigrate.log; \
@@ -605,8 +605,8 @@ test-store-postgres-tail: test-store-postgres-env-check
 		echo "ERROR: one or more pkg/servermigrate Postgres tests were skipped -- see '--- SKIP' lines above." >&2; \
 		exit 1; \
 	fi; \
-	if ! grep -qE '^--- PASS: TestServerMigrate_Phase1_Postgres ' /tmp/test-launch-store-postgres-servermigrate.log; then \
-		echo "ERROR: the servermigrate Phase 1 Postgres integration test did not run." >&2; \
+	if ! grep -qE '^--- PASS: TestServerMigrate_AllTables_Postgres ' /tmp/test-launch-store-postgres-servermigrate.log; then \
+		echo "ERROR: the servermigrate Postgres integration test did not run." >&2; \
 		exit 1; \
 	fi
 	@go test -tags integration -count=1 -timeout 10m -v \

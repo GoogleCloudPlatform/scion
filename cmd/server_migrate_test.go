@@ -14,7 +14,10 @@
 
 package cmd
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseSQLiteSourceDSN(t *testing.T) {
 	tests := []struct {
@@ -122,8 +125,35 @@ func TestParsePostgresDestDSN(t *testing.T) {
 func TestServerMigrateCmdRegistered(t *testing.T) {
 	for _, c := range serverCmd.Commands() {
 		if c.Name() == "migrate" {
+			for _, flagName := range []string{"from", "to", "json", "source-running-ok", "ignore-source-table", "batch-size", "drop-source"} {
+				if c.Flags().Lookup(flagName) == nil {
+					t.Errorf("server migrate missing flag --%s", flagName)
+				}
+			}
 			return
 		}
 	}
 	t.Fatal("migrate subcommand not registered under server")
+}
+
+func TestParsePostgresDestDSN_RedactsPasswordInError(t *testing.T) {
+	cases := []struct {
+		raw    string
+		secret string
+	}{
+		{"mysql://scion:mySecretPass@db:3306/scion", "mySecretPass"},
+		{"mysql://scion@db:3306/scion?password=querySecretPass", "querySecretPass"},
+		{"scion:p@ss@word@db:5432/scion", "p@ss@word"},
+		{"user=scion password=kvSecretPass dbname=scion", "kvSecretPass"},
+	}
+	for _, tc := range cases {
+		_, err := parsePostgresDestDSN(tc.raw)
+		if err == nil {
+			t.Errorf("parsePostgresDestDSN(%q): expected error, got nil", tc.raw)
+			continue
+		}
+		if strings.Contains(err.Error(), tc.secret) {
+			t.Errorf("parsePostgresDestDSN(%q) leaked secret %q in error: %v", tc.raw, tc.secret, err)
+		}
+	}
 }

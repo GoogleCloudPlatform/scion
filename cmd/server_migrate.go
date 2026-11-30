@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -33,27 +34,33 @@ var (
 	migrateKeepSource         bool
 	migrateBatchSize          int
 	migrateIgnoreSourceTables []string
+	migrateJSON               bool
+	migrateSourceRunningOK    bool
 )
 
-// serverMigrateCmd implements Migration β from the PostgreSQL strategy: an
-// entity-by-entity copy from an Ent-on-SQLite database to an Ent-on-Postgres
-// database. Both endpoints share the same Ent schema, so the copy is a plain
-// dependency-ordered transfer through the Ent client.
+// serverMigrateCmd copies all Hub state (Ent node tables, M2M join tables,
+// webchat_* and artifact* tables) from a read-only SQLite database into an
+// empty PostgreSQL database in a single transaction, resets sequences, and
+// verifies per-table row counts before committing.
 var serverMigrateCmd = &cobra.Command{
 	Use:   "migrate",
 	Short: "Migrate Hub data from SQLite to PostgreSQL",
-	Long: `Copy all Hub state from an Ent-backed SQLite database into an
-Ent-backed PostgreSQL database.
+	Long: `Copy all Hub state (Ent entities, M2M join tables, webchat_* and artifact*
+tables) from a SQLite database into an empty PostgreSQL database.
 
 The migration is:
   - Dependency-ordered: parents are inserted before children so every foreign
     key resolves at insert time.
-  - Idempotent: rows whose primary key already exists in the destination are
-    skipped, so a failed run can be safely restarted.
-  - Read-only on the source: the SQLite file is opened with PRAGMA query_only,
-    so the running SQLite hub can stay up until you cut over.
-  - Verified: source and destination row counts are compared after every
-    entity, aborting on any mismatch.
+  - Atomic: all data copies, sequence resets, and row-count verifications run
+    inside a single PostgreSQL transaction. Any failure rolls back cleanly,
+    leaving target data tables empty so re-running is safe.
+  - Empty-target only: refuses if any non-ledger table on the destination
+    already contains rows.
+  - Read-only on the source: the SQLite file is opened with PRAGMA query_only
+    and read in a single snapshot transaction. The source Hub must be stopped
+    first (checked via hub_instances; override with --source-running-ok).
+  - Verified: PostgreSQL sequences are reset and source/destination COUNT(*)
+    totals are compared for every copied table before commit.
   - Guarded: like server start, it refuses to create the destination tables
     when the first schema on the destination's search_path has no Hub tables
     but a later schema does. Set server.database.allow_shadowed_schema: true
@@ -64,8 +71,13 @@ By default the source SQLite file is left untouched (--keep-source). Pass
 successful, verified migration.
 
 Examples:
-  # Dry-safe copy; leaves SQLite in place.
+  # Copy into an empty PostgreSQL database; leaves SQLite in place.
   scion server migrate \
+    --from sqlite:///var/lib/scion/hub.db \
+    --to "postgres://scion:secret@db.example.com:5432/scion?sslmode=require"
+
+  # Emit the per-table report as JSON for automation.
+  scion server migrate --json \
     --from sqlite:///var/lib/scion/hub.db \
     --to "postgres://scion:secret@db.example.com:5432/scion?sslmode=require"
 
@@ -86,6 +98,8 @@ func init() {
 	serverMigrateCmd.Flags().BoolVar(&migrateDropSource, "drop-source", false, "Delete the source SQLite file after a successful migration (explicit cutover)")
 	serverMigrateCmd.Flags().IntVar(&migrateBatchSize, "batch-size", 0, "Max rows per bulk insert statement (0 = default, clamped per table)")
 	serverMigrateCmd.Flags().StringArrayVar(&migrateIgnoreSourceTables, "ignore-source-table", nil, "Acknowledge and skip an unclassified table in the source SQLite database (repeatable)")
+	serverMigrateCmd.Flags().BoolVar(&migrateJSON, "json", false, "Emit the migration report as JSON on stdout")
+	serverMigrateCmd.Flags().BoolVar(&migrateSourceRunningOK, "source-running-ok", false, "Allow migrating even if hub_instances shows a live source Hub heartbeat")
 
 	_ = serverMigrateCmd.MarkFlagRequired("from")
 	_ = serverMigrateCmd.MarkFlagRequired("to")
@@ -96,6 +110,10 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 
 	ctx := cmd.Context()
 	out := cmd.OutOrStdout()
+	statusOut := out
+	if migrateJSON {
+		statusOut = cmd.ErrOrStderr()
+	}
 
 	if migrateBatchSize < 0 {
 		return newUsageError("batch size must be non-negative, got %d", migrateBatchSize)
@@ -119,7 +137,7 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	_, _ = fmt.Fprintf(out, "Opening source (read-only): %s\n", srcPath)
+	_, _ = fmt.Fprintf(statusOut, "Opening source (read-only): %s\n", srcPath)
 	src, err := entc.OpenSQLiteReadOnly(srcDSN)
 	if err != nil {
 		return fmt.Errorf("opening source sqlite: %w", err)
@@ -130,14 +148,14 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 		}
 	}()
 
-	_, _ = fmt.Fprintln(out, "Opening destination PostgreSQL")
+	_, _ = fmt.Fprintln(statusOut, "Opening destination PostgreSQL")
 	dst, err := entc.OpenPostgres(dstDSN, entc.PoolConfig{MaxOpenConns: 10, MaxIdleConns: 5})
 	if err != nil {
 		return fmt.Errorf("opening destination postgres: %w", err)
 	}
 	defer func() { _ = dst.Close() }()
 
-	_, _ = fmt.Fprintln(out, "Ensuring destination schema (auto-migrate)")
+	_, _ = fmt.Fprintln(statusOut, "Ensuring destination schema (auto-migrate)")
 	if err := migrateHubSchema(ctx, dst, allowShadowed, true); err != nil {
 		return fmt.Errorf("destination: %w", err)
 	}
@@ -145,31 +163,43 @@ func runServerMigrate(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("destination relay role grants: %w", err)
 	}
 
-	_, _ = fmt.Fprintln(out, "Migrating Hub tables...")
+	_, _ = fmt.Fprintf(statusOut, "Notice: %s\n", servermigrate.OperatorNotice)
+	_, _ = fmt.Fprintln(statusOut, "Migrating Hub tables...")
 	report, err := servermigrate.Run(ctx, src, dst, servermigrate.Options{
 		BatchSize:          migrateBatchSize,
 		IgnoreSourceTables: migrateIgnoreSourceTables,
+		SourceRunningOK:    migrateSourceRunningOK,
 		Logf: func(format string, args ...any) {
-			_, _ = fmt.Fprintf(out, "  "+format+"\n", args...)
+			_, _ = fmt.Fprintf(statusOut, "  "+format+"\n", args...)
 		},
 	})
 	if report != nil {
-		report.FormatTable(out)
+		if migrateJSON {
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			if encErr := enc.Encode(report); encErr != nil && err == nil {
+				return fmt.Errorf("encoding JSON report: %w", encErr)
+			}
+		} else {
+			report.FormatTable(out)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("migration failed: %w", err)
 	}
 
+	_, _ = fmt.Fprintf(statusOut, "Notice: %s\n", servermigrate.OperatorNotice)
+
 	if migrateDropSource {
 		_ = src.Close()
 		src = nil
-		_, _ = fmt.Fprintf(out, "Dropping source SQLite file: %s\n", srcPath)
+		_, _ = fmt.Fprintf(statusOut, "Dropping source SQLite file: %s\n", srcPath)
 		if err := dropSQLiteFile(srcPath); err != nil {
 			return fmt.Errorf("dropping source: %w", err)
 		}
-		_, _ = fmt.Fprintln(out, "Source dropped.")
+		_, _ = fmt.Fprintln(statusOut, "Source dropped.")
 	} else {
-		_, _ = fmt.Fprintf(out, "Source left in place: %s\n", srcPath)
+		_, _ = fmt.Fprintf(statusOut, "Source left in place: %s\n", srcPath)
 	}
 
 	return nil

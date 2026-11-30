@@ -38,6 +38,9 @@ const (
 	// hubInstanceStaleAfter is how long a row may go without a write before
 	// it is shown as stale: 3 registry ticks.
 	hubInstanceStaleAfter = 3 * hubInstanceTickInterval
+	// HubInstanceStaleAfter exports the Hub instance liveness lease window so
+	// callers such as servermigrate reuse the same threshold without duplicating it.
+	HubInstanceStaleAfter = hubInstanceStaleAfter
 	// hubInstanceDisplayWindow lists rows whose last write (or stop) is
 	// within this window.
 	hubInstanceDisplayWindow = time.Hour
