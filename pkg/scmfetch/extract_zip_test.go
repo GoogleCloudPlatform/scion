@@ -251,13 +251,17 @@ func TestExtractZip_UnsafePathsZipSlip(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			data := buildTestZip(t, []testZipEntry{
 				{name: "good.txt", body: []byte("ok"), mode: 0o644},
+				{name: "sub/new.txt", body: []byte("should-never-be-written"), mode: 0o644},
 				{name: tc.path, body: []byte("evil"), mode: 0o644},
 			})
 			dir := t.TempDir()
-			// Plant a pre-existing sentinel file to verify cleanup preserves it
-			// while removing partial extraction output ("good.txt").
+			// Plant a pre-existing file and pre-existing subdir to verify the
+			// pre-pass rejects unsafe paths before writing anything into dst.
 			if err := os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("keep"), 0o644); err != nil {
 				t.Fatalf("write keep.txt: %v", err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+				t.Fatalf("mkdir sub: %v", err)
 			}
 			root, err := os.OpenRoot(dir)
 			if err != nil {
@@ -273,7 +277,10 @@ func TestExtractZip_UnsafePathsZipSlip(t *testing.T) {
 			assertZipErrorKind(t, err, scmfetch.KindUnsupportedContent)
 
 			if _, statErr := os.Stat(filepath.Join(dir, "good.txt")); !os.IsNotExist(statErr) {
-				t.Errorf("partial file good.txt was not cleaned up")
+				t.Errorf("good.txt should never have been written")
+			}
+			if _, statErr := os.Stat(filepath.Join(dir, "sub", "new.txt")); !os.IsNotExist(statErr) {
+				t.Errorf("sub/new.txt inside pre-existing subdir should never have been written")
 			}
 			if _, statErr := os.Stat(filepath.Join(dir, "keep.txt")); statErr != nil {
 				t.Errorf("pre-existing keep.txt was removed: %v", statErr)

@@ -113,8 +113,12 @@ type ZipExtractOptions struct {
 //   - size, file-count, unpacked-byte, and compression-ratio (zip-bomb) limits
 //     enforced on both headers and mid-stream (never trusting central-directory
 //     sizes alone);
+//   - pre-pass validation over all central-directory entries (names,
+//     encryption, devices, symlinks, duplicates, and file/dir conflicts)
+//     before creating any file or directory in dst;
 //   - optional tree-subset and git blob SHA-1 verification against opts.Tree;
-//   - automatic cleanup of newly created entries in dst on any error.
+//   - removal of newly created top-level entries in dst on any mid-extraction
+//     error (callers should pass a fresh empty dst).
 func ExtractZip(r io.Reader, dst *os.Root, opts ZipExtractOptions) (ExtractResult, error) {
 	l := opts.Limits.WithDefaults()
 	prov := opts.Provider
@@ -190,6 +194,88 @@ func ExtractZip(r io.Reader, dst *os.Root, opts ZipExtractOptions) (ExtractResul
 		return ExtractResult{Skipped: skipped}, err
 	}
 
+	subPath := strings.Trim(opts.SubPath, "/")
+
+	// Pre-pass: validate every entry name, entry type/flags, duplicates, and
+	// file/directory conflicts over the central directory before writing a
+	// single byte or directory into dst. Zip-slip and structural errors
+	// therefore perform zero writes even if dst has pre-existing subdirectories.
+	{
+		var (
+			preTop   string
+			preFiles = make(map[string]struct{})
+			preDirs  = make(map[string]struct{})
+		)
+		markPreAncestors := func(p string) error {
+			for cur := path.Dir(p); cur != "." && cur != ""; cur = path.Dir(cur) {
+				if _, isFile := preFiles[cur]; isFile {
+					return &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains conflicting file and directory paths"}
+				}
+				preDirs[cur] = struct{}{}
+			}
+			return nil
+		}
+		for _, zf := range zr.File {
+			rel, inSub, err := parseZipEntryPath(zf.Name, subPath, opts.StripTopDir, opts.ExpectedTopDir, &preTop, prov, repo)
+			if err != nil {
+				return ExtractResult{}, err
+			}
+			if !inSub {
+				continue
+			}
+			if zf.Flags&0x1 != 0 {
+				return ExtractResult{}, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "zip archive contains encrypted entry"}
+			}
+			fmode := zf.Mode()
+			if fmode&(os.ModeDevice|os.ModeCharDevice|os.ModeNamedPipe|os.ModeSocket) != 0 {
+				return ExtractResult{}, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains a device, FIFO, or socket entry"}
+			}
+			if rel != "" && HasDotGitSegment(rel) {
+				continue
+			}
+			_, listedSymlink := opts.SkipSymlinkPaths[rel]
+			if fmode&os.ModeSymlink != 0 || listedSymlink {
+				if l.OnSymlink == PolicyReject {
+					return ExtractResult{}, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains a symlink"}
+				}
+				continue
+			}
+			isDir := fmode.IsDir() || strings.HasSuffix(zf.Name, "/")
+			if !isDir && !fmode.IsRegular() {
+				return ExtractResult{}, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains unsupported entry type"}
+			}
+			if rel == "" {
+				if !isDir {
+					return ExtractResult{}, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive top-level entry is not a directory"}
+				}
+				continue
+			}
+			if len(rel) > l.MaxNameBytes {
+				return ExtractResult{}, &Error{Kind: KindTooLarge, Provider: prov, Repo: repo, Hint: "archive entry path exceeds MaxNameBytes"}
+			}
+			if isDir {
+				if _, isFile := preFiles[rel]; isFile {
+					return ExtractResult{}, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains conflicting file and directory paths"}
+				}
+				if err := markPreAncestors(rel); err != nil {
+					return ExtractResult{}, err
+				}
+				preDirs[rel] = struct{}{}
+				continue
+			}
+			if _, dup := preFiles[rel]; dup {
+				return ExtractResult{}, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains duplicate file entry"}
+			}
+			if _, isDirConflict := preDirs[rel]; isDirConflict {
+				return ExtractResult{}, &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains conflicting file and directory paths"}
+			}
+			if err := markPreAncestors(rel); err != nil {
+				return ExtractResult{}, err
+			}
+			preFiles[rel] = struct{}{}
+		}
+	}
+
 	var (
 		top           string
 		found         bool
@@ -215,7 +301,6 @@ func ExtractZip(r io.Reader, dst *os.Root, opts ZipExtractOptions) (ExtractResul
 	if budget == nil {
 		budget = &ExtractBudget{}
 	}
-	subPath := strings.Trim(opts.SubPath, "/")
 
 	for _, zf := range zr.File {
 		rel, inSub, err := parseZipEntryPath(zf.Name, subPath, opts.StripTopDir, opts.ExpectedTopDir, &top, prov, repo)
