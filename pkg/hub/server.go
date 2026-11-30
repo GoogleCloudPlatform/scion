@@ -2876,6 +2876,16 @@ type Server struct {
 	// in-memory and per Hub replica (N replicas allow N*30/min aggregate).
 	messagePolicyTestLimiter *keysRateLimiter
 
+	// Standalone System One evaluation limiters and OTel metrics
+	// (ptone/scion#10138, design §§4.9, 4.10, D4–D5):
+	//   - per caller (principal type + ID + project): 30/min, burst 10
+	//   - per project standalone total: 60/min
+	//   - per project standalone concurrency: 1 per Hub replica
+	systemOneEvalCallerLimiter  *keysRateLimiter
+	systemOneEvalProjectLimiter *keysRateLimiter
+	systemOneEvalConcurrency    *systemOneEvalConcurrencyLimiter
+	systemOneEvalMetrics        atomic.Pointer[OTelSystemOneEvaluateMetrics]
+
 	// In-memory idempotency cache for chat message sends (#1055).
 	// Keyed by senderID:idempotencyKey with a 5-minute TTL.
 	chatIdempotency *ChatIdempotencyCache
@@ -3927,6 +3937,9 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.keysPrincipalLimiter = newKeysRateLimiter(agentkeys.PrincipalProjectRateLimit, agentkeys.PrincipalProjectBurst)
 	srv.keysTargetLimiter = newKeysRateLimiter(agentkeys.TargetRateLimit, agentkeys.TargetBurst)
 	srv.messagePolicyTestLimiter = newKeysRateLimiter(messagePolicyTestRatePerSecond, messagePolicyTestBurst)
+	srv.systemOneEvalCallerLimiter = newKeysRateLimiter(systemOneEvalCallerRatePerSecond, systemOneEvalCallerBurst)
+	srv.systemOneEvalProjectLimiter = newKeysRateLimiter(systemOneEvalProjectRatePerSecond, systemOneEvalProjectBurst)
+	srv.systemOneEvalConcurrency = newSystemOneEvalConcurrencyLimiter(systemOneEvalProjectMaxConcurrency)
 
 	ctx := context.Background()
 

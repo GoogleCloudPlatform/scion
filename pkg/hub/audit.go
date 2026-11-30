@@ -27,6 +27,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/rebuildpreflight"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
+	systemoneprovider "github.com/GoogleCloudPlatform/scion/pkg/systemone/provider"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
@@ -1515,4 +1517,133 @@ func LogLifecycleHookExecutionEvent(ctx context.Context, logger AuditLogger, eve
 		return
 	}
 	_ = logger.LogLifecycleHookExecutionEvent(ctx, event)
+}
+
+// ---------------------------------------------------------------------------
+// Standalone System One evaluation audit events (ptone/scion#10138, design §4.10)
+// ---------------------------------------------------------------------------
+
+// SystemOneEvaluationEvent is the typed, content-free audit record emitted for
+// every executed standalone System One evaluation (design §§4.8, 4.10, D5).
+//
+// Security invariants:
+//   - Never carries rule text, instructions, input text/JSON, or answers.
+//   - ContentHash (in Rule.ContentHash) is the only content-derived value
+//     (seam condition 3(c)).
+//   - CallerKind and CallerID record the attributed/egress principal (seam 3(b)).
+//   - Auth provenance is server-side only and stripped from the HTTP response.
+type SystemOneEvaluationEvent struct {
+	EvalID           string                     `json:"eval_id"`
+	ProjectID        string                     `json:"project_id"`
+	Consumer         string                     `json:"consumer"`
+	CallerKind       string                     `json:"caller_kind"`
+	CallerID         string                     `json:"caller_id"`
+	CredentialKind   string                     `json:"credential_kind,omitempty"`
+	CredentialID     string                     `json:"credential_id,omitempty"`
+	InstanceName     string                     `json:"instance_name,omitempty"`
+	InstanceRevision int64                      `json:"instance_revision,omitempty"`
+	Adapter          string                     `json:"adapter,omitempty"`
+	ConfiguredModel  string                     `json:"configured_model,omitempty"`
+	ResolvedModel    string                     `json:"resolved_model,omitempty"`
+	Rule             systemone.RuleRef          `json:"rule"`
+	Input            systemone.InputFingerprint `json:"input"`
+	Class            string                     `json:"class"`
+	Reason           string                     `json:"reason,omitempty"`
+	Usage            *systemoneprovider.Usage   `json:"usage,omitempty"`
+	ElapsedMS        int64                      `json:"elapsed_ms"`
+	Auth             *systemone.AuthProvenance  `json:"auth,omitempty"`
+	RequestID        string                     `json:"request_id,omitempty"`
+	Timestamp        time.Time                  `json:"timestamp"`
+}
+
+// systemOneEvaluationAuditor is implemented by audit loggers that record
+// standalone System One evaluation events (LogAuditLogger does). It is
+// separate from AuditLogger so unrelated mock loggers need no change.
+type systemOneEvaluationAuditor interface {
+	LogSystemOneEvaluationEvent(ctx context.Context, event *SystemOneEvaluationEvent) error
+}
+
+// LogSystemOneEvaluationEvent logs a content-free standalone System One
+// evaluation audit record to the structured audit logger.
+func (l *LogAuditLogger) LogSystemOneEvaluationEvent(ctx context.Context, event *SystemOneEvaluationEvent) error {
+	if l == nil || event == nil {
+		return nil
+	}
+	ts := event.Timestamp
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+
+	level := slog.LevelInfo
+	if event.Class == string(systemone.ClassFailed) {
+		level = slog.LevelWarn
+	}
+
+	attrs := []slog.Attr{
+		slog.String("event_type", "system_one_evaluation"),
+		slog.String("audit_action", "system_one.evaluate"),
+		slog.String("eval_id", event.EvalID),
+		slog.String("project_id", event.ProjectID),
+		slog.String("consumer", event.Consumer),
+		slog.String("caller_kind", event.CallerKind),
+		slog.String("caller_id", event.CallerID),
+		slog.String("rule_content_hash", event.Rule.ContentHash),
+		slog.String("class", event.Class),
+		slog.Int64("elapsed_ms", event.ElapsedMS),
+		slog.String("timestamp", ts.UTC().Format(time.RFC3339)),
+	}
+	add := func(key, val string) {
+		if val != "" {
+			attrs = append(attrs, slog.String(key, val))
+		}
+	}
+	add("credential_kind", event.CredentialKind)
+	add("credential_id", event.CredentialID)
+	add("instance_name", event.InstanceName)
+	if event.InstanceRevision > 0 {
+		attrs = append(attrs, slog.Int64("instance_revision", event.InstanceRevision))
+	}
+	add("adapter", event.Adapter)
+	add("configured_model", event.ConfiguredModel)
+	add("resolved_model", event.ResolvedModel)
+	add("reason", event.Reason)
+	add("input_sha256", event.Input.SHA256)
+	if len(event.Input.Fields) > 0 {
+		attrs = append(attrs, slog.Int("input_field_count", len(event.Input.Fields)))
+	}
+	if event.Usage != nil {
+		attrs = append(attrs,
+			slog.Int("input_tokens", event.Usage.InputTokens),
+			slog.Int("output_tokens", event.Usage.OutputTokens),
+		)
+	}
+	if event.Auth != nil {
+		add("auth_kind", event.Auth.AuthKind)
+		if event.Auth.SecretRef != nil {
+			add("auth_secret_ref_name", event.Auth.SecretRef.Name)
+			add("auth_secret_ref_scope", event.Auth.SecretRef.Scope)
+			add("auth_secret_ref_scope_used", event.Auth.SecretRef.ScopeUsed)
+		}
+		if event.Auth.SecretVersion > 0 {
+			attrs = append(attrs, slog.Int("auth_secret_version", event.Auth.SecretVersion))
+		}
+		add("auth_service_account_email", event.Auth.ServiceAccountEmail)
+		add("auth_quota_project", event.Auth.QuotaProject)
+		add("auth_credential_type", event.Auth.CredentialType)
+	}
+	add("request_id", event.RequestID)
+
+	l.logger().LogAttrs(ctx, level, "system_one evaluation", attrs...)
+	return nil
+}
+
+// LogSystemOneEvaluationEvent emits event through logger when logger supports
+// standalone System One evaluation audit events.
+func LogSystemOneEvaluationEvent(ctx context.Context, logger AuditLogger, event *SystemOneEvaluationEvent) {
+	if logger == nil || event == nil {
+		return
+	}
+	if a, ok := logger.(systemOneEvaluationAuditor); ok {
+		_ = a.LogSystemOneEvaluationEvent(ctx, event)
+	}
 }
