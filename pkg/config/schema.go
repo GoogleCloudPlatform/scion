@@ -526,7 +526,7 @@ func ValidateHarnessConfig(data []byte) ([]ValidationError, error) {
 // TestHarnessConfigs_ValidateAgainstPre3698Schema).
 func validateHarnessConfigWith(data []byte, validateSettings func([]byte) ([]ValidationError, error)) ([]ValidationError, error) {
 	var doc interface{}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := unmarshalSettingsYAML(data, &doc); err != nil {
 		return nil, fmt.Errorf("failed to parse harness config: %w", err)
 	}
 
@@ -609,14 +609,14 @@ func validateDocAgainstSchemaJSON(doc interface{}, schemaPath string, schemaData
 	}
 
 	// Extract validation errors.
-	return extractValidationErrors(err), nil
+	return ExtractValidationErrors(err), nil
 }
 
-// extractValidationErrors converts jsonschema validation errors into our
+// ExtractValidationErrors converts jsonschema validation errors into our
 // ValidationError type using the DetailedOutput tree so wrapper units with
 // child errors (such as "validation failed") are dropped and leaf findings
 // name the specific failing field.
-func extractValidationErrors(err error) []ValidationError {
+func ExtractValidationErrors(err error) []ValidationError {
 	validationErr, ok := err.(*jsonschema.ValidationError)
 	if !ok {
 		return []ValidationError{{Message: err.Error()}}

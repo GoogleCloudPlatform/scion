@@ -143,6 +143,7 @@ func TestTrustedProxies_StateSurvivesLegacyMigration(t *testing.T) {
 	}{
 		"explicit empty": {serverYAML: "trustedProxies: []\n", wantSet: true, wantInFile: "trusted_proxies: []"},
 		"list":           {serverYAML: "trustedProxies:\n  - 10.0.0.0/8\n", wantSet: true, wantList: []string{"10.0.0.0/8"}, wantInFile: "trusted_proxies:"},
+		"null":           {serverYAML: "trustedProxies: null\n", wantSet: false},
 		"not set":        {serverYAML: "", wantSet: false},
 	} {
 		t.Run(name, func(t *testing.T) {

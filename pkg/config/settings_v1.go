@@ -8011,7 +8011,8 @@ func loadServerConfigOnly(path string) (*GlobalConfig, error) {
 	}
 	// trustedProxies: [] is an explicit choice (trust no proxy), so the
 	// migrated settings.yaml keeps it (ConvertGlobalToV1ServerConfig).
-	gc.TrustedProxiesSet = k.Exists("trustedProxies")
+	// A YAML null is treated as unset, matching settings.yaml.
+	gc.TrustedProxiesSet = k.Exists("trustedProxies") && k.Get("trustedProxies") != nil
 	return &gc, nil
 }
 

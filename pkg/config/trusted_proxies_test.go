@@ -175,8 +175,8 @@ func clearTrustedProxiesEnv(t *testing.T) {
 // server.trusted_proxies is "set" when any source names it: settings.yaml
 // as a list (even []), legacy server.yaml (even as []), or an env name
 // that is defined, even as an empty string. Otherwise it is not set. A
-// null value in settings.yaml is not set: the hub's own rewrites of
-// settings.yaml drop it (omitempty), so it could not stay set.
+// null value in settings.yaml or legacy server.yaml is not set: the hub's
+// own rewrites of settings.yaml drop it (omitempty), so it could not stay set.
 func TestTrustedProxies_SetSemantics(t *testing.T) {
 	for name, tc := range map[string]struct {
 		settings   string // settings.yaml content, "" for none
@@ -195,6 +195,8 @@ func TestTrustedProxies_SetSemantics(t *testing.T) {
 		"env canonical list":      {settings: "schema_version: \"1\"\n", env: map[string]string{"SCION_SERVER_TRUSTEDPROXIES": "192.0.2.7"}, wantSet: true, wantList: []string{"192.0.2.7"}},
 		"legacy explicit empty":   {serverYAML: "trustedProxies: []\n", wantSet: true},
 		"legacy list":             {serverYAML: "trustedProxies:\n  - 192.0.2.7\n", wantSet: true, wantList: []string{"192.0.2.7"}},
+		"legacy null":             {serverYAML: "trustedProxies: null\n"},
+		"legacy empty null":       {serverYAML: "trustedProxies:\n"},
 		"legacy key absent":       {serverYAML: "logLevel: info\n"},
 	} {
 		t.Run(name, func(t *testing.T) {

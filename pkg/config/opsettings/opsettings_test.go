@@ -2115,3 +2115,31 @@ func TestKubernetesAssignSettingsSchemaValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateSchema_ReportsLeafErrorsOnly(t *testing.T) {
+	t.Run("nested type error drops wrapper units", func(t *testing.T) {
+		errs := ValidateSchema("runtimes", json.RawMessage(`{"k8s":{"kubernetes_service_account_mappings":{"gsa@proj.iam.gserviceaccount.com":5}}}`))
+		if len(errs) != 1 {
+			t.Fatalf("ValidateSchema() returned %d errors, want 1 leaf error: %+v", len(errs), errs)
+		}
+		if errs[0].Path != "k8s/kubernetes_service_account_mappings/gsa@proj.iam.gserviceaccount.com" {
+			t.Errorf("Path = %q, want %q", errs[0].Path, "k8s/kubernetes_service_account_mappings/gsa@proj.iam.gserviceaccount.com")
+		}
+		if strings.Contains(errs[0].Message, "validation failed") {
+			t.Errorf("Message = %q, must not be a generic wrapper error", errs[0].Message)
+		}
+	})
+
+	t.Run("missing required property appends property name to path", func(t *testing.T) {
+		errs := ValidateSchema("harness_configs", json.RawMessage(`{"custom":{"image":"example:latest"}}`))
+		if len(errs) != 1 {
+			t.Fatalf("ValidateSchema() returned %d errors, want 1 leaf error: %+v", len(errs), errs)
+		}
+		if errs[0].Path != "custom/harness" {
+			t.Errorf("Path = %q, want %q", errs[0].Path, "custom/harness")
+		}
+		if errs[0].Message != "missing required property" {
+			t.Errorf("Message = %q, want %q", errs[0].Message, "missing required property")
+		}
+	})
+}

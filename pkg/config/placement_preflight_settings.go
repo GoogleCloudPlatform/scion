@@ -19,8 +19,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-
-	yamlv3 "gopkg.in/yaml.v3"
 )
 
 // Read-only pre-upgrade placement scan of the runtimes and profiles
@@ -212,7 +210,7 @@ func (r *SettingsPlacementReport) AddGlobalSettingsFileRaw() {
 		return
 	}
 	var doc map[string]interface{}
-	if err := yamlv3.Unmarshal(data, &doc); err != nil {
+	if err := unmarshalSettingsYAML(data, &doc); err != nil {
 		r.Unreadable = true
 		return
 	}
