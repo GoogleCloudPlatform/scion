@@ -1098,19 +1098,43 @@ func TestProjectSystemOneEvaluate_ResponseExcludesAuthAndSecrets(t *testing.T) {
 
 // TestProjectSystemOneEvaluate_GateCapacityUnaffected proves a saturating
 // standalone caller holds at most 1 of the 4 per-project in-flight runtime
-// slots per replica, leaving >= 3 slots available for the message-policy gate
-// (design §§4.9, 12).
+// slots per replica, leaving >= 3 slots available simultaneously for the
+// message-policy gate (design §§4.9, 12).
 func TestProjectSystemOneEvaluate_GateCapacityUnaffected(t *testing.T) {
 	standaloneStarted := make(chan struct{})
 	releaseStandalone := make(chan struct{})
-	var blockFirst atomic.Bool
+	allThreeGateInFlight := make(chan struct{})
+	releaseGate := make(chan struct{})
+
+	var (
+		releaseStandaloneOnce sync.Once
+		releaseGateOnce       sync.Once
+		allThreeGateOnce      sync.Once
+		blockFirst            atomic.Bool
+		gateInFlight          atomic.Int32
+	)
 	blockFirst.Store(true)
+
+	closeReleaseStandalone := func() { releaseStandaloneOnce.Do(func() { close(releaseStandalone) }) }
+	closeReleaseGate := func() { releaseGateOnce.Do(func() { close(releaseGate) }) }
+	// Unblock any in-flight fake TLS handler goroutines before t.Cleanup runs httptest.Server.Close.
+	defer closeReleaseStandalone()
+	defer closeReleaseGate()
 
 	h := newEvalTestHarness(t, func(w http.ResponseWriter, r *http.Request) {
 		if blockFirst.CompareAndSwap(true, false) {
 			close(standaloneStarted)
 			select {
 			case <-releaseStandalone:
+			case <-r.Context().Done():
+				return
+			}
+		} else {
+			if gateInFlight.Add(1) == 3 {
+				allThreeGateOnce.Do(func() { close(allThreeGateInFlight) })
+			}
+			select {
+			case <-releaseGate:
 			case <-r.Context().Done():
 				return
 			}
@@ -1139,7 +1163,11 @@ func TestProjectSystemOneEvaluate_GateCapacityUnaffected(t *testing.T) {
 			Input: &SystemOneEvaluateInput{Text: &text},
 		})
 	}()
-	<-standaloneStarted
+	select {
+	case <-standaloneStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("standalone evaluation did not reach provider within 2s")
+	}
 
 	// 2. A second standalone caller in the same project gets 429 rate_limited.
 	secondStandalone := doRequestAsUser(t, h.srv, h.member, http.MethodPost, path, SystemOneEvaluateRequest{
@@ -1150,9 +1178,10 @@ func TestProjectSystemOneEvaluate_GateCapacityUnaffected(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, secondStandalone.Code)
 	assert.Equal(t, ErrCodeRateLimited, decodeEvalAPIErrorCode(t, secondStandalone))
 
-	// 3. Simultaneously run 3 concurrent message-policy-gate-style evaluations
-	// on the shared SystemOneRuntime for the SAME project while the standalone
-	// caller is still in-flight. All 3 must succeed (proving >= 3 of 4 slots remain).
+	// 3. Simultaneously run 3 message-policy gate evaluations on the shared
+	// SystemOneRuntime for the SAME project while the standalone caller is
+	// still holding its slot. All 3 must enter the fake provider at the SAME
+	// time before any is released (proving >= 3 of 4 slots are concurrently available).
 	compiled, err := spec.Compile(binaryEvalRule("inst-cap"), spec.CompileOptions{
 		Kind:        spec.KindJudgmentBool,
 		Environment: func() *spec.ContentEnvironment { e := spec.EvaluateContentEnv(); return &e }(),
@@ -1165,7 +1194,9 @@ func TestProjectSystemOneEvaluate_GateCapacityUnaffected(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			evalCtx := systemone.WithProjectID(context.Background(), h.project.ID)
+			evalCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			evalCtx = systemone.WithProjectID(evalCtx, h.project.ID)
 			_, evalErr := h.srv.SystemOneRuntime().Evaluate(evalCtx, compiled, systemone.Input{
 				Fields: []systemoneprovider.InputField{{
 					Name:  spec.EvaluateFieldText,
@@ -1182,14 +1213,29 @@ func TestProjectSystemOneEvaluate_GateCapacityUnaffected(t *testing.T) {
 			errs[idx] = evalErr
 		}(i)
 	}
+
+	select {
+	case <-allThreeGateInFlight:
+	case <-time.After(3 * time.Second):
+		closeReleaseGate()
+		closeReleaseStandalone()
+		wg.Wait()
+		t.Fatalf("expected all 3 message_policy gate evaluations in flight simultaneously alongside standalone caller; got %d", gateInFlight.Load())
+	}
+
+	closeReleaseGate()
 	wg.Wait()
 	for i, evalErr := range errs {
 		assert.NoError(t, evalErr, "gate slot %d must not be starved by standalone caller", i)
 	}
 
-	close(releaseStandalone)
-	firstRec := <-doneStandalone
-	assert.Equal(t, http.StatusOK, firstRec.Code)
+	closeReleaseStandalone()
+	select {
+	case firstRec := <-doneStandalone:
+		assert.Equal(t, http.StatusOK, firstRec.Code)
+	case <-time.After(3 * time.Second):
+		t.Fatal("standalone evaluation did not finish promptly after release")
+	}
 }
 
 // TestProjectSystemOneEvaluate_CancellationNoRetry proves request context
