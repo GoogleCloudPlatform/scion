@@ -19,18 +19,20 @@ package commands
 import (
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func setNoNewPrivs() error {
 	return nil
 }
 
-// rawExecve falls back to syscall.Exec on non-Linux Unix platforms (e.g.
-// macOS) where raw SYS_EXECVE is unsupported and RLIMIT_AS is not enforced
-// against Go runtime arenas in the same way.
-func rawExecve(_ *byte, _, _ []*byte) error {
+// rawSetRLimitASAndExecve is Linux-only; non-Linux Unix platforms (e.g. macOS)
+// use unix.Setrlimit + execFallback because raw SYS_EXECVE is unsupported and
+// RLIMIT_AS is not enforced against Go runtime arenas in the same way.
+func rawSetRLimitASAndExecve(_ *unix.Rlimit, _ *byte, _, _ []*byte) error {
 	// Unreachable on non-Linux: execWithNormalizeLimits calls execFallback.
-	return syscall.ENOSYS
+	return unix.ENOSYS
 }
 
 func execFallback(args, env []string) error {

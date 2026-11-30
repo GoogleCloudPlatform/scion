@@ -528,6 +528,43 @@ except MemoryError:
 	if res.ExitCode == 42 && (len(res.StdoutLines) == 0 || string(res.StdoutLines[0]) != "MEMORY_ERROR") {
 		t.Errorf("unexpected stdout on MemoryError: %q", res.StdoutLines)
 	}
+	if len(res.Stderr) != 0 {
+		t.Errorf("Stderr = %q, want empty", string(res.Stderr))
+	}
+}
+
+func TestSandboxExecutor_CleanStderrUnderRepeatedRLimitAS(t *testing.T) {
+	e := newTestExecutor(t)
+
+	// Repeatedly exercise the normalize-exec shim under tight RLIMIT_AS caps
+	// (both default 1024 MiB and 256 MiB, with and without aggressive GOGC) to
+	// catch any regression where a Go runtime thread allocates between lowering
+	// RLIMIT_AS and execve and prints "fatal error: runtime: cannot allocate
+	// memory" to stderr or aborts before exec.
+	const iterations = 100
+	for i := range iterations {
+		asMiB := DefaultNormalizeMaxAddressSpaceMiB
+		var extraEnv map[string]string
+		if i%2 == 1 {
+			asMiB = 256
+			extraEnv = map[string]string{"GOGC": "40"}
+		}
+		res, err := e.Execute(context.Background(), NormalizeExecRequest{
+			Command:  []string{"/bin/true"},
+			Limits:   NormalizeLimits{CPUSeconds: 10, MaxAddressSpaceMiB: asMiB},
+			ExtraEnv: extraEnv,
+			Timeout:  10 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("iteration %d (asMiB=%d): Execute: %v", i, asMiB, err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("iteration %d (asMiB=%d): ExitCode = %d, stderr = %q", i, asMiB, res.ExitCode, string(res.Stderr))
+		}
+		if len(res.Stderr) != 0 {
+			t.Fatalf("iteration %d (asMiB=%d): Stderr = %q, want empty", i, asMiB, string(res.Stderr))
+		}
+	}
 }
 
 func TestSandboxExecutor_RLimitFSIZE(t *testing.T) {

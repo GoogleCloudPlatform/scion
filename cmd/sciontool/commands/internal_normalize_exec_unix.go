@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
@@ -32,10 +33,10 @@ const (
 	normalizeExecCoreLimit   uint64 = 0
 )
 
-func setRlimitClamped(resource int, soft, hard uint64) error {
+func clampRlimit(resource int, soft, hard uint64) (unix.Rlimit, error) {
 	var cur unix.Rlimit
 	if err := unix.Getrlimit(resource, &cur); err != nil {
-		return err
+		return unix.Rlimit{}, err
 	}
 	if cur.Max != unix.RLIM_INFINITY && hard > cur.Max {
 		hard = cur.Max
@@ -43,7 +44,15 @@ func setRlimitClamped(resource int, soft, hard uint64) error {
 	if soft > hard {
 		soft = hard
 	}
-	return unix.Setrlimit(resource, &unix.Rlimit{Cur: soft, Max: hard})
+	return unix.Rlimit{Cur: soft, Max: hard}, nil
+}
+
+func setRlimitClamped(resource int, soft, hard uint64) error {
+	lim, err := clampRlimit(resource, soft, hard)
+	if err != nil {
+		return err
+	}
+	return unix.Setrlimit(resource, &lim)
 }
 
 func execWithNormalizeLimits(args []string, asMiB, cpuSeconds, fsizeMiB int) error {
@@ -94,12 +103,29 @@ func execWithNormalizeLimits(args []string, asMiB, cpuSeconds, fsizeMiB int) err
 	}
 
 	asBytes := uint64(asMiB) * 1024 * 1024
-	if err := setRlimitClamped(unix.RLIMIT_AS, asBytes, asBytes); err != nil {
-		return fmt.Errorf("normalize-exec: set RLIMIT_AS: %w", err)
+	asLim, err := clampRlimit(unix.RLIMIT_AS, asBytes, asBytes)
+	if err != nil {
+		return fmt.Errorf("normalize-exec: get RLIMIT_AS: %w", err)
 	}
 
+	// Quiesce the Go runtime before lowering RLIMIT_AS so no background GC
+	// worker or sibling P/M can call mmap after the virtual address space
+	// ceiling drops. debug.SetGCPercent(-1) prevents new GC cycles,
+	// runtime.GOMAXPROCS(1) stops the world and parks all other goroutines onto
+	// a single P, and runtime.LockOSThread pins this goroutine to the current
+	// OS thread. On Linux, rawSetRLimitASAndExecve then lowers RLIMIT_AS and
+	// invokes execve back-to-back via RawSyscall so entersyscall/exitsyscall
+	// never run in between.
+	debug.SetGCPercent(-1)
+	runtime.GOMAXPROCS(1)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	if runtime.GOOS == "linux" {
-		return rawExecve(argv0, argv, envv)
+		return rawSetRLimitASAndExecve(&asLim, argv0, argv, envv)
+	}
+	if err := unix.Setrlimit(unix.RLIMIT_AS, &asLim); err != nil {
+		return fmt.Errorf("normalize-exec: set RLIMIT_AS: %w", err)
 	}
 	return execFallback(args, env)
 }
