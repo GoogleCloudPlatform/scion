@@ -71,7 +71,7 @@ invariants hold by construction:
 - **Sort inputs deterministically**: `files := kit.SortFiles(in.Files)`.
 - **Single emit choke point**: create `em, err := kit.NewEmitter(kit.Config{Harness, ParserVersion, AgentName, Sessions, ShapeGateRequestID}, emit)` and emit every record via `em.EmitStep`, `em.EmitUsage`, and `em.EmitAllSessionMeta`. `Emitter` enforces on the encoded wire form:
   - every encoded JSONL envelope `<= telemetrycontract.MaxNormalizerLineBytes` (1 MiB) in O(fields);
-  - UTF-8 sanitization (`strings.ToValidUTF8`) on identifiers, `session_id`, and `dedupe_key` before hashing or dedupe keying so invalid UTF-8 bytes collapsing to U+FFFD on wire cannot create wire duplicates;
+  - UTF-8 sanitization (`strings.ToValidUTF8`) on `session_id`, `dedupe_key`, degraded `session_meta.native_relative_path`, and `ShapeGateRequestID` output so invalid UTF-8 bytes collapsing to U+FFFD on wire cannot create wire duplicates or fail path validation (`CapIdentifier` does not rewrite UTF-8 on non-key fields). **Note on Go `json.Marshal` and invalid UTF-8:** Go's `encoding/json` escapes each invalid UTF-8 byte as the 6-byte sequence `\ufffd` (which decodes to 3-byte `U+FFFD`), differently from a literal `U+FFFD` rune; raw `len(s)` checks therefore understate wire length by up to 6× (3× after decoding). All length and validity checks must run on the sanitized or encoded wire form, never on raw input bytes;
   - every emitted line (normal, degraded, and minimal fallback) passes `ValidateUsageRecordLine`, `ValidateSessionMetaLine`, or `ValidateATIFStepLine` + `atifv18.ValidateStepJSON` before writing;
   - oversized/invalid records degrade to valid marker forms (capping `ShapeGateRequestID` output, preserving token metrics, and incrementing `session_meta.stats.degraded_records`), falling back to a minimal valid form or dropping+counting if even minimal validation fails;
   - sequential 1-based `step_id` per session (`step_id == prev + 1`, repairing out-of-sequence IDs and counting in `stats.degraded_records`, dropping on `math.MaxInt32` overflow);
@@ -119,13 +119,14 @@ Every converter PR must include:
 
 ## Contract invariants enforced by `kittest`
 
-`kittest.ValidateOutputLines` uses `convjob.VerifyConverterStream` — the convert
-job's **real** per-line acceptance path (`outputStreamParser.ProcessLine`,
-`Finalize`, `orderSessions`, and `buildAndValidateATIFToFile`) — as its primary
-oracle, asserting zero dropped lines, zero duplicate-usage merges, zero dropped
-steps, zero degraded sessions, zero missing `session_meta` sessions, and zero
-ATIF validation errors (wrapper-owned `parsed_offsets` and `state` lines are
-appended automatically by the oracle).
+`kittest.ValidateOutputLines` uses `stream.VerifyConverterStream` — the convert
+job's **real** per-line acceptance path (`pkg/trajectory/convjob/stream`:
+`Parser.ProcessLine`, `Finalize`, `OrderSessions`, `AssignATIFObjects`, and
+`BuildAndValidateATIFToFile`) — as its primary oracle, asserting zero dropped
+lines, zero duplicate-usage merges, zero dropped steps, zero degraded sessions,
+zero missing `session_meta` sessions, and zero ATIF validation errors
+(wrapper-owned `parsed_offsets` and `state` lines are appended automatically by
+the oracle).
 
 In addition to the convert job oracle, every converter output rule in contract
 v1 §2/§3 and contract-v3 §E/§F maps to an explicit check in
@@ -134,16 +135,16 @@ v1 §2/§3 and contract-v3 §E/§F maps to an explicit check in
 
 | # | Contract | Invariant | `kittest` check |
 |---|---|---|---|
-| 1 | v1 §2, §3 | Encoded JSONL line `<= MaxNormalizerLineBytes` (1 MiB) | `convjob.VerifyConverterStream` + `ValidateOutputLines` byte length check |
-| 2 | v1 §2, §3 | Valid JSON object with known `type` (`usage_record`, `atif_step`, `session_meta`) | `convjob.VerifyConverterStream` + envelope decode & type switch |
-| 3 | v1 §3 | `usage_record` closed field allowlist, zero Hub-owned dimension fields, `<harness>:` `dedupe_key` prefix, valid RFC3339 `event_ts`, valid `status`/`calls >= 1`/`token_status`/`input_derivation`, non-negative ints, no int64 overflow | `convjob.VerifyConverterStream` + `ValidateUsageRecordLine` + `strippedDims == 0` |
-| 4 | v3 §E | Run-wide unique `dedupe_key` across all files and generations | `convjob.VerifyConverterStream` (`DuplicateUsageMerged == 0`) + `seenDedupe` map |
-| 5 | v1 §3 | `atif_step` structural rules, sequential 1-based `step_id` per session (`step_id == prev + 1`), ATIF-v1.8 JSON Schema, `extra.scion` allowlist | `convjob.VerifyConverterStream` (`DroppedSteps == 0`, `ATIFErrors == nil`) + `ValidateATIFStepLine` + `atifv18.ValidateStepJSON` + sequential check |
-| 6 | v1 §3, v3 §E | `session_meta` closed allowlist, valid `native_relative_path`, valid `agent`, `stats <= 64 KiB` | `convjob.VerifyConverterStream` + `ValidateSessionMetaLine` |
+| 1 | v1 §2, §3 | Encoded JSONL line `<= MaxNormalizerLineBytes` (1 MiB) | `stream.VerifyConverterStream` + `ValidateOutputLines` byte length check |
+| 2 | v1 §2, §3 | Valid JSON object with known `type` (`usage_record`, `atif_step`, `session_meta`) | `stream.VerifyConverterStream` + envelope decode & type switch |
+| 3 | v1 §3 | `usage_record` closed field allowlist, zero Hub-owned dimension fields, `<harness>:` `dedupe_key` prefix, valid RFC3339 `event_ts`, valid `status`/`calls >= 1`/`token_status`/`input_derivation`, non-negative ints, no int64 overflow | `stream.VerifyConverterStream` + `ValidateUsageRecordLine` + `strippedDims == 0` |
+| 4 | v3 §E | Run-wide unique `dedupe_key` across all files and generations | `stream.VerifyConverterStream` (`DuplicateUsageMerged == 0`) + `seenDedupe` map |
+| 5 | v1 §3 | `atif_step` structural rules, sequential 1-based `step_id` per session (`step_id == prev + 1`), ATIF-v1.8 JSON Schema, `extra.scion` allowlist | `stream.VerifyConverterStream` (`DroppedSteps == 0`, `ATIFErrors == nil`) + `ValidateATIFStepLine` + `atifv18.ValidateStepJSON` + sequential check |
+| 6 | v1 §3, v3 §E | `session_meta` closed allowlist, valid `native_relative_path`, valid `agent`, `stats <= 64 KiB` | `stream.VerifyConverterStream` + `ValidateSessionMetaLine` |
 | 7 | v3 §E | `session_meta.stats.parse_error` (when present) is an object with only `count` (integer `>= 1`) and optional `first_error` (string `<= 256` runes) | `validateSessionMetaStatsParseError` |
 | 8 | v3 §F | Non-empty `session_id <= MaxSessionIDBytes` (default `256`; `528` for `claude-1` legacy) on all record types | Non-empty + length check on `usage_record`, `atif_step`, `session_meta` |
-| 9 | v3 §F | Exactly one `session_meta` per `session_id` per run covering every session that emitted `atif_step` or `usage_record` (no duplicates, no orphans) | `convjob.VerifyConverterStream` (`MissingMetaSessions == nil`) + `metaSessions` uniqueness + `stepSessions`/`usageSessions` coverage |
-| 10 | v3 §F | Sessions-per-run cap (`MaxSessionsPerRun`, default `10,000`; `kit.UnlimitedSessions` for `claude-1` legacy): at most cap sessions emit `atif_step`; extra sessions carry `stats.index_only=true` and non-empty `index_only_reason` | `convjob.VerifyConverterStream` + session cap check in `ValidateOutputLines` |
+| 9 | v3 §F | Exactly one `session_meta` per `session_id` per run covering every session that emitted `atif_step` or `usage_record` (no duplicates, no orphans) | `stream.VerifyConverterStream` (`MissingMetaSessions == nil`) + `metaSessions` uniqueness + `stepSessions`/`usageSessions` coverage |
+| 10 | v3 §F | Sessions-per-run cap (`MaxSessionsPerRun`, default `10,000`; `kit.UnlimitedSessions` for `claude-1` legacy): at most cap sessions emit `atif_step`; extra sessions carry `stats.index_only=true` and non-empty `index_only_reason` | `stream.VerifyConverterStream` + session cap check in `ValidateOutputLines` |
 | 11 | v3 §F | Determinism: byte-identical output over `>= 20` repeated in-process conversions (including reversed `in.Files` order) | `CheckConformance` loop (`MinDeterminismRuns = 20`) |
 | 12 | v3 §F | Non-empty output unless explicitly opted in via `ConformanceOptions.AllowEmpty` | `len(first.Lines) == 0` guard in `CheckConformance` |
 | 13 | v3 §E, §F | Bounded streaming memory: live heap growth per request `<= MaxBytesPerRequest` and projected 2 GiB heap `<= MaxProjected2GiBMiB`, sampled across all record types during `Convert` | `CheckMemorySlope` |

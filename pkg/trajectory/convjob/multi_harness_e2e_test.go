@@ -425,27 +425,30 @@ func verifyStampedUsageAndATIF(t *testing.T, loc *storage.LocalStorage, hubID, p
 }
 
 // TestConvjobHasNoHardcodedHarnessNames guards that non-test production code in
-// pkg/trajectory/convjob stays 100% registry-driven and never hard-codes a
-// specific harness name.
+// pkg/trajectory/convjob and pkg/trajectory/convjob/stream stays 100%
+// registry-driven and never hard-codes a specific harness name.
 func TestConvjobHasNoHardcodedHarnessNames(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatalf("readdir: %v", err)
-	}
 	forbidden := []string{`"claude"`, `"codex"`, `"gemini-cli"`, `"antigravity"`, `"opencode"`}
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		src, err := os.ReadFile(name)
+	for _, dir := range []string{".", "stream"} {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
+			t.Fatalf("readdir %s: %v", dir, err)
 		}
-		text := string(src)
-		for _, tok := range forbidden {
-			if strings.Contains(text, tok) {
-				t.Errorf("%s contains hard-coded harness literal %s; convjob must stay registry-driven", name, tok)
+		for _, ent := range entries {
+			name := ent.Name()
+			if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			rel := filepath.Join(dir, name)
+			src, err := os.ReadFile(rel)
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			text := string(src)
+			for _, tok := range forbidden {
+				if strings.Contains(text, tok) {
+					t.Errorf("%s contains hard-coded harness literal %s; convjob must stay registry-driven", rel, tok)
+				}
 			}
 		}
 	}

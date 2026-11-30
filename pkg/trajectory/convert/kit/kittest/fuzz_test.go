@@ -95,12 +95,46 @@ func fuzzInt64Ptr(c *kitFuzzCursor) *int64 {
 	}
 }
 
+func fuzzRelPath(c *kitFuzzCursor, isSub bool) string {
+	switch c.b() % 5 {
+	case 0:
+		// Contiguous invalid UTF-8 bytes (350..900 raw bytes, raw <= 1024).
+		n := 350 + int(c.b())*2
+		comp := strings.Repeat("\xff", n)
+		if isSub {
+			half := 180 + int(c.b())
+			comp = strings.Repeat("\xff", half)
+			return ".claude/projects/-w/" + comp + "/subagents/agent-" + comp + ".jsonl"
+		}
+		return ".claude/projects/-w/" + comp + ".jsonl"
+	case 1:
+		// Interleaved invalid UTF-8 bytes (a\xff) that expand > 1024 bytes
+		// after UTF-8 sanitization while staying <= 1024 raw bytes.
+		pairs := 180 + int(c.b()) // 360..870 raw bytes -> 720..1740 sanitized bytes
+		comp := strings.Repeat("a\xff", pairs)
+		if isSub {
+			half := 110 + int(c.b()%120)
+			comp = strings.Repeat("a\xff", half)
+			return ".claude/projects/-w/" + comp + "/subagents/agent-" + comp + ".jsonl"
+		}
+		return ".claude/projects/-w/" + comp + ".jsonl"
+	case 2:
+		// Shared relPath across multiple sessions to exercise session_key disambiguation.
+		return ".claude/projects/-w/shared.jsonl"
+	default:
+		if isSub {
+			return ".claude/projects/-w/" + c.s(false) + "/subagents/agent-" + c.s(false) + ".jsonl"
+		}
+		return ".claude/projects/-w/" + c.s(false) + ".jsonl"
+	}
+}
+
 // FuzzKitEmitter directly fuzzes kit.Emitter + kit.SessionTracker with raw
-// adversarial bytes (including invalid UTF-8, oversized fields, escapable
-// control bytes, h: hash-form collisions, hostile shape gates, non-sequential
-// step IDs, and malformed stats) and verifies every output stream through
-// kittest.ValidateOutputLines (which runs the convert job's REAL acceptance
-// path: outputStreamParser + ATIF trajectory assembly/schema validation).
+// adversarial bytes (including invalid UTF-8, long invalid-UTF-8 relPaths,
+// oversized fields, escapable control bytes, h: hash-form collisions, hostile
+// shape gates, non-sequential step IDs, shared relPaths, and malformed stats)
+// and verifies every output stream through kittest.ValidateOutputLines (which
+// runs the convert job's REAL acceptance path in pkg/trajectory/convjob/stream).
 func FuzzKitEmitter(f *testing.F) {
 	f.Add([]byte("seed"))
 	f.Add([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20})
@@ -137,9 +171,10 @@ func FuzzKitEmitter(f *testing.F) {
 
 		var sids []string
 		for i := 0; i < 1+int(c.b()%3); i++ {
-			sid := c.s(false)
-			sids = append(sids, sid)
-			em.Sessions().Ensure(sid, ".claude/projects/-w/"+c.s(false)+".jsonl", c.b()%3 == 0, c.s(false), c.s(false))
+			rawSID := c.s(false)
+			isSub := c.b()%3 == 0
+			sess := em.Sessions().Ensure(rawSID, fuzzRelPath(c, isSub), isSub, c.s(false), c.s(false))
+			sids = append(sids, sess.SessionID)
 		}
 
 		for op := 0; op < int(c.b()%12) && c.p < len(c.d); op++ {

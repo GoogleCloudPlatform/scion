@@ -59,6 +59,11 @@ type ConformanceOptions struct {
 	// By default (false), empty output fails CheckConformance so a no-op
 	// converter cannot pass vacuously.
 	AllowEmpty bool
+	// ParserVersion overrides the parser_version passed to the convjob/stream
+	// acceptance oracle. CheckConformance and CheckFuzzInvariantsWithOptions
+	// default this to conv.ParserVersion(); direct ValidateOutputLines callers
+	// fall back to harness + "-1" when empty.
+	ParserVersion string
 }
 
 func resolveConformanceOptions(opts *ConformanceOptions) ConformanceOptions {
@@ -79,6 +84,7 @@ func resolveConformanceOptions(opts *ConformanceOptions) ConformanceOptions {
 		}
 		cfg.SkipReverseFileOrder = opts.SkipReverseFileOrder
 		cfg.AllowEmpty = opts.AllowEmpty
+		cfg.ParserVersion = opts.ParserVersion
 	}
 	return cfg
 }
@@ -120,6 +126,9 @@ func CheckConformance(t testing.TB, conv convert.Converter, makeInput func() con
 		t.Fatal("kittest.CheckConformance: nil makeInput")
 	}
 	cfg := resolveConformanceOptions(opts)
+	if cfg.ParserVersion == "" {
+		cfg.ParserVersion = conv.ParserVersion()
+	}
 
 	first := runOnceNoPanic(t, conv, makeInput(), false)
 	if len(first.Lines) == 0 && !cfg.AllowEmpty {
@@ -162,6 +171,9 @@ func CheckFuzzInvariantsWithOptions(t testing.TB, conv convert.Converter, makeIn
 		t.Fatal("kittest.CheckFuzzInvariants: nil converter")
 	}
 	cfg := resolveConformanceOptions(opts)
+	if cfg.ParserVersion == "" {
+		cfg.ParserVersion = conv.ParserVersion()
+	}
 	r1 := runOnceNoPanic(t, conv, makeInput(), false)
 	r2 := runOnceNoPanic(t, conv, makeInput(), true)
 	if len(r1.Lines) != len(r2.Lines) {
@@ -191,9 +203,13 @@ func ValidateOutputLines(t testing.TB, harness string, lines [][]byte, opts *Con
 	// ATIF trajectory assembly path (pkg/trajectory/convjob/stream), asserting
 	// zero drops/merges/degradations.
 	if len(lines) > 0 {
+		pv := cfg.ParserVersion
+		if pv == "" {
+			pv = harness + "-1"
+		}
 		verifyRes, err := stream.VerifyConverterStream(lines, stream.VerifyOptions{
 			Harness:           harness,
-			ParserVersion:     harness + "-1",
+			ParserVersion:     pv,
 			MaxSessionsPerRun: cfg.MaxSessionsPerRun,
 		})
 		if err != nil {
