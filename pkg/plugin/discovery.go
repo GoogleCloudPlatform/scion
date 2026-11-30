@@ -44,6 +44,7 @@ type DiscoveredPlugin struct {
 	FromConfig   bool   // true if found via settings, false if auto-discovered
 	SelfManaged  bool   // true if the plugin manages its own process lifecycle
 	Address      string // RPC address for self-managed plugins
+	Surface      string // optional declared conversation surface (e.g. "slack")
 }
 
 // DiscoverPlugins finds all available plugins from settings configuration and
@@ -70,6 +71,7 @@ func DiscoverPlugins(cfg PluginsConfig, pluginsDir string, logger *slog.Logger) 
 				FromConfig:  true,
 				SelfManaged: true,
 				Address:     entry.Address,
+				Surface:     entry.Surface,
 			})
 			continue
 		}
@@ -85,6 +87,7 @@ func DiscoverPlugins(cfg PluginsConfig, pluginsDir string, logger *slog.Logger) 
 			ExplicitPath: explicit,
 			Config:       entry.Config,
 			FromConfig:   true,
+			Surface:      entry.Surface,
 		})
 	}
 

@@ -349,6 +349,7 @@ func (*noopPluginManager) BrokerHealthCheck(_ string) (string, string, map[strin
 func (*noopPluginManager) BrokerInfo(_ string) (string, string, []string, error) {
 	return "", "", nil, nil
 }
+func (*noopPluginManager) GetPluginSurface(_, _ string) string { return "" }
 func (*noopPluginManager) UpdatePlugin(_, _ string) (plugin.UpdateResult, error) {
 	return plugin.UpdateResult{}, nil
 }

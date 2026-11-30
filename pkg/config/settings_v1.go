@@ -1911,6 +1911,13 @@ type V1PluginEntry struct {
 	// "google_id_token". For Cloud Run, this is the service URL. For
 	// Kubernetes, this is the bridge's expected audience claim.
 	AuthAudience string `json:"auth_audience,omitempty" yaml:"auth_audience,omitempty" koanf:"auth_audience"`
+
+	// Surface is the optional conversation surface this broker plugin binds to
+	// (e.g. "slack", "discord", "telegram", "gchat", "teams", "native").
+	// When set, channel→surface resolution uses this value for this plugin
+	// instance before falling back to name-based mapping, allowing custom-named
+	// instances (such as "slack-eu") to bind to their surface.
+	Surface string `json:"surface,omitempty" yaml:"surface,omitempty" koanf:"surface"`
 }
 
 // V1TestIdentitiesConfig is server.hub.test_identities in the versioned

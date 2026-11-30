@@ -6296,6 +6296,10 @@ func (m *mockIntegrationManager) BrokerInfo(name string) (string, string, []stri
 	return "v0.8.2", "telegram", []string{"send", "receive"}, nil
 }
 
+func (m *mockIntegrationManager) GetPluginSurface(_, _ string) string {
+	return ""
+}
+
 func (m *mockIntegrationManager) UpdatePlugin(name string, repoPath string) (plugin.UpdateResult, error) {
 	m.updateCalls = append(m.updateCalls, name)
 	return m.updateResult, m.updateErr

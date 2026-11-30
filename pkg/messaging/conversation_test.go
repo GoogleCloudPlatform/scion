@@ -1869,3 +1869,25 @@ func TestReadSurface_SlackSurface(t *testing.T) {
 		t.Errorf("expected conv-slack-1, got %q", result.ConversationID)
 	}
 }
+
+func TestIsValidSurfaceAndValidateSurface(t *testing.T) {
+	for _, s := range []string{"native", "discord", "slack", "telegram", "gchat", "teams"} {
+		if !IsValidSurface(s) {
+			t.Errorf("IsValidSurface(%q) = false, want true", s)
+		}
+		if err := ValidateSurface(s); err != nil {
+			t.Errorf("ValidateSurface(%q) unexpected error: %v", s, err)
+		}
+	}
+	for _, s := range []string{"", "web", "slack-eu", "irc", "carrier-pigeon"} {
+		if IsValidSurface(s) {
+			t.Errorf("IsValidSurface(%q) = true, want false", s)
+		}
+		err := ValidateSurface(s)
+		if err == nil {
+			t.Errorf("ValidateSurface(%q) = nil, want error", s)
+		} else if !strings.Contains(err.Error(), "invalid surface") {
+			t.Errorf("ValidateSurface(%q) = %q, want 'invalid surface'", s, err.Error())
+		}
+	}
+}
