@@ -250,7 +250,7 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 				return false
 			}
 			if s.store != nil && userID != "" {
-				if u, err := s.store.GetUser(ctx, userID); err == nil && u != nil && u.Status == store.UserStatusSuspended {
+				if u, err := s.store.GetUser(ctx, userID); err == nil && u != nil && u.Status != store.UserStatusActive {
 					return false
 				}
 			}

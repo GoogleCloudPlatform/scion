@@ -594,14 +594,23 @@ func TestUserMeMessagesStream_VisitorOwnDMAndRevocation(t *testing.T) {
 
 	// Create a federated visitor user with a project-visitor grant on f.projA ONLY.
 	visitorID := tid("inbox-visitor-user")
-	require.NoError(t, f.s.CreateUser(ctx, &store.User{
-		ID:          visitorID,
-		Email:       "visitor-inbox@external.test",
-		DisplayName: "External Visitor",
-		Role:        store.UserRoleMember,
-		Status:      store.UserStatusActive,
-		Kind:        store.UserKindFederated,
+	visitorIssuer := "https://issuer.test"
+	visitorEmail := "visitor-inbox@external.test"
+	require.NoError(t, f.s.CreateFederatedUser(ctx, &store.User{
+		ID:             visitorID,
+		DisplayName:    "External Visitor",
+		Role:           store.UserRoleViewer,
+		Status:         store.UserStatusPending,
+		Kind:           store.UserKindFederated,
+		HomeIssuer:     &visitorIssuer,
+		FederatedEmail: &visitorEmail,
 	}))
+	_, err := f.s.LinkFederatedIdentity(ctx, visitorID, visitorIssuer, "sub-inbox-v", visitorEmail)
+	require.NoError(t, err)
+	visitorUser, err := f.s.GetUser(ctx, visitorID)
+	require.NoError(t, err)
+	visitorUser.Status = store.UserStatusActive
+	require.NoError(t, f.s.UpdateUser(ctx, visitorUser))
 	visitorRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleVisitor, store.RoleScopeProject)
 	require.NoError(t, err)
 	visitorGrant, err := f.s.CreateVisitorRoleBinding(ctx, &store.RoleBinding{
@@ -679,6 +688,13 @@ func TestUserMeMessagesStream_VisitorOwnDMAndRevocation(t *testing.T) {
 		ProjectID:   &f.projA,
 	}
 	require.NoError(t, f.s.CreateConversation(ctx, groupConv))
+
+	// Sanity-check visitor DM authorization helpers directly so any denial reason is surfaced.
+	matchedConv, matchedAgent, matchErr := f.srv.matchVisitorOwnDMConversation(ctx, visitor, ownDMConv.ID)
+	require.NoError(t, matchErr, "matchVisitorOwnDMConversation failed")
+	allowedMsg, denyReason, _ := f.srv.authorizeAgentMessage(ctx, visitor, matchedAgent, false)
+	require.True(t, allowedMsg, "authorizeAgentMessage denied: %s", denyReason)
+	require.True(t, authorizeDMRead(matchedConv, visitor.Type(), visitor.ID()), "authorizeDMRead denied")
 
 	// 2. Open stream as visitor.
 	sCtx, sCancel := context.WithCancel(ctx)
