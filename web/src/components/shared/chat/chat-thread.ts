@@ -77,6 +77,8 @@ import { navigateTo, stateManager } from '../../../client/main.js';
 import { agentIndexOf, agentStore } from '../../../client/agent-store.js';
 import { openTerminal, agentGraphHref } from '../../../client/open-terminal.js';
 import { showToast } from '../../../utils/toast.js';
+import { ARCHIVED_BANNER_TEXT } from '../../../client/chat-conversation-lifecycle.js';
+import { conversationLifecycleEnabled } from '../../../utils/feature-flags.js';
 import { copyRichToClipboard, copyToClipboard, copyWithToast } from '../../../utils/clipboard.js';
 import {
   ChatStarsController,
@@ -733,6 +735,14 @@ export class ScionChatThread extends LitElement {
   /** Default agent slug for this thread (v2 mode). */
   @property()
   defaultAgent = '';
+
+  /** Whether this conversation is currently archived (hub.conversation_lifecycle). */
+  @property({ type: Boolean })
+  archived = false;
+
+  /** Whether an unarchive request from the archived banner is in flight. */
+  @property({ type: Boolean })
+  unarchiving = false;
 
   /** Whether this is a DM conversation (v2 mode). */
   @property({ type: Boolean })
@@ -1676,6 +1686,33 @@ export class ScionChatThread extends LitElement {
       }
 
       .star-filter-show-all {
+        flex-shrink: 0;
+      }
+
+      /* Archived conversation banner, above the composer (hub.conversation_lifecycle). */
+      .archived-banner {
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        padding: 0.5rem 1rem;
+        font-size: var(--chat-fs-base);
+        border-top: 1px solid var(--scion-border, #e2e8f0);
+        background: var(--scion-bg-subtle, #f1f5f9);
+        color: var(--scion-text, #1e293b);
+      }
+
+      .archived-banner > sl-icon {
+        flex-shrink: 0;
+        color: var(--scion-text-muted, #64748b);
+      }
+
+      .archived-banner-text {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .archived-banner-action {
         flex-shrink: 0;
       }
 
@@ -3978,6 +4015,13 @@ export class ScionChatThread extends LitElement {
           this.messageMap.delete(idempotencyKey);
           this._pendingIdempotencyKeys.delete(idempotencyKey);
         } else {
+          this.dispatchEvent(
+            new CustomEvent('chat-message-sent', {
+              detail: { conversationKey: this.conversationKey },
+              bubbles: true,
+              composed: true,
+            })
+          );
           const optimistic = this.messageMap.get(idempotencyKey);
           if (optimistic && resData?.id) {
             this.messageMap.delete(idempotencyKey);
@@ -7545,7 +7589,7 @@ export class ScionChatThread extends LitElement {
           ?enabled=${this.scheduleSendAvailable}
           @chat-scheduled-restore=${this.handleScheduledRestore}
         ></scion-chat-scheduled-list>
-        ${this.renderArtifactRefsNotice()} ${this.renderSendError()}
+        ${this.renderArtifactRefsNotice()} ${this.renderSendError()} ${this.renderArchivedBanner()}
         ${this.isDM || this.canPost ? this.renderComposerV2() : this.renderReadOnlyNotice()}
         ${this.renderContextMenu()} ${this.renderContextMenuSheet()} ${this.renderFilePreview()}
         ${this.starsActive
@@ -7583,6 +7627,33 @@ export class ScionChatThread extends LitElement {
               ${this.starAnnouncement}
             </div>`
           : nothing}
+      </div>
+    `;
+  }
+
+  private renderArchivedBanner() {
+    if (!this.archived || !conversationLifecycleEnabled()) return nothing;
+    return html`
+      <div
+        class="archived-banner"
+        data-archived-banner
+        role="region"
+        aria-label="Archived conversation"
+      >
+        <sl-icon name="archive" aria-hidden="true"></sl-icon>
+        <span class="archived-banner-text">${ARCHIVED_BANNER_TEXT}</span>
+        <sl-button
+          size="small"
+          class="archived-banner-action"
+          data-unarchive-btn
+          ?loading=${this.unarchiving}
+          @click=${() =>
+            this.dispatchEvent(
+              new CustomEvent('unarchive-conversation', { bubbles: true, composed: true })
+            )}
+        >
+          Unarchive
+        </sl-button>
       </div>
     `;
   }

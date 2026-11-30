@@ -35,14 +35,28 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
-import { apiFetch } from '../../../client/api.js';
+import { apiFetch, parseApiError } from '../../../client/api.js';
 import { chatNotifications } from '../../../client/chat-notifications.js';
 import { chatUnread } from '../../../client/chat-unread.js';
 import {
+  dmEntryToRailDM,
   railUnreadDMs,
   type ChatDMListEntry,
   type ChatRailDM,
 } from '../../../client/chat-unread-dms.js';
+import {
+  archiveConversation,
+  deleteConversation,
+  dmDeleteConfirmMessage,
+  isLastThreadError,
+  LAST_THREAD_ERROR_MESSAGE,
+  lookupDMConversationMeta,
+  unarchiveConversation,
+} from '../../../client/chat-conversation-lifecycle.js';
+import {
+  conversationLifecycleEnabled,
+  FEATURE_FLAGS_CHANGED_EVENT,
+} from '../../../utils/feature-flags.js';
 import {
   CHAT_STARTUP_REUSE_MS,
   chatLoadClock,
@@ -112,6 +126,8 @@ export interface ChatSpaceThread {
   /** Muted threads raise no notifications and show no unread marker. */
   muted?: boolean;
   defaultAgent?: string;
+  conversationId?: string;
+  archivedAt?: string;
   lastActivityAt?: string;
   lastMessagePreview?: string;
   /** Newest message in the thread — the watermark a "mark read" must set. */
@@ -455,9 +471,11 @@ export function dmRowLabel(dm: ChatRailDM): string {
 /** Detail of the rail's `dm-select` event: open the DM with this peer. */
 export interface DMSelectDetail {
   conversationKey: string;
+  conversationId?: string;
   peerId: string;
   peerKind: 'user' | 'agent';
   displayName: string;
+  archivedAt?: string;
   /** 'starred' when chosen from the Starred rail: open the starred-only center. */
   messageFilter?: 'starred';
 }
@@ -465,10 +483,12 @@ export interface DMSelectDetail {
 /** Event detail for thread selection. */
 export interface ThreadSelectDetail {
   conversationKey: string;
+  conversationId?: string;
   projectId: string;
   projectSlug: string;
   threadName: string;
   defaultAgent: string;
+  archivedAt?: string;
   /** 'starred' when chosen from the Starred rail: open the starred-only center. */
   messageFilter?: 'starred';
 }
@@ -568,11 +588,29 @@ export class ScionChatSpaceRail extends LitElement {
   };
   @state() private creatingThread = '';
   @state() private newThreadName = '';
-  @state() private contextMenuTarget: {
-    type: 'thread';
-    thread: ChatSpaceThread;
-    projectId: string;
-  } | null = null;
+  @state() private contextMenuTarget:
+    | {
+        type: 'thread';
+        thread: ChatSpaceThread;
+        projectId: string;
+        archived?: boolean;
+      }
+    | {
+        type: 'dm';
+        dm: ChatRailDM;
+        archived?: boolean;
+      }
+    | null = null;
+  @state() private archivedExpanded = false;
+  @state() private archivedLoading = false;
+  @state() private archivedError = false;
+  @state() private archivedDMs: ChatDMListEntry[] = [];
+  @state() private archivedThreadsBySpace = new Map<string, ChatSpaceThread[]>();
+  private _archivedDMsLoaded = false;
+  private _archivedThreadsLoadedSpaces = new Set<string>();
+  private _onFeatureFlagsChanged = (): void => {
+    this.requestUpdate();
+  };
   @state() private contextMenuPos = { x: 0, y: 0 };
   /** The open thread or group menu is the mobile bottom sheet, not the popup. */
   @state() private menuAsSheet = false;
@@ -962,6 +1000,93 @@ export class ScionChatSpaceRail extends LitElement {
       color: var(--scion-text-muted, #64748b);
       font-size: var(--chat-fs-base);
       flex-shrink: 0;
+    }
+
+    .thread-item .row-menu-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: none;
+      background: transparent;
+      color: var(--scion-text-muted, #64748b);
+      padding: 0.125rem;
+      border-radius: var(--scion-radius-sm, 0.25rem);
+      cursor: pointer;
+      opacity: 0;
+      flex-shrink: 0;
+      font-size: var(--chat-fs-sm);
+    }
+
+    .thread-item:hover .row-menu-btn,
+    .thread-item:focus-within .row-menu-btn,
+    .thread-item .row-menu-btn:focus-visible {
+      opacity: 1;
+    }
+
+    .thread-item .row-menu-btn:hover {
+      background: var(--scion-bg-subtle, #f1f5f9);
+      color: var(--scion-text, #1e293b);
+    }
+
+    /* Collapsed Archived disclosure at the bottom of the rail */
+    .archived-section {
+      margin-top: 0.5rem;
+      border-top: 1px solid var(--scion-border, #e2e8f0);
+      padding-top: 0.25rem;
+    }
+
+    .archived-toggle {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      width: 100%;
+      padding: 0.4rem 0.75rem;
+      border: none;
+      background: transparent;
+      color: var(--scion-text-muted, #64748b);
+      font-size: var(--chat-fs-sm);
+      font-weight: 600;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .archived-toggle:hover {
+      color: var(--scion-text, #1e293b);
+      background: var(--scion-bg-subtle, #f1f5f9);
+    }
+
+    .archived-toggle:focus-visible {
+      outline: 2px solid var(--scion-primary, #3b82f6);
+      outline-offset: -2px;
+    }
+
+    .archived-toggle .chevron {
+      font-size: var(--chat-fs-xs);
+      transition: transform 0.15s ease;
+    }
+
+    .archived-toggle .chevron.collapsed {
+      transform: rotate(-90deg);
+    }
+
+    .archived-subheading {
+      padding: 0.25rem 0.75rem 0.125rem 1.25rem;
+      font-size: var(--chat-fs-xs);
+      font-weight: 600;
+      color: var(--scion-text-muted, #64748b);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .archived-empty,
+    .archived-error {
+      padding: 0.375rem 0.75rem 0.5rem 1.5rem;
+      font-size: var(--chat-fs-sm);
+      color: var(--scion-text-muted, #64748b);
+    }
+
+    .archived-item {
+      color: var(--scion-text-muted, #64748b);
     }
 
     .thread-item .unread-dot {
@@ -1531,6 +1656,7 @@ export class ScionChatSpaceRail extends LitElement {
     // Close context menu on outside click
     this._outsideClickHandler = this.handleOutsideClick.bind(this);
     document.addEventListener('click', this._outsideClickHandler);
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this._onFeatureFlagsChanged);
   }
 
   override willUpdate(_changedProperties: Map<string, unknown>): void {
@@ -1579,6 +1705,15 @@ export class ScionChatSpaceRail extends LitElement {
     }
     if (changedProperties.has('selectedProjectId') && this.selectedProjectId) {
       this.expandSpaceForSelectedKey();
+      if (
+        this.archivedExpanded &&
+        conversationLifecycleEnabled() &&
+        !this._archivedThreadsLoadedSpaces.has(this.selectedProjectId)
+      ) {
+        void this.loadArchivedThreadsForSpace(this.selectedProjectId).catch(() => {
+          this.archivedError = true;
+        });
+      }
     }
     if (changedProperties.has('selectedKey')) {
       if (this.selectedKey) {
@@ -1729,6 +1864,7 @@ export class ScionChatSpaceRail extends LitElement {
     if (this._outsideClickHandler) {
       document.removeEventListener('click', this._outsideClickHandler);
     }
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this._onFeatureFlagsChanged);
     for (const timer of this._recentlyCreatedTimeouts.values()) {
       clearTimeout(timer);
     }
@@ -3726,15 +3862,18 @@ export class ScionChatSpaceRail extends LitElement {
 
   private handleThreadClick(thread: ChatSpaceThread, projectId: string): void {
     const space = this.spaces.find((s) => s.projectId === projectId);
+    const detail: ThreadSelectDetail = {
+      conversationKey: thread.id,
+      projectId,
+      projectSlug: space?.projectSlug || '',
+      threadName: thread.name,
+      defaultAgent: thread.defaultAgent || '',
+    };
+    if (thread.conversationId) detail.conversationId = thread.conversationId;
+    if (thread.archivedAt) detail.archivedAt = thread.archivedAt;
     this.dispatchEvent(
       new CustomEvent<ThreadSelectDetail>('thread-select', {
-        detail: {
-          conversationKey: thread.id,
-          projectId,
-          projectSlug: space?.projectSlug || '',
-          threadName: thread.name,
-          defaultAgent: thread.defaultAgent || '',
-        },
+        detail,
         bubbles: true,
         composed: true,
       })
@@ -3788,20 +3927,66 @@ export class ScionChatSpaceRail extends LitElement {
     }
   }
 
-  private handleContextMenu(e: MouseEvent, thread: ChatSpaceThread, projectId: string): void {
+  private handleContextMenu(
+    e: MouseEvent,
+    thread: ChatSpaceThread,
+    projectId: string,
+    archived = false
+  ): void {
     if (this.longPress.contextMenu(e)) return;
     e.preventDefault();
     e.stopPropagation();
-    this.openThreadMenu(thread, projectId, { x: e.clientX, y: e.clientY });
+    this.openThreadMenu(thread, projectId, { x: e.clientX, y: e.clientY }, archived);
   }
 
   /** Open a thread row's menu: the popup at `at`, or the sheet on mobile. */
-  private openThreadMenu(thread: ChatSpaceThread, projectId: string, at: LongPressPoint): void {
+  private openThreadMenu(
+    thread: ChatSpaceThread,
+    projectId: string,
+    at: LongPressPoint,
+    archived = false
+  ): void {
     this.groupContextMenuTarget = null;
-    this.contextMenuTarget = { type: 'thread', thread, projectId };
+    this.contextMenuTarget = { type: 'thread', thread, projectId, archived };
     this.contextMenuPos = at;
     this.menuAsSheet = shouldUseMenuSheet();
     if (!this.menuAsSheet) this.menuFocus.opened();
+  }
+
+  private handleDMContextMenu(e: MouseEvent, dm: ChatRailDM, archived = false): void {
+    if (!conversationLifecycleEnabled()) return;
+    if (this.longPress.contextMenu(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    this.openDMMenu(dm, { x: e.clientX, y: e.clientY }, archived);
+  }
+
+  private openDMMenu(dm: ChatRailDM, at: LongPressPoint, archived = false): void {
+    if (!conversationLifecycleEnabled()) return;
+    this.groupContextMenuTarget = null;
+    this.contextMenuTarget = { type: 'dm', dm, archived };
+    this.contextMenuPos = at;
+    this.menuAsSheet = shouldUseMenuSheet();
+    if (!this.menuAsSheet) this.menuFocus.opened();
+  }
+
+  private openDMMenuFromButton(e: MouseEvent, dm: ChatRailDM, archived = false): void {
+    e.stopPropagation();
+    e.preventDefault();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    this.openDMMenu(dm, { x: rect.right, y: rect.bottom }, archived);
+  }
+
+  private openThreadMenuFromButton(
+    e: MouseEvent,
+    thread: ChatSpaceThread,
+    projectId: string,
+    archived = false
+  ): void {
+    e.stopPropagation();
+    e.preventDefault();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    this.openThreadMenu(thread, projectId, { x: rect.right, y: rect.bottom }, archived);
   }
 
   /** Close whichever row menu is open, popup or sheet. */
@@ -4113,9 +4298,9 @@ export class ScionChatSpaceRail extends LitElement {
     }
   }
 
-  /** Format thread messages into a markdown document. */
-  private formatThreadAsMarkdown(
-    thread: ChatSpaceThread,
+  /** Format conversation messages into a markdown document. */
+  private formatConversationAsMarkdown(
+    heading: string,
     messages: Array<{
       sender?: string;
       msg?: string;
@@ -4124,7 +4309,7 @@ export class ScionChatSpaceRail extends LitElement {
     }>
   ): string {
     const lines: string[] = [];
-    lines.push(`# Thread: ${thread.name}`);
+    lines.push(heading);
     lines.push(`Exported: ${formatInstantWithZone(new Date().toISOString())}`);
     lines.push('');
     lines.push('---');
@@ -4156,6 +4341,19 @@ export class ScionChatSpaceRail extends LitElement {
     return lines.join('\n');
   }
 
+  /** Format thread messages into a markdown document. */
+  private formatThreadAsMarkdown(
+    thread: ChatSpaceThread,
+    messages: Array<{
+      sender?: string;
+      msg?: string;
+      createdAt?: string;
+      attachments?: string[];
+    }>
+  ): string {
+    return this.formatConversationAsMarkdown(`# Thread: ${thread.name}`, messages);
+  }
+
   /** Copy thread content as markdown to clipboard. */
   private async handleExportThread(thread: ChatSpaceThread): Promise<void> {
     this.contextMenuTarget = null;
@@ -4175,12 +4373,41 @@ export class ScionChatSpaceRail extends LitElement {
     this.contextMenuTarget = null;
     const messages = await this.fetchThreadMessages(thread.id);
     const markdown = this.formatThreadAsMarkdown(thread, messages);
+    this.downloadMarkdownFile(`${thread.name.replace(/[^a-zA-Z0-9_-]/g, '-')}.md`, markdown);
+  }
 
+  /** Copy DM content as markdown to clipboard. */
+  private async handleExportDM(dm: ChatRailDM): Promise<void> {
+    this.contextMenuTarget = null;
+    const messages = await this.fetchThreadMessages(dm.conversationKey);
+    const markdown = this.formatConversationAsMarkdown(
+      `# Direct message: ${dm.displayName}`,
+      messages
+    );
+    if (await copyToClipboard(markdown)) {
+      this.showExportToast('Copied to clipboard');
+    } else {
+      this.showExportToast('Clipboard unavailable — use Download instead');
+    }
+  }
+
+  /** Download DM content as a markdown file. */
+  private async handleDownloadDM(dm: ChatRailDM): Promise<void> {
+    this.contextMenuTarget = null;
+    const messages = await this.fetchThreadMessages(dm.conversationKey);
+    const markdown = this.formatConversationAsMarkdown(
+      `# Direct message: ${dm.displayName}`,
+      messages
+    );
+    this.downloadMarkdownFile(`dm-${dm.displayName.replace(/[^a-zA-Z0-9_-]/g, '-')}.md`, markdown);
+  }
+
+  private downloadMarkdownFile(filename: string, markdown: string): void {
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `${thread.name.replace(/[^a-zA-Z0-9_-]/g, '-')}.md`;
+    anchor.download = filename;
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
@@ -4230,20 +4457,477 @@ export class ScionChatSpaceRail extends LitElement {
       variant: 'danger',
     });
     if (!confirmed) return;
+    this.dispatchEvent(
+      new CustomEvent('conversation-deleting', {
+        detail: { conversationKey: thread.id },
+        bubbles: true,
+        composed: true,
+      })
+    );
     try {
       const res = await apiFetch(`/api/v1/chat/topics/${encodeURIComponent(thread.id)}`, {
         method: 'DELETE',
       });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        showToast(data.error || 'Failed to delete thread', 'danger');
+      if (res.status === 404) {
+        // Already deleted concurrently: treat like a successful removal in UI.
+        this.removeThreadLocally(projectId, thread.id);
+        this.dispatchLifecycleEvent('conversation-deleted', {
+          conversationKey: thread.id,
+          projectId,
+        });
         return;
       }
-      // Remove locally
-      this.patchThreads(projectId, (threads) => threads.filter((t) => t.id !== thread.id));
+      if (!res.ok) {
+        const err = await parseApiError(res, 'Failed to delete thread');
+        showToast(
+          isLastThreadError(res.status, err.code) ? LAST_THREAD_ERROR_MESSAGE : err.message,
+          'danger'
+        );
+        return;
+      }
+      this.removeThreadLocally(projectId, thread.id);
+      this.dispatchLifecycleEvent('conversation-deleted', {
+        conversationKey: thread.id,
+        projectId,
+      });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to delete thread', 'danger');
+    } finally {
+      this.dispatchEvent(
+        new CustomEvent('conversation-delete-settled', {
+          detail: { conversationKey: thread.id },
+          bubbles: true,
+          composed: true,
+        })
+      );
     }
+  }
+
+  private removeThreadLocally(projectId: string, threadId: string): void {
+    this.patchThreads(projectId, (threads) => threads.filter((t) => t.id !== threadId));
+    const archived = this.archivedThreadsBySpace.get(projectId);
+    if (archived && archived.some((t) => t.id === threadId)) {
+      const next = new Map(this.archivedThreadsBySpace);
+      next.set(
+        projectId,
+        archived.filter((t) => t.id !== threadId)
+      );
+      this.archivedThreadsBySpace = next;
+    }
+  }
+
+  private dispatchLifecycleEvent(
+    name: 'conversation-deleted' | 'conversation-archived' | 'conversation-unarchived',
+    detail: {
+      conversationKey: string;
+      conversationId?: string;
+      projectId?: string;
+      archivedAt?: string;
+      isDM?: boolean;
+    }
+  ): void {
+    this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
+  }
+
+  private async handleArchiveThread(thread: ChatSpaceThread, projectId: string): Promise<void> {
+    this.contextMenuTarget = null;
+    if (!thread.conversationId) {
+      showToast('This thread cannot be archived.', 'danger');
+      return;
+    }
+    try {
+      const result = await archiveConversation(thread.conversationId);
+      if (!result.ok) {
+        showToast(result.errorMessage || 'Failed to archive thread', 'danger');
+        return;
+      }
+      const archivedAt = result.archivedAt || new Date().toISOString();
+      this.patchThreads(projectId, (threads) => threads.filter((t) => t.id !== thread.id));
+      if (this._archivedThreadsLoadedSpaces.has(projectId)) {
+        const existing = this.archivedThreadsBySpace.get(projectId) ?? [];
+        const next = new Map(this.archivedThreadsBySpace);
+        next.set(projectId, [
+          { ...thread, archivedAt },
+          ...existing.filter((t) => t.id !== thread.id),
+        ]);
+        this.archivedThreadsBySpace = next;
+      }
+      chatUnread.scheduleRefresh();
+      this.dispatchLifecycleEvent('conversation-archived', {
+        conversationKey: thread.id,
+        conversationId: thread.conversationId,
+        projectId,
+        archivedAt,
+        isDM: false,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to archive thread', 'danger');
+    }
+  }
+
+  private async handleUnarchiveThread(thread: ChatSpaceThread, projectId: string): Promise<void> {
+    this.contextMenuTarget = null;
+    if (!thread.conversationId) {
+      showToast('This thread cannot be unarchived.', 'danger');
+      return;
+    }
+    try {
+      const result = await unarchiveConversation(thread.conversationId);
+      if (!result.ok) {
+        showToast(result.errorMessage || 'Failed to unarchive thread', 'danger');
+        return;
+      }
+      this.markConversationUnarchived(thread.id, projectId);
+      void this.reload();
+      this.dispatchLifecycleEvent('conversation-unarchived', {
+        conversationKey: thread.id,
+        conversationId: thread.conversationId,
+        projectId,
+        isDM: false,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to unarchive thread', 'danger');
+    }
+  }
+
+  private async handleMarkDMRead(dm: ChatRailDM): Promise<void> {
+    this.contextMenuTarget = null;
+    if (!dm.lastMessageId) return;
+    try {
+      const res = await apiFetch(
+        `/api/v1/chat/conversations/${encodeURIComponent(dm.conversationKey)}/read`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messageId: dm.lastMessageId }),
+        }
+      );
+      if (!res.ok) return;
+      this.dispatchEvent(
+        new CustomEvent('conversation-read-state-changed', {
+          detail: { conversationKey: dm.conversationKey, hasUnread: false },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      chatUnread.scheduleRefresh();
+    } catch {
+      // Non-critical
+    }
+  }
+
+  private async handleMarkDMUnread(dm: ChatRailDM): Promise<void> {
+    this.contextMenuTarget = null;
+    if (!dm.lastMessageId) return;
+    try {
+      const res = await apiFetch(
+        `/api/v1/chat/conversations/${encodeURIComponent(dm.conversationKey)}/unread`,
+        { method: 'POST' }
+      );
+      if (!res.ok) return;
+      this.dispatchEvent(
+        new CustomEvent('conversation-read-state-changed', {
+          detail: { conversationKey: dm.conversationKey, hasUnread: true },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      chatUnread.scheduleRefresh();
+      this.dispatchEvent(
+        new CustomEvent('conversation-marked-unread', {
+          detail: { conversationKey: dm.conversationKey },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    } catch {
+      // Non-critical
+    }
+  }
+
+  private async resolveDMConversationId(dm: ChatRailDM): Promise<string | null> {
+    if (dm.conversationId) return dm.conversationId;
+    const meta = await lookupDMConversationMeta(dm.conversationKey, {
+      activeDMs: this.dms,
+      archivedDMs: this.archivedDMs,
+      archivedDMsLoaded: this._archivedDMsLoaded,
+      requireConversationId: true,
+    });
+    return meta?.conversationId ?? null;
+  }
+
+  private async handleArchiveDM(dm: ChatRailDM): Promise<void> {
+    this.contextMenuTarget = null;
+    const convId = await this.resolveDMConversationId(dm);
+    if (!convId) {
+      showToast('This conversation cannot be archived.', 'danger');
+      return;
+    }
+    try {
+      const result = await archiveConversation(convId);
+      if (!result.ok) {
+        showToast(result.errorMessage || 'Failed to archive conversation', 'danger');
+        return;
+      }
+      const archivedAt = result.archivedAt || new Date().toISOString();
+      const entry = this.dms.find((d) => d.conversationKey === dm.conversationKey);
+      if (this._archivedDMsLoaded) {
+        const archivedEntry: ChatDMListEntry = entry
+          ? { ...entry, conversationId: convId, archivedAt }
+          : {
+              conversationKey: dm.conversationKey,
+              conversationId: convId,
+              peerId: dm.peerId,
+              peerKind: dm.peerKind,
+              peerName: dm.displayName,
+              archivedAt,
+            };
+        this.archivedDMs = [
+          archivedEntry,
+          ...this.archivedDMs.filter((d) => d.conversationKey !== dm.conversationKey),
+        ];
+      }
+      chatUnread.scheduleRefresh();
+      this.dispatchLifecycleEvent('conversation-archived', {
+        conversationKey: dm.conversationKey,
+        conversationId: convId,
+        archivedAt,
+        isDM: true,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to archive conversation', 'danger');
+    }
+  }
+
+  private async handleUnarchiveDM(dm: ChatRailDM): Promise<void> {
+    this.contextMenuTarget = null;
+    const convId = await this.resolveDMConversationId(dm);
+    if (!convId) {
+      showToast('This conversation cannot be unarchived.', 'danger');
+      return;
+    }
+    try {
+      const result = await unarchiveConversation(convId);
+      if (!result.ok) {
+        showToast(result.errorMessage || 'Failed to unarchive conversation', 'danger');
+        return;
+      }
+      this.archivedDMs = this.archivedDMs.filter((d) => d.conversationKey !== dm.conversationKey);
+      chatUnread.scheduleRefresh();
+      this.dispatchLifecycleEvent('conversation-unarchived', {
+        conversationKey: dm.conversationKey,
+        conversationId: convId,
+        isDM: true,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to unarchive conversation', 'danger');
+    }
+  }
+
+  private async handleDeleteDM(dm: ChatRailDM): Promise<void> {
+    this.contextMenuTarget = null;
+    const convId = await this.resolveDMConversationId(dm);
+    if (!convId) {
+      showToast('This conversation cannot be deleted.', 'danger');
+      return;
+    }
+    const confirmed = await showConfirm(dmDeleteConfirmMessage(dm.displayName, dm.peerKind), {
+      title: 'Delete Conversation',
+      confirmText: 'Delete',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+    this.dispatchEvent(
+      new CustomEvent('conversation-deleting', {
+        detail: { conversationKey: dm.conversationKey },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    try {
+      const result = await deleteConversation(convId);
+      if (!result.ok) {
+        showToast(result.errorMessage || 'Failed to delete conversation', 'danger');
+        return;
+      }
+      this.archivedDMs = this.archivedDMs.filter((d) => d.conversationKey !== dm.conversationKey);
+      chatUnread.scheduleRefresh();
+      if (this.spaceFilter === 'starred') void this.starred.refresh();
+      this.dispatchLifecycleEvent('conversation-deleted', {
+        conversationKey: dm.conversationKey,
+        conversationId: convId,
+        isDM: true,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete conversation', 'danger');
+    } finally {
+      this.dispatchEvent(
+        new CustomEvent('conversation-delete-settled', {
+          detail: { conversationKey: dm.conversationKey },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Archived disclosure & live lifecycle events (hub.conversation_lifecycle)
+  // ---------------------------------------------------------------------------
+
+  private currentArchivedSpaceId(): string {
+    if (this.selectedProjectId) return this.selectedProjectId;
+    const fromSelected = this.findProjectIdForSelectedThread();
+    if (fromSelected) return fromSelected;
+    if (this.spaces.length === 1) return this.spaces[0].projectId;
+    return '';
+  }
+
+  private toggleArchivedSection(): void {
+    this.archivedExpanded = !this.archivedExpanded;
+    if (this.archivedExpanded) {
+      void this.loadArchived();
+    }
+  }
+
+  private async loadArchived(force = false): Promise<void> {
+    if (!conversationLifecycleEnabled()) return;
+    const spaceId = this.currentArchivedSpaceId();
+    const needDMs = force || !this._archivedDMsLoaded;
+    const needThreads =
+      Boolean(spaceId) && (force || !this._archivedThreadsLoadedSpaces.has(spaceId));
+    if (!needDMs && !needThreads) return;
+
+    this.archivedLoading = true;
+    this.archivedError = false;
+    try {
+      const tasks: Promise<void>[] = [];
+      if (needDMs) tasks.push(this.loadArchivedDMs());
+      if (needThreads && spaceId) tasks.push(this.loadArchivedThreadsForSpace(spaceId));
+      await Promise.all(tasks);
+    } catch {
+      this.archivedError = true;
+    } finally {
+      this.archivedLoading = false;
+    }
+  }
+
+  private async loadArchivedDMs(): Promise<void> {
+    const res = await apiFetch('/api/v1/chat/dms?archived=only');
+    if (!res.ok) throw new Error('failed to load archived DMs');
+    const body = (await res.json()) as { dms?: ChatDMListEntry[] };
+    this.archivedDMs = body.dms ?? [];
+    this._archivedDMsLoaded = true;
+  }
+
+  private async loadArchivedThreadsForSpace(projectId: string): Promise<void> {
+    const res = await apiFetch(
+      `/api/v1/chat/spaces/${encodeURIComponent(projectId)}/threads?archived=only`
+    );
+    if (!res.ok) throw new Error('failed to load archived threads');
+    const body = (await res.json()) as { threads?: ChatSpaceThread[] };
+    const next = new Map(this.archivedThreadsBySpace);
+    next.set(projectId, body.threads ?? []);
+    this.archivedThreadsBySpace = next;
+    this._archivedThreadsLoadedSpaces.add(projectId);
+  }
+
+  /** Read-only view of loaded archived DMs for parent conversation metadata lookup. */
+  getArchivedDMs(): readonly ChatDMListEntry[] {
+    return this.archivedDMs;
+  }
+
+  /** Whether archived DMs have been loaded at least once. */
+  hasLoadedArchivedDMs(): boolean {
+    return this._archivedDMsLoaded;
+  }
+
+  /** Apply a `chat.dm.lifecycle` SSE event to archived DM state (parent owns active `dms`). */
+  handleDMLifecycleEvent(ev: {
+    conversationKey: string;
+    conversationId?: string;
+    action: string;
+  }): void {
+    const key = ev.conversationKey;
+    if (!key) return;
+    if (ev.action === 'deleted') {
+      this.archivedDMs = this.archivedDMs.filter((d) => d.conversationKey !== key);
+      if (this.spaceFilter === 'starred') void this.starred.refresh();
+    } else if (ev.action === 'archived') {
+      if (this.archivedExpanded || this._archivedDMsLoaded) {
+        void this.loadArchivedDMs().catch(() => {});
+      }
+    } else if (ev.action === 'unarchived') {
+      this.archivedDMs = this.archivedDMs.filter((d) => d.conversationKey !== key);
+    }
+  }
+
+  /** Apply a `chat.topic` lifecycle SSE event (`archived`, `unarchived`, `deleted`). */
+  handleTopicLifecycleEvent(
+    projectId: string,
+    action: string,
+    topic?: Record<string, unknown>
+  ): void {
+    const topicId = (topic?.id as string) || '';
+    if (!projectId || !topicId) return;
+    if (action === 'deleted') {
+      this.removeThreadLocally(projectId, topicId);
+      if (this.spaceFilter === 'starred') void this.starred.refresh();
+    } else if (action === 'archived') {
+      this.patchThreads(projectId, (threads) => threads.filter((t) => t.id !== topicId));
+      if (this._archivedThreadsLoadedSpaces.has(projectId)) {
+        void this.loadArchivedThreadsForSpace(projectId).catch(() => {});
+      }
+    } else if (action === 'unarchived') {
+      this.markConversationUnarchived(topicId, projectId);
+      void this.reload();
+    }
+  }
+
+  /** Whether `conversationKey` is currently in the rail's archived lists. */
+  isArchivedKey(conversationKey: string): boolean {
+    if (!conversationKey) return false;
+    if (this.archivedDMs.some((d) => d.conversationKey === conversationKey)) return true;
+    for (const threads of this.archivedThreadsBySpace.values()) {
+      if (threads.some((t) => t.id === conversationKey)) return true;
+    }
+    return false;
+  }
+
+  /** Remove a conversation from archived lists after unarchive or auto-unarchive. */
+  markConversationUnarchived(conversationKey: string, projectId?: string): void {
+    if (this.archivedDMs.some((d) => d.conversationKey === conversationKey)) {
+      this.archivedDMs = this.archivedDMs.filter((d) => d.conversationKey !== conversationKey);
+    }
+    if (projectId) {
+      const archived = this.archivedThreadsBySpace.get(projectId);
+      if (archived && archived.some((t) => t.id === conversationKey)) {
+        const next = new Map(this.archivedThreadsBySpace);
+        next.set(
+          projectId,
+          archived.filter((t) => t.id !== conversationKey)
+        );
+        this.archivedThreadsBySpace = next;
+      }
+      return;
+    }
+    for (const [pid, threads] of this.archivedThreadsBySpace.entries()) {
+      if (threads.some((t) => t.id === conversationKey)) {
+        const next = new Map(this.archivedThreadsBySpace);
+        next.set(
+          pid,
+          threads.filter((t) => t.id !== conversationKey)
+        );
+        this.archivedThreadsBySpace = next;
+      }
+    }
+  }
+
+  /** Move an archived conversation back to active when a new message arrives. */
+  handleIncomingMessageAutoUnarchive(conversationKey: string): void {
+    if (!this.isArchivedKey(conversationKey)) return;
+    this.markConversationUnarchived(conversationKey);
+    void this.reload();
   }
 
   /**
@@ -4472,7 +5156,9 @@ export class ScionChatSpaceRail extends LitElement {
           ? html`<div class="loading-state"><sl-spinner></sl-spinner></div>`
           : html`
               ${this.renderToolbar()} ${this.renderPullIndicator()}
-              <div class="rail-body" @click=${this.handleRailBodyClick}>${this.renderSpaces()}</div>
+              <div class="rail-body" @click=${this.handleRailBodyClick}>
+                ${this.renderSpaces()}${this.renderArchivedSection()}
+              </div>
             `
       }
       ${this.contextMenuTarget && !this.menuAsSheet ? this.renderContextMenu() : nothing}
@@ -4940,6 +5626,7 @@ export class ScionChatSpaceRail extends LitElement {
   private renderUnreadDMs(rows: ChatRailDM[]) {
     if (rows.length === 0) return nothing;
     const unread = rows.filter((r) => r.unread).length;
+    const lifecycleOn = conversationLifecycleEnabled();
     return html`
       <div class="space-section dm-section">
         <div class="space-header dm-header">
@@ -4965,6 +5652,13 @@ export class ScionChatSpaceRail extends LitElement {
                 data-dm-key=${dm.conversationKey}
                 @click=${() => this.handleDMClick(dm)}
                 @keydown=${(e: KeyboardEvent) => this.handleDMKeydown(e, dm)}
+                @pointerdown=${lifecycleOn
+                  ? (e: PointerEvent): void =>
+                      this.longPress.pointerDown(e, (at) => this.openDMMenu(dm, at))
+                  : nothing}
+                @contextmenu=${lifecycleOn
+                  ? (e: MouseEvent) => this.handleDMContextMenu(e, dm)
+                  : nothing}
               >
                 <sl-icon
                   class="dm-icon"
@@ -4972,6 +5666,17 @@ export class ScionChatSpaceRail extends LitElement {
                 ></sl-icon>
                 <span class="thread-name ${dm.unread ? 'unread' : ''}">${dm.displayName}</span>
                 ${dm.unread ? html`<span class="unread-dot"></span>` : nothing}
+                ${lifecycleOn
+                  ? html`<button
+                      type="button"
+                      class="row-menu-btn"
+                      data-dm-menu-btn
+                      aria-label=${`Actions for ${dm.displayName}`}
+                      @click=${(e: MouseEvent) => this.openDMMenuFromButton(e, dm)}
+                    >
+                      <sl-icon name="three-dots-vertical" aria-hidden="true"></sl-icon>
+                    </button>`
+                  : nothing}
               </div>
             `
           )}
@@ -5127,10 +5832,30 @@ export class ScionChatSpaceRail extends LitElement {
     </div>`;
   }
 
+  private resolveStarredDM(row: StarredConversationRow): { dm: ChatRailDM; archived: boolean } {
+    const active = this.dms.find((d) => d.conversationKey === row.conversationKey);
+    if (active) return { dm: dmEntryToRailDM(active), archived: false };
+    const archived = this.archivedDMs.find((d) => d.conversationKey === row.conversationKey);
+    if (archived) return { dm: dmEntryToRailDM(archived, false), archived: true };
+    const peer = dmKeyPeer(row.conversationKey, this.currentUserId);
+    return {
+      dm: {
+        conversationKey: row.conversationKey,
+        peerId: peer?.id ?? '',
+        peerKind: peer?.kind === 'agent' ? 'agent' : 'user',
+        displayName: row.conversationName,
+        unread: false,
+      },
+      archived: false,
+    };
+  }
+
   private renderStarredDM(row: StarredConversationRow) {
     const selected = row.conversationKey === this.selectedKey;
     const peer = dmKeyPeer(row.conversationKey, this.currentUserId);
     const who = peer?.kind === 'agent' ? 'agent' : 'user';
+    const lifecycleOn = conversationLifecycleEnabled();
+    const resolved = lifecycleOn ? this.resolveStarredDM(row) : null;
     return html`<div
       class="thread-item dm-item ${selected ? 'selected' : ''}"
       role="button"
@@ -5141,14 +5866,194 @@ export class ScionChatSpaceRail extends LitElement {
       data-dm-key=${row.conversationKey}
       @click=${() => this.handleStarredDMClick(row)}
       @keydown=${(e: KeyboardEvent) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key !== 'Enter' && e.key !== ' ') return;
         e.preventDefault();
         this.handleStarredDMClick(row);
       }}
+      @pointerdown=${resolved
+        ? (e: PointerEvent): void =>
+            this.longPress.pointerDown(e, (at) =>
+              this.openDMMenu(resolved.dm, at, resolved.archived)
+            )
+        : nothing}
+      @contextmenu=${resolved
+        ? (e: MouseEvent) => this.handleDMContextMenu(e, resolved.dm, resolved.archived)
+        : nothing}
     >
       <sl-icon class="dm-icon" name=${peer?.kind === 'agent' ? 'robot' : 'person'}></sl-icon>
       <span class="thread-name">${row.conversationName}</span>
+      ${resolved
+        ? html`<button
+            type="button"
+            class="row-menu-btn"
+            data-dm-menu-btn
+            aria-label=${`Actions for ${row.conversationName}`}
+            @click=${(e: MouseEvent) =>
+              this.openDMMenuFromButton(e, resolved.dm, resolved.archived)}
+          >
+            <sl-icon name="three-dots-vertical" aria-hidden="true"></sl-icon>
+          </button>`
+        : nothing}
     </div>`;
+  }
+
+  /** Collapsed Archived disclosure at the bottom of the rail (hub.conversation_lifecycle). */
+  private renderArchivedSection() {
+    if (!conversationLifecycleEnabled()) return nothing;
+    const spaceId = this.currentArchivedSpaceId();
+    const archivedThreads = spaceId ? (this.archivedThreadsBySpace.get(spaceId) ?? []) : [];
+    const archivedDMList = this.archivedDMs.map((d) => dmEntryToRailDM(d, false));
+    const hasAny = archivedDMList.length > 0 || archivedThreads.length > 0;
+    return html`
+      <div class="archived-section" data-archived-section>
+        <button
+          type="button"
+          class="archived-toggle"
+          data-archived-toggle
+          aria-expanded=${this.archivedExpanded ? 'true' : 'false'}
+          @click=${() => this.toggleArchivedSection()}
+        >
+          <sl-icon
+            name="chevron-down"
+            class="chevron ${this.archivedExpanded ? '' : 'collapsed'}"
+            aria-hidden="true"
+          ></sl-icon>
+          <sl-icon name="archive" aria-hidden="true"></sl-icon>
+          <span>Archived</span>
+        </button>
+        ${this.archivedExpanded
+          ? html`
+              <div class="archived-content" data-archived-content>
+                ${this.archivedLoading
+                  ? html`<div class="threads-loading" role="status">
+                      <sl-spinner aria-hidden="true"></sl-spinner>
+                      <span class="sr-only">Loading archived conversations</span>
+                    </div>`
+                  : this.archivedError
+                    ? html`<div class="archived-error" role="alert">
+                        <span>Couldn’t load archived conversations.</span>
+                        <sl-button
+                          size="small"
+                          variant="text"
+                          @click=${() => void this.loadArchived(true)}
+                          >Retry</sl-button
+                        >
+                      </div>`
+                    : !hasAny
+                      ? html`<div class="archived-empty">No archived conversations</div>`
+                      : html`
+                          ${archivedDMList.length > 0
+                            ? html`
+                                <div class="archived-subheading">Direct messages</div>
+                                <div class="thread-list">
+                                  ${archivedDMList.map(
+                                    (dm) => html`
+                                      <div
+                                        class="thread-item dm-item archived-item ${dm.conversationKey ===
+                                        this.selectedKey
+                                          ? 'selected'
+                                          : ''}"
+                                        role="button"
+                                        tabindex="0"
+                                        aria-label=${dmRowLabel(dm)}
+                                        aria-current=${dm.conversationKey === this.selectedKey
+                                          ? 'true'
+                                          : nothing}
+                                        data-archived-dm-key=${dm.conversationKey}
+                                        data-dm-key=${dm.conversationKey}
+                                        @click=${() => this.handleDMClick(dm)}
+                                        @keydown=${(e: KeyboardEvent) =>
+                                          this.handleDMKeydown(e, dm)}
+                                        @pointerdown=${(e: PointerEvent): void =>
+                                          this.longPress.pointerDown(e, (at) =>
+                                            this.openDMMenu(dm, at, true)
+                                          )}
+                                        @contextmenu=${(e: MouseEvent) =>
+                                          this.handleDMContextMenu(e, dm, true)}
+                                      >
+                                        <sl-icon
+                                          class="dm-icon"
+                                          name=${dm.peerKind === 'agent' ? 'robot' : 'person'}
+                                        ></sl-icon>
+                                        <span class="thread-name">${dm.displayName}</span>
+                                        <button
+                                          type="button"
+                                          class="row-menu-btn"
+                                          data-dm-menu-btn
+                                          aria-label=${`Actions for ${dm.displayName}`}
+                                          @click=${(e: MouseEvent) =>
+                                            this.openDMMenuFromButton(e, dm, true)}
+                                        >
+                                          <sl-icon
+                                            name="three-dots-vertical"
+                                            aria-hidden="true"
+                                          ></sl-icon>
+                                        </button>
+                                      </div>
+                                    `
+                                  )}
+                                </div>
+                              `
+                            : nothing}
+                          ${archivedThreads.length > 0 && spaceId
+                            ? html`
+                                <div class="archived-subheading">Threads</div>
+                                <div class="thread-list">
+                                  ${archivedThreads.map(
+                                    (thread) => html`
+                                      <div
+                                        class="thread-item archived-item ${thread.id ===
+                                        this.selectedKey
+                                          ? 'selected'
+                                          : ''}"
+                                        role="button"
+                                        tabindex="0"
+                                        aria-current=${thread.id === this.selectedKey
+                                          ? 'true'
+                                          : nothing}
+                                        data-archived-thread-id=${thread.id}
+                                        @click=${() => this.handleThreadClick(thread, spaceId)}
+                                        @keydown=${(e: KeyboardEvent) => {
+                                          if (e.target !== e.currentTarget) return;
+                                          if (e.key !== 'Enter' && e.key !== ' ') return;
+                                          e.preventDefault();
+                                          this.handleThreadClick(thread, spaceId);
+                                        }}
+                                        @pointerdown=${(e: PointerEvent): void =>
+                                          this.longPress.pointerDown(e, (at) =>
+                                            this.openThreadMenu(thread, spaceId, at, true)
+                                          )}
+                                        @contextmenu=${(e: MouseEvent) =>
+                                          this.handleContextMenu(e, thread, spaceId, true)}
+                                      >
+                                        <span class="hash">#</span>
+                                        <span class="thread-name">${thread.name}</span>
+                                        <button
+                                          type="button"
+                                          class="row-menu-btn"
+                                          data-thread-menu-btn
+                                          aria-label=${`Actions for #${thread.name}`}
+                                          @click=${(e: MouseEvent) =>
+                                            this.openThreadMenuFromButton(e, thread, spaceId, true)}
+                                        >
+                                          <sl-icon
+                                            name="three-dots-vertical"
+                                            aria-hidden="true"
+                                          ></sl-icon>
+                                        </button>
+                                      </div>
+                                    `
+                                  )}
+                                </div>
+                              `
+                            : nothing}
+                        `}
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
   }
 
   /** A Starred thread row opens the conversation's starred-only center. */
@@ -5193,20 +6098,24 @@ export class ScionChatSpaceRail extends LitElement {
 
   /** Enter or Space on a focused DM row opens it, as a click does. */
   private handleDMKeydown(e: KeyboardEvent, dm: ChatRailDM): void {
+    if (e.target !== e.currentTarget) return;
     if (e.key !== 'Enter' && e.key !== ' ') return;
     e.preventDefault();
     this.handleDMClick(dm);
   }
 
   private handleDMClick(dm: ChatRailDM): void {
+    const detail: DMSelectDetail = {
+      conversationKey: dm.conversationKey,
+      peerId: dm.peerId,
+      peerKind: dm.peerKind,
+      displayName: dm.displayName,
+    };
+    if (dm.conversationId) detail.conversationId = dm.conversationId;
+    if (dm.archivedAt) detail.archivedAt = dm.archivedAt;
     this.dispatchEvent(
       new CustomEvent<DMSelectDetail>('dm-select', {
-        detail: {
-          conversationKey: dm.conversationKey,
-          peerId: dm.peerId,
-          peerKind: dm.peerKind,
-          displayName: dm.displayName,
-        },
+        detail,
         bubbles: true,
         composed: true,
       })
@@ -5640,7 +6549,41 @@ export class ScionChatSpaceRail extends LitElement {
   }
 
   /** The actions of a thread row's menu, shared by the popup and the sheet. */
-  private threadMenuActions(thread: ChatSpaceThread, projectId: string): MenuAction[] {
+  private threadMenuActions(
+    thread: ChatSpaceThread,
+    projectId: string,
+    archived = false
+  ): MenuAction[] {
+    if (archived && conversationLifecycleEnabled()) {
+      return [
+        {
+          id: 'unarchive',
+          label: 'Unarchive',
+          icon: 'arrow-counterclockwise',
+          disabled: !thread.conversationId,
+          run: () => void this.handleUnarchiveThread(thread, projectId),
+        },
+        {
+          id: 'copy-markdown',
+          label: 'Copy as Markdown',
+          icon: 'file-earmark-text',
+          run: () => void this.handleExportThread(thread),
+        },
+        {
+          id: 'download-markdown',
+          label: 'Download as Markdown',
+          icon: 'download',
+          run: () => void this.handleDownloadThread(thread),
+        },
+        {
+          id: 'delete',
+          label: 'Delete',
+          icon: 'trash',
+          destructive: true,
+          run: () => void this.handleDeleteThread(thread, projectId),
+        },
+      ];
+    }
     const actions: MenuAction[] = [
       {
         id: 'mark-read',
@@ -5744,13 +6687,83 @@ export class ScionChatSpaceRail extends LitElement {
         label: 'Rename',
         icon: 'pencil',
         run: () => this.startRename(thread),
+      }
+    );
+    if (conversationLifecycleEnabled()) {
+      const isArchived = Boolean(thread.archivedAt);
+      actions.push({
+        id: isArchived ? 'unarchive' : 'archive',
+        label: isArchived ? 'Unarchive' : 'Archive',
+        icon: isArchived ? 'arrow-counterclockwise' : 'archive',
+        disabled: !thread.conversationId,
+        run: () =>
+          void (isArchived
+            ? this.handleUnarchiveThread(thread, projectId)
+            : this.handleArchiveThread(thread, projectId)),
+      });
+    }
+    actions.push({
+      id: 'delete',
+      label: 'Delete',
+      icon: 'trash',
+      destructive: true,
+      run: () => void this.handleDeleteThread(thread, projectId),
+    });
+    return actions;
+  }
+
+  /** The actions of a DM row's menu, shared by the popup and the sheet. */
+  private dmMenuActions(dm: ChatRailDM, archived = false): MenuAction[] {
+    const actions: MenuAction[] = [];
+    if (!archived) {
+      if (dm.unread && dm.lastMessageId) {
+        actions.push({
+          id: 'mark-read',
+          label: 'Mark as read',
+          icon: 'check-circle',
+          run: () => void this.handleMarkDMRead(dm),
+        });
+      } else if (!dm.unread && dm.lastMessageId) {
+        actions.push({
+          id: 'mark-unread',
+          label: 'Mark unread',
+          icon: 'envelope',
+          run: () => void this.handleMarkDMUnread(dm),
+        });
+      }
+      actions.push({
+        id: 'archive',
+        label: 'Archive',
+        icon: 'archive',
+        run: () => void this.handleArchiveDM(dm),
+      });
+    } else {
+      actions.push({
+        id: 'unarchive',
+        label: 'Unarchive',
+        icon: 'arrow-counterclockwise',
+        run: () => void this.handleUnarchiveDM(dm),
+      });
+    }
+    actions.push(
+      {
+        id: 'copy-markdown',
+        label: 'Copy as Markdown',
+        icon: 'file-earmark-text',
+        run: () => void this.handleExportDM(dm),
+      },
+      {
+        id: 'download-markdown',
+        label: 'Download as Markdown',
+        icon: 'download',
+        run: () => void this.handleDownloadDM(dm),
       },
       {
         id: 'delete',
         label: 'Delete',
         icon: 'trash',
         destructive: true,
-        run: () => void this.handleDeleteThread(thread, projectId),
+        run: () => void this.handleDeleteDM(dm),
       }
     );
     return actions;
@@ -5796,8 +6809,15 @@ export class ScionChatSpaceRail extends LitElement {
   /** The open row menu's heading and actions, or null when none is open. */
   private openMenu(): { heading: string; actions: MenuAction[] } | null {
     if (this.contextMenuTarget) {
-      const { thread, projectId } = this.contextMenuTarget;
-      return { heading: `#${thread.name}`, actions: this.threadMenuActions(thread, projectId) };
+      if (this.contextMenuTarget.type === 'dm') {
+        const { dm, archived } = this.contextMenuTarget;
+        return { heading: dm.displayName, actions: this.dmMenuActions(dm, archived) };
+      }
+      const { thread, projectId, archived } = this.contextMenuTarget;
+      return {
+        heading: `#${thread.name}`,
+        actions: this.threadMenuActions(thread, projectId, archived),
+      };
     }
     if (this.groupContextMenuTarget) {
       const { group, projectId } = this.groupContextMenuTarget;
@@ -5808,8 +6828,16 @@ export class ScionChatSpaceRail extends LitElement {
 
   private renderContextMenu() {
     if (!this.contextMenuTarget) return nothing;
-    const { thread, projectId } = this.contextMenuTarget;
-    return renderMenu(this.threadMenuActions(thread, projectId), {
+    if (this.contextMenuTarget.type === 'dm') {
+      const { dm, archived } = this.contextMenuTarget;
+      return renderMenu(this.dmMenuActions(dm, archived), {
+        label: `Actions for ${dm.displayName}`,
+        focus: this.menuFocus,
+        close: () => this.closeRowMenus(),
+      });
+    }
+    const { thread, projectId, archived } = this.contextMenuTarget;
+    return renderMenu(this.threadMenuActions(thread, projectId, archived), {
       label: `Actions for #${thread.name}`,
       focus: this.menuFocus,
       close: () => this.closeRowMenus(),

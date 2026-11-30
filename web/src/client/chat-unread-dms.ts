@@ -31,24 +31,47 @@
 /** One entry of `GET /api/v1/chat/dms`, as far as the rail is concerned. */
 export interface ChatDMListEntry {
   conversationKey: string;
+  conversationId?: string;
   peerId: string;
   peerKind: string;
   peerName?: string;
+  peerEmail?: string;
   peerSlug?: string;
+  lastMessageId?: string;
+  lastActivityAt?: string;
+  archivedAt?: string;
   hasUnread?: boolean;
   muted?: boolean;
   /** The peer is an agent that has been deleted (soft or hard). */
   peerDeleted?: boolean;
 }
 
-/** A row of the rail's Unread DMs list. */
+/** A row of the rail's Unread DMs (or Archived DMs) list. */
 export interface ChatRailDM {
   conversationKey: string;
+  conversationId?: string;
   peerId: string;
   peerKind: 'user' | 'agent';
   displayName: string;
   /** Whether the badge counts it; false only for the kept open DM. */
   unread: boolean;
+  lastMessageId?: string;
+  archivedAt?: string;
+}
+
+/** Convert a DM list entry into a rail DM row. */
+export function dmEntryToRailDM(dm: ChatDMListEntry, unread = isBadgeUnreadDM(dm)): ChatRailDM {
+  const row: ChatRailDM = {
+    conversationKey: dm.conversationKey,
+    peerId: dm.peerId,
+    peerKind: dm.peerKind === 'agent' ? 'agent' : 'user',
+    displayName: dmPeerDisplayName(dm),
+    unread,
+  };
+  if (dm.conversationId) row.conversationId = dm.conversationId;
+  if (dm.lastMessageId) row.lastMessageId = dm.lastMessageId;
+  if (dm.archivedAt) row.archivedAt = dm.archivedAt;
+  return row;
 }
 
 /**
@@ -80,13 +103,7 @@ export function railUnreadDMs(dms: readonly ChatDMListEntry[], selectedKey = '')
   for (const dm of dms) {
     const unread = isBadgeUnreadDM(dm);
     if (!unread && (!selectedKey || dm.conversationKey !== selectedKey)) continue;
-    rows.push({
-      conversationKey: dm.conversationKey,
-      peerId: dm.peerId,
-      peerKind: dm.peerKind === 'agent' ? 'agent' : 'user',
-      displayName: dmPeerDisplayName(dm),
-      unread,
-    });
+    rows.push(dmEntryToRailDM(dm, unread));
   }
   return rows;
 }
