@@ -207,8 +207,14 @@ func serveHubProcess(t *testing.T, address string) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	if err := entc.AutoMigrate(context.Background(), client); err != nil {
-		t.Fatal(err)
+	// Restarted hub helpers reopen a database already migrated by the same
+	// test binary. Skipping redundant AutoMigrate avoids ~12s+ of Atlas schema
+	// inspection/diffing over modernc.org/sqlite under -race while still
+	// exercising SQLite WAL recovery and hub.New startup against the file.
+	if os.Getenv("SCION_TEST_HUB_SKIP_MIGRATE") != "1" {
+		if err := entc.AutoMigrate(context.Background(), client); err != nil {
+			t.Fatal(err)
+		}
 	}
 	store := entadapter.NewCompositeStore(client)
 	cfg := hub.DefaultServerConfig()
@@ -764,7 +770,9 @@ func TestColdReplicaAndRotation(t *testing.T) {
 	}
 	response.Body.Close()
 	hub2 := topology.start(t, processSpec{Name: "hub-restarted", Mode: "hub", ReplicaID: "hub-restarted", Env: map[string]string{
-		"SCION_TEST_FAKE_GOOGLE_URL": fakeGoogle.URL(), "SCION_TEST_HUB_DATABASE": databasePath,
+		"SCION_TEST_FAKE_GOOGLE_URL":  fakeGoogle.URL(),
+		"SCION_TEST_HUB_DATABASE":     databasePath,
+		"SCION_TEST_HUB_SKIP_MIGRATE": "1",
 	}})
 	coldReplica := topology.start(t, processSpec{Name: "bridge-cold", Mode: "auth-bridge", ReplicaID: "bridge-cold", Env: map[string]string{"SCION_TEST_HUB_URL": hub2.URL()}})
 	changedEmail := fetchMintedToken(t, fakeGoogle.URL(), url.Values{"email": {"renamed-ge-user@gmail.com"}})
