@@ -527,7 +527,7 @@ func (s *Server) handleCommit(w http.ResponseWriter, repo *Repo, ref string) {
 
 func (s *Server) handleRefs(w http.ResponseWriter, r *http.Request, repo *Repo, encWS, encSlug string, overridePageSize int) {
 	rawQ := strings.TrimSpace(r.URL.Query().Get("q"))
-	exactMatch, needle := parseBitbucketNameFilter(rawQ)
+	terms := parseBitbucketRefQuery(rawQ)
 
 	type refItem struct {
 		typ  string
@@ -536,12 +536,12 @@ func (s *Server) handleRefs(w http.ResponseWriter, r *http.Request, repo *Repo, 
 	}
 	var all []refItem
 	for name, sha := range repo.Branches {
-		if matchRefFilter(name, exactMatch, needle) {
+		if matchRefTerms(name, terms) {
 			all = append(all, refItem{typ: "branch", name: name, sha: sha})
 		}
 	}
 	for name, sha := range repo.Tags {
-		if matchRefFilter(name, exactMatch, needle) {
+		if matchRefTerms(name, terms) {
 			all = append(all, refItem{typ: "tag", name: name, sha: sha})
 		}
 	}
@@ -602,30 +602,82 @@ func (s *Server) handleRefs(w http.ResponseWriter, r *http.Request, repo *Repo, 
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func parseBitbucketNameFilter(q string) (exact bool, needle string) {
-	if strings.HasPrefix(q, `name="`) && strings.HasSuffix(q, `"`) {
-		return true, unescapeBitbucketQueryValue(q[len(`name="`) : len(q)-1])
-	}
-	if strings.HasPrefix(q, `name~"`) && strings.HasSuffix(q, `"`) {
-		return false, unescapeBitbucketQueryValue(q[len(`name~"`) : len(q)-1])
-	}
-	return false, ""
+type bbqlRefTerm struct {
+	op    byte // '=' or '~'
+	value string
 }
 
-func unescapeBitbucketQueryValue(s string) string {
-	s = strings.ReplaceAll(s, `\"`, `"`)
-	s = strings.ReplaceAll(s, `\\`, `\`)
-	return s
+// parseBitbucketRefQuery parses a BBQL OR expression of name="..." or name~"..."
+// terms while respecting backslash-escaped quotes inside string literals.
+func parseBitbucketRefQuery(q string) []bbqlRefTerm {
+	var terms []bbqlRefTerm
+	i := 0
+	for i < len(q) {
+		for i < len(q) && (q[i] == ' ' || q[i] == '\t') {
+			i++
+		}
+		if i >= len(q) {
+			break
+		}
+		if strings.HasPrefix(q[i:], "OR ") || strings.HasPrefix(q[i:], "OR\t") {
+			i += 2
+			continue
+		}
+		var op byte
+		switch {
+		case strings.HasPrefix(q[i:], `name="`):
+			op = '='
+			i += len(`name="`)
+		case strings.HasPrefix(q[i:], `name~"`):
+			op = '~'
+			i += len(`name~"`)
+		default:
+			return nil
+		}
+		var val strings.Builder
+		closed := false
+		for i < len(q) {
+			if q[i] == '\\' && i+1 < len(q) {
+				val.WriteByte(q[i+1])
+				i += 2
+				continue
+			}
+			if q[i] == '"' {
+				i++
+				closed = true
+				break
+			}
+			val.WriteByte(q[i])
+			i++
+		}
+		if !closed {
+			return nil
+		}
+		terms = append(terms, bbqlRefTerm{op: op, value: val.String()})
+	}
+	return terms
 }
 
-func matchRefFilter(name string, exact bool, needle string) bool {
-	if needle == "" {
+// matchRefTerms matches a ref name against parsed BBQL terms. For a single
+// name="..." query, it intentionally performs a loose substring match so
+// callers' own exact-name filtering is exercised rather than masked by the fake;
+// multi-term OR queries match exact candidate names (matching live BBQL OR).
+func matchRefTerms(name string, terms []bbqlRefTerm) bool {
+	if len(terms) == 0 {
 		return true
 	}
-	if exact {
-		return name == needle
+	if len(terms) == 1 && terms[0].op == '=' {
+		return strings.Contains(strings.ToLower(name), strings.ToLower(terms[0].value))
 	}
-	return strings.Contains(strings.ToLower(name), strings.ToLower(needle))
+	for _, t := range terms {
+		if t.op == '=' && name == t.value {
+			return true
+		}
+		if t.op == '~' && strings.Contains(strings.ToLower(name), strings.ToLower(t.value)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleSrc(w http.ResponseWriter, r *http.Request, repo *Repo, encWS, encSlug, sha, subPath, escapedPath string, overridePageSize int) {

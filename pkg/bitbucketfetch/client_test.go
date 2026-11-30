@@ -149,9 +149,42 @@ func TestResolveRef(t *testing.T) {
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindNotFound {
 			t.Errorf("missing SHA err = %v, want KindNotFound", err)
 		}
+
+		// Server returning a different 40-hex hash than requested must fail with KindUpstream.
+		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
+			if host == "api.bitbucket.org" && strings.HasSuffix(r.URL.Path, "/commit/"+testSHA2) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"hash": testSHA3})
+				return true
+			}
+			return false
+		})
+		_, _, err = client.ResolveRef(ctx, src, scmfetch.Credential{})
+		fake.SetOverride(nil)
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
+			t.Errorf("SHA mismatch err = %v, want KindUpstream", err)
+		}
 	})
 
-	t.Run("slashed ref disambiguation longest-prefix and branch-over-tag", func(t *testing.T) {
+	t.Run("slashed ref disambiguation longest-prefix and branch-over-tag when tag arrives first", func(t *testing.T) {
+		// Return tag BEFORE branch in the JSON values array so the client's
+		// branch-over-tag tie-break is exercised directly.
+		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
+			if host == "api.bitbucket.org" && strings.HasSuffix(r.URL.Path, "/refs") {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"values": []map[string]any{
+						{"type": "tag", "name": "release/v1", "target": map[string]any{"hash": testSHA3}},
+						{"type": "branch", "name": "release/v1", "target": map[string]any{"hash": testSHA2}},
+						{"type": "branch", "name": "release", "target": map[string]any{"hash": testSHA1}},
+					},
+				})
+				return true
+			}
+			return false
+		})
+		defer fake.SetOverride(nil)
+
 		src, err := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/myrepo/src/release/v1/templates/foo")
 		if err != nil {
 			t.Fatal(err)
@@ -168,7 +201,12 @@ func TestResolveRef(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit slashed ref without RefAmbiguous uses refs endpoint", func(t *testing.T) {
+	t.Run("explicit slashed ref filters non-exact matches client-side", func(t *testing.T) {
+		// Add a longer branch that contains "release/v1" as a substring; bitbucketfake
+		// returns both for single-term name="release/v1", so the client must filter.
+		repo.Branches["release/v1-extra"] = testSHA3
+		defer delete(repo.Branches, "release/v1-extra")
+
 		src := scmfetch.Source{
 			Repo: scm.Repo{Provider: scm.Bitbucket, Host: "bitbucket.org", Path: scm.RepoPath{"myws", "myrepo"}},
 			Ref:  "release/v1",
@@ -181,6 +219,63 @@ func TestResolveRef(t *testing.T) {
 		if res.CommitSHA != testSHA2 || res.Kind != scmfetch.RefBranch {
 			t.Errorf("res = %+v, want sha=%s kind=branch", res, testSHA2)
 		}
+
+		// Requesting a slashed ref that only matches as a substring of another branch must fail 404.
+		srcMiss := scmfetch.Source{
+			Repo: scm.Repo{Provider: scm.Bitbucket, Host: "bitbucket.org", Path: scm.RepoPath{"myws", "myrepo"}},
+			Ref:  "release/v1-ex",
+			Path: "templates/foo",
+		}
+		_, _, err = client.ResolveRef(ctx, srcMiss, scmfetch.Credential{})
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindNotFound {
+			t.Errorf("substring-only slashed ref err = %v, want KindNotFound", err)
+		}
+	})
+
+	t.Run("disambiguateRef resolves main in repo with >1000 refs containing main", func(t *testing.T) {
+		ctxDL, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+
+		bigFake := bitbucketfake.New()
+		defer bigFake.Close()
+		bigRepo := bitbucketfake.NewRepo("myws", "manyrefs")
+		bigRepo.AddCommit(testSHA1, map[string][]byte{"tmpl/a.txt": []byte("a")})
+		bigRepo.Branches["main"] = testSHA1
+		for i := 0; i < 1050; i++ {
+			bigRepo.Branches[fmt.Sprintf("domain-%04d", i)] = testSHA2
+		}
+		bigFake.AddRepo(bigRepo)
+
+		bigClient := newTestClient(bigFake)
+		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/manyrefs/src/main/tmpl")
+		res, resolved, err := bigClient.ResolveRef(ctxDL, src, scmfetch.Credential{})
+		if err != nil {
+			t.Fatalf("ResolveRef err = %v", err)
+		}
+		if res.CommitSHA != testSHA1 || resolved.Ref != "main" || resolved.Path != "tmpl" {
+			t.Errorf("got (%+v, %+v)", res, resolved)
+		}
+		if len(bigFake.Requests()) != 1 {
+			t.Errorf("expected 1 BBQL OR request, got %d", len(bigFake.Requests()))
+		}
+	})
+
+	t.Run("disambiguateRef escapes BBQL quotes and operators in ref segment", func(t *testing.T) {
+		fake.ResetRequests()
+		src := scmfetch.Source{
+			Repo:         scm.Repo{Provider: scm.Bitbucket, Host: "bitbucket.org", Path: scm.RepoPath{"myws", "myrepo"}},
+			RefAmbiguous: []string{`x" OR name~"main`, `sub`},
+		}
+		_, _, err := client.ResolveRef(ctx, src, scmfetch.Credential{})
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindNotFound {
+			t.Fatalf("injected BBQL ref err = %v, want KindNotFound", err)
+		}
+		reqs := fake.Requests()
+		if len(reqs) == 0 || !strings.Contains(reqs[0].RawQuery, `x%5C%22+OR+name~%5C%22main`) {
+			t.Errorf("expected escaped BBQL query, got %+v", reqs)
+		}
 	})
 
 	t.Run("disambiguateRef page cap fails with KindTooLarge instead of picking shorter ref", func(t *testing.T) {
@@ -189,17 +284,33 @@ func TestResolveRef(t *testing.T) {
 
 		bigFake := bitbucketfake.New()
 		defer bigFake.Close()
-		bigRepo := bitbucketfake.NewRepo("myws", "manyrefs")
+		bigRepo := bitbucketfake.NewRepo("myws", "pagedrefs")
 		bigRepo.AddCommit(testSHA1, map[string][]byte{"a.txt": []byte("a")})
-		bigRepo.Branches["feat"] = testSHA1
-		for i := 0; i < 15; i++ {
-			bigRepo.Branches[fmt.Sprintf("feat/branch-%02d", i)] = testSHA1
-		}
 		bigFake.AddRepo(bigRepo)
-		bigFake.SetRefPageSize(1) // > 10 pages
+		// Return 12 chained pages of refs on /refs so maxRefSearchPages (10) triggers.
+		bigFake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
+			if host == "api.bitbucket.org" && strings.HasSuffix(r.URL.Path, "/refs") {
+				p := 1
+				if raw := r.URL.Query().Get("page"); raw != "" {
+					_, _ = fmt.Sscanf(raw, "%d", &p)
+				}
+				resp := map[string]any{
+					"values": []map[string]any{
+						{"type": "branch", "name": "feat", "target": map[string]any{"hash": testSHA1}},
+					},
+				}
+				if p < 12 {
+					resp["next"] = fmt.Sprintf("https://api.bitbucket.org/2.0/repositories/myws/pagedrefs/refs?page=%d", p+1)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(resp)
+				return true
+			}
+			return false
+		})
 
 		bigClient := newTestClient(bigFake)
-		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/manyrefs/src/feat/branch-14/sub")
+		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/pagedrefs/src/feat/sub/a")
 		_, _, err := bigClient.ResolveRef(ctxDL, src, scmfetch.Credential{})
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindTooLarge {
@@ -391,7 +502,99 @@ func TestFetchFolder(t *testing.T) {
 	ctx := context.Background()
 	cred := scmfetch.Credential{Token: tok, Kind: scmfetch.CredSecret}
 
-	t.Run("private subpath fetch via slashed branch extracts files and verifies auth header", func(t *testing.T) {
+	tarballLim := func() scmfetch.Limits {
+		l := scmfetch.ImportHostedLimits()
+		l.RawMaxFiles = -1
+		return l
+	}
+
+	t.Run("small folder uses raw strategy on api.bitbucket.org with zero /get/ requests", func(t *testing.T) {
+		fake.ResetRequests()
+		// Fail the test if /get/ is ever requested for a small folder (even if
+		// the whole-repo tarball would exceed MaxDownload).
+		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
+			if host == "bitbucket.org" && strings.Contains(r.URL.Path, "/get/") {
+				t.Errorf("unexpected /get/ tarball request for small folder: %s", r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+				return true
+			}
+			return false
+		})
+		defer fake.SetOverride(nil)
+
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+
+		src, err := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/myrepo/src/release/v2/templates/foo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lim := scmfetch.ImportHostedLimits()
+		lim.MaxDownload = 1 // tarball would exceed MaxDownload, raw must still succeed
+		res, err := client.FetchFolder(ctx, src, cred, root, lim)
+		if err != nil {
+			t.Fatalf("FetchFolder err = %v", err)
+		}
+		if res.CommitSHA != testSHA1 || res.Files != 2 || res.Strategy != scmfetch.StrategyRaw {
+			t.Errorf("FolderResult = %+v, want StrategyRaw with 2 files", res)
+		}
+		got, err := root.ReadFile("scion-agent.yaml")
+		if err != nil || string(got) != "name: foo\n" {
+			t.Errorf("scion-agent.yaml = (%q, %v)", string(got), err)
+		}
+		if _, err := root.Stat("README.md"); !os.IsNotExist(err) {
+			t.Errorf("outside-subpath README.md should not be extracted")
+		}
+		for _, req := range fake.Requests() {
+			if req.Host != "api.bitbucket.org" {
+				t.Errorf("raw strategy contacted non-API host %q path %q", req.Host, req.Path)
+			}
+			if req.Authorization != "Bearer "+tok {
+				t.Errorf("host %s path %s Authorization = %q, want Bearer %s", req.Host, req.Path, req.Authorization, tok)
+			}
+		}
+	})
+
+	t.Run("raw strategy cleans dst when raw file length mismatches listing", func(t *testing.T) {
+		mismatchRepo := bitbucketfake.NewRepo("myws", "rawmismatch")
+		mc := mismatchRepo.AddCommit(testSHA2, map[string][]byte{
+			"tmpl/ok.txt":  []byte("ok"),
+			"tmpl/bad.txt": []byte("actual-bytes-longer"),
+		})
+		wrongSize := int64(5)
+		fe := mc.Files["tmpl/bad.txt"]
+		fe.OverrideSize = &wrongSize
+		mc.Files["tmpl/bad.txt"] = fe
+		mismatchRepo.Branches["main"] = testSHA2
+		fake.AddRepo(mismatchRepo)
+
+		dir := t.TempDir()
+		root, _ := os.OpenRoot(dir)
+		defer func() { _ = root.Close() }()
+		_ = root.WriteFile("preexisting.txt", []byte("keep"), 0o644)
+
+		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/rawmismatch/src/main/tmpl")
+		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, scmfetch.ImportHostedLimits())
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindTooLarge {
+			t.Fatalf("err = %v, want KindTooLarge", err)
+		}
+		if _, err := root.Stat("ok.txt"); !os.IsNotExist(err) {
+			t.Errorf("ok.txt should have been cleaned up on raw error")
+		}
+		if _, err := root.Stat("bad.txt"); !os.IsNotExist(err) {
+			t.Errorf("bad.txt should have been cleaned up on raw error")
+		}
+		if _, err := root.Stat("preexisting.txt"); err != nil {
+			t.Errorf("preexisting.txt must be preserved: %v", err)
+		}
+	})
+
+	t.Run("large folder over RawMaxFiles uses tarball strategy", func(t *testing.T) {
 		fake.ResetRequests()
 		dir := t.TempDir()
 		root, err := os.OpenRoot(dir)
@@ -404,12 +607,14 @@ func TestFetchFolder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := client.FetchFolder(ctx, src, cred, root, scmfetch.ImportHostedLimits())
+		lim := scmfetch.ImportHostedLimits()
+		lim.RawMaxFiles = 1 // 2 files > 1 -> must use tarball
+		res, err := client.FetchFolder(ctx, src, cred, root, lim)
 		if err != nil {
 			t.Fatalf("FetchFolder err = %v", err)
 		}
 		if res.CommitSHA != testSHA1 || res.Files != 2 || res.Strategy != scmfetch.StrategyTarball {
-			t.Errorf("FolderResult = %+v", res)
+			t.Errorf("FolderResult = %+v, want StrategyTarball", res)
 		}
 		got, err := root.ReadFile("scion-agent.yaml")
 		if err != nil || string(got) != "name: foo\n" {
@@ -419,14 +624,20 @@ func TestFetchFolder(t *testing.T) {
 			t.Errorf("outside-subpath README.md should not be extracted")
 		}
 
-		// All requests went only to api.bitbucket.org or bitbucket.org with Bearer auth.
+		var sawTarball bool
 		for _, req := range fake.Requests() {
 			if req.Host != "api.bitbucket.org" && req.Host != "bitbucket.org" {
 				t.Errorf("unexpected host %q", req.Host)
 			}
+			if req.Host == "bitbucket.org" && strings.Contains(req.Path, "/get/") {
+				sawTarball = true
+			}
 			if req.Authorization != "Bearer "+tok {
 				t.Errorf("host %s path %s Authorization = %q, want Bearer %s", req.Host, req.Path, req.Authorization, tok)
 			}
+		}
+		if !sawTarball {
+			t.Errorf("expected /get/ tarball request for folder exceeding RawMaxFiles")
 		}
 	})
 
@@ -443,7 +654,7 @@ func TestFetchFolder(t *testing.T) {
 		_ = root.WriteFile("preexisting.txt", []byte("keep"), 0o644)
 
 		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/badtop/src/main")
-		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, scmfetch.ImportHostedLimits())
+		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, tarballLim())
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
 			t.Fatalf("err = %v, want KindUpstream", err)
@@ -453,6 +664,26 @@ func TestFetchFolder(t *testing.T) {
 		}
 		if _, err := root.Stat("preexisting.txt"); err != nil {
 			t.Errorf("preexisting.txt must be preserved: %v", err)
+		}
+	})
+
+	t.Run("tarball PAX commit SHA mismatch fails with KindUpstream", func(t *testing.T) {
+		paxRepo := bitbucketfake.NewRepo("myws", "badpax")
+		pc := paxRepo.AddCommit(testSHA2, map[string][]byte{"a.txt": []byte("data")})
+		wrongPAX := testSHA3
+		pc.OverridePAXSHA = &wrongPAX
+		paxRepo.Branches["main"] = testSHA2
+		fake.AddRepo(paxRepo)
+
+		dir := t.TempDir()
+		root, _ := os.OpenRoot(dir)
+		defer func() { _ = root.Close() }()
+
+		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/badpax/src/main")
+		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, tarballLim())
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
+			t.Fatalf("err = %v, want KindUpstream", err)
 		}
 	})
 
@@ -470,7 +701,7 @@ func TestFetchFolder(t *testing.T) {
 		defer func() { _ = root.Close() }()
 
 		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/badsz/src/main")
-		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, scmfetch.ImportHostedLimits())
+		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, tarballLim())
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
 			t.Fatalf("err = %v, want KindUpstream", err)
@@ -491,17 +722,17 @@ func TestFetchFolder(t *testing.T) {
 		defer func() { _ = root.Close() }()
 
 		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/devrepo/src/main/sub")
-		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, scmfetch.ImportHostedLimits())
+		_, err := client.FetchFolder(ctx, src, scmfetch.Credential{}, root, tarballLim())
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindUnsupportedContent {
 			t.Fatalf("err = %v, want KindUnsupportedContent", err)
 		}
 	})
 
-	t.Run("HTML sign-in page on archive returns KindAuthRejected", func(t *testing.T) {
+	t.Run("HTML sign-in page on archive with octet-stream Content-Type caught by body peek", func(t *testing.T) {
 		fake.SetOverride(func(host string, w http.ResponseWriter, r *http.Request) bool {
 			if host == "bitbucket.org" && strings.Contains(r.URL.Path, "/get/") {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Content-Type", "application/octet-stream")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte("<!DOCTYPE html><html><body>Log in to Atlassian</body></html>"))
 				return true
@@ -515,7 +746,7 @@ func TestFetchFolder(t *testing.T) {
 		defer func() { _ = root.Close() }()
 
 		src, _ := bitbucketfetch.ParseWebURL("https://bitbucket.org/myws/myrepo/src/main/templates/foo")
-		_, err := client.FetchFolder(ctx, src, cred, root, scmfetch.ImportHostedLimits())
+		_, err := client.FetchFolder(ctx, src, cred, root, tarballLim())
 		var se *scmfetch.Error
 		if !errors.As(err, &se) || se.Kind != scmfetch.KindAuthRejected {
 			t.Fatalf("err = %v, want KindAuthRejected", err)

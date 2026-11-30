@@ -58,16 +58,30 @@ type Options struct {
 	// MaxRetries caps transient 5xx and network retries per HTTP call (0 means
 	// no retries; negative values are treated as 0).
 	MaxRetries int
+	// RawMaxFiles sets the default maximum file count for the per-file raw
+	// strategy in FetchFolder when Limits.RawMaxFiles is zero (0 defaults to
+	// scmfetch.DefaultRawMaxFiles; negative disables raw and forces tarball).
+	RawMaxFiles int
+	// RawMaxBytes sets the default maximum total bytes for the per-file raw
+	// strategy in FetchFolder when Limits.RawMaxBytes is zero (0 defaults to
+	// scmfetch.DefaultRawMaxBytes; negative disables raw and forces tarball).
+	RawMaxBytes int64
+	// RawConcurrency bounds concurrent per-file raw downloads in FetchFolder
+	// (<= 0 defaults to scmfetch.DefaultRawConcurrency).
+	RawConcurrency int
 }
 
 // Client resolves refs, lists trees, and fetches files and folders from
 // Bitbucket Cloud (api.bitbucket.org / bitbucket.org).
 type Client struct {
-	endpoint   Endpoint
-	doer       scmfetch.Doer
-	cooldown   *scmfetch.Cooldown
-	clock      func() time.Time
-	maxRetries int
+	endpoint       Endpoint
+	doer           scmfetch.Doer
+	cooldown       *scmfetch.Cooldown
+	clock          func() time.Time
+	maxRetries     int
+	rawMaxFiles    int
+	rawMaxBytes    int64
+	rawConcurrency int
 }
 
 // defaultCooldown is the package-level Bitbucket rate-limit cooldown tracker
@@ -92,11 +106,14 @@ func New(opts Options) *Client {
 		retries = 0
 	}
 	return &Client{
-		endpoint:   ep,
-		doer:       opts.Doer,
-		cooldown:   cd,
-		clock:      clk,
-		maxRetries: retries,
+		endpoint:       ep,
+		doer:           opts.Doer,
+		cooldown:       cd,
+		clock:          clk,
+		maxRetries:     retries,
+		rawMaxFiles:    opts.RawMaxFiles,
+		rawMaxBytes:    opts.RawMaxBytes,
+		rawConcurrency: opts.RawConcurrency,
 	}
 }
 
@@ -135,10 +152,11 @@ func validateSource(s scmfetch.Source) (string, error) {
 // ResolveRef resolves s to a verified 40-hex commit SHA and returns the
 // disambiguated Source (with Ref and Path finalized and RefAmbiguous cleared).
 //
-//   - Ambiguous /src/<rest>: queries 2.0/repositories/{ws}/{repo}/refs?q=name~"<first>"
-//     with bounded pages and picks the longest matching segment prefix (branch
-//     preferred over tag on tie). Fails with KindTooLarge if the page cap is hit
-//     with more pages remaining.
+//   - Ambiguous /src/<rest>: queries 2.0/repositories/{ws}/{repo}/refs with a
+//     BBQL OR of exact candidate prefix names (name="<p1>" OR name="<p1>/<p2>"
+//     ...) with bounded pages and picks the longest matching segment prefix
+//     (branch preferred over tag on tie). Fails with KindTooLarge if the page
+//     cap is hit with more pages remaining.
 //   - Empty ref: queries 2.0/repositories/{ws}/{repo} for mainbranch.name, then
 //     resolves it to a commit SHA.
 //   - Full 40-hex SHA: verified against 2.0/repositories/{ws}/{repo}/commit/{sha}.
@@ -347,80 +365,88 @@ func (c *Client) resolveExactRef(ctx context.Context, s scmfetch.Source, repoSlu
 }
 
 func (c *Client) disambiguateRef(ctx context.Context, s scmfetch.Source, repoSlug string, cred scmfetch.Credential) (refName, sha string, kind scmfetch.RefKind, pathRest []string, err error) {
-	firstSeg := s.RefAmbiguous[0]
 	baseRefsURL := c.endpoint.repoAPIURL(s.Repo) + "/refs"
 	baseParsed, parseErr := url.Parse(baseRefsURL)
 	if parseErr != nil {
 		return "", "", "", nil, &scmfetch.Error{Kind: scmfetch.KindInvalidSource, Provider: scm.Bitbucket, Repo: repoSlug, Hint: "invalid endpoint URL"}
 	}
-	q := url.Values{}
-	q.Set("q", `name~"`+escapeBitbucketQueryValue(firstSeg)+`"`)
-	q.Set("pagelen", strconv.Itoa(defaultSearchPageLen))
-	nextURL := baseRefsURL + "?" + q.Encode()
 
+	candidates := make([]string, len(s.RefAmbiguous))
+	for i := range s.RefAmbiguous {
+		candidates[i] = strings.Join(s.RefAmbiguous[:i+1], "/")
+	}
+
+	const maxTermsPerQuery = 20
 	bestSegs := 0
 	bestIsBranch := false
-	visited := make(map[string]struct{})
 
-	for page := 0; nextURL != ""; page++ {
-		if page >= maxRefSearchPages {
-			return "", "", "", nil, &scmfetch.Error{
-				Kind:     scmfetch.KindTooLarge,
-				Provider: scm.Bitbucket,
-				Repo:     repoSlug,
-				Hint:     "repository has too many matching refs to disambiguate",
-			}
+	for start := 0; start < len(candidates); start += maxTermsPerQuery {
+		end := start + maxTermsPerQuery
+		if end > len(candidates) {
+			end = len(candidates)
 		}
-		if _, dup := visited[nextURL]; dup {
-			return "", "", "", nil, &scmfetch.Error{Kind: scmfetch.KindUpstream, Provider: scm.Bitbucket, Repo: repoSlug, Hint: "pagination loop detected"}
+		terms := make([]string, 0, end-start)
+		for _, cand := range candidates[start:end] {
+			terms = append(terms, `name="`+escapeBitbucketQueryValue(cand)+`"`)
 		}
-		visited[nextURL] = struct{}{}
+		q := url.Values{}
+		q.Set("q", strings.Join(terms, " OR "))
+		q.Set("pagelen", strconv.Itoa(defaultSearchPageLen))
+		nextURL := baseRefsURL + "?" + q.Encode()
 
-		body, reqErr := c.doJSON(ctx, nextURL, repoSlug, cred, maxAPIResponseBytes)
-		if reqErr != nil {
-			return "", "", "", nil, reqErr
-		}
-		var resp bitbucketRefPage
-		if decErr := json.Unmarshal(body, &resp); decErr != nil {
-			return "", "", "", nil, &scmfetch.Error{Kind: scmfetch.KindUpstream, Provider: scm.Bitbucket, Repo: repoSlug, Hint: "invalid ref search response", Err: decErr}
-		}
-		for _, e := range resp.Values {
-			if e.Name == "" {
-				continue
+		visited := make(map[string]struct{})
+		for page := 0; nextURL != ""; page++ {
+			if page >= maxRefSearchPages {
+				return "", "", "", nil, &scmfetch.Error{
+					Kind:     scmfetch.KindTooLarge,
+					Provider: scm.Bitbucket,
+					Repo:     repoSlug,
+					Hint:     "repository has too many matching refs to disambiguate",
+				}
 			}
-			nameSegs := strings.Split(e.Name, "/")
-			if len(nameSegs) > len(s.RefAmbiguous) {
-				continue
+			if _, dup := visited[nextURL]; dup {
+				return "", "", "", nil, &scmfetch.Error{Kind: scmfetch.KindUpstream, Provider: scm.Bitbucket, Repo: repoSlug, Hint: "pagination loop detected"}
 			}
-			if !scmfetch.SegmentsMatchPrefix(s.RefAmbiguous, nameSegs) {
-				continue
+			visited[nextURL] = struct{}{}
+
+			body, reqErr := c.doJSON(ctx, nextURL, repoSlug, cred, maxAPIResponseBytes)
+			if reqErr != nil {
+				return "", "", "", nil, reqErr
 			}
-			isBranch := strings.EqualFold(e.Type, "branch")
-			if len(nameSegs) > bestSegs || (len(nameSegs) == bestSegs && isBranch && !bestIsBranch) {
-				bestSegs = len(nameSegs)
-				bestIsBranch = isBranch
-				refName = e.Name
-				sha = strings.ToLower(strings.TrimSpace(e.Target.Hash))
-				kind = refKindFromBitbucketType(e.Type, scmfetch.RefBranch)
-				pathRest = s.RefAmbiguous[len(nameSegs):]
+			var resp bitbucketRefPage
+			if decErr := json.Unmarshal(body, &resp); decErr != nil {
+				return "", "", "", nil, &scmfetch.Error{Kind: scmfetch.KindUpstream, Provider: scm.Bitbucket, Repo: repoSlug, Hint: "invalid ref search response", Err: decErr}
 			}
-		}
-		if resp.Next == "" {
-			break
-		}
-		if page+1 >= maxRefSearchPages {
-			return "", "", "", nil, &scmfetch.Error{
-				Kind:     scmfetch.KindTooLarge,
-				Provider: scm.Bitbucket,
-				Repo:     repoSlug,
-				Hint:     "repository has too many matching refs to disambiguate",
+			for _, e := range resp.Values {
+				if e.Name == "" {
+					continue
+				}
+				nameSegs := strings.Split(e.Name, "/")
+				if len(nameSegs) > len(s.RefAmbiguous) {
+					continue
+				}
+				if !scmfetch.SegmentsMatchPrefix(s.RefAmbiguous, nameSegs) {
+					continue
+				}
+				isBranch := strings.EqualFold(e.Type, "branch")
+				if len(nameSegs) > bestSegs || (len(nameSegs) == bestSegs && isBranch && !bestIsBranch) {
+					bestSegs = len(nameSegs)
+					bestIsBranch = isBranch
+					refName = e.Name
+					sha = strings.ToLower(strings.TrimSpace(e.Target.Hash))
+					kind = refKindFromBitbucketType(e.Type, scmfetch.RefBranch)
+					pathRest = s.RefAmbiguous[len(nameSegs):]
+				}
 			}
+			if resp.Next == "" {
+				break
+			}
+			validated, valErr := validateNextURL(resp.Next, baseParsed)
+			if valErr != nil {
+				return "", "", "", nil, &scmfetch.Error{Kind: scmfetch.KindUnreachable, Provider: scm.Bitbucket, Repo: repoSlug, CredKind: cred.Kind, Hint: "invalid pagination link"}
+			}
+			nextURL = validated
 		}
-		validated, valErr := validateNextURL(resp.Next, baseParsed)
-		if valErr != nil {
-			return "", "", "", nil, &scmfetch.Error{Kind: scmfetch.KindUnreachable, Provider: scm.Bitbucket, Repo: repoSlug, CredKind: cred.Kind, Hint: "invalid pagination link"}
-		}
-		nextURL = validated
 	}
 
 	if bestSegs > 0 {
@@ -678,12 +704,14 @@ func (c *Client) FetchFile(ctx context.Context, s scmfetch.Source, commitSHA str
 	return nil
 }
 
-// FetchFolder resolves s, lists its tree, downloads
-// bitbucket.org/{ws}/{repo}/get/{sha}.tar.gz, and extracts it exclusively via
-// scmfetch.ExtractTarGz into dst (*os.Root) with top-dir SHA prefix
-// verification, listing size verification, and mid-stream limits. On any
-// extraction or verification error, newly created entries in dst are removed so
-// nothing is left extracted.
+// FetchFolder resolves s, lists its tree, and materializes its files into dst
+// (*os.Root) exclusively through pkg/scmfetch. Small folders within
+// RawMaxFiles/RawMaxBytes are fetched per-file via api.bitbucket.org
+// (src/{sha}/{path}) using scmfetch.WriteRawFiles; larger folders download
+// bitbucket.org/{ws}/{repo}/get/{sha}.tar.gz and extract via
+// scmfetch.ExtractTarGz with PAX commit SHA, top-dir SHA prefix, and listing
+// size verification. On any error, newly created entries in dst are removed so
+// nothing is left behind.
 func (c *Client) FetchFolder(ctx context.Context, s scmfetch.Source, cred scmfetch.Credential, dst *os.Root, l scmfetch.Limits) (scmfetch.FolderResult, error) {
 	l = l.WithDefaults()
 	if l.Timeout > 0 {
@@ -705,6 +733,29 @@ func (c *Client) FetchFolder(ctx context.Context, s scmfetch.Source, cred scmfet
 	repoSlug, err := validateSource(resolvedSrc)
 	if err != nil {
 		return scmfetch.FolderResult{}, err
+	}
+
+	if scmfetch.ShouldUseRaw(&tree, l, c.rawMaxFiles, c.rawMaxBytes) {
+		res, err := scmfetch.WriteRawFiles(ctx, &tree, dst, scmfetch.RawWriteOptions{
+			Provider:    scm.Bitbucket,
+			Repo:        repoSlug,
+			CredKind:    cred.Kind,
+			Limits:      l,
+			Concurrency: c.rawConcurrency,
+			Fetch: func(fileCtx context.Context, f scmfetch.File, w io.Writer) error {
+				return c.FetchFile(fileCtx, resolvedSrc, resolved.CommitSHA, f, cred, w)
+			},
+		})
+		if err != nil {
+			return scmfetch.FolderResult{}, err
+		}
+		return scmfetch.FolderResult{
+			CommitSHA: resolved.CommitSHA,
+			TreeSHA:   tree.TreeSHA,
+			Files:     res.Files,
+			Bytes:     res.Bytes,
+			Strategy:  scmfetch.StrategyRaw,
+		}, nil
 	}
 
 	if l.MaxDownload <= 0 || l.MaxUnpacked <= 0 {
@@ -749,6 +800,7 @@ func (c *Client) FetchFolder(ctx context.Context, s scmfetch.Source, cred scmfet
 		Provider:              scm.Bitbucket,
 		Repo:                  repoSlug,
 		SubPath:               subPath,
+		ExpectedSHA:           resolved.CommitSHA,
 		RequireTopDirContains: resolved.CommitSHA[:topDirSHAPrefixLen],
 		Tree:                  &tree,
 		Limits:                l,
@@ -985,7 +1037,7 @@ func validateNextURL(raw string, expectedBase *url.URL) (string, error) {
 	if !strings.EqualFold(u.Host, expectedBase.Host) {
 		return "", errors.New("host mismatch in next link")
 	}
-	if u.EscapedPath() != expectedBase.EscapedPath() {
+	if u.Path != expectedBase.Path {
 		return "", errors.New("path mismatch in next link")
 	}
 	return u.String(), nil

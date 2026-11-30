@@ -54,6 +54,16 @@ func TestValidateNextURL(t *testing.T) {
 		t.Fatalf("validateNextURL(valid) = (%q, %v), want (%q, nil)", got, err, valid)
 	}
 
+	// Subfolder with characters like '(', ')', '!' encoded in expectedBase but raw in server next link.
+	specialBase, err := url.Parse("https://api.bitbucket.org/2.0/repositories/myws/myrepo/src/53b64fde053dfd7df41aa4c2ed8e5a57bfbe4158/a%28b%29%21c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	specialNext := "https://api.bitbucket.org/2.0/repositories/myws/myrepo/src/53b64fde053dfd7df41aa4c2ed8e5a57bfbe4158/a(b)!c?max_depth=100&page=2"
+	if got, err := validateNextURL(specialNext, specialBase); err != nil || got != specialNext {
+		t.Fatalf("validateNextURL(specialNext) = (%q, %v), want (%q, nil)", got, err, specialNext)
+	}
+
 	for _, bad := range []string{
 		"https://evil.example/2.0/repositories/myws/myrepo/src/53b64fde053dfd7df41aa4c2ed8e5a57bfbe4158/?page=2",
 		"http://api.bitbucket.org/2.0/repositories/myws/myrepo/src/53b64fde053dfd7df41aa4c2ed8e5a57bfbe4158/?page=2",
@@ -62,6 +72,24 @@ func TestValidateNextURL(t *testing.T) {
 	} {
 		if _, err := validateNextURL(bad, expectedBase); err == nil {
 			t.Errorf("validateNextURL(%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestEscapeBitbucketQueryValue(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`main`, `main`},
+		{`a"b`, `a\"b`},
+		{`a\b`, `a\\b`},
+		{`x" OR name~"a`, `x\" OR name~\"a`},
+		{`path\"quote`, `path\\\"quote`},
+	}
+	for _, tc := range cases {
+		if got := escapeBitbucketQueryValue(tc.in); got != tc.want {
+			t.Errorf("escapeBitbucketQueryValue(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
