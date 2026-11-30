@@ -59,7 +59,7 @@ func newFakeSettingsHub(t *testing.T) (*fakeSettingsHub, hubclient.AdminSettings
 	t.Helper()
 	f := &fakeSettingsHub{
 		experiments: `{"revision":4,"malformed":false,"experiments":[{"name":"alpha","stage":"beta","default":false,"override":null,"enabled":false},{"name":"beta","stage":"alpha","default":true,"override":false,"enabled":false,"review_overdue":true}],"unknown_overrides":{"gone":true}}`,
-		defaults:    `{"default_scratchpad":true}`,
+		defaults:    `{"default_scratchpad":true,"revision":3}`,
 	}
 	schema, err := json.Marshal(map[string]interface{}{"sections": testSettingsSchema()})
 	require.NoError(t, err)
@@ -101,7 +101,7 @@ func newFakeSettingsHub(t *testing.T) (*fakeSettingsHub, hubclient.AdminSettings
 		case "/api/v1/admin/experiments":
 			_, _ = io.WriteString(w, f.experiments)
 		case "/api/v1/admin/project-defaults":
-			_, _ = io.WriteString(w, `{"default_scratchpad":false}`)
+			_, _ = io.WriteString(w, `{"default_scratchpad":false,"revision":4}`)
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -404,7 +404,46 @@ func TestProjectDefaults_SetAndUnset(t *testing.T) {
 		[]settingsChange{{Key: "default_scrachpad", Value: false}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "known: default_scratchpad")
+	assert.NotContains(t, err.Error(), "revision")
 	assert.Len(t, f.writes, 2)
+}
+
+func TestProjectDefaults_ExcludesRevisionAndSendsExpectedRevision(t *testing.T) {
+	withTextOutput(t)
+	f, svc := newFakeSettingsHub(t)
+	var out, errw bytes.Buffer
+
+	// get (all) must not list the response metadata key "revision".
+	require.NoError(t, runProjectDefaultsGet(context.Background(), svc, &out, &errw, ""))
+	assert.Contains(t, out.String(), "default_scratchpad: true")
+	assert.NotContains(t, out.String(), "revision")
+
+	// get revision must be rejected as not a project default.
+	out.Reset()
+	err := runProjectDefaultsGet(context.Background(), svc, &out, &errw, "revision")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not a project default")
+	assert.Contains(t, err.Error(), "(known: default_scratchpad)")
+
+	// set revision=1 must fail as not a project default without calling PUT.
+	out.Reset()
+	err = runProjectDefaultsWrite(context.Background(), svc, &out, &errw,
+		[]settingsChange{{Key: "revision", Value: 1}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not a project default")
+	assert.Contains(t, err.Error(), "(known: default_scratchpad)")
+	assert.Empty(t, f.writes)
+
+	// set default_scratchpad=false sends expected_revision from GET and
+	// strips revision from the printed response.
+	out.Reset()
+	require.NoError(t, runProjectDefaultsWrite(context.Background(), svc, &out, &errw,
+		[]settingsChange{{Key: "default_scratchpad", Value: false}}))
+	require.Len(t, f.writes, 1)
+	assert.JSONEq(t, `false`, string(f.writes[0].Body["default_scratchpad"]))
+	assert.JSONEq(t, `3`, string(f.writes[0].Body["expected_revision"]))
+	assert.Contains(t, out.String(), "default_scratchpad: false")
+	assert.NotContains(t, out.String(), "revision")
 }
 
 func TestProjectDefaults_ConflictIsReported(t *testing.T) {
