@@ -66,10 +66,11 @@ func govTestSetup(t *testing.T) (*GovernanceService, *PreviewService, *AuthzServ
 	authz := srv.authzService
 	logger := slog.Default()
 	key := []byte("test-governance-hmac-key-32byte!")
-	ps := NewPreviewServiceWithKey(s, authz, logger, key)
-	ps.nowFunc = func() time.Time { return time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC) }
-	gs := NewGovernanceService(s, ps, authz, logger)
-	gs.nowFunc = ps.nowFunc
+	perms := newAccessConstraintPermissionSource(authz)
+	ps := NewPreviewServiceWithKey(s, perms, logger, key)
+	ps.SetNowFunc(func() time.Time { return time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC) })
+	gs := NewGovernanceService(s, ps, perms, logger)
+	gs.SetNowFunc(ps.NowFunc())
 	return gs, ps, authz, s
 }
 
@@ -125,8 +126,8 @@ func previewTestSetup(t *testing.T) (*PreviewService, *AuthzService, store.Store
 	authz := srv.authzService
 	logger := slog.Default()
 	key := []byte("test-preview-hmac-key-32-bytes!!")
-	ps := NewPreviewServiceWithKey(s, authz, logger, key)
-	ps.nowFunc = func() time.Time { return time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC) }
+	ps := NewPreviewServiceWithKey(s, newAccessConstraintPermissionSource(authz), logger, key)
+	ps.SetNowFunc(func() time.Time { return time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC) })
 	return ps, authz, s
 }
 

@@ -1070,9 +1070,9 @@ func TestPreview_TokenExpiryRejected(t *testing.T) {
 	require.NoError(t, err)
 
 	// Advance time past expiry.
-	ps.nowFunc = func() time.Time {
+	ps.SetNowFunc(func() time.Time {
 		return time.Date(2026, 8, 15, 12, 10, 0, 0, time.UTC) // 10 min later
-	}
+	})
 
 	err = ps.ValidateToken(ctx, result.PreviewToken, actor, "create", "", draft, 0)
 	require.Error(t, err)
@@ -2409,9 +2409,9 @@ func TestPreview_TokenValidFor5Minutes(t *testing.T) {
 		"token should expire 5 minutes after generation")
 
 	// Token should still be valid at 4 minutes 59 seconds.
-	ps.nowFunc = func() time.Time {
+	ps.SetNowFunc(func() time.Time {
 		return result.GeneratedAt.Add(4*time.Minute + 59*time.Second)
-	}
+	})
 	err = ps.ValidateToken(ctx, result.PreviewToken, actor, "create", "", draft, 0)
 	require.NoError(t, err, "token should still be valid at 4m59s")
 }
@@ -2589,7 +2589,7 @@ func TestPreview_LockoutDegradedBlocksCommit(t *testing.T) {
 			ScopeType:          store.RoleScopeProject,
 			ScopeID:            projID,
 			MaximumPermissions: []string{"agent.read"},
-		}), ps.nowFunc())
+		}), ps.Now())
 
 		// With valid data, lockout should be deterministic (not nil).
 		require.NotNil(t, lockout.Safe,

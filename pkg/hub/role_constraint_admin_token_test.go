@@ -792,7 +792,7 @@ func TestConstraintAdminToken_RequiresConstraintAdminSelector(t *testing.T) {
 	code, adminOnlyToken := rcaPreview(t, srv, adminOnly, createPreview)
 	require.Equal(t, http.StatusOK, code, "preview with access_constraint:admin")
 	jobID := tid("rca-ca-job")
-	srv.previewService.asyncJobs.Store(jobID, &PreviewJob{JobID: jobID, Status: JobStatusSucceeded, Operation: "create", Result: &PreviewResult{}})
+	srv.previewService.StoreAsyncJob(jobID, &PreviewJob{JobID: jobID, Status: JobStatusSucceeded, Operation: "create", Result: &PreviewResult{}})
 	for _, path := range []string{"/api/v1/admin/access-constraint-previews/" + jobID, "/api/v1/admin/access-constraint-previews/" + jobID + "/result"} {
 		rec := doRequestWithUAT(t, srv, readOnly, http.MethodGet, path, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code, "GET %s without access_constraint:admin: %s", path, rec.Body.String())
@@ -874,7 +874,7 @@ func TestConstraintRelaxToken_SessionOnly(t *testing.T) {
 
 	// Time window: the constraint is inactive outside its window, so an
 	// update whose window does not cover the stored one is session only.
-	base := srv.governanceService.nowFunc().UTC().Truncate(time.Second)
+	base := srv.governanceService.Now().UTC().Truncate(time.Second)
 	at := func(d time.Duration) *time.Time {
 		v := base.Add(d)
 		return &v
@@ -946,7 +946,7 @@ func TestConstraintWindowToken_NeedsRelaxationAuthority(t *testing.T) {
 	without := mtMint(t, srv, sa.ID, hubBoundary(), "access_constraint:admin", "access_constraint:read")
 	with := mtMint(t, srv, sa.ID, hubBoundary(), "access_constraint:admin", "access_constraint:read", "agent:read")
 
-	base := srv.governanceService.nowFunc().UTC().Truncate(time.Second)
+	base := srv.governanceService.Now().UTC().Truncate(time.Second)
 	at := func(d time.Duration) *time.Time {
 		v := base.Add(d)
 		return &v

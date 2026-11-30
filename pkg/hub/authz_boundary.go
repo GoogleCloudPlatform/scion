@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -469,12 +470,7 @@ func requireLocalUserPrincipal(principal PrincipalContext) error {
 // candidateActivationBounds, so pkg/hub has one activation rule. A nil
 // binding is never active.
 func bindingActivationOK(b *store.RoleBinding, now time.Time) bool {
-	if b == nil {
-		return false
-	}
-	cb := &CandidateBinding{BindingID: b.ID}
-	cb.NotBefore, cb.ExpiresAt = candidateActivationBounds(b)
-	return evaluateActivation(cb, now).Active
+	return authzkernel.BindingActivationOK(b, now)
 }
 
 // principalClosure resolves the direct principal plus its effective groups

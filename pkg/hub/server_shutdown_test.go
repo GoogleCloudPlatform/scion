@@ -63,7 +63,7 @@ func TestServer_Shutdown_WithoutStart_ClosesPreviewService(t *testing.T) {
 	// Server that never started an HTTP listener, this will still be open
 	// and the receive will fall through to default.
 	select {
-	case <-srv.previewService.stopCleanup:
+	case <-srv.previewService.StopCleanupChan():
 	default:
 		t.Fatal("Shutdown() did not close previewService (cleanupNonces goroutine still running)")
 	}
@@ -97,7 +97,7 @@ func TestServer_ShutdownTwice_NoPanic(t *testing.T) {
 	// behavior. Before the fix, a started server's Shutdown() never closed
 	// previewService.
 	select {
-	case <-srv.previewService.stopCleanup:
+	case <-srv.previewService.StopCleanupChan():
 	default:
 		t.Fatal("Shutdown() did not close previewService (cleanupNonces goroutine still running)")
 	}
@@ -129,7 +129,7 @@ func TestServer_ShutdownThenCleanupResources_NoPanic(t *testing.T) {
 	// previewService among other things). Before the fix, a started
 	// server's Shutdown() never closed previewService.
 	select {
-	case <-srv.previewService.stopCleanup:
+	case <-srv.previewService.StopCleanupChan():
 	default:
 		t.Fatal("Shutdown() did not close previewService (cleanupNonces goroutine still running)")
 	}

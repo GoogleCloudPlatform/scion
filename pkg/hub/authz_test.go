@@ -1404,7 +1404,7 @@ func TestResolveAdminUsers_GetGroupMembersFailure_FailsClosed(t *testing.T) {
 	errStore := newErrorInjectingStore(realStore, errorInjectingStoreOpts{
 		getGroupMembersErr: injectedErr,
 	})
-	preview := &PreviewService{store: errStore}
+	preview := NewPreviewServiceWithKey(errStore, nil, nil, nil)
 
 	_, err = preview.resolveAdminUsers(ctx, time.Now(), ScopeTypeSystem, "")
 
@@ -1446,7 +1446,7 @@ func TestResolveAdminUsers_GetEffectiveGroupsFailure_FailsClosed(t *testing.T) {
 	errStore := newErrorInjectingStore(realStore, errorInjectingStoreOpts{
 		getEffectiveGroupsErr: injectedErr,
 	})
-	preview := &PreviewService{store: errStore}
+	preview := NewPreviewServiceWithKey(errStore, nil, nil, nil)
 
 	_, err = preview.resolveAdminUsers(ctx, time.Now(), ScopeTypeSystem, "")
 

@@ -1553,7 +1553,7 @@ func TestTestAdmin_NotAConstraintAdminForRemovalLockout(t *testing.T) {
 	require.NoError(t, err)
 	var ids []string
 	for _, a := range admins {
-		ids = append(ids, a.userID)
+		ids = append(ids, a.UserID())
 	}
 	assert.Contains(t, ids, human.ID, "control: the human hub-admin counts")
 	assert.NotContains(t, ids, adminID, "the admin-kind identity never counts as a constraint admin")

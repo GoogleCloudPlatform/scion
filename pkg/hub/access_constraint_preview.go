@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -63,7 +64,7 @@ const (
 // single-use preview tokens that must be presented at commit time.
 type PreviewService struct {
 	store  store.Store
-	authz  *AuthzService
+	perms  PermissionSource
 	logger *slog.Logger
 
 	// hmacKey is the server-side secret for signing preview tokens.
@@ -92,8 +93,18 @@ type adminUserInfo struct {
 	groupIDs []string
 }
 
+// UserID returns the user ID of the constraint admin.
+func (a adminUserInfo) UserID() string {
+	return a.userID
+}
+
+// NewAdminUserInfo constructs an adminUserInfo (used by tests).
+func NewAdminUserInfo(userID string, groupIDs ...string) adminUserInfo {
+	return adminUserInfo{userID: userID, groupIDs: groupIDs}
+}
+
 // NewPreviewService creates a new PreviewService.
-func NewPreviewService(s store.Store, authz *AuthzService, logger *slog.Logger) *PreviewService {
+func NewPreviewService(s store.Store, perms PermissionSource, logger *slog.Logger) *PreviewService {
 	// Generate a random HMAC key.
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
@@ -101,7 +112,7 @@ func NewPreviewService(s store.Store, authz *AuthzService, logger *slog.Logger) 
 	}
 	ps := &PreviewService{
 		store:       s,
-		authz:       authz,
+		perms:       perms,
 		logger:      logger,
 		hmacKey:     key,
 		nowFunc:     time.Now,
@@ -114,14 +125,56 @@ func NewPreviewService(s store.Store, authz *AuthzService, logger *slog.Logger) 
 
 // NewPreviewServiceWithKey creates a PreviewService with a specific HMAC key.
 // Used for testing.
-func NewPreviewServiceWithKey(s store.Store, authz *AuthzService, logger *slog.Logger, key []byte) *PreviewService {
+func NewPreviewServiceWithKey(s store.Store, perms PermissionSource, logger *slog.Logger, key []byte) *PreviewService {
 	return &PreviewService{
 		store:   s,
-		authz:   authz,
+		perms:   perms,
 		logger:  logger,
 		hmacKey: key,
 		nowFunc: time.Now,
 	}
+}
+
+// SetNowFunc overrides the clock function used by PreviewService.
+func (ps *PreviewService) SetNowFunc(fn func() time.Time) {
+	ps.nowFunc = fn
+}
+
+// NowFunc returns the clock function used by PreviewService.
+func (ps *PreviewService) NowFunc() func() time.Time {
+	return ps.nowFunc
+}
+
+// Now returns the current time from the service's clock.
+func (ps *PreviewService) Now() time.Time {
+	return ps.nowFunc()
+}
+
+// StopCleanupChan returns the channel closed when the nonce cleanup goroutine
+// is signalled to stop.
+func (ps *PreviewService) StopCleanupChan() <-chan struct{} {
+	return ps.stopCleanup
+}
+
+// StoreAsyncJob stores an async preview job entry by ID (used by tests).
+func (ps *PreviewService) StoreAsyncJob(jobID string, job *PreviewJob) {
+	ps.asyncJobs.Store(jobID, job)
+}
+
+// GetBasePermissionsForPrincipal computes base permissions for an explicit
+// principal and group closure (used by governance tests).
+func (ps *PreviewService) GetBasePermissionsForPrincipal(
+	ctx context.Context,
+	principalType, principalID string,
+	groupIDs []string,
+	scopeType, scopeID string,
+	now time.Time,
+) ([]string, error) {
+	return ps.getBasePermissions(ctx, resolvedPrincipal{
+		principalType: principalType,
+		principalID:   principalID,
+		groupIDs:      groupIDs,
+	}, scopeType, scopeID, now)
 }
 
 // ---------------------------------------------------------------------------
@@ -806,7 +859,7 @@ func (ps *PreviewService) computePrincipalImpact(
 	}
 
 	// Get current effective permissions (with all existing constraints applied).
-	currentPerms, err := ps.authz.getEffectivePermissions(
+	currentPerms, err := ps.perms.GetEffectivePermissions(
 		ctx, principal.principalType, principal.principalID,
 		scopeType, scopeID,
 	)
@@ -884,7 +937,7 @@ func (ps *PreviewService) computeProposedPermissions(
 	}
 
 	// Load all constraints.
-	allStoreConstraints, err := ps.authz.loadAllAccessConstraints(ctx)
+	allStoreConstraints, err := ps.perms.LoadAllAccessConstraints(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load constraints: %w", err)
 	}
@@ -966,7 +1019,7 @@ func (ps *PreviewService) getBasePermissions(
 	if err != nil {
 		return nil, err
 	}
-	bindings, err = clampTestIdentityBindings(ctx, ps.store, ps.authz, principals, bindings)
+	bindings, err = ps.perms.ClampTestIdentityBindings(ctx, ps.store, principals, bindings)
 	if err != nil {
 		return nil, err
 	}
@@ -983,7 +1036,7 @@ func (ps *PreviewService) getBasePermissions(
 		}
 		// Check activation.
 		cb := &CandidateBinding{BindingID: b.ID}
-		cb.NotBefore, cb.ExpiresAt = candidateActivationBounds(b)
+		cb.NotBefore, cb.ExpiresAt = authzkernel.CandidateActivationBounds(b)
 		activation := evaluateActivation(cb, now)
 		if !activation.Active {
 			continue
@@ -1434,7 +1487,7 @@ func resolveConstraintAdmins(ctx context.Context, st store.Store, now time.Time,
 	// user-read error fails the resolution, which callers treat as
 	// undetermined (refused).
 	skipUser := func(userID string) (bool, error) {
-		u, found, err := lookupUserForKind(ctx, st, userID)
+		u, found, err := lookupUserForKindConstraint(ctx, st, userID)
 		if err != nil {
 			return false, err
 		}
@@ -1503,7 +1556,7 @@ func resolveConstraintAdmins(ctx context.Context, st store.Store, now time.Time,
 			continue
 		}
 
-		if !isBindingActive(b, now) {
+		if !authzkernel.BindingActivationOK(b, now) {
 			var ids []string
 			switch b.PrincipalType {
 			case "user":

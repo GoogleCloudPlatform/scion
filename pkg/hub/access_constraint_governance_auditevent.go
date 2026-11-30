@@ -53,7 +53,7 @@ func (gs *GovernanceService) createAccessConstraintWithAudit(
 		if err != nil {
 			return err
 		}
-		candidate, err := buildAccessConstraintCreateEvent(ctx, req, created, classification)
+		candidate, err := buildAccessConstraintCreateEvent(ctx, req, created, classification, gs.auditCredential)
 		if err != nil {
 			return fmt.Errorf("build audit event: %w", err)
 		}
@@ -116,7 +116,7 @@ func (gs *GovernanceService) updateAccessConstraintWithAudit(
 			Classification: classification,
 			PreviewID:      req.PreviewID,
 			DraftHash:      req.DraftHash,
-		})
+		}, gs.auditCredential)
 		if err != nil {
 			return fmt.Errorf("build audit event: %w", err)
 		}
@@ -158,8 +158,8 @@ type accessConstraintHistoryEventInput struct {
 // buildAccessConstraintHistoryEvent builds the validated history-only event
 // whose row accessConstraintHistoryFromEvent maps. Correlation comes from the
 // audit operation on ctx (auditevent.OperationFromContext).
-func buildAccessConstraintHistoryEvent(ctx context.Context, input accessConstraintHistoryEventInput) (auditevent.EnvelopeV1, error) {
-	identity, err := accessConstraintAuditIdentities(ctx, input.Actor, input.Constraint)
+func buildAccessConstraintHistoryEvent(ctx context.Context, input accessConstraintHistoryEventInput, auditCred AuditCredentialFunc) (auditevent.EnvelopeV1, error) {
+	identity, err := accessConstraintAuditIdentities(ctx, input.Actor, input.Constraint, auditCred)
 	if err != nil {
 		return auditevent.EnvelopeV1{}, err
 	}
@@ -188,8 +188,9 @@ func buildAccessConstraintDeleteEvent(
 	req CommitRequest,
 	deleted *store.AccessConstraint,
 	classification string,
+	auditCred AuditCredentialFunc,
 ) (auditevent.EnvelopeV1, error) {
-	identity, err := accessConstraintAuditIdentities(ctx, req.Actor, deleted)
+	identity, err := accessConstraintAuditIdentities(ctx, req.Actor, deleted, auditCred)
 	if err != nil {
 		return auditevent.EnvelopeV1{}, err
 	}
@@ -217,7 +218,7 @@ type accessConstraintAuditIdentitySet struct {
 	projectID  string
 }
 
-func accessConstraintAuditIdentities(ctx context.Context, actor PrincipalContext, constraint *store.AccessConstraint) (accessConstraintAuditIdentitySet, error) {
+func accessConstraintAuditIdentities(ctx context.Context, actor PrincipalContext, constraint *store.AccessConstraint, auditCred AuditCredentialFunc) (accessConstraintAuditIdentitySet, error) {
 	scope, projectID, err := accessConstraintAuditScope(constraint)
 	if err != nil {
 		return accessConstraintAuditIdentitySet{}, err
@@ -226,7 +227,10 @@ func accessConstraintAuditIdentities(ctx context.Context, actor PrincipalContext
 	if err != nil {
 		return accessConstraintAuditIdentitySet{}, err
 	}
-	credential, err := accessConstraintAuditCredential(ctx)
+	if auditCred == nil {
+		auditCred = defaultAuditCredential
+	}
+	credential, err := auditCred(ctx)
 	if err != nil {
 		return accessConstraintAuditIdentitySet{}, err
 	}
@@ -249,6 +253,7 @@ func buildAccessConstraintCreateEvent(
 	req CommitRequest,
 	created *store.AccessConstraint,
 	classification string,
+	auditCred AuditCredentialFunc,
 ) (auditevent.EnvelopeV1, error) {
 	scope, projectID, err := accessConstraintAuditScope(created)
 	if err != nil {
@@ -258,7 +263,10 @@ func buildAccessConstraintCreateEvent(
 	if err != nil {
 		return auditevent.EnvelopeV1{}, err
 	}
-	credential, err := accessConstraintAuditCredential(ctx)
+	if auditCred == nil {
+		auditCred = defaultAuditCredential
+	}
+	credential, err := auditCred(ctx)
 	if err != nil {
 		return auditevent.EnvelopeV1{}, err
 	}
@@ -324,30 +332,6 @@ func accessConstraintAuditIdentity(kind PrincipalKind, id string) (auditevent.Id
 		return auditevent.IdentityRef{}, fmt.Errorf("unsupported principal kind %q", kind)
 	}
 	return auditevent.IdentityRef{Kind: auditKind, ID: id}, nil
-}
-
-func accessConstraintAuditCredential(ctx context.Context) (*auditevent.CredentialRef, error) {
-	credential := GetCredentialContextFromContext(ctx)
-	if credential.Kind == "" {
-		return nil, nil
-	}
-	input := auditevent.CredentialRefInput{Kind: auditevent.CredentialKind(credential.Kind), ID: credential.ID}
-	if decoration, ok := CredentialDecorationFromContext(ctx); ok {
-		input.Name = decoration.TokenName
-		input.BoundaryKind = auditevent.CredentialBoundaryKind(decoration.Boundary.Kind)
-		input.BoundaryProjectID = decoration.Boundary.ProjectID
-		input.Labels = decoration.Labels
-	}
-	principalID := ""
-	if identity := GetIdentityFromContext(ctx); !isNilIdentity(identity) {
-		principalID = identity.ID()
-	}
-	input.SessionMode = viewAsMemberSessionModeFor(ctx, principalID)
-	ref, err := auditevent.NewCredentialRef(input)
-	if err != nil {
-		return nil, err
-	}
-	return &ref, nil
 }
 
 func accessConstraintHistoryFromEvent(event auditevent.EnvelopeV1) (*store.AccessConstraintHistory, error) {

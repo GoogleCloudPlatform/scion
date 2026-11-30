@@ -52,6 +52,21 @@ type RecoveryService struct {
 
 	// nowFunc is injectable for testing. Defaults to time.Now.
 	nowFunc func() time.Time
+
+	// auditCredential extracts audit credential metadata from ctx. When nil,
+	// defaultAuditCredential is used.
+	auditCredential AuditCredentialFunc
+}
+
+// SetAuditCredentialFunc configures the audit credential extractor used when
+// recording recovery history events.
+func (rs *RecoveryService) SetAuditCredentialFunc(fn AuditCredentialFunc) {
+	rs.auditCredential = fn
+}
+
+// RecoveryLock returns the service's recovery lock (used by tests).
+func (rs *RecoveryService) RecoveryLock() *RecoveryLock {
+	return rs.recoveryLock
 }
 
 // NewRecoveryService creates a new RecoveryService.
@@ -183,7 +198,7 @@ func (rs *RecoveryService) DisableAll(ctx context.Context, actor PrincipalContex
 			if err != nil {
 				return fmt.Errorf("reload constraint: %w", err)
 			}
-			auditID, err = appendRecoveryHistory(ctx, tx, auditevent.AccessBoundaryRecoveryDisable, actor, before, after, ClassificationRelax)
+			auditID, err = appendRecoveryHistory(ctx, tx, auditevent.AccessBoundaryRecoveryDisable, actor, before, after, ClassificationRelax, rs.auditCredential)
 			return err
 		})
 		if errors.Is(err, errRecoveryAlreadyInState) {
@@ -316,7 +331,7 @@ func (rs *RecoveryService) RecoverAll(ctx context.Context, actor PrincipalContex
 			if err != nil {
 				return fmt.Errorf("re-enable constraint: %w", err)
 			}
-			auditID, err = appendRecoveryHistory(ctx, tx, auditevent.AccessBoundaryRecoveryEnable, actor, before, after, ClassificationTighten)
+			auditID, err = appendRecoveryHistory(ctx, tx, auditevent.AccessBoundaryRecoveryEnable, actor, before, after, ClassificationTighten, rs.auditCredential)
 			return err
 		})
 		if errors.Is(err, errRecoveryAlreadyInState) {
@@ -367,6 +382,7 @@ func appendRecoveryHistory(
 	actor PrincipalContext,
 	before, after *store.AccessConstraint,
 	classification string,
+	auditCred AuditCredentialFunc,
 ) (string, error) {
 	beforeRevision := before.Revision
 	afterRevision := after.Revision
@@ -377,7 +393,7 @@ func appendRecoveryHistory(
 		BeforeRevision: &beforeRevision,
 		AfterRevision:  &afterRevision,
 		Classification: classification,
-	})
+	}, auditCred)
 	if err != nil {
 		return "", fmt.Errorf("build audit event: %w", err)
 	}

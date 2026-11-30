@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -42,7 +43,7 @@ import (
 type GovernanceService struct {
 	store     store.Store
 	preview   *PreviewService
-	authz     *AuthzService
+	perms     PermissionSource
 	logger    *slog.Logger
 	auditSink auditevent.Sink
 
@@ -66,7 +67,7 @@ type GovernanceService struct {
 }
 
 // NewGovernanceService creates a new GovernanceService.
-func NewGovernanceService(s store.Store, preview *PreviewService, authz *AuthzService, logger *slog.Logger) *GovernanceService {
+func NewGovernanceService(s store.Store, preview *PreviewService, perms PermissionSource, logger *slog.Logger) *GovernanceService {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -77,11 +78,69 @@ func NewGovernanceService(s store.Store, preview *PreviewService, authz *AuthzSe
 	return &GovernanceService{
 		store:     s,
 		preview:   preview,
-		authz:     authz,
+		perms:     perms,
 		logger:    logger,
 		auditSink: auditSink,
 		nowFunc:   time.Now,
 	}
+}
+
+// SetDeleteAuditSink configures the structured-log sink for committed deletes.
+func (gs *GovernanceService) SetDeleteAuditSink(sink auditevent.Sink) {
+	gs.deleteAuditSink = sink
+}
+
+// DeleteAuditSink returns the configured delete audit sink.
+func (gs *GovernanceService) DeleteAuditSink() auditevent.Sink {
+	return gs.deleteAuditSink
+}
+
+// SetAuditSink configures the synchronous structured-log sink for creates (and
+// fallback for deletes).
+func (gs *GovernanceService) SetAuditSink(sink auditevent.Sink) {
+	gs.auditSink = sink
+}
+
+// AuditSink returns the configured audit sink.
+func (gs *GovernanceService) AuditSink() auditevent.Sink {
+	return gs.auditSink
+}
+
+// SetEventBus configures the invalidation event bus.
+func (gs *GovernanceService) SetEventBus(bus *InvalidationEventBus) {
+	gs.eventBus = bus
+}
+
+// SetLogger overrides the logger used by GovernanceService.
+func (gs *GovernanceService) SetLogger(logger *slog.Logger) {
+	gs.logger = logger
+}
+
+// Logger returns the logger used by GovernanceService.
+func (gs *GovernanceService) Logger() *slog.Logger {
+	return gs.logger
+}
+
+// SetNowFunc overrides the clock function used by GovernanceService.
+func (gs *GovernanceService) SetNowFunc(fn func() time.Time) {
+	gs.nowFunc = fn
+}
+
+// NowFunc returns the clock function used by GovernanceService.
+func (gs *GovernanceService) NowFunc() func() time.Time {
+	return gs.nowFunc
+}
+
+// Now returns the current time from the service's clock.
+func (gs *GovernanceService) Now() time.Time {
+	return gs.nowFunc()
+}
+
+func (gs *GovernanceService) auditCredential(ctx context.Context) (*auditevent.CredentialRef, error) {
+	if gs.perms != nil {
+		return gs.perms.AuditCredential(ctx)
+	}
+	return defaultAuditCredential(ctx)
 }
 
 // ---------------------------------------------------------------------------
@@ -166,7 +225,7 @@ func commitSentWithToken(ctx context.Context, req CommitRequest) bool {
 // selectors are intersected as CanDelegate does
 // (intersectCredentialCaveats); a session carries no limits.
 func (gs *GovernanceService) commitActorPermissions(ctx context.Context, req CommitRequest, scopeType, scopeID string) ([]string, error) {
-	perms, err := gs.authz.getEffectivePermissions(
+	perms, err := gs.perms.GetEffectivePermissions(
 		ctx,
 		NormalizePrincipalType(string(req.Actor.Kind)),
 		req.Actor.ID,
@@ -176,7 +235,7 @@ func (gs *GovernanceService) commitActorPermissions(ctx context.Context, req Com
 		return nil, err
 	}
 	if req.Credential != nil && !isNilIdentity(req.Credential) {
-		perms = gs.authz.intersectCredentialCaveats(req.Credential, perms)
+		perms = gs.perms.IntersectCredentialCaveats(req.Credential, perms)
 	}
 	return perms, nil
 }
@@ -451,7 +510,7 @@ func (gs *GovernanceService) emitAccessConstraintDeleteEvent(ctx context.Context
 	if sink == nil {
 		return
 	}
-	event, err := buildAccessConstraintDeleteEvent(ctx, req, deleted, result.Classification)
+	event, err := buildAccessConstraintDeleteEvent(ctx, req, deleted, result.Classification, gs.auditCredential)
 	if err != nil {
 		gs.logger.ErrorContext(ctx, "failed to build committed access boundary delete audit event",
 			"constraint_id", deleted.ID,
@@ -845,7 +904,7 @@ func (gs *GovernanceService) ReplaceRoleBinding(ctx context.Context, oldBindingI
 		// Acquire LockInvitedHubRoleGuard (when replacing with a group-scoped
 		// built-in system hub role) first in transaction lock order, before
 		// lockConstraintAdminGuard or row writes (ptone/scion#8081).
-		if err := rejectInvitedHubRoleBinding(ctx, tx, newBinding); err != nil {
+		if err := gs.perms.RejectInvitedHubRoleBinding(ctx, tx, newBinding); err != nil {
 			return err
 		}
 
@@ -916,6 +975,12 @@ type adminRemoval struct {
 	// bindings are role bindings at one scope, each carrying
 	// access_constraint.admin, being removed or downgraded together.
 	bindings []*store.RoleBinding
+}
+
+// NewUserAdminRemoval constructs an adminRemoval describing a user removal
+// (suspend or delete) for lockout checks.
+func NewUserAdminRemoval(userID string, action userRemovalAction) adminRemoval {
+	return adminRemoval{userID: userID, userAction: action}
 }
 
 // checkConstraintAdminLockout is the single lockout check for the
@@ -1152,7 +1217,7 @@ func removedBindingIDs(rm adminRemoval) map[string]bool {
 // admin, so the check fails closed.
 func adminHoldsAt(ctx context.Context, st store.Store, at time.Time, au adminUserInfo, removed map[string]bool, scopeBindings []*store.RoleBinding) bool {
 	for _, b := range scopeBindings {
-		if removed[b.ID] || !isBindingActive(b, at) || !bindingCoversAdmin(b, au) {
+		if removed[b.ID] || !authzkernel.BindingActivationOK(b, at) || !bindingCoversAdmin(b, au) {
 			continue
 		}
 		rd, err := st.GetRoleDefinition(ctx, b.RoleDefinitionID)
@@ -1182,14 +1247,17 @@ func bindingCoversAdmin(b *store.RoleBinding, au adminUserInfo) bool {
 	return false
 }
 
-// checkUserRemovalAdminLockout runs checkConstraintAdminLockout for every
+// CheckUserRemovalAdminLockout runs checkConstraintAdminLockout for every
 // scope at which userID holds access_constraint.admin, directly or through
 // a group. The suspend and delete user paths call it before the change.
 //
 // st must be the WithTx handle. The check first takes the admin-guard
 // lock (lockConstraintAdminGuard) so that it reads admin bindings and
 // user status only after any concurrent suspend or delete commits.
-func checkUserRemovalAdminLockout(ctx context.Context, st store.Store, now time.Time, userID string, action userRemovalAction) error {
+func CheckUserRemovalAdminLockout(ctx context.Context, st store.Store, now time.Time, userID string, action userRemovalAction, clamp BindingsClamper) error {
+	if clamp == nil {
+		return errors.New("test-identity bindings clamper is required")
+	}
 	if err := lockConstraintAdminGuard(ctx, st); err != nil {
 		return err
 	}
@@ -1211,7 +1279,7 @@ func checkUserRemovalAdminLockout(ctx context.Context, st store.Store, now time.
 	// a system-scoped grant. No authorization service is wired here, so an
 	// admin-kind test identity gets no authority from the clamps either
 	// (it never counts as a constraint admin).
-	bindings, err = clampTestIdentityBindings(ctx, st, nil, principals, bindings)
+	bindings, err = clamp(ctx, st, principals, bindings)
 	if err != nil {
 		return err
 	}
@@ -1386,15 +1454,15 @@ func (gs *GovernanceService) isConstraintAdmin(ctx context.Context, userID strin
 	}
 	// Unclamped read: apply the test-identity grant clamp, so a test
 	// identity is never a constraint admin through a system-scoped grant.
-	bindings, err = clampTestIdentityBindings(ctx, gs.store, gs.authz, principals, bindings)
+	bindings, err = gs.perms.ClampTestIdentityBindings(ctx, gs.store, principals, bindings)
 	if err != nil {
 		return false, err
 	}
 
-	// Only active bindings count (activation window: isBindingActive).
+	// Only active bindings count (activation window: BindingActivationOK).
 	now := time.Now()
 	for _, b := range bindings {
-		if !isBindingActive(b, now) {
+		if !authzkernel.BindingActivationOK(b, now) {
 			continue
 		}
 		rd, err := gs.store.GetRoleDefinition(ctx, b.RoleDefinitionID)

@@ -41,16 +41,16 @@ type BoundaryCapabilities struct {
 // CapabilitiesService computes capabilities for boundary resources.
 type CapabilitiesService struct {
 	store   store.Store
-	authz   *AuthzService
+	perms   PermissionSource
 	logger  *slog.Logger
 	nowFunc func() time.Time
 }
 
 // NewCapabilitiesService creates a new CapabilitiesService.
-func NewCapabilitiesService(s store.Store, authz *AuthzService, logger *slog.Logger) *CapabilitiesService {
+func NewCapabilitiesService(s store.Store, perms PermissionSource, logger *slog.Logger) *CapabilitiesService {
 	return &CapabilitiesService{
 		store:   s,
-		authz:   authz,
+		perms:   perms,
 		logger:  logger,
 		nowFunc: time.Now,
 	}
@@ -63,7 +63,7 @@ func (cs *CapabilitiesService) ComputeCapabilities(ctx context.Context, actor Pr
 	now := cs.nowFunc()
 
 	// Get the actor's effective permissions at the given scope.
-	actorPerms, err := cs.authz.getEffectivePermissions(
+	actorPerms, err := cs.perms.GetEffectivePermissions(
 		ctx,
 		NormalizePrincipalType(string(actor.Kind)),
 		actor.ID,

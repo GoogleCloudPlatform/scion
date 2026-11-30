@@ -2132,14 +2132,15 @@ func (s *Server) initBoundaryServices() {
 	}
 	logger := slog.Default()
 
-	s.previewService = NewPreviewService(s.store, s.authzService, logger)
-	s.capabilitiesService = NewCapabilitiesService(s.store, s.authzService, logger)
+	perms := newAccessConstraintPermissionSource(s.authzService)
+	s.previewService = NewPreviewService(s.store, perms, logger)
+	s.capabilitiesService = NewCapabilitiesService(s.store, perms, logger)
 
 	eventBus := NewInvalidationEventBus(logger)
 
-	gs := NewGovernanceService(s.store, s.previewService, s.authzService, logger)
-	gs.deleteAuditSink = s.sharedAuditLogSink()
-	gs.eventBus = eventBus
+	gs := NewGovernanceService(s.store, s.previewService, perms, logger)
+	gs.SetDeleteAuditSink(s.sharedAuditLogSink())
+	gs.SetEventBus(eventBus)
 	s.governanceService = gs
 
 	// A committed boundary or binding change can narrow what a principal

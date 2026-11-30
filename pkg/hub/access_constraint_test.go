@@ -1184,13 +1184,13 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 	}{
 		{
 			name:        "no restricting constraints",
-			user:        adminUserInfo{userID: "user1"},
+			user:        NewAdminUserInfo("user1"),
 			constraints: nil,
 			blocked:     false,
 		},
 		{
 			name: "all_principals blocks everyone",
-			user: adminUserInfo{userID: "user1"},
+			user: NewAdminUserInfo("user1"),
 			constraints: []*store.AccessConstraint{
 				{SubjectKind: store.ConstraintSubjectAllPrincipals},
 			},
@@ -1198,7 +1198,7 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 		},
 		{
 			name: "principal constraint targeting this user",
-			user: adminUserInfo{userID: "user1"},
+			user: NewAdminUserInfo("user1"),
 			constraints: []*store.AccessConstraint{
 				{
 					SubjectKind:          store.ConstraintSubjectPrincipal,
@@ -1210,7 +1210,7 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 		},
 		{
 			name: "principal constraint targeting different user",
-			user: adminUserInfo{userID: "user1"},
+			user: NewAdminUserInfo("user1"),
 			constraints: []*store.AccessConstraint{
 				{
 					SubjectKind:          store.ConstraintSubjectPrincipal,
@@ -1222,7 +1222,7 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 		},
 		{
 			name: "group_closure targeting user's group",
-			user: adminUserInfo{userID: "user1", groupIDs: []string{"admins-group"}},
+			user: NewAdminUserInfo("user1", "admins-group"),
 			constraints: []*store.AccessConstraint{
 				{
 					SubjectKind:    store.ConstraintSubjectGroupClosure,
@@ -1233,7 +1233,7 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 		},
 		{
 			name: "group_closure targeting different group",
-			user: adminUserInfo{userID: "user1", groupIDs: []string{"admins-group"}},
+			user: NewAdminUserInfo("user1", "admins-group"),
 			constraints: []*store.AccessConstraint{
 				{
 					SubjectKind:    store.ConstraintSubjectGroupClosure,
@@ -1244,7 +1244,7 @@ func TestConstraint_ConstraintsBlockUser(t *testing.T) {
 		},
 		{
 			name: "legacy exact-group: principal targeting group in user's closure (fail-closed)",
-			user: adminUserInfo{userID: "user1", groupIDs: []string{"admins-group"}},
+			user: NewAdminUserInfo("user1", "admins-group"),
 			constraints: []*store.AccessConstraint{
 				{
 					SubjectKind:          store.ConstraintSubjectPrincipal,
@@ -1273,7 +1273,7 @@ func TestConstraint_LockoutScenario_PrincipalTargetingSoleAdmin(t *testing.T) {
 	ptrS := func(s string) *string { return &s }
 
 	// Sole admin user.
-	admin := adminUserInfo{userID: "sole-admin"}
+	admin := NewAdminUserInfo("sole-admin")
 
 	// Constraint targets that sole admin and removes constraint-admin.
 	constraints := []*store.AccessConstraint{
@@ -1297,8 +1297,8 @@ func TestConstraint_LockoutScenario_GroupClosureAllAdmins(t *testing.T) {
 	ptrS := func(s string) *string { return &s }
 
 	// Both admins are in the same group.
-	admin1 := adminUserInfo{userID: "admin1", groupIDs: []string{"ops-team"}}
-	admin2 := adminUserInfo{userID: "admin2", groupIDs: []string{"ops-team"}}
+	admin1 := NewAdminUserInfo("admin1", "ops-team")
+	admin2 := NewAdminUserInfo("admin2", "ops-team")
 
 	// Constraint targets the group containing all admins.
 	constraints := []*store.AccessConstraint{
@@ -1323,8 +1323,8 @@ func TestConstraint_LockoutScenario_GroupClosureAllAdmins(t *testing.T) {
 func TestConstraint_LockoutScenario_CombinedPrincipalConstraints(t *testing.T) {
 	ptrS := func(s string) *string { return &s }
 
-	admin1 := adminUserInfo{userID: "admin1"}
-	admin2 := adminUserInfo{userID: "admin2"}
+	admin1 := NewAdminUserInfo("admin1")
+	admin2 := NewAdminUserInfo("admin2")
 	admins := []adminUserInfo{admin1, admin2}
 
 	// Two separate constraints, each targeting one admin.
@@ -1359,8 +1359,8 @@ func TestConstraint_LockoutScenario_CombinedPrincipalConstraints(t *testing.T) {
 func TestConstraint_LockoutSurvival_OneAdminUnaffected(t *testing.T) {
 	ptrS := func(s string) *string { return &s }
 
-	admin1 := adminUserInfo{userID: "admin1"}
-	admin2 := adminUserInfo{userID: "admin2"}
+	admin1 := NewAdminUserInfo("admin1")
+	admin2 := NewAdminUserInfo("admin2")
 
 	// Only admin1 is targeted.
 	constraints := []*store.AccessConstraint{
@@ -1850,7 +1850,7 @@ func TestLegacyGroupTargetedConstraint_LockoutAndEvaluatorConsistency(t *testing
 		MaximumPermissions:   []string{"agent.read"}, // excludes access_constraint.admin
 	}
 
-	user := adminUserInfo{userID: "u1", groupIDs: []string{"admin-group"}}
+	user := NewAdminUserInfo("u1", "admin-group")
 
 	// Lockout guard says blocked (fail-closed).
 	lockoutBlocked := constraintsBlockUser([]*store.AccessConstraint{storeConstraint}, user)
