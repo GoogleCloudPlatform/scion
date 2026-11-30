@@ -245,6 +245,11 @@ func TestSCMCredential_GitLabPrecedenceScopesAndIsolation(t *testing.T) {
 		assert.Empty(t, srv.importCredential(ctx, store.TemplateScopeProject, project.ID, "https://dev.azure.com/org/proj/_git/repo"))
 		assert.Empty(t, srv.importCredential(ctx, store.TemplateScopeProject, project.ID, "https://bitbucket.org/ws/repo/src/main/tmpl"))
 	})
+
+	t.Run("scmMintFailureHint returns fixed per-provider text", func(t *testing.T) {
+		assert.Equal(t, "GitLab token could not be minted", scmMintFailureHint(scm.GitLab))
+		assert.Equal(t, "GitHub App token could not be minted", scmMintFailureHint(scm.GitHub))
+	})
 }
 
 // TestGitLabImport_PrivateRepoScopesAndPrecedence exercises end-to-end Hub
@@ -899,10 +904,10 @@ func TestSCMImport_ExperimentOffAndUnsupportedProviders(t *testing.T) {
 
 // TestGetImportGitLabClient_HostedAndWorkstationTransport verifies the
 // production GitLab client construction through getImportGitLabClient for both
-// hosted and workstation servers: AllowedHosts is exactly ["gitlab.com"],
-// network mode is NetworkVetted (hosted) / NetworkSystem (workstation), and
-// the production Doer refuses non-gitlab.com URLs with ReasonHostNotAllowed
-// before dialing.
+// hosted and workstation servers: the Doer actually held by the returned client
+// is a *scmfetch.RemoteFetchDoer whose Fetcher has AllowedHosts == ["gitlab.com"],
+// NetworkMode == NetworkVetted (hosted) / NetworkSystem (workstation), and
+// refuses non-gitlab.com URLs with ReasonHostNotAllowed before dialing.
 func TestGetImportGitLabClient_HostedAndWorkstationTransport(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -921,10 +926,14 @@ func TestGetImportGitLabClient_HostedAndWorkstationTransport(t *testing.T) {
 			client := srv.getImportGitLabClient(lim)
 			require.NotNil(t, client)
 			assert.Equal(t, []string{"gitlab.com"}, client.AllowedHosts())
-			assert.Equal(t, tc.wantNetwork, srv.templateReimportNetworkMode())
 
-			doer := srv.newImportGitLabDoer(gitlabfetch.DefaultEndpoint(), lim)
-			_, err := doer.Open(context.Background(), scmfetch.Request{
+			rfd, ok := client.Doer().(*scmfetch.RemoteFetchDoer)
+			require.True(t, ok, "production GitLab client must use *scmfetch.RemoteFetchDoer, got %T", client.Doer())
+			require.NotNil(t, rfd.Fetcher)
+			assert.Equal(t, []string{"gitlab.com"}, rfd.Fetcher.AllowedHosts())
+			assert.Equal(t, tc.wantNetwork, rfd.Fetcher.NetworkMode())
+
+			_, err := client.Doer().Open(context.Background(), scmfetch.Request{
 				URL: "https://evil.example/api/v4/projects",
 			})
 			require.Error(t, err)

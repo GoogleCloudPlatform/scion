@@ -102,6 +102,9 @@ func New(opts Options) *Client {
 // Endpoint returns the client's effective Endpoint.
 func (c *Client) Endpoint() Endpoint { return c.endpoint }
 
+// Doer returns the underlying HTTP Doer configured on this client.
+func (c *Client) Doer() scmfetch.Doer { return c.doer }
+
 // Provider returns scm.GitLab.
 func (c *Client) Provider() scm.Provider { return scm.GitLab }
 

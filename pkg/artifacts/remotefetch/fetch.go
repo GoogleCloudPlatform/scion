@@ -247,6 +247,18 @@ func New(cfg Config) *Fetcher {
 	}
 }
 
+// NetworkMode returns the Fetcher's configured NetworkMode (NetworkVetted or
+// NetworkSystem).
+func (f *Fetcher) NetworkMode() NetworkMode { return f.cfg.Network }
+
+// AllowedHosts returns a copy of the Fetcher's configured host allowlist.
+func (f *Fetcher) AllowedHosts() []string {
+	if len(f.cfg.AllowedHosts) == 0 {
+		return nil
+	}
+	return append([]string(nil), f.cfg.AllowedHosts...)
+}
+
 // fetchMode selects how a successful response body is read.
 type fetchMode int
 
