@@ -26,6 +26,7 @@ package geminicli
 import (
 	"bufio"
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -60,27 +61,32 @@ const (
 	maxBufferedMessages = 256
 	maxBufferedBytes    = 2 * 1024 * 1024
 
-	// Per-message ingestion bounds to keep window entries compact.
+	// Per-message ingestion bounds to keep window and pending-update entries compact.
 	maxPendingUpdates      = 256
+	maxPendingUpdateBytes  = 2 * 1024 * 1024
 	maxMessageTextBytes    = 256 * 1024
 	maxThoughtsPerMessage  = 64
 	maxThoughtTextBytes    = 32 * 1024
 	maxToolCallsPerMessage = 64
+	maxToolArgsBytes       = 64 * 1024
 	maxToolResultBytes     = 128 * 1024
 	maxRewoundIDTrack      = 1024
 	maxEmittedStepIDTrack  = 4096
 )
 
 // testedGeminiCLIVersionPatterns lists the Gemini CLI version globs validated
-// against this parser version (v0.40+ JSONL through verified 0.62–0.71).
-// Unknown versions (e.g. 0.39.x or 1.x) still convert, but usage records
-// degrade to token_status=unverified rather than failing.
-var testedGeminiCLIVersionPatterns = []string{"0.4*.*", "0.5*.*", "0.6*.*", "0.7*.*"}
+// against this parser version: v0.40+ JSONL format through verified 0.71.x
+// (0.62.0 Track 1 OTLP fixture, 0.68.0 hook fixture, 0.71.1 live JSONL capture).
+// Pre-JSONL versions (e.g. 0.4.x, 0.39.x) and untested future releases (0.72+,
+// 1.x) still convert, but usage records degrade to token_status=unverified.
+var testedGeminiCLIVersionPatterns = []string{"0.4[0-9].*", "0.5[0-9].*", "0.6[0-9].*", "0.7[01].*"}
 
 var defaultSessionStatKeys = []string{
 	"lines_read",
 	"partial_trailing_lines",
 	"rewound_messages",
+	"pending_updates_dropped",
+	"truncated_tool_args",
 }
 
 func init() {
@@ -238,7 +244,38 @@ func (m *geminiMessage) recomputeApproxBytes() int {
 	return n
 }
 
+type tokenFingerprint struct {
+	HasTokens bool
+	Input     int64
+	Output    int64
+	Cached    int64
+	Thoughts  int64
+	Tool      int64
+}
+
+func makeTokenFingerprint(t *geminiTokens) tokenFingerprint {
+	if t == nil {
+		return tokenFingerprint{}
+	}
+	return tokenFingerprint{
+		HasTokens: true,
+		Input:     kit.PtrVal(t.Input),
+		Output:    kit.PtrVal(t.Output),
+		Cached:    kit.PtrVal(t.Cached),
+		Thoughts:  kit.PtrVal(t.Thoughts),
+		Tool:      kit.PtrVal(t.Tool),
+	}
+}
+
+type rewoundRecord struct {
+	count   int
+	lastTS  string
+	lastTok tokenFingerprint
+}
+
 type pendingUpdate struct {
+	id          string
+	elem        *list.Element
 	Type        string
 	Timestamp   string
 	Model       string
@@ -250,6 +287,16 @@ type pendingUpdate struct {
 	HasTools    bool
 	ToolCalls   []geminiToolCall
 	Tokens      *geminiTokens
+	ApproxBytes int
+}
+
+func (u *pendingUpdate) recomputeApproxBytes() int {
+	n := len(u.id) + len(u.Type) + len(u.Timestamp) + len(u.Model) + len(u.Text) + len(u.Reasoning) + 128
+	for _, tc := range u.ToolCalls {
+		n += tc.ApproxB
+	}
+	u.ApproxBytes = n
+	return n
 }
 
 type fileState struct {
@@ -269,23 +316,29 @@ type fileState struct {
 	defaultModel    string
 
 	// Pre-bind counters folded into sess once bound.
-	pendingLinesRead     int
-	pendingPartialLines  int
-	pendingParseErrors   int
-	firstPendingParseErr string
+	pendingLinesRead      int
+	pendingPartialLines   int
+	pendingParseErrors    int
+	firstPendingParseErr  string
+	pendingUpdatesDropped int
+	pendingTruncToolArgs  int
 
 	// Bounded replay window.
 	window        []*geminiMessage
 	bufferedBytes int
 	nextOrdinal   int
 
-	// Bounded out-of-order message_update buffer.
+	// Bounded out-of-order message_update buffer (capped by both entry count
+	// and byte budget; container/list gives O(1) remove on consume and O(1)
+	// oldest-entry eviction with zero stale entries).
 	pendingUpd      map[string]*pendingUpdate
-	pendingUpdOrder []string
+	pendingUpdList  *list.List
+	pendingUpdBytes int
 
-	// Bounded rewound-ID occurrence tracker for injective post-rewind ID reuse.
-	rewoundCounts map[string]int
-	rewoundOrder  []string
+	// Bounded rewound-ID occurrence tracker for injective post-rewind ID reuse
+	// and deduplication of late upserts of rewound messages.
+	rewoundInfo  map[string]rewoundRecord
+	rewoundOrder []string
 
 	// Per-session emitted ATIF step ID tracker shared across files/generations.
 	emittedSteps map[string]*kit.BoundedSet
@@ -340,15 +393,16 @@ func (c *Converter) convertFile(
 	emittedSteps map[string]*kit.BoundedSet,
 ) error {
 	fs := &fileState{
-		relPath:       file.NativeRelativePath,
-		pathHash:      kit.SHA256Hex16(file.NativeRelativePath),
-		generation:    file.Generation,
-		em:            em,
-		harnessVer:    harnessVer,
-		agentVersion:  harnessVer,
-		pendingUpd:    make(map[string]*pendingUpdate),
-		rewoundCounts: make(map[string]int),
-		emittedSteps:  emittedSteps,
+		relPath:        file.NativeRelativePath,
+		pathHash:       kit.SHA256Hex16(file.NativeRelativePath),
+		generation:     file.Generation,
+		em:             em,
+		harnessVer:     harnessVer,
+		agentVersion:   harnessVer,
+		pendingUpd:     make(map[string]*pendingUpdate),
+		pendingUpdList: list.New(),
+		rewoundInfo:    make(map[string]rewoundRecord),
+		emittedSteps:   emittedSteps,
 	}
 
 	br := bufio.NewReaderSize(file.Reader, 64*1024)
@@ -426,6 +480,28 @@ func (fs *fileState) addPartialTrailingLine() {
 	}
 }
 
+func (fs *fileState) addPendingUpdatesDropped(n int) {
+	if n <= 0 {
+		return
+	}
+	if fs.sess != nil {
+		fs.sess.AddStat("pending_updates_dropped", n)
+	} else {
+		fs.pendingUpdatesDropped += n
+	}
+}
+
+func (fs *fileState) addTruncatedToolArgs(n int) {
+	if n <= 0 {
+		return
+	}
+	if fs.sess != nil {
+		fs.sess.AddStat("truncated_tool_args", n)
+	} else {
+		fs.pendingTruncToolArgs += n
+	}
+}
+
 func (fs *fileState) recordParseError(msg string) {
 	if fs.sess != nil {
 		fs.sess.RecordParseError(msg)
@@ -467,6 +543,14 @@ func (fs *fileState) ensureSession() *kit.Session {
 	if fs.pendingPartialLines > 0 {
 		sess.AddStat("partial_trailing_lines", fs.pendingPartialLines)
 		fs.pendingPartialLines = 0
+	}
+	if fs.pendingUpdatesDropped > 0 {
+		sess.AddStat("pending_updates_dropped", fs.pendingUpdatesDropped)
+		fs.pendingUpdatesDropped = 0
+	}
+	if fs.pendingTruncToolArgs > 0 {
+		sess.AddStat("truncated_tool_args", fs.pendingTruncToolArgs)
+		fs.pendingTruncToolArgs = 0
 	}
 	if fs.pendingParseErrors > 0 {
 		for i := 0; i < fs.pendingParseErrors; i++ {
@@ -515,7 +599,7 @@ func (fs *fileState) processLine(trimmed []byte, lineNo int, trailingPartial boo
 	if len(bytes.TrimSpace(rl.Set)) > 0 {
 		var setPayload rawSetPayload
 		if kit.DecodeJSONObjectIfObject(rl.Set, &setPayload) {
-			fs.applyMetadata(
+			if err := fs.applyMetadata(
 				string(setPayload.SessionID),
 				string(setPayload.Kind),
 				bool(setPayload.IsSubagent),
@@ -523,7 +607,9 @@ func (fs *fileState) processLine(trimmed []byte, lineNo int, trailingPartial boo
 				string(setPayload.SubagentID),
 				string(setPayload.Model),
 				kit.FirstNonEmpty(string(setPayload.CLIVersion), string(setPayload.Version)),
-			)
+			); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -548,7 +634,7 @@ func (fs *fileState) processLine(trimmed []byte, lineNo int, trailingPartial boo
 
 	// 4. Session header line (has sessionId and no message type)
 	if lineType == "" && strings.TrimSpace(string(rl.SessionID)) != "" {
-		fs.applyMetadata(
+		if err := fs.applyMetadata(
 			string(rl.SessionID),
 			string(rl.Kind),
 			bool(rl.IsSubagent),
@@ -556,7 +642,9 @@ func (fs *fileState) processLine(trimmed []byte, lineNo int, trailingPartial boo
 			string(rl.SubagentID),
 			string(rl.Model),
 			kit.FirstNonEmpty(string(rl.CLIVersion), string(rl.Version)),
-		)
+		); err != nil {
+			return err
+		}
 		fs.ensureSession()
 		return nil
 	}
@@ -570,7 +658,7 @@ func (fs *fileState) processLine(trimmed []byte, lineNo int, trailingPartial boo
 	return fs.ingestMessage(lineType, &rl)
 }
 
-func (fs *fileState) applyMetadata(sid, kind string, isSub bool, parentSID, subID, model, ver string) {
+func (fs *fileState) applyMetadata(sid, kind string, isSub bool, parentSID, subID, model, ver string) error {
 	sid = strings.TrimSpace(sid)
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	parentSID = strings.TrimSpace(parentSID)
@@ -600,7 +688,9 @@ func (fs *fileState) applyMetadata(sid, kind string, isSub bool, parentSID, subI
 			// Update metadata on existing session if same ID, or switch if sessionId changed.
 			if fs.sess.SessionID != kit.CapSessionID(sid) {
 				// Flush any pending messages belonging to the previous session before switching.
-				_ = fs.flushAll()
+				if err := fs.flushAll(); err != nil {
+					return err
+				}
 				fs.sess = nil
 				fs.ensureSession()
 			}
@@ -626,6 +716,7 @@ func (fs *fileState) applyMetadata(sid, kind string, isSub bool, parentSID, subI
 			}
 		}
 	}
+	return nil
 }
 
 func (fs *fileState) ingestMessage(lineType string, rl *rawLine) error {
@@ -642,7 +733,8 @@ func (fs *fileState) ingestMessage(lineType string, rl *rawLine) error {
 
 	text, hasFuncOnly := extractContent(rl.Content)
 	reasoning := extractThoughts(rl.Thoughts)
-	toolCalls := extractToolCalls(rl.ToolCalls)
+	toolCalls, truncArgs := extractToolCalls(rl.ToolCalls)
+	fs.addTruncatedToolArgs(truncArgs)
 	tokens := extractTokens(rl.Tokens)
 
 	// Check if a message with this ID is already in the active window (0.71.1
@@ -695,12 +787,22 @@ func (fs *fileState) ingestMessage(lineType string, rl *rawLine) error {
 		FileOrdinal:         fs.nextOrdinal,
 	}
 	if id != "" {
-		if cnt, ok := fs.rewoundCounts[id]; ok && cnt > 0 {
-			msg.RewindGen = cnt
-		}
 		if upd, ok := fs.pendingUpd[id]; ok {
 			applyPendingUpdateToMessage(msg, upd)
-			delete(fs.pendingUpd, id)
+			fs.removePendingUpdate(upd)
+		}
+		if rec, ok := fs.rewoundInfo[id]; ok && rec.count > 0 {
+			// If a post-rewind line arrives for an already-rewound message ID
+			// with the exact same timestamp and token breakdown, treat it as a
+			// late upsert of the rewound call (keep RewindGen=0 so the kit's
+			// DedupeGuard deduplicates it rather than double-counting). A
+			// genuinely new post-rewind call reusing the ID gets an injective
+			// :rw<N> dedupe suffix.
+			if msg.Timestamp == rec.lastTS && makeTokenFingerprint(msg.Tokens) == rec.lastTok {
+				msg.RewindGen = 0
+			} else {
+				msg.RewindGen = rec.count
+			}
 		}
 	}
 	msg.recomputeApproxBytes()
@@ -710,8 +812,36 @@ func (fs *fileState) ingestMessage(lineType string, rl *rawLine) error {
 	return fs.evictIfOverBudget()
 }
 
+func (fs *fileState) removePendingUpdate(upd *pendingUpdate) {
+	if upd == nil {
+		return
+	}
+	delete(fs.pendingUpd, upd.id)
+	if upd.elem != nil {
+		fs.pendingUpdList.Remove(upd.elem)
+		upd.elem = nil
+	}
+	fs.pendingUpdBytes -= upd.ApproxBytes
+	if fs.pendingUpdBytes < 0 {
+		fs.pendingUpdBytes = 0
+	}
+}
+
+func (fs *fileState) evictPendingUpdatesIfOverBudget() {
+	for len(fs.pendingUpd) > maxPendingUpdates || (len(fs.pendingUpd) > 0 && fs.pendingUpdBytes > maxPendingUpdateBytes) {
+		front := fs.pendingUpdList.Front()
+		if front == nil {
+			break
+		}
+		oldest, _ := front.Value.(*pendingUpdate)
+		fs.removePendingUpdate(oldest)
+		fs.addPendingUpdatesDropped(1)
+	}
+}
+
 func (fs *fileState) applyMessageUpdate(id string, rl *rawLine) {
 	upd := &pendingUpdate{
+		id:        id,
 		Type:      strings.TrimSpace(string(rl.Type)),
 		Timestamp: kit.NormalizeTimestampStrict(string(rl.Timestamp)),
 		Model:     kit.CapIdentifier(strings.TrimSpace(string(rl.Model)), kit.DefaultMaxIdentifierBytes),
@@ -730,7 +860,9 @@ func (fs *fileState) applyMessageUpdate(id string, rl *rawLine) {
 	}
 	if len(bytes.TrimSpace(rl.ToolCalls)) > 0 {
 		upd.HasTools = true
-		upd.ToolCalls = extractToolCalls(rl.ToolCalls)
+		var truncArgs int
+		upd.ToolCalls, truncArgs = extractToolCalls(rl.ToolCalls)
+		fs.addTruncatedToolArgs(truncArgs)
 	}
 
 	for _, existing := range fs.window {
@@ -743,18 +875,44 @@ func (fs *fileState) applyMessageUpdate(id string, rl *rawLine) {
 		}
 	}
 
-	// Out-of-order update: buffer in bounded map.
+	// Out-of-order update: buffer in entry- and byte-bounded LRU/FIFO map.
+	// If a single update exceeds the byte budget on its own, degrade by
+	// dropping bulky text/reasoning/tool payloads while keeping metadata/tokens.
+	upd.recomputeApproxBytes()
+	if upd.ApproxBytes > maxPendingUpdateBytes {
+		upd.Text = ""
+		upd.Reasoning = ""
+		upd.ToolCalls = nil
+		upd.HasContent = false
+		upd.HasThoughts = false
+		upd.HasTools = false
+		upd.recomputeApproxBytes()
+		fs.addPendingUpdatesDropped(1)
+	}
+
 	if prev, ok := fs.pendingUpd[id]; ok {
+		oldB := prev.ApproxBytes
 		mergePendingUpdate(prev, upd)
+		newB := prev.recomputeApproxBytes()
+		if newB > maxPendingUpdateBytes {
+			prev.Text = ""
+			prev.Reasoning = ""
+			prev.ToolCalls = nil
+			prev.HasContent = false
+			prev.HasThoughts = false
+			prev.HasTools = false
+			newB = prev.recomputeApproxBytes()
+			fs.addPendingUpdatesDropped(1)
+		}
+		fs.pendingUpdBytes += newB - oldB
+		fs.evictPendingUpdatesIfOverBudget()
 		return
 	}
-	if len(fs.pendingUpd) >= maxPendingUpdates && len(fs.pendingUpdOrder) > 0 {
-		evict := fs.pendingUpdOrder[0]
-		fs.pendingUpdOrder = fs.pendingUpdOrder[1:]
-		delete(fs.pendingUpd, evict)
-	}
+
+	upd.elem = fs.pendingUpdList.PushBack(upd)
 	fs.pendingUpd[id] = upd
-	fs.pendingUpdOrder = append(fs.pendingUpdOrder, id)
+	fs.pendingUpdBytes += upd.ApproxBytes
+	fs.evictPendingUpdatesIfOverBudget()
 }
 
 func applyPendingUpdateToMessage(msg *geminiMessage, upd *pendingUpdate) {
@@ -858,7 +1016,7 @@ func (fs *fileState) applyRewind(targetID string) error {
 	sess.AddStat("rewound_messages", len(rewound))
 	for _, m := range rewound {
 		if m.ID != "" {
-			fs.recordRewoundID(m.ID)
+			fs.recordRewoundID(m.ID, m.Timestamp, m.Tokens)
 		}
 		if m.Type == "gemini" && m.Tokens != nil {
 			if _, err := fs.emitUsageForMessage(sess, m); err != nil {
@@ -869,16 +1027,20 @@ func (fs *fileState) applyRewind(targetID string) error {
 	return nil
 }
 
-func (fs *fileState) recordRewoundID(id string) {
-	if _, exists := fs.rewoundCounts[id]; !exists {
-		if len(fs.rewoundCounts) >= maxRewoundIDTrack && len(fs.rewoundOrder) > 0 {
+func (fs *fileState) recordRewoundID(id, ts string, tok *geminiTokens) {
+	rec, exists := fs.rewoundInfo[id]
+	if !exists {
+		if len(fs.rewoundInfo) >= maxRewoundIDTrack && len(fs.rewoundOrder) > 0 {
 			evict := fs.rewoundOrder[0]
 			fs.rewoundOrder = fs.rewoundOrder[1:]
-			delete(fs.rewoundCounts, evict)
+			delete(fs.rewoundInfo, evict)
 		}
 		fs.rewoundOrder = append(fs.rewoundOrder, id)
 	}
-	fs.rewoundCounts[id]++
+	rec.count++
+	rec.lastTS = ts
+	rec.lastTok = makeTokenFingerprint(tok)
+	fs.rewoundInfo[id] = rec
 }
 
 func (fs *fileState) evictIfOverBudget() error {
@@ -898,14 +1060,15 @@ func (fs *fileState) evictIfOverBudget() error {
 }
 
 func (fs *fileState) flushAll() error {
-	for i, m := range fs.window {
-		fs.window[i] = nil
+	win := fs.window
+	fs.window = nil
+	fs.bufferedBytes = 0
+	for i, m := range win {
+		win[i] = nil
 		if err := fs.flushMessage(m); err != nil {
 			return err
 		}
 	}
-	fs.window = nil
-	fs.bufferedBytes = 0
 	return nil
 }
 
@@ -1359,20 +1522,23 @@ func extractThoughts(raw json.RawMessage) string {
 
 // extractToolCalls decodes Gemini CLI toolCalls array into bounded geminiToolCall
 // entries, including extracted observation results from toolCalls[].result or
-// resultDisplay.
-func extractToolCalls(raw json.RawMessage) []geminiToolCall {
+// resultDisplay. Oversized tool arguments (> maxToolArgsBytes) are replaced
+// with a compact truncation marker without decoding into a Go map so hostile
+// multi-MiB argument objects cannot amplify heap usage.
+func extractToolCalls(raw json.RawMessage) ([]geminiToolCall, int) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '[' {
-		return nil
+		return nil, 0
 	}
 	var raws []rawToolCall
 	if !kit.DecodeJSONArrayIfArray(trimmed, &raws) || len(raws) == 0 {
-		return nil
+		return nil, 0
 	}
 	if len(raws) > maxToolCallsPerMessage {
 		raws = raws[:maxToolCallsPerMessage]
 	}
 	out := make([]geminiToolCall, 0, len(raws))
+	truncArgs := 0
 	for i, rtc := range raws {
 		name := kit.CapIdentifier(strings.TrimSpace(string(rtc.Name)), kit.DefaultMaxIdentifierBytes)
 		if name == "" {
@@ -1383,14 +1549,26 @@ func extractToolCalls(raw json.RawMessage) []geminiToolCall {
 			tcID = fmt.Sprintf("call_%d", i+1)
 		}
 		args := map[string]any{}
-		if len(bytes.TrimSpace(rtc.Args)) > 0 {
-			if !kit.DecodeJSONObjectIfObject(rtc.Args, &args) {
+		trimmedArgs := bytes.TrimSpace(rtc.Args)
+		approxArgsB := 0
+		if len(trimmedArgs) > maxToolArgsBytes {
+			args = map[string]any{
+				"_truncated":      true,
+				"_original_bytes": len(trimmedArgs),
+			}
+			approxArgsB = 96
+			truncArgs++
+		} else if len(trimmedArgs) > 0 {
+			if !kit.DecodeJSONObjectIfObject(trimmedArgs, &args) {
 				args = map[string]any{}
+			} else {
+				// Account conservatively for decoded map/string overhead (~4x raw JSON).
+				approxArgsB = len(trimmedArgs) * 4
 			}
 		}
 
 		resText, hasRes := extractToolResult(rtc.Result, rtc.ResultDisplay)
-		approxB := len(tcID) + len(name) + len(resText) + len(rtc.Args) + 64
+		approxB := len(tcID) + len(name) + len(resText) + approxArgsB + 64
 		out = append(out, geminiToolCall{
 			ID:      tcID,
 			Name:    name,
@@ -1400,7 +1578,7 @@ func extractToolCalls(raw json.RawMessage) []geminiToolCall {
 			ApproxB: approxB,
 		})
 	}
-	return out
+	return out, truncArgs
 }
 
 func extractToolResult(resultRaw, displayRaw json.RawMessage) (string, bool) {

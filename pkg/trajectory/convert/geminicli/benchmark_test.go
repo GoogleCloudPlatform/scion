@@ -29,12 +29,15 @@ import (
 )
 
 // syntheticGeminiReader streams a synthetic Gemini CLI JSONL session of at
-// least targetBytes without materializing the full transcript in memory.
+// least targetBytes without materializing the full transcript in memory,
+// using the real 0.71.1 per-call line sequence (user -> $set -> gemini ->
+// $set -> gemini upsert scheduled toolCalls -> gemini upsert completed
+// toolCalls -> user functionResponse -> $set).
 type syntheticGeminiReader struct {
 	targetBytes int64
 	written     int64
 	turn        int
-	phase       int // 0=header (once), 1=user, 2=gemini, 3=$set
+	phase       int // 0=header (once), 1..8=real per-call sequence
 	buf         []byte
 	pos         int
 	padding     string
@@ -43,7 +46,7 @@ type syntheticGeminiReader struct {
 func newSyntheticGeminiReader(targetBytes int64, smallLines bool) *syntheticGeminiReader {
 	pad := strings.Repeat("0123456789abcdef", 256) // ~4 KiB per response
 	if smallLines {
-		pad = "ok" // compact lines (~250 B per turn, dense API calls)
+		pad = "ok" // compact lines, dense API calls with real upsert shape
 	}
 	return &syntheticGeminiReader{
 		targetBytes: targetBytes,
@@ -78,13 +81,37 @@ func (r *syntheticGeminiReader) fillNextLine() {
 		)
 		r.phase = 2
 	case 2:
+		line = `{"$set":{"lastUpdated":"2026-11-29T18:00:01.05Z"}}` + "\n"
+		r.phase = 3
+	case 3:
 		line = fmt.Sprintf(
 			`{"id":"g-%08d","timestamp":"2026-11-29T18:00:02Z","type":"gemini","content":"%s","tokens":{"input":1500,"output":45,"cached":1000,"thoughts":5,"tool":10,"total":1560},"model":"gemini-2.5-pro"}`+"\n",
 			r.turn, r.padding,
 		)
-		r.phase = 3
-	case 3:
-		line = `{"$set":{"lastUpdated":"2026-11-29T18:00:02.1Z"}}` + "\n"
+		r.phase = 4
+	case 4:
+		line = `{"$set":{"lastUpdated":"2026-11-29T18:00:02.05Z"}}` + "\n"
+		r.phase = 5
+	case 5:
+		line = fmt.Sprintf(
+			`{"id":"g-%08d","timestamp":"2026-11-29T18:00:02Z","type":"gemini","content":"%s","toolCalls":[{"id":"tc-%08d","name":"run_shell_command","args":{"command":"echo %d"},"status":"scheduled","timestamp":"2026-11-29T18:00:02.1Z"}],"tokens":{"input":1500,"output":45,"cached":1000,"thoughts":5,"tool":10,"total":1560},"model":"gemini-2.5-pro"}`+"\n",
+			r.turn, r.padding, r.turn, r.turn,
+		)
+		r.phase = 6
+	case 6:
+		line = fmt.Sprintf(
+			`{"id":"g-%08d","timestamp":"2026-11-29T18:00:02Z","type":"gemini","content":"%s","toolCalls":[{"id":"tc-%08d","name":"run_shell_command","args":{"command":"echo %d"},"status":"success","result":[{"functionResponse":{"id":"tc-%08d","name":"run_shell_command","response":{"output":"ok"}}}],"resultDisplay":"ok","timestamp":"2026-11-29T18:00:02.1Z"}],"tokens":{"input":1500,"output":45,"cached":1000,"thoughts":5,"tool":10,"total":1560},"model":"gemini-2.5-pro"}`+"\n",
+			r.turn, r.padding, r.turn, r.turn, r.turn,
+		)
+		r.phase = 7
+	case 7:
+		line = fmt.Sprintf(
+			`{"id":"ufr-%08d","timestamp":"2026-11-29T18:00:02.5Z","type":"user","content":[{"functionResponse":{"id":"tc-%08d","name":"run_shell_command","response":{"output":"ok"}}}]}`+"\n",
+			r.turn, r.turn,
+		)
+		r.phase = 8
+	case 8:
+		line = `{"$set":{"lastUpdated":"2026-11-29T18:00:02.55Z"}}` + "\n"
 		r.phase = 1
 	}
 	r.buf = []byte(line)

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package geminicli
+package geminicli_test
 
 import (
 	"fmt"
@@ -20,14 +20,13 @@ import (
 
 	atifv18 "github.com/GoogleCloudPlatform/scion/pkg/trajectory/atif/v1_8"
 	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert"
+	"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert/geminicli"
 )
 
-// BuildTrajectories assembles streamed convert.Record values into complete
-// ATIF-v1.8 Trajectory documents. Subagent sessions whose ParentSessionID
-// matches a parent session are embedded in the parent's SubagentTrajectories
-// with unique TrajectoryID values (ATIF-v1.7/v1.8 embedded form); orphan
-// subagents are returned as standalone trajectories.
-func BuildTrajectories(records []convert.Record) ([]*atifv18.Trajectory, error) {
+// buildTrajectories is a test-only helper that assembles streamed
+// convert.Record values into complete ATIF-v1.8 Trajectory documents for
+// golden fixture verification.
+func buildTrajectories(records []convert.Record) ([]*atifv18.Trajectory, error) {
 	type sessionBucket struct {
 		meta  *convert.SessionMeta
 		steps []atifv18.Step
@@ -72,7 +71,7 @@ func BuildTrajectories(records []convert.Record) ([]*atifv18.Trajectory, error) 
 			continue
 		}
 		agent := atifv18.Agent{
-			Name:    AgentName,
+			Name:    geminicli.AgentName,
 			Version: "unknown",
 		}
 		if b.meta != nil {
@@ -93,7 +92,6 @@ func BuildTrajectories(records []convert.Record) ([]*atifv18.Trajectory, error) 
 		built[sid] = traj
 	}
 
-	// Attach subagent trajectories to their parent when the parent exists.
 	embedded := make(map[string]bool)
 	childrenByParent := make(map[string][]string)
 	for childSID, parentSID := range parentOf {
