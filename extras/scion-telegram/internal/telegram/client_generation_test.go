@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,11 +150,13 @@ func genWebhookConfig(t *testing.T, f *genTelegram, token string) map[string]str
 }
 
 // gatedHub is a fake hub whose ListAgents signals entered, then waits for
-// gate and fails, so a group message handler is held before it replies.
+// gate. When agents is non-nil it returns them; otherwise it fails so a
+// group message handler is held before it replies.
 type gatedHub struct {
 	*fakeHubClient
 	entered chan struct{}
 	gate    chan struct{}
+	agents  []AgentInfo
 }
 
 func (h *gatedHub) ListAgents(ctx context.Context, _, _ string) ([]AgentInfo, error) {
@@ -162,6 +165,9 @@ func (h *gatedHub) ListAgents(ctx context.Context, _, _ string) ([]AgentInfo, er
 	case <-h.gate:
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	if h.agents != nil {
+		return h.agents, nil
 	}
 	return nil, errors.New("list agents returned status 500")
 }
@@ -479,4 +485,398 @@ func TestV2_Reconfigure_ConcurrentHandlersNoRace(t *testing.T) {
 
 	close(stop)
 	wg.Wait()
+}
+
+// newCountingHubServer returns a fake hub HTTP server that serves agents,
+// projects, and inbound delivery, and counts requests to /agents.
+func newCountingHubServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var agentCalls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/agents"):
+			agentCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"agents": []map[string]any{{"slug": "coder", "name": "coder", "status": "running"}},
+			})
+		case strings.HasSuffix(r.URL.Path, "/projects"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"projects": []map[string]any{{"id": "proj-1", "slug": "my-project", "name": "My Project"}},
+			})
+		case r.URL.Path == "/api/v1/broker/inbound":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &agentCalls
+}
+
+// A group-message handler held inside ListAgents across a Configure that
+// replaces db_path, agent_cache_ttl, and hub_url must finish writing its
+// agent cache and conversation context to the old generation's store, never
+// to the new generation's store or hub.
+func TestV2_Reconfigure_GroupHandlerWritesToOldStore(t *testing.T) {
+	f := newGenTelegram(t, map[string]int64{"bot-a-token": 100, "bot-b-token": 200})
+	hubA, _ := newCountingHubServer(t)
+	hubB, hubBAgentCalls := newCountingHubServer(t)
+
+	dbPathA := filepath.Join(t.TempDir(), "gen-a.db")
+	dbPathB := filepath.Join(t.TempDir(), "gen-b.db")
+
+	cfgA := genWebhookConfig(t, f, "bot-a-token")
+	cfgA["db_path"] = dbPathA
+	cfgA["hub_url"] = hubA.URL
+	cfgA["agent_cache_ttl"] = "0s"
+
+	cfgB := genWebhookConfig(t, f, "bot-b-token")
+	cfgB["db_path"] = dbPathB
+	cfgB["hub_url"] = hubB.URL
+	cfgB["agent_cache_ttl"] = "5m"
+
+	b := NewV2(slog.Default())
+	defer func() { _ = b.Close() }()
+	require.NoError(t, b.Configure(cfgA))
+
+	gated := &gatedHub{
+		fakeHubClient: newFakeHubClient(),
+		entered:       make(chan struct{}, 1),
+		gate:          make(chan struct{}),
+		agents:        []AgentInfo{{Slug: "coder"}},
+	}
+	b.mu.Lock()
+	b.hubClient = gated
+	b.gen.hubClient = gated
+	storeA := b.store
+	b.mu.Unlock()
+	saveTestGroupLink(t, storeA, -200, "proj-1", "my-project", "coder")
+	linkTestUser(t, storeA, 456, "alice@example.com")
+
+	handled := make(chan struct{})
+	go func() {
+		defer close(handled)
+		b.handleWebhookUpdate(Update{UpdateID: 1, Message: plainGroupMessage(456, "hi")})
+	}()
+	waitSignal(t, gated.entered, "the group handler to reach ListAgents")
+
+	require.NoError(t, b.Configure(cfgB))
+	close(gated.gate)
+	waitSignal(t, handled, "the group handler to finish")
+	b.retiring.Wait()
+
+	ctx := context.Background()
+	reopenedA, err := openSQLiteStore(dbPathA)
+	require.NoError(t, err)
+	defer func() { _ = reopenedA.Close() }()
+
+	cachedA, err := reopenedA.GetProjectAgents(ctx, "user:alice@example.com", "proj-1")
+	require.NoError(t, err)
+	require.NotNil(t, cachedA, "agent cache must be written to generation A's store")
+	assert.Equal(t, []string{"coder"}, agentSlugs(cachedA.Agents))
+
+	ccA, err := reopenedA.GetConversationContext(ctx, "456", "proj-1", "coder")
+	require.NoError(t, err)
+	require.NotNil(t, ccA, "conversation context must be written to generation A's store")
+	assert.Equal(t, int64(-200), ccA.LastChatID)
+
+	b.mu.RLock()
+	storeB := b.store
+	b.mu.RUnlock()
+
+	cachedB, err := storeB.GetProjectAgents(ctx, "user:alice@example.com", "proj-1")
+	require.NoError(t, err)
+	assert.Nil(t, cachedB, "generation B's store must not receive generation A's agent cache")
+
+	ccB, err := storeB.GetConversationContext(ctx, "456", "proj-1", "coder")
+	require.NoError(t, err)
+	assert.Nil(t, ccB, "generation B's store must not receive generation A's conversation context")
+
+	assert.Zero(t, hubBAgentCalls.Load(), "generation B's hub client must not be called by generation A's handler")
+}
+
+// Handlers that acquired generation A before Configure replaced the broker
+// with generation B must keep reading A's store, hubClient, and agentCacheTTL
+// rather than falling back to mutable broker fields.
+func TestV2_Reconfigure_InFlightGenerationKeepsSnapshot(t *testing.T) {
+	t.Run("group_message_uses_old_store_and_hub", func(t *testing.T) {
+		f := newGenTelegram(t, map[string]int64{"bot-a-token": 100, "bot-b-token": 200})
+		hubA, hubAAgentCalls := newCountingHubServer(t)
+		hubB, hubBAgentCalls := newCountingHubServer(t)
+
+		dbPathA := filepath.Join(t.TempDir(), "gen-a.db")
+		dbPathB := filepath.Join(t.TempDir(), "gen-b.db")
+
+		cfgA := genWebhookConfig(t, f, "bot-a-token")
+		cfgA["db_path"] = dbPathA
+		cfgA["hub_url"] = hubA.URL
+		cfgA["agent_cache_ttl"] = "0s"
+
+		cfgB := genWebhookConfig(t, f, "bot-b-token")
+		cfgB["db_path"] = dbPathB
+		cfgB["hub_url"] = hubB.URL
+		cfgB["agent_cache_ttl"] = "5m"
+
+		b := NewV2(slog.Default())
+		defer func() { _ = b.Close() }()
+		require.NoError(t, b.Configure(cfgA))
+
+		b.mu.RLock()
+		storeA := b.store
+		b.mu.RUnlock()
+		saveTestGroupLink(t, storeA, -200, "proj-1", "my-project", "coder")
+		linkTestUser(t, storeA, 456, "alice@example.com")
+
+		gA, releaseA := b.acquireGen()
+		require.NotNil(t, gA)
+		require.NoError(t, b.Configure(cfgB))
+
+		b.handleGroupMessage(gA, plainGroupMessage(456, "hi"))
+		releaseA()
+		b.retiring.Wait()
+
+		assert.Equal(t, int64(1), hubAAgentCalls.Load(), "must refresh agents through generation A's hub client")
+		assert.Zero(t, hubBAgentCalls.Load(), "must not call generation B's hub client")
+
+		ctx := context.Background()
+		reopenedA, err := openSQLiteStore(dbPathA)
+		require.NoError(t, err)
+		defer func() { _ = reopenedA.Close() }()
+
+		ccA, err := reopenedA.GetConversationContext(ctx, "456", "proj-1", "coder")
+		require.NoError(t, err)
+		require.NotNil(t, ccA, "conversation context must land in generation A's store")
+		assert.Equal(t, int64(-200), ccA.LastChatID)
+
+		b.mu.RLock()
+		storeB := b.store
+		b.mu.RUnlock()
+		ccB, err := storeB.GetConversationContext(ctx, "456", "proj-1", "coder")
+		require.NoError(t, err)
+		assert.Nil(t, ccB, "generation B's store must stay untouched")
+	})
+
+	t.Run("agent_cache_ttl_uses_old_generation", func(t *testing.T) {
+		f := newGenTelegram(t, map[string]int64{"bot-a-token": 100, "bot-b-token": 200})
+		hubA, hubAAgentCalls := newCountingHubServer(t)
+		hubB, hubBAgentCalls := newCountingHubServer(t)
+
+		dbPathA := filepath.Join(t.TempDir(), "gen-a.db")
+		dbPathB := filepath.Join(t.TempDir(), "gen-b.db")
+
+		cfgA := genWebhookConfig(t, f, "bot-a-token")
+		cfgA["db_path"] = dbPathA
+		cfgA["hub_url"] = hubA.URL
+		cfgA["agent_cache_ttl"] = "5m"
+
+		cfgB := genWebhookConfig(t, f, "bot-b-token")
+		cfgB["db_path"] = dbPathB
+		cfgB["hub_url"] = hubB.URL
+		cfgB["agent_cache_ttl"] = "0s"
+
+		b := NewV2(slog.Default())
+		defer func() { _ = b.Close() }()
+		require.NoError(t, b.Configure(cfgA))
+
+		ctx := context.Background()
+		b.mu.RLock()
+		storeA := b.store
+		b.mu.RUnlock()
+		saveTestGroupLink(t, storeA, -200, "proj-1", "my-project", "coder")
+		linkTestUser(t, storeA, 456, "alice@example.com")
+		require.NoError(t, storeA.SaveProjectAgents(ctx, &ProjectAgents{
+			User:        "user:alice@example.com",
+			ProjectID:   "proj-1",
+			Agents:      []AgentInfo{{Slug: "coder"}},
+			RefreshedAt: time.Now(),
+		}))
+
+		gA, releaseA := b.acquireGen()
+		require.NotNil(t, gA)
+		require.NoError(t, b.Configure(cfgB))
+
+		b.handleGroupMessage(gA, plainGroupMessage(456, "hi"))
+		releaseA()
+		b.retiring.Wait()
+
+		assert.Zero(t, hubAAgentCalls.Load(), "fresh cache under generation A's 5m TTL must not refresh against hub A")
+		assert.Zero(t, hubBAgentCalls.Load(), "must not refresh against hub B")
+
+		reopenedA, err := openSQLiteStore(dbPathA)
+		require.NoError(t, err)
+		defer func() { _ = reopenedA.Close() }()
+		ccA, err := reopenedA.GetConversationContext(ctx, "456", "proj-1", "coder")
+		require.NoError(t, err)
+		require.NotNil(t, ccA, "message must have routed using generation A's cached agents")
+	})
+
+	t.Run("callback_query_uses_old_store", func(t *testing.T) {
+		f := newGenTelegram(t, map[string]int64{"bot-a-token": 100, "bot-b-token": 200})
+		hubA, _ := newCountingHubServer(t)
+		hubB, _ := newCountingHubServer(t)
+
+		cfgA := genWebhookConfig(t, f, "bot-a-token")
+		cfgA["db_path"] = filepath.Join(t.TempDir(), "gen-a.db")
+		cfgA["hub_url"] = hubA.URL
+
+		cfgB := genWebhookConfig(t, f, "bot-b-token")
+		cfgB["db_path"] = filepath.Join(t.TempDir(), "gen-b.db")
+		cfgB["hub_url"] = hubB.URL
+
+		b := NewV2(slog.Default())
+		defer func() { _ = b.Close() }()
+
+		var delivered *messages.StructuredMessage
+		b.InboundHandler = func(_ string, msg *messages.StructuredMessage) {
+			delivered = msg
+		}
+
+		require.NoError(t, b.Configure(cfgA))
+
+		ctx := context.Background()
+		b.mu.RLock()
+		storeA := b.store
+		b.mu.RUnlock()
+		linkTestUser(t, storeA, 456, "alice@example.com")
+		require.NoError(t, storeA.SavePendingAskUser(ctx, &PendingAskUser{
+			RequestID: "req-1",
+			MessageID: 50,
+			ChatID:    -200,
+			AgentSlug: "coder",
+			ProjectID: "proj-1",
+			Choices:   []string{"Yes", "No"},
+			ExpiresAt: time.Now().Add(time.Hour).UTC(),
+		}))
+
+		gA, releaseA := b.acquireGen()
+		require.NotNil(t, gA)
+		require.NoError(t, b.Configure(cfgB))
+
+		b.handleCallbackQuery(ctx, gA, &CallbackQuery{
+			ID:   "cb-1",
+			From: &TGUser{ID: 456, Username: "alice"},
+			Message: &TGMessage{
+				MessageID: 50,
+				Chat:      TGChat{ID: -200, Type: "group"},
+			},
+			Data: "ask:yes:req-1",
+		})
+		releaseA()
+
+		require.NotNil(t, delivered, "callback must deliver an inbound response")
+		assert.Equal(t, "user:alice@example.com", delivered.Sender,
+			"callback sender must resolve from generation A's store")
+	})
+
+	t.Run("resolve_recipient_chats_uses_snapshot_store", func(t *testing.T) {
+		f := newGenTelegram(t, map[string]int64{"bot-a-token": 100, "bot-b-token": 200})
+		hubA, _ := newCountingHubServer(t)
+		hubB, _ := newCountingHubServer(t)
+
+		cfgA := genWebhookConfig(t, f, "bot-a-token")
+		cfgA["db_path"] = filepath.Join(t.TempDir(), "gen-a.db")
+		cfgA["hub_url"] = hubA.URL
+
+		cfgB := genWebhookConfig(t, f, "bot-b-token")
+		cfgB["db_path"] = filepath.Join(t.TempDir(), "gen-b.db")
+		cfgB["hub_url"] = hubB.URL
+
+		b := NewV2(slog.Default())
+		defer func() { _ = b.Close() }()
+		require.NoError(t, b.Configure(cfgA))
+
+		ctx := context.Background()
+		b.mu.RLock()
+		storeA := b.store
+		b.mu.RUnlock()
+		linkTestUser(t, storeA, 456, "alice@example.com")
+		require.NoError(t, storeA.SaveConversationContext(ctx, &ConversationContext{
+			TelegramUserID: "456",
+			ProjectID:      "proj-1",
+			AgentSlug:      "coder",
+			LastChatID:     -200,
+			LastMessageAt:  time.Now(),
+		}))
+
+		gA, releaseA := b.acquireGen()
+		require.NotNil(t, gA)
+		require.NoError(t, b.Configure(cfgB))
+
+		chats, denied := b.resolveRecipientChats(ctx, gA.store, gA.hubClient, "user:alice@example.com", "", "proj-1", "coder")
+		releaseA()
+
+		assert.False(t, denied)
+		assert.Equal(t, []int64{-200}, chats,
+			"recipient chat lookup must use the snapshotted generation A store")
+	})
+}
+
+// Concurrent deliverInbound and deliverInboundOutcome calls must not race with
+// b.httpClient being replaced under b.mu.Lock (as configureLocked does).
+// Swapping b.httpClient tightly under b.mu.Lock while delivery goroutines run
+// widens write coverage across the unlocked json.Marshal/NewRequest window
+// between b.mu.RUnlock and client.Do so an unsnapshotted b.httpClient read
+// reliably trips -race.
+func TestV2_Reconfigure_DeliverInboundHTTPClientNoRace(t *testing.T) {
+	f := newGenTelegram(t, map[string]int64{"bot-a-token": 100})
+	hubSrv, _ := newCountingHubServer(t)
+
+	cfg := genWebhookConfig(t, f, "bot-a-token")
+	cfg["db_path"] = filepath.Join(t.TempDir(), "shared.db")
+	cfg["hub_url"] = hubSrv.URL
+
+	b := NewV2(slog.Default())
+	defer func() { _ = b.Close() }()
+	require.NoError(t, b.Configure(cfg))
+
+	msg := &messages.StructuredMessage{
+		Version:   messages.Version,
+		Sender:    "user:alice@example.com",
+		Recipient: "agent:coder",
+		Msg:       strings.Repeat("x", 16*1024),
+		Type:      messages.TypeInstruction,
+		Channel:   "telegram",
+	}
+
+	stop := make(chan struct{})
+	var writerWG, readersWG sync.WaitGroup
+
+	// Writer goroutine mirroring configureLocked's write to b.httpClient under b.mu.Lock.
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			b.mu.Lock()
+			b.httpClient = &http.Client{Timeout: 10 * time.Second}
+			b.mu.Unlock()
+		}
+	}()
+
+	for range 2 {
+		readersWG.Add(2)
+		go func() {
+			defer readersWG.Done()
+			for range 20 {
+				b.deliverInbound("scion.project.proj-1.agent.coder.messages", msg)
+			}
+		}()
+		go func() {
+			defer readersWG.Done()
+			for range 20 {
+				_, _, _ = b.deliverInboundOutcome(context.Background(), "scion.project.proj-1.agent.coder.messages", msg, nil)
+			}
+		}()
+	}
+
+	readersWG.Wait()
+	close(stop)
+	writerWG.Wait()
 }
