@@ -224,18 +224,92 @@ var execSiteAllowlist = map[execSite]string{
 	}: "selfExe comes from rootexec.SelfExe() (/proc/self/exe) and drops privileges via Credential",
 }
 
+// execEnvAllowlist lists every exec.Command/exec.CommandContext call site in
+// guardedDirs that does not directly assign cmd.Env = rootexec.Env(...) in its
+// enclosing statement list (for example, because it drops privileges via
+// Credential, uses another dedicated from-scratch environment builder, or
+// delegates cmd.Env setup to a helper), keyed by execSite with a one-line
+// justification. Any unlisted site without a provable rootexec.Env(...)
+// assignment — and any stale entry here — fails
+// TestNoRootContextExecInheritsUnscrubbedEnv.
+var execEnvAllowlist = map[execSite]string{
+	// runHarnessProvisionSteps runs as the workload uid under
+	// RequirePrivilegeDrop (buildDroppedProvisionCmd drops or refuses) and
+	// builds a controlled environment via minimalEnv (with SCION_* hints for
+	// the provisioner).
+	{
+		File: "cmd/sciontool/commands/harness.go",
+		Func: "runHarnessProvisionSteps",
+		Call: `exec.CommandContext(runCtx, prov.Command[0], prov.Command[1:]...)`,
+	}: "runs as workload uid under RequirePrivilegeDrop and sets cmd.Env = minimalEnv(home, manifest)",
+
+	// execViaFd constructs the /proc/self/fd command and returns it to
+	// LifecycleManager.buildEnforcedCmd, which sets hardenedRootHookEnv() when
+	// running as root or drops Credential + sets droppedHookEnv()/
+	// buildDroppedProvisionCmd when running as the workload user.
+	{
+		File: "pkg/sciontool/hooks/exec_enforced.go",
+		Func: "execViaFd",
+		Call: `exec.Command(execScriptPath)`,
+	}: "caller buildEnforcedCmd sets hardenedRootHookEnv() when root or drops Credential + sets dropped env",
+
+	// Non-enforced branch (EnforcePrivilegeDrop unset); sets cmd.Env =
+	// m.hookEnv(), which strips withheld keys and sets PATH/HOME.
+	{
+		File: "pkg/sciontool/hooks/lifecycle.go",
+		Func: "LifecycleManager.executeScript",
+		Call: `exec.Command(path)`,
+	}: "non-enforced branch (EnforcePrivilegeDrop unset); sets cmd.Env = m.hookEnv()",
+
+	// detectLocalMuseVersion delegates command hardening to
+	// configureMuseProbeCmd on the next line, which sets
+	// cmd.Env = rootexec.Env("MUSE_NO_AUTO_UPDATE=1").
+	{
+		File: "pkg/sciontool/hooks/handlers/muse_turn_delta.go",
+		Func: "detectLocalMuseVersion",
+		Call: `exec.CommandContext(cctx, museBin, "--version")`,
+	}: `configureMuseProbeCmd sets cmd.Env = rootexec.Env("MUSE_NO_AUTO_UPDATE=1") on the next line`,
+
+	// Supervisor.Run drops privileges via Credential (or fails closed with
+	// ErrPrivilegeDropRequired) and sets s.cmd.Env via ChildEnv.
+	{
+		File: "pkg/sciontool/supervisor/supervisor.go",
+		Func: "Supervisor.Run",
+		Call: `exec.Command(args[0], args[1:]...)`,
+	}: reasonDropOrFailClosed + "; sets s.cmd.Env via ChildEnv",
+
+	// managedService.start drops privileges via Credential (or fails closed
+	// with ErrPrivilegeDropRequired) and sets cmd.Env = svc.env.
+	{
+		File: "pkg/sciontool/services/manager.go",
+		Func: "managedService.start",
+		Call: `exec.Command(svc.spec.Command[0], svc.spec.Command[1:]...)`,
+	}: reasonDropOrFailClosed + "; sets cmd.Env = svc.env",
+
+	// SandboxExecutor.buildCommand builds a from-scratch environment via
+	// BuildNormalizeEnvWithExtra (no os.Environ() or SCION_* vars) and drops
+	// Credential when running as root (failing closed if UID/GID <= 0).
+	{
+		File: "pkg/sciontool/trajectory/normalize_exec_unix.go",
+		Func: "SandboxExecutor.buildCommand",
+		Call: `exec.CommandContext(ctx, e.selfExe, shimArgs...)`,
+	}: "sets cmd.Env from BuildNormalizeEnvWithExtra (from-scratch) and drops Credential when root",
+}
+
 // aliasKind records what kind of exec constructor a package-level var
 // aliases: argIndex is the position of the command-name argument (0 for
 // exec.Command-shaped, 1 for exec.CommandContext-shaped, which takes a
 // context.Context first).
 type aliasKind struct{ argIndex int }
 
-func TestNoRootContextExecUsesABareUnresolvedCommandName(t *testing.T) {
+type fileCheckFunc func(fset *token.FileSet, relPath string, f *ast.File, aliases map[string]aliasKind) (violations []string, seen []execSite)
+
+func sweepGuardedDirs(t *testing.T, check fileCheckFunc) (violations []string, seenAllowlist map[execSite]bool) {
+	t.Helper()
 	repoRoot := findRepoRoot(t)
 
 	fset := token.NewFileSet()
-	var violations []string
-	seenAllowlist := map[execSite]bool{}
+	seenAllowlist = map[execSite]bool{}
 
 	for _, dir := range guardedDirs {
 		absDir := filepath.Join(repoRoot, dir)
@@ -264,8 +338,7 @@ func TestNoRootContextExecUsesABareUnresolvedCommandName(t *testing.T) {
 		}
 		aliases := collectPackageExecAliases(parsed)
 
-		// Pass 2: find every exec.Command/exec.CommandContext (direct or
-		// aliased) call and classify its command-name argument.
+		// Pass 2: run the file check over every parsed file in the package.
 		for path, f := range files {
 			relPath, err := filepath.Rel(repoRoot, path)
 			if err != nil {
@@ -273,13 +346,20 @@ func TestNoRootContextExecUsesABareUnresolvedCommandName(t *testing.T) {
 			}
 			relPath = filepath.ToSlash(relPath)
 
-			v, seen := checkFileExecSites(fset, relPath, f, aliases, execSiteAllowlist)
+			v, seen := check(fset, relPath, f, aliases)
 			violations = append(violations, v...)
 			for _, s := range seen {
 				seenAllowlist[s] = true
 			}
 		}
 	}
+	return violations, seenAllowlist
+}
+
+func TestNoRootContextExecUsesABareUnresolvedCommandName(t *testing.T) {
+	violations, seenAllowlist := sweepGuardedDirs(t, func(fset *token.FileSet, relPath string, f *ast.File, aliases map[string]aliasKind) ([]string, []execSite) {
+		return checkFileExecSites(fset, relPath, f, aliases, execSiteAllowlist)
+	})
 
 	if len(violations) > 0 {
 		sort.Strings(violations)
@@ -293,6 +373,23 @@ func TestNoRootContextExecUsesABareUnresolvedCommandName(t *testing.T) {
 	// next real regression.
 	if stale := staleAllowlistEntries(execSiteAllowlist, seenAllowlist); len(stale) > 0 {
 		t.Errorf("execSiteAllowlist has %d stale entry/entries (no matching call site found) — remove or update them:\n%s",
+			len(stale), strings.Join(stale, "\n"))
+	}
+}
+
+func TestNoRootContextExecInheritsUnscrubbedEnv(t *testing.T) {
+	violations, seenAllowlist := sweepGuardedDirs(t, func(fset *token.FileSet, relPath string, f *ast.File, aliases map[string]aliasKind) ([]string, []execSite) {
+		return checkFileExecEnvSites(fset, relPath, f, aliases, execEnvAllowlist)
+	})
+
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Errorf("found %d root-context exec call(s) without a provably scrubbed cmd.Env = rootexec.Env(...):\n%s",
+			len(violations), strings.Join(violations, "\n"))
+	}
+
+	if stale := staleAllowlistEntries(execEnvAllowlist, seenAllowlist); len(stale) > 0 {
+		t.Errorf("execEnvAllowlist has %d stale entry/entries (no matching call site found) — remove or update them:\n%s",
 			len(stale), strings.Join(stale, "\n"))
 	}
 }
@@ -348,6 +445,321 @@ func checkFileExecSites(fset *token.FileSet, relPath string, f *ast.File, aliase
 		return true
 	})
 	return violations, seen
+}
+
+// checkFileExecEnvSites checks that every (possibly aliased)
+// exec.Command/exec.CommandContext call in f either unconditionally sets
+// <cmd>.Env = rootexec.Env(...) in its enclosing statement list (without
+// overwriting it with an unscrubbed value or starting the command first), or
+// matches an entry in allowlist. It returns violations and the allowlist
+// entries matched.
+func checkFileExecEnvSites(fset *token.FileSet, relPath string, f *ast.File, aliases map[string]aliasKind, allowlist map[execSite]string) (violations []string, seen []execSite) {
+	funcLikes := collectFuncLikes(f)
+	resolver := newExecResolver(f, aliases)
+	occurrences := map[execSite]int{}
+
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		argIndex, isExecCall := classifyExecCall(call, resolver)
+		if !isExecCall {
+			return true
+		}
+		if len(call.Args) <= argIndex {
+			return true
+		}
+
+		base := execSite{
+			File: relPath,
+			Func: enclosingDeclName(f, call.Pos()),
+			Call: normalizeCallText(fset, call),
+		}
+		site := base
+		site.Nth = occurrences[base]
+		occurrences[base]++
+
+		if hasProvenScrubbedEnv(call, funcLikes) {
+			return true
+		}
+		if _, ok := allowlist[site]; ok {
+			seen = append(seen, site)
+			return true
+		}
+		violations = append(violations, fmt.Sprintf(
+			"%s (line %d): exec call does not provably set cmd.Env = rootexec.Env(...), and is not on execEnvAllowlist",
+			site, fset.Position(call.Pos()).Line))
+		return true
+	})
+	return violations, seen
+}
+
+// hasProvenScrubbedEnv reports whether call's returned *exec.Cmd is bound to a
+// local variable (or selector like s.cmd) and unconditionally assigned
+// <target>.Env = rootexec.Env(...) in a subsequent sibling statement of the
+// same statement list — before <target> is started, reassigned, or returned —
+// and is not subsequently overwritten with a non-scrubbed environment.
+func hasProvenScrubbedEnv(call *ast.CallExpr, funcLikes []funcLike) bool {
+	fl := enclosingFunc(funcLikes, call.Pos())
+	if fl == nil {
+		return false
+	}
+	stmts, stmtIdx := findEnclosingStmtList(fl.body, call.Pos())
+	if stmts == nil || stmtIdx < 0 {
+		return false
+	}
+	targetKey := assignedCmdTarget(stmts[stmtIdx], call)
+	if targetKey == "" {
+		return false
+	}
+
+	envSet := false
+	for _, stmt := range stmts[stmtIdx+1:] {
+		if rhs, ok := assignsTargetEnv(stmt, targetKey); ok {
+			if isProvenScrubbedEnvExpr(rhs, fl.body, stmt.Pos(), targetKey, envSet) {
+				envSet = true
+			} else {
+				envSet = false
+			}
+			continue
+		}
+		if assignsTarget(stmt, targetKey) {
+			break
+		}
+		switch stmt.(type) {
+		case *ast.ReturnStmt, *ast.BranchStmt:
+			return envSet
+		}
+		if !envSet && startsTargetCmd(stmt, targetKey) {
+			return false
+		}
+		if hasNestedUnsafeEnvOverwrite(stmt, fl.body, targetKey, envSet) {
+			return false
+		}
+	}
+	return envSet
+}
+
+// findEnclosingStmtList finds the innermost statement slice (BlockStmt.List,
+// CaseClause.Body, or CommClause.Body) inside root whose element at index idx
+// contains pos.
+func findEnclosingStmtList(root ast.Node, pos token.Pos) ([]ast.Stmt, int) {
+	var bestList []ast.Stmt
+	bestIdx := -1
+	bestSpan := token.Pos(0)
+
+	checkList := func(list []ast.Stmt) {
+		for i, s := range list {
+			if s.Pos() <= pos && pos <= s.End() {
+				span := s.End() - s.Pos()
+				if bestIdx < 0 || span < bestSpan {
+					bestList = list
+					bestIdx = i
+					bestSpan = span
+				}
+				break
+			}
+		}
+	}
+
+	ast.Inspect(root, func(n ast.Node) bool {
+		if n == nil || pos < n.Pos() || pos > n.End() {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.BlockStmt:
+			checkList(node.List)
+		case *ast.CaseClause:
+			checkList(node.Body)
+		case *ast.CommClause:
+			checkList(node.Body)
+		}
+		return true
+	})
+	return bestList, bestIdx
+}
+
+// assignedCmdTarget returns the canonical target key (e.g. "cmd" or "s.cmd")
+// if stmt directly assigns call to a non-blank variable or selector via :=, =,
+// or var, and "" otherwise.
+func assignedCmdTarget(stmt ast.Stmt, call *ast.CallExpr) string {
+	switch s := stmt.(type) {
+	case *ast.AssignStmt:
+		if (s.Tok != token.DEFINE && s.Tok != token.ASSIGN) || len(s.Lhs) != len(s.Rhs) {
+			return ""
+		}
+		for i, rhs := range s.Rhs {
+			if ast.Unparen(rhs) == call {
+				return exprTargetKey(s.Lhs[i])
+			}
+		}
+	case *ast.DeclStmt:
+		gd, ok := s.Decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			return ""
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok || len(vs.Names) != len(vs.Values) {
+				continue
+			}
+			for i, val := range vs.Values {
+				if ast.Unparen(val) == call {
+					return exprTargetKey(vs.Names[i])
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// exprTargetKey returns a canonical dotted identifier path for a non-blank
+// identifier or chain of field selectors (e.g. "cmd", "s.cmd"), or "" for any
+// other expression (blank "_", index expressions, calls, etc.).
+func exprTargetKey(expr ast.Expr) string {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if e.Name == "_" {
+			return ""
+		}
+		return e.Name
+	case *ast.SelectorExpr:
+		base := exprTargetKey(e.X)
+		if base == "" {
+			return ""
+		}
+		return base + "." + e.Sel.Name
+	default:
+		return ""
+	}
+}
+
+// assignsTargetEnv reports whether stmt is a direct assignment to
+// <targetKey>.Env and returns its RHS expression.
+func assignsTargetEnv(stmt ast.Stmt, targetKey string) (ast.Expr, bool) {
+	assign, ok := stmt.(*ast.AssignStmt)
+	if !ok || assign.Tok != token.ASSIGN || len(assign.Lhs) != len(assign.Rhs) {
+		return nil, false
+	}
+	want := targetKey + ".Env"
+	for i, lhs := range assign.Lhs {
+		if exprTargetKey(lhs) == want {
+			return assign.Rhs[i], true
+		}
+	}
+	return nil, false
+}
+
+// assignsTarget reports whether stmt directly reassigns targetKey itself.
+func assignsTarget(stmt ast.Stmt, targetKey string) bool {
+	assign, ok := stmt.(*ast.AssignStmt)
+	if !ok || (assign.Tok != token.ASSIGN && assign.Tok != token.DEFINE) {
+		return false
+	}
+	for _, lhs := range assign.Lhs {
+		if exprTargetKey(lhs) == targetKey {
+			return true
+		}
+	}
+	return false
+}
+
+// startsTargetCmd reports whether stmt invokes Run, Start, Output, or
+// CombinedOutput on targetKey.
+func startsTargetCmd(stmt ast.Stmt, targetKey string) bool {
+	var started bool
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		if started {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if exprTargetKey(sel.X) != targetKey {
+			return true
+		}
+		switch sel.Sel.Name {
+		case "Run", "Start", "Output", "CombinedOutput":
+			started = true
+			return false
+		}
+		return true
+	})
+	return started
+}
+
+// hasNestedUnsafeEnvOverwrite reports whether stmt contains a nested
+// assignment to <targetKey>.Env whose RHS is not provably scrubbed.
+func hasNestedUnsafeEnvOverwrite(stmt ast.Stmt, body *ast.BlockStmt, targetKey string, alreadyScrubbed bool) bool {
+	var unsafe bool
+	want := targetKey + ".Env"
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		if unsafe {
+			return false
+		}
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || assign.Tok != token.ASSIGN || len(assign.Lhs) != len(assign.Rhs) {
+			return true
+		}
+		for i, lhs := range assign.Lhs {
+			if exprTargetKey(lhs) == want {
+				if !isProvenScrubbedEnvExpr(assign.Rhs[i], body, assign.Pos(), targetKey, alreadyScrubbed) {
+					unsafe = true
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return unsafe
+}
+
+// isProvenScrubbedEnvExpr reports whether rhs is provably a scrubbed
+// environment: a direct rootexec.Env(...) call, a local identifier whose
+// nearest preceding assignment in body is rootexec.Env(...), or (when
+// alreadyScrubbed is true) append(<targetKey>.Env, ...).
+func isProvenScrubbedEnvExpr(rhs ast.Expr, body *ast.BlockStmt, pos token.Pos, targetKey string, alreadyScrubbed bool) bool {
+	switch e := ast.Unparen(rhs).(type) {
+	case *ast.CallExpr:
+		if isRootexecEnvCall(e) {
+			return true
+		}
+		return alreadyScrubbed && isAppendToTargetEnv(e, targetKey)
+	case *ast.Ident:
+		prev := lastAssignmentBefore(body, e.Name, pos)
+		if prev == nil {
+			return false
+		}
+		call, ok := ast.Unparen(prev).(*ast.CallExpr)
+		return ok && isRootexecEnvCall(call)
+	default:
+		return false
+	}
+}
+
+// isRootexecEnvCall reports whether call is exactly "rootexec.Env(...)".
+func isRootexecEnvCall(call *ast.CallExpr) bool {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkgIdent, ok := sel.X.(*ast.Ident)
+	return ok && pkgIdent.Name == "rootexec" && sel.Sel.Name == "Env"
+}
+
+// isAppendToTargetEnv reports whether call is append(<targetKey>.Env, ...).
+func isAppendToTargetEnv(call *ast.CallExpr, targetKey string) bool {
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok || id.Name != "append" || len(call.Args) < 1 {
+		return false
+	}
+	return exprTargetKey(call.Args[0]) == targetKey+".Env"
 }
 
 // staleAllowlistEntries returns, sorted, every allowlist entry not in seen.
@@ -1841,6 +2253,294 @@ func TestNormalizeCallText(t *testing.T) {
 			}
 			if got := normalizeCallText(fset, call); got != tc.want {
 				t.Errorf("normalizeCallText(%q) = %q, want %q", tc.expr, got, tc.want)
+			}
+		})
+	}
+}
+
+// runSyntheticEnvGuard runs checkFileExecEnvSites over src (as "synthetic.go")
+// against allowlist, returning violations and stale allowlist entries exactly
+// as TestNoRootContextExecInheritsUnscrubbedEnv computes them for real files.
+func runSyntheticEnvGuard(t *testing.T, src string, allowlist map[execSite]string) (violations, stale []string) {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "synthetic.go", src, 0)
+	if err != nil {
+		t.Fatalf("parse synthetic.go: %v\n%s", err, src)
+	}
+	aliases := collectPackageExecAliases([]*ast.File{f})
+	v, seenList := checkFileExecEnvSites(fset, "synthetic.go", f, aliases, allowlist)
+	seen := map[execSite]bool{}
+	for _, s := range seenList {
+		seen[s] = true
+	}
+	return v, staleAllowlistEntries(allowlist, seen)
+}
+
+// TestGuardEnvScrubbing proves TestNoRootContextExecInheritsUnscrubbedEnv
+// flags exec sites that omit or overwrite a scrubbed rootexec.Env(...),
+// accepts sites that set cmd.Env = rootexec.Env(...) or carry a matching
+// allowlist exemption, and reports stale exemptions.
+func TestGuardEnvScrubbing(t *testing.T) {
+	tests := []struct {
+		name           string
+		src            string
+		allowlist      map[execSite]string
+		wantViolations int
+		wantStale      int
+	}{
+		{
+			name: "missing cmd.Env fails",
+			src: `package synthetic
+import "os/exec"
+func run() {
+	cmd := exec.Command("/bin/true")
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "uncaptured exec call passed directly to helper fails",
+			src: `package synthetic
+import "os/exec"
+func helper(*exec.Cmd) {}
+func run() {
+	helper(exec.Command("/bin/true"))
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "cmd.Env set to os.Environ fails",
+			src: `package synthetic
+import (
+	"os"
+	"os/exec"
+)
+func run() {
+	cmd := exec.Command("/bin/true")
+	cmd.Env = os.Environ()
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "conditional cmd.Env = rootexec.Env fails",
+			src: `package synthetic
+import (
+	"os/exec"
+	"rootexec"
+)
+func run(cond bool) {
+	cmd := exec.Command("/bin/true")
+	if cond {
+		cmd.Env = rootexec.Env()
+	}
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "rootexec.Env later overwritten by os.Environ fails",
+			src: `package synthetic
+import (
+	"os"
+	"os/exec"
+	"rootexec"
+)
+func run() {
+	cmd := exec.Command("/bin/true")
+	cmd.Env = rootexec.Env()
+	cmd.Env = os.Environ()
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "rootexec.Env overwritten inside nested if fails",
+			src: `package synthetic
+import (
+	"os"
+	"os/exec"
+	"rootexec"
+)
+func run(cond bool) {
+	cmd := exec.Command("/bin/true")
+	cmd.Env = rootexec.Env()
+	if cond {
+		cmd.Env = os.Environ()
+	}
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "cmd.Run called before cmd.Env = rootexec.Env fails",
+			src: `package synthetic
+import (
+	"os/exec"
+	"rootexec"
+)
+func run() {
+	cmd := exec.Command("/bin/true")
+	_ = cmd.Run()
+	cmd.Env = rootexec.Env()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "reused cmd variable where first call omits cmd.Env fails",
+			src: `package synthetic
+import (
+	"os/exec"
+	"rootexec"
+)
+func run() {
+	cmd := exec.Command("/bin/true")
+	_ = cmd.Start()
+	cmd = exec.Command("/bin/false")
+	cmd.Env = rootexec.Env()
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "package-level alias without cmd.Env fails",
+			src: `package synthetic
+import (
+	"context"
+	"os/exec"
+)
+var execCommandContext = exec.CommandContext
+func run(ctx context.Context) {
+	cmd := execCommandContext(ctx, "/bin/true")
+	_ = cmd.Run()
+}
+`,
+			wantViolations: 1,
+		},
+		{
+			name: "direct cmd.Env = rootexec.Env() passes",
+			src: `package synthetic
+import (
+	"os/exec"
+	"rootexec"
+)
+func run() {
+	cmd := exec.Command("/bin/true")
+	cmd.Dir = "/"
+	cmd.Env = rootexec.Env("HOME=/nonexistent")
+	_ = cmd.Run()
+}
+`,
+		},
+		{
+			name: "var decl and local env from rootexec.Env passes",
+			src: `package synthetic
+import (
+	"os/exec"
+	"rootexec"
+)
+func run() {
+	env := rootexec.Env()
+	var cmd = exec.Command("/bin/true")
+	cmd.Env = env
+	_ = cmd.Run()
+}
+`,
+		},
+		{
+			name: "selector target s.cmd with rootexec.Env and append passes",
+			src: `package synthetic
+import (
+	"os/exec"
+	"rootexec"
+)
+type runner struct{ cmd *exec.Cmd }
+func (r *runner) run(extra bool) {
+	r.cmd = exec.Command("/bin/true")
+	r.cmd.Env = rootexec.Env()
+	if extra {
+		r.cmd.Env = append(r.cmd.Env, "FOO=bar")
+	}
+	_ = r.cmd.Run()
+}
+`,
+		},
+		{
+			name: "package-level alias with cmd.Env = rootexec.Env passes",
+			src: `package synthetic
+import (
+	"context"
+	"os/exec"
+	"rootexec"
+)
+var execCommandContext = exec.CommandContext
+func run(ctx context.Context) {
+	cmd := execCommandContext(ctx, "/bin/true")
+	cmd.Env = rootexec.Env()
+	_ = cmd.Run()
+}
+`,
+		},
+		{
+			name: "site with matching allowlist exemption passes",
+			src: `package synthetic
+import "os/exec"
+func run() {
+	cmd := exec.Command("/bin/true")
+	_ = cmd.Run()
+}
+`,
+			allowlist: map[execSite]string{
+				{File: "synthetic.go", Func: "run", Call: `exec.Command("/bin/true")`}: "exempted for test",
+			},
+		},
+		{
+			name: "stale exemption fails when site is fixed to use rootexec.Env",
+			src: `package synthetic
+import (
+	"os/exec"
+	"rootexec"
+)
+func run() {
+	cmd := exec.Command("/bin/true")
+	cmd.Env = rootexec.Env()
+	_ = cmd.Run()
+}
+`,
+			allowlist: map[execSite]string{
+				{File: "synthetic.go", Func: "run", Call: `exec.Command("/bin/true")`}: "stale exemption",
+			},
+			wantStale: 1,
+		},
+		{
+			name: "stale exemption fails when listed call no longer exists",
+			src: `package synthetic
+func run() {}
+`,
+			allowlist: map[execSite]string{
+				{File: "synthetic.go", Func: "run", Call: `exec.Command("/bin/gone")`}: "removed call",
+			},
+			wantStale: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			violations, stale := runSyntheticEnvGuard(t, tc.src, tc.allowlist)
+			if len(violations) != tc.wantViolations {
+				t.Errorf("got %d violation(s), want %d:\n%s", len(violations), tc.wantViolations, strings.Join(violations, "\n"))
+			}
+			if len(stale) != tc.wantStale {
+				t.Errorf("got %d stale entry/entries, want %d:\n%s", len(stale), tc.wantStale, strings.Join(stale, "\n"))
 			}
 		})
 	}

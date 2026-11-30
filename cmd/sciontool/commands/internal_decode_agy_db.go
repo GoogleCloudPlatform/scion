@@ -36,7 +36,9 @@ func detectLocalAgyVersion(ctx context.Context) string {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	out, err := procreap.OutputManaged(exec.CommandContext(cctx, agyBin, "--version"))
+	cmd := exec.CommandContext(cctx, agyBin, "--version")
+	cmd.Env = rootexec.Env("HOME=/nonexistent")
+	out, err := procreap.OutputManaged(cmd)
 	if err != nil {
 		return ""
 	}

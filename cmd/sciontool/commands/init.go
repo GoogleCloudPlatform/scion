@@ -4705,7 +4705,9 @@ func newInitGitCommand(args ...string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	return exec.Command(gitPath, args...), nil
+	cmd := exec.Command(gitPath, args...)
+	cmd.Env = rootexec.Env()
+	return cmd, nil
 }
 
 func newInitGitCommandContext(ctx context.Context, args ...string) (*exec.Cmd, error) {
@@ -4713,7 +4715,9 @@ func newInitGitCommandContext(ctx context.Context, args ...string) (*exec.Cmd, e
 	if err != nil {
 		return nil, err
 	}
-	return exec.CommandContext(ctx, gitPath, args...), nil
+	cmd := exec.CommandContext(ctx, gitPath, args...)
+	cmd.Env = rootexec.Env()
+	return cmd, nil
 }
 
 // detectDefaultBranch uses `git ls-remote --symref origin HEAD` to discover
@@ -5041,6 +5045,7 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 			return err
 		}
 		cmd := exec.Command(unsetGit, append([]string{"config", "--file", gitconfigPath, "--unset-all"}, args...)...)
+		cmd.Env = rootexec.Env()
 		setupGitCmd(cmd)
 		if err := procreap.RunManaged(cmd); err != nil {
 			var exitErr *exec.ExitError
@@ -5056,6 +5061,7 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 
 	ours := []string{"!sciontool credential-helper", provision.GitTokenCredentialHelper}
 	listCmd := exec.Command(gitPath, "config", "--file", gitconfigPath, "--null", "--get-regexp", `^credential\..+\.helper$`)
+	listCmd.Env = rootexec.Env()
 	setupGitCmd(listCmd)
 	out, err := procreap.OutputManaged(listCmd)
 	if err != nil {
@@ -5085,6 +5091,7 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 		credentialHelper = "!sciontool credential-helper"
 	}
 	credCmd := exec.Command(gitPath, "config", "--file", gitconfigPath, "--replace-all", "credential."+scope+".helper", credentialHelper)
+	credCmd.Env = rootexec.Env()
 	setupGitCmd(credCmd)
 	if err := procreap.RunManaged(credCmd); err != nil {
 		return fmt.Errorf("failed to configure git credential helper: %w", err)
