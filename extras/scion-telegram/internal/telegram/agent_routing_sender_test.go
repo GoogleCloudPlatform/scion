@@ -105,6 +105,7 @@ func TestV2_AgentRefresh_RunsAsMessageSender(t *testing.T) {
 func TestV2_AgentRefresh_EachSenderActsAsThemselves(t *testing.T) {
 	b, _, hub := newRoutingTestBroker(t)
 	b.agentCacheTTL = 0 // refresh on every message
+	b.gen.agentCacheTTL = 0
 	hub.agents["proj-1"] = []AgentInfo{{Slug: "coder"}}
 	alice := linkTestUser(t, b.store, 456, "alice@example.com")
 	bob := linkTestUser(t, b.store, 789, "bob@example.com")
@@ -206,7 +207,10 @@ var unresolvedSenders = map[string]struct {
 			TelegramUserID: "456", ScionUserID: "u-456", LinkedAt: time.Now().UTC(),
 		}))
 	}, nil, staleLinkText, true},
-	"lookup failure": {func(_ *testing.T, b *TelegramBrokerV2) { b.store = mappingLookupFailingStore{b.store} }, nil, lookupFailedText, true},
+	"lookup failure": {func(_ *testing.T, b *TelegramBrokerV2) {
+		b.store = mappingLookupFailingStore{b.store}
+		b.gen.store = b.store
+	}, nil, lookupFailedText, true},
 }
 
 // unresolvedSenderMessages are the message shapes sent by an unresolved
@@ -372,6 +376,7 @@ func TestV2_UnresolvedSender_LookupFailureReplyIsGeneric(t *testing.T) {
 				}
 				saveAgentCache(t, b.store, "user:alice@example.com", "proj-1", time.Now(), "coder")
 				b.store = mappingLookupFailingStore{b.store}
+				b.gen.store = b.store
 
 				b.handleGroupMessage(b.gen, msg)
 
@@ -468,7 +473,7 @@ func TestV2_AgentRefresh_StaleCacheRefreshesAsSender(t *testing.T) {
 	principal := linkTestUser(t, b.store, 456, "alice@example.com")
 	saveStaleAgentCache(t, b.store, principal, "proj-1", "coder")
 
-	slugs, err := b.getProjectAgents(context.Background(), "proj-1", b.lookupSender(context.Background(), &TGUser{ID: 456}))
+	slugs, err := b.getProjectAgents(context.Background(), b.gen, "proj-1", b.lookupSender(context.Background(), b.gen.store, &TGUser{ID: 456}))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"coder", "reviewer"}, slugs)
 	calls := hub.agentCalls()
@@ -483,6 +488,7 @@ func TestV2_Routing_LooksUpSenderOnce(t *testing.T) {
 	saveStaleAgentCache(t, b.store, principal, "proj-1", "coder")
 	counting := &mappingLookupCountingStore{Store: b.store}
 	b.store = counting
+	b.gen.store = counting
 	delivered := make(chan *messages.StructuredMessage, 1)
 	b.InboundHandler = func(_ string, m *messages.StructuredMessage) { delivered <- m }
 
@@ -680,8 +686,9 @@ func TestV2_AgentList_WithoutHubClient(t *testing.T) {
 		principal := linkTestUser(t, b.store, 456, "alice@example.com")
 		saveStaleAgentCache(t, b.store, principal, "proj-1", "coder")
 		b.hubClient = nil
+		b.gen.hubClient = nil
 
-		slugs, err := b.getProjectAgents(context.Background(), "proj-1", b.lookupSender(context.Background(), &TGUser{ID: 456}))
+		slugs, err := b.getProjectAgents(context.Background(), b.gen, "proj-1", b.lookupSender(context.Background(), b.gen.store, &TGUser{ID: 456}))
 		require.NoError(t, err)
 		assert.Equal(t, []string{"coder"}, slugs)
 	})
@@ -691,8 +698,9 @@ func TestV2_AgentList_WithoutHubClient(t *testing.T) {
 		linkTestUser(t, b.store, 456, "alice@example.com")
 		saveStaleAgentCache(t, b.store, "user:bob@example.com", "proj-1", "coder")
 		b.hubClient = nil
+		b.gen.hubClient = nil
 
-		slugs, err := b.getProjectAgents(context.Background(), "proj-1", b.lookupSender(context.Background(), &TGUser{ID: 456}))
+		slugs, err := b.getProjectAgents(context.Background(), b.gen, "proj-1", b.lookupSender(context.Background(), b.gen.store, &TGUser{ID: 456}))
 		assert.ErrorIs(t, err, errHubNotConfigured)
 		assert.Empty(t, slugs)
 	})
@@ -701,6 +709,7 @@ func TestV2_AgentList_WithoutHubClient(t *testing.T) {
 		b, tgSrv, _ := newRoutingTestBroker(t)
 		linkTestUser(t, b.store, 456, "alice@example.com")
 		b.hubClient = nil
+		b.gen.hubClient = nil
 		delivered := false
 		b.InboundHandler = func(string, *messages.StructuredMessage) { delivered = true }
 

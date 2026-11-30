@@ -247,13 +247,13 @@ func TestV2_ResolveRecipientChats_OnlyForReadableProjects(t *testing.T) {
 		}))
 	}
 
-	chats, denied := b.resolveRecipientChats(ctx, "user:alice@example.com", "", "proj-1", "coder")
+	chats, denied := b.resolveRecipientChats(ctx, b.store, b.hubClient, "user:alice@example.com", "", "proj-1", "coder")
 	assert.Equal(t, []int64{999}, chats)
 	assert.False(t, denied)
-	chats, denied = b.resolveRecipientChats(ctx, "user:alice@example.com", "", "proj-2", "coder")
+	chats, denied = b.resolveRecipientChats(ctx, b.store, b.hubClient, "user:alice@example.com", "", "proj-2", "coder")
 	assert.Nil(t, chats)
 	assert.True(t, denied)
-	chats, denied = b.resolveRecipientChats(ctx, "user:nobody@example.com", "", "proj-2", "coder")
+	chats, denied = b.resolveRecipientChats(ctx, b.store, b.hubClient, "user:nobody@example.com", "", "proj-2", "coder")
 	assert.Nil(t, chats)
 	assert.False(t, denied, "an unknown recipient is not a denial")
 }
@@ -409,7 +409,7 @@ func TestCallbackHandler_NotifyToggle_UnlinkedUserGetsRegisterHint(t *testing.T)
 
 // canRead returns only the readable result of recipientCanReadProject.
 func canRead(b *TelegramBrokerV2, ctx context.Context, m *TelegramUserMapping, projectID string) bool {
-	ok, _ := b.recipientCanReadProject(ctx, m, projectID)
+	ok, _ := b.recipientCanReadProject(ctx, b.hubClient, m, projectID)
 	return ok
 }
 
@@ -665,7 +665,7 @@ func TestV2_RecipientCanReadProject_Reasons(t *testing.T) {
 		b, _, hub, principal := newDMScopeBroker(t)
 		hub.userProjects = map[string][]ProjectOption{principal: {}}
 		m, _ := b.store.GetUserMapping(context.Background(), "456")
-		ok, reason := b.recipientCanReadProject(context.Background(), m, "proj-1")
+		ok, reason := b.recipientCanReadProject(context.Background(), b.hubClient, m, "proj-1")
 		assert.False(t, ok)
 		assert.Equal(t, readDenialCannotRead, reason)
 	})
@@ -673,7 +673,7 @@ func TestV2_RecipientCanReadProject_Reasons(t *testing.T) {
 		b, _, hub, _ := newDMScopeBroker(t)
 		hub.listUserProjectsErr = errors.New("list user projects returned status 500")
 		m, _ := b.store.GetUserMapping(context.Background(), "456")
-		ok, reason := b.recipientCanReadProject(context.Background(), m, "proj-1")
+		ok, reason := b.recipientCanReadProject(context.Background(), b.hubClient, m, "proj-1")
 		assert.False(t, ok)
 		assert.Equal(t, readDenialCheckFailed, reason)
 	})
@@ -687,7 +687,7 @@ func TestV2_RecipientCanReadProject_Reasons(t *testing.T) {
 		m, _ := b.store.GetUserMapping(context.Background(), "456")
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() { <-entered; cancel() }()
-		ok, reason := b.recipientCanReadProject(ctx, m, "proj-1")
+		ok, reason := b.recipientCanReadProject(ctx, b.hubClient, m, "proj-1")
 		assert.False(t, ok)
 		assert.Equal(t, readDenialCallerGaveUp, reason)
 	})
@@ -695,7 +695,7 @@ func TestV2_RecipientCanReadProject_Reasons(t *testing.T) {
 		b, _, hub, principal := newDMScopeBroker(t)
 		hub.userProjects = map[string][]ProjectOption{principal: {{ID: "proj-1"}}}
 		m, _ := b.store.GetUserMapping(context.Background(), "456")
-		ok, reason := b.recipientCanReadProject(context.Background(), m, "proj-1")
+		ok, reason := b.recipientCanReadProject(context.Background(), b.hubClient, m, "proj-1")
 		assert.True(t, ok)
 		assert.Empty(t, reason)
 	})

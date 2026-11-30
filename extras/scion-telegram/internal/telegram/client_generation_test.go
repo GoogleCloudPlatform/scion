@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -174,6 +175,7 @@ func holdGroupHandler(t *testing.T, b *TelegramBrokerV2) (entered, gate chan str
 		entered: make(chan struct{}, 1), gate: make(chan struct{})}
 	b.mu.Lock()
 	b.hubClient = hub
+	b.gen.hubClient = hub
 	store := b.store
 	b.mu.Unlock()
 	saveTestGroupLink(t, store, -200, "proj-1", "my-project", "coder")
@@ -336,4 +338,145 @@ func TestV2_Reconfigure_BackToEarlierBotResumesItsOffset(t *testing.T) {
 	assert.Equal(t, []int64{-200, 43}, f.sentTo("bot-a-token"),
 		"update 500 must not be handled again")
 	assert.Empty(t, f.sentTo("bot-b-token"))
+}
+
+// Concurrent inbound handlers (group messages, callbacks, inbound delivery)
+// and outbound Publish calls must not race with Configure replacing the store,
+// hub client, HTTP client and agent cache TTL.
+func TestV2_Reconfigure_ConcurrentHandlersNoRace(t *testing.T) {
+	f := newGenTelegram(t, map[string]int64{"bot-a-token": 100, "bot-b-token": 200})
+
+	hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/agents"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"agents": []map[string]any{{"slug": "coder", "name": "coder", "status": "running"}},
+			})
+		case strings.HasSuffix(r.URL.Path, "/projects"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"projects": []map[string]any{{"id": "proj-1", "slug": "my-project", "name": "My Project"}},
+			})
+		case r.URL.Path == "/api/v1/broker/inbound":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(hubSrv.Close)
+
+	dbPath := filepath.Join(t.TempDir(), "shared.db")
+	cfgFor := func(token, ttl string) map[string]string {
+		return map[string]string{
+			"bot_token":       token,
+			"api_base_url":    f.srv.URL,
+			"hub_url":         hubSrv.URL,
+			"db_path":         dbPath,
+			"agent_cache_ttl": ttl,
+			"inbound_mode":    "webhook",
+			"webhook_url":     "https://example.com/telegram/webhook",
+			"webhook_listen":  "127.0.0.1:0",
+			"webhook_secret":  "test-secret",
+		}
+	}
+
+	b := NewV2(slog.Default())
+	defer b.Close()
+	require.NoError(t, b.Configure(cfgFor("bot-a-token", "0s")))
+
+	b.mu.RLock()
+	store := b.store
+	b.mu.RUnlock()
+	saveTestGroupLink(t, store, -200, "proj-1", "my-project", "coder")
+	linkTestUser(t, store, 456, "alice@example.com")
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+
+	// Worker 1: concurrent group message handling (reads g.store, g.agentCacheTTL, g.hubClient, b.httpClient).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			b.handleWebhookUpdate(Update{
+				UpdateID: int64(i + 1),
+				Message:  plainGroupMessage(456, "hello"),
+			})
+		}
+	}()
+
+	// Worker 2: concurrent callback handling and direct inbound delivery (reads g.store, b.httpClient).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			b.handleWebhookUpdate(Update{
+				UpdateID: int64(10000 + i),
+				CallbackQuery: &CallbackQuery{
+					ID:   "cb-1",
+					From: &TGUser{ID: 456, Username: "alice"},
+					Data: "ask:req-missing:0",
+				},
+			})
+			msg := &messages.StructuredMessage{
+				Version:   messages.Version,
+				Sender:    "user:alice@example.com",
+				Recipient: "agent:coder",
+				Msg:       "ping",
+				Type:      messages.TypeInstruction,
+				Channel:   "telegram",
+			}
+			b.deliverInbound("scion.project.proj-1.agent.coder.messages", msg)
+			_, _, _ = b.deliverInboundOutcome(context.Background(), "scion.project.proj-1.agent.coder.messages", msg, nil)
+		}
+	}()
+
+	// Worker 3: concurrent outbound Publish (reads g.api, g.store, g.hubClient).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = b.Publish(context.Background(), "scion.project.proj-1.agent.coder.messages", &messages.StructuredMessage{
+				Version:   messages.Version,
+				Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+				Sender:    "agent:coder",
+				Recipient: "user:alice@example.com",
+				Msg:       "state changed",
+				Type:      messages.TypeStateChange,
+				Channel:   "telegram",
+			})
+		}
+	}()
+
+	// Reconfigure several times while all handlers are running.
+	for i := 0; i < 6; i++ {
+		token := "bot-a-token"
+		ttl := "0s"
+		if i%2 == 1 {
+			token = "bot-b-token"
+			ttl = "1ms"
+		}
+		require.NoError(t, b.Configure(cfgFor(token, ttl)))
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	close(stop)
+	wg.Wait()
 }
