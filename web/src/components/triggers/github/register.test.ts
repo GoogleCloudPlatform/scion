@@ -453,7 +453,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     expect(listEl.shadowRoot?.querySelector('[data-submit-trigger]')).toBeTruthy();
   });
 
-  it('detaches a managed GitHub rule on the Triggers page (PATCH match.form=null, rules byte-identical, editable on Triggers and listed as advanced on GitHub page)', async () => {
+  it('detaches a managed GitHub rule on the Triggers page (form-only PATCH match.form=null, editable on Triggers and listed as advanced on GitHub page)', async () => {
     setServerFlags({ 'hub.triggers': true, 'hub.github_triggers': true });
 
     const storedRules = [
@@ -528,7 +528,7 @@ describe('GitHub trigger extension registration (M5.1)', () => {
     await listEl.updateComplete;
     expect(patchRequests).toHaveLength(0);
 
-    // Confirm sends PATCH with match.form: null, byte-identical rules, and no actions.
+    // Confirm sends form-only PATCH with match.form: null, expectedRevision, and no rules/types/actions.
     (
       listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-gh-detach"]') as HTMLElement
     ).click();

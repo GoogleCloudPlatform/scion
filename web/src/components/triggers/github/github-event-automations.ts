@@ -128,6 +128,8 @@ export class ScionGithubEventAutomations extends LitElement {
   private nameManuallyEdited = false;
   private compileTimer: ReturnType<typeof setTimeout> | null = null;
   private compileSeq = 0;
+  private compileInFlight: Promise<void> | null = null;
+  private hasCompiledOnce = false;
   private comboboxLoadFailed = false;
 
   static override styles = [
@@ -406,6 +408,7 @@ export class ScionGithubEventAutomations extends LitElement {
     this.formSubjectMode = EVENT_PRESET_META[presetId].defaultSubjectMode;
     this.compiled = null;
     this.compiling = false;
+    this.hasCompiledOnce = false;
     this.compileError = null;
     this.compileFieldErrors = {};
     this.saveError = null;
@@ -462,6 +465,7 @@ export class ScionGithubEventAutomations extends LitElement {
       form: storedForm,
     };
     this.compiling = false;
+    this.hasCompiledOnce = true;
     this.compileError = null;
     this.compileFieldErrors = {};
     this.saveError = null;
@@ -489,6 +493,7 @@ export class ScionGithubEventAutomations extends LitElement {
     this.formSubjectMode = EVENT_PRESET_META[presetId].defaultSubjectMode;
     this.compiled = null;
     this.compiling = false;
+    this.hasCompiledOnce = false;
     this.compileError = null;
     this.compileFieldErrors = {};
     this.ensureComboboxLoaded();
@@ -634,44 +639,50 @@ export class ScionGithubEventAutomations extends LitElement {
       fields: this.buildCompileFieldsPayload(),
     };
 
-    try {
-      const res = await apiFetch('/api/v1/trigger-presets/compile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        suppressAccessDeniedToast: true,
-      });
-      if (seq !== this.compileSeq) return;
-      if (!res.ok) {
-        const cloned = res.clone();
-        let parsedFieldErrors: Record<string, string> = {};
-        try {
-          const parsedBody = (await cloned.json()) as unknown;
-          parsedFieldErrors = parsePresetCompileFieldErrors(parsedBody);
-        } catch {
-          parsedFieldErrors = {};
-        }
-        const errMsg = await extractApiError(res, `HTTP ${res.status}`);
+    const run = (async () => {
+      try {
+        const res = await apiFetch('/api/v1/trigger-presets/compile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          suppressAccessDeniedToast: true,
+        });
         if (seq !== this.compileSeq) return;
-        this.compileFieldErrors = parsedFieldErrors;
+        if (!res.ok) {
+          const cloned = res.clone();
+          let parsedFieldErrors: Record<string, string> = {};
+          try {
+            const parsedBody = (await cloned.json()) as unknown;
+            parsedFieldErrors = parsePresetCompileFieldErrors(parsedBody);
+          } catch {
+            parsedFieldErrors = {};
+          }
+          const errMsg = await extractApiError(res, `HTTP ${res.status}`);
+          if (seq !== this.compileSeq) return;
+          this.compileFieldErrors = parsedFieldErrors;
+          this.compiled = null;
+          this.compileError = errMsg;
+          return;
+        }
+        const data = (await res.json()) as CompiledTriggerPreset;
+        if (seq !== this.compileSeq) return;
+        this.compiled = data;
+        this.hasCompiledOnce = true;
+        this.compileError = null;
+        this.compileFieldErrors = {};
+      } catch (err) {
+        if (seq !== this.compileSeq) return;
         this.compiled = null;
-        this.compileError = errMsg;
-        return;
+        this.compileError = err instanceof Error ? err.message : 'Failed to compile event preset';
+      } finally {
+        if (seq === this.compileSeq) {
+          this.compiling = false;
+          this.compileInFlight = null;
+        }
       }
-      const data = (await res.json()) as CompiledTriggerPreset;
-      if (seq !== this.compileSeq) return;
-      this.compiled = data;
-      this.compileError = null;
-      this.compileFieldErrors = {};
-    } catch (err) {
-      if (seq !== this.compileSeq) return;
-      this.compiled = null;
-      this.compileError = err instanceof Error ? err.message : 'Failed to compile event preset';
-    } finally {
-      if (seq === this.compileSeq) {
-        this.compiling = false;
-      }
-    }
+    })();
+    this.compileInFlight = run;
+    await run;
   }
 
   private async submitForm(): Promise<void> {
@@ -689,6 +700,8 @@ export class ScionGithubEventAutomations extends LitElement {
     if (committedDraft || this.compileTimer !== null) {
       this.clearCompileTimer();
       await this.runCompile();
+    } else if (this.compileInFlight) {
+      await this.compileInFlight;
     }
     if (!this.compiled || Object.keys(this.compileFieldErrors).length > 0) return;
     const trimmedName = this.formName.trim();
@@ -1242,8 +1255,7 @@ export class ScionGithubEventAutomations extends LitElement {
 
     const canSave =
       !this.saving &&
-      !this.compiling &&
-      Boolean(this.compiled) &&
+      (Boolean(this.compiled) || (this.hasCompiledOnce && this.compiling)) &&
       Boolean(this.formName.trim()) &&
       !hasBlankAckComment(this.formActions) &&
       Object.keys(this.compileFieldErrors).length === 0;

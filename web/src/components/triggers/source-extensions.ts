@@ -54,8 +54,8 @@ export interface ManagedRuleLink {
    * Optional provider-signalled one-way detach action. When present with
    * non-empty `label` and `confirmText`, the Rules list offers a detach button
    * that confirms and sends a form-only trigger PATCH (`{ match: { form: null },
-   * expectedRevision }`) — audited as a normal trigger update by the caller;
-   * recorded authority unchanged.
+   * expectedRevision }`) — recorded as a normal trigger update (no mutation
+   * audit yet; ptone/scion#10243); recorded authority unchanged.
    */
   detach?: ManagedRuleDetachConfig;
 }

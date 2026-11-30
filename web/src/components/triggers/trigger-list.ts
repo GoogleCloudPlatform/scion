@@ -967,8 +967,12 @@ export class ScionTriggerList extends LitElement {
       if (!res.ok) {
         const apiErr = await extractApiError(res, `HTTP ${res.status}`);
         if (res.status === 409) {
-          this.detachError = `Conflict: ${apiErr}`;
+          this.detachTarget = null;
+          this.detachError = null;
           await this.loadTriggers();
+          if (!this.error) {
+            this.error = 'This rule was changed elsewhere; reopen to detach.';
+          }
         } else {
           this.detachError = apiErr;
         }

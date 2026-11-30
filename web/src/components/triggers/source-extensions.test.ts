@@ -2715,7 +2715,7 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(errSpy).toHaveBeenCalled();
   });
 
-  it('supports ManagedRuleLink.detach confirm dialog, cancel no-op, and byte-identical PATCH with match.form: null (Triggers Ruling 2)', async () => {
+  it('supports ManagedRuleLink.detach confirm dialog, cancel no-op, and form-only PATCH with match.form: null (Triggers Ruling 2)', async () => {
     registerSourceKind('demo-managed', {
       label: 'Demo Managed',
       sourceIdMode: 'none',
@@ -2855,7 +2855,7 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(dialog.hasAttribute('open')).toBe(false);
     expect(patchBodies).toHaveLength(0);
 
-    // Re-open confirm dialog and confirm -> PATCH body has { match: { rules: <identical>, form: null } } and no actions.
+    // Re-open confirm dialog and confirm -> form-only PATCH body has { match: { form: null }, expectedRevision } and no rules/types/actions.
     (
       listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-detach-1"]') as HTMLElement
     ).click();
@@ -2990,7 +2990,29 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     expect(dialog.hasAttribute('open')).toBe(false);
     expect(patchCalls).toHaveLength(0);
 
-    // 2. Stale revision row: PATCH sends expectedRevision, 409 shows conflict error and refreshes list.
+    // Direct confirmDetach() invocation on a rulesBroken row also refuses without sending any PATCH.
+    const internalList = listEl as unknown as {
+      detachTarget: {
+        trigger: typeof brokenRule;
+        detach: { label: string; confirmText: string };
+      } | null;
+      confirmDetach: () => Promise<void>;
+    };
+    internalList.detachTarget = {
+      trigger: brokenRule,
+      detach: { label: 'Detach form', confirmText: 'One-way detach confirmation.' },
+    };
+    await internalList.confirmDetach();
+    await listEl.updateComplete;
+    expect(patchCalls).toHaveLength(0);
+    expect(listEl.shadowRoot?.querySelector('[data-detach-error]')?.textContent).toContain(
+      'corrupt'
+    );
+    internalList.detachTarget = null;
+    await listEl.updateComplete;
+
+    // 2. Stale revision row: PATCH sends expectedRevision; 409 closes dialog (cannot resend stale rev),
+    //    refreshes list, and displays the reopen-to-detach conflict message.
     const fetchesBeforeDetach = listFetchCount;
     (listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-stale"]') as HTMLElement).click();
     await listEl.updateComplete;
@@ -2999,8 +3021,10 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
     (listEl.shadowRoot?.querySelector('[data-confirm-detach-trigger]') as HTMLElement).click();
     await vi.waitFor(() => {
       expect(patchCalls).toHaveLength(1);
-      expect(listEl.shadowRoot?.querySelector('[data-detach-error]')).toBeTruthy();
       expect(listFetchCount).toBeGreaterThan(fetchesBeforeDetach);
+      const liveDialog = listEl.shadowRoot?.querySelector('[data-detach-trigger-dialog]');
+      expect(liveDialog).toBeTruthy();
+      expect(liveDialog!.hasAttribute('open')).toBe(false);
     });
     await listEl.updateComplete;
 
@@ -3010,15 +3034,11 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
       },
       expectedRevision: 3,
     });
-    expect(dialog.hasAttribute('open')).toBe(true);
-    expect(listEl.shadowRoot?.querySelector('[data-detach-error]')?.textContent).toContain(
-      'Conflict:'
+    expect(listEl.shadowRoot?.textContent).toContain(
+      'This rule was changed elsewhere; reopen to detach.'
     );
-    expect(listEl.shadowRoot?.querySelector('[data-detach-error]')?.textContent).toContain(
-      'revision mismatch'
-    );
-    expect(
-      listEl.shadowRoot?.querySelector('[data-confirm-detach-trigger]')?.hasAttribute('loading')
-    ).toBe(false);
+    // Confirming again after the dialog closed cannot resend the stale revision.
+    await internalList.confirmDetach();
+    expect(patchCalls).toHaveLength(1);
   });
 });

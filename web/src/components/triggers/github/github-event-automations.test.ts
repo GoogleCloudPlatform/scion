@@ -1100,4 +1100,132 @@ describe('ScionGithubEventAutomations (M5.3a)', () => {
       el.remove();
     }
   });
+
+  it('waits for a blur-triggered in-flight compile and saves in a single click (nit 2)', async () => {
+    const prOpenedSchema: TriggerPresetSchema[] = [
+      {
+        id: 'github.pr_opened',
+        version: 1,
+        source: 'github',
+        title: 'PR opened',
+        fields: [
+          {
+            name: 'base_branches',
+            type: 'string_list',
+            options: { source: 'github.branches' },
+          },
+        ],
+      },
+    ];
+
+    let holdNextCompile = false;
+    let releaseCompile: (() => void) | null = null;
+    const createdBodies: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const path =
+          typeof url === 'string' ? url : url instanceof URL ? url.pathname + url.search : url.url;
+        const method = init?.method || 'GET';
+        if (path.includes('/github/options')) {
+          return Promise.resolve(
+            jsonResponse({ kind: 'branches', values: ['main', 'develop'], truncated: false })
+          );
+        }
+        if (path.includes('/trigger-presets/compile') && method === 'POST') {
+          const req = JSON.parse(bodyToString(init?.body) || '{}') as {
+            preset: GitHubEventPresetId;
+            fields: Record<string, unknown>;
+          };
+          const base = COMPILED_GOLDENS[req.preset];
+          const resp = jsonResponse({
+            ...base,
+            form: {
+              ...base.form,
+              fields: { ...base.form.fields, ...req.fields },
+            },
+          });
+          if (holdNextCompile) {
+            holdNextCompile = false;
+            return new Promise<Response>((resolve) => {
+              releaseCompile = () => resolve(resp);
+            });
+          }
+          return Promise.resolve(resp);
+        }
+        if (path.includes('/triggers') && method === 'POST') {
+          const body = JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>;
+          createdBodies.push(body);
+          return Promise.resolve(jsonResponse({ id: 'tr-blur-save' }, 201));
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const el = document.createElement(
+      'scion-github-event-automations'
+    ) as ScionGithubEventAutomations;
+    el.enabled = true;
+    el.projectId = 'proj-blur-save';
+    el.compileDebounceMs = 0;
+    el.presetSchemas = prOpenedSchema;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    el.openAddDialog('github.pr_opened');
+    await vi.waitFor(() => {
+      const btn = el.shadowRoot!.querySelector(
+        '[data-testid="save-event-automation-btn"]'
+      ) as HTMLElement | null;
+      expect(btn && !btn.hasAttribute('disabled')).toBe(true);
+      expect(
+        el.shadowRoot!.querySelector(
+          'scion-github-options-combobox[data-testid="event-base-branches"]'
+        )
+      ).not.toBeNull();
+    });
+
+    const cb = el.shadowRoot!.querySelector(
+      'scion-github-options-combobox[data-testid="event-base-branches"]'
+    ) as ScionGithubOptionsCombobox;
+    (
+      cb.shadowRoot!.querySelector('.chip[data-value="default"] .chip-remove') as HTMLElement
+    ).click();
+    await vi.waitFor(() => expect(cb.values).toEqual([]));
+
+    const actionEditor = el.shadowRoot!.querySelector('[data-testid="event-action-editor"]')!;
+    await (actionEditor as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    setSlInputValue(
+      actionEditor.shadowRoot!.querySelector('[data-action-template="0"]')!,
+      'code-reviewer'
+    );
+    setSlInputValue(actionEditor.shadowRoot!.querySelector('[data-action-task="0"]')!, 'Review PR');
+    await el.updateComplete;
+
+    // Hold the blur-triggered compile in flight, then click Save immediately (single click).
+    holdNextCompile = true;
+    const innerInput = cb.shadowRoot!.querySelector(
+      '[data-testid="combobox-input"]'
+    ) as HTMLInputElement;
+    innerInput.value = 'release';
+    innerInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    innerInput.dispatchEvent(new CustomEvent('sl-blur', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    const saveBtn = el.shadowRoot!.querySelector(
+      '[data-testid="save-event-automation-btn"]'
+    ) as HTMLElement;
+    expect(saveBtn.hasAttribute('disabled')).toBe(false);
+    saveBtn.click();
+
+    // Release the in-flight compile; Save should proceed automatically without a second click.
+    expect(releaseCompile).not.toBeNull();
+    releaseCompile!();
+    await vi.waitFor(() => expect(createdBodies).toHaveLength(1));
+    const matchObj = createdBodies[0]['match'] as {
+      form: { fields: { base_branches: string[] } };
+    };
+    expect(matchObj.form.fields.base_branches).toEqual(['release']);
+  });
 });
