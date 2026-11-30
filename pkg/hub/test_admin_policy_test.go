@@ -1972,6 +1972,7 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 
 		// Synthetic/corrupted binding shapes (bypassing store insert validation)
 		// must fail CLOSED: hub scope, empty ScopeID, mismatched rd.ScopeType,
+		// mismatched b.ScopeType (system-scoped binding of a project role),
 		// and mixed project+system bindings referencing the same RoleDefinitionID.
 		for synName, bindings := range map[string][]*store.RoleBinding{
 			"hub-scoped binding": {
@@ -1982,6 +1983,9 @@ func TestTestAdminPolicy_GitHubCommentScopeAwareMatrix(t *testing.T) {
 			},
 			"mismatched binding/roleDef scope": {
 				{ID: "syn-mismatch", RoleDefinitionID: sysCommentRD.ID, PrincipalType: store.RoleBindingPrincipalGroup, PrincipalID: gProjComment.ID, ScopeType: store.RoleScopeProject, ScopeID: projectID},
+			},
+			"system-scoped binding of a project role": {
+				{ID: "syn-sys-projrole", RoleDefinitionID: projCommentRD.ID, PrincipalType: store.RoleBindingPrincipalGroup, PrincipalID: gProjComment.ID, ScopeType: store.RoleScopeSystem, ScopeID: projectID},
 			},
 			"mixed project+system bindings with same RoleDefinitionID": {
 				{ID: "syn-mix-1", RoleDefinitionID: projCommentRD.ID, PrincipalType: store.RoleBindingPrincipalGroup, PrincipalID: gProjComment.ID, ScopeType: store.RoleScopeProject, ScopeID: projectID},

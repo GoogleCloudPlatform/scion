@@ -179,7 +179,7 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"authz_boundary.go:projectScopedGrants:GetEffectiveGroups":              "authz: group closure fed to the clamped binding read with the user principal",
 	"authz_boundary.go:projectScopedGrants:GetEffectiveGroupsForAgent":      "authz: agent group closure fed to the clamped binding read",
 	"authz_candelegate.go:canDelegateGroupMembership:GetParentGroups":       "delegation: the target group's closure, whose bindings the actor must already hold",
-	"authz_candelegate.go:testAdminDeniedGroupPermissions:GetParentGroups":  "delegation: the group closure whose role permissions a test admin's grant would confer (test-admin policy check; counts every binding, so it only refuses more)",
+	"authz_candelegate.go:testAdminDeniedGroupPermissions:GetParentGroups":  "delegation: the group closure whose role permissions a test admin's grant would confer (test-admin policy check; counts every binding, inactive ones included; admits only testAdminGroupGrantableAtProjectScope permissions through project-scope bindings)",
 	"authz.go:buildMembershipPathChains:GetGroupMembership":                 "display: decision explain membership paths",
 	"authz.go:buildMembershipPathChains:GetParentGroups":                    "display: decision explain membership paths",
 	"authz.go:buildMembershipPathChains:GetUserGroups":                      "display: decision explain membership paths",
@@ -610,7 +610,7 @@ var testAdminActivationCensus = map[string]string{
 	"projectMembershipInputs":         "loader: ProjectMembershipEvidence filters with bindingActivationOK",
 	"projectScopedGrants":             "loader: unionScopedRoleBindingPermissions filters with bindingActivationOK",
 	"canDelegateGroupMembership":      "delegation: the group's bindings are what the actor must already hold; an inactive one only makes the check stricter",
-	"testAdminDeniedGroupPermissions": "delegation: permissions a test admin's group grant would confer; inactive bindings are counted on purpose (one becoming active later must not slip past the test-admin policy check), so it only refuses more",
+	"testAdminDeniedGroupPermissions": "delegation: permissions a test admin's group grant would confer; counts every binding, inactive ones included (one becoming active later must not slip past the test-admin policy check), and admits only testAdminGroupGrantableAtProjectScope permissions through project-scope bindings",
 }
 
 // TestTestAdminDecidePathsApplyActivation (DEC-4 C-b): every binding read

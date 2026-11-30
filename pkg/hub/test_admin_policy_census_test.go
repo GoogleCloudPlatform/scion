@@ -185,8 +185,9 @@ func TestTestAdminPolicy_GrantableAtProjectScopeCensus(t *testing.T) {
 	assert.True(t, testAdminGrantRefuses("secret.use", store.RoleScopeProject), "secret.use stays refused at project scope")
 	assert.False(t, testAdminGrantRefuses("agent.read", store.RoleScopeSystem), "an allow-classified permission is grantable")
 
-	// testAdminGroupGrantableAtProjectScope is pinned as a strict subset of
-	// testAdminGrantableAtProjectScope held by built-in project-member, so
+	// testAdminGroupGrantableAtProjectScope is pinned as a subset of
+	// testAdminGrantableAtProjectScope whose members are held by built-in
+	// project-member (plain subset check, not a strict-subset inequality), so
 	// project-member group delegation stays working while project-admin /
 	// project-owner group delegation stays refused (Review N5).
 	memberRole := map[string]bool{}
