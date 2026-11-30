@@ -346,7 +346,7 @@ func cloudBuildUsesDigestRecorder(name, content string) (bool, error) {
 	}
 	for _, st := range cfg.Steps {
 		for _, a := range st.Args {
-			if a == "/workspace/"+digestRecorderScript || a == digestRecorderScript {
+			if a == digestRecorderScript || strings.HasSuffix(a, "/"+digestRecorderScript) {
 				return true, nil
 			}
 		}
@@ -426,6 +426,32 @@ func TestCloudBuildDigestRecorderContractDetectsViolations(t *testing.T) {
 	expectViolation(t, "parent scripts dir ignored",
 		checkCloudBuildDigestRecorderSurvivesIgnoreFile(t, tracked, "image-build/cloudbuild.yaml", ".gcloudignore", def+"\n/image-build/scripts/\n"),
 		"invokes "+digestRecorderScript+", but .gcloudignore drops it")
+}
+
+func TestCloudBuildUsesDigestRecorder(t *testing.T) {
+	cases := []struct {
+		name string
+		arg  string
+		want bool
+	}{
+		{"workspace path", "/workspace/" + digestRecorderScript, true},
+		{"bare relative path", digestRecorderScript, true},
+		{"dot-slash relative path", "./" + digestRecorderScript, true},
+		{"different prefix without slash boundary", "other-" + digestRecorderScript, false},
+		{"unrelated script", "/workspace/image-build/scripts/other.sh", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fmt.Sprintf("steps:\n  - name: 'gcr.io/cloud-builders/docker'\n    args: [%q, 'buildx', 'build', '.']\n", tc.arg)
+			got, err := cloudBuildUsesDigestRecorder("synthetic.yaml", cfg)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("cloudBuildUsesDigestRecorder(%q) = %v, want %v", tc.arg, got, tc.want)
+			}
+		})
+	}
 }
 
 // TestCloudBuildConfigsDocumentTargetIgnoreFile: cloud-build.sh uploads target

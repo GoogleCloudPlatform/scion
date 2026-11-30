@@ -1058,7 +1058,37 @@ steps:
     entrypoint: 'bash'
     args: ['/workspace/image-build/scripts/buildx-record-digest.sh', '$_REGISTRY/scion-base:$_TAG', 'buildx', 'build', '--build-arg', 'BASE_IMAGE=$_REGISTRY/core-base:$_SHORT_SHA', '-t', '$_REGISTRY/scion-base:$_SHORT_SHA', '-t', '$_REGISTRY/scion-base:$_TAG', '--push', '.']
 YAML
-git -C "${UP_CB}" add image-build/cloudbuild-omni.yaml image-build/cloudbuild-common-stub.yaml image-build/cloudbuild-all-stub.yaml
+cat > "${UP_CB}/image-build/cloudbuild-parser-edge-stub.yaml" <<'YAML'
+steps:
+  - id: 'build-unpushed'
+    name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'buildx'
+      - 'build'
+      - '-t'
+      - '$_REGISTRY/unpushed:$_TAG'
+      - '.'
+  - entrypoint: 'bash'
+    name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'buildx'
+      - 'build'
+      - '-t'
+      - '$_REGISTRY/reordered:$_TAG'
+      - ubuntu:latest
+      - '--push'
+      - '.'
+    volumes:
+      - name: 'docker-cache'
+        path: '/cache'
+  - args: ['buildx', 'build', '-t', '$_REGISTRY/inline-first:$_TAG', '--push', '.']
+    name: 'gcr.io/cloud-builders/docker'
+  - name: 'gcr.io/cloud-builders/docker'
+    args: ['buildx', 'build', '-t', '$_REGISTRY/comment-only:$_TAG', '.'] # --push is not used
+  - name: 'gcr.io/cloud-builders/docker'
+    args: ['buildx', 'build', '--build-arg', 'COLOR=#fff', '-t', '$_REGISTRY/hash-arg:$_TAG', '--push', '.'] # real push
+YAML
+git -C "${UP_CB}" add image-build/cloudbuild-omni.yaml image-build/cloudbuild-common-stub.yaml image-build/cloudbuild-all-stub.yaml image-build/cloudbuild-parser-edge-stub.yaml
 git -C "${UP_CB}" commit -q -m "add cloudbuild configs"
 git -C "${UP_CB}" tag -f v1.0.0
 S_CB="$(git -C "${UP_CB}" rev-parse --short HEAD)"
@@ -1137,6 +1167,28 @@ check_rc "cloud-build all config (split build+push): exit 0" 0 "${RC}"
 check_eq "cloud-build all config: tags core-base and scion-base" \
   "gcloud artifacts docker tags add ${AR}/core-base@$(bd core-base) ${AR}/core-base:stable
 gcloud artifacts docker tags add ${AR}/scion-base@$(bd scion-base) ${AR}/scion-base:stable" \
+  "$(ctr | grep 'tags add' || true)"
+
+# Config with reordered step keys (- id:, - entrypoint:, - args: [...]), nested
+# volumes: - name:, unquoted colon args, inline args comment mentioning --push,
+# and a '#' inside a quoted build-arg before --push.
+reset_cache
+: > "${TMP}/cbimages"; : > "${TMP}/cbstepout"; : > "${TMP}/ar"
+for n in reordered inline-first hash-arg; do
+  printf '%s\t%s\n' "${AR}/${n}:v1.0.0" "$(bd "${n}")" >> "${TMP}/cbimages"
+  printf '%s %s\n' "${AR}/${n}:v1.0.0" "$(bd "${n}")" >> "${TMP}/ar"
+done
+RUN_ENV=(
+  STUB_CB_CONFIG="image-build/cloudbuild-parser-edge-stub.yaml"
+  STUB_BANNER="unpushed reordered inline-first comment-only hash-arg"
+)
+run_driver v1.0.0 --repo "file://${UP_CB}" --channel-tag stable "${CB_X[@]}" --target all
+RUN_ENV=()
+check_rc "cloud-build parser edge cases: exit 0" 0 "${RC}"
+check_eq "cloud-build parser edge cases: tags only truly pushed images" \
+  "gcloud artifacts docker tags add ${AR}/reordered@$(bd reordered) ${AR}/reordered:stable
+gcloud artifacts docker tags add ${AR}/inline-first@$(bd inline-first) ${AR}/inline-first:stable
+gcloud artifacts docker tags add ${AR}/hash-arg@$(bd hash-arg) ${AR}/hash-arg:stable" \
   "$(ctr | grep 'tags add' || true)"
 
 # cb_stop <name> <message> [driver args after the version...]: the run stops

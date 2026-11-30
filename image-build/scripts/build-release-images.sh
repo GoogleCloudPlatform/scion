@@ -783,9 +783,14 @@ cloudbuild_pushed_images() {
     /^[[:space:]]*#/ { next }
     /^[A-Za-z_][A-Za-z0-9_]*:/ {
       flush_step()
-      if ($0 ~ /^steps:[[:space:]]*($|#)/) section = "steps"
-      else if ($0 ~ /^images:[[:space:]]*($|#)/) section = "images"
-      else section = ""
+      if ($0 ~ /^steps:[[:space:]]*($|#)/) {
+        section = "steps"
+        step_indent = -1
+      } else if ($0 ~ /^images:[[:space:]]*($|#)/) {
+        section = "images"
+      } else {
+        section = ""
+      }
       next
     }
     section == "images" {
@@ -795,8 +800,32 @@ cloudbuild_pushed_images() {
       next
     }
     section == "steps" {
-      if ($0 ~ /^[[:space:]]*-[[:space:]]+name:/) {
-        flush_step()
+      if ($0 ~ /^[[:space:]]*-[[:space:]]+[A-Za-z0-9_]+:([[:space:]]|$)/) {
+        match($0, /^[[:space:]]*/)
+        indent = RLENGTH
+        if (step_indent < 0) step_indent = indent
+        if (indent == step_indent) {
+          flush_step()
+          if ($0 !~ /^[[:space:]]*-[[:space:]]+args:[[:space:]]*\[/) {
+            next
+          }
+        } else {
+          next
+        }
+      }
+      if ($0 ~ /^[[:space:]]*(-[[:space:]]+)?args:[[:space:]]*\[/) {
+        line = $0
+        sub(/\][[:space:]]*#.*$/, "]", line)
+        if (line ~ /(^|[^A-Za-z0-9_-])--push([^A-Za-z0-9_-]|$)/) {
+          step_push = 1
+        }
+        rest = line
+        while (match(rest, /([\047"](-t|--tag)[\047"][[:space:]]*,[[:space:]]*[\047"][^\047"]*[\047"]|[\047"](-t=|--tag=)[^\047"]*[\047"])/)) {
+          tok = substr(rest, RSTART, RLENGTH)
+          rest = substr(rest, RSTART + RLENGTH)
+          img = extract_tag_image(tok)
+          if (img != "") step_imgs[++step_n] = img
+        }
         next
       }
       if ($0 ~ /^[[:space:]]+-[[:space:]]+/) {
@@ -818,19 +847,6 @@ cloudbuild_pushed_images() {
           if (img != "") step_imgs[++step_n] = img
         }
         next
-      }
-      if ($0 ~ /^[[:space:]]+args:[[:space:]]*\[/) {
-        line = $0
-        if (line ~ /(^|[^A-Za-z0-9_-])--push([^A-Za-z0-9_-]|$)/) {
-          step_push = 1
-        }
-        rest = line
-        while (match(rest, /([\047"](-t|--tag)[\047"][[:space:]]*,[[:space:]]*[\047"][^\047"]*[\047"]|[\047"](-t=|--tag=)[^\047"]*[\047"])/)) {
-          tok = substr(rest, RSTART, RLENGTH)
-          rest = substr(rest, RSTART + RLENGTH)
-          img = extract_tag_image(tok)
-          if (img != "") step_imgs[++step_n] = img
-        }
       }
     }
     END { flush_step() }
