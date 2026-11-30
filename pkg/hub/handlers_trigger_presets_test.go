@@ -665,3 +665,180 @@ func TestTriggerPresets_MatchFormRoundTripAndPatchClear(t *testing.T) {
 	srv.mux.ServeHTTP(nonUTF8Rec, nonUTF8Req)
 	assert.Equal(t, http.StatusBadRequest, nonUTF8Rec.Code, nonUTF8Rec.Body.String())
 }
+
+func TestTriggerPresets_DetachFormOnlyPatchAndRevisionConflict(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setGitHubTriggersExperimentForRouting(t, srv, true)
+
+	hubAdminRole, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+
+	makeAdmin := func(prefix, email string) (string, UserIdentity) {
+		t.Helper()
+		uid := tid(prefix)
+		require.NoError(t, s.CreateUser(ctx, &store.User{
+			ID: uid, Email: email, DisplayName: prefix,
+			Role: store.UserRoleAdmin, Status: store.UserStatusActive, Created: time.Now().UTC(),
+		}))
+		_, rbErr := s.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               tid(prefix + "-rb"),
+			RoleDefinitionID: hubAdminRole.ID,
+			PrincipalType:    "user",
+			PrincipalID:      uid,
+			ScopeType:        store.RoleScopeSystem,
+			ScopeID:          "",
+		})
+		require.NoError(t, rbErr)
+		return uid, NewAuthenticatedUser(uid, email, prefix, store.UserRoleAdmin, "api")
+	}
+
+	authorID, authorAuth := makeAdmin("detach-author", "detach-author@example.com")
+	_, detacherAuth := makeAdmin("detach-caller", "detach-caller@example.com")
+
+	const instID int64 = 778900
+	require.NoError(t, s.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
+		InstallationID: instID,
+		AccountLogin:   "octo-org",
+		AccountType:    "Organization",
+		AppID:          12345,
+		Status:         store.GitHubInstallationStatusActive,
+		Repositories:   []string{"octo-org/octo-repo"},
+	}))
+
+	instCopy := instID
+	bindingRaw, err := json.Marshal(githubInstallationBinding{
+		InstallationID: instID,
+		Remote:         "github.com/octo-org/octo-repo",
+		BoundBy:        authorID,
+		BoundAt:        time.Now().UTC(),
+	})
+	require.NoError(t, err)
+
+	projID := tid("detach-proj")
+	require.NoError(t, s.CreateProject(ctx, &store.Project{
+		ID:                   projID,
+		Name:                 "detach-proj",
+		Slug:                 "detach-proj",
+		GitRemote:            "https://github.com/octo-org/octo-repo.git",
+		GitHubInstallationID: &instCopy,
+		Annotations: map[string]string{
+			githubInstallationBindingAnnotation: string(bindingRaw),
+		},
+		CreatedBy: authorID,
+	}))
+	srv.invalidateGitHubAssociation(projID)
+
+	targetAgentID := tid("detach-agent")
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID:        targetAgentID,
+		Slug:      "lead",
+		Name:      "lead",
+		ProjectID: projID,
+		Phase:     "running",
+		OwnerID:   authorID,
+	}))
+
+	doRaw := func(auth UserIdentity, method, path string, rawBody []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewReader(rawBody))
+		if len(rawBody) > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req = req.WithContext(contextWithCredentialContext(
+			contextWithIdentity(ctx, auth),
+			CredentialContext{Kind: CredentialKindInteractive},
+		))
+		rr := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rr, req)
+		return rr
+	}
+	triggersBase := "/api/v1/projects/" + projID + "/triggers"
+
+	// Compile github.command and create a form-managed trigger authored by authorAuth.
+	compileBody, err := json.Marshal(map[string]any{
+		"preset": "github.command",
+		"fields": map[string]any{
+			"command": "review",
+			"on":      "pull_request",
+		},
+	})
+	require.NoError(t, err)
+	cRec := doRaw(authorAuth, http.MethodPost, "/api/v1/trigger-presets/compile", compileBody)
+	require.Equal(t, http.StatusOK, cRec.Code, cRec.Body.String())
+
+	var compiled hubclient.CompiledTriggerPreset
+	require.NoError(t, json.Unmarshal(cRec.Body.Bytes(), &compiled))
+	formBytes, err := json.Marshal(compiled.Form)
+	require.NoError(t, err)
+
+	compiledRules := make([]TriggerMatchRuleSpec, len(compiled.Match.Rules))
+	for i, r := range compiled.Match.Rules {
+		compiledRules[i] = TriggerMatchRuleSpec{Dialect: r.Dialect, Expr: r.Expr}
+	}
+
+	createBody, err := json.Marshal(CreateTriggerRequest{
+		Name:   "detach-review",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindGitHub, ID: ""},
+		Match: &TriggerMatchSpec{
+			Types: compiled.Match.Types,
+			Rules: compiledRules,
+			Form:  json.RawMessage(formBytes),
+		},
+		Subject: &TriggerSubjectSpec{
+			Mode: compiled.Subject.Mode,
+			Expr: compiled.Subject.Expr,
+		},
+		Action: TriggerActionSpec{
+			Type:    store.TriggerActionMessage,
+			AgentID: targetAgentID,
+			Message: "Handle /review",
+		},
+	})
+	require.NoError(t, err)
+	createRec := doRaw(authorAuth, http.MethodPost, triggersBase, createBody)
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+
+	var created TriggerResponse
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &created))
+
+	storedBefore, err := s.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, storedBefore.MatchForm)
+	require.NotEmpty(t, storedBefore.MatchRules)
+	require.Equal(t, authorID, storedBefore.InitiatorPrincipalID)
+
+	// 1. expectedRevision mismatch on a form-only PATCH returns 409 and changes nothing.
+	stalePatchBody := []byte(fmt.Sprintf(`{"match":{"form":null},"expectedRevision":%d}`, storedBefore.AuthorizationRevision+99))
+	conflictRec := doRaw(detacherAuth, http.MethodPatch, triggersBase+"/"+created.ID, stalePatchBody)
+	require.Equal(t, http.StatusConflict, conflictRec.Code, conflictRec.Body.String())
+
+	storedAfterConflict, err := s.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storedBefore.MatchForm, storedAfterConflict.MatchForm)
+	assert.Equal(t, storedBefore.MatchRules, storedAfterConflict.MatchRules)
+	assert.Equal(t, storedBefore.AuthorizationRevision, storedAfterConflict.AuthorizationRevision)
+	assert.Equal(t, storedBefore.InitiatorAttribution, storedAfterConflict.InitiatorAttribution)
+
+	// 2. Form-only PATCH with matching expectedRevision clears MatchForm while leaving
+	//    MatchRules byte-identical and AuthorizationRevision / InitiatorAttribution unchanged
+	//    (even when called by a different principal).
+	// Note: updateTrigger writes no MutationAudit record today, so there is no audit count to assert here.
+	detachPatchBody := []byte(fmt.Sprintf(`{"match":{"form":null},"expectedRevision":%d}`, storedBefore.AuthorizationRevision))
+	detachRec := doRaw(detacherAuth, http.MethodPatch, triggersBase+"/"+created.ID, detachPatchBody)
+	require.Equal(t, http.StatusOK, detachRec.Code, detachRec.Body.String())
+
+	var detached TriggerResponse
+	require.NoError(t, json.Unmarshal(detachRec.Body.Bytes(), &detached))
+	assert.Empty(t, detached.Match.Form)
+	assert.Equal(t, compiledRules, detached.Match.Rules)
+	assert.Equal(t, storedBefore.AuthorizationRevision, detached.AuthorizationRevision)
+
+	storedAfterDetach, err := s.GetTrigger(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Empty(t, storedAfterDetach.MatchForm)
+	assert.Equal(t, storedBefore.MatchRules, storedAfterDetach.MatchRules)
+	assert.Equal(t, storedBefore.AuthorizationRevision, storedAfterDetach.AuthorizationRevision)
+	assert.Equal(t, storedBefore.InitiatorAttribution, storedAfterDetach.InitiatorAttribution)
+	assert.Equal(t, authorID, storedAfterDetach.InitiatorPrincipalID)
+}

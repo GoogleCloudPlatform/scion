@@ -944,24 +944,34 @@ export class ScionTriggerList extends LitElement {
 
   private async confirmDetach(): Promise<void> {
     if (!this.detachTarget || this.detaching) return;
+    const target = this.detachTarget.trigger;
+    if (target.match.rulesBroken) {
+      this.detachError =
+        'Cannot detach this rule because its stored match rules are corrupt. Fix or recreate the rule first.';
+      return;
+    }
     this.detaching = true;
     this.detachError = null;
     try {
-      const target = this.detachTarget.trigger;
-      const matchPatch: { rules?: TriggerMatchRuleSpec[]; form: null } = { form: null };
-      if (Array.isArray(target.match.rules)) {
-        matchPatch.rules = target.match.rules;
-      }
       const res = await apiFetch(
         `/api/v1/projects/${encodeURIComponent(this.projectId)}/triggers/${encodeURIComponent(target.id)}`,
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ match: matchPatch }),
+          body: JSON.stringify({
+            match: { form: null },
+            expectedRevision: target.authorizationRevision,
+          }),
         }
       );
       if (!res.ok) {
-        this.detachError = await extractApiError(res, `HTTP ${res.status}`);
+        const apiErr = await extractApiError(res, `HTTP ${res.status}`);
+        if (res.status === 409) {
+          this.detachError = `Conflict: ${apiErr}`;
+          await this.loadTriggers();
+        } else {
+          this.detachError = apiErr;
+        }
         return;
       }
       this.detachTarget = null;
@@ -1213,15 +1223,18 @@ export class ScionTriggerList extends LitElement {
                                       <sl-button
                                         size="small"
                                         variant="text"
+                                        ?disabled=${Boolean(tr.match.rulesBroken)}
+                                        title=${tr.match.rulesBroken
+                                          ? 'Cannot detach while stored match rules are corrupt'
+                                          : ''}
                                         data-detach-trigger=${tr.id}
                                         @click=${() => {
-                                          if (managed.detach) {
-                                            this.detachError = null;
-                                            this.detachTarget = {
-                                              trigger: tr,
-                                              detach: managed.detach,
-                                            };
-                                          }
+                                          if (tr.match.rulesBroken || !managed.detach) return;
+                                          this.detachError = null;
+                                          this.detachTarget = {
+                                            trigger: tr,
+                                            detach: managed.detach,
+                                          };
                                         }}
                                       >
                                         ${managed.detach.label}

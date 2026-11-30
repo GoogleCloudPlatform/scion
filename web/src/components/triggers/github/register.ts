@@ -48,7 +48,7 @@ import {
   isGitHubPageManagedTrigger,
   setGitHubPageAvailable,
 } from './constants.js';
-import { createGitHubCommentActionEditorRegistration } from './github-comment-editor.js';
+import { createGitHubCommentActionEditorRegistration } from './github-comment-editor-registration.js';
 
 if (typeof window !== 'undefined') {
   // Event name is kept as a string literal rather than importing

@@ -2870,19 +2870,155 @@ describe('triggers source-extensions registry (trivial test provider)', () => {
 
     expect(patchBodies[0].parsed).toEqual({
       match: {
-        rules: storedRules,
         form: null,
       },
+      expectedRevision: 1,
     });
     expect(Object.prototype.hasOwnProperty.call(patchBodies[0].parsed, 'actions')).toBe(false);
-    expect(
-      JSON.stringify((patchBodies[0].parsed['match'] as Record<string, unknown>)['rules'])
-    ).toBe(JSON.stringify(storedRules));
+    const matchPatch = patchBodies[0].parsed['match'] as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(matchPatch, 'rules')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(matchPatch, 'types')).toBe(false);
 
     // After detach, badge/link/detach button are gone and rule is editable on Triggers page.
     expect(listEl.shadowRoot?.querySelector('[data-managed-rule-badge="tr-detach-1"]')).toBeNull();
     expect(listEl.shadowRoot?.querySelector('[data-managed-rule-link="tr-detach-1"]')).toBeNull();
     expect(listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-detach-1"]')).toBeNull();
     expect(listEl.shadowRoot?.querySelector('[data-edit-trigger="tr-detach-1"]')).toBeTruthy();
+  });
+
+  it('R1: detach sends expectedRevision, handles 409 conflict with refresh, and refuses rulesBroken rows', async () => {
+    registerSourceKind('demo-managed', {
+      label: 'Demo Managed',
+      sourceIdMode: 'none',
+      manage: (rule) => {
+        if (!rule.match.form) return null;
+        return {
+          href: `/projects/${rule.projectId}/demo-managed`,
+          label: 'Edit on Demo page',
+          badge: 'Managed on Demo',
+          detach: {
+            label: 'Detach form',
+            confirmText: 'One-way detach confirmation.',
+          },
+        };
+      },
+    });
+
+    const staleRule = {
+      id: 'tr-stale',
+      projectId: 'proj-1',
+      name: 'stale-managed-rule',
+      source: { kind: 'demo-managed', id: '' },
+      match: {
+        types: ['demo.event'],
+        rules: [{ dialect: 'cel', expr: 'event.attributes.topic == "v1"' }],
+        form: { preset: 'demo.preset', version: 1, fields: { topic: 'v1' } },
+      },
+      actions: [{ type: 'message', agentId: 'a1', message: 'hi' }],
+      subject: { mode: 'new' },
+      status: 'active',
+      authorizationRevision: 3,
+      fireCount: 0,
+      errorCount: 0,
+      createdAt: '2026-11-28T10:00:00Z',
+      updatedAt: '2026-11-28T10:00:00Z',
+    };
+
+    const brokenRule = {
+      ...staleRule,
+      id: 'tr-broken',
+      name: 'broken-managed-rule',
+      match: {
+        types: ['demo.event'],
+        rules: [],
+        rulesBroken: true,
+        form: { preset: 'demo.preset', version: 1, fields: { topic: 'v1' } },
+      },
+      authorizationRevision: 2,
+    };
+
+    let listFetchCount = 0;
+    const patchCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH') {
+          const raw = typeof init.body === 'string' ? init.body : '{}';
+          patchCalls.push({ url, body: JSON.parse(raw) as Record<string, unknown> });
+          return Promise.resolve(
+            jsonResponse(
+              { error: { message: 'trigger revision mismatch; refresh and retry' } },
+              409
+            )
+          );
+        }
+        if (url.includes('/webhook-endpoints')) {
+          return Promise.resolve(jsonResponse({ endpoints: [], totalCount: 0 }));
+        }
+        if (url.includes('/agents')) {
+          return Promise.resolve(jsonResponse({ agents: [] }));
+        }
+        if (url.includes('/triggers')) {
+          listFetchCount++;
+          return Promise.resolve(
+            jsonResponse({ triggers: [staleRule, brokenRule], totalCount: 2 })
+          );
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+
+    const listEl = document.createElement('scion-trigger-list') as ScionTriggerList;
+    listEl.projectId = 'proj-1';
+    document.body.appendChild(listEl);
+
+    await vi.waitFor(() => {
+      expect(listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-stale"]')).toBeTruthy();
+      expect(listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-broken"]')).toBeTruthy();
+    });
+    await listEl.updateComplete;
+
+    // 1. Broken rules row: detach button is disabled with a reason and clicking it sends no PATCH.
+    const brokenBtn = listEl.shadowRoot?.querySelector(
+      '[data-detach-trigger="tr-broken"]'
+    ) as HTMLElement;
+    expect(brokenBtn.hasAttribute('disabled')).toBe(true);
+    expect(brokenBtn.getAttribute('title')).toContain('corrupt');
+    brokenBtn.click();
+    await listEl.updateComplete;
+    const dialog = listEl.shadowRoot?.querySelector('[data-detach-trigger-dialog]') as HTMLElement;
+    expect(dialog.hasAttribute('open')).toBe(false);
+    expect(patchCalls).toHaveLength(0);
+
+    // 2. Stale revision row: PATCH sends expectedRevision, 409 shows conflict error and refreshes list.
+    const fetchesBeforeDetach = listFetchCount;
+    (listEl.shadowRoot?.querySelector('[data-detach-trigger="tr-stale"]') as HTMLElement).click();
+    await listEl.updateComplete;
+    expect(dialog.hasAttribute('open')).toBe(true);
+
+    (listEl.shadowRoot?.querySelector('[data-confirm-detach-trigger]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(patchCalls).toHaveLength(1);
+      expect(listEl.shadowRoot?.querySelector('[data-detach-error]')).toBeTruthy();
+      expect(listFetchCount).toBeGreaterThan(fetchesBeforeDetach);
+    });
+    await listEl.updateComplete;
+
+    expect(patchCalls[0].body).toEqual({
+      match: {
+        form: null,
+      },
+      expectedRevision: 3,
+    });
+    expect(dialog.hasAttribute('open')).toBe(true);
+    expect(listEl.shadowRoot?.querySelector('[data-detach-error]')?.textContent).toContain(
+      'Conflict:'
+    );
+    expect(listEl.shadowRoot?.querySelector('[data-detach-error]')?.textContent).toContain(
+      'revision mismatch'
+    );
+    expect(
+      listEl.shadowRoot?.querySelector('[data-confirm-detach-trigger]')?.hasAttribute('loading')
+    ).toBe(false);
   });
 });

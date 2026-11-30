@@ -313,9 +313,11 @@ describe('ScionGithubEventAutomations (M5.3a)', () => {
     await (extras3 as unknown as { updateComplete: Promise<boolean> }).updateComplete;
     expect(extras3.shadowRoot!.querySelector('scion-github-comment-editor')).toBeNull();
 
+    await vi.waitFor(() => {
+      const editor = actionEditor3.shadowRoot!.querySelector('scion-github-comment-editor');
+      expect(editor?.shadowRoot?.querySelector('[data-testid="github-comment-body"]')).toBeTruthy();
+    });
     const commentEditor = actionEditor3.shadowRoot!.querySelector('scion-github-comment-editor')!;
-    expect(commentEditor).not.toBeNull();
-    await (commentEditor as unknown as { updateComplete: Promise<boolean> }).updateComplete;
     setSlInputValue(
       commentEditor.shadowRoot!.querySelector('[data-testid="github-comment-body"]')!,
       'Thanks for opening this issue!'
@@ -957,5 +959,145 @@ describe('ScionGithubEventAutomations (M5.3a)', () => {
     ).not.toBeNull();
 
     expect(optionRequests.length).toBe(countBeforeNoAnnotation);
+  });
+
+  it('R2: commits typed multi-value combobox draft without Enter on Save in both normal and unavailable modes', async () => {
+    const prOpenedSchema: TriggerPresetSchema[] = [
+      {
+        id: 'github.pr_opened',
+        version: 1,
+        source: 'github',
+        title: 'PR opened',
+        fields: [
+          {
+            name: 'base_branches',
+            type: 'string_list',
+            options: { source: 'github.branches' },
+          },
+        ],
+      },
+    ];
+
+    for (const mode of ['normal', 'unavailable'] as const) {
+      const createdBodies: Array<Record<string, unknown>> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+          const path =
+            typeof url === 'string'
+              ? url
+              : url instanceof URL
+                ? url.pathname + url.search
+                : url.url;
+          const method = init?.method || 'GET';
+          if (path.includes('/github/options')) {
+            if (mode === 'unavailable') {
+              return Promise.resolve(
+                jsonResponse({ kind: 'branches', values: [], error: 'unavailable' })
+              );
+            }
+            return Promise.resolve(
+              jsonResponse({ kind: 'branches', values: ['main', 'develop'], truncated: false })
+            );
+          }
+          if (path.includes('/trigger-presets/compile') && method === 'POST') {
+            const req = JSON.parse(bodyToString(init?.body) || '{}') as {
+              preset: GitHubEventPresetId;
+              fields: Record<string, unknown>;
+            };
+            const base = COMPILED_GOLDENS[req.preset];
+            return Promise.resolve(
+              jsonResponse({
+                ...base,
+                form: {
+                  ...base.form,
+                  fields: { ...base.form.fields, ...req.fields },
+                },
+              })
+            );
+          }
+          if (path.includes('/triggers') && method === 'POST') {
+            const body = JSON.parse(bodyToString(init?.body) || '{}') as Record<string, unknown>;
+            createdBodies.push(body);
+            return Promise.resolve(jsonResponse({ id: `tr-${mode}` }, 201));
+          }
+          return Promise.resolve(jsonResponse({}));
+        })
+      );
+
+      const el = document.createElement(
+        'scion-github-event-automations'
+      ) as ScionGithubEventAutomations;
+      el.enabled = true;
+      el.projectId = `proj-r2-${mode}`;
+      el.compileDebounceMs = 0;
+      el.presetSchemas = prOpenedSchema;
+      document.body.appendChild(el);
+      await el.updateComplete;
+
+      el.openAddDialog('github.pr_opened');
+      await vi.waitFor(() => {
+        const cb = el.shadowRoot!.querySelector(
+          'scion-github-options-combobox[data-testid="event-base-branches"]'
+        ) as ScionGithubOptionsCombobox | null;
+        expect(cb).not.toBeNull();
+        if (mode === 'unavailable') {
+          expect(
+            cb!.shadowRoot?.querySelector('[data-testid="combobox-unavailable-hint"]')
+          ).toBeTruthy();
+        } else {
+          expect(cb!.shadowRoot?.querySelector('sl-icon[name="chevron-down"]')).toBeTruthy();
+        }
+      });
+
+      const cb = el.shadowRoot!.querySelector(
+        'scion-github-options-combobox[data-testid="event-base-branches"]'
+      ) as ScionGithubOptionsCombobox;
+
+      // Remove the default "default" chip so the list starts empty (the widening hazard case).
+      const removeDefaultBtn = cb.shadowRoot!.querySelector(
+        '.chip[data-value="default"] .chip-remove'
+      ) as HTMLButtonElement | null;
+      expect(removeDefaultBtn).not.toBeNull();
+      removeDefaultBtn!.click();
+      await el.updateComplete;
+      await cb.updateComplete;
+      expect(cb.values).toEqual([]);
+
+      // Fill required action fields so Save is valid.
+      const actionEditor = el.shadowRoot!.querySelector('[data-testid="event-action-editor"]')!;
+      await (actionEditor as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+      setSlInputValue(
+        actionEditor.shadowRoot!.querySelector('[data-action-template="0"]')!,
+        'code-reviewer'
+      );
+      setSlInputValue(
+        actionEditor.shadowRoot!.querySelector('[data-action-task="0"]')!,
+        'Review PR'
+      );
+      await el.updateComplete;
+
+      // Type "release" WITHOUT pressing Enter, then click Save directly.
+      const innerInput = cb.shadowRoot!.querySelector(
+        '[data-testid="combobox-input"]'
+      ) as HTMLInputElement;
+      innerInput.value = 'release';
+      innerInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+      await cb.updateComplete;
+
+      const saveBtn = el.shadowRoot!.querySelector(
+        '[data-testid="save-event-automation-btn"]'
+      ) as HTMLElement;
+      expect(saveBtn.hasAttribute('disabled')).toBe(false);
+      saveBtn.click();
+
+      await vi.waitFor(() => expect(createdBodies).toHaveLength(1));
+      const matchObj = createdBodies[0]['match'] as {
+        form: { fields: { base_branches: string[] } };
+      };
+      expect(matchObj.form.fields.base_branches).toEqual(['release']);
+
+      el.remove();
+    }
   });
 });

@@ -543,11 +543,14 @@ describe('GitHub trigger extension registration (M5.1)', () => {
 
     expect(patchRequests[0].body).toEqual({
       match: {
-        rules: storedRules,
         form: null,
       },
+      expectedRevision: 1,
     });
     expect(Object.prototype.hasOwnProperty.call(patchRequests[0].body, 'actions')).toBe(false);
+    const ghMatchPatch = patchRequests[0].body['match'] as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(ghMatchPatch, 'rules')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(ghMatchPatch, 'types')).toBe(false);
 
     // Rule is now editable on the Triggers page and classified as an advanced rule on the GitHub page.
     expect(listEl.shadowRoot?.querySelector('[data-managed-rule-badge="tr-gh-detach"]')).toBeNull();

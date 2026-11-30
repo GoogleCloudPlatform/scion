@@ -22,49 +22,18 @@
  * hook lands on main.
  */
 
-import { LitElement, html, css, type TemplateResult } from 'lit';
+import { LitElement, html, css } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
-import type { ActionEditorContext, ActionEditorRegistration } from '../source-extensions.js';
 import type { TriggerActionSpec } from '../types.js';
-import { githubTriggersEnabled } from '../../../utils/feature-flags.js';
 import '../action-editor.js';
-import { GITHUB_SOURCE_KIND } from './constants.js';
 import { GITHUB_COMMENT_DEFAULT_TARGET, createDefaultGitHubCommentAction } from './types.js';
 
-export const GITHUB_COMMENT_OWNED_KEYS = ['body', 'target', 'replyInThread'] as const;
-
-export type GitHubActionEditorRenderContext = ActionEditorContext;
-
-export interface GitHubActionEditorRegistrationShape extends ActionEditorRegistration {
-  createDefault: () => TriggerActionSpec;
-  isEnabled: () => boolean;
-  load: () => Promise<unknown>;
-  render: (ctx: ActionEditorContext) => TemplateResult;
-}
-
-/**
- * Returns the `registerActionEditor('github.comment', ...)` descriptor wired
- * into M5.4's generic action-editor registry (`ownedKeys` + `sourceKinds`).
- */
-export function createGitHubCommentActionEditorRegistration(): GitHubActionEditorRegistrationShape {
-  return {
-    label: 'Comment',
-    ownedKeys: GITHUB_COMMENT_OWNED_KEYS,
-    sourceKinds: [GITHUB_SOURCE_KIND],
-    createDefault: createDefaultGitHubCommentAction,
-    isEnabled: () => githubTriggersEnabled(),
-    load: () => import('./github-comment-editor.js'),
-    render: ({ action, onChange, readonly }) => html`
-      <scion-github-comment-editor
-        .action=${action}
-        .readonly=${readonly}
-        @action-changed=${(e: CustomEvent<{ action: TriggerActionSpec }>) => {
-          onChange(e.detail.action);
-        }}
-      ></scion-github-comment-editor>
-    `,
-  };
-}
+export {
+  GITHUB_COMMENT_OWNED_KEYS,
+  createGitHubCommentActionEditorRegistration,
+  type GitHubActionEditorRegistrationShape,
+  type GitHubActionEditorRenderContext,
+} from './github-comment-editor-registration.js';
 
 @customElement('scion-github-comment-editor')
 export class ScionGithubCommentEditor extends LitElement {

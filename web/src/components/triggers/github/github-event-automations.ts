@@ -675,7 +675,22 @@ export class ScionGithubEventAutomations extends LitElement {
   }
 
   private async submitForm(): Promise<void> {
-    if (!this.enabled || !this.projectId || !this.compiled) return;
+    if (!this.enabled || !this.projectId) return;
+    let committedDraft = false;
+    const comboboxes = this.shadowRoot?.querySelectorAll('scion-github-options-combobox');
+    if (comboboxes) {
+      for (const node of comboboxes) {
+        const cb = node as HTMLElement & { commitPendingDraft?: () => boolean };
+        if (typeof cb.commitPendingDraft === 'function' && cb.commitPendingDraft()) {
+          committedDraft = true;
+        }
+      }
+    }
+    if (committedDraft || this.compileTimer !== null) {
+      this.clearCompileTimer();
+      await this.runCompile();
+    }
+    if (!this.compiled || Object.keys(this.compileFieldErrors).length > 0) return;
     const trimmedName = this.formName.trim();
     if (!trimmedName) {
       this.saveError = 'Trigger name is required.';
