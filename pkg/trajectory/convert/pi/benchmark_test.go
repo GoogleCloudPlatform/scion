@@ -576,3 +576,107 @@ func TestPiConverter_ManyNonSeekableFilesFlatHeap(t *testing.T) {
 		t.Fatalf("peak live heap %.2f MiB exceeded 40 MiB flat-heap bound (non-seekable buffers retained across files?)", peakMiB)
 	}
 }
+
+type linearStepsReader struct {
+	sessionID string
+	total     int
+	cur       int
+	buf       []byte
+	pos       int
+	written   int64
+}
+
+func (r *linearStepsReader) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekCurrent:
+		if offset == 0 {
+			return r.written, nil
+		}
+	case io.SeekStart:
+		if offset == 0 {
+			r.cur = 0
+			r.buf = nil
+			r.pos = 0
+			r.written = 0
+			return 0, nil
+		}
+	}
+	return 0, fmt.Errorf("linearStepsReader: unsupported seek (%d, %d)", offset, whence)
+}
+
+func (r *linearStepsReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.buf) {
+		if r.cur > r.total {
+			return 0, io.EOF
+		}
+		var line string
+		if r.cur == 0 {
+			line = fmt.Sprintf(`{"type":"session","version":3,"id":"%s","timestamp":"2026-11-29T18:00:00Z"}`+"\n", r.sessionID)
+		} else {
+			parent := "null"
+			if r.cur > 1 {
+				parent = fmt.Sprintf(`"e%d"`, r.cur-1)
+			}
+			line = fmt.Sprintf(
+				`{"type":"message","id":"e%d","parentId":%s,"timestamp":"2026-11-29T18:00:01Z","message":{"role":"user","content":"m%d"}}`+"\n",
+				r.cur, parent, r.cur,
+			)
+		}
+		r.cur++
+		r.buf = []byte(line)
+		r.pos = 0
+	}
+	n := copy(p, r.buf[r.pos:])
+	r.pos += n
+	r.written += int64(n)
+	return n, nil
+}
+
+// TestPiConverter_DistinctSessionsBeyondReplayCap proves that single-path
+// sessions never consume the shared cross-path replay dedupe cap: 3 distinct
+// sessions with 200,000 linear entries each (600,000 total > 500,000 cap) must
+// emit all 200,000 ATIF steps per session with zero parse errors.
+func TestPiConverter_DistinctSessionsBeyondReplayCap(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 3x200k distinct-sessions test in -short mode")
+	}
+	const perSess = 200_000
+	sids := []string{"D0", "D1", "D2"}
+	files := make([]convert.File, len(sids))
+	for i, sid := range sids {
+		files[i] = convert.File{
+			NativeRelativePath: fmt.Sprintf(".pi/agent/sessions/--workspace--/%s.jsonl", sid),
+			Generation:         0,
+			Reader:             &linearStepsReader{sessionID: sid, total: perSess},
+		}
+	}
+
+	stepsBySess := map[string]int{}
+	parseErrs := map[string]int{}
+	err := pi.New().Convert(context.Background(), convert.Input{
+		HarnessVersion: "1.3.0",
+		Files:          files,
+	}, func(rec convert.Record) error {
+		switch rec.Type {
+		case convert.RecordTypeATIFStep:
+			stepsBySess[rec.SessionID]++
+		case convert.RecordTypeSessionMeta:
+			if pe, _ := rec.SessionMeta.Stats["parse_error"].(map[string]any); pe != nil {
+				parseErrs[rec.SessionMeta.SessionID], _ = pe["count"].(int)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Convert(3x200k distinct sessions): %v", err)
+	}
+	for _, sid := range sids {
+		if stepsBySess[sid] != perSess {
+			t.Errorf("session %s emitted %d steps, want %d (single-path session must not consume replay cap)", sid, stepsBySess[sid], perSess)
+		}
+		if parseErrs[sid] != 0 {
+			t.Errorf("session %s recorded %d parse errors, want 0", sid, parseErrs[sid])
+		}
+	}
+	t.Logf("3x200k distinct sessions: steps=%v parse_errors=%v", stepsBySess, parseErrs)
+}

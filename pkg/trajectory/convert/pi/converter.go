@@ -199,9 +199,36 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 
 	files := kit.SortFiles(in.Files)
 
-	// Cross-file ATIF replay dedupe tracker (enabled only when a run has > 1
-	// file so single-file conversions pay zero per-entry overhead). Bounded
-	// run-wide at maxReplayIDs so request-free multi-file runs cannot OOM.
+	// Pre-scan only the first line of each file to count how many distinct
+	// NativeRelativePaths map to each normalized session_id. Single-path
+	// sessions never need cross-path replay tracking and therefore never
+	// consume the shared maxReplayIDs budget.
+	pathsBySess := make(map[string]map[string]struct{})
+	if len(files) > 1 {
+		for i := range files {
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if files[i].Reader == nil {
+				continue
+			}
+			rawSID, err := peekFileSessionID(&files[i])
+			if err != nil {
+				return err
+			}
+			normSID := sessions.NormalizeID(rawSID)
+			pset, ok := pathsBySess[normSID]
+			if !ok {
+				pset = make(map[string]struct{})
+				pathsBySess[normSID] = pset
+			}
+			pset[files[i].NativeRelativePath] = struct{}{}
+		}
+	}
+
+	// Cross-file ATIF replay dedupe tracker, bounded run-wide at maxReplayIDs.
+	// Only sessions that span >= 2 distinct NativeRelativePaths (or >= 2
+	// non-superseded generations of one path) consult this tracker.
 	var replay *replayIDTracker
 	if len(files) > 1 {
 		replay = &replayIDTracker{
@@ -224,13 +251,73 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		for j < len(files) && files[j].NativeRelativePath == relPath {
 			j++
 		}
-		if err := convertPathGroup(ctx, files[i:j], em, forceUnverified, replay, &fileSeq); err != nil {
+		if err := convertPathGroup(ctx, files[i:j], em, forceUnverified, replay, pathsBySess, &fileSeq); err != nil {
 			return err
 		}
 		i = j
 	}
 
 	return em.EmitAllSessionMeta(explicitVer, defaultSessionStatKeys)
+}
+
+// peekFileSessionID inspects only the first non-empty line (up to 64 KiB) of f
+// to extract its session header id (falling back to deriveSessionIDFromPath).
+// Seekable readers are rewound to their original offset; non-seekable readers
+// have only the peeked bytes prepended via io.MultiReader so no full-file
+// buffer is retained.
+func peekFileSessionID(f *convert.File) (string, error) {
+	const maxPeekBytes = 64 * 1024
+	fallback := deriveSessionIDFromPath(f.NativeRelativePath)
+
+	if rs, ok := f.Reader.(io.ReadSeeker); ok {
+		startPos, err := rs.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return "", fmt.Errorf("pi converter: seek %s (header peek): %w", f.NativeRelativePath, err)
+		}
+		sid := readHeaderSessionID(io.LimitReader(rs, maxPeekBytes), fallback)
+		if _, err := rs.Seek(startPos, io.SeekStart); err != nil {
+			return "", fmt.Errorf("pi converter: rewind %s (header peek): %w", f.NativeRelativePath, err)
+		}
+		return sid, nil
+	}
+
+	var buf bytes.Buffer
+	tee := io.TeeReader(io.LimitReader(f.Reader, maxPeekBytes), &buf)
+	sid := readHeaderSessionID(tee, fallback)
+	f.Reader = io.MultiReader(bytes.NewReader(buf.Bytes()), f.Reader)
+	return sid, nil
+}
+
+func readHeaderSessionID(r io.Reader, fallback string) string {
+	br := bufio.NewReaderSize(r, 4096)
+	for attempts := 0; attempts < 16; attempts++ {
+		line, _, tooLong, err := readLine(br, 64*1024)
+		if err != nil && err != io.EOF {
+			return fallback
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			if err == io.EOF {
+				return fallback
+			}
+			continue
+		}
+		if tooLong {
+			return fallback
+		}
+		var hdr struct {
+			Type kit.FlexString `json:"type"`
+			ID   kit.FlexString `json:"id"`
+		}
+		if json.Unmarshal(trimmed, &hdr) == nil &&
+			strings.TrimSpace(string(hdr.Type)) == "session" {
+			if id := kit.CapIdentifier(strings.TrimSpace(string(hdr.ID)), kit.DefaultMaxIdentifierBytes); id != "" {
+				return id
+			}
+		}
+		return fallback
+	}
+	return fallback
 }
 
 type genCandidate struct {
@@ -256,6 +343,7 @@ func convertPathGroup(
 	em *kit.Emitter,
 	forceUnverified bool,
 	replay *replayIDTracker,
+	pathsBySess map[string]map[string]struct{},
 	fileSeq *int32,
 ) error {
 	cands := make([]genCandidate, 0, len(group))
@@ -293,10 +381,11 @@ func convertPathGroup(
 	}
 
 	newest := cands[len(cands)-1]
+	// Determine which candidates will emit ATIF (non-superseded) and count how
+	// many non-superseded generations in this group share each session_id.
+	superseded := make([]bool, len(cands))
+	nonSupersededBySess := make(map[string]int, len(cands))
 	for idx, c := range cands {
-		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
-		}
 		if c.usageOnly {
 			continue
 		}
@@ -305,7 +394,18 @@ func convertPathGroup(
 			newest.p1.sess != nil &&
 			c.p1.sess.SessionID == newest.p1.sess.SessionID &&
 			newest.p1.bytesRead >= c.p1.bytesRead {
+			superseded[idx] = true
 			c.p1.sess.AddStat("superseded_generations", 1)
+			continue
+		}
+		nonSupersededBySess[c.p1.sess.SessionID]++
+	}
+
+	for idx, c := range cands {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if c.usageOnly || superseded[idx] {
 			continue
 		}
 
@@ -329,7 +429,11 @@ func convertPathGroup(
 			return fmt.Errorf("pi converter: rewind %s for ATIF pass: %w", c.relPath, err)
 		}
 		*fileSeq++
-		err := runPass2ATIF(ctx, c.relPath, c.rs, em, c.p1.sess, active, forceUnverified, replay, *fileSeq)
+		var sessReplay *replayIDTracker
+		if len(pathsBySess[c.p1.sess.SessionID]) > 1 || nonSupersededBySess[c.p1.sess.SessionID] > 1 {
+			sessReplay = replay
+		}
+		err := runPass2ATIF(ctx, c.relPath, c.rs, em, c.p1.sess, active, forceUnverified, sessReplay, *fileSeq)
 		if errors.Is(err, errReplayCapExceeded) {
 			c.p1.sess.RecordParseError(fmt.Sprintf("cross-file ATIF replay dedupe exceeds %d entry cap; remaining ATIF skipped to stay within memory budget", maxReplayIDs))
 			continue
