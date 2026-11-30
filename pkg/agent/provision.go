@@ -29,6 +29,7 @@ import (
 	"path"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -2192,6 +2193,29 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 	}
 	newAgentHome := false
 	newAgentHomeParent := false
+	// Track a sharer entry added by this provision call so a later failure
+	// releases it (ptone/scion#6901). Registered before the newAgentDir
+	// cleanup defer so LIFO execution removes a newly created worktree before
+	// unregistering its sharer entry; on the attach path, only this agent's
+	// entry is removed while pre-existing sharers and their worktree stay
+	// untouched.
+	var (
+		registeredSharerRoot   string
+		registeredSharerBranch string
+		registeredSharerKey    string
+	)
+	defer func() {
+		if retErr == nil || registeredSharerBranch == "" {
+			return
+		}
+		if err := provision.WithSharerLock(context.Background(), registeredSharerRoot, false, false, func(context.Context) error {
+			_, _, err := provision.UnregisterSharer(registeredSharerRoot, projectDir, registeredSharerBranch, registeredSharerKey)
+			return err
+		}); err != nil {
+			slog.Warn("provision: failed to unregister sharer during failure cleanup",
+				"agent", registeredSharerKey, "branch", registeredSharerBranch, "error", err)
+		}
+	}()
 	if newAgentDir {
 		// A failed first provision removes what this call created, so the
 		// next start provisions the agent afresh. Without this, the copied
@@ -2425,6 +2449,19 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 		// Serialize worktree attach/create and sharer registration with
 		// concurrent deleteAgentFiles teardown on the same repository
 		// (ptone/scion#5591).
+		registerSharer := func(root, branchName, wtPath, key string) error {
+			existing, _, listErr := provision.ListSharers(root, projectDir, branchName)
+			alreadyPresent := listErr == nil && slices.Contains(existing, key)
+			if err := provision.RegisterSharer(root, projectDir, branchName, wtPath, key); err != nil {
+				return err
+			}
+			if !alreadyPresent {
+				registeredSharerRoot = root
+				registeredSharerBranch = branchName
+				registeredSharerKey = key
+			}
+			return nil
+		}
 		runGitWorktree := func(ctx context.Context) error {
 			// Check if we should use an existing worktree. The branch and
 			// worktree lookups run against the project's repository, not the
@@ -2451,7 +2488,7 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 					fmt.Printf("Warning: Relying on existing worktree for branch '%s' at '%s'\n", targetBranch, existingPath)
 					// Register as sharer for refcounted teardown (I3). Fail loudly:
 					// an untracked agent breaks the refcount (premature/leaked removal).
-					if regErr := provision.RegisterSharer(repoRoot, projectDir, targetBranch, existingPath, agentName); regErr != nil {
+					if regErr := registerSharer(repoRoot, targetBranch, existingPath, agentName); regErr != nil {
 						return fmt.Errorf("register sharer (attach): %w", regErr)
 					}
 					// Record, broker-side, that this worktree is the agent's own
@@ -2522,7 +2559,7 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 				if rootErr != nil {
 					return fmt.Errorf("resolve repo root for sharer registration: %w", rootErr)
 				}
-				if regErr := provision.RegisterSharer(root, projectDir, worktreeBranch, agentWorkspace, agentName); regErr != nil {
+				if regErr := registerSharer(root, worktreeBranch, agentWorkspace, agentName); regErr != nil {
 					return fmt.Errorf("register sharer (create): %w", regErr)
 				}
 
