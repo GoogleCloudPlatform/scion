@@ -143,10 +143,23 @@ describe('mcp-auth client helpers', () => {
       '/agents/agent-1/mcp-auth?returnTo=%2Fchat%2Fdm%2Fdm%253Aagent%253Aagent-1%253Auser%253Auser-1&conv=dm%3Aagent%3Aagent-1%3Auser%3Auser-1'
     );
 
-    // Reject external and protocol-relative return URLs.
+    // Reject external, protocol-relative, backslash, control-char, and encoded-slash return URLs.
     expect(sanitizeMcpAuthReturnPath('https://evil.example/phish')).toBeNull();
     expect(sanitizeMcpAuthReturnPath('//evil.example/phish')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/\\evil.example/x')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/\t/evil.example')).toBeNull();
     expect(sanitizeMcpAuthReturnPath('/chat/dm/x\nEvil')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/chat/dm/x\rEvil')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/chat/dm/x\0null')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/chat/dm/x\u001fctrl')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/chat/dm/x\u007fdel')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/%5Cevil.example/x')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/%5cevil.example')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/%2Fevil.example/x')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('javascript:alert(1)')).toBeNull();
+    expect(sanitizeMcpAuthReturnPath('/chat/space/p1/thread/t1?messages=starred#bottom')).toBe(
+      '/chat/space/p1/thread/t1?messages=starred#bottom'
+    );
     expect(
       mcpAuthHref('agent-1', {
         returnTo: 'https://evil.example/phish',

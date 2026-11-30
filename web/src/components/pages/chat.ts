@@ -7509,29 +7509,30 @@ export class ScionPageChat extends LitElement {
             </sl-tooltip>
           `
         : nothing}
-      ${mcpClientAuthEnabled()
-        ? (() => {
-            const href = mcpAuthHref(agentId, {
-              returnTo: window.location.pathname,
-              conversationKey: this.v2Conversation?.conversationKey ?? null,
-            });
-            return html`
-              <sl-tooltip content="MCP Authorization">
-                <sl-icon-button
-                  name="shield-lock"
-                  label="MCP Authorization"
-                  data-testid="chat-agent-mcp-auth-btn"
-                  href=${href}
-                  @click=${(e: MouseEvent) => {
-                    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                    e.preventDefault();
-                    navigateTo(href);
-                  }}
-                ></sl-icon-button>
-              </sl-tooltip>
-            `;
-          })()
-        : nothing}
+      ${this.renderMcpAuthButton(agentId)}
+    `;
+  }
+
+  private renderMcpAuthButton(agentId: string): TemplateResult | typeof nothing {
+    if (!mcpClientAuthEnabled()) return nothing;
+    const href = mcpAuthHref(agentId, {
+      returnTo: stripBasePath(window.location.pathname),
+      conversationKey: this.v2Conversation?.conversationKey ?? null,
+    });
+    return html`
+      <sl-tooltip content="MCP Authorization">
+        <sl-icon-button
+          name="shield-lock"
+          label="MCP Authorization"
+          data-testid="chat-agent-mcp-auth-btn"
+          href=${href}
+          @click=${(e: MouseEvent) => {
+            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            navigateTo(href);
+          }}
+        ></sl-icon-button>
+      </sl-tooltip>
     `;
   }
 

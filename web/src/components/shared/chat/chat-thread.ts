@@ -111,6 +111,7 @@ import {
   mcpClientAuthEnabled,
 } from '../../../utils/feature-flags.js';
 import { mcpAuthHref } from '../../../client/mcp-auth.js';
+import { stripBasePath } from '../../../client/navigation.js';
 import {
   fetchCurrentUserExecContainer,
   type CommandRequestExecContainerView,
@@ -7376,7 +7377,7 @@ export class ScionChatThread extends LitElement {
     if (!agentId) return;
     navigateTo(
       mcpAuthHref(agentId, {
-        returnTo: window.location.pathname,
+        returnTo: stripBasePath(window.location.pathname),
         conversationKey: this.conversationKey || null,
       })
     );

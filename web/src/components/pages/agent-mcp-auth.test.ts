@@ -18,7 +18,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chatDraftStorageKey } from '../../client/chat-drafts.js';
-import type { McpAuthAttempt, McpAuthErrorCode } from '../../client/mcp-auth.js';
+import { browserPath, stripBasePath } from '../../client/navigation.js';
+import { mcpAuthHref, type McpAuthAttempt, type McpAuthErrorCode } from '../../client/mcp-auth.js';
 import { stateManager } from '../../client/state.js';
 import {
   MCP_CLIENT_AUTH_FLAG,
@@ -99,6 +100,7 @@ describe('scion-page-agent-mcp-auth', () => {
   afterEach(() => {
     el?.remove();
     vi.useRealTimers();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     resetServerFlagStateForTests();
     delete window.__SCION_FEATURES__;
@@ -784,5 +786,278 @@ describe('scion-page-agent-mcp-auth', () => {
     expect(
       el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]')?.hasAttribute('disabled')
     ).toBe(true);
+  });
+
+  it('surfaces explicit error state on 405 reload failure instead of rendering idle Connect button (R1)', async () => {
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+    let listCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = requestUrl(input);
+      if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
+        listCalls++;
+        if (listCalls === 1) {
+          return Promise.resolve(new Response('Method Not Allowed', { status: 405 }));
+        }
+        return Promise.resolve(
+          jsonResponse({
+            attempts: [
+              makeAttempt({
+                id: 'attempt-live',
+                state: 'awaiting_authorization',
+                version: 2,
+              }),
+            ],
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-restore-error"]')
+      ).not.toBeNull();
+    });
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-inline-error"]')).not.toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-inline-error"]')?.textContent
+    ).toContain('405');
+    // Must NOT render an idle Connect button that would fail with 409.
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]')).toBeNull();
+
+    // Retrying status check recovers once the endpoint responds 200.
+    (
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-retry-restore-btn"]') as HTMLElement
+    ).click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-awaiting"]')
+      ).not.toBeNull();
+    });
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-cancel-btn"]')).not.toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-cancel-retry-btn"]')
+    ).not.toBeNull();
+  });
+
+  it('surfaces explicit error state on non-404 (500) reload failure instead of idle Connect (R1)', async () => {
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = requestUrl(input);
+      if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
+        return Promise.resolve(
+          jsonResponse({ error: { code: 'internal_error', message: 'db unavailable' } }, 500)
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-restore-error"]')
+      ).not.toBeNull();
+    });
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-inline-error"]')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]')).toBeNull();
+  });
+
+  it('recovers from Connect 409 conflict by restoring the active attempt (R1)', async () => {
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+    let listCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = requestUrl(input);
+      if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (
+        url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe' &&
+        (!init?.method || init.method === 'GET')
+      ) {
+        listCalls++;
+        if (listCalls === 1) {
+          return Promise.resolve(jsonResponse({ attempts: [] }));
+        }
+        return Promise.resolve(
+          jsonResponse({
+            attempts: [
+              makeAttempt({
+                id: 'attempt-existing',
+                state: 'awaiting_authorization',
+                version: 2,
+              }),
+            ],
+          })
+        );
+      }
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts' && init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse({ error: { code: 'busy', message: 'active attempt exists' } }, 409)
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]')).not.toBeNull();
+    });
+
+    (el.shadowRoot?.querySelector('[data-testid="mcp-auth-connect-btn"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-state-awaiting"]')
+      ).not.toBeNull();
+    });
+    expect(el.shadowRoot?.querySelector('[data-testid="mcp-auth-cancel-btn"]')).not.toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="mcp-auth-cancel-retry-btn"]')
+    ).not.toBeNull();
+  });
+
+  it('navigates Continue in chat to the agent DM (not agent detail) when opened from agent-detail entry (R2)', async () => {
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+    stateManager.setCurrentUserId('user-1');
+    const dmKey = 'dm:agent:agent-123:user:user-1';
+    window.history.replaceState(
+      {},
+      '',
+      mcpAuthHref('agent-123', { returnTo: '/agents/agent-123' })
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = requestUrl(input);
+      if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
+        return Promise.resolve(
+          jsonResponse({
+            attempts: [
+              makeAttempt({
+                id: 'attempt-ready',
+                state: 'ready',
+                version: 5,
+                verified_at: new Date().toISOString(),
+                expires_at: new Date(Date.now() + 300_000).toISOString(),
+              }),
+            ],
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    const navPaths: string[] = [];
+    const onNav = (e: Event): void => {
+      navPaths.push((e as CustomEvent<{ path: string }>).detail.path);
+    };
+    document.addEventListener('nav-click', onNav);
+
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    el.agentId = 'agent-123';
+    document.body.appendChild(el);
+
+    try {
+      await vi.waitFor(() => {
+        expect(
+          el.shadowRoot?.querySelector('[data-testid="mcp-auth-continue-chat-btn"]')
+        ).not.toBeNull();
+      });
+
+      const continueBtn = el.shadowRoot?.querySelector(
+        '[data-testid="mcp-auth-continue-chat-btn"]'
+      ) as HTMLElement;
+      continueBtn.click();
+
+      const expectedDmPath = `/chat/dm/${encodeURIComponent(dmKey)}`;
+      expect(navPaths).toEqual([expectedDmPath]);
+      const draftOnce = localStorage.getItem(chatDraftStorageKey(dmKey));
+      expect(draftOnce).toContain('auth-probe');
+
+      // Clicking Continue again does not duplicate the draft.
+      continueBtn.click();
+      expect(localStorage.getItem(chatDraftStorageKey(dmKey))).toBe(draftOnce);
+    } finally {
+      document.removeEventListener('nav-click', onNav);
+    }
+  });
+
+  it('avoids doubled base-path URLs under a proxy BASE_URL for Back and Continue (R2)', async () => {
+    vi.stubEnv('BASE_URL', '/foo/');
+    setFeatureFlag(MCP_CLIENT_AUTH_FLAG, true);
+    const convKey = 'dm:agent:agent-123:user:user-1';
+    const chatAppPath = `/chat/dm/${encodeURIComponent(convKey)}`;
+    const proxiedChatPathname = browserPath(chatAppPath);
+    expect(proxiedChatPathname).toBe(`/foo${chatAppPath}`);
+
+    // Simulates chat.ts / chat-thread.ts building the mcp-auth href with stripBasePath.
+    const href = mcpAuthHref('agent-123', {
+      returnTo: stripBasePath(proxiedChatPathname),
+      conversationKey: convKey,
+    });
+    window.history.replaceState({}, '', browserPath(href));
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = requestUrl(input);
+      if (url === '/api/v1/agents/agent-123') return Promise.resolve(jsonResponse(TEST_AGENT));
+      if (url === '/api/v1/agents/agent-123/mcp-auth/attempts?server_name=auth-probe') {
+        return Promise.resolve(
+          jsonResponse({
+            attempts: [
+              makeAttempt({
+                id: 'attempt-ready',
+                state: 'ready',
+                version: 5,
+                verified_at: new Date().toISOString(),
+                expires_at: new Date(Date.now() + 300_000).toISOString(),
+              }),
+            ],
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+
+    const navPaths: string[] = [];
+    const onNav = (e: Event): void => {
+      navPaths.push((e as CustomEvent<{ path: string }>).detail.path);
+    };
+    document.addEventListener('nav-click', onNav);
+
+    // Do not set el.agentId explicitly so extractAgentIdFromPath() is also exercised under BASE_URL.
+    el = document.createElement('scion-page-agent-mcp-auth') as ScionPageAgentMcpAuth;
+    document.body.appendChild(el);
+
+    try {
+      await vi.waitFor(() => {
+        expect(
+          el.shadowRoot?.querySelector('[data-testid="mcp-auth-continue-chat-btn"]')
+        ).not.toBeNull();
+      });
+
+      (el.shadowRoot?.querySelector('[data-testid="mcp-auth-back-btn"]') as HTMLElement).click();
+      (
+        el.shadowRoot?.querySelector('[data-testid="mcp-auth-continue-chat-btn"]') as HTMLElement
+      ).click();
+
+      expect(navPaths).toEqual([chatAppPath, chatAppPath]);
+      expect(browserPath(navPaths[0])).toBe(`/foo${chatAppPath}`);
+      expect(browserPath(navPaths[0])).not.toContain('/foo/foo/');
+    } finally {
+      document.removeEventListener('nav-click', onNav);
+    }
   });
 });
