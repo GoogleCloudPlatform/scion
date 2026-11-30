@@ -44,6 +44,8 @@ type ConduitPrincipalEpoch struct {
 // Fields of the ConduitPrincipalEpoch.
 func (ConduitPrincipalEpoch) Fields() []ent.Field {
 	return []ent.Field{
+		field.Int("id").
+			Immutable(),
 		field.String("principal_kind").
 			NotEmpty().
 			Immutable(),

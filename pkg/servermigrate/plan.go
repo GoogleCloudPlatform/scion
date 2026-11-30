@@ -86,25 +86,6 @@ var ledgerTables = map[string]bool{
 	"artifact_migrations": true,
 }
 
-// phase1Tables is the temporary Phase 1 vertical-slice allow-list covering one
-// representative table per copy family:
-//   - EntCopy: users, groups (FK parent of group_child_groups),
-//     hub_encryption_policy (exercises sequence reset)
-//   - RawCopy M2M join: group_child_groups
-//   - RawCopy webchat (timestamp conversion): webchat_thread
-//   - RawCopy artifacts (FK ordering): artifact -> artifact_version
-//
-// Removed in Phases 2 and 3.
-var phase1Tables = map[string]bool{
-	"users":                 true,
-	"groups":                true,
-	"group_child_groups":    true,
-	"hub_encryption_policy": true,
-	"webchat_thread":        true,
-	"artifact":              true,
-	"artifact_version":      true,
-}
-
 // BuildPlan constructs the complete, topologically ordered migration plan from
 // generated ent.EntityTables, migrate.Tables, and target PostgreSQL
 // introspection. The target schema (Ent AutoMigrate + artifacts.Init +

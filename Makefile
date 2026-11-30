@@ -378,14 +378,15 @@ MEMBERSHIP_LOSS_POSTGRES_TESTS := TestMembershipLossProcessor_vs_ProjectDelete_P
 # not Postgres-availability skips. They are excluded by name so a genuine
 # new skip in that package still fails the target.
 #
-# The pkg/ent/entc run covers the SQLite-to-Postgres `scion server migrate`
-# path (TestMigrateBeta_SQLiteToPostgres, ptone/scion#4366), skill creation
-# against a pre-existing `visibility` column
+# The pkg/ent/entc run covers skill creation against a pre-existing
+# `visibility` column
 # (TestSkillStore_CreateAgainstOldSchemaWithVisibilityColumn_Postgres,
-# ptone/scion#4370), and the core-to-global skill scope startup migration
-# (TestMigrateSkillCoreScope_Postgres, ptone/scion#1713). Each works in its
-# own throwaway schema, so none disturbs the shared database. Any skip fails
-# the target first, then each test must print its own PASS line.
+# ptone/scion#4370), the core-to-global skill scope startup migration
+# (TestMigrateSkillCoreScope_Postgres, ptone/scion#1713), and the message_mode
+# rename migration (TestMigrateMessageModeRename_Postgres). The
+# SQLite-to-Postgres `scion server migrate` path runs in ./pkg/servermigrate/.
+# Each works in its own throwaway schema, so none disturbs the shared database.
+# Any skip fails the target first, then each test must print its own PASS line.
 #
 # The cmd run covers the PostgreSQL search_path shadow guard in every
 # standalone command that migrates the hub database (server migrate,
@@ -573,17 +574,13 @@ test-store-postgres-tail: test-store-postgres-env-check
 		exit 1; \
 	fi
 	@go test -tags integration -count=1 -timeout 10m -v \
-		-run '^(TestMigrateBeta_SQLiteToPostgres|TestSkillStore_CreateAgainstOldSchemaWithVisibilityColumn_Postgres|TestMigrateSkillCoreScope_Postgres|TestMigrateMessageModeRename_Postgres)$$' \
+		-run '^(TestSkillStore_CreateAgainstOldSchemaWithVisibilityColumn_Postgres|TestMigrateSkillCoreScope_Postgres|TestMigrateMessageModeRename_Postgres)$$' \
 		./pkg/ent/entc/ > /tmp/test-launch-store-postgres-entc.log 2>&1; \
 	status=$$?; \
 	cat /tmp/test-launch-store-postgres-entc.log; \
 	if [ $$status -ne 0 ]; then exit $$status; fi; \
 	if grep -qE '^[[:space:]]*--- SKIP' /tmp/test-launch-store-postgres-entc.log; then \
 		echo "ERROR: one or more pkg/ent/entc Postgres tests were skipped -- see '--- SKIP' lines above." >&2; \
-		exit 1; \
-	fi; \
-	if ! grep -qE '^--- PASS: TestMigrateBeta_SQLiteToPostgres ' /tmp/test-launch-store-postgres-entc.log; then \
-		echo "ERROR: the SQLite-to-Postgres server migrate test did not run." >&2; \
 		exit 1; \
 	fi; \
 	if ! grep -qE '^--- PASS: TestSkillStore_CreateAgainstOldSchemaWithVisibilityColumn_Postgres ' /tmp/test-launch-store-postgres-entc.log; then \

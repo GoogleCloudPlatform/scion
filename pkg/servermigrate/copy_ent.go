@@ -22,9 +22,17 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 )
 
-func copyEntTable(ctx context.Context, srcClient, dstClient *ent.Client, tp TablePlan, maxRows int) (entc.CopyStats, error) {
+func copyEntTable(ctx context.Context, srcClient, dstClient *ent.Client, tp TablePlan, maxRows int, logf func(string, ...any)) (entc.CopyStats, error) {
 	if tp.Entity == nil {
 		return entc.CopyStats{}, fmt.Errorf("table %s has EntCopy strategy but nil Entity metadata", tp.Name)
+	}
+	effectiveMax := maxRows
+	if effectiveMax <= 0 {
+		effectiveMax = entc.DefaultMaxRows
+	}
+	clamped := entc.RowsPerStmt(len(tp.Entity.Columns), maxRows)
+	if clamped < effectiveMax && logf != nil {
+		logf("%s: batch clamped %d->%d", tp.Name, effectiveMax, clamped)
 	}
 	return entc.CopyEntityTable(ctx, srcClient, dstClient, *tp.Entity, maxRows)
 }

@@ -35,7 +35,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
-	"github.com/GoogleCloudPlatform/scion/pkg/servermigrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -110,10 +109,6 @@ func shadowGuardCommands() []shadowGuardCommand {
 		},
 		{
 			name: "server migrate",
-			// Phase 1 of ptone/scion#10104 intentionally fails closed with
-			// ErrPhase1Incomplete after schema init and vertical-slice copy;
-			// Phase 4 removes the allow-list and restores nil here.
-			overrideExpectedErr: servermigrate.ErrPhase1Incomplete,
 			run: func(t *testing.T, dsn string, allowShadowed bool) error {
 				isolateConfig(t, allowShadowed)
 				srcPath := filepath.Join(t.TempDir(), "hub.db")

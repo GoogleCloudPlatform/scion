@@ -19,7 +19,6 @@ package servermigrate
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -30,6 +29,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/group"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubencryptionpolicy"
@@ -86,26 +87,19 @@ func TestServerMigrate_Phase1_Postgres(t *testing.T) {
 		t.Fatalf("auto-migrate destination: %v", err)
 	}
 
-	// 1. Default Run (AllowPhase1Slice: false) must refuse to commit and roll back.
-	partialReport, err := Run(ctx, src, dst, Options{
-		Logf: func(format string, args ...any) { t.Logf("[default-run] "+format, args...) },
-	})
-	if !errors.Is(err, ErrPhase1Incomplete) {
-		t.Fatalf("default Run error = %v, want ErrPhase1Incomplete", err)
-	}
-	if partialReport == nil || partialReport.Committed {
-		t.Fatalf("default Run report Committed = %v, want false", partialReport != nil && partialReport.Committed)
-	}
-	if n, err := dst.User.Query().Count(ctx); err != nil || n != 0 {
-		t.Fatalf("after rolled-back default Run: dst users count = %d (err=%v), want 0", n, err)
-	}
-
-	// 2. Confirm Assumptions A1 and A2 on the freshly initialized target schema.
+	// 1. Initialize non-Ent target schemas and confirm Assumptions A1, A2, and
+	// ledger parity on the freshly initialized empty target before Run commits.
 	dstDrv, ok := entc.SQLDriver(dst.Driver())
 	if !ok {
 		t.Fatal("destination driver not sql")
 	}
 	dstDB := dstDrv.DB()
+	if err := artifacts.NewStore(dstDB, "postgres").Init(ctx); err != nil {
+		t.Fatalf("init destination artifacts: %v", err)
+	}
+	if err := hub.NewWebChatStore(dstDB, "postgres").Init(); err != nil {
+		t.Fatalf("init destination webchat: %v", err)
+	}
 
 	// A1: every Increment: true column in migrate.Tables must be discovered by pg_get_serial_sequence.
 	var allEntTableNames []string
@@ -178,13 +172,12 @@ func TestServerMigrate_Phase1_Postgres(t *testing.T) {
 	}
 	_ = srcReadTx.Rollback()
 
-	// 3. Phase 1 + Phase 3 commit run (all 26 non-Ent tables + Phase 1 Ent slice).
+	// 2. Full commit run (all 129 Ent tables + M2M join + all 26 non-Ent tables).
 	report, err := Run(ctx, src, dst, Options{
-		AllowPhase1Slice: true,
-		Logf:             func(format string, args ...any) { t.Logf("[phase1-3-run] "+format, args...) },
+		Logf: func(format string, args ...any) { t.Logf("[full-run] "+format, args...) },
 	})
 	if err != nil {
-		t.Fatalf("Phase 1+3 Run failed: %v", err)
+		t.Fatalf("Run failed: %v", err)
 	}
 	if !report.Committed {
 		t.Fatal("expected report.Committed == true")
@@ -204,11 +197,27 @@ func TestServerMigrate_Phase1_Postgres(t *testing.T) {
 		t.Errorf("artifact_version (pos %d) did not precede artifact_file (pos %d)", posByTable["artifact_version"], posByTable["artifact_file"])
 	}
 
+	// Every Ent entity table (all 129) must be copied with StatusOK.
+	for _, et := range ent.EntityTables {
+		tr, ok := byTable[et.Table]
+		if !ok {
+			t.Errorf("report missing Ent table %s", et.Table)
+			continue
+		}
+		if tr.Status != StatusOK {
+			t.Errorf("Ent table %s: got status %q, want %q", et.Table, tr.Status, StatusOK)
+		}
+	}
+
 	wantCounts := map[string]int{
 		"users":                        2,
+		"projects":                     1,
+		"agents":                       1,
 		"groups":                       2,
 		"group_child_groups":           1,
 		"hub_encryption_policy":        1,
+		"conduit_principal_epochs":     1,
+		"lifecycle_hook_agent_phases":  1,
 		"webchat_thread":               1,
 		"webchat_conversation_context": 1,
 		"webchat_thread_prefs":         1,
@@ -254,14 +263,46 @@ func TestServerMigrate_Phase1_Postgres(t *testing.T) {
 			t.Errorf("ledger %s: got %+v, want status=ok note=ledger source==target>0", ledger, tr)
 		}
 	}
+	// AgentSessionMetrics holds 3 source rows with 1 sub-microsecond duplicate dropped.
+	if tr, ok := byTable["agent_session_metrics"]; !ok || tr.Status != StatusOK || tr.Source != 3 || tr.Filtered != 1 || tr.Target != 2 {
+		t.Errorf("agent_session_metrics: got %+v, want status=ok source=3 filtered=1 target=2", tr)
+	}
 
-	// Verify EntCopy round-trip (users, groups, hub_encryption_policy) + RawCopy M2M (group_child_groups).
+	// Verify EntCopy round-trip (users, agents, session metrics, explicit-ID int entities, groups) + RawCopy M2M.
 	gotUser, err := dst.User.Get(ctx, seed.user1ID)
 	if err != nil {
 		t.Fatalf("fetch migrated user: %v", err)
 	}
 	if gotUser.Email != "alice@example.com" || gotUser.Role != user.RoleAdmin {
 		t.Errorf("migrated user = (%q, %q), want (alice@example.com, admin)", gotUser.Email, gotUser.Role)
+	}
+
+	gotAgent, err := dst.Agent.Get(ctx, seed.agentID)
+	if err != nil {
+		t.Fatalf("fetch migrated agent: %v", err)
+	}
+	if gotAgent.ProjectID != seed.projectID || gotAgent.Slug != "agent-p2" {
+		t.Errorf("migrated agent = (%v, %q), want (%v, agent-p2)", gotAgent.ProjectID, gotAgent.Slug, seed.projectID)
+	}
+	for i, id := range seed.sessionMetricsIDs {
+		m, err := dst.AgentSessionMetrics.Get(ctx, id)
+		if err != nil {
+			t.Fatalf("fetch migrated session metrics %d: %v", i, err)
+		}
+		if !m.StartedAt.Equal(seed.segmentStarts[i]) {
+			t.Errorf("session metrics %d started_at = %v, want %v", i, m.StartedAt, seed.segmentStarts[i])
+		}
+	}
+	if _, err := dst.AgentSessionMetrics.Get(ctx, seed.subMicroResendID); !ent.IsNotFound(err) {
+		t.Errorf("sub-microsecond resend: got err %v, want not found", err)
+	}
+	gotEpoch, err := dst.ConduitPrincipalEpoch.Get(ctx, 42)
+	if err != nil || gotEpoch.Epoch != 7 {
+		t.Errorf("migrated conduit_principal_epoch id=42: got (%+v, %v), want epoch=7", gotEpoch, err)
+	}
+	gotPhase, err := dst.LifecycleHookAgentPhase.Get(ctx, 99)
+	if err != nil || gotPhase.LastPhase != "running" {
+		t.Errorf("migrated lifecycle_hook_agent_phase id=99: got (%+v, %v), want last_phase=running", gotPhase, err)
 	}
 
 	parentGroup, err := dst.Group.Get(ctx, seed.parentGroupID)
@@ -479,15 +520,20 @@ func TestServerMigrate_Phase1_Postgres(t *testing.T) {
 }
 
 type phase1Seed struct {
-	user1ID       uuid.UUID
-	user2ID       uuid.UUID
-	parentGroupID uuid.UUID
-	childGroupID  uuid.UUID
-	projectRef    string
-	artifactID    string
-	versionID     string
-	activityTime  time.Time
-	artifactTime  time.Time
+	user1ID           uuid.UUID
+	user2ID           uuid.UUID
+	projectID         uuid.UUID
+	agentID           uuid.UUID
+	parentGroupID     uuid.UUID
+	childGroupID      uuid.UUID
+	sessionMetricsIDs [2]uuid.UUID
+	segmentStarts     [2]time.Time
+	subMicroResendID  uuid.UUID
+	projectRef        string
+	artifactID        string
+	versionID         string
+	activityTime      time.Time
+	artifactTime      time.Time
 }
 
 func seedPhase1SQLiteSource(t *testing.T, ctx context.Context, path string) phase1Seed {
@@ -518,16 +564,22 @@ func seedPhase1SQLiteSource(t *testing.T, ctx context.Context, path string) phas
 
 	cest := time.FixedZone("CEST", 2*3600)
 	now := time.Now().UTC().Truncate(time.Second)
+	segStart := now.Add(-time.Hour).Add(123456 * time.Microsecond)
 	seed := phase1Seed{
-		user1ID:       uuid.New(),
-		user2ID:       uuid.New(),
-		parentGroupID: uuid.New(),
-		childGroupID:  uuid.New(),
-		projectRef:    uuid.New().String(),
-		artifactID:    uuid.New().String(),
-		versionID:     uuid.New().String(),
-		activityTime:  time.Date(2026, 6, 15, 11, 22, 33, 456789123, cest),
-		artifactTime:  time.Date(2026, 6, 15, 12, 34, 56, 789123456, cest),
+		user1ID:           uuid.New(),
+		user2ID:           uuid.New(),
+		projectID:         uuid.New(),
+		agentID:           uuid.New(),
+		parentGroupID:     uuid.New(),
+		childGroupID:      uuid.New(),
+		sessionMetricsIDs: [2]uuid.UUID{uuid.New(), uuid.New()},
+		segmentStarts:     [2]time.Time{segStart, segStart.Add(30 * time.Minute)},
+		subMicroResendID:  uuid.New(),
+		projectRef:        uuid.New().String(),
+		artifactID:        uuid.New().String(),
+		versionID:         uuid.New().String(),
+		activityTime:      time.Date(2026, 6, 15, 11, 22, 33, 456789123, cest),
+		artifactTime:      time.Date(2026, 6, 15, 12, 34, 56, 789123456, cest),
 	}
 
 	if err := c.User.Create().
@@ -541,6 +593,46 @@ func seedPhase1SQLiteSource(t *testing.T, ctx context.Context, path string) phas
 		SetRole(user.RoleMember).SetStatus(user.StatusActive).SetCreated(now).
 		Exec(ctx); err != nil {
 		t.Fatalf("seed user2: %v", err)
+	}
+
+	if err := c.Project.Create().
+		SetID(seed.projectID).SetName("Demo").SetSlug("demo").
+		SetOwnerID(seed.user1ID.String()).SetCreated(now).SetUpdated(now).
+		Exec(ctx); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if err := c.Agent.Create().
+		SetID(seed.agentID).SetSlug("agent-p2").SetName("Agent Phase 2").
+		SetProjectID(seed.projectID).SetStatus(agent.StatusRunning).
+		SetCreatedBy(seed.user1ID).SetOwnerID(seed.user2ID).SetCreated(now).SetUpdated(now).
+		Exec(ctx); err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+	for i, id := range seed.sessionMetricsIDs {
+		if err := c.AgentSessionMetrics.Create().
+			SetID(id).SetAgentID(seed.agentID.String()).SetProjectID(seed.projectID.String()).
+			SetSessionID("session-1").SetStartedAt(seed.segmentStarts[i]).SetTurnCount(i + 1).
+			SetCreatedAt(now).
+			Exec(ctx); err != nil {
+			t.Fatalf("seed session metrics %d: %v", i, err)
+		}
+	}
+	if err := c.AgentSessionMetrics.Create().
+		SetID(seed.subMicroResendID).SetAgentID(seed.agentID.String()).SetProjectID(seed.projectID.String()).
+		SetSessionID("session-1").SetStartedAt(segStart.Add(400 * time.Nanosecond)).SetTurnCount(9).
+		SetCreatedAt(now.Add(time.Second)).
+		Exec(ctx); err != nil {
+		t.Fatalf("seed sub-microsecond resend: %v", err)
+	}
+	if err := c.ConduitPrincipalEpoch.Create().
+		SetID(42).SetPrincipalKind("agent").SetPrincipalID(seed.agentID.String()).SetEpoch(7).
+		Exec(ctx); err != nil {
+		t.Fatalf("seed conduit_principal_epoch: %v", err)
+	}
+	if err := c.LifecycleHookAgentPhase.Create().
+		SetID(99).SetAgentID(seed.agentID.String()).SetLastPhase("running").SetUpdatedAt(now).
+		Exec(ctx); err != nil {
+		t.Fatalf("seed lifecycle_hook_agent_phase: %v", err)
 	}
 
 	if err := c.Group.Create().

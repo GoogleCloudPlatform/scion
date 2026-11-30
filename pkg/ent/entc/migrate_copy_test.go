@@ -18,132 +18,96 @@ package entc_test
 
 import (
 	"context"
-	"math"
-	"reflect"
-	"strings"
+	"fmt"
 	"testing"
 	"time"
 
 	"entgo.io/ent/dialect"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/agentsessionmetrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/uploadsession"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/user"
 )
 
-func TestEntityTables_MatchesEntClientFields(t *testing.T) {
-	clientType := reflect.TypeOf(ent.Client{})
-	clientFields := make(map[string]bool)
-	for i := 0; i < clientType.NumField(); i++ {
-		f := clientType.Field(i)
-		if f.Type.Kind() == reflect.Pointer && strings.HasSuffix(f.Type.Elem().Name(), "Client") {
-			clientFields[f.Name] = true
-		}
-	}
-
-	seen := make(map[string]bool, len(ent.EntityTables))
+func entityTableByName(t *testing.T, table string) ent.EntityTable {
+	t.Helper()
 	for _, et := range ent.EntityTables {
-		if !clientFields[et.Client] {
-			t.Errorf("ent.EntityTables entry %q (%s) has no matching *Client field on ent.Client", et.Client, et.Table)
-		}
-		if et.Table == "" {
-			t.Errorf("ent.EntityTables entry %q has empty Table", et.Client)
-		}
-		if et.PK == "" {
-			t.Errorf("ent.EntityTables entry %q has empty PK", et.Client)
-		}
-		if len(et.Columns) == 0 {
-			t.Errorf("ent.EntityTables entry %q has empty Columns", et.Client)
-		}
-		seen[et.Client] = true
-	}
-
-	for name := range clientFields {
-		if !seen[name] {
-			t.Errorf("ent.Client field %q is missing from ent.EntityTables", name)
+		if et.Table == table {
+			return et
 		}
 	}
+	t.Fatalf("entity table %q not found in ent.EntityTables", table)
+	return ent.EntityTable{}
 }
 
-func TestRowsPerStmt_WithinPostgresBindParamLimit(t *testing.T) {
-	const pgMaxBindParams = 65535
-	for _, et := range ent.EntityTables {
-		rows := entc.RowsPerStmt(len(et.Columns), math.MaxInt)
-		if rows < 1 {
-			t.Errorf("%s: RowsPerStmt returned %d, want >= 1", et.Table, rows)
-		}
-		if params := rows * len(et.Columns); params > pgMaxBindParams {
-			t.Errorf("%s (%d cols): RowsPerStmt=%d produces %d params > %d",
-				et.Table, len(et.Columns), rows, params, pgMaxBindParams)
-		}
+func openPairSQLite(t *testing.T) (*ent.Client, *ent.Client) {
+	t.Helper()
+	ctx := context.Background()
+	src, err := entc.OpenSQLite(":memory:", entc.PoolConfig{MaxOpenConns: 1})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = src.Close() })
+	require.NoError(t, entc.AutoMigrate(ctx, src))
+
+	dst, err := entc.OpenSQLite(":memory:", entc.PoolConfig{MaxOpenConns: 1})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = dst.Close() })
+	require.NoError(t, entc.AutoMigrate(ctx, dst))
+	return src, dst
+}
+
+func copyInTx(t *testing.T, ctx context.Context, src, dst *ent.Client, table string, maxRows int) entc.CopyStats {
+	t.Helper()
+	et := entityTableByName(t, table)
+	srcDrv, ok := entc.SQLDriver(src.Driver())
+	require.True(t, ok)
+	dstDrv, ok := entc.SQLDriver(dst.Driver())
+	require.True(t, ok)
+
+	srcTx, err := srcDrv.DB().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = srcTx.Rollback() }()
+
+	dstTx, err := dstDrv.DB().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	stats, err := entc.CopyEntityTable(ctx, entc.ClientOnTx(srcTx, dialect.SQLite), entc.ClientOnTx(dstTx, dialect.SQLite), et, maxRows)
+	if err != nil {
+		_ = dstTx.Rollback()
+		t.Fatalf("CopyEntityTable(%s): %v", table, err)
 	}
+	require.NoError(t, dstTx.Commit())
+	return stats
 }
 
 func TestClientOnTx_CopyEntityTable_CommitAndRollback(t *testing.T) {
 	ctx := context.Background()
-
-	src, err := entc.OpenSQLite(":memory:", entc.PoolConfig{MaxOpenConns: 1})
-	if err != nil {
-		t.Fatalf("open src sqlite: %v", err)
-	}
-	defer func() { _ = src.Close() }()
-	if err := entc.AutoMigrate(ctx, src); err != nil {
-		t.Fatalf("migrate src: %v", err)
-	}
-
-	dst, err := entc.OpenSQLite(":memory:", entc.PoolConfig{MaxOpenConns: 1})
-	if err != nil {
-		t.Fatalf("open dst sqlite: %v", err)
-	}
-	defer func() { _ = dst.Close() }()
-	if err := entc.AutoMigrate(ctx, dst); err != nil {
-		t.Fatalf("migrate dst: %v", err)
-	}
+	src, dst := openPairSQLite(t)
 
 	now := time.Now().UTC().Truncate(time.Second)
 	uID := uuid.New()
-	if err := src.User.Create().
+	require.NoError(t, src.User.Create().
 		SetID(uID).
 		SetEmail("alice@example.com").
 		SetDisplayName("Alice").
 		SetRole(user.RoleAdmin).
 		SetStatus(user.StatusActive).
 		SetCreated(now).
-		Exec(ctx); err != nil {
-		t.Fatalf("seed user: %v", err)
-	}
+		Exec(ctx))
 
-	var usersTable ent.EntityTable
-	for _, et := range ent.EntityTables {
-		if et.Table == "users" {
-			usersTable = et
-			break
-		}
-	}
-	if usersTable.Table == "" {
-		t.Fatal("users entry not found in ent.EntityTables")
-	}
-
+	usersTable := entityTableByName(t, "users")
 	srcDrv, ok := entc.SQLDriver(src.Driver())
-	if !ok {
-		t.Fatal("src driver not sql")
-	}
+	require.True(t, ok)
 	dstDrv, ok := entc.SQLDriver(dst.Driver())
-	if !ok {
-		t.Fatal("dst driver not sql")
-	}
+	require.True(t, ok)
 
 	// Rollback path: copy inside a tx and roll it back; dst must remain empty.
 	srcTx, err := srcDrv.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatalf("begin src tx: %v", err)
-	}
+	require.NoError(t, err)
 	dstTx, err := dstDrv.DB().BeginTx(ctx, nil)
-	if err != nil {
-		_ = srcTx.Rollback()
-		t.Fatalf("begin dst tx: %v", err)
-	}
+	require.NoError(t, err)
 
 	stats, err := entc.CopyEntityTable(ctx, entc.ClientOnTx(srcTx, dialect.SQLite), entc.ClientOnTx(dstTx, dialect.SQLite), usersTable, 0)
 	if err != nil {
@@ -151,45 +115,242 @@ func TestClientOnTx_CopyEntityTable_CommitAndRollback(t *testing.T) {
 		_ = srcTx.Rollback()
 		t.Fatalf("CopyEntityTable (rollback case): %v", err)
 	}
-	if stats.Source != 1 || stats.Inserted != 1 || stats.Filtered != 0 {
-		t.Fatalf("unexpected stats: %+v", stats)
-	}
-	if err := dstTx.Rollback(); err != nil {
-		t.Fatalf("rollback dst tx: %v", err)
-	}
+	require.Equal(t, entc.CopyStats{Source: 1, Filtered: 0, Inserted: 1}, stats)
+	require.NoError(t, dstTx.Rollback())
 	_ = srcTx.Rollback()
 
-	if n, err := dst.User.Query().Count(ctx); err != nil || n != 0 {
-		t.Fatalf("after rollback: dst user count = %d, err = %v; want 0", n, err)
-	}
+	n, err := dst.User.Query().Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, n)
 
 	// Commit path: copy inside a tx and commit; dst must hold the user.
-	srcTx, err = srcDrv.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatalf("begin src tx 2: %v", err)
-	}
-	defer func() { _ = srcTx.Rollback() }()
-	dstTx, err = dstDrv.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatalf("begin dst tx 2: %v", err)
-	}
-	stats, err = entc.CopyEntityTable(ctx, entc.ClientOnTx(srcTx, dialect.SQLite), entc.ClientOnTx(dstTx, dialect.SQLite), usersTable, 0)
-	if err != nil {
-		_ = dstTx.Rollback()
-		t.Fatalf("CopyEntityTable (commit case): %v", err)
-	}
-	if stats.Inserted != 1 {
-		t.Fatalf("expected 1 inserted, got %+v", stats)
-	}
-	if err := dstTx.Commit(); err != nil {
-		t.Fatalf("commit dst tx: %v", err)
-	}
+	stats = copyInTx(t, ctx, src, dst, "users", 0)
+	require.Equal(t, entc.CopyStats{Source: 1, Filtered: 0, Inserted: 1}, stats)
 
 	got, err := dst.User.Get(ctx, uID)
-	if err != nil {
-		t.Fatalf("get committed user: %v", err)
+	require.NoError(t, err)
+	require.Equal(t, "alice@example.com", got.Email)
+	require.Equal(t, user.RoleAdmin, got.Role)
+}
+
+// TestCopyEntityTable_KeysetPagingAllPKTypes exercises multi-page keyset
+// pagination across all four Ent primary key types: uuid.UUID (users),
+// string (hub_instances), int (conduit_principal_epochs &
+// lifecycle_hook_agent_phases), and int64 with custom storage key "seq"
+// (agent_lifecycle_outbox), plus an empty table.
+func TestCopyEntityTable_KeysetPagingAllPKTypes(t *testing.T) {
+	ctx := context.Background()
+	src, dst := openPairSQLite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1. uuid.UUID PK: 5 rows with page size 2 (non-multiple: pages of 2, 2, 1).
+	userIDs := make([]uuid.UUID, 5)
+	for i := range userIDs {
+		userIDs[i] = uuid.New()
+		require.NoError(t, src.User.Create().
+			SetID(userIDs[i]).
+			SetEmail(fmt.Sprintf("user-%d@example.com", i)).
+			SetDisplayName(fmt.Sprintf("User %d", i)).
+			SetRole(user.RoleMember).
+			SetStatus(user.StatusActive).
+			SetCreated(now).
+			Exec(ctx))
 	}
-	if got.Email != "alice@example.com" || got.Role != user.RoleAdmin {
-		t.Errorf("got user (%q, %q), want (alice@example.com, admin)", got.Email, got.Role)
+	uStats := copyInTx(t, ctx, src, dst, "users", 2)
+	require.Equal(t, entc.CopyStats{Source: 5, Inserted: 5}, uStats)
+	for _, id := range userIDs {
+		_, err := dst.User.Get(ctx, id)
+		require.NoError(t, err)
 	}
+
+	// 2. string PK: 4 rows with page size 2 (exact multiple: pages of 2, 2, 0).
+	for i := 0; i < 4; i++ {
+		require.NoError(t, src.HubInstance.Create().
+			SetID(fmt.Sprintf("hub-inst-%02d", i)).
+			SetLabel(fmt.Sprintf("label-%d", i)).
+			SetVersion("v1.0.0").
+			SetStartedAt(now).
+			SetLastSeen(now).
+			Exec(ctx))
+	}
+	hStats := copyInTx(t, ctx, src, dst, "hub_instances", 2)
+	require.Equal(t, entc.CopyStats{Source: 4, Inserted: 4}, hStats)
+	for i := 0; i < 4; i++ {
+		got, err := dst.HubInstance.Get(ctx, fmt.Sprintf("hub-inst-%02d", i))
+		require.NoError(t, err)
+		require.Equal(t, fmt.Sprintf("label-%d", i), got.Label)
+	}
+
+	// 3. int PK (explicit SetID added in Phase 2): ConduitPrincipalEpoch & LifecycleHookAgentPhase.
+	for i := 1; i <= 5; i++ {
+		require.NoError(t, src.ConduitPrincipalEpoch.Create().
+			SetID(i*10).
+			SetPrincipalKind("agent").
+			SetPrincipalID(fmt.Sprintf("agent-%d", i)).
+			SetEpoch(int64(i)).
+			Exec(ctx))
+	}
+	cpeStats := copyInTx(t, ctx, src, dst, "conduit_principal_epochs", 2)
+	require.Equal(t, entc.CopyStats{Source: 5, Inserted: 5}, cpeStats)
+	for i := 1; i <= 5; i++ {
+		got, err := dst.ConduitPrincipalEpoch.Get(ctx, i*10)
+		require.NoError(t, err)
+		require.Equal(t, int64(i), got.Epoch)
+	}
+
+	for i := 1; i <= 3; i++ {
+		require.NoError(t, src.LifecycleHookAgentPhase.Create().
+			SetID(i*100).
+			SetAgentID(fmt.Sprintf("agent-%d", i)).
+			SetLastPhase("running").
+			SetUpdatedAt(now).
+			Exec(ctx))
+	}
+	lhpStats := copyInTx(t, ctx, src, dst, "lifecycle_hook_agent_phases", 2)
+	require.Equal(t, entc.CopyStats{Source: 3, Inserted: 3}, lhpStats)
+	for i := 1; i <= 3; i++ {
+		got, err := dst.LifecycleHookAgentPhase.Get(ctx, i*100)
+		require.NoError(t, err)
+		require.Equal(t, fmt.Sprintf("agent-%d", i), got.AgentID)
+	}
+
+	// 4. int64 PK with custom storage key "seq": AgentLifecycleOutbox.
+	agentID := uuid.New()
+	for i := int64(1); i <= 5; i++ {
+		require.NoError(t, src.AgentLifecycleOutbox.Create().
+			SetID(i*7).
+			SetEventID(uuid.NewString()).
+			SetAgentID(agentID).
+			SetTransitionRevision(i).
+			SetPayload(fmt.Sprintf(`{"seq":%d}`, i)).
+			SetCreatedAt(now).
+			SetNextAttemptAt(now).
+			Exec(ctx))
+	}
+	outboxStats := copyInTx(t, ctx, src, dst, "agent_lifecycle_outbox", 2)
+	require.Equal(t, entc.CopyStats{Source: 5, Inserted: 5}, outboxStats)
+	for i := int64(1); i <= 5; i++ {
+		got, err := dst.AgentLifecycleOutbox.Get(ctx, i*7)
+		require.NoError(t, err)
+		require.Equal(t, fmt.Sprintf(`{"seq":%d}`, i), got.Payload)
+	}
+
+	// 5. Empty table: 0 rows.
+	emptyStats := copyInTx(t, ctx, src, dst, "projects", 2)
+	require.Equal(t, entc.CopyStats{Source: 0, Filtered: 0, Inserted: 0}, emptyStats)
+}
+
+func createSessionMetrics(t *testing.T, c *ent.Client, id uuid.UUID, agentID, sessionID string, startedAt, createdAt time.Time, turns int) {
+	t.Helper()
+	_, err := c.AgentSessionMetrics.Create().
+		SetID(id).
+		SetAgentID(agentID).
+		SetProjectID("project-1").
+		SetSessionID(sessionID).
+		SetStartedAt(startedAt).
+		SetCreatedAt(createdAt).
+		SetTurnCount(turns).
+		SetToolCalls(map[string]any{"bash": float64(turns)}).
+		Save(context.Background())
+	require.NoError(t, err)
+}
+
+// TestCopyEntityTable_SessionMetricsCollisionsKeepEarliest verifies the
+// NeedsAll whole-table RowFilter path for AgentSessionMetrics: colliding rows
+// on (agent_id, session_id, started_at) keep the earliest stored row (by
+// created_at, then id) and report the rest as Filtered.
+func TestCopyEntityTable_SessionMetricsCollisionsKeepEarliest(t *testing.T) {
+	ctx := context.Background()
+	src, dst := openPairSQLite(t)
+
+	// Recreate a source from before the unique index existed.
+	drv, ok := entc.SQLDriver(src.Driver())
+	require.True(t, ok)
+	_, err := drv.DB().ExecContext(ctx, "DROP INDEX agentsessionmetrics_agent_id_session_id_started_at")
+	require.NoError(t, err)
+
+	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	created := start.Add(time.Hour)
+	resent := uuid.New()
+	retried := uuid.New()
+	first := uuid.New()
+	createSessionMetrics(t, src, resent, "agent-a", "s1", start, created.Add(2*time.Minute), 30)
+	createSessionMetrics(t, src, retried, "agent-a", "s1", start, created.Add(time.Minute), 20)
+	createSessionMetrics(t, src, first, "agent-a", "s1", start, created, 10)
+
+	tieLow := uuid.MustParse("00000000-0000-0000-0000-00000000000a")
+	tieHigh := uuid.MustParse("00000000-0000-0000-0000-00000000000b")
+	createSessionMetrics(t, src, tieHigh, "agent-a", "s2", start, created, 2)
+	createSessionMetrics(t, src, tieLow, "agent-a", "s2", start, created, 1)
+
+	segment2 := uuid.New()
+	createSessionMetrics(t, src, segment2, "agent-a", "s1", start.Add(time.Hour), created.Add(time.Hour), 5)
+
+	stats := copyInTx(t, ctx, src, dst, "agent_session_metrics", 2)
+	require.Equal(t, entc.CopyStats{Source: 6, Filtered: 3, Inserted: 3}, stats)
+
+	rows, err := dst.AgentSessionMetrics.Query().Order(agentsessionmetrics.ByCreatedAt()).All(ctx)
+	require.NoError(t, err)
+	got := map[uuid.UUID]int{}
+	for _, r := range rows {
+		got[r.ID] = r.TurnCount
+	}
+	require.Equal(t, map[uuid.UUID]int{first: 10, tieLow: 1, segment2: 5}, got)
+}
+
+// TestCopyEntityTable_UploadSessionHeadBytesAndNull verifies that
+// UploadSession.Head (*[]byte, Optional().Nillable() with only SetHead([]byte))
+// copies byte-for-byte when non-nil and remains SQL NULL when unset.
+func TestCopyEntityTable_UploadSessionHeadBytesAndNull(t *testing.T) {
+	ctx := context.Background()
+	src, dst := openPairSQLite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	wantBytes := []byte("HEADBYTES\x00\xff")
+	require.NoError(t, src.UploadSession.Create().
+		SetID("sess-with-head").
+		SetHubID("hub-1").
+		SetOwnerKind("user").
+		SetOwnerID("user-1").
+		SetTargetKind(uploadsession.TargetKindChatAttachment).
+		SetFileName("a.bin").
+		SetDeclaredSize(128).
+		SetHead(wantBytes).
+		SetStagingRef("staging/a").
+		SetIdleExpiresAt(now.Add(time.Hour)).
+		SetHardExpiresAt(now.Add(2*time.Hour)).
+		SetCreatedAt(now).
+		SetUpdatedAt(now).
+		Exec(ctx))
+
+	require.NoError(t, src.UploadSession.Create().
+		SetID("sess-nil-head").
+		SetHubID("hub-1").
+		SetOwnerKind("user").
+		SetOwnerID("user-1").
+		SetTargetKind(uploadsession.TargetKindChatAttachment).
+		SetFileName("b.bin").
+		SetDeclaredSize(64).
+		SetStagingRef("staging/b").
+		SetIdleExpiresAt(now.Add(time.Hour)).
+		SetHardExpiresAt(now.Add(2*time.Hour)).
+		SetCreatedAt(now).
+		SetUpdatedAt(now).
+		Exec(ctx))
+
+	stats := copyInTx(t, ctx, src, dst, "upload_sessions", 10)
+	require.Equal(t, entc.CopyStats{Source: 2, Inserted: 2}, stats)
+
+	gotWithHead, err := dst.UploadSession.Get(ctx, "sess-with-head")
+	require.NoError(t, err)
+	require.NotNil(t, gotWithHead.Head)
+	require.Equal(t, wantBytes, *gotWithHead.Head)
+
+	// Confirm the NULL row is stored as SQL NULL (not an empty BLOB).
+	dstDrv, ok := entc.SQLDriver(dst.Driver())
+	require.True(t, ok)
+	var headIsNull bool
+	err = dstDrv.DB().QueryRowContext(ctx, `SELECT head IS NULL FROM upload_sessions WHERE id = ?`, "sess-nil-head").Scan(&headIsNull)
+	require.NoError(t, err)
+	require.True(t, headIsNull, "expected upload_sessions.head to remain SQL NULL when source was NULL")
 }

@@ -152,7 +152,6 @@ func Run(ctx context.Context, src, dst *ent.Client, opts Options) (*Report, erro
 	}
 	var copied []copiedEntry
 	var copiedTables []string
-	unmigratedCount := 0
 
 	for _, tp := range plan.Tables {
 		if tp.ExcludedReason != "" {
@@ -165,26 +164,13 @@ func Run(ctx context.Context, src, dst *ent.Client, opts Options) (*Report, erro
 			continue
 		}
 
-		// Phase 3 enables all RawCopy tables (all webchat_*, artifact*,
-		// ledgers, and M2M join tables). EntCopy tables outside phase1Tables
-		// remain gated until Phase 2 lands.
-		if tp.Strategy == StrategyEntCopy && !phase1Tables[tp.Name] {
-			report.Tables = append(report.Tables, TableReport{
-				Table:    tp.Name,
-				Strategy: tp.Strategy,
-				Status:   StatusNotYetMigrated,
-			})
-			unmigratedCount++
-			continue
-		}
-
 		var tr TableReport
 		tr.Table = tp.Name
 		tr.Strategy = tp.Strategy
 
 		switch tp.Strategy {
 		case StrategyEntCopy:
-			stats, err := copyEntTable(ctx, srcEntTx, dstEntTx, tp, opts.BatchSize)
+			stats, err := copyEntTable(ctx, srcEntTx, dstEntTx, tp, opts.BatchSize, logf)
 			if err != nil {
 				return report, RedactError(fmt.Errorf("copying ent table %s: %w", tp.Name, err))
 			}
@@ -257,10 +243,6 @@ func Run(ctx context.Context, src, dst *ent.Client, opts Options) (*Report, erro
 	}
 	if len(mismatches) > 0 {
 		return report, fmt.Errorf("row count verification failed: %s", strings.Join(mismatches, "; "))
-	}
-
-	if unmigratedCount > 0 && !opts.AllowPhase1Slice {
-		return report, fmt.Errorf("%w (%d tables not yet migrated; target rolled back)", ErrPhase1Incomplete, unmigratedCount)
 	}
 
 	if err := dstTx.Commit(); err != nil {

@@ -1352,11 +1352,11 @@ func init() {
 	conduitprincipalepochFields := schema.ConduitPrincipalEpoch{}.Fields()
 	_ = conduitprincipalepochFields
 	// conduitprincipalepochDescPrincipalKind is the schema descriptor for principal_kind field.
-	conduitprincipalepochDescPrincipalKind := conduitprincipalepochFields[0].Descriptor()
+	conduitprincipalepochDescPrincipalKind := conduitprincipalepochFields[1].Descriptor()
 	// conduitprincipalepoch.PrincipalKindValidator is a validator for the "principal_kind" field. It is called by the builders before save.
 	conduitprincipalepoch.PrincipalKindValidator = conduitprincipalepochDescPrincipalKind.Validators[0].(func(string) error)
 	// conduitprincipalepochDescPrincipalID is the schema descriptor for principal_id field.
-	conduitprincipalepochDescPrincipalID := conduitprincipalepochFields[1].Descriptor()
+	conduitprincipalepochDescPrincipalID := conduitprincipalepochFields[2].Descriptor()
 	// conduitprincipalepoch.PrincipalIDValidator is a validator for the "principal_id" field. It is called by the builders before save.
 	conduitprincipalepoch.PrincipalIDValidator = conduitprincipalepochDescPrincipalID.Validators[0].(func(string) error)
 	conduitsessionFields := schema.ConduitSession{}.Fields()
@@ -2421,15 +2421,15 @@ func init() {
 	lifecyclehookagentphaseFields := schema.LifecycleHookAgentPhase{}.Fields()
 	_ = lifecyclehookagentphaseFields
 	// lifecyclehookagentphaseDescAgentID is the schema descriptor for agent_id field.
-	lifecyclehookagentphaseDescAgentID := lifecyclehookagentphaseFields[0].Descriptor()
+	lifecyclehookagentphaseDescAgentID := lifecyclehookagentphaseFields[1].Descriptor()
 	// lifecyclehookagentphase.AgentIDValidator is a validator for the "agent_id" field. It is called by the builders before save.
 	lifecyclehookagentphase.AgentIDValidator = lifecyclehookagentphaseDescAgentID.Validators[0].(func(string) error)
 	// lifecyclehookagentphaseDescLastPhase is the schema descriptor for last_phase field.
-	lifecyclehookagentphaseDescLastPhase := lifecyclehookagentphaseFields[1].Descriptor()
+	lifecyclehookagentphaseDescLastPhase := lifecyclehookagentphaseFields[2].Descriptor()
 	// lifecyclehookagentphase.LastPhaseValidator is a validator for the "last_phase" field. It is called by the builders before save.
 	lifecyclehookagentphase.LastPhaseValidator = lifecyclehookagentphaseDescLastPhase.Validators[0].(func(string) error)
 	// lifecyclehookagentphaseDescUpdatedAt is the schema descriptor for updated_at field.
-	lifecyclehookagentphaseDescUpdatedAt := lifecyclehookagentphaseFields[2].Descriptor()
+	lifecyclehookagentphaseDescUpdatedAt := lifecyclehookagentphaseFields[3].Descriptor()
 	// lifecyclehookagentphase.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	lifecyclehookagentphase.DefaultUpdatedAt = lifecyclehookagentphaseDescUpdatedAt.Default.(func() time.Time)
 	// lifecyclehookagentphase.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
