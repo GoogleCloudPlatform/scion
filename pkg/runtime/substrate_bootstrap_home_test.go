@@ -84,7 +84,26 @@ func TestHomeBootstrapFiles_SkipsSymlinkFifoSocketAndCountsThem(t *testing.T) {
 	if goruntime.GOOS != "linux" {
 		t.Skip("fifo/unix-socket fixtures require Linux (syscall.Mkfifo, AF_UNIX bind)")
 	}
-	home := t.TempDir()
+	// Use a short temp dir so sockPath stays under Linux's 108-byte sun_path
+	// limit (107 bytes + NUL); t.TempDir() embeds the long test name.
+	home, err := os.MkdirTemp("", "s")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	sockPath := filepath.Join(home, "a.sock")
+	if len(sockPath) >= 108 {
+		if shortHome, err := os.MkdirTemp("/tmp", "s"); err == nil && len(filepath.Join(shortHome, "a.sock")) < 108 {
+			t.Cleanup(func() { _ = os.RemoveAll(shortHome) })
+			home = shortHome
+			sockPath = filepath.Join(home, "a.sock")
+		} else {
+			if shortHome != "" {
+				_ = os.RemoveAll(shortHome)
+			}
+			t.Skipf("unix socket path %q (%d bytes) exceeds 107-byte sun_path limit", sockPath, len(sockPath))
+		}
+	}
 
 	// A regular file, which must be shipped.
 	regularPath := filepath.Join(home, "regular.txt")
@@ -105,7 +124,6 @@ func TestHomeBootstrapFiles_SkipsSymlinkFifoSocketAndCountsThem(t *testing.T) {
 	}
 
 	// A unix domain socket — must be skipped.
-	sockPath := filepath.Join(home, "a.sock")
 	if err := syscall.Bind(mustSocketFD(t), &syscall.SockaddrUnix{Name: sockPath}); err != nil {
 		t.Fatalf("bind unix socket: %v", err)
 	}

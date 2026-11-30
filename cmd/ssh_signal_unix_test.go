@@ -31,26 +31,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func lookPathOrSkip(t *testing.T, name string) string {
+	t.Helper()
+	p, err := exec.LookPath(name)
+	if err != nil {
+		t.Skipf("needs %s on PATH: %v", name, err)
+	}
+	return p
+}
+
 // installWaitingSSHClient installs a fake ssh as the only program on PATH.
-// It writes its pid to the returned file and then waits 30s in /bin/sleep,
+// It writes its pid to the returned file and then waits 30s in sleep,
 // which keeps the pid. With ignoreSignals it ignores SIGHUP and SIGTERM,
 // so only a kill ends it.
 func installWaitingSSHClient(t *testing.T, ignoreSignals bool) string {
 	t.Helper()
-	for _, p := range []string{"/bin/sh", "/bin/sleep"} {
-		if _, err := os.Stat(p); err != nil {
-			t.Skipf("needs %s", p)
-		}
-	}
+	shBin := lookPathOrSkip(t, "sh")
+	sleepBin := lookPathOrSkip(t, "sleep")
 	bin := t.TempDir()
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	script := "#!/bin/sh\n"
+	script := "#!" + shBin + "\n"
 	if ignoreSignals {
 		script += "trap '' HUP TERM\n"
 	}
 	// Only shell builtins and absolute paths: PATH holds the fake alone.
 	script += "echo $$ > '" + pidFile + "'\n" +
-		"exec /bin/sleep 30\n"
+		"exec '" + sleepBin + "' 30\n"
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755))
 	t.Setenv("PATH", bin)
 	return pidFile
@@ -178,12 +184,19 @@ func TestSSH_InterruptLeftToSSH(t *testing.T) {
 // processGone reports whether pid has exited: it no longer exists, or it
 // is a zombie its new parent has not reaped yet.
 func processGone(pid int) bool {
+	return processGoneWithProcRoot(pid, "/proc")
+}
+
+func processGoneWithProcRoot(pid int, procRoot string) bool {
 	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 		return true
 	}
-	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	stat, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
 	if err != nil {
-		return errors.Is(err, os.ErrNotExist)
+		// On systems without /proc (e.g., macOS), ReadFile returns ErrNotExist
+		// even for a live pid. Never treat an unreadable /proc entry as gone;
+		// rely on syscall.Kill(pid, 0) == ESRCH once the process exits.
+		return false
 	}
 	// The state follows the parenthesised command name.
 	if i := strings.LastIndexByte(string(stat), ')'); i >= 0 && i+2 < len(stat) {
@@ -192,20 +205,31 @@ func processGone(pid int) bool {
 	return false
 }
 
+func TestProcessGone_WithoutProcDoesNotReportLivePIDAsGone(t *testing.T) {
+	missingProc := filepath.Join(t.TempDir(), "no-proc")
+	assert.False(t, processGoneWithProcRoot(os.Getpid(), missingProc),
+		"live pid must not be reported as gone when /proc is absent")
+
+	// When /proc/<pid>/stat exists, zombie state ('Z') is reported as gone
+	// while running/sleeping states are not.
+	fakeProc := t.TempDir()
+	pidDir := filepath.Join(fakeProc, strconv.Itoa(os.Getpid()))
+	require.NoError(t, os.MkdirAll(pidDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pidDir, "stat"), []byte("1 (sleep) S 0 0\n"), 0o644))
+	assert.False(t, processGoneWithProcRoot(os.Getpid(), fakeProc), "sleeping process in /proc must not be gone")
+
+	require.NoError(t, os.WriteFile(filepath.Join(pidDir, "stat"), []byte("1 (sleep) Z 0 0\n"), 0o644))
+	assert.True(t, processGoneWithProcRoot(os.Getpid(), fakeProc), "zombie process in /proc must be reported as gone")
+}
+
 // With the system ssh client, a termination request to scion ssh also ends
 // the ProxyCommand ssh started. The fake ProxyCommand stands in for scion
 // tunnel --stdio, which ends when its stdin closes; it reads its stdin to
 // EOF and records its pid.
 func TestSSH_ParentSignalEndsProxyCommand(t *testing.T) {
-	sshBin, err := exec.LookPath("ssh")
-	if err != nil {
-		t.Skip("no ssh client")
-	}
-	for _, p := range []string{"/bin/sh", "/bin/cat"} {
-		if _, err := os.Stat(p); err != nil {
-			t.Skipf("needs %s", p)
-		}
-	}
+	sshBin := lookPathOrSkip(t, "ssh")
+	shBin := lookPathOrSkip(t, "sh")
+	catBin := lookPathOrSkip(t, "cat")
 	old := sshSignalGrace
 	sshSignalGrace = time.Minute
 	t.Cleanup(func() { sshSignalGrace = old })
@@ -213,7 +237,7 @@ func TestSSH_ParentSignalEndsProxyCommand(t *testing.T) {
 	proxy := filepath.Join(t.TempDir(), "scion")
 	// fd 3 keeps the original stdout open, so ssh sees no end of the
 	// connection while cat discards what it reads.
-	script := "#!/bin/sh\necho $$ > '" + pidFile + "'\nexec /bin/cat 3>&1 > /dev/null\n"
+	script := "#!" + shBin + "\necho $$ > '" + pidFile + "'\nexec '" + catBin + "' 3>&1 > /dev/null\n"
 	require.NoError(t, os.WriteFile(proxy, []byte(script), 0o755))
 	t.Setenv("PATH", filepath.Dir(sshBin))
 	codes := startSSHForSignalExe(t, pidFile, proxy)

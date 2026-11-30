@@ -658,6 +658,11 @@ func TestRootLevelStaticFile_ListMatchesPublicDir(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
+		// web/public/shoelace/ is git-ignored build output created by npm
+		// install (copy:shoelace-icons) and is not a root-level static file.
+		if e.IsDir() && e.Name() == "shoelace" {
+			continue
+		}
 		require.False(t, e.IsDir(), "web/public/%s: rootStaticFiles lists root-level files only", e.Name())
 		want["/"+e.Name()] = true
 	}
