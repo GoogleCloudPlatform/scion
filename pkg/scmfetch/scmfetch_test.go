@@ -425,4 +425,135 @@ func TestExtractTarGz_TopDirContainsAndSizeCheck(t *testing.T) {
 			t.Fatalf("err = %v, want KindUpstream", err)
 		}
 	})
+
+	t.Run("multiple top-level directories fail with KindUpstream", func(t *testing.T) {
+		var buf bytes.Buffer
+		gzw := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gzw)
+		_ = tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg,
+			Name:     "ws-repo-" + shaPrefix + "/sub/a.txt",
+			Mode:     0o644,
+			Size:     int64(len(content)),
+		})
+		_, _ = tw.Write(content)
+		_ = tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg,
+			Name:     "ws-repo-" + shaPrefix + "-second/sub/b.txt",
+			Mode:     0o644,
+			Size:     int64(len(content)),
+		})
+		_, _ = tw.Write(content)
+		_ = tw.Close()
+		_ = gzw.Close()
+
+		root, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+
+		_, err = scmfetch.ExtractTarGz(bytes.NewReader(buf.Bytes()), root, scmfetch.TarExtractOptions{
+			Provider:              scm.Bitbucket,
+			Repo:                  "ws/repo",
+			SubPath:               "sub",
+			RequireTopDirContains: shaPrefix,
+			Limits:                scmfetch.ImportHostedLimits(),
+		})
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
+			t.Fatalf("err = %v, want KindUpstream", err)
+		}
+	})
+}
+
+func TestShouldUseRawAndWriteRawFiles(t *testing.T) {
+	t.Run("ShouldUseRaw thresholds and overflow guard", func(t *testing.T) {
+		tree := &scmfetch.Tree{
+			Files: []scmfetch.File{
+				{Path: "a.txt", Size: 10},
+				{Path: "b.txt", Size: 20},
+			},
+		}
+		if !scmfetch.ShouldUseRaw(tree, scmfetch.Limits{}, 0, 0) {
+			t.Errorf("expected small tree to use raw")
+		}
+		if scmfetch.ShouldUseRaw(tree, scmfetch.Limits{RawMaxFiles: 1}, 0, 0) {
+			t.Errorf("expected >RawMaxFiles to return false")
+		}
+		if scmfetch.ShouldUseRaw(tree, scmfetch.Limits{RawMaxBytes: 25}, 0, 0) {
+			t.Errorf("expected >RawMaxBytes to return false")
+		}
+		if scmfetch.ShouldUseRaw(tree, scmfetch.Limits{RawMaxFiles: -1}, 0, 0) {
+			t.Errorf("expected negative RawMaxFiles to disable raw")
+		}
+		if scmfetch.ShouldUseRaw(&scmfetch.Tree{Files: []scmfetch.File{{Path: "a.txt", Size: -1}}}, scmfetch.Limits{}, 0, 0) {
+			t.Errorf("expected unknown size (-1) to return false")
+		}
+	})
+
+	t.Run("WriteRawFiles writes files and cleans up on error or collision", func(t *testing.T) {
+		root, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+		if err := root.WriteFile("keep.txt", []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Duplicate path collision leaves dst clean (except pre-existing keep.txt).
+		dupTree := &scmfetch.Tree{
+			Files: []scmfetch.File{
+				{Path: "sub/a.txt", Mode: 0o644, Size: 3},
+				{Path: "sub/a.txt", Mode: 0o644, Size: 3},
+			},
+		}
+		_, err = scmfetch.WriteRawFiles(context.Background(), dupTree, root, scmfetch.RawWriteOptions{
+			Provider: scm.Bitbucket,
+			Repo:     "ws/repo",
+			Limits:   scmfetch.ImportHostedLimits(),
+			Fetch: func(ctx context.Context, f scmfetch.File, w io.Writer) error {
+				_, err := w.Write([]byte("abc"))
+				return err
+			},
+		})
+		var se *scmfetch.Error
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindUnsupportedContent {
+			t.Fatalf("dup path err = %v, want KindUnsupportedContent", err)
+		}
+		if _, err := root.Stat("sub"); !os.IsNotExist(err) {
+			t.Errorf("sub dir should have been cleaned up on error")
+		}
+		if _, err := root.Stat("keep.txt"); err != nil {
+			t.Errorf("pre-existing keep.txt must be preserved: %v", err)
+		}
+
+		// Fetch error cleans up newly written files.
+		errTree := &scmfetch.Tree{
+			Files: []scmfetch.File{
+				{Path: "dir/ok.txt", Mode: 0o644, Size: 2},
+				{Path: "dir/bad.txt", Mode: 0o644, Size: 2},
+			},
+		}
+		_, err = scmfetch.WriteRawFiles(context.Background(), errTree, root, scmfetch.RawWriteOptions{
+			Provider:    scm.Bitbucket,
+			Repo:        "ws/repo",
+			Limits:      scmfetch.ImportHostedLimits(),
+			Concurrency: 1,
+			Fetch: func(ctx context.Context, f scmfetch.File, w io.Writer) error {
+				if f.Path == "dir/bad.txt" {
+					return &scmfetch.Error{Kind: scmfetch.KindUpstream, Provider: scm.Bitbucket, Hint: "size mismatch"}
+				}
+				_, err := w.Write([]byte("ok"))
+				return err
+			},
+		})
+		if !errors.As(err, &se) || se.Kind != scmfetch.KindUpstream {
+			t.Fatalf("fetch err = %v, want KindUpstream", err)
+		}
+		if _, err := root.Stat("dir"); !os.IsNotExist(err) {
+			t.Errorf("dir should have been cleaned up on fetch error")
+		}
+	})
 }
