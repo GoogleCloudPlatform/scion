@@ -128,15 +128,15 @@ func devTokenOnlyEnv(t *testing.T) {
 func TestSelectHubCredential_DevTokenOnlyForLoopback(t *testing.T) {
 	devTokenOnlyEnv(t)
 	for _, ep := range []string{"https://hub.example.com", "http://127.0.0.2:8080", "http://10.0.0.5:8080"} {
-		opt, kind := selectHubCredential(ep)
-		if opt != nil || kind != CredentialKindNone {
-			t.Errorf("selectHubCredential(%q) = %v, %q; want no credential", ep, opt != nil, kind)
+		sel := SelectHubCredential(ep)
+		if sel.Option != nil || sel.Kind != CredentialKindNone {
+			t.Errorf("SelectHubCredential(%q) = %v, %q; want no credential", ep, sel.Option != nil, sel.Kind)
 		}
 	}
 	for _, ep := range []string{"http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"} {
-		opt, kind := selectHubCredential(ep)
-		if opt == nil || kind != CredentialKindDevAuto {
-			t.Errorf("selectHubCredential(%q) = %v, %q; want the dev token", ep, opt != nil, kind)
+		sel := SelectHubCredential(ep)
+		if sel.Option == nil || sel.Kind != CredentialKindDevAuto {
+			t.Errorf("SelectHubCredential(%q) = %v, %q; want the dev token", ep, sel.Option != nil, sel.Kind)
 		}
 	}
 }

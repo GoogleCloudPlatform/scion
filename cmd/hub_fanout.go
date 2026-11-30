@@ -16,7 +16,6 @@ package cmd
 
 import (
 	"errors"
-	"os"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
@@ -88,20 +87,20 @@ var fanOutADCSource = adcsource.New
 // fanOutTransport returns the transport auth for the hub at endpoint in a
 // fan-out: only that hub's own hub list entry (its audience and mode),
 // never the environment's transport token, which belongs to the effective
-// hub. It returns a nil source when the
-// entry sets no audience.
+// hub. It returns a nil source when the entry sets no audience. Like
+// FromSettingsPreferADC, it resolves via ADC (idtoken.NewTokenSource, which
+// falls back to GCE metadata only when no ADC file is configured) and returns
+// an annotated error instead of silently falling back to the GCE node SA when
+// ADC is present but unsupported (such as authorized_user).
 func fanOutTransport(endpoint string) (transportauth.TokenSource, transportauth.HeaderMode, error) {
-	t := hubEntryTransport(endpoint)
+	t := hubTransportSettings(endpoint)
 	if t == nil || t.Audience == "" {
 		return nil, transportauth.HeaderAuthorization, nil
 	}
 	mode := transportauth.ModeFromString(t.Mode)
-	if transportauth.IsOnGCEFunc() && !transportauth.IsMetadataRedirected(os.Getenv(transportauth.EnvMetadataMode)) {
-		return transportauth.NewMetadataSource(t.Audience), mode, nil
-	}
 	src, err := fanOutADCSource(t.Audience)
 	if err != nil {
-		return nil, transportauth.HeaderAuthorization, err
+		return nil, transportauth.HeaderAuthorization, transportauth.WrapADCError(err)
 	}
 	return src, mode, nil
 }

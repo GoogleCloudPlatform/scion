@@ -557,8 +557,9 @@ func attachErrorWithUATHint(err error, token string) error {
 }
 
 // resolveAttachTransport resolves transport auth for the attach WebSocket path.
-// It checks env vars first, then the hub list entry of the hub in use.
+// It checks env vars first, then the hub list entry of the hub in use
+// (preferring ADC over GCE metadata on user CLI paths).
 // Returns (nil, _, nil) when transport auth is not configured.
 func resolveAttachTransport() (transportauth.TokenSource, transportauth.HeaderMode, error) {
-	return transportauth.FromSettings(hubTransportSettings(invocationHubEndpoint()), adcsource.New)
+	return transportauth.FromSettingsPreferADC(hubTransportSettings(invocationHubEndpoint()), adcsource.New)
 }

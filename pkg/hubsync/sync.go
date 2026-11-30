@@ -1967,11 +1967,73 @@ func ReadAgentTokenFile() string {
 	return token
 }
 
+// AuthSource constants identify the exact credential source selected by
+// SelectHubCredential (never the credential itself). They match the
+// hub.auth.source values reported by "scion doctor".
+const (
+	AuthSourceStoredLogin    = "stored_login"
+	AuthSourceAgentTokenFile = "agent_token_file"
+	AuthSourceEnvAuthToken   = "env_auth_token"
+	AuthSourceEnvHubToken    = "env_hub_token"
+	AuthSourceDev            = "dev"
+)
+
+// CredentialSelection describes the Hub credential selected by
+// SelectHubCredential for an endpoint.
+type CredentialSelection struct {
+	// Option attaches the selected Hub credential to a hubclient, or nil
+	// when no Hub credential is configured for the endpoint.
+	Option hubclient.Option
+	// Kind is the coarse credential kind recorded on HubContext.CredentialKind.
+	Kind CredentialKind
+	// Source names the exact source of the credential that will actually be
+	// sent (one of the AuthSource* constants), or "" when no Hub credential
+	// will be sent (including loopback endpoints where no dev token exists).
+	Source string
+}
+
 // createHubClient creates a new Hub client with proper authentication, and
 // reports which credential it selected (ptone/scion#2146) so a caller like
 // the CLI's --all guard can key on the credential actually in
 // use rather than inferring it from CLI mode. Recording the kind is purely
 // observational — it never changes auth priority or behavior.
+//
+// Auth priority is implemented once in SelectHubCredential and shared with
+// cmd/hub.go's hubClientAndAuthSourceForEndpoint (ptone/scion#2213).
+// Effective-hub transport auth (environment or hubs.<name>.transport in
+// context.yaml) is applied via ResolveHubTransport (ptone/scion#9808).
+func createHubClient(settings *config.Settings, endpoint string) (hubclient.Client, CredentialKind, error) {
+	sel := SelectHubCredential(endpoint)
+	// The broker-injected agent token to the broker-injected endpoint is
+	// the only exception to the transport rule (NewInjectedAgentHubClient).
+	if sel.Kind == CredentialKindAgentToken {
+		if client, ok := NewInjectedAgentHubClient(endpoint, 30*time.Second); ok {
+			return client, sel.Kind, nil
+		}
+	}
+	// Apply the transport rule before resolving any transport-layer credential
+	// (which may initialize ADC or hit the metadata server).
+	if err := CheckUserHubTransport(endpoint); err != nil {
+		return nil, sel.Kind, err
+	}
+	opts := []hubclient.Option{hubclient.WithTimeout(30 * time.Second)}
+	if sel.Option != nil {
+		opts = append(opts, sel.Option)
+	}
+	transportSrc, transportMode, err := ResolveHubTransport(settings, endpoint)
+	if err != nil {
+		return nil, sel.Kind, err
+	}
+	if transportSrc != nil {
+		opts = append(opts, hubclient.WithTransportAuth(transportSrc, transportMode))
+	}
+	client, err := NewUserHubClient(endpoint, opts...)
+	return client, sel.Kind, err
+}
+
+// SelectHubCredential picks the authentication option used for endpoint in
+// the canonical CLI priority order and reports both its coarse CredentialKind
+// and exact AuthSource. It makes no network calls.
 //
 // Note: hub.token and hub.apiKey are deprecated and no longer used for auth.
 // Auth priority: OAuth credentials > scion-token file > SCION_AUTH_TOKEN env > SCION_HUB_TOKEN env >
@@ -1984,65 +2046,63 @@ func ReadAgentTokenFile() string {
 // message to a user) require the real per-agent identity that only that token carries —
 // dev auth resolves to a superuser/dev identity, not any specific agent, so it 401s on
 // self-only endpoints.
-//
-// This is the Hub client builder used by EnsureHubReady and
-// resolveHubProjectRef — i.e. everything that goes through
-// requireHub (cmd/common.go), including `scion list`. It
-// duplicates cmd/hub.go's getHubClient, which implements the identical
-// priority order independently for commands that call it directly instead
-// (`broker`, `clean`, `notifications`, `project`, `doctor`, template sync,
-// etc.) and does not report CredentialKind. That duplication is out of scope
-// for this change — tracked as https://github.com/ptone/scion/issues/2213.
-func createHubClient(settings *config.Settings, endpoint string) (hubclient.Client, CredentialKind, error) {
-	authOpt, kind := selectHubCredential(endpoint)
-	// The broker-injected agent token to the broker-injected endpoint is
-	// the only exception to the transport rule (NewInjectedAgentHubClient).
-	if kind == CredentialKindAgentToken {
-		if client, ok := NewInjectedAgentHubClient(endpoint, 30*time.Second); ok {
-			return client, kind, nil
-		}
-	}
-	opts := []hubclient.Option{hubclient.WithTimeout(30 * time.Second)}
-	if authOpt != nil {
-		opts = append(opts, authOpt)
-	}
-	client, err := NewUserHubClient(endpoint, opts...)
-	return client, kind, err
-}
-
-// selectHubCredential picks the authentication option createHubClient uses
-// for endpoint, in the priority order documented on createHubClient, and
-// reports which kind of credential it is. It makes no network calls. The
-// option is nil when no credential is sent (CredentialKindNone).
-func selectHubCredential(endpoint string) (hubclient.Option, CredentialKind) {
+func SelectHubCredential(endpoint string) CredentialSelection {
 	// 1. Check for OAuth credentials from scion hub auth login
 	if accessToken := credentials.GetAccessToken(endpoint); accessToken != "" {
-		return hubclient.WithBearerToken(accessToken), CredentialKindOAuth
+		return CredentialSelection{
+			Option: hubclient.WithBearerToken(accessToken),
+			Kind:   CredentialKindOAuth,
+			Source: AuthSourceStoredLogin,
+		}
 	}
 
 	// 2. Check for agent token from canonical token file, then bootstrap env var
 	if token := ReadAgentTokenFile(); token != "" {
 		if !apiclient.IsDevToken(token) && IsLocalhostEndpoint(endpoint) && !config.IsHubManagedAgent() {
 			if devToken := apiclient.ResolveDevToken(); devToken != "" {
-				return hubclient.WithBearerToken(devToken), CredentialKindDevAuto
+				return CredentialSelection{
+					Option: hubclient.WithBearerToken(devToken),
+					Kind:   CredentialKindDevAuto,
+					Source: AuthSourceDev,
+				}
 			}
 		}
-		return hubclient.WithAgentToken(token), CredentialKindAgentToken
+		return CredentialSelection{
+			Option: hubclient.WithAgentToken(token),
+			Kind:   CredentialKindAgentToken,
+			Source: AuthSourceAgentTokenFile,
+		}
 	} else if token := os.Getenv("SCION_AUTH_TOKEN"); token != "" {
-		return hubclient.WithAgentToken(token), CredentialKindAgentToken
+		return CredentialSelection{
+			Option: hubclient.WithAgentToken(token),
+			Kind:   CredentialKindAgentToken,
+			Source: AuthSourceEnvAuthToken,
+		}
 	}
 
 	// 3. Check for hub-mode token (running inside a container)
 	if token := os.Getenv("SCION_HUB_TOKEN"); token != "" {
-		return hubclient.WithBearerToken(token), CredentialKindHubToken
+		return CredentialSelection{
+			Option: hubclient.WithBearerToken(token),
+			Kind:   CredentialKindHubToken,
+			Source: AuthSourceEnvHubToken,
+		}
 	}
 
 	// 4. Fallback to auto dev auth, for a loopback hub only: a dev token
 	// is valid only on the local workstation server that wrote it.
 	if !IsLocalhostEndpoint(endpoint) {
-		return nil, CredentialKindNone
+		return CredentialSelection{Kind: CredentialKindNone}
 	}
-	return hubclient.WithAutoDevAuth(), CredentialKindDevAuto
+	source := ""
+	if apiclient.ResolveDevToken() != "" {
+		source = AuthSourceDev
+	}
+	return CredentialSelection{
+		Option: hubclient.WithAutoDevAuth(),
+		Kind:   CredentialKindDevAuto,
+		Source: source,
+	}
 }
 
 // LinkedProjectLabels returns the labels a CLI registration of a local
@@ -2073,7 +2133,7 @@ func IsLocalWorkstationEndpoint(endpoint string) bool {
 	if !IsLocalhostEndpoint(endpoint) {
 		return false
 	}
-	if _, kind := selectHubCredential(endpoint); kind != CredentialKindDevAuto {
+	if sel := SelectHubCredential(endpoint); sel.Kind != CredentialKindDevAuto {
 		return false
 	}
 	return apiclient.ResolveDevToken() != ""

@@ -25,7 +25,49 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
+	"github.com/GoogleCloudPlatform/scion/pkg/transportauth/adcsource"
 )
+
+// HubTransportADCSource builds a transport token source from Application
+// Default Credentials for user CLI hub clients. Tests may override it.
+var HubTransportADCSource transportauth.ADCSourceConstructor = adcsource.New
+
+// HubTransportSettings returns the transport-layer auth settings (IAP,
+// Cloud Run invoker) for reaching the hub at endpoint from its entry in
+// ~/.scion/context.yaml, or nil. Agents never read the hub list.
+func HubTransportSettings(settings *config.Settings, endpoint string) *transportauth.TransportSettings {
+	if endpoint == "" || isAgentContextDisabled(settings) {
+		return nil
+	}
+	c, err := config.LoadCLIContext()
+	if err != nil {
+		return nil
+	}
+	_, h := c.HubByEndpoint(endpoint)
+	if h == nil || h.Transport == nil || (h.Transport.Mode == "" && h.Transport.Audience == "") {
+		return nil
+	}
+	return &transportauth.TransportSettings{Mode: h.Transport.Mode, Audience: h.Transport.Audience}
+}
+
+func isAgentContextDisabled(settings *config.Settings) bool {
+	if os.Getenv("SCION_CLI_MODE") == "agent" || os.Getenv("SCION_HOST_UID") != "" || config.IsHubManagedAgent() {
+		return true
+	}
+	if os.Getenv("SCION_CLI_MODE") == "" && settings != nil && settings.CLI != nil && settings.CLI.Mode == "agent" {
+		return true
+	}
+	return false
+}
+
+// ResolveHubTransport resolves transport-layer auth (IAP, Cloud Run invoker)
+// for reaching endpoint on effective-hub user CLI paths. Environment
+// variables (SCION_TRANSPORT_*) take precedence; otherwise the hub's
+// hubs.<name>.transport entry in ~/.scion/context.yaml is used, preferring
+// ADC over GCE metadata (transportauth.FromSettingsPreferADC).
+func ResolveHubTransport(settings *config.Settings, endpoint string) (transportauth.TokenSource, transportauth.HeaderMode, error) {
+	return transportauth.FromSettingsPreferADC(HubTransportSettings(settings, endpoint), HubTransportADCSource)
+}
 
 // CheckUserHubTransport applies the hub transport rule
 // (config.CheckHubTransport) to a hub URL the CLI sends a credential to, or

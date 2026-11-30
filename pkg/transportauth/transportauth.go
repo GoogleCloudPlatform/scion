@@ -300,6 +300,75 @@ func FromSettings(settings *TransportSettings, adcNew ADCSourceConstructor) (Tok
 	return nil, HeaderAuthorization, nil
 }
 
+// WrapADCError annotates an ADC idtoken error with actionable remediation
+// guidance. When ADC holds a human authorized_user credential (from plain
+// 'gcloud auth application-default login'), google.golang.org/api/idtoken
+// rejects it because OIDC ID tokens with a custom audience require a
+// service account, impersonated service account, or external account.
+func WrapADCError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(err.Error(), "authorized_user") {
+		return fmt.Errorf("%w: Google OIDC ID tokens do not support authorized_user ADC; run 'gcloud auth application-default login --impersonate-service-account=<sa>', provide a service account key via GOOGLE_APPLICATION_CREDENTIALS, or set SCION_TRANSPORT_TOKEN_FILE", err)
+	}
+	return fmt.Errorf("%w (configure ADC via 'gcloud auth application-default login --impersonate-service-account=<sa>' or a service account key, or set SCION_TRANSPORT_TOKEN_FILE)", err)
+}
+
+// FromSettingsPreferADC resolves a TokenSource for user CLI paths where
+// configured Application Default Credentials should take precedence over a
+// GCE VM or broker node's ambient metadata service account.
+//
+// Resolution order:
+//  1. Environment variables (FromEnv: injected transport token file/env,
+//     GCE metadata when SCION_TRANSPORT_AUDIENCE or SCION_HUB_OIDC_AUDIENCE is
+//     set, or proxy-mode default transport token file) — always wins.
+//  2. Settings audience + adcNew → ADCSource (via google.golang.org/api/idtoken,
+//     which supports service_account, impersonated_service_account, and
+//     external_account ADC, and falls back to the GCE metadata server on GCE
+//     only when no ADC file is configured).
+//  3. If adcNew fails (for example, an authorized_user ADC file from plain
+//     'gcloud auth application-default login') → return the error with
+//     remediation guidance; never silently fall back to the GCE metadata SA.
+//  4. Otherwise → nil.
+func FromSettingsPreferADC(settings *TransportSettings, adcNew ADCSourceConstructor) (TokenSource, HeaderMode, error) {
+	// Env vars always take precedence.
+	src, err := FromEnv()
+	if err != nil {
+		return nil, HeaderAuthorization, err
+	}
+	if src != nil {
+		return src, ModeFromEnv(), nil
+	}
+
+	// Check settings when env vars produced nothing.
+	if settings == nil || settings.Audience == "" {
+		return nil, HeaderAuthorization, nil
+	}
+
+	// Env-var mode takes precedence over settings mode.
+	mode := ModeFromEnv()
+	if envMode := os.Getenv(EnvTransportMode); envMode == "" && settings.Mode != "" {
+		mode = ModeFromString(settings.Mode)
+	}
+
+	// Resolve via ADC (idtoken.NewTokenSource). Supported ADC files
+	// (service_account, impersonated_service_account, external_account) win
+	// over GCE metadata; on GCE with no ADC file, idtoken itself falls back
+	// to the compute metadata server. Never silently swallow an ADC error
+	// (such as unsupported credentials type "authorized_user") and switch to
+	// the GCE node/broker SA.
+	if adcNew != nil {
+		adcSrc, err := adcNew(settings.Audience)
+		if err != nil {
+			return nil, HeaderAuthorization, WrapADCError(err)
+		}
+		return adcSrc, mode, nil
+	}
+
+	return nil, HeaderAuthorization, nil
+}
+
 // Wrap returns rt wrapped so that each outgoing request carries the
 // transport OIDC token in the header specified by mode.
 func Wrap(rt http.RoundTripper, src TokenSource, mode HeaderMode) http.RoundTripper {

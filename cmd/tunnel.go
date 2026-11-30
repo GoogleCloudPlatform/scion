@@ -118,7 +118,7 @@ func plainErrorLine(s string) string {
 
 // tunnelTransportSource is the transport resolver (a test seam).
 var tunnelTransportSource = func(ts *transportauth.TransportSettings) (transportauth.TokenSource, transportauth.HeaderMode, error) {
-	return transportauth.FromSettings(ts, adcsource.New)
+	return transportauth.FromSettingsPreferADC(ts, adcsource.New)
 }
 
 // tunnelCredential resolves the credential through the CLI's WebSocket

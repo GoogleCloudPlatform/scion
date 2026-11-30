@@ -790,6 +790,122 @@ func TestFromSettings_MetadataPassthrough(t *testing.T) {
 	assert.True(t, ok, "should prefer metadata on GCE even under passthrough")
 }
 
+// --- FromSettingsPreferADC tests ---
+
+func TestFromSettingsPreferADC_EnvOverridesSettings(t *testing.T) {
+	token := makeTestJWT(time.Now().Add(1 * time.Hour))
+	isolateTransportTokenFile(t)
+	t.Setenv(EnvTransportToken, token)
+
+	settings := &TransportSettings{Mode: "iap", Audience: "from-settings"}
+	src, _, err := FromSettingsPreferADC(settings, fakeADCNew)
+	require.NoError(t, err)
+	require.NotNil(t, src)
+	_, ok := src.(*FileSource)
+	assert.True(t, ok, "env var should take precedence over settings")
+}
+
+func TestFromSettingsPreferADC_PrefersADCOverMetadataOnGCE(t *testing.T) {
+	cleanup := overrideGCPDetection(true)
+	defer cleanup()
+	isolateTransportTokenFile(t)
+	t.Setenv(EnvTransportToken, "")
+	t.Setenv(EnvTransportAudience, "")
+	t.Setenv(EnvHubOIDCAudience, "")
+	t.Setenv(EnvTransportMode, "")
+	t.Setenv(EnvMetadataMode, "")
+
+	settings := &TransportSettings{Mode: "iap", Audience: "https://audience.example.com"}
+	src, mode, err := FromSettingsPreferADC(settings, fakeADCNew)
+	require.NoError(t, err)
+	require.NotNil(t, src)
+	adcSrc, ok := src.(*fakeADCSource)
+	require.True(t, ok, "user CLI should prefer ADC over GCE metadata when ADC succeeds")
+	assert.Equal(t, "https://audience.example.com", adcSrc.audience)
+	assert.Equal(t, HeaderProxyAuthorization, mode)
+}
+
+func TestFromSettingsPreferADC_AuthorizedUserOnGCE_ReturnsErrorWithoutMetadataFallback(t *testing.T) {
+	cleanup := overrideGCPDetection(true)
+	defer cleanup()
+	isolateTransportTokenFile(t)
+	t.Setenv(EnvTransportToken, "")
+	t.Setenv(EnvTransportAudience, "")
+	t.Setenv(EnvHubOIDCAudience, "")
+	t.Setenv(EnvTransportMode, "")
+	t.Setenv(EnvMetadataMode, "")
+
+	failingADC := func(string) (TokenSource, error) {
+		return nil, fmt.Errorf(`ADC not available: idtoken: unsupported credentials type: "authorized_user"`)
+	}
+
+	settings := &TransportSettings{Mode: "cloudrun_invoker", Audience: "https://audience.example.com"}
+	src, _, err := FromSettingsPreferADC(settings, failingADC)
+	require.Error(t, err, "must not silently fall back to GCE metadata SA when ADC rejects authorized_user")
+	assert.Nil(t, src)
+	assert.Contains(t, err.Error(), "authorized_user")
+	assert.Contains(t, err.Error(), "--impersonate-service-account")
+}
+
+func TestFromSettingsPreferADC_NoMetadataFallbackWhenRedirected(t *testing.T) {
+	cleanup := overrideGCPDetection(true)
+	defer cleanup()
+	isolateTransportTokenFile(t)
+	t.Setenv(EnvTransportToken, "")
+	t.Setenv(EnvTransportAudience, "")
+	t.Setenv(EnvHubOIDCAudience, "")
+	t.Setenv(EnvTransportMode, "")
+	t.Setenv(EnvMetadataMode, "block")
+
+	failingADC := func(string) (TokenSource, error) {
+		return nil, fmt.Errorf("no user ADC configured")
+	}
+
+	settings := &TransportSettings{Mode: "iap", Audience: "https://audience.example.com"}
+	src, _, err := FromSettingsPreferADC(settings, failingADC)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no user ADC configured")
+	assert.Nil(t, src)
+}
+
+func TestFromSettingsPreferADC_NotOnGCE_ReturnsADCError(t *testing.T) {
+	cleanup := overrideGCPDetection(false)
+	defer cleanup()
+	isolateTransportTokenFile(t)
+	t.Setenv(EnvTransportToken, "")
+	t.Setenv(EnvTransportAudience, "")
+	t.Setenv(EnvHubOIDCAudience, "")
+	t.Setenv(EnvTransportMode, "")
+
+	failingADC := func(string) (TokenSource, error) {
+		return nil, fmt.Errorf("ADC unavailable")
+	}
+
+	settings := &TransportSettings{Mode: "iap", Audience: "https://audience.example.com"}
+	src, _, err := FromSettingsPreferADC(settings, failingADC)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ADC unavailable")
+	assert.Nil(t, src)
+}
+
+func TestFromSettingsPreferADC_NilOrEmptyAudience(t *testing.T) {
+	cleanup := overrideGCPDetection(false)
+	defer cleanup()
+	isolateTransportTokenFile(t)
+	t.Setenv(EnvTransportToken, "")
+	t.Setenv(EnvTransportAudience, "")
+	t.Setenv(EnvHubOIDCAudience, "")
+	t.Setenv(EnvTransportMode, "")
+
+	src, _, err := FromSettingsPreferADC(nil, fakeADCNew)
+	require.NoError(t, err)
+	assert.Nil(t, src)
+
+	src, _, err = FromSettingsPreferADC(&TransportSettings{Mode: "iap", Audience: ""}, fakeADCNew)
+	require.NoError(t, err)
+	assert.Nil(t, src)
+}
+
 func TestHeaderMode_HeaderName(t *testing.T) {
 	cases := map[string]string{
 		"":                 "Authorization",

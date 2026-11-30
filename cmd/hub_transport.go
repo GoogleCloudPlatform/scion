@@ -15,35 +15,28 @@
 package cmd
 
 import (
-	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 )
 
 // hubTransportSettings returns the transport-layer auth settings (IAP,
 // Cloud Run invoker) for reaching the hub at endpoint: the transport of
 // that hub's entry in the hub list, or nil. hub.transport in settings is
-// not read. The environment (SCION_TRANSPORT_*) still wins over the
-// result in transportauth.FromSettings.
+// not read, and agents never read the hub list. The environment
+// (SCION_TRANSPORT_*) still wins over the result in
+// transportauth.FromSettingsPreferADC.
 func hubTransportSettings(endpoint string) *transportauth.TransportSettings {
-	if t := hubEntryTransport(endpoint); t != nil {
-		return &transportauth.TransportSettings{Mode: t.Mode, Audience: t.Audience}
-	}
-	return nil
-}
-
-// hubEntryTransport returns the transport of the hub list entry for
-// endpoint, or nil. Agents never read the hub list.
-func hubEntryTransport(endpoint string) *config.HubTransportConfig {
 	if endpoint == "" || contextDisabled(resolveMode()) {
 		return nil
 	}
-	c, err := config.LoadCLIContext()
-	if err != nil {
-		return nil
-	}
-	_, h := c.HubByEndpoint(endpoint)
-	if h == nil || h.Transport == nil || (h.Transport.Mode == "" && h.Transport.Audience == "") {
-		return nil
-	}
-	return h.Transport
+	return hubsync.HubTransportSettings(nil, endpoint)
+}
+
+// resolveEffectiveHubTransport resolves transport-layer auth (IAP, Cloud Run
+// invoker) for the effective hub at endpoint. Environment variables
+// (SCION_TRANSPORT_*) take precedence; otherwise the hub's hubs.<name>.transport
+// entry in ~/.scion/context.yaml is used via ADC
+// (transportauth.FromSettingsPreferADC).
+func resolveEffectiveHubTransport(endpoint string) (transportauth.TokenSource, transportauth.HeaderMode, error) {
+	return transportauth.FromSettingsPreferADC(hubTransportSettings(endpoint), hubsync.HubTransportADCSource)
 }
