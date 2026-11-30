@@ -100,10 +100,7 @@ func (d *fakeBatchDialect) Name() string           { return d.name }
 func (d *fakeBatchDialect) Declares() Capabilities { return d.caps }
 
 func (d *fakeBatchDialect) Compile(_ context.Context, rule string, kind Kind, env EnvironmentRef) (Compiled, error) {
-	var s fakeBatchSpec
-	if err := json.Unmarshal([]byte(rule), &s); err != nil {
-		return Compiled{}, err
-	}
+	s := fakeBatchSpec{name: rule}
 	return NewCompiledWithIdentity(env.Consumer, d.name, kind, "spec:"+s.name, &s), nil
 }
 

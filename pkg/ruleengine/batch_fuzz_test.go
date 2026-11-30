@@ -46,9 +46,10 @@ func FuzzBatchPlanner_NeverMixesKeys(f *testing.F) {
 		}
 		eng.SetBatchingEnabled(func() bool { return batchingOn })
 
+		type fuzzCtxKey struct{}
 		ctxs := []context.Context{
 			context.Background(),
-			context.WithValue(context.Background(), struct{}{}, 1),
+			context.WithValue(context.Background(), fuzzCtxKey{}, 1),
 		}
 		trackers := []*BudgetTracker{nil, NewBudgetTracker(time.Second)}
 
