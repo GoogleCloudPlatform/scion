@@ -294,6 +294,19 @@ func validateManifest(m *Manifest, l Limits) error {
 		if f.Path == ManifestFilename || f.Path == ReadmeFilename {
 			return newError(ErrCodeInvalidBundle, f.Path, "manifest files index must not include root manifest or README", nil)
 		}
+		// Every indexed file must belong to a declared template under
+		// templates/<slug>/ so orphan files are rejected rather than silently
+		// ignored during import.
+		owned := false
+		for _, tmpl := range m.Templates {
+			if strings.HasPrefix(f.Path, tmpl.Path+"/") {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			return newError(ErrCodeInvalidBundle, f.Path, "indexed file does not belong to any declared template", nil)
+		}
 		if seenFiles[f.Path] {
 			return newError(ErrCodeInvalidBundle, f.Path, "duplicate entry in manifest files index", nil)
 		}

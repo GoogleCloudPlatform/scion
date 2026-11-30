@@ -401,6 +401,60 @@ requiredSecrets:
 			},
 			wantCode: ErrCodeInvalidBundle,
 		},
+		{
+			name: "duplicate tar entry",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: validManifest},
+				{name: "bundle/templates/coder/scion-agent.yaml", body: agentFile},
+				{name: "bundle/templates/coder/scion-agent.yaml", body: agentFile},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "template path mismatch with slug",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+templates:
+  - slug: coder
+    path: templates/other
+files:
+  - path: templates/other/scion-agent.yaml
+    sha256: %s
+    size: %d
+    mode: "0644"
+`, sha256Hex(agentFile), len(agentFile)))},
+				{name: "bundle/templates/other/scion-agent.yaml", body: agentFile},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
+			name: "orphan indexed file outside declared templates",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+templates:
+  - slug: coder
+    path: templates/coder
+files:
+  - path: orphan/sneaky.txt
+    sha256: %s
+    size: %d
+    mode: "0644"
+  - path: templates/coder/scion-agent.yaml
+    sha256: %s
+    size: %d
+    mode: "0644"
+`, sha256Hex([]byte("x")), 1, sha256Hex(agentFile), len(agentFile)))},
+				{name: "bundle/orphan/sneaky.txt", body: []byte("x")},
+				{name: "bundle/templates/coder/scion-agent.yaml", body: agentFile},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
 	}
 
 	for _, tc := range cases {

@@ -28,6 +28,11 @@ type TargetFacts struct {
 	Hosted              bool
 	GlobalTemplateSlugs map[string]bool
 	GlobalTemplateNames map[string]bool
+	// TemplateShadowsGlobal, when set, is the authoritative Hub predicate
+	// checking whether a template with (name, slug) shadows a global or
+	// built-in template. When nil, Plan falls back to GlobalTemplateSlugs and
+	// GlobalTemplateNames.
+	TemplateShadowsGlobal func(name, slug string) (bool, error)
 }
 
 // ImportRequest captures the caller's P1 import options.
@@ -97,7 +102,7 @@ type ImportPlan struct {
 
 // Plan produces a deterministic ImportPlan from a verified Bundle, caller
 // request, and TargetFacts. In Phase 1, Plan handles templates only.
-func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) *ImportPlan {
+func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*ImportPlan, error) {
 	m := b.Manifest
 
 	name := strings.TrimSpace(req.Name)
@@ -157,8 +162,19 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) *Import
 			Files: tFiles,
 		})
 
-		shadowsGlobal := facts.GlobalTemplateSlugs[tmpl.Slug] ||
-			(tmpl.Name != "" && facts.GlobalTemplateNames[tmpl.Name])
+		var (
+			shadowsGlobal bool
+			err           error
+		)
+		if facts.TemplateShadowsGlobal != nil {
+			shadowsGlobal, err = facts.TemplateShadowsGlobal(displayName, tmpl.Slug)
+			if err != nil {
+				return nil, fmt.Errorf("check global template shadow for %q: %w", tmpl.Slug, err)
+			}
+		} else {
+			shadowsGlobal = facts.GlobalTemplateSlugs[tmpl.Slug] ||
+				(tmpl.Name != "" && facts.GlobalTemplateNames[tmpl.Name])
+		}
 		if shadowsGlobal {
 			if facts.Hosted {
 				plan.Conflicts = append(plan.Conflicts, PlanConflict{
@@ -175,5 +191,5 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) *Import
 		}
 	}
 
-	return plan
+	return plan, nil
 }

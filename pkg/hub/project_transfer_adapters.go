@@ -104,28 +104,14 @@ func (s *Server) projectBundleLimits() projectbundle.Limits {
 	return projectbundle.HostedLimits()
 }
 
-func (s *Server) buildImportTargetFacts(ctx context.Context) (projecttransfer.TargetFacts, error) {
-	facts := projecttransfer.TargetFacts{
-		Hosted:              !s.workstation,
-		GlobalTemplateSlugs: make(map[string]bool),
-		GlobalTemplateNames: make(map[string]bool),
+func (s *Server) buildImportTargetFacts(ctx context.Context) projecttransfer.TargetFacts {
+	return projecttransfer.TargetFacts{
+		Hosted: !s.workstation,
+		TemplateShadowsGlobal: func(name, slug string) (bool, error) {
+			shadows, _, err := s.templateShadowsGlobal(ctx, name, slug)
+			return shadows, err
+		},
 	}
-
-	res, err := s.store.ListTemplates(ctx, store.TemplateFilter{
-		Scope: store.TemplateScopeGlobal,
-	}, store.ListOptions{Limit: 1000})
-	if err != nil {
-		return facts, fmt.Errorf("list global templates: %w", err)
-	}
-	for _, tmpl := range res.Items {
-		if tmpl.Slug != "" {
-			facts.GlobalTemplateSlugs[tmpl.Slug] = true
-		}
-		if tmpl.Name != "" {
-			facts.GlobalTemplateNames[tmpl.Name] = true
-		}
-	}
-	return facts, nil
 }
 
 // validatePlannedTemplates runs the same template security and config checks

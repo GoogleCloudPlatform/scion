@@ -81,6 +81,7 @@ func (s *Server) executeProjectImport(
 			store.LabelProjectOrigin: store.ProjectOriginHub,
 		},
 	}
+	s.applyNewProjectDefaults(project)
 
 	// ── Rollback stack (LIFO, context.WithoutCancel) ─────────────────────
 	var rollback []func()
@@ -98,6 +99,14 @@ func (s *Server) executeProjectImport(
 	if !s.authorizeProjectOwnerGrant(w, ctx) {
 		return
 	}
+
+	// Quota enforcement: check and reserve max_projects_per_user before
+	// writing anything; released automatically on any rollback.
+	releaseQuota, ok := s.reserveProjectCreateQuota(ctx, w, callerID, project.ID)
+	if !ok {
+		return
+	}
+	rollback = append(rollback, releaseQuota)
 
 	// ── Step 2: Create project row and owner role binding ────────────────
 	if err := s.createProjectWithOwner(ctx, project, callerID); err != nil {

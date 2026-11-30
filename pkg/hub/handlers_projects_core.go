@@ -294,6 +294,64 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// applyNewProjectDefaults stamps Hub-level default shared directories and
+// default agent authorization role annotations onto a newly created project
+// when not already set. Shared by blank project create and project bundle
+// import so both enforce the same create-time defaults.
+func (s *Server) applyNewProjectDefaults(project *store.Project) {
+	if len(project.SharedDirs) == 0 {
+		project.SharedDirs = s.defaultProjectSharedDirs()
+	}
+	if defaults := s.hubAgentDefaults(); defaults.DefaultMaxAgentRole != "" || defaults.DefaultAgentRole != "" || defaults.DefaultInstallationAgentRole != "" {
+		if project.Annotations == nil {
+			project.Annotations = make(map[string]string)
+		}
+		if defaults.DefaultMaxAgentRole != "" {
+			if _, exists := project.Annotations[projectSettingMaxAgentRole]; !exists {
+				project.Annotations[projectSettingMaxAgentRole] = defaults.DefaultMaxAgentRole
+			}
+		}
+		if defaults.DefaultAgentRole != "" {
+			if _, exists := project.Annotations[projectSettingDefaultAgentRole]; !exists {
+				project.Annotations[projectSettingDefaultAgentRole] = defaults.DefaultAgentRole
+			}
+		}
+		if defaults.DefaultInstallationAgentRole != "" {
+			if _, exists := project.Annotations[projectSettingDefaultInstallationAgentRole]; !exists {
+				project.Annotations[projectSettingDefaultInstallationAgentRole] = defaults.DefaultInstallationAgentRole
+			}
+		}
+	}
+}
+
+// reserveProjectCreateQuota checks and reserves a max_projects_per_user quota
+// slot for creatorID/projectID. On failure it writes the HTTP error response
+// and returns ok=false. On success it returns a release function safe for
+// rollback stacks (using context.WithoutCancel).
+func (s *Server) reserveProjectCreateQuota(ctx context.Context, w http.ResponseWriter, creatorID, projectID string) (func(), bool) {
+	if s.quotaService == nil || creatorID == "" {
+		return func() {}, true
+	}
+	if err := s.quotaService.CheckAndReserve(ctx, store.LimitMaxProjectsPerUser, creatorID, "system", "system", projectID); err != nil {
+		if errors.Is(err, store.ErrQuotaExceeded) {
+			writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded,
+				"quota exceeded: max_projects_per_user", nil)
+			return nil, false
+		}
+		if errors.Is(err, ErrQuotaLockContention) {
+			writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded,
+				"quota check temporarily unavailable, please retry", nil)
+			return nil, false
+		}
+		writeError(w, http.StatusInternalServerError, ErrCodeRuntimeError, "quota check failed", nil)
+		return nil, false
+	}
+	return func() {
+		rbCtx := context.WithoutCancel(ctx)
+		s.quotaService.Release(rbCtx, store.LimitMaxProjectsPerUser, projectID)
+	}, true
+}
+
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -440,36 +498,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		project.OwnerID = user.ID()
 	}
 
-	// Apply default shared dirs from hub settings.
-	// Only stamp when the project has no shared dirs. Since
-	// CreateProjectRequest has no SharedDirs field, this is always
-	// true for direct-create — but the guard future-proofs against
-	// API evolution.
-	if len(project.SharedDirs) == 0 {
-		project.SharedDirs = s.defaultProjectSharedDirs()
-	}
-
-	// Apply hub-level default agent roles to new projects.
-	if defaults := s.hubAgentDefaults(); defaults.DefaultMaxAgentRole != "" || defaults.DefaultAgentRole != "" || defaults.DefaultInstallationAgentRole != "" {
-		if project.Annotations == nil {
-			project.Annotations = make(map[string]string)
-		}
-		if defaults.DefaultMaxAgentRole != "" {
-			if _, exists := project.Annotations[projectSettingMaxAgentRole]; !exists {
-				project.Annotations[projectSettingMaxAgentRole] = defaults.DefaultMaxAgentRole
-			}
-		}
-		if defaults.DefaultAgentRole != "" {
-			if _, exists := project.Annotations[projectSettingDefaultAgentRole]; !exists {
-				project.Annotations[projectSettingDefaultAgentRole] = defaults.DefaultAgentRole
-			}
-		}
-		if defaults.DefaultInstallationAgentRole != "" {
-			if _, exists := project.Annotations[projectSettingDefaultInstallationAgentRole]; !exists {
-				project.Annotations[projectSettingDefaultInstallationAgentRole] = defaults.DefaultInstallationAgentRole
-			}
-		}
-	}
+	s.applyNewProjectDefaults(project)
 
 	// The creator becomes the project owner: the request credential must
 	// cover the owner role before anything is written.
@@ -478,21 +507,9 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Quota enforcement: check projects-per-user limit before creation.
-	if s.quotaService != nil && project.CreatedBy != "" {
-		if err := s.quotaService.CheckAndReserve(ctx, "max_projects_per_user", project.CreatedBy, "system", "system", project.ID); err != nil {
-			if errors.Is(err, store.ErrQuotaExceeded) {
-				writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded,
-					"quota exceeded: max_projects_per_user", nil)
-				return
-			}
-			if errors.Is(err, ErrQuotaLockContention) {
-				writeError(w, http.StatusTooManyRequests, ErrCodeQuotaExceeded,
-					"quota check temporarily unavailable, please retry", nil)
-				return
-			}
-			writeError(w, http.StatusInternalServerError, ErrCodeRuntimeError, "quota check failed", nil)
-			return
-		}
+	releaseQuota, ok := s.reserveProjectCreateQuota(ctx, w, project.CreatedBy, project.ID)
+	if !ok {
+		return
 	}
 
 	// Create the project and canonical project membership as a role binding
@@ -501,9 +518,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	// project without an owner binding is unusable, so a binding or audit
 	// failure rolls back the project creation.
 	if err := s.createProjectWithOwner(ctx, project, project.CreatedBy); err != nil {
-		if s.quotaService != nil && project.CreatedBy != "" {
-			s.quotaService.Release(ctx, "max_projects_per_user", project.ID)
-		}
+		releaseQuota()
 		if errors.Is(err, errProjectOwnerBinding) {
 			s.projectsLogger().Error("CRITICAL: failed to create project owner role binding — project creation rolled back",
 				"project_id", project.ID, "user_id", project.CreatedBy, "error", err)

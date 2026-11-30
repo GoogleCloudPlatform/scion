@@ -133,7 +133,10 @@ func TestPlan_HostedConflictVsWorkstationWarning(t *testing.T) {
 		Hosted:              true,
 		GlobalTemplateSlugs: map[string]bool{"default": true},
 	}
-	hostedPlan := Plan(b, ImportRequest{}, facts)
+	hostedPlan, err := Plan(b, ImportRequest{}, facts)
+	if err != nil {
+		t.Fatalf("Plan (hosted): %v", err)
+	}
 	if hostedPlan.Name != "Starter Kit" || hostedPlan.Slug != "starter-kit" {
 		t.Fatalf("unexpected resolved name/slug: %q / %q", hostedPlan.Name, hostedPlan.Slug)
 	}
@@ -142,7 +145,10 @@ func TestPlan_HostedConflictVsWorkstationWarning(t *testing.T) {
 	}
 
 	facts.Hosted = false
-	localPlan := Plan(b, ImportRequest{Name: "My Copy", Slug: "my-copy"}, facts)
+	localPlan, err := Plan(b, ImportRequest{Name: "My Copy", Slug: "my-copy"}, facts)
+	if err != nil {
+		t.Fatalf("Plan (workstation): %v", err)
+	}
 	if localPlan.Name != "My Copy" || localPlan.Slug != "my-copy" {
 		t.Fatalf("unexpected overridden name/slug: %q / %q", localPlan.Name, localPlan.Slug)
 	}

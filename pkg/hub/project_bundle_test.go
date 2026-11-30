@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -606,4 +607,140 @@ func TestProjectBundle_ImportRollback(t *testing.T) {
 	bindings, err := s.ListRoleBindingsForScope(ctx, store.RoleScopeProject, wrapped.capturedProjID)
 	require.NoError(t, err)
 	assert.Empty(t, bindings, "failed import must roll back project role bindings")
+}
+
+func TestProjectBundle_GlobalShadowParity(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	srv.workstation = false // hosted mode
+	ctx := context.Background()
+
+	makeBundle := func(tmplSlug, tmplName string) []byte {
+		now := time.Now().UTC()
+		var buf bytes.Buffer
+		_, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+			Metadata: projectbundle.Metadata{
+				Name:       "shadow-test",
+				ExportedAt: &now,
+			},
+			Templates: []projectbundle.TemplateEntry{
+				{Slug: tmplSlug, Name: tmplName, Path: "templates/" + tmplSlug},
+			},
+		}, []projectbundle.FileContent{
+			{Path: "templates/" + tmplSlug + "/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+		}, projectbundle.HostedLimits())
+		require.NoError(t, err)
+		return buf.Bytes()
+	}
+
+	// 1. Built-in template name ("default") is caught in dry-run even with zero global rows.
+	dryBuiltin := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, makeBundle("default", "default"), "")
+	require.Equal(t, http.StatusOK, dryBuiltin.Code, dryBuiltin.Body.String())
+	var builtinPlan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(dryBuiltin.Body).Decode(&builtinPlan))
+	require.Len(t, builtinPlan.Conflicts, 1, "built-in template name must conflict in dry-run without a global row")
+
+	// 2. Name-vs-slug cross-match: global row with Name="cross-global", Slug="different-slug"
+	//    must conflict with a bundle template whose Slug="cross-global" (and vice versa).
+	require.NoError(t, s.CreateTemplate(ctx, &store.Template{
+		ID:     api.NewUUID(),
+		Name:   "cross-global",
+		Slug:   "different-slug",
+		Scope:  store.TemplateScopeGlobal,
+		Status: store.TemplateStatusActive,
+	}))
+	dryCross := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, makeBundle("cross-global", "unrelated-name"), "")
+	require.Equal(t, http.StatusOK, dryCross.Code, dryCross.Body.String())
+	var crossPlan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(dryCross.Body).Decode(&crossPlan))
+	require.Len(t, crossPlan.Conflicts, 1, "bundle slug matching global name must conflict in dry-run")
+
+	// 3. >1000 global templates: seed 1005 global rows and confirm the 1005th is still caught.
+	for i := 0; i < 1005; i++ {
+		slug := fmt.Sprintf("zzz-global-%04d", i)
+		require.NoError(t, s.CreateTemplate(ctx, &store.Template{
+			ID:     api.NewUUID(),
+			Name:   slug,
+			Slug:   slug,
+			Scope:  store.TemplateScopeGlobal,
+			Status: store.TemplateStatusActive,
+		}))
+	}
+	dryMany := doMultipartImport(t, srv, projecttransfer.ImportRequest{DryRun: true}, makeBundle("zzz-global-1004", "zzz-global-1004"), "")
+	require.Equal(t, http.StatusOK, dryMany.Code, dryMany.Body.String())
+	var manyPlan projecttransfer.ImportPlan
+	require.NoError(t, json.NewDecoder(dryMany.Body).Decode(&manyPlan))
+	require.Len(t, manyPlan.Conflicts, 1, "global template beyond row 1000 must still conflict in dry-run")
+}
+
+func TestProjectBundle_DefaultsQuotaAndStrictJSON(t *testing.T) {
+	srv, s := setupBundleTestServer(t, true)
+	ctx := context.Background()
+
+	// Configure Hub default agent roles so we can verify create-time parity.
+	srv.config.AgentDefaults.DefaultMaxAgentRole = "baseline"
+	srv.config.AgentDefaults.DefaultAgentRole = "readonly"
+
+	now := time.Now().UTC()
+	var buf bytes.Buffer
+	digest, err := projectbundle.Write(&buf, &projectbundle.Manifest{
+		Metadata: projectbundle.Metadata{
+			Name:       "defaults-test",
+			ExportedAt: &now,
+		},
+		Templates: []projectbundle.TemplateEntry{
+			{Slug: "coder", Name: "coder", Path: "templates/coder"},
+		},
+	}, []projectbundle.FileContent{
+		{Path: "templates/coder/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+	}, projectbundle.HostedLimits())
+	require.NoError(t, err)
+
+	// 1. Strict request JSON: unknown field (e.g. asTemplate) is rejected with 400.
+	unknownRec := doMultipartImport(t, srv, map[string]any{
+		"dryRun":     true,
+		"asTemplate": true,
+	}, buf.Bytes(), "")
+	assert.Equal(t, http.StatusBadRequest, unknownRec.Code, unknownRec.Body.String())
+
+	// 2. Enforce max_projects_per_user = 1 quota on DevUserID.
+	def, err := s.GetLimitDefinitionByName(ctx, store.LimitMaxProjectsPerUser)
+	require.NoError(t, err)
+	def.DefaultValue = 1
+	_, err = s.UpdateLimitDefinition(ctx, def)
+	require.NoError(t, err)
+
+	// 3. Inject a template failure on the first import to verify quota reservation is released on rollback.
+	wrapped, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *failCreateTemplateStore {
+		return &failCreateTemplateStore{Store: inner, fault: sw, failOnCall: 1}
+	})
+	fault.Arm()
+	failRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Quota Rollback",
+		Slug:           "quota-rollback",
+		ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusInternalServerError, failRec.Code)
+
+	// 4. Allow the next CreateTemplate call to succeed on the SAME server:
+	//    if quota had not been released on rollback, this would fail with 429.
+	wrapped.failOnCall = 999
+	okRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Defaults Project",
+		Slug:           "defaults-project",
+		ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	require.Equal(t, http.StatusCreated, okRec.Code, okRec.Body.String())
+	var okResp ProjectImportResponse
+	require.NoError(t, json.NewDecoder(okRec.Body).Decode(&okResp))
+	require.NotNil(t, okResp.Project)
+	assert.Equal(t, "baseline", okResp.Project.Annotations[projectSettingMaxAgentRole])
+	assert.Equal(t, "readonly", okResp.Project.Annotations[projectSettingDefaultAgentRole])
+
+	// 5. Second import on srv exceeds max_projects_per_user=1 -> 429 quota_exceeded.
+	overQuotaRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+		Name:           "Second Project",
+		Slug:           "second-project",
+		ExpectedDigest: digest,
+	}, buf.Bytes(), "")
+	assert.Equal(t, http.StatusTooManyRequests, overQuotaRec.Code, overQuotaRec.Body.String())
 }

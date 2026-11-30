@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -105,8 +106,14 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if len(strings.TrimSpace(string(raw))) > 0 {
-				if err := json.Unmarshal(raw, &req); err != nil {
+				dec := json.NewDecoder(bytes.NewReader(raw))
+				dec.DisallowUnknownFields()
+				if err := dec.Decode(&req); err != nil {
 					BadRequest(w, "Invalid request JSON: "+err.Error())
+					return
+				}
+				if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+					BadRequest(w, "Invalid request JSON: trailing data")
 					return
 				}
 			}
@@ -143,13 +150,13 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	facts, err := s.buildImportTargetFacts(ctx)
+	facts := s.buildImportTargetFacts(ctx)
+
+	plan, err := projecttransfer.Plan(bundle, req, facts)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
-
-	plan := projecttransfer.Plan(bundle, req, facts)
 	s.validatePlannedTemplates(ctx, bundle, plan)
 
 	if req.DryRun {

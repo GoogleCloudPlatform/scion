@@ -85,6 +85,28 @@ func shadowCandidates(name, slug string) []shadowCandidate {
 	return out
 }
 
+// templateShadowsGlobal checks whether a template with the given name or slug
+// shadows a hub global template (matched by name or slug) or a built-in
+// template name (even when its global row has been deleted). It does not
+// short-circuit on workstation mode so dry-run planning can emit workstation
+// shadow warnings using the exact same predicate as checkTemplateNotGlobal.
+func (s *Server) templateShadowsGlobal(ctx context.Context, name, slug string) (bool, *globalNameReservedError, error) {
+	for _, c := range shadowCandidates(name, slug) {
+		if isBuiltinName(storage.ResourceKindTemplate, c.value) {
+			return true, &globalNameReservedError{Kind: "template", Field: c.field, Value: c.value}, nil
+		}
+		found, err := s.store.ListTemplates(ctx, store.TemplateFilter{Name: c.value, Scope: store.TemplateScopeGlobal},
+			store.ListOptions{Limit: 1, SkipTotalCount: true})
+		if err != nil {
+			return false, nil, err
+		}
+		if len(found.Items) > 0 {
+			return true, &globalNameReservedError{Kind: "template", Field: c.field, Value: c.value}, nil
+		}
+	}
+	return false, nil, nil
+}
+
 // checkTemplateNotGlobal returns a *globalNameReservedError when, on a hosted
 // hub, a template in scope with this name or slug would shadow a global
 // template: a hub global template (matched by name or slug) or a built-in
@@ -95,18 +117,12 @@ func (s *Server) checkTemplateNotGlobal(ctx context.Context, scope, name, slug s
 	if s.workstation || scope != store.TemplateScopeProject {
 		return nil
 	}
-	for _, c := range shadowCandidates(name, slug) {
-		if isBuiltinName(storage.ResourceKindTemplate, c.value) {
-			return &globalNameReservedError{Kind: "template", Field: c.field, Value: c.value}
-		}
-		found, err := s.store.ListTemplates(ctx, store.TemplateFilter{Name: c.value, Scope: store.TemplateScopeGlobal},
-			store.ListOptions{Limit: 1, SkipTotalCount: true})
-		if err != nil {
-			return err
-		}
-		if len(found.Items) > 0 {
-			return &globalNameReservedError{Kind: "template", Field: c.field, Value: c.value}
-		}
+	shadows, reservedErr, err := s.templateShadowsGlobal(ctx, name, slug)
+	if err != nil {
+		return err
+	}
+	if shadows {
+		return reservedErr
 	}
 	return nil
 }
