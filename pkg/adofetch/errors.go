@@ -16,30 +16,35 @@ package adofetch
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 )
 
-// ClassifyStatus maps a non-2xx (or 203/HTML sign-in) Azure DevOps HTTP
-// status, allowlisted response headers, and bounded body snippet into a typed
-// *scmfetch.Error.
+// ClassifyStatus maps a non-2xx (or 203/HTML sign-in or 3xx sign-in redirect)
+// Azure DevOps HTTP status, allowlisted response headers, and bounded body
+// snippet into a typed *scmfetch.Error.
 //
 // Classification rules:
 //   - 429: KindRateLimited with RetryAfter derived from Retry-After or
 //     X-RateLimit-Reset / RateLimit-Reset.
 //   - 5xx: KindUpstream (preserving Retry-After if present).
-//   - 203 Non-Authoritative Information (Azure DevOps sign-in redirect/page):
+//   - 203 Non-Authoritative Information (Azure DevOps sign-in page):
 //     KindAuthRejected.
+//   - 3xx redirect to a sign-in page or any host other than dev.azure.com:
+//     KindAuthRejected (never echoing Location); other 3xx: KindUnreachable.
 //   - 404: KindNotFound (even when ADO returns an HTML 404 page for an
 //     unknown organization).
 //   - 401: KindAuthRejected.
 //   - 403: KindRateLimited if X-RateLimit-Remaining is "0" or Retry-After is
 //     set, else KindForbidden.
-//   - HTML response on any other non-404 status (e.g. 200/302 sign-in page):
+//   - HTML response on any other non-404 status (e.g. 200 sign-in page):
 //     KindAuthRejected.
 //   - other: KindUpstream.
 func ClassifyStatus(status int, header http.Header, body []byte, repo string, cred scmfetch.Credential, now time.Time) *scmfetch.Error {
@@ -70,6 +75,15 @@ func ClassifyStatus(status int, header http.Header, body []byte, repo string, cr
 
 	if status == http.StatusNonAuthoritativeInfo {
 		base.Kind = scmfetch.KindAuthRejected
+		return base
+	}
+
+	if status >= 300 && status <= 399 {
+		if isAuthRedirect(header) {
+			base.Kind = scmfetch.KindAuthRejected
+			return base
+		}
+		base.Kind = scmfetch.KindUnreachable
 		return base
 	}
 
@@ -104,9 +118,52 @@ func ClassifyStatus(status int, header http.Header, body []byte, repo string, cr
 
 // ClassifyRemoteFetchError maps a remotefetch error (or generic transport
 // error) into a typed *scmfetch.Error using Azure DevOps's status classifier.
-// Error strings never contain tokens, query strings, or redirect URLs.
+// Because legitimate Azure DevOps API/blob/zip endpoints do not redirect and
+// unauthenticated/rejected requests receive a 302 redirect to the sign-in
+// portal, remotefetch.ReasonRedirects is classified as KindAuthRejected without
+// echoing any Location URL. Error strings never contain tokens, query strings,
+// or redirect URLs.
 func ClassifyRemoteFetchError(err error, repo string, cred scmfetch.Credential, now time.Time) *scmfetch.Error {
+	var fe *remotefetch.Error
+	if errors.As(err, &fe) && fe.Reason == remotefetch.ReasonRedirects {
+		ck := cred.Kind
+		if cred.IsAnonymous() {
+			ck = scmfetch.CredAnonymous
+		}
+		return &scmfetch.Error{
+			Kind:     scmfetch.KindAuthRejected,
+			Provider: scm.AzureDevOps,
+			Repo:     repo,
+			CredKind: ck,
+			Hint:     cred.Hint,
+		}
+	}
 	return scmfetch.ClassifyRemoteFetchError(err, scm.AzureDevOps, repo, cred, now, ClassifyStatus)
+}
+
+func isAuthRedirect(header http.Header) bool {
+	if header == nil {
+		return true
+	}
+	loc := strings.TrimSpace(header.Get("Location"))
+	if loc == "" {
+		return true
+	}
+	u, err := url.Parse(loc)
+	if err != nil {
+		return true
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.HasSuffix(host, ".vssps.visualstudio.com") && strings.HasPrefix(u.Path, "/_signin") {
+		return true
+	}
+	if host != "" && host != defaultWebHost {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(u.Path), "/_signin") {
+		return true
+	}
+	return false
 }
 
 func isRateLimited(header http.Header) bool {

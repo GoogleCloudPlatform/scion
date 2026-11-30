@@ -310,6 +310,54 @@ func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
 		}
 	})
 
+	t.Run("302 sign-in redirect classifies as auth_rejected without contacting vssps or leaking URL/token", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		vsspsHit := false
+		fake.AddHost("spsprodscus1.vssps.visualstudio.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			vsspsHit = true
+			w.WriteHeader(http.StatusNonAuthoritativeInfo)
+		}))
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Private = true
+		repo.SignInOnUnauth = true // default SignInStatus 0 -> 302 to spsprodscus1.vssps.visualstudio.com/_signin
+		repo.Branches["main"] = testSHA1
+		fake.AddRepo(repo)
+
+		client := newTestClient(fake)
+		src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBmain")
+
+		// Anonymous request to private repo -> 302 -> KindAuthRejected.
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		_, err = client.FetchFolder(context.Background(), src, scmfetch.Credential{}, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindAuthRejected)
+		if vsspsHit {
+			t.Fatal("vssps sign-in host must never be contacted")
+		}
+		if strings.Contains(err.Error(), "vssps") || strings.Contains(err.Error(), "_signin") {
+			t.Errorf("error leaked redirect Location: %q", err.Error())
+		}
+
+		// Invalid PAT -> 302 -> KindAuthRejected without leaking PAT or Location.
+		const secretPAT = "super-secret-ado-pat-302"
+		_, err = client.FetchFolder(context.Background(), src, scmfetch.Credential{Token: secretPAT, Kind: scmfetch.CredSecret}, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindAuthRejected)
+		if vsspsHit {
+			t.Fatal("vssps sign-in host must never be contacted")
+		}
+		if strings.Contains(err.Error(), secretPAT) || strings.Contains(err.Error(), "vssps") {
+			t.Errorf("error leaked PAT or Location: %q", err.Error())
+		}
+	})
+
 	t.Run("203 HTML sign-in page classifies as auth_rejected without leaking token", func(t *testing.T) {
 		fake := adofake.New()
 		defer fake.Close()
@@ -317,6 +365,7 @@ func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
 		repo := adofake.NewRepo("acme", "proj", "repo")
 		repo.Private = true
 		repo.SignInOnUnauth = true
+		repo.SignInStatus = http.StatusNonAuthoritativeInfo
 		repo.Branches["main"] = testSHA1
 		fake.AddRepo(repo)
 
@@ -337,6 +386,65 @@ func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
 		if strings.Contains(err.Error(), secretPAT) {
 			t.Errorf("error leaked PAT: %q", err.Error())
 		}
+	})
+
+	t.Run("nested subfolder zip strips leaf folder prefix and handles ADO external_attr-0 symlinks", func(t *testing.T) {
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "proj", "repo")
+		repo.Branches["main"] = testSHA1
+		c := repo.AddCommit(testSHA1, map[string][]byte{
+			"templates/go/main.go": []byte("package main\n"),
+		})
+		// Live ADO zips pack symlinks with external_attr 0 (regular file containing target).
+		c.Files["templates/go/link"] = adofake.FileEntry{
+			Content:   []byte("main.go"),
+			IsSymLink: true,
+		}
+		fake.AddRepo(repo)
+
+		client := newTestClient(fake)
+		src, err := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?path=/templates/go&version=GBmain")
+		if err != nil {
+			t.Fatalf("ParseWebURL: %v", err)
+		}
+
+		// PolicySkip: skips symlink from listing, tree verification passes, only main.go extracted.
+		dir1 := t.TempDir()
+		root1, err := os.OpenRoot(dir1)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root1.Close() }()
+
+		lim := testLimits()
+		lim.OnSymlink = scmfetch.PolicySkip
+		res, err := client.FetchFolder(context.Background(), src, scmfetch.Credential{}, root1, lim)
+		if err != nil {
+			t.Fatalf("FetchFolder(PolicySkip): %v", err)
+		}
+		if res.Files != 1 || res.Skipped.Symlinks != 1 {
+			t.Errorf("got Files=%d Skipped.Symlinks=%d, want 1, 1", res.Files, res.Skipped.Symlinks)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir1, "main.go")); err != nil || string(got) != "package main\n" {
+			t.Fatalf("main.go = %q, err=%v", string(got), err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir1, "link")); !os.IsNotExist(err) {
+			t.Errorf("symlink should not be written under PolicySkip")
+		}
+
+		// PolicyReject: fails with KindUnsupportedContent.
+		dir2 := t.TempDir()
+		root2, err := os.OpenRoot(dir2)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer func() { _ = root2.Close() }()
+
+		lim.OnSymlink = scmfetch.PolicyReject
+		_, err = client.FetchFolder(context.Background(), src, scmfetch.Credential{}, root2, lim)
+		assertErrorKind(t, err, scmfetch.KindUnsupportedContent)
 	})
 
 	t.Run("tampered zip content fails blob verification and cleans up", func(t *testing.T) {
@@ -399,7 +507,7 @@ func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
 		}
 	})
 
-	t.Run("redirect to allowlisted host strips Authorization; non-allowlisted fails unreachable", func(t *testing.T) {
+	t.Run("redirect blocked by default no-redirect doer; allowlisted redirect strips Authorization", func(t *testing.T) {
 		fake := adofake.New()
 		defer fake.Close()
 
@@ -410,8 +518,8 @@ func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
 		repo.AddCommit(testSHA1, map[string][]byte{"a.txt": []byte("hello")})
 		fake.AddRepo(repo)
 
-		// Redirect to an unallowlisted host must fail as KindUnreachable without
-		// ever contacting that host.
+		// Default no-redirect doer refuses redirects without contacting target and
+		// classifies the redirect as KindAuthRejected without leaking Location.
 		evilHit := false
 		fake.AddHost("evil.example.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			evilHit = true
@@ -429,19 +537,28 @@ func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
 		src, _ := client.ParseWebURL("https://dev.azure.com/acme/proj/_git/repo?version=GBmain")
 		cred := scmfetch.Credential{Token: "fake-pat-redir", Kind: scmfetch.CredSecret}
 		dir := t.TempDir()
-		root, _ := os.OpenRoot(dir)
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
 		defer func() { _ = root.Close() }()
 
-		_, err := client.FetchFolder(context.Background(), src, cred, root, testLimits())
-		assertErrorKind(t, err, scmfetch.KindUnreachable)
+		_, err = client.FetchFolder(context.Background(), src, cred, root, testLimits())
+		assertErrorKind(t, err, scmfetch.KindAuthRejected)
 		if evilHit {
 			t.Fatal("non-allowlisted redirect host was contacted")
 		}
+		if strings.Contains(err.Error(), "evil.example.com") {
+			t.Errorf("error leaked redirect host: %q", err.Error())
+		}
 
-		// Redirect to an extra allowlisted host MUST NOT carry Authorization.
+		// When a custom doer allows redirects to an allowlisted CDN host, verify
+		// the CDN is actually contacted and NEVER receives Authorization.
 		fake.ResetRequests()
+		cdnHit := false
 		var gotAuthOnRedirect string
 		fake.AddHost("cdn.ado.test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cdnHit = true
 			gotAuthOnRedirect = r.Header.Get("Authorization")
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.WriteHeader(http.StatusOK)
@@ -457,6 +574,9 @@ func TestFetchFolder_ZipAndSecurityInvariants(t *testing.T) {
 
 		client2 := newTestClient(fake, "cdn.ado.test")
 		_, _ = client2.FetchFolder(context.Background(), src, cred, root, testLimits())
+		if !cdnHit {
+			t.Fatal("expected allowlisted CDN redirect target to be contacted")
+		}
 		if gotAuthOnRedirect != "" {
 			t.Fatalf("redirect hop received Authorization header %q, want empty", gotAuthOnRedirect)
 		}
@@ -481,6 +601,24 @@ func TestClassifyStatus_AllCases(t *testing.T) {
 			headers:  http.Header{"Content-Type": {"text/html; charset=utf-8"}},
 			body:     "<!DOCTYPE html><html>Sign in</html>",
 			wantKind: scmfetch.KindAuthRejected,
+		},
+		{
+			name:     "302 redirect to vssps _signin",
+			status:   http.StatusFound,
+			headers:  http.Header{"Location": {"https://spsprodscus1.vssps.visualstudio.com/_signin?realm=dev.azure.com"}},
+			wantKind: scmfetch.KindAuthRejected,
+		},
+		{
+			name:     "302 redirect off dev.azure.com",
+			status:   http.StatusFound,
+			headers:  http.Header{"Location": {"https://other.example.com/login"}},
+			wantKind: scmfetch.KindAuthRejected,
+		},
+		{
+			name:     "302 same-host non-signin redirect",
+			status:   http.StatusFound,
+			headers:  http.Header{"Location": {"https://dev.azure.com/moved"}},
+			wantKind: scmfetch.KindUnreachable,
 		},
 		{
 			name:     "200 HTML sign-in with UTF-8 BOM",

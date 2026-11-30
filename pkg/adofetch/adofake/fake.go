@@ -82,9 +82,11 @@ type Repo struct {
 	AcceptedTokens  []string
 	ForbiddenTokens []string
 	// SignInOnUnauth, when true, causes unauthenticated/invalid-token requests
-	// to a private repo to return HTTP 203 + HTML sign-in page (matching live
-	// ADO sign-in behavior) instead of 401.
+	// to a private repo to emit Azure DevOps's observed HTTP 302 redirect to
+	// https://spsprodscus1.vssps.visualstudio.com/_signin?... (or HTTP 203 +
+	// HTML sign-in page when SignInStatus == http.StatusNonAuthoritativeInfo).
 	SignInOnUnauth bool
+	SignInStatus   int               // 0 or 302 -> 302 redirect to vssps/_signin; 203 -> direct 203 HTML sign-in
 	DefaultBranch  string            // e.g. "main" (serialized as "refs/heads/main")
 	Branches       map[string]string // branch name -> commit SHA
 	Tags           map[string]string // tag name -> commit SHA
@@ -258,10 +260,16 @@ func (s *Server) Transport() http.RoundTripper {
 
 // Doer returns an *scmfetch.GuardedHTTPDoer backed by Transport() with
 // RequireHTTPS=true and AllowedHosts set to ["dev.azure.com", extraAllowedHosts...].
+// When extraAllowedHosts is empty, DisableRedirects is set to true to match
+// production Azure DevOps transport behavior; passing extraAllowedHosts enables
+// redirect following (up to 3 hops) for redirect-handling tests.
 func (s *Server) Doer(extraAllowedHosts ...string) scmfetch.Doer {
 	allowed := append([]string{"dev.azure.com"}, extraAllowedHosts...)
 	d := scmfetch.NewGuardedHTTPDoer(s.Transport(), allowed, 3)
 	d.RequireHTTPS = true
+	if len(extraAllowedHosts) == 0 {
+		d.DisableRedirects = true
+	}
 	return d
 }
 
@@ -371,6 +379,20 @@ func (s *Server) serveADO(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func writeADOSignInResponse(w http.ResponseWriter, r *http.Request, status int) {
+	if status == http.StatusNonAuthoritativeInfo {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusNonAuthoritativeInfo)
+		_, _ = w.Write([]byte("<!DOCTYPE html><html><head><title>Azure DevOps Services | Sign In</title></head><body>Sign in</body></html>"))
+		return
+	}
+	loc := "https://spsprodscus1.vssps.visualstudio.com/_signin?realm=dev.azure.com&reply_to=" + url.QueryEscape("https://dev.azure.com"+r.URL.RequestURI())
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Location", loc)
+	w.WriteHeader(http.StatusFound)
+	_, _ = w.Write([]byte("<html><head><title>Object moved</title></head><body><h2>Object moved to <a href=\"" + loc + "\">here</a>.</h2></body></html>"))
+}
+
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, repo *Repo) bool {
 	auth := r.Header.Get("Authorization")
 	if auth == "" {
@@ -378,9 +400,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, repo *Repo) b
 			return true
 		}
 		if repo.SignInOnUnauth {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusNonAuthoritativeInfo)
-			_, _ = w.Write([]byte("<!DOCTYPE html><html><head><title>Azure DevOps Services | Sign In</title></head><body>Sign in</body></html>"))
+			writeADOSignInResponse(w, r, repo.SignInStatus)
 			return false
 		}
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"message": "TF400813: authentication required"})
@@ -424,9 +444,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, repo *Repo) b
 	}
 
 	if repo.SignInOnUnauth {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusNonAuthoritativeInfo)
-		_, _ = w.Write([]byte("<!DOCTYPE html><html><head><title>Azure DevOps Services | Sign In</title></head><body>Sign in</body></html>"))
+		writeADOSignInResponse(w, r, repo.SignInStatus)
 		return false
 	}
 	writeJSON(w, http.StatusUnauthorized, map[string]string{"message": "TF400813: invalid PAT"})
@@ -684,6 +702,13 @@ func (s *Server) serveZip(w http.ResponseWriter, r *http.Request, repo *Repo) {
 	}
 	sort.Strings(paths)
 
+	scopePrefix := ""
+	if scopePath != "" {
+		// Match live Azure DevOps: subfolder zips wrap entries under path.Base(scopePath)+"/"
+		// while root zips (scopePath=="/") are flat.
+		scopePrefix = path.Base(scopePath) + "/"
+	}
+
 	for _, p := range paths {
 		fe := c.Files[p]
 		if fe.Type == "commit" {
@@ -694,7 +719,7 @@ func (s *Server) serveZip(w http.ResponseWriter, r *http.Request, repo *Repo) {
 			if !strings.HasPrefix(p, scopePath+"/") {
 				continue
 			}
-			zipPath = strings.TrimPrefix(p, scopePath+"/")
+			zipPath = scopePrefix + strings.TrimPrefix(p, scopePath+"/")
 		} else {
 			zipPath = p
 		}
@@ -702,9 +727,10 @@ func (s *Server) serveZip(w http.ResponseWriter, r *http.Request, repo *Repo) {
 			Name:   zipPath,
 			Method: zip.Deflate,
 		}
-		if fe.IsSymLink {
-			hdr.SetMode(fs.ModeSymlink | 0o777)
-		} else if fe.Mode != 0 {
+		// Live Azure DevOps zips set external_attr to 0 (no Unix symlink or
+		// mode bits), so symlinks arrive as regular files containing the link
+		// target. Only set Mode when explicitly requested on non-symlink entries.
+		if !fe.IsSymLink && fe.Mode != 0 {
 			hdr.SetMode(fe.Mode)
 		}
 		ew, err := zw.CreateHeader(hdr)

@@ -321,12 +321,17 @@ type adoItemEntry struct {
 // File.BlobSHA is populated from each blob's objectId and File.Size is set to
 // the returned size when present or -1 otherwise.
 func (c *Client) ListTree(ctx context.Context, s scmfetch.Source, commitSHA string, cred scmfetch.Credential, l scmfetch.Limits) (scmfetch.Tree, error) {
+	tree, _, err := c.listTreeWithSymlinks(ctx, s, commitSHA, cred, l)
+	return tree, err
+}
+
+func (c *Client) listTreeWithSymlinks(ctx context.Context, s scmfetch.Source, commitSHA string, cred scmfetch.Credential, l scmfetch.Limits) (scmfetch.Tree, map[string]struct{}, error) {
 	repoSlug, err := validateSource(s)
 	if err != nil {
-		return scmfetch.Tree{}, err
+		return scmfetch.Tree{}, nil, err
 	}
 	if !scmfetch.IsFullCommitSHA(commitSHA) {
-		return scmfetch.Tree{}, &scmfetch.Error{Kind: scmfetch.KindInvalidSource, Provider: scm.AzureDevOps, Repo: repoSlug, Hint: "commit SHA must be a full 40-character lowercase hex SHA"}
+		return scmfetch.Tree{}, nil, &scmfetch.Error{Kind: scmfetch.KindInvalidSource, Provider: scm.AzureDevOps, Repo: repoSlug, Hint: "commit SHA must be a full 40-character lowercase hex SHA"}
 	}
 	l = l.WithDefaults()
 
@@ -346,18 +351,19 @@ func (c *Client) ListTree(ctx context.Context, s scmfetch.Source, commitSHA stri
 
 	body, err := c.doJSON(ctx, u, repoSlug, cred, maxAPIResponseBytes)
 	if err != nil {
-		return scmfetch.Tree{}, err
+		return scmfetch.Tree{}, nil, err
 	}
 	var list adoItemList
 	if err := json.Unmarshal(body, &list); err != nil {
-		return scmfetch.Tree{}, &scmfetch.Error{Kind: scmfetch.KindUpstream, Provider: scm.AzureDevOps, Repo: repoSlug, Hint: "invalid items response", Err: err}
+		return scmfetch.Tree{}, nil, &scmfetch.Error{Kind: scmfetch.KindUpstream, Provider: scm.AzureDevOps, Repo: repoSlug, Hint: "invalid items response", Err: err}
 	}
 
 	var (
-		treeSHA    string
-		files      []scmfetch.File
-		totalKnown int64
-		matchedAny bool
+		treeSHA      string
+		files        []scmfetch.File
+		symlinkPaths map[string]struct{}
+		totalKnown   int64
+		matchedAny   bool
 	)
 	for _, item := range list.Value {
 		rawRel := strings.Trim(item.Path, "/")
@@ -388,7 +394,7 @@ func (c *Client) ListTree(ctx context.Context, s scmfetch.Source, commitSHA stri
 		}
 
 		if !scmfetch.ValidRelativePath(rel) {
-			return scmfetch.Tree{}, &scmfetch.Error{Kind: scmfetch.KindUnsupportedContent, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "unsafe path in repository tree"}
+			return scmfetch.Tree{}, nil, &scmfetch.Error{Kind: scmfetch.KindUnsupportedContent, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "unsafe path in repository tree"}
 		}
 		if scmfetch.HasDotGitSegment(rel) {
 			continue
@@ -396,8 +402,12 @@ func (c *Client) ListTree(ctx context.Context, s scmfetch.Source, commitSHA stri
 
 		if item.IsSymLink {
 			if l.OnSymlink == scmfetch.PolicyReject {
-				return scmfetch.Tree{}, &scmfetch.Error{Kind: scmfetch.KindUnsupportedContent, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "repository contains a symlink"}
+				return scmfetch.Tree{}, nil, &scmfetch.Error{Kind: scmfetch.KindUnsupportedContent, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "repository contains a symlink"}
 			}
+			if symlinkPaths == nil {
+				symlinkPaths = make(map[string]struct{})
+			}
+			symlinkPaths[rel] = struct{}{}
 			continue
 		}
 
@@ -406,7 +416,7 @@ func (c *Client) ListTree(ctx context.Context, s scmfetch.Source, commitSHA stri
 			continue
 		case "commit":
 			if l.OnSubmodule == scmfetch.PolicyReject {
-				return scmfetch.Tree{}, &scmfetch.Error{Kind: scmfetch.KindUnsupportedContent, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "repository contains a submodule"}
+				return scmfetch.Tree{}, nil, &scmfetch.Error{Kind: scmfetch.KindUnsupportedContent, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "repository contains a submodule"}
 			}
 			continue
 		case "blob":
@@ -421,18 +431,18 @@ func (c *Client) ListTree(ctx context.Context, s scmfetch.Source, commitSHA stri
 		}
 
 		if l.MaxNameBytes > 0 && len(rel) > l.MaxNameBytes {
-			return scmfetch.Tree{}, &scmfetch.Error{Kind: scmfetch.KindTooLarge, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "file path exceeds maximum name length"}
+			return scmfetch.Tree{}, nil, &scmfetch.Error{Kind: scmfetch.KindTooLarge, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "file path exceeds maximum name length"}
 		}
 
 		size := int64(-1)
 		if item.Size != nil && *item.Size >= 0 {
 			size = *item.Size
 			if l.MaxFileBytes > 0 && size > l.MaxFileBytes {
-				return scmfetch.Tree{}, &scmfetch.Error{Kind: scmfetch.KindTooLarge, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "file exceeds maximum file size"}
+				return scmfetch.Tree{}, nil, &scmfetch.Error{Kind: scmfetch.KindTooLarge, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "file exceeds maximum file size"}
 			}
 			totalKnown += size
 			if l.MaxTotal > 0 && totalKnown > l.MaxTotal {
-				return scmfetch.Tree{}, &scmfetch.Error{Kind: scmfetch.KindTooLarge, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "directory exceeds maximum total size"}
+				return scmfetch.Tree{}, nil, &scmfetch.Error{Kind: scmfetch.KindTooLarge, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "directory exceeds maximum total size"}
 			}
 		}
 
@@ -443,12 +453,12 @@ func (c *Client) ListTree(ctx context.Context, s scmfetch.Source, commitSHA stri
 			BlobSHA: strings.ToLower(strings.TrimSpace(item.ObjectID)),
 		})
 		if l.MaxFiles > 0 && len(files) > l.MaxFiles {
-			return scmfetch.Tree{}, &scmfetch.Error{Kind: scmfetch.KindTooLarge, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "directory exceeds maximum file count"}
+			return scmfetch.Tree{}, nil, &scmfetch.Error{Kind: scmfetch.KindTooLarge, Provider: scm.AzureDevOps, Repo: repoSlug, CredKind: cred.Kind, Hint: "directory exceeds maximum file count"}
 		}
 	}
 
 	if subPath != "" && !matchedAny {
-		return scmfetch.Tree{}, &scmfetch.Error{
+		return scmfetch.Tree{}, nil, &scmfetch.Error{
 			Kind:     scmfetch.KindNotFound,
 			Provider: scm.AzureDevOps,
 			Status:   http.StatusNotFound,
@@ -461,7 +471,7 @@ func (c *Client) ListTree(ctx context.Context, s scmfetch.Source, commitSHA stri
 	return scmfetch.Tree{
 		TreeSHA: treeSHA,
 		Files:   files,
-	}, nil
+	}, symlinkPaths, nil
 }
 
 // FetchFile downloads a single raw file via blobs/{objectId}?$format=octetstream
@@ -594,7 +604,7 @@ func (c *Client) FetchFolder(ctx context.Context, s scmfetch.Source, cred scmfet
 		return scmfetch.FolderResult{}, err
 	}
 
-	tree, err := c.ListTree(ctx, resolvedSrc, resolved.CommitSHA, cred, l)
+	tree, symlinkPaths, err := c.listTreeWithSymlinks(ctx, resolvedSrc, resolved.CommitSHA, cred, l)
 	if err != nil {
 		return scmfetch.FolderResult{}, err
 	}
@@ -652,12 +662,16 @@ func (c *Client) FetchFolder(ctx context.Context, s scmfetch.Source, cred scmfet
 		return scmfetch.FolderResult{}, ClassifyStatus(resp.Status, resp.Header, peek, repoSlug, cred, c.clock())
 	}
 
+	// Live Azure DevOps items?$format=zip returns flat entries at zip root for
+	// scopePath=/ and entries prefixed with path.Base(subPath)+"/" for any
+	// non-root scopePath.
 	res, err := scmfetch.ExtractZip(br, dst, scmfetch.ZipExtractOptions{
-		Provider:    scm.AzureDevOps,
-		Repo:        repoSlug,
-		StripTopDir: false,
-		Tree:        &tree,
-		Limits:      l,
+		Provider:         scm.AzureDevOps,
+		Repo:             repoSlug,
+		StripTopDir:      subPath != "",
+		Tree:             &tree,
+		SkipSymlinkPaths: symlinkPaths,
+		Limits:           l,
 	})
 	if err != nil {
 		return scmfetch.FolderResult{}, err
