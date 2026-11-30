@@ -78,6 +78,43 @@ func readSSEJSONRPCFrames(body io.Reader, out chan<- sseRPCMessage) {
 	}
 }
 
+func readSSEFrameWithDeadline(t *testing.T, frames <-chan sseRPCMessage, timeout time.Duration, desc string) sseRPCMessage {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case fr, ok := <-frames:
+		if !ok {
+			t.Fatalf("%s: stream closed before frame arrived", desc)
+		}
+		return fr
+	case <-timer.C:
+		t.Fatalf("%s: timed out after %v waiting for frame", desc, timeout)
+		return sseRPCMessage{}
+	}
+}
+
+func readNonHeartbeatSSEFrame(t *testing.T, frames <-chan sseRPCMessage, timeout time.Duration, desc string) sseRPCMessage {
+	t.Helper()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		select {
+		case fr, ok := <-frames:
+			if !ok {
+				t.Fatalf("%s: stream closed before non-heartbeat frame arrived", desc)
+			}
+			if fr.Method == "notifications/events/heartbeat" {
+				continue
+			}
+			return fr
+		case <-deadline.C:
+			t.Fatalf("%s: timed out after %v waiting for non-heartbeat frame", desc, timeout)
+			return sseRPCMessage{}
+		}
+	}
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -279,6 +316,21 @@ func TestEvents_CapabilitiesListPollAndStreamUnit(t *testing.T) {
 		t.Fatalf("expected 400/-32020 on Mcp-Name mismatch, got %d: %s", mismatchResp.StatusCode, string(mismatchBody))
 	}
 
+	waitLimiterCount := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			got := srv.streams.Active("user-ev-1")
+			if got == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for streamLimiter count = %d, still %d", want, got)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
 	// 5. events/stream long-poll fallback when Hub answers JSON instead of SSE.
 	forceLongPoll.Store(true)
 	lpCtx, lpCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -292,16 +344,20 @@ func TestEvents_CapabilitiesListPollAndStreamUnit(t *testing.T) {
 	lpFrames := make(chan sseRPCMessage, 8)
 	go readSSEJSONRPCFrames(lpResp.Body, lpFrames)
 
-	gotActive := <-lpFrames
+	gotActive := readSSEFrameWithDeadline(t, lpFrames, 3*time.Second, "long-poll fallback active")
 	if gotActive.Method != "notifications/events/active" {
 		t.Fatalf("long-poll fallback first frame = %q, want active", gotActive.Method)
 	}
-	gotHB := <-lpFrames
+	gotHB := readSSEFrameWithDeadline(t, lpFrames, 3*time.Second, "long-poll fallback heartbeat")
 	if gotHB.Method != "notifications/events/heartbeat" {
 		t.Fatalf("long-poll fallback second frame = %q, want heartbeat", gotHB.Method)
 	}
 	lpCancel()
 	_ = lpResp.Body.Close()
+	// Wait for step 5's server-side stream handler to exit before mutating shared
+	// fakeHub state for step 6; otherwise its next long-poll request can steal
+	// failWatchCount's 503.
+	waitLimiterCount(0)
 	forceLongPoll.Store(false)
 
 	// 6. Transient Hub 503 emits notifications/events/error and recovers without closing the stream.
@@ -317,11 +373,11 @@ func TestEvents_CapabilitiesListPollAndStreamUnit(t *testing.T) {
 	trFrames := make(chan sseRPCMessage, 8)
 	go readSSEJSONRPCFrames(trResp.Body, trFrames)
 
-	trActiveFrame := <-trFrames
+	trActiveFrame := readSSEFrameWithDeadline(t, trFrames, 3*time.Second, "transient stream active")
 	if trActiveFrame.Method != "notifications/events/active" {
 		t.Fatalf("transient first frame = %q, want notifications/events/active", trActiveFrame.Method)
 	}
-	trErrFrame := <-trFrames
+	trErrFrame := readNonHeartbeatSSEFrame(t, trFrames, 3*time.Second, "transient stream error")
 	if trErrFrame.Method != "notifications/events/error" {
 		t.Fatalf("transient error frame = %q, want notifications/events/error", trErrFrame.Method)
 	}
@@ -331,20 +387,6 @@ func TestEvents_CapabilitiesListPollAndStreamUnit(t *testing.T) {
 	// 7. Stream cap (MaxStreamsPerPrincipal = 2): 3rd concurrent stream returns -32025.
 	// Wait for cancelled streams from steps 5-6 to finish releasing their limiter slots
 	// on the server side before opening the 2 cap-filling streams.
-	waitLimiterCount := func(want int) {
-		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			got := srv.streams.Active("user-ev-1")
-			if got == want {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for streamLimiter count = %d, still %d", want, got)
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
 	waitLimiterCount(0)
 
 	capCtx, capCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -573,12 +615,12 @@ func TestEventsStream_MidStreamGapAndErrorCodes(t *testing.T) {
 		go readSSEJSONRPCFrames(resp.Body, frames)
 
 		// First active (initial connect).
-		f1 := <-frames
+		f1 := readSSEFrameWithDeadline(t, frames, 3*time.Second, "mid-stream 410 initial active")
 		if f1.Method != "notifications/events/active" {
 			t.Fatalf("first frame = %q, want active", f1.Method)
 		}
-		// Second frame after mid-stream 410 must be active{truncated:true}, never error.
-		f2 := <-frames
+		// Second non-heartbeat frame after mid-stream 410 must be active{truncated:true}, never error.
+		f2 := readNonHeartbeatSSEFrame(t, frames, 3*time.Second, "mid-stream 410 truncated active")
 		if f2.Method != "notifications/events/active" {
 			t.Fatalf("mid-stream 410 frame = %q, want notifications/events/active (no error frame)", f2.Method)
 		}
@@ -653,8 +695,8 @@ func TestEventsStream_MidStreamGapAndErrorCodes(t *testing.T) {
 
 			frames := make(chan sseRPCMessage, 8)
 			go readSSEJSONRPCFrames(resp.Body, frames)
-			<-frames // active
-			term := <-frames
+			_ = readSSEFrameWithDeadline(t, frames, 3*time.Second, tc.name+" active")
+			term := readNonHeartbeatSSEFrame(t, frames, 3*time.Second, tc.name+" terminated")
 			if term.Method != "notifications/events/terminated" {
 				t.Fatalf("expected terminated, got %q", term.Method)
 			}
@@ -1405,8 +1447,8 @@ func TestEventsStream_ActiveBeforeErrorOnDegradedOpen(t *testing.T) {
 	frames := make(chan sseRPCMessage, 8)
 	go readSSEJSONRPCFrames(resp.Body, frames)
 
-	fr1 := <-frames
-	fr2 := <-frames
+	fr1 := readSSEFrameWithDeadline(t, frames, 3*time.Second, "degraded open active")
+	fr2 := readNonHeartbeatSSEFrame(t, frames, 3*time.Second, "degraded open error")
 	cancel()
 
 	if fr1.Method != "notifications/events/active" {
