@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1210,5 +1212,257 @@ func TestUserMeMessagesStream_TokenScopeParityAndCursorReconcile(t *testing.T) {
 			assert.Equal(t, http.StatusOK, restGetStatus(tok, watchURL))
 			assert.Equal(t, http.StatusOK, restGetStatus(tok, "/api/v1/conversations/"+ev.ConversationID+"/messages"))
 		}
+	})
+}
+
+// TestUserMeMessagesStream_VisitorGetUserErrorFailsClosed verifies security
+// audit finding L2: when GetUser returns an error during an open visitor
+// stream's re-check, stillAuthorized fails closed and ends the stream.
+func TestUserMeMessagesStream_VisitorGetUserErrorFailsClosed(t *testing.T) {
+	origRecheck := userMessagesStreamExpRecheck
+	userMessagesStreamExpRecheck = 40 * time.Millisecond
+	t.Cleanup(func() { userMessagesStreamExpRecheck = origRecheck })
+
+	f := newChatFixture(t)
+	ctx := context.Background()
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.MCPServer:                 true,
+		experiments.FederationProjectVisitors: true,
+	})
+
+	ep := NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	f.srv.SetEventPublisher(ep)
+
+	visitorID := tid("inbox-visitor-getuser-err")
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: sw,
+			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+				if id == visitorID {
+					return nil, errors.New("injected store GetUser error")
+				}
+				return inner.GetUser(ctx, id)
+			},
+		}
+	})
+
+	visitorIssuer := "https://issuer.test"
+	visitorEmail := "visitor-getuser-err@external.test"
+	require.NoError(t, f.s.CreateFederatedUser(ctx, &store.User{
+		ID:             visitorID,
+		DisplayName:    "External Visitor GetUserErr",
+		Role:           store.UserRoleViewer,
+		Status:         store.UserStatusPending,
+		Kind:           store.UserKindFederated,
+		HomeIssuer:     &visitorIssuer,
+		FederatedEmail: &visitorEmail,
+	}))
+	_, err := f.s.LinkFederatedIdentity(ctx, visitorID, visitorIssuer, "sub-inbox-getuser-err", visitorEmail)
+	require.NoError(t, err)
+	visitorUser, err := f.s.GetUser(ctx, visitorID)
+	require.NoError(t, err)
+	visitorUser.Status = store.UserStatusActive
+	require.NoError(t, f.s.UpdateUser(ctx, visitorUser))
+	visitorRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleVisitor, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateVisitorRoleBinding(ctx, &store.RoleBinding{
+		ID:               tid("visitor-grant-getuser-err"),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      visitorID,
+		RoleDefinitionID: visitorRole.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.projA,
+		CreatedBy:        f.member,
+	})
+	require.NoError(t, err)
+
+	visitor := NewVisitorIdentity(visitorID, visitorIssuer, "sub-inbox-getuser-err", visitorEmail, "External Visitor GetUserErr")
+
+	sCtx, sCancel := context.WithCancel(ctx)
+	defer sCancel()
+	resp, frames, cleanup := startUserMessagesSSEWithIdentity(t, f.srv, sCtx, "", visitor)
+	defer cleanup()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// Inject a GetUser error; the next expRecheck tick must fail closed and end the stream.
+	fault.Arm()
+
+	closedFrames := waitUserSSEClosed(t, frames, 3*time.Second)
+	require.NotEmpty(t, closedFrames)
+	assert.Equal(t, "error", closedFrames[len(closedFrames)-1].Event)
+}
+
+// TestUserMeMessagesStream_ArtifactAttachmentStripping verifies security audit
+// finding L1: a session-only artifact attachment (whose AttachmentRef.artifact
+// flag is unexported and lost across event-bus JSON decoding) is stripped for
+// token callers and visitors while kept for interactive sessions.
+func TestUserMeMessagesStream_ArtifactAttachmentStripping(t *testing.T) {
+	f := newChatFixture(t)
+	ctx := context.Background()
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.MCPServer:                 true,
+		experiments.FederationProjectVisitors: true,
+	})
+
+	ep := NewChannelEventPublisher()
+	t.Cleanup(ep.Close)
+	f.srv.SetEventPublisher(ep)
+
+	f.agentA.MessageMode = "project"
+	require.NoError(t, f.s.UpdateAgent(ctx, f.agentA))
+
+	memberUser, err := f.s.GetUser(ctx, f.member)
+	require.NoError(t, err)
+
+	groupConv := &store.Conversation{
+		ID:          tid("att-strip-group"),
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "thread:" + f.projA + ":att-strip",
+		ProjectID:   &f.projA,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, groupConv))
+
+	visitorID := tid("att-strip-visitor")
+	visitorIssuer := "https://issuer.test"
+	visitorEmail := "visitor-att-strip@external.test"
+	require.NoError(t, f.s.CreateFederatedUser(ctx, &store.User{
+		ID:             visitorID,
+		DisplayName:    "Visitor AttStrip",
+		Role:           store.UserRoleViewer,
+		Status:         store.UserStatusPending,
+		Kind:           store.UserKindFederated,
+		HomeIssuer:     &visitorIssuer,
+		FederatedEmail: &visitorEmail,
+	}))
+	_, err = f.s.LinkFederatedIdentity(ctx, visitorID, visitorIssuer, "sub-att-strip", visitorEmail)
+	require.NoError(t, err)
+	visitorUser, err := f.s.GetUser(ctx, visitorID)
+	require.NoError(t, err)
+	visitorUser.Status = store.UserStatusActive
+	require.NoError(t, f.s.UpdateUser(ctx, visitorUser))
+	visitorRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleVisitor, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateVisitorRoleBinding(ctx, &store.RoleBinding{
+		ID:               tid("visitor-grant-att-strip"),
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      visitorID,
+		RoleDefinitionID: visitorRole.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.projA,
+		CreatedBy:        f.member,
+	})
+	require.NoError(t, err)
+
+	visitorDMKey := "dm:agent:" + f.agentA.ID + ":user:" + visitorID
+	visitorDMConv := &store.Conversation{
+		ID:          tid("att-strip-visitor-dm"),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: visitorDMKey,
+		ProjectID:   &f.projA,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, visitorDMConv))
+
+	artifactRef := newArtifactAttachmentRef(artifacts.AttachmentInfo{
+		ID:        "att-artifact-session-only",
+		Name:      "secret-report.pdf",
+		MediaType: "application/pdf",
+		Size:      512,
+	})
+
+	// 1. Session caller keeps the artifact attachment.
+	t.Run("session_keeps_artifact_attachment", func(t *testing.T) {
+		sCtx, sCancel := context.WithCancel(ctx)
+		defer sCancel()
+		resp, frames, cleanup := startUserMessagesSSE(t, f.srv, sCtx, "", memberUser)
+		defer cleanup()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		ep.PublishChatMemberMessage(ctx, &store.Message{
+			ID:              "msg-att-session",
+			ProjectID:       f.projA,
+			Sender:          "agent:" + f.agentA.Slug,
+			SenderID:        f.agentA.ID,
+			Recipient:       "thread:att-strip",
+			Msg:             "with artifact",
+			Type:            "instruction",
+			ConversationID:  groupConv.ID,
+			ConversationSeq: 1,
+			CreatedAt:       time.Now().UTC(),
+		}, []AttachmentRef{artifactRef}, nil, []string{f.member})
+
+		fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+		require.True(t, ok)
+		var ev UserMessageEvent
+		require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
+		require.Len(t, ev.Attachments, 1)
+		assert.Equal(t, artifactRef.ID, ev.Attachments[0].ID)
+	})
+
+	// 2. Token caller strips the session-only artifact attachment.
+	t.Run("token_strips_session_only_artifact_attachment", func(t *testing.T) {
+		tok := f.mint(t, f.member, hubBoundary(), "inbox:read", "project:read", "agent:read")
+		sCtx, sCancel := context.WithCancel(ctx)
+		defer sCancel()
+		resp, frames, cleanup := startUserMessagesSSE(t, f.srv, sCtx, tok, nil)
+		defer cleanup()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		ep.PublishChatMemberMessage(ctx, &store.Message{
+			ID:              "msg-att-token",
+			ProjectID:       f.projA,
+			Sender:          "agent:" + f.agentA.Slug,
+			SenderID:        f.agentA.ID,
+			Recipient:       "thread:att-strip",
+			Msg:             "with artifact",
+			Type:            "instruction",
+			ConversationID:  groupConv.ID,
+			ConversationSeq: 2,
+			CreatedAt:       time.Now().UTC(),
+		}, []AttachmentRef{artifactRef}, nil, []string{f.member})
+
+		fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+		require.True(t, ok)
+		var ev UserMessageEvent
+		require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
+		assert.Empty(t, ev.Attachments, "session-only artifact attachment must be stripped for UAT callers")
+	})
+
+	// 3. Visitor caller strips the artifact attachment even when the chat.dm
+	// payload arrives directly (not shadowed by user.<id>.message).
+	t.Run("visitor_strips_artifact_attachment", func(t *testing.T) {
+		visitor := NewVisitorIdentity(visitorID, visitorIssuer, "sub-att-strip", visitorEmail, "Visitor AttStrip")
+		sCtx, sCancel := context.WithCancel(ctx)
+		defer sCancel()
+		resp, frames, cleanup := startUserMessagesSSEWithIdentity(t, f.srv, sCtx, "", visitor)
+		defer cleanup()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		chatEvt := userMessageEvent(&store.Message{
+			ID:              "msg-att-visitor",
+			ProjectID:       f.projA,
+			Sender:          "agent:" + f.agentA.Slug,
+			SenderID:        f.agentA.ID,
+			Recipient:       "user:" + visitorID,
+			RecipientID:     visitorID,
+			AgentID:         f.agentA.ID,
+			Msg:             "with artifact for visitor",
+			Type:            "instruction",
+			Channel:         "web",
+			ThreadID:        visitorDMKey,
+			ConversationID:  visitorDMConv.ID,
+			ConversationSeq: 1,
+			CreatedAt:       time.Now().UTC(),
+		}, []AttachmentRef{artifactRef})
+		ep.publish("user."+visitorID+".chat.dm", chatEvt)
+
+		fr, ok := waitUserSSEFrame(t, frames, 5*time.Second)
+		require.True(t, ok)
+		var ev UserMessageEvent
+		require.NoError(t, json.Unmarshal([]byte(fr.Data), &ev))
+		assert.Empty(t, ev.Attachments, "artifact attachment must be stripped for visitor callers")
 	})
 }

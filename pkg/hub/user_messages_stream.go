@@ -249,10 +249,12 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 			if !s.experimentEnabled(experiments.FederationProjectVisitors) || !s.experimentEnabled(experiments.MCPServer) {
 				return false
 			}
-			if s.store != nil && userID != "" {
-				if u, err := s.store.GetUser(ctx, userID); err == nil && u != nil && u.Status != store.UserStatusActive {
-					return false
-				}
+			if s.store == nil || userID == "" {
+				return false
+			}
+			u, err := s.store.GetUser(ctx, userID)
+			if err != nil || u == nil || u.Status != store.UserStatusActive {
+				return false
 			}
 			return s.visitorHasActiveGrant(ctx, userID)
 		}
@@ -332,15 +334,21 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				payload.Metadata = nil
-				payload.Attachments = legacyAttachmentRefs(payload.Attachments)
+				if len(payload.Attachments) > 0 {
+					payload.Attachments = s.streamAttachmentRefs(ctx, payload.ID)
+				}
 			} else if token != nil {
 				if !s.tokenMayReceiveInboxMessage(ctx, token, payload) {
 					continue
 				}
-				// Artifact refs and artifact-backed attachments are session-only
-				// (ptone/scion#4596).
+				// Artifact refs are session-only (ptone/scion#4596); rebuild
+				// attachments through the same stores and read decision as
+				// REST chat history so artifact attachments cannot slip past
+				// JSON decoding (where AttachmentRef.artifact is unexported).
 				payload.Metadata = nil
-				payload.Attachments = legacyAttachmentRefs(payload.Attachments)
+				if len(payload.Attachments) > 0 {
+					payload.Attachments = s.streamAttachmentRefs(ctx, payload.ID)
+				}
 			} else if payload.ProjectID != "" && s.authzService != nil && s.store != nil {
 				proj, err := s.store.GetProject(ctx, payload.ProjectID)
 				if err != nil || proj == nil || !s.authzService.CheckAccess(ctx, user, projectResource(proj), ActionRead).Allowed {
@@ -449,6 +457,35 @@ func (s *Server) tokenMayReceiveInboxMessage(ctx context.Context, token *ScopedU
 		}
 	}
 	return true
+}
+
+// streamAttachmentRefs rebuilds the attachment list of msgID for non-session
+// callers on GET /api/v1/users/me/messages/stream using the same stores and
+// read decision (MayReadAttachments) as REST chat history. This replaces
+// legacyAttachmentRefs on JSON-decoded bus payloads, where the unexported
+// AttachmentRef.artifact marker is lost across serialization.
+func (s *Server) streamAttachmentRefs(ctx context.Context, msgID string) []AttachmentRef {
+	if msgID == "" {
+		return nil
+	}
+	var byMsg map[string][]AttachmentRef
+	if wcs := s.webChatStore; wcs != nil {
+		if got, err := wcs.GetAttachmentsByMessages(ctx, []string{msgID}); err == nil && len(got[msgID]) > 0 {
+			byMsg = make(map[string][]AttachmentRef, 1)
+			refs := make([]AttachmentRef, 0, len(got[msgID]))
+			for _, a := range got[msgID] {
+				refs = append(refs, AttachmentRef{
+					ID:       a.ID,
+					Name:     a.Filename,
+					MimeType: a.MimeType,
+					Size:     a.Size,
+				})
+			}
+			byMsg[msgID] = refs
+		}
+	}
+	byMsg = s.mergeArtifactAttachments(ctx, []string{msgID}, byMsg)
+	return byMsg[msgID]
 }
 
 // messageIDRing is a small bounded FIFO deduplication set for message IDs seen
