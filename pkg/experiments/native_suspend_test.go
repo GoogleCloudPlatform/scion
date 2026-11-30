@@ -32,7 +32,7 @@ func TestNativeSuspendExperimentRegistered(t *testing.T) {
 	if len(e.Layers) != 1 || !e.HasLayer(LayerServer) {
 		t.Fatalf("must be a server-only experiment, got %v", e.Layers)
 	}
-	if e.Title != "Native runtime suspend" || e.Description == "" || e.Issue == "" || e.Owner != "lifecycle" || e.Stage != StageAlpha || e.ReviewBy != "2027-03-31" {
+	if e.Title != "Native runtime suspend" || e.Description == "" || e.Issue != "GoogleCloudPlatform/scion#5887" || e.Owner != "lifecycle" || e.Stage != StageAlpha || e.ReviewBy != "2027-03-31" {
 		t.Fatalf("incomplete registration: %+v", e)
 	}
 }

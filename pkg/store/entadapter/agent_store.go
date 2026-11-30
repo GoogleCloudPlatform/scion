@@ -2398,6 +2398,21 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			}
 		default:
 			if isBrokerHeartbeat(su) {
+				if strings.EqualFold(su.Phase, string(state.PhaseSuspended)) {
+					sa := entAgentToStore(current)
+					sa.SetIdleSuspendFlags(now, s.idleSuspendExtended())
+					if sa.IdleSuspendClaimActive {
+						// Guard the TOCTOU window where ClaimIdleSuspend landed
+						// after handleBrokerHeartbeat read the row: while an
+						// idle-suspend claim is unsettled, keep Phase="suspended"
+						// reserved for the Hub's commit/recovery write and record
+						// the runtime-halted pre-commit state as "stopped".
+						su.Phase = string(state.PhaseStopped)
+						if su.ContainerStatus == string(state.PhaseSuspended) {
+							su.ContainerStatus = "stopped"
+						}
+					}
+				}
 				// The agent's own report applies as before, never as a halt.
 				if ok, from := evaluateHalt(current, su); ok {
 					halting = true
@@ -2454,8 +2469,10 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			state.Activity(current.Activity),
 			state.Activity(current.StalledFromActivity),
 		))
+		uncommittedSuspended := current.Phase == string(state.PhaseSuspended) &&
+			(current.SuspendReason == nil || *current.SuspendReason == "")
 		if retained == "" &&
-			(current.Phase == string(state.PhaseStopped) || current.Phase == string(state.PhaseError)) &&
+			(current.Phase == string(state.PhaseStopped) || current.Phase == string(state.PhaseError) || uncommittedSuspended) &&
 			(current.Activity == "" || isTerminalActivity(current.Activity)) &&
 			su.RetainedActivity != "" {
 			retained = string(state.RetainedSuspendActivity(state.Activity(su.RetainedActivity), ""))

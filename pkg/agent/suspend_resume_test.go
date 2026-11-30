@@ -337,3 +337,77 @@ func TestList_PreservesSuspendedRuntimePhaseOverRunningAgentInfo(t *testing.T) {
 		}
 	})
 }
+
+// TestStart_WakeForMessage_SkipsDeferredResumeOnMemoryRestoredActor verifies
+// that when waking a task_flag harness (gemini-cli) with WakeForMessage=true:
+//   - if the native-suspending runtime restores the guest memory snapshot in
+//     place (calling cfg.OnMemoryRestored), OnDeferredResume is NOT called
+//     because the harness process never restarted;
+//   - if the runtime recreates or re-bootstraps the container without memory
+//     restoration (cfg.OnMemoryRestored not called), OnDeferredResume IS called
+//     once so the waking message receives the resume suffix.
+func TestStart_WakeForMessage_SkipsDeferredResumeOnMemoryRestoredActor(t *testing.T) {
+	hcDir := writeTestContainerScriptHarnessConfig(t, "gemini-cli", "--prompt-interactive")
+	prior := &api.PriorStatus{Activity: "completed", Summary: "done"}
+
+	for _, tc := range []struct {
+		name           string
+		memoryRestored bool
+		wantDeferred   int
+	}{
+		{"memory-restored native resume skips OnDeferredResume", true, 0},
+		{"re-bootstrapped or recreated resume invokes OnDeferredResume", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, projectScionDir := newResumePhaseTestFixture(t, func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+				return nil, nil
+			})
+			rec := &preCleanCalls{}
+			mock := preCleanMock("substrate", "suspended", rec)
+			mock.ListFunc = func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+				if len(rec.calls) > 0 {
+					return nil, nil
+				}
+				return []api.AgentInfo{{
+					ID:          "agent-1",
+					ContainerID: "atespace-1/proj--resume-test",
+					RunID:       "run-a",
+					Name:        "resume-test",
+					Phase:       "suspended",
+					ProjectID:   identityProjB,
+					Labels:      map[string]string{"scion.name": "resume-test", api.LabelRunID: "run-a", "scion.project_id": identityProjB},
+				}}, nil
+			}
+			mock.RunFunc = func(_ context.Context, cfg runtime.RunConfig) (string, error) {
+				rec.calls = append(rec.calls, "run")
+				if tc.memoryRestored && cfg.OnMemoryRestored != nil {
+					cfg.OnMemoryRestored()
+				}
+				return "atespace-1/proj--resume-test", nil
+			}
+			rt := &resumeSuspender{MockRuntime: mock, supported: true}
+
+			var deferredCalls int
+			if _, err := NewManager(rt).Start(context.Background(), api.StartOptions{
+				Name:              "resume-test",
+				ProjectPath:       projectScionDir,
+				BrokerMode:        true,
+				NoAuth:            true,
+				Resume:            true,
+				WakeForMessage:    true,
+				HarnessConfig:     "gemini-cli",
+				HarnessConfigPath: hcDir,
+				PriorStatus:       prior,
+				Env:               map[string]string{"SCION_PROJECT_ID": identityProjB},
+				OnDeferredResume: func(_, _ string) {
+					deferredCalls++
+				},
+			}); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if deferredCalls != tc.wantDeferred {
+				t.Fatalf("OnDeferredResume calls = %d, want %d", deferredCalls, tc.wantDeferred)
+			}
+		})
+	}
+}

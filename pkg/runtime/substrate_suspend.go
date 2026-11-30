@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // substrateSuspendTimeout bounds how long Suspend waits for an actor that
@@ -187,9 +189,11 @@ var errSubstrateMemoryNotRestored = errors.New("substrate: actor memory was not 
 // Resume implements Suspender: ResumeActor (which returns once the wakeup
 // probe passes), waiting for RUNNING when needed, then drops pooled router
 // tunnels and verifies the control server is serving in the running state. An
-// actor already RUNNING is left as is without dropping pooled tunnels. An
-// actor in any state other than SUSPENDED, SUSPENDING, RESUMING or RUNNING
-// (or missing) returns ErrNotSuspended (wrapped), so callers fall back to Run.
+// actor already RUNNING is left as is without dropping pooled tunnels. A
+// non-empty ref.RunID that no longer matches the recorded run returns
+// ErrRunMismatch. An actor in any state other than SUSPENDED, SUSPENDING,
+// RESUMING or RUNNING (or missing before or during resume) returns
+// ErrNotSuspended (wrapped), so callers fall back to Run.
 func (r *SubstrateRuntime) Resume(ctx context.Context, ref RunRef) error {
 	atespace, actorName, err := splitSubstrateID(ref.ID)
 	if err != nil {
@@ -199,17 +203,24 @@ func (r *SubstrateRuntime) Resume(ctx context.Context, ref RunRef) error {
 		Actor: &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
 	})
 	if err != nil {
-		if status.Code(err) == codes.NotFound {
+		if isGRPCNotFound(err) {
+			r.dropRouterActor(atespace, actorName)
 			return fmt.Errorf("substrate: actor %s: %w", ref.ID, ErrNotSuspended)
 		}
 		return fmt.Errorf("substrate: get actor %s: %w", ref.ID, err)
+	}
+	if ref.RunID != "" {
+		if run := recordedRunIDForUID(actor.GetMetadata().GetUid()); run != "" && run != ref.RunID {
+			return fmt.Errorf("substrate: actor %s belongs to run %q, not %q: %w", ref.ID, run, ref.RunID, ErrRunMismatch)
+		}
 	}
 	state := actor.GetStatus().GetState()
 	if !substrateResumable(state) {
 		return fmt.Errorf("substrate: actor %s is %s: %w", ref.ID, state, ErrNotSuspended)
 	}
 	if err := r.resumeActor(ctx, atespace, actorName, state); err != nil {
-		if errors.Is(err, ErrSuspendTargetGone) {
+		if errors.Is(err, ErrSuspendTargetGone) || isGRPCNotFound(err) {
+			r.dropRouterActor(atespace, actorName)
 			return fmt.Errorf("substrate: actor %s: %w", ref.ID, ErrNotSuspended)
 		}
 		return err
@@ -297,16 +308,19 @@ func (r *SubstrateRuntime) waitForAnyHealthz(ctx context.Context, atespace, acto
 	}
 }
 
+// errSubstrateResumeHijackedDeleted marks a rebootstrapResumedActor failure
+// where a 409 bootstrap hijack already deleted the actor and its egress
+// policy, so runResume skips best-effort re-suspension.
+var errSubstrateResumeHijackedDeleted = errors.New("substrate: actor deleted after bootstrap hijack")
+
 // runResume is Run's resume branch for an actor that already exists: it
-// verifies recorded agent_id ownership, ensures the egress policy (kept across
-// suspend; AlreadyExists is fine), resumes the actor and returns its ID with
-// no CreateActor. It then switches on the control server's healthz state:
-//   - awaiting-bootstrap: memory was not restored, so re-bootstrap in place;
-//   - running: memory was restored, so require a cached control token (failing
-//     closed after a broker restart without polluting substrateAgentRecords),
-//     refresh transport and hub credentials, and commit recordAgentState only
-//     after credential delivery succeeds;
-//   - init-failed or any other state: fail closed with an actionable error.
+// fails closed before touching egress policies or waking compute whenever the
+// broker restarted (no in-memory actor record or control token cached) or
+// recorded agent_id ownership mismatches, reconciles the egress policy (via
+// GetActorEgressPolicy + UpdateActorEgressPolicy on AlreadyExists), resumes
+// the actor and returns its ID with no CreateActor. If a valid resume fails
+// after waking a non-running actor, a best-effort SuspendActor re-suspends it
+// so no running microVM is stranded on a worker pod.
 func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespace, actorName string, existing *ateapipb.Actor) (string, error) {
 	id := atespace + "/" + actorName
 	state := existing.GetStatus().GetState()
@@ -314,11 +328,15 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 		return "", fmt.Errorf("substrate: actor %s is %s and cannot be resumed; delete it and start the agent again", id, state)
 	}
 	actorUID := existing.GetMetadata().GetUid()
-	if recAgentID, hasRec := recordedAgentIDForUID(actorUID); hasRec {
+	recAgentID, hasRec := recordedAgentIDForUID(actorUID)
+	if hasRec {
 		wantAgentID := cfg.Labels[api.LabelAgentID]
 		if !sameAgentIDLabel(recAgentID, wantAgentID) {
 			return "", fmt.Errorf("substrate: actor %s belongs to agent_id %q, not %q; refusing to resume across agent identities", id, recAgentID, wantAgentID)
 		}
+	}
+	if (actorUID != "" && !hasRec) || !hasControlToken(id) {
+		return "", r.redact(cfg, fmt.Errorf("substrate: cannot resume actor %s after a broker restart: no actor record or no control token cached in memory; delete the agent and start it again", id))
 	}
 
 	env := buildBootstrapEnv(cfg)
@@ -326,38 +344,111 @@ func (r *SubstrateRuntime) runResume(ctx context.Context, cfg RunConfig, atespac
 	if err != nil {
 		return "", r.redact(cfg, err)
 	}
-	if _, err := r.client.CreateActorEgressPolicy(ctx, policy); err != nil && status.Code(err) != codes.AlreadyExists {
-		return "", r.redact(cfg, fmt.Errorf("substrate: ensure egress policy for %s: %w", id, err))
+	if err := r.ensureActorEgressPolicy(ctx, id, policy); err != nil {
+		return "", r.redact(cfg, err)
 	}
 
 	if err := r.resumeActor(ctx, atespace, actorName, state); err != nil {
 		return "", r.redact(cfg, err)
 	}
+	resuspend := func() {
+		if state != ateapipb.ActorState_ACTOR_STATE_RUNNING {
+			r.resuspendAfterFailedResume(atespace, actorName)
+		}
+	}
 
 	hz, err := r.waitForAnyHealthz(ctx, atespace, actorName)
 	if err != nil {
+		resuspend()
 		return "", r.redact(cfg, err)
 	}
 	switch hz {
 	case healthzAwaitingBootstrap:
 		if err := r.rebootstrapResumedActor(ctx, cfg, env, atespace, actorName, actorUID); err != nil {
+			if !errors.Is(err, errSubstrateResumeHijackedDeleted) {
+				resuspend()
+			}
 			return "", r.redact(cfg, fmt.Errorf("substrate: re-bootstrap resumed actor %s: %w", id, err))
 		}
 		return id, nil
 	case healthzRunning:
-		if !hasControlToken(id) {
-			return "", r.redact(cfg, fmt.Errorf("substrate: cannot resume memory-restored actor %s after a broker restart: no control token cached in memory to refresh its hub credentials; delete the agent and start it again", id))
-		}
 		restoreSecrets := stageSubstrateExecSecrets(id, substrateSecretCandidates(cfg))
 		if err := r.refreshHubCredentials(ctx, cfg, env, id); err != nil {
 			restoreSecrets()
+			resuspend()
 			return "", r.redact(cfg, err)
 		}
-		r.recordAgentState(id, actorUID, "", cfg)
+		r.recordAgentStateMergingSecrets(id, actorUID, "", cfg)
+		if cfg.OnMemoryRestored != nil {
+			cfg.OnMemoryRestored()
+		}
 		return id, nil
 	default:
+		resuspend()
 		return "", r.redact(cfg, fmt.Errorf("substrate: resumed actor %s reported unhealthy control-server state %q; delete the agent and start it again", id, hz))
 	}
+}
+
+// ensureActorEgressPolicy creates the actor's egress policy or, when it
+// already exists (preserved across native suspend), reconciles it via
+// GetActorEgressPolicy + UpdateActorEgressPolicy whenever the desired rules
+// differ from the stored policy.
+func (r *SubstrateRuntime) ensureActorEgressPolicy(ctx context.Context, id string, policy *ateapipb.CreateActorEgressPolicyRequest) error {
+	_, err := r.client.CreateActorEgressPolicy(ctx, policy)
+	if err == nil {
+		return nil
+	}
+	if status.Code(err) != codes.AlreadyExists {
+		return fmt.Errorf("substrate: ensure egress policy for %s: %w", id, err)
+	}
+	cur, gerr := r.client.GetActorEgressPolicy(ctx, &ateapipb.GetActorEgressPolicyRequest{
+		Actor: policy.GetActor(),
+		Name:  substrateEgressPolicyName,
+	})
+	if gerr != nil {
+		return fmt.Errorf("substrate: get existing egress policy for %s: %w", id, gerr)
+	}
+	if egressRulesEqual(cur.GetRules(), policy.GetEgressPolicy().GetRules()) {
+		return nil
+	}
+	replacement := proto.Clone(policy.GetEgressPolicy()).(*ateapipb.EgressPolicy)
+	if replacement.Metadata == nil {
+		replacement.Metadata = &ateapipb.ResourceMetadata{}
+	}
+	replacement.Metadata.Uid = cur.GetMetadata().GetUid()
+	replacement.Metadata.Version = cur.GetMetadata().GetVersion()
+	if _, uerr := r.client.UpdateActorEgressPolicy(ctx, &ateapipb.UpdateActorEgressPolicyRequest{
+		Actor:        policy.GetActor(),
+		EgressPolicy: replacement,
+	}); uerr != nil {
+		return fmt.Errorf("substrate: update egress policy for %s: %w", id, uerr)
+	}
+	return nil
+}
+
+func egressRulesEqual(a, b []*ateapipb.EgressRule) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !proto.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *SubstrateRuntime) resuspendAfterFailedResume(atespace, actorName string) {
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, serr := r.client.SuspendActor(cleanupCtx, &ateapipb.SuspendActorRequest{
+		Actor:   &ateapipb.ObjectRef{Atespace: atespace, Name: actorName},
+		Options: &ateapipb.SuspendOptions{Mode: ateapipb.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS},
+	}); serr != nil && !isGRPCNotFound(serr) {
+		runtimeLog().Warn("substrate: best-effort re-suspend after failed resume did not complete",
+			"atespace", atespace, "actor", actorName, "error", serr)
+	}
+	r.dropRouterActor(atespace, actorName)
 }
 
 // rebootstrapResumedActor bootstraps an existing actor whose memory snapshot
@@ -409,7 +500,7 @@ func (r *SubstrateRuntime) rebootstrapResumedActor(ctx context.Context, cfg RunC
 			}
 			substrateAgentStateMu.Unlock()
 			r.dropRouterActor(atespace, actorName)
-			return fmt.Errorf("substrate: actor %s was bootstrapped by another caller before this broker's request reached it; deleted as a precaution", id)
+			return fmt.Errorf("substrate: actor %s was bootstrapped by another caller before this broker's request reached it; deleted as a precaution (%w)", id, errSubstrateResumeHijackedDeleted)
 		}
 		var pathErr *bootstrapPathRejectedError
 		if errors.As(err, &pathErr) {
@@ -472,7 +563,7 @@ func hasControlToken(id string) bool {
 func stageSubstrateExecSecrets(id string, secrets map[string]string) (rollback func()) {
 	substrateAgentStateMu.Lock()
 	prev, hadPrev := substrateExecSecrets[id]
-	substrateExecSecrets[id] = secrets
+	substrateExecSecrets[id] = mergeSubstrateExecSecrets(prev, secrets)
 	substrateAgentStateMu.Unlock()
 	return func() {
 		substrateAgentStateMu.Lock()
@@ -483,6 +574,57 @@ func stageSubstrateExecSecrets(id string, secrets map[string]string) (rollback f
 		}
 		substrateAgentStateMu.Unlock()
 	}
+}
+
+// mergeSubstrateExecSecrets combines prior and newly staged secret redaction
+// candidates without dropping rotated values that share the same "<source>:<key>"
+// label: when a key's value changed across an in-place resume, the prior value
+// is retained under a deterministic "prior:<key>" (or "prior#N:<key>") entry so
+// Exec error redaction hides both initial-boot and rotated secrets.
+func mergeSubstrateExecSecrets(prev, next map[string]string) map[string]string {
+	merged := make(map[string]string, len(prev)+len(next))
+	seenValues := make(map[string]bool, len(prev)+len(next))
+	for k, v := range next {
+		if v == "" {
+			continue
+		}
+		merged[k] = v
+		seenValues[v] = true
+	}
+	prevKeys := make([]string, 0, len(prev))
+	for k := range prev {
+		prevKeys = append(prevKeys, k)
+	}
+	sort.Strings(prevKeys)
+	for _, k := range prevKeys {
+		v := prev[k]
+		if v == "" || seenValues[v] {
+			continue
+		}
+		key := k
+		for seq := 1; ; seq++ {
+			if _, exists := merged[key]; !exists {
+				break
+			}
+			if seq == 1 {
+				key = "prior:" + k
+			} else {
+				key = fmt.Sprintf("prior#%d:%s", seq, k)
+			}
+		}
+		merged[key] = v
+		seenValues[v] = true
+	}
+	return merged
+}
+
+func isGRPCNotFound(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if status.Code(e) == codes.NotFound {
+			return true
+		}
+	}
+	return false
 }
 
 func recordedRunIDForUID(uid string) string {

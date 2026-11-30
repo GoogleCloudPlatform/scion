@@ -221,7 +221,7 @@ same image/resources/sandbox share one template.
 | `Run(cfg)` | Steps below (or in-place `runResume` when `cfg.Resume` is true and the actor exists). |
 | `Delete(id)` | See §9. |
 | `Stop(id)` | Same as `Delete`: an explicit stop deletes the actor rather than faking a stopped container. Checkpointing without discarding state goes through `Suspender.Suspend` (`POST /api/v1/agents/{id}/suspend` on the broker when `hub.native_suspend` is enabled). |
-| `SuspendSupported()` / `Suspend(ref)` / `Resume(ref)` | Implements `runtime.Suspender`: `SuspendSupported()` returns `true`. `Suspend` calls `SuspendActor` with `DURABILITY_MODE_SYNCHRONOUS` (checkpointing `SNAPSHOT_FIDELITY_MEMORY` + durable `/workspace`), polls `GetActor` through `ACTOR_STATE_SUSPENDING` until `ACTOR_STATE_SUSPENDED`, and drops pooled router `CONNECT` tunnels via `DropActor` while keeping the actor, its egress policy, and its in-memory control token/record (already-`SUSPENDED` is idempotent; `NotFound` wraps `ErrSuspendTargetGone` so the broker answers with the stop envelope). `Resume` checks `GetActor` (`NotFound` or non-resumable state wraps `ErrNotSuspended`), waits for any in-flight `SUSPENDING` to settle, calls `ResumeActor`, polls until `ACTOR_STATE_RUNNING`, drops pooled router tunnels, and polls `/scion/v1/healthz` (`awaiting-bootstrap` returns `errSubstrateMemoryNotRestored` so callers re-start through `Run` with `cfg.Resume`). |
+| `SuspendSupported()` / `Suspend(ref)` / `Resume(ref)` | Implements `runtime.Suspender`: `SuspendSupported()` returns `true`. `Suspend` calls `SuspendActor` with `DURABILITY_MODE_SYNCHRONOUS` (checkpointing `SNAPSHOT_FIDELITY_MEMORY` + durable `/workspace`), polls `GetActor` through `ACTOR_STATE_SUSPENDING` until `ACTOR_STATE_SUSPENDED`, and drops pooled router `CONNECT` tunnels via `DropActor` while keeping the actor, its egress policy, and its in-memory control token/record (already-`SUSPENDED` is idempotent; `NotFound` wraps `ErrSuspendTargetGone` so the broker answers with the stop envelope). `Resume` checks `GetActor`, enforces `ref.RunID` (`ErrRunMismatch`), wraps `NotFound` or non-resumable state in `ErrNotSuspended`, waits for any in-flight `SUSPENDING` to settle, calls `ResumeActor`, polls until `ACTOR_STATE_RUNNING`, drops pooled router tunnels, and polls `/scion/v1/healthz` (`awaiting-bootstrap` returns `errSubstrateMemoryNotRestored` so callers re-start through `Run` with `cfg.Resume`). |
 | `List(labelFilter)` | `ListActors` across all atespaces (paginated via `ListOptions{PageSize: 1000, PageToken}`), keeping only actors in a `scion-`-prefixed atespace (`substrateAtespacePrefix`) — `List` has no project context to scope the call. `ACTOR_STATE_SUSPENDED` maps to `Phase: "suspended"` (`state.PhaseSuspended`), so `pkg/agent`'s `Start` pre-clean keeps natively suspended entries on `Resume`. Substrate actors carry no labels of their own, so `AgentInfo` for a **record-having** actor (one this runtime instance has an in-memory record for, from its own `Run`, keyed by actor UID) reports the real agent slug as `Name`/`"scion.name"`. A **record-less** actor (no in-memory record — e.g. right after a broker restart) is reported under its raw, project-prefixed actor name instead, deliberately: it is never resolvable by a caller-supplied slug or project filter at all, so it can appear in an unfiltered listing without ever being actioned by the wrong caller (§9, §10). When a `"scion.name"` filter has no project-scoping key alongside it and more than one record-having actor shares that slug, `List` excludes all of them rather than guessing (§9). |
 | `GetLogs(id)` | Returns `ErrLogsNotSupported` and makes no ateapi or Kubernetes call. Worker pods are shared across atespaces and users; reading one at the pod level would return other tenants' actor output — and any worker-level lines naming other atespaces — alongside the caller's own, so this is not currently supported. See `deploy/substrate/README.md`, "Known limitations" → "Logs", for the operator-facing `kubectl` alternative. |
 | `Exec(id, argv)` | `POST /scion/v1/exec` via the router, authorized with the `control_token` minted at bootstrap (§5.3), header `ate-target-actor: <atespace>/<actor>` (§1). Returns stdout; a non-zero exit becomes an error that includes stderr. |
@@ -259,21 +259,29 @@ same image/resources/sandbox share one template.
 **In-place resume (`Run` with `cfg.Resume`):** before creating an atespace or
 template, when `cfg.Resume` is true `Run` calls `GetActor(atespace/actor)`. If
 `NotFound`, it falls through to the fresh 9-step launch above. Otherwise
+`runResume` fails closed before making any control-plane mutation if the broker
+lacks an in-memory `substrateAgentRecords[uid]` entry or `control_token` for
+the actor (e.g. after a broker restart) or if the recorded `scion.agent_id`
+does not match `cfg.Labels["scion.agent_id"]`. When those ownership checks pass,
 `runResume` verifies the actor is in a resumable state (`SUSPENDED`,
-`SUSPENDING`, `RESUMING`, or `RUNNING`), ensures the `default` `EgressPolicy`
-(`AlreadyExists` tolerated), calls `resumeActor` (dropping pooled router
-tunnels), and checks `/scion/v1/healthz`:
+`SUSPENDING`, `RESUMING`, or `RUNNING`), reconciles the `default` `EgressPolicy`
+(`GetActorEgressPolicy` + `UpdateActorEgressPolicy` on `AlreadyExists` when
+rules changed), calls `resumeActor` (dropping pooled router tunnels), and
+checks `/scion/v1/healthz` (best-effort re-suspending via `SuspendActor` if a
+formerly non-running actor was woken and a subsequent resume step fails):
 - If `healthz` reports `running` (memory snapshot restored), `runResume`
-  updates `substrateExecSecrets` and `substrateAgentRecords[uid]` with the new
-  run's labels/ID while keeping the existing `control_token`, writes the start's
-  freshly minted Hub token to `~/.scion/scion-token` (`0600`) via
+  atomically writes the start's freshly minted `~/.scion/transport-token` and
+  `~/.scion/scion-token` (`0600`, writing `transport-token` before
+  `scion-token` so `sciontool`'s file watcher reloads both together) via
   `ExecWithStdin` (`refreshHubCredentials`, since the Hub revoked prior tokens
-  on suspend), and signals `SIGUSR2` best effort (`sciontool init`'s credential
-  file watcher adopts the renamed file even when UID-dropped exec cannot signal
-  PID 1).
+  on suspend), signals `SIGUSR2` best effort, merges prior + new
+  `substrateExecSecrets` redaction candidates, updates
+  `substrateAgentRecords[uid]` with the new run's labels/ID while keeping the
+  existing `control_token`, and notifies `cfg.OnMemoryRestored`.
 - If `healthz` reports `awaiting-bootstrap` (volumes restored without memory),
   `runResume` re-bootstraps the existing actor in place with a freshly minted
-  `control_token` and records the updated state without calling `CreateActor`.
+  `control_token` and records the updated state without calling `CreateActor`
+  (deleting the actor if another bootstrapper wins a 409 race).
 
 **Cleanup on failure:** if any step after `CreateActor` fails, `Run` deletes
 the actor and the egress policy (best effort) before returning the error.
@@ -1163,6 +1171,12 @@ every runtime — not a substrate-specific mechanism:
   `https://scion-hub.<ns>.svc.cluster.local`) rather than short `.svc`
   hostnames (§7), because Cloud-Hypervisor guest `/etc/resolv.conf` does not
   populate Kubernetes `search svc.cluster.local` domains.
+- **Hub `PATCH` (`EditNow`) changes to boot-time fields (`image`, `resources`,
+  `env`, `secrets`, `limits`) made while an agent is `suspended` do not apply
+  to an in-place memory-restored resume** (`hub.native_suspend`, §4): `EgressPolicy`
+  (`egress_allow`) and `~/.scion/transport-token` + `~/.scion/scion-token` are
+  reconciled in place on resume, whereas changing boot-time VM/container
+  fields requires a full `stop` and `start` to recreate the actor.
 
 ## 11. Future work
 

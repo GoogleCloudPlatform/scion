@@ -589,6 +589,40 @@ func TestAgentStore_ClaimIdleSuspend_AndDeliveryHandshake(t *testing.T) {
 			assert.Equal(t, string(state.PhaseSuspended), afterExit.Phase)
 			assert.Equal(t, string(state.SuspendReasonIdle), afterExit.SuspendReason)
 			assert.Equal(t, string(state.ActivityIdle), afterExit.Activity)
+
+			// Multi-replica post-suspend broker heartbeat on a native-suspending
+			// runtime (Substrate) reporting Phase="suspended" with no SuspendReason
+			// before the claiming replica runs IfIdleSuspendCommit: the active claim
+			// stays held and IfIdleSuspendCommit commits SuspendReason="idle".
+			aSusp, condSusp := makeEligible("heartbeat-native-suspended")
+			_, _, cuSusp, err := s.ClaimIdleSuspend(ctx, aSusp.ID, condSusp)
+			require.NoError(t, err)
+			require.NoError(t, s.UpdateAgentStatus(ctx, aSusp.ID, store.AgentStatusUpdate{
+				Phase:              string(state.PhaseSuspended),
+				ContainerStatus:    "suspended",
+				Heartbeat:          true,
+				ReportSource:       store.StatusReportSourceRuntime,
+				ReportRunID:        aSusp.RunID,
+				GuardReincarnation: true,
+			}))
+			midSusp, err := s.GetAgent(ctx, aSusp.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseStopped), midSusp.Phase, "runtime Phase=suspended heartbeat must coalesce to stopped while idle-suspend claim is active")
+			assert.Empty(t, midSusp.SuspendReason)
+			assert.True(t, midSusp.IdleSuspendClaimActive)
+			require.NoError(t, s.UpdateAgentStatus(ctx, aSusp.ID, store.AgentStatusUpdate{
+				Phase:               string(state.PhaseSuspended),
+				ContainerStatus:     "stopped",
+				RetainedActivity:    string(state.ActivityIdle),
+				SuspendReason:       string(state.SuspendReasonIdle),
+				IfRunID:             aSusp.RunID,
+				IfIdleSuspendCommit: &cuSusp,
+			}))
+			afterSusp, err := s.GetAgent(ctx, aSusp.ID)
+			require.NoError(t, err)
+			assert.Equal(t, string(state.PhaseSuspended), afterSusp.Phase)
+			assert.Equal(t, string(state.SuspendReasonIdle), afterSusp.SuspendReason)
+			assert.Equal(t, string(state.ActivityIdle), afterSusp.Activity)
 		})
 	})
 

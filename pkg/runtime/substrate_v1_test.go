@@ -52,9 +52,10 @@ type wireCall struct {
 // answers from canned replies, without any network. It proves what the
 // re-vendored stubs actually put on the wire.
 type wireRecorder struct {
-	mu      sync.Mutex
-	calls   []wireCall
-	replies map[string]func(req proto.Message) (proto.Message, error)
+	mu           sync.Mutex
+	calls        []wireCall
+	replies      map[string]func(req proto.Message) (proto.Message, error)
+	egressPolicy *ateapipb.EgressPolicy
 }
 
 const controlService = "/substrate.ateapi.v1.Control/"
@@ -67,7 +68,8 @@ func newWireRecorder() *wireRecorder {
 			Status:   &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_RUNNING},
 		}, nil
 	}
-	return &wireRecorder{replies: map[string]func(proto.Message) (proto.Message, error){
+	var w *wireRecorder
+	w = &wireRecorder{replies: map[string]func(proto.Message) (proto.Message, error){
 		"GetActor": running,
 		"GetActorTemplate": func(proto.Message) (proto.Message, error) {
 			return nil, status.Error(codes.NotFound, "no template")
@@ -84,6 +86,34 @@ func newWireRecorder() *wireRecorder {
 			a.Metadata.Uid = fakeActorUID
 			return a, nil
 		},
+		"CreateActorEgressPolicy": func(req proto.Message) (proto.Message, error) {
+			ep := proto.Clone(req.(*ateapipb.CreateActorEgressPolicyRequest).GetEgressPolicy()).(*ateapipb.EgressPolicy)
+			if ep.Metadata == nil {
+				ep.Metadata = &ateapipb.ResourceMetadata{}
+			}
+			ep.Metadata.Uid = "egress-uid-default"
+			ep.Metadata.Version = 1
+			w.mu.Lock()
+			w.egressPolicy = ep
+			w.mu.Unlock()
+			return proto.Clone(ep).(*ateapipb.EgressPolicy), nil
+		},
+		"GetActorEgressPolicy": func(proto.Message) (proto.Message, error) {
+			w.mu.Lock()
+			ep := w.egressPolicy
+			w.mu.Unlock()
+			if ep == nil {
+				return &ateapipb.EgressPolicy{}, nil
+			}
+			return proto.Clone(ep).(*ateapipb.EgressPolicy), nil
+		},
+		"UpdateActorEgressPolicy": func(req proto.Message) (proto.Message, error) {
+			ep := proto.Clone(req.(*ateapipb.UpdateActorEgressPolicyRequest).GetEgressPolicy()).(*ateapipb.EgressPolicy)
+			w.mu.Lock()
+			w.egressPolicy = ep
+			w.mu.Unlock()
+			return proto.Clone(ep).(*ateapipb.EgressPolicy), nil
+		},
 		"ResumeActor": func(proto.Message) (proto.Message, error) {
 			return &ateapipb.ResumeActorResponse{
 				Actor:   &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_RUNNING}},
@@ -96,6 +126,7 @@ func newWireRecorder() *wireRecorder {
 			}, nil
 		},
 	}}
+	return w
 }
 
 func (w *wireRecorder) client(t *testing.T) ateapipb.ControlClient {
@@ -633,8 +664,8 @@ func TestSubstrateRunResume_FullLifecycleAndCredentialRefresh(t *testing.T) {
 	if resumedID != id {
 		t.Errorf("Run(resume) id = %q, want %q", resumedID, id)
 	}
-	if got := strings.Join(w.methods(), ","); got != "GetActor,CreateActorEgressPolicy,ResumeActor" {
-		t.Errorf("Run(resume) RPCs = %s, want GetActor,CreateActorEgressPolicy,ResumeActor", got)
+	if got := strings.Join(w.methods(), ","); got != "GetActor,CreateActorEgressPolicy,GetActorEgressPolicy,ResumeActor" {
+		t.Errorf("Run(resume) RPCs = %s, want GetActor,CreateActorEgressPolicy,GetActorEgressPolicy,ResumeActor", got)
 	}
 	if fa.lastBootstrap != nil {
 		t.Error("Run(resume) re-bootstrapped an actor whose memory was restored")
@@ -669,24 +700,38 @@ func TestSubstrateRunResume_FullLifecycleAndCredentialRefresh(t *testing.T) {
 
 // TestSubstrateRunResume_MemoryNotRestoredReBootstraps: when the resumed
 // actor's control server is awaiting bootstrap again (only volumes were
-// restored), Run re-bootstraps it in place with a fresh control token,
-// updates in-memory state, and never calls CreateActor.
+// restored within the same broker lifetime), Run re-bootstraps it in place
+// with a fresh control token, updates in-memory state, and never calls
+// CreateActor.
 func TestSubstrateRunResume_MemoryNotRestoredReBootstraps(t *testing.T) {
 	w := newWireRecorder()
+	actorState := ateapipb.ActorState_ACTOR_STATE_RUNNING
 	w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
 		ref := req.(*ateapipb.GetActorRequest).GetActor()
 		return &ateapipb.Actor{
 			Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: fakeActorUID},
-			Status:   &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED},
+			Status:   &ateapipb.ActorStatus{State: actorState},
 		}, nil
 	}
 	rt, fa := newWireRuntime(t, w, config.V1SubstrateConfig{})
+	ctx := context.Background()
+
+	initCfg := testSubstrateRunConfig()
+	initCfg.Labels = map[string]string{"scion.name": "test-agent", api.LabelRunID: "run-initial"}
+	if _, err := rt.Run(ctx, initCfg); err != nil {
+		t.Fatalf("Run(initial) error = %v", err)
+	}
+	actorState = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+	fa.mu.Lock()
 	fa.healthzState = healthzAwaitingBootstrap
+	fa.lastBootstrap = nil
+	fa.mu.Unlock()
+	w.reset()
 
 	cfg := testSubstrateRunConfig()
 	cfg.Resume = true
 	cfg.Labels = map[string]string{"scion.name": "test-agent", api.LabelRunID: "run-reboot"}
-	id, err := rt.Run(context.Background(), cfg)
+	id, err := rt.Run(ctx, cfg)
 	if err != nil {
 		t.Fatalf("Run(resume) error = %v", err)
 	}
@@ -1113,23 +1158,34 @@ func TestSubstrateRunResume_TransportAndHubTokensWrittenInOrder(t *testing.T) {
 // an actionable error instead of treating the actor as healthy.
 func TestSubstrateResume_InitFailedRejected(t *testing.T) {
 	w := newWireRecorder()
+	actorState := ateapipb.ActorState_ACTOR_STATE_RUNNING
 	w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
 		ref := req.(*ateapipb.GetActorRequest).GetActor()
 		return &ateapipb.Actor{
 			Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: fakeActorUID},
-			Status:   &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED},
+			Status:   &ateapipb.ActorStatus{State: actorState},
 		}, nil
 	}
 	rt, fa := newWireRuntime(t, w, config.V1SubstrateConfig{})
-	fa.healthzState = "init-failed"
+	ctx := context.Background()
 
-	if err := rt.Resume(context.Background(), RunRef{ID: "scion-x/proj--agent"}); err == nil || !strings.Contains(err.Error(), "init-failed") {
+	initCfg := testSubstrateRunConfig()
+	id, err := rt.Run(ctx, initCfg)
+	if err != nil {
+		t.Fatalf("Run(initial): %v", err)
+	}
+	actorState = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+	fa.mu.Lock()
+	fa.healthzState = "init-failed"
+	fa.mu.Unlock()
+
+	if err := rt.Resume(ctx, RunRef{ID: id}); err == nil || !strings.Contains(err.Error(), "init-failed") {
 		t.Fatalf("Resume(init-failed) = %v, want error naming init-failed", err)
 	}
 
 	cfg := testSubstrateRunConfig()
 	cfg.Resume = true
-	if _, err := rt.Run(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "init-failed") {
+	if _, err := rt.Run(ctx, cfg); err == nil || !strings.Contains(err.Error(), "init-failed") {
 		t.Fatalf("Run(resume, init-failed) = %v, want error naming init-failed", err)
 	}
 }
@@ -1298,20 +1354,30 @@ func TestSubstrateResume_ResumingWaitRunningAndRunningPool(t *testing.T) {
 // its egress policy just like Run does.
 func TestSubstrateRunResume_RebootstrapHijackDeletesActor(t *testing.T) {
 	w := newWireRecorder()
+	actorState := ateapipb.ActorState_ACTOR_STATE_RUNNING
 	w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
 		ref := req.(*ateapipb.GetActorRequest).GetActor()
 		return &ateapipb.Actor{
 			Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: fakeActorUID},
-			Status:   &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED},
+			Status:   &ateapipb.ActorStatus{State: actorState},
 		}, nil
 	}
 	rt, fa := newWireRuntime(t, w, config.V1SubstrateConfig{})
+	ctx := context.Background()
+
+	if _, err := rt.Run(ctx, testSubstrateRunConfig()); err != nil {
+		t.Fatalf("Run(initial): %v", err)
+	}
+	actorState = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+	fa.mu.Lock()
 	fa.healthzState = healthzAwaitingBootstrap
 	fa.bootstrapStatus = http.StatusConflict
+	fa.mu.Unlock()
+	w.reset()
 
 	cfg := testSubstrateRunConfig()
 	cfg.Resume = true
-	_, err := rt.Run(context.Background(), cfg)
+	_, err := rt.Run(ctx, cfg)
 	if err == nil || !strings.Contains(err.Error(), "deleted as a precaution") {
 		t.Fatalf("Run(resume, hijacked) = %v, want hijack precaution error", err)
 	}
@@ -1319,4 +1385,351 @@ func TestSubstrateRunResume_RebootstrapHijackDeletesActor(t *testing.T) {
 	if !strings.Contains(methods, "DeleteActorEgressPolicy") || !strings.Contains(methods, "DeleteActor") {
 		t.Fatalf("RPCs on re-bootstrap hijack = %s, want DeleteActorEgressPolicy and DeleteActor", methods)
 	}
+	if strings.Contains(methods, "SuspendActor") {
+		t.Fatalf("RPCs on re-bootstrap hijack = %s, must NOT call SuspendActor after deleting hijacked actor", methods)
+	}
+}
+
+// TestSubstrateRunResume_PostRestartAndFailedResumeSafety verifies pre-flight
+// ownership/control-token checks and post-wakeup failure cleanup on
+// Run(Resume=true):
+//   - post-restart Run(Resume=true) when healthz == running fails closed BEFORE
+//     CreateActorEgressPolicy or ResumeActor (zero compute woken);
+//   - post-restart Run(Resume=true) when a record-less actor from Agent A exists
+//     and Agent B reuses the same slug with healthz == awaiting-bootstrap fails
+//     closed BEFORE CreateActorEgressPolicy or ResumeActor (zero cross-UUID
+//     workspace adoption);
+//   - same-broker-lifetime Run(Resume=true) that fails after waking a SUSPENDED
+//     actor (credential refresh failure or unhealthy healthz) issues a
+//     best-effort SuspendActor so no running microVM is stranded on a worker.
+func TestSubstrateRunResume_PostRestartAndFailedResumeSafety(t *testing.T) {
+	t.Run("post-restart healthz running issues zero EgressPolicy or ResumeActor RPCs", func(t *testing.T) {
+		w := newWireRecorder()
+		w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
+			ref := req.(*ateapipb.GetActorRequest).GetActor()
+			return &ateapipb.Actor{
+				Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: fakeActorUID},
+				Status:   &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED},
+			}, nil
+		}
+		rt, fa := newWireRuntime(t, w, config.V1SubstrateConfig{})
+		fa.healthzState = healthzRunning
+
+		cfg := testSubstrateRunConfig()
+		cfg.Resume = true
+		cfg.Labels = map[string]string{
+			"scion.name":     "test-agent",
+			api.LabelAgentID: "11111111-1111-4111-8111-111111111111",
+			api.LabelRunID:   "run-after-restart",
+		}
+		_, err := rt.Run(context.Background(), cfg)
+		if err == nil {
+			t.Fatal("Run(resume after restart) = nil, want fail-closed error")
+		}
+		if got := strings.Join(w.methods(), ","); got != "GetActor" {
+			t.Fatalf("RPCs after broker restart = %s, want ONLY GetActor (zero CreateActorEgressPolicy / ResumeActor)", got)
+		}
+	})
+
+	t.Run("post-restart awaiting-bootstrap across reused slug issues zero ResumeActor and never adopts workspace", func(t *testing.T) {
+		w := newWireRecorder()
+		w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
+			ref := req.(*ateapipb.GetActorRequest).GetActor()
+			return &ateapipb.Actor{
+				Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: fakeActorUID},
+				Status:   &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED},
+			}, nil
+		}
+		rt, fa := newWireRuntime(t, w, config.V1SubstrateConfig{})
+		fa.healthzState = healthzAwaitingBootstrap
+
+		cfgB := testSubstrateRunConfig()
+		cfgB.Resume = true
+		cfgB.Labels = map[string]string{
+			"scion.name":     "test-agent",
+			api.LabelAgentID: "22222222-2222-4222-8222-222222222222",
+			api.LabelRunID:   "run-agent-b",
+		}
+		_, err := rt.Run(context.Background(), cfgB)
+		if err == nil {
+			t.Fatal("Run(resume of record-less actor by Agent B) = nil, want fail-closed error")
+		}
+		if got := strings.Join(w.methods(), ","); got != "GetActor" {
+			t.Fatalf("RPCs on post-restart awaiting-bootstrap = %s, want ONLY GetActor", got)
+		}
+		if fa.lastBootstrap != nil {
+			t.Fatal("record-less actor was bootstrapped and adopted by Agent B")
+		}
+	})
+
+	t.Run("failed resume after waking suspended actor triggers best-effort SuspendActor", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			healthz     string
+			failRefresh bool
+		}{
+			{"credential refresh failure", healthzRunning, true},
+			{"unhealthy init-failed healthz", "init-failed", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(home, ".scion"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				w := newWireRecorder()
+				actorState := ateapipb.ActorState_ACTOR_STATE_RUNNING
+				w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
+					ref := req.(*ateapipb.GetActorRequest).GetActor()
+					return &ateapipb.Actor{
+						Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: fakeActorUID},
+						Status:   &ateapipb.ActorStatus{State: actorState},
+					}, nil
+				}
+				w.replies["SuspendActor"] = func(proto.Message) (proto.Message, error) {
+					actorState = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+					return &ateapipb.SuspendActorResponse{Actor: &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: actorState}}}, nil
+				}
+				w.replies["ResumeActor"] = func(proto.Message) (proto.Message, error) {
+					actorState = ateapipb.ActorState_ACTOR_STATE_RUNNING
+					return &ateapipb.ResumeActorResponse{Actor: &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: actorState}}, Resumed: true}, nil
+				}
+				rt, fa := newWireRuntime(t, w, config.V1SubstrateConfig{})
+				ctx := context.Background()
+
+				cfg1 := testSubstrateRunConfig()
+				cfg1.HomeDir = home
+				cfg1.Labels = map[string]string{"scion.name": "test-agent", api.LabelAgentID: "agent-1", api.LabelRunID: "run-1"}
+				id, err := rt.Run(ctx, cfg1)
+				if err != nil {
+					t.Fatalf("Run(run-1): %v", err)
+				}
+				if err := rt.Suspend(ctx, RunRef{ID: id, RunID: "run-1"}); err != nil {
+					t.Fatalf("Suspend(run-1): %v", err)
+				}
+
+				if tc.failRefresh {
+					if err := os.WriteFile(filepath.Join(home, ".scion", "scion-token"), []byte("fresh-tok\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					fa.mu.Lock()
+					fa.onExec = func(execRequest, string) {
+						fa.mu.Lock()
+						fa.execStatus = http.StatusInternalServerError
+						fa.execResp = execResponse{Stderr: "refresh failed"}
+						fa.mu.Unlock()
+					}
+					fa.mu.Unlock()
+				}
+				fa.mu.Lock()
+				fa.healthzState = tc.healthz
+				fa.mu.Unlock()
+				w.reset()
+
+				cfg2 := testSubstrateRunConfig()
+				cfg2.Resume = true
+				cfg2.HomeDir = home
+				cfg2.Labels = map[string]string{"scion.name": "test-agent", api.LabelAgentID: "agent-1", api.LabelRunID: "run-2"}
+				if _, err := rt.Run(ctx, cfg2); err == nil {
+					t.Fatal("Run(resume) = nil, want error")
+				}
+				methods := strings.Join(w.methods(), ",")
+				if !strings.Contains(methods, "SuspendActor") || actorState != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+					t.Fatalf("after failed resume: RPCs=%s actorState=%s, want best-effort SuspendActor leaving actor SUSPENDED", methods, actorState)
+				}
+			})
+		}
+	})
+}
+
+// TestSubstrateRunResume_ReconcilesEgressPolicyOnAlreadyExists verifies that
+// when CreateActorEgressPolicy returns AlreadyExists on resume,
+// SubstrateRuntime reads the existing policy via GetActorEgressPolicy and calls
+// UpdateActorEgressPolicy (carrying Metadata.Uid and Metadata.Version) whenever
+// the desired egress rules changed while suspended.
+func TestSubstrateRunResume_ReconcilesEgressPolicyOnAlreadyExists(t *testing.T) {
+	w := newWireRecorder()
+	actorState := ateapipb.ActorState_ACTOR_STATE_RUNNING
+	var storedPolicy *ateapipb.EgressPolicy
+	w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
+		ref := req.(*ateapipb.GetActorRequest).GetActor()
+		return &ateapipb.Actor{
+			Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: fakeActorUID},
+			Status:   &ateapipb.ActorStatus{State: actorState},
+		}, nil
+	}
+	w.replies["CreateActorEgressPolicy"] = func(req proto.Message) (proto.Message, error) {
+		if storedPolicy != nil {
+			return nil, status.Error(codes.AlreadyExists, "policy exists")
+		}
+		ep := proto.Clone(req.(*ateapipb.CreateActorEgressPolicyRequest).GetEgressPolicy()).(*ateapipb.EgressPolicy)
+		ep.Metadata.Uid = "egress-uid-1"
+		ep.Metadata.Version = 7
+		storedPolicy = ep
+		return proto.Clone(ep).(*ateapipb.EgressPolicy), nil
+	}
+	w.replies["GetActorEgressPolicy"] = func(proto.Message) (proto.Message, error) {
+		return proto.Clone(storedPolicy).(*ateapipb.EgressPolicy), nil
+	}
+	var updatedReq *ateapipb.UpdateActorEgressPolicyRequest
+	w.replies["UpdateActorEgressPolicy"] = func(req proto.Message) (proto.Message, error) {
+		updatedReq = proto.Clone(req.(*ateapipb.UpdateActorEgressPolicyRequest)).(*ateapipb.UpdateActorEgressPolicyRequest)
+		storedPolicy = proto.Clone(updatedReq.GetEgressPolicy()).(*ateapipb.EgressPolicy)
+		return proto.Clone(storedPolicy).(*ateapipb.EgressPolicy), nil
+	}
+	rt, fa := newWireRuntime(t, w, config.V1SubstrateConfig{
+		EgressAllow: []string{"*.github.com", "registry.npmjs.org"},
+	})
+	ctx := context.Background()
+
+	cfg1 := testSubstrateRunConfig()
+	cfg1.GitClone = &api.GitCloneConfig{URL: "https://github.com/org/repo.git"}
+	cfg1.Env = append(cfg1.Env, "SCION_OTEL_ENDPOINT=https://registry.npmjs.org:4318")
+	cfg1.Labels = map[string]string{"scion.name": "test-agent", api.LabelAgentID: "agent-1", api.LabelRunID: "run-1"}
+	if _, err := rt.Run(ctx, cfg1); err != nil {
+		t.Fatalf("Run(run-1): %v", err)
+	}
+	actorState = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+	fa.mu.Lock()
+	fa.healthzState = healthzRunning
+	fa.mu.Unlock()
+	w.reset()
+
+	rt.cfg.EgressAllow = []string{"*.github.com"}
+	cfg2 := testSubstrateRunConfig()
+	cfg2.Resume = true
+	cfg2.GitClone = &api.GitCloneConfig{URL: "https://github.com/org/repo.git"}
+	cfg2.Labels = map[string]string{"scion.name": "test-agent", api.LabelAgentID: "agent-1", api.LabelRunID: "run-2"}
+	if _, err := rt.Run(ctx, cfg2); err != nil {
+		t.Fatalf("Run(resume, tightened egress): %v", err)
+	}
+	if updatedReq == nil {
+		t.Fatalf("UpdateActorEgressPolicy was not called when egress rules changed; RPCs = %v", w.methods())
+	}
+	if updatedReq.GetEgressPolicy().GetMetadata().GetUid() != "egress-uid-1" ||
+		updatedReq.GetEgressPolicy().GetMetadata().GetVersion() != 7 {
+		t.Fatalf("UpdateActorEgressPolicy metadata = %+v, want uid=egress-uid-1 version=7", updatedReq.GetEgressPolicy().GetMetadata())
+	}
+}
+
+// TestSubstrateRunResume_MergesPriorAndNewExecSecrets verifies that an in-place
+// memory-restored resume keeps initial-boot secrets alongside rotated resume
+// secrets in substrateExecSecrets so Exec error redaction hides both.
+func TestSubstrateRunResume_MergesPriorAndNewExecSecrets(t *testing.T) {
+	w := newWireRecorder()
+	actorState := ateapipb.ActorState_ACTOR_STATE_RUNNING
+	w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
+		ref := req.(*ateapipb.GetActorRequest).GetActor()
+		return &ateapipb.Actor{
+			Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: fakeActorUID},
+			Status:   &ateapipb.ActorStatus{State: actorState},
+		}, nil
+	}
+	rt, fa := newWireRuntime(t, w, config.V1SubstrateConfig{})
+	ctx := context.Background()
+
+	const (
+		bootSecret   = "ghs_initialBootSecretValueV1"
+		resumeSecret = "ghs_rotatedResumeSecretValueV2"
+	)
+	cfg1 := testSubstrateRunConfig()
+	cfg1.ResolvedSecrets = []api.ResolvedSecret{{Name: "GITHUB_TOKEN", Type: "environment", Value: bootSecret}}
+	cfg1.Labels = map[string]string{"scion.name": "test-agent", api.LabelAgentID: "agent-1", api.LabelRunID: "run-1"}
+	id, err := rt.Run(ctx, cfg1)
+	if err != nil {
+		t.Fatalf("Run(run-1): %v", err)
+	}
+	actorState = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+	fa.mu.Lock()
+	fa.healthzState = healthzRunning
+	fa.mu.Unlock()
+
+	cfg2 := testSubstrateRunConfig()
+	cfg2.Resume = true
+	cfg2.ResolvedSecrets = []api.ResolvedSecret{{Name: "GITHUB_TOKEN", Type: "environment", Value: resumeSecret}}
+	cfg2.Labels = map[string]string{"scion.name": "test-agent", api.LabelAgentID: "agent-1", api.LabelRunID: "run-2"}
+	if _, err := rt.Run(ctx, cfg2); err != nil {
+		t.Fatalf("Run(resume, run-2): %v", err)
+	}
+
+	fa.mu.Lock()
+	fa.execStatus = http.StatusInternalServerError
+	fa.execResp = execResponse{Stderr: "boom old=" + bootSecret + " new=" + resumeSecret}
+	fa.mu.Unlock()
+
+	_, err = rt.Exec(ctx, id, []string{"env"})
+	if err == nil {
+		t.Fatal("Exec() = nil, want error")
+	}
+	if strings.Contains(err.Error(), bootSecret) || strings.Contains(err.Error(), resumeSecret) {
+		t.Fatalf("Exec() error leaked secret(s): %v", err)
+	}
+}
+
+// TestSubstrateResume_EnforcesRunIDAndWrapsNotFound verifies that
+// Suspender.Resume checks ref.RunID consistently with Suspend and wraps
+// codes.NotFound from ResumeActor / waitRunning in ErrNotSuspended.
+func TestSubstrateResume_EnforcesRunIDAndWrapsNotFound(t *testing.T) {
+	t.Run("ref.RunID mismatch returns ErrRunMismatch without ResumeActor", func(t *testing.T) {
+		w := newWireRecorder()
+		actorState := ateapipb.ActorState_ACTOR_STATE_RUNNING
+		w.replies["GetActor"] = func(req proto.Message) (proto.Message, error) {
+			ref := req.(*ateapipb.GetActorRequest).GetActor()
+			return &ateapipb.Actor{
+				Metadata: &ateapipb.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName(), Uid: fakeActorUID},
+				Status:   &ateapipb.ActorStatus{State: actorState},
+			}, nil
+		}
+		rt, _ := newWireRuntime(t, w, config.V1SubstrateConfig{})
+		ctx := context.Background()
+
+		cfg := testSubstrateRunConfig()
+		cfg.Labels = map[string]string{"scion.name": "test-agent", api.LabelRunID: "run-current"}
+		id, err := rt.Run(ctx, cfg)
+		if err != nil {
+			t.Fatalf("Run(run-current): %v", err)
+		}
+		actorState = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
+		w.reset()
+
+		err = rt.Resume(ctx, RunRef{ID: id, RunID: "run-stale"})
+		if !errors.Is(err, ErrRunMismatch) {
+			t.Fatalf("Resume(run-stale) = %v, want ErrRunMismatch", err)
+		}
+		if got := strings.Join(w.methods(), ","); got != "GetActor" {
+			t.Fatalf("RPCs on stale Resume = %s, want only GetActor", got)
+		}
+	})
+
+	t.Run("NotFound during ResumeActor wraps ErrNotSuspended", func(t *testing.T) {
+		w := newWireRecorder()
+		w.replies["GetActor"] = func(proto.Message) (proto.Message, error) {
+			return &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED}}, nil
+		}
+		w.replies["ResumeActor"] = func(proto.Message) (proto.Message, error) {
+			return nil, status.Error(codes.NotFound, "gone during ResumeActor")
+		}
+		rt, _ := newWireRuntime(t, w, config.V1SubstrateConfig{})
+		if err := rt.Resume(context.Background(), RunRef{ID: "scion-x/proj--agent"}); !errors.Is(err, ErrNotSuspended) {
+			t.Fatalf("Resume() when ResumeActor returns NotFound = %v, want ErrNotSuspended", err)
+		}
+	})
+
+	t.Run("NotFound during waitRunning wraps ErrNotSuspended", func(t *testing.T) {
+		w := newWireRecorder()
+		gets := 0
+		w.replies["GetActor"] = func(proto.Message) (proto.Message, error) {
+			gets++
+			if gets == 1 {
+				return &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_SUSPENDED}}, nil
+			}
+			return nil, status.Error(codes.NotFound, "gone during waitRunning")
+		}
+		w.replies["ResumeActor"] = func(proto.Message) (proto.Message, error) {
+			return &ateapipb.ResumeActorResponse{Actor: &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: ateapipb.ActorState_ACTOR_STATE_RESUMING}}}, nil
+		}
+		rt, _ := newWireRuntime(t, w, config.V1SubstrateConfig{})
+		if err := rt.Resume(context.Background(), RunRef{ID: "scion-x/proj--agent"}); !errors.Is(err, ErrNotSuspended) {
+			t.Fatalf("Resume() when waitRunning returns NotFound = %v, want ErrNotSuspended", err)
+		}
+	})
 }

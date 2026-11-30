@@ -119,6 +119,12 @@ type RunConfig struct {
 	// the local layout (on Kubernetes, one claim per shared dir).
 	SharedDirStorage *SharedDirRealization
 	BrokerMode       bool
+	// OnMemoryRestored, when non-nil, is invoked by a runtime's Run(Resume=true)
+	// branch when it restores a checkpointed guest's memory snapshot in place
+	// without restarting the harness process (e.g. SubstrateRuntime with
+	// healthz == running). AgentManager.Start uses this to skip queuing a
+	// harness-restart deferred resume instruction on WakeForMessage wakes.
+	OnMemoryRestored func() `json:"-"`
 	// GitHubTokenInstallationOnly mirrors api.StartOptions.GitHubTokenInstallationOnly:
 	// when true, host-env ${VAR} expansion in agent-visible runtime paths (such as
 	// volume sources and targets) refuses blocked GitHub token env keys in addition

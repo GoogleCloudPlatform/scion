@@ -394,3 +394,224 @@ func TestNativeSuspend_PostSuspendForceHeartbeatNeverTriggersIntentStopBackstop(
 		})
 	}
 }
+
+// TestNativeSuspend_IdleAutoSuspend_CrossReplicaHeartbeatAndRecovery verifies
+// Hub idle auto-suspend commit, recovery, and credential revocation when broker
+// heartbeats report Phase="suspended":
+//   - (a) HA multi-replica race: Replica A claims idle auto-suspend and
+//     dispatches /suspend, while forceHeartbeatAll("suspend") lands on
+//     Replica B (where lifecycleOps.active is false) with Phase="suspended"
+//     BEFORE Replica A calls recordIdleSuspendCommit; Replica A's commit must
+//     succeed, set SuspendReason="idle", revoke Hub credentials, and clear
+//     IdleSuspendClaimUntil.
+//   - (b) Unknown-outcome idle auto-suspend (502/timeout after broker
+//     checkpoint) followed by a Phase="suspended" heartbeat and expired claim:
+//     both recoverIdleSuspendClaims (sweep) and waitForIdleSuspendToSettle /
+//     recoverExpiredIdleClaimOnDemand must commit SuspendReason="idle", revoke
+//     Hub credentials, and clear IdleSuspendClaimUntil.
+//   - (c) Unplanned out-of-band runtime suspension (Phase="suspended"
+//     heartbeat with no Hub stop/suspend or idle claim): Hub credentials are
+//     revoked so a checkpointed guest does not retain live credentials.
+func TestNativeSuspend_IdleAutoSuspend_CrossReplicaHeartbeatAndRecovery(t *testing.T) {
+	ctx := context.Background()
+	srvA, s := testServer(t)
+	setExperimentOverrides(t, srvA, map[string]bool{
+		experiments.NativeSuspend: true,
+		experiments.IdleSuspend:   true,
+	})
+	srvA.mu.Lock()
+	srvA.config.AutoSuspendIdle = true
+	srvA.config.IdleSuspendAfter = MinIdleSuspendAfter
+	srvA.mu.Unlock()
+
+	srvB, err := newTestHubServer(t, testServerConfig(), s)
+	require.NoError(t, err)
+	srvB.SetHubID("test-hub-id-b")
+	waitUserScopedDataSweep(t, srvB)
+	setExperimentOverrides(t, srvB, map[string]bool{
+		experiments.NativeSuspend: true,
+		experiments.IdleSuspend:   true,
+	})
+
+	postSuspendedHB := func(t *testing.T, targetSrv *Server, a *store.Agent) {
+		t.Helper()
+		hb := brokerHeartbeatRequest{
+			Status: store.BrokerStatusOnline,
+			Projects: []brokerProjectHeartbeat{{
+				ProjectID: a.ProjectID,
+				Agents: []brokerAgentHeartbeat{{
+					Slug:            a.Slug,
+					AgentID:         a.ID,
+					RunID:           a.RunID,
+					Phase:           string(state.PhaseSuspended),
+					ContainerStatus: "suspended",
+					RuntimeTarget:   "substrate",
+				}},
+			}},
+		}
+		rec := doRequest(t, targetSrv, http.MethodPost, "/api/v1/runtime-brokers/"+a.RuntimeBrokerID+"/heartbeat", hb)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+
+	mintLiveCred := func(t *testing.T, a *store.Agent, suffix string) string {
+		t.Helper()
+		credID := tid("cred-" + suffix)
+		now := time.Now().UTC()
+		require.NoError(t, s.CreateAgentCredential(ctx, &store.AgentCredential{
+			ID:           credID,
+			AgentID:      a.ID,
+			ProjectID:    a.ProjectID,
+			TokenJTIHash: "jti-hash-" + suffix,
+			RunID:        a.RunID,
+			IssuedAt:     now,
+			ExpiresAt:    now.Add(time.Hour),
+		}))
+		return credID
+	}
+
+	assertCredRevoked := func(t *testing.T, credID string) {
+		t.Helper()
+		cred, err := s.GetAgentCredentialByID(ctx, credID)
+		require.NoError(t, err)
+		assert.NotNil(t, cred.RevokedAt, "Hub credential %s must be revoked", credID)
+	}
+
+	seedIdleAgent := func(t *testing.T, suffix string) *store.Agent {
+		t.Helper()
+		proj, rb, a := setupOnlineBrokerAgent(t, s, suffix)
+		require.NoError(t, s.UpdateRuntimeBrokerHeartbeat(ctx, rb.ID, store.BrokerStatusOnline))
+		if err := s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: proj.ID, BrokerID: rb.ID, BrokerName: rb.Name, Status: store.BrokerStatusOnline,
+		}); err != nil && !errors.Is(err, store.ErrAlreadyExists) {
+			require.NoError(t, err)
+		}
+		_, err := s.SetRunIntent(ctx, a.ID, store.RunIntentRunning)
+		require.NoError(t, err)
+		_, err = s.SetAgentRunID(ctx, a.ID, "run-"+suffix, nil)
+		require.NoError(t, err)
+		require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+			Phase:        string(state.PhaseRunning),
+			Activity:     string(state.ActivityIdle),
+			Heartbeat:    true,
+			ReportSource: store.StatusReportSourceRuntime,
+			ReportRunID:  "run-" + suffix,
+		}))
+		loaded, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		return loaded
+	}
+
+	t.Run("HA race: Phase=suspended heartbeat on Replica B before Replica A commits", func(t *testing.T) {
+		a := seedIdleAgent(t, "ha-idle-susp")
+		credID := mintLiveCred(t, a, "ha-idle-susp")
+
+		// Replica A claims idle auto-suspend before dispatching POST /suspend.
+		_, _, claimUntil, err := s.ClaimIdleSuspend(ctx, a.ID, store.IdleSuspendCondition{
+			RunID:            a.RunID,
+			Activity:         a.Activity,
+			ActivitySince:    *mustGetAgent(t, s, a.ID).ActivitySince,
+			IdleSuspendAfter: 0,
+			HeartbeatRecency: 2 * time.Minute,
+			ClaimTTL:         45 * time.Second,
+		})
+		require.NoError(t, err)
+
+		// Replica B (no active lifecycleOp) receives forceHeartbeatAll("suspend") first.
+		require.False(t, srvB.lifecycleOps.active(a.ID))
+		postSuspendedHB(t, srvB, a)
+
+		mid := mustGetAgent(t, s, a.ID)
+		require.Equal(t, string(state.PhaseStopped), mid.Phase, "handleBrokerHeartbeat must not write Phase=suspended before Hub commits idle suspend")
+		require.Empty(t, mid.SuspendReason)
+		require.True(t, mid.IdleSuspendClaimActive)
+
+		// Replica A now runs recordIdleSuspendCommit + completeAutoSuspendRecord + clearIdleSuspendClaimBestEffort.
+		recorded, err := srvA.recordIdleSuspendCommit(ctx, a.ID, a.RunID, claimUntil, store.AgentStatusUpdate{
+			Phase:               string(state.PhaseSuspended),
+			ContainerStatus:     "stopped",
+			Activity:            "",
+			RetainedActivity:    string(state.ActivityIdle),
+			SuspendReason:       string(state.SuspendReasonIdle),
+			IfIdleSuspendCommit: &claimUntil,
+		})
+		require.NoError(t, err)
+		require.True(t, recorded, "recordIdleSuspendCommit must succeed even after Replica B observed Phase=suspended")
+
+		srvA.completeAutoSuspendRecord(ctx, a, a.RunID, state.SuspendReasonIdle)
+		srvA.clearIdleSuspendClaimBestEffort(ctx, a.ID)
+
+		after := mustGetAgent(t, s, a.ID)
+		assert.Equal(t, string(state.PhaseSuspended), after.Phase)
+		assert.Equal(t, string(state.SuspendReasonIdle), after.SuspendReason)
+		assert.Equal(t, string(state.ActivityIdle), after.Activity)
+		assert.Nil(t, after.IdleSuspendClaimUntil)
+		assert.False(t, after.IdleSuspendClaimActive)
+		assertCredRevoked(t, credID)
+	})
+
+	t.Run("unknown-outcome idle suspend + Phase=suspended heartbeat recovers via sweep and on-demand", func(t *testing.T) {
+		// Case 1: periodic sweep recovery (recoverIdleSuspendClaims).
+		aSweep := seedIdleAgent(t, "unk-sweep")
+		credSweep := mintLiveCred(t, aSweep, "unk-sweep")
+		_, _, _, err := s.ClaimIdleSuspend(ctx, aSweep.ID, store.IdleSuspendCondition{
+			RunID:            aSweep.RunID,
+			Activity:         aSweep.Activity,
+			ActivitySince:    *aSweep.ActivitySince,
+			IdleSuspendAfter: 0,
+			HeartbeatRecency: 2 * time.Minute,
+			ClaimTTL:         15 * time.Millisecond,
+		})
+		require.NoError(t, err)
+		postSuspendedHB(t, srvB, aSweep)
+		time.Sleep(30 * time.Millisecond)
+
+		srvA.recoverIdleSuspendClaims(ctx)
+
+		afterSweep := mustGetAgent(t, s, aSweep.ID)
+		assert.Equal(t, string(state.PhaseSuspended), afterSweep.Phase)
+		assert.Equal(t, string(state.SuspendReasonIdle), afterSweep.SuspendReason)
+		assert.Nil(t, afterSweep.IdleSuspendClaimUntil)
+		assert.False(t, afterSweep.IdleSuspendClaimActive)
+		assertCredRevoked(t, credSweep)
+
+		// Case 2: on-demand delivery settle (waitForIdleSuspendToSettle -> recoverExpiredIdleClaimOnDemand).
+		aOnDemand := seedIdleAgent(t, "unk-ondemand")
+		credOnDemand := mintLiveCred(t, aOnDemand, "unk-ondemand")
+		_, _, _, err = s.ClaimIdleSuspend(ctx, aOnDemand.ID, store.IdleSuspendCondition{
+			RunID:            aOnDemand.RunID,
+			Activity:         aOnDemand.Activity,
+			ActivitySince:    *aOnDemand.ActivitySince,
+			IdleSuspendAfter: 0,
+			HeartbeatRecency: 2 * time.Minute,
+			ClaimTTL:         15 * time.Millisecond,
+		})
+		require.NoError(t, err)
+		postSuspendedHB(t, srvB, aOnDemand)
+		time.Sleep(30 * time.Millisecond)
+
+		probe := mustGetAgent(t, s, aOnDemand.ID)
+		require.True(t, probe.IdleSuspendClaimActive, "uncommitted Phase=suspended with expired claim must report IdleSuspendClaimActive")
+		wctx, wcancel := context.WithTimeout(ctx, 2*time.Second)
+		defer wcancel()
+		require.NoError(t, srvA.waitForIdleSuspendToSettle(wctx, probe))
+
+		afterOnDemand := mustGetAgent(t, s, aOnDemand.ID)
+		assert.Equal(t, string(state.PhaseSuspended), afterOnDemand.Phase)
+		assert.Equal(t, string(state.SuspendReasonIdle), afterOnDemand.SuspendReason)
+		assert.Nil(t, afterOnDemand.IdleSuspendClaimUntil)
+		assert.False(t, afterOnDemand.IdleSuspendClaimActive)
+		assertCredRevoked(t, credOnDemand)
+	})
+
+	t.Run("unplanned runtime suspension revokes active Hub credentials", func(t *testing.T) {
+		aUnplanned := seedIdleAgent(t, "unplanned-susp")
+		credUnplanned := mintLiveCred(t, aUnplanned, "unplanned-susp")
+
+		postSuspendedHB(t, srvB, aUnplanned)
+
+		after := mustGetAgent(t, s, aUnplanned.ID)
+		assert.Equal(t, string(state.PhaseSuspended), after.Phase)
+		assert.Empty(t, after.SuspendReason)
+		assertCredRevoked(t, credUnplanned)
+	})
+}

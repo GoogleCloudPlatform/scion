@@ -2881,11 +2881,21 @@ authDone:
 	//
 	// On a message-triggered wake, hold the instruction back via
 	// OnDeferredResume so the harness starts promptless and the broker appends
-	// the wake instruction to the waking message(s) in one buffered delivery.
+	// the wake instruction to the waking message(s) in one buffered delivery —
+	// skipped when a native-suspending runtime restores guest memory in place
+	// without restarting the harness process (runCfg.OnMemoryRestored).
+	var (
+		deferredWake       string
+		deferredStandalone string
+		hasDeferredResume  bool
+		memoryRestored     bool
+	)
 	if opts.Resume && task == "" && harnessUsesTaskFlag(h, finalScionCfg) {
 		standalone := harness.ResumePromptForPriorStatus(opts.PriorStatus)
 		if opts.WakeForMessage && opts.OnDeferredResume != nil {
-			opts.OnDeferredResume(harness.WakeResumeInstruction(opts.PriorStatus), standalone)
+			deferredWake = harness.WakeResumeInstruction(opts.PriorStatus)
+			deferredStandalone = standalone
+			hasDeferredResume = true
 		} else {
 			task = standalone
 			priorStatusNotice = true
@@ -3188,6 +3198,7 @@ authDone:
 		}(),
 		Debug:                util.DebugEnabled(),
 		Resume:               harnessResume(opts),
+		OnMemoryRestored:     func() { memoryRestored = true },
 		Persistence:          opts.Persistence,
 		MetadataInterception: metadataInterceptionGranted(m.Runtime.Name(), networkMode, finalAgentEnv),
 		ExtraHosts:           runExtraHosts,
@@ -3343,6 +3354,9 @@ authDone:
 	}
 	slog.Info("agent start: runtime.Run complete", "agent", opts.Name,
 		"total_elapsed_ms", time.Since(startEntry).Milliseconds())
+	if hasDeferredResume && !memoryRestored {
+		opts.OnDeferredResume(deferredWake, deferredStandalone)
+	}
 	if copiedHome {
 		// Run has returned, so the harness may now start. On this runtime
 		// the host's agent-info.json is a host-only copy, not shared with

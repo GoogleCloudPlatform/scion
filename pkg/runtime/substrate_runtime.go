@@ -634,6 +634,18 @@ func (r *SubstrateRuntime) egressPolicy(cfg RunConfig, env map[string]string, at
 // memory-restored resume), exec secret redaction candidates, and UID-keyed
 // agent record for id.
 func (r *SubstrateRuntime) recordAgentState(id, actorUID, controlToken string, cfg RunConfig) {
+	r.recordAgentStateInternal(id, actorUID, controlToken, cfg, false)
+}
+
+// recordAgentStateMergingSecrets is recordAgentState for an in-place
+// memory-restored resume: it keeps prior secret redaction candidates alongside
+// this start's candidates because restored guest processes still hold
+// initial-boot secrets in memory.
+func (r *SubstrateRuntime) recordAgentStateMergingSecrets(id, actorUID, controlToken string, cfg RunConfig) {
+	r.recordAgentStateInternal(id, actorUID, controlToken, cfg, true)
+}
+
+func (r *SubstrateRuntime) recordAgentStateInternal(id, actorUID, controlToken string, cfg RunConfig, mergePriorSecrets bool) {
 	// The project path isn't a RunConfig field of its own (unlike Project/
 	// ProjectID) — pkg/agent/run.go carries it as an annotation
 	// ("scion.project_path", set unconditionally by Start from the
@@ -647,11 +659,16 @@ func (r *SubstrateRuntime) recordAgentState(id, actorUID, controlToken string, c
 	}
 
 	recordLabels := substrateRecordLabels(cfg)
+	nextSecrets := substrateSecretCandidates(cfg)
 	substrateAgentStateMu.Lock()
 	if controlToken != "" {
 		substrateControlTokens[id] = controlToken
 	}
-	substrateExecSecrets[id] = substrateSecretCandidates(cfg)
+	if mergePriorSecrets {
+		substrateExecSecrets[id] = mergeSubstrateExecSecrets(substrateExecSecrets[id], nextSecrets)
+	} else {
+		substrateExecSecrets[id] = nextSecrets
+	}
 	if actorUID != "" {
 		substrateAgentRecords[actorUID] = &substrateAgentRecord{
 			Labels: recordLabels,

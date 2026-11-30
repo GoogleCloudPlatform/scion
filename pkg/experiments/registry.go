@@ -1456,7 +1456,7 @@ var compiled = []Experiment{
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
-		Issue:       "TBD",
+		Issue:       "GoogleCloudPlatform/scion#5887",
 		Owner:       "lifecycle",
 		ReviewBy:    "2027-03-31",
 	},
