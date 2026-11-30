@@ -1477,7 +1477,7 @@ func TestGEExchange_ProvisioningAuth_DomainRestricted(t *testing.T) {
 			[]string{"allowed.com"},   // authorized domains
 			[]string{"admin@hub.com"}, // admin emails
 			"domain_restricted",       // access mode
-			userStore,
+			userStore.asStore(),
 		)
 	}
 
@@ -1522,7 +1522,7 @@ func TestGEExchange_ProvisioningAuth_DomainAllowed(t *testing.T) {
 			[]string{"allowed.com"},
 			[]string{"admin@hub.com"},
 			"domain_restricted",
-			userStore,
+			userStore.asStore(),
 		)
 	}
 
@@ -1566,7 +1566,7 @@ func TestGEExchange_ProvisioningAuth_InviteOnly_Rejected(t *testing.T) {
 			nil,                       // no domain restriction
 			[]string{"admin@hub.com"}, // admin emails
 			"invite_only",             // access mode
-			userStore,
+			userStore.asStore(),
 		)
 	}
 
@@ -1613,7 +1613,7 @@ func TestGEExchange_ProvisioningAuth_AdminBypass(t *testing.T) {
 			nil,                         // no domain restriction
 			[]string{"admin@gmail.com"}, // admin emails
 			"invite_only",               // access mode
-			userStore,
+			userStore.asStore(),
 		)
 	}
 
