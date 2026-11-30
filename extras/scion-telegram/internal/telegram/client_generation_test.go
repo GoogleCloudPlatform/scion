@@ -383,7 +383,7 @@ func TestV2_Reconfigure_ConcurrentHandlersNoRace(t *testing.T) {
 	}
 
 	b := NewV2(slog.Default())
-	defer b.Close()
+	defer func() { _ = b.Close() }()
 	require.NoError(t, b.Configure(cfgFor("bot-a-token", "0s")))
 
 	b.mu.RLock()

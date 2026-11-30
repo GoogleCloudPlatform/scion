@@ -1084,7 +1084,10 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 			links, _ := store.GetGroupLinksForProject(ctx, projectID)
 			for _, link := range links {
 				if link.Active && link.NotifyInGroup {
-					b.publishInputNeeded(ctx, api, sq, store, []int64{link.ChatID}, msg, agentSlug, projectID)
+					if err := b.publishInputNeeded(ctx, api, sq, store, []int64{link.ChatID}, msg, agentSlug, projectID); err != nil {
+						b.log.Warn("Failed to send input-needed group notification",
+							"chat_id", link.ChatID, "error", err)
+					}
 				}
 			}
 		}
