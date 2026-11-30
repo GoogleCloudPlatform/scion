@@ -7405,12 +7405,13 @@ func dispatchCreateErrorResponseForBroker(w http.ResponseWriter, err error, agen
 // has a profile list for the target broker (ptone/scion#3817).
 func writeCreateBrokerRuntimeUnavailable(w http.ResponseWriter, err error, runtime string, broker *store.RuntimeBroker) bool {
 	if isBrokerRuntimeUnavailable(err) {
-		if profile, ok := brokerProfileUnresolved(err); ok {
+		if detail, ok := brokerProfileUnresolved(err); ok {
+			msg := brokerCreateProfileUnresolvedMessage(detail)
 			if names := knownBrokerProfileNames(broker); len(names) > 0 {
-				msg := brokerProfileUnresolvedMessage(profile) + " (available profiles: " + strings.Join(names, ", ") + ")"
-				writeError(w, http.StatusServiceUnavailable, brokerCodeRuntimeUnavailable, msg, nil)
-				return true
+				msg += " (available profiles: " + strings.Join(names, ", ") + ")"
 			}
+			writeError(w, http.StatusServiceUnavailable, brokerCodeRuntimeUnavailable, msg, nil)
+			return true
 		}
 	}
 	return writeBrokerRuntimeUnavailable(w, err, runtime)

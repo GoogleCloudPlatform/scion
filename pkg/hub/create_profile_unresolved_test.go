@@ -18,11 +18,14 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -137,7 +140,7 @@ func TestCreateAgent_ProfileUnresolvedWithoutKnownBrokerProfiles(t *testing.T) {
 		assert.Empty(t, rec.Header().Get("Retry-After"))
 		code, msg := decodeHubError(t, rec)
 		assert.Equal(t, brokerCodeRuntimeUnavailable, code)
-		assert.Equal(t, brokerProfileUnresolvedMessage("typo-prof"), msg)
+		assert.Equal(t, brokerCreateProfileUnresolvedMessage(brokerProfileUnresolvedDetail{Profile: "typo-prof"}), msg)
 	})
 
 	t.Run("generic runtime_unavailable keeps Retry-After", func(t *testing.T) {
@@ -452,4 +455,382 @@ runtimes:
 		"profile":         "no-such-profile",
 	})
 	requireAPIError(t, recFlat, http.StatusUnprocessableEntity, ErrCodeRuntimeProfileUnsupported)
+}
+
+// TestCreateAndLifecycle_ProfileUnresolvedEndToEnd drives the full HTTP
+// Server.Handler() -> HTTPAgentDispatcher -> HTTPRuntimeBrokerClient -> fake
+// broker path for every create-like endpoint and existing-agent start/restart
+// to lock in ptone/scion#5684, #5685, and #5686 together:
+//   - HTTP 503 runtime_unavailable, empty Retry-After, no raw broker body leak;
+//   - accurate create vs existing-agent recovery wording;
+//   - neutral wording (never "active_profile is unset") for missing, non-string,
+//     or >128-char profile details.
+func TestCreateAndLifecycle_ProfileUnresolvedEndToEnd(t *testing.T) {
+	const rawBrokerSecret = "RAW_BROKER_SECRET_MSG"
+	mkBody := func(detailsJSON string) string {
+		return `{"error":{"code":"runtime_unavailable","message":"` + rawBrokerSecret + `: profile not found (available profiles: x)","details":` + detailsJSON + `}}`
+	}
+	namedBody := mkBody(`{"reason":"profile_unresolved","profile":"missing-prof"}`)
+	savedBody := mkBody(`{"reason":"profile_unresolved","profile":"saved-prof"}`)
+	projDefBody := mkBody(`{"reason":"profile_unresolved","profile":"proj-default-prof"}`)
+	emptyBody := mkBody(`{"reason":"profile_unresolved","profile":""}`)
+	missingKeyBody := mkBody(`{"reason":"profile_unresolved"}`)
+	longBody := mkBody(`{"reason":"profile_unresolved","profile":"` + strings.Repeat("p", maxRelayedProfileNameLen+1) + `"}`)
+	intBody := mkBody(`{"reason":"profile_unresolved","profile":42}`)
+	nullBody := mkBody(`{"reason":"profile_unresolved","profile":null}`)
+
+	type fakeBroker struct {
+		srv           *httptest.Server
+		mu            sync.Mutex
+		nextBody      string
+		stopOK        bool
+		lastReqBodies []string
+	}
+	newFakeBroker := func(t *testing.T, initialBody string) *fakeBroker {
+		t.Helper()
+		fb := &fakeBroker{nextBody: initialBody}
+		fb.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			fb.mu.Lock()
+			fb.lastReqBodies = append(fb.lastReqBodies, string(b))
+			body := fb.nextBody
+			stopOK := fb.stopOK
+			fb.mu.Unlock()
+			if r.Method == http.MethodDelete {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if stopOK && strings.HasSuffix(r.URL.Path, "/stop") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"status":"stopping"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(fb.srv.Close)
+		return fb
+	}
+
+	setup := func(t *testing.T, withProfiles bool, projectAnnotations map[string]string, initialBody string) (*Server, store.Store, *store.Project, *store.RuntimeBroker, *fakeBroker) {
+		t.Helper()
+		ctx := context.Background()
+		fb := newFakeBroker(t, initialBody)
+		srv, s := testServer(t)
+		reconcileBuiltInRoles(ctx, s)
+
+		brokerID := tid("broker-5684")
+		projectID := tid("proj-5684")
+		broker := &store.RuntimeBroker{
+			ID:       brokerID,
+			Name:     "broker-5684",
+			Slug:     "broker-5684",
+			Endpoint: fb.srv.URL,
+			Status:   store.BrokerStatusOnline,
+		}
+		if withProfiles {
+			broker.Profiles = []store.BrokerProfile{
+				{Name: "local", Type: "docker", Available: true},
+				{Name: "k8s-prod", Type: "kubernetes", Available: true},
+			}
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+		project := &store.Project{
+			ID:                     projectID,
+			Name:                   "Project 5684",
+			Slug:                   "project-5684-" + tidSlugSafe(t.Name()),
+			DefaultRuntimeBrokerID: brokerID,
+			Annotations:            projectAnnotations,
+		}
+		require.NoError(t, s.CreateProject(ctx, project))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID:  projectID,
+			BrokerID:   brokerID,
+			BrokerName: broker.Name,
+			LocalPath:  t.TempDir(),
+			Status:     store.BrokerStatusOnline,
+		}))
+
+		d := NewHTTPAgentDispatcherWithClient(s, NewHTTPRuntimeBrokerClient(), false, slog.Default())
+		srv.SetDispatcher(d)
+		srv.SetStorage(newMockStorage("test-bucket"))
+		return srv, s, project, broker, fb
+	}
+
+	assert503Base := func(t *testing.T, rec *httptest.ResponseRecorder) string {
+		t.Helper()
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.Empty(t, rec.Header().Get("Retry-After"), "profile_unresolved must not relay Retry-After")
+		code, msg := decodeHubError(t, rec)
+		assert.Equal(t, brokerCodeRuntimeUnavailable, code)
+		assert.NotContains(t, msg, rawBrokerSecret, "raw broker body must not leak")
+		assert.NotContains(t, msg, "available profiles: x", "raw broker text must not leak")
+		return msg
+	}
+
+	t.Run("create_detail_shapes_with_and_without_profiles", func(t *testing.T) {
+		for _, withProfiles := range []bool{true, false} {
+			for _, tc := range []struct {
+				name            string
+				body            string
+				wantContains    []string
+				wantNotContains []string
+			}{
+				{
+					name:            "named",
+					body:            namedBody,
+					wantContains:    []string{`Runtime profile "missing-prof" cannot be resolved`, "choose an available profile"},
+					wantNotContains: []string{"active_profile is unset", "reincarnate"},
+				},
+				{
+					name:            "explicit_empty",
+					body:            emptyBody,
+					wantContains:    []string{"active_profile is unset or is not configured for this broker", "give the agent an explicit profile"},
+					wantNotContains: []string{"reincarnate"},
+				},
+				{
+					name:            "missing_key",
+					body:            missingKeyBody,
+					wantContains:    []string{"The agent's runtime profile cannot be resolved on its runtime broker", "choose an available profile"},
+					wantNotContains: []string{"active_profile is unset", "reincarnate"},
+				},
+				{
+					name:            "too_long",
+					body:            longBody,
+					wantContains:    []string{"The agent's runtime profile cannot be resolved on its runtime broker", "choose an available profile"},
+					wantNotContains: []string{"active_profile is unset", "ppp", "reincarnate"},
+				},
+				{
+					name:            "non_string_int",
+					body:            intBody,
+					wantContains:    []string{"The agent's runtime profile cannot be resolved on its runtime broker", "choose an available profile"},
+					wantNotContains: []string{"active_profile is unset", "reincarnate"},
+				},
+				{
+					name:            "non_string_null",
+					body:            nullBody,
+					wantContains:    []string{"The agent's runtime profile cannot be resolved on its runtime broker", "choose an available profile"},
+					wantNotContains: []string{"active_profile is unset", "reincarnate"},
+				},
+			} {
+				sub := tc.name
+				if withProfiles {
+					sub += "_with_profiles"
+				} else {
+					sub += "_no_profiles"
+				}
+				t.Run(sub, func(t *testing.T) {
+					srv, _, project, _, _ := setup(t, withProfiles, nil, tc.body)
+					rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+						Name:      "agent-" + tidSlugSafe(sub),
+						ProjectID: project.ID,
+						Profile:   "missing-prof",
+						NoAuth:    true,
+					})
+					msg := assert503Base(t, rec)
+					for _, w := range tc.wantContains {
+						assert.Contains(t, msg, w)
+					}
+					for _, nw := range tc.wantNotContains {
+						assert.NotContains(t, msg, nw)
+					}
+					if withProfiles {
+						assert.Contains(t, msg, "(available profiles: k8s-prod, local)")
+					} else {
+						assert.NotContains(t, msg, "(available profiles:")
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("project_scoped_create", func(t *testing.T) {
+		srv, _, project, _, _ := setup(t, true, nil, namedBody)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents", CreateAgentRequest{
+			Name:    "proj-scoped-create",
+			Profile: "missing-prof",
+			NoAuth:  true,
+		})
+		msg := assert503Base(t, rec)
+		assert.Contains(t, msg, `Runtime profile "missing-prof" cannot be resolved`)
+		assert.Contains(t, msg, "choose an available profile")
+		assert.Contains(t, msg, "(available profiles: k8s-prod, local)")
+	})
+
+	t.Run("gather_env_long_detail", func(t *testing.T) {
+		srv, _, project, _, _ := setup(t, true, nil, longBody)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:      "gather-long",
+			ProjectID: project.ID,
+			Profile:   "missing-prof",
+			GatherEnv: true,
+			NoAuth:    true,
+		})
+		msg := assert503Base(t, rec)
+		assert.Contains(t, msg, "The agent's runtime profile cannot be resolved on its runtime broker")
+		assert.Contains(t, msg, "choose an available profile")
+		assert.Contains(t, msg, "(available profiles: k8s-prod, local)")
+		assert.NotContains(t, msg, "active_profile is unset")
+		assert.NotContains(t, msg, "ppp")
+	})
+
+	t.Run("provision_only_non_string_detail", func(t *testing.T) {
+		srv, _, project, _, _ := setup(t, true, nil, intBody)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:          "prov-int",
+			ProjectID:     project.ID,
+			Profile:       "missing-prof",
+			ProvisionOnly: true,
+			NoAuth:        true,
+		})
+		msg := assert503Base(t, rec)
+		assert.Contains(t, msg, "The agent's runtime profile cannot be resolved on its runtime broker")
+		assert.Contains(t, msg, "choose an available profile")
+		assert.NotContains(t, msg, "active_profile is unset")
+	})
+
+	t.Run("create_with_template", func(t *testing.T) {
+		srv, _, project, _, _ := setup(t, true, nil, namedBody)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:      "tpl-create",
+			ProjectID: project.ID,
+			Template:  "probe-tpl",
+			Profile:   "missing-prof",
+			NoAuth:    true,
+		})
+		msg := assert503Base(t, rec)
+		assert.Contains(t, msg, `Runtime profile "missing-prof" cannot be resolved`)
+		assert.Contains(t, msg, "(available profiles: k8s-prod, local)")
+	})
+
+	t.Run("create_project_default_profile", func(t *testing.T) {
+		srv, _, project, _, fb := setup(t, true, map[string]string{projectSettingActiveProfile: "proj-default-prof"}, projDefBody)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:      "proj-default-create",
+			ProjectID: project.ID,
+			NoAuth:    true,
+		})
+		msg := assert503Base(t, rec)
+		assert.Contains(t, msg, `Runtime profile "proj-default-prof" cannot be resolved`)
+		assert.Contains(t, msg, "(available profiles: k8s-prod, local)")
+		fb.mu.Lock()
+		reqs := append([]string(nil), fb.lastReqBodies...)
+		fb.mu.Unlock()
+		require.NotEmpty(t, reqs)
+		assert.Contains(t, reqs[0], `"profile":"proj-default-prof"`)
+	})
+
+	t.Run("finalize_env_missing_detail", func(t *testing.T) {
+		rec := submitEnvWithFinalizeErr(t, "env-missing-detail", &brokerStatusError{
+			StatusCode: http.StatusServiceUnavailable,
+			Body:       missingKeyBody,
+			RetryAfter: "30",
+		})
+		msg := assert503Base(t, rec)
+		assert.Contains(t, msg, "The agent's runtime profile cannot be resolved on its runtime broker")
+		assert.Contains(t, msg, "choose an available profile")
+		assert.NotContains(t, msg, "active_profile is unset")
+	})
+
+	t.Run("finalize_workspace_long_detail", func(t *testing.T) {
+		srv, s, project, _, _ := setup(t, true, nil, longBody)
+		ag := createSiteAgent(t, s, project, "ws-long-detail", state.PhaseProvisioning, store.RunIntentStopped)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/workspace/sync-to/finalize",
+			map[string]any{"manifest": map[string]any{"version": "1.0", "files": []any{}}})
+		msg := assert503Base(t, rec)
+		assert.Contains(t, msg, "The agent's runtime profile cannot be resolved on its runtime broker")
+		assert.Contains(t, msg, "choose an available profile")
+		assert.Contains(t, msg, "(available profiles: k8s-prod, local)")
+		assert.NotContains(t, msg, "active_profile is unset")
+		assert.NotContains(t, msg, "ppp")
+	})
+
+	t.Run("cross_node_dispatch_envelope", func(t *testing.T) {
+		_, _, _, broker, _ := setup(t, true, nil, namedBody)
+		for _, tc := range []struct {
+			name            string
+			body            string
+			wantContains    string
+			wantNotContains string
+		}{
+			{name: "named", body: namedBody, wantContains: `Runtime profile "missing-prof" cannot be resolved`, wantNotContains: "active_profile is unset"},
+			{name: "missing_key", body: missingKeyBody, wantContains: "The agent's runtime profile cannot be resolved on its runtime broker", wantNotContains: "active_profile is unset"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				orig := &brokerStatusError{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       tc.body,
+					RetryAfter: "30",
+				}
+				raw := dispatchFailureResult(orig)
+				var env map[string]any
+				require.NoError(t, json.Unmarshal([]byte(raw), &env))
+				rehydrated := brokerErrorFromResult(raw)
+				require.NotNil(t, rehydrated)
+
+				rec := httptest.NewRecorder()
+				dispatchCreateErrorResponseForBroker(rec, rehydrated, "agent-xnode", nil, "", broker)
+				msg := assert503Base(t, rec)
+				assert.Contains(t, msg, tc.wantContains)
+				assert.Contains(t, msg, "choose an available profile")
+				assert.Contains(t, msg, "(available profiles: k8s-prod, local)")
+				assert.NotContains(t, msg, tc.wantNotContains)
+			})
+		}
+	})
+
+	t.Run("start_and_restart_existing_agent", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			action          string
+			body            string
+			wantContains    []string
+			wantNotContains []string
+		}{
+			{
+				name:            "start_named",
+				action:          "start",
+				body:            savedBody,
+				wantContains:    []string{`Runtime profile "saved-prof" cannot be resolved`, "restore the profile", "reincarnate"},
+				wantNotContains: []string{"choose an available profile", "active_profile is unset"},
+			},
+			{
+				name:            "start_missing_detail",
+				action:          "start",
+				body:            missingKeyBody,
+				wantContains:    []string{"The agent's runtime profile cannot be resolved on its runtime broker", "restore the profile", "reincarnate"},
+				wantNotContains: []string{"choose an available profile", "active_profile is unset"},
+			},
+			{
+				name:            "restart_named",
+				action:          "restart",
+				body:            savedBody,
+				wantContains:    []string{`Runtime profile "saved-prof" cannot be resolved`, "restore the profile", "reincarnate"},
+				wantNotContains: []string{"choose an available profile", "active_profile is unset"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv, s, project, _, fb := setup(t, true, nil, tc.body)
+				fb.mu.Lock()
+				fb.stopOK = true
+				fb.mu.Unlock()
+				phase := state.PhaseStopped
+				if tc.action == "restart" {
+					phase = state.PhaseRunning
+				}
+				ag := createSiteAgent(t, s, project, "existing-"+tidSlugSafe(tc.name), phase, store.RunIntentStopped)
+				rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+ag.ID+"/"+tc.action, map[string]any{})
+				msg := assert503Base(t, rec)
+				for _, w := range tc.wantContains {
+					assert.Contains(t, msg, w)
+				}
+				for _, nw := range tc.wantNotContains {
+					assert.NotContains(t, msg, nw)
+				}
+			})
+		}
+	})
 }
