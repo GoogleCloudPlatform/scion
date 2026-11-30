@@ -83,6 +83,36 @@ func TestDeriveResourceName(t *testing.T) {
 			want:   "antigravity",
 		},
 		{
+			name:   "ado query path single folder",
+			source: "https://dev.azure.com/org/proj/_git/repo?path=/go-svc&version=GBmain",
+			want:   "go-svc",
+		},
+		{
+			name:   "ado query path nested folder",
+			source: "https://dev.azure.com/org/proj/_git/repo?path=/templates/mytmpl&version=GBmain",
+			want:   "mytmpl",
+		},
+		{
+			name:   "ado legacy visualstudio.com query path",
+			source: "https://myorg.visualstudio.com/proj/_git/repo?path=/templates/custom/",
+			want:   "custom",
+		},
+		{
+			name:   "ado query root path falls back to repo name",
+			source: "https://dev.azure.com/org/proj/_git/repo?path=/&version=GBmain",
+			want:   "repo",
+		},
+		{
+			name:   "ado without query falls back to repo name",
+			source: "https://dev.azure.com/org/proj/_git/repo",
+			want:   "repo",
+		},
+		{
+			name:   "non-ado host ignores path query param",
+			source: "https://github.com/org/repo/tree/main/mytmpl?path=/ignored",
+			want:   "mytmpl",
+		},
+		{
 			name:   "empty string",
 			source: "",
 			want:   "",

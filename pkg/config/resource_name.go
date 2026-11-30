@@ -19,6 +19,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 )
 
 // DeriveResourceName returns the intended resource name from a source URL or
@@ -59,6 +61,16 @@ func DeriveResourceName(source string) string {
 	u, err := url.Parse(normalized)
 	if err != nil {
 		return sanitizeDerivedName(filepath.Base(filepath.Clean(source)))
+	}
+
+	// Azure DevOps web URLs carry the folder sub-path in the "path" query key
+	// (e.g. https://dev.azure.com/org/proj/_git/repo?path=/templates/mytmpl).
+	if entry, ok := scm.DefaultHostTable().LookupWebHost(u.Hostname()); ok && entry.Provider == scm.AzureDevOps {
+		if qPath := strings.Trim(u.Query().Get("path"), "/"); qPath != "" {
+			if derived := sanitizeDerivedName(path.Base(qPath)); derived != "" {
+				return derived
+			}
+		}
 	}
 
 	cleanPath := strings.TrimRight(u.Path, "/")

@@ -92,34 +92,14 @@ func DefaultAllowedSCMWebHost(host string, multiProvider bool) (scm.Provider, bo
 	if h == "" {
 		return "", false
 	}
-	table := scm.DefaultHostTable()
-	if entry, ok := table.LookupWebHost(h); ok {
-		if !multiProvider && entry.Provider != scm.GitHub {
-			return "", false
-		}
-		return entry.Provider, true
-	}
-	if !multiProvider {
+	entry, ok := scm.DefaultHostTable().LookupWebHost(h)
+	if !ok {
 		return "", false
 	}
-	// Azure DevOps legacy *.visualstudio.com web hosts are listed as wildcard
-	// APIHosts in DefaultHostTable (while SSH hosts such as
-	// vs-ssh.visualstudio.com are listed explicitly in GitHosts).
-	entry, ok := table.Lookup(h)
-	if !ok || entry.Provider != scm.AzureDevOps {
+	if !multiProvider && entry.Provider != scm.GitHub {
 		return "", false
 	}
-	for _, gh := range entry.GitHosts {
-		if gh == h {
-			return "", false
-		}
-	}
-	for _, ah := range entry.APIHosts {
-		if strings.HasPrefix(ah, "*.") && strings.HasSuffix(h, ah[1:]) {
-			return entry.Provider, true
-		}
-	}
-	return "", false
+	return entry.Provider, true
 }
 
 // CheckHubImportSource reports whether a hosted Hub may fetch raw, a template
