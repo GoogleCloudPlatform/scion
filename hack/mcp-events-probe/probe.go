@@ -21,36 +21,44 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpserver"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Config holds the runtime parameters for the MCP events probe.
 type Config struct {
-	MCPURL           string
-	Token            string
-	FederationToken  string
-	Project          string
-	Agent            string
-	ConversationID   string
-	Cursor           string
-	Filter           string
-	EventTimeout     time.Duration
-	HeartbeatTimeout time.Duration
-	TerminateTimeout time.Duration
-	ResumeTotal      int
-	ResumeKillAfter  int
-	ExpectReason     string
+	MCPURL            string
+	Token             string
+	FederationToken   string
+	Project           string
+	Agent             string
+	ConversationID    string
+	Cursor            string
+	Filter            string
+	SendTriggers      bool
+	AllowInsecureHTTP bool
+	EventTimeout      time.Duration
+	HeartbeatTimeout  time.Duration
+	TerminateTimeout  time.Duration
+	ResumeTotal       int
+	ResumeKillAfter   int
+	ExpectReason      string
+	ExpectSubstring   string
 
 	// Optional Hub API revocation settings for scenario B7.
-	HubURL        string
-	HubToken      string
-	RevokeTokenID string
+	// HubSessionToken must be an interactive/session token belonging to the
+	// owner of RevokeTokenID (POST /api/v1/auth/tokens/{id}/revoke refuses UATs).
+	HubURL          string
+	HubSessionToken string
+	RevokeTokenID   string
 
 	// Optional hooks for unit testing or custom orchestration.
 	HTTPClient *http.Client
@@ -64,6 +72,10 @@ func ConfigFromEnv() Config {
 	filter := strings.TrimSpace(os.Getenv("SCION_MCP_FILTER"))
 	if filter == "" {
 		filter = "others"
+	}
+	hubSession := strings.TrimSpace(os.Getenv("SCION_HUB_SESSION_TOKEN"))
+	if hubSession == "" {
+		hubSession = strings.TrimSpace(os.Getenv("SCION_HUB_TOKEN"))
 	}
 	return Config{
 		MCPURL:           strings.TrimSpace(os.Getenv("SCION_MCP_URL")),
@@ -80,7 +92,7 @@ func ConfigFromEnv() Config {
 		ResumeTotal:      2,
 		ResumeKillAfter:  1,
 		HubURL:           strings.TrimSpace(os.Getenv("SCION_HUB_URL")),
-		HubToken:         strings.TrimSpace(os.Getenv("SCION_HUB_TOKEN")),
+		HubSessionToken:  hubSession,
 		RevokeTokenID:    strings.TrimSpace(os.Getenv("SCION_MCP_TOKEN_ID")),
 	}
 }
@@ -89,6 +101,9 @@ func ConfigFromEnv() Config {
 func (c Config) Validate() error {
 	if c.MCPURL == "" {
 		return errors.New("SCION_MCP_URL (or -url) is required")
+	}
+	if err := validateEndpointURL("SCION_MCP_URL", c.MCPURL, c.AllowInsecureHTTP); err != nil {
+		return err
 	}
 	if c.Token == "" && c.FederationToken == "" {
 		return errors.New("SCION_MCP_TOKEN (or SCION_MCP_FEDERATION_TOKEN) is required")
@@ -105,7 +120,67 @@ func (c Config) Validate() error {
 	if c.ResumeKillAfter < 1 || c.ResumeKillAfter >= c.ResumeTotal {
 		return fmt.Errorf("resume-kill-after must be in [1, %d) (got %d)", c.ResumeTotal, c.ResumeKillAfter)
 	}
+
+	// Validate optional B7 auto-revoke settings eagerly so misconfigurations
+	// fail fast rather than returning 403/404 mid-stream.
+	if c.HubURL != "" || c.HubSessionToken != "" || c.RevokeTokenID != "" {
+		if c.HubURL == "" || c.RevokeTokenID == "" || c.HubSessionToken == "" {
+			return errors.New("B7 auto-revoke requires all of SCION_HUB_URL, SCION_HUB_SESSION_TOKEN (owner session credential), and SCION_MCP_TOKEN_ID; omit all three to revoke externally with 'scion hub token revoke'")
+		}
+		if err := validateEndpointURL("SCION_HUB_URL", c.HubURL, c.AllowInsecureHTTP); err != nil {
+			return err
+		}
+		if strings.HasPrefix(c.HubSessionToken, "scion_pat_") {
+			return errors.New("SCION_HUB_SESSION_TOKEN must be an owner session credential, not a UAT (scion_pat_*); POST /api/v1/auth/tokens/{id}/revoke refuses UATs")
+		}
+	}
 	return nil
+}
+
+// BudgetForScenarios returns a safe overall timeout covering the worst-case
+// per-scenario waits plus connection headroom.
+func (c Config) BudgetForScenarios(scenarios []string) time.Duration {
+	var total time.Duration
+	for _, sc := range scenarios {
+		switch sc {
+		case "b2":
+			total += c.EventTimeout*2 + c.HeartbeatTimeout + 15*time.Second
+		case "b3":
+			total += c.EventTimeout*4 + 15*time.Second
+		case "b7":
+			total += c.EventTimeout + c.TerminateTimeout + 15*time.Second
+		}
+	}
+	if total == 0 {
+		return 3 * time.Minute
+	}
+	return total
+}
+
+func validateEndpointURL(name, raw string, allowInsecureHTTP bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("%s must be an absolute http(s) URL (got %q)", name, raw)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if allowInsecureHTTP || isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("%s uses plaintext http:// for non-loopback host %q; use https:// or pass -allow-insecure-http to override", name, u.Hostname())
+	default:
+		return fmt.Errorf("%s must use http or https scheme (got %q)", name, u.Scheme)
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (c Config) authHeader() (string, string) {
@@ -354,13 +429,15 @@ func nextFrame(ctx context.Context, ch <-chan sseFrame, timeout time.Duration) (
 type B2Result struct {
 	ConversationID  string
 	ActiveCursor    string
+	Nonce           string
 	EventID         string
 	EventCursor     string
 	EventText       string
+	EventLatency    time.Duration
 	HeartbeatCursor string
 }
 
-// RunB2 executes design §9 B2: active -> event -> heartbeat.
+// RunB2 executes design §9 B2: active -> correlated event (with latency) -> heartbeat.
 func (p *Probe) RunB2(ctx context.Context) (B2Result, error) {
 	sess, err := p.ConnectSDK(ctx)
 	if err != nil {
@@ -370,15 +447,24 @@ func (p *Probe) RunB2(ctx context.Context) (B2Result, error) {
 
 	convID := p.cfg.ConversationID
 	cursor := p.cfg.Cursor
-	if convID == "" {
-		nonce := fmt.Sprintf("b2-%d", time.Now().UnixNano())
-		sent, err := p.SendMessage(ctx, sess, "", "ping "+nonce)
+	wantSubstring := p.cfg.ExpectSubstring
+	var nonce string
+	var triggerSentAt time.Time
+
+	shouldSendTrigger := convID == "" || p.cfg.SendTriggers
+	if shouldSendTrigger {
+		nonce = fmt.Sprintf("b2-%d", time.Now().UnixNano())
+		sent, err := p.SendMessage(ctx, sess, convID, "ping "+nonce)
 		if err != nil {
 			return B2Result{}, fmt.Errorf("B2 send trigger: %w", err)
 		}
 		convID = sent.ConversationID
 		cursor = sent.Cursor
-		p.cfg.logf("B2: sent trigger to conversation %s (cursor=%s)", convID, cursor)
+		triggerSentAt = time.Now()
+		if wantSubstring == "" {
+			wantSubstring = nonce
+		}
+		p.cfg.logf("B2: sent trigger 'ping %s' to conversation %s (cursor=%s)", nonce, convID, cursor)
 	}
 
 	streamCtx, cancelStream := context.WithCancel(ctx)
@@ -407,14 +493,20 @@ func (p *Probe) RunB2(ctx context.Context) (B2Result, error) {
 		if err := p.cfg.OnTrigger(streamCtx, 1); err != nil {
 			return B2Result{}, fmt.Errorf("B2 trigger hook: %w", err)
 		}
+		if triggerSentAt.IsZero() {
+			triggerSentAt = time.Now()
+		}
 	}
 
-	// 2. Expect notifications/events/event (skip any intervening heartbeats).
-	res := B2Result{ConversationID: convID, ActiveCursor: act.Cursor}
+	// 2. Expect notifications/events/event correlated to wantSubstring (if set).
+	res := B2Result{ConversationID: convID, ActiveCursor: act.Cursor, Nonce: nonce}
 	eventDeadline := time.Now().Add(p.cfg.EventTimeout)
 	for res.EventID == "" {
 		rem := time.Until(eventDeadline)
 		if rem <= 0 {
+			if wantSubstring != "" {
+				return B2Result{}, fmt.Errorf("B2: timed out after %s waiting for event matching %q", p.cfg.EventTimeout, wantSubstring)
+			}
 			return B2Result{}, fmt.Errorf("B2: timed out after %s waiting for notifications/events/event", p.cfg.EventTimeout)
 		}
 		f, err := nextFrame(streamCtx, frames, rem)
@@ -427,10 +519,21 @@ func (p *Probe) RunB2(ctx context.Context) (B2Result, error) {
 			if err := json.Unmarshal(f.Params, &occ); err != nil {
 				return B2Result{}, fmt.Errorf("B2 decode event: %w", err)
 			}
+			if wantSubstring != "" && !strings.Contains(occ.Data.Text, wantSubstring) {
+				p.cfg.logf("B2: skipping unrelated event id=%s (text does not match %q)", occ.EventID, wantSubstring)
+				continue
+			}
 			res.EventID = occ.EventID
 			res.EventCursor = occ.Cursor
 			res.EventText = occ.Data.Text
-			p.cfg.logf("B2: received event id=%s cursor=%s", occ.EventID, occ.Cursor)
+			if !occ.Timestamp.IsZero() {
+				if d := time.Since(occ.Timestamp); d >= 0 {
+					res.EventLatency = d
+				}
+			} else if !triggerSentAt.IsZero() {
+				res.EventLatency = time.Since(triggerSentAt)
+			}
+			p.cfg.logf("B2: received correlated event id=%s cursor=%s delivery_latency=%s", occ.EventID, occ.Cursor, res.EventLatency.Round(time.Millisecond))
 		case "notifications/events/heartbeat":
 			continue
 		default:
@@ -474,9 +577,15 @@ type B3Result struct {
 	TotalUniqueCount int
 }
 
-// RunB3 executes design §9 B3: kill the client mid-stream after N of M events,
-// reconnect with the last cursor, and receive the remaining M-N events without
-// loss (deduplicating any at-least-once duplicates by eventId).
+// RunB3 executes design §9 B3: kill the client mid-stream after N events,
+// reconnect with the last cursor, and receive subsequent events without loss
+// (deduplicating any at-least-once duplicates by eventId).
+//
+// When driving an echo responder (SCION_MCP_PROJECT+SCION_MCP_AGENT, or
+// -send-triggers with SCION_MCP_CONVERSATION), B3 sends the first ping before
+// stream 1 and sends a post-kill ping with a fresh nonce AFTER killing stream 1
+// and BEFORE opening stream 2. That way it tolerates responders that emit
+// several replies to one ping or coalesce multiple pings into one reply.
 func (p *Probe) RunB3(ctx context.Context) (B3Result, error) {
 	sess, err := p.ConnectSDK(ctx)
 	if err != nil {
@@ -486,26 +595,23 @@ func (p *Probe) RunB3(ctx context.Context) (B3Result, error) {
 
 	convID := p.cfg.ConversationID
 	cursor := p.cfg.Cursor
-	if convID == "" {
-		nonce := fmt.Sprintf("b3-%d", time.Now().UnixNano())
-		sent, err := p.SendMessage(ctx, sess, "", "ping "+nonce+"-1")
+	shouldSendTriggers := convID == "" || p.cfg.SendTriggers
+	nonce := fmt.Sprintf("b3-%d", time.Now().UnixNano())
+
+	if shouldSendTriggers {
+		sent, err := p.SendMessage(ctx, sess, convID, "ping "+nonce+"-pre")
 		if err != nil {
-			return B3Result{}, fmt.Errorf("B3 send trigger 1: %w", err)
+			return B3Result{}, fmt.Errorf("B3 send pre-kill trigger: %w", err)
 		}
 		convID = sent.ConversationID
 		cursor = sent.Cursor
-		for i := 2; i <= p.cfg.ResumeTotal; i++ {
-			if _, err := p.SendMessage(ctx, sess, convID, fmt.Sprintf("ping %s-%d", nonce, i)); err != nil {
-				return B3Result{}, fmt.Errorf("B3 send trigger %d: %w", i, err)
-			}
-		}
-		p.cfg.logf("B3: sent %d triggers to conversation %s (start cursor=%s)", p.cfg.ResumeTotal, convID, cursor)
+		p.cfg.logf("B3: sent pre-kill trigger 'ping %s-pre' to conversation %s (start cursor=%s)", nonce, convID, cursor)
 	}
 
 	seen := make(map[string]bool)
 	res := B3Result{ConversationID: convID}
 
-	// Stream 1: receive ResumeKillAfter events, then kill the stream.
+	// Stream 1: receive ResumeKillAfter unique events, then kill the stream.
 	s1Ctx, s1Cancel := context.WithCancel(ctx)
 	resp1, frames1, err := p.openStream(s1Ctx, convID, cursor)
 	if err != nil {
@@ -580,7 +686,19 @@ func (p *Probe) RunB3(ctx context.Context) (B3Result, error) {
 		return B3Result{}, errors.New("B3: stream 1 received events without a cursor to resume from")
 	}
 	res.ResumeCursor = lastCursor
-	p.cfg.logf("B3: killed stream 1 after %d/%d events; resuming from cursor=%s", len(res.BeforeKillIDs), p.cfg.ResumeTotal, lastCursor)
+	p.cfg.logf("B3: killed stream 1 after %d events; resuming from cursor=%s", len(res.BeforeKillIDs), lastCursor)
+
+	// When driving a responder, send a post-kill trigger while disconnected so
+	// its reply is guaranteed to sit after lastCursor even if the responder
+	// coalesced earlier pings or sent multiple replies to one ping.
+	postNonce := ""
+	if shouldSendTriggers {
+		postNonce = nonce + "-post"
+		if _, err := p.SendMessage(ctx, sess, convID, "ping "+postNonce); err != nil {
+			return B3Result{}, fmt.Errorf("B3 send post-kill trigger: %w", err)
+		}
+		p.cfg.logf("B3: sent post-kill trigger 'ping %s' while disconnected", postNonce)
+	}
 
 	// Stream 2: reconnect with lastCursor and collect the remaining events.
 	s2Ctx, s2Cancel := context.WithCancel(ctx)
@@ -599,10 +717,24 @@ func (p *Probe) RunB3(ctx context.Context) (B3Result, error) {
 		return B3Result{}, fmt.Errorf("B3 stream 2: first frame = %q, want notifications/events/active", f.Method)
 	}
 
+	// In trigger mode, wait until we observe a new event matching postNonce
+	// (tolerating extra replies to pre-kill pings or coalesced replies).
+	// In passive/hook mode, wait until total unique events reach ResumeTotal.
+	seenPostNonce := false
+	wantMore := func() bool {
+		if postNonce != "" {
+			return !seenPostNonce
+		}
+		return len(seen) < p.cfg.ResumeTotal
+	}
+
 	deadline2 := time.Now().Add(p.cfg.EventTimeout)
-	for len(seen) < p.cfg.ResumeTotal {
+	for wantMore() {
 		rem := time.Until(deadline2)
 		if rem <= 0 {
+			if postNonce != "" {
+				return B3Result{}, fmt.Errorf("B3 stream 2: timed out waiting for post-kill reply matching %q (got %d unique events after resume)", postNonce, len(res.AfterResumeIDs))
+			}
 			return B3Result{}, fmt.Errorf("B3 stream 2: timed out waiting for remaining events (got %d/%d unique)", len(seen), p.cfg.ResumeTotal)
 		}
 		f, err := nextFrame(s2Ctx, frames2, rem)
@@ -622,10 +754,13 @@ func (p *Probe) RunB3(ctx context.Context) (B3Result, error) {
 		if !seen[occ.EventID] {
 			seen[occ.EventID] = true
 			res.AfterResumeIDs = append(res.AfterResumeIDs, occ.EventID)
+			if postNonce != "" && strings.Contains(occ.Data.Text, postNonce) {
+				seenPostNonce = true
+			}
 		}
 	}
 	res.TotalUniqueCount = len(seen)
-	p.cfg.logf("B3: resumed stream 2 and received %d remaining events (%d total unique)", len(res.AfterResumeIDs), res.TotalUniqueCount)
+	p.cfg.logf("B3: resumed stream 2 and received %d new unique events (%d total unique)", len(res.AfterResumeIDs), res.TotalUniqueCount)
 	return res, nil
 }
 
@@ -635,9 +770,10 @@ type B7Result struct {
 	Reason         string
 }
 
-// RunB7 executes design §9 B7: open events/stream, revoke the credential (or
-// wait for external revocation), and assert notifications/events/terminated
-// arrives with reason unauthorized or forbidden.
+// RunB7 executes design §9 B7: open events/stream, revoke the credential (via
+// POST /api/v1/auth/tokens/{id}/revoke using an owner session credential, or
+// externally via 'scion hub token revoke'), and assert
+// notifications/events/terminated arrives with reason unauthorized or forbidden.
 func (p *Probe) RunB7(ctx context.Context) (B7Result, error) {
 	sess, err := p.ConnectSDK(ctx)
 	if err != nil {
@@ -715,29 +851,22 @@ func (p *Probe) triggerRevocation(ctx context.Context) error {
 	if p.cfg.OnRevoke != nil {
 		return p.cfg.OnRevoke(ctx)
 	}
-	if p.cfg.HubURL != "" && p.cfg.RevokeTokenID != "" {
-		revokeToken := p.cfg.HubToken
-		if revokeToken == "" {
-			revokeToken = p.cfg.Token
-		}
-		endpoint := strings.TrimRight(p.cfg.HubURL, "/") + "/api/v1/tokens/" + p.cfg.RevokeTokenID
-		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if p.cfg.HubURL != "" && p.cfg.RevokeTokenID != "" && p.cfg.HubSessionToken != "" {
+		cl, err := hubclient.New(
+			p.cfg.HubURL,
+			hubclient.WithHTTPClient(p.cfg.httpClient()),
+			hubclient.WithBearerToken(p.cfg.HubSessionToken),
+			hubclient.WithTransportAuth(nil, 0),
+		)
 		if err != nil {
-			return err
+			return fmt.Errorf("init hub client for revoke: %w", err)
 		}
-		req.Header.Set("Authorization", "Bearer "+revokeToken)
-		resp, err := p.cfg.httpClient().Do(req)
-		if err != nil {
-			return fmt.Errorf("DELETE %s: %w", endpoint, err)
+		if err := cl.Tokens().Revoke(ctx, p.cfg.RevokeTokenID); err != nil {
+			return fmt.Errorf("POST /api/v1/auth/tokens/%s/revoke: %w", p.cfg.RevokeTokenID, err)
 		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-			return fmt.Errorf("DELETE %s returned %d: %s", endpoint, resp.StatusCode, strings.TrimSpace(string(b)))
-		}
-		p.cfg.logf("B7: revoked token %s via %s", p.cfg.RevokeTokenID, endpoint)
+		p.cfg.logf("B7: revoked token %s via POST %s/api/v1/auth/tokens/%s/revoke", p.cfg.RevokeTokenID, strings.TrimRight(p.cfg.HubURL, "/"), p.cfg.RevokeTokenID)
 		return nil
 	}
-	p.cfg.logf("B7: no OnRevoke or SCION_HUB_URL+SCION_MCP_TOKEN_ID configured; waiting up to %s for external token revocation...", p.cfg.TerminateTimeout)
+	p.cfg.logf("B7: waiting up to %s for external revocation — run 'scion hub token revoke <token-id>' as the token owner now...", p.cfg.TerminateTimeout)
 	return nil
 }

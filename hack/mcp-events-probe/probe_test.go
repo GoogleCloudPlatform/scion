@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,25 +44,70 @@ func TestConfigValidate(t *testing.T) {
 		t.Fatalf("valid config failed: %v", err)
 	}
 
+	// Loopback http:// is allowed without AllowInsecureHTTP.
+	loopback := base
+	loopback.MCPURL = "http://127.0.0.1:9820/mcp"
+	if err := loopback.Validate(); err != nil {
+		t.Fatalf("loopback http config failed: %v", err)
+	}
+
+	// Non-loopback http:// is allowed when AllowInsecureHTTP is explicitly true.
+	explicitHTTP := base
+	explicitHTTP.MCPURL = "http://mcp.internal.example/mcp"
+	explicitHTTP.AllowInsecureHTTP = true
+	if err := explicitHTTP.Validate(); err != nil {
+		t.Fatalf("explicit AllowInsecureHTTP config failed: %v", err)
+	}
+
 	cases := []struct {
-		name   string
-		mutate func(*Config)
+		name    string
+		mutate  func(*Config)
+		wantErr string
 	}{
-		{"missing_url", func(c *Config) { c.MCPURL = "" }},
-		{"missing_token", func(c *Config) { c.Token = "" }},
-		{"both_tokens", func(c *Config) { c.FederationToken = "fed-jwt" }},
-		{"missing_target", func(c *Config) { c.ConversationID = ""; c.Project = "p1"; c.Agent = "" }},
-		{"resume_total_lt_2", func(c *Config) { c.ResumeTotal = 1 }},
-		{"resume_kill_ge_total", func(c *Config) { c.ResumeKillAfter = 2 }},
+		{"missing_url", func(c *Config) { c.MCPURL = "" }, "SCION_MCP_URL"},
+		{"non_loopback_http_refused", func(c *Config) { c.MCPURL = "http://mcp.example.com/mcp" }, "plaintext http://"},
+		{"missing_token", func(c *Config) { c.Token = "" }, "SCION_MCP_TOKEN"},
+		{"both_tokens", func(c *Config) { c.FederationToken = "fed-jwt" }, "only one"},
+		{"missing_target", func(c *Config) { c.ConversationID = ""; c.Project = "p1"; c.Agent = "" }, "SCION_MCP_CONVERSATION"},
+		{"resume_total_lt_2", func(c *Config) { c.ResumeTotal = 1 }, "resume-total"},
+		{"resume_kill_ge_total", func(c *Config) { c.ResumeKillAfter = 2 }, "resume-kill-after"},
+		{"b7_partial_auto_revoke", func(c *Config) { c.HubURL = "https://hub.example.com"; c.RevokeTokenID = "tok-1" }, "SCION_HUB_SESSION_TOKEN"},
+		{"b7_uat_as_session_token_refused", func(c *Config) {
+			c.HubURL = "https://hub.example.com"
+			c.RevokeTokenID = "tok-1"
+			c.HubSessionToken = "scion_pat_not_a_session"
+		}, "not a UAT"},
+		{"b7_non_loopback_http_hub_refused", func(c *Config) {
+			c.HubURL = "http://hub.example.com"
+			c.RevokeTokenID = "tok-1"
+			c.HubSessionToken = "eyJ-owner-session"
+		}, "plaintext http://"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := base
 			tc.mutate(&cfg)
-			if err := cfg.Validate(); err == nil {
+			err := cfg.Validate()
+			if err == nil {
 				t.Fatalf("expected validation error for %s", tc.name)
 			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantErr)
+			}
 		})
+	}
+}
+
+func TestConfigBudgetForScenarios(t *testing.T) {
+	cfg := Config{
+		EventTimeout:     20 * time.Second,
+		HeartbeatTimeout: 45 * time.Second,
+		TerminateTimeout: 45 * time.Second,
+	}
+	allBudget := cfg.BudgetForScenarios([]string{"b2", "b3", "b7"})
+	// Must exceed worst-case sum of B2 (2*20+45=85) + B3 (4*20=80) + B7 (20+45=65) = 230s.
+	if allBudget < 230*time.Second {
+		t.Fatalf("BudgetForScenarios(all) = %s, want >= 230s", allBudget)
 	}
 }
 
@@ -103,7 +149,7 @@ func writeSSE(w http.ResponseWriter, flusher http.Flusher, method string, params
 	flusher.Flush()
 }
 
-func TestProbe_RunB2(t *testing.T) {
+func TestProbe_RunB2_CorrelatesReplyAndMeasuresLatency(t *testing.T) {
 	ts := newFakeMCPServer(t, "Bearer scion_pat_b2", func(w http.ResponseWriter, _ *http.Request, _ string) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher := w.(http.Flusher)
@@ -112,15 +158,23 @@ func TestProbe_RunB2(t *testing.T) {
 			"truncated":   false,
 			"heartbeatMs": 500,
 		})
+		// Emit an unrelated event first; B2 must skip it and correlate to "PONG target-nonce".
 		writeSSE(w, flusher, "notifications/events/event", mcpserver.EventOccurrence{
-			EventID:   "msg:m1",
+			EventID:   "msg:m0",
 			Name:      mcpserver.EventNameConversationMessageCreated,
 			Timestamp: time.Now().UTC(),
 			Cursor:    "v1.conv-1.1",
-			Data:      mcpserver.MessageDTO{ID: "m1", ConversationID: "conv-1", Text: "PONG b2"},
+			Data:      mcpserver.MessageDTO{ID: "m0", ConversationID: "conv-1", Text: "unrelated chatter"},
+		})
+		writeSSE(w, flusher, "notifications/events/event", mcpserver.EventOccurrence{
+			EventID:   "msg:m1",
+			Name:      mcpserver.EventNameConversationMessageCreated,
+			Timestamp: time.Now().UTC().Add(-25 * time.Millisecond),
+			Cursor:    "v1.conv-1.2",
+			Data:      mcpserver.MessageDTO{ID: "m1", ConversationID: "conv-1", Text: "PONG target-nonce"},
 		})
 		writeSSE(w, flusher, "notifications/events/heartbeat", map[string]any{
-			"cursor": "v1.conv-1.1",
+			"cursor": "v1.conv-1.2",
 		})
 	})
 	defer ts.Close()
@@ -129,6 +183,7 @@ func TestProbe_RunB2(t *testing.T) {
 		MCPURL:           ts.URL,
 		Token:            "scion_pat_b2",
 		ConversationID:   "conv-1",
+		ExpectSubstring:  "target-nonce",
 		EventTimeout:     5 * time.Second,
 		HeartbeatTimeout: 5 * time.Second,
 		TerminateTimeout: 5 * time.Second,
@@ -143,8 +198,11 @@ func TestProbe_RunB2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunB2: %v", err)
 	}
-	if res.ActiveCursor != "v1.conv-1.0" || res.EventID != "msg:m1" || res.EventText != "PONG b2" || res.HeartbeatCursor != "v1.conv-1.1" {
+	if res.ActiveCursor != "v1.conv-1.0" || res.EventID != "msg:m1" || res.EventText != "PONG target-nonce" || res.HeartbeatCursor != "v1.conv-1.2" {
 		t.Fatalf("unexpected B2Result: %+v", res)
+	}
+	if res.EventLatency <= 0 || res.EventLatency > 2*time.Second {
+		t.Fatalf("unexpected B2 EventLatency: %s", res.EventLatency)
 	}
 }
 
@@ -222,87 +280,94 @@ func TestProbe_RunB3_ResumeAndDedup(t *testing.T) {
 	}
 }
 
-func TestProbe_RunB7_RevocationTerminated(t *testing.T) {
-	revoked := make(chan struct{})
-	ts := newFakeMCPServer(t, "Bearer scion_pat_b7", func(w http.ResponseWriter, r *http.Request, _ string) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher := w.(http.Flusher)
-		writeSSE(w, flusher, "notifications/events/active", map[string]any{"cursor": "v1.conv-1.0"})
-		select {
-		case <-revoked:
-			writeSSE(w, flusher, "notifications/events/terminated", map[string]any{
-				"reason": "unauthorized",
-				"error":  map[string]any{"code": -32021, "message": "token revoked"},
-			})
-		case <-r.Context().Done():
-		}
-	})
-	defer ts.Close()
-
-	probe, err := NewProbe(Config{
-		MCPURL:           ts.URL,
-		Token:            "scion_pat_b7",
-		ConversationID:   "conv-1",
-		EventTimeout:     5 * time.Second,
-		HeartbeatTimeout: 5 * time.Second,
-		TerminateTimeout: 5 * time.Second,
-		ResumeTotal:      2,
-		ResumeKillAfter:  1,
-		ExpectReason:     "unauthorized",
-		OnRevoke: func(context.Context) error {
-			close(revoked)
-			return nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewProbe: %v", err)
-	}
-
-	res, err := probe.RunB7(context.Background())
-	if err != nil {
-		t.Fatalf("RunB7: %v", err)
-	}
-	if res.Reason != "unauthorized" {
-		t.Fatalf("B7 reason = %q, want unauthorized", res.Reason)
-	}
-}
-
-func TestProbe_RunB7_HubAPITokenRevoke(t *testing.T) {
-	var deletePath string
-	var deleteAuth string
-	revoked := make(chan struct{})
+// TestProbe_RunB7_RealMCPServerAndRevokeRoute pins both:
+// 1. The real Hub revoke route POST /api/v1/auth/tokens/{id}/revoke (via hubclient.Tokens().Revoke)
+// 2. Real mcpserver.Server events/stream wire frames (notifications/events/active -> terminated{unauthorized}).
+func TestProbe_RunB7_RealMCPServerAndRevokeRoute(t *testing.T) {
+	var revoked atomic.Bool
+	var revokeMethod, revokePath, revokeAuth string
+	var mu sync.Mutex
 
 	fakeHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			deletePath = r.URL.Path
-			deleteAuth = r.Header.Get("Authorization")
-			close(revoked)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/tokens/tok-123/revoke":
+			mu.Lock()
+			revokeMethod = r.Method
+			revokePath = r.URL.Path
+			revokeAuth = r.Header.Get("Authorization")
+			mu.Unlock()
+			revoked.Store(true)
 			w.WriteHeader(http.StatusNoContent)
-			return
+		case r.URL.Path == "/api/v1/auth/me":
+			if revoked.Load() {
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "unauthorized", "message": "token revoked"}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-b7", "email": "b7@example.com"})
+		case strings.HasSuffix(r.URL.Path, "/watch"):
+			if revoked.Load() {
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "unauthorized", "message": "token revoked"}})
+				return
+			}
+			// Return immediate empty poll on wait=0, short poll otherwise so revocation is detected quickly.
+			if r.URL.Query().Get("wait") == "0s" || r.URL.Query().Get("wait") == "0" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"events": []any{}, "nextCursor": "v1.conv-b7.0"})
+				return
+			}
+			select {
+			case <-time.After(100 * time.Millisecond):
+				if revoked.Load() {
+					w.WriteHeader(http.StatusUnauthorized)
+					_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "unauthorized", "message": "token revoked"}})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"events": []any{}, "nextCursor": "v1.conv-b7.0", "timedOut": true})
+			case <-r.Context().Done():
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer fakeHub.Close()
 
-	ts := newFakeMCPServer(t, "Bearer scion_pat_b7_hub", func(w http.ResponseWriter, r *http.Request, _ string) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher := w.(http.Flusher)
-		writeSSE(w, flusher, "notifications/events/active", map[string]any{"cursor": "v1.conv-1.0"})
-		select {
-		case <-revoked:
-			writeSSE(w, flusher, "notifications/events/terminated", map[string]any{"reason": "unauthorized"})
-		case <-r.Context().Done():
-		}
+	backend := mcpserver.NewBackend(mcpserver.BackendOptions{
+		HubBaseURL:           fakeHub.URL,
+		Transport:            fakeHub.Client().Transport,
+		DisableTransportAuth: true,
+		ExperimentChecker: func(context.Context, mcpserver.Credential, string) (bool, error) {
+			return true, nil
+		},
 	})
-	defer ts.Close()
+	mcpSrv, err := mcpserver.New(mcpserver.Options{
+		Backend:    backend,
+		StreamWait: 150 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("mcpserver.New: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- mcpSrv.Serve(srvCtx, ln) }()
+	defer func() {
+		srvCancel()
+		<-srvDone
+	}()
 
 	probe, err := NewProbe(Config{
-		MCPURL:           ts.URL,
-		Token:            "scion_pat_b7_hub",
-		ConversationID:   "conv-1",
+		MCPURL:           "http://" + ln.Addr().String() + "/mcp",
+		Token:            "scion_pat_b7_live_shape",
+		ConversationID:   "conv-b7",
 		HubURL:           fakeHub.URL,
-		HubToken:         "admin-jwt",
+		HubSessionToken:  "eyJ-owner-session-jwt",
 		RevokeTokenID:    "tok-123",
+		ExpectReason:     "unauthorized",
 		EventTimeout:     5 * time.Second,
 		HeartbeatTimeout: 5 * time.Second,
 		TerminateTimeout: 5 * time.Second,
@@ -315,12 +380,16 @@ func TestProbe_RunB7_HubAPITokenRevoke(t *testing.T) {
 
 	res, err := probe.RunB7(context.Background())
 	if err != nil {
-		t.Fatalf("RunB7: %v", err)
+		t.Fatalf("RunB7 against real mcpserver.Server: %v", err)
 	}
 	if res.Reason != "unauthorized" {
 		t.Fatalf("B7 reason = %q, want unauthorized", res.Reason)
 	}
-	if deletePath != "/api/v1/tokens/tok-123" || !strings.HasPrefix(deleteAuth, "Bearer admin-jwt") {
-		t.Fatalf("hub revoke request = (%q, %q), want (/api/v1/tokens/tok-123, Bearer admin-jwt)", deletePath, deleteAuth)
+
+	mu.Lock()
+	gotMethod, gotPath, gotAuth := revokeMethod, revokePath, revokeAuth
+	mu.Unlock()
+	if gotMethod != http.MethodPost || gotPath != "/api/v1/auth/tokens/tok-123/revoke" || gotAuth != "Bearer eyJ-owner-session-jwt" {
+		t.Fatalf("revoke call = (%s %s, %q), want (POST /api/v1/auth/tokens/tok-123/revoke, Bearer eyJ-owner-session-jwt)", gotMethod, gotPath, gotAuth)
 	}
 }

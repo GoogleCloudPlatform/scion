@@ -37,13 +37,16 @@ func main() {
 	flag.StringVar(&cfg.ConversationID, "conversation", cfg.ConversationID, "Existing conversation ID (env: SCION_MCP_CONVERSATION)")
 	flag.StringVar(&cfg.Cursor, "cursor", cfg.Cursor, "Optional starting cursor (env: SCION_MCP_CURSOR)")
 	flag.StringVar(&cfg.Filter, "filter", cfg.Filter, "Watch filter: others|addressed|all (env: SCION_MCP_FILTER)")
+	flag.BoolVar(&cfg.SendTriggers, "send-triggers", false, "Send ping trigger messages via send_message even when -conversation is set")
+	flag.BoolVar(&cfg.AllowInsecureHTTP, "allow-insecure-http", false, "Allow sending credentials to a non-loopback http:// URL")
 	flag.DurationVar(&cfg.EventTimeout, "event-timeout", cfg.EventTimeout, "Timeout waiting for active/event frames")
 	flag.DurationVar(&cfg.HeartbeatTimeout, "heartbeat-timeout", cfg.HeartbeatTimeout, "Timeout waiting for heartbeat frame in B2")
 	flag.DurationVar(&cfg.TerminateTimeout, "terminate-timeout", cfg.TerminateTimeout, "Timeout waiting for terminated frame in B7")
-	flag.IntVar(&cfg.ResumeTotal, "resume-total", cfg.ResumeTotal, "Total expected events in B3")
-	flag.IntVar(&cfg.ResumeKillAfter, "resume-kill-after", cfg.ResumeKillAfter, "Kill stream 1 after N events in B3")
+	flag.IntVar(&cfg.ResumeTotal, "resume-total", cfg.ResumeTotal, "Total expected unique events in passive B3 mode")
+	flag.IntVar(&cfg.ResumeKillAfter, "resume-kill-after", cfg.ResumeKillAfter, "Kill stream 1 after N unique events in B3")
 	flag.StringVar(&cfg.ExpectReason, "expect-reason", "", "Optional expected terminated reason in B7 (unauthorized|forbidden)")
-	timeout := flag.Duration("timeout", 3*time.Minute, "Overall probe timeout")
+	flag.StringVar(&cfg.ExpectSubstring, "expect-substring", "", "Optional expected substring in B2 reply text (defaults to generated nonce when sending triggers)")
+	timeout := flag.Duration("timeout", 0, "Overall probe timeout (default: derived from selected scenarios' timeout budgets)")
 	flag.Parse()
 
 	cfg.Logf = func(format string, args ...any) {
@@ -55,9 +58,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
 		os.Exit(2)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
-	defer cancel()
 
 	var scenarios []string
 	switch strings.ToLower(strings.TrimSpace(*scenario)) {
@@ -74,6 +74,13 @@ func main() {
 		os.Exit(2)
 	}
 
+	overallTimeout := *timeout
+	if overallTimeout <= 0 {
+		overallTimeout = cfg.BudgetForScenarios(scenarios)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), overallTimeout)
+	defer cancel()
+
 	for _, sc := range scenarios {
 		switch sc {
 		case "b2":
@@ -82,14 +89,16 @@ func main() {
 				fmt.Fprintf(os.Stderr, "FAIL B2: %v\n", err)
 				os.Exit(1)
 			}
-			fmt.Printf("PASS B2: conversation=%s event_id=%s heartbeat_cursor=%s\n", res.ConversationID, res.EventID, res.HeartbeatCursor)
+			fmt.Printf("PASS B2: conversation=%s event_id=%s latency=%s heartbeat_cursor=%s\n",
+				res.ConversationID, res.EventID, res.EventLatency.Round(time.Millisecond), res.HeartbeatCursor)
 		case "b3":
 			res, err := probe.RunB3(ctx)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "FAIL B3: %v\n", err)
 				os.Exit(1)
 			}
-			fmt.Printf("PASS B3: conversation=%s before_kill=%d after_resume=%d total_unique=%d\n", res.ConversationID, len(res.BeforeKillIDs), len(res.AfterResumeIDs), res.TotalUniqueCount)
+			fmt.Printf("PASS B3: conversation=%s before_kill=%d after_resume=%d total_unique=%d\n",
+				res.ConversationID, len(res.BeforeKillIDs), len(res.AfterResumeIDs), res.TotalUniqueCount)
 		case "b7":
 			res, err := probe.RunB7(ctx)
 			if err != nil {
