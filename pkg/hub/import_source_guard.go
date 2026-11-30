@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
@@ -83,6 +84,10 @@ var importGitHubClientOverride *githubfetch.Client
 // (kept separate from GitHub's cooldown so anonymous GitLab rate limits never
 // throttle GitHub fetches).
 var sharedGitLabCooldown = scmfetch.NewCooldown(nil)
+
+// sharedBitbucketCooldown is the process-wide Bitbucket rate-limit cooldown
+// tracker (kept separate from GitHub and GitLab cooldowns).
+var sharedBitbucketCooldown = scmfetch.NewCooldown(nil)
 
 // checkImportSource returns the URI to fetch for sourceURL, or an error
 // (wrapping config.ErrImportSourceNotAllowed, without the URL) when a hosted
@@ -333,7 +338,7 @@ func (s *Server) isSCMImportURL(fetchURI string) bool {
 	if !ok {
 		return false
 	}
-	if (provider == scm.GitHub || provider == scm.GitLab) && config.DetectRemoteType(fetchURI) == config.RemoteTypeArchive {
+	if (provider == scm.GitHub || provider == scm.GitLab || provider == scm.Bitbucket) && config.DetectRemoteType(fetchURI) == config.RemoteTypeArchive {
 		return false
 	}
 	return true
@@ -445,6 +450,7 @@ func (s *Server) getImportSCMRegistry(lim scmfetch.Limits) *scmfetch.Registry {
 	reg.Register(githubfetch.NewFetcher(s.getImportGitHubClient(lim)))
 	if s.experimentEnabled(experiments.SCMMultiProvider) {
 		gitlabfetch.Register(reg, s.getImportGitLabClient(lim))
+		bitbucketfetch.Register(reg, s.getImportBitbucketClient(lim))
 	}
 	return reg
 }
@@ -478,6 +484,36 @@ func (s *Server) getImportGitLabClient(lim scmfetch.Limits) *gitlabfetch.Client 
 }
 
 func (s *Server) newImportGitLabDoer(ep gitlabfetch.Endpoint, lim scmfetch.Limits) scmfetch.Doer {
+	network := s.templateReimportNetworkMode()
+	reqTimeout := lim.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = lim.Timeout
+	}
+	return scmfetch.NewDoer(ep.AllowedHosts(), network, lim.MaxDownload, reqTimeout, s.resourceLog)
+}
+
+func (s *Server) bitbucketCooldown() *scmfetch.Cooldown {
+	if s.bbCooldown != nil {
+		return s.bbCooldown
+	}
+	return sharedBitbucketCooldown
+}
+
+func (s *Server) getImportBitbucketClient(lim scmfetch.Limits) *bitbucketfetch.Client {
+	if s.templateBitbucketClient != nil {
+		return s.templateBitbucketClient
+	}
+	ep := bitbucketfetch.DefaultEndpoint()
+	doer := s.newImportBitbucketDoer(ep, lim)
+	return bitbucketfetch.New(bitbucketfetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		Cooldown:   s.bitbucketCooldown(),
+		MaxRetries: 2,
+	})
+}
+
+func (s *Server) newImportBitbucketDoer(ep bitbucketfetch.Endpoint, lim scmfetch.Limits) scmfetch.Doer {
 	network := s.templateReimportNetworkMode()
 	reqTimeout := lim.RequestTimeout
 	if reqTimeout <= 0 {
