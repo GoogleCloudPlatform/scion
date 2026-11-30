@@ -181,7 +181,11 @@ func (b *TelegramBrokerV2) postToHub(ctx context.Context, path, contentType stri
 	if err != nil {
 		return 0, nil, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			b.log.Debug("Failed to close hub response body", "error", closeErr)
+		}
+	}()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, hubAnswerMaxBytes))
 	if err != nil {
 		return resp.StatusCode, nil, fmt.Errorf("read answer: %w", err)
@@ -586,7 +590,11 @@ func (b *TelegramBrokerV2) downloadAttachmentBytes(ctx context.Context, api *Tel
 	if err != nil {
 		return nil, err
 	}
-	defer body.Close()
+	defer func() {
+		if closeErr := body.Close(); closeErr != nil {
+			b.log.Debug("Failed to close telegram download body", "error", closeErr)
+		}
+	}()
 	return io.ReadAll(body)
 }
 
@@ -608,7 +616,11 @@ func (b *TelegramBrokerV2) stageInboundAttachment(ctx context.Context, api *Tele
 	if err != nil {
 		return fail(err)
 	}
-	defer body.Close()
+	defer func() {
+		if closeErr := body.Close(); closeErr != nil {
+			b.log.Debug("Failed to close telegram download body", "error", closeErr)
+		}
+	}()
 	staged, err := legacyStage(link.ProjectSlug, link.ProjectID, att.Name, body)
 	if err != nil {
 		// A write that failed part way (the size bound, a write error) can
