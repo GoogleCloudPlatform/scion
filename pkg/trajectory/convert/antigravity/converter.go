@@ -185,8 +185,13 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 
 	// Phase 1: Decode all latest-generation SQLite DBs in deterministic sorted
 	// order with ONE shared agydecode.DedupeState across the entire run
-	// (forked-DB deduplication, ptone/scion#9563).
-	sharedDedupe := agydecode.NewDedupeState()
+	// (forked-DB deduplication, ptone/scion#9563). When a run has only one DB,
+	// DecodeFile's internal per-file DedupeState is sufficient without retaining
+	// DedupeState maps across files.
+	var sharedDedupe *agydecode.DedupeState
+	if len(dbFiles) > 1 {
+		sharedDedupe = agydecode.NewDedupeState()
+	}
 	dbUsageBySession := make(map[string]map[int64][]dbStepUsage)
 
 	for _, cf := range dbFiles {
@@ -202,13 +207,17 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		if err := c.processDBFile(ctx, em, sess, cf.file, in.HarnessVersion, sharedDedupe, joinMap); err != nil {
 			return err
 		}
+		if sharedDedupe != nil {
+			sharedDedupe.Prune(agydecode.DefaultMaxDedupeRoots)
+		}
 	}
+	sharedDedupe = nil
 
 	// Phase 2: Stream all transcript_full.jsonl files in deterministic sorted
 	// (NativeRelativePath, Generation) order, emitting ATIF-v1.8 steps and
 	// joining DB metrics when present.
 	emittedKeysBySess := make(map[string]*kit.BoundedSet)
-	for _, cf := range transcripts {
+	for i, cf := range transcripts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -221,6 +230,11 @@ func (c *Converter) Convert(ctx context.Context, in convert.Input, emit func(con
 		}
 		if err := c.processTranscriptFile(ctx, em, sess, cf.file, dbUsageBySession[sess.SessionID], emittedKeys); err != nil {
 			return err
+		}
+		// Release per-session DB join map once all transcripts for this convID
+		// have been processed (sorted order groups identical relPaths together).
+		if i+1 >= len(transcripts) || transcripts[i+1].convID != cf.convID {
+			delete(dbUsageBySession, sess.SessionID)
 		}
 	}
 

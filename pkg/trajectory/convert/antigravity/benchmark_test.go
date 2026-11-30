@@ -103,12 +103,12 @@ func (r *syntheticTranscriptReader) fillNextLine() {
 	r.pos = 0
 }
 
-// buildScaledSlopeDB builds a synthetic SQLite DB with nCalls rows in a single
-// transaction so memory-slope tests scale usage_records proportionally to input
-// size.
-func buildScaledSlopeDB(t testing.TB, nCalls int) []byte {
+// buildScaledSlopeDBFile writes a synthetic SQLite DB with nCalls rows starting
+// at idOffset to disk and returns its path (so the caller streams from disk
+// instead of holding the full DB buffer in Go heap).
+func buildScaledSlopeDBFile(t testing.TB, dir, name string, idOffset, nCalls int) string {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "slope.db")
+	dbPath := filepath.Join(dir, name)
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -127,12 +127,13 @@ func buildScaledSlopeDB(t testing.TB, nCalls int) []byte {
 	}
 	baseSec := uint64(time.Date(2026, 11, 26, 13, 33, 25, 0, time.UTC).Unix())
 	for i := 0; i < nCalls; i++ {
+		id := idOffset + i
 		blob := encodeTestStepMeta(testStepRow{
 			idx:       int64(i + 1),
 			stepType:  15,
 			modelID:   1466,
 			modelName: "gemini-4-neon",
-			startSecs: baseSec + uint64(i),
+			startSecs: baseSec + uint64(id),
 			primary: &testPBUsage{
 				modelID:    1466,
 				hasInput:   true,
@@ -145,7 +146,7 @@ func buildScaledSlopeDB(t testing.TB, nCalls int) []byte {
 				reasoning:  40,
 				hasNonReas: true,
 				nonReason:  80,
-				id11:       fmt.Sprintf("req-slope-%08d", i),
+				id11:       fmt.Sprintf("req-slope-%08d", id),
 			},
 		})
 		if _, err := stmt.Exec(i+1, blob); err != nil {
@@ -161,11 +162,7 @@ func buildScaledSlopeDB(t testing.TB, nCalls int) []byte {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close sqlite: %v", err)
 	}
-	b, err := os.ReadFile(dbPath)
-	if err != nil {
-		t.Fatalf("read sqlite: %v", err)
-	}
-	return b
+	return dbPath
 }
 
 // TestAntigravityConverter_MemorySlope proves O(requests) memory on dense
@@ -175,27 +172,39 @@ func TestAntigravityConverter_MemorySlope(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping memory slope test in -short mode")
 	}
+	dbDir := t.TempDir()
 	res := kittest.CheckMemorySlope(t, antigravity.New(), func(targetBytes int64) convert.Input {
-		// Scale DB calls proportionally to targetBytes (~1 call per 4 KiB).
-		nCalls := int(targetBytes / 4096)
-		if nCalls < 100 {
-			nCalls = 100
+		// Scale DB calls proportionally to targetBytes across realistic
+		// 500-call conversation DBs streamed from disk.
+		const callsPerDB = 500
+		totalCalls := int(targetBytes / 4096)
+		numDBs := (totalCalls + callsPerDB - 1) / callsPerDB
+		if numDBs < 2 {
+			numDBs = 2
 		}
-		dbBytes := buildScaledSlopeDB(t, nCalls)
+		files := make([]convert.File, 0, numDBs+1)
+		for d := 0; d < numDBs; d++ {
+			dbName := fmt.Sprintf("conv-slope-%d-%04d.db", targetBytes, d)
+			dbPath := buildScaledSlopeDBFile(t, dbDir, dbName, d*callsPerDB, callsPerDB)
+			f, err := os.Open(dbPath)
+			if err != nil {
+				t.Fatalf("open db %s: %v", dbPath, err)
+			}
+			t.Cleanup(func() { _ = f.Close() })
+			files = append(files, convert.File{
+				NativeRelativePath: ".gemini/antigravity-cli/conversations/" + dbName,
+				Generation:         0,
+				Reader:             f,
+			})
+		}
+		files = append(files, convert.File{
+			NativeRelativePath: ".gemini/antigravity-cli/brain/conv-slope-0/.system_generated/logs/transcript_full.jsonl",
+			Generation:         0,
+			Reader:             newSyntheticTranscriptReader(targetBytes, true),
+		})
 		return convert.Input{
 			HarnessVersion: "1.5.18",
-			Files: []convert.File{
-				{
-					NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-slope.db",
-					Generation:         0,
-					Reader:             bytes.NewReader(dbBytes),
-				},
-				{
-					NativeRelativePath: ".gemini/antigravity-cli/brain/conv-slope/.system_generated/logs/transcript_full.jsonl",
-					Generation:         0,
-					Reader:             newSyntheticTranscriptReader(targetBytes, true),
-				},
-			},
+			Files:          files,
 		}
 	}, kittest.MemorySlopeConfig{
 		SmallBytes: 25 << 20,
