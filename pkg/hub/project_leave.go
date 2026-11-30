@@ -23,6 +23,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authz/accessconstraint"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -494,7 +495,7 @@ var leaveBindingClassFunc = leaveBindingClass
 // whose pre-read found a constraint-admin binding (lockConstraintAdminGuard).
 // A variable so a test can see that a binding appearing after the pre-read
 // is refused without taking the lock out of order.
-var leaveLockAdminGuard = lockConstraintAdminGuard
+var leaveLockAdminGuard = accessconstraint.LockConstraintAdminGuard
 
 // leaveGroupRef is one group of a group-derived refusal.
 type leaveGroupRef struct {

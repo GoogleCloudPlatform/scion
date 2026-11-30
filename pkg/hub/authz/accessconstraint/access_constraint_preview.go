@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package accessconstraint
 
 import (
 	"context"
@@ -87,20 +87,20 @@ type PreviewService struct {
 	closeOnce sync.Once
 }
 
-// adminUserInfo holds identity data for a user with constraint-admin.
-type adminUserInfo struct {
+// AdminUserInfo holds identity data for a user with constraint-admin.
+type AdminUserInfo struct {
 	userID   string
 	groupIDs []string
 }
 
 // UserID returns the user ID of the constraint admin.
-func (a adminUserInfo) UserID() string {
+func (a AdminUserInfo) UserID() string {
 	return a.userID
 }
 
-// NewAdminUserInfo constructs an adminUserInfo (used by tests).
-func NewAdminUserInfo(userID string, groupIDs ...string) adminUserInfo {
-	return adminUserInfo{userID: userID, groupIDs: groupIDs}
+// NewAdminUserInfo constructs an AdminUserInfo (used by tests).
+func NewAdminUserInfo(userID string, groupIDs ...string) AdminUserInfo {
+	return AdminUserInfo{userID: userID, groupIDs: groupIDs}
 }
 
 // NewPreviewService creates a new PreviewService.
@@ -198,7 +198,7 @@ func (ps *PreviewService) GeneratePreview(ctx context.Context, req PreviewReques
 		if err != nil {
 			return nil, fmt.Errorf("failed to load constraint %s: %w", req.ConstraintID, err)
 		}
-		existing = storeToHubAccessConstraint(sc)
+		existing = StoreToHubAccessConstraint(sc)
 		if req.BaseRevision != 0 && existing.Revision != req.BaseRevision {
 			return nil, &TokenValidationError{
 				Code:    ErrCodePreviewRevisionMismatch,
@@ -210,14 +210,14 @@ func (ps *PreviewService) GeneratePreview(ctx context.Context, req PreviewReques
 	// Build proposed hub constraint from draft.
 	var proposed *AccessConstraint
 	if req.Draft != nil {
-		proposed = storeToHubAccessConstraint(req.Draft)
+		proposed = StoreToHubAccessConstraint(req.Draft)
 		if req.ConstraintID != "" {
 			proposed.ID = req.ConstraintID
 		}
 	}
 
 	// Compute draft hash.
-	draftHash := ps.computeDraftHash(req.Draft)
+	draftHash := ps.ComputeDraftHash(req.Draft)
 
 	// Compute impact analysis.
 	completeness := PreviewCompleteness{
@@ -253,7 +253,7 @@ func (ps *PreviewService) GeneratePreview(ctx context.Context, req PreviewReques
 	impact := ps.buildImpact(impactedPrincipals, permDiffs, &completeness)
 
 	// Compute lockout assessment.
-	lockout := ps.assessLockout(ctx, req, existing, proposed, now)
+	lockout := ps.AssessLockout(ctx, req, existing, proposed, now)
 
 	// Find intersecting boundaries.
 	intersecting := ps.findIntersecting(ctx, req, existing, proposed, now)
@@ -367,9 +367,9 @@ func (ps *PreviewService) validateRequest(req PreviewRequest) error {
 // Draft hashing
 // ---------------------------------------------------------------------------
 
-// computeDraftHash computes a SHA-256 hash of the canonicalized draft JSON.
+// ComputeDraftHash computes a SHA-256 hash of the canonicalized draft JSON.
 // Keys are sorted and maximumPermissions are sorted for deterministic output.
-func (ps *PreviewService) computeDraftHash(draft *store.AccessConstraint) string {
+func (ps *PreviewService) ComputeDraftHash(draft *store.AccessConstraint) string {
 	if draft == nil {
 		return "null"
 	}
@@ -377,7 +377,7 @@ func (ps *PreviewService) computeDraftHash(draft *store.AccessConstraint) string
 	// Build a canonical representation with sorted keys.
 	canonical := map[string]interface{}{
 		"disabled":           draft.Disabled,
-		"maximumPermissions": sortedCopy(draft.MaximumPermissions),
+		"maximumPermissions": SortedCopy(draft.MaximumPermissions),
 		"name":               draft.Name,
 		"scopeId":            draft.ScopeID,
 		"scopeType":          draft.ScopeType,
@@ -412,8 +412,8 @@ func (ps *PreviewService) computeDraftHash(draft *store.AccessConstraint) string
 	return hex.EncodeToString(h[:])
 }
 
-// sortedCopy returns a sorted copy of a string slice.
-func sortedCopy(s []string) []string {
+// SortedCopy returns a sorted copy of a string slice.
+func SortedCopy(s []string) []string {
 	c := make([]string, len(s))
 	copy(c, s)
 	sort.Strings(c)
@@ -656,7 +656,7 @@ func (ps *PreviewService) resolveAllPrincipals(
 
 	// Load users. For system scope, load all users. For project scope,
 	// load project members.
-	if scope.Type == ScopeTypeProject && scope.ID != "" {
+	if scope.Type == authzkernel.ScopeTypeProject && scope.ID != "" {
 		members, err := ps.store.ListProjectMembers(ctx, scope.ID)
 		if err != nil {
 			return nil, &IncompletenessReason{
@@ -848,7 +848,7 @@ func (ps *PreviewService) computePrincipalImpact(
 	principal resolvedPrincipal,
 	now time.Time,
 ) (ImpactedPrincipal, error) {
-	scopeType := ScopeTypeSystem
+	scopeType := authzkernel.ScopeTypeSystem
 	scopeID := ""
 	if existing != nil {
 		scopeType = existing.Scope.Type
@@ -877,8 +877,8 @@ func (ps *PreviewService) computePrincipalImpact(
 	}
 
 	// Compute diffs.
-	currentSet := toSet(currentPerms)
-	proposedSet := toSet(proposedPerms)
+	currentSet := ToSet(currentPerms)
+	proposedSet := ToSet(proposedPerms)
 
 	var removed, regained []string
 	for p := range currentSet {
@@ -945,7 +945,7 @@ func (ps *PreviewService) computeProposedPermissions(
 	// Convert to hub constraints and simulate the mutation.
 	var hubConstraints []*AccessConstraint
 	for _, sc := range allStoreConstraints {
-		hc := storeToHubAccessConstraint(sc)
+		hc := StoreToHubAccessConstraint(sc)
 		if hc == nil {
 			continue
 		}
@@ -1035,9 +1035,9 @@ func (ps *PreviewService) getBasePermissions(
 			}
 		}
 		// Check activation.
-		cb := &CandidateBinding{BindingID: b.ID}
+		cb := &authzkernel.CandidateBinding{BindingID: b.ID}
 		cb.NotBefore, cb.ExpiresAt = authzkernel.CandidateActivationBounds(b)
-		activation := evaluateActivation(cb, now)
+		activation := authzkernel.EvaluateActivation(cb, now)
 		if !activation.Active {
 			continue
 		}
@@ -1141,9 +1141,9 @@ func (ps *PreviewService) computeTemporalStates(
 	// If no time bounds, single "now → indefinite" state.
 	if notBefore.IsZero() && expiresAt.IsZero() {
 		// The impacted principals already reflect the mutation effect
-		// (current vs proposed state), so classifyFromImpacted already
+		// (current vs proposed state), so ClassifyFromImpacted already
 		// gives the correct classification. No inversion needed.
-		classification := classifyFromImpacted(impacted)
+		classification := ClassifyFromImpacted(impacted)
 		states = append(states, TemporalImpact{
 			From:                   now,
 			Label:                  "effective immediately",
@@ -1180,7 +1180,7 @@ func (ps *PreviewService) computeTemporalStates(
 	// The impacted principals already reflect the mutation effect
 	// (current vs proposed state), so the active-period classification
 	// is directly from the impacted set.
-	activeClassification := classifyFromImpacted(impacted)
+	activeClassification := ClassifyFromImpacted(impacted)
 	states = append(states, TemporalImpact{
 		From:                   activeFrom,
 		Until:                  activeUntil,
@@ -1192,7 +1192,7 @@ func (ps *PreviewService) computeTemporalStates(
 
 	// After expiry: the temporal transition reverses the active-period effect.
 	if !expiresAt.IsZero() {
-		expiryClassification := invertClassification(activeClassification)
+		expiryClassification := InvertClassification(activeClassification)
 		states = append(states, TemporalImpact{
 			From:                   expiresAt,
 			Label:                  "after expiry",
@@ -1206,7 +1206,7 @@ func (ps *PreviewService) computeTemporalStates(
 	return states
 }
 
-func classifyFromImpacted(impacted []ImpactedPrincipal) string {
+func ClassifyFromImpacted(impacted []ImpactedPrincipal) string {
 	hasLosing := false
 	hasRegaining := false
 	for _, ip := range impacted {
@@ -1231,7 +1231,7 @@ func classifyFromImpacted(impacted []ImpactedPrincipal) string {
 	return ClassificationRelax
 }
 
-func invertClassification(c string) string {
+func InvertClassification(c string) string {
 	switch c {
 	case ClassificationTighten:
 		return ClassificationRelax
@@ -1312,9 +1312,9 @@ func (ps *PreviewService) buildImpact(
 // Lockout assessment
 // ---------------------------------------------------------------------------
 
-// assessLockout evaluates whether the proposed mutation would lock out all
+// AssessLockout evaluates whether the proposed mutation would lock out all
 // constraint admins. Zero resolved admins = UNSAFE (never degraded pass).
-func (ps *PreviewService) assessLockout(
+func (ps *PreviewService) AssessLockout(
 	ctx context.Context,
 	req PreviewRequest,
 	existing, proposed *AccessConstraint,
@@ -1332,7 +1332,7 @@ func (ps *PreviewService) assessLockout(
 		}
 	}
 
-	scopeType := ScopeTypeSystem
+	scopeType := authzkernel.ScopeTypeSystem
 	scopeID := ""
 	if proposed != nil {
 		scopeType = proposed.Scope.Type
@@ -1343,7 +1343,7 @@ func (ps *PreviewService) assessLockout(
 	proposedStore := ps.hubToStoreConstraint(proposed)
 
 	// Resolve admin users.
-	adminUsers, err := ps.resolveAdminUsers(ctx, now, scopeType, scopeID)
+	adminUsers, err := ps.ResolveAdminUsers(ctx, now, scopeType, scopeID)
 	if err != nil {
 		ps.logger.Warn("lockout check: failed to resolve admin users", "error", err)
 		return LockoutAssessment{
@@ -1404,7 +1404,7 @@ func (ps *PreviewService) assessLockout(
 		if !condition.IsActiveInMostRestrictiveState(now) {
 			continue
 		}
-		if constraintAllowsPermissionStore(c, PermissionConstraintAdmin) {
+		if ConstraintAllowsPermissionStore(c, PermissionConstraintAdmin) {
 			continue
 		}
 		restricting = append(restricting, c)
@@ -1427,7 +1427,7 @@ func (ps *PreviewService) assessLockout(
 	actorSurvives := false
 
 	for _, au := range adminUsers {
-		if !constraintsBlockUser(restricting, au) {
+		if !ConstraintsBlockUser(restricting, au) {
 			surviving++
 			if au.userID == req.Actor.ID {
 				actorSurvives = true
@@ -1444,13 +1444,13 @@ func (ps *PreviewService) assessLockout(
 	}
 }
 
-// resolveAdminUsers finds users with constraint-admin permission at a
+// ResolveAdminUsers finds users with constraint-admin permission at a
 // scope at now.
-func (ps *PreviewService) resolveAdminUsers(ctx context.Context, now time.Time, scopeType, scopeID string) ([]adminUserInfo, error) {
-	return resolveConstraintAdminUsers(ctx, ps.store, now, scopeType, scopeID)
+func (ps *PreviewService) ResolveAdminUsers(ctx context.Context, now time.Time, scopeType, scopeID string) ([]AdminUserInfo, error) {
+	return ResolveConstraintAdminUsers(ctx, ps.store, now, scopeType, scopeID)
 }
 
-// resolveConstraintAdminUsers finds the active users with constraint-admin
+// ResolveConstraintAdminUsers finds the active users with constraint-admin
 // permission at a scope, through direct and group role bindings; a group
 // binding covers the group's effective (transitive) user members. A user
 // counts only when the user row exists with status active: a suspended,
@@ -1460,16 +1460,16 @@ func (ps *PreviewService) resolveAdminUsers(ctx context.Context, now time.Time, 
 // is not yet valid or has expired grants no authority. A role
 // definition read error fails the resolution; a binding whose role
 // definition no longer exists grants nothing and is skipped.
-func resolveConstraintAdminUsers(ctx context.Context, st store.Store, now time.Time, scopeType, scopeID string) ([]adminUserInfo, error) {
-	admins, _, err := resolveConstraintAdmins(ctx, st, now, scopeType, scopeID)
+func ResolveConstraintAdminUsers(ctx context.Context, st store.Store, now time.Time, scopeType, scopeID string) ([]AdminUserInfo, error) {
+	admins, _, err := ResolveConstraintAdmins(ctx, st, now, scopeType, scopeID)
 	return admins, err
 }
 
-// resolveConstraintAdmins returns the admins resolveConstraintAdminUsers
+// ResolveConstraintAdmins returns the admins ResolveConstraintAdminUsers
 // returns, and the IDs of the other users that would count but hold
 // constraint-admin bindings at the scope only outside their activation
 // window (inactiveOnly).
-func resolveConstraintAdmins(ctx context.Context, st store.Store, now time.Time, scopeType, scopeID string) ([]adminUserInfo, map[string]bool, error) {
+func ResolveConstraintAdmins(ctx context.Context, st store.Store, now time.Time, scopeType, scopeID string) ([]AdminUserInfo, map[string]bool, error) {
 	bindings, err := st.ListRoleBindingsForScope(ctx, scopeType, scopeID)
 	if err != nil {
 		return nil, nil, err
@@ -1477,7 +1477,7 @@ func resolveConstraintAdmins(ctx context.Context, st store.Store, now time.Time,
 
 	seen := make(map[string]bool)
 	inactiveOnly := make(map[string]bool)
-	var admins []adminUserInfo
+	var admins []AdminUserInfo
 
 	// This read is unclamped (not through the authorization service), so a
 	// member-tier test identity, which never holds system-scoped authority
@@ -1504,7 +1504,7 @@ func resolveConstraintAdmins(ctx context.Context, st store.Store, now time.Time,
 	// effective (transitive) membership: the users of the group and of
 	// every group nested in it at any depth, each once. It walks the same
 	// group nesting GetEffectiveGroups closes over for a user, so a user
-	// is found from a group exactly when isConstraintAdmin counts that
+	// is found from a group exactly when IsConstraintAdmin counts that
 	// group among the user's groups. Each group is read once, so a cycle
 	// ends the walk. A read error fails the resolution.
 	groupUsers := func(groupID string) ([]string, error) {
@@ -1604,7 +1604,7 @@ func resolveConstraintAdmins(ctx context.Context, st store.Store, now time.Time,
 					return nil, nil, fmt.Errorf("get effective groups for user %s: %w", b.PrincipalID, err)
 				}
 				seen[b.PrincipalID] = true
-				admins = append(admins, adminUserInfo{
+				admins = append(admins, AdminUserInfo{
 					userID:   b.PrincipalID,
 					groupIDs: groups,
 				})
@@ -1630,7 +1630,7 @@ func resolveConstraintAdmins(ctx context.Context, st store.Store, now time.Time,
 					return nil, nil, fmt.Errorf("get effective groups for user %s: %w", id, err)
 				}
 				seen[id] = true
-				admins = append(admins, adminUserInfo{
+				admins = append(admins, AdminUserInfo{
 					userID:   id,
 					groupIDs: groups,
 				})
@@ -1645,7 +1645,7 @@ func resolveConstraintAdmins(ctx context.Context, st store.Store, now time.Time,
 }
 
 // constraintMatchesUser checks if a store constraint matches a user.
-func constraintMatchesUser(c *store.AccessConstraint, user adminUserInfo) bool {
+func constraintMatchesUser(c *store.AccessConstraint, user AdminUserInfo) bool {
 	switch c.SubjectKind {
 	case store.ConstraintSubjectAllPrincipals:
 		return true
@@ -1676,7 +1676,7 @@ func constraintMatchesUser(c *store.AccessConstraint, user adminUserInfo) bool {
 	return false
 }
 
-func constraintsBlockUser(constraints []*store.AccessConstraint, user adminUserInfo) bool {
+func ConstraintsBlockUser(constraints []*store.AccessConstraint, user AdminUserInfo) bool {
 	for _, c := range constraints {
 		if constraintMatchesUser(c, user) {
 			return true
@@ -1685,8 +1685,8 @@ func constraintsBlockUser(constraints []*store.AccessConstraint, user adminUserI
 	return false
 }
 
-// constraintAllowsPermissionStore checks if a store constraint allows a permission.
-func constraintAllowsPermissionStore(c *store.AccessConstraint, permID string) bool {
+// ConstraintAllowsPermissionStore checks if a store constraint allows a permission.
+func ConstraintAllowsPermissionStore(c *store.AccessConstraint, permID string) bool {
 	for _, p := range c.MaximumPermissions {
 		if p == permID {
 			return true
@@ -1772,7 +1772,7 @@ func (ps *PreviewService) findIntersecting(
 			continue
 		}
 
-		hc := storeToHubAccessConstraint(sc)
+		hc := StoreToHubAccessConstraint(sc)
 		if hc == nil || !hc.IsActive(now) {
 			continue
 		}
@@ -2156,7 +2156,7 @@ type tokenPayload struct {
 func (ps *PreviewService) issueToken(
 	previewID string,
 	constraintID string,
-	actor PrincipalContext,
+	actor authzkernel.PrincipalContext,
 	operation string,
 	draftHash string,
 	objectRevision int64,
@@ -2215,7 +2215,7 @@ func (ps *PreviewService) issueToken(
 func (ps *PreviewService) ValidateToken(
 	ctx context.Context,
 	token string,
-	actor PrincipalContext,
+	actor authzkernel.PrincipalContext,
 	operation string,
 	constraintID string,
 	draft *store.AccessConstraint,
@@ -2304,7 +2304,7 @@ func (ps *PreviewService) ValidateToken(
 	}
 
 	// Check draft hash.
-	draftHash := ps.computeDraftHash(draft)
+	draftHash := ps.ComputeDraftHash(draft)
 	if draftHash != payload.DraftHash {
 		return &TokenValidationError{
 			Code:    ErrCodePreviewDraftModified,
@@ -2377,7 +2377,7 @@ func (ps *PreviewService) computeConstraintStateFingerprint(
 	}
 
 	// Include draft scope's constraint list hash.
-	scopeType := ScopeTypeSystem
+	scopeType := authzkernel.ScopeTypeSystem
 	scopeID := ""
 	if req.Draft != nil {
 		scopeType = req.Draft.ScopeType
@@ -2454,7 +2454,7 @@ func (ps *PreviewService) Close() {
 // Helpers
 // ---------------------------------------------------------------------------
 
-func toSet(s []string) map[string]struct{} {
+func ToSet(s []string) map[string]struct{} {
 	m := make(map[string]struct{}, len(s))
 	for _, v := range s {
 		m[v] = struct{}{}

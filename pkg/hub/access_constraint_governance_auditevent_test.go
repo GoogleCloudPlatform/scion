@@ -216,7 +216,7 @@ func TestGovernanceCreateAudit_RejectsContradictorySystemScope(t *testing.T) {
 	require.NoError(t, err)
 	ctx := auditevent.ContextWithOperation(context.Background(), operation)
 
-	result, event, err := gs.createAccessConstraintWithAudit(ctx, CommitRequest{
+	result, event, err := gs.CreateAccessConstraintWithAudit(ctx, CommitRequest{
 		Draft: draft,
 		Actor: pvTestActor(adminID),
 	}, ClassificationTighten)

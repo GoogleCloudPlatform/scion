@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package accessconstraint
 
 import (
 	"context"
 	"log/slog"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -59,7 +60,7 @@ func NewCapabilitiesService(s store.Store, perms PermissionSource, logger *slog.
 // ComputeCapabilities determines what the current actor can do with boundary
 // resources at the given scope. Uses the canonical evaluator (B1) to check
 // the actor's effective permissions considering all active boundaries.
-func (cs *CapabilitiesService) ComputeCapabilities(ctx context.Context, actor PrincipalContext, scopeType, scopeID string) (*BoundaryCapabilities, error) {
+func (cs *CapabilitiesService) ComputeCapabilities(ctx context.Context, actor authzkernel.PrincipalContext, scopeType, scopeID string) (*BoundaryCapabilities, error) {
 	now := cs.nowFunc()
 
 	// Get the actor's effective permissions at the given scope.
@@ -112,7 +113,7 @@ func (cs *CapabilitiesService) ComputeCapabilities(ctx context.Context, actor Pr
 
 // ComputeResourceCapabilities determines what the current actor can do with
 // a specific boundary resource. This is for per-resource _capabilities.
-func (cs *CapabilitiesService) ComputeResourceCapabilities(ctx context.Context, actor PrincipalContext, constraintID string) (*BoundaryCapabilities, error) {
+func (cs *CapabilitiesService) ComputeResourceCapabilities(ctx context.Context, actor authzkernel.PrincipalContext, constraintID string) (*BoundaryCapabilities, error) {
 	// Load the constraint to determine its scope.
 	constraint, err := cs.store.GetAccessConstraint(ctx, constraintID)
 	if err != nil {
@@ -136,7 +137,7 @@ func (cs *CapabilitiesService) ComputeResourceCapabilities(ctx context.Context, 
 
 // computeRestrictions returns the list of restriction descriptions that
 // apply to the actor at the given scope.
-func (cs *CapabilitiesService) computeRestrictions(ctx context.Context, actor PrincipalContext, scopeType, scopeID string, now time.Time) ([]string, error) {
+func (cs *CapabilitiesService) computeRestrictions(ctx context.Context, actor authzkernel.PrincipalContext, scopeType, scopeID string, now time.Time) ([]string, error) {
 	// Build the principal closure for constraint matching.
 	principalType := NormalizePrincipalType(string(actor.Kind))
 	typedClosure := map[string]struct{}{
@@ -168,8 +169,8 @@ func (cs *CapabilitiesService) computeRestrictions(ctx context.Context, actor Pr
 	}
 
 	// Also load system-scope constraints (they apply to everything).
-	if scopeType != ScopeTypeSystem {
-		sysConstraints, err := cs.store.ListConstraintsForScope(ctx, ScopeTypeSystem, "")
+	if scopeType != authzkernel.ScopeTypeSystem {
+		sysConstraints, err := cs.store.ListConstraintsForScope(ctx, authzkernel.ScopeTypeSystem, "")
 		if err == nil {
 			constraints = append(constraints, sysConstraints...)
 		}
@@ -181,7 +182,7 @@ func (cs *CapabilitiesService) computeRestrictions(ctx context.Context, actor Pr
 		if sc.Disabled {
 			continue
 		}
-		hc := storeToHubAccessConstraint(sc)
+		hc := StoreToHubAccessConstraint(sc)
 		if hc == nil || !hc.IsActive(now) {
 			continue
 		}

@@ -189,7 +189,7 @@ const capabilityResourceHelper = "ComputeCapabilities"
 // AuthzService.ComputeCapabilities. A pin that matches no call fails the
 // guard. Keep it sorted.
 var otherComputeCapabilitiesReceivers = []string{
-	"access_constraint_capabilities.go: cs",
+	"authz/accessconstraint/access_constraint_capabilities.go: cs",
 	"handlers_access_constraints.go: s.capabilitiesService",
 	"handlers_project_members.go: s.membershipService",
 }

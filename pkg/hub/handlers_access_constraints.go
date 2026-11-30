@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authz/accessconstraint"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1867,7 +1868,7 @@ func computeWPHealth(hc *AccessConstraint) wpResolutionHealth {
 
 // handleGovernanceError maps governance errors to HTTP responses.
 func (s *Server) handleGovernanceError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errTokenRelaxationSessionOnly) {
+	if errors.Is(err, accessconstraint.ErrTokenRelaxationSessionOnly) {
 		writeSessionOnlyDenial(w, ErrCodeForbidden, err.Error(), authzop.ReasonGovernancePending)
 		return
 	}

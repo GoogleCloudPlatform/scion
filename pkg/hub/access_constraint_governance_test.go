@@ -553,7 +553,7 @@ func TestGovernance_ProjectScopeContainment(t *testing.T) {
 	assert.Equal(t, "create", result.Operation)
 
 	// Verify governance resolves scope from draft.
-	scopeType, scopeID := gs.resolveScope(ctx, CommitRequest{Draft: draft})
+	scopeType, scopeID := gs.ResolveScope(ctx, CommitRequest{Draft: draft})
 	assert.Equal(t, store.RoleScopeProject, scopeType)
 	assert.Equal(t, projectID, scopeID)
 }
@@ -2612,7 +2612,7 @@ func TestConstraintAdminLockout_PreviewCountsActiveBindings(t *testing.T) {
 		MaximumPermissions:   []string{"agent.read"},
 	}
 	assess := func(p *PreviewService) LockoutAssessment {
-		return p.assessLockout(ctx, PreviewRequest{Operation: "create", Draft: draft,
+		return p.AssessLockout(ctx, PreviewRequest{Operation: "create", Draft: draft,
 			Actor: pvTestActor(inactive)}, nil, storeToHubAccessConstraint(draft), now)
 	}
 
@@ -3237,7 +3237,7 @@ func TestConstraintAdminLockout_NestedGroupMatchesIsConstraintAdmin(t *testing.T
 		if resolved[id] {
 			fromResolver = append(fromResolver, id)
 		}
-		ok, err := gs.isConstraintAdmin(ctx, id)
+		ok, err := gs.IsConstraintAdmin(ctx, id)
 		require.NoError(t, err)
 		if ok {
 			fromAllow = append(fromAllow, id)
@@ -3277,7 +3277,7 @@ func TestConstraintAdminLockout_NestedGroupMatchesIsConstraintAdmin(t *testing.T
 		if resolved[id] {
 			fromResolver = append(fromResolver, id)
 		}
-		ok, err := gs.isConstraintAdmin(ctx, id)
+		ok, err := gs.IsConstraintAdmin(ctx, id)
 		require.NoError(t, err)
 		if ok {
 			fromAllow = append(fromAllow, id)

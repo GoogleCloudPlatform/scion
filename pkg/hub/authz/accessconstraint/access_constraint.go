@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package accessconstraint
 
 import (
 	"context"
@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -193,12 +194,12 @@ type ConstraintScopeRef struct {
 // Validate checks that the scope reference is well-formed.
 func (s ConstraintScopeRef) Validate() error {
 	switch s.Type {
-	case ScopeTypeSystem:
+	case authzkernel.ScopeTypeSystem:
 		// ID must be empty for system scope.
 		if s.ID != "" {
 			return errors.New("scope ID must be empty for system scope")
 		}
-	case ScopeTypeProject:
+	case authzkernel.ScopeTypeProject:
 		if s.ID == "" {
 			return errors.New("project ID is required for project scope")
 		}
@@ -423,7 +424,7 @@ type PreviewRequest struct {
 	BaseRevision int64
 
 	// Actor is the principal requesting the mutation.
-	Actor PrincipalContext
+	Actor authzkernel.PrincipalContext
 }
 
 // PreviewResult is the complete impact analysis for a proposed boundary mutation.
@@ -922,13 +923,13 @@ func (e *TokenValidationError) Error() string {
 	return e.Message
 }
 
-// normalizeClosureTypes normalizes the principal types in a typed closure map.
+// NormalizeClosureTypes normalizes the principal types in a typed closure map.
 // It maps dev/federated variants to their canonical types (user/agent) so
 // constraint subjects using "user" or "agent" match all equivalent types.
 //
 // Keys are expected in "type:id" format. Keys without a colon are passed
 // through unchanged.
-func normalizeClosureTypes(closure map[string]struct{}) map[string]struct{} {
+func NormalizeClosureTypes(closure map[string]struct{}) map[string]struct{} {
 	normalized := make(map[string]struct{}, len(closure))
 	for key := range closure {
 		if idx := strings.IndexByte(key, ':'); idx >= 0 {
@@ -943,12 +944,12 @@ func normalizeClosureTypes(closure map[string]struct{}) map[string]struct{} {
 	return normalized
 }
 
-// storeToHubAccessConstraint converts a store AccessConstraint to a hub
+// StoreToHubAccessConstraint converts a store AccessConstraint to a hub
 // AccessConstraint. Returns nil if the store constraint is nil.
 // Runs Validate() on subject and scope and marks the constraint as degraded
 // (with a warning log) if validation fails on stored records, rather than
 // silently discarding them.
-func storeToHubAccessConstraint(sc *store.AccessConstraint) *AccessConstraint {
+func StoreToHubAccessConstraint(sc *store.AccessConstraint) *AccessConstraint {
 	if sc == nil {
 		return nil
 	}

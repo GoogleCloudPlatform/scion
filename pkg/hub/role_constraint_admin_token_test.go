@@ -1045,7 +1045,7 @@ func TestConstraintCommit_AppliesTokenSelectors(t *testing.T) {
 
 	existing := rcaCreateConstraint(t, srv, s, rcaSessionKey(t, srv, sa), "rca-cc-relax", subject.ID, "agent.read")
 	relax := func(credential Identity) error {
-		return srv.governanceService.checkRelaxationAuthority(ctx, CommitRequest{
+		return srv.governanceService.CheckRelaxationAuthority(ctx, CommitRequest{
 			Operation: "delete", ConstraintID: existing.ID, Actor: actor, Credential: credential,
 		}, existing, store.RoleScopeSystem, "")
 	}

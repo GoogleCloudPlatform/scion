@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package accessconstraint
 
 import (
 	"context"
@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -139,7 +140,7 @@ type DisableAllResult struct {
 // relax) carrying that boundary's revisions before and after. On the first
 // failure it returns a *RecoveryPartialError; boundaries disabled before the
 // failure stay disabled.
-func (rs *RecoveryService) DisableAll(ctx context.Context, actor PrincipalContext) (*DisableAllResult, error) {
+func (rs *RecoveryService) DisableAll(ctx context.Context, actor authzkernel.PrincipalContext) (*DisableAllResult, error) {
 	// Acquire the recovery lock.
 	if !rs.recoveryLock.TryAcquire(actor.ID) {
 		return nil, fmt.Errorf("recovery lock already held — another recovery operation is in progress")
@@ -262,7 +263,7 @@ type RecoveryResult struct {
 // tighten) carrying that boundary's revisions before and after. On the first
 // failure it returns a *RecoveryPartialError; boundaries re-enabled before
 // the failure stay enabled.
-func (rs *RecoveryService) RecoverAll(ctx context.Context, actor PrincipalContext) (*RecoveryResult, error) {
+func (rs *RecoveryService) RecoverAll(ctx context.Context, actor authzkernel.PrincipalContext) (*RecoveryResult, error) {
 	// Acquire the recovery lock.
 	if !rs.recoveryLock.TryAcquire(actor.ID) {
 		return nil, fmt.Errorf("recovery lock already held — another recovery operation is in progress")
@@ -301,7 +302,7 @@ func (rs *RecoveryService) RecoverAll(ctx context.Context, actor PrincipalContex
 	// Verify state consistency before re-enabling.
 	// Each disabled constraint must still be valid (name, scope, permissions).
 	for _, c := range disabledConstraints {
-		hc := storeToHubAccessConstraint(c)
+		hc := StoreToHubAccessConstraint(c)
 		if hc == nil {
 			return nil, fmt.Errorf("constraint %s has invalid stored data — cannot recover", c.ID)
 		}
@@ -379,7 +380,7 @@ func appendRecoveryHistory(
 	ctx context.Context,
 	tx store.Store,
 	action auditevent.AccessBoundaryHistoryAction,
-	actor PrincipalContext,
+	actor authzkernel.PrincipalContext,
 	before, after *store.AccessConstraint,
 	classification string,
 	auditCred AuditCredentialFunc,

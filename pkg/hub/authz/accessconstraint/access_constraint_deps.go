@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package accessconstraint
 
 import (
 	"context"
 	"errors"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -27,7 +28,7 @@ import (
 // hub-only policy helpers.
 type PermissionSource interface {
 	GetEffectivePermissions(ctx context.Context, principalType, principalID, scopeType, scopeID string) ([]string, error)
-	IntersectCredentialCaveats(actor Identity, perms []string) []string
+	IntersectCredentialCaveats(actor principal.Identity, perms []string) []string
 	LoadAllAccessConstraints(ctx context.Context) ([]*store.AccessConstraint, error)
 	ClampTestIdentityBindings(ctx context.Context, st store.Store, principals []store.PrincipalRef, bindings []*store.RoleBinding) ([]*store.RoleBinding, error)
 	RejectInvitedHubRoleBinding(ctx context.Context, st store.Store, rb *store.RoleBinding) error
@@ -43,7 +44,7 @@ type AuditCredentialFunc func(ctx context.Context) (*auditevent.CredentialRef, e
 // defaultAuditCredential builds a basic CredentialRef from the context's
 // CredentialContext when no hub-level AuditCredentialFunc is wired.
 func defaultAuditCredential(ctx context.Context) (*auditevent.CredentialRef, error) {
-	credential := GetCredentialContextFromContext(ctx)
+	credential := principal.GetCredentialContextFromContext(ctx)
 	if credential.Kind == "" {
 		return nil, nil
 	}
