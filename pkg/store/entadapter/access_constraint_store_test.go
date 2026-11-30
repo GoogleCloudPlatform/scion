@@ -18,11 +18,14 @@ package entadapter
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/accessconstraint"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/google/uuid"
@@ -964,6 +967,246 @@ func TestListAccessConstraintsFiltered_SortOrder(t *testing.T) {
 	assert.Equal(t, "charlie", items[0].Name)
 	assert.Equal(t, "bravo", items[1].Name)
 	assert.Equal(t, "alpha", items[2].Name)
+}
+
+func TestListAccessConstraintsFiltered_CursorSortMismatchRejected(t *testing.T) {
+	s, _ := newTestACStore(t)
+	ctx := context.Background()
+
+	for _, name := range []string{"alpha", "bravo", "charlie"} {
+		_, err := s.CreateAccessConstraint(ctx, newBaseConstraint(name))
+		require.NoError(t, err)
+	}
+
+	// Mint a cursor under sortBy=created, sortOrder=asc (default).
+	_, createdToken, _, err := s.ListAccessConstraintsFiltered(ctx, store.AccessConstraintListOptions{
+		PageSize:  1,
+		SortBy:    "created",
+		SortOrder: "asc",
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, createdToken)
+
+	// Replaying under a different sortBy (name) must fail with ErrInvalidCursor.
+	_, _, _, err = s.ListAccessConstraintsFiltered(ctx, store.AccessConstraintListOptions{
+		PageSize:  1,
+		PageToken: createdToken,
+		SortBy:    "name",
+		SortOrder: "asc",
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, store.ErrInvalidCursor)
+	assert.ErrorIs(t, err, store.ErrInvalidInput)
+
+	// Replaying under a different sortBy (updated) must fail with ErrInvalidCursor.
+	_, _, _, err = s.ListAccessConstraintsFiltered(ctx, store.AccessConstraintListOptions{
+		PageSize:  1,
+		PageToken: createdToken,
+		SortBy:    "updated",
+		SortOrder: "asc",
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, store.ErrInvalidCursor)
+	assert.ErrorIs(t, err, store.ErrInvalidInput)
+
+	// Replaying under a different sortOrder (desc) must fail with ErrInvalidCursor.
+	_, _, _, err = s.ListAccessConstraintsFiltered(ctx, store.AccessConstraintListOptions{
+		PageSize:  1,
+		PageToken: createdToken,
+		SortBy:    "created",
+		SortOrder: "desc",
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, store.ErrInvalidCursor)
+	assert.ErrorIs(t, err, store.ErrInvalidInput)
+
+	// Default sortBy="" / sortOrder="" is equivalent to created/asc and must succeed.
+	items, _, _, err := s.ListAccessConstraintsFiltered(ctx, store.AccessConstraintListOptions{
+		PageSize:  1,
+		PageToken: createdToken,
+	})
+	require.NoError(t, err)
+	assert.Len(t, items, 1)
+
+	// Mint a cursor under sortBy=name, sortOrder=desc and verify mismatches.
+	_, nameDescToken, _, err := s.ListAccessConstraintsFiltered(ctx, store.AccessConstraintListOptions{
+		PageSize:  1,
+		SortBy:    "name",
+		SortOrder: "desc",
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, nameDescToken)
+
+	_, _, _, err = s.ListAccessConstraintsFiltered(ctx, store.AccessConstraintListOptions{
+		PageSize:  1,
+		PageToken: nameDescToken,
+		SortBy:    "created",
+		SortOrder: "desc",
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, store.ErrInvalidCursor)
+
+	_, _, _, err = s.ListAccessConstraintsFiltered(ctx, store.AccessConstraintListOptions{
+		PageSize:  1,
+		PageToken: nameDescToken,
+		SortBy:    "name",
+		SortOrder: "asc",
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, store.ErrInvalidCursor)
+}
+
+func TestConstraintCursor_EncodeDecode(t *testing.T) {
+	id := uuid.MustParse("12345678-1234-4234-8234-123456789abc")
+	ts := time.Date(2026, 11, 30, 4, 5, 6, 123456000, time.UTC).Format(time.RFC3339Nano)
+
+	t.Run("round-trip all sorts and directions", func(t *testing.T) {
+		cases := []struct {
+			sortField string
+			sortDir   string
+			sortVal   string
+		}{
+			{accessconstraint.FieldCreated, "asc", ts},
+			{accessconstraint.FieldCreated, "desc", ts},
+			{accessconstraint.FieldUpdated, "asc", ts},
+			{accessconstraint.FieldUpdated, "desc", ts},
+			{accessconstraint.FieldName, "asc", "alpha"},
+			{accessconstraint.FieldName, "desc", "ops,staging,v2"},
+			{accessconstraint.FieldName, "asc", ""},
+		}
+		for _, tc := range cases {
+			tok := encodeConstraintCursor(tc.sortField, tc.sortDir, tc.sortVal, id.String())
+			gotVal, gotID, err := decodeConstraintCursor(tok, tc.sortField, tc.sortDir)
+			require.NoError(t, err, "sort=%s dir=%s val=%q", tc.sortField, tc.sortDir, tc.sortVal)
+			assert.Equal(t, tc.sortVal, gotVal)
+			assert.Equal(t, id, gotID)
+		}
+	})
+
+	t.Run("sort field and direction mismatches rejected", func(t *testing.T) {
+		tok := encodeConstraintCursor(accessconstraint.FieldCreated, "asc", ts, id.String())
+
+		for _, tc := range []struct {
+			name      string
+			sortField string
+			sortDir   string
+		}{
+			{"different sort field name", accessconstraint.FieldName, "asc"},
+			{"different sort field updated", accessconstraint.FieldUpdated, "asc"},
+			{"different direction", accessconstraint.FieldCreated, "desc"},
+			{"different field and direction", accessconstraint.FieldName, "desc"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, _, err := decodeConstraintCursor(tok, tc.sortField, tc.sortDir)
+				require.Error(t, err)
+				assert.ErrorIs(t, err, store.ErrInvalidCursor)
+				assert.ErrorIs(t, err, store.ErrInvalidInput)
+			})
+		}
+	})
+
+	t.Run("malformed and legacy cursors rejected", func(t *testing.T) {
+		enc := func(raw string) string { return base64.URLEncoding.EncodeToString([]byte(raw)) }
+		cases := map[string]struct {
+			token     string
+			sortField string
+			sortDir   string
+		}{
+			"not base64":         {"not-base64!!!", accessconstraint.FieldCreated, "asc"},
+			"empty":              {"", accessconstraint.FieldCreated, "asc"},
+			"legacy timestamp":   {enc(ts + "," + id.String()), accessconstraint.FieldCreated, "asc"},
+			"legacy name":        {enc("alpha," + id.String()), accessconstraint.FieldName, "asc"},
+			"wrong version":      {enc("v1,created,asc," + ts + "," + id.String()), accessconstraint.FieldCreated, "asc"},
+			"missing payload":    {enc("v2,created,asc"), accessconstraint.FieldCreated, "asc"},
+			"missing id comma":   {enc("v2,name,asc,no-comma-here"), accessconstraint.FieldName, "asc"},
+			"invalid uuid":       {enc("v2,name,asc,alpha,not-a-uuid"), accessconstraint.FieldName, "asc"},
+			"non-canonical uuid": {enc("v2,name,asc,alpha," + strings.ToUpper(id.String())), accessconstraint.FieldName, "asc"},
+			"corrupt created ts": {enc("v2,created,asc,not-a-timestamp," + id.String()), accessconstraint.FieldCreated, "asc"},
+			"corrupt updated ts": {enc("v2,updated,desc,not-a-timestamp," + id.String()), accessconstraint.FieldUpdated, "desc"},
+		}
+		for name, tc := range cases {
+			t.Run(name, func(t *testing.T) {
+				_, _, err := decodeConstraintCursor(tc.token, tc.sortField, tc.sortDir)
+				require.Error(t, err)
+				assert.ErrorIs(t, err, store.ErrInvalidCursor)
+				assert.ErrorIs(t, err, store.ErrInvalidInput)
+			})
+		}
+	})
+}
+
+func TestListAccessConstraintsFiltered_PagingAllSorts(t *testing.T) {
+	s, client := newTestACStore(t)
+	ctx := context.Background()
+
+	// Seed 5 constraints with distinct created, updated, and name orderings
+	// so every sort produces a different, deterministic sequence.
+	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	specs := []struct {
+		name    string
+		created time.Time
+		updated time.Time
+	}{
+		{name: "charlie", created: base.Add(1 * time.Minute), updated: base.Add(50 * time.Minute)},
+		{name: "alpha", created: base.Add(2 * time.Minute), updated: base.Add(30 * time.Minute)},
+		{name: "echo", created: base.Add(3 * time.Minute), updated: base.Add(10 * time.Minute)},
+		{name: "bravo", created: base.Add(4 * time.Minute), updated: base.Add(40 * time.Minute)},
+		{name: "delta", created: base.Add(5 * time.Minute), updated: base.Add(20 * time.Minute)},
+	}
+	for _, sp := range specs {
+		c := newBaseConstraint(sp.name)
+		_, err := client.AccessConstraint.Create().
+			SetName(c.Name).
+			SetSubjectKind(accessconstraint.SubjectKind(c.SubjectKind)).
+			SetScopeType(accessconstraint.ScopeType(c.ScopeType)).
+			SetScopeID(c.ScopeID).
+			SetMaximumPermissions(c.MaximumPermissions).
+			SetDisabled(c.Disabled).
+			SetCreatedBy(c.CreatedBy).
+			SetRevision(1).
+			SetCreated(sp.created).
+			SetUpdated(sp.updated).
+			Save(ctx)
+		require.NoError(t, err)
+	}
+
+	cases := []struct {
+		sortBy    string
+		sortOrder string
+		want      []string
+	}{
+		{"created", "asc", []string{"charlie", "alpha", "echo", "bravo", "delta"}},
+		{"created", "desc", []string{"delta", "bravo", "echo", "alpha", "charlie"}},
+		{"updated", "asc", []string{"echo", "delta", "alpha", "bravo", "charlie"}},
+		{"updated", "desc", []string{"charlie", "bravo", "alpha", "delta", "echo"}},
+		{"name", "asc", []string{"alpha", "bravo", "charlie", "delta", "echo"}},
+		{"name", "desc", []string{"echo", "delta", "charlie", "bravo", "alpha"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.sortBy+"_"+tc.sortOrder, func(t *testing.T) {
+			var got []string
+			var token string
+			for page := 0; page < 10; page++ {
+				items, next, total, err := s.ListAccessConstraintsFiltered(ctx, store.AccessConstraintListOptions{
+					PageSize:  2,
+					PageToken: token,
+					SortBy:    tc.sortBy,
+					SortOrder: tc.sortOrder,
+				})
+				require.NoError(t, err)
+				assert.Equal(t, 5, total)
+				for _, item := range items {
+					got = append(got, item.Name)
+				}
+				if next == "" {
+					break
+				}
+				token = next
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 // Ensure fmt import is used (used in test table names).
