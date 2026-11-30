@@ -270,7 +270,20 @@ type messagePolicyShadowJob struct {
 }
 
 func policyUsesUnmentionedAgentSlugs(pol *store.MessagePolicy) bool {
-	if pol == nil || pol.HasChain() {
+	if pol == nil {
+		return false
+	}
+	if pol.HasChain() {
+		if pol.Chain == nil {
+			return false
+		}
+		for _, st := range pol.Chain.Steps {
+			if st.Role == store.MessagePolicyStepRoleJudgment && len(st.SystemOne) > 0 {
+				if messagepolicy.SystemOneRuleReferencesInput(string(st.SystemOne), messagepolicy.FieldConversationUnmentionedAgentSlug) {
+					return true
+				}
+			}
+		}
 		return false
 	}
 	return messagepolicy.SystemOneRuleReferencesInput(pol.SystemOneRule, messagepolicy.FieldConversationUnmentionedAgentSlug)

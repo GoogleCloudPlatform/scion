@@ -265,8 +265,8 @@ func TestChainAuthoring_Validation(t *testing.T) {
 					SystemOne: json.RawMessage(`{"version":1}`),
 				}
 			},
-			wantCode: messagepolicy.ErrCodeNotYetSupported,
-			wantFld:  "steps[0].role",
+			wantCode: messagepolicy.ErrCodeUnsupportedDialect,
+			wantFld:  "steps[0].dialect",
 		},
 		{
 			name: "CEL step with system_one payload rejected",

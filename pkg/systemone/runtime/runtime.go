@@ -449,21 +449,81 @@ func (r *Runtime) ValidateCompiled(ctx context.Context, compiled *spec.Compiled)
 	if r == nil || compiled == nil {
 		return nil
 	}
+	candidates, err := r.resolveValidationCandidates(ctx, compiled)
+	if err != nil {
+		return err
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	var firstErr error
+	for _, inst := range candidates {
+		if err := r.validateCompiledForInstance(compiled, inst); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		return nil
+	}
+	return firstErr
+}
+
+// EligibleCapabilities returns the credential-free provider.Capabilities for
+// every instance eligible to evaluate compiled under the project allowlist
+// attached to ctx via WithEvalProjectID. It never reads secrets or invokes a
+// provider. When r.instances is nil, it returns (nil, nil).
+func (r *Runtime) EligibleCapabilities(ctx context.Context, compiled *spec.Compiled) ([]provider.Capabilities, error) {
+	if r == nil || compiled == nil {
+		return nil, nil
+	}
+	candidates, err := r.resolveValidationCandidates(ctx, compiled)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	out := make([]provider.Capabilities, 0, len(candidates))
+	for _, inst := range candidates {
+		adapter, ok := r.registry.Get(inst.Adapter)
+		if !ok {
+			return nil, &spec.CompileError{
+				Path:     "spec.binding.instance",
+				Category: spec.CategoryBinding,
+				Message:  fmt.Sprintf("adapter %q for instance %q is not registered", inst.Adapter, inst.Name),
+			}
+		}
+		caps, capErr, panicked := capabilitiesSafely(adapter, inst.View())
+		if panicked || capErr != nil {
+			return nil, &spec.CompileError{
+				Path:     "spec.binding.instance",
+				Category: spec.CategoryBinding,
+				Message:  fmt.Sprintf("failed to inspect capabilities for instance %q", inst.Name),
+			}
+		}
+		out = append(out, caps)
+	}
+	return out, nil
+}
+
+func (r *Runtime) resolveValidationCandidates(ctx context.Context, compiled *spec.Compiled) ([]Instance, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if compiled.Spec.Binding.Pool != "" {
-		return &spec.CompileError{
+		return nil, &spec.CompileError{
 			Path:     "spec.binding.pool",
 			Category: spec.CategoryBinding,
 			Message:  fmt.Sprintf("pool binding %q is not supported yet (deferred to P4)", compiled.Spec.Binding.Pool),
 		}
 	}
 	if r.instances == nil {
-		return nil
+		return nil, nil
 	}
 
 	projectID := strings.TrimSpace(EvalProjectIDFromContext(ctx))
@@ -473,9 +533,9 @@ func (r *Runtime) ValidateCompiled(ctx context.Context, compiled *spec.Compiled)
 		allowed, err := r.projectAllowlist.AllowedInstances(ctx, projectID)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return nil, ctx.Err()
 			}
-			return &spec.CompileError{
+			return nil, &spec.CompileError{
 				Path:     "spec.binding",
 				Category: spec.CategoryBinding,
 				Message:  fmt.Sprintf("failed to resolve allowed System One instances for project %q", projectID),
@@ -492,7 +552,7 @@ func (r *Runtime) ValidateCompiled(ctx context.Context, compiled *spec.Compiled)
 	case compiled.Spec.Binding.Instance != "":
 		if checkAllowlist {
 			if _, ok := allowedSet[compiled.Spec.Binding.Instance]; !ok {
-				return &spec.CompileError{
+				return nil, &spec.CompileError{
 					Path:     "spec.binding.instance",
 					Category: spec.CategoryBinding,
 					Message:  fmt.Sprintf("instance %q is not allowed for project %q", compiled.Spec.Binding.Instance, projectID),
@@ -502,16 +562,16 @@ func (r *Runtime) ValidateCompiled(ctx context.Context, compiled *spec.Compiled)
 		inst, found, err := r.instances.GetInstance(ctx, compiled.Spec.Binding.Instance)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return nil, ctx.Err()
 			}
-			return &spec.CompileError{
+			return nil, &spec.CompileError{
 				Path:     "spec.binding.instance",
 				Category: spec.CategoryBinding,
 				Message:  fmt.Sprintf("failed to resolve instance %q", compiled.Spec.Binding.Instance),
 			}
 		}
 		if !found || !inst.Enabled {
-			return &spec.CompileError{
+			return nil, &spec.CompileError{
 				Path:     "spec.binding.instance",
 				Category: spec.CategoryBinding,
 				Message:  fmt.Sprintf("instance %q is not found or disabled", compiled.Spec.Binding.Instance),
@@ -522,7 +582,7 @@ func (r *Runtime) ValidateCompiled(ctx context.Context, compiled *spec.Compiled)
 	case r.defaultInstance != "":
 		if checkAllowlist {
 			if _, ok := allowedSet[r.defaultInstance]; !ok {
-				return &spec.CompileError{
+				return nil, &spec.CompileError{
 					Path:     "spec.binding",
 					Category: spec.CategoryBinding,
 					Message:  fmt.Sprintf("default instance %q is not allowed for project %q", r.defaultInstance, projectID),
@@ -532,16 +592,16 @@ func (r *Runtime) ValidateCompiled(ctx context.Context, compiled *spec.Compiled)
 		inst, found, err := r.instances.GetInstance(ctx, r.defaultInstance)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return nil, ctx.Err()
 			}
-			return &spec.CompileError{
+			return nil, &spec.CompileError{
 				Path:     "spec.binding",
 				Category: spec.CategoryBinding,
 				Message:  fmt.Sprintf("failed to resolve default instance %q", r.defaultInstance),
 			}
 		}
 		if !found || !inst.Enabled {
-			return &spec.CompileError{
+			return nil, &spec.CompileError{
 				Path:     "spec.binding",
 				Category: spec.CategoryBinding,
 				Message:  fmt.Sprintf("default instance %q is not found or disabled", r.defaultInstance),
@@ -553,9 +613,9 @@ func (r *Runtime) ValidateCompiled(ctx context.Context, compiled *spec.Compiled)
 		all, err := r.instances.ListInstances(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return nil, ctx.Err()
 			}
-			return &spec.CompileError{
+			return nil, &spec.CompileError{
 				Path:     "spec.binding",
 				Category: spec.CategoryBinding,
 				Message:  "failed to list instances for compile validation",
@@ -574,38 +634,27 @@ func (r *Runtime) ValidateCompiled(ctx context.Context, compiled *spec.Compiled)
 		}
 		if len(candidates) == 0 {
 			if checkAllowlist {
-				return &spec.CompileError{
+				return nil, &spec.CompileError{
 					Path:     "spec.binding",
 					Category: spec.CategoryBinding,
 					Message:  fmt.Sprintf("no enabled System One instance is allowed for project %q", projectID),
 				}
 			}
-			return &spec.CompileError{
+			return nil, &spec.CompileError{
 				Path:     "spec.binding",
 				Category: spec.CategoryBinding,
 				Message:  "no enabled System One instance is available",
 			}
 		}
 		if len(candidates) > 1 {
-			return &spec.CompileError{
+			return nil, &spec.CompileError{
 				Path:     "spec.binding",
 				Category: spec.CategoryBinding,
 				Message:  fmt.Sprintf("unbound rule is ambiguous: %d eligible instances; bind an instance explicitly", len(candidates)),
 			}
 		}
 	}
-
-	var firstErr error
-	for _, inst := range candidates {
-		if err := r.validateCompiledForInstance(compiled, inst); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		return nil
-	}
-	return firstErr
+	return candidates, nil
 }
 
 func (r *Runtime) validateCompiledForInstance(compiled *spec.Compiled, inst Instance) error {

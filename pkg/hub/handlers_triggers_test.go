@@ -4171,25 +4171,30 @@ func TestTriggerDialects_OmitsUnpublishedRegisteredDialects(t *testing.T) {
 	f := setupTriggersTestFixture(t)
 	ctx := context.Background()
 
-	const syntheticDialect = "system_one_synthetic"
-	require.NoError(t, f.srv.rules.Register(fakeUnpublishedTriggerDialect{name: syntheticDialect}))
+	const (
+		syntheticDialect   = "system_one_synthetic"
+		unpublishedDialect = "test_unpublished_dialect"
+	)
+	require.NoError(t, f.srv.rules.Register(fakeUnpublishedTriggerDialect{name: unpublishedDialect}))
 	require.NoError(t, f.srv.rules.AllowConsumerDialects(
-		"message_policy_test",
-		ruleengine.Grant(syntheticDialect),
+		"test_unpublished_consumer",
+		ruleengine.Grant(unpublishedDialect),
 	))
 	require.Contains(t, f.srv.rules.Dialects(), syntheticDialect)
+	require.Contains(t, f.srv.rules.Dialects(), unpublishedDialect)
 
-	// Default hub state: synthetic dialect is omitted; published set reports cel admitted, system_one experiment_off (T2).
+	// Default hub state: both unpublished dialects are omitted; published set reports cel admitted, system_one experiment_off (T2).
 	rec := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), syntheticDialect)
+	assert.NotContains(t, rec.Body.String(), unpublishedDialect)
 	caps := assertClosedTriggerDialectShape(t, rec.Body.Bytes())
 	assert.Equal(t, []TriggerDialectCapability{
 		{Dialect: ruleengine.DialectCEL, Admitted: true},
 		{Dialect: systemone.DialectName, Admitted: false, Reason: TriggerDialectReasonExperimentOff},
 	}, caps)
 
-	// Admitted system_one state: synthetic dialect remains omitted; cel and system_one are both admitted.
+	// Admitted system_one state: both unpublished dialects remain omitted; cel and system_one are both admitted.
 	require.NoError(t, f.store.CreateSystemOneInstance(ctx, &store.SystemOneInstance{
 		ID:       uuid.NewString(),
 		Name:     "s1-enabled",
@@ -4211,6 +4216,7 @@ func TestTriggerDialects_OmitsUnpublishedRegisteredDialects(t *testing.T) {
 	recAdmitted := f.doTrigger(t, f.ownerAuth, "dialects", http.MethodGet, nil)
 	require.Equal(t, http.StatusOK, recAdmitted.Code, recAdmitted.Body.String())
 	assert.NotContains(t, recAdmitted.Body.String(), syntheticDialect)
+	assert.NotContains(t, recAdmitted.Body.String(), unpublishedDialect)
 	capsAdmitted := assertClosedTriggerDialectShape(t, recAdmitted.Body.Bytes())
 	assert.Equal(t, []TriggerDialectCapability{
 		{Dialect: ruleengine.DialectCEL, Admitted: true},

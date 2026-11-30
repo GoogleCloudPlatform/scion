@@ -479,8 +479,8 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 		})
 	}
 
-	// 4. Judgment step -> 400 not_yet_supported across create, PATCH, convert, /test.
-	t.Run("judgment_not_yet_supported", func(t *testing.T) {
+	// 4. Judgment step -> 400 unsupported_dialect when System One is disabled across create, PATCH, convert, /test.
+	t.Run("judgment_unsupported_dialect_when_system_one_off", func(t *testing.T) {
 		jSteps := []store.MessagePolicyStep{
 			{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
 			celSteps[1],
@@ -494,15 +494,15 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 			OnFailed: store.MessagePolicyOutcomeReject,
 		})
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
-		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeUnsupportedDialect)
 
 		rr = f.ownerReq(t, http.MethodPatch, base+"/"+negTarget.ID, PatchMessagePolicyRequest{Steps: &jSteps})
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
-		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeUnsupportedDialect)
 
 		rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyNeg.ID, PatchMessagePolicyRequest{Steps: &jSteps})
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
-		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeUnsupportedDialect)
 
 		rr = f.ownerReq(t, http.MethodPost, base+"/test", TestMessagePolicyRequest{
 			Mode:     store.MessagePolicyModeShadow,
@@ -512,7 +512,7 @@ func TestMessagePolicyChainsW_AuthoringMatrix(t *testing.T) {
 			Sample:   &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceMentionDelivery, Body: "hi"},
 		})
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
-		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+		assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeUnsupportedDialect)
 	})
 
 	// 5. scope.direction -> 400 not_yet_supported (field scope.direction) across

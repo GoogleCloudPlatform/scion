@@ -67,6 +67,15 @@ type ChainAuthoringStepKind struct {
 	Dialect string `json:"dialect"`
 }
 
+// ChainAuthoringJudgmentMapping describes the authoring vocabulary for judgment
+// step verdict_mapping definitions (SP1 §1.2, P4+P5 §2.7). When judgment steps
+// are not admitted, all slices are empty non-nil arrays (JSON [], never null).
+type ChainAuthoringJudgmentMapping struct {
+	Ops             []string                       `json:"ops"`
+	Verdicts        []string                       `json:"verdicts"`
+	PortableMetrics []systemone.PortableMetricDecl `json:"portable_metrics"`
+}
+
 // ChainAuthoringScopeInfo describes the structural chain-authoring surface
 // admitted by this Hub build.
 //
@@ -76,35 +85,66 @@ type ChainAuthoringStepKind struct {
 //     does NOT indicate System One instance usability. Server validation
 //     remains authoritative.
 //   - When the hub.message_policy_chains experiment is disabled on the server,
-//     Enabled is false, ChainVersion is ChainVersion (1), MaxSteps is 0, and
-//     Surfaces, Modes, and StepKinds are empty non-nil slices (JSON [], never
-//     null).
+//     Enabled is false, ChainVersion is ChainVersion (1), MaxSteps is 0,
+//     MaxJudgmentSteps is 0, and Surfaces, Modes, StepKinds, and
+//     JudgmentMapping slices are empty non-nil slices (JSON [], never null).
+//   - When hub.message_policy_chains is enabled but System One is not admitted,
+//     StepKinds omits {judgment, system_one}, MaxJudgmentSteps is 0, and
+//     JudgmentMapping slices are empty non-nil slices.
 //   - Older Hubs that omit chain_authoring from message-policy responses must
 //     be treated by clients as offering NO chain-authoring choices (no
 //     speculation); legacy (non-chain) authoring availability is unaffected by
 //     its absence.
 type ChainAuthoringScopeInfo struct {
-	Enabled      bool                     `json:"enabled"`
-	ChainVersion int                      `json:"chain_version"`
-	Surfaces     []string                 `json:"surfaces"`
-	Modes        []string                 `json:"modes"`
-	StepKinds    []ChainAuthoringStepKind `json:"step_kinds"`
-	MaxSteps     int                      `json:"max_steps"`
+	Enabled          bool                          `json:"enabled"`
+	ChainVersion     int                           `json:"chain_version"`
+	Surfaces         []string                      `json:"surfaces"`
+	Modes            []string                      `json:"modes"`
+	StepKinds        []ChainAuthoringStepKind      `json:"step_kinds"`
+	MaxSteps         int                           `json:"max_steps"`
+	MaxJudgmentSteps int                           `json:"max_judgment_steps"`
+	JudgmentMapping  ChainAuthoringJudgmentMapping `json:"judgment_mapping"`
 }
 
 // ChainAuthoringScope is the single source of truth for the structural
 // chain-authoring scope admitted by this build. ValidateAuthoring consults
-// ChainAuthoringScope(true) for surfaces, modes, step role+dialect pairs, and
-// max_steps so the validator and the HTTP capability signal cannot drift.
-func ChainAuthoringScope(experimentEnabled bool) ChainAuthoringScopeInfo {
-	if !experimentEnabled {
+// ChainAuthoringScope(true, systemOneAdmitted) for surfaces, modes, step
+// role+dialect pairs, max_steps, max_judgment_steps, and judgment_mapping so
+// the validator and the HTTP capability signal cannot drift.
+func ChainAuthoringScope(chainsOn, systemOneOn bool) ChainAuthoringScopeInfo {
+	emptyMapping := ChainAuthoringJudgmentMapping{
+		Ops:             []string{},
+		Verdicts:        []string{},
+		PortableMetrics: []systemone.PortableMetricDecl{},
+	}
+	if !chainsOn {
 		return ChainAuthoringScopeInfo{
-			Enabled:      false,
-			ChainVersion: ChainVersion,
-			Surfaces:     []string{},
-			Modes:        []string{},
-			StepKinds:    []ChainAuthoringStepKind{},
-			MaxSteps:     0,
+			Enabled:          false,
+			ChainVersion:     ChainVersion,
+			Surfaces:         []string{},
+			Modes:            []string{},
+			StepKinds:        []ChainAuthoringStepKind{},
+			MaxSteps:         0,
+			MaxJudgmentSteps: 0,
+			JudgmentMapping:  emptyMapping,
+		}
+	}
+	stepKinds := []ChainAuthoringStepKind{
+		{Role: StepRoleGuard, Dialect: StepDialectCEL},
+		{Role: StepRoleViolation, Dialect: StepDialectCEL},
+	}
+	maxJudgment := 0
+	mapping := emptyMapping
+	if systemOneOn {
+		stepKinds = append(stepKinds, ChainAuthoringStepKind{
+			Role:    StepRoleJudgment,
+			Dialect: StepDialectSystemOne,
+		})
+		maxJudgment = MaxChainJudgmentSteps
+		mapping = ChainAuthoringJudgmentMapping{
+			Ops:             slices.Clone(VerdictMappingOps),
+			Verdicts:        slices.Clone(VerdictMappingVerdicts),
+			PortableMetrics: systemone.PortableMetricDecls(),
 		}
 	}
 	return ChainAuthoringScopeInfo{
@@ -120,18 +160,33 @@ func ChainAuthoringScope(experimentEnabled bool) ChainAuthoringScopeInfo {
 			ModeEnforce,
 			ModeShadow,
 		},
-		StepKinds: []ChainAuthoringStepKind{
-			{Role: StepRoleGuard, Dialect: StepDialectCEL},
-			{Role: StepRoleViolation, Dialect: StepDialectCEL},
-		},
-		MaxSteps: MaxChainSteps,
+		StepKinds:        stepKinds,
+		MaxSteps:         MaxChainSteps,
+		MaxJudgmentSteps: maxJudgment,
+		JudgmentMapping:  mapping,
 	}
 }
 
 // IsP1ChainSurface reports whether surface is supported for chain-native
 // policies in the current phase.
 func IsP1ChainSurface(surface string) bool {
-	return slices.Contains(ChainAuthoringScope(true).Surfaces, surface)
+	return slices.Contains(ChainAuthoringScope(true, false).Surfaces, surface)
+}
+
+// SystemOneAdmitted reports whether the system_one dialect is admitted for
+// ConsumerName ("message_policy") and currently enabled on the engine.
+func (e *Evaluator) SystemOneAdmitted() bool {
+	if e == nil || e.engine == nil || !e.engine.Supports(ConsumerName, systemone.DialectName) {
+		return false
+	}
+	d, err := e.engine.DialectFor(ConsumerName, systemone.DialectName)
+	if err != nil {
+		return false
+	}
+	if sd, ok := d.(*systemone.Dialect); ok {
+		return sd.IsEnabled()
+	}
+	return true
 }
 
 // ValidationError carries structured authoring-time validation details so HTTP
@@ -367,14 +422,15 @@ type Scope struct {
 // ChainStepSpec mirrors one authored chain step for authoring validation
 // without importing pkg/store.
 type ChainStepSpec struct {
-	ID                string          `json:"id"`
-	Role              string          `json:"role"`
-	Dialect           string          `json:"dialect"`
-	Expr              string          `json:"expr,omitempty"`
-	SystemOne         json.RawMessage `json:"system_one,omitempty"`
-	Reason            string          `json:"reason,omitempty"`
-	Remediation       string          `json:"remediation,omitempty"`
-	HasVerdictMapping bool            `json:"-"`
+	ID                string               `json:"id"`
+	Role              string               `json:"role"`
+	Dialect           string               `json:"dialect"`
+	Expr              string               `json:"expr,omitempty"`
+	SystemOne         json.RawMessage      `json:"system_one,omitempty"`
+	Reason            string               `json:"reason,omitempty"`
+	Remediation       string               `json:"remediation,omitempty"`
+	VerdictMapping    *VerdictMappingInput `json:"verdict_mapping,omitempty"`
+	HasVerdictMapping bool                 `json:"-"`
 }
 
 // AuthoringSpec carries the author-supplied fields of a message policy for
@@ -435,6 +491,16 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 	}
 
 	hasSystemOne := strings.TrimSpace(spec.SystemOneRule) != ""
+	hasChainJudgment := false
+	if spec.HasSteps {
+		for _, st := range spec.Steps {
+			if st.Role == StepRoleJudgment {
+				hasChainJudgment = true
+				break
+			}
+		}
+	}
+	requiresSystemOnePolicyFields := hasSystemOne || hasChainJudgment
 	if hasSystemOne && len(spec.SystemOneRule) > MaxSystemOneRuleBytes {
 		return "", &ValidationError{
 			Code:     ErrCodeInvalidRule,
@@ -539,7 +605,7 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 	for _, reason := range slices.Sorted(maps.Keys(spec.OnFailedReasons)) {
 		outcome := spec.OnFailedReasons[reason]
 		validReason := IsValidFailureReason(reason)
-		if hasSystemOne {
+		if requiresSystemOnePolicyFields {
 			validReason = IsValidSystemOneFailureReason(reason)
 		}
 		if !validReason {
@@ -666,7 +732,8 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 			Message: "steps cannot be combined with violation_rule or system_one_rule",
 		}
 	}
-	scope := ChainAuthoringScope(true)
+	systemOneAdmitted := spec.SkipSystemOneBindingValidation || e.SystemOneAdmitted()
+	scope := ChainAuthoringScope(true, systemOneAdmitted)
 	if len(spec.Steps) == 0 || len(spec.Steps) > scope.MaxSteps {
 		return &ValidationError{
 			Code:    ErrCodeValidation,
@@ -675,8 +742,8 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 		}
 	}
 
-	// Phase acceptance invariant: consult ChainAuthoringScope(true) as the
-	// single source of truth so validator admission and the HTTP capability
+	// Phase acceptance invariant: consult ChainAuthoringScope(true, systemOneAdmitted)
+	// as the single source of truth so validator admission and the HTTP capability
 	// signal cannot drift.
 	if !slices.Contains(scope.Modes, mode) {
 		return &ValidationError{
@@ -769,15 +836,27 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 			}
 		}
 
+		// Enforce the <=2 judgment-step cap outside the out-of-scope branch (O1)
+		// so chains with >2 judgment steps fail with 400 validation_error on
+		// steps[2].role even when judgment steps are admitted.
+		if st.Role == StepRoleJudgment {
+			judgmentCount++
+			if judgmentCount > MaxChainJudgmentSteps {
+				return &ValidationError{
+					Code:    ErrCodeValidation,
+					Field:   fieldPrefix + ".role",
+					Message: fmt.Sprintf("chain may contain at most %d judgment steps", MaxChainJudgmentSteps),
+				}
+			}
+		}
+
 		if !slices.Contains(scope.StepKinds, ChainAuthoringStepKind{Role: st.Role, Dialect: st.Dialect}) {
-			if st.Role == StepRoleJudgment {
-				judgmentCount++
-				if judgmentCount > MaxChainJudgmentSteps {
-					return &ValidationError{
-						Code:    ErrCodeValidation,
-						Field:   fieldPrefix + ".role",
-						Message: fmt.Sprintf("chain may contain at most %d judgment steps", MaxChainJudgmentSteps),
-					}
+			if st.Role == StepRoleJudgment && st.Dialect == StepDialectSystemOne {
+				return &ValidationError{
+					Code:     ErrCodeUnsupportedDialect,
+					Field:    fieldPrefix + ".dialect",
+					Category: ruleengine.ReasonDialectNotAllowed,
+					Message:  "system_one dialect is not admitted for message_policy",
 				}
 			}
 			return &ValidationError{
@@ -787,6 +866,17 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 			}
 		}
 
+		if st.Role == StepRoleJudgment {
+			if err := e.validateChainJudgmentStep(ctx, fieldPrefix, st, spec.SkipSystemOneBindingValidation); err != nil {
+				return err
+			}
+			priorJudgments[st.ID] = struct{}{}
+			if st.VerdictMapping != nil || st.HasVerdictMapping {
+				verdictCapable++
+			}
+			continue
+		}
+
 		if len(st.SystemOne) > 0 {
 			return &ValidationError{
 				Code:    ErrCodeValidation,
@@ -794,7 +884,7 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 				Message: "system_one is only valid on judgment steps",
 			}
 		}
-		if st.HasVerdictMapping {
+		if st.HasVerdictMapping || st.VerdictMapping != nil {
 			return &ValidationError{
 				Code:    ErrCodeValidation,
 				Field:   fieldPrefix + ".verdict_mapping",
@@ -896,6 +986,14 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 
 		if st.Role == StepRoleViolation {
 			verdictCapable++
+		}
+	}
+
+	if judgmentCount > 0 && spec.OnUncertain != OutcomeAdmit && spec.OnUncertain != OutcomeReject {
+		return &ValidationError{
+			Code:    ErrCodeValidation,
+			Field:   "on_uncertain",
+			Message: fmt.Sprintf("on_uncertain is required when a judgment step is present and must be %q or %q", OutcomeAdmit, OutcomeReject),
 		}
 	}
 

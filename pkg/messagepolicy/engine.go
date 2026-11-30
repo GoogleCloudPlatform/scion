@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +51,17 @@ func New(engine *ruleengine.Engine) (*Evaluator, error) {
 		if _, hasEnv := cd.CELEngine(EnvironmentName); !hasEnv {
 			return nil, fmt.Errorf("messagepolicy: CEL dialect is missing environment %q", EnvironmentName)
 		}
+	}
+	// Register the consumer-local synthetic IO dialect for /test and admit it
+	// exclusively for TestConsumerName ("message_policy_test"), never for
+	// ConsumerName ("message_policy") or triggers (P4+P5 §1.5).
+	if !slices.Contains(engine.Dialects(), SyntheticDialectName) {
+		if err := engine.Register(&syntheticSystemOneDialect{}); err != nil {
+			return nil, fmt.Errorf("messagepolicy: register synthetic dialect: %w", err)
+		}
+	}
+	if err := engine.AllowConsumerDialects(TestConsumerName, ruleengine.GrantIO(SyntheticDialectName)); err != nil {
+		return nil, fmt.Errorf("messagepolicy: grant synthetic dialect to test consumer: %w", err)
 	}
 	return &Evaluator{engine: engine}, nil
 }

@@ -140,6 +140,7 @@ func TestDialect_DeclaresAndCompileEnvironmentSelection(t *testing.T) {
 	assert.Equal(t, runtime.DefaultMaxEvalTime, caps.MaxEvalTime)
 	assert.Equal(t, []ruleengine.Kind{
 		ruleengine.KindFilter,
+		ruleengine.KindJudgment,
 		ruleengine.Kind(spec.KindRoute),
 		ruleengine.Kind(spec.KindJudgmentBool),
 		ruleengine.Kind(spec.KindJudgmentChoice),

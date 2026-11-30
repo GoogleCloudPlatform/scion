@@ -66,6 +66,10 @@ type Classification struct {
 	// chain's authored reason/remediation templates when a chain rejects.
 	DecidingReason      string
 	DecidingRemediation string
+
+	// ObservedMetrics carries per-step observed metric values for /test
+	// responses only (P4+P5 §1.5, U5). It is never persisted in decision rows.
+	ObservedMetrics map[string]float64
 }
 
 // ClassifyDecision classifies a ruleengine evaluation result or error.

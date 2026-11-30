@@ -1074,6 +1074,8 @@ func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 					Version: store.MessagePolicyChainVersion,
 					Steps: []store.MessagePolicyStep{
 						{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
+						{ID: "j2", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
+						{ID: "j3", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
 					},
 				},
 			},

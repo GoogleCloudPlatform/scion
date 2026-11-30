@@ -182,7 +182,7 @@ func TestMessagePolicyChainAuthoring_ExperimentOff(t *testing.T) {
 	var legacy MessagePolicyResponse
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &legacy))
 
-	const wantOffJSON = `{"enabled":false,"chain_version":1,"surfaces":[],"modes":[],"step_kinds":[],"max_steps":0}`
+	const wantOffJSON = `{"enabled":false,"chain_version":1,"surfaces":[],"modes":[],"step_kinds":[],"max_steps":0,"max_judgment_steps":0,"judgment_mapping":{"ops":[],"verdicts":[],"portable_metrics":[]}}`
 
 	// GET single: chain_authoring has enabled=false, chain_version=1, max_steps=0, non-null empty arrays.
 	getRR := f.userReq(t, f.owner, http.MethodGet, base+"/"+legacy.ID, nil)
@@ -298,7 +298,13 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 			map[string]any{"role": "guard", "dialect": "cel"},
 			map[string]any{"role": "violation", "dialect": "cel"},
 		},
-		"max_steps": float64(8),
+		"max_steps":          float64(8),
+		"max_judgment_steps": float64(0),
+		"judgment_mapping": map[string]any{
+			"ops":              []any{},
+			"verdicts":         []any{},
+			"portable_metrics": []any{},
+		},
 	}
 
 	wantPreCAPPolicy := map[string]any{
@@ -390,6 +396,74 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 	wantStrippedList, err := json.Marshal(wantPreCAPList)
 	require.NoError(t, err)
 	assert.Equal(t, string(wantStrippedList), string(gotStrippedList))
+
+	// 3. System One enabled golden (GET single and GET list include {judgment, system_one},
+	// max_judgment_steps=2, and populated judgment_mapping from PortableMetricDecls).
+	setServerExperimentDefault(t, f.srv, experiments.SystemOne, true)
+	wantChainAuthoringWithS1 := map[string]any{
+		"enabled":       true,
+		"chain_version": float64(1),
+		"surfaces":      []any{"agent_to_user", "agent_to_conversation", "agent_dm", "mention_delivery"},
+		"modes":         []any{"enforce", "shadow"},
+		"step_kinds": []any{
+			map[string]any{"role": "guard", "dialect": "cel"},
+			map[string]any{"role": "violation", "dialect": "cel"},
+			map[string]any{"role": "judgment", "dialect": "system_one"},
+		},
+		"max_steps":          float64(8),
+		"max_judgment_steps": float64(2),
+		"judgment_mapping": map[string]any{
+			"ops":      []any{">=", ">", "<=", "<"},
+			"verdicts": []any{"reject", "skip_policy"},
+			"portable_metrics": []any{
+				map[string]any{
+					"name":       "p_top",
+					"unit":       "probability",
+					"min":        float64(0),
+					"max":        float64(1),
+					"direction":  "higher_stronger",
+					"primitives": []any{"bool", "choice"},
+					"requires":   "returns_distribution",
+				},
+				map[string]any{
+					"name":       "margin",
+					"unit":       "probability",
+					"min":        float64(0),
+					"max":        float64(1),
+					"direction":  "higher_stronger",
+					"primitives": []any{"bool", "choice"},
+					"requires":   "returns_distribution",
+				},
+				map[string]any{
+					"name":       "norm_entropy",
+					"unit":       "fraction",
+					"min":        float64(0),
+					"max":        float64(1),
+					"direction":  "lower_stronger",
+					"primitives": []any{"bool", "choice"},
+					"requires":   "returns_distribution",
+				},
+			},
+		},
+	}
+
+	getS1RR := f.userReq(t, f.owner, http.MethodGet, base+"/"+persisted.ID, nil)
+	require.Equal(t, http.StatusOK, getS1RR.Code, getS1RR.Body.String())
+	var gotSingleS1 map[string]any
+	require.NoError(t, json.Unmarshal(getS1RR.Body.Bytes(), &gotSingleS1))
+	assert.Equal(t, wantChainAuthoringWithS1, gotSingleS1["chain_authoring"])
+
+	listS1RR := f.userReq(t, f.owner, http.MethodGet, base, nil)
+	require.Equal(t, http.StatusOK, listS1RR.Code, listS1RR.Body.String())
+	var gotListS1 map[string]any
+	require.NoError(t, json.Unmarshal(listS1RR.Body.Bytes(), &gotListS1))
+	assert.Equal(t, wantChainAuthoringWithS1, gotListS1["chain_authoring"])
+	policiesS1, ok := gotListS1["policies"].([]any)
+	require.True(t, ok)
+	require.Len(t, policiesS1, 1)
+	itemS1, ok := policiesS1[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, wantChainAuthoringWithS1, itemS1["chain_authoring"])
 }
 
 // TestMessagePolicyChainAuthoring_AuthzAndNoNewRoute verifies that

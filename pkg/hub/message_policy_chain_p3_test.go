@@ -190,7 +190,7 @@ func TestChainConvert_LegacyToChainAndGuards(t *testing.T) {
 	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyForJdg))
 	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyForJdg.ID, PatchMessagePolicyRequest{Steps: &judgmentSteps})
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeUnsupportedDialect)
 }
 
 func TestChainSentinel_LegacyColumns(t *testing.T) {
@@ -443,7 +443,7 @@ func TestTest_PerStep(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeSurfaceNotCovered)
 
-	// 5. Judgment step and sample.step_judgments -> 400 not_yet_supported.
+	// 5. Judgment step with System One off -> 400 unsupported_dialect; sample.step_judgments on CEL-only policy -> 400 validation_error.
 	rr = f.ownerReq(t, http.MethodPost, base+"/test", TestMessagePolicyRequest{
 		Mode: store.MessagePolicyModeEnforce,
 		Steps: []store.MessagePolicyStep{
@@ -454,7 +454,7 @@ func TestTest_PerStep(t *testing.T) {
 		Sample:   &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "hi"},
 	})
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeUnsupportedDialect)
 
 	rr = f.ownerReq(t, http.MethodPost, base+"/"+created.ID+"/test", TestMessagePolicyRequest{
 		Sample: &MessagePolicyTestSample{
@@ -464,7 +464,7 @@ func TestTest_PerStep(t *testing.T) {
 		},
 	})
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeNotYetSupported)
+	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeValidation)
 
 	// 6. W phase validator on /test: shadow mode accepted (action=shadow).
 	rr = f.ownerReq(t, http.MethodPost, base+"/test", TestMessagePolicyRequest{
@@ -831,7 +831,7 @@ func TestChainDisabledFlag(t *testing.T) {
 		{
 			name:     "disable+steps_judgment",
 			req:      PatchMessagePolicyRequest{Enabled: &disabled, Steps: &judgmentSteps},
-			wantCode: messagepolicy.ErrCodeNotYetSupported,
+			wantCode: messagepolicy.ErrCodeUnsupportedDialect,
 		},
 		{
 			name:     "disable+invalid_on_failed_reasons",

@@ -32,8 +32,14 @@ import (
 // Consumer and environment identifiers (consumer design §5.4, brief §§1, 1a).
 const (
 	ConsumerName       = "message_policy"
+	TestConsumerName   = "message_policy_test"
 	EnvironmentName    = "message_policy"
 	EnvironmentVersion = 1
+
+	// SyntheticDialectName is the consumer-local IO dialect used exclusively by
+	// /test for synthetic per-step judgments (P4+P5 §1.5). It is admitted only
+	// for TestConsumerName, never for ConsumerName or trigger consumers.
+	SyntheticDialectName = "system_one_synthetic"
 
 	// ChainEnvironmentName and ChainEnvironmentVersion identify the v2 CEL
 	// environment for ordered rule-chain policies (SP1 §1.2, Amendment A1 §5).
@@ -132,17 +138,24 @@ const (
 
 // Failure reason codes produced or consumed by message_policy (consumer design §§5.3, 5.5, 5.8).
 const (
-	ReasonBodyTruncated          = "body_truncated"
-	ReasonBudgetExhausted        = "budget_exhausted"
-	ReasonPolicyCapExceeded      = "policy_cap_exceeded"
-	ReasonFactsUnavailable       = "facts_unavailable"
-	ReasonCompileError           = "compile_error"
-	ReasonUninitializedProgram   = "uninitialized_program"
-	ReasonInvalidCompiledProgram = "invalid_compiled_program"
-	ReasonUnsupportedDialect     = "unsupported_dialect"
-	ReasonChainDisabled          = "chain_disabled"
-	ReasonChainUnsupported       = "chain_unsupported"
-	ReasonSystemOneCapExceeded   = "system_one_cap_exceeded"
+	ReasonBodyTruncated               = "body_truncated"
+	ReasonBudgetExhausted             = "budget_exhausted"
+	ReasonPolicyCapExceeded           = "policy_cap_exceeded"
+	ReasonFactsUnavailable            = "facts_unavailable"
+	ReasonCompileError                = "compile_error"
+	ReasonUninitializedProgram        = "uninitialized_program"
+	ReasonInvalidCompiledProgram      = "invalid_compiled_program"
+	ReasonUnsupportedDialect          = "unsupported_dialect"
+	ReasonChainDisabled               = "chain_disabled"
+	ReasonChainUnsupported            = "chain_unsupported"
+	ReasonSystemOneCapExceeded        = "system_one_cap_exceeded"
+	ReasonAdmittedInputKeyUnavailable = "admitted_input_key_unavailable"
+
+	// U3 verdict_mapping uncertain reasons (P4+P5 §1.2). These resolve through
+	// on_uncertain and are NOT on_failed_reasons keys.
+	ReasonMappingNotApplicable = "mapping_not_applicable"
+	ReasonMetricUnavailable    = "metric_unavailable"
+	ReasonBelowFloor           = "below_floor"
 )
 
 // Outbound message hook surfaces (consumer design §§5.2, 5.3).

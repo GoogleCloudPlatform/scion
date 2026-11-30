@@ -199,6 +199,16 @@ func (r *copyAdmissionRegistry) acknowledgedSet() map[string]struct{} {
 	return out
 }
 
+// copyPolicySnapshot records one policy's immutable identity and effective
+// chain_digest as evaluated by the origin gate (P4+P5 §1.6, SP2 §2.3).
+// Record-only: delivery does not re-read live policy config or verify it.
+type copyPolicySnapshot struct {
+	PolicyID    string
+	Revision    int64
+	Mode        string
+	ChainDigest string
+}
+
 // derivedAdmission is the trusted, unexported, pre-effect proof minted ONLY by
 // mintCopyAdmission after the origin message policy gate admits a send.
 //
@@ -215,6 +225,7 @@ type derivedAdmission struct {
 	targets                   map[string]copyAdmittedTarget
 	baselineAgentParticipants map[string]struct{}
 	policySnapshotIDs         []string
+	policySnapshot            []copyPolicySnapshot
 
 	mu              sync.Mutex
 	originMessageID string
@@ -229,6 +240,7 @@ type copyAdmissionMintInput struct {
 	copyBody           string
 	snapshots          []copyTargetSnapshot
 	policySnapshotIDs  []string
+	policySnapshot     []copyPolicySnapshot
 }
 
 // mintCopyAdmission is the SOLE function permitted to construct a
@@ -253,6 +265,14 @@ func mintCopyAdmission(in copyAdmissionMintInput) *derivedAdmission {
 			}
 		}
 	}
+	snapIDs := slices.Clone(in.policySnapshotIDs)
+	snapList := slices.Clone(in.policySnapshot)
+	if len(snapIDs) == 0 && len(snapList) > 0 {
+		snapIDs = make([]string, len(snapList))
+		for i, ps := range snapList {
+			snapIDs[i] = ps.PolicyID
+		}
+	}
 	adm := &derivedAdmission{
 		registry:                  reg,
 		sendID:                    in.sendID,
@@ -262,7 +282,8 @@ func mintCopyAdmission(in copyAdmissionMintInput) *derivedAdmission {
 		copyBodyHash:              hashCopyBody(messagepolicy.SurfaceMentionDelivery, in.copyBody),
 		targets:                   targets,
 		baselineAgentParticipants: baselineAgents,
-		policySnapshotIDs:         slices.Clone(in.policySnapshotIDs),
+		policySnapshotIDs:         snapIDs,
+		policySnapshot:            snapList,
 	}
 	reg.register(adm)
 	return adm
