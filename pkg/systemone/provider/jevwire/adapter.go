@@ -122,7 +122,7 @@ func (a *Adapter) Invoke(ctx context.Context, t provider.Transport, inst provide
 		return provider.ModelResult{}, err
 	}
 
-	payload, selectedQuestions, err := EncodeRequest(inst.Model, req)
+	payload, selectedQuestions, err := encodeRequestWithCap(inst.Model, req, provider.CodecRequestQuestionCap(a.profile.Capabilities))
 	if err != nil {
 		return provider.ModelResult{}, err
 	}

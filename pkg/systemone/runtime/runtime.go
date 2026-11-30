@@ -856,8 +856,8 @@ func (r *Runtime) Evaluate(ctx context.Context, compiled *spec.Compiled, input I
 		return r.finishFailed(ctx, compiled.Kind, start, eval, precheckReason)
 	}
 
-	// Step 4: Verify P1 single-request question limit and auth scheme support.
-	if caps.MaxQuestionsPerRequest > 0 && len(compiled.Spec.Questions) > caps.MaxQuestionsPerRequest {
+	// Step 4: Verify single-spec effective question limit (A2.1 §8.4, O-6/O-10) and auth scheme support.
+	if limit := provider.SingleSpecQuestionLimit(caps); limit > 0 && len(compiled.Spec.Questions) > limit {
 		return r.finishFailed(ctx, compiled.Kind, start, eval, provider.FailUnsupported)
 	}
 	selectedScheme, authReason := selectInstanceAuthScheme(caps, inst)

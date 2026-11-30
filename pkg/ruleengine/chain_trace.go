@@ -37,7 +37,12 @@ const (
 	ReasonUncertain              = "uncertain"
 	ReasonUninitializedProgram   = "uninitialized_program"
 	ReasonInvalidCompiledProgram = "invalid_compiled_program"
+	ReasonMalformedResponse      = "malformed_response"
 )
+
+// ProvenanceKeyBatch is the engine-owned provenance key attached to every
+// member of a batched evaluation (A2 §6). Dialects cannot supply or overwrite it.
+const ProvenanceKeyBatch = "batch"
 
 // ChainDomainName identifies the execution domain of a chain element (A1 §3.10).
 type ChainDomainName string
@@ -128,6 +133,7 @@ var engineClosedReasons = map[string]bool{
 	ReasonUncertain:                        true,
 	ReasonUninitializedProgram:             true,
 	ReasonInvalidCompiledProgram:           true,
+	ReasonMalformedResponse:                true,
 }
 
 func isAdmittedReason(reason string, caps Capabilities) bool {
@@ -315,6 +321,14 @@ func projectProvenance(raw map[string]any, caps Capabilities) (map[string]any, e
 	}
 	out := make(map[string]any, len(raw))
 	for k, v := range raw {
+		if k == ProvenanceKeyBatch {
+			validBatch, err := validateBatchProvenance(v)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = validBatch
+			continue
+		}
 		field, ok := byName[k]
 		if !ok {
 			return nil, fmt.Errorf("ruleengine: undeclared trace provenance field %q", k)
@@ -328,21 +342,101 @@ func projectProvenance(raw map[string]any, caps Capabilities) (map[string]any, e
 	return out, nil
 }
 
+// validateBatchProvenance validates the engine-owned ProvenanceKeyBatch value,
+// accepting BatchSummary, *BatchSummary, or a JSON-decoded map[string]any with
+// the exact closed keys {"id", "size", "questions"}.
+func validateBatchProvenance(v any) (BatchSummary, error) {
+	switch x := v.(type) {
+	case BatchSummary:
+		return validateBatchSummaryFields(x)
+	case *BatchSummary:
+		if x == nil {
+			return BatchSummary{}, errors.New("ruleengine: batch provenance must not be nil")
+		}
+		return validateBatchSummaryFields(*x)
+	case map[string]any:
+		if len(x) != 3 {
+			return BatchSummary{}, fmt.Errorf("ruleengine: batch provenance must have exactly 3 keys (id, size, questions), got %d", len(x))
+		}
+		idRaw, okID := x["id"]
+		sizeRaw, okSize := x["size"]
+		qRaw, okQ := x["questions"]
+		if !okID || !okSize || !okQ {
+			return BatchSummary{}, errors.New("ruleengine: batch provenance missing required keys (id, size, questions)")
+		}
+		idStr, ok := idRaw.(string)
+		if !ok {
+			return BatchSummary{}, fmt.Errorf("ruleengine: batch provenance id expects string, got %T", idRaw)
+		}
+		sizeN, ok := toBatchIntStrict(sizeRaw)
+		if !ok {
+			return BatchSummary{}, fmt.Errorf("ruleengine: batch provenance size expects integer, got %T", sizeRaw)
+		}
+		qN, ok := toBatchIntStrict(qRaw)
+		if !ok {
+			return BatchSummary{}, fmt.Errorf("ruleengine: batch provenance questions expects integer, got %T", qRaw)
+		}
+		return validateBatchSummaryFields(BatchSummary{
+			ID:        idStr,
+			Size:      int(sizeN),
+			Questions: int(qN),
+		})
+	default:
+		return BatchSummary{}, fmt.Errorf("ruleengine: batch provenance has unsupported type %T", v)
+	}
+}
+
+func toBatchIntStrict(v any) (int64, bool) {
+	if n, ok := toInt64Strict(v); ok {
+		return n, true
+	}
+	switch x := v.(type) {
+	case json.Number:
+		n, err := x.Int64()
+		return n, err == nil
+	case float64:
+		// Accept exact whole-number float64 values from standard json.Unmarshal into map[string]any.
+		if x >= 0 && x <= float64(1<<53) && float64(int64(x)) == x {
+			return int64(x), true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
+func validateBatchSummaryFields(b BatchSummary) (BatchSummary, error) {
+	if len(b.ID) == 0 || len(b.ID) > 128 || !isValidTraceID(b.ID) {
+		return BatchSummary{}, fmt.Errorf("ruleengine: batch provenance has invalid id %q", b.ID)
+	}
+	if b.Size < 1 {
+		return BatchSummary{}, fmt.Errorf("ruleengine: batch provenance size %d must be >= 1", b.Size)
+	}
+	if b.Questions < 1 {
+		return BatchSummary{}, fmt.Errorf("ruleengine: batch provenance questions %d must be >= 1", b.Questions)
+	}
+	return b, nil
+}
+
 // filterValidProvenance extracts only declared, valid operational provenance
 // fields when recording runtime step outcomes so hostile or unprojected dialect
-// fields never enter ChainTrace.
+// fields never enter ChainTrace. Engine-owned ProvenanceKeyBatch is never
+// admitted from dialect-supplied Decision.Provenance.
 func filterValidProvenance(raw map[string]any, caps Capabilities) map[string]any {
 	if len(raw) == 0 || len(caps.TraceFields) == 0 {
 		return nil
 	}
 	byName := make(map[string]TraceField, len(caps.TraceFields))
 	for _, f := range caps.TraceFields {
-		if f.Name != "" {
+		if f.Name != "" && f.Name != ProvenanceKeyBatch {
 			byName[f.Name] = f
 		}
 	}
 	var out map[string]any
 	for k, v := range raw {
+		if k == ProvenanceKeyBatch {
+			continue
+		}
 		field, ok := byName[k]
 		if !ok {
 			continue
