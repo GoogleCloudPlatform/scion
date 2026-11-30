@@ -124,6 +124,9 @@ func VerifyRequest(r *http.Request, body []byte, secrets SecretSet, now time.Tim
 	if rawID == "" {
 		return source.Delivery{}, ErrMissingWebhookIdentifier
 	}
+	if !isValidDeliveryID(rawID) {
+		return source.Delivery{}, ErrInvalidDeliveryID
+	}
 
 	return source.Delivery{
 		ID:         strings.ToLower(rawID),

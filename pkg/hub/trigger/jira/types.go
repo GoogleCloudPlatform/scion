@@ -19,6 +19,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 )
@@ -67,11 +69,23 @@ const (
 	MaxFutureSkew = 5 * time.Minute
 )
 
-// Default size bounds for normalised Jira attributes, rendered text, and payloads.
+// Size bounds matching the shared trigger ingress contract.
 const (
-	DefaultMaxPayloadBytes = 64 * 1024
-	DefaultMaxTextBytes    = 16 * 1024
-	DefaultMaxSummaryRunes = 256
+	DefaultMaxPayloadBytes    = 64 * 1024
+	DefaultMaxAttributesBytes = 8 * 1024
+	DefaultMaxListsBytes      = 8 * 1024
+	DefaultMaxTextBytes       = 16 * 1024
+	DefaultMaxSummaryRunes    = 256
+	MaxDeliveryBytes          = 128
+	MaxSubjectBytes           = 256
+
+	maxIDBytes          = 128
+	maxNameBytes        = 256
+	maxIssueIDDigits    = 64
+	maxSelfURLBytes     = 512
+	maxListItems        = 100
+	maxListElementBytes = 128
+	maxRetryValue       = 1000
 )
 
 type wrappedSentinel struct {
@@ -117,6 +131,12 @@ var (
 		msg:    "jira trigger: missing webhook identifier header",
 		target: source.ErrInvalidDeliveryID,
 	}
+	// ErrInvalidDeliveryID is returned when a delivery identifier exceeds MaxDeliveryBytes
+	// or contains non-printable or whitespace characters.
+	ErrInvalidDeliveryID error = wrappedSentinel{
+		msg:    "jira trigger: invalid webhook delivery identifier",
+		target: source.ErrInvalidDeliveryID,
+	}
 
 	// ErrInvalidPayload is returned when the webhook body is not a single valid UTF-8 JSON object.
 	ErrInvalidPayload = errors.New("jira trigger: invalid JSON payload")
@@ -126,8 +146,19 @@ var (
 	ErrMissingTimestamp = errors.New("jira trigger: missing or invalid timestamp")
 	// ErrMissingClock is returned when a caller omits the required reference time (Options.Now / now).
 	ErrMissingClock = errors.New("jira trigger: reference clock time is required")
+	// ErrMissingExpectedSiteHost is returned when Options.ExpectedSiteHost is empty or invalid.
+	ErrMissingExpectedSiteHost = errors.New("jira trigger: expected site host is required")
 	// ErrMissingIssueID is returned when a supported event payload omits issue.id.
 	ErrMissingIssueID = errors.New("jira trigger: missing issue.id")
+	// ErrInvalidIssueID is returned when issue.id is not a bounded numeric identifier.
+	ErrInvalidIssueID = errors.New("jira trigger: invalid issue.id")
+
+	// ErrAttributesCeilingExceeded is returned when normalised attributes exceed the ceiling even after shrinking.
+	ErrAttributesCeilingExceeded = errors.New("jira trigger: normalised attributes exceed ceiling")
+	// ErrListsCeilingExceeded is returned when normalised lists exceed the ceiling even after shrinking.
+	ErrListsCeilingExceeded = errors.New("jira trigger: normalised lists exceed ceiling")
+	// ErrPayloadCeilingExceeded is returned when the projected payload exceeds the ceiling even after shrinking.
+	ErrPayloadCeilingExceeded = errors.New("jira trigger: projected payload exceeds ceiling")
 
 	// ErrStaleTimestamp is the parent sentinel for webhook timestamps outside the
 	// freshness window (either too old or too far in the future).
@@ -143,6 +174,19 @@ var (
 	ErrTimestampTooFarInFuture error = wrappedSentinel{
 		msg:    "jira trigger: webhook timestamp is too far in the future",
 		target: ErrStaleTimestamp,
+	}
+
+	// ErrUnsupportedEvent is returned by EventNormalizer.Normalize when a verified
+	// delivery's webhookEvent is outside the supported set. It wraps source.ErrSkip.
+	ErrUnsupportedEvent error = wrappedSentinel{
+		msg:    "jira trigger: unsupported webhook event",
+		target: source.ErrSkip{Reason: IgnoreReasonUnsupportedEvent},
+	}
+	// ErrSiteMismatch is returned by EventNormalizer.Normalize when issue.self does
+	// not match Options.ExpectedSiteHost over https. It wraps source.ErrSkip.
+	ErrSiteMismatch error = wrappedSentinel{
+		msg:    "jira trigger: issue site host mismatch",
+		target: source.ErrSkip{Reason: IgnoreReasonSiteMismatch},
 	}
 
 	// ErrUnsupportedPayload is returned by EventNormalizer when passed an unsupported payload type.
@@ -178,9 +222,10 @@ type Options struct {
 	Now time.Time
 
 	// ExpectedSiteHost is the configured Jira site host (e.g. "acme.atlassian.net"
-	// or "https://acme.atlassian.net"). When non-empty, the host parsed from
-	// issue.self must match it; otherwise Normalize returns
-	// Result{Handled: false, IgnoredReason: IgnoreReasonSiteMismatch}.
+	// or "https://acme.atlassian.net"). Required (fail closed): an empty or
+	// non-https value causes Normalize to return ErrMissingExpectedSiteHost.
+	// When issue.self is absent, non-https, or has a different host, Normalize
+	// returns Result{Handled: false, IgnoredReason: IgnoreReasonSiteMismatch}.
 	ExpectedSiteHost string
 
 	// CloudID is the configured Jira site cloud UUID, propagated to
@@ -189,19 +234,23 @@ type Options struct {
 
 	// DeliveryID is the X-Atlassian-Webhook-Identifier header value, propagated
 	// (lowercased) to Event.DeliveryID, Event.DedupKey, and Attributes["delivery"].
+	// When non-empty it must be at most MaxDeliveryBytes (128) printable non-space bytes.
 	DeliveryID string
 
-	// Retry is the optional X-Atlassian-Webhook-Retry header value, propagated
-	// to Attributes["retry"] when non-empty.
+	// Retry is the optional X-Atlassian-Webhook-Retry header value. It must parse
+	// as a small non-negative integer to be emitted in Attributes["retry"];
+	// invalid values are omitted.
 	Retry string
 
 	// Headers holds allow-listed delivery headers propagated onto Event.Headers.
 	Headers map[string]string
 
 	// Size bounds; zero or negative values fall back to package defaults.
-	MaxPayloadBytes int
-	MaxTextBytes    int
-	MaxSummaryRunes int
+	MaxPayloadBytes    int
+	MaxAttributesBytes int
+	MaxListsBytes      int
+	MaxTextBytes       int
+	MaxSummaryRunes    int
 }
 
 func (o Options) maxPayloadBytes() int {
@@ -209,6 +258,20 @@ func (o Options) maxPayloadBytes() int {
 		return o.MaxPayloadBytes
 	}
 	return DefaultMaxPayloadBytes
+}
+
+func (o Options) maxAttributesBytes() int {
+	if o.MaxAttributesBytes > 0 {
+		return o.MaxAttributesBytes
+	}
+	return DefaultMaxAttributesBytes
+}
+
+func (o Options) maxListsBytes() int {
+	if o.MaxListsBytes > 0 {
+		return o.MaxListsBytes
+	}
+	return DefaultMaxListsBytes
 }
 
 func (o Options) maxTextBytes() int {
@@ -276,6 +339,34 @@ func canonicalEventType(webhookEvent string) (eventType, action string, ok bool)
 	default:
 		return "", "", false
 	}
+}
+
+// isValidDeliveryID reports whether s is a non-empty printable non-whitespace
+// UTF-8 string of at most MaxDeliveryBytes bytes.
+func isValidDeliveryID(s string) bool {
+	if len(s) == 0 || len(s) > MaxDeliveryBytes || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsPrint(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidIssueID reports whether s is a non-empty ASCII digit string of at most
+// maxIssueIDDigits bytes.
+func isValidIssueID(s string) bool {
+	if len(s) == 0 || len(s) > maxIssueIDDigits {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // DedupKey formats the delivery-scoped deduplication key

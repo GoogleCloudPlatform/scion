@@ -44,10 +44,15 @@ func (r Result) IsSelfActor(asaAccountIDs map[string]struct{}) bool {
 // ActorIdentity implements source.ActorIdentity for Jira's ASA pool self-loop
 // guard: an event caused by any Atlassian service account registered in the
 // Hub's pool is treated as self and dropped at webhook ingress.
+//
+// Fail-closed behaviour: when Resolve returns a non-nil error, IsSelf returns
+// true (treat as self/drop) so a transient ASA-pool lookup failure cannot open
+// a self-trigger loop.
 type ActorIdentity struct {
 	// Resolve returns the current set of registered ASA accountIds.
-	// When non-nil, it takes precedence over AccountIDs.
-	Resolve func(ctx context.Context) map[string]struct{}
+	// When non-nil, it takes precedence over AccountIDs. If Resolve returns an
+	// error, IsSelf fails closed and returns true.
+	Resolve func(ctx context.Context) (map[string]struct{}, error)
 	// AccountIDs holds a static set of ASA accountIds used when Resolve is nil.
 	AccountIDs map[string]struct{}
 }
@@ -65,13 +70,19 @@ func NewActorIdentity(accountIDs ...string) *ActorIdentity {
 }
 
 // IsSelf reports whether sender.ID matches any registered ASA accountId.
+// When Resolve returns an error, IsSelf fails closed and returns true so an
+// unavailable ASA pool cannot permit self-trigger loops.
 func (a *ActorIdentity) IsSelf(ctx context.Context, sender source.Principal) bool {
 	if a == nil {
 		return false
 	}
 	set := a.AccountIDs
 	if a.Resolve != nil {
-		set = a.Resolve(ctx)
+		var err error
+		set, err = a.Resolve(ctx)
+		if err != nil {
+			return true
+		}
 	}
 	return IsSelfActor(sender.ID, set)
 }

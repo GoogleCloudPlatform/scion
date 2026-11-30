@@ -102,13 +102,26 @@ func parseEnvelopeFromMap(root map[string]any, now time.Time) (Envelope, error) 
 // Cloud webhook JSON body into a provider-neutral source.Event wrapped in Result.
 //
 // Unsupported events return Result{Handled: false, IgnoredReason:
-// IgnoreReasonUnsupportedEvent} with nil error. Site host mismatches against
-// opts.ExpectedSiteHost return Result{Handled: false, IgnoredReason:
+// IgnoreReasonUnsupportedEvent} with nil error. Site host checks fail closed:
+// an empty or non-https Options.ExpectedSiteHost returns
+// ErrMissingExpectedSiteHost, and a missing, non-https, or mismatched
+// issue.self returns Result{Handled: false, IgnoredReason:
 // IgnoreReasonSiteMismatch} with nil error.
+//
+// All output dimensions obey the shared trigger ingress bounds (delivery ID
+// <=128 printable bytes, subject <=256 bytes, attributes <=8 KiB, lists <=8 KiB,
+// rendered text <=16 KiB, projected payload <=64 KiB).
 func Normalize(body []byte, opts Options) (Result, error) {
 	if opts.Now.IsZero() {
 		return Result{}, ErrMissingClock
 	}
+
+	rawDelivery := strings.TrimSpace(opts.DeliveryID)
+	if rawDelivery != "" && !isValidDeliveryID(rawDelivery) {
+		return Result{}, ErrInvalidDeliveryID
+	}
+	deliveryID := strings.ToLower(rawDelivery)
+
 	root, err := decodeJSONObject(body)
 	if err != nil {
 		return Result{}, err
@@ -117,6 +130,9 @@ func Normalize(body []byte, opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+
+	cloudID, cloudTrunc := truncateUTF8Bytes(strings.TrimSpace(opts.CloudID), maxIDBytes)
+	truncated := cloudTrunc
 
 	eventType, action, supported := canonicalEventType(env.WebhookEvent)
 	if !supported {
@@ -127,40 +143,55 @@ func Normalize(body []byte, opts Options) (Result, error) {
 			Event: source.Event{
 				Handled:    false,
 				SourceKind: SourceKind,
-				SourceID:   opts.CloudID,
+				SourceID:   cloudID,
 				OccurredAt: env.OccurredAt,
 				ReceivedAt: opts.Now.UTC(),
 			},
 		}, nil
 	}
 
-	issueMap, _ := root["issue"].(map[string]any)
-	issueSelf := strings.TrimSpace(mapString(issueMap, "self"))
-	siteHost := extractHostFromURL(issueSelf)
+	expectedHost := normalizeHost(opts.ExpectedSiteHost)
+	if expectedHost == "" {
+		return Result{}, ErrMissingExpectedSiteHost
+	}
 
-	if expected := normalizeHost(opts.ExpectedSiteHost); expected != "" {
-		if siteHost == "" || !strings.EqualFold(siteHost, expected) {
-			return Result{
-				Handled:       false,
-				IgnoredReason: IgnoreReasonSiteMismatch,
-				WebhookEvent:  env.WebhookEvent,
-				SiteHost:      siteHost,
-				Event: source.Event{
-					Handled:    false,
-					SourceKind: SourceKind,
-					SourceID:   opts.CloudID,
-					OccurredAt: env.OccurredAt,
-					ReceivedAt: opts.Now.UTC(),
-				},
-			}, nil
-		}
+	issueMap, _ := root["issue"].(map[string]any)
+	issueSelfRaw := strings.TrimSpace(mapString(issueMap, "self"))
+	siteHost := extractHostFromURL(issueSelfRaw)
+	if siteHost == "" || !strings.EqualFold(siteHost, expectedHost) {
+		return Result{
+			Handled:       false,
+			IgnoredReason: IgnoreReasonSiteMismatch,
+			WebhookEvent:  env.WebhookEvent,
+			SiteHost:      siteHost,
+			Event: source.Event{
+				Handled:    false,
+				SourceKind: SourceKind,
+				SourceID:   cloudID,
+				OccurredAt: env.OccurredAt,
+				ReceivedAt: opts.Now.UTC(),
+			},
+		}, nil
 	}
 
 	issueID := strings.TrimSpace(mapString(issueMap, "id"))
 	if issueID == "" {
 		return Result{}, ErrMissingIssueID
 	}
-	issueKey := strings.TrimSpace(mapString(issueMap, "key"))
+	if !isValidIssueID(issueID) {
+		return Result{}, ErrInvalidIssueID
+	}
+
+	capStr := func(s string, maxBytes int) string {
+		out, t := truncateUTF8Bytes(s, maxBytes)
+		if t {
+			truncated = true
+		}
+		return out
+	}
+
+	issueSelf := capStr(issueSelfRaw, maxSelfURLBytes)
+	issueKey := capStr(strings.TrimSpace(mapString(issueMap, "key")), maxIDBytes)
 
 	fieldsMap, _ := issueMap["fields"].(map[string]any)
 
@@ -172,38 +203,46 @@ func Normalize(body []byte, opts Options) (Result, error) {
 		projectNeedsResolution bool
 	)
 	if projMap, ok := fieldsMap["project"].(map[string]any); ok && projMap != nil {
-		projectID = strings.TrimSpace(mapString(projMap, "id"))
-		projectKey = strings.TrimSpace(mapString(projMap, "key"))
-		projectName = strings.TrimSpace(mapString(projMap, "name"))
+		projectID = capStr(strings.TrimSpace(mapString(projMap, "id")), maxIDBytes)
+		projectKey = capStr(strings.TrimSpace(mapString(projMap, "key")), maxIDBytes)
+		projectName = capStr(strings.TrimSpace(mapString(projMap, "name")), maxNameBytes)
 	}
 	if projectKey == "" {
-		projectKey = issueKeyPrefix(issueKey)
+		projectKey = capStr(issueKeyPrefix(issueKey), maxIDBytes)
 	}
 	if projectID == "" {
 		projectNeedsResolution = true
 	}
 
-	// Issue fields.
+	// Issue fields (bounded per key).
 	statusMap, _ := fieldsMap["status"].(map[string]any)
-	statusName := strings.TrimSpace(mapString(statusMap, "name"))
-	statusID := strings.TrimSpace(mapString(statusMap, "id"))
+	statusName := capStr(strings.TrimSpace(mapString(statusMap, "name")), maxNameBytes)
+	statusID := capStr(strings.TrimSpace(mapString(statusMap, "id")), maxIDBytes)
 
 	issueTypeMap, _ := fieldsMap["issuetype"].(map[string]any)
-	issueTypeName := strings.TrimSpace(mapString(issueTypeMap, "name"))
-	issueTypeID := strings.TrimSpace(mapString(issueTypeMap, "id"))
+	issueTypeName := capStr(strings.TrimSpace(mapString(issueTypeMap, "name")), maxNameBytes)
+	issueTypeID := capStr(strings.TrimSpace(mapString(issueTypeMap, "id")), maxIDBytes)
 
 	priorityMap, _ := fieldsMap["priority"].(map[string]any)
-	priorityName := strings.TrimSpace(mapString(priorityMap, "name"))
-	priorityID := strings.TrimSpace(mapString(priorityMap, "id"))
+	priorityName := capStr(strings.TrimSpace(mapString(priorityMap, "name")), maxNameBytes)
+	priorityID := capStr(strings.TrimSpace(mapString(priorityMap, "id")), maxIDBytes)
 
-	assignee := parseUser(fieldsMap["assignee"])
-	reporter := parseUser(fieldsMap["reporter"])
+	assignee, assigneeTrunc := parseBoundedUser(fieldsMap["assignee"])
+	reporter, reporterTrunc := parseBoundedUser(fieldsMap["reporter"])
+	if assigneeTrunc || reporterTrunc {
+		truncated = true
+	}
 
 	rawSummary := strings.TrimSpace(normalizeNewlines(mapString(fieldsMap, "summary")))
 	summary, summaryTrunc := truncateUTF8Runes(rawSummary, opts.maxSummaryRunes())
-	truncated := summaryTrunc
+	if summaryTrunc {
+		truncated = true
+	}
 
-	labels := extractStringSliceDedup(fieldsMap["labels"])
+	labels, labelsTrunc := extractBoundedStringSliceDedup(fieldsMap["labels"], maxListItems, maxListElementBytes)
+	if labelsTrunc {
+		truncated = true
+	}
 
 	// Actor identity:
 	// - comment_created: comment.author (fallback to top-level user)
@@ -211,10 +250,13 @@ func Normalize(body []byte, opts Options) (Result, error) {
 	// - issue events: top-level user
 	isCommentEvent := env.WebhookEvent == EventCommentCreated || env.WebhookEvent == EventCommentUpdated
 	commentMap, _ := root["comment"].(map[string]any)
-	commentID := strings.TrimSpace(mapString(commentMap, "id"))
-	commentAuthor := parseUser(commentMap["author"])
-	commentUpdateAuthor := parseUser(commentMap["updateAuthor"])
-	topUser := parseUser(root["user"])
+	commentID := capStr(strings.TrimSpace(mapString(commentMap, "id")), maxIDBytes)
+	commentAuthor, caTrunc := parseBoundedUser(commentMap["author"])
+	commentUpdateAuthor, cuaTrunc := parseBoundedUser(commentMap["updateAuthor"])
+	topUser, tuTrunc := parseBoundedUser(root["user"])
+	if caTrunc || cuaTrunc || tuTrunc {
+		truncated = true
+	}
 
 	var actorUser *projectedUser
 	switch env.WebhookEvent {
@@ -235,7 +277,7 @@ func Normalize(body []byte, opts Options) (Result, error) {
 		}
 	}
 
-	// Changelog parsing (status_from/status_to, labels_added/removed, changed_fields).
+	// Changelog parsing (prefer fieldId when present, falling back to display field).
 	var (
 		statusFrom     string
 		statusTo       string
@@ -255,38 +297,58 @@ func Normalize(body []byte, opts Options) (Result, error) {
 				if !ok || itemMap == nil {
 					continue
 				}
-				field := strings.TrimSpace(mapString(itemMap, "field"))
+				fieldID := strings.TrimSpace(mapString(itemMap, "fieldId"))
+				displayField := strings.TrimSpace(mapString(itemMap, "field"))
+				canonicalField := fieldID
+				if canonicalField == "" {
+					canonicalField = displayField
+				}
 				fromStr := mapString(itemMap, "fromString")
 				toStr := mapString(itemMap, "toString")
 
-				if field != "" {
-					if _, exists := seenField[field]; !exists {
-						seenField[field] = struct{}{}
-						changedFields = append(changedFields, field)
+				if canonicalField != "" {
+					cf := capStr(canonicalField, maxListElementBytes)
+					if _, exists := seenField[cf]; !exists {
+						if len(changedFields) < maxListItems {
+							seenField[cf] = struct{}{}
+							changedFields = append(changedFields, cf)
+						} else {
+							truncated = true
+						}
 					}
-					if field == "status" {
-						statusFrom = strings.TrimSpace(fromStr)
-						statusTo = strings.TrimSpace(toStr)
+					if canonicalField == "status" {
+						statusFrom = capStr(strings.TrimSpace(fromStr), maxNameBytes)
+						statusTo = capStr(strings.TrimSpace(toStr), maxNameBytes)
 					}
-					if field == "labels" {
+					if canonicalField == "labels" {
 						added, removed := diffSpaceSeparatedLabels(fromStr, toStr)
 						for _, l := range added {
-							if _, exists := seenAdded[l]; !exists {
-								seenAdded[l] = struct{}{}
-								labelsAdded = append(labelsAdded, l)
+							cl := capStr(l, maxListElementBytes)
+							if _, exists := seenAdded[cl]; !exists {
+								if len(labelsAdded) < maxListItems {
+									seenAdded[cl] = struct{}{}
+									labelsAdded = append(labelsAdded, cl)
+								} else {
+									truncated = true
+								}
 							}
 						}
 						for _, l := range removed {
-							if _, exists := seenRemoved[l]; !exists {
-								seenRemoved[l] = struct{}{}
-								labelsRemoved = append(labelsRemoved, l)
+							cl := capStr(l, maxListElementBytes)
+							if _, exists := seenRemoved[cl]; !exists {
+								if len(labelsRemoved) < maxListItems {
+									seenRemoved[cl] = struct{}{}
+									labelsRemoved = append(labelsRemoved, cl)
+								} else {
+									truncated = true
+								}
 							}
 						}
 					}
 				}
 
 				if len(projectedItems) < maxChangelogItems {
-					pField, ft := truncateUTF8Bytes(field, maxChangelogFieldBytes)
+					pField, ft := truncateUTF8Bytes(canonicalField, maxChangelogFieldBytes)
 					pFrom, frt := truncateUTF8Bytes(fromStr, maxChangelogValueBytes)
 					pTo, tt := truncateUTF8Bytes(toStr, maxChangelogValueBytes)
 					if ft || frt || tt {
@@ -327,19 +389,14 @@ func Normalize(body []byte, opts Options) (Result, error) {
 	}
 
 	// Build bounded Attributes map (only non-empty values).
-	deliveryID := strings.ToLower(strings.TrimSpace(opts.DeliveryID))
 	attrs := make(map[string]string)
 	setAttr := func(k, v string) {
 		if v != "" {
 			attrs[k] = v
 		}
 	}
-	siteAttr := siteHost
-	if siteAttr == "" {
-		siteAttr = normalizeHost(opts.ExpectedSiteHost)
-	}
-	setAttr("site", siteAttr)
-	setAttr("cloud_id", strings.TrimSpace(opts.CloudID))
+	setAttr("site", capStr(siteHost, maxIDBytes))
+	setAttr("cloud_id", cloudID)
 	setAttr("project_id", projectID)
 	setAttr("project_key", projectKey)
 	setAttr("issue_id", issueID)
@@ -362,9 +419,19 @@ func Normalize(body []byte, opts Options) (Result, error) {
 	}
 	setAttr("summary", summary)
 	setAttr("delivery", deliveryID)
-	setAttr("retry", strings.TrimSpace(opts.Retry))
+	if retryStr, ok := parseRetryCount(opts.Retry); ok {
+		setAttr("retry", retryStr)
+	}
 
-	// Build Lists map (only non-empty slices).
+	attrsTrunc, err := enforceAttributesCeiling(attrs, opts.maxAttributesBytes())
+	if err != nil {
+		return Result{}, err
+	}
+	if attrsTrunc {
+		truncated = true
+	}
+
+	// Build bounded Lists map (only non-empty slices).
 	lists := make(map[string][]string)
 	if len(labels) > 0 {
 		lists["labels"] = labels
@@ -382,7 +449,15 @@ func Normalize(body []byte, opts Options) (Result, error) {
 		lists["mentions"] = mentions
 	}
 
-	// Build bounded projected payload.
+	listsTrunc, err := enforceListsCeiling(lists, opts.maxListsBytes())
+	if err != nil {
+		return Result{}, err
+	}
+	if listsTrunc {
+		truncated = true
+	}
+
+	// Build bounded projected payload (all scalars already bounded).
 	projFields := &projectedIssueFields{
 		Summary:  summary,
 		Assignee: assignee,
@@ -398,29 +473,15 @@ func Normalize(body []byte, opts Options) (Result, error) {
 		projFields.Priority = &projectedNamed{ID: priorityID, Name: priorityName}
 	}
 	if len(labels) > 0 {
-		projLabels := make([]string, 0, min(len(labels), maxProjectedLabels))
-		for i, l := range labels {
-			if i >= maxProjectedLabels {
-				truncated = true
-				break
-			}
-			cl, lt := truncateUTF8Bytes(l, maxProjectedLabelBytes)
-			if lt {
-				truncated = true
-			}
-			projLabels = append(projLabels, cl)
-		}
+		projLabels := make([]string, len(labels))
+		copy(projLabels, labels)
 		projFields.Labels = projLabels
 	}
 	if projectID != "" || projectKey != "" || projectName != "" {
-		pName, nt := truncateUTF8Bytes(projectName, maxProjectedScalarBytes)
-		if nt {
-			truncated = true
-		}
 		projFields.Project = &projectedProject{
 			ID:   projectID,
 			Key:  projectKey,
-			Name: pName,
+			Name: projectName,
 		}
 	}
 
@@ -463,7 +524,7 @@ func Normalize(body []byte, opts Options) (Result, error) {
 	ev := source.Event{
 		Handled:      true,
 		SourceKind:   SourceKind,
-		SourceID:     strings.TrimSpace(opts.CloudID),
+		SourceID:     cloudID,
 		DeliveryID:   deliveryID,
 		DedupKey:     DedupKey(deliveryID),
 		Type:         eventType,
@@ -495,6 +556,12 @@ func Normalize(body []byte, opts Options) (Result, error) {
 
 // EventNormalizer adapts Normalize to the provider-neutral source.Normalizer
 // interface.
+//
+// When a valid delivery is intentionally ignored (Handled == false), Normalize
+// returns the partial Event alongside a typed sentinel error wrapping
+// source.ErrSkip so callers can distinguish ignore reasons via errors.Is:
+//   - ErrSiteMismatch (source.ErrSkip{Reason: "site_mismatch"})
+//   - ErrUnsupportedEvent (source.ErrSkip{Reason: "unsupported_event"})
 type EventNormalizer struct {
 	// OptionsFn resolves per-delivery normalisation options. When nil, Options is used.
 	OptionsFn func(ctx context.Context, d source.Delivery) Options
@@ -504,15 +571,19 @@ type EventNormalizer struct {
 
 // Normalize converts a verified Jira delivery into a source.Event.
 // payload may be []byte (raw JSON body), Result, or *Result.
+// If the normalised Result has Handled == false, Normalize returns the partial
+// Event together with ErrSiteMismatch or ErrUnsupportedEvent (wrapping
+// source.ErrSkip).
 func (n *EventNormalizer) Normalize(ctx context.Context, d source.Delivery, payload any, _ source.Target) (source.Event, error) {
+	var res Result
 	switch p := payload.(type) {
 	case Result:
-		return p.Event, nil
+		res = p
 	case *Result:
 		if p == nil {
 			return source.Event{}, ErrUnsupportedPayload
 		}
-		return p.Event, nil
+		res = *p
 	case []byte:
 		var opts Options
 		if n != nil {
@@ -534,14 +605,134 @@ func (n *EventNormalizer) Normalize(ctx context.Context, d source.Delivery, payl
 		if opts.Headers == nil && len(d.Headers) > 0 {
 			opts.Headers = d.Headers
 		}
-		res, err := Normalize(p, opts)
+		var err error
+		res, err = Normalize(p, opts)
 		if err != nil {
 			return source.Event{}, err
 		}
-		return res.Event, nil
 	default:
 		return source.Event{}, ErrUnsupportedPayload
 	}
+
+	if !res.Handled {
+		switch res.IgnoredReason {
+		case IgnoreReasonSiteMismatch:
+			return res.Event, ErrSiteMismatch
+		case IgnoreReasonUnsupportedEvent:
+			return res.Event, ErrUnsupportedEvent
+		default:
+			return res.Event, source.ErrSkip{Reason: res.IgnoredReason}
+		}
+	}
+	return res.Event, nil
+}
+
+// enforceAttributesCeiling ensures json.Marshal(attrs) fits within maxBytes.
+// It first shrinks summary, then drops unprotected attributes in deterministic
+// order, failing closed with ErrAttributesCeilingExceeded if still oversized.
+func enforceAttributesCeiling(attrs map[string]string, maxBytes int) (bool, error) {
+	encoded, err := json.Marshal(attrs)
+	if err != nil {
+		return false, err
+	}
+	if len(encoded) <= maxBytes {
+		return false, nil
+	}
+
+	truncated := false
+	if s, ok := attrs["summary"]; ok && s != "" {
+		for len(encoded) > maxBytes && len(s) > 0 {
+			s, _ = truncateUTF8Bytes(s, len(s)/2)
+			if s == "" {
+				delete(attrs, "summary")
+			} else {
+				attrs["summary"] = s
+			}
+			truncated = true
+			encoded, err = json.Marshal(attrs)
+			if err != nil {
+				return truncated, err
+			}
+		}
+	}
+
+	dropOrder := []string{
+		"status_from",
+		"status_to",
+		"priority",
+		"issue_type",
+		"status",
+		"assignee_account_id",
+		"reporter_account_id",
+		"retry",
+		"comment_id",
+		"actor_account_type",
+		"delivery",
+	}
+	for _, key := range dropOrder {
+		if len(encoded) <= maxBytes {
+			return truncated, nil
+		}
+		if _, exists := attrs[key]; exists {
+			delete(attrs, key)
+			truncated = true
+			encoded, err = json.Marshal(attrs)
+			if err != nil {
+				return truncated, err
+			}
+		}
+	}
+
+	if len(encoded) > maxBytes {
+		return true, ErrAttributesCeilingExceeded
+	}
+	return truncated, nil
+}
+
+// enforceListsCeiling ensures json.Marshal(lists) fits within maxBytes.
+// It progressively trims list lengths in deterministic order, failing closed
+// with ErrListsCeilingExceeded if still oversized.
+func enforceListsCeiling(lists map[string][]string, maxBytes int) (bool, error) {
+	encoded, err := json.Marshal(lists)
+	if err != nil {
+		return false, err
+	}
+	if len(encoded) <= maxBytes {
+		return false, nil
+	}
+
+	truncated := false
+	trimOrder := []string{
+		"labels",
+		"changed_fields",
+		"labels_added",
+		"labels_removed",
+		"mentions",
+	}
+	for _, key := range trimOrder {
+		for len(encoded) > maxBytes {
+			slice, exists := lists[key]
+			if !exists || len(slice) == 0 {
+				break
+			}
+			nextLen := len(slice) / 2
+			if nextLen == 0 {
+				delete(lists, key)
+			} else {
+				lists[key] = slice[:nextLen]
+			}
+			truncated = true
+			encoded, err = json.Marshal(lists)
+			if err != nil {
+				return truncated, err
+			}
+		}
+	}
+
+	if len(encoded) > maxBytes {
+		return true, ErrListsCeilingExceeded
+	}
+	return truncated, nil
 }
 
 func decodeJSONObject(raw []byte) (map[string]any, error) {
@@ -591,16 +782,28 @@ func parsePositiveInt64(v any) (int64, bool) {
 	}
 }
 
+func parseRetryCount(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 || n > maxRetryValue {
+		return "", false
+	}
+	return strconv.Itoa(n), true
+}
+
 func extractHostFromURL(rawURL string) string {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return ""
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return ""
 	}
-	return normalizeHostPort(u.Scheme, u.Host)
+	return normalizeHTTPSHost(u.Host)
 }
 
 func normalizeHost(siteOrHost string) string {
@@ -612,16 +815,15 @@ func normalizeHost(siteOrHost string) string {
 		return extractHostFromURL(s)
 	}
 	s = strings.TrimSuffix(s, "/")
-	return normalizeHostPort("https", s)
+	if s == "" || strings.ContainsAny(s, "/\\ \t\r\n") {
+		return ""
+	}
+	return normalizeHTTPSHost(s)
 }
 
-func normalizeHostPort(scheme, host string) string {
+func normalizeHTTPSHost(host string) string {
 	host = strings.ToLower(strings.TrimSpace(host))
-	if scheme == "https" && strings.HasSuffix(host, ":443") {
-		host = strings.TrimSuffix(host, ":443")
-	} else if scheme == "http" && strings.HasSuffix(host, ":80") {
-		host = strings.TrimSuffix(host, ":80")
-	}
+	host = strings.TrimSuffix(host, ":443")
 	return host
 }
 
@@ -634,22 +836,22 @@ func issueKeyPrefix(issueKey string) string {
 	return issueKey[:idx]
 }
 
-func parseUser(v any) *projectedUser {
+func parseBoundedUser(v any) (*projectedUser, bool) {
 	m, ok := v.(map[string]any)
 	if !ok || m == nil {
-		return nil
+		return nil, false
 	}
-	accountID := strings.TrimSpace(mapString(m, "accountId"))
-	displayName := strings.TrimSpace(mapString(m, "displayName"))
-	accountType := strings.TrimSpace(mapString(m, "accountType"))
+	accountID, t1 := truncateUTF8Bytes(strings.TrimSpace(mapString(m, "accountId")), maxIDBytes)
+	displayName, t2 := truncateUTF8Bytes(strings.TrimSpace(mapString(m, "displayName")), maxNameBytes)
+	accountType, t3 := truncateUTF8Bytes(strings.TrimSpace(mapString(m, "accountType")), maxIDBytes)
 	if accountID == "" && displayName == "" && accountType == "" {
-		return nil
+		return nil, t1 || t2 || t3
 	}
 	return &projectedUser{
 		AccountID:   accountID,
 		DisplayName: displayName,
 		AccountType: accountType,
-	}
+	}, t1 || t2 || t3
 }
 
 func firstNonEmptyUser(users ...*projectedUser) *projectedUser {
@@ -666,13 +868,14 @@ func firstNonEmptyUser(users ...*projectedUser) *projectedUser {
 	return nil
 }
 
-func extractStringSliceDedup(v any) []string {
+func extractBoundedStringSliceDedup(v any, maxItems, maxElemBytes int) ([]string, bool) {
 	arr, ok := v.([]any)
 	if !ok || len(arr) == 0 {
-		return nil
+		return nil, false
 	}
-	seen := make(map[string]struct{}, len(arr))
+	seen := make(map[string]struct{}, min(len(arr), maxItems))
 	var out []string
+	truncated := false
 	for _, elem := range arr {
 		s, ok := elem.(string)
 		if !ok {
@@ -682,13 +885,21 @@ func extractStringSliceDedup(v any) []string {
 		if s == "" {
 			continue
 		}
+		s, elemTrunc := truncateUTF8Bytes(s, maxElemBytes)
+		if elemTrunc {
+			truncated = true
+		}
 		if _, exists := seen[s]; exists {
+			continue
+		}
+		if len(out) >= maxItems {
+			truncated = true
 			continue
 		}
 		seen[s] = struct{}{}
 		out = append(out, s)
 	}
-	return out
+	return out, truncated
 }
 
 func diffSpaceSeparatedLabels(fromStr, toStr string) (added, removed []string) {

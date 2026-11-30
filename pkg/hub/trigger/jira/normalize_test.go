@@ -108,7 +108,7 @@ func TestCheckFreshnessAndEnvelopeBoundaries(t *testing.T) {
 	})
 }
 
-func TestNormalize_UnsupportedEventAndSiteMismatch(t *testing.T) {
+func TestNormalize_UnsupportedEventAndSiteChecks(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	ts := now.Add(-time.Minute).UnixMilli()
 
@@ -124,6 +124,43 @@ func TestNormalize_UnsupportedEventAndSiteMismatch(t *testing.T) {
 		assert.False(t, res.Event.Handled)
 		assert.Equal(t, IgnoreReasonUnsupportedEvent, res.IgnoredReason)
 		assert.Equal(t, "comment_deleted", res.WebhookEvent)
+	})
+
+	t.Run("empty ExpectedSiteHost fails closed and never produces Handled=true", func(t *testing.T) {
+		body := []byte(fmt.Sprintf(`{
+			"webhookEvent": "jira:issue_created",
+			"timestamp": %d,
+			"issue": {
+				"id": "10001",
+				"key": "ENG-1",
+				"self": "https://evil.atlassian.net/rest/api/3/issue/10001",
+				"fields": {"summary": "Spoofed"}
+			}
+		}`, ts))
+		res, err := Normalize(body, Options{Now: now})
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrMissingExpectedSiteHost))
+		assert.False(t, res.Handled)
+	})
+
+	t.Run("non-https issue.self is rejected as site_mismatch", func(t *testing.T) {
+		body := []byte(fmt.Sprintf(`{
+			"webhookEvent": "jira:issue_created",
+			"timestamp": %d,
+			"issue": {
+				"id": "10001",
+				"key": "ENG-1",
+				"self": "http://acme.atlassian.net/rest/api/3/issue/10001",
+				"fields": {"summary": "Insecure self"}
+			}
+		}`, ts))
+		res, err := Normalize(body, Options{
+			Now:              now,
+			ExpectedSiteHost: "acme.atlassian.net",
+		})
+		require.NoError(t, err)
+		assert.False(t, res.Handled)
+		assert.Equal(t, IgnoreReasonSiteMismatch, res.IgnoredReason)
 	})
 
 	t.Run("site mismatch returns Handled=false with IgnoreReasonSiteMismatch and no panic", func(t *testing.T) {
@@ -184,7 +221,7 @@ func TestNormalize_UnsupportedEventAndSiteMismatch(t *testing.T) {
 	})
 }
 
-func TestNormalize_TruncationBounds(t *testing.T) {
+func TestNormalize_TruncationAndHostileInputBounds(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	ts := now.Add(-time.Minute).UnixMilli()
 
@@ -213,39 +250,217 @@ func TestNormalize_TruncationBounds(t *testing.T) {
 		assert.True(t, utf8.ValidString(res.Event.Attributes["summary"]))
 	})
 
-	t.Run("payload shrunk to stay within 64 KiB with Truncated=true", func(t *testing.T) {
-		items := make([]map[string]any, 50)
-		for i := range items {
-			items[i] = map[string]any{
-				"field":      fmt.Sprintf("customfield_%d", i),
-				"fromString": strings.Repeat("a", 1500),
-				"toString":   strings.Repeat("b", 1500),
-			}
+	t.Run("hostile delivery ID is rejected with content-free ErrInvalidDeliveryID", func(t *testing.T) {
+		raw := []byte(fmt.Sprintf(`{
+			"webhookEvent": "jira:issue_created",
+			"timestamp": %d,
+			"issue": {"id": "10001", "key": "ENG-1", "self": "https://acme.atlassian.net/rest/api/3/issue/10001"}
+		}`, ts))
+		hugeDelivery := strings.Repeat("d", 50*1024)
+		_, err := Normalize(raw, Options{
+			Now:              now,
+			ExpectedSiteHost: "acme.atlassian.net",
+			DeliveryID:       hugeDelivery,
+		})
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrInvalidDeliveryID))
+		assert.NotContains(t, err.Error(), hugeDelivery[:32])
+	})
+
+	t.Run("hostile issue.id is rejected with content-free ErrInvalidIssueID", func(t *testing.T) {
+		for _, badID := range []string{
+			strings.Repeat("9", 100*1024),
+			"ENG-42",
+			"10001/../admin",
+		} {
+			raw, err := json.Marshal(map[string]any{
+				"webhookEvent": EventIssueCreated,
+				"timestamp":    ts,
+				"issue": map[string]any{
+					"id":   badID,
+					"key":  "ENG-1",
+					"self": "https://acme.atlassian.net/rest/api/3/issue/10001",
+				},
+			})
+			require.NoError(t, err)
+			_, err = Normalize(raw, Options{Now: now, ExpectedSiteHost: "acme.atlassian.net"})
+			require.Error(t, err, "badID=%q should fail", badID[:min(len(badID), 20)])
+			assert.True(t, errors.Is(err, ErrInvalidIssueID))
+		}
+	})
+
+	t.Run("hostile oversized labels, status, self path, accountId, and retry stay strictly within all bounds", func(t *testing.T) {
+		labels := make([]string, 2000)
+		for i := range labels {
+			labels[i] = fmt.Sprintf("lbl-%04d-%s", i, strings.Repeat("x", 200))
 		}
 		raw, err := json.Marshal(map[string]any{
-			"webhookEvent": EventIssueUpdated,
+			"webhookEvent": EventIssueCreated,
 			"timestamp":    ts,
+			"user": map[string]any{
+				"accountId":   strings.Repeat("u", 100*1024),
+				"displayName": strings.Repeat("n", 50*1024),
+				"accountType": strings.Repeat("t", 10*1024),
+			},
 			"issue": map[string]any{
-				"id":   "10002",
-				"key":  "ENG-2",
-				"self": "https://acme.atlassian.net/rest/api/3/issue/10002",
+				"id":   "10042",
+				"key":  "ENG-" + strings.Repeat("9", 10*1024),
+				"self": "https://acme.atlassian.net/rest/api/3/issue/" + strings.Repeat("p", 100*1024),
 				"fields": map[string]any{
-					"summary": "Huge changelog",
-					"project": map[string]any{"id": "10000", "key": "ENG"},
+					"summary": strings.Repeat("s", 10*1024),
+					"status":  map[string]any{"id": strings.Repeat("1", 5000), "name": strings.Repeat("S", 50*1024)},
+					"labels":  labels,
+					"project": map[string]any{"id": "10000", "key": "ENG", "name": strings.Repeat("P", 10*1024)},
 				},
 			},
-			"changelog": map[string]any{"items": items},
 		})
 		require.NoError(t, err)
 
-		res, err := Normalize(raw, Options{Now: now, ExpectedSiteHost: "acme.atlassian.net"})
+		res, err := Normalize(raw, Options{
+			Now:              now,
+			ExpectedSiteHost: "acme.atlassian.net",
+			CloudID:          "cloud-1",
+			DeliveryID:       "deliv-hostile-1",
+			Retry:            "not-a-number-or-huge",
+		})
 		require.NoError(t, err)
 		assert.True(t, res.Handled)
 		assert.True(t, res.Event.Truncated)
+
+		attrsJSON, err := json.Marshal(res.Event.Attributes)
+		require.NoError(t, err)
+		listsJSON, err := json.Marshal(res.Event.Lists)
+		require.NoError(t, err)
+
+		assert.LessOrEqual(t, len(attrsJSON), DefaultMaxAttributesBytes)
+		assert.LessOrEqual(t, len(listsJSON), DefaultMaxListsBytes)
+		assert.LessOrEqual(t, len(res.Event.Subject), MaxSubjectBytes)
+		assert.LessOrEqual(t, len(res.Event.DeliveryID), MaxDeliveryBytes)
 		assert.LessOrEqual(t, len(res.Event.Payload), DefaultMaxPayloadBytes)
 		assert.Equal(t, len(res.Event.Payload), res.Event.PayloadBytes)
 		assert.True(t, json.Valid(res.Event.Payload))
+		_, hasRetry := res.Event.Attributes["retry"]
+		assert.False(t, hasRetry, "invalid retry header must be omitted")
 	})
+
+	t.Run("payload ceiling fails closed when maxPayloadBytes cannot fit minimal envelope", func(t *testing.T) {
+		raw := []byte(fmt.Sprintf(`{
+			"webhookEvent": "jira:issue_created",
+			"timestamp": %d,
+			"issue": {"id": "10001", "key": "ENG-1", "self": "https://acme.atlassian.net/rest/api/3/issue/10001"}
+		}`, ts))
+		_, err := Normalize(raw, Options{
+			Now:              now,
+			ExpectedSiteHost: "acme.atlassian.net",
+			MaxPayloadBytes:  16,
+		})
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrPayloadCeilingExceeded))
+	})
+
+	t.Run("attributes and lists ceilings fail closed on impossibly small ceilings", func(t *testing.T) {
+		raw := []byte(fmt.Sprintf(`{
+			"webhookEvent": "jira:issue_created",
+			"timestamp": %d,
+			"issue": {
+				"id": "10001",
+				"key": "ENG-1",
+				"self": "https://acme.atlassian.net/rest/api/3/issue/10001",
+				"fields": {"labels": ["alpha"], "project": {"id": "10000", "key": "ENG"}}
+			}
+		}`, ts))
+		_, err := Normalize(raw, Options{
+			Now:                now,
+			ExpectedSiteHost:   "acme.atlassian.net",
+			MaxAttributesBytes: 10,
+		})
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrAttributesCeilingExceeded))
+
+		_, err = Normalize(raw, Options{
+			Now:              now,
+			ExpectedSiteHost: "acme.atlassian.net",
+			MaxListsBytes:    1,
+		})
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrListsCeilingExceeded))
+	})
+}
+
+func TestNormalize_ChangelogPrefersFieldID(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	ts := now.Add(-time.Minute).UnixMilli()
+
+	// Custom fields whose display names collide with "status" and "labels" must
+	// not be misread as system fields when fieldId distinguishes them.
+	raw := []byte(fmt.Sprintf(`{
+		"webhookEvent": "jira:issue_updated",
+		"timestamp": %d,
+		"user": {"accountId": "acct-1", "accountType": "atlassian"},
+		"issue": {
+			"id": "10001",
+			"key": "ENG-1",
+			"self": "https://acme.atlassian.net/rest/api/3/issue/10001",
+			"fields": {"project": {"id": "10000", "key": "ENG"}}
+		},
+		"changelog": {
+			"items": [
+				{"field": "status", "fieldId": "customfield_10050", "fromString": "FakeOld", "toString": "FakeNew"},
+				{"field": "labels", "fieldId": "customfield_10051", "fromString": "fake1", "toString": "fake2"},
+				{"field": "Status Display", "fieldId": "status", "fromString": "To Do", "toString": "Done"}
+			]
+		}
+	}`, ts))
+
+	res, err := Normalize(raw, Options{Now: now, ExpectedSiteHost: "acme.atlassian.net"})
+	require.NoError(t, err)
+	assert.True(t, res.Handled)
+	assert.Equal(t, "To Do", res.Event.Attributes["status_from"])
+	assert.Equal(t, "Done", res.Event.Attributes["status_to"])
+	assert.Empty(t, res.Event.Lists["labels_added"])
+	assert.Empty(t, res.Event.Lists["labels_removed"])
+	assert.Equal(t, []string{"customfield_10050", "customfield_10051", "status"}, res.Event.Lists["changed_fields"])
+}
+
+func TestNormalize_ASASelfActorEndToEnd(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	ts := now.Add(-time.Minute).UnixMilli()
+
+	asaID := "712020:asa-scion-pool-1"
+	asaSet := map[string]struct{}{asaID: {}}
+	actorCheck := NewActorIdentity(asaID)
+
+	rawASA := []byte(fmt.Sprintf(`{
+		"webhookEvent": "comment_created",
+		"timestamp": %d,
+		"comment": {
+			"id": "20099",
+			"author": {
+				"accountId": %q,
+				"displayName": "Scion Pool ASA",
+				"accountType": "app"
+			},
+			"body": "Automated status update from agent."
+		},
+		"issue": {
+			"id": "10042",
+			"key": "ENG-42",
+			"self": "https://acme.atlassian.net/rest/api/3/issue/10042",
+			"fields": {"project": {"id": "10000", "key": "ENG"}}
+		}
+	}`, ts, asaID))
+
+	res, err := Normalize(rawASA, Options{
+		Now:              now,
+		ExpectedSiteHost: "acme.atlassian.net",
+		CloudID:          "cloud-1",
+	})
+	require.NoError(t, err)
+	require.True(t, res.Handled)
+	assert.Equal(t, asaID, res.Actor.ID)
+	assert.Equal(t, "app", res.Actor.Type)
+	assert.True(t, res.IsSelfActor(asaSet))
+	assert.True(t, actorCheck.IsSelf(context.Background(), res.Event.Sender))
 }
 
 func TestActorIdentityAndSelfActor(t *testing.T) {
@@ -265,22 +480,27 @@ func TestActorIdentityAndSelfActor(t *testing.T) {
 	assert.False(t, staticID.IsSelf(context.Background(), source.Principal{ID: "human-1", Type: "atlassian"}))
 
 	dynamicID := &ActorIdentity{
-		Resolve: func(context.Context) map[string]struct{} {
-			return map[string]struct{}{"712020:dynamic-asa": {}}
+		Resolve: func(context.Context) (map[string]struct{}, error) {
+			return map[string]struct{}{"712020:dynamic-asa": {}}, nil
 		},
 	}
 	assert.True(t, dynamicID.IsSelf(context.Background(), source.Principal{ID: "712020:dynamic-asa"}))
 	assert.False(t, dynamicID.IsSelf(context.Background(), source.Principal{ID: "712020:asa-1"}))
 
+	failingID := &ActorIdentity{
+		Resolve: func(context.Context) (map[string]struct{}, error) {
+			return nil, errors.New("store unavailable")
+		},
+	}
+	assert.True(t, failingID.IsSelf(context.Background(), source.Principal{ID: "human-1"}), "Resolve error must fail closed (treat as self/drop)")
+
 	var nilActor *ActorIdentity
 	assert.False(t, nilActor.IsSelf(context.Background(), source.Principal{ID: "712020:asa-1"}))
-
-	res := Result{Actor: source.Principal{ID: "712020:asa-1"}}
-	assert.True(t, res.IsSelfActor(asaSet))
 }
 
 func TestEventNormalizerAdapter(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	ts := now.Add(-time.Second).UnixMilli()
 	body := []byte(fmt.Sprintf(`{
 		"webhookEvent": "jira:issue_created",
 		"timestamp": %d,
@@ -294,7 +514,7 @@ func TestEventNormalizerAdapter(t *testing.T) {
 				"project": {"id": "10000", "key": "ENG"}
 			}
 		}
-	}`, now.Add(-time.Second).UnixMilli()))
+	}`, ts))
 
 	n := &EventNormalizer{
 		Options: Options{
@@ -319,6 +539,29 @@ func TestEventNormalizerAdapter(t *testing.T) {
 	assert.Equal(t, "jira:deliv-abc", ev.DedupKey)
 	assert.Equal(t, "1", ev.Attributes["retry"])
 	assert.Equal(t, "cloud-123", ev.SourceID)
+
+	// Site mismatch surfaces ErrSiteMismatch wrapping source.ErrSkip{Reason: "site_mismatch"}.
+	mismatchBody := []byte(fmt.Sprintf(`{
+		"webhookEvent": "jira:issue_created",
+		"timestamp": %d,
+		"issue": {"id": "10001", "key": "ENG-10", "self": "https://other.atlassian.net/rest/api/3/issue/10001"}
+	}`, ts))
+	ev, err = n.Normalize(context.Background(), d, mismatchBody, source.Target{})
+	require.Error(t, err)
+	assert.False(t, ev.Handled)
+	assert.True(t, errors.Is(err, ErrSiteMismatch))
+	var skipErr source.ErrSkip
+	require.True(t, errors.As(err, &skipErr))
+	assert.Equal(t, IgnoreReasonSiteMismatch, skipErr.Reason)
+
+	// Unsupported event surfaces ErrUnsupportedEvent wrapping source.ErrSkip{Reason: "unsupported_event"}.
+	unsupportedBody := []byte(fmt.Sprintf(`{"webhookEvent": "worklog_created", "timestamp": %d}`, ts))
+	ev, err = n.Normalize(context.Background(), d, unsupportedBody, source.Target{})
+	require.Error(t, err)
+	assert.False(t, ev.Handled)
+	assert.True(t, errors.Is(err, ErrUnsupportedEvent))
+	require.True(t, errors.As(err, &skipErr))
+	assert.Equal(t, IgnoreReasonUnsupportedEvent, skipErr.Reason)
 
 	_, err = n.Normalize(context.Background(), d, "wrong-type", source.Target{})
 	assert.True(t, errors.Is(err, ErrUnsupportedPayload))

@@ -15,6 +15,7 @@
 package jira
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -26,6 +27,11 @@ const (
 	MaxADFNodes = 10000
 )
 
+// plainMentionRe matches Jira Cloud wiki-markup accountId mention tokens of the
+// form "[~accountid:<id>]" where <id> is 1..128 non-whitespace, non-']' bytes.
+// Legacy username mentions such as "[~alice]" do not match.
+var plainMentionRe = regexp.MustCompile(`\[~accountid:([^\]\s]{1,128})\]`)
+
 type adfFrame struct {
 	node      map[string]any
 	depth     int
@@ -34,12 +40,17 @@ type adfFrame struct {
 }
 
 // ExtractADF renders an Atlassian Document Format (ADF) JSON object or a
-// plain-string (Jira REST v2) body into bounded plain text and extracts
-// deduplicated mention accountIds in deterministic document order.
+// plain-string (Jira wiki-markup) body into bounded plain text and extracts
+// deduplicated mention accountIds in deterministic document order (capped at
+// maxListItems).
 //
-// Traversal is iterative and bounded by MaxADFDepth and MaxADFNodes. Unknown
-// node types are tolerated: if an unknown node carries a "content" array its
-// children are still walked; otherwise it is ignored.
+// For plain-string bodies, mentions are extracted from "[~accountid:<id>]"
+// tokens (id length 1..128 with no whitespace or ']'). Legacy "[~username]"
+// tokens are ignored.
+//
+// ADF traversal is iterative and bounded by MaxADFDepth and MaxADFNodes.
+// Unknown node types are tolerated: if an unknown node carries a "content"
+// array its children are still walked; otherwise it is ignored.
 func ExtractADF(body any, maxTextBytes int) (text string, mentions []string, truncated bool) {
 	if maxTextBytes <= 0 {
 		maxTextBytes = DefaultMaxTextBytes
@@ -48,11 +59,12 @@ func ExtractADF(body any, maxTextBytes int) (text string, mentions []string, tru
 		return "", nil, false
 	}
 
-	// Plain-string (v2-style) body.
+	// Plain-string (wiki-markup) body.
 	if s, ok := body.(string); ok {
 		cleaned := strings.TrimSpace(normalizeNewlines(s))
-		out, trunc := truncateUTF8Bytes(cleaned, maxTextBytes)
-		return out, nil, trunc
+		mentions, mentionTrunc := extractPlainMentions(cleaned)
+		out, textTrunc := truncateUTF8Bytes(cleaned, maxTextBytes)
+		return out, mentions, mentionTrunc || textTrunc
 	}
 
 	root, ok := body.(map[string]any)
@@ -147,9 +159,18 @@ func ExtractADF(body any, maxTextBytes int) (text string, mentions []string, tru
 		case "mention":
 			id := strings.TrimSpace(mapString(attrs, "id"))
 			if id != "" {
-				if _, exists := seenMention[id]; !exists {
-					seenMention[id] = struct{}{}
-					mentions = append(mentions, id)
+				if cappedID, idTrunc := truncateUTF8Bytes(id, maxListElementBytes); cappedID != "" {
+					if idTrunc {
+						truncated = true
+					}
+					if _, exists := seenMention[cappedID]; !exists {
+						if len(mentions) < maxListItems {
+							seenMention[cappedID] = struct{}{}
+							mentions = append(mentions, cappedID)
+						} else {
+							truncated = true
+						}
+					}
 				}
 			}
 			label := mapString(attrs, "text")
@@ -213,6 +234,30 @@ func ExtractADF(body any, maxTextBytes int) (text string, mentions []string, tru
 		truncated = true
 	}
 	return out, mentions, truncated
+}
+
+func extractPlainMentions(s string) (mentions []string, truncated bool) {
+	if !strings.Contains(s, "[~accountid:") {
+		return nil, false
+	}
+	matches := plainMentionRe.FindAllStringSubmatch(s, -1)
+	if len(matches) == 0 {
+		return nil, false
+	}
+	seen := make(map[string]struct{}, len(matches))
+	for _, m := range matches {
+		id := m[1]
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		if len(mentions) >= maxListItems {
+			truncated = true
+			break
+		}
+		seen[id] = struct{}{}
+		mentions = append(mentions, id)
+	}
+	return mentions, truncated
 }
 
 func isBlockNode(nodeType string) bool {

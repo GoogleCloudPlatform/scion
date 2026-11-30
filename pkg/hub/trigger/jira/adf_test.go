@@ -31,11 +31,29 @@ func TestExtractADF(t *testing.T) {
 		assert.False(t, trunc)
 	})
 
-	t.Run("plain string v2 body", func(t *testing.T) {
+	t.Run("plain string v2 body without mentions", func(t *testing.T) {
 		text, mentions, trunc := ExtractADF("Hello\r\nworld\rfrom v2", DefaultMaxTextBytes)
 		assert.Equal(t, "Hello\nworld\nfrom v2", text)
 		assert.Empty(t, mentions)
 		assert.False(t, trunc)
+	})
+
+	t.Run("plain string body extracts deduplicated accountid mentions and ignores legacy usernames", func(t *testing.T) {
+		body := "Hi [~accountid:712020:asa-1] and [~accountid:5b10ac8d], cc [~accountid:712020:asa-1] again!"
+		text, mentions, trunc := ExtractADF(body, DefaultMaxTextBytes)
+		assert.Equal(t, body, text)
+		assert.Equal(t, []string{"712020:asa-1", "5b10ac8d"}, mentions)
+		assert.False(t, trunc)
+
+		// Legacy [~username] syntax yields no mentions.
+		_, legacyMentions, legacyTrunc := ExtractADF("Hello [~alice] and [~bob.smith]", DefaultMaxTextBytes)
+		assert.Empty(t, legacyMentions)
+		assert.False(t, legacyTrunc)
+
+		// Overlong (>128 bytes) or whitespace-containing accountid tokens are ignored.
+		badToken := "[~accountid:" + strings.Repeat("x", 129) + "] [~accountid:has space]"
+		_, badMentions, _ := ExtractADF(badToken, DefaultMaxTextBytes)
+		assert.Empty(t, badMentions)
 	})
 
 	t.Run("rich ADF with mentions, dedup, hardBreak, emoji, inlineCard, unknown nodes", func(t *testing.T) {

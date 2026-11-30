@@ -210,6 +210,24 @@ func TestVerifyRequestAndWireVerifier(t *testing.T) {
 		assert.True(t, errors.Is(err, ErrMissingWebhookIdentifier))
 	})
 
+	t.Run("oversized or non-printable X-Atlassian-Webhook-Identifier returns ErrInvalidDeliveryID", func(t *testing.T) {
+		rTooLong := newReq(signBody(body, secret), strings.Repeat("a", MaxDeliveryBytes+1), "")
+		_, err := VerifyRequest(rTooLong, body, SecretSet{Current: secret}, now)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrInvalidDeliveryID))
+		assert.True(t, errors.Is(err, source.ErrInvalidDeliveryID))
+
+		rWithSpace := newReq(signBody(body, secret), "id with space", "")
+		_, err = VerifyRequest(rWithSpace, body, SecretSet{Current: secret}, now)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrInvalidDeliveryID))
+
+		rExact := newReq(signBody(body, secret), strings.Repeat("a", MaxDeliveryBytes), "")
+		d, err := VerifyRequest(rExact, body, SecretSet{Current: secret}, now)
+		require.NoError(t, err)
+		assert.Len(t, d.ID, MaxDeliveryBytes)
+	})
+
 	t.Run("nil request returns ErrInvalidWebhookHeaders", func(t *testing.T) {
 		_, err := VerifyRequest(nil, body, SecretSet{Current: secret}, now)
 		require.Error(t, err)

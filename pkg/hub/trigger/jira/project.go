@@ -88,10 +88,10 @@ type projectedChangelogItem struct {
 	ToString   string `json:"toString,omitempty"`
 }
 
-// marshalBoundedPayload encodes p into JSON guaranteed to fit within maxBytes
-// (when maxBytes is large enough for the minimal envelope), progressively
-// shrinking prose, changelog items, labels, and summary while tracking
-// truncation.
+// marshalBoundedPayload encodes p into JSON guaranteed to fit within maxBytes,
+// progressively shrinking prose, changelog items, labels, summary, and optional
+// fields while tracking truncation. If the minimal encoded payload still
+// exceeds maxBytes, it fails closed with ErrPayloadCeilingExceeded.
 func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated bool) ([]byte, bool, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxPayloadBytes
@@ -175,7 +175,7 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 		}
 	}
 
-	// Tier 5: drop optional nested objects if maxBytes is very small.
+	// Tier 5: drop optional nested objects and issue.self if maxBytes is very small.
 	if len(encoded) > maxBytes && p.Comment != nil {
 		p.Comment = nil
 		truncated = true
@@ -192,6 +192,17 @@ func marshalBoundedPayload(p *projectedPayload, maxBytes int, alreadyTruncated b
 			return nil, truncated, err
 		}
 	}
+	if len(encoded) > maxBytes && p.Issue != nil && p.Issue.Self != "" {
+		p.Issue.Self = ""
+		truncated = true
+		encoded, err = json.Marshal(p)
+		if err != nil {
+			return nil, truncated, err
+		}
+	}
 
+	if len(encoded) > maxBytes {
+		return nil, true, ErrPayloadCeilingExceeded
+	}
 	return encoded, truncated, nil
 }
