@@ -823,20 +823,10 @@ func main() {
 		t.Fatalf("expected UsageRecordCount=1, got %d", sum.Runs[0].UsageRecordCount)
 	}
 
-	// On Linux, confirm the setsid-detached grandchild was killed and reaped.
-	if runtime.GOOS == "linux" {
-		if rawPID, pErr := os.ReadFile(pidFile); pErr == nil {
-			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); convErr == nil && pid > 0 {
-				if _, statErr := os.Stat(fmt.Sprintf("/proc/%d", pid)); !os.IsNotExist(statErr) {
-					t.Fatalf("setsid-detached escapee pid %d survived Run (subreaper failed to kill/reap)", pid)
-				}
-			}
-		}
-	}
-
-	// Inspect EVERY published object under hubID/ (excluding raw/) — both gzip
-	// and JSON (run_inventory, completion marker) — to prove nothing INJECTED
-	// was published.
+	// Even in InProcess mode (where killAndReapAllDescendants intentionally does
+	// not run; single-run worker reaping is tested in snapshot_security_linux_test.go),
+	// unlinked output FDs and parent-memory SHA-256 verification ensure nothing
+	// INJECTED can reach any published L1 object.
 	l1Prefix := hubID + "/"
 	listed, err := loc.List(context.Background(), storage.ListOptions{Prefix: l1Prefix})
 	if err != nil {
