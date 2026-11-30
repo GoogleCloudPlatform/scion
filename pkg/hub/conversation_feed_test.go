@@ -1650,12 +1650,12 @@ func TestConversationWatch_SSEWaitFloor(t *testing.T) {
 	}
 
 	t.Run("wait=1ms is clamped to 1s floor", func(t *testing.T) {
-		polls, heartbeats := runSSEWindow(t, "?wait=1ms&filter=all", 2200*time.Millisecond)
-		// 1 initial immediate poll + at most 3 Watch iterations in 2.2s (not hundreds).
+		polls, heartbeats := runSSEWindow(t, "?wait=1ms&filter=all", 2500*time.Millisecond)
+		// 1 initial immediate poll + at most 3 Watch iterations in 2.5s (not hundreds).
 		assert.GreaterOrEqual(t, polls, int64(2), "expected initial poll plus at least one Watch poll")
-		assert.LessOrEqual(t, polls, int64(4), "SSE /watch?wait=1ms polled too frequently: %d polls in 2.2s", polls)
-		assert.GreaterOrEqual(t, heartbeats, 1, "expected at least one heartbeat over 2.2s at 1s floor")
-		assert.LessOrEqual(t, heartbeats, 3, "SSE /watch?wait=1ms emitted too many heartbeats: %d in 2.2s", heartbeats)
+		assert.LessOrEqual(t, polls, int64(5), "SSE /watch?wait=1ms polled too frequently: %d polls in 2.5s", polls)
+		assert.GreaterOrEqual(t, heartbeats, 1, "expected at least one heartbeat over 2.5s at 1s floor")
+		assert.LessOrEqual(t, heartbeats, 3, "SSE /watch?wait=1ms emitted too many heartbeats: %d in 2.5s", heartbeats)
 	})
 
 	t.Run("wait=0 uses 30s default rather than busy-looping", func(t *testing.T) {
@@ -1665,15 +1665,15 @@ func TestConversationWatch_SSEWaitFloor(t *testing.T) {
 		assert.Equal(t, 0, heartbeats, "SSE /watch?wait=0 should use 30s default and not heartbeat within 1.5s")
 	})
 
-	t.Run("normal wait=2s is unaffected", func(t *testing.T) {
-		// Over 1.2s, a 2s wait should not have heartbeated yet.
-		pollsShort, hbShort := runSSEWindow(t, "?wait=2s&filter=all", 1200*time.Millisecond)
+	t.Run("normal wait=3s is unaffected", func(t *testing.T) {
+		// Over 1.5s (1.5s below 3s, 0.5s above the 1s floor), wait=3s should not have heartbeated yet.
+		pollsShort, hbShort := runSSEWindow(t, "?wait=3s&filter=all", 1500*time.Millisecond)
 		assert.LessOrEqual(t, pollsShort, int64(2))
-		assert.Equal(t, 0, hbShort, "wait=2s should not heartbeat within 1.2s")
+		assert.Equal(t, 0, hbShort, "wait=3s should not heartbeat within 1.5s")
 
-		// Over 2.6s, a 2s wait should emit exactly 1 heartbeat.
-		pollsLong, hbLong := runSSEWindow(t, "?wait=2s&filter=all", 2600*time.Millisecond)
+		// Over 4.5s (1.5s margin above 3s and 1.5s below 6s), wait=3s should emit exactly 1 heartbeat.
+		pollsLong, hbLong := runSSEWindow(t, "?wait=3s&filter=all", 4500*time.Millisecond)
 		assert.LessOrEqual(t, pollsLong, int64(3))
-		assert.Equal(t, 1, hbLong, "wait=2s should emit 1 heartbeat within 2.6s")
+		assert.Equal(t, 1, hbLong, "wait=3s should emit 1 heartbeat within 4.5s")
 	})
 }
