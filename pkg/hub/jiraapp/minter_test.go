@@ -185,3 +185,135 @@ func TestMinter_AuthFailureDebounceAndInvalidScopeIsolation(t *testing.T) {
 	assert.True(t, IsInvalidScope(err))
 	assert.Equal(t, 2, rec.callCount(), "invalid_scope must not trigger auth_failed status write")
 }
+
+func TestMinter_InvalidateMidFlightDoesNotRepopulateCache(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var calls atomic.Int32
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(firstEntered)
+			<-releaseFirst
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "tok-" + string(rune('0'+n)),
+			"expires_in":   3600,
+			"scope":        ReadScopes,
+		})
+	}))
+	defer ts.Close()
+
+	client := NewClient(ClientConfig{
+		Endpoints:  Endpoints{AuthURL: ts.URL},
+		HTTPClient: ts.Client(),
+		Now:        func() time.Time { return fixedNow },
+	})
+	minter := NewMinter(MinterConfig{
+		Client: client,
+		Credentials: func(_ context.Context, _ string) (string, string, error) {
+			return "cid", "csec", nil
+		},
+		Now: func() time.Time { return fixedNow },
+	})
+
+	type mintResult struct {
+		tok MintedToken
+		err error
+	}
+	firstDone := make(chan mintResult, 1)
+	go func() {
+		tok, err := minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+		firstDone <- mintResult{tok: tok, err: err}
+	}()
+
+	<-firstEntered
+	// Invalidate while the first mint is in flight.
+	minter.Invalidate("asa-1")
+	close(releaseFirst)
+
+	res1 := <-firstDone
+	require.NoError(t, res1.err)
+	assert.Equal(t, "tok-1", res1.tok.AccessToken)
+
+	// Next MintForASA must re-mint rather than returning the stale pre-invalidation token.
+	tok2, err := minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+	require.NoError(t, err)
+	assert.Equal(t, "tok-2", tok2.AccessToken)
+	assert.Equal(t, int32(2), calls.Load())
+}
+
+func TestMinter_FirstCallerCancelDoesNotFailWaiter(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+
+	reqEntered := make(chan struct{})
+	releaseReq := make(chan struct{})
+	var calls atomic.Int32
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(reqEntered)
+			<-releaseReq
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "shared-tok",
+			"expires_in":   3600,
+			"scope":        ReadScopes,
+		})
+	}))
+	defer ts.Close()
+
+	client := NewClient(ClientConfig{
+		Endpoints:  Endpoints{AuthURL: ts.URL},
+		HTTPClient: ts.Client(),
+		Now:        func() time.Time { return fixedNow },
+	})
+	minter := NewMinter(MinterConfig{
+		Client: client,
+		Credentials: func(_ context.Context, _ string) (string, string, error) {
+			return "cid", "csec", nil
+		},
+		Now: func() time.Time { return fixedNow },
+	})
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+
+	err1Ch := make(chan error, 1)
+	go func() {
+		_, err := minter.MintForASA(ctx1, "asa-1", AccessLevelRead)
+		err1Ch <- err
+	}()
+
+	<-reqEntered
+
+	type mintResult struct {
+		tok MintedToken
+		err error
+	}
+	res2Ch := make(chan mintResult, 1)
+	go func() {
+		tok, err := minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+		res2Ch <- mintResult{tok: tok, err: err}
+	}()
+
+	// Give the second caller a moment to join the in-flight singleflight group,
+	// then cancel the first caller before releasing the upstream response.
+	time.Sleep(25 * time.Millisecond)
+	cancel1()
+
+	err1 := <-err1Ch
+	assert.ErrorIs(t, err1, context.Canceled)
+
+	close(releaseReq)
+	res2 := <-res2Ch
+	require.NoError(t, res2.err)
+	assert.Equal(t, "shared-tok", res2.tok.AccessToken)
+	assert.Equal(t, int32(1), calls.Load(), "both callers should share the single in-flight mint")
+}

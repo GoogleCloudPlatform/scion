@@ -34,6 +34,11 @@ const (
 	// defaultAuthFailureDebounceWindow ensures the minter writes auth_failed
 	// status at most once per minute per ASA (§3.3 writers table).
 	defaultAuthFailureDebounceWindow = 1 * time.Minute
+
+	// defaultFlightTimeout bounds a singleflight mint detached from the first
+	// caller's cancellation so one canceled caller cannot abort other waiters
+	// while still guaranteeing an upper bound on upstream calls.
+	defaultFlightTimeout = 25 * time.Second
 )
 
 // CredentialLookup loads an ASA's OAuth client_id and hub-internal
@@ -52,6 +57,7 @@ type MinterConfig struct {
 	StatusRecorder           StatusRecorder
 	CacheRefreshSkew         time.Duration
 	AuthFailureDebounceAfter time.Duration
+	FlightTimeout            time.Duration
 	Now                      func() time.Time
 }
 
@@ -64,17 +70,19 @@ type tokenCacheKey struct {
 // (service_account_id, access_level) with singleflight deduplication and a
 // per-ASA debounced auth_failed status recorder (§3.3, §3.6.2).
 type Minter struct {
-	client       *Client
-	credentials  CredentialLookup
-	statusStore  StatusRecorder
-	refreshSkew  time.Duration
-	debounceWait time.Duration
-	nowFn        func() time.Time
+	client        *Client
+	credentials   CredentialLookup
+	statusStore   StatusRecorder
+	refreshSkew   time.Duration
+	debounceWait  time.Duration
+	flightTimeout time.Duration
+	nowFn         func() time.Time
 
 	sf singleflight.Group
 
 	mu                sync.Mutex
 	cache             map[tokenCacheKey]MintedToken
+	gen               map[string]uint64
 	lastAuthFailWrite map[string]time.Time
 }
 
@@ -88,6 +96,10 @@ func NewMinter(cfg MinterConfig) *Minter {
 	if debounce <= 0 {
 		debounce = defaultAuthFailureDebounceWindow
 	}
+	flightTimeout := cfg.FlightTimeout
+	if flightTimeout <= 0 {
+		flightTimeout = defaultFlightTimeout
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -98,8 +110,10 @@ func NewMinter(cfg MinterConfig) *Minter {
 		statusStore:       cfg.StatusRecorder,
 		refreshSkew:       skew,
 		debounceWait:      debounce,
+		flightTimeout:     flightTimeout,
 		nowFn:             nowFn,
 		cache:             make(map[tokenCacheKey]MintedToken),
+		gen:               make(map[string]uint64),
 		lastAuthFailWrite: make(map[string]time.Time),
 	}
 }
@@ -134,29 +148,39 @@ func (m *Minter) MintForASA(ctx context.Context, asaID, accessLevel string) (Min
 		return tok, nil
 	}
 
-	sfKey := asaID + "|" + accessLevel
-	val, err, _ := m.sf.Do(sfKey, func() (any, error) {
+	startGen := m.generation(asaID)
+	sfKey := fmt.Sprintf("%s|%s|%d", asaID, accessLevel, startGen)
+	ch := m.sf.DoChan(sfKey, func() (any, error) {
 		if tok, ok := m.getCached(key); ok {
 			return tok, nil
 		}
-		clientID, clientSecret, credErr := m.credentials(ctx, asaID)
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.flightTimeout)
+		defer cancel()
+
+		clientID, clientSecret, credErr := m.credentials(flightCtx, asaID)
 		if credErr != nil {
 			return MintedToken{}, fmt.Errorf("load jira service account credentials: %w", credErr)
 		}
-		tok, mintErr := m.client.MintToken(ctx, clientID, clientSecret, accessLevel)
+		tok, mintErr := m.client.MintToken(flightCtx, clientID, clientSecret, accessLevel)
 		if mintErr != nil {
 			if IsAuthFailure(mintErr) {
-				_, _ = m.RecordAuthFailure(ctx, asaID, ErrorCodeOf(mintErr))
+				_, _ = m.RecordAuthFailure(flightCtx, asaID, ErrorCodeOf(mintErr))
 			}
 			return MintedToken{}, mintErr
 		}
-		m.putCached(key, tok)
+		m.putCachedIfGeneration(key, startGen, tok)
 		return tok, nil
 	})
-	if err != nil {
-		return MintedToken{}, err
+
+	select {
+	case <-ctx.Done():
+		return MintedToken{}, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return MintedToken{}, res.Err
+		}
+		return res.Val.(MintedToken), nil
 	}
-	return val.(MintedToken), nil
 }
 
 // RecordAuthFailure writes State=auth_failed to the ASA's status using the
@@ -218,12 +242,19 @@ func (m *Minter) Invalidate(asaID string) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.gen[asaID]++
 	for k := range m.cache {
 		if k.asaID == asaID {
 			delete(m.cache, k)
 		}
 	}
 	delete(m.lastAuthFailWrite, asaID)
+}
+
+func (m *Minter) generation(asaID string) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.gen[asaID]
 }
 
 func (m *Minter) getCached(key tokenCacheKey) (MintedToken, bool) {
@@ -241,8 +272,11 @@ func (m *Minter) getCached(key tokenCacheKey) (MintedToken, bool) {
 	return tok, true
 }
 
-func (m *Minter) putCached(key tokenCacheKey, tok MintedToken) {
+func (m *Minter) putCachedIfGeneration(key tokenCacheKey, expectedGen uint64, tok MintedToken) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.gen[key.asaID] != expectedGen {
+		return
+	}
 	m.cache[key] = tok
 }

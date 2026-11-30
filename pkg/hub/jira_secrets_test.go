@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -70,6 +72,9 @@ func TestJiraReservedSecretGuard_GenericAPIsReject(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
 	srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher))
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.AgentSecrets: true,
+	})
 
 	project := &store.Project{
 		ID:      tid("proj_jira_guard"),
@@ -225,4 +230,160 @@ func TestJiraASASecrets_Lifecycle(t *testing.T) {
 	assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret))
 	assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey))
 	assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey))
+}
+
+func TestJiraReservedSecretGuard_AllEntryPoints(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher))
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.AgentSecrets: true,
+	})
+
+	project := &store.Project{
+		ID:      tid("proj_jira_guard_all"),
+		Name:    "Jira Guard All Project",
+		Slug:    "jira-guard-all-project",
+		OwnerID: DevUserID,
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	require.NoError(t, s.CreateProject(ctx, project))
+
+	agent := &store.Agent{
+		ID:           tid("agent_jira_guard_all"),
+		Slug:         "jira-guard-agent",
+		Name:         "Jira Guard Agent",
+		ProjectID:    project.ID,
+		OwnerID:      DevUserID,
+		Phase:        string(state.PhaseRunning),
+		StateVersion: 1,
+		Created:      time.Now(),
+		Updated:      time.Now(),
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+	agentToken := srv.generateRecordedAgentToken(
+		t,
+		agent.ID,
+		project.ID,
+		[]AgentTokenScope{ScopeProjectSecretRead},
+		[]string{DevUserID},
+	)
+
+	assertValidationReserved := func(t *testing.T, code int, body []byte) {
+		t.Helper()
+		require.Equal(t, http.StatusBadRequest, code, string(body))
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(body, &errResp), string(body))
+		assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
+		assert.Contains(t, errResp.Error.Message, "jira.")
+	}
+
+	reservedKeys := []string{
+		JiraASASecretKey("asa-1", JiraASASecretFieldClientSecret),
+		"JIRA.ASA.asa-1.client_secret",
+		"jira-asa-asa-1-client_secret",
+	}
+
+	for _, key := range reservedKeys {
+		escaped := url.PathEscape(key)
+
+		t.Run("scoped_secret_put/"+key, func(t *testing.T) {
+			rec := doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/secrets/"+escaped, map[string]any{
+				"value":    "planted",
+				"encoding": "raw",
+				"type":     "environment",
+			})
+			assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+		})
+
+		t.Run("scoped_env_put_plain/"+key, func(t *testing.T) {
+			rec := doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/env/"+escaped, map[string]any{
+				"value":  "planted",
+				"secret": false,
+			})
+			assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+		})
+
+		t.Run("scoped_env_put_secret/"+key, func(t *testing.T) {
+			rec := doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+project.ID+"/env/"+escaped, map[string]any{
+				"value":  "planted",
+				"secret": true,
+			})
+			assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+		})
+
+		t.Run("secret_patch/"+key, func(t *testing.T) {
+			rec := doRequest(t, srv, http.MethodPatch, "/api/v1/secrets/"+escaped+"?scope=project&scopeId="+project.ID, map[string]any{
+				"description": "updated",
+			})
+			assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+		})
+
+		t.Run("agent_secret_put_project/"+key, func(t *testing.T) {
+			rec := doRequestWithAgentToken(t, srv, http.MethodPut, "/api/v1/agents/"+agent.ID+"/secrets/"+escaped, map[string]any{
+				"value":    "planted",
+				"encoding": "raw",
+				"type":     "environment",
+				"scope":    store.ScopeProject,
+			}, agentToken)
+			assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+		})
+
+		t.Run("pending_secret_write/"+key, func(t *testing.T) {
+			rec := doRequestWithAgentToken(t, srv, http.MethodPut, "/api/v1/agents/"+agent.ID+"/secrets/"+escaped, map[string]any{
+				"value":    "planted",
+				"encoding": "raw",
+				"type":     "environment",
+				"scope":    store.ScopeUser,
+			}, agentToken)
+			assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+		})
+
+		t.Run("agent_create_secrets/"+key, func(t *testing.T) {
+			_, valErr := srv.validateCreateAgentSecrets([]AgentSecretInput{
+				{Key: key, Value: "planted"},
+			})
+			require.NotNil(t, valErr)
+			assert.Equal(t, http.StatusBadRequest, valErr.status)
+			assert.Equal(t, ErrCodeValidationError, valErr.code)
+			assert.Contains(t, valErr.message, "jira.")
+		})
+
+		t.Run("agent_secret_request_send/"+key, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			ok := srv.validateAgentSecretWriteConstraints(rec, ctx, agent.ID, key, store.SecretTypeEnvironment, key)
+			assert.False(t, ok)
+			assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+		})
+
+		t.Run("system_one_infra_key/"+key, func(t *testing.T) {
+			assert.True(t, isHubInfrastructureSecretKey(key))
+		})
+	}
+
+	// Pending-secret approve refuses a pre-existing pending row under jira.*.
+	t.Run("pending_secret_approve", func(t *testing.T) {
+		key := "jira.pending.approval.key"
+		res, err := s.CreateOrReplacePendingSecret(ctx, &store.PendingSecret{
+			ID:          tid("ps_jira_approve"),
+			Key:         key,
+			SecretType:  store.SecretTypeEnvironment,
+			Scope:       store.ScopeUser,
+			ScopeID:     DevUserID,
+			ValueRef:    "ref-1",
+			ValueLen:    7,
+			AgentID:     agent.ID,
+			AgentSlug:   agent.Slug,
+			ProjectID:   project.ID,
+			ProjectName: project.Name,
+		}, time.Now())
+		require.NoError(t, err)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/pending-secrets/"+res.Secret.ID+"/approve", map[string]any{})
+		assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+
+		_, getErr := s.GetSecret(ctx, key, store.ScopeUser, DevUserID)
+		assert.ErrorIs(t, getErr, store.ErrNotFound)
+	})
 }
