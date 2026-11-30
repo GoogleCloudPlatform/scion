@@ -1,0 +1,34 @@
+{
+  "timestamp": 1780315200000,
+  "webhookEvent": "comment_updated",
+  "comment": {
+    "id": "20015",
+    "author": {
+      "accountId": "5b10ac8d82e05b22cc7d4ef5",
+      "displayName": "Alice Engineer",
+      "accountType": "atlassian"
+    },
+    "updateAuthor": {
+      "accountId": "5b10a2844c20165700ede21g",
+      "displayName": "Bob Dev",
+      "accountType": "atlassian"
+    },
+    "body": "Updated plain text comment body (v2 style)."
+  },
+  "issue": {
+    "id": "10042",
+    "key": "ENG-42",
+    "self": "https://acme.atlassian.net/rest/api/3/issue/10042",
+    "fields": {
+      "summary": "Investigate webhook retry latency",
+      "issuetype": { "id": "10001", "name": "Bug" },
+      "status": { "id": "3", "name": "In Progress" },
+      "priority": { "id": "2", "name": "High" },
+      "project": {
+        "id": "10000",
+        "key": "ENG",
+        "name": "Engineering"
+      }
+    }
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "handled": true,
+  "webhook_event": "comment_created",
+  "site_host": "acme.atlassian.net",
+  "jira_project_id": "",
+  "jira_project_key": "OPS",
+  "project_id_needs_resolution": true,
+  "source_kind": "jira",
+  "source_id": "11111111-2222-3333-4444-555555555555",
+  "delivery_id": "wh-comment-created--missing-project-fallback",
+  "dedup_key": "jira:wh-comment-created--missing-project-fallback",
+  "type": "jira.comment.created",
+  "action": "created",
+  "resource": "OPS",
+  "subject": "issue/10088",
+  "occurred_at": "2026-06-01T12:00:00Z",
+  "actor_id": "5b10ac8d82e05b22cc7d4ef5",
+  "actor_type": "atlassian",
+  "actor_login": "Alice Engineer",
+  "payload_bytes": 485,
+  "truncated": false,
+  "attributes": {
+    "actor_account_id": "5b10ac8d82e05b22cc7d4ef5",
+    "actor_account_type": "atlassian",
+    "cloud_id": "11111111-2222-3333-4444-555555555555",
+    "comment_id": "20019",
+    "delivery": "wh-comment-created--missing-project-fallback",
+    "issue_id": "10088",
+    "issue_key": "OPS-88",
+    "issue_type": "Incident",
+    "project_key": "OPS",
+    "retry": "1",
+    "site": "acme.atlassian.net",
+    "status": "Open",
+    "summary": "Alert on queue depth"
+  },
+  "lists": {},
+  "projected_payload": {
+    "comment": {
+      "author": {
+        "accountId": "5b10ac8d82e05b22cc7d4ef5",
+        "accountType": "atlassian",
+        "displayName": "Alice Engineer"
+      },
+      "body_text": "Comment without fields.project",
+      "id": "20019"
+    },
+    "issue": {
+      "fields": {
+        "issuetype": {
+          "id": "10001",
+          "name": "Incident"
+        },
+        "project": {
+          "key": "OPS"
+        },
+        "status": {
+          "id": "10000",
+          "name": "Open"
+        },
+        "summary": "Alert on queue depth"
+      },
+      "id": "10088",
+      "key": "OPS-88",
+      "self": "https://acme.atlassian.net/rest/api/3/issue/10088"
+    },
+    "timestamp": 1780315200000,
+    "webhookEvent": "comment_created"
+  }
+}

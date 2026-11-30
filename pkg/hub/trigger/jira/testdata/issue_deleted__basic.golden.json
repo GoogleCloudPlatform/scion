@@ -1,0 +1,68 @@
+{
+  "handled": true,
+  "webhook_event": "jira:issue_deleted",
+  "site_host": "acme.atlassian.net",
+  "jira_project_id": "10000",
+  "jira_project_key": "ENG",
+  "project_id_needs_resolution": false,
+  "source_kind": "jira",
+  "source_id": "11111111-2222-3333-4444-555555555555",
+  "delivery_id": "wh-issue-deleted--basic",
+  "dedup_key": "jira:wh-issue-deleted--basic",
+  "type": "jira.issue.deleted",
+  "action": "deleted",
+  "resource": "ENG",
+  "subject": "issue/10042",
+  "occurred_at": "2026-06-01T12:00:00Z",
+  "actor_id": "5b10ac8d82e05b22cc7d4ef5",
+  "actor_type": "atlassian",
+  "actor_login": "Alice Engineer",
+  "payload_bytes": 376,
+  "truncated": false,
+  "attributes": {
+    "actor_account_id": "5b10ac8d82e05b22cc7d4ef5",
+    "actor_account_type": "atlassian",
+    "cloud_id": "11111111-2222-3333-4444-555555555555",
+    "delivery": "wh-issue-deleted--basic",
+    "issue_id": "10042",
+    "issue_key": "ENG-42",
+    "issue_type": "Task",
+    "priority": "Medium",
+    "project_id": "10000",
+    "project_key": "ENG",
+    "retry": "1",
+    "site": "acme.atlassian.net",
+    "status": "To Do",
+    "summary": "Duplicate ticket"
+  },
+  "lists": {},
+  "projected_payload": {
+    "issue": {
+      "fields": {
+        "issuetype": {
+          "id": "10002",
+          "name": "Task"
+        },
+        "priority": {
+          "id": "3",
+          "name": "Medium"
+        },
+        "project": {
+          "id": "10000",
+          "key": "ENG",
+          "name": "Engineering"
+        },
+        "status": {
+          "id": "10000",
+          "name": "To Do"
+        },
+        "summary": "Duplicate ticket"
+      },
+      "id": "10042",
+      "key": "ENG-42",
+      "self": "https://acme.atlassian.net/rest/api/3/issue/10042"
+    },
+    "timestamp": 1780315200000,
+    "webhookEvent": "jira:issue_deleted"
+  }
+}

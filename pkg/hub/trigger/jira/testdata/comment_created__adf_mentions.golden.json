@@ -1,0 +1,93 @@
+{
+  "handled": true,
+  "webhook_event": "comment_created",
+  "site_host": "acme.atlassian.net",
+  "jira_project_id": "10000",
+  "jira_project_key": "ENG",
+  "project_id_needs_resolution": false,
+  "source_kind": "jira",
+  "source_id": "11111111-2222-3333-4444-555555555555",
+  "delivery_id": "wh-comment-created--adf-mentions",
+  "dedup_key": "jira:wh-comment-created--adf-mentions",
+  "type": "jira.comment.created",
+  "action": "created",
+  "resource": "ENG",
+  "subject": "issue/10042",
+  "occurred_at": "2026-06-01T12:00:00Z",
+  "actor_id": "5b10ac8d82e05b22cc7d4ef5",
+  "actor_type": "atlassian",
+  "actor_login": "Alice Engineer",
+  "payload_bytes": 782,
+  "truncated": false,
+  "attributes": {
+    "actor_account_id": "5b10ac8d82e05b22cc7d4ef5",
+    "actor_account_type": "atlassian",
+    "cloud_id": "11111111-2222-3333-4444-555555555555",
+    "comment_id": "20015",
+    "delivery": "wh-comment-created--adf-mentions",
+    "issue_id": "10042",
+    "issue_key": "ENG-42",
+    "issue_type": "Bug",
+    "priority": "High",
+    "project_id": "10000",
+    "project_key": "ENG",
+    "retry": "1",
+    "site": "acme.atlassian.net",
+    "status": "In Progress",
+    "summary": "Investigate webhook retry latency"
+  },
+  "lists": {
+    "labels": [
+      "backend"
+    ],
+    "mentions": [
+      "712020:asa-scion-1"
+    ]
+  },
+  "projected_payload": {
+    "comment": {
+      "author": {
+        "accountId": "5b10ac8d82e05b22cc7d4ef5",
+        "accountType": "atlassian",
+        "displayName": "Alice Engineer"
+      },
+      "body_text": "@Scion ASA please check this stack trace\nAlso pinging @Scion ASA 🔍\nhttps://acme.atlassian.net/browse/ENG-99",
+      "id": "20015",
+      "updateAuthor": {
+        "accountId": "5b10ac8d82e05b22cc7d4ef5",
+        "accountType": "atlassian",
+        "displayName": "Alice Engineer"
+      }
+    },
+    "issue": {
+      "fields": {
+        "issuetype": {
+          "id": "10001",
+          "name": "Bug"
+        },
+        "labels": [
+          "backend"
+        ],
+        "priority": {
+          "id": "2",
+          "name": "High"
+        },
+        "project": {
+          "id": "10000",
+          "key": "ENG",
+          "name": "Engineering"
+        },
+        "status": {
+          "id": "3",
+          "name": "In Progress"
+        },
+        "summary": "Investigate webhook retry latency"
+      },
+      "id": "10042",
+      "key": "ENG-42",
+      "self": "https://acme.atlassian.net/rest/api/3/issue/10042"
+    },
+    "timestamp": 1780315200000,
+    "webhookEvent": "comment_created"
+  }
+}
