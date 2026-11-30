@@ -1040,7 +1040,7 @@ func TestProjectSystemOneEvaluate_ResponseExcludesAuthAndSecrets(t *testing.T) {
 	_, _, err := h.secrets.Set(ctx, &secret.SetSecretInput{
 		Name:       sentinelSecretName,
 		Value:      sentinelSecretValue,
-		SecretType: store.SecretTypeVariable,
+		SecretType: store.SecretTypeEnvironment,
 		Target:     sentinelSecretName,
 		Scope:      store.ScopeHub,
 		ScopeID:    h.srv.hubID,
