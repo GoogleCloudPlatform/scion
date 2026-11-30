@@ -229,5 +229,5 @@ substitutions:
   _SCION_RELEASE_TAG: ''
 options:
   dynamicSubstitutions: true
-  machineType: 'E2_HIGHCPU_8'
+  machineType: 'E2_HIGHCPU_32'
 timeout: 7200s # 2 hours - scion-base step alone took ~40m (build 14e5e1c1)
