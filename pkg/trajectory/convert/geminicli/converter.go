@@ -62,11 +62,11 @@ const (
 	maxBufferedBytes    = 2 * 1024 * 1024
 
 	// Per-message ingestion bounds to keep window and pending-update entries compact.
-	maxPendingUpdates      = 256
-	maxPendingUpdateBytes  = 2 * 1024 * 1024
-	maxMessageTextBytes    = 256 * 1024
-	maxThoughtsPerMessage  = 64
-	maxThoughtTextBytes    = 32 * 1024
+	maxPendingUpdates       = 256
+	maxPendingUpdateBytes   = 2 * 1024 * 1024
+	maxMessageTextBytes     = 256 * 1024
+	maxThoughtsPerMessage   = 64
+	maxThoughtTextBytes     = 32 * 1024
 	maxToolCallsPerMessage  = 64
 	maxToolArgsBytes        = 64 * 1024
 	maxToolArgsPreviewBytes = 4 * 1024
