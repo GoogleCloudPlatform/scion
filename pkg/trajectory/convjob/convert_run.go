@@ -110,10 +110,11 @@ func dirTotalBytes(root string) (int64, error) {
 	return total, err
 }
 
-// classifyRunFailureForMode wraps classifyRunFailure, additionally treating
-// ENOSPC on snapshot-bearing runs (where the converter had non-zero
-// RLIMIT_FSIZE and a writable WorkDir) as attempt-counted file_size_exceeded
-// so a hostile snapshot run cannot retry forever after filling disk.
+// classifyRunFailureForMode wraps classifyRunFailure for the live converter
+// Execute error path: ENOSPC raised while a snapshot converter is live (with
+// non-zero RLIMIT_FSIZE and writable WorkDir) is attempt-counted as
+// file_size_exceeded, whereas post-Execute parent ENOSPC remains transient per
+// contract-v3 §F.
 func classifyRunFailureForMode(err error, hasSnapshot bool) (string, string) {
 	if hasSnapshot && isNoSpaceErr(err) {
 		return FailureKindAttempt, FailureClassFileSizeExceeded
@@ -323,14 +324,6 @@ func convertRunIsolated(
 	var maxWorkDirBytes int64
 	execLimits := cfg.limits
 	if hasSnapshot {
-		// Ensure this process is a Linux child subreaper before launching a
-		// converter with non-zero RLIMIT_FSIZE so any setsid/setpgid escapee is
-		// reparented here and killed/reaped before outputs are built.
-		if err := enableChildSubreaper(); err != nil {
-			outcome.Status = RunStatusParseFailed
-			outcome.Error = fmt.Sprintf("enable child subreaper: %v", err)
-			return outcome, FailureKindTransient, "", nil
-		}
 		convWorkDir = filepath.Join(runDir, "conv-work")
 		if err := os.MkdirAll(convWorkDir, 0o700); err != nil {
 			outcome.Status = RunStatusParseFailed
@@ -416,25 +409,31 @@ func convertRunIsolated(
 	})
 	var reapErr error
 	var workDirQuotaErr error
-	if hasSnapshot {
+	if cfg.isSingleRunWorker {
 		// Kill and reap ALL surviving descendants (including setsid/setpgid
-		// escapees) and confirm none remain BEFORE inspecting WorkDir or
-		// building/uploading any output object.
+		// escapees on both JSONL and snapshot runs) and confirm none remain
+		// BEFORE inspecting WorkDir or building/uploading any output object.
 		reapErr = killAndReapAllDescendants(ctx, descendantReapTimeout)
-		if convWorkDir != "" {
-			if maxWorkDirBytes > 0 {
-				if usedBytes, szErr := dirTotalBytes(convWorkDir); szErr == nil && usedBytes > maxWorkDirBytes {
-					workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeds %d byte cap", usedBytes, maxWorkDirBytes))
-				}
+	}
+	if hasSnapshot && convWorkDir != "" {
+		// Make WorkDir writable before measuring so a converter cannot evade
+		// the quota check by chmodding a subdirectory to 000; fail closed on
+		// any walk error.
+		_ = makeTreeWritable(convWorkDir)
+		if maxWorkDirBytes > 0 {
+			usedBytes, szErr := dirTotalBytes(convWorkDir)
+			if szErr != nil {
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("measure converter WorkDir size: %w", szErr))
+			} else if usedBytes > maxWorkDirBytes {
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeds %d byte cap", usedBytes, maxWorkDirBytes))
 			}
-			_ = makeTreeWritable(convWorkDir)
-			_ = os.RemoveAll(convWorkDir)
 		}
+		_ = os.RemoveAll(convWorkDir)
 	}
 	if reapErr != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = reapErr.Error()
-		fk, fc := classifyRunFailureForMode(reapErr, hasSnapshot)
+		fk, fc := classifyRunFailure(reapErr)
 		return outcome, fk, fc, nil
 	}
 	if err != nil {
@@ -444,14 +443,14 @@ func convertRunIsolated(
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("execute converter: %v", err)
 		// Unclassified errors remain FailureKindTransient per contract-v3 §F,
-		// except ENOSPC on snapshot runs which is attempt-counted.
+		// except ENOSPC raised while a snapshot converter is live (attempt-counted).
 		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
 		return outcome, fk, fc, nil
 	}
 	if workDirQuotaErr != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = workDirQuotaErr.Error()
-		fk, fc := classifyRunFailureForMode(workDirQuotaErr, hasSnapshot)
+		fk, fc := classifyRunFailure(workDirQuotaErr)
 		return outcome, fk, fc, nil
 	}
 	outcome.PeakRSSBytes = execRes.PeakRSSBytes
@@ -532,8 +531,7 @@ func convertRunIsolated(
 	if err := os.MkdirAll(atifOutDir, 0o700); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create atif out dir: %v", err)
-		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
-		return outcome, fk, fc, nil
+		return outcome, FailureKindTransient, "", nil
 	}
 	preparedSessions := make([]preparedSession, 0, len(orderedSessions))
 	defer func() {
@@ -564,8 +562,7 @@ func convertRunIsolated(
 			if oErr != nil {
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = fmt.Sprintf("create ATIF output spool for session %s: %v", sa.Meta.SessionID, oErr)
-				fk, fc := classifyRunFailureForMode(oErr, hasSnapshot)
-				return outcome, fk, fc, nil
+				return outcome, FailureKindTransient, "", nil
 			}
 			gzSize, gzSHA256, buildErr = stream.BuildAndValidateATIFToHandle(sa, attr, parserVersion, f)
 			if buildErr != nil {
@@ -584,8 +581,7 @@ func convertRunIsolated(
 			if oErr != nil {
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = fmt.Sprintf("create ATIF output file for session %s: %v", sa.Meta.SessionID, oErr)
-				fk, fc := classifyRunFailureForMode(oErr, hasSnapshot)
-				return outcome, fk, fc, nil
+				return outcome, FailureKindTransient, "", nil
 			}
 			gzSize, gzSHA256, buildErr = stream.BuildAndValidateATIFToHandle(sa, attr, parserVersion, f)
 			cErr := f.Close()
@@ -607,7 +603,7 @@ func convertRunIsolated(
 				// published with a degraded session.
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = fmt.Sprintf("build ATIF for session %s: %v", sa.Meta.SessionID, buildErr)
-				fk, fc := classifyRunFailureForMode(buildErr, hasSnapshot)
+				fk, fc := classifyRunFailure(buildErr)
 				return outcome, fk, fc, nil
 			}
 			// Schema validation failure: degrade ONLY this session to an
@@ -656,7 +652,7 @@ func convertRunIsolated(
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = streamErr.Error()
-		fk, fc := classifyRunFailureForMode(streamErr, hasSnapshot)
+		fk, fc := classifyRunFailure(streamErr)
 		return outcome, fk, fc, nil
 	}
 	objectsWritten += wCount
@@ -671,8 +667,7 @@ func convertRunIsolated(
 	if err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("create session index temp file: %v", err)
-		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
-		return outcome, fk, fc, nil
+		return outcome, FailureKindTransient, "", nil
 	}
 	defer func() {
 		_ = markerFile.Close()
@@ -685,8 +680,7 @@ func convertRunIsolated(
 	if err := writeSessionIndexHeader(markerBuf, snap.Key.RunID, parserVersion, snap.InventorySeq); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("write session index header: %v", err)
-		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
-		return outcome, fk, fc, nil
+		return outcome, FailureKindTransient, "", nil
 	}
 
 	for idx, ps := range preparedSessions {
@@ -717,7 +711,7 @@ func convertRunIsolated(
 				}
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = upErr.Error()
-				fk, fc := classifyRunFailureForMode(upErr, hasSnapshot)
+				fk, fc := classifyRunFailure(upErr)
 				return outcome, fk, fc, nil
 			}
 			if w {
@@ -756,22 +750,19 @@ func convertRunIsolated(
 			if err := markerBuf.WriteByte(','); err != nil {
 				outcome.Status = RunStatusParseFailed
 				outcome.Error = fmt.Sprintf("write session index separator: %v", err)
-				fk, fc := classifyRunFailureForMode(err, hasSnapshot)
-				return outcome, fk, fc, nil
+				return outcome, FailureKindTransient, "", nil
 			}
 		}
 		entryBytes, err := json.Marshal(entry)
 		if err != nil {
 			outcome.Status = RunStatusParseFailed
 			outcome.Error = fmt.Sprintf("marshal session index entry: %v", err)
-			fk, fc := classifyRunFailureForMode(err, hasSnapshot)
-			return outcome, fk, fc, nil
+			return outcome, FailureKindTransient, "", nil
 		}
 		if _, err := markerBuf.Write(entryBytes); err != nil {
 			outcome.Status = RunStatusParseFailed
 			outcome.Error = fmt.Sprintf("write session index entry: %v", err)
-			fk, fc := classifyRunFailureForMode(err, hasSnapshot)
-			return outcome, fk, fc, nil
+			return outcome, FailureKindTransient, "", nil
 		}
 	}
 	outcome.SessionCount = len(preparedSessions)
@@ -782,14 +773,12 @@ func convertRunIsolated(
 	if err := writeSessionIndexFooter(markerBuf, attr.Conflicts, attr.Incomplete, parsed, convertedAt); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("write session index footer: %v", err)
-		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
-		return outcome, fk, fc, nil
+		return outcome, FailureKindTransient, "", nil
 	}
 	if err := markerBuf.Flush(); err != nil {
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("flush session index: %v", err)
-		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
-		return outcome, fk, fc, nil
+		return outcome, FailureKindTransient, "", nil
 	}
 
 	markerPath := l1.CompletionMarkerObjectPath(
@@ -808,7 +797,7 @@ func convertRunIsolated(
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = err.Error()
-		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+		fk, fc := classifyRunFailure(err)
 		return outcome, fk, fc, nil
 	}
 	if w {

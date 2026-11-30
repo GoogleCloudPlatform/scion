@@ -253,6 +253,7 @@ func RunSingle(ctx context.Context, opts Options, runKeyStr string, stdin io.Rea
 	}
 
 	cfg := buildResolvedConfig(opts, hubID, baseURI)
+	cfg.isSingleRunWorker = true
 	ensureExecutor := makeLazySandboxExecutor(opts.Executor, opts.WorkDir, opts.SelfExe)
 
 	res := executeSingleRunInProcess(ctx, store, cfg, ensureExecutor, cand, pv, since, until, settle, now, opts.DryRun)

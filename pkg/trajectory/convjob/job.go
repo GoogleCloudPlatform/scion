@@ -266,6 +266,7 @@ type resolvedConfig struct {
 	snapshotFSizeFactor     int
 	maxSnapshotGenerations  int
 	singleRunMaxFileSizeMiB int
+	isSingleRunWorker       bool
 	timeout                 time.Duration
 	maxRowsPerChunk         int
 	onStdoutLineHook        func([]byte) error
