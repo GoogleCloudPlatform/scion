@@ -31,10 +31,10 @@ import (
 )
 
 type fakeStatusRecorder struct {
-	mu      sync.Mutex
-	calls   []store.JiraServiceAccountStatusUpdate
-	stored  *time.Time
-	retErr  error
+	mu     sync.Mutex
+	calls  []store.JiraServiceAccountStatusUpdate
+	stored *time.Time
+	retErr error
 }
 
 func (f *fakeStatusRecorder) UpdateJiraServiceAccountStatus(_ context.Context, _ string, upd store.JiraServiceAccountStatusUpdate) (bool, error) {
