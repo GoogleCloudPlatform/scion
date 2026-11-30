@@ -42,6 +42,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/daemon"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth/adcsource"
@@ -2574,23 +2575,42 @@ func buildBrokerProfiles(settings *config.Settings) []hubclient.BrokerProfile {
 // active profile, preferring settings.ActiveProfile (which includes env
 // overrides such as SCION_ACTIVE_PROFILE) and resolving its runtime type
 // through mappingVS when available, then falling back to mappingVS's own
-// active profile. Returns "" when no active profile's runtime can be
-// determined.
+// active profile. It normalizes the derived type the same way the runtime
+// factory does (applying runtime.EffectiveVolumeRuntimeKind for Cloud Run env
+// overrides, mapping "remote" to "kubernetes", and treating remaining
+// "local"/"auto" as local-only by returning ""). Returns "" when mappingVS
+// cannot be loaded or no active profile's runtime can be determined, so the
+// caller skips local-only filtering rather than over-filtering on a raw key.
 func brokerDefaultRuntimeType(settings *config.Settings, mappingVS *config.VersionedSettings, mappingErr error) string {
+	if mappingErr != nil || mappingVS == nil {
+		return ""
+	}
+	var rtType string
 	if settings != nil && settings.ActiveProfile != "" {
 		if profileCfg, ok := settings.Profiles[settings.ActiveProfile]; ok && profileCfg.Runtime != "" {
-			if mappingErr == nil && mappingVS != nil {
-				return resolveProfileRuntimeType(mappingVS, settings.ActiveProfile, profileCfg.Runtime)
-			}
-			return profileCfg.Runtime
+			rtType = resolveProfileRuntimeType(mappingVS, settings.ActiveProfile, profileCfg.Runtime)
 		}
 	}
-	if mappingErr == nil && mappingVS != nil {
-		if _, rtType, err := mappingVS.ResolveRuntime(""); err == nil && rtType != "" {
-			return rtType
+	if rtType == "" {
+		if _, resolved, err := mappingVS.ResolveRuntime(""); err == nil && resolved != "" {
+			rtType = resolved
 		}
 	}
-	return ""
+	return normalizeBrokerDefaultRuntimeType(rtType)
+}
+
+func normalizeBrokerDefaultRuntimeType(rtType string) string {
+	rtType = runtime.EffectiveVolumeRuntimeKind(strings.TrimSpace(rtType))
+	switch strings.ToLower(rtType) {
+	case "":
+		return ""
+	case "remote":
+		return "kubernetes"
+	case "local", "auto":
+		return ""
+	default:
+		return rtType
+	}
 }
 
 // resolveProfileRuntimeType returns the resolved runtime type
