@@ -174,21 +174,30 @@ func (e *Emitter) Dedupe() *DedupeGuard { return e.dedupe }
 // Sessions returns the Emitter's run-wide SessionTracker.
 func (e *Emitter) Sessions() *SessionTracker { return e.sessions }
 
-func (e *Emitter) resolveSID(sid string) string {
-	if e.sessions != nil {
-		return e.sessions.resolveSID(sid)
-	}
-	return normalizeSessionID(sid, e.cfg.MaxSessionIDBytes, e.cfg.AllowLegacySessionIDPrefix)
-}
-
-func (e *Emitter) checkEnsured(normSID, recordType string) error {
-	if e.sessions.getNormalized(normSID) != nil {
-		return nil
+// resolveEmittedSID verifies that sid is an already-ensured normalized
+// Session.SessionID (returned by Sessions().Ensure). It does not fall back to
+// re-hashing raw IDs so a raw "h:..." ID can never be misattributed to another
+// session. Only when OnUnensuredSession is explicitly configured (e.g. legacy
+// deferred-Ensure converters) is an un-ensured ID normalized on the fly.
+func (e *Emitter) resolveEmittedSID(sid, recordType string) (string, error) {
+	if e.sessions != nil && e.sessions.getNormalized(sid) != nil {
+		return sid, nil
 	}
 	if e.cfg.OnUnensuredSession != nil {
-		return e.cfg.OnUnensuredSession(normSID, recordType)
+		normSID := normalizeSessionID(sid, e.cfg.MaxSessionIDBytes, e.cfg.AllowLegacySessionIDPrefix)
+		if err := e.cfg.OnUnensuredSession(normSID, recordType); err != nil {
+			return "", err
+		}
+		return normSID, nil
 	}
-	return fmt.Errorf("kit.Emitter: session %q was not registered via Sessions().Ensure before emitting %s", normSID, recordType)
+	return "", fmt.Errorf("kit.Emitter: session %q was not registered via Sessions().Ensure before emitting %s (pass Session.SessionID returned by Ensure)", sid, recordType)
+}
+
+func (e *Emitter) resolveMetaSID(sid string) string {
+	if e.sessions != nil && e.sessions.getNormalized(sid) != nil {
+		return sid
+	}
+	return normalizeSessionID(sid, e.cfg.MaxSessionIDBytes, e.cfg.AllowLegacySessionIDPrefix)
 }
 
 func (e *Emitter) recordDegraded(normSID string) {
@@ -279,8 +288,8 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 		if rec.ATIFStep == nil {
 			return nil
 		}
-		normSID := e.resolveSID(rec.SessionID)
-		if err := e.checkEnsured(normSID, convert.RecordTypeATIFStep); err != nil {
+		normSID, err := e.resolveEmittedSID(rec.SessionID, convert.RecordTypeATIFStep)
+		if err != nil {
 			return err
 		}
 		rec.SessionID = normSID
@@ -332,8 +341,8 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 			return nil
 		}
 		u := *rec.Usage
-		normSID := e.resolveSID(u.SessionID)
-		if err := e.checkEnsured(normSID, convert.RecordTypeUsage); err != nil {
+		normSID, err := e.resolveEmittedSID(u.SessionID, convert.RecordTypeUsage)
+		if err != nil {
 			return err
 		}
 		u.SessionID = normSID
@@ -387,7 +396,7 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 			return nil
 		}
 		m := *rec.SessionMeta
-		normSID := e.resolveSID(m.SessionID)
+		normSID := e.resolveMetaSID(m.SessionID)
 		m.SessionID = normSID
 		if e.emittedMeta[normSID] {
 			return fmt.Errorf("kit.Emitter: duplicate session_meta for session %q (call EmitAllSessionMeta once at end of run)", normSID)
@@ -402,8 +411,16 @@ func (e *Emitter) EmitRecord(rec convert.Record) error {
 				minimal := e.minimalSessionMeta(degraded)
 				rec.SessionMeta = &minimal
 				line, err = convert.MarshalRecord(rec)
-				if err != nil || len(line) > e.cfg.MaxLineBytes || convert.ValidateRecordLine(convert.RecordTypeSessionMeta, line, e.cfg.Harness, 0) != nil {
-					return fmt.Errorf("kit.Emitter: session_meta %q failed validation even after minimal fallback: %w", normSID, err)
+				var failErr error
+				if err != nil {
+					failErr = err
+				} else if len(line) > e.cfg.MaxLineBytes {
+					failErr = fmt.Errorf("encoded line %d bytes exceeds max %d", len(line), e.cfg.MaxLineBytes)
+				} else if vErr := convert.ValidateRecordLine(convert.RecordTypeSessionMeta, line, e.cfg.Harness, 0); vErr != nil {
+					failErr = vErr
+				}
+				if failErr != nil {
+					return fmt.Errorf("kit.Emitter: session_meta %q failed validation even after minimal fallback: %w", normSID, failErr)
 				}
 			}
 		}
@@ -1026,7 +1043,7 @@ func (e *Emitter) degradeUsageRecord(orig telemetrycontract.UsageRecordInput) (o
 		}
 	}
 	out = telemetrycontract.UsageRecordInput{
-		SessionID:          e.resolveSID(orig.SessionID),
+		SessionID:          orig.SessionID,
 		NativeRequestIDRaw: reqID,
 		DedupeKey:          orig.DedupeKey,
 		EventTS:            eventTS,
@@ -1092,7 +1109,7 @@ func (e *Emitter) minimalUsageRecord(deg telemetrycontract.UsageRecordInput) tel
 		key = e.dedupe.AllocateUnique(prefix + "h:" + SHA256Hex16(deg.DedupeKey))
 	}
 	return telemetrycontract.UsageRecordInput{
-		SessionID:   e.resolveSID(deg.SessionID),
+		SessionID:   deg.SessionID,
 		DedupeKey:   key,
 		EventTS:     deg.EventTS,
 		Status:      deg.Status,
@@ -1125,10 +1142,10 @@ func (e *Emitter) defaultDegradedRelPath(origRelPath string) string {
 
 func (e *Emitter) degradeSessionMeta(orig convert.SessionMeta) convert.SessionMeta {
 	maxID := e.cfg.MaxIdentifierBytes
-	sid := e.resolveSID(orig.SessionID)
-	relPath := orig.NativeRelativePath
+	sid := orig.SessionID
+	relPath := sanitizeUTF8(orig.NativeRelativePath)
 	if err := telemetrycontract.ValidateTrajectoryRelativePath(e.cfg.Harness, relPath); err != nil || len(relPath) > 4096 {
-		relPath = e.defaultDegradedRelPath(orig.NativeRelativePath)
+		relPath = e.defaultDegradedRelPath(relPath)
 	}
 	ver := CapIdentifier(orig.Agent.Version, maxID)
 	if ver == "" {
@@ -1218,10 +1235,10 @@ func (e *Emitter) degradeSessionMeta(orig convert.SessionMeta) convert.SessionMe
 }
 
 func (e *Emitter) minimalSessionMeta(deg convert.SessionMeta) convert.SessionMeta {
-	sid := e.resolveSID(deg.SessionID)
-	relPath := deg.NativeRelativePath
+	sid := deg.SessionID
+	relPath := sanitizeUTF8(deg.NativeRelativePath)
 	if err := telemetrycontract.ValidateTrajectoryRelativePath(e.cfg.Harness, relPath); err != nil || len(relPath) > 4096 {
-		relPath = e.defaultDegradedRelPath(deg.NativeRelativePath)
+		relPath = e.defaultDegradedRelPath(relPath)
 	}
 	return convert.SessionMeta{
 		SessionID:          sid,

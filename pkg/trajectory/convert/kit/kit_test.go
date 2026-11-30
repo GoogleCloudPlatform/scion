@@ -391,8 +391,8 @@ func TestSessionTracker_MaxSessionsCapAndLongSessionID(t *testing.T) {
 		t.Fatal("3rd session should be index-only when MaxSessionsPerRun=2")
 	}
 
-	// Emit a step for each session; s3's step must be suppressed.
-	for _, sid := range []string{longSID, "s2", "s3"} {
+	// Emit a step for each session using its normalized Session.SessionID; s3's step must be suppressed.
+	for _, sid := range []string{s1.SessionID, s2.SessionID, s3.SessionID} {
 		if err := em.EmitStep(sid, &atifv18.Step{
 			StepID:  em.Sessions().NextStepID(sid),
 			Source:  "user",
@@ -572,8 +572,8 @@ func TestEmitter_EmptySessionIDNormalizedConsistently(t *testing.T) {
 		t.Fatalf("Ensure(\"\").SessionID = %q, want %q", sess.SessionID, kit.DefaultUnknownSessionID)
 	}
 	calls := 1
-	if err := em.EmitStep("", &atifv18.Step{
-		StepID:       em.Sessions().NextStepID(""),
+	if err := em.EmitStep(sess.SessionID, &atifv18.Step{
+		StepID:       em.Sessions().NextStepID(sess.SessionID),
 		Source:       "agent",
 		Message:      atifv18.TextMessage("hello"),
 		LLMCallCount: &calls,
@@ -582,7 +582,7 @@ func TestEmitter_EmptySessionIDNormalizedConsistently(t *testing.T) {
 	}
 	inTok := int64(10)
 	if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
-		SessionID:   "",
+		SessionID:   sess.SessionID,
 		DedupeKey:   "claude:empty-sid:1",
 		EventTS:     "2026-11-28T10:00:00Z",
 		Model:       "claude-sonnet-4-6",
@@ -721,10 +721,12 @@ func TestEmitter_InvalidUTF8DedupeAndSessionCollisions(t *testing.T) {
 
 	// Sessions differing only in invalid UTF-8 bytes or literal U+FFFD must
 	// normalize to ONE session_id and produce sequential steps 1, 2, 3 and ONE meta.
+	var normSID string
 	for _, sid := range []string{"a\xff", "a\xfe", "a\ufffd"} {
-		em.Sessions().Ensure(sid, ".claude/projects/-w/a.jsonl", false, "", "")
-		if err := em.EmitStep(sid, &atifv18.Step{
-			StepID:  em.Sessions().NextStepID(sid),
+		sess := em.Sessions().Ensure(sid, ".claude/projects/-w/a.jsonl", false, "", "")
+		normSID = sess.SessionID
+		if err := em.EmitStep(sess.SessionID, &atifv18.Step{
+			StepID:  em.Sessions().NextStepID(sess.SessionID),
 			Source:  "user",
 			Message: atifv18.TextMessage("hi"),
 			Extra:   map[string]any{"scion": map[string]any{"scion_input_channel": "unknown"}},
@@ -742,7 +744,7 @@ func TestEmitter_InvalidUTF8DedupeAndSessionCollisions(t *testing.T) {
 		kit.BuildDedupeKey("claude", "msg\ufffd", "r"),
 	} {
 		if err := em.EmitUsage(telemetrycontract.UsageRecordInput{
-			SessionID:   "a\xff",
+			SessionID:   normSID,
 			DedupeKey:   rawKey,
 			EventTS:     "2026-11-28T10:00:00Z",
 			Model:       "claude-sonnet-4-6",
@@ -868,5 +870,136 @@ func TestEmitter_SequentialStepIDRepairAndUnensuredGuardAndHashPrefix(t *testing
 		if rec.ATIFStep.StepID != i+1 {
 			t.Fatalf("step %d has StepID=%d, want %d", i, rec.ATIFStep.StepID, i+1)
 		}
+	}
+}
+
+func TestEmitter_DegradesHostileInvalidUTF8PathsWithoutError(t *testing.T) {
+	cases := []struct {
+		name  string
+		rel   string
+		isSub bool
+	}{
+		{
+			name:  "subagent_contiguous_300x2_invalid_bytes",
+			rel:   ".claude/projects/-workspace/" + strings.Repeat("\xff", 300) + "/subagents/agent-" + strings.Repeat("\xff", 300) + ".jsonl",
+			isSub: true,
+		},
+		{
+			name:  "non_subagent_contiguous_900_invalid_bytes",
+			rel:   ".claude/projects/-workspace/" + strings.Repeat("\xff", 900) + ".jsonl",
+			isSub: false,
+		},
+		{
+			name:  "subagent_interleaved_400_invalid_bytes_expands_over_1024",
+			rel:   ".claude/projects/-workspace/" + strings.Repeat("a\xff", 200) + "/subagents/agent-" + strings.Repeat("a\xff", 200) + ".jsonl",
+			isSub: true,
+		},
+		{
+			name:  "non_subagent_interleaved_450_invalid_bytes_expands_over_1024",
+			rel:   ".claude/projects/-workspace/" + strings.Repeat("a\xff", 450) + ".jsonl",
+			isSub: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.rel) > 1024 {
+				t.Fatalf("test setup bug: raw path length %d > 1024", len(tc.rel))
+			}
+			var lines [][]byte
+			em, err := kit.NewEmitter(kit.Config{
+				Harness:       "claude",
+				ParserVersion: "claude-1",
+				AgentName:     "claude-code",
+			}, func(r convert.Record) error {
+				b, mErr := convert.MarshalRecord(r)
+				if mErr != nil {
+					return mErr
+				}
+				lines = append(lines, b)
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("NewEmitter: %v", err)
+			}
+			var parentPtr *string
+			if tc.isSub {
+				p := "parent-sess"
+				parentPtr = &p
+			}
+			if err := em.EmitSessionMeta(&convert.SessionMeta{
+				SessionID:          "s-hostile-path",
+				NativeRelativePath: tc.rel,
+				Agent:              atifv18.Agent{Name: "claude-code", Version: "2.1.0"},
+				IsSubagent:         tc.isSub,
+				ParentSessionID:    parentPtr,
+			}); err != nil {
+				t.Fatalf("EmitSessionMeta returned hard error on hostile invalid-UTF-8 path: %v", err)
+			}
+			if len(lines) != 1 {
+				t.Fatalf("got %d lines, want 1", len(lines))
+			}
+			if err := convert.ValidateRecordLine(convert.RecordTypeSessionMeta, lines[0], "claude", 0); err != nil {
+				t.Fatalf("emitted session_meta failed wire validation: %v\nline=%s", err, lines[0])
+			}
+		})
+	}
+}
+
+func TestEmitter_RejectsRawIDAndPreventsHashPrefixCollision(t *testing.T) {
+	var emitted []convert.Record
+	em, err := kit.NewEmitter(kit.Config{
+		Harness:       "claude",
+		ParserVersion: "claude-1",
+		AgentName:     "claude-code",
+	}, func(r convert.Record) error {
+		emitted = append(emitted, r)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewEmitter: %v", err)
+	}
+
+	s := em.Sessions()
+	longRaw := strings.Repeat("A", 300)
+	a := s.Ensure(longRaw, ".claude/projects/-workspace/a.jsonl", false, "", "")
+	// Raw ID of session B literally equals the normalized "h:..." ID of session A.
+	b := s.Ensure(a.SessionID, ".claude/projects/-workspace/b.jsonl", false, "", "")
+	if a.SessionID == b.SessionID {
+		t.Fatalf("expected distinct normalized IDs, both %q", a.SessionID)
+	}
+
+	// Passing raw un-normalized ID must be rejected in strict mode (no dual lookup).
+	if err := em.EmitStep(longRaw, &atifv18.Step{StepID: 1, Source: "user", Message: atifv18.TextMessage("raw")}); err == nil {
+		t.Fatal("expected error when passing raw un-normalized session ID to EmitStep")
+	}
+
+	// Passing normalized IDs routes each step cleanly to its own session.
+	if err := em.EmitStep(a.SessionID, &atifv18.Step{
+		StepID:  s.NextStepID(a.SessionID),
+		Source:  "user",
+		Message: atifv18.TextMessage("from A"),
+	}); err != nil {
+		t.Fatalf("EmitStep(A): %v", err)
+	}
+	if err := em.EmitStep(b.SessionID, &atifv18.Step{
+		StepID:  s.NextStepID(b.SessionID),
+		Source:  "user",
+		Message: atifv18.TextMessage("from B"),
+	}); err != nil {
+		t.Fatalf("EmitStep(B): %v", err)
+	}
+	if err := em.EmitAllSessionMeta("2.1.0", nil); err != nil {
+		t.Fatalf("EmitAllSessionMeta: %v", err)
+	}
+
+	stepsBySession := map[string]int{}
+	for _, r := range emitted {
+		if r.Type == convert.RecordTypeATIFStep {
+			stepsBySession[r.SessionID]++
+		}
+	}
+	if stepsBySession[a.SessionID] != 1 || stepsBySession[b.SessionID] != 1 {
+		t.Fatalf("expected 1 step each for A (%s) and B (%s), got %+v", a.SessionID, b.SessionID, stepsBySession)
 	}
 }

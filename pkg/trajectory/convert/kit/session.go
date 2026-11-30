@@ -237,18 +237,15 @@ func (t *SessionTracker) normalizeSID(sid string) string {
 	return normalizeSessionID(sid, t.maxSessionIDBytes, t.allowLegacyHPrefix)
 }
 
-// resolveSID resolves either an already-normalized Session.SessionID (such as
-// an "h:<hash>" ID returned by Ensure) or a raw session ID. Ensure itself
-// always calls normalizeSID so a raw "h:..." string cannot collide with a
-// previously hashed session ID.
-func (t *SessionTracker) resolveSID(sid string) string {
-	if t != nil {
-		sanitized := sanitizeUTF8(sid)
-		if _, ok := t.sessions[sanitized]; ok {
-			return sanitized
-		}
+// NormalizeID normalizes a raw session ID using this tracker's configured
+// limits and prefix policy without registering a session. Converters that
+// defer Ensure (e.g. pending per-file sessions) can call NormalizeID once and
+// pass the normalized ID to Ensure/Emit* consistently.
+func (t *SessionTracker) NormalizeID(rawSID string) string {
+	if t == nil {
+		return NormalizeSessionID(rawSID, MaxSessionIDBytes)
 	}
-	return t.normalizeSID(sid)
+	return t.normalizeSID(rawSID)
 }
 
 func (t *SessionTracker) getNormalized(normSID string) *Session {
@@ -280,34 +277,35 @@ func (t *SessionTracker) Ensure(sid, relPath string, isSub bool, parentSID, subI
 	return sess
 }
 
-// Get returns the tracked Session for sid (accepting either a raw session ID
-// or an already-normalized Session.SessionID), or nil if absent.
-func (t *SessionTracker) Get(sid string) *Session {
+// Get returns the tracked Session for the normalized sessionID (as returned by
+// Ensure / Session.SessionID), or nil if absent. It does not re-hash raw IDs
+// so a raw "h:..." input can never collide with an already-hashed session.
+func (t *SessionTracker) Get(sessionID string) *Session {
 	if t == nil {
 		return nil
 	}
-	return t.sessions[t.resolveSID(sid)]
+	return t.sessions[sessionID]
 }
 
-// IsIndexOnly reports whether sid was marked index-only due to exceeding
-// maxSessions.
-func (t *SessionTracker) IsIndexOnly(sid string) bool {
-	if sess := t.Get(sid); sess != nil {
+// IsIndexOnly reports whether the normalized sessionID was marked index-only
+// due to exceeding maxSessions.
+func (t *SessionTracker) IsIndexOnly(sessionID string) bool {
+	if sess := t.Get(sessionID); sess != nil {
 		return sess.IndexOnly
 	}
 	return false
 }
 
 // NextStepID allocates the next strictly increasing 1-based ATIF step_id for
-// sid across all files and generations, incrementing StepsEmitted on the
-// tracked session (unless it is index-only).
-func (t *SessionTracker) NextStepID(sid string) int {
-	normSID := t.resolveSID(sid)
-	t.stepIDBySession[normSID]++
-	if sess := t.sessions[normSID]; sess != nil && !sess.IndexOnly {
+// the normalized sessionID (as returned by Ensure / Session.SessionID) across
+// all files and generations, incrementing StepsEmitted on the tracked session
+// (unless it is index-only).
+func (t *SessionTracker) NextStepID(sessionID string) int {
+	t.stepIDBySession[sessionID]++
+	if sess := t.sessions[sessionID]; sess != nil && !sess.IndexOnly {
 		sess.StepsEmitted++
 	}
-	return t.stepIDBySession[normSID]
+	return t.stepIDBySession[sessionID]
 }
 
 // RecordParseError records a native parse error on the tracked session for sid.

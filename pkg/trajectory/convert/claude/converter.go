@@ -585,6 +585,7 @@ func (c *Converter) convertFile(ctx context.Context, f convert.File, runState *r
 	if isSub {
 		initSID = fmt.Sprintf("%s:subagent:%s", pathParent, pathSubID)
 	}
+	initSID = runState.sessions.NormalizeID(initSID)
 	// Hold a pending local session summary until an event binds the real
 	// sessionId (or EOF is reached on a file with no sessionId events) so we
 	// never register a spurious filename-derived session_id in runState.
