@@ -80,9 +80,10 @@ const (
 // chain-authoring choices (legacy authoring is unaffected by its absence).
 type MessagePolicyResponse struct {
 	store.MessagePolicy
-	Steps          []store.MessagePolicyStep             `json:"steps,omitempty"`
-	Coverage       messagepolicy.CoverageInfo            `json:"coverage"`
-	ChainAuthoring messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring"`
+	Steps            []store.MessagePolicyStep             `json:"steps,omitempty"`
+	NeedsReauthoring bool                                  `json:"needs_reauthoring,omitempty"`
+	Coverage         messagepolicy.CoverageInfo            `json:"coverage"`
+	ChainAuthoring   messagepolicy.ChainAuthoringScopeInfo `json:"chain_authoring"`
 }
 
 // ListMessagePoliciesResponse is the response for GET .../message-policies.
@@ -285,6 +286,7 @@ func toMessagePolicyResponse(pol store.MessagePolicy, chainScope messagepolicy.C
 		cp.Scope.Surfaces = []string{}
 	}
 	var steps []store.MessagePolicyStep
+	needsReauthoring := !cp.HasChain()
 	if cp.HasChain() {
 		steps = cloneStoreSteps(cp.Chain.Steps)
 		// O3: do not expose the legacy downgrade sentinel (violation_rule: "true")
@@ -297,10 +299,11 @@ func toMessagePolicyResponse(pol store.MessagePolicy, chainScope messagepolicy.C
 		cp.Chain = nil
 	}
 	return MessagePolicyResponse{
-		MessagePolicy:  *cp,
-		Steps:          steps,
-		Coverage:       messagepolicy.Coverage(),
-		ChainAuthoring: chainScope,
+		MessagePolicy:    *cp,
+		Steps:            steps,
+		NeedsReauthoring: needsReauthoring,
+		Coverage:         messagepolicy.Coverage(),
+		ChainAuthoring:   chainScope,
 	}
 }
 

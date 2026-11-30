@@ -339,15 +339,16 @@ func TestMessagePolicyLegacyRA_OldFormatReadOnlyAndInPlaceReplacement(t *testing
 	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacy))
 	require.Equal(t, int64(1), legacy.Revision)
 
-	// 1. GET returns read-only old-format shape: no steps, no chain_source, no needs_reauthoring.
+	// 1. GET returns read-only old-format shape: no steps, no chain_source, needs_reauthoring: true.
 	getRec := f.ownerReq(t, http.MethodGet, base+"/"+legacy.ID, nil)
 	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
 	rawBody := getRec.Body.String()
 	assert.NotContains(t, rawBody, `"steps"`)
 	assert.NotContains(t, rawBody, `"chain_source"`)
-	assert.NotContains(t, rawBody, `"needs_reauthoring"`)
+	assert.Contains(t, rawBody, `"needs_reauthoring":true`)
 	var got MessagePolicyResponse
 	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &got))
+	assert.True(t, got.NeedsReauthoring)
 	assert.Equal(t, `message.body.contains("OLD_TOKEN")`, got.ViolationRule)
 	assert.Equal(t, "Old format rejected", got.RejectReason)
 	assert.Equal(t, "Old remediation", got.RejectRemediation)
@@ -449,17 +450,28 @@ func TestMessagePolicyLegacyRA_OldFormatReadOnlyAndInPlaceReplacement(t *testing
 	require.Equal(t, http.StatusConflict, staleRevRec.Code, staleRevRec.Body.String())
 	assert.Equal(t, ErrCodeRevisionConflict, raDecodeErr(t, staleRevRec).Code)
 
-	// 7. Valid full-steps replacement with matching expected_revision=3 succeeds (200),
-	//    writes fail-closed sentinel, clears system_one_refs, bumps revision 3 -> 4,
-	//    and does NOT auto-derive steps from the old violation_rule.
+	// 7. Valid full-steps replacement with matching expected_revision=3 and companion fields
+	//    succeeds (200), clears needs_reauthoring, writes fail-closed sentinel, clears
+	//    system_one_refs, bumps revision 3 -> 4, and does NOT auto-derive steps from the old rule.
+	newDesc := "Replaced in place with chain steps"
+	newRejectReason := "New chain default reason"
+	newRejectRemediation := "New chain default remediation"
 	replaceRec := f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-		Steps:            &newSteps,
-		ExpectedRevision: 3,
+		Description:       &newDesc,
+		Steps:             &newSteps,
+		RejectReason:      &newRejectReason,
+		RejectRemediation: &newRejectRemediation,
+		ExpectedRevision:  3,
 	})
 	require.Equal(t, http.StatusOK, replaceRec.Code, replaceRec.Body.String())
+	assert.NotContains(t, replaceRec.Body.String(), `"needs_reauthoring"`)
 	var replaced MessagePolicyResponse
 	require.NoError(t, json.Unmarshal(replaceRec.Body.Bytes(), &replaced))
 	assert.Equal(t, int64(4), replaced.Revision)
+	assert.False(t, replaced.NeedsReauthoring)
+	assert.Equal(t, newDesc, replaced.Description)
+	assert.Equal(t, newRejectReason, replaced.RejectReason)
+	assert.Equal(t, newRejectRemediation, replaced.RejectRemediation)
 	assert.Equal(t, newSteps, replaced.Steps)
 	assert.Empty(t, replaced.SystemOneRefs)
 	assert.Empty(t, replaced.ViolationRule)
