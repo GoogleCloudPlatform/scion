@@ -94,6 +94,7 @@ Controls the central Hub API server.
 | `chat` | object | | Web chat limits (see [Chat search](#chat-search-serverhubchatsearch)). |
 | `schedules` | object | | Limits on recurring schedules (see [Recurring schedules](#recurring-schedules-serverhubschedules)). |
 | `default_message_mode` | string | `"project"` | [Message mode](/scion/reference/messaging-authorization/) of a new agent when neither the create request, its template nor its parent agent sets one: `none`, `owner`, `direct`, `tree` or `project`. `hub` is refused: hub mode is granted per agent. Existing agents keep their mode. Startup-only: restart required to change. Env: `SCION_SERVER_HUB_DEFAULTMESSAGEMODE`. |
+| `message_ready_hold` | duration | `"5m"` | Maximum time the Hub holds a message addressed to an agent that is still starting or resuming (`hold_kind=ready`) before expiring it to `failed` (`agent did not become ready`). Minimum `90s`; shorter positive values are raised to `90s`. An unparsable duration logs a warning and falls back to the default (`5m`). Startup-only: restart required to change. Env: `SCION_SERVER_HUB_MESSAGEREADYHOLD`. |
 | `uploads` | object | | Web upload limits (see [Uploads](#uploads-serverhubuploads)). |
 | `init_firewall` | object | | Hub-wide operator-authoritative egress firewall policy sealed onto every broker dispatch and unioned with `server.broker.init_firewall` when an agent opts into `SCION_INIT_FIREWALL` (see [Hub Init Firewall](#hub-init-firewall-serverhubinit_firewall)). Startup-only: restart required to change. |
 

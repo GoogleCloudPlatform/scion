@@ -272,24 +272,35 @@ and `h` are accepted (not `µs`).
 
 ```yaml
 ready:
-  strategy: hook      # hook | delay (default delay)
-  settle: 1.5s        # 0 to 60s; default 8s for delay, 1.5s for hook
-  timeout: 90s        # hook only, 10s to 10m; default 90s
+  strategy: hook                    # hook | delay (default delay)
+  settle: 1.5s                      # 0 to 60s; default 8s for delay, 1.5s for hook
+  timeout: 90s                      # hook only, 10s to 10m; default 90s
+  pane_pattern: "<regex>"           # optional; regex matched against tmux capture-pane, AND-ed with strategy
 delivery:
   submit_keys: [Enter]              # 1 to 4 tmux key names; default [Enter]
   extra_submits: 2                  # 0 to 5; default 2
   extra_submit_delay: 300ms         # 0 to 5s; default 300ms
   escape_json_slash_commands: false # escape whitespace-preceded /<letter> as \/ in JSON envelopes; default true for antigravity, false otherwise
+  verify: none                      # none | hook (default none; custom harnesses keep legacy behavior)
+  verify_events: [prompt-submit]    # normalized hook events that confirm submission: prompt-submit, model-start
+  verify_timeout: 10s               # 1s to 60s; default 10s
+  retries: 1                        # 0 to 3; default 1 (retried only when harness stays idle)
 ```
 
-**`ready`.** One rule: the tool is ready at *signal time + `settle`*.
+**`ready`.** One rule: the tool is ready at *signal time + `settle`* (and, when `pane_pattern` is set, `tmux capture-pane` matches the regex).
 
 - `hook`: the signal is the ready marker that a session-start hook writes
-  for the current run. Use it only when the tool fires a session-start hook
-  at startup, before any user input. `timeout` is the deadline from launch:
-  when it passes, the message is pasted anyway.
+  for the current run (with millisecond precision in `/tmp/scion-harness-ready`).
+  Use it only when the tool fires a session-start hook at startup, before any
+  user input. `timeout` is the deadline from launch: when `delivery.verify` is
+  `none`, the message is pasted anyway after `timeout`; when `delivery.verify`
+  is `hook`, a readiness timeout returns `not_ready_timeout` without pasting so
+  the Hub holds and redrives the message once the agent is ready.
 - `delay`: the signal is the creation of the tmux session. Use it when the
   tool has no early hook. `timeout` is not allowed with `delay`.
+- `pane_pattern`: optional Go regular expression matched against the visible
+  tmux pane content, AND-ed with `hook` or `delay`. Use only when a tool has a
+  stable, unambiguous input-prompt pattern.
 
 The broker passes the resolved `ready` block (project, template and hub
 harness-config overrides included) to the container, and both readiness
@@ -310,6 +321,49 @@ bracketed paste. Then each key in `submit_keys` is sent with its own
 `extra_submits` more times, with `extra_submit_delay` before each pass. An
 empty message (a bare confirmation) sends `submit_keys` once, with no extra
 passes. The defaults give paste, Enter, then two more Enters 300ms apart.
+
+**Delivery verification (`verify`, `verify_events`, `verify_timeout`, `retries`).**
+When `verify: hook` is set, in-container delivery (`sciontool deliver` and the
+Conduit control route) checks `/tmp/scion-prompt-events` (updated by
+`sciontool hook` on normalized `prompt-submit` and `model-start` events) for up
+to `verify_timeout` after submitting. If the counter advances, the message is
+reported `delivered` with `verified: true`. If the harness was busy at paste
+time (queuing input), it is reported `delivered` with `verified: false` and
+`verify: "busy"`. If the harness was idle and remained idle, delivery retries
+from readiness up to `retries` times before reporting `unconfirmed` (stored as
+`partial`). Custom harnesses default to `verify: none`.
+
+> **Built-in defaults applied in code.** Claude's `verify: hook`
+> (`verify_events: [prompt-submit]`) and Antigravity's `verify: hook`
+> (`verify_events: [model-start]`) defaults are applied in Go code
+> (`ResolvedDelivery()`), not written into their bundled `config.yaml` files —
+> matching `escape_json_slash_commands`, so bundled configs stay compatible
+> with pre-3698 schema validation.
+
+**Mixed-version and upgrade notes:**
+
+- `sciontool deliver --capabilities` advertises the container's resolved verify
+  mode (`resolved_verify`, an additive JSON field ignored by older brokers).
+  The broker caches it per container run and drives delivery decisions from the
+  container-reported mode rather than broker-side `ds.Verify`.
+- For `verify: none` (and images omitting `resolved_verify`), the broker keeps
+  its pre-flush readiness wait outside `injectionLock` and passes
+  `--no-ready-wait` to `sciontool deliver`.
+- For `verify: hook`, readiness runs in-container inside `sciontool deliver`
+  (serialized behind the broker's per-container `injectionLock` and
+  in-container `flock(/tmp/scion-deliver.lock)`), and transient errors never
+  fall back to a blind legacy paste.
+- **Old images (without `sciontool deliver`):** definitively unavailable probes
+  are cached and fall back to the legacy multi-exec tmux sequence
+  (`verified: false`, `verify: "legacy"`).
+- **Transient probe failures:** hold the message as `not_ready` (fail-safe when
+  the container's verify mode is unknown) rather than pasting blind; the Hub
+  redrives the held message once the agent is ready.
+- **Mixed upgrade window (old broker + new image):** a container started by a
+  pre-upgrade broker on a newer image has no `SCION_HARNESS_DELIVERY` env var,
+  so `sciontool deliver` uses its default submit settings (`Enter`, 2 extra
+  submits, `300ms` delay); this affects only `generic` or custom harnesses
+  during that mixed window.
 
 Each key must be 1 to 32 bytes, with no whitespace or control characters,
 and must not start with `-` (tmux would read it as a `send-keys` option).
