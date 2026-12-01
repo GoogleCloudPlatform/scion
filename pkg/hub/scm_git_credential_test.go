@@ -956,7 +956,7 @@ func TestDeliverSCMGitToken_ShellAgentGitHubPreserved(t *testing.T) {
 				gitRemote:     tc.remote,
 				multiProvider: true,
 			})
-			f.agent.AgentType = store.AgentTypeShell
+			f.agent.HarnessConfig = "shell"
 			resolvedEnv := map[string]string{"GITHUB_TOKEN": "ghp_shell_user"}
 			envCls := map[string]api.EnvKind{}
 			_, res := f.d.deliverSCMGitToken(ctx, f.agent, tc.remote, resolvedEnv, &envCls, nil, "", false)
