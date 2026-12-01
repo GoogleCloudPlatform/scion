@@ -16,39 +16,29 @@ package hub
 
 import "github.com/GoogleCloudPlatform/scion/pkg/store"
 
-// curatedTemplateDirectoryRoles are the built-in, system-scoped roles whose
-// template.read/template.list permission (hubMemberPermissionIDs,
-// hubViewerPermissionIDs in seed.go) exists purely so every hub member can
-// browse the hub-wide (global) template catalog. It is a directory
-// convenience for hub-scoped resources, not a scope override for user- or
-// project-scoped templates.
-var curatedTemplateDirectoryRoles = map[string]struct{}{
-	store.SystemRoleHubMember: {},
-	store.SystemRoleHubViewer: {},
-}
-
-// filterHubWideTemplateGrants removes system-scoped candidate bindings for
-// the curated hub-member/hub-viewer roles unless the target template is
-// itself hub-scoped (scope "global").
+// filterHubWideTemplateGrants removes every system-scoped candidate binding
+// outside catalogCrossScopeRoles (built-in hub-admin and super-admin) unless
+// the target template is itself hub-scoped (scope "global").
 //
-// ptone/scion#1916: a hub member must not be able to read another user's
-// user-scoped template, or another project's project-scoped template,
-// merely because the hub-member role carries template.read/template.list at
-// system scope. That grant is meant to cover the hub-wide catalog only —
-// mirrors filterHubWideSkillGrants (ptone/scion#1901), which established the
-// same rule for skills.
+// ptone/scion#1916 / ptone/scion#10374: a non-admin system-scope role
+// (built-in hub-member/hub-viewer or any custom system-scope role) must not be
+// able to read another user's user-scoped template, or another project's
+// project-scoped template, merely because the role carries
+// template.read/template.list at system scope. That grant is meant to cover the
+// hub-wide catalog only — mirrors filterHubWideSkillGrants (ptone/scion#1901),
+// which established the same rule for skills.
 //
 // Left untouched, by construction:
 //   - Project-scoped bindings (project-member/owner/admin): already
 //     correctly contained by the kernel's scope containment check
 //     (scopeApplies), which only applies a project-scoped grant when its
 //     ScopeID matches the resource's project.
-//   - Elevated system-scoped roles (hub-admin, super-admin): unaffected —
-//     not in curatedTemplateDirectoryRoles.
+//   - Elevated built-in system-scoped roles (catalogCrossScopeRoles: hub-admin,
+//     super-admin): retained for cross-scope visibility.
 //   - The resource-owner relationship grant (evaluateRelationshipCandidates),
 //     evaluated separately after the kernel: an owner keeps access to their
-//     own user-scoped template even once the hub-member grant no longer
-//     applies to it here.
+//     own user-scoped template even once system-scoped catalog grants no longer
+//     apply to it here.
 //
 // templateScope is the template's own Scope value (store.TemplateScope*),
 // taken from Resource.ScopeKind. This fails closed, mirroring
@@ -59,23 +49,5 @@ var curatedTemplateDirectoryRoles = map[string]struct{}{
 // ScopeKind is always set correctly — see
 // TestTemplateResourceLiterals_AllUseCanonicalConstructor.
 func filterHubWideTemplateGrants(candidates []CandidateBinding, roleDefs map[string]*RolePermissions, templateScope string) []CandidateBinding {
-	if len(candidates) == 0 {
-		return candidates
-	}
-	if templateScope == store.TemplateScopeGlobal {
-		return candidates
-	}
-
-	filtered := make([]CandidateBinding, 0, len(candidates))
-	for _, cb := range candidates {
-		if cb.ScopeType == ScopeTypeSystem {
-			if role := roleDefs[cb.RoleDefinitionID]; role != nil {
-				if _, curated := curatedTemplateDirectoryRoles[role.RoleName]; curated {
-					continue
-				}
-			}
-		}
-		filtered = append(filtered, cb)
-	}
-	return filtered
+	return filterHubWideCatalogGrants(candidates, roleDefs, templateScope, store.TemplateScopeGlobal)
 }

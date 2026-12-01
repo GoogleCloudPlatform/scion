@@ -79,7 +79,10 @@ func TestResolveDefaultUserRole_Matrix(t *testing.T) {
 		"user.read", "broker.read", "skill.create_global", "template.update_global",
 	})
 	_ = seedCustomRoleDef(t, st, "custom-proj", store.RoleScopeProject, []string{"agent.read"})
-	_ = seedCustomRoleDef(t, st, "custom-skill-read", store.RoleScopeSystem, []string{"skill.read"})
+	skillReader := seedCustomRoleDef(t, st, "custom-skill-read", store.RoleScopeSystem, []string{
+		"skill.read", "skill.list", "template.read", "template.list", "harness_config.read", "harness_config.list",
+	})
+	_ = seedCustomRoleDef(t, st, "custom-skill-write", store.RoleScopeSystem, []string{"skill.create"})
 
 	// Built-in values
 	res := resolveDefaultUserRole(ctx, st, "", false, true)
@@ -134,8 +137,15 @@ func TestResolveDefaultUserRole_Matrix(t *testing.T) {
 	require.NotNil(t, res.Warning)
 	assert.Equal(t, DefaultUserRoleWarningRoleIneligible, res.Warning.Code)
 
-	// Experiment on + #7779 catalog permission -> role_ineligible
+	// Experiment on + catalog read/list permissions -> eligible (contained to global catalog)
 	res = resolveDefaultUserRole(ctx, st, "custom-skill-read", true, true)
+	assert.Equal(t, store.UserRoleMember, res.BuiltinRole)
+	require.NotNil(t, res.CustomRole)
+	assert.Equal(t, skillReader.ID, res.CustomRole.ID)
+	assert.Nil(t, res.Warning)
+
+	// Experiment on + bare catalog write permission -> role_ineligible
+	res = resolveDefaultUserRole(ctx, st, "custom-skill-write", true, true)
 	assert.Equal(t, store.UserRoleMember, res.BuiltinRole)
 	assert.Nil(t, res.CustomRole)
 	require.NotNil(t, res.Warning)
@@ -144,14 +154,14 @@ func TestResolveDefaultUserRole_Matrix(t *testing.T) {
 	_ = srv
 }
 
-func TestValidateDefaultUserRoleSetting_All15UnsupportedCatalogPermsRejected(t *testing.T) {
+func TestValidateDefaultUserRoleSetting_CatalogPermissionEligibility(t *testing.T) {
 	_, st := testServer(t)
 	ctx := context.Background()
 
 	unsupported := []string{
-		"skill.read", "skill.list", "skill.create", "skill.update", "skill.delete",
-		"template.read", "template.list", "template.create", "template.update", "template.delete",
-		"harness_config.read", "harness_config.list", "harness_config.create", "harness_config.update", "harness_config.delete",
+		"skill.create", "skill.update", "skill.delete",
+		"template.create", "template.update", "template.delete",
+		"harness_config.create", "harness_config.update", "harness_config.delete",
 	}
 	assert.Len(t, unsupportedDefaultUserRolePermissions, len(unsupported))
 
@@ -165,6 +175,39 @@ func TestValidateDefaultUserRoleSetting_All15UnsupportedCatalogPermsRejected(t *
 			assert.Contains(t, err.Error(), perm)
 		})
 	}
+
+	// Catalog read/list permissions ARE permitted (contained to global catalog by filterHubWideCatalogGrants).
+	catalogReadList := []string{
+		"skill.read", "skill.list",
+		"template.read", "template.list",
+		"harness_config.read", "harness_config.list",
+	}
+	for _, perm := range catalogReadList {
+		t.Run("allow_"+perm, func(t *testing.T) {
+			name := "ok-" + strings.ReplaceAll(perm, ".", "-")
+			_ = seedCustomRoleDef(t, st, name, store.RoleScopeSystem, []string{"user.read", perm})
+			rd, err := validateDefaultUserRoleSetting(ctx, st, name)
+			require.NoError(t, err)
+			require.NotNil(t, rd)
+			assert.Equal(t, name, rd.Name)
+		})
+	}
+
+	// Cloned hub-member and hub-viewer custom system roles ARE eligible.
+	t.Run("allow_hub_member_clone", func(t *testing.T) {
+		_ = seedCustomRoleDef(t, st, "hub-member-clone", store.RoleScopeSystem, hubMemberPermissionIDs())
+		rd, err := validateDefaultUserRoleSetting(ctx, st, "hub-member-clone")
+		require.NoError(t, err)
+		require.NotNil(t, rd)
+		assert.Equal(t, "hub-member-clone", rd.Name)
+	})
+	t.Run("allow_hub_viewer_clone", func(t *testing.T) {
+		_ = seedCustomRoleDef(t, st, "hub-viewer-clone", store.RoleScopeSystem, hubViewerPermissionIDs())
+		rd, err := validateDefaultUserRoleSetting(ctx, st, "hub-viewer-clone")
+		require.NoError(t, err)
+		require.NotNil(t, rd)
+		assert.Equal(t, "hub-viewer-clone", rd.Name)
+	})
 
 	// Global write twins ARE permitted
 	globalTwins := []string{
@@ -201,9 +244,11 @@ func TestDefaultUserRole_DBMode_ExperimentGate_Validation_Warning_And_Echo(t *te
 	require.NoError(t, err)
 	srv.SetOperationalSettings(ops)
 
-	// Seed an eligible custom role, an ineligible (#7779) custom role, and a project-scope role.
+	// Seed an eligible custom role, a cloned hub-member role (also eligible),
+	// an ineligible (bare catalog write) custom role, and a project-scope role.
 	_ = seedCustomRoleDef(t, st, "custom-basic", store.RoleScopeSystem, []string{"user.read", "broker.read"})
-	_ = seedCustomRoleDef(t, st, "custom-unfiltered", store.RoleScopeSystem, []string{"template.read"})
+	_ = seedCustomRoleDef(t, st, "custom-hub-member-clone", store.RoleScopeSystem, hubMemberPermissionIDs())
+	_ = seedCustomRoleDef(t, st, "custom-unfiltered", store.RoleScopeSystem, []string{"template.create"})
 	_ = seedCustomRoleDef(t, st, "custom-project", store.RoleScopeProject, []string{"agent.read"})
 
 	// 1. Experiment OFF: saving a custom role returns 412 experiment_disabled.
@@ -254,15 +299,17 @@ func TestDefaultUserRole_DBMode_ExperimentGate_Validation_Warning_And_Echo(t *te
 	require.NoError(t, err)
 	assert.Equal(t, "custom-basic", ops.Snapshot().DefaultUserRole)
 
-	// GET returns no warning and lists only eligible custom system-scope roles.
+	// GET returns no warning and lists only eligible custom system-scope roles
+	// (including cloned hub-member).
 	getRec = httptest.NewRecorder()
 	srv.handleGetServerConfigDB(getRec, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""), ops)
 	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
 	getResp = ServerConfigDBResponse{}
 	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &getResp))
 	assert.Nil(t, getResp.DefaultUserRoleWarning)
-	require.Len(t, getResp.EligibleDefaultRoles, 1)
+	require.Len(t, getResp.EligibleDefaultRoles, 2)
 	assert.Equal(t, "custom-basic", getResp.EligibleDefaultRoles[0].Name)
+	assert.Equal(t, "custom-hub-member-clone", getResp.EligibleDefaultRoles[1].Name)
 
 	// Echoing the full GET body (including eligible_default_roles) passes echo validation.
 	fullEchoRec := putServerConfigDB(t, srv, ops, getRec.Body.String())
@@ -398,29 +445,29 @@ func TestUpdateRoleDefinition_GuardsActiveDefaultUserRole(t *testing.T) {
 	otherRole := seedCustomRoleDef(t, st, "other-custom", store.RoleScopeSystem, []string{"user.read"})
 	srv.config.DefaultUserRole = "active-default"
 
-	// Adding an unsupported #7779 permission to the active default_user_role is rejected with 400.
+	// Adding an unsupported bare catalog write permission to the active default_user_role is rejected with 400.
 	rec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+activeRole.ID, updateRoleDefinitionRequest{
 		Name:        "active-default",
-		Description: "now tries to add skill.read",
-		Permissions: []string{"user.read", "skill.read"},
+		Description: "now tries to add skill.create",
+		Permissions: []string{"user.read", "skill.create"},
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "server.auth.default_user_role")
-	assert.Contains(t, rec.Body.String(), "skill.read")
+	assert.Contains(t, rec.Body.String(), "skill.create")
 
-	// Updating the active default_user_role with eligible permissions (including *_global) succeeds.
+	// Updating the active default_user_role with eligible permissions (including catalog read/list and *_global) succeeds.
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+activeRole.ID, updateRoleDefinitionRequest{
 		Name:        "active-default",
 		Description: "eligible update",
-		Permissions: []string{"user.read", "template.create_global"},
+		Permissions: []string{"user.read", "skill.read", "template.read", "harness_config.read", "template.create_global"},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	// Adding skill.read to an unrelated custom role still succeeds.
+	// Adding skill.create to an unrelated custom role still succeeds.
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+otherRole.ID, updateRoleDefinitionRequest{
 		Name:        "other-custom",
 		Description: "not the default role",
-		Permissions: []string{"user.read", "skill.read"},
+		Permissions: []string{"user.read", "skill.create"},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
