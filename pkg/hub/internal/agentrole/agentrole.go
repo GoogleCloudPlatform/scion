@@ -12,9 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package hub
+package agentrole
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
 
 // AgentRole represents a named authorization tier for agents.
 // Each role maps to a fixed bundle of JWT scopes.
@@ -56,74 +61,74 @@ func ValidAgentRole(r AgentRole) bool {
 // Returns nil for AgentRoleNone (caller should set NoAuth=true instead).
 // GCP token scopes and identity token scopes are NOT included here —
 // they are appended dynamically at dispatch time based on agent config.
-func ScopesForRole(role AgentRole) []AgentTokenScope {
-	return filterWithheldRoleScopesForTest(testing.Testing(), scopesForRole(role))
+func ScopesForRole(role AgentRole) []principal.AgentTokenScope {
+	return FilterWithheldRoleScopesForTest(testing.Testing(), scopesForRole(role))
 }
 
-// roleScopesWithheldForTest holds scopes omitted by a test simulating a
+// RoleScopesWithheldForTest holds scopes omitted by a test simulating a
 // pre-deploy binary whose role bundle predates an additive scope
 // (ptone/scion#8324). Only _test.go code writes it, and
-// filterWithheldRoleScopesForTest ignores it outside a test binary
+// FilterWithheldRoleScopesForTest ignores it outside a test binary
 // (testing.Testing()), so no production path can alter role bundles.
-var roleScopesWithheldForTest map[AgentTokenScope]bool
+var RoleScopesWithheldForTest map[principal.AgentTokenScope]bool
 
-func filterWithheldRoleScopesForTest(inTestBinary bool, scopes []AgentTokenScope) []AgentTokenScope {
-	if !inTestBinary || len(roleScopesWithheldForTest) == 0 || len(scopes) == 0 {
+func FilterWithheldRoleScopesForTest(inTestBinary bool, scopes []principal.AgentTokenScope) []principal.AgentTokenScope {
+	if !inTestBinary || len(RoleScopesWithheldForTest) == 0 || len(scopes) == 0 {
 		return scopes
 	}
-	out := make([]AgentTokenScope, 0, len(scopes))
+	out := make([]principal.AgentTokenScope, 0, len(scopes))
 	for _, s := range scopes {
-		if !roleScopesWithheldForTest[s] {
+		if !RoleScopesWithheldForTest[s] {
 			out = append(out, s)
 		}
 	}
 	return out
 }
 
-func scopesForRole(role AgentRole) []AgentTokenScope {
+func scopesForRole(role AgentRole) []principal.AgentTokenScope {
 	switch role {
 	case AgentRoleNone:
 		return nil
 	case AgentRoleReadOnly:
-		return []AgentTokenScope{
-			ScopeProjectRead,
+		return []principal.AgentTokenScope{
+			principal.ScopeProjectRead,
 			// Reporting its own status is a control-plane concern, not a
 			// write to project state: updateAgentStatus admits an agent
 			// token only for the bearer's own agent ID (ptone/scion#7926).
-			ScopeAgentStatusUpdate,
-			ScopeProjectArtifactRead,
+			principal.ScopeAgentStatusUpdate,
+			principal.ScopeProjectArtifactRead,
 		}
 	case AgentRoleBaseline:
-		return []AgentTokenScope{
-			ScopeProjectRead,
-			ScopeAgentStatusUpdate,
-			ScopeAgentTokenRefresh,
-			ScopeAgentNotify,
-			ScopeAgentPortForward,
-			ScopeProjectArtifactRead,
+		return []principal.AgentTokenScope{
+			principal.ScopeProjectRead,
+			principal.ScopeAgentStatusUpdate,
+			principal.ScopeAgentTokenRefresh,
+			principal.ScopeAgentNotify,
+			principal.ScopeAgentPortForward,
+			principal.ScopeProjectArtifactRead,
 			// Publishing artifacts is how an agent hands a document to
 			// readers on other brokers or in the web UI; it only writes
 			// artifacts homed in the agent's own project.
-			ScopeProjectArtifactWrite,
-			ScopeProjectArtifactRequestReview,
+			principal.ScopeProjectArtifactWrite,
+			principal.ScopeProjectArtifactRequestReview,
 		}
 	case AgentRoleFull:
-		return []AgentTokenScope{
-			ScopeProjectRead,
-			ScopeAgentStatusUpdate,
-			ScopeAgentTokenRefresh,
-			ScopeAgentNotify,
-			ScopeAgentPortForward,
-			ScopeAgentCreate,
-			ScopeAgentSAAssign,
-			ScopeAgentLifecycle,
-			ScopeProjectSecretRead,
-			ScopeProjectTemplateWrite,
-			ScopeProjectSkillWrite,
-			ScopeAgentSetMessageMode,
-			ScopeProjectArtifactRead,
-			ScopeProjectArtifactWrite,
-			ScopeProjectArtifactRequestReview,
+		return []principal.AgentTokenScope{
+			principal.ScopeProjectRead,
+			principal.ScopeAgentStatusUpdate,
+			principal.ScopeAgentTokenRefresh,
+			principal.ScopeAgentNotify,
+			principal.ScopeAgentPortForward,
+			principal.ScopeAgentCreate,
+			principal.ScopeAgentSAAssign,
+			principal.ScopeAgentLifecycle,
+			principal.ScopeProjectSecretRead,
+			principal.ScopeProjectTemplateWrite,
+			principal.ScopeProjectSkillWrite,
+			principal.ScopeAgentSetMessageMode,
+			principal.ScopeProjectArtifactRead,
+			principal.ScopeProjectArtifactWrite,
+			principal.ScopeProjectArtifactRequestReview,
 		}
 	case "":
 		return nil
@@ -132,9 +137,9 @@ func scopesForRole(role AgentRole) []AgentTokenScope {
 	}
 }
 
-// roleOrdinal returns the numeric ordering for role comparison.
+// RoleOrdinal returns the numeric ordering for role comparison.
 // none(0) < readonly(1) < baseline(2) < full(3).
-func roleOrdinal(r AgentRole) int {
+func RoleOrdinal(r AgentRole) int {
 	switch r {
 	case AgentRoleNone:
 		return 0
@@ -153,19 +158,43 @@ func roleOrdinal(r AgentRole) int {
 
 // CompareRoles returns negative if a < b, 0 if equal, positive if a > b.
 func CompareRoles(a, b AgentRole) int {
-	return roleOrdinal(a) - roleOrdinal(b)
+	return RoleOrdinal(a) - RoleOrdinal(b)
 }
 
-// minRole returns the least-privileged role from the given set.
-func minRole(roles ...AgentRole) AgentRole {
+// MinRole returns the least-privileged role from the given set.
+func MinRole(roles ...AgentRole) AgentRole {
 	if len(roles) == 0 {
 		return AgentRoleFull
 	}
 	min := roles[0]
 	for _, r := range roles[1:] {
-		if roleOrdinal(r) < roleOrdinal(min) {
+		if RoleOrdinal(r) < RoleOrdinal(min) {
 			min = r
 		}
 	}
 	return min
+}
+
+// AgentRoleAndScopes extracts the effective role and config-based additional
+// scopes (e.g. GCP token) from the agent record. Used by all dispatch call
+// sites to keep role/scope computation in a single place.
+func AgentRoleAndScopes(agent *store.Agent) (AgentRole, []principal.AgentTokenScope) {
+	if agent == nil {
+		return AgentRoleNone, nil
+	}
+	// Missing role data is treated as least-privileged. Existing pre-role
+	// agents are backfilled to an explicit full role during store migration.
+	role := AgentRoleNone
+	if agent.AppliedConfig != nil && agent.AppliedConfig.AgentRole != "" {
+		role = AgentRole(agent.AppliedConfig.AgentRole)
+	}
+
+	var additionalScopes []principal.AgentTokenScope
+	if agent.AppliedConfig != nil {
+		// GCP token scope is config-based, not role-based.
+		if gcpID := agent.AppliedConfig.GCPIdentity; gcpID != nil && gcpID.MetadataMode == store.GCPMetadataModeAssign && gcpID.ServiceAccountID != "" {
+			additionalScopes = append(additionalScopes, principal.GCPTokenScopeForSA(gcpID.ServiceAccountID))
+		}
+	}
+	return role, additionalScopes
 }

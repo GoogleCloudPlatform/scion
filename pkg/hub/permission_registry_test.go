@@ -238,14 +238,15 @@ func sortedAgentRoleKeys(m map[string][]AgentTokenScope) []string {
 }
 
 // stockAgentRoleBundles returns ScopesForRole for every AgentRole constant
-// declared in agentrole.go (plus DefaultFederationScopes), failing if an
-// AgentRole constant is missing from ValidAgentRole.
+// declared in internal/agentrole/agentrole.go (plus DefaultFederationScopes),
+// failing if an AgentRole constant is missing from ValidAgentRole.
 func stockAgentRoleBundles(t *testing.T) map[string][]AgentTokenScope {
 	t.Helper()
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "agentrole.go", nil, 0)
+	agentrolePath := filepath.Join("internal", "agentrole", "agentrole.go")
+	f, err := parser.ParseFile(fset, agentrolePath, nil, 0)
 	if err != nil {
-		t.Fatalf("parse agentrole.go: %v", err)
+		t.Fatalf("parse %s: %v", agentrolePath, err)
 	}
 	bundles := map[string][]AgentTokenScope{
 		"DefaultFederationScopes": DefaultFederationScopes,
@@ -268,11 +269,11 @@ func stockAgentRoleBundles(t *testing.T) map[string][]AgentTokenScope {
 				}
 				val, ok := stringLit(vs.Values[i])
 				if !ok {
-					t.Fatalf("agentrole.go constant %s is not a string literal", name.Name)
+					t.Fatalf("%s constant %s is not a string literal", agentrolePath, name.Name)
 				}
 				role := AgentRole(val)
 				if !ValidAgentRole(role) {
-					t.Fatalf("agentrole.go constant %s (%q) is rejected by ValidAgentRole", name.Name, role)
+					t.Fatalf("%s constant %s (%q) is rejected by ValidAgentRole", agentrolePath, name.Name, role)
 				}
 				bundles[val] = ScopesForRole(role)
 				found++
@@ -280,7 +281,7 @@ func stockAgentRoleBundles(t *testing.T) map[string][]AgentTokenScope {
 		}
 	}
 	if found < 4 {
-		t.Fatalf("expected at least 4 AgentRole constants in agentrole.go, found %d", found)
+		t.Fatalf("expected at least 4 AgentRole constants in %s, found %d", agentrolePath, found)
 	}
 	return bundles
 }

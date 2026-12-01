@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -250,7 +251,7 @@ func checkRoleNonOptionalScopes(bundles func(AgentRole) []AgentTokenScope, optio
 				"role %q non-optional scopes changed (got %v, want %v): "+
 					"every scope added to an existing role bundle MUST be listed in ceilingOptionalRoleScopes "+
 					"(pkg/hub/authz_effect_ceiling.go) so pre-deploy agent JWTs and frozen bounded delegation ceilings "+
-					"do not fail delegation with 403; see ScopesForRole in pkg/hub/agentrole.go and "+
+					"do not fail delegation with 403; see ScopesForRole in pkg/hub/internal/agentrole/agentrole.go and "+
 					"docs-site/src/content/docs/reference/permissions-policy.md",
 				role, got, want,
 			)
@@ -264,7 +265,7 @@ func checkRoleNonOptionalScopes(bundles func(AgentRole) []AgentTokenScope, optio
 // fails immediately with a pointer to the additive-scope rule
 // (ptone/scion#8324).
 func TestScopesForRole_NonOptionalScopesAreFrozen(t *testing.T) {
-	require.NoError(t, checkRoleNonOptionalScopes(ScopesForRole, ceilingOptionalRoleScopes))
+	require.NoError(t, checkRoleNonOptionalScopes(agentrole.ScopesForRole, ceilingOptionalRoleScopes))
 
 	const syntheticScope AgentTokenScope = "project:test:new_capability"
 	withAdded := func(role AgentRole) []AgentTokenScope {
@@ -306,25 +307,27 @@ func isTestingTestingExpr(e ast.Expr) bool {
 }
 
 // TestRoleScopeWithheldForTest_UnreachableFromProductionCode proves that the
-// pre-deploy simulation hook in agentrole.go is test-only: outside a test
-// binary filterWithheldRoleScopesForTest is a no-op, and no non-test file
-// outside agentrole.go touches roleScopesWithheldForTest or calls
-// filterWithheldRoleScopesForTest.
+// pre-deploy simulation hook in internal/agentrole/agentrole.go is test-only:
+// outside a test binary FilterWithheldRoleScopesForTest is a no-op, and no
+// non-test file outside internal/agentrole/agentrole.go touches
+// RoleScopesWithheldForTest or calls FilterWithheldRoleScopesForTest.
 func TestRoleScopeWithheldForTest_UnreachableFromProductionCode(t *testing.T) {
-	prev := roleScopesWithheldForTest
-	roleScopesWithheldForTest = map[AgentTokenScope]bool{ScopeProjectTemplateWrite: true}
-	t.Cleanup(func() { roleScopesWithheldForTest = prev })
+	prev := agentrole.RoleScopesWithheldForTest
+	t.Cleanup(func() { agentrole.RoleScopesWithheldForTest = prev })
 
-	full := scopesForRole(AgentRoleFull)
+	agentrole.RoleScopesWithheldForTest = nil
+	full := ScopesForRole(AgentRoleFull)
 	require.Contains(t, full, ScopeProjectTemplateWrite)
+
+	agentrole.RoleScopesWithheldForTest = map[AgentTokenScope]bool{ScopeProjectTemplateWrite: true}
 	assert.Equal(t, full, filterWithheldRoleScopesForTest(false, full),
 		"outside a test binary (inTestBinary=false), withheld scopes must never be filtered")
 	assert.NotContains(t, filterWithheldRoleScopesForTest(true, full), ScopeProjectTemplateWrite,
 		"inside a test binary (inTestBinary=true), withheld scopes are filtered for pre-deploy simulation")
-	roleScopesWithheldForTest = prev
+	agentrole.RoleScopesWithheldForTest = prev
 
 	// pkgmove:scan-covers guardScanSubdirs
-	// scanned through readGuardScanDirs: ensures no production file outside agentrole.go touches roleScopesWithheldForTest.
+	// scanned through readGuardScanDirs: ensures no production file outside internal/agentrole/agentrole.go touches RoleScopesWithheldForTest.
 	entries, err := readGuardScanDirs(".")
 	require.NoError(t, err)
 	fset := token.NewFileSet()
@@ -340,20 +343,27 @@ func TestRoleScopeWithheldForTest_UnreachableFromProductionCode(t *testing.T) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.Ident:
-				if n.Name == "roleScopesWithheldForTest" {
+				if n.Name == "RoleScopesWithheldForTest" {
 					varUses[name]++
 				}
 			case *ast.CallExpr:
-				if fn, ok := n.Fun.(*ast.Ident); ok && fn.Name == "filterWithheldRoleScopesForTest" {
-					assert.Equal(t, "agentrole.go", name)
+				var fnName string
+				switch fn := n.Fun.(type) {
+				case *ast.Ident:
+					fnName = fn.Name
+				case *ast.SelectorExpr:
+					fnName = fn.Sel.Name
+				}
+				if fnName == "FilterWithheldRoleScopesForTest" {
+					assert.Equal(t, "internal/agentrole/agentrole.go", name)
 					assert.True(t, len(n.Args) == 2 && isTestingTestingExpr(n.Args[0]),
-						"%s: filterWithheldRoleScopesForTest must pass testing.Testing() as first arg", fset.Position(n.Pos()))
+						"%s: FilterWithheldRoleScopesForTest must pass testing.Testing() as first arg", fset.Position(n.Pos()))
 					callSites++
 				}
 			}
 			return true
 		})
 	}
-	assert.Equal(t, map[string]int{"agentrole.go": 3}, varUses)
+	assert.Equal(t, map[string]int{"internal/agentrole/agentrole.go": 3}, varUses)
 	assert.Equal(t, 1, callSites)
 }

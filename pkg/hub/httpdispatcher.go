@@ -443,30 +443,6 @@ func (d *HTTPAgentDispatcher) recordDroppedScopeWarnings(ctx context.Context, ag
 	}
 }
 
-// agentRoleAndScopes extracts the effective role and config-based additional
-// scopes (e.g. GCP token) from the agent record. Used by all dispatch call
-// sites to keep role/scope computation in a single place.
-func agentRoleAndScopes(agent *store.Agent) (AgentRole, []AgentTokenScope) {
-	if agent == nil {
-		return AgentRoleNone, nil
-	}
-	// Missing role data is treated as least-privileged. Existing pre-role
-	// agents are backfilled to an explicit full role during store migration.
-	role := AgentRoleNone
-	if agent.AppliedConfig != nil && agent.AppliedConfig.AgentRole != "" {
-		role = AgentRole(agent.AppliedConfig.AgentRole)
-	}
-
-	var additionalScopes []AgentTokenScope
-	if agent.AppliedConfig != nil {
-		// GCP token scope is config-based, not role-based.
-		if gcpID := agent.AppliedConfig.GCPIdentity; gcpID != nil && gcpID.MetadataMode == store.GCPMetadataModeAssign && gcpID.ServiceAccountID != "" {
-			additionalScopes = append(additionalScopes, GCPTokenScopeForSA(gcpID.ServiceAccountID))
-		}
-	}
-	return role, additionalScopes
-}
-
 // SetHubEndpoint sets the Hub endpoint URL that agents will use to call back.
 func (d *HTTPAgentDispatcher) SetHubEndpoint(endpoint string) {
 	d.hubEndpoint = endpoint
