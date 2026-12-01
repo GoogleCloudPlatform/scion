@@ -15,7 +15,11 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -540,6 +544,9 @@ func TestList_Tombstone_LookupCapCarriesOver(t *testing.T) {
 }
 
 func TestList_Tombstone_ForbiddenLookup(t *testing.T) {
+	podEventForbiddenLogged.Store(false)
+	t.Cleanup(func() { podEventForbiddenLogged.Store(false) })
+
 	rt, cs, _ := newTombstoneTestRuntime(t)
 	pod := tombstoneTestPod("agent-r", "uid-r", false)
 	createPod(t, cs, pod)
@@ -553,11 +560,79 @@ func TestList_Tombstone_ForbiddenLookup(t *testing.T) {
 	if got := mustList(t, rt, nil); len(got) != 0 {
 		t.Fatalf("got %+v, want no tombstone without event access", got)
 	}
-	rt.podTrack.mu.Lock()
-	logged := rt.podTrack.forbiddenLogged
-	rt.podTrack.mu.Unlock()
-	if !logged {
+	if !podEventForbiddenLogged.Load() {
 		t.Error("expected the Forbidden lookup to be logged once")
+	}
+}
+
+func TestList_Tombstone_ForbiddenWarningOnceAcrossInstances(t *testing.T) {
+	podEventForbiddenLogged.Store(false)
+	t.Cleanup(func() { podEventForbiddenLogged.Store(false) })
+
+	var buf bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+
+	const warnMsg = "Failed to list events for a vanished agent pod"
+
+	vanishWithErr := func(rt *KubernetesRuntime, cs *k8sfake.Clientset, name, uid string) {
+		t.Helper()
+		pod := tombstoneTestPod(name, uid, false)
+		createPod(t, cs, pod)
+		mustList(t, rt, nil)
+		deletePod(t, cs, pod)
+		if got := mustList(t, rt, nil); len(got) != 0 {
+			t.Fatalf("got %+v, want no tombstone when event list fails", got)
+		}
+	}
+
+	// Two separate KubernetesRuntime instances both hitting Forbidden must emit
+	// only a single process-wide warning.
+	rt1, cs1, _ := newTombstoneTestRuntime(t)
+	rt2, cs2, _ := newTombstoneTestRuntime(t)
+	forbiddenReactor := func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return true, nil, k8serrors.NewForbidden(schema.GroupResource{Resource: "events"}, "", nil)
+	}
+	cs1.PrependReactor("list", "events", forbiddenReactor)
+	cs2.PrependReactor("list", "events", forbiddenReactor)
+
+	vanishWithErr(rt1, cs1, "agent-forb-1", "uid-forb-1")
+	vanishWithErr(rt2, cs2, "agent-forb-2", "uid-forb-2")
+
+	if count := strings.Count(buf.String(), warnMsg); count != 1 {
+		t.Fatalf("Forbidden warnings across two instances = %d, want 1\nlogs:\n%s", count, buf.String())
+	}
+
+	// Non-Forbidden errors still use the per-instance podEventWarnInterval.
+	buf.Reset()
+	errTransient := errors.New("apiserver timeout")
+	rt3, cs3, clock3 := newTombstoneTestRuntime(t)
+	rt4, cs4, _ := newTombstoneTestRuntime(t)
+	transientReactor := func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return true, nil, errTransient
+	}
+	cs3.PrependReactor("list", "events", transientReactor)
+	cs4.PrependReactor("list", "events", transientReactor)
+
+	// First transient error on rt3 logs; immediate second on rt3 is suppressed.
+	vanishWithErr(rt3, cs3, "agent-err-1", "uid-err-1")
+	vanishWithErr(rt3, cs3, "agent-err-2", "uid-err-2")
+	if count := strings.Count(buf.String(), warnMsg); count != 1 {
+		t.Fatalf("transient warnings on rt3 within interval = %d, want 1\nlogs:\n%s", count, buf.String())
+	}
+
+	// Separate instance rt4 has its own interval and logs independently.
+	vanishWithErr(rt4, cs4, "agent-err-3", "uid-err-3")
+	if count := strings.Count(buf.String(), warnMsg); count != 2 {
+		t.Fatalf("transient warnings after rt4 = %d, want 2\nlogs:\n%s", count, buf.String())
+	}
+
+	// Once podEventWarnInterval elapses on rt3, rt3 logs again.
+	clock3.advance(podEventWarnInterval)
+	vanishWithErr(rt3, cs3, "agent-err-4", "uid-err-4")
+	if count := strings.Count(buf.String(), warnMsg); count != 3 {
+		t.Fatalf("transient warnings after rt3 interval elapsed = %d, want 3\nlogs:\n%s", count, buf.String())
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -91,6 +92,11 @@ const podEventLookupsPerList = 3
 // podEventWarnInterval rate-limits the warning logged for failed lookups
 // other than Forbidden (which is logged once per process).
 const podEventWarnInterval = 10 * time.Minute
+
+// podEventForbiddenLogged suppresses repeated Forbidden warnings across all
+// KubernetesRuntime instances in the process (missing RBAC will not fix itself,
+// and runtimes may be rebuilt between lookups).
+var podEventForbiddenLogged atomic.Bool
 
 // podEventReasonPreempted and podEventReasonEvicted are the Event reasons the
 // scheduler (preemption) and the kubelet (node-pressure eviction) record on
@@ -165,8 +171,7 @@ type podTracker struct {
 	tombstones map[string]*podTombstone  // by agentKey
 	starts     map[string]startMark      // by namespace/agent name
 
-	forbiddenLogged bool
-	lastWarn        time.Time
+	lastWarn time.Time
 }
 
 func (t *podTracker) init() {
@@ -468,21 +473,20 @@ func (r *KubernetesRuntime) podDisruptionFromEvents(ctx context.Context, p *trac
 
 // warnEventLookupFailed logs a failed Events lookup at Warn: a Forbidden
 // error once per process (missing RBAC will not fix itself), any other error
-// at most once per podEventWarnInterval.
+// at most once per podEventWarnInterval on this runtime instance.
 func (r *KubernetesRuntime) warnEventLookupFailed(p *trackedPod, err error) {
-	t := &r.podTrack
-	t.mu.Lock()
 	log := false
 	if k8serrors.IsForbidden(err) {
-		if !t.forbiddenLogged {
-			t.forbiddenLogged = true
+		log = podEventForbiddenLogged.CompareAndSwap(false, true)
+	} else {
+		t := &r.podTrack
+		t.mu.Lock()
+		if now := r.now(); t.lastWarn.IsZero() || now.Sub(t.lastWarn) >= podEventWarnInterval {
+			t.lastWarn = now
 			log = true
 		}
-	} else if now := r.now(); t.lastWarn.IsZero() || now.Sub(t.lastWarn) >= podEventWarnInterval {
-		t.lastWarn = now
-		log = true
+		t.mu.Unlock()
 	}
-	t.mu.Unlock()
 	if log {
 		runtimeLog().Warn("Failed to list events for a vanished agent pod; a preemption or eviction may not be reported",
 			"pod", p.name, "namespace", p.namespace, "error", err)
