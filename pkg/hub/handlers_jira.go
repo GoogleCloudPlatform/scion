@@ -319,7 +319,7 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	siteOrCloudChanged := prevSiteConfigured && (next.SiteURL != prevSiteURL || (prevCloudID != "" && next.CloudID != prevCloudID))
 	markSiteMismatch := false
 	if siteOrCloudChanged && s.store != nil {
-		linkedProjects, err := s.listAllLinkedJiraProjects(ctx)
+		linkedProjects, err := s.JiraLinkService().ListAllLinkedProjects(ctx)
 		if err != nil {
 			slog.Error("Failed to check linked Jira projects before site change", "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
@@ -349,6 +349,21 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer releaseLock()
+
+		// Fail-closed ordering (O3): mark all links site_mismatch BEFORE
+		// persisting or swapping the new site config so a failed mark never
+		// leaves links falsely "ok" under the new site.
+		marked, err := s.store.MarkAllJiraProjectLinksSiteMismatch(ctx, s.jiraNow())
+		if err != nil {
+			slog.Error("Failed to mark Jira project links site_mismatch before forced site change", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to mark existing project links as site_mismatch before site change", nil)
+			return
+		}
+		slog.Info("Marked Jira project links site_mismatch for forced site change",
+			"user", userID,
+			"marked_links", marked,
+		)
 	}
 
 	// Persist first when OperationalSettings is wired so a failed DB write
@@ -371,20 +386,6 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.config.JiraConfig = next
 	s.mu.Unlock()
-
-	if markSiteMismatch {
-		if marked, err := s.store.MarkAllJiraProjectLinksSiteMismatch(ctx, s.jiraNow()); err != nil {
-			slog.Error("Failed to mark Jira project links site_mismatch after forced site change", "error", err)
-			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-				"Jira site updated, but failed to mark existing project links as site_mismatch", nil)
-			return
-		} else {
-			slog.Info("Marked Jira project links site_mismatch after forced site change",
-				"user", userID,
-				"marked_links", marked,
-			)
-		}
-	}
 
 	slog.Info("Jira Cloud configuration updated via admin API",
 		"user", userID,

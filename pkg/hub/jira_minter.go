@@ -27,7 +27,7 @@ import (
 
 // ErrJiraSiteHasLinks is returned by DisconnectJiraSite when Jira project links
 // still exist and force is false (mapped to HTTP 409 jira_site_has_links).
-var ErrJiraSiteHasLinks = errors.New("jira site still has linked Scion projects")
+var ErrJiraSiteHasLinks = jiraapp.ErrSiteHasLinks
 
 const (
 	jiraHealthLockWaitTimeout  = 5 * time.Second
@@ -207,101 +207,43 @@ func (s *Server) acquireJiraHealthCheckLock(ctx context.Context) (func(), error)
 	}
 }
 
-// MarkAllJiraLinksSiteMismatch marks every existing Jira project link as
-// site_mismatch in a single transaction under LockJiraHealthCheck (§3.3).
-func (s *Server) MarkAllJiraLinksSiteMismatch(ctx context.Context) (int, error) {
-	if s.store == nil {
-		return 0, nil
-	}
-	releaseLock, err := s.acquireJiraHealthCheckLock(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer releaseLock()
-	return s.store.MarkAllJiraProjectLinksSiteMismatch(ctx, s.jiraNow())
-}
-
-// listAllLinkedJiraProjects returns all Scion projects currently holding a
-// JiraProjectLink, sorted by project name ascending, for 409 conflict details.
-func (s *Server) listAllLinkedJiraProjects(ctx context.Context) ([]jiraapp.AssignedProjectRef, error) {
-	if s.store == nil {
-		return nil, nil
-	}
-	byASA, err := s.JiraLinkService().ListAssignedProjectsByASA(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]jiraapp.AssignedProjectRef, 0)
-	for _, refs := range byASA {
-		out = append(out, refs...)
-	}
-	// Deterministic ordering by name then ID.
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && (out[j].Name < out[j-1].Name || (out[j].Name == out[j-1].Name && out[j].ID < out[j-1].ID)); j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
-	return out, nil
-}
-
-// DisconnectJiraSite disconnects the Hub's Jira Cloud site configuration
-// (reusable entry point for Step 2's DELETE /api/v1/jira, §3.7).
-//
-// When Jira project links exist and force is false, it returns
-// (0, linkedProjects, ErrJiraSiteHasLinks) without modifying configuration or
-// links. When force is true (or no links exist), it clears SiteURL, CloudID,
-// WebhooksEnabled, and MCPEnabled, persists the updated config, and—when links
-// exist—marks every link site_mismatch in one transaction under
-// LockJiraHealthCheck.
+// DisconnectJiraSite is a thin Server adapter over jiraapp.LinkService.DisconnectSite
+// for DELETE /api/v1/jira (§3.7).
 func (s *Server) DisconnectJiraSite(
 	ctx context.Context,
 	force bool,
 	updatedBy string,
 ) (int, []jiraapp.AssignedProjectRef, error) {
-	linkedProjects, err := s.listAllLinkedJiraProjects(ctx)
-	if err != nil {
-		return 0, nil, err
-	}
-	if len(linkedProjects) > 0 && !force {
-		return 0, linkedProjects, ErrJiraSiteHasLinks
-	}
-
-	s.mu.RLock()
-	next := s.config.JiraConfig
-	s.mu.RUnlock()
-
-	next.SiteURL = ""
-	next.CloudID = ""
-	next.WebhooksEnabled = false
-	next.MCPEnabled = false
-
-	var releaseLock func()
-	if len(linkedProjects) > 0 {
-		releaseLock, err = s.acquireJiraHealthCheckLock(ctx)
+	withLock := func(lockCtx context.Context, fn func(context.Context) error) error {
+		release, err := s.acquireJiraHealthCheckLock(lockCtx)
 		if err != nil {
-			return 0, nil, err
+			return err
 		}
-		defer releaseLock()
+		defer release()
+		return fn(lockCtx)
 	}
+	persistDisconnected := func(pCtx context.Context) error {
+		s.mu.RLock()
+		next := s.config.JiraConfig
+		s.mu.RUnlock()
 
-	if ops := s.GetOperationalSettings(); ops != nil {
-		if err := s.persistJiraConfigToDB(ctx, ops, next, updatedBy); err != nil {
-			return 0, nil, err
+		next.SiteURL = ""
+		next.CloudID = ""
+		next.WebhooksEnabled = false
+		next.MCPEnabled = false
+
+		if ops := s.GetOperationalSettings(); ops != nil {
+			if err := s.persistJiraConfigToDB(pCtx, ops, next, updatedBy); err != nil {
+				return err
+			}
+		} else if err := s.persistJiraConfigToYAML(next); err != nil {
+			slog.Warn("Failed to persist disconnected Jira config to settings.yaml (in-memory config updated)", "error", err)
 		}
-	} else if err := s.persistJiraConfigToYAML(next); err != nil {
-		slog.Warn("Failed to persist disconnected Jira config to settings.yaml (in-memory config updated)", "error", err)
-	}
 
-	s.mu.Lock()
-	s.config.JiraConfig = next
-	s.mu.Unlock()
-
-	marked := 0
-	if len(linkedProjects) > 0 && s.store != nil {
-		marked, err = s.store.MarkAllJiraProjectLinksSiteMismatch(ctx, s.jiraNow())
-		if err != nil {
-			return 0, nil, err
-		}
+		s.mu.Lock()
+		s.config.JiraConfig = next
+		s.mu.Unlock()
+		return nil
 	}
-	return marked, nil, nil
+	return s.JiraLinkService().DisconnectSite(ctx, force, withLock, persistDisconnected)
 }

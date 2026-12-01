@@ -1908,9 +1908,9 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 			},
 		},
 
-		// --- DELETE ---
+		// --- DELETE (row-first, sweep-after, R1) ---
 		{
-			name:    "delete_secret_error_preserves_row_and_retry_succeeds",
+			name:    "delete_secret_error_after_row_delete_and_orphan_sweep_retry_succeeds",
 			seed:    true,
 			seedMCP: true,
 			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
@@ -1924,19 +1924,16 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 			},
 			wantStatus: http.StatusInternalServerError,
 			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
-				// Row remains intact so retry can finish deleting secrets + row.
-				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
-				require.NoError(t, err)
-				assert.Equal(t, env.asaID, row.ID)
+				// Row is already gone (no link can attach); retrying DELETE runs
+				// the rowMissing orphan sweep (404) and cleans all residual secrets.
+				_, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				assert.ErrorIs(t, err, store.ErrNotFound)
 
 				env.fb.mu.Lock()
 				env.fb.failDeleteFn = nil
 				env.fb.mu.Unlock()
 				retryRec := doJiraASAAdminReq(t, env.srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+env.asaID, nil)
-				require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
-				rows, err := env.s.ListJiraServiceAccounts(context.Background())
-				require.NoError(t, err)
-				assert.Empty(t, rows)
+				require.Equal(t, http.StatusNotFound, retryRec.Code, retryRec.Body.String())
 				assertSecretKeys(t, env.srv, env.s, map[string]string{})
 			},
 		},
@@ -1974,7 +1971,7 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 			},
 		},
 		{
-			name:    "delete_row_delete_error_after_secrets_deleted_and_retry_succeeds",
+			name:    "delete_row_delete_error_preserves_row_and_secrets_and_retry_succeeds",
 			seed:    true,
 			seedMCP: true,
 			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
@@ -1985,7 +1982,14 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 			},
 			wantStatus: http.StatusInternalServerError,
 			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
-				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+				// Row-first invariant: DB delete failed, so BOTH row and secrets remain intact.
+				_, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+					JiraASASecretKey(env.asaID, JiraASASecretFieldMCPAPIKey):    "orig-mcp-key",
+				})
+
 				env.hooks.OnDeleteJiraServiceAccount = nil
 				retryRec := doJiraASAAdminReq(t, env.srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+env.asaID, nil)
 				require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
@@ -1996,7 +2000,78 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 			},
 		},
 		{
-			name:    "delete_force_secret_error_preserves_row_links_and_retry_succeeds",
+			name:    "delete_assign_race_before_row_delete_non_force_preserves_row_and_secrets",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				proj := &store.Project{ID: uuid.New().String(), Name: "RaceNonForce", Slug: "race-non-force"}
+				require.NoError(t, env.s.CreateProject(context.Background(), proj))
+				var raced bool
+				env.hooks.OnDeleteJiraServiceAccount = func(ctx context.Context, id string) error {
+					if !raced {
+						raced = true
+						// Simulate AssignLink landing between pre-check and DeleteJiraServiceAccount.
+						_, err := env.srv.JiraLinkService().AssignLink(ctx, jiraapp.AssignLinkInput{
+							ProjectID:        proj.ID,
+							ServiceAccountID: id,
+							AccessLevel:      store.JiraAccessLevelRead,
+						})
+						require.NoError(t, err)
+					}
+					return env.hooks.Store.DeleteJiraServiceAccount(ctx, id)
+				}
+				return http.MethodDelete, "/api/v1/jira/service-accounts/" + env.asaID, nil
+			},
+			wantStatus: http.StatusConflict,
+			wantErrSub: ErrCodeJiraASAInUse,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				// R1 invariant: row, link, AND all secrets remain intact (no half-deleted ASA).
+				_, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				links, err := env.s.ListJiraProjectLinksByASA(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.Len(t, links, 1)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+					JiraASASecretKey(env.asaID, JiraASASecretFieldMCPAPIKey):    "orig-mcp-key",
+				})
+			},
+		},
+		{
+			name:    "delete_assign_race_before_row_delete_force_deletes_all",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				proj := &store.Project{ID: uuid.New().String(), Name: "RaceForce", Slug: "race-force"}
+				require.NoError(t, env.s.CreateProject(context.Background(), proj))
+				var raced bool
+				env.hooks.OnForceDeleteJiraServiceAccount = func(ctx context.Context, id string) ([]string, error) {
+					if !raced {
+						raced = true
+						_, err := env.srv.JiraLinkService().AssignLink(ctx, jiraapp.AssignLinkInput{
+							ProjectID:        proj.ID,
+							ServiceAccountID: id,
+							AccessLevel:      store.JiraAccessLevelRead,
+						})
+						require.NoError(t, err)
+					}
+					return env.hooks.Store.ForceDeleteJiraServiceAccount(ctx, id)
+				}
+				return http.MethodDelete, "/api/v1/jira/service-accounts/" + env.asaID + "?force=true", nil
+			},
+			wantStatus: http.StatusNoContent,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				links, err := env.s.ListJiraProjectLinks(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, links)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name:    "delete_force_secret_error_after_row_delete_and_orphan_sweep_retry_succeeds",
 			seed:    true,
 			seedMCP: true,
 			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
@@ -2021,25 +2096,19 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 			},
 			wantStatus: http.StatusInternalServerError,
 			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
-				// Row and links remain intact so retry can finish deleting secrets + links + row.
-				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				// Row and links are atomically gone; retrying DELETE hits rowMissing (404)
+				// and sweeps any leftover orphan secrets cleanly.
+				_, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				assert.ErrorIs(t, err, store.ErrNotFound)
+				links, err := env.s.ListJiraProjectLinks(context.Background())
 				require.NoError(t, err)
-				assert.Equal(t, env.asaID, row.ID)
-				links, err := env.s.ListJiraProjectLinksByASA(context.Background(), env.asaID)
-				require.NoError(t, err)
-				assert.Len(t, links, 1)
+				assert.Empty(t, links)
 
 				env.fb.mu.Lock()
 				env.fb.failDeleteFn = nil
 				env.fb.mu.Unlock()
 				retryRec := doJiraASAAdminReq(t, env.srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+env.asaID+"?force=true", nil)
-				require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
-				rows, err := env.s.ListJiraServiceAccounts(context.Background())
-				require.NoError(t, err)
-				assert.Empty(t, rows)
-				links, err = env.s.ListJiraProjectLinks(context.Background())
-				require.NoError(t, err)
-				assert.Empty(t, links)
+				require.Equal(t, http.StatusNotFound, retryRec.Code, retryRec.Body.String())
 				assertSecretKeys(t, env.srv, env.s, map[string]string{})
 			},
 		},
@@ -2081,7 +2150,7 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 			},
 		},
 		{
-			name:    "delete_force_row_delete_error_after_secrets_deleted_and_retry_succeeds",
+			name:    "delete_force_row_delete_error_preserves_row_links_and_secrets_and_retry_succeeds",
 			seed:    true,
 			seedMCP: true,
 			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
@@ -2099,14 +2168,24 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 			},
 			wantStatus: http.StatusInternalServerError,
 			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
-				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+				// Row-first invariant: ForceDelete failed, so row, link, AND secrets all remain intact.
+				_, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				links, err := env.s.ListJiraProjectLinks(context.Background())
+				require.NoError(t, err)
+				assert.Len(t, links, 1)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+					JiraASASecretKey(env.asaID, JiraASASecretFieldMCPAPIKey):    "orig-mcp-key",
+				})
+
 				env.hooks.OnForceDeleteJiraServiceAccount = nil
 				retryRec := doJiraASAAdminReq(t, env.srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+env.asaID+"?force=true", nil)
 				require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
 				rows, err := env.s.ListJiraServiceAccounts(context.Background())
 				require.NoError(t, err)
 				assert.Empty(t, rows)
-				links, err := env.s.ListJiraProjectLinks(context.Background())
+				links, err = env.s.ListJiraProjectLinks(context.Background())
 				require.NoError(t, err)
 				assert.Empty(t, links)
 				assertSecretKeys(t, env.srv, env.s, map[string]string{})
@@ -2614,4 +2693,181 @@ func TestJiraSiteAPI_SiteChangeAndDisconnect409Force(t *testing.T) {
 	linkAfterDisconnect, err := s.GetJiraProjectLink(ctx, proj.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.JiraLinkStateSiteMismatch, linkAfterDisconnect.Status.State)
+}
+
+// R2 regression test: concurrent reassign between BindProject's access proof
+// (under asaRW, which can see OPS) and CreateJiraProjectBinding must fail with
+// 409 and leave OPS unbound under asaRO (which cannot see OPS).
+func TestJiraLinksAPI_BindReassignRaceReturns409AndDoesNotBindInvisible(t *testing.T) {
+	var hooks *hubstorefakes.HookStore
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+		hooks = &hubstorefakes.HookStore{Store: inner}
+		return hooks
+	})
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	// Fake Atlassian: cid-rw sees ENG & OPS; cid-ro sees ENG only.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth/token":
+			var req struct {
+				ClientID string `json:"client_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "tok-" + req.ClientID,
+				"expires_in":   3600,
+				"scope":        "read:jira-work write:jira-work read:jira-user",
+			})
+		case "/ex/jira/11111111-2222-3333-4444-555555555555/rest/api/3/project/OPS",
+			"/ex/jira/11111111-2222-3333-4444-555555555555/rest/api/3/project/10002":
+			if r.Header.Get("Authorization") == "Bearer tok-cid-rw" {
+				_, _ = w.Write([]byte(`{"id":"10002","key":"OPS","name":"Operations"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	configureJiraTestSite(srv, ts)
+
+	ctx := context.Background()
+	asaRW := &store.JiraServiceAccount{
+		Name: "asa-rw", ClientID: "cid-rw", AccountID: "712020:rw", DisplayName: "RW",
+		GrantedScopes: []string{"read:jira-work", "write:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	asaRO := &store.JiraServiceAccount{
+		Name: "asa-ro", ClientID: "cid-ro", AccountID: "712020:ro", DisplayName: "RO",
+		GrantedScopes: []string{"read:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asaRW))
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asaRO))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaRW.ID, JiraASASecretFieldClientSecret, "sec-rw", "admin"))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaRO.ID, JiraASASecretFieldClientSecret, "sec-ro", "admin"))
+
+	proj := &store.Project{ID: uuid.New().String(), Name: "BindRace", Slug: "bind-race"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	_, err := srv.JiraLinkService().AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID: proj.ID, ServiceAccountID: asaRW.ID, AccessLevel: store.JiraAccessLevelRead,
+	})
+	require.NoError(t, err)
+
+	var raced bool
+	hooks.OnCreateJiraProjectBinding = func(c context.Context, b *store.JiraProjectBinding) (*store.JiraProjectBinding, bool, error) {
+		if !raced {
+			raced = true
+			_, assignErr := srv.JiraLinkService().AssignLink(c, jiraapp.AssignLinkInput{
+				ProjectID: proj.ID, ServiceAccountID: asaRO.ID, AccessLevel: store.JiraAccessLevelRead,
+			})
+			require.NoError(t, assignErr)
+		}
+		return hooks.Store.CreateJiraProjectBinding(c, b)
+	}
+	fault.Arm()
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "OPS",
+	})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+	link, err := s.GetJiraProjectLink(ctx, proj.ID)
+	require.NoError(t, err)
+	assert.Equal(t, asaRO.ID, link.ServiceAccountID)
+	bindings, err := s.ListJiraProjectBindings(ctx, proj.ID)
+	require.NoError(t, err)
+	assert.Empty(t, bindings, "OPS must not be bound under asaRO which cannot see it")
+}
+
+// R2 regression test: a VerifyProject started under ASA A that finishes after
+// a concurrent reassign to ASA B must return 409 and must not overwrite B's
+// binding_lost status with A's stale ok.
+func TestJiraLinksAPI_VerifyReassignRaceReturns409AndPreservesNewASAStatus(t *testing.T) {
+	var hooks *hubstorefakes.HookStore
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+		hooks = &hubstorefakes.HookStore{Store: inner}
+		return hooks
+	})
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth/token":
+			var req struct {
+				ClientID string `json:"client_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "tok-" + req.ClientID,
+				"expires_in":   3600,
+				"scope":        "read:jira-work write:jira-work read:jira-user",
+			})
+		case "/ex/jira/11111111-2222-3333-4444-555555555555/rest/api/3/project/OPS",
+			"/ex/jira/11111111-2222-3333-4444-555555555555/rest/api/3/project/10002":
+			if r.Header.Get("Authorization") == "Bearer tok-cid-rw" {
+				_, _ = w.Write([]byte(`{"id":"10002","key":"OPS","name":"Operations"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	configureJiraTestSite(srv, ts)
+
+	ctx := context.Background()
+	asaRW := &store.JiraServiceAccount{
+		Name: "asa-vrw", ClientID: "cid-rw", AccountID: "712020:vrw", DisplayName: "RW",
+		GrantedScopes: []string{"read:jira-work", "write:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	asaRO := &store.JiraServiceAccount{
+		Name: "asa-vro", ClientID: "cid-ro", AccountID: "712020:vro", DisplayName: "RO",
+		GrantedScopes: []string{"read:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asaRW))
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asaRO))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaRW.ID, JiraASASecretFieldClientSecret, "sec-rw", "admin"))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaRO.ID, JiraASASecretFieldClientSecret, "sec-ro", "admin"))
+
+	proj := &store.Project{ID: uuid.New().String(), Name: "VerifyRace", Slug: "verify-race"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	_, err := srv.JiraLinkService().AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID: proj.ID, ServiceAccountID: asaRW.ID, AccessLevel: store.JiraAccessLevelRead,
+	})
+	require.NoError(t, err)
+	_, err = srv.JiraLinkService().BindProject(ctx, jiraapp.BindProjectInput{
+		ProjectID: proj.ID, JiraProjectKey: "OPS",
+	})
+	require.NoError(t, err)
+
+	// Reassign to asaRO right before VerifyProject's status write lands.
+	var raced bool
+	hooks.OnUpdateJiraProjectLinkStatus = func(c context.Context, projectID string, upd store.JiraProjectLinkStatusUpdate) (bool, error) {
+		if !raced && upd.ExpectedServiceAccountID == asaRW.ID {
+			raced = true
+			_, assignErr := srv.JiraLinkService().AssignLink(c, jiraapp.AssignLinkInput{
+				ProjectID: proj.ID, ServiceAccountID: asaRO.ID, AccessLevel: store.JiraAccessLevelRead,
+			})
+			require.NoError(t, assignErr)
+		}
+		return hooks.Store.UpdateJiraProjectLinkStatus(c, projectID, upd)
+	}
+	fault.Arm()
+
+	_, verifyErr := srv.JiraLinkService().VerifyProject(ctx, proj.ID)
+	require.ErrorIs(t, verifyErr, store.ErrJiraLinkServiceAccountChanged)
+
+	link, err := s.GetJiraProjectLink(ctx, proj.ID)
+	require.NoError(t, err)
+	assert.Equal(t, asaRO.ID, link.ServiceAccountID)
+	assert.Equal(t, store.JiraLinkStateBindingLost, link.Status.State, "stale verify under asaRW must not overwrite asaRO's binding_lost status")
+	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, link.Status.Bindings["10002"])
 }

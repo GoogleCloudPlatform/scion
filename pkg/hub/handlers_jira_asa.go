@@ -278,10 +278,13 @@ func (e *jiraASACommitError) Unwrap() error { return e.err }
 //     the row disappeared with ErrNotFound), keeping mcp_*_present flags aligned
 //     with stored keys and preserving client_secret on failed updates.
 //   - Delete (called under acquireJiraASAMutationLock): invalidates the minter
-//     cache before and after deleting secrets; removes all jira.asa.<id>.*
-//     secrets BEFORE deleting the row so a transient secret backend failure
-//     leaves the row intact for retry; when rowMissing is true, sweeps any
-//     residual secrets idempotently before returning ErrNotFound.
+//     cache before and after; executes rowCommit FIRST (inside a transaction
+//     that locks the ASA row, checks/deletes links, and deletes the ASA row)
+//     so a refused delete (409 asa_in_use) or DB failure NEVER wipes secrets
+//     from a still-live ASA. Only after the DB row is gone does it sweep all
+//     jira.asa.<id>.* secrets; if that sweep fails, the failure is logged with
+//     asa_id and returned (500), and retrying DELETE /api/v1/jira/service-accounts/{id}
+//     hits the rowMissing path and sweeps any residual secrets idempotently.
 //   - Residual cases:
 //     1. Compensation itself fails because the secret backend is unavailable:
 //     logged with asa_id and field and the primary error is returned. For
@@ -387,13 +390,19 @@ func (s *Server) commitJiraASAMutation(reqCtx context.Context, plan jiraASACommi
 			s.InvalidateJiraASACache(plan.asaID)
 			return &jiraASACommitError{stage: jiraASAStageRow, err: store.ErrNotFound}
 		}
+		// Row-first, sweep-after (R1): commit the DB delete (under row lock)
+		// BEFORE irreversibly sweeping secrets so a concurrent AssignLink
+		// (ErrJiraServiceAccountInUse) or DB error can never leave a live ASA
+		// without its client_secret. If the post-delete secret sweep fails,
+		// retrying DELETE with the same asa_id runs the rowMissing sweep above.
+		if err := plan.rowCommit(opCtx); err != nil {
+			return &jiraASACommitError{stage: jiraASAStageRow, err: err}
+		}
+		s.InvalidateJiraASACache(plan.asaID)
 		if err := s.DeleteAllJiraASASecrets(opCtx, plan.asaID); err != nil {
 			return &jiraASACommitError{stage: jiraASAStageSecret, err: err}
 		}
 		s.InvalidateJiraASACache(plan.asaID)
-		if err := plan.rowCommit(opCtx); err != nil {
-			return &jiraASACommitError{stage: jiraASAStageRow, err: err}
-		}
 		return nil
 
 	default:
