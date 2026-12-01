@@ -47,6 +47,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth/adcsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -1554,6 +1555,9 @@ func runBrokerProvide(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		if err := checkExistingProviderPath(ctx, client, projectID, brokerID, brokerName, projectName, explicitPath, remote); err != nil {
+			return err
+		}
 		localProjectPath = explicitPath
 	}
 
@@ -1674,6 +1678,54 @@ func resolveProvidePath(path, projectName, projectSlug string, remote bool) (str
 		return "", fmt.Errorf("--path %q is the global scion directory and cannot be registered for project %q", path, projectName)
 	}
 	return resolved, nil
+}
+
+// checkExistingProviderPath checks whether brokerID already provides
+// projectID with a different path. When it does, an explicit --path is
+// rejected rather than silently ignored by the hub's AddProvider endpoint.
+func checkExistingProviderPath(ctx context.Context, client hubclient.Client, projectID, brokerID, brokerName, projectName, explicitPath string, remote bool) error {
+	providersResp, err := client.Projects().ListProviders(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("failed to check existing providers for project %q: %w", projectName, err)
+	}
+	for _, p := range providersResp.Providers {
+		if p.BrokerID != brokerID {
+			continue
+		}
+		if providePathsEqual(p.LocalPath, explicitPath, remote) {
+			return nil
+		}
+		if p.LocalPath != "" {
+			return fmt.Errorf("broker %q already provides this project (current path: %q); path not changed — to change it, run 'scion runtime-broker withdraw' first and then re-run 'scion runtime-broker provide --path'", brokerName, p.LocalPath)
+		}
+		return fmt.Errorf("broker %q already provides this project (no local path registered); path not changed — to set a local path, run 'scion runtime-broker withdraw' first and then re-run 'scion runtime-broker provide --path'", brokerName)
+	}
+	return nil
+}
+
+// providePathsEqual reports whether a stored provider path and an explicit
+// --path refer to the same location. For remote brokers, both paths are
+// cleaned lexically with forward-slash rules (normalising Windows
+// backslashes) without inspecting the local filesystem. For the local
+// broker, both paths are canonicalised via pathcanon (absolute, cleaned,
+// symlinks resolved, and OS-native comparison on Windows).
+func providePathsEqual(storedPath, requestedPath string, remote bool) bool {
+	if storedPath == "" || requestedPath == "" {
+		return storedPath == requestedPath
+	}
+	if remote {
+		return normalizeProvidePathLexical(storedPath) == normalizeProvidePathLexical(requestedPath)
+	}
+	if w1, err := pathcanon.Within(storedPath, requestedPath); err == nil {
+		if w2, err := pathcanon.Within(requestedPath, storedPath); err == nil {
+			return w1 && w2
+		}
+	}
+	return normalizeProvidePathLexical(storedPath) == normalizeProvidePathLexical(requestedPath)
+}
+
+func normalizeProvidePathLexical(p string) string {
+	return slashpath.Clean(strings.ReplaceAll(p, "\\", "/"))
 }
 
 func runBrokerWithdraw(cmd *cobra.Command, args []string) error {

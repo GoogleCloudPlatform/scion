@@ -125,12 +125,15 @@ func TestProvideBrokerToProject_ReturnsAddError(t *testing.T) {
 // provideMockHub records provider-add bodies and project updates, and
 // resolves projects by ID.
 type provideMockHub struct {
-	mu        sync.Mutex
-	registers []map[string]interface{} // POST /projects/register bodies (provide sends none)
-	adds      []map[string]interface{} // POST /projects/{id}/providers bodies, with "projectId" added
-	updates   []map[string]interface{} // PATCH /projects/{id} bodies, with "projectId" added
-	projects  map[string]string        // id -> name
-	defaults  map[string]string        // id -> defaultRuntimeBrokerId
+	mu                sync.Mutex
+	registers         []map[string]interface{}               // POST /projects/register bodies (provide sends none)
+	adds              []map[string]interface{}               // POST /projects/{id}/providers bodies, with "projectId" added
+	updates           []map[string]interface{}               // PATCH /projects/{id} bodies, with "projectId" added
+	projects          map[string]string                      // id -> name
+	defaults          map[string]string                      // id -> defaultRuntimeBrokerId
+	providers         map[string][]hubclient.ProjectProvider // projectID -> existing providers
+	brokers           map[string]string                      // brokerID -> brokerName
+	listProviderCalls int
 }
 
 func (m *provideMockHub) project(id string) map[string]interface{} {
@@ -157,6 +160,13 @@ func (m *provideMockHub) handler(t *testing.T) http.HandlerFunc {
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"project": map[string]interface{}{"id": body["id"], "name": body["name"], "slug": body["name"]},
 			})
+		case strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/providers") && r.Method == http.MethodGet:
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/providers")
+			m.mu.Lock()
+			providers := m.providers[id]
+			m.listProviderCalls++
+			m.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(hubclient.ListProvidersResponse{Providers: providers})
 		case strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/providers") && r.Method == http.MethodPost:
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/providers")
 			var body map[string]interface{}
@@ -173,6 +183,19 @@ func (m *provideMockHub) handler(t *testing.T) http.HandlerFunc {
 			m.mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"provider": body})
+		case strings.HasPrefix(r.URL.Path, "/api/v1/runtime-brokers/") && r.Method == http.MethodGet:
+			id := strings.TrimPrefix(r.URL.Path, "/api/v1/runtime-brokers/")
+			m.mu.Lock()
+			name, ok := m.brokers[id]
+			m.mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"error": map[string]interface{}{"code": "not_found", "message": "not found"},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "name": name})
 		case strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && (r.Method == http.MethodGet || r.Method == http.MethodPatch):
 			id := strings.TrimPrefix(r.URL.Path, "/api/v1/projects/")
 			m.mu.Lock()
@@ -225,8 +248,10 @@ func setupProvideTest(t *testing.T) (*provideMockHub, string) {
 	})
 
 	mock := &provideMockHub{
-		projects: map[string]string{"p-web": "web-app", "p-global": "global"},
-		defaults: map[string]string{},
+		projects:  map[string]string{"p-web": "web-app", "p-global": "global"},
+		defaults:  map[string]string{},
+		providers: map[string][]hubclient.ProjectProvider{},
+		brokers:   map[string]string{},
 	}
 	server := httptest.NewServer(mock.handler(t))
 	t.Cleanup(server.Close)
@@ -440,4 +465,147 @@ func TestRunBrokerProvide_MakeDefaultAlreadyDefaultSendsNoUpdate(t *testing.T) {
 	defer mock.mu.Unlock()
 	assert.Empty(t, mock.updates, "the hub sets the first provider as the default")
 	assert.Equal(t, "broker-1", mock.defaults["p-web"])
+}
+
+func TestRunBrokerProvide_ExplicitPathDiffersFromStoredPathRejected(t *testing.T) {
+	mock, _ := setupProvideTest(t)
+	oldCheckout := filepath.Join(t.TempDir(), "old-web-app")
+	newCheckout := filepath.Join(t.TempDir(), "new-web-app")
+	require.NoError(t, os.MkdirAll(filepath.Join(oldCheckout, ".scion"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(newCheckout, ".scion"), 0755))
+
+	mock.providers["p-web"] = []hubclient.ProjectProvider{
+		{BrokerID: "broker-1", LocalPath: filepath.Join(oldCheckout, ".scion")},
+	}
+	brokerProjectID = "p-web"
+	brokerProvidePath = newCheckout
+
+	err := runBrokerProvide(brokerProvideCmd, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already provides this project")
+	assert.Contains(t, err.Error(), "path not changed")
+	assert.Contains(t, err.Error(), "scion runtime-broker withdraw")
+	assert.Empty(t, mock.adds, "no AddProvider request may be sent when explicit --path differs")
+}
+
+func TestRunBrokerProvide_ExplicitPathWhenStoredPathEmptyRejected(t *testing.T) {
+	mock, _ := setupProvideTest(t)
+	checkout := filepath.Join(t.TempDir(), "web-app")
+	require.NoError(t, os.MkdirAll(filepath.Join(checkout, ".scion"), 0755))
+
+	mock.providers["p-web"] = []hubclient.ProjectProvider{
+		{BrokerID: "broker-1", LocalPath: ""},
+	}
+	brokerProjectID = "p-web"
+	brokerProvidePath = checkout
+
+	err := runBrokerProvide(brokerProvideCmd, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already provides this project")
+	assert.Contains(t, err.Error(), "path not changed")
+	assert.Empty(t, mock.adds, "no AddProvider request may be sent when existing provider has no path")
+}
+
+func TestRunBrokerProvide_ExplicitPathMatchesStoredPathAllowed(t *testing.T) {
+	mock, _ := setupProvideTest(t)
+	checkout := filepath.Join(t.TempDir(), "web-app")
+	scionDir := filepath.Join(checkout, ".scion")
+	require.NoError(t, os.MkdirAll(scionDir, 0755))
+
+	// Stored path uses the raw path; --path goes through a symlink to the same directory.
+	link := filepath.Join(t.TempDir(), "web-app-link")
+	require.NoError(t, os.Symlink(checkout, link))
+
+	mock.providers["p-web"] = []hubclient.ProjectProvider{
+		{BrokerID: "broker-1", LocalPath: scionDir},
+	}
+	brokerProjectID = "p-web"
+	brokerProvidePath = link
+
+	require.NoError(t, runBrokerProvide(brokerProvideCmd, nil))
+	assert.Len(t, mock.adds, 1, "matching normalized path is allowed")
+}
+
+func TestRunBrokerProvide_WithoutExplicitPathExistingProviderAllowed(t *testing.T) {
+	mock, _ := setupProvideTest(t)
+	oldCheckout := filepath.Join(t.TempDir(), "old-web-app")
+	require.NoError(t, os.MkdirAll(filepath.Join(oldCheckout, ".scion"), 0755))
+
+	mock.providers["p-web"] = []hubclient.ProjectProvider{
+		{BrokerID: "broker-1", LocalPath: filepath.Join(oldCheckout, ".scion")},
+	}
+	brokerProjectID = "p-web"
+	brokerProvidePath = ""
+
+	require.NoError(t, runBrokerProvide(brokerProvideCmd, nil))
+	assert.Equal(t, 0, mock.listProviderCalls, "without --path, existing providers need not be queried")
+	body := mock.lastAdd(t)
+	assert.NotContains(t, body, "localPath")
+}
+
+func TestRunBrokerProvide_RemoteBrokerExplicitPathDiffersRejected(t *testing.T) {
+	mock, _ := setupProvideTest(t)
+	mock.brokers["broker-remote"] = "remote-host"
+	mock.providers["p-web"] = []hubclient.ProjectProvider{
+		{BrokerID: "broker-remote", LocalPath: "/srv/old-repo"},
+	}
+	brokerProjectID = "p-web"
+	brokerBrokerID = "broker-remote"
+	brokerProvidePath = "/srv/new-repo"
+
+	err := runBrokerProvide(brokerProvideCmd, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already provides this project")
+	assert.Contains(t, err.Error(), "path not changed")
+	assert.Empty(t, mock.adds)
+}
+
+func TestRunBrokerProvide_RemoteBrokerExplicitPathMatchesAllowed(t *testing.T) {
+	mock, _ := setupProvideTest(t)
+	mock.brokers["broker-remote"] = "remote-host"
+	mock.providers["p-web"] = []hubclient.ProjectProvider{
+		{BrokerID: "broker-remote", LocalPath: "/srv/repo/"},
+	}
+	brokerProjectID = "p-web"
+	brokerBrokerID = "broker-remote"
+	brokerProvidePath = "/srv/sub/../repo"
+
+	require.NoError(t, runBrokerProvide(brokerProvideCmd, nil))
+	assert.Len(t, mock.adds, 1)
+	assert.Equal(t, "/srv/repo", mock.lastAdd(t)["localPath"])
+}
+
+func TestProvidePathsEqual(t *testing.T) {
+	assert.True(t, providePathsEqual("/srv/repo", "/srv/repo/", true))
+	assert.True(t, providePathsEqual("/srv/a/../repo", "/srv/repo", true))
+	assert.True(t, providePathsEqual(`C:\work\repo\`, `C:/work/repo`, true))
+	assert.False(t, providePathsEqual("/srv/old", "/srv/new", true))
+	assert.False(t, providePathsEqual("", "/srv/repo", true))
+
+	dir := t.TempDir()
+	realDir := filepath.Join(dir, "repo", ".scion")
+	require.NoError(t, os.MkdirAll(realDir, 0755))
+	linkDir := filepath.Join(dir, "repo-link")
+	require.NoError(t, os.Symlink(filepath.Join(dir, "repo"), linkDir))
+
+	assert.True(t, providePathsEqual(realDir, filepath.Join(linkDir, ".scion"), false))
+	assert.True(t, providePathsEqual(realDir, filepath.Join(dir, "repo", "sub", "..", ".scion"), false))
+	assert.False(t, providePathsEqual(realDir, filepath.Join(dir, "other", ".scion"), false))
+	assert.False(t, providePathsEqual("", realDir, false))
+}
+
+func TestCheckExistingProviderPath_ListProvidersErrorFailsClosed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"code":"internal_error","message":"db unavailable"}}`))
+	}))
+	defer srv.Close()
+
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	err = checkExistingProviderPath(context.Background(), client, "p-web", "broker-1", "local-broker", "web-app", "/srv/repo", true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to check existing providers")
 }
