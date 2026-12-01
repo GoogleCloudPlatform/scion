@@ -194,11 +194,11 @@ func (a *dispatchAgentAction) validateForAuthoring(
 			message: "authentication required",
 		}
 	}
-	if opts.sourceKind == store.TriggerSourceKindGitHub && !a.srv.githubTriggersEnabled() {
+	if policy, ok := trigger.LookupSourceKind(opts.sourceKind); ok && !a.srv.sourceKindPolicyEnabled(ctx, policy) {
 		return "", &dispatchAgentValidationError{
 			status:  http.StatusBadRequest,
 			code:    ErrCodeExperimentDisabled,
-			message: "GitHub triggers require the hub.github_triggers experiment to be enabled",
+			message: policy.ExperimentDisabledMessage(opts.sourceKind),
 		}
 	}
 	if !trigger.SourceReplayProtected(opts.sourceKind, opts.endpoint) {
@@ -275,7 +275,11 @@ func (a *dispatchAgentAction) validateForAuthoring(
 	// otherwise.
 	switch payload.GithubToken {
 	case "":
-		payload.GithubToken = resolveEffectiveDispatchGitHubToken("", opts.sourceKind)
+		if reg, ok := LookupTriggerSourceHub(opts.sourceKind); ok && reg.Dispatch != nil && reg.Dispatch.DefaultCredentialModeOnAuthoring != "" {
+			payload.GithubToken = reg.Dispatch.DefaultCredentialModeOnAuthoring
+		} else {
+			payload.GithubToken = DispatchAgentGitHubTokenUserPreferred
+		}
 	case DispatchAgentGitHubTokenUserPreferred, DispatchAgentGitHubTokenInstallation:
 	default:
 		return "", &dispatchAgentValidationError{
@@ -412,14 +416,15 @@ func (a *dispatchAgentAction) validateForAuthoring(
 	}
 	var ackTmpl *triggertemplate.Template
 	if payload.AckComment != nil {
-		if opts.sourceKind != store.TriggerSourceKindGitHub {
+		reg, ok := LookupTriggerSourceHub(opts.sourceKind)
+		if !ok || reg.AckComment == nil || reg.AckComment.ParsePayload == nil {
 			return "", &dispatchAgentValidationError{
 				status:  http.StatusBadRequest,
 				code:    "ack_comment_requires_github_source",
 				message: "ackComment is only supported on github triggers",
 			}
 		}
-		ackTmpl, err = parseGitHubAckCommentPayload(payload.AckComment)
+		ackTmpl, err = reg.AckComment.ParsePayload(payload.AckComment)
 		if err != nil {
 			return "", err
 		}
@@ -1757,8 +1762,8 @@ func resolveEffectiveDispatchGitHubToken(stored, sourceKind string) string {
 	if stored != "" {
 		return stored
 	}
-	if sourceKind == store.TriggerSourceKindGitHub {
-		return DispatchAgentGitHubTokenInstallation
+	if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Dispatch != nil && reg.Dispatch.DefaultCredentialModeAtRuntime != "" {
+		return reg.Dispatch.DefaultCredentialModeAtRuntime
 	}
 	return DispatchAgentGitHubTokenUserPreferred
 }
@@ -1791,8 +1796,8 @@ func buildDispatchFrameContext(
 		SignatureMode: signatureMode,
 		EventID:       eventID,
 	}
-	if sourceKind == store.TriggerSourceKindGitHub {
-		fc.Source = "GitHub App"
+	if policy, ok := trigger.LookupSourceKind(sourceKind); ok && policy.FrameSourceLabel != "" {
+		fc.Source = policy.FrameSourceLabel
 	}
 	if githubAccessUnavailable {
 		fc.Notes = append(fc.Notes, githubAccessUnavailableNote)
@@ -2138,13 +2143,13 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 			if agent != nil {
 				agentID = agent.ID
 			}
+			// Single named exception (app-shaped-source-seams.md §2.1 Amendment,
+			// enforced by TestAckCommentAfterRecordHookCallSiteGuard): only
+			// (*dispatchAgentAction).fireTriggerDispatchAgent may invoke AckComment.AfterRecord.
 			var afterRecord func(context.Context)
-			if da.payload.AckComment != nil && ev.SourceKind == store.TriggerSourceKindGitHub && a.srv.githubTriggersEnabled() {
-				createdAgent := agent
-				afterRecord = func(postCtx context.Context) {
-					ackCtx, cancel := context.WithTimeout(postCtx, a.srv.ackCommentTimeout())
-					defer cancel()
-					a.srv.postDispatchAgentAckComment(ackCtx, req, da, createdAgent)
+			if da.payload.AckComment != nil {
+				if reg, ok := LookupTriggerSourceHub(ev.SourceKind); ok && reg.AckComment != nil && reg.AckComment.AfterRecord != nil {
+					afterRecord = reg.AckComment.AfterRecord(a.srv, req, da, agent)
 				}
 			}
 			return hubfire.FireOutcome{

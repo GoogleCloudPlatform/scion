@@ -30,21 +30,24 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-func init() {
-	// Register GitHub's source-kind and action policies for trigger package
-	// tests, mirroring Server.registerFireActions in pkg/hub.
-	trigger.RegisterSourceKind(store.TriggerSourceKindGitHub, trigger.SourceKindPolicy{
+func registerGitHubTestPolicies(t testing.TB) {
+	t.Helper()
+	// Register GitHub's source-kind and action policies for the duration of
+	// this test, mirroring registerGitHubTriggerSource in pkg/hub.
+	trigger.RegisterTestSourceKind(t, store.TriggerSourceKindGitHub, trigger.SourceKindPolicy{
 		ExperimentName:          experiments.GitHubTriggers,
+		RequiredExperiments:     []string{experiments.Triggers, experiments.GitHubTriggers},
 		RequiresAssociationAuth: true,
 		MatchesAnySourceID:      true,
+		ReplayProtected:         true,
 	})
-	trigger.RegisterActionPolicy(store.TriggerActionGitHubComment, trigger.ActionPolicy{
+	trigger.RegisterTestActionPolicy(t, store.TriggerActionGitHubComment, trigger.ActionPolicy{
 		SubjectToPreFireGuards: true,
 	})
 }
 
 func TestSourceKindPolicy_RegisterLookupAndActionPolicy(t *testing.T) {
-	trigger.RegisterSourceKind("jira-test", trigger.SourceKindPolicy{
+	trigger.RegisterTestSourceKind(t, "jira-test", trigger.SourceKindPolicy{
 		RequiresAssociationAuth: true,
 		MatchesAnySourceID:      true,
 	})
@@ -56,7 +59,7 @@ func TestSourceKindPolicy_RegisterLookupAndActionPolicy(t *testing.T) {
 	assert.True(t, trigger.ActionSubjectToPreFireGuards(store.TriggerActionDispatchAgent))
 	assert.False(t, trigger.ActionSubjectToPreFireGuards(store.TriggerActionMessage))
 
-	trigger.RegisterActionPolicy("jira.comment", trigger.ActionPolicy{SubjectToPreFireGuards: true})
+	trigger.RegisterTestActionPolicy(t, "jira.comment", trigger.ActionPolicy{SubjectToPreFireGuards: true})
 	assert.True(t, trigger.ActionSubjectToPreFireGuards("jira.comment"))
 }
 

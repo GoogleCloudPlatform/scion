@@ -40,16 +40,18 @@
 // InstallationResolver.Targets or a stored-row lookup (such as store.Project),
 // never from untrusted request or event input.
 //
-// CredentialInjector seam (app-shaped-source-seams.md §3, carry #6 — design
-// note only, not yet implemented):
-// Agent-side credential delivery (today's GITHUB_TOKEN / SCION_GITHUB_*
-// injection in pkg/hub/github_token_delivery.go and httpdispatcher.go) is not
-// moved in Stage 3 / M4. When a second app-shaped provider needs agent-side
-// credential injection (e.g. Jira's JIRA_* variables), it should register into
-// a provider-keyed CredentialInjector registry rather than adding a provider
-// branch to dispatch. If a provider-neutral repository scope is ever needed on
-// CredentialScope, add an additive Repositories []string field rather than
-// breaking existing callers.
+// CredentialInjector seam (app-shaped-source-seams.md §3, carry #6):
+// Provider-neutral agent-side credential injection metadata and result types
+// live in this package (credential_injector.go: CredentialInjectorMeta,
+// CredentialInjectionResult). Because dispatch payloads carry hub-layer types
+// (*store.Agent, *api.ScionConfig, ResolvedSecret, *HTTPAgentDispatcher) that
+// this package must not import, the runnable CredentialInjector interface,
+// provider-keyed registry, and dispatch runner live in
+// pkg/hub/credential_injector.go. Providers register into that registry rather
+// than adding provider branches to dispatch (GitHub is registered in
+// pkg/hub/github_token_delivery.go). If a provider-neutral repository scope is
+// ever needed on CredentialScope, add an additive Repositories []string field
+// rather than breaking existing callers.
 //
 // See Triggers Stage 3 design §16 item 17 and app-shaped-source-seams.md §1–§3.
 package source

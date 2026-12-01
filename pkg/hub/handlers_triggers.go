@@ -726,10 +726,18 @@ func (s *Server) authorizeGitHubTriggerSource(w http.ResponseWriter, r *http.Req
 }
 
 func triggerSourceLimitMessage(sourceKind string) string {
-	if sourceKind == store.TriggerSourceKindGitHub {
-		return fmt.Sprintf("GitHub trigger source has reached the maximum of %d active triggers", store.MaxActiveTriggersPerSource)
+	if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Authoring != nil && reg.Authoring.SourceLimitMessage != nil {
+		return reg.Authoring.SourceLimitMessage()
+	}
+	if policy, ok := trigger.LookupSourceKind(sourceKind); ok && policy.DisplayName != "" {
+		return fmt.Sprintf("%s trigger source has reached the maximum of %d active triggers", policy.DisplayName, store.MaxActiveTriggersPerSource)
 	}
 	return fmt.Sprintf("webhook endpoint has reached the maximum of %d active triggers", store.MaxActiveTriggersPerSource)
+}
+
+func unsupportedTriggerSourceKindError(w http.ResponseWriter, sourceKind string) {
+	ValidationError(w, fmt.Sprintf("unsupported source kind %q (supported: %s)",
+		sourceKind, strings.Join(trigger.SupportedAuthoringSourceKinds(), ", ")), nil)
 }
 
 func setTriggerETag(w http.ResponseWriter, rev int) {
@@ -922,22 +930,20 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 
 	sourceKind := strings.TrimSpace(req.Source.Kind)
-	switch sourceKind {
-	case store.TriggerSourceKindWebhook:
-	case store.TriggerSourceKindGitHub:
-		if !s.githubTriggersEnabled() {
-			writeError(w, http.StatusBadRequest, ErrCodeExperimentDisabled,
-				"GitHub triggers require the hub.github_triggers experiment to be enabled", nil)
-			return
-		}
-		if req.Source.ID != "" {
-			ValidationError(w, "source.id must be empty for github triggers", nil)
-			return
-		}
-	default:
-		ValidationError(w, fmt.Sprintf("unsupported source kind %q (supported: %s, %s)",
-			sourceKind, store.TriggerSourceKindWebhook, store.TriggerSourceKindGitHub), nil)
+	sourcePolicy, ok := trigger.LookupSourceKind(sourceKind)
+	if !ok || !sourcePolicy.AuthoringSupported {
+		unsupportedTriggerSourceKindError(w, sourceKind)
 		return
+	}
+	if !s.sourceKindPolicyEnabled(ctx, sourcePolicy) {
+		writeError(w, http.StatusBadRequest, ErrCodeExperimentDisabled,
+			sourcePolicy.ExperimentDisabledMessage(sourceKind), nil)
+		return
+	}
+	if reg, hasReg := LookupTriggerSourceHub(sourceKind); hasReg && reg.Authoring != nil && reg.Authoring.ValidateCreate != nil {
+		if !reg.Authoring.ValidateCreate(w, r, s, req.Source.ID) {
+			return
+		}
 	}
 
 	defaultTypes := sourceKind == store.TriggerSourceKindWebhook
@@ -965,19 +971,25 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 
 	var resolvedSourceID string
 	var ep *store.WebhookEndpoint
-	switch sourceKind {
-	case store.TriggerSourceKindWebhook:
+	if sourceKind == store.TriggerSourceKindWebhook {
 		var ok bool
 		ep, ok = s.resolveTriggerWebhookSource(w, r, projectID, req.Source.ID)
 		if !ok {
 			return
 		}
 		resolvedSourceID = ep.ID
-	case store.TriggerSourceKindGitHub:
-		if !s.authorizeGitHubTriggerSource(w, r, project, req.Source.ID) {
+	} else {
+		reg, hasReg := LookupTriggerSourceHub(sourceKind)
+		if !hasReg || reg.Authoring == nil || reg.Authoring.AuthorizeCreate == nil {
+			slog.ErrorContext(ctx, "trigger source kind missing required AuthorizeCreate hook", "source_kind", sourceKind)
+			InternalError(w)
 			return
 		}
-		resolvedSourceID = ""
+		var ok bool
+		resolvedSourceID, ok = reg.Authoring.AuthorizeCreate(w, r, s, project, req.Source.ID)
+		if !ok {
+			return
+		}
 	}
 
 	ceiling, prov, ok := s.triggerRevisionAuthorityCeiling(w, r, projectID, ActionCreate)
@@ -1297,8 +1309,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 	if req.Source != nil {
 		sourceKind := strings.TrimSpace(req.Source.Kind)
-		switch sourceKind {
-		case store.TriggerSourceKindWebhook:
+		if sourceKind == store.TriggerSourceKindWebhook {
 			ep, ok := s.resolveTriggerWebhookSource(w, r, projectID, req.Source.ID)
 			if !ok {
 				return
@@ -1306,39 +1317,30 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			resolvedEP = ep
 			tr.SourceKind = store.TriggerSourceKindWebhook
 			tr.SourceID = ep.ID
-		case store.TriggerSourceKindGitHub:
-			if !s.githubTriggersEnabled() {
+		} else {
+			sourcePolicy, ok := trigger.LookupSourceKind(sourceKind)
+			if !ok || !sourcePolicy.AuthoringSupported {
+				unsupportedTriggerSourceKindError(w, sourceKind)
+				return
+			}
+			if !s.sourceKindPolicyEnabled(ctx, sourcePolicy) {
 				writeError(w, http.StatusBadRequest, ErrCodeExperimentDisabled,
-					"GitHub triggers require the hub.github_triggers experiment to be enabled", nil)
+					sourcePolicy.ExperimentDisabledMessage(sourceKind), nil)
 				return
 			}
-			if req.Source.ID != "" {
-				ValidationError(w, "source.id must be empty for github triggers", nil)
+			matchTypesProvided := req.Match != nil && req.Match.Types != nil && len(*req.Match.Types) > 0
+			reg, hasReg := LookupTriggerSourceHub(sourceKind)
+			if !hasReg || reg.Authoring == nil || reg.Authoring.ValidateAndAuthorizeUpdate == nil {
+				slog.ErrorContext(ctx, "trigger source kind missing required ValidateAndAuthorizeUpdate hook", "source_kind", sourceKind)
+				InternalError(w)
 				return
 			}
-			if oldSourceKind != store.TriggerSourceKindGitHub &&
-				(req.Match == nil || req.Match.Types == nil || len(*req.Match.Types) == 0) {
-				ValidationError(w, "match.types is required when changing source.kind to github", nil)
+			resolvedSourceID, ok := reg.Authoring.ValidateAndAuthorizeUpdate(w, r, s, projectID, oldSourceKind, req.Source.ID, matchTypesProvided)
+			if !ok {
 				return
 			}
-			project, pErr := s.store.GetProject(ctx, projectID)
-			if pErr != nil {
-				if errors.Is(pErr, store.ErrNotFound) || errors.Is(pErr, store.ErrInvalidInput) {
-					NotFound(w, "Project")
-					return
-				}
-				writeErrorFromErr(w, pErr, "")
-				return
-			}
-			if !s.authorizeGitHubTriggerSource(w, r, project, req.Source.ID) {
-				return
-			}
-			tr.SourceKind = store.TriggerSourceKindGitHub
-			tr.SourceID = ""
-		default:
-			ValidationError(w, fmt.Sprintf("unsupported source kind %q (supported: %s, %s)",
-				sourceKind, store.TriggerSourceKindWebhook, store.TriggerSourceKindGitHub), nil)
-			return
+			tr.SourceKind = sourceKind
+			tr.SourceID = resolvedSourceID
 		}
 		fields.SourceKind = true
 		fields.SourceID = true
@@ -1563,30 +1565,27 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		// both the source and EVERY target action of the resulting trigger, and
 		// re-validates stored match/subject rules not already compiled above.
 		if req.Source == nil {
-			switch tr.SourceKind {
-			case store.TriggerSourceKindWebhook:
+			if tr.SourceKind == store.TriggerSourceKindWebhook {
 				ep, ok := s.resolveTriggerWebhookSource(w, r, projectID, tr.SourceID)
 				if !ok {
 					return
 				}
 				resolvedEP = ep
-			case store.TriggerSourceKindGitHub:
-				project, pErr := s.store.GetProject(ctx, projectID)
-				if pErr != nil {
-					if errors.Is(pErr, store.ErrNotFound) || errors.Is(pErr, store.ErrInvalidInput) {
-						NotFound(w, "Project")
-						return
-					}
-					writeErrorFromErr(w, pErr, "")
+			} else {
+				sourcePolicy, ok := trigger.LookupSourceKind(tr.SourceKind)
+				if !ok || !sourcePolicy.AuthoringSupported {
+					unsupportedTriggerSourceKindError(w, tr.SourceKind)
 					return
 				}
-				if !s.authorizeGitHubTriggerSource(w, r, project, tr.SourceID) {
+				reg, hasReg := LookupTriggerSourceHub(tr.SourceKind)
+				if !hasReg || reg.Authoring == nil || reg.Authoring.ReauthorizeStored == nil {
+					slog.ErrorContext(ctx, "trigger source kind missing required ReauthorizeStored hook", "source_kind", tr.SourceKind)
+					InternalError(w)
 					return
 				}
-			default:
-				ValidationError(w, fmt.Sprintf("unsupported source kind %q (supported: %s, %s)",
-					tr.SourceKind, store.TriggerSourceKindWebhook, store.TriggerSourceKindGitHub), nil)
-				return
+				if !reg.Authoring.ReauthorizeStored(w, r, s, projectID, tr) {
+					return
+				}
 			}
 		}
 		if req.Match == nil {
@@ -1626,15 +1625,12 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 		if !authorizeTriggerReuseSubject(w, tr.SubjectMode, hasDispatchAgent, ceiling, prov) {
 			return
 		}
-		if oldSourceKind != store.TriggerSourceKindGitHub &&
-			tr.SourceKind == store.TriggerSourceKindGitHub &&
-			!updatingActions &&
-			oldActionsErr == nil &&
-			actionsHasType(oldActions, store.TriggerActionDispatchAgent) {
-			writeError(w, http.StatusBadRequest, "github_token_required",
-				"set action.githubToken explicitly to installation or user_preferred when changing a dispatch_agent trigger source to github without an action payload",
-				map[string]any{"field": "action.githubToken"})
-			return
+		if !updatingActions && oldActionsErr == nil {
+			if reg, hasReg := LookupTriggerSourceHub(tr.SourceKind); hasReg && reg.Authoring != nil && reg.Authoring.ValidateSourceChangeWithoutActions != nil {
+				if !reg.Authoring.ValidateSourceChangeWithoutActions(w, r, oldSourceKind, tr, oldActions) {
+					return
+				}
+			}
 		}
 		if oldActionsErr == nil {
 			for _, oldAct := range oldActions {
@@ -1869,33 +1865,27 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 
 	var ep *store.WebhookEndpoint
-	switch tr.SourceKind {
-	case store.TriggerSourceKindWebhook:
+	if tr.SourceKind == store.TriggerSourceKindWebhook {
 		var ok bool
 		ep, ok = s.resolveTriggerWebhookSource(w, r, projectID, tr.SourceID)
 		if !ok {
 			return
 		}
-	case store.TriggerSourceKindGitHub:
-		project, pErr := s.store.GetProject(ctx, projectID)
-		if pErr != nil {
-			if errors.Is(pErr, store.ErrNotFound) || errors.Is(pErr, store.ErrInvalidInput) {
-				NotFound(w, "Project")
-				return
-			}
-			writeErrorFromErr(w, pErr, "")
+	} else {
+		sourcePolicy, ok := trigger.LookupSourceKind(tr.SourceKind)
+		if !ok || !sourcePolicy.AuthoringSupported {
+			unsupportedTriggerSourceKindError(w, tr.SourceKind)
 			return
 		}
-		if !s.authorizeGitHubTriggerSource(w, r, project, tr.SourceID) {
+		reg, hasReg := LookupTriggerSourceHub(tr.SourceKind)
+		if !hasReg || reg.Authoring == nil || reg.Authoring.AuthorizeResume == nil {
+			slog.ErrorContext(ctx, "trigger source kind missing required AuthorizeResume hook", "source_kind", tr.SourceKind)
+			InternalError(w)
 			return
 		}
-		if tr.StatusReason == store.TriggerStatusReasonSourceDeleted && !s.requireGitHubInstallationHasRepo(w, r, project) {
+		if !reg.Authoring.AuthorizeResume(w, r, s, projectID, tr) {
 			return
 		}
-	default:
-		ValidationError(w, fmt.Sprintf("unsupported source kind %q (supported: %s, %s)",
-			tr.SourceKind, store.TriggerSourceKindWebhook, store.TriggerSourceKindGitHub), nil)
-		return
 	}
 	existingRules, rErr := triggerMatchRules(*tr)
 	if rErr != nil {

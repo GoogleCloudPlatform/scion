@@ -269,8 +269,8 @@ func isSourceKindPolicyEnabled(ctx context.Context, policy SourceKindPolicy, exp
 	if policy.Enabled != nil {
 		return policy.Enabled(ctx)
 	}
-	if policy.ExperimentName != "" && experiment != nil {
-		return experiment(policy.ExperimentName)
+	if experiment != nil {
+		return policy.CheckExperiments(experiment)
 	}
 	return true
 }
@@ -446,7 +446,7 @@ func Evaluate(ctx context.Context, in EvalInput, deps EvalDeps) (EvalResult, err
 
 		// O4: in dry run, skip any candidate whose source does not match the event's source
 		// (e.g. an explicit triggerIds entry for a different endpoint or source kind).
-		if isDryRun && !triggerMatchesEventSource(tr, &baseEvent) {
+		if isDryRun && !triggerMatchesEventSource(tr, &baseEvent, sourcePolicy) {
 			cand.Outcome = CandidateOutcomeSkipped
 			cand.Reason = CandidateReasonSourceMismatch
 			results = append(results, cand)
@@ -1107,14 +1107,14 @@ func previewCandidateActions(
 	return out
 }
 
-func triggerMatchesEventSource(tr *store.Trigger, ev *hubfire.FireEvent) bool {
+func triggerMatchesEventSource(tr *store.Trigger, ev *hubfire.FireEvent, policy SourceKindPolicy) bool {
 	if tr == nil || ev == nil {
 		return false
 	}
 	if tr.SourceKind != ev.SourceKind {
 		return false
 	}
-	if ev.SourceKind == store.TriggerSourceKindGitHub {
+	if policy.MatchesAnySourceID {
 		return tr.SourceID == "" || tr.SourceID == ev.SourceID
 	}
 	return tr.SourceID == ev.SourceID

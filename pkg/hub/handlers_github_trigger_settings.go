@@ -172,17 +172,6 @@ func newGitHubTriggerSettingsAuditRecord(
 	return rec
 }
 
-// handleProjectTriggerSourcesRoutes dispatches /api/v1/projects/{id}/trigger-sources/...
-func (s *Server) handleProjectTriggerSourcesRoutes(w http.ResponseWriter, r *http.Request, projectID, subPath string) {
-	s.requireGitHubTriggers(func(w http.ResponseWriter, r *http.Request) {
-		if subPath != "trigger-sources/github" {
-			NotFound(w, "Trigger source")
-			return
-		}
-		s.handleProjectGitHubTriggerSettings(w, r, projectID)
-	})(w, r)
-}
-
 // handleProjectGitHubTriggerSettings handles GET and PUT
 // /api/v1/projects/{id}/trigger-sources/github.
 func (s *Server) handleProjectGitHubTriggerSettings(w http.ResponseWriter, r *http.Request, projectID string) {

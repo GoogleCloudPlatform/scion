@@ -94,6 +94,7 @@ func makeEventItem(evID, projectID string) durablequeue.Item {
 }
 
 func TestDispatcher_CoalesceWindow_LatestWinsAndNonCoalescingImmediate(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -196,6 +197,7 @@ func TestDispatcher_CoalesceWindow_LatestWinsAndNonCoalescingImmediate(t *testin
 }
 
 func TestDispatcher_CoalesceWindow_ReapAndRetryNeverDuplicated(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -264,6 +266,7 @@ func TestDispatcher_CoalesceWindow_ReapAndRetryNeverDuplicated(t *testing.T) {
 }
 
 func TestDispatcher_StaleEventRefusal(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -328,6 +331,7 @@ func TestDispatcher_StaleEventRefusal(t *testing.T) {
 }
 
 func TestDispatcher_SubjectModeReuse_FreshUnboundClaimDefersAndDelivers(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	t.Logf("dialect=%s", entClient.Driver().Dialect())
@@ -522,6 +526,7 @@ func TestDispatcher_SubjectModeReuse_FreshUnboundClaimDefersAndDelivers(t *testi
 }
 
 func TestDispatcher_CoalesceWindow_MidWindowEditToZeroPromotes(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -586,6 +591,7 @@ func TestDispatcher_CoalesceWindow_MidWindowEditToZeroPromotes(t *testing.T) {
 }
 
 func TestDispatcher_CoalesceWindow_MidWindowPauseOrRuleMismatchCancels(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -674,6 +680,7 @@ func (b *blockingG4aCore) Fire(ctx context.Context, req hubfire.FireRequest) hub
 }
 
 func TestDispatcher_CoalesceWindow_LostLeaseRehandlePromotedFiringNoDuplicate(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -758,6 +765,7 @@ func TestDispatcher_CoalesceWindow_LostLeaseRehandlePromotedFiringNoDuplicate(t 
 }
 
 func TestDispatcher_Reuse_DeferInFlightThenDeliver(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -861,6 +869,7 @@ func TestDispatcher_Reuse_DeferInFlightThenDeliver(t *testing.T) {
 }
 
 func TestDispatcher_Reuse_DeferInFlightThenClaimReleasedDispatchesNew(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -932,6 +941,7 @@ func TestDispatcher_Reuse_DeferInFlightThenClaimReleasedDispatchesNew(t *testing
 }
 
 func TestDispatcher_Reuse_DeferInFlightBoundedTimeout(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -1004,6 +1014,7 @@ func TestDispatcher_Reuse_DeferInFlightBoundedTimeout(t *testing.T) {
 }
 
 func TestDispatcher_Reuse_DeferCombinedWithCoalesce(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -1103,6 +1114,7 @@ func TestDispatcher_Reuse_DeferCombinedWithCoalesce(t *testing.T) {
 }
 
 func TestDispatcher_CoalesceWindow_TransientSkipPreservesRealReason(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -1161,6 +1173,7 @@ func TestDispatcher_CoalesceWindow_TransientSkipPreservesRealReason(t *testing.T
 }
 
 func TestDispatcher_Reuse_DeferAfterMaxCoalesceWindowAndBoundFromFirstDeferral(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -1292,6 +1305,7 @@ func TestDispatcher_Reuse_DeferAfterMaxCoalesceWindowAndBoundFromFirstDeferral(t
 }
 
 func TestDispatcher_Reuse_DeferReapAndRetryNeverDuplicated(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -1389,6 +1403,7 @@ func TestDispatcher_Reuse_DeferReapAndRetryNeverDuplicated(t *testing.T) {
 }
 
 func TestDispatcher_Reuse_DeferPausedUsesTruthfulReasonAndIncompleteCreateDefers(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -1474,6 +1489,7 @@ func TestDispatcher_Reuse_DeferPausedUsesTruthfulReasonAndIncompleteCreateDefers
 }
 
 func TestDispatcher_Reuse_NonDispatchActionRunsOwnActionDespiteLiveClaim(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(entClient)
@@ -1580,6 +1596,7 @@ func TestDispatcher_Reuse_NonDispatchActionRunsOwnActionDespiteLiveClaim(t *test
 // with RetryAt instead of skipping "subject busy", and on re-handle delivers
 // its event as a reuse message to the winner's agent.
 func TestDispatcher_SubjectModeReuse_LostClaimRaceDefersAndDelivers(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := sharedRaceEntClient(t)
 	t.Logf("dialect=%s", entClient.Driver().Dialect())
@@ -1789,6 +1806,7 @@ func TestDispatcher_SubjectModeReuse_LostClaimRaceDefersAndDelivers(t *testing.T
 // durable idempotency across crash/restart for both Case 1 (pre-reap concurrent
 // lost-lease re-handle) and Case 2 (post-reap revival after hub outage).
 func TestDispatcher_SubjectModeReuse_CrashMidDeferralResumesExactlyOnce(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := sharedRaceEntClient(t)
 	t.Logf("dialect=%s", entClient.Driver().Dialect())
@@ -1997,6 +2015,7 @@ func TestDispatcher_SubjectModeReuse_CrashMidDeferralResumesExactlyOnce(t *testi
 // independent dispatch_agent sibling (action_index=2), and re-handling delivers
 // only the deferred row without double-firing siblings or double-counting.
 func TestDispatcher_SubjectModeReuse_MultiActionP9DeferralDoesNotBlockSibling(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	t.Logf("dialect=%s", entClient.Driver().Dialect())
@@ -2120,6 +2139,7 @@ func TestDispatcher_SubjectModeReuse_MultiActionP9DeferralDoesNotBlockSibling(t 
 // reason while in flight (killing the ClearError mutant in
 // ClaimTriggerFireCoalescing).
 func TestDispatcher_SubjectModeReuse_PromoteDeferredClearsError(t *testing.T) {
+	registerGitHubTestPolicies(t)
 	ctx := context.Background()
 	entClient := enttest.NewClient(t)
 	t.Logf("dialect=%s", entClient.Driver().Dialect())

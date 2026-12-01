@@ -161,12 +161,10 @@ func normalizeQueueDropOutcome(reason string) string {
 }
 
 func normalizeTriggerSourceKindLabel(sourceKind string) string {
-	switch sourceKind {
-	case store.TriggerSourceKindWebhook, store.TriggerSourceKindGitHub:
-		return sourceKind
-	default:
-		return triggerMetricLabelOther
+	if policy, ok := trigger.LookupSourceKind(sourceKind); ok && policy.MetricsLabel != "" {
+		return policy.MetricsLabel
 	}
+	return triggerMetricLabelOther
 }
 
 func normalizeTriggerIngressResultLabel(result string) string {

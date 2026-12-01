@@ -21,7 +21,8 @@ import (
 	"net/http"
 	"strings"
 
-	triggithub "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/github"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 )
 
 const (
@@ -29,7 +30,12 @@ const (
 	maxTriggerPresetSourceBytes      = 32
 )
 
-// handleListTriggerPresets handles GET /api/v1/trigger-presets?source=github (§9.2).
+type compileTriggerPresetRequest struct {
+	Preset string         `json:"preset"`
+	Fields map[string]any `json:"fields,omitempty"`
+}
+
+// handleListTriggerPresets handles GET /api/v1/trigger-presets?source=<kind> (§9.2).
 //
 // Both trigger-presets routes are classified RouteAuthenticated behind
 // requireGitHubTriggers (404 while hub.github_triggers is off): listing static
@@ -42,13 +48,31 @@ func (s *Server) handleListTriggerPresets(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	source := strings.TrimSpace(r.URL.Query().Get("source"))
-	if source != "" && !isValidTriggerPresetSourceIdent(source) {
+	sourceKind := strings.TrimSpace(r.URL.Query().Get("source"))
+	if sourceKind != "" && !isValidTriggerPresetSourceIdent(sourceKind) {
 		ValidationError(w, "invalid source query parameter", nil)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, triggithub.Presets(source))
+	ctx := r.Context()
+	presets := make([]source.Preset, 0)
+	if sourceKind != "" {
+		if policy, hasPolicy := trigger.LookupSourceKind(sourceKind); !hasPolicy || s.sourceKindPolicyEnabled(ctx, policy) {
+			if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.Presets != nil && reg.Presets.Catalog != nil {
+				presets = append(presets, reg.Presets.Catalog.List()...)
+			}
+		}
+	} else {
+		for _, kind := range registeredTriggerSourcePresetKinds() {
+			if policy, hasPolicy := trigger.LookupSourceKind(kind); hasPolicy && !s.sourceKindPolicyEnabled(ctx, policy) {
+				continue
+			}
+			if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Catalog != nil {
+				presets = append(presets, reg.Presets.Catalog.List()...)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, presets)
 }
 
 // handleCompileTriggerPreset handles POST /api/v1/trigger-presets/compile (§9.2).
@@ -64,7 +88,7 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTriggerPresetCompileBodyBytes)
 
-	var req triggithub.CompilePresetRequest
+	var req compileTriggerPresetRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
@@ -87,16 +111,48 @@ func (s *Server) handleCompileTriggerPreset(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	compiled, err := triggithub.CompilePreset(req)
-	if err != nil {
-		var cErr *triggithub.PresetCompileError
-		if errors.As(err, &cErr) {
-			ValidationError(w, cErr.Message, map[string]any{
-				"fields": cErr.Fields,
-			})
-			return
+	presetID := strings.TrimSpace(req.Preset)
+	if presetID == "" {
+		ValidationError(w, "preset validation failed", map[string]any{
+			"fields": []TriggerPresetFieldError{{
+				Field:   "preset",
+				Code:    "required",
+				Message: "preset identifier is required",
+			}},
+		})
+		return
+	}
+
+	ctx := r.Context()
+	kind, _, hasDot := strings.Cut(presetID, ".")
+	var compiled any
+	var cErr *TriggerPresetCompileError
+	unknownPresetErr := func() *TriggerPresetCompileError {
+		return &TriggerPresetCompileError{
+			Message: "preset validation failed",
+			Fields: []TriggerPresetFieldError{{
+				Field:   "preset",
+				Code:    "unknown_preset",
+				Message: "unknown trigger preset",
+			}},
 		}
-		ValidationError(w, "preset compilation failed", nil)
+	}
+	if hasDot {
+		policy, hasPolicy := trigger.LookupSourceKind(kind)
+		if hasPolicy && !s.sourceKindPolicyEnabled(ctx, policy) {
+			cErr = unknownPresetErr()
+		} else if reg, ok := LookupTriggerSourceHub(kind); ok && reg.Presets != nil && reg.Presets.Compile != nil {
+			compiled, cErr = reg.Presets.Compile(presetID, req.Fields)
+		} else {
+			cErr = unknownPresetErr()
+		}
+	} else {
+		cErr = unknownPresetErr()
+	}
+	if cErr != nil {
+		ValidationError(w, cErr.Message, map[string]any{
+			"fields": cErr.Fields,
+		})
 		return
 	}
 

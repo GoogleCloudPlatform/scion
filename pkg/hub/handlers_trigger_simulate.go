@@ -419,20 +419,15 @@ func (s *Server) loadSimulateCandidates(
 	return out, true
 }
 
-// dryRunSourceAuthorizer checks GitHub App installation association read-only
-// without updating project.GitHubAppStatus in the store.
+// dryRunSourceAuthorizer runs the registered per-kind SourceAuthorizer under
+// withDryRunPreview(ctx) so dry-run simulate stays strictly read-only without
+// updating provider status in the store.
 type dryRunSourceAuthorizer struct {
 	srv *Server
 }
 
 func (a dryRunSourceAuthorizer) AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (bool, error) {
-	if a.srv == nil {
-		if ev == nil || ev.SourceKind != store.TriggerSourceKindGitHub {
-			return true, nil
-		}
-		return false, nil
-	}
-	return a.srv.authorizeGitHubEventSource(withDryRunPreview(ctx), ev, false)
+	return serverTriggerCore(a).AuthorizeEventSource(withDryRunPreview(ctx), ev)
 }
 
 // dryRunSourceEnricher wraps serverTriggerCore's SourceEnricher with

@@ -18,17 +18,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"maps"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
-	"github.com/google/uuid"
-
-	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -44,22 +39,11 @@ const (
 	GitHubAuditEventRejected              = "trigger.github.rejected"
 	GitHubAuditRejectReasonTargetMismatch = "target_mismatch"
 
-	sourceEventSkipReasonQueueFull    = "queue_full"
-	sourceEventSkipReasonInvalidEvent = "invalid_event"
-
 	githubTargetMismatchAuditInterval = time.Minute
 	githubStalePrimaryWarnInterval    = time.Hour
 	githubUnknownIdentityWarnInterval = time.Hour
 	maxGitHubStalePrimaryWarnEntries  = 4096
 	githubCandidateProjectsPageSize   = 200
-	maxSourceStoredUserAgentBytes     = 512
-	maxSourceStoredHeaderBytes        = 256
-)
-
-var (
-	errSourceDuplicateDelivery       = errors.New("duplicate source webhook delivery")
-	errSourceProjectQueueFull        = errors.New("source trigger event queue full for project")
-	errSourceMissingPendingCounterTx = errors.New("transaction store does not implement DurableQueuePendingCounter")
 )
 
 type githubStalePrimaryKey struct {
@@ -339,193 +323,6 @@ func (st *githubWebhookIngressState) recordReceiptAuditWithKind(ctx context.Cont
 	l.LogAttrs(ctx, slog.LevelInfo, trigger.AuditEventReceived, attrs...)
 }
 
-// sourceEventSink implements source.EventSink for app-shaped webhook sources:
-// per-target transaction (quota lock, dedup by key and body SHA-256, pending
-// cap, trigger_events insert + durablequeue Enqueue) and post-commit wake.
-// The source kind is taken from ev.SourceKind, which RouteDeps.ServeHTTP sets
-// from RouteDeps.Kind as the single source of truth.
-type sourceEventSink struct {
-	srv *Server
-}
-
-var _ source.EventSink = (*sourceEventSink)(nil)
-
-func (sink *sourceEventSink) EnqueueForTargets(ctx context.Context, ev source.Event, bodySHA256 string, targets []source.Target) ([]source.TargetResult, error) {
-	if sink == nil || sink.srv == nil || sink.srv.store == nil {
-		return nil, source.ErrUnavailable
-	}
-	queue := sink.srv.TriggerEventQueue()
-	if queue == nil {
-		return nil, source.ErrUnavailable
-	}
-
-	sourceKind := ev.SourceKind
-	if sourceKind == "" {
-		return nil, errors.New("source event sink: missing event source kind")
-	}
-	storedHeaders := sanitizeSourceEventHeaders(ev.Headers)
-	projectedPayload := string(ev.Payload)
-	receivedAt := ev.ReceivedAt
-	if receivedAt.IsZero() {
-		receivedAt = sink.srv.githubWebhookIngress.now().UTC()
-	}
-
-	var (
-		results   []source.TargetResult
-		anyQueued bool
-	)
-
-	for i := range targets {
-		tgt := &targets[i]
-		dedupKey := ""
-		if ev.DedupKey != "" && tgt.ProjectID != "" {
-			dedupKey = ev.DedupKey + "/" + tgt.ProjectID
-		}
-		storeEv := store.TriggerEvent{
-			ID:           uuid.NewString(),
-			ProjectID:    tgt.ProjectID,
-			SourceKind:   sourceKind,
-			SourceID:     ev.SourceID,
-			Type:         ev.Type,
-			Subject:      ev.Subject,
-			DedupKey:     dedupKey,
-			BodySHA256:   bodySHA256,
-			OccurredAt:   ev.OccurredAt,
-			ReceivedAt:   receivedAt,
-			Attributes:   maps.Clone(ev.Attributes),
-			Lists:        copyTriggerStringListMap(ev.Lists),
-			Headers:      maps.Clone(storedHeaders),
-			Payload:      projectedPayload,
-			PayloadBytes: ev.PayloadBytes,
-			Status:       store.TriggerEventStatusPending,
-			CreatedAt:    receivedAt,
-		}
-
-		var dupEventID string
-		txErr := sink.srv.store.WithTx(ctx, func(tx store.Store) error {
-			if lErr := tx.LockTriggerQuota(ctx, tgt.ProjectID); lErr != nil {
-				return lErr
-			}
-			existing, gErr := tx.GetTriggerEventByDedupKey(ctx, sourceKind, ev.SourceID, storeEv.DedupKey)
-			if gErr == nil && existing != nil {
-				dupEventID = existing.ID
-				return errSourceDuplicateDelivery
-			}
-			if gErr != nil && !errors.Is(gErr, store.ErrNotFound) {
-				return gErr
-			}
-
-			existingByBody, bErr := tx.GetTriggerEventByBodySHA256(ctx, tgt.ProjectID, sourceKind, storeEv.BodySHA256)
-			if bErr == nil && existingByBody != nil {
-				dupEventID = existingByBody.ID
-				return errSourceDuplicateDelivery
-			}
-			if bErr != nil && !errors.Is(bErr, store.ErrNotFound) {
-				return bErr
-			}
-
-			txCounter, ok := tx.(store.DurableQueuePendingCounter)
-			if !ok {
-				return errSourceMissingPendingCounterTx
-			}
-			pending, cErr := txCounter.CountDurableQueuePending(ctx, trigger.EventQueueKind, tgt.ProjectID)
-			if cErr != nil {
-				return cErr
-			}
-			if pending >= trigger.MaxPendingEventsPerProject {
-				return errSourceProjectQueueFull
-			}
-
-			_, enqErr := trigger.EnqueueEvent(ctx, tx, tx, queue, &storeEv)
-			return enqErr
-		})
-
-		if txErr == nil {
-			anyQueued = true
-			results = append(results, source.TargetResult{
-				ProjectID: tgt.ProjectID,
-				EventID:   storeEv.ID,
-				Status:    source.TargetStatusQueued,
-			})
-			continue
-		}
-
-		if errors.Is(txErr, errSourceProjectQueueFull) {
-			results = append(results, source.TargetResult{
-				ProjectID: tgt.ProjectID,
-				Status:    source.TargetStatusSkipped,
-				Reason:    sourceEventSkipReasonQueueFull,
-			})
-			continue
-		}
-
-		if errors.Is(txErr, store.ErrInvalidInput) {
-			slog.Warn("Skipping source trigger event rejected by store validation",
-				"source_kind", sourceKind,
-				"project_id", tgt.ProjectID,
-				"source_id", ev.SourceID,
-				"delivery_id", ev.DeliveryID,
-				"reason", sourceEventSkipReasonInvalidEvent,
-			)
-			results = append(results, source.TargetResult{
-				ProjectID: tgt.ProjectID,
-				Status:    source.TargetStatusSkipped,
-				Reason:    sourceEventSkipReasonInvalidEvent,
-			})
-			continue
-		}
-
-		if errors.Is(txErr, errSourceDuplicateDelivery) ||
-			(!errors.Is(txErr, durablequeue.ErrDuplicate) && errors.Is(txErr, store.ErrAlreadyExists)) {
-			if dupEventID == "" {
-				existing, gErr := sink.srv.store.GetTriggerEventByDedupKey(ctx, sourceKind, ev.SourceID, storeEv.DedupKey)
-				if errors.Is(gErr, store.ErrNotFound) && storeEv.BodySHA256 != "" {
-					existing, gErr = sink.srv.store.GetTriggerEventByBodySHA256(ctx, tgt.ProjectID, sourceKind, storeEv.BodySHA256)
-				}
-				if gErr != nil || existing == nil {
-					if anyQueued {
-						queue.Wake(trigger.EventQueueKind)
-					}
-					slog.Error("Failed to resolve source trigger event after unique conflict",
-						"source_kind", sourceKind,
-						"project_id", tgt.ProjectID,
-						"source_id", ev.SourceID,
-						"delivery_id", ev.DeliveryID,
-						"error", txErr,
-						"lookup_error", gErr,
-					)
-					return results, txErr
-				}
-				dupEventID = existing.ID
-			}
-			results = append(results, source.TargetResult{
-				ProjectID: tgt.ProjectID,
-				EventID:   dupEventID,
-				Status:    source.TargetStatusDuplicate,
-			})
-			continue
-		}
-
-		if anyQueued {
-			queue.Wake(trigger.EventQueueKind)
-		}
-		slog.Error("Failed to persist source trigger event",
-			"source_kind", sourceKind,
-			"project_id", tgt.ProjectID,
-			"source_id", ev.SourceID,
-			"delivery_id", ev.DeliveryID,
-			"error", txErr,
-		)
-		return results, txErr
-	}
-
-	if anyQueued {
-		queue.Wake(trigger.EventQueueKind)
-	}
-
-	return results, nil
-}
-
 type githubRouteLimiter struct {
 	st *githubWebhookIngressState
 }
@@ -604,7 +401,7 @@ func (s *Server) githubSourceRouteDeps(opts ...sourceRouteDepsOption) source.Rou
 		Normalizer: s.GitHubSourceNormalizer(),
 		Actor:      s.GitHubSourceActorIdentity(),
 		Secrets:    s.githubWebhookSecretSource(),
-		Sink:       &sourceEventSink{srv: s},
+		Sink:       &triggerSourceEventSink{srv: s, now: s.githubWebhookIngress.now},
 		Limiter:    githubRouteLimiter{st: &s.githubWebhookIngress},
 		Audit:      githubRouteAudit{st: &s.githubWebhookIngress},
 		Metrics:    serverTriggerMetrics{srv: s},
@@ -660,31 +457,4 @@ func (s *Server) listGitHubInstallationCandidateProjects(ctx context.Context, in
 		}
 		cursor = page.NextCursor
 	}
-}
-
-func sanitizeSourceEventHeaders(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return map[string]string{}
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		maxBytes := maxSourceStoredHeaderBytes
-		if strings.EqualFold(k, "User-Agent") {
-			maxBytes = maxSourceStoredUserAgentBytes
-		}
-		out[k] = sanitizeSourceHeaderValue(v, maxBytes)
-	}
-	return out
-}
-
-func sanitizeSourceHeaderValue(val string, maxBytes int) string {
-	val = strings.ToValidUTF8(val, "")
-	val = strings.ReplaceAll(val, "\x00", "")
-	if len(val) <= maxBytes {
-		return val
-	}
-	for maxBytes > 0 && !utf8.RuneStart(val[maxBytes]) {
-		maxBytes--
-	}
-	return val[:maxBytes]
 }

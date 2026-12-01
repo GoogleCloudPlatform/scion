@@ -19,9 +19,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -49,11 +47,6 @@ func (s *Server) registerFireActions() {
 	s.RegisterAction(&dispatchAgentAction{srv: s})
 	s.RegisterAction(&execAction{srv: s})
 	s.RegisterAction(s.newGitHubCommentFireAction())
-	trigger.RegisterSourceKind(store.TriggerSourceKindGitHub, trigger.SourceKindPolicy{
-		ExperimentName:          experiments.GitHubTriggers,
-		RequiresAssociationAuth: true,
-		MatchesAnySourceID:      true,
-	})
 }
 
 func scheduledDetachesRequest(evt store.ScheduledEvent, actionType string) hubfire.FireRequest {

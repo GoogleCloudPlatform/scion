@@ -23,9 +23,46 @@ import (
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+const githubCredentialProvider = "github"
+
+func init() {
+	RegisterCredentialInjector(githubCredentialInjector{})
+}
+
+// githubCredentialInjector adapts deliverGitHubToken to the provider-keyed
+// CredentialInjector registry (app-shaped-source-seams.md §3).
+type githubCredentialInjector struct{}
+
+func (githubCredentialInjector) Provider() string {
+	return githubCredentialProvider
+}
+
+func (githubCredentialInjector) Inject(
+	ctx context.Context,
+	d *HTTPAgentDispatcher,
+	req *CredentialInjectionRequest,
+) (source.CredentialInjectionResult, error) {
+	if d == nil || req == nil {
+		return source.CredentialInjectionResult{}, nil
+	}
+	filteredSecrets, filteredAsNeeded, ownAppToken := d.deliverGitHubToken(
+		ctx,
+		req.Agent,
+		req.ResolvedEnv,
+		&req.EnvClassifications,
+		req.ResolvedSecrets,
+		req.AvailableAsNeededKeys,
+		req.Operation,
+	)
+	req.ResolvedSecrets = filteredSecrets
+	req.AvailableAsNeededKeys = filteredAsNeeded
+	return source.CredentialInjectionResult{OwnProjectToken: ownAppToken}, nil
+}
 
 // GitHub token delivery policy (Stage 2 design §5.1a).
 //

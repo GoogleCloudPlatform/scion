@@ -1,0 +1,342 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
+)
+
+// TriggerSourceAuthorizer performs fire-time association authorization for a
+// registered source kind whose SourceKindPolicy sets RequiresAssociationAuth.
+type TriggerSourceAuthorizer func(ctx context.Context, srv *Server, ev *store.TriggerEvent) (bool, error)
+
+// TriggerSourcePostEvalHook is invoked after trigger evaluation completes with
+// zero matches and zero recorded fires (e.g. GitHub unmatched slash-command
+// guidance replies).
+type TriggerSourcePostEvalHook func(ctx context.Context, srv *Server, ev *store.TriggerEvent, attempts int)
+
+// TriggerSourceSettingsHandler handles GET/PUT
+// /api/v1/projects/{id}/trigger-sources/{kind} for a registered source kind.
+type TriggerSourceSettingsHandler func(srv *Server, w http.ResponseWriter, r *http.Request, projectID string)
+
+// TriggerSourceAuthoringHooks holds per-kind trigger authoring validation and
+// authorization callbacks consumed by neutral handlers in handlers_triggers.go.
+type TriggerSourceAuthoringHooks struct {
+	// ValidateCreate validates source fields before match/subject validation on
+	// trigger creation. Writes an HTTP error and returns false on failure.
+	ValidateCreate func(w http.ResponseWriter, r *http.Request, srv *Server, reqSourceID string) bool
+	// AuthorizeCreate authorizes the trigger source on creation and returns the
+	// canonical stored source_id. Writes an HTTP error and returns false on failure.
+	AuthorizeCreate func(w http.ResponseWriter, r *http.Request, srv *Server, project *store.Project, reqSourceID string) (resolvedSourceID string, ok bool)
+	// ValidateAndAuthorizeUpdate validates and authorizes a req.Source update,
+	// returning the canonical stored source_id. Writes an HTTP error and returns
+	// false on failure.
+	ValidateAndAuthorizeUpdate func(w http.ResponseWriter, r *http.Request, srv *Server, projectID, oldSourceKind, reqSourceID string, matchTypesProvided bool) (resolvedSourceID string, ok bool)
+	// ReauthorizeStored re-authorizes an existing trigger's stored source when
+	// an update changes future dispatch without modifying req.Source.
+	ReauthorizeStored func(w http.ResponseWriter, r *http.Request, srv *Server, projectID string, tr *store.Trigger) bool
+	// ValidateSourceChangeWithoutActions validates switching into this source
+	// kind on an update that did not supply a replacement action payload.
+	ValidateSourceChangeWithoutActions func(w http.ResponseWriter, r *http.Request, oldSourceKind string, tr *store.Trigger, oldActions []store.TriggerAction) bool
+	// AuthorizeResume authorizes resuming/re-enabling a trigger for this source
+	// kind (including provider-specific source_deleted checks).
+	AuthorizeResume func(w http.ResponseWriter, r *http.Request, srv *Server, projectID string, tr *store.Trigger) bool
+	// SourceLimitMessage returns the active-trigger-limit error message for this
+	// source kind. When nil, a default message is formatted from DisplayName.
+	SourceLimitMessage func() string
+}
+
+// TriggerSourceAckCommentHook encapsulates provider-specific dispatch_agent
+// ackComment authoring validation, permission checking, and post-record fire
+// hook. Only providers that support ackComment register this hook (GitHub
+// today, behind the M4.3 ProviderAction.Fire AfterRecord exception).
+type TriggerSourceAckCommentHook struct {
+	// ParsePayload validates and parses the ackComment payload template.
+	ParsePayload func(ack *DispatchAgentAckComment) (*triggertemplate.Template, error)
+	// AuthorizeAuthoring enforces provider-specific comment authoring
+	// permissions. Writes an HTTP error and returns false on failure.
+	AuthorizeAuthoring func(w http.ResponseWriter, r *http.Request, srv *Server, projectID string) bool
+	// AfterRecord builds the bounded post-record callback for dispatch_agent
+	// fires, or returns nil when ackComment should not fire.
+	AfterRecord func(srv *Server, req hubfire.FireRequest, da *dispatchAgentAuthorized, createdAgent *store.Agent) func(context.Context)
+}
+
+// TriggerSourceDispatchHooks holds per-kind dispatch_agent credential-mode
+// defaults that live in pkg/hub without coupling provider-free pkg/hub/trigger
+// to provider names. Only GitHub supplies values today; action_dispatch_agent
+// maps the returned credential mode onto the stored payload field githubToken.
+type TriggerSourceDispatchHooks struct {
+	// DefaultCredentialModeOnAuthoring is the default credential mode (in the
+	// source kind's credential-mode vocabulary) when omitted during trigger
+	// authoring. Empty falls back to user_preferred.
+	DefaultCredentialModeOnAuthoring string
+	// DefaultCredentialModeAtRuntime is the effective credential mode when a
+	// stored dispatch_agent payload has an empty credential mode.
+	DefaultCredentialModeAtRuntime string
+}
+
+// TriggerPresetFieldError describes a content-free validation error on a single
+// preset form field.
+type TriggerPresetFieldError struct {
+	Field   string `json:"field"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// TriggerPresetCompileError is the provider-neutral validation error returned
+// by a registered TriggerSourcePresetProvider.Compile callback.
+type TriggerPresetCompileError struct {
+	Message string                    `json:"message"`
+	Fields  []TriggerPresetFieldError `json:"fields,omitempty"`
+}
+
+func (e *TriggerPresetCompileError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+// TriggerSourcePresetProvider pairs a provider's source.Presets catalog with
+// its HTTP compile adapter for POST /api/v1/trigger-presets/compile.
+type TriggerSourcePresetProvider struct {
+	// Catalog exposes the provider's preset schemas via source.Presets.List.
+	Catalog source.Presets
+	// Compile compiles a preset ID and form fields into the JSON-serializable
+	// compiled preset response body.
+	Compile func(presetID string, fields map[string]any) (any, *TriggerPresetCompileError)
+}
+
+// TriggerSourceHubRegistration groups all hub-layer hooks and sibling
+// registries for one trigger source kind.
+type TriggerSourceHubRegistration struct {
+	Authorizer      TriggerSourceAuthorizer
+	PostEvalHook    TriggerSourcePostEvalHook
+	Authoring       *TriggerSourceAuthoringHooks
+	AckComment      *TriggerSourceAckCommentHook
+	Dispatch        *TriggerSourceDispatchHooks
+	Presets         *TriggerSourcePresetProvider
+	SettingsHandler TriggerSourceSettingsHandler
+}
+
+var (
+	triggerSourceHubMu    sync.RWMutex
+	triggerSourceHubRegs  = map[string]TriggerSourceHubRegistration{}
+	triggerSourceHubOrder []string
+)
+
+func hubFuncPtrEqual(a, b any) bool {
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	aNil := !va.IsValid() || va.IsNil()
+	bNil := !vb.IsValid() || vb.IsNil()
+	if aNil || bNil {
+		return aNil == bNil
+	}
+	return va.Pointer() == vb.Pointer()
+}
+
+func authoringHooksEqual(a, b *TriggerSourceAuthoringHooks) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return hubFuncPtrEqual(a.ValidateCreate, b.ValidateCreate) &&
+		hubFuncPtrEqual(a.AuthorizeCreate, b.AuthorizeCreate) &&
+		hubFuncPtrEqual(a.ValidateAndAuthorizeUpdate, b.ValidateAndAuthorizeUpdate) &&
+		hubFuncPtrEqual(a.ReauthorizeStored, b.ReauthorizeStored) &&
+		hubFuncPtrEqual(a.ValidateSourceChangeWithoutActions, b.ValidateSourceChangeWithoutActions) &&
+		hubFuncPtrEqual(a.AuthorizeResume, b.AuthorizeResume) &&
+		hubFuncPtrEqual(a.SourceLimitMessage, b.SourceLimitMessage)
+}
+
+func ackCommentHookEqual(a, b *TriggerSourceAckCommentHook) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return hubFuncPtrEqual(a.ParsePayload, b.ParsePayload) &&
+		hubFuncPtrEqual(a.AuthorizeAuthoring, b.AuthorizeAuthoring) &&
+		hubFuncPtrEqual(a.AfterRecord, b.AfterRecord)
+}
+
+func dispatchHooksEqual(a, b *TriggerSourceDispatchHooks) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func presetProviderEqual(a, b *TriggerSourcePresetProvider) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return reflect.TypeOf(a.Catalog) == reflect.TypeOf(b.Catalog) &&
+		hubFuncPtrEqual(a.Compile, b.Compile)
+}
+
+func triggerSourceHubRegEqual(a, b TriggerSourceHubRegistration) bool {
+	return hubFuncPtrEqual(a.Authorizer, b.Authorizer) &&
+		hubFuncPtrEqual(a.PostEvalHook, b.PostEvalHook) &&
+		authoringHooksEqual(a.Authoring, b.Authoring) &&
+		ackCommentHookEqual(a.AckComment, b.AckComment) &&
+		dispatchHooksEqual(a.Dispatch, b.Dispatch) &&
+		presetProviderEqual(a.Presets, b.Presets) &&
+		hubFuncPtrEqual(a.SettingsHandler, b.SettingsHandler)
+}
+
+// RegisterTriggerSourceHub registers hub-layer hooks for a trigger source kind.
+// Re-registering an identical registration for the same kind is a no-op;
+// registering a conflicting registration for an already-registered kind panics.
+//
+// Hook functions MUST be top-level package functions (not closures capturing
+// state or bound method values) and Presets.Catalog implementations MUST be
+// stateless, because identical-registration detection compares function code
+// pointers (reflect.Value.Pointer()) and catalog dynamic types: two closures
+// from the same literal with differing captured state share a code pointer,
+// compare equal, and the conflicting re-registration is silently ignored as a
+// no-op instead of panicking.
+func RegisterTriggerSourceHub(kind string, reg TriggerSourceHubRegistration) {
+	k := strings.TrimSpace(kind)
+	if k == "" {
+		return
+	}
+	triggerSourceHubMu.Lock()
+	defer triggerSourceHubMu.Unlock()
+	if existing, exists := triggerSourceHubRegs[k]; exists {
+		if triggerSourceHubRegEqual(existing, reg) {
+			return
+		}
+		panic(fmt.Sprintf("hub: conflicting TriggerSourceHubRegistration for source kind %q", k))
+	}
+	triggerSourceHubOrder = append(triggerSourceHubOrder, k)
+	triggerSourceHubRegs[k] = reg
+}
+
+// RegisterTestTriggerSourceHub installs reg for kind for the duration of test t
+// and restores the previous registry state in t.Cleanup.
+func RegisterTestTriggerSourceHub(t trigger.TestCleanup, kind string, reg TriggerSourceHubRegistration) {
+	t.Helper()
+	k := strings.TrimSpace(kind)
+	if k == "" {
+		return
+	}
+	triggerSourceHubMu.Lock()
+	prev, hadPrev := triggerSourceHubRegs[k]
+	prevOrder := append([]string(nil), triggerSourceHubOrder...)
+	if !hadPrev {
+		triggerSourceHubOrder = append(triggerSourceHubOrder, k)
+	}
+	triggerSourceHubRegs[k] = reg
+	triggerSourceHubMu.Unlock()
+
+	t.Cleanup(func() {
+		triggerSourceHubMu.Lock()
+		if hadPrev {
+			triggerSourceHubRegs[k] = prev
+		} else {
+			delete(triggerSourceHubRegs, k)
+		}
+		triggerSourceHubOrder = prevOrder
+		triggerSourceHubMu.Unlock()
+	})
+}
+
+// LookupTriggerSourceHub returns the registered hub-layer hooks for kind.
+func LookupTriggerSourceHub(kind string) (TriggerSourceHubRegistration, bool) {
+	triggerSourceHubMu.RLock()
+	reg, ok := triggerSourceHubRegs[kind]
+	triggerSourceHubMu.RUnlock()
+	return reg, ok
+}
+
+// registeredTriggerSourcePresetKinds returns registered source kinds that
+// provide a preset catalog, in deterministic registration order.
+func registeredTriggerSourcePresetKinds() []string {
+	triggerSourceHubMu.RLock()
+	defer triggerSourceHubMu.RUnlock()
+	out := make([]string, 0, len(triggerSourceHubOrder))
+	for _, k := range triggerSourceHubOrder {
+		if triggerSourceHubRegs[k].Presets != nil && triggerSourceHubRegs[k].Presets.Catalog != nil {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// sourceKindPolicyEnabled reports whether policy is enabled on s.
+func (s *Server) sourceKindPolicyEnabled(ctx context.Context, policy trigger.SourceKindPolicy) bool {
+	if policy.Enabled != nil {
+		return policy.Enabled(ctx)
+	}
+	if s == nil {
+		return policy.CheckExperiments(nil)
+	}
+	return policy.CheckExperiments(s.experimentEnabled)
+}
+
+// anyTriggerSourceSettingsEnabled reports whether at least one registered
+// trigger-source settings handler has its source-kind policy enabled.
+func (s *Server) anyTriggerSourceSettingsEnabled(ctx context.Context) bool {
+	triggerSourceHubMu.RLock()
+	kinds := make([]string, 0, len(triggerSourceHubOrder))
+	for _, k := range triggerSourceHubOrder {
+		if triggerSourceHubRegs[k].SettingsHandler != nil {
+			kinds = append(kinds, k)
+		}
+	}
+	triggerSourceHubMu.RUnlock()
+	for _, k := range kinds {
+		if policy, ok := trigger.LookupSourceKind(k); !ok || s.sourceKindPolicyEnabled(ctx, policy) {
+			return true
+		}
+	}
+	return false
+}
+
+// handleProjectTriggerSourcesRoutes dispatches
+// /api/v1/projects/{id}/trigger-sources/{kind} to the registered per-kind
+// settings handler after checking the source kind's experiment gate.
+// When no registered settings source kind is enabled, all paths under
+// trigger-sources return NotFound(w, "route") to avoid leaking route existence.
+func (s *Server) handleProjectTriggerSourcesRoutes(w http.ResponseWriter, r *http.Request, projectID, subPath string) {
+	if !s.anyTriggerSourceSettingsEnabled(r.Context()) {
+		NotFound(w, "route")
+		return
+	}
+	kind, ok := strings.CutPrefix(subPath, "trigger-sources/")
+	if !ok || kind == "" || strings.Contains(kind, "/") {
+		NotFound(w, "Trigger source")
+		return
+	}
+	reg, hasReg := LookupTriggerSourceHub(kind)
+	if !hasReg || reg.SettingsHandler == nil {
+		NotFound(w, "Trigger source")
+		return
+	}
+	if policy, hasPolicy := trigger.LookupSourceKind(kind); hasPolicy && !s.sourceKindPolicyEnabled(r.Context(), policy) {
+		NotFound(w, "route")
+		return
+	}
+	reg.SettingsHandler(s, w, r, projectID)
+}

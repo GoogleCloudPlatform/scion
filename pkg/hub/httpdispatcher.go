@@ -1466,9 +1466,22 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	if usesInstallationGitHubToken(agent) {
 		req.noAuthProjectToken = ""
 	}
-	req.ResolvedSecrets, req.AvailableAsNeededKeys, req.githubAppToken = d.deliverGitHubToken(
-		ctx, agent, req.ResolvedEnv, &req.EnvClassifications, req.ResolvedSecrets, req.AvailableAsNeededKeys, "buildCreateRequest",
-	)
+	injReq := CredentialInjectionRequest{
+		Agent:                 agent,
+		Operation:             "buildCreateRequest",
+		ResolvedEnv:           req.ResolvedEnv,
+		EnvClassifications:    req.EnvClassifications,
+		ResolvedSecrets:       req.ResolvedSecrets,
+		AvailableAsNeededKeys: req.AvailableAsNeededKeys,
+		InlineConfig:          req.InlineConfig,
+	}
+	injRes := d.runCredentialInjectors(ctx, &injReq)
+	req.ResolvedEnv = injReq.ResolvedEnv
+	req.EnvClassifications = injReq.EnvClassifications
+	req.ResolvedSecrets = injReq.ResolvedSecrets
+	req.AvailableAsNeededKeys = injReq.AvailableAsNeededKeys
+	req.InlineConfig = injReq.InlineConfig
+	req.projectBoundTokens = injRes.ProjectBoundTokens()
 
 	// A personal git token goes only to a recorded remote on the GitHub
 	// host (personal_git_token.go). This runs after secret resolution and
@@ -4161,8 +4174,17 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		}
 	}
 
-	var appToken string
-	resolvedSecrets, _, appToken = d.deliverGitHubToken(ctx, agent, resolvedEnv, &envClassifications, resolvedSecrets, nil, caller)
+	injReq := CredentialInjectionRequest{
+		Agent:              agent,
+		Operation:          caller,
+		ResolvedEnv:        resolvedEnv,
+		EnvClassifications: envClassifications,
+		ResolvedSecrets:    resolvedSecrets,
+	}
+	injRes := d.runCredentialInjectors(ctx, &injReq)
+	resolvedEnv = injReq.ResolvedEnv
+	envClassifications = injReq.EnvClassifications
+	resolvedSecrets = injReq.ResolvedSecrets
 	projectToken := gitToken.projectBound()
 	// Defense in depth: the noAuth fetch above is already skipped for installation-only agents.
 	if usesInstallationGitHubToken(agent) {
@@ -4171,11 +4193,11 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	// A personal git token goes only to a recorded remote on the GitHub
 	// host (personal_git_token.go).
 	d.restrictPersonalTokenRemote(gitTokenDispatch{
-		projectID: agent.ProjectID,
-		gitRemote: projectInfo.gitRemote,
-		env:       resolvedEnv,
-		secrets:   resolvedSecrets,
-		appToken:  appToken,
+		projectID:   agent.ProjectID,
+		gitRemote:   projectInfo.gitRemote,
+		env:         resolvedEnv,
+		secrets:     resolvedSecrets,
+		boundTokens: injRes.ProjectBoundTokens(),
 		// The project's own token, for an agent without credentials (as
 		// create passes it): it is not in secrets.
 		projectToken: projectToken,
