@@ -243,6 +243,9 @@ type Project func(*sql.Selector)
 // ProjectContributor is the predicate function for projectcontributor builders.
 type ProjectContributor func(*sql.Selector)
 
+// ProjectGitSSHKey is the predicate function for projectgitsshkey builders.
+type ProjectGitSSHKey func(*sql.Selector)
+
 // ProjectPreStartHook is the predicate function for projectprestarthook builders.
 type ProjectPreStartHook func(*sql.Selector)
 

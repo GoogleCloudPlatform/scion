@@ -272,6 +272,16 @@ type ProvisionInput struct {
 	// to the project's GitRemote for its clone at create.
 	CloneTokenRemote string
 
+	// CloneSSHIdentity, when non-nil, authenticates an SSH clone via
+	// util.HostGitRemoteEnvSSH (ephemeral private key + pinned known_hosts,
+	// removed when the clone completes). CloneSSHRemote is required whenever
+	// CloneSSHIdentity is set; if CloneSSHRemote is empty or
+	// CloneSSHKeyBound(CloneSSHRemote, GitClone.URL) does not hold, the clone
+	// fails closed before running git. No HTTPS token is offered when
+	// CloneSSHIdentity is used (D11).
+	CloneSSHIdentity *util.SSHIdentity
+	CloneSSHRemote   string
+
 	// HostGitHardened runs the clone as host-side git on a project-supplied
 	// URL: with HostCloneGitArgs ahead of the subcommand and
 	// GIT_ALLOW_PROTOCOL limited to HostCloneProtocols, so only the https,
@@ -3007,11 +3017,27 @@ func runGitClone(ctx context.Context, in ProvisionInput) error {
 	// Remote authentication: no host credential of any kind (credential
 	// helpers, askpass, extra headers, netrc, client certificates, Kerberos,
 	// ssh identity, host global/system config), on every clone, the
-	// project's recorded remote included. With no token offered the clone is
-	// anonymous; with one, the token is the only credential, offered only to
-	// the clone URL's host through a scoped helper, carried in the environment
-	// and never in argv/URL/config. A non-http(s) URL ignores the token.
-	env = util.HostGitRemoteEnv(env, gc.URL, offered)
+	// project's recorded remote included. For an SSH clone with
+	// CloneSSHIdentity, CloneSSHRemote must be non-empty and bound to gc.URL
+	// (fail closed otherwise); use HostGitRemoteEnvSSH with no HTTPS token
+	// (D11) and remove the ephemeral key directory when the clone finishes.
+	// Otherwise use HostGitRemoteEnv (anonymous when no token is offered;
+	// scoped helper when one is).
+	if in.CloneSSHIdentity != nil {
+		if in.CloneSSHRemote == "" || !CloneSSHKeyBound(in.CloneSSHRemote, gc.URL) {
+			return errors.New("host-side ssh git: clone URL is not bound to the project's recorded remote")
+		}
+		var cleanup func()
+		var sshErr error
+		env, cleanup, sshErr = util.HostGitRemoteEnvSSH(env, gc.URL, in.CloneSSHIdentity)
+		defer cleanup()
+		if sshErr != nil {
+			return sshErr
+		}
+		withToken, token = false, ""
+	} else {
+		env = util.HostGitRemoteEnv(env, gc.URL, offered)
+	}
 	cmd.Env = env
 	output, err := cmd.CombinedOutput()
 	if err == nil {

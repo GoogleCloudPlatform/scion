@@ -62,6 +62,8 @@ const (
 	FieldSystemOneAllowedInstances = "system_one_allowed_instances"
 	// EdgeAgents holds the string denoting the agents edge name in mutations.
 	EdgeAgents = "agents"
+	// EdgeGitSSHKey holds the string denoting the git_ssh_key edge name in mutations.
+	EdgeGitSSHKey = "git_ssh_key"
 	// Table holds the table name of the project in the database.
 	Table = "projects"
 	// AgentsTable is the table that holds the agents relation/edge.
@@ -71,6 +73,13 @@ const (
 	AgentsInverseTable = "agents"
 	// AgentsColumn is the table column denoting the agents relation/edge.
 	AgentsColumn = "project_id"
+	// GitSSHKeyTable is the table that holds the git_ssh_key relation/edge.
+	GitSSHKeyTable = "project_git_ssh_keys"
+	// GitSSHKeyInverseTable is the table name for the ProjectGitSSHKey entity.
+	// It exists in this package in order to avoid circular dependency with the "projectgitsshkey" package.
+	GitSSHKeyInverseTable = "project_git_ssh_keys"
+	// GitSSHKeyColumn is the table column denoting the git_ssh_key relation/edge.
+	GitSSHKeyColumn = "project_id"
 )
 
 // Columns holds all SQL columns for project fields.
@@ -272,10 +281,24 @@ func ByAgents(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 		sqlgraph.OrderByNeighborTerms(s, newAgentsStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
 }
+
+// ByGitSSHKeyField orders the results by git_ssh_key field.
+func ByGitSSHKeyField(field string, opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newGitSSHKeyStep(), sql.OrderByField(field, opts...))
+	}
+}
 func newAgentsStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(AgentsInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, AgentsTable, AgentsColumn),
+	)
+}
+func newGitSSHKeyStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(GitSSHKeyInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2O, false, GitSSHKeyTable, GitSSHKeyColumn),
 	)
 }

@@ -91,6 +91,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectsyncstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
@@ -280,6 +281,7 @@ func checkColumn(t, c string) error {
 			policybinding.Table:                 policybinding.ValidColumn,
 			project.Table:                       project.ValidColumn,
 			projectcontributor.Table:            projectcontributor.ValidColumn,
+			projectgitsshkey.Table:              projectgitsshkey.ValidColumn,
 			projectprestarthook.Table:           projectprestarthook.ValidColumn,
 			projectsyncstate.Table:              projectsyncstate.ValidColumn,
 			projectvisitorexclusion.Table:       projectvisitorexclusion.ValidColumn,

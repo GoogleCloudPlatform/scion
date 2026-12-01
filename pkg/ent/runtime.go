@@ -84,6 +84,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectsyncstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
@@ -3108,6 +3109,48 @@ func init() {
 	projectcontributorDescID := projectcontributorFields[0].Descriptor()
 	// projectcontributor.DefaultID holds the default value on creation for the id field.
 	projectcontributor.DefaultID = projectcontributorDescID.Default.(func() uuid.UUID)
+	projectgitsshkeyFields := schema.ProjectGitSSHKey{}.Fields()
+	_ = projectgitsshkeyFields
+	// projectgitsshkeyDescPublicKey is the schema descriptor for public_key field.
+	projectgitsshkeyDescPublicKey := projectgitsshkeyFields[2].Descriptor()
+	// projectgitsshkey.PublicKeyValidator is a validator for the "public_key" field. It is called by the builders before save.
+	projectgitsshkey.PublicKeyValidator = projectgitsshkeyDescPublicKey.Validators[0].(func(string) error)
+	// projectgitsshkeyDescFingerprint is the schema descriptor for fingerprint field.
+	projectgitsshkeyDescFingerprint := projectgitsshkeyFields[3].Descriptor()
+	// projectgitsshkey.FingerprintValidator is a validator for the "fingerprint" field. It is called by the builders before save.
+	projectgitsshkey.FingerprintValidator = projectgitsshkeyDescFingerprint.Validators[0].(func(string) error)
+	// projectgitsshkeyDescKeyType is the schema descriptor for key_type field.
+	projectgitsshkeyDescKeyType := projectgitsshkeyFields[4].Descriptor()
+	// projectgitsshkey.KeyTypeValidator is a validator for the "key_type" field. It is called by the builders before save.
+	projectgitsshkey.KeyTypeValidator = projectgitsshkeyDescKeyType.Validators[0].(func(string) error)
+	// projectgitsshkeyDescVersion is the schema descriptor for version field.
+	projectgitsshkeyDescVersion := projectgitsshkeyFields[5].Descriptor()
+	// projectgitsshkey.DefaultVersion holds the default value on creation for the version field.
+	projectgitsshkey.DefaultVersion = projectgitsshkeyDescVersion.Default.(int)
+	// projectgitsshkeyDescKeyVersion is the schema descriptor for key_version field.
+	projectgitsshkeyDescKeyVersion := projectgitsshkeyFields[6].Descriptor()
+	// projectgitsshkey.DefaultKeyVersion holds the default value on creation for the key_version field.
+	projectgitsshkey.DefaultKeyVersion = projectgitsshkeyDescKeyVersion.Default.(int)
+	// projectgitsshkeyDescCreatedBy is the schema descriptor for created_by field.
+	projectgitsshkeyDescCreatedBy := projectgitsshkeyFields[7].Descriptor()
+	// projectgitsshkey.DefaultCreatedBy holds the default value on creation for the created_by field.
+	projectgitsshkey.DefaultCreatedBy = projectgitsshkeyDescCreatedBy.Default.(string)
+	// projectgitsshkeyDescCreatedAt is the schema descriptor for created_at field.
+	projectgitsshkeyDescCreatedAt := projectgitsshkeyFields[8].Descriptor()
+	// projectgitsshkey.DefaultCreatedAt holds the default value on creation for the created_at field.
+	projectgitsshkey.DefaultCreatedAt = projectgitsshkeyDescCreatedAt.Default.(func() time.Time)
+	// projectgitsshkeyDescKnownHosts is the schema descriptor for known_hosts field.
+	projectgitsshkeyDescKnownHosts := projectgitsshkeyFields[10].Descriptor()
+	// projectgitsshkey.DefaultKnownHosts holds the default value on creation for the known_hosts field.
+	projectgitsshkey.DefaultKnownHosts = projectgitsshkeyDescKnownHosts.Default.(string)
+	// projectgitsshkeyDescKnownHostsSource is the schema descriptor for known_hosts_source field.
+	projectgitsshkeyDescKnownHostsSource := projectgitsshkeyFields[11].Descriptor()
+	// projectgitsshkey.DefaultKnownHostsSource holds the default value on creation for the known_hosts_source field.
+	projectgitsshkey.DefaultKnownHostsSource = projectgitsshkeyDescKnownHostsSource.Default.(string)
+	// projectgitsshkeyDescID is the schema descriptor for id field.
+	projectgitsshkeyDescID := projectgitsshkeyFields[0].Descriptor()
+	// projectgitsshkey.DefaultID holds the default value on creation for the id field.
+	projectgitsshkey.DefaultID = projectgitsshkeyDescID.Default.(func() uuid.UUID)
 	projectprestarthookFields := schema.ProjectPreStartHook{}.Fields()
 	_ = projectprestarthookFields
 	// projectprestarthookDescProjectID is the schema descriptor for project_id field.

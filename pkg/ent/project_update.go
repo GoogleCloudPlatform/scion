@@ -15,6 +15,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/google/uuid"
 )
 
@@ -365,6 +366,25 @@ func (_u *ProjectUpdate) AddAgents(v ...*Agent) *ProjectUpdate {
 	return _u.AddAgentIDs(ids...)
 }
 
+// SetGitSSHKeyID sets the "git_ssh_key" edge to the ProjectGitSSHKey entity by ID.
+func (_u *ProjectUpdate) SetGitSSHKeyID(id uuid.UUID) *ProjectUpdate {
+	_u.mutation.SetGitSSHKeyID(id)
+	return _u
+}
+
+// SetNillableGitSSHKeyID sets the "git_ssh_key" edge to the ProjectGitSSHKey entity by ID if the given value is not nil.
+func (_u *ProjectUpdate) SetNillableGitSSHKeyID(id *uuid.UUID) *ProjectUpdate {
+	if id != nil {
+		_u = _u.SetGitSSHKeyID(*id)
+	}
+	return _u
+}
+
+// SetGitSSHKey sets the "git_ssh_key" edge to the ProjectGitSSHKey entity.
+func (_u *ProjectUpdate) SetGitSSHKey(v *ProjectGitSSHKey) *ProjectUpdate {
+	return _u.SetGitSSHKeyID(v.ID)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_u *ProjectUpdate) Mutation() *ProjectMutation {
 	return _u.mutation
@@ -389,6 +409,12 @@ func (_u *ProjectUpdate) RemoveAgents(v ...*Agent) *ProjectUpdate {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveAgentIDs(ids...)
+}
+
+// ClearGitSSHKey clears the "git_ssh_key" edge to the ProjectGitSSHKey entity.
+func (_u *ProjectUpdate) ClearGitSSHKey() *ProjectUpdate {
+	_u.mutation.ClearGitSSHKey()
+	return _u
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -610,6 +636,35 @@ func (_u *ProjectUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(agent.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.GitSSHKeyCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.GitSSHKeyTable,
+			Columns: []string{project.GitSSHKeyColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectgitsshkey.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.GitSSHKeyIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.GitSSHKeyTable,
+			Columns: []string{project.GitSSHKeyColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectgitsshkey.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {
@@ -971,6 +1026,25 @@ func (_u *ProjectUpdateOne) AddAgents(v ...*Agent) *ProjectUpdateOne {
 	return _u.AddAgentIDs(ids...)
 }
 
+// SetGitSSHKeyID sets the "git_ssh_key" edge to the ProjectGitSSHKey entity by ID.
+func (_u *ProjectUpdateOne) SetGitSSHKeyID(id uuid.UUID) *ProjectUpdateOne {
+	_u.mutation.SetGitSSHKeyID(id)
+	return _u
+}
+
+// SetNillableGitSSHKeyID sets the "git_ssh_key" edge to the ProjectGitSSHKey entity by ID if the given value is not nil.
+func (_u *ProjectUpdateOne) SetNillableGitSSHKeyID(id *uuid.UUID) *ProjectUpdateOne {
+	if id != nil {
+		_u = _u.SetGitSSHKeyID(*id)
+	}
+	return _u
+}
+
+// SetGitSSHKey sets the "git_ssh_key" edge to the ProjectGitSSHKey entity.
+func (_u *ProjectUpdateOne) SetGitSSHKey(v *ProjectGitSSHKey) *ProjectUpdateOne {
+	return _u.SetGitSSHKeyID(v.ID)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_u *ProjectUpdateOne) Mutation() *ProjectMutation {
 	return _u.mutation
@@ -995,6 +1069,12 @@ func (_u *ProjectUpdateOne) RemoveAgents(v ...*Agent) *ProjectUpdateOne {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveAgentIDs(ids...)
+}
+
+// ClearGitSSHKey clears the "git_ssh_key" edge to the ProjectGitSSHKey entity.
+func (_u *ProjectUpdateOne) ClearGitSSHKey() *ProjectUpdateOne {
+	_u.mutation.ClearGitSSHKey()
+	return _u
 }
 
 // Where appends a list predicates to the ProjectUpdate builder.
@@ -1246,6 +1326,35 @@ func (_u *ProjectUpdateOne) sqlSave(ctx context.Context) (_node *Project, err er
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(agent.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.GitSSHKeyCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.GitSSHKeyTable,
+			Columns: []string{project.GitSSHKeyColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectgitsshkey.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.GitSSHKeyIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.GitSSHKeyTable,
+			Columns: []string{project.GitSSHKeyColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(projectgitsshkey.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

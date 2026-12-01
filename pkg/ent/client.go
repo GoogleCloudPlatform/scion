@@ -95,6 +95,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectsyncstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
@@ -310,6 +311,8 @@ type Client struct {
 	Project *ProjectClient
 	// ProjectContributor is the client for interacting with the ProjectContributor builders.
 	ProjectContributor *ProjectContributorClient
+	// ProjectGitSSHKey is the client for interacting with the ProjectGitSSHKey builders.
+	ProjectGitSSHKey *ProjectGitSSHKeyClient
 	// ProjectPreStartHook is the client for interacting with the ProjectPreStartHook builders.
 	ProjectPreStartHook *ProjectPreStartHookClient
 	// ProjectSyncState is the client for interacting with the ProjectSyncState builders.
@@ -500,6 +503,7 @@ func (c *Client) init() {
 	c.PolicyBinding = NewPolicyBindingClient(c.config)
 	c.Project = NewProjectClient(c.config)
 	c.ProjectContributor = NewProjectContributorClient(c.config)
+	c.ProjectGitSSHKey = NewProjectGitSSHKeyClient(c.config)
 	c.ProjectPreStartHook = NewProjectPreStartHookClient(c.config)
 	c.ProjectSyncState = NewProjectSyncStateClient(c.config)
 	c.ProjectVisitorExclusion = NewProjectVisitorExclusionClient(c.config)
@@ -721,6 +725,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		PolicyBinding:                 NewPolicyBindingClient(cfg),
 		Project:                       NewProjectClient(cfg),
 		ProjectContributor:            NewProjectContributorClient(cfg),
+		ProjectGitSSHKey:              NewProjectGitSSHKeyClient(cfg),
 		ProjectPreStartHook:           NewProjectPreStartHookClient(cfg),
 		ProjectSyncState:              NewProjectSyncStateClient(cfg),
 		ProjectVisitorExclusion:       NewProjectVisitorExclusionClient(cfg),
@@ -869,6 +874,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		PolicyBinding:                 NewPolicyBindingClient(cfg),
 		Project:                       NewProjectClient(cfg),
 		ProjectContributor:            NewProjectContributorClient(cfg),
+		ProjectGitSSHKey:              NewProjectGitSSHKeyClient(cfg),
 		ProjectPreStartHook:           NewProjectPreStartHookClient(cfg),
 		ProjectSyncState:              NewProjectSyncStateClient(cfg),
 		ProjectVisitorExclusion:       NewProjectVisitorExclusionClient(cfg),
@@ -969,19 +975,20 @@ func (c *Client) Use(hooks ...Hook) {
 		c.MembershipLossCheck, c.Message, c.MessageAddressee, c.MessagePolicy,
 		c.MessagePolicyDecision, c.MeterHealth, c.MutationAudit, c.NonceCache,
 		c.Notification, c.NotificationSubscription, c.PendingSecret, c.PolicyBinding,
-		c.Project, c.ProjectContributor, c.ProjectPreStartHook, c.ProjectSyncState,
-		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.RelayInstance,
-		c.RoleBinding, c.RoleDefinition, c.RunAttribution, c.RuntimeBroker,
-		c.RuntimeOrphan, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
-		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
-		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
-		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
-		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
-		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
-		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
-		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.Project, c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
+		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
+		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RunAttribution,
+		c.RuntimeBroker, c.RuntimeOrphan, c.Schedule, c.ScheduledEvent,
+		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
+		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
+		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
+		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
+		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
+		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
+		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
+		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
@@ -1013,19 +1020,20 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.MembershipLossCheck, c.Message, c.MessageAddressee, c.MessagePolicy,
 		c.MessagePolicyDecision, c.MeterHealth, c.MutationAudit, c.NonceCache,
 		c.Notification, c.NotificationSubscription, c.PendingSecret, c.PolicyBinding,
-		c.Project, c.ProjectContributor, c.ProjectPreStartHook, c.ProjectSyncState,
-		c.ProjectVisitorExclusion, c.ProjectVisitorRule, c.RelayInstance,
-		c.RoleBinding, c.RoleDefinition, c.RunAttribution, c.RuntimeBroker,
-		c.RuntimeOrphan, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
-		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
-		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
-		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
-		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
-		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
-		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
-		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
-		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
-		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.Project, c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
+		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
+		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RunAttribution,
+		c.RuntimeBroker, c.RuntimeOrphan, c.Schedule, c.ScheduledEvent,
+		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
+		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
+		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
+		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
+		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
+		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
+		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
+		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
@@ -1193,6 +1201,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.Project.mutate(ctx, m)
 	case *ProjectContributorMutation:
 		return c.ProjectContributor.mutate(ctx, m)
+	case *ProjectGitSSHKeyMutation:
+		return c.ProjectGitSSHKey.mutate(ctx, m)
 	case *ProjectPreStartHookMutation:
 		return c.ProjectPreStartHook.mutate(ctx, m)
 	case *ProjectSyncStateMutation:
@@ -12127,6 +12137,22 @@ func (c *ProjectClient) QueryAgents(_m *Project) *AgentQuery {
 	return query
 }
 
+// QueryGitSSHKey queries the git_ssh_key edge of a Project.
+func (c *ProjectClient) QueryGitSSHKey(_m *Project) *ProjectGitSSHKeyQuery {
+	query := (&ProjectGitSSHKeyClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(projectgitsshkey.Table, projectgitsshkey.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, project.GitSSHKeyTable, project.GitSSHKeyColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // Hooks returns the client hooks.
 func (c *ProjectClient) Hooks() []Hook {
 	return c.hooks.Project
@@ -12282,6 +12308,155 @@ func (c *ProjectContributorClient) mutate(ctx context.Context, m *ProjectContrib
 		return (&ProjectContributorDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown ProjectContributor mutation op: %q", m.Op())
+	}
+}
+
+// ProjectGitSSHKeyClient is a client for the ProjectGitSSHKey schema.
+type ProjectGitSSHKeyClient struct {
+	config
+}
+
+// NewProjectGitSSHKeyClient returns a client for the ProjectGitSSHKey from the given config.
+func NewProjectGitSSHKeyClient(c config) *ProjectGitSSHKeyClient {
+	return &ProjectGitSSHKeyClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `projectgitsshkey.Hooks(f(g(h())))`.
+func (c *ProjectGitSSHKeyClient) Use(hooks ...Hook) {
+	c.hooks.ProjectGitSSHKey = append(c.hooks.ProjectGitSSHKey, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `projectgitsshkey.Intercept(f(g(h())))`.
+func (c *ProjectGitSSHKeyClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ProjectGitSSHKey = append(c.inters.ProjectGitSSHKey, interceptors...)
+}
+
+// Create returns a builder for creating a ProjectGitSSHKey entity.
+func (c *ProjectGitSSHKeyClient) Create() *ProjectGitSSHKeyCreate {
+	mutation := newProjectGitSSHKeyMutation(c.config, OpCreate)
+	return &ProjectGitSSHKeyCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ProjectGitSSHKey entities.
+func (c *ProjectGitSSHKeyClient) CreateBulk(builders ...*ProjectGitSSHKeyCreate) *ProjectGitSSHKeyCreateBulk {
+	return &ProjectGitSSHKeyCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ProjectGitSSHKeyClient) MapCreateBulk(slice any, setFunc func(*ProjectGitSSHKeyCreate, int)) *ProjectGitSSHKeyCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ProjectGitSSHKeyCreateBulk{err: fmt.Errorf("calling to ProjectGitSSHKeyClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ProjectGitSSHKeyCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ProjectGitSSHKeyCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ProjectGitSSHKey.
+func (c *ProjectGitSSHKeyClient) Update() *ProjectGitSSHKeyUpdate {
+	mutation := newProjectGitSSHKeyMutation(c.config, OpUpdate)
+	return &ProjectGitSSHKeyUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ProjectGitSSHKeyClient) UpdateOne(_m *ProjectGitSSHKey) *ProjectGitSSHKeyUpdateOne {
+	mutation := newProjectGitSSHKeyMutation(c.config, OpUpdateOne, withProjectGitSSHKey(_m))
+	return &ProjectGitSSHKeyUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ProjectGitSSHKeyClient) UpdateOneID(id uuid.UUID) *ProjectGitSSHKeyUpdateOne {
+	mutation := newProjectGitSSHKeyMutation(c.config, OpUpdateOne, withProjectGitSSHKeyID(id))
+	return &ProjectGitSSHKeyUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ProjectGitSSHKey.
+func (c *ProjectGitSSHKeyClient) Delete() *ProjectGitSSHKeyDelete {
+	mutation := newProjectGitSSHKeyMutation(c.config, OpDelete)
+	return &ProjectGitSSHKeyDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ProjectGitSSHKeyClient) DeleteOne(_m *ProjectGitSSHKey) *ProjectGitSSHKeyDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ProjectGitSSHKeyClient) DeleteOneID(id uuid.UUID) *ProjectGitSSHKeyDeleteOne {
+	builder := c.Delete().Where(projectgitsshkey.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ProjectGitSSHKeyDeleteOne{builder}
+}
+
+// Query returns a query builder for ProjectGitSSHKey.
+func (c *ProjectGitSSHKeyClient) Query() *ProjectGitSSHKeyQuery {
+	return &ProjectGitSSHKeyQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeProjectGitSSHKey},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ProjectGitSSHKey entity by its id.
+func (c *ProjectGitSSHKeyClient) Get(ctx context.Context, id uuid.UUID) (*ProjectGitSSHKey, error) {
+	return c.Query().Where(projectgitsshkey.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ProjectGitSSHKeyClient) GetX(ctx context.Context, id uuid.UUID) *ProjectGitSSHKey {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryProject queries the project edge of a ProjectGitSSHKey.
+func (c *ProjectGitSSHKeyClient) QueryProject(_m *ProjectGitSSHKey) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(projectgitsshkey.Table, projectgitsshkey.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, true, projectgitsshkey.ProjectTable, projectgitsshkey.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *ProjectGitSSHKeyClient) Hooks() []Hook {
+	return c.hooks.ProjectGitSSHKey
+}
+
+// Interceptors returns the client interceptors.
+func (c *ProjectGitSSHKeyClient) Interceptors() []Interceptor {
+	return c.inters.ProjectGitSSHKey
+}
+
+func (c *ProjectGitSSHKeyClient) mutate(ctx context.Context, m *ProjectGitSSHKeyMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ProjectGitSSHKeyCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ProjectGitSSHKeyUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ProjectGitSSHKeyUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ProjectGitSSHKeyDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ProjectGitSSHKey mutation op: %q", m.Op())
 	}
 }
 
@@ -19308,19 +19483,19 @@ type (
 		MaintenanceOperation, MaintenanceOperationRun, MembershipLossCheck, Message,
 		MessageAddressee, MessagePolicy, MessagePolicyDecision, MeterHealth,
 		MutationAudit, NonceCache, Notification, NotificationSubscription,
-		PendingSecret, PolicyBinding, Project, ProjectContributor, ProjectPreStartHook,
-		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance,
-		RoleBinding, RoleDefinition, RunAttribution, RuntimeBroker, RuntimeOrphan,
-		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
-		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
-		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
-		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
-		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserTerminalWorkspace, WebhookEndpoint []ent.Hook
+		PendingSecret, PolicyBinding, Project, ProjectContributor, ProjectGitSSHKey,
+		ProjectPreStartHook, ProjectSyncState, ProjectVisitorExclusion,
+		ProjectVisitorRule, RelayInstance, RoleBinding, RoleDefinition, RunAttribution,
+		RuntimeBroker, RuntimeOrphan, Schedule, ScheduledEvent,
+		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
+		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
+		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
+		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
+		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
+		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
+		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
+		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
+		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
@@ -19341,18 +19516,18 @@ type (
 		MaintenanceOperation, MaintenanceOperationRun, MembershipLossCheck, Message,
 		MessageAddressee, MessagePolicy, MessagePolicyDecision, MeterHealth,
 		MutationAudit, NonceCache, Notification, NotificationSubscription,
-		PendingSecret, PolicyBinding, Project, ProjectContributor, ProjectPreStartHook,
-		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance,
-		RoleBinding, RoleDefinition, RunAttribution, RuntimeBroker, RuntimeOrphan,
-		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
-		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
-		UsageGroupBudgetSeed, UsageGroupRollupDaily, UsageReservation,
-		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
-		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
+		PendingSecret, PolicyBinding, Project, ProjectContributor, ProjectGitSSHKey,
+		ProjectPreStartHook, ProjectSyncState, ProjectVisitorExclusion,
+		ProjectVisitorRule, RelayInstance, RoleBinding, RoleDefinition, RunAttribution,
+		RuntimeBroker, RuntimeOrphan, Schedule, ScheduledEvent,
+		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
+		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
+		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
+		TestInfraMarker, ThreadGroup, ThreadGroupMember, TrajectoryHarvest,
+		TrajectorySegment, Trigger, TriggerEvent, TriggerFire, TriggerSubjectClaim,
+		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
+		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
+		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
+		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
 	}
 )

@@ -379,6 +379,15 @@ func Spec() []TableFixture {
 				"captured_at": baseTime,
 			},
 		}},
+		{Table: "project_git_ssh_keys", Rows: []row{
+			{ // dedicated project Git SSH key metadata (ptone/scion#1421)
+				"id": "5d000000-0000-0000-0000-000000000001", "project_id": projectID,
+				"public_key":  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixturePlaceholderPublicKeyOnly",
+				"fingerprint": "SHA256:fixtureplaceholderfingerprint", "key_type": "ssh-ed25519",
+				"version": 1, "key_version": 1, "created_by": userID, "created_at": baseTime,
+				"known_hosts": "", "known_hosts_source": "",
+			},
+		}},
 		// ---- Choice prompt decisions ----
 		{Table: "decisions", Rows: []row{
 			{ // decided version of a hub-numbered key, in a conversation, with a default and an intro

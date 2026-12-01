@@ -145,6 +145,30 @@ type ProjectService interface {
 	// ClearGitHubExtraRepos removes all extra read-only repositories from a
 	// project (DELETE /api/v1/projects/{id}/github-extra-repos).
 	ClearGitHubExtraRepos(ctx context.Context, projectID string, expectedVersion string) (*ProjectGitHubExtraRepos, error)
+
+	// GetGitSSHKey retrieves the public metadata of the project's dedicated Git SSH key
+	// (GET /api/v1/projects/{id}/git/ssh-key).
+	GetGitSSHKey(ctx context.Context, projectID string) (*ProjectGitSSHKey, error)
+
+	// PutGitSSHKey generates or uploads the project's dedicated Git SSH key using
+	// optimistic concurrency (PUT /api/v1/projects/{id}/git/ssh-key).
+	PutGitSSHKey(ctx context.Context, projectID string, req *PutProjectGitSSHKeyRequest) (*ProjectGitSSHKey, error)
+
+	// DeleteGitSSHKey removes the project's dedicated Git SSH key
+	// (DELETE /api/v1/projects/{id}/git/ssh-key).
+	DeleteGitSSHKey(ctx context.Context, projectID string) error
+
+	// GetGitSSHKnownHosts retrieves the project's pinned known_hosts entries
+	// (GET /api/v1/projects/{id}/git/ssh-known-hosts).
+	GetGitSSHKnownHosts(ctx context.Context, projectID string) (*ProjectGitSSHKnownHosts, error)
+
+	// PutGitSSHKnownHosts updates the project's pinned known_hosts entries using
+	// optimistic concurrency (PUT /api/v1/projects/{id}/git/ssh-known-hosts).
+	PutGitSSHKnownHosts(ctx context.Context, projectID string, req *PutProjectGitSSHKnownHostsRequest) (*ProjectGitSSHKnownHosts, error)
+
+	// ScanGitSSHKnownHosts scans a remote SSH host for its host keys without persisting them
+	// (POST /api/v1/projects/{id}/git/ssh-known-hosts/scan).
+	ScanGitSSHKnownHosts(ctx context.Context, projectID string, req *ScanProjectGitSSHKnownHostsRequest) (*ScanProjectGitSSHKnownHostsResponse, error)
 }
 
 // projectService is the implementation of ProjectService.

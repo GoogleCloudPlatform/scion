@@ -1869,10 +1869,22 @@ func (s *Server) handleProjectWorkspacePull(w http.ResponseWriter, r *http.Reque
 		pullResult, err = util.PullSharedWorkspace(workspacePath, cloneURL, "")
 	} else {
 		if refuseErr := s.refuseSSHCloneURL(ctx, project, cloneURL); refuseErr != nil {
-			writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidRequest, refuseErr.Error(), nil)
+			if !writeSharedCloneSourceRefused(w, refuseErr) {
+				slog.Warn("shared workspace pull: failed to check ssh clone URL",
+					"project_id", project.ID, "error", refuseErr.Error())
+				InternalError(w)
+			}
 			return
 		}
-		token, hardening := s.hostGitAccess(ctx, project, cloneURL)
+		token, hardening, accessErr := s.resolveHostGitAccess(ctx, project, cloneURL)
+		if accessErr != nil {
+			if !writeSharedCloneSourceRefused(w, accessErr) {
+				slog.Warn("shared workspace pull: failed to resolve git access",
+					"project_id", project.ID, "error", accessErr.Error())
+				InternalError(w)
+			}
+			return
+		}
 		pullResult, err = util.PullSharedWorkspaceHardened(workspacePath, cloneURL, token, hardening)
 	}
 	if err != nil {

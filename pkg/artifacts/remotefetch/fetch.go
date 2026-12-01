@@ -60,6 +60,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -686,6 +687,49 @@ func (f *Fetcher) vet(ctx context.Context, host, shownHost string) (netip.Addr, 
 		}
 	}
 	return addrs[0].Unmap(), nil
+}
+
+// DialTCP opens a TCP connection to host:port using the Fetcher's network mode.
+// In NetworkVetted mode it validates the host, resolves DNS once, rejects any
+// denied address (loopback, private, link-local, metadata) with
+// ReasonDeniedAddress, and dials the vetted IP directly so DNS rebinding cannot
+// bypass the denylist. In NetworkSystem mode it dials host:port directly.
+func (f *Fetcher) DialTCP(ctx context.Context, host string, port int) (net.Conn, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil, fail(ReasonBadURL, "host is required")
+	}
+	if port < 1 || port > 65535 {
+		return nil, fail(ReasonBadURL, "invalid port %d", port)
+	}
+	dialer := &net.Dialer{Timeout: f.cfg.ConnectTimeout}
+	portStr := strconv.Itoa(port)
+	if f.cfg.Network == NetworkSystem {
+		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, portStr))
+		if err != nil {
+			if expired(ctx) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, fail(ReasonTimeout, "dial %s: %v", host, err)
+			}
+			return nil, fail(ReasonConnect, "dial %s: %v", host, err)
+		}
+		return conn, nil
+	}
+	// NetworkVetted: accept either a literal IP (checked by vet) or a plausible DNS name.
+	if _, err := netip.ParseAddr(host); err != nil && !plausibleDNSName(host) {
+		return nil, fail(ReasonHost, "invalid host %q", host)
+	}
+	addr, err := f.vet(ctx, host, host)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(addr.String(), portStr))
+	if err != nil {
+		if expired(ctx) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, fail(ReasonTimeout, "dial %s: %v", host, err)
+		}
+		return nil, fail(ReasonConnect, "dial %s: %v", host, err)
+	}
+	return conn, nil
 }
 
 // get sends one request to addr, the vetted address of u's host. The

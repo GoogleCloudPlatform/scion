@@ -892,11 +892,18 @@ func (s *Server) mergeEnvironmentSecrets(ctx context.Context, envVars []store.En
 	return mergeEnvironmentSecretMetadata(envVars, metas)
 }
 
-// rejectSystemOneReservedSecretWrite rejects writes to the reserved
-// "systemone.instance." secret namespace through generic secret and env
-// endpoints so provider credentials are managed exclusively through the System
-// One instance admin endpoints.
+// rejectSystemOneReservedSecretWrite rejects writes to reserved internal
+// secret names/prefixes (the "systemone.instance." namespace and
+// SCION_GIT_SSH_KEY) through generic secret, env, and secret-request endpoints
+// so those credentials are managed exclusively through their dedicated APIs.
 func rejectSystemOneReservedSecretWrite(w http.ResponseWriter, key string) bool {
+	if strings.EqualFold(strings.TrimSpace(key), store.ProjectGitSSHKeySecretName) {
+		ValidationError(w, "secret key \"SCION_GIT_SSH_KEY\" is reserved for project Git SSH keys; manage it via the project git ssh-key API", map[string]interface{}{
+			"field": "key",
+			"value": key,
+		})
+		return true
+	}
 	if !isSystemOneReservedSecretKey(key) {
 		return false
 	}

@@ -233,6 +233,13 @@ const ViewAsMember = "hub.view_as_member"
 // project settings behave identically to when enforcement is not configured.
 const AgentPolicyTelemetryEnforcement = "agent_policy.telemetry_enforcement"
 
+// ProjectSSHKey gates project-scoped SSH git keys: the project SSH key and
+// known_hosts management API endpoints (/api/v1/projects/{id}/git/ssh-key,
+// /git/ssh-known-hosts, /git/ssh-known-hosts/scan) and Hub-side SSH git
+// operations using a project key (ptone/scion#1421). While off, the new
+// endpoints answer 404 and SSH remotes remain refused.
+const ProjectSSHKey = "git.project_ssh_key"
+
 // Artifacts gates the artifact service (pkg/artifacts): the hub's
 // /api/v1/artifacts routes answer 404 while it is off, and the web UI hides
 // every artifact surface.
@@ -1681,6 +1688,17 @@ var compiled = []Experiment{
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#1421",
 		Owner:       "@ptone",
+		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        ProjectSSHKey,
+		Title:       "Project SSH git keys",
+		Description: "Enables dedicated project-scoped SSH keys and pinned known_hosts management (/api/v1/projects/{id}/git/ssh-key and ssh-known-hosts) for SSH git remotes (ptone/scion#1421). While off, SSH key endpoints answer 404 and SSH remotes stay refused.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#1421",
+		Owner:       "auth",
 		ReviewBy:    "2027-05-31",
 	},
 }

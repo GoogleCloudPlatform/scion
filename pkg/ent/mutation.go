@@ -92,6 +92,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectsyncstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
@@ -236,6 +237,7 @@ const (
 	TypePolicyBinding                 = "PolicyBinding"
 	TypeProject                       = "Project"
 	TypeProjectContributor            = "ProjectContributor"
+	TypeProjectGitSSHKey              = "ProjectGitSSHKey"
 	TypeProjectPreStartHook           = "ProjectPreStartHook"
 	TypeProjectSyncState              = "ProjectSyncState"
 	TypeProjectVisitorExclusion       = "ProjectVisitorExclusion"
@@ -91205,6 +91207,8 @@ type ProjectMutation struct {
 	agents                             map[uuid.UUID]struct{}
 	removedagents                      map[uuid.UUID]struct{}
 	clearedagents                      bool
+	git_ssh_key                        *uuid.UUID
+	clearedgit_ssh_key                 bool
 	done                               bool
 	oldValue                           func(context.Context) (*Project, error)
 	predicates                         []predicate.Project
@@ -92432,6 +92436,45 @@ func (m *ProjectMutation) ResetAgents() {
 	m.removedagents = nil
 }
 
+// SetGitSSHKeyID sets the "git_ssh_key" edge to the ProjectGitSSHKey entity by id.
+func (m *ProjectMutation) SetGitSSHKeyID(id uuid.UUID) {
+	m.git_ssh_key = &id
+}
+
+// ClearGitSSHKey clears the "git_ssh_key" edge to the ProjectGitSSHKey entity.
+func (m *ProjectMutation) ClearGitSSHKey() {
+	m.clearedgit_ssh_key = true
+}
+
+// GitSSHKeyCleared reports if the "git_ssh_key" edge to the ProjectGitSSHKey entity was cleared.
+func (m *ProjectMutation) GitSSHKeyCleared() bool {
+	return m.clearedgit_ssh_key
+}
+
+// GitSSHKeyID returns the "git_ssh_key" edge ID in the mutation.
+func (m *ProjectMutation) GitSSHKeyID() (id uuid.UUID, exists bool) {
+	if m.git_ssh_key != nil {
+		return *m.git_ssh_key, true
+	}
+	return
+}
+
+// GitSSHKeyIDs returns the "git_ssh_key" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// GitSSHKeyID instead. It exists only for internal usage by the builders.
+func (m *ProjectMutation) GitSSHKeyIDs() (ids []uuid.UUID) {
+	if id := m.git_ssh_key; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetGitSSHKey resets all changes to the "git_ssh_key" edge.
+func (m *ProjectMutation) ResetGitSSHKey() {
+	m.git_ssh_key = nil
+	m.clearedgit_ssh_key = false
+}
+
 // Where appends a list predicates to the ProjectMutation builder.
 func (m *ProjectMutation) Where(ps ...predicate.Project) {
 	m.predicates = append(m.predicates, ps...)
@@ -93054,9 +93097,12 @@ func (m *ProjectMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ProjectMutation) AddedEdges() []string {
-	edges := make([]string, 0, 1)
+	edges := make([]string, 0, 2)
 	if m.agents != nil {
 		edges = append(edges, project.EdgeAgents)
+	}
+	if m.git_ssh_key != nil {
+		edges = append(edges, project.EdgeGitSSHKey)
 	}
 	return edges
 }
@@ -93071,13 +93117,17 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case project.EdgeGitSSHKey:
+		if id := m.git_ssh_key; id != nil {
+			return []ent.Value{*id}
+		}
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ProjectMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 1)
+	edges := make([]string, 0, 2)
 	if m.removedagents != nil {
 		edges = append(edges, project.EdgeAgents)
 	}
@@ -93100,9 +93150,12 @@ func (m *ProjectMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ProjectMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 1)
+	edges := make([]string, 0, 2)
 	if m.clearedagents {
 		edges = append(edges, project.EdgeAgents)
+	}
+	if m.clearedgit_ssh_key {
+		edges = append(edges, project.EdgeGitSSHKey)
 	}
 	return edges
 }
@@ -93113,6 +93166,8 @@ func (m *ProjectMutation) EdgeCleared(name string) bool {
 	switch name {
 	case project.EdgeAgents:
 		return m.clearedagents
+	case project.EdgeGitSSHKey:
+		return m.clearedgit_ssh_key
 	}
 	return false
 }
@@ -93121,6 +93176,9 @@ func (m *ProjectMutation) EdgeCleared(name string) bool {
 // if that edge is not defined in the schema.
 func (m *ProjectMutation) ClearEdge(name string) error {
 	switch name {
+	case project.EdgeGitSSHKey:
+		m.ClearGitSSHKey()
+		return nil
 	}
 	return fmt.Errorf("unknown Project unique edge %s", name)
 }
@@ -93131,6 +93189,9 @@ func (m *ProjectMutation) ResetEdge(name string) error {
 	switch name {
 	case project.EdgeAgents:
 		m.ResetAgents()
+		return nil
+	case project.EdgeGitSSHKey:
+		m.ResetGitSSHKey()
 		return nil
 	}
 	return fmt.Errorf("unknown Project edge %s", name)
@@ -94050,6 +94111,1023 @@ func (m *ProjectContributorMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *ProjectContributorMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown ProjectContributor edge %s", name)
+}
+
+// ProjectGitSSHKeyMutation represents an operation that mutates the ProjectGitSSHKey nodes in the graph.
+type ProjectGitSSHKeyMutation struct {
+	config
+	op                 Op
+	typ                string
+	id                 *uuid.UUID
+	public_key         *string
+	fingerprint        *string
+	key_type           *string
+	version            *int
+	addversion         *int
+	key_version        *int
+	addkey_version     *int
+	created_by         *string
+	created_at         *time.Time
+	rotated_at         *time.Time
+	known_hosts        *string
+	known_hosts_source *string
+	clearedFields      map[string]struct{}
+	project            *uuid.UUID
+	clearedproject     bool
+	done               bool
+	oldValue           func(context.Context) (*ProjectGitSSHKey, error)
+	predicates         []predicate.ProjectGitSSHKey
+}
+
+var _ ent.Mutation = (*ProjectGitSSHKeyMutation)(nil)
+
+// projectgitsshkeyOption allows management of the mutation configuration using functional options.
+type projectgitsshkeyOption func(*ProjectGitSSHKeyMutation)
+
+// newProjectGitSSHKeyMutation creates new mutation for the ProjectGitSSHKey entity.
+func newProjectGitSSHKeyMutation(c config, op Op, opts ...projectgitsshkeyOption) *ProjectGitSSHKeyMutation {
+	m := &ProjectGitSSHKeyMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeProjectGitSSHKey,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withProjectGitSSHKeyID sets the ID field of the mutation.
+func withProjectGitSSHKeyID(id uuid.UUID) projectgitsshkeyOption {
+	return func(m *ProjectGitSSHKeyMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ProjectGitSSHKey
+		)
+		m.oldValue = func(ctx context.Context) (*ProjectGitSSHKey, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ProjectGitSSHKey.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withProjectGitSSHKey sets the old ProjectGitSSHKey of the mutation.
+func withProjectGitSSHKey(node *ProjectGitSSHKey) projectgitsshkeyOption {
+	return func(m *ProjectGitSSHKeyMutation) {
+		m.oldValue = func(context.Context) (*ProjectGitSSHKey, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ProjectGitSSHKeyMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ProjectGitSSHKeyMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of ProjectGitSSHKey entities.
+func (m *ProjectGitSSHKeyMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ProjectGitSSHKeyMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ProjectGitSSHKeyMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ProjectGitSSHKey.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *ProjectGitSSHKeyMutation) SetProjectID(u uuid.UUID) {
+	m.project = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *ProjectGitSSHKeyMutation) ResetProjectID() {
+	m.project = nil
+}
+
+// SetPublicKey sets the "public_key" field.
+func (m *ProjectGitSSHKeyMutation) SetPublicKey(s string) {
+	m.public_key = &s
+}
+
+// PublicKey returns the value of the "public_key" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) PublicKey() (r string, exists bool) {
+	v := m.public_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPublicKey returns the old "public_key" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldPublicKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPublicKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPublicKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPublicKey: %w", err)
+	}
+	return oldValue.PublicKey, nil
+}
+
+// ResetPublicKey resets all changes to the "public_key" field.
+func (m *ProjectGitSSHKeyMutation) ResetPublicKey() {
+	m.public_key = nil
+}
+
+// SetFingerprint sets the "fingerprint" field.
+func (m *ProjectGitSSHKeyMutation) SetFingerprint(s string) {
+	m.fingerprint = &s
+}
+
+// Fingerprint returns the value of the "fingerprint" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) Fingerprint() (r string, exists bool) {
+	v := m.fingerprint
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFingerprint returns the old "fingerprint" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldFingerprint(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFingerprint is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFingerprint requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFingerprint: %w", err)
+	}
+	return oldValue.Fingerprint, nil
+}
+
+// ResetFingerprint resets all changes to the "fingerprint" field.
+func (m *ProjectGitSSHKeyMutation) ResetFingerprint() {
+	m.fingerprint = nil
+}
+
+// SetKeyType sets the "key_type" field.
+func (m *ProjectGitSSHKeyMutation) SetKeyType(s string) {
+	m.key_type = &s
+}
+
+// KeyType returns the value of the "key_type" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) KeyType() (r string, exists bool) {
+	v := m.key_type
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKeyType returns the old "key_type" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldKeyType(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKeyType is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKeyType requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKeyType: %w", err)
+	}
+	return oldValue.KeyType, nil
+}
+
+// ResetKeyType resets all changes to the "key_type" field.
+func (m *ProjectGitSSHKeyMutation) ResetKeyType() {
+	m.key_type = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *ProjectGitSSHKeyMutation) SetVersion(i int) {
+	m.version = &i
+	m.addversion = nil
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) Version() (r int, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldVersion(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// AddVersion adds i to the "version" field.
+func (m *ProjectGitSSHKeyMutation) AddVersion(i int) {
+	if m.addversion != nil {
+		*m.addversion += i
+	} else {
+		m.addversion = &i
+	}
+}
+
+// AddedVersion returns the value that was added to the "version" field in this mutation.
+func (m *ProjectGitSSHKeyMutation) AddedVersion() (r int, exists bool) {
+	v := m.addversion
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *ProjectGitSSHKeyMutation) ResetVersion() {
+	m.version = nil
+	m.addversion = nil
+}
+
+// SetKeyVersion sets the "key_version" field.
+func (m *ProjectGitSSHKeyMutation) SetKeyVersion(i int) {
+	m.key_version = &i
+	m.addkey_version = nil
+}
+
+// KeyVersion returns the value of the "key_version" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) KeyVersion() (r int, exists bool) {
+	v := m.key_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKeyVersion returns the old "key_version" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldKeyVersion(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKeyVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKeyVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKeyVersion: %w", err)
+	}
+	return oldValue.KeyVersion, nil
+}
+
+// AddKeyVersion adds i to the "key_version" field.
+func (m *ProjectGitSSHKeyMutation) AddKeyVersion(i int) {
+	if m.addkey_version != nil {
+		*m.addkey_version += i
+	} else {
+		m.addkey_version = &i
+	}
+}
+
+// AddedKeyVersion returns the value that was added to the "key_version" field in this mutation.
+func (m *ProjectGitSSHKeyMutation) AddedKeyVersion() (r int, exists bool) {
+	v := m.addkey_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetKeyVersion resets all changes to the "key_version" field.
+func (m *ProjectGitSSHKeyMutation) ResetKeyVersion() {
+	m.key_version = nil
+	m.addkey_version = nil
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *ProjectGitSSHKeyMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *ProjectGitSSHKeyMutation) ResetCreatedBy() {
+	m.created_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *ProjectGitSSHKeyMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *ProjectGitSSHKeyMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetRotatedAt sets the "rotated_at" field.
+func (m *ProjectGitSSHKeyMutation) SetRotatedAt(t time.Time) {
+	m.rotated_at = &t
+}
+
+// RotatedAt returns the value of the "rotated_at" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) RotatedAt() (r time.Time, exists bool) {
+	v := m.rotated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRotatedAt returns the old "rotated_at" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldRotatedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRotatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRotatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRotatedAt: %w", err)
+	}
+	return oldValue.RotatedAt, nil
+}
+
+// ClearRotatedAt clears the value of the "rotated_at" field.
+func (m *ProjectGitSSHKeyMutation) ClearRotatedAt() {
+	m.rotated_at = nil
+	m.clearedFields[projectgitsshkey.FieldRotatedAt] = struct{}{}
+}
+
+// RotatedAtCleared returns if the "rotated_at" field was cleared in this mutation.
+func (m *ProjectGitSSHKeyMutation) RotatedAtCleared() bool {
+	_, ok := m.clearedFields[projectgitsshkey.FieldRotatedAt]
+	return ok
+}
+
+// ResetRotatedAt resets all changes to the "rotated_at" field.
+func (m *ProjectGitSSHKeyMutation) ResetRotatedAt() {
+	m.rotated_at = nil
+	delete(m.clearedFields, projectgitsshkey.FieldRotatedAt)
+}
+
+// SetKnownHosts sets the "known_hosts" field.
+func (m *ProjectGitSSHKeyMutation) SetKnownHosts(s string) {
+	m.known_hosts = &s
+}
+
+// KnownHosts returns the value of the "known_hosts" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) KnownHosts() (r string, exists bool) {
+	v := m.known_hosts
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKnownHosts returns the old "known_hosts" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldKnownHosts(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKnownHosts is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKnownHosts requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKnownHosts: %w", err)
+	}
+	return oldValue.KnownHosts, nil
+}
+
+// ResetKnownHosts resets all changes to the "known_hosts" field.
+func (m *ProjectGitSSHKeyMutation) ResetKnownHosts() {
+	m.known_hosts = nil
+}
+
+// SetKnownHostsSource sets the "known_hosts_source" field.
+func (m *ProjectGitSSHKeyMutation) SetKnownHostsSource(s string) {
+	m.known_hosts_source = &s
+}
+
+// KnownHostsSource returns the value of the "known_hosts_source" field in the mutation.
+func (m *ProjectGitSSHKeyMutation) KnownHostsSource() (r string, exists bool) {
+	v := m.known_hosts_source
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKnownHostsSource returns the old "known_hosts_source" field's value of the ProjectGitSSHKey entity.
+// If the ProjectGitSSHKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProjectGitSSHKeyMutation) OldKnownHostsSource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKnownHostsSource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKnownHostsSource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKnownHostsSource: %w", err)
+	}
+	return oldValue.KnownHostsSource, nil
+}
+
+// ResetKnownHostsSource resets all changes to the "known_hosts_source" field.
+func (m *ProjectGitSSHKeyMutation) ResetKnownHostsSource() {
+	m.known_hosts_source = nil
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *ProjectGitSSHKeyMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[projectgitsshkey.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *ProjectGitSSHKeyMutation) ProjectCleared() bool {
+	return m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *ProjectGitSSHKeyMutation) ProjectIDs() (ids []uuid.UUID) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *ProjectGitSSHKeyMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
+// Where appends a list predicates to the ProjectGitSSHKeyMutation builder.
+func (m *ProjectGitSSHKeyMutation) Where(ps ...predicate.ProjectGitSSHKey) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ProjectGitSSHKeyMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ProjectGitSSHKeyMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ProjectGitSSHKey, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ProjectGitSSHKeyMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ProjectGitSSHKeyMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ProjectGitSSHKey).
+func (m *ProjectGitSSHKeyMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ProjectGitSSHKeyMutation) Fields() []string {
+	fields := make([]string, 0, 11)
+	if m.project != nil {
+		fields = append(fields, projectgitsshkey.FieldProjectID)
+	}
+	if m.public_key != nil {
+		fields = append(fields, projectgitsshkey.FieldPublicKey)
+	}
+	if m.fingerprint != nil {
+		fields = append(fields, projectgitsshkey.FieldFingerprint)
+	}
+	if m.key_type != nil {
+		fields = append(fields, projectgitsshkey.FieldKeyType)
+	}
+	if m.version != nil {
+		fields = append(fields, projectgitsshkey.FieldVersion)
+	}
+	if m.key_version != nil {
+		fields = append(fields, projectgitsshkey.FieldKeyVersion)
+	}
+	if m.created_by != nil {
+		fields = append(fields, projectgitsshkey.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, projectgitsshkey.FieldCreatedAt)
+	}
+	if m.rotated_at != nil {
+		fields = append(fields, projectgitsshkey.FieldRotatedAt)
+	}
+	if m.known_hosts != nil {
+		fields = append(fields, projectgitsshkey.FieldKnownHosts)
+	}
+	if m.known_hosts_source != nil {
+		fields = append(fields, projectgitsshkey.FieldKnownHostsSource)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ProjectGitSSHKeyMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case projectgitsshkey.FieldProjectID:
+		return m.ProjectID()
+	case projectgitsshkey.FieldPublicKey:
+		return m.PublicKey()
+	case projectgitsshkey.FieldFingerprint:
+		return m.Fingerprint()
+	case projectgitsshkey.FieldKeyType:
+		return m.KeyType()
+	case projectgitsshkey.FieldVersion:
+		return m.Version()
+	case projectgitsshkey.FieldKeyVersion:
+		return m.KeyVersion()
+	case projectgitsshkey.FieldCreatedBy:
+		return m.CreatedBy()
+	case projectgitsshkey.FieldCreatedAt:
+		return m.CreatedAt()
+	case projectgitsshkey.FieldRotatedAt:
+		return m.RotatedAt()
+	case projectgitsshkey.FieldKnownHosts:
+		return m.KnownHosts()
+	case projectgitsshkey.FieldKnownHostsSource:
+		return m.KnownHostsSource()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ProjectGitSSHKeyMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case projectgitsshkey.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case projectgitsshkey.FieldPublicKey:
+		return m.OldPublicKey(ctx)
+	case projectgitsshkey.FieldFingerprint:
+		return m.OldFingerprint(ctx)
+	case projectgitsshkey.FieldKeyType:
+		return m.OldKeyType(ctx)
+	case projectgitsshkey.FieldVersion:
+		return m.OldVersion(ctx)
+	case projectgitsshkey.FieldKeyVersion:
+		return m.OldKeyVersion(ctx)
+	case projectgitsshkey.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case projectgitsshkey.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case projectgitsshkey.FieldRotatedAt:
+		return m.OldRotatedAt(ctx)
+	case projectgitsshkey.FieldKnownHosts:
+		return m.OldKnownHosts(ctx)
+	case projectgitsshkey.FieldKnownHostsSource:
+		return m.OldKnownHostsSource(ctx)
+	}
+	return nil, fmt.Errorf("unknown ProjectGitSSHKey field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ProjectGitSSHKeyMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case projectgitsshkey.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case projectgitsshkey.FieldPublicKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPublicKey(v)
+		return nil
+	case projectgitsshkey.FieldFingerprint:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFingerprint(v)
+		return nil
+	case projectgitsshkey.FieldKeyType:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKeyType(v)
+		return nil
+	case projectgitsshkey.FieldVersion:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case projectgitsshkey.FieldKeyVersion:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKeyVersion(v)
+		return nil
+	case projectgitsshkey.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case projectgitsshkey.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case projectgitsshkey.FieldRotatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRotatedAt(v)
+		return nil
+	case projectgitsshkey.FieldKnownHosts:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKnownHosts(v)
+		return nil
+	case projectgitsshkey.FieldKnownHostsSource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKnownHostsSource(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectGitSSHKey field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ProjectGitSSHKeyMutation) AddedFields() []string {
+	var fields []string
+	if m.addversion != nil {
+		fields = append(fields, projectgitsshkey.FieldVersion)
+	}
+	if m.addkey_version != nil {
+		fields = append(fields, projectgitsshkey.FieldKeyVersion)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ProjectGitSSHKeyMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case projectgitsshkey.FieldVersion:
+		return m.AddedVersion()
+	case projectgitsshkey.FieldKeyVersion:
+		return m.AddedKeyVersion()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ProjectGitSSHKeyMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case projectgitsshkey.FieldVersion:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddVersion(v)
+		return nil
+	case projectgitsshkey.FieldKeyVersion:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddKeyVersion(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectGitSSHKey numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ProjectGitSSHKeyMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(projectgitsshkey.FieldRotatedAt) {
+		fields = append(fields, projectgitsshkey.FieldRotatedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ProjectGitSSHKeyMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ProjectGitSSHKeyMutation) ClearField(name string) error {
+	switch name {
+	case projectgitsshkey.FieldRotatedAt:
+		m.ClearRotatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectGitSSHKey nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ProjectGitSSHKeyMutation) ResetField(name string) error {
+	switch name {
+	case projectgitsshkey.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case projectgitsshkey.FieldPublicKey:
+		m.ResetPublicKey()
+		return nil
+	case projectgitsshkey.FieldFingerprint:
+		m.ResetFingerprint()
+		return nil
+	case projectgitsshkey.FieldKeyType:
+		m.ResetKeyType()
+		return nil
+	case projectgitsshkey.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case projectgitsshkey.FieldKeyVersion:
+		m.ResetKeyVersion()
+		return nil
+	case projectgitsshkey.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case projectgitsshkey.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case projectgitsshkey.FieldRotatedAt:
+		m.ResetRotatedAt()
+		return nil
+	case projectgitsshkey.FieldKnownHosts:
+		m.ResetKnownHosts()
+		return nil
+	case projectgitsshkey.FieldKnownHostsSource:
+		m.ResetKnownHostsSource()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectGitSSHKey field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ProjectGitSSHKeyMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.project != nil {
+		edges = append(edges, projectgitsshkey.EdgeProject)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ProjectGitSSHKeyMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case projectgitsshkey.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ProjectGitSSHKeyMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ProjectGitSSHKeyMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ProjectGitSSHKeyMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedproject {
+		edges = append(edges, projectgitsshkey.EdgeProject)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ProjectGitSSHKeyMutation) EdgeCleared(name string) bool {
+	switch name {
+	case projectgitsshkey.EdgeProject:
+		return m.clearedproject
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ProjectGitSSHKeyMutation) ClearEdge(name string) error {
+	switch name {
+	case projectgitsshkey.EdgeProject:
+		m.ClearProject()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectGitSSHKey unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ProjectGitSSHKeyMutation) ResetEdge(name string) error {
+	switch name {
+	case projectgitsshkey.EdgeProject:
+		m.ResetProject()
+		return nil
+	}
+	return fmt.Errorf("unknown ProjectGitSSHKey edge %s", name)
 }
 
 // ProjectPreStartHookMutation represents an operation that mutates the ProjectPreStartHook nodes in the graph.

@@ -40,6 +40,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // Provisioner creates the Scion-owned directories of a Layout.
@@ -109,6 +110,10 @@ type SharedWorkspace struct {
 	// token reaches only the clone command, and only for that remote.
 	CloneToken       string
 	CloneTokenRemote string
+	// CloneSSHIdentity and CloneSSHRemote are provision.ProvisionInput's: the
+	// SSH identity reaches only an SSH clone bound to CloneSSHRemote (D11).
+	CloneSSHIdentity *util.SSHIdentity
+	CloneSSHRemote   string
 }
 
 // ProvisionSharedWorkspace provisions a project's shared-plain workspace on
@@ -169,6 +174,8 @@ func (p Provisioner) ProvisionSharedWorkspace(in SharedWorkspace) (createdRoot b
 		GitClone:         in.GitClone,
 		CloneToken:       in.CloneToken,
 		CloneTokenRemote: in.CloneTokenRemote,
+		CloneSSHIdentity: in.CloneSSHIdentity,
+		CloneSSHRemote:   in.CloneSSHRemote,
 		HostGitHardened:  true,
 		NFSUID:           provision.DefaultOwnerID(l.UID),
 		NFSGID:           provision.DefaultOwnerID(l.GID),

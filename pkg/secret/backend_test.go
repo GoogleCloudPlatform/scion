@@ -952,6 +952,7 @@ var hubInternalGetCallers = map[string]int{
 	filepath.Join("pkg", "hub", "system_one_wiring.go"):            1, // hub-scoped System One provider credential, never delivered to agents
 	filepath.Join("pkg", "hub", "github_app_association_authz.go"): 1, // project creator's own user-scope GITHUB_TOKEN, used only as proof to GitHub for the association check; never delivered or logged
 	filepath.Join("pkg", "hub", "handlers_projects_core.go"):       2, // resolveCloneToken: hub-side git clone credential, never delivered
+	filepath.Join("pkg", "hub", "git_ssh_key.go"):                  1, // loadProjectSSHIdentity: hub-side project git SSH private key, never delivered or logged
 	filepath.Join("pkg", "hub", "resource_import.go"):              1, // resource import: hub-side git clone credential, never delivered
 	filepath.Join("pkg", "hub", "material_runtime.go"):             1, // pending FetchValues migration: agent runtime material read (fetchAuthorizedValue)
 	filepath.Join("pkg", "hub", "noauth_delivery.go"):              1, // pending FetchValues migration: NoAuth create GITHUB_TOKEN (noAuthCreateGitToken, project and owner scope)

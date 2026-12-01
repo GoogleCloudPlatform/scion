@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
@@ -224,4 +225,259 @@ func cloneTokenHost(projectRemote, cloneURL string) (string, bool) {
 		return "", false
 	}
 	return strings.ToLower(u.Host), true
+}
+
+// CloneSSHKeyBound reports whether a project's SSH key may be offered to a
+// host-side clone or fetch of cloneURL: cloneURL must be an ssh:// or
+// scp-style ([user@]host:path) URL whose host, port and repository path match
+// projectRemote. HTTPS, git://, and all other non-SSH clone URLs never match
+// (D11: transport follows URL scheme, never crossing).
+//
+// When projectRemote is an HTTPS/normalized non-SSH remote (no explicit SSH
+// port), cloneURL must use the default SSH port 22. When both sides are SSH
+// forms (or projectRemote is a stored normalized host:port/path remote), host,
+// port and path must all match.
+func CloneSSHKeyBound(projectRemote, cloneURL string) bool {
+	cloneHost, clonePort, clonePath, ok := parseSSHRemote(cloneURL)
+	if !ok {
+		return false
+	}
+	projHost, projPort, projPath, ok := parseProjectRemoteForSSH(projectRemote)
+	if !ok {
+		return false
+	}
+	return cloneHost == projHost && clonePort == projPort && clonePath == projPath
+}
+
+// ParseSSHCloneHostPort parses an admitted ssh:// or scp-style clone URL into
+// its lowercased hostname (unbracketed for IPv6) and TCP port (default 22).
+// Returns ok=false for any URL that CloneSSHKeyBound would reject.
+func ParseSSHCloneHostPort(cloneURL string) (host string, port int, ok bool) {
+	h, p, _, parsed := parseSSHRemote(cloneURL)
+	if !parsed {
+		return "", 0, false
+	}
+	return h, p, true
+}
+
+// parseSSHRemote parses an ssh://[user@]host[:port]/path or scp-style
+// [user@]host:path URL into its lowercased host (unbracketed for IPv6), port
+// (default 22), and normalized path (lowercased, leading/trailing slashes and
+// trailing .git stripped). Rejects non-SSH schemes, passwords/userinfo other
+// than a plain user, query/fragment, control characters, surrounding
+// whitespace, remote-helper forms, and leading dashes.
+func parseSSHRemote(raw string) (host string, port int, path string, ok bool) {
+	if raw == "" || raw != strings.TrimSpace(raw) || strings.HasPrefix(raw, "-") || remoteHelperForm(raw) {
+		return "", 0, "", false
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", 0, "", false
+		}
+	}
+	if strings.Contains(raw, "://") {
+		scheme, _, hasScheme := strings.Cut(raw, "://")
+		if !hasScheme {
+			return "", 0, "", false
+		}
+		switch strings.ToLower(scheme) {
+		case "ssh", "git+ssh", "ssh+git":
+		default:
+			return "", 0, "", false
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
+			return "", 0, "", false
+		}
+		if u.User != nil {
+			if _, hasPass := u.User.Password(); hasPass || u.User.Username() == "" || strings.HasPrefix(u.User.Username(), "-") {
+				return "", 0, "", false
+			}
+		}
+		h := strings.ToLower(u.Hostname())
+		if h == "" || strings.HasPrefix(h, "-") {
+			return "", 0, "", false
+		}
+		p := 22
+		if portStr := u.Port(); portStr != "" {
+			parsed, err := parseValidPort(portStr)
+			if err != nil {
+				return "", 0, "", false
+			}
+			p = parsed
+		}
+		np := normalizeSSHRepoPath(u.Path)
+		if np == "" {
+			return "", 0, "", false
+		}
+		return h, p, np, true
+	}
+
+	// scp-style: [user@]host:path or [user@][ipv6]:path (port is always 22).
+	hostPart, pathPart, splitOK := splitSCPCloneURL(raw)
+	if !splitOK || pathPart == "" {
+		return "", 0, "", false
+	}
+	if at := strings.LastIndex(hostPart, "@"); at >= 0 {
+		user := hostPart[:at]
+		if user == "" || strings.HasPrefix(user, "-") || strings.ContainsAny(user, "@:") {
+			return "", 0, "", false
+		}
+		hostPart = hostPart[at+1:]
+	}
+	if strings.HasPrefix(hostPart, "[") {
+		if !strings.HasSuffix(hostPart, "]") {
+			return "", 0, "", false
+		}
+		h := strings.ToLower(hostPart[1 : len(hostPart)-1])
+		if ip := net.ParseIP(h); ip == nil || ip.To4() != nil {
+			return "", 0, "", false
+		}
+		np := normalizeSSHRepoPath(pathPart)
+		if np == "" {
+			return "", 0, "", false
+		}
+		return h, 22, np, true
+	}
+	h := strings.ToLower(hostPart)
+	if h == "" || strings.HasPrefix(h, "-") || len(h) == 1 || strings.ContainsAny(h, "[]") {
+		return "", 0, "", false
+	}
+	np := normalizeSSHRepoPath(pathPart)
+	if np == "" {
+		return "", 0, "", false
+	}
+	return h, 22, np, true
+}
+
+// parseProjectRemoteForSSH parses projectRemote (which may be an ssh:// URL,
+// an scp-style remote, an https/http/git URL, or a stored util.NormalizeGitRemote
+// string such as "github.com/org/repo" or "altssh.gitlab.com:443/group/repo")
+// into (host, port, path). Non-SSH scheme URLs (e.g. https://) always bind to
+// SSH port 22.
+func parseProjectRemoteForSSH(projectRemote string) (host string, port int, path string, ok bool) {
+	raw := strings.TrimSpace(projectRemote)
+	if raw == "" {
+		return "", 0, "", false
+	}
+	if strings.Contains(raw, "://") {
+		if strings.HasPrefix(strings.ToLower(raw), "ssh://") {
+			// Accept case-insensitive scheme for stored projectRemote.
+			return parseSSHRemote("ssh://" + raw[len("ssh://"):])
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || u.Opaque != "" {
+			return "", 0, "", false
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "https", "http", "git":
+			h := strings.ToLower(u.Hostname())
+			np := normalizeSSHRepoPath(u.Path)
+			if h == "" || strings.HasPrefix(h, "-") || np == "" {
+				return "", 0, "", false
+			}
+			// Non-SSH project remote binds to default SSH port 22 only.
+			return h, 22, np, true
+		default:
+			return "", 0, "", false
+		}
+	}
+
+	// Scheme-less form: either scp-style ([user@]host:path) or stored
+	// normalized form (host[:port]/path).
+	if strings.Contains(raw, "@") {
+		return parseSSHRemote(raw)
+	}
+	// Check for normalized host[:port]/path when no '@' is present.
+	if slash := strings.Index(raw, "/"); slash > 0 {
+		hostPort := raw[:slash]
+		restPath := raw[slash+1:]
+		// Bracketed IPv6: "[::1]/path" or "[::1]:2222/path".
+		if strings.HasPrefix(hostPort, "[") {
+			if closeIdx := strings.Index(hostPort, "]"); closeIdx > 1 {
+				ipStr := strings.ToLower(hostPort[1:closeIdx])
+				if ip := net.ParseIP(ipStr); ip != nil && ip.To4() == nil {
+					after := hostPort[closeIdx+1:]
+					if after == "" {
+						np := normalizeSSHRepoPath(restPath)
+						return ipStr, 22, np, np != ""
+					}
+					if strings.HasPrefix(after, ":") {
+						if p, err := parseValidPort(after[1:]); err == nil {
+							np := normalizeSSHRepoPath(restPath)
+							return ipStr, p, np, np != ""
+						}
+					}
+				}
+			}
+			return parseSSHRemote(raw)
+		}
+		// Plain host/path (no ':' before '/').
+		if !strings.Contains(hostPort, ":") {
+			h := strings.ToLower(hostPort)
+			np := normalizeSSHRepoPath(restPath)
+			if h == "" || strings.HasPrefix(h, "-") || np == "" {
+				return "", 0, "", false
+			}
+			return h, 22, np, true
+		}
+		// host:maybePort/path — if maybePort is a valid TCP port, treat as
+		// normalized host:port/path; otherwise fall through to scp.
+		colon := strings.Index(hostPort, ":")
+		if p, err := parseValidPort(hostPort[colon+1:]); err == nil {
+			h := strings.ToLower(hostPort[:colon])
+			np := normalizeSSHRepoPath(restPath)
+			if h != "" && !strings.HasPrefix(h, "-") && np != "" {
+				return h, p, np, true
+			}
+		}
+	}
+	return parseSSHRemote(raw)
+}
+
+func parseValidPort(s string) (int, error) {
+	if s == "" {
+		return 0, errors.New("empty port")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, errors.New("non-digit port")
+		}
+	}
+	p, err := strconv.Atoi(s)
+	if err != nil || p < 1 || p > 65535 {
+		return 0, errors.New("port out of range")
+	}
+	return p, nil
+}
+
+func normalizeSSHRepoPath(p string) string {
+	p = strings.ToLower(p)
+	p = strings.TrimPrefix(p, "/")
+	p = strings.TrimRight(p, "/")
+	p = strings.TrimSuffix(p, ".git")
+	p = strings.TrimRight(p, "/")
+	return p
+}
+
+func splitSCPCloneURL(raw string) (hostPart, pathPart string, ok bool) {
+	if openBracket := strings.Index(raw, "["); openBracket >= 0 {
+		if strings.ContainsAny(raw[:openBracket], `/\`) {
+			return "", "", false
+		}
+		closeBracket := strings.Index(raw[openBracket:], "]")
+		if closeBracket < 0 {
+			return "", "", false
+		}
+		closeIdx := openBracket + closeBracket
+		if closeIdx+1 >= len(raw) || raw[closeIdx+1] != ':' {
+			return "", "", false
+		}
+		return raw[:closeIdx+1], raw[closeIdx+2:], true
+	}
+	colon := strings.Index(raw, ":")
+	if colon <= 0 || strings.ContainsAny(raw[:colon], `/\`) || colon == len(raw)-1 {
+		return "", "", false
+	}
+	return raw[:colon], raw[colon+1:], true
 }

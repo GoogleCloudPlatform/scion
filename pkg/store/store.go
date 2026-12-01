@@ -645,6 +645,9 @@ type Store interface {
 
 	// Resumable chunked web upload sessions (ptone/scion#8654)
 	UploadSessionStore
+
+	// Per-project Git SSH key metadata and pinned known_hosts (ptone/scion#1421)
+	ProjectGitSSHKeyStore
 }
 
 // StallCutoffs holds the activity-age cutoffs used by MarkStalledAgents.

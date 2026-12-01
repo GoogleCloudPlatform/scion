@@ -1796,6 +1796,11 @@ type HostGitHardening struct {
 	// and, as on every clone and fetch, no host credential is
 	// (HostGitRemoteEnv).
 	NoCredentialHelpers bool
+	// SSHIdentity, when non-nil, authenticates an SSH clone or fetch through
+	// HostGitRemoteEnvSSH (ephemeral private key + pinned known_hosts,
+	// removed when the command completes). No HTTPS token is offered when
+	// SSHIdentity is set (D11).
+	SSHIdentity *SSHIdentity
 }
 
 // configArgs returns h.Config as -c arguments.
@@ -1817,13 +1822,25 @@ func cloneSharedWorkspace(workspacePath, cloneURL, branch, token string, h HostG
 	gitArgs := h.configArgs()
 	baseEnv := append(HostGitEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1")
 	baseEnv = append(baseEnv, h.Env...)
-	// The clone offers the token, if one is offered at all, and no host
-	// credential (HostGitRemoteEnv). A non-http(s) URL ignores the token.
-	offered := token
-	if h.NoCredentialHelpers {
-		offered = ""
+	// The clone offers the project SSH identity when configured (D11: never
+	// with an HTTPS token), or the HTTPS token if one is offered at all, and
+	// no host credential (HostGitRemoteEnv / HostGitRemoteEnvSSH).
+	var env []string
+	if h.SSHIdentity != nil {
+		var cleanup func()
+		var err error
+		env, cleanup, err = HostGitRemoteEnvSSH(baseEnv, cloneURL, h.SSHIdentity)
+		defer cleanup()
+		if err != nil {
+			return err
+		}
+	} else {
+		offered := token
+		if h.NoCredentialHelpers {
+			offered = ""
+		}
+		env = HostGitRemoteEnv(baseEnv, cloneURL, offered)
 	}
-	env := HostGitRemoteEnv(baseEnv, cloneURL, offered)
 
 	runClone := func(args ...string) ([]byte, error) {
 		cmd := hostGit(args...)
@@ -2016,13 +2033,20 @@ func pullSharedWorkspace(workspacePath, cloneURL, token string, h HostGitHardeni
 	}
 	oldHeadStr := strings.TrimSpace(string(res.Stdout))
 
+	var remote *HostGitRemote
+	if h.SSHIdentity != nil {
+		remote = NewHostGitRemoteSSH(cloneURL, h.SSHIdentity)
+	} else {
+		remote = NewHostGitRemote(cloneURL, offered)
+	}
 	fetch, err := HostGitCommand(ctx, workspacePath, HostGitOptions{
-		Env: fetchEnv, Network: true, Remote: NewHostGitRemote(cloneURL, offered), Config: h.Config,
+		Env: fetchEnv, Network: true, Remote: remote, Config: h.Config,
 	},
 		"fetch", "--no-tags", "--", cloneURL, "+refs/heads/"+remoteBranch+":"+trackingRef)
 	if err != nil {
 		return nil, pullErr(err.Error())
 	}
+	defer fetch.Close()
 	if output, err := fetch.CombinedOutput(); err != nil {
 		return nil, pullErr(strings.TrimSpace(string(output)))
 	}

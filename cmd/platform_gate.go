@@ -200,6 +200,14 @@ var windowsAllowed = map[string]bool{
 	"project.github.repos.add":         true,
 	"project.github.repos.remove":      true,
 
+	// Pure Hub API client commands for project Git SSH keys (no local writes).
+	"project.git-key":          true,
+	"project.git-key.show":     true,
+	"project.git-key.generate": true,
+	"project.git-key.set":      true,
+	"project.git-key.remove":   true,
+	"project.git-key.pin-host": true,
+
 	"config":            true,
 	"config.list":       true,
 	"config.set":        true,

@@ -49,6 +49,7 @@ const (
 	projectSubRouteTriggerSources    projectSubRouteKind = "trigger-sources"
 	projectSubRouteSystemOne         projectSubRouteKind = "system-one"
 	projectSubRouteUsage             projectSubRouteKind = "usage"
+	projectSubRouteGit               projectSubRouteKind = "git"
 )
 
 // projectSubRouteTable lists every first path segment after
@@ -100,6 +101,7 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"trigger-sources":          projectSubRouteTriggerSources,
 	"system-one":               projectSubRouteSystemOne,
 	"usage":                    projectSubRouteUsage,
+	"git":                      projectSubRouteGit,
 }
 
 // projectSubRouteListed reports whether subPath (the path after
