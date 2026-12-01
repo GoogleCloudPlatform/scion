@@ -28,6 +28,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -5138,7 +5139,205 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 		require.Equal(t, hubfire.FireStatusFired, outC.Status)
 		childC, err := f.store.GetAgent(ctx, outC.TargetAgentID)
 		require.NoError(t, err)
+		defer func() {
+			childC.Phase = string(state.PhaseStopped)
+			_ = f.store.UpdateAgent(ctx, childC)
+		}()
 		assert.Equal(t, string(AgentRoleBaseline), childC.AppliedConfig.AgentRole,
 			"recorded ceiling must cap ladder-sourced row under parent injection")
+	})
+
+	// 5. Legacy empty-source cells explicitly pinned (ptone/scion#10412 §9):
+	//    - empty source + EMPTY role => reclassified (lowered to installation default baseline)
+	//    - empty source + NON-EMPTY role => legacy-explicit, NEVER lowered
+	t.Run("legacy_empty_source_cells_pinned", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			payloadToken    string
+			principalKind   string
+			principalID     string
+			parentAgent     *store.Agent
+			ident           Identity
+			wantTokenSource string
+		}{
+			{
+				name:            "parent_injection",
+				payloadToken:    DispatchAgentGitHubTokenUserPreferred,
+				principalKind:   store.DelegationPrincipalAgent,
+				principalID:     parentInstFull.ID,
+				parentAgent:     parentInstFull,
+				ident:           parentInstIdent,
+				wantTokenSource: "parent_injection",
+			},
+			{
+				name:            "payload_installation",
+				payloadToken:    DispatchAgentGitHubTokenInstallation,
+				principalKind:   store.DelegationPrincipalUser,
+				principalID:     f.creator.ID,
+				ident:           f.creatorIdentity(),
+				wantTokenSource: "payload",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				nameSlug := strings.ReplaceAll(tc.name, "_", "-")
+				// Empty source + EMPTY role => reclassified (lowered to baseline).
+				_, refEmpty, outEmpty := firePayload(
+					t,
+					"oracle-legacy-empty-"+tc.name,
+					DispatchAgentEventPayload{
+						AgentName:       "oracle-leg-e-" + nameSlug,
+						Template:        "developer",
+						Task:            "run",
+						GithubToken:     tc.payloadToken,
+						AgentRole:       "",
+						AgentRoleSource: "",
+					},
+					tc.principalKind, tc.principalID, tc.parentAgent, tc.ident, principalCeiling,
+				)
+				require.Nil(t, refEmpty)
+				require.Equal(t, hubfire.FireStatusFired, outEmpty.Status)
+				agEmpty, err := f.store.GetAgent(ctx, outEmpty.TargetAgentID)
+				require.NoError(t, err)
+				defer func() {
+					agEmpty.Phase = string(state.PhaseStopped)
+					_ = f.store.UpdateAgent(ctx, agEmpty)
+				}()
+				assert.Equal(t, string(AgentRoleBaseline), agEmpty.AppliedConfig.AgentRole,
+					"legacy empty source + empty role must be reclassified to baseline")
+				sumEmpty := readDelegationSummary(t, agEmpty.ID)
+				assert.Equal(t, "installation", sumEmpty["role_ladder"])
+				assert.Equal(t, tc.wantTokenSource, sumEmpty["token_source"])
+				assert.Equal(t, AgentRoleSourceInstallationDefault, sumEmpty["agent_role_source"])
+
+				// Empty source + NON-EMPTY role => legacy-explicit, NEVER lowered.
+				_, refExp, outExp := firePayload(
+					t,
+					"oracle-legacy-nonempty-"+tc.name,
+					DispatchAgentEventPayload{
+						AgentName:       "oracle-leg-n-" + nameSlug,
+						Template:        "developer",
+						Task:            "run",
+						GithubToken:     tc.payloadToken,
+						AgentRole:       string(AgentRoleFull),
+						AgentRoleSource: "",
+					},
+					tc.principalKind, tc.principalID, tc.parentAgent, tc.ident, principalCeiling,
+				)
+				require.Nil(t, refExp)
+				require.Equal(t, hubfire.FireStatusFired, outExp.Status)
+				agExp, err := f.store.GetAgent(ctx, outExp.TargetAgentID)
+				require.NoError(t, err)
+				defer func() {
+					agExp.Phase = string(state.PhaseStopped)
+					_ = f.store.UpdateAgent(ctx, agExp)
+				}()
+				assert.Equal(t, string(AgentRoleFull), agExp.AppliedConfig.AgentRole,
+					"legacy empty source + non-empty role must be treated as explicit and never lowered")
+				sumExp := readDelegationSummary(t, agExp.ID)
+				assert.Equal(t, "installation", sumExp["role_ladder"])
+				assert.Equal(t, tc.wantTokenSource, sumExp["token_source"])
+				assert.Equal(t, AgentRoleSourceExplicit, sumExp["agent_role_source"])
+			})
+		}
+	})
+
+	// 6. Every DefinitionKind in scope (ptone/scion#10412 §9): schedule and
+	//    scheduled_event fires with an installation-preference parent lower
+	//    defaulted roles to installation default (baseline), leave explicit
+	//    noAuth unchanged, and leave non-injection on the general ladder.
+	t.Run("schedule_and_scheduled_event_definition_kinds", func(t *testing.T) {
+		fireScheduled := func(
+			t *testing.T,
+			defKind string,
+			agentName string,
+			noAuth bool,
+			parent *store.Agent,
+			ident Identity,
+		) *store.Agent {
+			t.Helper()
+			raw, err := json.Marshal(DispatchAgentEventPayload{
+				AgentName: agentName,
+				Template:  "developer",
+				Task:      "scheduled-run",
+				NoAuth:    noAuth,
+			})
+			require.NoError(t, err)
+			fireID := uuid.NewString()
+			defID := uuid.NewString()
+			attr := store.InitiatorAttribution{
+				InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+				InitiatorPrincipalID:    parent.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				AttributionVersion:      1,
+				AuthorizationRevision:   1,
+			}
+			req := hubfire.FireRequest{
+				ProjectID:  f.proj.ID,
+				ActionType: store.TriggerActionDispatchAgent,
+				Payload:    string(raw),
+				Authority: hubfire.RecordedAuthority{
+					DefinitionKind: defKind,
+					DefinitionID:   defID,
+					FireID:         fireID,
+					Attribution:    attr,
+					Ceiling:        principalCeiling,
+				},
+				FireAt: time.Now().UTC(),
+			}
+			fireAuth := FireAuthority{
+				Recorded:      req.Authority,
+				PrincipalKind: store.DelegationPrincipalAgent,
+				PrincipalID:   parent.ID,
+				Ceiling:       principalCeiling,
+				Revision:      1,
+				agent:         parent,
+			}
+			authz, refusal, aErr := action.Authorize(ctx, req, fireAuth, ident)
+			require.NoError(t, aErr)
+			require.Nil(t, refusal)
+			out, fErr := action.Fire(ctx, req, authz)
+			require.NoError(t, fErr)
+			require.Equal(t, hubfire.FireStatusFired, out.Status)
+			ag, gErr := f.store.GetAgent(ctx, out.ResultRef)
+			require.NoError(t, gErr)
+			t.Cleanup(func() {
+				ag.Phase = string(state.PhaseStopped)
+				_ = f.store.UpdateAgent(ctx, ag)
+			})
+			return ag
+		}
+
+		for _, defKind := range []string{hubfire.DefinitionKindSchedule, hubfire.DefinitionKindScheduledEvent} {
+			t.Run(defKind, func(t *testing.T) {
+				kindSlug := strings.ReplaceAll(defKind, "_", "-")
+				// Defaulted + injected installation token => baseline.
+				agDef := fireScheduled(t, defKind, "sched-inj-def-"+kindSlug, false, parentInstFull, parentInstIdent)
+				assert.Equal(t, string(AgentRoleBaseline), agDef.AppliedConfig.AgentRole,
+					"%s defaulted child of installation parent must resolve to baseline", defKind)
+				assert.Equal(t, DispatchAgentGitHubTokenInstallation, agDef.AppliedConfig.GitHubTokenPreference)
+				sumDef := readDelegationSummary(t, agDef.ID)
+				assert.Equal(t, string(AgentRoleBaseline), sumDef["agent_role"])
+				assert.Equal(t, "installation", sumDef["role_ladder"])
+				assert.Equal(t, "parent_injection", sumDef["token_source"])
+
+				// Explicit (noAuth: true) + injected installation token => none (unchanged).
+				agExp := fireScheduled(t, defKind, "sched-inj-noauth-"+kindSlug, true, parentInstFull, parentInstIdent)
+				assert.Equal(t, string(AgentRoleNone), agExp.AppliedConfig.AgentRole,
+					"%s explicit noAuth child must stay none", defKind)
+				sumExp := readDelegationSummary(t, agExp.ID)
+				assert.Equal(t, string(AgentRoleNone), sumExp["agent_role"])
+				assert.Equal(t, "installation", sumExp["role_ladder"])
+				assert.Equal(t, "parent_injection", sumExp["token_source"])
+
+				// No injection => general ladder unchanged (full).
+				agGen := fireScheduled(t, defKind, "sched-gen-def-"+kindSlug, false, parentUserPrefFull, parentUserPrefIdent)
+				assert.Equal(t, string(AgentRoleFull), agGen.AppliedConfig.AgentRole,
+					"%s child of non-installation parent must keep general ladder (full)", defKind)
+				sumGen := readDelegationSummary(t, agGen.ID)
+				assert.Equal(t, string(AgentRoleFull), sumGen["agent_role"])
+				assert.Equal(t, "general", sumGen["role_ladder"])
+				assert.Equal(t, "payload", sumGen["token_source"])
+			})
+		}
 	})
 }
