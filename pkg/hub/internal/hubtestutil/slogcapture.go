@@ -16,12 +16,42 @@ package hubtestutil
 
 import (
 	"bytes"
+	"log"
 	"log/slog"
+	"os"
 	"testing"
 )
 
+// stderrWriter forwards writes to the current os.Stderr so tests that
+// temporarily swap os.Stderr (e.g., via os.Pipe) still observe default slog
+// output instead of writing to a stale *os.File captured at TestMain time.
+type stderrWriter struct{}
+
+func (stderrWriter) Write(p []byte) (int, error) {
+	return os.Stderr.Write(p)
+}
+
+// InstallDefaultSlog replaces Go's initial *slog.defaultHandler with a concrete
+// *slog.TextHandler writing to os.Stderr.
+//
+// Go's slog.SetDefault(l) redirects stdlib log.Default() to l's handler only
+// when l.Handler() is not the initial *defaultHandler. When a test saves
+// orig := slog.Default() (holding *defaultHandler), installs a capture logger,
+// and later restores slog.SetDefault(orig), stdlib log.Default() remains wired
+// to the finished test's capture handler — and because *defaultHandler writes
+// through log.Default(), all subsequent slog.Info/Warn/Error calls in the test
+// binary are silently swallowed by that dead capture buffer.
+//
+// Installing a concrete *slog.TextHandler in RunTestMain ensures every test's
+// saved default is non-*defaultHandler, so restoring slog.SetDefault(orig)
+// also rebinds log.Default() back to stderr.
+func InstallDefaultSlog() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(stderrWriter{}, nil)))
+}
+
 // CaptureSlog replaces the default slog logger with one that writes to a
-// buffer and returns the buffer. Restores the original logger on cleanup.
+// buffer and returns the buffer. Restores the original logger (and stdlib log
+// writer/flags) on cleanup.
 //
 // Call this BEFORE constructing a Server (or anything else that snapshots
 // slog.Default() into a fixed subsystem logger, e.g. logging.Subsystem).
@@ -32,31 +62,48 @@ func CaptureSlog(t *testing.T) *bytes.Buffer {
 	var buf bytes.Buffer
 	handler := slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})
 	original := slog.Default()
+	origWriter, origFlags := log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(handler))
-	t.Cleanup(func() { slog.SetDefault(original) })
+	t.Cleanup(func() {
+		slog.SetDefault(original)
+		log.SetOutput(origWriter)
+		log.SetFlags(origFlags)
+	})
 	return &buf
 }
 
 // CaptureSlogDefault swaps slog's default logger for a text handler writing
-// to the returned buffer, and restores the previous default on test cleanup.
+// to the returned buffer, and restores the previous default (and stdlib log
+// writer/flags) on test cleanup.
 func CaptureSlogDefault(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
 	prev := slog.Default()
+	prevWriter, prevFlags := log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		log.SetOutput(prevWriter)
+		log.SetFlags(prevFlags)
+	})
 	return &buf
 }
 
 // InstallSentinelLogCapture points the slog default logger at an in-memory
 // buffer, at Debug level so the debug-only logging of pkg/hub's brokerHTTPTransport is
-// captured too, and restores the previous default logger on test cleanup.
+// captured too, and restores the previous default logger (and stdlib log
+// writer/flags) on test cleanup.
 func InstallSentinelLogCapture(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
 	prev := slog.Default()
+	prevWriter, prevFlags := log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		log.SetOutput(prevWriter)
+		log.SetFlags(prevFlags)
+	})
 	return &buf
 }
 
