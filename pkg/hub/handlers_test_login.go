@@ -190,12 +190,12 @@ func (ws *WebServer) handleTestLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		// Work on a copy so the row read above stays as loaded until the
-		// transaction commits.
+		// transaction commits. Existing users keep their stored role; the
+		// requested (or default) role applies only when creating a new user.
 		u := *existing
 		user = &u
 		oldRole = user.Role
 		user.LastLogin = now
-		user.Role = req.Role
 		if displayNameProvided {
 			user.DisplayName = req.DisplayName
 		}
@@ -246,8 +246,6 @@ func (ws *WebServer) handleTestLogin(w http.ResponseWriter, r *http.Request) {
 	// errors are logged by the helpers and the login continues.
 	if user.Role == store.UserRoleAdmin {
 		ensureSuperAdminRoleBinding(ctx, ws.store, user.ID)
-	} else if oldRole == store.UserRoleAdmin {
-		deleteSuperAdminRoleBinding(ctx, ws.store, user.ID)
 	}
 
 	// Make the hub-members group and hub-viewer binding match the stored role

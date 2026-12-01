@@ -239,9 +239,12 @@ func TestHandleTestLogin_AuditRowPerSuccessfulCall(t *testing.T) {
 	assert.NotContains(t, a.AfterSummary, "Fixture User", "no personal data in the audit summary")
 	assert.ElementsMatch(t, []string{"role", "created"}, testLoginSummaryKeys(after))
 
-	// Role change on an existing user.
-	decodeTestLoginResponse(t, doTestLogin(t, ws, svc,
+	// Re-signing in as an existing user with a different requested role keeps
+	// the stored role and records the preserved role in the audit row.
+	second := decodeTestLoginResponse(t, doTestLogin(t, ws, svc,
 		`{"email":"`+fixtureTestLoginEmail+`","role":"admin"}`, ""))
+	assert.False(t, second.Created)
+	assert.Equal(t, store.UserRoleMember, second.User.Role, "existing user role must not be overwritten")
 	audits = testLoginAudits(t, s)
 	require.Len(t, audits, 2, "one audit row per successful call")
 	var update *store.MutationAuditRecord
@@ -257,7 +260,7 @@ func TestHandleTestLogin_AuditRowPerSuccessfulCall(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(update.BeforeSummary), &beforeSum))
 	require.NoError(t, json.Unmarshal([]byte(update.AfterSummary), &afterSum))
 	assert.Equal(t, store.UserRoleMember, beforeSum["role"], "old role")
-	assert.Equal(t, store.UserRoleAdmin, afterSum["role"], "new role")
+	assert.Equal(t, store.UserRoleMember, afterSum["role"], "preserved role")
 	assert.Equal(t, false, afterSum["created"])
 
 	// Refused and invalid calls add no audit rows.
@@ -469,9 +472,16 @@ func TestHandleTestLogin_FixtureRefusal(t *testing.T) {
 
 	ws, svc, s := newRealStoreTestLogin(t)
 	for _, role := range []string{store.UserRoleViewer, store.UserRoleMember, store.UserRoleAdmin} {
+		email := role + "-" + fixtureTestLoginEmail
 		resp := decodeTestLoginResponse(t, doTestLogin(t, ws, svc,
-			`{"email":"`+fixtureTestLoginEmail+`","role":"`+role+`"}`, ""))
+			`{"email":"`+email+`","role":"`+role+`"}`, ""))
+		assert.True(t, resp.Created)
 		assert.Equal(t, role, resp.User.Role)
+
+		again := decodeTestLoginResponse(t, doTestLogin(t, ws, svc,
+			`{"email":"`+email+`","role":"member"}`, ""))
+		assert.False(t, again.Created)
+		assert.Equal(t, role, again.User.Role, "existing ordinary user keeps stored role")
 	}
 
 	// A real test-fixture row: refused before any write, with no audit row.
@@ -492,4 +502,60 @@ func testLoginSummaryKeys(m map[string]any) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// Existing users keep their stored role, super-admin binding, and hub grants
+// across both downgrade (including omitted role defaulting to member) and
+// escalation attempts; newly created users still receive the requested role.
+func TestHandleTestLogin_ExistingUserPreservesRoleAndGrants(t *testing.T) {
+	ws, svc, s := newRealStoreTestLogin(t)
+	ctx := context.Background()
+
+	// Create an admin user.
+	const adminEmail = "existing-admin@example.com"
+	createdAdmin := decodeTestLoginResponse(t, doTestLogin(t, ws, svc,
+		`{"email":"`+adminEmail+`","role":"admin","displayName":"Existing Admin"}`, ""))
+	require.True(t, createdAdmin.Created)
+	require.Equal(t, store.UserRoleAdmin, createdAdmin.User.Role)
+	assertAdminGrants(t, s, adminEmail)
+
+	// Downgrade attempts (explicit member and omitted role defaulting to member)
+	// must keep the stored admin role and super-admin binding intact.
+	for _, body := range []string{
+		`{"email":"` + adminEmail + `","role":"member"}`,
+		`{"email":"` + adminEmail + `"}`,
+		`{"email":"` + adminEmail + `","role":"viewer"}`,
+	} {
+		resp := decodeTestLoginResponse(t, doTestLogin(t, ws, svc, body, ""))
+		assert.False(t, resp.Created)
+		assert.Equal(t, store.UserRoleAdmin, resp.User.Role)
+
+		u, err := s.GetUserByEmail(ctx, adminEmail)
+		require.NoError(t, err)
+		assert.Equal(t, store.UserRoleAdmin, u.Role)
+		assertAdminGrants(t, s, adminEmail)
+	}
+
+	// Create a member user and attempt escalation to admin.
+	const memberEmail = "existing-member@example.com"
+	createdMember := decodeTestLoginResponse(t, doTestLogin(t, ws, svc,
+		`{"email":"`+memberEmail+`","role":"member","displayName":"Existing Member"}`, ""))
+	require.True(t, createdMember.Created)
+	require.Equal(t, store.UserRoleMember, createdMember.User.Role)
+	require.Equal(t, hubRoleGrantState{InHubMembers: true}, observeHubRoleGrants(t, s, createdMember.User.ID))
+
+	escalate := decodeTestLoginResponse(t, doTestLogin(t, ws, svc,
+		`{"email":"`+memberEmail+`","role":"admin"}`, ""))
+	assert.False(t, escalate.Created)
+	assert.Equal(t, store.UserRoleMember, escalate.User.Role)
+
+	u, err := s.GetUserByEmail(ctx, memberEmail)
+	require.NoError(t, err)
+	assert.Equal(t, store.UserRoleMember, u.Role)
+	assert.Equal(t, hubRoleGrantState{InHubMembers: true}, observeHubRoleGrants(t, s, u.ID))
+
+	// Member must not have gained a super-admin role binding.
+	bindings, err := s.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, u.ID)
+	require.NoError(t, err)
+	assert.Empty(t, bindings, "member escalation attempt must not create role bindings")
 }
