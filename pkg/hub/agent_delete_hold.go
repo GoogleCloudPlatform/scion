@@ -506,15 +506,22 @@ func (s *Server) runDeletionHoldRetryTick(ctx context.Context) {
 
 // bumpHeldDeletionBackoff advances a held agent's retry count and next retry
 // time without releasing the hold (used when the broker is offline/gone).
+// Also recovers a crash-expired (deleting, capture_pending) row back to held.
 func (s *Server) bumpHeldDeletionBackoff(ctx context.Context, ag *store.Agent, now time.Time) {
 	claim := ag.DeletionClaim
+	held := store.DeletionStateHeld
+	code := store.DeletionCodeCapturePending
 	pred := store.DeletionPredicate{
 		Claim:         &claim,
-		States:        []string{store.DeletionStateHeld},
+		States:        []string{store.DeletionStateHeld, store.DeletionStateDeleting},
+		Codes:         []string{store.DeletionCodeCapturePending},
 		DeletedAtNull: true,
 	}
 	set := store.DeletionFields{
-		KeepUpdated: true,
+		State:        &held,
+		Code:         &code,
+		ClearLeaseAt: true,
+		KeepUpdated:  true,
 		Derive: func(cur *store.Agent, f *store.DeletionFields) {
 			delay := deletionHoldBackoff(cur.DeletionRetryCount)
 			nextCount := cur.DeletionRetryCount + 1
@@ -551,10 +558,24 @@ func (s *Server) authorizeTrajectoryForceDelete(ctx context.Context, identity Id
 }
 
 // recordTrajectoryForceDeleteAuditAndGap synchronously writes the mandatory
-// MutationAudit row and terminal trajectory_harvests gap row
-// (trigger=force_delete, outcome=forced, trajectory=skipped, usage=skipped)
-// before dispatching a privileged force delete that bypasses custody hold.
+// MutationAudit row (trajectory_harvest=forced) and terminal
+// trajectory_harvests gap row (trigger=force_delete, outcome=forced,
+// trajectory=skipped, usage=skipped) before dispatching a privileged force
+// delete that bypasses custody hold (H3a exit 2).
 func (s *Server) recordTrajectoryForceDeleteAuditAndGap(ctx context.Context, agent *store.Agent, reason string) error {
+	return s.recordTrajectoryCaptureGap(ctx, agent, "forced", reason)
+}
+
+// recordTrajectoryCaptureLossAuditAndGap synchronously writes the mandatory
+// MutationAudit row (trajectory_harvest=lost) and terminal
+// trajectory_harvests capture_gap row (trigger=force_delete, outcome=forced,
+// trajectory=skipped, usage=skipped) for an explicit loss path (H3a exit 3),
+// such as a purge-held agent whose broker record has been permanently removed.
+func (s *Server) recordTrajectoryCaptureLossAuditAndGap(ctx context.Context, agent *store.Agent, reason string) error {
+	return s.recordTrajectoryCaptureGap(ctx, agent, "lost", reason)
+}
+
+func (s *Server) recordTrajectoryCaptureGap(ctx context.Context, agent *store.Agent, auditHarvest, reason string) error {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	reason = strings.ToValidUTF8(strings.TrimSpace(reason), "")
 	if reason == "" {
@@ -586,7 +607,7 @@ func (s *Server) recordTrajectoryForceDeleteAuditAndGap(ctx context.Context, age
 		"agent_id":             agent.ID,
 		"project_id":           agent.ProjectID,
 		"reason":               reason,
-		"trajectory_harvest":   "forced",
+		"trajectory_harvest":   auditHarvest,
 		"prior_deletion_state": agent.DeletionState,
 		"pending_bytes":        pendingBytes,
 		"usage_events_pending": usageEventsPending,
@@ -604,6 +625,10 @@ func (s *Server) recordTrajectoryForceDeleteAuditAndGap(ctx context.Context, age
 		AfterSummary: string(summaryBytes),
 	}
 	auditActorFromContext(ctx).ApplyActor(auditRecord)
+	if auditRecord.ActorPrincipalKind == "" {
+		auditRecord.ActorPrincipalKind = "system"
+		auditRecord.ActorPrincipalID = "hub"
+	}
 	if err := s.store.CreateMutationAudit(ctx, auditRecord); err != nil {
 		return fmt.Errorf("create force_delete mutation audit: %w", err)
 	}

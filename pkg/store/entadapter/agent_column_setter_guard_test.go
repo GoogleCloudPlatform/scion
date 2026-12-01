@@ -65,6 +65,12 @@ var singleWriterColumns = map[string]struct {
 			"agent_store.go:AgentStore.RestoreAgent",
 		},
 	},
+	"deletion_state": {
+		setters: []string{"SetDeletionState", "SetNillableDeletionState", "ClearDeletionState", "UpdateDeletionState"},
+		writers: []string{
+			"agent_deletion_store.go:applyAgentDeletionFields",
+		},
+	},
 }
 
 // singleWriterSetterCalls returns, for each column, the functions that

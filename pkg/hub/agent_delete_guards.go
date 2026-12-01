@@ -45,7 +45,7 @@ func deleteOwnsStatus(a *store.Agent) bool {
 	if a == nil {
 		return false
 	}
-	return deletionActive(a) || a.DeletionState == store.DeletionStateHeld
+	return deletionActive(a) || a.IsUnderCaptureHold()
 }
 
 // deleteStopNoop reports whether a stop request is a 200 no-op because the
@@ -55,7 +55,7 @@ func deleteStopNoop(a *store.Agent) bool {
 	if a == nil {
 		return false
 	}
-	return deletionActive(a) || a.DeletionState == store.DeletionStateFinalizing || a.DeletionState == store.DeletionStateHeld
+	return deletionActive(a) || a.DeletionState == store.DeletionStateFinalizing || a.IsUnderCaptureHold()
 }
 
 // deletedOrDeleteHeld reports whether an agent row that still exists is
@@ -415,7 +415,7 @@ func (s *Server) clearFailedDeletion(ctx context.Context, a *store.Agent) {
 // explicitly, for callers (the reincarnate worker) whose a was re-read after
 // the action and so may already carry a newer claim.
 func (s *Server) clearFailedDeletionAtClaim(ctx context.Context, a *store.Agent, claim int64) {
-	if a == nil || a.DeletionState == store.DeletionStateNone {
+	if a == nil || a.DeletionState == store.DeletionStateNone || a.IsUnderCaptureHold() {
 		return
 	}
 	// Keep the marker (and its banner and force affordance) while an older

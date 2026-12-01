@@ -1032,3 +1032,216 @@ func TestAgentDeleteHold_O6_ProjectOwnerAndAdminForceDeleteAuthorized(t *testing
 		})
 	}
 }
+
+// TestAgentDeleteHold_R1_PurgeHeldGenericErrorKeepsHold reproduces Pass 5 R1:
+// a purge-held soft-deleted agent whose subsequent purge retry hits a generic
+// non-capture broker error (503, 400, run mismatch) MUST remain visibly held
+// (deletion_state=held, deletion_code=capture_pending) and MUST NOT be purged
+// even after the 30-day retainedPurgeGiveUp window.
+func TestAgentDeleteHold_R1_PurgeHeldGenericErrorKeepsHold(t *testing.T) {
+	srv, st, disp := newCaptureHoldTestServer(t, true)
+	ctx := context.Background()
+	_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+	// Soft-delete the agent 60 days ago (past retainedPurgeGiveUp = 30d).
+	oldDeletedAt := time.Now().UTC().Add(-60 * 24 * time.Hour)
+	n, err := st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+		DeletedAt: &oldDeletedAt,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	cutoff := time.Now().UTC()
+
+	// Tick 1: broker refuses with 409 capture_pending -> row enters held.
+	disp.deleteErr = capturePendingBrokerErr(4096, 2, "hub_unavailable")
+	purged, err := srv.purgeExpiredAgents(ctx, cutoff)
+	require.NoError(t, err)
+	assert.Equal(t, 0, purged)
+
+	row, err := st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DeletionStateHeld, row.DeletionState)
+	assert.Equal(t, store.DeletionCodeCapturePending, row.DeletionCode)
+
+	// Tick 2: broker returns a generic 503 error. Hold MUST survive!
+	disp.deleteErr = &brokerStatusError{StatusCode: http.StatusServiceUnavailable, Body: `{"error":{"code":"unavailable","message":"broker restarting"}}`}
+	purged, err = srv.purgeExpiredAgents(ctx, cutoff)
+	require.NoError(t, err)
+	assert.Equal(t, 0, purged)
+
+	row, err = st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DeletionStateHeld, row.DeletionState, "generic 503 must not clear purge hold")
+	assert.Equal(t, store.DeletionCodeCapturePending, row.DeletionCode)
+
+	// Tick 3: broker returns 400 or run_mismatch -> hold STILL survives and record is NOT purged.
+	disp.deleteErr = &DeleteRunMismatchError{RequestedRunID: ag.RunID, CurrentRunID: "other-run"}
+	purged, err = srv.purgeExpiredAgents(ctx, cutoff)
+	require.NoError(t, err)
+	assert.Equal(t, 0, purged)
+
+	row, err = st.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DeletionStateHeld, row.DeletionState, "run_mismatch must not drop purge hold")
+	assert.Equal(t, store.DeletionCodeCapturePending, row.DeletionCode)
+
+	// Explicit loss path (H3a exit 3): if the broker record is permanently
+	// removed, purge writes a MutationAudit (trajectory_harvest=lost) +
+	// terminal capture_gap row before purging the soft-deleted agent.
+	require.NoError(t, st.DeleteRuntimeBroker(ctx, ag.RuntimeBrokerID))
+	purged, err = srv.purgeExpiredAgents(ctx, cutoff)
+	require.NoError(t, err)
+	assert.Equal(t, 1, purged)
+
+	gap, err := st.LatestTrajectoryHarvest(ctx, ag.ID, telemetrycontract.TrajectoryHarvestTriggerForceDelete)
+	require.NoError(t, err)
+	require.NotNil(t, gap)
+	assert.Equal(t, telemetrycontract.TrajectoryHarvestOutcomeForced, gap.Outcome)
+	assert.Equal(t, "capture_gap", gap.ErrorCode)
+	assert.Equal(t, "broker_not_found", gap.Error)
+}
+
+// TestAgentDeleteHold_R2_HeldRetryRunMismatchAndPlacementStayHeld reproduces
+// Pass 5 R2: a held retry that hits DeleteRunMismatchError or a placement
+// refusal MUST stay in deletion_state=held with phase=stopped and bumped
+// backoff instead of rolling back to failed/conflict with phase=running.
+func TestAgentDeleteHold_R2_HeldRetryRunMismatchAndPlacementStayHeld(t *testing.T) {
+	t.Run("run mismatch on held retry keeps hold and phase=stopped", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		ctx := context.Background()
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+		// First delete: broker responds 409 capture_pending -> held, phase=stopped.
+		disp.deleteErr = capturePendingBrokerErr(1024, 1, "hub_unavailable")
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+
+		heldRow, err := st.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.DeletionStateHeld, heldRow.DeletionState)
+		require.Equal(t, string(state.PhaseStopped), heldRow.Phase)
+		retryBefore := heldRow.DeletionRetryCount
+
+		// Make backoff due and retry with broker returning DeleteRunMismatchError.
+		past := time.Now().UTC().Add(-1 * time.Minute)
+		_, err = st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{}, store.DeletionFields{NextRetryAt: &past})
+		require.NoError(t, err)
+
+		disp.deleteErr = &DeleteRunMismatchError{RequestedRunID: ag.RunID, CurrentRunID: "different-run"}
+		srv.runDeletionHoldRetryTick(ctx)
+
+		after, err := st.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DeletionStateHeld, after.DeletionState, "run_mismatch must not drop hold")
+		assert.Equal(t, store.DeletionCodeCapturePending, after.DeletionCode)
+		assert.Equal(t, string(state.PhaseStopped), after.Phase, "run_mismatch must not revive phase=running")
+		assert.Greater(t, after.DeletionRetryCount, retryBefore)
+		require.NotNil(t, after.DeletionNextRetryAt)
+		assert.True(t, after.DeletionNextRetryAt.After(time.Now().UTC()))
+	})
+
+	t.Run("placement refusal on held retry keeps hold and phase=stopped", func(t *testing.T) {
+		srv, st, disp := newCaptureHoldTestServer(t, true)
+		ctx := context.Background()
+		_, ag := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+		// First delete: broker responds 409 capture_pending -> held, phase=stopped.
+		disp.deleteErr = capturePendingBrokerErr(2048, 1, "hub_unavailable")
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/"+ag.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+
+		heldRow, err := st.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.DeletionStateHeld, heldRow.DeletionState)
+		require.Equal(t, string(state.PhaseStopped), heldRow.Phase)
+		retryBefore := heldRow.DeletionRetryCount
+
+		// Make backoff due and retry with dispatcher returning a placement refusal.
+		past := time.Now().UTC().Add(-1 * time.Minute)
+		_, err = st.UpdateAgentDeletion(ctx, ag.ID, store.DeletionPredicate{}, store.DeletionFields{NextRetryAt: &past})
+		require.NoError(t, err)
+
+		disp.deleteErr = &PlacementConflictError{Refusal: &RuntimeTargetRefusal{
+			Code:    ErrCodeRuntimeTargetPinStale,
+			Message: "pinned broker no longer matches saved placement",
+		}}
+		srv.runDeletionHoldRetryTick(ctx)
+
+		after, err := st.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DeletionStateHeld, after.DeletionState, "placement refusal must not drop hold")
+		assert.Equal(t, store.DeletionCodeCapturePending, after.DeletionCode)
+		assert.Equal(t, string(state.PhaseStopped), after.Phase, "placement refusal must not revive phase=running")
+		assert.Greater(t, after.DeletionRetryCount, retryBefore)
+	})
+}
+
+// TestAgentDeleteHold_R3_ProjectDeleteWritesGapForSoftDeletedAndPurgeHeldAgents
+// reproduces Pass 5 R3: deleting a full-capture project MUST record a
+// MutationAudit + terminal capture_gap row for soft-deleted purge-held agents
+// and soft-deleted retained-file agents, not just live agents.
+func TestAgentDeleteHold_R3_ProjectDeleteWritesGapForSoftDeletedAndPurgeHeldAgents(t *testing.T) {
+	srv, st, _ := newCaptureHoldTestServer(t, true)
+	ctx := context.Background()
+	proj, agHeld := seedCaptureHoldAgent(t, st, telemetrycontract.TrajectoryCapturePolicyFull, true)
+
+	// Agent 1: soft-deleted and purge-held.
+	deletedAt := time.Now().UTC().Add(-2 * time.Hour)
+	held := store.DeletionStateHeld
+	code := store.DeletionCodeCapturePending
+	summary := "awaiting trajectory capture harvest (512 B pending)"
+	n, err := st.UpdateAgentDeletion(ctx, agHeld.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+		DeletedAt: &deletedAt,
+		State:     &held,
+		Code:      &code,
+		Error:     &summary,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	// Agent 2: soft-deleted with retained files (RuntimeBrokerID + RunID set, not yet held).
+	agSoft := &store.Agent{
+		ID:              api.NewUUID(),
+		Slug:            "soft-retained-" + api.NewUUID()[:8],
+		Name:            "soft-retained",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: agHeld.RuntimeBrokerID,
+		RunID:           "run-soft-" + api.NewUUID()[:8],
+		Phase:           string(state.PhaseStopped),
+		OwnerID:         DevUserID,
+		CreatedBy:       DevUserID,
+		Template:        "developer",
+	}
+	require.NoError(t, st.CreateAgent(ctx, agSoft))
+	_, err = st.SetAgentRunID(ctx, agSoft.ID, agSoft.RunID, nil)
+	require.NoError(t, err)
+	n, err = st.UpdateAgentDeletion(ctx, agSoft.ID, store.DeletionPredicate{DeletedAtNull: true}, store.DeletionFields{
+		DeletedAt: &deletedAt,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	// Delete the project via HTTP (force=true).
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/"+proj.ID+"?force=true", nil)
+	req.Header.Set("Authorization", "Bearer "+testDevToken)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	// Both soft-deleted agents must have terminal capture_gap rows.
+	for _, id := range []string{agHeld.ID, agSoft.ID} {
+		gap, err := st.LatestTrajectoryHarvest(ctx, id, telemetrycontract.TrajectoryHarvestTriggerForceDelete)
+		require.NoError(t, err, "expected capture_gap row for soft-deleted agent %s", id)
+		require.NotNil(t, gap)
+		assert.Equal(t, telemetrycontract.TrajectoryHarvestOutcomeForced, gap.Outcome)
+		assert.Equal(t, "capture_gap", gap.ErrorCode)
+		assert.Equal(t, "project_delete", gap.Error)
+	}
+}

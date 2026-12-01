@@ -177,9 +177,27 @@ func DeletionHoldsRow(state string, leaseAt *time.Time, now time.Time) bool {
 	return false
 }
 
+// IsUnderCaptureHold reports whether a is currently under a P6.2 trajectory
+// capture custody hold: either visibly held (DeletionStateHeld) or in the
+// middle of a retry claim for a capture-pending hold (DeletionStateDeleting
+// with DeletionCodeCapturePending).
+func (a *Agent) IsUnderCaptureHold() bool {
+	if a == nil {
+		return false
+	}
+	return a.DeletionState == DeletionStateHeld ||
+		(a.DeletionState == DeletionStateDeleting && a.DeletionCode == DeletionCodeCapturePending)
+}
+
 // DeletionHoldsRow is DeletionHoldsRow over the agent's deletion fields.
 func (a *Agent) DeletionHoldsRow(now time.Time) bool {
-	return a != nil && DeletionHoldsRow(a.DeletionState, a.DeletionLeaseAt, now)
+	if a == nil {
+		return false
+	}
+	if a.IsUnderCaptureHold() {
+		return true
+	}
+	return DeletionHoldsRow(a.DeletionState, a.DeletionLeaseAt, now)
 }
 
 // DeletionEffectiveCode returns the code a failed or lease-expired delete
@@ -227,7 +245,7 @@ func ComputeAgentDeletion(a *Agent, now time.Time) *DeletionInfo {
 	if a == nil || a.DeletionState == DeletionStateNone {
 		return nil
 	}
-	if !a.DeletedAt.IsZero() && a.DeletionState != DeletionStateHeld {
+	if !a.DeletedAt.IsZero() && !a.IsUnderCaptureHold() {
 		return nil
 	}
 	info := &DeletionInfo{
@@ -238,7 +256,7 @@ func ComputeAgentDeletion(a *Agent, now time.Time) *DeletionInfo {
 	if a.DeletionStartedAt != nil {
 		info.StartedAt = *a.DeletionStartedAt
 	}
-	if a.DeletionState == DeletionStateHeld {
+	if a.DeletionState == DeletionStateHeld || (a.IsUnderCaptureHold() && !a.DeletionActive(now)) {
 		info.State = DeletionStateHeld
 		info.Code = a.DeletionCode
 		return info // never expires from view

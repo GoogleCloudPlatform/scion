@@ -101,6 +101,10 @@ func (s *AgentStore) updateAgentDeletionOnce(ctx context.Context, uid uuid.UUID,
 	if set.Derive != nil {
 		set.Derive(current, &set)
 	}
+	// Single store-layer choke point for the P6.2 H3a hold-survival invariant:
+	// once a row is under trajectory capture custody hold, only an explicit
+	// HoldExit (completed, force, or loss) may move it out of hold.
+	store.EnforceDeletionHoldSurvival(current, &set, time.Now())
 
 	if updateAgentDeletionHook != nil {
 		updateAgentDeletionHook(ctx, tx, uid.String())
@@ -228,7 +232,10 @@ func applyAgentDeletionFields(ctx context.Context, tx *ent.Tx, row *ent.Agent, s
 	return n, nil
 }
 
-// ListHeldDeletionAgents implements store.AgentStore.
+// ListHeldDeletionAgents implements store.AgentStore. It returns live rows
+// in DeletionStateHeld whose backoff timer is ready, as well as lease-expired
+// Deleting rows with DeletionCodeCapturePending (a held retry whose hub
+// crashed mid-dispatch) so they are automatically retried.
 func (s *AgentStore) ListHeldDeletionAgents(ctx context.Context, readyBefore time.Time, limit int) ([]store.Agent, error) {
 	if limit <= 0 {
 		limit = 100
@@ -236,10 +243,20 @@ func (s *AgentStore) ListHeldDeletionAgents(ctx context.Context, readyBefore tim
 	rows, err := s.client.Agent.Query().
 		Where(
 			agent.DeletedAtIsNil(),
-			agent.DeletionStateEQ(store.DeletionStateHeld),
 			agent.Or(
-				agent.DeletionNextRetryAtIsNil(),
-				agent.DeletionNextRetryAtLTE(readyBefore),
+				agent.And(
+					agent.DeletionStateEQ(store.DeletionStateHeld),
+					agent.Or(
+						agent.DeletionNextRetryAtIsNil(),
+						agent.DeletionNextRetryAtLTE(readyBefore),
+					),
+				),
+				agent.And(
+					agent.DeletionStateEQ(store.DeletionStateDeleting),
+					agent.DeletionCodeEQ(store.DeletionCodeCapturePending),
+					agent.DeletionLeaseAtNotNil(),
+					agent.DeletionLeaseAtLTE(readyBefore),
+				),
 			),
 		).
 		Order(ent.Asc(agent.FieldDeletionNextRetryAt), ent.Asc(agent.FieldID)).

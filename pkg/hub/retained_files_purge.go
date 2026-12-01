@@ -149,6 +149,12 @@ func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff
 	}
 	broker, err := s.store.GetRuntimeBroker(ctx, a.RuntimeBrokerID)
 	if errors.Is(err, store.ErrNotFound) {
+		if a.IsUnderCaptureHold() {
+			if lossErr := s.recordTrajectoryCaptureLossAuditAndGap(ctx, a, "broker_not_found"); lossErr != nil {
+				log.Warn("Purge: failed to record capture-loss audit/gap for missing broker; keeping purge-held agent", "error", lossErr)
+				return retainedPurgeKeep
+			}
+		}
 		log.Warn("Purge: the agent's broker no longer exists; its retained files, if any, were left on that host")
 		return retainedPurgeRemove
 	}
@@ -180,9 +186,13 @@ func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff
 		s.releaseRetainedPurgeClaim(ctx, a.ID, claim)
 		return retainedPurgeSkip
 	}
+	wasHeld := a.IsUnderCaptureHold() || row.IsUnderCaptureHold()
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
 		s.releaseRetainedPurgeClaim(ctx, a.ID, claim)
+		if wasHeld {
+			return retainedPurgeKeep
+		}
 		return s.retainedPurgeKeepOrGiveUp(log, a, cutoff, "no dispatcher")
 	}
 
@@ -197,6 +207,16 @@ func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff
 		s.holdRetainedPurgeClaim(ctx, a.ID, claim, info)
 		log.Info("Purge: broker held retained files purge awaiting trajectory capture harvest; keeping record",
 			"pending_bytes", info.PendingBytes, "usage_events_pending", info.UsageEventsPending, "error_code", info.ErrorCode)
+		return retainedPurgeKeep
+	}
+	if err != nil && wasHeld {
+		// H3a hold-survival invariant: once a soft-deleted agent's purge is
+		// under custody hold, any non-capture broker error (5xx, transport,
+		// 400, run mismatch, retained_files_refused) keeps the hold intact
+		// (the store choke point rewrites releaseRetainedPurgeClaim back to
+		// DeletionStateHeld) and never silently removes the record.
+		s.releaseRetainedPurgeClaim(ctx, a.ID, claim)
+		log.Warn("Purge: broker error while retrying capture-held retained files purge; keeping hold intact", "error", err)
 		return retainedPurgeKeep
 	}
 	switch outcome, reason := classifyRetainedPurgeResult(err); outcome {
@@ -255,7 +275,7 @@ func classifyRetainedPurgeResult(err error) (retainedPurgeOutcome, string) {
 // trajectory capture custody (DeletionStateHeld + DeletionCodeCapturePending)
 // never silently times out or gives up (P6.2 O2).
 func (s *Server) retainedPurgeKeepOrGiveUp(log *slog.Logger, a *store.Agent, cutoff time.Time, why string) retainedPurgeOutcome {
-	if a != nil && a.DeletionState == store.DeletionStateHeld && a.DeletionCode == store.DeletionCodeCapturePending {
+	if a.IsUnderCaptureHold() {
 		log.Info("Purge: keeping capture-held soft-deleted agent; custody hold never times out", "why", why)
 		return retainedPurgeKeep
 	}

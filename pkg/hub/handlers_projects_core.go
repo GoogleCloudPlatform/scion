@@ -4255,8 +4255,10 @@ func (s *Server) preEnumerateDeletionEffects(ctx context.Context, projectID stri
 		inputs.project = p
 	}
 
-	// Enumerate agents for broker dispatch.
-	if result, err := s.store.ListAgents(ctx, store.AgentFilter{ProjectID: projectID}, store.ListOptions{Limit: 1000}); err == nil {
+	// Enumerate agents (including soft-deleted rows so purge-held and
+	// retained-file agents on full-capture projects get capture-gap audit and
+	// harvest records, P6.2 H3a).
+	if result, err := s.store.ListAgents(ctx, store.AgentFilter{ProjectID: projectID, IncludeDeleted: true}, store.ListOptions{Limit: 1000}); err == nil {
 		inputs.agents = result.Items
 	}
 
@@ -4342,7 +4344,14 @@ func (s *Server) executePostDeletionEffects(ctx context.Context, projectID strin
 	// their brokers: their project tree is not removed now but after a
 	// grace (forcedDeleteGrace), by the maintenance pass.
 	var deferUntil time.Time
-	if inputs.forced && len(inputs.agents) > 0 {
+	hasLiveAgents := false
+	for i := range inputs.agents {
+		if inputs.agents[i].DeletedAt.IsZero() {
+			hasLiveAgents = true
+			break
+		}
+	}
+	if inputs.forced && hasLiveAgents {
 		deferUntil = time.Now().Add(s.forcedDeleteGrace())
 	}
 	s.startProjectStorageCleanup(project, deferUntil)
@@ -4492,18 +4501,22 @@ func (s *Server) removeEmbeddedBrokerProjectDir(slug, removedPath string) {
 
 // recordProjectDeleteTrajectoryGaps records a privileged MutationAudit row and
 // a terminal trajectory_harvests capture_gap row (trigger=force_delete,
-// outcome=forced) for each non-deleted agent when a full-capture project is
-// deleted (or for any agent already held awaiting capture harvest) before
-// broker deletes are dispatched (Tokenomics P6.2 O1).
+// outcome=forced) for each agent when a full-capture project is deleted (or
+// for any agent already held awaiting capture harvest), including soft-deleted
+// purge-held and retained-file agents, before broker deletes are dispatched
+// (Tokenomics P6.2 O1/H3a).
 func (s *Server) recordProjectDeleteTrajectoryGaps(ctx context.Context, project *store.Project, agents []store.Agent) {
 	fullCapture := s.experimentEnabled(experiments.TokenomicsTrajectoryCapture) &&
 		s.effectiveTrajectoryCapturePolicy(ctx, project) == telemetrycontract.TrajectoryCapturePolicyFull
 	for i := range agents {
 		agent := &agents[i]
-		if !agent.DeletedAt.IsZero() {
-			continue
+		record := false
+		if agent.DeletedAt.IsZero() {
+			record = fullCapture || agent.IsUnderCaptureHold()
+		} else {
+			record = agent.IsUnderCaptureHold() || (fullCapture && agent.RuntimeBrokerID != "" && agent.RunID != "")
 		}
-		if fullCapture || agent.DeletionState == store.DeletionStateHeld {
+		if record {
 			if err := s.recordTrajectoryForceDeleteAuditAndGap(ctx, agent, "project_delete"); err != nil {
 				s.agentLifecycleLog.Warn("failed to record trajectory capture gap during project deletion",
 					"agent_id", agent.ID, "project_id", agent.ProjectID, "error", err)
