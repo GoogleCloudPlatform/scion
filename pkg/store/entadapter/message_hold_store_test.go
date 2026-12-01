@@ -1221,3 +1221,90 @@ func TestMessageHold_ReadyKind_LifecycleAndMultiReplicaLease(t *testing.T) {
 	assert.Equal(t, "agent session did not connect", reasons[mSessionDeadline.ID])
 	assert.Equal(t, store.MessageHoldFailReasonReadyTimeout, reasons[mReadyStay.ID])
 }
+
+// TestMessageHold_PrepareOrHoldReadyOnly_DrainAndSessionIsolation verifies:
+//   - PrepareOrHoldMessage with MessageHoldKindReady does not queue behind a
+//     session-only marker (hold_kind="") that exec redrive cannot claim.
+//   - PrepareOrHoldMessage with MessageHoldKindReady queues with hold_kind="ready"
+//     when a ready-kind row is held OR while an active redrive lease has drained
+//     held_count to 0 (preventing stranding as NULL during an active drain).
+//   - store.Message.HoldKind is excluded from JSON marshaling (json:"-").
+func TestMessageHold_PrepareOrHoldReadyOnly_DrainAndSessionIsolation(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+
+	// 1. Seed a session-only hold marker (hold_kind="").
+	mSess := f.createDispatchedMsg(t, "session-only", 0)
+	_, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSess.ID, 0)
+	require.NoError(t, err)
+	f.stampNoSession(t, mSess.ID)
+	heldSess, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:   mSess.ID,
+		AgentID:     f.agentID,
+		MaxProofAge: 2 * time.Minute,
+		HoldTTL:     10 * time.Minute,
+		MaxHeld:     100,
+	})
+	require.NoError(t, err)
+	require.True(t, heldSess)
+
+	// Exec-path caller (readyOnly) must NOT queue behind a session-only marker.
+	mExecLive := f.createDispatchedMsg(t, "exec-live", time.Millisecond)
+	prepExec, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mExecLive.ID, 100, store.MessageHoldKindReady)
+	require.NoError(t, err)
+	assert.False(t, prepExec.Held, "exec-path send must not queue behind a session-only hold marker")
+
+	// Clear the session row so we can test ready-kind drain.
+	_, err = f.cs.ExpireHeldMessagesForAgent(ctx, f.agentID, "cleanup", store.MessageHoldKindSession)
+	require.NoError(t, err)
+
+	// 2. Seed a ready-kind row, acquire the redrive lease, and claim it so
+	// held_count == 0 while the lease is active (mid-drain window).
+	mReady1 := f.createDispatchedMsg(t, "ready-1", 2*time.Millisecond)
+	heldReady1, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: mReady1.ID,
+		AgentID:   f.agentID,
+		HoldTTL:   5 * time.Minute,
+		MaxHeld:   100,
+		HoldKind:  store.MessageHoldKindReady,
+	})
+	require.NoError(t, err)
+	require.True(t, heldReady1)
+
+	// Verify HoldKind is never serialized into JSON.
+	gotReady1, err := f.cs.GetMessage(ctx, mReady1.ID)
+	require.NoError(t, err)
+	require.Equal(t, store.MessageHoldKindReady, gotReady1.HoldKind)
+	rawJSON, err := json.Marshal(gotReady1)
+	require.NoError(t, err)
+	assert.NotContains(t, string(rawJSON), "holdKind")
+
+	acquired, err := f.cs.AcquireAgentRedriveLease(ctx, f.agentID, "owner-drain", time.Minute)
+	require.NoError(t, err)
+	require.True(t, acquired)
+
+	claimCtx := store.WithRedriveLeaseOwner(ctx, "owner-drain")
+	claimed1, err := f.cs.ClaimHeldMessages(claimCtx, f.agentID, 10, store.MessageHoldKindReady)
+	require.NoError(t, err)
+	require.Len(t, claimed1, 1)
+
+	// Now held_count == 0 while the redrive lease is still active.
+	// A live exec-path send arriving now must queue with hold_kind="ready".
+	mReady2 := f.createDispatchedMsg(t, "ready-2-during-drain", 3*time.Millisecond)
+	prepDrain, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, mReady2.ID, 100, store.MessageHoldKindReady)
+	require.NoError(t, err)
+	assert.True(t, prepDrain.Held, "exec-path send arriving during active drain must be queued")
+	assert.Equal(t, store.MessageHoldKindReady, prepDrain.HoldKind, "queued send during active drain must have hold_kind=ready")
+
+	gotReady2, err := f.cs.GetMessage(ctx, mReady2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, gotReady2.DispatchState)
+	assert.Equal(t, store.MessageHoldKindReady, gotReady2.HoldKind)
+
+	// The same drain pass (or next pass) claims mReady2 with kind=ready.
+	claimed2, err := f.cs.ClaimHeldMessages(claimCtx, f.agentID, 10, store.MessageHoldKindReady)
+	require.NoError(t, err)
+	require.Len(t, claimed2, 1)
+	assert.Equal(t, mReady2.ID, claimed2[0].ID)
+	require.NoError(t, f.cs.ReleaseAgentRedriveLease(ctx, f.agentID, "owner-drain"))
+}

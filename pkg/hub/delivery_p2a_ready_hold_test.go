@@ -19,11 +19,16 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -396,4 +401,411 @@ func TestAwaitStartInProgress_StillInitializingWhileStarting(t *testing.T) {
 	assert.True(t, stillInit, "concurrent waiter timing out in starting/initializing must report stillInitializing=true")
 	assert.Equal(t, string(state.PhaseStarting), fresh.Phase)
 	assert.Equal(t, string(state.ActivityInitializing), fresh.Activity)
+}
+
+func TestReadyHold_ChatV2PrimaryWakeTimeout_HoldsAndRedrivesOnReady(t *testing.T) {
+	origTimeout := wakeReadyTimeout
+	wakeReadyTimeout = 120 * time.Millisecond
+	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
+
+	f := chatWakeSetup(t, string(state.PhaseRunning))
+	setIdleSuspendExperiment(t, f.srv, true)
+	awSuspendFor(t, f.s, f.agent, state.SuspendReasonIdle)
+	t.Cleanup(f.srv.waitAutoWakeIdle)
+	ctx := context.Background()
+	_, err := f.s.SetAgentRunID(ctx, f.agent.ID, "run-chat-v2-ready-hold", nil)
+	require.NoError(t, err)
+
+	// Keep the resumed agent in running/initializing past wakeReadyTimeout.
+	member := f.memberWithoutLifecycle(t)
+	rec := doRequestAsUser(t, f.srv, member, http.MethodPost, f.path(), map[string]any{"content": "hello chat-v2 ready hold"})
+	require.Equal(t, http.StatusCreated, rec.Code, "body=%s", rec.Body.String())
+
+	respMap := decodeWakeResp(t, rec)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, respMap["dispatchState"])
+	assert.NotContains(t, rec.Body.String(), "holdKind", "HoldKind must not be serialized in chat-v2 responses")
+	assert.Empty(t, f.disp.getMessageCalls(), "must not dispatch into broker memory while initializing")
+
+	msgID, _ := respMap["id"].(string)
+	require.NotEmpty(t, msgID)
+	stored, err := f.s.GetMessage(ctx, msgID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, stored.DispatchState)
+	assert.Equal(t, store.MessageHoldKindReady, stored.HoldKind)
+
+	// A1 idle report triggers redrive and delivers exactly once.
+	a1Rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/status", map[string]any{
+		"activity": string(state.ActivityIdle),
+	})
+	require.Equal(t, http.StatusOK, a1Rec.Code, "body=%s", a1Rec.Body.String())
+
+	require.Eventually(t, func() bool {
+		return len(f.disp.getMessageCalls()) == 1
+	}, 5*time.Second, 25*time.Millisecond, "chat-v2 ready-held message must be redriven once on A1 idle")
+	afterMsg, err := f.s.GetMessage(ctx, msgID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchDispatched, afterMsg.DispatchState)
+}
+
+func TestReadyHold_ScheduledFireWakeTimeout_HoldsAndRedrivesOnReady(t *testing.T) {
+	origTimeout := wakeReadyTimeout
+	wakeReadyTimeout = 120 * time.Millisecond
+	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
+
+	f := newSchedWake(t, state.PhaseSuspended)
+	setIdleSuspendExperiment(t, f.srv, true)
+	awSuspendFor(t, f.store, f.target, state.SuspendReasonIdle)
+	ctx := context.Background()
+	_, err := f.store.SetAgentRunID(ctx, f.target.ID, "run-sched-ready-hold", nil)
+	require.NoError(t, err)
+
+	u := f.user(t, "sw-ready-hold", lifecyclePerms...)
+	evt := withSessionRevision(f.event(true), u.ID)
+	// Persist the scheduled event so held-message redrive revalidation finds it.
+	require.NoError(t, f.store.CreateScheduledEvent(ctx, &evt))
+
+	// Do NOT report ready on start: wakeFireTarget times out with stillInitializing=true.
+	require.NoError(t, f.fire(evt))
+	assert.Empty(t, f.disp.getMessageCalls(), "scheduled fire must not dispatch into broker memory while initializing")
+
+	msgs, err := f.store.ListMessages(ctx, store.MessageFilter{RecipientID: f.target.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, msgs.Items, 1)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, msgs.Items[0].DispatchState)
+	assert.Equal(t, store.MessageHoldKindReady, msgs.Items[0].HoldKind)
+	assert.Equal(t, evt.ID, msgs.Items[0].ScheduledEventID)
+
+	// A1 idle report triggers redrive and delivers exactly once.
+	a1Rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.target.ID+"/status", map[string]any{
+		"activity": string(state.ActivityIdle),
+	})
+	require.Equal(t, http.StatusOK, a1Rec.Code, "body=%s", a1Rec.Body.String())
+
+	require.Eventually(t, func() bool {
+		return len(f.disp.getMessageCalls()) == 1
+	}, 5*time.Second, 25*time.Millisecond, "scheduled ready-held message must be redriven once on A1 idle")
+	afterMsg, err := f.store.GetMessage(ctx, msgs.Items[0].ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchDispatched, afterMsg.DispatchState)
+}
+
+type syncAutoWakeHookDispatcher struct {
+	mockAgentDispatcher
+	mu            sync.Mutex
+	failFirst     atomic.Bool
+	onFirstFail   func()
+	postWakeCalls []string
+	startCalls    int
+}
+
+func (d *syncAutoWakeHookDispatcher) DispatchAgentStart(_ context.Context, _ *store.Agent, _ string) error {
+	d.mu.Lock()
+	d.startCalls++
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *syncAutoWakeHookDispatcher) DispatchAgentMessage(_ context.Context, _ *store.Agent, msg string, _ bool, _ *messages.StructuredMessage) error {
+	if d.failFirst.CompareAndSwap(true, false) {
+		if d.onFirstFail != nil {
+			d.onFirstFail()
+		}
+		return errors.New("container is not running")
+	}
+	d.mu.Lock()
+	d.postWakeCalls = append(d.postWakeCalls, msg)
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *syncAutoWakeHookDispatcher) getPostWakeCalls() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]string, len(d.postWakeCalls))
+	copy(out, d.postWakeCalls)
+	return out
+}
+
+func TestReadyHold_ExecuteAgentDM_SyncAutoWakeHook_HoldsAndRedrivesOnReady(t *testing.T) {
+	origTimeout := wakeReadyTimeout
+	wakeReadyTimeout = 120 * time.Millisecond
+	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
+
+	srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseRunning))
+	setIdleSuspendExperiment(t, srv, true)
+	ctx := context.Background()
+	_, err := s.SetAgentRunID(ctx, target.ID, "run-dm-hook-ready-hold", nil)
+	require.NoError(t, err)
+
+	disp := &syncAutoWakeHookDispatcher{}
+	disp.failFirst.Store(true)
+	disp.onFirstFail = func() {
+		// Target became idle-suspended right before the first dispatch hit the broker.
+		_ = s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+			Phase:         string(state.PhaseSuspended),
+			SuspendReason: string(state.SuspendReasonIdle),
+			Activity:      "",
+		})
+	}
+	srv.SetDispatcher(disp)
+
+	res, dmErr := srv.ExecuteAgentDM(ctx, &AgentDMInput{
+		SenderAgent:    sender,
+		TargetAgent:    target,
+		Msg:            "hello via sync auto-wake hook",
+		SenderIdentity: wakeDMSenderIdentity(sender, ScopeProjectRead, ScopeAgentLifecycle),
+	})
+	require.Nil(t, dmErr)
+	require.NotNil(t, res)
+	assert.True(t, res.Held, "sync auto-wake hook timing out in initializing must hold message")
+	assert.Empty(t, disp.getPostWakeCalls(), "must not dispatch into broker memory after hook wake timeout")
+
+	stored, err := s.GetMessage(ctx, res.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, stored.DispatchState)
+	assert.Equal(t, store.MessageHoldKindReady, stored.HoldKind)
+
+	// A1 idle report triggers redrive and delivers exactly once.
+	a1Rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+target.ID+"/status", map[string]any{
+		"activity": string(state.ActivityIdle),
+	})
+	require.Equal(t, http.StatusOK, a1Rec.Code, "body=%s", a1Rec.Body.String())
+
+	require.Eventually(t, func() bool {
+		return len(disp.getPostWakeCalls()) == 1
+	}, 5*time.Second, 25*time.Millisecond, "hook-held message must be redriven once on A1 idle")
+	afterMsg, err := s.GetMessage(ctx, res.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchDispatched, afterMsg.DispatchState)
+}
+
+type blockingOrderDispatcher struct {
+	mockAgentDispatcher
+	mu             sync.Mutex
+	blockFirst     chan struct{}
+	firstEntered   chan struct{}
+	firstOnce      sync.Once
+	deliveredOrder []string
+}
+
+func (d *blockingOrderDispatcher) DispatchAgentMessage(_ context.Context, _ *store.Agent, msg string, _ bool, _ *messages.StructuredMessage) error {
+	d.firstOnce.Do(func() {
+		close(d.firstEntered)
+		<-d.blockFirst
+	})
+	d.mu.Lock()
+	d.deliveredOrder = append(d.deliveredOrder, msg)
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *blockingOrderDispatcher) getOrder() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]string, len(d.deliveredOrder))
+	copy(out, d.deliveredOrder)
+	return out
+}
+
+func TestReadyHold_ExecSendDuringReadyDrain_DeliveredNotStranded(t *testing.T) {
+	srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+	ctx := context.Background()
+	_, err := s.SetAgentRunID(ctx, agent.ID, "run-exec-drain", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+	}))
+
+	disp := &blockingOrderDispatcher{
+		blockFirst:   make(chan struct{}),
+		firstEntered: make(chan struct{}),
+	}
+	srv.SetDispatcher(disp)
+
+	// Seed a ready-held message m1 (conduit_deliver is OFF by default).
+	now := time.Now().UTC()
+	m1 := &store.Message{
+		ID:            api.NewUUID(),
+		ProjectID:     agent.ProjectID,
+		Sender:        "user:dev",
+		SenderID:      DevUserID,
+		Recipient:     "agent:" + agent.Slug,
+		RecipientID:   agent.ID,
+		AgentID:       agent.ID,
+		Msg:           "first",
+		Type:          messages.TypeInstruction,
+		DispatchState: store.MessageDispatchPending,
+		CreatedAt:     now,
+	}
+	require.NoError(t, s.CreateMessage(ctx, m1))
+	held1, err := srv.holdMessageAwaitingReady(ctx, agent, m1.ID, m1)
+	require.NoError(t, err)
+	require.True(t, held1)
+
+	// Wait until redrive has claimed m1 (held_count == 0, redrive lease active)
+	// and entered DispatchAgentMessage for m1.
+	select {
+	case <-disp.firstEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for redrive to begin dispatching m1")
+	}
+
+	// Send live message m2 on the exec path while the drain lease is active.
+	m2 := &store.Message{
+		ID:            api.NewUUID(),
+		ProjectID:     agent.ProjectID,
+		Sender:        "user:dev",
+		SenderID:      DevUserID,
+		Recipient:     "agent:" + agent.Slug,
+		RecipientID:   agent.ID,
+		AgentID:       agent.ID,
+		Msg:           "second",
+		Type:          messages.TypeInstruction,
+		DispatchState: store.MessageDispatchDispatched,
+		CreatedAt:     now.Add(time.Millisecond),
+	}
+	require.NoError(t, s.CreateMessage(ctx, m2))
+	liveDispatched := false
+	held2, err := srv.holdOrDispatch(ctx, agent, m2.ID, m2, func() error {
+		liveDispatched = true
+		return nil
+	})
+	require.NoError(t, err)
+	assert.True(t, held2, "live exec send during active ready drain must queue behind the drain")
+	assert.False(t, liveDispatched, "live exec send must not overtake m1")
+	assert.Equal(t, store.MessageHoldKindReady, m2.HoldKind, "queued exec send must carry hold_kind=ready")
+
+	// Unblock m1 and verify both m1 and m2 are delivered in order (m2 not stranded).
+	close(disp.blockFirst)
+	require.Eventually(t, func() bool {
+		return len(disp.getOrder()) == 2
+	}, 5*time.Second, 25*time.Millisecond, "m2 queued during ready drain must be delivered, not stranded")
+	assert.Equal(t, []string{"first", "second"}, disp.getOrder())
+
+	got2, err := s.GetMessage(ctx, m2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchDispatched, got2.DispatchState)
+}
+
+func TestReadyHold_ExecSendDoesNotQueueBehindSessionOnlyMarker(t *testing.T) {
+	srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+	ctx := context.Background()
+	_, err := s.SetAgentRunID(ctx, agent.ID, "run-exec-no-session-queue", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseRunning),
+		Activity: string(state.ActivityIdle),
+	}))
+
+	// Seed a session-only held row (as if conduit_deliver was turned off while
+	// session rows were held).
+	now := time.Now().UTC()
+	mSess := &store.Message{
+		ID:            api.NewUUID(),
+		ProjectID:     agent.ProjectID,
+		Sender:        "user:dev",
+		SenderID:      DevUserID,
+		Recipient:     "agent:" + agent.Slug,
+		RecipientID:   agent.ID,
+		AgentID:       agent.ID,
+		Msg:           "stale-session-hold",
+		Type:          messages.TypeInstruction,
+		DispatchState: store.MessageDispatchDelivering,
+		DeliveryID:    "del-sess-1",
+		CreatedAt:     now,
+	}
+	require.NoError(t, s.CreateMessage(ctx, mSess))
+	require.NoError(t, s.UnbindMessageDeliveryWithProof(ctx, "del-sess-1", []string{mSess.ID}, store.MessageNotReachedNoSession))
+	_, err = s.PrepareOrHoldMessage(ctx, agent.ID, mSess.ID, 0)
+	require.NoError(t, err)
+	heldSess, err := s.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:   mSess.ID,
+		AgentID:     agent.ID,
+		MaxProofAge: 2 * time.Minute,
+		HoldTTL:     10 * time.Minute,
+		MaxHeld:     100,
+	})
+	require.NoError(t, err)
+	require.True(t, heldSess)
+
+	// With conduit_deliver off, a live exec send must NOT queue behind the
+	// session-only marker.
+	mLive := &store.Message{
+		ID:            api.NewUUID(),
+		ProjectID:     agent.ProjectID,
+		Sender:        "user:dev",
+		SenderID:      DevUserID,
+		Recipient:     "agent:" + agent.Slug,
+		RecipientID:   agent.ID,
+		AgentID:       agent.ID,
+		Msg:           "live-exec",
+		Type:          messages.TypeInstruction,
+		DispatchState: store.MessageDispatchDispatched,
+		CreatedAt:     now.Add(time.Millisecond),
+	}
+	require.NoError(t, s.CreateMessage(ctx, mLive))
+	dispatched := false
+	held, err := srv.holdOrDispatch(ctx, agent, mLive.ID, mLive, func() error {
+		dispatched = true
+		return nil
+	})
+	require.NoError(t, err)
+	assert.False(t, held, "exec send must not queue behind a session-only marker")
+	assert.True(t, dispatched, "exec send must dispatch immediately")
+}
+
+func TestHeartbeat_RedriveTriggerWithoutInitRunID_OldImageSequence(t *testing.T) {
+	srv, s, agent := createWakeTestFixtures(t, string(state.PhaseStarting))
+	ctx := context.Background()
+	_, err := s.SetAgentRunID(ctx, agent.ID, "run-old-image-hb", nil)
+	require.NoError(t, err)
+	// Old-image sequence: A1 reported activity=idle while phase was still starting.
+	require.NoError(t, s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+		Phase:    string(state.PhaseStarting),
+		Activity: string(state.ActivityIdle),
+	}))
+	disp := &wakeRecordingDispatcher{}
+	srv.SetDispatcher(disp)
+
+	m := &store.Message{
+		ID:            api.NewUUID(),
+		ProjectID:     agent.ProjectID,
+		Sender:        "user:dev",
+		SenderID:      DevUserID,
+		Recipient:     "agent:" + agent.Slug,
+		RecipientID:   agent.ID,
+		AgentID:       agent.ID,
+		Msg:           "redrive on phase running without initRunId",
+		Type:          messages.TypeInstruction,
+		DispatchState: store.MessageDispatchPending,
+		CreatedAt:     time.Now().UTC(),
+	}
+	require.NoError(t, s.CreateMessage(ctx, m))
+	held, err := srv.holdMessageAwaitingReady(ctx, agent, m.ID, m)
+	require.NoError(t, err)
+	require.True(t, held)
+	assert.Empty(t, disp.getCalls())
+
+	// Heartbeat without InitRunID advances Phase from starting -> running while
+	// Activity is already idle: redrive must trigger immediately.
+	hbBody := map[string]any{
+		"status": "online",
+		"projects": []map[string]any{{
+			"projectId":  agent.ProjectID,
+			"agentCount": 1,
+			"agents": []map[string]any{{
+				"slug":     agent.Slug,
+				"agentId":  agent.ID,
+				"phase":    string(state.PhaseRunning),
+				"activity": string(state.ActivityIdle),
+			}},
+		}},
+	}
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/runtime-brokers/"+agent.RuntimeBrokerID+"/heartbeat", hbBody)
+	require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+
+	require.Eventually(t, func() bool {
+		return len(disp.getCalls()) == 1
+	}, 5*time.Second, 25*time.Millisecond, "heartbeat completing !accepts -> accepts transition must trigger redrive even without InitRunID")
 }
