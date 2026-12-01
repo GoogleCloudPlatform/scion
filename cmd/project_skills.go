@@ -393,8 +393,23 @@ func looksLikeSCMDirectoryURL(s string) bool {
 }
 
 const fromDirectoryUsageMsg = "--from-directory must be a supported HTTPS repository directory URL " +
-	"(for example https://github.com/<owner>/<repo>/tree/<ref>/<path> or " +
-	"https://gitlab.com/<group>/<project>/-/tree/<ref>/<path>)"
+	"(for example https://github.com/<owner>/<repo>/tree/<ref>/<path>)"
+
+// validateFromDirectoryURL validates a --from-directory URL before calling the
+// Hub. Known non-GitHub SCM providers fail fast with a clear message until
+// their skill URI schemes and broker resolvers are supported.
+func validateFromDirectoryURL(dirURL string) error {
+	u, err := url.Parse(strings.TrimSpace(dirURL))
+	if err == nil && strings.EqualFold(u.Scheme, "https") && u.Opaque == "" && (u.Port() == "" || u.Port() == "443") {
+		if entry, ok := scm.DefaultHostTable().LookupWebHost(u.Hostname()); ok && entry.Provider != scm.GitHub {
+			return newUsageError("skill discovery from %s is not yet supported", entry.Provider.DisplayName())
+		}
+	}
+	if !looksLikeSCMDirectoryURL(dirURL) {
+		return newUsageError(fromDirectoryUsageMsg)
+	}
+	return nil
+}
 
 func runProjectSkillsFromDirectory(cmd *cobra.Command, projectArg, dirURL string) error {
 	// Fix 1: Strip userinfo (e.g. token:secret@) before sending.
@@ -404,8 +419,8 @@ func runProjectSkillsFromDirectory(cmd *cobra.Command, projectArg, dirURL string
 	}
 
 	// Fix 2: Client-side URL validation.
-	if !looksLikeSCMDirectoryURL(dirURL) {
-		return newUsageError(fromDirectoryUsageMsg)
+	if err := validateFromDirectoryURL(dirURL); err != nil {
+		return err
 	}
 
 	// Fix 4: Split nil-error check.

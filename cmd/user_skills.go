@@ -243,8 +243,8 @@ func runUserSkillsFromDirectory(cmd *cobra.Command, dirURL string) error {
 	}
 
 	// Fix 2: Client-side URL validation.
-	if !looksLikeSCMDirectoryURL(dirURL) {
-		return newUsageError(fromDirectoryUsageMsg)
+	if err := validateFromDirectoryURL(dirURL); err != nil {
+		return err
 	}
 
 	// Fix 4: Split nil-error check.

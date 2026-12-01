@@ -884,10 +884,10 @@ func TestRunProjectSkillsFromDirectory_StripsUserinfo(t *testing.T) {
 	receivedSourceURL = ""
 	err = runProjectSkillsFromDirectory(projectSkillsAddCmd, "",
 		"https://oauth2:glpat-secret@gitlab.com/grp/sub/repo/-/tree/main/skills?ref_type=heads")
-	assert.NoError(t, err)
-	assert.NotContains(t, receivedSourceURL, "oauth2")
-	assert.NotContains(t, receivedSourceURL, "glpat-secret")
-	assert.Equal(t, "https://gitlab.com/grp/sub/repo/-/tree/main/skills?ref_type=heads", receivedSourceURL)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "skill discovery from GitLab is not yet supported")
+	assert.NotContains(t, err.Error(), "glpat-secret")
+	assert.Empty(t, receivedSourceURL, "non-GitHub --from-directory must fail fast before calling Hub")
 }
 
 func TestRunProjectSkillsFromDirectory_InvalidURL(t *testing.T) {

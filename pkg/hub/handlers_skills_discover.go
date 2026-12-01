@@ -155,6 +155,11 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, msg, nil)
 		return
 	}
+	if hostEntry.Provider != scm.GitHub {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			fmt.Sprintf("skill discovery from %s is not yet supported", hostEntry.Provider.DisplayName()), nil)
+		return
+	}
 
 	// Canonicalize before anything downstream sees the URL:
 	//
@@ -298,21 +303,12 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 		// the URI with the suffix.
 		candidate := api.SkillURIWithoutQuery(d.sourceURL)
 		uri, normErr := discoverNormalizeSkillURI(candidate)
-		if normErr != nil && src.Repo.Provider != scm.GitHub {
-			// Non-GitHub skill URI shorthands (gl://, ado://, bb://) are added
-			// in a later phase; until NormalizeSkillURI handles them, accept the
-			// canonical provider web URL after validating it through the registry.
-			if _, _, valErr := reg.ForURL(candidate); valErr == nil {
-				uri = candidate
-				normErr = nil
-			}
-		}
 		if normErr != nil {
 			// Defence in depth. The registry check above means a well-formed
-			// SCM directory URL should always normalize, so this branch is not
-			// reachable from validated input — but a directory whose URL cannot
-			// be expressed as a skill URI is not addressable and so cannot be
-			// added. Drop it rather than failing the whole discovery.
+			// GitHub directory URL should always normalize, so this branch is
+			// not reachable from validated input — but a directory whose URL
+			// cannot be expressed as a skill URI is not addressable and so
+			// cannot be added. Drop it rather than failing the whole discovery.
 			s.resourceLog.Warn("skipping discovered skill with unnormalizable URI",
 				"sourceURL", candidate, "error", normErr)
 			droppedNames = append(droppedNames, d.name)

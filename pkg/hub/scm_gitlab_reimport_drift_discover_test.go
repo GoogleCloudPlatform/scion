@@ -579,7 +579,25 @@ func TestGitLabTemplateDrift_DetectedNotDetectedAndExperimentOff(t *testing.T) {
 		assert.NotContains(t, r.Authorization, "ghp_drift_must_not_leak")
 	}
 
-	// 4. Experiment off -> no drift check and zero GitLab wire traffic.
+	// 4. Remote-match guard: a project with a different GitLab remote or a
+	// GitHub remote must not run drift checks for a GitLab template.
+	fake.ResetRequests()
+	for _, mismatchedRemote := range []string{
+		"git@gitlab.com:other/repo.git",
+		"https://github.com/grp/repo.git",
+	} {
+		otherProj := &store.Project{
+			ID:        tid("gl-drift-mismatch-" + mismatchedRemote),
+			Name:      "Mismatch",
+			Slug:      "mismatch",
+			GitRemote: mismatchedRemote,
+		}
+		assert.Nil(t, srv.resolveTemplateDriftTarget(otherProj, tmpl),
+			"mismatched project remote %q must not resolve drift target for GitLab template", mismatchedRemote)
+	}
+	assert.Empty(t, fake.Requests())
+
+	// 5. Experiment off -> no drift check and zero GitLab wire traffic.
 	p2bSetExperiments(t, srv, map[string]bool{
 		experiments.SCMMultiProvider:     false,
 		experiments.TemplateDriftWarning: true,
@@ -670,15 +688,13 @@ func TestGitLabHarnessConfigReimport_StoredOverrideAndExperimentOff(t *testing.T
 	assert.Empty(t, fake.Requests())
 }
 
-// TestGitLabSkillsDiscoverDirectory_NestedGroupSlashedBranchRefTypeAndExperimentOff
-// verifies POST /api/v1/skills/discover-directory for GitLab folders:
-//   - nested group, slashed branch, ?ref_type=heads, ?token=GL_SKILL_TOK,
-//     #fragment, and userinfo stripping without echoing credentials;
-//   - private repo authenticated via project GL_* secret with cross-provider
-//     isolation;
-//   - bare repo and /-/blob/ URLs rejected up front;
-//   - experiment off returns the exact GitHub-only error with zero GitLab traffic.
-func TestGitLabSkillsDiscoverDirectory_NestedGroupSlashedBranchRefTypeAndExperimentOff(t *testing.T) {
+// TestGitLabSkillsDiscoverDirectory_RefusedUntilP5AndExperimentOff verifies
+// that POST /api/v1/skills/discover-directory refuses non-GitHub providers
+// until P5 adds their skill URI schemes and broker resolvers:
+//   - experiment on: refuses GitLab URLs with a clear fixed message without
+//     echoing credentials or hitting the wire;
+//   - experiment off: returns the exact GitHub-only error with zero traffic.
+func TestGitLabSkillsDiscoverDirectory_RefusedUntilP5AndExperimentOff(t *testing.T) {
 	srv, s := p2bSetupServer(t, true, false)
 	ctx := context.Background()
 
@@ -689,68 +705,22 @@ func TestGitLabSkillsDiscoverDirectory_NestedGroupSlashedBranchRefTypeAndExperim
 	project := &store.Project{ID: tid("gl-disc-proj"), Name: "GL Disc", Slug: "gl-disc"}
 	require.NoError(t, s.CreateProject(ctx, project))
 
-	const sha1 = "6666666666666666666666666666666666666666"
 	fake := gitlabfake.New()
 	defer fake.Close()
-
-	repo := gitlabfake.NewRepo("grp/sub/repo")
-	repo.Private = true
-	repo.AcceptedTokens = []string{"glpat-disc-secret"}
-	repo.Branches["release/v1"] = sha1
-	repo.AddCommit(sha1, map[string][]byte{
-		"skills/alpha-skill/SKILL.md": []byte("---\nname: alpha-skill\n---\nAlpha\n"),
-		"skills/beta-skill/SKILL.md":  []byte("---\nname: beta-skill\n---\nBeta\n"),
-		"skills/not-a-skill/README":   []byte("no marker"),
-	})
-	fake.AddRepo(repo)
-
 	srv.templateGitLabClient = p2bNewGitLabClient(fake, nil)
-	p2bSetSecret(t, srv, secret.ScopeProject, project.ID, "GL_GRP__SUB__REPO", "glpat-disc-secret")
-	p2bSetSecret(t, srv, secret.ScopeProject, project.ID, "GITHUB_TOKEN", "ghp_disc_must_not_leak")
 
-	// 1. Discover with nested group, slashed branch, ?ref_type=heads, ?token=, #fragment, and userinfo.
+	// 1. Experiment on: GitLab (with nested group, ref_type, userinfo) is
+	// refused with a clear provider message, no secret echo, zero wire traffic.
 	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
 		SourceURL: "https://oauth2:pastedsecret@GitLab.com/grp/sub/repo/-/tree/release/v1/skills?ref_type=heads&token=GL_SKILL_TOK#section",
 		ProjectID: project.ID,
 	})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "skill discovery from GitLab is not yet supported")
 	assert.NotContains(t, rec.Body.String(), "pastedsecret")
-	assert.NotContains(t, rec.Body.String(), "ref_type")
-	assert.NotContains(t, rec.Body.String(), "#section")
-
-	var resp DiscoverSkillsResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, 2, resp.Count)
-	assert.Contains(t, resp.Skipped, "not-a-skill")
-
-	byName := map[string]string{}
-	for _, sk := range resp.Skills {
-		byName[sk.Name] = sk.URI
-	}
-	assert.Equal(t, "https://gitlab.com/grp/sub/repo/-/tree/release/v1/skills/alpha-skill?token=GL_SKILL_TOK", byName["alpha-skill"])
-	assert.Equal(t, "https://gitlab.com/grp/sub/repo/-/tree/release/v1/skills/beta-skill?token=GL_SKILL_TOK", byName["beta-skill"])
-
-	require.NotEmpty(t, fake.Requests())
-	for _, r := range fake.Requests() {
-		assert.Equal(t, "Bearer glpat-disc-secret", r.Authorization)
-		assert.NotContains(t, r.Authorization, "ghp_disc_must_not_leak")
-	}
-
-	// 2. Bare repo URL and /-/blob/ URL are rejected up front without network traffic.
-	fake.ResetRequests()
-	for _, bad := range []string{
-		"https://gitlab.com/grp/sub/repo",
-		"https://gitlab.com/grp/sub/repo/-/blob/release/v1/skills/alpha-skill/SKILL.md",
-	} {
-		rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
-			SourceURL: bad,
-			ProjectID: project.ID,
-		})
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "expected 400 for %s: %s", bad, rec.Body.String())
-	}
 	assert.Empty(t, fake.Requests())
 
-	// 3. Experiment off: gitlab.com returns exact GitHub-only error, zero wire traffic.
+	// 2. Experiment off: gitlab.com returns exact GitHub-only error, zero wire traffic.
 	p2bSetExperiments(t, srv, map[string]bool{experiments.SCMMultiProvider: false})
 	fake.ResetRequests()
 	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
@@ -760,6 +730,25 @@ func TestGitLabSkillsDiscoverDirectory_NestedGroupSlashedBranchRefTypeAndExperim
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "sourceUrl must be an https://github.com/... URL")
 	assert.Empty(t, fake.Requests())
+}
+
+// TestValidReimportSourceURLWithOptions_MultiProviderASCIIHost verifies that
+// scheme-less multi-provider reimport overrides accept ASCII SCM hostnames
+// when multiProvider is enabled and refuse non-ASCII Unicode case-folding
+// lookalikes (e.g. U+0130 'İ' -> 'i', U+212A Kelvin 'K' -> 'k').
+func TestValidReimportSourceURLWithOptions_MultiProviderASCIIHost(t *testing.T) {
+	assert.True(t, validReimportSourceURLWithOptions("gitlab.com/grp/proj/-/tree/main/hc", true))
+	assert.True(t, validReimportSourceURLWithOptions("GitLab.com/grp/proj/-/tree/main/hc", true))
+	assert.False(t, validReimportSourceURLWithOptions("gitlab.com/grp/proj/-/tree/main/hc", false))
+
+	for _, nonASCII := range []string{
+		"g\u0130thub.com/org/repo",
+		"g\u0130tlab.com/grp/proj",
+		"bitbuc\u212aet.org/ws/repo",
+	} {
+		assert.False(t, validReimportSourceURLWithOptions(nonASCII, true),
+			"non-ASCII host %q must be refused even with multiProvider=true", nonASCII)
+	}
 }
 
 // TestGitLabImport_ExperimentOffFallbackBlockedWorkstationAndHostedAllowlist

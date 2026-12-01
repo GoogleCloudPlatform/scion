@@ -15,6 +15,7 @@
 package urlredact
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -66,6 +67,11 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 			msg = "sourceUrl must be an https:// URL for a supported SCM host"
 		}
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, msg, nil)
+		return
+	}
+	if hostEntry.Provider != scm.GitHub {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			fmt.Sprintf("skill discovery from %s is not yet supported", hostEntry.Provider.DisplayName()), nil)
 		return
 	}
 
