@@ -553,10 +553,12 @@ func TestIsHumanShellPrincipal_Allowlist(t *testing.T) {
 	assert.False(t, isHumanShellPrincipal(NewFederatedServiceIdentity("https://issuer.example", "svc", "svc@test.com", nil)))
 }
 
-// R2 (AC2 / §8 exit gate): an attached-terminal heartbeat on a shell agent in
-// running/idle refreshes activity_since so idle-suspend waits IdleSuspendAfter
-// after detach (not ~90s). Non-shell agents are unaffected.
-func TestShellAgentIdleSuspend_AttachedRefreshesActivitySince(t *testing.T) {
+// R2 (AC2 / §8 exit gate, ptone/scion#10336): an attached-terminal heartbeat on
+// a shell agent in running/idle records last_attached_at without refreshing
+// activity_since, so idle-suspend waits IdleSuspendAfter after detach (not ~90s)
+// while per-period IDLE notification deduplication remains intact. Non-shell
+// agents are unaffected.
+func TestShellAgentIdleSuspend_AttachedRefreshesLastAttachedAt(t *testing.T) {
 	ctx := context.Background()
 	srv, s := testServer(t)
 	disp := &recordingBroadcastDispatcher{}
@@ -606,7 +608,8 @@ func TestShellAgentIdleSuspend_AttachedRefreshesActivitySince(t *testing.T) {
 	shellAgent := seedIdleAgent("shell-idle-guard", config.ShellHarnessConfigName)
 	llmAgent := seedIdleAgent("llm-idle-guard", "claude")
 
-	// 1. Attached heartbeat at T=now refreshes activity_since on shell agent only.
+	// 1. Attached heartbeat at T=now stamps last_attached_at on shell agent only
+	//    and leaves activity_since untouched on both agents.
 	attachedUpdate := store.AgentStatusUpdate{
 		Heartbeat: true,
 		LiveWork:  &store.LiveWork{Kind: "attached", SuppressStall: false, Detail: "terminal attached"},
@@ -616,22 +619,28 @@ func TestShellAgentIdleSuspend_AttachedRefreshesActivitySince(t *testing.T) {
 
 	gotShell, err := s.GetAgent(ctx, shellAgent.ID)
 	require.NoError(t, err)
+	require.NotNil(t, gotShell.LastAttachedAt)
+	assert.True(t, gotShell.LastAttachedAt.After(now.Add(-5*time.Second)),
+		"attached heartbeat on shell agent must stamp last_attached_at to ~now; got %v", gotShell.LastAttachedAt)
 	require.NotNil(t, gotShell.ActivitySince)
-	assert.True(t, gotShell.ActivitySince.After(now.Add(-5*time.Second)),
-		"attached heartbeat on shell agent must refresh activity_since to ~now; got %v", gotShell.ActivitySince)
+	assert.True(t, gotShell.ActivitySince.Before(now.Add(-20*time.Minute)),
+		"attached heartbeat on shell agent must not refresh activity_since; got %v", gotShell.ActivitySince)
 
 	gotLLM, err := s.GetAgent(ctx, llmAgent.ID)
 	require.NoError(t, err)
+	assert.Nil(t, gotLLM.LastAttachedAt,
+		"attached heartbeat on non-shell agent must not stamp last_attached_at")
 	require.NotNil(t, gotLLM.ActivitySince)
 	assert.True(t, gotLLM.ActivitySince.Before(now.Add(-20*time.Minute)),
 		"attached heartbeat on non-shell agent must not refresh activity_since; got %v", gotLLM.ActivitySince)
 
-	// 2. Simulate T + 2 min after detach (last_live_process_at stale > 90s,
-	//    activity_since = now - 2m < IdleSuspendAfter 15m): sweep must NOT suspend.
+	// 2. Simulate T + 2 min after detach (activity_since still 30m ago,
+	//    last_live_process_at stale > 90s, last_attached_at = now - 2m < IdleSuspendAfter 15m):
+	//    sweep must NOT suspend.
 	db := s.(*entadapter.CompositeStore).DB()
 	twoMinAgo := now.Add(-2 * time.Minute)
 	_, err = db.ExecContext(ctx,
-		"UPDATE agents SET activity_since = ?, last_live_process_at = ?, last_seen = ? WHERE id = ?",
+		"UPDATE agents SET last_attached_at = ?, last_live_process_at = ?, last_seen = ? WHERE id = ?",
 		twoMinAgo, twoMinAgo, freshSeen, shellAgent.ID)
 	require.NoError(t, err)
 
@@ -645,7 +654,7 @@ func TestShellAgentIdleSuspend_AttachedRefreshesActivitySince(t *testing.T) {
 	// 3. Simulate T + IdleSuspendAfter + 1m after detach: sweep MUST suspend.
 	pastCutoff := now.Add(-(idleAfter + time.Minute))
 	_, err = db.ExecContext(ctx,
-		"UPDATE agents SET activity_since = ?, last_live_process_at = ?, last_seen = ? WHERE id = ?",
+		"UPDATE agents SET last_attached_at = ?, last_live_process_at = ?, last_seen = ? WHERE id = ?",
 		pastCutoff, pastCutoff, freshSeen, shellAgent.ID)
 	require.NoError(t, err)
 

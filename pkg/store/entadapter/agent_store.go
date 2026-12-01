@@ -243,6 +243,7 @@ func entAgentToStore(a *ent.Agent) *store.Agent {
 	sa.LastLiveProcessAt = copyTimePtr(a.LastLiveProcessAt)
 	sa.LastLiveWorkAt = copyTimePtr(a.LastLiveWorkAt)
 	sa.LastDeliveryAt = copyTimePtr(a.LastDeliveryAt)
+	sa.LastAttachedAt = copyTimePtr(a.LastAttachedAt)
 	sa.IdleSuspendClaimUntil = copyTimePtr(a.IdleSuspendClaimUntil)
 	if a.StartedAt != nil {
 		sa.StartedAt = *a.StartedAt
@@ -2808,9 +2809,11 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 
 	stampActivitySince(upd.Mutation(), current.Phase, current.Activity, now)
 
-	// Shell execution container attached-terminal guard (ptone/scion#8812 §3.3, AC2):
-	// while a terminal client is attached, refresh activity_since so idle-suspend
-	// measures IdleSuspendAfter from detach rather than from container ready time.
+	// Shell execution container attached-terminal guard (ptone/scion#8812 §3.3, AC2;
+	// ptone/scion#10336): while a terminal client is attached, record last_attached_at
+	// so idle-suspend measures IdleSuspendAfter from detach without refreshing
+	// activity_since (which must stay pinned to when the activity period began so
+	// per-period IDLE notification deduplication is preserved).
 	// Scoped strictly to shell agents in running/idle so LLM-agent behavior is unchanged.
 	if su.LiveWork != nil && su.LiveWork.Kind == "attached" && isShellEntAgent(current) {
 		effPhase, ok := upd.Mutation().Phase()
@@ -2822,7 +2825,7 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 			effActivity = current.Activity
 		}
 		if effPhase == string(state.PhaseRunning) && strings.EqualFold(effActivity, string(state.ActivityIdle)) {
-			upd.SetActivitySince(now)
+			upd.SetLastAttachedAt(now)
 		}
 	}
 
@@ -4078,6 +4081,10 @@ func (s *AgentStore) ListIdleSuspendCandidates(ctx context.Context, cutoff, hear
 		agent.Or(
 			agent.LastDeliveryAtIsNil(),
 			agent.LastDeliveryAtLT(cutoff.UTC()),
+		),
+		agent.Or(
+			agent.LastAttachedAtIsNil(),
+			agent.LastAttachedAtLT(cutoff.UTC()),
 		),
 	)
 	if excludeNeverSuspend {

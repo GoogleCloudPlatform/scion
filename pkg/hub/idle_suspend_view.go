@@ -86,6 +86,9 @@ func computeAgentIdleSuspendView(
 	if agent.LastDeliveryAt != nil && agent.LastDeliveryAt.After(refTime) {
 		refTime = *agent.LastDeliveryAt
 	}
+	if agent.LastAttachedAt != nil && agent.LastAttachedAt.After(refTime) {
+		refTime = *agent.LastAttachedAt
+	}
 	t := refTime.Add(after).UTC()
 	return &t
 }

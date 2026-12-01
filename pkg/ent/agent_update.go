@@ -1870,6 +1870,26 @@ func (_u *AgentUpdate) ClearLastDeliveryAt() *AgentUpdate {
 	return _u
 }
 
+// SetLastAttachedAt sets the "last_attached_at" field.
+func (_u *AgentUpdate) SetLastAttachedAt(v time.Time) *AgentUpdate {
+	_u.mutation.SetLastAttachedAt(v)
+	return _u
+}
+
+// SetNillableLastAttachedAt sets the "last_attached_at" field if the given value is not nil.
+func (_u *AgentUpdate) SetNillableLastAttachedAt(v *time.Time) *AgentUpdate {
+	if v != nil {
+		_u.SetLastAttachedAt(*v)
+	}
+	return _u
+}
+
+// ClearLastAttachedAt clears the value of the "last_attached_at" field.
+func (_u *AgentUpdate) ClearLastAttachedAt() *AgentUpdate {
+	_u.mutation.ClearLastAttachedAt()
+	return _u
+}
+
 // SetIdleSuspendClaimUntil sets the "idle_suspend_claim_until" field.
 func (_u *AgentUpdate) SetIdleSuspendClaimUntil(v time.Time) *AgentUpdate {
 	_u.mutation.SetIdleSuspendClaimUntil(v)
@@ -2717,6 +2737,12 @@ func (_u *AgentUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.LastDeliveryAtCleared() {
 		_spec.ClearField(agent.FieldLastDeliveryAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.LastAttachedAt(); ok {
+		_spec.SetField(agent.FieldLastAttachedAt, field.TypeTime, value)
+	}
+	if _u.mutation.LastAttachedAtCleared() {
+		_spec.ClearField(agent.FieldLastAttachedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.IdleSuspendClaimUntil(); ok {
 		_spec.SetField(agent.FieldIdleSuspendClaimUntil, field.TypeTime, value)
@@ -4815,6 +4841,26 @@ func (_u *AgentUpdateOne) ClearLastDeliveryAt() *AgentUpdateOne {
 	return _u
 }
 
+// SetLastAttachedAt sets the "last_attached_at" field.
+func (_u *AgentUpdateOne) SetLastAttachedAt(v time.Time) *AgentUpdateOne {
+	_u.mutation.SetLastAttachedAt(v)
+	return _u
+}
+
+// SetNillableLastAttachedAt sets the "last_attached_at" field if the given value is not nil.
+func (_u *AgentUpdateOne) SetNillableLastAttachedAt(v *time.Time) *AgentUpdateOne {
+	if v != nil {
+		_u.SetLastAttachedAt(*v)
+	}
+	return _u
+}
+
+// ClearLastAttachedAt clears the value of the "last_attached_at" field.
+func (_u *AgentUpdateOne) ClearLastAttachedAt() *AgentUpdateOne {
+	_u.mutation.ClearLastAttachedAt()
+	return _u
+}
+
 // SetIdleSuspendClaimUntil sets the "idle_suspend_claim_until" field.
 func (_u *AgentUpdateOne) SetIdleSuspendClaimUntil(v time.Time) *AgentUpdateOne {
 	_u.mutation.SetIdleSuspendClaimUntil(v)
@@ -5692,6 +5738,12 @@ func (_u *AgentUpdateOne) sqlSave(ctx context.Context) (_node *Agent, err error)
 	}
 	if _u.mutation.LastDeliveryAtCleared() {
 		_spec.ClearField(agent.FieldLastDeliveryAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.LastAttachedAt(); ok {
+		_spec.SetField(agent.FieldLastAttachedAt, field.TypeTime, value)
+	}
+	if _u.mutation.LastAttachedAtCleared() {
+		_spec.ClearField(agent.FieldLastAttachedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.IdleSuspendClaimUntil(); ok {
 		_spec.SetField(agent.FieldIdleSuspendClaimUntil, field.TypeTime, value)

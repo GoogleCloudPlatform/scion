@@ -224,6 +224,8 @@ type Agent struct {
 	ActivitySince *time.Time `json:"activity_since,omitempty"`
 	// LastDeliveryAt holds the value of the "last_delivery_at" field.
 	LastDeliveryAt *time.Time `json:"last_delivery_at,omitempty"`
+	// LastAttachedAt holds the value of the "last_attached_at" field.
+	LastAttachedAt *time.Time `json:"last_attached_at,omitempty"`
 	// IdleSuspendClaimUntil holds the value of the "idle_suspend_claim_until" field.
 	IdleSuspendClaimUntil *time.Time `json:"idle_suspend_claim_until,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
@@ -324,7 +326,7 @@ func (*Agent) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullInt64)
 		case agent.FieldSlug, agent.FieldName, agent.FieldTemplate, agent.FieldStatus, agent.FieldMessageMode, agent.FieldPhase, agent.FieldActivity, agent.FieldToolName, agent.FieldConnectionState, agent.FieldContainerStatus, agent.FieldExitReason, agent.FieldRuntimeState, agent.FieldStalledFromActivity, agent.FieldSuspendReason, agent.FieldSuspendPolicy, agent.FieldImage, agent.FieldRuntime, agent.FieldRuntimeBrokerID, agent.FieldWorkspacePlacement, agent.FieldPinnedRuntimeBrokerID, agent.FieldPinnedRuntimeTargetID, agent.FieldPinnedRuntimeTargetType, agent.FieldTaskSummary, agent.FieldMessage, agent.FieldAppliedConfig, agent.FieldEffectiveConfig, agent.FieldPendingConfig, agent.FieldHarnessConfig, agent.FieldReincarnationState, agent.FieldLaunchID, agent.FieldLaunchRunID, agent.FieldRunID, agent.FieldSSHHostKey, agent.FieldSSHHostKeyRunID, agent.FieldLaunchState, agent.FieldLaunchEndReason, agent.FieldLaunchKind, agent.FieldLaunchOwner, agent.FieldLaunchStep, agent.FieldLaunchError, agent.FieldLaunchCause, agent.FieldLaunchPriorPhase, agent.FieldLaunchResumePhase, agent.FieldDeletionState, agent.FieldDeletionCode, agent.FieldDeletionError, agent.FieldDeletionPrior, agent.FieldDeletionRequest, agent.FieldRunIntent, agent.FieldStartClaimID, agent.FieldStartClaimKind, agent.FieldStartClaimState, agent.FieldStartClaimOwner, agent.FieldStartClaimTarget, agent.FieldStartClaimLaunchID, agent.FieldSoftDeleteOpID:
 			values[i] = new(sql.NullString)
-		case agent.FieldCreated, agent.FieldUpdated, agent.FieldLastSeen, agent.FieldLastActivityEvent, agent.FieldLastLiveProcessAt, agent.FieldLastLiveWorkAt, agent.FieldStartedAt, agent.FieldDeletedAt, agent.FieldReincarnationUpdatedAt, agent.FieldRunIDUpdatedAt, agent.FieldLaunchDeadline, agent.FieldLaunchLastReportAt, agent.FieldDeletionLeaseAt, agent.FieldDeletionStartedAt, agent.FieldDeletionFailedAt, agent.FieldRunIntentAt, agent.FieldRunIntentMarkedAt, agent.FieldStartClaimAt, agent.FieldStartClaimLeaseUntil, agent.FieldStartClaimUnconfirmedAt, agent.FieldStartClaimHoldUntil, agent.FieldActivitySince, agent.FieldLastDeliveryAt, agent.FieldIdleSuspendClaimUntil:
+		case agent.FieldCreated, agent.FieldUpdated, agent.FieldLastSeen, agent.FieldLastActivityEvent, agent.FieldLastLiveProcessAt, agent.FieldLastLiveWorkAt, agent.FieldStartedAt, agent.FieldDeletedAt, agent.FieldReincarnationUpdatedAt, agent.FieldRunIDUpdatedAt, agent.FieldLaunchDeadline, agent.FieldLaunchLastReportAt, agent.FieldDeletionLeaseAt, agent.FieldDeletionStartedAt, agent.FieldDeletionFailedAt, agent.FieldRunIntentAt, agent.FieldRunIntentMarkedAt, agent.FieldStartClaimAt, agent.FieldStartClaimLeaseUntil, agent.FieldStartClaimUnconfirmedAt, agent.FieldStartClaimHoldUntil, agent.FieldActivitySince, agent.FieldLastDeliveryAt, agent.FieldLastAttachedAt, agent.FieldIdleSuspendClaimUntil:
 			values[i] = new(sql.NullTime)
 		case agent.FieldID, agent.FieldProjectID:
 			values[i] = new(uuid.UUID)
@@ -999,6 +1001,13 @@ func (_m *Agent) assignValues(columns []string, values []any) error {
 				_m.LastDeliveryAt = new(time.Time)
 				*_m.LastDeliveryAt = value.Time
 			}
+		case agent.FieldLastAttachedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field last_attached_at", values[i])
+			} else if value.Valid {
+				_m.LastAttachedAt = new(time.Time)
+				*_m.LastAttachedAt = value.Time
+			}
 		case agent.FieldIdleSuspendClaimUntil:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field idle_suspend_claim_until", values[i])
@@ -1440,6 +1449,11 @@ func (_m *Agent) String() string {
 	builder.WriteString(", ")
 	if v := _m.LastDeliveryAt; v != nil {
 		builder.WriteString("last_delivery_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.LastAttachedAt; v != nil {
+		builder.WriteString("last_attached_at=")
 		builder.WriteString(v.Format(time.ANSIC))
 	}
 	builder.WriteString(", ")

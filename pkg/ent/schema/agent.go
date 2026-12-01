@@ -604,6 +604,17 @@ func (Agent) Fields() []ent.Field {
 			Optional().
 			Nillable(),
 
+		// last_attached_at is the store-clock time of the most recent
+		// broker heartbeat reporting an attached terminal on a running/idle
+		// shell execution container (ptone/scion#8812, ptone/scion#10336).
+		// Stored separately from activity_since so idle-suspend measures
+		// IdleSuspendAfter from detach without refreshing activity_since and
+		// defeating per-period IDLE notification deduplication. Written only
+		// by UpdateAgentStatus, never by CreateAgent or UpdateAgent.
+		field.Time("last_attached_at").
+			Optional().
+			Nillable(),
+
 		// idle_suspend_claim_until is the store-clock lease expiry of an
 		// in-flight idle auto-suspend stop dispatch (ptone/scion#7947).
 		// Written atomically with run_intent=stopped by

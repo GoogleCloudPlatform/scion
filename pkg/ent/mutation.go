@@ -4749,6 +4749,7 @@ type AgentMutation struct {
 	soft_delete_op_id          *string
 	activity_since             *time.Time
 	last_delivery_at           *time.Time
+	last_attached_at           *time.Time
 	idle_suspend_claim_until   *time.Time
 	clearedFields              map[string]struct{}
 	project                    *uuid.UUID
@@ -9767,6 +9768,55 @@ func (m *AgentMutation) ResetLastDeliveryAt() {
 	delete(m.clearedFields, agent.FieldLastDeliveryAt)
 }
 
+// SetLastAttachedAt sets the "last_attached_at" field.
+func (m *AgentMutation) SetLastAttachedAt(t time.Time) {
+	m.last_attached_at = &t
+}
+
+// LastAttachedAt returns the value of the "last_attached_at" field in the mutation.
+func (m *AgentMutation) LastAttachedAt() (r time.Time, exists bool) {
+	v := m.last_attached_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastAttachedAt returns the old "last_attached_at" field's value of the Agent entity.
+// If the Agent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AgentMutation) OldLastAttachedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastAttachedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastAttachedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastAttachedAt: %w", err)
+	}
+	return oldValue.LastAttachedAt, nil
+}
+
+// ClearLastAttachedAt clears the value of the "last_attached_at" field.
+func (m *AgentMutation) ClearLastAttachedAt() {
+	m.last_attached_at = nil
+	m.clearedFields[agent.FieldLastAttachedAt] = struct{}{}
+}
+
+// LastAttachedAtCleared returns if the "last_attached_at" field was cleared in this mutation.
+func (m *AgentMutation) LastAttachedAtCleared() bool {
+	_, ok := m.clearedFields[agent.FieldLastAttachedAt]
+	return ok
+}
+
+// ResetLastAttachedAt resets all changes to the "last_attached_at" field.
+func (m *AgentMutation) ResetLastAttachedAt() {
+	m.last_attached_at = nil
+	delete(m.clearedFields, agent.FieldLastAttachedAt)
+}
+
 // SetIdleSuspendClaimUntil sets the "idle_suspend_claim_until" field.
 func (m *AgentMutation) SetIdleSuspendClaimUntil(t time.Time) {
 	m.idle_suspend_claim_until = &t
@@ -10132,7 +10182,7 @@ func (m *AgentMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentMutation) Fields() []string {
-	fields := make([]string, 0, 102)
+	fields := make([]string, 0, 103)
 	if m.fixture_root_id != nil {
 		fields = append(fields, agent.FieldFixtureRootID)
 	}
@@ -10436,6 +10486,9 @@ func (m *AgentMutation) Fields() []string {
 	if m.last_delivery_at != nil {
 		fields = append(fields, agent.FieldLastDeliveryAt)
 	}
+	if m.last_attached_at != nil {
+		fields = append(fields, agent.FieldLastAttachedAt)
+	}
 	if m.idle_suspend_claim_until != nil {
 		fields = append(fields, agent.FieldIdleSuspendClaimUntil)
 	}
@@ -10649,6 +10702,8 @@ func (m *AgentMutation) Field(name string) (ent.Value, bool) {
 		return m.ActivitySince()
 	case agent.FieldLastDeliveryAt:
 		return m.LastDeliveryAt()
+	case agent.FieldLastAttachedAt:
+		return m.LastAttachedAt()
 	case agent.FieldIdleSuspendClaimUntil:
 		return m.IdleSuspendClaimUntil()
 	}
@@ -10862,6 +10917,8 @@ func (m *AgentMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldActivitySince(ctx)
 	case agent.FieldLastDeliveryAt:
 		return m.OldLastDeliveryAt(ctx)
+	case agent.FieldLastAttachedAt:
+		return m.OldLastAttachedAt(ctx)
 	case agent.FieldIdleSuspendClaimUntil:
 		return m.OldIdleSuspendClaimUntil(ctx)
 	}
@@ -11580,6 +11637,13 @@ func (m *AgentMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetLastDeliveryAt(v)
 		return nil
+	case agent.FieldLastAttachedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastAttachedAt(v)
+		return nil
 	case agent.FieldIdleSuspendClaimUntil:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -11950,6 +12014,9 @@ func (m *AgentMutation) ClearedFields() []string {
 	if m.FieldCleared(agent.FieldLastDeliveryAt) {
 		fields = append(fields, agent.FieldLastDeliveryAt)
 	}
+	if m.FieldCleared(agent.FieldLastAttachedAt) {
+		fields = append(fields, agent.FieldLastAttachedAt)
+	}
 	if m.FieldCleared(agent.FieldIdleSuspendClaimUntil) {
 		fields = append(fields, agent.FieldIdleSuspendClaimUntil)
 	}
@@ -12212,6 +12279,9 @@ func (m *AgentMutation) ClearField(name string) error {
 		return nil
 	case agent.FieldLastDeliveryAt:
 		m.ClearLastDeliveryAt()
+		return nil
+	case agent.FieldLastAttachedAt:
+		m.ClearLastAttachedAt()
 		return nil
 	case agent.FieldIdleSuspendClaimUntil:
 		m.ClearIdleSuspendClaimUntil()
@@ -12526,6 +12596,9 @@ func (m *AgentMutation) ResetField(name string) error {
 		return nil
 	case agent.FieldLastDeliveryAt:
 		m.ResetLastDeliveryAt()
+		return nil
+	case agent.FieldLastAttachedAt:
+		m.ResetLastAttachedAt()
 		return nil
 	case agent.FieldIdleSuspendClaimUntil:
 		m.ResetIdleSuspendClaimUntil()

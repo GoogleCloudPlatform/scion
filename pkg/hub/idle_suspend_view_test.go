@@ -85,6 +85,24 @@ func TestComputeAgentIdleSuspendView(t *testing.T) {
 		assert.Equal(t, activitySince.Add(after).UTC(), *got)
 	})
 
+	t.Run("lastAttachedAt after activitySince pushes idleSuspendAt to lastAttachedAt + after", func(t *testing.T) {
+		a := baseEligible()
+		attachedAt := now.Add(-2 * time.Minute) // 3m after activitySince
+		a.LastAttachedAt = &attachedAt
+		got := computeAgentIdleSuspendView(a, now, true, after, false, true)
+		require.NotNil(t, got)
+		assert.Equal(t, attachedAt.Add(after).UTC(), *got)
+	})
+
+	t.Run("lastAttachedAt before activitySince does not alter idleSuspendAt", func(t *testing.T) {
+		a := baseEligible()
+		attachedAt := now.Add(-10 * time.Minute) // 5m before activitySince
+		a.LastAttachedAt = &attachedAt
+		got := computeAgentIdleSuspendView(a, now, true, after, false, true)
+		require.NotNil(t, got)
+		assert.Equal(t, activitySince.Add(after).UTC(), *got)
+	})
+
 	t.Run("past-due eligible agent still returns past idleSuspendAt", func(t *testing.T) {
 		a := baseEligible()
 		oldIdle := now.Add(-20 * time.Minute)

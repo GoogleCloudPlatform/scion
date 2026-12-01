@@ -1398,3 +1398,79 @@ func TestAgentStore_IdleSuspend_DeliveryGraceWindow(t *testing.T) {
 		assertDeliveryRejected(t, err)
 	})
 }
+
+func TestAgentStore_IdleSuspend_LastAttachedAtGuard(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+
+	after := 15 * time.Minute
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	cutoff := now.Add(-after)
+	heartbeatRecency := now.Add(-2 * time.Minute)
+	liveWorkCutoff := now.Add(-store.LiveWorkFreshness)
+
+	makeRow := func(slug string, activitySince time.Time, lastAttachedAt *time.Time) (*store.Agent, store.IdleSuspendCondition) {
+		a := makeAgent(projectID, slug)
+		a.Phase = string(state.PhaseRunning)
+		a.Activity = string(state.ActivityIdle)
+		a.RunID = "run-att-" + slug
+		a.LastSeen = now.Add(-15 * time.Second)
+		require.NoError(t, s.CreateAgent(ctx, a))
+		upd := s.client.Agent.UpdateOneID(uuid.MustParse(a.ID)).
+			SetRunIntent(string(store.RunIntentRunning)).
+			SetRunIntentAt(now.Add(-3 * time.Hour)).
+			SetActivitySince(activitySince)
+		if lastAttachedAt != nil {
+			upd = upd.SetLastAttachedAt(*lastAttachedAt)
+		}
+		_, err := upd.Save(ctx)
+		require.NoError(t, err)
+		got, err := s.GetAgent(ctx, a.ID)
+		require.NoError(t, err)
+		return got, store.IdleSuspendCondition{
+			RunID:            got.RunID,
+			Activity:         got.Activity,
+			ActivitySince:    *got.ActivitySince,
+			IdleSuspendAfter: after,
+			HeartbeatRecency: 2 * time.Minute,
+			ClaimTTL:         30 * time.Second,
+		}
+	}
+
+	assertAttachedRejected := func(t *testing.T, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, store.ErrIdleSuspendPrecondition)
+		var preErr *store.IdleSuspendPreconditionError
+		require.True(t, errors.As(err, &preErr))
+		assert.Equal(t, "attached_since_activity", preErr.Predicate)
+	}
+
+	oldSince := now.Add(-2 * time.Hour)
+	staleAttached := now.Add(-30 * time.Minute)
+	recentAttached := now.Add(-5 * time.Minute)
+
+	staleAgent, staleCond := makeRow("stale-attached", oldSince, &staleAttached)
+	recentAgent, recentCond := makeRow("recent-attached", oldSince, &recentAttached)
+	atCutoffAgent, atCutoffCond := makeRow("at-cutoff-attached", oldSince, &cutoff)
+
+	cands, err := s.ListIdleSuspendCandidates(ctx, cutoff, heartbeatRecency, liveWorkCutoff, time.Time{}, nil, 0, false)
+	require.NoError(t, err)
+	candIDs := map[string]bool{}
+	for _, c := range cands {
+		candIDs[c.ID] = true
+	}
+	assert.True(t, candIDs[staleAgent.ID], "stale last_attached_at past grace must be selected")
+	assert.False(t, candIDs[recentAgent.ID], "recent last_attached_at within grace must be excluded")
+	assert.False(t, candIDs[atCutoffAgent.ID], "last_attached_at at exact cutoff must be excluded")
+
+	_, _, cu, err := s.ClaimIdleSuspend(ctx, staleAgent.ID, staleCond)
+	require.NoError(t, err)
+	assert.False(t, cu.IsZero())
+
+	_, _, _, err = s.ClaimIdleSuspend(ctx, recentAgent.ID, recentCond)
+	assertAttachedRejected(t, err)
+
+	atCutoffEnt, err := s.client.Agent.Get(ctx, uuid.MustParse(atCutoffAgent.ID))
+	require.NoError(t, err)
+	assertAttachedRejected(t, checkIdleSuspendRow(atCutoffEnt, atCutoffCond, now))
+}

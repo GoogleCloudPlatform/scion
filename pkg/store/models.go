@@ -290,10 +290,13 @@ type Agent struct {
 
 	// Idle auto-suspend delivery handshake (see idle_suspend.go).
 	// LastDeliveryAt is the store-clock time an inbound item was last handed
-	// to a running/starting agent; IdleSuspendClaimUntil is the lease expiry
-	// of an in-flight idle auto-suspend. Internal bookkeeping, untagged like
-	// the start_claim_* columns; UpdateAgent and CreateAgent never write them.
+	// to a running/starting agent; LastAttachedAt is the store-clock time an
+	// attached terminal was last reported on a running/idle shell execution
+	// container; IdleSuspendClaimUntil is the lease expiry of an in-flight
+	// idle auto-suspend. Internal bookkeeping, untagged like the
+	// start_claim_* columns; UpdateAgent and CreateAgent never write them.
 	LastDeliveryAt        *time.Time `json:"-"`
+	LastAttachedAt        *time.Time `json:"-"`
 	IdleSuspendClaimUntil *time.Time `json:"-"`
 	// IdleSuspendClaimActive is true when MarkAgentDelivery observed an
 	// unexpired IdleSuspendClaimUntil against the store clock (storeNow) on
