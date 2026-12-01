@@ -27,12 +27,17 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/ghauth"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -56,65 +61,91 @@ import (
 // A name that is also a convention key of a bare ref (GH_*, GITHUB_TOKEN)
 // is not in tokenOnly: the broker uses it for that ref whatever its value.
 func ghCredentialKeysForSkills(refs []api.SkillReference) (keys []string, tokenOnly map[string]bool) {
-	named := make(map[string]bool)
+	keys, tokenProviders := scmCredentialKeysForSkills(refs, false)
+	if len(tokenProviders) == 0 {
+		return keys, nil
+	}
+	tokenOnly = make(map[string]bool, len(tokenProviders))
+	for k := range tokenProviders {
+		tokenOnly[k] = true
+	}
+	return keys, tokenOnly
+}
+
+// scmCredentialKeysForSkills generalizes ghCredentialKeysForSkills across
+// multi-provider SCM skill references (gl://, ado://, bb://, and their HTTPS
+// web URLs) when multiProvider is true. When multiProvider is false, only
+// GitHub refs are considered and the output is byte-identical to
+// ghCredentialKeysForSkills.
+//
+// For each parsed non-GitHub ref:
+//   - a ref with ?token=NAME records NAME under ref.Provider in tokenOnly
+//     (unless NAME is also a convention key of a bare ref);
+//   - any other ref emits scmauth.Keys(ref.Repo) and scmauth.DefaultKey(ref.Provider).
+//
+// tokenOnly maps each ?token=-only secret name to the sorted, deduplicated
+// list of providers whose ?token= refs named it, so delivery enforces
+// provider-scoped token-shape / prefix validation (scmauth.TokenParamAllowed).
+func scmCredentialKeysForSkills(refs []api.SkillReference, multiProvider bool) (keys []string, tokenOnly map[string][]scm.Provider) {
+	named := make(map[string][]scm.Provider)
 	convention := make(map[string]bool)
+	addNamed := func(name string, p scm.Provider) {
+		if !slices.Contains(named[name], p) {
+			named[name] = append(named[name], p)
+		}
+	}
 	for _, ref := range refs {
-		gh, err := agent.ParseGitHubSkillURI(ref.URI)
+		if gh, err := agent.ParseGitHubSkillURI(ref.URI); err == nil {
+			if gh.TokenSecretName != "" {
+				addNamed(gh.TokenSecretName, scm.GitHub)
+				continue
+			}
+			convention[ghauth.RepoKey(gh.Owner, gh.Repo)] = true
+			convention[ghauth.OwnerKey(gh.Owner)] = true
+			convention[ghauth.DefaultKey] = true
+			continue
+		}
+		if !multiProvider {
+			continue
+		}
+		scmRef, err := agent.ParseSCMSkillURI(ref.URI)
 		if err != nil {
 			continue
 		}
-		if gh.TokenSecretName != "" {
-			named[gh.TokenSecretName] = true
+		if scmRef.TokenSecretName != "" {
+			addNamed(scmRef.TokenSecretName, scmRef.Provider)
 			continue
 		}
-		convention[ghauth.RepoKey(gh.Owner, gh.Repo)] = true
-		convention[ghauth.OwnerKey(gh.Owner)] = true
-		convention[ghauth.DefaultKey] = true
+		for _, k := range scmauth.Keys(scmRef.Repo) {
+			convention[k] = true
+		}
+		if def := scmauth.DefaultKey(scmRef.Provider); def != "" {
+			convention[def] = true
+		}
 	}
 	for k := range convention {
 		keys = append(keys, k)
 	}
-	for k := range named {
+	for k, providers := range named {
 		if convention[k] {
 			continue
 		}
 		keys = append(keys, k)
 		if tokenOnly == nil {
-			tokenOnly = make(map[string]bool)
+			tokenOnly = make(map[string][]scm.Provider)
 		}
-		tokenOnly[k] = true
+		slices.Sort(providers)
+		tokenOnly[k] = providers
 	}
 	sort.Strings(keys)
 	return keys, tokenOnly
 }
 
-// githubTokenPrefixes are the documented prefixes of GitHub tokens:
-// personal access tokens (classic ghp_, fine-grained github_pat_), OAuth
-// (gho_), GitHub App user-to-server (ghu_), installation (ghs_) and refresh
-// (ghr_) tokens.
-var githubTokenPrefixes = []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}
-
 // githubTokenShaped reports whether v looks like a GitHub token: a
 // documented prefix followed by one or more ASCII letters, digits or
 // underscores, and nothing else.
 func githubTokenShaped(v string) bool {
-	for _, p := range githubTokenPrefixes {
-		rest, ok := strings.CutPrefix(v, p)
-		if !ok {
-			continue
-		}
-		if rest == "" {
-			return false
-		}
-		for i := 0; i < len(rest); i++ {
-			c := rest[i]
-			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
-				return false
-			}
-		}
-		return true
-	}
-	return false
+	return scmauth.TokenShaped(scm.GitHub, v)
 }
 
 // isProvisionCredentialSecretType reports whether a secret of type t may be
@@ -152,9 +183,9 @@ func (d *HTTPAgentDispatcher) resolveProvisionCredentials(ctx context.Context, a
 		return nil
 	}
 	var keys []string
-	var tokenOnly map[string]bool
+	var tokenOnly map[string][]scm.Provider
 	if d.skillRefLister != nil {
-		keys, tokenOnly = ghCredentialKeysForSkills(d.skillRefLister(ctx, agent))
+		keys, tokenOnly = scmCredentialKeysForSkills(d.skillRefLister(ctx, agent), d.scmMultiProviderEnabled())
 	}
 	if len(keys) == 0 {
 		d.log.Info(callerName+": ProvisionCredentials resolved",
@@ -262,11 +293,25 @@ func (d *HTTPAgentDispatcher) resolveProvisionCredentials(ctx context.Context, a
 		if r.Value == "" {
 			continue
 		}
-		if tokenOnly[m.Name] && !githubTokenShaped(r.Value) {
-			// Secret name only; never the value or any part of it.
-			d.log.Warn(callerName+": ProvisionCredentials ?token= secret is not a GitHub token; not sent",
-				"agent_id", agent.ID, "project_id", agent.ProjectID, "secret", m.Name)
-			continue
+		if providers, isTokenOnly := tokenOnly[m.Name]; isTokenOnly {
+			allowed := false
+			for _, p := range providers {
+				if scmauth.TokenParamAllowed(p, m.Name, r.Value) {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				// Secret name only; never the value or any part of it.
+				if len(providers) == 1 && providers[0] == scm.GitHub {
+					d.log.Warn(callerName+": ProvisionCredentials ?token= secret is not a GitHub token; not sent",
+						"agent_id", agent.ID, "project_id", agent.ProjectID, "secret", m.Name)
+				} else {
+					d.log.Warn(callerName+": ProvisionCredentials ?token= secret does not match provider token shape or prefix; not sent",
+						"agent_id", agent.ID, "project_id", agent.ProjectID, "secret", m.Name)
+				}
+				continue
+			}
 		}
 		creds[m.Name] = r.Value
 	}
@@ -284,4 +329,77 @@ func (d *HTTPAgentDispatcher) resolveProvisionCredentials(ctx context.Context, a
 		return nil
 	}
 	return creds
+}
+
+// scmSkillProvidersForRefs returns the sorted, deduplicated non-GitHub SCM
+// provider names (e.g. "gitlab", "azuredevops", "bitbucket") required by refs.
+func scmSkillProvidersForRefs(refs []api.SkillReference) []string {
+	var providers []string
+	for _, ref := range refs {
+		if _, err := agent.ParseGitHubSkillURI(ref.URI); err == nil {
+			continue
+		}
+		scmRef, err := agent.ParseSCMSkillURI(ref.URI)
+		if err != nil || scmRef.Provider == "" {
+			continue
+		}
+		p := string(scmRef.Provider)
+		if !slices.Contains(providers, p) {
+			providers = append(providers, p)
+		}
+	}
+	slices.Sort(providers)
+	return providers
+}
+
+// scmSkillProviderPrecheck refuses dispatch when scm.multi_provider is active,
+// the agent's merged skill references include a gl://, ado://, or bb:// (or
+// provider web URL) ref, and the target runtime broker does not advertise that
+// provider in Capabilities.SCMSkillProviders (ptone/scion#1421).
+func (d *HTTPAgentDispatcher) scmSkillProviderPrecheck(ctx context.Context, agent *store.Agent) error {
+	if !d.scmMultiProviderEnabled() {
+		return nil
+	}
+	if d.skillRefLister == nil || d.store == nil || agent == nil || agent.RuntimeBrokerID == "" {
+		return nil
+	}
+	required := scmSkillProvidersForRefs(d.skillRefLister(ctx, agent))
+	if len(required) == 0 {
+		return nil
+	}
+	broker, err := d.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("resolve runtime broker %s for SCM skill provider check: %w (%w)", agent.RuntimeBrokerID, err, errStartRequestNotSent)
+	}
+	var supported []string
+	if broker != nil && broker.Capabilities != nil {
+		supported = broker.Capabilities.SCMSkillProviders
+	}
+	var missing []string
+	for _, p := range required {
+		if !slices.Contains(supported, p) {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	d.log.Warn("Dispatch refused: runtime broker lacks required SCMSkillProviders capability",
+		"agent_id", agent.ID,
+		"broker_id", agent.RuntimeBrokerID,
+		"missing_providers", missing,
+		"code", api.LaunchCodeSkillSchemeUnsupportedByBroker)
+	return &RuntimeTargetRefusal{
+		Code:    api.LaunchCodeSkillSchemeUnsupportedByBroker,
+		Status:  http.StatusPreconditionFailed,
+		Message: fmt.Sprintf("the runtime broker does not support the skill provider; upgrade the broker (missing: %s)", strings.Join(missing, ", ")),
+		Details: map[string]interface{}{
+			"brokerId":         agent.RuntimeBrokerID,
+			"capability":       "scmSkillProviders",
+			"missingProviders": missing,
+		},
+	}
 }

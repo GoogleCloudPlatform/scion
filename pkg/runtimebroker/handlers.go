@@ -484,6 +484,8 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			HubGHCredentialRef: true,
 			// Project SSH key delivery over dispatch without host SSH fallback (ptone/scion#1421).
 			GitSSHKey: true,
+			// Broker-direct multi-provider SCM skill resolution (ptone/scion#1421).
+			SCMSkillProviders: SCMSkillProviders(),
 		},
 		Profiles:         s.buildInfoProfiles(runtimeType),
 		WorkspaceStorage: s.workspaceStorageDescriptor(),

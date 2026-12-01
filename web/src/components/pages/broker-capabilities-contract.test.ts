@@ -60,6 +60,7 @@ const UNDECLARED_ALLOWED: readonly string[] = [
   'reprovisionEmptyPerAgent',
   'reprovisionResetHomeRuntimes',
   'restartingRuntimes',
+  'scmSkillProviders',
   'startsInFlight',
   'templateTiers',
   'unlimitedCountLimits',

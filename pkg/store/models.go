@@ -1625,6 +1625,12 @@ type BrokerCapabilities struct {
 	// on Hub-resolved gh:// skills so it resolves GH_* project PATs locally
 	// when the Hub omits DownloadToken (ptone/scion#9549).
 	HubGHCredentialRef bool `json:"hubGhCredentialRef,omitempty"`
+	// SCMSkillProviders lists the non-GitHub SCM providers whose skill refs
+	// this broker resolves directly via SCMSkillResolver (e.g. "gitlab",
+	// "azuredevops", "bitbucket"; ptone/scion#1421). When scm.multi_provider is
+	// enabled, the hub refuses dispatch of an agent with a matching skill ref
+	// to a broker that does not advertise the provider.
+	SCMSkillProviders []string `json:"scmSkillProviders,omitempty"`
 	// ReprovisionEmptyPerAgent indicates the broker's reprovision reuses an
 	// empty-per-agent agent's private workspace in place (same-broker
 	// `scion reincarnate`, miller79/scion#167). The hub refuses same-broker

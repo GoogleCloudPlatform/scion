@@ -183,6 +183,12 @@ type BrokerCapabilities struct {
 	// and clones SSH project remotes using the project key without host SSH
 	// fallback (ptone/scion#1421).
 	GitSSHKey bool `json:"gitSshKey,omitempty"`
+	// SCMSkillProviders lists the non-GitHub SCM providers whose skill refs
+	// this broker resolves directly via SCMSkillResolver (e.g. "gitlab",
+	// "azuredevops", "bitbucket"; ptone/scion#1421). The hub refuses to
+	// dispatch an agent with a matching skill ref to a broker that does not
+	// advertise the provider.
+	SCMSkillProviders []string `json:"scmSkillProviders,omitempty"`
 }
 
 // ProjectInfo is a summary of a project registered on this broker.

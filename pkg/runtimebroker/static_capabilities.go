@@ -18,6 +18,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 )
 
 // StaticCapabilities are the capabilities this broker binary reports for a
@@ -94,6 +95,9 @@ func StaticCapabilities(rt scionrt.Runtime, nodeImageRegistry string) *hubclient
 		// This broker accepts ProvisionGitSSH over dispatch for SSH project
 		// remotes without host SSH fallback (ptone/scion#1421).
 		GitSSHKey: true,
+		// This broker resolves non-GitHub SCM skill refs directly via
+		// SCMSkillResolver for the listed providers (ptone/scion#1421).
+		SCMSkillProviders: SCMSkillProviders(),
 	}
 }
 
@@ -189,6 +193,9 @@ func StaticCapabilityNames(rt scionrt.Runtime) []string {
 	add(c.GitHubTokenInstallationOnly, "githubTokenInstallationOnly")
 	add(c.HubGHCredentialRef, "hubGhCredentialRef")
 	add(c.GitSSHKey, "gitSshKey")
+	for _, p := range c.SCMSkillProviders {
+		names = append(names, SCMSkillProviderCapabilityPrefix+p)
+	}
 	return names
 }
 
@@ -215,4 +222,14 @@ const RestartingRuntimeCapabilityPrefix = "restartingRuntime:"
 // Kubernetes agents are never restarted (no restart policy, or Never).
 func RestartingRuntimes() []string {
 	return []string{"cloudrun", "cloudrun-instances"}
+}
+
+// SCMSkillProviderCapabilityPrefix starts the registration capability name of
+// each provider in SCMSkillProviders ("scmSkillProvider:gitlab").
+const SCMSkillProviderCapabilityPrefix = "scmSkillProvider:"
+
+// SCMSkillProviders returns the non-GitHub SCM providers whose skill refs this
+// broker resolves directly via SCMSkillResolver (ptone/scion#1421).
+func SCMSkillProviders() []string {
+	return []string{string(scm.GitLab), string(scm.AzureDevOps), string(scm.Bitbucket)}
 }
