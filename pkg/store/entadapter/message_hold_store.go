@@ -378,7 +378,8 @@ func (s *BrokerDispatchStore) UnbindMessageDeliveryWithProof(ctx context.Context
 }
 
 // PrepareOrHoldMessage implements store.MessageHoldStore.
-func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int) (store.PrepareOrHoldResult, error) {
+func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueHoldKind ...string) (store.PrepareOrHoldResult, error) {
+	readyOnly := len(queueHoldKind) > 0 && queueHoldKind[0] == store.MessageHoldKindReady
 	agentUID, err := parseUUID(agentID)
 	if err != nil {
 		return store.PrepareOrHoldResult{}, err
@@ -440,37 +441,42 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 					if rErr != nil {
 						return mapError(rErr)
 					}
-					upd := c.Message.Update().
-						Where(
-							message.IDEQ(msgUID),
-							message.RecipientIDEQ(agentID),
-							message.DispatchStateIn(store.MessageDispatchPending, store.MessageDispatchDispatched),
-							message.DeliveryIDIsNil(),
-						).
-						SetDispatchState(store.MessageDispatchAwaitingSession).
-						SetHoldUntil(holdUntil).
-						ClearDispatchedAt()
-					if hasReadyHold {
-						upd = upd.SetHoldKind(store.MessageHoldKindReady)
-					}
-					upd = setOrClearHoldLaunchID(upd, launchID)
-					n, err := upd.Save(ctx)
-					if err != nil {
-						return mapError(err)
-					}
-					if n == 1 {
-						if err := c.AgentDeliveryHold.UpdateOneID(agentID).
-							SetHeldCount(heldCount + 1).
-							Exec(ctx); err != nil {
+					shouldQueue := !readyOnly || hasReadyHold || (heldCount == 0 && markerLeaseActive(marker, now))
+					if shouldQueue {
+						targetHoldKind := store.MessageHoldKindSession
+						if readyOnly || hasReadyHold {
+							targetHoldKind = store.MessageHoldKindReady
+						}
+						upd := c.Message.Update().
+							Where(
+								message.IDEQ(msgUID),
+								message.RecipientIDEQ(agentID),
+								message.DispatchStateIn(store.MessageDispatchPending, store.MessageDispatchDispatched),
+								message.DeliveryIDIsNil(),
+							).
+							SetDispatchState(store.MessageDispatchAwaitingSession).
+							SetHoldUntil(holdUntil).
+							ClearDispatchedAt()
+						if targetHoldKind != store.MessageHoldKindSession {
+							upd = upd.SetHoldKind(targetHoldKind)
+						}
+						upd = setOrClearHoldLaunchID(upd, launchID)
+						n, err := upd.Save(ctx)
+						if err != nil {
 							return mapError(err)
 						}
-						hu := holdUntil.UTC()
-						out.Held = true
-						out.HoldUntil = &hu
-						if hasReadyHold {
-							out.HoldKind = store.MessageHoldKindReady
+						if n == 1 {
+							if err := c.AgentDeliveryHold.UpdateOneID(agentID).
+								SetHeldCount(heldCount + 1).
+								Exec(ctx); err != nil {
+								return mapError(err)
+							}
+							hu := holdUntil.UTC()
+							out.Held = true
+							out.HoldUntil = &hu
+							out.HoldKind = targetHoldKind
+							return nil
 						}
-						return nil
 					}
 				}
 			}

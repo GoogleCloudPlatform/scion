@@ -613,7 +613,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 				// routine and the sender cannot know about them: wait for
 				// a start already in progress and deliver to it, instead
 				// of keeping the message deferred (wakeOrAwaitStart).
-				stillInit, dmErr, awaitErr := s.wakeOrAwaitStartWithStatus(ctx, input.TargetAgent)
+				stillInit, dmErr, awaitErr := s.wakeOrAwaitStart(ctx, input.TargetAgent)
 				if dmErr != nil {
 					return nil, dmErr
 				}
@@ -938,7 +938,19 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 					wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
 					defer wcancel()
 					if err := s.syncWakeForDM(wctx, target, input.Wake, input.SenderIdentity); err != nil {
-						return nil, nil, err
+						if errors.Is(err, errWakeStillInitializing) && msgID != "" {
+							holdCtx, holdCancel := dispatchContext(ctx, agentDMDispatchTimeout)
+							heldAfterWake, holdErr := s.holdMessageAwaitingReady(holdCtx, target, msgID, storeMsg)
+							holdCancel()
+							if holdErr != nil {
+								return nil, nil, holdErr
+							}
+							if heldAfterWake {
+								return nil, nil, errHeldAfterAutoWake
+							}
+						} else {
+							return nil, nil, err
+						}
 					}
 					freshCtx, freshCancel := dispatchContext(ctx, agentDMDispatchTimeout)
 					freshCtx = withDispatchMessageID(freshCtx, msgID)
@@ -1141,7 +1153,7 @@ func (s *Server) publishAgentDMObserver(ctx context.Context, input *AgentDMInput
 func (s *Server) agentDMAutoWakeItem(input *AgentDMInput, storeMsg *store.Message, structuredMsg, dispatchMsg *messages.StructuredMessage) autoWakeItem {
 	msgID := storeMsg.ID
 	return autoWakeItem{
-		deliver: func(ctx context.Context, woken *store.Agent) {
+		deliver: func(ctx context.Context, woken *store.Agent, stillInitializing bool) {
 			// Re-check that the persisted row is still in dispatch_state='pending'
 			// before dispatching (ptone/scion#7405): if a long serial auto-wake
 			// queue kept this item in flight past stuckMessageExpireTTL (or the
@@ -1177,17 +1189,22 @@ func (s *Server) agentDMAutoWakeItem(input *AgentDMInput, storeMsg *store.Messag
 			defer cancel()
 			var err error
 			var held bool
-			if isManagedAgentRuntime(woken.Runtime) {
-				err = s.managedAgentMessage(dctx, woken, input.Msg, input.Urgent || input.Interrupt)
-			} else if dispatcher := s.GetDispatcher(); dispatcher != nil && woken.RuntimeBrokerID != "" {
-				held, err = s.holdOrDispatch(dctx, woken, msgID, nil, func() error {
-					return dispatchWithBrokerRetry(withDispatchMessageID(dctx, msgID), s.deliveryMarker(), nil, dispatcher, woken, dispatchMsg.Msg, input.Urgent || input.Interrupt, dispatchMsg)
-				})
-			} else {
-				// No pre-check ran this late (the sync path's
-				// checkDispatchAvailability did, before the wake): nothing
-				// can be dispatched, so it is a definite failure.
-				err = errors.New("dispatch not available")
+			if stillInitializing && msgID != "" && !isManagedAgentRuntime(woken.Runtime) {
+				held, err = s.holdMessageAwaitingReady(dctx, woken, msgID, nil)
+			}
+			if !held && err == nil {
+				if isManagedAgentRuntime(woken.Runtime) {
+					err = s.managedAgentMessage(dctx, woken, input.Msg, input.Urgent || input.Interrupt)
+				} else if dispatcher := s.GetDispatcher(); dispatcher != nil && woken.RuntimeBrokerID != "" {
+					held, err = s.holdOrDispatch(dctx, woken, msgID, nil, func() error {
+						return dispatchWithBrokerRetry(withDispatchMessageID(dctx, msgID), s.deliveryMarker(), nil, dispatcher, woken, dispatchMsg.Msg, input.Urgent || input.Interrupt, dispatchMsg)
+					})
+				} else {
+					// No pre-check ran this late (the sync path's
+					// checkDispatchAvailability did, before the wake): nothing
+					// can be dispatched, so it is a definite failure.
+					err = errors.New("dispatch not available")
+				}
 			}
 			// The settle writes run on a short detached context, so a wake
 			// cut short at shutdown still records its outcome.

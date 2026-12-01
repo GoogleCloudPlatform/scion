@@ -3971,12 +3971,11 @@ type Message struct {
 	DispatchedAt          *time.Time `json:"dispatchedAt,omitempty"`
 	DispatchFailureReason *string    `json:"dispatchFailureReason,omitempty"`
 
-	// Hold-until-session re-drive fields (ptone/scion#7881). Internal store
-	// fields only — never serialized to API, history, or SSE responses, except
-	// HoldKind which is serialized with omitempty (ptone/scion#10319).
+	// Hold-until-session re-drive fields (ptone/scion#7881, #10319). Internal
+	// store fields only — never serialized to API, history, or SSE responses.
 	HoldUntil        *time.Time `json:"-"`
 	HoldLaunchID     string     `json:"-"`
-	HoldKind         string     `json:"holdKind,omitempty"`
+	HoldKind         string     `json:"-"`
 	NotReached       string     `json:"-"`
 	NotReachedAt     *time.Time `json:"-"`
 	ScheduledEventID string     `json:"-"`

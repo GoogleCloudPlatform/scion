@@ -1051,7 +1051,7 @@ func TestMessageHoldStore_HoldTimestampsNormalizedToUTC(t *testing.T) {
 //   - HoldMessageAwaitingSession with HoldKind="ready" holds both pending and
 //     dispatched rows without requiring a Conduit no_session proof, stamping
 //     hold_launch_id from the agent's RunID when unset.
-//   - WithClaimHoldKinds isolates kind=ready from kind=session rows.
+//   - ClaimHeldMessages hold-kind filtering isolates kind=ready from kind=session rows.
 //   - ExpireHeldMessagesPastDeadline uses "agent did not become ready" for
 //     kind=ready rows and preserves "agent session did not connect" for NULL.
 //   - Two concurrent replicas racing on the redrive lease claim kind=ready rows

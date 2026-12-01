@@ -3015,7 +3015,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		var cancelWakeSend context.CancelFunc
 		ctx, cancelWakeSend = detachDMWakeSend(ctx)
 		defer cancelWakeSend()
-		stillInit, dmErr, awaitErr := s.wakeOrAwaitStartWithStatus(ctx, agent)
+		stillInit, dmErr, awaitErr := s.wakeOrAwaitStart(ctx, agent)
 		if dmErr != nil {
 			WriteAgentDMError(w, dmErr)
 			return
@@ -3900,7 +3900,19 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 					wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
 					defer wcancel()
 					if err := s.syncWakeForDM(wctx, target, req.Wake, GetIdentityFromContext(ctx)); err != nil {
-						return nil, nil, err
+						if errors.Is(err, errWakeStillInitializing) && persistedMsgID != "" {
+							holdCtx, holdCancel := dispatchContext(dispatchCtx, 30*time.Second)
+							heldAfterWake, holdErr := s.holdMessageAwaitingReady(holdCtx, target, persistedMsgID, nil)
+							holdCancel()
+							if holdErr != nil {
+								return nil, nil, holdErr
+							}
+							if heldAfterWake {
+								return nil, nil, errHeldAfterAutoWake
+							}
+						} else {
+							return nil, nil, err
+						}
 					}
 					newCtx, newCancel := dispatchContext(dispatchCtx, 30*time.Second)
 					if err := s.refreshHoldLaunchAfterWake(newCtx, target, persistedMsgID, nil); err != nil {

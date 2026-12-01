@@ -1024,7 +1024,7 @@ func TestAutoWake_RefusedAfterShutdown(t *testing.T) {
 	srv.stopAutoWakes(context.Background())
 	ran := false
 	ok := srv.queueAutoWake(target, autoWakeItem{
-		deliver: func(context.Context, *store.Agent) { ran = true },
+		deliver: func(context.Context, *store.Agent, bool) { ran = true },
 		fail:    func(context.Context, *AgentDMError) { ran = true },
 	})
 	assert.False(t, ok)

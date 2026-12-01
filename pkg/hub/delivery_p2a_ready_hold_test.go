@@ -390,7 +390,7 @@ func TestAwaitStartInProgress_StillInitializingWhileStarting(t *testing.T) {
 	fresh, err := s.GetAgent(ctx, agent.ID)
 	require.NoError(t, err)
 
-	stillInit, dmErr, awaitErr := srv.wakeOrAwaitStartWithStatus(ctx, fresh)
+	stillInit, dmErr, awaitErr := srv.wakeOrAwaitStart(ctx, fresh)
 	require.Nil(t, dmErr)
 	require.NoError(t, awaitErr)
 	assert.True(t, stillInit, "concurrent waiter timing out in starting/initializing must report stillInitializing=true")

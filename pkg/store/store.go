@@ -2552,13 +2552,17 @@ type MessageHoldStore interface {
 	UnbindMessageDeliveryWithProof(ctx context.Context, deliveryID string, messageIDs []string, notReached string) error
 
 	// PrepareOrHoldMessage runs before broker dispatch for conduit-delivered
-	// agents: in one transaction under the target agent's row lock it captures
+	// agents (and for non-conduit sends when an agent delivery hold marker is
+	// present): in one transaction under the target agent's row lock it captures
 	// the agent's current run_id into hold_launch_id on messageID, and if the
 	// agent currently has a hold marker (agent_delivery_holds), is eligible
 	// for holding, and is under maxHeld, transitions the row to
 	// awaiting_session with hold_until = COALESCE(hold_until, marker.hold_until)
-	// and updates held_count.
-	PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int) (PrepareOrHoldResult, error)
+	// and updates held_count. When queueHoldKind specifies MessageHoldKindReady
+	// (non-conduit / exec delivery path), it only queues behind a ready hold or
+	// an active zero-count redrive drain (never behind a session-only marker
+	// that exec redrive cannot claim) and records hold_kind="ready".
+	PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueHoldKind ...string) (PrepareOrHoldResult, error)
 
 	// HoldMessageAwaitingSession atomically evaluates the hold preconditions
 	// for a broker awaiting_session report and, when all hold, consumes and

@@ -123,7 +123,11 @@ func (s *Server) holdOrDispatch(
 		}
 	}
 
-	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg)
+	var queueHoldKind []string
+	if !conduitPath {
+		queueHoldKind = []string{store.MessageHoldKindReady}
+	}
+	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg, queueHoldKind...)
 	if err != nil {
 		return false, err
 	}
@@ -142,9 +146,10 @@ func (s *Server) applyPrepareOrHold(
 	agent *store.Agent,
 	messageID string,
 	storeMsg *store.Message,
+	queueHoldKind ...string,
 ) (bool, error) {
 	finCtx, finCancel := finalizationContext(ctx)
-	res, err := s.store.PrepareOrHoldMessage(finCtx, agent.ID, messageID, s.heldMessagesCap())
+	res, err := s.store.PrepareOrHoldMessage(finCtx, agent.ID, messageID, s.heldMessagesCap(), queueHoldKind...)
 	finCancel()
 	if err != nil {
 		slog.Error("message-hold: prepare or hold message failed",
@@ -240,7 +245,8 @@ func (s *Server) refreshHoldLaunchAfterWake(
 	if s == nil || s.store == nil || agent == nil || messageID == "" {
 		return nil
 	}
-	if !s.conduitDeliverEnabled() || !s.agentUsesConduitDelivery(ctx, agent) {
+	conduitPath := s.conduitDeliverEnabled() && s.agentUsesConduitDelivery(ctx, agent)
+	if !conduitPath {
 		finCtx, finCancel := finalizationContext(ctx)
 		hasHold, hErr := s.store.HasAgentDeliveryHold(finCtx, agent.ID)
 		finCancel()
@@ -253,7 +259,11 @@ func (s *Server) refreshHoldLaunchAfterWake(
 			return nil
 		}
 	}
-	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg)
+	var queueHoldKind []string
+	if !conduitPath {
+		queueHoldKind = []string{store.MessageHoldKindReady}
+	}
+	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg, queueHoldKind...)
 	if err != nil {
 		return err
 	}
