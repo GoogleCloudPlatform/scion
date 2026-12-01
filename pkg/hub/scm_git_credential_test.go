@@ -616,7 +616,7 @@ func TestDeliverSCMGitToken_DeliveryMatrix(t *testing.T) {
 		err = bb.d.DispatchAgentRestart(ctx, bb.agent)
 		assertRefusal(t, err)
 
-		_, _, err = bb.d.DispatchFinalizeEnv(ctx, bb.agent, map[string]string{"FOO": "bar"})
+		_, err = bb.d.DispatchFinalizeEnv(ctx, bb.agent, map[string]string{"FOO": "bar"})
 		assertRefusal(t, err)
 	})
 
@@ -912,7 +912,7 @@ func TestDeliverSCMGitToken_FinalizeEnvAndConfigEnvIsolation(t *testing.T) {
 				projectSecrets: tc.projectSecrets,
 				userSecrets:    tc.userSecrets,
 			})
-			_, _, err := f.d.DispatchFinalizeEnv(ctx, f.agent, map[string]string{
+			_, err := f.d.DispatchFinalizeEnv(ctx, f.agent, map[string]string{
 				"GITHUB_TOKEN": "ghp_users_github_pat",
 			})
 			require.NoError(t, err)
