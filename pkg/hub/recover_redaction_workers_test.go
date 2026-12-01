@@ -420,7 +420,7 @@ func TestRecoverRedaction_PostgresEventPublisherOnListen(t *testing.T) {
 			p.runOnListen()
 			require.Eventually(t, func() bool {
 				return findWorkerRecoverLogRecord(logs.Records(t), "Listen callback panicked") != nil
-			}, 5*time.Second, time.Millisecond, "expected Listen callback panicked log record")
+			}, 5*time.Second, 10*time.Millisecond, "expected Listen callback panicked log record")
 
 			assertWorkerPanicRedacted(t, logs, secret,
 				"Listen callback panicked", tc.wantPanicType)
@@ -442,7 +442,7 @@ func TestRecoverRedaction_PostgresEventPublisherOnReconnect(t *testing.T) {
 			p.runOnReconnect()
 			require.Eventually(t, func() bool {
 				return findWorkerRecoverLogRecord(logs.Records(t), "Reconnect callback panicked") != nil
-			}, 5*time.Second, time.Millisecond, "expected Reconnect callback panicked log record")
+			}, 5*time.Second, 10*time.Millisecond, "expected Reconnect callback panicked log record")
 
 			assertWorkerPanicRedacted(t, logs, secret,
 				"Reconnect callback panicked", tc.wantPanicType)
