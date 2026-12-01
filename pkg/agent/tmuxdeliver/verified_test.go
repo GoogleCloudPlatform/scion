@@ -1176,8 +1176,7 @@ func TestDeliverVerified_Repro3_AntigravitySlowMount(t *testing.T) {
 
 		// TUI input box renders at t=+12s (past the 8s delay).
 		tuiMountedAt := sessionStart.Add(12 * time.Second)
-		var runner *fakeVerifiedRunner
-		runner = &fakeVerifiedRunner{
+		runner := &fakeVerifiedRunner{
 			hasSession: true,
 			createdAt:  sessionStart.Unix(),
 			paneFn: func() string {
