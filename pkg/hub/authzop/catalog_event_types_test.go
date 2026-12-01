@@ -40,6 +40,7 @@ var writtenEventTypePattern = regexp.MustCompile(`^[a-z]+(_[a-z]+)+$`)
 var writtenEventTypeRows = []OperationID{
 	"role.binding.create",
 	"role.binding.delete",
+	"role.binding.replace",
 	"group.member.add",
 	"group.member.remove",
 	"project.membership.add",

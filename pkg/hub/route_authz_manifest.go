@@ -257,6 +257,7 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/admin/roles/export":                 "admin", // Admin roles export
 	"/api/v1/admin/roles/import":                 "admin", // Admin roles import
 	"/api/v1/admin/role-bindings":                "admin", // Admin role bindings
+	"/api/v1/admin/role-bindings/replace":        "admin", // Admin role binding atomic replace
 	"/api/v1/admin/role-bindings/":               "admin", // Admin role binding by ID
 	"/api/v1/admin/permissions":                  "admin", // Admin permissions
 	"/api/v1/admin/access-constraints":           "admin", // Admin access constraints

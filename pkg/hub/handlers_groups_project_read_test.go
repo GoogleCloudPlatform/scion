@@ -1060,16 +1060,17 @@ func TestProjectMembersGroupRead_RouteCompleteness(t *testing.T) {
 	// 1. Classify every route in routeMetadataTable that touches groups,
 	// principals, or role-bindings.
 	classifiedMetadataRoutes := map[string]string{
-		"/api/v1/groups":               "group-collection",
-		"/api/v1/groups/":              "group-resource-and-members",
-		"/api/v1/users/me/groups":      "user-self-groups",
-		"/api/v1/principals/":          "principal-resolution",
-		"/api/v1/agents/":              "agent-subroutes-includes-groups",
-		"/api/v1/projects/":            "project-subroutes-includes-members",
-		"/api/v1/admin/role-bindings":  "role-bindings-collection",
-		"/api/v1/admin/role-bindings/": "role-bindings-by-id",
-		"/api/v1/thread-groups":        "non-group:chat-thread-groups",
-		"/api/v1/thread-groups/":       "non-group:chat-thread-groups",
+		"/api/v1/groups":                      "group-collection",
+		"/api/v1/groups/":                     "group-resource-and-members",
+		"/api/v1/users/me/groups":             "user-self-groups",
+		"/api/v1/principals/":                 "principal-resolution",
+		"/api/v1/agents/":                     "agent-subroutes-includes-groups",
+		"/api/v1/projects/":                   "project-subroutes-includes-members",
+		"/api/v1/admin/role-bindings":         "role-bindings-collection",
+		"/api/v1/admin/role-bindings/replace": "role-bindings-replace",
+		"/api/v1/admin/role-bindings/":        "role-bindings-by-id",
+		"/api/v1/thread-groups":               "non-group:chat-thread-groups",
+		"/api/v1/thread-groups/":              "non-group:chat-thread-groups",
 	}
 
 	var unclassifiedMetadata []string
@@ -1112,6 +1113,7 @@ func TestProjectMembersGroupRead_RouteCompleteness(t *testing.T) {
 		"GET /api/v1/admin/role-bindings":                                      "admin-only:role-binding-read",
 		"GET /api/v1/admin/role-bindings/user/{userId}":                        "admin-only:role-binding-read",
 		"POST /api/v1/admin/role-bindings":                                     "role-binding-create",
+		"POST /api/v1/admin/role-bindings/replace":                             "role-binding-replace",
 		"DELETE /api/v1/admin/role-bindings/{id}":                              "role-binding-delete",
 		"GET /api/v1/chat/spaces/{id}/members":                                 "non-group:chat-space-members",
 	}

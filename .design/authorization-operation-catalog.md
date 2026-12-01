@@ -58,6 +58,7 @@
 - [project.membership.principal.remove](#projectmembershipprincipalremove) — Remove every project role a principal holds
 - [project.membership.rolebinding.create](#projectmembershiprolebindingcreate) — Create a project-scoped binding of a built-in project role through the role-binding API
 - [project.membership.rolebinding.delete](#projectmembershiprolebindingdelete) — Delete a project-scoped role binding through the role-binding API
+- [project.membership.rolebinding.replace](#projectmembershiprolebindingreplace) — Atomically replace a project-scoped binding of a built-in project role with another built-in project role through the role-binding API
 - [project.visitors.list](#projectvisitorslist) — List a project's visitor grants (federated accounts holding the project-visitor role)
 - [project.visitors.add](#projectvisitorsadd) — Grant a user of a trusted issuer visitor access to a project by email; creates the federated account in status pending when none exists
 - [project.visitors.update](#projectvisitorsupdate) — Replace the window (not before, expires at) of a project visitor grant
@@ -284,6 +285,7 @@
 - [role.definition.delete](#roledefinitiondelete) — Delete a custom role definition. A token needs role:delete and role:read on a hub boundary and the holder's live role.delete authority; system roles and roles that are still bound are kept
 - [role.binding.create](#rolebindingcreate) — Create a role binding (grant authority to a principal) for a custom project role or at system scope. A token needs role_binding:create on a hub boundary and the holder's live role_binding.create authority. A system-scoped binding is refused to every token. For a custom project role the holder must also have current project.manage access to the binding's project and hold every permission of the role in that project within the token's selectors
 - [role.binding.delete](#rolebindingdelete) — Delete a system-scoped role binding (revoke authority from a principal). A token needs role_binding:delete on a hub boundary and the holder's live role_binding.delete authority; the constraint-admin lockout guard applies. Deleting a super-admin binding is refused to every token (session only)
+- [role.binding.replace](#rolebindingreplace) — Atomically replace a system-scoped or custom project-scoped role binding in one transaction. Requires role_binding.delete and role_binding.create at hub scope plus CanDelegate on the new role. System-scoped replacements are refused to every token (session only), super-admin replacements enforce session-only credential, CanDelegate on super-admin, self-lockout, and serialized last-admin checks, and constraint-admin downgrades enforce the admin lockout guard.
 - [group.member.add](#groupmemberadd) — Add a member to a group. A user access token needs group:addMember on a hub boundary, and the group's closure may carry no authority beyond the token's own
 - [group.member.remove](#groupmemberremove) — Remove a member from a group. A user access token needs group:removeMember on a hub boundary. Removing a member from a group that is the subject of an access constraint is session only
 - [group.delete](#groupdelete) — Delete a group. A user access token needs group:delete on a hub boundary. Deleting a group that is the subject of an access constraint is session only
@@ -2628,6 +2630,66 @@
 ### Tests
 
 - `pkg/hub:TestRoleBindingDelete_ProjectBindingUnderProjectGovernance`
+
+---
+
+## project.membership.rolebinding.replace
+
+**Domain:** project.membership
+
+**Description:** Atomically replace a project-scoped binding of a built-in project role with another built-in project role through the role-binding API
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/admin/role-bindings/replace` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `role_binding_record`; boundaries `project`, `hub`; pinned by `TestAdminRoleBindingReplace_ProjectBuiltIn`)
+
+**Base Permission:** `project.manage`
+
+**Resource Resolver:** project-from-binding
+
+**Effects:** `grant-authority`, `revoke-authority`
+
+### Delegation
+
+- **Kind:** `conditional_on_increase`
+- Actor must hold all permissions in the new role when authority increases (CanDelegate)
+
+**Authority Evaluation:** `proposed_post_state`
+
+### Governance
+
+- **Kind:** peer_superior
+- Routed to ProjectMembershipService.UpdateMemberRole: the governance matrix, direct-owner rule, last-owner guard, and D4 delete-before-create ordering apply.
+
+### Invariants
+
+| ID | Kind | Description | Fail-Closed |
+|----|------|-------------|-------------|
+| direct-user-only-owner | security | project-owner role is direct-user-only | Yes |
+| last-owner-guard | security | Cannot demote the last active direct owner | Yes |
+| single-binding-per-principal | business | CT1 D4: one direct binding per principal per project | No |
+
+### Audit
+
+- **Event Type:** `project_member_role_change`
+- **Context Fields:** actor_id, project_id
+- **Before Fields:** target_principal_id, target_role
+- **After Fields:** target_principal_id, target_role
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`, `role_assignment_forbidden`, `target_role_protected`, `last_owner`, `principal_ineligible`, `conflict`
+
+### Tests
+
+- `pkg/hub:TestAdminRoleBindingReplace_ProjectBuiltIn`
 
 ---
 
@@ -10925,6 +10987,59 @@
 - `pkg/hub/authzop:TestCatalogValidation`
 - `pkg/hub:TestRoleBindingDeleteToken_SuperAdminBindingDenied`
 - `pkg/hub:TestRoleBindingDeleteToken_SystemBindingNeedsDeleteSelector`
+
+---
+
+## role.binding.replace
+
+**Domain:** role.binding
+
+**Description:** Atomically replace a system-scoped or custom project-scoped role binding in one transaction. Requires role_binding.delete and role_binding.create at hub scope plus CanDelegate on the new role. System-scoped replacements are refused to every token (session only), super-admin replacements enforce session-only credential, CanDelegate on super-admin, self-lockout, and serialized last-admin checks, and constraint-admin downgrades enforce the admin lockout guard.
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/admin/role-bindings/replace` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `hub_instance`; boundaries `hub`)
+
+**Base Permission:** `role_binding.create`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `grant-authority`, `revoke-authority`
+
+### Delegation
+
+- **Kind:** `non_amplification`
+- Actor must hold all permissions in the replacement role (CanDelegate), and super-admin delegation authority when replacing a super-admin binding
+
+**Authority Evaluation:** `proposed_post_state`
+
+### Governance
+
+- **Kind:** peer_superior
+- Replacing a constraint-admin or super-admin binding enforces admin lockout and last-admin guards
+
+### Audit
+
+- **Event Type:** `role_binding_replace`
+- **Context Fields:** actor_id
+- **Before Fields:** principal_id, role_name, scope
+- **After Fields:** principal_id, role_name, scope
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`, `role_assignment_forbidden`, `conflict`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestAdminRoleBindingReplace_SystemScopeAndInvariants`
 
 ---
 

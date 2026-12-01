@@ -298,11 +298,12 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/pending-secrets":                               "authenticated:user-secret",
 	"/api/v1/pending-secrets/":                              "authenticated:user-secret",
 	// Role management (PR-C1)
-	"/api/v1/admin/roles":          "hub-admin:role",
-	"/api/v1/admin/roles/":         "hub-admin:role",
-	"/api/v1/admin/role-bindings":  "hub-admin:role_binding",
-	"/api/v1/admin/role-bindings/": "authenticated:role_binding",
-	"/api/v1/admin/permissions":    "hub-admin:role",
+	"/api/v1/admin/roles":                 "hub-admin:role",
+	"/api/v1/admin/roles/":                "hub-admin:role",
+	"/api/v1/admin/role-bindings":         "hub-admin:role_binding",
+	"/api/v1/admin/role-bindings/replace": "authenticated:role_binding",
+	"/api/v1/admin/role-bindings/":        "authenticated:role_binding",
+	"/api/v1/admin/permissions":           "hub-admin:role",
 
 	// Access Constraints (AC1)
 	"/api/v1/admin/access-constraints":                "hub-admin:access_constraint",
@@ -355,6 +356,7 @@ func TestRouteMetadataAgreesWithAuthzManifest(t *testing.T) {
 	// in the handler.
 	adminManifestExemptions := map[string]RouteClassification{
 		"/api/v1/admin/role-bindings":                     RouteAuthenticated,
+		"/api/v1/admin/role-bindings/replace":             RouteAuthenticated,
 		"/api/v1/admin/role-bindings/":                    RouteAuthenticated,
 		"GET /api/v1/admin/access-constraints/{id}/audit": RoutePolicy,
 	}

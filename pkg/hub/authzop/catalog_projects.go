@@ -346,6 +346,41 @@ var projectOperations = []OperationSpec{
 		TestRefs:    []TestRef{{Package: "pkg/hub", Function: "TestRoleBindingDelete_ProjectBindingUnderProjectGovernance"}},
 		Bearer:      membershipTokenBearerOn(BearerTargetRoleBindingRecord, "TestMembershipToken_GovernanceMatrixApplies"),
 	},
+	{
+		ID:          "project.membership.rolebinding.replace",
+		Domain:      "project.membership",
+		Description: "Atomically replace a project-scoped binding of a built-in project role with another built-in project role through the role-binding API",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/role-bindings/replace", Method: "POST", Variant: "scope=project,role=builtin"},
+		},
+		Principals:            []PrincipalKind{PrincipalUser},
+		Credentials:           []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver:      "project-from-binding",
+		BasePermission:        "project.manage",
+		Effects:               []SecurityEffect{EffectGrantAuthority, EffectRevokeAuthority},
+		DelegationKind:        DelegationConditionalIncrease,
+		DelegationDescription: "Actor must hold all permissions in the new role when authority increases (CanDelegate)",
+		Governance: &GovernancePolicy{
+			Kind:        GovernancePeerSuperior,
+			Description: "Routed to ProjectMembershipService.UpdateMemberRole: the governance matrix, direct-owner rule, last-owner guard, and D4 delete-before-create ordering apply.",
+		},
+		AuthorityEval: AuthorityEvalProposedPost,
+		Invariants: []Invariant{
+			{ID: "direct-user-only-owner", Description: "project-owner role is direct-user-only", Kind: InvariantSecurity, FailClosed: true},
+			{ID: "last-owner-guard", Description: "Cannot demote the last active direct owner", Kind: InvariantSecurity, FailClosed: true},
+			{ID: "single-binding-per-principal", Description: "CT1 D4: one direct binding per principal per project", Kind: InvariantBusiness, FailClosed: false},
+		},
+		AuditObligation: &AuditObligation{
+			EventType:     "project_member_role_change",
+			ContextFields: []string{"actor_id", "project_id"},
+			BeforeFields:  []string{"target_principal_id", "target_role"},
+			AfterFields:   []string{"target_principal_id", "target_role"},
+			Atomic:        true,
+		},
+		DenialCodes: []DenialCode{DenialForbidden, DenialRoleAssignmentForbidden, DenialTargetRoleProtected, DenialLastOwner, DenialPrincipalIneligible, DenialConflict},
+		TestRefs:    []TestRef{{Package: "pkg/hub", Function: "TestAdminRoleBindingReplace_ProjectBuiltIn"}},
+		Bearer:      membershipTokenBearerOn(BearerTargetRoleBindingRecord, "TestAdminRoleBindingReplace_ProjectBuiltIn"),
+	},
 	// =====================================================================
 	// Domain: project.visitors — visitor grants for federated accounts
 	// (ptone/scion#4603). Every entry point answers 404 while the
