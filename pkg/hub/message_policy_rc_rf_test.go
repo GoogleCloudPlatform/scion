@@ -438,9 +438,10 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			proj, _, alice, sender := rcrfSeedMessagingActors(t, cs)
 
 			// Seed both a legacy row and a chain row so both startup transactions perform writes.
+			slugSuffix := strings.ReplaceAll(faultKind, "_", "-")
 			require.NoError(t, cs.CreateMessagePolicy(ctx, &store.MessagePolicy{
 				ProjectID:     proj.ID,
-				Name:          "legacy-row-" + faultKind,
+				Name:          "legacy-row-" + slugSuffix,
 				Enabled:       true,
 				Mode:          store.MessagePolicyModeEnforce,
 				Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
@@ -448,7 +449,7 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 				OnFailed:      store.MessagePolicyOutcomeReject,
 			}))
 			require.NoError(t, cs.CreateMessagePolicy(ctx, rcrfChainPolicy(
-				proj.ID, "chain-row-"+faultKind, store.MessagePolicyModeEnforce,
+				proj.ID, "chain-row-"+slugSuffix, store.MessagePolicyModeEnforce,
 				`message.body.contains("BLOCKME")`, store.MessagePolicyOutcomeReject, nil,
 			)))
 
@@ -786,7 +787,7 @@ func TestRCRF_SupportedDowngradeHarness(t *testing.T) {
 	require.NoError(t, cs.CreateMessagePolicy(ctx, polRecreated))
 
 	const expSQL = `SELECT id, section, value, revision, updated_by, origin, create_time, update_time FROM hub_settings WHERE section = 'experiments'`
-	const chainRowsSQL = `SELECT id, project_id, name, description, enabled, mode, scope, violation_rule, system_one_rule, system_one_refs, on_uncertain, on_failed, on_failed_reasons, reject_reason, reject_remediation, chain, revision, created_by, updated_by, create_time, update_time FROM message_policies WHERE chain IS NOT NULL ORDER BY name`
+	const chainRowsSQL = `SELECT id, project_id, name, description, enabled, mode, scope, violation_rule, system_one_rule, system_one_refs, on_uncertain, on_failed, on_failed_reasons, reject_reason, reject_remediation, chain, revision, created_by, updated_by, created_at, updated_at FROM message_policies WHERE chain IS NOT NULL ORDER BY name`
 	beforeExp := snapshotRCRFRawRows(t, rawDB, expSQL)
 	beforeChainRows := snapshotRCRFRawRows(t, rawDB, chainRowsSQL)
 	require.Len(t, beforeChainRows, 3)
