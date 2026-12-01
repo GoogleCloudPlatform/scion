@@ -1911,14 +1911,21 @@ func TestResolveModelAlias(t *testing.T) {
 		{"medium alias", "medium", aliases, "sonnet"},
 		{"extra-large alias resolves", "extra-large", aliases, "opus-xl"},
 		{"xl shorthand resolves via normalization", "xl", aliases, "opus-xl"},
+		{"uppercase XL resolves case-insensitively", "XL", aliases, "opus-xl"},
+		{"uppercase LARGE resolves case-insensitively", "LARGE", aliases, "opus"},
+		{"mixed-case Medium resolves case-insensitively", "Medium", aliases, "sonnet"},
 		{"single-letter S resolves", "S", aliases, "haiku"},
 		{"single-letter M resolves", "M", aliases, "sonnet"},
 		{"single-letter L resolves", "L", aliases, "opus"},
 		{"concrete model passes through", "gemini-pro", aliases, "gemini-pro"},
+		{"mixed-case concrete model preserves case", "Gemini 4 Argon (Medium)", aliases, "Gemini 4 Argon (Medium)"},
+		{"uppercase concrete model preserves case", "OpenAI/GPT-4o", aliases, "OpenAI/GPT-4o"},
 		{"empty model passes through", "", aliases, ""},
 		{"nil aliases passes through", "large", nil, "large"},
 		{"unmapped alias passes through", "large", map[string]string{"small": "haiku"}, "large"},
+		{"unmapped shorthand alias normalizes", "XL", map[string]string{"small": "haiku"}, "extra-large"},
 		{"concrete model name with alias-like substring", "small-model", aliases, "small-model"},
+		{"mixed-case concrete model with alias-like substring preserves case", "Small-Model-V2", aliases, "Small-Model-V2"},
 	}
 
 	for _, tt := range tests {

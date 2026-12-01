@@ -1007,20 +1007,22 @@ func ModelSizeAlias(model string) string {
 }
 
 // ResolveModelAlias resolves a model size alias to a concrete model name
-// using the given alias map. If the model is not a known alias or the alias
-// map does not contain a mapping, the model string is returned unchanged.
+// using the given alias map. Alias lookup is case-insensitive (and accepts
+// short forms s, m, l, xl). If the model is not a known alias, it is returned
+// unchanged (preserving its exact casing). If the alias map does not contain
+// a mapping for a known alias, the normalized alias name is returned.
 func ResolveModelAlias(model string, aliases map[string]string) string {
 	if model == "" || aliases == nil {
 		return model
 	}
-	model = NormalizeModelAlias(model)
-	if !KnownModelAliases[model] {
-		return model // concrete model name, pass through
+	normalized := NormalizeModelAlias(model)
+	if !KnownModelAliases[normalized] {
+		return model // concrete model name, pass through unchanged
 	}
-	if concrete, ok := aliases[model]; ok {
+	if concrete, ok := aliases[normalized]; ok {
 		return concrete
 	}
-	return model // alias not mapped, pass through
+	return normalized // alias not mapped, pass through normalized
 }
 
 func MergeScionConfig(base, override *api.ScionConfig) *api.ScionConfig {
