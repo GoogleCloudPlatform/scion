@@ -74,6 +74,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/limitdefinition"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/maintenanceoperationrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/mcpauthattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/membershiplosscheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/message"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/messageaddressee"
@@ -573,6 +574,12 @@ var EntityTables = []EntityTable{
 		Table:   limitdefinition.Table,
 		PK:      limitdefinition.FieldID,
 		Columns: limitdefinition.Columns,
+	},
+	{
+		Client:  "MCPAuthAttempt",
+		Table:   mcpauthattempt.Table,
+		PK:      mcpauthattempt.FieldID,
+		Columns: mcpauthattempt.Columns,
 	},
 	{
 		Client:  "MaintenanceOperation",
