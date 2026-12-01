@@ -889,23 +889,129 @@ func TestHandleBrokerMessageFailures_Deliveries(t *testing.T) {
 		})
 		assert.True(t, ok)
 		assert.True(t, pub.called, "expected live SSE event to be published for partial/unconfirmed delivery")
+		assert.Equal(t, 1, pub.count, "expected exactly one live SSE publish")
 		assert.NoError(t, pub.ctxErr)
 		require.NotNil(t, pub.msg)
 		assert.Equal(t, msgID, pub.msg.ID)
 		assert.Equal(t, store.MessageDispatchPartial, pub.msg.DispatchState)
 		assert.Equal(t, store.DeliveryStatusUnconfirmed, pub.msg.DeliveryStatus)
+
+		// A duplicate unconfirmed report after the row is already partial must not republish.
+		okDup := srv.applyBrokerMessageDeliveryOutcome(ctx, target.RuntimeBrokerID, messageDeliveryConfirmation{
+			MessageID: msgID,
+			AgentID:   target.ID,
+			ProjectID: target.ProjectID,
+			Outcome:   "unconfirmed",
+			Stage:     "confirm",
+			Attempts:  2,
+		})
+		assert.False(t, okDup)
+		assert.Equal(t, 1, pub.count, "duplicate unconfirmed report must not publish a second SSE event")
+	})
+
+	t.Run("unconfirmed_cas_loss_publishes_no_sse", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			raceFn    func(ctx context.Context, s store.Store, id string) error
+			wantState string
+		}{
+			{
+				name: "already_failed_before_cas",
+				raceFn: func(ctx context.Context, s store.Store, id string) error {
+					_, err := s.FailUndeliveredMessage(ctx, id, "concurrent failure")
+					return err
+				},
+				wantState: store.MessageDispatchFailed,
+			},
+			{
+				name: "already_delivered_before_cas",
+				raceFn: func(ctx context.Context, s store.Store, id string) error {
+					_, err := s.MarkMessageDelivered(ctx, id, "")
+					return err
+				},
+				wantState: store.MessageDispatchDelivered,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var wrapped *casLossDeliveryStore
+				srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *casLossDeliveryStore {
+					wrapped = &casLossDeliveryStore{
+						Store: inner,
+						fault: f,
+						onBefore: func(ctx context.Context, msgID string) error {
+							return tc.raceFn(ctx, inner, msgID)
+						},
+					}
+					return wrapped
+				})
+				ctx := context.Background()
+
+				projectID := setupBrokerTestProject(t, s)
+				target := setupBrokerTestAgent(t, s, projectID, "partial-cas-target", "running")
+
+				pub := NewChannelEventPublisher()
+				defer pub.Close()
+				srv.SetEventPublisher(pub)
+				ch, unsub := pub.Subscribe("agent." + target.ID + ".message")
+				defer unsub()
+
+				msgID := api.NewUUID()
+				require.NoError(t, s.CreateMessage(ctx, &store.Message{
+					ID:            msgID,
+					ProjectID:     projectID,
+					Sender:        "user:alice@example.com",
+					SenderID:      tid("user-alice-partial-cas"),
+					Recipient:     "agent:" + target.Slug,
+					RecipientID:   target.ID,
+					Msg:           "hello partial cas",
+					Type:          messages.TypeInstruction,
+					AgentID:       target.ID,
+					CreatedAt:     time.Now(),
+					DispatchState: store.MessageDispatchDispatched,
+				}))
+
+				fault.Arm()
+				rr, resp := postMessageReport(t, srv, target.RuntimeBrokerID, target.RuntimeBrokerID, messageDeliveryFailuresRequest{
+					Deliveries: []messageDeliveryConfirmation{{
+						MessageID: msgID,
+						AgentID:   target.ID,
+						ProjectID: target.ProjectID,
+						Outcome:   "unconfirmed",
+						Stage:     "confirm",
+						Attempts:  2,
+					}},
+				})
+				require.Equal(t, http.StatusOK, rr.Code)
+				assert.Equal(t, int32(1), wrapped.calls.Load(),
+					"must reach MarkMessageUnconfirmed CAS")
+				assert.Equal(t, 0, resp.Delivered)
+				assert.Equal(t, 1, resp.Ignored)
+
+				row, err := s.GetMessage(ctx, msgID)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantState, row.DispatchState)
+
+				select {
+				case evt := <-ch:
+					t.Fatalf("unexpected live SSE event published on partial CAS loss: %s", string(evt.Data))
+				default:
+				}
+			})
+		}
 	})
 }
 
 type ctxCheckEventPublisher struct {
 	noopEventPublisher
 	called bool
+	count  int
 	ctxErr error
 	msg    *store.Message
 }
 
 func (p *ctxCheckEventPublisher) PublishUserMessage(ctx context.Context, msg *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, _ ...ChatEventOption) {
 	p.called = true
+	p.count++
 	p.ctxErr = ctx.Err()
 	if msg != nil {
 		cp := *msg
@@ -931,4 +1037,17 @@ func (w *casLossDeliveryStore) MarkMessageDelivered(ctx context.Context, id stri
 		}
 	}
 	return w.Store.MarkMessageDelivered(ctx, id, outcome)
+}
+
+func (w *casLossDeliveryStore) MarkMessageUnconfirmed(ctx context.Context, id string, outcome string) (bool, error) {
+	if !w.fault.Active() {
+		return w.Store.MarkMessageUnconfirmed(ctx, id, outcome)
+	}
+	w.calls.Add(1)
+	if w.onBefore != nil {
+		if err := w.onBefore(ctx, id); err != nil {
+			return false, err
+		}
+	}
+	return w.Store.MarkMessageUnconfirmed(ctx, id, outcome)
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -654,7 +655,7 @@ func TestSendMessageViaHub_DefaultNonBlockingAndWait(t *testing.T) {
 		}
 	})
 
-	t.Run("send OK then mid-wait 5xx retries until deadline and preserves message ID, exit 1", func(t *testing.T) {
+	t.Run("send OK then mid-wait 5xx after accepted exits 4 at deadline with send+delivery JSON", func(t *testing.T) {
 		orig := saveMessageTestState()
 		defer orig.restore()
 		_, sleeps := withFakeWaitClock(t)
@@ -670,17 +671,82 @@ func TestSendMessageViaHub_DefaultNonBlockingAndWait(t *testing.T) {
 				})
 				return
 			}
-			n := polls.Add(1)
-			if n == 1 {
-				_ = json.NewEncoder(w).Encode(hubclient.MessageDeliveryStatus{
-					ID:             "msg-sent-503",
-					DeliveryStatus: store.DeliveryStatusAccepted,
-					DispatchState:  store.MessageDispatchDispatched,
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/messages/msg-sent-503/delivery" {
+				n := polls.Add(1)
+				if n == 1 {
+					_ = json.NewEncoder(w).Encode(hubclient.MessageDeliveryStatus{
+						ID:             "msg-sent-503",
+						RecipientKind:  "agent",
+						DeliveryStatus: store.DeliveryStatusAccepted,
+						DispatchState:  store.MessageDispatchDispatched,
+					})
+					return
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"code":"unavailable","message":"hub restarting"}}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: srv.URL, ProjectID: "proj-1"}
+
+		origFmt := outputFormat
+		outputFormat = "json"
+		msgWaitEnabled = true
+		msgWaitDuration = 3 * time.Second
+		defer func() {
+			outputFormat = origFmt
+			msgWaitEnabled = false
+			msgWaitDuration = 0
+		}()
+
+		out := captureStdout(t, func() {
+			err = sendMessageViaHub(hubCtx, "my-agent", "hello", false, false)
+		})
+		require.Error(t, err)
+		assert.Equal(t, 4, exitCodeFor(err))
+		assert.True(t, isReportedInJSON(err))
+		assert.Equal(t, int32(2), polls.Load(), "must bound final poll by remaining wait deadline")
+		assert.Equal(t, []time.Duration{1 * time.Second, 2 * time.Second}, *sleeps)
+		var decoded struct {
+			Send      hubclient.MessageResponse        `json:"send"`
+			Delivery  *hubclient.MessageDeliveryStatus `json:"delivery"`
+			WaitError string                           `json:"wait_error"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &decoded))
+		assert.Equal(t, "msg-sent-503", decoded.Send.MessageID)
+		require.NotNil(t, decoded.Delivery)
+		assert.Equal(t, store.DeliveryStatusAccepted, decoded.Delivery.DeliveryStatus)
+		assert.Empty(t, decoded.WaitError)
+	})
+
+	t.Run("send OK then all-5xx with no prior accepted exits 1 and preserves message ID", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+		_, sleeps := withFakeWaitClock(t)
+
+		var polls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/agents/my-agent/message" {
+				_ = json.NewEncoder(w).Encode(hubclient.MessageResponse{
+					Status:         "accepted",
+					MessageID:      "msg-all-503",
+					ConversationID: "conv-503",
 				})
 				return
 			}
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":{"code":"unavailable","message":"hub restarting"}}`))
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/messages/msg-all-503/delivery" {
+				polls.Add(1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"code":"unavailable","message":"hub restarting"}}`))
+				return
+			}
+			http.NotFound(w, r)
 		}))
 		defer srv.Close()
 
@@ -704,31 +770,109 @@ func TestSendMessageViaHub_DefaultNonBlockingAndWait(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, 1, exitCodeFor(err))
 		assert.True(t, isReportedInJSON(err))
-		assert.GreaterOrEqual(t, polls.Load(), int32(3), "503 must be retried until wait deadline")
+		assert.GreaterOrEqual(t, polls.Load(), int32(3))
 		assert.Equal(t, []time.Duration{1 * time.Second, 2 * time.Second}, *sleeps)
 		var decoded struct {
 			Send      hubclient.MessageResponse `json:"send"`
 			WaitError string                    `json:"wait_error"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(out), &decoded))
-		assert.Equal(t, "msg-sent-503", decoded.Send.MessageID)
+		assert.Equal(t, "msg-all-503", decoded.Send.MessageID)
 		assert.Contains(t, decoded.WaitError, "503")
 	})
 
-	t.Run("messageCmd RunE rejects --wait with group[] before any network call", func(t *testing.T) {
+	t.Run("conv: send with --wait stops immediately on non-agent recipientKind and preserves message ID", func(t *testing.T) {
 		orig := saveMessageTestState()
 		defer orig.restore()
+		_, sleeps := withFakeWaitClock(t)
+		t.Setenv("SCION_AGENT_NAME", "sender-agent")
 
-		origWait := msgWait
+		var polls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/agents/sender-agent/outbound-message" {
+				_ = json.NewEncoder(w).Encode(hubclient.OutboundMessageResult{
+					Status:         "sent",
+					MessageID:      "msg-conv-user",
+					ConversationID: "11111111-1111-1111-1111-111111111111",
+				})
+				return
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/messages/msg-conv-user/delivery" {
+				polls.Add(1)
+				_ = json.NewEncoder(w).Encode(hubclient.MessageDeliveryStatus{
+					ID:             "msg-conv-user",
+					ConversationID: "11111111-1111-1111-1111-111111111111",
+					RecipientKind:  "user",
+					DeliveryStatus: store.DeliveryStatusAccepted,
+					DispatchState:  store.MessageDispatchDispatched,
+				})
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: srv.URL, ProjectID: "proj-1"}
+
+		ref, err := messaging.ParseReference("conv:11111111-1111-1111-1111-111111111111")
+		require.NoError(t, err)
+
+		origFmt := outputFormat
+		outputFormat = "json"
+		msgWaitEnabled = true
+		msgWaitDuration = 120 * time.Second
 		defer func() {
-			msgWait = origWait
-			_ = messageCmd.Flags().Set("wait", "")
-			messageCmd.Flags().Lookup("wait").Changed = false
+			outputFormat = origFmt
+			msgWaitEnabled = false
+			msgWaitDuration = 0
 		}()
 
-		require.NoError(t, messageCmd.Flags().Set("wait", "10s"))
-		err := messageCmd.RunE(messageCmd, []string{"group[agent:a,agent:b]", "hello"})
+		out := captureStdout(t, func() {
+			err = sendMessageViaConversation(hubCtx, ref, "hello human", false, false, nil)
+		})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "--wait cannot be used with group[]")
+		assert.Equal(t, 1, exitCodeFor(err))
+		assert.True(t, isReportedInJSON(err))
+		assert.Equal(t, int32(1), polls.Load(), "must stop on first poll for non-agent recipientKind")
+		assert.Empty(t, *sleeps)
+		var decoded struct {
+			Send      hubclient.OutboundMessageResult `json:"send"`
+			WaitError string                          `json:"wait_error"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &decoded))
+		assert.Equal(t, "msg-conv-user", decoded.Send.MessageID)
+		assert.Contains(t, decoded.WaitError, "tracked only for agent recipients")
+	})
+
+	t.Run("messageCmd RunE rejects --wait with group[] and user recipients before any network call", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			recipient string
+			wantErr   string
+		}{
+			{"group[]", "group[agent:a,agent:b]", "--wait cannot be used with group[]"},
+			{"@email", "@alice@example.com", "--wait cannot be used with user recipients"},
+			{"user:", "user:alice", "--wait cannot be used with user recipients"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				orig := saveMessageTestState()
+				defer orig.restore()
+
+				origWait := msgWait
+				defer func() {
+					msgWait = origWait
+					_ = messageCmd.Flags().Set("wait", "")
+					messageCmd.Flags().Lookup("wait").Changed = false
+				}()
+
+				require.NoError(t, messageCmd.Flags().Set("wait", "10s"))
+				err := messageCmd.RunE(messageCmd, []string{tc.recipient, "hello"})
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+			})
+		}
 	})
 }

@@ -250,7 +250,12 @@ For `--body-file` and stdin, trailing CR/LF characters are trimmed; everything e
 
 A successful send to an agent prints `Message accepted for agent '<name>' (conversation <id>, message <id>).` A group send prints `(conversation <id>, message <id>)` on each accepted recipient's line, and `--format json` includes `conversation_id` and `message_id` on single sends and per-recipient `results` entries. The conversation ID is the conversation the message was recorded in and the one to reply into (`conv:<id>`). "Accepted" means the Hub handed the message to the agent's runtime, which buffered it. It does not mean the agent has read it. A send to an agent that is reincarnating prints a separate notice that the message was saved for catch-up. A send to a soft-deleted agent returns the same `404` as an unknown target.
 
-**Messages to an agent that is still starting.** Until its harness accepts input, an agent's activity is `initializing` (shown as "starting"). When a message is sent to an agent that is still starting or resuming past the wake wait window, the Hub accepts and holds it until the harness reports ready, and the CLI prints `Message accepted; it is held and will be delivered when the agent is ready (conversation <id>, message <id>).` The hold is bounded by [`server.hub.message_ready_hold`](/scion/reference/server-config/#hub-settings-serverhub) (default `5m`, floor `90s`); if the agent does not become ready in time, the message expires to `failed`. An `--interrupt` sent in that window is delivered as an ordinary message. To wait for readiness before you send, start the agent with [`scion start --wait-ready`](/scion/reference/cli/#scion-start-or-run).
+**Messages to an agent that is still starting.** Until its harness accepts input, an agent's activity is `initializing` (shown as "starting"). What happens depends on whether the send woke the agent or targeted an agent that is already running:
+
+- **Agent resuming or being woken past the wake wait window** (for example a `--wake` send or automatic wake of an idle-suspended agent): the Hub holds the message (`hold_kind=ready`, bounded by [`server.hub.message_ready_hold`](/scion/reference/server-config/#hub-settings-serverhub), default `5m`, floor `90s`) and redrives it once the harness reports ready; the CLI prints `Message accepted; it is held and will be delivered when the agent is ready (conversation <id>, message <id>).` If the agent does not become ready before the hold expires, the message is marked `failed`.
+- **Agent already running whose harness is still initializing** (for example right after `scion start`): the Hub dispatches the message to the runtime and the CLI prints the ordinary `Message accepted for agent '<name>'` line. For a `verify: hook` harness, the runtime holds the message in the Hub only if the in-container readiness timeout expires, and the Hub redrives it once ready; for a `verify: none` harness, the runtime pastes it once ready or after at most `ready.timeout` (90 seconds by default).
+
+An `--interrupt` sent while initializing is delivered as an ordinary message. To wait for readiness before you send, start the agent with [`scion start --wait-ready`](/scion/reference/cli/#scion-start-or-run).
 
 See [`scion message`](/scion/reference/cli/#scion-message-or-msg) for what each status means.
 
@@ -276,7 +281,9 @@ scion message @tech-lead "Please review the auth module." --wait
 scion message @tech-lead "Wake and run tests." --wake --wait=5m
 ```
 
-Other callers without access to the message or its conversation receive `404` so message IDs are not revealed.
+Other callers without access to the message or its conversation receive `404` so message IDs are not revealed. `--wait` applies to agent recipients only (it is refused for `user:`, `@<email>`, and `group[...]` targets, and stops immediately if a `conv:` or `#thread` message resolves to a non-agent recipient).
+
+When combining `--wait` with `--format json` on `scion message`, stdout always contains a single JSON object `{ "send": <send-response>, "delivery"?: <delivery-projection>, "wait_error"?: <string> }`, so the sent `message_id` and any mention or attachment metadata are preserved even if waiting fails.
 
 **Delivery statuses and verification:**
 

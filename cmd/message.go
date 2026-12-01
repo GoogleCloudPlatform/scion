@@ -424,8 +424,13 @@ Examples:
 		if err != nil {
 			return err
 		}
-		if waitEnabled && len(groupRecipients) > 0 {
-			return newUsageError("--wait cannot be used with group[] recipients")
+		if waitEnabled {
+			if len(groupRecipients) > 0 {
+				return newUsageError("--wait cannot be used with group[] recipients")
+			}
+			if userRecipient != "" || (convRef != nil && convRef.Kind == messaging.RefEmail) {
+				return newUsageError("--wait cannot be used with user recipients")
+			}
 		}
 		msgWaitEnabled = waitEnabled
 		msgWaitDuration = waitDur

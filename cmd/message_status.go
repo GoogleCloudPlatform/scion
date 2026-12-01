@@ -189,11 +189,28 @@ func isTerminalDeliveryPollError(err error) bool {
 	return false
 }
 
+// sleepAndBackoff sleeps for min(interval, remaining) while respecting ctx,
+// then doubles interval capped at messageWaitMaxInterval.
+func sleepAndBackoff(ctx context.Context, interval *time.Duration, remaining time.Duration) error {
+	sleepFor := *interval
+	if sleepFor > remaining {
+		sleepFor = remaining
+	}
+	if err := messageWaitSleep(ctx, sleepFor); err != nil {
+		return err
+	}
+	*interval *= 2
+	if *interval > messageWaitMaxInterval {
+		*interval = messageWaitMaxInterval
+	}
+	return nil
+}
+
 // waitForMessageDelivery polls GET /api/v1/messages/{id}/delivery starting at
 // 1s and backing off exponentially to 5s until deliveryStatus is no longer
 // "accepted" or timeout elapses. Transient poll errors (5xx, 429, network)
-// are retried with the same backoff until the deadline; 401/403/404 stop
-// immediately.
+// are retried with the same backoff until the deadline; 401/403/404 and
+// non-agent recipients stop immediately.
 func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messageID string, timeout time.Duration) (*hubclient.MessageDeliveryStatus, bool, error) {
 	deadline := messageWaitClock().Add(timeout)
 	interval := messageWaitInitialInterval
@@ -201,9 +218,14 @@ func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messag
 
 	for {
 		remaining := deadline.Sub(messageWaitClock())
+		if remaining <= 0 && lastStatus != nil {
+			return lastStatus, true, nil
+		}
 		reqTimeout := 30 * time.Second
 		if remaining > 0 && remaining < reqTimeout {
 			reqTimeout = remaining
+		} else if remaining <= 0 {
+			reqTimeout = time.Second
 		}
 		reqCtx, reqCancel := context.WithTimeout(ctx, reqTimeout)
 		st, err := client.Messages().GetDelivery(reqCtx, messageID)
@@ -217,21 +239,13 @@ func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messag
 			}
 			remaining = deadline.Sub(messageWaitClock())
 			if remaining <= 0 {
-				if errors.Is(err, context.DeadlineExceeded) && lastStatus != nil {
+				if lastStatus != nil {
 					return lastStatus, true, nil
 				}
 				return nil, false, formatMessageStatusError(err)
 			}
-			sleepFor := interval
-			if sleepFor > remaining {
-				sleepFor = remaining
-			}
-			if serr := messageWaitSleep(ctx, sleepFor); serr != nil {
+			if serr := sleepAndBackoff(ctx, &interval, remaining); serr != nil {
 				return nil, false, serr
-			}
-			interval *= 2
-			if interval > messageWaitMaxInterval {
-				interval = messageWaitMaxInterval
 			}
 			continue
 		}
@@ -239,21 +253,16 @@ func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messag
 		if st.DeliveryStatus != store.DeliveryStatusAccepted {
 			return st, false, nil
 		}
+		if st.RecipientKind != "" && st.RecipientKind != "agent" {
+			return nil, false, fmt.Errorf("delivery status is tracked only for agent recipients (recipientKind=%q)", st.RecipientKind)
+		}
 
 		remaining = deadline.Sub(messageWaitClock())
 		if remaining <= 0 {
 			return lastStatus, true, nil
 		}
-		sleepFor := interval
-		if sleepFor > remaining {
-			sleepFor = remaining
-		}
-		if err := messageWaitSleep(ctx, sleepFor); err != nil {
+		if err := sleepAndBackoff(ctx, &interval, remaining); err != nil {
 			return nil, false, err
-		}
-		interval *= 2
-		if interval > messageWaitMaxInterval {
-			interval = messageWaitMaxInterval
 		}
 	}
 }
