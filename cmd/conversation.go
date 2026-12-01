@@ -473,6 +473,7 @@ func runConversationMessages(cmd *cobra.Command, args []string) error {
 	}
 
 	if isJSONOutput() {
+		populateDeliveryStatuses(pageRes.Items)
 		if err := outputJSON(messageListJSONOutput(pageRes)); err != nil {
 			return err
 		}
@@ -1015,6 +1016,7 @@ func runConversationCatchUp(cmd *cobra.Command, args []string) error {
 	}
 
 	if isJSONOutput() {
+		populateDeliveryStatuses(pageRes.Items)
 		if err := outputJSON(messageListJSONOutput(pageRes)); err != nil {
 			return err
 		}
@@ -1056,6 +1058,7 @@ func chronologicalMessages(msgs []store.Message) []store.Message {
 // writeConversationMessagesTable writes conversation messages in table format
 // with TIME, FROM, ATT (attachment count, blank when 0), and MESSAGE columns.
 func writeConversationMessagesTable(w io.Writer, items []store.Message, label func(string) string, showDeferred bool) error {
+	caller := currentConversationCaller()
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "TIME\tFROM\tATT\tMESSAGE")
 	for i := range items {
@@ -1068,6 +1071,9 @@ func writeConversationMessagesTable(w io.Writer, items []store.Message, label fu
 		}
 		body := truncateRunes(msg.Msg, 60, true)
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", timeStr, from, attCount, body)
+		if pendingNote := pendingDeliveryNotice(msg, caller); pendingNote != "" {
+			_, _ = fmt.Fprintf(tw, "\t\t\t%s\n", pendingNote)
+		}
 		if authorizedBy := messageAuthorizedBy(msg, label); authorizedBy != "" {
 			_, _ = fmt.Fprintf(tw, "\t\t\t%s\n", authorizedBy)
 		}
@@ -1086,6 +1092,7 @@ func writeConversationMessagesTable(w io.Writer, items []store.Message, label fu
 // writeConversationMessagesFull prints full untruncated messages in
 // chronological order (ptone/scion#8469).
 func writeConversationMessagesFull(w io.Writer, items []store.Message, label func(string) string) error {
+	caller := currentConversationCaller()
 	for i := range items {
 		if i > 0 {
 			if _, err := fmt.Fprintln(w); err != nil {
@@ -1096,6 +1103,9 @@ func writeConversationMessagesFull(w io.Writer, items []store.Message, label fun
 		header := fmt.Sprintf("[%s] %s", clitime.Format(msg.CreatedAt, clitime.Full), msg.Sender)
 		if msg.ID != "" {
 			header += fmt.Sprintf(" (id: %s)", msg.ID)
+		}
+		if pendingNote := pendingDeliveryNotice(msg, caller); pendingNote != "" {
+			header += " " + pendingNote
 		}
 		if _, err := fmt.Fprintln(w, header); err != nil {
 			return err
@@ -1118,6 +1128,89 @@ func writeConversationMessagesFull(w io.Writer, items []store.Message, label fun
 		}
 	}
 	return nil
+}
+
+// conversationCaller identifies the current agent caller from environment
+// variables so `scion conversation catch-up` and `scion conversation messages`
+// can mark in-flight rows addressed to this caller (ptone/scion#10323, D7-A).
+type conversationCaller struct {
+	agentID   string
+	agentSlug string
+	agentName string
+}
+
+func currentConversationCaller() conversationCaller {
+	return conversationCaller{
+		agentID:   strings.TrimSpace(os.Getenv("SCION_AGENT_ID")),
+		agentSlug: strings.TrimSpace(os.Getenv("SCION_AGENT_SLUG")),
+		agentName: strings.TrimSpace(os.Getenv("SCION_AGENT_NAME")),
+	}
+}
+
+func (c conversationCaller) isEmpty() bool {
+	return c.agentID == "" && c.agentSlug == "" && c.agentName == ""
+}
+
+func (c conversationCaller) matchesRecipient(msg *store.Message) bool {
+	if msg == nil || c.isEmpty() {
+		return false
+	}
+	if c.agentID != "" && msg.RecipientID != "" {
+		return msg.RecipientID == c.agentID
+	}
+	if msg.Recipient != "" {
+		if c.agentSlug != "" && msg.Recipient == "agent:"+c.agentSlug {
+			return true
+		}
+		if c.agentName != "" && msg.Recipient == "agent:"+c.agentName {
+			return true
+		}
+	}
+	return false
+}
+
+// messageDeliveryStatus returns msg.DeliveryStatus when populated, falling back
+// to store.DeriveDeliveryStatus(msg.DispatchState).
+func messageDeliveryStatus(msg *store.Message) string {
+	if msg == nil {
+		return ""
+	}
+	if msg.DeliveryStatus != "" {
+		return msg.DeliveryStatus
+	}
+	return store.DeriveDeliveryStatus(msg.DispatchState)
+}
+
+func populateDeliveryStatuses(items []store.Message) {
+	for i := range items {
+		if items[i].DeliveryStatus == "" {
+			items[i].DeliveryStatus = store.DeriveDeliveryStatus(items[i].DispatchState)
+		}
+	}
+}
+
+// pendingDeliveryNotice returns "(pending delivery to <recipient>)" when msg
+// is addressed to caller and its coarse deliveryStatus is "accepted"
+// (in-flight; ptone/scion#10323, D7-A). Returns "" otherwise.
+func pendingDeliveryNotice(msg *store.Message, caller conversationCaller) string {
+	if !caller.matchesRecipient(msg) {
+		return ""
+	}
+	if messageDeliveryStatus(msg) != store.DeliveryStatusAccepted {
+		return ""
+	}
+	recipient := msg.Recipient
+	if recipient == "" {
+		switch {
+		case caller.agentSlug != "":
+			recipient = "agent:" + caller.agentSlug
+		case caller.agentName != "":
+			recipient = "agent:" + caller.agentName
+		default:
+			recipient = msg.RecipientID
+		}
+	}
+	return fmt.Sprintf("(pending delivery to %s)", recipient)
 }
 
 // conversationListName is the NAME column of conversation list
