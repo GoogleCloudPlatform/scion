@@ -27,41 +27,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
-func TestGitTokenEnvFor_MatchesSCMGitAuth(t *testing.T) {
-	cases := []struct {
-		provider scm.Provider
-		wantEnv  string
-	}{
-		{provider: scm.GitHub, wantEnv: "GITHUB_TOKEN"},
-		{provider: scm.GitLab, wantEnv: "GITLAB_TOKEN"},
-		{provider: scm.AzureDevOps, wantEnv: "AZURE_DEVOPS_EXT_PAT"},
-		{provider: scm.Bitbucket, wantEnv: "BITBUCKET_TOKEN"},
-		{provider: "", wantEnv: ""},
-		{provider: scm.Provider("unknown"), wantEnv: ""},
-	}
-
-	for _, tc := range cases {
-		t.Run(string(tc.provider), func(t *testing.T) {
-			if got := GitTokenEnvFor(tc.provider); got != tc.wantEnv {
-				t.Errorf("GitTokenEnvFor(%q) = %q, want %q", tc.provider, got, tc.wantEnv)
-			}
-			if tc.provider.Valid() {
-				auth := tc.provider.GitAuth()
-				if auth.EnvName != tc.wantEnv {
-					t.Errorf("scm.Provider(%q).GitAuth().EnvName = %q, want %q", tc.provider, auth.EnvName, tc.wantEnv)
-				}
-			}
-		})
-	}
-
-	if GitTokenEnv != GitTokenEnvFor(scm.GitHub) {
-		t.Errorf("GitTokenEnv = %q, want %q", GitTokenEnv, GitTokenEnvFor(scm.GitHub))
-	}
-	if GitTokenCredentialHelper != `!f() { echo "password=${GITHUB_TOKEN}"; echo "username=oauth2"; }; f` {
-		t.Errorf("GitTokenCredentialHelper = %q, unexpected value", GitTokenCredentialHelper)
-	}
-}
-
 // TestCloneTokenAllowed_ADOLikeWithLike verifies that remote binding compares
 // like-with-like (util.NormalizeGitRemote vs util.NormalizeGitRemote) rather
 // than comparing NormalizeGitRemote against scm.Repo.Canonical() across forms.

@@ -3054,38 +3054,12 @@ func runGitClone(ctx context.Context, in ProvisionInput) error {
 // redactedCredential replaces a credential value in clone error output.
 const redactedCredential = "[REDACTED]"
 
-// Compile-time per-provider git token environment variable names.
-const (
-	GitTokenEnvGitHub      = "GITHUB_TOKEN"
-	GitTokenEnvGitLab      = "GITLAB_TOKEN"
-	GitTokenEnvAzureDevOps = "AZURE_DEVOPS_EXT_PAT"
-	GitTokenEnvBitbucket   = "BITBUCKET_TOKEN"
-)
-
-// GitTokenEnv is the environment variable holding a GitHub project's git token,
-// kept as the GitHub constant for compatibility.
-const GitTokenEnv = GitTokenEnvGitHub
+// GitTokenEnv is the environment variable holding a project's git token.
+const GitTokenEnv = "GITHUB_TOKEN"
 
 // GitTokenCredentialHelper is the git credential helper that answers with
 // the token in GITHUB_TOKEN, read from the environment when git runs it.
 const GitTokenCredentialHelper = `!f() { echo "password=${GITHUB_TOKEN}"; echo "username=oauth2"; }; f`
-
-// GitTokenEnvFor returns the compile-time environment variable name carrying
-// the git token for provider p, or "" if p is unknown.
-func GitTokenEnvFor(p scm.Provider) string {
-	switch p {
-	case scm.GitHub:
-		return GitTokenEnvGitHub
-	case scm.GitLab:
-		return GitTokenEnvGitLab
-	case scm.AzureDevOps:
-		return GitTokenEnvAzureDevOps
-	case scm.Bitbucket:
-		return GitTokenEnvBitbucket
-	default:
-		return ""
-	}
-}
 
 // Host-side git clones (runGitClone, util.CloneSharedWorkspace) authenticate
 // through util.ScopedCredentialHelperEnv, a credential helper scoped to the
