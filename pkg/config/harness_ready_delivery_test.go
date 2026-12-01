@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 )
 
 func TestHarnessReadyConfig_Validate(t *testing.T) {
@@ -201,8 +203,17 @@ func TestResolvedDelivery_InvalidFieldFallsBack(t *testing.T) {
 			}
 		})
 	}
-	t.Run("antigravity defaults escape json slash commands to true", func(t *testing.T) {
-		want := DeliverySpec{SubmitKeys: []string{"Enter"}, ExtraSubmits: 2, ExtraSubmitDelay: 300 * time.Millisecond, EscapeJSONSlashCommands: true}
+	t.Run("antigravity defaults escape json slash commands and hook verify", func(t *testing.T) {
+		want := DeliverySpec{
+			SubmitKeys:              []string{"Enter"},
+			ExtraSubmits:            2,
+			ExtraSubmitDelay:        300 * time.Millisecond,
+			EscapeJSONSlashCommands: true,
+			Verify:                  state.DeliveryVerifyHook,
+			VerifyEvents:            []string{state.DeliveryVerifyEventModelStart},
+			VerifyTimeout:           state.DefaultDeliveryVerifyTimeout,
+			Retries:                 state.DefaultDeliveryRetries,
+		}
 		for _, e := range []*HarnessConfigEntry{
 			{Harness: "antigravity"},
 			{Harness: "antigravity", Delivery: &HarnessDeliveryConfig{}},
@@ -215,6 +226,41 @@ func TestResolvedDelivery_InvalidFieldFallsBack(t *testing.T) {
 		e := &HarnessConfigEntry{Harness: "antigravity", Delivery: &HarnessDeliveryConfig{EscapeJSONSlashCommands: boolPtr(false)}}
 		if got := e.ResolvedDelivery(); got.EscapeJSONSlashCommands {
 			t.Fatalf("explicit false override failed: got %+v", got)
+		}
+		// Explicit verify: none disables hook verification.
+		eNone := &HarnessConfigEntry{Harness: "antigravity", Delivery: &HarnessDeliveryConfig{Verify: state.DeliveryVerifyNone}}
+		if got := eNone.ResolvedDelivery(); got.Verify != "" {
+			t.Fatalf("explicit verify=none override failed: got %+v", got)
+		}
+	})
+	t.Run("defaults table resolves claude and antigravity", func(t *testing.T) {
+		claude := (&HarnessConfigEntry{Harness: "claude"}).ResolvedDelivery()
+		if claude.Verify != state.DeliveryVerifyHook || !reflect.DeepEqual(claude.VerifyEvents, []string{state.DeliveryVerifyEventPromptSubmit}) ||
+			claude.EscapeJSONSlashCommands || claude.VerifyTimeout != state.DefaultDeliveryVerifyTimeout || claude.Retries != state.DefaultDeliveryRetries {
+			t.Fatalf("claude ResolvedDelivery() = %+v", claude)
+		}
+		claudeReady := (&HarnessConfigEntry{Harness: "claude"}).ResolvedReady()
+		if claudeReady.PanePattern != "" {
+			t.Fatalf("claude ResolvedReady().PanePattern = %q, want empty", claudeReady.PanePattern)
+		}
+
+		agy := (&HarnessConfigEntry{Harness: "antigravity"}).ResolvedDelivery()
+		if agy.Verify != state.DeliveryVerifyHook || !reflect.DeepEqual(agy.VerifyEvents, []string{state.DeliveryVerifyEventModelStart}) ||
+			!agy.EscapeJSONSlashCommands || agy.VerifyTimeout != state.DefaultDeliveryVerifyTimeout || agy.Retries != state.DefaultDeliveryRetries {
+			t.Fatalf("antigravity ResolvedDelivery() = %+v", agy)
+		}
+		agyReady := (&HarnessConfigEntry{Harness: "antigravity"}).ResolvedReady()
+		if agyReady.PanePattern != AntigravityReadyPanePattern {
+			t.Fatalf("antigravity ResolvedReady().PanePattern = %q, want %q", agyReady.PanePattern, AntigravityReadyPanePattern)
+		}
+		// Custom pane_pattern overrides default; invalid pane_pattern falls back.
+		custom := (&HarnessConfigEntry{Harness: "antigravity", Ready: &HarnessReadyConfig{PanePattern: `^prompt>`}}).ResolvedReady()
+		if custom.PanePattern != `^prompt>` {
+			t.Fatalf("custom PanePattern = %q, want %q", custom.PanePattern, `^prompt>`)
+		}
+		invalid := (&HarnessConfigEntry{Harness: "antigravity", Ready: &HarnessReadyConfig{PanePattern: `[invalid`}}).ResolvedReady()
+		if invalid.PanePattern != AntigravityReadyPanePattern {
+			t.Fatalf("invalid PanePattern fallback = %q, want %q", invalid.PanePattern, AntigravityReadyPanePattern)
 		}
 	})
 }
@@ -371,6 +417,7 @@ func TestLoadHarnessConfigDir_ReadyDeliverySemanticErrorsRejected(t *testing.T) 
 		"settle 61s":         {"harness: codex\nready:\n  settle: 61s\n", "ready.settle must be between"},
 		"timeout 11m":        {"harness: codex\nready:\n  strategy: hook\n  timeout: 11m\n", "ready.timeout must be between"},
 		"delay 6s":           {"harness: codex\ndelivery:\n  extra_submit_delay: 6s\n", "delivery.extra_submit_delay must be between"},
+		"invalid pane regex": {"harness: codex\nready:\n  pane_pattern: \"[unclosed\"\n", "ready.pane_pattern is not a valid regex"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

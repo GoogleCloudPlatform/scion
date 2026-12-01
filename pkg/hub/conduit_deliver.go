@@ -235,9 +235,17 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 	switch {
 	case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomeDelivered:
 		s.finishDelivery(r, req, store.MessageDispatchDelivered, storedOutcome(resp))
+	case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomeUnconfirmed:
+		s.finishDelivery(r, req, store.MessageDispatchPartial, storedOutcome(resp))
 	case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomePartial,
 		status == http.StatusConflict && resp.Outcome == agentcontrol.OutcomeInProgress:
 		s.finishDelivery(r, req, store.MessageDispatchPartial, storedOutcome(agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomePartial, Stage: resp.Stage}))
+	case status == http.StatusUnprocessableEntity && derr == nil && resp.Outcome == agentcontrol.OutcomeNotReady:
+		// Harness did not become ready within the readiness window; nothing
+		// was pasted. Unbind and place the rows in the P2A ready hold so they
+		// redrive once the harness becomes ready (design §3.2, §3.3).
+		s.unbindDelivery(r, req)
+		s.holdDeliveryAwaitingReady(r, agent.ID, agent.ProjectID, brokerID, req.MessageIDs)
 	case status == http.StatusConflict && resp.Outcome == agentcontrol.OutcomeBusy,
 		status == http.StatusBadRequest, status == http.StatusNotFound, status == http.StatusRequestTimeout,
 		status == http.StatusRequestEntityTooLarge, status == http.StatusUnprocessableEntity,
@@ -270,10 +278,47 @@ func deliverTextBytes(req *agentcontrol.DeliverRequest) int {
 }
 
 // storedOutcome renders the delivery_outcome stored on the rows: the
-// outcome and stage only, never text.
+// outcome, stage, verification fields and attempt count only, never text.
 func storedOutcome(resp agentcontrol.DeliverResponse) string {
-	b, _ := json.Marshal(agentcontrol.DeliverResponse{Outcome: resp.Outcome, Stage: resp.Stage})
+	b, _ := json.Marshal(agentcontrol.DeliverResponse{
+		Outcome:  resp.Outcome,
+		Stage:    resp.Stage,
+		Verified: resp.Verified,
+		Verify:   resp.Verify,
+		Attempts: resp.Attempts,
+	})
 	return string(b)
+}
+
+// holdDeliveryAwaitingReady places each unbound message row into the P2A
+// hold_kind=ready hold after a Conduit not_ready response (design §3.2/§3.3).
+func (s *Server) holdDeliveryAwaitingReady(r *http.Request, agentID, projectID, brokerID string, messageIDs []string) {
+	ctx, cancel := finalizationContext(r.Context())
+	defer cancel()
+	anyHeld := false
+	for _, msgID := range messageIDs {
+		held, err := s.store.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+			MessageID:       msgID,
+			AgentID:         agentID,
+			HoldTTL:         s.messageReadyHoldTTL(),
+			MaxHeld:         s.heldMessagesCap(),
+			HoldKind:        store.MessageHoldKindReady,
+			DeliveryOutcome: `{"outcome":"not_ready","stage":"ready"}`,
+		})
+		if err != nil {
+			s.messageLog.Error("message delivery: hold awaiting ready CAS failed",
+				"broker_id", brokerID, "message_id", msgID, "agent_id", agentID, "error", err)
+			continue
+		}
+		if held {
+			anyHeld = true
+			s.messageLog.Info("message held awaiting agent readiness (conduit)",
+				"message_id", msgID, "agent_id", agentID, "project_id", projectID, "broker_id", brokerID)
+		}
+	}
+	if anyHeld {
+		s.maybeScheduleHeldMessageRedriveIfReady(ctx, agentID)
+	}
 }
 
 // unbindDelivery returns the rows to dispatched after the hub's call proved

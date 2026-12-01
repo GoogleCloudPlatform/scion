@@ -551,3 +551,86 @@ func TestProcessHookData_PromptlessSessionStartKeepsInitializingAndWritesMarker(
 	require.True(t, ok)
 	assert.Equal(t, nonce, got)
 }
+
+// TestRecordPromptEvent_ContinuationModelStartAndBusyLifecycle verifies:
+//   - PreInvocation (model-start) with invocationNum == 0 advances seq and sets LastHook=model-start.
+//   - Post-tool continuation PreInvocation (invocationNum >= 1) does NOT advance seq
+//     (so it cannot falsely confirm a queued/dropped paste), while still updating LastHook=model-start.
+//   - model-end / tool-start / tool-end / agent-end update LastHook without advancing seq.
+func TestRecordPromptEvent_ContinuationModelStartAndBusyLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	useReadinessPaths(t, dir)
+	origEvents := promptEventsFilePath
+	eventsPath := filepath.Join(dir, "prompt-events")
+	promptEventsFilePath = eventsPath
+	t.Cleanup(func() { promptEventsFilePath = origEvents })
+
+	nonce, err := writeInitRunFile(state.DefaultReadySpec(state.ReadyStrategyDelay))
+	require.NoError(t, err)
+
+	readPE := func(t *testing.T) state.PromptEvents {
+		t.Helper()
+		b, err := os.ReadFile(eventsPath)
+		require.NoError(t, err)
+		var pe state.PromptEvents
+		require.NoError(t, json.Unmarshal(b, &pe))
+		return pe
+	}
+
+	// Turn 1 start: invocationNum == 0 confirms and marks busy.
+	recordPromptEvent(&hooks.Event{
+		Name: hooks.EventModelStart,
+		Data: hooks.EventData{Raw: map[string]interface{}{"invocationNum": float64(0)}},
+	})
+	pe := readPE(t)
+	assert.Equal(t, nonce, pe.Nonce)
+	assert.Equal(t, int64(1), pe.Seq)
+	assert.Equal(t, int64(1), pe.EventSeq[hooks.EventModelStart])
+	assert.Equal(t, hooks.EventModelStart, pe.LastHook)
+
+	// Tool start and end update LastHook without advancing seq.
+	recordPromptEvent(&hooks.Event{Name: hooks.EventToolStart})
+	pe = readPE(t)
+	assert.Equal(t, int64(1), pe.Seq)
+	assert.Equal(t, hooks.EventToolStart, pe.LastHook)
+
+	recordPromptEvent(&hooks.Event{Name: hooks.EventToolEnd})
+	pe = readPE(t)
+	assert.Equal(t, int64(1), pe.Seq)
+	assert.Equal(t, hooks.EventToolEnd, pe.LastHook)
+
+	// PostInvocation (model-end) clears busy without advancing seq.
+	recordPromptEvent(&hooks.Event{Name: hooks.EventModelEnd})
+	pe = readPE(t)
+	assert.Equal(t, int64(1), pe.Seq)
+	assert.Equal(t, hooks.EventModelEnd, pe.LastHook)
+
+	// Continuation PreInvocation (invocationNum == 1 and == 2) MUST NOT advance seq,
+	// but MUST update LastHook to model-start.
+	for _, inv := range []interface{}{float64(1), int(2), json.Number("3")} {
+		recordPromptEvent(&hooks.Event{
+			Name: hooks.EventModelStart,
+			Data: hooks.EventData{Raw: map[string]interface{}{"invocationNum": inv}},
+		})
+		pe = readPE(t)
+		assert.Equal(t, int64(1), pe.Seq, "continuation invocationNum=%v must not advance seq", inv)
+		assert.Equal(t, int64(1), pe.EventSeq[hooks.EventModelStart])
+		assert.Equal(t, hooks.EventModelStart, pe.LastHook)
+	}
+
+	// Stop (agent-end) clears busy without advancing seq.
+	recordPromptEvent(&hooks.Event{Name: hooks.EventAgentEnd})
+	pe = readPE(t)
+	assert.Equal(t, int64(1), pe.Seq)
+	assert.Equal(t, hooks.EventAgentEnd, pe.LastHook)
+
+	// Next user prompt (invocationNum == 0) advances seq to 2.
+	recordPromptEvent(&hooks.Event{
+		Name: hooks.EventModelStart,
+		Data: hooks.EventData{Raw: map[string]interface{}{"invocationNum": float64(0)}},
+	})
+	pe = readPE(t)
+	assert.Equal(t, int64(2), pe.Seq)
+	assert.Equal(t, int64(2), pe.EventSeq[hooks.EventModelStart])
+	assert.Equal(t, hooks.EventModelStart, pe.LastHook)
+}

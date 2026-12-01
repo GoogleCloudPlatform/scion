@@ -23,6 +23,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,7 +32,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	core "github.com/GoogleCloudPlatform/scion/pkg/conduit"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 )
 
@@ -54,37 +57,77 @@ var targetCheckArgv = []string{"tmux", "has-session", "-t", tmuxdeliver.Target}
 
 // DeliverOptions configure the deliver-message route.
 type DeliverOptions struct {
-	// Runner runs tmux (and the readiness probe) in the agent container,
-	// as the user that owns the harness's tmux server. Required.
+	// Runner runs tmux in the agent container, as the user that owns the
+	// harness's tmux server. Required.
 	Runner tmuxdeliver.Runner
 	// Now and Sleep replace the clock in tests; nil uses the real clock.
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) bool
-	// ReadyPollInterval overrides the readiness poll interval (tests).
-	ReadyPollInterval time.Duration
+	// ReadyPollInterval and ConfirmPollInterval override the readiness and
+	// confirmation poll intervals (tests).
+	ReadyPollInterval   time.Duration
+	ConfirmPollInterval time.Duration
+	// Getenv reads container env (SCION_HARNESS_READY, SCION_HARNESS_DELIVERY);
+	// nil uses os.Getenv.
+	Getenv func(string) string
+	// Optional container state file path overrides (tests; empty uses the
+	// canonical paths in pkg/agent/state).
+	InitRunPath       string
+	ReadyMarkerPath   string
+	ReadyTimedOutPath string
+	PromptEventsPath  string
+	LockPath          string
+	AgentInfoPath     string
+	// IsBusy overrides local agent-info.json and hook-event busy detection (tests).
+	IsBusy func() bool
 }
 
 // deliverRoute serves deliver-message. One flush runs at a time; a second
 // request gets 409 busy (another key) or in_progress (the same key).
 type deliverRoute struct {
-	runner   tmuxdeliver.Runner
-	now      func() time.Time
-	sleep    func(ctx context.Context, d time.Duration) bool
-	poll     time.Duration
-	memo     tmuxdeliver.MemoStore
-	bufSeq   atomic.Uint64
-	mu       sync.Mutex
-	running  string // key of the running flush, "" when idle
-	finished *deliverStore
+	runner            tmuxdeliver.Runner
+	now               func() time.Time
+	sleep             func(ctx context.Context, d time.Duration) bool
+	readyPoll         time.Duration
+	confirmPoll       time.Duration
+	getenv            func(string) string
+	initRunPath       string
+	readyMarkerPath   string
+	readyTimedOutPath string
+	promptEventsPath  string
+	lockPath          string
+	agentInfoPath     string
+	isBusy            func() bool
+	bufSeq            atomic.Uint64
+	mu                sync.Mutex
+	running           string // key of the running flush, "" when idle
+	finished          *deliverStore
 }
 
 func newDeliverRoute(o DeliverOptions) *deliverRoute {
 	if o.Runner == nil {
 		panic("control: DeliverOptions.Runner is required")
 	}
-	d := &deliverRoute{runner: o.Runner, now: o.Now, sleep: o.Sleep, poll: o.ReadyPollInterval}
+	d := &deliverRoute{
+		runner:            o.Runner,
+		now:               o.Now,
+		sleep:             o.Sleep,
+		readyPoll:         o.ReadyPollInterval,
+		confirmPoll:       o.ConfirmPollInterval,
+		getenv:            o.Getenv,
+		initRunPath:       o.InitRunPath,
+		readyMarkerPath:   o.ReadyMarkerPath,
+		readyTimedOutPath: o.ReadyTimedOutPath,
+		promptEventsPath:  o.PromptEventsPath,
+		lockPath:          o.LockPath,
+		agentInfoPath:     o.AgentInfoPath,
+		isBusy:            o.IsBusy,
+	}
 	if d.now == nil {
 		d.now = time.Now
+	}
+	if d.getenv == nil {
+		d.getenv = os.Getenv
 	}
 	d.finished = newDeliverStore(deliverStoreMax, deliverStoreTTL, d.now)
 	return d
@@ -194,45 +237,15 @@ func (d *deliverRoute) flush(ctx context.Context, req *agentcontrol.DeliverReque
 	}
 
 	op := tmuxdeliver.Op(req.Op)
-	if req.Ready != nil && op == tmuxdeliver.OpPaste {
-		// The wait never runs past the hard stop: its deadline is capped at
-		// the time left, and the first visible step is refused after it.
-		maxWait := min(tmuxdeliver.MaxReadyTimeout, stop.Sub(d.now()))
-		if maxWait <= 0 {
-			return expired()
-		}
-		wr := tmuxdeliver.Wait(ctx, tmuxdeliver.WaitConfig{
-			Runner:      d.runner,
-			Timings:     readyTimings(req.Ready, d.poll),
-			Memo:        &d.memo,
-			Key:         "local",
-			MaxDeadline: maxWait,
-			MaxSettle:   tmuxdeliver.MaxReadySettle,
-			// The image's own ready spec is refused, not shortened, when
-			// it is outside the route bounds (review P2-R1): the broker
-			// then delivers over exec, which applies it in full. The hard
-			// stop cap (MaxDeadline) stays as a safety guard only.
-			BoundSettle:  tmuxdeliver.MaxReadySettle,
-			BoundTimeout: tmuxdeliver.MaxReadyTimeout,
-			Now:          d.now,
-			Sleep:        d.sleep,
-		})
-		if wr.Outcome == tmuxdeliver.WaitOutOfBounds {
-			return deliverResult{status: http.StatusUnprocessableEntity, resp: agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeOutOfBounds, Field: wr.Reason}}
-		}
-		if wr.Outcome == tmuxdeliver.WaitCancelled {
-			// The hub cancelled the call (RpcCancel); nothing was shown.
-			return notDelivered(agentcontrol.StageTarget)
-		}
-	}
-
 	treq := tmuxdeliver.Request{
 		Op:            op,
 		InterruptKeys: req.InterruptKeys,
 		SubmitKeys:    req.SubmitKeys,
 	}
+	text := ""
 	if req.Text != nil {
-		treq.Text = *req.Text
+		text = *req.Text
+		treq.Text = text
 		name, err := tmuxdeliver.BufferName(req.DeliveryID, d.bufSeq.Add(1))
 		if err != nil {
 			return invalid(agentcontrol.FieldDeliveryID)
@@ -251,17 +264,190 @@ func (d *deliverRoute) flush(ctx context.Context, req *agentcontrol.DeliverReque
 		return invalid(agentcontrol.FieldBody)
 	}
 
-	// Nothing, not even load-buffer, starts once the hard stop has passed.
+	// The image's own ready spec (init-run line 2) is refused, not shortened,
+	// when it is outside the route bounds (review P2-R1): the broker then
+	// delivers over exec, which applies it in full.
+	if req.Ready != nil && op == tmuxdeliver.OpPaste {
+		if field := d.checkLocalReadyBounds(); field != "" {
+			return deliverResult{
+				status: http.StatusUnprocessableEntity,
+				resp:   agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeOutOfBounds, Field: field},
+			}
+		}
+	}
+
+	// Nothing, not even readiness polling or load-buffer, starts once the hard
+	// stop has passed.
 	if !d.now().Before(stop) {
 		return expired()
 	}
+
+	spec := d.resolveVerifiedSpec(req)
 	tr := &trackingRunner{inner: d.runner, now: d.now, stop: stop, interrupts: len(req.InterruptKeys)}
-	err := tmuxdeliver.Deliver(ctx, tr, treq)
-	return classify(err, tr)
+	res := tmuxdeliver.DeliverVerified(ctx, spec, text, tmuxdeliver.VerifiedOptions{
+		Runner:              tr,
+		Interrupt:           op == tmuxdeliver.OpInterruptPaste || op == tmuxdeliver.OpInterruptSubmit,
+		SkipReadyWait:       req.Ready == nil || op != tmuxdeliver.OpPaste,
+		BufferName:          treq.BufferName,
+		ReadyDeadline:       stop,
+		InitRunPath:         d.initRunPath,
+		ReadyMarkerPath:     d.readyMarkerPath,
+		ReadyTimedOutPath:   d.readyTimedOutPath,
+		PromptEventsPath:    d.promptEventsPath,
+		LockPath:            d.lockPath,
+		AgentInfoPath:       d.agentInfoPath,
+		IsBusy:              d.isBusy,
+		ReadyPollInterval:   d.readyPoll,
+		ConfirmPollInterval: d.confirmPoll,
+		Now:                 d.now,
+		Sleep:               d.sleep,
+	})
+
+	switch res.Outcome {
+	case tmuxdeliver.OutcomeDelivered:
+		v := res.Verified
+		return deliverResult{
+			status: http.StatusOK,
+			resp: agentcontrol.DeliverResponse{
+				Outcome:  agentcontrol.OutcomeDelivered,
+				Stage:    res.Stage,
+				Verified: &v,
+				Verify:   res.Verify,
+				Attempts: res.Attempts,
+			},
+			store: true,
+		}
+	case tmuxdeliver.OutcomeUnconfirmed:
+		return deliverResult{
+			status: http.StatusOK,
+			resp: agentcontrol.DeliverResponse{
+				Outcome:  agentcontrol.OutcomeUnconfirmed,
+				Stage:    res.Stage,
+				Attempts: res.Attempts,
+			},
+			store: true,
+		}
+	case tmuxdeliver.OutcomeNotReadyTimeout:
+		if ctx.Err() != nil {
+			// The hub cancelled the call (RpcCancel); nothing was shown.
+			return notDelivered(agentcontrol.StageTarget)
+		}
+		if !d.now().Before(stop) {
+			return expired()
+		}
+		return deliverResult{
+			status: http.StatusUnprocessableEntity,
+			resp: agentcontrol.DeliverResponse{
+				Outcome: agentcontrol.OutcomeNotReady,
+				Stage:   agentcontrol.StageReady,
+			},
+		}
+	case tmuxdeliver.OutcomeDisabled:
+		return notDelivered(agentcontrol.StageTarget)
+	default:
+		return classify(res.Err, tr, res.Stage)
+	}
 }
 
-// classify maps Deliver's result to the route's answer.
-func classify(err error, tr *trackingRunner) deliverResult {
+// checkLocalReadyBounds checks the container's init-run line-2 ready spec
+// against the Conduit route bounds (MaxReadySettle, MaxReadyTimeout). Returns
+// the out-of-bounds field name, or "" if in bounds or absent.
+func (d *deliverRoute) checkLocalReadyBounds() string {
+	initPath := d.initRunPath
+	if initPath == "" {
+		initPath = state.HarnessInitRunFile
+	}
+	raw, err := dirfd.ReadFileNoFollow(initPath, 256)
+	if err != nil {
+		return ""
+	}
+	run, ok := state.ParseInitRunSpec(string(raw))
+	if !ok || !run.HasSpec {
+		return ""
+	}
+	if run.Spec.Settle > tmuxdeliver.MaxReadySettle {
+		return agentcontrol.FieldReadySettle
+	}
+	if run.Mode == state.ReadyModeHook && run.Spec.Timeout > tmuxdeliver.MaxReadyTimeout {
+		return agentcontrol.FieldReadyTimeout
+	}
+	return ""
+}
+
+// resolveVerifiedSpec builds the VerifiedSpec for DeliverVerified from the
+// container's SCION_HARNESS_READY / SCION_HARNESS_DELIVERY environment
+// (identical to `sciontool deliver`), overlaid with the request's submit,
+// interrupt, extra-submit, and fallback ready settings.
+func (d *deliverRoute) resolveVerifiedSpec(req *agentcontrol.DeliverRequest) tmuxdeliver.VerifiedSpec {
+	if state.HarnessDeliveryDisabled(d.getenv) || state.IsShellExecContainerEnv(d.getenv) {
+		return tmuxdeliver.VerifiedSpec{Disabled: true}
+	}
+
+	var readySpec api.ReadySpec
+	if rawReady := strings.TrimSpace(d.getenv(state.HarnessReadyEnv)); rawReady != "" {
+		if parsed, err := state.ParseReadySpecEnv(rawReady); err == nil {
+			readySpec = parsed
+		}
+	}
+	if readySpec.Strategy == "" {
+		initPath := d.initRunPath
+		if initPath == "" {
+			initPath = state.HarnessInitRunFile
+		}
+		if raw, err := dirfd.ReadFileNoFollow(initPath, 256); err == nil {
+			if run, ok := state.ParseInitRunSpec(string(raw)); ok && run.HasSpec {
+				readySpec = run.Spec
+			}
+		}
+	}
+	if readySpec.Strategy == "" && req.Ready != nil {
+		readySpec.Strategy = req.Ready.Strategy
+		readySpec.Settle = time.Duration(req.Ready.SettleMS) * time.Millisecond
+		readySpec.Timeout = time.Duration(req.Ready.TimeoutMS) * time.Millisecond
+	}
+
+	deliverySpec := api.DeliverySpec{
+		SubmitKeys:       []string{"Enter"},
+		ExtraSubmits:     2,
+		ExtraSubmitDelay: 300 * time.Millisecond,
+		Verify:           state.DeliveryVerifyNone,
+		VerifyTimeout:    state.DefaultDeliveryVerifyTimeout,
+		Retries:          state.DefaultDeliveryRetries,
+	}
+	if rawDel := strings.TrimSpace(d.getenv(state.HarnessDeliveryEnv)); rawDel != "" {
+		if parsed, err := state.ParseDeliverySpecEnv(rawDel); err == nil {
+			deliverySpec = parsed
+		} else {
+			log.Warn("Control: deliver-message failed to parse %s, using defaults (verify=none): %v", state.HarnessDeliveryEnv, err)
+		}
+	}
+
+	extraSubmits := 0
+	var extraSubmitDelay time.Duration
+	if req.ExtraSubmits != nil {
+		extraSubmits = req.ExtraSubmits.Count
+		extraSubmitDelay = time.Duration(req.ExtraSubmits.DelayMS) * time.Millisecond
+	}
+
+	return tmuxdeliver.VerifiedSpec{
+		ReadyStrategy:    readySpec.Strategy,
+		ReadySettle:      readySpec.Settle,
+		ReadyTimeout:     readySpec.Timeout,
+		ReadyPanePattern: readySpec.PanePattern,
+		Disabled:         deliverySpec.Disabled,
+		SubmitKeys:       req.SubmitKeys,
+		ExtraSubmits:     extraSubmits,
+		ExtraSubmitDelay: extraSubmitDelay,
+		InterruptKeys:    req.InterruptKeys,
+		Verify:           deliverySpec.Verify,
+		VerifyEvents:     deliverySpec.VerifyEvents,
+		VerifyTimeout:    deliverySpec.VerifyTimeout,
+		Retries:          deliverySpec.Retries,
+	}
+}
+
+// classify maps DeliverVerified's paste/lock failure error to the route's answer.
+func classify(err error, tr *trackingRunner, resStage string) deliverResult {
 	var partial *tmuxdeliver.PartialError
 	switch {
 	case err == nil:
@@ -287,6 +473,8 @@ func classify(err error, tr *trackingRunner) deliverResult {
 		return partialResult(stage)
 	case errors.Is(err, tmuxdeliver.ErrEmptyAfterSanitize):
 		return invalid(agentcontrol.FieldText)
+	case resStage == tmuxdeliver.StageLock:
+		return notDelivered(agentcontrol.StageLock)
 	case tr.failStage == agentcontrol.StageLoadBuffer:
 		return notDelivered(agentcontrol.StageLoadBuffer)
 	case tr.ran == 0:
@@ -295,21 +483,6 @@ func classify(err error, tr *trackingRunner) deliverResult {
 	default:
 		return notDelivered(agentcontrol.StageLoadBuffer)
 	}
-}
-
-// readyTimings maps the request's ready block to the wait's fallback
-// timings, the way the broker maps a harness ready spec: the image's own
-// ready spec (init-run line 2) replaces them when present.
-func readyTimings(r *agentcontrol.ReadySpec, poll time.Duration) tmuxdeliver.Timings {
-	t := tmuxdeliver.Timings{PollInterval: poll}
-	settle := time.Duration(r.SettleMS) * time.Millisecond
-	if r.Strategy == state.ReadyStrategyHook {
-		t.Settle = settle
-		t.Deadline = time.Duration(r.TimeoutMS) * time.Millisecond
-	} else {
-		t.SettleFallback = settle
-	}
-	return t
 }
 
 // trackingRunner wraps the route's Runner for one flush: it refuses the
@@ -333,7 +506,17 @@ func (t *trackingRunner) Run(ctx context.Context, argv []string, stdin io.Reader
 	if len(argv) > 1 && argv[0] == "tmux" {
 		verb = argv[1]
 	}
+	// Readiness probes (has-session, display-message, capture-pane) are
+	// non-visible and do not count toward paste/submit execution tracking.
+	if verb == "has-session" || verb == "display-message" || verb == "capture-pane" {
+		return t.inner.Run(ctx, argv, stdin)
+	}
 	shows := verb == "send-keys" || verb == "paste-buffer"
+	// Nothing, not even load-buffer, starts once the hard stop has passed
+	// before any visible step has run.
+	if verb == "load-buffer" && !t.visible && !t.now().Before(t.stop) {
+		return "", errExpired
+	}
 	// The step that leaves copy-mode takes an operator out of scrollback,
 	// so before the paste it does not run for a paste or keys the hard
 	// stop will refuse. Once pasted, extra-submit send-keys still run

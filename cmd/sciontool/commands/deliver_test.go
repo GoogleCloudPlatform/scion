@@ -68,8 +68,8 @@ func TestDeliverCapabilities(t *testing.T) {
 		if len(caps.Verify) != 2 || caps.Verify[0] != "none" || caps.Verify[1] != "hook" {
 			t.Fatalf("caps.Verify = %v, want [none hook]", caps.Verify)
 		}
-		if len(caps.Ready) != 2 || caps.Ready[0] != "hook" || caps.Ready[1] != "delay" {
-			t.Fatalf("caps.Ready = %v, want [hook delay]", caps.Ready)
+		if len(caps.Ready) != 3 || caps.Ready[0] != "hook" || caps.Ready[1] != "delay" || caps.Ready[2] != "pane" {
+			t.Fatalf("caps.Ready = %v, want [hook delay pane]", caps.Ready)
 		}
 		if caps.ResolvedVerify != state.DeliveryVerifyNone {
 			t.Fatalf("caps.ResolvedVerify = %q, want %q", caps.ResolvedVerify, state.DeliveryVerifyNone)
@@ -85,7 +85,7 @@ func TestDeliverCapabilities(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &oldBrokerCaps); err != nil {
 			t.Fatalf("old broker struct unmarshal %q: %v", raw, err)
 		}
-		if oldBrokerCaps.V != 1 || len(oldBrokerCaps.Verify) != 2 || len(oldBrokerCaps.Ready) != 2 {
+		if oldBrokerCaps.V != 1 || len(oldBrokerCaps.Verify) != 2 || len(oldBrokerCaps.Ready) != 3 {
 			t.Fatalf("old broker struct mismatch: %+v", oldBrokerCaps)
 		}
 	})

@@ -305,10 +305,12 @@ func (r *DeliverRequest) validateCommon() error {
 	return nil
 }
 
-// Outcomes in a deliver-message answer (design v2.22 §1.3).
+// Outcomes in a deliver-message answer (design v2.22 §1.3, #9749 §3.3).
 const (
 	OutcomeDelivered          = "delivered"
+	OutcomeUnconfirmed        = "unconfirmed"
 	OutcomePartial            = "partial"
+	OutcomeNotReady           = "not_ready"
 	OutcomeInProgress         = "in_progress"
 	OutcomeBusy               = "busy"
 	OutcomeExpiredBeforePaste = "expired_before_paste"
@@ -339,14 +341,17 @@ const (
 	ReasonNotAdvertised = "not_advertised"
 )
 
-// Stages, diagnostic only (design v2.22 §1.3, r3.1).
+// Stages, diagnostic only (design v2.22 §1.3, r3.1, #9749 §3.3).
 const (
 	StageTarget      = "target"
+	StageReady       = "ready"
+	StageLock        = "lock"
 	StageInterrupt   = "interrupt"
 	StageLoadBuffer  = "load_buffer"
 	StagePaste       = "paste"
 	StageSubmit      = "submit"
 	StageExtraSubmit = "extra_submit"
+	StageConfirm     = "confirm"
 )
 
 // DeliverResponse is every deliver-message answer body.
@@ -356,6 +361,9 @@ type DeliverResponse struct {
 	Stage    string `json:"stage,omitempty"`
 	Field    string `json:"field,omitempty"`
 	Replayed bool   `json:"replayed,omitempty"`
+	Verified *bool  `json:"verified,omitempty"`
+	Verify   string `json:"verify,omitempty"`
+	Attempts int    `json:"attempts,omitempty"`
 }
 
 // DecodeDeliverResponse decodes an answer body. A body that does not decode

@@ -98,7 +98,7 @@ func runDeliver(cmd *cobra.Command, _ []string) error {
 		caps := deliverCapabilities{
 			V:              1,
 			Verify:         []string{state.DeliveryVerifyNone, state.DeliveryVerifyHook},
-			Ready:          []string{state.ReadyStrategyHook, state.ReadyStrategyDelay},
+			Ready:          []string{state.ReadyStrategyHook, state.ReadyStrategyDelay, state.ReadyStrategyPane},
 			ResolvedVerify: resolvedVerify,
 		}
 		b, err := json.Marshal(caps)
@@ -257,6 +257,7 @@ func resolveDeliverVerifiedSpec(getenv func(string) string, specJSON string, int
 		ReadyStrategy:    readySpec.Strategy,
 		ReadySettle:      readySpec.Settle,
 		ReadyTimeout:     readySpec.Timeout,
+		ReadyPanePattern: readySpec.PanePattern,
 		Disabled:         deliverySpec.Disabled,
 		SubmitKeys:       deliverySpec.SubmitKeys,
 		ExtraSubmits:     deliverySpec.ExtraSubmits,

@@ -37,6 +37,7 @@ type fakeVerifiedRunner struct {
 	pastedTexts []string
 	hasSession  bool
 	createdAt   int64
+	paneFn      func() string
 	onPaste     func(attempt int, text string)
 	pasteCount  int
 }
@@ -46,6 +47,7 @@ func (f *fakeVerifiedRunner) Run(_ context.Context, argv []string, stdin io.Read
 	f.calls = append(f.calls, append([]string(nil), argv...))
 	hasSess := f.hasSession
 	created := f.createdAt
+	paneFn := f.paneFn
 	f.mu.Unlock()
 
 	if len(argv) >= 2 && argv[0] == "tmux" {
@@ -57,6 +59,11 @@ func (f *fakeVerifiedRunner) Run(_ context.Context, argv []string, stdin io.Read
 			return "", nil
 		case "display-message":
 			return fmt.Sprintf("%d\n", created), nil
+		case "capture-pane":
+			if paneFn != nil {
+				return paneFn(), nil
+			}
+			return "", nil
 		case "load-buffer":
 			var data []byte
 			if stdin != nil {
@@ -1135,4 +1142,380 @@ func TestDeliverVerified_ReadyTimedOutNoFollowSymlink(t *testing.T) {
 	if string(got) != "untouched" {
 		t.Fatalf("symlink target was overwritten: got %q, want %q", string(got), "untouched")
 	}
+}
+
+const antigravityTestPanePattern = `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}`
+
+const antigravitySplashPane = "   Welcome to the Antigravity CLI.\n   ⣷  Signing in...\n"
+
+const antigravityResumeReadyPane = "────────────────────────────────────────────────────────────────────────────────\n" +
+	"> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n" +
+	"────────────────────────────────────────────────────────────────────────────────\n"
+
+// TestDeliverVerified_Repro3_AntigravitySlowMount simulates findings repro-3:
+// Antigravity uses delay=8s + pane_pattern + verify=hook (model-start).
+// A slow TUI mount past 8s must end delivered (verified=true) after gating or
+// retry, or unconfirmed (partial) / not_ready_timeout — never a silent delivered.
+func TestDeliverVerified_Repro3_AntigravitySlowMount(t *testing.T) {
+	const nonce = "77777777777777777777777777777777"
+
+	t.Run("pane_pattern gates paste past 8s until TUI input box mounts", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		eventsPath := filepath.Join(dir, "events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		sessionStart := time.Unix(1700000000, 0)
+		clk := newFakeClock(sessionStart)
+
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyDelay,
+			Settle:   8 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// TUI input box renders at t=+12s (past the 8s delay).
+		tuiMountedAt := sessionStart.Add(12 * time.Second)
+		var runner *fakeVerifiedRunner
+		runner = &fakeVerifiedRunner{
+			hasSession: true,
+			createdAt:  sessionStart.Unix(),
+			paneFn: func() string {
+				if clk.Now().Before(tuiMountedAt) {
+					return antigravitySplashPane
+				}
+				return antigravityResumeReadyPane
+			},
+			onPaste: func(attempt int, _ string) {
+				if clk.Now().Before(tuiMountedAt) {
+					t.Errorf("pasted before TUI mounted at %s (now=%s)", tuiMountedAt, clk.Now())
+					return
+				}
+				pe := state.PromptEvents{
+					Nonce:    nonce,
+					Seq:      1,
+					AtMS:     clk.Now().UnixMilli(),
+					Event:    state.DeliveryVerifyEventModelStart,
+					EventSeq: map[string]int64{state.DeliveryVerifyEventModelStart: 1},
+					LastHook: state.DeliveryVerifyEventModelStart,
+				}
+				b, _ := json.Marshal(pe)
+				_ = os.WriteFile(eventsPath, b, 0o644)
+			},
+		}
+
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyDelay,
+			ReadySettle:      8 * time.Second,
+			ReadyPanePattern: antigravityTestPanePattern,
+			SubmitKeys:       []string{"Enter"},
+			Verify:           state.DeliveryVerifyHook,
+			VerifyEvents:     []string{state.DeliveryVerifyEventModelStart},
+			VerifyTimeout:    10 * time.Second,
+			Retries:          1,
+		}, "wake message", VerifiedOptions{
+			Runner:           runner,
+			InitRunPath:      initPath,
+			PromptEventsPath: eventsPath,
+			LockPath:         lockPath,
+			IsBusy:           func() bool { return false },
+			Now:              clk.Now,
+			Sleep:            clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeDelivered || !res.Verified || res.Verify != "hook:model-start" || res.Attempts != 1 {
+			t.Fatalf("got %+v, want delivered verified=true verify=hook:model-start attempts=1", res)
+		}
+		if res.ReadyMS < 12000 {
+			t.Fatalf("ReadyMS = %d, want >= 12000 (waited for pane_pattern)", res.ReadyMS)
+		}
+	})
+
+	t.Run("first paste dropped before TUI stdin mounts recovers on retry", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		eventsPath := filepath.Join(dir, "events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		sessionStart := time.Unix(1700000000, 0)
+		clk := newFakeClock(sessionStart)
+
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyDelay,
+			Settle:   8 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Stdin only starts accepting input at t=+15s (attempt 1 at t=+8s drops,
+		// attempt 2 at t=+18s succeeds and fires model-start).
+		stdinReadyAt := sessionStart.Add(15 * time.Second)
+		runner := &fakeVerifiedRunner{
+			hasSession: true,
+			createdAt:  sessionStart.Unix(),
+			paneFn:     func() string { return antigravityResumeReadyPane },
+			onPaste: func(attempt int, _ string) {
+				if clk.Now().Before(stdinReadyAt) {
+					return // dropped
+				}
+				pe := state.PromptEvents{
+					Nonce:    nonce,
+					Seq:      1,
+					AtMS:     clk.Now().UnixMilli(),
+					Event:    state.DeliveryVerifyEventModelStart,
+					EventSeq: map[string]int64{state.DeliveryVerifyEventModelStart: 1},
+					LastHook: state.DeliveryVerifyEventModelStart,
+				}
+				b, _ := json.Marshal(pe)
+				_ = os.WriteFile(eventsPath, b, 0o644)
+			},
+		}
+
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyDelay,
+			ReadySettle:      8 * time.Second,
+			ReadyPanePattern: antigravityTestPanePattern,
+			SubmitKeys:       []string{"Enter"},
+			Verify:           state.DeliveryVerifyHook,
+			VerifyEvents:     []string{state.DeliveryVerifyEventModelStart},
+			VerifyTimeout:    10 * time.Second,
+			Retries:          1,
+		}, "wake message", VerifiedOptions{
+			Runner:           runner,
+			InitRunPath:      initPath,
+			PromptEventsPath: eventsPath,
+			LockPath:         lockPath,
+			IsBusy:           func() bool { return false },
+			Now:              clk.Now,
+			Sleep:            clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeDelivered || !res.Verified || res.Verify != "hook:model-start" || res.Attempts != 2 {
+			t.Fatalf("got %+v, want delivered verified=true verify=hook:model-start attempts=2", res)
+		}
+	})
+
+	t.Run("TUI never confirms ends unconfirmed never silent delivered", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		eventsPath := filepath.Join(dir, "events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		sessionStart := time.Unix(1700000000, 0)
+		clk := newFakeClock(sessionStart)
+
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyDelay,
+			Settle:   8 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		runner := &fakeVerifiedRunner{
+			hasSession: true,
+			createdAt:  sessionStart.Unix(),
+			paneFn:     func() string { return antigravityResumeReadyPane },
+		}
+
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyDelay,
+			ReadySettle:      8 * time.Second,
+			ReadyPanePattern: antigravityTestPanePattern,
+			SubmitKeys:       []string{"Enter"},
+			Verify:           state.DeliveryVerifyHook,
+			VerifyEvents:     []string{state.DeliveryVerifyEventModelStart},
+			VerifyTimeout:    10 * time.Second,
+			Retries:          1,
+		}, "wake message", VerifiedOptions{
+			Runner:           runner,
+			InitRunPath:      initPath,
+			PromptEventsPath: eventsPath,
+			LockPath:         lockPath,
+			IsBusy:           func() bool { return false },
+			Now:              clk.Now,
+			Sleep:            clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeUnconfirmed || res.Verified || res.Attempts != 2 {
+			t.Fatalf("got %+v, want unconfirmed verified=false attempts=2", res)
+		}
+	})
+
+	t.Run("pane_pattern never matches returns not_ready_timeout without pasting", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		sessionStart := time.Unix(1700000000, 0)
+		clk := newFakeClock(sessionStart)
+
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyDelay,
+			Settle:   8 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		runner := &fakeVerifiedRunner{
+			hasSession: true,
+			createdAt:  sessionStart.Unix(),
+			paneFn:     func() string { return antigravitySplashPane },
+		}
+
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyDelay,
+			ReadySettle:      8 * time.Second,
+			ReadyPanePattern: antigravityTestPanePattern,
+			SubmitKeys:       []string{"Enter"},
+			Verify:           state.DeliveryVerifyHook,
+			VerifyEvents:     []string{state.DeliveryVerifyEventModelStart},
+			VerifyTimeout:    10 * time.Second,
+			Retries:          1,
+		}, "wake message", VerifiedOptions{
+			Runner:            runner,
+			InitRunPath:       initPath,
+			PromptEventsPath:  filepath.Join(dir, "events"),
+			LockPath:          lockPath,
+			ReadyPollInterval: 500 * time.Millisecond,
+			IsBusy:            func() bool { return false },
+			Now:               clk.Now,
+			Sleep:             clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeNotReadyTimeout || res.Stage != StageReady {
+			t.Fatalf("got %+v, want not_ready_timeout stage=ready", res)
+		}
+		if runner.pasteCount != 0 {
+			t.Fatalf("pasteCount = %d, want 0 (never paste blind when pane_pattern fails)", runner.pasteCount)
+		}
+	})
+}
+
+// TestDeliverVerified_HookStartEndBusyDetection verifies §3.3 step 3:
+// an unmatched *-start hook (e.g. model-start, tool-start) in
+// HarnessPromptEventsFile marks the harness busy even when agent-info.json
+// reports idle, and a matching *-end hook clears busy so idle retry runs.
+func TestDeliverVerified_HookStartEndBusyDetection(t *testing.T) {
+	const nonce = "88888888888888888888888888888888"
+
+	writeEvents := func(t *testing.T, path string, pe state.PromptEvents) {
+		t.Helper()
+		b, err := json.Marshal(pe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("unmatched model-start marks busy even when agent-info is idle", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		eventsPath := filepath.Join(dir, "events")
+		infoPath := filepath.Join(dir, "agent-info.json")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		clk := newFakeClock(time.Unix(1700000100, 0))
+
+		_ = os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyDelay,
+			Settle:   time.Second,
+		})), 0o644)
+		_ = os.WriteFile(infoPath, []byte(`{"phase":"running","activity":"idle"}`), 0o644)
+		writeEvents(t, eventsPath, state.PromptEvents{
+			Nonce:    nonce,
+			Seq:      1,
+			AtMS:     clk.Now().UnixMilli(),
+			Event:    state.DeliveryVerifyEventModelStart,
+			EventSeq: map[string]int64{state.DeliveryVerifyEventModelStart: 1},
+			LastHook: "model-start",
+		})
+
+		runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy: state.ReadyStrategyDelay,
+			ReadySettle:   time.Second,
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventModelStart},
+			VerifyTimeout: 500 * time.Millisecond,
+			Retries:       1,
+		}, "queued message", VerifiedOptions{
+			Runner:           runner,
+			InitRunPath:      initPath,
+			PromptEventsPath: eventsPath,
+			AgentInfoPath:    infoPath,
+			LockPath:         lockPath,
+			Now:              clk.Now,
+			Sleep:            clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeDelivered || res.Verified || res.Verify != "busy" || res.Attempts != 1 {
+			t.Fatalf("got %+v, want delivered verified=false verify=busy attempts=1", res)
+		}
+	})
+
+	t.Run("matching model-end clears busy so unconfirmed retries", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		eventsPath := filepath.Join(dir, "events")
+		infoPath := filepath.Join(dir, "agent-info.json")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		clk := newFakeClock(time.Unix(1700000100, 0))
+
+		_ = os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyDelay,
+			Settle:   time.Second,
+		})), 0o644)
+		_ = os.WriteFile(infoPath, []byte(`{"phase":"running","activity":"idle"}`), 0o644)
+		writeEvents(t, eventsPath, state.PromptEvents{
+			Nonce:    nonce,
+			Seq:      1,
+			AtMS:     clk.Now().UnixMilli(),
+			Event:    state.DeliveryVerifyEventModelStart,
+			EventSeq: map[string]int64{state.DeliveryVerifyEventModelStart: 1},
+			LastHook: "model-end",
+		})
+
+		runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy: state.ReadyStrategyDelay,
+			ReadySettle:   time.Second,
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventModelStart},
+			VerifyTimeout: 500 * time.Millisecond,
+			Retries:       1,
+		}, "idle message", VerifiedOptions{
+			Runner:           runner,
+			InitRunPath:      initPath,
+			PromptEventsPath: eventsPath,
+			AgentInfoPath:    infoPath,
+			LockPath:         lockPath,
+			Now:              clk.Now,
+			Sleep:            clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeUnconfirmed || res.Verified || res.Attempts != 2 {
+			t.Fatalf("got %+v, want unconfirmed verified=false attempts=2", res)
+		}
+	})
+
+	t.Run("session-start and stale nonce are never treated as busy", func(t *testing.T) {
+		dir := t.TempDir()
+		eventsPath := filepath.Join(dir, "events")
+		writeEvents(t, eventsPath, state.PromptEvents{Nonce: nonce, LastHook: "session-start"})
+		if promptEventsHookIsBusy(eventsPath, nonce) {
+			t.Fatal("session-start must not be treated as busy")
+		}
+		writeEvents(t, eventsPath, state.PromptEvents{Nonce: "other-nonce", LastHook: "model-start"})
+		if promptEventsHookIsBusy(eventsPath, nonce) {
+			t.Fatal("stale nonce model-start must not be treated as busy")
+		}
+		writeEvents(t, eventsPath, state.PromptEvents{Nonce: nonce, LastHook: "tool-start"})
+		if !promptEventsHookIsBusy(eventsPath, nonce) {
+			t.Fatal("tool-start must be treated as busy")
+		}
+		writeEvents(t, eventsPath, state.PromptEvents{Nonce: nonce, LastHook: "tool-end"})
+		if promptEventsHookIsBusy(eventsPath, nonce) {
+			t.Fatal("tool-end must clear busy")
+		}
+	})
 }

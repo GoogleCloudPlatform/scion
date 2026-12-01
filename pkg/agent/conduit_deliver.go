@@ -250,6 +250,11 @@ func classifyConduitAnswer(status int, resp agentcontrol.DeliverResponse, err er
 	switch {
 	case status == http.StatusOK && resp.Outcome == agentcontrol.OutcomeDelivered:
 		return conduitDone, nil
+	case status == http.StatusOK && resp.Outcome == agentcontrol.OutcomeUnconfirmed:
+		// The hub already finished the rows as partial with the unconfirmed
+		// outcome; return nil so the broker does not report a failure that
+		// would overwrite partial with failed.
+		return conduitDone, nil
 	case status == http.StatusOK && resp.Outcome == agentcontrol.OutcomePartial:
 		return conduitDone, &PartialDeliveryError{Err: fmt.Errorf("partial delivery over conduit (stage %s)", resp.Stage)}
 	case status == http.StatusConflict && resp.Outcome == agentcontrol.OutcomeInFlight:
@@ -258,6 +263,11 @@ func classifyConduitAnswer(status int, resp agentcontrol.DeliverResponse, err er
 		// fall back to exec, retry, or report a failure of the owner's
 		// rows (review FV1-N1). deliver turns this into success.
 		return conduitDone, errDeliveryInFlight
+	case status == http.StatusUnprocessableEntity && resp.Outcome == agentcontrol.OutcomeNotReady:
+		// The harness did not become ready within the readiness window; the
+		// hub unbound and placed the rows in the P2A ready hold. Do not retry
+		// or fall back to exec (which would risk a blind paste).
+		return conduitDone, &finalDeliveryError{Err: fmt.Errorf("harness not ready (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
 	case status == http.StatusUnprocessableEntity && resp.Outcome == agentcontrol.OutcomeOutOfBounds:
 		// The agent image's own readiness spec is outside the route
 		// bounds; nothing was done. Exec applies the spec in full

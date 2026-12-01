@@ -759,3 +759,80 @@ func TestConduitDeliver_DeliveredPublishesLiveSSE(t *testing.T) {
 		t.Fatal("expected live SSE event when conduit delivery marks message delivered")
 	}
 }
+
+func TestBrokerAgentDeliver_VerifiedOutcomesAndNotReadyHold(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("verified delivered sets delivered_at and persists verified and attempts", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		f.startDeliverAgent(t, http.StatusOK, `{"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:model-start","attempts":2}`)
+		id := f.msg(t, store.MessageDispatchDispatched)
+
+		code, resp := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-ver-1", id))
+		require.Equal(t, http.StatusOK, code)
+		assert.Equal(t, agentcontrol.OutcomeDelivered, resp.Outcome)
+		require.NotNil(t, resp.Verified)
+		assert.True(t, *resp.Verified)
+		assert.Equal(t, "hook:model-start", resp.Verify)
+		assert.Equal(t, 2, resp.Attempts)
+
+		msg, err := f.store.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchDelivered, msg.DispatchState)
+		require.NotNil(t, msg.DeliveredAt)
+		require.NotNil(t, msg.DeliveryOutcome)
+		assert.Equal(t, "delivered", msg.DeliveryOutcome.Outcome)
+		require.NotNil(t, msg.DeliveryOutcome.Verified)
+		assert.True(t, *msg.DeliveryOutcome.Verified)
+		assert.Equal(t, "hook:model-start", msg.DeliveryOutcome.Verify)
+		assert.Equal(t, 2, msg.DeliveryOutcome.Attempts)
+
+		// Replay returns the stored verified/attempts fields too.
+		code, replay := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-ver-1", id))
+		require.Equal(t, http.StatusOK, code)
+		assert.True(t, replay.Replayed)
+		require.NotNil(t, replay.Verified)
+		assert.True(t, *replay.Verified)
+		assert.Equal(t, 2, replay.Attempts)
+	})
+
+	t.Run("unconfirmed maps to partial without delivered_at", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		f.startDeliverAgent(t, http.StatusOK, `{"outcome":"unconfirmed","stage":"confirm","attempts":2}`)
+		id := f.msg(t, store.MessageDispatchDispatched)
+
+		code, resp := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-unconf-1", id))
+		require.Equal(t, http.StatusOK, code)
+		assert.Equal(t, agentcontrol.OutcomeUnconfirmed, resp.Outcome)
+		assert.Equal(t, 2, resp.Attempts)
+
+		msg, err := f.store.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchPartial, msg.DispatchState)
+		assert.Nil(t, msg.DeliveredAt)
+		require.NotNil(t, msg.DeliveryOutcome)
+		assert.Equal(t, "unconfirmed", msg.DeliveryOutcome.Outcome)
+		assert.Equal(t, 2, msg.DeliveryOutcome.Attempts)
+		assert.Equal(t, store.DeliveryStatusUnconfirmed, msg.DeliveryStatus)
+	})
+
+	t.Run("not_ready unbinds and places rows into P2A ready hold", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		f.startDeliverAgent(t, http.StatusUnprocessableEntity, `{"outcome":"not_ready","stage":"ready"}`)
+		id := f.msg(t, store.MessageDispatchDispatched)
+
+		code, resp := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-notready-1", id))
+		require.Equal(t, http.StatusUnprocessableEntity, code)
+		assert.Equal(t, agentcontrol.OutcomeNotReady, resp.Outcome)
+		assert.Equal(t, agentcontrol.StageReady, resp.Stage)
+
+		msg, err := f.store.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchAwaitingSession, msg.DispatchState)
+		assert.Equal(t, store.MessageHoldKindReady, msg.HoldKind)
+		assert.Nil(t, msg.DeliveredAt)
+		require.NotNil(t, msg.DeliveryOutcome)
+		assert.Equal(t, "not_ready", msg.DeliveryOutcome.Outcome)
+		assert.Equal(t, "ready", msg.DeliveryOutcome.Stage)
+	})
+}

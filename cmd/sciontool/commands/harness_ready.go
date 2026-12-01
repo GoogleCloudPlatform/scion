@@ -163,17 +163,22 @@ func markHarnessReady(ev *hooks.Event) {
 
 // recordPromptEvent updates HarnessPromptEventsFile ({nonce, seq, at_ms, ...})
 // on normalised prompt-submit and model-start events so in-container delivery
-// verification can confirm that the harness accepted a pasted prompt. It never
-// fails or delays the hook.
+// verification can confirm that the harness accepted a pasted prompt, and
+// tracks the most recent turn/model/tool hook event in LastHook so busy
+// detection can treat an unmatched *-start hook as busy (design §3.3). It
+// never fails or delays the hook.
 //
 // For model-start (e.g. Antigravity PreInvocation), continuation invocations
 // within an in-flight turn carry invocationNum >= 1 and must not advance seq
-// (P0 Antigravity probe).
+// (P0 Antigravity probe), though they still update LastHook to "model-start".
 func recordPromptEvent(ev *hooks.Event) {
-	if ev == nil || (ev.Name != hooks.EventPromptSubmit && ev.Name != hooks.EventModelStart) {
+	if ev == nil {
 		return
 	}
-	if ev.Name == hooks.EventModelStart && isContinuationModelStart(ev) {
+	isConfirm := ev.Name == hooks.EventPromptSubmit ||
+		(ev.Name == hooks.EventModelStart && !isContinuationModelStart(ev))
+	isLifecycle := isBusyLifecycleHook(ev.Name)
+	if !isConfirm && !isLifecycle {
 		return
 	}
 	data, err := dirfd.ReadFileNoFollow(initRunFilePath, readinessFileMaxBytes)
@@ -197,13 +202,18 @@ func recordPromptEvent(ev *hooks.Event) {
 		}
 	}
 	cur.Nonce = run.Nonce
-	cur.Seq++
 	cur.AtMS = readyNowFn().UnixMilli()
-	cur.Event = ev.Name
-	if cur.EventSeq == nil {
-		cur.EventSeq = make(map[string]int64, 2)
+	if isConfirm {
+		cur.Seq++
+		cur.Event = ev.Name
+		if cur.EventSeq == nil {
+			cur.EventSeq = make(map[string]int64, 2)
+		}
+		cur.EventSeq[ev.Name]++
 	}
-	cur.EventSeq[ev.Name]++
+	if isLifecycle {
+		cur.LastHook = ev.Name
+	}
 
 	raw, err := json.Marshal(cur)
 	if err != nil {
@@ -213,6 +223,19 @@ func recordPromptEvent(ev *hooks.Event) {
 	raw = append(raw, '\n')
 	if err := writeFileAtomicNoFollow(promptEventsFilePath, raw, readinessFileMode); err != nil {
 		log.Debug("prompt events: write: %v", err)
+	}
+}
+
+func isBusyLifecycleHook(name string) bool {
+	switch name {
+	case hooks.EventModelStart, hooks.EventModelEnd,
+		hooks.EventToolStart, hooks.EventToolEnd,
+		hooks.EventAgentStart, hooks.EventAgentEnd,
+		hooks.EventAgentError, hooks.EventResponseComplete,
+		hooks.EventSessionEnd:
+		return true
+	default:
+		return false
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -56,14 +57,18 @@ type Result struct {
 	Attempts  int    `json:"attempts"`
 	ReadyMS   int64  `json:"ready_ms"`
 	ConfirmMS int64  `json:"confirm_ms"`
+	// Err carries the underlying error for in-process callers (such as the
+	// Conduit deliver-message route); it is never serialized on the wire.
+	Err error `json:"-"`
 }
 
 // VerifiedSpec carries the resolved readiness and delivery parameters for
 // DeliverVerified. Plain value fields keep tmuxdeliver a leaf package.
 type VerifiedSpec struct {
-	ReadyStrategy string
-	ReadySettle   time.Duration
-	ReadyTimeout  time.Duration
+	ReadyStrategy    string
+	ReadySettle      time.Duration
+	ReadyTimeout     time.Duration
+	ReadyPanePattern string
 
 	Disabled         bool
 	SubmitKeys       []string
@@ -84,6 +89,11 @@ type VerifiedOptions struct {
 	SkipReadyWait bool
 	BufferName    string
 
+	// ReadyDeadline, when non-zero, caps the readiness wait at this absolute
+	// instant (used by the Conduit deliver-message route to enforce its hard
+	// stop before the first visible step).
+	ReadyDeadline time.Time
+
 	InitRunPath       string
 	ReadyMarkerPath   string
 	ReadyTimedOutPath string
@@ -91,7 +101,8 @@ type VerifiedOptions struct {
 	LockPath          string
 	AgentInfoPath     string
 
-	// IsBusy overrides local agent-info.json busy detection when non-nil.
+	// IsBusy overrides local agent-info.json and hook-event busy detection when
+	// non-nil.
 	IsBusy func() bool
 
 	// ReadyPollInterval and ConfirmPollInterval override the default poll
@@ -112,6 +123,7 @@ const (
 var (
 	sessionCreatedArgv = []string{"tmux", "display-message", "-p", "-t", "scion:", "#{session_created}"}
 	hasSessionArgv     = []string{"tmux", "has-session", "-t", "scion"}
+	capturePaneArgv    = []string{"tmux", "capture-pane", "-p", "-t", Target}
 )
 
 // DeliverVerified runs the full in-container verified delivery sequence
@@ -169,15 +181,19 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 	if confirmPoll <= 0 {
 		confirmPoll = defaultVerifiedConfirmPoll
 	}
-	isBusy := opts.IsBusy
-	if isBusy == nil {
+	var checkBusy func(nonce string) bool
+	if opts.IsBusy != nil {
+		checkBusy = func(string) bool { return opts.IsBusy() }
+	} else {
 		infoPath := opts.AgentInfoPath
 		if infoPath == "" {
 			if home, err := os.UserHomeDir(); err == nil && home != "" {
 				infoPath = filepath.Join(home, "agent-info.json")
 			}
 		}
-		isBusy = func() bool { return agentInfoIsBusy(infoPath) }
+		checkBusy = func(nonce string) bool {
+			return agentInfoIsBusy(infoPath) || promptEventsHookIsBusy(promptEventsPath, nonce)
+		}
 	}
 
 	verifyMode := spec.Verify
@@ -234,7 +250,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		} else {
 			readyStart := now()
 			var readyOK bool
-			readyOK, nonce = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, initRunPath, readyMarkerPath, readyTimedOutPath, readyPoll, now, sleep)
+			readyOK, nonce = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, opts.ReadyDeadline, initRunPath, readyMarkerPath, readyTimedOutPath, readyPoll, now, sleep)
 			totalReady += now().Sub(readyStart)
 			res.ReadyMS = totalReady.Milliseconds()
 			if !readyOK {
@@ -251,6 +267,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 				if ctx.Err() != nil {
 					res.Outcome = OutcomeNotReadyTimeout
 					res.Stage = StageReady
+					res.Err = ctx.Err()
 					return res
 				}
 				if verifyMode != state.DeliveryVerifyNone {
@@ -275,6 +292,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			}
 			res.Outcome = OutcomePasteFailed
 			res.Stage = StageLock
+			res.Err = lockErr
 			return res
 		}
 
@@ -303,7 +321,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 				return res
 			}
 			seq0 = firstSeq0
-			busyBefore = isBusy()
+			busyBefore = checkBusy(nonce)
 		}
 
 		// 4. Paste and submit. On retry (attempt > 1), downgrade
@@ -341,6 +359,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			}
 			res.Outcome = OutcomePasteFailed
 			res.Stage = StagePaste
+			res.Err = deliverErr
 			if pe, ok := deliverErr.(*PartialError); ok {
 				res.Stage = pe.Stage
 			}
@@ -394,7 +413,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		}
 
 		// 6. Unconfirmed: handle busy vs idle retry.
-		busyAfter := isBusy()
+		busyAfter := checkBusy(nonce)
 		unlock()
 
 		if busyBefore {
@@ -433,6 +452,7 @@ func waitReadyInContainer(
 	runner Runner,
 	spec VerifiedSpec,
 	verifyMode string,
+	hardStop time.Time,
 	initRunPath, readyMarkerPath, readyTimedOutPath string,
 	pollInterval time.Duration,
 	now func() time.Time,
@@ -441,6 +461,15 @@ func waitReadyInContainer(
 	strategy := spec.ReadyStrategy
 	settle := spec.ReadySettle
 	timeout := spec.ReadyTimeout
+
+	var paneRE *regexp.Regexp
+	if spec.ReadyPanePattern != "" {
+		re, err := regexp.Compile(spec.ReadyPanePattern)
+		if err != nil {
+			return false, ""
+		}
+		paneRE = re
+	}
 
 	// Read init-run file if present to obtain nonce and any image-side spec.
 	nonce := ""
@@ -472,7 +501,7 @@ func waitReadyInContainer(
 			timeout = def.Timeout
 		} else {
 			// Bound delay-strategy session wait by at least settle + 30s so a
-			// missing tmux session doesn't hang forever.
+			// missing tmux session or unmounted pane doesn't hang forever.
 			timeout = settle + 30*time.Second
 		}
 	}
@@ -491,7 +520,11 @@ func waitReadyInContainer(
 	}
 
 	start := now()
-	deadline := start.Add(timeout)
+	specDeadline := start.Add(timeout)
+	deadline := specDeadline
+	if !hardStop.IsZero() && hardStop.Before(deadline) {
+		deadline = hardStop
+	}
 
 	for {
 		// Re-read init-run file if we didn't have a nonce yet.
@@ -510,28 +543,38 @@ func waitReadyInContainer(
 					elapsed := now().Sub(markerAt)
 					if elapsed < settle {
 						remSettle := settle - elapsed
-						if !sleep(ctx, remSettle) {
+						remDeadline := deadline.Sub(now())
+						if remDeadline <= 0 {
 							return false, nonce
 						}
+						if !sleep(ctx, min(remSettle, remDeadline)) {
+							return false, nonce
+						}
+						continue
 					}
-					return true, nonce
+					if paneRE == nil || probePaneMatches(ctx, runner, paneRE) {
+						return true, nonce
+					}
 				}
 			} else if sessionCreated > 0 {
 				// Delay / idle strategy: wait until session_created + settle.
 				elapsed := now().Sub(time.Unix(sessionCreated, 0))
 				if elapsed >= settle {
-					return true, nonce
+					if paneRE == nil || probePaneMatches(ctx, runner, paneRE) {
+						return true, nonce
+					}
+				} else {
+					remSettle := settle - elapsed
+					remDeadline := deadline.Sub(now())
+					if remDeadline <= 0 {
+						return false, nonce
+					}
+					if !sleep(ctx, min(remSettle, remDeadline)) {
+						return false, nonce
+					}
+					// Re-check on next iteration.
+					continue
 				}
-				remSettle := settle - elapsed
-				remDeadline := deadline.Sub(now())
-				if remDeadline <= 0 {
-					return false, nonce
-				}
-				if !sleep(ctx, min(remSettle, remDeadline)) {
-					return false, nonce
-				}
-				// Re-check on next iteration.
-				continue
 			}
 		}
 
@@ -540,7 +583,9 @@ func waitReadyInContainer(
 		}
 		rem := deadline.Sub(now())
 		if rem <= 0 {
-			if verifyMode == state.DeliveryVerifyNone && strategy == state.ReadyStrategyHook && nonce != "" && readyTimedOutPath != "" {
+			// Only record the per-run timeout memo when the harness's own
+			// readiness deadline expired (not an earlier caller hard stop).
+			if verifyMode == state.DeliveryVerifyNone && strategy == state.ReadyStrategyHook && nonce != "" && readyTimedOutPath != "" && !now().Before(specDeadline) {
 				_ = writeFileNoFollow(readyTimedOutPath, []byte(state.FormatReadyMarker(nonce)), 0o644)
 			}
 			return false, nonce
@@ -549,6 +594,19 @@ func waitReadyInContainer(
 			return false, nonce
 		}
 	}
+}
+
+func probePaneMatches(ctx context.Context, runner Runner, re *regexp.Regexp) bool {
+	if runner == nil || re == nil {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, ReadyProbeTimeout)
+	defer cancel()
+	out, err := runner.Run(pctx, capturePaneArgv, nil)
+	if err != nil {
+		return false
+	}
+	return re.MatchString(out)
 }
 
 func probeSessionCreated(ctx context.Context, runner Runner) (int64, bool) {
@@ -662,5 +720,36 @@ func agentInfoIsBusy(path string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// promptEventsHookIsBusy reports whether the most recent lifecycle hook in
+// HarnessPromptEventsFile for expectedNonce was an active *-start event
+// (model-start, tool-start, agent-start) with no subsequent *-end event
+// (design §3.3 step 3).
+func promptEventsHookIsBusy(path, expectedNonce string) bool {
+	if path == "" {
+		return false
+	}
+	raw, ok := readRegularFileBounded(path, maxReadFileBytes)
+	if !ok {
+		return false
+	}
+	var pe state.PromptEvents
+	if err := json.Unmarshal([]byte(raw), &pe); err != nil {
+		return false
+	}
+	if expectedNonce != "" && pe.Nonce != expectedNonce {
+		return false
+	}
+	last := strings.ToLower(strings.TrimSpace(pe.LastHook))
+	if !strings.HasSuffix(last, "-start") {
+		return false
+	}
+	switch last {
+	case "session-start", "pre-start", "post-start":
+		return false
+	default:
+		return true
 	}
 }

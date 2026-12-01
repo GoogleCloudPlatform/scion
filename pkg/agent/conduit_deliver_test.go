@@ -1778,3 +1778,29 @@ func TestConduitDelivery_DockerSessionNotUpFallsBackToExec(t *testing.T) {
 		t.Fatalf("expected exec fallback (load-buffer), got execs=%v", execs)
 	}
 }
+
+func TestClassifyConduitAnswer_UnconfirmedAndNotReady(t *testing.T) {
+	t.Run("200 unconfirmed ends cleanly without failure report", func(t *testing.T) {
+		outcome, err := classifyConduitAnswer(http.StatusOK, agentcontrol.DeliverResponse{
+			Outcome:  agentcontrol.OutcomeUnconfirmed,
+			Stage:    agentcontrol.StageConfirm,
+			Attempts: 2,
+		}, nil)
+		if outcome != conduitDone || err != nil {
+			t.Fatalf("got (%v, %v), want (conduitDone, nil)", outcome, err)
+		}
+	})
+
+	t.Run("422 not_ready stops without retry or exec fallback", func(t *testing.T) {
+		outcome, err := classifyConduitAnswer(http.StatusUnprocessableEntity, agentcontrol.DeliverResponse{
+			Outcome: agentcontrol.OutcomeNotReady,
+			Stage:   agentcontrol.StageReady,
+		}, nil)
+		if outcome != conduitDone || err == nil {
+			t.Fatalf("got (%v, %v), want (conduitDone, error)", outcome, err)
+		}
+		if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+			t.Fatalf("err = %v, want wrapping ErrHarnessNotReady and ErrAwaitingSession", err)
+		}
+	})
+}

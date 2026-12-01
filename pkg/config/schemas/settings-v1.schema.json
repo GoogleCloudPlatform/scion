@@ -925,6 +925,11 @@
           "type": "string",
           "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$",
           "description": "Go duration deadline from launch for the hook strategy, 10s to 10m. Default 90s. Not allowed with strategy delay."
+        },
+        "pane_pattern": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional Go RE2 regular expression that the tmux pane capture must match before the harness counts as ready (AND-ed with strategy)."
         }
       },
       "additionalProperties": false
