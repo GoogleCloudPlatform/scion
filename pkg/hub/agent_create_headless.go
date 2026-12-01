@@ -167,7 +167,16 @@ type headlessResolvedRole struct {
 	roleExplicit      bool
 	parentMessageMode string
 	capSource         string
+	roleLadder        string
+	tokenSource       string
 }
+
+const (
+	roleLadderInstallation     = "installation"
+	roleLadderGeneral          = "general"
+	tokenSourcePayload         = "payload"
+	tokenSourceParentInjection = "parent_injection"
+)
 
 func headlessDispatchKindLabel(kind string) string {
 	switch kind {
@@ -339,6 +348,17 @@ func (s *Server) resolveHeadlessPreCapRoleForToken(
 		}
 		requestedRole = AgentRoleNone
 		roleExplicit = true
+	}
+	// ptone/scion#10412 R1 (ruling A): when the effective token at fire is
+	// installation and the stored role was defaulted by the general ladder
+	// (source "ladder"), re-classify under the installation ladder without
+	// ever raising above the stored role.
+	if isInstallation && !noAuth && roleSource == AgentRoleSourceLadder && requestedRole != "" {
+		lowered := minRole(requestedRole, defaultAgentRole)
+		if CompareRoles(lowered, requestedRole) < 0 {
+			capSource = AgentRoleSourceInstallationDefault
+		}
+		requestedRole = lowered
 	}
 
 	if auth.PrincipalKind == store.DelegationPrincipalAgent {
@@ -806,7 +826,7 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		CanDelegateResult:  "allow",
 		AfterSummary:       createAuditAfterSummaryWithSecrets(validatedSecrets),
 	}
-	if effectiveGitHubToken != "" || hc.AgentRoleSource != "" {
+	if effectiveGitHubToken != "" || hc.AgentRoleSource != "" || hc.resolvedRole.roleLadder != "" || hc.resolvedRole.tokenSource != "" {
 		summary := map[string]any{}
 		if scheduledDispatchAudit.AfterSummary != "" {
 			_ = json.Unmarshal([]byte(scheduledDispatchAudit.AfterSummary), &summary)
@@ -819,6 +839,12 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		}
 		if hc.AgentRoleSource != "" {
 			summary["agent_role_source"] = hc.AgentRoleSource
+		}
+		if hc.resolvedRole.roleLadder != "" {
+			summary["role_ladder"] = hc.resolvedRole.roleLadder
+		}
+		if hc.resolvedRole.tokenSource != "" {
+			summary["token_source"] = hc.resolvedRole.tokenSource
 		}
 		isDefaulted := hc.AgentRoleSource == AgentRoleSourceInstallationDefault || hc.AgentRoleSource == AgentRoleSourceLadder
 		if isDefaulted && hc.AgentRole != "" && CompareRoles(childRole, hc.AgentRole) < 0 {
