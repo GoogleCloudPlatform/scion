@@ -2351,7 +2351,7 @@ func TestJiraASAAPI_DeleteEmitsMutationAudit(t *testing.T) {
 	assert.Equal(t, created.ID, got.TargetID)
 	assert.NotEmpty(t, got.ActorPrincipalID)
 
-	var before map[string]string
+	var before map[string]any
 	require.NoError(t, json.Unmarshal([]byte(got.BeforeSummary), &before))
 	assert.Equal(t, created.ID, before["asa_id"])
 	assert.Equal(t, "eng-audit-del", before["asa_name"])
