@@ -2170,22 +2170,32 @@ func webTestLogin(t *testing.T, s store.Store, email, role string) {
 
 func TestHandleTestLogin_GrantsFollowRole(t *testing.T) {
 	srv, s := newLoginGrantServer(t, store.UserRoleMember, nil)
-	const email = "testlogin@example.com"
 
-	webTestLogin(t, s, email, store.UserRoleViewer)
-	assertViewerGrants(t, srv, s, email)
+	const (
+		viewerEmail = "testlogin-viewer@example.com"
+		memberEmail = "testlogin-member@example.com"
+		adminEmail  = "testlogin-admin@example.com"
+	)
 
-	webTestLogin(t, s, email, store.UserRoleMember)
-	assertMemberGrants(t, srv, s, email)
+	webTestLogin(t, s, viewerEmail, store.UserRoleViewer)
+	assertViewerGrants(t, srv, s, viewerEmail)
 
-	webTestLogin(t, s, email, store.UserRoleAdmin)
-	assertAdminGrants(t, s, email)
+	webTestLogin(t, s, memberEmail, store.UserRoleMember)
+	assertMemberGrants(t, srv, s, memberEmail)
 
-	webTestLogin(t, s, email, store.UserRoleMember)
-	assertMemberGrants(t, srv, s, email)
+	webTestLogin(t, s, adminEmail, store.UserRoleAdmin)
+	assertAdminGrants(t, s, adminEmail)
 
-	webTestLogin(t, s, email, store.UserRoleViewer)
-	assertViewerGrants(t, srv, s, email)
+	// Re-signing in as an existing user with a different requested role keeps
+	// both the stored role and its hub grants intact.
+	webTestLogin(t, s, adminEmail, store.UserRoleMember)
+	assertAdminGrants(t, s, adminEmail)
+
+	webTestLogin(t, s, memberEmail, store.UserRoleAdmin)
+	assertMemberGrants(t, srv, s, memberEmail)
+
+	webTestLogin(t, s, viewerEmail, store.UserRoleAdmin)
+	assertViewerGrants(t, srv, s, viewerEmail)
 }
 
 // TestHandleTestLogin_ColdStartAdminHasEffectiveGrant verifies that on a fresh
