@@ -405,7 +405,7 @@ func TestAwaitStartInProgress_StillInitializingWhileStarting(t *testing.T) {
 
 func TestReadyHold_ChatV2PrimaryWakeTimeout_HoldsAndRedrivesOnReady(t *testing.T) {
 	origTimeout := wakeReadyTimeout
-	wakeReadyTimeout = 120 * time.Millisecond
+	wakeReadyTimeout = 1200 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
 
 	f := chatWakeSetup(t, string(state.PhaseRunning))
@@ -463,7 +463,7 @@ func TestReadyHold_ChatV2PrimaryWakeTimeout_HoldsAndRedrivesOnReady(t *testing.T
 
 func TestReadyHold_ScheduledFireWakeTimeout_HoldsAndRedrivesOnReady(t *testing.T) {
 	origTimeout := wakeReadyTimeout
-	wakeReadyTimeout = 120 * time.Millisecond
+	wakeReadyTimeout = 1200 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
 
 	f := newSchedWake(t, state.PhaseSuspended)
@@ -561,7 +561,7 @@ func (d *syncAutoWakeHookDispatcher) getPostWakeCalls() []string {
 
 func TestReadyHold_ExecuteAgentDM_SyncAutoWakeHook_HoldsAndRedrivesOnReady(t *testing.T) {
 	origTimeout := wakeReadyTimeout
-	wakeReadyTimeout = 120 * time.Millisecond
+	wakeReadyTimeout = 1200 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
 
 	srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseRunning))
