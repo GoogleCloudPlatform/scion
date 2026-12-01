@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -145,7 +146,7 @@ func (s *Server) integrationHealthQuery(mgr IntegrationManager, name string) *in
 			// A panicking plugin call must not take the hub down or
 			// leave the flight open: report the plugin as unknown.
 			if r := recover(); r != nil {
-				slog.Error("hub instance registry: integration health query panicked", "integration", name, "panic", r)
+				slog.Error("hub instance registry: integration health query panicked", "integration", name, "panic_type", fmt.Sprintf("%T", r))
 				f.row = hubInstanceIntegrationFromStatus(name, nil)
 			}
 			s.healthIntegrationMu.Lock()

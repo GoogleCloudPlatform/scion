@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -153,27 +152,26 @@ func (s *Server) allLiveHubsHaveAsyncStart() bool {
 // stored or logged.
 //
 // Logging: a read error warns at most once per hubInstanceWarnEvery, and a
-// panic logs at error with a stack at most once per hubInstanceWarnEvery
+// panic logs at error with its type at most once per hubInstanceWarnEvery
 // (each with the number suppressed since its last line); any other answer
 // is logged once per change of its value or reason.
 func (s *Server) refreshAsyncStartGate(ctx context.Context) {
 	var (
 		value     bool
 		reason    string
-		recovered any
-		stack     []byte
+		panicType string
 	)
 	func() {
 		defer func() {
 			if p := recover(); p != nil {
-				recovered, stack = p, debug.Stack()
+				panicType = fmt.Sprintf("%T", p)
 			}
 		}()
 		rctx, cancel := context.WithTimeout(ctx, asyncStartGateRefreshTimeout)
 		defer cancel()
 		value, reason = s.computeAsyncStartGate(rctx)
 	}()
-	if recovered != nil {
+	if panicType != "" {
 		value, reason = false, asyncStartGatePanicked
 	}
 	type logKind int
@@ -196,7 +194,7 @@ func (s *Server) refreshAsyncStartGate(ctx context.Context) {
 		return
 	}
 	now := asyncStartGateNow()
-	readFailed := recovered == nil && strings.HasPrefix(reason, asyncStartGateReadFailed+":")
+	readFailed := panicType == "" && strings.HasPrefix(reason, asyncStartGateReadFailed+":")
 	g.refreshedAt = now
 	g.value = value
 	g.reason = reason
@@ -204,7 +202,7 @@ func (s *Server) refreshAsyncStartGate(ctx context.Context) {
 		g.reason = asyncStartGateReadFailed
 	}
 	switch {
-	case recovered != nil:
+	case panicType != "":
 		if !g.panicWarnedAt.IsZero() && now.Sub(g.panicWarnedAt) < hubInstanceWarnEvery {
 			g.panicSuppressed++
 		} else {
@@ -242,13 +240,9 @@ func (s *Server) refreshAsyncStartGate(ctx context.Context) {
 	log := s.asyncStartGateLog()
 	switch kind {
 	case logPanic:
-		if len(stack) > hubInstancePanicStackBytes {
-			stack = stack[:hubInstancePanicStackBytes]
-		}
 		log.Error("async start disabled: "+asyncStartGatePanicked+"; continuing",
-			"panic", fmt.Sprint(recovered),
-			"suppressed_since_last_log", suppressed,
-			"stack", string(stack))
+			"panic_type", panicType,
+			"suppressed_since_last_log", suppressed)
 	case logReadFailed:
 		log.Warn("async start disabled: "+reason, "suppressed_since_last_log", suppressed)
 	case logEnabled:

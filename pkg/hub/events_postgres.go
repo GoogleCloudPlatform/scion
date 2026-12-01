@@ -543,12 +543,30 @@ func (p *PostgresEventPublisher) runOnListen() {
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
-					p.log.Error("Listen callback panicked", "panic", r)
+					p.log.Error("Listen callback panicked", "panic_type", fmt.Sprintf("%T", r))
 				}
 			}()
 			fn()
 		}()
 	}
+}
+
+// runOnReconnect starts the SetOnReconnect callback, if registered.
+func (p *PostgresEventPublisher) runOnReconnect() {
+	p.mu.RLock()
+	fn := p.onReconnect
+	p.mu.RUnlock()
+	if fn == nil {
+		return
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				p.log.Error("Reconnect callback panicked", "panic_type", fmt.Sprintf("%T", r))
+			}
+		}()
+		fn()
+	}()
 }
 
 // runListener maintains a dedicated connection that LISTENs on the desired
@@ -604,19 +622,7 @@ func (p *PostgresEventPublisher) runListener() {
 			//   2. Any event processed concurrently triggers its own
 			//      refreshAndApply, which will pick up the latest state.
 			//   3. The 60s poll backstop provides an additional safety net.
-			p.mu.RLock()
-			fn := p.onReconnect
-			p.mu.RUnlock()
-			if fn != nil {
-				go func() {
-					defer func() {
-						if r := recover(); r != nil {
-							p.log.Error("Reconnect callback panicked", "panic", r)
-						}
-					}()
-					fn()
-				}()
-			}
+			p.runOnReconnect()
 		}
 		firstConnect = false
 
