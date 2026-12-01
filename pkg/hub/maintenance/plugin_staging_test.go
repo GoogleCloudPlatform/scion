@@ -236,9 +236,79 @@ func TestPluginSwap_RestoreMarkerStuckNotMovable(t *testing.T) {
 	wantFile(t, filepath.Join(sw.staging, "old", "scion-plugin-a"), "a old")
 }
 
+// TestPluginSwap_RestoreFailedMovesAside (ptone/scion#7513): when a restore
+// fails even though the applied marker was removed cleanly, the kept staging
+// directory is still moved off the staging prefix so the next update's
+// removeStalePluginStaging does not delete the only copies of the old builds.
+func TestPluginSwap_RestoreFailedMovesAside(t *testing.T) {
+	sw, dir := restoreMarkerSetup(t, 0)
+	orig := sw.staging
+	blockRestore(t, dir)
+	err := sw.restore()
+	if err == nil || strings.Contains(err.Error(), "still marked applied") {
+		t.Fatalf("restore = %v, want a restore failure without marker warning", err)
+	}
+	if !strings.HasPrefix(filepath.Base(sw.staging), pluginKeptPrefix) || sw.staging == orig {
+		t.Fatalf("staging = %s, want it moved under %s", sw.staging, pluginKeptPrefix)
+	}
+	if !strings.Contains(err.Error(), filepath.Join(sw.staging, "old")) {
+		t.Fatalf("restore = %v, want error to name %s", err, filepath.Join(sw.staging, "old"))
+	}
+	if _, err := os.Stat(orig); !os.IsNotExist(err) {
+		t.Fatalf("original staging still there: %v", err)
+	}
+	if !sw.keep {
+		t.Fatal("staging not kept")
+	}
+	sw.cleanup()
+	removeStalePluginStaging(io.Discard, dir)
+	if removed, err := RemoveAppliedPluginStaging(dir); err != nil || len(removed) != 0 {
+		t.Fatalf("RemoveAppliedPluginStaging removed %v (%v)", removed, err)
+	}
+	wantFile(t, filepath.Join(sw.staging, "old", "scion-plugin-a"), "a old")
+
+	// A second failed restore leaves the already-moved directory in place
+	// rather than renaming it again.
+	kept := sw.staging
+	if err := sw.restore(); err == nil {
+		t.Fatal("second restore = nil, want failure")
+	}
+	if sw.staging != kept {
+		t.Fatalf("second restore moved staging from %s to %s", kept, sw.staging)
+	}
+	wantFile(t, filepath.Join(kept, "old", "scion-plugin-a"), "a old")
+}
+
+// TestPluginSwap_RestoreFailedNotMovable: when a restore fails after the
+// applied marker was removed, and moving the kept staging aside fails (the
+// plugin dir is read-only), the error surfaces the move failure and warns
+// that the next update would remove the backups.
+func TestPluginSwap_RestoreFailedNotMovable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write a 0555 directory")
+	}
+	sw, dir := restoreMarkerSetup(t, 0)
+	blockRestore(t, dir)
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	err := sw.restore()
+	if err == nil || !strings.Contains(err.Error(), "could not be moved aside") || !strings.Contains(err.Error(), "move "+filepath.Join(sw.staging, "old")+" aside") {
+		t.Fatalf("restore = %v, want the move-it-by-hand warning", err)
+	}
+	if strings.Contains(err.Error(), "still marked applied") {
+		t.Fatalf("restore = %v, should not claim marker is still applied", err)
+	}
+	if !sw.keep || !strings.HasPrefix(filepath.Base(sw.staging), pluginStagingPrefix) {
+		t.Fatalf("keep %v, staging %s", sw.keep, sw.staging)
+	}
+	wantFile(t, filepath.Join(sw.staging, "old", "scion-plugin-a"), "a old")
+}
+
 // TestPluginSwap_RestoreMarkerRetried: a marker removal that fails once is
-// retried when the restore fails, so the kept staging is unmarked and the
-// startup cleanup leaves it.
+// retried when the restore fails, so the kept staging is unmarked, moved off
+// the staging prefix, and left alone by both cleanups.
 func TestPluginSwap_RestoreMarkerRetried(t *testing.T) {
 	sw, dir := restoreMarkerSetup(t, 1)
 	blockRestore(t, dir)
@@ -246,12 +316,17 @@ func TestPluginSwap_RestoreMarkerRetried(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "still marked applied") {
 		t.Fatalf("restore = %v, want a plain restore failure", err)
 	}
+	if !strings.HasPrefix(filepath.Base(sw.staging), pluginKeptPrefix) {
+		t.Fatalf("staging = %s, want it moved under %s", sw.staging, pluginKeptPrefix)
+	}
 	if isAppliedPluginStaging(sw.staging) {
 		t.Fatal("kept staging still marked")
 	}
+	removeStalePluginStaging(io.Discard, dir)
 	if removed, err := RemoveAppliedPluginStaging(dir); err != nil || len(removed) != 0 {
 		t.Fatalf("RemoveAppliedPluginStaging removed %v (%v)", removed, err)
 	}
+	wantFile(t, filepath.Join(sw.staging, "old", "scion-plugin-a"), "a old")
 }
 
 // TestPluginSwap_RestoreSucceedsDespiteMarkerFailure: when every plugin is

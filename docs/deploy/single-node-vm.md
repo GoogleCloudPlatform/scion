@@ -258,15 +258,13 @@ call:
 - If the update fails after activation (a plugin cannot be swapped in, or
   the restart cannot be recorded or requested), the Hub goes back to the
   previous release and the previous plugins are put back. If a plugin
-  cannot be put back, its old binary is kept in a
-  `.scion-update-*/old/` directory inside the plugin directory, and the
-  error says so. The next update removes such directories, with a warning
-  in the run log. If such a directory cannot have its applied marker
-  removed, it is renamed to `.scion-plugins-kept-<timestamp>`, which no
-  cleanup removes: the error names it, and you remove it once the plugins
-  work. If that rename fails too, the directory stays marked as applied,
-  and the error asks you to move its backups aside before you restart the
-  Hub; otherwise the next start removes them.
+  cannot be put back, its staging directory is renamed to
+  `.scion-plugins-kept-<timestamp>` (with the old binaries under `old/`),
+  which neither the startup cleanup nor the next update removes: the error
+  names it, and you remove it once the plugins work. If that rename fails,
+  the directory stays under `.scion-update-*` and the error asks you to move
+  its backups aside before the next update (or before restarting the Hub if
+  its applied marker could not be removed either).
 - After a successful update, the downloads in the temporary directory are
   removed before the restart. The previous plugin builds stay in a
   `.scion-update-*/old/` directory, marked as applied, so a failure to

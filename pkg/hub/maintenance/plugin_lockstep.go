@@ -65,10 +65,10 @@ const pluginStagingPrefix = ".scion-update-"
 // never taken for a finished update (ptone/scion#7177).
 const pluginStagingAppliedMarker = "applied"
 
-// pluginKeptPrefix names a staging directory moved aside because it holds
-// the only copies of old plugin builds and its applied marker could not be
-// removed. It is outside pluginStagingPrefix, so neither the startup cleanup
-// nor the next update removes it; the operator does.
+// pluginKeptPrefix names a staging directory moved aside because a failed
+// restore left it holding the only copies of old plugin builds. It is
+// outside pluginStagingPrefix, so neither the startup cleanup nor the next
+// update removes it; the operator does.
 const pluginKeptPrefix = ".scion-plugins-kept-"
 
 // pluginsSubdir is where a retained release keeps the plugin binaries that
@@ -470,13 +470,15 @@ func (sw *pluginSwap) restore() error {
 	sw.swapped = failed
 	if len(errs) > 0 {
 		sw.keep = true
-		// The kept directory holds the only copies of old builds, so it must
-		// not stay marked applied: the next start would remove it. Retry a
-		// marker removal that failed, and say so if it still fails.
+		// The kept directory holds the only copies of old builds, so move
+		// it off pluginStagingPrefix: neither the next start nor the next
+		// update may remove it. Still retry a failed marker removal first so
+		// the move-failed fallback is as safe as possible.
 		if markerErr != nil {
-			if markerErr = removePluginStagingMarker(marker); markerErr != nil {
-				errs = append(errs, sw.moveKeptStaging(markerErr))
-			}
+			markerErr = removePluginStagingMarker(marker)
+		}
+		if moveErr := sw.moveKeptStaging(markerErr); moveErr != nil {
+			errs = append(errs, moveErr)
 		}
 		return fmt.Errorf("%w (the old binaries are kept in %s)", errors.Join(errs...), filepath.Join(sw.staging, "old"))
 	}
@@ -507,19 +509,29 @@ func (sw *pluginSwap) markApplied(logger io.Writer) {
 	}
 }
 
-// moveKeptStaging is the last resort when a staging directory holding the
-// only old builds stays marked applied: it renames the directory off
-// pluginStagingPrefix (to pluginKeptPrefix + a UTC timestamp) so no cleanup
-// removes it, and returns an error that says where the backups are, or, if
-// the rename fails too, that they must be moved aside by hand.
+// moveKeptStaging renames a kept staging directory off pluginStagingPrefix
+// (to pluginKeptPrefix + a UTC timestamp) so neither the startup cleanup nor
+// the next update removes it. When the rename fails, or when markerErr is
+// non-nil, it returns an error explaining where the backups are or that they
+// must be moved aside by hand.
 func (sw *pluginSwap) moveKeptStaging(markerErr error) error {
+	if strings.HasPrefix(filepath.Base(sw.staging), pluginKeptPrefix) {
+		return nil
+	}
 	kept := filepath.Join(sw.dir, pluginKeptPrefix+time.Now().UTC().Format("20060102T150405.000000000Z"))
 	if err := os.Rename(sw.staging, kept); err != nil {
-		return fmt.Errorf("%s is still marked applied (%v) and could not be moved aside (%v), so the next hub start would remove these backups: move %s aside before restarting the hub",
-			sw.staging, markerErr, err, filepath.Join(sw.staging, "old"))
+		if markerErr != nil {
+			return fmt.Errorf("%s is still marked applied (%v) and could not be moved aside (%v), so the next hub start would remove these backups: move %s aside before restarting the hub",
+				sw.staging, markerErr, err, filepath.Join(sw.staging, "old"))
+		}
+		return fmt.Errorf("%s could not be moved aside (%v), so the next update would remove these backups: move %s aside before running another update",
+			sw.staging, err, filepath.Join(sw.staging, "old"))
 	}
 	sw.staging = kept
-	return fmt.Errorf("its applied marker could not be removed (%v), so the backups were moved to %s, which no cleanup removes", markerErr, kept)
+	if markerErr != nil {
+		return fmt.Errorf("its applied marker could not be removed (%v), so the backups were moved to %s, which no cleanup removes", markerErr, kept)
+	}
+	return nil
 }
 
 // removePluginStagingMarker removes an applied marker; a marker that is
