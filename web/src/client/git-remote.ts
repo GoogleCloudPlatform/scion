@@ -454,3 +454,44 @@ export function displayGitRemote(remote: string): string {
   if (at >= 0 && (slash < 0 || at < slash)) r = r.slice(at + 1);
   return r.replace(/\/+$/, '').replace(/\.git$/, '');
 }
+
+/**
+ * Returns true when `remote` uses an SSH git transport (`ssh://...` or
+ * SCP-style `user@host:org/repo`).
+ */
+export function isSSHGitRemote(remote: string): boolean {
+  const trimmed = trimRemote(remote);
+  if (!trimmed) return false;
+  if (trimmed.toLowerCase().startsWith('ssh://')) return true;
+  const scp = splitSCP(trimmed);
+  return scp !== null && SCP_LOGIN.test(scp.login) && HOST_LABELS.test(scp.host);
+}
+
+/**
+ * Extracts the host (and optional non-default port) from a git remote URL or
+ * SCP-style shorthand, or null if it cannot be parsed.
+ */
+export function extractGitRemoteHost(remote: string): { host: string; port?: number } | null {
+  const trimmed = stripQueryAndFragment(trimRemote(remote));
+  if (!trimmed) return null;
+  if (trimmed.includes('://')) {
+    const parsed = parseURLHost(trimmed);
+    if (!parsed || !parsed.host) return null;
+    const port = parsed.port && isPort(parsed.port) ? Number(parsed.port) : undefined;
+    return port ? { host: parsed.host.toLowerCase(), port } : { host: parsed.host.toLowerCase() };
+  }
+  const scp = splitSCP(trimmed);
+  if (scp && HOST_LABELS.test(scp.host)) {
+    return { host: scp.host.toLowerCase() };
+  }
+  const slash = trimmed.indexOf('/');
+  const hostPort = slash >= 0 ? trimmed.slice(0, slash) : trimmed;
+  const colon = hostPort.indexOf(':');
+  const host = colon >= 0 ? hostPort.slice(0, colon) : hostPort;
+  if (HOSTNAME.test(host)) {
+    const portStr = colon >= 0 ? hostPort.slice(colon + 1) : '';
+    const port = portStr && isPort(portStr) ? Number(portStr) : undefined;
+    return port ? { host: host.toLowerCase(), port } : { host: host.toLowerCase() };
+  }
+  return null;
+}

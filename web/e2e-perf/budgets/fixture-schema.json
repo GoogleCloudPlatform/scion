@@ -38,6 +38,7 @@
         "experiments.agent_policy.limit_ceilings:boolean",
         "experiments.agent_policy.telemetry_enforcement:boolean",
         "experiments.federation.project_visitors:boolean",
+        "experiments.git.project_ssh_key:boolean",
         "experiments.hub.access_constraints:boolean",
         "experiments.hub.admin_managed_brokers:boolean",
         "experiments.hub.agent_edit_held:boolean",

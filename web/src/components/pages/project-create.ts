@@ -32,12 +32,14 @@ import { apiFetch, extractApiError, parseApiError, type ApiErrorInfo } from '../
 import {
   GIT_REMOTE_INVALID,
   displayGitRemote,
+  isSSHGitRemote,
   normalizeGitRemote,
   sanitizeGitRemote,
   stripQueryAndFragment,
   trimRemote,
   validateGitRemote,
 } from '../../client/git-remote.js';
+import { FEATURE_FLAGS_CHANGED_EVENT, projectSshKeyEnabled } from '../../utils/feature-flags.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
 import { current, projectsRoot } from '../../client/crumbs.js';
 import type { Capabilities, PageData } from '../../shared/types.js';
@@ -380,13 +382,26 @@ export class ScionPageProjectCreate extends LitElement {
   private slugError: string | null = null;
 
   private pathCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  private boundOnFeatureFlagsChanged = (): void => {
+    this.requestUpdate();
+  };
 
   override connectedCallback(): void {
     super.connectedCallback();
+    if (typeof window !== 'undefined') {
+      window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+    }
     void this.checkCreateCapability();
     void this.checkGitHubApp();
     void this.loadSystemStatus();
     void this.loadTemplates();
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+    }
   }
 
   /**
@@ -714,6 +729,36 @@ export class ScionPageProjectCreate extends LitElement {
 
     .github-app-hint a:hover {
       text-decoration: underline;
+    }
+
+    .ssh-remote-hint {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-secondary);
+      margin-bottom: 1.25rem;
+      padding: 0.625rem 0.75rem;
+      background: var(--scion-primary-tint);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+    }
+
+    .ssh-remote-hint sl-icon {
+      flex-shrink: 0;
+      font-size: 1rem;
+      color: var(--scion-primary);
+      margin-top: 0.125rem;
+    }
+
+    .ssh-remote-hint.ssh-remote-warning {
+      background: var(--scion-warning-bg);
+      border-color: var(--scion-warning-border);
+      color: var(--scion-warning-text);
+    }
+
+    .ssh-remote-hint.ssh-remote-warning sl-icon {
+      color: var(--scion-warning-text);
     }
 
     .exists-dialog-body {
@@ -1550,6 +1595,43 @@ export class ScionPageProjectCreate extends LitElement {
               >
             </div>`
           : nothing}
+        ${this.renderSSHRemoteHint(this.templateGitRemote, templateGitWorkspaceMode(t), true)}
+      </div>
+    `;
+  }
+
+  private renderSSHRemoteHint(
+    remote: string,
+    workspaceMode: GitWorkspaceMode,
+    fromTemplate: boolean
+  ): TemplateResult | typeof nothing {
+    if (!projectSshKeyEnabled() || !isSSHGitRemote(remote)) return nothing;
+    if (workspaceMode === 'shared') {
+      return html`
+        <div class="ssh-remote-hint ssh-remote-warning" data-testid="ssh-remote-hint">
+          <sl-icon name="exclamation-triangle"></sl-icon>
+          <span>
+            ${fromTemplate
+              ? html`This template uses a shared workspace, which clones during project creation and
+                requires a project SSH key up front, while keys can only be added after a project
+                exists. Use a non-shared template or a blank project with per-agent mode to
+                configure an SSH key after creation, or use an HTTPS remote URL with a token.`
+              : html`Shared workspaces clone during project creation and require a project SSH key
+                  up front, which can only be added after a project exists. Use
+                  <strong>Clone per agent</strong> (or <strong>Worktree per agent</strong>) to
+                  configure an SSH key after creation, or use an HTTPS remote URL with a token.`}
+          </span>
+        </div>
+      `;
+    }
+    return html`
+      <div class="ssh-remote-hint" data-testid="ssh-remote-hint">
+        <sl-icon name="key"></sl-icon>
+        <span>
+          SSH remotes require a project SSH deploy key. After creating the project, open
+          <strong>Project Settings → Git access</strong> to generate or upload a key and pin your
+          git host.
+        </span>
       </div>
     `;
   }
@@ -1623,6 +1705,7 @@ export class ScionPageProjectCreate extends LitElement {
               <div class="hint">HTTPS or SSH URL of the git repository.</div>
             </div>
 
+            ${this.renderSSHRemoteHint(this.gitRemote, this.gitWorkspaceMode, false)}
             ${this.githubAppUrl
               ? html`
                   <div class="github-app-hint">

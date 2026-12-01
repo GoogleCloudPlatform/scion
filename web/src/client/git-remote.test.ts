@@ -21,6 +21,8 @@ import {
   GIT_REMOTE_SSH_PORT,
   GIT_REMOTE_TLS_PORT,
   displayGitRemote,
+  extractGitRemoteHost,
+  isSSHGitRemote,
   normalizeGitRemote,
   sanitizeGitRemote,
   stripGitURLCredentials,
@@ -332,5 +334,32 @@ describe('displayGitRemote', () => {
     ['git@gitserver:org/repo', 'gitserver/org/repo'],
   ])('%s -> %s', (input, want) => {
     expect(displayGitRemote(input)).toBe(want);
+  });
+});
+
+describe('isSSHGitRemote', () => {
+  it.each([
+    ['git@github.com:org/repo.git', true],
+    ['ssh://git@gitlab.com/group/repo.git', true],
+    ['SSH://deploy@git.example.com:2222/team/repo', true],
+    ['alice@gitserver:team/repo', true],
+    ['https://github.com/org/repo.git', false],
+    ['http://gitlab.com/group/repo', false],
+    ['github.com/org/repo', false],
+    ['', false],
+  ])('%s -> %s', (input, want) => {
+    expect(isSSHGitRemote(input)).toBe(want);
+  });
+});
+
+describe('extractGitRemoteHost', () => {
+  it.each([
+    ['git@github.com:org/repo.git', { host: 'github.com' }],
+    ['ssh://git@git.example.com:2222/org/repo.git', { host: 'git.example.com', port: 2222 }],
+    ['ssh://git@gitlab.com/group/sub/repo', { host: 'gitlab.com' }],
+    ['https://bitbucket.org/ws/repo.git', { host: 'bitbucket.org' }],
+    ['', null],
+  ])('%s -> %j', (input, want) => {
+    expect(extractGitRemoteHost(input)).toEqual(want);
   });
 });
