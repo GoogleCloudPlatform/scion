@@ -244,11 +244,31 @@ func resolveDeleteRepairCandidateHomes(ctx context.Context, agentName, sharerKey
 	return homes, resolvedProjectDir
 }
 
+// runtimeImageForDelete returns the image of the runtime entry ref names, or
+// "" when there is none or it cannot be listed. Delete calls it before it
+// removes the entry.
+func (m *AgentManager) runtimeImageForDelete(ctx context.Context, agentName string, ref runtime.RunRef) string {
+	if m == nil || m.Runtime == nil || ref.ID == "" {
+		return ""
+	}
+	entries, err := m.listRuntime(ctx, map[string]string{"scion.name": api.Slugify(agentName)})
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if runtime.AgentOperationID(e) == ref.ID {
+			return e.Image
+		}
+	}
+	return ""
+}
+
 // resolveDeleteRepairImage finds an already-present local image on rt for the
 // ownership repair helper (which runs with --pull=never). It checks the
-// agent's recorded image first, then the project's effective harness-config
-// images. It never pulls an image during delete.
-func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedProjectDir, preDeleteImage string, settings *config.VersionedSettings) string {
+// agent's recorded image first, then the image of the agent's runtime entry
+// read before the entry was removed, then the project's effective
+// harness-config images. It never pulls an image during delete.
+func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedProjectDir, preDeleteImage, runtimeImage string, settings *config.VersionedSettings) string {
 	var candidates []string
 	seen := map[string]struct{}{}
 	add := func(img string) {
@@ -262,6 +282,7 @@ func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedP
 		candidates = append(candidates, img)
 	}
 	add(preDeleteImage)
+	add(runtimeImage)
 	if settings != nil {
 		if settings.DefaultHarnessConfig != "" {
 			if hc, ok := settings.HarnessConfigs[settings.DefaultHarnessConfig]; ok {
@@ -291,7 +312,7 @@ func resolveDeleteRepairImage(ctx context.Context, rt runtime.Runtime, resolvedP
 // home/ directories to the current process's UID:GID after a permission error
 // blocked deletion (ptone/scion#10032). It returns true if at least one home
 // directory was repaired and the caller should retry removal.
-func (m *AgentManager) repairAgentHomesForDelete(ctx context.Context, agentName, sharerKey, projectPath, hubProjectID, preDeleteImage string) bool {
+func (m *AgentManager) repairAgentHomesForDelete(ctx context.Context, agentName, sharerKey, projectPath, hubProjectID, preDeleteImage, runtimeImage string) bool {
 	if m == nil || m.Runtime == nil {
 		return false
 	}
@@ -313,7 +334,7 @@ func (m *AgentManager) repairAgentHomesForDelete(ctx context.Context, agentName,
 			"process_uid", procUID, "process_gid", procGID)
 		return false
 	}
-	img := resolveDeleteRepairImage(ctx, m.Runtime, resolvedProjectDir, preDeleteImage, settings)
+	img := resolveDeleteRepairImage(ctx, m.Runtime, resolvedProjectDir, preDeleteImage, runtimeImage, settings)
 	if img == "" {
 		slog.Warn("delete: agent home ownership repair skipped; no local image available",
 			"agent", agentName)

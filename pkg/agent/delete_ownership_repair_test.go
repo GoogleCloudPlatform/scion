@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
@@ -642,5 +643,65 @@ func TestDeleteTarget_NFSExportGroupNotRuntimeSkipsRepair(t *testing.T) {
 	}
 	if _, statErr := os.Stat(agentDir); statErr != nil {
 		t.Errorf("agentDir should remain when the repair is skipped: %v", statErr)
+	}
+}
+
+// A Hub-started agent has no image in scion-agent.json, and the project's
+// harness configs name the image without the hub's image_registry, so neither
+// is present locally. The repair must use the image of the agent's runtime
+// entry, read before the entry is removed.
+func TestDeleteTarget_RepairUsesRuntimeEntryImageWhenConfigHasNone(t *testing.T) {
+	projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", `{"harness":"copilot"}`)
+	repaired := deleteFailingUntilRepaired(t, homeDir)
+
+	const fullImage = "registry.example/scion/scion-copilot:latest"
+	entryGone := false
+	rt := &deleteRepairingRuntime{
+		MockRuntime: &runtime.MockRuntime{
+			ListFunc: func(_ context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+				if entryGone || filter["scion.name"] != "alpha" {
+					return nil, nil
+				}
+				return []api.AgentInfo{
+					{ContainerID: "other", Name: "alpha", Image: "registry.example/scion/scion-claude:latest"},
+					{ContainerID: "c1", Name: "alpha", Image: fullImage},
+				}, nil
+			},
+			DeleteFunc: func(context.Context, runtime.RunRef) error {
+				entryGone = true
+				return nil
+			},
+		},
+		localImages: map[string]bool{fullImage: true, "registry.example/scion/scion-claude:latest": true},
+		onRepair: func(runtime.AgentHomeOwnershipRepair) error {
+			*repaired = true
+			return nil
+		},
+	}
+	_, err := NewManager(rt).DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{ID: "c1"}, true, projectDir, false)
+	if err != nil {
+		t.Fatalf("DeleteTarget failed after repair: %v", err)
+	}
+	if len(rt.repairs) != 1 {
+		t.Fatalf("repairs = %d, want 1", len(rt.repairs))
+	}
+	if got := rt.repairs[0].Image; got != fullImage {
+		t.Errorf("repair Image = %q, want the runtime entry's image %q", got, fullImage)
+	}
+	if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+	}
+}
+
+// Without a runtime entry (files only) the image lookup lists nothing and the
+// repair falls back to the recorded image as before.
+func TestRuntimeImageForDelete_NoEntryID(t *testing.T) {
+	called := false
+	rt := &runtime.MockRuntime{ListFunc: func(context.Context, map[string]string) ([]api.AgentInfo, error) {
+		called = true
+		return nil, nil
+	}}
+	if got := (&AgentManager{Runtime: rt}).runtimeImageForDelete(context.Background(), "alpha", runtime.RunRef{}); got != "" || called {
+		t.Errorf("runtimeImageForDelete = %q (listed %v), want \"\" without listing", got, called)
 	}
 }

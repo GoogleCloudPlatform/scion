@@ -561,6 +561,13 @@ func (m *AgentManager) DeleteTarget(ctx context.Context, agentName, sharerKey st
 const deletePreStopTimeout = 10 * time.Second
 
 func (m *AgentManager) deleteResolved(ctx context.Context, agentName, sharerKey string, ref runtime.RunRef, deleteFiles bool, projectPath string, removeBranch bool) (bool, error) {
+	// The runtime entry's image is read before the entry is removed: an
+	// agent started through the Hub has no image in scion-agent.json, so
+	// this is the only local record of the image an ownership repair can run.
+	var runtimeImage string
+	if deleteFiles {
+		runtimeImage = m.runtimeImageForDelete(ctx, agentName, ref)
+	}
 	if targetID := ref.ID; targetID != "" {
 		// Stop the container gracefully before force-removing it. This ensures
 		// bind mounts (e.g. shared-dir volumes) are properly released before
@@ -600,7 +607,7 @@ func (m *AgentManager) deleteResolved(ctx context.Context, agentName, sharerKey 
 		preDeleteImage := capturePreDeleteAgentImage(ctx, agentName, sharerKey, projectPath, hubProjectID)
 		branchDeleted, err := deleteHubFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch)
 		if err != nil && !errors.Is(err, ErrAgentProjectUnresolved) && !errors.Is(err, ErrAgentFilesDeleteRefused) && isDeleteRepairableErr(err) {
-			if m.repairAgentHomesForDelete(ctx, agentName, sharerKey, projectPath, hubProjectID, preDeleteImage) {
+			if m.repairAgentHomesForDelete(ctx, agentName, sharerKey, projectPath, hubProjectID, preDeleteImage, runtimeImage) {
 				retryBranchDeleted, retryErr := deleteHubFiles(agentName, sharerKey, projectPath, hubProjectID, removeBranch)
 				branchDeleted = branchDeleted || retryBranchDeleted
 				err = retryErr
