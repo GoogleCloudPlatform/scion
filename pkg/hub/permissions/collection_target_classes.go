@@ -277,6 +277,9 @@ var CollectionTargetClasses = map[string][]TargetClassKind{
 	"webhook_endpoint.create": {TargetClassKindProjectScoped}, "webhook_endpoint.update": {},
 	"webhook_endpoint.send": {}, "webhook_endpoint.delete": {},
 
+	// rule.author_direct — CapabilityScope for direct rule authoring within a project (ptone/scion#10464).
+	"rule.author_direct": {TargetClassKindProjectScoped},
+
 	// project.secret_read — agent self-service, no CapabilityKind, always
 	// an existing project's secret.
 	"project.secret_read": {},

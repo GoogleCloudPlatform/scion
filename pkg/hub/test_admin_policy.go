@@ -352,6 +352,10 @@ var testAdminPermissionPolicy = map[string]testAdminPolicy{
 	"github_trigger.comment":   testAdminPolicyDeny,
 	"github_trigger.configure": testAdminPolicyDeny,
 
+	// Cross-consumer direct rule authoring for agents (ptone/scion#10464):
+	// custom roles only; test admins neither exercise nor delegate it.
+	"rule.author_direct": testAdminPolicyDeny,
+
 	// Material delivery and runtime retrieval of secret values.
 	"secret.deliver":          testAdminPolicyDeny,
 	"env_var.deliver":         testAdminPolicyDeny,

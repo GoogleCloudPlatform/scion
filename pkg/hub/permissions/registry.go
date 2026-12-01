@@ -63,6 +63,9 @@ const (
 	// ResourceGitHubTrigger covers project-scoped GitHub App trigger
 	// actions and source settings (ptone/scion#836, ptone/scion#8090).
 	ResourceGitHubTrigger = "github_trigger"
+	// ResourceRule covers cross-consumer rule authoring capabilities
+	// shared across triggers and message policies (ptone/scion#10464).
+	ResourceRule = "rule"
 
 	// ResourceInbox and ResourceUserSkillInjection are self-scoped resource
 	// types: their records belong to one user and carry no project or hub
@@ -145,6 +148,11 @@ const (
 	// (ptone/scion#836, ptone/scion#8090).
 	ActionComment   = "comment"
 	ActionConfigure = "configure"
+	// ActionAuthorDirect permits an agent principal to author rules
+	// (triggers and message policies) directly without creating a
+	// rule_proposal (ptone/scion#10464). Grantable via custom roles only;
+	// never included in any default role ladder.
+	ActionAuthorDirect = "author_direct"
 
 	// PermissionGCPServiceAccountUse is the gcp_service_account.use
 	// permission ID. Named so pkg/hub/authz.go's agent-scope handling for
@@ -461,6 +469,13 @@ var Registry = []Permission{
 	{ID: "webhook_endpoint.update", Resource: ResourceWebhookEndpoint, Action: ActionUpdate, CapabilityKind: CapabilityResource, UATScope: "webhook_endpoint:update", Description: "Update, disable, enable or rotate the secret of a webhook endpoint", Enforcement: []string{"pkg/hub/handlers_webhook_endpoints.go"}},
 	{ID: "webhook_endpoint.send", Resource: ResourceWebhookEndpoint, Action: ActionSend, CapabilityKind: CapabilityResource, UATScope: "webhook_endpoint:send", Description: "Send an authenticated webhook event to a hub_token endpoint", Enforcement: []string{"pkg/hub/handlers_hooks_ingress.go", "pkg/hub/trigger_authz.go"}},
 	{ID: "webhook_endpoint.delete", Resource: ResourceWebhookEndpoint, Action: ActionDelete, CapabilityKind: CapabilityResource, UATScope: "webhook_endpoint:delete", Description: "Delete a webhook endpoint", Enforcement: []string{"pkg/hub/handlers_webhook_endpoints.go"}},
+
+	// Cross-consumer direct rule authoring permission for agent principals
+	// (ptone/scion#10464). Grantable via custom roles only; never in any
+	// default built-in project/hub role (other than super-admin's full set)
+	// or default agent role ladder. Inert until direct-authoring enforcement
+	// lands in follow-up slices.
+	{ID: "rule.author_direct", Resource: ResourceRule, Action: ActionAuthorDirect, CapabilityKind: CapabilityScope, Description: "Author triggers and message policies directly as an agent without submitting a rule proposal (custom roles only)", NonRouteUse: []string{"Direct rule authoring permission for agent principals across triggers and message policies (ptone/scion#10464)"}},
 
 	// Extensions to existing resource types (Phase 2 D4 resolution)
 	{ID: "user.invite", Resource: ResourceUser, Action: ActionInvite, CapabilityKind: CapabilityScope, UATScope: "user:invite", Description: "Invite users", Enforcement: []string{"pkg/hub/route_metadata.go:admin.users.invite", "pkg/hub/route_metadata.go:admin.users.invite.bulk", "pkg/hub/route_metadata.go:admin.invites", "pkg/hub/route_metadata.go:admin.invites.byId", "pkg/hub/handlers_users_provision.go:handleProvisionUser"}},

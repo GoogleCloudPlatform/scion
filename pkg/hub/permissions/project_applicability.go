@@ -210,6 +210,9 @@ var ProjectTargetApplicability = map[string]bool{
 	"webhook_endpoint.create": true, "webhook_endpoint.update": true,
 	"webhook_endpoint.send": true, "webhook_endpoint.delete": true,
 
+	// rule.author_direct — project-scoped direct rule authoring for agents (ptone/scion#10464).
+	"rule.author_direct": true,
+
 	"project.secret_read": true,
 
 	// Material delivery and runtime-use permissions (ptone/scion#2129): every

@@ -352,6 +352,10 @@ func TestRegisteredPermissionsConsumed(t *testing.T) {
 		// trigger action at rule save/update and fire time (Stage 3 G3-action,
 		// ptone/scion#8090), NonRouteUse only.
 		"github_trigger.comment": "Checked by the github.comment trigger action at rule save/update and fire time (Stage 3 G3-action, ptone/scion#8090), NonRouteUse only",
+		// Direct rule authoring permission for agent principals across triggers
+		// and message policies (ptone/scion#10464): custom roles only, inert
+		// until direct-authoring enforcement lands.
+		"rule.author_direct": "Direct rule authoring permission for agent principals (ptone/scion#10464), NonRouteUse only; inert until direct-authoring enforcement lands",
 	}
 
 	var unconsumed []string
