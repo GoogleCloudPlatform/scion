@@ -410,7 +410,8 @@ func (s *Server) startGitHubAppIdentityInit(ctx context.Context) {
 		defer cancel()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("GitHub App startup identity fetch: recovered from panic", "panic", fmt.Sprint(r))
+				slog.Error("GitHub App startup identity fetch: recovered from panic",
+					"panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		s.initGitHubAppIdentity(runCtx)

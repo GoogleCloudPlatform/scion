@@ -7803,8 +7803,8 @@ func (s *Server) runScheduleFire(ctx context.Context, log *slog.Logger, sched st
 		defer func() {
 			if r := recover(); r != nil {
 				panicked = true
-				errMsg = fmt.Sprintf("handler panicked: %v", r)
-				log.Error("schedule-evaluator: event handler panicked", "panic", r)
+				errMsg = "handler panicked"
+				log.Error("schedule-evaluator: event handler panicked", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		out = s.fireAction(handlerCtx, req)
@@ -9570,7 +9570,7 @@ func (s *Server) recoveryMiddleware(next http.Handler) http.Handler {
 					panic(err)
 				}
 				slog.Error("Panic recovered",
-					slog.Any("error", err),
+					slog.String("panic_type", fmt.Sprintf("%T", err)),
 					slog.String("path", logging.RequestPath(r)),
 				)
 				InternalError(w)
