@@ -89,6 +89,7 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   FLAT_BROKERS_FLAG,
   isFeatureEnabled,
+  projectSshKeyEnabled,
   systemOneEnabled,
   tokenBudgetsEnabled,
   trajectoryCaptureEnabled,
@@ -118,6 +119,7 @@ import '../shared/injected-skills-panel.js';
 import '../shared/pre-start-hook-list.js';
 import '../shared/token-budgets-panel.js';
 import '../shared/project-system-one-instances-panel.js';
+import '../shared/project-git-access-card.js';
 import {
   fetchProjectGitHub,
   isProjectGitHubConnected,
@@ -2950,6 +2952,15 @@ export class ScionPageProjectSettings extends LitElement {
 
       ${this.renderConfigSection()} ${this.renderMembersSection()} ${this.renderResourcesSection()}
       ${this.renderMessagingPolicySection()} ${this.renderGitHubAppSection()}
+      ${projectSshKeyEnabled()
+        ? html`
+            <scion-project-git-access-card
+              .projectId=${this.project.id}
+              .gitRemote=${this.project.gitRemote || ''}
+              ?canEdit=${canAny(this.project._capabilities, 'update', 'manage')}
+            ></scion-project-git-access-card>
+          `
+        : nothing}
       ${accessConstraintsEnabled()
         ? html`
             <scion-boundary-summary-notice

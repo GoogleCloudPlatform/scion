@@ -1695,7 +1695,7 @@ var compiled = []Experiment{
 		Title:       "Project SSH git keys",
 		Description: "Enables dedicated project-scoped SSH keys and pinned known_hosts management (/api/v1/projects/{id}/git/ssh-key and ssh-known-hosts) for SSH git remotes (ptone/scion#1421). While off, SSH key endpoints answer 404 and SSH remotes stay refused.",
 		Default:     false,
-		Layers:      []Layer{LayerServer},
+		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#1421",
 		Owner:       "auth",

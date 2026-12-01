@@ -178,6 +178,7 @@ export function buildFixture() {
           'agent_policy.limit_ceilings': false,
           'agent_policy.telemetry_enforcement': false,
           'federation.project_visitors': false,
+          'git.project_ssh_key': false,
           'hub.access_constraints': false,
           'hub.admin_managed_brokers': false,
           'hub.agent_edit_held': false,

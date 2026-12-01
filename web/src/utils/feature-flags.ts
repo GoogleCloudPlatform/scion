@@ -562,6 +562,20 @@ export function neverSuspendEnabled(): boolean {
 }
 
 /**
+ * Project SSH git keys (git.project_ssh_key, ptone/scion#1421):
+ * shows the Project -> Settings -> Git access card for SSH deploy keys and
+ * pinned known_hosts, and the SSH remote hint on project creation. Presentation
+ * only: the hub enforces git.project_ssh_key on /api/v1/projects/{id}/git/*
+ * (404 while off) and on SSH git operations. Default OFF.
+ */
+export const PROJECT_SSH_KEY_FLAG = 'git.project_ssh_key';
+
+/** Whether project SSH git key UI surfaces are enabled in this session. */
+export function projectSshKeyEnabled(): boolean {
+  return isFeatureEnabled(PROJECT_SSH_KEY_FLAG);
+}
+
+/**
  * Hidden-tab stream close (ptone/scion#5235): a tab hidden for 60 s closes
  * its events streams (view, agent feed, terminal metadata) and reopens them
  * with a resync when shown. PTY sockets are unaffected. Presentation only:
