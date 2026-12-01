@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -48,6 +49,34 @@ type onboardingStatusResult struct {
 	ImageRegistry string `json:"imageRegistry,omitempty"`
 }
 
+// onboardingStatusHTTPError records a non-200 HTTP response from
+// /api/v1/system/status so retries can fail fast on deterministic 4xx/auth
+// errors instead of sleeping and retrying.
+type onboardingStatusHTTPError struct {
+	statusCode int
+}
+
+func (e onboardingStatusHTTPError) Error() string {
+	return fmt.Sprintf("onboarding status: HTTP %d", e.statusCode)
+}
+
+// onboardingStatusRetryable reports whether an onboarding-status error should
+// be retried. Deterministic 4xx client/auth errors (such as 401, 403, 404)
+// fail fast to the fallback; 408 Request Timeout, 429 Too Many Requests, 5xx,
+// and transport/decode errors are retried.
+func onboardingStatusRetryable(err error) bool {
+	var httpErr onboardingStatusHTTPError
+	if errors.As(err, &httpErr) {
+		if httpErr.statusCode >= http.StatusBadRequest &&
+			httpErr.statusCode < http.StatusInternalServerError &&
+			httpErr.statusCode != http.StatusRequestTimeout &&
+			httpErr.statusCode != http.StatusTooManyRequests {
+			return false
+		}
+	}
+	return true
+}
+
 // fetchOnboardingStatus asks the hub at baseURL (no trailing slash) for its
 // onboarding status. The endpoint is workstation-only and loopback-only, and
 // authenticates with the workstation dev token, sent as a bearer token when
@@ -72,7 +101,7 @@ func fetchOnboardingStatus(client *http.Client, baseURL, token string) (onboardi
 		return result, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return result, fmt.Errorf("onboarding status: HTTP %d", resp.StatusCode)
+		return result, onboardingStatusHTTPError{statusCode: resp.StatusCode}
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
 		return result, fmt.Errorf("onboarding status: %w", err)
@@ -138,6 +167,18 @@ func quickstartStatusAllowed(baseURL string) bool {
 	return hubsync.CheckUserHubTransport(baseURL) == nil
 }
 
+// Retry parameters for the workstation quickstart onboarding-status probe
+// (ptone/scion#7062): right after readiness, a slow first status request can
+// hit the 5 s per-attempt timeout under load. Retrying up to 3 attempts within
+// a 15 s total budget avoids falling back to the settings-file signal on a
+// transient startup hiccup, while a healthy hub returns on the first attempt.
+const (
+	quickstartStatusMaxAttempts    = 3
+	quickstartStatusAttemptTimeout = 5 * time.Second
+	quickstartStatusBudget         = 15 * time.Second
+	quickstartStatusBackoffBase    = 250 * time.Millisecond
+)
+
 // Test seams for printWorkstationQuickstart, so unit tests never wait on or
 // talk to a real server.
 var (
@@ -146,7 +187,55 @@ var (
 	quickstartBrowserAllowed   = browserAutoOpenAllowed
 	quickstartOpenBrowser      = util.OpenBrowser
 	quickstartStdoutIsTerminal = stdoutIsTerminal
+	quickstartStatusNow        = time.Now
+	quickstartStatusSleep      = time.Sleep
 )
+
+// retryQuickstartOnboardingStatus calls probe up to quickstartStatusMaxAttempts
+// times with exponential backoff, clamping each attempt's timeout to the
+// remaining quickstartStatusBudget. It stops early on success, on deterministic
+// 4xx/auth errors, or when quickstartStatusBudget has been exhausted.
+func retryQuickstartOnboardingStatus(probe func(timeout time.Duration) (onboardingStatusResult, error)) (onboardingStatusResult, error) {
+	start := quickstartStatusNow()
+	deadline := start.Add(quickstartStatusBudget)
+	remaining := quickstartStatusBudget
+	var (
+		status onboardingStatusResult
+		err    error
+	)
+	for attempt := 0; attempt < quickstartStatusMaxAttempts; attempt++ {
+		if attempt > 0 {
+			remaining = deadline.Sub(quickstartStatusNow())
+			if remaining <= 0 {
+				break
+			}
+		}
+		attemptTimeout := min(quickstartStatusAttemptTimeout, remaining)
+		status, err = probe(attemptTimeout)
+		if err == nil {
+			return status, nil
+		}
+		if !onboardingStatusRetryable(err) {
+			break
+		}
+		if attempt+1 >= quickstartStatusMaxAttempts {
+			break
+		}
+		backoff := quickstartStatusBackoffBase << attempt
+		remaining = deadline.Sub(quickstartStatusNow())
+		if remaining <= backoff {
+			break
+		}
+		slog.Debug("Onboarding status request failed; retrying",
+			"attempt", attempt+1,
+			"max_attempts", quickstartStatusMaxAttempts,
+			"backoff", backoff,
+			"error", err,
+		)
+		quickstartStatusSleep(backoff)
+	}
+	return status, err
+}
 
 // quickstartDevSignIn sends the server's dev token to baseURL. It does not
 // apply the transport rule itself; its caller checks quickstartStatusAllowed
@@ -160,6 +249,6 @@ var quickstartDevSignIn = func(baseURL, token, next string) (devSignInLink, erro
 // apply the transport rule itself; its caller checks quickstartStatusAllowed
 // first (the hub constructor source scan in hub_transport_policy_test.go keeps
 // it so).
-var quickstartOnboardingStatus = func(baseURL, token string) (onboardingStatusResult, error) {
-	return fetchOnboardingStatus(&http.Client{Timeout: 5 * time.Second}, baseURL, token)
+var quickstartOnboardingStatus = func(baseURL, token string, timeout time.Duration) (onboardingStatusResult, error) {
+	return fetchOnboardingStatus(&http.Client{Timeout: timeout}, baseURL, token)
 }

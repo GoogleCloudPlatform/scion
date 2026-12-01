@@ -1208,7 +1208,9 @@ func printWorkstationQuickstart(settingsMissingBeforeStart bool, globalDir strin
 			serverToken = readServerDevToken(serverCfg, globalDir)
 		}
 		if serverUp && hubEnabled && tokenAllowed {
-			status, statusErr = quickstartOnboardingStatus(baseURL, serverToken)
+			status, statusErr = retryQuickstartOnboardingStatus(func(timeout time.Duration) (onboardingStatusResult, error) {
+				return quickstartOnboardingStatus(baseURL, serverToken, timeout)
+			})
 		}
 		if statusErr != nil {
 			slog.Debug("Onboarding status unavailable; using the settings-file signal", "error", statusErr)
