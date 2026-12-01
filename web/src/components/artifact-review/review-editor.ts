@@ -100,6 +100,10 @@ export class ScionReviewEditor extends LitElement {
   private controller: ReviewController | null = null;
   /** The text last loaded or reported, to tell outside changes from echoes. */
   private known = '';
+  /** The text last loaded or emitted in review-change. */
+  private lastReported = '';
+  /** Whether the document has changed since the last load or review-change emit. */
+  private unreported = false;
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
   private starting: Promise<void> | null = null;
 
@@ -120,6 +124,7 @@ export class ScionReviewEditor extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.clearTimer();
+    this.unreported = false;
     void this.controller?.destroy();
     this.controller = null;
     this.starting = null;
@@ -216,6 +221,8 @@ export class ScionReviewEditor extends LitElement {
     if (!this.controller) return;
     this.clearTimer();
     this.known = text;
+    this.lastReported = text;
+    this.unreported = false;
     if (this.controller.load(text, this.baseContent)) {
       this.emit('review-ready', {});
       if (this.controller.baseFailClosed) {
@@ -270,15 +277,19 @@ export class ScionReviewEditor extends LitElement {
   }
 
   private scheduleChange(): void {
+    this.unreported = true;
     this.clearTimer();
     this.changeTimer = setTimeout(() => this.flushChange(), REVIEW_CHANGE_DELAY_MS);
   }
 
   /** Sends review-change; blur says focus leaving the editor sent it. */
   private flushChange(blur = false): void {
-    if (!this.controller?.dirty) return;
+    if (!this.controller?.dirty || !this.unreported) return;
     const text = this.flush();
     if (text === null) return;
+    this.unreported = false;
+    if (text === this.lastReported) return;
+    this.lastReported = text;
     const detail: ReviewChangeDetail = { text, blur };
     this.emit('review-change', detail);
   }
