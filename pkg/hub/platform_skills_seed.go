@@ -28,13 +28,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// platformSkillURIPrefix is the URI scheme used for platform (binary-embedded) skills
-// in the hub_settings["injected_skills"].system list.  These URIs are for display
-// only — the actual skill injection still happens via injectPlatformSkills() at
-// provision time (Step 3a2).  Using Optional: true ensures that any attempt to
-// resolve them via the skill bank is silently skipped rather than fatal.
-const platformSkillURIPrefix = "scion-platform://"
-
 // seedPlatformSkillInsertions reads the platform skills from skillsFS
 // (production passes resources.PlatformSkillsFS()) and upserts them as system entries in
 // hub_settings["injected_skills"].  It runs on every hub startup so that the
@@ -73,7 +66,7 @@ func (s *Server) seedPlatformSkillInsertions(ctx context.Context, skillsFS fs.FS
 			continue
 		}
 		systemRefs = append(systemRefs, api.SkillReference{
-			URI:      platformSkillURIPrefix + name,
+			URI:      api.PlatformSkillScheme + "://" + name,
 			Optional: true,
 		})
 	}

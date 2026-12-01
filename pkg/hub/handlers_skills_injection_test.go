@@ -1050,8 +1050,8 @@ func TestGetHubInjectedSkills_DefaultState(t *testing.T) {
 	assert.NotEmpty(t, resp.System, "system list must contain seeded platform skills")
 	for _, ref := range resp.System {
 		assert.True(t, ref.Optional)
-		assert.True(t, strings.HasPrefix(ref.URI, platformSkillURIPrefix),
-			"system entry URI %q must start with %q", ref.URI, platformSkillURIPrefix)
+		assert.True(t, strings.HasPrefix(ref.URI, api.PlatformSkillScheme+"://"),
+			"system entry URI %q must start with %q", ref.URI, api.PlatformSkillScheme+"://")
 	}
 	// No user-configured skills yet.
 	assert.Empty(t, resp.UserDefined)

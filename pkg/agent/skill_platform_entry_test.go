@@ -16,6 +16,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 
@@ -95,6 +96,34 @@ func TestProvision_UnsupportedSchemeOptionalSkillStillWarns(t *testing.T) {
 	codes := skipWarnings(records)
 	if len(codes) != 1 || codes[0] != "unsupported_scheme" {
 		t.Errorf("optional skill with an unsupported scheme: skip warning codes = %q, want [\"unsupported_scheme\"]", codes)
+	}
+}
+
+// TestProvision_RequiredPlatformSkillEntryFailsClosed pins at the
+// ProvisionAgent level that a required scion-platform:// skill reference is
+// not filtered out as display-only and fails closed (ptone/scion#5713).
+func TestProvision_RequiredPlatformSkillEntryFailsClosed(t *testing.T) {
+	const requiredPlatformURI = api.PlatformSkillScheme + "://required"
+	content := []byte("# Good Skill")
+	srv := newInstallFailServer(t, content)
+	projectScionDir := writeRefLogTemplate(t, requiredPlatformURI, false)
+
+	hub := &mockResolver{resolved: installFailSkills(srv.URL, content, false)[:1]}
+	ctx := ContextWithSkillResolver(context.Background(), NewRoutingSkillResolver(hub))
+
+	_, _, _, err := ProvisionAgent(ctx, "platform-entry-required-agent", "ref-log-tpl", "", "", projectScionDir, "", "", "", "")
+	if err == nil {
+		t.Fatal("ProvisionAgent must fail closed for a required scion-platform:// skill reference")
+	}
+	var skillErr *SkillResolutionError
+	if !errors.As(err, &skillErr) {
+		t.Fatalf("required scion-platform:// failure: expected *SkillResolutionError, got %T: %v", err, err)
+	}
+	if skillErr.URI != requiredPlatformURI {
+		t.Errorf("error URI = %q, want %q", skillErr.URI, requiredPlatformURI)
+	}
+	if skillErr.Code != "unsupported_scheme" {
+		t.Errorf("error code = %q, want %q", skillErr.Code, "unsupported_scheme")
 	}
 }
 

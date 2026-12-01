@@ -67,7 +67,7 @@ func TestSeedPlatformSkillInsertions_SetsSystemEntries(t *testing.T) {
 			"every system entry must have Optional=true; got Optional=false for %q", ref.URI)
 		assert.NotEmpty(t, ref.URI,
 			"every system entry must have a non-empty URI")
-		assert.Contains(t, ref.URI, platformSkillURIPrefix,
+		assert.Contains(t, ref.URI, api.PlatformSkillScheme+"://",
 			"system entry URI %q must use the platform skill prefix", ref.URI)
 	}
 }
@@ -203,8 +203,8 @@ func TestSeedPlatformSkillInsertions_UsesProvidedFS(t *testing.T) {
 
 	setting := readInjectedSkillsSetting(t, s)
 	assert.Equal(t, []api.SkillReference{
-		{URI: platformSkillURIPrefix + "alpha", Optional: true},
-		{URI: platformSkillURIPrefix + "beta", Optional: true},
+		{URI: api.PlatformSkillScheme + "://alpha", Optional: true},
+		{URI: api.PlatformSkillScheme + "://beta", Optional: true},
 	}, setting.System)
 }
 
@@ -215,7 +215,7 @@ func TestSeedPlatformSkillInsertions_EmptyFS(t *testing.T) {
 	ctx := context.Background()
 
 	prev := api.HubSkillInjectionSetting{
-		System:      []api.SkillReference{{URI: platformSkillURIPrefix + "old", Optional: true}},
+		System:      []api.SkillReference{{URI: api.PlatformSkillScheme + "://old", Optional: true}},
 		UserDefined: []api.SkillReference{{URI: "skill://scion/global/keep-me"}},
 	}
 	raw, err := json.Marshal(prev)
@@ -237,7 +237,7 @@ func TestSeedPlatformSkillInsertions_FSReadError(t *testing.T) {
 	ctx := context.Background()
 
 	prev := api.HubSkillInjectionSetting{
-		System:      []api.SkillReference{{URI: platformSkillURIPrefix + "existing", Optional: true}},
+		System:      []api.SkillReference{{URI: api.PlatformSkillScheme + "://existing", Optional: true}},
 		UserDefined: []api.SkillReference{{URI: "skill://scion/global/keep-me"}},
 	}
 	raw, err := json.Marshal(prev)

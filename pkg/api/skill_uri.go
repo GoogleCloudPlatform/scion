@@ -31,6 +31,13 @@ type SkillURI struct {
 }
 
 const (
+	// PlatformSkillScheme is the URI scheme (without "://") for display-only
+	// platform (binary-embedded) skill entries seeded by the Hub in
+	// hub_settings["injected_skills"].system. Provisioning installs platform
+	// skills separately; optional entries with this scheme are skipped by skill
+	// resolution, while required entries fail closed.
+	PlatformSkillScheme = "scion-platform"
+
 	skillURIScheme  = "skill://"
 	defaultRegistry = "scion"
 	defaultVersion  = "latest"
