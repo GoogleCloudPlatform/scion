@@ -420,6 +420,7 @@ type scmDispatchOpts struct {
 	noAuth         bool
 	installation   bool
 	rootMemberNone bool
+	noEdge         bool
 	projectSecrets map[string]string
 	userSecrets    map[string]string
 }
@@ -489,7 +490,9 @@ func newSCMDispatchFixture(t *testing.T, o scmDispatchOpts) *scmDispatchFixture 
 		AppliedConfig:   applied,
 	}
 	require.NoError(t, st.CreateAgent(ctx, agent))
-	hdEdge(t, st, store.DelegationPrincipalUser, ownerID, agentID, projID, nil)
+	if !o.noEdge {
+		hdEdge(t, st, store.DelegationPrincipalUser, ownerID, agentID, projID, nil)
+	}
 
 	client := &mockRuntimeBrokerClient{}
 	d := NewHTTPAgentDispatcherWithClient(st, client, false, slog.Default())
@@ -939,19 +942,13 @@ func TestDeliverSCMGitToken_NoAuthOwnerProviderDefaultKey(t *testing.T) {
 			gitRemote:     "gitlab.com/grp/api",
 			multiProvider: true,
 			noAuth:        true,
+			noEdge:        true,
 			userSecrets: map[string]string{
 				"GITLAB_TOKEN": "fake-gl-user-denied",
 				"GITHUB_TOKEN": "fake-gh-user-irrelevant",
 			},
 		})
-		// Suspend the owner so startSecretResolveOpts's UserScopeCheck fails on
-		// the owner's provider row.
-		owner, err := f.st.GetUser(ctx, f.agent.OwnerID)
-		require.NoError(t, err)
-		owner.Status = "suspended"
-		require.NoError(t, f.st.UpdateUser(ctx, owner))
-
-		_, err = f.d.DispatchAgentCreate(ctx, f.agent)
+		_, err := f.d.DispatchAgentCreate(ctx, f.agent)
 		require.NoError(t, err)
 		assert.Empty(t, f.client.lastCreateReq.ResolvedEnv["GITHUB_TOKEN"])
 		assert.Empty(t, f.client.lastCreateReq.Config.GitClone.TokenRemote)
