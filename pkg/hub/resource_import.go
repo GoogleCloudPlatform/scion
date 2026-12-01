@@ -166,10 +166,6 @@ type resourceImportKind struct {
 	// bundled harness-config whose slug already exists in the target scope).
 	// Used for agent-initiated template imports.
 	createOnly bool
-	// skipUploadOnHashMatch, when true, runs ResourceStore.Bootstrap with
-	// force=false so an unchanged content hash skips blob uploads and delegates
-	// to OnHashMatch (used by template reimport for providers without TreeSHA).
-	skipUploadOnHashMatch bool
 }
 
 // templateImportKind returns the import knobs for templates.
@@ -529,7 +525,7 @@ func (s *Server) importResourceDirs(ctx context.Context, dirs []resourceDir, ski
 					rstore.setCreateOnly(scope, scopeID)
 				}
 				rstore.setSourceCommit(rd.sourceCommit)
-				_, err = rstore.Bootstrap(ctx, rd.name, rd.path, scope, scopeID, rd.sourceURL, !kind.skipUploadOnHashMatch)
+				_, err = rstore.Bootstrap(ctx, rd.name, rd.path, scope, scopeID, rd.sourceURL, true)
 			}
 			done := int(completed.Add(1))
 			if err != nil {

@@ -221,22 +221,9 @@ func (p *targetTemplatePersistence) Create(context.Context, *ResourceRecord, *co
 // created or updated.
 func (p *targetTemplatePersistence) PostFinalize(context.Context, *ResourceRecord, *collectedDir) {}
 
-// OnHashMatch skips storage uploads when a reimport fetched identical content
-// (used for providers without Tree.TreeSHA) and advances SourceCommit if the
-// resolved commit changed.
-func (p *targetTemplatePersistence) OnHashMatch(ctx context.Context, rec *ResourceRecord, _ *collectedDir) (bool, error) {
-	if p.model == nil || rec.SourceCommit == "" || rec.SourceCommit == p.model.SourceCommit {
-		return false, nil
-	}
-	precond := store.TemplateContentPrecondition{
-		ContentHash: p.model.ContentHash,
-		Layout:      p.model.Layout,
-	}
-	p.model.SourceCommit = rec.SourceCommit
-	if err := p.s.store.UpdateTemplateContent(ctx, p.model, precond); err != nil {
-		return false, err
-	}
-	return true, nil
+// OnHashMatch does nothing for the same reason.
+func (p *targetTemplatePersistence) OnHashMatch(context.Context, *ResourceRecord, *collectedDir) (bool, error) {
+	return false, nil
 }
 
 // targetTemplateStore returns a ResourceStore that writes only into the
@@ -712,12 +699,11 @@ func (s *Server) reimportTemplateSourceWithLimits(ctx context.Context, fetcher s
 	}
 
 	// Report and write under the target's own name; the store resolves the
-	// record by tmpl.ID regardless of the folder name. For providers without a
-	// populated Tree.TreeSHA (e.g. GitLab), let ResourceStore's hash-match path
-	// skip blob uploads and only advance SourceCommit when content is unchanged.
+	// record by tmpl.ID regardless of the folder name. The forced blob-store
+	// path skips uploading blobs the row already references and advances
+	// SourceCommit when content is unchanged.
 	selected.name = tmpl.Name
 	selected.sourceCommit = res.CommitSHA
-	kind.skipUploadOnHashMatch = tree.TreeSHA == "" && prevCommit != "" && tmpl.SourceURL == sourceURL && tmpl.ContentHash != ""
 	kind.newStore = func(string) (*ResourceStore, error) { return s.targetTemplateStore(tmpl.ID), nil }
 	return s.importResourceDirs(ctx, []resourceDir{selected}, nil, tmpl.Scope, tmpl.ScopeID, kind, progress), nil
 }
