@@ -687,19 +687,24 @@ func (s *Server) replaceGovernedRoleBinding(
 	}
 
 	// Preserve existing validity window unless explicitly overridden.
+	// Override each bound independently so supplying only one field never
+	// silently clears the other (e.g. dropping an expiration date or
+	// activating a future-scheduled binding early).
 	notBefore := existing.NotBefore
 	expiresAt := existing.ExpiresAt
-	if req.NotBefore != nil || req.ExpiresAt != nil {
-		if req.ExpiresAt != nil && !req.ExpiresAt.After(time.Now()) {
+	if req.NotBefore != nil {
+		notBefore = req.NotBefore
+	}
+	if req.ExpiresAt != nil {
+		if !req.ExpiresAt.After(time.Now()) {
 			BadRequest(w, "expiresAt must be in the future")
 			return
 		}
-		if req.NotBefore != nil && req.ExpiresAt != nil && !req.ExpiresAt.After(*req.NotBefore) {
-			BadRequest(w, "expiresAt must be after notBefore")
-			return
-		}
-		notBefore = req.NotBefore
 		expiresAt = req.ExpiresAt
+	}
+	if notBefore != nil && expiresAt != nil && !expiresAt.After(*notBefore) {
+		BadRequest(w, "expiresAt must be after notBefore")
+		return
 	}
 
 	// Super-admin replacement protection (parity with deleteSystemSuperAdminBinding):

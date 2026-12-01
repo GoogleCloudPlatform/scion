@@ -615,6 +615,67 @@ func TestAdminRoleBindingReplace_SystemScopeAndInvariants(t *testing.T) {
 		})
 		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	})
+
+	t.Run("partial validity window override preserves unspecified bound and validates resolved window", func(t *testing.T) {
+		srv, s := testServer(t)
+		admin := replaceTestSuperAdmin(t, s, "sa-win-1", "sa-win-1@test.com")
+		now := time.Now().UTC().Truncate(time.Second)
+
+		r1, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			ID: tid("rd-win-1"), Name: "win-1", ScopeType: store.RoleScopeSystem, Permissions: []string{"agent.read"}, CreatedAt: now, UpdatedAt: now,
+		})
+		require.NoError(t, err)
+		r2, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			ID: tid("rd-win-2"), Name: "win-2", ScopeType: store.RoleScopeSystem, Permissions: []string{"project.read"}, CreatedAt: now, UpdatedAt: now,
+		})
+		require.NoError(t, err)
+
+		targetID := tid("u-win-target")
+		require.NoError(t, s.CreateUser(ctx, &store.User{
+			ID: targetID, Email: "win-target@test.com", DisplayName: "Win Target", Role: store.UserRoleMember, Status: store.UserStatusActive,
+		}))
+
+		origNotBefore := now.Add(1 * time.Hour)
+		origExpiresAt := now.Add(24 * time.Hour)
+		b1, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: r1.ID, PrincipalType: store.RoleBindingPrincipalUser, PrincipalID: targetID,
+			ScopeType: store.RoleScopeSystem, NotBefore: &origNotBefore, ExpiresAt: &origExpiresAt, CreatedBy: admin.ID(),
+		})
+		require.NoError(t, err)
+
+		// Providing only notBefore >= existing.ExpiresAt must be rejected (400).
+		badNotBefore := now.Add(48 * time.Hour)
+		rec := doReplaceSessionRequest(t, srv, admin, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]interface{}{
+			"existingBindingId": b1.ID, "newRoleDefinitionId": r2.ID, "notBefore": badNotBefore,
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+		// Providing only notBefore preserves existing.ExpiresAt (never clears it).
+		newNotBefore := now.Add(2 * time.Hour)
+		rec = doReplaceSessionRequest(t, srv, admin, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]interface{}{
+			"existingBindingId": b1.ID, "newRoleDefinitionId": r2.ID, "notBefore": newNotBefore,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var b2 store.RoleBinding
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b2))
+		require.NotNil(t, b2.NotBefore)
+		require.NotNil(t, b2.ExpiresAt)
+		assert.True(t, b2.NotBefore.Equal(newNotBefore))
+		assert.True(t, b2.ExpiresAt.Equal(origExpiresAt))
+
+		// Providing only expiresAt preserves existing.NotBefore (never clears it).
+		newExpiresAt := now.Add(48 * time.Hour)
+		rec = doReplaceSessionRequest(t, srv, admin, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]interface{}{
+			"existingBindingId": b2.ID, "newRoleDefinitionId": r1.ID, "expiresAt": newExpiresAt,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var b3 store.RoleBinding
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b3))
+		require.NotNil(t, b3.NotBefore)
+		require.NotNil(t, b3.ExpiresAt)
+		assert.True(t, b3.NotBefore.Equal(newNotBefore))
+		assert.True(t, b3.ExpiresAt.Equal(newExpiresAt))
+	})
 }
 
 func TestAdminRoleBindingReplace_ProjectBuiltIn(t *testing.T) {
