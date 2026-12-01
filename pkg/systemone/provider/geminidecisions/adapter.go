@@ -113,6 +113,7 @@ func (a *Adapter) BatchAttestations() []provider.BatchAttestation {
 				Adapter:        AdapterName,
 				AdapterVersion: AdapterVersion,
 				Model:          KnownModelGeminiDecision1,
+				Endpoint:       DefaultEndpoint,
 			},
 			MaxQuestions:   16,
 			ManifestSHA256: BatchAttestationManifestGeminiDecision1,

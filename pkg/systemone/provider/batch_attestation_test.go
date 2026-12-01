@@ -24,13 +24,15 @@ import (
 )
 
 type stubAttestedAdapter struct {
-	name    string
-	version string
-	recs    []provider.BatchAttestation
+	name            string
+	version         string
+	defaultEndpoint string
+	recs            []provider.BatchAttestation
 }
 
-func (s *stubAttestedAdapter) Name() string    { return s.name }
-func (s *stubAttestedAdapter) Version() string { return s.version }
+func (s *stubAttestedAdapter) Name() string            { return s.name }
+func (s *stubAttestedAdapter) Version() string         { return s.version }
+func (s *stubAttestedAdapter) DefaultEndpoint() string { return s.defaultEndpoint }
 func (s *stubAttestedAdapter) Capabilities(provider.InstanceView) (provider.Capabilities, error) {
 	return provider.Capabilities{MaxQuestionsPerRequest: 64}, nil
 }
@@ -45,10 +47,13 @@ func TestBatchAttestationLookupAndFailClosedOptions(t *testing.T) {
 		Adapter:        "stub",
 		AdapterVersion: "0.1.0",
 		Model:          "model-v1",
+		Endpoint:       "https://api.example.com",
+		Location:       "",
 	}
 	adapter := &stubAttestedAdapter{
-		name:    "stub",
-		version: "0.1.0",
+		name:            "stub",
+		version:         "0.1.0",
+		defaultEndpoint: "https://api.example.com",
 		recs: []provider.BatchAttestation{{
 			Key:            key,
 			MaxQuestions:   16,
@@ -56,13 +61,34 @@ func TestBatchAttestationLookupAndFailClosedOptions(t *testing.T) {
 		}},
 	}
 
-	// Exact match succeeds (including non-shaping OptionSecretScope).
+	// Exact match succeeds (including empty endpoint falling back to DefaultEndpoint and non-shaping OptionSecretScope).
 	rec, ok := provider.LookupBatchAttestation(adapter, provider.InstanceView{
 		Model:   "model-v1",
 		Options: map[string]string{provider.OptionSecretScope: provider.SecretScopeHub},
 	})
 	require.True(t, ok)
 	assert.Equal(t, 16, rec.MaxQuestions)
+
+	// Canonical endpoint normalization matches uppercase/trailing-slash equivalent.
+	_, ok = provider.LookupBatchAttestation(adapter, provider.InstanceView{
+		Model:    "model-v1",
+		Endpoint: "HTTPS://API.EXAMPLE.COM/",
+	})
+	assert.True(t, ok, "canonical equivalent of default endpoint must match")
+
+	// I-2: custom endpoint runs singleton until attested.
+	_, ok = provider.LookupBatchAttestation(adapter, provider.InstanceView{
+		Model:    "model-v1",
+		Endpoint: "https://custom.example.com",
+	})
+	assert.False(t, ok, "custom endpoint must fail closed to singleton")
+
+	// I-2: different location runs singleton until attested.
+	_, ok = provider.LookupBatchAttestation(adapter, provider.InstanceView{
+		Model:    "model-v1",
+		Location: "us-central1",
+	})
+	assert.False(t, ok, "unattested location must fail closed to singleton")
 
 	// R2: unknown extra option (e.g. quota_project) changes OptionsDigest -> fail-closed (singleton).
 	_, ok = provider.LookupBatchAttestation(adapter, provider.InstanceView{
@@ -76,7 +102,12 @@ func TestBatchAttestationLookupAndFailClosedOptions(t *testing.T) {
 	assert.False(t, ok)
 
 	// Adapter version bump invalidates attestation.
-	bumped := &stubAttestedAdapter{name: "stub", version: "0.2.0", recs: adapter.recs}
+	bumped := &stubAttestedAdapter{
+		name:            "stub",
+		version:         "0.2.0",
+		defaultEndpoint: "https://api.example.com",
+		recs:            adapter.recs,
+	}
 	_, ok = provider.LookupBatchAttestation(bumped, provider.InstanceView{Model: "model-v1"})
 	assert.False(t, ok)
 

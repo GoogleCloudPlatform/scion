@@ -180,6 +180,11 @@ type Config struct {
 	DefaultInstance string
 	// Logger receives content-free debug provenance lines. Defaults to slog.Default().
 	Logger *slog.Logger
+	// BatchReverts optionally supplies a caller-owned, process-lifetime
+	// BatchRevertStore so served_version_mismatch reverts survive Runtime
+	// rebuilds (Part G O-4(b), arch-policy-chain R1). When nil, New allocates
+	// an internal per-Runtime store.
+	BatchReverts *BatchRevertStore
 	// OnBatchAttestationRevert is optionally invoked when a post-response
 	// served_version_mismatch reverts a pre-dispatch attestation key to
 	// singleton evaluation (Part G O-4(b), Part D O-7).
@@ -449,6 +454,7 @@ func New(cfg Config, opts ...Option) *Runtime {
 		admission:                newAdmissionController(maxPerProject, admissionWait),
 		defaultInstance:          cfg.DefaultInstance,
 		logger:                   logger,
+		batchReverts:             cfg.BatchReverts,
 		onBatchAttestationRevert: cfg.OnBatchAttestationRevert,
 		transports:               make(map[transportKey]provider.Transport),
 	}
@@ -1454,15 +1460,28 @@ func (r *Runtime) resolveBinding(
 		return Instance{}, nil, provider.Capabilities{}, provider.FailNoEligibleInstance
 	}
 
-	spCopy := cloneSpec(compiled.Spec)
-	if err := spec.ValidatePortable(&spCopy, caps.SpecLimits()); err != nil {
-		return Instance{}, nil, provider.Capabilities{}, provider.FailNoEligibleInstance
-	}
-	if err := adapter.Validate(view, spCopy); err != nil {
+	if !validateSpecForInstance(compiled, adapter, view, caps) {
 		return Instance{}, nil, provider.Capabilities{}, provider.FailNoEligibleInstance
 	}
 
 	return inst, adapter, caps, ""
+}
+
+// validateSpecForInstance checks the spec-dependent instance eligibility rules
+// shared by resolveBinding (singleton), ResolveBatchConfig (batch planning),
+// and EvaluateBatch (defensive per-member verification before I/O).
+func validateSpecForInstance(compiled *spec.Compiled, adapter provider.Adapter, view provider.InstanceView, caps provider.Capabilities) bool {
+	if compiled == nil || strings.TrimSpace(compiled.Spec.Binding.Pool) != "" {
+		return false
+	}
+	spCopy := cloneSpec(compiled.Spec)
+	if err := spec.ValidatePortable(&spCopy, caps.SpecLimits()); err != nil {
+		return false
+	}
+	if err := adapter.Validate(view, spCopy); err != nil {
+		return false
+	}
+	return true
 }
 
 func canonicalScopesKey(scopes []string) string {

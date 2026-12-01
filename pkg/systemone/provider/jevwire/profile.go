@@ -142,6 +142,7 @@ func TypeSafeProfile() Profile {
 					Adapter:        AdapterNameTypeSafe,
 					AdapterVersion: AdapterVersionTypeSafe,
 					Model:          AttestedModelJev1140,
+					Endpoint:       DefaultTypeSafeEndpoint,
 				},
 				MaxQuestions:        16,
 				ManifestSHA256:      BatchAttestationManifestJev1140,

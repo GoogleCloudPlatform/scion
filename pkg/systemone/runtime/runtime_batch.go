@@ -33,8 +33,13 @@ import (
 
 // ErrBatchTooLarge is returned strictly pre-flight (before admission, credential
 // resolution, or any outbound provider call) when a merged batch request exceeds
-// the codec/request question cap or conservative input-token bound (C2, audit I-1).
+// the attested/codec question cap or conservative input-token bound, or fails
+// pre-I/O batch eligibility checks (C2, audit I-1, M-1, M-2, L-1).
 var ErrBatchTooLarge = errors.New("systemone runtime: batch request too large")
+
+// resolveBatchConfigTimeout bounds the instance-store lookup inside
+// ResolveBatchConfig so batch planning cannot stall indefinitely on a slow store.
+const resolveBatchConfigTimeout = 500 * time.Millisecond
 
 // BatchRevertRecord captures content-free metadata for a configuration reverted
 // to singleton evaluation after a post-response served_version_mismatch (Part G O-4(b)).
@@ -47,7 +52,7 @@ type BatchRevertRecord struct {
 // BatchRevertStore holds per-process, in-memory, non-persisted served-version
 // mismatch reverts keyed by pre-dispatch BatchAttestationKey (Part G O-4(b),
 // arch-policy-chain R1). Passing a process-lifetime store via
-// WithBatchRevertStore ensures reverts survive Runtime rebuilds until process
+// Config.BatchReverts ensures reverts survive Runtime rebuilds until process
 // restart or an attestation-table code change.
 type BatchRevertStore struct {
 	mu       sync.RWMutex
@@ -91,17 +96,6 @@ func (s *BatchRevertStore) RecordRevert(key provider.BatchAttestationKey, expect
 	return true
 }
 
-// WithBatchRevertStore attaches a caller-owned, process-lifetime BatchRevertStore
-// to Runtime so served_version_mismatch reverts survive Runtime rebuilds (R1).
-// When omitted or nil, New allocates an internal per-Runtime store.
-func WithBatchRevertStore(store *BatchRevertStore) Option {
-	return func(r *Runtime) {
-		if store != nil {
-			r.batchReverts = store
-		}
-	}
-}
-
 // BatchConfig summarizes the deterministic pre-I/O batching eligibility of a
 // compiled System One spec on this Runtime.
 type BatchConfig struct {
@@ -130,7 +124,7 @@ type BatchEvalOutcome struct {
 // ResolveBatchConfig determines whether compiled has a deterministic, attested,
 // non-reverted instance configuration eligible for multi-question batching
 // before any I/O (A2 §2, A2.1 §9.4, 4a–4b).
-func (r *Runtime) ResolveBatchConfig(compiled *spec.Compiled) (BatchConfig, bool) {
+func (r *Runtime) ResolveBatchConfig(ctx context.Context, compiled *spec.Compiled) (BatchConfig, bool) {
 	if r == nil || compiled == nil || r.instances == nil || r.registry == nil {
 		return BatchConfig{}, false
 	}
@@ -140,6 +134,14 @@ func (r *Runtime) ResolveBatchConfig(compiled *spec.Compiled) (BatchConfig, bool
 	if len(compiled.Spec.Questions) == 0 {
 		return BatchConfig{}, false
 	}
+	if strings.TrimSpace(compiled.Spec.Binding.Pool) != "" {
+		return BatchConfig{}, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, resolveBatchConfigTimeout)
+	defer cancel()
 
 	var (
 		inst Instance
@@ -148,17 +150,17 @@ func (r *Runtime) ResolveBatchConfig(compiled *spec.Compiled) (BatchConfig, bool
 	)
 	bindName := strings.TrimSpace(compiled.Spec.Binding.Instance)
 	if bindName != "" {
-		inst, ok, err = r.instances.GetInstance(context.Background(), bindName)
+		inst, ok, err = r.instances.GetInstance(lookupCtx, bindName)
 		if err != nil || !ok {
 			return BatchConfig{}, false
 		}
 	} else if defName := strings.TrimSpace(r.defaultInstance); defName != "" {
-		inst, ok, err = r.instances.GetInstance(context.Background(), defName)
+		inst, ok, err = r.instances.GetInstance(lookupCtx, defName)
 		if err != nil || !ok {
 			return BatchConfig{}, false
 		}
 	} else {
-		all, listErr := r.instances.ListInstances(context.Background())
+		all, listErr := r.instances.ListInstances(lookupCtx)
 		if listErr != nil {
 			return BatchConfig{}, false
 		}
@@ -186,6 +188,9 @@ func (r *Runtime) ResolveBatchConfig(compiled *spec.Compiled) (BatchConfig, bool
 	view := inst.View()
 	caps, err := adapter.Capabilities(view)
 	if err != nil || !caps.SideEffectFree {
+		return BatchConfig{}, false
+	}
+	if !validateSpecForInstance(compiled, adapter, view, caps) {
 		return BatchConfig{}, false
 	}
 	att, ok := provider.LookupBatchAttestation(adapter, view)
@@ -344,6 +349,18 @@ func (r *Runtime) EvaluateBatch(ctx context.Context, items []BatchEvalItem) ([]B
 		}
 	}
 
+	// Pre-flight batch homogeneity & pool guard (strictly zero provider calls):
+	// mixed consumers (audit L-1) or pooled bindings (R1) are never batched.
+	leaderConsumer := strings.TrimSpace(items[0].Opts.Consumer)
+	for i, it := range items {
+		if strings.TrimSpace(it.Compiled.Spec.Binding.Pool) != "" {
+			return nil, ErrBatchTooLarge
+		}
+		if i > 0 && strings.TrimSpace(it.Opts.Consumer) != leaderConsumer {
+			return nil, ErrBatchTooLarge
+		}
+	}
+
 	if err := ctx.Err(); err != nil {
 		return failAll(provider.FailCanceled, nil)
 	}
@@ -436,7 +453,26 @@ func (r *Runtime) EvaluateBatch(ctx context.Context, items []BatchEvalItem) ([]B
 		return failAll(csReason, nil)
 	}
 
-	att, hasAtt := provider.LookupBatchAttestation(adapter, inst.View())
+	// Defensive pre-I/O per-member eligibility & attestation/revert verification
+	// (R1, audit M-1, M-2): every member must be valid for the resolved instance,
+	// and the instance must still be attested and non-reverted before auth or I/O.
+	instView := inst.View()
+	for _, it := range items {
+		if bindName := strings.TrimSpace(it.Compiled.Spec.Binding.Instance); bindName != "" && bindName != inst.Name {
+			return nil, ErrBatchTooLarge
+		}
+		if !validateSpecForInstance(it.Compiled, adapter, instView, caps) {
+			return nil, ErrBatchTooLarge
+		}
+	}
+	att, hasAtt := provider.LookupBatchAttestation(adapter, instView)
+	if !hasAtt || r.batchReverts.IsReverted(att.Key) {
+		return nil, ErrBatchTooLarge
+	}
+	unionLimit := provider.UnionQuestionLimit(caps, att.MaxQuestions)
+	if unionLimit <= 0 {
+		return nil, ErrBatchTooLarge
+	}
 
 	// Step 3: Build lossless union spec (R4: questions ONLY — no member Required,
 	// Output, or UncertainIf) and run pre-flight C2 ErrBatchTooLarge checks
@@ -454,6 +490,11 @@ func (r *Runtime) EvaluateBatch(ctx context.Context, items []BatchEvalItem) ([]B
 	}
 	if totalQ == 0 {
 		return failAll(provider.FailInvalidRequest, nil)
+	}
+
+	// Pre-flight C2 / M-1 ErrBatchTooLarge question-cap check (strictly zero provider calls).
+	if totalQ > unionLimit || totalQ > provider.CodecRequestQuestionCap(caps) {
+		return nil, ErrBatchTooLarge
 	}
 
 	unionQuestions := make([]spec.Question, 0, totalQ)
@@ -479,10 +520,7 @@ func (r *Runtime) EvaluateBatch(ctx context.Context, items []BatchEvalItem) ([]B
 		}
 	}
 
-	// Pre-flight C2 ErrBatchTooLarge check (strictly zero provider calls).
-	if totalQ > provider.CodecRequestQuestionCap(caps) {
-		return nil, ErrBatchTooLarge
-	}
+	// Pre-flight C2 ErrBatchTooLarge input-token check (strictly zero provider calls).
 	if checkMaxInputTokensBytes(leaderInputBytes+questionBytes, caps, inst.Limits) != "" {
 		return nil, ErrBatchTooLarge
 	}
@@ -580,7 +618,6 @@ func (r *Runtime) EvaluateBatch(ctx context.Context, items []BatchEvalItem) ([]B
 		ChoiceSets: leaderChoiceSets,
 		RequestID:  evals[0].EvalID,
 	}
-	instView := inst.View()
 	transport := r.transportForInstance(inst, selectedScheme)
 	callTracker := &evalCallTracker{}
 	callCtx := WithEvalProjectID(context.WithValue(attemptCtx, evalCallTrackerKey{}, callTracker), leaderProjectID)
@@ -780,6 +817,12 @@ func (r *Runtime) EvaluateBatch(ctx context.Context, items []BatchEvalItem) ([]B
 		}
 		if i == 0 {
 			memberModelRes.Usage = res.Usage
+		} else if res.Usage.Truncated != nil {
+			// Pass Truncated to every member so classifyAndProject classifies
+			// input truncation identically to singleton (ev.Usage remains nil
+			// on non-leaders per C3/N2).
+			tCopy := *res.Usage.Truncated
+			memberModelRes.Usage = provider.Usage{Truncated: &tCopy}
 		}
 
 		dec, class, reason := classifyAndProject(it.Compiled, caps, memberModelRes, ev)

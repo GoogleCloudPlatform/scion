@@ -16,6 +16,8 @@ package runtime_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,6 +52,8 @@ func newAttestedFakeAdapter(
 				Adapter:        base.name,
 				AdapterVersion: base.version,
 				Model:          "jev-1.14.0",
+				Endpoint:       "https://api.typesafe.ai",
+				Location:       "us",
 			},
 			MaxQuestions:        16,
 			ManifestSHA256:      "2782189eaf5c33bd9da39005308f35932e0c6eed509f28f7cf4ffd832f1adb96",
@@ -159,7 +163,7 @@ func TestSystemOneBatch_AttestationGating(t *testing.T) {
 			Model: geminidecisions.KnownModelGeminiDecision1, Enabled: true,
 		}
 		rt := runtime.New(runtime.Config{Registry: reg, Instances: runtime.StaticInstances(inst)})
-		cfg, ok := rt.ResolveBatchConfig(compiled)
+		cfg, ok := rt.ResolveBatchConfig(context.Background(), compiled)
 		require.True(t, ok)
 		assert.Equal(t, 16, cfg.QuestionLimit)
 		assert.NotEmpty(t, cfg.CompatKey)
@@ -179,7 +183,7 @@ func TestSystemOneBatch_AttestationGating(t *testing.T) {
 				Model: tc.model, Enabled: true,
 			}
 			rt := runtime.New(runtime.Config{Registry: reg, Instances: runtime.StaticInstances(inst)})
-			cfg, ok := rt.ResolveBatchConfig(compiled)
+			cfg, ok := rt.ResolveBatchConfig(context.Background(), compiled)
 			assert.Equal(t, tc.want, ok, "model=%s", tc.model)
 			if tc.want {
 				assert.Equal(t, 16, cfg.QuestionLimit)
@@ -194,15 +198,82 @@ func TestSystemOneBatch_AttestationGating(t *testing.T) {
 			Options: map[string]string{"quota_project": "extra-proj"},
 		}
 		rt := runtime.New(runtime.Config{Registry: reg, Instances: runtime.StaticInstances(inst)})
-		_, ok := rt.ResolveBatchConfig(compiled)
+		_, ok := rt.ResolveBatchConfig(context.Background(), compiled)
 		assert.False(t, ok, "extra option must fail closed to singleton")
+	})
+
+	t.Run("I2_custom_endpoint_or_location_runs_singleton", func(t *testing.T) {
+		customEP := runtime.Instance{
+			ID: "j1", Name: "ts-1", Adapter: jevwire.AdapterNameTypeSafe,
+			Model: "jev-1.14.0", Endpoint: "https://custom.typesafe.example", Enabled: true,
+		}
+		rtEP := runtime.New(runtime.Config{Registry: reg, Instances: runtime.StaticInstances(customEP)})
+		_, ok := rtEP.ResolveBatchConfig(context.Background(), compiled)
+		assert.False(t, ok, "I-2: same model on custom endpoint must run singleton")
+
+		customLoc := runtime.Instance{
+			ID: "g1", Name: "gemini-1", Adapter: geminidecisions.AdapterName,
+			Model: geminidecisions.KnownModelGeminiDecision1, Location: "us-central1", Enabled: true,
+		}
+		rtLoc := runtime.New(runtime.Config{Registry: reg, Instances: runtime.StaticInstances(customLoc)})
+		_, ok = rtLoc.ResolveBatchConfig(context.Background(), compiled)
+		assert.False(t, ok, "I-2: same model on non-default location must run singleton")
+	})
+
+	t.Run("I2_revert_on_one_endpoint_location_leaves_other_untouched", func(t *testing.T) {
+		adapter := newAttestedFakeAdapter("jev-1.14.0", nil)
+		keyA := adapter.attestations[0].Key
+		keyB := keyA
+		keyB.Location = "eu"
+		adapter.attestations = append(adapter.attestations, provider.BatchAttestation{
+			Key:                 keyB,
+			MaxQuestions:        16,
+			ManifestSHA256:      "2782189eaf5c33bd9da39005308f35932e0c6eed509f28f7cf4ffd832f1adb96",
+			ExpectedServedModel: "jev-1.14.0",
+		})
+		r2 := provider.NewRegistry()
+		r2.MustRegister(adapter)
+
+		reverts := runtime.NewBatchRevertStore()
+		reverts.RecordRevert(keyA, "jev-1.14.0", "jev-1.15.0")
+
+		instA := defaultTestInstance()
+		instA.Name = "inst-us"
+		instA.Location = "us"
+		instB := defaultTestInstance()
+		instB.ID = "inst-eu"
+		instB.Name = "inst-eu"
+		instB.Location = "eu"
+
+		rtA := runtime.New(runtime.Config{Registry: r2, Instances: runtime.StaticInstances(instA), BatchReverts: reverts})
+		_, okA := rtA.ResolveBatchConfig(context.Background(), compiled)
+		assert.False(t, okA, "reverted (endpoint, location) key must be ineligible")
+
+		rtB := runtime.New(runtime.Config{Registry: r2, Instances: runtime.StaticInstances(instB), BatchReverts: reverts})
+		_, okB := rtB.ResolveBatchConfig(context.Background(), compiled)
+		assert.True(t, okB, "different attested location must remain eligible")
+	})
+
+	t.Run("R1_pooled_binding_ineligible", func(t *testing.T) {
+		inst := runtime.Instance{
+			ID: "j1", Name: "ts-1", Adapter: jevwire.AdapterNameTypeSafe,
+			Model: "jev-1.14.0", Enabled: true,
+		}
+		rt := runtime.New(runtime.Config{Registry: reg, Instances: runtime.StaticInstances(inst)})
+		pooled := compileTestSpec(t, `{
+			"version": 1,
+			"binding": {"pool": "fast-pool"},
+			"questions": [{"id":"q1","type":"binary","instructions":"Check probe.text?"}]
+		}`, spec.KindJudgments)
+		_, ok := rt.ResolveBatchConfig(context.Background(), pooled)
+		assert.False(t, ok, "R1: spec with Binding.Pool must be ineligible for batching")
 	})
 
 	t.Run("unbound_pool_with_two_instances_runs_singleton", func(t *testing.T) {
 		i1 := runtime.Instance{ID: "j1", Name: "ts-1", Adapter: jevwire.AdapterNameTypeSafe, Model: "jev-1.14.0", Enabled: true}
 		i2 := runtime.Instance{ID: "j2", Name: "ts-2", Adapter: jevwire.AdapterNameTypeSafe, Model: "jev-1.14.0", Enabled: true}
 		rt := runtime.New(runtime.Config{Registry: reg, Instances: runtime.StaticInstances(i1, i2)})
-		_, ok := rt.ResolveBatchConfig(compiled)
+		_, ok := rt.ResolveBatchConfig(context.Background(), compiled)
 		assert.False(t, ok, "unbound pool with >1 enabled instances must not batch")
 	})
 }
@@ -247,13 +318,14 @@ func TestSystemOneBatch_ServedVersionMismatch_SurvivesRebuild(t *testing.T) {
 
 			newRT := func() *runtime.Runtime {
 				return runtime.New(runtime.Config{
-					Registry:    reg,
-					Instances:   runtime.StaticInstances(defaultTestInstance()),
-					Credentials: runtime.StaticCredential("sk-test"),
+					Registry:     reg,
+					Instances:    runtime.StaticInstances(defaultTestInstance()),
+					Credentials:  runtime.StaticCredential("sk-test"),
+					BatchReverts: revertStore,
 					OnBatchAttestationRevert: func(provider.BatchAttestationKey, string, string) {
 						revertCallbackCount.Add(1)
 					},
-				}, runtime.WithBatchRevertStore(revertStore))
+				})
 			}
 
 			rt1 := newRT()
@@ -261,7 +333,7 @@ func TestSystemOneBatch_ServedVersionMismatch_SurvivesRebuild(t *testing.T) {
 			c2 := compileTestSpec(t, `{"version":1,"questions":[{"id":"b","type":"binary","instructions":"Q2 probe.text?"}]}`, spec.KindJudgments)
 
 			// Before mismatch: attested and eligible.
-			_, okBefore := rt1.ResolveBatchConfig(c1)
+			_, okBefore := rt1.ResolveBatchConfig(context.Background(), c1)
 			require.True(t, okBefore)
 
 			in := runtime.Input{Fields: []provider.InputField{{Name: spec.ProbeFieldText, Kind: spec.FieldKindText, Value: "hi", Trust: spec.TrustUntrusted}}}
@@ -280,11 +352,11 @@ func TestSystemOneBatch_ServedVersionMismatch_SurvivesRebuild(t *testing.T) {
 			assert.Equal(t, int32(1), revertCallbackCount.Load())
 
 			// After mismatch: reverted to singleton on rt1 AND survives injecting revertStore into a NEW Runtime (R1).
-			_, okAfter1 := rt1.ResolveBatchConfig(c1)
+			_, okAfter1 := rt1.ResolveBatchConfig(context.Background(), c1)
 			assert.False(t, okAfter1, "reverted config must be ineligible on same runtime")
 
 			rt2 := newRT()
-			_, okAfterRebuild := rt2.ResolveBatchConfig(c1)
+			_, okAfterRebuild := rt2.ResolveBatchConfig(context.Background(), c1)
 			assert.False(t, okAfterRebuild, "R1: revert must survive Runtime rebuild when sharing BatchRevertStore")
 		})
 	}
@@ -327,8 +399,13 @@ func TestSystemOneBatch_UnionSpecQuestionsOnly_R4(t *testing.T) {
 		Credentials: runtime.StaticCredential("sk-test"),
 	})
 
+	// X12: Give member 0 explicit required + output fields; assert they are
+	// stripped from the synthetic union ModelRequest.Rule (R4) and still applied
+	// during per-member classifyAndProject.
 	cUncertain := compileTestSpec(t, `{
 		"version": 1,
+		"required": ["topic"],
+		"output": {"question": "topic"},
 		"questions": [{
 			"id": "topic",
 			"type": "choice",
@@ -339,8 +416,10 @@ func TestSystemOneBatch_UnionSpecQuestionsOnly_R4(t *testing.T) {
 				{"id": "cannot_tell", "description": "Unclear", "abstain": true}
 			]
 		}]
-	}`, spec.KindJudgments)
+	}`, spec.KindRoute)
 	cPass := compileTestSpec(t, `{"version":1,"questions":[{"id":"ok","type":"binary","instructions":"Is probe.text ok?"}]}`, spec.KindJudgments)
+	require.Equal(t, []string{"topic"}, cUncertain.Spec.Required)
+	require.NotNil(t, cUncertain.Spec.Output)
 
 	in := runtime.Input{Fields: []provider.InputField{{Name: spec.ProbeFieldText, Kind: spec.FieldKindText, Value: "hi", Trust: spec.TrustUntrusted}}}
 	outcomes, err := rt.EvaluateBatch(context.Background(), []runtime.BatchEvalItem{
@@ -530,4 +609,231 @@ func TestSystemOneBatch_ThreeItemFailureAttribution_PartIBii(t *testing.T) {
 		}
 	}
 	assert.Len(t, evalIDs, 3, "each failed batch member must get its own distinct EvalID")
+}
+
+func TestSystemOneBatch_PreflightGuardrails_M1_M2_L1_X10(t *testing.T) {
+	in := runtime.Input{Fields: []provider.InputField{{Name: spec.ProbeFieldText, Kind: spec.FieldKindText, Value: "hi", Trust: spec.TrustUntrusted}}}
+	c := compileTestSpec(t, `{"version":1,"questions":[{"id":"q","type":"binary","instructions":"Check probe.text?"}]}`, spec.KindJudgments)
+
+	t.Run("M1_unattested_adapter_returns_ErrBatchTooLarge_zero_calls", func(t *testing.T) {
+		var credCalls atomic.Int32
+		adapter := newFakeAdapter(func(_ context.Context, _ provider.Transport, _ provider.InstanceView, _ provider.ModelRequest) (provider.ModelResult, error) {
+			return provider.ModelResult{}, nil
+		})
+		reg := provider.NewRegistry()
+		reg.MustRegister(adapter)
+		rt := runtime.New(runtime.Config{
+			Registry:  reg,
+			Instances: runtime.StaticInstances(defaultTestInstance()),
+			Credentials: func(context.Context, runtime.Instance) (string, error) {
+				credCalls.Add(1)
+				return "sk-test", nil
+			},
+		})
+		_, err := rt.EvaluateBatch(context.Background(), []runtime.BatchEvalItem{
+			{Compiled: c, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r1", ProjectID: "p1"}, QuestionIDs: []string{"q1"}},
+			{Compiled: c, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r2", ProjectID: "p1"}, QuestionIDs: []string{"q2"}},
+		})
+		require.ErrorIs(t, err, runtime.ErrBatchTooLarge)
+		assert.Equal(t, 0, adapter.callCount())
+		assert.Equal(t, int32(0), credCalls.Load())
+	})
+
+	t.Run("M1_reverted_key_returns_ErrBatchTooLarge_zero_calls", func(t *testing.T) {
+		var credCalls atomic.Int32
+		adapter := newAttestedFakeAdapter("jev-1.14.0", func(_ context.Context, _ provider.Transport, _ provider.InstanceView, _ provider.ModelRequest) (provider.ModelResult, error) {
+			return provider.ModelResult{}, nil
+		})
+		reverts := runtime.NewBatchRevertStore()
+		reverts.RecordRevert(adapter.attestations[0].Key, "jev-1.14.0", "jev-1.15.0")
+		reg := provider.NewRegistry()
+		reg.MustRegister(adapter)
+		rt := runtime.New(runtime.Config{
+			Registry:     reg,
+			Instances:    runtime.StaticInstances(defaultTestInstance()),
+			BatchReverts: reverts,
+			Credentials: func(context.Context, runtime.Instance) (string, error) {
+				credCalls.Add(1)
+				return "sk-test", nil
+			},
+		})
+		_, err := rt.EvaluateBatch(context.Background(), []runtime.BatchEvalItem{
+			{Compiled: c, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r1", ProjectID: "p1"}, QuestionIDs: []string{"q1"}},
+			{Compiled: c, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r2", ProjectID: "p1"}, QuestionIDs: []string{"q2"}},
+		})
+		require.ErrorIs(t, err, runtime.ErrBatchTooLarge)
+		assert.Equal(t, 0, adapter.callCount())
+		assert.Equal(t, int32(0), credCalls.Load())
+	})
+
+	t.Run("M1_over_UnionQuestionLimit_17_vs_16_returns_ErrBatchTooLarge", func(t *testing.T) {
+		var credCalls atomic.Int32
+		adapter := newAttestedFakeAdapter("jev-1.14.0", func(_ context.Context, _ provider.Transport, _ provider.InstanceView, _ provider.ModelRequest) (provider.ModelResult, error) {
+			return provider.ModelResult{}, nil
+		})
+		// Codec cap is 64, attested MaxQuestions is 16 -> 17 must be rejected pre-I/O.
+		reg := provider.NewRegistry()
+		reg.MustRegister(adapter)
+		rt := runtime.New(runtime.Config{
+			Registry:  reg,
+			Instances: runtime.StaticInstances(defaultTestInstance()),
+			Credentials: func(context.Context, runtime.Instance) (string, error) {
+				credCalls.Add(1)
+				return "sk-test", nil
+			},
+		})
+		items := make([]runtime.BatchEvalItem, 17)
+		for i := range items {
+			items[i] = runtime.BatchEvalItem{
+				Compiled:    c,
+				Input:       in,
+				Opts:        runtime.EvalOptions{Consumer: "policy", RuleID: fmt.Sprintf("r%d", i), ProjectID: "p1"},
+				QuestionIDs: []string{fmt.Sprintf("q%d", i+1)},
+			}
+		}
+		_, err := rt.EvaluateBatch(context.Background(), items)
+		require.ErrorIs(t, err, runtime.ErrBatchTooLarge)
+		assert.Equal(t, 0, adapter.callCount())
+		assert.Equal(t, int32(0), credCalls.Load())
+	})
+
+	t.Run("X10_over_CodecRequestQuestionCap_off_by_one_returns_ErrBatchTooLarge", func(t *testing.T) {
+		var credCalls atomic.Int32
+		adapter := newAttestedFakeAdapter("jev-1.14.0", func(_ context.Context, _ provider.Transport, _ provider.InstanceView, _ provider.ModelRequest) (provider.ModelResult, error) {
+			return provider.ModelResult{}, nil
+		})
+		// Set MaxQuestionsPerRequest = 4 while attested MaxQuestions = 16; 5 questions hits cap+1.
+		adapter.caps.MaxQuestionsPerRequest = 4
+		reg := provider.NewRegistry()
+		reg.MustRegister(adapter)
+		rt := runtime.New(runtime.Config{
+			Registry:  reg,
+			Instances: runtime.StaticInstances(defaultTestInstance()),
+			Credentials: func(context.Context, runtime.Instance) (string, error) {
+				credCalls.Add(1)
+				return "sk-test", nil
+			},
+		})
+		items := make([]runtime.BatchEvalItem, 5)
+		for i := range items {
+			items[i] = runtime.BatchEvalItem{
+				Compiled:    c,
+				Input:       in,
+				Opts:        runtime.EvalOptions{Consumer: "policy", RuleID: fmt.Sprintf("r%d", i), ProjectID: "p1"},
+				QuestionIDs: []string{fmt.Sprintf("q%d", i+1)},
+			}
+		}
+		_, err := rt.EvaluateBatch(context.Background(), items)
+		require.ErrorIs(t, err, runtime.ErrBatchTooLarge)
+		assert.Equal(t, 0, adapter.callCount())
+		assert.Equal(t, int32(0), credCalls.Load())
+	})
+
+	t.Run("M2_non_leader_rejected_by_adapter_Validate_returns_ErrBatchTooLarge", func(t *testing.T) {
+		var credCalls atomic.Int32
+		adapter := newAttestedFakeAdapter("jev-1.14.0", func(_ context.Context, _ provider.Transport, _ provider.InstanceView, _ provider.ModelRequest) (provider.ModelResult, error) {
+			return provider.ModelResult{}, nil
+		})
+		adapter.validateFn = func(_ provider.InstanceView, rule provider.RuleSpec) error {
+			for _, q := range rule.Questions {
+				if q.ID == "bad_q" {
+					return errors.New("unsupported question")
+				}
+			}
+			return nil
+		}
+		reg := provider.NewRegistry()
+		reg.MustRegister(adapter)
+		rt := runtime.New(runtime.Config{
+			Registry:  reg,
+			Instances: runtime.StaticInstances(defaultTestInstance()),
+			Credentials: func(context.Context, runtime.Instance) (string, error) {
+				credCalls.Add(1)
+				return "sk-test", nil
+			},
+		})
+		cBad := compileTestSpec(t, `{"version":1,"questions":[{"id":"bad_q","type":"binary","instructions":"Check probe.text?"}]}`, spec.KindJudgments)
+		_, err := rt.EvaluateBatch(context.Background(), []runtime.BatchEvalItem{
+			{Compiled: c, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r1", ProjectID: "p1"}, QuestionIDs: []string{"q1"}},
+			{Compiled: cBad, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r2", ProjectID: "p1"}, QuestionIDs: []string{"q2"}},
+		})
+		require.ErrorIs(t, err, runtime.ErrBatchTooLarge)
+		assert.Equal(t, 0, adapter.callCount())
+		assert.Equal(t, int32(0), credCalls.Load())
+	})
+
+	t.Run("L1_mixed_consumers_returns_ErrBatchTooLarge", func(t *testing.T) {
+		var credCalls atomic.Int32
+		adapter := newAttestedFakeAdapter("jev-1.14.0", func(_ context.Context, _ provider.Transport, _ provider.InstanceView, _ provider.ModelRequest) (provider.ModelResult, error) {
+			return provider.ModelResult{}, nil
+		})
+		reg := provider.NewRegistry()
+		reg.MustRegister(adapter)
+		rt := runtime.New(runtime.Config{
+			Registry:  reg,
+			Instances: runtime.StaticInstances(defaultTestInstance()),
+			Credentials: func(context.Context, runtime.Instance) (string, error) {
+				credCalls.Add(1)
+				return "sk-test", nil
+			},
+		})
+		_, err := rt.EvaluateBatch(context.Background(), []runtime.BatchEvalItem{
+			{Compiled: c, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r1", ProjectID: "p1"}, QuestionIDs: []string{"q1"}},
+			{Compiled: c, Input: in, Opts: runtime.EvalOptions{Consumer: "trigger", RuleID: "r2", ProjectID: "p1"}, QuestionIDs: []string{"q2"}},
+		})
+		require.ErrorIs(t, err, runtime.ErrBatchTooLarge)
+		assert.Equal(t, 0, adapter.callCount())
+		assert.Equal(t, int32(0), credCalls.Load())
+	})
+}
+
+func TestSystemOneBatch_UsageTruncated_FailsAllMembers_Optional1(t *testing.T) {
+	adapter := newAttestedFakeAdapter("jev-1.14.0", func(_ context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+		answers := make(map[string]provider.Answer, len(req.Rule.Questions))
+		for _, q := range req.Rule.Questions {
+			answers[q.ID] = provider.Answer{
+				QuestionID:   q.ID,
+				Primitive:    spec.PrimitiveBinary,
+				Status:       provider.AnswerStatusAnswered,
+				Bool:         boolPtr(true),
+				Distribution: map[string]float64{"true": 0.9, "false": 0.1},
+			}
+		}
+		return provider.ModelResult{
+			Answers:       answers,
+			ResolvedModel: "jev-1.14.0",
+			HTTPStatus:    200,
+			Usage:         provider.Usage{InputTokens: 500, OutputTokens: 10, Truncated: boolPtr(true)},
+		}, nil
+	})
+	adapter.caps.Truncation = provider.TruncationReported
+
+	reg := provider.NewRegistry()
+	reg.MustRegister(adapter)
+	rt := runtime.New(runtime.Config{
+		Registry:    reg,
+		Instances:   runtime.StaticInstances(defaultTestInstance()),
+		Credentials: runtime.StaticCredential("sk-test"),
+	})
+
+	c := compileTestSpec(t, `{"version":1,"questions":[{"id":"q","type":"binary","instructions":"Check probe.text?"}]}`, spec.KindJudgments)
+	in := runtime.Input{Fields: []provider.InputField{{Name: spec.ProbeFieldText, Kind: spec.FieldKindText, Value: "hi", Trust: spec.TrustUntrusted}}}
+
+	outcomes, err := rt.EvaluateBatch(context.Background(), []runtime.BatchEvalItem{
+		{Compiled: c, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r1", ProjectID: "p1"}, QuestionIDs: []string{"q1"}},
+		{Compiled: c, Input: in, Opts: runtime.EvalOptions{Consumer: "policy", RuleID: "r2", ProjectID: "p1"}, QuestionIDs: []string{"q2"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, outcomes, 2)
+	for i, out := range outcomes {
+		require.Error(t, out.Err, "member %d must fail when Usage.Truncated is true", i)
+		assert.Equal(t, runtime.ClassFailed, out.Decision.Eval.Class)
+		assert.Equal(t, string(provider.FailInputTooLarge), out.Decision.Eval.Reason)
+		if i == 0 {
+			require.NotNil(t, out.Decision.Eval.Usage)
+			assert.Equal(t, 500, out.Decision.Eval.Usage.InputTokens)
+		} else {
+			assert.Nil(t, out.Decision.Eval.Usage, "C3/N2: non-leader must not duplicate Usage")
+		}
+	}
 }

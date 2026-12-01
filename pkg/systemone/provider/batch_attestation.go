@@ -23,13 +23,16 @@ import (
 )
 
 // BatchAttestationKey uniquely identifies a provider configuration before
-// dispatch (A2.1 §9 addendum 4a). Any change to Adapter, AdapterVersion, Model,
-// or request-shaping instance options invalidates the match and reverts the
-// configuration to singleton evaluation until re-attested.
+// dispatch (A2.1 §9 addendum 4a, arch-policy-chain I-2 ruling). Any change to
+// Adapter, AdapterVersion, Model, Endpoint, Location, or request-shaping
+// instance options invalidates the match and reverts the configuration to
+// singleton evaluation until re-attested.
 type BatchAttestationKey struct {
 	Adapter        string `json:"adapter"`
 	AdapterVersion string `json:"adapter_version"`
 	Model          string `json:"model"`
+	Endpoint       string `json:"endpoint,omitempty"`
+	Location       string `json:"location,omitempty"`
 	OptionsDigest  string `json:"options_digest,omitempty"`
 }
 
@@ -83,6 +86,26 @@ func CanonicalRequestShapingOptions(opts map[string]string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// NormalizeAttestationEndpoint returns the canonical origin for configuredEndpoint,
+// falling back to adapter's DefaultEndpoint (when adapter implements
+// EndpointDefaulter and configuredEndpoint is empty). Returns "" when neither
+// is set.
+func NormalizeAttestationEndpoint(adapter Adapter, configuredEndpoint string) string {
+	raw := strings.TrimSpace(configuredEndpoint)
+	if raw == "" && adapter != nil {
+		if defaulter, ok := adapter.(EndpointDefaulter); ok {
+			raw = strings.TrimSpace(defaulter.DefaultEndpoint())
+		}
+	}
+	if raw == "" {
+		return ""
+	}
+	if canon, err := CanonicalOrigin(raw); err == nil {
+		return canon
+	}
+	return strings.TrimRight(raw, "/")
+}
+
 // PreDispatchAttestationKey builds the pre-dispatch BatchAttestationKey for
 // adapter and inst.
 func PreDispatchAttestationKey(adapter Adapter, inst InstanceView) BatchAttestationKey {
@@ -93,6 +116,8 @@ func PreDispatchAttestationKey(adapter Adapter, inst InstanceView) BatchAttestat
 		Adapter:        strings.TrimSpace(adapter.Name()),
 		AdapterVersion: strings.TrimSpace(adapter.Version()),
 		Model:          strings.TrimSpace(inst.Model),
+		Endpoint:       NormalizeAttestationEndpoint(adapter, inst.Endpoint),
+		Location:       strings.ToLower(strings.TrimSpace(inst.Location)),
 		OptionsDigest:  CanonicalRequestShapingOptions(inst.Options),
 	}
 }

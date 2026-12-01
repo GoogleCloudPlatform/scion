@@ -16,6 +16,7 @@ package systemone_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ type batchStubAdapter struct {
 	version      string
 	caps         provider.Capabilities
 	attestations []provider.BatchAttestation
+	validateFn   func(provider.InstanceView, provider.RuleSpec) error
 	invokeFn     func(ctx context.Context, t provider.Transport, inst provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error)
 	mu           sync.Mutex
 	calls        int
@@ -46,7 +48,12 @@ func (a *batchStubAdapter) Version() string { return a.version }
 func (a *batchStubAdapter) Capabilities(provider.InstanceView) (provider.Capabilities, error) {
 	return a.caps, nil
 }
-func (a *batchStubAdapter) Validate(provider.InstanceView, provider.RuleSpec) error { return nil }
+func (a *batchStubAdapter) Validate(inst provider.InstanceView, rule provider.RuleSpec) error {
+	if a.validateFn != nil {
+		return a.validateFn(inst, rule)
+	}
+	return nil
+}
 func (a *batchStubAdapter) Invoke(ctx context.Context, t provider.Transport, inst provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
 	a.mu.Lock()
 	a.calls++
@@ -85,6 +92,7 @@ func newDialectBatchFixture(
 				Adapter:        "stub-attested",
 				AdapterVersion: "0.1.0",
 				Model:          "jev-1.14.0",
+				Endpoint:       "https://api.example.test",
 			},
 			MaxQuestions:        16,
 			ManifestSHA256:      "2782189eaf5c33bd9da39005308f35932e0c6eed509f28f7cf4ffd832f1adb96",
@@ -344,4 +352,180 @@ func TestSystemOneDialect_EvaluateBatch_ThreeItemProviderFailure_Addendum4d(t *t
 		assert.True(t, hasBatch)
 	}
 	assert.Len(t, evalIDs, 3)
+}
+
+// TestSystemOneDialect_EvaluateBatch_PooledAndInvalidMember_R1_M2 verifies
+// Review R1 and Audit M-2 through the full Engine.EvaluateBatch path:
+//   - [plain, pooled] AND [pooled, plain] yield singleton-identical outcomes
+//     (plain = StepClassPass, pooled = StepClassFailed / no_eligible_instance).
+//   - A non-leader spec rejected by adapter.Validate makes 0 union calls and
+//     gets no_eligible_instance as a singleton while plain passes.
+func TestSystemOneDialect_EvaluateBatch_PooledAndInvalidMember_R1_M2(t *testing.T) {
+	okInvoke := func(_ context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+		answers := make(map[string]provider.Answer, len(req.Rule.Questions))
+		bTrue := true
+		for _, q := range req.Rule.Questions {
+			answers[q.ID] = provider.Answer{
+				QuestionID:   q.ID,
+				Primitive:    spec.PrimitiveBinary,
+				Status:       provider.AnswerStatusAnswered,
+				Bool:         &bTrue,
+				Distribution: map[string]float64{"true": 0.9, "false": 0.1},
+			}
+		}
+		return provider.ModelResult{
+			Answers:       answers,
+			ResolvedModel: "jev-1.14.0",
+			HTTPStatus:    200,
+			Usage:         provider.Usage{InputTokens: 100, OutputTokens: 10},
+		}, nil
+	}
+
+	plainRule := `{"version":1,"questions":[{"id":"ok","type":"binary","instructions":"Plain probe.text?"}]}`
+	pooledRule := `{"version":1,"binding":{"pool":"fast-pool"},"questions":[{"id":"pooled_q","type":"binary","instructions":"Pooled probe.text?"}]}`
+
+	for _, order := range []struct {
+		name  string
+		rules [2]string
+		plain int
+		pool  int
+	}{
+		{name: "plain_then_pooled", rules: [2]string{plainRule, pooledRule}, plain: 0, pool: 1},
+		{name: "pooled_then_plain", rules: [2]string{pooledRule, plainRule}, plain: 1, pool: 0},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			var unionCalls int
+			adapter := &batchStubAdapter{
+				name:    "stub-attested",
+				version: "0.1.0",
+				caps: provider.Capabilities{
+					Primitives: map[string]provider.PrimitiveLimits{
+						spec.PrimitiveBinary: {Supported: true, DistributionCompleteness: spec.CompletenessComplete},
+					},
+					MaxQuestionsPerRequest: 64,
+					MaxInputTokens:         32768,
+					Truncation:             provider.TruncationNever,
+					ReturnsDistribution:    true,
+					SideEffectFree:         true,
+					AuthScheme:             provider.AuthBearer,
+				},
+				attestations: []provider.BatchAttestation{{
+					Key: provider.BatchAttestationKey{
+						Adapter:        "stub-attested",
+						AdapterVersion: "0.1.0",
+						Model:          "jev-1.14.0",
+						Endpoint:       "https://api.example.test",
+					},
+					MaxQuestions:        16,
+					ManifestSHA256:      "2782189eaf5c33bd9da39005308f35932e0c6eed509f28f7cf4ffd832f1adb96",
+					ExpectedServedModel: "jev-1.14.0",
+				}},
+				invokeFn: func(ctx context.Context, tr provider.Transport, inst provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+					if len(req.Rule.Questions) > 1 {
+						unionCalls++
+					}
+					return okInvoke(ctx, tr, inst, req)
+				},
+			}
+			reg := provider.NewRegistry()
+			reg.MustRegister(adapter)
+			inst := runtime.Instance{
+				ID: "inst-1", Name: "stub-primary", Adapter: adapter.name, Model: "jev-1.14.0",
+				Endpoint: "https://api.example.test", Auth: runtime.InstanceAuth{Kind: "api_key", SecretName: "stub-key"},
+				Enabled: true, Revision: 1,
+			}
+			liveRT := runtime.New(runtime.Config{
+				Registry:         reg,
+				Instances:        runtime.StaticInstances(inst),
+				ProjectAllowlist: runtime.StaticProjectAllowlist(map[string][]string{"proj-1": {"stub-primary"}}),
+				Credentials:      runtime.StaticCredential("sk-test"),
+			})
+
+			// Defer attaching Runtime until after Compile so the pooled spec
+			// compiles (as in stored/offline-compiled rules) and reaches
+			// ResolveBatchConfig + EvaluateBatch at evaluation time.
+			var activeRT *runtime.Runtime
+			dial := systemone.NewDialect(systemone.DialectConfig{
+				RuntimeFunc: func() *runtime.Runtime { return activeRT },
+				Enabled:     func() bool { return true },
+			})
+			eng := ruleengine.NewEngine()
+			require.NoError(t, eng.Register(dial))
+			require.NoError(t, eng.AllowConsumerDialects("probe", ruleengine.GrantIO(systemone.DialectName)))
+			eng.SetBatchingEnabled(func() bool { return true })
+
+			dom := ruleengine.ChainDomains{
+				Inline: ruleengine.Domain{Ctx: context.Background()},
+				IO:     ruleengine.Domain{Ctx: context.Background(), Budget: ruleengine.Budget{MaxEvalTime: 2 * time.Second}},
+			}
+
+			r0, p0 := makePendingSystemOneRun(t, eng, order.rules[0], "r0", "in-pool", dom)
+			r1, p1 := makePendingSystemOneRun(t, eng, order.rules[1], "r1", "in-pool", dom)
+			runs := []*ruleengine.ChainRun{r0, r1}
+
+			activeRT = liveRT
+
+			rep, err := eng.EvaluateBatch([]*ruleengine.PendingStep{p0, p1})
+			require.NoError(t, err)
+			assert.Empty(t, rep.Batches, "pooled spec must not be batched with plain spec")
+			assert.Equal(t, 0, unionCalls, "pooled spec must never enter a union provider call")
+			assert.Equal(t, 1, adapter.callCount(), "only plain spec should invoke provider")
+
+			for _, r := range runs {
+				_, err := r.Resume()
+				require.NoError(t, err)
+			}
+			plainRes, _ := runs[order.plain].Result()
+			assert.Equal(t, ruleengine.StepClassPass, plainRes.Steps[0].Class)
+
+			poolRes, _ := runs[order.pool].Result()
+			assert.Equal(t, ruleengine.StepClassFailed, poolRes.Steps[0].Class)
+			assert.Equal(t, string(provider.FailNoEligibleInstance), poolRes.Steps[0].Reason)
+		})
+	}
+
+	t.Run("non_leader_invalid_spec_zero_union_calls_and_no_eligible_instance", func(t *testing.T) {
+		var unionCalls int
+		eng, _, adapter := newDialectBatchFixture(t, 32768, func(ctx context.Context, tr provider.Transport, inst provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+			if len(req.Rule.Questions) > 1 {
+				unionCalls++
+			}
+			return okInvoke(ctx, tr, inst, req)
+		})
+		dom := ruleengine.ChainDomains{
+			Inline: ruleengine.Domain{Ctx: context.Background()},
+			IO:     ruleengine.Domain{Ctx: context.Background(), Budget: ruleengine.Budget{MaxEvalTime: 2 * time.Second}},
+		}
+
+		// Compile both specs while adapter accepts them; then adapter.Validate rejects bad_q.
+		invalidRule := `{"version":1,"questions":[{"id":"bad_q","type":"binary","instructions":"Invalid probe.text?"}]}`
+		rPlain, pPlain := makePendingSystemOneRun(t, eng, plainRule, "plain", "in-inv", dom)
+		rBad, pBad := makePendingSystemOneRun(t, eng, invalidRule, "bad", "in-inv", dom)
+
+		adapter.validateFn = func(_ provider.InstanceView, rule provider.RuleSpec) error {
+			for _, q := range rule.Questions {
+				if q.ID == "bad_q" {
+					return errors.New("adapter rejects bad_q")
+				}
+			}
+			return nil
+		}
+
+		rep, err := eng.EvaluateBatch([]*ruleengine.PendingStep{pPlain, pBad})
+		require.NoError(t, err)
+		assert.Empty(t, rep.Batches, "invalid non-leader must not be batched with plain spec")
+		assert.Equal(t, 0, unionCalls, "invalid non-leader must make 0 union provider calls")
+		assert.Equal(t, 1, adapter.callCount(), "only plain spec should invoke provider")
+
+		_, err = rPlain.Resume()
+		require.NoError(t, err)
+		plainRes, _ := rPlain.Result()
+		assert.Equal(t, ruleengine.StepClassPass, plainRes.Steps[0].Class)
+
+		_, err = rBad.Resume()
+		require.NoError(t, err)
+		badRes, _ := rBad.Result()
+		assert.Equal(t, ruleengine.StepClassFailed, badRes.Steps[0].Class)
+		assert.Equal(t, string(provider.FailNoEligibleInstance), badRes.Steps[0].Reason)
+	})
 }

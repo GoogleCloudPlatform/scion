@@ -41,7 +41,7 @@ func (d *Dialect) BatchCompatKey(c ruleengine.Compiled) string {
 	if !ok || prog == nil || prog.compiled == nil {
 		return ""
 	}
-	cfg, ok := rt.ResolveBatchConfig(prog.compiled)
+	cfg, ok := rt.ResolveBatchConfig(context.Background(), prog.compiled)
 	if !ok {
 		return ""
 	}
@@ -72,7 +72,7 @@ func (d *Dialect) QuestionLimit(c ruleengine.Compiled) int {
 	if !ok || prog == nil || prog.compiled == nil {
 		return 0
 	}
-	cfg, ok := rt.ResolveBatchConfig(prog.compiled)
+	cfg, ok := rt.ResolveBatchConfig(context.Background(), prog.compiled)
 	if !ok {
 		return 0
 	}
