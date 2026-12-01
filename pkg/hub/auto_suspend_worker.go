@@ -16,8 +16,8 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -262,7 +262,7 @@ func (s *Server) runAutoSuspendBatch(ctx context.Context, batch []autoSuspendIte
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("Scheduler: auto-suspend worker panicked",
-				"panic", r, "batch_size", len(batch), "stack", string(debug.Stack()))
+				"panic_type", fmt.Sprintf("%T", r), "batch_size", len(batch))
 		}
 	}()
 	s.autoSuspendAgents(ctx, batch)

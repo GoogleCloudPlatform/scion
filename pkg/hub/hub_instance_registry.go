@@ -24,7 +24,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -422,24 +421,19 @@ func (r *hubInstanceRegistry) run(ctx context.Context, first chan<- struct{}) {
 func (r *hubInstanceRegistry) safeTick(ctx context.Context) {
 	defer func() {
 		if p := recover(); p != nil {
-			r.panicked(ctx, p, debug.Stack())
+			r.panicked(ctx, fmt.Sprintf("%T", p))
 		}
 	}()
 	r.tick(ctx)
 }
 
-// hubInstancePanicStackBytes bounds the stack trace logged with a
-// recovered panic.
-const hubInstancePanicStackBytes = 4096
-
 // panicked records a recovered tick panic: the last write's outcome is
 // unknown (writeUncertain), and the next tick upserts. At most
 // one line is logged per hubInstanceWarnEvery window, at error, starting
-// with the first panic; every logged line carries the panic value, a stack
-// trace cut to hubInstancePanicStackBytes, and the number of panics not
-// logged since the previous line. Nothing is logged once ctx is done
-// (shutdown has started).
-func (r *hubInstanceRegistry) panicked(ctx context.Context, p any, stack []byte) {
+// with the first panic; every logged line carries the panic type and the
+// number of panics not logged since the previous line. Nothing is logged
+// once ctx is done (shutdown has started).
+func (r *hubInstanceRegistry) panicked(ctx context.Context, panicType string) {
 	// The panic may have come from inside a store write, after the
 	// statement was sent, so the write's outcome is unknown: a clean stop
 	// right after skips its write. The next successful write clears it.
@@ -461,14 +455,10 @@ func (r *hubInstanceRegistry) panicked(ctx context.Context, p any, stack []byte)
 	r.lastPanicLog = now
 	r.mu.Unlock()
 
-	if len(stack) > hubInstancePanicStackBytes {
-		stack = stack[:hubInstancePanicStackBytes]
-	}
 	r.log.Error("hub instance registry: tick panicked; continuing",
 		"instance_id", r.id,
-		"panic", fmt.Sprint(p),
-		"suppressed_since_last_log", suppressed,
-		"stack", string(stack))
+		"panic_type", panicType,
+		"suppressed_since_last_log", suppressed)
 }
 
 // clock returns the rate-limit clock's current time.

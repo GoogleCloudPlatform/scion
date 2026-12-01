@@ -210,7 +210,7 @@ func (e *TokenBudgetEvaluator) fireThresholdHook(ctx context.Context, crossing B
 				"scope_id", crossing.ScopeID,
 				"project_scope_id", crossing.ProjectScopeID,
 				"new_state", crossing.NewState,
-				"panic", r)
+				"panic_type", fmt.Sprintf("%T", r))
 		}
 	}()
 	hook(ctx, crossing)

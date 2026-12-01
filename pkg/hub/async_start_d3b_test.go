@@ -612,9 +612,10 @@ func (h *gateLogRecorder) at(level slog.Level) []map[string]string {
 // TestAsyncStartGate_RefreshPanicFailsClosed pins that a panic in a
 // registry read, on the loop or on a start's background refresh, does not
 // stop the process, turns the answer false and clears inFlight, so the
-// next refresh runs. The panic is logged at error with a stack cut to
-// hubInstancePanicStackBytes, once per hubInstanceWarnEvery, and a read
-// error warned just before does not suppress it (separate rate limits).
+// next refresh runs. The panic is logged at error with its type (redacting
+// the panic value and omitting the stack), once per hubInstanceWarnEvery,
+// and a read error warned just before does not suppress it (separate rate
+// limits).
 func TestAsyncStartGate_RefreshPanicFailsClosed(t *testing.T) {
 	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 	advance := fakeAsyncStartGateClock(t, now)
@@ -646,9 +647,9 @@ func TestAsyncStartGate_RefreshPanicFailsClosed(t *testing.T) {
 	errs := rec.at(slog.LevelError)
 	require.Len(t, errs, 1, "the panic is logged at error, not suppressed by the read-error warning")
 	assert.Contains(t, errs[0]["msg"], "panicked")
-	assert.Equal(t, "registry read exploded", errs[0]["panic"])
-	assert.NotEmpty(t, errs[0]["stack"])
-	assert.LessOrEqual(t, len(errs[0]["stack"]), hubInstancePanicStackBytes)
+	assert.Equal(t, "string", errs[0]["panic_type"])
+	assert.NotContains(t, errs[0], "panic")
+	assert.NotContains(t, errs[0], "stack")
 	assert.Len(t, rec.at(slog.LevelWarn), 1, "the panic is not logged as a read error")
 	advance(asyncStartGateRefreshInterval)
 	srv.asyncStartGateRefreshTick(ctx)

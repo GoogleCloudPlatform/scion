@@ -17,7 +17,6 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -514,8 +513,9 @@ func newPanickingRegistry(h *recordingHandler, now *time.Time) *hubInstanceRegis
 }
 
 // A tick that panics on every run logs a bounded number of lines: the
-// first panic with its stack, then at most one line per
-// hubInstanceWarnEvery, each carrying the count of panics not logged.
+// first panic with its type (redacting the value and omitting the stack),
+// then at most one line per hubInstanceWarnEvery, each carrying the count
+// of panics not logged.
 func TestHubInstanceRegistry_PersistentPanicLogIsRateLimited(t *testing.T) {
 	h := &recordingHandler{}
 	now := hubInstanceT0
@@ -536,31 +536,40 @@ func TestHubInstanceRegistry_PersistentPanicLogIsRateLimited(t *testing.T) {
 
 	first := lines[0]
 	assert.Equal(t, int64(0), first["suppressed_since_last_log"].Int64())
-	assert.Equal(t, "health check fault", first["panic"].String())
-	stack := first["stack"].String()
-	assert.Contains(t, stack, "safeTick", "the first line carries the stack trace")
-	assert.LessOrEqual(t, len(stack), hubInstancePanicStackBytes)
+	assert.Equal(t, "string", first["panic_type"].String())
+	_, hasPanic := first["panic"]
+	assert.False(t, hasPanic, "raw panic value must not be logged")
+	_, hasStack := first["stack"]
+	assert.False(t, hasStack, "stack trace must not be logged")
 
 	// 20 ticks per 5-minute window: one logged, 19 suppressed. Every line
 	// after the first reports exactly 19, so the counter is reset at each
 	// logged line rather than accumulating.
 	for i, line := range lines[1:] {
 		assert.Equal(t, int64(19), line["suppressed_since_last_log"].Int64(), "line %d", i+1)
-		assert.NotEmpty(t, line["stack"].String(), "line %d carries the stack", i+1)
+		assert.Equal(t, "string", line["panic_type"].String(), "line %d carries panic_type", i+1)
+		_, lineHasPanic := line["panic"]
+		assert.False(t, lineHasPanic, "line %d must not carry raw panic", i+1)
+		_, lineHasStack := line["stack"]
+		assert.False(t, lineHasStack, "line %d must not carry stack", i+1)
 	}
 }
 
-// The logged stack trace is cut to hubInstancePanicStackBytes.
-func TestHubInstanceRegistry_PanicStackIsCappedAtLimit(t *testing.T) {
+// A recovered panic logs only panic_type, never a raw panic value or stack.
+func TestHubInstanceRegistry_PanicRedactsValueAndOmitsStack(t *testing.T) {
 	h := &recordingHandler{}
 	now := hubInstanceT0
 	reg := newPanickingRegistry(h, &now)
 
-	reg.panicked(context.Background(), "x", bytes.Repeat([]byte("a"), 3*hubInstancePanicStackBytes))
+	reg.panicked(context.Background(), "string")
 
 	lines := h.panicLines()
 	require.Len(t, lines, 1)
-	assert.Len(t, lines[0]["stack"].String(), hubInstancePanicStackBytes)
+	assert.Equal(t, "string", lines[0]["panic_type"].String())
+	_, hasPanic := lines[0]["panic"]
+	assert.False(t, hasPanic)
+	_, hasStack := lines[0]["stack"]
+	assert.False(t, hasStack)
 }
 
 // Many panicking ticks inside one window log a single line.

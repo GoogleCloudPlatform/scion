@@ -42,7 +42,7 @@ func listenThenNotify(addr string, onListening func()) (net.Listener, error) {
 func runOnListening(hook func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("On-listening hook panicked", "panic", fmt.Sprint(r))
+			slog.Error("On-listening hook panicked", "panic_type", fmt.Sprintf("%T", r))
 		}
 	}()
 	hook()

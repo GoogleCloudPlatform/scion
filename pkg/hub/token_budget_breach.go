@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -331,8 +330,7 @@ func (h *BudgetBreachHandler) handleCrossing(baseCtx context.Context, crossing B
 				"limit", crossing.LimitName,
 				"scope_kind", crossing.ScopeKind,
 				"scope_id", crossing.ScopeID,
-				"panic", r,
-				"stack", string(debug.Stack()))
+				"panic_type", fmt.Sprintf("%T", r))
 		}
 	}()
 

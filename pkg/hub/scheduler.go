@@ -528,7 +528,7 @@ func (s *Scheduler) runLaunchReaperLoop(ctx context.Context, reg *launchReaperRe
 func (s *Scheduler) runLaunchReaperTick(ctx context.Context, fn func(ctx context.Context)) {
 	defer func() {
 		if r := recover(); r != nil {
-			s.log.Error("Scheduler: launch reaper tick panicked", "panic", r)
+			s.log.Error("Scheduler: launch reaper tick panicked", "panic_type", fmt.Sprintf("%T", r))
 		}
 	}()
 	fn(ctx)
@@ -759,7 +759,7 @@ func (s *Scheduler) launchRecurringHandler(ctx context.Context, handler Recurrin
 			defer func() {
 				if r := recover(); r != nil {
 					s.log.Error("Scheduler: recurring handler panicked",
-						"name", handler.Name, "panic", r)
+						"name", handler.Name, "panic_type", fmt.Sprintf("%T", r))
 				}
 			}()
 			handler.Fn(handlerCtx)

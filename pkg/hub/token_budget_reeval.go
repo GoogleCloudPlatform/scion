@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime/debug"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
@@ -172,7 +171,7 @@ func (e *TokenBudgetEvaluator) ScheduleReevaluateAfterEntitlementChange(
 				e.recordEvalError()
 				e.recordReevalUnprocessed(1)
 				e.logger.Error("panic in async token budget entitlement re-evaluation",
-					"limit", defCopy.Name, "panic", r, "stack", string(debug.Stack()))
+					"limit", defCopy.Name, "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		e.ReevaluateAfterEntitlementChange(detached, &defCopy, &bindingCopy)
@@ -199,7 +198,7 @@ func (e *TokenBudgetEvaluator) ScheduleReevaluateAfterLimitDefaultChange(
 				e.recordEvalError()
 				e.recordReevalUnprocessed(1)
 				e.logger.Error("panic in async token budget limit-default re-evaluation",
-					"limit", defCopy.Name, "panic", r, "stack", string(debug.Stack()))
+					"limit", defCopy.Name, "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		e.ReevaluateAfterLimitDefaultChange(detached, &defCopy)
