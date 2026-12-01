@@ -65,7 +65,7 @@ func testMessageStarLifecycleContract(t *testing.T, env starStoreEnv) {
 		add(u2, m, convSel(topic, topicConv))
 		add(u1, m2, convSel(topic, topicConv))
 
-		owners, err := st.MarkMessageDeletedAndClearStars(ctx, m, time.Now())
+		owners, err := st.MarkMessageDeletedAndClearDependents(ctx, m, time.Now())
 		require.NoError(t, err)
 		want := []string{u1, u2}
 		sort.Strings(want)
@@ -80,7 +80,7 @@ func testMessageStarLifecycleContract(t *testing.T, env starStoreEnv) {
 		require.NotNil(t, exts[m])
 		assert.NotNil(t, exts[m].DeletedAt, "the soft delete landed with the star cleanup")
 
-		owners, err = st.MarkMessageDeletedAndClearStars(ctx, m, time.Now())
+		owners, err = st.MarkMessageDeletedAndClearDependents(ctx, m, time.Now())
 		require.NoError(t, err)
 		assert.Empty(t, owners, "a repeated deletion has no owners left")
 
@@ -90,10 +90,10 @@ func testMessageStarLifecycleContract(t *testing.T, env starStoreEnv) {
 
 		// A message that does not exist, or an ID that is not a UUID, still
 		// deletes cleanly.
-		owners, err = st.MarkMessageDeletedAndClearStars(ctx, uuid.NewString(), time.Now())
+		owners, err = st.MarkMessageDeletedAndClearDependents(ctx, uuid.NewString(), time.Now())
 		require.NoError(t, err)
 		assert.Empty(t, owners)
-		_, err = st.MarkMessageDeletedAndClearStars(ctx, "not-a-uuid", time.Now())
+		_, err = st.MarkMessageDeletedAndClearDependents(ctx, "not-a-uuid", time.Now())
 		require.NoError(t, err)
 	})
 
@@ -477,7 +477,7 @@ func TestMessageStarStore_SQLite_SingleConnection(t *testing.T) {
 	_, _, err = stars.AddMessageStar(ctx, "user-uuid-1", StarTarget{MessageID: "msg-3", Selector: sel})
 	require.NoError(t, err)
 
-	owners, err := stars.MarkMessageDeletedAndClearStars(ctx, "msg-3", time.Now())
+	owners, err := stars.MarkMessageDeletedAndClearDependents(ctx, "msg-3", time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"user-uuid-1"}, owners)
 
@@ -557,7 +557,7 @@ func TestMessageStarStore_SQLite_DeleteRollbackKeepsStars(t *testing.T) {
 	_, err = db.Exec(`CREATE TRIGGER star_delete_fails BEFORE DELETE ON webchat_message_star
 BEGIN SELECT RAISE(ABORT, 'star delete refused'); END`)
 	require.NoError(t, err)
-	_, err = stars.MarkMessageDeletedAndClearStars(ctx, "msg-2", time.Now())
+	_, err = stars.MarkMessageDeletedAndClearDependents(ctx, "msg-2", time.Now())
 	require.Error(t, err)
 	_, err = db.Exec(`DROP TRIGGER star_delete_fails`)
 	require.NoError(t, err)

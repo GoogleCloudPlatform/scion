@@ -69,6 +69,14 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.conversation_lifecycle experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.conversation_lifecycle and drives POST /bulk with session, agent, project viewer without chat_post, and scoped UATs carrying and lacking inbox:write and matching/mismatched project boundaries",
 		Pin:    "TestConversationLifecycle_Bulk_AuthzMatrix",
 	},
+	{OperationID: "chat.reaction.add", Method: "PUT", Pattern: "/api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}"}: {
+		Reason: "the route answers 404 experiment_disabled while the web.chat_reactions experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables web.chat_reactions and drives PUT with session, read-only member, agent, non-participant, and scoped UATs carrying and lacking inbox:write and matching/mismatched project boundaries",
+		Pin:    "TestChatReactions_AuthzAndErrors",
+	},
+	{OperationID: "chat.reaction.remove", Method: "DELETE", Pattern: "/api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}"}: {
+		Reason: "the route answers 404 experiment_disabled while the web.chat_reactions experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables web.chat_reactions and drives DELETE with session, read-only member, agent, non-participant, and scoped UATs carrying and lacking inbox:write and matching/mismatched project boundaries",
+		Pin:    "TestChatReactions_AuthzAndErrors",
+	},
 	{OperationID: "hub.githubapp.read", Method: "GET", Pattern: "/api/v1/github-app/repo-routing"}: {
 		Reason: "the route answers 404 while the hub.github_triggers experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET, PUT and DELETE with hub- and project-boundary tokens carrying and lacking hub_github_app:read and hub_github_app:update",
 		Pin:    "TestGitHubAppRepoRouting_ScopedTokens",

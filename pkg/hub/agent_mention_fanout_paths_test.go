@@ -67,7 +67,7 @@ func waitForNonMentionMessages(t *testing.T, s store.Store, conversationID strin
 	deadline := time.Now().Add(mentionFanoutPollTimeout)
 	for {
 		rows, err := s.ListMessages(context.Background(), store.MessageFilter{
-			ConversationID: conversationID, ExcludeType: messages.TypeMention,
+			ConversationID: conversationID, ExcludeTypes: []string{messages.TypeMention},
 		}, store.ListOptions{Limit: 10})
 		require.NoError(t, err)
 		if len(rows.Items) >= want || time.Now().After(deadline) {

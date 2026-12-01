@@ -1,0 +1,443 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+const reactionTargetExcerptMaxRunes = 120
+
+type reactionPushedEntry struct {
+	Agent string `json:"agent"`
+	State string `json:"state"`
+}
+
+type reactionChangeResponse struct {
+	Changed          bool                   `json:"changed"`
+	Reactions        store.MessageReactions `json:"reactions"`
+	HistoryMessageID string                 `json:"historyMessageId,omitempty"`
+	Pushed           []reactionPushedEntry  `json:"pushed"`
+}
+
+func reactionWriterFrom(s store.Store) store.ReactionWriter {
+	if rw, ok := s.(store.ReactionWriter); ok {
+		return rw
+	}
+	return nil
+}
+
+// handleConversationMessageReaction handles:
+//   - PUT    /api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}
+//   - DELETE /api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}
+//
+// Gated behind web.chat_reactions. In P1a, only human principals may react;
+// agent reactors and push notices are added in P4.
+func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *http.Request, conversationID, messageID, emojiSeg string) {
+	var op store.ReactionOp
+	switch r.Method {
+	case http.MethodPut:
+		op = store.ReactionOpAdd
+	case http.MethodDelete:
+		op = store.ReactionOpRemove
+	default:
+		MethodNotAllowed(w, http.MethodPut, http.MethodDelete)
+		return
+	}
+
+	if !s.experimentEnabled(experiments.ChatReactions) {
+		writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled,
+			"experiment_disabled: "+experiments.ChatReactions+" is off; chat reactions are not enabled on this hub", nil)
+		return
+	}
+
+	ctx := r.Context()
+	// P1a: human actors only (agent actors are P4).
+	user := GetUserIdentityFromContext(ctx)
+	if user == nil || GetAgentIdentityFromContext(ctx) != nil {
+		Forbidden(w)
+		return
+	}
+	cls, token, ok := requireInboxCredential(w, r)
+	if !ok {
+		return
+	}
+
+	rw := reactionWriterFrom(s.store)
+	if rw == nil {
+		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Reactions are not available", nil)
+		return
+	}
+
+	// Resolve conversation and enforce read + react authorization.
+	// Missing, soft-deleted, or unreadable conversations collapse to 404 Message not found.
+	conv, err := s.store.GetConversation(ctx, conversationID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Message")
+			return
+		}
+		writeErrorFromErr(w, err, "Message")
+		return
+	}
+	if conv.DeletedAt != nil {
+		NotFound(w, "Message")
+		return
+	}
+
+	var (
+		conversationKey string
+		projectID       string
+	)
+	switch conv.Kind {
+	case "direct":
+		if !authorizeDMRead(conv, "user", user.ID()) {
+			NotFound(w, "Message")
+			return
+		}
+		if cls == inboxCredentialToken && !(&conversationLifecycle{s: s}).authorizeTokenConversationWrite(w, r, token, conv) {
+			return
+		}
+		conversationKey = conv.ExternalRef
+		if conv.ProjectID != nil {
+			projectID = *conv.ProjectID
+		}
+	case "group":
+		if conv.ProjectID == nil || *conv.ProjectID == "" {
+			NotFound(w, "Message")
+			return
+		}
+		project, projErr := s.store.GetProject(ctx, *conv.ProjectID)
+		if projErr != nil {
+			NotFound(w, "Message")
+			return
+		}
+		if cls == inboxCredentialToken && !s.authorizeChatTokenProject(w, r, token, permInboxWrite, project.ID, chatRefuseForbidden) {
+			return
+		}
+		if !s.requireChatThreadAction(w, r, user, chatThreadRef{
+			Project:        project,
+			ConversationID: conv.ID,
+		}, "Message", ChatActionReact) {
+			return
+		}
+		projectID = project.ID
+		if _, topicID, parseErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); parseErr == nil && topicID != "" {
+			conversationKey = topicID
+		} else {
+			conversationKey = conv.ExternalRef
+		}
+	default:
+		NotFound(w, "Message")
+		return
+	}
+
+	// Non-native surface check (409 unsupported_surface).
+	if conv.Surface != "native" {
+		writeError(w, http.StatusConflict, "unsupported_surface",
+			"reactions are only supported on native conversations", nil)
+		return
+	}
+
+	// Curated emoji allowlist validation (400 invalid_emoji).
+	glyph, emojiName, validEmoji := webchat.NormalizeReactionEmoji(emojiSeg)
+	if !validEmoji {
+		writeError(w, http.StatusBadRequest, "invalid_emoji",
+			"emoji is not in the allowed reaction set", nil)
+		return
+	}
+
+	actorRef := "user:" + user.Email()
+	if user.Email() == "" {
+		actorRef = "user:" + user.ID()
+	}
+	displayActor := user.DisplayName()
+	if displayActor == "" {
+		displayActor = user.Email()
+	}
+	if displayActor == "" {
+		displayActor = actorRef
+	}
+	var historyBody string
+	if op == store.ReactionOpAdd {
+		historyBody = fmt.Sprintf("%s reacted %s (%s)", displayActor, glyph, emojiName)
+	} else {
+		historyBody = fmt.Sprintf("%s removed %s (%s)", displayActor, glyph, emojiName)
+	}
+
+	change, err := rw.ApplyReaction(ctx, store.ApplyReactionInput{
+		Op:              op,
+		MessageID:       messageID,
+		ConversationID:  conv.ID,
+		ConversationKey: conversationKey,
+		ProjectID:       projectID,
+		Emoji:           glyph,
+		EmojiName:       emojiName,
+		Actor: store.ReactionActor{
+			Kind: "user",
+			ID:   user.ID(),
+			Ref:  actorRef,
+		},
+		HistoryMsgBody: historyBody,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			NotFound(w, "Message")
+		case errors.Is(err, store.ErrReactionUnsupportedSurface):
+			writeError(w, http.StatusConflict, "unsupported_surface",
+				"reactions are only supported on native conversations", nil)
+		case errors.Is(err, store.ErrReactionInvalidTarget):
+			writeError(w, http.StatusBadRequest, "invalid_target",
+				"cannot react to a reaction message", nil)
+		default:
+			writeErrorFromErr(w, err, "Message")
+		}
+		return
+	}
+
+	s.enrichReactionSummaries(ctx, []*store.MessageReactions{&change.Summary})
+
+	resp := reactionChangeResponse{
+		Changed:          change.Changed,
+		Reactions:        change.Summary,
+		HistoryMessageID: change.HistoryMessageID,
+		Pushed:           []reactionPushedEntry{},
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// noteMessageReactions populates Reactions and ReactionEvent on read routes
+// (canonical conversation list/get and web chat history). It is a no-op when
+// web.chat_reactions is off.
+func (s *Server) noteMessageReactions(ctx context.Context, viewer Identity, items []store.Message) {
+	if !s.experimentEnabled(experiments.ChatReactions) || len(items) == 0 {
+		return
+	}
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+	rs := messageReactionStoreFrom(wcs)
+	if rs == nil {
+		return
+	}
+
+	var viewerKind, viewerID string
+	if viewer != nil {
+		viewerKind = normalizeFeedPrincipalKind(viewer.Type())
+		viewerID = viewer.ID()
+	}
+
+	msgIDs := make([]string, 0, len(items))
+	reactionRowIDs := make([]string, 0)
+	for _, item := range items {
+		if item.ID == "" {
+			continue
+		}
+		if item.Type == messages.TypeReaction {
+			reactionRowIDs = append(reactionRowIDs, item.ID)
+		} else {
+			msgIDs = append(msgIDs, item.ID)
+		}
+	}
+
+	if len(msgIDs) > 0 {
+		summaries, err := rs.ListMessageReactions(ctx, msgIDs, viewerKind, viewerID)
+		if err != nil {
+			slog.WarnContext(ctx, "noteMessageReactions: list message reactions failed", "error", err)
+		} else if len(summaries) > 0 {
+			ptrs := make([]*store.MessageReactions, 0, len(summaries))
+			for i := range items {
+				if sum, ok := summaries[items[i].ID]; ok {
+					cp := sum
+					items[i].Reactions = &cp
+					ptrs = append(ptrs, items[i].Reactions)
+				}
+			}
+			s.enrichReactionSummaries(ctx, ptrs)
+		}
+	}
+
+	if len(reactionRowIDs) > 0 {
+		events, err := rs.ListReactionEvents(ctx, reactionRowIDs)
+		if err != nil {
+			slog.WarnContext(ctx, "noteMessageReactions: list reaction events failed", "error", err)
+			return
+		}
+		if len(events) == 0 {
+			return
+		}
+
+		targetIDs := make([]string, 0, len(events))
+		seenTarget := make(map[string]struct{}, len(events))
+		for _, ev := range events {
+			if ev.TargetMessageID == "" {
+				continue
+			}
+			if _, ok := seenTarget[ev.TargetMessageID]; !ok {
+				seenTarget[ev.TargetMessageID] = struct{}{}
+				targetIDs = append(targetIDs, ev.TargetMessageID)
+			}
+		}
+
+		var targets map[string]*store.Message
+		if len(targetIDs) > 0 {
+			var err error
+			targets, err = s.store.GetMessagesByIDs(ctx, targetIDs)
+			if err != nil {
+				slog.WarnContext(ctx, "noteMessageReactions: load target messages failed", "error", err)
+			}
+		}
+		var exts map[string]*WebChatMessageExt
+		if len(targetIDs) > 0 && wcs != nil {
+			var err error
+			exts, err = wcs.GetMessageExts(ctx, targetIDs)
+			if err != nil {
+				slog.WarnContext(ctx, "noteMessageReactions: load target message extensions failed", "error", err)
+			}
+		}
+
+		for i := range items {
+			ev, ok := events[items[i].ID]
+			if !ok {
+				continue
+			}
+			view := &store.ReactionEventView{
+				Op:              ev.Op,
+				Emoji:           ev.Emoji,
+				Name:            webchat.ReactionEmojiName(ev.Emoji),
+				TargetMessageID: ev.TargetMessageID,
+			}
+			// Only expose target sender & excerpt if the target exists in the
+			// same conversation (caller already authorized for this conversation)
+			// and is not soft-deleted.
+			if tMsg := targets[ev.TargetMessageID]; tMsg != nil &&
+				tMsg.ConversationID == items[i].ConversationID &&
+				(exts == nil || exts[ev.TargetMessageID] == nil || exts[ev.TargetMessageID].DeletedAt == nil) {
+				view.TargetSender = tMsg.Sender
+				view.TargetExcerpt = truncateReactionExcerpt(tMsg.Msg, reactionTargetExcerptMaxRunes)
+			}
+			items[i].ReactionEvent = view
+		}
+	}
+}
+
+// enrichReactionSummaries fills shortcode names and resolves live display names
+// for actors (falling back to the stored actor_ref snapshot).
+func (s *Server) enrichReactionSummaries(ctx context.Context, summaries []*store.MessageReactions) {
+	if len(summaries) == 0 {
+		return
+	}
+	userIDSet := make(map[string]struct{})
+	agentIDSet := make(map[string]struct{})
+	for _, sum := range summaries {
+		if sum == nil {
+			continue
+		}
+		for i := range sum.Items {
+			if sum.Items[i].Name == "" {
+				sum.Items[i].Name = webchat.ReactionEmojiName(sum.Items[i].Emoji)
+			}
+			for _, a := range sum.Items[i].Actors {
+				switch a.Kind {
+				case "user":
+					if a.ID != "" {
+						userIDSet[a.ID] = struct{}{}
+					}
+				case "agent":
+					if a.ID != "" {
+						agentIDSet[a.ID] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+
+	var users map[string]*store.User
+	if len(userIDSet) > 0 {
+		ids := make([]string, 0, len(userIDSet))
+		for id := range userIDSet {
+			ids = append(ids, id)
+		}
+		var err error
+		if users, err = s.store.GetUsersByIDs(ctx, ids); err != nil {
+			slog.WarnContext(ctx, "enrichReactionSummaries: user lookup failed", "error", err)
+		}
+	}
+	var agents map[string]*store.Agent
+	if len(agentIDSet) > 0 {
+		ids := make([]string, 0, len(agentIDSet))
+		for id := range agentIDSet {
+			ids = append(ids, id)
+		}
+		var err error
+		if agents, err = s.store.GetAgentsByIDs(ctx, ids); err != nil {
+			slog.WarnContext(ctx, "enrichReactionSummaries: agent lookup failed", "error", err)
+		}
+	}
+
+	for _, sum := range summaries {
+		if sum == nil {
+			continue
+		}
+		for i := range sum.Items {
+			for j := range sum.Items[i].Actors {
+				a := &sum.Items[i].Actors[j]
+				switch a.Kind {
+				case "user":
+					if u := users[a.ID]; u != nil {
+						if u.DisplayName != "" {
+							a.Name = u.DisplayName
+						} else if u.Email != "" {
+							a.Name = u.Email
+						}
+					}
+				case "agent":
+					if ag := agents[a.ID]; ag != nil {
+						if ag.Name != "" {
+							a.Name = ag.Name
+						} else if ag.Slug != "" {
+							a.Name = ag.Slug
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func truncateReactionExcerpt(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
+}

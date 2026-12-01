@@ -62,6 +62,7 @@ const (
 	ChatActionEditOwn         = "edit_own"
 	ChatActionDeleteOwn       = "delete_own"
 	ChatActionSetEmoji        = "set_emoji"
+	ChatActionReact           = "react"
 )
 
 // Reasons a ChatAccess gives for missing write actions.
@@ -88,6 +89,7 @@ var chatThreadWriteActions = []string{
 	ChatActionSetDefaultAgent,
 	ChatActionAddParticipant,
 	ChatActionEditOwn,
+	ChatActionReact,
 }
 
 // chatSpaceWriteActions are the space actions that need project.chat_post.

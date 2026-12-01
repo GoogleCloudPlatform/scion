@@ -404,13 +404,25 @@ DO UPDATE SET deleted_at = EXCLUDED.deleted_at
 	if err != nil {
 		return nil, fmt.Errorf("webchat store: delete message stars: %w", err)
 	}
+	reactRes, err := tx.ExecContext(ctx,
+		`DELETE FROM webchat_message_reaction WHERE message_id = $1`, messageID)
+	if err != nil {
+		return nil, fmt.Errorf("webchat store: delete message reactions: %w", err)
+	}
+	if n, err := reactRes.RowsAffected(); err == nil && n > 0 {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO webchat_message_reaction_rev (message_id, rev) VALUES ($1, 1)
+ON CONFLICT (message_id) DO UPDATE SET rev = webchat_message_reaction_rev.rev + 1`, messageID); err != nil {
+			return nil, fmt.Errorf("webchat store: bump message reaction rev on delete: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("webchat store: set message deleted: %w", err)
 	}
 	return owners, nil
 }
 
-func (s *PgWebChatStore) MarkMessageDeletedAndClearStars(ctx context.Context, messageID string, deletedAt time.Time) ([]string, error) {
+func (s *PgWebChatStore) MarkMessageDeletedAndClearDependents(ctx context.Context, messageID string, deletedAt time.Time) ([]string, error) {
 	return s.markMessageDeletedTx(ctx, messageID, deletedAt)
 }
 

@@ -262,7 +262,7 @@ func TestChatStarredConversations_GroupsAndPaginates(t *testing.T) {
 	// A deleted message's conversation leaves the rail with its last star.
 	page = decodeStarPage(t, f.session(t, f.member, http.MethodGet, starListPath(f.dms.humanKey), nil))
 	require.Len(t, page.Items, 1)
-	_, err = f.wcs.(MessageStarStore).MarkMessageDeletedAndClearStars(ctx, page.Items[0].MessageID, time.Now())
+	_, err = f.wcs.(MessageStarStore).MarkMessageDeletedAndClearDependents(ctx, page.Items[0].MessageID, time.Now())
 	require.NoError(t, err)
 	assert.NotContains(t, starredConversationRowKeys(f.rail(t, f.member).Items), f.dms.humanKey)
 

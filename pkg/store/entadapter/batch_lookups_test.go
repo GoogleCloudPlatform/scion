@@ -99,12 +99,12 @@ func TestLatestMessagesByConversationIDs_MatchesListMessages(t *testing.T) {
 	// A shared thread ID across conversations must not leak between them.
 	seedLatestMessageMix(t, s, keys, func(m *store.Message, k string) { m.ConversationID = k; m.ThreadID = "shared" })
 
-	opts := store.LatestMessageOptions{Channel: "web", ExcludeType: messages.TypeMention}
+	opts := store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention}}
 	got, err := s.LatestMessagesByConversationIDs(ctx, keys, opts)
 	require.NoError(t, err)
 	for _, k := range keys {
 		want, err := s.ListMessages(ctx, store.MessageFilter{Channel: opts.Channel,
-			ExcludeType: opts.ExcludeType, ConversationID: k}, store.ListOptions{Limit: 1, SkipTotalCount: true})
+			ExcludeTypes: opts.ExcludeTypes, ConversationID: k}, store.ListOptions{Limit: 1, SkipTotalCount: true})
 		require.NoError(t, err)
 		if len(want.Items) == 0 {
 			assert.NotContains(t, got, k)
@@ -172,7 +172,7 @@ func TestLatestMessagesByConversationIDs_InterleavedMentions(t *testing.T) {
 	add(convD, "web", messages.TypeMention, "web-mention", base)
 	add(convD, "discord", messages.TypeChat, "discord-chat", base.Add(time.Second))
 
-	opts := store.LatestMessageOptions{Channel: "web", ExcludeType: messages.TypeMention}
+	opts := store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention}}
 	got, err := s.LatestMessagesByConversationIDs(ctx, []string{convA, convB, convC, convD}, opts)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
@@ -183,11 +183,23 @@ func TestLatestMessagesByConversationIDs_InterleavedMentions(t *testing.T) {
 	assert.NotContains(t, got, convC)
 	assert.NotContains(t, got, convD)
 
-	// Without ExcludeType, mention rows are eligible and win when newest.
+	// Adding a reaction row newer than wantA must not shadow wantA when both
+	// mentions and reactions are excluded.
+	add(convA, "web", messages.TypeReaction, "reacted 👍", base.Add(10*time.Second))
+	gotNoRx, err := s.LatestMessagesByConversationIDs(ctx, []string{convA, convB}, store.LatestMessageOptions{
+		Channel:      "web",
+		ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction},
+	})
+	require.NoError(t, err)
+	require.Len(t, gotNoRx, 2)
+	assert.Equal(t, wantA, gotNoRx[convA].ID)
+	assert.Equal(t, wantB, gotNoRx[convB].ID)
+
+	// Without ExcludeTypes, the newest row (reaction on convA, mention on convC) wins.
 	allGot, err := s.LatestMessagesByConversationIDs(ctx, []string{convA, convC}, store.LatestMessageOptions{Channel: "web"})
 	require.NoError(t, err)
 	require.Len(t, allGot, 2)
-	assert.Equal(t, "m3", allGot[convA].Msg)
+	assert.Equal(t, "reacted 👍", allGot[convA].Msg)
 	assert.Equal(t, "only-m2", allGot[convC].Msg)
 }
 
@@ -198,9 +210,9 @@ const (
 
 // TestLatestMessagesByConversationIDs_UsesIndexPlan verifies that
 // latestMessagesPerGroup resolves each conversation's latest message from the
-// message index (the partial non-mention index when ExcludeType is "mention",
-// and the full index otherwise) with no full scan of messages on SQLite or
-// Postgres (ptone/scion#10548).
+// message index (the partial non-mention index when ExcludeTypes includes
+// "mention", and the full index otherwise) with no full scan of messages on
+// SQLite or Postgres (ptone/scion#10548).
 func TestLatestMessagesByConversationIDs_UsesIndexPlan(t *testing.T) {
 	ctx := context.Background()
 	base := enttest.NewClient(t)
@@ -242,7 +254,17 @@ func TestLatestMessagesByConversationIDs_UsesIndexPlan(t *testing.T) {
 	}{
 		{
 			name:      "exclude_mention_uses_partial_index",
-			opts:      store.LatestMessageOptions{Channel: "web", ExcludeType: messages.TypeMention},
+			opts:      store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention}},
+			wantIndex: messageNonMentionConvChannelCreatedIDIndex,
+		},
+		{
+			name:      "exclude_mention_and_reaction_uses_partial_index",
+			opts:      store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction}},
+			wantIndex: messageNonMentionConvChannelCreatedIDIndex,
+		},
+		{
+			name:      "exclude_mention_reaction_and_notice_uses_partial_index",
+			opts:      store.LatestMessageOptions{Channel: "web", ExcludeTypes: []string{messages.TypeMention, messages.TypeReaction, "reaction-notice"}},
 			wantIndex: messageNonMentionConvChannelCreatedIDIndex,
 		},
 		{

@@ -163,6 +163,7 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages/{messageId}", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages/{messageId}/attachments/{attachmentId}", methods: []string{http.MethodGet}},
+	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}", methods: []string{http.MethodPut, http.MethodDelete}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/watch", methods: []string{http.MethodGet}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/default-agent", methods: []string{http.MethodPut}},
 	{prefix: "/api/v1/conversations/", pattern: "/api/v1/conversations/{id}/participants", methods: []string{http.MethodPost}},

@@ -1,0 +1,252 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package webchat
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// Postgres twin of the emoji reactions store in webchat_reaction_store.go.
+
+const pgMessageReactionDDL = `
+CREATE TABLE IF NOT EXISTS webchat_message_reaction (
+    message_id       TEXT NOT NULL,
+    emoji            TEXT NOT NULL,
+    actor_kind       TEXT NOT NULL,
+    actor_id         TEXT NOT NULL,
+    actor_ref        TEXT NOT NULL,
+    conversation_key TEXT NOT NULL,
+    conversation_id  TEXT NOT NULL,
+    project_id       TEXT,
+    reacted_at       TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (message_id, emoji, actor_kind, actor_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_webchat_message_reaction_actor
+    ON webchat_message_reaction (actor_kind, actor_id);
+
+CREATE INDEX IF NOT EXISTS idx_webchat_message_reaction_convkey
+    ON webchat_message_reaction (conversation_key);
+
+CREATE INDEX IF NOT EXISTS idx_webchat_message_reaction_project
+    ON webchat_message_reaction (project_id);
+
+CREATE TABLE IF NOT EXISTS webchat_message_reaction_rev (
+    message_id TEXT PRIMARY KEY,
+    rev        BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webchat_reaction_event (
+    message_id        TEXT PRIMARY KEY,
+    event_id          TEXT NOT NULL,
+    target_message_id TEXT NOT NULL,
+    emoji             TEXT NOT NULL,
+    op                TEXT NOT NULL,
+    actor_kind        TEXT NOT NULL,
+    actor_id          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_webchat_reaction_event_target
+    ON webchat_reaction_event (target_message_id);
+
+CREATE INDEX IF NOT EXISTS idx_webchat_reaction_event_actor
+    ON webchat_reaction_event (actor_kind, actor_id, target_message_id, emoji);
+
+CREATE TABLE IF NOT EXISTS webchat_message_recipient (
+    message_id TEXT NOT NULL,
+    agent_id   TEXT NOT NULL,
+    via        TEXT NOT NULL,
+    PRIMARY KEY (message_id, agent_id)
+);
+`
+
+// initMessageReactions creates the four reaction/recipient tables and their
+// indexes (idempotent) and records the migration after all DDL succeeds.
+func (s *PgWebChatStore) initMessageReactions() error {
+	if _, err := s.db.Exec(pgMessageReactionDDL); err != nil {
+		return fmt.Errorf("webchat store: create message reaction tables: %w", err)
+	}
+	if err := s.markMigrationCompleted(messageReactionTablesMigration); err != nil {
+		return fmt.Errorf("webchat store: record message reaction migration: %w", err)
+	}
+	return nil
+}
+
+func pgPlaceholders(n int) string {
+	parts := make([]string, n)
+	for i := 0; i < n; i++ {
+		parts[i] = fmt.Sprintf("$%d", i+1)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (s *PgWebChatStore) ListMessageReactions(ctx context.Context, messageIDs []string, viewerKind, viewerID string) (map[string]store.MessageReactions, error) {
+	ids := dedupeNonEmptyStrings(messageIDs)
+	if len(ids) == 0 {
+		return map[string]store.MessageReactions{}, nil
+	}
+	var allRows []rawReactionRow
+	revs := make(map[string]int64, len(ids))
+
+	for start := 0; start < len(ids); start += reactionQueryChunkSize {
+		end := start + reactionQueryChunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		ph := pgPlaceholders(len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+
+		rows, err := s.db.QueryContext(ctx, `
+SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
+  FROM webchat_message_reaction
+ WHERE message_id IN (`+ph+`)
+ ORDER BY reacted_at ASC, emoji ASC, actor_kind ASC, actor_id ASC`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("webchat store: list message reactions: %w", err)
+		}
+		for rows.Next() {
+			var r rawReactionRow
+			var reactedAt time.Time
+			if err := rows.Scan(&r.MessageID, &r.Emoji, &r.ActorKind, &r.ActorID, &r.ActorRef, &reactedAt); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("webchat store: scan message reaction: %w", err)
+			}
+			r.ReactedAt = reactedAt.UTC().Truncate(StarTimePrecision)
+			allRows = append(allRows, r)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("webchat store: list message reactions rows: %w", err)
+		}
+		_ = rows.Close()
+
+		revRows, err := s.db.QueryContext(ctx, `
+SELECT message_id, rev
+  FROM webchat_message_reaction_rev
+ WHERE message_id IN (`+ph+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("webchat store: list message reaction revs: %w", err)
+		}
+		for revRows.Next() {
+			var mid string
+			var rev int64
+			if err := revRows.Scan(&mid, &rev); err != nil {
+				_ = revRows.Close()
+				return nil, fmt.Errorf("webchat store: scan message reaction rev: %w", err)
+			}
+			revs[mid] = rev
+		}
+		if err := revRows.Err(); err != nil {
+			_ = revRows.Close()
+			return nil, fmt.Errorf("webchat store: list message reaction revs rows: %w", err)
+		}
+		_ = revRows.Close()
+	}
+
+	return buildReactionSummaries(allRows, revs, ReactionSummaryActorCap, viewerKind, viewerID), nil
+}
+
+func (s *PgWebChatStore) GetMessageReactionDetail(ctx context.Context, messageID, viewerKind, viewerID string) (store.MessageReactions, error) {
+	if messageID == "" {
+		return store.MessageReactions{Items: []store.ReactionSummary{}}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
+  FROM webchat_message_reaction
+ WHERE message_id = $1
+ ORDER BY reacted_at ASC, emoji ASC, actor_kind ASC, actor_id ASC`, messageID)
+	if err != nil {
+		return store.MessageReactions{}, fmt.Errorf("webchat store: get message reaction detail: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var raw []rawReactionRow
+	for rows.Next() {
+		var r rawReactionRow
+		var reactedAt time.Time
+		if err := rows.Scan(&r.MessageID, &r.Emoji, &r.ActorKind, &r.ActorID, &r.ActorRef, &reactedAt); err != nil {
+			return store.MessageReactions{}, fmt.Errorf("webchat store: scan message reaction detail: %w", err)
+		}
+		r.ReactedAt = reactedAt.UTC().Truncate(StarTimePrecision)
+		raw = append(raw, r)
+	}
+	if err := rows.Err(); err != nil {
+		return store.MessageReactions{}, fmt.Errorf("webchat store: get message reaction detail rows: %w", err)
+	}
+
+	var rev int64
+	if err := s.db.QueryRowContext(ctx, `SELECT rev FROM webchat_message_reaction_rev WHERE message_id = $1`, messageID).Scan(&rev); err != nil && err != sql.ErrNoRows {
+		return store.MessageReactions{}, fmt.Errorf("webchat store: get message reaction rev: %w", err)
+	}
+
+	summaries := buildReactionSummaries(raw, map[string]int64{messageID: rev}, 0, viewerKind, viewerID)
+	if res, ok := summaries[messageID]; ok {
+		return res, nil
+	}
+	return store.MessageReactions{Rev: rev, Items: []store.ReactionSummary{}}, nil
+}
+
+func (s *PgWebChatStore) ListReactionEvents(ctx context.Context, rowIDs []string) (map[string]ReactionEventRecord, error) {
+	ids := dedupeNonEmptyStrings(rowIDs)
+	out := make(map[string]ReactionEventRecord, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+
+	for start := 0; start < len(ids); start += reactionQueryChunkSize {
+		end := start + reactionQueryChunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		ph := pgPlaceholders(len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+
+		rows, err := s.db.QueryContext(ctx, `
+SELECT message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id
+  FROM webchat_reaction_event
+ WHERE message_id IN (`+ph+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("webchat store: list reaction events: %w", err)
+		}
+		for rows.Next() {
+			var rec ReactionEventRecord
+			if err := rows.Scan(&rec.MessageID, &rec.EventID, &rec.TargetMessageID, &rec.Emoji, &rec.Op, &rec.ActorKind, &rec.ActorID); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("webchat store: scan reaction event: %w", err)
+			}
+			out[rec.MessageID] = rec
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("webchat store: list reaction events rows: %w", err)
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}

@@ -313,6 +313,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_webchat_topic_project_name
 		return err
 	}
 
+	// Emoji reactions and message recipients (webchat_reaction_store*.go).
+	if err := s.initMessageReactions(); err != nil {
+		return err
+	}
+
 	// Run idempotent migrations.
 	if err := s.runMigrations(); err != nil {
 		return fmt.Errorf("webchat store: migrations: %w", err)

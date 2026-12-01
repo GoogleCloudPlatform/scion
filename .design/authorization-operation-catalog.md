@@ -258,6 +258,8 @@
 - [chat.star.conversations](#chatstarconversations) — List the conversations in which the caller has at least one live star (the Starred rail): one row per conversation with its current name, activity and project, no excerpt or count, sorted by activity or name, with a sealed cursor. Each conversation is kept only while the caller can read it now (project:read for a thread; the caller in a user slot of a DM key); a token keeps only conversations it may read under inbox:read (a thread's or agent DM's project inside its boundary, agent:read on a DM's agent; a hub boundary for a DM between users). An optional projectId must be a project the caller can read
 - [chat.conversation.history.starred](#chatconversationhistorystarred) — Read only the caller's starred messages of one conversation (?starred=true), in history order with a sealed cursor bound to the conversation, the caller and the filter. Needs the conversation's normal read access (project:read on a thread's project, participation in a DM) and inbox:read: a token needs inbox:read for the thread's or peer agent's project, or a hub boundary for a DM between users. An around target must itself be starred
 - [chat.star.remove](#chatstarremove) — Remove the caller's own star of a message; always 204. No message or conversation lookup; a project token removes only a star whose stored project is inside its boundary
+- [chat.reaction.add](#chatreactionadd) — Add a curated emoji reaction to a live message in a native conversation (behind web.chat_reactions). Needs read access to the conversation (project:read on a thread's project, canonical DM key participation on a DM) and ChatActionReact (project.chat_post on a thread); a scoped UAT also needs inbox:write inside the conversation's boundary
+- [chat.reaction.remove](#chatreactionremove) — Remove the caller's own emoji reaction from a live message in a native conversation (behind web.chat_reactions). Needs read access to the conversation (project:read on a thread's project, canonical DM key participation on a DM) and ChatActionReact (project.chat_post on a thread); a scoped UAT also needs inbox:write inside the conversation's boundary
 - [chat.attachment.upload.project](#chatattachmentuploadproject) — Upload chat attachments to a space (single-request multipart or resumable chunked session behind hub.large_uploads). Needs project:read on the space's project, a token also inbox:write for it, and then the post action of chat-thread-access (project.chat_post on the account; 403 chat_post_denied without it)
 - [chat.attachment.upload.noproject](#chatattachmentuploadnoproject) — Upload project-less chat attachments (single-request multipart or resumable chunked session behind hub.large_uploads), reachable only through the messages that reference them. A federated caller is refused. A token needs inbox:write on a hub boundary
 - [chat.attachment.upload.agent](#chatattachmentuploadagent) — Upload attachments as the calling agent, stored as artifacts in the agent's own upload scope (ptone/scion#4596). The agent must be in good standing (agentMaySend); the upload is readable only by the agent until a send binds it
@@ -9936,6 +9938,72 @@
 
 - `pkg/hub:TestChatStars_TokenSelectors`
 - `pkg/hub:TestChatStars_DeleteAlways204`
+
+---
+
+## chat.reaction.add
+
+**Domain:** chat
+
+**Description:** Add a curated emoji reaction to a live message in a native conversation (behind web.chat_reactions). Needs read access to the conversation (project:read on a thread's project, canonical DM key participation on a DM) and ChatActionReact (project.chat_post on a thread); a scoped UAT also needs inbox:write inside the conversation's boundary
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `conversation_record`; boundaries `project`, `hub`)
+
+**Base Permission:** `inbox.write`
+
+**Resource Resolver:** conversation-project
+
+**Effects:** `create-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestChatReactions_AddRemoveIdempotentAndEnrichment`
+- `pkg/hub:TestChatReactions_AuthzAndErrors`
+
+---
+
+## chat.reaction.remove
+
+**Domain:** chat
+
+**Description:** Remove the caller's own emoji reaction from a live message in a native conversation (behind web.chat_reactions). Needs read access to the conversation (project:read on a thread's project, canonical DM key participation on a DM) and ChatActionReact (project.chat_post on a thread); a scoped UAT also needs inbox:write inside the conversation's boundary
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `conversation_record`; boundaries `project`, `hub`)
+
+**Base Permission:** `inbox.write`
+
+**Resource Resolver:** conversation-project
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestChatReactions_AddRemoveIdempotentAndEnrichment`
+- `pkg/hub:TestChatReactions_AuthzAndErrors`
 
 ---
 
