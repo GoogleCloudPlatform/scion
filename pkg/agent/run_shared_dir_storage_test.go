@@ -1039,3 +1039,40 @@ func TestStartSharedDirs_LocalLayout_InvalidRequestNameSkipped(t *testing.T) {
 	})
 	assertOnlyValidSharedDir(t, f, cfg, "data", "../../outside")
 }
+
+// TestStartSharedDirStorageNFS_InvalidName_ErrorsAndNeverRuns pins that the
+// local-layout name filter in run.go does not apply to a shared backend
+// (ptone/scion#7113): with shared_dir_storage=nfs on a docker mock, an invalid
+// shared-dir name fails Start closed with an "invalid name" error and Run is
+// never called.
+func TestStartSharedDirStorageNFS_InvalidName_ErrorsAndNeverRuns(t *testing.T) {
+	f := newSharedDirStorageRunFixture(t)
+	hostBase := filepath.Join(f.tmpDir, "srv")
+	require.NoError(t, os.MkdirAll(filepath.Join(hostBase, "share"), 0o755))
+	f.writeGlobalSettings(t, sprintfServerYAML(sharedDirStorageNFSGlobalYAML, hostBase, "share", "pv"))
+	f.writeProjectSettings(t, "")
+
+	ranCount := 0
+	mockRT := &runtime.MockRuntime{
+		NameFunc: func() string { return "docker" },
+		RunFunc: func(ctx context.Context, config runtime.RunConfig) (string, error) {
+			ranCount++
+			return "mock-id", nil
+		},
+	}
+	mgr := NewManager(mockRT)
+
+	_, err := mgr.Start(context.Background(), api.StartOptions{
+		Name:        "test-agent",
+		ProjectPath: f.projectScionDir,
+		NoAuth:      true,
+		Env: map[string]string{
+			"SCION_AGENT_ID":   "agent-7113",
+			"SCION_PROJECT_ID": "pid-7113",
+		},
+		SharedDirs: []api.SharedDir{{Name: "data"}, {Name: "../escape"}},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid name")
+	assert.Equal(t, 0, ranCount, "Run must never be called when shared_dir_storage=nfs rejects an invalid shared-dir name")
+}
