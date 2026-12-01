@@ -770,3 +770,69 @@ func TestRebuildServer_TempBuildRemovedBeforeRestart(t *testing.T) {
 		t.Fatalf("Run = %v (hooked %v)", err, hooked)
 	}
 }
+
+func TestRunRebuildSteps_ConcurrentStdoutStderrNoRace(t *testing.T) {
+	f := newRebuildFixture(t, "")
+	makeStub := filepath.Join(filepath.SplitList(os.Getenv("PATH"))[0], "make")
+	const concurrentScript = `#!/bin/sh
+(
+  i=0
+  while [ $i -lt 50 ]; do
+    printf 'stdout-line-%d\n' "$i"
+    i=$((i + 1))
+  done
+) &
+(
+  i=0
+  while [ $i -lt 50 ]; do
+    printf 'stderr-line-%d\n' "$i" >&2
+    i=$((i + 1))
+  done
+) &
+wait
+`
+	if err := os.WriteFile(makeStub, []byte(concurrentScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	plan := rebuildPlan{
+		repoPath: f.repo,
+		bin:      filepath.Join(t.TempDir(), "scion"),
+	}
+	if err := runRebuildSteps(context.Background(), &logBuf, rebuildBuild, plan); err != nil {
+		t.Fatalf("runRebuildSteps: %v", err)
+	}
+
+	got := logBuf.String()
+	for _, want := range []string{
+		"==> Building web assets\n",
+		"==> Building server binary\n",
+		"stdout-line-0\n",
+		"stdout-line-49\n",
+		"stderr-line-0\n",
+		"stderr-line-49\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rebuild log missing %q", want)
+		}
+	}
+
+	// Also verify concurrent stdout+stderr on a failing step keeps stderr
+	// detail in the returned error without racing on the logger.
+	goStub := filepath.Join(filepath.SplitList(os.Getenv("PATH"))[0], "go")
+	if err := os.WriteFile(goStub, []byte(concurrentScript+"exit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var failLog bytes.Buffer
+	err := runRebuildSteps(context.Background(), &failLog, rebuildBuild, plan)
+	if err == nil {
+		t.Fatal("runRebuildSteps succeeded, want build failure")
+	}
+	if !strings.Contains(err.Error(), "Building server binary failed:") || !strings.Contains(err.Error(), "stderr-line-49") {
+		t.Fatalf("runRebuildSteps error = %v, want stderr detail", err)
+	}
+	if strings.Contains(err.Error(), "stdout-line-") {
+		t.Fatalf("runRebuildSteps error leaked stdout: %v", err)
+	}
+}
