@@ -155,22 +155,25 @@ func TestSourceKindPolicy_ConflictPanicsAndIdempotentNoOp(t *testing.T) {
 	})
 }
 
+//go:noinline
 func makeLabelClosure(label string) func(*hubfire.FireEvent) string {
 	return func(*hubfire.FireEvent) string { return label }
 }
 
-// TestSourceKindPolicy_ClosureCaptureLimitDocumented documents the O4
-// constraint on reflect.Value.Pointer() comparison: closures allocate distinct
-// runtime funcval descriptors per instantiation, so re-registering a closure
-// hook panics as a conflict rather than matching as an idempotent no-op.
-// Production registrations must therefore pass top-level package functions.
+// TestSourceKindPolicy_ClosureCaptureLimitDocumented documents why closure
+// hooks are banned by RegisterSourceKind: reflect.Value.Pointer() returns the
+// closure's underlying code pointer, so two closures instantiated from the same
+// function literal with different captured state compare equal and the second
+// registration is silently ignored as an idempotent no-op instead of panicking
+// as a conflict. Production registrations must therefore pass top-level package
+// functions (not closures capturing state).
 func TestSourceKindPolicy_ClosureCaptureLimitDocumented(t *testing.T) {
 	const kind = "test-closure-limit-kind"
 	p1 := trigger.SourceKindPolicy{VerifiedLabel: makeLabelClosure("alpha")}
 	p2 := trigger.SourceKindPolicy{VerifiedLabel: makeLabelClosure("beta")}
 
 	trigger.RegisterTestSourceKind(t, kind, p1)
-	assert.Panics(t, func() {
+	assert.NotPanics(t, func() {
 		trigger.RegisterSourceKind(kind, p2)
-	}, "distinct closure instances must be treated as conflicting; hooks must be top-level functions")
+	}, "closures from the same literal share a code pointer and are silently treated as equal; hooks must be top-level functions")
 }

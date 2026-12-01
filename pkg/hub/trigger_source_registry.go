@@ -212,7 +212,10 @@ func triggerSourceHubRegEqual(a, b TriggerSourceHubRegistration) bool {
 // Hook functions MUST be top-level package functions (not closures capturing
 // state or bound method values) and Presets.Catalog implementations MUST be
 // stateless, because identical-registration detection compares function code
-// pointers (reflect.Value.Pointer()) and catalog dynamic types.
+// pointers (reflect.Value.Pointer()) and catalog dynamic types: two closures
+// from the same literal with differing captured state share a code pointer,
+// compare equal, and the conflicting re-registration is silently ignored as a
+// no-op instead of panicking.
 func RegisterTriggerSourceHub(kind string, reg TriggerSourceHubRegistration) {
 	k := strings.TrimSpace(kind)
 	if k == "" {

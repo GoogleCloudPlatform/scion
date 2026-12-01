@@ -102,10 +102,11 @@ func authorizeGitHubEventSource(ctx context.Context, srv *Server, ev *store.Trig
 }
 
 // authorizeGitHubEventSource checks whether a github event's installation
-// association is authorized on its project. When persistStatus is true (live
-// dispatch), definitive/inconclusive failures update project.GitHubAppStatus
-// and successes clear prior error status; when false (dry-run simulate), the
-// check is strictly read-only.
+// association is authorized on its project. The registry hook derives
+// persistStatus from !isDryRunPreview(ctx): when true (live dispatch),
+// definitive/inconclusive failures update project.GitHubAppStatus and successes
+// clear prior error status; when false (dry-run simulate), the check is
+// strictly read-only.
 func (s *Server) authorizeGitHubEventSource(ctx context.Context, ev *store.TriggerEvent, persistStatus bool) (bool, error) {
 	if ev == nil || ev.SourceKind != store.TriggerSourceKindGitHub {
 		return true, nil
