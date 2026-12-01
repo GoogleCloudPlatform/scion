@@ -86,6 +86,10 @@ func (s *Server) checkCloudLoggingDBWrite(ctx context.Context, ops *OperationalS
 				path = append(path, foldJSONMemberName(seg))
 			}
 			if slices.Equal(path, want) {
+				if _, isBool := child.(bool); child != nil && !isBool {
+					refused = true
+					continue
+				}
 				raw, err := json.Marshal(child)
 				if err != nil || !isEchoOfView(rawPath{path: viewPath, value: raw}, view) {
 					refused = true

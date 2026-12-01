@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
@@ -690,6 +691,90 @@ func TestGetServerConfigDB_EnvValuesReportedTwoDomainCase(t *testing.T) {
 	wantEnvValue(t, values, "server.auth.authorized_domains", EnvKeyValue{
 		Value:        []any{"env-a.example", "env-b.example"},
 		InEffect:     boolPtr(true),
+		SavedDiffers: true,
+	})
+}
+
+// TestEnvValueEqualsShown_DurationNormalization verifies that duration strings
+// representing the same duration compare equal regardless of spelling
+// (ptone/scion#6191).
+func TestEnvValueEqualsShown_DurationNormalization(t *testing.T) {
+	const key = "server.hub.soft_delete_retention"
+	cases := []struct {
+		name    string
+		envVal  string
+		running string
+		want    bool
+	}{
+		{"normalized equals shorthand", "3h", "3h0m0s", true},
+		{"minutes equals hours", "180m", "3h0m0s", true},
+		{"different durations", "3h", "4h0m0s", false},
+		{"unparseable env", "not-a-duration", "3h0m0s", false},
+		{"unparseable running", "3h", "not-a-duration", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			envK := newEnvKoanf(t, map[string]any{key: tc.envVal})
+			got := envValueEqualsShown(envK, key, map[string]any{key: tc.running})
+			if got != tc.want {
+				t.Errorf("envValueEqualsShown(%q vs %q) = %v, want %v", tc.envVal, tc.running, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestGetServerConfigDB_EnvValuesDurationNormalization covers both in_effect
+// and saved_differs when an environment duration uses a non-normalized form
+// such as "3h" against the hub's normalized "3h0m0s" or an equivalent/different
+// managed database value (ptone/scion#6191).
+func TestGetServerConfigDB_EnvValuesDurationNormalization(t *testing.T) {
+	// 1. Running value normalized by the hub ("3h0m0s") matches env ("3h"),
+	//    with no managed row: in_effect=true, saved_differs=false.
+	values := dbEnvValuesGET(t, nil, nil, map[string]any{
+		"server.hub.soft_delete_retention": "3h",
+	}, func(s *Server) {
+		s.config.SoftDeleteRetention = 3 * time.Hour
+	})
+	wantEnvValue(t, values, "server.hub.soft_delete_retention", EnvKeyValue{
+		Value:        "3h",
+		InEffect:     boolPtr(true),
+		SavedDiffers: false,
+	})
+
+	// 2. Managed row spells the same duration differently ("3h0m0s" vs "3h",
+	//    and "180m" vs "3h"): in_effect=true, saved_differs=false.
+	values = dbEnvValuesGET(t, map[string][2]string{
+		"lifecycle": {"managed", `{"soft_delete_retention":"3h0m0s","stalled_threshold":"180m"}`},
+	}, map[string]any{
+		"server.hub.soft_delete_retention": "3h",
+		"server.hub.stalled_threshold":     "3h",
+	}, map[string]any{
+		"server.hub.soft_delete_retention": "3h",
+		"server.hub.stalled_threshold":     "3h",
+	}, nil)
+	wantEnvValue(t, values, "server.hub.soft_delete_retention", EnvKeyValue{
+		Value:        "3h",
+		InEffect:     boolPtr(true),
+		SavedDiffers: false,
+	})
+	wantEnvValue(t, values, "server.hub.stalled_threshold", EnvKeyValue{
+		Value:        "3h",
+		InEffect:     boolPtr(true),
+		SavedDiffers: false,
+	})
+
+	// 3. Managed row holds a genuinely different duration ("4h0m0s" vs "3h"):
+	//    in_effect=false, saved_differs=true.
+	values = dbEnvValuesGET(t, map[string][2]string{
+		"lifecycle": {"managed", `{"soft_delete_retention":"4h0m0s"}`},
+	}, map[string]any{
+		"server.hub.soft_delete_retention": "3h",
+	}, map[string]any{
+		"server.hub.soft_delete_retention": "3h",
+	}, nil)
+	wantEnvValue(t, values, "server.hub.soft_delete_retention", EnvKeyValue{
+		Value:        "3h",
+		InEffect:     boolPtr(false),
 		SavedDiffers: true,
 	})
 }

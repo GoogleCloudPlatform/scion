@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -141,4 +142,106 @@ func TestPutServerConfigDB_CloudLoggingUnsetEchoes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ptone/scion#5893 item 2: where GET omits telemetry.cloud.cloud_logging,
+// non-boolean JSON zero values (0, "", {}, []) are not treated as an echo
+// and are refused instead of dropped with 200.
+func TestPutServerConfigDB_CloudLoggingNonBoolZeroNotEcho(t *testing.T) {
+	for name, body := range map[string]string{
+		"zero number":  `{"telemetry":{"cloud":{"cloud_logging":0}}}`,
+		"empty string": `{"telemetry":{"cloud":{"cloud_logging":""}}}`,
+		"empty object": `{"telemetry":{"cloud":{"cloud_logging":{}}}}`,
+		"empty array":  `{"telemetry":{"cloud":{"cloud_logging":[]}}}`,
+		"flat zero":    `{"telemetry.cloud.cloud_logging":0}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			srv, fake, ops := newTestDBServer(t)
+			rr := putServerConfigDB(t, srv, ops, body)
+			code, keys := cloudLoggingRefusal(t, rr)
+			assert.Equal(t, startupOnlyKeyRejectedCode, code)
+			assert.Equal(t, []string{telemetryCloudLoggingKey}, keys)
+			assert.Nil(t, storedRow(fake, "telemetry"), "a refused PUT writes no telemetry row")
+		})
+	}
+}
+
+// ptone/scion#5893 item 1: pin the current refusal order in
+// handlePutServerConfigDB — checkCloudLoggingDBWrite runs before
+// writeTokenRefusedSettingsKeys, so a non-interactive user access token
+// sending a changed cloud_logging alongside a token-refused key gets 422
+// startup_only_key_rejected (not 403 forbidden). An unchanged echo drops
+// cloud_logging and reaches the 403 token refusal.
+func TestPutServerConfigDB_CloudLoggingRefusalPrecedesTokenRefusal(t *testing.T) {
+	uatPut := func(srv *Server, ops *OperationalSettings, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/admin/server-config", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		admin := NewAuthenticatedUser("u1", "admin@example.com", "Admin", "admin", "cli")
+		ctx := contextWithCredentialContext(contextWithIdentity(r.Context(), admin), CredentialContext{Kind: CredentialKindUAT})
+		rr := httptest.NewRecorder()
+		srv.handlePutServerConfigDB(rr, r.WithContext(ctx), ops)
+		return rr
+	}
+
+	t.Run("changed cloud_logging gets 422 before token refusal", func(t *testing.T) {
+		srv, fake, ops := newCloudLoggingDBServer(t)
+		before := storedRow(fake, "telemetry").Revision
+		rr := uatPut(srv, ops, `{"server":{"hub":{"admin_emails":["x@example.com"]}},"telemetry":{"cloud":{"cloud_logging":false}}}`)
+		code, keys := cloudLoggingRefusal(t, rr)
+		assert.Equal(t, startupOnlyKeyRejectedCode, code)
+		assert.Equal(t, []string{telemetryCloudLoggingKey}, keys)
+		assert.Equal(t, before, storedRow(fake, "telemetry").Revision)
+		assert.Nil(t, storedRow(fake, "access"))
+	})
+
+	t.Run("echoed cloud_logging drops key and reaches 403 token refusal", func(t *testing.T) {
+		srv, fake, ops := newCloudLoggingDBServer(t)
+		before := storedRow(fake, "telemetry").Revision
+		rr := uatPut(srv, ops, `{"server":{"hub":{"admin_emails":["x@example.com"]}},"telemetry":{"cloud":{"cloud_logging":true}}}`)
+		require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		assert.Equal(t, before, storedRow(fake, "telemetry").Revision)
+		assert.Nil(t, storedRow(fake, "access"))
+	})
+}
+
+// ptone/scion#5894 item 2: pin current behaviour for ancestor nulls in
+// checkCloudLoggingDBWrite — the walk descends only into non-empty objects on
+// the key path, so neither {"telemetry":null} nor {"telemetry":{"cloud":null}}
+// is refused by checkCloudLoggingDBWrite (refusing ancestor null stays with
+// ptone/scion#5664). Through handlePutServerConfigDB, {"telemetry":{"cloud":null}}
+// is accepted and clears the stored cloud_logging value, while {"telemetry":null}
+// passes the cloud_logging check and is rejected downstream as
+// unclassified_keys_rejected.
+func TestPutServerConfigDB_CloudLoggingAncestorNullNotChecked(t *testing.T) {
+	t.Run("telemetry.cloud null passes check and clears stored cloud_logging", func(t *testing.T) {
+		srv, fake, ops := newCloudLoggingDBServer(t)
+		const body = `{"telemetry":{"cloud":null}}`
+		cl, err := srv.checkCloudLoggingDBWrite(context.Background(), ops, []byte(body))
+		require.NoError(t, err)
+		assert.False(t, cl.refused)
+		assert.Equal(t, body, string(cl.body))
+
+		rr := putServerConfigDB(t, srv, ops, body)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		row := storedRow(fake, "telemetry")
+		require.NotNil(t, row)
+		assert.NotContains(t, string(row.Value), "cloud_logging")
+	})
+
+	t.Run("telemetry null passes check and hits unclassified_keys_rejected downstream", func(t *testing.T) {
+		srv, fake, ops := newCloudLoggingDBServer(t)
+		const body = `{"telemetry":null}`
+		cl, err := srv.checkCloudLoggingDBWrite(context.Background(), ops, []byte(body))
+		require.NoError(t, err)
+		assert.False(t, cl.refused)
+		assert.Equal(t, body, string(cl.body))
+
+		before := storedRow(fake, "telemetry").Revision
+		rr := putServerConfigDB(t, srv, ops, body)
+		code, keys := cloudLoggingRefusal(t, rr)
+		assert.Equal(t, "unclassified_keys_rejected", code)
+		assert.Equal(t, []string{"telemetry"}, keys)
+		assert.Equal(t, before, storedRow(fake, "telemetry").Revision)
+	})
 }
