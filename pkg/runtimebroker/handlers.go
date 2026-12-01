@@ -5649,7 +5649,7 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 				"agent_id", id, "project_id", projectID, "previous_run_id", restartReq.PreviousRunID, "error", err)
 			trace.SpanFromContext(ctx).SetStatus(codes.Error, scionrt.ErrRunConflict.Error())
 			var details map[string]interface{}
-			if current, ok := s.currentRunID(ctx, mgr, id, projectID); ok && current != "" {
+			if current, ok := s.currentRunID(ctx, stopMgr, id, projectID); ok && current != "" {
 				details = map[string]interface{}{api.BrokerErrorDetailCurrentRunID: current}
 			}
 			writeError(w, http.StatusConflict, ErrCodeConflict, scionrt.ErrRunConflict.Error(), details)
