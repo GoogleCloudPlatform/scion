@@ -66,9 +66,11 @@ The database is opened read only and no lock is taken: the result is a
 point-in-time check, not a fence against concurrent writes.
 
 Output is aggregate counts only (--format json for JSON). Record identifiers
-(ID, key, scope, scope ID and failure reason; never payloads) are written
-only to --report-file, a new file created with owner-only permissions; an
-existing path or a symlink is refused.
+(ID, key, scope, scope ID and failure reason; never payloads) are streamed as
+newline-delimited JSON objects to --report-file as failures are found (stored
+secret failures in ascending ID order, followed by pending secret failures in
+ascending ID order). --report-file is a new file created with owner-only
+permissions; an existing path or a symlink is refused.
 
 Exit codes: 0 every row passed; 1 at least one row failed, or the operation
 failed (the database could not be opened or read); 2 invalid configuration
@@ -127,12 +129,16 @@ func runServerKeysVerify(cmd *cobra.Command, _ []string) error {
 	cs := entadapter.NewCompositeStore(client)
 	defer func() { _ = cs.Close() }()
 
-	result, err := hub.VerifyEncryption(cmd.Context(), cs, c)
+	var onFailure func(hub.VerifyFailure) error
+	if report != nil {
+		onFailure = report.writeFailure
+	}
+	result, err := hub.VerifyEncryption(cmd.Context(), cs, c, onFailure)
 	if err != nil {
 		return keysFailed(err)
 	}
 	if report != nil {
-		if err := report.write(result.Failures); err != nil {
+		if err := report.close(); err != nil {
 			return keysFailed(err)
 		}
 	}
@@ -161,7 +167,7 @@ func printKeysVerify(w io.Writer, r hub.EncryptionVerifyReport, reportPath strin
 		r.Scanned, r.Passed, r.ReferenceOnly, r.Failed, r.EmptyNoRef)
 	p("  failed by reason: %s", keysCounts(r.FailedByReason))
 	if reportPath != "" {
-		p("Failing record identifiers: %d written to %s", len(r.Failures), reportPath)
+		p("Failing record identifiers: %d written to %s", r.Failed, reportPath)
 	}
 	if r.OK {
 		p("Verify: OK")
@@ -171,10 +177,12 @@ func printKeysVerify(w io.Writer, r hub.EncryptionVerifyReport, reportPath strin
 }
 
 // verifyReportFile is the private --report-file, created before the scan
-// so an unusable path is refused before any work.
+// so an unusable path is refused before any work. Failures are streamed
+// as newline-delimited JSON objects as the scan finds them.
 type verifyReportFile struct {
 	t    *privatefs.Tree
 	f    *os.File
+	enc  *json.Encoder
 	done bool
 }
 
@@ -209,17 +217,20 @@ func createVerifyReportFileWith(path string, lstat func(string) (os.FileInfo, er
 		}
 		return nil, fmt.Errorf("cannot create --report-file %s: %w", path, err)
 	}
-	return &verifyReportFile{t: tree, f: f}, nil
+	return &verifyReportFile{t: tree, f: f, enc: json.NewEncoder(f)}, nil
 }
 
-// write writes one JSON object per failing record and closes the file.
-func (r *verifyReportFile) write(failures []hub.VerifyFailure) error {
-	enc := json.NewEncoder(r.f)
-	for _, fl := range failures {
-		if err := enc.Encode(fl); err != nil {
-			return fmt.Errorf("writing --report-file: %w", err)
-		}
+// writeFailure streams one JSON object for a failing record to the report file.
+func (r *verifyReportFile) writeFailure(fl hub.VerifyFailure) error {
+	if err := r.enc.Encode(fl); err != nil {
+		return fmt.Errorf("writing --report-file: %w", err)
 	}
+	return nil
+}
+
+// close closes the report file and marks it complete so abandon leaves it
+// in place.
+func (r *verifyReportFile) close() error {
 	if err := r.f.Close(); err != nil {
 		return fmt.Errorf("writing --report-file: %w", err)
 	}
