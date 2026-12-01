@@ -17,7 +17,7 @@ package hub
 // Launch delivery census: a READ-ONLY report of which live agents the launch
 // material delivery admission (material_delivery.go, hubDeliveryChainAdmission)
 // would refuse at start or restart, which of those the legacy fallback
-// (material_delivery_legacy.go) still serves, and why. It runs the same
+// (authz_material_delivery_legacy.go) still serves, and why. It runs the same
 // admission and fallback a start runs, for each deliver permission, without
 // reading any secret or env value,
 // and writes nothing: it only lists agents and reads the records the admission
@@ -64,7 +64,7 @@ func LaunchDeliveryCensusPermissionIDs() []string {
 }
 
 // LaunchDeliveryVerdict is the admission outcome a start or restart gets for
-// one deliver permission, legacy fallback (material_delivery_legacy.go)
+// one deliver permission, legacy fallback (authz_material_delivery_legacy.go)
 // included. StrictAllowed and StrictCause are the outcome without the
 // fallback; LegacyCohort is set when the fallback admits it.
 type LaunchDeliveryVerdict struct {

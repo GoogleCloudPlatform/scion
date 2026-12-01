@@ -80,7 +80,7 @@ type hubDeliveryIdentity struct {
 	admission *hubDeliveryAdmissionMemo
 	// legacyFallback, when set, lets the admission admit a chain the walk
 	// refuses only because of legacy provenance (hubDeliveryLegacyFallback,
-	// material_delivery_legacy.go). It is hub-internal state, not request
+	// authz_material_delivery_legacy.go). It is hub-internal state, not request
 	// data. Only launch selection sets it (deliverySelector.mint), for the
 	// purposes legacyDeliveryFallbackPurpose names; every other credential
 	// enforces the walk strictly.
@@ -548,7 +548,7 @@ func (a *AuthzService) hubDeliveryChainWalk(ctx context.Context, startAgentID, s
 
 // hubDeliveryWalk is hubDeliveryChainWalk. With legacy nil it is exactly
 // the strict walk. With legacy set it is the legacy-tolerant walk of the
-// fallback (material_delivery_legacy.go): at the legacy points named
+// fallback (authz_material_delivery_legacy.go): at the legacy points named
 // there it records the hop's cohort in legacy and goes on instead of
 // denying; every other check is unchanged.
 func (a *AuthzService) hubDeliveryWalk(ctx context.Context, startAgentID, scopeProjectID, permissionID string, explain *[]DecisionStep, legacy *hubDeliveryLegacyNote) (bool, string, DenyCause) {

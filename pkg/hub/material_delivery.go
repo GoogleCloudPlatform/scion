@@ -33,7 +33,7 @@ package hub
 //     or target (precedence runs after authorization). An agent whose
 //     delegation chain fails the admission walk only because of legacy
 //     provenance is admitted by the legacy fallback, with a rate-limited
-//     Warn per item (material_delivery_legacy.go);
+//     Warn per item (authz_material_delivery_legacy.go);
 //  4. fetch: secret values only for authorized items, by recorded metadata
 //     (FetchValues), so no value is read before the credential is minted
 //     and the item admitted;
@@ -181,7 +181,7 @@ func (s *deliverySelector) authorize(ctx context.Context, kind MaterialKind, rec
 
 // warnLegacyFallback logs, at Warn and rate-limited per agent, cohort and
 // item (AuthzService.legacyDeliveryLog), an item delivered only through the legacy
-// fallback (material_delivery_legacy.go): names and cohort, never a value.
+// fallback (authz_material_delivery_legacy.go): names and cohort, never a value.
 // The admission memo holds the outcome step 10 used for this permission.
 // The availability probe delivers nothing and stays quiet. Once the request
 // has ended nothing is logged and the rate-limit slot is not used, so a
