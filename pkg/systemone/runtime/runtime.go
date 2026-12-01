@@ -392,15 +392,15 @@ func markPreCallAuthFailed(ctx context.Context) {
 // Runtime executes compiled System One rules under bounded deadlines and
 // content-free provenance records (runtime-design §§6, 7.1, 7.7, 8.1).
 type Runtime struct {
-	registry           *provider.Registry
-	instances          InstanceSource
-	projectAllowlist   ProjectAllowlistSource
-	credentials        CredentialSource
-	tokenSource        CredentialSource
-	allowedSecretNames func(provider.Adapter) []string
-	maxEvalTime        time.Duration
-	admission          *admissionController
-	defaultInstance    string
+	registry                 *provider.Registry
+	instances                InstanceSource
+	projectAllowlist         ProjectAllowlistSource
+	credentials              CredentialSource
+	tokenSource              CredentialSource
+	allowedSecretNames       func(provider.Adapter) []string
+	maxEvalTime              time.Duration
+	admission                *admissionController
+	defaultInstance          string
 	logger                   *slog.Logger
 	egressOpts               []egress.Option
 	batchReverts             *BatchRevertStore
@@ -439,14 +439,14 @@ func New(cfg Config, opts ...Option) *Runtime {
 	}
 
 	r := &Runtime{
-		registry:           reg,
-		instances:          cfg.Instances,
-		projectAllowlist:   cfg.ProjectAllowlist,
-		credentials:        cfg.Credentials,
-		tokenSource:        cfg.TokenSource,
-		allowedSecretNames: allowedNames,
-		maxEvalTime:        maxEval,
-		admission:          newAdmissionController(maxPerProject, admissionWait),
+		registry:                 reg,
+		instances:                cfg.Instances,
+		projectAllowlist:         cfg.ProjectAllowlist,
+		credentials:              cfg.Credentials,
+		tokenSource:              cfg.TokenSource,
+		allowedSecretNames:       allowedNames,
+		maxEvalTime:              maxEval,
+		admission:                newAdmissionController(maxPerProject, admissionWait),
 		defaultInstance:          cfg.DefaultInstance,
 		logger:                   logger,
 		onBatchAttestationRevert: cfg.OnBatchAttestationRevert,
