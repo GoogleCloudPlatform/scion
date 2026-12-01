@@ -177,6 +177,34 @@ func (_c *GroupCreate) SetNillableOwnerID(v *uuid.UUID) *GroupCreate {
 	return _c
 }
 
+// SetScimExternalID sets the "scim_external_id" field.
+func (_c *GroupCreate) SetScimExternalID(v string) *GroupCreate {
+	_c.mutation.SetScimExternalID(v)
+	return _c
+}
+
+// SetNillableScimExternalID sets the "scim_external_id" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableScimExternalID(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetScimExternalID(*v)
+	}
+	return _c
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (_c *GroupCreate) SetScimManaged(v bool) *GroupCreate {
+	_c.mutation.SetScimManaged(v)
+	return _c
+}
+
+// SetNillableScimManaged sets the "scim_managed" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableScimManaged(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetScimManaged(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *GroupCreate) SetID(v uuid.UUID) *GroupCreate {
 	_c.mutation.SetID(v)
@@ -303,6 +331,10 @@ func (_c *GroupCreate) defaults() {
 		v := group.DefaultUpdated()
 		_c.mutation.SetUpdated(v)
 	}
+	if _, ok := _c.mutation.ScimManaged(); !ok {
+		v := group.DefaultScimManaged
+		_c.mutation.SetScimManaged(v)
+	}
 	if _, ok := _c.mutation.ID(); !ok {
 		v := group.DefaultID()
 		_c.mutation.SetID(v)
@@ -340,6 +372,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.Updated(); !ok {
 		return &ValidationError{Name: "updated", err: errors.New(`ent: missing required field "Group.updated"`)}
+	}
+	if _, ok := _c.mutation.ScimManaged(); !ok {
+		return &ValidationError{Name: "scim_managed", err: errors.New(`ent: missing required field "Group.scim_managed"`)}
 	}
 	return nil
 }
@@ -424,6 +459,14 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.CreatedBy(); ok {
 		_spec.SetField(group.FieldCreatedBy, field.TypeString, value)
 		_node.CreatedBy = value
+	}
+	if value, ok := _c.mutation.ScimExternalID(); ok {
+		_spec.SetField(group.FieldScimExternalID, field.TypeString, value)
+		_node.ScimExternalID = &value
+	}
+	if value, ok := _c.mutation.ScimManaged(); ok {
+		_spec.SetField(group.FieldScimManaged, field.TypeBool, value)
+		_node.ScimManaged = value
 	}
 	if nodes := _c.mutation.MembershipsIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -714,6 +757,36 @@ func (u *GroupUpsert) ClearOwnerID() *GroupUpsert {
 	return u
 }
 
+// SetScimExternalID sets the "scim_external_id" field.
+func (u *GroupUpsert) SetScimExternalID(v string) *GroupUpsert {
+	u.Set(group.FieldScimExternalID, v)
+	return u
+}
+
+// UpdateScimExternalID sets the "scim_external_id" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateScimExternalID() *GroupUpsert {
+	u.SetExcluded(group.FieldScimExternalID)
+	return u
+}
+
+// ClearScimExternalID clears the value of the "scim_external_id" field.
+func (u *GroupUpsert) ClearScimExternalID() *GroupUpsert {
+	u.SetNull(group.FieldScimExternalID)
+	return u
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (u *GroupUpsert) SetScimManaged(v bool) *GroupUpsert {
+	u.Set(group.FieldScimManaged, v)
+	return u
+}
+
+// UpdateScimManaged sets the "scim_managed" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateScimManaged() *GroupUpsert {
+	u.SetExcluded(group.FieldScimManaged)
+	return u
+}
+
 // UpdateNewValues updates the mutable fields using the new values that were set on create except the ID field.
 // Using this option is equivalent to using:
 //
@@ -950,6 +1023,41 @@ func (u *GroupUpsertOne) UpdateOwnerID() *GroupUpsertOne {
 func (u *GroupUpsertOne) ClearOwnerID() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearOwnerID()
+	})
+}
+
+// SetScimExternalID sets the "scim_external_id" field.
+func (u *GroupUpsertOne) SetScimExternalID(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetScimExternalID(v)
+	})
+}
+
+// UpdateScimExternalID sets the "scim_external_id" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateScimExternalID() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateScimExternalID()
+	})
+}
+
+// ClearScimExternalID clears the value of the "scim_external_id" field.
+func (u *GroupUpsertOne) ClearScimExternalID() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearScimExternalID()
+	})
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (u *GroupUpsertOne) SetScimManaged(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetScimManaged(v)
+	})
+}
+
+// UpdateScimManaged sets the "scim_managed" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateScimManaged() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateScimManaged()
 	})
 }
 
@@ -1356,6 +1464,41 @@ func (u *GroupUpsertBulk) UpdateOwnerID() *GroupUpsertBulk {
 func (u *GroupUpsertBulk) ClearOwnerID() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearOwnerID()
+	})
+}
+
+// SetScimExternalID sets the "scim_external_id" field.
+func (u *GroupUpsertBulk) SetScimExternalID(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetScimExternalID(v)
+	})
+}
+
+// UpdateScimExternalID sets the "scim_external_id" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateScimExternalID() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateScimExternalID()
+	})
+}
+
+// ClearScimExternalID clears the value of the "scim_external_id" field.
+func (u *GroupUpsertBulk) ClearScimExternalID() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearScimExternalID()
+	})
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (u *GroupUpsertBulk) SetScimManaged(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetScimManaged(v)
+	})
+}
+
+// UpdateScimManaged sets the "scim_managed" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateScimManaged() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateScimManaged()
 	})
 }
 

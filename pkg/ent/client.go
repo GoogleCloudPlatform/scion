@@ -115,6 +115,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledexecpollcursor"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/scheduledexecrun"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/scimtoken"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/secretrequest"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/skill"
@@ -348,6 +349,8 @@ type Client struct {
 	RuntimeBroker *RuntimeBrokerClient
 	// RuntimeOrphan is the client for interacting with the RuntimeOrphan builders.
 	RuntimeOrphan *RuntimeOrphanClient
+	// SCIMToken is the client for interacting with the SCIMToken builders.
+	SCIMToken *SCIMTokenClient
 	// Schedule is the client for interacting with the Schedule builders.
 	Schedule *ScheduleClient
 	// ScheduledEvent is the client for interacting with the ScheduledEvent builders.
@@ -534,6 +537,7 @@ func (c *Client) init() {
 	c.RunAttribution = NewRunAttributionClient(c.config)
 	c.RuntimeBroker = NewRuntimeBrokerClient(c.config)
 	c.RuntimeOrphan = NewRuntimeOrphanClient(c.config)
+	c.SCIMToken = NewSCIMTokenClient(c.config)
 	c.Schedule = NewScheduleClient(c.config)
 	c.ScheduledEvent = NewScheduledEventClient(c.config)
 	c.ScheduledExecPollCursor = NewScheduledExecPollCursorClient(c.config)
@@ -761,6 +765,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		RunAttribution:                NewRunAttributionClient(cfg),
 		RuntimeBroker:                 NewRuntimeBrokerClient(cfg),
 		RuntimeOrphan:                 NewRuntimeOrphanClient(cfg),
+		SCIMToken:                     NewSCIMTokenClient(cfg),
 		Schedule:                      NewScheduleClient(cfg),
 		ScheduledEvent:                NewScheduledEventClient(cfg),
 		ScheduledExecPollCursor:       NewScheduledExecPollCursorClient(cfg),
@@ -915,6 +920,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		RunAttribution:                NewRunAttributionClient(cfg),
 		RuntimeBroker:                 NewRuntimeBrokerClient(cfg),
 		RuntimeOrphan:                 NewRuntimeOrphanClient(cfg),
+		SCIMToken:                     NewSCIMTokenClient(cfg),
 		Schedule:                      NewScheduleClient(cfg),
 		ScheduledEvent:                NewScheduledEventClient(cfg),
 		ScheduledExecPollCursor:       NewScheduledExecPollCursorClient(cfg),
@@ -1009,17 +1015,17 @@ func (c *Client) Use(hooks ...Hook) {
 		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
 		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
 		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
-		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.Schedule,
-		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
-		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
-		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
-		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
-		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
-		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
-		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
-		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
-		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
-		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
+		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
+		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
+		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
+		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
+		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
+		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
+		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
+		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
+		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
+		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
@@ -1055,17 +1061,17 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.PricingOverride, c.Project, c.ProjectContributor, c.ProjectGitSSHKey,
 		c.ProjectPreStartHook, c.ProjectSyncState, c.ProjectVisitorExclusion,
 		c.ProjectVisitorRule, c.RelayInstance, c.RoleBinding, c.RoleDefinition,
-		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.Schedule,
-		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
-		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
-		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
-		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
-		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
-		c.Trigger, c.TriggerEvent, c.TriggerFire, c.TriggerSubjectClaim,
-		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
-		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
-		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
-		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.RuleProposal, c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan,
+		c.SCIMToken, c.Schedule, c.ScheduledEvent, c.ScheduledExecPollCursor,
+		c.ScheduledExecRun, c.Secret, c.SecretRequest, c.Skill, c.SkillInjection,
+		c.SkillRegistry, c.SkillVersion, c.SubscriptionTemplate, c.SystemOneInstance,
+		c.Template, c.TestIdentityDelegation, c.TestIdentityLoginCode,
+		c.TestInfraMarker, c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest,
+		c.TrajectorySegment, c.Trigger, c.TriggerEvent, c.TriggerFire,
+		c.TriggerSubjectClaim, c.UploadSession, c.UsageBudgetState, c.UsageEvent,
+		c.UsageGroupBudgetSeed, c.UsageGroupRollupDaily, c.UsageReservation,
+		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
+		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
@@ -1265,6 +1271,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.RuntimeBroker.mutate(ctx, m)
 	case *RuntimeOrphanMutation:
 		return c.RuntimeOrphan.mutate(ctx, m)
+	case *SCIMTokenMutation:
+		return c.SCIMToken.mutate(ctx, m)
 	case *ScheduleMutation:
 		return c.Schedule.mutate(ctx, m)
 	case *ScheduledEventMutation:
@@ -14561,6 +14569,139 @@ func (c *RuntimeOrphanClient) mutate(ctx context.Context, m *RuntimeOrphanMutati
 	}
 }
 
+// SCIMTokenClient is a client for the SCIMToken schema.
+type SCIMTokenClient struct {
+	config
+}
+
+// NewSCIMTokenClient returns a client for the SCIMToken from the given config.
+func NewSCIMTokenClient(c config) *SCIMTokenClient {
+	return &SCIMTokenClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `scimtoken.Hooks(f(g(h())))`.
+func (c *SCIMTokenClient) Use(hooks ...Hook) {
+	c.hooks.SCIMToken = append(c.hooks.SCIMToken, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `scimtoken.Intercept(f(g(h())))`.
+func (c *SCIMTokenClient) Intercept(interceptors ...Interceptor) {
+	c.inters.SCIMToken = append(c.inters.SCIMToken, interceptors...)
+}
+
+// Create returns a builder for creating a SCIMToken entity.
+func (c *SCIMTokenClient) Create() *SCIMTokenCreate {
+	mutation := newSCIMTokenMutation(c.config, OpCreate)
+	return &SCIMTokenCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of SCIMToken entities.
+func (c *SCIMTokenClient) CreateBulk(builders ...*SCIMTokenCreate) *SCIMTokenCreateBulk {
+	return &SCIMTokenCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *SCIMTokenClient) MapCreateBulk(slice any, setFunc func(*SCIMTokenCreate, int)) *SCIMTokenCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &SCIMTokenCreateBulk{err: fmt.Errorf("calling to SCIMTokenClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*SCIMTokenCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &SCIMTokenCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for SCIMToken.
+func (c *SCIMTokenClient) Update() *SCIMTokenUpdate {
+	mutation := newSCIMTokenMutation(c.config, OpUpdate)
+	return &SCIMTokenUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *SCIMTokenClient) UpdateOne(_m *SCIMToken) *SCIMTokenUpdateOne {
+	mutation := newSCIMTokenMutation(c.config, OpUpdateOne, withSCIMToken(_m))
+	return &SCIMTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *SCIMTokenClient) UpdateOneID(id uuid.UUID) *SCIMTokenUpdateOne {
+	mutation := newSCIMTokenMutation(c.config, OpUpdateOne, withSCIMTokenID(id))
+	return &SCIMTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for SCIMToken.
+func (c *SCIMTokenClient) Delete() *SCIMTokenDelete {
+	mutation := newSCIMTokenMutation(c.config, OpDelete)
+	return &SCIMTokenDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *SCIMTokenClient) DeleteOne(_m *SCIMToken) *SCIMTokenDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *SCIMTokenClient) DeleteOneID(id uuid.UUID) *SCIMTokenDeleteOne {
+	builder := c.Delete().Where(scimtoken.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &SCIMTokenDeleteOne{builder}
+}
+
+// Query returns a query builder for SCIMToken.
+func (c *SCIMTokenClient) Query() *SCIMTokenQuery {
+	return &SCIMTokenQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeSCIMToken},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a SCIMToken entity by its id.
+func (c *SCIMTokenClient) Get(ctx context.Context, id uuid.UUID) (*SCIMToken, error) {
+	return c.Query().Where(scimtoken.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *SCIMTokenClient) GetX(ctx context.Context, id uuid.UUID) *SCIMToken {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *SCIMTokenClient) Hooks() []Hook {
+	return c.hooks.SCIMToken
+}
+
+// Interceptors returns the client interceptors.
+func (c *SCIMTokenClient) Interceptors() []Interceptor {
+	return c.inters.SCIMToken
+}
+
+func (c *SCIMTokenClient) mutate(ctx context.Context, m *SCIMTokenMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&SCIMTokenCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&SCIMTokenUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&SCIMTokenUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&SCIMTokenDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown SCIMToken mutation op: %q", m.Op())
+	}
+}
+
 // ScheduleClient is a client for the Schedule schema.
 type ScheduleClient struct {
 	config
@@ -20195,8 +20336,8 @@ type (
 		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
 		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
 		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
-		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
-		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
+		SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun,
+		Secret, SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
 		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
 		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
 		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
@@ -20230,8 +20371,8 @@ type (
 		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
 		ProjectVisitorExclusion, ProjectVisitorRule, RelayInstance, RoleBinding,
 		RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker, RuntimeOrphan,
-		Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
-		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
+		SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun,
+		Secret, SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
 		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
 		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
 		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,

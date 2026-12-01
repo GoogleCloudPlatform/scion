@@ -216,6 +216,7 @@ var serverConfigNonWritableSections = map[string]string{
 	"project_defaults":                          "written through PUT /api/v1/admin/project-defaults",
 	opsettings.ChatRetentionSectionName:         "written through PUT /api/v1/admin/chat-retention",
 	opsettings.DecisionRetentionSectionName:     "written through PUT /api/v1/admin/decision-retention",
+	opsettings.SCIMSectionName:                  "written through PUT /api/v1/admin/scim/config (rejectSCIMSettingsWrite)",
 	opsettings.AgentDelegationPolicySectionName: "DB-only narrowing policy, not writable through PUT /api/v1/admin/server-config",
 	opsettings.RuleProposalsSectionName:         "DB-only rule-proposals policy, not writable through PUT /api/v1/admin/server-config",
 }

@@ -161,6 +161,17 @@ func (User) Fields() []ent.Field {
 			Nillable().
 			Immutable().
 			Comment("ID of the issuer delegation a test_fixture user was issued through; empty for session and PAT issuance"),
+		// SCIM 2.0 provisioning metadata. scim_external_id is Nillable so
+		// non-SCIM users store SQL NULL and coexist freely under the UNIQUE
+		// index on both SQLite and Postgres.
+		field.String("scim_external_id").
+			Optional().
+			Nillable(),
+		field.Bool("scim_managed").
+			Default(false),
+		field.Time("updated").
+			Optional().
+			Nillable(),
 	}
 }
 
@@ -200,6 +211,12 @@ func (User) Indexes() []ent.Index {
 			Annotations(entsql.IndexWhere("kind = 'federated'")),
 		// Supports the live per-delegation count behind the delegation cap.
 		index.Fields("kind", "issuer_delegation_id"),
+		// One human user per SCIM externalId (NULL for non-SCIM users).
+		// Only human rows carry one; the store refuses it on every other
+		// kind.
+		index.Fields("scim_external_id").
+			Unique().
+			Annotations(entsql.IndexWhere("kind = 'human'")),
 	}
 }
 

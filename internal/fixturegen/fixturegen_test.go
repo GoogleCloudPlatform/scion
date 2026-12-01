@@ -33,7 +33,7 @@ import (
 // expectedTableCount is the number of domain tables in the hub schema
 // (excluding the schema_migrations bookkeeping table). The fixture must cover
 // every one of them.
-const expectedTableCount = 136
+const expectedTableCount = 137
 
 // TestFixtureCoverage is the CI coverage gate: it generates the fixture and
 // fails if any domain table has zero rows.
@@ -120,6 +120,13 @@ func TestFixtureLoadable(t *testing.T) {
 	execOut, err := entadapter.NewScheduleStore(client).GetScheduledExecRunOutput(ctx, "5e000000-0000-0000-0000-000000000002")
 	require.NoError(t, err, "exec_run_outputs fixture row must be readable via ScheduleStore")
 	assert.Equal(t, `{"ok":true}`, string(execOut))
+
+	// The scim_tokens row must be readable through the real store adapter.
+	scimTok, err := entadapter.NewSCIMTokenStore(client).GetSCIMToken(ctx, "5c100000-0000-0000-0000-000000000001")
+	require.NoError(t, err, "scim_tokens fixture row must be readable via SCIMTokenStore")
+	assert.Equal(t, "fixture-idp-token", scimTok.Name)
+	assert.Equal(t, "scion_scim_ab", scimTok.Prefix)
+	assert.False(t, scimTok.Revoked)
 
 	// The command_requests and command_runs rows must be readable through the
 	// real store adapter (field.UUID id/request_id/exec_agent_id/exec_project_id).

@@ -1149,6 +1149,18 @@ func (f RuntimeOrphanFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Valu
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.RuntimeOrphanMutation", m)
 }
 
+// The SCIMTokenFunc type is an adapter to allow the use of ordinary
+// function as SCIMToken mutator.
+type SCIMTokenFunc func(context.Context, *ent.SCIMTokenMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f SCIMTokenFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.SCIMTokenMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.SCIMTokenMutation", m)
+}
+
 // The ScheduleFunc type is an adapter to allow the use of ordinary
 // function as Schedule mutator.
 type ScheduleFunc func(context.Context, *ent.ScheduleMutation) (ent.Value, error)

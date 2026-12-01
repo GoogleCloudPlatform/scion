@@ -46,6 +46,10 @@ type Group struct {
 	CreatedBy string `json:"created_by,omitempty"`
 	// OwnerID holds the value of the "owner_id" field.
 	OwnerID *uuid.UUID `json:"owner_id,omitempty"`
+	// ScimExternalID holds the value of the "scim_external_id" field.
+	ScimExternalID *string `json:"scim_external_id,omitempty"`
+	// ScimManaged holds the value of the "scim_managed" field.
+	ScimManaged bool `json:"scim_managed,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the GroupQuery when eager-loading is set.
 	Edges        GroupEdges `json:"edges"`
@@ -125,7 +129,9 @@ func (*Group) scanValues(columns []string) ([]any, error) {
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
 		case group.FieldLabels, group.FieldAnnotations:
 			values[i] = new([]byte)
-		case group.FieldName, group.FieldSlug, group.FieldDescription, group.FieldGroupType, group.FieldCreatedBy:
+		case group.FieldScimManaged:
+			values[i] = new(sql.NullBool)
+		case group.FieldName, group.FieldSlug, group.FieldDescription, group.FieldGroupType, group.FieldCreatedBy, group.FieldScimExternalID:
 			values[i] = new(sql.NullString)
 		case group.FieldCreated, group.FieldUpdated:
 			values[i] = new(sql.NullTime)
@@ -238,6 +244,19 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 				_m.OwnerID = new(uuid.UUID)
 				*_m.OwnerID = *value.S.(*uuid.UUID)
 			}
+		case group.FieldScimExternalID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field scim_external_id", values[i])
+			} else if value.Valid {
+				_m.ScimExternalID = new(string)
+				*_m.ScimExternalID = value.String
+			}
+		case group.FieldScimManaged:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field scim_managed", values[i])
+			} else if value.Valid {
+				_m.ScimManaged = value.Bool
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -345,6 +364,14 @@ func (_m *Group) String() string {
 		builder.WriteString("owner_id=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
+	builder.WriteString(", ")
+	if v := _m.ScimExternalID; v != nil {
+		builder.WriteString("scim_external_id=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	builder.WriteString("scim_managed=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ScimManaged))
 	builder.WriteByte(')')
 	return builder.String()
 }

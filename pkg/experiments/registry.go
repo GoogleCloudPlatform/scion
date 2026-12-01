@@ -715,6 +715,13 @@ const GitHubExtraRepos = "hub.github_extra_repos"
 // routes answer 404, dispatch injects nothing, and the web surfaces are hidden.
 const JiraIntegration = "hub.jira_integration"
 
+// SCIMProvisioning gates SCIM 2.0 user and group provisioning: Hub SCIM
+// operational settings (/api/v1/admin/scim/config), SCIM bearer token
+// management (/api/v1/admin/scim/tokens), SCIM protocol endpoints, and the
+// Admin SCIM UI surfaces (GoogleCloudPlatform/scion#6159). While off, all SCIM
+// admin and provisioning routes answer 404 and the web surfaces are hidden.
+const SCIMProvisioning = "hub.scim_provisioning"
+
 // Triggers gates Stage 1 event triggers and webhook endpoints
 // (ptone/scion#7961): Server layer returns 404 on /api/v1/hooks/{id} and all
 // /webhook-endpoints, /triggers and /trigger-events project routes and omits
@@ -1667,6 +1674,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#10054",
 		Owner:       "integrations",
 		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        SCIMProvisioning,
+		Title:       "SCIM 2.0 provisioning",
+		Description: "Enables SCIM 2.0 user and group provisioning, SCIM operational configuration, SCIM bearer token management, and the Admin SCIM UI surfaces. Server layer: while off, all SCIM admin and provisioning routes answer 404. Web layer: controls visibility of the Admin SCIM management UI.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "GoogleCloudPlatform/scion#6159",
+		Owner:       "identity",
+		ReviewBy:    "2027-06-01",
 	},
 	{
 		Name:        Triggers,

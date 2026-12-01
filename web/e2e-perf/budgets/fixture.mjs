@@ -208,6 +208,7 @@ export function buildFixture() {
           'hub.k8s_workload_identity_setup': false,
           'hub.large_uploads': false,
           'hub.message_policies': false,
+          'hub.scim_provisioning': false,
           'hub.system_one': false,
           'hub.triggers': false,
           'hub.user_delete_force_cascade': true,

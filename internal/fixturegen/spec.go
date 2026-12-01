@@ -656,6 +656,13 @@ func Spec() []TableFixture {
 				"scopes": `["agent:read","agent:list"]`, "created_at": baseTime,
 			},
 		}},
+		{Table: "scim_tokens", Rows: []row{
+			{
+				"id": "5c100000-0000-0000-0000-000000000001", "name": "fixture-idp-token",
+				"prefix": "scion_scim_ab", "key_hash": "scimtokenhash", "created_by": userID,
+				"created": baseTime, "expires_at": baseTime.Add(90 * 24 * time.Hour), "revoked": false,
+			},
+		}},
 		{Table: "api_keys", Rows: []row{
 			{ // NULL expires_at / last_used optionals
 				"id": "a9000000-0000-0000-0000-000000000001", "user_id": userID, "name": "legacy-key",

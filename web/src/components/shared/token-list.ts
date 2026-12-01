@@ -744,6 +744,14 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'hub_scim:read',
+    label: 'hub_scim:read',
+    description:
+      'Read SCIM 2.0 provisioning configuration and bearer token metadata (super-admin only)',
+    resource: 'hub',
+    isAlias: false,
+  },
+  {
     value: 'inbox:read',
     label: 'inbox:read',
     description: 'Read your own inbox, notifications and direct messages',

@@ -54,9 +54,12 @@ const (
 	// delegation: a Google ID token of a pinned workload plus the id of the
 	// delegation a human issuer created for it (ptone/scion#4240).
 	KindWorkloadDelegation Kind = "workload_delegation"
+	// KindSCIM is a Hub-scoped SCIM 2.0 provisioning bearer token
+	// (GoogleCloudPlatform/scion#6159).
+	KindSCIM Kind = "scim"
 )
 
-var kinds = []Kind{KindInteractive, KindUAT, KindAgentJWT, KindFederation, KindBroker, KindDev, KindDelegatedAgent, KindWorkloadDelegation}
+var kinds = []Kind{KindInteractive, KindUAT, KindAgentJWT, KindFederation, KindBroker, KindDev, KindDelegatedAgent, KindWorkloadDelegation, KindSCIM}
 
 // Kinds returns every canonical credential kind.
 func Kinds() []Kind {
@@ -217,7 +220,7 @@ func validateString(field, value string, maxBytes int, required bool) error {
 	if len(value) > maxBytes {
 		return invalid(field, fmt.Sprintf("must be at most %d bytes", maxBytes))
 	}
-	if hasUnsafeRune(value) {
+	if HasUnsafeRune(value) {
 		return invalid(field, "must not contain control or formatting characters")
 	}
 	if LooksSecret(value) {
@@ -352,10 +355,14 @@ func reservedLabelKey(value string) bool {
 // from descriptive metadata.
 func LooksSecret(value string) bool {
 	lower := strings.ToLower(value)
-	return strings.Contains(lower, "scion_pat_") || strings.Contains(lower, "bearer ")
+	return strings.Contains(lower, "scion_pat_") || strings.Contains(lower, "scion_scim_") || strings.Contains(lower, "bearer ")
 }
 
-func hasUnsafeRune(value string) bool {
+// HasUnsafeRune reports whether value contains a rune that descriptive
+// credential metadata must not carry: a control character (Cc), a format
+// character (Cf, such as U+200B or U+202E), or a line or paragraph
+// separator (Zl, Zp).
+func HasUnsafeRune(value string) bool {
 	for _, r := range value {
 		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
 			return true

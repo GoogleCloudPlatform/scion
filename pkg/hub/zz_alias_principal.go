@@ -63,6 +63,7 @@ const (
 	CredentialKindFederation          = principal.CredentialKindFederation
 	CredentialKindHubDelivery         = principal.CredentialKindHubDelivery
 	CredentialKindInteractive         = principal.CredentialKindInteractive
+	CredentialKindSCIM                = principal.CredentialKindSCIM
 	CredentialKindUAT                 = principal.CredentialKindUAT
 	DevUserID                         = principal.DevUserID
 	ScopeAgentCreate                  = principal.ScopeAgentCreate

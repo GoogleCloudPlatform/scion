@@ -49,6 +49,8 @@ const (
 	// opaque bearer produced by exchanging an agent delegation grant. Only
 	// *DelegatedAgentIdentity classifies to it.
 	CredentialKindDelegatedAgent = credentialmeta.KindDelegatedAgent
+	// CredentialKindSCIM is a SCIM 2.0 provisioning bearer token (scion_scim_*).
+	CredentialKindSCIM = credentialmeta.KindSCIM
 
 	// CredentialKindHubDelivery is the internal credential a hub-side
 	// material delivery caller presents (ptone/scion#2228 part 2). It is

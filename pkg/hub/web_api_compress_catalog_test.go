@@ -148,6 +148,13 @@ var compressBypassedUntagged = map[string]string{
 	"POST /api/v1/admin/invites/{id}/revoke": "invites prefix",
 	"DELETE /api/v1/admin/invites/{id}":      "invites prefix",
 
+	// SCIM bearer token routes: /api/v1/admin/scim/tokens is bypassed as a whole
+	// so POST's one-time bearer token is never compressed; list/revoke/delete
+	// carry no secret material.
+	"GET /api/v1/admin/scim/tokens":              "scim tokens prefix",
+	"POST /api/v1/admin/scim/tokens/{id}/revoke": "scim tokens prefix",
+	"DELETE /api/v1/admin/scim/tokens/{id}":      "scim tokens prefix",
+
 	// Webhook endpoints collection: /api/v1/projects/{projectId}/webhook-endpoints
 	// is bypassed as a path so POST's one-time signing secret is never compressed;
 	// GET on the same path returns metadata only.

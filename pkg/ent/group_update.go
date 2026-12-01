@@ -184,6 +184,40 @@ func (_u *GroupUpdate) ClearOwnerID() *GroupUpdate {
 	return _u
 }
 
+// SetScimExternalID sets the "scim_external_id" field.
+func (_u *GroupUpdate) SetScimExternalID(v string) *GroupUpdate {
+	_u.mutation.SetScimExternalID(v)
+	return _u
+}
+
+// SetNillableScimExternalID sets the "scim_external_id" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableScimExternalID(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetScimExternalID(*v)
+	}
+	return _u
+}
+
+// ClearScimExternalID clears the value of the "scim_external_id" field.
+func (_u *GroupUpdate) ClearScimExternalID() *GroupUpdate {
+	_u.mutation.ClearScimExternalID()
+	return _u
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (_u *GroupUpdate) SetScimManaged(v bool) *GroupUpdate {
+	_u.mutation.SetScimManaged(v)
+	return _u
+}
+
+// SetNillableScimManaged sets the "scim_managed" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableScimManaged(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetScimManaged(*v)
+	}
+	return _u
+}
+
 // AddMembershipIDs adds the "memberships" edge to the GroupMembership entity by IDs.
 func (_u *GroupUpdate) AddMembershipIDs(ids ...uuid.UUID) *GroupUpdate {
 	_u.mutation.AddMembershipIDs(ids...)
@@ -459,6 +493,15 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.CreatedByCleared() {
 		_spec.ClearField(group.FieldCreatedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.ScimExternalID(); ok {
+		_spec.SetField(group.FieldScimExternalID, field.TypeString, value)
+	}
+	if _u.mutation.ScimExternalIDCleared() {
+		_spec.ClearField(group.FieldScimExternalID, field.TypeString)
+	}
+	if value, ok := _u.mutation.ScimManaged(); ok {
+		_spec.SetField(group.FieldScimManaged, field.TypeBool, value)
 	}
 	if _u.mutation.MembershipsCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -841,6 +884,40 @@ func (_u *GroupUpdateOne) ClearOwnerID() *GroupUpdateOne {
 	return _u
 }
 
+// SetScimExternalID sets the "scim_external_id" field.
+func (_u *GroupUpdateOne) SetScimExternalID(v string) *GroupUpdateOne {
+	_u.mutation.SetScimExternalID(v)
+	return _u
+}
+
+// SetNillableScimExternalID sets the "scim_external_id" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableScimExternalID(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetScimExternalID(*v)
+	}
+	return _u
+}
+
+// ClearScimExternalID clears the value of the "scim_external_id" field.
+func (_u *GroupUpdateOne) ClearScimExternalID() *GroupUpdateOne {
+	_u.mutation.ClearScimExternalID()
+	return _u
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (_u *GroupUpdateOne) SetScimManaged(v bool) *GroupUpdateOne {
+	_u.mutation.SetScimManaged(v)
+	return _u
+}
+
+// SetNillableScimManaged sets the "scim_managed" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableScimManaged(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetScimManaged(*v)
+	}
+	return _u
+}
+
 // AddMembershipIDs adds the "memberships" edge to the GroupMembership entity by IDs.
 func (_u *GroupUpdateOne) AddMembershipIDs(ids ...uuid.UUID) *GroupUpdateOne {
 	_u.mutation.AddMembershipIDs(ids...)
@@ -1146,6 +1223,15 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if _u.mutation.CreatedByCleared() {
 		_spec.ClearField(group.FieldCreatedBy, field.TypeString)
+	}
+	if value, ok := _u.mutation.ScimExternalID(); ok {
+		_spec.SetField(group.FieldScimExternalID, field.TypeString, value)
+	}
+	if _u.mutation.ScimExternalIDCleared() {
+		_spec.ClearField(group.FieldScimExternalID, field.TypeString)
+	}
+	if value, ok := _u.mutation.ScimManaged(); ok {
+		_spec.SetField(group.FieldScimManaged, field.TypeBool, value)
 	}
 	if _u.mutation.MembershipsCleared() {
 		edge := &sqlgraph.EdgeSpec{

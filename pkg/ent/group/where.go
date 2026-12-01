@@ -106,6 +106,16 @@ func OwnerID(v uuid.UUID) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldOwnerID, v))
 }
 
+// ScimExternalID applies equality check predicate on the "scim_external_id" field. It's identical to ScimExternalIDEQ.
+func ScimExternalID(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldScimExternalID, v))
+}
+
+// ScimManaged applies equality check predicate on the "scim_managed" field. It's identical to ScimManagedEQ.
+func ScimManaged(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldScimManaged, v))
+}
+
 // FixtureRootIDEQ applies the EQ predicate on the "fixture_root_id" field.
 func FixtureRootIDEQ(v uuid.UUID) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldFixtureRootID, v))
@@ -684,6 +694,91 @@ func OwnerIDIsNil() predicate.Group {
 // OwnerIDNotNil applies the NotNil predicate on the "owner_id" field.
 func OwnerIDNotNil() predicate.Group {
 	return predicate.Group(sql.FieldNotNull(FieldOwnerID))
+}
+
+// ScimExternalIDEQ applies the EQ predicate on the "scim_external_id" field.
+func ScimExternalIDEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldScimExternalID, v))
+}
+
+// ScimExternalIDNEQ applies the NEQ predicate on the "scim_external_id" field.
+func ScimExternalIDNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldScimExternalID, v))
+}
+
+// ScimExternalIDIn applies the In predicate on the "scim_external_id" field.
+func ScimExternalIDIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldScimExternalID, vs...))
+}
+
+// ScimExternalIDNotIn applies the NotIn predicate on the "scim_external_id" field.
+func ScimExternalIDNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldScimExternalID, vs...))
+}
+
+// ScimExternalIDGT applies the GT predicate on the "scim_external_id" field.
+func ScimExternalIDGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldScimExternalID, v))
+}
+
+// ScimExternalIDGTE applies the GTE predicate on the "scim_external_id" field.
+func ScimExternalIDGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldScimExternalID, v))
+}
+
+// ScimExternalIDLT applies the LT predicate on the "scim_external_id" field.
+func ScimExternalIDLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldScimExternalID, v))
+}
+
+// ScimExternalIDLTE applies the LTE predicate on the "scim_external_id" field.
+func ScimExternalIDLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldScimExternalID, v))
+}
+
+// ScimExternalIDContains applies the Contains predicate on the "scim_external_id" field.
+func ScimExternalIDContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldScimExternalID, v))
+}
+
+// ScimExternalIDHasPrefix applies the HasPrefix predicate on the "scim_external_id" field.
+func ScimExternalIDHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldScimExternalID, v))
+}
+
+// ScimExternalIDHasSuffix applies the HasSuffix predicate on the "scim_external_id" field.
+func ScimExternalIDHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldScimExternalID, v))
+}
+
+// ScimExternalIDIsNil applies the IsNil predicate on the "scim_external_id" field.
+func ScimExternalIDIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldScimExternalID))
+}
+
+// ScimExternalIDNotNil applies the NotNil predicate on the "scim_external_id" field.
+func ScimExternalIDNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldScimExternalID))
+}
+
+// ScimExternalIDEqualFold applies the EqualFold predicate on the "scim_external_id" field.
+func ScimExternalIDEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldScimExternalID, v))
+}
+
+// ScimExternalIDContainsFold applies the ContainsFold predicate on the "scim_external_id" field.
+func ScimExternalIDContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldScimExternalID, v))
+}
+
+// ScimManagedEQ applies the EQ predicate on the "scim_managed" field.
+func ScimManagedEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldScimManaged, v))
+}
+
+// ScimManagedNEQ applies the NEQ predicate on the "scim_managed" field.
+func ScimManagedNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldScimManaged, v))
 }
 
 // HasMemberships applies the HasEdge predicate on the "memberships" edge.

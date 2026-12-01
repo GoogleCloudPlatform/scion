@@ -403,6 +403,12 @@ const (
 	// reconciles legacy pending rows.
 	LockTrajectoryManifestRepair AdvisoryLockKey = 0x5C100040
 
+	// LockSCIMTokenIssuance serializes SCIM bearer token issuance inside WithTx
+	// (GoogleCloudPlatform/scion#6159) via a transaction-scoped
+	// pg_advisory_xact_lock on PostgreSQL so the active-token cap check and
+	// insert are atomic across replicas.
+	LockSCIMTokenIssuance AdvisoryLockKey = 0x5C100041
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid

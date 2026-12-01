@@ -143,6 +143,7 @@ type CompositeStore struct {
 	*UploadSessionStore
 	*ProjectGitSSHKeyStore
 	*JiraServiceAccountStore
+	*SCIMTokenStore
 
 	client *ent.Client
 	inTx   bool // true when this CompositeStore wraps a transaction
@@ -333,6 +334,7 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.HubSettingStore.inTx = true
 	txStore.JiraServiceAccountStore.inTx = true
 	txStore.PricingConfigStore.inTx = true
+	txStore.SCIMTokenStore.inTx = true
 	return txStore
 }
 
@@ -402,6 +404,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		UploadSessionStore:          NewUploadSessionStore(client),
 		ProjectGitSSHKeyStore:       NewProjectGitSSHKeyStore(client),
 		JiraServiceAccountStore:     NewJiraServiceAccountStore(client),
+		SCIMTokenStore:              NewSCIMTokenStore(client),
 		client:                      client,
 	}
 }

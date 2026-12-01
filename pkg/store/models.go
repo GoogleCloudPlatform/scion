@@ -2102,10 +2102,17 @@ type User struct {
 	// changes. Nil for session and PAT issuance.
 	IssuerDelegationID *string `json:"-"`
 
-	// Timestamps
-	Created   time.Time `json:"created"`
-	LastLogin time.Time `json:"lastLogin,omitzero"`
-	LastSeen  time.Time `json:"lastSeen,omitzero"`
+	// SCIM 2.0 provisioning metadata. Store-internal: never serialized
+	// (like IssuerDelegationID). Only human rows carry them.
+	SCIMExternalID string `json:"-"`
+	SCIMManaged    bool   `json:"-"`
+
+	// Timestamps. Updated is the time of the latest store write; the store
+	// sets it and ignores a caller's value, and it is never serialized.
+	Created   time.Time  `json:"created"`
+	Updated   *time.Time `json:"-"`
+	LastLogin time.Time  `json:"lastLogin,omitzero"`
+	LastSeen  time.Time  `json:"lastSeen,omitzero"`
 }
 
 // IsTestFixture reports whether u is a hub-issued member-tier test fixture
@@ -3501,6 +3508,10 @@ type Group struct {
 	CreatedBy string `json:"createdBy,omitempty"`
 	OwnerID   string `json:"ownerId,omitempty"`
 
+	// SCIM 2.0 provisioning metadata. Store-internal: never serialized.
+	SCIMExternalID string `json:"-"`
+	SCIMManaged    bool   `json:"-"`
+
 	// Fixture is the creation-time test-identity provenance stamp. It is
 	// written only at create, from the hub's server-side resolution
 	// (pkg/hub/fixture_provenance.go), and no update path can change it.
@@ -3868,6 +3879,32 @@ func (t *UserAccessToken) ValidateBoundary() error {
 
 // UATPrefix is the token prefix that distinguishes UATs from other token types.
 const UATPrefix = "scion_pat_"
+
+// SCIM bearer token constants.
+const (
+	// SCIMTokenPrefix distinguishes SCIM provisioning bearer tokens from PATs
+	// and other credential kinds so UnifiedAuthMiddleware always isolates them.
+	SCIMTokenPrefix = "scion_scim_"
+	// SCIMTokenDefaultExpiry is the default SCIM token lifetime when omitted.
+	SCIMTokenDefaultExpiry = 90 * 24 * time.Hour
+)
+
+// SCIMToken represents a bearer token issued for SCIM 2.0 identity provisioning.
+// KeyHash holds the SHA-256 hex digest of the raw token and is tagged json:"-"
+// so it is never exposed in serialized responses.
+type SCIMToken struct {
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Prefix    string     `json:"prefix"`
+	KeyHash   string     `json:"-"`
+	CreatedBy string     `json:"createdBy,omitempty"`
+	Created   time.Time  `json:"created"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	LastUsed  *time.Time `json:"lastUsed,omitempty"`
+	Revoked   bool       `json:"revoked"`
+	RevokedAt *time.Time `json:"revokedAt,omitempty"`
+	RevokedBy string     `json:"revokedBy,omitempty"`
+}
 
 // UAT scope constants define the allowed capability scopes. Stale legacy
 // constants are retained for old stored-token metadata, but UATValidScopes below

@@ -206,6 +206,113 @@ func (j JiraSettings) WithDefaults() JiraSettings {
 	return j
 }
 
+// SCIMSectionName is the Layer-1 operational settings section name for SCIM 2.0.
+const SCIMSectionName = "scim"
+
+// Compiled defaults and bounds for SCIMSettings.
+const (
+	SCIMDefaultEnabled = false
+	SCIMDefaultRole    = "member"
+
+	SCIMDefaultMaxTokens = 10
+	SCIMMinMaxTokens     = 1
+	SCIMMaxMaxTokens     = 50
+
+	SCIMDefaultTokenMaxExpiryDays = 365
+	SCIMMinTokenMaxExpiryDays     = 1
+	SCIMMaxTokenMaxExpiryDays     = 365
+
+	SCIMDefaultRateLimitPerMinute = 120
+	SCIMMinRateLimitPerMinute     = 1
+	SCIMMaxRateLimitPerMinute     = 10000
+
+	SCIMDefaultDeleteMode    = "safe_delete"
+	SCIMDeleteModeSafeDelete = "safe_delete"
+	SCIMDeleteModeDeactivate = "deactivate"
+)
+
+// SCIMSettings holds the Layer-1 SCIM 2.0 provisioning configuration.
+// Bearer tokens are never stored here — they live in the scim_tokens table as
+// SHA-256 hashes.
+type SCIMSettings struct {
+	Enabled            *bool  `json:"enabled,omitempty"`
+	DefaultRole        string `json:"default_role,omitempty"`
+	MaxTokens          *int   `json:"max_tokens,omitempty"`
+	TokenMaxExpiryDays *int   `json:"token_max_expiry_days,omitempty"`
+	RateLimitPerMinute *int   `json:"rate_limit_per_minute,omitempty"`
+	DeleteMode         string `json:"delete_mode,omitempty"`
+}
+
+// SCIMConfig holds the resolved effective SCIM 2.0 provisioning configuration
+// with all compiled defaults populated.
+type SCIMConfig struct {
+	Enabled            bool   `json:"enabled"`
+	DefaultRole        string `json:"default_role"`
+	MaxTokens          int    `json:"max_tokens"`
+	TokenMaxExpiryDays int    `json:"token_max_expiry_days"`
+	RateLimitPerMinute int    `json:"rate_limit_per_minute"`
+	DeleteMode         string `json:"delete_mode"`
+}
+
+// DefaultSCIMConfig returns the compiled defaults for SCIM 2.0 provisioning.
+func DefaultSCIMConfig() SCIMConfig {
+	return SCIMConfig{
+		Enabled:            SCIMDefaultEnabled,
+		DefaultRole:        SCIMDefaultRole,
+		MaxTokens:          SCIMDefaultMaxTokens,
+		TokenMaxExpiryDays: SCIMDefaultTokenMaxExpiryDays,
+		RateLimitPerMinute: SCIMDefaultRateLimitPerMinute,
+		DeleteMode:         SCIMDefaultDeleteMode,
+	}
+}
+
+// Effective returns s resolved against the compiled defaults. It fails safe:
+// whatever s holds (a settings.yaml bootstrap value is never validated), the
+// result is a configuration a validated document could hold. A default_role
+// or delete_mode that does not normalize to an allowed value (admin
+// included) resolves to the default, and each number is clamped to its
+// bounds.
+func (s SCIMSettings) Effective() SCIMConfig {
+	c := DefaultSCIMConfig()
+	if s.Enabled != nil {
+		c.Enabled = *s.Enabled
+	}
+	if role, err := NormalizeSCIMDefaultRole(s.DefaultRole); err == nil && role != "" {
+		c.DefaultRole = role
+	}
+	if s.MaxTokens != nil {
+		c.MaxTokens = min(max(*s.MaxTokens, SCIMMinMaxTokens), SCIMMaxMaxTokens)
+	}
+	if s.TokenMaxExpiryDays != nil {
+		c.TokenMaxExpiryDays = min(max(*s.TokenMaxExpiryDays, SCIMMinTokenMaxExpiryDays), SCIMMaxTokenMaxExpiryDays)
+	}
+	if s.RateLimitPerMinute != nil {
+		c.RateLimitPerMinute = min(max(*s.RateLimitPerMinute, SCIMMinRateLimitPerMinute), SCIMMaxRateLimitPerMinute)
+	}
+	if mode, err := NormalizeSCIMDeleteMode(s.DeleteMode); err == nil && mode != "" {
+		c.DeleteMode = mode
+	}
+	return c
+}
+
+// WithDefaults returns a copy of s with compiled defaults populated for any
+// unset fields.
+func (s SCIMSettings) WithDefaults() SCIMSettings {
+	eff := s.Effective()
+	enabled := eff.Enabled
+	maxTokens := eff.MaxTokens
+	tokenMaxExpiryDays := eff.TokenMaxExpiryDays
+	rateLimit := eff.RateLimitPerMinute
+	return SCIMSettings{
+		Enabled:            &enabled,
+		DefaultRole:        eff.DefaultRole,
+		MaxTokens:          &maxTokens,
+		TokenMaxExpiryDays: &tokenMaxExpiryDays,
+		RateLimitPerMinute: &rateLimit,
+		DeleteMode:         eff.DeleteMode,
+	}
+}
+
 // NotificationsSettings holds the Layer-1 notification channel configuration.
 type NotificationsSettings struct {
 	NotificationChannels []config.V1NotificationChannelConfig `json:"notification_channels,omitempty"`

@@ -51,11 +51,17 @@ import (
 // server.federation is the same case: the request type has a federation
 // block under server, which classifies as the Layer-1 federation section,
 // but only the top-level federation field is mapped.
+//
+// server.scim decodes as well (V1ServerConfig carries it for settings.yaml),
+// but only PUT /api/v1/admin/scim/config writes the scim section:
+// rejectSCIMSettingsWrite refuses it before this list is consulted. It is
+// listed so the request census stays complete.
 var dbUnwrittenLayer1Paths = [][]string{
 	{"default_max_agent_role"},
 	{"default_agent_role"},
 	{"default_installation_agent_role"},
 	{"server", "federation"},
+	{"server", "scim"},
 }
 
 // dbFileOnlyRequestPaths lists ServerConfigUpdateRequest JSON paths that

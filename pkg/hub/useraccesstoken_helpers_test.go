@@ -45,6 +45,9 @@ func (m *mockUserStore) GetUsersByIDs(_ context.Context, ids []string) (map[stri
 func (m *mockUserStore) GetUserByEmail(context.Context, string) (*store.User, error) {
 	return nil, store.ErrNotFound
 }
+func (m *mockUserStore) GetUserBySCIMExternalID(context.Context, string) (*store.User, error) {
+	return nil, store.ErrNotFound
+}
 func (m *mockUserStore) CreateUser(context.Context, *store.User) error { return nil }
 func (m *mockUserStore) UpdateUser(context.Context, *store.User) error { return nil }
 func (m *mockUserStore) ListUsers(context.Context, store.UserFilter, store.ListOptions) (*store.ListResult[store.User], error) {

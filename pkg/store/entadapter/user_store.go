@@ -107,9 +107,14 @@ func entUserToStore(u *ent.User) *store.User {
 		IssuerCredentialID: u.IssuerCredentialID,
 		FederatedEmail:     u.FederatedEmail,
 		HomeIssuer:         u.HomeIssuer,
+		SCIMManaged:        u.ScimManaged,
 		Created:            u.Created,
+		Updated:            u.Updated,
 	}
 	su.IssuerDelegationID = u.IssuerDelegationID
+	if u.ScimExternalID != nil {
+		su.SCIMExternalID = *u.ScimExternalID
+	}
 	if u.LastLogin != nil {
 		su.LastLogin = *u.LastLogin
 	}
@@ -327,6 +332,12 @@ func (s *UserStore) createUser(ctx context.Context, u *store.User, extra func(*e
 	if err != nil {
 		return err
 	}
+	// Every create path reaches here with its kind set (a human row may
+	// leave it empty).
+	u.SCIMExternalID = strings.TrimSpace(u.SCIMExternalID)
+	if err := checkSCIMHumanOnly(u.Kind == "" || u.Kind == store.UserKindHuman, u); err != nil {
+		return err
+	}
 
 	if u.Created.IsZero() {
 		u.Created = time.Now()
@@ -379,6 +390,14 @@ func (s *UserStore) createUser(ctx context.Context, u *store.User, extra func(*e
 	if !u.LastSeen.IsZero() {
 		create.SetLastSeen(u.LastSeen)
 	}
+	// SCIM external ID: store SQL NULL whenever empty so non-SCIM users
+	// coexist freely under the UNIQUE index on both SQLite and Postgres.
+	if u.SCIMExternalID != "" {
+		create.SetScimExternalID(u.SCIMExternalID)
+	}
+	create.SetScimManaged(u.SCIMManaged)
+	// updated is the time of the latest write; a caller's value is ignored.
+	create.SetUpdated(time.Now().UTC())
 	if extra != nil {
 		extra(create)
 	}
@@ -389,6 +408,17 @@ func (s *UserStore) createUser(ctx context.Context, u *store.User, extra func(*e
 	}
 
 	u.Created = created.Created
+	u.Updated = created.Updated
+	return nil
+}
+
+// checkSCIMHumanOnly refuses a SCIM externalId or the SCIM-managed flag on a
+// row that is not a human user: SCIM provisions human accounts only, never a
+// federated account or a hub-issued test identity.
+func checkSCIMHumanOnly(human bool, u *store.User) error {
+	if !human && (u.SCIMExternalID != "" || u.SCIMManaged) {
+		return fmt.Errorf("%w: SCIM provisioning fields are for human users only", store.ErrInvalidInput)
+	}
 	return nil
 }
 
@@ -412,6 +442,25 @@ func (s *UserStore) GetUser(ctx context.Context, id string) (*store.User, error)
 func (s *UserStore) GetUserByEmail(ctx context.Context, email string) (*store.User, error) {
 	u, err := s.client.User.Query().
 		Where(user.EmailEqualFold(normalizeEmail(email)), notFederated()).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entUserToStore(u), nil
+}
+
+// GetUserBySCIMExternalID retrieves a human user by their SCIM externalId.
+// Federated accounts and hub-issued test identities are strictly excluded.
+func (s *UserStore) GetUserBySCIMExternalID(ctx context.Context, externalID string) (*store.User, error) {
+	extID := strings.TrimSpace(externalID)
+	if extID == "" {
+		return nil, store.ErrNotFound
+	}
+	u, err := s.client.User.Query().
+		Where(
+			user.ScimExternalIDEQ(extID),
+			user.KindEQ(user.KindHuman),
+		).
 		Only(ctx)
 	if err != nil {
 		return nil, mapError(err)
@@ -467,6 +516,10 @@ func (s *UserStore) UpdateUser(ctx context.Context, u *store.User) error {
 			return store.ErrTestFixtureKindRefused
 		}
 	}
+	u.SCIMExternalID = strings.TrimSpace(u.SCIMExternalID)
+	if err := checkSCIMHumanOnly(current.Kind == user.KindHuman, u); err != nil {
+		return err
+	}
 
 	update := s.client.User.UpdateOneID(uid).
 		Where(user.StatusNEQ(user.StatusDeleting)).
@@ -509,6 +562,16 @@ func (s *UserStore) UpdateUser(ctx context.Context, u *store.User) error {
 	} else {
 		update.ClearLastSeen()
 	}
+	if u.SCIMExternalID != "" {
+		update.SetScimExternalID(u.SCIMExternalID)
+	} else {
+		update.ClearScimExternalID()
+	}
+	update.SetScimManaged(u.SCIMManaged)
+	// updated is the time of this write; a caller's value (often the one it
+	// read back) is ignored, so a read-modify-write never freezes it.
+	now := time.Now().UTC()
+	update.SetUpdated(now)
 
 	if err := update.Exec(ctx); err != nil {
 		if ent.IsNotFound(err) {
@@ -524,6 +587,7 @@ func (s *UserStore) UpdateUser(ctx context.Context, u *store.User) error {
 		}
 		return mapError(err)
 	}
+	u.Updated = &now
 	return nil
 }
 

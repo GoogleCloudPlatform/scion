@@ -450,6 +450,19 @@ type LogAuditLogger struct {
 	// brokerDropWarn rate-limits the operational warning for a converted
 	// event that could not be built; nil uses defaultBrokerAuditDropWarner.
 	brokerDropWarn *auditDropWarner
+
+	// scimEnvelopes receives authenticated scim family events (config_update,
+	// token_create, token_revoke, token_delete, user_*, group_sync), and
+	// scim/auth_failure when no dedicated scimUnauthenticatedEnvelopes sink is
+	// configured.
+	scimEnvelopes auditevent.Sink
+	// scimUnauthenticatedEnvelopes receives unauthenticated scim/auth_failure
+	// envelopes through a reserved-headroom view of the shared async audit
+	// writer so unauthenticated floods cannot starve other audit records.
+	scimUnauthenticatedEnvelopes auditevent.Sink
+	// scimDropWarn rate-limits operational warnings for dropped scim events;
+	// nil uses defaultSCIMAuditDropWarner.
+	scimDropWarn *auditDropWarner
 }
 
 // NewLogAuditLogger creates a new log-based audit logger.
@@ -462,6 +475,7 @@ func NewLogAuditLogger(prefix string, debug bool) *LogAuditLogger {
 		debug:          debug,
 		log:            logging.Subsystem("hub.audit"),
 		brokerDropWarn: newAuditDropWarner(),
+		scimDropWarn:   newAuditDropWarner(),
 	}
 }
 

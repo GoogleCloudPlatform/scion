@@ -993,6 +993,27 @@ func TestJiraIntegrationExperimentRegistered(t *testing.T) {
 	}
 }
 
+// TestSCIMProvisioningExperimentRegistered pins hub.scim_provisioning
+// (GoogleCloudPlatform/scion#6159): server+web layers, alpha, default off.
+func TestSCIMProvisioningExperimentRegistered(t *testing.T) {
+	e, ok := Default().Lookup(SCIMProvisioning)
+	if !ok {
+		t.Fatalf("%s is not registered", SCIMProvisioning)
+	}
+	if SCIMProvisioning != "hub.scim_provisioning" {
+		t.Fatalf("frozen name changed: %q", SCIMProvisioning)
+	}
+	if e.Default {
+		t.Fatal("hub.scim_provisioning must default to off")
+	}
+	if !e.HasLayer(LayerServer) || !e.HasLayer(LayerWeb) {
+		t.Fatalf("must have both LayerServer and LayerWeb, got %v", e.Layers)
+	}
+	if e.Title != "SCIM 2.0 provisioning" || e.Issue != "GoogleCloudPlatform/scion#6159" || e.Stage != StageAlpha || e.Owner != "identity" || e.ReviewBy != "2027-06-01" {
+		t.Fatalf("unexpected registration: %+v", e)
+	}
+}
+
 // TestTriggersExperimentRegistered pins hub.triggers (ptone/scion#7961):
 // default-off alpha experiment gating both server routes/workers and web UI.
 func TestTriggersExperimentRegistered(t *testing.T) {

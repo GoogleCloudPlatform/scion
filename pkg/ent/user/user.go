@@ -58,6 +58,12 @@ const (
 	FieldHomeIssuer = "home_issuer"
 	// FieldIssuerDelegationID holds the string denoting the issuer_delegation_id field in the database.
 	FieldIssuerDelegationID = "issuer_delegation_id"
+	// FieldScimExternalID holds the string denoting the scim_external_id field in the database.
+	FieldScimExternalID = "scim_external_id"
+	// FieldScimManaged holds the string denoting the scim_managed field in the database.
+	FieldScimManaged = "scim_managed"
+	// FieldUpdated holds the string denoting the updated field in the database.
+	FieldUpdated = "updated"
 	// EdgeOwnedGroups holds the string denoting the owned_groups edge name in mutations.
 	EdgeOwnedGroups = "owned_groups"
 	// EdgeMemberships holds the string denoting the memberships edge name in mutations.
@@ -149,6 +155,9 @@ var Columns = []string{
 	FieldFederatedEmail,
 	FieldHomeIssuer,
 	FieldIssuerDelegationID,
+	FieldScimExternalID,
+	FieldScimManaged,
+	FieldUpdated,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -168,6 +177,8 @@ var (
 	DefaultCreated func() time.Time
 	// DefaultSessionGeneration holds the default value on creation for the "session_generation" field.
 	DefaultSessionGeneration int64
+	// DefaultScimManaged holds the default value on creation for the "scim_managed" field.
+	DefaultScimManaged bool
 	// DefaultID holds the default value on creation for the "id" field.
 	DefaultID func() uuid.UUID
 )
@@ -363,6 +374,21 @@ func ByHomeIssuer(opts ...sql.OrderTermOption) OrderOption {
 // ByIssuerDelegationID orders the results by the issuer_delegation_id field.
 func ByIssuerDelegationID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldIssuerDelegationID, opts...).ToFunc()
+}
+
+// ByScimExternalID orders the results by the scim_external_id field.
+func ByScimExternalID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldScimExternalID, opts...).ToFunc()
+}
+
+// ByScimManaged orders the results by the scim_managed field.
+func ByScimManaged(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldScimManaged, opts...).ToFunc()
+}
+
+// ByUpdated orders the results by the updated field.
+func ByUpdated(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldUpdated, opts...).ToFunc()
 }
 
 // ByOwnedGroupsCount orders the results by owned_groups count.

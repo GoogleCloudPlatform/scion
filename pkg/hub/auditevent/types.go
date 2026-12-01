@@ -95,6 +95,7 @@ const (
 	CredentialFederation  = credentialmeta.KindFederation
 	CredentialBroker      = credentialmeta.KindBroker
 	CredentialDev         = credentialmeta.KindDev
+	CredentialSCIM        = credentialmeta.KindSCIM
 
 	CredentialBoundaryProject = credentialmeta.BoundaryProject
 	CredentialBoundaryHub     = credentialmeta.BoundaryHub

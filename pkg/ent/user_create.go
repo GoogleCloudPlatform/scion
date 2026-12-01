@@ -302,6 +302,48 @@ func (_c *UserCreate) SetNillableIssuerDelegationID(v *string) *UserCreate {
 	return _c
 }
 
+// SetScimExternalID sets the "scim_external_id" field.
+func (_c *UserCreate) SetScimExternalID(v string) *UserCreate {
+	_c.mutation.SetScimExternalID(v)
+	return _c
+}
+
+// SetNillableScimExternalID sets the "scim_external_id" field if the given value is not nil.
+func (_c *UserCreate) SetNillableScimExternalID(v *string) *UserCreate {
+	if v != nil {
+		_c.SetScimExternalID(*v)
+	}
+	return _c
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (_c *UserCreate) SetScimManaged(v bool) *UserCreate {
+	_c.mutation.SetScimManaged(v)
+	return _c
+}
+
+// SetNillableScimManaged sets the "scim_managed" field if the given value is not nil.
+func (_c *UserCreate) SetNillableScimManaged(v *bool) *UserCreate {
+	if v != nil {
+		_c.SetScimManaged(*v)
+	}
+	return _c
+}
+
+// SetUpdated sets the "updated" field.
+func (_c *UserCreate) SetUpdated(v time.Time) *UserCreate {
+	_c.mutation.SetUpdated(v)
+	return _c
+}
+
+// SetNillableUpdated sets the "updated" field if the given value is not nil.
+func (_c *UserCreate) SetNillableUpdated(v *time.Time) *UserCreate {
+	if v != nil {
+		_c.SetUpdated(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *UserCreate) SetID(v uuid.UUID) *UserCreate {
 	_c.mutation.SetID(v)
@@ -488,6 +530,10 @@ func (_c *UserCreate) defaults() {
 		v := user.DefaultKind
 		_c.mutation.SetKind(v)
 	}
+	if _, ok := _c.mutation.ScimManaged(); !ok {
+		v := user.DefaultScimManaged
+		_c.mutation.SetScimManaged(v)
+	}
 	if _, ok := _c.mutation.ID(); !ok {
 		v := user.DefaultID()
 		_c.mutation.SetID(v)
@@ -536,6 +582,9 @@ func (_c *UserCreate) check() error {
 		if err := user.KindValidator(v); err != nil {
 			return &ValidationError{Name: "kind", err: fmt.Errorf(`ent: validator failed for field "User.kind": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.ScimManaged(); !ok {
+		return &ValidationError{Name: "scim_managed", err: errors.New(`ent: missing required field "User.scim_managed"`)}
 	}
 	return nil
 }
@@ -656,6 +705,18 @@ func (_c *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.IssuerDelegationID(); ok {
 		_spec.SetField(user.FieldIssuerDelegationID, field.TypeString, value)
 		_node.IssuerDelegationID = &value
+	}
+	if value, ok := _c.mutation.ScimExternalID(); ok {
+		_spec.SetField(user.FieldScimExternalID, field.TypeString, value)
+		_node.ScimExternalID = &value
+	}
+	if value, ok := _c.mutation.ScimManaged(); ok {
+		_spec.SetField(user.FieldScimManaged, field.TypeBool, value)
+		_node.ScimManaged = value
+	}
+	if value, ok := _c.mutation.Updated(); ok {
+		_spec.SetField(user.FieldUpdated, field.TypeTime, value)
+		_node.Updated = &value
 	}
 	if nodes := _c.mutation.OwnedGroupsIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -995,6 +1056,54 @@ func (u *UserUpsert) AddSessionGeneration(v int64) *UserUpsert {
 	return u
 }
 
+// SetScimExternalID sets the "scim_external_id" field.
+func (u *UserUpsert) SetScimExternalID(v string) *UserUpsert {
+	u.Set(user.FieldScimExternalID, v)
+	return u
+}
+
+// UpdateScimExternalID sets the "scim_external_id" field to the value that was provided on create.
+func (u *UserUpsert) UpdateScimExternalID() *UserUpsert {
+	u.SetExcluded(user.FieldScimExternalID)
+	return u
+}
+
+// ClearScimExternalID clears the value of the "scim_external_id" field.
+func (u *UserUpsert) ClearScimExternalID() *UserUpsert {
+	u.SetNull(user.FieldScimExternalID)
+	return u
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (u *UserUpsert) SetScimManaged(v bool) *UserUpsert {
+	u.Set(user.FieldScimManaged, v)
+	return u
+}
+
+// UpdateScimManaged sets the "scim_managed" field to the value that was provided on create.
+func (u *UserUpsert) UpdateScimManaged() *UserUpsert {
+	u.SetExcluded(user.FieldScimManaged)
+	return u
+}
+
+// SetUpdated sets the "updated" field.
+func (u *UserUpsert) SetUpdated(v time.Time) *UserUpsert {
+	u.Set(user.FieldUpdated, v)
+	return u
+}
+
+// UpdateUpdated sets the "updated" field to the value that was provided on create.
+func (u *UserUpsert) UpdateUpdated() *UserUpsert {
+	u.SetExcluded(user.FieldUpdated)
+	return u
+}
+
+// ClearUpdated clears the value of the "updated" field.
+func (u *UserUpsert) ClearUpdated() *UserUpsert {
+	u.SetNull(user.FieldUpdated)
+	return u
+}
+
 // UpdateNewValues updates the mutable fields using the new values that were set on create except the ID field.
 // Using this option is equivalent to using:
 //
@@ -1273,6 +1382,62 @@ func (u *UserUpsertOne) AddSessionGeneration(v int64) *UserUpsertOne {
 func (u *UserUpsertOne) UpdateSessionGeneration() *UserUpsertOne {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateSessionGeneration()
+	})
+}
+
+// SetScimExternalID sets the "scim_external_id" field.
+func (u *UserUpsertOne) SetScimExternalID(v string) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetScimExternalID(v)
+	})
+}
+
+// UpdateScimExternalID sets the "scim_external_id" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateScimExternalID() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateScimExternalID()
+	})
+}
+
+// ClearScimExternalID clears the value of the "scim_external_id" field.
+func (u *UserUpsertOne) ClearScimExternalID() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearScimExternalID()
+	})
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (u *UserUpsertOne) SetScimManaged(v bool) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetScimManaged(v)
+	})
+}
+
+// UpdateScimManaged sets the "scim_managed" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateScimManaged() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateScimManaged()
+	})
+}
+
+// SetUpdated sets the "updated" field.
+func (u *UserUpsertOne) SetUpdated(v time.Time) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetUpdated(v)
+	})
+}
+
+// UpdateUpdated sets the "updated" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateUpdated() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateUpdated()
+	})
+}
+
+// ClearUpdated clears the value of the "updated" field.
+func (u *UserUpsertOne) ClearUpdated() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearUpdated()
 	})
 }
 
@@ -1721,6 +1886,62 @@ func (u *UserUpsertBulk) AddSessionGeneration(v int64) *UserUpsertBulk {
 func (u *UserUpsertBulk) UpdateSessionGeneration() *UserUpsertBulk {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateSessionGeneration()
+	})
+}
+
+// SetScimExternalID sets the "scim_external_id" field.
+func (u *UserUpsertBulk) SetScimExternalID(v string) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetScimExternalID(v)
+	})
+}
+
+// UpdateScimExternalID sets the "scim_external_id" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateScimExternalID() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateScimExternalID()
+	})
+}
+
+// ClearScimExternalID clears the value of the "scim_external_id" field.
+func (u *UserUpsertBulk) ClearScimExternalID() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearScimExternalID()
+	})
+}
+
+// SetScimManaged sets the "scim_managed" field.
+func (u *UserUpsertBulk) SetScimManaged(v bool) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetScimManaged(v)
+	})
+}
+
+// UpdateScimManaged sets the "scim_managed" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateScimManaged() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateScimManaged()
+	})
+}
+
+// SetUpdated sets the "updated" field.
+func (u *UserUpsertBulk) SetUpdated(v time.Time) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetUpdated(v)
+	})
+}
+
+// UpdateUpdated sets the "updated" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateUpdated() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateUpdated()
+	})
+}
+
+// ClearUpdated clears the value of the "updated" field.
+func (u *UserUpsertBulk) ClearUpdated() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearUpdated()
 	})
 }
 

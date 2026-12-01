@@ -215,6 +215,7 @@ var CollectionTargetClasses = map[string][]TargetClassKind{
 	"system_one_instance.execute": {},
 	"hub.github_app.read":         {TargetClassKindHubResource}, "hub.github_app.update": {TargetClassKindHubResource},
 	"hub.jira.read": {TargetClassKindHubResource}, "hub.jira.update": {TargetClassKindHubResource},
+	"hub.scim.read": {TargetClassKindHubResource}, "hub.scim.update": {TargetClassKindHubResource},
 	"hub.metrics.read": {TargetClassKindHubResource}, "hub.audit.read": {},
 	"hub.env_vars.read": {TargetClassKindHubResource},
 

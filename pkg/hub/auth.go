@@ -212,6 +212,7 @@ const (
 	tokenTypeUAT
 	tokenTypeAgent
 	tokenTypeDelegatedAgent
+	tokenTypeSCIM
 )
 
 // brokerAuthActive reports whether BrokerAuthMiddleware will actually validate
@@ -743,6 +744,15 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 				ctx = withStandingMemo(ctx)
 				ctx = contextWithDelegatedState(ctx, state)
 
+			case tokenTypeSCIM:
+				// SCIM bearer tokens (scion_scim_*) are strictly isolated to
+				// the SCIM 2.0 endpoint authenticator and must fail closed on
+				// every non-SCIM Hub route without ever reaching
+				// serveExternalBearer.
+				writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
+					"invalid access token", nil)
+				return
+
 			case tokenTypeUser:
 				if cfg.UserTokenSvc == nil {
 					// Fall back to dev auth if user tokens not configured
@@ -1041,6 +1051,10 @@ func detectTokenType(token string) tokenType {
 		// Before the JWT check and the external-bearer fallback, so a
 		// delegated credential is never offered to either.
 		return tokenTypeDelegatedAgent
+	case strings.HasPrefix(token, store.SCIMTokenPrefix):
+		// Before the JWT check and the external-bearer fallback, so a
+		// SCIM provisioning bearer token is never offered to either.
+		return tokenTypeSCIM
 	case looksLikeJWT(token):
 		// Could be user or agent JWT - need to inspect claims
 		// For now, assume user token (agent tokens use X-Scion-Agent-Token)

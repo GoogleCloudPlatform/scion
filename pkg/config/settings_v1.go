@@ -1701,6 +1701,9 @@ type V1ServerConfig struct {
 	// Jira configures the Hub's Jira Cloud site integration.
 	Jira *V1JiraConfig `json:"jira,omitempty" yaml:"jira,omitempty" koanf:"jira"`
 
+	// SCIM configures the Hub's SCIM 2.0 provisioning settings.
+	SCIM *V1SCIMConfig `json:"scim,omitempty" yaml:"scim,omitempty" koanf:"scim"`
+
 	// Scheduler configures the Hub background task scheduler.
 	Scheduler *V1SchedulerConfig `json:"scheduler,omitempty" yaml:"scheduler,omitempty" koanf:"scheduler"`
 
@@ -1742,6 +1745,17 @@ type V1JiraConfig struct {
 	MCPURL          string `json:"mcp_url,omitempty" yaml:"mcp_url,omitempty" koanf:"mcp_url"`
 	APIBaseURL      string `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty" koanf:"api_base_url"`
 	AuthURL         string `json:"auth_url,omitempty" yaml:"auth_url,omitempty" koanf:"auth_url"`
+}
+
+// V1SCIMConfig holds non-secret SCIM 2.0 provisioning configuration in settings.yaml format.
+// Bearer tokens are never stored here — they live in the scim_tokens table as SHA-256 hashes.
+type V1SCIMConfig struct {
+	Enabled            bool   `json:"enabled,omitempty" yaml:"enabled,omitempty" koanf:"enabled"`
+	DefaultRole        string `json:"default_role,omitempty" yaml:"default_role,omitempty" koanf:"default_role"`
+	MaxTokens          *int   `json:"max_tokens,omitempty" yaml:"max_tokens,omitempty" koanf:"max_tokens"`
+	TokenMaxExpiryDays *int   `json:"token_max_expiry_days,omitempty" yaml:"token_max_expiry_days,omitempty" koanf:"token_max_expiry_days"`
+	RateLimitPerMinute *int   `json:"rate_limit_per_minute,omitempty" yaml:"rate_limit_per_minute,omitempty" koanf:"rate_limit_per_minute"`
+	DeleteMode         string `json:"delete_mode,omitempty" yaml:"delete_mode,omitempty" koanf:"delete_mode"`
 }
 
 // V1SchedulerConfig holds configuration for the Hub background task scheduler.
@@ -5746,6 +5760,22 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		gc.Jira.AuthURL = v1.Jira.AuthURL
 	}
 
+	// SCIM
+	if v1.SCIM != nil {
+		gc.SCIM.Enabled = v1.SCIM.Enabled
+		gc.SCIM.DefaultRole = v1.SCIM.DefaultRole
+		if v1.SCIM.MaxTokens != nil {
+			gc.SCIM.MaxTokens = *v1.SCIM.MaxTokens
+		}
+		if v1.SCIM.TokenMaxExpiryDays != nil {
+			gc.SCIM.TokenMaxExpiryDays = *v1.SCIM.TokenMaxExpiryDays
+		}
+		if v1.SCIM.RateLimitPerMinute != nil {
+			gc.SCIM.RateLimitPerMinute = *v1.SCIM.RateLimitPerMinute
+		}
+		gc.SCIM.DeleteMode = v1.SCIM.DeleteMode
+	}
+
 	// Scheduler
 	if v1.Scheduler != nil {
 		gc.Scheduler.IntervalSeconds = v1.Scheduler.IntervalSeconds
@@ -6266,6 +6296,28 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 			APIBaseURL:      gc.Jira.APIBaseURL,
 			AuthURL:         gc.Jira.AuthURL,
 		}
+	}
+
+	// SCIM config
+	if gc.SCIM.Enabled || gc.SCIM.DefaultRole != "" || gc.SCIM.MaxTokens != 0 || gc.SCIM.TokenMaxExpiryDays != 0 || gc.SCIM.RateLimitPerMinute != 0 || gc.SCIM.DeleteMode != "" {
+		scimCfg := &V1SCIMConfig{
+			Enabled:     gc.SCIM.Enabled,
+			DefaultRole: gc.SCIM.DefaultRole,
+			DeleteMode:  gc.SCIM.DeleteMode,
+		}
+		if gc.SCIM.MaxTokens != 0 {
+			v := gc.SCIM.MaxTokens
+			scimCfg.MaxTokens = &v
+		}
+		if gc.SCIM.TokenMaxExpiryDays != 0 {
+			v := gc.SCIM.TokenMaxExpiryDays
+			scimCfg.TokenMaxExpiryDays = &v
+		}
+		if gc.SCIM.RateLimitPerMinute != 0 {
+			v := gc.SCIM.RateLimitPerMinute
+			scimCfg.RateLimitPerMinute = &v
+		}
+		v1.SCIM = scimCfg
 	}
 
 	// Scheduler config

@@ -110,6 +110,10 @@ var postgresNormalizedIndexPredicates = map[pgIndexKey]pgPredicatePair{
 		desired: "kind = 'federated'",
 		current: "((kind)::text = 'federated'::text)",
 	},
+	{table: "users", index: "user_scim_external_id"}: {
+		desired: "kind = 'human'",
+		current: "((kind)::text = 'human'::text)",
+	},
 }
 
 // normalizePostgresIndexPredicates is an Ent schema DiffHook for Postgres that
