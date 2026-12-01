@@ -174,6 +174,23 @@ var ProjectSettingPortability = map[string]SettingPortability{
 		Portable:      false,
 		Reason:        "Hub-specific Runtime Broker and GCP service account identifiers",
 	},
+
+	// Non-portable settings (3 keys — Hub-specific System One evaluation instances).
+	"scion.io/system-one-evaluation": {
+		AnnotationKey: "scion.io/system-one-evaluation",
+		Portable:      false,
+		Reason:        "Hub-specific System One evaluation configuration",
+	},
+	"scion.io/system-one-evaluation-instances": {
+		AnnotationKey: "scion.io/system-one-evaluation-instances",
+		Portable:      false,
+		Reason:        "Hub-specific System One instance identifiers",
+	},
+	"scion.io/system-one-evaluation-default-instance": {
+		AnnotationKey: "scion.io/system-one-evaluation-default-instance",
+		Portable:      false,
+		Reason:        "Hub-specific System One default instance identifier",
+	},
 }
 
 // ClassifyProjectSetting looks up the portability classification of an
