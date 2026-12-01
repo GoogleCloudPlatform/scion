@@ -3302,6 +3302,11 @@ type Server struct {
 	// jiraMinter caches minted Atlassian OAuth tokens and debounces auth_failed
 	// status writes across requests (lazily initialized by JiraMinter).
 	jiraMinter *jiraapp.Minter
+	// jiraClient caches the shared Atlassian HTTP client (and its SSRF-safe
+	// transport) across requests; rebuilt automatically if jiraHTTPClient is
+	// swapped in tests.
+	jiraClient     *jiraapp.Client
+	jiraClientHTTP *http.Client
 	// jiraASALocks serializes in-process PUT/DELETE/verify credential and row
 	// mutations per canonical ASA UUID alongside the cross-replica
 	// LockJiraASAMutation advisory lock. Each entry is a 1-buffered semaphore

@@ -31,10 +31,21 @@ import (
 )
 
 type fakeStatusRecorder struct {
-	mu     sync.Mutex
-	calls  []store.JiraServiceAccountStatusUpdate
-	stored *time.Time
-	retErr error
+	mu      sync.Mutex
+	calls   []store.JiraServiceAccountStatusUpdate
+	stored  *time.Time
+	current *store.JiraServiceAccount
+	retErr  error
+}
+
+func (f *fakeStatusRecorder) GetJiraServiceAccount(_ context.Context, id string) (*store.JiraServiceAccount, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.current == nil {
+		return &store.JiraServiceAccount{ID: id}, nil
+	}
+	copied := *f.current
+	return &copied, nil
 }
 
 func (f *fakeStatusRecorder) UpdateJiraServiceAccountStatus(_ context.Context, _ string, upd store.JiraServiceAccountStatusUpdate) (bool, error) {
@@ -316,4 +327,85 @@ func TestMinter_FirstCallerCancelDoesNotFailWaiter(t *testing.T) {
 	require.NoError(t, res2.err)
 	assert.Equal(t, "shared-tok", res2.tok.AccessToken)
 	assert.Equal(t, int32(1), calls.Load(), "both callers should share the single in-flight mint")
+}
+
+func TestMinter_RecordAuthFailurePreservesMCPStatusFields(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	mcpOK := true
+	mcpReadOK := false
+	rec := &fakeStatusRecorder{
+		current: &store.JiraServiceAccount{
+			ID: "asa-mcp",
+			Status: store.JiraServiceAccountStatus{
+				State:        store.JiraASAStateOK,
+				MCPOK:        &mcpOK,
+				MCPReadOK:    &mcpReadOK,
+				MCPErrorCode: ErrCodeMCPAuthFailed,
+			},
+		},
+	}
+
+	minter := NewMinter(MinterConfig{
+		StatusRecorder: rec,
+		Now:            func() time.Time { return fixedNow },
+	})
+
+	recorded, err := minter.RecordAuthFailure(context.Background(), "asa-mcp", ErrCodeASAAuthFailed)
+	require.NoError(t, err)
+	assert.True(t, recorded)
+	require.Equal(t, 1, rec.callCount())
+
+	got := rec.calls[0].Status
+	assert.Equal(t, store.JiraASAStateAuthFailed, got.State)
+	assert.Equal(t, ErrCodeASAAuthFailed, got.LastErrorCode)
+	require.NotNil(t, got.MCPOK)
+	assert.True(t, *got.MCPOK, "mcp_ok must be preserved")
+	require.NotNil(t, got.MCPReadOK)
+	assert.False(t, *got.MCPReadOK, "mcp_read_ok must be preserved")
+	assert.Equal(t, ErrCodeMCPAuthFailed, got.MCPErrorCode, "mcp_error_code must be preserved")
+}
+
+func TestMinter_InvalidateMidFlightPreventsStaleAuthFailed(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+
+	reqEntered := make(chan struct{})
+	releaseReq := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(reqEntered)
+		<-releaseReq
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+	}))
+	defer ts.Close()
+
+	rec := &fakeStatusRecorder{}
+	client := NewClient(ClientConfig{
+		Endpoints:  Endpoints{AuthURL: ts.URL},
+		HTTPClient: ts.Client(),
+		Now:        func() time.Time { return fixedNow },
+	})
+	minter := NewMinter(MinterConfig{
+		Client: client,
+		Credentials: func(_ context.Context, _ string) (string, string, error) {
+			return "cid", "old-secret", nil
+		},
+		StatusRecorder: rec,
+		Now:            func() time.Time { return fixedNow },
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+		errCh <- err
+	}()
+
+	<-reqEntered
+	// Simulate rotation invalidating the ASA before the old mint fails.
+	minter.Invalidate("asa-1")
+	close(releaseReq)
+
+	err := <-errCh
+	require.Error(t, err)
+	assert.True(t, IsAuthFailure(err))
+	assert.Equal(t, 0, rec.callCount(), "stale pre-invalidation flight must not write auth_failed")
 }

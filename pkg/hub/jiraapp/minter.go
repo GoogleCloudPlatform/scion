@@ -164,7 +164,7 @@ func (m *Minter) MintForASA(ctx context.Context, asaID, accessLevel string) (Min
 		tok, mintErr := m.client.MintToken(flightCtx, clientID, clientSecret, accessLevel)
 		if mintErr != nil {
 			if IsAuthFailure(mintErr) {
-				_, _ = m.RecordAuthFailure(flightCtx, asaID, ErrorCodeOf(mintErr))
+				_, _ = m.recordAuthFailureForGeneration(flightCtx, asaID, ErrorCodeOf(mintErr), &startGen)
 			}
 			return MintedToken{}, mintErr
 		}
@@ -183,12 +183,29 @@ func (m *Minter) MintForASA(ctx context.Context, asaID, accessLevel string) (Min
 	}
 }
 
-// RecordAuthFailure writes State=auth_failed to the ASA's status using the
-// store's monotonic checked_at guard, debounced in memory to at most once per
-// minute per ASA (§3.3 writers table). Returns recorded=true when a store write
-// was actually applied, recorded=false when debounced or superseded by a newer
-// checked_at in the store.
+// statusGetter is an optional interface that StatusRecorder implementations
+// (such as store.Store) may satisfy so RecordAuthFailure can preserve existing
+// non-OAuth status fields (mcp_ok, mcp_read_ok, mcp_error_code) when setting
+// state=auth_failed.
+type statusGetter interface {
+	GetJiraServiceAccount(ctx context.Context, id string) (*store.JiraServiceAccount, error)
+}
+
+// RecordAuthFailure writes State=auth_failed and LastErrorCode to the ASA's
+// status using the store's monotonic checked_at guard while preserving existing
+// MCP status fields (mcp_ok, mcp_read_ok, mcp_error_code), debounced in memory
+// to at most once per minute per ASA (§3.3 writers table). Returns
+// recorded=true when a store write was actually applied, recorded=false when
+// debounced or superseded by a newer checked_at in the store.
 func (m *Minter) RecordAuthFailure(ctx context.Context, asaID, errorCode string) (recorded bool, err error) {
+	return m.recordAuthFailureForGeneration(ctx, asaID, errorCode, nil)
+}
+
+func (m *Minter) recordAuthFailureForGeneration(
+	ctx context.Context,
+	asaID, errorCode string,
+	expectedGen *uint64,
+) (recorded bool, err error) {
 	asaID = strings.TrimSpace(asaID)
 	if asaID == "" || m.statusStore == nil {
 		return false, nil
@@ -200,24 +217,22 @@ func (m *Minter) RecordAuthFailure(ctx context.Context, asaID, errorCode string)
 	now := m.nowFn().UTC().Truncate(time.Microsecond)
 
 	m.mu.Lock()
+	if expectedGen != nil && m.gen[asaID] != *expectedGen {
+		m.mu.Unlock()
+		return false, nil
+	}
 	if prev, ok := m.lastAuthFailWrite[asaID]; ok && now.Sub(prev) < m.debounceWait {
 		m.mu.Unlock()
 		return false, nil
 	}
 	// Reserve the slot optimistically so concurrent callers within the same
-	// instant don't stampede the store; roll back if the store returns an error.
+	// instant don't stampede the store; roll back on error or mid-read
+	// invalidation.
 	prev, hadPrev := m.lastAuthFailWrite[asaID]
 	m.lastAuthFailWrite[asaID] = now
 	m.mu.Unlock()
 
-	applied, err := m.statusStore.UpdateJiraServiceAccountStatus(ctx, asaID, store.JiraServiceAccountStatusUpdate{
-		Status: store.JiraServiceAccountStatus{
-			State:         store.JiraASAStateAuthFailed,
-			LastErrorCode: errorCode,
-		},
-		CheckedAt: now,
-	})
-	if err != nil {
+	rollbackDebounce := func() {
 		m.mu.Lock()
 		if m.lastAuthFailWrite[asaID].Equal(now) {
 			if hadPrev {
@@ -227,9 +242,57 @@ func (m *Minter) RecordAuthFailure(ctx context.Context, asaID, errorCode string)
 			}
 		}
 		m.mu.Unlock()
+	}
+
+	nextStatus := store.JiraServiceAccountStatus{
+		State:         store.JiraASAStateAuthFailed,
+		LastErrorCode: errorCode,
+	}
+	if getter, ok := m.statusStore.(statusGetter); ok {
+		cur, getErr := getter.GetJiraServiceAccount(ctx, asaID)
+		if getErr != nil {
+			rollbackDebounce()
+			return false, getErr
+		}
+		if cur != nil {
+			nextStatus = cloneStatusPreservingMCP(cur.Status, errorCode)
+		}
+	}
+
+	if expectedGen != nil {
+		m.mu.Lock()
+		stale := m.gen[asaID] != *expectedGen
+		m.mu.Unlock()
+		if stale {
+			rollbackDebounce()
+			return false, nil
+		}
+	}
+
+	applied, err := m.statusStore.UpdateJiraServiceAccountStatus(ctx, asaID, store.JiraServiceAccountStatusUpdate{
+		Status:    nextStatus,
+		CheckedAt: now,
+	})
+	if err != nil {
+		rollbackDebounce()
 		return false, err
 	}
 	return applied, nil
+}
+
+func cloneStatusPreservingMCP(existing store.JiraServiceAccountStatus, errorCode string) store.JiraServiceAccountStatus {
+	out := existing
+	out.State = store.JiraASAStateAuthFailed
+	out.LastErrorCode = errorCode
+	if existing.MCPOK != nil {
+		v := *existing.MCPOK
+		out.MCPOK = &v
+	}
+	if existing.MCPReadOK != nil {
+		v := *existing.MCPReadOK
+		out.MCPReadOK = &v
+	}
+	return out
 }
 
 // Invalidate evicts all cached tokens and auth-failure debounce state for asaID.

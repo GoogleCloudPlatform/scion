@@ -21,13 +21,22 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// JiraClient returns an Atlassian Cloud client configured from the Hub's
-// effective Jira operational settings (read dynamically on every call so
-// opsettings changes take effect without restart, §3.2). In production it uses
-// the SSRF-safe transport and Atlassian redirect guard; tests may inject
-// s.jiraHTTPClient.
+// JiraClient returns the Hub's cached Atlassian Cloud client (and its shared
+// SSRF-safe transport), configured to read effective Jira operational settings
+// dynamically on every request so opsettings changes take effect without
+// restart (§3.2). If a test swaps s.jiraHTTPClient, the cached client is
+// rebuilt automatically to honor the injected transport.
 func (s *Server) JiraClient() *jiraapp.Client {
-	return jiraapp.NewClient(jiraapp.ClientConfig{
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.jiraClientLocked()
+}
+
+func (s *Server) jiraClientLocked() *jiraapp.Client {
+	if s.jiraClient != nil && s.jiraClientHTTP == s.jiraHTTPClient {
+		return s.jiraClient
+	}
+	c := jiraapp.NewClient(jiraapp.ClientConfig{
 		EndpointsFunc: func() jiraapp.Endpoints {
 			cfg := s.effectiveJiraConfig()
 			return jiraapp.Endpoints{
@@ -39,6 +48,9 @@ func (s *Server) JiraClient() *jiraapp.Client {
 		HTTPClient: s.jiraHTTPClient,
 		Now:        s.jiraNow,
 	})
+	s.jiraClient = c
+	s.jiraClientHTTP = s.jiraHTTPClient
+	return c
 }
 
 // JiraMinter returns the Hub's shared Atlassian service account token minter
@@ -48,7 +60,7 @@ func (s *Server) JiraMinter() *jiraapp.Minter {
 	defer s.mu.Unlock()
 	if s.jiraMinter == nil {
 		s.jiraMinter = jiraapp.NewMinter(jiraapp.MinterConfig{
-			Client: s.JiraClient(),
+			Client: s.jiraClientLocked(),
 			Credentials: func(ctx context.Context, asaID string) (string, string, error) {
 				if s.store == nil {
 					return "", "", store.ErrNotFound
