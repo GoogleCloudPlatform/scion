@@ -818,14 +818,14 @@ func TestBrokerAgentDeliver_VerifiedOutcomesAndNotReadyHold(t *testing.T) {
 
 	t.Run("not_ready unbinds and places rows into P2A ready hold", func(t *testing.T) {
 		f := newDeliverFixture(t)
+		f.launched.Phase, f.launched.Activity = "running", "initializing"
+		require.NoError(t, f.store.UpdateAgent(ctx, f.launched))
 		f.startDeliverAgent(t, http.StatusUnprocessableEntity, `{"outcome":"not_ready","stage":"ready"}`)
 		id := f.msg(t, store.MessageDispatchDispatched)
-
 		code, resp := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-notready-1", id))
 		require.Equal(t, http.StatusUnprocessableEntity, code)
 		assert.Equal(t, agentcontrol.OutcomeNotReady, resp.Outcome)
 		assert.Equal(t, agentcontrol.StageReady, resp.Stage)
-
 		msg, err := f.store.GetMessage(ctx, id)
 		require.NoError(t, err)
 		assert.Equal(t, store.MessageDispatchAwaitingSession, msg.DispatchState)
