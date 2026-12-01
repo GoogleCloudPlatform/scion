@@ -2234,7 +2234,7 @@ func TestDecisions_Comment_ConfirmWithAndWithoutComment(t *testing.T) {
 	assert.NotContains(t, overrideDetails, "commentOnly")
 
 	// Pending answer WITH comment when user may not message agent -> 403 message_denied WITHOUT commentOnly.
-	_, pendingRes := f.postTopicPrompt(t, `[{"id":"pending-denied-cmt","question":"Ship?","choices":["Yes","No"]}]`)
+	_, pendingRes := f.topicPrompt(t, `[{"id":"pending-denied-cmt","question":"Ship?","choices":["Yes","No"]}]`, false)
 	rrPendingDenied := f.answer(t, f.bob, pendingRes.Decisions[0].RowID, map[string]interface{}{
 		"choice_id": "1",
 		"comment":   "blocked pending comment",
