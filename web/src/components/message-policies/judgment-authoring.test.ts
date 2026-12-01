@@ -2302,45 +2302,90 @@ describe('Policy form revision A–G (component tests through real Base A editor
     ]);
   });
 
-  it('D: CEL expression uses styled <sl-textarea> multiline component with no JSON parsing and preserves fields reference', async () => {
-    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
-    form.projectId = 'proj-1';
-    form.systemOneEnabled = false;
-    form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
-    document.body.appendChild(form);
-    await form.updateComplete;
+  it('D: CEL expression uses shared styled native <textarea class="spec-textarea"> with accessible name, aria-invalid on error, single @input emission, no JSON parsing, and fields reference', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      if (init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              error: {
+                code: 'invalid_rule',
+                message: 'syntax error',
+                details: { field: 'steps[0].expr', line: 1, column: 3 },
+              },
+            },
+            400
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+    });
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = false;
+      form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
 
-    const editor = form.shadowRoot!.querySelector(
-      '[data-chain-step-editor]'
-    ) as ScionStepListEditor;
-    await editor.updateComplete;
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
 
-    const celEl = editor.shadowRoot!.querySelector('[data-step-expr="0"]') as HTMLElement & {
-      value: string;
-    };
-    expect(celEl).not.toBeNull();
-    expect(celEl.tagName.toLowerCase()).toBe('sl-textarea');
-    expect(editor.shadowRoot!.querySelector('textarea.cel-textarea')).toBeNull();
-    // No JSON parser or spec-specific controls for CEL
-    expect(editor.shadowRoot!.querySelector('[data-spec-parse-status]')).toBeNull();
-    expect(editor.shadowRoot!.querySelector('[data-spec-byte-count]')).toBeNull();
+      const celEl = editor.shadowRoot!.querySelector('[data-step-expr="0"]') as HTMLTextAreaElement;
+      expect(celEl).not.toBeNull();
+      // Same native <textarea class="spec-textarea"> element type & shared style class as S1 spec editor
+      expect(celEl.tagName.toLowerCase()).toBe('textarea');
+      expect(celEl.classList.contains('spec-textarea')).toBe(true);
+      // Accessible name via both <label for="step-cel-0"> and aria-label
+      expect(celEl.id).toBe('step-cel-0');
+      const labelEl = editor.shadowRoot!.querySelector('label[for="step-cel-0"]');
+      expect(labelEl?.textContent?.trim()).toBe('CEL expression');
+      expect(celEl.getAttribute('aria-label')).toBe('CEL expression');
+      expect(celEl.getAttribute('aria-invalid')).toBe('false');
+      // No JSON parser or spec-specific controls for CEL
+      expect(editor.shadowRoot!.querySelector('[data-spec-parse-status]')).toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-spec-byte-count]')).toBeNull();
 
-    // CEL expression input (non-JSON syntax) updates step cleanly without JSON errors
-    celEl.value = "message.body.contains('TOKEN') && !message.urgent";
-    celEl.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
-    await form.updateComplete;
-    await editor.updateComplete;
-    expect(editor.steps[0].expr).toBe("message.body.contains('TOKEN') && !message.urgent");
+      // Single @input listener fires steps-changed once per keystroke (no duplicate onChange)
+      let stepsChangedCount = 0;
+      editor.addEventListener('steps-changed', () => {
+        stepsChangedCount += 1;
+      });
+      celEl.value = "message.body.contains('TOKEN') && !message.urgent";
+      celEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(stepsChangedCount).toBe(1);
+      expect(editor.steps[0].expr).toBe("message.body.contains('TOKEN') && !message.urgent");
 
-    // Fields reference toggle works
-    const toggleBtn = editor.shadowRoot!.querySelector(
-      '[data-toggle-fields-ref="0"]'
-    ) as HTMLElement;
-    expect(toggleBtn).not.toBeNull();
-    toggleBtn.click();
-    await form.updateComplete;
-    await editor.updateComplete;
-    expect(editor.shadowRoot!.querySelector('[data-fields-reference]')).not.toBeNull();
+      // Row error sets aria-invalid="true" and has-error class on CEL textarea
+      const nameInp = form.shadowRoot!.querySelector('[data-input-name]') as HTMLInputElement;
+      nameInp.value = 'cel-err-policy';
+      nameInp.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+      const formEl = form.shadowRoot!.querySelector('form') as HTMLFormElement;
+      formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(async () => {
+        await form.updateComplete;
+        await editor.updateComplete;
+        const ta = editor.shadowRoot!.querySelector('[data-step-expr="0"]') as HTMLTextAreaElement;
+        expect(ta.getAttribute('aria-invalid')).toBe('true');
+        expect(ta.classList.contains('has-error')).toBe(true);
+      });
+
+      // Fields reference toggle works
+      const toggleBtn = editor.shadowRoot!.querySelector(
+        '[data-toggle-fields-ref="0"]'
+      ) as HTMLElement;
+      expect(toggleBtn).not.toBeNull();
+      toggleBtn.click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.shadowRoot!.querySelector('[data-fields-reference]')).not.toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('E: "Optional failure hints" disclosure is collapsed by default, and reason/remediation values survive collapse, reopen, and save', async () => {
@@ -2396,7 +2441,7 @@ describe('Policy form revision A–G (component tests through real Base A editor
       await form.updateComplete;
       await editor.updateComplete;
 
-      // Collapse and reopen -> values survive
+      // Collapse and reopen -> values survive; add a 2nd step and reorder -> open state follows step identity
       toggle.click();
       await form.updateComplete;
       await editor.updateComplete;
@@ -2413,19 +2458,35 @@ describe('Policy form revision A–G (component tests through real Base A editor
           .value
       ).toBe('Remove the token before sending');
 
+      // Add violation_2 and move violation_1 down to index 1 -> open state follows violation_1 (not index 0)
+      (editor.shadowRoot!.querySelector('[data-add-step]') as HTMLElement).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      (editor.shadowRoot!.querySelector('[data-step-down="0"]') as HTMLElement).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="1"]')).not.toBeNull();
+      // Remove violation_2 (now at index 0) so violation_1 returns to index 0
+      (editor.shadowRoot!.querySelector('[data-step-remove="0"]') as HTMLElement).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+
       // Collapse again, fill name & expr, save -> POST payload includes both values
-      toggle.click();
+      (
+        editor.shadowRoot!.querySelector('[data-step-failure-hints-toggle="0"]') as HTMLElement
+      ).click();
       await form.updateComplete;
       await editor.updateComplete;
 
       const nameInp = form.shadowRoot!.querySelector('[data-input-name]') as HTMLInputElement;
       nameInp.value = 'hints-policy';
       nameInp.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
-      const exprEl = editor.shadowRoot!.querySelector('[data-step-expr="0"]') as HTMLElement & {
-        value: string;
-      };
+      const exprEl = editor.shadowRoot!.querySelector(
+        '[data-step-expr="0"]'
+      ) as HTMLTextAreaElement;
       exprEl.value = 'true';
-      exprEl.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+      exprEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       await form.updateComplete;
 
       const formEl = form.shadowRoot!.querySelector('form') as HTMLFormElement;
@@ -2500,6 +2561,15 @@ describe('Policy form revision A–G (component tests through real Base A editor
       expect(counterText()).toBe('1 of 2 allowed judgment steps remaining');
       await addJudgmentStepViaCard(form);
       expect(counterText()).toBe('0 of 2 allowed judgment steps remaining');
+
+      // Over-cap clamp: capability reload to max_judgment_steps=1 while 2 judgments exist -> clamped to "0 of 1"
+      form.chainCapabilities = {
+        ...P45_JUDGMENT_CHAIN_CAPABILITIES,
+        max_judgment_steps: 1,
+      };
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(counterText()).toBe('0 of 1 allowed judgment steps remaining');
 
       // Capability reload to F6-style cap 8 -> immediately recomputes to 6 of 8 remaining
       form.chainCapabilities = {

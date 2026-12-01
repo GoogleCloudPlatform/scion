@@ -689,4 +689,18 @@ describe('scion-step-list-editor', () => {
     );
     expect(seenErrors[1]).toBe('glob error');
   });
+
+  it('default layout keeps order-badge inside .step-row-top with no [data-step-ordinal-row]', async () => {
+    const el = document.createElement('scion-step-list-editor') as ScionStepListEditor;
+    el.admittedDialects = ADMITTED_TWO;
+    el.renderers = TEST_RENDERERS;
+    el.steps = [{ dialect: 'cel', expr: 'true' } as TestExprStep];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    expect(el.ordinalTopRow).toBe(false);
+    expect(el.shadowRoot!.querySelector('[data-step-ordinal-row]')).toBeNull();
+    const topRow = el.shadowRoot!.querySelector('.step-row-top');
+    expect(topRow?.querySelector('.order-badge')).not.toBeNull();
+  });
 });

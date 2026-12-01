@@ -617,7 +617,7 @@ export class ScionMessagePolicyForm extends LitElement {
   @state() private replacingLegacy = false;
   @state() private showFieldsRef = false;
   @state() private failureSectionExpanded = false;
-  @state() private expandedFailureHints = new Set<number>();
+  @state() private expandedFailureHints = new Set<string>();
 
   @state() private name = '';
   @state() private description = '';
@@ -719,30 +719,6 @@ export class ScionMessagePolicyForm extends LitElement {
       margin: 0;
     }
 
-    .cel-textarea {
-      width: 100%;
-      box-sizing: border-box;
-      min-height: 4.5rem;
-      padding: 0.5rem 0.625rem;
-      font-family: var(--scion-font-mono);
-      font-size: 0.8125rem;
-      line-height: 1.45;
-      color: var(--scion-text);
-      background: var(--scion-surface);
-      border: 1px solid var(--scion-border);
-      border-radius: var(--scion-radius-sm);
-      resize: vertical;
-    }
-
-    .cel-textarea.has-error {
-      border-color: var(--sl-color-danger-500);
-    }
-
-    .cel-textarea:focus {
-      outline: 2px solid var(--scion-border-active);
-      outline-offset: 1px;
-    }
-
     .inline-error {
       display: flex;
       align-items: flex-start;
@@ -766,18 +742,6 @@ export class ScionMessagePolicyForm extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 0.5rem;
-    }
-
-    .step-meta-row {
-      display: grid;
-      grid-template-columns: 160px 1fr;
-      gap: 0.5rem;
-      align-items: end;
-    }
-
-    .step-role-meaning {
-      font-size: 0.75rem;
-      color: var(--scion-text-muted);
     }
 
     .step-reject-fields {
@@ -1155,12 +1119,16 @@ export class ScionMessagePolicyForm extends LitElement {
     }
   }
 
-  private toggleFailureHints(index: number): void {
+  private failureHintsKey(step: MessagePolicyStep, index: number): string {
+    return step.id ? `id:${step.id}` : `idx:${index}`;
+  }
+
+  private toggleFailureHints(key: string): void {
     const next = new Set(this.expandedFailureHints);
-    if (next.has(index)) {
-      next.delete(index);
+    if (next.has(key)) {
+      next.delete(key);
     } else {
-      next.add(index);
+      next.add(key);
     }
     this.expandedFailureHints = next;
   }
@@ -1170,7 +1138,8 @@ export class ScionMessagePolicyForm extends LitElement {
     step: MessagePolicyStep,
     isReadonly: boolean
   ): TemplateResult {
-    const isOpen = this.expandedFailureHints.has(ctx.index);
+    const key = this.failureHintsKey(step, ctx.index);
+    const isOpen = this.expandedFailureHints.has(key);
     return html`
       <div
         data-step-failure-hints=${ctx.index}
@@ -1181,7 +1150,7 @@ export class ScionMessagePolicyForm extends LitElement {
           aria-expanded=${String(isOpen)}
           data-step-failure-hints-toggle=${ctx.index}
           style="display: inline-flex; align-items: center; gap: 0.25rem; align-self: flex-start; padding: 0; border: none; background: transparent; color: var(--scion-text-muted); font-size: 0.75rem; font-weight: 500; cursor: pointer;"
-          @click=${() => this.toggleFailureHints(ctx.index)}
+          @click=${() => this.toggleFailureHints(key)}
         >
           <sl-icon name=${isOpen ? 'chevron-down' : 'chevron-right'}></sl-icon>
           <span>Optional failure hints</span>
@@ -1412,11 +1381,11 @@ export class ScionMessagePolicyForm extends LitElement {
                     </div>
                   `
                 : nothing}
-              <sl-textarea
+              <textarea
                 id=${`step-cel-${ctx.index}`}
-                size="small"
-                rows="4"
-                resize="vertical"
+                class="spec-textarea ${hasErr ? 'has-error' : ''}"
+                aria-label="CEL expression"
+                aria-invalid=${hasErr ? 'true' : 'false'}
                 spellcheck="false"
                 ?readonly=${ctx.readonly}
                 placeholder=${step.role === 'guard'
@@ -1424,18 +1393,12 @@ export class ScionMessagePolicyForm extends LitElement {
                   : "message.body.contains('FORBIDDEN')"}
                 .value=${step.expr ?? ''}
                 data-step-expr=${ctx.index}
-                style=${`width: 100%; --sl-input-font-family: var(--scion-font-mono); ${hasErr ? '--sl-input-border-color: var(--sl-color-danger-500);' : ''}`}
-                @sl-input=${(e: Event) => {
-                  const ta = e.target as HTMLTextAreaElement;
-                  const nextStep: MessagePolicyStep = { ...step, expr: ta.value };
-                  ctx.onChange(nextStep);
-                }}
                 @input=${(e: Event) => {
                   const ta = e.target as HTMLTextAreaElement;
                   const nextStep: MessagePolicyStep = { ...step, expr: ta.value };
                   ctx.onChange(nextStep);
                 }}
-              ></sl-textarea>
+              ></textarea>
             </div>
             ${step.role === 'violation'
               ? this.renderOptionalFailureHints(ctx, step, ctx.readonly)

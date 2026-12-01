@@ -43,6 +43,7 @@ import {
   type TemplateResult,
 } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
+import { specTextareaStyles } from './system-one/spec-editor.js';
 import { Directive, directive, type ElementPart } from 'lit/directive.js';
 import { repeat } from 'lit/directives/repeat.js';
 
@@ -918,7 +919,7 @@ export class ScionStepListEditor extends LitElement {
 
   private readonly ctrl = new StepListEditorController(this);
 
-  static override styles = stepListEditorStyles;
+  static override styles = [stepListEditorStyles, specTextareaStyles];
 
   private emitSteps(next: StepListStep[]): void {
     this.steps = next;
