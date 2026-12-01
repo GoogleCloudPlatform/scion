@@ -1223,3 +1223,56 @@ func TestWaitHarnessReady_DeadlineWarningUnclippedTimeoutNotMarkedCut(t *testing
 		t.Errorf("final_probe_error = %v (present=%v), want substring %q", fpe, ok, "context deadline exceeded")
 	}
 }
+
+// TestWaitHarnessReady_DeadlineWarningProbeCtxExpiredWithPlainError checks that
+// when a clipped final probe's context expires and the runtime returns a plain
+// error that does not wrap context.DeadlineExceeded (such as exec.CommandContext
+// killing docker with "signal: killed"), final_probe_cut_by_deadline=true is
+// still logged via pctx.Err() and the last completed probe is reported.
+func TestWaitHarnessReady_DeadlineWarningProbeCtxExpiredWithPlainError(t *testing.T) {
+	warns := captureDeadlineWarns(t, "test-agent")
+	clk := newFakeReadyClock()
+	var ctxCalls atomic.Int32
+	rt := newFakeReadyRuntime(func(n int) (string, error) {
+		if n == 1 {
+			return hookProbeNonce("aa11", false), nil
+		}
+		clk.advance(400 * time.Millisecond)
+		return "", errors.New("docker failed: signal: killed")
+	})
+	timings := clk.timings(600*time.Millisecond, time.Second)
+	timings.probeTimeoutCtx = func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		if ctxCalls.Add(1) == 1 {
+			return context.WithCancel(ctx)
+		}
+		// Already-expired deadline creates no real timer and sets pctx.Err() to
+		// context.DeadlineExceeded while keeping ctx live.
+		return context.WithDeadline(ctx, time.Unix(0, 0))
+	}
+	mgr := &AgentManager{
+		Runtime:      rt,
+		readyTimings: timings,
+	}
+
+	mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+	recs := warns.snapshot()
+	if len(recs) != 1 {
+		t.Fatalf("deadline warns = %d, want 1", len(recs))
+	}
+	got := recs[0]
+	if got["mode"].String() != state.ReadyModeHook {
+		t.Errorf("mode = %q, want %q", got["mode"].String(), state.ReadyModeHook)
+	}
+	if got["reason"].String() != "ready marker missing" {
+		t.Errorf("reason = %q, want %q", got["reason"].String(), "ready marker missing")
+	}
+	assertAttrInt64(t, got, "completed_probes", 1)
+	assertAttrBool(t, got, "final_probe_cut_by_deadline", true)
+	if fpe, ok := got["final_probe_error"]; !ok || fpe.String() != "docker failed: signal: killed" {
+		t.Errorf("final_probe_error = %v (present=%v), want %q", fpe, ok, "docker failed: signal: killed")
+	}
+	if !mgr.readyMemos.get("agent-1", "aa11").timedOut {
+		t.Errorf("readyMemos timedOut = false, want true for hook-mode nonce after clipped final probe")
+	}
+}
