@@ -170,7 +170,11 @@ class AntigravityProvisionTest(unittest.TestCase):
 
     def test_vertex_ai_auth_also_declares_hooks_usage_source(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            with unittest.mock.patch.object(provision, "_get_agy_version", return_value=(1, 2, 12)):
+            with unittest.mock.patch.object(
+                provision,
+                "_probe_agy_version",
+                return_value=provision._AgyVersionProbe((1, 2, 12), "ok", ""),
+            ):
                 with unittest.mock.patch.dict(
                     os.environ,
                     {
@@ -715,7 +719,9 @@ class ProvisionModelWiringTest(unittest.TestCase):
         if extra_env:
             provision_env.update(extra_env)
         with env_vars(**provision_env), unittest.mock.patch.object(
-            provision, "_get_agy_version", return_value=(1, 5, 18)
+            provision,
+            "_probe_agy_version",
+            return_value=provision._AgyVersionProbe((1, 5, 18), "ok", ""),
         ):
             _invoke(
                 tmp,
@@ -1013,6 +1019,196 @@ class ProvisionThinkingWiringTest(unittest.TestCase):
                     any("not a valid integer" in w for w in warnings),
                     f"expected an invalid-level warning, got: {warnings}",
                 )
+
+
+class AgyVersionProbeTest(unittest.TestCase):
+    """Covers ptone/scion#3569 / GoogleCloudPlatform/scion#6130: agy version
+    probe timeout, failure classification, stderr logging, and vertex-ai gate
+    messages."""
+
+    VERTEX_ENV = {
+        "GOOGLE_CLOUD_PROJECT": "proj-1",
+        "GOOGLE_CLOUD_LOCATION": "global",
+        "GOOGLE_CLOUD_REGION": "",
+        "SCION_USAGE_SOURCES_SUPPORTED": "",
+    }
+
+    def _invoke_vertex_ai(self, home: str) -> dict[str, Any]:
+        with unittest.mock.patch.dict(os.environ, self.VERTEX_ENV):
+            return _invoke(
+                home,
+                env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+                explicit_type="vertex-ai",
+            )
+
+    def test_probe_timeout_fits_within_provisioner_budget(self) -> None:
+        self.assertGreater(provision.AGY_VERSION_PROBE_TIMEOUT, 5)
+        self.assertLess(provision.AGY_VERSION_PROBE_TIMEOUT, 30)
+
+    def test_probe_success_parses_semver_and_uses_configured_timeout(self) -> None:
+        for stdout, expected in (
+            ("1.5.16\n", (1, 5, 16)),
+            ("agy 1.1.10\n", (1, 1, 10)),
+            ("v2.0.3-beta.1\n", (2, 0, 3)),
+        ):
+            with self.subTest(stdout=stdout):
+                proc = subprocess.CompletedProcess(["agy", "--version"], 0, stdout, "")
+                with unittest.mock.patch.object(provision.subprocess, "run", return_value=proc) as run_mock:
+                    result = provision._probe_agy_version()
+                self.assertEqual(result.version, expected)
+                self.assertEqual(result.status, "ok")
+                self.assertEqual(run_mock.call_args.kwargs["timeout"], provision.AGY_VERSION_PROBE_TIMEOUT)
+                self.assertEqual(run_mock.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_probe_timeout_classified_and_logged_to_stderr(self) -> None:
+        exc = subprocess.TimeoutExpired(["agy", "--version"], provision.AGY_VERSION_PROBE_TIMEOUT)
+        stderr = unittest.mock.MagicMock()
+        captured: list[str] = []
+        stderr.write.side_effect = captured.append
+        with unittest.mock.patch.object(provision.subprocess, "run", side_effect=exc), \
+                unittest.mock.patch.object(provision.sys, "stderr", stderr):
+            result = provision._probe_agy_version()
+        self.assertIsNone(result.version)
+        self.assertEqual(result.status, "timeout")
+        self.assertIn(f"timed out after {provision.AGY_VERSION_PROBE_TIMEOUT:g}s", result.detail)
+        logged = "".join(captured)
+        self.assertIn("TimeoutExpired", logged)
+        self.assertIn(f"timed out after {provision.AGY_VERSION_PROBE_TIMEOUT:g}s", logged)
+
+    def test_probe_file_not_found_classified_as_not_installed_and_logged(self) -> None:
+        exc = FileNotFoundError(2, "No such file or directory", "agy")
+        stderr = unittest.mock.MagicMock()
+        captured: list[str] = []
+        stderr.write.side_effect = captured.append
+        with unittest.mock.patch.object(provision.subprocess, "run", side_effect=exc), \
+                unittest.mock.patch.object(provision.sys, "stderr", stderr):
+            result = provision._probe_agy_version()
+        self.assertIsNone(result.version)
+        self.assertEqual(result.status, "not_installed")
+        self.assertIn("not found", result.detail.lower())
+        logged = "".join(captured)
+        self.assertIn("FileNotFoundError", logged)
+
+    def test_probe_nonzero_exit_classified_as_not_installed_and_logged(self) -> None:
+        proc = subprocess.CompletedProcess(["agy", "--version"], 127, "", "agy: command not found\n")
+        stderr = unittest.mock.MagicMock()
+        captured: list[str] = []
+        stderr.write.side_effect = captured.append
+        with unittest.mock.patch.object(provision.subprocess, "run", return_value=proc), \
+                unittest.mock.patch.object(provision.sys, "stderr", stderr):
+            result = provision._probe_agy_version()
+        self.assertIsNone(result.version)
+        self.assertEqual(result.status, "not_installed")
+        self.assertIn("127", result.detail)
+        logged = "".join(captured)
+        self.assertIn("127", logged)
+
+    def test_probe_unparseable_output_classified_and_logged(self) -> None:
+        for stdout in ("not-a-version\n", ""):
+            with self.subTest(stdout=stdout):
+                proc = subprocess.CompletedProcess(["agy", "--version"], 0, stdout, "")
+                stderr = unittest.mock.MagicMock()
+                captured: list[str] = []
+                stderr.write.side_effect = captured.append
+                with unittest.mock.patch.object(provision.subprocess, "run", return_value=proc), \
+                        unittest.mock.patch.object(provision.sys, "stderr", stderr):
+                    result = provision._probe_agy_version()
+                self.assertIsNone(result.version)
+                self.assertEqual(result.status, "unparseable")
+                logged = "".join(captured)
+                self.assertTrue(logged.strip(), "expected unparseable probe failure to log to stderr")
+
+    def test_probe_non_utf8_output_classified_as_unparseable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stub_agy = os.path.join(tmp, "agy")
+            with open(stub_agy, "w", encoding="utf-8") as f:
+                f.write("#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(b'\\xff\\xfe\\x80\\n')\n")
+            os.chmod(stub_agy, 0o755)
+            stderr = unittest.mock.MagicMock()
+            captured: list[str] = []
+            stderr.write.side_effect = captured.append
+            with unittest.mock.patch.dict(os.environ, {"PATH": tmp + os.pathsep + os.environ.get("PATH", "")}), \
+                    unittest.mock.patch.object(provision.sys, "stderr", stderr):
+                result = provision._probe_agy_version()
+        self.assertIsNone(result.version)
+        self.assertEqual(result.status, "unparseable")
+        self.assertIn("unparseable", result.detail.lower())
+        self.assertTrue("".join(captured).strip())
+
+    def test_vertex_ai_gate_fails_closed_on_timeout_with_clear_message(self) -> None:
+        exc = subprocess.TimeoutExpired(["agy", "--version"], provision.AGY_VERSION_PROBE_TIMEOUT)
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(provision.subprocess, "run", side_effect=exc):
+            with self.assertRaises(scion_harness.ProvisionError) as cm:
+                self._invoke_vertex_ai(tmp)
+        msg = str(cm.exception)
+        self.assertIn(f"timed out after {provision.AGY_VERSION_PROBE_TIMEOUT:g}s", msg)
+        self.assertNotIn("found unknown", msg)
+
+    def test_vertex_ai_gate_fail_open_policy_toggle_allows_timeout(self) -> None:
+        exc = subprocess.TimeoutExpired(["agy", "--version"], provision.AGY_VERSION_PROBE_TIMEOUT)
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(provision, "AGY_VERSION_FAIL_CLOSED_ON_TIMEOUT", False), \
+                unittest.mock.patch.object(provision.subprocess, "run", side_effect=exc):
+            env = self._invoke_vertex_ai(tmp)
+        self.assertEqual(env.get("AGY_ADC_AUTH"), "true")
+
+    def test_vertex_ai_gate_fail_open_toggle_still_rejects_non_timeout_failures(self) -> None:
+        cases = (
+            ("not_installed", {"side_effect": FileNotFoundError(2, "No such file or directory", "agy")}),
+            ("unparseable", {"return_value": subprocess.CompletedProcess(["agy", "--version"], 0, "dev-build\n", "")}),
+        )
+        for label, run_kwargs in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp, \
+                    unittest.mock.patch.object(provision, "AGY_VERSION_FAIL_CLOSED_ON_TIMEOUT", False), \
+                    unittest.mock.patch.object(provision.subprocess, "run", **run_kwargs):
+                with self.assertRaises(scion_harness.ProvisionError):
+                    self._invoke_vertex_ai(tmp)
+
+    def test_vertex_ai_gate_reports_not_installed(self) -> None:
+        exc = FileNotFoundError(2, "No such file or directory", "agy")
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(provision.subprocess, "run", side_effect=exc):
+            with self.assertRaises(scion_harness.ProvisionError) as cm:
+                self._invoke_vertex_ai(tmp)
+        msg = str(cm.exception)
+        self.assertIn("not found", msg.lower())
+        self.assertNotIn("found unknown", msg)
+
+    def test_vertex_ai_gate_reports_nonzero_exit(self) -> None:
+        proc = subprocess.CompletedProcess(["agy", "--version"], 2, "", "exec error\n")
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(provision.subprocess, "run", return_value=proc):
+            with self.assertRaises(scion_harness.ProvisionError) as cm:
+                self._invoke_vertex_ai(tmp)
+        msg = str(cm.exception)
+        self.assertIn("exit code 2", msg)
+        self.assertNotIn("found unknown", msg)
+
+    def test_vertex_ai_gate_reports_unparseable_version(self) -> None:
+        proc = subprocess.CompletedProcess(["agy", "--version"], 0, "dev-build\n", "")
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(provision.subprocess, "run", return_value=proc):
+            with self.assertRaises(scion_harness.ProvisionError) as cm:
+                self._invoke_vertex_ai(tmp)
+        msg = str(cm.exception)
+        self.assertIn("unparseable", msg.lower())
+        self.assertIn("dev-build", msg)
+        self.assertNotIn("found unknown", msg)
+
+    def test_vertex_ai_gate_rejects_old_version_and_accepts_supported_version(self) -> None:
+        old_proc = subprocess.CompletedProcess(["agy", "--version"], 0, "1.1.9\n", "")
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(provision.subprocess, "run", return_value=old_proc):
+            with self.assertRaises(scion_harness.ProvisionError) as cm:
+                self._invoke_vertex_ai(tmp)
+        self.assertIn("found 1.1.9", str(cm.exception))
+
+        ok_proc = subprocess.CompletedProcess(["agy", "--version"], 0, "1.5.16\n", "")
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(provision.subprocess, "run", return_value=ok_proc):
+            env = self._invoke_vertex_ai(tmp)
+        self.assertEqual(env.get("AGY_ADC_AUTH"), "true")
 
 
 if __name__ == "__main__":

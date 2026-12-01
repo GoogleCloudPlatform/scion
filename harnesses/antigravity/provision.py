@@ -20,7 +20,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from typing import Any
+from typing import Any, NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -49,16 +49,93 @@ AGY_MCP_MAPPING: dict[str, Any] = {
     },
 }
 
-def _get_agy_version() -> tuple[int, ...] | None:
-    """Parse AGY CLI version into a comparable tuple, e.g. (1, 1, 10)."""
+AGY_MIN_VERTEX_VERSION = (1, 1, 10)
+# Cold page-in of `agy --version` on contended nodes or after a VM stop/start
+# can exceed 5s; 15s leaves half of the 30s provisioner budget (config.yaml)
+# for the rest of provisioning.
+AGY_VERSION_PROBE_TIMEOUT = 15
+# Fail-closed when the version probe times out. Flip to False to warn and
+# continue (fail-open) on timeout.
+AGY_VERSION_FAIL_CLOSED_ON_TIMEOUT = True
+_PROBE_OUTPUT_LIMIT = 120
+
+
+class _AgyVersionProbe(NamedTuple):
+    version: tuple[int, ...] | None
+    status: str  # "ok", "timeout", "not_installed", "unparseable"
+    detail: str
+
+
+def _truncate_single_line(text: str, limit: int = _PROBE_OUTPUT_LIMIT) -> str:
+    collapsed = " ".join(text.split())
+    if len(collapsed) > limit:
+        return collapsed[:limit] + "..."
+    return collapsed
+
+
+def _probe_agy_version(
+    timeout: float = AGY_VERSION_PROBE_TIMEOUT,
+) -> _AgyVersionProbe:
+    """Probe the installed AGY CLI version and classify any failure.
+
+    Logs failure reasons to stderr without emitting environment or secrets.
+    """
     try:
-        out = subprocess.check_output(
-            ["agy", "--version"], text=True, timeout=5
-        ).strip()
-        parts = out.split(".")
-        return tuple(int(p) for p in parts)
-    except (subprocess.SubprocessError, ValueError, OSError):
-        return None
+        proc = subprocess.run(
+            ["agy", "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        detail = f"agy version probe timed out after {timeout:g}s"
+        print(
+            f"antigravity provision: warning: {detail} ({type(exc).__name__})",
+            file=sys.stderr,
+        )
+        return _AgyVersionProbe(None, "timeout", detail)
+    except FileNotFoundError as exc:
+        detail = "agy binary not found (not installed)"
+        print(
+            f"antigravity provision: warning: {detail} ({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
+        return _AgyVersionProbe(None, "not_installed", detail)
+    except (OSError, subprocess.SubprocessError) as exc:
+        detail = f"agy could not be executed ({type(exc).__name__}: {exc})"
+        print(
+            f"antigravity provision: warning: {detail}",
+            file=sys.stderr,
+        )
+        return _AgyVersionProbe(None, "not_installed", detail)
+
+    if proc.returncode != 0:
+        err_excerpt = _truncate_single_line(proc.stderr or "")
+        suffix = f": {err_excerpt}" if err_excerpt else ""
+        detail = f"agy --version failed with exit code {proc.returncode}{suffix}"
+        print(
+            f"antigravity provision: warning: {detail}",
+            file=sys.stderr,
+        )
+        return _AgyVersionProbe(None, "not_installed", detail)
+
+    out = (proc.stdout or "").strip()
+    version = scion_harness.parse_semver(out)
+    if version is None:
+        excerpt = _truncate_single_line(out)
+        if excerpt:
+            detail = f"agy --version returned unparseable version output: {excerpt!r}"
+        else:
+            detail = "agy --version returned empty version output"
+        print(
+            f"antigravity provision: warning: {detail}",
+            file=sys.stderr,
+        )
+        return _AgyVersionProbe(None, "unparseable", detail)
+
+    return _AgyVersionProbe(version, "ok", "")
 
 
 def _resolve_model(ctx: scion_harness.ProvisionContext) -> str:
@@ -212,11 +289,21 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
 
     if method == "vertex-ai":
         # vertex-ai is now the ADC path: validate version and wire ADC environment.
-        ver = _get_agy_version()
-        if ver is None or ver < (1, 1, 10):
-            ver_str = ".".join(str(v) for v in ver) if ver else "unknown"
+        probe = _probe_agy_version()
+        min_ver_str = scion_harness.format_semver(AGY_MIN_VERTEX_VERSION)
+        if probe.version is not None:
+            if probe.version < AGY_MIN_VERTEX_VERSION:
+                ver_str = ".".join(str(v) for v in probe.version)
+                raise scion_harness.ProvisionError(
+                    f"vertex-ai auth requires AGY CLI >= {min_ver_str}, found {ver_str}"
+                )
+        elif probe.status == "timeout" and not AGY_VERSION_FAIL_CLOSED_ON_TIMEOUT:
+            ctx.warn(
+                f"{probe.detail}; continuing with vertex-ai auth (fail-open on timeout)"
+            )
+        else:
             raise scion_harness.ProvisionError(
-                f"vertex-ai auth requires AGY CLI >= 1.1.10, found {ver_str}"
+                f"vertex-ai auth requires AGY CLI >= {min_ver_str}: {probe.detail}"
             )
         is_adc = True
         env_overlay["AGY_ADC_AUTH"] = "true"
@@ -238,7 +325,12 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
         if location:
             env_overlay["GOOGLE_CLOUD_LOCATION"] = location
 
-        ctx.info(f"vertex-ai ADC auth: AGY version {'.'.join(str(v) for v in ver)}")
+        ver_display = (
+            ".".join(str(v) for v in probe.version)
+            if probe.version is not None
+            else "unknown (probe timed out)"
+        )
+        ctx.info(f"vertex-ai ADC auth: AGY version {ver_display}")
 
     elif method == "api-key":
         api_key_name = resolved.env_key or "GEMINI_API_KEY"
