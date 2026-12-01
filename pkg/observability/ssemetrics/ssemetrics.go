@@ -55,6 +55,12 @@ const (
 	// MetricEventsPublished counts events handed to an event publisher, by
 	// AttrSubjectClass and AttrTrigger.
 	MetricEventsPublished = "scion.hub.events.published"
+	// MetricEventsDropped counts events dropped because a subscriber buffer
+	// was full, by AttrSubjectClass.
+	MetricEventsDropped = "scion.hub.events.dropped"
+	// MetricSubscribersEvicted counts event bus subscribers evicted because
+	// their buffer stayed full, by AttrReason.
+	MetricSubscribersEvicted = "scion.hub.events.subscribers_evicted"
 )
 
 // Attribute keys.
@@ -83,6 +89,16 @@ const (
 	TriggerChange = "change"
 )
 
+// AttrReason values for MetricSubscribersEvicted.
+const (
+	// EvictReasonConsecutiveDrops marks a subscriber evicted after reaching
+	// the consecutive-drop threshold while its buffer stayed full.
+	EvictReasonConsecutiveDrops = "consecutive_drops"
+	// EvictReasonFullDuration marks a subscriber evicted after its buffer
+	// stayed full past the maximum full duration.
+	EvictReasonFullDuration = "full_duration"
+)
+
 // durationBuckets are the MetricStreamDuration bucket boundaries in
 // seconds, chosen around the stream max ages in use and planned (10 min,
 // 15 min, about 1 h).
@@ -108,6 +124,11 @@ type Recorder interface {
 	IncCapReached(ctx context.Context, kind string)
 	// IncPublished counts one published event.
 	IncPublished(ctx context.Context, subjectClass, trigger string)
+	// IncDropped counts one event dropped for a subscriber with a full buffer.
+	IncDropped(ctx context.Context, subjectClass string)
+	// IncSubscribersEvicted counts one stalled subscriber evicted from the
+	// event bus.
+	IncSubscribersEvicted(ctx context.Context, reason string)
 
 	Enabled() bool
 }
@@ -115,15 +136,17 @@ type Recorder interface {
 type recorder struct {
 	enabled bool
 
-	streams       metric.Int64Gauge
-	users         metric.Int64Gauge
-	connects      metric.Int64Counter
-	closes        metric.Int64Counter
-	duration      metric.Float64Histogram
-	eventsWritten metric.Int64Counter
-	bytesWritten  metric.Int64Counter
-	capReached    metric.Int64Counter
-	published     metric.Int64Counter
+	streams            metric.Int64Gauge
+	users              metric.Int64Gauge
+	connects           metric.Int64Counter
+	closes             metric.Int64Counter
+	duration           metric.Float64Histogram
+	eventsWritten      metric.Int64Counter
+	bytesWritten       metric.Int64Counter
+	capReached         metric.Int64Counter
+	published          metric.Int64Counter
+	dropped            metric.Int64Counter
+	subscribersEvicted metric.Int64Counter
 }
 
 var _ Recorder = (*recorder)(nil)
@@ -195,6 +218,18 @@ func New(mp metric.MeterProvider) (Recorder, error) {
 	); err != nil {
 		return nil, fmt.Errorf("registering %s: %w", MetricEventsPublished, err)
 	}
+	if r.dropped, err = m.Int64Counter(MetricEventsDropped,
+		metric.WithUnit("{event}"),
+		metric.WithDescription("Events dropped because a subscriber buffer was full, by subject class"),
+	); err != nil {
+		return nil, fmt.Errorf("registering %s: %w", MetricEventsDropped, err)
+	}
+	if r.subscribersEvicted, err = m.Int64Counter(MetricSubscribersEvicted,
+		metric.WithUnit("{subscriber}"),
+		metric.WithDescription("Event bus subscribers evicted because their buffer stayed full, by reason"),
+	); err != nil {
+		return nil, fmt.Errorf("registering %s: %w", MetricSubscribersEvicted, err)
+	}
 	return r, nil
 }
 
@@ -244,5 +279,17 @@ func (r *recorder) IncPublished(ctx context.Context, subjectClass, trigger strin
 	r.published.Add(ctx, 1, metric.WithAttributes(
 		attribute.String(AttrSubjectClass, subjectClass),
 		attribute.String(AttrTrigger, trigger),
+	))
+}
+
+func (r *recorder) IncDropped(ctx context.Context, subjectClass string) {
+	r.dropped.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrSubjectClass, subjectClass),
+	))
+}
+
+func (r *recorder) IncSubscribersEvicted(ctx context.Context, reason string) {
+	r.subscribersEvicted.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrReason, reason),
 	))
 }

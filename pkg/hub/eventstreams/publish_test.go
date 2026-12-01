@@ -71,6 +71,8 @@ func TestSubjectClass(t *testing.T) {
 func TestPublishCounter(t *testing.T) {
 	var zero PublishCounter
 	zero.Count("agent.a.status", ssemetrics.TriggerChange) // no recorder: no panic
+	zero.CountDropped("agent.a.status")
+	zero.CountSubscriberEvicted(ssemetrics.EvictReasonConsecutiveDrops)
 
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
@@ -84,6 +86,10 @@ func TestPublishCounter(t *testing.T) {
 	c.Count("agent.a1.status", ssemetrics.TriggerHeartbeat)
 	c.Count("agent.a2.status", ssemetrics.TriggerHeartbeat)
 	c.Count("project.p1.agent.status", ssemetrics.TriggerChange)
+	c.CountDropped("project.p1.agent.status")
+	c.CountDropped("project.p2.agent.status")
+	c.CountSubscriberEvicted(ssemetrics.EvictReasonConsecutiveDrops)
+	c.CountSubscriberEvicted(ssemetrics.EvictReasonFullDuration)
 
 	got := int64Points(t, reader, ssemetrics.MetricEventsPublished)
 	want := map[string]int64{
@@ -99,9 +105,26 @@ func TestPublishCounter(t *testing.T) {
 		}
 	}
 
+	gotDropped := int64Points(t, reader, ssemetrics.MetricEventsDropped)
+	if gotDropped["subject_class=project.agent.status"] != 2 || len(gotDropped) != 1 {
+		t.Errorf("dropped = %v, want {subject_class=project.agent.status: 2}", gotDropped)
+	}
+	gotEvicted := int64Points(t, reader, ssemetrics.MetricSubscribersEvicted)
+	if gotEvicted["reason=consecutive_drops"] != 1 || gotEvicted["reason=full_duration"] != 1 || len(gotEvicted) != 2 {
+		t.Errorf("evicted = %v, want consecutive_drops=1 and full_duration=1", gotEvicted)
+	}
+
 	c.SetMetrics(nil)
 	c.Count("agent.a1.status", ssemetrics.TriggerHeartbeat)
+	c.CountDropped("project.p1.agent.status")
+	c.CountSubscriberEvicted(ssemetrics.EvictReasonConsecutiveDrops)
 	if got := int64Points(t, reader, ssemetrics.MetricEventsPublished); got["subject_class=agent.status,trigger=heartbeat"] != 2 {
 		t.Errorf("a disabled counter still counted: %v", got)
+	}
+	if got := int64Points(t, reader, ssemetrics.MetricEventsDropped); got["subject_class=project.agent.status"] != 2 {
+		t.Errorf("a disabled counter still counted drops: %v", got)
+	}
+	if got := int64Points(t, reader, ssemetrics.MetricSubscribersEvicted); got["reason=consecutive_drops"] != 1 {
+		t.Errorf("a disabled counter still counted evictions: %v", got)
 	}
 }

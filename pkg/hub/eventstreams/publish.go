@@ -116,3 +116,17 @@ func (c *PublishCounter) Count(subject, trigger string) {
 		b.rec.IncPublished(context.Background(), SubjectClass(subject), trigger)
 	}
 }
+
+// CountDropped counts one event dropped because a subscriber buffer was full.
+func (c *PublishCounter) CountDropped(subject string) {
+	if b := c.rec.Load(); b != nil {
+		b.rec.IncDropped(context.Background(), SubjectClass(subject))
+	}
+}
+
+// CountSubscriberEvicted counts one stalled subscriber evicted from the event bus.
+func (c *PublishCounter) CountSubscriberEvicted(reason string) {
+	if b := c.rec.Load(); b != nil {
+		b.rec.IncSubscribersEvicted(context.Background(), reason)
+	}
+}
