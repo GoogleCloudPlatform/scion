@@ -890,8 +890,10 @@ func TestDeliverSCMGitToken_DeliveryPolicyAndInjectionModes(t *testing.T) {
 			projectSecrets: map[string]string{"GL_GRP__API": "fake-gl-restart"},
 		})
 		require.NoError(t, f.d.DispatchAgentRestart(ctx, f.agent))
-		assert.Equal(t, "fake-gl-restart", f.client.lastResolvedEnv["GITHUB_TOKEN"])
-		assert.Equal(t, "gitlab.com/grp/api", f.client.lastStartExtras.Workspace.GitClone.TokenRemote)
+		assert.Equal(t, "fake-gl-restart", f.client.lastRestartResolvedEnv["GITHUB_TOKEN"])
+		require.NotNil(t, f.client.lastRestartExtras.Workspace)
+		require.NotNil(t, f.client.lastRestartExtras.Workspace.GitClone)
+		assert.Equal(t, "gitlab.com/grp/api", f.client.lastRestartExtras.Workspace.GitClone.TokenRemote)
 	})
 }
 
