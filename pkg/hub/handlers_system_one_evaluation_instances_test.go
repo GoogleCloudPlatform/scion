@@ -383,7 +383,7 @@ func TestProjectSystemOneEvaluationInstances_CapabilityProjectionGolden(t *testi
 
 	// Pretty-print actual response and compare byte-for-byte with golden.
 	var pretty bytes.Buffer
-	require.NoError(t, json.Indent(&pretty, rec.Body.Bytes(), "", "  "))
+	require.NoError(t, json.Indent(&pretty, bytes.TrimSpace(rec.Body.Bytes()), "", "  "))
 	pretty.WriteByte('\n')
 
 	goldenPath := filepath.Join("testdata", "system-one-evaluation-instances-golden.json")

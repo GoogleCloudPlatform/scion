@@ -243,7 +243,7 @@ func TestSystemOneInstancesCLI_AgentModeAndWindowsGate(t *testing.T) {
 func TestSystemOneEvaluationInstancesTypesMatchHub(t *testing.T) {
 	var collectJSONFields func(rt reflect.Type, prefix string, out map[string]string)
 	collectJSONFields = func(rt reflect.Type, prefix string, out map[string]string) {
-		for rt.Kind() == reflect.Ptr {
+		for rt.Kind() == reflect.Pointer {
 			rt = rt.Elem()
 		}
 		if rt.Kind() != reflect.Struct {
@@ -267,7 +267,7 @@ func TestSystemOneEvaluationInstancesTypesMatchHub(t *testing.T) {
 				full = prefix + "." + name
 			}
 			ft := f.Type
-			for ft.Kind() == reflect.Ptr {
+			for ft.Kind() == reflect.Pointer {
 				ft = ft.Elem()
 			}
 			if ft == reflect.TypeOf(json.RawMessage{}) {
@@ -280,7 +280,7 @@ func TestSystemOneEvaluationInstancesTypesMatchHub(t *testing.T) {
 				collectJSONFields(ft, full, out)
 			case reflect.Slice:
 				elem := ft.Elem()
-				for elem.Kind() == reflect.Ptr {
+				for elem.Kind() == reflect.Pointer {
 					elem = elem.Elem()
 				}
 				if elem.Kind() == reflect.Struct {
