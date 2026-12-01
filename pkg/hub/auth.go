@@ -170,15 +170,16 @@ type AuthConfig struct {
 	// not be determined and any other error to refuse the credential. Nil
 	// refuses every delegated credential.
 	DelegatedAgentAuth func(ctx context.Context, token string) (*delegatedRequestState, error)
-	// ResolveFederatedVisitor maps a verified federated identity to the
-	// VisitorIdentity of its linked active federated account
-	// (Server.resolveFederatedVisitor). It returns (nil, nil) to keep the
-	// verified identity, which it does for every identity that is not a
-	// linked active account and whenever the federation.project_visitors
-	// experiment is off. errFederatedVisitorRefused (a suspended account)
-	// and errFederatedVisitorIssuerNotAccepted (an issuer the hub no longer
-	// accepts visitors from) answer 403; any other error answers 503. Nil
-	// keeps every verified identity.
+	// ResolveFederatedVisitor maps a verified federated identity (person user
+	// or registered workload) to the VisitorIdentity of its linked active
+	// federated account (Server.resolveFederatedVisitor). It returns (nil, nil)
+	// to keep the verified identity, which it does for every identity that is
+	// not a linked active account and whenever the federation.project_visitors
+	// experiment is off. errFederatedVisitorRefused (a suspended account, or a
+	// workload account presented by a user-type token) and
+	// errFederatedVisitorIssuerNotAccepted (an issuer the hub no longer accepts
+	// visitors from) answer 403; any other error answers 503. Nil keeps every
+	// verified identity.
 	ResolveFederatedVisitor func(ctx context.Context, identity FederatedIdentity) (*VisitorIdentity, error)
 	// FederationHubUserTokensEnabled reports, on each request, whether
 	// user access credentials from hub issuers may be accepted at all

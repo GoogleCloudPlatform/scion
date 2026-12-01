@@ -75,6 +75,16 @@ func TestCreateFederatedUser_WritesSyntheticEmailAndFields(t *testing.T) {
 	got, err = cs.GetUser(ctx, active.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.UserStatusActive, got.Status)
+	assert.False(t, got.IsFederatedWorkload())
+
+	marker, err := store.FederatedWorkloadMarkerEmail(testFedIssuer, "112233445566778899001")
+	require.NoError(t, err)
+	wl := createFederatedUser(t, cs, testFedIssuer, marker, store.UserStatusActive)
+	got, err = cs.GetUser(ctx, wl.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.UserStatusActive, got.Status)
+	assert.True(t, got.IsFederatedWorkload())
+	assert.Equal(t, marker, *got.FederatedEmail)
 }
 
 func TestCreateFederatedUser_RefusesInvalidInput(t *testing.T) {
@@ -98,6 +108,17 @@ func TestCreateFederatedUser_RefusesInvalidInput(t *testing.T) {
 		"invite note":      func(u *store.User) { u.InviteNote = &note },
 		"delegation id":    func(u *store.User) { d := uuid.NewString(); u.IssuerDelegationID = &d },
 		"bad id":           func(u *store.User) { u.ID = "not-a-uuid" },
+		"synthetic email": func(u *store.User) {
+			s := "fed+" + uuid.NewString() + "@hub-a.example.com.invalid"
+			u.FederatedEmail = &s
+			u.Status = store.UserStatusActive
+		},
+		"pending workload marker": func(u *store.User) {
+			m, err := store.FederatedWorkloadMarkerEmail(testFedIssuer, "sub-1")
+			require.NoError(t, err)
+			u.FederatedEmail = &m
+			u.Status = store.UserStatusPending
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := newFederatedUser(testFedIssuer, "alice@corp.com", store.UserStatusPending)

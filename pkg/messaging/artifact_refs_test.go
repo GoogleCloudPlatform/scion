@@ -123,15 +123,16 @@ func TestRenderDeliveryText_ArtifactHints(t *testing.T) {
 // them, so only the hub sets them, after the strip (ptone/scion#4603).
 func TestStripReservedMetadata_StripsVisitorSenderKeys(t *testing.T) {
 	md := map[string]string{
-		"foo":                          "bar",
-		messages.MetadataSenderVisitor: "true",
-		messages.MetadataSenderEmail:   "alice@corp.example",
-		messages.MetadataSenderIssuer:  "issuer.example",
-		messages.MetadataSenderDisplay: "alice@corp.example (visitor via issuer.example)",
+		"foo":                           "bar",
+		messages.MetadataSenderVisitor:  "true",
+		messages.MetadataSenderEmail:    "alice@corp.example",
+		messages.MetadataSenderIssuer:   "issuer.example",
+		messages.MetadataSenderDisplay:  "alice@corp.example (visitor via issuer.example)",
+		messages.MetadataSenderWorkload: "service",
 	}
 	out := StripReservedMetadata(md)
 	for _, k := range []string{messages.MetadataSenderVisitor, messages.MetadataSenderEmail,
-		messages.MetadataSenderIssuer, messages.MetadataSenderDisplay} {
+		messages.MetadataSenderIssuer, messages.MetadataSenderDisplay, messages.MetadataSenderWorkload} {
 		if _, ok := out[k]; ok {
 			t.Errorf("%s survived the strip: %v", k, out)
 		}
