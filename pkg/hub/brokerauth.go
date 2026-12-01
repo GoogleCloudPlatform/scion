@@ -400,6 +400,8 @@ func capabilitiesFromStrings(names []string) *store.BrokerCapabilities {
 			caps.TemplateTiers = true
 		case "witargetsv1", "wi_targets_v1":
 			caps.WITargetsV1 = true
+		case "gitsshkey", "git_ssh_key":
+			caps.GitSSHKey = true
 		}
 	}
 	return caps

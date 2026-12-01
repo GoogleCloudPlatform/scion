@@ -3111,6 +3111,7 @@ authDone:
 		HookWithheldEnv:             agentEnv.HarnessConfigKeys(),
 		ResolvedSecrets:             opts.ResolvedSecrets,
 		GitHubTokenInstallationOnly: opts.GitHubTokenInstallationOnly,
+		GitSSH:                      opts.GitSSH,
 
 		FallbackEnv:            templateFallbackEnv,
 		SuppressedFallbackKeys: suppressedFallbackKeys,

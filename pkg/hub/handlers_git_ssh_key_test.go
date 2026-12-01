@@ -33,8 +33,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -354,6 +356,37 @@ func TestProjectGitSSHKey_AuthzNonAdminCannotMutate(t *testing.T) {
 	// Outsider cannot read or mutate.
 	rec = doRequestAsUser(t, srv, outsider, http.MethodGet, base+"/ssh-key", nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// Agent-JWT principal (even with full project agent role) can read public
+	// metadata on GET /git/ssh-key, must get 403 on all mutations and scan,
+	// and must get 404 on generic secrets/SCION_GIT_SSH_KEY.
+	ag := &store.Agent{
+		ID:        api.NewUUID(),
+		Slug:      "ssh-authz-agent",
+		Name:      "SSH Authz Agent",
+		ProjectID: proj.ID,
+		OwnerID:   owner.ID,
+		Phase:     "running",
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag))
+	agentToken, err := srv.GenerateAgentToken(ag.ID, proj.ID, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+
+	rec = doRequestWithAgentToken(t, srv, http.MethodGet, base+"/ssh-key", nil, agentToken)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "PRIVATE KEY")
+
+	rec = doRequestWithAgentToken(t, srv, http.MethodPut, base+"/ssh-key", PutProjectGitSSHKeyRequest{Generate: true, ExpectedVersion: 1}, agentToken)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	rec = doRequestWithAgentToken(t, srv, http.MethodDelete, base+"/ssh-key", nil, agentToken)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	rec = doRequestWithAgentToken(t, srv, http.MethodPut, base+"/ssh-known-hosts", PutProjectGitSSHKnownHostsRequest{KnownHosts: "", ExpectedVersion: 1}, agentToken)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	rec = doRequestWithAgentToken(t, srv, http.MethodPost, base+"/ssh-known-hosts/scan", ScanProjectGitSSHKnownHostsRequest{Host: "github.com", Port: 22}, agentToken)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	rec = doRequestWithAgentToken(t, srv, http.MethodGet, "/api/v1/secrets/"+store.ProjectGitSSHKeySecretName+"?scope=project&scopeId="+proj.ID, nil, agentToken)
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 }
 
 func TestProjectGitSSHKnownHosts_PinAndScan(t *testing.T) {
@@ -921,24 +954,37 @@ func TestProjectGitSSHKey_ReservedNameRejectedInGenericSecretWrites(t *testing.T
 	require.NoError(t, s.CreateProject(ctx, proj))
 
 	// Even before any project SSH key exists, generic secret writes to
-	// SCION_GIT_SSH_KEY must be rejected across all scopes.
-	for _, tc := range []struct {
-		name    string
-		scope   string
-		scopeID string
+	// SCION_GIT_SSH_KEY must be rejected across all scopes for types that
+	// bypass the SCION_* environment-variable prefix reservation (file at
+	// user/project/hub scope, and on_demand at project scope), using the
+	// canonical "scopeId" field.
+	cases := []struct {
+		name       string
+		scope      string
+		scopeID    string
+		secretType string
+		target     string
 	}{
-		{"user", store.ScopeUser, DevUserID},
-		{"project", store.ScopeProject, proj.ID},
-		{"hub", store.ScopeHub, ""},
-	} {
+		{"user/file", store.ScopeUser, DevUserID, store.SecretTypeFile, "/tmp/test-ssh-key"},
+		{"project/on_demand", store.ScopeProject, proj.ID, store.SecretTypeOnDemand, ""},
+		{"project/file", store.ScopeProject, proj.ID, store.SecretTypeFile, "/tmp/test-ssh-key"},
+		{"hub/file", store.ScopeHub, "", store.SecretTypeFile, "/tmp/test-ssh-key"},
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := doRequest(t, srv, http.MethodPut, "/api/v1/secrets/"+store.ProjectGitSSHKeySecretName, map[string]any{
-				"value":    "bm90LWFsbG93ZWQ=",
-				"scope":    tc.scope,
-				"scope_id": tc.scopeID,
-			})
+			body := map[string]any{
+				"value":   "bm90LWFsbG93ZWQ=",
+				"scope":   tc.scope,
+				"scopeId": tc.scopeID,
+				"type":    tc.secretType,
+			}
+			if tc.target != "" {
+				body["target"] = tc.target
+			}
+			rec := doRequest(t, srv, http.MethodPut, "/api/v1/secrets/"+store.ProjectGitSSHKeySecretName, body)
 			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-			assert.Contains(t, rec.Body.String(), store.ProjectGitSSHKeySecretName)
+			assert.Contains(t, rec.Body.String(), "reserved for project Git SSH keys", rec.Body.String())
 		})
 	}
 }
@@ -1025,4 +1071,305 @@ func TestProjectGitSSHKey_CreateRaceRollback(t *testing.T) {
 		_, err := srv.secretBackend.Get(ctx, store.ProjectGitSSHKeySecretName, store.ScopeProject, proj.ID)
 		assert.ErrorIs(t, err, store.ErrNotFound)
 	})
+}
+
+type priorVersionDisablerSpy struct {
+	secret.SecretBackend
+	mu                 sync.Mutex
+	calls              []string
+	keepVersions       []string
+	nextBackendVersion int
+	lastSetVersion     string
+	failErr            error
+}
+
+func (p *priorVersionDisablerSpy) Set(ctx context.Context, input *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	created, meta, err := p.SecretBackend.Set(ctx, input)
+	if err != nil {
+		return created, meta, err
+	}
+	p.mu.Lock()
+	p.nextBackendVersion++
+	ver := fmt.Sprintf("sm-ver-%d", p.nextBackendVersion)
+	p.lastSetVersion = ver
+	p.mu.Unlock()
+	if meta != nil {
+		cp := *meta
+		cp.BackendVersion = ver
+		meta = &cp
+	} else {
+		meta = &secret.SecretMeta{BackendVersion: ver}
+	}
+	return created, meta, nil
+}
+
+func (p *priorVersionDisablerSpy) DisablePriorVersions(_ context.Context, name, scope, scopeID, keepVersion string) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, fmt.Sprintf("%s/%s/%s@%s", scope, scopeID, name, keepVersion))
+	p.keepVersions = append(p.keepVersions, keepVersion)
+	if p.failErr != nil {
+		return 0, p.failErr
+	}
+	return 1, nil
+}
+
+func (p *priorVersionDisablerSpy) callCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.calls)
+}
+
+func (p *priorVersionDisablerSpy) lastKeepVersion() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.keepVersions) == 0 {
+		return ""
+	}
+	return p.keepVersions[len(p.keepVersions)-1]
+}
+
+func (p *priorVersionDisablerSpy) currentSetVersion() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lastSetVersion
+}
+
+func TestProjectGitSSHKey_RotationDisablesPriorVersionsOnlyOnCASWin(t *testing.T) {
+	srv, s := testServer(t)
+	setProjectSSHKeyExperiment(t, srv, s, true)
+	ctx := context.Background()
+
+	proj := &store.Project{ID: api.NewUUID(), Name: "SSH Prior Versions", Slug: "ssh-prior-versions"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	base := "/api/v1/projects/" + proj.ID + "/git"
+
+	spy := &priorVersionDisablerSpy{SecretBackend: srv.secretBackend}
+	srv.SetSecretBackend(spy)
+
+	// Create (v1) succeeds -> DisablePriorVersions called once with the exact BackendVersion from Set.
+	rec := doRequest(t, srv, http.MethodPut, base+"/ssh-key", PutProjectGitSSHKeyRequest{Generate: true, ExpectedVersion: 0})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, spy.callCount())
+	v1 := spy.currentSetVersion()
+	require.NotEmpty(t, v1)
+	assert.Equal(t, v1, spy.lastKeepVersion())
+
+	// Rotate (v2) succeeds -> DisablePriorVersions called again with the new BackendVersion from Set.
+	rec = doRequest(t, srv, http.MethodPut, base+"/ssh-key", PutProjectGitSSHKeyRequest{Generate: true, ExpectedVersion: 1})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 2, spy.callCount())
+	v2 := spy.currentSetVersion()
+	require.NotEmpty(t, v2)
+	assert.NotEqual(t, v1, v2)
+	assert.Equal(t, v2, spy.lastKeepVersion())
+
+	// Stale expected_version (409) -> DisablePriorVersions NOT called.
+	rec = doRequest(t, srv, http.MethodPut, base+"/ssh-key", PutProjectGitSSHKeyRequest{Generate: true, ExpectedVersion: 1})
+	require.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, 2, spy.callCount())
+
+	// PUT ssh-known-hosts -> DisablePriorVersions NOT called.
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	_, hostPub := testGenerateOpenSSHPEM(t, hostPriv)
+	khLine := "git.example.com " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostPub)))
+	rec = doRequest(t, srv, http.MethodPut, base+"/ssh-known-hosts", PutProjectGitSSHKnownHostsRequest{
+		KnownHosts:      khLine,
+		Source:          store.SSHKnownHostsSourcePinned,
+		ExpectedVersion: 2,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 2, spy.callCount())
+
+	// Best-effort: error from DisablePriorVersions does NOT fail the committed rotation.
+	spy.failErr = errors.New("sm transient error")
+	rec = doRequest(t, srv, http.MethodPut, base+"/ssh-key", PutProjectGitSSHKeyRequest{Generate: true, ExpectedVersion: 3})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 3, spy.callCount())
+	v3 := spy.currentSetVersion()
+	require.NotEmpty(t, v3)
+	assert.NotEqual(t, v2, v3)
+	assert.Equal(t, v3, spy.lastKeepVersion())
+}
+
+func TestProjectGitSSHKnownHostsScan_RateLimitAndConcurrencyCap(t *testing.T) {
+	srv, s := testServer(t)
+	setProjectSSHKeyExperiment(t, srv, s, true)
+	ctx := context.Background()
+
+	require.NotNil(t, srv.sshKeyScanRateLimiter, "expected sshKeyScanRateLimiter to be initialized")
+
+	// Start loopback sshd and wire test dialer.
+	host, port, _, _ := startLoopbackKeyScanSSHServer(t)
+	srv.sshKeyScanDialFn = func(ctx context.Context, h string, p int) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", net.JoinHostPort(h, strconv.Itoa(p)))
+	}
+
+	now := time.Now()
+	srv.sshKeyScanRateLimiter.projectBuckets.nowFunc = func() time.Time { return now }
+	srv.sshKeyScanRateLimiter.userBuckets.nowFunc = func() time.Time { return now }
+
+	proj1 := &store.Project{ID: api.NewUUID(), Name: "Scan RL 1", Slug: "scan-rl-1"}
+	require.NoError(t, s.CreateProject(ctx, proj1))
+	scanURL1 := "/api/v1/projects/" + proj1.ID + "/git/ssh-known-hosts/scan"
+	scanBody := ScanProjectGitSSHKnownHostsRequest{Host: host, Port: port}
+
+	// Per-project burst (3) succeeds; 4th request returns 429 with Retry-After.
+	for i := range sshKeyScanProjectBurst {
+		rec := doRequest(t, srv, http.MethodPost, scanURL1, scanBody)
+		require.Equal(t, http.StatusOK, rec.Code, "burst request %d: %s", i+1, rec.Body.String())
+	}
+	rec := doRequest(t, srv, http.MethodPost, scanURL1, scanBody)
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+	retryAfter, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+	require.NoError(t, err, "expected numeric Retry-After header, got %q", rec.Header().Get("Retry-After"))
+	assert.GreaterOrEqual(t, retryAfter, 1)
+
+	// Advancing clock refills per-project bucket and allows again.
+	now = now.Add(time.Duration(retryAfter+1) * time.Second)
+	rec = doRequest(t, srv, http.MethodPost, scanURL1, scanBody)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// Per-user burst across distinct projects: advance clock so buckets are full,
+	// then let a single user scan sshKeyScanUserBurst distinct projects -> OK,
+	// and the next distinct project -> 429 with Retry-After.
+	now = now.Add(1 * time.Minute)
+	user := &store.User{ID: api.NewUUID(), Email: "scan-user@example.com", DisplayName: "Scan User", Role: store.UserRoleMember, Status: "active"}
+	require.NoError(t, s.CreateUser(ctx, user))
+	for i := range sshKeyScanUserBurst + 1 {
+		p := &store.Project{
+			ID:      api.NewUUID(),
+			Name:    fmt.Sprintf("Scan User Proj %d", i),
+			Slug:    fmt.Sprintf("scan-user-proj-%d", i),
+			OwnerID: user.ID,
+		}
+		require.NoError(t, s.CreateProject(ctx, p))
+		seedSSHKeyTestProjectRole(t, s, user.ID, p.ID, "project-owner")
+		r := doRequestAsUser(t, srv, user, http.MethodPost, "/api/v1/projects/"+p.ID+"/git/ssh-known-hosts/scan", scanBody)
+		if i < sshKeyScanUserBurst {
+			require.Equal(t, http.StatusOK, r.Code, "user burst request %d: %s", i+1, r.Body.String())
+		} else {
+			require.Equal(t, http.StatusTooManyRequests, r.Code, "expected 429 after user burst: %s", r.Body.String())
+			ra, convErr := strconv.Atoi(r.Header().Get("Retry-After"))
+			require.NoError(t, convErr)
+			assert.GreaterOrEqual(t, ra, 1)
+		}
+	}
+
+	// Global concurrency cap: block sshKeyScanMaxConcurrent in-flight scans and
+	// verify the next scan immediately gets 429 with Retry-After, then succeeds
+	// once the in-flight scans finish.
+	now = now.Add(1 * time.Minute)
+	inFlight := make(chan struct{}, sshKeyScanMaxConcurrent)
+	releaseDial := make(chan struct{})
+	var dialBlocked atomic.Bool
+	dialBlocked.Store(true)
+	srv.sshKeyScanDialFn = func(ctx context.Context, h string, p int) (net.Conn, error) {
+		if dialBlocked.Load() {
+			inFlight <- struct{}{}
+			<-releaseDial
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", net.JoinHostPort(h, strconv.Itoa(p)))
+	}
+
+	var wg sync.WaitGroup
+	for i := range sshKeyScanMaxConcurrent {
+		p := &store.Project{
+			ID:   api.NewUUID(),
+			Name: fmt.Sprintf("Scan Conc Proj %d", i),
+			Slug: fmt.Sprintf("scan-conc-proj-%d", i),
+		}
+		require.NoError(t, s.CreateProject(ctx, p))
+		u := &store.User{
+			ID:          api.NewUUID(),
+			Email:       fmt.Sprintf("scan-conc-%d@example.com", i),
+			DisplayName: fmt.Sprintf("Conc User %d", i),
+			Role:        store.UserRoleMember,
+			Status:      "active",
+		}
+		require.NoError(t, s.CreateUser(ctx, u))
+		seedSSHKeyTestProjectRole(t, s, u.ID, p.ID, "project-owner")
+
+		wg.Add(1)
+		go func(projID string, usr *store.User) {
+			defer wg.Done()
+			r := doRequestAsUser(t, srv, usr, http.MethodPost, "/api/v1/projects/"+projID+"/git/ssh-known-hosts/scan", scanBody)
+			assert.Equal(t, http.StatusOK, r.Code)
+		}(p.ID, u)
+	}
+
+	// Wait for all sshKeyScanMaxConcurrent slots to enter dial.
+	for range sshKeyScanMaxConcurrent {
+		select {
+		case <-inFlight:
+		case <-time.After(5 * time.Second):
+			close(releaseDial)
+			t.Fatal("timed out waiting for concurrent scans to enter dial")
+		}
+	}
+
+	// One more concurrent scan from a fresh project+user must get 429 immediately.
+	extraProj := &store.Project{ID: api.NewUUID(), Name: "Scan Extra", Slug: "scan-extra"}
+	require.NoError(t, s.CreateProject(ctx, extraProj))
+	extraUser := &store.User{ID: api.NewUUID(), Email: "scan-extra@example.com", DisplayName: "Extra", Role: store.UserRoleMember, Status: "active"}
+	require.NoError(t, s.CreateUser(ctx, extraUser))
+	seedSSHKeyTestProjectRole(t, s, extraUser.ID, extraProj.ID, "project-owner")
+
+	rec = doRequestAsUser(t, srv, extraUser, http.MethodPost, "/api/v1/projects/"+extraProj.ID+"/git/ssh-known-hosts/scan", scanBody)
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+	ra, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+	require.NoError(t, err)
+	assert.Equal(t, sshKeyScanConcurrencyRetryAfter, ra)
+
+	// Unblock in-flight scans and verify slots are released.
+	dialBlocked.Store(false)
+	close(releaseDial)
+	wg.Wait()
+
+	rec = doRequestAsUser(t, srv, extraUser, http.MethodPost, "/api/v1/projects/"+extraProj.ID+"/git/ssh-known-hosts/scan", scanBody)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+func TestSSHKeyScanRateLimiter_PerUserInFlightCapAndUserBucketOrdering(t *testing.T) {
+	lim := newSSHKeyScanRateLimiter()
+
+	// 1. Per-user in-flight cap (sshKeyScanMaxUserConcurrent = 2):
+	//    User A can hold 2 concurrent slots; a 3rd for User A is denied even
+	//    though global cap (4) still has room, while User B can still acquire.
+	relA1, ok, _ := lim.Acquire("proj-1", "user-A")
+	require.True(t, ok)
+	relA2, ok, _ := lim.Acquire("proj-2", "user-A")
+	require.True(t, ok)
+
+	_, ok, ra := lim.Acquire("proj-3", "user-A")
+	require.False(t, ok, "third concurrent scan by same user must be denied")
+	assert.Equal(t, sshKeyScanConcurrencyRetryAfter, ra)
+
+	relB1, ok, _ := lim.Acquire("proj-3", "user-B")
+	require.True(t, ok, "another user must still be able to scan while user-A is capped")
+	relB1()
+	relA1()
+	relA2()
+
+	// 2. User bucket denial must NOT consume the project token bucket.
+	lim2 := newSSHKeyScanRateLimiter()
+	// Exhaust user-X's burst (5) across distinct projects.
+	for i := range sshKeyScanUserBurst {
+		rel, ok, _ := lim2.Acquire(fmt.Sprintf("proj-exhaust-%d", i), "user-X")
+		require.True(t, ok)
+		rel()
+	}
+	// user-X now denied on proj-shared; must not consume proj-shared's burst.
+	_, ok, _ = lim2.Acquire("proj-shared", "user-X")
+	require.False(t, ok)
+
+	// Another user-Y must still get the full sshKeyScanProjectBurst (3) on proj-shared.
+	for i := range sshKeyScanProjectBurst {
+		rel, ok, _ := lim2.Acquire("proj-shared", "user-Y")
+		require.True(t, ok, "proj-shared token %d should not have been consumed by denied user-X", i+1)
+		rel()
+	}
 }

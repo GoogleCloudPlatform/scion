@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -333,10 +334,15 @@ func (b *GCPBackend) Set(ctx context.Context, input *SetSecretInput) (bool, *Sec
 		target = input.Name
 	}
 
-	if err := b.ensureSecretAndAddVersion(ctx, smName, []byte(input.Value), buildLabels(input, target, b.resolveHubName())); err != nil {
+	verName, err := b.ensureSecretAndAddVersion(ctx, smName, []byte(input.Value), buildLabels(input, target, b.resolveHubName()))
+	if err != nil {
 		return false, nil, err
 	}
-	return b.storeRefMetadata(ctx, input, fullName)
+	created, meta, err := b.storeRefMetadata(ctx, input, fullName)
+	if meta != nil {
+		meta.BackendVersion = verName
+	}
+	return created, meta, err
 }
 
 // ErrSecretVerify reports that a value written to Secret Manager could not
@@ -362,7 +368,8 @@ func (b *GCPBackend) SetVerified(ctx context.Context, input *SetSecretInput) (bo
 		target = input.Name
 	}
 
-	if err := b.ensureSecretAndAddVersion(ctx, smName, []byte(input.Value), buildLabels(input, target, b.resolveHubName())); err != nil {
+	verName, err := b.ensureSecretAndAddVersion(ctx, smName, []byte(input.Value), buildLabels(input, target, b.resolveHubName()))
+	if err != nil {
 		return false, nil, err
 	}
 	got, err := b.accessLatestVersion(ctx, smName)
@@ -373,7 +380,11 @@ func (b *GCPBackend) SetVerified(ctx context.Context, input *SetSecretInput) (bo
 	if subtle.ConstantTimeCompare([]byte(got), []byte(input.Value)) != 1 {
 		return false, nil, fmt.Errorf("secret %q (scope %s): %w", input.Name, input.Scope, ErrSecretVerify)
 	}
-	return b.storeRefMetadata(ctx, input, fullName)
+	created, meta, err := b.storeRefMetadata(ctx, input, fullName)
+	if meta != nil {
+		meta.BackendVersion = verName
+	}
+	return created, meta, err
 }
 
 // storeRefMetadata writes the Hub metadata row for a value just stored in
@@ -406,7 +417,7 @@ func (b *GCPBackend) storeRefMetadata(ctx context.Context, input *SetSecretInput
 // given labels), then adds a new version carrying value. Shared by Set() and
 // the hub-prefixed name migration helpers below so container creation,
 // replication policy, and permission-error wrapping stay consistent.
-func (b *GCPBackend) ensureSecretAndAddVersion(ctx context.Context, smName string, value []byte, labels map[string]string) error {
+func (b *GCPBackend) ensureSecretAndAddVersion(ctx context.Context, smName string, value []byte, labels map[string]string) (string, error) {
 	fullName := fmt.Sprintf("projects/%s/secrets/%s", b.projectID, smName)
 
 	// Ensure the GCP SM secret exists (create if needed)
@@ -426,9 +437,9 @@ func (b *GCPBackend) ensureSecretAndAddVersion(ctx context.Context, smName strin
 			})
 			if err != nil && status.Code(err) != codes.AlreadyExists {
 				if permErr := b.wrapGCPError(err, "create secret"); permErr != nil {
-					return permErr
+					return "", permErr
 				}
-				return fmt.Errorf("failed to create GCP SM secret: %w", err)
+				return "", fmt.Errorf("failed to create GCP SM secret: %w", err)
 			}
 			// AlreadyExists: a concurrent replica of this same hub created the
 			// container first (both saw NotFound on GetSecret above and raced
@@ -438,14 +449,14 @@ func (b *GCPBackend) ensureSecretAndAddVersion(ctx context.Context, smName strin
 			// finding 11, ptone/scion#2152).
 		} else {
 			if permErr := b.wrapGCPError(err, "check secret"); permErr != nil {
-				return permErr
+				return "", permErr
 			}
-			return fmt.Errorf("failed to check GCP SM secret: %w", err)
+			return "", fmt.Errorf("failed to check GCP SM secret: %w", err)
 		}
 	}
 
 	// Add a new version with the secret value
-	_, err = b.smClient.AddSecretVersion(ctx, &smpb.AddSecretVersionRequest{
+	sv, err := b.smClient.AddSecretVersion(ctx, &smpb.AddSecretVersionRequest{
 		Parent: fullName,
 		Payload: &smpb.SecretPayload{
 			Data: value,
@@ -453,11 +464,114 @@ func (b *GCPBackend) ensureSecretAndAddVersion(ctx context.Context, smName strin
 	})
 	if err != nil {
 		if permErr := b.wrapGCPError(err, "add secret version"); permErr != nil {
-			return permErr
+			return "", permErr
 		}
-		return fmt.Errorf("failed to add GCP SM secret version: %w", err)
+		return "", fmt.Errorf("failed to add GCP SM secret version: %w", err)
 	}
-	return nil
+	if sv != nil {
+		return sv.GetName(), nil
+	}
+	return "", nil
+}
+
+var _ PriorVersionDisabler = (*GCPBackend)(nil)
+
+// DisablePriorVersions disables ENABLED Secret Manager versions of the named
+// secret strictly older than keepVersion (the version created by the caller's
+// Set). When keepVersion is empty, it is a no-op returning (0, nil) rather than
+// guessing the highest enabled version, so a concurrent rotation can never
+// disable the version committed by this request.
+func (b *GCPBackend) DisablePriorVersions(ctx context.Context, name, scope, scopeID, keepVersion string) (int, error) {
+	vm, ok := b.smClient.(smVersionManager)
+	if !ok {
+		return 0, nil
+	}
+	if keepVersion == "" {
+		return 0, nil
+	}
+
+	cutoffNum, ok := parseGCPSMVersionNumber(keepVersion)
+	if !ok {
+		return 0, fmt.Errorf("invalid keep version %q", keepVersion)
+	}
+
+	fullName := b.smSecretPath(b.gcpSecretName(name, scope, scopeID))
+	if rec, err := b.store.GetSecret(ctx, name, scope, scopeID); err == nil && rec != nil {
+		if refPath, ok := extractGCPSMPath(rec.SecretRef); ok {
+			fullName = refPath
+		}
+	}
+
+	versions, err := vm.ListSecretVersions(ctx, &smpb.ListSecretVersionsRequest{
+		Parent: fullName,
+		Filter: "state:ENABLED",
+	})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return 0, nil
+		}
+		if permErr := b.wrapGCPError(err, "list secret versions"); permErr != nil {
+			return 0, permErr
+		}
+		return 0, fmt.Errorf("failed to list GCP SM secret versions: %w", err)
+	}
+
+	type enabledVer struct {
+		name string
+		num  int64
+	}
+	var enabled []enabledVer
+	for _, v := range versions {
+		if v == nil || v.GetState() != smpb.SecretVersion_ENABLED {
+			continue
+		}
+		num, ok := parseGCPSMVersionNumber(v.GetName())
+		if !ok {
+			continue
+		}
+		enabled = append(enabled, enabledVer{name: v.GetName(), num: num})
+	}
+	if len(enabled) <= 1 {
+		return 0, nil
+	}
+
+	var disabled int
+	var errs []error
+	for _, v := range enabled {
+		if v.num >= cutoffNum {
+			continue
+		}
+		if _, err := vm.DisableSecretVersion(ctx, &smpb.DisableSecretVersionRequest{
+			Name: v.name,
+		}); err != nil {
+			if status.Code(err) == codes.NotFound || status.Code(err) == codes.FailedPrecondition {
+				continue
+			}
+			if permErr := b.wrapGCPError(err, "disable secret version"); permErr != nil {
+				errs = append(errs, permErr)
+			} else {
+				errs = append(errs, fmt.Errorf("disable secret version %d: %w", v.num, err))
+			}
+			continue
+		}
+		disabled++
+	}
+	return disabled, errors.Join(errs...)
+}
+
+// parseGCPSMVersionNumber extracts the numeric version suffix from a GCP SM
+// secret version resource name ("projects/.../secrets/.../versions/<N>").
+func parseGCPSMVersionNumber(versionName string) (int64, bool) {
+	const marker = "/versions/"
+	idx := strings.LastIndex(versionName, marker)
+	if idx < 0 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(versionName[idx+len(marker):], 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 func (b *GCPBackend) UpdateMeta(ctx context.Context, input *UpdateMetaInput) (*SecretMeta, error) {
@@ -1137,7 +1251,7 @@ func (b *GCPBackend) MigrateNameForward(ctx context.Context, name, scope, scopeI
 	}
 
 	prefixedName := b.gcpSecretName(name, scope, scopeID)
-	if err := b.ensureSecretAndAddVersion(ctx, prefixedName, []byte(legacyValue), labels); err != nil {
+	if _, err := b.ensureSecretAndAddVersion(ctx, prefixedName, []byte(legacyValue), labels); err != nil {
 		return false, fmt.Errorf("failed to copy %s to prefixed GCP SM name: %w", name, err)
 	}
 	return true, nil
@@ -1581,7 +1695,7 @@ func (b *GCPBackend) planOrRepairRefAttempt(ctx context.Context, name, scope, sc
 		if err != nil {
 			return "", false, fmt.Errorf("failed to sync %s to prefixed GCP SM name: %w", name, err)
 		}
-		if err := b.ensureSecretAndAddVersion(ctx, prefixedName, []byte(authoritativeValue), labels); err != nil {
+		if _, err := b.ensureSecretAndAddVersion(ctx, prefixedName, []byte(authoritativeValue), labels); err != nil {
 			return "", false, fmt.Errorf("failed to sync %s to prefixed GCP SM name: %w", name, err)
 		}
 	}

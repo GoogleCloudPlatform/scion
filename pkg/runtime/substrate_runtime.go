@@ -408,6 +408,12 @@ var errEmptyPerAgentSubstrate = errors.New("substrate: \"Empty directory per age
 	"which does not mount the agent's workspace directory; use a Docker, Podman, Apple or Kubernetes broker for this project")
 
 func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, error) {
+	// Project SSH git keys cannot be delivered strictly in-memory on substrate
+	// (bootstrap files are written to persistent actor storage). Fail fast with
+	// a typed failure before any control-plane call or file write.
+	if hasGitSSH(cfg.GitSSH) {
+		return "", newGitSSHUnsupportedByRuntimeFailure("substrate")
+	}
 	// Checked before anything touches the control plane: substrate never
 	// mounts RunConfig.Workspace, so it cannot give the agent its private
 	// directory. SupportsEmptyPerAgentWorkspace=false keeps the hub from

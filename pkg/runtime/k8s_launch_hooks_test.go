@@ -519,14 +519,14 @@ func TestK8sRun_PreCleanCheckpointBeforeNameBasedDeletes(t *testing.T) {
 		deletes int
 	}{
 		{"checkpoint fails", 1, 0},
-		{"checkpoint passes", 0, 3},
+		{"checkpoint passes", 0, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt, clientset, _ := newTestK8sRuntime()
 			ctx := context.Background()
 			// Objects that hold the names (a newer launch's, if the
 			// checkpoint fails).
-			for _, n := range []string{"scion-agent-pc-agent", "scion-auth-pc-agent"} {
+			for _, n := range []string{"scion-agent-pc-agent", "scion-auth-pc-agent", "scion-git-ssh-pc-agent"} {
 				if _, err := clientset.CoreV1().Secrets("default").Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: n, Namespace: "default"}}, metav1.CreateOptions{}); err != nil {
 					t.Fatal(err)
 				}
@@ -551,7 +551,7 @@ func TestK8sRun_PreCleanCheckpointBeforeNameBasedDeletes(t *testing.T) {
 				t.Fatalf("deletes = %d, want %d: %q", got, tc.deletes, events)
 			}
 			if tc.failAt == 0 {
-				for i, want := range []string{"delete:secrets/scion-agent-pc-agent", "delete:secrets/scion-auth-pc-agent", "delete:pods/pc-agent"} {
+				for i, want := range []string{"delete:secrets/scion-agent-pc-agent", "delete:secrets/scion-auth-pc-agent", "delete:secrets/scion-git-ssh-pc-agent", "delete:pods/pc-agent"} {
 					if events[1+i] != want {
 						t.Fatalf("event %d = %q, want %q: %q", 1+i, events[1+i], want, events)
 					}
@@ -565,7 +565,7 @@ func TestK8sRun_PreCleanCheckpointBeforeNameBasedDeletes(t *testing.T) {
 				t.Fatalf("the existing pod was deleted after a failed checkpoint: %v", err)
 			}
 			secrets, _ := clientset.CoreV1().Secrets("default").List(ctx, metav1.ListOptions{})
-			if len(secrets.Items) != 2 {
+			if len(secrets.Items) != 3 {
 				t.Fatalf("existing secrets deleted after a failed checkpoint: %d left", len(secrets.Items))
 			}
 		})

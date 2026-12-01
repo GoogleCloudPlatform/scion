@@ -42,6 +42,14 @@ type smSecretLister interface {
 	ListSecrets(ctx context.Context, req *smpb.ListSecretsRequest) ([]*smpb.Secret, error)
 }
 
+// smVersionManager is implemented by an SMClient that can list and disable
+// secret versions. It is kept apart from SMClient so test doubles that do not
+// exercise version lifecycle need not implement it.
+type smVersionManager interface {
+	ListSecretVersions(ctx context.Context, req *smpb.ListSecretVersionsRequest) ([]*smpb.SecretVersion, error)
+	DisableSecretVersion(ctx context.Context, req *smpb.DisableSecretVersionRequest) (*smpb.SecretVersion, error)
+}
+
 // gcpSMClient wraps the real GCP Secret Manager client to implement SMClient.
 type gcpSMClient struct {
 	client *secretmanager.Client
@@ -94,6 +102,28 @@ func (c *gcpSMClient) ListSecrets(ctx context.Context, req *smpb.ListSecretsRequ
 		}
 		out = append(out, sec)
 	}
+}
+
+// ListSecretVersions implements smVersionManager: it returns every version of
+// the secret matching req across all result pages.
+func (c *gcpSMClient) ListSecretVersions(ctx context.Context, req *smpb.ListSecretVersionsRequest) ([]*smpb.SecretVersion, error) {
+	var out []*smpb.SecretVersion
+	it := c.client.ListSecretVersions(ctx, req)
+	for {
+		ver, err := it.Next()
+		if errors.Is(err, iterator.Done) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ver)
+	}
+}
+
+// DisableSecretVersion implements smVersionManager.
+func (c *gcpSMClient) DisableSecretVersion(ctx context.Context, req *smpb.DisableSecretVersionRequest) (*smpb.SecretVersion, error) {
+	return c.client.DisableSecretVersion(ctx, req)
 }
 
 func (c *gcpSMClient) Close() error {

@@ -262,6 +262,11 @@ type startContextInputs struct {
 	// refuse host-env passthrough and non-Hub config/bundle injection for
 	// blocked GitHub token keys (Stage 2 §5.1a, ptone/scion#8058).
 	GitHubTokenInstallationOnly bool
+
+	// GitSSH carries the project's verified SSH private key and pinned
+	// known_hosts lines for an SSH project remote (design §3.9.3, P7b).
+	// Held in memory only.
+	GitSSH *api.ProvisionGitSSH
 }
 
 // prehydratedBundle records hub hydration already performed for a dispatch.
@@ -1118,6 +1123,7 @@ func (s *Server) buildStartContext(ctx context.Context, in startContextInputs) (
 		FreshProvision:              in.Operation == opCreate,
 		RunID:                       in.RunID,
 		GitHubTokenInstallationOnly: in.GitHubTokenInstallationOnly,
+		GitSSH:                      in.GitSSH,
 	}
 	if in.Operation == opCreate && len(in.HomeFiles) > 0 {
 		opts.HomeFiles = api.CloneHomeFiles(in.HomeFiles)

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -49,6 +50,10 @@ type DockerRuntime struct {
 	// afterward in Go — so there is never a reason to run it twice at once.
 	// Its zero value is ready to use.
 	listGroup singleflight.Group
+
+	// gitSSHDirs tracks host tmpfs staging directories by container ID/name so
+	// Stop and Delete remove them promptly.
+	gitSSHDirs hostGitSSHTracker
 }
 
 func NewDockerRuntime() *DockerRuntime {
@@ -81,6 +86,21 @@ func (r *DockerRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 		return "", err
 	}
 	config.RuntimeName = r.Name()
+
+	var hostGitSSHDir string
+	if hasGitSSH(config.GitSSH) {
+		var err error
+		hostGitSSHDir, err = stageHostGitSSHDir(r.Name(), config.GitSSH)
+		if err != nil {
+			return "", err
+		}
+		config.gitSSHHostStagingDir = hostGitSSHDir
+		defer func() {
+			if hostGitSSHDir != "" {
+				_ = os.RemoveAll(hostGitSSHDir)
+			}
+		}()
+	}
 
 	args, err := buildCommonRunArgs(config)
 	if err != nil {
@@ -161,6 +181,10 @@ func (r *DockerRuntime) Run(ctx context.Context, config RunConfig) (string, erro
 			return "", fmt.Errorf("metadata network setup failed: %w", err)
 		}
 	}
+	if hostGitSSHDir != "" {
+		r.gitSSHDirs.Track(id, config.Name, hostGitSSHDir)
+		hostGitSSHDir = ""
+	}
 	reportContainerCreated(hooks, config.Name, out)
 	return id, nil
 }
@@ -196,6 +220,7 @@ func stopTimeoutArgs(ref RunRef) []string {
 // is already unique per run, so ref.RunID needs no further check here; run
 // targeting is enforced by the caller resolving the ID from List.
 func (r *DockerRuntime) Stop(ctx context.Context, ref RunRef) error {
+	defer r.gitSSHDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
 	args := append([]string{"stop"}, stopTimeoutArgs(ref)...)
 	out, err := runSimpleCommand(ctx, r.Command, append(args, ref.ID)...)
 	if err != nil && out != "" {
@@ -211,6 +236,7 @@ func (r *DockerRuntime) Stop(ctx context.Context, ref RunRef) error {
 // unique per run, so ref.RunID needs no further check here; run targeting is
 // enforced by the caller resolving the ID from List.
 func (r *DockerRuntime) Delete(ctx context.Context, ref RunRef) error {
+	r.gitSSHDirs.CleanupOrInspect(ctx, r.Command, ref.ID)
 	removeNetnsSetupContainers(ctx, r.Command, ref.ID)
 	_, err := runSimpleCommand(ctx, r.Command, "rm", "-f", ref.ID)
 	return err

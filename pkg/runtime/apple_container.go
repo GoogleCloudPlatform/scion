@@ -66,6 +66,12 @@ func (r *AppleContainerRuntime) ExecUser() string {
 }
 
 func (r *AppleContainerRuntime) Run(ctx context.Context, config RunConfig) (string, error) {
+	// macOS has no host tmpfs, so project SSH git keys cannot be delivered
+	// strictly in memory without passing key material via argv/env or disk.
+	// Fail fast with a typed launch failure.
+	if hasGitSSH(config.GitSSH) {
+		return "", newGitSSHUnsupportedByRuntimeFailure(appleContainerRuntimeName)
+	}
 	if err := prepareContainerSecretEnv(&config); err != nil {
 		return "", err
 	}

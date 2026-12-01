@@ -100,21 +100,22 @@ type Filter struct {
 
 // SecretMeta holds secret metadata without the secret value.
 type SecretMeta struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`    // Secret key name (e.g., "API_KEY")
-	SecretType    string    `json:"type"`    // environment, variable, file
-	Target        string    `json:"target"`  // Projection target
-	Scope         string    `json:"scope"`   // user, project, runtime_broker
-	ScopeID       string    `json:"scopeId"` // ID of the scoped entity
-	Description   string    `json:"description,omitempty"`
-	InjectionMode string    `json:"injectionMode,omitempty"` // "always" or "as_needed"
-	SecretRef     string    `json:"secretRef,omitempty"`     // External reference (e.g., GCP SM resource path)
-	AllowProgeny  bool      `json:"allowProgeny,omitempty"`  // Allow creator's progeny agents to access (user scope only)
-	Version       int       `json:"version"`
-	Created       time.Time `json:"created"`
-	Updated       time.Time `json:"updated"`
-	CreatedBy     string    `json:"createdBy,omitempty"`
-	UpdatedBy     string    `json:"updatedBy,omitempty"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`    // Secret key name (e.g., "API_KEY")
+	SecretType     string    `json:"type"`    // environment, variable, file
+	Target         string    `json:"target"`  // Projection target
+	Scope          string    `json:"scope"`   // user, project, runtime_broker
+	ScopeID        string    `json:"scopeId"` // ID of the scoped entity
+	Description    string    `json:"description,omitempty"`
+	InjectionMode  string    `json:"injectionMode,omitempty"` // "always" or "as_needed"
+	SecretRef      string    `json:"secretRef,omitempty"`     // External reference (e.g., GCP SM resource path)
+	AllowProgeny   bool      `json:"allowProgeny,omitempty"`  // Allow creator's progeny agents to access (user scope only)
+	Version        int       `json:"version"`
+	BackendVersion string    `json:"-"` // Backend-specific version resource created by Set (e.g. GCP SM version path)
+	Created        time.Time `json:"created"`
+	Updated        time.Time `json:"updated"`
+	CreatedBy      string    `json:"createdBy,omitempty"`
+	UpdatedBy      string    `json:"updatedBy,omitempty"`
 }
 
 // SecretWithValue embeds SecretMeta and adds the plaintext secret value.
@@ -383,6 +384,21 @@ func DeduplicateByTarget(secrets []SecretWithValue) []SecretWithValue {
 		}
 	}
 	return result
+}
+
+// PriorVersionDisabler is an optional interface implemented by secret backends
+// that retain historical versions of a secret across writes (such as GCP Secret
+// Manager). Callers that rotate high-sensitivity secrets (e.g. project Git SSH
+// keys) can invoke DisablePriorVersions best-effort after committing the
+// rotation so superseded versions are no longer readable via versioned access.
+// Backends that overwrite values in place (such as LocalBackend) do not
+// implement this interface.
+type PriorVersionDisabler interface {
+	// DisablePriorVersions disables versions strictly older than keepVersion
+	// (the backend version returned by Set in SecretMeta.BackendVersion). When
+	// keepVersion is empty, implementations do nothing and return (0, nil) so
+	// a concurrent rotation can never disable a committed version by guessing.
+	DisablePriorVersions(ctx context.Context, name, scope, scopeID, keepVersion string) (disabled int, err error)
 }
 
 // PendingHolder holds the values of pending secrets: user-scope secrets

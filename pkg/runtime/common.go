@@ -1080,6 +1080,22 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 		}
 	}
 
+	// Project SSH git key delivery (design §3.9.4, D10(a)): bind-mount the
+	// broker-host tmpfs staging directory read-only and mount an in-container
+	// tmpfs at k8sMemDir (/run/scion/mem). sciontool init copies the key files
+	// from SCION_GIT_SSH_SOURCE_DIR into SCION_GIT_SSH_DIR (in /run/scion/mem)
+	// so key bytes never enter argv or container env. Both env vars are
+	// runtime-owned and emitted directly after addArg's reservedAgentEnvName filter.
+	if config.gitSSHHostStagingDir != "" {
+		addArg("-v", config.gitSSHHostStagingDir+":"+containerGitSSHSourceDir+":ro")
+		addArg("--mount", "type=tmpfs,destination="+k8sMemDir)
+		addArg("--label", labelGitSSHStagingDir+"="+config.gitSSHHostStagingDir)
+		args = append(args,
+			"-e", stagedsecrets.GitSSHSourceDirEnv+"="+containerGitSSHSourceDir,
+			"-e", stagedsecrets.GitSSHDirEnv+"="+containerGitSSHDir,
+		)
+	}
+
 	// Tell sciontool whether runtime-managed metadata interception is required.
 	// The agent container itself receives no NET_ADMIN capability; the runtime
 	// installs the iptables rules from a short-lived setup container sharing
@@ -1116,16 +1132,16 @@ func buildCommonRunArgs(config RunConfig) ([]string, error) {
 		}
 	}
 
-	// LabelBindSources and LabelRunDeadline are broker-owned runtime metadata:
-	// no caller label/annotation source may set or spoof them.
+	// LabelBindSources, LabelRunDeadline, and labelGitSSHStagingDir are
+	// broker-owned runtime metadata: no caller label/annotation source may set or spoof them.
 	for k, v := range config.Labels {
-		if k == LabelBindSources || k == api.LabelRunDeadline {
+		if k == LabelBindSources || k == api.LabelRunDeadline || k == labelGitSSHStagingDir {
 			continue
 		}
 		addArg("--label", fmt.Sprintf("%s=%s", k, v))
 	}
 	for k, v := range config.Annotations {
-		if k == LabelBindSources || k == api.LabelRunDeadline {
+		if k == LabelBindSources || k == api.LabelRunDeadline || k == labelGitSSHStagingDir {
 			continue
 		}
 		addArg("--label", fmt.Sprintf("%s=%s", k, v))
@@ -2762,6 +2778,8 @@ const stagedSecretWarnThreshold = 100 * 1024
 func reservedAgentEnvName(name string) bool {
 	return name == stagedsecrets.HubTokenStagedEnvVar ||
 		name == stagedsecrets.ResolvedAuthStagedEnvVar ||
+		name == stagedsecrets.GitSSHDirEnv ||
+		name == stagedsecrets.GitSSHSourceDirEnv ||
 		name == envpolicy.HookWithheldEnvVar ||
 		strings.HasPrefix(name, firewallpolicy.EnvPrefix)
 }

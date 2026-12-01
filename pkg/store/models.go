@@ -1691,6 +1691,11 @@ type BrokerCapabilities struct {
 	// workload_identity_pool configured rather than being too old to report
 	// one. Refreshed by every heartbeat.
 	WITargetsV1 bool `json:"wiTargetsV1,omitempty"`
+	// GitSSHKey indicates the broker supports receiving ProvisionGitSSH over
+	// dispatch and using it for host-side SSH git clones without host SSH
+	// fallback (design §3.9.3, ptone/scion#1421). The Hub refuses to dispatch
+	// an SSH-remote project whose key would be sent to a broker lacking it.
+	GitSSHKey bool `json:"gitSshKey,omitempty"`
 	// NodeImageRegistry is the broker's SCION_IMAGE_REGISTRY: the node env
 	// layer the hub resolves this broker's dispatches with
 	// (ptone/scion#3916). It is a node configuration value, not a feature

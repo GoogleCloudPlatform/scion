@@ -85,6 +85,7 @@ var harnessStrippedEnvNames = []string{
 	EnvVar,
 	HubTokenStagedEnvVar,
 	ResolvedAuthStagedEnvVar,
+	GitSSHSourceDirEnv,
 	"PORT",
 	"SCION_TRANSPORT_TOKEN",
 	"SCION_TRANSPORT_TOKEN_EXPIRY",
@@ -112,6 +113,8 @@ var reservedResolvedAuthEnvNames = func() map[string]bool {
 		"SCION_STARTUP_LISTENER_PORT": true,
 		"SCION_HARNESS_SECRETS_DIR":   true,
 		"SCION_HARNESS_OUTPUTS_DIR":   true,
+		GitSSHDirEnv:                  true,
+		GitSSHSourceDirEnv:            true,
 	}
 	for _, name := range harnessStrippedEnvNames {
 		m[name] = true

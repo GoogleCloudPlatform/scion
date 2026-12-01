@@ -116,6 +116,14 @@ const (
 	// fleet-wide, but the target runtime broker does not report the
 	// templateTiers capability required to apply TelemetryPolicy.
 	LaunchCodeTelemetryEnforcementUnsupported = "telemetry_enforcement_unsupported"
+	// LaunchCodeGitSSHUnsupportedByBroker: the Hub would send a project's SSH
+	// git key for an SSH remote, but the target runtime broker does not
+	// advertise the gitSshKey capability (design §3.9.3, §9).
+	LaunchCodeGitSSHUnsupportedByBroker = "git_ssh_unsupported_by_broker"
+	// LaunchCodeGitSSHUnsupportedByRuntime: the broker received a project's
+	// SSH git key, but the target container runtime cannot deliver it to
+	// in-memory storage (design §3.9.4, D10(a)).
+	LaunchCodeGitSSHUnsupportedByRuntime = "git_ssh_unsupported_by_runtime"
 
 	// LaunchCodeImagePullFailed: the agent image could not be pulled
 	// (Kubernetes ImagePullBackOff or ErrImagePull, or a failed local

@@ -17,6 +17,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -1106,6 +1107,38 @@ type GitCloneConfig struct {
 	TokenRemote string `json:"tokenRemote,omitempty"`
 }
 
+// ProvisionGitSSH carries a project's verified SSH private key, pinned
+// known_hosts lines, and bound project remote over the authenticated
+// Hub-to-Broker dispatch channel for an SSH project remote (design §3.9.3,
+// P7b). Key material is held in memory only and redacted in String, GoString,
+// and LogValue so it never leaks into logs or formatted errors.
+type ProvisionGitSSH struct {
+	Key        string `json:"key"`         // OpenSSH private key PEM; never logged
+	KnownHosts string `json:"known_hosts"` // known_hosts lines for the bound remote host only
+	Remote     string `json:"remote"`      // bound project.GitRemote; broker fails closed when empty or unbound
+	Version    int    `json:"version"`     // row key_version, for diagnostics only
+}
+
+// String implements fmt.Stringer with the private key redacted.
+func (p ProvisionGitSSH) String() string {
+	return fmt.Sprintf("ProvisionGitSSH{Key:[REDACTED], KnownHostsLen:%d, Remote:%q, Version:%d}", len(p.KnownHosts), p.Remote, p.Version)
+}
+
+// GoString implements fmt.GoStringer with the private key redacted.
+func (p ProvisionGitSSH) GoString() string {
+	return fmt.Sprintf("api.ProvisionGitSSH{Key:\"[REDACTED]\", KnownHostsLen:%d, Remote:%q, Version:%d}", len(p.KnownHosts), p.Remote, p.Version)
+}
+
+// LogValue implements slog.LogValuer with the private key redacted.
+func (p ProvisionGitSSH) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Bool("has_key", p.Key != ""),
+		slog.Int("known_hosts_bytes", len(p.KnownHosts)),
+		slog.String("remote", p.Remote),
+		slog.Int("version", p.Version),
+	)
+}
+
 // EnvGitTokenRemote is the container environment variable that carries
 // GitCloneConfig.TokenRemote to sciontool (init's in-container clone and the
 // provision init container's clone). Without it no git token is offered to
@@ -1664,6 +1697,10 @@ type StartOptions struct {
 	// so the workspace-provision init container clones into an NFS-backed
 	// shared workspace that has not been cloned yet.
 	SharedWorkspaceClone *GitCloneConfig
+	// GitSSH carries the project's verified SSH key and pinned known_hosts for
+	// an SSH project remote, sent by the Hub when the git.project_ssh_key
+	// experiment is enabled (design §3.9.3). Held in memory only.
+	GitSSH *ProvisionGitSSH `json:"-"`
 	// FreshProvision marks this dispatch as a create, not a start or restart:
 	// GetAgent wipes and re-clones an existing populated workspace only when
 	// this is set, so a same-named leftover agent directory is not confused

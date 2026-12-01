@@ -480,6 +480,8 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			GitHubTokenInstallationOnly: true,
 			// Broker-side GH_* credential lookup for PAT-resolved Hub gh:// skills (ptone/scion#9549).
 			HubGHCredentialRef: true,
+			// Project SSH key delivery over dispatch without host SSH fallback (ptone/scion#1421).
+			GitSSHKey: true,
 		},
 		Profiles:         s.buildInfoProfiles(runtimeType),
 		WorkspaceStorage: s.workspaceStorageDescriptor(),
@@ -1920,6 +1922,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Operation:                   opCreate,
 		OwnedAbandon:                ownedAbandon,
 		GitHubTokenInstallationOnly: req.GitHubTokenInstallationOnly,
+		GitSSH:                      req.GitSSH,
 		// Threaded only for the workspace-source checks; the download
 		// itself runs after buildStartContext (below, or in runLaunch).
 		WorkspaceStoragePath: req.WorkspaceStoragePath,
@@ -4127,6 +4130,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		NoAuth bool `json:"noAuth,omitempty"`
 		// GitHubTokenInstallationOnly mirrors CreateAgentRequest.GitHubTokenInstallationOnly.
 		GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+		// GitSSH mirrors CreateAgentRequest.GitSSH.
+		GitSSH *api.ProvisionGitSSH `json:"git_ssh,omitempty"`
 		// AsyncLaunch, LaunchID, LaunchTimeoutSeconds and
 		// LaunchKeepaliveSeconds request an async start, under the same
 		// wire keys and meaning as a create's (CreateAgentRequest; design
@@ -4354,6 +4359,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		HTTPRequest:                 r,
 		Operation:                   opHTTPStart,
 		GitHubTokenInstallationOnly: startReq.GitHubTokenInstallationOnly,
+		GitSSH:                      startReq.GitSSH,
 	})
 	if err != nil {
 		if s.refuseCancelledStart(w, span, ss, id, projectID, trackedRunID) {
@@ -5290,6 +5296,8 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		NoAuth bool `json:"noAuth,omitempty"`
 		// GitHubTokenInstallationOnly mirrors CreateAgentRequest.GitHubTokenInstallationOnly.
 		GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+		// GitSSH mirrors CreateAgentRequest.GitSSH.
+		GitSSH *api.ProvisionGitSSH `json:"git_ssh,omitempty"`
 		// TemplateName mirrors the same field on the start path.
 		TemplateName string `json:"templateName,omitempty"`
 		// Profile mirrors the same field on the start path.
@@ -5484,6 +5492,7 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		TemplateID:                  restartReq.TemplateID,
 		TemplateHash:                restartReq.TemplateHash,
 		GitHubTokenInstallationOnly: restartReq.GitHubTokenInstallationOnly,
+		GitSSH:                      restartReq.GitSSH,
 		// The Hub-supplied project ID (the request's projectId) locates a
 		// shared-workspace agent's broker-side external state root, as on
 		// start; never the project-id marker inside the workspace.

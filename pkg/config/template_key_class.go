@@ -88,6 +88,8 @@ var reservedLifecycleEnvKeys = map[string]struct{}{
 	"SCION_HARNESS_BUNDLE":       {},
 	"SCION_HARNESS_SECRETS_DIR":  {},
 	"SCION_HARNESS_OUTPUTS_DIR":  {},
+	"SCION_GIT_SSH_DIR":          {},
+	"SCION_GIT_SSH_SOURCE_DIR":   {},
 	"SCION_PROVISION_STATE_DIR":  {},
 	"SCION_SECRETS":              {},
 	"SCION_SECRETS_FILE":         {}, // retired path, reserved so stale tooling or a template cannot reuse it with different meaning

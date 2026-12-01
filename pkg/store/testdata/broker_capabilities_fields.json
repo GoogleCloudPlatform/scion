@@ -12,6 +12,7 @@
     "clearedResourceSubfields",
     "emptyPerAgentWorkspace",
     "ephemeralPersistence",
+    "gitSshKey",
     "githubTokenInstallationOnly",
     "homeFiles",
     "hubGhCredentialRef",

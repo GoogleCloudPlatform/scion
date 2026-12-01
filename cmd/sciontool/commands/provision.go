@@ -18,7 +18,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/stagedsecrets"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/fsutil"
 	"github.com/spf13/cobra"
 )
@@ -207,6 +209,13 @@ func runProvision(ctx context.Context) error {
 		sentinelDir = stateDir
 	}
 
+	cloneSSHIdent, cloneSSHRemote := provisionCloneSSH(gc, os.Getenv(stagedsecrets.GitSSHDirEnv))
+	cloneToken := provisionCloneToken(gc, os.Getenv(provision.GitTokenEnv), os.Getenv(api.EnvGitTokenRemote))
+	if cloneSSHIdent != nil {
+		// D11: transport follows URL scheme; never offer an HTTPS token on an SSH clone.
+		cloneToken = ""
+	}
+
 	in := provision.ProvisionInput{
 		Ctx: ctx,
 		Resolved: provision.ResolvedWorkspace{
@@ -223,8 +232,14 @@ func runProvision(ctx context.Context) error {
 		// that remote (provisionCloneToken); provision.ProvisionShared then
 		// gives it to the clone command alone, through a host-scoped
 		// credential helper.
-		CloneToken:       provisionCloneToken(gc, os.Getenv(provision.GitTokenEnv), os.Getenv(api.EnvGitTokenRemote)),
+		CloneToken:       cloneToken,
 		CloneTokenRemote: os.Getenv(api.EnvGitTokenRemote),
+		// When the Kubernetes runtime mounted the dedicated git-ssh Secret
+		// volume (SCION_GIT_SSH_DIR), authenticate SSH clones only when
+		// provision.CloneSSHKeyBound(remote, gc.URL) holds; otherwise clone
+		// anonymously as before.
+		CloneSSHIdentity: cloneSSHIdent,
+		CloneSSHRemote:   cloneSSHRemote,
 		// The clone URL is project-supplied: https, ssh and git transports
 		// only, as on the other provisioning paths.
 		HostGitHardened: true,
@@ -279,7 +294,9 @@ func runProvision(ctx context.Context) error {
 
 	log.Info("Provisioning workspace at %s (mode=%s, project=%s, shared_dirs=%d)",
 		provisionWorkspace, mode, projectID, len(sharedDirs))
-	if in.CloneToken != "" {
+	if in.CloneSSHIdentity != nil {
+		log.Info("Cloning with the project's SSH git key")
+	} else if in.CloneToken != "" {
 		log.Info("Cloning with the project's git credential (%s)", provision.GitTokenEnv)
 	} else if gc != nil && os.Getenv(provision.GitTokenEnv) != "" {
 		log.Info("The clone URL does not name the project's recorded git remote (%s); cloning without the project's git credential", api.EnvGitTokenRemote)
@@ -472,4 +489,35 @@ func validateProvisionOwner(uid, gid int) error {
 		return fmt.Errorf("provision: %w", err)
 	}
 	return nil
+}
+
+// provisionCloneSSH returns the staged project SSH git identity and bound
+// remote for an in-container initial clone when gc.URL is bound to the staged
+// remote (provision.CloneSSHKeyBound). Otherwise it returns (nil, "") so the
+// clone proceeds anonymously as before.
+func provisionCloneSSH(gc *api.GitCloneConfig, sshDir string) (*util.SSHIdentity, string) {
+	if gc == nil || gc.URL == "" || sshDir == "" {
+		return nil, ""
+	}
+	idPath, khPath, sshRemote, ok := stagedGitSSHPaths(sshDir)
+	if !ok {
+		return nil, ""
+	}
+	if sshRemote == "" || !provision.CloneSSHKeyBound(sshRemote, gc.URL) {
+		log.Info("The clone URL does not name the project's recorded SSH git remote; cloning without the project's SSH git key")
+		return nil, ""
+	}
+	keyBytes, err := os.ReadFile(idPath)
+	if err != nil || len(strings.TrimSpace(string(keyBytes))) == 0 {
+		return nil, ""
+	}
+	khBytes, err := os.ReadFile(khPath)
+	if err != nil || len(strings.TrimSpace(string(khBytes))) == 0 {
+		return nil, ""
+	}
+	return &util.SSHIdentity{
+		PrivateKey:  keyBytes,
+		KnownHosts:  khBytes,
+		StrictTmpfs: true,
+	}, sshRemote
 }

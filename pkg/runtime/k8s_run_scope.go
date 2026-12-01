@@ -162,7 +162,7 @@ func (r *KubernetesRuntime) deleteAgentSecretsBySelector(ctx context.Context, na
 	fixed := k8sAgentObjectNames(agentName, "")
 	selected := func(kind string, obj metav1.Object) bool {
 		name := obj.GetName()
-		if kind == "Secret" && (name == fixed.Secret || name == fixed.Auth) {
+		if kind == "Secret" && (name == fixed.Secret || name == fixed.Auth || name == fixed.GitSSH) {
 			return true
 		}
 		if kind == "SecretProviderClass" && name == fixed.SPC {
@@ -173,7 +173,7 @@ func (r *KubernetesRuntime) deleteAgentSecretsBySelector(ctx context.Context, na
 			return false
 		}
 		own := k8sAgentObjectNames(agentName, objRun)
-		if kind == "Secret" && name != own.Secret && name != own.Auth {
+		if kind == "Secret" && name != own.Secret && name != own.Auth && name != own.GitSSH {
 			return false
 		}
 		if kind == "SecretProviderClass" && name != own.SPC {
