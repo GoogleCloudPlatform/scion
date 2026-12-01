@@ -360,9 +360,9 @@ func TestNewChainCap_Executions(t *testing.T) {
 		}
 	}
 	f6Matches := []matchedPolicyUnits{
-		{policy: make4J("f6-4j-1"), unitIdxs: elevenUnits},
-		{policy: make4J("f6-4j-2"), unitIdxs: elevenUnits},
-		{policy: make4J("f6-4j-3-cut"), unitIdxs: elevenUnits},
+		{policy: make4J("f6-4j-1"), unitIdxs: allUnits},
+		{policy: make4J("f6-4j-2"), unitIdxs: allUnits},
+		{policy: make4J("f6-4j-3-cut"), unitIdxs: allUnits},
 	}
 	f6Capped, f6Wc := computeChainExecutionCap(f6Matches, make([]bool, len(f6Matches)))
 	assert.Equal(t, 88, f6Wc, "2 dependent 4-judgment chains = 88 <= 110")
