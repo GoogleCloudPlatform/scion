@@ -378,7 +378,9 @@ var routeAuthzManifest = map[string]string{
 	// ── Jira Cloud integration (method-scoped, gated by hub.jira_integration) ──
 	"GET /api/v1/jira":                               "authenticated", // Get Jira Cloud site config and readiness
 	"PUT /api/v1/jira":                               "authenticated", // Update Jira Cloud site config
+	"DELETE /api/v1/jira":                            "authenticated", // Disconnect Jira Cloud site config
 	"POST /api/v1/jira/webhook-secret/rotate":        "authenticated", // Rotate Jira Cloud webhook signing secret
+	"GET /api/v1/jira/links":                         "authenticated", // List all Jira-linked Scion projects (admin overview)
 	"GET /api/v1/jira/service-accounts":              "authenticated", // List Hub-pool Jira Atlassian service accounts
 	"POST /api/v1/jira/service-accounts":             "authenticated", // Register a Hub-pool Jira Atlassian service account
 	"PUT /api/v1/jira/service-accounts/{id}":         "authenticated", // Update a Hub-pool Jira Atlassian service account

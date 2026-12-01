@@ -1534,6 +1534,10 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/git/ssh-known-hosts":                {"id": f.project},
 		"/api/v1/projects/{id}/git/ssh-known-hosts/scan":           {"id": f.project},
 		"/api/v1/projects/{id}/trigger-sources/github":             {"id": f.project},
+		"/api/v1/projects/{id}/jira":                               {"id": f.project},
+		"/api/v1/projects/{id}/jira/bindings":                      {"id": f.project},
+		"/api/v1/projects/{id}/jira/bindings/{jira_project_id}":    {"id": f.project, "jira_project_id": "10001"},
+		"/api/v1/projects/{id}/jira/verify":                        {"id": f.project},
 		"/api/v1/projects/{id}/members/assignable-roles":           {"id": f.project},
 
 		// --- group family ---

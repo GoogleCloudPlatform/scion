@@ -1,0 +1,697 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+type jiraLinksFakeAtlassian struct {
+	mu          sync.Mutex
+	tokensByCID map[string]string            // client_id -> access_token
+	scopesByCID map[string]string            // client_id -> granted_scopes
+	projects    map[string]map[string]string // access_token -> (keyOrID -> `{"id":"...","key":"..."}`)
+	projectHits int
+	myselfHits  int
+}
+
+func newJiraLinksFakeAtlassian(t *testing.T) (*jiraLinksFakeAtlassian, *httptest.Server) {
+	t.Helper()
+	f := &jiraLinksFakeAtlassian{
+		tokensByCID: map[string]string{
+			"cid-rw": "tok-rw",
+			"cid-ro": "tok-ro",
+		},
+		scopesByCID: map[string]string{
+			"cid-rw": "read:jira-work write:jira-work read:jira-user",
+			"cid-ro": "read:jira-work read:jira-user",
+		},
+		projects: map[string]map[string]string{
+			"tok-rw": {
+				"ENG":   `{"id":"10001","key":"ENG","name":"Engineering"}`,
+				"10001": `{"id":"10001","key":"ENG","name":"Engineering"}`,
+				"OPS":   `{"id":"10002","key":"OPS","name":"Operations"}`,
+				"10002": `{"id":"10002","key":"OPS","name":"Operations"}`,
+			},
+			"tok-ro": {
+				"ENG":   `{"id":"10001","key":"ENG","name":"Engineering"}`,
+				"10001": `{"id":"10001","key":"ENG","name":"Engineering"}`,
+				// OPS is intentionally invisible to cid-ro to exercise binding_lost / jira_project_not_visible
+			},
+		},
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		switch {
+		case r.URL.Path == "/oauth/token":
+			var body struct {
+				ClientID     string `json:"client_id"`
+				ClientSecret string `json:"client_secret"`
+				Scope        string `json:"scope"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			tok, ok := f.tokensByCID[body.ClientID]
+			if !ok {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": tok,
+				"token_type":   "Bearer",
+				"expires_in":   3600,
+				"scope":        f.scopesByCID[body.ClientID],
+			})
+
+		case strings.HasSuffix(r.URL.Path, "/rest/api/3/myself"):
+			f.myselfHits++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"accountId":"712020:asa-1","displayName":"Scion ASA"}`))
+
+		case strings.Contains(r.URL.Path, "/rest/api/3/project/"):
+			f.projectHits++
+			auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			keyOrID := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			if byKey, ok := f.projects[auth]; ok {
+				if payload, found := byKey[keyOrID]; found {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(payload))
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errorMessages":["No project could be found"]}`))
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return f, ts
+}
+
+func jiraLinksRedirectClient(ts *httptest.Server) *http.Client {
+	target, _ := url.Parse(ts.URL)
+	base := ts.Client().Transport
+	return &http.Client{
+		Transport: jiraTestRoundTripper(func(req *http.Request) (*http.Response, error) {
+			cloned := req.Clone(req.Context())
+			cloned.URL.Scheme = target.Scheme
+			cloned.URL.Host = target.Host
+			cloned.Host = target.Host
+			return base.RoundTrip(cloned)
+		}),
+	}
+}
+
+func doJiraLinkReqAsInteractiveUser(t *testing.T, srv *Server, user *store.User, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		require.NoError(t, json.NewEncoder(&buf).Encode(body))
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	authUser := NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "api")
+	ctx := contextWithCredentialContext(
+		contextWithIdentity(req.Context(), authUser),
+		CredentialContext{Kind: CredentialKindInteractive},
+	)
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req.WithContext(ctx))
+	return rec
+}
+
+func seedJiraLinksFixture(t *testing.T, srv *Server, s store.Store) (cloudID string, asaRW, asaRO *store.JiraServiceAccount, projA, projB *store.Project) {
+	t.Helper()
+	ctx := context.Background()
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	cloudID = "11111111-2222-3333-4444-555555555555"
+	srv.mu.Lock()
+	srv.config.JiraConfig = JiraServerConfig{
+		SiteURL:         "https://acme.atlassian.net",
+		CloudID:         cloudID,
+		WebhooksEnabled: true,
+		MCPEnabled:      true,
+	}
+	srv.mu.Unlock()
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	asaRW = &store.JiraServiceAccount{
+		ID:                uuid.New().String(),
+		Name:              "eng-rw",
+		ClientID:          "cid-rw",
+		AccountID:         "712020:asa-rw",
+		DisplayName:       "Scion Eng RW",
+		GrantedScopes:     []string{"read:jira-work", "write:jira-work", "read:jira-user"},
+		MCPKeyPresent:     true,
+		MCPReadKeyPresent: true,
+		Status:            store.JiraServiceAccountStatus{State: store.JiraASAStateOK, CheckedAt: &now},
+		Created:           now,
+		Updated:           now,
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asaRW))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaRW.ID, JiraASASecretFieldClientSecret, "super-secret-rw-value", "admin"))
+
+	asaRO = &store.JiraServiceAccount{
+		ID:            uuid.New().String(),
+		Name:          "eng-ro",
+		ClientID:      "cid-ro",
+		AccountID:     "712020:asa-ro",
+		DisplayName:   "Scion Eng RO",
+		GrantedScopes: []string{"read:jira-work", "read:jira-user"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK, CheckedAt: &now},
+		Created:       now,
+		Updated:       now,
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asaRO))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaRO.ID, JiraASASecretFieldClientSecret, "super-secret-ro-value", "admin"))
+
+	projA = &store.Project{ID: uuid.New().String(), Name: "Alpha Project", Slug: "alpha-project"}
+	projB = &store.Project{ID: uuid.New().String(), Name: "Beta Project", Slug: "beta-project"}
+	require.NoError(t, s.CreateProject(ctx, projA))
+	require.NoError(t, s.CreateProject(ctx, projB))
+	return cloudID, asaRW, asaRO, projA, projB
+}
+
+func TestJiraLinksAPI_ExperimentOffReturns404(t *testing.T) {
+	srv, s := testServer(t)
+	// hub.jira_integration defaults to off.
+	proj := &store.Project{ID: uuid.New().String(), Name: "ExpOff Proj", Slug: "expoff-proj"}
+	require.NoError(t, s.CreateProject(context.Background(), proj))
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodDelete, "/api/v1/jira", nil},
+		{http.MethodGet, "/api/v1/jira/links", nil},
+		{http.MethodGet, "/api/v1/projects/" + proj.ID + "/jira", nil},
+		{http.MethodPut, "/api/v1/projects/" + proj.ID + "/jira", map[string]any{"service_account_id": uuid.New().String(), "access_level": "read"}},
+		{http.MethodDelete, "/api/v1/projects/" + proj.ID + "/jira", nil},
+		{http.MethodPost, "/api/v1/projects/" + proj.ID + "/jira/bindings", map[string]any{"jira_project_key": "ENG"}},
+		{http.MethodDelete, "/api/v1/projects/" + proj.ID + "/jira/bindings/10001", nil},
+		{http.MethodPost, "/api/v1/projects/" + proj.ID + "/jira/verify", nil},
+	} {
+		rec := doJiraAdminReq(t, srv, tc.method, tc.path, tc.body)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s should return 404 when hub.jira_integration is off", tc.method, tc.path)
+	}
+}
+
+func TestJiraLinksAPI_MutatingRoutesSessionOnly(t *testing.T) {
+	srv, s := testServer(t)
+	_, ts := newJiraLinksFakeAtlassian(t)
+	srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+	_, asaRW, _, projA, _ := seedJiraLinksFixture(t, srv, s)
+	ctx := context.Background()
+
+	// Seed a link so DELETE/verify/bind routes have a real target.
+	rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRW.ID,
+		"access_level":       "read_write",
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 1. Scoped UATs (even for a super-admin) are refused on every mutating route with ReasonCredentialManagement.
+	super := hubConfigTokenUser(t, s, "jira-a3-session-super", store.SystemRoleSuperAdmin)
+	hubReadKey := mintHubConfigToken(t, srv, super, hubBoundary(), "hub_jira:read")
+	projAdminKey := mintHubConfigToken(t, srv, super, hubBoundary(), "project:read", "project:update")
+
+	// UAT with hub_jira:read IS admitted on GET /api/v1/jira/links.
+	rec = doRequestWithToken(t, srv, hubReadKey, http.MethodGet, "/api/v1/jira/links", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// UAT with project:read IS admitted on GET /api/v1/projects/{id}/jira, with can_assign=false, can_bind=false.
+	rec = doRequestWithToken(t, srv, projAdminKey, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var uatRead jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &uatRead))
+	assert.False(t, uatRead.CanAssign)
+	assert.False(t, uatRead.CanBind)
+
+	mutatingCalls := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodDelete, "/api/v1/jira", nil},
+		{http.MethodPut, "/api/v1/projects/" + projA.ID + "/jira", map[string]any{"service_account_id": asaRW.ID, "access_level": "read"}},
+		{http.MethodDelete, "/api/v1/projects/" + projA.ID + "/jira", nil},
+		{http.MethodPost, "/api/v1/projects/" + projA.ID + "/jira/bindings", map[string]any{"jira_project_key": "ENG"}},
+		{http.MethodDelete, "/api/v1/projects/" + projA.ID + "/jira/bindings/10001", nil},
+		{http.MethodPost, "/api/v1/projects/" + projA.ID + "/jira/verify", nil},
+	}
+
+	for _, tc := range mutatingCalls {
+		rec = doRequestWithToken(t, srv, projAdminKey, tc.method, tc.path, tc.body)
+		requireSessionOnlyRefusal(t, rec, authzop.ReasonCredentialManagement, "UAT "+tc.method+" "+tc.path)
+	}
+
+	// 2. Agent identity is refused on GET /api/v1/jira/links and on every mutating route,
+	//    but IS allowed on GET /api/v1/projects/{id}/jira.
+	agent := &store.Agent{ID: uuid.New().String(), Name: "agent-jira-ro", Slug: "agent-jira-ro", ProjectID: projA.ID}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+	agentToken, cred, err := srv.GetAgentTokenService().SignAgentToken(AgentTokenGrant{
+		AgentID:   agent.ID,
+		ProjectID: projA.ID,
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+	}, "run-jira-a3")
+	require.NoError(t, err)
+	require.NoError(t, s.CreateAgentCredential(ctx, cred))
+
+	rec = doRequestWithToken(t, srv, agentToken, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, rec.Code, "agent must be able to read project Jira model: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, agentToken, http.MethodGet, "/api/v1/jira/links", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "agent must be refused on GET /api/v1/jira/links")
+
+	for _, tc := range mutatingCalls {
+		rec = doRequestWithToken(t, srv, agentToken, tc.method, tc.path, tc.body)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "agent must be refused on %s %s", tc.method, tc.path)
+	}
+
+	// 3. Interactive project viewer vs project admin permissions.
+	viewer := &store.User{ID: uuid.New().String(), Email: "viewer@example.com", DisplayName: "Viewer", Role: store.SystemRoleHubMember, Status: store.UserStatusActive, Created: time.Now()}
+	projAdmin := &store.User{ID: uuid.New().String(), Email: "projadmin@example.com", DisplayName: "ProjAdmin", Role: store.SystemRoleHubMember, Status: store.UserStatusActive, Created: time.Now()}
+	require.NoError(t, s.CreateUser(ctx, viewer))
+	require.NoError(t, s.CreateUser(ctx, projAdmin))
+
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID: uuid.New().String(), RoleSlug: "project-viewer", PrincipalType: "user", PrincipalID: viewer.ID, ScopeType: "project", ScopeID: projA.ID, Created: time.Now(),
+	})
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID: uuid.New().String(), RoleSlug: "project-admin", PrincipalType: "user", PrincipalID: projAdmin.ID, ScopeType: "project", ScopeID: projA.ID, Created: time.Now(),
+	})
+	require.NoError(t, err)
+
+	// Project viewer can GET project Jira, cannot bind/unbind/verify/assign.
+	rec = doJiraLinkReqAsInteractiveUser(t, srv, viewer, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	for _, tc := range mutatingCalls {
+		if tc.path == "/api/v1/jira" {
+			continue
+		}
+		rec = doJiraLinkReqAsInteractiveUser(t, srv, viewer, tc.method, tc.path, tc.body)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "viewer must be refused on %s %s", tc.method, tc.path)
+	}
+
+	// Project admin cannot assign/unassign (requires hub.jira.update), CAN bind/verify/unbind.
+	rec = doJiraLinkReqAsInteractiveUser(t, srv, projAdmin, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRW.ID,
+		"access_level":       "read",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "project admin must be refused on PUT /projects/{id}/jira")
+
+	rec = doJiraLinkReqAsInteractiveUser(t, srv, projAdmin, http.MethodDelete, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "project admin must be refused on DELETE /projects/{id}/jira")
+
+	rec = doJiraLinkReqAsInteractiveUser(t, srv, projAdmin, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{"jira_project_key": "ENG"})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	rec = doJiraLinkReqAsInteractiveUser(t, srv, projAdmin, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/verify", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = doJiraLinkReqAsInteractiveUser(t, srv, projAdmin, http.MethodDelete, "/api/v1/projects/"+projA.ID+"/jira/bindings/10001", nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+}
+
+func TestJiraLinksAPI_ProjectReadModelAndSharedWith(t *testing.T) {
+	srv, s := testServer(t)
+	_, ts := newJiraLinksFakeAtlassian(t)
+	srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+	_, asaRW, _, projA, projB := seedJiraLinksFixture(t, srv, s)
+	ctx := context.Background()
+
+	projC := &store.Project{ID: uuid.New().String(), Name: "Gamma Secret Project", Slug: "gamma-secret"}
+	require.NoError(t, s.CreateProject(ctx, projC))
+
+	// Link all three projects to asaRW.
+	for _, pid := range []string{projA.ID, projB.ID, projC.ID} {
+		rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+pid+"/jira", map[string]any{
+			"service_account_id": asaRW.ID,
+			"access_level":       "read_write",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+
+	// User who can read projA and projB, but NOT projC.
+	member := &store.User{ID: uuid.New().String(), Email: "member-ab@example.com", DisplayName: "Member AB", Role: store.SystemRoleHubMember, Status: store.UserStatusActive, Created: time.Now()}
+	require.NoError(t, s.CreateUser(ctx, member))
+	for _, pid := range []string{projA.ID, projB.ID} {
+		_, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID: uuid.New().String(), RoleSlug: "project-viewer", PrincipalType: "user", PrincipalID: member.ID, ScopeType: "project", ScopeID: pid, Created: time.Now(),
+		})
+		require.NoError(t, err)
+	}
+
+	rec := doJiraLinkReqAsInteractiveUser(t, srv, member, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rawBody := rec.Body.String()
+	// Never expose client_id or secret values.
+	assert.NotContains(t, rawBody, "cid-rw")
+	assert.NotContains(t, rawBody, "super-secret-rw-value")
+	assert.NotContains(t, rawBody, "Gamma Secret Project")
+
+	var model jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &model))
+	assert.True(t, model.SiteConfigured)
+	assert.True(t, model.CloudIDResolved)
+	assert.True(t, model.Linked)
+	assert.True(t, model.MCPAvailable)
+	assert.True(t, model.EffectiveReady)
+	assert.Equal(t, []string{"Beta Project"}, model.SharedWith)
+	assert.Equal(t, 1, model.SharedWithHiddenCount)
+	assert.False(t, model.CanAssign)
+	assert.False(t, model.CanBind)
+
+	// Hub admin sees both peer projects and has can_assign=true, can_bind=true.
+	adminRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, adminRec.Code)
+	var adminModel jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(adminRec.Body.Bytes(), &adminModel))
+	assert.Equal(t, []string{"Beta Project", "Gamma Secret Project"}, adminModel.SharedWith)
+	assert.Equal(t, 0, adminModel.SharedWithHiddenCount)
+	assert.True(t, adminModel.CanAssign)
+	assert.True(t, adminModel.CanBind)
+
+	// Agent in projA can GET the read model; cannot see projB or projC names (hidden count = 2), can_assign=false, can_bind=false.
+	agent := &store.Agent{ID: uuid.New().String(), Name: "agent-read-shared", Slug: "agent-read-shared", ProjectID: projA.ID}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+	agentToken, cred, err := srv.GetAgentTokenService().SignAgentToken(AgentTokenGrant{
+		AgentID:   agent.ID,
+		ProjectID: projA.ID,
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+	}, "run-jira-shared")
+	require.NoError(t, err)
+	require.NoError(t, s.CreateAgentCredential(ctx, cred))
+
+	agentRec := doRequestWithToken(t, srv, agentToken, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, agentRec.Code, agentRec.Body.String())
+	assert.NotContains(t, agentRec.Body.String(), "cid-rw")
+	assert.NotContains(t, agentRec.Body.String(), "super-secret-rw-value")
+	var agentModel jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(agentRec.Body.Bytes(), &agentModel))
+	assert.Empty(t, agentModel.SharedWith)
+	assert.Equal(t, 2, agentModel.SharedWithHiddenCount)
+	assert.False(t, agentModel.CanAssign)
+	assert.False(t, agentModel.CanBind)
+}
+
+func TestJiraLinksAPI_AssignBindVerifyUnbindUnassign(t *testing.T) {
+	srv, s := testServer(t)
+	fake, ts := newJiraLinksFakeAtlassian(t)
+	srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+	_, asaRW, asaRO, projA, _ := seedJiraLinksFixture(t, srv, s)
+
+	// 1. Bind before ASA is assigned -> 422 jira_link_not_assigned.
+	rec := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "ENG",
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), jiraapp.ErrCodeLinkNotAssigned)
+
+	// 2. Assign read_write on read-only ASA -> 422 access_level_not_allowed.
+	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRO.ID,
+		"access_level":       "read_write",
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), jiraapp.ErrCodeAccessLevelNotAllowed)
+
+	// 3. Assign unknown ASA -> 404.
+	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": uuid.New().String(),
+		"access_level":       "read",
+	})
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+
+	// 4. First assign happy path (asaRW, read_write).
+	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRW.ID,
+		"access_level":       "read_write",
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var assigned jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &assigned))
+	require.NotNil(t, assigned.Updated)
+	assert.True(t, assigned.Linked)
+	assert.Equal(t, "read_write", assigned.AccessLevel)
+
+	// 5. OCC mismatch on update -> 409 version_conflict.
+	staleUpdated := assigned.Updated.Add(-time.Minute)
+	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRW.ID,
+		"access_level":       "read",
+		"updated":            staleUpdated,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), ErrCodeJiraASAVersionConflict)
+
+	// 6. Bind ENG (201 Created) and OPS (201 Created); duplicate ENG returns 200 OK with created=false.
+	rec = doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "ENG",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var bindResp JiraProjectBindingCreateResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &bindResp))
+	assert.True(t, bindResp.Created)
+	assert.Equal(t, "10001", bindResp.Binding.JiraProjectID)
+	assert.Equal(t, "ENG", bindResp.Binding.JiraProjectKey)
+
+	dupRec := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "ENG",
+	})
+	require.Equal(t, http.StatusOK, dupRec.Code, dupRec.Body.String())
+	var dupResp JiraProjectBindingCreateResponse
+	require.NoError(t, json.Unmarshal(dupRec.Body.Bytes(), &dupResp))
+	assert.False(t, dupResp.Created)
+	assert.Equal(t, bindResp.Binding.ID, dupResp.Binding.ID)
+
+	rec = doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "OPS",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	// 7. Bind invisible Jira project -> 422 jira_project_not_visible.
+	rec = doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "SEC",
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), jiraapp.ErrCodeProjectNotVisible)
+
+	// 8. Reassign to asaRO (cannot see OPS): keeps OPS binding with binding_lost in response!
+	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRO.ID,
+		"access_level":       "read",
+		"updated":            assigned.Updated,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var reassigned jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reassigned))
+	require.NotNil(t, reassigned.Status)
+	assert.Equal(t, store.JiraLinkStateBindingLost, reassigned.Status.State)
+	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, reassigned.Status.Bindings["10002"])
+	assert.False(t, reassigned.EffectiveReady)
+	assert.Len(t, reassigned.Bindings, 2)
+
+	// 9. Verify re-proves bindings without calling /myself (does not re-verify ASA itself).
+	fake.mu.Lock()
+	myselfBefore := fake.myselfHits
+	projectsBefore := fake.projectHits
+	fake.mu.Unlock()
+
+	rec = doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/verify", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var verified jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &verified))
+	assert.Equal(t, store.JiraLinkStateBindingLost, verified.Status.State)
+
+	fake.mu.Lock()
+	assert.Equal(t, myselfBefore, fake.myselfHits, "project verify must not re-verify ASA via /myself")
+	assert.Greater(t, fake.projectHits, projectsBefore, "project verify must re-prove bindings")
+	fake.mu.Unlock()
+
+	// 10. Unbind failing OPS binding -> link state returns to ok.
+	rec = doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/projects/"+projA.ID+"/jira/bindings/10002", nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	getRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, getRec.Code)
+	var afterUnbind jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &afterUnbind))
+	assert.Equal(t, store.JiraLinkStateOK, afterUnbind.Status.State)
+	assert.True(t, afterUnbind.EffectiveReady)
+	assert.Len(t, afterUnbind.Bindings, 1)
+
+	// 11. Unassign deletes link + bindings while ASA stays in pool.
+	rec = doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	_, err := s.GetJiraServiceAccount(context.Background(), asaRO.ID)
+	require.NoError(t, err, "ASA must remain in pool after project unassign")
+	bindings, err := s.ListJiraProjectBindings(context.Background(), projA.ID)
+	require.NoError(t, err)
+	assert.Empty(t, bindings)
+}
+
+func TestJiraLinksAPI_AdminOverview(t *testing.T) {
+	srv, s := testServer(t)
+	_, ts := newJiraLinksFakeAtlassian(t)
+	srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+	_, asaRW, _, projA, projB := seedJiraLinksFixture(t, srv, s)
+
+	// Empty overview initially.
+	rec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira/links", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var empty jiraapp.AdminLinksOverview
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &empty))
+	assert.Equal(t, 0, empty.Total)
+	assert.Empty(t, empty.Links)
+
+	// Link projB and projA, bind ENG on projA.
+	require.Equal(t, http.StatusOK, doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projB.ID+"/jira", map[string]any{
+		"service_account_id": asaRW.ID, "access_level": "read",
+	}).Code)
+	require.Equal(t, http.StatusOK, doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRW.ID, "access_level": "read_write",
+	}).Code)
+	require.Equal(t, http.StatusCreated, doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "ENG",
+	}).Code)
+
+	rec = doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira/links", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "cid-rw")
+	assert.NotContains(t, rec.Body.String(), "super-secret-rw-value")
+
+	var overview jiraapp.AdminLinksOverview
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &overview))
+	require.Equal(t, 2, overview.Total)
+	assert.Equal(t, "Alpha Project", overview.Links[0].ProjectName)
+	assert.Equal(t, "eng-rw", overview.Links[0].ServiceAccountName)
+	assert.Equal(t, "read_write", overview.Links[0].AccessLevel)
+	require.Len(t, overview.Links[0].Bindings, 1)
+	assert.Equal(t, "ENG", overview.Links[0].Bindings[0].JiraProjectKey)
+	assert.Equal(t, store.JiraLinkStateOK, overview.Links[0].Status.State)
+	assert.NotNil(t, overview.Links[0].Status.CheckedAt)
+	assert.Equal(t, "Beta Project", overview.Links[1].ProjectName)
+}
+
+func TestJiraSiteAPI_DeleteSite409Force(t *testing.T) {
+	t.Run("db_opsettings_mode", func(t *testing.T) {
+		srv, s := testServer(t)
+		_, ts := newJiraLinksFakeAtlassian(t)
+		srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+		_, asaRW, _, projA, _ := seedJiraLinksFixture(t, srv, s)
+
+		// Assign a link.
+		require.Equal(t, http.StatusOK, doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+			"service_account_id": asaRW.ID, "access_level": "read",
+		}).Code)
+
+		// Invalid ?force returns 400.
+		rec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira?force=notabool", nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+
+		// Without ?force=true -> 409 jira_site_has_links with linked_project_count and linked_projects.
+		rec = doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeJiraSiteHasLinks)
+		assert.Contains(t, rec.Body.String(), "Alpha Project")
+
+		// Site config is still intact.
+		getRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusOK, getRec.Code)
+		var cfg JiraConfigResponse
+		require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &cfg))
+		assert.True(t, cfg.Configured)
+
+		// With ?force=true -> 204 No Content, site cleared, link marked site_mismatch.
+		rec = doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira?force=true", nil)
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+		getRec = doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusOK, getRec.Code)
+		var afterCfg JiraConfigResponse
+		require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &afterCfg))
+		assert.False(t, afterCfg.Configured)
+		assert.Empty(t, afterCfg.SiteURL)
+		assert.Empty(t, afterCfg.CloudID)
+		assert.False(t, afterCfg.WebhooksEnabled)
+		assert.False(t, afterCfg.MCPEnabled)
+
+		link, err := s.GetJiraProjectLink(context.Background(), projA.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.JiraLinkStateSiteMismatch, link.Status.State)
+	})
+
+	t.Run("file_yaml_mode_without_links", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		require.NoError(t, os.MkdirAll(filepath.Join(home, ".scion"), 0o700))
+
+		srv, _ := testServer(t)
+		srv.SetOperationalSettings(nil)
+		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+		srv.mu.Lock()
+		srv.config.JiraConfig = JiraServerConfig{
+			SiteURL:         "https://acme.atlassian.net",
+			CloudID:         "11111111-2222-3333-4444-555555555555",
+			WebhooksEnabled: true,
+			MCPEnabled:      true,
+		}
+		srv.mu.Unlock()
+
+		// Without links, DELETE /api/v1/jira succeeds without ?force=true and clears settings.yaml.
+		rec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+		data, err := os.ReadFile(filepath.Join(home, ".scion", "settings.yaml"))
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "acme.atlassian.net")
+		assert.NotContains(t, string(data), "11111111-2222-3333-4444-555555555555")
+	})
+}

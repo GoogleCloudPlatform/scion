@@ -9534,11 +9534,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/trigger-presets", s.guarded("GET /api/v1/trigger-presets", s.requireGitHubTriggers(s.handleListTriggerPresets)))
 	s.mux.HandleFunc("POST /api/v1/trigger-presets/compile", s.guarded("POST /api/v1/trigger-presets/compile", s.requireGitHubTriggers(s.handleCompileTriggerPreset)))
 
-	// Jira Cloud integration endpoints (ptone/scion#10054, Phases A1-A2).
+	// Jira Cloud integration endpoints (ptone/scion#10054, Phases A1-A3).
 	// Gated behind hub.jira_integration; read uses hub.jira.read, mutations use hub.jira.update.
 	s.mux.HandleFunc("GET /api/v1/jira", s.guarded("GET /api/v1/jira", s.requireExperiment(experiments.JiraIntegration, s.handleGetJira)))
 	s.mux.HandleFunc("PUT /api/v1/jira", s.guarded("PUT /api/v1/jira", s.requireExperiment(experiments.JiraIntegration, s.handleUpdateJira)))
+	s.mux.HandleFunc("DELETE /api/v1/jira", s.guarded("DELETE /api/v1/jira", s.requireExperiment(experiments.JiraIntegration, s.handleDeleteJira)))
 	s.mux.HandleFunc("POST /api/v1/jira/webhook-secret/rotate", s.guarded("POST /api/v1/jira/webhook-secret/rotate", s.requireExperiment(experiments.JiraIntegration, s.handleRotateJiraWebhookSecret)))
+	s.mux.HandleFunc("GET /api/v1/jira/links", s.guarded("GET /api/v1/jira/links", s.requireExperiment(experiments.JiraIntegration, s.handleListJiraLinks)))
 	s.mux.HandleFunc("GET /api/v1/jira/service-accounts", s.guarded("GET /api/v1/jira/service-accounts", s.requireExperiment(experiments.JiraIntegration, s.handleListJiraServiceAccounts)))
 	s.mux.HandleFunc("POST /api/v1/jira/service-accounts", s.guarded("POST /api/v1/jira/service-accounts", s.requireExperiment(experiments.JiraIntegration, s.handleCreateJiraServiceAccount)))
 	s.mux.HandleFunc("PUT /api/v1/jira/service-accounts/{id}", s.guarded("PUT /api/v1/jira/service-accounts/{id}", s.requireExperiment(experiments.JiraIntegration, s.handleUpdateJiraServiceAccount)))

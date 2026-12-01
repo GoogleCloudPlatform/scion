@@ -183,7 +183,6 @@ var agentAllowed = map[string]bool{
 	"project.github.permissions": true,
 	"project.github.repos":       true,
 	"project.github.repos.list":  true,
-
 	// project.git-key.generate, set, remove, and pin-host are deliberately absent:
 	// project SSH key and known_hosts mutations require a human project admin
 	// (ptone/scion#1421, D8). Only read-only public metadata (show) is agent-allowed.
@@ -192,8 +191,13 @@ var agentAllowed = map[string]bool{
 	// Offline, read-only local bundle structural validation (ptone/scion#1174, OQ-10):
 	// no Hub calls and no persistent state changes. project.export and project.import
 	// remain human-only.
-	"project.bundle":            true,
-	"project.bundle.validate":   true,
+	"project.bundle":          true,
+	"project.bundle.validate": true,
+	// Read-only Jira Cloud status for the project (ptone/scion#10054, Q7).
+	// project.jira.bind, unbind, and verify are deliberately absent: mutating
+	// Jira bindings/verification is a human/admin session-only operation.
+	"project.jira":        true,
+	"project.jira.status": true,
 	"set-message-mode":          true,
 	"conversation":              true,
 	"conversation.list":         true,

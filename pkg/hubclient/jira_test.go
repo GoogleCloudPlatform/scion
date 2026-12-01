@@ -213,3 +213,131 @@ func TestJiraService_ServiceAccountsCRUDAndVerify(t *testing.T) {
 	assert.Equal(t, jiraServiceAccountsPath+"/asa-1", lastPath)
 	assert.Equal(t, "force=true", lastQuery)
 }
+
+func TestJiraService_LinksAndProjectEndpoints(t *testing.T) {
+	var (
+		lastMethod string
+		lastPath   string
+		lastQuery  string
+		lastBody   map[string]any
+	)
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastMethod = r.Method
+		lastPath = r.URL.Path
+		lastQuery = r.URL.RawQuery
+		lastBody = nil
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodDelete && r.URL.Path == jiraConfigPath:
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == jiraLinksPath:
+			_ = json.NewEncoder(w).Encode(ListJiraLinksResponse{
+				Links: []JiraAdminLinkSummary{{
+					ProjectID:          "proj-1",
+					ProjectName:        "Alpha",
+					ServiceAccountID:   "asa-1",
+					ServiceAccountName: "eng-rw",
+					AccessLevel:        "read_write",
+					Status:             JiraProjectLinkStatus{State: "ok", CheckedAt: &now},
+					EffectiveReady:     true,
+				}},
+				Total: 1,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/jira":
+			_ = json.NewEncoder(w).Encode(ProjectJiraStatus{
+				SiteConfigured:  true,
+				CloudIDResolved: true,
+				Linked:          true,
+				AccessLevel:     "read_write",
+				SharedWith:      []string{"Beta"},
+				Updated:         &now,
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/projects/proj-1/jira":
+			_ = json.NewEncoder(w).Encode(ProjectJiraStatus{
+				Linked:      true,
+				AccessLevel: "read",
+				Updated:     &now,
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/projects/proj-1/jira":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/jira/bindings":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(BindProjectJiraResponse{
+				Binding: JiraProjectBinding{ID: "b-1", JiraProjectID: "10001", JiraProjectKey: "ENG", VerifiedAt: now},
+				Created: true,
+				Status:  JiraProjectLinkStatus{State: "ok", CheckedAt: &now},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/projects/proj-1/jira/bindings/10001":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/jira/verify":
+			_ = json.NewEncoder(w).Encode(ProjectJiraStatus{
+				Linked:         true,
+				EffectiveReady: true,
+				Status:         &JiraProjectLinkStatus{State: "ok", CheckedAt: &now},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	c, err := New(ts.URL)
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	// DeleteConfig with force
+	require.NoError(t, c.Jira().DeleteConfig(ctx, &DeleteJiraConfigOptions{Force: true}))
+	assert.Equal(t, http.MethodDelete, lastMethod)
+	assert.Equal(t, jiraConfigPath, lastPath)
+	assert.Equal(t, "force=true", lastQuery)
+
+	// ListLinks
+	links, err := c.Jira().ListLinks(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, links.Total)
+	assert.Equal(t, "Alpha", links.Links[0].ProjectName)
+
+	// GetProjectJira
+	projStatus, err := c.Jira().GetProjectJira(ctx, "proj-1")
+	require.NoError(t, err)
+	assert.True(t, projStatus.Linked)
+	assert.Equal(t, []string{"Beta"}, projStatus.SharedWith)
+
+	// AssignProjectJira
+	assigned, err := c.Jira().AssignProjectJira(ctx, "proj-1", &AssignProjectJiraRequest{
+		ServiceAccountID: "asa-1",
+		AccessLevel:      "read",
+		Updated:          &now,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPut, lastMethod)
+	assert.Equal(t, "read", assigned.AccessLevel)
+	assert.Equal(t, "asa-1", lastBody["service_account_id"])
+
+	// BindProjectJira
+	bound, err := c.Jira().BindProjectJira(ctx, "proj-1", &BindProjectJiraRequest{JiraProjectKey: "ENG"})
+	require.NoError(t, err)
+	assert.True(t, bound.Created)
+	assert.Equal(t, "10001", bound.Binding.JiraProjectID)
+
+	// VerifyProjectJira
+	verified, err := c.Jira().VerifyProjectJira(ctx, "proj-1")
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, lastMethod)
+	assert.True(t, verified.EffectiveReady)
+
+	// UnbindProjectJira
+	require.NoError(t, c.Jira().UnbindProjectJira(ctx, "proj-1", "10001"))
+	assert.Equal(t, http.MethodDelete, lastMethod)
+	assert.Equal(t, "/api/v1/projects/proj-1/jira/bindings/10001", lastPath)
+
+	// UnassignProjectJira
+	require.NoError(t, c.Jira().UnassignProjectJira(ctx, "proj-1"))
+	assert.Equal(t, http.MethodDelete, lastMethod)
+	assert.Equal(t, "/api/v1/projects/proj-1/jira", lastPath)
+}
