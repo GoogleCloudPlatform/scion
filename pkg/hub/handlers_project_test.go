@@ -2299,7 +2299,7 @@ func TestResolveCloneToken_NoCredentials(t *testing.T) {
 		GitRemote: "github.com/test/repo",
 	}
 
-	token := srv.resolveCloneToken(context.Background(), project)
+	_, token := srv.resolveGitCredential(context.Background(), project)
 	assert.Empty(t, token, "should return empty when no credentials available")
 }
 
@@ -2326,7 +2326,7 @@ func TestResolveCloneToken_FallsBackToCreatorUserToken(t *testing.T) {
 		CreatedBy: "creator-user-1",
 	}
 
-	token := srv.resolveCloneToken(ctx, project)
+	_, token := srv.resolveGitCredential(ctx, project)
 	assert.Equal(t, "ghp_user_token_123", token, "should fall back to creator's user-scoped GITHUB_TOKEN")
 }
 
@@ -2362,7 +2362,7 @@ func TestResolveCloneToken_PrefersProjectTokenOverUserToken(t *testing.T) {
 		CreatedBy: "creator-user-2",
 	}
 
-	token := srv.resolveCloneToken(ctx, project)
+	_, token := srv.resolveGitCredential(ctx, project)
 	assert.Equal(t, "ghp_project_token", token, "should prefer project-scoped token over user-scoped token")
 }
 

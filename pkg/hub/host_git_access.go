@@ -52,10 +52,12 @@ func (s *Server) hostGitAccess(ctx context.Context, project *store.Project, clon
 		h.NoCredentialHelpers = true
 		return "", h
 	}
-	token := s.resolveCloneToken(ctx, project)
+	provider, token := s.resolveGitCredential(ctx, project)
 	if token == "" {
 		// No project credential: the fetch runs anonymously.
 		h.NoCredentialHelpers = true
+	} else {
+		h.Provider = provider
 	}
 	return token, h
 }
@@ -190,11 +192,15 @@ func (s *Server) refuseSSHCloneURL(ctx context.Context, project *store.Project, 
 	if !isSSHCloneURL(cloneURL) {
 		return nil
 	}
+	hasHTTPSToken := func() bool {
+		_, tok := s.resolveGitCredential(ctx, project)
+		return tok != ""
+	}
 	if !s.experimentEnabled(experiments.ProjectSSHKey) {
-		return sshCloneURLRefused(cloneURL, s.resolveCloneToken(ctx, project) != "")
+		return sshCloneURLRefused(cloneURL, hasHTTPSToken())
 	}
 	if s.store == nil || project == nil {
-		if s.resolveCloneToken(ctx, project) != "" {
+		if hasHTTPSToken() {
 			return errSSHCloneURLProjectTokenHTTPSOnly
 		}
 		return errSSHCloneURLNoKey
@@ -202,7 +208,7 @@ func (s *Server) refuseSSHCloneURL(ctx context.Context, project *store.Project, 
 	row, err := s.store.GetProjectGitSSHKey(ctx, project.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			if s.resolveCloneToken(ctx, project) != "" {
+			if hasHTTPSToken() {
 				return errSSHCloneURLProjectTokenHTTPSOnly
 			}
 			return errSSHCloneURLNoKey

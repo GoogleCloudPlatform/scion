@@ -32,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery"
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery/schemas"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
@@ -43,6 +44,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs/provisioner"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/shareddirs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1446,9 +1449,11 @@ func (s *Server) provisionSharedWorkspace(ctx context.Context, project *store.Pr
 
 	// Resolve transport-appropriate credentials (D11): an SSH clone URL is
 	// checked via refuseSSHCloneURL and, if admitted, loads only the project
-	// SSH identity (never the HTTPS token); a non-SSH clone URL resolves only
-	// the HTTPS token bound to the project's recorded remote (never the SSH key).
+	// SSH identity (never the HTTPS token or provider); a non-SSH clone URL
+	// resolves only the HTTPS token bound to the project's recorded remote
+	// (never the SSH key).
 	var cloneToken, tokenRemote string
+	var cloneProvider scm.Provider
 	var cloneSSHIdentity *util.SSHIdentity
 	var cloneSSHRemote string
 	if cloneCfg != nil {
@@ -1464,7 +1469,7 @@ func (s *Server) provisionSharedWorkspace(ctx context.Context, project *store.Pr
 			cloneSSHIdentity = h.SSHIdentity
 			cloneSSHRemote = project.GitRemote
 		} else if project.GitRemote != "" {
-			cloneToken = s.resolveCloneToken(ctx, project)
+			cloneProvider, cloneToken = s.resolveGitCredential(ctx, project)
 			if cloneToken != "" {
 				tokenRemote = project.GitRemote
 			}
@@ -1478,6 +1483,7 @@ func (s *Server) provisionSharedWorkspace(ctx context.Context, project *store.Pr
 		CloneTokenRemote: tokenRemote,
 		CloneSSHIdentity: cloneSSHIdentity,
 		CloneSSHRemote:   cloneSSHRemote,
+		CloneProvider:    cloneProvider,
 	})
 	if err == nil {
 		return nil
@@ -1838,13 +1844,86 @@ func installationListsRepo(inst store.GitHubInstallation, ownerRepo string) bool
 	return false
 }
 
-// resolveCloneToken resolves a GitHub token for cloning a project's repository.
-// It tries GitHub App installation tokens first, then project secrets, then the
-// creating user's profile-level GitHub token as a final fallback. This last
-// fallback solves the bootstrap problem where a new project linked to a private
-// repo has no project-level credentials yet; it applies only to a project
-// whose recorded remote is on the GitHub host (personalTokenHostAllowed).
-func (s *Server) resolveCloneToken(ctx context.Context, project *store.Project) string {
+// resolveGitCredential resolves the SCM provider and HTTPS git token for
+// cloning or fetching a project's repository.
+//
+// When scm.multi_provider is disabled, it preserves legacy GitHub-only
+// behavior verbatim: GitHub App installation token > project GITHUB_TOKEN >
+// creator's user-level GITHUB_TOKEN (when personalTokenHostAllowed).
+//
+// When scm.multi_provider is enabled (design §3.7), precedence for a project
+// remote R with known provider p is:
+//  1. GitHub App installation token (when p == scm.GitHub)
+//  2. Project-scope convention keys scmauth.Keys(R) (deepest-first; D4b)
+//  3. Project-scope default key scmauth.DefaultKey(p)
+//  4. Creator's user-scope default key scmauth.DefaultKey(p), only when
+//     personalTokenHostAllowedForProvider(R, p, gitHubHost)
+//
+// Unknown providers get no token. Keys are built exclusively from the
+// remote's own provider, and secret lookups apply isProvisionCredentialSecretType
+// via credentialForImport.
+func (s *Server) resolveGitCredential(ctx context.Context, project *store.Project) (scm.Provider, string) {
+	if project == nil {
+		return "", ""
+	}
+	if !s.experimentEnabled(experiments.SCMMultiProvider) {
+		tok := s.resolveCloneTokenLegacy(ctx, project)
+		if tok == "" {
+			return "", ""
+		}
+		return scm.GitHub, tok
+	}
+
+	ghHost := s.personalTokenGitHubHost()
+	repo, ok := parseProjectSCMRemote(project.GitRemote, ghHost)
+	if !ok {
+		return "", ""
+	}
+	p := repo.Provider
+
+	// (1) GitHub App installation token for GitHub (unchanged).
+	if p == scm.GitHub && project.GitHubInstallationID != nil {
+		token, _, err := s.MintGitHubAppTokenForProject(ctx, project)
+		if err == nil && token != "" {
+			return p, token
+		}
+		if err != nil {
+			s.projectsLogger().Warn("failed to mint GitHub App token for clone, trying secrets",
+				"project_id", project.ID, "error", err.Error())
+		}
+	}
+
+	// (2) Project-scope convention keys scmauth.Keys(R), deepest-first (D4b).
+	if val, _ := s.scmConventionCredential(ctx, secret.ScopeProject, project.ID, repo); val != "" {
+		return p, val
+	}
+
+	defaultKey := scmauth.DefaultKey(p)
+	if defaultKey == "" {
+		return p, ""
+	}
+
+	// (3) Project-scope default key.
+	if val := s.credentialForImport(ctx, secret.ScopeProject, project.ID, defaultKey); val != "" {
+		return p, val
+	}
+
+	// (4) Creator's user-scope default key, only when the recorded remote is
+	// on the provider's allowed host.
+	if project.CreatedBy != "" && personalTokenHostAllowedForProvider(project.GitRemote, p, ghHost) {
+		if val := s.credentialForImport(ctx, secret.ScopeUser, project.CreatedBy, defaultKey); val != "" {
+			s.projectsLogger().Info("using creator's git token for project clone",
+				"project_id", project.ID, "user_id", project.CreatedBy, "provider", string(p))
+			return p, val
+		}
+	}
+
+	return p, ""
+}
+
+// resolveCloneTokenLegacy is the pre-multi-provider GitHub-only clone token
+// resolver, retained verbatim for when scm.multi_provider is disabled.
+func (s *Server) resolveCloneTokenLegacy(ctx context.Context, project *store.Project) string {
 	// Try GitHub App token first
 	if project.GitHubInstallationID != nil {
 		token, _, err := s.MintGitHubAppTokenForProject(ctx, project)

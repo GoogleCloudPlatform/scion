@@ -16,12 +16,16 @@ package hub
 
 import (
 	"crypto/subtle"
+	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // A PERSONAL git token is a GITHUB_TOKEN that belongs to a user rather than
@@ -40,17 +44,94 @@ import (
 // a GitHub App installation token minted for the agent's own project in this
 // dispatch, and the project's own project-scope GITHUB_TOKEN secret.
 
-// personalTokenHostAllowed reports whether a personal token may be offered to
-// gitRemote: true only when gitRemote names an owner/repo on gitHubHost,
-// compared with githubapp.RemoteOwnerRepo (canonical host; an ssh:// port is
-// ignored, an https port is part of the host, so only the default port
-// matches). An empty gitRemote or gitHubHost is never allowed.
+// parseProjectSCMRemote resolves a project's recorded git remote (full URL,
+// scp-style SSH, or util.NormalizeGitRemote's bare "host/path" form) into a
+// known scm.Repo. When gitHubHost is configured to a non-github.com host
+// (GHES / GHE.com), remotes matching that host resolve as scm.GitHub.
+// Unknown hosts or invalid remotes return (scm.Repo{}, false).
+func parseProjectSCMRemote(gitRemote, gitHubHost string) (scm.Repo, bool) {
+	s := strings.TrimSpace(gitRemote)
+	if s == "" {
+		return scm.Repo{}, false
+	}
+	if gitHubHost != "" && !strings.EqualFold(gitHubHost, "github.com") {
+		if owner, repoName, ok := githubapp.RemoteOwnerRepo(s, gitHubHost); ok {
+			return scm.Repo{
+				Provider: scm.GitHub,
+				Host:     githubapp.CanonicalHost(gitHubHost),
+				Path:     scm.RepoPath{owner, repoName},
+			}, true
+		}
+	}
+	if repo, err := scm.ParseRemote(s, nil); err == nil && repo.Provider.Valid() {
+		return repo, true
+	}
+	// util.NormalizeGitRemote produces bare "host/path" without a scheme.
+	// Retry as https:// when there is no scheme and no colon before the first
+	// slash (not scp-style and not host:port).
+	if !strings.Contains(s, "://") && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, ".") {
+		if slash := strings.Index(s, "/"); slash > 0 && !strings.Contains(s[:slash], ":") {
+			if repo, err := scm.ParseRemote("https://"+s, nil); err == nil && repo.Provider.Valid() {
+				return repo, true
+			}
+		}
+	}
+	return scm.Repo{}, false
+}
+
+// personalTokenHostAllowed reports whether a personal GitHub token may be
+// offered to gitRemote: true only when gitRemote names an owner/repo on
+// gitHubHost, compared with githubapp.RemoteOwnerRepo (canonical host; an
+// ssh:// port is ignored, an https port is part of the host, so only the
+// default port matches). An empty gitRemote or gitHubHost is never allowed.
 func personalTokenHostAllowed(gitRemote, gitHubHost string) bool {
-	if gitRemote == "" || gitHubHost == "" {
+	return personalTokenHostAllowedForProvider(gitRemote, scm.GitHub, gitHubHost)
+}
+
+// personalTokenHostAllowedForProvider reports whether a personal (user-scope)
+// default token for provider may be offered to gitRemote.
+//
+// For scm.GitHub, gitRemote must match gitHubHost via githubapp.RemoteOwnerRepo
+// (supporting github.com as well as configured GHES / GHE.com hosts).
+// For other built-in SaaS providers (GitLab, Azure DevOps, Bitbucket),
+// gitRemote must parse to that exact provider on its built-in host with no
+// non-default HTTPS/HTTP port. Unknown providers and empty remotes are never
+// allowed.
+func personalTokenHostAllowedForProvider(gitRemote string, provider scm.Provider, gitHubHost string) bool {
+	if gitRemote == "" || !provider.Valid() {
 		return false
 	}
-	_, _, ok := githubapp.RemoteOwnerRepo(gitRemote, gitHubHost)
-	return ok
+	if provider == scm.GitHub {
+		if gitHubHost == "" {
+			return false
+		}
+		_, _, ok := githubapp.RemoteOwnerRepo(gitRemote, gitHubHost)
+		return ok
+	}
+
+	raw := strings.TrimSpace(gitRemote)
+	lower := strings.ToLower(raw)
+	isSSH := strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(lower, "git+ssh://") || strings.HasPrefix(lower, "ssh+git://")
+	if !isSSH {
+		if strings.Contains(raw, "://") {
+			u, err := url.Parse(raw)
+			if err != nil || u.Port() != "" {
+				return false
+			}
+		} else {
+			normalized := util.NormalizeGitRemote(raw)
+			if normalized == "" || strings.Contains(normalized, "@") {
+				return false
+			}
+			host, _, ok := strings.Cut(normalized, "/")
+			if !ok || strings.Contains(host, ":") {
+				return false
+			}
+		}
+	}
+
+	repo, ok := parseProjectSCMRemote(raw, gitHubHost)
+	return ok && repo.Provider == provider
 }
 
 // personalTokenGitHubHost returns the GitHub host personal tokens may go to:
@@ -85,22 +166,44 @@ func (d *HTTPAgentDispatcher) personalTokenGitHubHost() string {
 // the project-scope GITHUB_TOKEN it put into the env itself ("" when none; the
 // no-auth path).
 type gitTokenDispatch struct {
-	projectID    string
-	gitRemote    string
-	env          map[string]string
-	secrets      []ResolvedSecret
-	boundTokens  []string
-	projectToken string
+	projectID           string
+	gitRemote           string
+	env                 map[string]string
+	secrets             []ResolvedSecret
+	boundTokens         []string
+	projectToken        string
+	multiProvider       bool
+	provider            scm.Provider
+	tokenEnv            string
+	resolvedForProvider bool
 }
 
 // withholdTokenRemote reports whether the dispatch must send no token remote
 // (api.GitCloneConfig.TokenRemote), so that sciontool init, sciontool
 // provision and the shared-workspace helper offer git no token at all. It is
-// true when the recorded remote is not on the GitHub host and the token git
-// would see is not positively project-bound (gitTokenProjectBound).
+// true when the recorded remote is not on the allowed provider host and the
+// token git would see is not positively project-bound (gitTokenProjectBound).
 func (d *HTTPAgentDispatcher) withholdTokenRemote(td gitTokenDispatch) bool {
 	if td.gitRemote == "" {
 		return false // no token remote is sent anyway
+	}
+	if td.multiProvider {
+		if !td.provider.Valid() {
+			return true
+		}
+		// Non-GitHub providers: withhold TokenRemote (and Provider) unless a
+		// credential for td.provider was actually resolved, whether the broker
+		// is capable or old. This prevents an unrelated GITHUB_TOKEN from ever
+		// being paired with a GitLab/ADO/Bitbucket remote (including on
+		// old-image fallback), and ensures public/anonymous Bitbucket repos
+		// carry no TokenRemote or Provider.
+		if td.provider != scm.GitHub && !td.resolvedForProvider {
+			return true
+		}
+		if personalTokenHostAllowedForProvider(td.gitRemote, td.provider, d.personalTokenGitHubHost()) {
+			return false
+		}
+		return !gitTokenProjectBound(td)
 	}
 	if personalTokenHostAllowed(td.gitRemote, d.personalTokenGitHubHost()) {
 		return false
@@ -108,17 +211,21 @@ func (d *HTTPAgentDispatcher) withholdTokenRemote(td gitTokenDispatch) bool {
 	return !gitTokenProjectBound(td)
 }
 
-// gitTokenProjectBound reports whether every GITHUB_TOKEN the agent can see
-// is project-bound. The candidates are the env value and every
-// environment-type secret projected to GITHUB_TOKEN. A secret candidate is
-// project-bound only when the hub resolved it from the project scope. The env
-// value is project-bound only when it equals the App installation token
-// minted for the agent's own project in this dispatch, the project-scope
-// GITHUB_TOKEN the dispatch itself put into the env, or a project-scope
-// secret candidate. No candidate at all is not project-bound: the token then
-// comes from somewhere the hub does not see (the caller's env at gather, or
-// the broker).
+// gitTokenProjectBound reports whether every git token the agent can see under
+// the target env var (td.tokenEnv, defaulting to provision.GitTokenEnv) is
+// project-bound. The candidates are the env value and every environment-type
+// secret projected to that env var. A secret candidate is project-bound only
+// when the hub resolved it from the project scope. The env value is
+// project-bound only when it equals the App installation token minted for the
+// agent's own project in this dispatch, the project-scope token the dispatch
+// itself put into the env, or a project-scope secret candidate. No candidate
+// at all is not project-bound: the token then comes from somewhere the hub
+// does not see (the caller's env at gather, or the broker).
 func gitTokenProjectBound(td gitTokenDispatch) bool {
+	tokenEnv := td.tokenEnv
+	if tokenEnv == "" {
+		tokenEnv = provision.GitTokenEnv
+	}
 	bound := make([]string, 0, len(td.boundTokens)+1)
 	bound = append(bound, td.boundTokens...)
 	bound = append(bound, td.projectToken)
@@ -131,7 +238,7 @@ func gitTokenProjectBound(td gitTokenDispatch) bool {
 		if target == "" {
 			target = s.Name
 		}
-		if target != provision.GitTokenEnv {
+		if target != tokenEnv {
 			continue
 		}
 		candidates++
@@ -140,7 +247,7 @@ func gitTokenProjectBound(td gitTokenDispatch) bool {
 		}
 		bound = append(bound, s.Value)
 	}
-	if v := td.env[provision.GitTokenEnv]; v != "" {
+	if v := td.env[tokenEnv]; v != "" {
 		candidates++
 		if !slices.ContainsFunc(bound, func(b string) bool {
 			return b != "" && subtle.ConstantTimeCompare([]byte(v), []byte(b)) == 1
@@ -163,19 +270,23 @@ func withoutTokenRemote(gc *api.GitCloneConfig) *api.GitCloneConfig {
 }
 
 // restrictPersonalTokenRemote clears the token remote of both clone settings
-// when withholdTokenRemote says so. It only ever clears, so running it again
-// after more env is merged (finalize-env) is safe.
+// when withholdTokenRemote says so.
 func (d *HTTPAgentDispatcher) restrictPersonalTokenRemote(td gitTokenDispatch, gitClone, sharedClone **api.GitCloneConfig) {
 	if (*gitClone == nil || (*gitClone).TokenRemote == "") && (*sharedClone == nil || (*sharedClone).TokenRemote == "") {
 		return
 	}
-	if !d.withholdTokenRemote(td) {
+	if d.withholdTokenRemote(td) {
+		if td.multiProvider {
+			d.log.Info("git token not offered: no credential was resolved for the project's git provider or remote",
+				"project_id", td.projectID, "provider", string(td.provider))
+		} else {
+			d.log.Info("git token not offered: the project's git remote is not on the GitHub host and the token is not the project's own",
+				"project_id", td.projectID)
+		}
+		*gitClone = withoutTokenRemote(*gitClone)
+		*sharedClone = withoutTokenRemote(*sharedClone)
 		return
 	}
-	d.log.Info("git token not offered: the project's git remote is not on the GitHub host and the token is not the project's own",
-		"project_id", td.projectID)
-	*gitClone = withoutTokenRemote(*gitClone)
-	*sharedClone = withoutTokenRemote(*sharedClone)
 }
 
 // restrictCreateRequestTokenRemote applies restrictPersonalTokenRemote to a
@@ -184,12 +295,23 @@ func (d *HTTPAgentDispatcher) restrictCreateRequestTokenRemote(req *RemoteCreate
 	if req == nil || req.Config == nil {
 		return
 	}
+	projectToken := req.noAuthProjectToken
+	if req.scmGitDelivery.clearLegacyProject {
+		projectToken = ""
+	}
+	if req.scmGitDelivery.projectToken != "" {
+		projectToken = req.scmGitDelivery.projectToken
+	}
 	d.restrictPersonalTokenRemote(gitTokenDispatch{
-		projectID:    req.ProjectID,
-		gitRemote:    req.projectGitRemote,
-		env:          req.ResolvedEnv,
-		secrets:      req.ResolvedSecrets,
-		boundTokens:  req.projectBoundTokens,
-		projectToken: req.noAuthProjectToken,
+		projectID:           req.ProjectID,
+		gitRemote:           req.projectGitRemote,
+		env:                 req.ResolvedEnv,
+		secrets:             req.ResolvedSecrets,
+		boundTokens:         req.projectBoundTokens,
+		projectToken:        projectToken,
+		multiProvider:       req.scmGitDelivery.multiProvider,
+		provider:            req.scmGitDelivery.provider,
+		tokenEnv:            req.scmGitDelivery.tokenEnv,
+		resolvedForProvider: req.scmGitDelivery.resolvedForProvider,
 	}, &req.Config.GitClone, &req.Config.SharedWorkspaceClone)
 }
