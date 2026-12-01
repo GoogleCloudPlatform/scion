@@ -154,6 +154,12 @@ type ServerConfigResponse struct {
 	// definitions eligible for server.auth.default_user_role when the
 	// hub.custom_default_user_role experiment is enabled (ptone/scion#8288).
 	EligibleDefaultRoles []EligibleDefaultRole `json:"eligible_default_roles,omitempty"`
+
+	// IneligibleDefaultRoles lists, read-only, custom system-scope role
+	// definitions that cannot be selected for server.auth.default_user_role
+	// (along with their blocking permissions and reason) when the
+	// hub.custom_default_user_role experiment is enabled (ptone/scion#10375).
+	IneligibleDefaultRoles []IneligibleDefaultRole `json:"ineligible_default_roles,omitempty"`
 }
 
 // ServerConfigUpdateRequest is the payload for updating settings.

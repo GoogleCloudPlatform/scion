@@ -31,6 +31,7 @@
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch, extractApiError, parseApiError } from '../../client/api.js';
+import { setServerFlags } from '../../utils/feature-flags.js';
 import { formatInstantWithZone } from '../../utils/time.js';
 import { srOnlyStyles } from '../shared/styles.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
@@ -203,7 +204,7 @@ export class ScionAdminExperiments extends LitElement {
     }
   }
 
-  private async load(): Promise<void> {
+  private async load(syncFlags = false): Promise<void> {
     this.loading = true;
     this.loadError = null;
     this.forbidden = false;
@@ -224,6 +225,9 @@ export class ScionAdminExperiments extends LitElement {
       }
       const data = (await res.json()) as AdminExperimentsResponse;
       this.applyResponse(data);
+      if (syncFlags) {
+        this.syncClientFeatureFlags(data);
+      }
     } catch {
       this.loadError = 'Failed to load experiments.';
     } finally {
@@ -239,6 +243,18 @@ export class ScionAdminExperiments extends LitElement {
     this.unknownOverrides = data.unknown_overrides ?? {};
     this.updatedAt = data.updated_at ?? null;
     this.updatedBy = data.updated_by ?? null;
+  }
+
+  private syncClientFeatureFlags(data: AdminExperimentsResponse): void {
+    const flags: Record<string, boolean> = {};
+    for (const exp of data.experiments ?? []) {
+      if (Array.isArray(exp.layers) && exp.layers.includes('web')) {
+        flags[exp.name] = Boolean(exp.enabled);
+      }
+    }
+    if (Object.keys(flags).length > 0) {
+      setServerFlags(flags);
+    }
   }
 
   /** `value` is the new override: `true`/`false` sets it, `null` resets to default. */
@@ -272,7 +288,7 @@ export class ScionAdminExperiments extends LitElement {
           info.code === 'experiments_malformed'
             ? info.message
             : 'Changed by another administrator. Reloading current values.';
-        await this.load();
+        await this.load(true);
         return;
       }
 
@@ -285,6 +301,7 @@ export class ScionAdminExperiments extends LitElement {
 
       const data = (await res.json()) as AdminExperimentsResponse;
       this.applyResponse(data);
+      this.syncClientFeatureFlags(data);
     } catch {
       this.writeError = 'Failed to update experiment';
       this.experiments = previous;
@@ -311,6 +328,7 @@ export class ScionAdminExperiments extends LitElement {
       }
       const data = (await res.json()) as AdminExperimentsResponse;
       this.applyResponse(data);
+      this.syncClientFeatureFlags(data);
     } catch {
       this.writeError = 'Failed to reset experiments';
       await this.load();

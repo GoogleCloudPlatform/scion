@@ -6,6 +6,7 @@ import {
   CUSTOM_DEFAULT_USER_ROLE_FLAG,
   resetServerFlagStateForTests,
   setFeatureFlag,
+  setServerFlags,
 } from '../../utils/feature-flags.js';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
 import type { ScionPageAdminServerConfig } from './admin-server-config.js';
@@ -2770,6 +2771,189 @@ describe('scion-page-admin-server-config', () => {
         'contractor',
       ]);
       expect(options[2].hasAttribute('disabled')).toBe(true);
+    });
+
+    it('renders ineligible custom roles as disabled options with reasons and a hint list when experiment is on', async () => {
+      setFeatureFlag(CUSTOM_DEFAULT_USER_ROLE_FLAG, true);
+      const config = makeBaseConfig({
+        settings_tier: 'db',
+        eligible_default_roles: [{ id: 'r-1', name: 'contractor', description: 'Safe clone' }],
+        ineligible_default_roles: [
+          {
+            id: 'r-2',
+            name: 'catalog-writer',
+            reason: 'contains unsupported permissions: skill.create, template.delete',
+            blocking_permissions: ['skill.create', 'template.delete'],
+          },
+          {
+            id: 'r-3',
+            name: 'member',
+            reason:
+              'role name "member" is reserved and cannot be selected as a custom default user role',
+          },
+        ],
+      });
+      let capturedPayload: Record<string, unknown> | null = null;
+      element = await createComponent(
+        createFetchHandler(config, {
+          putHandler: (body) => {
+            capturedPayload = body;
+            return { status: 200, body: { reload: { applied: ['access'] } } };
+          },
+        })
+      );
+
+      const options = defaultRoleOptions(element);
+      expect(options.map((o) => o.getAttribute('value'))).toEqual([
+        'member',
+        'viewer',
+        'contractor',
+        'catalog-writer',
+        'ineligible:r-3',
+      ]);
+      expect(options[3].hasAttribute('disabled')).toBe(true);
+      expect(options[3].textContent?.replace(/\s+/g, ' ').trim()).toContain(
+        'catalog-writer (ineligible: unsupported permissions: skill.create, template.delete)'
+      );
+      expect(options[4].hasAttribute('disabled')).toBe(true);
+      expect(options[4].textContent?.replace(/\s+/g, ' ').trim()).toContain('reserved');
+
+      const hint = query(element, '.default-user-role-ineligible');
+      expect(hint).not.toBeNull();
+      expect(hint!.textContent).toContain('catalog-writer');
+      expect(hint!.textContent).toContain('skill.create');
+      expect(hint!.textContent).toContain('template.delete');
+      expect(hint!.querySelector('a[href="/admin/roles"]')).not.toBeNull();
+
+      // Saving does not include read-only ineligible_default_roles in PUT payload.
+      const select = query(element, 'sl-select.default-user-role-select') as HTMLElement & {
+        value: string;
+      };
+      select.value = 'contractor';
+      select.dispatchEvent(new Event('sl-change'));
+      await (element as any).updateComplete;
+
+      const buttons = queryAll(element, 'sl-button[variant="primary"]');
+      const saveBtn = buttons.find((b) => b.textContent?.trim() === 'Save & Reload');
+      (saveBtn as HTMLElement).click();
+      await vi.waitFor(() => {
+        expect(capturedPayload).not.toBeNull();
+      });
+      expect(capturedPayload!.ineligible_default_roles).toBeUndefined();
+    });
+
+    it('hides ineligible custom roles when experiment is off', async () => {
+      setFeatureFlag(CUSTOM_DEFAULT_USER_ROLE_FLAG, false);
+      const config = makeBaseConfig({
+        ineligible_default_roles: [
+          {
+            id: 'r-2',
+            name: 'catalog-writer',
+            reason: 'contains unsupported permissions: skill.create',
+            blocking_permissions: ['skill.create'],
+          },
+        ],
+      });
+      element = await createComponent(createFetchHandler(config));
+
+      expect(defaultRoleOptions(element).map((o) => o.getAttribute('value'))).toEqual([
+        'member',
+        'viewer',
+      ]);
+      expect(query(element, '.default-user-role-ineligible')).toBeNull();
+    });
+
+    it('does not duplicate a configured ineligible role as a separate unavailable option', async () => {
+      setFeatureFlag(CUSTOM_DEFAULT_USER_ROLE_FLAG, true);
+      const base = makeBaseConfig();
+      const config = {
+        ...base,
+        server: {
+          ...base.server,
+          auth: {
+            ...base.server.auth,
+            default_user_role: 'catalog-writer',
+          },
+        },
+        ineligible_default_roles: [
+          {
+            id: 'r-2',
+            name: 'catalog-writer',
+            reason: 'contains unsupported permissions: template.create',
+            blocking_permissions: ['template.create'],
+          },
+        ],
+      };
+      element = await createComponent(createFetchHandler(config));
+
+      const writerOptions = defaultRoleOptions(element).filter(
+        (o) => o.getAttribute('value') === 'catalog-writer'
+      );
+      expect(writerOptions).toHaveLength(1);
+      expect(writerOptions[0].hasAttribute('disabled')).toBe(true);
+      expect(writerOptions[0].textContent).toContain('template.create');
+    });
+
+    it('re-fetches eligible and ineligible roles when custom_default_user_role turns on in-page', async () => {
+      setServerFlags({ [CUSTOM_DEFAULT_USER_ROLE_FLAG]: false });
+      let serverConfigCalls = 0;
+      const baseConfigOff = makeBaseConfig();
+      const baseConfigOn = makeBaseConfig({
+        eligible_default_roles: [{ id: 'r-1', name: 'contractor', description: 'Safe clone' }],
+        ineligible_default_roles: [
+          {
+            id: 'r-2',
+            name: 'catalog-writer',
+            reason: 'contains unsupported permissions: skill.create',
+            blocking_permissions: ['skill.create'],
+          },
+        ],
+      });
+
+      const baseHandler = createFetchHandler(baseConfigOff);
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const pathname = new URL(url, 'http://localhost').pathname;
+        if (
+          pathname === '/api/v1/admin/server-config' &&
+          (!init?.method || init.method === 'GET')
+        ) {
+          serverConfigCalls++;
+          const body = serverConfigCalls === 1 ? baseConfigOff : baseConfigOn;
+          return new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return baseHandler(input, init);
+      });
+
+      element = await createComponent(fetchMock);
+      expect(serverConfigCalls).toBe(1);
+      expect(defaultRoleOptions(element).map((o) => o.getAttribute('value'))).toEqual([
+        'member',
+        'viewer',
+      ]);
+
+      // Simulate <scion-admin-experiments> enabling the flag via setServerFlags.
+      setServerFlags({ [CUSTOM_DEFAULT_USER_ROLE_FLAG]: true });
+
+      await vi.waitFor(() => {
+        expect(serverConfigCalls).toBe(2);
+        expect(defaultRoleOptions(element!).map((o) => o.getAttribute('value'))).toEqual([
+          'member',
+          'viewer',
+          'contractor',
+          'catalog-writer',
+        ]);
+      });
+
+      const options = defaultRoleOptions(element);
+      expect(options[3].hasAttribute('disabled')).toBe(true);
+      expect(query(element, '.default-user-role-ineligible')?.textContent).toContain(
+        'skill.create'
+      );
     });
   });
 
