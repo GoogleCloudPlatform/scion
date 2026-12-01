@@ -7700,25 +7700,55 @@ export class ScionPageChat extends LitElement {
                   </sl-dropdown>
                 `
               : nothing}
-            <sl-dropdown>
-              <sl-tooltip content="Export conversation" slot="trigger">
-                <sl-icon-button name="download" label="Export conversation"></sl-icon-button>
-              </sl-tooltip>
-              <sl-menu>
-                <sl-menu-item @click=${() => this.exportMarkdown()}>
-                  <sl-icon slot="prefix" name="filetype-md"></sl-icon>
-                  Download as Markdown
-                </sl-menu-item>
-                <sl-menu-item @click=${() => this.exportPrint()}>
-                  <sl-icon slot="prefix" name="printer"></sl-icon>
-                  Print / Save as PDF
-                </sl-menu-item>
-                <sl-menu-item @click=${() => void this.exportClipboard()}>
-                  <sl-icon slot="prefix" name="clipboard"></sl-icon>
-                  Copy to clipboard
-                </sl-menu-item>
-              </sl-menu>
-            </sl-dropdown>
+            <sl-tooltip content="Export conversation">
+              <sl-dropdown
+                placement="bottom-end"
+                @sl-show=${(e: Event): void => {
+                  if (e.target !== e.currentTarget) return;
+                  const parent = (e.currentTarget as HTMLElement).parentElement;
+                  if (parent?.localName === 'sl-tooltip') {
+                    const tip = parent as HTMLElement & {
+                      disabled: boolean;
+                      hide?: () => Promise<void>;
+                    };
+                    tip.disabled = true;
+                    void tip.hide?.();
+                  }
+                }}
+                @sl-hide=${(e: Event): void => {
+                  if (e.target !== e.currentTarget) return;
+                  const parent = (e.currentTarget as HTMLElement).parentElement;
+                  if (parent?.localName === 'sl-tooltip') {
+                    const tip = parent as HTMLElement & {
+                      disabled: boolean;
+                      open: boolean;
+                    };
+                    tip.disabled = false;
+                    tip.open = false;
+                  }
+                }}
+              >
+                <sl-icon-button
+                  slot="trigger"
+                  name="download"
+                  label="Export conversation"
+                ></sl-icon-button>
+                <sl-menu>
+                  <sl-menu-item @click=${() => this.exportMarkdown()}>
+                    <sl-icon slot="prefix" name="filetype-md"></sl-icon>
+                    Download as Markdown
+                  </sl-menu-item>
+                  <sl-menu-item @click=${() => this.exportPrint()}>
+                    <sl-icon slot="prefix" name="printer"></sl-icon>
+                    Print / Save as PDF
+                  </sl-menu-item>
+                  <sl-menu-item @click=${() => void this.exportClipboard()}>
+                    <sl-icon slot="prefix" name="clipboard"></sl-icon>
+                    Copy to clipboard
+                  </sl-menu-item>
+                </sl-menu>
+              </sl-dropdown>
+            </sl-tooltip>
           </span>
           ${this.headerShowsOpenDecisions(conv)
             ? html`<scion-chat-open-decisions

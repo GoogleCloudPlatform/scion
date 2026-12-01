@@ -4422,4 +4422,46 @@ describe('chat page — cross-conversation star jump closes search', () => {
     expect(navigateTo).not.toHaveBeenCalled();
     expect(scrollToMessageById).toHaveBeenCalledWith('msg-same', true, true);
   });
+
+  it('anchors the export dropdown directly on sl-icon-button instead of a display:contents sl-tooltip', () => {
+    const el = createPage();
+    el.v2Conversation = {
+      conversationKey: 'topic-1',
+      projectId: 'p1',
+      threadName: 'general',
+      isDM: false,
+    };
+
+    const header = renderToFragment(el.renderV2Conversation()).querySelector('.v2-thread-header');
+    expect(header).not.toBeNull();
+    // No sl-tooltip may serve as a dropdown slot="trigger" (sl-tooltip uses display: contents).
+    expect(header?.querySelector('sl-tooltip[slot="trigger"]')).toBeNull();
+
+    const trigger = header?.querySelector(
+      'sl-dropdown > sl-icon-button[slot="trigger"][name="download"][label="Export conversation"]'
+    );
+    expect(trigger).not.toBeNull();
+
+    const dropdown = trigger?.closest('sl-dropdown') as HTMLElement | null;
+    expect(dropdown).not.toBeNull();
+    expect(dropdown?.getAttribute('placement')).toBe('bottom-end');
+
+    const tooltip = dropdown?.parentElement as
+      | (HTMLElement & { disabled?: boolean; open?: boolean; hide?: () => Promise<void> })
+      | null;
+    expect(tooltip?.localName).toBe('sl-tooltip');
+    expect(tooltip?.getAttribute('content')).toBe('Export conversation');
+
+    // Opening the dropdown disables/hides the wrapping tooltip; closing re-enables it.
+    const hideSpy = vi.fn().mockResolvedValue(undefined);
+    tooltip!.hide = hideSpy;
+    tooltip!.open = true;
+    dropdown!.dispatchEvent(new Event('sl-show', { bubbles: true }));
+    expect(tooltip!.disabled).toBe(true);
+    expect(hideSpy).toHaveBeenCalledOnce();
+
+    dropdown!.dispatchEvent(new Event('sl-hide', { bubbles: true }));
+    expect(tooltip!.disabled).toBe(false);
+    expect(tooltip!.open).toBe(false);
+  });
 });
