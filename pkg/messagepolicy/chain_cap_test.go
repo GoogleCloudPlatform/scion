@@ -426,6 +426,14 @@ func TestChainAuthoringScope_ParityTable(t *testing.T) {
 					atCap := validChainAuthoringSpec()
 					atCap.OnUncertain = messagepolicy.OutcomeReject
 					atCap.Steps = buildJudgmentSteps(scope.MaxJudgmentSteps)
+					atCap.Steps[len(atCap.Steps)-1].VerdictMapping = &messagepolicy.VerdictMappingInput{
+						Question:    "q1",
+						AnswerMatch: &messagepolicy.AnswerMatchInput{Bool: boolPtr(true)},
+						Metric:      "p_top",
+						Op:          ">=",
+						Threshold:   0.8,
+						Verdict:     messagepolicy.ChainVerdictReject,
+					}
 					_, err = ev.ValidateAuthoring(ctx, atCap)
 					require.NoError(t, err)
 

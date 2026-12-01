@@ -268,16 +268,27 @@ func TestChainAuthoring_JudgmentMatrix(t *testing.T) {
 		_, err := ev.ValidateAuthoring(ctx, sp)
 		require.NoError(t, err, "F6: 3 judgment steps + violation must validate")
 
-		// 8 judgment steps (equal to MaxChainSteps) also validates.
+		// 8 judgment steps (equal to MaxChainSteps) also validates when verdict-capable.
 		sp8 := baseSpec()
 		sp8.Steps = make([]messagepolicy.ChainStepSpec, 0, messagepolicy.MaxChainSteps)
 		for i := range messagepolicy.MaxChainSteps {
-			sp8.Steps = append(sp8.Steps, messagepolicy.ChainStepSpec{
+			st := messagepolicy.ChainStepSpec{
 				ID:        fmt.Sprintf("j%d", i+1),
 				Role:      messagepolicy.StepRoleJudgment,
 				Dialect:   messagepolicy.StepDialectSystemOne,
 				SystemOne: p45BinarySpec("p45-inst", fmt.Sprintf("q%d", i+1)),
-			})
+			}
+			if i == messagepolicy.MaxChainSteps-1 {
+				st.VerdictMapping = &messagepolicy.VerdictMappingInput{
+					Question:    fmt.Sprintf("q%d", i+1),
+					AnswerMatch: &messagepolicy.AnswerMatchInput{Bool: boolPtr(true)},
+					Metric:      "p_top",
+					Op:          ">=",
+					Threshold:   0.8,
+					Verdict:     messagepolicy.ChainVerdictReject,
+				}
+			}
+			sp8.Steps = append(sp8.Steps, st)
 		}
 		_, err = ev.ValidateAuthoring(ctx, sp8)
 		require.NoError(t, err, "F6: max_steps (8) judgment steps must validate")
