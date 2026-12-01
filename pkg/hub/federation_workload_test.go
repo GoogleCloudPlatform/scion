@@ -503,7 +503,7 @@ func TestRegisterFederatedWorkload_ValidationAndAuthz(t *testing.T) {
 
 	// Unsupported method answers 405 even when experiment is off.
 	visitorSetExperiment(t, srv, false)
-	rec := doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/admin/federated-workloads", nil)
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 
 	// 404 when federation.project_visitors is off.
@@ -550,6 +550,7 @@ func TestRegisterFederatedWorkload_ValidationAndAuthz(t *testing.T) {
 		{"empty subject", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "   ", DisplayName: "n"}, "subject"},
 		{"long subject", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: strings.Repeat("a", 513), DisplayName: "n"}, "subject"},
 		{"control char subject", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "sub\n1", DisplayName: "n"}, "subject"},
+		{"pull_request subject", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "repo:org/repo:pull_request", DisplayName: "n"}, "subject"},
 		{"empty display_name", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "sub-1", DisplayName: "   "}, "display_name"},
 		{"long display_name", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "sub-1", DisplayName: strings.Repeat("x", 101)}, "display_name"},
 		{"control char display_name", RegisterFederatedWorkloadRequest{Issuer: workloadTestSAIssuer, Subject: "sub-1", DisplayName: "bad\tname"}, "display_name"},
@@ -1121,4 +1122,136 @@ func TestHeldMessageRedrive_WorkloadSenderContainsNoMarker(t *testing.T) {
 	allowedOff, err := srv.revalidateHeldMessageSender(ctx, heldRow, agent)
 	require.NoError(t, err)
 	assert.False(t, allowedOff, "workload must not pass revalidation when experiment is off")
+}
+
+// TestListAndGetFederatedWorkloads_AuthzAndResponses covers GET
+// /api/v1/admin/federated-workloads[/{id}]: method checks, experiment gate,
+// hub-admin & credential-class authz, empty list, populated list excluding
+// person/human rows, single-item read, 404 on non-workload/missing IDs, and
+// zero marker leaks.
+func TestListAndGetFederatedWorkloads_AuthzAndResponses(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	setupWorkloadIssuers(t, srv)
+
+	// Unsupported methods answer 405 even when experiment is off.
+	visitorSetExperiment(t, srv, false)
+	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/admin/federated-workloads", nil)
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads/"+tid("wl-id"), nil)
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+
+	// 404 when federation.project_visitors is off.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads/"+tid("wl-id"), nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	visitorSetExperiment(t, srv, true)
+
+	// Non-admin member refused (403) on both list and get.
+	member := &store.User{ID: tid("wl-list-member"), Email: "wl-list-member@test.com", DisplayName: "Member", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	require.NoError(t, st.CreateUser(ctx, member))
+	rec = doRequestAsUser(t, srv, member, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	rec = doRequestAsUser(t, srv, member, http.MethodGet, "/api/v1/admin/federated-workloads/"+tid("wl-id"), nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// Disallowed credential classes refused (403) even for an admin user.
+	devUser := getDevUser(t, srv, st)
+	for _, kind := range []CredentialKind{CredentialKindFederation, CredentialKindAgentJWT, CredentialKindBroker} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+		rctx := contextWithIdentity(req.Context(), NewAuthenticatedUser(devUser.ID, devUser.Email, devUser.DisplayName, devUser.Role, "web"))
+		rctx = contextWithCredentialContext(rctx, CredentialContext{Kind: kind})
+		w := httptest.NewRecorder()
+		srv.handleAdminFederatedWorkloads(w, req.WithContext(rctx))
+		assert.Equal(t, http.StatusForbidden, w.Code, "list: credential kind %s must be refused", kind)
+
+		req2 := httptest.NewRequest(http.MethodGet, "/api/v1/admin/federated-workloads/"+tid("wl-id"), nil)
+		rctx2 := contextWithIdentity(req2.Context(), NewAuthenticatedUser(devUser.ID, devUser.Email, devUser.DisplayName, devUser.Role, "web"))
+		rctx2 = contextWithCredentialContext(rctx2, CredentialContext{Kind: kind})
+		w2 := httptest.NewRecorder()
+		srv.handleAdminFederatedWorkloadByID(w2, req2.WithContext(rctx2))
+		assert.Equal(t, http.StatusForbidden, w2.Code, "get: credential kind %s must be refused", kind)
+	}
+
+	// Empty list returns {"workloads":[]}, not null.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"workloads":[]`)
+
+	// Seed a person federated visitor (must not appear in workload list or get).
+	personIssuer := workloadTestUserIssuer
+	personEmail := "person-visitor@example.com"
+	person := &store.User{
+		ID:             uuid.NewString(),
+		DisplayName:    "Person Visitor",
+		Kind:           store.UserKindFederated,
+		Status:         store.UserStatusActive,
+		HomeIssuer:     &personIssuer,
+		FederatedEmail: &personEmail,
+	}
+	require.NoError(t, st.CreateFederatedUser(ctx, person))
+	_, err := st.LinkFederatedIdentity(ctx, person.ID, personIssuer, "person-sub-list", personEmail)
+	require.NoError(t, err)
+
+	// Register two workloads.
+	reg1 := doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     "100000000000000000001",
+		DisplayName: "Deploy SA 1",
+	})
+	require.Equal(t, http.StatusCreated, reg1.Code, reg1.Body.String())
+	var wl1 FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(reg1.Body.Bytes(), &wl1))
+
+	reg2 := doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     "repo:org/repo:ref:refs/heads/main",
+		DisplayName: "CI Deploy",
+	})
+	require.Equal(t, http.StatusCreated, reg2.Code, reg2.Body.String())
+	var wl2 FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(reg2.Body.Bytes(), &wl2))
+
+	// List returns only the two workloads, with subjects and classes, and no marker.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "fed+wl-")
+	var listResp ListFederatedWorkloadsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Workloads, 2)
+	byID := map[string]FederatedWorkloadResponse{}
+	for _, w := range listResp.Workloads {
+		byID[w.ID] = w
+	}
+	assert.Equal(t, wl1.Subject, byID[wl1.ID].Subject)
+	assert.Equal(t, "service", byID[wl1.ID].Class)
+	assert.Equal(t, "Deploy SA 1", byID[wl1.ID].DisplayName)
+	assert.Equal(t, wl2.Subject, byID[wl2.ID].Subject)
+	assert.Equal(t, "service", byID[wl2.ID].Class)
+	assert.Equal(t, "CI Deploy", byID[wl2.ID].DisplayName)
+
+	// Get by ID returns 200 for a workload, with no marker.
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads/"+wl2.ID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "fed+wl-")
+	var got FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, wl2.ID, got.ID)
+	assert.Equal(t, wl2.Subject, got.Subject)
+	assert.Equal(t, "service", got.Class)
+	assert.Equal(t, store.UserStatusActive, got.Status)
+
+	// Get by ID returns 404 for unknown ID, human user, person visitor, empty or nested path.
+	for _, path := range []string{
+		"/api/v1/admin/federated-workloads/" + uuid.NewString(),
+		"/api/v1/admin/federated-workloads/" + member.ID,
+		"/api/v1/admin/federated-workloads/" + person.ID,
+		"/api/v1/admin/federated-workloads/",
+		"/api/v1/admin/federated-workloads/" + wl1.ID + "/extra",
+	} {
+		r := doRequest(t, srv, http.MethodGet, path, nil)
+		assert.Equal(t, http.StatusNotFound, r.Code, "path %s should return 404", path)
+	}
 }

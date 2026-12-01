@@ -32,10 +32,20 @@ const FederationIdentityProvider = "federation"
 // TLD is reserved (RFC 2606), so the address never belongs to anyone and no
 // sign-in or email-keyed lookup can produce it.
 const (
-	federatedEmailLocalPrefix    = "fed+"
-	federatedWorkloadLocalPrefix = "fed+wl-"
-	federatedEmailTLD            = ".invalid"
+	federatedEmailLocalPrefix = "fed+"
+	// FederatedWorkloadMarkerPrefix is the local-part prefix of the
+	// deterministic reserved FederatedEmail stored on federated workload
+	// accounts.
+	FederatedWorkloadMarkerPrefix = "fed+wl-"
+	federatedEmailTLD             = ".invalid"
 )
+
+// FederatedWorkload pairs a federated workload account row with its linked
+// federation subject from ExternalIdentityBinding.
+type FederatedWorkload struct {
+	User    *User
+	Subject string
+}
 
 // ErrFederatedAccountRefused is returned when a path other than the
 // federated account path tries to create a federated account or an address
@@ -123,7 +133,7 @@ func FederatedWorkloadMarkerEmail(issuerURL, subject string) (string, error) {
 		return "", fmt.Errorf("%w: issuer URL %q has no host", ErrInvalidInput, issuerURL)
 	}
 	sum := sha256.Sum256([]byte(sub))
-	return federatedWorkloadLocalPrefix + hex.EncodeToString(sum[:20]) + "@" + host + federatedEmailTLD, nil
+	return FederatedWorkloadMarkerPrefix + hex.EncodeToString(sum[:20]) + "@" + host + federatedEmailTLD, nil
 }
 
 // IsFederatedWorkloadMarker reports whether email is a federated workload
@@ -137,7 +147,7 @@ func IsFederatedWorkloadMarker(email string) bool {
 	}
 	local := e[:at]
 	domain := strings.TrimSuffix(e[at+1:], ".")
-	return strings.HasPrefix(local, federatedWorkloadLocalPrefix) &&
-		len(local) > len(federatedWorkloadLocalPrefix) &&
+	return strings.HasPrefix(local, FederatedWorkloadMarkerPrefix) &&
+		len(local) > len(FederatedWorkloadMarkerPrefix) &&
 		strings.HasSuffix(domain, federatedEmailTLD)
 }

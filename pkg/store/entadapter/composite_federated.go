@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/externalidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/user"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -319,4 +320,66 @@ func (c *CompositeStore) LinkPendingFederatedUser(ctx context.Context, userID, i
 		return nil, err
 	}
 	return linked, nil
+}
+
+// GetFederationSubjectsByUserIDs returns the linked federation subject for each
+// user ID in userIDs that has one, using batched queries.
+func (c *CompositeStore) GetFederationSubjectsByUserIDs(ctx context.Context, userIDs []string) (map[string]string, error) {
+	uids := parseUUIDList(userIDs)
+	result := make(map[string]string, len(uids))
+	for _, batch := range chunkKeys(uids, batchLookupSize) {
+		bindings, err := c.client.ExternalIdentity.Query().
+			Where(
+				externalidentity.ProviderEQ(store.FederationIdentityProvider),
+				externalidentity.UserIDIn(batch...),
+			).
+			All(ctx)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		for _, b := range bindings {
+			result[b.UserID.String()] = b.Subject
+		}
+	}
+	return result, nil
+}
+
+// ListFederatedWorkloads returns all federated workload accounts paired with
+// their linked federation subject, ordered by created_at ascending then ID.
+func (c *CompositeStore) ListFederatedWorkloads(ctx context.Context) ([]store.FederatedWorkload, error) {
+	rows, err := c.client.User.Query().
+		Where(
+			user.KindEQ(user.KindFederated),
+			user.FederatedEmailHasPrefix(store.FederatedWorkloadMarkerPrefix),
+		).
+		Order(ent.Asc(user.FieldCreated), ent.Asc(user.FieldID)).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	users := make([]*store.User, 0, len(rows))
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		u := entUserToStore(row)
+		if !u.IsFederatedWorkload() {
+			continue
+		}
+		users = append(users, u)
+		ids = append(ids, u.ID)
+	}
+	if len(users) == 0 {
+		return []store.FederatedWorkload{}, nil
+	}
+	subjects, err := c.GetFederationSubjectsByUserIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]store.FederatedWorkload, 0, len(users))
+	for _, u := range users {
+		out = append(out, store.FederatedWorkload{
+			User:    u,
+			Subject: subjects[u.ID],
+		})
+	}
+	return out, nil
 }

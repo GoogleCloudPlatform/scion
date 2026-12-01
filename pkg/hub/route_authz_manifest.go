@@ -212,7 +212,8 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/admin/scheduler":                    "admin", // Scheduler status
 	"/api/v1/admin/allow-list":                   "admin", // Allow list management
 	"/api/v1/admin/allow-list/":                  "admin", // Allow list by email
-	"/api/v1/admin/federated-workloads":          "admin", // Federated workload registration
+	"/api/v1/admin/federated-workloads":          "admin", // Federated workload registration and listing
+	"/api/v1/admin/federated-workloads/":         "admin", // Federated workload read by ID
 	"/api/v1/admin/users/invite/bulk":            "admin", // Bulk user invite
 	"/api/v1/admin/users/invite":                 "admin", // User invite
 	"/api/v1/admin/invites":                      "admin", // List invites
