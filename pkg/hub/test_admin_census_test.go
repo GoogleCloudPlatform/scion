@@ -259,10 +259,11 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"handlers_project_visitors.go:handleListProjectVisitors:ListVisitorRoleBindings":              "display: project visitor grant listing for a holder of project.manage_visitors; federated accounts only",
 
 	// Mutation inputs: the bindings being replaced, deleted or migrated.
-	"authz/accessconstraint/access_constraint_governance.go:ReplaceRoleBinding:GetRoleBinding":       "mutation: the binding being replaced",
+	"authz/accessconstraint/access_constraint_governance.go:ReplaceRoleBindingWithOptions:GetRoleBinding": "mutation: the binding being replaced",
 	"handlers_auth.go:deleteSuperAdminRoleBinding:ListRoleBindingsForPrincipal":                      "mutation: bindings being deleted",
 	"handlers_roles.go:deleteRoleBinding:GetRoleBinding":                                             "mutation: the binding being deleted",
 	"handlers_roles.go:authorizeRoleBindingDelete:GetRoleBinding":                                    "routing: the binding's scope selects the project check; the authorization service decides",
+	"handlers_roles.go:handleAdminRoleBindingsReplace:GetRoleBinding":                                "routing: the binding's scope and role select built-in project vs governed replacement; authorization runs before returning existence",
 	"handlers_users_core.go:deleteSuperAdminBindingTx:ListRoleBindingsForPrincipal":                  "mutation: bindings being deleted",
 	"handlers_users_core.go:guardAndCascadeUserRoleBindingsCheckTx:GetRoleBinding":                   "mutation: user-delete binding cascade",
 	"handlers_users_core.go:guardAndCascadeUserRoleBindingsCheckTx:ListRoleBindingsForPrincipal":     "mutation: user-delete binding cascade",

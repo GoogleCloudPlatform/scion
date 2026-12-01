@@ -87,6 +87,7 @@ type SortOrder = 'asc' | 'desc';
 // ---------------------------------------------------------------------------
 
 const PAGE_SIZE = 25;
+const BUILT_IN_PROJECT_MEMBERSHIP_ROLES = ['project-owner', 'project-admin', 'project-member'];
 
 // ---------------------------------------------------------------------------
 // Component
@@ -151,6 +152,7 @@ export class ScionPageAdminRoleBindings extends LitElement {
   @state() private showReplaceDialog = false;
   @state() private replacingBinding: RoleBinding | null = null;
   @state() private replaceRoleId = '';
+  @state() private replaceDialogError: string | null = null;
 
   static override styles = css`
     :host {
@@ -835,19 +837,19 @@ export class ScionPageAdminRoleBindings extends LitElement {
   private openReplaceDialog(binding: RoleBinding): void {
     this.replacingBinding = binding;
     this.replaceRoleId = '';
+    this.replaceDialogError = null;
     this.showReplaceDialog = true;
   }
 
   /**
    * Atomically replace one role binding with another using a single transaction.
-   * Uses the B5 atomic endpoint when available, falling back to create-then-delete.
    */
   private async replaceBinding(): Promise<void> {
     if (!this.replacingBinding || !this.replaceRoleId) return;
     this.actionInProgress = true;
     this.actionFeedback = null;
+    this.replaceDialogError = null;
     try {
-      // Attempt atomic replacement via B5 endpoint
       const body = {
         existingBindingId: this.replacingBinding.id,
         newRoleDefinitionId: this.replaceRoleId,
@@ -857,24 +859,13 @@ export class ScionPageAdminRoleBindings extends LitElement {
         scopeId: this.replacingBinding.scopeId,
       };
 
-      const res = await apiFetch('/api/v1/admin/role-bindings:replace', {
+      const res = await apiFetch('/api/v1/admin/role-bindings/replace', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
 
-      if (res.status === 404 || res.status === 405) {
-        // Atomic endpoint not available — do not attempt non-atomic create-then-delete
-        this.actionFeedback = {
-          message:
-            'Atomic role replacement is not available. Please delete the existing binding first, then create a new one.',
-          variant: 'danger',
-        };
-        return;
-      }
-
       if (!res.ok) {
-        // Check for security review
         const errorBody = (await res.json().catch(() => null)) as Record<string, unknown> | null;
         if (errorBody) {
           const binding = this.replacingBinding;
@@ -885,6 +876,7 @@ export class ScionPageAdminRoleBindings extends LitElement {
           const lockout = parseLockoutResponse(errorBody);
           if (lockout) {
             this.showReplaceDialog = false;
+            this.replaceDialogError = null;
             this.securityReviewDetail = {
               entityLabel: `${oldRole} → ${newRole} for ${principal}`,
               contextLabel:
@@ -908,30 +900,36 @@ export class ScionPageAdminRoleBindings extends LitElement {
           );
           if (reviewDetail) {
             this.showReplaceDialog = false;
+            this.replaceDialogError = null;
             this.securityReviewDetail = reviewDetail;
             this.showSecurityReview = true;
             return;
           }
 
           const msg = (errorBody.error as Record<string, unknown>)?.message as string | undefined;
-          this.actionFeedback = { message: msg ?? `HTTP ${res.status}`, variant: 'danger' };
+          if (msg) {
+            this.replaceDialogError = msg;
+            return;
+          }
+        }
+
+        if (res.status === 404 || res.status === 405) {
+          this.replaceDialogError =
+            'Atomic role replacement is not available. Please delete the existing binding first, then create a new one.';
           return;
         }
 
-        // Body already consumed by res.json() above — use direct fallback
-        this.actionFeedback = { message: `HTTP ${res.status}`, variant: 'danger' };
+        this.replaceDialogError = `HTTP ${res.status}`;
         return;
       }
 
       this.showReplaceDialog = false;
       this.replacingBinding = null;
+      this.replaceDialogError = null;
       this.actionFeedback = { message: 'Role binding replaced', variant: 'success' };
       void this.loadData();
     } catch (err) {
-      this.actionFeedback = {
-        message: err instanceof Error ? err.message : 'Failed to replace binding',
-        variant: 'danger',
-      };
+      this.replaceDialogError = err instanceof Error ? err.message : 'Failed to replace binding';
     } finally {
       this.actionInProgress = false;
     }
@@ -1427,21 +1425,37 @@ export class ScionPageAdminRoleBindings extends LitElement {
 
     const binding = this.replacingBinding;
     const scopeType = this.roleScopeMap[binding.roleDefinitionId] ?? binding.scopeType;
-    const availableRoles = this.roles.filter(
-      (r) =>
-        r.scopeType === scopeType &&
-        r.id !== binding.roleDefinitionId &&
-        !(binding.principalType === 'group' && SYSTEM_DIRECT_USER_ONLY_ROLES.includes(r.name))
-    );
+    const currentRole = this.roles.find((r) => r.id === binding.roleDefinitionId);
+    const currentIsBuiltInProject =
+      scopeType === 'project' &&
+      currentRole !== undefined &&
+      currentRole.system &&
+      BUILT_IN_PROJECT_MEMBERSHIP_ROLES.includes(currentRole.name);
+
+    const availableRoles = this.roles.filter((r) => {
+      if (r.scopeType !== scopeType || r.id === binding.roleDefinitionId) return false;
+      if (scopeType === 'system' && r.name === 'super-admin') return false;
+      if (binding.principalType === 'group' && SYSTEM_DIRECT_USER_ONLY_ROLES.includes(r.name)) {
+        return false;
+      }
+      if (scopeType === 'project' && currentRole !== undefined) {
+        const candidateIsBuiltInProject =
+          r.system && BUILT_IN_PROJECT_MEMBERSHIP_ROLES.includes(r.name);
+        if (candidateIsBuiltInProject !== currentIsBuiltInProject) return false;
+      }
+      return true;
+    });
 
     return html`
       <sl-dialog
         label="Replace Role Assignment"
         open
-        @sl-request-close=${() => {
+        @sl-request-close=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
           if (!this.actionInProgress) {
             this.showReplaceDialog = false;
             this.replacingBinding = null;
+            this.replaceDialogError = null;
           }
         }}
       >
@@ -1453,12 +1467,27 @@ export class ScionPageAdminRoleBindings extends LitElement {
           with a different role. This will be performed as a single atomic operation.
         </p>
 
+        ${this.replaceDialogError
+          ? html`
+              <sl-alert
+                variant="danger"
+                open
+                class="replace-dialog-error"
+                style="margin-bottom: 1rem;"
+              >
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                ${this.replaceDialogError}
+              </sl-alert>
+            `
+          : nothing}
+
         <div class="form-group">
           <sl-select
             label="New Role"
             .value=${this.replaceRoleId}
             @sl-change=${(e: Event) => {
               this.replaceRoleId = (e.target as HTMLSelectElement).value;
+              this.replaceDialogError = null;
             }}
           >
             ${availableRoles.length === 0
@@ -1483,6 +1512,7 @@ export class ScionPageAdminRoleBindings extends LitElement {
           @click=${() => {
             this.showReplaceDialog = false;
             this.replacingBinding = null;
+            this.replaceDialogError = null;
           }}
           >Cancel</sl-button
         >

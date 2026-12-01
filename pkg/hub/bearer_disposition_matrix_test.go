@@ -161,6 +161,14 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "a token acts on membership only through its holder's project role, and the fixture super-admin holds no role in the fixture project. The dedicated test drives the route with real tokens on both boundaries and with the holder's session",
 		Pin:    "TestMembershipToken_SelectorAndBoundaryPerRoute",
 	},
+	{OperationID: "project.membership.rolebinding.replace", Method: "POST", Pattern: "/api/v1/admin/role-bindings/replace"}: {
+		Reason: "a token acts on membership only through its holder's project role, and the fixture super-admin holds no role in the fixture project; a grant also needs selectors for every permission of the granted role (CanDelegate). The dedicated test drives the route with real tokens and with the holder's session",
+		Pin:    "TestAdminRoleBindingReplace_ProjectBuiltIn",
+	},
+	{OperationID: "role.binding.replace", Method: "POST", Pattern: "/api/v1/admin/role-bindings/replace"}: {
+		Reason: "atomic replacement requires both role_binding:delete and role_binding:create together (a single-scope token with only role_binding:create is refused with 403), and system-scoped replacements are session-only via CanDelegate. The dedicated test drives the route with real tokens and sessions",
+		Pin:    "TestAdminRoleBindingReplace_SystemScopeAndInvariants",
+	},
 	{OperationID: "project.lifecycle.create", Method: "POST", Pattern: "/api/v1/projects"}: {
 		Reason: "the creator is bound to the seeded project-owner role, and a token must cover every permission of that role, some of which have no selector; the dedicated test narrows the owner role to permissions with selectors and drives the route with real tokens on both boundaries and with the holder's session",
 		Pin:    "TestProjectCreateToken_RequiresCreateSelectorAndHubBoundary",

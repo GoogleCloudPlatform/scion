@@ -168,6 +168,39 @@ var identityOperations = []OperationSpec{
 		},
 		Bearer: AdmitOn(BearerTargetHubInstance, BearerBoundaryHub),
 	},
+	{
+		ID:          "role.binding.replace",
+		Domain:      "role.binding",
+		Description: "Atomically replace a system-scoped or custom project-scoped role binding in one transaction. Requires role_binding.delete and role_binding.create at hub scope plus CanDelegate on the new role. System-scoped replacements are refused to every token (session only), super-admin replacements enforce session-only credential, CanDelegate on super-admin, self-lockout, and serialized last-admin checks, and constraint-admin downgrades enforce the admin lockout guard.",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/role-bindings/replace", Method: "POST"},
+		},
+		Principals:            []PrincipalKind{PrincipalUser},
+		Credentials:           []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},
+		ResourceResolver:      "hub-scoped",
+		BasePermission:        "role_binding.create",
+		Effects:               []SecurityEffect{EffectGrantAuthority, EffectRevokeAuthority},
+		DelegationKind:        DelegationNonAmplification,
+		DelegationDescription: "Actor must hold all permissions in the replacement role (CanDelegate), and super-admin delegation authority when replacing a super-admin binding",
+		Governance: &GovernancePolicy{
+			Kind:        GovernancePeerSuperior,
+			Description: "Replacing a constraint-admin or super-admin binding enforces admin lockout and last-admin guards",
+		},
+		AuthorityEval: AuthorityEvalProposedPost,
+		AuditObligation: &AuditObligation{
+			EventType:     "role_binding_replace",
+			ContextFields: []string{"actor_id"},
+			BeforeFields:  []string{"principal_id", "role_name", "scope"},
+			AfterFields:   []string{"principal_id", "role_name", "scope"},
+			Atomic:        true,
+		},
+		DenialCodes: []DenialCode{DenialForbidden, DenialRoleAssignmentForbidden, DenialConflict},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
+			{Package: "pkg/hub", Function: "TestAdminRoleBindingReplace_SystemScopeAndInvariants"},
+		},
+		Bearer: AdmitOn(BearerTargetHubInstance, BearerBoundaryHub),
+	},
 
 	// =====================================================================
 	// Domain: group — group and membership management

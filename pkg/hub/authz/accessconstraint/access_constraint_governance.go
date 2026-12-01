@@ -873,6 +873,19 @@ func (gs *GovernanceService) CheckRoleBindingChange(ctx context.Context, binding
 // RoleBinding replacement in one transaction
 // ---------------------------------------------------------------------------
 
+// ReplaceRoleBindingOptions configures optional transactional hooks for
+// ReplaceRoleBindingWithOptions.
+type ReplaceRoleBindingOptions struct {
+	// PreMutationCheck runs inside WithTx after LockInvitedHubRoleGuard (if
+	// taken) and before binding creation/deletion. Callers use it for
+	// serialized invariants such as checkLastSuperAdminTx.
+	PreMutationCheck func(ctx context.Context, tx store.Store, existing *store.RoleBinding, oldRD, newRD *store.RoleDefinition) error
+	// AuditHook runs inside WithTx after the replacement binding is created
+	// and the old binding is deleted, so the mutation and its audit record
+	// commit or roll back together.
+	AuditHook func(ctx context.Context, tx store.Store, existing, created *store.RoleBinding, oldRD, newRD *store.RoleDefinition) error
+}
+
 // ReplaceRoleBinding replaces a role binding in one transaction, so a
 // grant downgrade never leaves both the old and the new binding active.
 // When the old role carries access_constraint.admin, the replacement runs
@@ -887,6 +900,12 @@ func (gs *GovernanceService) CheckRoleBindingChange(ctx context.Context, binding
 // role at a scope to another principal or scope, add the new binding
 // first, then remove the old one.
 func (gs *GovernanceService) ReplaceRoleBinding(ctx context.Context, oldBindingID string, newBinding *store.RoleBinding, previewToken string) (*store.RoleBinding, error) {
+	return gs.ReplaceRoleBindingWithOptions(ctx, oldBindingID, newBinding, previewToken, ReplaceRoleBindingOptions{})
+}
+
+// ReplaceRoleBindingWithOptions is ReplaceRoleBinding with optional
+// transactional pre-mutation and audit hooks.
+func (gs *GovernanceService) ReplaceRoleBindingWithOptions(ctx context.Context, oldBindingID string, newBinding *store.RoleBinding, previewToken string, opts ReplaceRoleBindingOptions) (*store.RoleBinding, error) {
 	var created *store.RoleBinding
 	err := gs.store.WithTx(ctx, func(tx store.Store) error {
 		existing, err := tx.GetRoleBinding(ctx, oldBindingID)
@@ -910,6 +929,12 @@ func (gs *GovernanceService) ReplaceRoleBinding(ctx context.Context, oldBindingI
 			return err
 		}
 
+		if opts.PreMutationCheck != nil {
+			if err := opts.PreMutationCheck(ctx, tx, existing, oldRD, newRD); err != nil {
+				return err
+			}
+		}
+
 		// Removing or moving an admin binding must leave a constraint
 		// admin at the old binding's scope.
 		keepsAdmin := RoleHasConstraintAdmin(newRD) &&
@@ -931,6 +956,12 @@ func (gs *GovernanceService) ReplaceRoleBinding(ctx context.Context, oldBindingI
 		}
 		if err := tx.DeleteRoleBinding(ctx, oldBindingID); err != nil {
 			return fmt.Errorf("failed to delete old binding: %w", err)
+		}
+
+		if opts.AuditHook != nil {
+			if err := opts.AuditHook(ctx, tx, existing, created, oldRD, newRD); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

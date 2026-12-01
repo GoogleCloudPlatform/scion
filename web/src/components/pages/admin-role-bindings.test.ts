@@ -469,3 +469,221 @@ describe('scion-page-admin-role-bindings lifecycle warnings read the display zon
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Replace Role dialog: atomic endpoint & inline error UX
+// ---------------------------------------------------------------------------
+
+describe('scion-page-admin-role-bindings replace dialog', () => {
+  beforeAll(async () => {
+    await import('./admin-role-bindings.js');
+  });
+
+  const REPLACE_ROLES = {
+    items: [
+      { id: 'rd-sa', name: 'super-admin', scopeType: 'system', system: true },
+      { id: 'rd-hm', name: 'hub-member', scopeType: 'system', system: true },
+      { id: 'rd-cm', name: 'custom-member', scopeType: 'system', system: false },
+      { id: 'rd-pm', name: 'project-member', scopeType: 'project', system: true },
+      { id: 'rd-pa', name: 'project-admin', scopeType: 'project', system: true },
+      { id: 'rd-pc', name: 'project-custom', scopeType: 'project', system: false },
+    ],
+  };
+
+  const REPLACE_BINDINGS = {
+    items: [
+      {
+        id: 'binding-sys-group',
+        roleDefinitionId: 'rd-hm',
+        principalType: 'group',
+        principalId: 'grp-hub-members',
+        principalDisplayName: 'Hub Members',
+        scopeType: 'system',
+        scopeId: '',
+        createdBy: 'admin',
+        createdAt: new Date(2026, 0, 1).toISOString(),
+      },
+      {
+        id: 'binding-proj-builtin',
+        roleDefinitionId: 'rd-pm',
+        principalType: 'user',
+        principalId: 'user-a',
+        principalDisplayName: 'Alice',
+        scopeType: 'project',
+        scopeId: 'proj-1',
+        scopeDisplayName: 'Alpha',
+        createdBy: 'admin',
+        createdAt: new Date(2026, 0, 2).toISOString(),
+      },
+    ],
+    totalCount: 2,
+  };
+
+  function makeReplaceFetchHandler(onReplace: (body: Record<string, unknown>) => Response) {
+    const replaceRequests: Array<{ url: string; method: string; body: Record<string, unknown> }> =
+      [];
+    const handler = (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.includes('/api/v1/admin/role-bindings/replace') && init?.method === 'POST') {
+        const rawBody = typeof init.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as Record<string, unknown>;
+        replaceRequests.push({ url: path, method: init.method, body });
+        return Promise.resolve(onReplace(body));
+      }
+      if (path.includes('/api/v1/admin/role-bindings')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(REPLACE_BINDINGS), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (path.includes('/api/v1/admin/roles')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(REPLACE_ROLES), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    };
+    return { handler, replaceRequests };
+  }
+
+  it('POSTs to /api/v1/admin/role-bindings/replace and closes dialog on success', async () => {
+    const { handler, replaceRequests } = makeReplaceFetchHandler(
+      () =>
+        new Response(
+          JSON.stringify({
+            id: 'binding-new',
+            roleDefinitionId: 'rd-cm',
+            principalType: 'group',
+            principalId: 'grp-hub-members',
+            scopeType: 'system',
+            scopeId: '',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+    );
+    const el = await createComponent(handler);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const comp = el as any;
+
+    comp.openReplaceDialog(REPLACE_BINDINGS.items[0]);
+    comp.replaceRoleId = 'rd-cm';
+    await comp.updateComplete;
+
+    await comp.replaceBinding();
+    await comp.updateComplete;
+
+    expect(replaceRequests).toHaveLength(1);
+    expect(replaceRequests[0].url).toContain('/api/v1/admin/role-bindings/replace');
+    expect(replaceRequests[0].body).toMatchObject({
+      existingBindingId: 'binding-sys-group',
+      newRoleDefinitionId: 'rd-cm',
+      principalType: 'group',
+      principalId: 'grp-hub-members',
+      scopeType: 'system',
+      scopeId: '',
+    });
+    expect(comp.showReplaceDialog).toBe(false);
+    expect(comp.replaceDialogError).toBeNull();
+    expect(comp.actionFeedback).toEqual({
+      message: 'Role binding replaced',
+      variant: 'success',
+    });
+  });
+
+  it('renders API error inline inside the open Replace dialog instead of hiding it behind the modal', async () => {
+    const { handler } = makeReplaceFetchHandler(
+      () =>
+        new Response(
+          JSON.stringify({
+            error: { code: 'forbidden', message: 'cannot replace binding: missing permission' },
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        )
+    );
+    const el = await createComponent(handler);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const comp = el as any;
+
+    comp.openReplaceDialog(REPLACE_BINDINGS.items[0]);
+    comp.replaceRoleId = 'rd-cm';
+    await comp.updateComplete;
+
+    await comp.replaceBinding();
+    await comp.updateComplete;
+
+    expect(comp.showReplaceDialog).toBe(true);
+    expect(comp.actionFeedback).toBeNull();
+    const inlineAlert = query(
+      el,
+      'sl-dialog[label="Replace Role Assignment"] .replace-dialog-error'
+    );
+    expect(inlineAlert).not.toBeNull();
+    expect(inlineAlert?.textContent).toContain('cannot replace binding: missing permission');
+  });
+
+  it('closes Replace dialog and opens security review dialog on CONSTRAINT_ADMIN_LOCKOUT', async () => {
+    const { handler } = makeReplaceFetchHandler(
+      () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'CONSTRAINT_ADMIN_LOCKOUT',
+              message: 'Cannot remove the last constraint admin',
+              details: {
+                scopeType: 'system',
+                scopeId: '',
+                remainingAdminCount: 0,
+              },
+            },
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } }
+        )
+    );
+    const el = await createComponent(handler);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const comp = el as any;
+
+    comp.openReplaceDialog(REPLACE_BINDINGS.items[0]);
+    comp.replaceRoleId = 'rd-cm';
+    await comp.updateComplete;
+
+    await comp.replaceBinding();
+    await comp.updateComplete;
+
+    expect(comp.showReplaceDialog).toBe(false);
+    expect(comp.showSecurityReview).toBe(true);
+    expect(comp.securityReviewDetail?.lockout).toBeDefined();
+  });
+
+  it('filters out super-admin for system scope and custom roles for built-in project bindings', async () => {
+    const { handler } = makeReplaceFetchHandler(() => new Response('{}', { status: 200 }));
+    const el = await createComponent(handler);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const comp = el as any;
+
+    // System scope: super-admin must not appear as a replacement option.
+    comp.openReplaceDialog(REPLACE_BINDINGS.items[0]);
+    await comp.updateComplete;
+    const sysOptions = queryAll(el, 'sl-dialog[label="Replace Role Assignment"] sl-option').map(
+      (o) => o.getAttribute('value')
+    );
+    expect(sysOptions).toContain('rd-cm');
+    expect(sysOptions).not.toContain('rd-sa');
+    expect(sysOptions).not.toContain('rd-hm');
+
+    // Built-in project binding: only other built-in project roles appear, not custom project roles.
+    comp.openReplaceDialog(REPLACE_BINDINGS.items[1]);
+    await comp.updateComplete;
+    const projOptions = queryAll(el, 'sl-dialog[label="Replace Role Assignment"] sl-option').map(
+      (o) => o.getAttribute('value')
+    );
+    expect(projOptions).toContain('rd-pa');
+    expect(projOptions).not.toContain('rd-pc');
+    expect(projOptions).not.toContain('rd-pm');
+  });
+});

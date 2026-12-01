@@ -1294,6 +1294,19 @@ var routeMetadataTable = map[string]RouteMetadata{
 		// system-scoped requests.
 		Classification: RouteAuthenticated,
 	},
+	"/api/v1/admin/role-bindings/replace": {
+		Pattern: "/api/v1/admin/role-bindings/replace", RouteID: "admin.roleBindings.replace",
+		// RouteAuthenticated: authorization is scope-aware and handled
+		// inline. Built-in project -> built-in project replacements check
+		// project.manage on the binding's project first (or hub-level
+		// role_binding.delete + role_binding.create) and delegate to
+		// ProjectMembershipService.UpdateMemberRole. System-scoped and
+		// custom project-scoped replacements require hub-level
+		// role_binding.delete + role_binding.create plus CanDelegate on the
+		// new role (and session-only super-admin guards when replacing a
+		// super-admin binding).
+		Classification: RouteAuthenticated,
+	},
 	"/api/v1/admin/role-bindings/": {
 		Pattern: "/api/v1/admin/role-bindings/", RouteID: "admin.roleBindings.byId",
 		// RouteAuthenticated: authorization is method-aware and handled
