@@ -86,6 +86,7 @@ const (
 var (
 	messageHoldTTL             = 10 * time.Minute
 	defaultMessageReadyHoldTTL = 5 * time.Minute
+	minMessageReadyHoldTTL     = 90 * time.Second
 	messageHoldMaxProofAge     = 2 * time.Minute
 	maxHeldMessagesPerAgent    = 100
 	hubConduitDeliverRuntimes  = map[string]bool{
@@ -95,9 +96,12 @@ var (
 )
 
 // messageReadyHoldTTL returns the configured TTL for hold_kind=ready messages
-// (server.hub.message_ready_hold, default 5m; ptone/scion#10319).
+// (server.hub.message_ready_hold, default 5m, floor 90s; ptone/scion#10319).
 func (s *Server) messageReadyHoldTTL() time.Duration {
 	if s != nil && s.config.MessageReadyHold > 0 {
+		if s.config.MessageReadyHold < minMessageReadyHoldTTL {
+			return minMessageReadyHoldTTL
+		}
 		return s.config.MessageReadyHold
 	}
 	return defaultMessageReadyHoldTTL

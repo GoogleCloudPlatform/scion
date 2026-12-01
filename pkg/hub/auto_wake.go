@@ -459,10 +459,7 @@ func (s *Server) autoWakeNotificationSubscriber(subscriber *store.Agent) bool {
 	}
 	return s.queueAutoWake(subscriber, autoWakeItem{
 		key: "notifications",
-		deliver: func(ctx context.Context, woken *store.Agent, stillInitializing bool) {
-			if stillInitializing {
-				return
-			}
+		deliver: func(ctx context.Context, woken *store.Agent, _ bool) {
 			s.drainUndispatchedNotifications(ctx, woken.RuntimeBrokerID)
 		},
 		fail: func(_ context.Context, dmErr *AgentDMError) {

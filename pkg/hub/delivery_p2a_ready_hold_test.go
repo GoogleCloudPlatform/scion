@@ -1056,3 +1056,107 @@ func TestRowlessWake_TriggerMessageFire_StillDispatchesWhenInitializing(t *testi
 	require.Len(t, f.disp.getMessageCalls(), 1, "trigger message must reach dispatcher exactly once")
 	assert.Equal(t, "trigger rowless poke", f.disp.getMessageCalls()[0].Message)
 }
+
+// TestReadyHold_ScheduledFire_SyncAutoWakeHook_ConduitOff_HoldsNotFailed
+// verifies that when Conduit is off (so holdOrDispatch is entered with
+// holdMsgID == "") and a scheduled fire's first broker attempt triggers
+// withSyncAutoWakeHook whose wake times out in running/initializing, the
+// freshly persisted row ends awaiting_session/hold_kind=ready (not failed),
+// the fire does not error, and A1 idle redrives it once.
+func TestReadyHold_ScheduledFire_SyncAutoWakeHook_ConduitOff_HoldsNotFailed(t *testing.T) {
+	origTimeout := wakeReadyTimeout
+	wakeReadyTimeout = 1200 * time.Millisecond
+	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
+
+	f := newSchedWake(t, state.PhaseRunning)
+	setIdleSuspendExperiment(t, f.srv, true)
+	ctx := context.Background()
+	_, err := f.store.SetAgentRunID(ctx, f.target.ID, "run-sched-hook-conduit-off", nil)
+	require.NoError(t, err)
+
+	disp := &syncAutoWakeHookDispatcher{}
+	disp.failFirst.Store(true)
+	disp.onFirstFail = func() {
+		_ = f.store.UpdateAgentStatus(ctx, f.target.ID, store.AgentStatusUpdate{
+			Phase:         string(state.PhaseSuspended),
+			SuspendReason: string(state.SuspendReasonIdle),
+			Activity:      "",
+		})
+	}
+	disp.onStart = func() {
+		_ = f.store.UpdateAgentStatus(ctx, f.target.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityInitializing),
+		})
+	}
+	f.srv.SetDispatcher(disp)
+
+	u := f.user(t, "sw-hook-conduit-off", lifecyclePerms...)
+	evt := withSessionRevision(f.event(false), u.ID)
+	require.NoError(t, f.store.CreateScheduledEvent(ctx, &evt))
+
+	require.NoError(t, f.fire(evt), "scheduled fire held via sync auto-wake hook must not return an error")
+	assert.Empty(t, disp.getPostWakeCalls(), "must not dispatch into broker memory after hook wake timeout")
+
+	msgs, err := f.store.ListMessages(ctx, store.MessageFilter{RecipientID: f.target.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, msgs.Items, 1)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, msgs.Items[0].DispatchState, "row must end awaiting_session, not failed")
+	assert.Equal(t, store.MessageHoldKindReady, msgs.Items[0].HoldKind)
+	assert.Nil(t, msgs.Items[0].DispatchFailureReason)
+
+	// A1 idle report triggers redrive and delivers exactly once.
+	a1Rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+f.target.ID+"/status", map[string]any{
+		"activity": string(state.ActivityIdle),
+	})
+	require.Equal(t, http.StatusOK, a1Rec.Code, "body=%s", a1Rec.Body.String())
+
+	require.Eventually(t, func() bool {
+		return len(disp.getPostWakeCalls()) == 1
+	}, 5*time.Second, 25*time.Millisecond, "held scheduled fire must redrive once on A1 idle")
+}
+
+// TestRowlessWake_NotificationAutoWake_StillDrainsWhenInitializing verifies
+// that parked notifications still drain into the broker buffer when the woken
+// subscriber stays running/initializing past wakeReadyTimeout (matching the
+// rowless boundary without adding ~5m sweep latency).
+func TestRowlessWake_NotificationAutoWake_StillDrainsWhenInitializing(t *testing.T) {
+	origTimeout := wakeReadyTimeout
+	wakeReadyTimeout = 1200 * time.Millisecond
+	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
+
+	srv, s, sender, target, disp := autoWakeFixture(t, state.SuspendReasonIdle)
+	_, notifID := notificationAutoWakeFixture(t, srv, s, sender, target)
+	go func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a, err := s.GetAgent(context.Background(), target.ID)
+			if err == nil && a.Phase == string(state.PhaseStarting) {
+				_ = s.UpdateAgentStatus(context.Background(), target.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityInitializing),
+				})
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	require.True(t, srv.autoWakeNotificationSubscriber(target))
+	srv.waitAutoWakeIdle()
+
+	assert.Len(t, disp.getMessageCalls(), 1, "parked notification must drain into broker buffer even when still initializing")
+	n := awNotification(t, s, notifID)
+	assert.True(t, n.Dispatched, "notification must be marked dispatched after auto-wake drain")
+}
+
+func TestMessageReadyHoldTTL_FloorAndDefault(t *testing.T) {
+	srv := &Server{}
+	assert.Equal(t, defaultMessageReadyHoldTTL, srv.messageReadyHoldTTL())
+
+	srv.config.MessageReadyHold = 10 * time.Second
+	assert.Equal(t, 90*time.Second, srv.messageReadyHoldTTL(), "values below 90s must be floored at 90s")
+
+	srv.config.MessageReadyHold = 2 * time.Minute
+	assert.Equal(t, 2*time.Minute, srv.messageReadyHoldTTL(), "values >= 90s must be preserved")
+}

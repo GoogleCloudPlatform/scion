@@ -3945,7 +3945,11 @@ func UpdateAgentConfig(agentName string, projectPath string, status string, runt
 			// Clear stale pre-suspend Activity and InitRunID on Start/Resume
 			// (pre-run phase is starting or running) so broker heartbeats cannot
 			// promote a previous run's activity before sciontool init runs
-			// (ptone/scion#10319).
+			// (ptone/scion#10319). NOTE: keying this clear on the phase value is
+			// safe only because AgentManager.Start is the sole caller passing
+			// starting/running (and returns early when the agent is already
+			// running); do not call UpdateAgentConfig with starting/running on a
+			// live running agent.
 			if status == string(state.PhaseStarting) || status == string(state.PhaseRunning) {
 				info.Activity = ""
 				info.InitRunID = ""

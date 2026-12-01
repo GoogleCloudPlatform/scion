@@ -5082,7 +5082,10 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 			}
 		}
 		if v1.Hub.MessageReadyHold != "" {
-			if d, err := time.ParseDuration(v1.Hub.MessageReadyHold); err == nil {
+			if d, err := time.ParseDuration(v1.Hub.MessageReadyHold); err != nil {
+				slog.Warn("ignoring invalid server.hub.message_ready_hold duration",
+					"value", v1.Hub.MessageReadyHold, "error", err)
+			} else {
 				gc.Hub.MessageReadyHold = d
 			}
 		}

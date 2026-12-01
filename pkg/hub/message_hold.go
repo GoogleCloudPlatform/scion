@@ -74,7 +74,11 @@ func (s *Server) holdOrDispatch(
 	dispatchFn func() error,
 ) (bool, error) {
 	if s == nil || s.store == nil || agent == nil || messageID == "" {
-		return false, dispatchFn()
+		err := dispatchFn()
+		if errors.Is(err, errHeldAfterAutoWake) {
+			return true, nil
+		}
+		return false, err
 	}
 	conduitPath := s.conduitDeliverEnabled() && s.agentUsesConduitDelivery(ctx, agent)
 	if !conduitPath {
