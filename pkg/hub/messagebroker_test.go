@@ -17,6 +17,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -1928,4 +1929,43 @@ func TestMessageBrokerProxy_EnrichConversation_RealOutboundAndDMRows(t *testing.
 
 	gotMissingID := capBus.published[len(threadCases)+3]
 	assert.Nil(t, gotMissingID.Conversation, "failed lookup must clear pre-set Conversation")
+}
+
+// TestDeliverToAgent_DoesNotMutateSharedMessageConversationID verifies that
+// deliverToAgent logs the resolved conversation ID from a shallow copy rather
+// than mutating the shared *messages.StructuredMessage (ptone/scion#5509).
+func TestDeliverToAgent_DoesNotMutateSharedMessageConversationID(t *testing.T) {
+	s := newBrokerTestStore(t)
+	projectID := setupBrokerTestProject(t, s)
+	setupBrokerTestAgent(t, s, projectID, "test-agent", "running")
+
+	events := NewChannelEventPublisher()
+	defer events.Close()
+
+	b := eventbus.NewInProcessEventBus(slog.Default())
+	defer func() { _ = b.Close() }()
+
+	dispatcher := &brokerMockDispatcher{}
+	var logBuf bytes.Buffer
+	msgLogger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	proxy := NewMessageBrokerProxy(b, s, events, func() AgentDispatcher { return dispatcher }, slog.Default())
+	proxy.messageLog = msgLogger
+
+	msg := messages.NewInstruction("user:alice", "agent:test-agent", "hello agent")
+	msg.ThreadID = "test-thread-1"
+	require.Empty(t, msg.ConversationID, "precondition: shared message starts without ConversationID")
+
+	proxy.deliverToAgent(context.Background(), projectID, "test-agent", msg)
+
+	assert.Empty(t, msg.ConversationID, "deliverToAgent must not mutate ConversationID on the shared message")
+
+	var deliveredLine string
+	for _, line := range strings.Split(logBuf.String(), "\n") {
+		if strings.Contains(line, "broker message delivered") {
+			deliveredLine = line
+		}
+	}
+	require.NotEmpty(t, deliveredLine, "expected 'broker message delivered' log line, got:\n%s", logBuf.String())
+	assert.Contains(t, deliveredLine, "conversation_id=", "delivery log line must still record the resolved conversation_id")
 }

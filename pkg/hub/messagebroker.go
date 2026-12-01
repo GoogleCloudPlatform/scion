@@ -1706,10 +1706,14 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 			"source", "broker",
 			logging.AttrLogKind, logging.LogKindEvent,
 		}
+		// A shallow copy, so ConversationID can be set for the record: msg is
+		// shared with the bus's other subscribers. Metadata is the same map as
+		// msg's; do not modify it here.
+		logged := *msg
 		if storeMsg.ConversationID != "" {
-			msg.ConversationID = storeMsg.ConversationID
+			logged.ConversationID = storeMsg.ConversationID
 		}
-		logAttrs = append(logAttrs, msg.LogAttrs()...)
+		logAttrs = append(logAttrs, logged.LogAttrs()...)
 		p.messageLog.Info("broker message delivered", logAttrs...)
 	}
 }
