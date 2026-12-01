@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 )
 
@@ -391,7 +392,11 @@ func TestReadySpecFromEmbeddedConfig(t *testing.T) {
 			want = state.DefaultReadySpec(state.ReadyStrategyHook)
 			wantMode = state.ReadyModeHook
 		}
-		if spec != want || run.Mode != wantMode || run.Spec != want {
+		wantInitRunSpec := want
+		if name == "antigravity" {
+			want.PanePattern = config.AntigravityReadyPanePattern
+		}
+		if spec != want || run.Mode != wantMode || run.Spec != wantInitRunSpec {
 			t.Errorf("%s: spec %+v mode %s, want %+v mode %s", name, spec, run.Mode, want, wantMode)
 		}
 	}
