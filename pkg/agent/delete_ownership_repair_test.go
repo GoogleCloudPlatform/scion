@@ -522,3 +522,125 @@ func TestResolveDeleteRepairCandidateHomes_EachContainmentLayerIndependently(t *
 		}
 	})
 }
+
+func TestDeleteRepairAllowed(t *testing.T) {
+	const uid, gid = 1001, 1002
+	cases := []struct {
+		name  string
+		owner agentHomeOwner
+		want  bool
+	}{
+		{"local backend, owner is the runtime", agentHomeOwner{backend: "local", uid: uid, gid: gid}, true},
+		{"default backend, owner is the runtime", agentHomeOwner{uid: uid, gid: gid}, true},
+		{"local backend, other uid", agentHomeOwner{backend: "local", uid: 1000, gid: gid}, false},
+		{"nfs, export owned by the runtime", agentHomeOwner{backend: "nfs", uid: uid, gid: gid}, true},
+		{"nfs, export uid differs", agentHomeOwner{backend: "nfs", uid: 1000, gid: gid}, false},
+		{"nfs, export gid differs", agentHomeOwner{backend: "nfs", uid: uid, gid: 1000}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := deleteRepairAllowed(tc.owner, uid, gid); got != tc.want {
+				t.Errorf("deleteRepairAllowed(%+v, %d, %d) = %v, want %v", tc.owner, uid, gid, got, tc.want)
+			}
+		})
+	}
+}
+
+// writeNFSWorkspaceSettings makes the global settings (HOME/.scion) declare
+// the nfs workspace backend owned by uid:gid.
+func writeNFSWorkspaceSettings(t *testing.T, uid, gid int) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".scion")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir settings dir: %v", err)
+	}
+	settings := fmt.Sprintf(`schema_version: "1"
+server:
+  project_storage:
+    backend: nfs
+    nfs:
+      uid: %d
+      gid: %d
+`, uid, gid)
+	if err := os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte(settings), 0o644); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+}
+
+// deleteFailingUntilRepaired makes the first removal fail with a foreign
+// owner until the returned flag is set.
+func deleteFailingUntilRepaired(t *testing.T, homeDir string) *bool {
+	t.Helper()
+	repaired := new(bool)
+	origRemove := agentFilesRemoveAll
+	setSeam(t, &agentFilesRemoveAll, func(rootDir, rel string) error {
+		if !*repaired {
+			return &AgentFilesOwnershipError{
+				Path:       filepath.Join(homeDir, ".copilot", "hooks", "scion.json"),
+				OwnerPath:  filepath.Join(homeDir, ".copilot", "hooks"),
+				OwnerUID:   0,
+				OwnerGID:   0,
+				ProcessUID: os.Getuid(),
+				ProcessGID: os.Getgid(),
+				Err:        &fs.PathError{Op: "RemoveAll", Path: "alpha", Err: fs.ErrPermission},
+			}
+		}
+		return origRemove(rootDir, rel)
+	})
+	return repaired
+}
+
+func TestDeleteTarget_NFSExportOwnedByRuntimeRepairsAndRetries(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("uid 0 maps to the nfs default owner 1000")
+	}
+	projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", `{"image":"scion-agent:local"}`)
+	writeNFSWorkspaceSettings(t, os.Getuid(), os.Getgid())
+	repaired := deleteFailingUntilRepaired(t, homeDir)
+
+	rt := &deleteRepairingRuntime{
+		MockRuntime: &runtime.MockRuntime{},
+		localImages: map[string]bool{"scion-agent:local": true},
+		onRepair: func(runtime.AgentHomeOwnershipRepair) error {
+			*repaired = true
+			return nil
+		},
+	}
+	_, err := NewManager(rt).DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{}, true, projectDir, false)
+	if err != nil {
+		t.Fatalf("DeleteTarget failed after repair: %v", err)
+	}
+	if len(rt.repairs) != 1 {
+		t.Fatalf("repairs = %d, want 1", len(rt.repairs))
+	}
+	if r := rt.repairs[0]; r.HomeDir != homeDir || r.UID != os.Getuid() || r.GID != os.Getgid() {
+		t.Errorf("repair = %+v, want home %s owned by %d:%d", r, homeDir, os.Getuid(), os.Getgid())
+	}
+	if _, statErr := os.Stat(agentDir); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("expected agentDir %s to be removed, stat err = %v", agentDir, statErr)
+	}
+}
+
+func TestDeleteTarget_NFSExportGroupNotRuntimeSkipsRepair(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("uid 0 maps to the nfs default owner 1000")
+	}
+	projectDir, agentDir, homeDir := setupDeleteRepairProject(t, "alpha", `{"image":"scion-agent:local"}`)
+	writeNFSWorkspaceSettings(t, os.Getuid(), os.Getgid()+1)
+	deleteFailingUntilRepaired(t, homeDir)
+
+	rt := &deleteRepairingRuntime{
+		MockRuntime: &runtime.MockRuntime{},
+		localImages: map[string]bool{"scion-agent:local": true},
+	}
+	_, err := NewManager(rt).DeleteTarget(context.Background(), "alpha", "", runtime.RunRef{}, true, projectDir, false)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("DeleteTarget err = %v, want a permission error", err)
+	}
+	if len(rt.repairs) != 0 {
+		t.Errorf("repairs = %d, want 0: the export's group is not the runtime's", len(rt.repairs))
+	}
+	if _, statErr := os.Stat(agentDir); statErr != nil {
+		t.Errorf("agentDir should remain when the repair is skipped: %v", statErr)
+	}
+}

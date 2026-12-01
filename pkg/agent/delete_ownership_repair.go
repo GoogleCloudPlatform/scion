@@ -307,9 +307,10 @@ func (m *AgentManager) repairAgentHomesForDelete(ctx context.Context, agentName,
 	owner := advertisedAgentHomeOwner(settings)
 	procUID := agentFilesProcessUID()
 	procGID := agentFilesProcessGID()
-	if owner.backend == "nfs" || owner.uid != procUID {
+	if !deleteRepairAllowed(owner, procUID, procGID) {
 		slog.Debug("delete: skipping home ownership repair for non-local workspace owner",
-			"agent", agentName, "backend", owner.backend, "owner_uid", owner.uid, "process_uid", procUID)
+			"agent", agentName, "backend", owner.backend, "owner_uid", owner.uid, "owner_gid", owner.gid,
+			"process_uid", procUID, "process_gid", procGID)
 		return false
 	}
 	img := resolveDeleteRepairImage(ctx, m.Runtime, resolvedProjectDir, preDeleteImage, settings)
@@ -335,4 +336,26 @@ func (m *AgentManager) repairAgentHomesForDelete(ctx context.Context, agentName,
 		repaired = true
 	}
 	return repaired
+}
+
+// deleteRepairAllowed reports whether a delete may give the agent home back
+// to the agent runtime (procUID:procGID) before removing it. The workspace
+// owner must be the agent runtime itself; otherwise the helper's chown would
+// hand the home to an id the workspace does not use.
+//
+// On the nfs backend the owner is the export's stable uid and gid, and a
+// start-time repair must never change it (agentHomeRepair.run). A delete
+// may still repair when that owner is exactly the agent runtime's uid and
+// gid: the chown then sets the export's own ids, and the home is removed
+// right after. Hubs that run the broker as the export's owner (the usual
+// single-VM setup) otherwise keep every agent directory whose home holds a
+// file another uid wrote.
+func deleteRepairAllowed(owner agentHomeOwner, procUID, procGID int) bool {
+	if owner.uid != procUID {
+		return false
+	}
+	if owner.backend == "nfs" && owner.gid != procGID {
+		return false
+	}
+	return true
 }
