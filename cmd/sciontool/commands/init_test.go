@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -272,39 +273,45 @@ func TestGitCloneWorkspace_WorkspaceExists(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if isWorkspaceEmpty(tmpDir) {
+	empty, err := isWorkspaceEmpty(tmpDir)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if empty {
 		t.Error("expected non-empty workspace to return false for isWorkspaceEmpty")
 	}
 }
 
 func TestIsWorkspaceEmpty(t *testing.T) {
-	t.Run("nonexistent directory", func(t *testing.T) {
-		if !isWorkspaceEmpty("/nonexistent/path/12345") {
-			t.Error("expected true for nonexistent directory")
+	assertEmpty := func(t *testing.T, path string, want bool) {
+		t.Helper()
+		got, err := isWorkspaceEmpty(path)
+		if err != nil {
+			t.Fatalf("isWorkspaceEmpty(%q) unexpected error: %v", path, err)
 		}
+		if got != want {
+			t.Errorf("isWorkspaceEmpty(%q) = %v, want %v", path, got, want)
+		}
+	}
+
+	t.Run("nonexistent directory", func(t *testing.T) {
+		assertEmpty(t, filepath.Join(t.TempDir(), "does-not-exist"), true)
 	})
 
 	t.Run("empty directory", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		if !isWorkspaceEmpty(tmpDir) {
-			t.Error("expected true for empty directory")
-		}
+		assertEmpty(t, t.TempDir(), true)
 	})
 
 	t.Run("directory with files", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.WriteFile(filepath.Join(tmpDir, "file.txt"), []byte("content"), 0644)
-		if isWorkspaceEmpty(tmpDir) {
-			t.Error("expected false for directory with files")
-		}
+		assertEmpty(t, tmpDir, false)
 	})
 
 	t.Run("directory with only .scion marker", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion"), 0755)
-		if !isWorkspaceEmpty(tmpDir) {
-			t.Error("expected true when workspace contains only .scion marker")
-		}
+		assertEmpty(t, tmpDir, true)
 	})
 
 	// A workspace whose only entry is an exact-name ".agents" SYMLINK is
@@ -316,26 +323,20 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(tmpDir, ".agents")); err != nil {
 			t.Skipf("cannot create symlink: %v", err)
 		}
-		if isWorkspaceEmpty(tmpDir) {
-			t.Error("expected false when the workspace's only entry is a .agents symlink")
-		}
+		assertEmpty(t, tmpDir, false)
 	})
 
 	t.Run("directory with only .scion-volumes", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion-volumes"), 0755)
-		if !isWorkspaceEmpty(tmpDir) {
-			t.Error("expected true when workspace contains only .scion-volumes")
-		}
+		assertEmpty(t, tmpDir, true)
 	})
 
 	t.Run("directory with .scion and .scion-volumes", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion"), 0755)
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion-volumes"), 0755)
-		if !isWorkspaceEmpty(tmpDir) {
-			t.Error("expected true when workspace contains only .scion and .scion-volumes")
-		}
+		assertEmpty(t, tmpDir, true)
 	})
 
 	t.Run("cased marker name on a case-sensitive filesystem is content", func(t *testing.T) {
@@ -350,26 +351,20 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 			t.Skip("the temp filesystem is case-insensitive")
 		}
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".SCION"), 0755)
-		if isWorkspaceEmpty(tmpDir) {
-			t.Error("expected false: .SCION is a different entry on a case-sensitive filesystem")
-		}
+		assertEmpty(t, tmpDir, false)
 	})
 
 	t.Run("directory with .scion marker and real content", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion"), 0755)
 		_ = os.WriteFile(filepath.Join(tmpDir, "README.md"), []byte("content"), 0644)
-		if isWorkspaceEmpty(tmpDir) {
-			t.Error("expected false when workspace has .scion and real files")
-		}
+		assertEmpty(t, tmpDir, false)
 	})
 
 	t.Run("directory with only .agents marker", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".agents"), 0755)
-		if !isWorkspaceEmpty(tmpDir) {
-			t.Error("expected true when workspace contains only .agents marker")
-		}
+		assertEmpty(t, tmpDir, true)
 	})
 
 	t.Run("directory with all provisioning markers", func(t *testing.T) {
@@ -377,17 +372,112 @@ func TestIsWorkspaceEmpty(t *testing.T) {
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion"), 0755)
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".scion-volumes"), 0755)
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".agents"), 0755)
-		if !isWorkspaceEmpty(tmpDir) {
-			t.Error("expected true when workspace contains only .scion, .scion-volumes, and .agents")
-		}
+		assertEmpty(t, tmpDir, true)
 	})
 
 	t.Run("directory with .agents and real content", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		_ = os.MkdirAll(filepath.Join(tmpDir, ".agents"), 0755)
 		_ = os.WriteFile(filepath.Join(tmpDir, "main.go"), []byte("package main"), 0644)
-		if isWorkspaceEmpty(tmpDir) {
-			t.Error("expected false when workspace has .agents and real files")
+		assertEmpty(t, tmpDir, false)
+	})
+
+	t.Run("path is a regular file returns error", func(t *testing.T) {
+		filePath := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(filePath, []byte("content"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		empty, err := isWorkspaceEmpty(filePath)
+		if err == nil {
+			t.Fatal("expected error for non-directory path")
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("expected non-ErrNotExist error, got: %v", err)
+		}
+		if empty {
+			t.Error("expected empty=false on read error")
+		}
+	})
+
+	t.Run("unreadable directory returns error", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("running as root; chmod 000 does not block ReadDir")
+		}
+		dir := filepath.Join(t.TempDir(), "unreadable")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+		empty, err := isWorkspaceEmpty(dir)
+		if err == nil {
+			t.Fatal("expected error for unreadable directory")
+		}
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("expected fs.ErrPermission, got: %v", err)
+		}
+		if empty {
+			t.Error("expected empty=false on read error")
+		}
+	})
+}
+
+func TestGitCloneWorkspace_ReadErrorFailsClosed(t *testing.T) {
+	t.Run("workspace path is a regular file", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		filePath := filepath.Join(tmpDir, "not-a-dir")
+		const origContent = "do not overwrite"
+		if err := os.WriteFile(filePath, []byte(origContent), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Setenv("SCION_GIT_CLONE_URL", "https://example.invalid/repo.git")
+		t.Setenv("SCION_WORKSPACE_PATH", filePath)
+
+		err := gitCloneWorkspace(0, 0, t.TempDir(), false)
+		if err == nil {
+			t.Fatal("expected gitCloneWorkspace to fail when workspace path is a regular file")
+		}
+		if !strings.Contains(err.Error(), "inspect workspace") {
+			t.Errorf("expected workspace inspection error, got: %v", err)
+		}
+		got, readErr := os.ReadFile(filePath)
+		if readErr != nil || string(got) != origContent {
+			t.Errorf("file at workspace path was modified: content=%q err=%v", got, readErr)
+		}
+	})
+
+	t.Run("workspace directory is unreadable", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("running as root; chmod 000 does not block ReadDir")
+		}
+		wsDir := filepath.Join(t.TempDir(), "workspace")
+		if err := os.MkdirAll(wsDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsDir, "keep.txt"), []byte("keep"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(wsDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(wsDir, 0o755) })
+
+		t.Setenv("SCION_GIT_CLONE_URL", "https://example.invalid/repo.git")
+		t.Setenv("SCION_WORKSPACE_PATH", wsDir)
+
+		err := gitCloneWorkspace(0, 0, t.TempDir(), false)
+		if err == nil {
+			t.Fatal("expected gitCloneWorkspace to fail when workspace directory is unreadable")
+		}
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("expected fs.ErrPermission, got: %v", err)
+		}
+		if !strings.Contains(err.Error(), "inspect workspace") {
+			t.Errorf("expected workspace inspection error, got: %v", err)
 		}
 	})
 }
@@ -1701,13 +1791,13 @@ func TestCleanFailedCloneAttempt(t *testing.T) {
 
 		cleanFailedCloneAttempt(tmpDir, preExisting)
 
-		if !isWorkspaceEmpty(tmpDir) {
+		if empty, err := isWorkspaceEmpty(tmpDir); err != nil || !empty {
 			entries, _ := os.ReadDir(tmpDir)
 			names := make([]string, len(entries))
 			for i, e := range entries {
 				names[i] = e.Name()
 			}
-			t.Errorf("expected workspace to be cloneable again after cleanup, found: %v", names)
+			t.Errorf("expected workspace to be cloneable again after cleanup, err=%v found: %v", err, names)
 		}
 		// The pre-existing marker must survive.
 		if _, err := os.Stat(filepath.Join(tmpDir, ".scion-volumes")); err != nil {
@@ -1801,13 +1891,13 @@ func TestGitCloneWorkspace_LateFailureCleansUpWholeWorkspace_RetrySucceeds(t *te
 	// workspace is cloneable again. Before this fix, checked-out files from
 	// the (successful) checkout step would remain, and isWorkspaceEmpty
 	// would see them and skip cloning on retry forever.
-	if !isWorkspaceEmpty(workspacePath) {
+	if empty, err := isWorkspaceEmpty(workspacePath); err != nil || !empty {
 		entries, _ := os.ReadDir(workspacePath)
 		names := make([]string, len(entries))
 		for i, e := range entries {
 			names[i] = e.Name()
 		}
-		t.Fatalf("expected workspace to be fully cleaned up after failure, found: %v", names)
+		t.Fatalf("expected workspace to be fully cleaned up after failure, err=%v found: %v", err, names)
 	}
 
 	// Retry with a valid agentHome: must succeed and populate the workspace.

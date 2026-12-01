@@ -3975,7 +3975,11 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 	// Check if workspace already has content (stop/start scenario).
 	// Ignore marker-only directories (e.g. .scion/) that may have been
 	// written during provisioning — they don't indicate a real clone.
-	if !isWorkspaceEmpty(workspacePath) {
+	empty, err := isWorkspaceEmpty(workspacePath)
+	if err != nil {
+		return fmt.Errorf("failed to inspect workspace %s before git clone: %w", workspacePath, err)
+	}
+	if !empty {
 		log.Info("Workspace already populated, skipping git clone")
 		// The agent's .gitconfig outlives the clone: bring its credential
 		// helper to the current binding on every start, so a helper an
@@ -5119,14 +5123,19 @@ func reconcileCloneCredentialHelper(gitconfigPath string, setupGitCmd func(*exec
 	return nil
 }
 
-// isWorkspaceEmpty returns true if the directory doesn't exist or contains
-// only provisioning marker entries (e.g. .scion/, .scion-volumes/). A workspace
-// with only marker directories is considered empty for git-clone purposes so
-// that sciontool proceeds with cloning rather than skipping it.
-func isWorkspaceEmpty(path string) bool {
+// isWorkspaceEmpty reports whether path does not exist or contains only
+// provisioning marker entries (e.g. .scion/, .scion-volumes/, .agents/). A
+// workspace with only marker directories is considered empty for git-clone
+// purposes so that sciontool proceeds with cloning rather than skipping it.
+// Any read error other than fs.ErrNotExist is returned so the caller fails
+// closed rather than guessing whether the workspace is empty.
+func isWorkspaceEmpty(path string) (bool, error) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		return true
+		if errors.Is(err, fs.ErrNotExist) {
+			return true, nil
+		}
+		return false, err
 	}
 	// Filter out known marker entries that don't indicate a real workspace
 	// (provisioning markers and shared-dir mount points; see
@@ -5136,9 +5145,9 @@ func isWorkspaceEmpty(path string) bool {
 			continue
 		}
 		log.Debug("Workspace not empty: found %q in %s", e.Name(), path)
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 // preExistingWorkspaceEntries returns the set of top-level entry names

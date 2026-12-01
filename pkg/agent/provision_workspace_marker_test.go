@@ -15,8 +15,11 @@
 package agent
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 )
 
@@ -69,11 +72,67 @@ func TestIsWorkspaceEmptyDir(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := isWorkspaceEmptyDir(dir); got != tt.want {
+			got, err := isWorkspaceEmptyDir(dir)
+			if err != nil {
+				t.Fatalf("isWorkspaceEmptyDir unexpected error: %v", err)
+			}
+			if got != tt.want {
 				t.Errorf("isWorkspaceEmptyDir = %v, want %v", got, tt.want)
 			}
 		})
 	}
+
+	t.Run("nonexistent directory", func(t *testing.T) {
+		got, err := isWorkspaceEmptyDir(filepath.Join(t.TempDir(), "does-not-exist"))
+		if err != nil {
+			t.Fatalf("isWorkspaceEmptyDir unexpected error: %v", err)
+		}
+		if !got {
+			t.Error("isWorkspaceEmptyDir = false, want true for nonexistent directory")
+		}
+	})
+
+	t.Run("path is a regular file returns error", func(t *testing.T) {
+		filePath := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(filePath, []byte("content"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := isWorkspaceEmptyDir(filePath)
+		if err == nil {
+			t.Fatal("expected error for non-directory path")
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("expected non-ErrNotExist error, got: %v", err)
+		}
+		if got {
+			t.Error("isWorkspaceEmptyDir = true, want false on read error")
+		}
+	})
+
+	t.Run("unreadable directory returns error", func(t *testing.T) {
+		if goruntime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs a non-root unix user")
+		}
+		dir := filepath.Join(t.TempDir(), "unreadable")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+		got, err := isWorkspaceEmptyDir(dir)
+		if err == nil {
+			t.Fatal("expected error for unreadable directory")
+		}
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("expected fs.ErrPermission, got: %v", err)
+		}
+		if got {
+			t.Error("isWorkspaceEmptyDir = true, want false on read error")
+		}
+	})
 }
 
 // A symlink named like a marker under another case is content on a
@@ -89,7 +148,11 @@ func TestIsWorkspaceEmptyDir_CaseSensitiveSymlinkIsContent(t *testing.T) {
 	if err := os.Symlink(".scion", filepath.Join(dir, ".SCION")); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-	if isWorkspaceEmptyDir(dir) {
+	empty, err := isWorkspaceEmptyDir(dir)
+	if err != nil {
+		t.Fatalf("isWorkspaceEmptyDir unexpected error: %v", err)
+	}
+	if empty {
 		t.Error("isWorkspaceEmptyDir = true, want false: the .SCION symlink is content")
 	}
 }
@@ -102,7 +165,11 @@ func TestIsWorkspaceEmptyDir_AgentsSymlinkIsContent(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(dir, ".agents")); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-	if isWorkspaceEmptyDir(dir) {
+	empty, err := isWorkspaceEmptyDir(dir)
+	if err != nil {
+		t.Fatalf("isWorkspaceEmptyDir unexpected error: %v", err)
+	}
+	if empty {
 		t.Error("isWorkspaceEmptyDir = true, want false: the .agents symlink is content")
 	}
 }
