@@ -212,6 +212,23 @@ export class ScionTriggerActionEditor extends LitElement {
       gap: 0.5rem;
     }
 
+    .effective-role-row {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+
+    .effective-role-label {
+      font-weight: 500;
+      color: var(--scion-text);
+    }
+
+    .effective-role-value {
+      font-family: var(--scion-font-mono);
+    }
+
     .order-badge {
       display: inline-flex;
       align-items: center;
@@ -612,6 +629,38 @@ export class ScionTriggerActionEditor extends LitElement {
                 });
               }}
             ></sl-textarea>
+          `
+        : nothing}
+      ${action.effectiveAgentRole || action.agentRole
+        ? html`
+            <div class="effective-role-row" data-action-effective-role=${index}>
+              <span class="effective-role-label">Effective role:</span>
+              <span class="effective-role-value"
+                >${action.effectiveAgentRole || action.agentRole}${action.agentRole &&
+                (!action.effectiveAgentRole || action.effectiveAgentRole === action.agentRole) &&
+                action.agentRoleSource
+                  ? ` (${action.agentRoleSource})`
+                  : ''}</span
+              >
+              ${!action.agentRole && action.effectiveAgentRole
+                ? html`
+                    <span class="stored-role-label" data-action-stored-role=${index}>
+                      · Stored role: default (resolved at fire)
+                    </span>
+                  `
+                : action.effectiveAgentRole &&
+                    action.agentRole &&
+                    action.effectiveAgentRole !== action.agentRole
+                  ? html`
+                      <span class="stored-role-label" data-action-stored-role=${index}>
+                        · Stored role:
+                        ${action.agentRole}${action.agentRoleSource
+                          ? ` (${action.agentRoleSource})`
+                          : ''}
+                      </span>
+                    `
+                  : nothing}
+            </div>
           `
         : nothing}
 

@@ -237,6 +237,7 @@ func (s *Server) authorizeTriggerActionSpecs(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID string,
+	prevSourceKind string,
 	sourceKind string,
 	ep *store.WebhookEndpoint,
 	matchTypes []string,
@@ -244,13 +245,24 @@ func (s *Server) authorizeTriggerActionSpecs(
 	specs []TriggerActionSpec,
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
-) ([]store.TriggerAction, bool) {
+	prevActions ...store.TriggerAction,
+) ([]store.TriggerAction, []dispatchRoleChangeRecord, bool) {
+	pairings, pairErr := pairDispatchActions(
+		dispatchInputsFromTriggerActions(prevActions),
+		dispatchInputsFromTriggerActionSpecs(specs),
+	)
+	if pairErr != nil {
+		writeError(w, pairErr.status, pairErr.code, pairErr.message, pairErr.details)
+		return nil, nil, false
+	}
+
 	out := make([]store.TriggerAction, 0, len(specs))
+	var roleChanges []dispatchRoleChangeRecord
 	for i := range specs {
 		spec := specs[i]
 		actionType := strings.TrimSpace(spec.Type)
 		if !validateTriggerActionCrossFields(w, actionType, &spec) {
-			return nil, false
+			return nil, nil, false
 		}
 		var (
 			actionPayload string
@@ -260,7 +272,21 @@ func (s *Server) authorizeTriggerActionSpecs(
 		case store.TriggerActionMessage:
 			actionPayload, ok = s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
 		case store.TriggerActionDispatchAgent:
-			actionPayload, ok = s.authorizeTriggerDispatchAgentAuthoring(w, r, projectID, sourceKind, ep, &spec, ceiling, prov)
+			pairing := pairings[i]
+			var changed bool
+			var cause dispatchRoleChangeCause
+			actionPayload, changed, cause, ok = s.authorizeTriggerDispatchAgentAuthoring(
+				w, r, projectID, prevSourceKind, sourceKind, ep, &spec, ceiling, prov, pairing.Prev, pairing.Mode,
+			)
+			if ok {
+				roleChanges = append(roleChanges, dispatchRoleChangeRecord{
+					ActionIndex: i,
+					Prev:        pairing.Prev,
+					Mode:        pairing.Mode,
+					Changed:     changed,
+					Cause:       cause,
+				})
+			}
 		case store.TriggerActionExec:
 			actionPayload, _, ok = s.authorizeTriggerExecAuthoring(w, r, projectID, sourceKind, ep, subjectMode, &spec, ceiling, prov)
 		case store.TriggerActionGitHubComment:
@@ -268,10 +294,10 @@ func (s *Server) authorizeTriggerActionSpecs(
 		default:
 			ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s)",
 				actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment), nil)
-			return nil, false
+			return nil, nil, false
 		}
 		if !ok {
-			return nil, false
+			return nil, nil, false
 		}
 		out = append(out, store.TriggerAction{
 			Type:    actionType,
@@ -283,15 +309,16 @@ func (s *Server) authorizeTriggerActionSpecs(
 			"field":    "actions",
 			"category": "size",
 		})
-		return nil, false
+		return nil, nil, false
 	}
-	return out, true
+	return out, roleChanges, true
 }
 
 func (s *Server) authorizeStoredTriggerActions(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID string,
+	prevSourceKind string,
 	sourceKind string,
 	ep *store.WebhookEndpoint,
 	matchTypes []string,
@@ -299,19 +326,24 @@ func (s *Server) authorizeStoredTriggerActions(
 	stored []store.TriggerAction,
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
-) ([]store.TriggerAction, bool) {
+) ([]store.TriggerAction, []dispatchRoleChangeRecord, bool) {
 	if len(stored) == 0 || len(stored) > store.MaxTriggerActions {
 		writeCorruptTriggerActionsError(w)
-		return nil, false
+		return nil, nil, false
 	}
 	out := make([]store.TriggerAction, 0, len(stored))
-	for _, act := range stored {
-		normalizedPayload, ok := s.authorizeStoredTriggerAction(
-			w, r, projectID, sourceKind, ep, matchTypes, subjectMode,
+	var roleChanges []dispatchRoleChangeRecord
+	for i, act := range stored {
+		normalizedPayload, rec, ok := s.authorizeStoredTriggerAction(
+			w, r, projectID, prevSourceKind, sourceKind, ep, matchTypes, subjectMode,
 			act.Type, act.Payload, ceiling, prov,
 		)
 		if !ok {
-			return nil, false
+			return nil, nil, false
+		}
+		if rec != nil {
+			rec.ActionIndex = i
+			roleChanges = append(roleChanges, *rec)
 		}
 		out = append(out, store.TriggerAction{
 			Type:    act.Type,
@@ -323,9 +355,9 @@ func (s *Server) authorizeStoredTriggerActions(
 			"field":    "actions",
 			"category": "size",
 		})
-		return nil, false
+		return nil, nil, false
 	}
-	return out, true
+	return out, roleChanges, true
 }
 
 // verifyActiveWebhookSourceInTx re-reads the resolved webhook endpoint inside
@@ -732,6 +764,8 @@ func validateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "githubToken"
 		case spec.AgentRole != "":
 			badField = "agentRole"
+		case spec.AgentRoleSource != "":
+			badField = "agentRoleSource"
 		case spec.ReuseMessage != "":
 			badField = "reuseMessage"
 		case spec.AckComment != nil:
@@ -802,6 +836,8 @@ func validateTriggerActionCrossFields(w http.ResponseWriter, actionType string, 
 			badField = "githubToken"
 		case spec.AgentRole != "":
 			badField = "agentRole"
+		case spec.AgentRoleSource != "":
+			badField = "agentRoleSource"
 		case spec.ReuseMessage != "":
 			badField = "reuseMessage"
 		case spec.AckComment != nil:
@@ -960,7 +996,7 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if !authorizeTriggerReuseSubject(w, subjectMode, actionSpecsHasType(actionSpecs, store.TriggerActionDispatchAgent), ceiling, prov) {
 		return
 	}
-	actions, ok := s.authorizeTriggerActionSpecs(w, r, projectID, sourceKind, ep, matchTypes, subjectMode, actionSpecs, ceiling, prov)
+	actions, _, ok := s.authorizeTriggerActionSpecs(w, r, projectID, "", sourceKind, ep, matchTypes, subjectMode, actionSpecs, ceiling, prov)
 	if !ok {
 		return
 	}
@@ -1153,6 +1189,7 @@ func (s *Server) authorizeStoredTriggerAction(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID string,
+	prevSourceKind string,
 	sourceKind string,
 	ep *store.WebhookEndpoint,
 	matchTypes []string,
@@ -1161,22 +1198,40 @@ func (s *Server) authorizeStoredTriggerAction(
 	rawPayload string,
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
-) (string, bool) {
+) (string, *dispatchRoleChangeRecord, bool) {
 	spec := buildTriggerActionSpecRaw(actionType, rawPayload)
 	switch actionType {
 	case store.TriggerActionMessage:
-		return s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
+		payload, ok := s.authorizeTriggerMessageAuthoring(w, r, projectID, sourceKind, &spec)
+		return payload, nil, ok
 	case store.TriggerActionDispatchAgent:
-		return s.authorizeTriggerDispatchAgentAuthoring(w, r, projectID, sourceKind, ep, &spec, ceiling, prov)
+		var prev *DispatchAgentEventPayload
+		var p DispatchAgentEventPayload
+		if json.Unmarshal([]byte(rawPayload), &p) == nil {
+			prev = &p
+		}
+		payload, changed, cause, ok := s.authorizeTriggerDispatchAgentAuthoring(
+			w, r, projectID, prevSourceKind, sourceKind, ep, &spec, ceiling, prov, prev, dispatchPairByIndex,
+		)
+		if !ok {
+			return "", nil, false
+		}
+		return payload, &dispatchRoleChangeRecord{
+			Prev:    prev,
+			Mode:    dispatchPairByIndex,
+			Changed: changed,
+			Cause:   cause,
+		}, true
 	case store.TriggerActionExec:
 		payload, _, ok := s.authorizeTriggerExecAuthoring(w, r, projectID, sourceKind, ep, subjectMode, &spec, ceiling, prov)
-		return payload, ok
+		return payload, nil, ok
 	case store.TriggerActionGitHubComment:
-		return s.authorizeTriggerGitHubCommentAuthoring(w, r, projectID, sourceKind, matchTypes, &spec)
+		payload, ok := s.authorizeTriggerGitHubCommentAuthoring(w, r, projectID, sourceKind, matchTypes, &spec)
+		return payload, nil, ok
 	default:
 		ValidationError(w, fmt.Sprintf("unsupported action type %q (supported: %s, %s, %s, %s)",
 			actionType, store.TriggerActionMessage, store.TriggerActionDispatchAgent, store.TriggerActionExec, store.TriggerActionGitHubComment), nil)
-		return "", false
+		return "", nil, false
 	}
 }
 
@@ -1502,6 +1557,7 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 
 	var newAttr *store.InitiatorAttribution
+	var roleChangeRecords []dispatchRoleChangeRecord
 	if changesFutureDispatch {
 		// Re-authorizing future dispatch requires the editor to hold access to
 		// both the source and EVERY target action of the resulting trigger, and
@@ -1625,10 +1681,15 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 			}
 		}
 		if updatingActions {
-			newActions, ok := s.authorizeTriggerActionSpecs(w, r, projectID, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, reqActionSpecs, ceiling, prov)
+			var prevActions []store.TriggerAction
+			if oldActionsErr == nil {
+				prevActions = oldActions
+			}
+			newActions, records, ok := s.authorizeTriggerActionSpecs(w, r, projectID, oldSourceKind, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, reqActionSpecs, ceiling, prov, prevActions...)
 			if !ok {
 				return
 			}
+			roleChangeRecords = records
 			tr.Actions = newActions
 			tr.ActionsCorrupt = false
 			tr.ActionType = ""
@@ -1638,10 +1699,11 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 				writeCorruptTriggerActionsError(w)
 				return
 			}
-			normalizedActions, ok := s.authorizeStoredTriggerActions(w, r, projectID, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, oldActions, ceiling, prov)
+			normalizedActions, records, ok := s.authorizeStoredTriggerActions(w, r, projectID, oldSourceKind, tr.SourceKind, resolvedEP, tr.MatchTypes, tr.SubjectMode, oldActions, ceiling, prov)
 			if !ok {
 				return
 			}
+			roleChangeRecords = records
 			tr.Actions = normalizedActions
 			tr.ActionsCorrupt = false
 			tr.ActionType = ""
@@ -1744,6 +1806,9 @@ func (s *Server) updateTrigger(w http.ResponseWriter, r *http.Request, projectID
 	}
 
 	if changesFutureDispatch {
+		if oldActionsErr == nil {
+			s.emitTriggerAgentRoleChangeAudits(ctx, projectID, triggerID, tr.Actions, roleChangeRecords)
+		}
 		s.invalidateTriggerRuleCache(projectID, triggerID, int64(prevRevision))
 	}
 
@@ -1863,7 +1928,7 @@ func (s *Server) resumeTrigger(w http.ResponseWriter, r *http.Request, projectID
 	if !authorizeTriggerReuseSubject(w, tr.SubjectMode, actionsHasType(storedActions, store.TriggerActionDispatchAgent), ceiling, prov) {
 		return
 	}
-	normalizedActions, ok := s.authorizeStoredTriggerActions(w, r, projectID, tr.SourceKind, ep, tr.MatchTypes, tr.SubjectMode, storedActions, ceiling, prov)
+	normalizedActions, _, ok := s.authorizeStoredTriggerActions(w, r, projectID, tr.SourceKind, tr.SourceKind, ep, tr.MatchTypes, tr.SubjectMode, storedActions, ceiling, prov)
 	if !ok {
 		return
 	}

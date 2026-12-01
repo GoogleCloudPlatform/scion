@@ -67,9 +67,12 @@ type TriggerRenderError struct {
 // POST /api/v1/projects/{projectId}/triggers/{id}/render?eventId=<id> (Stage 2 §5.8).
 // Expanded event values appear only in this response and are never logged.
 type TriggerRenderResponse struct {
-	Slots  TriggerRenderSlots   `json:"slots"`
-	Errors []TriggerRenderError `json:"errors"`
-	Notes  []string             `json:"notes,omitempty"`
+	Slots              TriggerRenderSlots   `json:"slots"`
+	Errors             []TriggerRenderError `json:"errors"`
+	Notes              []string             `json:"notes,omitempty"`
+	EffectiveAgentRole string               `json:"effectiveAgentRole,omitempty"`
+	StoredAgentRole    string               `json:"storedAgentRole,omitempty"`
+	AgentRoleSource    string               `json:"agentRoleSource,omitempty"`
 }
 
 // renderTrigger handles POST /api/v1/projects/{projectId}/triggers/{id}/render?eventId=<id>.
@@ -207,6 +210,29 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 		// note from the stored githubToken mode and the project's GitHub App
 		// installation without evaluating the trigger's recorded FireAuthority.
 		effectiveGitHubToken := resolveEffectiveDispatchGitHubToken(p.GithubToken, ev.SourceKind)
+		if p.NoAuth {
+			resp.EffectiveAgentRole = string(AgentRoleNone)
+			resp.StoredAgentRole = string(AgentRoleNone)
+			resp.AgentRoleSource = AgentRoleSourceExplicit
+		} else if p.AgentRole != "" {
+			resp.StoredAgentRole = p.AgentRole
+			src := p.AgentRoleSource
+			if src == "" {
+				src = AgentRoleSourceExplicit
+			}
+			resp.AgentRoleSource = src
+			if src == AgentRoleSourceInstallationDefault || src == AgentRoleSourceLadder {
+				resp.EffectiveAgentRole = string(minRole(AgentRole(p.AgentRole), s.effectiveMaxAgentRole(project)))
+			} else {
+				resp.EffectiveAgentRole = p.AgentRole
+			}
+		} else if effectiveGitHubToken == DispatchAgentGitHubTokenInstallation {
+			resp.EffectiveAgentRole = string(minRole(s.projectDefaultInstallationAgentRole(project), s.effectiveMaxAgentRole(project)))
+			resp.AgentRoleSource = AgentRoleSourceInstallationDefault
+		} else {
+			resp.EffectiveAgentRole = string(minRole(s.projectDefaultAgentRole(project), s.effectiveMaxAgentRole(project)))
+			resp.AgentRoleSource = AgentRoleSourceLadder
+		}
 		githubAccessUnavailable := effectiveGitHubToken == DispatchAgentGitHubTokenInstallation &&
 			!s.hasProjectGitHubMintInstallation(project)
 		frameOpt := triggertemplate.WithFrame(buildDispatchFrameContext(
@@ -217,7 +243,7 @@ func (s *Server) renderTrigger(w http.ResponseWriter, r *http.Request, projectID
 			githubAccessUnavailable,
 		))
 		resp.Notes = append(resp.Notes,
-			"Preview is authority-free: it does not evaluate the trigger's recorded author standing, parent-agent githubToken inheritance, or live GitHub App token minting.")
+			"Preview is authority-free: it does not evaluate the trigger's recorded author standing, parent-agent role/githubToken caps, delegation ceiling, or live GitHub App token minting.")
 
 		if res, rErr := renderSlotPreview(p.Task, triggertemplate.SlotTask, vars, p.UntrustedVars, frameOpt); rErr != nil {
 			resp.Errors = append(resp.Errors, toTriggerRenderError(triggertemplate.SlotTask, rErr))

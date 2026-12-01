@@ -56,9 +56,10 @@ func mergeTestStoredSettings() map[string]string {
 		DefaultGCPIdentityServiceAccountID:          "sa-a",
 		DefaultGCPIdentityServiceAccountIDByProfile: map[string]string{"p1": "sa-p1"},
 		DefaultGCPIdentityServiceAccountIDByBroker:  map[string]string{"b1": "sa-b1"},
-		MaxAgentRole:          "full",
-		DefaultAgentRole:      "baseline",
-		UsageUnmeasuredPolicy: UsageUnmeasuredPolicyAllow,
+		MaxAgentRole:                 "full",
+		DefaultAgentRole:             "baseline",
+		DefaultInstallationAgentRole: "readonly",
+		UsageUnmeasuredPolicy:        UsageUnmeasuredPolicyAllow,
 	})
 	return project.Annotations
 }
@@ -150,6 +151,7 @@ var putMergeFields = []putMergeField{
 	{name: projectSettingsFieldGCPIdentitySAIDByBroker, setJSON: `{"b2":"sa-b2"}`, setWant: map[string]string{projectSettingDefaultGCPIdentitySAIDByBroker: `{"b2":"sa-b2"}`}, clearJSON: `{}`, keys: []string{projectSettingDefaultGCPIdentitySAIDByBroker}},
 	{name: projectSettingsFieldMaxAgentRole, setJSON: `"readonly"`, setWant: map[string]string{projectSettingMaxAgentRole: "readonly"}, clearJSON: `""`, keys: []string{projectSettingMaxAgentRole}},
 	{name: projectSettingsFieldDefaultAgentRole, setJSON: `"readonly"`, setWant: map[string]string{projectSettingDefaultAgentRole: "readonly"}, clearJSON: `""`, keys: []string{projectSettingDefaultAgentRole}},
+	{name: projectSettingsFieldDefaultInstallationAgentRole, setJSON: `"baseline"`, setWant: map[string]string{projectSettingDefaultInstallationAgentRole: "baseline"}, clearJSON: `""`, keys: []string{projectSettingDefaultInstallationAgentRole}},
 	{name: projectSettingsFieldUsageUnmeasuredPolicy, setJSON: `"deny"`, setWant: map[string]string{projectSettingUsageUnmeasuredPolicy: "deny"}, clearJSON: `""`, keys: []string{projectSettingUsageUnmeasuredPolicy}},
 }
 

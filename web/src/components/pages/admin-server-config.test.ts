@@ -1275,6 +1275,7 @@ describe('scion-page-admin-server-config', () => {
         expect(captured).not.toBeNull();
         expect(captured!).not.toHaveProperty('default_agent_role');
         expect(captured!).not.toHaveProperty('default_max_agent_role');
+        expect(captured!).not.toHaveProperty('default_installation_agent_role');
         expect(captured!).not.toHaveProperty('default_harness_auth');
       });
     }

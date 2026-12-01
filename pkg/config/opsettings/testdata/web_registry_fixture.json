@@ -18,6 +18,7 @@
       "default_thinking_level",
       "default_max_agent_role",
       "default_agent_role",
+      "default_installation_agent_role",
       "default_runtime_broker",
       "default_timezone",
       "default_gcp_identity_mode",

@@ -529,3 +529,64 @@ describe('github.comment via registerActionEditor in ScionTriggerActionEditor (M
     expect(getActionEditor(GITHUB_COMMENT_ACTION_TYPE)).toBeUndefined();
   });
 });
+
+describe('setActionGitHubToken — verbatim agentRole echo (ptone/scion#9837 RQ-B)', () => {
+  it('echoes installation_default role verbatim when selecting Default ("") or switching token', async () => {
+    const { setActionGitHubToken } = await import('./types.js');
+    const action: TriggerActionSpec = {
+      type: 'dispatch_agent',
+      template: 'developer',
+      task: 'review',
+      githubToken: 'installation',
+      agentRole: 'baseline',
+      agentRoleSource: 'installation_default',
+    };
+    const toDefault = setActionGitHubToken(action, '');
+    expect(toDefault.githubToken).toBeUndefined();
+    expect(toDefault.agentRole).toBe('baseline');
+    expect(toDefault.agentRoleSource).toBe('installation_default');
+
+    const toUserPref = setActionGitHubToken(action, 'user_preferred');
+    expect(toUserPref.githubToken).toBe('user_preferred');
+    expect(toUserPref.agentRole).toBe('baseline');
+    expect(toUserPref.agentRoleSource).toBe('installation_default');
+  });
+
+  it('echoes ladder, explicit, and legacy empty-source roles verbatim on token changes', async () => {
+    const { setActionGitHubToken } = await import('./types.js');
+    const ladderAction: TriggerActionSpec = {
+      type: 'dispatch_agent',
+      template: 'developer',
+      task: 'review',
+      githubToken: 'user_preferred',
+      agentRole: 'full',
+      agentRoleSource: 'ladder',
+    };
+    const nextLadder = setActionGitHubToken(ladderAction, 'installation');
+    expect(nextLadder.githubToken).toBe('installation');
+    expect(nextLadder.agentRole).toBe('full');
+    expect(nextLadder.agentRoleSource).toBe('ladder');
+
+    const explicitAction: TriggerActionSpec = {
+      type: 'dispatch_agent',
+      template: 'developer',
+      task: 'review',
+      githubToken: 'installation',
+      agentRole: 'readonly',
+      agentRoleSource: 'explicit',
+    };
+    const nextExplicit = setActionGitHubToken(explicitAction, 'user_preferred');
+    expect(nextExplicit.agentRole).toBe('readonly');
+    expect(nextExplicit.agentRoleSource).toBe('explicit');
+
+    const legacyAction: TriggerActionSpec = {
+      type: 'dispatch_agent',
+      template: 'developer',
+      task: 'review',
+      githubToken: 'installation',
+      agentRole: 'readonly',
+    };
+    const nextLegacy = setActionGitHubToken(legacyAction, 'user_preferred');
+    expect(nextLegacy.agentRole).toBe('readonly');
+  });
+});

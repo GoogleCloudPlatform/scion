@@ -810,6 +810,28 @@ jobs:
           esac
           exit "$rc"
 
+      - name: Check Dispatch Agent Role Writer Guard
+        run: |
+          # Keep directly after Check Trigger Re-attribution to reuse the warm
+          # pkg/hub export cache (ptone/scion#9837 §8).
+          set +e
+          ./hack/check-dispatch-role.sh --self-test
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            set -e
+            echo "::error title=Dispatch role writer NOT checked::check-dispatch-role --self-test failed (exit $rc) — the guard itself is broken or could not run, so nothing was analysed."
+            exit "$rc"
+          fi
+          ./hack/check-dispatch-role.sh
+          rc=$?
+          set -e
+          case "$rc" in
+            0) ;;
+            1) echo "::error title=Dispatch role writer::A DispatchAgentEventPayload.AgentRole or AgentRoleSource write under pkg/hub/... bypasses (*Server).nextDispatchRole (ptone/scion#9837 §8). See the step log above." ;;
+            *) echo "::error title=Dispatch role writer NOT checked::check-dispatch-role could not run (exit $rc) — NOTHING WAS ANALYSED. This is an environment failure, not a statement about the codebase." ;;
+          esac
+          exit "$rc"
+
       - name: Check Route Authorization Manifest
         run: |
           # Invoked directly rather than via `make check-route-authz-manifest`:

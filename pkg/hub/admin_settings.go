@@ -70,8 +70,9 @@ type ServerConfigResponse struct {
 	DefaultThinkingLevel *int   `json:"default_thinking_level,omitempty"`
 
 	// Default agent authorization
-	DefaultMaxAgentRole string `json:"default_max_agent_role,omitempty"`
-	DefaultAgentRole    string `json:"default_agent_role,omitempty"`
+	DefaultMaxAgentRole          string `json:"default_max_agent_role,omitempty"`
+	DefaultAgentRole             string `json:"default_agent_role,omitempty"`
+	DefaultInstallationAgentRole string `json:"default_installation_agent_role,omitempty"`
 
 	// Default runtime broker (hub-level)
 	DefaultRuntimeBroker string `json:"default_runtime_broker,omitempty"`
@@ -181,8 +182,9 @@ type ServerConfigUpdateRequest struct {
 	DefaultThinkingLevel *int    `json:"default_thinking_level,omitempty"`
 
 	// Default agent authorization
-	DefaultMaxAgentRole *string `json:"default_max_agent_role,omitempty"`
-	DefaultAgentRole    *string `json:"default_agent_role,omitempty"`
+	DefaultMaxAgentRole          *string `json:"default_max_agent_role,omitempty"`
+	DefaultAgentRole             *string `json:"default_agent_role,omitempty"`
+	DefaultInstallationAgentRole *string `json:"default_installation_agent_role,omitempty"`
 
 	// Default runtime broker (hub-level)
 	DefaultRuntimeBroker *string `json:"default_runtime_broker,omitempty"`
@@ -1251,6 +1253,7 @@ func applySettingsUpdatesFromBody(raw map[string]interface{}, req *ServerConfigU
 	}
 	setOrDeleteString(raw, "default_max_agent_role", req.DefaultMaxAgentRole)
 	setOrDeleteString(raw, "default_agent_role", req.DefaultAgentRole)
+	setOrDeleteString(raw, "default_installation_agent_role", req.DefaultInstallationAgentRole)
 	setOrDeleteString(raw, "default_runtime_broker", req.DefaultRuntimeBroker)
 	if req.DefaultTimezone != nil {
 		if *req.DefaultTimezone != "" {

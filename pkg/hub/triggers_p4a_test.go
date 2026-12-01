@@ -1347,7 +1347,7 @@ func TestAuthorizeDispatchAgentFire_IdentityRules(t *testing.T) {
 
 	// 1. Nil identity refused.
 	_, _, err := f.sched.srv.authorizeDispatchAgentFire(
-		ctx, f.sched.proj.ID, api.NewUUID(), hubfire.DefinitionKindTrigger, auth, nil, "", false,
+		ctx, f.sched.proj.ID, api.NewUUID(), hubfire.DefinitionKindTrigger, auth, nil, "", false, "", "",
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unauthenticated")
@@ -1361,7 +1361,7 @@ func TestAuthorizeDispatchAgentFire_IdentityRules(t *testing.T) {
 	foreignClaims.Subject = auth.PrincipalID
 	foreignAgent := &agentIdentityWrapper{foreignClaims}
 	_, _, err = f.sched.srv.authorizeDispatchAgentFire(
-		ctx, f.sched.proj.ID, api.NewUUID(), hubfire.DefinitionKindTrigger, auth, foreignAgent, "", false,
+		ctx, f.sched.proj.ID, api.NewUUID(), hubfire.DefinitionKindTrigger, auth, foreignAgent, "", false, "", "",
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "belongs to project")
@@ -1371,7 +1371,7 @@ func TestAuthorizeDispatchAgentFire_IdentityRules(t *testing.T) {
 	_, _, err = f.sched.srv.authorizeDispatchAgentFire(
 		ctx, f.sched.proj.ID, api.NewUUID(), hubfire.DefinitionKindTrigger,
 		FireAuthority{PrincipalKind: "broker", PrincipalID: brokerIdent.ID()},
-		brokerIdent, "", false,
+		brokerIdent, "", false, "", "",
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "may not create agents")

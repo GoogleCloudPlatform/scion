@@ -699,17 +699,20 @@ func (s *Server) authorizeTriggerDispatchAgentAuthoring(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID string,
+	prevSourceKind string,
 	sourceKind string,
 	ep *store.WebhookEndpoint,
 	spec *TriggerActionSpec,
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
-) (string, bool) {
+	prevPayload *DispatchAgentEventPayload,
+	pairingMode dispatchActionPairingMode,
+) (string, bool, dispatchRoleChangeCause, bool) {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
 	if identity == nil {
 		Unauthorized(w)
-		return "", false
+		return "", false, dispatchRoleCauseNone, false
 	}
 
 	dispatchPayload := DispatchAgentEventPayload{
@@ -746,15 +749,22 @@ func (s *Server) authorizeTriggerDispatchAgentAuthoring(
 	}
 	if err != nil {
 		InternalError(w)
-		return "", false
+		return "", false, dispatchRoleCauseNone, false
 	}
 
 	action := &dispatchAgentAction{srv: s}
+	var roleChanged bool
+	var roleChangeCause dispatchRoleChangeCause
 	authCtx := withDispatchAgentAuthoringOpts(ctx, dispatchAgentAuthoringOpts{
-		sourceKind: sourceKind,
-		endpoint:   ep,
-		ceiling:    &ceiling,
-		provenance: &prov,
+		sourceKind:     sourceKind,
+		prevSourceKind: prevSourceKind,
+		endpoint:       ep,
+		ceiling:        &ceiling,
+		provenance:     &prov,
+		prevPayload:    prevPayload,
+		pairingMode:    pairingMode,
+		outChanged:     &roleChanged,
+		outCause:       &roleChangeCause,
 	})
 	normalized, err := action.Validate(authCtx, identity, projectID, string(raw))
 	if err != nil {
@@ -762,30 +772,30 @@ func (s *Server) authorizeTriggerDispatchAgentAuthoring(
 		if errors.As(err, &ve) {
 			if ve.status == http.StatusUnauthorized {
 				Unauthorized(w)
-				return "", false
+				return "", false, dispatchRoleCauseNone, false
 			}
 			if ve.status == http.StatusForbidden && ve.reason != "" {
 				logAuthzDenial(r, identity, agentCreateResource(projectID), ActionCreate, ve.reason)
 			}
 			if ve.deniedBy != "" {
 				writeForbiddenDenialCause(w, ve.message, ve.deniedBy, ve.cause)
-				return "", false
+				return "", false, dispatchRoleCauseNone, false
 			}
 			writeError(w, ve.status, ve.code, ve.message, ve.details)
-			return "", false
+			return "", false, dispatchRoleCauseNone, false
 		}
 		slog.ErrorContext(ctx, "trigger dispatch_agent authoring failed", "project_id", projectID, "error", err)
 		InternalError(w)
-		return "", false
+		return "", false, dispatchRoleCauseNone, false
 	}
 
 	if sourceKind == store.TriggerSourceKindGitHub && spec.AckComment != nil {
 		if !s.authorizeGitHubCommentAuthoringPermission(w, r, projectID) {
-			return "", false
+			return "", false, dispatchRoleCauseNone, false
 		}
 	}
 
-	return normalized, true
+	return normalized, roleChanged, roleChangeCause, true
 }
 
 func (s *Server) authorizeGitHubCommentAuthoringPermission(

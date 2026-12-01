@@ -81,7 +81,42 @@ import (
 const (
 	hubPkgPath   = "github.com/GoogleCloudPlatform/scion/pkg/hub"
 	storePkgPath = "github.com/GoogleCloudPlatform/scion/pkg/store"
+
+	// hubStoreFakesPkgPath is excluded from the trigger re-attribution scan by
+	// exact import path only: it is a testsupport-only store wrapper package
+	// declared `testsupport internal/hubstorefakes` in hack/areadag/dag.txt, so
+	// production imports are forbidden by check-areadag (mirroring
+	// hack/check-conversation-upsert-guard.sh). verifyExcludedTestSupportInAreaDAG
+	// reads hack/areadag/dag.txt at runtime so promoting the package out of
+	// testsupport immediately fails the guard.
+	hubStoreFakesPkgPath = "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	hubStoreFakesDAGRel  = "internal/hubstorefakes"
 )
+
+func isExcludedTestSupportPkg(pkgPath string) bool {
+	return pkgPath == hubStoreFakesPkgPath
+}
+
+// verifyExcludedTestSupportInAreaDAG confirms that hack/areadag/dag.txt still
+// declares internal/hubstorefakes as testsupport. If the package is ever
+// promoted to a production area/leaf or removed from testsupport, the guard
+// fails closed rather than silently skipping a production package.
+func verifyExcludedTestSupportInAreaDAG(dagPath string) error {
+	raw, err := os.ReadFile(dagPath)
+	if err != nil {
+		return fmt.Errorf("read %s to verify %s testsupport declaration: %w", dagPath, hubStoreFakesDAGRel, err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "testsupport" && fields[1] == hubStoreFakesDAGRel {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s is not declared as 'testsupport %s' in %s; remove the hubstorefakes exclusion or restore its testsupport declaration", hubStoreFakesPkgPath, hubStoreFakesDAGRel, dagPath)
+}
 
 type triggerReattributionAllowLists struct {
 	// reattribAllowed lists (relPath -> declKey) permitted to reference
@@ -615,6 +650,20 @@ func importsPackageTransitively(p *packages.Package, wantPkgPath string, seen ma
 	return false
 }
 
+func selectTargets(list []*packages.Package) []string {
+	var targetPatterns []string
+	for _, p := range list {
+		if isExcludedTestSupportPkg(p.PkgPath) {
+			continue
+		}
+		if p.PkgPath == hubPkgPath || importsPackageTransitively(p, storePkgPath, map[string]bool{}) {
+			targetPatterns = append(targetPatterns, p.PkgPath)
+		}
+	}
+	sort.Strings(targetPatterns)
+	return targetPatterns
+}
+
 // load discovers packages matching patterns under dir and type-checks those
 // that are pkg/hub or transitively import pkg/store.
 func load(dir, relBaseDir string, requireHub bool, patterns ...string) ([]checkedTriggerGuardPackage, triggerReattributionTargets, error) {
@@ -634,13 +683,7 @@ func load(dir, relBaseDir string, requireHub bool, patterns ...string) ([]checke
 		return nil, triggerReattributionTargets{}, fmt.Errorf("%d package discovery error(s)", n)
 	}
 
-	var targetPatterns []string
-	for _, p := range list {
-		if p.PkgPath == hubPkgPath || importsPackageTransitively(p, storePkgPath, map[string]bool{}) {
-			targetPatterns = append(targetPatterns, p.PkgPath)
-		}
-	}
-	sort.Strings(targetPatterns)
+	targetPatterns := selectTargets(list)
 	if len(targetPatterns) == 0 {
 		return nil, triggerReattributionTargets{}, nil
 	}
@@ -726,6 +769,11 @@ func run(dir string, patterns []string, stdout, stderr io.Writer) int {
 	defaultScan := len(patterns) == 0
 	relBase := dir
 	if defaultScan {
+		dagPath := filepath.Join(dir, "hack", "areadag", "dag.txt")
+		if err := verifyExcludedTestSupportInAreaDAG(dagPath); err != nil {
+			_, _ = fmt.Fprintf(stderr, "check-trigger-reattribution: %v\n", err)
+			return 1
+		}
 		patterns = []string{"./pkg/hub/..."}
 		relBase = filepath.Join(dir, "pkg", "hub")
 	}

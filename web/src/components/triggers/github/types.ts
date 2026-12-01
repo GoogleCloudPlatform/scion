@@ -445,6 +445,7 @@ export function sanitizeCommandActionForSave(action: TriggerActionSpec): Record<
     'ephemeral',
     'githubToken',
     'agentRole',
+    'agentRoleSource',
     'reuseMessage',
     'ackComment',
     'untrustedVars',
@@ -615,6 +616,8 @@ export function setActionGitHubToken(
   } else {
     copy['githubToken'] = token;
   }
+  // RQ-B / Condition A (ptone/scion#9837): clients never clear or derive
+  // agentRole/agentRoleSource; echo verbatim and let Hub nextDispatchRole decide.
   return copy as unknown as TriggerActionSpec;
 }
 

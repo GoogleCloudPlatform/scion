@@ -126,12 +126,14 @@ type resolvedScheduleCreator struct {
 // through authorizeAgentTargetAction with the caller's current credential.
 // It also memoizes schedule creator resolution across rows of one response.
 type execRevealer struct {
-	s        *Server
-	ctx      context.Context
-	identity Identity
-	never    bool
-	memo     map[string]bool
-	creators map[string]resolvedScheduleCreator
+	s                 *Server
+	ctx               context.Context
+	identity          Identity
+	never             bool
+	memo              map[string]bool
+	creators          map[string]resolvedScheduleCreator
+	projects          map[string]*store.Project
+	agentRoleCeilings map[string]AgentRole
 }
 
 // newExecRevealer returns the revealer of the request in ctx. A revealer

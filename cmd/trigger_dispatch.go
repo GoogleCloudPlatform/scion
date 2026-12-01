@@ -835,10 +835,15 @@ func runTriggerUpdate(cmd *cobra.Command, args []string) error {
 					if gt != "" && gt != "installation" && gt != "user_preferred" {
 						return newUsageError("invalid --github-token %q (supported: installation, user_preferred)", triggerTerminalText(gt, false))
 					}
+					// RQ-B / Condition A (ptone/scion#9837): clients never clear
+					// or derive agentRole; echo stored agentRole verbatim and let
+					// the Hub's nextDispatchRole re-resolve on real effective-token
+					// switches only.
 					spec.GithubToken = gt
 				}
 				if flags.Changed("agent-role") {
 					spec.AgentRole = strings.TrimSpace(triggerUpdateDispatch.agentRole)
+					spec.AgentRoleSource = ""
 				}
 				if flags.Changed("allow") {
 					spec.UntrustedVars = append([]string(nil), triggerUpdateDispatch.allow...)
@@ -916,7 +921,11 @@ func printTriggerActionSummary(action hubclient.TriggerActionSpec) {
 			fmt.Printf("  GH Tok:  %s\n", triggerTerminalText(action.GithubToken, false))
 		}
 		if action.AgentRole != "" {
-			fmt.Printf("  Role:    %s\n", triggerTerminalText(action.AgentRole, false))
+			roleDisplay := triggerTerminalText(action.AgentRole, false)
+			if action.AgentRoleSource != "" {
+				roleDisplay += " (" + triggerTerminalText(action.AgentRoleSource, false) + ")"
+			}
+			fmt.Printf("  Role:    %s\n", roleDisplay)
 		}
 		if action.AckComment != nil && action.AckComment.Body != "" {
 			fmt.Printf("  Ack:     %s\n", triggerTerminalText(action.AckComment.Body, true))

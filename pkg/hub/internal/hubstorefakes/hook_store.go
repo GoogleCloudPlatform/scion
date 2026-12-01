@@ -106,6 +106,7 @@ type HookStore struct {
 	OnListRoleBindingsForPrincipal            func(ctx context.Context, principalType, principalID string) ([]*store.RoleBinding, error)
 	OnListRoleBindingsForPrincipals           func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error)
 	OnListRuntimeBrokers                      func(ctx context.Context, filter store.RuntimeBrokerFilter, opts store.ListOptions) (*store.ListResult[store.RuntimeBroker], error)
+	OnListTriggers                            func(ctx context.Context, filter store.TriggerFilter, opts store.ListOptions) (*store.ListResult[store.Trigger], error)
 	OnListUsers                               func(ctx context.Context, filter store.UserFilter, opts store.ListOptions) (*store.ListResult[store.User], error)
 	OnLockAgentDelegationGrant                func(ctx context.Context, id string) (*store.AgentDelegationGrant, error)
 	OnLockUserRow                             func(ctx context.Context, id string, exclusive bool) error
@@ -122,6 +123,7 @@ type HookStore struct {
 	OnUpdateNotificationState                 func(ctx context.Context, id, message, resourceID string, acknowledged bool) error
 	OnUpdateNotificationStateIfAcknowledged   func(ctx context.Context, id, message, resourceID string, observedAcknowledged bool) error
 	OnUpdateRuntimeBroker                     func(ctx context.Context, broker *store.RuntimeBroker) error
+	OnUpdateTrigger                           func(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error
 	OnUpdateUser                              func(ctx context.Context, user *store.User) error
 	OnUpdateUserLastLogin                     func(ctx context.Context, id string, t time.Time) error
 	OnUpsertConversationByExternalRef         func(ctx context.Context, conv *store.Conversation) (*store.Conversation, error)
@@ -604,6 +606,13 @@ func (h *HookStore) ListRuntimeBrokers(ctx context.Context, filter store.Runtime
 	return h.Store.ListRuntimeBrokers(ctx, filter, opts)
 }
 
+func (h *HookStore) ListTriggers(ctx context.Context, filter store.TriggerFilter, opts store.ListOptions) (*store.ListResult[store.Trigger], error) {
+	if h.OnListTriggers != nil && h.Fault.Active() {
+		return h.OnListTriggers(ctx, filter, opts)
+	}
+	return h.Store.ListTriggers(ctx, filter, opts)
+}
+
 func (h *HookStore) ListUsers(ctx context.Context, filter store.UserFilter, opts store.ListOptions) (*store.ListResult[store.User], error) {
 	if h.OnListUsers != nil && h.Fault.Active() {
 		return h.OnListUsers(ctx, filter, opts)
@@ -714,6 +723,13 @@ func (h *HookStore) UpdateRuntimeBroker(ctx context.Context, broker *store.Runti
 		return h.OnUpdateRuntimeBroker(ctx, broker)
 	}
 	return h.Store.UpdateRuntimeBroker(ctx, broker)
+}
+
+func (h *HookStore) UpdateTrigger(ctx context.Context, trigger *store.Trigger, fields store.TriggerFieldMask, prevRevision int, prevRevisionKnown bool, attribution *store.InitiatorAttribution) error {
+	if h.OnUpdateTrigger != nil && h.Fault.Active() {
+		return h.OnUpdateTrigger(ctx, trigger, fields, prevRevision, prevRevisionKnown, attribution)
+	}
+	return h.Store.UpdateTrigger(ctx, trigger, fields, prevRevision, prevRevisionKnown, attribution)
 }
 
 func (h *HookStore) UpdateUser(ctx context.Context, user *store.User) error {

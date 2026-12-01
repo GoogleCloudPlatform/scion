@@ -15,18 +15,22 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
 )
 
 // memoryGuardImporter resolves synthetic packages for in-memory type-checked
@@ -541,4 +545,125 @@ func TestRunExitCodes(t *testing.T) {
 	if got := selfTest("../..", io.Discard); got != 0 {
 		t.Errorf("selfTest = %d, want 0", got)
 	}
+}
+
+func TestExcludedTestSupportPkg_ExactPathOnly(t *testing.T) {
+	if !isExcludedTestSupportPkg("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes") {
+		t.Fatal("exact hubstorefakes import path must be excluded")
+	}
+	for _, other := range []string{
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakesx",
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes/sub",
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil",
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/other",
+		"github.com/GoogleCloudPlatform/scion/pkg/hub",
+	} {
+		if isExcludedTestSupportPkg(other) {
+			t.Errorf("package %q must NOT be excluded", other)
+		}
+	}
+
+	// Prove that a synthetic sibling internal/ package with an UpdateTrigger
+	// violation is still scanned and flagged.
+	pkgs, targets := typeCheckSelfTestPackages(t, nil, map[string]map[string]string{
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakesx": {
+			"internal/hubstorefakesx/bad.go": `package hubstorefakesx
+import (
+	"context"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+func bypass(ctx context.Context, s store.TriggerStore, tr *store.Trigger, attr *store.InitiatorAttribution) error {
+	return s.UpdateTrigger(ctx, tr, store.TriggerFieldMask{}, 1, true, attr)
+}
+`,
+		},
+	})
+	violations := checkTriggerReattributionPackages(pkgs, targets, triggerReattributionAllowLists{}, false)
+	if len(violations) == 0 {
+		t.Fatal("expected sibling internal/hubstorefakesx violation to be flagged, got none")
+	}
+}
+
+func TestVerifyExcludedTestSupportInAreaDAG_Tripwire(t *testing.T) {
+	// Pass case: real repo hack/areadag/dag.txt.
+	if err := verifyExcludedTestSupportInAreaDAG(filepath.Join("..", "areadag", "dag.txt")); err != nil {
+		t.Fatalf("real hack/areadag/dag.txt should satisfy tripwire, got: %v", err)
+	}
+
+	// Pass case: synthetic dag.txt with testsupport declaration.
+	good := filepath.Join(t.TempDir(), "dag.txt")
+	if err := os.WriteFile(good, []byte("# comment\ntestsupport internal/hubstorefakes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyExcludedTestSupportInAreaDAG(good); err != nil {
+		t.Fatalf("synthetic testsupport dag.txt should pass, got: %v", err)
+	}
+
+	// Fail cases: promoted to area/leaf, commented out, missing, or unreadable.
+	failCases := []struct {
+		name    string
+		content string
+	}{
+		{"promoted_to_area", "area internal/hubstorefakes\n"},
+		{"promoted_to_leaf", "leaf internal/hubstorefakes\n"},
+		{"commented_out", "# testsupport internal/hubstorefakes\n"},
+		{"sibling_only", "testsupport internal/hubstorefakesx\n"},
+		{"empty", "\n"},
+	}
+	for _, tc := range failCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "dag.txt")
+			if err := os.WriteFile(p, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := verifyExcludedTestSupportInAreaDAG(p); err == nil {
+				t.Fatalf("expected tripwire failure for %s, got nil", tc.name)
+			}
+		})
+	}
+	if err := verifyExcludedTestSupportInAreaDAG(filepath.Join(t.TempDir(), "missing.txt")); err == nil {
+		t.Fatal("expected tripwire failure for missing dag.txt, got nil")
+	}
+}
+
+func TestSelectTargets_ExcludesOnlyExactHubStoreFakes(t *testing.T) {
+	storePkg := &packages.Package{PkgPath: storePkgPath}
+	withStore := func(path string) *packages.Package {
+		return &packages.Package{
+			PkgPath: path,
+			Imports: map[string]*packages.Package{storePkgPath: storePkg},
+		}
+	}
+
+	list := []*packages.Package{
+		withStore(hubPkgPath),
+		withStore("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"),
+		withStore("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakesx"),
+		withStore("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes/sub"),
+		withStore("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"),
+		withStore("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/other"),
+		{PkgPath: "github.com/GoogleCloudPlatform/scion/pkg/hub/nostore"},
+	}
+
+	got := selectTargets(list)
+	want := []string{
+		hubPkgPath,
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes/sub",
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakesx",
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil",
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/other",
+	}
+	assert.Equal(t, want, got)
+}
+
+func TestRun_DefaultScanEnforcesAreaDAGTripwire(t *testing.T) {
+	tmp := t.TempDir()
+	dagDir := filepath.Join(tmp, "hack", "areadag")
+	require.NoError(t, os.MkdirAll(dagDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dagDir, "dag.txt"), []byte("area internal/hubstorefakes\n"), 0o600))
+
+	var stdout, stderr bytes.Buffer
+	got := run(tmp, nil, &stdout, &stderr)
+	assert.Equal(t, 1, got, "default scan must fail with exit 1 when internal/hubstorefakes is not declared testsupport; stderr=%s", stderr.String())
+	assert.Contains(t, stderr.String(), "not declared as 'testsupport internal/hubstorefakes'")
 }

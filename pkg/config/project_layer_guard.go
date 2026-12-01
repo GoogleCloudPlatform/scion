@@ -96,6 +96,7 @@ var projectTierRoots = map[string]rootClass{
 	"default_gcp_identity_service_account_id": classDeny,
 	"default_max_agent_role":                  classDeny,
 	"default_agent_role":                      classDeny,
+	"default_installation_agent_role":         classDeny,
 }
 
 // projectTierAllowed reports whether a top-level settings root is allowed in

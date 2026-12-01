@@ -262,8 +262,9 @@ const storedAgentDefaults = `{
 	"default_max_duration": "2h",
 	"default_resources": {"requests": {"cpu": "1"}},
 	"default_thinking_level": 40,
-	"default_max_agent_role": "baseline",
-	"default_agent_role": "readonly",
+	"default_max_agent_role":          "baseline",
+	"default_agent_role":              "readonly",
+	"default_installation_agent_role": "readonly",
 	"default_timezone": "UTC",
 	"default_gcp_identity_mode": "block"
 }`
@@ -351,12 +352,12 @@ func TestMergeSectionOnCurrent_AgentDefaultsReadOnlyKeysKept(t *testing.T) {
 	_, fakeStore, ops := newTestDBServer(t)
 	fakeStore.seedWithOrigin("agent_defaults", json.RawMessage(storedAgentDefaults), "managed")
 
-	got := mergeAgentDefaults(t, ops, `{"default_max_agent_role": "", "Default_Agent_Role": null, "default_harness_auth": "", "default_model": "m1"}`)
+	got := mergeAgentDefaults(t, ops, `{"default_max_agent_role": "", "Default_Agent_Role": null, "default_installation_agent_role": "", "default_harness_auth": "", "default_model": "m1"}`)
 	want := jsonMap(t, storedAgentDefaults)
 	want["default_model"] = "m1"
 	assert.Equal(t, want, got)
 
-	fp, err := parseFieldPresence([]byte(`{"default_max_agent_role": "", "default_agent_role": "", "default_harness_auth": "", "Default_Model": "m1", "telemetry": {}}`))
+	fp, err := parseFieldPresence([]byte(`{"default_max_agent_role": "", "default_agent_role": "", "default_installation_agent_role": "", "default_harness_auth": "", "Default_Model": "m1", "telemetry": {}}`))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Default_Model"}, mapKeysOf(agentDefaultsPresence(fp).raw))
 }
@@ -449,9 +450,10 @@ func TestPutServerConfigDB_TelemetryAndAgentDefaultsMerge_ConcurrentWrite409(t *
 // agentDefaultsReadOnlyKeys are the agent_defaults keys a server-config PUT
 // never writes (see agentDefaultsRequestKeys).
 var agentDefaultsReadOnlyKeys = map[string]bool{
-	"default_max_agent_role": true,
-	"default_agent_role":     true,
-	"default_harness_auth":   true,
+	"default_max_agent_role":          true,
+	"default_agent_role":              true,
+	"default_installation_agent_role": true,
+	"default_harness_auth":            true,
 }
 
 // Every agent_defaults key is either written by the PUT

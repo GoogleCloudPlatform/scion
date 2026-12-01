@@ -37,6 +37,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/labels"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/triggertemplate"
+	"go.opentelemetry.io/otel/metric"
 )
 
 const (
@@ -51,6 +52,11 @@ const (
 	DispatchAgentGitHubTokenUserPreferred = "user_preferred"
 	// DispatchAgentGitHubTokenInstallation drops user PATs in favor of the GitHub App installation token (P1c-3).
 	DispatchAgentGitHubTokenInstallation = "installation"
+
+	// AgentRoleSource values recorded on dispatch_agent trigger payloads (ptone/scion#9837).
+	AgentRoleSourceExplicit            = "explicit"
+	AgentRoleSourceInstallationDefault = "installation_default"
+	AgentRoleSourceLadder              = "ladder"
 
 	// Hub-applied trigger provenance labels (§5.4). Reserved at authoring; hub wins at fire.
 	triggerLabelKeyTrigger       = "trigger"
@@ -98,10 +104,15 @@ func (e *dispatchAgentValidationError) Error() string {
 }
 
 type dispatchAgentAuthoringOpts struct {
-	sourceKind string
-	endpoint   *store.WebhookEndpoint
-	ceiling    *store.EffectCeiling
-	provenance *store.AuthorityProvenance
+	sourceKind     string
+	prevSourceKind string
+	endpoint       *store.WebhookEndpoint
+	ceiling        *store.EffectCeiling
+	provenance     *store.AuthorityProvenance
+	prevPayload    *DispatchAgentEventPayload
+	pairingMode    dispatchActionPairingMode
+	outChanged     *bool
+	outCause       *dispatchRoleChangeCause
 }
 
 type dispatchAgentAuthoringOptsKey struct{}
@@ -134,6 +145,7 @@ type dispatchAgentAuthorized struct {
 	edgeCeiling    store.EffectCeiling
 	edgeProvenance store.AuthorityProvenance
 	resolvedRole   headlessResolvedRole
+	roleSource     string
 	project        *store.Project
 	projectName    string
 	sourceName     string
@@ -263,11 +275,7 @@ func (a *dispatchAgentAction) validateForAuthoring(
 	// otherwise.
 	switch payload.GithubToken {
 	case "":
-		if opts.sourceKind == store.TriggerSourceKindGitHub {
-			payload.GithubToken = DispatchAgentGitHubTokenInstallation
-		} else {
-			payload.GithubToken = DispatchAgentGitHubTokenUserPreferred
-		}
+		payload.GithubToken = resolveEffectiveDispatchGitHubToken("", opts.sourceKind)
 	case DispatchAgentGitHubTokenUserPreferred, DispatchAgentGitHubTokenInstallation:
 	default:
 		return "", &dispatchAgentValidationError{
@@ -463,17 +471,35 @@ func (a *dispatchAgentAction) validateForAuthoring(
 		}
 	}
 
-	// Caller authority, standing, role capping, and UAT-hop ceiling (§5.1).
-	if err := a.srv.validateDispatchAgentAuthoringAuthority(
+	// Single authority for stored agentRole and agentRoleSource (ptone/scion#9837 §8).
+	// nextDispatchRole is the ONLY writer of payload.AgentRole and
+	// payload.AgentRoleSource in authoring/re-authoring; non-author paths
+	// (resume, echo, match-only PATCH, empty-role preservation) pass prev
+	// through verbatim.
+	prevSourceKind := opts.prevSourceKind
+	if prevSourceKind == "" {
+		prevSourceKind = opts.sourceKind
+	}
+	_, _, changed, cause, err := a.srv.nextDispatchRole(
 		ctx,
+		opts.prevPayload,
+		&payload,
+		opts.pairingMode,
+		prevSourceKind,
+		opts.sourceKind,
 		caller,
 		projectID,
-		AgentRole(payload.AgentRole),
-		payload.NoAuth,
 		opts.ceiling,
 		opts.provenance,
-	); err != nil {
+	)
+	if err != nil {
 		return "", err
+	}
+	if opts.outChanged != nil {
+		*opts.outChanged = changed
+	}
+	if opts.outCause != nil {
+		*opts.outCause = cause
 	}
 
 	normalized, err := json.Marshal(payload)
@@ -481,6 +507,413 @@ func (a *dispatchAgentAction) validateForAuthoring(
 		return "", fmt.Errorf("marshal dispatch_agent payload: %w", err)
 	}
 	return string(normalized), nil
+}
+
+// dispatchRoleChangeCause identifies the structural reason a stored
+// dispatch_agent role or source was written by nextDispatchRole.
+type dispatchRoleChangeCause string
+
+const (
+	dispatchRoleCauseNone        dispatchRoleChangeCause = ""
+	dispatchRoleCauseCreate      dispatchRoleChangeCause = "create"
+	dispatchRoleCauseExplicitSet dispatchRoleChangeCause = "explicit_set"
+	dispatchRoleCauseClear       dispatchRoleChangeCause = "clear"
+	dispatchRoleCauseTokenChange dispatchRoleChangeCause = "token_change"
+)
+
+// dispatchActionPairingMode describes how a submitted dispatch_agent action was
+// paired against previous dispatch_agent actions by pairDispatchActions.
+type dispatchActionPairingMode int
+
+const (
+	// dispatchPairByIndex is the default/zero value for direct single-action
+	// callers (e.g. authorizeStoredTriggerAction) and unchanged count+order
+	// multi-action PATCHes: pair against prev at the same index (or create
+	// when prev == nil).
+	dispatchPairByIndex dispatchActionPairingMode = iota
+	// dispatchPairCreate indicates prev had no dispatch_agent actions at all.
+	dispatchPairCreate
+	// dispatchPairExplicitSet indicates positional-unsafe pairing where every
+	// submitted dispatch_agent action carries an explicit role (never takes
+	// create; audited with paired=false and empty before-fields).
+	dispatchPairExplicitSet
+)
+
+type dispatchActionInput struct {
+	ActionIndex     int
+	Template        string
+	Task            string
+	AgentName       string
+	Branch          string
+	GithubToken     string
+	AgentRole       string
+	AgentRoleSource string
+	NoAuth          bool
+	Payload         *DispatchAgentEventPayload
+}
+
+type dispatchActionPairing struct {
+	Mode dispatchActionPairingMode
+	Prev *DispatchAgentEventPayload
+}
+
+// dispatchRoleChangeRecord carries the single-pass pairing and nextDispatchRole
+// outcome from authorizeTriggerActionSpecs/authorizeStoredTriggerActions to
+// emitTriggerAgentRoleChangeAudits so the emitter never re-pairs or re-derives
+// causes (ptone/scion#9837 RQ5-1).
+type dispatchRoleChangeRecord struct {
+	ActionIndex int
+	Prev        *DispatchAgentEventPayload
+	Mode        dispatchActionPairingMode
+	Changed     bool
+	Cause       dispatchRoleChangeCause
+}
+
+type dispatchActionContentKey struct {
+	template  string
+	task      string
+	agentName string
+	branch    string
+}
+
+func contentKeyOfDispatchAction(a dispatchActionInput) dispatchActionContentKey {
+	return dispatchActionContentKey{
+		template:  a.Template,
+		task:      a.Task,
+		agentName: a.AgentName,
+		branch:    a.Branch,
+	}
+}
+
+func dispatchInputsFromTriggerActions(actions []store.TriggerAction) []dispatchActionInput {
+	var out []dispatchActionInput
+	for i, act := range actions {
+		if act.Type != store.TriggerActionDispatchAgent {
+			continue
+		}
+		in := dispatchActionInput{ActionIndex: i}
+		var p DispatchAgentEventPayload
+		if json.Unmarshal([]byte(act.Payload), &p) == nil {
+			in.Template = p.Template
+			in.Task = p.Task
+			in.AgentName = p.AgentName
+			in.Branch = p.Branch
+			in.GithubToken = p.GithubToken
+			in.AgentRole = p.AgentRole
+			in.AgentRoleSource = p.AgentRoleSource
+			in.NoAuth = p.NoAuth
+			in.Payload = &p
+		}
+		out = append(out, in)
+	}
+	return out
+}
+
+func dispatchInputsFromTriggerActionSpecs(specs []TriggerActionSpec) []dispatchActionInput {
+	var out []dispatchActionInput
+	for i, spec := range specs {
+		if strings.TrimSpace(spec.Type) != store.TriggerActionDispatchAgent {
+			continue
+		}
+		out = append(out, dispatchActionInput{
+			ActionIndex:     i,
+			Template:        spec.Template,
+			Task:            spec.Task,
+			AgentName:       spec.AgentName,
+			Branch:          spec.Branch,
+			GithubToken:     spec.GithubToken,
+			AgentRole:       spec.AgentRole,
+			AgentRoleSource: spec.AgentRoleSource,
+			NoAuth:          spec.NoAuth,
+		})
+	}
+	return out
+}
+
+// pairDispatchActions pairs submitted dispatch_agent actions against previous
+// dispatch_agent actions (ptone/scion#9837 §8 pre-selected fallback). It is
+// called ONCE in authorizeTriggerActionSpecs before nextDispatchRole, and its
+// per-action result is carried to emitTriggerAgentRoleChangeAudits.
+//
+// Rules:
+//  1. If prev is empty -> create.
+//  2. If dispatch_agent actions' count and order are unchanged -> pair by index.
+//  3. Otherwise (positional-unsafe), accept ONLY if EVERY submitted
+//     dispatch_agent action carries an explicit agentRole (non-empty agentRole
+//     or noAuth, with agentRoleSource "" or "explicit") -> explicit_set
+//     (audited with paired=false and empty before-fields); otherwise refuse
+//     400 invalid_rule {category: agent_role_pairing}.
+//
+// It NEVER takes the create branch for a non-empty prev list.
+func pairDispatchActions(prev, submitted []dispatchActionInput) (map[int]dispatchActionPairing, *dispatchAgentValidationError) {
+	out := make(map[int]dispatchActionPairing, len(submitted))
+	if len(submitted) == 0 {
+		return out, nil
+	}
+	if len(prev) == 0 {
+		for _, s := range submitted {
+			out[s.ActionIndex] = dispatchActionPairing{Mode: dispatchPairCreate}
+		}
+		return out, nil
+	}
+
+	sameCountAndOrder := len(prev) == len(submitted)
+	if sameCountAndOrder {
+		for k := range prev {
+			if prev[k].ActionIndex != submitted[k].ActionIndex {
+				sameCountAndOrder = false
+				break
+			}
+		}
+	}
+	if sameCountAndOrder && len(prev) > 1 {
+		// Detect a reorder or delete+insert where an existing action moved to a
+		// different slot, while allowing pure in-place content edits (P9).
+		for k := range submitted {
+			subKey := contentKeyOfDispatchAction(submitted[k])
+			if subKey == contentKeyOfDispatchAction(prev[k]) {
+				continue
+			}
+			for j := range prev {
+				if j != k && contentKeyOfDispatchAction(prev[j]) == subKey {
+					sameCountAndOrder = false
+					break
+				}
+			}
+			if !sameCountAndOrder {
+				break
+			}
+		}
+	}
+	if sameCountAndOrder {
+		for k := range submitted {
+			out[submitted[k].ActionIndex] = dispatchActionPairing{
+				Mode: dispatchPairByIndex,
+				Prev: prev[k].Payload,
+			}
+		}
+		return out, nil
+	}
+
+	// Positional-unsafe pairing with a non-empty prev list: accept ONLY if every
+	// submitted dispatch_agent action carries an explicit role (ptone/scion#9837 §8 fallback).
+	for _, s := range submitted {
+		carriesExplicit := (s.AgentRole != "" || s.NoAuth) &&
+			(s.AgentRoleSource == "" || s.AgentRoleSource == AgentRoleSourceExplicit)
+		if !carriesExplicit {
+			return nil, &dispatchAgentValidationError{
+				status:  http.StatusBadRequest,
+				code:    ErrCodeInvalidRule,
+				message: "set agentRole explicitly on each dispatch_agent action, or reorder in a separate PATCH",
+				details: map[string]any{"category": "agent_role_pairing"},
+			}
+		}
+		out[s.ActionIndex] = dispatchActionPairing{
+			Mode: dispatchPairExplicitSet,
+		}
+	}
+	return out, nil
+}
+
+// nextDispatchRole is the SINGLE writer of DispatchAgentEventPayload.AgentRole
+// and AgentRoleSource across authoring and re-authoring (ptone/scion#9837 §8,
+// enforced by hack/checkdispatchrole).
+//
+// Allowed causes for changing the stored role or source:
+//   - create (prev == nil)
+//   - explicit author set or clear of agentRole
+//   - real effective-token switch (via resolveEffectiveDispatchGitHubToken)
+//
+// Every other path (resume, unrelated/match-only PATCH, echo including
+// githubToken: "" on an unchanged effective token) passes prev through
+// verbatim — including an empty stored role ("" = resolve at fire, RQ-C).
+func (s *Server) nextDispatchRole(
+	ctx context.Context,
+	prev *DispatchAgentEventPayload,
+	submitted *DispatchAgentEventPayload,
+	pairingMode dispatchActionPairingMode,
+	prevSourceKind string,
+	sourceKind string,
+	caller Identity,
+	projectID string,
+	ceiling *store.EffectCeiling,
+	prov *store.AuthorityProvenance,
+) (role string, source string, changed bool, cause dispatchRoleChangeCause, err error) {
+	nextEffTok := resolveEffectiveDispatchGitHubToken(submitted.GithubToken, sourceKind)
+
+	// Positional-unsafe explicit set from pairDispatchActions: NEVER takes the
+	// create branch when prev list was non-empty.
+	if pairingMode == dispatchPairExplicitSet {
+		resolvedRole, vErr := s.validateDispatchAgentAuthoringAuthority(
+			ctx, caller, projectID, AgentRole(submitted.AgentRole), submitted.NoAuth, nextEffTok, AgentRoleSourceExplicit, ceiling, prov,
+		)
+		if vErr != nil {
+			return "", "", false, dispatchRoleCauseNone, vErr
+		}
+		role = string(resolvedRole)
+		source = AgentRoleSourceExplicit
+		submitted.AgentRole = role
+		submitted.AgentRoleSource = source
+		return role, source, true, dispatchRoleCauseExplicitSet, nil
+	}
+
+	// Case 1: Create (prev == nil or explicit dispatchPairCreate).
+	if pairingMode == dispatchPairCreate || prev == nil {
+		roleOmitted := submitted.AgentRole == "" && !submitted.NoAuth
+		resolvedRole, vErr := s.validateDispatchAgentAuthoringAuthority(
+			ctx, caller, projectID, AgentRole(submitted.AgentRole), submitted.NoAuth, nextEffTok, "", ceiling, prov,
+		)
+		if vErr != nil {
+			return "", "", false, dispatchRoleCauseNone, vErr
+		}
+		role = string(resolvedRole)
+		if roleOmitted {
+			if nextEffTok == DispatchAgentGitHubTokenInstallation {
+				source = AgentRoleSourceInstallationDefault
+			} else {
+				source = AgentRoleSourceLadder
+			}
+		} else {
+			source = AgentRoleSourceExplicit
+		}
+		submitted.AgentRole = role
+		submitted.AgentRoleSource = source
+		return role, source, true, dispatchRoleCauseCreate, nil
+	}
+
+	if prevSourceKind == "" {
+		prevSourceKind = sourceKind
+	}
+	prevEffTok := resolveEffectiveDispatchGitHubToken(prev.GithubToken, prevSourceKind)
+	tokenChanged := nextEffTok != prevEffTok
+	prevIsDefaulted := prev.AgentRoleSource == AgentRoleSourceInstallationDefault ||
+		prev.AgentRoleSource == AgentRoleSourceLadder
+
+	// Case 2: NoAuth action.
+	if submitted.NoAuth {
+		resolvedRole, vErr := s.validateDispatchAgentAuthoringAuthority(
+			ctx, caller, projectID, AgentRole(submitted.AgentRole), true, nextEffTok, "", ceiling, prov,
+		)
+		if vErr != nil {
+			return "", "", false, dispatchRoleCauseNone, vErr
+		}
+		if prev.NoAuth && prev.AgentRole == submitted.AgentRole {
+			submitted.AgentRole = prev.AgentRole
+			submitted.AgentRoleSource = prev.AgentRoleSource
+			return prev.AgentRole, prev.AgentRoleSource, false, dispatchRoleCauseNone, nil
+		}
+		role = string(resolvedRole)
+		source = AgentRoleSourceExplicit
+		changed = role != prev.AgentRole || source != prev.AgentRoleSource
+		if changed {
+			cause = dispatchRoleCauseExplicitSet
+		}
+		submitted.AgentRole = role
+		submitted.AgentRoleSource = source
+		return role, source, changed, cause, nil
+	}
+
+	// Case 3: Role unchanged AND effective token unchanged (resume, unrelated or
+	// match-only PATCH, echo including githubToken: "" on unchanged effective token).
+	// Pass prev through VERBATIM, including empty prev.AgentRole (RQ-C).
+	if submitted.AgentRole == prev.AgentRole && !tokenChanged {
+		if prev.AgentRole == "" {
+			// Still verify caller authoring authority, standing, and ceiling.
+			if _, vErr := s.validateDispatchAgentAuthoringAuthority(
+				ctx, caller, projectID, "", false, nextEffTok, "", ceiling, prov,
+			); vErr != nil {
+				return "", "", false, dispatchRoleCauseNone, vErr
+			}
+			submitted.AgentRole = ""
+			submitted.AgentRoleSource = prev.AgentRoleSource
+			return "", prev.AgentRoleSource, false, dispatchRoleCauseNone, nil
+		}
+		// O-a: pass stored prev.AgentRoleSource so defaulted roles survive lowered
+		// caps without refusal (capped at fire per O2), while explicit/legacy-explicit
+		// roles still refuse (403) above the cap.
+		if _, vErr := s.validateDispatchAgentAuthoringAuthority(
+			ctx, caller, projectID, AgentRole(prev.AgentRole), false, nextEffTok, prev.AgentRoleSource, ceiling, prov,
+		); vErr != nil {
+			return "", "", false, dispatchRoleCauseNone, vErr
+		}
+		submitted.AgentRole = prev.AgentRole
+		submitted.AgentRoleSource = prev.AgentRoleSource
+		return prev.AgentRole, prev.AgentRoleSource, false, dispatchRoleCauseNone, nil
+	}
+
+	// Case 4: Real effective-token switch with role echoed verbatim.
+	if tokenChanged && submitted.AgentRole == prev.AgentRole {
+		if prevIsDefaulted || prev.AgentRole == "" {
+			resolvedRole, vErr := s.validateDispatchAgentAuthoringAuthority(
+				ctx, caller, projectID, "", false, nextEffTok, "", ceiling, prov,
+			)
+			if vErr != nil {
+				return "", "", false, dispatchRoleCauseNone, vErr
+			}
+			role = string(resolvedRole)
+			if nextEffTok == DispatchAgentGitHubTokenInstallation {
+				source = AgentRoleSourceInstallationDefault
+			} else {
+				source = AgentRoleSourceLadder
+			}
+			changed = role != prev.AgentRole || source != prev.AgentRoleSource
+			if changed {
+				cause = dispatchRoleCauseTokenChange
+			}
+			submitted.AgentRole = role
+			submitted.AgentRoleSource = source
+			return role, source, changed, cause, nil
+		}
+		// Explicit (or legacy-explicit with empty source) role survives a token switch.
+		if _, vErr := s.validateDispatchAgentAuthoringAuthority(
+			ctx, caller, projectID, AgentRole(prev.AgentRole), false, nextEffTok, AgentRoleSourceExplicit, ceiling, prov,
+		); vErr != nil {
+			return "", "", false, dispatchRoleCauseNone, vErr
+		}
+		submitted.AgentRole = prev.AgentRole
+		submitted.AgentRoleSource = prev.AgentRoleSource
+		return prev.AgentRole, prev.AgentRoleSource, false, dispatchRoleCauseNone, nil
+	}
+
+	// Case 5: Author explicitly cleared agentRole (submitted == "", prev != "").
+	if submitted.AgentRole == "" {
+		resolvedRole, vErr := s.validateDispatchAgentAuthoringAuthority(
+			ctx, caller, projectID, "", false, nextEffTok, "", ceiling, prov,
+		)
+		if vErr != nil {
+			return "", "", false, dispatchRoleCauseNone, vErr
+		}
+		role = string(resolvedRole)
+		if nextEffTok == DispatchAgentGitHubTokenInstallation {
+			source = AgentRoleSourceInstallationDefault
+		} else {
+			source = AgentRoleSourceLadder
+		}
+		changed = role != prev.AgentRole || source != prev.AgentRoleSource
+		if changed {
+			cause = dispatchRoleCauseClear
+		}
+		submitted.AgentRole = role
+		submitted.AgentRoleSource = source
+		return role, source, changed, cause, nil
+	}
+
+	// Case 6: Author explicitly set a new agentRole (submitted != "", submitted != prev).
+	resolvedRole, vErr := s.validateDispatchAgentAuthoringAuthority(
+		ctx, caller, projectID, AgentRole(submitted.AgentRole), false, nextEffTok, AgentRoleSourceExplicit, ceiling, prov,
+	)
+	if vErr != nil {
+		return "", "", false, dispatchRoleCauseNone, vErr
+	}
+	role = string(resolvedRole)
+	source = AgentRoleSourceExplicit
+	changed = role != prev.AgentRole || source != prev.AgentRoleSource
+	if changed {
+		cause = dispatchRoleCauseExplicitSet
+	}
+	submitted.AgentRole = role
+	submitted.AgentRoleSource = source
+	return role, source, changed, cause, nil
 }
 
 func parseTemplateSlot(raw, slot string) (*triggertemplate.Template, error) {
@@ -625,9 +1058,11 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 	projectID string,
 	requestedRole AgentRole,
 	noAuth bool,
+	githubToken string,
+	roleSource string,
 	ceiling *store.EffectCeiling,
 	prov *store.AuthorityProvenance,
-) error {
+) (AgentRole, error) {
 	if d := s.authorizeAgentCreateDecision(ctx, caller, projectID); d != nil {
 		code := ErrCodeForbidden
 		if d.status == http.StatusUnauthorized {
@@ -637,7 +1072,7 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 		if msg == "" && d.status == http.StatusForbidden {
 			msg = agentCreateDenyMessage
 		}
-		return &dispatchAgentValidationError{
+		return "", &dispatchAgentValidationError{
 			status:   d.status,
 			code:     code,
 			message:  msg,
@@ -650,63 +1085,47 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return &dispatchAgentValidationError{
+			return "", &dispatchAgentValidationError{
 				status:  http.StatusNotFound,
 				code:    ErrCodeNotFound,
 				message: "project not found",
 			}
 		}
-		return fmt.Errorf("resolve project %q: %w", projectID, err)
+		return "", fmt.Errorf("resolve project %q: %w", projectID, err)
 	}
 
 	auth := FireAuthority{
 		PrincipalKind: principalKindForIdentity(caller),
 		PrincipalID:   caller.ID(),
 	}
-	preCapRole, roleExplicit, _, err := s.resolveHeadlessPreCapRole(ctx, project, auth, requestedRole, noAuth)
+	preCapRole, roleExplicit, _, _, err := s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, githubToken, roleSource)
 	if err != nil {
-		return &dispatchAgentValidationError{
+		return "", &dispatchAgentValidationError{
 			status:  http.StatusForbidden,
 			code:    ErrCodeForbidden,
 			message: err.Error(),
 		}
 	}
 
-	if s.authzService != nil {
-		delegateDecision := s.authzService.CanDelegate(ctx, caller, GrantDescriptor{
-			Type:      GrantTypeAgentDelegation,
-			AgentRole: string(preCapRole),
-			ProjectID: projectID,
-			ScopeType: store.RoleScopeProject,
-			ScopeID:   projectID,
-		})
-		if !delegateDecision.Allowed {
-			return &dispatchAgentValidationError{
-				status:  http.StatusForbidden,
-				code:    ErrCodeForbidden,
-				message: fmt.Sprintf("cannot delegate agent role %q: %s", preCapRole, delegateDecision.Reason),
-			}
-		}
-	}
-
 	resolvedCeiling, resolvedProv, err := s.resolveDispatchAgentAuthoringCeiling(ctx, caller, ceiling, prov)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Enforce the caller's hop effect ceiling against both explicit and
 	// omitted (default-ladder) agentRole (mirrors interactive create's
 	// applyCreateEffectCeiling; §5.1).
-	if _, cause, fits := childRoleWithinCeiling(
+	effectiveRole, cause, fits := childRoleWithinCeiling(
 		uatHopEffectCeiling(resolvedProv.SourcePrincipalKind, resolvedProv.SourcePrincipalID, resolvedProv, resolvedCeiling),
 		preCapRole,
 		roleExplicit,
-	); !fits {
+	)
+	if !fits {
 		msg := "requested agentRole exceeds caller's delegation ceiling: " + string(cause)
 		if !roleExplicit {
 			msg = "no agent role fits caller's delegation ceiling: " + string(cause)
 		}
-		return &dispatchAgentValidationError{
+		return "", &dispatchAgentValidationError{
 			status:   http.StatusForbidden,
 			code:     ErrCodeForbidden,
 			message:  msg,
@@ -715,7 +1134,107 @@ func (s *Server) validateDispatchAgentAuthoringAuthority(
 		}
 	}
 
-	return nil
+	if s.authzService != nil {
+		delegateDecision := s.authzService.CanDelegate(ctx, caller, GrantDescriptor{
+			Type:      GrantTypeAgentDelegation,
+			AgentRole: string(effectiveRole),
+			ProjectID: projectID,
+			ScopeType: store.RoleScopeProject,
+			ScopeID:   projectID,
+		})
+		if !delegateDecision.Allowed {
+			return "", &dispatchAgentValidationError{
+				status:  http.StatusForbidden,
+				code:    ErrCodeForbidden,
+				message: fmt.Sprintf("cannot delegate agent role %q: %s", effectiveRole, delegateDecision.Reason),
+			}
+		}
+	}
+
+	return effectiveRole, nil
+}
+
+// mutationTypeTriggerAgentRoleChange is emitted whenever a PATCH token switch
+// re-resolves and changes a dispatch_agent action's stored role (ptone/scion#9837 Condition B).
+const mutationTypeTriggerAgentRoleChange = "trigger_agent_role_change"
+
+type triggerAgentRoleChangeAuditSummary struct {
+	TriggerID             string `json:"trigger_id"`
+	ProjectID             string `json:"project_id"`
+	ActionIndex           int    `json:"action_index"`
+	Paired                bool   `json:"paired"`
+	AgentRoleBefore       string `json:"agent_role_before"`
+	AgentRoleAfter        string `json:"agent_role_after"`
+	AgentRoleSourceBefore string `json:"agent_role_source_before"`
+	AgentRoleSourceAfter  string `json:"agent_role_source_after"`
+	Cause                 string `json:"cause"`
+}
+
+func (s *Server) emitTriggerAgentRoleChangeAudits(
+	ctx context.Context,
+	projectID, triggerID string,
+	newActions []store.TriggerAction,
+	records []dispatchRoleChangeRecord,
+) {
+	if s == nil {
+		return
+	}
+	for _, rec := range records {
+		// Consume authorize's single-pass pairing and nextDispatchRole outcome
+		// directly: never re-pair and never re-derive causes (RQ5-1, O5-1).
+		if !rec.Changed {
+			continue
+		}
+		if rec.ActionIndex < 0 || rec.ActionIndex >= len(newActions) {
+			continue
+		}
+		if newActions[rec.ActionIndex].Type != store.TriggerActionDispatchAgent {
+			continue
+		}
+		var nextP DispatchAgentEventPayload
+		if json.Unmarshal([]byte(newActions[rec.ActionIndex].Payload), &nextP) != nil {
+			continue
+		}
+		var (
+			paired       bool
+			roleBefore   string
+			sourceBefore string
+		)
+		switch rec.Mode {
+		case dispatchPairByIndex:
+			if rec.Prev == nil {
+				continue
+			}
+			if rec.Prev.AgentRole == nextP.AgentRole && rec.Prev.AgentRoleSource == nextP.AgentRoleSource {
+				continue
+			}
+			paired = true
+			roleBefore = rec.Prev.AgentRole
+			sourceBefore = rec.Prev.AgentRoleSource
+		case dispatchPairExplicitSet:
+			// O5-1: unpaired action with an explicit role in a positional-unsafe
+			// PATCH emits 1 audit with paired=false and empty before-fields.
+			paired = false
+		default:
+			// dispatchPairCreate emits 0 role-change audits.
+			continue
+		}
+		summaryBytes, _ := json.Marshal(triggerAgentRoleChangeAuditSummary{
+			TriggerID:             triggerID,
+			ProjectID:             projectID,
+			ActionIndex:           rec.ActionIndex,
+			Paired:                paired,
+			AgentRoleBefore:       roleBefore,
+			AgentRoleAfter:        nextP.AgentRole,
+			AgentRoleSourceBefore: sourceBefore,
+			AgentRoleSourceAfter:  nextP.AgentRoleSource,
+			Cause:                 string(rec.Cause),
+		})
+		audit := newTriggerAudit(ctx, mutationTypeTriggerAgentRoleChange, triggerID)
+		audit.CanDelegateResult = "allow"
+		audit.AfterSummary = string(summaryBytes)
+		s.emitMutationAuditSync(ctx, audit)
+	}
 }
 
 func principalKindForIdentity(identity Identity) string {
@@ -789,6 +1308,8 @@ func (s *Server) authorizeDispatchAgentFire(
 	identity Identity,
 	requestedRole AgentRole,
 	noAuth bool,
+	githubToken string,
+	roleSource string,
 ) (headlessResolvedRole, *store.Project, error) {
 	// Mirror authorizeAgentCreate's identity rules at fire time (P1c-5b
 	// security L2): reject nil, enforce agent project equality + ScopeAgentCreate,
@@ -825,7 +1346,7 @@ func (s *Server) authorizeDispatchAgentFire(
 		}
 		return headlessResolvedRole{}, nil, fmt.Errorf("%w: failed to resolve project %q: %w", errDispatchAgentProjectLookup, projectID, err)
 	}
-	preCapRole, roleExplicit, parentMessageMode, err := s.resolveHeadlessPreCapRole(ctx, project, auth, requestedRole, noAuth)
+	preCapRole, roleExplicit, parentMessageMode, capSource, err := s.resolveHeadlessPreCapRoleForToken(ctx, project, auth, requestedRole, noAuth, githubToken, roleSource)
 	if err != nil {
 		return headlessResolvedRole{}, nil, err
 	}
@@ -865,7 +1386,39 @@ func (s *Server) authorizeDispatchAgentFire(
 		preCapRole:        preCapRole,
 		roleExplicit:      roleExplicit,
 		parentMessageMode: parentMessageMode,
+		capSource:         capSource,
 	}, project, nil
+}
+
+// triggerInstallationRoleFallbackMetric is the exported cumulative count of
+// fire-time installation-ladder fallbacks for legacy empty-role triggers.
+const triggerInstallationRoleFallbackMetric = "scion.hub.trigger.installation_role_fallback_total"
+
+// TriggerInstallationRoleFallbackCount returns the number of times
+// dispatchAgentAction.Authorize resolved an empty agentRole on an installation-
+// token trigger via the fire-time installation-ladder fallback (ptone/scion#9837).
+func (s *Server) TriggerInstallationRoleFallbackCount() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.triggerInstallationRoleFallbackCount.Load()
+}
+
+// RegisterTriggerInstallationRoleFallbackMetrics registers
+// scion.hub.trigger.installation_role_fallback_total as an OTel observable
+// counter, mirroring RegisterConversionPlanMetrics (ptone/scion#9837).
+func (s *Server) RegisterTriggerInstallationRoleFallbackMetrics(mp metric.MeterProvider) error {
+	if mp == nil {
+		return errors.New("trigger installation role fallback metrics: nil MeterProvider")
+	}
+	_, err := mp.Meter(instrumentationScope).Int64ObservableCounter(triggerInstallationRoleFallbackMetric,
+		metric.WithUnit("{fire}"),
+		metric.WithDescription("Cumulative count of dispatch_agent trigger fires that resolved an empty agentRole via the installation-default fire-time fallback"),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(s.triggerInstallationRoleFallbackCount.Load())
+			return nil
+		}))
+	return err
 }
 
 func (a *dispatchAgentAction) Authorize(
@@ -918,9 +1471,28 @@ func (a *dispatchAgentAction) Authorize(
 	}
 
 	fireID := req.Authority.FireID
-	var requestedRole AgentRole
+	var (
+		requestedRole        AgentRole
+		effectiveGitHubToken string
+		roleSource           string
+	)
 	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger {
 		requestedRole = AgentRole(payload.AgentRole)
+		evSourceKind := ""
+		if req.Event != nil {
+			evSourceKind = req.Event.SourceKind
+		}
+		effectiveGitHubToken = resolveEffectiveDispatchGitHubToken(payload.GithubToken, evSourceKind)
+		roleSource = payload.AgentRoleSource
+		if roleSource == "" {
+			if payload.NoAuth || payload.AgentRole != "" {
+				roleSource = AgentRoleSourceExplicit
+			} else if effectiveGitHubToken == DispatchAgentGitHubTokenInstallation {
+				roleSource = AgentRoleSourceInstallationDefault
+			} else {
+				roleSource = AgentRoleSourceLadder
+			}
+		}
 	}
 	resolvedRole, project, err := s.authorizeDispatchAgentFire(
 		ctx,
@@ -931,6 +1503,8 @@ func (a *dispatchAgentAction) Authorize(
 		identity,
 		requestedRole,
 		payload.NoAuth,
+		effectiveGitHubToken,
+		roleSource,
 	)
 	if err != nil {
 		if errors.Is(err, errDispatchAgentProjectLookup) {
@@ -948,6 +1522,17 @@ func (a *dispatchAgentAction) Authorize(
 				"error", err)
 		}
 		return nil, dispatchAgentRefusalReason(req, err), nil
+	}
+	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger &&
+		payload.AgentRole == "" &&
+		!payload.NoAuth &&
+		effectiveGitHubToken == DispatchAgentGitHubTokenInstallation {
+		s.triggerInstallationRoleFallbackCount.Add(1)
+		slog.Info("Trigger dispatch_agent: resolved empty agentRole via installation-default fire fallback",
+			"trigger_id", req.Authority.DefinitionID,
+			"fire_id", fireID,
+			"project_id", req.ProjectID,
+			"resolved_role", string(resolvedRole.preCapRole))
 	}
 
 	edgeCeiling, edgeProvenance, err := s.fireEffectCeiling(ctx, auth)
@@ -982,6 +1567,7 @@ func (a *dispatchAgentAction) Authorize(
 		edgeCeiling:    edgeCeiling,
 		edgeProvenance: edgeProvenance,
 		resolvedRole:   resolvedRole,
+		roleSource:     roleSource,
 		project:        project,
 		projectName:    projectName,
 		sourceName:     sourceName,
@@ -1162,11 +1748,19 @@ func renderTemplateSlot(raw, slot string, vars triggertemplate.Vars, allowed []s
 	return rendered, nil
 }
 
+// resolveEffectiveDispatchGitHubToken normalizes a stored dispatch_agent
+// githubToken value for sourceKind: "" resolves to "installation" for github
+// sources and "user_preferred" otherwise; non-empty values are returned as-is.
+// Every hub comparison or decision on dispatch_agent githubToken uses this
+// single helper so legacy empty-token rows behave identically to normalized rows.
 func resolveEffectiveDispatchGitHubToken(stored, sourceKind string) string {
-	if stored == "" && sourceKind == store.TriggerSourceKindGitHub {
+	if stored != "" {
+		return stored
+	}
+	if sourceKind == store.TriggerSourceKindGitHub {
 		return DispatchAgentGitHubTokenInstallation
 	}
-	return stored
+	return DispatchAgentGitHubTokenUserPreferred
 }
 
 // hasProjectGitHubMintInstallation reports whether project itself has a
@@ -1517,26 +2111,27 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 	candidate := baseSlug
 	for attempt := 0; ; attempt++ {
 		agent, createErr := a.srv.createAgentHeadless(ctx, HeadlessCreate{
-			ProjectID:      req.ProjectID,
-			Authority:      da.auth,
-			Identity:       da.identity,
-			CreatorName:    da.creatorName,
-			EdgeCeiling:    da.edgeCeiling,
-			EdgeProvenance: da.edgeProvenance,
-			AgentRole:      AgentRole(da.payload.AgentRole),
-			NoAuth:         da.payload.NoAuth,
-			resolvedRole:   &resolvedRole,
-			Name:           candidate,
-			Template:       da.payload.Template,
-			Task:           renderedTask,
-			Branch:         renderedBranch,
-			Labels:         maps.Clone(mergedLabels),
-			GitHubToken:    effectiveGitHubToken,
-			EventEnv:       eventEnv,
-			EventFile:      eventFileBytes,
-			Detached:       true,
-			OnCommitTx:     onCommitTx,
-			OnCommitted:    onCommitted,
+			ProjectID:       req.ProjectID,
+			Authority:       da.auth,
+			Identity:        da.identity,
+			CreatorName:     da.creatorName,
+			EdgeCeiling:     da.edgeCeiling,
+			EdgeProvenance:  da.edgeProvenance,
+			AgentRole:       AgentRole(da.payload.AgentRole),
+			AgentRoleSource: da.roleSource,
+			NoAuth:          da.payload.NoAuth,
+			resolvedRole:    &resolvedRole,
+			Name:            candidate,
+			Template:        da.payload.Template,
+			Task:            renderedTask,
+			Branch:          renderedBranch,
+			Labels:          maps.Clone(mergedLabels),
+			GitHubToken:     effectiveGitHubToken,
+			EventEnv:        eventEnv,
+			EventFile:       eventFileBytes,
+			Detached:        true,
+			OnCommitTx:      onCommitTx,
+			OnCommitted:     onCommitted,
 		})
 		if createErr == nil {
 			var agentID string

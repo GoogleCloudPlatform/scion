@@ -1029,3 +1029,210 @@ func TestTriggerUpdate_CoalesceFlagAndOnSubjectHelpText(t *testing.T) {
 		assert.Equal(t, "0", subjRaw["coalesce_window"])
 	})
 }
+
+func TestTriggerGetAndRender_DisplaysEffectiveAgentRoleAndSource(t *testing.T) {
+	resetTriggerDispatchTestFlags(t)
+
+	const trigID = "11111111-2222-3333-4444-555555555555"
+	const eventID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+	tr := hubclient.Trigger{
+		ID:        trigID,
+		ProjectID: "proj-1",
+		Name:      "gh-review",
+		Source:    hubclient.TriggerSourceSpec{Kind: "github"},
+		Match:     hubclient.TriggerMatchSpec{Types: []string{"github.pull_request.opened"}},
+		Status:    "active",
+		Action: hubclient.TriggerActionSpec{
+			Type:            "dispatch_agent",
+			Template:        "developer",
+			Task:            "review PR",
+			GithubToken:     "installation",
+			AgentRole:       "baseline",
+			AgentRoleSource: "installation_default",
+		},
+	}
+	renderResp := hubclient.TriggerRenderResponse{
+		EffectiveAgentRole: "baseline",
+		AgentRoleSource:    "installation_default",
+		Slots: hubclient.TriggerRenderSlots{
+			Task: &hubclient.TriggerRenderSlotResult{Rendered: "review PR"},
+		},
+		Errors: []hubclient.TriggerRenderError{},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/triggers/"+trigID:
+			_ = json.NewEncoder(w).Encode(tr)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/triggers/"+trigID+"/render":
+			_ = json.NewEncoder(w).Encode(renderResp)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	origFn := triggerHubContextFn
+	t.Cleanup(func() { triggerHubContextFn = origFn })
+	triggerHubContextFn = func() (*HubContext, string, context.Context, context.CancelFunc, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		return &HubContext{Client: client, Endpoint: srv.URL}, "proj-1", ctx, cancel, nil
+	}
+
+	getOut := captureStdout(t, func() {
+		require.NoError(t, runTriggerGet(triggerGetCmd, []string{trigID}))
+	})
+	assert.Contains(t, getOut, "Agent Role:  baseline (installation_default)")
+
+	triggerRenderEventRef = eventID
+	renderOut := captureStdout(t, func() {
+		require.NoError(t, runTriggerRender(triggerRenderCmd, []string{trigID}))
+	})
+	assert.Contains(t, renderOut, "Effective Role: baseline (installation_default)")
+
+	// RQ-D & RQ-C: capped effectiveAgentRole differs from stored role; empty stored role shows default (resolved at fire).
+	cappedOut := captureStdout(t, func() {
+		printTriggerActionDetail(hubclient.TriggerActionSpec{
+			Type:               "dispatch_agent",
+			Template:           "developer",
+			GithubToken:        "installation",
+			AgentRole:          "baseline",
+			AgentRoleSource:    "installation_default",
+			EffectiveAgentRole: "readonly",
+		}, "  ")
+	})
+	assert.Contains(t, cappedOut, "Agent Role:  baseline (installation_default)")
+	assert.Contains(t, cappedOut, "Effective Role: readonly")
+
+	emptyStoredOut := captureStdout(t, func() {
+		printTriggerActionDetail(hubclient.TriggerActionSpec{
+			Type:               "dispatch_agent",
+			Template:           "developer",
+			GithubToken:        "user_preferred",
+			EffectiveAgentRole: "full",
+		}, "  ")
+	})
+	assert.Contains(t, emptyStoredOut, "Agent Role:  default (resolved at fire)")
+	assert.Contains(t, emptyStoredOut, "Effective Role: full")
+
+	cappedRenderOut := captureStdout(t, func() {
+		printTriggerRenderResult(&hubclient.TriggerRenderResponse{
+			EffectiveAgentRole: "readonly",
+			StoredAgentRole:    "baseline",
+			AgentRoleSource:    "installation_default",
+		})
+	})
+	assert.Contains(t, cappedRenderOut, "Effective Role: readonly (installation_default)")
+	assert.Contains(t, cappedRenderOut, "Stored Role:    baseline")
+
+	emptyRenderOut := captureStdout(t, func() {
+		printTriggerRenderResult(&hubclient.TriggerRenderResponse{
+			EffectiveAgentRole: "full",
+			AgentRoleSource:    "ladder",
+		})
+	})
+	assert.Contains(t, emptyRenderOut, "Effective Role: full (ladder)")
+	assert.Contains(t, emptyRenderOut, "Stored Role:    default (resolved at fire)")
+}
+
+func TestTriggerUpdate_GithubTokenEchoesAgentRoleVerbatim(t *testing.T) {
+	resetTriggerDispatchTestFlags(t)
+
+	const trigID = "11111111-2222-3333-4444-555555555555"
+
+	runCaseWithTokens := func(t *testing.T, existingToken, nextToken, existingRole, existingSource string) hubclient.UpdateTriggerRequest {
+		t.Helper()
+		var gotPatch hubclient.UpdateTriggerRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.Method {
+			case http.MethodGet:
+				_ = json.NewEncoder(w).Encode(hubclient.Trigger{
+					ID:        trigID,
+					ProjectID: "proj-1",
+					Name:      "gh-rule",
+					Source:    hubclient.TriggerSourceSpec{Kind: "github"},
+					Status:    "active",
+					Action: hubclient.TriggerActionSpec{
+						Type:            "dispatch_agent",
+						Template:        "developer",
+						Task:            "t",
+						GithubToken:     existingToken,
+						AgentRole:       existingRole,
+						AgentRoleSource: existingSource,
+					},
+				})
+			case http.MethodPatch:
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&gotPatch))
+				_ = json.NewEncoder(w).Encode(hubclient.Trigger{
+					ID:        trigID,
+					ProjectID: "proj-1",
+					Name:      "gh-rule",
+					Status:    "active",
+					Action:    *gotPatch.Action,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+		origFn := triggerHubContextFn
+		t.Cleanup(func() { triggerHubContextFn = origFn })
+		triggerHubContextFn = func() (*HubContext, string, context.Context, context.CancelFunc, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			return &HubContext{Client: client, Endpoint: srv.URL}, "proj-1", ctx, cancel, nil
+		}
+
+		require.NoError(t, triggerUpdateCmd.Flags().Set("github-token", nextToken))
+		t.Cleanup(func() {
+			_ = triggerUpdateCmd.Flags().Set("github-token", "")
+			triggerUpdateCmd.Flags().Lookup("github-token").Changed = false
+		})
+		_ = captureStdout(t, func() {
+			require.NoError(t, runTriggerUpdate(triggerUpdateCmd, []string{trigID}))
+		})
+		return gotPatch
+	}
+
+	// RQ-B / Condition A: CLI never clears or derives agentRole; every --github-token
+	// update (including "" and real switches) echoes stored agentRole verbatim so Hub
+	// nextDispatchRole is the single authority.
+	t.Run("empty_github_token_echoes_installation_default_verbatim", func(t *testing.T) {
+		patch := runCaseWithTokens(t, "installation", "", "baseline", "installation_default")
+		require.NotNil(t, patch.Action)
+		assert.Equal(t, "", patch.Action.GithubToken)
+		assert.Equal(t, "baseline", patch.Action.AgentRole)
+	})
+
+	t.Run("user_preferred_switch_echoes_installation_default_verbatim", func(t *testing.T) {
+		patch := runCaseWithTokens(t, "installation", "user_preferred", "baseline", "installation_default")
+		require.NotNil(t, patch.Action)
+		assert.Equal(t, "user_preferred", patch.Action.GithubToken)
+		assert.Equal(t, "baseline", patch.Action.AgentRole)
+	})
+
+	t.Run("ladder_role_echoed_verbatim", func(t *testing.T) {
+		patch := runCaseWithTokens(t, "user_preferred", "installation", "full", "ladder")
+		require.NotNil(t, patch.Action)
+		assert.Equal(t, "installation", patch.Action.GithubToken)
+		assert.Equal(t, "full", patch.Action.AgentRole)
+	})
+
+	t.Run("explicit_and_legacy_empty_source_echoed_verbatim", func(t *testing.T) {
+		pExp := runCaseWithTokens(t, "installation", "user_preferred", "readonly", "explicit")
+		require.NotNil(t, pExp.Action)
+		assert.Equal(t, "readonly", pExp.Action.AgentRole)
+
+		pLeg := runCaseWithTokens(t, "installation", "user_preferred", "readonly", "")
+		require.NotNil(t, pLeg.Action)
+		assert.Equal(t, "readonly", pLeg.Action.AgentRole)
+	})
+}

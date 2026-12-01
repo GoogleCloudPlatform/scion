@@ -93,18 +93,19 @@ type AutoExposePortsSettings struct {
 
 // AgentDefaultsSettings holds Layer-1 default agent configuration.
 type AgentDefaultsSettings struct {
-	DefaultTemplate      string            `json:"default_template,omitempty"`
-	DefaultHarnessConfig string            `json:"default_harness_config,omitempty"`
-	DefaultHarnessAuth   string            `json:"default_harness_auth,omitempty"`
-	DefaultMaxTurns      int               `json:"default_max_turns,omitempty"`
-	DefaultMaxModelCalls int               `json:"default_max_model_calls,omitempty"`
-	DefaultMaxDuration   string            `json:"default_max_duration,omitempty"`
-	DefaultResources     *api.ResourceSpec `json:"default_resources,omitempty"`
-	DefaultModel         string            `json:"default_model,omitempty"`
-	DefaultThinkingLevel *int              `json:"default_thinking_level,omitempty"`
-	DefaultMaxAgentRole  string            `json:"default_max_agent_role,omitempty"`
-	DefaultAgentRole     string            `json:"default_agent_role,omitempty"`
-	DefaultRuntimeBroker string            `json:"default_runtime_broker,omitempty"`
+	DefaultTemplate              string            `json:"default_template,omitempty"`
+	DefaultHarnessConfig         string            `json:"default_harness_config,omitempty"`
+	DefaultHarnessAuth           string            `json:"default_harness_auth,omitempty"`
+	DefaultMaxTurns              int               `json:"default_max_turns,omitempty"`
+	DefaultMaxModelCalls         int               `json:"default_max_model_calls,omitempty"`
+	DefaultMaxDuration           string            `json:"default_max_duration,omitempty"`
+	DefaultResources             *api.ResourceSpec `json:"default_resources,omitempty"`
+	DefaultModel                 string            `json:"default_model,omitempty"`
+	DefaultThinkingLevel         *int              `json:"default_thinking_level,omitempty"`
+	DefaultMaxAgentRole          string            `json:"default_max_agent_role,omitempty"`
+	DefaultAgentRole             string            `json:"default_agent_role,omitempty"`
+	DefaultInstallationAgentRole string            `json:"default_installation_agent_role,omitempty"`
+	DefaultRuntimeBroker         string            `json:"default_runtime_broker,omitempty"`
 	// DefaultTimezone is the hub-level IANA timezone fallback (e.g.
 	// "America/Los_Angeles") for agent containers: applied as TZ when the
 	// agent has no pinned timezone and no storage-scope TZ environment

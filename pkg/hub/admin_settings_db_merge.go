@@ -750,7 +750,8 @@ func telemetryPresence(rawBody []byte) *fieldPresence {
 
 // agentDefaultsRequestKeys are the agent_defaults keys a server-config PUT
 // writes (buildSingleSectionDoc). The section's other keys are read-only
-// here: default_max_agent_role and default_agent_role are accepted only as
+// here: default_max_agent_role, default_agent_role and
+// default_installation_agent_role are accepted only as
 // an unchanged echo of GET (dbUnwrittenLayer1Paths), and
 // default_harness_auth has no request field. They are never in
 // agentDefaultsPresence, so a save never changes or clears them.

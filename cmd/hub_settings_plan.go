@@ -53,6 +53,7 @@ var settingsUnsetRefused = map[string]string{
 	"server.hub.gcp_iam_deny_unknown_policy": "it needs a recognised value; set one instead",
 	"default_max_agent_role":                 "it is read-only through the server configuration",
 	"default_agent_role":                     "it is read-only through the server configuration",
+	"default_installation_agent_role":        "it is read-only through the server configuration",
 	"server.github_app":                      "a null object is not a clear; unset its keys one by one",
 }
 

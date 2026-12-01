@@ -266,4 +266,72 @@ describe('scion-trigger-action-editor', () => {
     expect(latest[0]['providerToken']).toBe('installation');
     expect(latest[0]['futureKey']).toEqual({ nested: true });
   });
+
+  it('displays effective role and stored role separately for dispatch_agent actions (ptone/scion#9837 RQ-D/RQ-C)', async () => {
+    const el = document.createElement('scion-trigger-action-editor') as ScionTriggerActionEditor;
+    el.actions = [
+      {
+        type: 'dispatch_agent',
+        template: 'developer',
+        task: 'review PR',
+        githubToken: 'installation',
+        agentRole: 'baseline',
+        agentRoleSource: 'installation_default',
+        effectiveAgentRole: 'baseline',
+      },
+      {
+        type: 'dispatch_agent',
+        template: 'developer',
+        task: 'capped rule',
+        githubToken: 'installation',
+        agentRole: 'baseline',
+        agentRoleSource: 'installation_default',
+        effectiveAgentRole: 'readonly',
+      },
+      {
+        type: 'dispatch_agent',
+        template: 'developer',
+        task: 'empty stored role',
+        githubToken: 'user_preferred',
+        effectiveAgentRole: 'full',
+      },
+      {
+        type: 'dispatch_agent',
+        template: 'developer',
+        task: 'no role yet',
+      },
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // 0: uncapped stored role
+    const role0 = el.shadowRoot?.querySelector('[data-action-effective-role="0"]');
+    expect(role0).toBeTruthy();
+    expect(role0?.textContent).toContain('Effective role:');
+    expect(role0?.textContent).toContain('baseline (installation_default)');
+    expect(role0?.querySelector('input, select, sl-input, sl-select')).toBeNull();
+
+    // 1: capped defaulted role shows Effective role: readonly and Stored role: baseline (installation_default)
+    const role1 = el.shadowRoot?.querySelector('[data-action-effective-role="1"]');
+    expect(role1).toBeTruthy();
+    expect(role1?.textContent).toContain('Effective role:');
+    expect(role1?.textContent).toContain('readonly');
+    const stored1 = el.shadowRoot?.querySelector('[data-action-stored-role="1"]');
+    expect(stored1?.textContent?.replace(/\s+/g, ' ').trim()).toContain(
+      'Stored role: baseline (installation_default)'
+    );
+
+    // 2: empty stored role shows Effective role: full and Stored role: default (resolved at fire)
+    const role2 = el.shadowRoot?.querySelector('[data-action-effective-role="2"]');
+    expect(role2).toBeTruthy();
+    expect(role2?.textContent).toContain('full');
+    const stored2 = el.shadowRoot?.querySelector('[data-action-stored-role="2"]');
+    expect(stored2?.textContent?.replace(/\s+/g, ' ').trim()).toContain(
+      'Stored role: default (resolved at fire)'
+    );
+
+    // 3: neither effectiveAgentRole nor agentRole -> row hidden
+    const role3 = el.shadowRoot?.querySelector('[data-action-effective-role="3"]');
+    expect(role3).toBeNull();
+  });
 });

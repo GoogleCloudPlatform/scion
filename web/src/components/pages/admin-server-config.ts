@@ -519,6 +519,7 @@ interface ServerConfigResponse {
   default_thinking_level?: number | null;
   default_max_agent_role?: string;
   default_agent_role?: string;
+  default_installation_agent_role?: string;
   default_runtime_broker?: string;
   default_timezone?: string;
   default_gcp_identity_mode?: string;
@@ -825,6 +826,7 @@ const KOANF_KEY_LABELS: Record<string, string> = {
   default_thinking_level: 'Default Thinking Level',
   default_max_agent_role: 'Default Maximum Agent Role',
   default_agent_role: 'Default Agent Role',
+  default_installation_agent_role: 'Default Installation Agent Role',
   default_runtime_broker: 'Default Runtime Broker',
   default_timezone: 'Default Timezone',
   default_gcp_identity_mode: 'Default GCP Identity Mode',
@@ -1573,6 +1575,7 @@ export class ScionPageAdminServerConfig extends LitElement {
   // Agent authorization
   @state() private defaultMaxAgentRole = '';
   @state() private defaultAgentRole = '';
+  @state() private defaultInstallationAgentRole = '';
   @state() private defaultRuntimeBroker = '';
   // The loaded default runtime broker (as shown, see
   // normalizeDefaultRuntimeBroker); a save sends the key only when the
@@ -2781,6 +2784,7 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.defaultThinkingLevel = data.default_thinking_level || null;
     this.defaultMaxAgentRole = data.default_max_agent_role || '';
     this.defaultAgentRole = data.default_agent_role || '';
+    this.defaultInstallationAgentRole = data.default_installation_agent_role || '';
     this.defaultRuntimeBroker = data.default_runtime_broker || '';
     this.loadedDefaultRuntimeBroker = this.defaultRuntimeBroker;
     this.normalizeDefaultRuntimeBroker();
@@ -5603,6 +5607,16 @@ export class ScionPageAdminServerConfig extends LitElement {
                     per-project.</span
                   >
                   ${this.renderUnsavableField(this.defaultMaxAgentRole || 'Full (default)')}
+                </div>
+                <div class="form-field">
+                  <label>Default Installation Agent Role</label>
+                  <span class="hint"
+                    >Default role for GitHub installation-token trigger agents when agentRole is
+                    omitted. Can be overridden per-project.</span
+                  >
+                  ${this.renderUnsavableField(
+                    this.defaultInstallationAgentRole || 'Baseline (default)'
+                  )}
                 </div>
                 <div class="form-field">
                   <label>Default Runtime Broker</label>
