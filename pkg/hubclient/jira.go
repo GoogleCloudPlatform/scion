@@ -228,7 +228,7 @@ func (s *jiraService) ListServiceAccounts(ctx context.Context) (*ListJiraService
 
 func (s *jiraService) CreateServiceAccount(ctx context.Context, req *CreateJiraServiceAccountRequest) (*JiraServiceAccount, error) {
 	if req == nil {
-		return nil, errors.New("create jira service account request is required")
+		return nil, errors.New("create Jira Atlassian service account request is required")
 	}
 	resp, err := s.c.post(ctx, jiraServiceAccountsPath, req, nil)
 	if err != nil {
@@ -240,10 +240,10 @@ func (s *jiraService) CreateServiceAccount(ctx context.Context, req *CreateJiraS
 func (s *jiraService) UpdateServiceAccount(ctx context.Context, id string, req *UpdateJiraServiceAccountRequest) (*JiraServiceAccount, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return nil, errors.New("jira service account id is required")
+		return nil, errors.New("jira Atlassian service account id is required")
 	}
 	if req == nil {
-		return nil, errors.New("update jira service account request is required")
+		return nil, errors.New("update Jira Atlassian service account request is required")
 	}
 	path := jiraServiceAccountsPath + "/" + url.PathEscape(id)
 	resp, err := s.c.put(ctx, path, req, nil)
@@ -256,7 +256,7 @@ func (s *jiraService) UpdateServiceAccount(ctx context.Context, id string, req *
 func (s *jiraService) DeleteServiceAccount(ctx context.Context, id string, opts *DeleteJiraServiceAccountOptions) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return errors.New("jira service account id is required")
+		return errors.New("jira Atlassian service account id is required")
 	}
 	path := jiraServiceAccountsPath + "/" + url.PathEscape(id)
 	if opts != nil && opts.Force {
@@ -272,7 +272,7 @@ func (s *jiraService) DeleteServiceAccount(ctx context.Context, id string, opts 
 func (s *jiraService) VerifyServiceAccount(ctx context.Context, id string) (*JiraServiceAccount, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return nil, errors.New("jira service account id is required")
+		return nil, errors.New("jira Atlassian service account id is required")
 	}
 	path := jiraServiceAccountsPath + "/" + url.PathEscape(id) + "/verify"
 	resp, err := s.c.post(ctx, path, nil, nil)

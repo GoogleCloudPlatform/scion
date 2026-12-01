@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
@@ -39,6 +38,7 @@ const (
 	ErrCodeJiraASAAccountIDConflict = "asa_account_id_conflict"
 	ErrCodeJiraASAAccountIDMismatch = "asa_account_id_mismatch"
 	ErrCodeJiraASAVersionConflict   = "version_conflict"
+	ErrCodeJiraASAUpdatedRequired   = "updated_required"
 	ErrCodeJiraASAConcurrentUpdate  = "concurrent_update"
 	jiraASAMaxNameLen               = 128
 	jiraASAMaxClientIDLen           = 256
@@ -89,6 +89,7 @@ type JiraServiceAccountCreateRequest struct {
 
 // JiraServiceAccountUpdateRequest is the request body for
 // PUT /api/v1/jira/service-accounts/{id}. Only non-nil fields are modified.
+// Updated is required for optimistic concurrency.
 type JiraServiceAccountUpdateRequest struct {
 	Name               *string    `json:"name,omitempty"`
 	ClientID           *string    `json:"client_id,omitempty"`
@@ -100,60 +101,80 @@ type JiraServiceAccountUpdateRequest struct {
 	Updated            *time.Time `json:"updated,omitempty"`
 }
 
-func (s *Server) jiraASAMutex(asaID string) *sync.Mutex {
+// parseCanonicalJiraASAID parses raw as a UUID (accepting uppercase, braced,
+// and urn:uuid forms) and returns its canonical lowercase string form so lock
+// keys, store queries, secret keys, and cache invalidations always agree.
+func parseCanonicalJiraASAID(raw string) (string, bool) {
+	u, err := uuid.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", false
+	}
+	return u.String(), true
+}
+
+func (s *Server) jiraASASemaphore(canonicalID string) chan struct{} {
 	s.jiraASALocksMu.Lock()
 	defer s.jiraASALocksMu.Unlock()
 	if s.jiraASALocks == nil {
-		s.jiraASALocks = make(map[string]*sync.Mutex)
+		s.jiraASALocks = make(map[string]chan struct{})
 	}
-	mu, ok := s.jiraASALocks[asaID]
+	sem, ok := s.jiraASALocks[canonicalID]
 	if !ok {
-		mu = &sync.Mutex{}
-		s.jiraASALocks[asaID] = mu
+		sem = make(chan struct{}, 1)
+		s.jiraASALocks[canonicalID] = sem
 	}
-	return mu
+	return sem
 }
 
 // acquireJiraASAMutationLock serializes credential and row mutations for a
 // single Atlassian service account across both concurrent goroutines in this
 // Hub process (including SQLite) and across multiple Hub replicas on Postgres
-// via store.LockJiraASAMutation. If the cross-replica advisory lock remains
-// busy past jiraASALockWaitTimeout, it returns errJiraASALockBusy.
-func (s *Server) acquireJiraASAMutationLock(ctx context.Context, asaID string) (func(), error) {
-	mu := s.jiraASAMutex(asaID)
-	mu.Lock()
-
-	locker, ok := s.store.(store.AdvisoryLocker)
-	if !ok {
-		return func() { mu.Unlock() }, nil
-	}
-
-	objID := store.StableProjectHash(asaID)
+// via store.LockJiraASAMutation. Both the in-process semaphore wait and the
+// cross-replica advisory lock wait share the same context cancellation and
+// bounded jiraASALockWaitTimeout budget, returning errJiraASALockBusy on timeout.
+func (s *Server) acquireJiraASAMutationLock(ctx context.Context, canonicalID string) (func(), error) {
+	sem := s.jiraASASemaphore(canonicalID)
 	deadline := time.NewTimer(jiraASALockWaitTimeout)
 	defer deadline.Stop()
 
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-deadline.C:
+		return nil, errJiraASALockBusy
+	}
+
+	releaseLocal := func() { <-sem }
+
+	locker, ok := s.store.(store.AdvisoryLocker)
+	if !ok {
+		return releaseLocal, nil
+	}
+
+	objID := store.StableProjectHash(canonicalID)
 	for {
 		acquired, releaseAdvisory, err := locker.TryAdvisoryLockObject(ctx, store.LockJiraASAMutation, objID)
 		if err != nil {
-			mu.Unlock()
-			return nil, fmt.Errorf("acquire jira ASA advisory lock: %w", err)
+			releaseLocal()
+			return nil, fmt.Errorf("acquire jira Atlassian service account advisory lock: %w", err)
 		}
 		if acquired {
 			return func() {
 				if releaseErr := releaseAdvisory(); releaseErr != nil {
-					slog.Warn("Failed to release Jira ASA advisory lock", "asa_id", asaID, "error", releaseErr)
+					slog.Warn("Failed to release Jira Atlassian service account advisory lock", "asa_id", canonicalID, "error", releaseErr)
 				}
-				mu.Unlock()
+				releaseLocal()
 			}, nil
 		}
 		_ = releaseAdvisory()
 
 		select {
 		case <-ctx.Done():
-			mu.Unlock()
+			releaseLocal()
 			return nil, ctx.Err()
 		case <-deadline.C:
-			mu.Unlock()
+			releaseLocal()
 			return nil, errJiraASALockBusy
 		case <-time.After(jiraASALockPollInterval):
 		}
@@ -166,32 +187,42 @@ type jiraASASecretSnapshot struct {
 	value   string
 }
 
-func (s *Server) snapshotJiraASASecret(ctx context.Context, asaID, field string) jiraASASecretSnapshot {
+// snapshotJiraASASecret loads the current value of a secret field before it is
+// mutated so a mid-sequence failure or failed row commit can restore it.
+// Missing secrets (store.ErrNotFound) return present=false with nil error; any
+// other backend error is returned so callers abort before mutating secrets.
+func (s *Server) snapshotJiraASASecret(ctx context.Context, canonicalID, field string) (jiraASASecretSnapshot, error) {
 	var (
 		val string
 		err error
 	)
 	if field == JiraASASecretFieldClientSecret {
-		val, err = s.loadJiraASAClientSecret(ctx, asaID)
+		val, err = s.loadJiraASAClientSecret(ctx, canonicalID)
 	} else {
-		val, err = s.loadJiraASAMCPKey(ctx, asaID, field)
+		val, err = s.loadJiraASAMCPKey(ctx, canonicalID, field)
 	}
-	if err != nil || val == "" {
-		return jiraASASecretSnapshot{field: field, present: false}
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return jiraASASecretSnapshot{field: field, present: false}, nil
+		}
+		return jiraASASecretSnapshot{}, err
 	}
-	return jiraASASecretSnapshot{field: field, present: true, value: val}
+	if val == "" {
+		return jiraASASecretSnapshot{field: field, present: false}, nil
+	}
+	return jiraASASecretSnapshot{field: field, present: true, value: val}, nil
 }
 
-func (s *Server) restoreJiraASASecrets(ctx context.Context, asaID, userID string, snaps []jiraASASecretSnapshot) {
+func (s *Server) restoreJiraASASecrets(ctx context.Context, canonicalID, userID string, snaps []jiraASASecretSnapshot) {
 	for i := len(snaps) - 1; i >= 0; i-- {
 		snap := snaps[i]
 		if snap.present {
-			if err := s.SetJiraASASecret(ctx, asaID, snap.field, snap.value, userID); err != nil {
-				slog.Warn("Failed to restore Jira ASA secret after update failure", "asa_id", asaID, "field", snap.field, "error", err)
+			if err := s.SetJiraASASecret(ctx, canonicalID, snap.field, snap.value, userID); err != nil {
+				slog.Warn("Failed to restore Jira Atlassian service account secret after update failure", "asa_id", canonicalID, "field", snap.field, "error", err)
 			}
 		} else {
-			if err := s.DeleteJiraASASecret(ctx, asaID, snap.field); err != nil {
-				slog.Warn("Failed to remove newly written Jira ASA secret after update failure", "asa_id", asaID, "field", snap.field, "error", err)
+			if err := s.DeleteJiraASASecret(ctx, canonicalID, snap.field); err != nil {
+				slog.Warn("Failed to remove newly written Jira Atlassian service account secret after update failure", "asa_id", canonicalID, "field", snap.field, "error", err)
 			}
 		}
 	}
@@ -312,16 +343,6 @@ func jiraAppSafeErrorCodeAndMessage(err error) (string, string) {
 	return code, "Atlassian service account verification failed"
 }
 
-func parseIfUnmodifiedSince(raw string) (time.Time, error) {
-	raw = strings.TrimSpace(raw)
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, http.TimeFormat} {
-		if ts, err := time.Parse(layout, raw); err == nil {
-			return ts.UTC(), nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("invalid If-Unmodified-Since header: expected RFC3339 or HTTP-date")
-}
-
 func (s *Server) handleListJiraServiceAccounts(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable", nil)
@@ -329,7 +350,7 @@ func (s *Server) handleListJiraServiceAccounts(w http.ResponseWriter, r *http.Re
 	}
 	items, err := s.store.ListJiraServiceAccounts(r.Context())
 	if err != nil {
-		slog.Error("Failed to list Jira service accounts", "error", err)
+		slog.Error("Failed to list Jira Atlassian service accounts", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to list Atlassian service accounts", nil)
 		return
 	}
@@ -392,7 +413,7 @@ func (s *Server) handleCreateJiraServiceAccount(w http.ResponseWriter, r *http.R
 			map[string]interface{}{"field": "name"})
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
-		slog.Error("Failed to check Jira service account name uniqueness", "error", err)
+		slog.Error("Failed to check Jira Atlassian service account name uniqueness", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to check Atlassian service account name", nil)
 		return
 	}
@@ -420,7 +441,7 @@ func (s *Server) handleCreateJiraServiceAccount(w http.ResponseWriter, r *http.R
 			map[string]interface{}{"field": "account_id", "existing_name": existing.Name})
 		return
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-		slog.Error("Failed to check Jira service account account_id uniqueness", "error", err)
+		slog.Error("Failed to check Jira Atlassian service account account_id uniqueness", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to check Atlassian service account identity", nil)
 		return
 	}
@@ -476,14 +497,14 @@ func (s *Server) handleCreateJiraServiceAccount(w http.ResponseWriter, r *http.R
 	// Write secrets BEFORE the row (§3.3). Clean up all just-written secrets if
 	// any secret write or the subsequent row write fails.
 	if err := s.SetJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret, req.ClientSecret, userID); err != nil {
-		slog.Error("Failed to store Jira ASA client_secret", "asa_id", asaID, "error", err)
+		slog.Error("Failed to store Jira Atlassian service account client_secret", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to store Atlassian service account credentials", nil)
 		return
 	}
 	if req.MCPAPIKey != "" {
 		if err := s.SetJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey, req.MCPAPIKey, userID); err != nil {
 			_ = s.DeleteAllJiraASASecrets(ctx, asaID)
-			slog.Error("Failed to store Jira ASA mcp_api_key", "asa_id", asaID, "error", err)
+			slog.Error("Failed to store Jira Atlassian service account mcp_api_key", "asa_id", asaID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to store Atlassian service account credentials", nil)
 			return
 		}
@@ -491,7 +512,7 @@ func (s *Server) handleCreateJiraServiceAccount(w http.ResponseWriter, r *http.R
 	if req.MCPReadAPIKey != "" {
 		if err := s.SetJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey, req.MCPReadAPIKey, userID); err != nil {
 			_ = s.DeleteAllJiraASASecrets(ctx, asaID)
-			slog.Error("Failed to store Jira ASA mcp_read_api_key", "asa_id", asaID, "error", err)
+			slog.Error("Failed to store Jira Atlassian service account mcp_read_api_key", "asa_id", asaID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to store Atlassian service account credentials", nil)
 			return
 		}
@@ -516,7 +537,7 @@ func (s *Server) handleCreateJiraServiceAccount(w http.ResponseWriter, r *http.R
 
 	if err := s.store.CreateJiraServiceAccount(ctx, sa); err != nil {
 		if delErr := s.DeleteAllJiraASASecrets(ctx, asaID); delErr != nil {
-			slog.Warn("Failed to clean up Jira ASA secrets after row create failure", "asa_id", asaID, "error", delErr)
+			slog.Warn("Failed to clean up Jira Atlassian service account secrets after row create failure", "asa_id", asaID, "error", delErr)
 		}
 		if errors.Is(err, store.ErrJiraServiceAccountNameConflict) {
 			writeError(w, http.StatusConflict, ErrCodeJiraASANameConflict,
@@ -530,7 +551,7 @@ func (s *Server) handleCreateJiraServiceAccount(w http.ResponseWriter, r *http.R
 				map[string]interface{}{"field": "account_id"})
 			return
 		}
-		slog.Error("Failed to create Jira service account row", "asa_id", asaID, "error", err)
+		slog.Error("Failed to create Jira Atlassian service account row", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to create Atlassian service account", nil)
 		return
 	}
@@ -550,15 +571,27 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable", nil)
 		return
 	}
-	asaID := strings.TrimSpace(r.PathValue("id"))
-	if asaID == "" {
+	rawID := strings.TrimSpace(r.PathValue("id"))
+	if rawID == "" {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Atlassian service account id is required", nil)
+		return
+	}
+	asaID, ok := parseCanonicalJiraASAID(rawID)
+	if !ok {
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 		return
 	}
 
 	var req JiraServiceAccountUpdateRequest
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid request body", nil)
+		return
+	}
+
+	if req.Updated == nil || req.Updated.IsZero() {
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeJiraASAUpdatedRequired,
+			"updated timestamp is required for optimistic concurrency",
+			map[string]interface{}{"field": "updated"})
 		return
 	}
 
@@ -578,23 +611,12 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 			return
 		}
-		slog.Error("Failed to load Jira service account for update", "asa_id", asaID, "error", err)
+		slog.Error("Failed to load Jira Atlassian service account for update", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load Atlassian service account", nil)
 		return
 	}
 
-	// Resolve optimistic-concurrency timestamp from body.updated or If-Unmodified-Since.
-	expectedUpdated := existing.Updated.UTC().Truncate(time.Microsecond)
-	if req.Updated != nil {
-		expectedUpdated = req.Updated.UTC().Truncate(time.Microsecond)
-	} else if rawHeader := r.Header.Get("If-Unmodified-Since"); strings.TrimSpace(rawHeader) != "" {
-		parsed, err := parseIfUnmodifiedSince(rawHeader)
-		if err != nil {
-			ValidationError(w, err.Error(), map[string]interface{}{"field": "If-Unmodified-Since"})
-			return
-		}
-		expectedUpdated = parsed.Truncate(time.Microsecond)
-	}
+	expectedUpdated := req.Updated.UTC().Truncate(time.Microsecond)
 	if !expectedUpdated.Equal(existing.Updated.UTC().Truncate(time.Microsecond)) {
 		writeError(w, http.StatusConflict, ErrCodeJiraASAVersionConflict,
 			"Atlassian service account was modified concurrently; refresh and retry", nil)
@@ -615,7 +637,7 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 					map[string]interface{}{"field": "name"})
 				return
 			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-				slog.Error("Failed to check Jira service account name uniqueness", "error", err)
+				slog.Error("Failed to check Jira Atlassian service account name uniqueness", "error", err)
 				writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to check Atlassian service account name", nil)
 				return
 			}
@@ -690,7 +712,7 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		}
 		secretToVerify := newClientSecret
 		if !clientSecretProvided {
-			loaded, err := s.loadJiraASAClientSecret(ctx, existing.ID)
+			loaded, err := s.loadJiraASAClientSecret(ctx, asaID)
 			if err != nil {
 				writeError(w, http.StatusUnprocessableEntity, jiraapp.ErrCodeASAAuthFailed,
 					"existing client_secret could not be loaded; supply client_secret alongside client_id", nil)
@@ -739,32 +761,42 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	// Capture checked_at AFTER all Atlassian and MCP calls have completed.
+	// Bump past the pre-request stored checked_at (existing.Status.CheckedAt) so
+	// mild clock skew between replicas does not drop this rotation's status,
+	// while any concurrent status writer that committed a newer checked_at
+	// during PUT's network window still wins the monotonic guard.
 	checkedAt := s.jiraNow().UTC().Truncate(time.Microsecond)
+	if existing.Status.CheckedAt != nil {
+		prior := existing.Status.CheckedAt.UTC().Truncate(time.Microsecond)
+		if !checkedAt.After(prior) {
+			checkedAt = prior.Add(time.Microsecond)
+		}
+	}
 
-	// Serialize secret writes/deletes and the row OCC update per ASA ID across
-	// both goroutines and Hub replicas. Re-read the row under the lock before
-	// touching any secret so a concurrent DELETE or winning PUT aborts cleanly
-	// without mutating or orphaning secrets.
-	releaseLock, err := s.acquireJiraASAMutationLock(ctx, existing.ID)
+	// Serialize secret writes/deletes and the row OCC update per canonical ASA
+	// UUID across both goroutines and Hub replicas. Re-read the row under the
+	// lock before touching any secret so a concurrent DELETE or winning PUT
+	// aborts cleanly without mutating or orphaning secrets.
+	releaseLock, err := s.acquireJiraASAMutationLock(ctx, asaID)
 	if err != nil {
 		if errors.Is(err, errJiraASALockBusy) {
 			writeError(w, http.StatusConflict, ErrCodeJiraASAConcurrentUpdate,
 				"another update or deletion is in progress for this Atlassian service account; retry", nil)
 			return
 		}
-		slog.Error("Failed to acquire Jira ASA mutation lock for update", "asa_id", existing.ID, "error", err)
+		slog.Error("Failed to acquire Jira Atlassian service account mutation lock for update", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to lock Atlassian service account for update", nil)
 		return
 	}
 	defer releaseLock()
 
-	current, err := s.store.GetJiraServiceAccount(ctx, existing.ID)
+	current, err := s.store.GetJiraServiceAccount(ctx, asaID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 			return
 		}
-		slog.Error("Failed to re-read Jira service account under lock", "asa_id", existing.ID, "error", err)
+		slog.Error("Failed to re-read Jira Atlassian service account under lock", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load Atlassian service account", nil)
 		return
 	}
@@ -783,7 +815,7 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 					map[string]interface{}{"field": "name"})
 				return
 			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-				slog.Error("Failed to re-check Jira service account name uniqueness under lock", "error", err)
+				slog.Error("Failed to re-check Jira Atlassian service account name uniqueness under lock", "error", err)
 				writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to check Atlassian service account name", nil)
 				return
 			}
@@ -815,68 +847,94 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		userID = user.ID()
 	}
 
-	// Snapshot prior secret values for any mutated fields so a mid-sequence
-	// secret failure or failed row commit can compensate back to a consistent
-	// state.
+	// Snapshot prior secret values for every field we will mutate BEFORE
+	// writing or deleting any secret. If any snapshot read fails with a
+	// non-NotFound error, abort before mutating secrets so rollback can never
+	// accidentally delete an unreadable credential.
+	var (
+		clientSecretSnap jiraASASecretSnapshot
+		mcpKeySnap       jiraASASecretSnapshot
+		mcpReadKeySnap   jiraASASecretSnapshot
+	)
+	if clientSecretProvided {
+		clientSecretSnap, err = s.snapshotJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret)
+		if err != nil {
+			slog.Error("Failed to snapshot Jira Atlassian service account client_secret before update", "asa_id", asaID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to read existing Atlassian service account credentials", nil)
+			return
+		}
+	}
+	if req.ClearMCPAPIKey || mcpKeyProvided {
+		mcpKeySnap, err = s.snapshotJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey)
+		if err != nil {
+			slog.Error("Failed to snapshot Jira Atlassian service account mcp_api_key before update", "asa_id", asaID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to read existing Atlassian service account credentials", nil)
+			return
+		}
+	}
+	if req.ClearMCPReadAPIKey || mcpReadKeyProvided {
+		mcpReadKeySnap, err = s.snapshotJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey)
+		if err != nil {
+			slog.Error("Failed to snapshot Jira Atlassian service account mcp_read_api_key before update", "asa_id", asaID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to read existing Atlassian service account credentials", nil)
+			return
+		}
+	}
+
 	var writtenSnaps []jiraASASecretSnapshot
 	if clientSecretProvided {
-		snap := s.snapshotJiraASASecret(ctx, current.ID, JiraASASecretFieldClientSecret)
-		if err := s.SetJiraASASecret(ctx, current.ID, JiraASASecretFieldClientSecret, newClientSecret, userID); err != nil {
-			slog.Error("Failed to update Jira ASA client_secret", "asa_id", current.ID, "error", err)
+		if err := s.SetJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret, newClientSecret, userID); err != nil {
+			slog.Error("Failed to update Jira Atlassian service account client_secret", "asa_id", asaID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to store Atlassian service account credentials", nil)
 			return
 		}
-		writtenSnaps = append(writtenSnaps, snap)
+		writtenSnaps = append(writtenSnaps, clientSecretSnap)
 	}
 	if req.ClearMCPAPIKey {
-		snap := s.snapshotJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPAPIKey)
-		if err := s.DeleteJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPAPIKey); err != nil {
-			s.restoreJiraASASecrets(ctx, current.ID, userID, writtenSnaps)
-			slog.Error("Failed to clear Jira ASA mcp_api_key", "asa_id", current.ID, "error", err)
+		if err := s.DeleteJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey); err != nil {
+			s.restoreJiraASASecrets(ctx, asaID, userID, writtenSnaps)
+			slog.Error("Failed to clear Jira Atlassian service account mcp_api_key", "asa_id", asaID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to clear MCP API key", nil)
 			return
 		}
-		writtenSnaps = append(writtenSnaps, snap)
+		writtenSnaps = append(writtenSnaps, mcpKeySnap)
 	} else if mcpKeyProvided {
-		snap := s.snapshotJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPAPIKey)
-		if err := s.SetJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPAPIKey, newMCPKey, userID); err != nil {
-			s.restoreJiraASASecrets(ctx, current.ID, userID, writtenSnaps)
-			slog.Error("Failed to update Jira ASA mcp_api_key", "asa_id", current.ID, "error", err)
+		if err := s.SetJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey, newMCPKey, userID); err != nil {
+			s.restoreJiraASASecrets(ctx, asaID, userID, writtenSnaps)
+			slog.Error("Failed to update Jira Atlassian service account mcp_api_key", "asa_id", asaID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to store MCP API key", nil)
 			return
 		}
-		writtenSnaps = append(writtenSnaps, snap)
+		writtenSnaps = append(writtenSnaps, mcpKeySnap)
 	}
 	if req.ClearMCPReadAPIKey {
-		snap := s.snapshotJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPReadAPIKey)
-		if err := s.DeleteJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPReadAPIKey); err != nil {
-			s.restoreJiraASASecrets(ctx, current.ID, userID, writtenSnaps)
-			slog.Error("Failed to clear Jira ASA mcp_read_api_key", "asa_id", current.ID, "error", err)
+		if err := s.DeleteJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey); err != nil {
+			s.restoreJiraASASecrets(ctx, asaID, userID, writtenSnaps)
+			slog.Error("Failed to clear Jira Atlassian service account mcp_read_api_key", "asa_id", asaID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to clear read-only MCP API key", nil)
 			return
 		}
-		writtenSnaps = append(writtenSnaps, snap)
+		writtenSnaps = append(writtenSnaps, mcpReadKeySnap)
 	} else if mcpReadKeyProvided {
-		snap := s.snapshotJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPReadAPIKey)
-		if err := s.SetJiraASASecret(ctx, current.ID, JiraASASecretFieldMCPReadAPIKey, newMCPReadKey, userID); err != nil {
-			s.restoreJiraASASecrets(ctx, current.ID, userID, writtenSnaps)
-			slog.Error("Failed to update Jira ASA mcp_read_api_key", "asa_id", current.ID, "error", err)
+		if err := s.SetJiraASASecret(ctx, asaID, JiraASASecretFieldMCPReadAPIKey, newMCPReadKey, userID); err != nil {
+			s.restoreJiraASASecrets(ctx, asaID, userID, writtenSnaps)
+			slog.Error("Failed to update Jira Atlassian service account mcp_read_api_key", "asa_id", asaID, "error", err)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to store read-only MCP API key", nil)
 			return
 		}
-		writtenSnaps = append(writtenSnaps, snap)
+		writtenSnaps = append(writtenSnaps, mcpReadKeySnap)
 	}
 
 	// UpdateJiraServiceAccount writes only admin-owned configuration columns.
 	if err := s.store.UpdateJiraServiceAccount(ctx, &next, expectedUpdated); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			if len(writtenSnaps) > 0 {
-				_ = s.DeleteAllJiraASASecrets(ctx, current.ID)
+				_ = s.DeleteAllJiraASASecrets(ctx, asaID)
 			}
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 			return
 		}
-		s.restoreJiraASASecrets(ctx, current.ID, userID, writtenSnaps)
+		s.restoreJiraASASecrets(ctx, asaID, userID, writtenSnaps)
 		if errors.Is(err, store.ErrVersionConflict) {
 			writeError(w, http.StatusConflict, ErrCodeJiraASAVersionConflict,
 				"Atlassian service account was modified concurrently; refresh and retry", nil)
@@ -894,7 +952,7 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 				map[string]interface{}{"field": "account_id"})
 			return
 		}
-		slog.Error("Failed to update Jira service account row", "asa_id", current.ID, "error", err)
+		slog.Error("Failed to update Jira Atlassian service account row", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to update Atlassian service account", nil)
 		return
 	}
@@ -950,16 +1008,16 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 			DisplayName:   refreshedDisplayName,
 			GrantedScopes: refreshedScopes,
 		}
-		if _, err := s.store.UpdateJiraServiceAccountStatus(ctx, current.ID, statusUpdate); err != nil {
-			slog.Warn("Failed to persist derived Jira ASA status after config update", "asa_id", current.ID, "error", err)
+		if _, err := s.store.UpdateJiraServiceAccountStatus(ctx, asaID, statusUpdate); err != nil {
+			slog.Warn("Failed to persist derived Jira Atlassian service account status after config update", "asa_id", asaID, "error", err)
 		}
 	}
 
-	s.InvalidateJiraASACache(current.ID)
+	s.InvalidateJiraASACache(asaID)
 
-	final, err := s.store.GetJiraServiceAccount(ctx, current.ID)
+	final, err := s.store.GetJiraServiceAccount(ctx, asaID)
 	if err != nil {
-		slog.Error("Failed to reload Jira service account after update", "asa_id", current.ID, "error", err)
+		slog.Error("Failed to reload Jira Atlassian service account after update", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to reload Atlassian service account", nil)
 		return
 	}
@@ -979,9 +1037,14 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable", nil)
 		return
 	}
-	asaID := strings.TrimSpace(r.PathValue("id"))
-	if asaID == "" {
+	rawID := strings.TrimSpace(r.PathValue("id"))
+	if rawID == "" {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Atlassian service account id is required", nil)
+		return
+	}
+	asaID, ok := parseCanonicalJiraASAID(rawID)
+	if !ok {
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 		return
 	}
 
@@ -1005,7 +1068,7 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 				"another update or deletion is in progress for this Atlassian service account; retry", nil)
 			return
 		}
-		slog.Error("Failed to acquire Jira ASA mutation lock for delete", "asa_id", asaID, "error", err)
+		slog.Error("Failed to acquire Jira Atlassian service account mutation lock for delete", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to lock Atlassian service account for deletion", nil)
 		return
 	}
@@ -1017,13 +1080,13 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 			// Idempotently sweep any residual hub-scoped secrets even when the
 			// row is already absent so no unreachable secret can remain.
 			if delErr := s.DeleteAllJiraASASecrets(ctx, asaID); delErr != nil {
-				slog.Warn("Failed to sweep residual Jira ASA secrets on missing row", "asa_id", asaID, "error", delErr)
+				slog.Warn("Failed to sweep residual Jira Atlassian service account secrets on missing row", "asa_id", asaID, "error", delErr)
 			}
 			s.InvalidateJiraASACache(asaID)
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 			return
 		}
-		slog.Error("Failed to load Jira service account for delete", "asa_id", asaID, "error", err)
+		slog.Error("Failed to load Jira Atlassian service account for delete", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load Atlassian service account", nil)
 		return
 	}
@@ -1038,7 +1101,7 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 	// backend failure leaves the row intact and a retried DELETE can complete
 	// cleanup cleanly.
 	if err := s.DeleteAllJiraASASecrets(ctx, asaID); err != nil {
-		slog.Error("Failed to delete Jira ASA secrets", "asa_id", asaID, "error", err)
+		slog.Error("Failed to delete Jira Atlassian service account secrets", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to delete Atlassian service account secrets", nil)
 		return
 	}
@@ -1049,7 +1112,7 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 			return
 		}
-		slog.Error("Failed to delete Jira service account row", "asa_id", asaID, "error", err)
+		slog.Error("Failed to delete Jira Atlassian service account row", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to delete Atlassian service account", nil)
 		return
 	}
@@ -1073,9 +1136,14 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable", nil)
 		return
 	}
-	asaID := strings.TrimSpace(r.PathValue("id"))
-	if asaID == "" {
+	rawID := strings.TrimSpace(r.PathValue("id"))
+	if rawID == "" {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "Atlassian service account id is required", nil)
+		return
+	}
+	asaID, ok := parseCanonicalJiraASAID(rawID)
+	if !ok {
+		writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 		return
 	}
 
@@ -1086,7 +1154,7 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 			return
 		}
-		slog.Error("Failed to load Jira service account for verify", "asa_id", asaID, "error", err)
+		slog.Error("Failed to load Jira Atlassian service account for verify", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load Atlassian service account", nil)
 		return
 	}
@@ -1098,7 +1166,8 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	s.InvalidateJiraASACache(asa.ID)
+	initialUpdated := asa.Updated.UTC().Truncate(time.Microsecond)
+	s.InvalidateJiraASACache(asaID)
 
 	nextStatus := store.JiraServiceAccountStatus{
 		State: store.JiraASAStateOK,
@@ -1106,7 +1175,7 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 	var refreshedDisplayName *string
 	var refreshedScopes *[]string
 
-	clientSecret, err := s.loadJiraASAClientSecret(ctx, asa.ID)
+	clientSecret, err := s.loadJiraASAClientSecret(ctx, asaID)
 	if err != nil {
 		nextStatus.State = store.JiraASAStateAuthFailed
 		nextStatus.LastErrorCode = jiraapp.ErrCodeASAAuthFailed
@@ -1150,7 +1219,7 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 		rwProbeOK, roProbeOK           *bool
 		rwProbeErrCode, roProbeErrCode string
 	)
-	if probe, present := s.ProbeJiraASAMCPKey(ctx, asa.ID, JiraASASecretFieldMCPAPIKey); present {
+	if probe, present := s.ProbeJiraASAMCPKey(ctx, asaID, JiraASASecretFieldMCPAPIKey); present {
 		rwPresent = true
 		ok := probe.OK
 		rwProbeOK = &ok
@@ -1158,7 +1227,7 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 			rwProbeErrCode = probe.ErrorCode
 		}
 	}
-	if probe, present := s.ProbeJiraASAMCPKey(ctx, asa.ID, JiraASASecretFieldMCPReadAPIKey); present {
+	if probe, present := s.ProbeJiraASAMCPKey(ctx, asaID, JiraASASecretFieldMCPReadAPIKey); present {
 		roPresent = true
 		ok := probe.OK
 		roProbeOK = &ok
@@ -1175,10 +1244,44 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 		"",
 	)
 
+	// Serialize the status write with PUT/DELETE on this ASA so a verify that
+	// ran with pre-rotation credentials cannot overwrite a concurrent PUT's
+	// fresh status with a stale auth_failed.
+	releaseLock, err := s.acquireJiraASAMutationLock(ctx, asaID)
+	if err != nil {
+		if errors.Is(err, errJiraASALockBusy) {
+			writeError(w, http.StatusConflict, ErrCodeJiraASAConcurrentUpdate,
+				"another update or deletion is in progress for this Atlassian service account; retry", nil)
+			return
+		}
+		slog.Error("Failed to acquire Jira Atlassian service account mutation lock for verify", "asa_id", asaID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to lock Atlassian service account for verify", nil)
+		return
+	}
+	defer releaseLock()
+
+	current, err := s.store.GetJiraServiceAccount(ctx, asaID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
+			return
+		}
+		slog.Error("Failed to re-read Jira Atlassian service account before verify status write", "asa_id", asaID, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load Atlassian service account", nil)
+		return
+	}
+	if !current.Updated.UTC().Truncate(time.Microsecond).Equal(initialUpdated) {
+		// A concurrent PUT modified this ASA (e.g. rotated credentials) while
+		// verify was in flight with the older credentials; skip writing the
+		// stale verify outcome and return the current row.
+		writeJSON(w, http.StatusOK, toJiraServiceAccountResponse(current))
+		return
+	}
+
 	// Capture checked_at after all external checks complete.
 	now := s.jiraNow().UTC().Truncate(time.Microsecond)
-	if asa.Status.CheckedAt != nil {
-		stored := asa.Status.CheckedAt.UTC().Truncate(time.Microsecond)
+	if current.Status.CheckedAt != nil {
+		stored := current.Status.CheckedAt.UTC().Truncate(time.Microsecond)
 		if !now.After(stored) {
 			now = stored.Add(time.Microsecond)
 		}
@@ -1191,19 +1294,19 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 		DisplayName:   refreshedDisplayName,
 		GrantedScopes: refreshedScopes,
 	}
-	if _, err := s.store.UpdateJiraServiceAccountStatus(ctx, asa.ID, update); err != nil {
+	if _, err := s.store.UpdateJiraServiceAccountStatus(ctx, asaID, update); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, ErrCodeNotFound, "Atlassian service account not found", nil)
 			return
 		}
-		slog.Error("Failed to persist Jira service account verify status", "asa_id", asa.ID, "error", err)
+		slog.Error("Failed to persist Jira Atlassian service account verify status", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to update Atlassian service account status", nil)
 		return
 	}
 
-	updated, err := s.store.GetJiraServiceAccount(ctx, asa.ID)
+	updated, err := s.store.GetJiraServiceAccount(ctx, asaID)
 	if err != nil {
-		slog.Error("Failed to reload Jira service account after verify", "asa_id", asa.ID, "error", err)
+		slog.Error("Failed to reload Jira Atlassian service account after verify", "asa_id", asaID, "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to reload Atlassian service account", nil)
 		return
 	}

@@ -3302,11 +3302,12 @@ type Server struct {
 	// jiraMinter caches minted Atlassian OAuth tokens and debounces auth_failed
 	// status writes across requests (lazily initialized by JiraMinter).
 	jiraMinter *jiraapp.Minter
-	// jiraASALocks serializes in-process PUT/DELETE credential and row
-	// mutations per ASA ID alongside the cross-replica LockJiraASAMutation
-	// advisory lock.
+	// jiraASALocks serializes in-process PUT/DELETE/verify credential and row
+	// mutations per canonical ASA UUID alongside the cross-replica
+	// LockJiraASAMutation advisory lock. Each entry is a 1-buffered semaphore
+	// channel so waiters honor context cancellation and bounded timeouts.
 	jiraASALocksMu sync.Mutex
-	jiraASALocks   map[string]*sync.Mutex
+	jiraASALocks   map[string]chan struct{}
 	// githubAppIdentity caches GET /app metadata, subscribed events, and
 	// permissions for GitHub App trigger readiness and mention detection
 	// (github_app_identity.go).
