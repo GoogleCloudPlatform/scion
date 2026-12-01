@@ -60,7 +60,8 @@ var relationshipOwnerExcluded = map[relationshipAllowKey][]string{
 	{"owner", "user", "project"}: {
 		"project.create", "project.read", "project.update", "project.delete",
 		"project.manage", "project.register", "project.set_messaging_policy",
-		"project.clone", "project.list", "project.secret_read", "project.manage_visitors",
+		"project.clone", "project.export", "project.import", "project.list",
+		"project.secret_read", "project.manage_visitors",
 		"project.chat_post", "project.manage_message_policies", "project.read_message_policies",
 		"project.manage_system_one_instances", "project.manage_pre_start_hooks",
 		"project.trajectory.read", "system_one.evaluate",
