@@ -403,34 +403,31 @@ func (s *Server) credentialForImport(ctx context.Context, credScope, scopeID, ke
 //     resource is named by its own directory name. Children without the marker
 //     file are returned as skipped (reported to the user) rather than imported.
 //
-// joinChildSourceURL appends child as a path segment to sourceURL. For
-// http(s) URLs it strips any redundant GitLab ?ref_type=heads|tags query and
-// joins child onto the parsed URL path (or onto the ?path= query parameter for
-// Azure DevOps web URLs, where u.Path names /<org>/<project>/_git/<repo>) so a
-// query or fragment is never buried mid-path. Non-HTTP sources (such as rclone
-// ":gcs:bucket/path") use slash concatenation.
+// joinChildSourceURL appends child as a path segment to sourceURL. For Azure
+// DevOps web URLs (where u.Path names /<org>/<project>/_git/<repo> and the
+// folder sub-path lives in ?path=), it parses the URL and updates the ?path=
+// query parameter. For all other sources, it strips any redundant GitLab
+// ?ref_type=heads|tags suffix without re-encoding the path and appends child
+// by slash concatenation so GitHub/GitLab/Bitbucket paths (spaces, non-ASCII,
+// %, %2F) remain byte-identical to the original source URL.
 func joinChildSourceURL(sourceURL, child string) string {
 	cleaned := config.StripGitLabRefTypeQuery(sourceURL)
-	if strings.HasPrefix(cleaned, ":") {
-		return strings.TrimRight(cleaned, "/") + "/" + child
-	}
-	u, err := url.Parse(cleaned)
-	if err != nil || u.Scheme == "" || u.Opaque != "" {
-		return strings.TrimRight(cleaned, "/") + "/" + child
-	}
-	if prov, ok := config.DefaultAllowedSCMWebHost(u.Hostname(), true); ok && prov == scm.AzureDevOps {
-		q := u.Query()
-		basePath := strings.Trim(q.Get("path"), "/")
-		if basePath == "" {
-			q.Set("path", "/"+child)
-		} else {
-			q.Set("path", "/"+basePath+"/"+child)
+	if !strings.HasPrefix(cleaned, ":") {
+		if u, err := url.Parse(cleaned); err == nil && u.Scheme != "" && u.Opaque == "" {
+			if prov, ok := config.DefaultAllowedSCMWebHost(u.Hostname(), true); ok && prov == scm.AzureDevOps {
+				q := u.Query()
+				basePath := strings.Trim(q.Get("path"), "/")
+				if basePath == "" {
+					q.Set("path", "/"+child)
+				} else {
+					q.Set("path", "/"+basePath+"/"+child)
+				}
+				u.RawQuery = q.Encode()
+				return u.String()
+			}
 		}
-		u.RawQuery = q.Encode()
-		return u.String()
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/" + child
-	return u.String()
+	return strings.TrimRight(cleaned, "/") + "/" + child
 }
 
 func discoverResourceDirs(root, sourceURL string, kind resourceImportKind) ([]resourceDir, []skippedDir, error) {

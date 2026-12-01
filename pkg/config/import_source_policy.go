@@ -295,20 +295,20 @@ func isGitLabRefTypeQuery(host, rawQuery string) bool {
 }
 
 // StripGitLabRefTypeQuery removes a GitLab ?ref_type=heads or ?ref_type=tags
-// query parameter from an HTTPS GitLab web URL so stored and derived child
-// source URLs do not carry the redundant query string. Non-GitLab URLs and
-// URLs carrying any other query are returned unchanged.
+// query parameter from an HTTPS GitLab web URL without re-encoding the path,
+// so stored and derived child source URLs preserve exact path bytes.
+// Non-GitLab URLs and URLs carrying any other query or a fragment are returned
+// unchanged.
 func StripGitLabRefTypeQuery(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || u.RawQuery == "" {
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || u.RawQuery == "" || u.Fragment != "" {
 		return raw
 	}
 	if !isGitLabRefTypeQuery(strings.ToLower(u.Hostname()), u.RawQuery) {
 		return raw
 	}
-	u.RawQuery = ""
-	u.ForceQuery = false
-	return u.String()
+	base, _, _ := strings.Cut(raw, "?")
+	return base
 }
 
 // cleanImportPath reports whether p (a path with no leading '/') has no "."

@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -190,11 +191,18 @@ func TestGitLabTemplateReimport_NewCommitSameCommitContentHashAndRateLimit(t *te
 	initialHash := tmpl.ContentHash
 	require.NotEmpty(t, initialHash)
 
-	// 1. Same commit: no-op without downloading archive.tar.gz.
+	// 1. Same commit: no-op without downloading archive.tar.gz (both without
+	// override and with an override carrying ?ref_type=heads, proving the
+	// override is canonicalized before the tmpl.SourceURL == sourceURL check).
 	fake.ResetRequests()
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", map[string]any{})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, 0, p2bCountArchiveRequests(fake.Requests()), "same-commit reimport must skip archive download")
+
+	fake.ResetRequests()
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", ReimportTemplateRequest{SourceURL: importURL})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 0, p2bCountArchiveRequests(fake.Requests()), "same-commit reimport with ?ref_type= override must canonicalize and skip archive download")
 
 	tmpl, err = s.GetTemplate(ctx, tmpl.ID)
 	require.NoError(t, err)
@@ -740,6 +748,16 @@ func TestGitLabSkillsDiscoverDirectory_RefusedUntilP5AndExperimentOff(t *testing
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "sourceUrl must be an https://github.com/... URL")
 
+	// 1c. Base parity: a GitHub /tree/ URL that githubfetch.ParseURL rejects
+	// (e.g. invalid repo segment) proceeds to fetch and returns discover_failed,
+	// not the missing-/tree/ invalid_request message.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
+		SourceURL: "https://github.com/org/-bad/tree/main/skills",
+		ProjectID: project.ID,
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), ErrCodeDiscoverFailed)
+
 	// 2. Experiment off: gitlab.com returns exact GitHub-only error, zero wire traffic.
 	p2bSetExperiments(t, srv, map[string]bool{experiments.SCMMultiProvider: false})
 	fake.ResetRequests()
@@ -1048,10 +1066,58 @@ func TestJoinChildSourceURL_ADOAndGitLabQueries(t *testing.T) {
 		require.NoError(t, err, got)
 	})
 
-	t.Run("GitLab strips ref_type and joins path", func(t *testing.T) {
-		got := joinChildSourceURL("https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=heads", "alpha")
-		assert.Equal(t, "https://gitlab.com/grp/repo/-/tree/main/templates/alpha", got)
-		assert.NotContains(t, got, "?")
+	t.Run("GitHub child URLs stay byte-identical to plain concatenation", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			parent string
+			child  string
+		}{
+			{"space", "https://github.com/o/r/tree/main/skills", "my skill"},
+			{"non-ASCII", "https://github.com/o/r/tree/main/skills", "café"},
+			{"percent", "https://github.com/o/r/tree/main/skills", "a%b"},
+			{"encoded slash in child", "https://github.com/o/r/tree/main/skills", "a%2Fb"},
+			{"encoded slash in parent ref", "https://github.com/o/r/tree/feat%2Fx/skills", "a"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				want := strings.TrimRight(tc.parent, "/") + "/" + tc.child
+				assert.Equal(t, want, joinChildSourceURL(tc.parent, tc.child))
+			})
+		}
+	})
+
+	t.Run("GitLab strips ref_type without re-encoding path", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			parent string
+			child  string
+			want   string
+		}{
+			{"plain", "https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=heads", "alpha", "https://gitlab.com/grp/repo/-/tree/main/templates/alpha"},
+			{"space", "https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=heads", "my skill", "https://gitlab.com/grp/repo/-/tree/main/templates/my skill"},
+			{"non-ASCII", "https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=tags", "café", "https://gitlab.com/grp/repo/-/tree/main/templates/café"},
+			{"percent", "https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=heads", "a%b", "https://gitlab.com/grp/repo/-/tree/main/templates/a%b"},
+			{"encoded slash in parent ref", "https://gitlab.com/grp/repo/-/tree/feat%2Fx/templates?ref_type=heads", "a%2Fb", "https://gitlab.com/grp/repo/-/tree/feat%2Fx/templates/a%2Fb"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := joinChildSourceURL(tc.parent, tc.child)
+				assert.Equal(t, tc.want, got)
+				assert.NotContains(t, got, "?")
+			})
+		}
+	})
+
+	t.Run("ADO child names with special characters round-trip through ?path=", func(t *testing.T) {
+		for _, child := range []string{"my skill", "café", "a%b", "a%2Fb"} {
+			t.Run(child, func(t *testing.T) {
+				got := joinChildSourceURL("https://dev.azure.com/org/proj/_git/repo?path=/templates&version=GBmain", child)
+				src, err := adofetch.ParseWebURL(got)
+				require.NoError(t, err, got)
+				assert.Equal(t, "templates/"+child, src.Path)
+				assert.Equal(t, "refs/heads/main", src.Ref)
+			})
+		}
 	})
 
 	t.Run("Bitbucket and rclone join path", func(t *testing.T) {
@@ -1060,6 +1126,66 @@ func TestJoinChildSourceURL_ADOAndGitLabQueries(t *testing.T) {
 		assert.Equal(t, ":gcs:bucket/templates/alpha",
 			joinChildSourceURL(":gcs:bucket/templates", "alpha"))
 	})
+}
+
+// TestGitHubSkillsDiscoverDirectory_SpacedSkillNamePreserved verifies end-to-end
+// that discovering a GitHub skill whose directory name contains a space yields
+// the literal gh:// URI without percent-encoding the space.
+func TestGitHubSkillsDiscoverDirectory_SpacedSkillNamePreserved(t *testing.T) {
+	srv, s := p2bSetupServer(t, true, false)
+	ctx := context.Background()
+
+	createTestUserWithRole(t, s, tid("gh-space-admin"), "gh-space-admin@test.com", "admin", store.SystemRoleSuperAdmin)
+	admin, err := s.GetUser(ctx, tid("gh-space-admin"))
+	require.NoError(t, err)
+
+	project := &store.Project{ID: tid("gh-space-proj"), Name: "GH Space", Slug: "gh-space"}
+	require.NoError(t, s.CreateProject(ctx, project))
+
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+	skillContent := []byte("---\nname: my-skill\ndescription: spaced skill\n---\n# My Skill\n")
+	blobSHA := gitlabfake.GitBlobSHA(skillContent)
+
+	srv.templateGitHubClient = githubfetch.New(githubfetch.Options{
+		Endpoint: githubfetch.DefaultEndpoint(),
+		Doer: p2bDoerFunc(func(_ context.Context, req scmfetch.Request) (*scmfetch.Response, error) {
+			var body string
+			switch {
+			case strings.Contains(req.URL, "/git/matching-refs/heads/"):
+				body = `[{"ref":"refs/heads/main","object":{"sha":"` + sha + `","type":"commit"}}]`
+			case strings.Contains(req.URL, "/git/matching-refs/tags/"):
+				body = `[]`
+			case strings.Contains(req.URL, "/commits/"):
+				body = `{"sha":"` + sha + `"}`
+			case strings.Contains(req.URL, "/git/trees/"):
+				body = `{"sha":"` + sha + `","tree":[` +
+					`{"path":"skills","mode":"040000","type":"tree","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},` +
+					`{"path":"skills/my skill","mode":"040000","type":"tree","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},` +
+					`{"path":"skills/my skill/SKILL.md","mode":"100644","type":"blob","size":` + strconv.Itoa(len(skillContent)) + `,"sha":"` + blobSHA + `"}]}`
+			default:
+				body = string(skillContent)
+			}
+			return &scmfetch.Response{
+				Status: http.StatusOK,
+				Header: make(http.Header),
+				Body:   io.NopCloser(bytes.NewBufferString(body)),
+			}, nil
+		}),
+		Cooldown:   scmfetch.NewCooldown(nil),
+		MaxRetries: 0,
+	})
+
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
+		SourceURL: "https://github.com/acme/repo/tree/main/skills",
+		ProjectID: project.ID,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp DiscoverSkillsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Skills, 1)
+	assert.Equal(t, "gh://acme/repo/my skill@main", resp.Skills[0].URI)
+	assert.NotContains(t, resp.Skills[0].URI, "%20")
 }
 
 // Keep githubfetch import referenced for compile-time verification of the

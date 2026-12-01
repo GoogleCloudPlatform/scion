@@ -384,6 +384,7 @@ func TestStripGitLabRefTypeQuery(t *testing.T) {
 	}{
 		{"https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=heads", "https://gitlab.com/grp/repo/-/tree/main/templates"},
 		{"https://gitlab.com/grp/repo/-/tree/v1.0/templates?ref_type=tags", "https://gitlab.com/grp/repo/-/tree/v1.0/templates"},
+		{"https://gitlab.com/grp/repo/-/tree/feat%2Fx/my templates?ref_type=heads", "https://gitlab.com/grp/repo/-/tree/feat%2Fx/my templates"},
 		{"https://GitLab.com/grp/repo/-/tree/main/templates?ref_type=heads", "https://GitLab.com/grp/repo/-/tree/main/templates"},
 		{"https://gitlab.com/grp/repo/-/tree/main/templates", "https://gitlab.com/grp/repo/-/tree/main/templates"},
 		{"https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=other", "https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=other"},
