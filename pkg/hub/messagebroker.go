@@ -1215,10 +1215,12 @@ func stampUserMessageWatermarks(ctx context.Context, wcs WebChatStore, convStore
 	if chatKey != "" {
 		switch {
 		case strings.HasPrefix(chatKey, "dm:"):
-			registerDMParticipants(ctx, wcs, chatKey)
-			if err := wcs.TouchDMActivity(ctx, chatKey, storeMsg.ID); err != nil {
-				log.Error("Failed to stamp DM watermark",
-					"conversation_key", chatKey, "conversation_id", storeMsg.ConversationID, "error", err)
+			if storeMsg.Type != messages.TypeMention {
+				registerDMParticipants(ctx, wcs, chatKey)
+				if err := wcs.TouchDMActivity(ctx, chatKey, storeMsg.ID); err != nil {
+					log.Error("Failed to stamp DM watermark",
+						"conversation_key", chatKey, "conversation_id", storeMsg.ConversationID, "error", err)
+				}
 			}
 		case !strings.HasPrefix(chatKey, "agent:"):
 			if err := wcs.TouchTopicActivity(ctx, chatKey, storeMsg.ID); err != nil {

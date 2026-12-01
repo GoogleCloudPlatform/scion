@@ -366,7 +366,10 @@ func TestP5c_HeldWebMentionsOriginMarker(t *testing.T) {
 		ConversationID: topicConvID,
 		Msg:            "Ping @alice-smith please",
 		Type:           messages.TypeInstruction,
+		CreatedAt:      time.Now().UTC(),
 	}
+	require.NoError(t, s.CreateMessage(ctx, row3))
+	testSetLegacyMessageThreadID(t, s, legacyID, topicID)
 	sm3 := &messages.StructuredMessage{Msg: row3.Msg}
 	require.True(t, shouldTranslateHeldWebMentions(row3))
 	require.NoError(t, srv.enrichHeldWebMentions(ctx, row3, sm3, newHeldWebMentionCache()))

@@ -302,19 +302,13 @@ func (s *Server) loadAuthorizedDecision(w http.ResponseWriter, ctx context.Conte
 		return nil, "", false
 	}
 	chatKey := d.ChatKey
-	if chatKey == "" {
-		convID := d.ConversationID
-		if convID == "" && prompt != nil {
-			convID = prompt.ConversationID
+	if chatKey == "" && prompt != nil && prompt.ConversationID != "" {
+		derived, cerr := s.chatKeyForConversationID(ctx, prompt.ConversationID)
+		if cerr != nil {
+			writeErrorFromErr(w, cerr, "")
+			return nil, "", false
 		}
-		if convID != "" {
-			derived, cerr := s.chatKeyForConversationID(ctx, convID)
-			if cerr != nil {
-				writeErrorFromErr(w, cerr, "")
-				return nil, "", false
-			}
-			chatKey = derived
-		}
+		chatKey = derived
 	}
 	if chatKey == "" {
 		NotFound(w, "Decision")

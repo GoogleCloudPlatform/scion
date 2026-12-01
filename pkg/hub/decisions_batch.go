@@ -132,19 +132,13 @@ func (s *Server) loadAuthorizedDecisionPrompt(w http.ResponseWriter, ctx context
 		return nil, "", false
 	}
 	chatKey := ds[0].ChatKey
-	if chatKey == "" {
-		convID := ds[0].ConversationID
-		if convID == "" && m != nil {
-			convID = m.ConversationID
+	if chatKey == "" && m != nil && m.ConversationID != "" {
+		derived, cerr := s.chatKeyForConversationID(ctx, m.ConversationID)
+		if cerr != nil {
+			writeErrorFromErr(w, cerr, "")
+			return nil, "", false
 		}
-		if convID != "" {
-			derived, cerr := s.chatKeyForConversationID(ctx, convID)
-			if cerr != nil {
-				writeErrorFromErr(w, cerr, "")
-				return nil, "", false
-			}
-			chatKey = derived
-		}
+		chatKey = derived
 	}
 	if chatKey == "" {
 		NotFound(w, "Decision prompt")
