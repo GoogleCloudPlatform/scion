@@ -181,7 +181,7 @@ func (m *mockScheduledEventStore) MarkMessageFailed(_ context.Context, id, reaso
 	return nil
 }
 
-func (m *mockScheduledEventStore) PrepareOrHoldMessage(_ context.Context, agentID, _ string, _ int) (store.PrepareOrHoldResult, error) {
+func (m *mockScheduledEventStore) PrepareOrHoldMessage(_ context.Context, agentID, _ string, _ int, _ store.HoldQueueMode) (store.PrepareOrHoldResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var runID string

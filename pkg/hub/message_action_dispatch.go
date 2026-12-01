@@ -58,16 +58,24 @@ func (s *Server) actionResponseAutoWakeItem(messageID, agentSlug, text string, s
 		prefix = "message_action"
 	}
 	return autoWakeItem{
-		deliver: func(ctx context.Context, woken *store.Agent) {
+		deliver: func(ctx context.Context, woken *store.Agent, stillInitializing bool) {
 			var err error
-			if dispatcher := s.GetDispatcher(); dispatcher == nil {
-				err = errors.New("dispatch not available")
-			} else {
+			var held bool
+			if stillInitializing && messageID != "" {
 				dctx, cancel := context.WithTimeout(withDispatchMessageID(ctx, messageID), chatWakeDeliveryBudget)
-				_, err = s.holdOrDispatch(dctx, woken, messageID, nil, func() error {
-					return dispatchWithBrokerRetry(dctx, s.deliveryMarker(), s.recordLog(), dispatcher, woken, text, false, sm)
-				})
+				held, err = s.holdMessageAwaitingReady(dctx, woken, messageID, nil)
 				cancel()
+			}
+			if !held && err == nil {
+				if dispatcher := s.GetDispatcher(); dispatcher == nil {
+					err = errors.New("dispatch not available")
+				} else {
+					dctx, cancel := context.WithTimeout(withDispatchMessageID(ctx, messageID), chatWakeDeliveryBudget)
+					_, err = s.holdOrDispatch(dctx, woken, messageID, nil, func() error {
+						return dispatchWithBrokerRetry(dctx, s.deliveryMarker(), s.recordLog(), dispatcher, woken, text, false, sm)
+					})
+					cancel()
+				}
 			}
 			if err != nil {
 				fctx, fcancel := finalizationContext(ctx)

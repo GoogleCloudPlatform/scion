@@ -2831,13 +2831,39 @@ const (
 	MessageNotReachedNoSession = "no_session"
 )
 
+// HoldQueueMode selects how PrepareOrHoldMessage queues behind an existing
+// agent_delivery_holds marker.
+type HoldQueueMode int
+
+const (
+	// HoldQueueModeAny (Conduit delivery path) queues behind any active hold
+	// marker (session or ready), preserving the ready kind when ready rows are
+	// held and otherwise recording a session hold (hold_kind IS NULL).
+	HoldQueueModeAny HoldQueueMode = iota
+	// HoldQueueModeReadyOnly (non-Conduit / exec delivery path) only queues
+	// behind a ready hold or an active zero-count redrive drain (never behind
+	// a session-only marker that exec redrive cannot claim), and always
+	// records hold_kind="ready".
+	HoldQueueModeReadyOnly
+)
+
 // PrepareOrHoldResult reports what PrepareOrHoldMessage recorded on a row
 // before broker dispatch.
 type PrepareOrHoldResult struct {
 	Held         bool
 	HoldUntil    *time.Time
 	HoldLaunchID string
+	HoldKind     string
 }
+
+// MessageHoldKind values stored in messages.hold_kind (ptone/scion#10319).
+// Empty (SQL NULL) represents the original Conduit session hold; "ready" holds
+// a message until the agent's harness becomes ready (AcceptsInput).
+const (
+	MessageHoldKindSession            = ""
+	MessageHoldKindReady              = "ready"
+	MessageHoldFailReasonReadyTimeout = "agent did not become ready"
+)
 
 // HoldMessageParams carries the inputs for HoldMessageAwaitingSession's
 // atomic compare-and-set transition into awaiting_session.
@@ -2847,6 +2873,11 @@ type HoldMessageParams struct {
 	MaxProofAge time.Duration
 	HoldTTL     time.Duration
 	MaxHeld     int
+	// HoldKind selects the hold reason: "" (MessageHoldKindSession, default)
+	// requires a fresh no_session proof on a dispatched row; "ready"
+	// (MessageHoldKindReady) holds a pending or dispatched row awaiting
+	// harness readiness without requiring a Conduit no_session proof.
+	HoldKind string
 }
 
 // DeliveryOutcomeUnknownPartial is the delivery_outcome stored when a row
@@ -3962,10 +3993,11 @@ type Message struct {
 	DispatchedAt          *time.Time `json:"dispatchedAt,omitempty"`
 	DispatchFailureReason *string    `json:"dispatchFailureReason,omitempty"`
 
-	// Hold-until-session re-drive fields (ptone/scion#7881). Internal store
-	// fields only — never serialized to API, history, or SSE responses.
+	// Hold-until-session re-drive fields (ptone/scion#7881, #10319). Internal
+	// store fields only — never serialized to API, history, or SSE responses.
 	HoldUntil        *time.Time `json:"-"`
 	HoldLaunchID     string     `json:"-"`
+	HoldKind         string     `json:"-"`
 	NotReached       string     `json:"-"`
 	NotReachedAt     *time.Time `json:"-"`
 	ScheduledEventID string     `json:"-"`

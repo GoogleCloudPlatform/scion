@@ -272,6 +272,20 @@ func (_c *MessageCreate) SetNillableHoldLaunchID(v *string) *MessageCreate {
 	return _c
 }
 
+// SetHoldKind sets the "hold_kind" field.
+func (_c *MessageCreate) SetHoldKind(v string) *MessageCreate {
+	_c.mutation.SetHoldKind(v)
+	return _c
+}
+
+// SetNillableHoldKind sets the "hold_kind" field if the given value is not nil.
+func (_c *MessageCreate) SetNillableHoldKind(v *string) *MessageCreate {
+	if v != nil {
+		_c.SetHoldKind(*v)
+	}
+	return _c
+}
+
 // SetNotReached sets the "not_reached" field.
 func (_c *MessageCreate) SetNotReached(v string) *MessageCreate {
 	_c.mutation.SetNotReached(v)
@@ -591,6 +605,11 @@ func (_c *MessageCreate) check() error {
 			return &ValidationError{Name: "hold_launch_id", err: fmt.Errorf(`ent: validator failed for field "Message.hold_launch_id": %w`, err)}
 		}
 	}
+	if v, ok := _c.mutation.HoldKind(); ok {
+		if err := message.HoldKindValidator(v); err != nil {
+			return &ValidationError{Name: "hold_kind", err: fmt.Errorf(`ent: validator failed for field "Message.hold_kind": %w`, err)}
+		}
+	}
 	if v, ok := _c.mutation.NotReached(); ok {
 		if err := message.NotReachedValidator(v); err != nil {
 			return &ValidationError{Name: "not_reached", err: fmt.Errorf(`ent: validator failed for field "Message.not_reached": %w`, err)}
@@ -732,6 +751,10 @@ func (_c *MessageCreate) createSpec() (*Message, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.HoldLaunchID(); ok {
 		_spec.SetField(message.FieldHoldLaunchID, field.TypeString, value)
 		_node.HoldLaunchID = &value
+	}
+	if value, ok := _c.mutation.HoldKind(); ok {
+		_spec.SetField(message.FieldHoldKind, field.TypeString, value)
+		_node.HoldKind = &value
 	}
 	if value, ok := _c.mutation.NotReached(); ok {
 		_spec.SetField(message.FieldNotReached, field.TypeString, value)
@@ -1140,6 +1163,24 @@ func (u *MessageUpsert) UpdateHoldLaunchID() *MessageUpsert {
 // ClearHoldLaunchID clears the value of the "hold_launch_id" field.
 func (u *MessageUpsert) ClearHoldLaunchID() *MessageUpsert {
 	u.SetNull(message.FieldHoldLaunchID)
+	return u
+}
+
+// SetHoldKind sets the "hold_kind" field.
+func (u *MessageUpsert) SetHoldKind(v string) *MessageUpsert {
+	u.Set(message.FieldHoldKind, v)
+	return u
+}
+
+// UpdateHoldKind sets the "hold_kind" field to the value that was provided on create.
+func (u *MessageUpsert) UpdateHoldKind() *MessageUpsert {
+	u.SetExcluded(message.FieldHoldKind)
+	return u
+}
+
+// ClearHoldKind clears the value of the "hold_kind" field.
+func (u *MessageUpsert) ClearHoldKind() *MessageUpsert {
+	u.SetNull(message.FieldHoldKind)
 	return u
 }
 
@@ -1689,6 +1730,27 @@ func (u *MessageUpsertOne) UpdateHoldLaunchID() *MessageUpsertOne {
 func (u *MessageUpsertOne) ClearHoldLaunchID() *MessageUpsertOne {
 	return u.Update(func(s *MessageUpsert) {
 		s.ClearHoldLaunchID()
+	})
+}
+
+// SetHoldKind sets the "hold_kind" field.
+func (u *MessageUpsertOne) SetHoldKind(v string) *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.SetHoldKind(v)
+	})
+}
+
+// UpdateHoldKind sets the "hold_kind" field to the value that was provided on create.
+func (u *MessageUpsertOne) UpdateHoldKind() *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.UpdateHoldKind()
+	})
+}
+
+// ClearHoldKind clears the value of the "hold_kind" field.
+func (u *MessageUpsertOne) ClearHoldKind() *MessageUpsertOne {
+	return u.Update(func(s *MessageUpsert) {
+		s.ClearHoldKind()
 	})
 }
 
@@ -2426,6 +2488,27 @@ func (u *MessageUpsertBulk) UpdateHoldLaunchID() *MessageUpsertBulk {
 func (u *MessageUpsertBulk) ClearHoldLaunchID() *MessageUpsertBulk {
 	return u.Update(func(s *MessageUpsert) {
 		s.ClearHoldLaunchID()
+	})
+}
+
+// SetHoldKind sets the "hold_kind" field.
+func (u *MessageUpsertBulk) SetHoldKind(v string) *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.SetHoldKind(v)
+	})
+}
+
+// UpdateHoldKind sets the "hold_kind" field to the value that was provided on create.
+func (u *MessageUpsertBulk) UpdateHoldKind() *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.UpdateHoldKind()
+	})
+}
+
+// ClearHoldKind clears the value of the "hold_kind" field.
+func (u *MessageUpsertBulk) ClearHoldKind() *MessageUpsertBulk {
+	return u.Update(func(s *MessageUpsert) {
+		s.ClearHoldKind()
 	})
 }
 

@@ -1822,7 +1822,7 @@ func TestAsyncStartHeartbeatGuard_OldContainerIgnored(t *testing.T) {
 	f.send(brokerHeartbeatRequest{
 		Status: store.BrokerStatusOnline,
 		Projects: []brokerProjectHeartbeat{{ProjectID: f.projectID, Agents: []brokerAgentHeartbeat{{
-			Slug: a.Slug, Phase: string(state.PhaseRunning), Activity: "working", RuntimeTarget: "docker", RunID: newRun,
+			Slug: a.Slug, Phase: string(state.PhaseRunning), Activity: "working", InitRunID: "nonce-new-run", RuntimeTarget: "docker", RunID: newRun,
 		}}}},
 	})
 	ctrl := getAgent(t, f.s, a.ID)

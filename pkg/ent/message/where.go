@@ -155,6 +155,11 @@ func HoldLaunchID(v string) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldHoldLaunchID, v))
 }
 
+// HoldKind applies equality check predicate on the "hold_kind" field. It's identical to HoldKindEQ.
+func HoldKind(v string) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldHoldKind, v))
+}
+
 // NotReached applies equality check predicate on the "not_reached" field. It's identical to NotReachedEQ.
 func NotReached(v string) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldNotReached, v))
@@ -1363,6 +1368,81 @@ func HoldLaunchIDEqualFold(v string) predicate.Message {
 // HoldLaunchIDContainsFold applies the ContainsFold predicate on the "hold_launch_id" field.
 func HoldLaunchIDContainsFold(v string) predicate.Message {
 	return predicate.Message(sql.FieldContainsFold(FieldHoldLaunchID, v))
+}
+
+// HoldKindEQ applies the EQ predicate on the "hold_kind" field.
+func HoldKindEQ(v string) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldHoldKind, v))
+}
+
+// HoldKindNEQ applies the NEQ predicate on the "hold_kind" field.
+func HoldKindNEQ(v string) predicate.Message {
+	return predicate.Message(sql.FieldNEQ(FieldHoldKind, v))
+}
+
+// HoldKindIn applies the In predicate on the "hold_kind" field.
+func HoldKindIn(vs ...string) predicate.Message {
+	return predicate.Message(sql.FieldIn(FieldHoldKind, vs...))
+}
+
+// HoldKindNotIn applies the NotIn predicate on the "hold_kind" field.
+func HoldKindNotIn(vs ...string) predicate.Message {
+	return predicate.Message(sql.FieldNotIn(FieldHoldKind, vs...))
+}
+
+// HoldKindGT applies the GT predicate on the "hold_kind" field.
+func HoldKindGT(v string) predicate.Message {
+	return predicate.Message(sql.FieldGT(FieldHoldKind, v))
+}
+
+// HoldKindGTE applies the GTE predicate on the "hold_kind" field.
+func HoldKindGTE(v string) predicate.Message {
+	return predicate.Message(sql.FieldGTE(FieldHoldKind, v))
+}
+
+// HoldKindLT applies the LT predicate on the "hold_kind" field.
+func HoldKindLT(v string) predicate.Message {
+	return predicate.Message(sql.FieldLT(FieldHoldKind, v))
+}
+
+// HoldKindLTE applies the LTE predicate on the "hold_kind" field.
+func HoldKindLTE(v string) predicate.Message {
+	return predicate.Message(sql.FieldLTE(FieldHoldKind, v))
+}
+
+// HoldKindContains applies the Contains predicate on the "hold_kind" field.
+func HoldKindContains(v string) predicate.Message {
+	return predicate.Message(sql.FieldContains(FieldHoldKind, v))
+}
+
+// HoldKindHasPrefix applies the HasPrefix predicate on the "hold_kind" field.
+func HoldKindHasPrefix(v string) predicate.Message {
+	return predicate.Message(sql.FieldHasPrefix(FieldHoldKind, v))
+}
+
+// HoldKindHasSuffix applies the HasSuffix predicate on the "hold_kind" field.
+func HoldKindHasSuffix(v string) predicate.Message {
+	return predicate.Message(sql.FieldHasSuffix(FieldHoldKind, v))
+}
+
+// HoldKindIsNil applies the IsNil predicate on the "hold_kind" field.
+func HoldKindIsNil() predicate.Message {
+	return predicate.Message(sql.FieldIsNull(FieldHoldKind))
+}
+
+// HoldKindNotNil applies the NotNil predicate on the "hold_kind" field.
+func HoldKindNotNil() predicate.Message {
+	return predicate.Message(sql.FieldNotNull(FieldHoldKind))
+}
+
+// HoldKindEqualFold applies the EqualFold predicate on the "hold_kind" field.
+func HoldKindEqualFold(v string) predicate.Message {
+	return predicate.Message(sql.FieldEqualFold(FieldHoldKind, v))
+}
+
+// HoldKindContainsFold applies the ContainsFold predicate on the "hold_kind" field.
+func HoldKindContainsFold(v string) predicate.Message {
+	return predicate.Message(sql.FieldContainsFold(FieldHoldKind, v))
 }
 
 // NotReachedEQ applies the EQ predicate on the "not_reached" field.

@@ -215,6 +215,11 @@ type HubServerConfig struct {
 	// Default: 3 minutes (minimum 1 minute).
 	MissingAgentGrace time.Duration `json:"missingAgentGrace" yaml:"missingAgentGrace" koanf:"missingAgentGrace"`
 
+	// MessageReadyHold bounds how long a message held awaiting agent harness
+	// readiness (hold_kind=ready) waits before expiring to failed.
+	// Default: 5 minutes (ptone/scion#10319).
+	MessageReadyHold time.Duration `json:"messageReadyHold" yaml:"messageReadyHold" koanf:"messageReadyHold"`
+
 	// --- Start claim (every agent start runs under an owned, leased claim) ---
 
 	// StartClaimLeaseTTL is the claim lease; renewed every third of it.

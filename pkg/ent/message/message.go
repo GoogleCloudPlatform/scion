@@ -54,6 +54,8 @@ const (
 	FieldHoldUntil = "hold_until"
 	// FieldHoldLaunchID holds the string denoting the hold_launch_id field in the database.
 	FieldHoldLaunchID = "hold_launch_id"
+	// FieldHoldKind holds the string denoting the hold_kind field in the database.
+	FieldHoldKind = "hold_kind"
 	// FieldNotReached holds the string denoting the not_reached field in the database.
 	FieldNotReached = "not_reached"
 	// FieldNotReachedAt holds the string denoting the not_reached_at field in the database.
@@ -107,6 +109,7 @@ var Columns = []string{
 	FieldDeliveryOutcome,
 	FieldHoldUntil,
 	FieldHoldLaunchID,
+	FieldHoldKind,
 	FieldNotReached,
 	FieldNotReachedAt,
 	FieldChatV2Origin,
@@ -153,6 +156,8 @@ var (
 	DeliveryOutcomeValidator func(string) error
 	// HoldLaunchIDValidator is a validator for the "hold_launch_id" field. It is called by the builders before save.
 	HoldLaunchIDValidator func(string) error
+	// HoldKindValidator is a validator for the "hold_kind" field. It is called by the builders before save.
+	HoldKindValidator func(string) error
 	// NotReachedValidator is a validator for the "not_reached" field. It is called by the builders before save.
 	NotReachedValidator func(string) error
 	// DefaultChatV2Origin holds the default value on creation for the "chat_v2_origin" field.
@@ -275,6 +280,11 @@ func ByHoldUntil(opts ...sql.OrderTermOption) OrderOption {
 // ByHoldLaunchID orders the results by the hold_launch_id field.
 func ByHoldLaunchID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldHoldLaunchID, opts...).ToFunc()
+}
+
+// ByHoldKind orders the results by the hold_kind field.
+func ByHoldKind(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldHoldKind, opts...).ToFunc()
 }
 
 // ByNotReached orders the results by the not_reached field.

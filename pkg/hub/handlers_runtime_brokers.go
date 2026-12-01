@@ -1291,6 +1291,7 @@ type brokerAgentHeartbeat struct {
 	Status          string `json:"status"` // Session status (WORKING, THINKING, etc.)
 	Phase           string `json:"phase,omitempty"`
 	Activity        string `json:"activity,omitempty"`
+	InitRunID       string `json:"initRunId,omitempty"` // Per-run nonce written by sciontool init alongside Activity (ptone/scion#10319)
 	ContainerStatus string `json:"containerStatus,omitempty"`
 	Message         string `json:"message,omitempty"`     // Error or status message from agent
 	HarnessAuth     string `json:"harnessAuth,omitempty"` // Resolved auth method from container labels
@@ -2000,7 +2001,11 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 					// on every heartbeat and prevent stalled detection from
 					// ever triggering.
 					if agentHB.Activity != agent.Activity {
-						if agent.Activity == string(state.ActivityStalled) {
+						if !heartbeatMayApplyActivity(agent.Activity, agentHB.Activity, agentHB.InitRunID) {
+							// Heartbeat may promote out of ""/initializing to a
+							// ready activity only with a non-empty InitRunID
+							// (ptone/scion#10319).
+						} else if agent.Activity == string(state.ActivityStalled) {
 							// The agent is currently marked stalled. Only clear the
 							// stall if the broker reports a genuinely different
 							// activity than what caused the stall. If the broker is
@@ -2245,6 +2250,9 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 					}
 					if !heldMessageTargetPhaseEligible(updated.Phase) && !updated.IdleSuspendClaimActive {
 						s.expireHeldMessagesForAgent(ctx, updated.ID, holdFailReasonAgentStopped)
+					}
+					if !agentAcceptsInput(agent) && agentAcceptsInput(updated) {
+						s.scheduleHeldMessageRedrive(updated.ID)
 					}
 					if agentStatusVisiblyChanged(agent, updated) {
 						s.events.PublishAgentStatus(ctx, updated)
@@ -2543,4 +2551,20 @@ func exitStatusMessage(reason state.ExitReason, exitCode *int) string {
 		}
 		return ""
 	}
+}
+
+// heartbeatMayApplyActivity enforces the RC1 heartbeat precedence rule
+// (ptone/scion#10319): a broker heartbeat may promote Activity out of "" or
+// initializing into a ready activity (AcceptsInput() == true) only when the
+// heartbeat carries a non-empty InitRunID written by the current sciontool
+// init run. Moving to "" or initializing, or transitioning between activities
+// once the agent is already out of ""/initializing, is unchanged.
+func heartbeatMayApplyActivity(curActivity, hbActivity, initRunID string) bool {
+	if curActivity != "" && curActivity != string(state.ActivityInitializing) {
+		return true
+	}
+	if !(state.AgentState{Phase: state.PhaseRunning, Activity: state.Activity(hbActivity)}).AcceptsInput() {
+		return true
+	}
+	return initRunID != ""
 }

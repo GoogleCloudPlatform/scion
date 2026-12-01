@@ -313,7 +313,7 @@ func (s *Server) deliverTransferNoticeToAgent(ctx context.Context, artifactID, a
 
 func (s *Server) artifactTransferAutoWakeItem(artifactID, agentID, text string) autoWakeItem {
 	return autoWakeItem{
-		deliver: func(ctx context.Context, woken *store.Agent) {
+		deliver: func(ctx context.Context, woken *store.Agent, _ bool) {
 			dctx, cancel := context.WithTimeout(ctx, chatWakeDeliveryBudget)
 			defer cancel()
 			if err := s.dispatchTransferNotice(dctx, woken, text); err != nil {

@@ -58,6 +58,8 @@ type Message struct {
 	HoldUntil *time.Time `json:"hold_until,omitempty"`
 	// HoldLaunchID holds the value of the "hold_launch_id" field.
 	HoldLaunchID *string `json:"hold_launch_id,omitempty"`
+	// HoldKind holds the value of the "hold_kind" field.
+	HoldKind *string `json:"hold_kind,omitempty"`
 	// NotReached holds the value of the "not_reached" field.
 	NotReached *string `json:"not_reached,omitempty"`
 	// NotReachedAt holds the value of the "not_reached_at" field.
@@ -98,7 +100,7 @@ func (*Message) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case message.FieldConversationSeq:
 			values[i] = new(sql.NullInt64)
-		case message.FieldSender, message.FieldSenderID, message.FieldRecipient, message.FieldRecipientID, message.FieldMsg, message.FieldType, message.FieldAgentID, message.FieldGroupID, message.FieldDispatchState, message.FieldDispatchFailureReason, message.FieldDeliveryID, message.FieldDeliveryOutcome, message.FieldHoldLaunchID, message.FieldNotReached, message.FieldChannel, message.FieldThreadID, message.FieldAuthorizingUserID, message.FieldDelegationGrantID, message.FieldScheduledEventID:
+		case message.FieldSender, message.FieldSenderID, message.FieldRecipient, message.FieldRecipientID, message.FieldMsg, message.FieldType, message.FieldAgentID, message.FieldGroupID, message.FieldDispatchState, message.FieldDispatchFailureReason, message.FieldDeliveryID, message.FieldDeliveryOutcome, message.FieldHoldLaunchID, message.FieldHoldKind, message.FieldNotReached, message.FieldChannel, message.FieldThreadID, message.FieldAuthorizingUserID, message.FieldDelegationGrantID, message.FieldScheduledEventID:
 			values[i] = new(sql.NullString)
 		case message.FieldDispatchedAt, message.FieldDeliveringAt, message.FieldHoldUntil, message.FieldNotReachedAt, message.FieldCreated:
 			values[i] = new(sql.NullTime)
@@ -251,6 +253,13 @@ func (_m *Message) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.HoldLaunchID = new(string)
 				*_m.HoldLaunchID = value.String
+			}
+		case message.FieldHoldKind:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field hold_kind", values[i])
+			} else if value.Valid {
+				_m.HoldKind = new(string)
+				*_m.HoldKind = value.String
 			}
 		case message.FieldNotReached:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -446,6 +455,11 @@ func (_m *Message) String() string {
 	builder.WriteString(", ")
 	if v := _m.HoldLaunchID; v != nil {
 		builder.WriteString("hold_launch_id=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.HoldKind; v != nil {
+		builder.WriteString("hold_kind=")
 		builder.WriteString(*v)
 	}
 	builder.WriteString(", ")

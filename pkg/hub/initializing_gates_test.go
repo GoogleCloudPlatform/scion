@@ -140,21 +140,22 @@ func TestAutoSuspend_SkipsStalledWhileInitializing(t *testing.T) {
 	assert.Equal(t, string(state.PhaseRunning), gotInit.Phase, "stalled-while-initializing agent stays running")
 }
 
-// A wake whose agent is still initializing when the wake wait ends must not
-// paste an interrupt into the starting harness: the caller's agent records
-// the woken run's activity, so the interrupt is delivered as an ordinary
-// buffered message. An agent that reports working keeps the interrupt.
-func TestExecuteAgentDM_WakeInterrupt_InitializingIsBuffered(t *testing.T) {
+// A wake DM with interrupt to a suspended agent that is still initializing
+// when the wake wait ends is held in Hub DB (hold_kind=ready) rather than
+// dispatched into broker memory. An agent that reports working delivers
+// immediately and keeps the interrupt.
+func TestExecuteAgentDM_WakeInterrupt_InitializingIsHeld(t *testing.T) {
 	orig := wakeReadyTimeout
 	wakeReadyTimeout = 1500 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = orig })
 
 	for _, tc := range []struct {
 		activity      string
+		wantHeld      bool
 		wantInterrupt bool
 	}{
-		{"initializing", false},
-		{"working", true},
+		{"initializing", true, false},
+		{"working", false, true},
 	} {
 		t.Run(tc.activity, func(t *testing.T) {
 			srv, s, sender, target := createWakeDMFixtures(t, string(state.PhaseSuspended))
@@ -185,6 +186,11 @@ func TestExecuteAgentDM_WakeInterrupt_InitializingIsBuffered(t *testing.T) {
 			assert.Equal(t, AgentDMAccepted, result.Outcome)
 
 			msgs := disp.getMessageCalls()
+			if tc.wantHeld {
+				assert.True(t, result.Held, "still-initializing wake must hold instead of dispatching")
+				assert.Empty(t, msgs, "still-initializing wake must not dispatch into broker memory")
+				return
+			}
 			require.Len(t, msgs, 1, "the message is delivered")
 			assert.Equal(t, tc.wantInterrupt, msgs[0].Interrupt)
 		})

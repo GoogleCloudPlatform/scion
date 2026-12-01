@@ -477,6 +477,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		return hubfire.FireOutcome{}, fmt.Errorf("target agent is reincarnating")
 	}
 
+	var wakeStillInitializing bool
 	if ma.wake {
 		if ma.autoWake {
 			slog.Info("Scheduler: waking a hub-suspended target for a scheduled message",
@@ -492,7 +493,9 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		}
 		defer endTracking()
 		ctx = trackedCtx
-		if err := s.wakeFireTarget(ctx, fireID, scheduleID, agent); err != nil {
+		var wakeErr error
+		wakeStillInitializing, wakeErr = s.wakeFireTarget(ctx, fireID, scheduleID, agent)
+		if wakeErr != nil {
 			if scheduledFireAborted(ctx) {
 				return hubfire.FireOutcome{}, errScheduledWakeShutdown
 			}
@@ -501,7 +504,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 					return out, nil
 				}
 			}
-			return hubfire.FireOutcome{}, err
+			return hubfire.FireOutcome{}, wakeErr
 		}
 	} else if phaseErr := s.validateAgentDeliverable(agent); phaseErr != nil {
 		if isOfflineQueue {
@@ -560,17 +563,17 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 	retryCtx, retryCancel := context.WithTimeout(dispatchBase, scheduledMessageDispatchTimeout)
 	defer retryCancel()
 
-	// When hub.conduit_deliver is enabled, persist a store.Message row
-	// before dispatch so Conduit row binding and awaiting_session
-	// hold/re-drive cover scheduled messages including wake fires
-	// (ptone/scion#7881, Q5=a, REQ-4). When hub.conduit_deliver is off,
-	// preserve exact Phase A no-row / omitted-message_id behavior.
+	// Persist a store.Message row before dispatch when hub.conduit_deliver is
+	// enabled or when a wake timed out while the agent was still initializing
+	// (so the message can be held with hold_kind=ready and redriven once the
+	// agent reports ready, ptone/scion#10319). When neither applies, preserve
+	// exact Phase A no-row / omitted-message_id behavior.
 	var storeMsg *store.Message
 	holdMsgID := ""
 	renderMessageID := ""
 	renderCreatedAt := time.Now().UTC()
 	dispatchCtx := retryCtx
-	if s.conduitDeliverEnabled() && !DispatchedEventUsesPhaseANoRow(req) {
+	if (s.conduitDeliverEnabled() || wakeStillInitializing) && !DispatchedEventUsesPhaseANoRow(req) {
 		var persistErr error
 		storeMsg, persistErr = s.persistScheduledMessageEvent(retryCtx, req.ProjectID, fireID, agent, payload, structuredMsg)
 		if persistErr != nil {
@@ -589,67 +592,98 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		FirstDelivery: isFirstDeliveryForAgent(retryCtx, s.store, agent, renderMessageID),
 	})
 
-	if _, err := s.holdOrDispatch(dispatchCtx, agent, holdMsgID, storeMsg, func() error {
-		return dispatchWithBrokerRetry(
-			dispatchCtx,
-			s.deliveryMarker(),
-			s.recordLog(),
-			dispatcher,
-			agent,
-			payload.Message,
-			payload.Interrupt,
-			structuredMsg,
-			withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
-				if s != nil && s.store != nil && target != nil {
-					if fresh, err := s.store.GetAgent(ctx, target.ID); err == nil && fresh != nil {
-						*target = *fresh
+	var fireHeld bool
+	var fireDispatchErr error
+	if wakeStillInitializing && holdMsgID != "" {
+		fireHeld, fireDispatchErr = s.holdMessageAwaitingReady(dispatchCtx, agent, holdMsgID, storeMsg)
+	}
+	if !fireHeld && fireDispatchErr == nil {
+		_, fireDispatchErr = s.holdOrDispatch(dispatchCtx, agent, holdMsgID, storeMsg, func() error {
+			return dispatchWithBrokerRetry(
+				dispatchCtx,
+				s.deliveryMarker(),
+				s.recordLog(),
+				dispatcher,
+				agent,
+				payload.Message,
+				payload.Interrupt,
+				structuredMsg,
+				withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
+					if s != nil && s.store != nil && target != nil {
+						if fresh, err := s.store.GetAgent(ctx, target.ID); err == nil && fresh != nil {
+							*target = *fresh
+						}
 					}
-				}
-				if s.autoWakeModeOf(target) == autoWakeNone {
-					if dmErr := s.validateAgentDeliverable(target); dmErr != nil {
+					if s.autoWakeModeOf(target) == autoWakeNone {
+						if dmErr := s.validateAgentDeliverable(target); dmErr != nil {
+							return nil, nil, &errAutoWakeRefused{dmErr: dmErr}
+						}
+						return nil, nil, errNoWakeRecovery
+					}
+					if dmErr := s.heldTargetRefusal(ctx, target); dmErr != nil {
 						return nil, nil, &errAutoWakeRefused{dmErr: dmErr}
 					}
-					return nil, nil, errNoWakeRecovery
-				}
-				if dmErr := s.heldTargetRefusal(ctx, target); dmErr != nil {
-					return nil, nil, &errAutoWakeRefused{dmErr: dmErr}
-				}
-				tracker := req.Tracked
-				if tracker == nil {
-					tracker = newScheduledFireTracker(s, fireID)
-				}
-				if !woke {
-					trackedCtx, endTracking, admitted := tracker.Admit(ctx)
-					if !admitted {
-						return nil, nil, errScheduledWakeShuttingDown
+					tracker := req.Tracked
+					if tracker == nil {
+						tracker = newScheduledFireTracker(s, fireID)
 					}
-					deferredEndTracking = endTracking
-					ctx = trackedCtx
-					woke = true
-				}
-				if werr := s.wakeFireTarget(ctx, fireID, scheduleID, target); werr != nil {
-					if scheduledFireAborted(ctx) {
-						return nil, nil, errScheduledWakeShutdown
+					if !woke {
+						trackedCtx, endTracking, admitted := tracker.Admit(ctx)
+						if !admitted {
+							return nil, nil, errScheduledWakeShuttingDown
+						}
+						deferredEndTracking = endTracking
+						ctx = trackedCtx
+						woke = true
 					}
-					return nil, nil, werr
-				}
-				detached, cancelDetached := tracker.Detach(ctx)
-				if holdMsgID != "" {
-					detached = withDispatchMessageID(detached, holdMsgID)
-				}
-				newCtx, cancelRetry := context.WithTimeout(detached, scheduledMessageDispatchTimeout)
-				cleanup := func() {
-					cancelRetry()
-					cancelDetached()
-				}
-				if err := s.refreshHoldLaunchAfterWake(newCtx, target, holdMsgID, storeMsg); err != nil {
-					cleanup()
-					return nil, nil, err
-				}
-				return newCtx, cleanup, nil
-			}),
-		)
-	}); err != nil {
+					stillInit, werr := s.wakeFireTarget(ctx, fireID, scheduleID, target)
+					if werr != nil {
+						if scheduledFireAborted(ctx) {
+							return nil, nil, errScheduledWakeShutdown
+						}
+						return nil, nil, werr
+					}
+					detached, cancelDetached := tracker.Detach(ctx)
+					if holdMsgID != "" {
+						detached = withDispatchMessageID(detached, holdMsgID)
+					}
+					newCtx, cancelRetry := context.WithTimeout(detached, scheduledMessageDispatchTimeout)
+					cleanup := func() {
+						cancelRetry()
+						cancelDetached()
+					}
+					if stillInit {
+						if holdMsgID == "" && !DispatchedEventUsesPhaseANoRow(req) {
+							var persistErr error
+							storeMsg, persistErr = s.persistScheduledMessageEvent(newCtx, req.ProjectID, fireID, target, payload, structuredMsg)
+							if persistErr != nil {
+								cleanup()
+								return nil, nil, persistErr
+							}
+							holdMsgID = storeMsg.ID
+						}
+						if holdMsgID != "" {
+							heldAfterWake, holdErr := s.holdMessageAwaitingReady(newCtx, target, holdMsgID, storeMsg)
+							if holdErr != nil {
+								cleanup()
+								return nil, nil, holdErr
+							}
+							if heldAfterWake {
+								cleanup()
+								return nil, nil, errHeldAfterAutoWake
+							}
+						}
+					}
+					if err := s.refreshHoldLaunchAfterWake(newCtx, target, holdMsgID, storeMsg); err != nil {
+						cleanup()
+						return nil, nil, err
+					}
+					return newCtx, cleanup, nil
+				}),
+			)
+		})
+	}
+	if err := fireDispatchErr; err != nil {
 		var wakeRefused *errAutoWakeRefused
 		if errors.As(err, &wakeRefused) && wakeRefused.dmErr != nil {
 			if storeMsg != nil {

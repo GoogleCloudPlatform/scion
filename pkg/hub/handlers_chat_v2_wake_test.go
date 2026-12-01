@@ -779,19 +779,21 @@ func TestChatV2Wake_StalledStoreAfterWake_EndsAtDeadline(t *testing.T) {
 }
 
 // A chat send with wake and interrupt to a suspended agent that is still
-// initializing when the wake wait ends is delivered as an ordinary
-// (buffered) message; an agent that reports working keeps the interrupt.
-func TestChatV2Interrupt_WakeInitializingIsBuffered(t *testing.T) {
+// initializing when the wake wait ends is held in Hub DB (hold_kind=ready)
+// rather than dispatched into broker memory; an agent that reports working
+// delivers immediately and keeps the interrupt.
+func TestChatV2Interrupt_WakeInitializingIsHeld(t *testing.T) {
 	orig := wakeReadyTimeout
 	wakeReadyTimeout = 1500 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = orig })
 
 	for _, tc := range []struct {
 		activity      string
+		wantHeld      bool
 		wantInterrupt bool
 	}{
-		{"initializing", false},
-		{"working", true},
+		{"initializing", true, false},
+		{"working", false, true},
 	} {
 		t.Run(tc.activity, func(t *testing.T) {
 			f := chatWakeSetup(t, string(state.PhaseSuspended))
@@ -806,6 +808,11 @@ func TestChatV2Interrupt_WakeInitializingIsBuffered(t *testing.T) {
 			require.Equal(t, http.StatusCreated, rec.Code, "body=%s", rec.Body.String())
 
 			msgs := f.disp.getMessageCalls()
+			if tc.wantHeld {
+				assert.Empty(t, msgs, "still-initializing wake must hold instead of dispatching")
+				assert.Equal(t, store.MessageDispatchAwaitingSession, decodeWakeResp(t, rec)["dispatchState"])
+				return
+			}
 			require.Len(t, msgs, 1, "the message is delivered")
 			assert.Equal(t, tc.wantInterrupt, msgs[0].Interrupt)
 		})

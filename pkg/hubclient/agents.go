@@ -998,6 +998,7 @@ func (s *agentService) SendMessage(ctx context.Context, agentID string, message 
 type MessageResponse struct {
 	MessageID  string `json:"message_id"`
 	Status     string `json:"status"`
+	Held       bool   `json:"held,omitempty"`
 	Agent      string `json:"agent"`
 	AgentPhase string `json:"agent_phase"`
 	// Deferred is set when Status is "deferred": the recipient is

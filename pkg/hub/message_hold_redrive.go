@@ -46,6 +46,7 @@ import (
 // expiry, re-validation, or re-drive failures.
 const (
 	holdFailReasonSessionTimeout       = "agent session did not connect"
+	holdFailReasonReadyTimeout         = store.MessageHoldFailReasonReadyTimeout
 	holdFailReasonAgentStopped         = "agent stopped"
 	holdFailReasonCannotReceiveConduit = "agent cannot receive messages over conduit"
 	holdFailReasonAgentRestarted       = "agent restarted before delivery"
@@ -160,6 +161,15 @@ func heldMessageTargetPhaseEligible(phase string) bool {
 	}
 }
 
+// agentAcceptsInput reports whether a is non-nil and its (Phase, Activity)
+// accepts harness input (Phase == running and Activity != "" and != initializing).
+func agentAcceptsInput(a *store.Agent) bool {
+	if a == nil {
+		return false
+	}
+	return (state.AgentState{Phase: state.Phase(a.Phase), Activity: state.Activity(a.Activity)}).AcceptsInput()
+}
+
 type agentDeliverSessionState int
 
 const (
@@ -233,7 +243,7 @@ func (s *Server) onAgentConduitSessionAdmitted(agentID string, rpcRoutes []strin
 		}
 		st, err := s.agentConduitDeliverSessionState(ctx, agent)
 		if err == nil && st == agentDeliverSessionUnsupported {
-			s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit)
+			s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit, store.MessageHoldKindSession)
 		}
 	}()
 }
@@ -314,9 +324,28 @@ func (s *Server) maybeScheduleHeldMessageRedriveIfConnected(agentID string) {
 			}
 			s.scheduleHeldMessageRedrive(agentID)
 		case agentDeliverSessionUnsupported:
-			s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit)
+			s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit, store.MessageHoldKindSession)
 		}
 	}()
+}
+
+// maybeScheduleHeldMessageRedriveIfReady checks whether agentID already
+// accepts input (for example, an A1/A2 ready report landed while the ready
+// hold was committing) and immediately schedules re-drive so the row does not
+// wait for the 30s backstop sweep (ptone/scion#10319).
+func (s *Server) maybeScheduleHeldMessageRedriveIfReady(ctx context.Context, agentID string) {
+	if s == nil || s.store == nil || agentID == "" {
+		return
+	}
+	finCtx, finCancel := finalizationContext(ctx)
+	agent, err := s.store.GetAgent(finCtx, agentID)
+	finCancel()
+	if err != nil || agent == nil {
+		return
+	}
+	if agentAcceptsInput(agent) {
+		s.scheduleHeldMessageRedrive(agentID)
+	}
 }
 
 // scheduleHeldMessageRedrive coalesces re-drive triggers per agent (singleflight
@@ -464,9 +493,18 @@ func (s *Server) sweepHeldMessages(parentCtx context.Context) {
 		slog.Error("message-hold: expire due held messages failed", "error", err)
 	} else if len(expired) > 0 {
 		if s.messageLog != nil {
+			var readyExpired, sessionExpired int
+			for i := range expired {
+				if expired[i].HoldKind == store.MessageHoldKindReady {
+					readyExpired++
+				} else {
+					sessionExpired++
+				}
+			}
 			s.messageLog.Warn("expired held messages past hold_until",
 				"expired_count", len(expired),
-				"reason", holdFailReasonSessionTimeout,
+				"ready_expired_count", readyExpired,
+				"session_expired_count", sessionExpired,
 			)
 		}
 		s.notifyExpiredHeldMessages(ctx, expired, holdFailReasonSessionTimeout)
@@ -500,27 +538,44 @@ func (s *Server) sweepHeldMessages(parentCtx context.Context) {
 		if agent.IdleSuspendClaimActive || !heldMessageTargetPhaseEligible(agent.Phase) {
 			continue
 		}
+		ready := agentAcceptsInput(agent)
 		if !conduitDeliverOn {
+			if ready {
+				s.scheduleHeldMessageRedrive(agentID)
+			}
 			continue
 		}
 		sessState, serr := s.agentConduitDeliverSessionState(ctx, agent)
 		if serr != nil {
+			if ready {
+				s.scheduleHeldMessageRedrive(agentID)
+			}
 			continue
 		}
 		switch sessState {
 		case agentDeliverSessionReady:
 			s.scheduleHeldMessageRedrive(agentID)
 		case agentDeliverSessionUnsupported:
-			s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit)
+			// Fail only session-hold rows promptly; ready-hold rows stay
+			// governed by readiness redrive / ready TTL.
+			s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit, store.MessageHoldKindSession)
+			if ready {
+				s.scheduleHeldMessageRedrive(agentID)
+			}
+		case agentDeliverSessionNone:
+			if ready {
+				s.scheduleHeldMessageRedrive(agentID)
+			}
 		}
 	}
 }
 
-// expireHeldMessagesForAgent fails all awaiting_session rows for agentID with
-// fixedReason, deletes its agent_delivery_holds marker, and sends sender
-// failure notices. Runs a cheap HasAgentDeliveryHold PK check first so normal
+// expireHeldMessagesForAgent fails awaiting_session rows for agentID with
+// fixedReason, syncs or deletes its agent_delivery_holds marker, and sends
+// sender failure notices. When holdKinds is non-empty, only matching hold_kind
+// rows are expired. Runs a cheap HasAgentDeliveryHold PK check first so normal
 // lifecycle transitions on agents without held messages incur negligible work.
-func (s *Server) expireHeldMessagesForAgent(ctx context.Context, agentID, fixedReason string) {
+func (s *Server) expireHeldMessagesForAgent(ctx context.Context, agentID, fixedReason string, holdKinds ...string) {
 	if s == nil || s.store == nil || agentID == "" {
 		return
 	}
@@ -536,7 +591,7 @@ func (s *Server) expireHeldMessagesForAgent(ctx context.Context, agentID, fixedR
 			if !hasHold {
 				return nil
 			}
-			expired, err := s.store.ExpireHeldMessagesForAgent(finCtx, agentID, fixedReason)
+			expired, err := s.store.ExpireHeldMessagesForAgent(finCtx, agentID, fixedReason, holdKinds...)
 			if err != nil {
 				slog.Error("message-hold: expire held messages for agent failed",
 					"agent_id", agentID, "reason", fixedReason, "error", err)
@@ -578,10 +633,19 @@ func (s *Server) expirePastDeadlineHeldMessagesForAgent(ctx context.Context, age
 		return
 	}
 	if s.messageLog != nil {
+		var readyExpired, sessionExpired int
+		for i := range expired {
+			if expired[i].HoldKind == store.MessageHoldKindReady {
+				readyExpired++
+			} else {
+				sessionExpired++
+			}
+		}
 		s.messageLog.Warn("expired held messages past hold_until",
 			"agent_id", agentID,
 			"expired_count", len(expired),
-			"reason", holdFailReasonSessionTimeout,
+			"ready_expired_count", readyExpired,
+			"session_expired_count", sessionExpired,
 		)
 	}
 	s.notifyExpiredHeldMessages(finCtx, expired, holdFailReasonSessionTimeout)
@@ -603,7 +667,11 @@ func (s *Server) notifyExpiredHeldMessages(ctx context.Context, expired []store.
 			}
 			agentCache[targetID] = agent
 		}
-		s.notifyStoredMessageSenderFailed(ctx, agent, msg, reason)
+		rowReason := reason
+		if msg.DispatchFailureReason != nil && *msg.DispatchFailureReason != "" {
+			rowReason = *msg.DispatchFailureReason
+		}
+		s.notifyStoredMessageSenderFailed(ctx, agent, msg, rowReason)
 	}
 }
 
@@ -649,7 +717,7 @@ const (
 // reconstruction via storedMessageDispatch (A2-S1), back-to-back dispatch, and
 // inter-batch settling (AC A2-3b).
 func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID string) {
-	if s == nil || s.store == nil || agentID == "" || !s.conduitDeliverEnabled() {
+	if s == nil || s.store == nil || agentID == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(parentCtx, messageHoldRedriveTimeout)
@@ -680,17 +748,21 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 		return
 	}
 
-	sessState, err := s.agentConduitDeliverSessionState(ctx, agent)
-	if err != nil {
-		return
+	canRedriveReady := agentAcceptsInput(agent)
+	canRedriveSession := false
+	if s.conduitDeliverEnabled() {
+		sessState, serr := s.agentConduitDeliverSessionState(ctx, agent)
+		if serr == nil {
+			switch sessState {
+			case agentDeliverSessionUnsupported:
+				s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit, store.MessageHoldKindSession)
+			case agentDeliverSessionReady:
+				canRedriveSession = true
+			}
+		}
 	}
-	switch sessState {
-	case agentDeliverSessionUnsupported:
-		s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonCannotReceiveConduit)
+	if !canRedriveReady && !canRedriveSession {
 		return
-	case agentDeliverSessionNone:
-		return
-	case agentDeliverSessionReady:
 	}
 
 	dispatcher := s.GetDispatcher()
@@ -738,7 +810,7 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 		}
 		// Reschedule only when this pass actually claimed progress (RV3-R1), so an
 		// unswept past-deadline marker can never self-schedule into a tight loop.
-		if claimedAny && !reheldOnTransient && ctx.Err() == nil && s.conduitDeliverEnabled() {
+		if claimedAny && !reheldOnTransient && ctx.Err() == nil {
 			chkCtx, chkCancel := finalizationContext(ctx)
 			stillHeld, herr := s.store.HasAgentDeliveryHold(chkCtx, agentID)
 			chkCancel()
@@ -749,18 +821,27 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 	}()
 
 	claimCtx := store.WithRedriveLeaseOwner(ctx, leaseOwner)
+	var claimKinds []string
+	switch {
+	case canRedriveReady && canRedriveSession:
+		// Both session and ready holds are eligible; claim in FIFO order.
+	case canRedriveReady:
+		claimKinds = []string{store.MessageHoldKindReady}
+	case canRedriveSession:
+		claimKinds = []string{store.MessageHoldKindSession}
+	}
 	var pendingSettleIDs []string
 	webMentionCache := newHeldWebMentionCache()
 
 	for {
-		if ctx.Err() != nil || !s.conduitDeliverEnabled() {
+		if ctx.Err() != nil {
 			return
 		}
 		claimLimit := messageHoldClaimBatchSize - len(pendingSettleIDs)
 		if claimLimit <= 0 {
 			claimLimit = messageHoldClaimBatchSize
 		}
-		claimed, err := s.store.ClaimHeldMessages(claimCtx, agentID, claimLimit)
+		claimed, err := s.store.ClaimHeldMessages(claimCtx, agentID, claimLimit, claimKinds...)
 		if err != nil {
 			slog.Error("message-hold: claim held messages failed", "agent_id", agentID, "error", err)
 			return
@@ -771,7 +852,7 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 		}
 		claimedAny = true
 		if s.messageLog != nil {
-			s.messageLog.Info("claimed held messages for conduit re-drive",
+			s.messageLog.Info("claimed held messages for re-drive",
 				"agent_id", agentID,
 				"project_id", agent.ProjectID,
 				"claimed_count", len(claimed),
@@ -1006,6 +1087,9 @@ func (s *Server) reholdOrFailClaimedRow(ctx context.Context, agentID string, row
 
 	var target *store.Agent
 	reason := holdFailReasonSessionTimeout
+	if row.HoldKind == store.MessageHoldKindReady {
+		reason = holdFailReasonReadyTimeout
+	}
 	agent, gerr := s.store.GetAgent(finCtx, agentID)
 	switch {
 	case errors.Is(gerr, store.ErrNotFound):

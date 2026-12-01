@@ -16,11 +16,19 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 )
+
+// errStillInitializing is returned by waitForAgentReady when the readiness
+// timeout expires while the resumed agent is running/initializing (the
+// container is up, but its harness has not reported a ready activity yet).
+// Callers persist the message and hold it in the Hub DB (hold_kind=ready)
+// instead of pushing it into broker memory (ptone/scion#10319).
+var errStillInitializing = errors.New("agent still initializing at readiness timeout")
 
 // legacyResumedPhase is a non-standard phase value that a resuming agent's
 // broker may report instead of the canonical state.PhaseRunning; pkg/agent/run.go
@@ -36,15 +44,14 @@ const legacyResumedPhase = "resumed"
 // waitForAgentReady polls the agent store until the agent accepts input
 // after a resume (state.AgentState.AcceptsInput), or until timeout. It
 // returns the last activity it saw, so the caller can record it on its copy
-// of the agent (a still-initializing agent then gets a buffered, not an
-// interrupt, delivery).
+// of the agent.
 //
 // An agent that is still initializing when the timeout ends (the container
 // is up and reported running/initializing, but its harness has not shown it
-// reads input yet) is treated as ready: the message goes into the broker's
-// message buffer, which waits for harness readiness before pasting. This
-// keeps a slow harness start from turning into a rejected message. Only an
-// agent that never reported any activity times out, as before.
+// reads input yet) returns (ActivityInitializing, errStillInitializing) so
+// callers persist the message and hold it in the Hub DB (hold_kind=ready)
+// until readiness rather than dispatching it into broker memory. An agent
+// that never reported any activity times out with a generic timeout error.
 func (s *Server) waitForAgentReady(ctx context.Context, agentID string, timeout time.Duration) (state.Activity, error) {
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -59,9 +66,9 @@ func (s *Server) waitForAgentReady(ctx context.Context, agentID string, timeout 
 		select {
 		case <-ctx.Done():
 			if initializing && parent.Err() == nil {
-				s.messageLog.Info("wake: agent still initializing at readiness timeout; delivering into broker buffer",
+				s.messageLog.Info("wake: agent still initializing at readiness timeout; holding message until ready",
 					"agent_id", agentID, "timeout", timeout)
-				return state.ActivityInitializing, nil
+				return state.ActivityInitializing, errStillInitializing
 			}
 			return last, fmt.Errorf("timed out waiting for agent to become ready")
 		case <-ticker.C:

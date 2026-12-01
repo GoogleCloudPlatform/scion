@@ -111,6 +111,8 @@ var layer0Prefixes = []string{
 	"server.hub.membership_sweep_report_only",
 	// Missing-container reconcile grace — read into ServerConfig at startup.
 	"server.hub.missing_agent_grace",
+	// Ready-hold TTL for messages awaiting harness readiness — read into ServerConfig at startup.
+	"server.hub.message_ready_hold",
 	// Conduit relay and grant settings — the relay, its internal listener and
 	// peer auth are built at startup.
 	"server.hub.conduit",

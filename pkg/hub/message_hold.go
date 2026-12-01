@@ -73,9 +73,33 @@ func (s *Server) holdOrDispatch(
 	storeMsg *store.Message,
 	dispatchFn func() error,
 ) (bool, error) {
-	if s == nil || s.store == nil || agent == nil || messageID == "" ||
-		!s.conduitDeliverEnabled() || !s.agentUsesConduitDelivery(ctx, agent) {
-		return false, dispatchFn()
+	if s == nil || s.store == nil || agent == nil || messageID == "" {
+		err := dispatchFn()
+		if errors.Is(err, errHeldAfterAutoWake) {
+			return true, nil
+		}
+		return false, err
+	}
+	conduitPath := s.conduitDeliverEnabled() && s.agentUsesConduitDelivery(ctx, agent)
+	if !conduitPath {
+		// On non-Conduit (exec) agents, still queue behind an active delivery
+		// hold (e.g. a hold_kind=ready hold created by a wake timeout) so live
+		// sends never overtake earlier held messages (ptone/scion#10319).
+		finCtx, finCancel := finalizationContext(ctx)
+		hasHold, hErr := s.store.HasAgentDeliveryHold(finCtx, agent.ID)
+		finCancel()
+		if hErr != nil {
+			slog.Error("message-hold: check delivery hold failed",
+				"agent_id", agent.ID, "message_id", messageID, "error", hErr)
+			return false, errHoldPrepareFailed
+		}
+		if !hasHold {
+			err := dispatchFn()
+			if errors.Is(err, errHeldAfterAutoWake) {
+				return true, nil
+			}
+			return false, err
+		}
 	}
 
 	rowClaim := agent.IdleSuspendClaimActive || agent.IdleSuspendClaimUntil != nil
@@ -107,7 +131,11 @@ func (s *Server) holdOrDispatch(
 		}
 	}
 
-	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg)
+	queueMode := store.HoldQueueModeAny
+	if !conduitPath {
+		queueMode = store.HoldQueueModeReadyOnly
+	}
+	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg, queueMode)
 	if err != nil {
 		return false, err
 	}
@@ -126,9 +154,10 @@ func (s *Server) applyPrepareOrHold(
 	agent *store.Agent,
 	messageID string,
 	storeMsg *store.Message,
+	queueMode store.HoldQueueMode,
 ) (bool, error) {
 	finCtx, finCancel := finalizationContext(ctx)
-	res, err := s.store.PrepareOrHoldMessage(finCtx, agent.ID, messageID, s.heldMessagesCap())
+	res, err := s.store.PrepareOrHoldMessage(finCtx, agent.ID, messageID, s.heldMessagesCap(), queueMode)
 	finCancel()
 	if err != nil {
 		slog.Error("message-hold: prepare or hold message failed",
@@ -140,6 +169,7 @@ func (s *Server) applyPrepareOrHold(
 		if res.Held {
 			storeMsg.DispatchState = store.MessageDispatchAwaitingSession
 			storeMsg.HoldUntil = res.HoldUntil
+			storeMsg.HoldKind = res.HoldKind
 			storeMsg.DispatchedAt = nil
 		}
 	}
@@ -149,12 +179,65 @@ func (s *Server) applyPrepareOrHold(
 				"message_id", messageID,
 				"agent_id", agent.ID,
 				"project_id", agent.ProjectID,
+				"hold_kind", res.HoldKind,
 			)
 		}
-		s.maybeScheduleHeldMessageRedriveIfConnected(agent.ID)
+		if res.HoldKind == store.MessageHoldKindReady {
+			s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
+		} else {
+			s.maybeScheduleHeldMessageRedriveIfConnected(agent.ID)
+		}
 		return true, nil
 	}
 	return false, nil
+}
+
+// holdMessageAwaitingReady transitions a persisted message row directly into
+// awaiting_session with HoldKind="ready" and TTL server.hub.message_ready_hold
+// (default 5m) when a wake timed out with errStillInitializing
+// (ptone/scion#10319). If the agent became ready while the hold was committing,
+// it immediately nudges redrive rather than waiting for the 30s backstop sweep.
+func (s *Server) holdMessageAwaitingReady(
+	ctx context.Context,
+	agent *store.Agent,
+	messageID string,
+	storeMsg *store.Message,
+) (bool, error) {
+	if s == nil || s.store == nil || agent == nil || messageID == "" {
+		return false, nil
+	}
+	finCtx, finCancel := finalizationContext(ctx)
+	held, err := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
+		MessageID: messageID,
+		AgentID:   agent.ID,
+		HoldTTL:   s.messageReadyHoldTTL(),
+		MaxHeld:   s.heldMessagesCap(),
+		HoldKind:  store.MessageHoldKindReady,
+	})
+	finCancel()
+	if err != nil {
+		slog.Error("message-hold: hold awaiting ready failed",
+			"agent_id", agent.ID, "message_id", messageID, "error", err)
+		return false, errHoldPrepareFailed
+	}
+	if !held {
+		return false, nil
+	}
+	if storeMsg != nil {
+		storeMsg.DispatchState = store.MessageDispatchAwaitingSession
+		storeMsg.HoldKind = store.MessageHoldKindReady
+		storeMsg.HoldLaunchID = agent.RunID
+		storeMsg.DispatchedAt = nil
+	}
+	if s.messageLog != nil {
+		s.messageLog.Info("message held awaiting agent readiness",
+			"message_id", messageID,
+			"agent_id", agent.ID,
+			"project_id", agent.ProjectID,
+		)
+	}
+	s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
+	return true, nil
 }
 
 // refreshHoldLaunchAfterWake re-runs PrepareOrHoldMessage against the newly
@@ -167,11 +250,28 @@ func (s *Server) refreshHoldLaunchAfterWake(
 	messageID string,
 	storeMsg *store.Message,
 ) error {
-	if s == nil || s.store == nil || agent == nil || messageID == "" ||
-		!s.conduitDeliverEnabled() || !s.agentUsesConduitDelivery(ctx, agent) {
+	if s == nil || s.store == nil || agent == nil || messageID == "" {
 		return nil
 	}
-	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg)
+	conduitPath := s.conduitDeliverEnabled() && s.agentUsesConduitDelivery(ctx, agent)
+	if !conduitPath {
+		finCtx, finCancel := finalizationContext(ctx)
+		hasHold, hErr := s.store.HasAgentDeliveryHold(finCtx, agent.ID)
+		finCancel()
+		if hErr != nil {
+			slog.Error("message-hold: check delivery hold failed",
+				"agent_id", agent.ID, "message_id", messageID, "error", hErr)
+			return errHoldPrepareFailed
+		}
+		if !hasHold {
+			return nil
+		}
+	}
+	queueMode := store.HoldQueueModeAny
+	if !conduitPath {
+		queueMode = store.HoldQueueModeReadyOnly
+	}
+	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg, queueMode)
 	if err != nil {
 		return err
 	}

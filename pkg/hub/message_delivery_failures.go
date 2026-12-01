@@ -76,19 +76,36 @@ func dispatchMessageIDFromContext(ctx context.Context) string {
 // more to report can split it across requests.
 const maxMessageFailuresPerReport = 50
 
-const messageFailureCodeAwaitingSession = "awaiting_session"
+const (
+	messageFailureCodeAwaitingSession = "awaiting_session"
+	messageFailureReasonNotReady      = "not_ready"
+)
 
 // Hold-until-session bounds (ptone/scion#7881; H2 confirmed). Variables so
 // tests can exercise bounds without waiting minutes.
 var (
-	messageHoldTTL            = 10 * time.Minute
-	messageHoldMaxProofAge    = 2 * time.Minute
-	maxHeldMessagesPerAgent   = 100
-	hubConduitDeliverRuntimes = map[string]bool{
+	messageHoldTTL             = 10 * time.Minute
+	defaultMessageReadyHoldTTL = 5 * time.Minute
+	minMessageReadyHoldTTL     = 90 * time.Second
+	messageHoldMaxProofAge     = 2 * time.Minute
+	maxHeldMessagesPerAgent    = 100
+	hubConduitDeliverRuntimes  = map[string]bool{
 		"cloudrun":           true,
 		"cloudrun-instances": true,
 	}
 )
+
+// messageReadyHoldTTL returns the configured TTL for hold_kind=ready messages
+// (server.hub.message_ready_hold, default 5m, floor 90s; ptone/scion#10319).
+func (s *Server) messageReadyHoldTTL() time.Duration {
+	if s != nil && s.config.MessageReadyHold > 0 {
+		if s.config.MessageReadyHold < minMessageReadyHoldTTL {
+			return minMessageReadyHoldTTL
+		}
+		return s.config.MessageReadyHold
+	}
+	return defaultMessageReadyHoldTTL
+}
 
 // messageDeliveryFailure is one failed delivery reported by a broker.
 type messageDeliveryFailure struct {
@@ -309,6 +326,39 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 		slog.Warn("message-failures: broker reported failure for message it does not own",
 			"broker_id", brokerID, "message_id", f.MessageID)
 		return brokerFailureIgnored
+	}
+
+	// Hold-until-ready CAS (ptone/scion#10319, W3): when a broker reports
+	// code=awaiting_session with reason=not_ready (e.g. in-container
+	// not_ready_timeout), hold the dispatched row with hold_kind=ready on both
+	// exec and Conduit runtimes.
+	if f.Code == messageFailureCodeAwaitingSession &&
+		strings.EqualFold(strings.TrimSpace(f.Reason), messageFailureReasonNotReady) &&
+		msg.DispatchState == store.MessageDispatchDispatched {
+		finCtx, finCancel := finalizationContext(ctx)
+		held, hErr := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
+			MessageID: msg.ID,
+			AgentID:   agent.ID,
+			HoldTTL:   s.messageReadyHoldTTL(),
+			MaxHeld:   s.heldMessagesCap(),
+			HoldKind:  store.MessageHoldKindReady,
+		})
+		finCancel()
+		if hErr != nil {
+			slog.Error("message-failures: hold awaiting ready CAS failed",
+				"broker_id", brokerID, "message_id", msg.ID, "agent_id", agent.ID, "error", hErr)
+		} else if held {
+			if s.messageLog != nil {
+				s.messageLog.Info("message held awaiting agent readiness",
+					"message_id", msg.ID,
+					"agent_id", agent.ID,
+					"project_id", agent.ProjectID,
+					"broker_id", brokerID,
+				)
+			}
+			s.maybeScheduleHeldMessageRedriveIfReady(ctx, agent.ID)
+			return brokerFailureHeld
+		}
 	}
 
 	// Hold-until-session CAS (ptone/scion#7881): only when the broker sent

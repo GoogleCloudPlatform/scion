@@ -36,6 +36,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentinfolock"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentplugin"
@@ -3941,6 +3942,18 @@ func UpdateAgentConfig(agentName string, projectPath string, status string, runt
 	return updateSavedAgentInfo(agentName, projectPath, func(info *api.AgentInfo) {
 		if status != "" {
 			info.Phase = status
+			// Clear stale pre-suspend Activity and InitRunID on Start/Resume
+			// (pre-run phase is starting or running) so broker heartbeats cannot
+			// promote a previous run's activity before sciontool init runs
+			// (ptone/scion#10319). NOTE: keying this clear on the phase value is
+			// safe only because AgentManager.Start is the sole caller passing
+			// starting/running (and returns early when the agent is already
+			// running); do not call UpdateAgentConfig with starting/running on a
+			// live running agent.
+			if status == string(state.PhaseStarting) || status == string(state.PhaseRunning) {
+				info.Activity = ""
+				info.InitRunID = ""
+			}
 		}
 		if runtime != "" {
 			info.Runtime = runtime
@@ -3981,6 +3994,8 @@ func advanceAgentPhase(agentName, projectPath, from, to string) {
 	if err := updateSavedAgentInfo(agentName, projectPath, func(cur *api.AgentInfo) {
 		if cur.Phase == from {
 			cur.Phase = to
+			cur.Activity = ""
+			cur.InitRunID = ""
 		}
 	}); err != nil {
 		slog.Warn("Start: failed to record the agent phase after the runtime launch; list may show a stale phase",

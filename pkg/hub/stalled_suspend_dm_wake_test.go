@@ -1105,7 +1105,7 @@ func TestStalledAutoSuspend_WakeOrAwaitStart_HoldPlacedDuringSettle_BlocksStarti
 	}()
 	wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	dmErr, awaitErr := srv.wakeOrAwaitStart(wctx, mid)
+	_, dmErr, awaitErr := srv.wakeOrAwaitStart(wctx, mid)
 	require.NotNil(t, dmErr, "post-settle hold must refuse even when target settled to starting")
 	assert.Nil(t, awaitErr)
 	assert.Equal(t, ErrCodeAgentNotRunning, dmErr.Code)

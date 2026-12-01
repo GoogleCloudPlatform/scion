@@ -888,6 +888,7 @@ func (s *HeartbeatService) gatherProjectAgents(ctx context.Context, startsBefore
 			Status:          as.DisplayStatus(),
 			Phase:           ag.Phase,
 			Activity:        ag.Activity,
+			InitRunID:       ag.InitRunID,
 			ContainerStatus: ag.ContainerStatus,
 			HarnessAuth:     ag.HarnessAuth,
 			Profile:         heartbeatAgentProfile(ag, s.flat),

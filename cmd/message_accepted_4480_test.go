@@ -192,3 +192,16 @@ func TestAgentAcceptedLine(t *testing.T) {
 	assert.Equal(t, "Message accepted for agent 'x'.",
 		agentAcceptedLine("'x'", &hubclient.MessageResponse{Status: "delivered_not_persisted"}))
 }
+
+func TestPrintAgentSendConfirmation_Held(t *testing.T) {
+	out := captureStdout(t, func() {
+		printAgentSendConfirmation("builder", "'builder'", &hubclient.MessageResponse{
+			MessageID: "m-held-1",
+			Status:    "dispatched",
+			Held:      true,
+		})
+	})
+	assert.Equal(t,
+		"Message accepted; it is held and will be delivered when the agent is ready (message m-held-1).",
+		lastLine(out))
+}

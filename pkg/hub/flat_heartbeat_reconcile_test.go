@@ -42,7 +42,7 @@ func sendFlatHeartbeat(t *testing.T, f *flatHubFixture, brokerID string, hb brok
 }
 
 func flatAgentHeartbeat(slug string) brokerAgentHeartbeat {
-	return brokerAgentHeartbeat{Slug: slug, Phase: "running", Activity: "working", RuntimeTarget: "docker"}
+	return brokerAgentHeartbeat{Slug: slug, Phase: "running", Activity: "working", InitRunID: "nonce-flat-hb", RuntimeTarget: "docker"}
 }
 
 // placementOf is the stored placement: runtime_broker_id plus the pin.

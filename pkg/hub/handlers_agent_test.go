@@ -2887,9 +2887,10 @@ func TestBrokerHeartbeat_PublishesActivitySSE(t *testing.T) {
 			ProjectID:  project.ID,
 			AgentCount: 1,
 			Agents: []brokerAgentHeartbeat{{
-				Slug:     agent.Slug,
-				Phase:    string(state.PhaseRunning),
-				Activity: "thinking",
+				Slug:      agent.Slug,
+				Phase:     string(state.PhaseRunning),
+				Activity:  "thinking",
+				InitRunID: "init-run-1",
 			}},
 		}},
 	}
@@ -3022,9 +3023,10 @@ func TestBrokerHeartbeat_RepeatedActivityDoesNotRefreshLastActivityEvent(t *test
 			ProjectID:  project.ID,
 			AgentCount: 1,
 			Agents: []brokerAgentHeartbeat{{
-				Slug:     agent.Slug,
-				Phase:    string(state.PhaseRunning),
-				Activity: "thinking",
+				Slug:      agent.Slug,
+				Phase:     string(state.PhaseRunning),
+				Activity:  "thinking",
+				InitRunID: "init-run-1",
 			}},
 		}},
 	}
@@ -3050,9 +3052,10 @@ func TestBrokerHeartbeat_RepeatedActivityDoesNotRefreshLastActivityEvent(t *test
 			ProjectID:  project.ID,
 			AgentCount: 1,
 			Agents: []brokerAgentHeartbeat{{
-				Slug:     agent.Slug,
-				Phase:    string(state.PhaseRunning),
-				Activity: "thinking",
+				Slug:      agent.Slug,
+				Phase:     string(state.PhaseRunning),
+				Activity:  "thinking",
+				InitRunID: "init-run-1",
 			}},
 		}},
 	}
@@ -3132,9 +3135,10 @@ func TestBrokerHeartbeat_StalledAgentNotOverwrittenBySameActivity(t *testing.T) 
 			ProjectID:  project.ID,
 			AgentCount: 1,
 			Agents: []brokerAgentHeartbeat{{
-				Slug:     agent.Slug,
-				Phase:    string(state.PhaseRunning),
-				Activity: "thinking",
+				Slug:      agent.Slug,
+				Phase:     string(state.PhaseRunning),
+				Activity:  "thinking",
+				InitRunID: "init-run-1",
 			}},
 		}},
 	}

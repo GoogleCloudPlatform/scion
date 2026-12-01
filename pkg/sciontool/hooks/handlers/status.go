@@ -41,6 +41,13 @@ type StatusHandler struct {
 	// StatusPath is the path to the agent-info.json file.
 	StatusPath string
 
+	// InitRunID is the per-run readiness nonce created by `sciontool init`
+	// (/tmp/scion-init-run). When non-empty, every write that records a
+	// non-empty Activity stamps initRunId in agent-info.json so the Hub's
+	// heartbeat merge can distinguish this init run's activity from a stale
+	// pre-suspend file (ptone/scion#10319).
+	InitRunID string
+
 	// lockOpts tunes the agent-info lock. Tests shorten the wait.
 	lockOpts agentinfolock.Options
 
@@ -74,6 +81,7 @@ func (h *StatusHandler) update(mutate func(info map[string]interface{}) bool) er
 		}
 		dropStaleHarnessErrorReason(info, prevActivity, prevMessage)
 		stampActivitySince(info, prevActivity, time.Now())
+		stampInitRunID(info, h.InitRunID)
 		return h.writeAgentInfoLocked(info)
 	})
 }
@@ -108,6 +116,24 @@ func dropStaleHarnessErrorReason(info map[string]interface{}, prevActivity, prev
 // began is that tool call's process, and the tool-call stall suppression
 // is capped by the time since then.
 const activitySinceKey = "activitySince"
+
+// initRunIDKey is the agent-info.json field carrying sciontool init's per-run
+// nonce alongside Activity (ptone/scion#10319).
+const initRunIDKey = "initRunId"
+
+// stampInitRunID records initRunID in agent-info.json whenever a non-empty
+// activity is present and initRunID is configured, and removes it when
+// activity is cleared.
+func stampInitRunID(info map[string]interface{}, initRunID string) {
+	after, _ := info["activity"].(string)
+	if after == "" {
+		delete(info, initRunIDKey)
+		return
+	}
+	if initRunID != "" {
+		info[initRunIDKey] = initRunID
+	}
+}
 
 // stampActivitySince sets activitySinceKey to now when the write changed the
 // activity from before, or set an activity on a record that has no stamp

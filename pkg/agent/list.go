@@ -127,6 +127,7 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 					if terminalPhase == "" && runtimePhases[agents[i].Name] != string(state.PhaseSuspended) {
 						agents[i].Phase = info.Phase
 						agents[i].Activity = info.Activity
+						agents[i].InitRunID = info.InitRunID
 					}
 					if agents[i].Template == "" {
 						agents[i].Template = info.Template
@@ -140,6 +141,7 @@ func (m *AgentManager) List(ctx context.Context, filter map[string]string) ([]ap
 			if terminalPhase != "" {
 				agents[i].Phase = terminalPhase
 				agents[i].Activity = ""
+				agents[i].InitRunID = ""
 				// Best-effort convergence: only persist if on-disk state
 				// differs from the terminal phase we want to record.
 				// An owned manager writes only under a trusted project path.

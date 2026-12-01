@@ -654,7 +654,7 @@ func TestBrokerPolicy_WakeDM_RefusedAndNonRetryable(t *testing.T) {
 	var failCalls int
 	var failMsg string
 	item := autoWakeItem{
-		deliver: func(context.Context, *store.Agent) {
+		deliver: func(context.Context, *store.Agent, bool) {
 			t.Error("deliver must not be called when wake is refused by broker policy")
 		},
 		fail: func(_ context.Context, err *AgentDMError) {

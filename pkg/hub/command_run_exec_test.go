@@ -2049,7 +2049,7 @@ func TestCommandRunExec_GroupConversationOutcomePrivacyAndRetry(t *testing.T) {
 
 	// Transition the persisted status-only outcome row through PrepareOrHoldMessage
 	// (stamping hold_launch_id), conduit no-session proof, and awaiting_session hold.
-	prepRes, err := f.store.PrepareOrHoldMessage(ctx, f.asker.ID, gotHoldRun.OutcomeMessageID, 50)
+	prepRes, err := f.store.PrepareOrHoldMessage(ctx, f.asker.ID, gotHoldRun.OutcomeMessageID, 50, store.HoldQueueModeAny)
 	require.NoError(t, err)
 	require.Equal(t, f.asker.RunID, prepRes.HoldLaunchID)
 	holdDeliveryID := "hold-" + gotHoldRun.OutcomeMessageID

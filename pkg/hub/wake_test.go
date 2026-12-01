@@ -18,6 +18,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
@@ -385,8 +386,9 @@ func TestWaitForAgentReady_InitializingWaitsForReady(t *testing.T) {
 }
 
 // TestWaitForAgentReady_InitializingAtTimeoutDelivers verifies that an agent
-// still initializing when the wait ends counts as ready (the message goes
-// into the broker buffer), rather than failing the wake.
+// still initializing when the wait ends returns typed errStillInitializing
+// alongside ActivityInitializing so callers hold the message with
+// hold_kind=ready rather than pushing it into broker memory (ptone/scion#10319).
 func TestWaitForAgentReady_InitializingAtTimeoutDelivers(t *testing.T) {
 	srv, s, agent := createWakeTestFixtures(t, string(state.PhaseStarting))
 	ctx := context.Background()
@@ -396,7 +398,7 @@ func TestWaitForAgentReady_InitializingAtTimeoutDelivers(t *testing.T) {
 
 	start := time.Now()
 	activity, err := srv.waitForAgentReady(ctx, agent.ID, 1200*time.Millisecond)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, errStillInitializing)
 	assert.Equal(t, state.ActivityInitializing, activity, "the caller learns the agent is still initializing")
 	assert.GreaterOrEqual(t, time.Since(start), time.Second, "should wait the full timeout for readiness first")
 }
@@ -418,24 +420,28 @@ func TestWaitForAgentReady_OldImageWorkingAtOnce(t *testing.T) {
 	assert.Less(t, time.Since(start), 1500*time.Millisecond)
 }
 
-// TestHandleAgentMessage_WakeDMInterruptInitializingIsBuffered: a user DM
+// TestHandleAgentMessage_WakeDMInterruptInitializingIsHeld: a user DM
 // with wake and interrupt to an agent still initializing when the wake wait
-// ends is delivered as an ordinary (buffered) message; an agent that reports
-// working keeps the interrupt.
-func TestHandleAgentMessage_WakeDMInterruptInitializingIsBuffered(t *testing.T) {
+// ends is held with hold_kind=ready and then redriven as an ordinary (buffered,
+// non-interrupt) message once ready; an agent that reports working keeps the
+// interrupt (ptone/scion#10319).
+func TestHandleAgentMessage_WakeDMInterruptInitializingIsHeld(t *testing.T) {
 	orig := wakeReadyTimeout
 	wakeReadyTimeout = 1500 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = orig })
 
 	for _, tc := range []struct {
 		activity      string
+		wantHeld      bool
 		wantInterrupt bool
 	}{
-		{"initializing", false},
-		{"working", true},
+		{"initializing", true, false},
+		{"working", false, true},
 	} {
 		t.Run(tc.activity, func(t *testing.T) {
 			srv, s, agent := createWakeTestFixtures(t, string(state.PhaseSuspended))
+			_, err := s.SetAgentRunID(context.Background(), agent.ID, "run-wake-init-1", nil)
+			require.NoError(t, err)
 			disp := &wakeRecordingDispatcher{}
 			srv.SetDispatcher(disp)
 			go func() {
@@ -451,6 +457,19 @@ func TestHandleAgentMessage_WakeDMInterruptInitializingIsBuffered(t *testing.T) 
 				"interrupt": true,
 			})
 			require.Equal(t, http.StatusOK, rec.Code, "response body: %s", rec.Body.String())
+
+			var resp MessageDeliveryResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.Equal(t, tc.wantHeld, resp.Held)
+
+			if tc.wantHeld {
+				require.Empty(t, disp.getCalls(), "still-initializing wake must hold instead of dispatching immediately")
+				// Transition agent to ready and trigger redrive.
+				require.NoError(t, s.UpdateAgentStatus(context.Background(), agent.ID, store.AgentStatusUpdate{
+					Phase: string(state.PhaseRunning), Activity: string(state.ActivityIdle),
+				}))
+				srv.redriveAgentHeldMessagesOnce(context.Background(), agent.ID)
+			}
 
 			calls := disp.getCalls()
 			require.Len(t, calls, 1, "the message is delivered")
