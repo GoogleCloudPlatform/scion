@@ -356,6 +356,15 @@ session — the agent's original creation task is *not* re-injected. If you pass
 explicit prompt, it is sent as a **new message** on top of the continued
 session.
 
+If the agent is already running (for example, because a message woke it from
+auto-suspend), `scion resume` succeeds without changing it and prints
+`Agent '<name>' is already running.` A task passed this way is not applied and
+the CLI prints a warning; send it with [`scion message`](#scion-message-or-msg)
+instead. Passing `--force` for a running agent is refused. An agent
+in the `error` phase is refused with a message pointing to its logs and to
+`scion resume --force`. An agent that is `stopping`, `starting` or `cloning` is
+refused with a message naming the transition; wait for it to finish and retry.
+
 **Usage:** `scion resume <agent-name> [task] [flags]`
 
 - **Flags:**
@@ -537,7 +546,7 @@ scion keys my-agent "Enter"
 
 ### `scion label`
 
-Adds, updates, or removes labels on an existing agent using merge semantics. Unmentioned labels are preserved, and concurrent updates from multiple callers are merged server-side without lost updates. Available in human mode only (agent identities cannot modify labels). Every label change is recorded in the Hub mutation audit log.
+Adds, updates, or removes labels on an existing agent using merge semantics. Unmentioned labels are preserved, and concurrent updates from multiple callers are merged server-side without lost updates. An agent can also run it, but only on agents it created directly in the same project: an agent cannot change its own labels or those of any other agent (`403`). Agents also cannot set or remove reserved keys, which are refused with `403 reserved_label_key` and nothing is changed: any key starting with `scion.` (including `scion.dev/` and `scion.io/`), plus `trigger`, `trigger_event`, `trigger_source`, `scion_project_id` and `agent_id`. Every label change is recorded in the Hub mutation audit log.
 
 **Usage:** `scion label <agent-name> [key=value ...] [--remove <key> ...]`
 
