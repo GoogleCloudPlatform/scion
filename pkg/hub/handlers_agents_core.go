@@ -5458,7 +5458,7 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 	if !s.authorize(w, r, agentResource(agent), ActionUpdate) {
 		return
 	}
-	if agent.DeletionState == store.DeletionStateHeld {
+	if agent.IsUnderCaptureHold() {
 		deleteInProgressRefusal(agent.ID).write(w)
 		return
 	}
@@ -6553,9 +6553,9 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 	for attempt := 0; ; attempt++ {
 		// Idempotency: an already-deleted agent returns 204, except when
 		// force=true targets a soft-deleted row whose retained-files purge is
-		// in deletion_state=held (P6.2 R3b).
+		// under trajectory capture custody hold (P6.2 R3b/N2).
 		if !agent.DeletedAt.IsZero() {
-			if params.force && agent.DeletionState == store.DeletionStateHeld {
+			if params.force && agent.IsUnderCaptureHold() {
 				s.forceDeletePurgeHeldAgent(w, r, identity, agent, query.Get("reason"))
 				return
 			}
@@ -6580,15 +6580,16 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 
-		// Tokenomics P6.2 H4/O5: check project.trajectory.force_delete before
-		// claiming when force=true targets a delete that removes agent files
-		// under custody hold or already in deletion_state=held. Audit and gap
-		// rows are written only after the claim succeeds so no false gap is
-		// recorded on a lost race, soft-deleted 204, or live-delete join (R3).
+		// Tokenomics P6.2 H4/O5/R1: check project.trajectory.force_delete before
+		// claiming whenever force=true targets an agent already under capture
+		// hold (regardless of deleteFiles), or a non-held agent whose delete
+		// removes files under custody hold. Audit and gap rows are written only
+		// after the claim succeeds so no false gap is recorded on a lost race,
+		// soft-deleted 204, or live-delete join (R3).
 		retention, retainFiles := s.softDeleteSettings()
 		wouldSoft := retention > 0 && !params.force && !params.hard && !agent.IsIncompleteCreate()
 		preRemovesFiles := api.DeleteRemovesAgentFiles(params.deleteFiles, wouldSoft, retainFiles, false, false)
-		if params.force && preRemovesFiles && (agent.DeletionState == store.DeletionStateHeld || s.shouldCaptureHold(ctx, agent, false)) {
+		if params.force && (agent.IsUnderCaptureHold() || (preRemovesFiles && s.shouldCaptureHold(ctx, agent, false))) {
 			if !s.authorizeTrajectoryForceDelete(ctx, identity, agent) {
 				writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
 					"Access denied: project.trajectory.force_delete is required to force-delete an agent under trajectory capture custody hold",
@@ -6623,7 +6624,7 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 		}
 		if plan != nil {
 			planRemovesFiles := api.DeleteRemovesAgentFiles(plan.req.DeleteFiles, plan.req.Soft, plan.req.Soft && !plan.req.DeleteFiles, false, false)
-			if plan.req.Force && !plan.skipDispatch && planRemovesFiles && (plan.wasHeld || s.shouldCaptureHold(ctx, plan.snapshot, false)) {
+			if plan.req.Force && !plan.skipDispatch && (plan.wasHeld || (planRemovesFiles && s.shouldCaptureHold(ctx, plan.snapshot, false))) {
 				if !s.authorizeTrajectoryForceDelete(ctx, identity, plan.snapshot) {
 					s.restoreClaimedDeletionAfterForceGateFailure(ctx, plan)
 					writeError(w, http.StatusForbidden, ErrCodeCaptureForceDeleteForbidden,
@@ -6642,6 +6643,7 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 						"Failed to record trajectory force-delete audit", nil)
 					return
 				}
+				plan.forceAuditWritten = true
 			}
 			s.events.PublishAgentStatus(ctx, plan.snapshot)
 			done := s.runAgentDeletion(ctx, plan)

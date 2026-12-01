@@ -36,13 +36,6 @@ func copyTimePtr(t *time.Time) *time.Time {
 	return &c
 }
 
-// entAgentDeletionActive is store.Agent.DeletionActive on an ent row, for
-// writers that already hold the locked ent.Agent. It delegates through
-// entAgentToStore so there is a single definition of the predicate.
-func entAgentDeletionActive(a *ent.Agent, now time.Time) bool {
-	return entAgentToStore(a).DeletionActive(now)
-}
-
 // updateAgentDeletionAttempts bounds UpdateAgentDeletion's retry when its
 // state_version CAS misses (only possible on dialects without row locks).
 const updateAgentDeletionAttempts = 5

@@ -176,6 +176,11 @@ type agentDeletionPlan struct {
 	// held on generic broker errors instead of rolling back to failed/running.
 	wasHeld          bool
 	priorHoldSummary string
+	// forceAuditWritten: true only after the H4 force gate authorized
+	// project.trajectory.force_delete and synchronously wrote the
+	// MutationAudit + terminal capture_gap row (P6.2 R1). The engine grants
+	// store.DeletionHoldExitForce only when this flag is set.
+	forceAuditWritten bool
 }
 
 // agentDeleteParams are the caller's request parameters.
@@ -792,10 +797,15 @@ func (e *deletionEngine) run() deletionOutcome {
 		finalizing := store.DeletionStateFinalizing
 		holdExit := store.DeletionHoldExitNone
 		switch {
+		case e.plan.req.Force:
+			// Only an explicitly authorized force that synchronously wrote
+			// its MutationAudit + terminal capture_gap row may exit a hold
+			// (P6.2 H3a/R1). An unaudited force never exits hold.
+			if e.plan.forceAuditWritten {
+				holdExit = store.DeletionHoldExitForce
+			}
 		case e.teardownConfirmed:
 			holdExit = store.DeletionHoldExitCompleted
-		case e.plan.req.Force:
-			holdExit = store.DeletionHoldExitForce
 		}
 		n, err := s.store.UpdateAgentDeletion(ctx, agent.ID,
 			e.claimPred(store.DeletionStateDeleting, store.DeletionStateFinalizing),

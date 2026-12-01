@@ -4255,11 +4255,25 @@ func (s *Server) preEnumerateDeletionEffects(ctx context.Context, projectID stri
 		inputs.project = p
 	}
 
-	// Enumerate agents (including soft-deleted rows so purge-held and
+	// Enumerate all agents (including soft-deleted rows so purge-held and
 	// retained-file agents on full-capture projects get capture-gap audit and
-	// harvest records, P6.2 H3a).
-	if result, err := s.store.ListAgents(ctx, store.AgentFilter{ProjectID: projectID, IncludeDeleted: true}, store.ListOptions{Limit: 1000}); err == nil {
-		inputs.agents = result.Items
+	// harvest records, P6.2 H3a). Paginate through all pages so a large number
+	// of soft-deleted rows cannot crowd live agents out of the first page (O2).
+	var cursor string
+	for {
+		result, err := s.store.ListAgents(ctx, store.AgentFilter{ProjectID: projectID, IncludeDeleted: true}, store.ListOptions{
+			Limit:          1000,
+			Cursor:         cursor,
+			SkipTotalCount: true,
+		})
+		if err != nil {
+			break
+		}
+		inputs.agents = append(inputs.agents, result.Items...)
+		if result.NextCursor == "" || result.NextCursor == cursor || len(result.Items) == 0 {
+			break
+		}
+		cursor = result.NextCursor
 	}
 
 	// Enumerate templates for storage file cleanup.

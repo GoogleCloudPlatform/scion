@@ -2345,10 +2345,11 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	// this repeats it on the locked row. A start's own write (StartWrite)
 	// is held by the start-block rule instead, which also covers a
 	// finalizing row whose lease expired.
-	// DeletionHoldsRow is a superset of entAgentDeletionActive || held.
-	deleteHolds := entAgentDeletionActive(current, now) || current.DeletionState == store.DeletionStateHeld
+	// DeletionHoldsRow is a superset of DeletionActive || IsUnderCaptureHold.
+	sa := entAgentToStore(current)
+	deleteHolds := sa.DeletionActive(now) || sa.IsUnderCaptureHold()
 	if su.StartWrite {
-		deleteHolds = store.DeletionHoldsRow(current.DeletionState, current.DeletionLeaseAt, now)
+		deleteHolds = sa.DeletionHoldsRow(now)
 	}
 	if current.DeletedAt != nil || deleteHolds {
 		statusOwned = false
