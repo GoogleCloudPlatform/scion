@@ -1665,7 +1665,7 @@ func TestMessagePolicySystemOne_R2FaultIsolationKillsR2Join(t *testing.T) {
 
 // TestAllowMessagePolicyLiveTest_MissingIdentityFailsClosed verifies Part A
 // item 3: when no verified identity is present on the request context,
-// messagePolicyTestBucketKey and allowMessagePolicyLiveTest fail closed (401
+// messagePolicyTestBucketKey and allowMessagePolicyLiveTestN fail closed (401
 // Unauthorized, returning false) without creating or sharing any rate-limit
 // bucket.
 func TestAllowMessagePolicyLiveTest_MissingIdentityFailsClosed(t *testing.T) {
@@ -1679,7 +1679,7 @@ func TestAllowMessagePolicyLiveTest_MissingIdentityFailsClosed(t *testing.T) {
 	assert.Empty(t, key)
 
 	rec := httptest.NewRecorder()
-	allowed := srv.allowMessagePolicyLiveTest(rec, req, "proj-1")
+	allowed := srv.allowMessagePolicyLiveTestN(rec, req, "proj-1", 1)
 	assert.False(t, allowed, "missing identity must fail closed")
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 
