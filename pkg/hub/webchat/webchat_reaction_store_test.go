@@ -30,19 +30,25 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 )
 
 type reactionStoreEnv struct {
-	wcs       WebChatStore
-	reactions MessageReactionStore
-	stars     MessageStarStore
-	reinit    func(t *testing.T)
-	insertRx  func(t *testing.T, msgID, emoji, kind, actorID, actorRef, convKey, convID, projID string, at time.Time)
-	setRev    func(t *testing.T, msgID string, rev int64)
-	getRev    func(t *testing.T, msgID string) int64
-	insertEv  func(t *testing.T, rowID, eventID, targetID, emoji, op, kind, actorID string)
-	insertMsg func(t *testing.T, id, projID, convID, msgType, body string, created time.Time)
-	migCount  func(t *testing.T) int
+	wcs            WebChatStore
+	reactions      MessageReactionStore
+	stars          MessageStarStore
+	reinit         func(t *testing.T)
+	insertRx       func(t *testing.T, msgID, emoji, kind, actorID, actorRef, convKey, convID, projID string, at time.Time)
+	setRev         func(t *testing.T, msgID string, rev int64)
+	getRev         func(t *testing.T, msgID string) int64
+	insertEv       func(t *testing.T, rowID, eventID, targetID, emoji, op, kind, actorID string)
+	insertMsg      func(t *testing.T, id, projID, convID, msgType, body string, created time.Time)
+	insertDMMsg    func(t *testing.T, id, dmKey, convID, body string, created time.Time)
+	seedDMConv     func(t *testing.T, convID, dmKey string)
+	getRxKeys      func(t *testing.T, msgID string) (convKey, convID, projID string)
+	failDMDelete   func(t *testing.T) func()
+	setBeforeReads func(fn func())
+	migCount       func(t *testing.T) int
 }
 
 func testMessageReactionStoreContract(t *testing.T, env reactionStoreEnv) {
@@ -142,8 +148,8 @@ func testMessageReactionStoreContract(t *testing.T, env reactionStoreEnv) {
 	rxRowID := uuid.NewString()
 	rxNoticeID := uuid.NewString()
 	env.insertMsg(t, chatMsgID, projID, searchConvID, "chat", "Alice shipped the release", base)
-	env.insertMsg(t, rxRowID, projID, searchConvID, "reaction", "Alice reacted 👍 (+1)", base.Add(time.Second))
-	env.insertMsg(t, rxNoticeID, projID, searchConvID, "reaction-notice", "Alice reacted 👍 (+1) to your message", base.Add(2*time.Second))
+	env.insertMsg(t, rxRowID, projID, searchConvID, messages.TypeReaction, "Alice reacted 👍 (+1)", base.Add(time.Second))
+	env.insertMsg(t, rxNoticeID, projID, searchConvID, messages.TypeReactionNotice, "Alice reacted 👍 (+1) to your message", base.Add(2*time.Second))
 
 	resAlice, _, err := env.wcs.SearchChatMessages(ctx, ChatSearchFilter{
 		Query:           "Alice",
@@ -161,6 +167,117 @@ func testMessageReactionStoreContract(t *testing.T, env reactionStoreEnv) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, resReacted, "search must never return reaction or reaction-notice rows")
+
+	// PromoteDM re-keys surviving reaction rows to the new topic's
+	// conversation_key, conversation_id, and project_id in the same
+	// transaction, and rolls back if a later promotion step fails.
+	dmUserID := uuid.NewString()
+	dmAgentID := uuid.NewString()
+	dmKey := fmt.Sprintf("dm:agent:%s:user:%s", dmAgentID, dmUserID)
+	dmConvID := uuid.NewString()
+	env.seedDMConv(t, dmConvID, dmKey)
+	require.NoError(t, env.wcs.UpsertDM(ctx, WebChatDM{
+		ConversationKey: dmKey,
+		ParticipantID:   dmUserID,
+		PeerID:          dmAgentID,
+		PeerKind:        "agent",
+		LastActivityAt:  base,
+	}))
+	dmMsgLive := uuid.NewString()
+	dmMsgDel := uuid.NewString()
+	env.insertDMMsg(t, dmMsgLive, dmKey, dmConvID, "live dm message", base)
+	env.insertDMMsg(t, dmMsgDel, dmKey, dmConvID, "deleted dm message", base.Add(time.Second))
+	env.insertRx(t, dmMsgLive, "👍", "user", dmUserID, "user:dm@test.com", dmKey, dmConvID, "", base)
+	env.insertRx(t, dmMsgDel, "🚀", "user", dmUserID, "user:dm@test.com", dmKey, dmConvID, "", base)
+	_, err = env.stars.MarkMessageDeletedAndClearDependents(ctx, dmMsgDel, base.Add(2*time.Second))
+	require.NoError(t, err)
+
+	promotedTopicID := "promoted-rx-" + uuid.NewString()[:8]
+	promoted, err := env.wcs.PromoteDM(ctx, WebChatTopic{
+		ID:        promotedTopicID,
+		ProjectID: projID,
+		Name:      "Promoted Reactions",
+		CreatedBy: dmUserID,
+	}, PromoteKeys{
+		DMKey:                dmKey,
+		DirectConversationID: dmConvID,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, promoted)
+	gotKey, gotConvID, gotProjID := env.getRxKeys(t, dmMsgLive)
+	assert.Equal(t, promoted.ID, gotKey, "promoted reaction must carry new topic conversation_key")
+	assert.Equal(t, promoted.ConversationID, gotConvID, "promoted reaction must carry new topic conversation_id")
+	assert.Equal(t, projID, gotProjID, "promoted reaction must carry new topic project_id")
+
+	// Forced failure at Step 4 (DELETE FROM webchat_dm) must roll back the
+	// reaction key update atomically.
+	dmKey2 := fmt.Sprintf("dm:agent:%s:user:%s", uuid.NewString(), dmUserID)
+	dmConvID2 := uuid.NewString()
+	env.seedDMConv(t, dmConvID2, dmKey2)
+	require.NoError(t, env.wcs.UpsertDM(ctx, WebChatDM{
+		ConversationKey: dmKey2,
+		ParticipantID:   dmUserID,
+		PeerID:          dmAgentID,
+		PeerKind:        "agent",
+		LastActivityAt:  base,
+	}))
+	dmMsg2 := uuid.NewString()
+	env.insertDMMsg(t, dmMsg2, dmKey2, dmConvID2, "rollback dm message", base)
+	env.insertRx(t, dmMsg2, "👀", "user", dmUserID, "user:dm@test.com", dmKey2, dmConvID2, "", base)
+	unfail := env.failDMDelete(t)
+	_, err = env.wcs.PromoteDM(ctx, WebChatTopic{
+		ID:        "promoted-rollback-" + uuid.NewString()[:8],
+		ProjectID: projID,
+		Name:      "Promoted Rollback",
+		CreatedBy: dmUserID,
+	}, PromoteKeys{
+		DMKey:                dmKey2,
+		DirectConversationID: dmConvID2,
+	})
+	unfail()
+	require.Error(t, err)
+	gotKey2, gotConvID2, gotProjID2 := env.getRxKeys(t, dmMsg2)
+	assert.Equal(t, dmKey2, gotKey2, "failed PromoteDM must roll back reaction conversation_key")
+	assert.Equal(t, dmConvID2, gotConvID2, "failed PromoteDM must roll back reaction conversation_id")
+	assert.Empty(t, gotProjID2, "failed PromoteDM must roll back reaction project_id")
+
+	// Rev-before-rows read ordering: a write committed between reading rev and
+	// reading reaction rows must never pair older items with a newer rev.
+	skewMsg := uuid.NewString()
+	env.insertRx(t, skewMsg, "👍", "user", "u1", "user:u1@test.com", "topic-skew", convID, projID, base)
+	env.setRev(t, skewMsg, 1)
+
+	injected := false
+	env.setBeforeReads(func() {
+		if injected {
+			return
+		}
+		injected = true
+		env.insertRx(t, skewMsg, "🚀", "user", "u2", "user:u2@test.com", "topic-skew", convID, projID, base.Add(time.Second))
+		env.setRev(t, skewMsg, 2)
+	})
+	skewList, err := rs.ListMessageReactions(ctx, []string{skewMsg}, "user", "u1")
+	env.setBeforeReads(nil)
+	require.NoError(t, err)
+	require.Contains(t, skewList, skewMsg)
+	assert.Equal(t, int64(1), skewList[skewMsg].Rev, "ListMessageReactions must read rev before rows so items are at least as new as rev")
+	assert.Len(t, skewList[skewMsg].Items, 2)
+
+	// Same invariant for GetMessageReactionDetail.
+	injected = false
+	env.setBeforeReads(func() {
+		if injected {
+			return
+		}
+		injected = true
+		env.insertRx(t, skewMsg, "🎉", "user", "u3", "user:u3@test.com", "topic-skew", convID, projID, base.Add(2*time.Second))
+		env.setRev(t, skewMsg, 3)
+	})
+	skewDetail, err := rs.GetMessageReactionDetail(ctx, skewMsg, "user", "u1")
+	env.setBeforeReads(nil)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), skewDetail.Rev, "GetMessageReactionDetail must read rev before rows so items are at least as new as rev")
+	assert.Len(t, skewDetail.Items, 3)
 }
 
 func TestMessageReactionStore_SQLite(t *testing.T) {
@@ -206,6 +323,32 @@ func TestMessageReactionStore_SQLite(t *testing.T) {
 				id, projID, created.UTC().Format(time.RFC3339Nano), convID, msgType, body)
 			require.NoError(t, err)
 		},
+		insertDMMsg: func(t *testing.T, id, dmKey, convID, body string, created time.Time) {
+			_, err := db.Exec(`INSERT INTO messages (id, created, channel, thread_id, conversation_id, type, msg, sender, sender_id, recipient) VALUES (?, ?, 'web', ?, ?, 'chat', ?, 'user:dm@test.com', 'u-dm', ?)`,
+				id, created.UTC().Format(time.RFC3339Nano), dmKey, convID, body, dmKey)
+			require.NoError(t, err)
+		},
+		seedDMConv: func(t *testing.T, convID, dmKey string) {
+			_, err := db.Exec(`INSERT INTO conversations (id, kind, surface, external_ref, drift_state, last_activity_at, created_at) VALUES (?, 'direct', 'native', ?, 'active', ?, ?)`,
+				convID, dmKey, time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
+			require.NoError(t, err)
+		},
+		getRxKeys: func(t *testing.T, msgID string) (string, string, string) {
+			var k, cid, pid string
+			require.NoError(t, db.QueryRow(`SELECT conversation_key, conversation_id, COALESCE(project_id, '') FROM webchat_message_reaction WHERE message_id = ? LIMIT 1`, msgID).Scan(&k, &cid, &pid))
+			return k, cid, pid
+		},
+		failDMDelete: func(t *testing.T) func() {
+			_, err := db.Exec(`CREATE TRIGGER rx_promote_fails BEFORE DELETE ON webchat_dm BEGIN SELECT RAISE(ABORT, 'dm delete refused'); END`)
+			require.NoError(t, err)
+			return func() {
+				_, err := db.Exec(`DROP TRIGGER rx_promote_fails`)
+				require.NoError(t, err)
+			}
+		},
+		setBeforeReads: func(fn func()) {
+			wcs.(*SqliteWebChatStore).beforeReactionRowsRead = fn
+		},
 		migCount: func(t *testing.T) int {
 			var n int
 			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_migrations WHERE name = ?`, messageReactionTablesMigration).Scan(&n))
@@ -229,7 +372,7 @@ func TestMessageReactionStore_Postgres(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = db.Exec("DROP SCHEMA " + schema + " CASCADE") })
 
-	_, err = db.ExecContext(ctx, `CREATE TABLE messages (id uuid PRIMARY KEY, project_id uuid, created timestamptz NOT NULL, channel text, thread_id text, conversation_id uuid, type text, msg text, sender text, sender_id text, recipient text, recipient_id text)`)
+	_, err = db.ExecContext(ctx, `CREATE TABLE messages (id uuid PRIMARY KEY, project_id uuid, created timestamptz NOT NULL, channel text, thread_id text, conversation_id uuid, conversation_seq bigint, type text, msg text, sender text, sender_id text, recipient text, recipient_id text)`)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `CREATE TABLE conversations (id uuid PRIMARY KEY, project_id uuid, kind text, surface text, external_ref text, parent_ref text, display_name text, default_agent_id uuid, drift_state text, last_activity_at timestamptz, last_message_seq bigint NOT NULL DEFAULT 0, created_at timestamptz, deleted_at timestamptz)`)
 	require.NoError(t, err)
@@ -265,6 +408,33 @@ func TestMessageReactionStore_Postgres(t *testing.T) {
 			_, err := db.Exec(`INSERT INTO messages (id, project_id, created, channel, conversation_id, type, msg, sender, sender_id, recipient) VALUES ($1, $2, $3, 'web', $4, $5, $6, 'user:alice@test.com', 'user-00', 'thread:t')`,
 				id, projID, created.UTC(), convID, msgType, body)
 			require.NoError(t, err)
+		},
+		insertDMMsg: func(t *testing.T, id, dmKey, convID, body string, created time.Time) {
+			_, err := db.Exec(`INSERT INTO messages (id, created, channel, thread_id, conversation_id, type, msg, sender, sender_id, recipient) VALUES ($1, $2, 'web', $3, $4, 'chat', $5, 'user:dm@test.com', 'u-dm', $3)`,
+				id, created.UTC(), dmKey, convID, body)
+			require.NoError(t, err)
+		},
+		seedDMConv: func(t *testing.T, convID, dmKey string) {
+			_, err := db.Exec(`INSERT INTO conversations (id, kind, surface, external_ref, drift_state, last_activity_at, created_at) VALUES ($1, 'direct', 'native', $2, 'active', NOW(), NOW())`,
+				convID, dmKey)
+			require.NoError(t, err)
+		},
+		getRxKeys: func(t *testing.T, msgID string) (string, string, string) {
+			var k, cid, pid string
+			require.NoError(t, db.QueryRow(`SELECT conversation_key, conversation_id, COALESCE(project_id, '') FROM webchat_message_reaction WHERE message_id = $1 LIMIT 1`, msgID).Scan(&k, &cid, &pid))
+			return k, cid, pid
+		},
+		failDMDelete: func(t *testing.T) func() {
+			_, err := db.Exec(`CREATE FUNCTION rx_promote_fails() RETURNS trigger AS $f$ BEGIN RAISE EXCEPTION 'dm delete refused'; END $f$ LANGUAGE plpgsql;
+CREATE TRIGGER rx_promote_fails BEFORE DELETE ON webchat_dm FOR EACH ROW EXECUTE FUNCTION rx_promote_fails()`)
+			require.NoError(t, err)
+			return func() {
+				_, err := db.Exec(`DROP TRIGGER rx_promote_fails ON webchat_dm; DROP FUNCTION rx_promote_fails()`)
+				require.NoError(t, err)
+			}
+		},
+		setBeforeReads: func(fn func()) {
+			wcs.(*PgWebChatStore).beforeReactionRowsRead = fn
 		},
 		migCount: func(t *testing.T) int {
 			var n int

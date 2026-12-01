@@ -121,6 +121,12 @@ const (
 	// emoji reaction add or remove on a native chat message (ptone/scion#1039).
 	// Hub-minted: see IsHubMintedType.
 	TypeReaction = "reaction"
+
+	// TypeReactionNotice is reserved for hub-minted per-recipient agent
+	// reaction notices (ptone/scion#1039, P4). Defined here so guards and
+	// search/edit/delete filters reference the constant instead of a bare
+	// string; added to validTypes and IsHubMintedType when P4 lands.
+	TypeReactionNotice = "reaction-notice"
 )
 
 // IsHubMintedType reports whether t is a message type only the hub may set.

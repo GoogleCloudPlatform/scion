@@ -4648,6 +4648,7 @@ export class ScionChatThread extends LitElement {
     e.stopPropagation();
     if (!chatReactionsEnabled()) return;
     if (!this.isDM && !this.canReact) return;
+    if (this._pendingIdempotencyKeys.has(msg.id)) return;
     const ext = this.v2MessageExtMap.get(msg.id);
     if (ext?.deletedAt) return;
     const conversationId = msg.conversationId || this.canonicalConversationId;
@@ -8236,7 +8237,7 @@ export class ScionChatThread extends LitElement {
             editedAt=${ext?.editedAt || ''}
             deletedAt=${ext?.deletedAt || ''}
             .reactions=${this.reactionsStore.get(msg.id)}
-            ?canReact=${this.isDM || this.canReact}
+            ?canReact=${(this.isDM || this.canReact) && !this._pendingIdempotencyKeys.has(msg.id)}
             @reaction-toggle=${(e: CustomEvent<{ messageId: string; emoji: string }>) =>
               this.handleReactionToggle(e, msg)}
             ?starred=${this.starsActive && this.stars.state(msg.id) === 'starred'}

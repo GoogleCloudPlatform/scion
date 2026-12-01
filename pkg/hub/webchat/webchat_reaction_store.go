@@ -296,6 +296,35 @@ func (s *SqliteWebChatStore) ListMessageReactions(ctx context.Context, messageID
 			args[i] = id
 		}
 
+		// Read rev before reaction rows so a write committed between the two
+		// queries can never pair stale items with a newer rev: returned items
+		// are always at least as new as rev, preserving monotonic convergence.
+		revRows, err := s.db.QueryContext(ctx, `
+SELECT message_id, rev
+  FROM webchat_message_reaction_rev
+ WHERE message_id IN (`+ph+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("webchat store: list message reaction revs: %w", err)
+		}
+		for revRows.Next() {
+			var mid string
+			var rev int64
+			if err := revRows.Scan(&mid, &rev); err != nil {
+				_ = revRows.Close()
+				return nil, fmt.Errorf("webchat store: scan message reaction rev: %w", err)
+			}
+			revs[mid] = rev
+		}
+		if err := revRows.Err(); err != nil {
+			_ = revRows.Close()
+			return nil, fmt.Errorf("webchat store: list message reaction revs rows: %w", err)
+		}
+		_ = revRows.Close()
+
+		if s.beforeReactionRowsRead != nil {
+			s.beforeReactionRowsRead()
+		}
+
 		rows, err := s.db.QueryContext(ctx, `
 SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
   FROM webchat_message_reaction
@@ -324,28 +353,6 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 			return nil, fmt.Errorf("webchat store: list message reactions rows: %w", err)
 		}
 		_ = rows.Close()
-
-		revRows, err := s.db.QueryContext(ctx, `
-SELECT message_id, rev
-  FROM webchat_message_reaction_rev
- WHERE message_id IN (`+ph+`)`, args...)
-		if err != nil {
-			return nil, fmt.Errorf("webchat store: list message reaction revs: %w", err)
-		}
-		for revRows.Next() {
-			var mid string
-			var rev int64
-			if err := revRows.Scan(&mid, &rev); err != nil {
-				_ = revRows.Close()
-				return nil, fmt.Errorf("webchat store: scan message reaction rev: %w", err)
-			}
-			revs[mid] = rev
-		}
-		if err := revRows.Err(); err != nil {
-			_ = revRows.Close()
-			return nil, fmt.Errorf("webchat store: list message reaction revs rows: %w", err)
-		}
-		_ = revRows.Close()
 	}
 
 	return buildReactionSummaries(allRows, revs, ReactionSummaryActorCap, viewerKind, viewerID), nil
@@ -355,6 +362,15 @@ func (s *SqliteWebChatStore) GetMessageReactionDetail(ctx context.Context, messa
 	if messageID == "" {
 		return store.MessageReactions{Items: []store.ReactionSummary{}}, nil
 	}
+	// Read rev before reaction rows so items are always at least as new as rev.
+	var rev int64
+	if err := s.db.QueryRowContext(ctx, `SELECT rev FROM webchat_message_reaction_rev WHERE message_id = ?`, messageID).Scan(&rev); err != nil && err != sql.ErrNoRows {
+		return store.MessageReactions{}, fmt.Errorf("webchat store: get message reaction rev: %w", err)
+	}
+	if s.beforeReactionRowsRead != nil {
+		s.beforeReactionRowsRead()
+	}
+
 	rows, err := s.db.QueryContext(ctx, `
 SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
   FROM webchat_message_reaction
@@ -381,11 +397,6 @@ SELECT message_id, emoji, actor_kind, actor_id, actor_ref, reacted_at
 	}
 	if err := rows.Err(); err != nil {
 		return store.MessageReactions{}, fmt.Errorf("webchat store: get message reaction detail rows: %w", err)
-	}
-
-	var rev int64
-	if err := s.db.QueryRowContext(ctx, `SELECT rev FROM webchat_message_reaction_rev WHERE message_id = ?`, messageID).Scan(&rev); err != nil && err != sql.ErrNoRows {
-		return store.MessageReactions{}, fmt.Errorf("webchat store: get message reaction rev: %w", err)
 	}
 
 	summaries := buildReactionSummaries(raw, map[string]int64{messageID: rev}, 0, viewerKind, viewerID)

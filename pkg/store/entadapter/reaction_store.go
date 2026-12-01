@@ -39,10 +39,6 @@ const (
 
 	// reactionSummaryActorCap matches webchat.ReactionSummaryActorCap.
 	reactionSummaryActorCap = 10
-
-	// reactionNoticeType is reserved for P4 agent reaction notices; targets of
-	// this type are also rejected as invalid_target.
-	reactionNoticeType = "reaction-notice"
 )
 
 // ApplyReaction atomically adds or removes a reaction on a live message in a
@@ -189,7 +185,7 @@ func (c *CompositeStore) ApplyReaction(ctx context.Context, in store.ApplyReacti
 	}
 
 	// Reaction/notice rows cannot themselves be reacted to.
-	if msgType == messages.TypeReaction || msgType == reactionNoticeType {
+	if msgType == messages.TypeReaction || msgType == messages.TypeReactionNotice {
 		return store.ReactionChange{}, fmt.Errorf("apply reaction: %w", store.ErrReactionInvalidTarget)
 	}
 

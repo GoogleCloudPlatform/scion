@@ -346,4 +346,64 @@ describe('ChatReactionsStore', () => {
     expect(store.seedFromMessages([{ id: 'msg-1', reactions: initial }])).toBe(false);
     expect(store.get('msg-1')).toBe(ref);
   });
+
+  it('rolls back to the last server-confirmed snapshot when two overlapping toggles both fail', async () => {
+    const store = new ChatReactionsStore();
+    const initial: MessageReactions = {
+      rev: 1,
+      items: [
+        {
+          emoji: '👍',
+          name: '+1',
+          count: 1,
+          mine: false,
+          actors: [{ kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:00:00Z' }],
+        },
+      ],
+    };
+    store.seedFromMessages([{ id: 'msg-1', reactions: initial }]);
+
+    let rejectFirst!: (err: unknown) => void;
+    let rejectSecond!: (err: unknown) => void;
+    apiFetchMock
+      .mockReturnValueOnce(
+        new Promise<Response>((_, reject) => {
+          rejectFirst = reject;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise<Response>((_, reject) => {
+          rejectSecond = reject;
+        })
+      );
+
+    const onChange = vi.fn();
+    const p1 = store.toggle({
+      conversationId: 'conv-uuid-1',
+      messageId: 'msg-1',
+      emoji: '👍',
+      actor: { id: 'u1', name: 'Alice' },
+      onChange,
+    });
+    const p2 = store.toggle({
+      conversationId: 'conv-uuid-1',
+      messageId: 'msg-1',
+      emoji: '❤️',
+      actor: { id: 'u1', name: 'Alice' },
+      onChange,
+    });
+
+    // Both optimistic updates are visible while in flight.
+    expect(store.get('msg-1')?.items.map((i) => i.emoji)).toEqual(['👍', '❤️']);
+
+    // Fail the first request, then the second; final state must equal `initial`
+    // (not the first toggle's unconfirmed optimistic state).
+    rejectFirst(new Error('Network error 1'));
+    await p1;
+    rejectSecond(new Error('Network error 2'));
+    await p2;
+
+    expect(store.get('msg-1')).toBe(initial);
+    expect(showToastMock).toHaveBeenCalledTimes(2);
+  });
 });

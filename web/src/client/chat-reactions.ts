@@ -241,6 +241,8 @@ export class ChatReactionsStore {
   private readonly byMessage = new Map<string, MessageReactions>();
   /** Highest server-confirmed `rev` observed per message. */
   private readonly serverRev = new Map<string, number>();
+  /** Last server-confirmed `MessageReactions` snapshot per message for rollback. */
+  private readonly serverSnapshot = new Map<string, MessageReactions>();
   /** Monotonic local request sequence per message for out-of-order / rollback safety. */
   private readonly reqSeq = new Map<string, number>();
 
@@ -253,12 +255,14 @@ export class ChatReactionsStore {
   clear(): void {
     this.byMessage.clear();
     this.serverRev.clear();
+    this.serverSnapshot.clear();
     this.reqSeq.clear();
   }
 
   /** Remove state for a single message (e.g. evicted or soft-deleted). */
   delete(messageId: string): boolean {
     this.serverRev.delete(messageId);
+    this.serverSnapshot.delete(messageId);
     this.reqSeq.delete(messageId);
     return this.byMessage.delete(messageId);
   }
@@ -277,13 +281,12 @@ export class ChatReactionsStore {
       if (prevRev !== undefined && msg.reactions.rev <= prevRev) {
         continue;
       }
+      const normalized = Array.isArray(msg.reactions.items)
+        ? msg.reactions
+        : { rev: msg.reactions.rev, items: [] };
       this.serverRev.set(msg.id, msg.reactions.rev);
-      this.byMessage.set(
-        msg.id,
-        Array.isArray(msg.reactions.items)
-          ? msg.reactions
-          : { rev: msg.reactions.rev, items: [] }
-      );
+      this.serverSnapshot.set(msg.id, normalized);
+      this.byMessage.set(msg.id, normalized);
       changed = true;
     }
     return changed;
@@ -300,6 +303,7 @@ export class ChatReactionsStore {
       return false;
     }
     this.serverRev.set(messageId, incoming.rev);
+    this.serverSnapshot.set(messageId, incoming);
     this.byMessage.set(messageId, incoming);
     return true;
   }
@@ -338,19 +342,23 @@ export class ChatReactionsStore {
         (isLatest && res.reactions.rev >= latestServerRev)
       ) {
         this.serverRev.set(messageId, res.reactions.rev);
+        this.serverSnapshot.set(messageId, res.reactions);
         this.byMessage.set(messageId, res.reactions);
         onChange();
       }
     } catch (err) {
-      // Roll back only if no newer server-confirmed rev or newer request has
-      // superseded this optimistic change.
+      // Roll back to the last server-confirmed snapshot if no newer
+      // server-confirmed rev or newer request has superseded this optimistic
+      // change. Rolling back to `prev` would strand an earlier unconfirmed
+      // optimistic toggle when two overlapping toggles both fail.
       const currentServerRev = this.serverRev.get(messageId) ?? -1;
       const isLatest = this.reqSeq.get(messageId) === seq;
       if (isLatest && currentServerRev <= prevServerRev) {
-        if (prev === undefined) {
+        const snapshot = this.serverSnapshot.get(messageId);
+        if (snapshot === undefined) {
           this.byMessage.delete(messageId);
         } else {
-          this.byMessage.set(messageId, prev);
+          this.byMessage.set(messageId, snapshot);
         }
         onChange();
       }

@@ -54,7 +54,7 @@ func reactionWriterFrom(s store.Store) store.ReactionWriter {
 // isReactionRowType reports whether t is a hub-minted reaction history or
 // reaction notice message type.
 func isReactionRowType(t string) bool {
-	return t == messages.TypeReaction || t == "reaction-notice"
+	return t == messages.TypeReaction || t == messages.TypeReactionNotice
 }
 
 // handleConversationMessageReaction handles:

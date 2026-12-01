@@ -319,4 +319,47 @@ describe('scion-chat-thread reactions (ptone/scion#10495)', () => {
     await thread.updateComplete;
     expect(messageEls(thread).map((m) => m.messageId)).toEqual(['m1']);
   });
+
+  it('disables react affordance and ignores toggles on pending optimistic messages', async () => {
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [
+        {
+          id: 'temp-idempotency-1',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:alice@test.com',
+          senderId: 'u1',
+          recipient: '',
+          recipientId: '',
+          msg: 'Optimistic message still in flight',
+          type: 'chat',
+          agentId: '',
+          createdAt: '2026-12-01T18:00:00Z',
+        },
+      ],
+    };
+
+    const thread = await open('topic-reactions-pending');
+    (thread as unknown as { _pendingIdempotencyKeys: Set<string> })._pendingIdempotencyKeys.add(
+      'temp-idempotency-1'
+    );
+    thread.requestUpdate();
+    await thread.updateComplete;
+
+    const [msg] = messageEls(thread);
+    await msg.updateComplete;
+    expect(msg.canReact).toBe(false);
+    expect(msg.shadowRoot?.querySelector('.msg-react-btn')).toBeNull();
+
+    msg.dispatchEvent(
+      new CustomEvent('reaction-toggle', {
+        detail: { messageId: 'temp-idempotency-1', emoji: '👍' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await settle();
+    expect(apiFetch.mock.calls.some(([path]) => path.includes('/reactions/'))).toBe(false);
+  });
 });
