@@ -991,9 +991,10 @@ func applyUserFilteredEmailPatch(patch *UserPatch, op string, pp parsedPatchPath
 	switch pp.SubAttr {
 	case "", "value":
 		if op == "remove" {
-			if target == emailFilterWork {
+			switch target {
+			case emailFilterWork:
 				patch.WorkEmail = nil
-			} else if target == emailFilterPrimary {
+			case emailFilterPrimary:
 				patch.PrimaryEmail = nil
 			}
 			recomputeUserPatchEmail(patch)
