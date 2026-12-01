@@ -35,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -60,11 +61,16 @@ func jiraASARedirectClient(ts *httptest.Server) *http.Client {
 
 func doJiraASAAdminReq(t *testing.T, srv *Server, method, path string, body any, headers ...[2]string) *httptest.ResponseRecorder {
 	t.Helper()
+	return doJiraASAAdminReqWithCtx(t, context.Background(), srv, method, path, body, headers...)
+}
+
+func doJiraASAAdminReqWithCtx(t *testing.T, ctx context.Context, srv *Server, method, path string, body any, headers ...[2]string) *httptest.ResponseRecorder {
+	t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
 		require.NoError(t, json.NewEncoder(&buf).Encode(body))
 	}
-	req := httptest.NewRequest(method, path, &buf)
+	req := httptest.NewRequest(method, path, &buf).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+testDevToken)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -633,8 +639,8 @@ func TestJiraASAAPI_ConcurrentPutConflictLeavesLoserSecretsUnapplied(t *testing.
 }
 
 func TestJiraASAAPI_PutDoesNotRevertNewerStatusOrDecreaseCheckedAt(t *testing.T) {
-	t.Run("OAuth-changing PUT does not revert newer auth_failed status", func(t *testing.T) {
-		srv, s := testServer(t)
+	t.Run("OAuth-changing PUT interleaving with verify between probes and lock ends ok with strictly increasing checked_at", func(t *testing.T) {
+		srv, _ := testServer(t)
 		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
 		fake, ts := newFakeAtlassianServer(t)
 		configureJiraTestSite(srv, ts)
@@ -650,58 +656,86 @@ func TestJiraASAAPI_PutDoesNotRevertNewerStatusOrDecreaseCheckedAt(t *testing.T)
 			return now
 		}
 
+		const (
+			oldSecret = "old-revoked-secret"
+			newSecret = "new-working-secret"
+		)
+
 		rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
 			"name":          "eng-status-race",
 			"client_id":     "cid-status",
-			"client_secret": "secret-1",
+			"client_secret": oldSecret,
 		})
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 		var created JiraServiceAccountResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
 
-		mintEntered := make(chan struct{})
-		mintRelease := make(chan struct{})
+		putProbeEntered := make(chan struct{})
+		putProbeRelease := make(chan struct{})
 		fake.mu.Lock()
-		fake.onMint = func() {
-			close(mintEntered)
-			<-mintRelease
+		fake.onMintSecret = func(clientSecret string) (int, string) {
+			if clientSecret == newSecret {
+				close(putProbeEntered)
+				<-putProbeRelease
+				return http.StatusOK, ""
+			}
+			// Verify probing the old secret fails with 401.
+			return http.StatusUnauthorized, "invalid_client"
 		}
+		fake.displayName = "Refreshed After Interleaved Verify"
+		fake.scopes = "read:jira-work write:jira-work"
 		fake.mu.Unlock()
 
 		putDone := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			putDone <- doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira/service-accounts/"+created.ID, map[string]any{
-				"client_secret": "secret-2",
+				"client_secret": newSecret,
 				"updated":       created.Updated,
 			})
 		}()
 
-		<-mintEntered
+		<-putProbeEntered
 
-		// Simulate a concurrent status writer recording auth_failed at a newer checked_at (t2).
-		applied, err := s.UpdateJiraServiceAccountStatus(context.Background(), created.ID, store.JiraServiceAccountStatusUpdate{
-			Status: store.JiraServiceAccountStatus{
-				State:         store.JiraASAStateAuthFailed,
-				LastErrorCode: jiraapp.ErrCodeASAAuthFailed,
-			},
-			CheckedAt: t2,
-		})
-		require.NoError(t, err)
-		require.True(t, applied)
+		// Run verify between PUT's probe and PUT's lock acquisition, recording
+		// auth_failed at t2 (> t1) without changing the row's Updated timestamp.
+		clockMu.Lock()
+		now = t2
+		clockMu.Unlock()
+		verRec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts/"+created.ID+"/verify", nil)
+		require.Equal(t, http.StatusOK, verRec.Code, verRec.Body.String())
+		var verResp JiraServiceAccountResponse
+		require.NoError(t, json.Unmarshal(verRec.Body.Bytes(), &verResp))
+		require.Equal(t, store.JiraASAStateAuthFailed, verResp.Status.State)
+		require.NotNil(t, verResp.Status.CheckedAt)
+		require.True(t, verResp.Status.CheckedAt.Equal(t2))
 
-		// Advance PUT's clock only to t1 (< t2) and release PUT.
+		// Set PUT's local clock behind t2 (t1 < t2) and release PUT so it acquires
+		// the lock after verify committed auth_failed at t2.
 		clockMu.Lock()
 		now = t1
 		clockMu.Unlock()
-		close(mintRelease)
+		close(putProbeRelease)
 
 		putRec := <-putDone
 		require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
 		var resp JiraServiceAccountResponse
 		require.NoError(t, json.Unmarshal(putRec.Body.Bytes(), &resp))
-		assert.Equal(t, store.JiraASAStateAuthFailed, resp.Status.State, "PUT must not revert newer auth_failed status")
+		assert.Equal(t, store.JiraASAStateOK, resp.Status.State, "PUT with freshly verified credentials must end ok")
+		assert.Empty(t, resp.Status.LastErrorCode)
+		assert.Equal(t, "Refreshed After Interleaved Verify", resp.DisplayName)
+		assert.Equal(t, []string{"read:jira-work", "write:jira-work"}, resp.GrantedScopes)
 		require.NotNil(t, resp.Status.CheckedAt)
-		assert.True(t, resp.Status.CheckedAt.Equal(t2), "checked_at must never decrease")
+		assert.True(t, resp.Status.CheckedAt.After(t2), "checked_at must bump past interleaved verify's checked_at")
+
+		// Confirm persisted state matches.
+		listRec := doJiraASAAdminReq(t, srv, http.MethodGet, "/api/v1/jira/service-accounts", nil)
+		require.Equal(t, http.StatusOK, listRec.Code)
+		var listed JiraServiceAccountListResponse
+		require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &listed))
+		require.Len(t, listed.ServiceAccounts, 1)
+		assert.Equal(t, store.JiraASAStateOK, listed.ServiceAccounts[0].Status.State)
+		require.NotNil(t, listed.ServiceAccounts[0].Status.CheckedAt)
+		assert.True(t, listed.ServiceAccounts[0].Status.CheckedAt.After(t2))
 	})
 
 	t.Run("rename-only PUT leaves concurrent status untouched", func(t *testing.T) {
@@ -1084,27 +1118,65 @@ func TestJiraASAAPI_VerifyOverlappingCredentialRotationDoesNotWriteStaleAuthFail
 
 type failingGetSecretBackend struct {
 	secret.SecretBackend
-	failGetKey string
-	failErr    error
-	setCalls   int
-	delCalls   int
+	mu            sync.Mutex
+	failGetKey    string
+	failErr       error
+	failGetFn     func(name string) error
+	failSetFn     func(name string) error
+	failDeleteFn  func(name string) error
+	onAfterSet    func(name string)
+	onAfterDelete func(name string)
+	setCalls      int
+	delCalls      int
 }
 
 func (f *failingGetSecretBackend) Get(ctx context.Context, name, scope, scopeID string) (*secret.SecretWithValue, error) {
-	if name == f.failGetKey {
-		return nil, f.failErr
+	f.mu.Lock()
+	failKey, failErr, failFn := f.failGetKey, f.failErr, f.failGetFn
+	f.mu.Unlock()
+	if failKey != "" && name == failKey {
+		return nil, failErr
+	}
+	if failFn != nil {
+		if err := failFn(name); err != nil {
+			return nil, err
+		}
 	}
 	return f.SecretBackend.Get(ctx, name, scope, scopeID)
 }
 
 func (f *failingGetSecretBackend) Set(ctx context.Context, input *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
+	f.mu.Lock()
 	f.setCalls++
-	return f.SecretBackend.Set(ctx, input)
+	failFn, afterFn := f.failSetFn, f.onAfterSet
+	f.mu.Unlock()
+	if failFn != nil {
+		if err := failFn(input.Name); err != nil {
+			return false, nil, err
+		}
+	}
+	created, meta, err := f.SecretBackend.Set(ctx, input)
+	if err == nil && afterFn != nil {
+		afterFn(input.Name)
+	}
+	return created, meta, err
 }
 
 func (f *failingGetSecretBackend) Delete(ctx context.Context, name, scope, scopeID string) error {
+	f.mu.Lock()
 	f.delCalls++
-	return f.SecretBackend.Delete(ctx, name, scope, scopeID)
+	failFn, afterFn := f.failDeleteFn, f.onAfterDelete
+	f.mu.Unlock()
+	if failFn != nil {
+		if err := failFn(name); err != nil {
+			return err
+		}
+	}
+	err := f.SecretBackend.Delete(ctx, name, scope, scopeID)
+	if err == nil && afterFn != nil {
+		afterFn(name)
+	}
+	return err
 }
 
 func TestJiraASAAPI_SnapshotErrorAbortsBeforeMutatingSecrets(t *testing.T) {
@@ -1198,4 +1270,723 @@ func TestJiraASAAPI_PutHandlesReplicaClockSkewAheadOfLocalClock(t *testing.T) {
 	assert.Equal(t, []string{"read:jira-work", "read:jira-user"}, updated.GrantedScopes)
 	require.NotNil(t, updated.Status.CheckedAt)
 	assert.True(t, updated.Status.CheckedAt.After(tSkewedReplica), "PUT checked_at must bump past pre-request stored checked_at under replica clock skew")
+}
+
+func TestJiraASAAPI_VerifySecretBackendErrorMarksUnverified(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	_, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	localBackend := secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher)
+	fb := &failingGetSecretBackend{SecretBackend: localBackend}
+	srv.SetSecretBackend(fb)
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+		"name":          "eng-verify-secret-err",
+		"client_id":     "cid-verify-secret-err",
+		"client_secret": "original-secret",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+
+	secretKey := JiraASASecretKey(created.ID, JiraASASecretFieldClientSecret)
+
+	// Transient secret backend error must mark the ASA unverified with secret_backend_error, NOT auth_failed.
+	fb.mu.Lock()
+	fb.failGetKey = secretKey
+	fb.failErr = errors.New("kms temporarily unavailable")
+	fb.mu.Unlock()
+
+	verRec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts/"+created.ID+"/verify", nil)
+	require.Equal(t, http.StatusOK, verRec.Code, verRec.Body.String())
+	var verified JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(verRec.Body.Bytes(), &verified))
+	assert.Equal(t, store.JiraASAStateUnverified, verified.Status.State, "secret backend error must mark ASA unverified, not auth_failed")
+	assert.Equal(t, ErrCodeJiraASASecretBackendError, verified.Status.LastErrorCode)
+
+	// Missing secret (store.ErrNotFound) still marks auth_failed with asa_auth_failed.
+	fb.mu.Lock()
+	fb.failGetKey = secretKey
+	fb.failErr = store.ErrNotFound
+	fb.mu.Unlock()
+
+	verRec2 := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts/"+created.ID+"/verify", nil)
+	require.Equal(t, http.StatusOK, verRec2.Code, verRec2.Body.String())
+	var verified2 JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(verRec2.Body.Bytes(), &verified2))
+	assert.Equal(t, store.JiraASAStateAuthFailed, verified2.Status.State)
+	assert.Equal(t, jiraapp.ErrCodeASAAuthFailed, verified2.Status.LastErrorCode)
+}
+
+func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
+	type matrixEnv struct {
+		srv    *Server
+		s      store.Store
+		hooks  *hubstorefakes.HookStore
+		fb     *failingGetSecretBackend
+		asaID  string
+		asaUpd time.Time
+		cancel context.CancelFunc
+	}
+
+	assertSecretKeys := func(t *testing.T, srv *Server, s store.Store, want map[string]string) {
+		t.Helper()
+		ctx := context.Background()
+		list, err := s.ListSecrets(ctx, store.SecretFilter{Scope: store.ScopeHub, ScopeID: srv.hubID})
+		require.NoError(t, err)
+		got := map[string]string{}
+		for _, sec := range list {
+			if !strings.HasPrefix(sec.Key, "jira.asa.") {
+				continue
+			}
+			sv, getErr := srv.secretBackend.Get(ctx, sec.Key, store.ScopeHub, srv.hubID)
+			require.NoError(t, getErr)
+			got[sec.Key] = sv.Value
+		}
+		assert.Equal(t, want, got, "stored jira.asa.* secrets mismatch")
+	}
+
+	newMatrixEnv := func(t *testing.T) *matrixEnv {
+		t.Helper()
+		var hooks *hubstorefakes.HookStore
+		srv, s, _, _ := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+			hooks = &hubstorefakes.HookStore{Store: inner}
+			return hooks
+		})
+		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+		_, ts := newFakeAtlassianServer(t)
+		configureJiraTestSite(srv, ts)
+
+		localBackend := secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher)
+		fb := &failingGetSecretBackend{SecretBackend: localBackend}
+		srv.SetSecretBackend(fb)
+
+		return &matrixEnv{srv: srv, s: s, hooks: hooks, fb: fb}
+	}
+
+	seedASA := func(t *testing.T, env *matrixEnv, withMCP bool) {
+		t.Helper()
+		payload := map[string]any{
+			"name":          "eng-matrix",
+			"client_id":     "cid-matrix",
+			"client_secret": "orig-client-secret",
+		}
+		if withMCP {
+			payload["mcp_api_key"] = "orig-mcp-key"
+		}
+		rec := doJiraASAAdminReq(t, env.srv, http.MethodPost, "/api/v1/jira/service-accounts", payload)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var created JiraServiceAccountResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+		env.asaID = created.ID
+		env.asaUpd = created.Updated
+	}
+
+	cases := []struct {
+		name       string
+		seed       bool
+		seedMCP    bool
+		setup      func(t *testing.T, env *matrixEnv) (method, path string, body any)
+		wantStatus int
+		wantErrSub string
+		verify     func(t *testing.T, env *matrixEnv, rec *httptest.ResponseRecorder)
+	}{
+		// --- POST ---
+		{
+			name: "post_secret_error_step1_client_secret",
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.failSetFn = func(name string) error {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldClientSecret) {
+						return errors.New("backend write failed")
+					}
+					return nil
+				}
+				return http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+					"name": "eng-post-1", "client_id": "cid-1", "client_secret": "s1", "mcp_api_key": "m1",
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name: "post_secret_error_step2_mcp_api_key",
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.failSetFn = func(name string) error {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						return errors.New("backend write failed on mcp key")
+					}
+					return nil
+				}
+				return http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+					"name": "eng-post-2", "client_id": "cid-2", "client_secret": "s2", "mcp_api_key": "m2",
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name: "post_ctx_cancel_after_client_secret",
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.onAfterSet = func(name string) {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldClientSecret) {
+						env.cancel()
+					}
+				}
+				return http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+					"name": "eng-post-cancel", "client_id": "cid-c", "client_secret": "sc", "mcp_api_key": "mc",
+				}
+			},
+			wantStatus: http.StatusCreated,
+			verify: func(t *testing.T, env *matrixEnv, rec *httptest.ResponseRecorder) {
+				var resp JiraServiceAccountResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+				assert.True(t, resp.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(resp.ID, JiraASASecretFieldClientSecret): "sc",
+					JiraASASecretKey(resp.ID, JiraASASecretFieldMCPAPIKey):    "mc",
+				})
+			},
+		},
+		{
+			name: "post_ctx_cancel_after_client_secret_and_row_conflict_name",
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.onAfterSet = func(name string) {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldClientSecret) {
+						env.cancel()
+					}
+				}
+				env.hooks.OnCreateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount) error {
+					return store.ErrJiraServiceAccountNameConflict
+				}
+				return http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+					"name": "eng-post-cancel-conflict", "client_id": "cid-cc", "client_secret": "scc", "mcp_api_key": "mcc",
+				}
+			},
+			wantStatus: http.StatusConflict,
+			wantErrSub: ErrCodeJiraASANameConflict,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name: "post_row_conflict_name",
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnCreateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount) error {
+					return store.ErrJiraServiceAccountNameConflict
+				}
+				return http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+					"name": "eng-post-nc", "client_id": "cid-nc", "client_secret": "snc", "mcp_api_key": "mnc",
+				}
+			},
+			wantStatus: http.StatusConflict,
+			wantErrSub: ErrCodeJiraASANameConflict,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name: "post_row_conflict_account_id",
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnCreateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount) error {
+					return store.ErrJiraServiceAccountAccountIDConflict
+				}
+				return http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+					"name": "eng-post-ac", "client_id": "cid-ac", "client_secret": "sac", "mcp_api_key": "mac",
+				}
+			},
+			wantStatus: http.StatusConflict,
+			wantErrSub: ErrCodeJiraASAAccountIDConflict,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name: "post_row_error_and_compensation_delete_fails",
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnCreateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount) error {
+					return errors.New("db insert failed")
+				}
+				env.fb.failDeleteFn = func(_ string) error {
+					return errors.New("backend delete failed during compensation")
+				}
+				return http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+					"name": "eng-post-comp", "client_id": "cid-comp", "client_secret": "scomp",
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				// Residual case: primary error returned, no row created; compensation failure is logged.
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+			},
+		},
+
+		// --- PUT: set key ---
+		{
+			name: "put_set_key_secret_error",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.failSetFn = func(name string) error {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						return errors.New("mcp key set failed")
+					}
+					return nil
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"mcp_api_key": "new-mcp-key", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.False(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+				})
+			},
+		},
+		{
+			name: "put_set_key_ctx_cancel_after_set",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.onAfterSet = func(name string) {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						env.cancel()
+					}
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"mcp_api_key": "new-mcp-key", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusOK,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.True(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+					JiraASASecretKey(env.asaID, JiraASASecretFieldMCPAPIKey):    "new-mcp-key",
+				})
+			},
+		},
+		{
+			name: "put_set_key_row_version_conflict",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					return store.ErrVersionConflict
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"mcp_api_key": "new-mcp-key", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusConflict,
+			wantErrSub: ErrCodeJiraASAVersionConflict,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.False(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+				})
+			},
+		},
+		{
+			name: "put_set_key_row_not_found",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					return store.ErrNotFound
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"mcp_api_key": "new-mcp-key", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusNotFound,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+
+		// --- PUT: rotate client_secret (+ set mcp_api_key) ---
+		{
+			name: "put_rotate_secret_error_step2",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.failSetFn = func(name string) error {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						return errors.New("step2 write failed")
+					}
+					return nil
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"client_secret": "rotated-secret", "mcp_api_key": "new-mcp-key", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.False(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+				})
+			},
+		},
+		{
+			name: "put_rotate_ctx_cancel_after_client_secret",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.onAfterSet = func(name string) {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldClientSecret) {
+						env.cancel()
+					}
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"client_secret": "rotated-secret", "mcp_api_key": "new-mcp-key", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusOK,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.True(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "rotated-secret",
+					JiraASASecretKey(env.asaID, JiraASASecretFieldMCPAPIKey):    "new-mcp-key",
+				})
+			},
+		},
+		{
+			name: "put_rotate_row_version_conflict",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					return store.ErrVersionConflict
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"client_secret": "rotated-secret", "mcp_api_key": "new-mcp-key", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusConflict,
+			wantErrSub: ErrCodeJiraASAVersionConflict,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.False(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+				})
+			},
+		},
+		{
+			name: "put_rotate_row_not_found",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					return store.ErrNotFound
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"client_secret": "rotated-secret", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusNotFound,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name: "put_rotate_secret_error_step2_and_compensation_restore_fails",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				clientSecretSetCount := 0
+				env.fb.failSetFn = func(name string) error {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						return errors.New("step2 write failed")
+					}
+					if strings.HasSuffix(name, "."+JiraASASecretFieldClientSecret) {
+						clientSecretSetCount++
+						if clientSecretSetCount > 1 {
+							return errors.New("compensation restore failed")
+						}
+					}
+					return nil
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"client_secret": "rotated-secret", "mcp_api_key": "new-mcp-key", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				// Residual case: primary error returned, row unchanged; compensation failure is logged.
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.False(t, row.MCPKeyPresent)
+			},
+		},
+
+		// --- PUT: clear key ---
+		{
+			name:    "put_clear_key_secret_error",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.failDeleteFn = func(name string) error {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						return errors.New("mcp key delete failed")
+					}
+					return nil
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"clear_mcp_api_key": true, "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.True(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+					JiraASASecretKey(env.asaID, JiraASASecretFieldMCPAPIKey):    "orig-mcp-key",
+				})
+			},
+		},
+		{
+			name:    "put_clear_key_ctx_cancel_after_delete",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.onAfterDelete = func(name string) {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						env.cancel()
+					}
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"clear_mcp_api_key": true, "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusOK,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.False(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+				})
+			},
+		},
+		{
+			name:    "put_clear_key_row_version_conflict",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					return store.ErrVersionConflict
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"clear_mcp_api_key": true, "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusConflict,
+			wantErrSub: ErrCodeJiraASAVersionConflict,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.True(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+					JiraASASecretKey(env.asaID, JiraASASecretFieldMCPAPIKey):    "orig-mcp-key",
+				})
+			},
+		},
+		{
+			name:    "put_clear_key_row_not_found",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					return store.ErrNotFound
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"clear_mcp_api_key": true, "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusNotFound,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+
+		// --- PUT: rename-only ---
+		{
+			name: "put_rename_row_name_conflict",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					return store.ErrJiraServiceAccountNameConflict
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"name": "eng-renamed", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusConflict,
+			wantErrSub: ErrCodeJiraASANameConflict,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.Equal(t, "eng-matrix", row.Name)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+				})
+			},
+		},
+		{
+			name: "put_rename_row_not_found",
+			seed: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(_ context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					return store.ErrNotFound
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"name": "eng-renamed", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusNotFound,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+
+		// --- DELETE ---
+		{
+			name:    "delete_secret_error_preserves_row_and_retry_succeeds",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.failDeleteFn = func(name string) error {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						return errors.New("secret delete unavailable")
+					}
+					return nil
+				}
+				return http.MethodDelete, "/api/v1/jira/service-accounts/" + env.asaID, nil
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				// Row remains intact so retry can finish deleting secrets + row.
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.Equal(t, env.asaID, row.ID)
+
+				env.fb.mu.Lock()
+				env.fb.failDeleteFn = nil
+				env.fb.mu.Unlock()
+				retryRec := doJiraASAAdminReq(t, env.srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+env.asaID, nil)
+				require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name:    "delete_ctx_cancel_after_first_secret_delete",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.onAfterDelete = func(name string) {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldClientSecret) {
+						env.cancel()
+					}
+				}
+				return http.MethodDelete, "/api/v1/jira/service-accounts/" + env.asaID, nil
+			},
+			wantStatus: http.StatusNoContent,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name: "delete_row_not_found_sweeps_orphan_secrets",
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				orphanID := uuid.New().String()
+				require.NoError(t, env.srv.SetJiraASASecret(context.Background(), orphanID, JiraASASecretFieldClientSecret, "orphan-secret", "admin"))
+				require.NoError(t, env.srv.SetJiraASASecret(context.Background(), orphanID, JiraASASecretFieldMCPAPIKey, "orphan-mcp", "admin"))
+				return http.MethodDelete, "/api/v1/jira/service-accounts/" + orphanID, nil
+			},
+			wantStatus: http.StatusNotFound,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name:    "delete_row_delete_error_after_secrets_deleted_and_retry_succeeds",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnDeleteJiraServiceAccount = func(_ context.Context, _ string) error {
+					return errors.New("db delete failed")
+				}
+				return http.MethodDelete, "/api/v1/jira/service-accounts/" + env.asaID, nil
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+				env.hooks.OnDeleteJiraServiceAccount = nil
+				retryRec := doJiraASAAdminReq(t, env.srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+env.asaID, nil)
+				require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newMatrixEnv(t)
+			if tc.seed {
+				seedASA(t, env, tc.seedMCP)
+			}
+			reqCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			env.cancel = cancel
+
+			method, path, body := tc.setup(t, env)
+			rec := doJiraASAAdminReqWithCtx(t, reqCtx, env.srv, method, path, body)
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			if tc.wantErrSub != "" {
+				assert.Contains(t, rec.Body.String(), tc.wantErrSub)
+			}
+			tc.verify(t, env, rec)
+		})
+	}
 }
