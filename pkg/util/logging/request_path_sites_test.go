@@ -76,6 +76,7 @@ var requestPathSites = []requestPathSite{
 	{"operational_settings.go", "ApplySnapshot", "URL(bare)", 2, "not a request URL: the server.hub.content_url setting value; compared, validated or used as a dedup key; never logged"},
 	{"admin_allow_list.go", "Server.handleAdminAllowListByEmail", "URL.Path", 1, "routing: extracts ids and sub-routes"},
 	{"admin_invites.go", "Server.handleAdminInviteByID", "URL.Path", 1, "routing: extracts ids and sub-routes"},
+	{"handlers_federated_workloads.go", "Server.handleAdminFederatedWorkloadByID", "URL.Path", 1, "routing: extracts workload id"},
 	{"admin_maintenance.go", "Server.handleAdminMaintenanceMigrations", "URL.Path", 1, "routing: extracts ids and sub-routes"},
 	{"admin_maintenance.go", "Server.handleAdminMaintenanceOps", "URL.Path", 1, "routing: extracts ids and sub-routes"},
 	{"admin_mode.go", "adminModeMiddleware", "URL.Path", 1, "comparison: matches admin-mode exempt paths"},
