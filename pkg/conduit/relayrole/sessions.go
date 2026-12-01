@@ -19,6 +19,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
 )
@@ -138,7 +139,7 @@ func (ro *Role) RecheckSessions(ctx context.Context, trigger string) {
 			switch {
 			case res.Close:
 				ro.log.Info("Conduit relay: session closed by re-check", "trigger", trigger, "session_id", res.SessionID, "code", res.CloseCode, "reason", res.Reason)
-				ro.closeSession(res.SessionID, res.CloseCode, closeReasonFor(res.CloseCode))
+				ro.closeSession(res.SessionID, res.CloseCode, closeReasonFor(res.CloseCode, res.Reason))
 			case res.OK:
 				ro.setToken(res.SessionID, res.AdmissionToken)
 			}
@@ -146,10 +147,24 @@ func (ro *Role) RecheckSessions(ctx context.Context, trigger string) {
 	}
 }
 
-// closeReasonFor is the close reason token of a hub-ordered close code.
-func closeReasonFor(code uint32) string {
-	if code == relay.CloseTargetNotFound {
+// closeReasonFor returns the wire close reason token for a hub-ordered close.
+// Only coarse public reason tokens matching code are passed through; empty or
+// detailed internal reasons fall back to the coarse default for code so
+// internal policy or credential diagnostics never leak to clients.
+func closeReasonFor(code uint32, reason string) string {
+	switch code {
+	case conduit.CloseUnauthenticated:
+		if reason == relay.ReasonUnauthenticated || reason == "authz_expired" {
+			return reason
+		}
+		return relay.ReasonUnauthenticated
+	case conduit.CloseForbidden:
+		return relay.ReasonForbidden
+	case relay.CloseTargetNotFound:
 		return relay.ReasonTargetNotFound
+	case relay.CloseSupersededIncarnation:
+		return relay.ReasonSupersededIncarnation
+	default:
+		return relay.ReasonUnauthenticated
 	}
-	return relay.ReasonUnauthenticated
 }

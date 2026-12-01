@@ -256,14 +256,22 @@ func TestStreamRenewalSentAsAuthRefreshUnchanged(t *testing.T) {
 
 // TestStreamRefusalCloses4401: a refused re-check closes the stream with
 // 4401, including a refusal for a grant that does not match its inputs.
+// Coarse public reasons pass through; internal diagnostic reasons collapse to
+// the coarse unauthenticated token.
 func TestStreamRefusalCloses4401(t *testing.T) {
-	for _, reason := range []string{"authz_expired", "grant mismatch"} {
-		t.Run(reason, func(t *testing.T) {
+	for _, tc := range []struct {
+		hubReason  string
+		wantReason string
+	}{
+		{"authz_expired", "authz_expired"},
+		{"grant mismatch", relay.ReasonUnauthenticated},
+	} {
+		t.Run(tc.hubReason, func(t *testing.T) {
 			hub := newFakeHub(t)
 			clk := clock.NewFake(t0)
 			ro := newStreamRole(t, hub, clk, nil)
 			hub.setAnswer(func(path string, body []byte) hubAnswer {
-				return hubAnswer{status: http.StatusOK, body: relay.HubStreamRecheckResponse{Results: []relay.HubStreamRecheckResult{{Close: true, CloseCode: conduit.CloseUnauthenticated, Reason: reason}}}}
+				return hubAnswer{status: http.StatusOK, body: relay.HubStreamRecheckResponse{Results: []relay.HubStreamRecheckResult{{Close: true, CloseCode: conduit.CloseUnauthenticated, Reason: tc.hubReason}}}}
 			})
 			rec := &streamRecorder{}
 			defer trackStream(ro, rec)()
@@ -273,8 +281,73 @@ func TestStreamRefusalCloses4401(t *testing.T) {
 			}
 			rec.mu.Lock()
 			defer rec.mu.Unlock()
+			if len(rec.reasons) != 1 || rec.reasons[0] != tc.wantReason {
+				t.Fatalf("reasons %v, want [%q]", rec.reasons, tc.wantReason)
+			}
 			if len(rec.renewed) != 0 {
 				t.Fatal("a refusal forwarded something to the target")
+			}
+		})
+	}
+}
+
+// TestStreamRefusalCloses4403Forbidden: a forbidden re-check closes the stream
+// with 4403 and the coarse "forbidden" reason, never leaking internal detail.
+func TestStreamRefusalCloses4403Forbidden(t *testing.T) {
+	for _, hubReason := range []string{relay.ReasonForbidden, "role downgraded from admin to member", ""} {
+		t.Run("reason="+hubReason, func(t *testing.T) {
+			hub := newFakeHub(t)
+			clk := clock.NewFake(t0)
+			ro := newStreamRole(t, hub, clk, nil)
+			hub.setAnswer(func(path string, body []byte) hubAnswer {
+				return hubAnswer{status: http.StatusOK, body: relay.HubStreamRecheckResponse{Results: []relay.HubStreamRecheckResult{{Close: true, CloseCode: conduit.CloseForbidden, Reason: hubReason}}}}
+			})
+			rec := &streamRecorder{}
+			defer trackStream(ro, rec)()
+			clk.Advance(8 * time.Minute)
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			if len(rec.closed) != 1 || rec.closed[0] != conduit.CloseForbidden {
+				t.Fatalf("closes %v, want [4403]", rec.closed)
+			}
+			if len(rec.reasons) != 1 || rec.reasons[0] != relay.ReasonForbidden {
+				t.Fatalf("reasons %v, want [%q]", rec.reasons, relay.ReasonForbidden)
+			}
+			if len(rec.renewed) != 0 {
+				t.Fatal("a refusal forwarded something to the target")
+			}
+		})
+	}
+}
+
+// TestCloseReasonFor pins the allowlist of wire close reasons forwarded from
+// the hub: coarse public tokens matching the close code pass through, while
+// empty or detailed internal diagnostics collapse to the coarse default.
+func TestCloseReasonFor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		code   uint32
+		reason string
+		want   string
+	}{
+		{"4401 authz_expired", conduit.CloseUnauthenticated, "authz_expired", "authz_expired"},
+		{"4401 unauthenticated", conduit.CloseUnauthenticated, relay.ReasonUnauthenticated, relay.ReasonUnauthenticated},
+		{"4401 internal detail stripped", conduit.CloseUnauthenticated, "agent held", relay.ReasonUnauthenticated},
+		{"4401 empty", conduit.CloseUnauthenticated, "", relay.ReasonUnauthenticated},
+		{"4401 mismatched token", conduit.CloseUnauthenticated, relay.ReasonForbidden, relay.ReasonUnauthenticated},
+		{"4403 forbidden", conduit.CloseForbidden, relay.ReasonForbidden, relay.ReasonForbidden},
+		{"4403 internal detail stripped", conduit.CloseForbidden, "project role changed", relay.ReasonForbidden},
+		{"4403 empty", conduit.CloseForbidden, "", relay.ReasonForbidden},
+		{"4403 mismatched token", conduit.CloseForbidden, "authz_expired", relay.ReasonForbidden},
+		{"4404 target_not_found", relay.CloseTargetNotFound, relay.ReasonTargetNotFound, relay.ReasonTargetNotFound},
+		{"4404 internal detail stripped", relay.CloseTargetNotFound, "agent deleted", relay.ReasonTargetNotFound},
+		{"4409 superseded_incarnation", relay.CloseSupersededIncarnation, relay.ReasonSupersededIncarnation, relay.ReasonSupersededIncarnation},
+		{"4409 internal detail stripped", relay.CloseSupersededIncarnation, "epoch 3 < 4", relay.ReasonSupersededIncarnation},
+		{"unknown code falls back", 4499, "internal detail", relay.ReasonUnauthenticated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := closeReasonFor(tc.code, tc.reason); got != tc.want {
+				t.Fatalf("closeReasonFor(%d, %q) = %q, want %q", tc.code, tc.reason, got, tc.want)
 			}
 		})
 	}

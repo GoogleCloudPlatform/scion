@@ -284,7 +284,7 @@ func (s *StreamScheduler) recheck(ctx context.Context, trigger string, batch []*
 			st.closed = true
 			stopTimers(st)
 			st.mu.Unlock()
-			st.Close(res.CloseCode, closeReasonFor(res.CloseCode))
+			st.Close(res.CloseCode, closeReasonFor(res.CloseCode, res.Reason))
 		case res.Renew:
 			st.mu.Lock()
 			if st.closed {
