@@ -52,12 +52,11 @@ const (
 	KindJudgments ruleengine.Kind = ruleengine.Kind(spec.KindJudgments)
 )
 
-// Ordered rule-chain step constants and bounds (SP1 §1.2).
+// Ordered rule-chain step constants and bounds (SP1 §1.2, F6).
 const (
-	ChainVersion          = 1
-	MaxChainSteps         = 8
-	MaxChainJudgmentSteps = 2
-	MaxChainBytes         = 64 * 1024
+	ChainVersion  = 1
+	MaxChainSteps = 8
+	MaxChainBytes = 64 * 1024
 
 	StepRoleGuard     = "guard"
 	StepRoleViolation = "violation"

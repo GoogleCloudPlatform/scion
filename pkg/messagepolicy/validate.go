@@ -139,7 +139,7 @@ func ChainAuthoringScope(chainsOn, systemOneOn bool) ChainAuthoringScopeInfo {
 			Role:    StepRoleJudgment,
 			Dialect: StepDialectSystemOne,
 		})
-		maxJudgment = MaxChainJudgmentSteps
+		maxJudgment = MaxChainSteps
 		mapping = ChainAuthoringJudgmentMapping{
 			Ops:             slices.Clone(VerdictMappingOps),
 			Verdicts:        slices.Clone(VerdictMappingVerdicts),
@@ -751,18 +751,8 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 			}
 		}
 
-		// Enforce the <=2 judgment-step cap outside the out-of-scope branch (O1)
-		// so chains with >2 judgment steps fail with 400 validation_error on
-		// steps[2].role even when judgment steps are admitted.
 		if st.Role == StepRoleJudgment {
 			judgmentCount++
-			if judgmentCount > MaxChainJudgmentSteps {
-				return &ValidationError{
-					Code:    ErrCodeValidation,
-					Field:   fieldPrefix + ".role",
-					Message: fmt.Sprintf("chain may contain at most %d judgment steps", MaxChainJudgmentSteps),
-				}
-			}
 		}
 
 		if !slices.Contains(scope.StepKinds, ChainAuthoringStepKind{Role: st.Role, Dialect: st.Dialect}) {

@@ -75,7 +75,7 @@ package version
 //     policy rows store a fail-closed sentinel in violation_rule so older binaries
 //     cannot silently bypass them, and cannot honor the chain column.
 //
-// Current floor (nightly-20261201):
+// Earlier guarded migrations (nightly-20261201):
 //   - Widened message-policy chain authoring (W, SP1 §4): chain-native CEL
 //     policies may now target all four enforced surfaces (agent_to_user,
 //     agent_to_conversation, agent_dm, mention_delivery) in both enforce and
@@ -87,4 +87,11 @@ package version
 //     chains (SP1/SP2 P4+P5): P1–P3/W binaries evaluate judgment-step chains as
 //     failed/chain_unsupported through on_failed (which admits when on_failed=admit)
 //     and cannot honor stored system_one or verdict_mapping step fields.
-const DowngradeFloor = "nightly-20261201"
+//
+// Current floor (nightly-20261202):
+//   - Removal of the max-2 judgment steps per policy limit (F6): message-policy
+//     chains may now contain up to max_steps (8) judgment steps. A P4+P5-era
+//     binary (nightly-20261201) evaluates chains with 3+ judgment steps as
+//     failed/chain_unsupported through on_failed (which admits when
+//     on_failed=admit), creating a supported-downgrade bypass.
+const DowngradeFloor = "nightly-20261202"

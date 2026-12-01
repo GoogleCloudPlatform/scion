@@ -27,15 +27,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone/provider"
 )
 
-// IsChainSupported reports whether steps can be evaluated by the P4+P5
-// ChainRun runtime adapter: 1..MaxChainSteps steps, at most
-// MaxChainJudgmentSteps judgment steps, every step either {guard|violation, cel}
-// or {judgment, system_one} (P4+P5 §1.8).
+// IsChainSupported reports whether steps can be evaluated by the ChainRun
+// runtime adapter: 1..MaxChainSteps steps, every step either
+// {guard|violation, cel} or {judgment, system_one} (P4+P5 §1.8, F6).
 func IsChainSupported(steps []ChainStepInput) bool {
 	if len(steps) == 0 || len(steps) > MaxChainSteps {
 		return false
 	}
-	judgments := 0
 	for _, st := range steps {
 		switch st.Role {
 		case StepRoleGuard, StepRoleViolation:
@@ -44,10 +42,6 @@ func IsChainSupported(steps []ChainStepInput) bool {
 			}
 		case StepRoleJudgment:
 			if st.Dialect != StepDialectSystemOne {
-				return false
-			}
-			judgments++
-			if judgments > MaxChainJudgmentSteps {
 				return false
 			}
 		default:
