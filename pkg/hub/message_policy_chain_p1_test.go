@@ -385,20 +385,14 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 	require.Equal(t, http.StatusOK, rr.Code)
 
 	// 4. Persisted chain policy with a shape unsupported by IsChainSupported
-	// (> MaxChainSteps = 9 steps, including a judgment/system_one step, seeded
-	// directly in store to bypass authoring validation) on agent_dm/shadow
-	// resolves as failed/chain_unsupported (never dialect_disabled, no Phase A)
-	// via on_failed=admit with NO sentinel evaluation (D4).
-	nineSteps := []store.MessagePolicyStep{
+	// (unknown step role "future_role" alongside a judgment/system_one step at
+	// index 0 — passes CreateMessagePolicy's 1..8 step-count check while failing
+	// IsChainSupported) on agent_dm/shadow resolves as failed/chain_unsupported
+	// (never dialect_disabled, no Phase A) via on_failed=admit with NO sentinel
+	// evaluation (D4).
+	unsupportedSteps := []store.MessagePolicyStep{
 		{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
-		{ID: "s2", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
-		{ID: "s3", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
-		{ID: "s4", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
-		{ID: "s5", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
-		{ID: "s6", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
-		{ID: "s7", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
-		{ID: "s8", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
-		{ID: "s9", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+		{ID: "x2", Role: "future_role", Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
 	}
 	seedUnsupported := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
@@ -410,7 +404,7 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("seeded-unsupported-chain"),
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
-			Steps:   nineSteps,
+			Steps:   unsupportedSteps,
 		},
 		OnFailed: store.MessagePolicyOutcomeAdmit,
 	}
@@ -445,7 +439,7 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 	assert.Equal(t, messagepolicy.HandlingOutcomeFailed+messagepolicy.ReasonChainUnsupported, prov.ConsumerHandling)
 	assert.Equal(t, messagepolicy.ChainVerdictError, prov.Verdict)
 
-	// Also verify shadow mode on a seeded unsupported (> MaxChainSteps) chain policy -> failed/chain_unsupported, never sentinel.
+	// Also verify shadow mode on a seeded unsupported (judgment + unknown role) chain policy -> failed/chain_unsupported, never sentinel.
 	seedShadow := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "seeded-shadow-chain",
@@ -456,7 +450,7 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("seeded-shadow-chain"),
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
-			Steps:   nineSteps,
+			Steps:   unsupportedSteps,
 		},
 		OnFailed: store.MessagePolicyOutcomeAdmit,
 	}
