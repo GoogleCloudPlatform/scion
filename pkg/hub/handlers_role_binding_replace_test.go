@@ -588,22 +588,22 @@ func TestAdminRoleBindingReplace_SystemScopeAndInvariants(t *testing.T) {
 
 		unsafeRD, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
 			ID: tid("rd-hm-unsafe"), Name: "hm-unsafe-clone", ScopeType: store.RoleScopeSystem,
-			Permissions: []string{"agent.read", "skill.read", "template.list"}, CreatedAt: now, UpdatedAt: now,
+			Permissions: []string{"agent.read", "skill.create", "template.update"}, CreatedAt: now, UpdatedAt: now,
 		})
 		require.NoError(t, err)
 		safeRD, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
 			ID: tid("rd-hm-safe"), Name: "hm-safe-custom", ScopeType: store.RoleScopeSystem,
-			Permissions: []string{"agent.read", "project.read"}, CreatedAt: now, UpdatedAt: now,
+			Permissions: []string{"agent.read", "project.read", "skill.read", "template.list"}, CreatedAt: now, UpdatedAt: now,
 		})
 		require.NoError(t, err)
 
-		// Unsafe custom role carrying bare skill.read/template.list -> 422.
+		// Unsafe custom role carrying bare catalog write permissions -> 422.
 		rec := doReplaceSessionRequest(t, srv, admin, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]interface{}{
 			"existingBindingId": existing.ID, "newRoleDefinitionId": unsafeRD.ID,
 		})
 		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), "hub_members_unsupported_catalog_permissions")
-		assert.Contains(t, rec.Body.String(), "skill.read")
+		assert.Contains(t, rec.Body.String(), "skill.create")
 
 		// Existing binding remains intact.
 		_, err = s.GetRoleBinding(ctx, existing.ID)
