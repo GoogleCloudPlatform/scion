@@ -2117,12 +2117,12 @@ type admissionHoldProbe struct {
 	checked chan struct{}
 }
 
-func newAdmissionHoldProbe(agentID string) admissionHoldProbe {
-	return admissionHoldProbe{agentID: agentID, checked: make(chan struct{})}
+func newAdmissionHoldProbe(agentID string) *admissionHoldProbe {
+	return &admissionHoldProbe{agentID: agentID, checked: make(chan struct{})}
 }
 
 func (p *admissionHoldProbe) note(agentID string) {
-	if agentID == p.agentID && p.checked != nil {
+	if p != nil && agentID == p.agentID && p.checked != nil {
 		p.once.Do(func() { close(p.checked) })
 	}
 }
@@ -2161,7 +2161,7 @@ func (f *holdE2EFixture) connectDeliverSessionAndWaitIdle(t *testing.T, hubURL s
 type stopOnGetUserHoldStore struct {
 	store.Store
 	fault   *storeFaultSwitch
-	probe   admissionHoldProbe
+	probe   *admissionHoldProbe
 	inner   store.Store
 	agentID string
 	userID  string
@@ -2195,7 +2195,7 @@ func (s *stopOnGetUserHoldStore) GetUser(ctx context.Context, id string) (*store
 type cancelAfterClaimHoldStore struct {
 	store.Store
 	fault  *storeFaultSwitch
-	probe  admissionHoldProbe
+	probe  *admissionHoldProbe
 	cancel context.CancelFunc
 	once   sync.Once
 }
@@ -2234,7 +2234,7 @@ func TestHoldA2_Round1_REQ3_OPT6_RefusedReholdAndTimeoutNeverOrphan(t *testing.T
 		// Connect session first when no rows are held and wait for admission's
 		// revalidation (GetUser) and initial no-op re-drive pass to finish
 		// before seeding held rows and arming the fault.
-		f.connectDeliverSessionAndWaitIdle(t, f.public.URL, &wrapper.probe)
+		f.connectDeliverSessionAndWaitIdle(t, f.public.URL, wrapper.probe)
 
 		m1 := f.seedHeldMessage(t, "user:"+f.launched.OwnerID, f.launched.OwnerID, "orphan-1-user", time.Now().Add(10*time.Minute))
 		m2 := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "orphan-2-agent", time.Now().Add(10*time.Minute))
@@ -2271,7 +2271,7 @@ func TestHoldA2_Round1_REQ3_OPT6_RefusedReholdAndTimeoutNeverOrphan(t *testing.T
 		// Connect session first when no rows are held and wait for admission's
 		// initial no-op re-drive pass to finish before seeding held rows, so we
 		// drive one explicit pass whose context cancels right after ClaimHeldMessages.
-		ca := f.connectDeliverSessionAndWaitIdle(t, f.public.URL, &wrapper.probe)
+		ca := f.connectDeliverSessionAndWaitIdle(t, f.public.URL, wrapper.probe)
 		m1 := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "timeout-rehold-1", time.Now().Add(10*time.Minute))
 		m2 := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "timeout-rehold-2", time.Now().Add(10*time.Minute))
 
