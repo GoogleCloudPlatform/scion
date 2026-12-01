@@ -77,17 +77,31 @@ func (s *deliverCapsStore) set(containerID string, supported bool) {
 	s.m[containerID] = supported
 }
 
+// deliverProbeResult distinguishes a container that supports `sciontool deliver`,
+// one that definitively lacks it (older image), and a transient probe failure
+// (e.g. timeout, transport error, or empty stdout) that must not be cached.
+type deliverProbeResult int
+
+const (
+	deliverProbeUnsupported deliverProbeResult = iota
+	deliverProbeSupported
+	deliverProbeTransientError
+)
+
 // probeDeliverSubcommand reports whether containerID has the `sciontool deliver`
 // subcommand, caching positive results and definitive unavailability (exit 127
 // or cobra's `unknown command "deliver"`) per container ID. Transient probe
-// failures (e.g. timeouts or transport errors during container startup) fall
-// back to the legacy path for that delivery only without poisoning the cache.
-func (m *AgentManager) probeDeliverSubcommand(ctx context.Context, containerID string) bool {
+// failures (including empty exit-0 output, timeouts, or transport errors) are
+// not cached.
+func (m *AgentManager) probeDeliverSubcommand(ctx context.Context, containerID string) deliverProbeResult {
 	if containerID == "" || m.Runtime == nil {
-		return false
+		return deliverProbeUnsupported
 	}
 	if supported, ok := m.deliverCaps.get(containerID); ok {
-		return supported
+		if supported {
+			return deliverProbeSupported
+		}
+		return deliverProbeUnsupported
 	}
 	pctx, cancel := context.WithTimeout(ctx, deliverCapsProbeTimeout)
 	defer cancel()
@@ -95,12 +109,19 @@ func (m *AgentManager) probeDeliverSubcommand(ctx context.Context, containerID s
 	if err != nil {
 		if isDefinitiveDeliverUnavailable(out, err) {
 			m.deliverCaps.set(containerID, false)
+			return deliverProbeUnsupported
 		}
-		return false
+		return deliverProbeTransientError
+	}
+	if strings.TrimSpace(out) == "" {
+		return deliverProbeTransientError
 	}
 	supported := parseDeliverCapabilities(out)
 	m.deliverCaps.set(containerID, supported)
-	return supported
+	if supported {
+		return deliverProbeSupported
+	}
+	return deliverProbeUnsupported
 }
 
 func isDefinitiveDeliverUnavailable(out string, err error) bool {
@@ -152,13 +173,13 @@ func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID stri
 
 	out, err := m.execRunner(containerID).Run(ctx, argv, strings.NewReader(req.Text))
 	if err != nil {
-		slog.Warn("sciontool deliver exited non-zero; falling back to legacy exec path",
+		slog.Warn("sciontool deliver exited non-zero",
 			"container_id", containerID, "error", err)
 		return tmuxdeliver.Result{}, false, err
 	}
 	res, ok := parseDeliverResult(out)
 	if !ok {
-		slog.Warn("sciontool deliver returned unparseable output; falling back to legacy exec path",
+		slog.Warn("sciontool deliver returned unparseable output",
 			"container_id", containerID, "output", strings.TrimSpace(out))
 		return tmuxdeliver.Result{}, false, fmt.Errorf("invalid sciontool deliver output")
 	}

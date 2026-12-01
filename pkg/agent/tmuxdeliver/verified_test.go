@@ -24,7 +24,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -547,9 +546,10 @@ func TestDeliverVerified_RealTmux(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Shell sleeps 700ms (missing the first paste + 500ms confirm window),
-		// then drains any unread input and waits for a line; upon reading a
-		// line containing "hello-delayed", writes the prompt-events file.
+		// Shell sleeps 700ms (past the 500ms first-attempt confirm window) before
+		// reading from the cooked-mode PTY (which buffers input until read); once
+		// it reads a line containing "hello-delayed", it writes the prompt-events
+		// file, exercising the late-confirmation + retry path.
 		script := fmt.Sprintf(`sleep 0.7; while read -r line; do case "$line" in *hello-delayed*) printf '{"nonce":"%s","seq":1,"at_ms":1,"event":"prompt-submit","event_seq":{"prompt-submit":1}}\n' > %q; break;; esac; done; sleep 10`, nonce, eventsPath)
 		runner := newIsolatedTmux(t, script)
 
@@ -624,8 +624,6 @@ type realTmuxSocketRunner struct {
 	socket string
 }
 
-var _ atomic.Bool // keep sync/atomic imported if needed
-
 func (r realTmuxSocketRunner) Run(ctx context.Context, argv []string, stdin io.Reader) (string, error) {
 	if len(argv) == 0 || argv[0] != "tmux" {
 		return "", fmt.Errorf("unexpected argv: %v", argv)
@@ -638,4 +636,311 @@ func (r realTmuxSocketRunner) Run(ctx context.Context, argv []string, stdin io.R
 		return string(out), fmt.Errorf("tmux %s: %w (%s)", strings.Join(argv[1:], " "), err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
+}
+
+type fakeClock struct {
+	t time.Time
+}
+
+func newFakeClock(start time.Time) *fakeClock { return &fakeClock{t: start} }
+func (c *fakeClock) Now() time.Time           { return c.t }
+func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	c.t = c.t.Add(d)
+	return true
+}
+
+func TestDeliverVerified_SkipReadyWaitIgnoredOnVerifyHook(t *testing.T) {
+	dir := t.TempDir()
+	clk := newFakeClock(time.Unix(1700000000, 0))
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   500 * time.Millisecond,
+		ReadyTimeout:  2 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		InterruptKeys: []string{"Escape", "C-c"},
+		Verify:        state.DeliveryVerifyHook,
+		VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+		VerifyTimeout: time.Second,
+		Retries:       1,
+	}, "interrupt text", VerifiedOptions{
+		Runner:            runner,
+		Interrupt:         true,
+		SkipReadyWait:     true, // broker passed --no-ready-wait, but container verify=hook is authoritative
+		InitRunPath:       filepath.Join(dir, "missing-init-run"),
+		ReadyMarkerPath:   filepath.Join(dir, "missing-ready"),
+		ReadyTimedOutPath: filepath.Join(dir, "timedout"),
+		PromptEventsPath:  filepath.Join(dir, "events"),
+		LockPath:          filepath.Join(dir, "deliver.lock"),
+		ReadyPollInterval: 200 * time.Millisecond,
+		IsBusy:            func() bool { return false },
+		Now:               clk.Now,
+		Sleep:             clk.Sleep,
+	})
+
+	if res.Outcome != OutcomeNotReadyTimeout {
+		t.Fatalf("expected not_ready_timeout when verify=hook even with SkipReadyWait=true, got %+v", res)
+	}
+	if res.Attempts != 1 {
+		t.Fatalf("expected Attempts=1, got %+v", res)
+	}
+	for _, argv := range runner.calls {
+		joined := strings.Join(argv, " ")
+		if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") ||
+			strings.Contains(joined, "Escape") || strings.Contains(joined, "C-c") {
+			t.Fatalf("must not paste or send interrupt keys when verify=hook and not ready, got call %q", joined)
+		}
+	}
+}
+
+func TestDeliverVerified_RetryDowngradesInterruptPaste(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready")
+	eventsPath := filepath.Join(dir, "events")
+	lockPath := filepath.Join(dir, "deliver.lock")
+	const nonce = "44444444444444444444444444444444"
+
+	clk := newFakeClock(time.Unix(1700000100, 0))
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   100 * time.Millisecond,
+		Timeout:  5 * time.Second,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, clk.Now().Add(-time.Second))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   100 * time.Millisecond,
+		ReadyTimeout:  5 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		InterruptKeys: []string{"Escape", "C-c"},
+		Verify:        state.DeliveryVerifyHook,
+		VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+		VerifyTimeout: 500 * time.Millisecond,
+		Retries:       1,
+	}, "interrupt once", VerifiedOptions{
+		Runner:              runner,
+		Interrupt:           true,
+		InitRunPath:         initPath,
+		ReadyMarkerPath:     readyPath,
+		PromptEventsPath:    eventsPath,
+		LockPath:            lockPath,
+		ConfirmPollInterval: 100 * time.Millisecond,
+		IsBusy:              func() bool { return false },
+		Now:                 clk.Now,
+		Sleep:               clk.Sleep,
+	})
+
+	if res.Outcome != OutcomeUnconfirmed || res.Attempts != 2 {
+		t.Fatalf("expected unconfirmed after 2 attempts, got %+v", res)
+	}
+	var pasteCount, escapeCount, ctrlCCount int
+	for _, argv := range runner.calls {
+		joined := strings.Join(argv, " ")
+		if strings.Contains(joined, "paste-buffer") {
+			pasteCount++
+		}
+		if strings.Contains(joined, "send-keys") && strings.Contains(joined, "Escape") {
+			escapeCount++
+		}
+		if strings.Contains(joined, "send-keys") && strings.Contains(joined, "C-c") {
+			ctrlCCount++
+		}
+	}
+	if pasteCount != 2 {
+		t.Fatalf("expected 2 pastes across attempt 1 + retry, got %d", pasteCount)
+	}
+	if escapeCount != 1 || ctrlCCount != 1 {
+		t.Fatalf("expected interrupt keys sent exactly once (attempt 1 only), got Escape=%d C-c=%d", escapeCount, ctrlCCount)
+	}
+}
+
+func TestDeliverVerified_EmptyTextSkipsConfirmAndRetry(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready")
+	eventsPath := filepath.Join(dir, "events")
+	lockPath := filepath.Join(dir, "deliver.lock")
+	const nonce = "55555555555555555555555555555555"
+
+	clk := newFakeClock(time.Unix(1700000100, 0))
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   100 * time.Millisecond,
+		Timeout:  5 * time.Second,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, clk.Now().Add(-time.Second))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   100 * time.Millisecond,
+		ReadyTimeout:  5 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyHook,
+		VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+		VerifyTimeout: 10 * time.Second,
+		Retries:       2,
+	}, "", VerifiedOptions{
+		Runner:           runner,
+		InitRunPath:      initPath,
+		ReadyMarkerPath:  readyPath,
+		PromptEventsPath: eventsPath,
+		LockPath:         lockPath,
+		IsBusy:           func() bool { return false },
+		Now:              clk.Now,
+		Sleep:            clk.Sleep,
+	})
+
+	if res.Outcome != OutcomeDelivered || res.Verified || res.Attempts != 1 || res.ConfirmMS != 0 {
+		t.Fatalf("expected empty-text delivery to skip confirm/retry and return delivered verified=false attempts=1, got %+v", res)
+	}
+	var submitCount int
+	for _, argv := range runner.calls {
+		if strings.Contains(strings.Join(argv, " "), "Enter") {
+			submitCount++
+		}
+	}
+	if submitCount != 1 {
+		t.Fatalf("expected exactly 1 submit pass for empty text, got %d", submitCount)
+	}
+}
+
+func TestDeliverVerified_RetryPreservesFirstSeqBaseline(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready")
+	eventsPath := filepath.Join(dir, "events")
+	lockPath := filepath.Join(dir, "deliver.lock")
+	const nonce = "66666666666666666666666666666666"
+
+	clk := newFakeClock(time.Unix(1700000100, 0))
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   100 * time.Millisecond,
+		Timeout:  5 * time.Second,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, clk.Now().Add(-time.Second))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+	// Simulate a late confirmation that lands right after attempt 1's confirm
+	// deadline expires (when isBusy is checked between attempts), before
+	// attempt 2 acquires the lock and pastes.
+	busyCalls := 0
+	isBusy := func() bool {
+		busyCalls++
+		if busyCalls == 2 { // busyAfter on attempt 1
+			pe := state.PromptEvents{
+				Nonce:    nonce,
+				Seq:      1,
+				AtMS:     clk.Now().UnixMilli(),
+				Event:    state.DeliveryVerifyEventPromptSubmit,
+				EventSeq: map[string]int64{state.DeliveryVerifyEventPromptSubmit: 1},
+			}
+			b, _ := json.Marshal(pe)
+			_ = os.WriteFile(eventsPath, b, 0o644)
+		}
+		return false
+	}
+
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   100 * time.Millisecond,
+		ReadyTimeout:  5 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyHook,
+		VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+		VerifyTimeout: 300 * time.Millisecond,
+		Retries:       1,
+	}, "hello late confirm", VerifiedOptions{
+		Runner:              runner,
+		InitRunPath:         initPath,
+		ReadyMarkerPath:     readyPath,
+		PromptEventsPath:    eventsPath,
+		LockPath:            lockPath,
+		ConfirmPollInterval: 100 * time.Millisecond,
+		IsBusy:              isBusy,
+		Now:                 clk.Now,
+		Sleep:               clk.Sleep,
+	})
+
+	if res.Outcome != OutcomeDelivered || !res.Verified || res.Attempts != 1 {
+		t.Fatalf("expected late confirmation before retry to return delivered verified=true attempts=1, got %+v", res)
+	}
+	var pasteCount int
+	for _, argv := range runner.calls {
+		if strings.Contains(strings.Join(argv, " "), "paste-buffer") {
+			pasteCount++
+		}
+	}
+	if pasteCount != 1 {
+		t.Fatalf("expected no duplicate paste after late confirmation, got %d pastes", pasteCount)
+	}
+}
+
+func TestDeliverVerified_ReadyTimedOutNoFollowSymlink(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	targetPath := filepath.Join(dir, "victim")
+	timedOutLink := filepath.Join(dir, "timedout-link")
+	const nonce = "77777777777777777777777777777777"
+
+	if err := os.WriteFile(targetPath, []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetPath, timedOutLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   100 * time.Millisecond,
+		Timeout:  400 * time.Millisecond,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	clk := newFakeClock(time.Unix(1700000100, 0))
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+	_ = DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   100 * time.Millisecond,
+		ReadyTimeout:  400 * time.Millisecond,
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyNone,
+	}, "hello", VerifiedOptions{
+		Runner:            runner,
+		InitRunPath:       initPath,
+		ReadyMarkerPath:   filepath.Join(dir, "missing-ready"),
+		ReadyTimedOutPath: timedOutLink,
+		LockPath:          filepath.Join(dir, "deliver.lock"),
+		ReadyPollInterval: 100 * time.Millisecond,
+		Now:               clk.Now,
+		Sleep:             clk.Sleep,
+	})
+
+	got, err := os.ReadFile(targetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "untouched" {
+		t.Fatalf("symlink target was overwritten: got %q, want %q", string(got), "untouched")
+	}
 }

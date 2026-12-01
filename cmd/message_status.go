@@ -81,7 +81,7 @@ func writeMessageDeliveryStatusText(cmd *cobra.Command, st *hubclient.MessageDel
 	}
 	_, _ = fmt.Fprintf(tw, "DELIVERY STATUS\t%s\n", st.DeliveryStatus)
 	_, _ = fmt.Fprintf(tw, "DISPATCH STATE\t%s\n", st.DispatchState)
-	_, _ = fmt.Fprintf(tw, "VERIFIED\t%s\n", formatVerifiedStatus(st.Verified))
+	_, _ = fmt.Fprintf(tw, "VERIFIED\t%s\n", formatVerifiedStatus(st.Verified, st.DeliveryStatus))
 	_, _ = fmt.Fprintf(tw, "HELD\t%t\n", st.Held)
 	_, _ = fmt.Fprintf(tw, "ACCEPTED AT\t%s\n", clitime.Format(st.AcceptedAt, clitime.Full))
 	if st.DispatchedAt != nil {
@@ -106,9 +106,12 @@ func writeMessageDeliveryStatusText(cmd *cobra.Command, st *hubclient.MessageDel
 	return tw.Flush()
 }
 
-func formatVerifiedStatus(verified *bool) string {
+func formatVerifiedStatus(verified *bool, deliveryStatus string) string {
 	if verified == nil {
-		return "unverified (legacy)"
+		if deliveryStatus == "delivered" {
+			return "unverified (legacy)"
+		}
+		return "-"
 	}
 	if *verified {
 		return "true"

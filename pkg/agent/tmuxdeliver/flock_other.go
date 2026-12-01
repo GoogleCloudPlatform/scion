@@ -20,9 +20,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 )
 
 func acquireDeliverLock(_ context.Context, _ string, _ func(context.Context, time.Duration) bool) (func(), error) {
 	return nil, fmt.Errorf("deliver lock: %w on this platform", errors.ErrUnsupported)
+}
+
+func writeFileNoFollow(path string, data []byte, perm os.FileMode) error {
+	return os.WriteFile(path, data, perm)
 }

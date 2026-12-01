@@ -56,3 +56,18 @@ func acquireDeliverLock(ctx context.Context, path string, sleep func(context.Con
 		}
 	}
 }
+
+// writeFileNoFollow writes data to path without following symlinks at the
+// destination path.
+func writeFileNoFollow(path string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, perm)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
+}

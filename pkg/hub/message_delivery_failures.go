@@ -492,7 +492,8 @@ func (s *Server) applyBrokerMessageDeliveryOutcome(ctx context.Context, brokerID
 	defer finCancel()
 
 	outcomeJSON := marshalBrokerDeliveryOutcome(d)
-	if d.Outcome == "unconfirmed" {
+	switch d.Outcome {
+	case "unconfirmed":
 		won, err := s.store.MarkMessageUnconfirmed(finCtx, msg.ID, outcomeJSON)
 		if err != nil {
 			slog.Error("message-failures: failed to mark message unconfirmed",
@@ -512,28 +513,32 @@ func (s *Server) applyBrokerMessageDeliveryOutcome(ctx context.Context, brokerID
 			)
 		}
 		return true
-	}
+	case "", "delivered":
+		won, err := s.store.MarkMessageDelivered(finCtx, msg.ID, outcomeJSON)
+		if err != nil {
+			slog.Error("message-failures: failed to mark message delivered",
+				"broker_id", brokerID, "message_id", msg.ID, "error", err)
+			return false
+		}
+		if !won {
+			return false
+		}
+		if s.messageLog != nil {
+			s.messageLog.Info("message delivery confirmed by broker; marked delivered",
+				"message_id", msg.ID,
+				"agent_id", agent.ID,
+				"project_id", agent.ProjectID,
+				"broker_id", brokerID,
+			)
+		}
 
-	won, err := s.store.MarkMessageDelivered(finCtx, msg.ID, outcomeJSON)
-	if err != nil {
-		slog.Error("message-failures: failed to mark message delivered",
-			"broker_id", brokerID, "message_id", msg.ID, "error", err)
+		s.notifyStoredMessageSenderDelivered(finCtx, msg)
+		return true
+	default:
+		slog.Warn("message-failures: ignoring unknown broker delivery outcome",
+			"broker_id", brokerID, "message_id", msg.ID, "outcome", d.Outcome)
 		return false
 	}
-	if !won {
-		return false
-	}
-	if s.messageLog != nil {
-		s.messageLog.Info("message delivery confirmed by broker; marked delivered",
-			"message_id", msg.ID,
-			"agent_id", agent.ID,
-			"project_id", agent.ProjectID,
-			"broker_id", brokerID,
-		)
-	}
-
-	s.notifyStoredMessageSenderDelivered(finCtx, msg)
-	return true
 }
 
 func marshalBrokerDeliveryOutcome(d messageDeliveryConfirmation) string {

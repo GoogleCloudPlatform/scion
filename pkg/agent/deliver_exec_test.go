@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
 
@@ -82,7 +83,7 @@ func TestDeliverExec_SciontoolDeliverAndCapabilitiesCache(t *testing.T) {
 			joined := strings.Join(cmd, " ")
 			if joined == "sciontool deliver --capabilities" {
 				capsCount++
-				return `{"v":1,"verify":["none","hook"],"ready":["hook","delay","pane"]}` + "\n", nil
+				return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}` + "\n", nil
 			}
 			if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
 				gotStdin = stdin
@@ -283,4 +284,130 @@ func TestDeliverExec_InterruptPassesNoReadyWaitOnVerifyNone(t *testing.T) {
 	if !strings.Contains(joined, "--interrupt") || !strings.Contains(joined, "--no-ready-wait") {
 		t.Fatalf("expected --interrupt and --no-ready-wait for verify=none interrupt, got %q", joined)
 	}
+}
+
+func TestDeliverExec_EmptyProbeOutputNotCached(t *testing.T) {
+	capsProbes := 0
+	sciontoolDeliverCalls := 0
+	rt := &deliverExecMockRuntime{
+		agents: []api.AgentInfo{{ID: "empty-1", Name: "empty-1", ContainerID: "ctr-empty-1", ContainerStatus: "running"}},
+		execHandler: func(cmd []string, _ string) (string, error) {
+			if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+				capsProbes++
+				if capsProbes == 1 {
+					return "", nil // exit 0 with empty output must not be cached as unsupported
+				}
+				return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}`, nil
+			}
+			if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+				sciontoolDeliverCalls++
+				return `{"v":1,"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}`, nil
+			}
+			return "", nil
+		},
+	}
+
+	mgr := NewManager(rt)
+	defer mgr.Close()
+
+	if err := mgr.Message(context.Background(), "empty-1", "", "first", true); err != nil {
+		t.Fatalf("first Message failed: %v", err)
+	}
+	if err := mgr.Message(context.Background(), "empty-1", "", "second", true); err != nil {
+		t.Fatalf("second Message failed: %v", err)
+	}
+	if capsProbes != 2 {
+		t.Fatalf("expected 2 probes after empty exit-0 output, got %d", capsProbes)
+	}
+	if sciontoolDeliverCalls != 1 {
+		t.Fatalf("expected second delivery to use sciontool deliver, got %d calls", sciontoolDeliverCalls)
+	}
+}
+
+func TestDeliverExec_VerifyHookNoLegacyFallbackOnTransientOrToolError(t *testing.T) {
+	t.Run("transient probe error returns not_ready without legacy paste", func(t *testing.T) {
+		var legacyPasteCalls int
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "claude-1", Name: "claude-1", ContainerID: "ctr-c1", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return "", context.DeadlineExceeded
+				}
+				if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+		mgr := NewManager(rt)
+		defer mgr.Close()
+		mgr.(*AgentManager).newHarness = func(string) api.Harness { return harness.New("claude") }
+
+		err := mgr.Message(context.Background(), "claude-1", "", "hello", true)
+		if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+			t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession on transient probe failure for verify=hook, got %v", err)
+		}
+		if legacyPasteCalls != 0 {
+			t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
+		}
+	})
+
+	t.Run("sciontool deliver tool error returns not_ready without legacy paste", func(t *testing.T) {
+		var legacyPasteCalls int
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "claude-2", Name: "claude-2", ContainerID: "ctr-c2", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}`, nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					return "", errors.New("exit status 1: container exec failed")
+				}
+				if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+		mgr := NewManager(rt)
+		defer mgr.Close()
+		mgr.(*AgentManager).newHarness = func(string) api.Harness { return harness.New("claude") }
+
+		err := mgr.Message(context.Background(), "claude-2", "", "hello", true)
+		if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+			t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession on tool error for verify=hook, got %v", err)
+		}
+		if legacyPasteCalls != 0 {
+			t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
+		}
+	})
+
+	t.Run("definitive unavailable probe falls back to legacy paste", func(t *testing.T) {
+		var legacyPasteCalls int
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "claude-3", Name: "claude-3", ContainerID: "ctr-c3", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return `Error: unknown command "deliver" for "sciontool"`, errors.New("exit status 1")
+				}
+				if strings.Contains(joined, "paste-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+		mgr := NewManager(rt)
+		defer mgr.Close()
+		mgr.(*AgentManager).newHarness = func(string) api.Harness { return harness.New("claude") }
+
+		if err := mgr.Message(context.Background(), "claude-3", "", "hello", true); err != nil {
+			t.Fatalf("expected legacy fallback to succeed on definitively unavailable old image, got %v", err)
+		}
+		if legacyPasteCalls != 1 {
+			t.Fatalf("expected 1 legacy paste call, got %d", legacyPasteCalls)
+		}
+	})
 }

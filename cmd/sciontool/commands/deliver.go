@@ -68,7 +68,7 @@ func init() {
 	deliverCmd.Flags().BoolVar(&deliverCapabilitiesFlag, "capabilities", false, "Print supported delivery capabilities as JSON and exit")
 	deliverCmd.Flags().StringArrayVar(&deliverMessageIDs, "message-id", nil, "Hub message ID(s) carried in this delivery (informational)")
 	deliverCmd.Flags().BoolVar(&deliverInterrupt, "interrupt", false, "Send interrupt keys before pasting")
-	deliverCmd.Flags().BoolVar(&deliverNoReadyWait, "no-ready-wait", false, "Skip the readiness wait before pasting (used for interrupts on verify=none harnesses)")
+	deliverCmd.Flags().BoolVar(&deliverNoReadyWait, "no-ready-wait", false, "Skip the readiness wait before pasting when verify=none (ignored when verify=hook)")
 	deliverCmd.Flags().DurationVar(&deliverDeadline, "deadline", defaultDeliverDeadline, "Overall deadline for readiness, paste, and confirmation")
 	deliverCmd.Flags().StringVar(&deliverSpecJSON, "spec-json", "", "JSON override for the delivery spec (same schema as SCION_HARNESS_DELIVERY)")
 	deliverCmd.Flags().StringArrayVar(&deliverInterruptKeys, "interrupt-key", nil, "Tmux key(s) to send when --interrupt is set")
@@ -79,7 +79,7 @@ func runDeliver(cmd *cobra.Command, _ []string) error {
 		caps := deliverCapabilities{
 			V:      1,
 			Verify: []string{state.DeliveryVerifyNone, state.DeliveryVerifyHook},
-			Ready:  []string{state.ReadyStrategyHook, state.ReadyStrategyDelay, "pane"},
+			Ready:  []string{state.ReadyStrategyHook, state.ReadyStrategyDelay},
 		}
 		b, err := json.Marshal(caps)
 		if err != nil {

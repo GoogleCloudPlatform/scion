@@ -1687,14 +1687,22 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 
 	// 5. Execute over exec. Prefer the single-exec `sciontool deliver`
 	// subcommand when the container advertises it (ptone/scion#4484); fall
-	// back to the legacy multi-exec tmux sequence otherwise (design §3.3).
-	if m.probeDeliverSubcommand(ctx, agent.ContainerID) {
+	// back to the legacy multi-exec tmux sequence for containers that
+	// definitively lack the subcommand, or on transient errors when
+	// verification is disabled (verify=none). For verify=hook harnesses,
+	// transient probe failures and sciontool tool errors return a retryable
+	// not_ready hold rather than falling back to blind legacy paste.
+	probeStatus := m.probeDeliverSubcommand(ctx, agent.ContainerID)
+	if probeStatus == deliverProbeTransientError && ds.Verify == state.DeliveryVerifyHook {
+		return &finalDeliveryError{Err: fmt.Errorf("harness delivery capabilities probe failed (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
+	}
+	if probeStatus == deliverProbeSupported {
 		// Interrupts on verify=none skip the readiness wait so they fire
 		// immediately (matching legacy broker behavior). Interrupts on
 		// verify=hook still wait for readiness so they never blind-paste
 		// into an unready harness.
 		noReadyWait := (req.Op == tmuxdeliver.OpInterruptPaste || req.Op == tmuxdeliver.OpInterruptSubmit) && ds.Verify != state.DeliveryVerifyHook
-		res, ok, _ := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
+		res, ok, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
 		if ok {
 			switch res.Outcome {
 			case tmuxdeliver.OutcomeDelivered:
@@ -1724,7 +1732,10 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 				return &finalDeliveryError{Err: fmt.Errorf("paste failed (stage %s)", res.Stage)}
 			}
 		}
-		// Tool error (exit!=0 or unparseable JSON): fall back to legacy path.
+		if ds.Verify == state.DeliveryVerifyHook {
+			return &finalDeliveryError{Err: fmt.Errorf("sciontool deliver failed (%v) (%w): %w", toolErr, ErrHarnessNotReady, ErrAwaitingSession)}
+		}
+		// Tool error (exit!=0 or unparseable JSON) on verify=none: fall back to legacy path.
 		if d.readyWanted {
 			m.waitHarnessReadyNow(ctx, agentID, projectID)
 		}

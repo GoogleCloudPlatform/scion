@@ -211,14 +211,20 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 
 	var totalReady time.Duration
 	var totalConfirm time.Duration
+	var firstSeq0 int64
+	var haveFirstSeq0 bool
+
+	// The container's own verify spec is authoritative: SkipReadyWait only
+	// applies when verification is disabled (verify=none).
+	skipReadyWait := opts.SkipReadyWait && verifyMode == state.DeliveryVerifyNone
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		res.Attempts = attempt
 
-		// 1. Wait for readiness (ms precision), unless SkipReadyWait is set
+		// 1. Wait for readiness (ms precision), unless skipReadyWait is set
 		// (e.g. interrupt on verify=none).
 		var nonce string
-		if opts.SkipReadyWait {
+		if skipReadyWait {
 			if raw, ok := readRegularFileBounded(initRunPath, maxReadFileBytes); ok {
 				if run, parsed := state.ParseInitRunSpec(raw); parsed {
 					nonce = run.Nonce
@@ -255,14 +261,41 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		}
 
 		// 3. Snapshot confirm counter & busy state before pasting.
+		// Preserve attempt 1's baseline across retries so a late confirmation
+		// landing between the confirm deadline and the retry is detected
+		// before pasting a duplicate.
 		var seq0 int64
 		var busyBefore bool
-		if verifyMode == state.DeliveryVerifyHook {
-			seq0, _ = readPromptEventSeq(promptEventsPath, nonce, spec.VerifyEvents)
+		if verifyMode == state.DeliveryVerifyHook && text != "" {
+			curSeq, curEv := readPromptEventSeq(promptEventsPath, nonce, spec.VerifyEvents)
+			if !haveFirstSeq0 {
+				firstSeq0 = curSeq
+				haveFirstSeq0 = true
+			} else if curSeq > firstSeq0 {
+				unlock()
+				res.Attempts = attempt - 1
+				res.Outcome = OutcomeDelivered
+				res.Stage = StageConfirm
+				res.Verified = true
+				if curEv != "" {
+					res.Verify = "hook:" + curEv
+				} else {
+					res.Verify = "hook"
+				}
+				return res
+			}
+			seq0 = firstSeq0
 			busyBefore = isBusy()
 		}
 
-		// 4. Paste and submit.
+		// 4. Paste and submit. On retry (attempt > 1), downgrade
+		// OpInterruptPaste to OpPaste so interrupt keys are sent at most once.
+		attemptOp := reqOp
+		attemptInterruptKeys := spec.InterruptKeys
+		if attempt > 1 && attemptOp == OpInterruptPaste {
+			attemptOp = OpPaste
+			attemptInterruptKeys = nil
+		}
 		bufName := opts.BufferName
 		if bufName == "" {
 			bufName = fmt.Sprintf("scion-del-%d-%d", now().UnixNano(), attempt)
@@ -270,13 +303,13 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			bufName = fmt.Sprintf("%s-r%d", bufName, attempt)
 		}
 		req := Request{
-			Op:               reqOp,
+			Op:               attemptOp,
 			Text:             text,
 			BufferName:       bufName,
 			SubmitKeys:       submitKeys,
 			ExtraSubmits:     spec.ExtraSubmits,
 			ExtraSubmitDelay: spec.ExtraSubmitDelay,
-			InterruptKeys:    spec.InterruptKeys,
+			InterruptKeys:    attemptInterruptKeys,
 		}
 		deliverErr := Deliver(ctx, opts.Runner, req)
 		if deliverErr != nil {
@@ -289,7 +322,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			return res
 		}
 
-		if verifyMode != state.DeliveryVerifyHook {
+		if verifyMode != state.DeliveryVerifyHook || text == "" {
 			unlock()
 			res.Outcome = OutcomeDelivered
 			res.Stage = StageSubmit
@@ -482,7 +515,7 @@ func waitReadyInContainer(
 		rem := deadline.Sub(now())
 		if rem <= 0 {
 			if verifyMode == state.DeliveryVerifyNone && strategy == state.ReadyStrategyHook && nonce != "" && readyTimedOutPath != "" {
-				_ = os.WriteFile(readyTimedOutPath, []byte(state.FormatReadyMarker(nonce)), 0o644)
+				_ = writeFileNoFollow(readyTimedOutPath, []byte(state.FormatReadyMarker(nonce)), 0o644)
 			}
 			return false, nonce
 		}

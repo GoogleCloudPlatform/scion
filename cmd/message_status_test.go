@@ -66,9 +66,13 @@ func TestWriteMessageDeliveryStatusText(t *testing.T) {
 }
 
 func TestFormatVerifiedStatus(t *testing.T) {
-	assert.Equal(t, "unverified (legacy)", formatVerifiedStatus(nil))
+	assert.Equal(t, "unverified (legacy)", formatVerifiedStatus(nil, store.DeliveryStatusDelivered))
+	assert.Equal(t, "-", formatVerifiedStatus(nil, store.DeliveryStatusAccepted))
+	assert.Equal(t, "-", formatVerifiedStatus(nil, store.DeliveryStatusUnconfirmed))
+	assert.Equal(t, "-", formatVerifiedStatus(nil, store.DeliveryStatusFailed))
+	assert.Equal(t, "-", formatVerifiedStatus(nil, ""))
 	tr := true
-	assert.Equal(t, "true", formatVerifiedStatus(&tr))
+	assert.Equal(t, "true", formatVerifiedStatus(&tr, store.DeliveryStatusDelivered))
 	fa := false
-	assert.Equal(t, "false", formatVerifiedStatus(&fa))
+	assert.Equal(t, "false", formatVerifiedStatus(&fa, store.DeliveryStatusUnconfirmed))
 }

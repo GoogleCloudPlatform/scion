@@ -49,6 +49,56 @@ func TestDeliverCapabilities(t *testing.T) {
 	if len(caps.Verify) != 2 || caps.Verify[0] != "none" || caps.Verify[1] != "hook" {
 		t.Fatalf("caps.Verify = %v, want [none hook]", caps.Verify)
 	}
+	if len(caps.Ready) != 2 || caps.Ready[0] != "hook" || caps.Ready[1] != "delay" {
+		t.Fatalf("caps.Ready = %v, want [hook delay]", caps.Ready)
+	}
+}
+
+func TestMarkHarnessReady_IgnoresCompactSessionStart(t *testing.T) {
+	dir := t.TempDir()
+	origInit := initRunFilePath
+	origReady := harnessReadyFilePath
+	t.Cleanup(func() {
+		initRunFilePath = origInit
+		harnessReadyFilePath = origReady
+	})
+
+	initRunFilePath = filepath.Join(dir, "init-run")
+	harnessReadyFilePath = filepath.Join(dir, "ready")
+
+	if _, err := writeInitRunFile(api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   1500 * time.Millisecond,
+		Timeout:  90 * time.Second,
+	}); err != nil {
+		t.Fatalf("writeInitRunFile: %v", err)
+	}
+
+	// Compact SessionStart before any ready marker exists must NOT create one.
+	markHarnessReady(&hooks.Event{
+		Name: hooks.EventSessionStart,
+		Data: hooks.EventData{Source: "compact"},
+	})
+	if _, err := os.Stat(harnessReadyFilePath); !os.IsNotExist(err) {
+		t.Fatalf("expected compact SessionStart (Data.Source) not to write ready marker, stat err=%v", err)
+	}
+
+	markHarnessReady(&hooks.Event{
+		Name: hooks.EventSessionStart,
+		Data: hooks.EventData{Raw: map[string]any{"source": "compact"}},
+	})
+	if _, err := os.Stat(harnessReadyFilePath); !os.IsNotExist(err) {
+		t.Fatalf("expected compact SessionStart (Raw.source) not to write ready marker, stat err=%v", err)
+	}
+
+	// Non-compact SessionStart writes the ready marker.
+	markHarnessReady(&hooks.Event{
+		Name: hooks.EventSessionStart,
+		Data: hooks.EventData{Source: "startup"},
+	})
+	if _, err := os.Stat(harnessReadyFilePath); err != nil {
+		t.Fatalf("expected startup SessionStart to write ready marker: %v", err)
+	}
 }
 
 func TestRecordPromptEventAndMsReadyMarker(t *testing.T) {

@@ -317,6 +317,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "404 while hub.message_policies is off in this fixture, and management also requires active project owner/admin or unscoped local hub admin on the underlying user; the dedicated test enables the experiment and drives the full §4 credential matrix",
 		Pin:    "TestMessagePolicyAuthz_Target7_CredentialMatrix",
 	},
+	{OperationID: "inbox.message.delivery.read", Method: "GET", Pattern: "/api/v1/messages/{id}/delivery"}: {
+		Reason: "the route answers 404 while the hub.message_delivery_status experiment is off, as in this fixture; the dedicated test enables the experiment and drives participant, conversation-reader, DM, scoped-UAT, and agent authz checks",
+		Pin:    "TestMessageDeliveryStatus_AuthzAndExperiment",
+	},
 	{OperationID: "project.workspace.read", Method: "GET", Pattern: "/api/v1/projects/{id}/workspace/uploads/{sid}"}: {
 		Reason: "the route answers 404 while the hub.large_uploads experiment is off, as in this fixture; the dedicated test enables the experiment and verifies owner/scope binding and agent refusal",
 		Pin:    "TestWorkspaceUploads_OwnerScopeBindingAndAgentRefused",
@@ -1469,6 +1473,7 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"inbox.conversation.direct.read", http.MethodGet, "/api/v1/conversations/{id}/messages"}:             "participant-scoped direct conversation messages owned by the calling agent",
 	{"inbox.conversation.direct.read", http.MethodGet, "/api/v1/conversations/{id}/messages/{messageId}"}: "participant-scoped direct conversation message owned by the calling agent",
 	{"inbox.conversation.direct.read", http.MethodGet, "/api/v1/conversations/{id}/watch"}:                "participant-scoped direct conversation watch owned by the calling agent",
+	{"inbox.message.delivery.read", http.MethodGet, "/api/v1/messages/{id}/delivery"}:                     "participant-scoped message delivery status owned by the calling agent (group conversation readers require project access separately)",
 	{"agent.message.target.resolve", http.MethodGet, "/api/v1/messaging/targets/resolve"}:                 "gated by cross-project messaging setting and authorizeAgentMessage, not project:read",
 	{"chat.attachment.probe", http.MethodGet, "/api/v1/chat/attachments"}:                                 "static self-service chat attachment capability probe",
 	{"user.self.profile", http.MethodGet, "/api/v1/auth/me"}:                                              "caller self-profile endpoint",

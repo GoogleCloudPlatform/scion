@@ -51,6 +51,7 @@ func TestMessageDeliveryStatus_AuthzAndExperiment(t *testing.T) {
 
 	readerID := api.NewUUID()
 	createTestUserWithProjectRole(t, s, readerID, "reader@example.com", projA, store.ProjectRoleMember)
+	createTestUserWithProjectRole(t, s, readerID, "reader@example.com", projB, store.ProjectRoleMember)
 	ensureHubMembership(ctx, s, readerID)
 	readerUser, err := s.GetUser(ctx, readerID)
 	require.NoError(t, err)
@@ -222,6 +223,11 @@ func TestMessageDeliveryStatus_AuthzAndExperiment(t *testing.T) {
 	rr = callWithBearer(projAInboxKey, msgUserSentID)
 	assert.Equal(t, http.StatusOK, rr.Code, "inbox:read token for matching project must get 200; body: %s", rr.Body.String())
 
+	//    d) non-participant conversation reader with inbox:read token bounded to another project (projB) -> 404
+	readerOtherProjKey := mintHubConfigToken(t, srv, readerUser.ID, projectBoundary(projB), "inbox:read")
+	rr = callWithBearer(readerOtherProjKey, msgUserSentID)
+	assert.Equal(t, http.StatusNotFound, rr.Code, "non-participant reader with wrong-project inbox:read token must get 404")
+
 	// 8. Unrelated user -> 404 (not 403).
 	rr = doRequestAsUser(t, srv, otherUser, http.MethodGet, "/api/v1/messages/"+msgUserSentID+"/delivery", nil)
 	assert.Equal(t, http.StatusNotFound, rr.Code)
@@ -317,5 +323,18 @@ func TestBrokerMessageDeliveryOutcomeMapping_AndUnknownFields(t *testing.T) {
 		assert.Equal(t, store.DeliveryStatusAccepted, got.DeliveryStatus)
 		require.NotNil(t, got.DeliveryOutcome)
 		assert.Equal(t, "not_ready", got.DeliveryOutcome.Outcome)
+	})
+
+	t.Run("unknown delivery outcome is ignored", func(t *testing.T) {
+		id := makeMsg(store.MessageDispatchDispatched)
+		raw := `{"failures":[],"deliveries":[{"messageId":"` + id + `","agentId":"` + target.ID + `","outcome":"not_ready_timeout","stage":"ready","verified":false,"attempts":1}]}`
+		rr, resp := postRaw(raw)
+		require.Equal(t, http.StatusOK, rr.Code)
+		assert.Equal(t, 0, resp.Delivered)
+
+		got, err := s.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchDispatched, got.DispatchState)
+		assert.Nil(t, got.DeliveredAt)
 	})
 }
