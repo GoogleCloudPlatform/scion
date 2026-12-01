@@ -330,6 +330,20 @@ export const ARTIFACT_REVIEW_EDITOR_FLAG = 'web.artifact_review_editor';
 export const ATTACHMENT_ARTIFACTS_FLAG = 'hub.attachment_artifacts';
 
 /**
+ * Native chat emoji reactions (web.chat_reactions, ptone/scion#1039):
+ * shows reaction chips under messages and the add-reaction toolbar picker.
+ * Presentation only: the hub enforces the experiment on all reaction routes,
+ * read enrichment, and history rows (404 experiment_disabled while off).
+ * Default OFF.
+ */
+export const CHAT_REACTIONS_FLAG = 'web.chat_reactions';
+
+/** Whether native chat emoji reactions UI is enabled in this session. */
+export function chatReactionsEnabled(): boolean {
+  return isFeatureEnabled(CHAT_REACTIONS_FLAG);
+}
+
+/**
  * Chat message retention (hub.chat_retention): the Chat retention panel in
  * Admin > Server Config and the history divider at the top of a thread
  * whose older messages the retention policy removed. Presentation only: the

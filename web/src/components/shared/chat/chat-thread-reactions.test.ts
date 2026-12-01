@@ -1,0 +1,322 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  CHAT_REACTIONS_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../../../utils/feature-flags.js';
+
+const stateManager = vi.hoisted(() =>
+  Object.assign(new EventTarget(), {
+    currentScope: { userId: 'u1' },
+    isConnected: false,
+    getAgent: (): undefined => undefined,
+    seedAgents: (): void => {},
+  })
+);
+
+const apiFetch = vi.hoisted(() => vi.fn<(path: string, init?: RequestInit) => Promise<Response>>());
+const showToast = vi.hoisted(() => vi.fn());
+
+vi.mock('../../../client/main.js', async () => ({
+  ...(await import('../../../client/__fixtures__/main-stub.js')),
+  stateManager,
+}));
+
+vi.mock('../../../client/api.js', () => ({
+  apiFetch,
+  extractApiError: async (res: Response, fallback: string): Promise<string> => {
+    try {
+      const body = (await res.json()) as { error?: { message?: string } };
+      return body?.error?.message || fallback;
+    } catch {
+      return fallback;
+    }
+  },
+}));
+
+vi.mock('../../../utils/toast.js', () => ({ showToast }));
+
+await import('./chat-thread.js');
+type ScionChatThread = import('./chat-thread.js').ScionChatThread;
+type ScionChatMessage = import('./chat-message.js').ScionChatMessage;
+
+function json(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: () => Promise.resolve(body),
+  } as unknown as Response;
+}
+
+let history: Record<string, unknown>;
+let reactionResponder: (path: string, method: string) => Promise<Response>;
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function open(key: string, isDM = false): Promise<ScionChatThread> {
+  const thread = document.createElement('scion-chat-thread') as ScionChatThread;
+  thread.conversationKey = key;
+  thread.isDM = isDM;
+  thread.projectId = 'proj-1';
+  thread.currentUserId = 'u1';
+  document.body.appendChild(thread);
+  await thread.updateComplete;
+  await vi.waitFor(() =>
+    expect(apiFetch.mock.calls.some(([path]) => path.includes('/messages?'))).toBe(true)
+  );
+  await settle();
+  await thread.updateComplete;
+  return thread;
+}
+
+function messageEls(thread: ScionChatThread): ScionChatMessage[] {
+  return Array.from(
+    thread.shadowRoot?.querySelectorAll<ScionChatMessage>('scion-chat-message') ?? []
+  );
+}
+
+beforeEach(() => {
+  delete window.__SCION_FEATURES__;
+  resetServerFlagStateForTests();
+  setFeatureFlag(CHAT_REACTIONS_FLAG, true);
+  history = { messages: [] };
+  reactionResponder = () =>
+    Promise.resolve(json({ changed: true, reactions: { rev: 1, items: [] } }));
+  apiFetch.mockReset();
+  showToast.mockReset();
+  apiFetch.mockImplementation((path, init) => {
+    const method = init?.method ?? 'GET';
+    if (path.includes('/reactions/')) return reactionResponder(path, method);
+    if (path.includes('/messages?')) return Promise.resolve(json(history));
+    return Promise.resolve(json({ items: [] }));
+  });
+});
+
+afterEach(() => {
+  document.body.innerHTML = '';
+  delete window.__SCION_FEATURES__;
+  resetServerFlagStateForTests();
+});
+
+describe('scion-chat-thread reactions (ptone/scion#10495)', () => {
+  it('renders reaction chips, toggles optimistically via PUT, and reconciles server rev', async () => {
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [
+        {
+          id: 'm1',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:bob@test.com',
+          senderId: 'u2',
+          recipient: '',
+          recipientId: '',
+          msg: 'Hello world',
+          type: 'chat',
+          agentId: '',
+          createdAt: '2026-12-01T18:00:00Z',
+          reactions: {
+            rev: 1,
+            items: [
+              {
+                emoji: '👍',
+                name: '+1',
+                count: 1,
+                mine: false,
+                actors: [
+                  { kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T18:01:00Z' },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const serverReconciled = {
+      rev: 2,
+      items: [
+        {
+          emoji: '👍',
+          name: '+1',
+          count: 2,
+          mine: true,
+          actors: [
+            { kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T18:01:00Z' },
+            { kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T18:02:00Z' },
+          ],
+        },
+      ],
+    };
+    reactionResponder = () => Promise.resolve(json({ changed: true, reactions: serverReconciled }));
+
+    const thread = await open('topic-reactions-1');
+    const msgs = messageEls(thread);
+    expect(msgs).toHaveLength(1);
+    await msgs[0].updateComplete;
+
+    const chip = msgs[0].shadowRoot?.querySelector<HTMLButtonElement>(
+      '.reaction-chip[data-emoji="👍"]'
+    );
+    expect(chip).not.toBeNull();
+    expect(chip?.disabled).toBe(false);
+    expect(chip?.getAttribute('aria-pressed')).toBe('false');
+    expect(chip?.getAttribute('aria-label')).toBe('👍 1 reaction');
+
+    chip!.click();
+    await settle();
+    await thread.updateComplete;
+    await msgs[0].updateComplete;
+
+    expect(apiFetch).toHaveBeenCalledWith(
+      `/api/v1/conversations/conv-uuid-1/messages/m1/reactions/${encodeURIComponent('👍')}`,
+      { method: 'PUT' }
+    );
+    const updatedChip = msgs[0].shadowRoot?.querySelector<HTMLButtonElement>(
+      '.reaction-chip[data-emoji="👍"]'
+    );
+    expect(updatedChip?.getAttribute('aria-pressed')).toBe('true');
+    expect(updatedChip?.getAttribute('aria-label')).toBe('👍 2 reactions, including you');
+    expect(msgs[0].reactions).toBe(serverReconciled);
+  });
+
+  it('disables chips and hides add-reaction buttons for read-only members', async () => {
+    history = {
+      _capabilities: { actions: ['read'], reason: 'read_only' },
+      messages: [
+        {
+          id: 'm1',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:bob@test.com',
+          senderId: 'u2',
+          recipient: '',
+          recipientId: '',
+          msg: 'Read-only thread message',
+          type: 'chat',
+          agentId: '',
+          createdAt: '2026-12-01T18:00:00Z',
+          reactions: {
+            rev: 1,
+            items: [
+              {
+                emoji: '👍',
+                name: '+1',
+                count: 1,
+                mine: false,
+                actors: [
+                  { kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T18:01:00Z' },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const thread = await open('topic-reactions-ro');
+    const [msg] = messageEls(thread);
+    await msg.updateComplete;
+
+    const chip = msg.shadowRoot?.querySelector<HTMLButtonElement>(
+      '.reaction-chip[data-emoji="👍"]'
+    );
+    expect(chip).not.toBeNull();
+    expect(chip?.disabled).toBe(true);
+    expect(msg.shadowRoot?.querySelector('.msg-react-btn')).toBeNull();
+    expect(msg.shadowRoot?.querySelector('.reaction-add-chip')).toBeNull();
+
+    chip!.click();
+    await settle();
+    expect(apiFetch.mock.calls.some(([path]) => path.includes('/reactions/'))).toBe(false);
+  });
+
+  it('defensively drops type=reaction and type=reaction-notice rows from history and SSE', async () => {
+    history = {
+      _capabilities: { actions: ['read', 'post', 'react'] },
+      messages: [
+        {
+          id: 'm1',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:bob@test.com',
+          senderId: 'u2',
+          recipient: '',
+          recipientId: '',
+          msg: 'Visible message',
+          type: 'chat',
+          agentId: '',
+          createdAt: '2026-12-01T18:00:00Z',
+        },
+        {
+          id: 'm-reaction-history',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:bob@test.com',
+          senderId: 'u2',
+          recipient: '',
+          recipientId: '',
+          msg: 'Bob reacted 👍',
+          type: 'reaction',
+          agentId: '',
+          createdAt: '2026-12-01T18:01:00Z',
+        },
+        {
+          id: 'm-reaction-notice',
+          conversationId: 'conv-uuid-1',
+          projectId: 'proj-1',
+          sender: 'user:bob@test.com',
+          senderId: 'u2',
+          recipient: 'agent:dev',
+          recipientId: 'a1',
+          msg: 'Bob reacted 👍 to your message',
+          type: 'reaction-notice',
+          agentId: 'a1',
+          createdAt: '2026-12-01T18:02:00Z',
+        },
+      ],
+    };
+
+    const thread = await open('topic-reactions-filter');
+    expect(messageEls(thread).map((m) => m.messageId)).toEqual(['m1']);
+
+    // Also drop a live SSE chat-message-received event with type=reaction.
+    stateManager.dispatchEvent(
+      new CustomEvent('chat-message-received', {
+        detail: {
+          data: {
+            id: 'm-sse-reaction',
+            conversationKey: 'topic-reactions-filter',
+            projectId: 'proj-1',
+            sender: 'user:bob@test.com',
+            senderId: 'u2',
+            msg: 'Bob reacted 🚀',
+            type: 'reaction',
+            createdAt: '2026-12-01T18:03:00Z',
+          },
+        },
+      })
+    );
+    await settle();
+    await thread.updateComplete;
+    expect(messageEls(thread).map((m) => m.messageId)).toEqual(['m1']);
+  });
+});

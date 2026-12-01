@@ -1,0 +1,16 @@
+{
+  "emojis": [
+    { "glyph": "👍", "name": "+1" },
+    { "glyph": "👎", "name": "-1" },
+    { "glyph": "❤️", "name": "heart" },
+    { "glyph": "🎉", "name": "tada" },
+    { "glyph": "😄", "name": "smile" },
+    { "glyph": "😕", "name": "confused" },
+    { "glyph": "👀", "name": "eyes" },
+    { "glyph": "✅", "name": "white_check_mark" },
+    { "glyph": "❌", "name": "x" },
+    { "glyph": "🚀", "name": "rocket" },
+    { "glyph": "🙏", "name": "pray" },
+    { "glyph": "🛑", "name": "stop_sign" }
+  ]
+}

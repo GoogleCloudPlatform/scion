@@ -1,0 +1,322 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import fixture from '../../../pkg/hub/webchat/testdata/reaction_emoji.json';
+
+const apiFetchMock = vi.fn<(path: string, init?: RequestInit) => Promise<Response>>();
+const showToastMock = vi.fn();
+
+vi.mock('./api.js', () => ({
+  apiFetch: (path: string, init?: RequestInit) => apiFetchMock(path, init),
+  extractApiError: async (res: Response, fallback: string): Promise<string> => {
+    try {
+      const body = (await res.json()) as { error?: { message?: string } };
+      return body?.error?.message || fallback;
+    } catch {
+      return fallback;
+    }
+  },
+}));
+
+vi.mock('../utils/toast.js', () => ({
+  showToast: (...args: unknown[]) => showToastMock(...args),
+}));
+
+import {
+  ChatReactionsStore,
+  REACTION_EMOJIS,
+  findReactionEmoji,
+  formatReactionAriaLabel,
+  formatReactionTooltip,
+  type MessageReactions,
+} from './chat-reactions.js';
+
+function jsonRes(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: () => Promise.resolve(body),
+  } as unknown as Response;
+}
+
+describe('REACTION_EMOJIS parity with pkg/hub/webchat/reaction_emoji.go', () => {
+  it('matches pkg/hub/webchat/testdata/reaction_emoji.json in exact order, glyph, and name', () => {
+    const rows = (fixture as { emojis: Array<{ glyph: string; name: string }> }).emojis;
+    expect(rows.length).toBe(12);
+    expect(REACTION_EMOJIS.map((e) => ({ glyph: e.glyph, name: e.name }))).toEqual(rows);
+  });
+
+  it('resolves by canonical glyph or case-insensitive shortcode and rejects invalid tokens', () => {
+    expect(findReactionEmoji('👍')).toEqual({ glyph: '👍', name: '+1' });
+    expect(findReactionEmoji('+1')).toEqual({ glyph: '👍', name: '+1' });
+    expect(findReactionEmoji('HEART')).toEqual({ glyph: '❤️', name: 'heart' });
+    expect(findReactionEmoji(':+1:')).toBeUndefined();
+    expect(findReactionEmoji('\u2764')).toBeUndefined();
+    expect(findReactionEmoji('🔥')).toBeUndefined();
+    expect(findReactionEmoji('')).toBeUndefined();
+  });
+});
+
+describe('formatReactionAriaLabel and formatReactionTooltip', () => {
+  it('formats singular/plural aria-labels with and without mine', () => {
+    expect(
+      formatReactionAriaLabel({ emoji: '👍', name: '+1', count: 3, mine: true, actors: [] })
+    ).toBe('👍 3 reactions, including you');
+    expect(
+      formatReactionAriaLabel({ emoji: '👍', name: '+1', count: 1, mine: true, actors: [] })
+    ).toBe('👍 1 reaction, including you');
+    expect(
+      formatReactionAriaLabel({ emoji: '👀', name: 'eyes', count: 1, mine: false, actors: [] })
+    ).toBe('👀 1 reaction');
+    expect(
+      formatReactionAriaLabel({ emoji: '🚀', name: 'rocket', count: 2, mine: false, actors: [] })
+    ).toBe('🚀 2 reactions');
+  });
+
+  it('formats tooltip with actor names and overflow suffix', () => {
+    expect(
+      formatReactionTooltip({
+        emoji: '👍',
+        name: '+1',
+        count: 2,
+        actors: [
+          { kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T00:00:00Z' },
+          { kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:01:00Z' },
+        ],
+      })
+    ).toBe('Alice, Bob');
+
+    expect(
+      formatReactionTooltip({
+        emoji: '👍',
+        name: '+1',
+        count: 5,
+        actors: [
+          { kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T00:00:00Z' },
+          { kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:01:00Z' },
+        ],
+      })
+    ).toBe('Alice, Bob, and 3 others');
+
+    expect(
+      formatReactionTooltip({
+        emoji: '👍',
+        name: '+1',
+        count: 2,
+        actors: [{ kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T00:00:00Z' }],
+      })
+    ).toBe('Alice, and 1 other');
+  });
+});
+
+describe('ChatReactionsStore', () => {
+  beforeEach(() => {
+    apiFetchMock.mockReset();
+    showToastMock.mockReset();
+  });
+
+  it('keeps stable object references per message when seeding unchanged revs', () => {
+    const store = new ChatReactionsStore();
+    const initial: MessageReactions = {
+      rev: 2,
+      items: [
+        {
+          emoji: '👍',
+          name: '+1',
+          count: 1,
+          mine: false,
+          actors: [{ kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:00:00Z' }],
+        },
+      ],
+    };
+    expect(store.seedFromMessages([{ id: 'm1', reactions: initial }])).toBe(true);
+    const ref1 = store.get('m1');
+    expect(ref1).toBe(initial);
+
+    // Re-seeding the same rev or an older rev does not replace the reference.
+    expect(store.seedFromMessages([{ id: 'm1', reactions: { ...initial, rev: 2 } }])).toBe(false);
+    expect(store.seedFromMessages([{ id: 'm1', reactions: { ...initial, rev: 1 } }])).toBe(false);
+    expect(store.get('m1')).toBe(ref1);
+
+    // A newer rev replaces the reference.
+    const newer: MessageReactions = { rev: 3, items: [] };
+    expect(store.seedFromMessages([{ id: 'm1', reactions: newer }])).toBe(true);
+    expect(store.get('m1')).toBe(newer);
+  });
+
+  it('optimistically adds via PUT and reconciles with server rev', async () => {
+    const store = new ChatReactionsStore();
+    let resolveFetch!: (res: Response) => void;
+    apiFetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+
+    const onChange = vi.fn();
+    const togglePromise = store.toggle({
+      conversationId: 'conv-uuid-1',
+      messageId: 'msg-1',
+      emoji: '👍',
+      actor: { id: 'u1', name: 'Alice' },
+      onChange,
+    });
+
+    // Immediately updated optimistically before network resolves.
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(store.get('msg-1')?.items).toEqual([
+      expect.objectContaining({ emoji: '👍', name: '+1', count: 1, mine: true }),
+    ]);
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      `/api/v1/conversations/conv-uuid-1/messages/msg-1/reactions/${encodeURIComponent('👍')}`,
+      { method: 'PUT' }
+    );
+
+    const serverReactions: MessageReactions = {
+      rev: 5,
+      items: [
+        {
+          emoji: '👍',
+          name: '+1',
+          count: 2,
+          mine: true,
+          actors: [
+            { kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:00:00Z' },
+            { kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T00:01:00Z' },
+          ],
+        },
+      ],
+    };
+    resolveFetch(jsonRes({ changed: true, reactions: serverReactions }));
+    await togglePromise;
+
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(store.get('msg-1')).toBe(serverReactions);
+    expect(showToastMock).not.toHaveBeenCalled();
+  });
+
+  it('optimistically removes via DELETE and reconciles with server rev', async () => {
+    const store = new ChatReactionsStore();
+    store.seedFromMessages([
+      {
+        id: 'msg-1',
+        reactions: {
+          rev: 1,
+          items: [
+            {
+              emoji: '👍',
+              name: '+1',
+              count: 1,
+              mine: true,
+              actors: [
+                { kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T00:00:00Z' },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+
+    const serverReactions: MessageReactions = { rev: 2, items: [] };
+    apiFetchMock.mockResolvedValueOnce(jsonRes({ changed: true, reactions: serverReactions }));
+
+    const onChange = vi.fn();
+    await store.toggle({
+      conversationId: 'conv-uuid-1',
+      messageId: 'msg-1',
+      emoji: '👍',
+      actor: { id: 'u1', name: 'Alice' },
+      onChange,
+    });
+
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      `/api/v1/conversations/conv-uuid-1/messages/msg-1/reactions/${encodeURIComponent('👍')}`,
+      { method: 'DELETE' }
+    );
+    expect(store.get('msg-1')).toBe(serverReactions);
+  });
+
+  it('rolls back optimistic update and shows toast on error', async () => {
+    const store = new ChatReactionsStore();
+    const initial: MessageReactions = {
+      rev: 1,
+      items: [
+        {
+          emoji: '👍',
+          name: '+1',
+          count: 1,
+          mine: false,
+          actors: [{ kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:00:00Z' }],
+        },
+      ],
+    };
+    store.seedFromMessages([{ id: 'msg-1', reactions: initial }]);
+
+    apiFetchMock.mockResolvedValueOnce(
+      jsonRes({ error: { code: 'chat_post_denied', message: 'Read only' } }, 403)
+    );
+
+    const onChange = vi.fn();
+    await store.toggle({
+      conversationId: 'conv-uuid-1',
+      messageId: 'msg-1',
+      emoji: '👍',
+      actor: { id: 'u1', name: 'Alice' },
+      onChange,
+    });
+
+    expect(store.get('msg-1')).toBe(initial);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(showToastMock).toHaveBeenCalledWith('Read only', 'danger');
+  });
+
+  it('ignores a stale lower-rev server response so state never regresses', async () => {
+    const store = new ChatReactionsStore();
+    const rev10: MessageReactions = {
+      rev: 10,
+      items: [
+        {
+          emoji: '🚀',
+          name: 'rocket',
+          count: 3,
+          mine: true,
+          actors: [],
+        },
+      ],
+    };
+    store.reconcile('msg-1', rev10);
+
+    // Server responds with an out-of-order lower rev (e.g. rev 8).
+    apiFetchMock.mockResolvedValueOnce(
+      jsonRes({ changed: true, reactions: { rev: 8, items: [] } })
+    );
+    const onChange = vi.fn();
+    await store.toggle({
+      conversationId: 'conv-uuid-1',
+      messageId: 'msg-1',
+      emoji: '🚀',
+      actor: { id: 'u1', name: 'Alice' },
+      onChange,
+    });
+
+    // Server rev 8 was ignored (rev 10 stays authoritative in serverRev).
+    expect(store.reconcile('msg-1', { rev: 9, items: [] })).toBe(false);
+    expect(store.reconcile('msg-1', { rev: 11, items: [] })).toBe(true);
+    expect(store.get('msg-1')?.rev).toBe(11);
+  });
+});

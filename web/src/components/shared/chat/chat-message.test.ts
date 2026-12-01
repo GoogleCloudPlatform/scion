@@ -2473,3 +2473,147 @@ describe('scion-chat-message hub-only images', () => {
     });
   });
 });
+
+describe('scion-chat-message reactions (ptone/scion#10495)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    delete window.__SCION_FEATURES__;
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    delete window.__SCION_FEATURES__;
+  });
+
+  const sampleReactions = {
+    rev: 2,
+    items: [
+      {
+        emoji: '👍',
+        name: '+1',
+        count: 3,
+        mine: true,
+        actors: [
+          { kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T18:00:00Z' },
+          { kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T18:01:00Z' },
+          { kind: 'user', id: 'u3', name: 'Carol', reactedAt: '2026-12-01T18:02:00Z' },
+        ],
+      },
+      {
+        emoji: '🚀',
+        name: 'rocket',
+        count: 1,
+        mine: false,
+        actors: [{ kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T18:03:00Z' }],
+      },
+    ],
+  };
+
+  it('hides reaction chips and add button when web.chat_reactions flag is off', async () => {
+    const el = await mount('Ship it');
+    el.messageId = 'msg-1';
+    el.canReact = true;
+    el.reactions = sampleReactions;
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('.reactions')).toBeNull();
+    expect(el.shadowRoot?.querySelector('.msg-react-btn')).toBeNull();
+  });
+
+  it('renders chips with aria-pressed, aria-label, tooltip, and trailing add chip when enabled', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+    const el = await mount('Ship it');
+    el.messageId = 'msg-1';
+    el.canReact = true;
+    el.reactions = sampleReactions;
+    await el.updateComplete;
+
+    const chips = el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.reaction-chip[data-emoji]');
+    expect(chips?.length).toBe(2);
+    expect(chips?.[0].getAttribute('aria-pressed')).toBe('true');
+    expect(chips?.[0].getAttribute('aria-label')).toBe('👍 3 reactions, including you');
+    expect(chips?.[0].getAttribute('title')).toBe('Alice, Bob, Carol');
+    expect(chips?.[0].disabled).toBe(false);
+
+    expect(chips?.[1].getAttribute('aria-pressed')).toBe('false');
+    expect(chips?.[1].getAttribute('aria-label')).toBe('🚀 1 reaction');
+    expect(chips?.[1].getAttribute('title')).toBe('Bob');
+
+    expect(el.shadowRoot?.querySelector('.reaction-add-chip')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('.msg-react-btn sl-icon')?.getAttribute('name')).toBe(
+      'emoji-smile'
+    );
+  });
+
+  it('hides reaction chips and add button when deletedAt is set', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+    const el = await mount('Deleted');
+    el.messageId = 'msg-1';
+    el.canReact = true;
+    el.reactions = sampleReactions;
+    el.deletedAt = '2026-12-01T19:00:00Z';
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('.reactions')).toBeNull();
+    expect(el.shadowRoot?.querySelector('.msg-react-btn')).toBeNull();
+  });
+
+  it('renders disabled chips and no add buttons when canReact is false (read-only)', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+    const el = await mount('Read only');
+    el.messageId = 'msg-1';
+    el.canReact = false;
+    el.reactions = sampleReactions;
+    await el.updateComplete;
+
+    const events: unknown[] = [];
+    el.addEventListener('reaction-toggle', (e) => events.push((e as CustomEvent).detail));
+
+    const chips = el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.reaction-chip[data-emoji]');
+    expect(chips?.length).toBe(2);
+    expect(chips?.[0].disabled).toBe(true);
+    expect(el.shadowRoot?.querySelector('.msg-react-btn')).toBeNull();
+    expect(el.shadowRoot?.querySelector('.reaction-add-chip')).toBeNull();
+
+    chips?.[0].click();
+    expect(events).toHaveLength(0);
+  });
+
+  it('opens sl-popup 12-emoji picker, dispatches reaction-toggle on select, and closes on Escape', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+    const el = await mount('Pick one');
+    el.messageId = 'msg-42';
+    el.canReact = true;
+    await el.updateComplete;
+
+    const events: Array<{ messageId: string; emoji: string }> = [];
+    el.addEventListener('reaction-toggle', (e) =>
+      events.push((e as CustomEvent<{ messageId: string; emoji: string }>).detail)
+    );
+
+    const toolbarBtn = el.shadowRoot?.querySelector<HTMLButtonElement>('.msg-react-btn');
+    expect(toolbarBtn).not.toBeNull();
+    toolbarBtn!.click();
+    await el.updateComplete;
+
+    const popup = el.shadowRoot?.querySelector('sl-popup');
+    expect(popup).not.toBeNull();
+    const pickerBtns = el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.reaction-picker-btn');
+    expect(pickerBtns?.length).toBe(12);
+
+    // Clicking an emoji dispatches reaction-toggle and closes the picker.
+    pickerBtns?.[3].click(); // 🎉
+    await el.updateComplete;
+    expect(events).toEqual([{ messageId: 'msg-42', emoji: '🎉' }]);
+    expect(el.shadowRoot?.querySelector('sl-popup')).toBeNull();
+
+    // Re-open and close with Escape.
+    toolbarBtn!.click();
+    await el.updateComplete;
+    const grid = el.shadowRoot?.querySelector<HTMLElement>('.reaction-picker');
+    expect(grid).not.toBeNull();
+    grid!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('sl-popup')).toBeNull();
+  });
+});

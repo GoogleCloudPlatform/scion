@@ -15,6 +15,9 @@
 package webchat
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -73,5 +76,30 @@ func TestReactionEmojiAllowlist(t *testing.T) {
 	}
 	if got := ReactionEmojiName("🔥"); got != "" {
 		t.Errorf("ReactionEmojiName(unknown) = %q, want empty", got)
+	}
+}
+
+func TestReactionEmojiAllowlist_MatchesFixture(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "reaction_emoji.json"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var fixture struct {
+		Emojis []struct {
+			Glyph string `json:"glyph"`
+			Name  string `json:"name"`
+		} `json:"emojis"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+	got := AllowedReactionEmojis()
+	if len(got) != len(fixture.Emojis) {
+		t.Fatalf("allowlist length = %d, fixture length = %d", len(got), len(fixture.Emojis))
+	}
+	for i, want := range fixture.Emojis {
+		if got[i].Glyph != want.Glyph || got[i].Name != want.Name {
+			t.Errorf("entry %d: got {%q, %q}, fixture wants {%q, %q}", i, got[i].Glyph, got[i].Name, want.Glyph, want.Name)
+		}
 	}
 }
