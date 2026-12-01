@@ -651,3 +651,37 @@ func TestTrajectoryRead_GCSSignedGET(t *testing.T) {
 	assert.Equal(t, trajectoryContentTypeGzip, fakeGCS.lastOpts.ResponseContentType)
 	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 1)
 }
+
+func TestRequireUserTrajectoryReadAuth_CredentialKinds(t *testing.T) {
+	srv := &Server{}
+	user := NewAuthenticatedUser("u-1", "u1@test.com", "U1", "member", string(ClientTypeWeb))
+	fed := NewFederatedUserIdentity("https://issuer.example", "sub-1", "u1@test.com", "U1", "member", nil)
+	cases := []struct {
+		name     string
+		identity Identity
+		kind     CredentialKind
+		want     int
+	}{
+		{"interactive", user, CredentialKindInteractive, http.StatusOK},
+		{"dev", user, CredentialKindDev, http.StatusOK},
+		{"uat", user, CredentialKindUAT, http.StatusOK},
+		{"federated user, federation credential", fed, CredentialKindFederation, http.StatusForbidden},
+		{"federated user, no credential context", fed, "", http.StatusForbidden},
+		{"broker on behalf of user", user, CredentialKindBroker, http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := contextWithIdentity(context.Background(), tc.identity)
+			if tc.kind != "" {
+				ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: tc.kind})
+			}
+			req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+			rec := httptest.NewRecorder()
+			ok := srv.requireUserTrajectoryReadAuth(rec, req)
+			assert.Equal(t, tc.want == http.StatusOK, ok)
+			if !ok {
+				assert.Equal(t, tc.want, rec.Code)
+			}
+		})
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -156,7 +157,25 @@ func (s *trajectoryService) DownloadSignedURL(ctx context.Context, rawURL string
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("download failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("download failed with status %d: %s", resp.StatusCode, sanitizeErrorBody(body))
 	}
 	return resp.Body, nil
+}
+
+// sanitizeErrorBody makes an untrusted response body safe to print: control
+// characters (including terminal escapes) become spaces and the length is capped.
+func sanitizeErrorBody(body []byte) string {
+	const maxLen = 512
+	out := make([]rune, 0, maxLen)
+	for _, r := range string(body) {
+		if len(out) >= maxLen {
+			out = append(out, '…')
+			break
+		}
+		if unicode.IsControl(r) {
+			r = ' '
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }

@@ -222,6 +222,14 @@ func (s *Server) requireUserTrajectoryReadAuth(w http.ResponseWriter, r *http.Re
 		Unauthorized(w)
 		return false
 	}
+	// Admit only the credential kinds the catalog declares for these routes.
+	switch GetCredentialContextFromContext(ctx).Kind {
+	case CredentialKindInteractive, CredentialKindDev, CredentialKindUAT:
+	default:
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"Credential kind not allowed for trajectory reads", nil)
+		return false
+	}
 	return true
 }
 

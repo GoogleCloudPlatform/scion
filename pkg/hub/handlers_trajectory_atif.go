@@ -676,7 +676,7 @@ func (s *Server) handleAgentTrajectoryRunSessionsList(w http.ResponseWriter, r *
 			ParserVersion:      pv,
 			InventorySeq:       seq,
 			ATIFSchemaVersion:  idx.ATIFSchemaVersion,
-			FileFormat:         idx.FileFormat,
+			FileFormat:         atifResponseFileFormat(idx.FileFormat),
 		})
 	}
 
@@ -689,7 +689,7 @@ func (s *Server) handleAgentTrajectoryRunSessionsList(w http.ResponseWriter, r *
 		ParserVersion:         pv,
 		InventorySeq:          seq,
 		ATIFSchemaVersion:     idx.ATIFSchemaVersion,
-		FileFormat:            idx.FileFormat,
+		FileFormat:            atifResponseFileFormat(idx.FileFormat),
 		ConvertedAt:           idx.ConvertedAt,
 		AttributionConflicts:  idx.AttributionConflicts,
 		AttributionIncomplete: idx.AttributionIncomplete,
@@ -706,6 +706,12 @@ type trajectoryATIFReadAuditSummary struct {
 	ParserVersion string `json:"parser_version"`
 	InventorySeq  int    `json:"inventory_seq"`
 	ObjectPath    string `json:"object_path"`
+}
+
+// atifResponseFileFormat normalizes the index-supplied (untrusted) file_format
+// to the one value ATIF objects use, so clients can treat it as an extension.
+func atifResponseFileFormat(string) string {
+	return telemetrycontract.ATIFFileFormatJSON
 }
 
 func atifContentTypeAndEncoding(fileFormat, basename string) (contentType, contentEncoding string) {
@@ -912,7 +918,7 @@ func (s *Server) handleAgentTrajectorySessionATIFDownload(w http.ResponseWriter,
 		ParserVersion:     pv,
 		InventorySeq:      seq,
 		ATIFSchemaVersion: idx.ATIFSchemaVersion,
-		FileFormat:        idx.FileFormat,
+		FileFormat:        atifResponseFileFormat(idx.FileFormat),
 		ContentEncoding:   contentEncoding,
 		URL:               downloadURL,
 		Method:            http.MethodGet,

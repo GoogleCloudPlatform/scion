@@ -20,7 +20,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 	"github.com/stretchr/testify/assert"
@@ -107,4 +109,23 @@ func TestTrajectoryService(t *testing.T) {
 	got, err := io.ReadAll(rc)
 	require.NoError(t, err)
 	assert.Equal(t, "fake-gzip-bytes", string(got))
+}
+
+func TestDownloadSignedURL_ErrorBodyIsSanitizedAndCapped(t *testing.T) {
+	body := "\x1b[31mboom\x1b[0m\r\n" + strings.Repeat("A", 3000)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer ts.Close()
+	c, err := New(ts.URL)
+	require.NoError(t, err)
+	_, err = c.Trajectories().DownloadSignedURL(context.Background(), ts.URL+"/x")
+	require.Error(t, err)
+	msg := err.Error()
+	for _, r := range msg {
+		assert.False(t, unicode.IsControl(r), "control char %q in error", r)
+	}
+	assert.Contains(t, msg, "403")
+	assert.Less(t, len(msg), 700)
 }

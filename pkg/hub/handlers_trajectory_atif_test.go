@@ -1092,3 +1092,41 @@ func TestTrajectoryATIF_PathContainmentAndAuditFailureBlocksDownload(t *testing.
 	assert.Equal(t, http.StatusInternalServerError, failRec.Code)
 	assert.NotContains(t, failRec.Body.String(), "sig=")
 }
+
+func TestTrajectoryATIF_UntrustedFileFormatIsNormalized(t *testing.T) {
+	f := setupATIFReadFixture(t)
+	tok := f.sessionTok(t, f.ownerA)
+	runID := "run-ff"
+	atifPath := l1.ATIFObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, l1.SessionKey(".claude/projects/-w/a.jsonl"), "claude-1", 1, "json", "gzip")
+	f.putBytes(t, atifPath, []byte("x"))
+	f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 1), l1.SessionIndex{
+		SchemaVersion:     1,
+		RunID:             runID,
+		ParserVersion:     "claude-1",
+		InventorySeq:      1,
+		ATIFSchemaVersion: telemetrycontract.ATIFSchemaVersionV18,
+		FileFormat:        "json/../../victim/pwned",
+		Sessions: []l1.SessionIndexEntry{{
+			SessionID:          "sess-ff",
+			NativeRelativePath: ".claude/projects/-w/a.jsonl",
+			ATIFObject:         &atifPath,
+			StepCount:          1,
+			NormalizeStatus:    "ok",
+		}},
+	})
+
+	sessRec := f.doGet(t, telemetrycontract.TrajectoryRunSessionsListAgentPath(f.agentA.ID, runID), tok)
+	require.Equal(t, http.StatusOK, sessRec.Code)
+	var sess telemetrycontract.TrajectoryRunSessionsResponse
+	require.NoError(t, json.Unmarshal(sessRec.Body.Bytes(), &sess))
+	assert.Equal(t, telemetrycontract.ATIFFileFormatJSON, sess.FileFormat)
+	for _, s := range sess.Sessions {
+		assert.Equal(t, telemetrycontract.ATIFFileFormatJSON, s.FileFormat)
+	}
+
+	dlRec := f.doGet(t, telemetrycontract.TrajectorySessionATIFDownloadAgentPath(f.agentA.ID, runID, "sess-ff"), tok)
+	require.Equal(t, http.StatusOK, dlRec.Code)
+	var dl telemetrycontract.TrajectorySessionATIFDownloadResponse
+	require.NoError(t, json.Unmarshal(dlRec.Body.Bytes(), &dl))
+	assert.Equal(t, telemetrycontract.ATIFFileFormatJSON, dl.FileFormat)
+}

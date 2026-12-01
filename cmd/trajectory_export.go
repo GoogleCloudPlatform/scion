@@ -303,11 +303,11 @@ func allocateUniqueTrajectoryFilename(baseName string, used map[string]bool) str
 	}
 }
 
-func defaultATIFSessionFilename(sessionID, fileFormat, contentEncoding string, gunzip bool) string {
-	ext := fileFormat
-	if ext == "" {
-		ext = telemetrycontract.ATIFFileFormatJSON
-	}
+func defaultATIFSessionFilename(sessionID, _, contentEncoding string, gunzip bool) string {
+	// file_format is server-supplied and untrusted: only "json" is a valid
+	// extension; anything else falls back to it so the name cannot escape the
+	// target directory.
+	ext := telemetrycontract.ATIFFileFormatJSON
 	if !gunzip && contentEncoding == telemetrycontract.TrajectoryContentEncodingGzip {
 		ext += ".gz"
 	}

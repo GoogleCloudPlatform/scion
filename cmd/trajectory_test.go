@@ -354,3 +354,11 @@ func TestTrajectoryCLI_ModeAndPlatformGates(t *testing.T) {
 	assert.True(t, windowsAllowed["trajectory.list"], "trajectory.list must be allowed on Windows")
 	assert.True(t, windowsAllowed["trajectory.export"], "trajectory.export must be allowed on Windows")
 }
+
+func TestDefaultATIFSessionFilename_IgnoresUntrustedFileFormat(t *testing.T) {
+	got := defaultATIFSessionFilename("sess-1", "json/../../victim/pwned", "", false)
+	assert.Equal(t, "sess-1.atif.json", got)
+	assert.NotContains(t, got, "/")
+	assert.Equal(t, "sess-1.atif.json.gz", defaultATIFSessionFilename("sess-1", "../x", telemetrycontract.TrajectoryContentEncodingGzip, false))
+	assert.Equal(t, "sess-1.atif.json", defaultATIFSessionFilename("sess-1", "", "", false))
+}
