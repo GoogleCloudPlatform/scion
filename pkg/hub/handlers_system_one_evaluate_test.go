@@ -622,7 +622,7 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 				AgentID:           api.NewUUID(),
 				AgentProjectID:    h.project.ID,
 				IssuerUserID:      h.member.ID,
-				BoundaryKind:      string(BoundaryProject),
+				BoundaryKind:      string(BoundaryKindProject),
 				BoundaryProjectID: h.project.ID,
 			},
 		)
