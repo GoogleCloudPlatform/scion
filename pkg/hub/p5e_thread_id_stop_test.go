@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -183,31 +184,33 @@ func TestP5e_PreP5eFixture_ListStarPaginateSearchAndSSEPrivacy(t *testing.T) {
 	assert.True(t, bobViewer.dmAllows(topicEvt), "non-DM conversation must not be gated by ThreadID prefix")
 }
 
-type p5eFaultStore struct {
-	store.Store
-	onGetConversation func(ctx context.Context, id string) (*store.Conversation, error)
-	onGetMessage      func(ctx context.Context, id string) (*store.Message, error)
-}
-
-func (f *p5eFaultStore) GetConversation(ctx context.Context, id string) (*store.Conversation, error) {
-	if f.onGetConversation != nil {
-		return f.onGetConversation(ctx, id)
-	}
-	return f.Store.GetConversation(ctx, id)
-}
-
-func (f *p5eFaultStore) GetMessage(ctx context.Context, id string) (*store.Message, error) {
-	if f.onGetMessage != nil {
-		return f.onGetMessage(ctx, id)
-	}
-	return f.Store.GetMessage(ctx, id)
-}
-
 // TestP5e_CommandRequestsInbox_RecipientFailsClosed verifies that
 // commandRequestActionInboxKind.Recipient resolves chat keys via conversation_id
 // and fails closed without memoising transient GetConversation or GetMessage errors.
 func TestP5e_CommandRequestsInbox_RecipientFailsClosed(t *testing.T) {
 	srv, s := testServer(t)
+	var failConv, failMsg bool
+	var targetConvID, targetMsgID string
+	convFaultErr := errors.New("transient conversation lookup error")
+	msgFaultErr := errors.New("transient message lookup error")
+	_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetConversation: func(ctx context.Context, id string) (*store.Conversation, error) {
+				if failConv && id == targetConvID {
+					return nil, convFaultErr
+				}
+				return inner.GetConversation(ctx, id)
+			},
+			OnGetMessage: func(ctx context.Context, id string) (*store.Message, error) {
+				if failMsg && id == targetMsgID {
+					return nil, msgFaultErr
+				}
+				return inner.GetMessage(ctx, id)
+			},
+		}
+	})
 	ctx := context.Background()
 
 	proj := &store.Project{ID: uuid.NewString(), Name: "CR Authz", Slug: "cr-authz-" + uuid.NewString()[:8]}
@@ -220,8 +223,10 @@ func TestP5e_CommandRequestsInbox_RecipientFailsClosed(t *testing.T) {
 	dmKey, err := messages.DMConversationKey("agent", agent.ID, "user", alice.ID)
 	require.NoError(t, err)
 	dmConvID := testEnsureConvForKey(t, s, proj.ID, dmKey)
+	targetConvID = dmConvID
 
 	msgID := uuid.NewString()
+	targetMsgID = msgID
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:             msgID,
 		ProjectID:      proj.ID,
@@ -237,22 +242,12 @@ func TestP5e_CommandRequestsInbox_RecipientFailsClosed(t *testing.T) {
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().UTC(),
 	}))
+	fault.Arm()
 
 	// 1. Transient GetConversation failure fails closed and is NOT memoised.
 	t.Run("GetConversation transient error fails closed without memoisation", func(t *testing.T) {
-		failConv := true
-		faultErr := errors.New("transient conversation lookup error")
-		origStore := srv.store
-		srv.store = &p5eFaultStore{
-			Store: s,
-			onGetConversation: func(ctx context.Context, id string) (*store.Conversation, error) {
-				if failConv && id == dmConvID {
-					return nil, faultErr
-				}
-				return s.GetConversation(ctx, id)
-			},
-		}
-		t.Cleanup(func() { srv.store = origStore })
+		failConv = true
+		failMsg = false
 		userIdent := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, "web")
 		sc, err := srv.newActionInboxScope(ctx, userIdent, scopeViewer)
 		require.NoError(t, err)
@@ -275,19 +270,8 @@ func TestP5e_CommandRequestsInbox_RecipientFailsClosed(t *testing.T) {
 
 	// 2. Transient GetMessage failure (when cr.ConversationID is empty) fails closed and is NOT memoised.
 	t.Run("GetMessage transient error fails closed without memoisation", func(t *testing.T) {
-		failMsg := true
-		faultErr := errors.New("transient message lookup error")
-		origStore := srv.store
-		srv.store = &p5eFaultStore{
-			Store: s,
-			onGetMessage: func(ctx context.Context, id string) (*store.Message, error) {
-				if failMsg && id == msgID {
-					return nil, faultErr
-				}
-				return s.GetMessage(ctx, id)
-			},
-		}
-		t.Cleanup(func() { srv.store = origStore })
+		failConv = false
+		failMsg = true
 		userIdent := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, "web")
 		sc, err := srv.newActionInboxScope(ctx, userIdent, scopeViewer)
 		require.NoError(t, err)

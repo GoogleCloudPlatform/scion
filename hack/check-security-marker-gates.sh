@@ -54,10 +54,9 @@
 #   Broadcasted in handlers_agent_messaging.go:
 #     REQUIRED: handleProjectBroadcast x1 (B5 — server-side broadcast forcing)
 #
-#   parseDMKeyIDs in handlers_agent_messaging.go:
-#     REQUIRED: resolveOutboundRouting x1 (#1322 — DM key ownership; conditional
-#               on DM-keyed thread_id with resolved recipientID)
-#     REQUIRED: handleAgentMessage x1 (#1322 — DM key ownership)
+#   CheckDMParticipantKey in handlers_agent_messaging.go:
+#     REQUIRED: resolveOutboundRouting x1 (DEF-49/P5e — direct conversation ownership)
+#     REQUIRED: handleAgentMessage x1 (DEF-49/P5d — direct conversation ownership)
 #
 #   parseDMKeyIDs in handlers_chat_v2.go:
 #     REQUIRED: func definition x1 (#1322 — must exist)

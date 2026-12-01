@@ -180,20 +180,16 @@ func main() {
 		"Broadcasted in handleProjectBroadcast (B5 — server-side broadcast forcing)",
 		ham, hamPath, "handleProjectBroadcast", "Broadcasted", 1)
 
-	// --- parseDMKeyIDs in handlers_agent_messaging.go ---
+	// --- CheckDMParticipantKey in handlers_agent_messaging.go ---
 
-	// REQUIRED: DM key ownership verification (#1322).
-	// parseDMKeyIDs validates that the DM thread_id matches the resolved sender
-	// and agent. Without it, a user can claim a DM key belonging to another
-	// user's conversation.
-	//
-	// Since b72fac7f (refactor #1497), parseDMKeyIDs lives in
-	// resolveOutboundRouting, which handleAgentOutboundMessage delegates to.
-	// The call is conditional: it only runs when the thread_id is a DM key
-	// and a recipientID has already been resolved (non-conv-ref path).
+	// REQUIRED: direct conversation ownership verification (DEF-49/P5d/P5e).
+	// CheckDMParticipantKey validates that a direct conversation's DM key
+	// matches the authenticated sender. (The legacy req.ThreadID parseDMKeyIDs
+	// branch in resolveOutboundRouting was removed in P5e after P5d rejected
+	// wire thread_id via rejectLegacyMessageFields.)
 	assertRequired(
-		"parseDMKeyIDs in resolveOutboundRouting (#1322 — DM key ownership)",
-		ham, hamPath, "resolveOutboundRouting", "parseDMKeyIDs", 1)
+		"CheckDMParticipantKey in resolveOutboundRouting (DEF-49/P5e — direct conversation ownership)",
+		ham, hamPath, "resolveOutboundRouting", "CheckDMParticipantKey", 1)
 
 	assertRequired(
 		"CheckDMParticipantKey in handleAgentMessage (DEF-49/P5d — direct conversation authorization)",
