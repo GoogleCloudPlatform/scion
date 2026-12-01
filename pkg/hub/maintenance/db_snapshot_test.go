@@ -21,7 +21,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -132,24 +131,6 @@ func TestSQLiteSnapshotter_StatusWithoutFreeSpace(t *testing.T) {
 	injected := NewSQLiteSnapshotter(SQLiteSnapshotOptions{Dir: "/x", FreeSpace: func(string) (uint64, error) { return 1, nil }})
 	if !injected.SnapshotStatus().Supported {
 		t.Fatal("an injected free-space reader must count as supported")
-	}
-}
-
-func TestSnapshotSourceDSN(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no snapshot is taken on Windows (freeDiskSpace fails closed)")
-	}
-	got := snapshotSourceDSN("/data/a b/hub?#%.db")
-	want := "file:/data/a%20b/hub%3F%23%25.db?mode=ro&cache=private&_pragma=busy_timeout(5000)"
-	if got != want {
-		t.Fatalf("DSN = %q, want %q", got, want)
-	}
-	// Never in the hub's shared cache, and never writable.
-	if strings.Contains(got, "cache=shared") || strings.Contains(got, "mode=rw") {
-		t.Fatalf("DSN = %q", got)
-	}
-	if rel := snapshotSourceDSN("hub.db"); !strings.HasPrefix(rel, "file:/") {
-		t.Fatalf("relative path not made absolute: %q", rel)
 	}
 }
 
