@@ -58,6 +58,45 @@ var msgInterrupt bool
 var msgAttach []string
 var msgWake bool
 var msgBodyFile string
+var msgWait string
+var msgWaitEnabled bool
+var msgWaitDuration time.Duration
+var msgWaitCtx context.Context
+
+func activeMessageWaitContext() context.Context {
+	if msgWaitCtx != nil {
+		return msgWaitCtx
+	}
+	return context.Background()
+}
+
+// finishMessageSend handles output and optional --wait polling after a
+// single-recipient send succeeds. When --wait is not enabled, it produces
+// identical output with zero additional Hub calls.
+func finishMessageSend(hubCtx *HubContext, messageID string, jsonPayload any, emitNilJSON bool, printText func()) error {
+	if !msgWaitEnabled {
+		if isJSONOutput() {
+			if jsonPayload != nil || emitNilJSON {
+				return outputJSON(jsonPayload)
+			}
+			return nil
+		}
+		printText()
+		return nil
+	}
+
+	if !isJSONOutput() {
+		printText()
+	}
+	if messageID == "" {
+		return fmt.Errorf("cannot wait for delivery: Hub did not return a message ID")
+	}
+	st, timedOut, err := waitForMessageDelivery(activeMessageWaitContext(), hubCtx.Client, messageID, msgWaitDuration)
+	if err != nil {
+		return err
+	}
+	return outputAndReturnMessageDeliveryWaitTo(os.Stdout, st, timedOut)
+}
 
 // errRawFlagRemoved is returned for any use of the removed --raw flag.
 var errRawFlagRemoved = fmt.Errorf("--raw has been removed from 'scion message': raw keystroke delivery through messages is no longer supported; " +
@@ -168,12 +207,16 @@ scion secret request list and scion secret request withdraw to inspect or
 retire open requests.
 
 Exit codes:
-  0  Sent. For a group, every recipient was accepted or deferred.
-  1  Not sent. For a group, no recipient received the message, so the whole
+  0  Sent (or delivered when --wait is used). For a group, every recipient was
+     accepted or deferred.
+  1  Not sent, or error (including --wait when hub.message_delivery_status is
+     disabled). For a group, no recipient received the message, so the whole
      send can be retried.
-  3  Group send partly succeeded: some recipients received the message (or
-     may have). Do not resend to the whole group; retry only the recipients
-     listed as failed.
+  2  With --wait: delivery failed.
+  3  With --wait: delivery unconfirmed (partial). For a group send: partly
+     succeeded (some recipients received the message or may have; do not resend
+     to the whole group, retry only the recipients listed as failed).
+  4  With --wait: timed out while still accepted.
 
 Examples:
   scion message my-agent "Please review the PR"
@@ -328,6 +371,23 @@ Examples:
 				return newUsageError("--wake cannot be used with user recipients")
 			}
 		}
+
+		// Validate --wait restrictions before any network call
+		waitDur, waitEnabled, err := parseMessageWaitDuration(cmd, msgWait)
+		if err != nil {
+			return err
+		}
+		if waitEnabled && len(groupRecipients) > 0 {
+			return newUsageError("--wait cannot be used with group[] recipients")
+		}
+		msgWaitEnabled = waitEnabled
+		msgWaitDuration = waitDur
+		msgWaitCtx = cmdContext(cmd)
+		defer func() {
+			msgWaitEnabled = false
+			msgWaitDuration = 0
+			msgWaitCtx = nil
+		}()
 
 		// Validate attachments
 		if len(msgAttach) > messages.MaxAttachments {
@@ -674,24 +734,18 @@ func sendMessageViaHub(hubCtx *HubContext, agentName string, message string, int
 		return agentMessageSendError(agentName, err)
 	}
 
-	if isJSONOutput() {
+	return finishMessageSend(hubCtx, messageResponseID(resp), resp, false, func() {
+		// Mention outcomes print before the confirmation so the last line
+		// reports the send itself; a skipped mention never means a failed send.
 		if resp != nil {
-			return outputJSON(resp)
+			printMentionResults(resp.MentionResults)
+			printArtifactWarning(resp.ArtifactWarning)
 		}
-		return nil
-	}
-	// Mention outcomes print before the confirmation so the last line
-	// reports the send itself; a skipped mention never means a failed send.
-	if resp != nil {
-		printMentionResults(resp.MentionResults)
-		printArtifactWarning(resp.ArtifactWarning)
-	}
-	printAgentSendConfirmation(agentName, fmt.Sprintf("'%s'", agentName), resp)
-	if resp != nil {
-		printAttachmentWarnings(resp.AttachmentWarnings)
-	}
-
-	return nil
+		printAgentSendConfirmation(agentName, fmt.Sprintf("'%s'", agentName), resp)
+		if resp != nil {
+			printAttachmentWarnings(resp.AttachmentWarnings)
+		}
+	})
 }
 
 // sendCrossProjectMessage resolves a target agent in a foreign project and
@@ -748,20 +802,14 @@ func sendCrossProjectMessage(hubCtx *HubContext, targetProject, agentSlug, messa
 	// The hub fans body @mentions out for this path too, the same as any
 	// other agent message; report the results the same way the other send
 	// paths do.
-	if isJSONOutput() {
+	return finishMessageSend(hubCtx, messageResponseID(resp), resp, false, func() {
 		if resp != nil {
-			return outputJSON(resp)
+			printMentionResults(resp.MentionResults)
+			printArtifactWarning(resp.ArtifactWarning)
+			printAttachmentWarnings(resp.AttachmentWarnings)
 		}
-		return nil
-	}
-	if resp != nil {
-		printMentionResults(resp.MentionResults)
-		printArtifactWarning(resp.ArtifactWarning)
-		printAttachmentWarnings(resp.AttachmentWarnings)
-	}
-	printAgentSendConfirmation(fmt.Sprintf("%s in project '%s'", agentSlug, targetProject), fmt.Sprintf("'%s' in project '%s'", agentSlug, targetProject), resp)
-
-	return nil
+		printAgentSendConfirmation(fmt.Sprintf("%s in project '%s'", agentSlug, targetProject), fmt.Sprintf("'%s' in project '%s'", agentSlug, targetProject), resp)
+	})
 }
 
 // sendMessageViaConversation sends a message to a conversation reference.
@@ -827,21 +875,16 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 			if err != nil {
 				return agentMessageSendError(ref.Value, err)
 			}
-			if isJSONOutput() {
+			return finishMessageSend(hubCtx, messageResponseID(resp), resp, false, func() {
 				if resp != nil {
-					return outputJSON(resp)
+					printMentionResults(resp.MentionResults)
+					printArtifactWarning(resp.ArtifactWarning)
 				}
-				return nil
-			}
-			if resp != nil {
-				printMentionResults(resp.MentionResults)
-				printArtifactWarning(resp.ArtifactWarning)
-			}
-			printAgentSendConfirmation(ref.Value, fmt.Sprintf("'%s'", ref.Value), resp)
-			if resp != nil {
-				printAttachmentWarnings(resp.AttachmentWarnings)
-			}
-			return nil
+				printAgentSendConfirmation(ref.Value, fmt.Sprintf("'%s'", ref.Value), resp)
+				if resp != nil {
+					printAttachmentWarnings(resp.AttachmentWarnings)
+				}
+			})
 		}
 
 		// All non-agent ref kinds (conv:, @email, #thread) route through
@@ -898,40 +941,39 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 		}
 		// The hub stored the prompt: mark the agent waiting for input.
 		defer afterDecisionsSent()
-		if isJSONOutput() {
-			// JSON output with full result (MentionResults included, if any).
-			// outputJSON encodes a nil *OutboundMessageResult as JSON null,
-			// which is valid output and does not panic.
-			return outputJSON(result)
+		var outMsgID string
+		if result != nil {
+			outMsgID = result.MessageID
 		}
-		// apiclient.DecodeResponse returns (nil, nil) on 204 No Content, so
-		// result can be nil with a nil err; print the minimal confirmation
-		// instead of dereferencing a nil result.
-		if result == nil {
-			fmt.Printf("Message dispatched to %s.\n", ref.Raw)
-			return nil
-		}
-		// Mention outcomes first, so the confirmation is the last line.
-		printMentionResults(result.MentionResults)
-		printArtifactWarning(result.ArtifactWarning)
-		printNoAgentWoken(result)
-		// Distinguish accepted dispatch from confirmed delivery.
-		switch result.Status {
-		case "sent":
-			fmt.Printf("Message sent to %s%s.\n", ref.Raw, receiptSuffix(result.MessageID, result.ConversationID))
-		case "deferred":
-			// Design agent-reincarnate §3.7: the recipient is mid-`scion
-			// reincarnate`. The message was saved to history, not dropped.
-			fmt.Printf("agent %s is reincarnating; message saved to history and will be seen on catch-up%s.\n", ref.Raw, receiptSuffix(result.MessageID, result.ConversationID))
-		default:
-			fmt.Printf("Message dispatched to %s%s (status: %s).\n", ref.Raw, receiptSuffix(result.MessageID, result.ConversationID), result.Status)
-		}
-		// A decision or secret-request prompt's items, whatever the status.
-		printSentDecisions(result)
-		printSentSecretRequests(result)
-		printSentCommandRequest(result)
-		printAttachmentWarnings(result.AttachmentWarnings)
-		return nil
+		return finishMessageSend(hubCtx, outMsgID, result, true, func() {
+			// apiclient.DecodeResponse returns (nil, nil) on 204 No Content, so
+			// result can be nil with a nil err; print the minimal confirmation
+			// instead of dereferencing a nil result.
+			if result == nil {
+				fmt.Printf("Message dispatched to %s.\n", ref.Raw)
+				return
+			}
+			// Mention outcomes first, so the confirmation is the last line.
+			printMentionResults(result.MentionResults)
+			printArtifactWarning(result.ArtifactWarning)
+			printNoAgentWoken(result)
+			// Distinguish accepted dispatch from confirmed delivery.
+			switch result.Status {
+			case "sent":
+				fmt.Printf("Message sent to %s%s.\n", ref.Raw, receiptSuffix(result.MessageID, result.ConversationID))
+			case "deferred":
+				// Design agent-reincarnate §3.7: the recipient is mid-`scion
+				// reincarnate`. The message was saved to history, not dropped.
+				fmt.Printf("agent %s is reincarnating; message saved to history and will be seen on catch-up%s.\n", ref.Raw, receiptSuffix(result.MessageID, result.ConversationID))
+			default:
+				fmt.Printf("Message dispatched to %s%s (status: %s).\n", ref.Raw, receiptSuffix(result.MessageID, result.ConversationID), result.Status)
+			}
+			// A decision or secret-request prompt's items, whatever the status.
+			printSentDecisions(result)
+			printSentSecretRequests(result)
+			printSentCommandRequest(result)
+			printAttachmentWarnings(result.AttachmentWarnings)
+		})
 	}
 
 	// Human CLI context — only @agent is supported without an agent identity.
@@ -964,18 +1006,13 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 	if err != nil {
 		return agentMessageSendError(ref.Value, err)
 	}
-	if isJSONOutput() {
+	return finishMessageSend(hubCtx, messageResponseID(humanResp), humanResp, false, func() {
 		if humanResp != nil {
-			return outputJSON(humanResp)
+			printArtifactWarning(humanResp.ArtifactWarning)
+			printAttachmentWarnings(humanResp.AttachmentWarnings)
 		}
-		return nil
-	}
-	if humanResp != nil {
-		printArtifactWarning(humanResp.ArtifactWarning)
-		printAttachmentWarnings(humanResp.AttachmentWarnings)
-	}
-	printAgentSendConfirmation(ref.Value, fmt.Sprintf("'%s'", ref.Value), humanResp)
-	return nil
+		printAgentSendConfirmation(ref.Value, fmt.Sprintf("'%s'", ref.Value), humanResp)
+	})
 }
 
 func printBroadcastAccepted(resp *hubclient.BroadcastResponse) {
@@ -1054,33 +1091,32 @@ func sendOutboundMessageViaHub(hubCtx *HubContext, userRecipient string, message
 	// The hub stored the prompt: mark the agent waiting for input.
 	defer afterDecisionsSent()
 
-	if isJSONOutput() {
+	var outMsgID string
+	if result != nil {
+		outMsgID = result.MessageID
+	}
+	return finishMessageSend(hubCtx, outMsgID, result, false, func() {
 		if result != nil {
-			return outputJSON(result)
+			printMentionResults(result.MentionResults)
+			printArtifactWarning(result.ArtifactWarning)
+			printNoAgentWoken(result)
 		}
-		return nil
-	}
-	if result != nil {
-		printMentionResults(result.MentionResults)
-		printArtifactWarning(result.ArtifactWarning)
-		printNoAgentWoken(result)
-	}
-	// #2026: name the conversation the message landed in when the hub
-	// reports it, so a send with --channel/--thread-id shows where it went.
-	// ptone/scion#3881: also name the created message when the hub
-	// reports its ID.
-	if result != nil {
-		fmt.Printf("Message sent to %s via Hub%s.\n", userRecipient, receiptSuffix(result.MessageID, result.ConversationID))
-		printSentDecisions(result)
-		printSentSecretRequests(result)
-		printSentCommandRequest(result)
-	} else {
-		fmt.Printf("Message sent to %s via Hub.\n", userRecipient)
-	}
-	if result != nil {
-		printAttachmentWarnings(result.AttachmentWarnings)
-	}
-	return nil
+		// #2026: name the conversation the message landed in when the hub
+		// reports it, so a send with --channel/--thread-id shows where it went.
+		// ptone/scion#3881: also name the created message when the hub
+		// reports its ID.
+		if result != nil {
+			fmt.Printf("Message sent to %s via Hub%s.\n", userRecipient, receiptSuffix(result.MessageID, result.ConversationID))
+			printSentDecisions(result)
+			printSentSecretRequests(result)
+			printSentCommandRequest(result)
+		} else {
+			fmt.Printf("Message sent to %s via Hub.\n", userRecipient)
+		}
+		if result != nil {
+			printAttachmentWarnings(result.AttachmentWarnings)
+		}
+	})
 }
 
 // Group send result statuses. "delivered", "deferred" and "failed" match the
@@ -2049,6 +2085,8 @@ func init() {
 	// Retained flags (core message functionality)
 	messageCmd.Flags().BoolVarP(&msgInterrupt, "interrupt", "i", false, "Interrupt the harness before sending the message")
 	messageCmd.Flags().BoolVarP(&msgWake, "wake", "w", false, "Resume a suspended agent before delivering the message")
+	messageCmd.Flags().StringVar(&msgWait, "wait", "", "Wait for delivery to settle after sending (optional duration, e.g. --wait or --wait=2m; default 120s, max 10m; requires hub.message_delivery_status)")
+	messageCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultFlagValue
 	messageCmd.Flags().StringArrayVar(&msgArtifacts, "artifact", nil, "Reference a published artifact (work product to review, version or find later; use --attach for a file that is part of this message) (scion://artifact/<id>[@<seq>]), repeatable, at most 10. The reference is added to the message text and the recipient is shown how to fetch it; the hub attaches only artifacts you can read.")
 	messageCmd.Flags().StringArrayVar(&msgAttach, "attach", nil, "Attach a file as part of this message, repeatable (use --artifact for work product to review, version or find later). Files exceeding the hub's per-file size limit for the active attachment path are refused before uploading or staging. When the hub stores attachments as artifacts, the file is uploaded and an agent recipient gets it in ~/.scion/inbox/<message-id>/; HTML and SVG are refused. Otherwise use paths under /workspace or /scion-volumes (bare relative paths resolve to /workspace); attachments the hub cannot read are reported as warnings after an agent's send.")
 	messageCmd.Flags().StringVar(&msgBodyFile, "body-file", "", "Read message body from a file instead of positional args ('-' reads stdin; trailing CR/LF characters are trimmed)")

@@ -16,8 +16,12 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,4 +98,417 @@ func TestFormatMessageStatusError(t *testing.T) {
 
 	plain := errors.New("network timeout")
 	assert.Equal(t, plain, formatMessageStatusError(plain))
+}
+
+func TestMessageWaitFlagRegistrationAndParsing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cmd  *cobra.Command
+	}{
+		{"messageStatusCmd", messageStatusCmd},
+		{"messageCmd", messageCmd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.cmd.Flags().Lookup("wait")
+			require.NotNil(t, f, "--wait flag must be registered")
+			assert.Equal(t, messageWaitDefaultFlagValue, f.NoOptDefVal)
+			assert.False(t, f.Hidden)
+		})
+	}
+
+	assert.True(t, agentAllowed["message"])
+	assert.True(t, agentAllowed["message.status"])
+	assert.True(t, windowsAllowed["message"])
+	assert.True(t, windowsAllowed["message.status"])
+
+	makeCmd := func(args ...string) (*cobra.Command, string, error) {
+		var val string
+		c := &cobra.Command{Use: "test"}
+		c.Flags().StringVar(&val, "wait", "", "")
+		c.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultFlagValue
+		err := c.ParseFlags(args)
+		return c, val, err
+	}
+
+	t.Run("omitted", func(t *testing.T) {
+		c, val, err := makeCmd()
+		require.NoError(t, err)
+		d, enabled, err := parseMessageWaitDuration(c, val)
+		require.NoError(t, err)
+		assert.False(t, enabled)
+		assert.Zero(t, d)
+	})
+
+	t.Run("bare --wait defaults to 120s", func(t *testing.T) {
+		c, val, err := makeCmd("--wait")
+		require.NoError(t, err)
+		d, enabled, err := parseMessageWaitDuration(c, val)
+		require.NoError(t, err)
+		assert.True(t, enabled)
+		assert.Equal(t, 120*time.Second, d)
+	})
+
+	t.Run("explicit duration", func(t *testing.T) {
+		c, val, err := makeCmd("--wait=45s")
+		require.NoError(t, err)
+		d, enabled, err := parseMessageWaitDuration(c, val)
+		require.NoError(t, err)
+		assert.True(t, enabled)
+		assert.Equal(t, 45*time.Second, d)
+	})
+
+	t.Run("max 10m allowed", func(t *testing.T) {
+		c, val, err := makeCmd("--wait=10m")
+		require.NoError(t, err)
+		d, enabled, err := parseMessageWaitDuration(c, val)
+		require.NoError(t, err)
+		assert.True(t, enabled)
+		assert.Equal(t, 10*time.Minute, d)
+	})
+
+	t.Run("over 10m rejected", func(t *testing.T) {
+		c, val, err := makeCmd("--wait=10m1s")
+		require.NoError(t, err)
+		_, _, err = parseMessageWaitDuration(c, val)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeds maximum")
+	})
+
+	t.Run("non-positive rejected", func(t *testing.T) {
+		for _, raw := range []string{"0s", "-5s"} {
+			c, val, err := makeCmd("--wait=" + raw)
+			require.NoError(t, err)
+			_, _, err = parseMessageWaitDuration(c, val)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "must be positive")
+		}
+	})
+
+	t.Run("invalid duration rejected", func(t *testing.T) {
+		c, val, err := makeCmd("--wait=notaduration")
+		require.NoError(t, err)
+		_, _, err = parseMessageWaitDuration(c, val)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid --wait duration")
+	})
+}
+
+func withFakeWaitClock(t *testing.T) (*time.Time, *[]time.Duration) {
+	t.Helper()
+	origClock := messageWaitClock
+	origSleep := messageWaitSleep
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	var sleeps []time.Duration
+	messageWaitClock = func() time.Time { return now }
+	messageWaitSleep = func(ctx context.Context, d time.Duration) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		sleeps = append(sleeps, d)
+		now = now.Add(d)
+		return nil
+	}
+	t.Cleanup(func() {
+		messageWaitClock = origClock
+		messageWaitSleep = origSleep
+	})
+	return &now, &sleeps
+}
+
+func TestWaitForMessageDelivery_BackoffAndOutcomes(t *testing.T) {
+	t.Run("backoff 1s 2s 4s 5s 5s then delivered", func(t *testing.T) {
+		_, sleeps := withFakeWaitClock(t)
+		var polls atomic.Int32
+		verified := true
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/v1/messages/msg-1/delivery", r.URL.Path)
+			n := polls.Add(1)
+			st := hubclient.MessageDeliveryStatus{
+				ID:             "msg-1",
+				DeliveryStatus: store.DeliveryStatusAccepted,
+				DispatchState:  store.MessageDispatchDispatched,
+			}
+			if n >= 6 {
+				st.DeliveryStatus = store.DeliveryStatusDelivered
+				st.DispatchState = store.MessageDispatchDelivered
+				st.Verified = &verified
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(st)
+		}))
+		defer srv.Close()
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		got, timedOut, err := waitForMessageDelivery(context.Background(), client, "msg-1", 120*time.Second)
+		require.NoError(t, err)
+		assert.False(t, timedOut)
+		assert.Equal(t, store.DeliveryStatusDelivered, got.DeliveryStatus)
+		assert.Equal(t, []time.Duration{
+			1 * time.Second,
+			2 * time.Second,
+			4 * time.Second,
+			5 * time.Second,
+			5 * time.Second,
+		}, *sleeps)
+		assert.NoError(t, deliveryWaitResultError(got, timedOut, false))
+	})
+
+	t.Run("exit codes for failed unconfirmed timeout", func(t *testing.T) {
+		reason := "agent did not become ready"
+		tests := []struct {
+			name         string
+			status       hubclient.MessageDeliveryStatus
+			timeout      time.Duration
+			wantTimedOut bool
+			wantCode     int
+		}{
+			{
+				name: "failed -> exit 2",
+				status: hubclient.MessageDeliveryStatus{
+					ID:             "msg-fail",
+					DeliveryStatus: store.DeliveryStatusFailed,
+					DispatchState:  store.MessageDispatchFailed,
+					FailureReason:  &reason,
+				},
+				timeout:  10 * time.Second,
+				wantCode: 2,
+			},
+			{
+				name: "unconfirmed -> exit 3",
+				status: hubclient.MessageDeliveryStatus{
+					ID:             "msg-partial",
+					DeliveryStatus: store.DeliveryStatusUnconfirmed,
+					DispatchState:  store.MessageDispatchPartial,
+				},
+				timeout:  10 * time.Second,
+				wantCode: 3,
+			},
+			{
+				name: "timeout while still accepted -> exit 4",
+				status: hubclient.MessageDeliveryStatus{
+					ID:             "msg-timeout",
+					DeliveryStatus: store.DeliveryStatusAccepted,
+					DispatchState:  store.MessageDispatchAwaitingSession,
+					Held:           true,
+				},
+				timeout:      3 * time.Second,
+				wantTimedOut: true,
+				wantCode:     4,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				_, _ = withFakeWaitClock(t)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(tc.status)
+				}))
+				defer srv.Close()
+
+				client, err := hubclient.New(srv.URL)
+				require.NoError(t, err)
+
+				got, timedOut, err := waitForMessageDelivery(context.Background(), client, tc.status.ID, tc.timeout)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantTimedOut, timedOut)
+
+				// Text mode: exitCode matches, isReportedInJSON is false
+				var textBuf bytes.Buffer
+				origFmt := outputFormat
+				outputFormat = ""
+				textErr := outputAndReturnMessageDeliveryWaitTo(&textBuf, got, timedOut)
+				outputFormat = origFmt
+				require.Error(t, textErr)
+				assert.Equal(t, tc.wantCode, exitCodeFor(textErr))
+				assert.False(t, isReportedInJSON(textErr))
+				assert.Contains(t, textBuf.String(), tc.status.ID)
+
+				// JSON mode: exitCode matches, isReportedInJSON is true, valid JSON written
+				var jsonBuf bytes.Buffer
+				outputFormat = "json"
+				jsonErr := outputAndReturnMessageDeliveryWaitTo(&jsonBuf, got, timedOut)
+				outputFormat = origFmt
+				require.Error(t, jsonErr)
+				assert.Equal(t, tc.wantCode, exitCodeFor(jsonErr))
+				assert.True(t, isReportedInJSON(jsonErr))
+				var decoded hubclient.MessageDeliveryStatus
+				require.NoError(t, json.Unmarshal(jsonBuf.Bytes(), &decoded))
+				assert.Equal(t, tc.status.ID, decoded.ID)
+				assert.Equal(t, tc.status.DeliveryStatus, decoded.DeliveryStatus)
+			})
+		}
+	})
+
+	t.Run("experiment disabled (404) -> exit 1 with hint", func(t *testing.T) {
+		_, _ = withFakeWaitClock(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"route not found"}}`))
+		}))
+		defer srv.Close()
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		_, _, err = waitForMessageDelivery(context.Background(), client, "msg-404", 10*time.Second)
+		require.Error(t, err)
+		assert.Equal(t, 1, exitCodeFor(err))
+		assert.Contains(t, err.Error(), "hub.message_delivery_status")
+	})
+}
+
+func TestSendMessageViaHub_DefaultNonBlockingAndWait(t *testing.T) {
+	t.Run("default send without --wait never polls /delivery", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+
+		var deliveryPolls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api/v1/messages/msg-default/delivery" {
+				deliveryPolls.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/agents/my-agent/message" {
+				_ = json.NewEncoder(w).Encode(hubclient.MessageResponse{
+					Status:         "accepted",
+					MessageID:      "msg-default",
+					ConversationID: "conv-1",
+				})
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: srv.URL, ProjectID: "proj-1"}
+
+		msgWaitEnabled = false
+		out := captureStdout(t, func() {
+			err = sendMessageViaHub(hubCtx, "my-agent", "hello", false, false)
+		})
+		require.NoError(t, err)
+		assert.Zero(t, deliveryPolls.Load(), "default send must remain non-blocking and never poll /delivery")
+		assert.Contains(t, out, "Message accepted for agent 'my-agent'")
+	})
+
+	t.Run("send with --wait polls returned message_id and returns exit code", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+		_, _ = withFakeWaitClock(t)
+
+		var deliveryPolls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/agents/my-agent/message" {
+				_ = json.NewEncoder(w).Encode(hubclient.MessageResponse{
+					Status:         "accepted",
+					MessageID:      "msg-wait-1",
+					ConversationID: "conv-1",
+				})
+				return
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/messages/msg-wait-1/delivery" {
+				n := deliveryPolls.Add(1)
+				st := hubclient.MessageDeliveryStatus{
+					ID:             "msg-wait-1",
+					ConversationID: "conv-1",
+					DeliveryStatus: store.DeliveryStatusAccepted,
+					DispatchState:  store.MessageDispatchDispatched,
+				}
+				if n >= 2 {
+					st.DeliveryStatus = store.DeliveryStatusUnconfirmed
+					st.DispatchState = store.MessageDispatchPartial
+				}
+				_ = json.NewEncoder(w).Encode(st)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: srv.URL, ProjectID: "proj-1"}
+
+		msgWaitEnabled = true
+		msgWaitDuration = 30 * time.Second
+		defer func() {
+			msgWaitEnabled = false
+			msgWaitDuration = 0
+		}()
+
+		out := captureStdout(t, func() {
+			err = sendMessageViaHub(hubCtx, "my-agent", "hello", false, false)
+		})
+		require.Error(t, err)
+		assert.Equal(t, 3, exitCodeFor(err))
+		assert.Equal(t, int32(2), deliveryPolls.Load())
+		assert.Contains(t, out, "Message accepted for agent 'my-agent'")
+		assert.Contains(t, out, "DELIVERY STATUS")
+		assert.Contains(t, out, "unconfirmed")
+	})
+
+	t.Run("send with --wait and --format json outputs single JSON status document", func(t *testing.T) {
+		orig := saveMessageTestState()
+		defer orig.restore()
+		_, _ = withFakeWaitClock(t)
+
+		verified := true
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/proj-1/agents/my-agent/message" {
+				_ = json.NewEncoder(w).Encode(hubclient.MessageResponse{
+					Status:         "accepted",
+					MessageID:      "msg-wait-json",
+					ConversationID: "conv-1",
+				})
+				return
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/messages/msg-wait-json/delivery" {
+				_ = json.NewEncoder(w).Encode(hubclient.MessageDeliveryStatus{
+					ID:             "msg-wait-json",
+					ConversationID: "conv-1",
+					DeliveryStatus: store.DeliveryStatusDelivered,
+					DispatchState:  store.MessageDispatchDelivered,
+					Verified:       &verified,
+				})
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{Client: client, Endpoint: srv.URL, ProjectID: "proj-1"}
+
+		origFmt := outputFormat
+		outputFormat = "json"
+		msgWaitEnabled = true
+		msgWaitDuration = 30 * time.Second
+		defer func() {
+			outputFormat = origFmt
+			msgWaitEnabled = false
+			msgWaitDuration = 0
+		}()
+
+		out := captureStdout(t, func() {
+			err = sendMessageViaHub(hubCtx, "my-agent", "hello", false, false)
+		})
+		require.NoError(t, err)
+		var decoded hubclient.MessageDeliveryStatus
+		require.NoError(t, json.Unmarshal([]byte(out), &decoded))
+		assert.Equal(t, "msg-wait-json", decoded.ID)
+		assert.Equal(t, store.DeliveryStatusDelivered, decoded.DeliveryStatus)
+		require.NotNil(t, decoded.Verified)
+		assert.True(t, *decoded.Verified)
+	})
 }
