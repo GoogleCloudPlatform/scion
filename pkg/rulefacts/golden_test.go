@@ -699,21 +699,21 @@ func buildGolden(t *testing.T, tc fixtureCase) goldenFixture {
 	facts, err := rulefacts.FromMessage(tc.input, tc.conv, tc.deliv)
 	require.NoError(t, err)
 
-	// Verify parity with messaging.MapLegacyEnvelope for every golden fixture (v1 §9 item 4).
+	// Verify parity with messaging.EnvelopeFromStructured for every golden fixture (v1 §9 item 4).
 	if tc.legacy != nil {
-		mapped, _, err := messaging.MapLegacyEnvelope(tc.legacy, messaging.PersistedIdentity{MessageID: tc.input.ID})
+		mapped, _, err := messaging.EnvelopeFromStructured(tc.legacy, messaging.PersistedIdentity{MessageID: tc.input.ID})
 		require.NoError(t, err)
-		assert.Equal(t, rulefacts.MessageKind(mapped.Kind), facts.Message.Kind, "fixture %s: message.kind must match MapLegacyEnvelope", tc.name)
+		assert.Equal(t, rulefacts.MessageKind(mapped.Kind), facts.Message.Kind, "fixture %s: message.kind must match EnvelopeFromStructured", tc.name)
 		if mapped.Intent != nil {
-			assert.Equal(t, rulefacts.TextIntent(*mapped.Intent), facts.Message.Intent, "fixture %s: message.intent must match MapLegacyEnvelope", tc.name)
+			assert.Equal(t, rulefacts.TextIntent(*mapped.Intent), facts.Message.Intent, "fixture %s: message.intent must match EnvelopeFromStructured", tc.name)
 		} else {
 			assert.Empty(t, facts.Message.Intent, "fixture %s: message.intent must be empty when mapped.Intent is nil", tc.name)
 		}
 		if mapped.Event != nil {
 			require.NotNil(t, facts.Message.Event, "fixture %s: message.event must be present when mapped.Event is non-nil", tc.name)
-			assert.Equal(t, string(mapped.Event.Type), facts.Message.Event.Type, "fixture %s: message.event.type must match MapLegacyEnvelope", tc.name)
-			assert.Equal(t, mapped.Event.Status, facts.Message.Event.Status, "fixture %s: message.event.status must match MapLegacyEnvelope", tc.name)
-			assert.Equal(t, mapped.Event.Subject, facts.Message.Event.Subject, "fixture %s: message.event.subject must match MapLegacyEnvelope", tc.name)
+			assert.Equal(t, string(mapped.Event.Type), facts.Message.Event.Type, "fixture %s: message.event.type must match EnvelopeFromStructured", tc.name)
+			assert.Equal(t, mapped.Event.Status, facts.Message.Event.Status, "fixture %s: message.event.status must match EnvelopeFromStructured", tc.name)
+			assert.Equal(t, mapped.Event.Subject, facts.Message.Event.Subject, "fixture %s: message.event.subject must match EnvelopeFromStructured", tc.name)
 		} else {
 			assert.Nil(t, facts.Message.Event, "fixture %s: message.event must be nil when mapped.Event is nil", tc.name)
 		}

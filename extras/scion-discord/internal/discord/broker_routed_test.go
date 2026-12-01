@@ -277,7 +277,6 @@ func TestRoutedEnabled_CorrectPayload(t *testing.T) {
 		"text @mentions must remain raw — hub planner handles extraction")
 	assert.Equal(t, "user:testuser@example.com", p.Message.Sender)
 	assert.Equal(t, "U-SENDER", p.Message.SenderID)
-	assert.Equal(t, "C-TEST", p.Message.ThreadID)
 	assert.Equal(t, "discord", p.Message.Channel)
 	assert.Equal(t, messages.TypeInstruction, p.Message.Type)
 	assert.Equal(t, "C-TEST", p.Message.Metadata["discord_channel_id"])

@@ -117,12 +117,10 @@ func (f *dmRouteFixture) dmCreateCalls() []string {
 	return append([]string(nil), f.createCalls...)
 }
 
-// directMessage builds an agent-to-user message whose ThreadID is the Scion
-// direct-message conversation key, as the Hub hands it to the plugin.
+// directMessage builds an agent-to-user direct message as the Hub hands it
+// to the plugin.
 func directMessage(t *testing.T, recipientEmail, recipientID string) *messages.StructuredMessage {
 	t.Helper()
-	key, err := messages.DMConversationKey("agent", dmTestAgentID, "user", dmTestUserID)
-	require.NoError(t, err)
 	return &messages.StructuredMessage{
 		Version:     messages.Version,
 		Channel:     "discord",
@@ -132,7 +130,10 @@ func directMessage(t *testing.T, recipientEmail, recipientID string) *messages.S
 		RecipientID: recipientID,
 		Msg:         fmt.Sprintf("hello %d", time.Now().UnixNano()),
 		Type:        messages.TypeInstruction,
-		ThreadID:    key,
+		Conversation: &messages.Conversation{
+			Surface: "native",
+			Kind:    "direct",
+		},
 	}
 }
 
@@ -190,11 +191,15 @@ func TestPublish_DirectMessage_OpenDMChannelFails_ReturnsErrorAndSendsNothing(t 
 	assert.Empty(t, sentChannelIDs(f.transport))
 }
 
-// Control: a Discord channel ID in ThreadID is still used as-is.
+// Control: a Discord channel ID in Conversation.ExternalRef is still used as-is.
 func TestPublish_DiscordThreadID_StillRoutesDirectly(t *testing.T) {
 	f := newDMRouteFixture(t)
 	msg := directMessage(t, dmTestEmail, dmTestUserID)
-	msg.ThreadID = "600000000000000001"
+	msg.Conversation = &messages.Conversation{
+		Surface:     "discord",
+		ExternalRef: "600000000000000001",
+		Kind:        "group",
+	}
 
 	require.NoError(t, f.broker.Publish(context.Background(), dmTestTopic(), msg))
 
@@ -282,17 +287,47 @@ func TestPublish_DirectMessage_UsesLatestProjectChannel(t *testing.T) {
 	assert.Empty(t, f.dmCreateCalls())
 }
 
-// Any thread ID that is not a Discord ID is resolved through the
+// Any non-Discord conversation (native direct) is resolved through the
 // recipient, never sent to Discord as a channel ID.
 func TestPublish_NonDiscordThreadID_ResolvesThroughRecipient(t *testing.T) {
 	f := newDMRouteFixture(t)
 	msg := directMessage(t, dmTestEmail, dmTestUserID)
-	msg.ThreadID = "agent:" + dmTestAgentID
+	msg.Conversation = &messages.Conversation{
+		Surface: "native",
+		Kind:    "direct",
+	}
 
 	require.NoError(t, f.broker.Publish(context.Background(), dmTestTopic(), msg))
 
 	assert.Equal(t, []string{f.createID}, sentChannelIDs(f.transport))
 	assert.Equal(t, []string{dmTestDiscordID}, f.dmCreateCalls())
+}
+
+// Channel-targeted direct copies addressed to an agent (not a user) are
+// recipient-routed and dropped rather than broadcast to linked Discord
+// channels (C3).
+func TestPublish_ChannelTargetedDirect_AgentRecipientDropped(t *testing.T) {
+	f := newDMRouteFixture(t)
+	msg := &messages.StructuredMessage{
+		Version:     messages.Version,
+		Channel:     "discord",
+		Sender:      "agent:" + dmTestAgentSlug,
+		SenderID:    dmTestAgentID,
+		Recipient:   "agent:other-agent",
+		RecipientID: "agent-other-uuid",
+		Msg:         "agent-to-agent direct copy stamped with channel",
+		Type:        messages.TypeInstruction,
+		Conversation: &messages.Conversation{
+			Surface: "native",
+			Kind:    "direct",
+		},
+	}
+
+	require.NoError(t, f.broker.Publish(context.Background(), dmTestTopic(), msg))
+
+	assert.Empty(t, sentChannelIDs(f.transport),
+		"channel-targeted direct copy with agent: recipient must be dropped, not broadcast to linked channels")
+	assert.Empty(t, f.dmCreateCalls())
 }
 
 // dmChannelTransport answers the Discord create-DM call with a channel and

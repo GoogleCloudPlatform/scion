@@ -748,10 +748,9 @@ func TestSendGroupMessageViaHub(t *testing.T) {
 		assert.Equal(t, "group hello", s.Message)
 		require.NotNil(t, s.StructuredMsg)
 		assert.NotEmpty(t, s.StructuredMsg.Metadata["group_id"])
-		// Verify group-set type and recipients are set
+		// Verify group-set type is set and hub-internal Recipients is not serialized on the wire.
 		assert.Equal(t, messages.TypeGroupSet, s.StructuredMsg.Type, "group message type should be group-set")
-		assert.NotEmpty(t, s.StructuredMsg.Recipients, "group message should have recipients populated")
-		assert.True(t, messages.IsGroupRecipient(s.StructuredMsg.Recipients), "recipients should be a valid group[] string")
+		assert.Empty(t, s.StructuredMsg.Recipients, "recipients is hub-internal and must not be serialized on the wire")
 	}
 	assert.ElementsMatch(t, []string{"agent-a", "agent-b"}, names)
 }

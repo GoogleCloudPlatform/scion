@@ -60,7 +60,7 @@ func TestRenderDeliveryText_PlainBypass(t *testing.T) {
 
 func TestRenderDeliveryText_UsesRealMessageID(t *testing.T) {
 	// RenderDeliveryText passes the real persisted ID via PersistedIdentity
-	// into MapLegacyEnvelope, so both the Message and its Addressees carry
+	// into EnvelopeFromStructured, so both the Message and its Addressees carry
 	// the genuine identity — no post-hoc override needed. This test verifies:
 	//   1. The fabricated "legacy-" ID pattern does NOT leak into the output.
 	//   2. The output is valid (non-empty, delimitered envelope).
@@ -109,7 +109,6 @@ func TestRenderDeliveryText_ReplyToAlwaysOmitted(t *testing.T) {
 		Recipient: "agent:bot",
 		Msg:       "Replying in thread",
 		Type:      messages.TypeInstruction,
-		ThreadID:  "thread-xyz",
 	}
 	result := RenderDeliveryText(RenderDeliveryInput{
 		MessageID: "msg-103",

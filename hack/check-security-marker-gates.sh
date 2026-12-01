@@ -87,11 +87,11 @@
 #   resolveOutboundRouting delegation in handlers_agent_messaging.go:
 #     REQUIRED: handleAgentOutboundMessage must call resolveOutboundRouting x1
 #               (#1497 — routing delegation; guards parseDMKeyIDs,
-#               ValidateLegacyMessage, and ValidateAttributed which now live
+#               ValidateStructured, and ValidateAttributed which now live
 #               in the helper)
 #
 #   DEF-50 validation choke-points (relocated to resolveOutboundRouting):
-#     REQUIRED: ValidateLegacyMessage x1 in resolveOutboundRouting
+#     REQUIRED: ValidateStructured x1 in resolveOutboundRouting
 #               (unconditional within the helper, after S1-S2 resolution)
 #     REQUIRED: ValidateAttributed x1 in resolveOutboundRouting
 #               (conditional: derive-conversation path only)

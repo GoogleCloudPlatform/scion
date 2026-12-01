@@ -20,7 +20,7 @@
  * Renders one message in the chat thread. Handles:
  * - User messages right-aligned, agent messages left-aligned
  * - Agent avatar (colour + initials hashed from slug)
- * - Markdown content via the shared utility (or preformatted for plain:true)
+ * - Markdown content via the shared utility
  * - Code blocks: monospace, horizontal scroll, copy button (no syntax highlighting)
  * - Attachments: chip showing basename, full path on hover, NOT clickable
  * - Text/code attachments: a short read-only preview slice with expand + download
@@ -1406,10 +1406,6 @@ export class ScionChatMessage extends LitElement {
    */
   @property({ type: Boolean })
   senderIsAgent = false;
-
-  /** Whether the message is plain text (no markdown rendering). */
-  @property({ type: Boolean })
-  plain = false;
 
   /** Agent slug for avatar generation. */
   @property()
@@ -3261,7 +3257,6 @@ export class ScionChatMessage extends LitElement {
       : '';
     if (
       changed.has('body') ||
-      changed.has('plain') ||
       changed.has('decisionIntro') ||
       changed.has('secretRequestCard') ||
       changed.has('secretRequestError') ||
@@ -3985,7 +3980,7 @@ export class ScionChatMessage extends LitElement {
 
   private async renderContent(): Promise<void> {
     const body = this.displayBody;
-    if (!body || this.plain) {
+    if (!body) {
       this.renderedContent = null;
       return;
     }
@@ -4770,7 +4765,7 @@ export class ScionChatMessage extends LitElement {
   }
 
   private renderBody() {
-    if (this.plain || !this.renderedContent) {
+    if (!this.renderedContent) {
       return html`<div class="plain-text">${this.displayBody}</div>`;
     }
     return this.renderedContent;

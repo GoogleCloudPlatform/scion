@@ -72,7 +72,7 @@ func TestBrokerServer_Publish_ConversationAndBridgeSemantics(t *testing.T) {
 		t.Fatalf("Publish (other surface) failed: %v", err)
 	}
 
-	// 3. Legacy fallback (older hub sends Channel/ThreadID without Conversation).
+	// 3. Channel fallback (when Conversation is nil).
 	legacyMsg := &messages.StructuredMessage{
 		Version:   messages.Version,
 		Sender:    "agent:coder",
@@ -80,7 +80,6 @@ func TestBrokerServer_Publish_ConversationAndBridgeSemantics(t *testing.T) {
 		Msg:       "legacy reply",
 		Type:      messages.TypeInstruction,
 		Channel:   "native",
-		ThreadID:  "thread-legacy-1",
 	}
 	if err := b.Publish(ctx, topic, legacyMsg); err != nil {
 		t.Fatalf("Publish (legacy) failed: %v", err)
@@ -106,7 +105,7 @@ func TestBrokerServer_Publish_ConversationAndBridgeSemantics(t *testing.T) {
 		t.Errorf("unexpected resolved target[1]: %+v", t1)
 	}
 	t2 := plugin.ResolveConversationTarget(received[2])
-	if t2.Surface != "native" || t2.ExternalRef != "thread-legacy-1" {
+	if t2.Surface != "native" || t2.ExternalRef != "" {
 		t.Errorf("unexpected resolved target[2]: %+v", t2)
 	}
 }
@@ -225,7 +224,7 @@ func TestBrokerServer_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		t.Fatalf("PublishUserMessage(thread): %v", err)
 	}
 
-	// 2. Direct user DM with bogus ThreadID (ignored when Conversation != nil).
+	// 2. Direct user DM.
 	if err := proxy.PublishUserMessage(ctx, projectID, "u1", &messages.StructuredMessage{
 		Version:        messages.Version,
 		Sender:         "agent:coder",
@@ -233,7 +232,6 @@ func TestBrokerServer_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		Msg:            "dm reply",
 		Type:           messages.TypeInstruction,
 		Channel:        "web",
-		ThreadID:       "bogus-stale-thread",
 		ConversationID: "conv-dm",
 	}); err != nil {
 		t.Fatalf("PublishUserMessage(dm): %v", err)

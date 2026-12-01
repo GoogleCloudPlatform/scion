@@ -895,7 +895,8 @@ func TestHoldA2_3_ActiveHoldQueuesAllWritersAndDemotesInterrupt(t *testing.T) {
 	ownerUser, err := f.store.GetUser(ctx, f.launched.OwnerID)
 	require.NoError(t, err)
 	inboundBody, _ := json.Marshal(inboundMessageRequest{
-		Topic: "scion.project." + f.launched.ProjectID + ".agent." + f.launched.Slug + ".messages",
+		Surface: "slack",
+		Topic:   "scion.project." + f.launched.ProjectID + ".agent." + f.launched.Slug + ".messages",
 		Message: &messages.StructuredMessage{
 			Version:   messages.Version,
 			Sender:    "user:" + ownerUser.Email,
@@ -907,7 +908,7 @@ func TestHoldA2_3_ActiveHoldQueuesAllWritersAndDemotesInterrupt(t *testing.T) {
 		},
 	})
 	inReq := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(inboundBody))
-	inReq = inReq.WithContext(contextWithBrokerIdentity(ctx, NewBrokerIdentity(f.broker)))
+	inReq = inReq.WithContext(contextWithBrokerIdentity(ctx, testPluginBrokerIdentity(t, f.srv, "slack")))
 	inRR := httptest.NewRecorder()
 	f.srv.handleBrokerInbound(inRR, inReq)
 	require.Equal(t, http.StatusOK, inRR.Code, inRR.Body.String())
@@ -1862,7 +1863,11 @@ func postHoldBrokerJSON(t *testing.T, srv *Server, path string, payload any) *ht
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Scion-Plugin-Name", "test-plugin")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	var surf struct {
+		Surface string `json:"surface"`
+	}
+	_ = json.Unmarshal(raw, &surf)
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, surf.Surface)))
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
 	return rec
@@ -1925,11 +1930,12 @@ func TestHoldA2_Round1_REQ1_SchedulerChannelRejectedAndSpoofBlocked(t *testing.T
 
 		// 5. Broker legacy inbound.
 		recLegacy := postHoldBrokerJSON(t, f.srv, "/api/v1/broker/inbound", inboundMessageRequest{
-			Topic: "scion.project." + f.launched.ProjectID + ".agent." + f.launched.Slug + ".messages",
+			Surface: "scheduler",
+			Topic:   "scion.project." + f.launched.ProjectID + ".agent." + f.launched.Slug + ".messages",
 			Message: &messages.StructuredMessage{
 				Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
-				Channel: "scheduler", ThreadID: evtID,
-				Sender: "user:" + owner.Email, Recipient: "agent:" + f.launched.Slug,
+				Channel: "scheduler",
+				Sender:  "user:" + owner.Email, Recipient: "agent:" + f.launched.Slug,
 				Msg: "spoof-broker-inbound", Type: messages.TypeInstruction,
 			},
 		})
@@ -1937,9 +1943,10 @@ func TestHoldA2_Round1_REQ1_SchedulerChannelRejectedAndSpoofBlocked(t *testing.T
 
 		// 6. Broker routed inbound.
 		recRouted := postHoldBrokerJSON(t, f.srv, "/api/v1/broker/inbound/routed", routedInboundRequest{
+			Surface:   "scheduler",
 			ProjectID: f.launched.ProjectID, DefaultAgent: f.launched.Slug,
 			Message: &messages.StructuredMessage{
-				Version: messages.Version, Channel: "scheduler", ThreadID: evtID,
+				Version: messages.Version, Channel: "scheduler",
 				Sender: "user:" + owner.Email, Msg: "spoof-broker-routed", Type: messages.TypeInstruction,
 			},
 		})
@@ -2351,7 +2358,8 @@ func TestHoldA2_Round1_REQ4_FlagOffMatchesPhaseAForSchedulerAndBrokerInbound(t *
 		f.srv.SetDispatcher(recDisp)
 
 		recLegacy := postHoldBrokerJSON(t, f.srv, "/api/v1/broker/inbound", inboundMessageRequest{
-			Topic: "scion.project." + f.launched.ProjectID + ".agent." + f.launched.Slug + ".messages",
+			Surface: "telegram",
+			Topic:   "scion.project." + f.launched.ProjectID + ".agent." + f.launched.Slug + ".messages",
 			Message: &messages.StructuredMessage{
 				Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
 				Channel: "telegram", Sender: "user:" + owner.Email, Recipient: "agent:" + f.launched.Slug,
@@ -2361,6 +2369,7 @@ func TestHoldA2_Round1_REQ4_FlagOffMatchesPhaseAForSchedulerAndBrokerInbound(t *
 		assert.Equal(t, http.StatusBadGateway, recLegacy.Code)
 
 		recRouted := postHoldBrokerJSON(t, f.srv, "/api/v1/broker/inbound/routed", routedInboundRequest{
+			Surface:   "telegram",
 			ProjectID: f.launched.ProjectID, DefaultAgent: f.launched.Slug,
 			Message: &messages.StructuredMessage{
 				Version: messages.Version, Channel: "telegram", Sender: "user:" + owner.Email,
@@ -2383,7 +2392,8 @@ func TestHoldA2_Round1_REQ4_FlagOffMatchesPhaseAForSchedulerAndBrokerInbound(t *
 		recDisp.mu.Unlock()
 
 		okLegacy := postHoldBrokerJSON(t, f.srv, "/api/v1/broker/inbound", inboundMessageRequest{
-			Topic: "scion.project." + f.launched.ProjectID + ".agent." + f.launched.Slug + ".messages",
+			Surface: "telegram",
+			Topic:   "scion.project." + f.launched.ProjectID + ".agent." + f.launched.Slug + ".messages",
 			Message: &messages.StructuredMessage{
 				Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
 				Channel: "telegram", Sender: "user:" + owner.Email, Recipient: "agent:" + f.launched.Slug,
@@ -2393,6 +2403,7 @@ func TestHoldA2_Round1_REQ4_FlagOffMatchesPhaseAForSchedulerAndBrokerInbound(t *
 		require.Equal(t, http.StatusOK, okLegacy.Code, okLegacy.Body.String())
 
 		okRouted := postHoldBrokerJSON(t, f.srv, "/api/v1/broker/inbound/routed", routedInboundRequest{
+			Surface:   "telegram",
 			ProjectID: f.launched.ProjectID, DefaultAgent: f.launched.Slug,
 			Message: &messages.StructuredMessage{
 				Version: messages.Version, Channel: "telegram", Sender: "user:" + owner.Email,

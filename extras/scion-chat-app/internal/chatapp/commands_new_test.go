@@ -20,10 +20,11 @@ import (
 type stubAgentService struct {
 	hubclient.AgentService // embed for compile-time interface satisfaction
 
-	getFunc                   func(ctx context.Context, id string) (*hubclient.Agent, error)
-	createFunc                func(ctx context.Context, req *hubclient.CreateAgentRequest) (*hubclient.CreateAgentResponse, error)
-	startFunc                 func(ctx context.Context, id string) error
-	sendStructuredMessageFunc func(ctx context.Context, id string, msg *messages.StructuredMessage, interrupt, notify, wake bool) (*hubclient.MessageResponse, error)
+	getFunc                              func(ctx context.Context, id string) (*hubclient.Agent, error)
+	createFunc                           func(ctx context.Context, req *hubclient.CreateAgentRequest) (*hubclient.CreateAgentResponse, error)
+	startFunc                            func(ctx context.Context, id string) error
+	sendStructuredMessageFunc            func(ctx context.Context, id string, msg *messages.StructuredMessage, interrupt, notify, wake bool) (*hubclient.MessageResponse, error)
+	sendStructuredMessageWithOptionsFunc func(ctx context.Context, id string, msg *messages.StructuredMessage, opts hubclient.SendMessageOptions) (*hubclient.MessageResponse, error)
 }
 
 func (s *stubAgentService) Get(ctx context.Context, id string) (*hubclient.Agent, error) {
@@ -50,6 +51,16 @@ func (s *stubAgentService) Start(ctx context.Context, id string) (*hubclient.Lif
 func (s *stubAgentService) SendStructuredMessage(ctx context.Context, id string, msg *messages.StructuredMessage, interrupt, notify, wake bool) (*hubclient.MessageResponse, error) {
 	if s.sendStructuredMessageFunc != nil {
 		return s.sendStructuredMessageFunc(ctx, id, msg, interrupt, notify, wake)
+	}
+	return &hubclient.MessageResponse{}, nil
+}
+
+func (s *stubAgentService) SendStructuredMessageWithOptions(ctx context.Context, id string, msg *messages.StructuredMessage, opts hubclient.SendMessageOptions) (*hubclient.MessageResponse, error) {
+	if s.sendStructuredMessageWithOptionsFunc != nil {
+		return s.sendStructuredMessageWithOptionsFunc(ctx, id, msg, opts)
+	}
+	if s.sendStructuredMessageFunc != nil {
+		return s.sendStructuredMessageFunc(ctx, id, msg, opts.Interrupt, opts.Notify, opts.Wake)
 	}
 	return &hubclient.MessageResponse{}, nil
 }
@@ -778,4 +789,117 @@ func TestCmdSubscribe_WaitingForInputOptionLabel(t *testing.T) {
 	if !found {
 		t.Fatal("expected a WAITING_FOR_INPUT option in the subscribe card")
 	}
+}
+
+// TestChatAppSendSites_ThreadRefAndNoLegacyChannel pins P5d Item 7: every
+// chat-app send site (cmdMessage, handleDialogSubmit, and sync cmdThread;
+// threadAsync is pinned in TestCmdThread_AsyncInstructionOnlyAfterRunning)
+// must pass ThreadRef via SendMessageOptions and leave msg.Channel empty.
+func TestChatAppSendSites_ThreadRefAndNoLegacyChannel(t *testing.T) {
+	const wantEventThread = "spaces/AAA/threads/evt-1"
+
+	t.Run("cmdMessage", func(t *testing.T) {
+		client := newStubClient()
+		client.agents.getFunc = func(_ context.Context, id string) (*hubclient.Agent, error) {
+			return &hubclient.Agent{ID: "a-1", Slug: id, Name: id, Phase: "running"}, nil
+		}
+		var gotMsg *messages.StructuredMessage
+		var gotOpts hubclient.SendMessageOptions
+		var calls int
+		client.agents.sendStructuredMessageWithOptionsFunc = func(_ context.Context, _ string, msg *messages.StructuredMessage, opts hubclient.SendMessageOptions) (*hubclient.MessageResponse, error) {
+			calls++
+			gotMsg = msg
+			gotOpts = opts
+			return &hubclient.MessageResponse{}, nil
+		}
+
+		router, _ := newAsyncRouter(t, client, &recorder{})
+		ev := testEvent()
+		ev.ThreadID = wantEventThread
+		_, err := router.cmdMessage(context.Background(), ev, []string{"coder", "hello", "world"})
+		if err != nil {
+			t.Fatalf("cmdMessage: %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("send calls = %d, want 1", calls)
+		}
+		if gotOpts.ThreadRef != wantEventThread {
+			t.Errorf("cmdMessage ThreadRef = %q, want %q", gotOpts.ThreadRef, wantEventThread)
+		}
+		if gotMsg.Channel != "" {
+			t.Errorf("cmdMessage msg.Channel = %q, want empty", gotMsg.Channel)
+		}
+	})
+
+	t.Run("handleDialogSubmit", func(t *testing.T) {
+		client := newStubClient()
+		client.agents.getFunc = func(_ context.Context, id string) (*hubclient.Agent, error) {
+			return &hubclient.Agent{ID: "a-1", Slug: id, Name: id, Phase: "running"}, nil
+		}
+		var gotMsg *messages.StructuredMessage
+		var gotOpts hubclient.SendMessageOptions
+		var calls int
+		client.agents.sendStructuredMessageWithOptionsFunc = func(_ context.Context, _ string, msg *messages.StructuredMessage, opts hubclient.SendMessageOptions) (*hubclient.MessageResponse, error) {
+			calls++
+			gotMsg = msg
+			gotOpts = opts
+			return &hubclient.MessageResponse{}, nil
+		}
+
+		router, _ := newAsyncRouter(t, client, &recorder{})
+		ev := testEvent()
+		ev.ThreadID = wantEventThread
+		ev.ActionID = "agent.respond.coder"
+		ev.DialogData = map[string]string{"agent.respond.coder": "approved"}
+		_, err := router.handleDialogSubmit(context.Background(), ev)
+		if err != nil {
+			t.Fatalf("handleDialogSubmit: %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("send calls = %d, want 1", calls)
+		}
+		if gotOpts.ThreadRef != wantEventThread {
+			t.Errorf("handleDialogSubmit ThreadRef = %q, want %q", gotOpts.ThreadRef, wantEventThread)
+		}
+		if gotMsg.Channel != "" {
+			t.Errorf("handleDialogSubmit msg.Channel = %q, want empty", gotMsg.Channel)
+		}
+	})
+
+	t.Run("sync_cmdThread", func(t *testing.T) {
+		client := newStubClient()
+		client.agents.createFunc = func(_ context.Context, req *hubclient.CreateAgentRequest) (*hubclient.CreateAgentResponse, error) {
+			return &hubclient.CreateAgentResponse{
+				Agent: &hubclient.Agent{ID: "a-sync", Slug: req.Name, Name: req.Name, Phase: "running"},
+			}, nil
+		}
+		var gotMsg *messages.StructuredMessage
+		var gotOpts hubclient.SendMessageOptions
+		var calls int
+		client.agents.sendStructuredMessageWithOptionsFunc = func(_ context.Context, _ string, msg *messages.StructuredMessage, opts hubclient.SendMessageOptions) (*hubclient.MessageResponse, error) {
+			calls++
+			gotMsg = msg
+			gotOpts = opts
+			return &hubclient.MessageResponse{}, nil
+		}
+
+		router, _ := newAsyncRouter(t, client, &recorder{})
+		router.broker = nil // exercise the synchronous cmdThread path
+		ev := testEvent()
+		ev.ThreadID = wantEventThread
+		_, err := router.cmdThread(context.Background(), ev, []string{"sync-bot", "run", "tests"})
+		if err != nil {
+			t.Fatalf("cmdThread (sync): %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("send calls = %d, want 1", calls)
+		}
+		const wantKickoffThread = "spaces/test/threads/m1"
+		if gotOpts.ThreadRef != wantKickoffThread {
+			t.Errorf("sync cmdThread ThreadRef = %q, want %q", gotOpts.ThreadRef, wantKickoffThread)
+		}
+		if gotMsg.Channel != "" {
+			t.Errorf("sync cmdThread msg.Channel = %q, want empty", gotMsg.Channel)
+		}
+	})
 }

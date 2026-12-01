@@ -37,14 +37,15 @@ import (
 func tiInboundLegacy(t *testing.T, srv *Server, projectID, agentSlug, sender string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(inboundMessageRequest{
-		Topic: "scion.project." + projectID + ".agent." + agentSlug + ".messages",
+		Topic:   "scion.project." + projectID + ".agent." + agentSlug + ".messages",
+		Surface: "discord",
 		Message: &messages.StructuredMessage{Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
 			Channel: "discord", Sender: sender, Recipient: "agent:" + agentSlug, Msg: "hello", Type: messages.TypeInstruction},
 	})
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "discord")))
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
 	return rec
@@ -53,13 +54,13 @@ func tiInboundLegacy(t *testing.T, srv *Server, projectID, agentSlug, sender str
 func tiInboundRouted(t *testing.T, srv *Server, projectID, agentSlug, sender string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(routedInboundRequest{
-		ProjectID: projectID, DefaultAgent: agentSlug,
+		ProjectID: projectID, DefaultAgent: agentSlug, Surface: "slack",
 		Message: &messages.StructuredMessage{Version: messages.Version, Channel: "slack", Sender: sender, Msg: "hello", Type: messages.TypeInstruction},
 	})
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "slack")))
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
 	return rec

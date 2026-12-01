@@ -352,3 +352,51 @@ func TestPublishExternal(t *testing.T) {
 		return received == 1
 	}, time.Second, 10*time.Millisecond)
 }
+
+func TestDeliverInbound_SendsConfiguredSurface(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		gotPath  string
+		gotBody  map[string]any
+		received bool
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		var parsed map[string]any
+		_ = json.Unmarshal(body, &parsed)
+		mu.Lock()
+		gotPath = r.URL.Path
+		gotBody = parsed
+		received = true
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	b := newTestBroker(t)
+	require.NoError(t, b.Configure(map[string]string{
+		"hub_url":     ts.URL,
+		"plugin_name": "refbroker",
+		"surface":     "slack",
+	}))
+	require.NoError(t, b.Subscribe("test.>"))
+
+	msg := messages.NewInstruction("user:alice", "agent:coder", "hello via http inbound")
+	require.NoError(t, b.PublishExternal("test.topic", msg))
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return received
+	}, 2*time.Second, 10*time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, "/api/v1/broker/inbound", gotPath)
+	assert.Equal(t, "slack", gotBody["surface"])
+	assert.Equal(t, "test.topic", gotBody["topic"])
+}

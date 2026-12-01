@@ -808,7 +808,6 @@ func (s *Server) deliverDecisionResponse(ctx context.Context, asker *store.Agent
 		Msg:            line,
 		Type:           messages.TypeDecisionResponse,
 		Channel:        m.Channel,
-		ThreadID:       m.ThreadID,
 		ConversationID: m.ConversationID,
 	}
 	_, _ = s.dispatchDecisionResponse(ctx, asker, m, line, sm, func(meta map[string]string) {

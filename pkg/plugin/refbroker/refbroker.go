@@ -49,9 +49,14 @@ const (
 )
 
 // inboundPayload is the JSON body sent to the hub API inbound endpoint.
+// Plugin authors copying this reference broker must declare a valid non-native
+// external surface in plugin registration and set InboundConversation.Surface
+// (via Configure["surface"]) to match it, because the hub binds POST
+// /api/v1/broker/inbound to the authenticated plugin's declared/mapped surface.
 type inboundPayload struct {
 	Topic   string                      `json:"topic"`
 	Message *messages.StructuredMessage `json:"message"`
+	plugin.InboundConversation
 }
 
 // RefBroker implements plugin.MessageBrokerPluginInterface as a pure in-memory
@@ -70,6 +75,7 @@ type RefBroker struct {
 	hmacKey    string // HMAC key for hub API auth (base64-encoded)
 	brokerID   string // Broker ID for HMAC signing
 	pluginName string // X-Scion-Plugin-Name header value
+	surface    string // External surface name sent on HTTP /api/v1/broker/inbound
 
 	httpClient *http.Client
 
@@ -104,7 +110,12 @@ func New(log *slog.Logger) *RefBroker {
 }
 
 // Configure sets up the reference broker from the provided config map.
-// Recognized keys: hub_url, hmac_key, broker_id, plugin_name.
+// Recognized keys: hub_url, hmac_key, broker_id, plugin_name, surface.
+// When delivering inbound messages over HTTP (hub_url set without an
+// InboundHandler), the plugin must declare its external surface in hub plugin
+// registration and configure the matching surface here (e.g. "slack",
+// "discord", "teams", "telegram", or "gchat") so POST /api/v1/broker/inbound
+// passes hub surface binding.
 func (b *RefBroker) Configure(config map[string]string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -121,11 +132,15 @@ func (b *RefBroker) Configure(config map[string]string) error {
 	if v, ok := config["plugin_name"]; ok {
 		b.pluginName = v
 	}
+	if v, ok := config["surface"]; ok {
+		b.surface = v
+	}
 
 	b.log.Info("Reference broker configured",
 		"hub_url", b.hubURL,
 		"broker_id", b.brokerID,
 		"plugin_name", b.pluginName,
+		"surface", b.surface,
 	)
 	return nil
 }
@@ -223,6 +238,7 @@ func (b *RefBroker) deliverInbound(topic string, msg *messages.StructuredMessage
 	hmacKey := b.hmacKey
 	brokerID := b.brokerID
 	pluginName := b.pluginName
+	surface := b.surface
 	b.mu.RUnlock()
 
 	if hubURL == "" {
@@ -233,6 +249,9 @@ func (b *RefBroker) deliverInbound(topic string, msg *messages.StructuredMessage
 	payload := inboundPayload{
 		Topic:   topic,
 		Message: msg,
+		InboundConversation: plugin.InboundConversation{
+			Surface: surface,
+		},
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

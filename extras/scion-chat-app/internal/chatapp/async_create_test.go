@@ -193,6 +193,7 @@ type asyncHub struct {
 	createResp *hubclient.Agent
 	starts     int
 	sends      []*messages.StructuredMessage
+	sendOpts   []hubclient.SendMessageOptions
 }
 
 func newAsyncHub(rec *recorder, created *hubclient.Agent, script ...*hubclient.Agent) *asyncHub {
@@ -215,9 +216,10 @@ func (h *asyncHub) client() *stubClient {
 		h.rec.add("start")
 		return nil
 	}
-	c.agents.sendStructuredMessageFunc = func(_ context.Context, id string, msg *messages.StructuredMessage, _, _, _ bool) (*hubclient.MessageResponse, error) {
+	c.agents.sendStructuredMessageWithOptionsFunc = func(_ context.Context, id string, msg *messages.StructuredMessage, opts hubclient.SendMessageOptions) (*hubclient.MessageResponse, error) {
 		h.mu.Lock()
 		h.sends = append(h.sends, msg)
+		h.sendOpts = append(h.sendOpts, opts)
 		h.mu.Unlock()
 		h.rec.add("send %s|%s", id, msg.Msg)
 		return &hubclient.MessageResponse{}, nil
@@ -541,8 +543,11 @@ func TestCmdThread_AsyncInstructionOnlyAfterRunning(t *testing.T) {
 	}
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
-	if th := hub.sends[0].ThreadID; th != "spaces/test/threads/m1" {
-		t.Errorf("instruction thread = %q, want the kickoff thread spaces/test/threads/m1", th)
+	if th := hub.sendOpts[0].ThreadRef; th != "spaces/test/threads/m1" {
+		t.Errorf("instruction thread_ref = %q, want the kickoff thread spaces/test/threads/m1", th)
+	}
+	if ch := hub.sends[0].Channel; ch != "" {
+		t.Errorf("instruction structured_message.Channel = %q, want empty (P5d)", ch)
 	}
 }
 

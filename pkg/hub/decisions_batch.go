@@ -683,7 +683,6 @@ func (s *Server) deliverDecisionSetResponse(ctx context.Context, asker *store.Ag
 		Msg:            text,
 		Type:           messages.TypeDecisionResponse,
 		Channel:        m.Channel,
-		ThreadID:       m.ThreadID,
 		ConversationID: m.ConversationID,
 	}
 	_, _ = s.dispatchDecisionResponse(ctx, asker, m, text, sm, func(meta map[string]string) {

@@ -502,7 +502,11 @@ func TestShellAgentBrokerInboundRefused(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Scion-Plugin-Name", "test-plugin")
-		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+		var surf struct {
+			Surface string `json:"surface"`
+		}
+		_ = json.Unmarshal(raw, &surf)
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, surf.Surface)))
 		rec := httptest.NewRecorder()
 		srv.mux.ServeHTTP(rec, req)
 		return rec
@@ -510,7 +514,8 @@ func TestShellAgentBrokerInboundRefused(t *testing.T) {
 
 	// 1. Direct broker inbound -> 422 agent_not_messageable.
 	rec := postBroker("/api/v1/broker/inbound", inboundMessageRequest{
-		Topic: "scion.project." + project.ID + ".agent." + shellAgent.Slug + ".messages",
+		Surface: "slack",
+		Topic:   "scion.project." + project.ID + ".agent." + shellAgent.Slug + ".messages",
 		Message: &messages.StructuredMessage{
 			Version:   messages.Version,
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -526,6 +531,7 @@ func TestShellAgentBrokerInboundRefused(t *testing.T) {
 
 	// 2. Routed broker inbound -> recipient status "not_messageable".
 	rec = postBroker("/api/v1/broker/inbound/routed", routedInboundRequest{
+		Surface:      "slack",
 		ProjectID:    project.ID,
 		DefaultAgent: shellAgent.Slug,
 		Message: &messages.StructuredMessage{

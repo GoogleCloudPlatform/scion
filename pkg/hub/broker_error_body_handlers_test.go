@@ -423,7 +423,8 @@ func TestBrokerErrorBody_MessagePathsNotRelayed(t *testing.T) {
 		srv.SetDispatcher(&ctxHonoringDispatcher{fail: map[string]bool{target.Slug: true}, onFail: markerBrokerError})
 
 		bodyBytes, err := json.Marshal(inboundMessageRequest{
-			Topic: "scion.project." + project.ID + ".agent." + target.Slug + ".messages",
+			Surface: "slack",
+			Topic:   "scion.project." + project.ID + ".agent." + target.Slug + ".messages",
 			Message: &messages.StructuredMessage{
 				Sender: "user:" + senderEmail, Recipient: "agent:" + target.Slug,
 				Msg: "hello", Type: messages.TypeInstruction,
@@ -432,7 +433,7 @@ func TestBrokerErrorBody_MessagePathsNotRelayed(t *testing.T) {
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
-		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(broker.ID)))
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "slack")))
 		rec := httptest.NewRecorder()
 		srv.handleBrokerInbound(rec, req)
 

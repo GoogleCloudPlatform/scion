@@ -733,11 +733,15 @@ func TestBroker_Publish_ThreadIDRouting(t *testing.T) {
 	}))
 
 	msg := &messages.StructuredMessage{
-		Version:  messages.Version,
-		Sender:   "agent:builder",
-		Msg:      "thread routed",
-		Type:     messages.TypeInstruction,
-		ThreadID: "thread-123",
+		Version: messages.Version,
+		Sender:  "agent:builder",
+		Msg:     "thread routed",
+		Type:    messages.TypeInstruction,
+		Conversation: &messages.Conversation{
+			Surface:     "teams",
+			ExternalRef: "thread-123",
+			Kind:        "group",
+		},
 	}
 
 	err := broker.Publish(context.Background(), "proj.builder.event", msg)

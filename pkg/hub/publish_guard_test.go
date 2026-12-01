@@ -581,14 +581,9 @@ func TestDeliverToUser_NoDMNotificationRow(t *testing.T) {
 
 	agentID := tid("agent-a")
 	userID := tid("user-bob")
-	dmKey, dmErr := messages.DMConversationKey("user", userID, "agent", agentID)
-	if dmErr != nil {
-		t.Fatalf("DMConversationKey: %v", dmErr)
-	}
 	msg := messages.NewInstruction("agent:agent-a", "user:bob", "hello")
 	msg.SenderID = agentID
 	msg.RecipientID = userID
-	msg.ThreadID = dmKey
 
 	proxy.deliverToUser(context.Background(), projectID, "user."+userID+".message", msg)
 

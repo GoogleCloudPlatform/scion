@@ -362,7 +362,6 @@ describe('scion-chat-thread agent recipient reconciliation', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'Please help',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -460,7 +459,6 @@ describe('scion-chat-thread reply send payload (nc-reply-recipient)', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'thanks!',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -510,7 +508,6 @@ describe('scion-chat-thread interrupt send payload', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'stop and look at this',
-          plain: false,
           interrupt,
           onSuccess: vi.fn(),
           mentions: [],
@@ -603,7 +600,6 @@ describe('scion-chat-thread wake on send', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'please pick this up',
-          plain: false,
           interrupt: false,
           mentions: [],
           attachmentIds: [],
@@ -1072,7 +1068,6 @@ describe('scion-chat-thread wake on send', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hi @a @b',
-          plain: false,
           interrupt: false,
           mentions: ['a', 'b', 'a'],
           attachmentIds: [],
@@ -1181,7 +1176,6 @@ describe('scion-chat-thread wake on send', () => {
         new CustomEvent<ChatSendDetail>('chat-send', {
           detail: {
             text: 'replying',
-            plain: false,
             interrupt: false,
             mentions: [],
             attachmentIds: [],
@@ -1401,7 +1395,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -1436,7 +1429,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -1474,7 +1466,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -1553,7 +1544,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -1771,7 +1761,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'wake up please',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -1868,7 +1857,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
         new CustomEvent<ChatSendDetail>('chat-send', {
           detail: {
             text: 'hello',
-            plain: false,
             interrupt: false,
             onSuccess: vi.fn(),
             mentions: [],
@@ -1956,7 +1944,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'old hub send',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -2044,7 +2031,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello mid-dispatch',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -2340,7 +2326,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
         new CustomEvent<ChatSendDetail>('chat-send', {
           detail: {
             text: 'hello',
-            plain: false,
             interrupt: false,
             onSuccess: vi.fn(),
             mentions: [],
@@ -2404,7 +2389,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
         new CustomEvent<ChatSendDetail>('chat-send', {
           detail: {
             text: 'hello',
-            plain: false,
             interrupt: false,
             onSuccess: vi.fn(),
             mentions: [],
@@ -2466,7 +2450,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -2537,7 +2520,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'thanks',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -2681,7 +2663,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'approved',
-          plain: false,
           interrupt: false,
           replyToId: 'orig-agent-msg',
           onSuccess: vi.fn(),
@@ -2702,7 +2683,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'approved',
-          plain: false,
           interrupt: false,
           replyToId: 'orig-agent-msg',
           onSuccess: vi.fn(),
@@ -2736,7 +2716,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           onError: vi.fn(),
@@ -2781,7 +2760,6 @@ describe('scion-chat-thread dispatch state from send response', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'answer',
-          plain: false,
           interrupt: false,
           replyToId: 'reply-target-msg',
           onSuccess: vi.fn(),
@@ -2888,7 +2866,6 @@ describe('scion-chat-thread stale send and the sending state', () => {
         new CustomEvent<ChatSendDetail>('chat-send', {
           detail: {
             text,
-            plain: false,
             interrupt: false,
             onSuccess: vi.fn(),
             onError: vi.fn(),
@@ -3197,7 +3174,6 @@ describe('scion-chat-thread read watermark', () => {
         new CustomEvent<ChatSendDetail>('chat-send', {
           detail: {
             text: 'hello',
-            plain: false,
             interrupt: false,
             onSuccess: vi.fn(),
             mentions: [],
@@ -3480,7 +3456,6 @@ describe('scion-chat-thread mark-unread auto-advance suppression', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -7202,7 +7177,6 @@ describe('scion-chat-thread recent-files capture', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'see /workspace/a.md',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -7253,7 +7227,6 @@ describe('scion-chat-thread recent-files capture', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'see /workspace/a.md',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -7306,7 +7279,6 @@ describe('scion-chat-thread recent-files capture', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'see /workspace/a.md',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -7352,7 +7324,6 @@ describe('scion-chat-thread recent-files capture', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -7382,7 +7353,6 @@ describe('scion-chat-thread recent-files capture', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           onError: vi.fn(),
@@ -7407,7 +7377,6 @@ describe('scion-chat-thread recent-files capture', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hello',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           onError: vi.fn(),
@@ -9293,7 +9262,6 @@ describe('scion-chat-thread work finishing after a conversation switch', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'hi',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           onError: vi.fn(),
@@ -10178,7 +10146,6 @@ describe('scion-chat-thread default agent stored by ID', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'Please help',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -10205,7 +10172,6 @@ describe('scion-chat-thread default agent stored by ID', () => {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: 'Please help',
-          plain: false,
           interrupt: false,
           onSuccess: vi.fn(),
           mentions: [],
@@ -10560,5 +10526,92 @@ describe('scion-chat-thread stopStream listener cleanup', () => {
       (el as unknown as { _unsubscribeDecisionUpdated: (() => void) | null })
         ._unsubscribeDecisionUpdated
     ).toBeNull();
+  });
+});
+
+describe('scion-chat-thread P5d wire cleanup', () => {
+  it('routes SSE UserMessageEvent on threadId without copying threadId onto Message', async () => {
+    apiFetch.mockResolvedValue(emptyHistory());
+    const el = await mount();
+
+    // Unrelated threadId is ignored.
+    fakeStateManager.dispatchEvent(
+      new CustomEvent('chat-message-received', {
+        detail: {
+          data: {
+            id: 'msg-other',
+            threadId: 'other-conv-key',
+            msg: 'ignore me',
+            sender: 'user:bob',
+            senderId: 'u-bob',
+            type: 'chat',
+            createdAt: '2026-11-29T10:00:00Z',
+          },
+        },
+      })
+    );
+    await el.updateComplete;
+
+    // Matching threadId is routed into this conversation, but Message carries no threadId field.
+    fakeStateManager.dispatchEvent(
+      new CustomEvent('chat-message-received', {
+        detail: {
+          data: {
+            id: 'msg-match',
+            threadId: CONVERSATION_KEY,
+            msg: 'routed by projection key',
+            sender: 'user:alice',
+            senderId: 'u-alice',
+            type: 'chat',
+            createdAt: '2026-11-29T10:01:00Z',
+          },
+        },
+      })
+    );
+    await el.updateComplete;
+
+    const messages = (el as unknown as { messages: Record<string, unknown>[] }).messages;
+    expect(messages.map((m) => m.id)).toEqual(['msg-match']);
+    expect('threadId' in messages[0]!).toBe(false);
+  });
+
+  it('sends legacy agentId message body without plain field', async () => {
+    apiFetch.mockResolvedValue(new Response('{}', { status: 200 }));
+    const el = document.createElement('scion-chat-thread') as ScionChatThread;
+    el.agentId = 'agent-legacy-1';
+    document.body.appendChild(el);
+    await el.updateComplete;
+    apiFetch.mockClear();
+
+    const internals = el as unknown as {
+      handleChatSend(e: CustomEvent<ChatSendDetail>): Promise<void>;
+    };
+    const onSuccess = vi.fn();
+    await internals.handleChatSend(
+      new CustomEvent<ChatSendDetail>('chat-send', {
+        detail: {
+          text: 'hello legacy',
+          interrupt: false,
+          mentions: [],
+          attachmentIds: [],
+          onSuccess,
+        },
+      })
+    );
+
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = apiFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/v1/agents/agent-legacy-1/message');
+    const body = JSON.parse(init.body as string) as {
+      structured_message: Record<string, unknown>;
+      interrupt: boolean;
+    };
+    expect(body).toMatchObject({
+      structured_message: { msg: 'hello legacy' },
+      interrupt: false,
+    });
+    expect(body.structured_message).toEqual({ msg: 'hello legacy' });
+    expect('plain' in body.structured_message).toBe(false);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
   });
 });

@@ -367,7 +367,8 @@ func TestHubMintedTypes_RefusedOnClientPaths(t *testing.T) {
 
 			t.Run("broker inbound", func(t *testing.T) {
 				body, _ := json.Marshal(inboundMessageRequest{
-					Topic: "scion.project." + f.project.ID + ".agent." + f.agent.Slug + ".messages",
+					Surface: "discord",
+					Topic:   "scion.project." + f.project.ID + ".agent." + f.agent.Slug + ".messages",
 					Message: &messages.StructuredMessage{
 						Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
 						Channel: "discord", Sender: "user:" + f.bob.Email, Recipient: "agent:" + f.agent.Slug,
@@ -376,7 +377,7 @@ func TestHubMintedTypes_RefusedOnClientPaths(t *testing.T) {
 				})
 				r := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 				r.Header.Set("Content-Type", "application/json")
-				r = r.WithContext(contextWithBrokerIdentity(r.Context(), NewBrokerIdentity("test-broker")))
+				r = r.WithContext(contextWithBrokerIdentity(r.Context(), testPluginBrokerIdentity(t, f.srv, "discord")))
 				rr := httptest.NewRecorder()
 				f.srv.mux.ServeHTTP(rr, r)
 				require.Equal(t, http.StatusBadRequest, rr.Code, "body: %s", rr.Body.String())

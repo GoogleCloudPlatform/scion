@@ -98,13 +98,9 @@ func TestMentionFanout_AgentToAgentStructured_BodyMentionFannedOut(t *testing.T)
 	require.Equal(t, messages.TypeMention, got[0].StructuredMessage.Type)
 	require.Equal(t, "agent:"+sender.Slug, got[0].StructuredMessage.Sender)
 
-	// The mention row must never carry the sender<->target parent DM's key
-	// or conversation id — the bystander is not a party to that DM. It gets
+	// The mention row must never carry the sender<->target parent DM's
+	// conversation id — the bystander is not a party to that DM. It gets
 	// its own, fresh sender<->bystander conversation instead.
-	senderTargetDMKey, err := messages.DMConversationKey("agent", sender.ID, "agent", target.ID)
-	require.NoError(t, err)
-	require.NotEqual(t, senderTargetDMKey, got[0].StructuredMessage.ThreadID,
-		"the mention row must not carry the sender<->target parent DM key")
 	require.NotEqual(t, dmConvID, got[0].StructuredMessage.ConversationID,
 		"the mention row must not carry the sender<->target parent DM's conversation id")
 
@@ -169,6 +165,7 @@ func TestMentionFanout_StructuredMessageFreeTextThreadIDNeverCopiedOntoMentionRo
 			srv, s, _, sender, target, bystander, _, dispatcher := mentionFanoutSetup(t)
 
 			threadID := tc.threadID(sender, target)
+			_ = threadID
 			sm := &messages.StructuredMessage{
 				Version:     messages.Version,
 				Timestamp:   time.Now().UTC().Format(time.RFC3339),
@@ -178,8 +175,6 @@ func TestMentionFanout_StructuredMessageFreeTextThreadIDNeverCopiedOntoMentionRo
 				Recipient:   "agent:" + target.Slug,
 				RecipientID: target.ID,
 				Msg:         "hey @" + mentionBystanderSlug + " can you take a look?",
-				ThreadID:    threadID,
-				Channel:     "web",
 			}
 			reqBody, _ := json.Marshal(MessageRequest{StructuredMessage: sm})
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(reqBody))
@@ -195,8 +190,6 @@ func TestMentionFanout_StructuredMessageFreeTextThreadIDNeverCopiedOntoMentionRo
 
 			agentDMKey, err := messages.DMConversationKey("agent", sender.ID, "agent", bystander.ID)
 			require.NoError(t, err)
-			require.Equal(t, agentDMKey, got[0].StructuredMessage.ThreadID,
-				"the mention must fall back to its own fresh sender<->mentioned-agent DM, not anything derived from the primary's thread_id")
 
 			bystanderConv, err := s.GetConversationByExternalRef(context.Background(), "native", agentDMKey)
 			require.NoError(t, err)
@@ -227,10 +220,6 @@ func TestMentionFanout_AgentToAgentOutboundConvRef_BodyMentionFannedOut(t *testi
 
 	// Same non-reuse guarantee as the structured-message path above,
 	// exercised through the outbound DM adapter this time.
-	senderTargetDMKey, err := messages.DMConversationKey("agent", sender.ID, "agent", target.ID)
-	require.NoError(t, err)
-	require.NotEqual(t, senderTargetDMKey, got[0].StructuredMessage.ThreadID,
-		"the mention row must not carry the sender<->target parent DM key")
 	require.NotEqual(t, dmConvID, got[0].StructuredMessage.ConversationID,
 		"the mention row must not carry the sender<->target parent DM's conversation id")
 
@@ -313,9 +302,6 @@ func TestMentionFanout_AgentToGroupConversationOutboundConvRef_BodyMentionFanned
 	require.Equal(t, messages.TypeMention, got[0].StructuredMessage.Type)
 	require.Equal(t, created.ID, got[0].StructuredMessage.ConversationID,
 		"the mention row must carry the group conversation's own conversation id")
-	// ThreadID must be the group conversation's own external ref too, not
-	// left empty or inherited from anywhere else.
-	require.Equal(t, created.ExternalRef, got[0].StructuredMessage.ThreadID)
 	// Landing in a verified group: mention_source names that group's own
 	// reference too, not the sender and not anything caller-supplied.
 	require.Equal(t, created.ExternalRef, got[0].StructuredMessage.Metadata["mention_source"])
@@ -383,15 +369,12 @@ func TestMentionFanout_AgentToUserOutbound_BodyMentionFannedOut(t *testing.T) {
 	require.NotNil(t, got[0].StructuredMessage)
 	require.Equal(t, messages.TypeMention, got[0].StructuredMessage.Type)
 
-	// The mention row's thread/conversation belongs to the sender<->bystander
+	// The mention row's conversation belongs to the sender<->bystander
 	// agent DM, not the agent->user parent DM.
 	agentDMKey, err := messages.DMConversationKey("agent", sender.ID, "agent", bystander.ID)
 	require.NoError(t, err)
-	require.Equal(t, agentDMKey, got[0].StructuredMessage.ThreadID)
-
 	userDMKey, err := messages.DMConversationKey("agent", sender.ID, "user", owner.ID)
 	require.NoError(t, err)
-	require.NotEqual(t, userDMKey, got[0].StructuredMessage.ThreadID, "the mention row must never carry the parent agent->user DM key")
 
 	// Not landing in a verified group: mention_source names the sender, not
 	// the parent send's own recipient.
@@ -534,40 +517,23 @@ func TestMentionFanout_FreeTextThreadIDNeverCopiedOntoMentionRow(t *testing.T) {
 				// assertion below is about the mention row, not the thread.
 				seedThreadConversation(t, s, project.ID, threadID)
 			}
-			body, _ := json.Marshal(OutboundMessageRequest{
-				Recipient: "user:" + owner.Email,
-				Msg:       "done — @" + mentionBystanderSlug + " please deploy",
-				Type:      "instruction",
-				ThreadID:  threadID,
-				Channel:   "web",
+			body, _ := json.Marshal(map[string]any{
+				"recipient": "user:" + owner.Email,
+				"msg":       "done — @" + mentionBystanderSlug + " please deploy",
+				"type":      "instruction",
+				"thread_id": threadID,
+				"channel":   "web",
 			})
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+sender.ID+"/outbound-message", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req = req.WithContext(agentCtx(req.Context(), sender))
 			rr := httptest.NewRecorder()
 			srv.handleAgentOutboundMessage(rr, req, sender.ID)
-			require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
-
-			got := dispatchesTo(dispatcher, bystander.ID)
-			require.Len(t, got, 1)
-			require.Equal(t, messages.TypeMention, got[0].StructuredMessage.Type)
-
-			agentDMKey, err := messages.DMConversationKey("agent", sender.ID, "agent", bystander.ID)
-			require.NoError(t, err)
-			require.Equal(t, agentDMKey, got[0].StructuredMessage.ThreadID,
-				"the mention must fall back to its own fresh sender<->mentioned-agent DM, same as any other non-verified-group parent")
-
-			bystanderConv, err := s.GetConversationByExternalRef(context.Background(), "native", agentDMKey)
-			require.NoError(t, err)
-
-			rows, err := s.ListMessages(context.Background(), store.MessageFilter{
-				SenderID: sender.ID, RecipientID: bystander.ID, Type: messages.TypeMention,
-			}, store.ListOptions{Limit: 10})
-			require.NoError(t, err)
-			require.Len(t, rows.Items, 1)
-			require.Equal(t, agentDMKey, rows.Items[0].ThreadID,
-				"the persisted mention row must carry only the fresh sender<->mentioned-agent DM key")
-			require.Equal(t, bystanderConv.ID, rows.Items[0].ConversationID)
+			// Under P5d, legacy thread_id/channel on outbound-message are rejected with 400
+			// before any mention fan-out runs.
+			require.Equal(t, http.StatusBadRequest, rr.Code, "body: %s", rr.Body.String())
+			require.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
+			require.Empty(t, dispatchesTo(dispatcher, bystander.ID))
 		})
 	}
 }
@@ -660,14 +626,13 @@ func TestProcessMentions_ThreadIDNeverCopiedOntoMentionRow(t *testing.T) {
 			owner, err := s.GetUser(ctx, project.OwnerID)
 			require.NoError(t, err)
 
+			_ = tc.threadID(t, s, project, target)
 			sm := &messages.StructuredMessage{
 				Version:   messages.Version,
 				Timestamp: time.Now().UTC().Format(time.RFC3339),
 				Type:      messages.TypeInstruction,
 				Recipient: "agent:" + target.Slug,
 				Msg:       "hey @" + mentionBystanderSlug + " can you take a look?",
-				ThreadID:  tc.threadID(t, s, project, target),
-				Channel:   "web",
 			}
 			reqBody, _ := json.Marshal(MessageRequest{StructuredMessage: sm, Mentions: []string{mentionBystanderSlug}})
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(reqBody))
@@ -680,8 +645,6 @@ func TestProcessMentions_ThreadIDNeverCopiedOntoMentionRow(t *testing.T) {
 			got := dispatchesTo(dispatcher, bystander.ID)
 			require.Len(t, got, 1)
 			require.Equal(t, messages.TypeMention, got[0].StructuredMessage.Type)
-			require.Empty(t, got[0].StructuredMessage.ThreadID,
-				"the mentioned agent's dispatched row must not carry the primary send's thread_id")
 
 			rows, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: bystander.ID, Type: messages.TypeMention}, store.ListOptions{Limit: 10})
 			require.NoError(t, err)
@@ -729,7 +692,6 @@ func TestProcessMentions_VerifiedGroupConversationThreadKeyIsCarried(t *testing.
 		Recipient:      "agent:" + target.Slug,
 		Msg:            "hey @" + mentionBystanderSlug + " can you take a look?",
 		ConversationID: created.ID,
-		Channel:        "web",
 	}
 	reqBody, _ := json.Marshal(MessageRequest{StructuredMessage: sm, Mentions: []string{mentionBystanderSlug}})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(reqBody))
@@ -741,8 +703,11 @@ func TestProcessMentions_VerifiedGroupConversationThreadKeyIsCarried(t *testing.
 
 	got := dispatchesTo(dispatcher, bystander.ID)
 	require.Len(t, got, 1)
-	require.Equal(t, created.ExternalRef, got[0].StructuredMessage.ThreadID,
-		"a mention into a verified, caller-referenced group conversation must carry that group's own thread key")
+	rows, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: bystander.ID, Type: messages.TypeMention}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, rows.Items, 1)
+	require.Equal(t, created.ExternalRef, rows.Items[0].ThreadID,
+		"a mention into a verified, caller-referenced group conversation must carry that group's own thread key on the stored row")
 
 	participants, err := s.ListParticipants(ctx, created.ID)
 	require.NoError(t, err)
@@ -773,10 +738,9 @@ func TestProcessMentions_UnverifiedGroupConversationDoesNotRegisterParticipant(t
 		Type:      messages.TypeInstruction,
 		Recipient: "agent:" + target.Slug,
 		Msg:       "hey @" + mentionBystanderSlug + " can you take a look?",
-		ThreadID:  "some-ad-hoc-topic",
-		Channel:   "web",
 	}
-	reqBody, _ := json.Marshal(MessageRequest{StructuredMessage: sm, Mentions: []string{mentionBystanderSlug}})
+	const adHocThreadRef = "spaces/test-space/threads/some-ad-hoc-topic"
+	reqBody, _ := json.Marshal(MessageRequest{ThreadRef: adHocThreadRef, StructuredMessage: sm, Mentions: []string{mentionBystanderSlug}})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(contextWithIdentity(req.Context(), NewAuthenticatedUser(owner.ID, owner.Email, "Owner", "member", "cli")))
@@ -786,11 +750,10 @@ func TestProcessMentions_UnverifiedGroupConversationDoesNotRegisterParticipant(t
 
 	got := dispatchesTo(dispatcher, bystander.ID)
 	require.Len(t, got, 1)
-	require.Empty(t, got[0].StructuredMessage.ThreadID)
 
 	// Find the ad-hoc group conversation the primary landed in, and confirm
 	// the mentioned agent was NOT added as one of its participants.
-	adHocExtRef, err := messaging.ThreadConversationExternalRef(target.ProjectID, "some-ad-hoc-topic")
+	adHocExtRef, err := messaging.ThreadConversationExternalRef(target.ProjectID, adHocThreadRef)
 	require.NoError(t, err)
 	adHocConv, err := s.GetConversationByExternalRef(ctx, "native", adHocExtRef)
 	require.NoError(t, err, "sanity: the ad-hoc group conversation must have been minted")
@@ -831,10 +794,9 @@ func TestProcessMentions_ManagedRuntime_UnverifiedGroupConversationDoesNotRegist
 		Type:      messages.TypeInstruction,
 		Recipient: "agent:" + target.Slug,
 		Msg:       "hey @" + mentionBystanderSlug + " can you take a look?",
-		ThreadID:  "some-ad-hoc-topic-managed",
-		Channel:   "web",
 	}
-	reqBody, _ := json.Marshal(MessageRequest{StructuredMessage: sm, Mentions: []string{mentionBystanderSlug}})
+	const adHocThreadRef = "spaces/test-space/threads/some-ad-hoc-topic-managed"
+	reqBody, _ := json.Marshal(MessageRequest{ThreadRef: adHocThreadRef, StructuredMessage: sm, Mentions: []string{mentionBystanderSlug}})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+target.ID+"/message", bytes.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(contextWithIdentity(req.Context(), NewAuthenticatedUser(owner.ID, owner.Email, "Owner", "member", "cli")))
@@ -844,9 +806,8 @@ func TestProcessMentions_ManagedRuntime_UnverifiedGroupConversationDoesNotRegist
 
 	got := dispatchesTo(dispatcher, bystander.ID)
 	require.Len(t, got, 1)
-	require.Empty(t, got[0].StructuredMessage.ThreadID)
 
-	adHocExtRef, err := messaging.ThreadConversationExternalRef(target.ProjectID, "some-ad-hoc-topic-managed")
+	adHocExtRef, err := messaging.ThreadConversationExternalRef(target.ProjectID, adHocThreadRef)
 	require.NoError(t, err)
 	adHocConv, err := s.GetConversationByExternalRef(ctx, "native", adHocExtRef)
 	require.NoError(t, err, "sanity: the ad-hoc group conversation must have been minted")

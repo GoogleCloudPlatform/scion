@@ -31,13 +31,13 @@ import (
 // conversation_id check (ValidateAttributed) fires on the legacy user-to-agent
 // message path. Before the D1 sentinel removal (DEF-41, #1401), the legacy
 // path injected a synthetic ConversationID that masked the check. After D1,
-// ValidateLegacyMessage no longer checks ConversationID at all; that
+// ValidateStructured no longer checks ConversationID at all; that
 // responsibility moved to ValidateAttributed, which runs after the
 // conversation attribution layer sets a real ConversationID.
 //
 // This test proves the full chain is wired:
 //
-//  1. ValidateLegacyMessage accepts the message without a ConversationID.
+//  1. ValidateStructured accepts the message without a ConversationID.
 //  2. Conversation attribution resolves or creates a conversation.
 //  3. ValidateAttributed runs and accepts the (non-empty) ConversationID.
 //  4. The message is persisted with the attributed ConversationID.

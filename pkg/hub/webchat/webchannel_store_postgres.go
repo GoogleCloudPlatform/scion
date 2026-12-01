@@ -1312,14 +1312,14 @@ SELECT COUNT(*)
 // (which has no ID) rather than a store.Message.
 func (s *PgWebChatStore) TouchTopicActivity(ctx context.Context, topicID, messageID string) error {
 	if messageID != "" {
-		const q = `UPDATE webchat_topic SET last_message_id = $1, last_activity_at = NOW() WHERE id = $2`
+		const q = `UPDATE webchat_topic SET last_message_id = $1, last_activity_at = NOW() WHERE id = $2 OR conversation_id = $2`
 		_, err := s.db.ExecContext(ctx, q, messageID, topicID)
 		if err != nil {
 			return fmt.Errorf("webchat store: touch topic activity: %w", err)
 		}
 		return nil
 	}
-	const q = `UPDATE webchat_topic SET last_activity_at = NOW() WHERE id = $1`
+	const q = `UPDATE webchat_topic SET last_activity_at = NOW() WHERE id = $1 OR conversation_id = $1`
 	_, err := s.db.ExecContext(ctx, q, topicID)
 	if err != nil {
 		return fmt.Errorf("webchat store: touch topic activity: %w", err)

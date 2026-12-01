@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -284,8 +285,6 @@ func TestOutboundMessageRequest_JSONRoundTrip(t *testing.T) {
 		Type:            "instruction",
 		Urgent:          true,
 		Attachments:     []string{"/tmp/a.txt"},
-		Channel:         "web",
-		ThreadID:        "dm:agent:x:agent:y",
 		Metadata:        map[string]string{"k": "v"},
 		ConversationID:  "conv-1",
 		ConversationRef: "",
@@ -697,4 +696,45 @@ func TestAgentService_List_IncludeCapabilitiesComposesWithAuthority(t *testing.T
 		require.NoError(t, err)
 		assert.Equal(t, []string{""}, gotInclude)
 	}
+}
+
+func TestSendStructuredMessageWithOptions_ThreadRefSerialization(t *testing.T) {
+	var captured []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		captured = append(captured, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message_id":"m-1","status":"sent"}`))
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL)
+	require.NoError(t, err)
+
+	msg := messages.NewInstruction("user:alice@example.com", "agent:bot", "hello from gchat")
+
+	// With ThreadRef set: serialized as top-level "thread_ref", no legacy channel/thread_id.
+	_, err = client.ProjectAgents("proj-1").SendStructuredMessageWithOptions(
+		context.Background(), "bot", msg, SendMessageOptions{ThreadRef: "spaces/AAA/threads/t1"},
+	)
+	require.NoError(t, err)
+
+	// With ThreadRef empty: "thread_ref" is omitted.
+	_, err = client.ProjectAgents("proj-1").SendStructuredMessageWithOptions(
+		context.Background(), "bot", msg, SendMessageOptions{},
+	)
+	require.NoError(t, err)
+
+	require.Len(t, captured, 2)
+
+	assert.Equal(t, "spaces/AAA/threads/t1", captured[0]["thread_ref"])
+	assert.NotContains(t, captured[0], "channel")
+	assert.NotContains(t, captured[0], "thread_id")
+	sm0, ok := captured[0]["structured_message"].(map[string]any)
+	require.True(t, ok, "structured_message must be an object")
+	assert.NotContains(t, sm0, "channel")
+	assert.NotContains(t, sm0, "thread_id")
+
+	assert.NotContains(t, captured[1], "thread_ref")
 }

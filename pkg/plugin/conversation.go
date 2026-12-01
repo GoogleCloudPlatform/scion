@@ -33,13 +33,15 @@ import "github.com/GoogleCloudPlatform/scion/pkg/messages"
 //     including reply affinity). Absent or native Conversations (DMs, native
 //     threads, agent-to-agent observer copies) never filter out a message and
 //     never supply an external target ref.
-//   - When msg.Conversation is present, ThreadID is NEVER read: Kind and
-//     DisplayName come from msg.Conversation, non-native Surface/ExternalRef/
-//     ParentRef come from msg.Conversation, and an empty Surface falls back to
-//     msg.Channel. Only when msg.Conversation is nil (an older pre-P5a hub)
-//     does ResolveConversationTarget fall back to msg.Channel and msg.ThreadID.
+//   - Kind and DisplayName come from msg.Conversation, non-native
+//     Surface/ExternalRef/ParentRef come from msg.Conversation, and an empty
+//     Surface falls back to msg.Channel. When msg.Conversation is nil,
+//     ResolveConversationTarget falls back to msg.Channel with an empty
+//     ExternalRef.
 //   - Direct messages (target.Kind == "direct") route by Recipient/RecipientID
-//     without using ExternalRef or ThreadID.
+//     without using ExternalRef. Channel-targeted direct copies (where
+//     msg.Channel is set for a spoke) that are not addressed to a "user:"
+//     recipient are dropped rather than broadcast to linked channels.
 //   - On inbound HTTP delivery (/api/v1/broker/inbound and
 //     /api/v1/broker/inbound/routed), embed InboundConversation (surface,
 //     external_ref, optional parent_ref, display_name, and legacy_ref) at the
@@ -100,16 +102,15 @@ type InboundConversation struct {
 
 // ResolveConversationTarget extracts conversation addressing from msg.
 //
-// When msg.Conversation is present (proto field 23), msg.ThreadID is never
-// read: Kind and DisplayName are copied from msg.Conversation, non-native
+// Kind and DisplayName are copied from msg.Conversation, non-native
 // Surface/ExternalRef/ParentRef are copied from msg.Conversation, and an empty
 // Surface falls back to msg.Channel (the hub-computed delivery channel).
 // Native conversations (DMs, native webchat threads, agent-to-agent observer
 // copies) never supply an external target ref, so hub-internal keys like
 // "dm:..." or "thread:..." are not treated as surface addresses.
 //
-// Only when msg.Conversation is nil (an older pre-P5a hub) does
-// ResolveConversationTarget fall back to msg.Channel and msg.ThreadID.
+// When msg.Conversation is nil, ResolveConversationTarget falls back to
+// msg.Channel for Surface with an empty ExternalRef.
 func ResolveConversationTarget(msg *messages.StructuredMessage) ConversationTarget {
 	if msg == nil {
 		return ConversationTarget{}
@@ -119,7 +120,6 @@ func ResolveConversationTarget(msg *messages.StructuredMessage) ConversationTarg
 	}
 	if msg.Conversation == nil {
 		target.Surface = msg.Channel
-		target.ExternalRef = msg.ThreadID
 		return target
 	}
 	target.Kind = msg.Conversation.Kind

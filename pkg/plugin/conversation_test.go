@@ -28,11 +28,10 @@ func TestResolveConversationTarget(t *testing.T) {
 		assert.Equal(t, ConversationTarget{}, ResolveConversationTarget(nil))
 	})
 
-	t.Run("prefers conversation over legacy fields", func(t *testing.T) {
+	t.Run("prefers conversation over channel", func(t *testing.T) {
 		msg := &messages.StructuredMessage{
 			ConversationID: "conv-123",
 			Channel:        "legacy-channel",
-			ThreadID:       "legacy-thread",
 			Conversation: &messages.Conversation{
 				Surface:     "slack",
 				ExternalRef: "C0123:1700.001",
@@ -52,24 +51,21 @@ func TestResolveConversationTarget(t *testing.T) {
 		}, got)
 	})
 
-	t.Run("falls back to legacy channel and thread_id when conversation is nil", func(t *testing.T) {
+	t.Run("falls back to channel when conversation is nil", func(t *testing.T) {
 		msg := &messages.StructuredMessage{
 			ConversationID: "conv-456",
 			Channel:        "discord",
-			ThreadID:       "987654321",
 		}
 		got := ResolveConversationTarget(msg)
 		assert.Equal(t, ConversationTarget{
 			ConversationID: "conv-456",
 			Surface:        "discord",
-			ExternalRef:    "987654321",
 		}, got)
 	})
 
-	t.Run("does not fall back to thread_id when conversation is present", func(t *testing.T) {
+	t.Run("empty external_ref stays empty when conversation is present", func(t *testing.T) {
 		msg := &messages.StructuredMessage{
-			Channel:  "telegram",
-			ThreadID: "42",
+			Channel: "telegram",
 			Conversation: &messages.Conversation{
 				Surface:     "telegram",
 				DisplayName: "Ops Chat",
@@ -84,11 +80,10 @@ func TestResolveConversationTarget(t *testing.T) {
 			Kind:        "group",
 		}, got)
 	})
-	t.Run("native conversation preserves kind and display_name without external refs or thread_id fallback", func(t *testing.T) {
+	t.Run("native conversation preserves kind and display_name without external refs", func(t *testing.T) {
 		msg := &messages.StructuredMessage{
 			ConversationID: "conv-dm-1",
 			Channel:        "discord",
-			ThreadID:       "dm:agent:a1:user:u1",
 			Conversation: &messages.Conversation{
 				Surface:     "native",
 				ExternalRef: "dm:agent:a1:user:u1",

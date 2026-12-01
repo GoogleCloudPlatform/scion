@@ -37,28 +37,28 @@ const (
 
 // StructuredMessage mirrors pkg/messages.StructuredMessage.
 type StructuredMessage struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Version        int32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	Timestamp      string                 `protobuf:"bytes,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	Sender         string                 `protobuf:"bytes,3,opt,name=sender,proto3" json:"sender,omitempty"`
-	SenderId       string                 `protobuf:"bytes,4,opt,name=sender_id,json=senderId,proto3" json:"sender_id,omitempty"`
-	Recipient      string                 `protobuf:"bytes,5,opt,name=recipient,proto3" json:"recipient,omitempty"`
-	RecipientId    string                 `protobuf:"bytes,6,opt,name=recipient_id,json=recipientId,proto3" json:"recipient_id,omitempty"`
-	Recipients     string                 `protobuf:"bytes,7,opt,name=recipients,proto3" json:"recipients,omitempty"`
-	Msg            string                 `protobuf:"bytes,8,opt,name=msg,proto3" json:"msg,omitempty"`
-	Type           string                 `protobuf:"bytes,9,opt,name=type,proto3" json:"type,omitempty"`
-	Plain          bool                   `protobuf:"varint,10,opt,name=plain,proto3" json:"plain,omitempty"`
-	Urgent         bool                   `protobuf:"varint,12,opt,name=urgent,proto3" json:"urgent,omitempty"`
-	Broadcasted    bool                   `protobuf:"varint,13,opt,name=broadcasted,proto3" json:"broadcasted,omitempty"`
-	ObserverOnly   bool                   `protobuf:"varint,14,opt,name=observer_only,json=observerOnly,proto3" json:"observer_only,omitempty"`
-	Status         string                 `protobuf:"bytes,15,opt,name=status,proto3" json:"status,omitempty"`
-	Attachments    []string               `protobuf:"bytes,16,rep,name=attachments,proto3" json:"attachments,omitempty"`
-	Metadata       map[string]string      `protobuf:"bytes,17,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Channel        string                 `protobuf:"bytes,18,opt,name=channel,proto3" json:"channel,omitempty"`
-	ThreadId       string                 `protobuf:"bytes,19,opt,name=thread_id,json=threadId,proto3" json:"thread_id,omitempty"`
-	ConversationId string                 `protobuf:"bytes,21,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
-	DeliveryText   string                 `protobuf:"bytes,22,opt,name=delivery_text,json=deliveryText,proto3" json:"delivery_text,omitempty"`
-	Conversation   *Conversation          `protobuf:"bytes,23,opt,name=conversation,proto3" json:"conversation,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Version   int32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	Timestamp string                 `protobuf:"bytes,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	Sender    string                 `protobuf:"bytes,3,opt,name=sender,proto3" json:"sender,omitempty"`
+	SenderId  string                 `protobuf:"bytes,4,opt,name=sender_id,json=senderId,proto3" json:"sender_id,omitempty"`
+	// Hub-set canonical addressing fields (DM and agent routing).
+	Recipient   string `protobuf:"bytes,5,opt,name=recipient,proto3" json:"recipient,omitempty"`
+	RecipientId string `protobuf:"bytes,6,opt,name=recipient_id,json=recipientId,proto3" json:"recipient_id,omitempty"`
+	Msg         string `protobuf:"bytes,8,opt,name=msg,proto3" json:"msg,omitempty"`
+	Type        string `protobuf:"bytes,9,opt,name=type,proto3" json:"type,omitempty"`
+	// Hub-set delivery option (from trigger/scheduled payloads and AgentDM).
+	Plain       bool              `protobuf:"varint,10,opt,name=plain,proto3" json:"plain,omitempty"`
+	Urgent      bool              `protobuf:"varint,12,opt,name=urgent,proto3" json:"urgent,omitempty"`
+	Broadcasted bool              `protobuf:"varint,13,opt,name=broadcasted,proto3" json:"broadcasted,omitempty"`
+	Status      string            `protobuf:"bytes,15,opt,name=status,proto3" json:"status,omitempty"`
+	Attachments []string          `protobuf:"bytes,16,rep,name=attachments,proto3" json:"attachments,omitempty"`
+	Metadata    map[string]string `protobuf:"bytes,17,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Hub-set delivery channel (target spoke ID, including reply affinity).
+	Channel        string        `protobuf:"bytes,18,opt,name=channel,proto3" json:"channel,omitempty"`
+	ConversationId string        `protobuf:"bytes,21,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
+	DeliveryText   string        `protobuf:"bytes,22,opt,name=delivery_text,json=deliveryText,proto3" json:"delivery_text,omitempty"`
+	Conversation   *Conversation `protobuf:"bytes,23,opt,name=conversation,proto3" json:"conversation,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -135,13 +135,6 @@ func (x *StructuredMessage) GetRecipientId() string {
 	return ""
 }
 
-func (x *StructuredMessage) GetRecipients() string {
-	if x != nil {
-		return x.Recipients
-	}
-	return ""
-}
-
 func (x *StructuredMessage) GetMsg() string {
 	if x != nil {
 		return x.Msg
@@ -177,13 +170,6 @@ func (x *StructuredMessage) GetBroadcasted() bool {
 	return false
 }
 
-func (x *StructuredMessage) GetObserverOnly() bool {
-	if x != nil {
-		return x.ObserverOnly
-	}
-	return false
-}
-
 func (x *StructuredMessage) GetStatus() string {
 	if x != nil {
 		return x.Status
@@ -212,13 +198,6 @@ func (x *StructuredMessage) GetChannel() string {
 	return ""
 }
 
-func (x *StructuredMessage) GetThreadId() string {
-	if x != nil {
-		return x.ThreadId
-	}
-	return ""
-}
-
 func (x *StructuredMessage) GetConversationId() string {
 	if x != nil {
 		return x.ConversationId
@@ -241,8 +220,8 @@ func (x *StructuredMessage) GetConversation() *Conversation {
 }
 
 // Conversation carries the resolved conversation metadata for a message on
-// the hub-to-plugin wire (Phase 11). Plugins choose their spoke from surface
-// and target external_ref instead of reading legacy channel/thread_id fields.
+// the hub-to-plugin wire (Phase 11 / P5). Plugins choose their spoke from
+// channel / Conversation.surface and target external_ref.
 // For native/direct/untranslatable conversations the hub emits surface="native"
 // with empty external_ref/parent_ref so hub-internal keys never cross the wire.
 type Conversation struct {
@@ -863,35 +842,31 @@ var File_broker_v1_broker_proto protoreflect.FileDescriptor
 
 const file_broker_v1_broker_proto_rawDesc = "" +
 	"\n" +
-	"\x16broker/v1/broker.proto\x12\x0fscion.broker.v1\"\xa6\x06\n" +
+	"\x16broker/v1/broker.proto\x12\x0fscion.broker.v1\"\xfc\x05\n" +
 	"\x11StructuredMessage\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x05R\aversion\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\tR\ttimestamp\x12\x16\n" +
 	"\x06sender\x18\x03 \x01(\tR\x06sender\x12\x1b\n" +
 	"\tsender_id\x18\x04 \x01(\tR\bsenderId\x12\x1c\n" +
 	"\trecipient\x18\x05 \x01(\tR\trecipient\x12!\n" +
-	"\frecipient_id\x18\x06 \x01(\tR\vrecipientId\x12\x1e\n" +
-	"\n" +
-	"recipients\x18\a \x01(\tR\n" +
-	"recipients\x12\x10\n" +
+	"\frecipient_id\x18\x06 \x01(\tR\vrecipientId\x12\x10\n" +
 	"\x03msg\x18\b \x01(\tR\x03msg\x12\x12\n" +
 	"\x04type\x18\t \x01(\tR\x04type\x12\x14\n" +
 	"\x05plain\x18\n" +
 	" \x01(\bR\x05plain\x12\x16\n" +
 	"\x06urgent\x18\f \x01(\bR\x06urgent\x12 \n" +
-	"\vbroadcasted\x18\r \x01(\bR\vbroadcasted\x12#\n" +
-	"\robserver_only\x18\x0e \x01(\bR\fobserverOnly\x12\x16\n" +
+	"\vbroadcasted\x18\r \x01(\bR\vbroadcasted\x12\x16\n" +
 	"\x06status\x18\x0f \x01(\tR\x06status\x12 \n" +
 	"\vattachments\x18\x10 \x03(\tR\vattachments\x12L\n" +
 	"\bmetadata\x18\x11 \x03(\v20.scion.broker.v1.StructuredMessage.MetadataEntryR\bmetadata\x12\x18\n" +
-	"\achannel\x18\x12 \x01(\tR\achannel\x12\x1b\n" +
-	"\tthread_id\x18\x13 \x01(\tR\bthreadId\x12'\n" +
+	"\achannel\x18\x12 \x01(\tR\achannel\x12'\n" +
 	"\x0fconversation_id\x18\x15 \x01(\tR\x0econversationId\x12#\n" +
 	"\rdelivery_text\x18\x16 \x01(\tR\fdeliveryText\x12A\n" +
 	"\fconversation\x18\x17 \x01(\v2\x1d.scion.broker.v1.ConversationR\fconversation\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\v\x10\fJ\x04\b\x14\x10\x15R\x03rawR\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\a\x10\bJ\x04\b\v\x10\fJ\x04\b\x0e\x10\x0fJ\x04\b\x13\x10\x14J\x04\b\x14\x10\x15R\n" +
+	"recipientsR\x03rawR\robserver_onlyR\tthread_idR\n" +
 	"visibility\"\xa1\x01\n" +
 	"\fConversation\x12\x18\n" +
 	"\asurface\x18\x01 \x01(\tR\asurface\x12!\n" +

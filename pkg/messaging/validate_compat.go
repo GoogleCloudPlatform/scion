@@ -20,40 +20,20 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 )
 
-// ValidateLegacyMessage validates a StructuredMessage by mapping it to the
-// new envelope types and running the new validator. This is the adapter that
-// makes the old envelope go through the new validation choke point.
-//
-// It checks legacy-specific invariants (e.g. thread_id requires channel) that
-// are not represented in the new types, then converts and validates.
-func ValidateLegacyMessage(msg *messages.StructuredMessage) error {
+// ValidateStructured validates a StructuredMessage by mapping it to the
+// messaging.Message envelope types and running the content/addressee
+// validator.
+func ValidateStructured(msg *messages.StructuredMessage) error {
 	if msg == nil {
 		return fmt.Errorf("message must not be nil")
 	}
 
-	// ---- Legacy-specific checks (not representable in new envelope) ----
-
-	// The old type must be from the closed enum.
+	// The message type must be from the closed enum.
 	if err := messages.ValidateType(msg.Type); err != nil {
 		return err
 	}
 
-	// thread_id requires channel (the Teams regression check).
-	if msg.ThreadID != "" && msg.Channel == "" {
-		return fmt.Errorf("thread_id requires channel to be set")
-	}
-
-	// Channel format checks.
-	if msg.Channel != "" {
-		if len(msg.Channel) > messages.MaxChannelLength {
-			return fmt.Errorf("channel exceeds maximum length of %d characters", messages.MaxChannelLength)
-		}
-		if !messages.IsValidChannel(msg.Channel) {
-			return fmt.Errorf("channel %q contains invalid characters", msg.Channel)
-		}
-	}
-
-	// Metadata limits (from old Validate).
+	// Metadata limits.
 	if len(msg.Metadata) > messages.MaxMetadataEntries {
 		return fmt.Errorf("too many metadata entries: %d (max %d)",
 			len(msg.Metadata), messages.MaxMetadataEntries)
@@ -69,7 +49,7 @@ func ValidateLegacyMessage(msg *messages.StructuredMessage) error {
 		}
 	}
 
-	// Body must not be empty unless attachments are present (legacy rule).
+	// Body must not be empty unless attachments are present.
 	// Attachment-only messages (e.g. image uploads from chat v2) have an empty
 	// Msg field but carry content via StructuredMessage.Attachments. A decision
 	// prompt or command request may leave out its intro: its stored body is the
@@ -80,7 +60,7 @@ func ValidateLegacyMessage(msg *messages.StructuredMessage) error {
 		return fmt.Errorf("msg field is required")
 	}
 
-	// Sender must be set (legacy rule).
+	// Sender must be set.
 	if msg.Sender == "" {
 		return fmt.Errorf("sender is required")
 	}
@@ -88,9 +68,9 @@ func ValidateLegacyMessage(msg *messages.StructuredMessage) error {
 	// ---- Convert to new types and validate through new choke point ----
 
 	// Validation does not need real persisted identifiers — empty means omit.
-	newMsg, addrs, err := MapLegacyEnvelope(msg, PersistedIdentity{})
+	newMsg, addrs, err := EnvelopeFromStructured(msg, PersistedIdentity{})
 	if err != nil {
-		return fmt.Errorf("legacy envelope conversion failed: %w", err)
+		return fmt.Errorf("structured envelope conversion failed: %w", err)
 	}
 
 	// Shape/content validation only — ConversationID is checked later by

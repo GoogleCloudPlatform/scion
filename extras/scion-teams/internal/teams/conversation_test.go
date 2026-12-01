@@ -152,18 +152,6 @@ func TestTeamsBroker_Publish_ConversationRoutingAndFallback(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// 3. Legacy fallback (older hub sends Channel/ThreadID without Conversation).
-	err = broker.Publish(ctx, "scion.project.p1.user.u1.messages", &messages.StructuredMessage{
-		Version:   messages.Version,
-		Sender:    "agent:coder",
-		Recipient: "user:alice",
-		Msg:       "legacy hub message",
-		Type:      messages.TypeInstruction,
-		Channel:   "teams",
-		ThreadID:  "19:legacy@thread.tacv2",
-	})
-	require.NoError(t, err)
-
 	// Drain send queue so all deliveries finish.
 	broker.mu.Lock()
 	sq := broker.sendQueue
@@ -172,10 +160,9 @@ func TestTeamsBroker_Publish_ConversationRoutingAndFallback(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	require.Len(t, delivered, 4)
+	require.Len(t, delivered, 3)
 	assert.Contains(t, delivered, "/v3/conversations/19:chan-1@thread.tacv2;messageid=100/activities")
 	assert.Contains(t, delivered, "/v3/conversations/19:parent-chan@thread.tacv2/activities")
-	assert.Contains(t, delivered, "/v3/conversations/19:legacy@thread.tacv2/activities")
 }
 
 func TestTeamsHubClient_DeliverInbound_ConversationPayload(t *testing.T) {
@@ -205,9 +192,9 @@ func TestTeamsHubClient_DeliverInbound_ConversationPayload(t *testing.T) {
 		Msg:       "hello in thread",
 		Type:      messages.TypeInstruction,
 		Channel:   "teams",
-		ThreadID:  "1700000000100",
 		Metadata: map[string]string{
 			"teams_conversation_id": "19:chan-1@thread.tacv2;messageid=1700000000100",
+			"teams_reply_to_id":     "1700000000100",
 		},
 	}
 	require.NoError(t, client.DeliverInbound(context.Background(), "scion.project.p1.agent.coder.messages", threadedMsg))
@@ -235,7 +222,6 @@ func TestTeamsHubClient_DeliverInbound_ConversationPayload(t *testing.T) {
 		Msg:       "hello top-level",
 		Type:      messages.TypeInstruction,
 		Channel:   "teams",
-		ThreadID:  "19:chan-2@thread.tacv2",
 		Metadata: map[string]string{
 			"teams_conversation_id": "19:chan-2@thread.tacv2",
 		},
@@ -345,14 +331,14 @@ func TestTeamsBroker_Inbound_LegacyRefContinuity(t *testing.T) {
 	assert.Equal(t, "19:chan-1@thread.tacv2;messageid=1700000000100", gotBodies[0]["external_ref"])
 	assert.Equal(t, "19:chan-1@thread.tacv2", gotBodies[0]["parent_ref"])
 	assert.Equal(t, "1700000000100", gotBodies[0]["legacy_ref"])
-	assert.Equal(t, "1700000000100", msg0["thread_id"])
+	assert.Nil(t, msg0["thread_id"])
 
 	msg1 := gotBodies[1]["message"].(map[string]any)
 	assert.Equal(t, "teams", gotBodies[1]["surface"])
 	assert.Equal(t, "19:chan-1@thread.tacv2;messageid=1700000000200", gotBodies[1]["external_ref"])
 	assert.Equal(t, "19:chan-1@thread.tacv2", gotBodies[1]["parent_ref"])
 	assert.Equal(t, "19:chan-1@thread.tacv2", gotBodies[1]["legacy_ref"])
-	assert.Equal(t, "19:chan-1@thread.tacv2", msg1["thread_id"])
+	assert.Nil(t, msg1["thread_id"])
 }
 
 type hubConvStore struct {
@@ -529,7 +515,6 @@ func TestTeamsBroker_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		Msg:            "dm reply via teams affinity",
 		Type:           messages.TypeInstruction,
 		Channel:        "teams",
-		ThreadID:       "19:chan-1@thread.tacv2;messageid=100",
 		ConversationID: "conv-dm-alice",
 	}))
 
@@ -583,18 +568,6 @@ func TestTeamsBroker_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 			ExternalRef: "19:chan-1@thread.tacv2;messageid=100",
 			ParentRef:   "19:chan-1@thread.tacv2",
 		},
-	}))
-
-	// 7. Version-skew guard: pre-P5a hub (Conversation == nil) with dm: ThreadID
-	// for an unmapped user must not broadcast to public channel links.
-	require.NoError(t, broker.Publish(ctx, "scion.project.p1.user.user-bob.messages", &messages.StructuredMessage{
-		Version:   messages.Version,
-		Sender:    "agent:coder",
-		Recipient: "user:bob@example.com",
-		Msg:       "pre-p5a dm for unmapped user",
-		Type:      messages.TypeInstruction,
-		Channel:   "teams",
-		ThreadID:  dmKey,
 	}))
 
 	broker.mu.Lock()

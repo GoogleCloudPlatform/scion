@@ -1067,7 +1067,6 @@ func (s *Server) deliverCommandRunOutcome(ctx context.Context, req *store.Comman
 		RecipientID:    respMsg.RecipientID,
 		Msg:            agentText,
 		Type:           messages.TypeCommandResponse,
-		ThreadID:       req.ChatKey,
 		ConversationID: req.ConversationID,
 	}
 	if _, derr := s.dispatchActionResponse(ctx, actionResponse{

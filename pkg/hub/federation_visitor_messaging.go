@@ -453,7 +453,7 @@ var visitorStructuredFields = map[string]bool{
 	"msg":       true,
 	"type":      true,
 	"recipient": true, // a group recipient is refused; any other value is replaced by the target agent
-	// Validated by messaging.ValidateLegacyMessage (the one version).
+	// Validated by messaging.ValidateStructured (the one version).
 	"version": true,
 	// Set by the hub, whatever the client sends (handleAgentMessage).
 	"timestamp": true,

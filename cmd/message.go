@@ -641,7 +641,7 @@ func sendMessageViaHub(hubCtx *HubContext, agentName string, message string, int
 
 	msg := buildStructuredMessage(sender, "agent:"+agentName, message, msgAttach, interrupt)
 	// Validate through the new envelope choke point (Phase 7, AC-8).
-	if err := messaging.ValidateLegacyMessage(msg); err != nil {
+	if err := messaging.ValidateStructured(msg); err != nil {
 		return fmt.Errorf("message validation failed: %w", err)
 	}
 
@@ -718,7 +718,7 @@ func sendCrossProjectMessage(hubCtx *HubContext, targetProject, agentSlug, messa
 	// Step 2: Build the structured message with the sender's identity.
 	sender := resolveSenderIdentity(hubCtx)
 	msg := buildStructuredMessage(sender, "agent:"+agentSlug, message, attachments, interrupt)
-	if err := messaging.ValidateLegacyMessage(msg); err != nil {
+	if err := messaging.ValidateStructured(msg); err != nil {
 		return fmt.Errorf("message validation failed: %w", err)
 	}
 
@@ -803,7 +803,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 		if ref.Kind == messaging.RefAgent {
 			sender := "agent:" + senderAgent
 			agentMsg := buildStructuredMessage(sender, "agent:"+ref.Value, message, attachments, interrupt)
-			if err := messaging.ValidateLegacyMessage(agentMsg); err != nil {
+			if err := messaging.ValidateStructured(agentMsg); err != nil {
 				return fmt.Errorf("message validation failed: %w", err)
 			}
 			// Server-side @mention fan-out: no --cc here (not accepted on
@@ -877,7 +877,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 		// are the hub's to set (the body may be empty), so only an ordinary
 		// message is probed.
 		if msgDecisionsPayload == nil && msgSecretRequestsPayload == nil && msgCommandReqPayload == nil {
-			if err := messaging.ValidateLegacyMessage(probe); err != nil {
+			if err := messaging.ValidateStructured(probe); err != nil {
 				return fmt.Errorf("message validation failed: %w", err)
 			}
 		}
@@ -945,7 +945,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 	// sender/recipient principals (DEF-138 Rule 3).
 	sender := resolveSenderIdentity(hubCtx)
 	agentMsg := buildStructuredMessage(sender, "agent:"+ref.Value, message, attachments, interrupt)
-	if err := messaging.ValidateLegacyMessage(agentMsg); err != nil {
+	if err := messaging.ValidateStructured(agentMsg); err != nil {
 		return fmt.Errorf("message validation failed: %w", err)
 	}
 
@@ -1283,7 +1283,8 @@ func sendGroupMessageViaHubCtx(hubCtx *HubContext, recipients []messages.GroupRe
 	}
 	agentSvc := hubCtx.Client.ProjectAgents(projectID)
 
-	// Build the recipients string once before the fan-out loop.
+	// Build the recipients string once before the fan-out loop (used for
+	// user-recipient metadata and @mention source formatting).
 	recipientStrs := make([]string, len(recipients))
 	for i, r := range recipients {
 		recipientStrs[i] = r.String()
@@ -1379,7 +1380,6 @@ func sendGroupMessageViaHubCtx(hubCtx *HubContext, recipients []messages.GroupRe
 			slug := api.Slugify(recip.Name)
 			msg := buildStructuredMessage(sender, "agent:"+slug, message, msgAttach, interrupt)
 			msg.Type = messages.TypeGroupSet
-			msg.Recipients = recipientsStr
 			msg.Metadata = map[string]string{"group_id": groupID}
 			attachmentIDs, sendCtx, sendCancel, err := uploadThenSendContext(fanCtx)
 			if err != nil {

@@ -625,6 +625,9 @@ The messaging system has transitioned to a conversation-based model where messag
 
 To migrate historical messages that predate the conversation model, administrators can use the `scion server backfill` command.
 
+#### Retired Legacy Wire Fields (`legacy_message_field`)
+Client requests to `/api/v1/agents/{id}/message`, `/api/v1/projects/{p}/agents/{a}/message`, `/api/v1/agents/{id}/outbound-message`, `/api/v1/projects/{p}/broadcast`, and scheduled message payloads no longer accept non-zero legacy routing fields (`channel`, `thread_id`, `observer_only: true`, or `plain: true` on message endpoints). Sending a non-zero value returns HTTP `400` with error code `legacy_message_field` and a `details.replacement` hint before any side effects run (use `conversation_ref` / `conversation_id` to address conversations, and triggers or scheduled events for `plain: true`). Zero values (`plain: false`, `recipient: ""`) are accepted, and `recipients` is ignored. Broker plugin inbound endpoints require `surface` (returning `400 inbound_surface_required` when omitted and `400 inbound_surface_mismatch` when it disagrees with the authenticated plugin identity).
+
 #### Safe Idempotent Backfilling
 The backfill process is safe and fully idempotent — messages that are already attributed to a conversation are skipped automatically. By default, the backfill runs in a safe **dry-run** mode, allowing operators to preview what would be migrated. The `--execute` flag must be explicitly passed to commit changes to the database.
 

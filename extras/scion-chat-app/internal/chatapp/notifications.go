@@ -262,7 +262,7 @@ func isThreadConversationMessage(msg *messages.StructuredMessage, convTarget plu
 	if convTarget.Kind == "direct" {
 		return false
 	}
-	if resolveChatAppThreadID(msg, convTarget) != "" {
+	if resolveChatAppThreadID(convTarget, "") != "" {
 		return true
 	}
 	return msg.ConversationID != ""
@@ -396,7 +396,7 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 
 		sendReq := SendMessageRequest{
 			SpaceID:     link.SpaceID,
-			ThreadID:    threadID,
+			ThreadID:    resolveChatAppThreadID(convTarget, link.SpaceID),
 			ThreadKey:   threadKey,
 			Text:        mentions,
 			Card:        &card,
@@ -430,7 +430,7 @@ func (n *NotificationRelay) handleUserMessage(ctx context.Context, projectID str
 // thread.name (ThreadID, for "spaces/.../threads/..." resource names) or
 // thread.threadKey (ThreadKey, for native topic/conversation identifiers).
 func resolveChatAppThreadRouting(msg *messages.StructuredMessage, convTarget plugin.ConversationTarget) (threadID, threadKey string) {
-	raw := resolveChatAppThreadID(msg, convTarget)
+	raw := resolveChatAppThreadID(convTarget, "")
 	if raw != "" {
 		if strings.HasPrefix(raw, "spaces/") {
 			return raw, ""
@@ -462,32 +462,21 @@ func resolveChatAppSpaceID(convTarget plugin.ConversationTarget, threadID string
 // resolveChatAppThreadID selects the Google Chat thread name for an outbound
 // user-targeted message.
 //
-// Documented P5b exception: scion-chat-app delivers inbound messages via the
-// user-authenticated /api/v1/agents/{id}/message endpoint (not broker HMAC
-// ingress), so the hub stores Google Chat thread conversations with
-// Surface:"native", Kind:"group". After P5a, enrichConversation emits
-// Conversation{Surface:"native", Kind:"group"} with an empty ExternalRef.
-// Until scion-chat-app migrates to broker-authenticated ingress, fall back to
-// msg.ThreadID for non-direct conversations when ExternalRef is empty so
-// replies continue posting in the existing Google Chat thread.
-//
-// Direct conversations (Kind:"direct" or pre-P5a "dm:" ThreadIDs) always
-// return "" so DMs post unthreaded rather than passing a hub-internal "dm:"
-// key to the Google Chat API.
-func resolveChatAppThreadID(msg *messages.StructuredMessage, convTarget plugin.ConversationTarget) string {
+// Direct conversations (Kind:"direct") always return "" so DMs post unthreaded.
+// Otherwise, ExternalRef is used only when it is a Google Chat thread belonging
+// to the target spaceID (prefix "<spaceID>/threads/") so a thread ref from an
+// unlinked or mismatched space is refused.
+func resolveChatAppThreadID(convTarget plugin.ConversationTarget, spaceID string) string {
 	if convTarget.Kind == "direct" {
 		return ""
 	}
-	if convTarget.ExternalRef != "" {
-		if strings.HasPrefix(convTarget.ExternalRef, "dm:") {
-			return ""
-		}
-		return convTarget.ExternalRef
+	if convTarget.ExternalRef == "" || strings.HasPrefix(convTarget.ExternalRef, "dm:") {
+		return ""
 	}
-	if msg != nil && msg.ThreadID != "" && !strings.HasPrefix(msg.ThreadID, "dm:") {
-		return msg.ThreadID
+	if spaceID != "" && !strings.HasPrefix(convTarget.ExternalRef, spaceID+"/threads/") {
+		return ""
 	}
-	return ""
+	return convTarget.ExternalRef
 }
 
 // renderNotificationCard creates a card for an agent notification.

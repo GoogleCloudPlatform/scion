@@ -17,13 +17,17 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -50,48 +54,178 @@ func setupDeclaredSurfaceChannels(t *testing.T, srv *Server, s store.Store, proj
 	proxy.subscribeProjectUserMessages(project.ID)
 }
 
-// ptone/scion#10233: a custom-named broker plugin instance ("slack-eu") with a
-// declared surface ("slack") creates and resolves inbound, outbound, and read
-// conversations on the "slack" surface instead of falling back to "native".
+// ptone/scion#10233 + P5d R1: HTTP-level broker inbound surface binding for
+// custom-named plugins on BOTH /api/v1/broker/inbound and
+// /api/v1/broker/inbound/routed:
+//
+//	(a) an undeclared custom plugin ("acme-chat") is refused fail-closed with
+//	    400 inbound_surface_mismatch for every external surface, storing no row;
+//	(b) a declared custom plugin ("slack-eu" -> "slack") accepts surface "slack"
+//	    and rejects surface "discord" with 400 inbound_surface_mismatch;
+//	(c) the stored messages.channel is the spoke routing key ("slack-eu"), and
+//	    the conversation is created on surface "slack" (not "native").
 func TestPluginDeclaredSurface_CustomNamedInstanceBindsToDeclaredSurface(t *testing.T) {
 	srv, s, project, agent, user := def138Setup(t)
+	ctx := context.Background()
+	agent.OwnerID = user.ID
+	require.NoError(t, s.UpdateAgent(ctx, agent))
+	grantProjectRole(t, s, user.ID, project.ID, "project-owner")
+	srv.SetDispatcher(&brokerMockDispatcher{})
 	setupDeclaredSurfaceChannels(t, srv, s, project,
 		eventbus.NamedEventBus{Name: "web", Bus: nullSpokeEventBus{}},
 		eventbus.NamedEventBus{Name: "slack-eu", Surface: "slack", Bus: nullSpokeEventBus{}},
 	)
 
-	// Outbound thread send on custom-named channel "slack-eu".
+	// Register plugin-labelled brokers for both slack-eu (declared) and acme-chat (undeclared).
+	slackEUBroker := &store.RuntimeBroker{
+		ID:      tid("plugin-broker-slack-eu"),
+		Name:    "plugin-slack-eu",
+		Slug:    "plugin-slack-eu",
+		Status:  store.BrokerStatusOnline,
+		Labels:  map[string]string{pluginBrokerLabel: "slack-eu"},
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, slackEUBroker))
+
+	acmeBroker := &store.RuntimeBroker{
+		ID:      tid("plugin-broker-acme-chat"),
+		Name:    "plugin-acme-chat",
+		Slug:    "plugin-acme-chat",
+		Status:  store.BrokerStatusOnline,
+		Labels:  map[string]string{pluginBrokerLabel: "acme-chat"},
+		Created: time.Now(),
+		Updated: time.Now(),
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, acmeBroker))
+
+	postInbound := func(t *testing.T, brokerID, surface, extRef, text string) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(inboundMessageRequest{
+			Topic:       "scion.project." + project.ID + ".agent." + agent.Slug + ".messages",
+			Surface:     surface,
+			ExternalRef: extRef,
+			Message: &messages.StructuredMessage{
+				Version:   messages.Version,
+				Sender:    "user:" + user.Email,
+				Recipient: "agent:" + agent.Slug,
+				Msg:       text,
+				Type:      messages.TypeInstruction,
+			},
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(brokerID)))
+		rec := httptest.NewRecorder()
+		srv.handleBrokerInbound(rec, req)
+		return rec
+	}
+
+	postRouted := func(t *testing.T, brokerID, surface, extRef, text string) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(routedInboundRequest{
+			ProjectID:    project.ID,
+			DefaultAgent: agent.Slug,
+			Surface:      surface,
+			ExternalRef:  extRef,
+			Message: &messages.StructuredMessage{
+				Version: messages.Version,
+				Sender:  "user:" + user.Email,
+				Msg:     text,
+				Type:    messages.TypeInstruction,
+			},
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(brokerID)))
+		rec := httptest.NewRecorder()
+		srv.handleBrokerInboundRouted(rec, req)
+		return rec
+	}
+
+	// (a) Undeclared custom plugin ("acme-chat") fails closed with 400
+	//     inbound_surface_mismatch for every external surface on BOTH endpoints,
+	//     and stores zero message rows.
+	for _, surf := range []string{"slack", "discord", "telegram", "teams", "gchat"} {
+		recIn := postInbound(t, acmeBroker.ID, surf, "ext-"+surf, "undeclared inbound "+surf)
+		require.Equal(t, http.StatusBadRequest, recIn.Code, "inbound acme-chat %s: %s", surf, recIn.Body.String())
+		assert.Contains(t, recIn.Body.String(), ErrCodeInboundSurfaceMismatch)
+
+		recRouted := postRouted(t, acmeBroker.ID, surf, "ext-"+surf, "undeclared routed "+surf)
+		require.Equal(t, http.StatusBadRequest, recRouted.Code, "routed acme-chat %s: %s", surf, recRouted.Body.String())
+		assert.Contains(t, recRouted.Body.String(), ErrCodeInboundSurfaceMismatch)
+	}
+	rowsAfterA, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: project.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, rowsAfterA.Items, "undeclared plugin refusals must not persist any message row")
+
+	// (b) Declared custom plugin ("slack-eu" -> "slack") rejects mismatched surface
+	//     "discord" on BOTH endpoints with 400 inbound_surface_mismatch and zero rows.
+	recMisIn := postInbound(t, slackEUBroker.ID, "discord", "1234567890", "mismatched inbound")
+	require.Equal(t, http.StatusBadRequest, recMisIn.Code, "inbound mismatch: %s", recMisIn.Body.String())
+	assert.Contains(t, recMisIn.Body.String(), ErrCodeInboundSurfaceMismatch)
+
+	recMisRouted := postRouted(t, slackEUBroker.ID, "discord", "1234567890", "mismatched routed")
+	require.Equal(t, http.StatusBadRequest, recMisRouted.Code, "routed mismatch: %s", recMisRouted.Body.String())
+	assert.Contains(t, recMisRouted.Body.String(), ErrCodeInboundSurfaceMismatch)
+
+	rowsAfterMis, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: project.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, rowsAfterMis.Items, "mismatched surface refusals must not persist any message row")
+
+	// (b)+(c) Declared custom plugin ("slack-eu" -> "slack") accepts surface "slack"
+	//         on BOTH /broker/inbound and /broker/inbound/routed, creates the
+	//         conversation on surface "slack" (not "native"), and stores
+	//         messages.channel == "slack-eu" (the spoke routing key).
 	const threadID = "C999:1700000000.000200"
+	recOKIn := postInbound(t, slackEUBroker.ID, "slack", threadID, "inbound via slack-eu")
+	require.Equal(t, http.StatusOK, recOKIn.Code, "inbound slack-eu: %s", recOKIn.Body.String())
+
+	extRef, err := messaging.ThreadConversationExternalRef(project.ID, threadID)
+	require.NoError(t, err)
+	_, err = s.GetConversationByExternalRef(ctx, "native", extRef)
+	assert.ErrorIs(t, err, store.ErrNotFound, "no native conversation should be created for slack-eu")
+
+	slackConv, err := s.GetConversationByExternalRef(ctx, "slack", extRef)
+	require.NoError(t, err)
+	assert.Equal(t, "slack", slackConv.Surface)
+
+	const routedThreadID = "C999:1700000000.000300"
+	recOKRouted := postRouted(t, slackEUBroker.ID, "slack", routedThreadID, "routed via slack-eu")
+	require.Equal(t, http.StatusOK, recOKRouted.Code, "routed slack-eu: %s", recOKRouted.Body.String())
+
+	routedExtRef, err := messaging.ThreadConversationExternalRef(project.ID, routedThreadID)
+	require.NoError(t, err)
+	routedConv, err := s.GetConversationByExternalRef(ctx, "slack", routedExtRef)
+	require.NoError(t, err)
+	assert.Equal(t, "slack", routedConv.Surface)
+
+	// Verify stored messages.channel == "slack-eu" for both endpoints.
+	for _, tc := range []struct {
+		name   string
+		convID string
+	}{
+		{"inbound", slackConv.ID},
+		{"routed", routedConv.ID},
+	} {
+		msgs, listErr := s.ListMessages(ctx, store.MessageFilter{ConversationID: tc.convID}, store.ListOptions{Limit: 10})
+		require.NoError(t, listErr)
+		require.NotEmpty(t, msgs.Items, "%s must persist a message row", tc.name)
+		assert.Equal(t, "slack-eu", msgs.Items[0].Channel, "%s stored messages.channel must be spoke routing key", tc.name)
+	}
+
+	// Outbound reply addressed via conversation_ref reuses the exact same "slack" conversation.
 	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
-		Recipient: "user:" + user.Email,
-		Msg:       "outbound to custom-named slack-eu thread",
-		ThreadID:  threadID,
-		Channel:   "slack-eu",
+		Msg:             "outbound to custom-named slack-eu thread",
+		ConversationRef: "conv:" + slackConv.ID,
 	})
 	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
 	var body map[string]interface{}
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
 	outboundConvID, _ := body["conversation_id"].(string)
-	require.NotEmpty(t, outboundConvID)
-
-	// No native conversation was created.
-	extRef, err := messaging.ThreadConversationExternalRef(project.ID, threadID)
-	require.NoError(t, err)
-	_, err = s.GetConversationByExternalRef(context.Background(), "native", extRef)
-	assert.ErrorIs(t, err, store.ErrNotFound, "no native conversation should be created for slack-eu")
-
-	// The conversation was created on the declared "slack" surface.
-	slackConv, err := s.GetConversationByExternalRef(context.Background(), "slack", extRef)
-	require.NoError(t, err)
-	assert.Equal(t, outboundConvID, slackConv.ID)
-	assert.Equal(t, "slack", slackConv.Surface)
-
-	// Inbound Phase 5 resolution on "slack-eu" reuses the exact same "slack" conversation.
-	inbound, err := srv.resolvePhase5Conversation(context.Background(), threadID, project.ID, user.ID, agent.ID, "slack-eu")
-	require.NoError(t, err)
-	require.NotNil(t, inbound)
-	assert.Equal(t, outboundConvID, inbound.ConversationID)
-	assert.Equal(t, "slack", inbound.Surface)
+	assert.Equal(t, slackConv.ID, outboundConvID)
 
 	// Read-switch endpoint resolves the thread on the declared "slack" surface.
 	readRec := doRequest(t, srv, http.MethodGet, "/api/v1/agents/"+agent.ID+"/messages?channel=slack-eu&thread_id="+threadID, nil)

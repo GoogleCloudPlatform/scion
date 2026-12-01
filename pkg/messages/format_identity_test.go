@@ -91,7 +91,7 @@ func TestFormatForDelivery_ByteIdentity(t *testing.T) {
 				"---END SCION MESSAGE---",
 		},
 		{
-			name: "threaded",
+			name: "with_channel",
 			msg: &StructuredMessage{
 				Version:   Version,
 				Timestamp: "2026-08-01T10:00:00Z",
@@ -100,7 +100,6 @@ func TestFormatForDelivery_ByteIdentity(t *testing.T) {
 				Msg:       "thread reply",
 				Type:      TypeInstruction,
 				Channel:   "web",
-				ThreadID:  "abc-123",
 			},
 			golden: "You are receiving a message from the orchestration system (read the scion-messaging skill before replying):\n\n" +
 				"---BEGIN SCION MESSAGE---\n" +
@@ -109,8 +108,7 @@ func TestFormatForDelivery_ByteIdentity(t *testing.T) {
 				"  \"sender\": \"user:alice\",\n" +
 				"  \"msg\": \"thread reply\",\n" +
 				"  \"type\": \"instruction\",\n" +
-				"  \"channel\": \"web\",\n" +
-				"  \"thread_id\": \"abc-123\"\n" +
+				"  \"channel\": \"web\"\n" +
 				"}\n" +
 				"---END SCION MESSAGE---",
 		},
@@ -253,7 +251,7 @@ func TestFormatForDelivery_ByteIdentity(t *testing.T) {
 				"---END SCION MESSAGE---",
 		},
 		{
-			name: "urgent_broadcast_threaded_with_attachments",
+			name: "urgent_broadcast_with_attachments",
 			msg: &StructuredMessage{
 				Version:     Version,
 				Timestamp:   "2026-08-01T10:00:00Z",
@@ -264,7 +262,6 @@ func TestFormatForDelivery_ByteIdentity(t *testing.T) {
 				Urgent:      true,
 				Broadcasted: true,
 				Channel:     "web",
-				ThreadID:    "thread-xyz",
 				Attachments: []string{"README.md"},
 			},
 			golden: "You are receiving a message from the orchestration system (read the scion-messaging skill before replying):\n\n" +
@@ -279,8 +276,7 @@ func TestFormatForDelivery_ByteIdentity(t *testing.T) {
 				"  \"attachments\": [\n" +
 				"    \"README.md\"\n" +
 				"  ],\n" +
-				"  \"channel\": \"web\",\n" +
-				"  \"thread_id\": \"thread-xyz\"\n" +
+				"  \"channel\": \"web\"\n" +
 				"}\n" +
 				"---END SCION MESSAGE---",
 		},

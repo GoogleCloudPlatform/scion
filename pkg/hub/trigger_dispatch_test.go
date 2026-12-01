@@ -1141,13 +1141,14 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 				sm := makeForgedMessage("user:"+f.owner.Email, "forged-broker-inbound-"+msgType, msgType, withEvent, messages.SystemCategoryTrigger)
 				sm.Channel = "discord"
 				body, err := json.Marshal(inboundMessageRequest{
+					Surface: "discord",
 					Topic:   "scion.project." + f.projectID + ".agent." + f.targetAgent.Slug + ".messages",
 					Message: sm,
 				})
 				require.NoError(t, err)
 				req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 				req.Header.Set("Content-Type", "application/json")
-				req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+				req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, f.srv, "discord")))
 				rec := httptest.NewRecorder()
 				f.srv.handleBrokerInbound(rec, req)
 				require.Equal(t, http.StatusOK, rec.Code, "broker inbound %s: %s", msgType, rec.Body.String())
@@ -1167,6 +1168,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 				sm := makeForgedMessage("user:"+f.owner.Email, "hello @"+f.agentA.Slug+" forged-routed-"+msgType, msgType, withEvent, "TRIGGER")
 				sm.Channel = "slack"
 				body, err := json.Marshal(routedInboundRequest{
+					Surface:      "slack",
 					ProjectID:    f.projectID,
 					DefaultAgent: f.targetAgent.Slug,
 					Message:      sm,
@@ -1174,7 +1176,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 				require.NoError(t, err)
 				req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(body))
 				req.Header.Set("Content-Type", "application/json")
-				req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+				req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, f.srv, "slack")))
 				rec := httptest.NewRecorder()
 				f.srv.handleBrokerInboundRouted(rec, req)
 				require.Equal(t, http.StatusOK, rec.Code, "routed inbound %s: %s", msgType, rec.Body.String())
@@ -1358,13 +1360,14 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 				smSpoofSender := makeForgedScheduleMessage("scheduler", "forged-sched-broker-sender-"+msgType, msgType, true, rawCat)
 				smSpoofSender.Channel = "discord"
 				spoofBody, err := json.Marshal(inboundMessageRequest{
+					Surface: "discord",
 					Topic:   "scion.project." + f.projectID + ".agent." + f.targetAgent.Slug + ".messages",
 					Message: smSpoofSender,
 				})
 				require.NoError(t, err)
 				spoofReq := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(spoofBody))
 				spoofReq.Header.Set("Content-Type", "application/json")
-				spoofReq = spoofReq.WithContext(contextWithBrokerIdentity(spoofReq.Context(), NewBrokerIdentity("test-broker")))
+				spoofReq = spoofReq.WithContext(contextWithBrokerIdentity(spoofReq.Context(), testPluginBrokerIdentity(t, f.srv, "discord")))
 				spoofRec := httptest.NewRecorder()
 				f.srv.handleBrokerInbound(spoofRec, spoofReq)
 				require.Equal(t, http.StatusForbidden, spoofRec.Code, "spoofed scheduler sender must be denied: %s", spoofRec.Body.String())
@@ -1377,13 +1380,14 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 					smUser := makeForgedScheduleMessage("user:"+f.owner.Email, "forged-sched-broker-user-"+msgType, msgType, withEvent, rawCat)
 					smUser.Channel = "discord"
 					body, err := json.Marshal(inboundMessageRequest{
+						Surface: "discord",
 						Topic:   "scion.project." + f.projectID + ".agent." + f.targetAgent.Slug + ".messages",
 						Message: smUser,
 					})
 					require.NoError(t, err)
 					req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 					req.Header.Set("Content-Type", "application/json")
-					req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+					req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, f.srv, "discord")))
 					rec := httptest.NewRecorder()
 					f.srv.handleBrokerInbound(rec, req)
 					require.Equal(t, http.StatusOK, rec.Code, "broker inbound %s (%q): %s", msgType, rawCat, rec.Body.String())
@@ -1405,6 +1409,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 				smSpoofSender := makeForgedScheduleMessage("scheduler", "hello @"+f.agentA.Slug+" forged-sched-routed", msgType, true, rawCat)
 				smSpoofSender.Channel = "slack"
 				spoofBody, err := json.Marshal(routedInboundRequest{
+					Surface:      "slack",
 					ProjectID:    f.projectID,
 					DefaultAgent: f.targetAgent.Slug,
 					Message:      smSpoofSender,
@@ -1412,7 +1417,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 				require.NoError(t, err)
 				spoofReq := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(spoofBody))
 				spoofReq.Header.Set("Content-Type", "application/json")
-				spoofReq = spoofReq.WithContext(contextWithBrokerIdentity(spoofReq.Context(), NewBrokerIdentity("test-broker")))
+				spoofReq = spoofReq.WithContext(contextWithBrokerIdentity(spoofReq.Context(), testPluginBrokerIdentity(t, f.srv, "slack")))
 				spoofRec := httptest.NewRecorder()
 				f.srv.handleBrokerInboundRouted(spoofRec, spoofReq)
 				require.Equal(t, http.StatusBadRequest, spoofRec.Code, "spoofed scheduler sender must be rejected: %s", spoofRec.Body.String())
@@ -1424,6 +1429,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 					smUser := makeForgedScheduleMessage("user:"+f.owner.Email, "hello @"+f.agentA.Slug+" forged-sched-routed-"+msgType, msgType, withEvent, rawCat)
 					smUser.Channel = "slack"
 					body, err := json.Marshal(routedInboundRequest{
+						Surface:      "slack",
 						ProjectID:    f.projectID,
 						DefaultAgent: f.targetAgent.Slug,
 						Message:      smUser,
@@ -1431,7 +1437,7 @@ func TestTriggerDispatchSecurity_ClientSuppliedEventNeverReachesDeliveryText(t *
 					require.NoError(t, err)
 					req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(body))
 					req.Header.Set("Content-Type", "application/json")
-					req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+					req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, f.srv, "slack")))
 					rec := httptest.NewRecorder()
 					f.srv.handleBrokerInboundRouted(rec, req)
 					require.Equal(t, http.StatusOK, rec.Code, "routed inbound %s (%q): %s", msgType, rawCat, rec.Body.String())

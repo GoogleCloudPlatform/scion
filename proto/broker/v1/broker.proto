@@ -35,11 +35,16 @@ message StructuredMessage {
   string timestamp = 2;
   string sender = 3;
   string sender_id = 4;
+  // Hub-set canonical addressing fields (DM and agent routing).
   string recipient = 5;
   string recipient_id = 6;
-  string recipients = 7;
+  // Field 7 was "recipients" (hub-internal group fan-out bookkeeping;
+  // no longer sent on the wire).
+  reserved 7;
+  reserved "recipients";
   string msg = 8;
   string type = 9;
+  // Hub-set delivery option (from trigger/scheduled payloads and AgentDM).
   bool plain = 10;
   // Field 11 was "raw" (keystroke delivery through messages). Raw delivery
   // has been removed in favour of the agent keys endpoint; the hub never
@@ -48,12 +53,18 @@ message StructuredMessage {
   reserved "raw";
   bool urgent = 12;
   bool broadcasted = 13;
-  bool observer_only = 14;
+  // Field 14 was "observer_only" (hub-internal loop prevention;
+  // no longer sent on the wire).
+  reserved 14;
+  reserved "observer_only";
   string status = 15;
   repeated string attachments = 16;
   map<string, string> metadata = 17;
+  // Hub-set delivery channel (target spoke ID, including reply affinity).
   string channel = 18;
-  string thread_id = 19;
+  // Field 19 was "thread_id" (replaced by conversation_id and Conversation).
+  reserved 19;
+  reserved "thread_id";
   reserved 20;
   reserved "visibility";
   string conversation_id = 21;
@@ -62,8 +73,8 @@ message StructuredMessage {
 }
 
 // Conversation carries the resolved conversation metadata for a message on
-// the hub-to-plugin wire (Phase 11). Plugins choose their spoke from surface
-// and target external_ref instead of reading legacy channel/thread_id fields.
+// the hub-to-plugin wire (Phase 11 / P5). Plugins choose their spoke from
+// channel / Conversation.surface and target external_ref.
 // For native/direct/untranslatable conversations the hub emits surface="native"
 // with empty external_ref/parent_ref so hub-internal keys never cross the wire.
 message Conversation {

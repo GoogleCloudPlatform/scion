@@ -258,8 +258,6 @@ func TestLiveChatArtifacts_BrokerDeliveryCarriesRecordedRefsOnly(t *testing.T) {
 		fannedOut = append(fannedOut, refs)
 	}
 
-	key, err := messages.DMConversationKey("agent", f.sender.ID, "user", f.owner.ID)
-	require.NoError(t, err)
 	dmCh, unsub := events.Subscribe("user." + f.owner.ID + ".chat.dm")
 	t.Cleanup(unsub)
 
@@ -270,7 +268,7 @@ func TestLiveChatArtifacts_BrokerDeliveryCarriesRecordedRefsOnly(t *testing.T) {
 			Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
 			Type: messages.TypeInstruction, Sender: "agent:" + f.sender.Slug, SenderID: f.sender.ID,
 			Recipient: "user:" + f.owner.Email, RecipientID: f.owner.ID, Msg: "hello",
-			Channel: "web", ThreadID: key,
+			Channel:              "web",
 			Metadata:             map[string]string{artifacts.MessageMetadataKey: value},
 			ArtifactRefsAdmitted: admitted,
 		})
@@ -487,8 +485,6 @@ func TestLiveChatArtifacts_UserToAgentMessage(t *testing.T) {
 			t.Cleanup(pub.Close)
 			f.srv.SetEventPublisher(pub)
 
-			key, err := messages.DMConversationKey("agent", f.target.ID, "user", f.owner.ID)
-			require.NoError(t, err)
 			dmCh, unsub := pub.Subscribe("user." + f.owner.ID + ".chat.dm")
 			t.Cleanup(unsub)
 			if failWrite {
@@ -499,7 +495,6 @@ func TestLiveChatArtifacts_UserToAgentMessage(t *testing.T) {
 				Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
 				Type: messages.TypeInstruction, Sender: "user:" + f.owner.Email, SenderID: f.owner.ID,
 				Recipient: "agent:" + f.target.Slug, RecipientID: f.target.ID, Msg: "have a look",
-				Channel: "web", ThreadID: key,
 				Metadata: map[string]string{artifacts.MessageMetadataKey: refsValue(
 					artifacts.MessageRef{ArtifactID: f.userOwned}, artifacts.MessageRef{ArtifactID: f.unreadable})},
 			}

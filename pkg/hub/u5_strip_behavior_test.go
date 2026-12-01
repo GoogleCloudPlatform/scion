@@ -238,7 +238,8 @@ func TestU5a_HandleBrokerInbound_StripsReservedMetadata(t *testing.T) {
 	srv.SetDispatcher(dispatcher)
 
 	reqBody := inboundMessageRequest{
-		Topic: "scion.project." + project.ID + ".agent." + target.Slug + ".messages",
+		Surface: "slack",
+		Topic:   "scion.project." + project.ID + ".agent." + target.Slug + ".messages",
 		Message: &messages.StructuredMessage{
 			Sender: "user:" + senderUser.Email, Recipient: "agent:" + target.Slug,
 			Msg: "plugin-relayed with spoofed metadata", Type: messages.TypeInstruction,
@@ -249,7 +250,7 @@ func TestU5a_HandleBrokerInbound_StripsReservedMetadata(t *testing.T) {
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(broker.ID)))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "slack")))
 	rec := httptest.NewRecorder()
 	srv.handleBrokerInbound(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
@@ -266,6 +267,7 @@ func TestU5a_DispatchRoutedRecipient_StripsReservedMetadata(t *testing.T) {
 	env := setupRoutedTestEnv(t)
 
 	rec := env.doRoutedRequest(t, routedInboundRequest{
+		Surface:      "slack",
 		ProjectID:    env.project.ID,
 		DefaultAgent: "alpha",
 		Message: &messages.StructuredMessage{

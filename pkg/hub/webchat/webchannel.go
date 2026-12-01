@@ -22,6 +22,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 )
 
@@ -66,18 +67,18 @@ func NewWebChannelBus(log *slog.Logger, store WebChatStore) eventbus.EventBus {
 // the canonical message row or emit the core SSE frame (deliverToUser
 // handles both on the inprocess path).
 //
-// Wave-2 re-key: when msg.ThreadID is present, the spoke routes metadata
-// updates through the thread_id-based path (TouchTopicActivity for space
-// threads, TouchDMActivity for DMs). The legacy (userID, projectID,
-// agentID) path via TouchThread is kept as a fallback for wave-1
-// messages that may still carry the old-style agent:<slug> thread_id.
-// Reply affinity (RecordChannel) still uses identityFromTopic.
+// Wave-2 re-key: when Conversation.Kind == "direct" the spoke derives the
+// canonical DM key and updates TouchDMActivity; otherwise when ConversationID
+// is present it updates TouchTopicActivity for space/group threads. The legacy
+// (userID, projectID, agentID) path via TouchThread is kept as a fallback when
+// neither conversation path applies. Reply affinity (RecordChannel) still uses
+// identityFromTopic.
 func (b *webChannelBus) Publish(ctx context.Context, topic string, msg *messages.StructuredMessage) error {
 	if msg == nil || msg.ObserverOnly {
 		return nil
 	}
 
-	// --- Wave-2 thread_id-based path ---
+	// --- Wave-2 conversation-based path ---
 	//
 	// StructuredMessage has no ID field — the store-assigned ID is only
 	// available after deliverToUser persists the message on the inprocess
@@ -86,29 +87,39 @@ func (b *webChannelBus) Publish(ctx context.Context, topic string, msg *messages
 	// deliverToUser re-touches the DM watermark with the real message ID
 	// once the row exists, which is what drives the unread indicator.
 	threadHandled := false
-	if msg.ThreadID != "" {
-		if strings.HasPrefix(msg.ThreadID, "dm:") {
-			// Registry rows may not exist yet when the agent speaks first in
-			// a DM. TouchDMActivity is a plain UPDATE, so register the
-			// participants before touching or the write is a silent no-op.
-			RegisterDMParticipants(ctx, b.store, msg.ThreadID)
+	isDirect := msg.Conversation != nil && msg.Conversation.Kind == "direct"
+	if isDirect {
+		if sKind, sOK := messages.PrincipalKindFromAddress(msg.Sender); sOK {
+			if rKind, rOK := messages.PrincipalKindFromAddress(msg.Recipient); rOK && msg.SenderID != "" && msg.RecipientID != "" {
+				if dmKey, kind, _, err := messaging.DeriveConversationKey(messaging.KeyInputs{
+					SenderKind:    sKind,
+					SenderID:      msg.SenderID,
+					RecipientKind: rKind,
+					RecipientID:   msg.RecipientID,
+				}); err == nil && kind == "direct" && strings.HasPrefix(dmKey, "dm:") {
+					// Registry rows may not exist yet when the agent speaks first in
+					// a DM. TouchDMActivity is a plain UPDATE, so register the
+					// participants before touching or the write is a silent no-op.
+					RegisterDMParticipants(ctx, b.store, dmKey)
 
-			// DM thread — update both participant rows.
-			if err := b.store.TouchDMActivity(ctx, msg.ThreadID, ""); err != nil {
-				b.log.Error("Failed to update DM activity",
-					"thread_id", msg.ThreadID, "error", err)
-				return err
+					// DM thread — update both participant rows.
+					if err := b.store.TouchDMActivity(ctx, dmKey, ""); err != nil {
+						b.log.Error("Failed to update DM activity",
+							"conversation_key", dmKey, "error", err)
+						return err
+					}
+					threadHandled = true
+				}
 			}
-			threadHandled = true
-		} else if !strings.HasPrefix(msg.ThreadID, "agent:") {
-			// Topic thread (UUID) — not a legacy agent:<slug> key.
-			if err := b.store.TouchTopicActivity(ctx, msg.ThreadID, ""); err != nil {
-				b.log.Error("Failed to update topic activity",
-					"thread_id", msg.ThreadID, "error", err)
-				return err
-			}
-			threadHandled = true
 		}
+	} else if msg.ConversationID != "" {
+		// Topic thread (matched by topic ID or conversation_id).
+		if err := b.store.TouchTopicActivity(ctx, msg.ConversationID, ""); err != nil {
+			b.log.Error("Failed to update topic activity",
+				"conversation_id", msg.ConversationID, "error", err)
+			return err
+		}
+		threadHandled = true
 	}
 
 	// --- Legacy path: (userID, projectID, agentID) ---

@@ -356,12 +356,11 @@ func TestGroupDefaultAgentWake_HumanRecipientLeavesDefaultAlone(t *testing.T) {
 			},
 		},
 		{
-			name: "thread id with user recipient",
+			name: "topic conv ref with user recipient",
 			req: OutboundMessageRequest{
-				Recipient: "user:parity-owner@test.example",
-				Msg:       "status update for the human in thread",
-				ThreadID:  topicID,
-				Channel:   "web",
+				Recipient:       "user:parity-owner@test.example",
+				Msg:             "status update for the human in thread",
+				ConversationRef: "conv:" + topicConvID,
 			},
 		},
 		{
@@ -450,8 +449,6 @@ func TestGroupDefaultAgentWake_TopicDefaultWokenByConvRef(t *testing.T) {
 	require.NotNil(t, got[0].StructuredMessage)
 	require.Equal(t, messages.TypeMention, got[0].StructuredMessage.Type)
 	require.Equal(t, topicConvID, got[0].StructuredMessage.ConversationID)
-	require.Equal(t, conv.ExternalRef, got[0].StructuredMessage.ThreadID,
-		"the copy must carry the thread conversation's key")
 	require.Equal(t, conv.ExternalRef, got[0].StructuredMessage.Metadata["mention_source"])
 	require.Equal(t, "default_agent", got[0].StructuredMessage.Metadata["mention_position"])
 

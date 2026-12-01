@@ -64,6 +64,8 @@ func routedThreadPost(env routedTestEnv, threadID, text string) routedInboundReq
 	return routedInboundRequest{
 		ProjectID:    env.project.ID,
 		DefaultAgent: "alpha",
+		Surface:      "discord",
+		ExternalRef:  threadID,
 		Message: &messages.StructuredMessage{
 			Version:   messages.Version,
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -71,7 +73,6 @@ func routedThreadPost(env routedTestEnv, threadID, text string) routedInboundReq
 			Sender:    "user:" + env.user.Email,
 			Msg:       text,
 			Type:      messages.TypeInstruction,
-			ThreadID:  threadID,
 		},
 	}
 }
@@ -191,6 +192,7 @@ func TestBrokerInboundRouted_DirectConversation_ParticipantsUnchanged(t *testing
 }
 
 func legacyThreadPost(f def135Fixture, threadID, text string) *messages.StructuredMessage {
+	_ = threadID
 	return &messages.StructuredMessage{
 		Version:   messages.Version,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -199,7 +201,6 @@ func legacyThreadPost(f def135Fixture, threadID, text string) *messages.Structur
 		Recipient: "agent:" + f.agent.Slug,
 		Msg:       text,
 		Type:      messages.TypeInstruction,
-		ThreadID:  threadID,
 	}
 }
 
@@ -208,7 +209,7 @@ func TestBrokerInbound_GroupPost_ListsUserAndAgentAsParticipants(t *testing.T) {
 	f := setupDEF135(t)
 
 	for _, text := range []string{"first", "second"} {
-		rec := f.sendBrokerInbound(t, legacyThreadPost(f, "legacy-group-thread-1", text), "", "", "")
+		rec := f.sendBrokerInbound(t, legacyThreadPost(f, "legacy-group-thread-1", text), "discord", "legacy-group-thread-1", "")
 		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 	}
 
@@ -234,7 +235,7 @@ func TestBrokerInbound_GroupPost_DeferredAgent_ListsOnlyUser(t *testing.T) {
 	f.agent.ReincarnationState = store.ReincarnationStatePending
 	require.NoError(t, f.store.UpdateAgent(ctx, f.agent))
 
-	rec := f.sendBrokerInbound(t, legacyThreadPost(f, "legacy-group-thread-2", "while reincarnating"), "", "", "")
+	rec := f.sendBrokerInbound(t, legacyThreadPost(f, "legacy-group-thread-2", "while reincarnating"), "discord", "legacy-group-thread-2", "")
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 
 	var resp map[string]interface{}
@@ -252,7 +253,7 @@ func TestBrokerInbound_GroupParticipantFailure_StillDelivers(t *testing.T) {
 	f := setupDEF135(t)
 	f.srv.store = newFailingParticipantStore(f.store)
 
-	rec := f.sendBrokerInbound(t, legacyThreadPost(f, "legacy-group-thread-3", "hello"), "", "", "")
+	rec := f.sendBrokerInbound(t, legacyThreadPost(f, "legacy-group-thread-3", "hello"), "discord", "legacy-group-thread-3", "")
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 
 	var resp map[string]interface{}

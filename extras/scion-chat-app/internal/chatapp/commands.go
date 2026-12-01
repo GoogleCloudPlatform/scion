@@ -447,10 +447,8 @@ func (r *CommandRouter) handleDialogSubmit(ctx context.Context, event *ChatEvent
 			return nil, r.reply(ctx, event, "Your user mapping is missing a valid email address.")
 		}
 		msg := messages.NewInstruction("user:"+senderEmail, agentID, responseText)
-		msg.Channel = r.broker.ChannelName()
-		if event.ThreadID != "" {
-			msg.ThreadID = event.ThreadID
-		}
+		// TODO(#9690): remove ThreadRef once scion-chat-app moves to broker-authenticated inbound.
+		sendOpts := hubclient.SendMessageOptions{ThreadRef: event.ThreadID}
 		agents := client.ProjectAgents(link.ProjectID)
 		// Read the agent once: an agent that is still launching refuses
 		// messages, so the response then waits for the launch. A failed
@@ -471,7 +469,7 @@ func (r *CommandRouter) handleDialogSubmit(ctx context.Context, event *ChatEvent
 				sendCtx, cancel := deferredContext(wctx)
 				defer cancel()
 				text := fmt.Sprintf("Response sent to agent `%s`.", agentID)
-				if _, err := agents.SendStructuredMessage(sendCtx, agentID, msg, false, false, false); err != nil {
+				if _, err := agents.SendStructuredMessageWithOptions(sendCtx, agentID, msg, sendOpts); err != nil {
 					text = fmt.Sprintf("Failed to send response to agent: %v", err)
 				}
 				r.postDeferred(wctx, spaceID, threadID, text)
@@ -483,7 +481,7 @@ func (r *CommandRouter) handleDialogSubmit(ctx context.Context, event *ChatEvent
 		if deferred {
 			return nil, r.reply(ctx, event, launchStartingNotice(agentID))
 		}
-		if _, err := agents.SendStructuredMessage(ctx, agentID, msg, false, false, false); err != nil {
+		if _, err := agents.SendStructuredMessageWithOptions(ctx, agentID, msg, sendOpts); err != nil {
 			return nil, r.reply(ctx, event, fmt.Sprintf("Failed to send response to agent: %v", err))
 		}
 		return nil, r.reply(ctx, event, fmt.Sprintf("Response sent to agent `%s`.", agentID))
@@ -1385,12 +1383,12 @@ func (r *CommandRouter) cmdMessage(ctx context.Context, event *ChatEvent, args [
 
 	// Use the hub user email with "user:" prefix so agents can address replies
 	msg := messages.NewInstruction("user:"+mapping.HubUserEmail, agentSlug, messageText)
-	msg.Channel = r.broker.ChannelName()
-	if threadID != "" {
-		msg.ThreadID = threadID
-	} else if event.ThreadID != "" {
-		msg.ThreadID = event.ThreadID
+	// TODO(#9690): remove ThreadRef once scion-chat-app moves to broker-authenticated inbound.
+	threadRef := threadID
+	if threadRef == "" {
+		threadRef = event.ThreadID
 	}
+	sendOpts := hubclient.SendMessageOptions{ThreadRef: threadRef}
 
 	// Download and attach any files uploaded with the message.
 	if len(event.Attachments) > 0 && r.downloader != nil {
@@ -1438,7 +1436,7 @@ func (r *CommandRouter) cmdMessage(ctx context.Context, event *ChatEvent, args [
 			sendCtx, cancel := deferredContext(wctx)
 			defer cancel()
 			text := replyText
-			if _, err := agents.SendStructuredMessage(sendCtx, agentSlug, msg, false, false, false); err != nil {
+			if _, err := agents.SendStructuredMessageWithOptions(sendCtx, agentSlug, msg, sendOpts); err != nil {
 				text = fmt.Sprintf("Failed to send message to `%s`: %v", agentSlug, err)
 			}
 			r.postDeferred(wctx, spaceID, replyThread, text)
@@ -1451,7 +1449,7 @@ func (r *CommandRouter) cmdMessage(ctx context.Context, event *ChatEvent, args [
 		return textResponse(event, launchStartingNotice(agentSlug)), nil
 	}
 
-	if _, err := agents.SendStructuredMessage(ctx, agentSlug, msg, false, false, false); err != nil {
+	if _, err := agents.SendStructuredMessageWithOptions(ctx, agentSlug, msg, sendOpts); err != nil {
 		return textResponse(event, fmt.Sprintf("Failed to send message to `%s`: %v", agentSlug, err)), nil
 	}
 	return textResponse(event, replyText), nil
@@ -1803,17 +1801,16 @@ func (r *CommandRouter) cmdThread(ctx context.Context, event *ChatEvent, args []
 	if instruction != "" {
 		senderEmail := r.senderEmailForUser(ctx, event)
 		msg := messages.NewInstruction("user:"+senderEmail, createResp.Agent.Slug, instruction)
-		if r.broker != nil {
-			msg.Channel = r.broker.ChannelName()
-		}
 		// Use the newly created thread (derived from the kickoff message name)
 		// so the agent replies in the new thread, not the admin command's thread.
+		// TODO(#9690): remove ThreadRef once scion-chat-app moves to broker-authenticated inbound.
+		var threadRef string
 		if msgErr == nil && kickoffMsgName != "" {
-			msg.ThreadID = strings.Replace(kickoffMsgName, "/messages/", "/threads/", 1)
+			threadRef = strings.Replace(kickoffMsgName, "/messages/", "/threads/", 1)
 		} else if event.ThreadID != "" {
-			msg.ThreadID = event.ThreadID
+			threadRef = event.ThreadID
 		}
-		if _, err := client.ProjectAgents(link.ProjectID).SendStructuredMessage(ctx, createResp.Agent.Slug, msg, false, false, false); err != nil {
+		if _, err := client.ProjectAgents(link.ProjectID).SendStructuredMessageWithOptions(ctx, createResp.Agent.Slug, msg, hubclient.SendMessageOptions{ThreadRef: threadRef}); err != nil {
 			return textResponse(event, fmt.Sprintf("Agent `%s` created and started, but failed to send instruction: %v", createResp.Agent.Slug, err)), nil
 		}
 	}
@@ -1899,7 +1896,8 @@ func (r *CommandRouter) threadAsync(ctx context.Context, event *ChatEvent, link 
 		run: func(wctx context.Context) {
 			if msg != nil {
 				sendCtx, cancel := deferredContext(wctx)
-				_, err := agents.SendStructuredMessage(sendCtx, slug, msg, false, false, false)
+				// TODO(#9690): remove ThreadRef once scion-chat-app moves to broker-authenticated inbound.
+				_, err := agents.SendStructuredMessageWithOptions(sendCtx, slug, msg, hubclient.SendMessageOptions{ThreadRef: agentThread})
 				cancel()
 				if err != nil {
 					r.postDeferred(wctx, spaceID, agentThread, fmt.Sprintf("Agent `%s` is running, but sending the instruction failed: %v", slug, err))
@@ -1942,10 +1940,6 @@ func (r *CommandRouter) threadAsync(ctx context.Context, event *ChatEvent, link 
 
 	if instruction != "" {
 		msg = messages.NewInstruction("user:"+r.senderEmailForUser(ctx, event), slug, instruction)
-		if r.broker != nil {
-			msg.Channel = r.broker.ChannelName()
-		}
-		msg.ThreadID = agentThread
 	}
 
 	// Post the card ourselves so it can be updated when the launch ends.

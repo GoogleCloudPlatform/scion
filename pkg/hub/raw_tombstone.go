@@ -326,6 +326,10 @@ func (s *Server) validateAndRejectScheduledPayload(w http.ResponseWriter, r *htt
 		s.writeRawInputRemoved(w, r, rawIngressScheduledPayload, agentKeysAuditTarget{}, "")
 		return false
 	}
+	if field, replacement := findLegacyMessageField([]byte(payload), legacyPolicyScheduledPayload); field != "" {
+		writeLegacyMessageFieldError(w, field, replacement)
+		return false
+	}
 	return s.validateScheduledEventPayloadJSON(w, eventType, payload)
 }
 

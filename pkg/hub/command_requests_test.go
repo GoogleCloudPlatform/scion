@@ -1878,11 +1878,11 @@ func TestCommandRequests_ConversationApproverAndPendingCap(t *testing.T) {
 	t.Cleanup(spoofEvents.Close)
 	spoofProxy := NewMessageBrokerProxy(spoofFanout, f.store, spoofEvents, func() AgentDispatcher { return f.srv.GetDispatcher() }, slog.Default())
 	f.srv.SetMessageBrokerProxy(spoofProxy)
-	rrSpoofDMThread := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", OutboundMessageRequest{
-		ConversationRef: "conv:" + conv.ID,
-		ThreadID:        "dm:agent:" + f.agent.ID + ":user:" + f.alice.ID,
-		Channel:         "web",
-		CommandRequest: &messages.CommandRequestInput{
+	rrSpoofDMThread := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", map[string]any{
+		"conversation_ref": "conv:" + conv.ID,
+		"thread_id":        "dm:agent:" + f.agent.ID + ":user:" + f.alice.ID,
+		"channel":          "web",
+		"command_request": &messages.CommandRequestInput{
 			Key:                  "conv-dm-thread-spoof",
 			Script:               "echo spoof",
 			Approver:             "@" + f.alice.Email,
@@ -1890,8 +1890,8 @@ func TestCommandRequests_ConversationApproverAndPendingCap(t *testing.T) {
 		},
 	})
 	f.srv.SetMessageBrokerProxy(nil)
-	assert.Equal(t, http.StatusBadRequest, rrSpoofDMThread.Code, "dm: thread_id on group conversation must be refused at send: %s", rrSpoofDMThread.Body.String())
-	assert.Contains(t, rrSpoofDMThread.Body.String(), "dm:", "expected dm: thread_id refusal, got: %s", rrSpoofDMThread.Body.String())
+	assert.Equal(t, http.StatusBadRequest, rrSpoofDMThread.Code, "legacy thread_id/channel on group conversation must be refused at send: %s", rrSpoofDMThread.Body.String())
+	assert.Contains(t, rrSpoofDMThread.Body.String(), ErrCodeLegacyMessageField, "expected legacy_message_field refusal, got: %s", rrSpoofDMThread.Body.String())
 
 	// 4. Conversation target with human participant Alice as --approver -> 200.
 	rrConvOK := f.doAgentJSON(t, http.MethodPost, "/api/v1/agents/"+f.agent.ID+"/outbound-message", OutboundMessageRequest{

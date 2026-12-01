@@ -145,10 +145,9 @@ func TestDEF135_AC2_Thread_EnvelopeMatchesPersisted(t *testing.T) {
 		Recipient: "agent:" + f.agent.Slug,
 		Msg:       "hello from thread",
 		Type:      messages.TypeInstruction,
-		ThreadID:  threadID,
 	}
 
-	rec := f.sendBrokerInbound(t, msg, "", "", "")
+	rec := f.sendBrokerInbound(t, msg, "discord", threadID, "")
 	require.Equal(t, http.StatusOK, rec.Code, "expected 200, got %d: %s", rec.Code, rec.Body.String())
 
 	calls := f.dispatcher.getCalls()
@@ -378,7 +377,8 @@ func TestDEF135_AC5_WriteDeny409_DispatcherNeverCalled(t *testing.T) {
 
 	topic2 := "scion.project." + project2.ID + ".agent." + agent2.Slug + ".messages"
 	payload := inboundMessageRequest{
-		Topic: topic2,
+		Topic:   topic2,
+		Surface: "discord",
 		Message: &messages.StructuredMessage{
 			Version:   messages.Version,
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -394,7 +394,7 @@ func TestDEF135_AC5_WriteDeny409_DispatcherNeverCalled(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv2, "discord")))
 
 	rec := httptest.NewRecorder()
 	srv2.mux.ServeHTTP(rec, req)

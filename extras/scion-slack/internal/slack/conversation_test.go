@@ -154,22 +154,6 @@ func TestSlackBroker_Publish_ConversationRoutingAndFallback(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Len(t, getPosted(), 2)
-
-	// 4. Legacy fallback (older hub sends Channel/ThreadID without Conversation).
-	err = b.Publish(context.Background(), "scion.project.p1.user.u1.messages", &messages.StructuredMessage{
-		Version:   messages.Version,
-		Sender:    "agent:coder",
-		Recipient: "user:alice",
-		Msg:       "legacy hub message",
-		Type:      messages.TypeInstruction,
-		Channel:   "slack",
-		ThreadID:  "C9999XYZ:1700000002.000200",
-	})
-	require.NoError(t, err)
-	posted = getPosted()
-	require.Len(t, posted, 3)
-	assert.Equal(t, "C9999XYZ", posted[2].Channel)
-	assert.Equal(t, "1700000002.000200", posted[2].ThreadTS)
 }
 
 func TestSlackBroker_Inbound_SendsSurfaceExternalRefParentRef(t *testing.T) {
@@ -209,7 +193,6 @@ func TestSlackBroker_Inbound_SendsSurfaceExternalRefParentRef(t *testing.T) {
 		Msg:       "hello agent",
 		Type:      messages.TypeInstruction,
 		Channel:   "slack",
-		ThreadID:  "1700000000.000100",
 		Metadata: map[string]string{
 			"slack_channel_id": "C0123ABC",
 			"slack_thread_ts":  "1700000000.000100",
@@ -441,7 +424,6 @@ func TestSlackBroker_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 		Msg:            "dm reply via slack affinity",
 		Type:           messages.TypeInstruction,
 		Channel:        "slack",
-		ThreadID:       "C_WRONG_CHAN:1700000099.000999",
 		ConversationID: "conv-dm-alice",
 	}))
 
@@ -499,20 +481,7 @@ func TestSlackBroker_Publish_HubEnrichedOptionAShapes(t *testing.T) {
 	assert.Equal(t, "D_ALICE_DM", posted[3].Channel)
 	assert.Equal(t, "", posted[3].ThreadTS)
 
-	// 6. Version-skew guard (pre-P5a hub with Conversation == nil and dm: ThreadID):
-	// an unmapped user DM must not fall through to project-linked channel broadcast.
-	require.NoError(t, b.Publish(ctx, "scion.project.p1.user.u2.messages", &messages.StructuredMessage{
-		Version:   messages.Version,
-		Sender:    "agent:coder",
-		Recipient: "user:bob@example.com",
-		Msg:       "pre-p5a dm for unmapped user",
-		Type:      messages.TypeInstruction,
-		Channel:   "slack",
-		ThreadID:  dmKey,
-	}))
-	assert.Len(t, getPosted(), 4, "pre-P5a dm: ThreadID for unmapped user must not broadcast")
-
-	// 7. Native-surface user-addressed rule (O1): a native group conversation
+	// 6. Native-surface user-addressed rule (O1): a native group conversation
 	// addressed to a user: recipient with Channel:"slack" routes to the user's
 	// DM when mapped and drops (never broadcasts to project links) when unmapped.
 	require.NoError(t, proxy.PublishUserMessage(ctx, projectID, "user-alice", &messages.StructuredMessage{

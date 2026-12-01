@@ -104,7 +104,8 @@ func (env *c2aTestEnv) c2aInboundRequest(t *testing.T, senderEmail string) *http
 	t.Helper()
 	topic := "scion.project." + env.project.ID + ".agent." + env.agent.Slug + ".messages"
 	payload := inboundMessageRequest{
-		Topic: topic,
+		Surface: "discord",
+		Topic:   topic,
 		Message: &messages.StructuredMessage{
 			Version:   messages.Version,
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -120,7 +121,7 @@ func (env *c2aTestEnv) c2aInboundRequest(t *testing.T, senderEmail string) *http
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("c2a-test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, env.srv, "discord")))
 	return req
 }
 

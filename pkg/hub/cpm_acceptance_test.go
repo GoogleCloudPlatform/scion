@@ -574,7 +574,7 @@ func TestCPMAcceptance_AC3_MessageLength_ExceedsStructured(t *testing.T) {
 	rr := accPostMessage(t, f,
 		accAgentIdentity(f.hubAgentA.ID, f.projectA, f.hubAgentA.Ancestry),
 		f.projectAgentA, longMsg, false)
-	// The structured message path validates via ValidateLegacyMessage.
+	// The structured message path validates via ValidateStructured.
 	assert.NotEqual(t, http.StatusOK, rr.Code, "overlength message via structured path should be denied")
 }
 
@@ -1084,10 +1084,10 @@ func TestCPMAcceptance_InvalidDMKey_Denied(t *testing.T) {
 	// A malformed DM key in thread_id should be rejected.
 	f := acceptanceSetup(t)
 
-	body, _ := json.Marshal(OutboundMessageRequest{
-		Recipient: "user:" + f.ownerA.Email,
-		Msg:       "bad dm key",
-		ThreadID:  "dm:invalid-format",
+	body, _ := json.Marshal(map[string]any{
+		"recipient": "user:" + f.ownerA.Email,
+		"msg":       "bad dm key",
+		"thread_id": "dm:invalid-format",
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.hubAgentA.ID+"/outbound-message", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

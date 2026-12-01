@@ -384,7 +384,8 @@ func TestHandleBrokerInbound_R3_MigratingRecipientDeferred(t *testing.T) {
 	srv.SetDispatcher(dispatcher)
 
 	reqBody := inboundMessageRequest{
-		Topic: fmt.Sprintf("scion.project.%s.agent.%s.messages", project.ID, target.Slug),
+		Surface: "slack",
+		Topic:   fmt.Sprintf("scion.project.%s.agent.%s.messages", project.ID, target.Slug),
 		Message: &messages.StructuredMessage{
 			Sender: "user:" + senderEmail, Recipient: "agent:" + target.Slug,
 			Msg: "hello from discord", Type: messages.TypeInstruction,
@@ -394,7 +395,7 @@ func TestHandleBrokerInbound_R3_MigratingRecipientDeferred(t *testing.T) {
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(broker.ID)))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "slack")))
 	rec := httptest.NewRecorder()
 
 	srv.handleBrokerInbound(rec, req)

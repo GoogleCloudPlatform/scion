@@ -490,7 +490,6 @@ func (h *CallbackHandler) deliverAskUserResponse(ctx context.Context, i *discord
 		Version:   messages.Version,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 		Channel:   "discord",
-		ThreadID:  pending.ChannelID,
 		Sender:    sender,
 		SenderID:  discordUserID,
 		Recipient: recipient,

@@ -3731,9 +3731,24 @@ func testOIDCServerWithRoutes(t *testing.T) *Server {
 // Shared by the raw conversation_id and conversation_ref with-thread cases
 // below (they differ only in which fields of OutboundMessageRequest are
 // set), so the two paths can't drift apart in how the request is built.
+// marshalTestOutboundRequest marshals r for HTTP outbound-message tests,
+// preserving any test-populated Channel or ThreadID on the wire even though
+// production OutboundMessageRequest marks both json:"-" (P5d R1).
+func marshalTestOutboundRequest(r OutboundMessageRequest) ([]byte, error) {
+	return json.Marshal(struct {
+		OutboundMessageRequest
+		Channel  string `json:"channel,omitempty"`
+		ThreadID string `json:"thread_id,omitempty"`
+	}{
+		OutboundMessageRequest: r,
+		Channel:                r.Channel,
+		ThreadID:               r.ThreadID,
+	})
+}
+
 func postOutboundRequest(t *testing.T, srv *Server, projectID, agentID string, r OutboundMessageRequest) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(r)
+	body, err := marshalTestOutboundRequest(r)
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentID+"/outbound-message", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -4159,7 +4174,6 @@ func assertOnlyControlMessage(t *testing.T, srv *Server, s store.Store, project 
 	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
 		Recipient: "user:" + user.Email,
 		Msg:       control,
-		Channel:   "web",
 	})
 	require.Equal(t, http.StatusOK, rr.Code, "control send: %s", rr.Body.String())
 	waitForSenderMessage(t, s, agent.ID, control)
@@ -5960,6 +5974,13 @@ func (f *brokerAssocFixture) link(t *testing.T, broker *store.RuntimeBroker) {
 
 func (f def135Fixture) sendBrokerInbound(t *testing.T, msg *messages.StructuredMessage, surface, externalRef, parentRef string) *httptest.ResponseRecorder {
 	t.Helper()
+	if surface == "" {
+		if msg != nil && msg.Channel != "" && msg.Channel != "web" && msg.Channel != "native" {
+			surface = msg.Channel
+		} else {
+			surface = "slack"
+		}
+	}
 	payload := inboundMessageRequest{
 		Topic:       f.topic,
 		Message:     msg,
@@ -5972,21 +5993,66 @@ func (f def135Fixture) sendBrokerInbound(t *testing.T, msg *messages.StructuredM
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, f.srv, surface)))
 
 	rec := httptest.NewRecorder()
 	f.srv.mux.ServeHTTP(rec, req)
 	return rec
 }
 
+// testPluginBrokerIdentity ensures a plugin-labelled RuntimeBroker row exists
+// in srv.store for surface (with Labels[pluginBrokerLabel] = surface) and
+// returns its BrokerIdentity. Used by broker-inbound tests under P5d C1(b).
+func testPluginBrokerIdentity(t testing.TB, srv *Server, surface string) BrokerIdentity {
+	t.Helper()
+	if surface == "" || surface == "web" || surface == "native" {
+		surface = "slack"
+	}
+	brokerID := tid("test-plugin-broker-" + surface)
+	if srv != nil && srv.store != nil {
+		ctx := context.Background()
+		if _, err := srv.store.GetRuntimeBroker(ctx, brokerID); errors.Is(err, store.ErrNotFound) {
+			err = srv.store.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+				ID:      brokerID,
+				Name:    "test-plugin-" + surface,
+				Slug:    "test-plugin-" + surface,
+				Status:  store.BrokerStatusOnline,
+				Labels:  map[string]string{pluginBrokerLabel: surface},
+				Created: time.Now(),
+				Updated: time.Now(),
+			})
+			if err != nil && !errors.Is(err, store.ErrAlreadyExists) {
+				require.NoError(t, err)
+			}
+		}
+	}
+	return NewBrokerIdentity(brokerID)
+}
+
+func testPluginBrokerIdentityForJSON(t testing.TB, srv *Server, raw []byte) BrokerIdentity {
+	t.Helper()
+	var surf struct {
+		Surface string `json:"surface"`
+	}
+	_ = json.Unmarshal(raw, &surf)
+	return testPluginBrokerIdentity(t, srv, surf.Surface)
+}
+
 func (e routedTestEnv) doRoutedRequest(t *testing.T, req routedInboundRequest) *httptest.ResponseRecorder {
 	t.Helper()
+	if req.Surface == "" {
+		if req.Message != nil && req.Message.Channel != "" && req.Message.Channel != "web" && req.Message.Channel != "native" {
+			req.Surface = req.Message.Channel
+		} else {
+			req.Surface = "slack"
+		}
+	}
 	body, err := json.Marshal(req)
 	require.NoError(t, err)
 
 	httpReq := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(body))
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq = httpReq.WithContext(contextWithBrokerIdentity(httpReq.Context(), NewBrokerIdentity("test-broker")))
+	httpReq = httpReq.WithContext(contextWithBrokerIdentity(httpReq.Context(), testPluginBrokerIdentity(t, e.srv, req.Surface)))
 
 	rec := httptest.NewRecorder()
 	e.srv.mux.ServeHTTP(rec, httpReq)
@@ -6535,7 +6601,7 @@ type spyNoopSub struct{}
 // postAgentOutboundRequest sends an agent outbound message request as agentID.
 func postAgentOutboundRequest(t *testing.T, srv *Server, projectID, agentID string, outbound OutboundMessageRequest) *httptest.ResponseRecorder {
 	t.Helper()
-	body, _ := json.Marshal(outbound)
+	body, _ := marshalTestOutboundRequest(outbound)
 	req := httptest.NewRequest(http.MethodPost,
 		"/api/v1/agents/"+agentID+"/outbound-message", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

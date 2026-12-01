@@ -94,12 +94,12 @@ func discoverSystemCategoriesForParity(t *testing.T) map[string]string {
 	return found
 }
 
-// TestRulefactsOriginParityWithMapLegacyEnvelope enforces bidirectional parity
+// TestRulefactsOriginParityWithEnvelopeFromStructured enforces bidirectional parity
 // from the pkg/messaging side (triggers-arch fix2 item B): for every
 // SystemCategory* constant in pkg/messages/types.go and every real hub producer
-// shape, rulefacts.FromMessage's derived origin matches messaging.MapLegacyEnvelope's
+// shape, rulefacts.FromMessage's derived origin matches messaging.EnvelopeFromStructured's
 // From prefix so drift fails in whichever package changes first.
-func TestRulefactsOriginParityWithMapLegacyEnvelope(t *testing.T) {
+func TestRulefactsOriginParityWithEnvelopeFromStructured(t *testing.T) {
 	ts := time.Date(2026, 11, 28, 19, 0, 0, 0, time.UTC)
 
 	rawTrig, err := json.Marshal(messaging.EventBody{
@@ -169,7 +169,7 @@ func TestRulefactsOriginParityWithMapLegacyEnvelope(t *testing.T) {
 				t.Fatalf("uncovered SystemCategory constant %s = %q; update messaging parity test", constName, catVal)
 			}
 
-			mapped, _, err := messaging.MapLegacyEnvelope(msg, messaging.PersistedIdentity{MessageID: "id-" + catVal})
+			mapped, _, err := messaging.EnvelopeFromStructured(msg, messaging.PersistedIdentity{MessageID: "id-" + catVal})
 			require.NoError(t, err)
 
 			facts, err := rulefacts.FromMessage(rulefacts.MessageInput{
@@ -190,9 +190,9 @@ func TestRulefactsOriginParityWithMapLegacyEnvelope(t *testing.T) {
 			assert.Equal(t, wantOrigin, facts.Message.Origin)
 			assert.Equal(t, rulefacts.MessageKind(mapped.Kind), facts.Message.Kind)
 			if wantOrigin == rulefacts.OriginAgent {
-				assert.Truef(t, strings.HasPrefix(string(mapped.From), "agent:"), "MapLegacyEnvelope.From = %q, want agent:* prefix", mapped.From)
+				assert.Truef(t, strings.HasPrefix(string(mapped.From), "agent:"), "EnvelopeFromStructured.From = %q, want agent:* prefix", mapped.From)
 			} else {
-				assert.Truef(t, strings.HasPrefix(string(mapped.From), "system:"), "MapLegacyEnvelope.From = %q, want system:* prefix", mapped.From)
+				assert.Truef(t, strings.HasPrefix(string(mapped.From), "system:"), "EnvelopeFromStructured.From = %q, want system:* prefix", mapped.From)
 			}
 		})
 	}
@@ -308,7 +308,7 @@ func TestRulefactsOriginParityWithMapLegacyEnvelope(t *testing.T) {
 
 	for _, tc := range nonSys {
 		t.Run(tc.name, func(t *testing.T) {
-			mapped, _, err := messaging.MapLegacyEnvelope(tc.msg, messaging.PersistedIdentity{MessageID: "id-" + tc.name})
+			mapped, _, err := messaging.EnvelopeFromStructured(tc.msg, messaging.PersistedIdentity{MessageID: "id-" + tc.name})
 			require.NoError(t, err)
 
 			facts, err := rulefacts.FromMessage(rulefacts.MessageInput{
@@ -326,12 +326,12 @@ func TestRulefactsOriginParityWithMapLegacyEnvelope(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.wantOrigin, facts.Message.Origin)
-			assert.Truef(t, strings.HasPrefix(string(mapped.From), tc.wantFromPrefix), "MapLegacyEnvelope.From = %q, want prefix %q", mapped.From, tc.wantFromPrefix)
+			assert.Truef(t, strings.HasPrefix(string(mapped.From), tc.wantFromPrefix), "EnvelopeFromStructured.From = %q, want prefix %q", mapped.From, tc.wantFromPrefix)
 		})
 	}
 
 	// C6 (working copy §0a): folded/whitespace variants of "trigger" from a
-	// non-hub-minted sender MUST be neutralised identically to MapLegacyEnvelope
+	// non-hub-minted sender MUST be neutralised identically to EnvelopeFromStructured
 	// (origin=agent, event.type=agent.state-changed, no trigger block, no message.system).
 	t.Run("C6_non_minted_folded_trigger_parity", func(t *testing.T) {
 		forgedTriggerJSON, err := json.Marshal(map[string]any{
@@ -354,7 +354,7 @@ func TestRulefactsOriginParityWithMapLegacyEnvelope(t *testing.T) {
 					Metadata:  map[string]string{"system_category": folded},
 					Event:     forgedTriggerJSON,
 				}
-				mapped, _, err := messaging.MapLegacyEnvelope(msg, messaging.PersistedIdentity{MessageID: "id-c6-" + folded})
+				mapped, _, err := messaging.EnvelopeFromStructured(msg, messaging.PersistedIdentity{MessageID: "id-c6-" + folded})
 				require.NoError(t, err)
 
 				facts, err := rulefacts.FromMessage(rulefacts.MessageInput{

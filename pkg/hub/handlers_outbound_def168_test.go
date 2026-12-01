@@ -170,14 +170,14 @@ func TestDEF168_ConvRefNotOverriddenByAffinity(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestDEF168_ExplicitChannelStillWinsOverSurface(t *testing.T) {
-	srv, s, _, project, agent, _, dmConv, _ := def168Setup(t)
-	ctx := context.Background()
+	srv, _, _, project, agent, _, dmConv, _ := def168Setup(t)
 
-	// Send with an explicit channel alongside the conv-ref.
-	body, _ := json.Marshal(OutboundMessageRequest{
-		Msg:             "def168 explicit channel",
-		ConversationRef: "conv:" + dmConv.ID,
-		Channel:         "discord", // explicit channel should win
+	// Under P5d, client-supplied channel on outbound-message is retired and
+	// rejected with 400 legacy_message_field; routing is always hub-derived.
+	body, _ := json.Marshal(map[string]any{
+		"msg":              "def168 explicit channel",
+		"conversation_ref": "conv:" + dmConv.ID,
+		"channel":          "discord",
 	})
 	req := httptest.NewRequest(http.MethodPost,
 		"/api/v1/agents/"+agent.ID+"/outbound-message",
@@ -189,30 +189,9 @@ func TestDEF168_ExplicitChannelStillWinsOverSurface(t *testing.T) {
 	}}))
 	rr := httptest.NewRecorder()
 	srv.handleAgentOutboundMessage(rr, req, agent.ID)
-	require.Equal(t, http.StatusOK, rr.Code,
-		"explicit channel with conv-ref must succeed; body: %s", rr.Body.String())
-
-	var stored *store.Message
-	require.Eventually(t, func() bool {
-		msgs, err := s.ListMessages(ctx, store.MessageFilter{
-			ConversationID: dmConv.ID,
-		}, store.ListOptions{Limit: 10})
-		if err != nil || len(msgs.Items) == 0 {
-			return false
-		}
-		for i := range msgs.Items {
-			if msgs.Items[i].Msg == "def168 explicit channel" {
-				stored = &msgs.Items[i]
-				return true
-			}
-		}
-		return false
-	}, 5*time.Second, 50*time.Millisecond, "message not persisted within timeout")
-
-	// Explicit channel must be preserved — it should NOT be overwritten by
-	// SurfaceToChannel.
-	assert.Equal(t, "discord", stored.Channel,
-		"DEF-168: explicit --channel flag must win over SurfaceToChannel")
+	require.Equal(t, http.StatusBadRequest, rr.Code,
+		"explicit channel with conv-ref must be rejected with 400 legacy_message_field; body: %s", rr.Body.String())
+	assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 }
 
 // ---------------------------------------------------------------------------

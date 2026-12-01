@@ -1083,7 +1083,8 @@ func (p *eventBuilder) PublishUserMessage(ctx context.Context, msg *store.Messag
 	// the hub's agent messages stream, which a user access token may open,
 	// reads agent.<id>.message (ptone/scion#4596).
 	evt := userMessageEvent(msg, legacyAttachmentRefs(attachments))
-	chatEvt := withChatDecisionPayload(withChatArtifactRefs(userMessageEvent(msg, attachments), artifactRefs), chatEventOptionsOf(opts).decision)
+	chatOpts := chatEventOptionsOf(opts)
+	chatEvt := withChatDecisionPayload(withChatArtifactRefs(userMessageEvent(msg, attachments), artifactRefs), chatOpts.decision)
 	// Only fan out to user-inbox and project-level subjects when the
 	// recipient is actually a human user. For user→agent messages the
 	// RecipientID is the agent UUID, so publishing to user.<agentID>
@@ -1122,6 +1123,16 @@ func (p *eventBuilder) PublishUserMessage(ctx context.Context, msg *store.Messag
 				p.sink("user."+id2+".chat.dm", chatEvt)
 			}
 		}
+	} else if msg.Channel == "web" && msg.ThreadID == "" && msg.ConversationID != "" &&
+		chatOpts.conversationKind == "direct" &&
+		msg.SenderID != "" && msg.RecipientID != "" &&
+		(strings.HasPrefix(msg.Sender, "user:") || strings.HasPrefix(msg.Recipient, "user:")) {
+		// P5d: web DMs sent via /agents/{id}/message no longer carry wire ThreadID;
+		// fan out to user.<id>.chat.dm only when the conversation is kind=direct.
+		p.sink("user."+msg.SenderID+".chat.dm", chatEvt)
+		if msg.RecipientID != msg.SenderID {
+			p.sink("user."+msg.RecipientID+".chat.dm", chatEvt)
+		}
 	}
 }
 
@@ -1153,6 +1164,18 @@ type ChatEventOption func(*chatEventOptions)
 type chatEventOptions struct {
 	// decision is a decision prompt's decisions or a decision response.
 	decision *decisionEventPayload
+	// conversationKind is the resolved conversation kind ("direct", "group",
+	// etc.) when known by the caller, used to gate DM SSE fan-out when
+	// storeMsg.ThreadID is empty.
+	conversationKind string
+}
+
+// WithChatConversationKind records the resolved conversation kind on a
+// PublishUserMessage call so DM SSE fan-out only fires for kind="direct".
+func WithChatConversationKind(kind string) ChatEventOption {
+	return func(o *chatEventOptions) {
+		o.conversationKind = kind
+	}
 }
 
 // chatEventOptionsOf applies opts.

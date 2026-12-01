@@ -170,7 +170,7 @@ func TestAgentOutbound_ThreadIDOfOtherProjectTopicMatchesMissing(t *testing.T) {
 		return refAnswer{status: rr.Code, body: strings.ReplaceAll(rr.Body.String(), threadID, "<thread>")}
 	}
 	missing := send(tid("outbound-ref-unknown-thread"))
-	require.Equal(t, http.StatusUnprocessableEntity, missing.status, missing.body)
+	require.Equal(t, http.StatusBadRequest, missing.status, missing.body)
 	requireSameAnswer(t, missing, send(otherTopic))
 
 	assert.Equal(t, before, countProjectConversations(t, s, project.ID), "no conversation row is created")

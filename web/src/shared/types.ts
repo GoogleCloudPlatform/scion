@@ -1901,8 +1901,6 @@ export interface Message {
   createdAt: string;
   /** Channel the message was sent through (e.g. "web", "discord"). Phase 0 addition. */
   channel?: string;
-  /** Thread identifier (e.g. "agent:<agentId>"). Phase 0 addition. */
-  threadId?: string;
   /** Group identifier for related messages. */
   groupId?: string;
   /** Dispatch state: "pending", "dispatched", or "failed". */
@@ -1915,8 +1913,6 @@ export interface Message {
    * send response; history rows fall back to matching the reason prefix.
    */
   dispatchFailureCode?: string;
-  /** Whether the message was sent with plain formatting. */
-  plain?: boolean;
   /** File attachment paths. */
   attachments?: string[];
   /** Arbitrary metadata attached to the message. */

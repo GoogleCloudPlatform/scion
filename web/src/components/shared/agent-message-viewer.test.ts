@@ -556,3 +556,81 @@ describe('scion-agent-message-viewer cross-project badge', () => {
     expect(rows[1]!.querySelector('.badge-cross-project')).toBeNull();
   });
 });
+
+describe('scion-agent-message-viewer compose send payload', () => {
+  beforeEach(() => {
+    apiFetchMock.mockReset();
+    apiFetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
+  });
+
+  it('does not render a Plain checkbox in the compose box', async () => {
+    const el: AnyEl = document.createElement('scion-agent-message-viewer');
+    el.agentId = 'agent-1';
+    el.canSend = true;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const labels = Array.from(
+      el.shadowRoot.querySelectorAll('.compose-actions label') as NodeListOf<HTMLElement>
+    ).map((n) => (n.textContent ?? '').trim());
+    expect(labels).toEqual(['Interrupt']);
+  });
+
+  it('sends agent-scoped structured_message without plain field', async () => {
+    const el: AnyEl = document.createElement('scion-agent-message-viewer');
+    el.agentId = 'agent-1';
+    el.canSend = true;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    apiFetchMock.mockClear();
+
+    el.composeText = 'ping agent';
+    await el.handleSend();
+
+    const postCall = apiFetchMock.mock.calls.find(
+      ([, init]: [string, RequestInit?]) => init?.method === 'POST'
+    ) as [string, RequestInit] | undefined;
+    expect(postCall).toBeDefined();
+    const [url, init] = postCall!;
+    expect(url).toBe('/api/v1/agents/agent-1/message');
+    const body = JSON.parse(init.body as string) as {
+      structured_message: Record<string, unknown>;
+      interrupt: boolean;
+    };
+    expect(body).toMatchObject({
+      structured_message: { msg: 'ping agent' },
+      interrupt: false,
+    });
+    expect(body.structured_message).toEqual({ msg: 'ping agent' });
+    expect('plain' in body.structured_message).toBe(false);
+  });
+
+  it('sends broadcast structured_message without plain field', async () => {
+    const el: AnyEl = document.createElement('scion-agent-message-viewer');
+    el.broadcastUrl = '/api/v1/projects/p1/broadcast';
+    el.canSend = true;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    apiFetchMock.mockClear();
+
+    el.composeText = 'broadcast msg';
+    await el.handleSend();
+
+    const postCall = apiFetchMock.mock.calls.find(
+      ([, init]: [string, RequestInit?]) => init?.method === 'POST'
+    ) as [string, RequestInit] | undefined;
+    expect(postCall).toBeDefined();
+    const [url, init] = postCall!;
+    expect(url).toBe('/api/v1/projects/p1/broadcast');
+    const body = JSON.parse(init.body as string) as {
+      structured_message: Record<string, unknown>;
+      interrupt: boolean;
+    };
+    expect(body).toMatchObject({
+      structured_message: { msg: 'broadcast msg' },
+      interrupt: false,
+    });
+    expect(body.structured_message).toEqual({ msg: 'broadcast msg' });
+    expect('plain' in body.structured_message).toBe(false);
+  });
+});

@@ -99,7 +99,6 @@ func TestActivityToStructuredMessage_ReplyToID(t *testing.T) {
 
 	msg := activityToStructuredMessage(activity, "bot-1")
 
-	assert.Equal(t, "parent-act-001", msg.ThreadID)
 	assert.Equal(t, "parent-act-001", msg.Metadata["teams_reply_to_id"])
 }
 

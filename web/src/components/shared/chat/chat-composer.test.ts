@@ -713,6 +713,7 @@ describe('composer — conversation switch', () => {
     el.handleSend();
     expect(sent).toHaveLength(1);
     expect(sent[0]).not.toHaveProperty('artifactRefs');
+    expect(sent[0]).not.toHaveProperty('plain');
     expect(sent[0].attachmentIds).toEqual([]);
   });
 

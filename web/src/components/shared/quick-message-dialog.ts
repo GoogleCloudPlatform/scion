@@ -19,7 +19,7 @@
  *
  * A modal dialog for sending a quick message to an agent. Opened by message
  * buttons on the agent detail page, agent list view, and graph/tree view.
- * Always sends as formatted (plain: false), no urgent toggle.
+ * Always sends as formatted, no urgent toggle.
  *
  * When native chat is available, an "Open agent DM" footer button closes the
  * dialog and opens the agent's DM in chat, carrying any unsent text into
@@ -156,7 +156,7 @@ export class ScionQuickMessageDialog extends LitElement {
       const url = `/api/v1/agents/${this.agentId}/message`;
       const clientTz = autoDetectedClientTimeZone();
       const body: Record<string, unknown> = {
-        structured_message: { msg: text, plain: false },
+        structured_message: { msg: text },
         interrupt: false,
         ...(clientTz ? { client_timezone: clientTz } : {}),
       };

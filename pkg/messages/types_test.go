@@ -173,25 +173,6 @@ func TestStructuredMessage_ValidateChannel(t *testing.T) {
 		}
 	})
 
-	t.Run("valid with channel and thread_id", func(t *testing.T) {
-		m := validMsg()
-		m.Channel = "telegram"
-		m.ThreadID = "12345"
-		if err := m.Validate(); err != nil {
-			t.Errorf("unexpected error: %v", err)
-		}
-	})
-
-	t.Run("thread_id without channel", func(t *testing.T) {
-		m := validMsg()
-		m.ThreadID = "12345"
-		if err := m.Validate(); err == nil {
-			t.Error("expected error for thread_id without channel")
-		} else if err.Error() != "thread_id requires channel to be set" {
-			t.Errorf("unexpected error message: %v", err)
-		}
-	})
-
 	t.Run("channel with special characters", func(t *testing.T) {
 		m := validMsg()
 		m.Channel = "my_channel!"

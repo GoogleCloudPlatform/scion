@@ -549,7 +549,7 @@ func TestParityMessageLengthRejection(t *testing.T) {
 
 	rr2 := httptest.NewRecorder()
 	srv.handleAgentMessage(rr2, req2, target.ID)
-	// The structured handler validates via ValidateLegacyMessage, which also
+	// The structured handler validates via ValidateStructured, which also
 	// checks length. Both paths must reject.
 	assert.True(t, rr2.Code == http.StatusUnprocessableEntity || rr2.Code == http.StatusBadRequest,
 		"structured path must reject oversized messages; got %d; body: %s", rr2.Code, rr2.Body.String())

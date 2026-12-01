@@ -65,11 +65,13 @@ func TestHandleAgentMessage_A257_R2_AgentSenderPhantomUserSlotDenied(t *testing.
 	phantomThreadID := "dm:agent:" + target.ID + ":user:" + sender.ID
 
 	body := map[string]interface{}{
-		"structured_message": &messages.StructuredMessage{
-			Sender: "agent:" + sender.Slug, Recipient: "agent:" + target.Slug,
-			Msg: "hello", Type: messages.TypeInstruction,
-			ThreadID: phantomThreadID,
-			Channel:  "web",
+		"structured_message": map[string]interface{}{
+			"sender":    "agent:" + sender.Slug,
+			"recipient": "agent:" + target.Slug,
+			"msg":       "hello",
+			"type":      messages.TypeInstruction,
+			"thread_id": phantomThreadID,
+			"channel":   "web",
 		},
 	}
 	req := reincarnateRequest(t, target.ID, agentIdentityFor(sender.ID, sender.ProjectID), body)
@@ -77,28 +79,25 @@ func TestHandleAgentMessage_A257_R2_AgentSenderPhantomUserSlotDenied(t *testing.
 	srv.handleAgentMessage(rec, req, target.ID)
 
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Empty(t, dispatcher.calls, "a denied ownership check must not dispatch")
+	assert.Empty(t, dispatcher.calls, "a denied legacy thread_id request must not dispatch")
 
 	conv, convErr := s.GetConversationByExternalRef(ctx, "native", phantomThreadID)
 	assert.True(t, convErr != nil || conv == nil,
-		"no conversation may be created for a phantom-kind key denied by the ownership check")
+		"no conversation may be created for a rejected phantom-kind key")
 }
 
 // TestHandleAgentMessage_A257_R2_UserSenderStillAllowed is the negative
-// control: a genuine user sender using the same ThreadID shape (naming
-// itself in the "user" slot) must be unaffected by the R2 tightening.
+// control: a genuine user sender sending a DM without legacy thread_id/channel
+// succeeds.
 func TestHandleAgentMessage_A257_R2_UserSenderStillAllowed(t *testing.T) {
 	srv, s := testServer(t)
 	_, agentID := setupMessageTestAgent(t, s, string(state.PhaseRunning))
 	srv.SetDispatcher(&brokerMockDispatcher{})
 
-	threadID := "dm:agent:" + agentID + ":user:" + DevUserID
 	body := map[string]interface{}{
 		"structured_message": &messages.StructuredMessage{
 			Sender: "user:test", Recipient: "agent:msg-agent",
 			Msg: "hello", Type: messages.TypeInstruction,
-			ThreadID: threadID,
-			Channel:  "web",
 		},
 	}
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentID+"/message", body)
@@ -254,7 +253,6 @@ func TestDeliverToUser_A257_R1_M7_ThreadIDDM_RegistersBothParticipants(t *testin
 	msg := messages.NewInstruction("agent:"+agent.Slug, "user:"+user.Email, "hello from agent")
 	msg.SenderID = agent.ID
 	msg.RecipientID = user.ID
-	msg.ThreadID = dmKey
 
 	proxy.deliverToUser(ctx, projectID, "m7-topic", msg)
 
@@ -288,7 +286,6 @@ func TestDeliverToAgent_A257_R1_MB831_ThreadIDDM_RegistersBothParticipants(t *te
 	msg := messages.NewInstruction("user:"+user.Email, "agent:"+agent.Slug, "hello agent")
 	msg.SenderID = user.ID
 	msg.RecipientID = agent.ID
-	msg.ThreadID = dmKey
 
 	proxy.deliverToAgent(ctx, projectID, agent.Slug, msg)
 

@@ -120,7 +120,7 @@ func (f *outboundSpokeFixture) sendRequest(t *testing.T, outReq OutboundMessageR
 // sendRequestWithContext is sendRequest with ctx as the request context.
 func (f *outboundSpokeFixture) sendRequestWithContext(t *testing.T, ctx context.Context, outReq OutboundMessageRequest) *httptest.ResponseRecorder {
 	t.Helper()
-	body, _ := json.Marshal(outReq)
+	body, _ := marshalTestOutboundRequest(outReq)
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost,
 		"/api/v1/agents/"+f.agent.ID+"/outbound-message", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -467,7 +467,6 @@ func TestHandleAgentOutboundMessage_ReservedChannelIsBadRequest(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rr.Code, "handler response: %s", rr.Body.String())
 	var resp ErrorResponse
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
-	require.Equal(t, ErrCodeValidationError, resp.Error.Code)
-	require.Contains(t, resp.Error.Message, "reserved for internal use")
+	require.Equal(t, ErrCodeLegacyMessageField, resp.Error.Code)
 	f.requireStoredRowsStay(t, 0, "a refused send stores no row")
 }

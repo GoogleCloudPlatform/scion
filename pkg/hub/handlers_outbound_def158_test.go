@@ -467,11 +467,11 @@ func TestDEF158_AC7_OriginalValidation_StillRejects(t *testing.T) {
 	// makes the conversation kind "thread" (not "direct"), so the DEF-158
 	// post-affinity validation block is NOT reached — only the ORIGINAL
 	// validation call site at :251 can reject this.
-	body, _ := json.Marshal(OutboundMessageRequest{
-		Recipient: "user:" + user.Email,
-		Msg:       "explicit bad channel via thread",
-		Channel:   "nonexistent-spoke",
-		ThreadID:  "topic-" + project.ID,
+	body, _ := json.Marshal(map[string]any{
+		"recipient": "user:" + user.Email,
+		"msg":       "explicit bad channel via thread",
+		"channel":   "nonexistent-spoke",
+		"thread_id": "topic-" + project.ID,
 	})
 	req := httptest.NewRequest(http.MethodPost,
 		"/api/v1/agents/"+agent.ID+"/outbound-message",
@@ -485,9 +485,9 @@ func TestDEF158_AC7_OriginalValidation_StillRejects(t *testing.T) {
 	srv.handleAgentOutboundMessage(rr, req, agent.ID)
 
 	require.Equal(t, http.StatusBadRequest, rr.Code,
-		"AC-7: original validation site must still reject unregistered channels; body: %s",
+		"AC-7: explicit legacy channel/thread_id must be rejected with 400 legacy_message_field; body: %s",
 		rr.Body.String())
-	assert.Contains(t, rr.Body.String(), "nonexistent-spoke")
+	assert.Contains(t, rr.Body.String(), ErrCodeLegacyMessageField)
 }
 
 // ---------------------------------------------------------------------------

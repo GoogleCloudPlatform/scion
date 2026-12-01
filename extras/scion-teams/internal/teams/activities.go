@@ -74,6 +74,9 @@ func activityToStructuredMessage(activity *Activity, botID string) *messages.Str
 		senderID = activity.From.ID
 	}
 
+	if rt := resolveThreadID(activity); rt != "" {
+		metadata["teams_reply_to_id"] = rt
+	}
 	return &messages.StructuredMessage{
 		Version:   messages.Version,
 		Timestamp: timestamp,
@@ -82,7 +85,6 @@ func activityToStructuredMessage(activity *Activity, botID string) *messages.Str
 		Msg:       text,
 		Type:      messages.TypeInstruction,
 		Channel:   "", // Resolved later via channel links (Phase 3).
-		ThreadID:  resolveThreadID(activity),
 		Metadata:  metadata,
 	}
 }

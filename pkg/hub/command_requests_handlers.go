@@ -1297,7 +1297,6 @@ func (s *Server) notifyCommandRequestDismissed(ctx context.Context, req *store.C
 		RecipientID:    respMsg.RecipientID,
 		Msg:            respText,
 		Type:           messages.TypeCommandResponse,
-		ThreadID:       chatKey,
 		ConversationID: req.ConversationID,
 	}
 	_, _ = s.dispatchActionResponse(ctx, actionResponse{

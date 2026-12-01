@@ -772,7 +772,8 @@ func isSlackTimestamp(s string) bool {
 // slackInboundConversation derives the Phase 11 / P5 top-level conversation
 // addressing (surface, external_ref, parent_ref, legacy_ref) for an inbound
 // Slack message. Surface is always set to "slack" when msg is non-nil, and
-// LegacyRef carries the exact pre-P4 message.thread_id value.
+// LegacyRef carries the exact pre-P4 message.thread_id value (thread_ts when
+// present, otherwise channel_id).
 func slackInboundConversation(msg *messages.StructuredMessage) plugin.InboundConversation {
 	if msg == nil {
 		return plugin.InboundConversation{}
@@ -782,17 +783,19 @@ func slackInboundConversation(msg *messages.StructuredMessage) plugin.InboundCon
 		channelID = msg.Metadata["slack_channel_id"]
 		threadTS = msg.Metadata["slack_thread_ts"]
 	}
+	legacyRef := threadTS
+	if legacyRef == "" {
+		legacyRef = channelID
+	}
 	conv := plugin.InboundConversation{
 		Surface:   "slack",
-		LegacyRef: msg.ThreadID,
+		LegacyRef: legacyRef,
 	}
 	if channelID != "" && threadTS != "" {
 		conv.ExternalRef = channelID + ":" + threadTS
 		conv.ParentRef = channelID
 	} else if channelID != "" {
 		conv.ExternalRef = channelID
-	} else if msg.ThreadID != "" {
-		conv.ExternalRef = msg.ThreadID
 	}
 	return conv
 }

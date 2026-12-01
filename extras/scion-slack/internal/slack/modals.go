@@ -105,7 +105,6 @@ func HandleAskModalSubmit(
 			Version:   messages.Version,
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
 			Channel:   "slack",
-			ThreadID:  pending.ChannelID,
 			Sender:    sender,
 			SenderID:  userID,
 			Recipient: "agent:" + pending.AgentSlug,

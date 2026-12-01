@@ -2721,7 +2721,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 		}
 
 		if tgMsg.MessageThreadID != 0 {
-			msg.ThreadID = strconv.FormatInt(tgMsg.MessageThreadID, 10)
+			msg.Metadata["telegram_thread_id"] = strconv.FormatInt(tgMsg.MessageThreadID, 10)
 		}
 
 		if resolvedMentionsJSON != "" {
@@ -2805,7 +2805,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 			mentionMsg.Metadata["project_id"] = link.ProjectID
 
 			if tgMsg.MessageThreadID != 0 {
-				mentionMsg.ThreadID = strconv.FormatInt(tgMsg.MessageThreadID, 10)
+				mentionMsg.Metadata["telegram_thread_id"] = strconv.FormatInt(tgMsg.MessageThreadID, 10)
 			}
 
 			if resolvedMentionsJSON != "" {

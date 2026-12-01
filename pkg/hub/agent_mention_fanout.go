@@ -105,8 +105,8 @@ type agentMentionFanoutInput struct {
 	// trigger fan-out.
 	Type string
 
-	// Explicit lists caller-supplied mention slugs (the CLI --cc flag, or
-	// MessageRequest.Mentions), unioned with the body-extracted mentions.
+	// Explicit lists caller-supplied mention slugs (MessageRequest.Mentions),
+	// unioned with the body-extracted mentions.
 	// Not code-stripped — an explicit mention is by definition deliberate.
 	Explicit []string
 

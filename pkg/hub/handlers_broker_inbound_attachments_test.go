@@ -65,10 +65,17 @@ type brokerAttFile struct {
 // tests).
 func brokerAttRequest(t *testing.T, srv *Server, path, contentType string, body io.Reader) *httptest.ResponseRecorder {
 	t.Helper()
+	brokerIdent := testPluginBrokerIdentity(t, srv, "slack")
+	if contentType == "application/json" && body != nil {
+		raw, err := io.ReadAll(body)
+		require.NoError(t, err)
+		body = bytes.NewReader(raw)
+		brokerIdent = testPluginBrokerIdentityForJSON(t, srv, raw)
+	}
 	req := httptest.NewRequest(http.MethodPost, path, body)
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("X-Scion-Plugin-Name", "test-plugin")
-	req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+	req = req.WithContext(contextWithBrokerIdentity(req.Context(), brokerIdent))
 	rec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rec, req)
 	return rec
@@ -154,7 +161,8 @@ func requireNoUploadsAtAll(t *testing.T, st artifacts.Store) {
 func brokerInbound(t *testing.T, srv *Server, sender string, a *store.Agent, ids []string) *httptest.ResponseRecorder {
 	t.Helper()
 	raw, err := json.Marshal(inboundMessageRequest{
-		Topic: "scion.project." + a.ProjectID + ".agent." + a.Slug + ".messages",
+		Surface: "telegram",
+		Topic:   "scion.project." + a.ProjectID + ".agent." + a.Slug + ".messages",
 		Message: &messages.StructuredMessage{
 			Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
 			Channel: "telegram", Sender: sender, Recipient: "agent:" + a.Slug,
@@ -171,6 +179,7 @@ func brokerInbound(t *testing.T, srv *Server, sender string, a *store.Agent, ids
 func brokerInboundRouted(t *testing.T, srv *Server, sender string, a *store.Agent) *httptest.ResponseRecorder {
 	t.Helper()
 	raw, err := json.Marshal(routedInboundRequest{
+		Surface:   "telegram",
 		ProjectID: a.ProjectID, DefaultAgent: a.Slug,
 		Message: &messages.StructuredMessage{Version: messages.Version, Channel: "telegram", Sender: sender,
 			Msg: "hello", Type: messages.TypeInstruction},
@@ -841,7 +850,8 @@ func TestBrokerInbound_AttachmentIDsOnBroadcastRefused(t *testing.T) {
 	sender := "user:" + f.ua.Email
 	ids := brokerUploadedIDs(t, brokerUpload(t, f.srv, sender, f.projA.ID, nil, brokerAttFile{"notes.txt", "hello"}))
 	raw, err := json.Marshal(inboundMessageRequest{
-		Topic: "scion.project." + f.target.ProjectID + ".agent." + f.target.Slug + ".messages",
+		Surface: "telegram",
+		Topic:   "scion.project." + f.target.ProjectID + ".agent." + f.target.Slug + ".messages",
 		Message: &messages.StructuredMessage{
 			Version: messages.Version, Timestamp: time.Now().UTC().Format(time.RFC3339),
 			Channel: "telegram", Sender: sender, Recipient: "agent:" + f.target.Slug,
@@ -993,6 +1003,7 @@ func TestBrokerInboundRouted_AttachmentIDsRefused(t *testing.T) {
 	sender := "user:" + f.ua.Email
 	ids := brokerUploadedIDs(t, brokerUpload(t, f.srv, sender, f.projA.ID, nil, brokerAttFile{"notes.txt", "hello"}))
 	raw, err := json.Marshal(routedInboundRequest{
+		Surface:   "telegram",
 		ProjectID: f.projA.ID, DefaultAgent: f.target.Slug,
 		Message: &messages.StructuredMessage{Version: messages.Version, Channel: "telegram", Sender: sender,
 			Msg: "hello", Type: messages.TypeInstruction},

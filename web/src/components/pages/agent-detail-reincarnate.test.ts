@@ -348,7 +348,7 @@ describe('agent detail Reincarnate action (ptone/scion#3707, ptone/scion#9845)',
     expect(url).toBe(MESSAGE_URL);
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body as string)).toEqual({
-      structured_message: { msg: REINCARNATE_PREPARE_MESSAGE, plain: false },
+      structured_message: { msg: REINCARNATE_PREPARE_MESSAGE },
       interrupt: false,
       wake: true,
     });

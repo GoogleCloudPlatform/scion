@@ -82,6 +82,36 @@ describe('scion-quick-message-dialog', () => {
     // projectName only shows when agentName is also set
     expect(dialog?.getAttribute('label')).toBe('Send Message');
   });
+
+  it('sends structured_message without plain field', async () => {
+    const { apiFetch } = await import('../../client/api.js');
+    vi.mocked(apiFetch).mockClear();
+
+    const el = document.createElement('scion-quick-message-dialog') as ScionQuickMessageDialog;
+    el.agentId = 'agent-123';
+    el.agentName = 'my-agent';
+    el.open = true;
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    (el as unknown as { messageText: string }).messageText = 'hello agent';
+    await (el as unknown as { handleSend: () => Promise<void> }).handleSend();
+
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = vi.mocked(apiFetch).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/v1/agents/agent-123/message');
+    const body = JSON.parse(init.body as string) as {
+      structured_message: Record<string, unknown>;
+      interrupt: boolean;
+    };
+    expect(body).toMatchObject({
+      structured_message: { msg: 'hello agent' },
+      interrupt: false,
+    });
+    expect(body.structured_message).toEqual({ msg: 'hello agent' });
+    expect('plain' in body.structured_message).toBe(false);
+    vi.mocked(apiFetch).mockClear();
+  });
 });
 
 describe('scion-quick-message-dialog — Open agent DM', () => {

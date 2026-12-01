@@ -1734,7 +1734,8 @@ func TestIdleSuspend_NonAutoWakePathsWithActiveClaimAndPreClaimMark(t *testing.T
 			name: "broker_inbound",
 			run: func(t *testing.T, srv *Server, _ store.Store, u *store.User, _ *store.Agent, target *store.Agent) {
 				bodyBytes, err := json.Marshal(inboundMessageRequest{
-					Topic: "scion.project." + target.ProjectID + ".agent." + target.Slug + ".messages",
+					Surface: "slack",
+					Topic:   "scion.project." + target.ProjectID + ".agent." + target.Slug + ".messages",
 					Message: &messages.StructuredMessage{
 						Version:   messages.Version,
 						Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -1749,7 +1750,7 @@ func TestIdleSuspend_NonAutoWakePathsWithActiveClaimAndPreClaimMark(t *testing.T
 				require.NoError(t, err)
 				req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(bodyBytes))
 				req.Header.Set("Content-Type", "application/json")
-				req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity(target.RuntimeBrokerID)))
+				req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "slack")))
 				rec := httptest.NewRecorder()
 				srv.handleBrokerInbound(rec, req)
 			},
@@ -1758,6 +1759,7 @@ func TestIdleSuspend_NonAutoWakePathsWithActiveClaimAndPreClaimMark(t *testing.T
 			name: "routed_inbound",
 			run: func(t *testing.T, srv *Server, _ store.Store, u *store.User, _ *store.Agent, target *store.Agent) {
 				reqPayload := &routedInboundRequest{
+					Surface:   "slack",
 					ProjectID: target.ProjectID,
 					Message: &messages.StructuredMessage{
 						Version:   messages.Version,

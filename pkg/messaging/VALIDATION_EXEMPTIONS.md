@@ -1,7 +1,7 @@
 # Validation Choke Point Exemptions
 
 The following server-generated message emitters are exempt from
-`ValidateLegacyMessage`. They construct messages entirely from
+`ValidateStructured`. They construct messages entirely from
 server-internal state, not from untrusted user input.
 
 ## 1. Mention Fan-Out (`sendAgentRouted` in handlers_chat_v2.go)
@@ -10,7 +10,7 @@ server-internal state, not from untrusted user input.
 
 The mention fan-out creates copies of the primary chat message for additional
 mentioned agents. The primary message has already been validated through
-`ValidateLegacyMessage` by the time fan-out occurs. The fan-out message is a
+`ValidateStructured` by the time fan-out occurs. The fan-out message is a
 server-constructed derivation: same body, same metadata, different recipient.
 No user input is introduced.
 
@@ -43,7 +43,7 @@ property of deferred execution — the payload was valid when the user created i
 
 ---
 
-**Rationale:** Routing these through `ValidateLegacyMessage` would add
+**Rationale:** Routing these through `ValidateStructured` would add
 latency and complexity for messages that by construction cannot contain
 invalid user input. The choke point protects against untrusted external
 input; server-generated internal messages with hardcoded types, senders,
@@ -60,7 +60,7 @@ project's CI owners, not to the team changing the validation layer.
 ## Unreachable branches in validateMessageContent
 
 After the removal of `ValidateMessage` (D3, Tranche D), `validateMessageContent`
-is called only by `ValidateLegacyMessage`. Two of its branches have no
+is called only by `ValidateStructured`. Two of its branches have no
 reachable caller and no test:
 
 1. **MaxMsgSize byte-length check** (`len(msg.Body) > messages.MaxMsgSize`).
@@ -70,12 +70,12 @@ reachable caller and no test:
    check above it fires first, always. No input can reach this branch.
 
 2. **ReplyToID empty-string check** (`msg.ReplyToID != nil && *msg.ReplyToID == ""`).
-   Unreachable only because the legacy mapping is the sole caller.
-   `MapLegacyEnvelope` (envelope_compat.go) sets `ReplyToID` by taking the
-   address of a non-empty `ThreadID` inside a non-empty guard, so it can
-   never produce a pointer to `""`. This branch becomes reachable and
-   untested the moment Tranche G adds a native validation entry point;
-   whoever adds that entry point owes a test for this branch.
+   Unreachable only because `EnvelopeFromStructured` is the sole caller.
+   `EnvelopeFromStructured` (envelope_compat.go) leaves `ReplyToID` nil
+   (after `StructuredMessage.ThreadID` was removed in P5d), so it can never
+   produce a pointer to `""`. This branch becomes reachable and untested the
+   moment Tranche G adds a native validation entry point; whoever adds that
+   entry point owes a test for this branch.
 
 Neither branch is deleted -- removing defensive checks is a behaviour change
 and out of scope for this cleanup.

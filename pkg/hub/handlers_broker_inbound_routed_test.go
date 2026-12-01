@@ -643,24 +643,26 @@ func TestHandleBrokerInboundRouted_DMThreadRejected(t *testing.T) {
 	rec := env.doRoutedRequest(t, routedInboundRequest{
 		ProjectID:    env.project.ID,
 		DefaultAgent: "alpha",
+		Surface:      "slack",
+		ExternalRef:  "dm:agent:123:user:456",
 		Message: &messages.StructuredMessage{
-			Version:  messages.Version,
-			Channel:  "slack",
-			Sender:   "user:" + env.user.Email,
-			Msg:      "hello",
-			Type:     messages.TypeInstruction,
-			ThreadID: "dm:agent:123:user:456",
+			Version: messages.Version,
+			Channel: "slack",
+			Sender:  "user:" + env.user.Email,
+			Msg:     "hello",
+			Type:    messages.TypeInstruction,
 		},
 	})
 
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, http.StatusConflict, rec.Code) // dm: external_ref rejected in deriveBrokerInboundThreadKey -> 409
 }
 
 func TestHandleBrokerInboundRouted_ExternalRefWithoutSurface(t *testing.T) {
 	t.Parallel()
 	env := setupRoutedTestEnv(t)
 
-	rec := env.doRoutedRequest(t, routedInboundRequest{
+	// Send directly without doRoutedRequest's default Surface helper so surface is genuinely omitted.
+	body, err := json.Marshal(routedInboundRequest{
 		ProjectID:    env.project.ID,
 		DefaultAgent: "alpha",
 		ExternalRef:  "some-ref",
@@ -672,6 +674,12 @@ func TestHandleBrokerInboundRouted_ExternalRefWithoutSurface(t *testing.T) {
 			Type:    messages.TypeInstruction,
 		},
 	})
+	require.NoError(t, err)
+	httpReq := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound/routed", bytes.NewReader(body))
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq = httpReq.WithContext(contextWithBrokerIdentity(httpReq.Context(), testPluginBrokerIdentity(t, env.srv, "slack")))
+	rec := httptest.NewRecorder()
+	env.srv.mux.ServeHTTP(rec, httpReq)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -872,13 +880,14 @@ func TestHandleBrokerInboundRouted_LegacyChannelThreadIDOnly(t *testing.T) {
 	rec := env.doRoutedRequest(t, routedInboundRequest{
 		ProjectID:    env.project.ID,
 		DefaultAgent: "alpha",
+		Surface:      "slack",
+		ExternalRef:  "C9999:1700000002.000300",
 		Message: &messages.StructuredMessage{
-			Version:  messages.Version,
-			Channel:  "slack",
-			ThreadID: "C9999:1700000002.000300",
-			Sender:   "user:" + env.user.Email,
-			Msg:      "hello routed legacy binary",
-			Type:     messages.TypeInstruction,
+			Version: messages.Version,
+			Channel: "slack",
+			Sender:  "user:" + env.user.Email,
+			Msg:     "hello routed legacy binary",
+			Type:    messages.TypeInstruction,
 		},
 	})
 
@@ -941,12 +950,11 @@ func TestHandleBrokerInboundRouted_LegacyRefReusesPreP4Row(t *testing.T) {
 		ParentRef:    "C0123ABC",
 		LegacyRef:    "1700000000.000777",
 		Message: &messages.StructuredMessage{
-			Version:  messages.Version,
-			Channel:  "slack",
-			ThreadID: "",
-			Sender:   "user:" + env.user.Email,
-			Msg:      "routed follow-up via legacy_ref",
-			Type:     messages.TypeInstruction,
+			Version: messages.Version,
+			Channel: "slack",
+			Sender:  "user:" + env.user.Email,
+			Msg:     "routed follow-up via legacy_ref",
+			Type:    messages.TypeInstruction,
 		},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())

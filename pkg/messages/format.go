@@ -140,7 +140,6 @@ type deliveryMessage struct {
 	Broadcasted bool              `json:"broadcasted,omitempty"`
 	Attachments []string          `json:"attachments,omitempty"`
 	Channel     string            `json:"channel,omitempty"`
-	ThreadID    string            `json:"thread_id,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
@@ -163,7 +162,6 @@ func FormatForDelivery(msg *StructuredMessage) string {
 		Broadcasted: msg.Broadcasted,
 		Attachments: msg.Attachments,
 		Channel:     msg.Channel,
-		ThreadID:    msg.ThreadID,
 		Metadata:    filterMetadataForDelivery(msg.Metadata, allowTriggerCategory),
 	}
 

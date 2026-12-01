@@ -318,7 +318,8 @@ func TestAgentMentionRewrite_BrokerInbound(t *testing.T) {
 			require.NoError(t, s.CreateAgent(ctx, agent))
 
 			body, err := json.Marshal(inboundMessageRequest{
-				Topic: "scion.project." + project.ID + ".agent." + agent.Slug + ".messages",
+				Topic:   "scion.project." + project.ID + ".agent." + agent.Slug + ".messages",
+				Surface: "discord",
 				Message: &messages.StructuredMessage{
 					Version:   messages.Version,
 					Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -332,7 +333,7 @@ func TestAgentMentionRewrite_BrokerInbound(t *testing.T) {
 			require.NoError(t, err)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/broker/inbound", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
-			req = req.WithContext(contextWithBrokerIdentity(req.Context(), NewBrokerIdentity("test-broker")))
+			req = req.WithContext(contextWithBrokerIdentity(req.Context(), testPluginBrokerIdentity(t, srv, "discord")))
 			rec := httptest.NewRecorder()
 			srv.mux.ServeHTTP(rec, req)
 			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())

@@ -340,6 +340,21 @@ func translateConversationForBroker(conv *store.Conversation) *messages.Conversa
 		}
 	}
 	if conv.Surface == "" || conv.Surface == "native" {
+		// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound.
+		// Google Chat thread conversations created via user-authenticated
+		// /agents/{id}/message with thread_ref are stored with Surface:"native",
+		// Kind:"group", ExternalRef:"thread:<project>:spaces/.../threads/...".
+		// Emit Surface:"gchat" with the stripped surface-native thread name so
+		// scion-chat-app posts in the right Google Chat thread while other
+		// plugins ignore gchat-surface copies and hub keys never cross the wire.
+		if nativeRef, ok := isNativeGoogleChatThreadConversation(conv); ok {
+			return &messages.Conversation{
+				Surface:     "gchat",
+				ExternalRef: nativeRef,
+				DisplayName: conv.DisplayName,
+				Kind:        conv.Kind,
+			}
+		}
 		return nativeFallback()
 	}
 	if conv.Kind == "direct" || strings.HasPrefix(conv.ExternalRef, "dm:") {
@@ -1040,7 +1055,6 @@ func (p *MessageBrokerProxy) deliverToUser(ctx context.Context, projectID, topic
 		Broadcasted: msg.Broadcasted,
 		AgentID:     agentID,
 		Channel:     msg.Channel,
-		ThreadID:    msg.ThreadID,
 		// This delivery *is* the dispatch; Ent defaults dispatch_state to
 		// "pending" if left unset (nc-promote-busy).
 		DispatchState: store.MessageDispatchDispatched,
@@ -1259,25 +1273,6 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 		convResult = &messaging.ConversationResult{
 			ConversationID: msg.ConversationID,
 		}
-	} else if msg.ThreadID != "" {
-		var threadOpts []messaging.ThreadConversationOption
-		if p.webChatStore != nil {
-			threadOpts = append(threadOpts, messaging.WithTopicLookup(p.webChatStore))
-		}
-		if surface := p.ChannelToSurface(msg.Channel, p.log); surface != "native" {
-			threadOpts = append(threadOpts, messaging.WithThreadSurface(surface))
-		}
-		// A25.6 F1/F3: msg.ThreadID may carry a dm: prefix, in which case
-		// this resolves as kind=="direct"; register both principals so
-		// the conversation is discoverable via `conversation list`.
-		threadOpts = append(threadOpts, messaging.WithThreadParticipants(p.store))
-		var convErr error
-		convResult, convErr = messaging.ResolveOrCreateThreadConversation(ctx, p.store, p.log, msg.ThreadID, projectID, threadOpts...)
-		if convErr != nil {
-			messaging.WriteDenialMetrics.Inc("mb.user.thread")
-			p.log.Error("conversation resolution failed, message not persisted", "error", convErr)
-			return false
-		}
 	} else if msg.SenderID != "" && msg.RecipientID != "" {
 		senderKind, sOK := messages.PrincipalKindFromAddress(msg.Sender)
 		recipientKind, rOK := messages.PrincipalKindFromAddress(msg.Recipient)
@@ -1306,6 +1301,39 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 	if convResult != nil && storeMsg.ConversationID == "" {
 		storeMsg.ConversationID = convResult.ConversationID
 	}
+	// P5d keeps writing store.Message.ThreadID (stopping DB writes is P5e) even
+	// though StructuredMessage.ThreadID is gone from the wire. Agent lifecycle
+	// notifications (TypeStateChange or Status != "", e.g. WAITING_FOR_INPUT)
+	// intentionally leave ThreadID empty so subscribers like scion-a2a-bridge
+	// can distinguish agent-wide status notifications from direct replies.
+	if storeMsg.ThreadID == "" && msg.Type != messages.TypeStateChange && msg.Type != messages.TypeMention && msg.Status == "" {
+		switch {
+		case msg.Conversation != nil && msg.Conversation.Kind == "direct":
+			if senderKind, sOK := messages.PrincipalKindFromAddress(msg.Sender); sOK {
+				if recipientKind, rOK := messages.PrincipalKindFromAddress(msg.Recipient); rOK && msg.SenderID != "" && msg.RecipientID != "" {
+					if dmKey, err := messages.DMConversationKey(senderKind, msg.SenderID, recipientKind, msg.RecipientID); err == nil {
+						storeMsg.ThreadID = dmKey
+					}
+				}
+			}
+		case msg.Conversation != nil && msg.Conversation.ExternalRef != "":
+			storeMsg.ThreadID = msg.Conversation.ExternalRef
+		case convResult != nil && convResult.ExternalRef != "" && msg.Type != messages.TypeMention:
+			storeMsg.ThreadID = convResult.ExternalRef
+		case storeMsg.ConversationID != "" && p.store != nil:
+			if conv, err := p.store.GetConversation(ctx, storeMsg.ConversationID); err == nil && conv != nil {
+				if conv.Kind == "direct" {
+					storeMsg.ThreadID = conv.ExternalRef
+				} else if conv.ExternalRef != "" {
+					if _, nativeRef, pErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); pErr == nil {
+						storeMsg.ThreadID = nativeRef
+					} else {
+						storeMsg.ThreadID = conv.ExternalRef
+					}
+				}
+			}
+		}
+	}
 	if msg.Channel == "web" && storeMsg.ConversationID == "" {
 		messaging.WriteDenialMetrics.Inc("mb.user.unresolved")
 		p.log.Error("native web message conversation could not be resolved, message not persisted",
@@ -1333,7 +1361,7 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 
 	default:
 		// No pre-resolved conversation — compare old-model vs new-model routing.
-		oldRouting := messaging.OldRoutingFromMessage(msg.SenderID, msg.RecipientID, msg.ThreadID)
+		oldRouting := messaging.OldRoutingFromMessage(msg.SenderID, msg.RecipientID, storeMsg.ThreadID)
 		convID := ""
 		actualRef := ""
 		if convResult != nil {
@@ -1351,9 +1379,13 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 	}
 	// DEF-3: Independent consistency check against prior messages, run off
 	// the delivery path with its own deadline.
+	consistencyThreadID := storeMsg.ThreadID
+	if strings.HasPrefix(consistencyThreadID, "dm:") {
+		consistencyThreadID = ""
+	}
 	messaging.GoConsistencyCheck(messaging.ConsistencyInput{
 		Store: p.store, Log: p.log, MessageID: storeMsg.ID, ConversationID: storeMsg.ConversationID,
-		ThreadID: msg.ThreadID, SenderID: msg.SenderID, RecipientID: msg.RecipientID,
+		ThreadID: consistencyThreadID, SenderID: msg.SenderID, RecipientID: msg.RecipientID,
 	}, func(ctx context.Context, in messaging.ConsistencyInput) {
 		if consistent := messaging.CheckConversationConsistency(ctx, in.Store, in.MessageID, in.ConversationID, in.ThreadID, in.SenderID, in.RecipientID, in.Log); !consistent {
 			in.Log.Warn("DEF-3: conversation consistency mismatch (user message from broker)",
@@ -1569,25 +1601,6 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 		if msg.ConversationID != "" {
 			storeMsg.ConversationID = msg.ConversationID
 			convResult = &messaging.ConversationResult{ConversationID: msg.ConversationID}
-		} else if msg.ThreadID != "" {
-			var threadOpts []messaging.ThreadConversationOption
-			if p.webChatStore != nil {
-				threadOpts = append(threadOpts, messaging.WithTopicLookup(p.webChatStore))
-			}
-			if surface := p.ChannelToSurface(msg.Channel, p.log); surface != "native" {
-				threadOpts = append(threadOpts, messaging.WithThreadSurface(surface))
-			}
-			// A25.6 F1/F3: msg.ThreadID may carry a dm: prefix, in which case
-			// this resolves as kind=="direct"; register both principals so
-			// the conversation is discoverable via `conversation list`.
-			threadOpts = append(threadOpts, messaging.WithThreadParticipants(p.store))
-			var convErr error
-			convResult, convErr = messaging.ResolveOrCreateThreadConversation(ctx, p.store, p.log, msg.ThreadID, projectID, threadOpts...)
-			if convErr != nil {
-				messaging.WriteDenialMetrics.Inc("mb.agent.thread")
-				p.log.Error("conversation resolution failed, message not persisted", "error", convErr)
-				return
-			}
 		} else if msg.SenderID != "" && agent.ID != "" {
 			if senderKind, ok := messages.PrincipalKindFromAddress(msg.Sender); ok {
 				var convErr error
@@ -1614,7 +1627,7 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 			return
 		}
 		// Always log divergence — even when convResult is nil, that is a divergence signal.
-		oldRouting := messaging.OldRoutingFromMessage(msg.SenderID, agent.ID, msg.ThreadID)
+		oldRouting := messaging.OldRoutingFromMessage(msg.SenderID, agent.ID, storeMsg.ThreadID)
 		convID := ""
 		actualRef := ""
 		if convResult != nil {
@@ -1633,7 +1646,7 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 		// off the delivery path with its own deadline.
 		messaging.GoConsistencyCheck(messaging.ConsistencyInput{
 			Store: p.store, Log: p.log, MessageID: storeMsg.ID, ConversationID: convID,
-			ThreadID: msg.ThreadID, SenderID: msg.SenderID, RecipientID: agent.ID,
+			ThreadID: storeMsg.ThreadID, SenderID: msg.SenderID, RecipientID: agent.ID,
 		}, func(ctx context.Context, in messaging.ConsistencyInput) {
 			if consistent := messaging.CheckConversationConsistency(ctx, in.Store, in.MessageID, in.ConversationID, in.ThreadID, in.SenderID, in.RecipientID, in.Log); !consistent {
 				in.Log.Warn("DEF-3: conversation consistency mismatch (agent message from broker)",

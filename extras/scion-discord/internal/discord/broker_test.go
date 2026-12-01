@@ -1355,7 +1355,11 @@ func TestPublish_ObserveFilter_ThreadResolvesParentLink(t *testing.T) {
 				Recipient: "agent:bob",
 				Msg:       fmt.Sprintf("observe payload %d", i),
 				Type:      messages.TypeInstruction,
-				ThreadID:  threadID,
+				Conversation: &messages.Conversation{
+					Surface:     "discord",
+					ExternalRef: threadID,
+					Kind:        "group",
+				},
 			}
 
 			require.NoError(t, b.Publish(ctx, "proj-1.agent.alice", msg))
@@ -1410,12 +1414,16 @@ func TestPublish_ObserveFilter_StateChangeThreadResolvesParentLink(t *testing.T)
 			b.store = store
 
 			msg := &messages.StructuredMessage{
-				Version:  messages.Version,
-				Channel:  "discord",
-				Sender:   "agent:alice",
-				Msg:      fmt.Sprintf("state change %d", i),
-				Type:     messages.TypeStateChange,
-				ThreadID: threadID,
+				Version: messages.Version,
+				Channel: "discord",
+				Sender:  "agent:alice",
+				Msg:     fmt.Sprintf("state change %d", i),
+				Type:    messages.TypeStateChange,
+				Conversation: &messages.Conversation{
+					Surface:     "discord",
+					ExternalRef: threadID,
+					Kind:        "group",
+				},
 			}
 
 			require.NoError(t, b.Publish(ctx, "proj-1.agent.alice", msg))

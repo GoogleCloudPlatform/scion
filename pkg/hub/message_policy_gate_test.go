@@ -329,7 +329,7 @@ func newMpgFixture(t *testing.T, policiesOn bool) *mpgFixture {
 
 func (f *mpgFixture) sendOutbound(t testing.TB, req OutboundMessageRequest) *httptest.ResponseRecorder {
 	t.Helper()
-	raw, err := json.Marshal(req)
+	raw, err := marshalTestOutboundRequest(req)
 	require.NoError(t, err)
 	httpReq := httptest.NewRequest(http.MethodPost,
 		"/api/v1/projects/"+f.project.ID+"/agents/"+f.sender.ID+"/outbound-message",
@@ -1910,11 +1910,22 @@ func TestMessagePolicyGate_UnstoredSendDoesNotRecordDanglingMessageID(t *testing
 	t.Cleanup(bp.Stop)
 	f.srv.SetMessageBrokerProxy(bp)
 
-	rrReserved := f.sendOutbound(t, OutboundMessageRequest{
-		Recipient: "user:" + f.alice.Email,
-		Channel:   eventbus.InProcessBusName,
-		Msg:       "reserved channel must fail with 400",
+	reservedRaw, err := json.Marshal(map[string]any{
+		"recipient": "user:" + f.alice.Email,
+		"channel":   eventbus.InProcessBusName,
+		"msg":       "reserved channel must fail with 400",
 	})
+	require.NoError(t, err)
+	reservedReq := httptest.NewRequest(http.MethodPost,
+		"/api/v1/projects/"+f.project.ID+"/agents/"+f.sender.ID+"/outbound-message",
+		bytes.NewReader(reservedRaw))
+	reservedReq.Header.Set("Content-Type", "application/json")
+	reservedReq = reservedReq.WithContext(contextWithIdentity(reservedReq.Context(), &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: f.sender.ID},
+		ProjectID: f.project.ID,
+	}}))
+	rrReserved := httptest.NewRecorder()
+	f.srv.handleAgentOutboundMessage(rrReserved, reservedReq, f.sender.ID)
 	require.Equal(t, http.StatusBadRequest, rrReserved.Code)
 	f.srv.SetMessageBrokerProxy(nil)
 
@@ -2233,7 +2244,7 @@ func TestMessagePolicyGate_DirectConvNonDMThreadID_EnforceRejectsEndToEnd(t *tes
 	require.NoError(t, err)
 	dmConv, err := f.s.UpsertConversationByExternalRef(ctx, &store.Conversation{
 		Kind:        "direct",
-		Surface:     "native",
+		Surface:     "slack",
 		ExternalRef: dmKey,
 		DriftState:  "active",
 	})
@@ -2255,11 +2266,9 @@ func TestMessagePolicyGate_DirectConvNonDMThreadID_EnforceRejectsEndToEnd(t *tes
 	}
 	require.NoError(t, f.s.CreateMessagePolicy(ctx, pol))
 
-	// 1. Bypass attempt via conversation_ref + external channel + non-dm: thread_id -> 422.
+	// 1. Bypass attempt via conversation_ref on an external-surface DM -> 422.
 	rrRef := f.sendOutbound(t, OutboundMessageRequest{
 		ConversationRef: "conv:" + dmConv.ID,
-		Channel:         "slack",
-		ThreadID:        "1700000000.123",
 		Msg:             "Do you want Option A?",
 	})
 	require.Equal(t, http.StatusUnprocessableEntity, rrRef.Code, "body: %s", rrRef.Body.String())
@@ -2269,12 +2278,10 @@ func TestMessagePolicyGate_DirectConvNonDMThreadID_EnforceRejectsEndToEnd(t *tes
 	assert.Equal(t, string(MessageDenialPolicyRejected), refErr.Error.Code)
 	assert.Equal(t, "DM blocked by dm-only-guard to alice@example.com", refErr.Error.Message)
 
-	// 2. Bypass attempt via raw conversation_id + explicit recipient + non-dm: thread_id -> 422.
+	// 2. Bypass attempt via raw conversation_id + explicit recipient -> 422.
 	rrID := f.sendOutbound(t, OutboundMessageRequest{
 		ConversationID: dmConv.ID,
 		Recipient:      "user:" + f.alice.Email,
-		Channel:        "slack",
-		ThreadID:       "1700000000.456",
 		Msg:            "Still asking Option A?",
 	})
 	require.Equal(t, http.StatusUnprocessableEntity, rrID.Code, "body: %s", rrID.Body.String())
@@ -2299,19 +2306,19 @@ func TestMessagePolicyGate_DirectConvNonDMThreadID_EnforceRejectsEndToEnd(t *tes
 		assert.Empty(t, d.MessageID)
 	}
 
-	// 3. Compliant send with the exact same conversation_ref + external channel +
-	// non-dm: thread_id succeeds and delivers to the slack spoke, proving the 422s
-	// above came strictly from H2 agent_to_user policy evaluation.
+	// 3. Compliant send with the exact same conversation_ref succeeds and
+	// delivers to the slack spoke, proving the 422s above came strictly from
+	// H2 agent_to_user policy evaluation.
 	rrOK := f.sendOutbound(t, OutboundMessageRequest{
 		ConversationRef: "conv:" + dmConv.ID,
-		Channel:         "slack",
-		ThreadID:        "1700000000.789",
 		Msg:             "Deployment finished cleanly.",
 	})
 	require.Equal(t, http.StatusOK, rrOK.Code, "body: %s", rrOK.Body.String())
 	delivered := slackSpoke.snapshot()
 	require.Len(t, delivered, 1)
-	assert.Equal(t, "1700000000.789", delivered[0].ThreadID)
+	require.NotNil(t, delivered[0].Conversation)
+	assert.Equal(t, "direct", delivered[0].Conversation.Kind)
+	assert.Equal(t, "slack", delivered[0].Channel)
 	assert.Equal(t, "user:"+f.alice.Email, delivered[0].Recipient)
 
 	admDecs, err := f.s.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
@@ -2990,7 +2997,6 @@ func TestMessagePolicyGate_RequestCanceledDuringEval_AbortsWithoutDelivery(t *te
 
 	raw, err := json.Marshal(OutboundMessageRequest{
 		Recipient: "user:" + f.alice.Email,
-		Channel:   "slack",
 		Msg:       "must never deliver on canceled request",
 	})
 	require.NoError(t, err)

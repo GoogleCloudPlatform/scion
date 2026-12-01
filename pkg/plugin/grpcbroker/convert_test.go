@@ -45,7 +45,6 @@ func TestStructuredMessageRoundTrip(t *testing.T) {
 		Attachments:    []string{"file1.txt", "file2.png"},
 		Metadata:       map[string]string{"key1": "val1", "key2": "val2"},
 		Channel:        "discord",
-		ThreadID:       "thread-123",
 		ConversationID: "conversation-456",
 		DeliveryText:   "rendered delivery text",
 		Conversation: &messages.Conversation{
@@ -60,9 +59,7 @@ func TestStructuredMessageRoundTrip(t *testing.T) {
 	pb := StructuredMessageToProto(original)
 	require.NotNil(t, pb)
 	require.NotNil(t, pb.Conversation)
-	// P4 dual-population: both conversation and legacy fields must be on the wire.
 	assert.Equal(t, "discord", pb.Channel)
-	assert.Equal(t, "thread-123", pb.ThreadId)
 	assert.Equal(t, "discord", pb.Conversation.Surface)
 	assert.Equal(t, "123456789012345678", pb.Conversation.ExternalRef)
 	assert.Equal(t, "guild-channel-99", pb.Conversation.ParentRef)
@@ -78,18 +75,18 @@ func TestStructuredMessageRoundTrip(t *testing.T) {
 	assert.Equal(t, original.SenderID, roundTripped.SenderID)
 	assert.Equal(t, original.Recipient, roundTripped.Recipient)
 	assert.Equal(t, original.RecipientID, roundTripped.RecipientID)
-	assert.Equal(t, original.Recipients, roundTripped.Recipients)
+	// Recipients and ObserverOnly are hub-internal and not sent on the wire.
+	assert.Empty(t, roundTripped.Recipients)
 	assert.Equal(t, original.Msg, roundTripped.Msg)
 	assert.Equal(t, original.Type, roundTripped.Type)
 	assert.Equal(t, original.Plain, roundTripped.Plain)
 	assert.Equal(t, original.Urgent, roundTripped.Urgent)
 	assert.Equal(t, original.Broadcasted, roundTripped.Broadcasted)
-	assert.Equal(t, original.ObserverOnly, roundTripped.ObserverOnly)
+	assert.False(t, roundTripped.ObserverOnly)
 	assert.Equal(t, original.Status, roundTripped.Status)
 	assert.Equal(t, original.Attachments, roundTripped.Attachments)
 	assert.Equal(t, original.Metadata, roundTripped.Metadata)
 	assert.Equal(t, original.Channel, roundTripped.Channel)
-	assert.Equal(t, original.ThreadID, roundTripped.ThreadID)
 	assert.Equal(t, original.ConversationID, roundTripped.ConversationID)
 	assert.Equal(t, original.DeliveryText, roundTripped.DeliveryText)
 	assert.Equal(t, original.Conversation, roundTripped.Conversation)
@@ -121,6 +118,12 @@ func TestStructuredMessageEmptyFields(t *testing.T) {
 func TestStructuredMessageProtoSchema(t *testing.T) {
 	descriptor := (&brokerv1.StructuredMessage{}).ProtoReflect().Descriptor()
 
+	// Hub-set fields kept in P5d.
+	assert.Equal(t, protoreflect.FieldNumber(5), descriptor.Fields().ByName("recipient").Number())
+	assert.Equal(t, protoreflect.FieldNumber(6), descriptor.Fields().ByName("recipient_id").Number())
+	assert.Equal(t, protoreflect.FieldNumber(10), descriptor.Fields().ByName("plain").Number())
+	assert.Equal(t, protoreflect.FieldNumber(18), descriptor.Fields().ByName("channel").Number())
+
 	assert.Equal(t, protoreflect.FieldNumber(21), descriptor.Fields().ByName("conversation_id").Number())
 	assert.Equal(t, protoreflect.FieldNumber(22), descriptor.Fields().ByName("delivery_text").Number())
 	convField := descriptor.Fields().ByName("conversation")
@@ -134,9 +137,23 @@ func TestStructuredMessageProtoSchema(t *testing.T) {
 	kindField := convDesc.Fields().ByName("kind")
 	require.NotNil(t, kindField)
 	assert.Equal(t, protoreflect.FieldNumber(5), kindField.Number())
-	assert.Nil(t, descriptor.Fields().ByName("visibility"))
-	assert.True(t, descriptor.ReservedRanges().Has(20))
-	assert.True(t, descriptor.ReservedNames().Has("visibility"))
+
+	// Reserved fields (numbers and names): 7/recipients, 11/raw, 14/observer_only, 19/thread_id, 20/visibility.
+	for _, r := range []struct {
+		num  protoreflect.FieldNumber
+		name protoreflect.Name
+	}{
+		{7, "recipients"},
+		{11, "raw"},
+		{14, "observer_only"},
+		{19, "thread_id"},
+		{20, "visibility"},
+	} {
+		assert.Nil(t, descriptor.Fields().ByNumber(r.num), "field %d must not be redefined", r.num)
+		assert.Nil(t, descriptor.Fields().ByName(r.name), "field %q must not be redefined", r.name)
+		assert.True(t, descriptor.ReservedRanges().Has(r.num), "field number %d must stay reserved", r.num)
+		assert.True(t, descriptor.ReservedNames().Has(r.name), "field name %q must stay reserved", r.name)
+	}
 }
 
 func TestConversationKindWireRoundTrip(t *testing.T) {

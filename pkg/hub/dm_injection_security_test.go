@@ -131,13 +131,18 @@ func TestDMKeyIngress_UnauthorizedAgentCanInjectIntoForeignDM(t *testing.T) {
 	// ---------------------------------------------------------------
 	sendOutbound := func(agent *store.Agent, projectID, msg, channel, threadID string) *httptest.ResponseRecorder {
 		t.Helper()
-		body, err := json.Marshal(OutboundMessageRequest{
-			RecipientID: victimUserID,
-			Recipient:   "user:Victim User",
-			Msg:         msg,
-			Channel:     channel,
-			ThreadID:    threadID,
-		})
+		payload := map[string]any{
+			"recipient_id": victimUserID,
+			"recipient":    "user:Victim User",
+			"msg":          msg,
+		}
+		if channel != "" {
+			payload["channel"] = channel
+		}
+		if threadID != "" {
+			payload["thread_id"] = threadID
+		}
+		body, err := json.Marshal(payload)
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost,
 			"/api/v1/agents/"+agent.ID+"/outbound-message",
@@ -171,7 +176,7 @@ func TestDMKeyIngress_UnauthorizedAgentCanInjectIntoForeignDM(t *testing.T) {
 	// Step 1: Agent B sends a legitimate message into the B↔V DM.
 	// This is the "floor" — if V cannot read this, the test is broken.
 	// ---------------------------------------------------------------
-	rr := sendOutbound(agentB, p2.ID, "legitimate message from B", "web", dmKey)
+	rr := sendOutbound(agentB, p2.ID, "legitimate message from B", "", "")
 	require.Equal(t, http.StatusOK, rr.Code,
 		"Floor message (agent B → V): expected 200, got %d: %s", rr.Code, rr.Body.String())
 
