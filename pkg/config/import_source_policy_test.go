@@ -358,9 +358,16 @@ func TestCheckHubImportSourceWithOptions_GitLabRefType(t *testing.T) {
 		require.NoError(t, err, raw)
 		assert.Equal(t, want, got, raw)
 
-		// With MultiProviderSCM=false, gitlab.com is still refused.
+		// With MultiProviderSCM=false, gitlab.com is still refused even when
+		// explicitly allowlisted (experiment-off parity with main).
 		_, err = CheckHubImportSourceWithOptions(raw, nil, ImportSourcePolicyOptions{MultiProviderSCM: false})
 		require.ErrorIs(t, err, ErrImportSourceNotAllowed, raw)
+		assert.NotContains(t, err.Error(), raw)
+
+		allowlist, normErr := NormalizeAllowedImportSources([]string{"https://gitlab.com/"})
+		require.NoError(t, normErr)
+		_, err = CheckHubImportSourceWithOptions(raw, allowlist, ImportSourcePolicyOptions{MultiProviderSCM: false})
+		require.ErrorIs(t, err, ErrImportSourceNotAllowed, "allowlisted gitlab with ?ref_type must be refused when MultiProviderSCM=false: %s", raw)
 		assert.NotContains(t, err.Error(), raw)
 	}
 
@@ -368,4 +375,23 @@ func TestCheckHubImportSourceWithOptions_GitLabRefType(t *testing.T) {
 	_, err := NormalizeAllowedImportSources([]string{"https://gitlab.com/grp/repo?ref_type=heads"})
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "ref_type")
+}
+
+func TestStripGitLabRefTypeQuery(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=heads", "https://gitlab.com/grp/repo/-/tree/main/templates"},
+		{"https://gitlab.com/grp/repo/-/tree/v1.0/templates?ref_type=tags", "https://gitlab.com/grp/repo/-/tree/v1.0/templates"},
+		{"https://GitLab.com/grp/repo/-/tree/main/templates?ref_type=heads", "https://GitLab.com/grp/repo/-/tree/main/templates"},
+		{"https://gitlab.com/grp/repo/-/tree/main/templates", "https://gitlab.com/grp/repo/-/tree/main/templates"},
+		{"https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=other", "https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=other"},
+		{"https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=heads&x=1", "https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=heads&x=1"},
+		{"https://github.com/org/repo/tree/main/templates?ref_type=heads", "https://github.com/org/repo/tree/main/templates?ref_type=heads"},
+		{":gcs:bucket/templates", ":gcs:bucket/templates"},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, StripGitLabRefTypeQuery(tc.in), tc.in)
+	}
 }

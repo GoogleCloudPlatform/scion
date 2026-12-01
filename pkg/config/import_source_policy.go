@@ -294,6 +294,23 @@ func isGitLabRefTypeQuery(host, rawQuery string) bool {
 	return ok && entry.Provider == scm.GitLab
 }
 
+// StripGitLabRefTypeQuery removes a GitLab ?ref_type=heads or ?ref_type=tags
+// query parameter from an HTTPS GitLab web URL so stored and derived child
+// source URLs do not carry the redundant query string. Non-GitLab URLs and
+// URLs carrying any other query are returned unchanged.
+func StripGitLabRefTypeQuery(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || u.RawQuery == "" {
+		return raw
+	}
+	if !isGitLabRefTypeQuery(strings.ToLower(u.Hostname()), u.RawQuery) {
+		return raw
+	}
+	u.RawQuery = ""
+	u.ForceQuery = false
+	return u.String()
+}
+
 // cleanImportPath reports whether p (a path with no leading '/') has no "."
 // or ".." segment and no empty segment except a trailing one.
 func cleanImportPath(p string) bool {
