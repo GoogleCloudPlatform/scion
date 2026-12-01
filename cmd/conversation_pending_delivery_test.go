@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -65,6 +66,17 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 	base := time.Now().UTC().Add(-5 * time.Minute)
 	fixtures := []store.Message{
 		{
+			ID:             "msg-caller-pending",
+			ConversationID: convID,
+			Sender:         "user:alice@example.com",
+			Recipient:      "agent:" + callerSlug,
+			RecipientID:    callerID,
+			Msg:            "CALLER_PENDING_BODY",
+			DispatchState:  store.MessageDispatchPending,
+			DeliveryStatus: store.DeliveryStatusAccepted,
+			CreatedAt:      base.Add(4 * time.Minute),
+		},
+		{
 			ID:             "msg-caller-accepted",
 			ConversationID: convID,
 			Sender:         "user:alice@example.com",
@@ -85,6 +97,30 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 			DispatchState:  store.MessageDispatchAwaitingSession,
 			// DeliveryStatus intentionally empty to verify derivation fallback.
 			CreatedAt: base.Add(2 * time.Minute),
+		},
+		{
+			ID:             "msg-caller-deferred",
+			ConversationID: convID,
+			Sender:         "user:alice@example.com",
+			Recipient:      "agent:" + callerSlug,
+			RecipientID:    callerID,
+			Msg:            "CALLER_DEFERRED_BODY",
+			DispatchState:  store.MessageDispatchDeferred,
+			DeliveryStatus: store.DeliveryStatusAccepted,
+			CreatedAt:      base.Add(90 * time.Second),
+		},
+		{
+			ID:             "msg-caller-decision-confirm",
+			ConversationID: convID,
+			Sender:         "user:alice@example.com",
+			Recipient:      "agent:" + callerSlug,
+			RecipientID:    callerID,
+			Msg:            "CALLER_DECISION_CONFIRM_BODY",
+			Type:           messages.TypeDecisionResponse,
+			DispatchState:  store.MessageDispatchDispatched,
+			DeliveryStatus: store.DeliveryStatusAccepted,
+			// DispatchedAt intentionally nil: comment-free confirmations are never dispatched.
+			CreatedAt: base.Add(75 * time.Second),
 		},
 		{
 			ID:             "msg-caller-delivered",
@@ -133,13 +169,21 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 	assertTableAnnotations := func(t *testing.T, out string) {
 		t.Helper()
 		const wantNote = "(pending delivery to agent:worker-a)"
-		assert.Equal(t, 2, strings.Count(out, wantNote),
-			"expected annotation on exactly the 2 accepted rows addressed to caller; output:\n%s", out)
+		assert.Equal(t, 3, strings.Count(out, wantNote),
+			"expected annotation on exactly the 3 in-flight rows addressed to caller (pending, dispatched, awaiting_session); output:\n%s", out)
 		assert.NotContains(t, out, "(pending delivery to agent:worker-b)",
 			"other recipient's accepted row must not be annotated; output:\n%s", out)
-		// Verify the delivered row does not have a pending notice right after it.
+		// Verify delivered, deferred, and other-recipient rows do not have a pending notice right after them.
 		lines := strings.Split(out, "\n")
 		for i, line := range lines {
+			if strings.Contains(line, "CALLER_DEFERRED_BODY") && i+1 < len(lines) {
+				assert.NotContains(t, lines[i+1], "pending delivery",
+					"deferred row must never be followed by pending delivery notice")
+			}
+			if strings.Contains(line, "CALLER_DECISION_CONFIRM_BODY") && i+1 < len(lines) {
+				assert.NotContains(t, lines[i+1], "pending delivery",
+					"comment-free decision confirmation must not be followed by pending delivery notice")
+			}
 			if strings.Contains(line, "CALLER_DELIVERED_BODY") && i+1 < len(lines) {
 				assert.NotContains(t, lines[i+1], "pending delivery",
 					"delivered row must not be followed by pending delivery notice")
@@ -154,14 +198,14 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 	assertFullAnnotations := func(t *testing.T, out string) {
 		t.Helper()
 		const wantNote = "(pending delivery to agent:worker-a)"
-		assert.Equal(t, 2, strings.Count(out, wantNote),
-			"expected annotation on exactly the 2 accepted rows addressed to caller in --full mode; output:\n%s", out)
+		assert.Equal(t, 3, strings.Count(out, wantNote),
+			"expected annotation on exactly the 3 in-flight rows addressed to caller in --full mode; output:\n%s", out)
 		assert.NotContains(t, out, "(pending delivery to agent:worker-b)")
 		for _, line := range strings.Split(out, "\n") {
-			if strings.Contains(line, "msg-caller-accepted") || strings.Contains(line, "msg-caller-held-derived") {
+			if strings.Contains(line, "msg-caller-pending") || strings.Contains(line, "msg-caller-accepted") || strings.Contains(line, "msg-caller-held-derived") {
 				assert.Contains(t, line, wantNote)
 			}
-			if strings.Contains(line, "msg-caller-delivered") || strings.Contains(line, "msg-other-accepted") {
+			if strings.Contains(line, "msg-caller-deferred") || strings.Contains(line, "msg-caller-decision-confirm") || strings.Contains(line, "msg-caller-delivered") || strings.Contains(line, "msg-other-accepted") {
 				assert.NotContains(t, line, "pending delivery")
 			}
 		}
@@ -171,13 +215,17 @@ func TestConversationCatchUpAndMessages_PendingDeliveryAnnotation(t *testing.T) 
 		t.Helper()
 		var parsed messageListJSONOutput
 		require.NoError(t, json.Unmarshal([]byte(out), &parsed))
-		require.Len(t, parsed.Items, 4)
+		require.Len(t, parsed.Items, 7)
 		byID := map[string]store.Message{}
 		for _, item := range parsed.Items {
 			byID[item.ID] = item
 		}
+		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-pending"].DeliveryStatus)
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-accepted"].DeliveryStatus)
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-held-derived"].DeliveryStatus)
+		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-deferred"].DeliveryStatus)
+		assert.Equal(t, store.MessageDispatchDeferred, byID["msg-caller-deferred"].DispatchState)
+		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-caller-decision-confirm"].DeliveryStatus)
 		assert.Equal(t, store.DeliveryStatusDelivered, byID["msg-caller-delivered"].DeliveryStatus)
 		assert.Equal(t, store.DeliveryStatusAccepted, byID["msg-other-accepted"].DeliveryStatus)
 	}

@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -842,10 +843,7 @@ func writeGetMessageText(ctx context.Context, client hubclient.Client, out io.Wr
 	if msg.DeliveryOutcome != nil {
 		verifiedPtr = msg.DeliveryOutcome.Verified
 	}
-	deliveryStatus := msg.DeliveryStatus
-	if deliveryStatus == "" {
-		deliveryStatus = store.DeriveDeliveryStatus(msg.DispatchState)
-	}
+	deliveryStatus := messageDeliveryStatus(msg)
 	_, _ = fmt.Fprintf(tw, "DISPATCH STATE\t%s\n", msg.DispatchState)
 	_, _ = fmt.Fprintf(tw, "DISPATCHED AT\t%s\n", dispatchedAt)
 	_, _ = fmt.Fprintf(tw, "DELIVERED AT\t%s\n", deliveredAt)
@@ -1189,14 +1187,42 @@ func populateDeliveryStatuses(items []store.Message) {
 	}
 }
 
+// isPendingDeliveryState reports whether dispatchState represents a message
+// that is still in flight toward a delivery attempt (ptone/scion#10323, D7-A).
+// Deliberately excludes store.MessageDispatchDeferred: deferred rows are saved
+// for catch-up during reincarnation and are never dispatched.
+func isPendingDeliveryState(dispatchState string) bool {
+	switch dispatchState {
+	case store.MessageDispatchPending,
+		store.MessageDispatchDispatched,
+		store.MessageDispatchDelivering,
+		store.MessageDispatchAwaitingSession:
+		return true
+	default:
+		return false
+	}
+}
+
 // pendingDeliveryNotice returns "(pending delivery to <recipient>)" when msg
-// is addressed to caller and its coarse deliveryStatus is "accepted"
-// (in-flight; ptone/scion#10323, D7-A). Returns "" otherwise.
+// is addressed to caller and its dispatchState is in flight (pending,
+// dispatched, delivering, or awaiting_session; ptone/scion#10323, D7-A).
+// Deferred rows are never annotated because they are never dispatched.
+// Returns "" otherwise.
 func pendingDeliveryNotice(msg *store.Message, caller conversationCaller) string {
 	if !caller.matchesRecipient(msg) {
 		return ""
 	}
-	if messageDeliveryStatus(msg) != store.DeliveryStatusAccepted {
+	if !isPendingDeliveryState(msg.DispatchState) {
+		return ""
+	}
+	// Comment-free decision confirmations (pkg/hub/decisions_answer.go
+	// decisionResponseStoreMessage with willDeliver=false) are stored with
+	// DispatchState=dispatched and DispatchedAt=nil and are never handed to a
+	// dispatcher, making them indistinguishable from in-flight direct decision
+	// answers at this layer. Skip annotating them rather than showing a
+	// permanent "(pending delivery ...)" note; if a real decision answer arrives
+	// later, message_id deduplication handles the repeat (ptone/scion#10323).
+	if msg.Type == messages.TypeDecisionResponse && msg.DispatchState == store.MessageDispatchDispatched && msg.DispatchedAt == nil {
 		return ""
 	}
 	recipient := msg.Recipient
