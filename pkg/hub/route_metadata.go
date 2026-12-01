@@ -981,6 +981,11 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Classification: RouteHubAdmin,
 		Permission:     "hub.allow_list.read", Resource: "hub", Action: "read",
 	},
+	"/api/v1/admin/federated-workloads": {
+		Pattern: "/api/v1/admin/federated-workloads", RouteID: "admin.federatedWorkloads",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+	},
 	"/api/v1/admin/users/invite/bulk": {
 		Pattern: "/api/v1/admin/users/invite/bulk", RouteID: "admin.users.invite.bulk",
 		Classification: RouteHubAdmin,

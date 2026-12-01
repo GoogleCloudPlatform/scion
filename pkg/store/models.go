@@ -2096,6 +2096,12 @@ func (u *User) IsFederated() bool {
 	return u != nil && u.Kind == UserKindFederated
 }
 
+// IsFederatedWorkload reports whether u is a federated workload account
+// (kind federated with a workload marker in FederatedEmail).
+func (u *User) IsFederatedWorkload() bool {
+	return u.IsFederated() && u.FederatedEmail != nil && IsFederatedWorkloadMarker(*u.FederatedEmail)
+}
+
 // IsTestIdentity reports whether u is any hub-issued test identity: every
 // kind other than human. A row with an empty or unrecognized kind is not
 // reported as a test identity here; authorization reads the kind through

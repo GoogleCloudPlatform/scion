@@ -46,6 +46,21 @@ func newFedPathsAccount(t *testing.T, st store.Store) *store.User {
 	return u
 }
 
+// newFedPathsWorkloadAccount creates an active federated workload account
+// carrying the deterministic reserved workload marker (ptone/scion#10377).
+func newFedPathsWorkloadAccount(t *testing.T, st store.Store) *store.User {
+	t.Helper()
+	issuer := fedPathsIssuer
+	marker, err := store.FederatedWorkloadMarkerEmail(issuer, "workload-sub-1")
+	require.NoError(t, err)
+	u := &store.User{
+		DisplayName: "Deploy SA", Kind: store.UserKindFederated, Status: store.UserStatusActive,
+		HomeIssuer: &issuer, FederatedEmail: &marker,
+	}
+	require.NoError(t, st.CreateFederatedUser(context.Background(), u))
+	return u
+}
+
 // fedAddresses are the two addresses a caller could try for acct.
 func fedAddresses(acct *store.User) []string {
 	return []string{acct.Email, *acct.FederatedEmail}
@@ -222,4 +237,85 @@ func TestFederatedAccount_InviteNeverResolvesAccount(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.UserStatusActive, got.Status)
 	assert.Equal(t, acct.Email, got.Email)
+}
+
+// Workload marker accounts (ptone/scion#10377) inherit every federated account
+// isolation invariant: sign-in, hub tokens, project member add, role bindings,
+// group membership, message-by-email, broker inbound sender, and invite all
+// refuse or ignore the workload account and its marker/synthetic addresses.
+func TestFederatedWorkloadAccount_AllGeneralPathsRefused(t *testing.T) {
+	srv, st, owner, _, project := setupProjectMembersTest(t)
+	ctx := context.Background()
+	acct := newFedPathsWorkloadAccount(t, st)
+	require.True(t, acct.IsFederatedWorkload())
+
+	// 1. Sign-in refuses both synthetic and marker addresses.
+	for _, addr := range fedAddresses(acct) {
+		u, err := srv.provisionUser(ctx, &ExternalUserInfo{Email: addr, DisplayName: "x"})
+		assert.Error(t, err, "provisionUser(%q) must fail", addr)
+		assert.Nil(t, u)
+	}
+
+	// 2. Hub user token refused.
+	rec := doRequestAsUser(t, srv, acct, http.MethodGet, "/api/v1/projects", nil)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+
+	// 3. Project member add refused (by synthetic, marker, and ID).
+	memberRoleDef, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	for _, principal := range append(fedAddresses(acct), acct.ID) {
+		r := doRequestAsUser(t, srv, owner, http.MethodPost,
+			"/api/v1/projects/"+project.ID+"/members",
+			addProjectMemberRequest{RoleDefinitionID: memberRoleDef.ID, PrincipalType: "user", PrincipalID: principal})
+		assert.GreaterOrEqual(t, r.Code, 400, "member add %q: %s", principal, r.Body.String())
+		assert.Less(t, r.Code, 500, "member add %q: %s", principal, r.Body.String())
+	}
+
+	// 4. General role binding refused.
+	for _, principal := range append(fedAddresses(acct), acct.ID) {
+		r := doRequest(t, srv, http.MethodPost, "/api/v1/admin/role-bindings", createRoleBindingRequest{
+			RoleDefinitionID: memberRoleDef.ID, PrincipalType: store.RoleBindingPrincipalUser, PrincipalID: principal,
+			ScopeType: store.RoleScopeProject, ScopeID: project.ID,
+		})
+		assert.GreaterOrEqual(t, r.Code, 400, "role binding %q: %s", principal, r.Body.String())
+		assert.Less(t, r.Code, 500, "role binding %q: %s", principal, r.Body.String())
+	}
+
+	// 5. Group member add & hub-members auto-join refused.
+	group := &store.Group{ID: uuid.NewString(), Name: "fed-wl-group", Slug: "fed-wl-group"}
+	require.NoError(t, st.CreateGroup(ctx, group))
+	for _, principal := range append(fedAddresses(acct), acct.ID) {
+		r := doRequest(t, srv, http.MethodPost, "/api/v1/groups/"+group.ID+"/members", AddGroupMemberRequest{
+			MemberType: store.GroupMemberTypeUser, MemberID: principal, Role: store.GroupMemberRoleMember,
+		})
+		assert.GreaterOrEqual(t, r.Code, 400, "group add %q: %s", principal, r.Body.String())
+		assert.Less(t, r.Code, 500, "group add %q: %s", principal, r.Body.String())
+	}
+	assert.ErrorIs(t, syncHubRoleGrants(ctx, st, acct.ID, store.UserRoleMember, store.SystemReconcileCreatedBy),
+		store.ErrFederatedAccountRefused)
+
+	// 6. Message-by-email never resolves the workload account.
+	agent := &store.Agent{ID: tid("fed-wl-msg-agent"), ProjectID: project.ID}
+	for _, addr := range fedAddresses(acct) {
+		w := httptest.NewRecorder()
+		_, err := srv.resolveOutboundRouting(ctx, w, &OutboundMessageRequest{Recipient: "user:" + addr, Msg: "hi"}, agent)
+		assert.ErrorIs(t, err, store.ErrNotFound, "recipient %q", addr)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	}
+
+	// 7. Broker inbound sender refuses synthetic, marker, and row.
+	for _, addr := range fedAddresses(acct) {
+		assert.True(t, emailResolvedPrincipalRefused(addr, nil), "synthetic/marker %q refused before lookup", addr)
+		assert.True(t, emailResolvedPrincipalRefused(addr, acct), "workload row refused")
+		_, err := st.GetUserByEmail(ctx, addr)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+	}
+
+	// 8. Invite refuses both synthetic and marker addresses.
+	for _, addr := range fedAddresses(acct) {
+		_, _, err := createPendingUserTx(ctx, st, PendingUserSpec{Email: addr, InvitedBy: tid("fed-wl-inviter")})
+		assert.Error(t, err, "invite(%q) must fail", addr)
+	}
+
+	assertFedAccountUngranted(t, st, acct)
 }

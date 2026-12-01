@@ -435,7 +435,8 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		delete(checked, m)
 	}
 	exempt := map[string]string{
-		"seedDevUser": "seeds the config-fixed dev pseudo-user (DevUserID); no request input reaches it",
+		"seedDevUser":               "seeds the config-fixed dev pseudo-user (DevUserID); no request input reaches it",
+		"registerFederatedWorkload": "admin-only route (hub.config.update, federation.project_visitors) creating workload accounts only; no email input reaches CreateFederatedUser (FederatedEmail is the deterministic fed+wl-<hash>@<issuer>.invalid marker), and federationPrincipalRefusal rejects transport identities at token verification",
 		// internal/hubtestutil (scanned through guardScanSubdirs): only test
 		// code may import it (its no_hub_import_test.go).
 		"SystemRoleUserWithPermissions": "test-only fixture seeder (internal/hubtestutil): creates the user a test names in the test's own store; no request input reaches it",
@@ -443,7 +444,8 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"CreateTestUserWithProjectRole": "test-only fixture seeder (internal/hubtestutil): creates the user a test names in the test's own store; no request input reaches it",
 		// internal/hubstorefakes (scanned through guardScanSubdirs): only test
 		// code may import it (declared testsupport in hack/areadag/dag.txt).
-		"CreateUser": "test-only store wrapper (internal/hubstorefakes.HookStore): forwards to embedded store.Store; no request input reaches it",
+		"CreateUser":          "test-only store wrapper (internal/hubstorefakes.HookStore): forwards to embedded store.Store; no request input reaches it",
+		"CreateFederatedUser": "test-only store wrapper (internal/hubstorefakes.HookStore): forwards to embedded store.Store; no request input reaches it",
 	}
 	// Helpers whose callers carry the check, with every caller listed.
 	helperCallers := map[string][]string{
@@ -461,12 +463,12 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"handleAdminAllowListAdd": true, "handleAdminAllowListImport": true,
 		"createPendingUserTx": true, "provisionNewUser": true, "provisionUser": true, "handleTestLogin": true,
 		"seedDevUser": true, "proxyAuthMiddleware": true, "handleOAuthCallback": true,
-		"grantProjectVisitor": true, "linkPendingVisitor": true,
+		"grantProjectVisitor": true, "linkPendingVisitor": true, "registerFederatedWorkload": true,
 		// Test-only fixture seeders in the test support packages
 		// (internal/hubtestutil and internal/hubstorefakes, scanned through
 		// guardScanSubdirs), not request-path user creators; exempt above.
 		"SystemRoleUserWithPermissions": true, "CreateTestUserWithRole": true, "CreateTestUserWithProjectRole": true,
-		"CreateUser": true,
+		"CreateUser": true, "CreateFederatedUser": true,
 	}, creators, "every function that calls CreateUser, CreateFederatedUser or another checked Create*User method")
 	// The testsupport exemptions are keyed by function name, so each name may
 	// occur in the census only in files under its testsupport directory: a
@@ -477,6 +479,7 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"CreateTestUserWithRole":        "internal/hubtestutil/",
 		"CreateTestUserWithProjectRole": "internal/hubtestutil/",
 		"CreateUser":                    "internal/hubstorefakes/",
+		"CreateFederatedUser":           "internal/hubstorefakes/",
 	} {
 		var files []string
 		for _, recvs := range census {

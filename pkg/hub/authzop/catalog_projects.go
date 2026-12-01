@@ -407,7 +407,7 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "project.visitors.add",
 		Domain:      "project.visitors",
-		Description: "Grant a user of a trusted issuer visitor access to a project by email; creates the federated account in status pending when none exists",
+		Description: "Grant a user or registered workload of a trusted issuer visitor access to a project by email or {issuer, subject}; the email form creates the federated account in status pending when none exists, while the subject form requires an existing active workload account and never creates an account",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/visitors", Method: "POST"},
 		},
@@ -420,7 +420,7 @@ var projectOperations = []OperationSpec{
 		DelegationDescription: "The actor must hold every permission of the project-visitor role on the project (an unscoped local platform admin passes)",
 		Governance: &GovernancePolicy{
 			Kind:        GovernancePeerSuperior,
-			Description: "Holders of project.manage_visitors (project owners and admins, and hub admins) grant visitor access; granting also needs every permission of the project-visitor role on the project. A visitor holds no management authority. The issuer must be trusted with allow_visitor_grants and the email must pass its allowed_emails and allowed_domains.",
+			Description: "Holders of project.manage_visitors (project owners and admins, and hub admins) grant visitor access; granting also needs every permission of the project-visitor role on the project. A visitor holds no management authority. Both forms are gated by federation.project_visitors. For the email form, the issuer must be trusted with allow_visitor_grants and the email must pass its allowed_emails and allowed_domains. For the subject form, (issuer, subject) must already be registered as an active workload account via hub.federatedworkloads.register.",
 		},
 		AuthorityEval: AuthorityEvalNone,
 		Invariants: []Invariant{
@@ -429,7 +429,7 @@ var projectOperations = []OperationSpec{
 		AuditObligation: &AuditObligation{
 			EventType:     "project_visitor_grant",
 			ContextFields: []string{"actor_id", "project_id"},
-			AfterFields:   []string{"visitor_id", "issuer", "email", "not_before", "expires_at"},
+			AfterFields:   []string{"visitor_id", "principal", "issuer", "email (person form only)", "subject", "not_before", "expires_at"},
 			Atomic:        true,
 		},
 		DenialCodes: []DenialCode{DenialForbidden, DenialCredentialInsufficient, DenialPrincipalIneligible, DenialConflict},
@@ -437,6 +437,7 @@ var projectOperations = []OperationSpec{
 			{Package: "pkg/hub", Function: "TestProjectVisitors_AddListRemove"},
 			{Package: "pkg/hub", Function: "TestProjectVisitors_GrantNeedsEveryVisitorPermission"},
 			{Package: "pkg/hub", Function: "TestProjectVisitors_AuditFailureLeavesNoChange"},
+			{Package: "pkg/hub", Function: "TestProjectVisitorGrant_SubjectFormAndMarkerSuppression"},
 		},
 		Bearer: SessionOnly(ReasonGovernancePending),
 	},

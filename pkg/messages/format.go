@@ -51,6 +51,10 @@ const (
 	// MetadataSenderDisplay is the visitor's display label, as in
 	// "alice@corp.example (visitor via idp.example)".
 	MetadataSenderDisplay = "sender_display"
+	// MetadataSenderWorkload is the workload class ("service" or "agent") on
+	// a message whose sender is a linked federated workload account
+	// (ptone/scion#10377). Absent on person visitors and local users.
+	MetadataSenderWorkload = "sender_workload"
 )
 
 // MetadataSenderTimezone is the IANA time zone name for a human sender, so
@@ -109,10 +113,11 @@ var deliveryMetadataAllowlist = map[string]bool{
 	"body_chars":     true,
 	"body_sha256":    true,
 	// ptone/scion#4603: hub-set only (see MetadataSenderVisitor).
-	MetadataSenderVisitor: true,
-	MetadataSenderEmail:   true,
-	MetadataSenderIssuer:  true,
-	MetadataSenderDisplay: true,
+	MetadataSenderVisitor:  true,
+	MetadataSenderEmail:    true,
+	MetadataSenderIssuer:   true,
+	MetadataSenderDisplay:  true,
+	MetadataSenderWorkload: true,
 	// Hub-set only (see MetadataSenderTimezone).
 	MetadataSenderTimezone:       true,
 	MetadataSenderTimezoneSource: true,

@@ -73,6 +73,14 @@ func validateFederatedUser(u *store.User) error {
 	}
 	issuer := store.NormalizeFederatedIssuer(*u.HomeIssuer)
 	email := store.NormalizeFederatedEmail(*u.FederatedEmail)
+	if store.IsFederatedSyntheticEmail(email) {
+		if !store.IsFederatedWorkloadMarker(email) {
+			return fmt.Errorf("%w: a federated account's email may not be a synthetic address", store.ErrInvalidInput)
+		}
+		if u.Status != store.UserStatusActive {
+			return fmt.Errorf("%w: a federated workload account must be %s", store.ErrInvalidInput, store.UserStatusActive)
+		}
+	}
 	u.HomeIssuer = &issuer
 	u.FederatedEmail = &email
 	u.Role = store.UserRoleViewer
