@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -70,6 +71,29 @@ const (
 
 // ErrExperimentOff refuses to start while hub.conduit is off.
 var ErrExperimentOff = errors.New("--role relay requires the hub.conduit experiment; turn it on in the hub's settings")
+
+// ErrHubSchemaNotPresent refuses to start when the database has not been
+// migrated by a hub yet (relays never migrate the schema).
+var ErrHubSchemaNotPresent = errors.New("hub schema not present: start or upgrade the hubs first")
+
+// pgUndefinedTable is the PostgreSQL SQLSTATE for a missing relation (table).
+const pgUndefinedTable = "42P01"
+
+// isMissingRelationError reports whether err indicates the hub schema's
+// tables do not exist yet: PostgreSQL SQLSTATE 42P01 (via SQLState() or
+// formatted error text) or SQLite's "no such table".
+func isMissingRelationError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var sqlErr interface{ SQLState() string }
+	if errors.As(err, &sqlErr) {
+		return sqlErr.SQLState() == pgUndefinedTable
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "SQLSTATE "+pgUndefinedTable) ||
+		strings.Contains(msg, "no such table")
+}
 
 // ExperimentSource reads whether hub.conduit is on, resolved as the hub
 // resolves it.
@@ -245,7 +269,8 @@ type Server struct {
 	internal *http.Server
 }
 
-// waitExperiment checks hub.conduit at startup: off refuses to start; an
+// waitExperiment checks hub.conduit at startup: off refuses to start; a
+// missing hub schema (SQLSTATE 42P01 / no such table) fails fast; an
 // unreadable or not-yet-seeded setting is retried every StartupRetry until
 // StartupDeadline has passed on cfg.Clock, then fails.
 func waitExperiment(ctx context.Context, cfg *Config) error {
@@ -266,6 +291,12 @@ func waitExperiment(ctx context.Context, cfg *Config) error {
 		// reported as a missed deadline: the caller gets ctx's error.
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
+		}
+		// A missing relation (empty, unmigrated database) is not a
+		// transient error; fail fast with an actionable message since
+		// relays never migrate the schema.
+		if isMissingRelationError(err) {
+			return fmt.Errorf("conduit relay: %w: %w", ErrHubSchemaNotPresent, err)
 		}
 		left := deadline.Sub(cfg.Clock.Now())
 		if left <= 0 {
