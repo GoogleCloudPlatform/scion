@@ -1043,6 +1043,26 @@ func (s *Server) expireSingleAttempt(ctx context.Context, attempt *store.MCPAuth
 	return updated
 }
 
+func (s *Server) cancelSingleAttempt(ctx context.Context, attempt *store.MCPAuthAttempt, now time.Time) (*store.MCPAuthAttempt, bool) {
+	ec := mcpauth.ErrCancelled
+	updated, err := s.store.TransitionMCPAuthAttempt(ctx, store.MCPAuthAttemptTransition{
+		ID:              attempt.ID,
+		ExpectedVersion: attempt.Version,
+		AllowedFrom:     []mcpauth.State{mcpauth.StateStarting, mcpauth.StateAwaitingAuthorization, mcpauth.StateAuthorized, mcpauth.StateChecking, mcpauth.StateVerificationFailed},
+		ToState:         mcpauth.StateCancelled,
+		ErrorCode:       &ec,
+		TerminalAt:      &now,
+		Now:             now,
+	})
+	if err != nil {
+		if latest, gerr := s.store.GetMCPAuthAttempt(ctx, attempt.ID); gerr == nil && latest != nil {
+			return latest, false
+		}
+		return attempt, false
+	}
+	return updated, true
+}
+
 func (s *Server) failSingleAttempt(ctx context.Context, attempt *store.MCPAuthAttempt, code mcpauth.ErrorCode, now time.Time) *store.MCPAuthAttempt {
 	updated, err := s.store.TransitionMCPAuthAttempt(ctx, store.MCPAuthAttemptTransition{
 		ID:              attempt.ID,
@@ -1284,6 +1304,25 @@ func (s *Server) runMCPAuthSweepLoop(ctx context.Context) {
 
 func (s *Server) expireMCPAuthAttemptsOnce(ctx context.Context) {
 	if s.store == nil {
+		return
+	}
+	if !s.experimentEnabled(experiments.MCPClientAuth) {
+		activeRows, err := s.store.ListActiveMCPAuthAttempts(ctx, "", "")
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				slog.Warn("MCP auth disable sweep list failed", "error", err)
+			}
+			return
+		}
+		now := time.Now().UTC()
+		for _, attempt := range activeRows {
+			if attempt.State.IsTerminal() {
+				continue
+			}
+			if cancelled, ok := s.cancelSingleAttempt(ctx, attempt, now); ok {
+				s.bestEffortBrokerCancel(ctx, nil, cancelled)
+			}
+		}
 		return
 	}
 	now := time.Now().UTC()
