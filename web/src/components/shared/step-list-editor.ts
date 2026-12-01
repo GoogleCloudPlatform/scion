@@ -43,7 +43,7 @@ import {
   type TemplateResult,
 } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
-import { specTextareaStyles } from './system-one/spec-editor.js';
+import { specTextareaStyles } from './styles.js';
 import { Directive, directive, type ElementPart } from 'lit/directive.js';
 import { repeat } from 'lit/directives/repeat.js';
 

@@ -43,6 +43,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
+import { specTextareaStyles } from '../styles.js';
 
 /**
  * Default maximum spec payload size in UTF-8 bytes (16 KiB).
@@ -116,41 +117,6 @@ export function checkSpecJson(
   }
   return { kind: 'ok', bytes };
 }
-
-/**
- * Shared styled monospace multiline `<textarea>` rules used by both
- * `<scion-system-one-spec-editor>` and message-policy CEL step editors (Item D).
- */
-export const specTextareaStyles = css`
-  .spec-textarea {
-    width: 100%;
-    box-sizing: border-box;
-    min-height: 7rem;
-    padding: 0.5rem 0.625rem;
-    font-family: var(--scion-font-mono);
-    font-size: 0.8125rem;
-    line-height: 1.45;
-    color: var(--scion-text);
-    background: var(--scion-surface);
-    border: 1px solid var(--scion-border);
-    border-radius: var(--scion-radius-sm);
-    resize: vertical;
-  }
-
-  .spec-textarea:focus {
-    outline: 2px solid var(--scion-border-active);
-    outline-offset: 1px;
-  }
-
-  .spec-textarea[readonly] {
-    background: var(--scion-bg-subtle);
-    color: var(--scion-text-secondary);
-  }
-
-  .spec-textarea.has-error {
-    border-color: var(--sl-color-danger-500);
-  }
-`;
 
 @customElement('scion-system-one-spec-editor')
 export class ScionSystemOneSpecEditor extends LitElement {
