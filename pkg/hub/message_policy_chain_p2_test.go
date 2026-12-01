@@ -557,7 +557,10 @@ func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 				chain: &store.MessagePolicyChain{
 					Version: store.MessagePolicyChainVersion,
 					Steps: []store.MessagePolicyStep{
-						{ID: "s1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+						// Includes a judgment/system_one step to pin that an unsupported shape
+						// containing judgment steps still fails chain_unsupported (not dialect_disabled)
+						// with no Phase A execution when hub.system_one is OFF.
+						{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
 						{ID: "s2", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
 						{ID: "s3", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
 						{ID: "s4", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
@@ -644,7 +647,8 @@ func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 	})
 
 	// F6: 3-judgment-step chains are now supported (max-2 limit removed); with
-	// hub.system_one OFF they fail closed as failed/dialect_disabled on E1 and shadow.
+	// hub.system_one OFF they fail closed as failed/dialect_disabled on every path
+	// (E1, agent_dm, copy, shadow).
 	t.Run("three_judgment_steps_s1_off_dialect_disabled", func(t *testing.T) {
 		f := newMPChainP2Fixture(t, true, true)
 		threeJChain := &store.MessagePolicyChain{
@@ -659,9 +663,12 @@ func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 			name    string
 			surface string
 			mode    string
+			unitIdx int
 		}{
-			{"E1", store.MessagePolicySurfaceAgentToUser, store.MessagePolicyModeEnforce},
-			{"shadow", store.MessagePolicySurfaceAgentToUser, store.MessagePolicyModeShadow},
+			{"E1", store.MessagePolicySurfaceAgentToUser, store.MessagePolicyModeEnforce, 0},
+			{"agent_dm", store.MessagePolicySurfaceAgentDM, store.MessagePolicyModeEnforce, 0},
+			{"copy", store.MessagePolicySurfaceMentionDelivery, store.MessagePolicyModeEnforce, 1},
+			{"shadow", store.MessagePolicySurfaceAgentToUser, store.MessagePolicyModeShadow, 0},
 		}
 		for _, sf := range surfaces {
 			t.Run(sf.name, func(t *testing.T) {
@@ -677,15 +684,16 @@ func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 					Chain:         threeJChain,
 					OnFailed:      store.MessagePolicyOutcomeAdmit,
 				}
-				units := []policyEvalUnit{{
-					isOrigin: true,
+				units := make([]policyEvalUnit, sf.unitIdx+1)
+				units[sf.unitIdx] = policyEvalUnit{
+					isOrigin: sf.unitIdx == 0,
 					hasFacts: true,
 					snap:     h2FactSnapshot{surface: sf.surface, projectID: f.project.ID, msgBody: "hello"},
 					facts:    messagepolicy.Facts{Surface: sf.surface, Message: messagepolicy.MessageFacts{Body: "hello"}},
-				}}
+				}
 				rows := f.srv.evaluateMatchedPoliciesAcrossUnits(
 					ctx,
-					[]matchedPolicyUnits{{policy: pol, unitIdxs: []int{0}}},
+					[]matchedPolicyUnits{{policy: pol, unitIdxs: []int{sf.unitIdx}}},
 					units,
 					f.project.ID,
 					messagepolicy.NewSendBudget(),

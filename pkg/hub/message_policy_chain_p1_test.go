@@ -385,11 +385,12 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 	require.Equal(t, http.StatusOK, rr.Code)
 
 	// 4. Persisted chain policy with a shape unsupported by IsChainSupported
-	// (> MaxChainSteps = 9 steps, seeded directly in store to bypass authoring
-	// validation) on agent_dm/shadow resolves as failed/chain_unsupported via
-	// on_failed=admit with NO sentinel evaluation (D4).
+	// (> MaxChainSteps = 9 steps, including a judgment/system_one step, seeded
+	// directly in store to bypass authoring validation) on agent_dm/shadow
+	// resolves as failed/chain_unsupported (never dialect_disabled, no Phase A)
+	// via on_failed=admit with NO sentinel evaluation (D4).
 	nineSteps := []store.MessagePolicyStep{
-		{ID: "s1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+		{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
 		{ID: "s2", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
 		{ID: "s3", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
 		{ID: "s4", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
