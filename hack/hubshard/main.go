@@ -145,7 +145,7 @@ func run(args []string, stdout io.Writer) error {
 	parity := flags.Bool("parity", false, "check that every test runs in exactly one shard and that every shard build compiles (see parity.go); writes nothing")
 	list := flags.Int("list", 0, "print the tests (one per line, sorted) that shard K's test binary compiles under -tags")
 	skip := flags.Int("skip", 0, "print the go test -skip pattern for shard K under -tags: the anchored names of the common files' tests, which every shard compiles and only shard 1 runs (empty for shard 1)")
-	locate := flags.Bool("locate", false, "for each test name argument print \"<name> <K>\": the shard that runs it under -tags (a common file's tests run in shard 1); fail if a name is in no shard")
+	locate := flags.Bool("locate", false, "for each test name argument print \"<name> <K>\": the shard that runs it under -tags (a common file's tests run in shard 1); prints known names before failing if any name is in no shard")
 	match := flags.String("match", "", "for each test matching the go test -run regex under -tags, print \"<name> <K>\": the shard that runs it (sorted by name; empty output if none match)")
 	shards := flags.Bool("shards", false, "print the shard numbers 1..N (one per line), for scripts that loop over every shard")
 	untag := flags.Bool("untag", false, "remove every hubshard clause and generated imports file from -dir in place (for files tagged by an older generator)")

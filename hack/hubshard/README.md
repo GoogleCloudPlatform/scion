@@ -44,7 +44,7 @@ make test-hub-postgres-integration SHARD=2 # ... only the -tags integration ones
 make hub-postgres-integration-shards   # the shards holding a -tags integration Postgres test
 make hubshard-parity                   # parse only: every test runs in exactly one shard
 make hub-dupcheck                      # parse only: no top-level name declared twice (any CI tag set)
-make test-hub-shards                   # every shard in turn (NOSQLITE=1, RACE=1 as above)
+make test-hub-shards                   # every shard in turn (NOSQLITE=1, RACE=1, VERBOSE=1 as above)
 make test-hub-sqlite                   # every shard in turn, plus the non-hub SQLite packages
 hack/hubshard/hubshard.sh              # print the shard sizes
 hack/hubshard/hubshard.sh -v           # ... and the common files (with the reason) and groups
@@ -60,7 +60,9 @@ targeted runs or mutation checks that reuse one compiled shard binary
 
 The make targets call [`shard.sh`](shard.sh), which builds the tool once
 and writes the overlay to a temporary directory (removed on exit), so they
-never leave modified files behind. [`hubshard.sh`](hubshard.sh) runs the
+never leave modified files behind. Pass `--keep-binary[=PATH]` or set
+`HUB_SHARD_KEEP_BINARY=1` (or a file/directory path) to keep the compiled
+shard test binary instead of deleting it on exit. [`hubshard.sh`](hubshard.sh) runs the
 tool the way `go run ./hack/hubshard` would, from a binary it builds into
 a temporary directory; the other make targets and CI call it. Both scripts
 build and run the tool with `GOGC=25` unless `GOGC` is set, and honour an
@@ -69,8 +71,9 @@ optional `HUB_SHARD_DEADLINE` (a Unix time: every step runs under
 `GOGC` of `shard.sh`'s test runs. Other tags combine as usual: `shard.sh`
 passes `no_sqlite` or `integration` next to the shard tags.
 
-`make test-hub-shard` runs the shard binary with `-test.v` and rebuilds
-its stdout as without `-test.v` (the `=== RUN`, `--- PASS`, `--- SKIP`
+By default, `make test-hub-shard` runs the shard binary with `-test.v` and rebuilds
+its stdout as without `-test.v` (pass `VERBOSE=1` or `shard.sh test -v` to
+stream raw `-test.v` output without filtering; the `=== RUN`, `--- PASS`, `--- SKIP`
 lines and the t.Log lines of tests that did not fail are dropped; a
 failed test's lines keep their order; stderr is not filtered), then
 prints a sorted summary of the skipped top-level tests, one per line with
