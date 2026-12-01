@@ -114,7 +114,7 @@ async function open(page: Page, id = agent): Promise<void> {
 }
 
 async function box(
-  page: Page,
+  _page: Page,
   selector: Locator
 ): Promise<{ x: number; y: number; width: number; height: number }> {
   const b = await selector.boundingBox();
