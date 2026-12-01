@@ -957,3 +957,40 @@ func TestListenerLocalPortInUseExitsUsageWithHint(t *testing.T) {
 		})
 	}
 }
+
+func TestAddrInUseErrorZeroLocalPortFallback(t *testing.T) {
+	cases := []struct {
+		name        string
+		req         Request
+		wantExample string
+	}{
+		{
+			name:        "tcp",
+			req:         Request{Agent: "a1", Port: 5173, LocalPort: 0},
+			wantExample: "scion tunnel a1 --port 5173 --local-port <port>",
+		},
+		{
+			name:        "ssh",
+			req:         Request{Agent: "a1", SSH: true, LocalPort: 0},
+			wantExample: "scion tunnel a1 --ssh --local-port <port>",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := (&client{req: tc.req}).addrInUseError()
+			if got := CodeOf(err); got != ExitUsage {
+				t.Fatalf("exit code = %d (%v), want %d", got, err, ExitUsage)
+			}
+			msg := err.Error()
+			if strings.Contains(msg, "\n") {
+				t.Errorf("error must be one line: %q", msg)
+			}
+			for _, want := range []string{"127.0.0.1:0", "address already in use", tc.wantExample} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("error %q missing %q", msg, want)
+				}
+			}
+		})
+	}
+}

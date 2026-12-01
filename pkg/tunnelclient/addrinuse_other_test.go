@@ -33,6 +33,8 @@ func TestIsAddrInUse(t *testing.T) {
 	}{
 		{"EADDRINUSE", fmt.Errorf("bind: %w", syscall.EADDRINUSE), true},
 		{"net.OpError wrapping EADDRINUSE", &net.OpError{Op: "listen", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRINUSE}}, true},
+		{"nil", nil, false},
+		{"EADDRNOTAVAIL", fmt.Errorf("bind: %w", syscall.EADDRNOTAVAIL), false},
 		{"EACCES", fmt.Errorf("bind: %w", syscall.EACCES), false},
 		{"other", errors.New("unrelated"), false},
 	} {

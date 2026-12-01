@@ -34,6 +34,8 @@ func TestWindowsIsAddrInUse(t *testing.T) {
 	}{
 		{"WSAEADDRINUSE", fmt.Errorf("bind: %w", windows.WSAEADDRINUSE), true},
 		{"net.OpError wrapping WSAEADDRINUSE", &net.OpError{Op: "listen", Err: &os.SyscallError{Syscall: "bind", Err: windows.WSAEADDRINUSE}}, true},
+		{"nil", nil, false},
+		{"WSAEADDRNOTAVAIL", fmt.Errorf("bind: %w", windows.WSAEADDRNOTAVAIL), false},
 		{"WSAEACCES", fmt.Errorf("bind: %w", windows.WSAEACCES), false},
 		{"other", errors.New("unrelated"), false},
 	} {
