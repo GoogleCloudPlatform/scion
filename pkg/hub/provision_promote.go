@@ -52,16 +52,16 @@ type legacyPromotionCounts struct {
 	promoted, cleaned, unchanged, failed, notReached int
 }
 
-// legacyProvisionPromote is (*Server).promoteLegacyProvisionMarkers, overridden in tests.
-var legacyProvisionPromote = (*Server).promoteLegacyProvisionMarkers
-
 // startLegacyProvisionPromotion runs promoteLegacyProvisionMarkers in the
 // background on a shared workspace backend.
 func (s *Server) startLegacyProvisionPromotion(ctx context.Context) {
 	if !s.workspaceBackendShared() {
 		return
 	}
-	promote := legacyProvisionPromote // read once, before the goroutine starts
+	promote := s.promoteLegacyProvisionMarkers
+	if s.legacyProvisionPromoteFn != nil {
+		promote = s.legacyProvisionPromoteFn
+	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -70,7 +70,7 @@ func (s *Server) startLegacyProvisionPromotion(ctx context.Context) {
 		}()
 		ctx, cancel := context.WithTimeout(ctx, legacyProvisionPromotionTimeout)
 		defer cancel()
-		promote(s, ctx)
+		promote(ctx)
 	}()
 }
 

@@ -265,13 +265,11 @@ func TestRecoverRedaction_PlacementPreflight(t *testing.T) {
 	for _, tc := range settingsPanicSentinelCases(secret) {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureSettingsDefaultLogs(t)
-			orig := scanSettingsPlacement
-			scanSettingsPlacement = func(map[string]config.V1RuntimeConfig, map[string]config.V1ProfileConfig) config.SettingsPlacementReport {
-				panic(tc.val)
+			srv := &Server{
+				scanSettingsPlacementFn: func(map[string]config.V1RuntimeConfig, map[string]config.V1ProfileConfig) config.SettingsPlacementReport {
+					panic(tc.val)
+				},
 			}
-			t.Cleanup(func() { scanSettingsPlacement = orig })
-
-			srv := &Server{}
 			ops := NewOperationalSettings(nil, koanf.New("."), koanf.New("."))
 			var view *PlacementPreflightView
 			assert.NotPanics(t, func() {
@@ -396,18 +394,15 @@ func TestRecoverRedaction_StartLegacyProvisionPromotion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureSettingsDefaultLogs(t)
 			done := make(chan struct{})
-			orig := legacyProvisionPromote
-			legacyProvisionPromote = func(*Server, context.Context) legacyPromotionCounts {
-				defer close(done)
-				panic(tc.val)
-			}
-			t.Cleanup(func() { legacyProvisionPromote = orig })
-
 			srv := &Server{
 				config: ServerConfig{
 					ProjectStorageConfig: &config.V1ProjectStorageConfig{
 						Backend: config.WorkspaceStorageBackendNFS,
 					},
+				},
+				legacyProvisionPromoteFn: func(context.Context) legacyPromotionCounts {
+					defer close(done)
+					panic(tc.val)
 				},
 			}
 

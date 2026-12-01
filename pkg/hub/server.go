@@ -3639,6 +3639,10 @@ type Server struct {
 	messagePolicyAdmissionErrors atomic.Int64
 	messagePolicyUncovered       atomic.Int64
 	messagePolicySelfExemptions  atomic.Int64
+
+	// Test seams for panic-recovery regression tests (nil uses production defaults).
+	scanSettingsPlacementFn  func(map[string]config.V1RuntimeConfig, map[string]config.V1ProfileConfig) config.SettingsPlacementReport
+	legacyProvisionPromoteFn func(context.Context) legacyPromotionCounts
 }
 
 // groupsLogger returns the groups subsystem logger, falling back to

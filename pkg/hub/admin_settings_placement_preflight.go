@@ -75,9 +75,6 @@ type PlacementPreflightView struct {
 // background reference count's bound. A variable so tests can shorten it.
 var placementPreflightTimeout = 10 * time.Second
 
-// scanSettingsPlacement is config.ScanSettingsPlacement, overridden in tests.
-var scanSettingsPlacement = config.ScanSettingsPlacement
-
 // placementPreflight builds the placement pre-upgrade report from the
 // current stored runtimes and profiles and the co-located legacy Runtime
 // Broker's agents, within placementPreflightTimeout. It writes nothing and
@@ -96,7 +93,11 @@ func (s *Server) placementPreflight(ctx context.Context, ops *OperationalSetting
 			config.PlacementPreflightReport{RecordsUnreadable: true})
 	}
 	snap := ops.Snapshot()
-	settings := scanSettingsPlacement(snap.Runtimes, snap.Profiles)
+	scan := config.ScanSettingsPlacement
+	if s.scanSettingsPlacementFn != nil {
+		scan = s.scanSettingsPlacementFn
+	}
+	settings := scan(snap.Runtimes, snap.Profiles)
 	for _, section := range []string{"runtimes", "profiles"} {
 		raw, ok := ops.rawSection(section)
 		if !ok {
