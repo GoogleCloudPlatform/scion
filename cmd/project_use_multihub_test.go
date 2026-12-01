@@ -1234,3 +1234,87 @@ func TestUseMultiHub_UnconfirmedProjectMarkedUnverified(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, stdout, "unverified")
 }
+
+// Regression test for ptone/scion#5703: when several cached projects match and
+// the interactive picker chooses one, the picked entry is verified on its hub
+// just like a single cached match — and marked unverified when there is no
+// valid login.
+func TestUseMultiHub_PickerCachedUnconfirmedMarkedUnverified(t *testing.T) {
+	prod, staging := setupTwoHubsNoLogins(t)
+	withTerminal(t, true)
+	shown := stubPicker(t, 1) // picks "foo on staging"
+	require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
+		c.RememberProjects("prod", []config.KnownProject{{ID: "p-foo", Slug: "foo", Name: "Foo"}})
+		c.RememberProjects("staging", []config.KnownProject{{ID: "s-foo", Slug: "foo", Name: "Foo"}})
+		return nil
+	}))
+
+	stdout, _, err := runScion(t, "use", "foo")
+	require.NoError(t, err, "picking an unconfirmed cached project still exits 0")
+	require.Len(t, *shown, 1)
+	assert.Equal(t, []string{
+		"foo on prod (" + prod.URL() + ")",
+		"foo on staging (" + staging.URL() + ")",
+	}, (*shown)[0])
+	assert.Equal(t, "Now using project 'foo' on hub 'staging' ("+staging.URL()+") (unverified).\n"+
+		"Not logged in to hub 'staging', so the project is unverified. Run: scion hub auth login --hub "+staging.URL()+"\n", stdout)
+	assert.Zero(t, prod.calls())
+	assert.Zero(t, staging.calls())
+
+	saved := readTestContext(t).Hubs["staging"].CurrentProject
+	require.NotNil(t, saved)
+	assert.Equal(t, "s-foo", saved.ID)
+	assert.True(t, saved.Unverified, "context.yaml marks the picked project unverified")
+
+	stdout, _, err = runScion(t, "use")
+	require.NoError(t, err)
+	assert.Regexp(t, `Project:\s+foo\s+s-foo\s+\(current context, unverified\)`, stdout)
+}
+
+// Regression test for ptone/scion#5703: when several cached projects match and
+// the hub can be reached, picking one verifies only the chosen entry and drops
+// it from the cache if the hub reports 404.
+func TestUseMultiHub_PickerCachedVerifiesWithHub(t *testing.T) {
+	t.Run("confirmed", func(t *testing.T) {
+		prod, staging := setupTwoHubs(t)
+		withTerminal(t, true)
+		stubPicker(t, 1) // picks "foo on staging"
+		require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
+			c.RememberProjects("prod", []config.KnownProject{{ID: "p-foo", Slug: "foo", Name: "Foo"}})
+			c.RememberProjects("staging", []config.KnownProject{{ID: "s-foo", Slug: "foo", Name: "Foo"}})
+			return nil
+		}))
+
+		stdout, _, err := runScion(t, "use", "foo")
+		require.NoError(t, err)
+		assert.Equal(t, "Now using project 'foo' on hub 'staging' ("+staging.URL()+").\n", stdout)
+		assert.Zero(t, prod.calls(), "unpicked hub must not be contacted")
+		assert.Equal(t, int32(1), staging.calls(), "picked cached project must be verified on its hub")
+		saved := readTestContext(t).Hubs["staging"].CurrentProject
+		require.NotNil(t, saved)
+		assert.Equal(t, "s-foo", saved.ID)
+		assert.False(t, saved.Unverified)
+	})
+
+	t.Run("gone on hub drops stale cache entry", func(t *testing.T) {
+		prod, staging := setupTwoHubs(t)
+		withTerminal(t, true)
+		stubPicker(t, 1) // picks "foo on staging"
+		require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
+			c.RememberProjects("prod", []config.KnownProject{{ID: "p-foo", Slug: "foo", Name: "Foo"}})
+			c.RememberProjects("staging", []config.KnownProject{{ID: "s-gone", Slug: "foo", Name: "Foo"}})
+			return nil
+		}))
+
+		_, _, err := runScion(t, "use", "foo")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not found on hub 'staging'")
+		assert.Zero(t, prod.calls())
+		assert.Equal(t, int32(1), staging.calls())
+
+		ctx := readTestContext(t)
+		for _, p := range ctx.Projects {
+			assert.NotEqual(t, "s-gone", p.ID, "gone cached project must be dropped from context.yaml")
+		}
+	})
+}
