@@ -28,6 +28,7 @@ leaf        githubapp               # imports trigger/github, trigger/source
 leaf        hubfire                 # imports internal/principal
 leaf        imagecheck
 leaf        internal/authzkernel
+leaf        internal/hubdeps        # imports internal/principal
 leaf        internal/keymaterial
 leaf        internal/portview
 leaf        internal/principal      # imports permissions
@@ -45,6 +46,7 @@ area        trigger                 # imports apierr, hubfire, trigger/source
 area        webchat
 
 testsupport internal/hubstorefakes
+testsupport internal/hubtest
 testsupport internal/hubtestutil
 testsupport trigger/source/sourcetest
 

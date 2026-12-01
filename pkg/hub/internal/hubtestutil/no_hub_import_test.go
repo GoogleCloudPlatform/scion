@@ -92,6 +92,7 @@ func TestFindImportDetectsHub(t *testing.T) {
 // verifies that no production file under pkg/hub imports any of them.
 var allowedTestSupportDirs = map[string]bool{
 	"internal/hubstorefakes": true,
+	"internal/hubtest":       true,
 }
 
 // TestOnlyTestCodeImportsHubtestutil fails if a non-test .go file anywhere

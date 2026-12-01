@@ -441,6 +441,9 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"SystemRoleUserWithPermissions": "test-only fixture seeder (internal/hubtestutil): creates the user a test names in the test's own store; no request input reaches it",
 		"CreateTestUserWithRole":        "test-only fixture seeder (internal/hubtestutil): creates the user a test names in the test's own store; no request input reaches it",
 		"CreateTestUserWithProjectRole": "test-only fixture seeder (internal/hubtestutil): creates the user a test names in the test's own store; no request input reaches it",
+		// internal/hubstorefakes (scanned through guardScanSubdirs): only test
+		// code may import it (declared testsupport in hack/areadag/dag.txt).
+		"CreateUser": "test-only store wrapper (internal/hubstorefakes.HookStore): forwards to embedded store.Store; no request input reaches it",
 	}
 	// Helpers whose callers carry the check, with every caller listed.
 	helperCallers := map[string][]string{
@@ -459,16 +462,22 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"createPendingUserTx": true, "provisionNewUser": true, "provisionUser": true, "handleTestLogin": true,
 		"seedDevUser": true, "proxyAuthMiddleware": true, "handleOAuthCallback": true,
 		"grantProjectVisitor": true, "linkPendingVisitor": true,
-		// Test-only fixture seeders in the test support package
-		// (internal/hubtestutil, scanned through guardScanSubdirs), not
-		// request-path user creators; exempt above.
+		// Test-only fixture seeders in the test support packages
+		// (internal/hubtestutil and internal/hubstorefakes, scanned through
+		// guardScanSubdirs), not request-path user creators; exempt above.
 		"SystemRoleUserWithPermissions": true, "CreateTestUserWithRole": true, "CreateTestUserWithProjectRole": true,
+		"CreateUser": true,
 	}, creators, "every function that calls CreateUser, CreateFederatedUser or another checked Create*User method")
-	// The hubtestutil exemptions are keyed by function name, so each name
-	// may occur in the census only in files under internal/hubtestutil/: a
+	// The testsupport exemptions are keyed by function name, so each name may
+	// occur in the census only in files under its testsupport directory: a
 	// production function that reuses one of them must not inherit the
 	// exemption. The census key is the slash path guardScanEntry gives.
-	for _, name := range []string{"SystemRoleUserWithPermissions", "CreateTestUserWithRole", "CreateTestUserWithProjectRole"} {
+	for name, wantPrefix := range map[string]string{
+		"SystemRoleUserWithPermissions": "internal/hubtestutil/",
+		"CreateTestUserWithRole":        "internal/hubtestutil/",
+		"CreateTestUserWithProjectRole": "internal/hubtestutil/",
+		"CreateUser":                    "internal/hubstorefakes/",
+	} {
 		var files []string
 		for _, recvs := range census {
 			for _, calls := range recvs {
@@ -479,9 +488,9 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 				}
 			}
 		}
-		assert.NotEmpty(t, files, "%s: exempt as a hubtestutil seeder but absent from the census", name)
+		assert.NotEmpty(t, files, "%s: exempt as a %s helper but absent from the census", name, wantPrefix)
 		for _, f := range files {
-			assert.True(t, strings.HasPrefix(f, "internal/hubtestutil/"), "%s: exempt as a hubtestutil seeder but defined in %s", name, f)
+			assert.True(t, strings.HasPrefix(f, wantPrefix), "%s: exempt as a %s helper but defined in %s", name, wantPrefix, f)
 		}
 	}
 	for fn := range creators {

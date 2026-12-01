@@ -102,6 +102,11 @@ func TestCreateMessageEnumeration(t *testing.T) {
 		// two-party chat conversation; ScheduledEventID records evt.ID for
 		// authority re-validation on re-drive.
 		"message_hold.go:persistScheduledMessageEvent": "Scheduled system messages are timer/cron-originated with no two-party conversation key",
+
+		// HookStore.CreateMessage (internal/hubstorefakes, scanned through
+		// guardScanSubdirs): test-only store wrapper forwarding to embedded
+		// store.Store; not a production message creation site.
+		"internal/hubstorefakes/hook_store.go:CreateMessage": "Test-only store wrapper (internal/hubstorefakes.HookStore) forwarding to embedded store.Store",
 	}
 
 	// Build combined set for lookup.
