@@ -3351,3 +3351,122 @@ func TestSupervisionConfigProvider_ReportsUnreadableInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestRestartIntegration_ReportsConfigResolutionFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		setup       func(t *testing.T, srv *Server, st store.Store, mgr *mockIntegrationManager)
+		wantWarning string
+		forbidSub   []string
+	}{
+		{
+			name: "unreadable config file",
+			setup: func(t *testing.T, _ *Server, _ store.Store, mgr *mockIntegrationManager) {
+				bad := filepath.Join(t.TempDir(), "discord.yaml")
+				require.NoError(t, os.WriteFile(bad, []byte("bot_token: [unterminated\n"), 0o600))
+				mgr.plugins["discord"] = map[string]string{"config_file": bad}
+			},
+			wantWarning: `plugin "discord" restarted with incomplete configuration (failed: config file)`,
+			forbidSub:   []string{"discord.yaml", "unterminated", "yaml"},
+		},
+		{
+			name: "secret backend failure",
+			setup: func(_ *testing.T, srv *Server, _ store.Store, _ *mockIntegrationManager) {
+				srv.secretBackend = secretGetStub{err: errors.New("backend down: secret store unreachable")}
+			},
+			wantWarning: `plugin "discord" restarted with incomplete configuration (failed: secrets)`,
+			forbidSub:   []string{"backend down", "secret store unreachable"},
+		},
+		{
+			name: "plugin broker row failure",
+			setup: func(t *testing.T, srv *Server, st store.Store, _ *mockIntegrationManager) {
+				svc := NewBrokerAuthService(DefaultBrokerAuthConfig(), st)
+				t.Cleanup(svc.Close)
+				srv.brokerAuthService = svc
+				_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *brokerRowFailStore {
+					return &brokerRowFailStore{Store: inner, fault: f, failLookup: true}
+				})
+				fault.Arm()
+			},
+			wantWarning: `plugin "discord" restarted with incomplete configuration (failed: plugin broker row)`,
+			forbidSub:   []string{"database is locked"},
+		},
+		{
+			name: "hmac key failure",
+			setup: func(t *testing.T, srv *Server, st store.Store, _ *mockIntegrationManager) {
+				svc := NewBrokerAuthService(DefaultBrokerAuthConfig(), hmacWriteFailStore{st})
+				t.Cleanup(svc.Close)
+				srv.brokerAuthService = svc
+			},
+			wantWarning: `plugin "discord" restarted with incomplete configuration (failed: HMAC key)`,
+			forbidSub:   []string{"database is locked"},
+		},
+		{
+			name: "project slug map failure",
+			setup: func(t *testing.T, srv *Server, _ store.Store, _ *mockIntegrationManager) {
+				_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *listProjectsFailStore {
+					return &listProjectsFailStore{Store: inner, fault: f}
+				})
+				fault.Arm()
+			},
+			wantWarning: `plugin "discord" restarted with incomplete configuration (failed: project slug map)`,
+			forbidSub:   []string{"database is locked"},
+		},
+		{
+			name: "multiple failed steps",
+			setup: func(t *testing.T, srv *Server, _ store.Store, _ *mockIntegrationManager) {
+				srv.secretBackend = secretGetStub{err: errors.New("backend down")}
+				_, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *listProjectsFailStore {
+					return &listProjectsFailStore{Store: inner, fault: f}
+				})
+				fault.Arm()
+			},
+			wantWarning: `plugin "discord" restarted with incomplete configuration (failed: secrets, project slug map)`,
+			forbidSub:   []string{"backend down", "database is locked"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := newMockIntegrationManager()
+			mgr.plugins["discord"] = map[string]string{}
+			mgr.brokers = map[string]eventbus.EventBus{"discord": eventbus.NewInProcessEventBus(slog.Default())}
+
+			fanout := eventbus.NewFanOutEventBus([]eventbus.NamedEventBus{
+				{Name: "inprocess", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+				{Name: "discord", Bus: eventbus.NewInProcessEventBus(slog.Default())},
+			}, slog.Default())
+
+			srv, st := testServer(t)
+			if svc := srv.brokerAuthService; svc != nil {
+				svc.Close()
+			}
+			srv.brokerAuthService = nil
+			srv.pluginManager = mgr
+			srv.SetMessageBrokerProxy(NewMessageBrokerProxy(fanout, nil, nil, nil, slog.Default()))
+
+			createTestUserWithRole(t, st, tid("restart-cfg-admin"), "restart-cfg@example.com", "admin", store.SystemRoleSuperAdmin)
+			tc.setup(t, srv, st, mgr)
+
+			admin := NewAuthenticatedUser(tid("restart-cfg-admin"), "restart-cfg@example.com", "Admin", "admin", "cli")
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/integrations/discord/restart", nil)
+			req = req.WithContext(integSessionContext(req.Context(), admin))
+			rr := httptest.NewRecorder()
+			srv.handleAdminIntegrationByName(rr, req)
+
+			require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+			assert.Equal(t, []string{"discord"}, mgr.restartCalls)
+
+			var resp map[string]interface{}
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+			assert.Equal(t, "ok", resp["status"])
+
+			warnings, ok := resp["warnings"].([]interface{})
+			require.True(t, ok, "warnings expected, got %v", resp)
+			assert.Equal(t, []interface{}{tc.wantWarning}, warnings)
+
+			body := rr.Body.String()
+			for _, forbidden := range tc.forbidSub {
+				assert.NotContains(t, body, forbidden, "response must not leak raw store/filesystem error details")
+			}
+		})
+	}
+}

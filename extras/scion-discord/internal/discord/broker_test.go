@@ -814,6 +814,39 @@ func TestHealthCheck_GatewayDisconnectedNoSubs(t *testing.T) {
 	assert.Equal(t, "false", status.Details["gateway_connected"])
 }
 
+func TestHealthCheck_GatewayDisconnectThenResume(t *testing.T) {
+	b := &DiscordBroker{
+		log:              discardLogger(),
+		session:          &discordgo.Session{},
+		subs:             map[string]bool{"test.>": true},
+		sentIDs:          make(map[string]time.Time),
+		gatewayConnected: true,
+	}
+
+	status, err := b.HealthCheck()
+	require.NoError(t, err)
+	assert.Equal(t, "healthy", status.Status)
+	assert.Equal(t, "true", status.Details["gateway_connected"])
+
+	// Routine gateway drop marks health degraded while subscriptions are active.
+	b.handleDisconnect(b.session, &discordgo.Disconnect{})
+
+	status, err = b.HealthCheck()
+	require.NoError(t, err)
+	assert.Equal(t, "degraded", status.Status)
+	assert.Contains(t, status.Message, "gateway not connected")
+	assert.Equal(t, "false", status.Details["gateway_connected"])
+
+	// Session resume restores gatewayConnected and returns health to healthy.
+	b.handleResumed(b.session, &discordgo.Resumed{})
+
+	status, err = b.HealthCheck()
+	require.NoError(t, err)
+	assert.Equal(t, "healthy", status.Status)
+	assert.Equal(t, "discord bot operational", status.Message)
+	assert.Equal(t, "true", status.Details["gateway_connected"])
+}
+
 func TestHealthCheck_Closed(t *testing.T) {
 	b := &DiscordBroker{
 		log:    discardLogger(),
