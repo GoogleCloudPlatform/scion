@@ -14,6 +14,30 @@
 
 package hub
 
+import (
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// globalCatalogScopeKind returns the hub-wide ("global") scope value for
+// catalog resource types (skill, template, harness_config), and "" for all
+// other resource types. Shared by routeGuardTarget and MintTimeSystemGrant so
+// hub-level catalog operations (such as skill.register and *_create_global)
+// pass the same global ScopeKind into applyHubWideScopeFilters on both decide
+// and mint-time paths.
+func globalCatalogScopeKind(resourceType string) string {
+	switch resourceType {
+	case permissions.ResourceSkill:
+		return store.SkillScopeGlobal
+	case permissions.ResourceTemplate:
+		return store.TemplateScopeGlobal
+	case permissions.ResourceHarnessConfig:
+		return store.HarnessConfigScopeGlobal
+	default:
+		return ""
+	}
+}
+
 // Hub-level target adapters.
 //
 // A hub-level target resolves to the hub scope only through the adapters in
@@ -92,9 +116,12 @@ func routeGuardTarget(meta RouteMetadata) (Resource, TargetScopeEvidence, bool) 
 	case routeBearerTargetNone:
 		return Resource{Type: meta.Resource, ID: "hub"}, TargetScopeEvidence{}, true
 	case routeBearerTargetHubInstance:
-		return hubScopedResource(meta.Resource, "hub"), TargetScopeEvidence{}, true
+		r := hubScopedResource(meta.Resource, "hub")
+		r.ScopeKind = globalCatalogScopeKind(meta.Resource)
+		return r, TargetScopeEvidence{}, true
 	case routeBearerTargetHubCollection:
-		return Resource{Type: meta.Resource}, hubCollectionEvidence(meta.Permission), true
+		r := Resource{Type: meta.Resource, ScopeKind: globalCatalogScopeKind(meta.Resource)}
+		return r, hubCollectionEvidence(meta.Permission), true
 	default:
 		return Resource{}, TargetScopeEvidence{}, false
 	}

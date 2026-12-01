@@ -1316,18 +1316,12 @@ func (a *AuthzService) MintTimeSystemGrant(ctx context.Context, principal Princi
 			// both TargetClassKindGlobalCatalog and TargetClassKindHubResource
 			// (e.g. skill.create_global, template.create_global, skill.register)
 			// target the hub-wide ("global") catalog. Set ScopeKind explicitly
-			// so filterHubWideCatalogGrants does not fail closed on an empty
-			// scope for non-admin *_global holders (such as
-			// global-catalog-author or custom system roles). Non-catalog hub
-			// resources pass through applyHubWideScopeFilters unchanged.
-			switch resourceType {
-			case permissions.ResourceSkill:
-				class.ScopeKind = store.SkillScopeGlobal
-			case permissions.ResourceTemplate:
-				class.ScopeKind = store.TemplateScopeGlobal
-			case permissions.ResourceHarnessConfig:
-				class.ScopeKind = store.HarnessConfigScopeGlobal
-			}
+			// via globalCatalogScopeKind (shared with routeGuardTarget) so
+			// filterHubWideCatalogGrants does not fail closed on an empty
+			// scope for non-admin *_global / skill.register holders. Non-catalog
+			// hub resources get "" and pass through applyHubWideScopeFilters
+			// unchanged.
+			class.ScopeKind = globalCatalogScopeKind(resourceType)
 		case permissions.TargetClassKindProjectScoped:
 			class = ContemplatedProjectClass(permissionID)
 		default:

@@ -382,4 +382,47 @@ func TestCatalogGrantContainment_SystemAuthorityProofAndMintTime(t *testing.T) {
 			}
 		}
 	})
+
+	// Regression (F1): a custom system-scope role holding only skill.register
+	// (no hub-admin/super-admin) must agree across MintTimeSystemGrant,
+	// session Decide, and hub-boundary UAT Decide on /api/v1/skill-registries.
+	t.Run("custom_skill_register_role_mint_and_decide_agree", func(t *testing.T) {
+		regMgr := createNamedTestUser(t, s, "custom-skill-reg-mgr", store.UserRoleMember)
+		regRole := seedCustomRoleDef(t, s, "custom-skill-reg-role", store.RoleScopeSystem, []string{"skill.register"})
+		_, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      regMgr.ID,
+			RoleDefinitionID: regRole.ID,
+			ScopeType:        store.RoleScopeSystem,
+			CreatedBy:        store.AdminAPICreatedBy,
+		})
+		require.NoError(t, err)
+
+		// Mint-time check admits skill.register.
+		p := PrincipalContext{Kind: PrincipalKindUser, ID: regMgr.ID}
+		mintOK, err := srv.authzService.MintTimeSystemGrant(ctx, p, "skill.register")
+		require.NoError(t, err)
+		assert.True(t, mintOK, "custom skill.register role must pass MintTimeSystemGrant")
+
+		// Session Decide admits GET and POST /api/v1/skill-registries.
+		getRec := doRequestAsUser(t, srv, regMgr, http.MethodGet, "/api/v1/skill-registries", nil)
+		assert.Equal(t, http.StatusOK, getRec.Code, "session GET /api/v1/skill-registries: %s", getRec.Body.String())
+
+		postRec := doRequestAsUser(t, srv, regMgr, http.MethodPost, "/api/v1/skill-registries", CreateSkillRegistryRequest{
+			Name:     "custom-role-reg-session",
+			Endpoint: "https://example.invalid/custom-session",
+		})
+		assert.Equal(t, http.StatusCreated, postRec.Code, "session POST /api/v1/skill-registries: %s", postRec.Body.String())
+
+		// Hub-boundary UAT minted with skill:register admits GET and POST /api/v1/skill-registries.
+		tok := mintHubConfigToken(t, srv, regMgr.ID, hubBoundary(), "skill:register")
+		uatGet := callWithKey(t, srv, tok, http.MethodGet, "/api/v1/skill-registries", nil)
+		assert.Equal(t, http.StatusOK, uatGet.Code, "UAT GET /api/v1/skill-registries: %s", uatGet.Body.String())
+
+		uatPost := callWithKey(t, srv, tok, http.MethodPost, "/api/v1/skill-registries", CreateSkillRegistryRequest{
+			Name:     "custom-role-reg-uat",
+			Endpoint: "https://example.invalid/custom-uat",
+		})
+		assert.Equal(t, http.StatusCreated, uatPost.Code, "UAT POST /api/v1/skill-registries: %s", uatPost.Body.String())
+	})
 }

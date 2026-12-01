@@ -1460,6 +1460,11 @@ func grantUserActionOnResource(t *testing.T, s store.Store, userID, resourceType
 		roleName := "test-grant-proj-" + userID + "-" + resourceID
 		existing, err := s.GetRoleDefinitionByName(ctx, roleName, store.RoleScopeProject)
 		if err == nil && existing != nil {
+			for _, p := range existing.Permissions {
+				if p == permissionID {
+					return
+				}
+			}
 			existing.Permissions = append(existing.Permissions, permissionID)
 			_, err = s.UpdateRoleDefinition(ctx, existing)
 			require.NoError(t, err)

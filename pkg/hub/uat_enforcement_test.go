@@ -128,31 +128,37 @@ func TestUATEnforcement_ScopeAndBinding_Allowed(t *testing.T) {
 	var projRole *store.RoleDefinition
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Upsert a single project-scoped role binding on projectID so
-			// catalog permissions (which custom system roles cannot apply to
-			// project targets) are in scope without colliding on D4.
-			if projRole == nil {
-				var err error
-				projRole, err = s.CreateRoleDefinition(ctx, &store.RoleDefinition{
-					Name:        "test-uat-proj-" + userID,
-					ScopeType:   store.RoleScopeProject,
-					Permissions: []string{tc.permissionID},
-				})
-				require.NoError(t, err)
-				_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
-					RoleDefinitionID: projRole.ID,
-					PrincipalType:    store.RoleBindingPrincipalUser,
-					PrincipalID:      userID,
-					ScopeType:        store.RoleScopeProject,
-					ScopeID:          projectID,
-					CreatedBy:        "test",
-				})
-				require.NoError(t, err)
-			} else {
-				projRole.Permissions = append(projRole.Permissions, tc.permissionID)
-				var err error
-				projRole, err = s.UpdateRoleDefinition(ctx, projRole)
-				require.NoError(t, err)
+			// Catalog permissions (skill, template, harness_config) on custom
+			// system roles are contained to the global catalog (ptone/scion#10374),
+			// so grant them via an upserted project-scoped role on projectID;
+			// keep system-scope grants for non-catalog permissions.
+			switch tc.resource.Type {
+			case "skill", "template", "harness_config":
+				if projRole == nil {
+					var err error
+					projRole, err = s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+						Name:        "test-uat-proj-" + userID,
+						ScopeType:   store.RoleScopeProject,
+						Permissions: []string{tc.permissionID},
+					})
+					require.NoError(t, err)
+					_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+						RoleDefinitionID: projRole.ID,
+						PrincipalType:    store.RoleBindingPrincipalUser,
+						PrincipalID:      userID,
+						ScopeType:        store.RoleScopeProject,
+						ScopeID:          projectID,
+						CreatedBy:        "test",
+					})
+					require.NoError(t, err)
+				} else {
+					projRole.Permissions = append(projRole.Permissions, tc.permissionID)
+					var err error
+					projRole, err = s.UpdateRoleDefinition(ctx, projRole)
+					require.NoError(t, err)
+				}
+			default:
+				grantPermissionViaRoleBinding(t, s, userID, tc.permissionID, store.RoleScopeSystem, "")
 			}
 
 			decision := decideAsUAT(ctx, authz, userID, projectID, []string{tc.uatScope}, tc.resource, tc.action, tc.permissionID)
