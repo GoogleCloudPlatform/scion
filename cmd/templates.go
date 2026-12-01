@@ -1087,6 +1087,14 @@ func runTemplateSync(cmd *cobra.Command, args []string) error {
 	return syncTemplateToHub(hubCtx, hubName, tpl.Path, destScope, harnessType)
 }
 
+// isSyncPathArg reports whether arg names a local directory by path rather
+// than by bare resource name: "." or "..", an absolute path, or one
+// containing a path separator (such as ./name).
+func isSyncPathArg(arg string) bool {
+	return arg == "." || arg == ".." || filepath.IsAbs(arg) ||
+		strings.ContainsRune(arg, '/') || strings.ContainsRune(arg, filepath.Separator)
+}
+
 // templateSyncPathSource reports whether arg names a template directory by
 // path rather than by template name: "." or "..", an absolute path, or one
 // containing a path separator such as ./name (template names never do). For
@@ -1094,8 +1102,7 @@ func runTemplateSync(cmd *cobra.Command, args []string) error {
 // error when it is not an existing directory. The template's name is derived
 // as config.FindTemplateWithContext derives it for an absolute path.
 func templateSyncPathSource(arg string) (tpl *config.Template, isPath bool, err error) {
-	if arg != "." && arg != ".." && !filepath.IsAbs(arg) &&
-		!strings.ContainsRune(arg, '/') && !strings.ContainsRune(arg, filepath.Separator) {
+	if !isSyncPathArg(arg) {
 		return nil, false, nil
 	}
 	abs, err := filepath.Abs(arg)
