@@ -2111,16 +2111,71 @@ func runHoldA2CrossReplicaOrdering150(t *testing.T, sameProcessSecondPass bool) 
 	assert.Equal(t, expected, got, "1..151 must arrive strictly in creation order across replicas")
 }
 
+type admissionHoldProbe struct {
+	agentID string
+	once    sync.Once
+	checked chan struct{}
+}
+
+func newAdmissionHoldProbe(agentID string) *admissionHoldProbe {
+	return &admissionHoldProbe{agentID: agentID, checked: make(chan struct{})}
+}
+
+func (p *admissionHoldProbe) note(agentID string) {
+	if p != nil && agentID == p.agentID && p.checked != nil {
+		p.once.Do(func() { close(p.checked) })
+	}
+}
+
+// connectDeliverSessionAndWaitIdle connects a Conduit session advertising
+// deliver-message when no rows are held and waits until Relay.Serve's
+// post-admission revalidation and the initial no-op held-message re-drive pass
+// triggered by OnAgentSessionAdmitted have completed.
+//
+// connectDeliverSession returns as soon as the client receives Welcome, which
+// races Relay.Serve's subsequent revalidate + OnAgentSessionAdmitted ->
+// scheduleHeldMessageRedrive goroutine. Tests that seed held rows or arm store
+// faults after connecting must wait for that initial pass to settle so it
+// cannot claim newly seeded rows or hold the per-agent re-drive lease
+// concurrently with an explicit redriveAgentHeldMessagesOnce call.
+func (f *holdE2EFixture) connectDeliverSessionAndWaitIdle(t *testing.T, hubURL string, probe *admissionHoldProbe) *connectableControlAgent {
+	t.Helper()
+	ca := f.connectDeliverSession(t, hubURL, true, nil)
+	select {
+	case <-probe.checked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for admission held-message re-drive check")
+	}
+	rt := f.srv.holdRuntime()
+	if !assert.Eventually(t, func() bool {
+		rt.mu.Lock()
+		inFlight := rt.inFlight[f.launched.ID]
+		rt.mu.Unlock()
+		return !inFlight
+	}, 5*time.Second, time.Millisecond) {
+		t.Fatal("timed out waiting for admission held-message re-drive worker to settle")
+	}
+	return ca
+}
+
 type stopOnGetUserHoldStore struct {
 	store.Store
+	fault   *storeFaultSwitch
+	probe   *admissionHoldProbe
 	inner   store.Store
 	agentID string
 	userID  string
 	once    sync.Once
 }
 
+func (s *stopOnGetUserHoldStore) HasAgentDeliveryHold(ctx context.Context, agentID string) (bool, error) {
+	hasHold, err := s.Store.HasAgentDeliveryHold(ctx, agentID)
+	s.probe.note(agentID)
+	return hasHold, err
+}
+
 func (s *stopOnGetUserHoldStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if id == s.userID {
+	if s.fault.Active() && id == s.userID {
 		var fired bool
 		s.once.Do(func() {
 			fired = true
@@ -2139,13 +2194,21 @@ func (s *stopOnGetUserHoldStore) GetUser(ctx context.Context, id string) (*store
 
 type cancelAfterClaimHoldStore struct {
 	store.Store
+	fault  *storeFaultSwitch
+	probe  *admissionHoldProbe
 	cancel context.CancelFunc
 	once   sync.Once
 }
 
+func (s *cancelAfterClaimHoldStore) HasAgentDeliveryHold(ctx context.Context, agentID string) (bool, error) {
+	hasHold, err := s.Store.HasAgentDeliveryHold(ctx, agentID)
+	s.probe.note(agentID)
+	return hasHold, err
+}
+
 func (s *cancelAfterClaimHoldStore) ClaimHeldMessages(ctx context.Context, agentID string, limit int) ([]store.Message, error) {
 	claimed, err := s.Store.ClaimHeldMessages(ctx, agentID, limit)
-	if err == nil && len(claimed) > 0 {
+	if s.fault.Active() && err == nil && len(claimed) > 0 {
 		s.once.Do(func() {
 			if s.cancel != nil {
 				s.cancel()
@@ -2158,16 +2221,25 @@ func (s *cancelAfterClaimHoldStore) ClaimHeldMessages(ctx context.Context, agent
 func TestHoldA2_Round1_REQ3_OPT6_RefusedReholdAndTimeoutNeverOrphan(t *testing.T) {
 	t.Run("refused_rehold_on_stopped_agent_fails_all_claimed_rows_with_notices", func(t *testing.T) {
 		f := newHoldE2EFixture(t)
-		// Connect session first when no rows are held so conduit admission's
-		// delegation-standing GetUser check succeeds before arming the fault.
-		f.connectDeliverSession(t, f.public.URL, true, nil)
+		wrapper, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *stopOnGetUserHoldStore {
+			return &stopOnGetUserHoldStore{
+				Store:   inner,
+				fault:   sw,
+				probe:   newAdmissionHoldProbe(f.launched.ID),
+				inner:   f.store,
+				agentID: f.launched.ID,
+				userID:  f.launched.OwnerID,
+			}
+		})
+		// Connect session first when no rows are held and wait for admission's
+		// revalidation (GetUser) and initial no-op re-drive pass to finish
+		// before seeding held rows and arming the fault.
+		f.connectDeliverSessionAndWaitIdle(t, f.public.URL, wrapper.probe)
 
 		m1 := f.seedHeldMessage(t, "user:"+f.launched.OwnerID, f.launched.OwnerID, "orphan-1-user", time.Now().Add(10*time.Minute))
 		m2 := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "orphan-2-agent", time.Now().Add(10*time.Minute))
 
-		installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *stopOnGetUserHoldStore {
-			return &stopOnGetUserHoldStore{Store: inner, inner: f.store, agentID: f.launched.ID, userID: f.launched.OwnerID}
-		})
+		fault.Arm()
 		f.srv.redriveAgentHeldMessagesOnce(context.Background(), f.launched.ID)
 
 		got1 := f.waitMessageState(t, m1.ID, store.MessageDispatchFailed)
@@ -2185,18 +2257,26 @@ func TestHoldA2_Round1_REQ3_OPT6_RefusedReholdAndTimeoutNeverOrphan(t *testing.T
 		f := newHoldE2EFixture(t)
 		ctx := context.Background()
 
-		// Connect session first when no rows are held, then seed held rows so we
+		passCtx, passCancel := context.WithCancel(ctx)
+		defer passCancel()
+		wrapper, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *cancelAfterClaimHoldStore {
+			return &cancelAfterClaimHoldStore{
+				Store:  inner,
+				fault:  sw,
+				probe:  newAdmissionHoldProbe(f.launched.ID),
+				cancel: passCancel,
+			}
+		})
+
+		// Connect session first when no rows are held and wait for admission's
+		// initial no-op re-drive pass to finish before seeding held rows, so we
 		// drive one explicit pass whose context cancels right after ClaimHeldMessages.
-		ca := f.connectDeliverSession(t, f.public.URL, true, nil)
+		ca := f.connectDeliverSessionAndWaitIdle(t, f.public.URL, wrapper.probe)
 		m1 := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "timeout-rehold-1", time.Now().Add(10*time.Minute))
 		m2 := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "timeout-rehold-2", time.Now().Add(10*time.Minute))
 
-		passCtx, passCancel := context.WithCancel(ctx)
-		wrapper, _ := installStoreFault(t, f.srv, func(inner store.Store, _ *storeFaultSwitch) *cancelAfterClaimHoldStore {
-			return &cancelAfterClaimHoldStore{Store: inner, cancel: passCancel}
-		})
+		fault.Arm()
 		f.srv.redriveAgentHeldMessagesOnce(passCtx, f.launched.ID)
-		wrapper.cancel = nil
 
 		for _, id := range []string{m1.ID, m2.ID} {
 			got, err := f.store.GetMessage(ctx, id)
