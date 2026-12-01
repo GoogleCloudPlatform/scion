@@ -39,14 +39,12 @@ const (
 	GitHubAuditEventRejected              = "trigger.github.rejected"
 	GitHubAuditRejectReasonTargetMismatch = "target_mismatch"
 
-
 	githubTargetMismatchAuditInterval = time.Minute
 	githubStalePrimaryWarnInterval    = time.Hour
 	githubUnknownIdentityWarnInterval = time.Hour
 	maxGitHubStalePrimaryWarnEntries  = 4096
 	githubCandidateProjectsPageSize   = 200
 )
-
 
 type githubStalePrimaryKey struct {
 	installationID int64
