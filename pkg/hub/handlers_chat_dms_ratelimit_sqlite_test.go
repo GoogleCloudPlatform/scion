@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 type countingListDMsWebChatStore struct {
@@ -80,7 +82,13 @@ func TestHandleChatDMs_RateLimitPreventsStoreStorm(t *testing.T) {
 	}
 
 	// A different user is unaffected by DevUserID's rate limit.
-	otherUser := NewAuthenticatedUser("user-other", "other@example.com", "Other", "member", "web")
+	otherUser := &store.User{
+		ID:          "user-other",
+		Email:       "other@example.com",
+		DisplayName: "Other",
+		Role:        store.UserRoleMember,
+		Status:      "active",
+	}
 	recOther := doRequestAsUser(t, srv, otherUser, http.MethodGet, "/api/v1/chat/dms", nil)
 	if recOther.Code != http.StatusOK {
 		t.Fatalf("other user status = %d, want 200 (%s)", recOther.Code, recOther.Body.String())
