@@ -13,6 +13,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
@@ -385,6 +386,25 @@ func (_u *ProjectUpdate) SetGitSSHKey(v *ProjectGitSSHKey) *ProjectUpdate {
 	return _u.SetGitSSHKeyID(v.ID)
 }
 
+// SetJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by ID.
+func (_u *ProjectUpdate) SetJiraLinkID(id uuid.UUID) *ProjectUpdate {
+	_u.mutation.SetJiraLinkID(id)
+	return _u
+}
+
+// SetNillableJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by ID if the given value is not nil.
+func (_u *ProjectUpdate) SetNillableJiraLinkID(id *uuid.UUID) *ProjectUpdate {
+	if id != nil {
+		_u = _u.SetJiraLinkID(*id)
+	}
+	return _u
+}
+
+// SetJiraLink sets the "jira_link" edge to the JiraProjectLink entity.
+func (_u *ProjectUpdate) SetJiraLink(v *JiraProjectLink) *ProjectUpdate {
+	return _u.SetJiraLinkID(v.ID)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_u *ProjectUpdate) Mutation() *ProjectMutation {
 	return _u.mutation
@@ -414,6 +434,12 @@ func (_u *ProjectUpdate) RemoveAgents(v ...*Agent) *ProjectUpdate {
 // ClearGitSSHKey clears the "git_ssh_key" edge to the ProjectGitSSHKey entity.
 func (_u *ProjectUpdate) ClearGitSSHKey() *ProjectUpdate {
 	_u.mutation.ClearGitSSHKey()
+	return _u
+}
+
+// ClearJiraLink clears the "jira_link" edge to the JiraProjectLink entity.
+func (_u *ProjectUpdate) ClearJiraLink() *ProjectUpdate {
+	_u.mutation.ClearJiraLink()
 	return _u
 }
 
@@ -665,6 +691,35 @@ func (_u *ProjectUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(projectgitsshkey.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.JiraLinkCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.JiraLinkTable,
+			Columns: []string{project.JiraLinkColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.JiraLinkIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.JiraLinkTable,
+			Columns: []string{project.JiraLinkColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {
@@ -1045,6 +1100,25 @@ func (_u *ProjectUpdateOne) SetGitSSHKey(v *ProjectGitSSHKey) *ProjectUpdateOne 
 	return _u.SetGitSSHKeyID(v.ID)
 }
 
+// SetJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by ID.
+func (_u *ProjectUpdateOne) SetJiraLinkID(id uuid.UUID) *ProjectUpdateOne {
+	_u.mutation.SetJiraLinkID(id)
+	return _u
+}
+
+// SetNillableJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by ID if the given value is not nil.
+func (_u *ProjectUpdateOne) SetNillableJiraLinkID(id *uuid.UUID) *ProjectUpdateOne {
+	if id != nil {
+		_u = _u.SetJiraLinkID(*id)
+	}
+	return _u
+}
+
+// SetJiraLink sets the "jira_link" edge to the JiraProjectLink entity.
+func (_u *ProjectUpdateOne) SetJiraLink(v *JiraProjectLink) *ProjectUpdateOne {
+	return _u.SetJiraLinkID(v.ID)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_u *ProjectUpdateOne) Mutation() *ProjectMutation {
 	return _u.mutation
@@ -1074,6 +1148,12 @@ func (_u *ProjectUpdateOne) RemoveAgents(v ...*Agent) *ProjectUpdateOne {
 // ClearGitSSHKey clears the "git_ssh_key" edge to the ProjectGitSSHKey entity.
 func (_u *ProjectUpdateOne) ClearGitSSHKey() *ProjectUpdateOne {
 	_u.mutation.ClearGitSSHKey()
+	return _u
+}
+
+// ClearJiraLink clears the "jira_link" edge to the JiraProjectLink entity.
+func (_u *ProjectUpdateOne) ClearJiraLink() *ProjectUpdateOne {
+	_u.mutation.ClearJiraLink()
 	return _u
 }
 
@@ -1355,6 +1435,35 @@ func (_u *ProjectUpdateOne) sqlSave(ctx context.Context) (_node *Project, err er
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(projectgitsshkey.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.JiraLinkCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.JiraLinkTable,
+			Columns: []string{project.JiraLinkColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.JiraLinkIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.JiraLinkTable,
+			Columns: []string{project.JiraLinkColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

@@ -45,8 +45,29 @@ type JiraServiceAccount struct {
 	// Created holds the value of the "created" field.
 	Created time.Time `json:"created,omitempty"`
 	// Updated holds the value of the "updated" field.
-	Updated      time.Time `json:"updated,omitempty"`
+	Updated time.Time `json:"updated,omitempty"`
+	// Edges holds the relations/edges for other nodes in the graph.
+	// The values are being populated by the JiraServiceAccountQuery when eager-loading is set.
+	Edges        JiraServiceAccountEdges `json:"edges"`
 	selectValues sql.SelectValues
+}
+
+// JiraServiceAccountEdges holds the relations/edges for other nodes in the graph.
+type JiraServiceAccountEdges struct {
+	// ProjectLinks holds the value of the project_links edge.
+	ProjectLinks []*JiraProjectLink `json:"project_links,omitempty"`
+	// loadedTypes holds the information for reporting if a
+	// type was loaded (or requested) in eager-loading or not.
+	loadedTypes [1]bool
+}
+
+// ProjectLinksOrErr returns the ProjectLinks value or an error if the edge
+// was not loaded in eager-loading.
+func (e JiraServiceAccountEdges) ProjectLinksOrErr() ([]*JiraProjectLink, error) {
+	if e.loadedTypes[0] {
+		return e.ProjectLinks, nil
+	}
+	return nil, &NotLoadedError{edge: "project_links"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -180,6 +201,11 @@ func (_m *JiraServiceAccount) assignValues(columns []string, values []any) error
 // This includes values selected through modifiers, order, etc.
 func (_m *JiraServiceAccount) Value(name string) (ent.Value, error) {
 	return _m.selectValues.Get(name)
+}
+
+// QueryProjectLinks queries the "project_links" edge of the JiraServiceAccount entity.
+func (_m *JiraServiceAccount) QueryProjectLinks() *JiraProjectLinkQuery {
+	return NewJiraServiceAccountClient(_m.config).QueryProjectLinks(_m)
 }
 
 // Update returns a builder for updating this JiraServiceAccount.

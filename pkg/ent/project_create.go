@@ -13,6 +13,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/google/uuid"
@@ -342,6 +343,25 @@ func (_c *ProjectCreate) SetGitSSHKey(v *ProjectGitSSHKey) *ProjectCreate {
 	return _c.SetGitSSHKeyID(v.ID)
 }
 
+// SetJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by ID.
+func (_c *ProjectCreate) SetJiraLinkID(id uuid.UUID) *ProjectCreate {
+	_c.mutation.SetJiraLinkID(id)
+	return _c
+}
+
+// SetNillableJiraLinkID sets the "jira_link" edge to the JiraProjectLink entity by ID if the given value is not nil.
+func (_c *ProjectCreate) SetNillableJiraLinkID(id *uuid.UUID) *ProjectCreate {
+	if id != nil {
+		_c = _c.SetJiraLinkID(*id)
+	}
+	return _c
+}
+
+// SetJiraLink sets the "jira_link" edge to the JiraProjectLink entity.
+func (_c *ProjectCreate) SetJiraLink(v *JiraProjectLink) *ProjectCreate {
+	return _c.SetJiraLinkID(v.ID)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_c *ProjectCreate) Mutation() *ProjectMutation {
 	return _c.mutation
@@ -590,6 +610,22 @@ func (_c *ProjectCreate) createSpec() (*Project, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(projectgitsshkey.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.JiraLinkIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   project.JiraLinkTable,
+			Columns: []string{project.JiraLinkColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

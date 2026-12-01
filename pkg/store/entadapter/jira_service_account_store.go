@@ -454,6 +454,8 @@ func (s *JiraServiceAccountStore) UpdateJiraServiceAccountStatus(
 }
 
 // DeleteJiraServiceAccount deletes a pool Atlassian service account by UUID.
+// Returns ErrNotFound if absent, or ErrJiraServiceAccountInUse if any
+// jira_project_links row still references this ASA (ON DELETE RESTRICT).
 func (s *JiraServiceAccountStore) DeleteJiraServiceAccount(ctx context.Context, id string) error {
 	uid, err := uuid.Parse(id)
 	if err != nil {
@@ -463,6 +465,9 @@ func (s *JiraServiceAccountStore) DeleteJiraServiceAccount(ctx context.Context, 
 	if err != nil {
 		if ent.IsNotFound(err) {
 			return store.ErrNotFound
+		}
+		if ent.IsConstraintError(err) {
+			return store.ErrJiraServiceAccountInUse
 		}
 		return fmt.Errorf("delete jira service account: %w", err)
 	}

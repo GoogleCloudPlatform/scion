@@ -4,6 +4,7 @@ package ent
 
 import (
 	"context"
+	"database/sql/driver"
 	"fmt"
 	"math"
 
@@ -12,6 +13,7 @@ import (
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/google/uuid"
@@ -20,11 +22,12 @@ import (
 // JiraServiceAccountQuery is the builder for querying JiraServiceAccount entities.
 type JiraServiceAccountQuery struct {
 	config
-	ctx        *QueryContext
-	order      []jiraserviceaccount.OrderOption
-	inters     []Interceptor
-	predicates []predicate.JiraServiceAccount
-	modifiers  []func(*sql.Selector)
+	ctx              *QueryContext
+	order            []jiraserviceaccount.OrderOption
+	inters           []Interceptor
+	predicates       []predicate.JiraServiceAccount
+	withProjectLinks *JiraProjectLinkQuery
+	modifiers        []func(*sql.Selector)
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
 	path func(context.Context) (*sql.Selector, error)
@@ -59,6 +62,28 @@ func (_q *JiraServiceAccountQuery) Unique(unique bool) *JiraServiceAccountQuery 
 func (_q *JiraServiceAccountQuery) Order(o ...jiraserviceaccount.OrderOption) *JiraServiceAccountQuery {
 	_q.order = append(_q.order, o...)
 	return _q
+}
+
+// QueryProjectLinks chains the current query on the "project_links" edge.
+func (_q *JiraServiceAccountQuery) QueryProjectLinks() *JiraProjectLinkQuery {
+	query := (&JiraProjectLinkClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(jiraserviceaccount.Table, jiraserviceaccount.FieldID, selector),
+			sqlgraph.To(jiraprojectlink.Table, jiraprojectlink.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, jiraserviceaccount.ProjectLinksTable, jiraserviceaccount.ProjectLinksColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
 }
 
 // First returns the first JiraServiceAccount entity from the query.
@@ -248,15 +273,27 @@ func (_q *JiraServiceAccountQuery) Clone() *JiraServiceAccountQuery {
 		return nil
 	}
 	return &JiraServiceAccountQuery{
-		config:     _q.config,
-		ctx:        _q.ctx.Clone(),
-		order:      append([]jiraserviceaccount.OrderOption{}, _q.order...),
-		inters:     append([]Interceptor{}, _q.inters...),
-		predicates: append([]predicate.JiraServiceAccount{}, _q.predicates...),
+		config:           _q.config,
+		ctx:              _q.ctx.Clone(),
+		order:            append([]jiraserviceaccount.OrderOption{}, _q.order...),
+		inters:           append([]Interceptor{}, _q.inters...),
+		predicates:       append([]predicate.JiraServiceAccount{}, _q.predicates...),
+		withProjectLinks: _q.withProjectLinks.Clone(),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
 		path: _q.path,
 	}
+}
+
+// WithProjectLinks tells the query-builder to eager-load the nodes that are connected to
+// the "project_links" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *JiraServiceAccountQuery) WithProjectLinks(opts ...func(*JiraProjectLinkQuery)) *JiraServiceAccountQuery {
+	query := (&JiraProjectLinkClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withProjectLinks = query
+	return _q
 }
 
 // GroupBy is used to group vertices by one or more fields/columns.
@@ -335,8 +372,11 @@ func (_q *JiraServiceAccountQuery) prepareQuery(ctx context.Context) error {
 
 func (_q *JiraServiceAccountQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*JiraServiceAccount, error) {
 	var (
-		nodes = []*JiraServiceAccount{}
-		_spec = _q.querySpec()
+		nodes       = []*JiraServiceAccount{}
+		_spec       = _q.querySpec()
+		loadedTypes = [1]bool{
+			_q.withProjectLinks != nil,
+		}
 	)
 	_spec.ScanValues = func(columns []string) ([]any, error) {
 		return (*JiraServiceAccount).scanValues(nil, columns)
@@ -344,6 +384,7 @@ func (_q *JiraServiceAccountQuery) sqlAll(ctx context.Context, hooks ...queryHoo
 	_spec.Assign = func(columns []string, values []any) error {
 		node := &JiraServiceAccount{config: _q.config}
 		nodes = append(nodes, node)
+		node.Edges.loadedTypes = loadedTypes
 		return node.assignValues(columns, values)
 	}
 	if len(_q.modifiers) > 0 {
@@ -358,7 +399,47 @@ func (_q *JiraServiceAccountQuery) sqlAll(ctx context.Context, hooks ...queryHoo
 	if len(nodes) == 0 {
 		return nodes, nil
 	}
+	if query := _q.withProjectLinks; query != nil {
+		if err := _q.loadProjectLinks(ctx, query, nodes,
+			func(n *JiraServiceAccount) { n.Edges.ProjectLinks = []*JiraProjectLink{} },
+			func(n *JiraServiceAccount, e *JiraProjectLink) {
+				n.Edges.ProjectLinks = append(n.Edges.ProjectLinks, e)
+			}); err != nil {
+			return nil, err
+		}
+	}
 	return nodes, nil
+}
+
+func (_q *JiraServiceAccountQuery) loadProjectLinks(ctx context.Context, query *JiraProjectLinkQuery, nodes []*JiraServiceAccount, init func(*JiraServiceAccount), assign func(*JiraServiceAccount, *JiraProjectLink)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[uuid.UUID]*JiraServiceAccount)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+		if init != nil {
+			init(nodes[i])
+		}
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(jiraprojectlink.FieldServiceAccountID)
+	}
+	query.Where(predicate.JiraProjectLink(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(jiraserviceaccount.ProjectLinksColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.ServiceAccountID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "service_account_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
 }
 
 func (_q *JiraServiceAccountQuery) sqlCount(ctx context.Context) (int, error) {

@@ -543,6 +543,9 @@ type Store interface {
 	// Jira Atlassian Service Account pool operations (ptone/scion#10054)
 	JiraServiceAccountStore
 
+	// Jira project link and binding operations (ptone/scion#10054, Phase A3)
+	JiraProjectLinkStore
+
 	// Message operations (Bidirectional Human-Agent Messaging)
 	MessageStore
 

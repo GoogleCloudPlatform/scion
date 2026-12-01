@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect/sql"
+	"entgo.io/ent/dialect/sql/sqlgraph"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/google/uuid"
 )
@@ -663,6 +664,29 @@ func UpdatedLT(v time.Time) predicate.JiraServiceAccount {
 // UpdatedLTE applies the LTE predicate on the "updated" field.
 func UpdatedLTE(v time.Time) predicate.JiraServiceAccount {
 	return predicate.JiraServiceAccount(sql.FieldLTE(FieldUpdated, v))
+}
+
+// HasProjectLinks applies the HasEdge predicate on the "project_links" edge.
+func HasProjectLinks() predicate.JiraServiceAccount {
+	return predicate.JiraServiceAccount(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, ProjectLinksTable, ProjectLinksColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasProjectLinksWith applies the HasEdge predicate on the "project_links" edge with a given conditions (other predicates).
+func HasProjectLinksWith(preds ...predicate.JiraProjectLink) predicate.JiraServiceAccount {
+	return predicate.JiraServiceAccount(func(s *sql.Selector) {
+		step := newProjectLinksStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
 }
 
 // And groups predicates with the AND operator between them.

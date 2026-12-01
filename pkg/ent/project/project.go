@@ -64,6 +64,8 @@ const (
 	EdgeAgents = "agents"
 	// EdgeGitSSHKey holds the string denoting the git_ssh_key edge name in mutations.
 	EdgeGitSSHKey = "git_ssh_key"
+	// EdgeJiraLink holds the string denoting the jira_link edge name in mutations.
+	EdgeJiraLink = "jira_link"
 	// Table holds the table name of the project in the database.
 	Table = "projects"
 	// AgentsTable is the table that holds the agents relation/edge.
@@ -80,6 +82,13 @@ const (
 	GitSSHKeyInverseTable = "project_git_ssh_keys"
 	// GitSSHKeyColumn is the table column denoting the git_ssh_key relation/edge.
 	GitSSHKeyColumn = "project_id"
+	// JiraLinkTable is the table that holds the jira_link relation/edge.
+	JiraLinkTable = "jira_project_links"
+	// JiraLinkInverseTable is the table name for the JiraProjectLink entity.
+	// It exists in this package in order to avoid circular dependency with the "jiraprojectlink" package.
+	JiraLinkInverseTable = "jira_project_links"
+	// JiraLinkColumn is the table column denoting the jira_link relation/edge.
+	JiraLinkColumn = "project_id"
 )
 
 // Columns holds all SQL columns for project fields.
@@ -288,6 +297,13 @@ func ByGitSSHKeyField(field string, opts ...sql.OrderTermOption) OrderOption {
 		sqlgraph.OrderByNeighborTerms(s, newGitSSHKeyStep(), sql.OrderByField(field, opts...))
 	}
 }
+
+// ByJiraLinkField orders the results by jira_link field.
+func ByJiraLinkField(field string, opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newJiraLinkStep(), sql.OrderByField(field, opts...))
+	}
+}
 func newAgentsStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
@@ -300,5 +316,12 @@ func newGitSSHKeyStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(GitSSHKeyInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2O, false, GitSSHKeyTable, GitSSHKeyColumn),
+	)
+}
+func newJiraLinkStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(JiraLinkInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2O, false, JiraLinkTable, JiraLinkColumn),
 	)
 }

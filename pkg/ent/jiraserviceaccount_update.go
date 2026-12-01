@@ -12,9 +12,11 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/google/uuid"
 )
 
 // JiraServiceAccountUpdate is the builder for updating JiraServiceAccount entities.
@@ -218,9 +220,45 @@ func (_u *JiraServiceAccountUpdate) SetUpdated(v time.Time) *JiraServiceAccountU
 	return _u
 }
 
+// AddProjectLinkIDs adds the "project_links" edge to the JiraProjectLink entity by IDs.
+func (_u *JiraServiceAccountUpdate) AddProjectLinkIDs(ids ...uuid.UUID) *JiraServiceAccountUpdate {
+	_u.mutation.AddProjectLinkIDs(ids...)
+	return _u
+}
+
+// AddProjectLinks adds the "project_links" edges to the JiraProjectLink entity.
+func (_u *JiraServiceAccountUpdate) AddProjectLinks(v ...*JiraProjectLink) *JiraServiceAccountUpdate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddProjectLinkIDs(ids...)
+}
+
 // Mutation returns the JiraServiceAccountMutation object of the builder.
 func (_u *JiraServiceAccountUpdate) Mutation() *JiraServiceAccountMutation {
 	return _u.mutation
+}
+
+// ClearProjectLinks clears all "project_links" edges to the JiraProjectLink entity.
+func (_u *JiraServiceAccountUpdate) ClearProjectLinks() *JiraServiceAccountUpdate {
+	_u.mutation.ClearProjectLinks()
+	return _u
+}
+
+// RemoveProjectLinkIDs removes the "project_links" edge to JiraProjectLink entities by IDs.
+func (_u *JiraServiceAccountUpdate) RemoveProjectLinkIDs(ids ...uuid.UUID) *JiraServiceAccountUpdate {
+	_u.mutation.RemoveProjectLinkIDs(ids...)
+	return _u
+}
+
+// RemoveProjectLinks removes "project_links" edges to JiraProjectLink entities.
+func (_u *JiraServiceAccountUpdate) RemoveProjectLinks(v ...*JiraProjectLink) *JiraServiceAccountUpdate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveProjectLinkIDs(ids...)
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -346,6 +384,51 @@ func (_u *JiraServiceAccountUpdate) sqlSave(ctx context.Context) (_node int, err
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(jiraserviceaccount.FieldUpdated, field.TypeTime, value)
+	}
+	if _u.mutation.ProjectLinksCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   jiraserviceaccount.ProjectLinksTable,
+			Columns: []string{jiraserviceaccount.ProjectLinksColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedProjectLinksIDs(); len(nodes) > 0 && !_u.mutation.ProjectLinksCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   jiraserviceaccount.ProjectLinksTable,
+			Columns: []string{jiraserviceaccount.ProjectLinksColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ProjectLinksIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   jiraserviceaccount.ProjectLinksTable,
+			Columns: []string{jiraserviceaccount.ProjectLinksColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -555,9 +638,45 @@ func (_u *JiraServiceAccountUpdateOne) SetUpdated(v time.Time) *JiraServiceAccou
 	return _u
 }
 
+// AddProjectLinkIDs adds the "project_links" edge to the JiraProjectLink entity by IDs.
+func (_u *JiraServiceAccountUpdateOne) AddProjectLinkIDs(ids ...uuid.UUID) *JiraServiceAccountUpdateOne {
+	_u.mutation.AddProjectLinkIDs(ids...)
+	return _u
+}
+
+// AddProjectLinks adds the "project_links" edges to the JiraProjectLink entity.
+func (_u *JiraServiceAccountUpdateOne) AddProjectLinks(v ...*JiraProjectLink) *JiraServiceAccountUpdateOne {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddProjectLinkIDs(ids...)
+}
+
 // Mutation returns the JiraServiceAccountMutation object of the builder.
 func (_u *JiraServiceAccountUpdateOne) Mutation() *JiraServiceAccountMutation {
 	return _u.mutation
+}
+
+// ClearProjectLinks clears all "project_links" edges to the JiraProjectLink entity.
+func (_u *JiraServiceAccountUpdateOne) ClearProjectLinks() *JiraServiceAccountUpdateOne {
+	_u.mutation.ClearProjectLinks()
+	return _u
+}
+
+// RemoveProjectLinkIDs removes the "project_links" edge to JiraProjectLink entities by IDs.
+func (_u *JiraServiceAccountUpdateOne) RemoveProjectLinkIDs(ids ...uuid.UUID) *JiraServiceAccountUpdateOne {
+	_u.mutation.RemoveProjectLinkIDs(ids...)
+	return _u
+}
+
+// RemoveProjectLinks removes "project_links" edges to JiraProjectLink entities.
+func (_u *JiraServiceAccountUpdateOne) RemoveProjectLinks(v ...*JiraProjectLink) *JiraServiceAccountUpdateOne {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveProjectLinkIDs(ids...)
 }
 
 // Where appends a list predicates to the JiraServiceAccountUpdate builder.
@@ -713,6 +832,51 @@ func (_u *JiraServiceAccountUpdateOne) sqlSave(ctx context.Context) (_node *Jira
 	}
 	if value, ok := _u.mutation.Updated(); ok {
 		_spec.SetField(jiraserviceaccount.FieldUpdated, field.TypeTime, value)
+	}
+	if _u.mutation.ProjectLinksCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   jiraserviceaccount.ProjectLinksTable,
+			Columns: []string{jiraserviceaccount.ProjectLinksColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedProjectLinksIDs(); len(nodes) > 0 && !_u.mutation.ProjectLinksCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   jiraserviceaccount.ProjectLinksTable,
+			Columns: []string{jiraserviceaccount.ProjectLinksColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ProjectLinksIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   jiraserviceaccount.ProjectLinksTable,
+			Columns: []string{jiraserviceaccount.ProjectLinksColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
 	_node = &JiraServiceAccount{config: _u.config}
 	_spec.Assign = _node.assignValues

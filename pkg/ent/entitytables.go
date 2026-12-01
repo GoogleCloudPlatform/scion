@@ -62,6 +62,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/launchreaperstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
@@ -506,6 +508,18 @@ var EntityTables = []EntityTable{
 		Table:   invitecode.Table,
 		PK:      invitecode.FieldID,
 		Columns: invitecode.Columns,
+	},
+	{
+		Client:  "JiraProjectBinding",
+		Table:   jiraprojectbinding.Table,
+		PK:      jiraprojectbinding.FieldID,
+		Columns: jiraprojectbinding.Columns,
+	},
+	{
+		Client:  "JiraProjectLink",
+		Table:   jiraprojectlink.Table,
+		PK:      jiraprojectlink.FieldID,
+		Columns: jiraprojectlink.Columns,
 	},
 	{
 		Client:  "JiraServiceAccount",

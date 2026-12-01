@@ -65,6 +65,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectbinding"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraserviceaccount"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/lifecyclehookagentphase"
@@ -2405,6 +2407,44 @@ func init() {
 	invitecodeDescID := invitecodeFields[0].Descriptor()
 	// invitecode.DefaultID holds the default value on creation for the id field.
 	invitecode.DefaultID = invitecodeDescID.Default.(func() uuid.UUID)
+	jiraprojectbindingFields := schema.JiraProjectBinding{}.Fields()
+	_ = jiraprojectbindingFields
+	// jiraprojectbindingDescCloudID is the schema descriptor for cloud_id field.
+	jiraprojectbindingDescCloudID := jiraprojectbindingFields[2].Descriptor()
+	// jiraprojectbinding.CloudIDValidator is a validator for the "cloud_id" field. It is called by the builders before save.
+	jiraprojectbinding.CloudIDValidator = jiraprojectbindingDescCloudID.Validators[0].(func(string) error)
+	// jiraprojectbindingDescJiraProjectID is the schema descriptor for jira_project_id field.
+	jiraprojectbindingDescJiraProjectID := jiraprojectbindingFields[3].Descriptor()
+	// jiraprojectbinding.JiraProjectIDValidator is a validator for the "jira_project_id" field. It is called by the builders before save.
+	jiraprojectbinding.JiraProjectIDValidator = jiraprojectbindingDescJiraProjectID.Validators[0].(func(string) error)
+	// jiraprojectbindingDescJiraProjectKey is the schema descriptor for jira_project_key field.
+	jiraprojectbindingDescJiraProjectKey := jiraprojectbindingFields[4].Descriptor()
+	// jiraprojectbinding.JiraProjectKeyValidator is a validator for the "jira_project_key" field. It is called by the builders before save.
+	jiraprojectbinding.JiraProjectKeyValidator = jiraprojectbindingDescJiraProjectKey.Validators[0].(func(string) error)
+	// jiraprojectbindingDescCreated is the schema descriptor for created field.
+	jiraprojectbindingDescCreated := jiraprojectbindingFields[7].Descriptor()
+	// jiraprojectbinding.DefaultCreated holds the default value on creation for the created field.
+	jiraprojectbinding.DefaultCreated = jiraprojectbindingDescCreated.Default.(func() time.Time)
+	// jiraprojectbindingDescID is the schema descriptor for id field.
+	jiraprojectbindingDescID := jiraprojectbindingFields[0].Descriptor()
+	// jiraprojectbinding.DefaultID holds the default value on creation for the id field.
+	jiraprojectbinding.DefaultID = jiraprojectbindingDescID.Default.(func() uuid.UUID)
+	jiraprojectlinkFields := schema.JiraProjectLink{}.Fields()
+	_ = jiraprojectlinkFields
+	// jiraprojectlinkDescTriggersEnabled is the schema descriptor for triggers_enabled field.
+	jiraprojectlinkDescTriggersEnabled := jiraprojectlinkFields[4].Descriptor()
+	// jiraprojectlink.DefaultTriggersEnabled holds the default value on creation for the triggers_enabled field.
+	jiraprojectlink.DefaultTriggersEnabled = jiraprojectlinkDescTriggersEnabled.Default.(bool)
+	// jiraprojectlinkDescCreated is the schema descriptor for created field.
+	jiraprojectlinkDescCreated := jiraprojectlinkFields[7].Descriptor()
+	// jiraprojectlink.DefaultCreated holds the default value on creation for the created field.
+	jiraprojectlink.DefaultCreated = jiraprojectlinkDescCreated.Default.(func() time.Time)
+	// jiraprojectlinkDescUpdated is the schema descriptor for updated field.
+	jiraprojectlinkDescUpdated := jiraprojectlinkFields[8].Descriptor()
+	// jiraprojectlink.DefaultUpdated holds the default value on creation for the updated field.
+	jiraprojectlink.DefaultUpdated = jiraprojectlinkDescUpdated.Default.(func() time.Time)
+	// jiraprojectlink.UpdateDefaultUpdated holds the default value on update for the updated field.
+	jiraprojectlink.UpdateDefaultUpdated = jiraprojectlinkDescUpdated.UpdateDefault.(func() time.Time)
 	jiraserviceaccountFields := schema.JiraServiceAccount{}.Fields()
 	_ = jiraserviceaccountFields
 	// jiraserviceaccountDescName is the schema descriptor for name field.

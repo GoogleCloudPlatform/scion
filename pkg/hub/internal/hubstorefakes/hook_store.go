@@ -71,6 +71,7 @@ type HookStore struct {
 	OnDeleteAgent                                      func(ctx context.Context, id string) error
 	OnDeleteHubSetting                                 func(ctx context.Context, section string) error
 	OnDeleteJiraServiceAccount                         func(ctx context.Context, id string) error
+	OnForceDeleteJiraServiceAccount                    func(ctx context.Context, serviceAccountID string) ([]string, error)
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
 	OnTryAdvisoryLock                                  func(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error)
@@ -1141,4 +1142,11 @@ func (h *HookStore) TryAdvisoryLockObject(ctx context.Context, classID store.Adv
 		return locker.TryAdvisoryLockObject(ctx, classID, objID)
 	}
 	return true, func() error { return nil }, nil
+}
+
+func (h *HookStore) ForceDeleteJiraServiceAccount(ctx context.Context, serviceAccountID string) ([]string, error) {
+	if h.OnForceDeleteJiraServiceAccount != nil && h.Fault.Active() {
+		return h.OnForceDeleteJiraServiceAccount(ctx, serviceAccountID)
+	}
+	return h.Store.ForceDeleteJiraServiceAccount(ctx, serviceAccountID)
 }

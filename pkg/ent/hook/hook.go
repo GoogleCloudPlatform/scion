@@ -717,6 +717,30 @@ func (f InviteCodeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, 
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.InviteCodeMutation", m)
 }
 
+// The JiraProjectBindingFunc type is an adapter to allow the use of ordinary
+// function as JiraProjectBinding mutator.
+type JiraProjectBindingFunc func(context.Context, *ent.JiraProjectBindingMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f JiraProjectBindingFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.JiraProjectBindingMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.JiraProjectBindingMutation", m)
+}
+
+// The JiraProjectLinkFunc type is an adapter to allow the use of ordinary
+// function as JiraProjectLink mutator.
+type JiraProjectLinkFunc func(context.Context, *ent.JiraProjectLinkMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f JiraProjectLinkFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.JiraProjectLinkMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.JiraProjectLinkMutation", m)
+}
+
 // The JiraServiceAccountFunc type is an adapter to allow the use of ordinary
 // function as JiraServiceAccount mutator.
 type JiraServiceAccountFunc func(context.Context, *ent.JiraServiceAccountMutation) (ent.Value, error)

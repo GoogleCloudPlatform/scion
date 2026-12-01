@@ -20,6 +20,7 @@ import (
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/entsql"
 	"entgo.io/ent/schema"
+	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
 	"github.com/google/uuid"
 
@@ -74,6 +75,14 @@ func (JiraServiceAccount) Fields() []ent.Field {
 		field.Time("updated").
 			Default(time.Now).
 			UpdateDefault(time.Now),
+	}
+}
+
+// Edges of the JiraServiceAccount.
+func (JiraServiceAccount) Edges() []ent.Edge {
+	return []ent.Edge{
+		edge.To("project_links", JiraProjectLink.Type).
+			Annotations(entsql.OnDelete(entsql.Restrict)),
 	}
 }
 

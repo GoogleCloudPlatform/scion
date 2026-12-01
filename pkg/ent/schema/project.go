@@ -123,6 +123,9 @@ func (Project) Edges() []ent.Edge {
 		edge.To("git_ssh_key", ProjectGitSSHKey.Type).
 			Unique().
 			Annotations(entsql.OnDelete(entsql.Cascade)),
+		edge.To("jira_link", JiraProjectLink.Type).
+			Unique().
+			Annotations(entsql.OnDelete(entsql.Cascade)),
 	}
 }
 

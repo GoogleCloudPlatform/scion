@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect/sql"
+	"entgo.io/ent/dialect/sql/sqlgraph"
 	"github.com/google/uuid"
 )
 
@@ -40,8 +41,17 @@ const (
 	FieldCreated = "created"
 	// FieldUpdated holds the string denoting the updated field in the database.
 	FieldUpdated = "updated"
+	// EdgeProjectLinks holds the string denoting the project_links edge name in mutations.
+	EdgeProjectLinks = "project_links"
 	// Table holds the table name of the jiraserviceaccount in the database.
 	Table = "jira_service_accounts"
+	// ProjectLinksTable is the table that holds the project_links relation/edge.
+	ProjectLinksTable = "jira_project_links"
+	// ProjectLinksInverseTable is the table name for the JiraProjectLink entity.
+	// It exists in this package in order to avoid circular dependency with the "jiraprojectlink" package.
+	ProjectLinksInverseTable = "jira_project_links"
+	// ProjectLinksColumn is the table column denoting the project_links relation/edge.
+	ProjectLinksColumn = "service_account_id"
 )
 
 // Columns holds all SQL columns for jiraserviceaccount fields.
@@ -156,4 +166,25 @@ func ByCreated(opts ...sql.OrderTermOption) OrderOption {
 // ByUpdated orders the results by the updated field.
 func ByUpdated(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUpdated, opts...).ToFunc()
+}
+
+// ByProjectLinksCount orders the results by project_links count.
+func ByProjectLinksCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newProjectLinksStep(), opts...)
+	}
+}
+
+// ByProjectLinks orders the results by project_links terms.
+func ByProjectLinks(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newProjectLinksStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+func newProjectLinksStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(ProjectLinksInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, ProjectLinksTable, ProjectLinksColumn),
+	)
 }
