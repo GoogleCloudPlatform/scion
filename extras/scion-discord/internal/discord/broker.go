@@ -211,7 +211,7 @@ type DiscordBroker struct {
 	sendQueue *SendQueue
 	webhooks  *WebhookManager
 
-	gatewayConnected bool // set true in handleReady, false on disconnect
+	gatewayConnected bool // set true in handleReady/handleResumed, false on disconnect
 	bootstrapDone    bool // set true after first successful bootstrap subscription
 
 	threadParents map[string]string // channelID -> parentID (cached thread lookups)
@@ -1189,6 +1189,7 @@ func (b *DiscordBroker) startGateway() error {
 
 	// Register gateway event handlers.
 	session.AddHandler(b.handleReady)
+	session.AddHandler(b.handleResumed)
 	session.AddHandler(b.handleDisconnect)
 	session.AddHandler(b.handleGuildCreate)
 	session.AddHandler(b.handleGuildDelete)
@@ -1227,6 +1228,17 @@ func (b *DiscordBroker) handleReady(_ *discordgo.Session, r *discordgo.Ready) {
 			b.log.Error("Failed to register slash commands", "error", err)
 		}
 	}
+}
+
+// handleResumed is called when the bot resumes a Discord gateway session
+// after a disconnect. Discord sends Resumed instead of Ready on session
+// resume, so gatewayConnected must be restored here as well.
+func (b *DiscordBroker) handleResumed(_ *discordgo.Session, _ *discordgo.Resumed) {
+	b.mu.Lock()
+	b.gatewayConnected = true
+	b.mu.Unlock()
+
+	b.log.Info("Discord gateway session resumed")
 }
 
 // handleDisconnect is called when the bot disconnects from the Discord gateway.
