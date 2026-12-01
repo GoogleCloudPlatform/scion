@@ -360,6 +360,16 @@ instructions. Use the event's content to decide
 whether you own the next action. A state change alone does not require an
 acknowledgment.
 
+### Duplicate envelopes and catch-up
+
+Persisted inbound envelopes carry a `message_id`. If you already handled a message
+with this `message_id` (for example from `scion conversation catch-up`), ignore the
+repeat rather than acting on it again. In `scion conversation catch-up` and
+`scion conversation messages`, rows addressed to you that are still in flight are
+marked `(pending delivery to <recipient>)` (and carry `"deliveryStatus": "accepted"`
+in `--json` output); expect those messages to arrive in your session, and do not
+act on them twice.
+
 ### Handling `agent.input-needed`
 
 If you created the agent and own its work, you are likely the intended respondent:
