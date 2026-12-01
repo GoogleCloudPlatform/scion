@@ -90,7 +90,11 @@ func (s *Server) holdOrDispatch(
 			return false, errHoldPrepareFailed
 		}
 		if !hasHold {
-			return false, dispatchFn()
+			err := dispatchFn()
+			if errors.Is(err, errHeldAfterAutoWake) {
+				return true, nil
+			}
+			return false, err
 		}
 	}
 
