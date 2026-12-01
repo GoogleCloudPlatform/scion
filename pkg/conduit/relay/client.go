@@ -43,7 +43,8 @@ import (
 
 // ErrStaleRoute means the owning relay no longer holds the session, or the
 // session is no longer admissible for the Want (404/409 from the internal
-// API, or the session moved). The router re-resolves.
+// API carrying a recognised X-Conduit-Stale-Reason, or the session moved).
+// The router re-resolves.
 var ErrStaleRoute = errors.New("conduit relay: stale route")
 
 // StaleRouteError carries the owner's reason.
@@ -391,13 +392,56 @@ func unavailableErr(h http.Header) error {
 	return ownerUnreachable(closeErr(conduit.CloseRelayTimeout, ReasonUpstreamUnreachable, "owner relay refused: "+why))
 }
 
+// ownerStaleReasons is the closed set of X-Conduit-Stale-Reason values an
+// owner relay sends with a 404 or 409 when it refuses a route before the
+// target saw the request. Both the HTTP RPC path (statusErr) and the
+// WebSocket stream dial path (openHop) enforce this single rule for all
+// callers (agent and broker). A 404 or 409 without the header, or with any
+// other value (for example from a proxy or an unrecognised route), is an
+// ordinary failure and is never treated as ErrStaleRoute.
+//
+// registry.ReasonReadError is intentionally absent: the owner relay sends
+// a registry read error as 503 X-Conduit-Refusal-Reason: registry_unavailable,
+// which unavailableErr classifies as ErrOwnerUnreachable (relay-wide).
+var ownerStaleReasons = map[string]bool{
+	"not_local":                                true,
+	"relay_target_mismatch":                    true,
+	"relay_not_serving":                        true,
+	staleReasonNotSent:                         true,
+	string(registry.ReasonNotFound):            true,
+	string(registry.ReasonNotRoutable):         true,
+	string(registry.ReasonRelayMissing):        true,
+	string(registry.ReasonRelaySuperseded):     true,
+	string(registry.ReasonRelayStale):          true,
+	string(registry.ReasonSessionStale):        true,
+	string(registry.ReasonDraining):            true,
+	string(registry.ReasonProjectMismatch):     true,
+	string(registry.ReasonExecScopeMismatch):   true,
+	string(registry.ReasonIncarnationMismatch): true,
+	string(registry.ReasonCapabilityMissing):   true,
+	string(registry.ReasonEpochObsolete):       true,
+}
+
+// staleRouteErr returns a *StaleRouteError when h carries an
+// X-Conduit-Stale-Reason in ownerStaleReasons, or nil otherwise.
+func staleRouteErr(h http.Header) error {
+	why := h.Get(HeaderStaleReason)
+	if !ownerStaleReasons[why] {
+		return nil
+	}
+	return &StaleRouteError{Reason: why}
+}
+
 // statusErr maps an internal API status to an error (nil for 200).
 func statusErr(resp *http.Response) error {
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusSwitchingProtocols:
 		return nil
 	case http.StatusNotFound, http.StatusConflict:
-		return &StaleRouteError{Reason: resp.Header.Get(HeaderStaleReason)}
+		if err := staleRouteErr(resp.Header); err != nil {
+			return err
+		}
+		return fmt.Errorf("conduit relay: internal API: HTTP %d", resp.StatusCode)
 	case http.StatusUnauthorized:
 		return errors.New("conduit relay: owner refused relay-peer identity (401)")
 	case http.StatusServiceUnavailable:
@@ -480,7 +524,9 @@ func (s *RemoteSession) openHop(ctx context.Context, open *conduitv1.StreamOpen)
 		if errors.As(err, &de) {
 			switch de.StatusCode {
 			case http.StatusNotFound, http.StatusConflict:
-				return nil, &StaleRouteError{Reason: fmt.Sprintf("HTTP %d", de.StatusCode)}
+				if serr := staleRouteErr(de.Header); serr != nil {
+					return nil, serr
+				}
 			case http.StatusServiceUnavailable:
 				return nil, unavailableErr(de.Header)
 			}
