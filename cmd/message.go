@@ -257,8 +257,9 @@ Exit codes:
   1  Error. Without --wait: not sent (for a group, no recipient received the
      message, so the whole send can be retried). With --wait: if a message ID
      was printed, the message was sent and waiting failed (for example
-     hub.message_delivery_status is disabled or a network error occurred) —
-     check its status rather than resending.
+     hub.message_delivery_status is disabled, a network error occurred, or the
+     message was sent to a non-agent recipient whose delivery status is not
+     tracked) — check its status rather than resending.
   2  With --wait: delivery failed.
   3  With --wait: delivery unconfirmed (partial). For a group send: partly
      succeeded (some recipients received the message or may have; do not resend

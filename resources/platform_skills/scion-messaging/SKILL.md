@@ -423,7 +423,7 @@ scion message @<agent-name> "Please review." --wait
 scion message @<agent-name> "Please review." --wait=2m
 ```
 
-With `--wait`, exit codes report the outcome: `0` delivered, `2` failed, `3` unconfirmed (`partial` — check before resending), `4` timed out while still `accepted`, and `1` error (if a message ID was printed, the message was sent — check its status rather than resending).
+With `--wait`, exit codes report the outcome: `0` delivered, `2` failed, `3` unconfirmed (`partial` — check before resending), `4` timed out while still `accepted`, and `1` error (including when `hub.message_delivery_status` is off or the message resolved to a non-agent recipient whose delivery status is not tracked; if a message ID was printed, the message was sent — check its status rather than resending).
 <!-- scion:end-experiment -->
 
 ## Message length

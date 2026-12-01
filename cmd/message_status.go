@@ -38,6 +38,7 @@ const (
 	messageWaitMaxDuration      = 10 * time.Minute
 	messageWaitInitialInterval  = 1 * time.Second
 	messageWaitMaxInterval      = 5 * time.Second
+	messageWaitFinalPollTimeout = 1 * time.Second
 
 	exitCodeDeliveryDelivered   = 0
 	exitCodeDeliveryError       = 1
@@ -218,14 +219,11 @@ func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messag
 
 	for {
 		remaining := deadline.Sub(messageWaitClock())
-		if remaining <= 0 && lastStatus != nil {
-			return lastStatus, true, nil
-		}
 		reqTimeout := 30 * time.Second
-		if remaining > 0 && remaining < reqTimeout {
+		if remaining <= 0 {
+			reqTimeout = messageWaitFinalPollTimeout
+		} else if remaining < reqTimeout {
 			reqTimeout = remaining
-		} else if remaining <= 0 {
-			reqTimeout = time.Second
 		}
 		reqCtx, reqCancel := context.WithTimeout(ctx, reqTimeout)
 		st, err := client.Messages().GetDelivery(reqCtx, messageID)
@@ -253,7 +251,7 @@ func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messag
 		if st.DeliveryStatus != store.DeliveryStatusAccepted {
 			return st, false, nil
 		}
-		if st.RecipientKind != "" && st.RecipientKind != "agent" {
+		if st.RecipientKind != "agent" {
 			return nil, false, fmt.Errorf("delivery status is tracked only for agent recipients (recipientKind=%q)", st.RecipientKind)
 		}
 

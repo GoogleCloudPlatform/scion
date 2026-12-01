@@ -253,7 +253,7 @@ A successful send to an agent prints `Message accepted for agent '<name>' (conve
 **Messages to an agent that is still starting.** Until its harness accepts input, an agent's activity is `initializing` (shown as "starting"). What happens depends on whether the send woke the agent or targeted an agent that is already running:
 
 - **Agent resuming or being woken past the wake wait window** (for example a `--wake` send or automatic wake of an idle-suspended agent): the Hub holds the message (`hold_kind=ready`, bounded by [`server.hub.message_ready_hold`](/scion/reference/server-config/#hub-settings-serverhub), default `5m`, floor `90s`) and redrives it once the harness reports ready; the CLI prints `Message accepted; it is held and will be delivered when the agent is ready (conversation <id>, message <id>).` If the agent does not become ready before the hold expires, the message is marked `failed`.
-- **Agent already running whose harness is still initializing** (for example right after `scion start`): the Hub dispatches the message to the runtime and the CLI prints the ordinary `Message accepted for agent '<name>'` line. For a `verify: hook` harness, the runtime holds the message in the Hub only if the in-container readiness timeout expires, and the Hub redrives it once ready; for a `verify: none` harness, the runtime pastes it once ready or after at most `ready.timeout` (90 seconds by default).
+- **Agent already running whose harness is still initializing** (for example right after `scion start`): the Hub dispatches the message to the runtime and the CLI prints the ordinary `Message accepted for agent '<name>'` line. For a `verify: hook` harness, the runtime reports not-ready and the Hub holds the message only if the in-container readiness timeout expires, and redrives it once ready; for a `verify: none` harness, the runtime pastes it once ready or after at most `ready.timeout` (90 seconds by default).
 
 An `--interrupt` sent while initializing is delivered as an ordinary message. To wait for readiness before you send, start the agent with [`scion start --wait-ready`](/scion/reference/cli/#scion-start-or-run).
 
@@ -299,7 +299,7 @@ When combining `--wait` with `--format json` on `scion message`, stdout always c
 | Code | Meaning |
 | :--- | :--- |
 | `0` | `delivered` |
-| `1` | Error (network, authentication, invalid `--wait` duration, or `hub.message_delivery_status` disabled). If a message ID was printed (in text output or in `send.message_id` under `--format json`), the message **was sent** and waiting failed — check its status rather than resending. |
+| `1` | Error (network, authentication, invalid `--wait` duration, `hub.message_delivery_status` disabled, or sent to a non-agent recipient whose delivery status is not tracked). If a message ID was printed (in text output or in `send.message_id` under `--format json`), the message **was sent** and waiting failed — check its status rather than resending. |
 | `2` | `failed` |
 | `3` | `unconfirmed` (`partial`) |
 | `4` | Timed out while still `accepted` |
