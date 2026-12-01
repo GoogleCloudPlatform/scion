@@ -31,7 +31,11 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/ssemetrics"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 type capturedLogRecord struct {
@@ -101,10 +105,10 @@ func TestChannelEventPublisher_EvictOnConsecutiveDrops(t *testing.T) {
 	pub.log = slog.New(logHandler)
 	defer pub.Close()
 
-	stalledCh, unsubStalled := pub.Subscribe("project.p1.agent.status")
+	stalledCh, stalledEvicted, unsubStalled := pub.SubscribeEvictable("project.p1.agent.status")
 	defer unsubStalled()
 
-	healthyCh, unsubHealthy := pub.Subscribe("project.p1.agent.status")
+	healthyCh, healthyEvicted, unsubHealthy := pub.SubscribeEvictable("project.p1.agent.status")
 	defer unsubHealthy()
 
 	// Fill the 64-slot buffer of stalledCh while keeping healthyCh drained.
@@ -147,6 +151,12 @@ func TestChannelEventPublisher_EvictOnConsecutiveDrops(t *testing.T) {
 
 	// Calling unsubscribe after eviction must be a safe no-op.
 	unsubStalled()
+	if !stalledEvicted() {
+		t.Fatal("stalledEvicted() = false, want true")
+	}
+	if healthyEvicted() {
+		t.Fatal("healthyEvicted() = true, want false")
+	}
 
 	// Healthy subscriber must still receive subsequent events.
 	pub.PublishRaw("project.p1.agent.status", map[string]string{"after": "eviction"})
@@ -197,7 +207,7 @@ func TestChannelEventPublisher_EvictOnFullDurationAndRecovery(t *testing.T) {
 	}
 	defer pub.Close()
 
-	ch, unsub := pub.Subscribe("project.p1.agent.status")
+	ch, wasEvicted, unsub := pub.SubscribeEvictable("project.p1.agent.status")
 	defer unsub()
 
 	// Fill buffer at t=0.
@@ -251,6 +261,9 @@ func TestChannelEventPublisher_EvictOnFullDurationAndRecovery(t *testing.T) {
 		}
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("channel was not closed after exceeding maxFullDuration")
+	}
+	if !wasEvicted() {
+		t.Fatal("wasEvicted() = false after full-duration eviction, want true")
 	}
 }
 
@@ -343,7 +356,7 @@ func TestChannelEventPublisher_DropAndEvictionMetrics(t *testing.T) {
 	defer pub.Close()
 
 	// 1. Evict by consecutive drops.
-	ch1, unsub1 := pub.Subscribe("project.p1.agent.status")
+	ch1, _, unsub1 := pub.SubscribeEvictable("project.p1.agent.status")
 	defer unsub1()
 	for i := range DefaultSubscriberBufferSize + 5 {
 		pub.PublishRaw("project.p1.agent.status", map[string]int{"i": i})
@@ -361,7 +374,7 @@ func TestChannelEventPublisher_DropAndEvictionMetrics(t *testing.T) {
 	}
 
 	// 2. Evict by full duration.
-	ch2, unsub2 := pub.Subscribe("agent.a1.status")
+	ch2, _, unsub2 := pub.SubscribeEvictable("agent.a1.status")
 	defer unsub2()
 	for i := range DefaultSubscriberBufferSize + 1 {
 		pub.PublishRaw("agent.a1.status", map[string]int{"i": i})
@@ -433,7 +446,7 @@ func TestChannelEventPublisher_ConcurrentEvictUnsubscribeCloseStress(t *testing.
 		go func() {
 			defer wg.Done()
 			for ctx.Err() == nil {
-				ch, unsub := pub.Subscribe("project.p1.agent.status", "project.p1.>")
+				ch, _, unsub := pub.SubscribeEvictable("project.p1.agent.status", "project.p1.>")
 				// Wait for channel to be evicted (or ctx end), then drain to observe close.
 				timer := time.NewTimer(100 * time.Millisecond)
 				select {
@@ -467,7 +480,7 @@ func TestChannelEventPublisher_ConcurrentEvictUnsubscribeCloseStress(t *testing.
 		go func() {
 			defer wg.Done()
 			for ctx.Err() == nil {
-				ch, unsub := pub.Subscribe("project.p1.agent.status")
+				ch, _, unsub := pub.SubscribeEvictable("project.p1.agent.status")
 				for range 4 {
 					select {
 					case _, ok := <-ch:
@@ -522,7 +535,16 @@ func (b *blockingFlushRecorder) Flush() {
 }
 
 func TestWebEventsSSE_EvictedSubscriberEndsStreamAndReconnects(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	rec, err := ssemetrics.New(mp)
+	if err != nil {
+		t.Fatalf("ssemetrics.New: %v", err)
+	}
+
 	ws := newDevAuthWebServer(t)
+	ws.SetEventStreamMetrics(rec)
 	pub := NewChannelEventPublisherWithOptions(WithMaxConsecutiveDrops(4))
 	pub.log = slog.New(&capturingLogHandler{})
 	ws.SetEventPublisher(pub)
@@ -568,12 +590,20 @@ func TestWebEventsSSE_EvictedSubscriberEndsStreamAndReconnects(t *testing.T) {
 	}
 
 	// Unblock the stalled writer; the handler must drain buffered events, observe
-	// the closed channel, and return cleanly.
+	// the closed channel, and return cleanly with CloseEvicted.
 	close(rec1.unblockFlush)
 	select {
 	case <-handlerDone:
 	case <-time.After(2 * time.Second):
 		t.Fatal("evicted SSE stream handler did not exit on closed channel")
+	}
+
+	closes := collectEventMetricCounts(t, reader, ssemetrics.MetricCloses, ssemetrics.AttrReason)
+	if closes[string(eventstreams.CloseEvicted)] != 1 {
+		t.Errorf("sse closes[evicted] = %d, want 1 (all=%v)", closes[string(eventstreams.CloseEvicted)], closes)
+	}
+	if closes[string(eventstreams.ClosePublisher)] != 0 {
+		t.Errorf("sse closes[publisher] = %d, want 0 before publisher Close (all=%v)", closes[string(eventstreams.ClosePublisher)], closes)
 	}
 
 	// 2. A fresh SSE client must be able to reconnect and receive new events.
@@ -592,13 +622,17 @@ func TestWebEventsSSE_EvictedSubscriberEndsStreamAndReconnects(t *testing.T) {
 	pub.PublishRaw("project.test.agent.status", map[string]string{"reconnected": "yes"})
 
 	gotEvent := make(chan string, 1)
+	streamEOF := make(chan struct{})
 	go func() {
+		defer close(streamEOF)
 		scanner := bufio.NewScanner(resp2.Body)
 		for scanner.Scan() {
 			line := scanner.Text()
 			if strings.Contains(line, `"reconnected":"yes"`) {
-				gotEvent <- line
-				return
+				select {
+				case gotEvent <- line:
+				default:
+				}
 			}
 		}
 	}()
@@ -607,5 +641,530 @@ func TestWebEventsSSE_EvictedSubscriberEndsStreamAndReconnects(t *testing.T) {
 	case <-gotEvent:
 	case <-time.After(2 * time.Second):
 		t.Fatal("reconnected SSE client did not receive newly published event")
+	}
+
+	// Closing the publisher itself must still record ClosePublisher (not CloseEvicted).
+	pub.Close()
+	select {
+	case <-streamEOF:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconnected SSE client did not observe EOF on publisher Close")
+	}
+
+	// Wait briefly for the server handler's defer stream.Close to run.
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		closes = collectEventMetricCounts(t, reader, ssemetrics.MetricCloses, ssemetrics.AttrReason)
+		if closes[string(eventstreams.ClosePublisher)] == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if closes[string(eventstreams.ClosePublisher)] != 1 {
+		t.Errorf("sse closes[publisher] after pub.Close = %d, want 1 (all=%v)", closes[string(eventstreams.ClosePublisher)], closes)
+	}
+	if closes[string(eventstreams.CloseEvicted)] != 1 {
+		t.Errorf("sse closes[evicted] after pub.Close = %d, want 1 (all=%v)", closes[string(eventstreams.CloseEvicted)], closes)
+	}
+}
+
+func TestChannelEventPublisher_DefaultSubscribeNeverEvicts(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	rec, err := ssemetrics.New(mp)
+	if err != nil {
+		t.Fatalf("ssemetrics.New: %v", err)
+	}
+
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	logHandler := &capturingLogHandler{}
+	pub := NewChannelEventPublisherWithOptions(
+		WithMaxConsecutiveDrops(4),
+		WithMaxFullDuration(5*time.Second),
+		WithDropLogInterval(30*time.Second),
+	)
+	pub.log = slog.New(logHandler)
+	pub.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	pub.SetPublishMetrics(rec)
+	defer pub.Close()
+
+	ch, unsub := pub.Subscribe("project.p1.agent.status")
+	defer unsub()
+
+	// Fill the buffer and drop far past both consecutive-drops and full-duration thresholds.
+	for i := range DefaultSubscriberBufferSize + 20 {
+		pub.PublishRaw("project.p1.agent.status", map[string]int{"i": i})
+	}
+	advance(2 * time.Minute)
+	pub.PublishRaw("project.p1.agent.status", map[string]string{"late": "drop"})
+
+	pub.mu.RLock()
+	active := len(pub.subscribers["project.p1.agent.status"])
+	pub.mu.RUnlock()
+	if active != 1 {
+		t.Fatalf("default Subscribe subscriber count = %d, want 1 (must never be evicted)", active)
+	}
+
+	// Drain buffer and verify subsequent events still arrive.
+	for range DefaultSubscriberBufferSize {
+		if _, ok := <-ch; !ok {
+			t.Fatal("default Subscribe channel closed unexpectedly")
+		}
+	}
+	pub.PublishRaw("project.p1.agent.status", map[string]string{"after": "stall"})
+	select {
+	case evt, ok := <-ch:
+		if !ok {
+			t.Fatal("default Subscribe channel closed after stall")
+		}
+		if !strings.Contains(string(evt.Data), `"after":"stall"`) {
+			t.Fatalf("unexpected post-stall event: %s", evt.Data)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("default Subscribe did not receive post-stall event")
+	}
+
+	dropped := collectEventMetricCounts(t, reader, ssemetrics.MetricEventsDropped, ssemetrics.AttrSubjectClass)
+	if dropped["project.agent.status"] != 21 {
+		t.Errorf("dropped[project.agent.status] = %d, want 21", dropped["project.agent.status"])
+	}
+	evicted := collectEventMetricCounts(t, reader, ssemetrics.MetricSubscribersEvicted, ssemetrics.AttrReason)
+	if len(evicted) != 0 {
+		t.Errorf("evicted metrics = %v, want empty for non-evictable Subscribe", evicted)
+	}
+}
+
+func TestChannelEventPublisher_EvictRecheckSkipsRecoveredSubscriber(t *testing.T) {
+	pub := NewChannelEventPublisherWithOptions(
+		WithMaxConsecutiveDrops(4),
+		WithMaxFullDuration(30*time.Second),
+	)
+	pub.log = slog.New(&capturingLogHandler{})
+	defer pub.Close()
+
+	ch, wasEvicted, unsub := pub.SubscribeEvictable("project.p1.agent.status")
+	defer unsub()
+
+	// Grab the registered subscriber and simulate the race window between
+	// fanOut releasing RLock and evictSubscribers acquiring Lock:
+	// fill buffer + 3 drops, then drain 1 and publish 1 so the subscriber
+	// recovers (consecutiveDrops=0, fullSince=zero).
+	for i := range DefaultSubscriberBufferSize + 3 {
+		pub.PublishRaw("project.p1.agent.status", map[string]int{"i": i})
+	}
+	pub.mu.RLock()
+	sub := pub.subscribers["project.p1.agent.status"][0]
+	pub.mu.RUnlock()
+
+	// Drain one slot and publish a fresh event to reset drop tracking.
+	<-ch
+	pub.PublishRaw("project.p1.agent.status", map[string]string{"recovered": "yes"})
+
+	// Now invoke evictSubscribers with a stale candidate queued before recovery.
+	pub.evictSubscribers([]evictionCandidate{{
+		sub:    sub,
+		reason: ssemetrics.EvictReasonConsecutiveDrops,
+	}})
+
+	if wasEvicted() {
+		t.Fatal("recovered subscriber was evicted despite write-lock recheck")
+	}
+	pub.mu.RLock()
+	active := len(pub.subscribers["project.p1.agent.status"])
+	pub.mu.RUnlock()
+	if active != 1 {
+		t.Fatalf("subscribers after skipped eviction = %d, want 1", active)
+	}
+
+	// Drain buffered events and confirm channel stays open and receives new events.
+	for range DefaultSubscriberBufferSize {
+		if _, ok := <-ch; !ok {
+			t.Fatal("recovered subscriber channel closed unexpectedly")
+		}
+	}
+	pub.PublishRaw("project.p1.agent.status", map[string]string{"after": "recheck"})
+	select {
+	case evt, ok := <-ch:
+		if !ok || !strings.Contains(string(evt.Data), `"after":"recheck"`) {
+			t.Fatalf("expected post-recheck event, got ok=%v data=%s", ok, evt.Data)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("timed out waiting for event on recovered subscriber")
+	}
+}
+
+func TestChannelEventPublisher_FanOutPanicDoesNotLeakRLock(t *testing.T) {
+	pub := NewChannelEventPublisher()
+	pub.log = slog.New(&capturingLogHandler{})
+	defer pub.Close()
+
+	_, unsub := pub.Subscribe("project.p1.agent.status")
+	defer unsub()
+
+	// Fill the buffer so the next publish enters the drop branch and calls pub.now().
+	for i := range DefaultSubscriberBufferSize {
+		pub.PublishRaw("project.p1.agent.status", map[string]int{"i": i})
+	}
+
+	pub.nowFn = func() time.Time {
+		panic("simulated panic under RLock")
+	}
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		pub.PublishRaw("project.p1.agent.status", map[string]string{"trigger": "panic"})
+	}()
+	if recovered == nil {
+		t.Fatal("expected panic from nowFn during fanOut")
+	}
+
+	// Reset nowFn and verify write-lock operations (Subscribe/Close) do not deadlock.
+	pub.nowFn = nil
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, unsub2 := pub.Subscribe("project.p1.agent.status")
+		unsub2()
+		pub.Close()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadlock after panic in fanOut: RLock was leaked")
+	}
+}
+
+// stallingNotificationStore blocks the first GetNotificationSubscriptions call
+// and records every agent ID observed.
+type stallingNotificationStore struct {
+	store.Store
+	firstEntered chan struct{}
+	releaseFirst chan struct{}
+	firstOnce    sync.Once
+
+	mu       sync.Mutex
+	calls    int
+	seenIDs  map[string]int
+	sentinel chan string
+}
+
+func (s *stallingNotificationStore) GetNotificationSubscriptions(_ context.Context, agentID string) ([]store.NotificationSubscription, error) {
+	s.firstOnce.Do(func() {
+		close(s.firstEntered)
+		<-s.releaseFirst
+	})
+	s.mu.Lock()
+	s.calls++
+	if s.seenIDs == nil {
+		s.seenIDs = make(map[string]int)
+	}
+	s.seenIDs[agentID]++
+	s.mu.Unlock()
+	if agentID == "agent-after-stall" {
+		select {
+		case s.sentinel <- agentID:
+		default:
+		}
+	}
+	return nil, nil
+}
+
+func (s *stallingNotificationStore) GetNotificationSubscriptionsByProjectScope(_ context.Context, _ string) ([]store.NotificationSubscription, error) {
+	return nil, nil
+}
+
+func waitSubscriberDrained(t *testing.T, pub *ChannelEventPublisher, pattern string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		pub.mu.RLock()
+		subs := pub.subscribers[pattern]
+		drained := len(subs) == 1 && len(subs[0].ch) == 0
+		pub.mu.RUnlock()
+		if drained {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %q subscriber to drain", pattern)
+}
+
+func TestNotificationDispatcher_SurvivesStallAndProcessesLaterEvents(t *testing.T) {
+	pub := NewChannelEventPublisher()
+	pub.log = slog.New(&capturingLogHandler{})
+	defer pub.Close()
+
+	st := &stallingNotificationStore{
+		firstEntered: make(chan struct{}),
+		releaseFirst: make(chan struct{}),
+		sentinel:     make(chan string, 1),
+	}
+	nd := NewNotificationDispatcher(st, pub, func() AgentDispatcher { return nil }, slog.New(&capturingLogHandler{}))
+	nd.Start()
+	defer nd.Stop()
+
+	// 1. Trigger and block the first store call.
+	pub.PublishRaw("project.p1.agent.status", AgentStatusEvent{
+		AgentID:   "agent-0",
+		ProjectID: "p1",
+		Phase:     string(state.PhaseRunning),
+		Activity:  string(state.ActivityWaitingForInput),
+	})
+	select {
+	case <-st.firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for NotificationDispatcher first store call")
+	}
+
+	// 2. Publish 64 (buffer) + 256 (DefaultMaxConsecutiveDrops) + 5 events while blocked.
+	for i := range DefaultSubscriberBufferSize + DefaultMaxConsecutiveDrops + 5 {
+		pub.PublishRaw("project.p1.agent.status", AgentStatusEvent{
+			AgentID:   "agent-burst",
+			ProjectID: "p1",
+			Phase:     string(state.PhaseRunning),
+			Activity:  string(state.ActivityWaitingForInput),
+			Detail:    &AgentDetail{CurrentTurns: i},
+		})
+	}
+
+	// 3. Release the block; the dispatcher must still be subscribed and drain its buffer.
+	close(st.releaseFirst)
+
+	pub.mu.RLock()
+	remaining := len(pub.subscribers["project.*.agent.status"])
+	pub.mu.RUnlock()
+	if remaining != 1 {
+		t.Fatalf("NotificationDispatcher subscribers after stall = %d, want 1", remaining)
+	}
+	waitSubscriberDrained(t, pub, "project.*.agent.status")
+
+	// 4. Publish a post-stall sentinel event and verify the dispatcher processes it.
+	pub.PublishRaw("project.p1.agent.status", AgentStatusEvent{
+		AgentID:   "agent-after-stall",
+		ProjectID: "p1",
+		Phase:     string(state.PhaseRunning),
+		Activity:  string(state.ActivityWaitingForInput),
+	})
+	select {
+	case <-st.sentinel:
+	case <-time.After(2 * time.Second):
+		t.Fatal("NotificationDispatcher did not process post-stall event")
+	}
+}
+
+// stallingAgentLookupStore blocks the first GetAgent call and records seen IDs.
+type stallingAgentLookupStore struct {
+	store.Store
+	firstEntered chan struct{}
+	releaseFirst chan struct{}
+	firstOnce    sync.Once
+	sentinel     chan string
+}
+
+func (s *stallingAgentLookupStore) ListAgents(_ context.Context, _ store.AgentFilter, _ store.ListOptions) (*store.ListResult[store.Agent], error) {
+	return &store.ListResult[store.Agent]{}, nil
+}
+
+func (s *stallingAgentLookupStore) GetAgent(_ context.Context, id string) (*store.Agent, error) {
+	s.firstOnce.Do(func() {
+		close(s.firstEntered)
+		<-s.releaseFirst
+	})
+	if id == "agent-after-stall" {
+		select {
+		case s.sentinel <- id:
+		default:
+		}
+	}
+	return nil, store.ErrNotFound
+}
+
+func TestLifecycleHookEvaluator_SurvivesStallAndProcessesLaterEvents(t *testing.T) {
+	pub := NewChannelEventPublisher()
+	pub.log = slog.New(&capturingLogHandler{})
+	defer pub.Close()
+
+	st := &stallingAgentLookupStore{
+		firstEntered: make(chan struct{}),
+		releaseFirst: make(chan struct{}),
+		sentinel:     make(chan string, 1),
+	}
+	eval := NewLifecycleHookEvaluator(st, pub, nil, slog.New(&capturingLogHandler{}))
+	eval.Start()
+	defer eval.Stop()
+
+	pub.PublishRaw("project.p1.agent.status", AgentStatusEvent{
+		AgentID:   "agent-0",
+		ProjectID: "p1",
+		Phase:     string(state.PhaseStopped),
+	})
+	select {
+	case <-st.firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for LifecycleHookEvaluator first store call")
+	}
+
+	for i := range DefaultSubscriberBufferSize + DefaultMaxConsecutiveDrops + 5 {
+		pub.PublishRaw("project.p1.agent.status", AgentStatusEvent{
+			AgentID:   "agent-burst",
+			ProjectID: "p1",
+			Phase:     string(state.PhaseStopped),
+			Detail:    &AgentDetail{CurrentTurns: i},
+		})
+	}
+
+	close(st.releaseFirst)
+
+	pub.mu.RLock()
+	statusSubs := len(pub.subscribers["project.*.agent.status"])
+	deletedSubs := len(pub.subscribers["project.*.agent.deleted"])
+	pub.mu.RUnlock()
+	if statusSubs != 1 || deletedSubs != 1 {
+		t.Fatalf("LifecycleHookEvaluator subscribers after stall: status=%d deleted=%d, want 1/1", statusSubs, deletedSubs)
+	}
+	waitSubscriberDrained(t, pub, "project.*.agent.status")
+
+	pub.PublishRaw("project.p1.agent.status", AgentStatusEvent{
+		AgentID:   "agent-after-stall",
+		ProjectID: "p1",
+		Phase:     string(state.PhaseStopped),
+	})
+	select {
+	case <-st.sentinel:
+	case <-time.After(2 * time.Second):
+		t.Fatal("LifecycleHookEvaluator did not process post-stall event")
+	}
+}
+
+func TestMessageBrokerProxy_SurvivesStallAndProcessesLaterEvents(t *testing.T) {
+	pub := NewChannelEventPublisher()
+	pub.log = slog.New(&capturingLogHandler{})
+	defer pub.Close()
+
+	st := &stallingAgentLookupStore{
+		firstEntered: make(chan struct{}),
+		releaseFirst: make(chan struct{}),
+		sentinel:     make(chan string, 1),
+	}
+	bus := eventbus.NewInProcessEventBus(slog.New(&capturingLogHandler{}))
+	defer func() { _ = bus.Close() }()
+
+	proxy := NewMessageBrokerProxy(bus, st, pub, func() AgentDispatcher { return nil }, slog.New(&capturingLogHandler{}))
+	proxy.Start()
+	defer proxy.Stop()
+
+	pub.PublishRaw("project.p1.agent.created", AgentCreatedEvent{
+		AgentID:   "agent-0",
+		ProjectID: "p1",
+		Slug:      "agent-0",
+	})
+	select {
+	case <-st.firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for MessageBrokerProxy first store call")
+	}
+
+	for range DefaultSubscriberBufferSize + DefaultMaxConsecutiveDrops + 5 {
+		pub.PublishRaw("project.p1.agent.created", AgentCreatedEvent{
+			AgentID:   "agent-burst",
+			ProjectID: "p1",
+			Slug:      "agent-burst",
+		})
+	}
+
+	close(st.releaseFirst)
+
+	pub.mu.RLock()
+	remaining := len(pub.subscribers["project.>.agent.created"])
+	pub.mu.RUnlock()
+	if remaining != 1 {
+		t.Fatalf("MessageBrokerProxy subscribers after stall = %d, want 1", remaining)
+	}
+	waitSubscriberDrained(t, pub, "project.>.agent.created")
+
+	pub.PublishRaw("project.p1.agent.created", AgentCreatedEvent{
+		AgentID:   "agent-after-stall",
+		ProjectID: "p1",
+		Slug:      "agent-after-stall",
+	})
+	select {
+	case <-st.sentinel:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MessageBrokerProxy did not process post-stall event")
+	}
+}
+
+type forwardingEvictableWrapper struct {
+	*ChannelEventPublisher
+	calls int
+}
+
+func (w *forwardingEvictableWrapper) SubscribeEvictable(patterns ...string) (<-chan Event, func() bool, func()) {
+	w.calls++
+	return w.ChannelEventPublisher.SubscribeEvictable(patterns...)
+}
+
+type nonEvictableWrapper struct {
+	EventPublisher
+}
+
+func TestSubscribeEvictable_ForwardingAndFallback(t *testing.T) {
+	pub := NewChannelEventPublisherWithOptions(WithMaxConsecutiveDrops(4))
+	pub.log = slog.New(&capturingLogHandler{})
+	defer pub.Close()
+
+	// 1. A wrapper that forwards EvictableEventPublisher keeps eviction enabled.
+	fwd := &forwardingEvictableWrapper{ChannelEventPublisher: pub}
+	ch1, wasEvicted1, unsub1 := subscribeEvictable(fwd, "project.p1.agent.status")
+	defer unsub1()
+	if fwd.calls != 1 {
+		t.Fatalf("forwarding wrapper SubscribeEvictable calls = %d, want 1", fwd.calls)
+	}
+	for i := range DefaultSubscriberBufferSize + 4 {
+		pub.PublishRaw("project.p1.agent.status", map[string]int{"i": i})
+	}
+	for range DefaultSubscriberBufferSize {
+		<-ch1
+	}
+	if _, ok := <-ch1; ok {
+		t.Fatal("forwarded evictable subscription was not closed on eviction")
+	}
+	if !wasEvicted1() {
+		t.Fatal("forwarded evictable subscription reported wasEvicted=false, want true")
+	}
+
+	// 2. A publisher that does not implement EvictableEventPublisher falls back
+	// to drop-only Subscribe with wasEvicted returning false.
+	plain := &nonEvictableWrapper{EventPublisher: pub}
+	ch2, wasEvicted2, unsub2 := subscribeEvictable(plain, "project.p2.agent.status")
+	defer unsub2()
+	for i := range DefaultSubscriberBufferSize + 10 {
+		pub.PublishRaw("project.p2.agent.status", map[string]int{"i": i})
+	}
+	if wasEvicted2() {
+		t.Fatal("non-evictable fallback reported wasEvicted=true, want false")
+	}
+	pub.mu.RLock()
+	remaining := len(pub.subscribers["project.p2.agent.status"])
+	pub.mu.RUnlock()
+	if remaining != 1 {
+		t.Fatalf("non-evictable fallback subscribers = %d, want 1", remaining)
+	}
+	for range DefaultSubscriberBufferSize {
+		<-ch2
 	}
 }

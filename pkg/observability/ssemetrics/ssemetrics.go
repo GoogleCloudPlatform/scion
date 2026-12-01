@@ -69,7 +69,7 @@ const (
 	// other.
 	AttrKind = "kind"
 	// AttrReason is why a stream closed: client, max_age, superseded, cap,
-	// publisher, shutdown or session_ended.
+	// publisher, evicted, shutdown, session_ended or access_changed.
 	AttrReason = "reason"
 	// AttrSubjectClass is a published subject with its resource ids
 	// removed, for example agent.status for agent.<id>.status.

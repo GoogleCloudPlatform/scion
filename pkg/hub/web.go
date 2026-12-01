@@ -2582,7 +2582,9 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 	// Install the subscription before flushing headers: EventSource can start
 	// its metadata snapshot as soon as the client observes the open stream.
-	ch, unsubscribe := ws.events.Subscribe(subjects...)
+	// Opt into stalled-subscriber eviction: browser SSE clients reconnect and
+	// resync on EOF.
+	ch, wasEvicted, unsubscribe := subscribeEvictable(ws.events, subjects...)
 	defer unsubscribe()
 
 	// Register the stream (ptone/scion#5227) and close it on every exit
@@ -2695,8 +2697,12 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 		select {
 		case evt, ok := <-ch:
 			if !ok {
-				// Publisher closed
-				closeReason = eventstreams.ClosePublisher
+				if wasEvicted() {
+					closeReason = eventstreams.CloseEvicted
+				} else {
+					// Publisher closed
+					closeReason = eventstreams.ClosePublisher
+				}
 				return
 			}
 			if drainMembership() {

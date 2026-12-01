@@ -41,6 +41,14 @@ func (p *sseCountingPublisher) Subscribe(patterns ...string) (<-chan Event, func
 	return p.ChannelEventPublisher.Subscribe(patterns...)
 }
 
+var _ EvictableEventPublisher = (*sseCountingPublisher)(nil)
+
+func (p *sseCountingPublisher) SubscribeEvictable(patterns ...string) (<-chan Event, func() bool, func()) {
+	p.subscriptions++
+	p.patterns = append(p.patterns, append([]string(nil), patterns...))
+	return p.ChannelEventPublisher.SubscribeEvictable(patterns...)
+}
+
 // clientSubscriptions returns the subscriptions other than userID's own
 // membership-changed subscription, which a stream installs before it
 // authorizes (ptone/scion#7494) and so holds even on a refused request.
