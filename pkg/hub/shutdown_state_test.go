@@ -17,6 +17,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -469,4 +472,378 @@ func TestServerShutdown_HTTPDrainBounded(t *testing.T) {
 		t.Fatal("Shutdown did not return after the HTTP-drain bound")
 	}
 	assert.Error(t, srv.ctx.Err(), "the teardown ran after the bounded drain")
+}
+
+// setupShutdownMessageFixture creates a project, online runtime broker, owner
+// user, and running agent wired with an HTTPAgentDispatcher backed by a
+// mockRuntimeBrokerClient so shutdown-gate behaviour in handleAgentMessage and
+// ExecuteAgentDM is exercised end to end.
+func setupShutdownMessageFixture(
+	t *testing.T,
+	srv *Server,
+	s store.Store,
+) (*store.Project, *store.Agent, *AuthenticatedUser, *HTTPAgentDispatcher, *mockRuntimeBrokerClient) {
+	t.Helper()
+	ctx := context.Background()
+
+	ownerID := tid("shutdown-msg-owner")
+	owner := &store.User{
+		ID:          ownerID,
+		Email:       "shutdown-msg-owner@test.example",
+		DisplayName: "Shutdown Owner",
+		Role:        store.UserRoleAdmin,
+		Status:      "active",
+	}
+	require.NoError(t, s.CreateUser(ctx, owner))
+	ensureHubMembership(ctx, s, ownerID)
+
+	proj := &store.Project{
+		ID:        tid("shutdown-msg-proj"),
+		Name:      "Shutdown Msg Project",
+		Slug:      "shutdown-msg-proj",
+		OwnerID:   ownerID,
+		CreatedBy: ownerID,
+	}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	ensureStandingRoot(t, s, proj.ID, ownerID)
+
+	broker := &store.RuntimeBroker{
+		ID:       tid("shutdown-msg-broker"),
+		Name:     "shutdown-msg-broker",
+		Slug:     "shutdown-msg-broker",
+		Endpoint: "http://localhost:9800",
+		Status:   store.BrokerStatusOnline,
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+
+	agent := &store.Agent{
+		ID:              tid("shutdown-msg-agent"),
+		Slug:            "shutdown-msg-agent",
+		Name:            "shutdown-msg-agent",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: broker.ID,
+		Phase:           "running",
+		Activity:        "idle",
+		MessageMode:     store.MessageModeProject,
+		OwnerID:         ownerID,
+		Ancestry:        []string{ownerID},
+		CreatedBy:       ownerID,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
+
+	client := &mockRuntimeBrokerClient{}
+	d := NewHTTPAgentDispatcherWithClient(s, client, false, slog.Default())
+	srv.SetDispatcher(d)
+
+	userIdent := NewAuthenticatedUser(ownerID, owner.Email, owner.DisplayName, store.UserRoleAdmin, "cli")
+	return proj, agent, userIdent, d, client
+}
+
+// Regression test for ptone/scion#10327: a user POST /message that reaches
+// handleAgentMessage after BeginShutdown must be refused with a retryable 503
+// (Retry-After, unavailable, no message_id) BEFORE persisting a row — never
+// persisted, marked failed, and answered with 502.
+func TestHandleAgentMessage_ShuttingDown_RefusesBeforePersistWith503(t *testing.T) {
+	srv, s := testServer(t)
+	_, agent, userIdent, _, client := setupShutdownMessageFixture(t, srv, s)
+	ctx := context.Background()
+
+	srv.BeginShutdown()
+
+	body, err := json.Marshal(map[string]any{"message": "post-during-shutdown"})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(contextWithIdentity(req.Context(), userIdent))
+	rec := httptest.NewRecorder()
+
+	srv.handleAgentMessage(rec, req, agent.ID)
+
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "expected 503 during shutdown, got %d: %s", rec.Code, rec.Body.String())
+	assert.Equal(t, "10", rec.Header().Get("Retry-After"))
+	assert.Equal(t, "close", rec.Header().Get("Connection"))
+
+	var errResp ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+	assert.Equal(t, ErrCodeUnavailable, errResp.Error.Code)
+	assert.Nil(t, errResp.Error.Details, "pre-persist 503 must not carry message_id")
+	assert.False(t, client.messageCalled, "no broker dispatch during shutdown")
+
+	msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: agent.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, msgs.Items, "no message row may be persisted when refused before CreateMessage")
+}
+
+// Regression test for ptone/scion#10327 (L6c drain race): a user POST /message
+// admitted and persisted before BeginShutdown fires must finish dispatching
+// cleanly during HTTP drain rather than hitting ErrHubShuttingDown, marking
+// the row failed, and returning 502.
+func TestHandleAgentMessage_AdmittedBeforeShutdown_DispatchesCleanlyDuringDrain(t *testing.T) {
+	var srvRef *Server
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			OnCreateMessage: func(ctx context.Context, msg *store.Message) error {
+				err := inner.CreateMessage(ctx, msg)
+				if err == nil && f.Active() && srvRef != nil {
+					// Simulate SIGINT / BeginShutdown firing immediately after
+					// CreateMessage commits and before getBrokerEndpoint runs.
+					srvRef.BeginShutdown()
+				}
+				return err
+			},
+		}
+	})
+	srvRef = srv
+	_, agent, userIdent, d, client := setupShutdownMessageFixture(t, srv, s)
+	ctx := context.Background()
+	fault.Arm()
+
+	body, err := json.Marshal(map[string]any{"message": "admitted-before-shutdown"})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(contextWithIdentity(req.Context(), userIdent))
+	rec := httptest.NewRecorder()
+
+	srv.handleAgentMessage(rec, req, agent.ID)
+
+	assert.Equal(t, http.StatusOK, rec.Code, "admitted pre-shutdown message must dispatch cleanly, got %d: %s", rec.Code, rec.Body.String())
+	assert.True(t, srv.ShuttingDown(), "BeginShutdown must have fired after CreateMessage")
+	assert.True(t, client.messageCalled, "already-persisted message must reach broker during HTTP drain")
+
+	msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: agent.ID}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, msgs.Items, 1)
+	assert.Equal(t, store.MessageDispatchDispatched, msgs.Items[0].DispatchState,
+		"admitted message must not end in failed state")
+
+	// Non-drain dispatches after BeginShutdown must still be blocked by dispatchShutdownGate.
+	client.messageCalled = false
+	err = d.DispatchAgentMessage(ctx, agent, "after-shutdown", false, nil)
+	assert.True(t, errors.Is(err, ErrHubShuttingDown), "subsequent non-drain dispatch must fail with ErrHubShuttingDown, got %v", err)
+	assert.False(t, client.messageCalled)
+}
+
+// Agent-DM parity test for ptone/scion#10327: if dispatch still returns
+// ErrHubShuttingDown after a row has been persisted, handleAgentMessage must
+// mark the row failed and return a retryable 503 with Retry-After and
+// message_id in details (matching agent_dm_operation.go), never 502 without
+// message_id.
+func TestHandleAgentMessage_PostPersistErrHubShuttingDown_Returns503WithMessageID(t *testing.T) {
+	srv, s := testServer(t)
+	_, agent, userIdent, _, _ := setupShutdownMessageFixture(t, srv, s)
+	ctx := context.Background()
+
+	// Use a stub dispatcher that returns ErrHubShuttingDown directly after
+	// CreateMessage, mirroring TestDelivery_ShuttingDownPostPersistRace_MarksFailedAndReturns503RetryAfter.
+	srv.SetDispatcher(&errDispatchStub{err: ErrHubShuttingDown})
+
+	body, err := json.Marshal(map[string]any{"message": "post-persist-shutdown-parity"})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(contextWithIdentity(req.Context(), userIdent))
+	rec := httptest.NewRecorder()
+
+	srv.handleAgentMessage(rec, req, agent.ID)
+
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "expected 503, got %d: %s", rec.Code, rec.Body.String())
+	assert.Equal(t, "10", rec.Header().Get("Retry-After"))
+	assert.Equal(t, "close", rec.Header().Get("Connection"))
+
+	var errResp ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+	assert.Equal(t, ErrCodeUnavailable, errResp.Error.Code)
+	require.NotNil(t, errResp.Error.Details)
+	msgID, ok := errResp.Error.Details["message_id"].(string)
+	require.True(t, ok, "503 error details must include message_id")
+	require.NotEmpty(t, msgID)
+
+	msg, err := s.GetMessage(ctx, msgID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchFailed, msg.DispatchState)
+}
+
+// Agent-DM parity test for drain-dispatch: an ExecuteAgentDM admitted and
+// persisted right before BeginShutdown fires also dispatches cleanly during
+// HTTP drain.
+func TestExecuteAgentDM_AdmittedBeforeShutdown_DispatchesCleanlyDuringDrain(t *testing.T) {
+	var srvRef *Server
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			OnCreateMessage: func(ctx context.Context, msg *store.Message) error {
+				err := inner.CreateMessage(ctx, msg)
+				if err == nil && f.Active() && srvRef != nil {
+					srvRef.BeginShutdown()
+				}
+				return err
+			},
+		}
+	})
+	srvRef = srv
+	proj, target, _, _, client := setupShutdownMessageFixture(t, srv, s)
+	ctx := context.Background()
+
+	sender := &store.Agent{
+		ID:              tid("shutdown-dm-sender"),
+		Slug:            "shutdown-dm-sender",
+		Name:            "shutdown-dm-sender",
+		ProjectID:       proj.ID,
+		RuntimeBrokerID: target.RuntimeBrokerID,
+		Phase:           "running",
+		Activity:        "idle",
+		MessageMode:     store.MessageModeProject,
+		OwnerID:         target.OwnerID,
+		Ancestry:        []string{target.OwnerID},
+		CreatedBy:       target.OwnerID,
+	}
+	require.NoError(t, s.CreateAgent(ctx, sender))
+	fault.Arm()
+
+	res, dmErr := srv.ExecuteAgentDM(ctx, deliveryDMInput(sender, target, "dm-admitted-before-shutdown"))
+	require.Nil(t, dmErr, "admitted pre-shutdown DM must dispatch cleanly, got %v", dmErr)
+	require.NotNil(t, res)
+	assert.Equal(t, AgentDMAccepted, res.Outcome)
+	assert.True(t, srv.ShuttingDown())
+	assert.True(t, client.messageCalled)
+
+	msg, err := s.GetMessage(ctx, res.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchDispatched, msg.DispatchState)
+}
+
+type errDispatchStub struct {
+	AgentDispatcher
+	err error
+}
+
+func (e *errDispatchStub) DispatchAgentMessage(_ context.Context, _ *store.Agent, _ string, _ bool, _ *messages.StructuredMessage) error {
+	return e.err
+}
+
+// Regression tests for ptone/scion#10327: group, broadcast, and chat-v2 entry
+// points must also refuse with retryable 503 (Retry-After, unavailable) before
+// persisting any message rows once BeginShutdown has run.
+func TestEntryPoints_ShuttingDown_RefuseBeforePersistWith503(t *testing.T) {
+	t.Run("group", func(t *testing.T) {
+		srv, s := testServer(t)
+		proj, agent, userIdent, _, client := setupShutdownMessageFixture(t, srv, s)
+		ctx := context.Background()
+
+		agent2 := &store.Agent{
+			ID:              tid("shutdown-msg-agent-2"),
+			Slug:            "shutdown-msg-agent-2",
+			Name:            "shutdown-msg-agent-2",
+			ProjectID:       proj.ID,
+			RuntimeBrokerID: agent.RuntimeBrokerID,
+			Phase:           "running",
+			Activity:        "idle",
+			MessageMode:     store.MessageModeProject,
+			OwnerID:         agent.OwnerID,
+			Ancestry:        []string{agent.OwnerID},
+			CreatedBy:       agent.OwnerID,
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent2))
+
+		srv.BeginShutdown()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.ID+"/message", nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), userIdent))
+		rec := httptest.NewRecorder()
+		msg := &messages.StructuredMessage{
+			Sender:    "user:" + userIdent.Email(),
+			SenderID:  userIdent.ID(),
+			Recipient: "group[agent:" + agent.Slug + ",agent:" + agent2.Slug + "]",
+			Msg:       "group-during-shutdown",
+			Type:      messages.TypeInstruction,
+		}
+
+		srv.handleGroupMessage(rec, req, agent.ID, msg, msg.Msg, false)
+
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.Equal(t, "10", rec.Header().Get("Retry-After"))
+		assert.Equal(t, "close", rec.Header().Get("Connection"))
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeUnavailable, errResp.Error.Code)
+		assert.False(t, client.messageCalled)
+
+		msgs, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, msgs.Items)
+	})
+
+	t.Run("broadcast", func(t *testing.T) {
+		srv, s := testServer(t)
+		proj, agent, userIdent, _, client := setupShutdownMessageFixture(t, srv, s)
+		ctx := context.Background()
+
+		srv.BeginShutdown()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/broadcast", nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), userIdent))
+		rec := httptest.NewRecorder()
+		msg := &messages.StructuredMessage{
+			Sender:   "user:" + userIdent.Email(),
+			SenderID: userIdent.ID(),
+			Msg:      "broadcast-during-shutdown",
+			Type:     messages.TypeInstruction,
+		}
+
+		ok := srv.broadcastDirect(rec, req, proj.ID, msg, false, []store.Agent{*agent})
+		assert.False(t, ok)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.Equal(t, "10", rec.Header().Get("Retry-After"))
+		assert.Equal(t, "close", rec.Header().Get("Connection"))
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeUnavailable, errResp.Error.Code)
+		assert.False(t, client.messageCalled)
+
+		msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: agent.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, msgs.Items)
+	})
+
+	t.Run("chat_v2", func(t *testing.T) {
+		srv, s := testServer(t)
+		proj, agent, userIdent, _, client := setupShutdownMessageFixture(t, srv, s)
+		ctx := context.Background()
+
+		srv.BeginShutdown()
+
+		_, serr := srv.sendAgentRouted(
+			ctx,
+			"agent:"+agent.ID,
+			proj.ID,
+			userIdent,
+			"chat-v2-during-shutdown",
+			"user:"+userIdent.Email(),
+			[]*store.Agent{agent},
+			nil,
+			nil,
+			nil,
+			time.Now().UTC(),
+			"",
+			nil,
+			chatSendOptions{},
+		)
+		require.NotNil(t, serr)
+		assert.Equal(t, http.StatusServiceUnavailable, serr.Status)
+		assert.Equal(t, ErrCodeUnavailable, serr.Code)
+		assert.True(t, serr.notPersisted, "shutdown refusal must set notPersisted unconditionally")
+		assert.Equal(t, time.Duration(shutdownRetryAfterSeconds)*time.Second, serr.RetryAfter)
+
+		rec := httptest.NewRecorder()
+		serr.write(rec)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.Equal(t, "10", rec.Header().Get("Retry-After"))
+		assert.False(t, client.messageCalled)
+
+		msgs, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: agent.ID}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, msgs.Items)
+	})
 }

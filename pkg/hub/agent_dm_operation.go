@@ -902,6 +902,10 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	// the dispatch, so only a deadline can leave a row ambiguous.
 	dctx, dcancel := dispatchContext(ctx, agentDMDispatchTimeout)
 	defer dcancel()
+	// The request was admitted before shutdown and its row is already
+	// persisted; allow this in-flight dispatch to finish during HTTP drain
+	// rather than failing at dispatchShutdownGate.
+	dctx = withShutdownDrainDispatch(dctx)
 	var dispatchErr error
 	var held bool
 	if isManagedAgentRuntime(input.TargetAgent.Runtime) {
