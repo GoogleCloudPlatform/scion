@@ -419,6 +419,7 @@ type scmDispatchOpts struct {
 	multiProvider  bool
 	noAuth         bool
 	installation   bool
+	rootMemberNone bool
 	projectSecrets map[string]string
 	userSecrets    map[string]string
 }
@@ -426,19 +427,19 @@ type scmDispatchOpts struct {
 func newSCMDispatchFixture(t *testing.T, o scmDispatchOpts) *scmDispatchFixture {
 	t.Helper()
 	ctx := context.Background()
-	st := createTestStore(t)
+	gf := newGoldenFixture(t)
+	st := gf.store
 
-	ownerID := tid("scm-dispatch-owner")
-	projID := tid("scm-dispatch-proj")
+	ownerID := gf.projectOwnerID
+	if o.rootMemberNone {
+		ownerID = gf.memberNoneID
+	}
+	projID := gf.projectAlpha.ID
 	brokerID := tid("scm-dispatch-broker")
 
-	project := &store.Project{
-		ID:        projID,
-		Name:      "SCM Dispatch",
-		Slug:      "scm-dispatch",
-		GitRemote: o.gitRemote,
-		CreatedBy: ownerID,
-	}
+	project, err := st.GetProject(ctx, projID)
+	require.NoError(t, err)
+	project.GitRemote = o.gitRemote
 	if o.installation {
 		installID := int64(5150)
 		require.NoError(t, st.CreateGitHubInstallation(ctx, &store.GitHubInstallation{
@@ -450,7 +451,7 @@ func newSCMDispatchFixture(t *testing.T, o scmDispatchOpts) *scmDispatchFixture 
 		}))
 		project.GitHubInstallationID = &installID
 	}
-	require.NoError(t, st.CreateProject(ctx, project))
+	require.NoError(t, st.UpdateProject(ctx, project))
 
 	require.NoError(t, st.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
 		ID:           brokerID,
@@ -461,13 +462,10 @@ func newSCMDispatchFixture(t *testing.T, o scmDispatchOpts) *scmDispatchFixture 
 		Capabilities: &store.BrokerCapabilities{},
 	}))
 
-	i := 0
 	for k, v := range o.projectSecrets {
-		i++
 		putSCMSecret(t, st, "psec-"+k, store.ScopeProject, projID, k, store.SecretTypeEnvironment, v)
 	}
 	for k, v := range o.userSecrets {
-		i++
 		putSCMSecret(t, st, "usec-"+k, store.ScopeUser, ownerID, k, store.SecretTypeEnvironment, v)
 	}
 
@@ -477,22 +475,26 @@ func newSCMDispatchFixture(t *testing.T, o scmDispatchOpts) *scmDispatchFixture 
 		GitClone:      &api.GitCloneConfig{URL: cloneURL},
 		NoAuth:        o.noAuth,
 	}
+	agentID := tid("scm-dispatch-agent")
 	agent := &store.Agent{
-		ID:              tid("scm-dispatch-agent"),
+		ID:              agentID,
 		Slug:            "scm-agent",
 		Name:            "scm-agent",
 		ProjectID:       projID,
 		OwnerID:         ownerID,
 		CreatedBy:       ownerID,
+		Ancestry:        []string{ownerID},
 		RuntimeBrokerID: brokerID,
 		Phase:           "created",
 		AppliedConfig:   applied,
 	}
 	require.NoError(t, st.CreateAgent(ctx, agent))
+	hdEdge(t, st, store.DelegationPrincipalUser, ownerID, agentID, projID, nil)
 
 	client := &mockRuntimeBrokerClient{}
 	d := NewHTTPAgentDispatcherWithClient(st, client, false, slog.Default())
-	d.SetAuthzService(NewAuthzService(st, slog.Default()))
+	d.SetAuthzService(gf.authz)
+	d.SetHubID("test-hub-id")
 	d.SetSecretBackend(secret.NewLocalBackend(st, "test-hub-id", "test-secret"))
 	d.SetSCMMultiProviderEnabledProvider(func() bool { return o.multiProvider })
 
@@ -848,21 +850,19 @@ func TestDeliverSCMGitToken_DeliveryPolicyAndInjectionModes(t *testing.T) {
 				assert.Empty(t, resolvedEnv["GITHUB_TOKEN"], "nil authzService must fail closed and deliver no token")
 				assert.Empty(t, res.resolvedToken)
 			})
-			t.Run(tc.name+"/project_association_mismatch_denied", func(t *testing.T) {
+			t.Run(tc.name+"/unauthorized_owner_denied_by_selector", func(t *testing.T) {
 				f := newSCMDispatchFixture(t, scmDispatchOpts{
 					gitRemote:      tc.remote,
 					multiProvider:  true,
+					rootMemberNone: true,
 					projectSecrets: map[string]string{tc.key: "fake-secret-val"},
 				})
-				// Copy agent with a mismatched ProjectID so deliverySelector.mint
-				// refuses the association check.
-				otherAgent := *f.agent
-				otherAgent.ProjectID = tid("other-proj")
-				resolvedEnv := map[string]string{}
-				envCls := map[string]api.EnvKind{}
-				_, res := f.d.deliverSCMGitToken(ctx, &otherAgent, tc.remote, resolvedEnv, &envCls, nil, "", false)
-				assert.Empty(t, resolvedEnv["GITHUB_TOKEN"], "mismatched project association must be denied")
-				assert.Empty(t, res.resolvedToken)
+				_, err := f.d.DispatchAgentCreate(ctx, f.agent)
+				require.NoError(t, err)
+				assert.Empty(t, f.client.lastCreateReq.ResolvedEnv["GITHUB_TOKEN"], "non-member owner must be denied project secret %s on Create", tc.key)
+
+				require.NoError(t, f.d.DispatchAgentStart(ctx, f.agent, "hi", false))
+				assert.Empty(t, f.client.lastResolvedEnv["GITHUB_TOKEN"], "non-member owner must be denied project secret %s on Start", tc.key)
 			})
 		}
 	})
