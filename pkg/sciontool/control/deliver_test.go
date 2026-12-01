@@ -1144,11 +1144,11 @@ func TestDeliverRoute_VerifiedParityWithDeliverVerified(t *testing.T) {
 		}
 	})
 
-	// R1: after attempt 1 pastes, a retry readiness failure (pane stops matching
+	// After attempt 1 pastes, a retry readiness failure (pane stops matching
 	// due to multiline residue, ctx cancel, or hard stop passing) must NEVER
 	// answer 422 not_ready, 408 expired_before_paste, or not_delivered; it must
 	// return stored 200 partial so the hub never unbinds/redrives a duplicate.
-	t.Run("R1: pane stops matching after paste returns stored partial with 1 paste", func(t *testing.T) {
+	t.Run("pane stops matching after paste returns stored partial with 1 paste", func(t *testing.T) {
 		dir := t.TempDir()
 		initPath := filepath.Join(dir, "init-run")
 		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644); err != nil {
@@ -1201,7 +1201,7 @@ func TestDeliverRoute_VerifiedParityWithDeliverVerified(t *testing.T) {
 		}
 	})
 
-	t.Run("R1: ctx cancelled between attempt 1 and attempt 2 ready wait returns partial", func(t *testing.T) {
+	t.Run("ctx cancelled between attempt 1 and attempt 2 ready wait returns partial", func(t *testing.T) {
 		dir := t.TempDir()
 		initPath := filepath.Join(dir, "init-run")
 		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644); err != nil {
@@ -1252,7 +1252,7 @@ func TestDeliverRoute_VerifiedParityWithDeliverVerified(t *testing.T) {
 		}
 	})
 
-	t.Run("R1: hard stop passing during attempt 1 confirm returns partial not 408", func(t *testing.T) {
+	t.Run("hard stop passing during attempt 1 confirm returns partial not 408", func(t *testing.T) {
 		dir := t.TempDir()
 		initPath := filepath.Join(dir, "init-run")
 		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644); err != nil {
@@ -1293,10 +1293,10 @@ func TestDeliverRoute_VerifiedParityWithDeliverVerified(t *testing.T) {
 		}
 	})
 
-	// R2: shared lock works in both orders (Conduit then exec, and exec then
+	// Shared lock works in both orders (Conduit then exec, and exec then
 	// Conduit), and busy detection reads the harness user's AgentInfoPath rather
 	// than the serving process's $HOME.
-	t.Run("R2: Conduit and exec share lock in both orders and read harness agent-info.json", func(t *testing.T) {
+	t.Run("Conduit and exec share lock in both orders and read harness agent-info.json", func(t *testing.T) {
 		dir := t.TempDir()
 		initPath := filepath.Join(dir, "init-run")
 		eventsPath := filepath.Join(dir, "prompt-events")
@@ -1383,9 +1383,9 @@ func TestDeliverRoute_VerifiedParityWithDeliverVerified(t *testing.T) {
 		}
 	})
 
-	// R3: route total run time (including verify_timeout * (1+retries)) must
+	// Route total run time (including verify_timeout * (1+retries)) must
 	// stay strictly below HubDeliverTimeout (110s).
-	t.Run("R3: verify_timeout=60s retries=1 answers before HubDeliverTimeout", func(t *testing.T) {
+	t.Run("verify_timeout=60s retries=1 answers before HubDeliverTimeout", func(t *testing.T) {
 		dir := t.TempDir()
 		initPath := filepath.Join(dir, "init-run")
 		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644); err != nil {
@@ -1435,6 +1435,58 @@ func TestDeliverRoute_VerifiedParityWithDeliverVerified(t *testing.T) {
 		}
 		if resp.Attempts != 1 {
 			t.Fatalf("attempts = %d, want 1 (retry skipped when remaining budget < verify_timeout)", resp.Attempts)
+		}
+	})
+
+	t.Run("short deadline_ms capping readiness under verify=hook answers not_ready without pasting", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		hookReadySpec := api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   1500 * time.Millisecond,
+			Timeout:  90 * time.Second,
+		}
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, hookReadySpec)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hookEnv := map[string]string{
+			state.HarnessReadyEnv:    state.FormatReadySpecEnv(hookReadySpec),
+			state.HarnessDeliveryEnv: state.FormatDeliverySpecEnv(deliverySpec),
+		}
+		clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+		start := clk.Now()
+		f := &fakeTmux{sessionCreated: "1699999900"}
+		h := New(Options{KickTokenRefresh: func() {}, Deliver: &DeliverOptions{
+			Runner:            f,
+			Now:               clk.Now,
+			Sleep:             clk.Sleep,
+			Getenv:            func(k string) string { return hookEnv[k] },
+			InitRunPath:       initPath,
+			ReadyMarkerPath:   filepath.Join(dir, "missing-ready"),
+			PromptEventsPath:  filepath.Join(dir, "prompt-events"),
+			LockPath:          filepath.Join(dir, "deliver.lock"),
+			IsBusy:            func() bool { return false },
+			ReadyPollInterval: 500 * time.Millisecond,
+		}})
+		r := baseReq(clk.Now())
+		// Short deadline_ms (5s) cuts the 90s readiness wait short; nothing was
+		// pasted, so the route must answer 422 not_ready (entering the ready
+		// hold), never 408 expired_before_paste.
+		r.DeadlineMS = 5000
+		r.NotAfterUnixMS = clk.Now().Add(5 * time.Second).UnixMilli()
+		r.Ready = &agentcontrol.ReadySpec{Strategy: "hook", SettleMS: 1500, TimeoutMS: 90000}
+		code, resp := post(t, h, r)
+		elapsed := clk.Now().Sub(start)
+		if code != http.StatusUnprocessableEntity || resp.Outcome != agentcontrol.OutcomeNotReady || resp.Stage != agentcontrol.StageReady {
+			t.Fatalf("= %d %+v, want 422 not_ready stage=ready", code, resp)
+		}
+		if elapsed >= 10*time.Second {
+			t.Fatalf("readiness waited %s, want capped at ~5s deadline_ms", elapsed)
+		}
+		for _, v := range f.verbs() {
+			if v == "load-buffer" || v == "paste-buffer" || v == "send-keys" {
+				t.Fatalf("ran %s on capped readiness timeout", v)
+			}
 		}
 	})
 }

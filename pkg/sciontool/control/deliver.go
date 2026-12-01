@@ -357,9 +357,9 @@ func (d *deliverRoute) flush(ctx context.Context, req *agentcontrol.DeliverReque
 			// The hub cancelled the call (RpcCancel); nothing was shown.
 			return notDelivered(agentcontrol.StageTarget)
 		}
-		if !d.now().Before(stop) {
-			return expired()
-		}
+		// Readiness ended due to the readiness deadline or the hard stop with
+		// nothing pasted: answer not_ready so the hub places the row in the
+		// ready hold rather than failing it (design §3.3).
 		return deliverResult{
 			status: http.StatusUnprocessableEntity,
 			resp: agentcontrol.DeliverResponse{

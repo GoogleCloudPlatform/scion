@@ -294,8 +294,17 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			}
 		}
 
-		// 2. Acquire cross-process delivery lock.
-		unlock, lockErr := acquireDeliverLock(ctx, lockPath, opts.FileOwnerUID, opts.FileOwnerGID, sleep)
+		// 2. Acquire cross-process delivery lock, bounded by the caller's
+		// ready/confirm deadlines in addition to ctx so a contended lock cannot
+		// outlive the route budget.
+		var lockDeadline time.Time
+		if pastedAttempts == 0 && !opts.ReadyDeadline.IsZero() {
+			lockDeadline = opts.ReadyDeadline
+		}
+		if !opts.ConfirmDeadline.IsZero() && (lockDeadline.IsZero() || opts.ConfirmDeadline.Before(lockDeadline)) {
+			lockDeadline = opts.ConfirmDeadline
+		}
+		unlock, lockErr := acquireDeliverLock(ctx, lockPath, opts.FileOwnerUID, opts.FileOwnerGID, lockDeadline, now, sleep)
 		if lockErr != nil {
 			if pastedAttempts > 0 {
 				res.Attempts = pastedAttempts
@@ -703,21 +712,6 @@ func readPromptEventSeq(path, expectedNonce string, verifyEvents []string) (int6
 		}
 	}
 	return total, matchedEvent
-}
-
-func readRegularFileBounded(path string, maxBytes int64) (string, bool) {
-	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() {
-		return "", false
-	}
-	if fi.Size() > maxBytes {
-		return "", false
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", false
-	}
-	return string(b), true
 }
 
 func agentInfoIsBusy(path string) bool {

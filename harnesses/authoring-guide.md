@@ -275,18 +275,20 @@ ready:
   strategy: hook                    # hook | delay (default delay)
   settle: 1.5s                      # 0 to 60s; default 8s for delay, 1.5s for hook
   timeout: 90s                      # hook only, 10s to 10m; default 90s
+  pane_pattern: ""                  # optional Go RE2 regex (<= 512 bytes) ANDed with strategy
 delivery:
   submit_keys: [Enter]              # 1 to 4 tmux key names; default [Enter]
   extra_submits: 2                  # 0 to 5; default 2
   extra_submit_delay: 300ms         # 0 to 5s; default 300ms
   escape_json_slash_commands: false # escape whitespace-preceded /<letter> as \/ in JSON envelopes; default true for antigravity, false otherwise
-  verify: none                      # none | hook (default none; custom harnesses keep legacy behavior)
+  verify: none                      # none | hook (default none; built-in hook for claude and antigravity; custom harnesses keep legacy behavior)
   verify_events: [prompt-submit]    # normalized hook events that confirm submission: prompt-submit, model-start
   verify_timeout: 10s               # 1s to 60s; default 10s
   retries: 1                        # 0 to 3; default 1 (retried only when harness stays idle)
 ```
 
-**`ready`.** One rule: the tool is ready at *signal time + `settle`*.
+**`ready`.** One rule: the tool is ready at *signal time + `settle`* (and, when
+`pane_pattern` is set, once `tmux capture-pane` matches it).
 
 - `hook`: the signal is the ready marker that a session-start hook writes
   for the current run (with millisecond precision in `/tmp/scion-harness-ready`).

@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -31,23 +32,28 @@ import (
 const lockPollInterval = 25 * time.Millisecond
 
 // acquireDeliverLock acquires an exclusive advisory flock on path, respecting
-// ctx cancellation. The returned unlock function releases the lock and closes
-// the file descriptor.
+// both ctx cancellation and an optional absolute deadline. The returned unlock
+// function releases the lock and closes the file descriptor.
 //
 // When running as root (e.g. `sciontool init`'s Conduit deliver-message route)
 // with a non-zero ownerUID, opening an existing lock file avoids O_CREAT so
 // Linux fs.protected_regular>=1 does not block root from locking a file
 // created by the harness user in sticky /tmp. When creating a new lock file as
-// root, it immediately fchowns it to ownerUID:ownerGID so subsequent exec-path
-// `sciontool deliver` calls (running as the harness user) can open it O_RDWR.
+// root, it creates a temp file, fchowns it to ownerUID:ownerGID, and atomically
+// hard-links it to path so a concurrent harness-user caller never observes a
+// root-owned lock file (closing the EACCES window) and an existing locked inode
+// is never replaced.
 //
 // This deliberately deviates from pkg/util/filelock: DeliverVerified only runs
 // inside Unix agent containers (never on Windows hosts, where flock_other.go
 // fails closed) and requires context-cancellable non-blocking polling plus
 // O_NOFOLLOW protection against symlink races in /tmp.
-func acquireDeliverLock(ctx context.Context, path string, ownerUID, ownerGID int, sleep func(context.Context, time.Duration) bool) (func(), error) {
+func acquireDeliverLock(ctx context.Context, path string, ownerUID, ownerGID int, deadline time.Time, now func() time.Time, sleep func(context.Context, time.Duration) bool) (func(), error) {
 	if path == "" {
 		return func() {}, nil
+	}
+	if now == nil {
+		now = time.Now
 	}
 	f, err := openDeliverLockFile(path, ownerUID, ownerGID)
 	if err != nil {
@@ -73,7 +79,16 @@ func acquireDeliverLock(ctx context.Context, path string, ownerUID, ownerGID int
 			_ = f.Close()
 			return nil, fmt.Errorf("flock %s: %w", path, err)
 		}
-		if !sleep(ctx, lockPollInterval) {
+		wait := lockPollInterval
+		if !deadline.IsZero() {
+			rem := deadline.Sub(now())
+			if rem <= 0 {
+				_ = f.Close()
+				return nil, context.DeadlineExceeded
+			}
+			wait = min(wait, rem)
+		}
+		if !sleep(ctx, wait) {
 			_ = f.Close()
 			return nil, ctx.Err()
 		}
@@ -90,7 +105,14 @@ func openDeliverLockFile(path string, ownerUID, ownerGID int) (*os.File, error) 
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	// File does not exist yet: create exclusively with O_NOFOLLOW.
+	// When running as root with a target harness UID, stage the new lock file
+	// in a temp entry, fchown it before linking it at path, and link atomically
+	// so no concurrent harness-user caller ever sees a root-owned path and no
+	// existing locked inode is ever replaced.
+	if ownerUID > 0 && os.Geteuid() == 0 {
+		return createChownedLockFile(path, ownerUID, ownerGID)
+	}
+	// Unprivileged (or no target UID): create exclusively with O_NOFOLLOW.
 	f, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -100,13 +122,60 @@ func openDeliverLockFile(path string, ownerUID, ownerGID int) (*os.File, error) 
 		return nil, err
 	}
 	_ = f.Chmod(0o644)
-	if ownerUID > 0 && os.Geteuid() == 0 {
-		if cerr := f.Chown(ownerUID, ownerGID); cerr != nil {
-			_ = f.Close()
-			return nil, fmt.Errorf("chown deliver lock to %d:%d: %w", ownerUID, ownerGID, cerr)
+	return f, nil
+}
+
+func createChownedLockFile(path string, ownerUID, ownerGID int) (*os.File, error) {
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return nil, err
+	}
+	tmp := filepath.Join(dir, "."+base+".tmp-"+hex.EncodeToString(rnd[:]))
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR|syscall.O_NOFOLLOW, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.Remove(tmp) }()
+	if err := f.Chmod(0o644); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := f.Chown(ownerUID, ownerGID); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("chown deliver lock to %d:%d: %w", ownerUID, ownerGID, err)
+	}
+	if err := os.Link(tmp, path); err != nil {
+		_ = f.Close()
+		if errors.Is(err, os.ErrExist) {
+			return os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW, 0o644)
 		}
+		return nil, err
 	}
 	return f, nil
+}
+
+// readRegularFileBounded opens path without following symlinks and without
+// blocking on a FIFO (O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC), verifies via fstat on
+// the opened descriptor that it is a regular file within maxBytes, and reads
+// through io.LimitReader. Safe for root reads of harness-writable paths.
+func readRegularFileBounded(path string, maxBytes int64) (string, bool) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "", false
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxBytes {
+		return "", false
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(b)) > maxBytes {
+		return "", false
+	}
+	return string(b), true
 }
 
 // writeFileNoFollow atomically writes data to path without following a symlink

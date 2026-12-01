@@ -20,14 +20,32 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 )
 
-func acquireDeliverLock(_ context.Context, _ string, _, _ int, _ func(context.Context, time.Duration) bool) (func(), error) {
+func acquireDeliverLock(_ context.Context, _ string, _, _ int, _ time.Time, _ func() time.Time, _ func(context.Context, time.Duration) bool) (func(), error) {
 	return nil, fmt.Errorf("deliver lock: %w on this platform", errors.ErrUnsupported)
 }
 
 func writeFileNoFollow(path string, data []byte, perm os.FileMode, _, _ int) error {
 	return os.WriteFile(path, data, perm)
+}
+
+func readRegularFileBounded(path string, maxBytes int64) (string, bool) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxBytes {
+		return "", false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(b)) > maxBytes {
+		return "", false
+	}
+	return string(b), true
 }

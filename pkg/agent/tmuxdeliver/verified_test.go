@@ -29,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
 type fakeVerifiedRunner struct {
@@ -1513,4 +1514,175 @@ func TestDeliverVerified_HookStartEndBusyDetection(t *testing.T) {
 			t.Fatal("tool-end must clear busy")
 		}
 	})
+}
+
+func TestAntigravityTestPanePatternMatchesConfig(t *testing.T) {
+	if antigravityTestPanePattern != config.AntigravityReadyPanePattern {
+		t.Fatalf("antigravityTestPanePattern = %q, want %q", antigravityTestPanePattern, config.AntigravityReadyPanePattern)
+	}
+}
+
+func TestDeliverVerified_HookStrategyWithPanePattern(t *testing.T) {
+	const nonce = "99999999999999999999999999999999"
+
+	t.Run("hook strategy waits for pane_pattern after marker settle", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		readyPath := filepath.Join(dir, "ready")
+		eventsPath := filepath.Join(dir, "events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		base := time.Unix(1700000000, 0)
+		clk := newFakeClock(base)
+
+		_ = os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   500 * time.Millisecond,
+			Timeout:  30 * time.Second,
+		})), 0o644)
+		// Marker written at t=0, settle finishes at t=+500ms, pane renders at t=+3s.
+		_ = os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, base)), 0o644)
+		paneReadyAt := base.Add(3 * time.Second)
+		runner := &fakeVerifiedRunner{
+			hasSession: true,
+			createdAt:  base.Unix(),
+			paneFn: func() string {
+				if clk.Now().Before(paneReadyAt) {
+					return antigravitySplashPane
+				}
+				return antigravityResumeReadyPane
+			},
+			onPaste: func(_ int, _ string) {
+				pe := state.PromptEvents{
+					Nonce:    nonce,
+					Seq:      1,
+					AtMS:     clk.Now().UnixMilli(),
+					Event:    state.DeliveryVerifyEventPromptSubmit,
+					EventSeq: map[string]int64{state.DeliveryVerifyEventPromptSubmit: 1},
+				}
+				b, _ := json.Marshal(pe)
+				_ = os.WriteFile(eventsPath, b, 0o644)
+			},
+		}
+
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyHook,
+			ReadySettle:      500 * time.Millisecond,
+			ReadyTimeout:     30 * time.Second,
+			ReadyPanePattern: antigravityTestPanePattern,
+			SubmitKeys:       []string{"Enter"},
+			Verify:           state.DeliveryVerifyHook,
+			VerifyEvents:     []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout:    5 * time.Second,
+			Retries:          1,
+		}, "hello", VerifiedOptions{
+			Runner:            runner,
+			InitRunPath:       initPath,
+			ReadyMarkerPath:   readyPath,
+			PromptEventsPath:  eventsPath,
+			LockPath:          lockPath,
+			ReadyPollInterval: 200 * time.Millisecond,
+			IsBusy:            func() bool { return false },
+			Now:               clk.Now,
+			Sleep:             clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeDelivered || !res.Verified || res.Attempts != 1 {
+			t.Fatalf("got %+v, want delivered verified=true attempts=1", res)
+		}
+		if res.ReadyMS < 3000 {
+			t.Fatalf("ReadyMS = %d, want >= 3000 (waited for pane_pattern after hook settle)", res.ReadyMS)
+		}
+	})
+
+	t.Run("hook strategy with unmatched pane_pattern times out without pasting", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		readyPath := filepath.Join(dir, "ready")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		base := time.Unix(1700000000, 0)
+		clk := newFakeClock(base)
+
+		_ = os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   500 * time.Millisecond,
+			Timeout:  5 * time.Second,
+		})), 0o644)
+		_ = os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, base)), 0o644)
+		runner := &fakeVerifiedRunner{
+			hasSession: true,
+			createdAt:  base.Unix(),
+			paneFn:     func() string { return antigravitySplashPane },
+		}
+
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy:    state.ReadyStrategyHook,
+			ReadySettle:      500 * time.Millisecond,
+			ReadyTimeout:     5 * time.Second,
+			ReadyPanePattern: antigravityTestPanePattern,
+			SubmitKeys:       []string{"Enter"},
+			Verify:           state.DeliveryVerifyHook,
+			VerifyEvents:     []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout:    5 * time.Second,
+			Retries:          1,
+		}, "hello", VerifiedOptions{
+			Runner:            runner,
+			InitRunPath:       initPath,
+			ReadyMarkerPath:   readyPath,
+			PromptEventsPath:  filepath.Join(dir, "events"),
+			LockPath:          lockPath,
+			ReadyPollInterval: 200 * time.Millisecond,
+			IsBusy:            func() bool { return false },
+			Now:               clk.Now,
+			Sleep:             clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeNotReadyTimeout || res.Stage != StageReady || runner.pasteCount != 0 {
+			t.Fatalf("got %+v pastes=%d, want not_ready_timeout stage=ready pastes=0", res, runner.pasteCount)
+		}
+	})
+}
+
+func TestDeliverVerified_PerAttemptConfirmDeadlineClamp(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	lockPath := filepath.Join(dir, "deliver.lock")
+	const nonce = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	base := time.Unix(1700000000, 0)
+	clk := newFakeClock(base.Add(10 * time.Second))
+
+	_ = os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyDelay,
+		Settle:   time.Second,
+	})), 0o644)
+
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: base.Unix()}
+	// VerifyTimeout is 20s, but ConfirmDeadline is only 7s ahead: confirm loop
+	// must stop at ConfirmDeadline (7s), not wait the full 20s.
+	confirmCap := clk.Now().Add(7 * time.Second)
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyDelay,
+		ReadySettle:   time.Second,
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyHook,
+		VerifyEvents:  []string{state.DeliveryVerifyEventModelStart},
+		VerifyTimeout: 20 * time.Second,
+		Retries:       1,
+	}, "hello", VerifiedOptions{
+		Runner:              runner,
+		InitRunPath:         initPath,
+		PromptEventsPath:    filepath.Join(dir, "events"),
+		LockPath:            lockPath,
+		ConfirmDeadline:     confirmCap,
+		ConfirmPollInterval: 500 * time.Millisecond,
+		IsBusy:              func() bool { return false },
+		Now:                 clk.Now,
+		Sleep:               clk.Sleep,
+	})
+
+	if res.Outcome != OutcomeUnconfirmed || res.Attempts != 1 {
+		t.Fatalf("got %+v, want unconfirmed attempts=1", res)
+	}
+	if res.ConfirmMS != 7000 {
+		t.Fatalf("ConfirmMS = %d, want 7000 (clamped by ConfirmDeadline)", res.ConfirmMS)
+	}
 }
