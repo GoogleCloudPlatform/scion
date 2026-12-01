@@ -132,6 +132,8 @@ resources:
   disk: "10Gi"
 ```
 
+Inside the container, `nproc` and `free` report host totals rather than these limits. Docker, Podman and Kubernetes agents get `GOMAXPROCS` and `GOMEMLIMIT` derived from `limits` (unless the agent's `env` sets them), and `sciontool` prints the effective CPU and memory limits in a one-line banner at the top of the tmux `agent` window. See [Effective limits visibility](/scion/reference/orchestrator-settings/#resource-specification-resources).
+
 ### Sidecar Services (`services`)
 
 Define auxiliary containers to run alongside the agent (e.g., a headless browser).

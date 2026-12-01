@@ -44,7 +44,7 @@ scion schedule create \
   --in 15m
 ```
 
-When the `hub.exec_schedules` and `hub.conduit` [experiments](/scion/reference/experiments/#server-experiments-with-notes) are enabled (both off by default), `scion schedule create --type exec` (or `POST /api/v1/projects/{projectId}/scheduled-events` with `eventType: "exec"`) can also run a non-interactive command inside an agent's container over Conduit without sending a message or starting an LLM turn; see [Exec Schedules (Experimental)](#exec-schedules-experimental).
+When the `hub.exec_schedules` [experiment](/scion/reference/experiments/#server-experiments-with-notes) is enabled (off by default) along with `hub.conduit` (on by default outside hosted HA), `scion schedule create --type exec` (or `POST /api/v1/projects/{projectId}/scheduled-events` with `eventType: "exec"`) can also run a non-interactive command inside an agent's container over Conduit without sending a message or starting an LLM turn; see [Exec Schedules (Experimental)](#exec-schedules-experimental).
 
 ---
 
