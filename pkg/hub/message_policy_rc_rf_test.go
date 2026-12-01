@@ -906,31 +906,48 @@ func TestRCRF_LegacyRuntimeRemoved_ASTGuard(t *testing.T) {
 		"evalLegacyCELPolicyWithFacts":  true,
 	}
 
-	for _, dir := range []string{".", filepath.Join("..", "messagepolicy")} {
-		entries, err := os.ReadDir(dir)
-		require.NoError(t, err)
-		fset := token.NewFileSet()
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
-			require.NoError(t, err)
-			ast.Inspect(file, func(n ast.Node) bool {
-				switch x := n.(type) {
-				case *ast.FuncDecl:
-					if forbidden[x.Name.Name] {
-						t.Errorf("forbidden legacy runtime declaration %s in %s", x.Name.Name, filepath.Join(dir, name))
-					}
-				case *ast.SelectorExpr:
-					if forbidden[x.Sel.Name] {
-						t.Errorf("forbidden legacy runtime call %s in %s", x.Sel.Name, filepath.Join(dir, name))
-					}
+	inspectGoFile := func(fset *token.FileSet, path string) {
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		require.NoError(t, err, path)
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncDecl:
+				if forbidden[x.Name.Name] {
+					t.Errorf("forbidden legacy runtime declaration %s in %s", x.Name.Name, path)
 				}
-				return true
-			})
+			case *ast.SelectorExpr:
+				if forbidden[x.Sel.Name] {
+					t.Errorf("forbidden legacy runtime call %s in %s", x.Sel.Name, path)
+				}
+			}
+			return true
+		})
+	}
+
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs: pkg/hub and every area moved out of it.
+	hubFiles, err := globGuardScanDirs(".", "*.go")
+	require.NoError(t, err)
+	require.NotEmpty(t, hubFiles)
+	hubFset := token.NewFileSet()
+	for _, path := range hubFiles {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
 		}
+		inspectGoFile(hubFset, path)
+	}
+
+	mpDir := filepath.Join("..", "messagepolicy")
+	// scan-coverage:exempt scans sibling package pkg/messagepolicy, not pkg/hub sources
+	mpEntries, err := os.ReadDir(mpDir)
+	require.NoError(t, err)
+	mpFset := token.NewFileSet()
+	for _, entry := range mpEntries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		inspectGoFile(mpFset, filepath.Join(mpDir, name))
 	}
 
 	// Verify startup ordering in pkg/hub/server.go: runMessagePolicyStartupCleanup
