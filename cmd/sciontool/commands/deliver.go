@@ -27,7 +27,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
-	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
@@ -98,7 +97,7 @@ func runDeliver(cmd *cobra.Command, _ []string) error {
 		caps := deliverCapabilities{
 			V:              1,
 			Verify:         []string{state.DeliveryVerifyNone, state.DeliveryVerifyHook},
-			Ready:          []string{state.ReadyStrategyHook, state.ReadyStrategyDelay, state.ReadyStrategyPane},
+			Ready:          []string{state.ReadyStrategyHook, state.ReadyStrategyDelay, state.ReadyCapabilityPane},
 			ResolvedVerify: resolvedVerify,
 		}
 		b, err := json.Marshal(caps)
@@ -219,55 +218,14 @@ func computeDefaultDeliverDeadline(spec tmuxdeliver.VerifiedSpec, initRunPath st
 }
 
 func resolveDeliverVerifiedSpec(getenv func(string) string, specJSON string, interruptKeys []string) (tmuxdeliver.VerifiedSpec, error) {
-	if state.HarnessDeliveryDisabled(getenv) || state.IsShellExecContainerEnv(getenv) {
-		return tmuxdeliver.VerifiedSpec{Disabled: true}, nil
-	}
-
-	var readySpec api.ReadySpec
-	if rawReady := strings.TrimSpace(getenv(state.HarnessReadyEnv)); rawReady != "" {
-		if parsed, err := state.ParseReadySpecEnv(rawReady); err == nil {
-			readySpec = parsed
-		}
-	}
-
-	deliverySpec := api.DeliverySpec{
-		SubmitKeys:       []string{"Enter"},
-		ExtraSubmits:     2,
-		ExtraSubmitDelay: 300 * time.Millisecond,
-		Verify:           state.DeliveryVerifyNone,
-		VerifyTimeout:    state.DefaultDeliveryVerifyTimeout,
-		Retries:          state.DefaultDeliveryRetries,
-	}
-	if rawDel := strings.TrimSpace(getenv(state.HarnessDeliveryEnv)); rawDel != "" {
-		if parsed, err := state.ParseDeliverySpecEnv(rawDel); err == nil {
-			deliverySpec = parsed
-		} else {
-			log.Warn("sciontool deliver: failed to parse %s, using defaults (verify=none): %v", state.HarnessDeliveryEnv, err)
-		}
-	}
-	if strings.TrimSpace(specJSON) != "" {
-		parsed, err := state.ParseDeliverySpecEnv(specJSON)
-		if err != nil {
-			return tmuxdeliver.VerifiedSpec{}, fmt.Errorf("parse --spec-json: %w", err)
-		}
-		deliverySpec = parsed
-	}
-
-	return tmuxdeliver.VerifiedSpec{
-		ReadyStrategy:    readySpec.Strategy,
-		ReadySettle:      readySpec.Settle,
-		ReadyTimeout:     readySpec.Timeout,
-		ReadyPanePattern: readySpec.PanePattern,
-		Disabled:         deliverySpec.Disabled,
-		SubmitKeys:       deliverySpec.SubmitKeys,
-		ExtraSubmits:     deliverySpec.ExtraSubmits,
-		ExtraSubmitDelay: deliverySpec.ExtraSubmitDelay,
-		InterruptKeys:    interruptKeys,
-		Verify:           deliverySpec.Verify,
-		VerifyEvents:     deliverySpec.VerifyEvents,
-		VerifyTimeout:    deliverySpec.VerifyTimeout,
-		Retries:          deliverySpec.Retries,
-	}, nil
+	return tmuxdeliver.ResolveVerifiedSpec(tmuxdeliver.ResolveSpecOptions{
+		Getenv:        getenv,
+		SpecJSON:      specJSON,
+		InterruptKeys: interruptKeys,
+		WarnLog: func(format string, args ...any) {
+			log.Warn("sciontool deliver: "+format, args...)
+		},
+	})
 }
 
 // sciontoolTmuxRunner runs tmux commands inside the container using

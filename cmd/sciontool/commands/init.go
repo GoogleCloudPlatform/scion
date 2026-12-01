@@ -1726,7 +1726,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 					execOpts.OnLiveWork = func(fn func() *liveness.LiveWork) { execLiveWork.Store(&fn) }
 				}
 				go newPortForwarding(hubClient, opts.DisableConduit, ptyUser, conduitSSH,
-					conduitDeliverOptions(os.Getenv, exec.LookPath, childArgs, ptyUser),
+					conduitDeliverOptions(os.Getenv, exec.LookPath, childArgs, ptyUser, agentHome),
 					execOpts,
 					os.Getenv).run(ctx)
 

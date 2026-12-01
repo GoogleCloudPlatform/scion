@@ -32,11 +32,15 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
-	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	core "github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 )
+
+// deliverRouteTimeoutMargin reserves headroom below agentcontrol.HubDeliverTimeout
+// (110s) so the route always finishes and answers before the hub's RPC call
+// times out and marks rows partial/unknown.
+const deliverRouteTimeoutMargin = 5 * time.Second
 
 // RouteDeliverMessage is the deliver-message route (design v2.22,
 // .design/conduit/v2.22-deliver-message.md): one message flush into the
@@ -78,6 +82,12 @@ type DeliverOptions struct {
 	PromptEventsPath  string
 	LockPath          string
 	AgentInfoPath     string
+	// FileOwnerUID and FileOwnerGID, when FileOwnerUID > 0 and sciontool init
+	// runs as root, chown newly created /tmp delivery files (deliver.lock,
+	// ready-timedout) to the harness user so exec-path `sciontool deliver`
+	// shares them cleanly under fs.protected_regular>=1.
+	FileOwnerUID int
+	FileOwnerGID int
 	// IsBusy overrides local agent-info.json and hook-event busy detection (tests).
 	IsBusy func() bool
 }
@@ -97,6 +107,8 @@ type deliverRoute struct {
 	promptEventsPath  string
 	lockPath          string
 	agentInfoPath     string
+	fileOwnerUID      int
+	fileOwnerGID      int
 	isBusy            func() bool
 	bufSeq            atomic.Uint64
 	mu                sync.Mutex
@@ -121,6 +133,8 @@ func newDeliverRoute(o DeliverOptions) *deliverRoute {
 		promptEventsPath:  o.PromptEventsPath,
 		lockPath:          o.LockPath,
 		agentInfoPath:     o.AgentInfoPath,
+		fileOwnerUID:      o.FileOwnerUID,
+		fileOwnerGID:      o.FileOwnerGID,
 		isBusy:            o.IsBusy,
 	}
 	if d.now == nil {
@@ -283,6 +297,7 @@ func (d *deliverRoute) flush(ctx context.Context, req *agentcontrol.DeliverReque
 	}
 
 	spec := d.resolveVerifiedSpec(req)
+	confirmDeadline := receipt.Add(agentcontrol.HubDeliverTimeout - deliverRouteTimeoutMargin)
 	tr := &trackingRunner{inner: d.runner, now: d.now, stop: stop, interrupts: len(req.InterruptKeys)}
 	res := tmuxdeliver.DeliverVerified(ctx, spec, text, tmuxdeliver.VerifiedOptions{
 		Runner:              tr,
@@ -290,12 +305,15 @@ func (d *deliverRoute) flush(ctx context.Context, req *agentcontrol.DeliverReque
 		SkipReadyWait:       req.Ready == nil || op != tmuxdeliver.OpPaste,
 		BufferName:          treq.BufferName,
 		ReadyDeadline:       stop,
+		ConfirmDeadline:     confirmDeadline,
 		InitRunPath:         d.initRunPath,
 		ReadyMarkerPath:     d.readyMarkerPath,
 		ReadyTimedOutPath:   d.readyTimedOutPath,
 		PromptEventsPath:    d.promptEventsPath,
 		LockPath:            d.lockPath,
 		AgentInfoPath:       d.agentInfoPath,
+		FileOwnerUID:        d.fileOwnerUID,
+		FileOwnerGID:        d.fileOwnerGID,
 		IsBusy:              d.isBusy,
 		ReadyPollInterval:   d.readyPoll,
 		ConfirmPollInterval: d.confirmPoll,
@@ -328,6 +346,13 @@ func (d *deliverRoute) flush(ctx context.Context, req *agentcontrol.DeliverReque
 			store: true,
 		}
 	case tmuxdeliver.OutcomeNotReadyTimeout:
+		// If a prior attempt already pasted or sent visible keys (e.g. a retry
+		// readiness failure after attempt 1 pasted), NEVER answer not_ready,
+		// expired_before_paste, or not_delivered: the hub would unbind/hold
+		// and re-paste a duplicate. Map to stored partial instead.
+		if tr.pasted || tr.visible {
+			return partialResult(agentcontrol.StageConfirm)
+		}
 		if ctx.Err() != nil {
 			// The hub cancelled the call (RpcCancel); nothing was shown.
 			return notDelivered(agentcontrol.StageTarget)
@@ -343,6 +368,9 @@ func (d *deliverRoute) flush(ctx context.Context, req *agentcontrol.DeliverReque
 			},
 		}
 	case tmuxdeliver.OutcomeDisabled:
+		if tr.pasted || tr.visible {
+			return partialResult(agentcontrol.StageConfirm)
+		}
 		return notDelivered(agentcontrol.StageTarget)
 	default:
 		return classify(res.Err, tr, res.Stage)
@@ -374,76 +402,35 @@ func (d *deliverRoute) checkLocalReadyBounds() string {
 	return ""
 }
 
-// resolveVerifiedSpec builds the VerifiedSpec for DeliverVerified from the
-// container's SCION_HARNESS_READY / SCION_HARNESS_DELIVERY environment
-// (identical to `sciontool deliver`), overlaid with the request's submit,
-// interrupt, extra-submit, and fallback ready settings.
+// resolveVerifiedSpec builds the VerifiedSpec for DeliverVerified via the
+// shared tmuxdeliver.ResolveVerifiedSpec helper, keeping the route's init-run
+// fallback and request-level submit/interrupt/extra-submit overrides.
 func (d *deliverRoute) resolveVerifiedSpec(req *agentcontrol.DeliverRequest) tmuxdeliver.VerifiedSpec {
-	if state.HarnessDeliveryDisabled(d.getenv) || state.IsShellExecContainerEnv(d.getenv) {
-		return tmuxdeliver.VerifiedSpec{Disabled: true}
+	initPath := d.initRunPath
+	if initPath == "" {
+		initPath = state.HarnessInitRunFile
 	}
-
-	var readySpec api.ReadySpec
-	if rawReady := strings.TrimSpace(d.getenv(state.HarnessReadyEnv)); rawReady != "" {
-		if parsed, err := state.ParseReadySpecEnv(rawReady); err == nil {
-			readySpec = parsed
-		}
+	opts := tmuxdeliver.ResolveSpecOptions{
+		Getenv:              d.getenv,
+		InitRunPath:         initPath,
+		OverrideSubmitKeys:  req.SubmitKeys,
+		OverrideExtraSubmit: true,
+		InterruptKeys:       req.InterruptKeys,
+		WarnLog: func(format string, args ...any) {
+			log.Warn("Control: deliver-message "+format, args...)
+		},
 	}
-	if readySpec.Strategy == "" {
-		initPath := d.initRunPath
-		if initPath == "" {
-			initPath = state.HarnessInitRunFile
-		}
-		if raw, err := dirfd.ReadFileNoFollow(initPath, 256); err == nil {
-			if run, ok := state.ParseInitRunSpec(string(raw)); ok && run.HasSpec {
-				readySpec = run.Spec
-			}
-		}
+	if req.Ready != nil {
+		opts.FallbackReadyStrategy = req.Ready.Strategy
+		opts.FallbackReadySettle = time.Duration(req.Ready.SettleMS) * time.Millisecond
+		opts.FallbackReadyTimeout = time.Duration(req.Ready.TimeoutMS) * time.Millisecond
 	}
-	if readySpec.Strategy == "" && req.Ready != nil {
-		readySpec.Strategy = req.Ready.Strategy
-		readySpec.Settle = time.Duration(req.Ready.SettleMS) * time.Millisecond
-		readySpec.Timeout = time.Duration(req.Ready.TimeoutMS) * time.Millisecond
-	}
-
-	deliverySpec := api.DeliverySpec{
-		SubmitKeys:       []string{"Enter"},
-		ExtraSubmits:     2,
-		ExtraSubmitDelay: 300 * time.Millisecond,
-		Verify:           state.DeliveryVerifyNone,
-		VerifyTimeout:    state.DefaultDeliveryVerifyTimeout,
-		Retries:          state.DefaultDeliveryRetries,
-	}
-	if rawDel := strings.TrimSpace(d.getenv(state.HarnessDeliveryEnv)); rawDel != "" {
-		if parsed, err := state.ParseDeliverySpecEnv(rawDel); err == nil {
-			deliverySpec = parsed
-		} else {
-			log.Warn("Control: deliver-message failed to parse %s, using defaults (verify=none): %v", state.HarnessDeliveryEnv, err)
-		}
-	}
-
-	extraSubmits := 0
-	var extraSubmitDelay time.Duration
 	if req.ExtraSubmits != nil {
-		extraSubmits = req.ExtraSubmits.Count
-		extraSubmitDelay = time.Duration(req.ExtraSubmits.DelayMS) * time.Millisecond
+		opts.ExtraSubmits = req.ExtraSubmits.Count
+		opts.ExtraSubmitDelay = time.Duration(req.ExtraSubmits.DelayMS) * time.Millisecond
 	}
-
-	return tmuxdeliver.VerifiedSpec{
-		ReadyStrategy:    readySpec.Strategy,
-		ReadySettle:      readySpec.Settle,
-		ReadyTimeout:     readySpec.Timeout,
-		ReadyPanePattern: readySpec.PanePattern,
-		Disabled:         deliverySpec.Disabled,
-		SubmitKeys:       req.SubmitKeys,
-		ExtraSubmits:     extraSubmits,
-		ExtraSubmitDelay: extraSubmitDelay,
-		InterruptKeys:    req.InterruptKeys,
-		Verify:           deliverySpec.Verify,
-		VerifyEvents:     deliverySpec.VerifyEvents,
-		VerifyTimeout:    deliverySpec.VerifyTimeout,
-		Retries:          deliverySpec.Retries,
-	}
+	spec, _ := tmuxdeliver.ResolveVerifiedSpec(opts)
+	return spec
 }
 
 // classify maps DeliverVerified's paste/lock failure error to the route's answer.
@@ -452,10 +439,11 @@ func classify(err error, tr *trackingRunner, resStage string) deliverResult {
 	switch {
 	case err == nil:
 		return deliverResult{status: http.StatusOK, resp: agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeDelivered}, store: true}
-	case errors.Is(err, errExpired) && tr.visible:
-		// The interrupt keys were sent, then the hard stop passed before
-		// the paste: something visible happened, so the flush is partial
-		// (stored, never retried), not a 408 the hub would unbind on.
+	case errors.Is(err, errExpired) && (tr.visible || tr.pasted):
+		// The interrupt keys or an earlier attempt were visible, then the hard
+		// stop passed before the paste: something visible happened, so the
+		// flush is partial (stored, never retried), not a 408 the hub would
+		// unbind on.
 		return partialResult(agentcontrol.StagePaste)
 	case errors.Is(err, errExpired):
 		return expired()
@@ -465,7 +453,7 @@ func classify(err error, tr *trackingRunner, resStage string) deliverResult {
 			stage = agentcontrol.StageExtraSubmit
 		}
 		return partialResult(stage)
-	case tr.visible:
+	case tr.visible || tr.pasted:
 		stage := tr.failStage
 		if stage == "" {
 			stage = agentcontrol.StageSubmit

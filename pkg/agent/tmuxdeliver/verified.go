@@ -94,6 +94,20 @@ type VerifiedOptions struct {
 	// stop before the first visible step).
 	ReadyDeadline time.Time
 
+	// ConfirmDeadline, when non-zero, bounds the confirmation wait and retry
+	// loop so the caller (e.g. Conduit deliver-message under HubDeliverTimeout)
+	// answers before its upstream RPC deadline. A retry is skipped when the
+	// remaining budget before ConfirmDeadline is shorter than VerifyTimeout.
+	ConfirmDeadline time.Time
+
+	// FileOwnerUID and FileOwnerGID, when FileOwnerUID > 0 and the process is
+	// running as root (e.g. sciontool init's Conduit route), chown newly
+	// created container-local files (/tmp/scion-deliver.lock,
+	// /tmp/scion-ready-timedout) to the harness user so exec-path `sciontool
+	// deliver` calls can share them under fs.protected_regular>=1.
+	FileOwnerUID int
+	FileOwnerGID int
+
 	InitRunPath       string
 	ReadyMarkerPath   string
 	ReadyTimedOutPath string
@@ -250,7 +264,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		} else {
 			readyStart := now()
 			var readyOK bool
-			readyOK, nonce = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, opts.ReadyDeadline, initRunPath, readyMarkerPath, readyTimedOutPath, readyPoll, now, sleep)
+			readyOK, nonce = waitReadyInContainer(ctx, opts.Runner, spec, verifyMode, opts.ReadyDeadline, initRunPath, readyMarkerPath, readyTimedOutPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
 			totalReady += now().Sub(readyStart)
 			res.ReadyMS = totalReady.Milliseconds()
 			if !readyOK {
@@ -281,7 +295,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		}
 
 		// 2. Acquire cross-process delivery lock.
-		unlock, lockErr := acquireDeliverLock(ctx, lockPath, sleep)
+		unlock, lockErr := acquireDeliverLock(ctx, lockPath, opts.FileOwnerUID, opts.FileOwnerGID, sleep)
 		if lockErr != nil {
 			if pastedAttempts > 0 {
 				res.Attempts = pastedAttempts
@@ -379,6 +393,9 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		// 5. Confirm via /tmp/scion-prompt-events.
 		confirmStart := now()
 		confirmDeadline := confirmStart.Add(verifyTimeout)
+		if !opts.ConfirmDeadline.IsZero() && opts.ConfirmDeadline.Before(confirmDeadline) {
+			confirmDeadline = opts.ConfirmDeadline
+		}
 		confirmed := false
 		confirmedEvent := ""
 		for {
@@ -429,7 +446,8 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			res.Verified = false
 			return res
 		}
-		if !busyAfter && attempt < maxAttempts {
+		hasConfirmBudget := opts.ConfirmDeadline.IsZero() || opts.ConfirmDeadline.Sub(now()) >= verifyTimeout
+		if !busyAfter && attempt < maxAttempts && hasConfirmBudget {
 			continue
 		}
 
@@ -454,6 +472,7 @@ func waitReadyInContainer(
 	verifyMode string,
 	hardStop time.Time,
 	initRunPath, readyMarkerPath, readyTimedOutPath string,
+	fileOwnerUID, fileOwnerGID int,
 	pollInterval time.Duration,
 	now func() time.Time,
 	sleep func(context.Context, time.Duration) bool,
@@ -586,7 +605,7 @@ func waitReadyInContainer(
 			// Only record the per-run timeout memo when the harness's own
 			// readiness deadline expired (not an earlier caller hard stop).
 			if verifyMode == state.DeliveryVerifyNone && strategy == state.ReadyStrategyHook && nonce != "" && readyTimedOutPath != "" && !now().Before(specDeadline) {
-				_ = writeFileNoFollow(readyTimedOutPath, []byte(state.FormatReadyMarker(nonce)), 0o644)
+				_ = writeFileNoFollow(readyTimedOutPath, []byte(state.FormatReadyMarker(nonce)), 0o644, fileOwnerUID, fileOwnerGID)
 			}
 			return false, nonce
 		}
@@ -742,14 +761,134 @@ func promptEventsHookIsBusy(path, expectedNonce string) bool {
 	if expectedNonce != "" && pe.Nonce != expectedNonce {
 		return false
 	}
-	last := strings.ToLower(strings.TrimSpace(pe.LastHook))
-	if !strings.HasSuffix(last, "-start") {
-		return false
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(pe.LastHook)), "-start")
+}
+
+// ResolveSpecOptions parameterizes ResolveVerifiedSpec for both in-container
+// callers (`sciontool deliver` and the Conduit `deliver-message` route).
+type ResolveSpecOptions struct {
+	Getenv   func(string) string
+	SpecJSON string // optional --spec-json override (`sciontool deliver`)
+
+	// InitRunPath, when non-empty and SCION_HARNESS_READY is unset, falls back
+	// to the image-side ready spec on line 2 of the init-run file.
+	InitRunPath string
+
+	// FallbackReady* supply readiness timings when neither SCION_HARNESS_READY
+	// nor InitRunPath provides a ready spec (Conduit route request.Ready).
+	FallbackReadyStrategy string
+	FallbackReadySettle   time.Duration
+	FallbackReadyTimeout  time.Duration
+
+	// Request-level overrides (used by the Conduit route, which takes submit,
+	// extra-submit, and interrupt keys from DeliverRequest).
+	OverrideSubmitKeys  []string
+	OverrideExtraSubmit bool
+	ExtraSubmits        int
+	ExtraSubmitDelay    time.Duration
+	InterruptKeys       []string
+
+	// WarnLog, when non-nil, logs malformed env warnings.
+	WarnLog func(format string, args ...any)
+}
+
+// ResolveVerifiedSpec builds a VerifiedSpec from container environment
+// (SCION_HARNESS_READY, SCION_HARNESS_DELIVERY) and caller-specific overrides.
+// Shared by `sciontool deliver` and the Conduit deliver-message route so both
+// apply identical parsing, defaults, and fallback semantics.
+func ResolveVerifiedSpec(opts ResolveSpecOptions) (VerifiedSpec, error) {
+	getenv := opts.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
 	}
-	switch last {
-	case "session-start", "pre-start", "post-start":
-		return false
-	default:
-		return true
+	if state.HarnessDeliveryDisabled(getenv) || state.IsShellExecContainerEnv(getenv) {
+		return VerifiedSpec{Disabled: true}, nil
 	}
+
+	var readyStrategy, readyPanePattern string
+	var readySettle, readyTimeout time.Duration
+	if rawReady := strings.TrimSpace(getenv(state.HarnessReadyEnv)); rawReady != "" {
+		if parsed, err := state.ParseReadySpecEnv(rawReady); err == nil {
+			readyStrategy = parsed.Strategy
+			readySettle = parsed.Settle
+			readyTimeout = parsed.Timeout
+			readyPanePattern = parsed.PanePattern
+		}
+	}
+	if readyStrategy == "" && opts.InitRunPath != "" {
+		if raw, ok := readRegularFileBounded(opts.InitRunPath, 256); ok {
+			if run, parsed := state.ParseInitRunSpec(raw); parsed && run.HasSpec {
+				readyStrategy = run.Spec.Strategy
+				readySettle = run.Spec.Settle
+				readyTimeout = run.Spec.Timeout
+			}
+		}
+	}
+	if readyStrategy == "" && opts.FallbackReadyStrategy != "" {
+		readyStrategy = opts.FallbackReadyStrategy
+		readySettle = opts.FallbackReadySettle
+		readyTimeout = opts.FallbackReadyTimeout
+	}
+
+	submitKeys := []string{"Enter"}
+	extraSubmits := 2
+	extraSubmitDelay := 300 * time.Millisecond
+	verify := state.DeliveryVerifyNone
+	var verifyEvents []string
+	verifyTimeout := state.DefaultDeliveryVerifyTimeout
+	retries := state.DefaultDeliveryRetries
+	disabled := false
+
+	if rawDel := strings.TrimSpace(getenv(state.HarnessDeliveryEnv)); rawDel != "" {
+		if parsed, err := state.ParseDeliverySpecEnv(rawDel); err == nil {
+			disabled = parsed.Disabled
+			submitKeys = parsed.SubmitKeys
+			extraSubmits = parsed.ExtraSubmits
+			extraSubmitDelay = parsed.ExtraSubmitDelay
+			verify = parsed.Verify
+			verifyEvents = parsed.VerifyEvents
+			verifyTimeout = parsed.VerifyTimeout
+			retries = parsed.Retries
+		} else if opts.WarnLog != nil {
+			opts.WarnLog("failed to parse %s, using defaults (verify=none): %v", state.HarnessDeliveryEnv, err)
+		}
+	}
+	if strings.TrimSpace(opts.SpecJSON) != "" {
+		parsed, err := state.ParseDeliverySpecEnv(opts.SpecJSON)
+		if err != nil {
+			return VerifiedSpec{}, fmt.Errorf("parse --spec-json: %w", err)
+		}
+		disabled = parsed.Disabled
+		submitKeys = parsed.SubmitKeys
+		extraSubmits = parsed.ExtraSubmits
+		extraSubmitDelay = parsed.ExtraSubmitDelay
+		verify = parsed.Verify
+		verifyEvents = parsed.VerifyEvents
+		verifyTimeout = parsed.VerifyTimeout
+		retries = parsed.Retries
+	}
+
+	if len(opts.OverrideSubmitKeys) > 0 {
+		submitKeys = opts.OverrideSubmitKeys
+	}
+	if opts.OverrideExtraSubmit {
+		extraSubmits = opts.ExtraSubmits
+		extraSubmitDelay = opts.ExtraSubmitDelay
+	}
+
+	return VerifiedSpec{
+		ReadyStrategy:    readyStrategy,
+		ReadySettle:      readySettle,
+		ReadyTimeout:     readyTimeout,
+		ReadyPanePattern: readyPanePattern,
+		Disabled:         disabled,
+		SubmitKeys:       submitKeys,
+		ExtraSubmits:     extraSubmits,
+		ExtraSubmitDelay: extraSubmitDelay,
+		InterruptKeys:    opts.InterruptKeys,
+		Verify:           verify,
+		VerifyEvents:     verifyEvents,
+		VerifyTimeout:    verifyTimeout,
+		Retries:          retries,
+	}, nil
 }

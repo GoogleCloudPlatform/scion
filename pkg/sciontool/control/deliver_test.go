@@ -1143,4 +1143,298 @@ func TestDeliverRoute_VerifiedParityWithDeliverVerified(t *testing.T) {
 			t.Fatalf("second call = %d %+v, want non-replayed 422", code, resp)
 		}
 	})
+
+	// R1: after attempt 1 pastes, a retry readiness failure (pane stops matching
+	// due to multiline residue, ctx cancel, or hard stop passing) must NEVER
+	// answer 422 not_ready, 408 expired_before_paste, or not_delivered; it must
+	// return stored 200 partial so the hub never unbinds/redrives a duplicate.
+	t.Run("R1: pane stops matching after paste returns stored partial with 1 paste", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sessionStart := time.Unix(1_700_000_000, 0)
+		clk := &fakeClock{t: sessionStart}
+		pastes := 0
+		f := &fakeTmux{
+			sessionCreated: fmt.Sprintf("%d", sessionStart.Unix()),
+			paneOut:        testAgyReadyPane,
+		}
+		f.onVerb = func(verb string) {
+			if verb == "paste-buffer" {
+				pastes++
+				// Multiline residue in the input box breaks single-line pane_pattern.
+				f.mu.Lock()
+				f.paneOut = "────────────────────────\n> line1\n  line2\n────────────────────────\n"
+				f.mu.Unlock()
+			}
+		}
+		h := New(Options{KickTokenRefresh: func() {}, Deliver: &DeliverOptions{
+			Runner:              f,
+			Now:                 clk.Now,
+			Sleep:               clk.Sleep,
+			Getenv:              getenv,
+			InitRunPath:         initPath,
+			PromptEventsPath:    filepath.Join(dir, "prompt-events"),
+			LockPath:            filepath.Join(dir, "deliver.lock"),
+			IsBusy:              func() bool { return false },
+			ReadyPollInterval:   500 * time.Millisecond,
+			ConfirmPollInterval: 100 * time.Millisecond,
+		}})
+		r := baseReq(clk.Now())
+		r.Ready = &agentcontrol.ReadySpec{Strategy: "delay", SettleMS: 8000}
+		code, resp := post(t, h, r)
+		if code != http.StatusOK || (resp.Outcome != agentcontrol.OutcomePartial && resp.Outcome != agentcontrol.OutcomeUnconfirmed) {
+			t.Fatalf("= %d %+v, want 200 partial/unconfirmed (never 422 not_ready or 408)", code, resp)
+		}
+		if pastes != 1 {
+			t.Fatalf("pastes = %d, want 1", pastes)
+		}
+		// Must be stored so a replay does not paste again.
+		code, replay := post(t, h, r)
+		if code != http.StatusOK || !replay.Replayed {
+			t.Fatalf("replay = %d %+v, want stored replay", code, replay)
+		}
+		if pastes != 1 {
+			t.Fatalf("replay ran paste-buffer: pastes = %d", pastes)
+		}
+	})
+
+	t.Run("R1: ctx cancelled between attempt 1 and attempt 2 ready wait returns partial", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sessionStart := time.Unix(1_700_000_000, 0)
+		clk := &fakeClock{t: sessionStart}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f := &fakeTmux{
+			sessionCreated: fmt.Sprintf("%d", sessionStart.Unix()),
+			paneOut:        testAgyReadyPane,
+		}
+		f.onVerb = func(verb string) {
+			if verb == "paste-buffer" {
+				// Cancel context right after attempt 1 pastes, before attempt 2.
+				cancel()
+			}
+		}
+		h := New(Options{KickTokenRefresh: func() {}, Deliver: &DeliverOptions{
+			Runner:              f,
+			Now:                 clk.Now,
+			Sleep:               clk.Sleep,
+			Getenv:              getenv,
+			InitRunPath:         initPath,
+			PromptEventsPath:    filepath.Join(dir, "prompt-events"),
+			LockPath:            filepath.Join(dir, "deliver.lock"),
+			IsBusy:              func() bool { return false },
+			ReadyPollInterval:   100 * time.Millisecond,
+			ConfirmPollInterval: 50 * time.Millisecond,
+		}})
+		r := baseReq(clk.Now())
+		r.Ready = &agentcontrol.ReadySpec{Strategy: "delay", SettleMS: 8000}
+		raw, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, Prefix+RouteDeliverMessage, strings.NewReader(string(raw))).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var resp agentcontrol.DeliverResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if rec.Code != http.StatusOK || (resp.Outcome != agentcontrol.OutcomePartial && resp.Outcome != agentcontrol.OutcomeUnconfirmed) {
+			t.Fatalf("= %d %+v, want 200 partial/unconfirmed (never 422 not_delivered)", rec.Code, resp)
+		}
+	})
+
+	t.Run("R1: hard stop passing during attempt 1 confirm returns partial not 408", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sessionStart := time.Unix(1_700_000_000, 0)
+		clk := &fakeClock{t: sessionStart}
+		f := &fakeTmux{
+			sessionCreated: fmt.Sprintf("%d", sessionStart.Unix()),
+			paneOut:        testAgyReadyPane,
+		}
+		f.onVerb = func(verb string) {
+			if verb == "paste-buffer" {
+				// Advance clock past the 92s hard stop while attempt 1 confirms.
+				clk.Advance(93 * time.Second)
+				f.mu.Lock()
+				f.paneOut = testAgySplash
+				f.mu.Unlock()
+			}
+		}
+		h := New(Options{KickTokenRefresh: func() {}, Deliver: &DeliverOptions{
+			Runner:              f,
+			Now:                 clk.Now,
+			Sleep:               clk.Sleep,
+			Getenv:              getenv,
+			InitRunPath:         initPath,
+			PromptEventsPath:    filepath.Join(dir, "prompt-events"),
+			LockPath:            filepath.Join(dir, "deliver.lock"),
+			IsBusy:              func() bool { return false },
+			ReadyPollInterval:   100 * time.Millisecond,
+			ConfirmPollInterval: 50 * time.Millisecond,
+		}})
+		r := baseReq(clk.Now())
+		r.Ready = &agentcontrol.ReadySpec{Strategy: "delay", SettleMS: 8000}
+		code, resp := post(t, h, r)
+		if code != http.StatusOK || (resp.Outcome != agentcontrol.OutcomePartial && resp.Outcome != agentcontrol.OutcomeUnconfirmed) {
+			t.Fatalf("= %d %+v, want 200 partial/unconfirmed (never 408 expired_before_paste)", code, resp)
+		}
+	})
+
+	// R2: shared lock works in both orders (Conduit then exec, and exec then
+	// Conduit), and busy detection reads the harness user's AgentInfoPath rather
+	// than the serving process's $HOME.
+	t.Run("R2: Conduit and exec share lock in both orders and read harness agent-info.json", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		eventsPath := filepath.Join(dir, "prompt-events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		harnessHome := filepath.Join(dir, "harness-home")
+		if err := os.MkdirAll(harnessHome, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Point process HOME to a different dir with idle agent-info, while
+		// harness home has working agent-info: route must read harness home.
+		servingHome := filepath.Join(dir, "root-home")
+		if err := os.MkdirAll(servingHome, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", servingHome)
+		_ = os.WriteFile(filepath.Join(servingHome, "agent-info.json"), []byte(`{"activity":"idle"}`), 0o644)
+		_ = os.WriteFile(filepath.Join(harnessHome, "agent-info.json"), []byte(`{"activity":"working"}`), 0o644)
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		sessionStart := time.Unix(1_700_000_000, 0)
+		clk := &fakeClock{t: sessionStart}
+		f := &fakeTmux{
+			sessionCreated: fmt.Sprintf("%d", sessionStart.Unix()),
+			paneOut:        testAgyReadyPane,
+		}
+		h := New(Options{KickTokenRefresh: func() {}, Deliver: &DeliverOptions{
+			Runner:              f,
+			Now:                 clk.Now,
+			Sleep:               clk.Sleep,
+			Getenv:              getenv,
+			InitRunPath:         initPath,
+			PromptEventsPath:    eventsPath,
+			LockPath:            lockPath,
+			AgentInfoPath:       filepath.Join(harnessHome, "agent-info.json"),
+			ReadyPollInterval:   100 * time.Millisecond,
+			ConfirmPollInterval: 50 * time.Millisecond,
+		}})
+
+		// 1) Conduit runs first (creates lock) and sees harnessHome activity=working -> busy.
+		r1 := baseReq(clk.Now())
+		r1.DeliveryID = "d-r2-1"
+		r1.Ready = &agentcontrol.ReadySpec{Strategy: "delay", SettleMS: 8000}
+		code, resp := post(t, h, r1)
+		if code != http.StatusOK || resp.Outcome != agentcontrol.OutcomeDelivered || resp.Verify != "busy" || resp.Attempts != 1 {
+			t.Fatalf("conduit first = %d %+v, want 200 delivered verify=busy attempts=1 (from harnessHome agent-info.json)", code, resp)
+		}
+
+		// 2) Exec DeliverVerified runs second on the exact same lock file.
+		execRes := tmuxdeliver.DeliverVerified(context.Background(), tmuxdeliver.VerifiedSpec{
+			ReadyStrategy:    readySpec.Strategy,
+			ReadySettle:      readySpec.Settle,
+			ReadyPanePattern: readySpec.PanePattern,
+			SubmitKeys:       deliverySpec.SubmitKeys,
+			ExtraSubmits:     deliverySpec.ExtraSubmits,
+			ExtraSubmitDelay: deliverySpec.ExtraSubmitDelay,
+			Verify:           deliverySpec.Verify,
+			VerifyEvents:     deliverySpec.VerifyEvents,
+			VerifyTimeout:    deliverySpec.VerifyTimeout,
+			Retries:          deliverySpec.Retries,
+		}, "from exec", tmuxdeliver.VerifiedOptions{
+			Runner:              f,
+			InitRunPath:         initPath,
+			PromptEventsPath:    eventsPath,
+			LockPath:            lockPath,
+			AgentInfoPath:       filepath.Join(harnessHome, "agent-info.json"),
+			ReadyPollInterval:   100 * time.Millisecond,
+			ConfirmPollInterval: 50 * time.Millisecond,
+			Now:                 clk.Now,
+			Sleep:               clk.Sleep,
+		})
+		if execRes.Outcome != tmuxdeliver.OutcomeDelivered || execRes.Verify != "busy" {
+			t.Fatalf("exec after conduit = %+v, want delivered verify=busy", execRes)
+		}
+
+		// 3) Conduit runs after exec on the pre-existing lock file.
+		r2 := baseReq(clk.Now())
+		r2.DeliveryID = "d-r2-2"
+		r2.Ready = &agentcontrol.ReadySpec{Strategy: "delay", SettleMS: 8000}
+		code, resp = post(t, h, r2)
+		if code != http.StatusOK || resp.Outcome != agentcontrol.OutcomeDelivered || resp.Verify != "busy" {
+			t.Fatalf("conduit after exec = %d %+v, want 200 delivered verify=busy", code, resp)
+		}
+	})
+
+	// R3: route total run time (including verify_timeout * (1+retries)) must
+	// stay strictly below HubDeliverTimeout (110s).
+	t.Run("R3: verify_timeout=60s retries=1 answers before HubDeliverTimeout", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		longDel := api.DeliverySpec{
+			SubmitKeys:       []string{"Enter"},
+			ExtraSubmits:     2,
+			ExtraSubmitDelay: 300 * time.Millisecond,
+			Verify:           state.DeliveryVerifyHook,
+			VerifyEvents:     []string{state.DeliveryVerifyEventModelStart},
+			VerifyTimeout:    60 * time.Second,
+			Retries:          1,
+		}
+		longEnv := map[string]string{
+			state.HarnessReadyEnv:    state.FormatReadySpecEnv(readySpec),
+			state.HarnessDeliveryEnv: state.FormatDeliverySpecEnv(longDel),
+		}
+		sessionStart := time.Unix(1_700_000_000, 0)
+		clk := &fakeClock{t: sessionStart.Add(10 * time.Second)} // already past 8s settle
+		start := clk.Now()
+		f := &fakeTmux{
+			sessionCreated: fmt.Sprintf("%d", sessionStart.Unix()),
+			paneOut:        testAgyReadyPane,
+		}
+		h := New(Options{KickTokenRefresh: func() {}, Deliver: &DeliverOptions{
+			Runner:              f,
+			Now:                 clk.Now,
+			Sleep:               clk.Sleep,
+			Getenv:              func(k string) string { return longEnv[k] },
+			InitRunPath:         initPath,
+			PromptEventsPath:    filepath.Join(dir, "prompt-events"),
+			LockPath:            filepath.Join(dir, "deliver.lock"),
+			IsBusy:              func() bool { return false },
+			ReadyPollInterval:   100 * time.Millisecond,
+			ConfirmPollInterval: 500 * time.Millisecond,
+		}})
+		r := baseReq(clk.Now())
+		r.Ready = &agentcontrol.ReadySpec{Strategy: "delay", SettleMS: 8000}
+		code, resp := post(t, h, r)
+		elapsed := clk.Now().Sub(start)
+		if code != http.StatusOK || resp.Outcome != agentcontrol.OutcomeUnconfirmed {
+			t.Fatalf("= %d %+v, want 200 unconfirmed", code, resp)
+		}
+		if elapsed >= agentcontrol.HubDeliverTimeout {
+			t.Fatalf("route elapsed %s >= HubDeliverTimeout (%s)", elapsed, agentcontrol.HubDeliverTimeout)
+		}
+		if resp.Attempts != 1 {
+			t.Fatalf("attempts = %d, want 1 (retry skipped when remaining budget < verify_timeout)", resp.Attempts)
+		}
+	})
 }

@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -633,4 +634,57 @@ func TestRecordPromptEvent_ContinuationModelStartAndBusyLifecycle(t *testing.T) 
 	assert.Equal(t, int64(2), pe.Seq)
 	assert.Equal(t, int64(2), pe.EventSeq[hooks.EventModelStart])
 	assert.Equal(t, hooks.EventModelStart, pe.LastHook)
+
+	// session-start is not a busy lifecycle hook and must not overwrite LastHook.
+	recordPromptEvent(&hooks.Event{Name: hooks.EventSessionStart})
+	pe = readPE(t)
+	assert.Equal(t, int64(2), pe.Seq)
+	assert.Equal(t, hooks.EventModelStart, pe.LastHook)
+}
+
+// TestRecordPromptEvent_ConcurrentFlockPreservesAllSeq verifies that concurrent
+// confirm and lifecycle hook invocations serialize via flock and never drop a
+// confirm seq++ increment.
+func TestRecordPromptEvent_ConcurrentFlockPreservesAllSeq(t *testing.T) {
+	dir := t.TempDir()
+	useReadinessPaths(t, dir)
+	origEvents := promptEventsFilePath
+	eventsPath := filepath.Join(dir, "prompt-events")
+	promptEventsFilePath = eventsPath
+	t.Cleanup(func() { promptEventsFilePath = origEvents })
+
+	_, err := writeInitRunFile(state.DefaultReadySpec(state.ReadyStrategyDelay))
+	require.NoError(t, err)
+
+	const confirmWorkers = 12
+	const lifecycleWorkers = 12
+	var wg sync.WaitGroup
+	wg.Add(confirmWorkers + lifecycleWorkers)
+	for range confirmWorkers {
+		go func() {
+			defer wg.Done()
+			recordPromptEvent(&hooks.Event{
+				Name: hooks.EventModelStart,
+				Data: hooks.EventData{Raw: map[string]interface{}{"invocationNum": float64(0)}},
+			})
+		}()
+	}
+	for i := range lifecycleWorkers {
+		evName := hooks.EventToolStart
+		if i%2 == 1 {
+			evName = hooks.EventToolEnd
+		}
+		go func(name string) {
+			defer wg.Done()
+			recordPromptEvent(&hooks.Event{Name: name})
+		}(evName)
+	}
+	wg.Wait()
+
+	b, err := os.ReadFile(eventsPath)
+	require.NoError(t, err)
+	var pe state.PromptEvents
+	require.NoError(t, json.Unmarshal(b, &pe))
+	assert.Equal(t, int64(confirmWorkers), pe.Seq, "concurrent lifecycle writes must never drop a confirm seq++")
+	assert.Equal(t, int64(confirmWorkers), pe.EventSeq[hooks.EventModelStart])
 }

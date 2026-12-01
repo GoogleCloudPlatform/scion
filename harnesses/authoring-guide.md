@@ -375,6 +375,39 @@ values are visible to authors. If a value fails validation and the config
 reaches the runtime by a path that skips load-time validation, the runtime
 uses the default for that field and logs a warning.
 
+#### Pane-pattern readiness, built-in Antigravity defaults, and Conduit verification
+
+- **`ready.pane_pattern`:** optional Go RE2 regular expression (at most 512 bytes)
+  ANDed with `ready.strategy` during in-container readiness waits (`sciontool deliver`
+  and the Conduit `deliver-message` route). Once the strategy's signal + `settle`
+  has elapsed, the container polls `tmux capture-pane -p -t scion:0` until the
+  pattern matches or the readiness deadline expires. `pane_pattern` applies even
+  when `delivery.verify` is `none` (if it never matches under `verify: none`, the
+  fallback blind paste happens after `settle + 30s` for `delay` or `timeout` for
+  `hook`). When `delivery.verify` is `hook`, an unmatched `pane_pattern` returns
+  `not_ready_timeout` without pasting and holds the message until ready.
+- **Antigravity built-in defaults (applied in code):** to keep bundled
+  `config.yaml` files compatible with the pre-#3698 settings schema, Antigravity's
+  verification and pane-pattern defaults live in `builtinHarnessDeliveryDefaults`
+  (`pkg/config/settings_v1.go`):
+  - `ready.pane_pattern`: `(?m)^─{10,}\r?\n>[^\n]*\r?\n─{10,}` (matches the
+    horizontal-rule-bounded input box on fresh boot, idle, `-continue` resume,
+    and busy states without matching the `Signing in...` splash screen).
+  - `delivery.verify`: `hook`, `delivery.verify_events`: `[model-start]`,
+    `delivery.verify_timeout`: `10s`, `delivery.retries`: `1`.
+  - Antigravity's `PreInvocation` (`model-start`) also fires with
+    `invocationNum >= 1` for post-tool continuation model calls inside an
+    in-flight turn; `sciontool hook` advances the confirmation counter only when
+    `invocationNum == 0`, while still tracking `model-start`/`model-end` for
+    busy detection.
+- **Conduit-route verification:** when `hub.conduit_deliver` is enabled, the
+  in-container `deliver-message` control route runs the same
+  `tmuxdeliver.DeliverVerified` library as `sciontool deliver` (sharing
+  `/tmp/scion-deliver.lock`, `pane_pattern`, hook confirmation, and retries,
+  bounded within `HubDeliverTimeout`), and reports `verified`, `verify`, and
+  `attempts` back to the Hub (`unconfirmed` maps to `partial`; `not_ready`
+  unbinds and enters the `hold_kind=ready` hold).
+
 ### Capabilities
 
 An honest support matrix consumed by templates, preflight checks, and UIs:

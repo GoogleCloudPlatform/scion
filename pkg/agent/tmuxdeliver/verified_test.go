@@ -1497,13 +1497,9 @@ func TestDeliverVerified_HookStartEndBusyDetection(t *testing.T) {
 		}
 	})
 
-	t.Run("session-start and stale nonce are never treated as busy", func(t *testing.T) {
+	t.Run("stale nonce and matched end hooks are not treated as busy", func(t *testing.T) {
 		dir := t.TempDir()
 		eventsPath := filepath.Join(dir, "events")
-		writeEvents(t, eventsPath, state.PromptEvents{Nonce: nonce, LastHook: "session-start"})
-		if promptEventsHookIsBusy(eventsPath, nonce) {
-			t.Fatal("session-start must not be treated as busy")
-		}
 		writeEvents(t, eventsPath, state.PromptEvents{Nonce: "other-nonce", LastHook: "model-start"})
 		if promptEventsHookIsBusy(eventsPath, nonce) {
 			t.Fatal("stale nonce model-start must not be treated as busy")

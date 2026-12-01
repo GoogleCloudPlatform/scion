@@ -24,10 +24,10 @@ import (
 	"time"
 )
 
-func acquireDeliverLock(_ context.Context, _ string, _ func(context.Context, time.Duration) bool) (func(), error) {
+func acquireDeliverLock(_ context.Context, _ string, _, _ int, _ func(context.Context, time.Duration) bool) (func(), error) {
 	return nil, fmt.Errorf("deliver lock: %w on this platform", errors.ErrUnsupported)
 }
 
-func writeFileNoFollow(path string, data []byte, perm os.FileMode) error {
+func writeFileNoFollow(path string, data []byte, perm os.FileMode, _, _ int) error {
 	return os.WriteFile(path, data, perm)
 }

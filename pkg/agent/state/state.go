@@ -107,9 +107,10 @@ const (
 	// existed for the settle period, and transitions initializing -> idle
 	// rather than working (used by the built-in execution container).
 	ReadyStrategyIdle = "idle"
-	// ReadyStrategyPane is advertised in `sciontool deliver --capabilities`
-	// `ready` once optional ready.pane_pattern gating is implemented.
-	ReadyStrategyPane = "pane"
+	// ReadyCapabilityPane is advertised in `sciontool deliver --capabilities`
+	// `ready` to indicate support for optional ready.pane_pattern gating
+	// (ANDed with ready.strategy; not itself a ready.strategy value).
+	ReadyCapabilityPane = "pane"
 )
 
 // Limits on ready spec values, shared by harness-config validation and by

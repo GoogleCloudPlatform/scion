@@ -194,6 +194,13 @@ func recordPromptEvent(ev *hooks.Event) {
 		return
 	}
 
+	// Serialise concurrent hook read-modify-writes of promptEventsFilePath with
+	// a bounded advisory flock so a lifecycle hook (tool-start/end, model-end)
+	// cannot drop a concurrent confirm hook's seq++ increment.
+	if unlock := lockPromptEventsFile(promptEventsFilePath + ".lock"); unlock != nil {
+		defer unlock()
+	}
+
 	var cur state.PromptEvents
 	if existing, err := dirfd.ReadFileNoFollow(promptEventsFilePath, promptEventsFileMaxBytes); err == nil {
 		var parsed state.PromptEvents
@@ -236,6 +243,48 @@ func isBusyLifecycleHook(name string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// lockPromptEventsFile acquires an exclusive advisory flock on lockPath with a
+// short bounded wait (500ms) so concurrent hook processes serialize their
+// read-modify-write of HarnessPromptEventsFile without ever hanging a hook.
+func lockPromptEventsFile(lockPath string) func() {
+	if lockPath == "" {
+		return nil
+	}
+	f, err := os.OpenFile(lockPath, os.O_RDWR|syscall.O_NOFOLLOW, readinessFileMode)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Debug("prompt events: open lock %s: %v", lockPath, err)
+			return nil
+		}
+		f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_RDWR|syscall.O_NOFOLLOW, readinessFileMode)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				f, err = os.OpenFile(lockPath, os.O_RDWR|syscall.O_NOFOLLOW, readinessFileMode)
+			}
+			if err != nil {
+				log.Debug("prompt events: create lock %s: %v", lockPath, err)
+				return nil
+			}
+		}
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() {
+				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				_ = f.Close()
+			}
+		}
+		if (!errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN)) || !time.Now().Before(deadline) {
+			_ = f.Close()
+			log.Debug("prompt events: flock %s: %v", lockPath, err)
+			return nil
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
