@@ -908,75 +908,85 @@ func (gs *GovernanceService) ReplaceRoleBinding(ctx context.Context, oldBindingI
 func (gs *GovernanceService) ReplaceRoleBindingWithOptions(ctx context.Context, oldBindingID string, newBinding *store.RoleBinding, previewToken string, opts ReplaceRoleBindingOptions) (*store.RoleBinding, error) {
 	var created *store.RoleBinding
 	err := gs.store.WithTx(ctx, func(tx store.Store) error {
-		existing, err := tx.GetRoleBinding(ctx, oldBindingID)
-		if err != nil {
-			return fmt.Errorf("failed to load existing binding: %w", err)
-		}
-
-		oldRD, err := tx.GetRoleDefinition(ctx, existing.RoleDefinitionID)
-		if err != nil {
-			return fmt.Errorf("failed to load old role definition: %w", err)
-		}
-		newRD, err := tx.GetRoleDefinition(ctx, newBinding.RoleDefinitionID)
-		if err != nil {
-			return fmt.Errorf("failed to load new role definition: %w", err)
-		}
-
-		// Acquire LockInvitedHubRoleGuard (when replacing with a group-scoped
-		// built-in system hub role) first in transaction lock order, before
-		// LockConstraintAdminGuard or row writes (ptone/scion#8081).
-		if err := gs.perms.RejectInvitedHubRoleBinding(ctx, tx, newBinding); err != nil {
-			return err
-		}
-
-		if opts.PreMutationCheck != nil {
-			if err := opts.PreMutationCheck(ctx, tx, existing, oldRD, newRD); err != nil {
-				return err
-			}
-		}
-
-		// Removing or moving an admin binding must leave a constraint
-		// admin at the old binding's scope.
-		keepsAdmin := RoleHasConstraintAdmin(newRD) &&
-			newBinding.PrincipalType == existing.PrincipalType &&
-			newBinding.PrincipalID == existing.PrincipalID &&
-			newBinding.ScopeType == existing.ScopeType &&
-			newBinding.ScopeID == existing.ScopeID &&
-			bindingWindowCovers(newBinding, existing)
-		if RoleHasConstraintAdmin(oldRD) && !keepsAdmin {
-			if err := CheckRoleBindingRemovalAdminLockout(ctx, tx, gs.nowFunc(), existing); err != nil {
-				return err
-			}
-		}
-
-		// For project-scoped replacements, acquire the project membership lock
-		// after the constraint-admin guard (matching UpdateMemberRole and
-		// RemoveMember lock order: admin guard -> project lock) so concurrent
-		// project membership changes and membership-loss checks serialize cleanly.
-		if existing.ScopeType == store.RoleScopeProject && existing.ScopeID != "" {
-			if err := tx.LockProjectForMembership(ctx, existing.ScopeID); err != nil {
-				return fmt.Errorf("lock project: %w", err)
-			}
-		}
-
-		// The create and the delete commit together or not at all.
-		created, err = tx.CreateRoleBinding(ctx, newBinding)
-		if err != nil {
-			return fmt.Errorf("failed to create replacement binding: %w", err)
-		}
-		if err := tx.DeleteRoleBinding(ctx, oldBindingID); err != nil {
-			return fmt.Errorf("failed to delete old binding: %w", err)
-		}
-
-		if opts.AuditHook != nil {
-			if err := opts.AuditHook(ctx, tx, existing, created, oldRD, newRD); err != nil {
-				return err
-			}
-		}
-		return nil
+		var txErr error
+		created, txErr = gs.ReplaceRoleBindingTx(ctx, tx, oldBindingID, newBinding, opts)
+		return txErr
 	})
 	if err != nil {
 		return nil, err
+	}
+	return created, nil
+}
+
+// ReplaceRoleBindingTx performs an atomic role-binding replacement inside a
+// caller-managed transaction (tx). Callers that need to commit the replacement
+// atomically alongside another store write (such as updating
+// server.auth.default_user_role in hub_settings) invoke this inside WithTx.
+func (gs *GovernanceService) ReplaceRoleBindingTx(ctx context.Context, tx store.Store, oldBindingID string, newBinding *store.RoleBinding, opts ReplaceRoleBindingOptions) (*store.RoleBinding, error) {
+	existing, err := tx.GetRoleBinding(ctx, oldBindingID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load existing binding: %w", err)
+	}
+
+	oldRD, err := tx.GetRoleDefinition(ctx, existing.RoleDefinitionID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load old role definition: %w", err)
+	}
+	newRD, err := tx.GetRoleDefinition(ctx, newBinding.RoleDefinitionID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load new role definition: %w", err)
+	}
+
+	// Acquire LockInvitedHubRoleGuard (when replacing with a group-scoped
+	// built-in system hub role) first in transaction lock order, before
+	// LockConstraintAdminGuard or row writes (ptone/scion#8081).
+	if err := gs.perms.RejectInvitedHubRoleBinding(ctx, tx, newBinding); err != nil {
+		return nil, err
+	}
+
+	if opts.PreMutationCheck != nil {
+		if err := opts.PreMutationCheck(ctx, tx, existing, oldRD, newRD); err != nil {
+			return nil, err
+		}
+	}
+
+	// Removing or moving an admin binding must leave a constraint
+	// admin at the old binding's scope.
+	keepsAdmin := RoleHasConstraintAdmin(newRD) &&
+		newBinding.PrincipalType == existing.PrincipalType &&
+		newBinding.PrincipalID == existing.PrincipalID &&
+		newBinding.ScopeType == existing.ScopeType &&
+		newBinding.ScopeID == existing.ScopeID &&
+		bindingWindowCovers(newBinding, existing)
+	if RoleHasConstraintAdmin(oldRD) && !keepsAdmin {
+		if err := CheckRoleBindingRemovalAdminLockout(ctx, tx, gs.nowFunc(), existing); err != nil {
+			return nil, err
+		}
+	}
+
+	// For project-scoped replacements, acquire the project membership lock
+	// after the constraint-admin guard (matching UpdateMemberRole and
+	// RemoveMember lock order: admin guard -> project lock) so concurrent
+	// project membership changes and membership-loss checks serialize cleanly.
+	if existing.ScopeType == store.RoleScopeProject && existing.ScopeID != "" {
+		if err := tx.LockProjectForMembership(ctx, existing.ScopeID); err != nil {
+			return nil, fmt.Errorf("lock project: %w", err)
+		}
+	}
+
+	// The create and the delete commit together or not at all.
+	created, err := tx.CreateRoleBinding(ctx, newBinding)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create replacement binding: %w", err)
+	}
+	if err := tx.DeleteRoleBinding(ctx, oldBindingID); err != nil {
+		return nil, fmt.Errorf("failed to delete old binding: %w", err)
+	}
+
+	if opts.AuditHook != nil {
+		if err := opts.AuditHook(ctx, tx, existing, created, oldRD, newRD); err != nil {
+			return nil, err
+		}
 	}
 	return created, nil
 }

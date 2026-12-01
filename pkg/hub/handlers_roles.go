@@ -106,6 +106,11 @@ type RoleBindingInfo struct {
 	// SourceGroupName is the human-friendly group display name when Source
 	// is a group ID (not "direct").
 	SourceGroupName string `json:"sourceGroupName,omitempty"`
+	// ManagedBy is set when this binding is managed by a server configuration
+	// setting rather than directly editable on the Role Bindings page (for
+	// example, "default_user_role" for the canonical hub-members group's
+	// system-scope binding).
+	ManagedBy string `json:"managedBy,omitempty"`
 }
 
 // listRoleBindingsResponse wraps the list result for the API.
@@ -600,6 +605,20 @@ func (s *Server) replaceGovernedRoleBinding(
 ) {
 	ctx := r.Context()
 
+	// The canonical hub-members group's system-scope role binding is managed
+	// exclusively by server.auth.default_user_role (ptone/scion#10376).
+	if existing.PrincipalType == store.RoleBindingPrincipalGroup && existing.ScopeType == store.RoleScopeSystem {
+		g, err := s.store.GetGroup(ctx, existing.PrincipalID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+		if err == nil && g.Slug == hubMembersSlug {
+			writeHubMembersBindingManagedError(w)
+			return
+		}
+	}
+
 	oldRD, err := s.store.GetRoleDefinition(ctx, existing.RoleDefinitionID)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
@@ -666,23 +685,6 @@ func (s *Server) replaceGovernedRoleBinding(
 			writeError(w, http.StatusBadRequest, ErrCodePrincipalIneligible,
 				projectMembersGroupPrincipalMessage, projectMembersGroupPrincipalDetails(existing.PrincipalID))
 			return
-		}
-		// Containment guard: filterHubWide{Skill,Template,HarnessConfig}Grants
-		// currently narrows catalog reads by built-in role name (hub-member /
-		// hub-viewer), so binding the canonical hub-members group to a custom
-		// system role with bare catalog permissions would grant cross-user and
-		// cross-project catalog access. Refuse those permissions here.
-		if err == nil && existing.ScopeType == store.RoleScopeSystem && g.Slug == hubMembersSlug && !newRD.System {
-			if bad := unsupportedPermissionsForDefaultUserRole(newRD.Permissions); len(bad) > 0 {
-				writeError(w, http.StatusUnprocessableEntity, ErrCodeUnprocessable,
-					fmt.Sprintf("custom role %q cannot be bound to the hub-members group because it carries catalog permissions that bypass hub-wide scope filtering: %s",
-						newRD.Name, strings.Join(bad, ", ")),
-					map[string]interface{}{
-						"reason":                  "hub_members_unsupported_catalog_permissions",
-						"unsupported_permissions": bad,
-					})
-				return
-			}
 		}
 	}
 
@@ -1086,15 +1088,15 @@ func (s *Server) updateRoleDefinition(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
-	// Guard against adding unsupported catalog permissions to a custom
+	// Guard against adding unsupported catalog write permissions to a custom
 	// system-scope role that is currently configured as server.auth.default_user_role
-	// or still held by users via SystemDefaultRoleCreatedBy bindings
-	// (ptone/scion#8288, ptone/scion#7779). Compare against the configured
+	// or bound to the canonical hub-members group (ptone/scion#8288,
+	// ptone/scion#7779, ptone/scion#10376). Compare against the configured
 	// custom role name (skipping built-in member/viewer so an unrelated custom
 	// role sharing a reserved name is unaffected) and check both existing.Name
 	// and req.Name so renaming an ineligible role onto the active name is also
-	// rejected. Checking existing sentinel bindings keeps the guard active even
-	// after a role is renamed away or default_user_role is changed to another role.
+	// rejected. Checking whether the role is bound to hub-members keeps the
+	// guard active even if the role is renamed away from default_user_role.
 	if existing.ScopeType == store.RoleScopeSystem {
 		if bad := unsupportedPermissionsForDefaultUserRole(req.Permissions); len(bad) > 0 {
 			if activeDefault := s.configuredCustomDefaultUserRole(); s.experimentEnabled(experiments.CustomDefaultUserRole) &&
@@ -1103,13 +1105,13 @@ func (s *Server) updateRoleDefinition(w http.ResponseWriter, r *http.Request, id
 				BadRequest(w, fmt.Sprintf("cannot add permissions %s to role %q while it is configured as server.auth.default_user_role", strings.Join(bad, ", "), activeDefault))
 				return
 			}
-			hasHolders, err := roleHasSystemDefaultRoleBindings(r.Context(), s.store, existing.ID)
+			boundToHubMembers, err := roleIsBoundToHubMembers(r.Context(), s.store, existing.ID)
 			if err != nil {
 				writeErrorFromErr(w, err, "")
 				return
 			}
-			if hasHolders {
-				BadRequest(w, fmt.Sprintf("cannot add permissions %s to role %q while users hold it as a default user role", strings.Join(bad, ", "), existing.Name))
+			if boundToHubMembers {
+				BadRequest(w, fmt.Sprintf("cannot add permissions %s to role %q while it is bound to the hub-members group", strings.Join(bad, ", "), existing.Name))
 				return
 			}
 		}
@@ -1606,6 +1608,7 @@ func (s *Server) listRoleBindings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.enrichBindingRoleNames(ctx, enriched)
+	s.enrichManagedBy(ctx, enriched)
 
 	writeJSON(w, http.StatusOK, listRoleBindingsResponse{
 		Items:      enriched,
@@ -1763,6 +1766,7 @@ func (s *Server) listRoleBindingsForPrincipal(w http.ResponseWriter, r *http.Req
 	}
 
 	s.enrichBindingRoleNames(ctx, enriched)
+	s.enrichManagedBy(ctx, enriched)
 
 	writeJSON(w, http.StatusOK, listRoleBindingsResponse{
 		Items:      enriched,
@@ -1837,6 +1841,7 @@ func (s *Server) createRoleBinding(w http.ResponseWriter, r *http.Request, user 
 	// actor is authorized; the remaining routes are already behind hub-level
 	// role_binding.create.
 	principalIsMembersGroup := false
+	principalIsHubMembersGroup := false
 
 	// Verify group exists and is visible to the caller for group principals.
 	// Try UUID first, fall back to slug lookup (mirrors email→UUID for users).
@@ -1852,10 +1857,15 @@ func (s *Server) createRoleBinding(w http.ResponseWriter, r *http.Request, user 
 		}
 		req.PrincipalID = g.ID
 		principalIsMembersGroup = store.IsProjectMembersGroup(g)
+		principalIsHubMembersGroup = g.Slug == hubMembersSlug
 	}
 
 	if req.ScopeType != store.RoleScopeSystem && req.ScopeType != store.RoleScopeProject {
 		BadRequest(w, "scopeType must be \"system\" or \"project\"")
+		return
+	}
+	if principalIsHubMembersGroup && req.ScopeType == store.RoleScopeSystem {
+		writeHubMembersBindingManagedError(w)
 		return
 	}
 	if req.ScopeType == store.RoleScopeProject && req.ScopeID == "" {
@@ -2141,6 +2151,20 @@ func (s *Server) deleteRoleBinding(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 
+	// The canonical hub-members group's system-scope role binding is managed
+	// exclusively by server.auth.default_user_role (ptone/scion#10376).
+	if binding.ScopeType == store.RoleScopeSystem && binding.PrincipalType == store.RoleBindingPrincipalGroup {
+		g, err := s.store.GetGroup(ctx, binding.PrincipalID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+		if err == nil && g.Slug == hubMembersSlug {
+			writeHubMembersBindingManagedError(w)
+			return
+		}
+	}
+
 	// R6: system-scoped super-admin binding deletion must go through the
 	// same invariant guards as user PATCH role demotion: CanDelegate,
 	// last-admin serialized check, self-lockout, and transactional audit.
@@ -2353,11 +2377,42 @@ func (s *Server) listBindingsForUser(w http.ResponseWriter, r *http.Request, use
 	}
 
 	s.enrichBindingRoleNames(ctx, enriched)
+	s.enrichManagedBy(ctx, enriched)
 
 	writeJSON(w, http.StatusOK, listRoleBindingsResponse{
 		Items:      enriched,
 		TotalCount: len(enriched),
 	})
+}
+
+// enrichManagedBy marks the canonical hub-members group's system-scope binding
+// as managed by server.auth.default_user_role so the Role Bindings UI can route
+// edits to Admin > Server Config instead of offering replace/delete actions.
+func (s *Server) enrichManagedBy(ctx context.Context, bindings []RoleBindingInfo) {
+	if s.store == nil || len(bindings) == 0 {
+		return
+	}
+	hasSystemGroup := false
+	for i := range bindings {
+		if bindings[i].ScopeType == store.RoleScopeSystem && bindings[i].PrincipalType == store.RoleBindingPrincipalGroup {
+			hasSystemGroup = true
+			break
+		}
+	}
+	if !hasSystemGroup {
+		return
+	}
+	group, err := s.store.GetGroupBySlug(ctx, hubMembersSlug)
+	if err != nil || group == nil {
+		return
+	}
+	for i := range bindings {
+		if bindings[i].ScopeType == store.RoleScopeSystem &&
+			bindings[i].PrincipalType == store.RoleBindingPrincipalGroup &&
+			bindings[i].PrincipalID == group.ID {
+			bindings[i].ManagedBy = "default_user_role"
+		}
+	}
 }
 
 // enrichBindingRoleNames resolves role-definition names for a slice of

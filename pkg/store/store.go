@@ -190,11 +190,11 @@ const SystemBackfillCreatedBy = "system-backfill"
 // UI-promoted admins immune to AdminEmails config changes.
 const AdminAPICreatedBy = "admin-api"
 
-// SystemDefaultRoleCreatedBy is the CreatedBy sentinel for direct system-scope
-// custom default user role bindings granted on user creation, invited-user
-// activation, or admin demotion when server.auth.default_user_role names a
-// custom role. Routine login sync and startup backfill recognize this sentinel
-// and skip adding the user to hub-members.
+// SystemDefaultRoleCreatedBy is the legacy CreatedBy sentinel previously used
+// for direct per-user system-scope custom default user role bindings. Custom
+// default user roles are now bound directly to the hub-members group, and
+// startup migration re-adds any users holding this sentinel binding to
+// hub-members and deletes the sentinel binding.
 const SystemDefaultRoleCreatedBy = "system-default-role"
 
 // IsSuperAdminBindingAllowed reports whether the given CreatedBy value is

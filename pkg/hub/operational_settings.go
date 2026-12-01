@@ -939,6 +939,19 @@ func (o *OperationalSettings) updateInternal(
 	origin string,
 	skipAgentLimitsCrossSection bool,
 ) (int64, bool, error) {
+	return o.updateInternalWithTxHook(ctx, section, doc, updatedBy, expectedRevision, origin, skipAgentLimitsCrossSection, nil)
+}
+
+func (o *OperationalSettings) updateInternalWithTxHook(
+	ctx context.Context,
+	section string,
+	doc json.RawMessage,
+	updatedBy string,
+	expectedRevision int64,
+	origin string,
+	skipAgentLimitsCrossSection bool,
+	txHook func(ctx context.Context, tx store.Store) error,
+) (int64, bool, error) {
 	if err := o.checkWriteGuard(ctx, section); err != nil {
 		return 0, false, err
 	}
@@ -957,7 +970,24 @@ func (o *OperationalSettings) updateInternal(
 		}
 	}
 
-	result, err := o.store.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+	var result *store.HubSetting
+	var err error
+	if txHook != nil {
+		if txStore, ok := o.store.(store.Store); ok {
+			err = txStore.WithTx(ctx, func(tx store.Store) error {
+				var uErr error
+				result, uErr = tx.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+				if uErr != nil {
+					return uErr
+				}
+				return txHook(ctx, tx)
+			})
+		} else {
+			result, err = o.store.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+		}
+	} else {
+		result, err = o.store.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+	}
 	if err != nil {
 		return 0, false, err
 	}

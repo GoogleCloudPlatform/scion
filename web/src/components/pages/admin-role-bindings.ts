@@ -70,6 +70,7 @@ interface RoleBinding {
   createdAt: string;
   notBefore?: string;
   expiresAt?: string;
+  managedBy?: string;
 }
 
 interface RoleDefinition {
@@ -465,6 +466,30 @@ export class ScionPageAdminRoleBindings extends LitElement {
       flex-shrink: 0;
     }
 
+    .managed-binding-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      margin-top: 0.25rem;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .managed-binding-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: var(--sl-color-primary-600);
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .managed-binding-link:hover {
+      text-decoration: underline;
+    }
+
     /* Advanced section */
     .advanced-toggle {
       display: flex;
@@ -684,6 +709,7 @@ export class ScionPageAdminRoleBindings extends LitElement {
   }
 
   private openDeleteDialog(binding: RoleBinding): void {
+    if (binding.managedBy === 'default_user_role') return;
     this.deletingBinding = binding;
     this.showDeleteDialog = true;
   }
@@ -835,6 +861,7 @@ export class ScionPageAdminRoleBindings extends LitElement {
    * Open the replace binding dialog for atomic role replacement.
    */
   private openReplaceDialog(binding: RoleBinding): void {
+    if (binding.managedBy === 'default_user_role') return;
     this.replacingBinding = binding;
     this.replaceRoleId = '';
     this.replaceDialogError = null;
@@ -1137,6 +1164,7 @@ export class ScionPageAdminRoleBindings extends LitElement {
   private renderBindingRow(binding: RoleBinding) {
     const lifecycleStatus = getLifecycleStatus(binding);
     const hasLifecycle = !!(binding.notBefore || binding.expiresAt);
+    const managedByDefaultRole = binding.managedBy === 'default_user_role';
 
     return html`
       <tr>
@@ -1153,7 +1181,12 @@ export class ScionPageAdminRoleBindings extends LitElement {
             </div>
           </div>
         </td>
-        <td>${this.getRoleName(binding.roleDefinitionId)}</td>
+        <td>
+          ${this.getRoleName(binding.roleDefinitionId)}
+          ${managedByDefaultRole
+            ? html`<div class="managed-binding-badge">Managed by Default User Role</div>`
+            : nothing}
+        </td>
         <td>
           <span class="scope-badge">${binding.scopeType}</span>
           ${binding.scopeId
@@ -1198,16 +1231,21 @@ export class ScionPageAdminRoleBindings extends LitElement {
           <span class="meta-text">${formatRelative(binding.createdAt)}</span>
         </td>
         <td>
-          <sl-icon-button
-            name="arrow-repeat"
-            label="Replace role"
-            @click=${() => this.openReplaceDialog(binding)}
-          ></sl-icon-button>
-          <sl-icon-button
-            name="trash"
-            label="Delete binding"
-            @click=${() => this.openDeleteDialog(binding)}
-          ></sl-icon-button>
+          ${managedByDefaultRole
+            ? html`<a class="managed-binding-link" href="/admin/server-config">
+                <sl-icon name="gear"></sl-icon>
+                Server Config
+              </a>`
+            : html`<sl-icon-button
+                  name="arrow-repeat"
+                  label="Replace role"
+                  @click=${() => this.openReplaceDialog(binding)}
+                ></sl-icon-button>
+                <sl-icon-button
+                  name="trash"
+                  label="Delete binding"
+                  @click=${() => this.openDeleteDialog(binding)}
+                ></sl-icon-button>`}
         </td>
       </tr>
     `;

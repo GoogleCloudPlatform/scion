@@ -321,10 +321,14 @@ func TestDefaultUserRole_DBMode_ExperimentGate_Validation_Warning_And_Echo(t *te
 	fullEchoRec := putServerConfigDB(t, srv, ops, getRec.Body.String())
 	assert.Equal(t, http.StatusOK, fullEchoRec.Code, fullEchoRec.Body.String())
 
-	// Delete the custom role -> GET reports role_not_found warning.
+	// Because custom-basic is now bound to hub-members, deleting it is refused
+	// while bound; renaming it away causes GET to report role_not_found warning.
 	rd, err := st.GetRoleDefinitionByName(context.Background(), "custom-basic", store.RoleScopeSystem)
 	require.NoError(t, err)
-	require.NoError(t, st.DeleteRoleDefinition(context.Background(), rd.ID))
+	assert.ErrorIs(t, st.DeleteRoleDefinition(context.Background(), rd.ID), store.ErrInvalidInput)
+	rd.Name = "custom-basic-renamed"
+	_, err = st.UpdateRoleDefinition(context.Background(), rd)
+	require.NoError(t, err)
 
 	getRec = httptest.NewRecorder()
 	srv.handleGetServerConfigDB(getRec, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""), ops)

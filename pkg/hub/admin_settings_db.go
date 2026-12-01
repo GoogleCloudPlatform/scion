@@ -1542,6 +1542,8 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// on this node once its pin is removed. When this node pins the list
 	// through SCION_SERVER_*, a save that sends admin_emails is also
 	// checked against the pinned list, which applies here. Either refuses.
+	var defaultUserRoleChanged bool
+	var newDefaultUserRole string
 	if doc, ok := sectionDocs["access"]; ok {
 		fp := sectionBodyPresence("access", rawBody)
 		domainsSent := fp.has("authorized_domains") && !echoedRunning[authorizedDomainsKey]
@@ -1565,6 +1567,10 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				}
 				if !s.validateDefaultUserRoleSave(w, r, merged.DefaultUserRole, storedRole) {
 					return
+				}
+				if merged.DefaultUserRole != storedRole {
+					defaultUserRoleChanged = true
+					newDefaultUserRole = merged.DefaultUserRole
 				}
 			}
 			if adminsSent || domainsSent {
@@ -2374,7 +2380,24 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		// pair is brought back into compliance.
 		_, hasAgentLimitsInPut := sectionDocs[opsettings.AgentLimitsSectionName]
 		skipCrossSection := secName == "agent_defaults" && hasAgentLimitsInPut
-		newRev, inEffect, err := ops.updateInternal(r.Context(), secName, doc, updatedBy, expectedRev, "managed", skipCrossSection)
+		var accessTxHook func(ctx context.Context, tx store.Store) error
+		hubMembersBindingChanged := false
+		if secName == "access" && defaultUserRoleChanged {
+			actorID := ""
+			if u := GetUserIdentityFromContext(r.Context()); u != nil {
+				actorID = u.ID()
+			}
+			customEnabled := s.experimentEnabled(experiments.CustomDefaultUserRole)
+			accessTxHook = func(ctx context.Context, tx store.Store) error {
+				changed, err := s.syncHubMembersBindingForDefaultRoleTx(ctx, tx, newDefaultUserRole, customEnabled, actorID)
+				if err != nil {
+					return err
+				}
+				hubMembersBindingChanged = changed
+				return nil
+			}
+		}
+		newRev, inEffect, err := ops.updateInternalWithTxHook(r.Context(), secName, doc, updatedBy, expectedRev, "managed", skipCrossSection, accessTxHook)
 		if err != nil {
 			endpointAudits.notApplied(err)
 		}
@@ -2393,11 +2416,23 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				// Stop writing further sections on CAS conflict.
 				break
 			}
+			if writeConstraintAdminLockoutError(w, err) {
+				fileTxn.abort()
+				return
+			}
+			if errors.Is(err, errHubRoleOnInvitedUser) {
+				fileTxn.abort()
+				Conflict(w, errHubRoleOnInvitedUser.Error())
+				return
+			}
 			slog.Error("Failed to update section", "section", secName, "error", err)
 			fileTxn.abort()
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
 				fmt.Sprintf("Failed to update section %q", secName), nil)
 			return
+		}
+		if hubMembersBindingChanged {
+			s.publishConduitAuthzChanged(conduitAuthzMatch{})
 		}
 		applied[secName] = newRev
 		if !inEffect {

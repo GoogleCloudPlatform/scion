@@ -326,6 +326,7 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.TrajectorySegmentStore.inTx = true
 	txStore.TrajectoryHarvestStore.inTx = true
 	txStore.UploadSessionStore.inTx = true
+	txStore.HubSettingStore.inTx = true
 	return txStore
 }
 

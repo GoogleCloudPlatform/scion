@@ -4363,10 +4363,12 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// system row: such a row would be treated as a custom role.
 	builtInMembershipRoleRowsNotSystem(ctx, s)
 
-	// PG1: Seed the hub-members group and a system-scoped RoleBinding of the
-	// hub-member role to that group. This replaces ~13 individual seeded policies
-	// and the hub-member-create-projects policy with a single role binding.
-	seedDefaultGroupsAndBindings(ctx, s)
+	// PG1: Seed the hub-members group, migrate any legacy per-user
+	// SystemDefaultRoleCreatedBy bindings, and reconcile the hub-members
+	// system-scope RoleBinding to the configured default_user_role (or built-in
+	// hub-member).
+	startupDefaultRole, startupCustomDefaultEnabled := startupDefaultUserRoleConfig(ctx, s, srv, cfg.DefaultUserRole)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, s, startupDefaultRole, startupCustomDefaultEnabled)
 
 	// Seed system limit definitions for the quota/limits subsystem (Phase 2B).
 	// Shipped with unlimited defaults (DefaultValue=0) per sponsor decision OQ-2.
@@ -4407,7 +4409,6 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// ReconcileStartupAdminBindings after operational settings (DB +
 	// SCION_SEED_*) have been applied and before serving requests.
 	if !cfg.DeferAdminReconciliation {
-		startupDefaultRole, startupCustomDefaultEnabled := startupDefaultUserRoleConfig(ctx, s, srv, cfg.DefaultUserRole)
 		if demotionSafe, err := reconcileSuperAdminBindings(ctx, s, cfg.AdminEmails, startupDefaultRole, startupCustomDefaultEnabled); err != nil {
 			slog.Error("failed to reconcile super-admin bindings — revocation may be incomplete", "error", err)
 		} else {
@@ -5944,12 +5945,17 @@ func (s *Server) ReconcileStartupAdminBindings(ctx context.Context) {
 	if s.store == nil {
 		return
 	}
+	defaultRole := s.DefaultUserRole()
+	customDefaultEnabled := s.experimentEnabled(experiments.CustomDefaultUserRole)
+	if group, err := s.store.GetGroupBySlug(ctx, hubMembersSlug); err == nil && group != nil {
+		seedHubMemberRoleBinding(ctx, s.store, group.ID, defaultRole, customDefaultEnabled)
+	}
 	demotionSafe, err := reconcileSuperAdminBindings(
 		ctx,
 		s.store,
 		s.AdminEmails(),
-		s.DefaultUserRole(),
-		s.experimentEnabled(experiments.CustomDefaultUserRole),
+		defaultRole,
+		customDefaultEnabled,
 	)
 	if err != nil {
 		slog.Error("failed to reconcile super-admin bindings — revocation may be incomplete", "error", err)
