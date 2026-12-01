@@ -73,6 +73,11 @@ func loadReferenceConstants(t *testing.T) referenceConstants {
 		}
 		dirs = append(dirs, struct{ path, prefix string }{rel, guardScanPackage(rel) + "."})
 	}
+	type constAlias struct {
+		key    string
+		target string
+	}
+	var aliases []constAlias
 	for _, dir := range dirs {
 		files, err := parseNonTestGoFiles(dir.path)
 		if err != nil {
@@ -92,10 +97,24 @@ func loadReferenceConstants(t *testing.T) referenceConstants {
 						}
 						if v, ok := stringLit(vs.Values[i]); ok {
 							out[dir.prefix+name.Name] = v
+						} else if sel, ok := vs.Values[i].(*ast.SelectorExpr); ok {
+							if pkg, ok := sel.X.(*ast.Ident); ok {
+								aliases = append(aliases, constAlias{
+									key:    dir.prefix + name.Name,
+									target: pkg.Name + "." + sel.Sel.Name,
+								})
+							}
 						}
 					}
 				}
 			}
+		}
+	}
+	// Resolve single-hop const selector aliases (e.g., ScopeX = principal.ScopeX)
+	// against constants loaded above; multi-hop aliases stay unresolved and fail closed.
+	for _, a := range aliases {
+		if v, ok := out[a.target]; ok {
+			out[a.key] = v
 		}
 	}
 	return out

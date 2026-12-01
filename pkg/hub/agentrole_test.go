@@ -19,6 +19,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -250,7 +254,7 @@ func checkRoleNonOptionalScopes(bundles func(AgentRole) []AgentTokenScope, optio
 				"role %q non-optional scopes changed (got %v, want %v): "+
 					"every scope added to an existing role bundle MUST be listed in ceilingOptionalRoleScopes "+
 					"(pkg/hub/authz_effect_ceiling.go) so pre-deploy agent JWTs and frozen bounded delegation ceilings "+
-					"do not fail delegation with 403; see ScopesForRole in pkg/hub/agentrole.go and "+
+					"do not fail delegation with 403; see ScopesForRole in pkg/hub/internal/agentrole/agentrole.go and "+
 					"docs-site/src/content/docs/reference/permissions-policy.md",
 				role, got, want,
 			)
@@ -264,7 +268,7 @@ func checkRoleNonOptionalScopes(bundles func(AgentRole) []AgentTokenScope, optio
 // fails immediately with a pointer to the additive-scope rule
 // (ptone/scion#8324).
 func TestScopesForRole_NonOptionalScopesAreFrozen(t *testing.T) {
-	require.NoError(t, checkRoleNonOptionalScopes(ScopesForRole, ceilingOptionalRoleScopes))
+	require.NoError(t, checkRoleNonOptionalScopes(agentrole.ScopesForRole, ceilingOptionalRoleScopes))
 
 	const syntheticScope AgentTokenScope = "project:test:new_capability"
 	withAdded := func(role AgentRole) []AgentTokenScope {
@@ -305,55 +309,141 @@ func isTestingTestingExpr(e ast.Expr) bool {
 	return ok && pkg.Name == "testing"
 }
 
-// TestRoleScopeWithheldForTest_UnreachableFromProductionCode proves that the
-// pre-deploy simulation hook in agentrole.go is test-only: outside a test
-// binary filterWithheldRoleScopesForTest is a no-op, and no non-test file
-// outside agentrole.go touches roleScopesWithheldForTest or calls
-// filterWithheldRoleScopesForTest.
-func TestRoleScopeWithheldForTest_UnreachableFromProductionCode(t *testing.T) {
-	prev := roleScopesWithheldForTest
-	roleScopesWithheldForTest = map[AgentTokenScope]bool{ScopeProjectTemplateWrite: true}
-	t.Cleanup(func() { roleScopesWithheldForTest = prev })
-
-	full := scopesForRole(AgentRoleFull)
-	require.Contains(t, full, ScopeProjectTemplateWrite)
-	assert.Equal(t, full, filterWithheldRoleScopesForTest(false, full),
-		"outside a test binary (inTestBinary=false), withheld scopes must never be filtered")
-	assert.NotContains(t, filterWithheldRoleScopesForTest(true, full), ScopeProjectTemplateWrite,
-		"inside a test binary (inTestBinary=true), withheld scopes are filtered for pre-deploy simulation")
-	roleScopesWithheldForTest = prev
-
-	// pkgmove:scan-covers guardScanSubdirs
-	// scanned through readGuardScanDirs: ensures no production file outside agentrole.go touches roleScopesWithheldForTest.
-	entries, err := readGuardScanDirs(".")
-	require.NoError(t, err)
+// scanWithheldRoleScopeHook recursively scans all non-test Go files under root
+// for references to RoleScopesWithheldForTest and
+// FilterWithheldRoleScopesForTest (both call sites and bare/aliased
+// references). Because both symbols are exported from internal/agentrole, any
+// package under pkg/hub/... can import them, so the scan walks the entire
+// pkg/hub subtree rather than only guardScanSubdirs.
+func scanWithheldRoleScopeHook(root string) (varUses map[string]int, filterUses map[string]int, badFilterCalls []string, callSites int, err error) {
+	varUses = map[string]int{}
+	filterUses = map[string]int{}
 	fset := token.NewFileSet()
-	varUses := map[string]int{}
-	callSites := 0
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
+	// pkgmove:scan-covers pkg/hub/...
+	// recursive walk of pkg/hub (non-test files, no SkipDir): covers every package that can import internal/agentrole.
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
-		f, err := parser.ParseFile(fset, name, nil, 0)
-		require.NoError(t, err, name)
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
+		rel = filepath.ToSlash(rel)
+		f, parseErr := parser.ParseFile(fset, path, nil, 0)
+		if parseErr != nil {
+			return fmt.Errorf("parse %s: %w", rel, parseErr)
+		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.Ident:
-				if n.Name == "roleScopesWithheldForTest" {
-					varUses[name]++
+				switch n.Name {
+				case "RoleScopesWithheldForTest":
+					varUses[rel]++
+				case "FilterWithheldRoleScopesForTest":
+					filterUses[rel]++
 				}
 			case *ast.CallExpr:
-				if fn, ok := n.Fun.(*ast.Ident); ok && fn.Name == "filterWithheldRoleScopesForTest" {
-					assert.Equal(t, "agentrole.go", name)
-					assert.True(t, len(n.Args) == 2 && isTestingTestingExpr(n.Args[0]),
-						"%s: filterWithheldRoleScopesForTest must pass testing.Testing() as first arg", fset.Position(n.Pos()))
+				var fnName string
+				switch fn := n.Fun.(type) {
+				case *ast.Ident:
+					fnName = fn.Name
+				case *ast.SelectorExpr:
+					fnName = fn.Sel.Name
+				}
+				if fnName == "FilterWithheldRoleScopesForTest" {
+					if rel != "internal/agentrole/agentrole.go" || len(n.Args) != 2 || !isTestingTestingExpr(n.Args[0]) {
+						badFilterCalls = append(badFilterCalls, fmt.Sprintf("%s (%s): must only be called from internal/agentrole/agentrole.go with testing.Testing() as first arg", rel, fset.Position(n.Pos())))
+					}
 					callSites++
 				}
 			}
 			return true
 		})
-	}
-	assert.Equal(t, map[string]int{"agentrole.go": 3}, varUses)
+		return nil
+	})
+	return varUses, filterUses, badFilterCalls, callSites, err
+}
+
+// TestRoleScopeWithheldForTest_UnreachableFromProductionCode proves that the
+// pre-deploy simulation hook in internal/agentrole/agentrole.go is test-only:
+// outside a test binary FilterWithheldRoleScopesForTest is a no-op, and no
+// non-test file anywhere under pkg/hub/... outside
+// internal/agentrole/agentrole.go touches RoleScopesWithheldForTest or
+// references/calls FilterWithheldRoleScopesForTest.
+func TestRoleScopeWithheldForTest_UnreachableFromProductionCode(t *testing.T) {
+	prev := agentrole.RoleScopesWithheldForTest
+	t.Cleanup(func() { agentrole.RoleScopesWithheldForTest = prev })
+
+	agentrole.RoleScopesWithheldForTest = nil
+	full := ScopesForRole(AgentRoleFull)
+	require.Contains(t, full, ScopeProjectTemplateWrite)
+
+	agentrole.RoleScopesWithheldForTest = map[AgentTokenScope]bool{ScopeProjectTemplateWrite: true}
+	assert.Equal(t, full, filterWithheldRoleScopesForTest(false, full),
+		"outside a test binary (inTestBinary=false), withheld scopes must never be filtered")
+	assert.NotContains(t, filterWithheldRoleScopesForTest(true, full), ScopeProjectTemplateWrite,
+		"inside a test binary (inTestBinary=true), withheld scopes are filtered for pre-deploy simulation")
+	agentrole.RoleScopesWithheldForTest = prev
+
+	varUses, filterUses, badFilterCalls, callSites, err := scanWithheldRoleScopeHook(".")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"internal/agentrole/agentrole.go": 3}, varUses)
+	assert.Equal(t, map[string]int{"internal/agentrole/agentrole.go": 2}, filterUses)
+	assert.Empty(t, badFilterCalls)
 	assert.Equal(t, 1, callSites)
+
+	t.Run("catches production write in nested subpackage outside guardScanSubdirs", func(t *testing.T) {
+		tmp := t.TempDir()
+		mutPath := filepath.Join(tmp, "hubfire", "zz_mut.go")
+		require.NoError(t, os.MkdirAll(filepath.Dir(mutPath), 0o755))
+		require.NoError(t, os.WriteFile(mutPath, []byte(`package hubfire
+
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
+
+func mutate() { agentrole.RoleScopesWithheldForTest = nil }
+`), 0o644))
+
+		gotVar, _, _, _, scanErr := scanWithheldRoleScopeHook(tmp)
+		require.NoError(t, scanErr)
+		assert.Equal(t, map[string]int{"hubfire/zz_mut.go": 1}, gotVar)
+	})
+
+	t.Run("catches bare non-call reference to FilterWithheldRoleScopesForTest", func(t *testing.T) {
+		tmp := t.TempDir()
+		mutPath := filepath.Join(tmp, "hubfire", "zz_alias.go")
+		require.NoError(t, os.MkdirAll(filepath.Dir(mutPath), 0o755))
+		require.NoError(t, os.WriteFile(mutPath, []byte(`package hubfire
+
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
+
+var aliasFilter = agentrole.FilterWithheldRoleScopesForTest
+`), 0o644))
+
+		_, gotFilter, _, _, scanErr := scanWithheldRoleScopeHook(tmp)
+		require.NoError(t, scanErr)
+		assert.Equal(t, map[string]int{"hubfire/zz_alias.go": 1}, gotFilter)
+	})
+
+	t.Run("ignores test files in nested subpackages", func(t *testing.T) {
+		tmp := t.TempDir()
+		testPath := filepath.Join(tmp, "hubfire", "zz_ok_test.go")
+		require.NoError(t, os.MkdirAll(filepath.Dir(testPath), 0o755))
+		require.NoError(t, os.WriteFile(testPath, []byte(`package hubfire
+
+import "github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
+
+func helper() { agentrole.RoleScopesWithheldForTest = nil }
+`), 0o644))
+
+		gotVar, gotFilter, badCalls, gotCalls, scanErr := scanWithheldRoleScopeHook(tmp)
+		require.NoError(t, scanErr)
+		assert.Empty(t, gotVar)
+		assert.Empty(t, gotFilter)
+		assert.Empty(t, badCalls)
+		assert.Zero(t, gotCalls)
+	})
 }

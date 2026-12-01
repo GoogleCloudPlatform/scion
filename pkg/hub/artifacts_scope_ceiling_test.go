@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/agentrole"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -169,7 +170,7 @@ func TestCeilingOptionalRoleScopesAreReviewed(t *testing.T) {
 		ScopeProjectArtifactRequestReview: true,
 		ScopeProjectSkillWrite:            true,
 	}
-	require.NoError(t, checkCeilingOptionalRoleScopesReviewed(ceilingOptionalRoleScopes, reviewed, ScopesForRole))
+	require.NoError(t, checkCeilingOptionalRoleScopesReviewed(ceilingOptionalRoleScopes, reviewed, agentrole.ScopesForRole))
 
 	t.Run("unreviewed addition prompts review checklist", func(t *testing.T) {
 		candidate := map[AgentTokenScope]bool{
@@ -179,7 +180,7 @@ func TestCeilingOptionalRoleScopesAreReviewed(t *testing.T) {
 			ScopeProjectSkillWrite:            true,
 			ScopeProjectTemplateWrite:         true,
 		}
-		err := checkCeilingOptionalRoleScopesReviewed(candidate, reviewed, ScopesForRole)
+		err := checkCeilingOptionalRoleScopesReviewed(candidate, reviewed, agentrole.ScopesForRole)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), string(ScopeProjectTemplateWrite))
 		assert.Contains(t, err.Error(), "TestCeilingOptionalRoleScopesAreReviewed")
@@ -192,7 +193,7 @@ func TestCeilingOptionalRoleScopesAreReviewed(t *testing.T) {
 			ScopeProjectArtifactRequestReview: true,
 			ScopeProjectSkillWrite:            true,
 		}
-		err := checkCeilingOptionalRoleScopesReviewed(bad, reviewed, ScopesForRole)
+		err := checkCeilingOptionalRoleScopesReviewed(bad, reviewed, agentrole.ScopesForRole)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "false")
 	})
@@ -533,16 +534,16 @@ func TestMintDemotesDroppedSkillWriteScopeToDebug(t *testing.T) {
 // did not yet include scopes. Calling deploy restores the post-deploy bundle.
 func withholdRoleScopesForTest(t *testing.T, scopes ...AgentTokenScope) (deploy func()) {
 	t.Helper()
-	prev := roleScopesWithheldForTest
+	prev := agentrole.RoleScopesWithheldForTest
 	m := make(map[AgentTokenScope]bool, len(scopes))
 	for _, s := range scopes {
 		m[s] = true
 	}
-	roleScopesWithheldForTest = m
+	agentrole.RoleScopesWithheldForTest = m
 	restored := false
 	restore := func() {
 		if !restored {
-			roleScopesWithheldForTest = prev
+			agentrole.RoleScopesWithheldForTest = prev
 			restored = true
 		}
 	}

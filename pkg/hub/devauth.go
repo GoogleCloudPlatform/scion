@@ -28,10 +28,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
-// DevUserID is the well-known UUID for the development pseudo-user.
-// Deterministic so that references in the database remain stable across restarts.
-const DevUserID = "be67fbc9-c869-5d43-b15d-c28ca3e8d355"
-
 // DevUserConfig holds optional identity overrides for the development user.
 type DevUserConfig struct {
 	Username    string

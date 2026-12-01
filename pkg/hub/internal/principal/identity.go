@@ -55,9 +55,13 @@ type AgentIdentity interface {
 	TokenID() string      // JWT ID (jti) of the current token
 }
 
+// DevUserID is the well-known UUID for the development pseudo-user.
+// Deterministic so that references in the database remain stable across restarts.
+const DevUserID = "be67fbc9-c869-5d43-b15d-c28ca3e8d355"
+
 // AgentTokenScope represents the authorized scopes for an agent. The scope
-// values, and the token logic that mints and checks them, live in
-// agenttoken.go.
+// values live in scopes.go; the token logic that mints and checks them lives
+// in pkg/hub/agenttoken.go.
 type AgentTokenScope string
 
 // FederatedIdentity is implemented by all identity types that originate from
