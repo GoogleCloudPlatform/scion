@@ -2148,6 +2148,7 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	// the role definition (and fall back with a warning if missing/ineligible).
 	// When the experiment is off, normalize anything other than member/viewer
 	// to member (design D6). "" stays unset here (clear semantics).
+	prevDefaultRole := s.config.DefaultUserRole
 	defaultRole := snap.DefaultUserRole
 	if defaultRole != "" && !s.experimentEnabled(experiments.CustomDefaultUserRole) {
 		if n := normalizedDefaultRole(defaultRole); n != defaultRole {
@@ -2163,6 +2164,7 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		s.config.DefaultUserRole = ""
 		applied = append(applied, "default_user_role")
 	}
+	defaultRoleChanged := s.config.DefaultUserRole != prevDefaultRole
 
 	// GitHub App non-sensitive config. In a DB-backed snapshot without an
 	// app_id the startup values are used, so clearing the section reverts
@@ -2543,13 +2545,16 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		"secrets.backend",
 	}
 
-	// hub.lifecycle_events, hub.triggers, tokenomics.usage_ledger, and
-	// hub.custom_default_user_role are read on every apply.
+	// hub.lifecycle_events, hub.triggers, and tokenomics.usage_ledger are read on every apply;
+	// hub-members default role is reconciled only when the effective default_user_role changed
+	// (including when hub.custom_default_user_role toggles a custom role on or off).
 	s.reconcileLifecycleEvents(context.Background())
 	s.reconcileTriggerDrainer(context.Background())
 	s.reconcileUsageLedgerAsync(context.Background())
 	s.reconcileTokenBudgets(context.Background())
-	s.reconcileHubMembersDefaultRole(context.Background())
+	if defaultRoleChanged {
+		s.reconcileHubMembersDefaultRole(context.Background())
+	}
 
 	return map[string]interface{}{
 		"applied":          applied,
