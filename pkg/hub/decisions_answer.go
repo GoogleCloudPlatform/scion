@@ -636,9 +636,7 @@ func (s *Server) decisionResponseStoreMessage(ctx context.Context, user UserIden
 	if choice.ID == messages.ChoiceIDOther {
 		body = decisionOtherResponseLine(userDisplay(user), d.Key, choice.Label, otherText, d.Question)
 	}
-	if comment != "" {
-		body += fmt.Sprintf(" — comment: \"%s\"", messages.EscapeMarkdownPlain(comment))
-	}
+	body += decisionCommentStoredSuffix(comment)
 	m := &store.Message{
 		ID:             api.NewUUID(),
 		ProjectID:      d.ProjectID,
@@ -679,6 +677,15 @@ func userDisplay(user UserIdentity) string {
 		return e
 	}
 	return user.ID()
+}
+
+// decisionCommentStoredSuffix formats the stored chat-copy suffix for an
+// optional decision comment, or "" when comment is empty.
+func decisionCommentStoredSuffix(comment string) string {
+	if comment == "" {
+		return ""
+	}
+	return fmt.Sprintf(" — comment: \"%s\"", messages.EscapeMarkdownPlain(comment))
 }
 
 // decisionResponseLine is the stored body of a decision-response (design 4.4):
