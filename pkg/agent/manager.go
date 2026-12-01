@@ -704,11 +704,29 @@ func (m *AgentManager) Message(ctx context.Context, agentID, projectID string, m
 	return nil
 }
 
+// ErrAgentNotFound is returned when a message target cannot be found or has no
+// running container.
+var ErrAgentNotFound = errors.New("agent not found")
+
+// agentNotFoundError preserves the "agent '<id>' not found or not running"
+// message while allowing errors.Is(err, ErrAgentNotFound) to match it.
+type agentNotFoundError struct {
+	agentID string
+}
+
+func (e *agentNotFoundError) Error() string {
+	return fmt.Sprintf("agent '%s' not found or not running", e.agentID)
+}
+
+func (e *agentNotFoundError) Is(target error) bool {
+	return target == ErrAgentNotFound
+}
+
 // errNoRunningContainer formats the error returned when a message target
-// has no running container. It contains "not found" so the runtime broker
-// maps it to 404, matching deliverImmediate's own lookup failure.
+// has no running container. It matches ErrAgentNotFound via errors.Is so the
+// runtime broker maps it to 404 without substring matching.
 func errNoRunningContainer(agentID string) error {
-	return fmt.Errorf("agent '%s' not found or not running", agentID)
+	return &agentNotFoundError{agentID: agentID}
 }
 
 // checkDeliveryTarget performs one scoped runtime lookup (the same name and

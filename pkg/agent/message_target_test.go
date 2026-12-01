@@ -68,8 +68,11 @@ func TestMessage_NoContainerFailsVisibly(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for an agent with no container")
 	}
+	if !errors.Is(err, ErrAgentNotFound) {
+		t.Errorf("error %q should match ErrAgentNotFound", err)
+	}
 	if !strings.Contains(err.Error(), "not found") {
-		t.Errorf("error %q should contain %q so the broker maps it to 404", err, "not found")
+		t.Errorf("error %q should contain %q", err, "not found")
 	}
 	if got := flushCount(mgr, delivered); got != 0 {
 		t.Errorf("message must not be buffered when the container is missing, delivered=%d", got)
@@ -96,8 +99,12 @@ func TestMessage_StoppedContainerFailsVisibly(t *testing.T) {
 					Labels:      map[string]string{"scion.name": "worker"},
 				}}, nil
 			})
-			if err := mgr.Message(context.Background(), "worker", "", "hello", false); err == nil {
+			err := mgr.Message(context.Background(), "worker", "", "hello", false)
+			if err == nil {
 				t.Fatalf("expected an error for a %s container", phase)
+			}
+			if !errors.Is(err, ErrAgentNotFound) {
+				t.Errorf("error %q should match ErrAgentNotFound", err)
 			}
 		})
 	}
@@ -113,8 +120,12 @@ func TestMessage_OtherAgentContainerIgnored(t *testing.T) {
 			Labels:      map[string]string{"scion.name": "other"},
 		}}, nil
 	})
-	if err := mgr.Message(context.Background(), "worker", "", "hello", false); err == nil {
+	err := mgr.Message(context.Background(), "worker", "", "hello", false)
+	if err == nil {
 		t.Fatal("expected an error when only another agent's container exists")
+	}
+	if !errors.Is(err, ErrAgentNotFound) {
+		t.Errorf("error %q should match ErrAgentNotFound", err)
 	}
 }
 
@@ -154,5 +165,50 @@ func TestMessage_RunningContainerBuffered(t *testing.T) {
 	}
 	if got := flushCount(mgr, delivered); got != 1 {
 		t.Errorf("expected the message to be buffered, delivered=%d", got)
+	}
+}
+
+func TestDeliver_NoContainerReturnsErrAgentNotFound(t *testing.T) {
+	mockRT := &runtime.MockRuntime{
+		ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+			return nil, nil
+		},
+	}
+	mgr := NewManager(mockRT)
+	t.Cleanup(mgr.Close)
+
+	err := mgr.Message(context.Background(), "worker", "proj-1", "hello", true)
+	if err == nil {
+		t.Fatal("expected an error for interrupt delivery when no container exists")
+	}
+	if !errors.Is(err, ErrAgentNotFound) {
+		t.Errorf("error %q should match ErrAgentNotFound", err)
+	}
+}
+
+func TestDeliver_RuntimeNotFoundTextIsNotErrAgentNotFound(t *testing.T) {
+	mockRT := &runtime.MockRuntime{
+		ListFunc: func(ctx context.Context, filter map[string]string) ([]api.AgentInfo, error) {
+			return []api.AgentInfo{{
+				ContainerID: "c1",
+				Name:        "worker",
+				ProjectID:   "proj-1",
+				Phase:       string(state.PhaseRunning),
+				Labels:      map[string]string{"scion.name": "worker", "scion.project_id": "proj-1"},
+			}}, nil
+		},
+		ExecFunc: func(ctx context.Context, id string, cmd []string) (string, error) {
+			return "", errors.New("tmux: session scion not found")
+		},
+	}
+	mgr := NewManager(mockRT)
+	t.Cleanup(mgr.Close)
+
+	err := mgr.Message(context.Background(), "worker", "proj-1", "hello", true)
+	if err == nil {
+		t.Fatal("expected an error when runtime Exec fails")
+	}
+	if errors.Is(err, ErrAgentNotFound) {
+		t.Errorf("unrelated runtime error %q must not match ErrAgentNotFound", err)
 	}
 }

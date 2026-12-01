@@ -2546,7 +2546,9 @@ var ErrAgentListUnavailable = errors.New("agent runtime listing temporarily unav
 // listing error, an ambiguous match), which reflects a real problem
 // resolving an agent that may well exist and must still be surfaced as an
 // error rather than treated as "not found".
-var ErrAgentNotFound = errors.New("agent not found")
+// ErrAgentNotFound aliases agent.ErrAgentNotFound so runtimebroker and agent
+// lookups share a single typed sentinel.
+var ErrAgentNotFound = agent.ErrAgentNotFound
 
 // agentNotFoundError implements the existing "agent '<slug>' not found"
 // message while allowing errors.Is(err, ErrAgentNotFound) to match it.

@@ -812,7 +812,7 @@ func TestPendingResume_FailedMessageDuringRunRestoresEntry(t *testing.T) {
 		mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second}
 		mgr.onRun = func() {
 			mgr.mu.Lock()
-			mgr.msgErr = errors.New("agent not found")
+			mgr.msgErr = ErrAgentNotFound
 			mgr.mu.Unlock()
 			close(inRun)
 			<-finishRun
@@ -893,7 +893,7 @@ func TestPendingResume_FailedMessageDuringRunRestoresEntry(t *testing.T) {
 		mgr.readySpec = api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: 1500 * time.Millisecond, Timeout: 90 * time.Second}
 		mgr.onRun = func() {
 			mgr.mu.Lock()
-			mgr.msgErr = errors.New("agent not found")
+			mgr.msgErr = ErrAgentNotFound
 			mgr.mu.Unlock()
 			close(inRun)
 			<-finishRun
@@ -977,7 +977,7 @@ func TestPendingResume_FailedMessageAfterArmRestoresEntryAndTimer(t *testing.T) 
 		}
 
 		mgr.mu.Lock()
-		mgr.msgErr = errors.New("agent not found")
+		mgr.msgErr = ErrAgentNotFound
 		mgr.mu.Unlock()
 		w = doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
 			"message": "failed after arm",
@@ -1028,7 +1028,7 @@ func TestPendingResume_FailedMessageAfterArmRestoresEntryAndTimer(t *testing.T) 
 		}
 
 		mgr.mu.Lock()
-		mgr.msgErr = errors.New("agent not found")
+		mgr.msgErr = ErrAgentNotFound
 		mgr.mu.Unlock()
 		w = doBrokerJSON(t, srv, http.MethodPost, "/api/v1/agents/agent-1/message?projectId=proj-1", map[string]any{
 			"message": "failed after arm",
