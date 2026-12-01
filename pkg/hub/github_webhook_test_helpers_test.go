@@ -18,7 +18,7 @@ import "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
 
 // Test-only aliases preserving the legacy GitHubWebhook* names used by the
 // unchanged G1 ingress and E2E test suites. Production code uses source.* and
-// sourceEventSkipReason* directly.
+// TriggerSourceSkipReason* directly.
 const (
 	GitHubWebhookStatusQueued              = source.RouteStatusQueued
 	GitHubWebhookStatusDuplicate           = source.RouteStatusDuplicate
@@ -28,9 +28,9 @@ const (
 	GitHubWebhookStatusNoProject           = source.RouteStatusNoProject
 	GitHubWebhookStatusError               = source.RouteStatusError
 
-	GitHubWebhookSkipReasonQueueFull         = sourceEventSkipReasonQueueFull
+	GitHubWebhookSkipReasonQueueFull         = TriggerSourceSkipReasonQueueFull
 	GitHubWebhookSkipReasonAttributesCeiling = "attributes_ceiling"
-	GitHubWebhookSkipReasonInvalidEvent      = sourceEventSkipReasonInvalidEvent
+	GitHubWebhookSkipReasonInvalidEvent      = TriggerSourceSkipReasonInvalidEvent
 
 	GitHubWebhookRoutingRoutedToPrimary = source.RoutingRoutedToPrimary
 	GitHubWebhookRoutingStalePrimary    = source.RoutingStalePrimary
