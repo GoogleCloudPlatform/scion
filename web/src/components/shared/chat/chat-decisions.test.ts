@@ -2861,13 +2861,23 @@ describe('scion-chat-decisions comment-only 403 refusal (ptone/scion#9994)', () 
     expect(el.answerBlocked).toBe(false);
     expect(deniedEvents).toHaveLength(0);
     const errEl = root(el).querySelector('[data-comment-error]');
-    expect(errEl?.getAttribute('role')).toBe('alert');
+    // Announced once via toast; inline help-text stays non-live (linked by sl-input aria-describedby).
+    expect(errEl?.getAttribute('role')).toBeNull();
     expect(errEl?.textContent).toContain("Comments can't be delivered to");
     expect(errEl?.textContent).toContain('Remove the comment to confirm.');
+    expect(showToast).toHaveBeenCalledTimes(1);
     expect(showToast).toHaveBeenCalledWith(
       expect.stringContaining('Remove the comment to confirm.'),
       'warning'
     );
+    // Switching to an override hides the confirm-only inline hint; cancelling restores confirm view.
+    root(el).querySelector<HTMLButtonElement>('[data-choice="no"]')!.click();
+    await el.updateComplete;
+    expect(root(el).querySelector('[data-comment-error]')).toBeNull();
+    root(el).querySelector<HTMLElement>('[data-action="cancel-change"]')!.click();
+    await el.updateComplete;
+    expect(root(el).querySelector('[data-comment-error]')).not.toBeNull();
+
     // Draft stays visible in the open input and Confirm remains interactive.
     const inputAfter = root(el).querySelector<HTMLElement & { value: string }>('.cbox sl-input')!;
     expect(inputAfter).not.toBeNull();
@@ -2960,13 +2970,24 @@ describe('scion-chat-decisions comment-only 403 refusal (ptone/scion#9994)', () 
     expect(el.answerBlocked).toBe(false);
     expect(deniedEvents).toHaveLength(0);
     const errEl = root(el).querySelector('.card-cmt [data-comment-error]');
-    expect(errEl?.getAttribute('role')).toBe('alert');
+    // Announced once via toast; inline help-text stays non-live (linked by sl-input aria-describedby).
+    expect(errEl?.getAttribute('role')).toBeNull();
     expect(errEl?.textContent).toContain("Comments can't be delivered to");
     expect(errEl?.textContent).toContain('Remove the comment to confirm.');
+    expect(showToast).toHaveBeenCalledTimes(1);
     expect(showToast).toHaveBeenCalledWith(
       expect.stringContaining('Remove the comment to confirm.'),
       'warning'
     );
+    // Switching a row to an override hides the confirm-only inline hint; switching back restores it.
+    const rows = root(el).querySelectorAll('.row');
+    rows[0]!.querySelector<HTMLButtonElement>('[data-choice="no"]')!.click();
+    await el.updateComplete;
+    expect(root(el).querySelector('.card-cmt [data-comment-error]')).toBeNull();
+    rows[0]!.querySelector<HTMLButtonElement>('[data-choice="yes"]')!.click();
+    await el.updateComplete;
+    expect(root(el).querySelector('.card-cmt [data-comment-error]')).not.toBeNull();
+
     const inputAfter = root(el).querySelector<HTMLElement & { value: string }>(
       '.card-cmt sl-input'
     )!;

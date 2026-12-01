@@ -3054,16 +3054,24 @@ export class ScionChatDecisions extends LitElement {
       isInterpretedConfirm && trimmed.length > 0
         ? `Confirming with a comment sends it to ${d.askerAgentName || 'the agent'}.`
         : 'Sent with the choice you click.';
-    return this.renderCommentBox({ disabled: !!this.submitting, subText });
+    return this.renderCommentBox({
+      disabled: !!this.submitting,
+      subText,
+      showError: isInterpretedConfirm,
+    });
   }
 
-  private renderCommentBox(opts: { disabled: boolean; subText: string }): TemplateResult {
+  private renderCommentBox(opts: {
+    disabled: boolean;
+    subText: string;
+    showError: boolean;
+  }): TemplateResult {
     const trimmedLen = [...this.commentDraft.trim()].length;
     const showCounter = trimmedLen >= 160;
     const warnCounter = trimmedLen >= 180 && trimmedLen <= 200;
     const overCounter = trimmedLen > 200;
     const announceCounter = warnCounter || overCounter;
-    const hasError = this.commentError.length > 0;
+    const hasError = opts.showError && this.commentError.length > 0;
     return html`<div class="cbox${hasError ? ' has-error' : ''}" data-comment-editor>
       <span class="lab">
         <sl-icon name="chat-square-text" aria-hidden="true"></sl-icon>
@@ -3102,7 +3110,7 @@ export class ScionChatDecisions extends LitElement {
         }}
       >
         ${hasError
-          ? html`<span slot="help-text" class="sub err" role="alert" data-comment-error
+          ? html`<span slot="help-text" class="sub err" data-comment-error
               >${this.commentError}</span
             >`
           : opts.subText
@@ -4200,7 +4208,7 @@ export class ScionChatDecisions extends LitElement {
         ? `Confirming with a comment sends it to ${actionable[0]?.askerAgentName || 'the agent'}.`
         : '';
     return html`<div class="card-cmt">
-      ${this.renderCommentBox({ disabled: this.setSubmitting, subText })}
+      ${this.renderCommentBox({ disabled: this.setSubmitting, subText, showError: allConfirm })}
     </div>`;
   }
 
