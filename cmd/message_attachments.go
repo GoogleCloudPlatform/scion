@@ -79,54 +79,9 @@ func probeAttachmentUploads(ctx context.Context, client hubclient.Client) (uploa
 		return nil, nil, "the hub did not offer uploads", nil
 	}
 	if probe.Uploads != hubclient.AttachmentUploadsArtifact {
-		return nil, nil, fmt.Sprintf("the hub answered %q", probe.Uploads), nil
+		return nil, probe, fmt.Sprintf("the hub answered %q", probe.Uploads), nil
 	}
 	return uploader, probe, "", nil
-}
-
-// publicSettingsFetchTimeout bounds the best-effort GET /api/v1/settings/public
-// lookup used to read the hub's advertised uploads.maxAttachmentSize.
-const publicSettingsFetchTimeout = 5 * time.Second
-
-// fetchMaxAttachmentSize queries GET /api/v1/settings/public for the hub's
-// advertised uploads.maxAttachmentSize (in bytes). If the client does not
-// support public settings, or the hub is old, unreachable, returns an error,
-// or does not advertise a positive limit, it returns 0 so callers skip the
-// pre-send size check rather than blocking sending.
-func fetchMaxAttachmentSize(ctx context.Context, client hubclient.Client) int64 {
-	if client == nil {
-		return 0
-	}
-	reader, ok := client.(hubclient.PublicSettingsReader)
-	if !ok {
-		return 0
-	}
-	fetchCtx, cancel := context.WithTimeout(ctx, publicSettingsFetchTimeout)
-	defer cancel()
-	settings, err := reader.PublicSettings(fetchCtx)
-	if err != nil || settings == nil || settings.Uploads == nil || settings.Uploads.MaxAttachmentSize <= 0 {
-		return 0
-	}
-	return settings.Uploads.MaxAttachmentSize
-}
-
-// formatBinarySize formats a byte count in binary units (B, KiB, MiB, GiB, TiB),
-// omitting the decimal for exact multiples (matching web upload-limits.ts).
-func formatBinarySize(n int64) string {
-	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
-	if n < 1024 {
-		return fmt.Sprintf("%d B", n)
-	}
-	val := float64(n)
-	i := 0
-	for val >= 1024 && i < len(units)-1 {
-		val /= 1024
-		i++
-	}
-	if val == float64(int64(val)) {
-		return fmt.Sprintf("%d %s", int64(val), units[i])
-	}
-	return fmt.Sprintf("%.1f %s", val, units[i])
 }
 
 // formatAttachmentSizeWithBytes formats n in human binary units, adding exact
@@ -136,7 +91,7 @@ func formatAttachmentSizeWithBytes(n int64) string {
 	if n < 1024 {
 		return fmt.Sprintf("%d B", n)
 	}
-	return fmt.Sprintf("%s (%d bytes)", formatBinarySize(n), n)
+	return fmt.Sprintf("%s (%d bytes)", humanBytes(n), n)
 }
 
 // checkAttachmentSize rejects a file whose size exceeds maxBytes when
@@ -150,22 +105,30 @@ func checkAttachmentSize(path string, size, maxBytes int64) error {
 }
 
 // prepareAttachmentUpload checks the --attach files for an upload and
-// returns the upload, or nil when the hub takes today's staged paths. With
-// toAgent, the total size must fit the hub's delivery budget; fallback
-// names why the files are staged instead. Nothing is uploaded here.
-func prepareAttachmentUpload(client hubclient.Client, paths []string, toAgent bool) (*attachmentUpload, string, error) {
+// returns the upload, or nil when the hub takes today's staged paths. It also
+// returns maxFileBytes (the per-file size limit the hub reported for the
+// chosen path, or 0 when absent). With toAgent, the total size must fit the
+// hub's delivery budget; fallback names why the files are staged instead.
+// Nothing is uploaded here.
+func prepareAttachmentUpload(client hubclient.Client, paths []string, toAgent bool) (*attachmentUpload, string, int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	uploader, probe, fallback, err := probeAttachmentUploads(ctx, client)
-	if err != nil || uploader == nil {
-		return nil, fallback, err
-	}
-	maxAttachmentBytes := fetchMaxAttachmentSize(ctx, client)
-	resolved, err := checkAttachmentFiles(paths, toAgent, probe.DeliveryMaxBytes, maxAttachmentBytes)
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
-	return &attachmentUpload{uploader: uploader, paths: resolved}, "", nil
+	var maxFileBytes int64
+	if probe != nil && probe.MaxFileBytes > 0 {
+		maxFileBytes = probe.MaxFileBytes
+	}
+	if uploader == nil {
+		return nil, fallback, maxFileBytes, nil
+	}
+	resolved, err := checkAttachmentFiles(paths, toAgent, probe.DeliveryMaxBytes, maxFileBytes)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	return &attachmentUpload{uploader: uploader, paths: resolved}, "", maxFileBytes, nil
 }
 
 // checkAttachmentFiles applies the upload guard rails and returns the
@@ -296,20 +259,21 @@ func attachmentIDsForSend(ctx context.Context) ([]string, error) {
 // resolveAttachMode decides how the --attach files of a send travel: it
 // asks the hub's probe first (prepareAttachmentUpload); with "artifact" it
 // returns the upload and no staged paths, otherwise it runs today's path
-// validation and returns the paths to stage, unchanged, and the reason they
-// are staged (for stageAttachmentsWithWarning).
-func resolveAttachMode(client hubclient.Client, paths []string, toAgent bool) (*attachmentUpload, []string, string, error) {
-	upload, fallback, err := prepareAttachmentUpload(client, paths, toAgent)
+// validation and returns the paths to stage, unchanged, the reason they
+// are staged (for stageAttachmentsWithWarning), and the per-file size limit
+// the hub reported for the staged path (or 0 when absent).
+func resolveAttachMode(client hubclient.Client, paths []string, toAgent bool) (*attachmentUpload, []string, string, int64, error) {
+	upload, fallback, maxFileBytes, err := prepareAttachmentUpload(client, paths, toAgent)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", 0, err
 	}
 	if upload != nil {
-		return upload, nil, "", nil
+		return upload, nil, "", maxFileBytes, nil
 	}
 	if err := validateStagedAttachmentPaths(paths); err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", 0, err
 	}
-	return nil, paths, fallback, nil
+	return nil, paths, fallback, maxFileBytes, nil
 }
 
 // stageAttachmentsWithWarning stages the --attach files

@@ -173,17 +173,25 @@ type attachmentUploadProbe struct {
 	// message with an agent recipient (messaging.attachment_delivery_max_bytes;
 	// 0 means delivery is off).
 	DeliveryMaxBytes *int64 `json:"delivery_max_bytes,omitempty"`
+	// MaxFileBytes is the per-file size limit (in bytes) enforced on the path
+	// chosen for this caller: artifacts.max_file_bytes for "artifact", and
+	// server.hub.uploads.max_attachment_size for "legacy".
+	MaxFileBytes int64 `json:"max_file_bytes,omitempty"`
 }
 
 // handleAttachmentProbe answers GET /api/v1/chat/attachments. It uploads and
 // reads nothing.
 func (s *Server) handleAttachmentProbe(w http.ResponseWriter, r *http.Request) {
 	ctx := withStandingMemo(r.Context())
-	answer := attachmentUploadProbe{Uploads: "legacy"}
+	answer := attachmentUploadProbe{
+		Uploads:      "legacy",
+		MaxFileBytes: s.attachmentMaxBytes(ctx, false),
+	}
 	if s.experimentEnabled(experiments.AttachmentArtifacts) && s.attachmentArtifactsReady() && s.attachmentWriterKind(ctx) != "" {
 		answer.Uploads = "artifact"
 		limit := s.attachmentDeliveryMaxBytes()
 		answer.DeliveryMaxBytes = &limit
+		answer.MaxFileBytes = s.attachmentMaxBytes(ctx, true)
 	}
 	writeJSON(w, http.StatusOK, answer)
 }

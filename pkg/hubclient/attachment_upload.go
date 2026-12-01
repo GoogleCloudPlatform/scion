@@ -51,6 +51,9 @@ type AttachmentProbe struct {
 	// of the attachments of one message with an agent recipient; 0 means
 	// the hub delivers no attachment to agents.
 	DeliveryMaxBytes *int64 `json:"delivery_max_bytes,omitempty"`
+	// MaxFileBytes is the per-file size limit (in bytes) enforced on the
+	// path the hub chose for this caller; 0 when omitted by an older hub.
+	MaxFileBytes int64 `json:"max_file_bytes,omitempty"`
 }
 
 // UploadedAttachment is one stored upload.

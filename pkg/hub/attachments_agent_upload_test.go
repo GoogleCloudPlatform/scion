@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -217,13 +218,19 @@ func TestAgentByID_Refused(t *testing.T) {
 	}
 }
 
-// probe asks the capability probe through the full handler.
-func probeAnswer(t *testing.T, rec *httptest.ResponseRecorder) string {
+// probeResponse decodes the full capability probe answer.
+func probeResponse(t *testing.T, rec *httptest.ResponseRecorder) attachmentUploadProbe {
 	t.Helper()
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var got attachmentUploadProbe
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	return got.Uploads
+	return got
+}
+
+// probe asks the capability probe through the full handler.
+func probeAnswer(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	return probeResponse(t, rec).Uploads
 }
 
 // TestAttachmentProbe_AnswersPerCredential: sessions and agents that may
@@ -416,4 +423,68 @@ func TestAttachmentWriterKind_AgreesWithPrincipal(t *testing.T) {
 			require.Equal(t, want, f.srv.attachmentWriterKind(ctx), "attachmentWriterKind")
 		})
 	}
+}
+
+// TestAttachmentProbe_MaxFileBytes verifies that GET /api/v1/chat/attachments
+// reports max_file_bytes for the path chosen for each caller: artifacts.max_file_bytes
+// for "artifact" and server.hub.uploads.max_attachment_size for "legacy", including
+// when an admin lowers the artifact limit below the uploads limit, when the
+// experiment is off, and that unauthenticated callers are refused.
+func TestAttachmentProbe_MaxFileBytes(t *testing.T) {
+	f := newRefFixture(t)
+	enableAttachmentArtifacts(t, f)
+
+	_, legacyToken := f.ceilingAgentToken(t, "probe-legacy", store.EffectCeiling{Kind: store.EffectCeilingUnrecorded})
+	_, artifactToken := f.ceilingAgentToken(t, "probe-artifact", store.EffectCeiling{Kind: store.EffectCeilingPrincipal})
+
+	t.Run("unauthenticated caller is refused", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil))
+		require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	})
+
+	t.Run("experiment on default limits", func(t *testing.T) {
+		gotUser := probeResponse(t, doRequestAsUser(t, f.srv, f.ua, http.MethodGet, chatAttachmentsPath, nil))
+		require.Equal(t, "artifact", gotUser.Uploads)
+		require.Equal(t, artifacts.DefaultMaxFileBytes, gotUser.MaxFileBytes)
+
+		gotAgent := probeResponse(t, f.agentTokenRequest(t, artifactToken, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil)))
+		require.Equal(t, "artifact", gotAgent.Uploads)
+		require.Equal(t, artifacts.DefaultMaxFileBytes, gotAgent.MaxFileBytes)
+
+		gotLegacy := probeResponse(t, f.agentTokenRequest(t, legacyToken, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil)))
+		require.Equal(t, "legacy", gotLegacy.Uploads)
+		require.Equal(t, config.DefaultUploadMaxAttachmentSize, gotLegacy.MaxFileBytes)
+	})
+
+	t.Run("artifact limit lowered below uploads limit", func(t *testing.T) {
+		const (
+			artifactLimit = int64(5 << 20)
+			uploadsLimit  = int64(12 << 20)
+		)
+		f.srv.config.Uploads.MaxAttachmentSize = uploadsLimit
+		f.srv.SetOperationalSettings(artifactsOps(t, `{"max_file_bytes": 5242880}`))
+
+		gotArtifact := probeResponse(t, f.agentTokenRequest(t, artifactToken, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil)))
+		require.Equal(t, "artifact", gotArtifact.Uploads)
+		require.Equal(t, artifactLimit, gotArtifact.MaxFileBytes)
+
+		gotLegacy := probeResponse(t, f.agentTokenRequest(t, legacyToken, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil)))
+		require.Equal(t, "legacy", gotLegacy.Uploads)
+		require.Equal(t, uploadsLimit, gotLegacy.MaxFileBytes)
+	})
+
+	t.Run("experiment off reports uploads limit for all callers", func(t *testing.T) {
+		const uploadsLimit = int64(12 << 20)
+		f.srv.config.Uploads.MaxAttachmentSize = uploadsLimit
+		setAttachmentExperiments(t, f.srv, false, false)
+
+		gotUser := probeResponse(t, doRequestAsUser(t, f.srv, f.ua, http.MethodGet, chatAttachmentsPath, nil))
+		require.Equal(t, "legacy", gotUser.Uploads)
+		require.Equal(t, uploadsLimit, gotUser.MaxFileBytes)
+
+		gotAgent := probeResponse(t, f.agentTokenRequest(t, artifactToken, httptest.NewRequest(http.MethodGet, chatAttachmentsPath, nil)))
+		require.Equal(t, "legacy", gotAgent.Uploads)
+		require.Equal(t, uploadsLimit, gotAgent.MaxFileBytes)
+	})
 }

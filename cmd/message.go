@@ -402,20 +402,20 @@ Examples:
 		// validation and staging run unchanged.
 		msgAttachUpload = nil
 		var attachFallback string
+		var attachMaxBytes int64
 		if len(msgAttach) > 0 {
 			toAgent := agentName != "" || (convRef != nil && convRef.Kind == messaging.RefAgent) || groupHasAgent(groupRecipients)
-			upload, staged, fallback, err := resolveAttachMode(hubCtx.Client, msgAttach, toAgent)
+			upload, staged, fallback, maxBytes, err := resolveAttachMode(hubCtx.Client, msgAttach, toAgent)
 			if err != nil {
 				return err
 			}
-			msgAttachUpload, msgAttach, attachFallback = upload, staged, fallback
+			msgAttachUpload, msgAttach, attachFallback, attachMaxBytes = upload, staged, fallback, maxBytes
 		}
 
 		// Stage attachments to shared volume; once staged, say why they were
 		// not uploaded.
 		if len(msgAttach) > 0 {
-			maxAttachmentBytes := fetchMaxAttachmentSize(context.Background(), hubCtx.Client)
-			staged, err := stageAttachmentsWithWarning(msgAttach, attachFallback, maxAttachmentBytes)
+			staged, err := stageAttachmentsWithWarning(msgAttach, attachFallback, attachMaxBytes)
 			if err != nil {
 				return fmt.Errorf("attachment staging failed: %w", err)
 			}
@@ -2046,7 +2046,7 @@ func init() {
 	messageCmd.Flags().BoolVarP(&msgInterrupt, "interrupt", "i", false, "Interrupt the harness before sending the message")
 	messageCmd.Flags().BoolVarP(&msgWake, "wake", "w", false, "Resume a suspended agent before delivering the message")
 	messageCmd.Flags().StringArrayVar(&msgArtifacts, "artifact", nil, "Reference a published artifact (work product to review, version or find later; use --attach for a file that is part of this message) (scion://artifact/<id>[@<seq>]), repeatable, at most 10. The reference is added to the message text and the recipient is shown how to fetch it; the hub attaches only artifacts you can read.")
-	messageCmd.Flags().StringArrayVar(&msgAttach, "attach", nil, "Attach a file as part of this message, repeatable (use --artifact for work product to review, version or find later). When the hub stores attachments as artifacts, the file is uploaded and an agent recipient gets it in ~/.scion/inbox/<message-id>/; HTML and SVG are refused. Otherwise use paths under /workspace or /scion-volumes (bare relative paths resolve to /workspace); attachments the hub cannot read are reported as warnings after an agent's send.")
+	messageCmd.Flags().StringArrayVar(&msgAttach, "attach", nil, "Attach a file as part of this message, repeatable (use --artifact for work product to review, version or find later). Files exceeding the hub's per-file size limit for the active attachment path are refused before uploading or staging. When the hub stores attachments as artifacts, the file is uploaded and an agent recipient gets it in ~/.scion/inbox/<message-id>/; HTML and SVG are refused. Otherwise use paths under /workspace or /scion-volumes (bare relative paths resolve to /workspace); attachments the hub cannot read are reported as warnings after an agent's send.")
 	messageCmd.Flags().StringVar(&msgBodyFile, "body-file", "", "Read message body from a file instead of positional args ('-' reads stdin; trailing CR/LF characters are trimmed)")
 	messageCmd.Flags().StringVar(&msgDecisions, "decisions", "", "Send a decision prompt: a JSON array of decisions for a user or conversation to answer (agents only; needs the web.decisions experiment). The body becomes the optional intro")
 	messageCmd.Flags().StringVar(&msgDecisionsFile, "decisions-file", "", "Read the --decisions JSON from a file ('-' reads stdin, which then excludes --body-file -)")
@@ -2255,7 +2255,8 @@ func stageAttachmentsWithLimit(paths []string, maxBytes int64) (staged []string,
 		}
 
 		// Validate file exists, is a regular file, and fits the hub's advertised limit.
-		// os.Stat follows symlinks so the target's size is checked, not the link's.
+		// resolveAttachmentPath already resolved symlinks via filepath.EvalSymlinks,
+		// so resolved points to the target file whose size is checked here.
 		info, err := os.Stat(resolved)
 		if err != nil {
 			return nil, fmt.Errorf("attachment %q: %w", p, err)
