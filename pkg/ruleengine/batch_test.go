@@ -994,6 +994,22 @@ func TestBatch_NeverShare(t *testing.T) {
 				return []*ChainRun{r1, r2}, []*PendingStep{p1, p2}
 			},
 		},
+		{
+			name: "different_consumer",
+			make: func(t *testing.T, eng *Engine, _, _ *fakeBatchDialect) ([]*ChainRun, []*PendingStep) {
+				// L-1: distinct consumers must never share a batch even if AdmittedInputKey
+				// and compatKey collide.
+				if err := eng.AllowConsumerDialects("trigger", GrantIO("fake_io")); err != nil {
+					t.Fatal(err)
+				}
+				dom := ChainDomains{Inline: Domain{Ctx: context.Background()}, IO: baseIO()}
+				c1 := NewCompiledWithIdentity("policy", "fake_io", KindJudgment, "spec:p", &fakeBatchSpec{name: "p", compatKey: "k", questions: 2, questionLimit: 16})
+				c2 := NewCompiledWithIdentity("trigger", "fake_io", KindJudgment, "spec:t", &fakeBatchSpec{name: "t", compatKey: "k", questions: 2, questionLimit: 16})
+				r1, p1 := newSingleIOStepRun(t, eng, c1, "", Input{AdmittedInputKey: "same-in"}, dom, nil, nil)
+				r2, p2 := newSingleIOStepRun(t, eng, c2, "", Input{AdmittedInputKey: "same-in"}, dom, nil, nil)
+				return []*ChainRun{r1, r2}, []*PendingStep{p1, p2}
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -1772,10 +1788,7 @@ func TestBatch_PreIOItemRemoval(t *testing.T) {
 		if err := eng.Register(d); err != nil {
 			t.Fatal(err)
 		}
-		if err := eng.AllowConsumerDialects("policy_a", GrantIO("fake_io")); err != nil {
-			t.Fatal(err)
-		}
-		if err := eng.AllowConsumerDialects("policy_b", GrantIO("fake_io")); err != nil {
+		if err := eng.AllowConsumerDialects("policy", GrantIO("fake_io")); err != nil {
 			t.Fatal(err)
 		}
 		eng.SetBatchingEnabled(func() bool { return true })
@@ -1784,8 +1797,8 @@ func TestBatch_PreIOItemRemoval(t *testing.T) {
 			Inline: Domain{Ctx: context.Background()},
 			IO:     Domain{Ctx: context.Background(), Budget: Budget{MaxEvalTime: time.Second}},
 		}
-		c1 := NewCompiledWithIdentity("policy_a", "fake_io", KindJudgment, "spec:a", &fakeBatchSpec{name: "a", compatKey: "k", questions: 2, questionLimit: 16})
-		c2 := NewCompiledWithIdentity("policy_b", "fake_io", KindJudgment, "spec:b", &fakeBatchSpec{name: "b", compatKey: "k", questions: 2, questionLimit: 16})
+		c1 := NewCompiledWithIdentity("policy", "fake_io", KindJudgment, "spec:a", &fakeBatchSpec{name: "a", compatKey: "k", questions: 2, questionLimit: 16})
+		c2 := NewCompiledWithIdentity("policy", "fake_io", KindJudgment, "spec:b", &fakeBatchSpec{name: "b", compatKey: "k", questions: 2, questionLimit: 16})
 
 		r1, p1 := newSingleIOStepRun(t, eng, c1, "", Input{Payload: "ruleA", AdmittedInputKey: "in"}, dom, nil, nil)
 		r2, p2 := newSingleIOStepRun(t, eng, c2, "", Input{Payload: "ruleB", AdmittedInputKey: "in"}, dom, nil, nil)
@@ -1795,8 +1808,9 @@ func TestBatch_PreIOItemRemoval(t *testing.T) {
 			t.Fatalf("expected 1 batch unit, got %+v", units)
 		}
 
-		// Revoke policy_a's grant between planBatches and executeBatchUnit.
-		if err := eng.AllowConsumerDialects("policy_a"); err != nil {
+		// Simulate per-item admission failure on item 1 only between planBatches and executeBatchUnit.
+		p1.compiled = NewCompiledWithIdentity("policy_revoked", "fake_io", KindJudgment, "spec:a", &fakeBatchSpec{name: "a", compatKey: "k", questions: 2, questionLimit: 16})
+		if err := eng.AllowConsumerDialects("policy_revoked"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1901,6 +1915,300 @@ func TestBatch_PreIOItemRemoval(t *testing.T) {
 			res, _ := r.Result()
 			if res.Steps[0].Class != StepClassPass {
 				t.Fatalf("survivor %d got %s, want pass", i, res.Steps[0].Class)
+			}
+		}
+	})
+
+	t.Run("d_pre_canceled_item_pruned_before_dispatch", func(t *testing.T) {
+		// L-2: an item whose Inline.Ctx is already canceled before dispatch is
+		// pruned via per-item removal (canceled, Elapsed 0, NO provenance.batch)
+		// and its questions are NOT sent; survivors are renumbered q1..q4.
+		d := newFakeBatchDialect("fake_io", 16)
+		eng := newTestBatchEngine(t, d)
+		eng.SetBatchingEnabled(func() bool { return true })
+		ioCtx := context.Background()
+		domLive := ChainDomains{
+			Inline: Domain{Ctx: context.Background()},
+			IO:     Domain{Ctx: ioCtx, Budget: Budget{MaxEvalTime: time.Second}},
+		}
+		canceledInline, cancel2 := context.WithCancel(context.Background())
+		domCanceled := ChainDomains{
+			Inline: Domain{Ctx: canceledInline},
+			IO:     Domain{Ctx: ioCtx, Budget: Budget{MaxEvalTime: time.Second}},
+		}
+
+		c1 := compileFakeSpec(t, eng, "fake_io", KindJudgment, fakeBatchSpec{name: "s1", compatKey: "k", questions: 2, questionLimit: 16})
+		c2 := compileFakeSpec(t, eng, "fake_io", KindJudgment, fakeBatchSpec{name: "s2", compatKey: "k", questions: 2, questionLimit: 16})
+		c3 := compileFakeSpec(t, eng, "fake_io", KindJudgment, fakeBatchSpec{name: "s3", compatKey: "k", questions: 2, questionLimit: 16})
+
+		r1, p1 := newSingleIOStepRun(t, eng, c1, "", Input{Payload: "rule1", AdmittedInputKey: "in"}, domLive, nil, nil)
+		r2, p2 := newSingleIOStepRun(t, eng, c2, "", Input{Payload: "rule2", AdmittedInputKey: "in"}, domCanceled, nil, nil)
+		r3, p3 := newSingleIOStepRun(t, eng, c3, "", Input{Payload: "rule3", AdmittedInputKey: "in"}, domLive, nil, nil)
+
+		// Cancel item 2's Inline.Ctx before EvaluateBatch dispatches.
+		cancel2()
+
+		rep, err := eng.EvaluateBatch([]*PendingStep{p1, p2, p3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Batches) != 1 || rep.Batches[0].Size != 2 || rep.Batches[0].Questions != 4 {
+			t.Fatalf("rep.Batches = %+v, want Size=2 Questions=4", rep.Batches)
+		}
+		if len(d.batchReqs) != 1 || len(d.batchReqs[0].Items) != 2 {
+			t.Fatalf("expected 1 batch request with 2 items, got %+v", d.batchReqs)
+		}
+		if !slices.Equal(d.batchReqs[0].Items[0].QuestionIDs, []string{"q1", "q2"}) ||
+			!slices.Equal(d.batchReqs[0].Items[1].QuestionIDs, []string{"q3", "q4"}) {
+			t.Fatalf("survivors not renumbered contiguously: %+v", d.batchReqs[0].Items)
+		}
+
+		if _, err := r2.Resume(); err != nil {
+			t.Fatal(err)
+		}
+		res2, tr2 := r2.Result()
+		if res2.Steps[0].Class != StepClassCanceled || res2.Steps[0].Elapsed != 0 {
+			t.Fatalf("pruned item 2 got (%s, elapsed=%v), want (canceled, 0)", res2.Steps[0].Class, res2.Steps[0].Elapsed)
+		}
+		if _, hasBatch := tr2.Elements[0].Provenance[ProvenanceKeyBatch]; hasBatch {
+			t.Fatal("pruned pre-canceled item 2 must NOT carry provenance.batch")
+		}
+		for i, r := range []*ChainRun{r1, r3} {
+			if _, err := r.Resume(); err != nil {
+				t.Fatalf("Resume survivor %d: %v", i, err)
+			}
+			res, _ := r.Result()
+			if res.Steps[0].Class != StepClassPass {
+				t.Fatalf("survivor %d got %s, want pass", i, res.Steps[0].Class)
+			}
+		}
+	})
+
+	t.Run("e_interest_withdrawn_after_removal_terminating_survivors_cancels_ctx", func(t *testing.T) {
+		// N4b: after an item is removed pre-I/O (claim/admission/pre-cancel), its
+		// interest is withdrawn so terminating all surviving members mid-flight
+		// cancels the shared batch evalCtx immediately.
+		d := newFakeBatchDialect("fake_io", 16)
+		entered := make(chan struct{})
+		d.evalBatchFn = func(ctx context.Context, _ BatchRequest, _ Budget) (BatchResult, error) {
+			close(entered)
+			<-ctx.Done()
+			return BatchResult{}, ctx.Err()
+		}
+		eng := NewEngine()
+		if err := eng.Register(d); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.AllowConsumerDialects("policy", GrantIO("fake_io")); err != nil {
+			t.Fatal(err)
+		}
+		eng.SetBatchingEnabled(func() bool { return true })
+
+		ioCtx := context.Background()
+		ic1, cancel1 := context.WithCancel(context.Background())
+		defer cancel1()
+		ic2, cancel2 := context.WithCancel(context.Background())
+		defer cancel2()
+		ic3, cancel3 := context.WithCancel(context.Background())
+		defer cancel3()
+
+		c1 := NewCompiledWithIdentity("policy", "fake_io", KindJudgment, "spec:1", &fakeBatchSpec{name: "1", compatKey: "k", questions: 2, questionLimit: 16})
+		c2 := NewCompiledWithIdentity("policy", "fake_io", KindJudgment, "spec:2", &fakeBatchSpec{name: "2", compatKey: "k", questions: 2, questionLimit: 16})
+		c3 := NewCompiledWithIdentity("policy", "fake_io", KindJudgment, "spec:3", &fakeBatchSpec{name: "3", compatKey: "k", questions: 2, questionLimit: 16})
+
+		r1, p1 := newSingleIOStepRun(t, eng, c1, "", Input{AdmittedInputKey: "in"}, ChainDomains{Inline: Domain{Ctx: ic1}, IO: Domain{Ctx: ioCtx, Budget: Budget{MaxEvalTime: 2 * time.Second}}}, nil, nil)
+		r2, p2 := newSingleIOStepRun(t, eng, c2, "", Input{AdmittedInputKey: "in"}, ChainDomains{Inline: Domain{Ctx: ic2}, IO: Domain{Ctx: ioCtx, Budget: Budget{MaxEvalTime: 2 * time.Second}}}, nil, nil)
+		r3, p3 := newSingleIOStepRun(t, eng, c3, "", Input{AdmittedInputKey: "in"}, ChainDomains{Inline: Domain{Ctx: ic3}, IO: Domain{Ctx: ioCtx, Budget: Budget{MaxEvalTime: 2 * time.Second}}}, nil, nil)
+
+		// Pre-cancel item 2 so it is claimed, then pruned via L-2 and its interest withdrawn.
+		cancel2()
+
+		doneCh := make(chan error, 1)
+		go func() {
+			_, err := eng.EvaluateBatch([]*PendingStep{p1, p2, p3})
+			doneCh <- err
+		}()
+
+		<-entered
+		// Terminate both surviving runs via failInvalidCompletion (withdrawing their
+		// registered interest on groupInterestCancel). If item 2's interest had NOT
+		// been withdrawn, evalCtx would stay live until the 2s timeout.
+		r1.failInvalidCompletion(p1, errors.New("terminated-1"))
+		r3.failInvalidCompletion(p3, errors.New("terminated-3"))
+
+		select {
+		case err := <-doneCh:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatal("batch evalCtx did not cancel when all surviving members withdrew interest")
+		}
+		if _, err := r2.Resume(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestBatch_GuardErrorIDBounded verifies audit I-2:
+// oversized or non-printable provider-supplied IDs are sanitized and truncated
+// to at most 64 printable ASCII bytes plus "..." in guard error messages.
+func TestBatch_GuardErrorIDBounded(t *testing.T) {
+	raw := string(make([]byte, 120))
+	longASCII := ""
+	for i := 0; i < 100; i++ {
+		longASCII += "a"
+	}
+	gotLong := truncateGuardID(longASCII)
+	if len(gotLong) != 67 || gotLong[64:] != "..." {
+		t.Fatalf("truncateGuardID(100x'a') = %q (len %d), want 64+'...'", gotLong, len(gotLong))
+	}
+	gotCtrl := truncateGuardID(raw)
+	if len(gotCtrl) != 67 || gotCtrl[0] != '?' || gotCtrl[64:] != "..." {
+		t.Fatalf("truncateGuardID(120xNUL) = %q, want 64x'?'+'...'", gotCtrl)
+	}
+}
+
+// TestBatch_PerItemAttributedRequestFailure_Addendum4d verifies A2.1 §9 addendum 4d:
+//   - all Err != nil && all AnsweredIDs empty passes through preserving singleton
+//     reasons, distinct per-item errors/eval identities, BatchSummary,
+//     provenance.batch, and a single tracker charge;
+//   - one failed item (empty AnsweredIDs) among answered items fails whole batch
+//     with malformed_response;
+//   - all failed items where one has non-empty AnsweredIDs fails whole batch
+//     with malformed_response.
+func TestBatch_PerItemAttributedRequestFailure_Addendum4d(t *testing.T) {
+	t.Run("all_failed_empty_answered_passes_through", func(t *testing.T) {
+		d := newFakeBatchDialect("fake_io", 16)
+		var nowMu sync.Mutex
+		cur := time.Date(2026, 12, 1, 19, 0, 0, 0, time.UTC)
+
+		errByItem := []*FailedError{
+			{Reason: "unavailable", Cause: errors.New("eval-id-1")},
+			{Reason: "unavailable", Cause: errors.New("eval-id-2")},
+			{Reason: "unavailable", Cause: errors.New("eval-id-3")},
+		}
+		d.evalBatchFn = func(_ context.Context, req BatchRequest, _ Budget) (BatchResult, error) {
+			nowMu.Lock()
+			cur = cur.Add(15 * time.Millisecond)
+			nowMu.Unlock()
+			items := make([]BatchItemResult, len(req.Items))
+			for i, it := range req.Items {
+				items[i] = BatchItemResult{
+					QuestionIDs: it.QuestionIDs,
+					AnsweredIDs: nil,
+					Err:         errByItem[i],
+				}
+			}
+			return BatchResult{Items: items}, nil
+		}
+
+		eng := newTestBatchEngine(t, d)
+		eng.SetBatchingEnabled(func() bool { return true })
+		nowFn := func() time.Time {
+			nowMu.Lock()
+			defer nowMu.Unlock()
+			return cur
+		}
+		tracker := NewBudgetTracker(1 * time.Second)
+		dom := ChainDomains{
+			Inline: Domain{Ctx: context.Background()},
+			IO:     Domain{Ctx: context.Background(), Budget: Budget{MaxEvalTime: time.Second, Tracker: tracker, Now: nowFn}},
+		}
+
+		runs := make([]*ChainRun, 3)
+		pending := make([]*PendingStep, 3)
+		for i := 0; i < 3; i++ {
+			c := compileFakeSpec(t, eng, "fake_io", KindJudgment, fakeBatchSpec{
+				name: fmt.Sprintf("f%d", i), compatKey: "k", questions: 2, questionLimit: 16,
+			})
+			runs[i], pending[i] = newSingleIOStepRun(t, eng, c, "", Input{AdmittedInputKey: "in"}, dom, nil, nil)
+		}
+
+		rep, err := eng.EvaluateBatch(pending)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Batches) != 1 || rep.Batches[0].Size != 3 || rep.Batches[0].Questions != 6 {
+			t.Fatalf("rep.Batches = %+v, want Size=3 Questions=6", rep.Batches)
+		}
+		if tracker.Spent() != 15*time.Millisecond {
+			t.Fatalf("tracker.Spent = %v, want 15ms (charged once)", tracker.Spent())
+		}
+		for i, r := range runs {
+			if _, err := r.Resume(); err != nil {
+				t.Fatal(err)
+			}
+			res, tr := r.Result()
+			st := res.Steps[0]
+			if st.Class != StepClassFailed || st.Reason != "unavailable" {
+				t.Fatalf("member %d got (%s, %q), want (failed, unavailable)", i, st.Class, st.Reason)
+			}
+			if !errors.Is(st.Err, errByItem[i]) {
+				t.Fatalf("member %d Err = %v, want distinct %v", i, st.Err, errByItem[i])
+			}
+			if _, ok := tr.Elements[0].Provenance[ProvenanceKeyBatch].(BatchSummary); !ok {
+				t.Fatalf("member %d missing provenance.batch", i)
+			}
+		}
+	})
+
+	t.Run("one_failed_empty_among_answered_is_malformed", func(t *testing.T) {
+		d := newFakeBatchDialect("fake_io", 16)
+		d.evalBatchFn = func(_ context.Context, req BatchRequest, _ Budget) (BatchResult, error) {
+			return BatchResult{Items: []BatchItemResult{
+				{QuestionIDs: req.Items[0].QuestionIDs, AnsweredIDs: req.Items[0].QuestionIDs, Decision: Decision{Kind: KindJudgment}},
+				{QuestionIDs: req.Items[1].QuestionIDs, AnsweredIDs: nil, Err: &FailedError{Reason: "unavailable"}},
+			}}, nil
+		}
+		eng := newTestBatchEngine(t, d)
+		eng.SetBatchingEnabled(func() bool { return true })
+		dom := ChainDomains{Inline: Domain{Ctx: context.Background()}, IO: Domain{Ctx: context.Background(), Budget: Budget{MaxEvalTime: time.Second}}}
+		c1 := compileFakeSpec(t, eng, "fake_io", KindJudgment, fakeBatchSpec{name: "a", compatKey: "k", questions: 2, questionLimit: 16})
+		c2 := compileFakeSpec(t, eng, "fake_io", KindJudgment, fakeBatchSpec{name: "b", compatKey: "k", questions: 2, questionLimit: 16})
+		r1, p1 := newSingleIOStepRun(t, eng, c1, "", Input{AdmittedInputKey: "in"}, dom, nil, nil)
+		r2, p2 := newSingleIOStepRun(t, eng, c2, "", Input{AdmittedInputKey: "in"}, dom, nil, nil)
+
+		if _, err := eng.EvaluateBatch([]*PendingStep{p1, p2}); err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range []*ChainRun{r1, r2} {
+			if _, err := r.Resume(); err != nil {
+				t.Fatal(err)
+			}
+			res, _ := r.Result()
+			if res.Steps[0].Reason != ReasonMalformedResponse {
+				t.Fatalf("member %d reason = %q, want malformed_response", i, res.Steps[0].Reason)
+			}
+		}
+	})
+
+	t.Run("all_failed_with_one_nonempty_answered_is_malformed", func(t *testing.T) {
+		d := newFakeBatchDialect("fake_io", 16)
+		d.evalBatchFn = func(_ context.Context, req BatchRequest, _ Budget) (BatchResult, error) {
+			return BatchResult{Items: []BatchItemResult{
+				{QuestionIDs: req.Items[0].QuestionIDs, AnsweredIDs: req.Items[0].QuestionIDs, Err: &FailedError{Reason: "unavailable"}},
+				{QuestionIDs: req.Items[1].QuestionIDs, AnsweredIDs: nil, Err: &FailedError{Reason: "unavailable"}},
+			}}, nil
+		}
+		eng := newTestBatchEngine(t, d)
+		eng.SetBatchingEnabled(func() bool { return true })
+		dom := ChainDomains{Inline: Domain{Ctx: context.Background()}, IO: Domain{Ctx: context.Background(), Budget: Budget{MaxEvalTime: time.Second}}}
+		c1 := compileFakeSpec(t, eng, "fake_io", KindJudgment, fakeBatchSpec{name: "a", compatKey: "k", questions: 2, questionLimit: 16})
+		c2 := compileFakeSpec(t, eng, "fake_io", KindJudgment, fakeBatchSpec{name: "b", compatKey: "k", questions: 2, questionLimit: 16})
+		r1, p1 := newSingleIOStepRun(t, eng, c1, "", Input{AdmittedInputKey: "in"}, dom, nil, nil)
+		r2, p2 := newSingleIOStepRun(t, eng, c2, "", Input{AdmittedInputKey: "in"}, dom, nil, nil)
+
+		if _, err := eng.EvaluateBatch([]*PendingStep{p1, p2}); err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range []*ChainRun{r1, r2} {
+			if _, err := r.Resume(); err != nil {
+				t.Fatal(err)
+			}
+			res, _ := r.Result()
+			if res.Steps[0].Reason != ReasonMalformedResponse {
+				t.Fatalf("member %d reason = %q, want malformed_response", i, res.Steps[0].Reason)
 			}
 		}
 	})
