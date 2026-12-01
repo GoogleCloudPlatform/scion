@@ -143,7 +143,7 @@ func TestGitHubTriggerSourceRegistration_PreservesBehaviour(t *testing.T) {
 		resolveEffectiveDispatchGitHubToken("", store.TriggerSourceKindGitHub),
 	)
 	assert.Equal(t,
-		"",
+		DispatchAgentGitHubTokenUserPreferred,
 		resolveEffectiveDispatchGitHubToken("", store.TriggerSourceKindWebhook),
 	)
 	assert.Equal(t,
