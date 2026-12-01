@@ -388,25 +388,6 @@ func (s *Server) fireActionWithRawError(ctx context.Context, req hubfire.FireReq
 	return out, nil
 }
 
-type dryRunPreviewContextKey struct{}
-
-// withDryRunPreview marks ctx as a side-effect-free dry-run preview (such as
-// POST /triggers/simulate). Action Preauthorize/Authorize hooks honour
-// isDryRunPreview(ctx) by skipping all audit writes, mutation-audit rows,
-// scheduled-exec audit logs, and fire-time Warn/Info logs while returning the
-// exact same authorization decision.
-func withDryRunPreview(ctx context.Context) context.Context {
-	return context.WithValue(ctx, dryRunPreviewContextKey{}, true)
-}
-
-func isDryRunPreview(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	v, _ := ctx.Value(dryRunPreviewContextKey{}).(bool)
-	return v
-}
-
 // fireActionPreviewResult carries the dry-run validation and recorded-authority
 // outcome from previewFireAction without invoking action.Fire or emitting
 // fire-refusal audit records.
