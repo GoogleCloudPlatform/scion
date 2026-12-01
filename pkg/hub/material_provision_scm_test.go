@@ -276,7 +276,7 @@ func TestSCMSkillProvider_OldBrokerRefusalAllDispatchOps(t *testing.T) {
 	srv.SetDispatcher(d)
 
 	agent := &store.Agent{
-		ID:              "agent-scm-precheck-ops",
+		ID:              api.NewUUID(),
 		Slug:            "agent-scm-precheck-ops",
 		Name:            "agent-scm-precheck-ops",
 		ProjectID:       project.ID,
