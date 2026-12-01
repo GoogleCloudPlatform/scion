@@ -1767,11 +1767,16 @@ func (s *Server) cloneSharedWorkspaceProject(ctx context.Context, project *store
 
 	// Seed the .scion project on top of the cloned workspace, with the hub
 	// project ID as the workspace project identity (replacing any identity
-	// the repository carries).
+	// the repository carries). Without project initialization, agents fail
+	// later with a 409 conflict, so a failure here fails the clone. The
+	// detailed error may name host paths, so it is logged here and the
+	// returned error (which reaches the API response) is fixed text.
 	scionDir := filepath.Join(workspacePath, ".scion")
 	if err := config.InitProject(scionDir, nil, config.InitProjectOpts{SkipRuntimeCheck: true, ProjectID: project.ID}); err != nil {
 		s.projectsLogger().Warn("failed to initialize .scion in cloned workspace",
 			"project_id", project.ID, "error", err.Error())
+		_ = util.RemoveAllSafe(workspacePath)
+		return errors.New("shared workspace clone failed: could not initialize .scion project")
 	}
 
 	s.writeHubConnectionSettings(project, scionDir)
