@@ -477,7 +477,7 @@ func artifactPermissionUses(t *testing.T, constants map[string]string, skipHubFu
 			if vs, ok := n.(*ast.ValueSpec); ok {
 				// The test-admin policy classification lists every
 				// permission ID; a classification is not a check.
-				if !inArtifacts && fileName == "test_admin_policy.go" && len(vs.Names) == 1 && vs.Names[0].Name == "testAdminPermissionPolicy" {
+				if !inArtifacts && fileName == "authz_test_admin_policy.go" && len(vs.Names) == 1 && vs.Names[0].Name == "testAdminPermissionPolicy" {
 					skip[vs] = true
 					return false
 				}
