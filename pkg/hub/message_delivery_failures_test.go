@@ -853,17 +853,64 @@ func TestHandleBrokerMessageFailures_Deliveries(t *testing.T) {
 		assert.True(t, pub.called, "expected live SSE event to be published")
 		assert.NoError(t, pub.ctxErr, "PublishUserMessage must receive a live finalization context, not the cancelled request context")
 	})
+
+	t.Run("unconfirmed_publishes_live_SSE_partial_update_for_user_sender", func(t *testing.T) {
+		srv, s := testServer(t)
+		ctx := context.Background()
+
+		projectID := setupBrokerTestProject(t, s)
+		target := setupBrokerTestAgent(t, s, projectID, "partial-live-target", "running")
+
+		pub := &ctxCheckEventPublisher{}
+		srv.SetEventPublisher(pub)
+
+		msgID := api.NewUUID()
+		require.NoError(t, s.CreateMessage(ctx, &store.Message{
+			ID:            msgID,
+			ProjectID:     projectID,
+			Sender:        "user:alice@example.com",
+			SenderID:      tid("user-alice-partial"),
+			Recipient:     "agent:" + target.Slug,
+			RecipientID:   target.ID,
+			Msg:           "hello partial",
+			Type:          messages.TypeInstruction,
+			AgentID:       target.ID,
+			CreatedAt:     time.Now(),
+			DispatchState: store.MessageDispatchDispatched,
+		}))
+
+		ok := srv.applyBrokerMessageDeliveryOutcome(ctx, target.RuntimeBrokerID, messageDeliveryConfirmation{
+			MessageID: msgID,
+			AgentID:   target.ID,
+			ProjectID: target.ProjectID,
+			Outcome:   "unconfirmed",
+			Stage:     "confirm",
+			Attempts:  2,
+		})
+		assert.True(t, ok)
+		assert.True(t, pub.called, "expected live SSE event to be published for partial/unconfirmed delivery")
+		assert.NoError(t, pub.ctxErr)
+		require.NotNil(t, pub.msg)
+		assert.Equal(t, msgID, pub.msg.ID)
+		assert.Equal(t, store.MessageDispatchPartial, pub.msg.DispatchState)
+		assert.Equal(t, store.DeliveryStatusUnconfirmed, pub.msg.DeliveryStatus)
+	})
 }
 
 type ctxCheckEventPublisher struct {
 	noopEventPublisher
 	called bool
 	ctxErr error
+	msg    *store.Message
 }
 
-func (p *ctxCheckEventPublisher) PublishUserMessage(ctx context.Context, _ *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, _ ...ChatEventOption) {
+func (p *ctxCheckEventPublisher) PublishUserMessage(ctx context.Context, msg *store.Message, _ []AttachmentRef, _ []artifacts.MessageRef, _ ...ChatEventOption) {
 	p.called = true
 	p.ctxErr = ctx.Err()
+	if msg != nil {
+		cp := *msg
+		p.msg = &cp
+	}
 }
 
 type casLossDeliveryStore struct {
