@@ -4903,8 +4903,9 @@ func (s *Server) ensureSigningKeyWithSource(ctx context.Context, keyName string,
 	// Snapshot whether any hub signing keys already exist before this startup
 	// generates or persists any, so genuine first-boot generation of all
 	// startup signing keys is distinguishable from regenerating a key on an
-	// existing hub.
-	isFirstBoot := s.isInitialSigningKeyBootstrap(ctx)
+	// existing hub. Only applies when the local DB is authoritative (never for
+	// GCP Secret Manager, where a DB reset can leave existing keys in SM).
+	isFirstBoot := !isGCPBackend && s.isInitialSigningKeyBootstrap(ctx)
 
 	slog.Info("ensureSigningKey: resolving key",
 		"key", keyName,
@@ -5162,34 +5163,30 @@ func (s *Server) ensureSigningKeyWithSource(ctx context.Context, keyName string,
 }
 
 // isInitialSigningKeyBootstrap reports whether no hub signing or internal
-// infrastructure keys existed in the store or secret backend when this Server
-// instance began resolving signing keys (genuine first boot). The result is
-// snapshotted once per Server instance so that generating the first key during
-// startup does not cause subsequent startup keys in the same boot to log a
-// spurious token-invalidation error. Any lookup error fails closed (returns
-// false) so a key regeneration on an existing hub is never masked.
+// infrastructure keys existed in the store when this Server instance began
+// resolving signing keys (genuine first boot on a DB-backed hub). Always
+// returns false for GCP Secret Manager backends because GCPBackend.List reads
+// only the local database and cannot rule out existing keys in Secret Manager
+// after a database reset. The result is snapshotted once per Server instance
+// using the first ensureSigningKey caller's context (startup callers run first;
+// any lookup or context error fails closed to false) so that generating the
+// first key during startup does not cause subsequent startup keys in the same
+// boot to log a spurious token-invalidation error.
 func (s *Server) isInitialSigningKeyBootstrap(ctx context.Context) bool {
+	if _, isGCPBackend := s.secretBackend.(*secret.GCPBackend); isGCPBackend {
+		return false
+	}
 	s.signingKeyBootstrapOnce.Do(func() {
-		if s.store != nil {
-			secrets, err := s.store.ListSecrets(ctx, store.SecretFilter{Scope: store.ScopeHub})
-			if err != nil {
-				return
-			}
-			for _, sec := range secrets {
-				if sec.SecretType == store.SecretTypeInternal || isInfraBackup(sec.Key, store.ScopeHub) {
-					return
-				}
-			}
+		if s.store == nil {
+			return
 		}
-		if s.secretBackend != nil {
-			metas, err := s.secretBackend.List(ctx, secret.Filter{Scope: store.ScopeHub})
-			if err != nil {
+		secrets, err := s.store.ListSecrets(ctx, store.SecretFilter{Scope: store.ScopeHub})
+		if err != nil {
+			return
+		}
+		for _, sec := range secrets {
+			if sec.SecretType == store.SecretTypeInternal || isInfraBackup(sec.Key, store.ScopeHub) {
 				return
-			}
-			for _, meta := range metas {
-				if meta.SecretType == store.SecretTypeInternal || isInfraBackup(meta.Name, store.ScopeHub) {
-					return
-				}
 			}
 		}
 		s.signingKeyInitialBootstrap = true
