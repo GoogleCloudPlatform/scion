@@ -343,9 +343,13 @@ func createAgentViaHubWithSecrets(hubCtx *HubContext, agentName string, task str
 		return wrapHubError(fmt.Errorf("failed to create agent via Hub: %w", err))
 	}
 
+	localCheckout := hasLocalProjectCheckout(hubCtx)
+
 	// Advance watermark to the hub-assigned creation time so this agent
-	// won't trigger a sync warning on the next 'scion ls'.
-	if resp.Agent != nil && !resp.Agent.Created.IsZero() {
+	// won't trigger a sync warning on the next 'scion ls'. Only write
+	// local state when the target is an existing local project checkout
+	// (ptone/scion#7823).
+	if localCheckout && resp.Agent != nil && !resp.Agent.Created.IsZero() {
 		hubsync.UpdateLastSyncedAt(hubCtx.ProjectPath, resp.Agent.Created)
 		hubsync.AddSyncedAgent(hubCtx.ProjectPath, agentName)
 	}
@@ -357,15 +361,29 @@ func createAgentViaHubWithSecrets(hubCtx *HubContext, agentName string, task str
 		return outputJSON(hubCreateResult(agentName, resp))
 	}
 
-	// For a local broker, print the agent directory path so the user can
-	// inspect or tweak its files.
+	// For a local broker on a local checkout, print the agent directory path
+	// so the user can inspect or tweak its files.
 	agentDir := ""
-	if resp.Agent != nil && hubCtx.BrokerID != "" && hubCtx.ProjectPath != "" {
+	if localCheckout && resp.Agent != nil && hubCtx.BrokerID != "" {
 		agentDir = filepath.Join(hubCtx.ProjectPath, "agents", agentName)
 	}
 	writeHubCreateText(os.Stderr, agentName, resp, agentDir)
 
 	return nil
+}
+
+// hasLocalProjectCheckout reports whether hubCtx points at an existing local
+// project checkout rather than a hub project reference (--project <slug|id>)
+// or a synthetic non-existent path returned outside a project (ptone/scion#7823).
+func hasLocalProjectCheckout(hubCtx *HubContext) bool {
+	if hubCtx == nil || hubCtx.ProjectPath == "" {
+		return false
+	}
+	if projectPath != "" && hubsync.IsHubProjectRef(projectPath) {
+		return false
+	}
+	info, err := os.Stat(hubCtx.ProjectPath)
+	return err == nil && info.IsDir()
 }
 
 func init() {
