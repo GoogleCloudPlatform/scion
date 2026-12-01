@@ -2367,11 +2367,19 @@ describe('scion-chat-message code block copy (ptone/scion#7555)', () => {
     const el = await mount('run ```make fixture``` now');
     let btn: HTMLButtonElement | null = null;
     await vi.waitFor(() => {
-      btn = el.shadowRoot!.querySelector<HTMLButtonElement>('.md-content pre .copy-btn');
+      btn = el.shadowRoot!.querySelector<HTMLButtonElement>('.md-content .md-pre-wrap .copy-btn');
       expect(btn).not.toBeNull();
     });
     return btn!;
   }
+
+  it('wraps <pre> in .md-pre-wrap with .copy-btn as a sibling', async () => {
+    const btn = await copyButton();
+    const wrap = btn.parentElement;
+    expect(wrap?.classList.contains('md-pre-wrap')).toBe(true);
+    expect(wrap?.querySelector('pre')).not.toBeNull();
+    expect(wrap?.querySelector('pre .copy-btn')).toBeNull();
+  });
 
   it('copies the code and shows "Copied!" on the button, with no toast', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);

@@ -594,4 +594,104 @@ describe('scion-chat-starred-list: final presentation', () => {
     expect(el.shadowRoot!.activeElement).toBe(more);
     expect(more.hasAttribute('disabled')).toBe(false);
   });
+
+  it('keeps focus in the desktop panel through empty-list Retry and recovery so Escape still closes it', async () => {
+    let releaseRetry: (r: Response) => void = () => {};
+    apiFetch
+      .mockResolvedValueOnce(json({}, 500))
+      .mockImplementationOnce(() => new Promise<Response>((r) => (releaseRetry = r)));
+    const el = await mount();
+    await openPanel(el);
+    await vi.waitFor(() => expect(slButton(el, 'Retry')).toBeDefined());
+
+    const retry = slButton(el, 'Retry')!;
+    retry.focus();
+    expect(el.shadowRoot!.activeElement).toBe(retry);
+    retry.click();
+    await el.updateComplete;
+
+    // Loading state detached the Retry button; focus must stay on the panel.
+    const panel = el.shadowRoot!.querySelector<HTMLElement>('.panel')!;
+    expect(el.shadowRoot!.querySelector('[role="status"]')?.textContent).toContain('Loading');
+    expect(el.shadowRoot!.activeElement).toBe(panel);
+
+    releaseRetry(json({ items: [item(1)] }));
+    await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
+    expect(el.shadowRoot!.activeElement).toBe(panel);
+
+    // Escape dispatched on the active element closes the list and restores focus to the trigger.
+    (el.shadowRoot!.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    expect(el.isOpen).toBe(false);
+    await vi.waitFor(() => expect(el.shadowRoot!.activeElement).toBe(button(el)));
+  });
+
+  it('keeps focus in the desktop panel through inline-error Retry and recovery so Escape still closes it', async () => {
+    let releaseRetry: (r: Response) => void = () => {};
+    apiFetch
+      .mockResolvedValueOnce(json({ items: [item(2)] }))
+      .mockResolvedValueOnce(json({}, 503))
+      .mockImplementationOnce(() => new Promise<Response>((r) => (releaseRetry = r)));
+    const el = await mount();
+    await openPanel(el);
+    await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
+
+    // A failed reconcile keeps existing rows and shows the inline Retry alert.
+    fakeStateManager.dispatchEvent(new CustomEvent('chat-stars-updated'));
+    await vi.waitFor(() => expect(slButton(el, 'Retry')).toBeDefined());
+
+    const retry = slButton(el, 'Retry')!;
+    retry.focus();
+    expect(el.shadowRoot!.activeElement).toBe(retry);
+    retry.click();
+    await el.updateComplete;
+
+    // While loading with existing rows, the inline Retry button stays in the DOM and keeps focus.
+    expect(el.shadowRoot!.activeElement).toBe(retry);
+
+    // Recovery clears the inline alert and removes the Retry button; focus moves to the panel.
+    releaseRetry(json({ items: [item(3), item(2)] }));
+    await vi.waitFor(() => expect(entries(el)).toHaveLength(2));
+    expect(el.shadowRoot!.querySelector('[role="alert"]')).toBeNull();
+    const panel = el.shadowRoot!.querySelector<HTMLElement>('.panel')!;
+    expect(el.shadowRoot!.activeElement).toBe(panel);
+
+    // Escape dispatched on the active element closes the list and restores focus to the trigger.
+    (el.shadowRoot!.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    expect(el.isOpen).toBe(false);
+    await vi.waitFor(() => expect(el.shadowRoot!.activeElement).toBe(button(el)));
+  });
+
+  it('does not steal focus back if the user moves focus while Retry is in flight', async () => {
+    let releaseRetry: (r: Response) => void = () => {};
+    apiFetch
+      .mockResolvedValueOnce(json({ items: [item(2)] }))
+      .mockResolvedValueOnce(json({}, 503))
+      .mockImplementationOnce(() => new Promise<Response>((r) => (releaseRetry = r)));
+    const el = await mount();
+    await openPanel(el);
+    await vi.waitFor(() => expect(entries(el)).toHaveLength(1));
+
+    fakeStateManager.dispatchEvent(new CustomEvent('chat-stars-updated'));
+    await vi.waitFor(() => expect(slButton(el, 'Retry')).toBeDefined());
+
+    const retry = slButton(el, 'Retry')!;
+    retry.focus();
+    retry.click();
+    await el.updateComplete;
+
+    // User deliberately moves focus to an entry before the retry completes.
+    entries(el)[0].focus();
+    expect(el.shadowRoot!.activeElement).toBe(entries(el)[0]);
+
+    releaseRetry(json({ items: [item(3), item(2)] }));
+    await vi.waitFor(() => expect(entries(el)).toHaveLength(2));
+    // Focus stays on the surviving entry rather than jumping to the panel.
+    expect(el.shadowRoot!.activeElement).toBe(entries(el)[1]);
+  });
 });

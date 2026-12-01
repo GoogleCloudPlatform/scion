@@ -28,8 +28,9 @@
  */
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
+import { emitEventSourceUpdate } from '../event-source-stub.js';
 import { touchScroll } from './helpers.js';
-import { PROJECT_A } from './mock-api.js';
+import { HUMAN_MEMBER_ID, PROJECT_A } from './mock-api.js';
 import { isPhone, mockThread, msgId, setupStarRail, type StarRailHub } from './star-rail-mock.js';
 
 const KEY = 'topic-mock-planning';
@@ -407,5 +408,40 @@ test.describe('starred messages: keyboard', () => {
     await expect(last).toHaveAttribute('tabindex', '-1');
     await page.keyboard.press('Tab');
     expect(await focusedMessageId(page)).toBe('');
+  });
+
+  test('empty-list and inline-error Retry keep focus in the desktop panel so Escape closes it', async ({
+    page,
+  }) => {
+    const { list } = await setup(page);
+    await openConversation(page);
+
+    // 1. Empty-list Retry: initial load fails, Retry recovers, Escape closes and returns focus.
+    list.failNext = 1;
+    await trigger(page).focus();
+    await page.keyboard.press('Enter');
+    const emptyAlert = listSurface(page).locator('[role="alert"]');
+    await expect(emptyAlert).toBeVisible();
+    await emptyAlert.locator('sl-button', { hasText: 'Retry' }).click();
+    await expect(entries(page)).toHaveCount(20);
+    await page.keyboard.press('Escape');
+    await expect(listSurface(page)).toHaveCount(0);
+    expect((await deepFocus(page))?.cls).toContain('trigger');
+
+    // 2. Inline-error Retry: list is open with rows, a refresh fails, inline Retry recovers, Escape closes.
+    await page.keyboard.press('Enter');
+    await expect(entries(page)).toHaveCount(20);
+    list.failNext = 1;
+    await emitEventSourceUpdate(page, `user.${HUMAN_MEMBER_ID}.chat.stars`, {
+      action: 'changed',
+    });
+    const inlineAlert = listSurface(page).locator('.status.inline[role="alert"]');
+    await expect(inlineAlert).toBeVisible();
+    await inlineAlert.locator('sl-button', { hasText: 'Retry' }).click();
+    await expect(inlineAlert).toHaveCount(0);
+    await expect(entries(page)).toHaveCount(20);
+    await page.keyboard.press('Escape');
+    await expect(listSurface(page)).toHaveCount(0);
+    expect((await deepFocus(page))?.cls).toContain('trigger');
   });
 });
