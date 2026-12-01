@@ -66,17 +66,38 @@ func TestRunID_CreateStartRestartMintPersistAndSend(t *testing.T) {
 	if err := f.dispatcher.DispatchAgentStart(ctx, f.agent, "", false); err != nil {
 		t.Fatalf("DispatchAgentStart: %v", err)
 	}
-	check("start", f.client.lastStartExtras.RunID)
+	startRun := f.client.lastStartExtras.RunID
+	check("start", startRun)
+	if f.client.lastStartExtras.PreviousRunID != "" {
+		t.Fatalf("start must not set PreviousRunID, got %q", f.client.lastStartExtras.PreviousRunID)
+	}
 
 	if err := f.dispatcher.DispatchAgentRestart(ctx, f.agent); err != nil {
 		t.Fatalf("DispatchAgentRestart: %v", err)
 	}
-	check("restart", f.client.lastRestartExtras.RunID)
+	firstRestartRun := f.client.lastRestartExtras.RunID
+	check("restart", firstRestartRun)
+	if got := f.client.lastRestartExtras.PreviousRunID; got != startRun {
+		t.Fatalf("restart PreviousRunID = %q, want %q", got, startRun)
+	}
 
 	if err := f.dispatcher.DispatchAgentRestart(ctx, f.agent); err != nil {
 		t.Fatalf("second DispatchAgentRestart: %v", err)
 	}
 	check("second restart", f.client.lastRestartExtras.RunID)
+	if got := f.client.lastRestartExtras.PreviousRunID; got != firstRestartRun {
+		t.Fatalf("second restart PreviousRunID = %q, want %q", got, firstRestartRun)
+	}
+
+	// An agent with no prior run ID sends an empty PreviousRunID so older
+	// brokers and legacy agents keep name-scoped stop behaviour.
+	fEmpty := newRunIDFixture(t, "runid-restart-empty-prev")
+	if err := fEmpty.dispatcher.DispatchAgentRestart(ctx, fEmpty.agent); err != nil {
+		t.Fatalf("DispatchAgentRestart (no prior run): %v", err)
+	}
+	if got := fEmpty.client.lastRestartExtras.PreviousRunID; got != "" {
+		t.Fatalf("restart without prior run sent PreviousRunID = %q, want empty", got)
+	}
 }
 
 // Create-with-gather's first pass and finalize_env each carry a fresh run
@@ -530,18 +551,24 @@ func TestControlChannelBrokerClient_DeleteAgentSendsRunID(t *testing.T) {
 	}
 }
 
-// The start and restart payloads carry runId (both transports share
-// applyStartExtras).
+// The start and restart payloads carry runId and previousRunId (both
+// transports share applyStartExtras).
 func TestApplyStartExtras_RunID(t *testing.T) {
 	payload := map[string]interface{}{}
-	applyStartExtras(payload, StartExtras{RunID: "run-1"})
+	applyStartExtras(payload, StartExtras{RunID: "run-1", PreviousRunID: "run-0"})
 	if payload["runId"] != "run-1" {
 		t.Errorf("payload runId = %v, want run-1", payload["runId"])
+	}
+	if payload["previousRunId"] != "run-0" {
+		t.Errorf("payload previousRunId = %v, want run-0", payload["previousRunId"])
 	}
 	payload = map[string]interface{}{}
 	applyStartExtras(payload, StartExtras{})
 	if _, ok := payload["runId"]; ok {
 		t.Error("runId sent without a run ID")
+	}
+	if _, ok := payload["previousRunId"]; ok {
+		t.Error("previousRunId sent without a previous run ID")
 	}
 }
 

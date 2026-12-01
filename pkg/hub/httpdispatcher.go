@@ -4838,6 +4838,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		return err
 	}
 	extras.RunID = runID
+	extras.PreviousRunID = previousRunID
 	setStartEnvToken(resolvedEnv, &envClassifications, token)
 	// As on start: the classifications carry the issued credential's
 	// secret-bootstrap kind, without which the broker drops it.

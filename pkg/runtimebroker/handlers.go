@@ -5173,8 +5173,9 @@ func (s *Server) trackedStartRunID(id, projectID, queryRunID, bodyRunID string) 
 // the resolved entry is stopped without re-resolving by name.
 //
 // A legacy entry with no run label carries requestRunID instead (empty for
-// a legacy stop and for restart's stop leg), as deleteRunRef does for a
-// run-scoped delete. A run-scoped stop therefore acts on an unlabelled pod
+// a legacy stop, or for a restart whose hub sent no previous run ID), as
+// deleteRunRef does for a run-scoped delete. A run-scoped stop therefore acts
+// on an unlabelled pod
 // exactly as a run-scoped delete does: the pod matches by name (a legacy
 // pod predates run IDs), and the runtime's run-checked path still applies,
 // so a pod recreated by another run after the lookup is left alone with
@@ -5272,6 +5273,11 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		// RunID is the hub-minted identity of the run this restart starts
 		// (ptone/scion#2550); see CreateAgentRequest.RunID.
 		RunID string `json:"runId,omitempty"`
+		// PreviousRunID is the run identity the hub expects this restart's
+		// stop leg to replace (ptone/scion#3673). Empty keeps name-scoped
+		// stop behaviour for compatibility with older hubs or agents without
+		// a recorded run ID.
+		PreviousRunID string `json:"previousRunId,omitempty"`
 		// NoAuth mirrors the same field on the start path.
 		NoAuth bool `json:"noAuth,omitempty"`
 		// GitHubTokenInstallationOnly mirrors CreateAgentRequest.GitHubTokenInstallationOnly.
@@ -5379,17 +5385,23 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	// runtime checks.
 	agentName := id
 	var projectPath string
-	match, matchErr := s.lookupAgentMatch(ctx, id, projectID)
-	if own := s.ownRuntimeFor(ctx); own != nil && errors.Is(matchErr, ErrAgentNotFound) {
-		// Restart starts the agent in the runtime its saved profile selects
-		// now, which can differ from the one it is running in (the
-		// profile's runtime or namespace was changed). If the agent's own
-		// runtime holds no container for it, search the other registered
-		// runtimes (previousRuntimeMatch), so the stop below reaches a
-		// container left in a previous runtime instead of leaving it running
-		// beside the new one.
-		match, matchErr = s.previousRuntimeMatch(ctx, own, id, projectID, match, matchErr,
-			"Restart: runtime list failed while searching the other runtimes; skipped")
+	var match agentMatch
+	var matchErr error
+	if restartReq.PreviousRunID != "" {
+		match, matchErr = s.lookupAgentMatchForRun(ctx, id, projectID, restartReq.PreviousRunID)
+	} else {
+		match, matchErr = s.lookupAgentMatch(ctx, id, projectID)
+		if own := s.ownRuntimeFor(ctx); own != nil && errors.Is(matchErr, ErrAgentNotFound) {
+			// Restart starts the agent in the runtime its saved profile selects
+			// now, which can differ from the one it is running in (the
+			// profile's runtime or namespace was changed). If the agent's own
+			// runtime holds no container for it, search the other registered
+			// runtimes (previousRuntimeMatch), so the stop below reaches a
+			// container left in a previous runtime instead of leaving it running
+			// beside the new one.
+			match, matchErr = s.previousRuntimeMatch(ctx, own, id, projectID, match, matchErr,
+				"Restart: runtime list failed while searching the other runtimes; skipped")
+		}
 	}
 	if match.matched {
 		if match.entry.Name != "" {
@@ -5582,12 +5594,34 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		}
 	}
 
-	// Stop then start — tolerate stop errors since the container may already
-	// be exited and the subsequent start will handle cleanup.
-	// The lookup also returns the manager whose runtime reported the
-	// target, so the stop goes to that same runtime (default or auxiliary).
-	stopTarget, stopMgr, err := s.projectScopedTargetFrom(ctx, id, projectID, match, matchErr)
+	// Stop then start — tolerate only "already stopped / not found" stop
+	// errors; any other stop failure aborts the restart so we never start a
+	// new run on top of an un-stopped one (ptone/scion#3063).
+	// When PreviousRunID is set (ptone/scion#3673), the lookup above was
+	// run-scoped and we never fall back to the bare slug when nothing of
+	// that run was found.
+	var stopTarget string
+	var stopMgr agent.Manager
+	err = nil
+	if restartReq.PreviousRunID == "" || match.containerID != "" || (matchErr != nil && !errors.Is(matchErr, ErrAgentNotFound)) {
+		stopTarget, stopMgr, err = s.projectScopedTargetFrom(ctx, id, projectID, match, matchErr)
+	}
 	if err != nil {
+		// Another run already holds the agent's name: abort without stopping
+		// it or starting a new run on top of it (ptone/scion#3673).
+		var otherRuns *otherRunsHoldNameError
+		if errors.As(err, &otherRuns) {
+			s.agentLifecycleLog.Warn("Restart: another run holds the agent name, aborting restart",
+				"agent_id", id, "project_id", projectID,
+				"previous_run_id", restartReq.PreviousRunID, "current_run_id", otherRuns.currentRunID)
+			trace.SpanFromContext(ctx).SetStatus(codes.Error, scionrt.ErrRunConflict.Error())
+			var details map[string]interface{}
+			if otherRuns.currentRunID != "" {
+				details = map[string]interface{}{api.BrokerErrorDetailCurrentRunID: otherRuns.currentRunID}
+			}
+			writeError(w, http.StatusConflict, ErrCodeConflict, scionrt.ErrRunConflict.Error(), details)
+			return
+		}
 		// A lookup error other than "not found" must abort the restart
 		// without starting a second container — otherwise a runtime hiccup
 		// during the stop-target lookup would leave two containers running
@@ -5607,11 +5641,22 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 	// the start below create it.
 	if stopTarget == "" {
 		s.agentLifecycleLog.Warn("Restart: agent not found in project, proceeding with start", "agent_id", id)
-	} else if err := stopMgr.StopTarget(ctx, resolvedStopRef(stopTarget, match, "")); err != nil {
+	} else if err := stopMgr.StopTarget(ctx, resolvedStopRef(stopTarget, match, restartReq.PreviousRunID)); err != nil {
 		if isContainerStopTolerable(err) {
 			s.agentLifecycleLog.Warn("Restart: stop target not found or already stopped, proceeding with start", "agent_id", id, "error", err)
+		} else if errors.Is(err, scionrt.ErrRunMismatch) {
+			s.agentLifecycleLog.Warn("Restart: stop target belongs to another run, aborting restart",
+				"agent_id", id, "project_id", projectID, "previous_run_id", restartReq.PreviousRunID, "error", err)
+			trace.SpanFromContext(ctx).SetStatus(codes.Error, scionrt.ErrRunConflict.Error())
+			var details map[string]interface{}
+			if current, ok := s.currentRunID(ctx, mgr, id, projectID); ok && current != "" {
+				details = map[string]interface{}{api.BrokerErrorDetailCurrentRunID: current}
+			}
+			writeError(w, http.StatusConflict, ErrCodeConflict, scionrt.ErrRunConflict.Error(), details)
+			return
 		} else {
-			s.agentLifecycleLog.Warn("Restart: stop failed, proceeding with start anyway", "agent_id", id, "error", err)
+			s.writeRuntimeOpError(w, ctx, "stop agent before restart", err, "agent_id", id, "project_id", projectID)
+			return
 		}
 	}
 

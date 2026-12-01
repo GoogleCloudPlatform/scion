@@ -751,8 +751,10 @@ func (s *Server) assignDiscoveryClientset(mgr agent.Manager) (kubernetes.Interfa
 	var rt scionrt.Runtime
 	if am, ok := mgr.(*agent.AgentManager); ok {
 		rt = am.Runtime
-	} else if mgr != nil && mgr == s.manager {
-		rt = s.runtime
+	} else if mgr != nil {
+		if defMgr, defRT, _ := s.defaultPair(); defMgr != nil && mgr == defMgr {
+			rt = defRT
+		}
 	}
 	k8sRT, ok := rt.(*scionrt.KubernetesRuntime)
 	if !ok || k8sRT == nil || k8sRT.Client == nil || k8sRT.Client.Clientset == nil {

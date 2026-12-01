@@ -1130,6 +1130,11 @@ type StartExtras struct {
 	// RunID is the run identity the hub minted for this start or restart;
 	// the broker labels the new runtime entry with it (ptone/scion#2550).
 	RunID string
+	// PreviousRunID is the run identity the hub expects a restart's stop leg
+	// to replace (wire key previousRunId, ptone/scion#3673). Set on restart
+	// only; empty keeps name-scoped stop behaviour for compatibility with
+	// older hubs or agents without a recorded run ID.
+	PreviousRunID string
 	// HubAgentDefaults carries the hub defaults a start applies at the
 	// broker's lowest tier (see startHubAgentDefaults). Nil = none.
 	HubAgentDefaults *RemoteHubAgentDefaults
@@ -1264,6 +1269,9 @@ func applyStartExtras(payload map[string]interface{}, extras StartExtras) {
 	}
 	if extras.RunID != "" {
 		payload["runId"] = extras.RunID
+	}
+	if extras.PreviousRunID != "" {
+		payload["previousRunId"] = extras.PreviousRunID
 	}
 	if extras.NoAuth {
 		payload["noAuth"] = true
