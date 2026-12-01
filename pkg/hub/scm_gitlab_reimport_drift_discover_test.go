@@ -827,7 +827,7 @@ func TestSCMSkillsDiscoverDirectory_MultiProviderAndExperimentOff(t *testing.T) 
 				require.NoError(t, nerr, "NormalizeSkillURI(%q)", sk.URI)
 				assert.Equal(t, sk.URI, norm)
 
-				addRec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/projects/"+project.ID+"/skills", api.SkillInjectionEntry{
+				addRec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/projects/"+project.ID+"/injected-skills", api.SkillInjectionEntry{
 					SkillURI: sk.URI,
 				})
 				require.Equal(t, http.StatusCreated, addRec.Code, "add %q: %s", sk.URI, addRec.Body.String())
