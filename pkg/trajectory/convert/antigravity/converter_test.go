@@ -2126,3 +2126,142 @@ func TestAntigravityConverter_SchemaDriftErrorDeterminism(t *testing.T) {
 		})
 	}
 }
+
+// TestAntigravityConverter_K3GenerationsFallbackAndNoDoubleCount verifies K=3
+// snapshot generations for the same .db path:
+//   - all 3 valid: decodes only the newest (gen 2), no double counting, 0 parse errors;
+//   - newest (gen 2) corrupt: counts 1 parse error and falls back to gen 1, no double counting;
+//   - top two (gen 2 & gen 1) corrupt: counts 2 parse errors and falls back to gen 0.
+func TestAntigravityConverter_K3GenerationsFallbackAndNoDoubleCount(t *testing.T) {
+	baseSec := uint64(time.Date(2026, 11, 26, 15, 30, 0, 0, time.UTC).Unix())
+
+	row0 := testStepRow{
+		idx: 1, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec,
+		primary: &testPBUsage{modelID: 1466, hasInput: true, input: 100, hasOutput: true, output: 10, id11: "req-k3-0"},
+	}
+	row1 := testStepRow{
+		idx: 2, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec + 10,
+		primary: &testPBUsage{modelID: 1466, hasInput: true, input: 200, hasOutput: true, output: 20, id11: "req-k3-1"},
+	}
+	row2 := testStepRow{
+		idx: 3, stepType: 15, modelID: 1466, modelName: "gemini-4-neon", startSecs: baseSec + 20,
+		primary: &testPBUsage{modelID: 1466, hasInput: true, input: 300, hasOutput: true, output: 30, id11: "req-k3-2"},
+	}
+
+	gen0Valid := buildSyntheticDBBytes(t, nil, []testStepRow{row0})
+	gen1Valid := buildSyntheticDBBytes(t, nil, []testStepRow{row0, row1})
+	gen2Valid := buildSyntheticDBBytes(t, nil, []testStepRow{row0, row1, row2})
+
+	corruptCopy := func(src []byte) []byte {
+		dst := append([]byte(nil), src...)
+		for i := 4096; i < len(dst); i++ {
+			dst[i] ^= 0xFF
+		}
+		return dst
+	}
+	gen1Corrupt := corruptCopy(gen1Valid)
+	gen2Corrupt := corruptCopy(gen2Valid)
+
+	cases := []struct {
+		name           string
+		gens           [3][]byte
+		wantUsageCount int
+		wantTotalIn    int64
+		wantTotalOut   int64
+		wantParseErrs  int
+	}{
+		{
+			name:           "all_three_valid_uses_newest_only",
+			gens:           [3][]byte{gen0Valid, gen1Valid, gen2Valid},
+			wantUsageCount: 3,
+			wantTotalIn:    600,
+			wantTotalOut:   60,
+			wantParseErrs:  0,
+		},
+		{
+			name:           "newest_corrupt_falls_back_to_gen1",
+			gens:           [3][]byte{gen0Valid, gen1Valid, gen2Corrupt},
+			wantUsageCount: 2,
+			wantTotalIn:    300,
+			wantTotalOut:   30,
+			wantParseErrs:  1,
+		},
+		{
+			name:           "top_two_corrupt_falls_back_to_gen0",
+			gens:           [3][]byte{gen0Valid, gen1Corrupt, gen2Corrupt},
+			wantUsageCount: 1,
+			wantTotalIn:    100,
+			wantTotalOut:   10,
+			wantParseErrs:  2,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := kittest.CheckConformance(t, antigravity.New(), func() convert.Input {
+				return convert.Input{
+					HarnessVersion: "1.5.18",
+					WorkDir:        t.TempDir(),
+					Files: []convert.File{
+						{
+							NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-k3.db",
+							Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+							SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+							Generation:         0,
+							Size:               int64(len(tc.gens[0])),
+							Reader:             bytes.NewReader(tc.gens[0]),
+						},
+						{
+							NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-k3.db",
+							Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+							SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+							Generation:         1,
+							Size:               int64(len(tc.gens[1])),
+							Reader:             bytes.NewReader(tc.gens[1]),
+						},
+						{
+							NativeRelativePath: ".gemini/antigravity-cli/conversations/conv-k3.db",
+							Kind:               telemetrycontract.TrajectoryArtifactKindSnapshot,
+							SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+							Generation:         2,
+							Size:               int64(len(tc.gens[2])),
+							Reader:             bytes.NewReader(tc.gens[2]),
+						},
+					},
+				}
+			}, nil)
+
+			if len(res.Usage) != tc.wantUsageCount {
+				t.Fatalf("usage count = %d, want %d (usage=%+v)", len(res.Usage), tc.wantUsageCount, res.Usage)
+			}
+			var totalIn, totalOut int64
+			for _, u := range res.Usage {
+				if u.Input != nil {
+					totalIn += *u.Input
+				}
+				if u.Output != nil {
+					totalOut += *u.Output
+				}
+			}
+			if totalIn != tc.wantTotalIn || totalOut != tc.wantTotalOut {
+				t.Fatalf("totals = (in=%d, out=%d), want (%d, %d)", totalIn, totalOut, tc.wantTotalIn, tc.wantTotalOut)
+			}
+			if len(res.Metas) != 1 {
+				t.Fatalf("session_meta count = %d, want 1", len(res.Metas))
+			}
+			pe, hasPE := res.Metas[0].Stats["parse_error"].(map[string]any)
+			var gotErrs int
+			if hasPE {
+				switch v := pe["count"].(type) {
+				case int:
+					gotErrs = v
+				case float64:
+					gotErrs = int(v)
+				}
+			}
+			if gotErrs != tc.wantParseErrs {
+				t.Fatalf("stats.parse_error.count = %d, want %d (stats=%+v)", gotErrs, tc.wantParseErrs, res.Metas[0].Stats)
+			}
+		})
+	}
+}
