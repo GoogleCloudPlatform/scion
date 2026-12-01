@@ -70,6 +70,14 @@ export const SYSTEM_ONE_REACHABILITY_HINT =
   'Runs only when every earlier row passes; a model call per matching event; not evaluated in dry runs.';
 
 /**
+ * Closed unbound-instance copy passed to `<scion-system-one-instance-picker>`
+ * in pool-bound REPLACING mode so the picker does not contradict the host
+ * pool banner (ptone/scion#10372, UI-SH I1).
+ */
+export const SYSTEM_ONE_POOL_REPLACING_UNBOUND_HINT =
+  'No instance selected yet; the pool stays bound until you pick one.';
+
+/**
  * App-relative route template for the project System One instances settings
  * panel (ptone/scion#10188). Kept in one constant so it is easy to adjust if
  * System One's review changes the tab or path.
@@ -498,6 +506,7 @@ export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
     const boundInstance = readSystemOneSpecInstance(step.expr);
     const boundPool = !boundInstance ? readSystemOneSpecPool(step.expr) : undefined;
     const showPicker = !boundPool || (!readonly && Boolean(poolPickerRevealed));
+    const poolReplacing = Boolean(boundPool) && showPicker;
     return html`
       <div class="system-one-help" data-where-system-one-help=${index}>
         ${boundPool
@@ -544,6 +553,7 @@ export const SYSTEM_ONE_ROW_RENDERER: WhereDialectRowRenderer = {
                 .projectId=${projectId}
                 .value=${boundInstance}
                 .readonly=${readonly}
+                .unboundHint=${poolReplacing ? SYSTEM_ONE_POOL_REPLACING_UNBOUND_HINT : undefined}
                 data-where-system-one-picker=${index}
                 @value-changed=${(e: CustomEvent<{ value: string | undefined }>): void => {
                   if (readonly) return;

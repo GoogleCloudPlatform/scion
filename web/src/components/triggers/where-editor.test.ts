@@ -23,6 +23,7 @@ import {
   SYSTEM_ONE_ASK_ADMIN_HINT,
   SYSTEM_ONE_NEUTRAL_REMEDIATION_HINT,
   SYSTEM_ONE_NO_USABLE_REASON_TEXT,
+  SYSTEM_ONE_POOL_REPLACING_UNBOUND_HINT,
   SYSTEM_ONE_REACHABILITY_HINT,
   TRIGGER_SYSTEM_ONE_MAX_BYTES,
   buildProjectSystemOneInstancesSettingsPath,
@@ -1649,6 +1650,145 @@ describe('scion-trigger-where-editor', () => {
     await el.updateComplete;
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.restoreAllMocks();
+  });
+
+  it('passes closed unboundHint to the picker in pool REPLACING mode and leaves it unset on non-pool rows (#10372)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/system-one/available-instances')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                instances: [{ name: 'prod-s1', adapter: 'gemini', model: 'pro', enabled: true }],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (url.includes('/system-one/instances')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ instances: ['prod-s1'] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 404 }));
+      })
+    );
+
+    const collectDeepText = (root: Element | ShadowRoot | null | undefined): string => {
+      if (!root) return '';
+      let text = root.textContent ?? '';
+      for (const node of Array.from(root.querySelectorAll('*'))) {
+        if (node.shadowRoot) {
+          text += `\n${collectDeepText(node.shadowRoot)}`;
+        }
+      }
+      return text;
+    };
+
+    const nonPoolRule: TriggerMatchRuleSpec = Object.freeze({
+      dialect: 'system_one',
+      expr: '{"inputs":["event.type"],"spec":{"version":1,"questions":[]}}',
+    });
+    const poolRule: TriggerMatchRuleSpec = Object.freeze({
+      dialect: 'system_one',
+      expr: '{"inputs":["event.type"],"spec":{"version":1,"binding":{"pool":"fast-pool"},"questions":[]}}',
+    });
+
+    const el = document.createElement('scion-trigger-where-editor') as ScionTriggerWhereEditor;
+    el.projectId = 'proj-10372';
+    el.admittedDialects = [
+      { dialect: 'cel', admitted: true },
+      { dialect: 'system_one', admitted: true },
+    ];
+    el.rules = [nonPoolRule, poolRule];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    // 1. Non-pool row (row 0): unboundHint is UNSET, default picker copy renders unchanged.
+    const picker0 = el.shadowRoot?.querySelector(
+      '[data-where-system-one-picker="0"]'
+    ) as ScionSystemOneInstancePicker;
+    expect(picker0).toBeTruthy();
+    await vi.waitFor(() => {
+      expect(picker0.shadowRoot?.querySelector('[data-instance-unbound-hint]')).toBeTruthy();
+    });
+    expect(picker0.unboundHint).toBeUndefined();
+    const row0DeepText = collectDeepText(el.shadowRoot?.querySelector('[data-where-row="0"]'));
+    expect(row0DeepText).toContain('Unbound — resolved at evaluation from project allowlist');
+    expect(row0DeepText).toContain('Resolved at evaluation from the project allowlist.');
+    expect(row0DeepText).not.toContain(SYSTEM_ONE_POOL_REPLACING_UNBOUND_HINT);
+
+    // 2. Pool-bound row (row 1) starts COLLAPSED with no picker.
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="1"]')).toBeNull();
+
+    // 3. Entering REPLACING mode sets the closed unboundHint and removes contradictory copy.
+    (el.shadowRoot?.querySelector('[data-where-use-instance="1"]') as HTMLElement).click();
+    await el.updateComplete;
+    const picker1 = el.shadowRoot?.querySelector(
+      '[data-where-system-one-picker="1"]'
+    ) as ScionSystemOneInstancePicker;
+    expect(picker1).toBeTruthy();
+    await vi.waitFor(() => {
+      expect(picker1.shadowRoot?.querySelector('[data-instance-unbound-hint]')).toBeTruthy();
+    });
+    expect(picker1.unboundHint).toBe(SYSTEM_ONE_POOL_REPLACING_UNBOUND_HINT);
+
+    const row1DeepText = collectDeepText(el.shadowRoot?.querySelector('[data-where-row="1"]'));
+    expect(row1DeepText).toContain(
+      'Pool fast-pool remains bound until you pick an instance, or Keep pool'
+    );
+    expect(row1DeepText).toContain(SYSTEM_ONE_POOL_REPLACING_UNBOUND_HINT);
+    expect(row1DeepText).not.toContain('Unbound — resolved at evaluation');
+    expect(row1DeepText).not.toContain('Resolved at evaluation from the project allowlist');
+    expect(row1DeepText).not.toContain('Unbound');
+    expect(
+      picker1.shadowRoot?.querySelector('[data-instance-option-unbound]')?.textContent?.trim()
+    ).toBe(SYSTEM_ONE_POOL_REPLACING_UNBOUND_HINT);
+
+    // 4. Readonly mode leaves non-pool picker unboundHint unset and hides pool picker.
+    el.readonly = true;
+    await el.updateComplete;
+    await picker0.updateComplete;
+    expect(picker0.unboundHint).toBeUndefined();
+    expect(collectDeepText(el.shadowRoot?.querySelector('[data-where-row="0"]'))).toContain(
+      'Unbound (resolved at evaluation from project allowlist)'
+    );
+    expect(el.shadowRoot?.querySelector('[data-where-system-one-picker="1"]')).toBeNull();
+
+    // 5. Picking an instance then clearing it transitions row 1 to a normal unbound non-pool row
+    //    with unboundHint unset (restoring default picker copy).
+    el.readonly = false;
+    await el.updateComplete;
+    const picker1Again = el.shadowRoot?.querySelector(
+      '[data-where-system-one-picker="1"]'
+    ) as ScionSystemOneInstancePicker;
+    expect(picker1Again).toBeTruthy();
+    picker1Again.dispatchEvent(
+      new CustomEvent('value-changed', { detail: { value: 'prod-s1' }, bubbles: true })
+    );
+    await el.updateComplete;
+    await picker1Again.updateComplete;
+    expect(picker1Again.unboundHint).toBeUndefined();
+
+    picker1Again.dispatchEvent(
+      new CustomEvent('value-changed', { detail: { value: undefined }, bubbles: true })
+    );
+    await el.updateComplete;
+    await vi.waitFor(() => {
+      expect(
+        picker1Again.shadowRoot?.querySelector('[data-instance-unbound-hint]')?.textContent
+      ).toContain('Resolved at evaluation from the project allowlist.');
+    });
+    expect(picker1Again.unboundHint).toBeUndefined();
+    expect(
+      picker1Again.shadowRoot?.querySelector('[data-instance-option-unbound]')?.textContent
+    ).toContain('Unbound — resolved at evaluation from project allowlist');
 
     vi.restoreAllMocks();
   });
