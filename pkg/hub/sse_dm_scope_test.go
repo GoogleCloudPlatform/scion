@@ -332,7 +332,9 @@ func TestPublishUserMessage_DMSubjectsScoped(t *testing.T) {
 func TestSSEViewer_GroupConversationAuthoritativeOverThreadID(t *testing.T) {
 	const userA, userB, agentID, groupConvID = "user-a", "user-b", "agent-1", "conv-group-1"
 	viewerB := &sseMessageViewer{
-		userID: userB,
+		userID:    userB,
+		attach:    map[string]bool{},
+		dmAllowed: map[string]bool{},
 		decideDM: func(convID string) (bool, bool) {
 			// Group conversation allows non-participants through the conversation check.
 			return convID == groupConvID, true
