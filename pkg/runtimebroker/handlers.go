@@ -5947,7 +5947,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 				return
 			}
 		}
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, ErrAgentNotFound) {
 			span.SetStatus(codes.Error, err.Error())
 			NotFound(w, "Agent")
 			return
