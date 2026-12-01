@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
-	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
@@ -342,27 +341,18 @@ func (s *Server) getTemplateDriftADOClient() *adofetch.Client {
 	})
 }
 
-func (s *Server) getTemplateDriftBitbucketClient() *bitbucketfetch.Client {
-	if s.templateBitbucketClient != nil {
-		return s.templateBitbucketClient
-	}
-	ep := bitbucketfetch.DefaultEndpoint()
-	doer := s.newImportBitbucketDoer(ep, s.templateDriftLimits())
-	return bitbucketfetch.New(bitbucketfetch.Options{
-		Endpoint:   ep,
-		Doer:       doer,
-		Cooldown:   s.bitbucketCooldown(),
-		MaxRetries: 0,
-	})
-}
-
+// getTemplateDriftSCMRegistry builds the SCM registry used by template drift
+// checks. Under scm.multi_provider it registers GitLab (per-file blob SHAs)
+// and Azure DevOps (folder TreeSHA). Bitbucket Cloud is intentionally omitted
+// because its /src directory listing API exposes neither a folder TreeSHA nor
+// per-file blob SHAs, so drift checks are skipped rather than spending API
+// calls on every agent creation.
 func (s *Server) getTemplateDriftSCMRegistry() *scmfetch.Registry {
 	reg := scmfetch.NewRegistry(nil)
 	reg.Register(githubfetch.NewFetcher(s.getTemplateDriftClient()))
 	if s.experimentEnabled(experiments.SCMMultiProvider) {
 		gitlabfetch.Register(reg, s.getTemplateDriftGitLabClient())
 		adofetch.Register(reg, s.getTemplateDriftADOClient())
-		bitbucketfetch.Register(reg, s.getTemplateDriftBitbucketClient())
 	}
 	return reg
 }
@@ -375,8 +365,6 @@ func (s *Server) scmCooldown(p scm.Provider) *scmfetch.Cooldown {
 		return s.gitlabCooldown()
 	case scm.AzureDevOps:
 		return s.adoCooldownTracker()
-	case scm.Bitbucket:
-		return s.bitbucketCooldown()
 	default:
 		return nil
 	}

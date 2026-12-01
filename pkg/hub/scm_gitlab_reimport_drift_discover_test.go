@@ -1356,12 +1356,13 @@ func TestADOAndBitbucketTemplateReimportAndDrift(t *testing.T) {
 		assert.Equal(t, sha2, tmpl.SourceCommit)
 		assert.NotEqual(t, hash1, tmpl.ContentHash)
 
-		// Drift check detects change when branch advances to sha3.
+		// Bitbucket Cloud /src listings expose neither TreeSHA nor per-file
+		// BlobSHA, so drift is explicitly skipped (nil target, zero wire calls).
 		repo.Branches["main"] = sha3
+		fake.ResetRequests()
 		target := srv.resolveTemplateDriftTarget(project, tmpl)
-		require.NotNil(t, target, "Bitbucket drift target must resolve")
-		warning := srv.checkTemplateDrift(ctx, project, tmpl, target, "agent-bb-1")
-		assert.Contains(t, warning, "may be out of date")
+		assert.Nil(t, target, "Bitbucket drift must be skipped explicitly")
+		assert.Empty(t, fake.Requests())
 	})
 }
 
