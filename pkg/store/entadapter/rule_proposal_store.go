@@ -360,25 +360,29 @@ func (s *RuleProposalStore) ListRuleProposals(
 }
 
 // CountPendingRuleProposalsByProposer counts proposals in status "pending" for
-// proposerPrincipalID within projectID (or across all projects when projectID
-// is empty).
+// proposerPrincipalID within projectID. Both projectID (non-nil UUID) and
+// proposerPrincipalID are required; empty values return ErrInvalidInput.
 func (s *RuleProposalStore) CountPendingRuleProposalsByProposer(ctx context.Context, projectID, proposerPrincipalID string) (int, error) {
+	if strings.TrimSpace(projectID) == "" {
+		return 0, fmt.Errorf("%w: project_id is required", store.ErrInvalidInput)
+	}
+	projectUUID, err := parseUUID(projectID)
+	if err != nil {
+		return 0, err
+	}
+	if projectUUID == uuid.Nil {
+		return 0, fmt.Errorf("%w: project_id must not be nil UUID", store.ErrInvalidInput)
+	}
 	if strings.TrimSpace(proposerPrincipalID) == "" {
 		return 0, fmt.Errorf("%w: proposer_principal_id is required", store.ErrInvalidInput)
 	}
-	q := s.client.RuleProposal.Query().
+	count, err := s.client.RuleProposal.Query().
 		Where(
+			ruleproposal.ProjectIDEQ(projectUUID),
 			ruleproposal.ProposerPrincipalIDEQ(proposerPrincipalID),
 			ruleproposal.StatusEQ(ruleproposal.StatusPending),
-		)
-	if projectID != "" {
-		projectUUID, err := parseUUID(projectID)
-		if err != nil {
-			return 0, err
-		}
-		q = q.Where(ruleproposal.ProjectIDEQ(projectUUID))
-	}
-	count, err := q.Count(ctx)
+		).
+		Count(ctx)
 	if err != nil {
 		return 0, mapError(err)
 	}
@@ -431,11 +435,9 @@ func (s *RuleProposalStore) TransitionRuleProposalStatus(
 			ruleproposal.StatusEQ(ruleproposal.Status(fromStatus)),
 		).
 		SetStatus(ruleproposal.Status(toStatus)).
-		SetUpdatedAt(now)
+		SetUpdatedAt(now).
+		SetDecidedAt(decidedAt)
 
-	if toStatus != store.RuleProposalStatusPending {
-		upd.SetDecidedAt(decidedAt)
-	}
 	if tr.ApproverPrincipalKind != "" {
 		upd.SetApproverPrincipalKind(tr.ApproverPrincipalKind)
 	}

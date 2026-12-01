@@ -175,8 +175,9 @@ type RuleProposalStore interface {
 	ListRuleProposals(ctx context.Context, filter RuleProposalFilter, opts ListOptions) (*ListResult[RuleProposal], error)
 
 	// CountPendingRuleProposalsByProposer returns the count of proposals in
-	// status "pending" for proposerPrincipalID within projectID (or across all
-	// projects when projectID is empty).
+	// status "pending" for proposerPrincipalID within projectID. Both projectID
+	// (valid non-nil UUID) and proposerPrincipalID are required; empty values
+	// return ErrInvalidInput.
 	CountPendingRuleProposalsByProposer(ctx context.Context, projectID, proposerPrincipalID string) (int, error)
 
 	// TransitionRuleProposalStatus atomically transitions a proposal from

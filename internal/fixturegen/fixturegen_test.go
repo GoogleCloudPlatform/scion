@@ -230,6 +230,7 @@ func TestFixtureLoadable(t *testing.T) {
 	assert.Equal(t, store.RuleProposalConsumerTrigger, ruleProp.Consumer)
 	assert.Equal(t, store.RuleProposalVerbCreate, ruleProp.Verb)
 	assert.Equal(t, store.RuleProposalStatusPending, ruleProp.Status)
+	assert.Equal(t, store.ComputeRuleProposalDigest([]byte(ruleProp.Content)), ruleProp.ContentDigest)
 	assert.Nil(t, ruleProp.TargetID)
 	assert.Nil(t, ruleProp.BaseRevision)
 

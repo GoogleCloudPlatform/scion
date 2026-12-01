@@ -551,14 +551,21 @@ func TestRuleProposalStore_ListPaginationAndPendingCount(t *testing.T) {
 		ids[i] = p.ID
 	}
 
-	// CountPendingRuleProposalsByProposer: agent1 has 3 in projectA, 4 across all.
+	// CountPendingRuleProposalsByProposer: agent1 has 3 in projectA, 1 in projectB;
+	// empty projectID is refused (per-agent pending cap is per project, O-d).
 	cA, err := s.CountPendingRuleProposalsByProposer(ctx, projectA, agent1)
 	if err != nil || cA != 3 {
 		t.Fatalf("CountPending(projectA, agent1) = %d, %v; want 3", cA, err)
 	}
-	cAll, err := s.CountPendingRuleProposalsByProposer(ctx, "", agent1)
-	if err != nil || cAll != 4 {
-		t.Fatalf("CountPending(all, agent1) = %d, %v; want 4", cAll, err)
+	cB, err := s.CountPendingRuleProposalsByProposer(ctx, projectB, agent1)
+	if err != nil || cB != 1 {
+		t.Fatalf("CountPending(projectB, agent1) = %d, %v; want 1", cB, err)
+	}
+	if _, err := s.CountPendingRuleProposalsByProposer(ctx, "", agent1); !errors.Is(err, store.ErrInvalidInput) {
+		t.Fatalf("CountPending(empty projectID, agent1): expected ErrInvalidInput, got %v", err)
+	}
+	if _, err := s.CountPendingRuleProposalsByProposer(ctx, uuid.Nil.String(), agent1); !errors.Is(err, store.ErrInvalidInput) {
+		t.Fatalf("CountPending(nil UUID projectID, agent1): expected ErrInvalidInput, got %v", err)
 	}
 
 	// Transition one of agent1's projectA proposals out of pending -> count drops to 2.

@@ -1526,7 +1526,7 @@ func Spec() []TableFixture {
 				"base_revision":           nil,
 				"verb":                    "create",
 				"content":                 `{"name":"proposed-trigger","match":{"types":["webhook.received"]}}`,
-				"content_digest":          "sha256:6b2a6c76c7a8d089d8b7d42989e82f4c09457d2b574896f16d470e471a20e39d",
+				"content_digest":          "sha256:8b6cb1bd20f6938f22013d95beb10f5487ac051a8fe7f5ccb87b46483a507c2d",
 				"proposer_principal_kind": "agent",
 				"proposer_principal_id":   agentID,
 				"status":                  "pending",
