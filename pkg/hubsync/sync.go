@@ -2373,22 +2373,18 @@ func cleanupProjectBrokerCredentials(projectPath string) {
 	}
 }
 
-// hubGlobalProjectSlug is the reserved slug of the hub's Global project
-// (see pkg/hub/provider_localpath.go globalProjectSlug).
-const hubGlobalProjectSlug = "global"
-
 // resolveHubGlobalProjectID returns the ID of the hub project with the
-// reserved slug "global". Only the slug identifies the Global project;
-// project names are client-settable, so there is no name fallback.
+// reserved slug config.GlobalProjectSlug. Only the slug identifies the Global
+// project; project names are client-settable, so there is no name fallback.
 func resolveHubGlobalProjectID(ctx context.Context, client hubclient.Client, endpoint string) (string, error) {
-	resp, err := client.Projects().List(ctx, &hubclient.ListProjectsOptions{Slug: hubGlobalProjectSlug})
+	resp, err := client.Projects().List(ctx, &hubclient.ListProjectsOptions{Slug: config.GlobalProjectSlug})
 	if err != nil {
 		return "", wrapHubError(endpoint, fmt.Errorf("failed to look up the Global project on hub %s: %w", config.RedactURL(endpoint), err))
 	}
 	if len(resp.Projects) == 0 {
 		return "", fmt.Errorf("no project with slug %q was found on hub %s, or you do not have access to it.\n\n"+
 			"--global (-g global) targets the hub's Global project when no local global project is linked.\n"+
-			"Ask a hub admin to create it or grant access, or pass --project <slug|id> to target another hub project", hubGlobalProjectSlug, config.RedactURL(endpoint))
+			"Ask a hub admin to create it or grant access, or pass --project <slug|id> to target another hub project", config.GlobalProjectSlug, config.RedactURL(endpoint))
 	}
 	return resp.Projects[0].ID, nil
 }
