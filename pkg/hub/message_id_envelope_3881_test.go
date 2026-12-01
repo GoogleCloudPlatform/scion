@@ -351,6 +351,8 @@ func TestMessageID3881_HeldRowRedriveCarriesMessageID(t *testing.T) {
 	ctx := context.Background()
 	projectID := seed3881AgentProject(t, s, "msgid3881-redrive", "msgid3881-redrive-a")
 	agentID := tid("msgid3881-redrive-a")
+	_, err := s.SetAgentRunID(ctx, agentID, "run-msgid3881-redrive", nil)
+	require.NoError(t, err)
 	require.NoError(t, s.UpdateAgentStatus(ctx, agentID, store.AgentStatusUpdate{
 		Phase:    "running",
 		Activity: "idle",
@@ -375,17 +377,16 @@ func TestMessageID3881_HeldRowRedriveCarriesMessageID(t *testing.T) {
 	}
 	require.NoError(t, s.CreateMessage(ctx, row))
 	held, err := s.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
-		MessageID:     row.ID,
-		AgentID:       agentID,
-		HoldKind:      store.MessageHoldKindReady,
-		HoldTTL:       5 * time.Minute,
-		MaxHeld:       100,
-		SkipNotBefore: true,
+		MessageID: row.ID,
+		AgentID:   agentID,
+		HoldKind:  store.MessageHoldKindReady,
+		HoldTTL:   5 * time.Minute,
+		MaxHeld:   100,
 	})
 	require.NoError(t, err)
 	require.True(t, held, "row must enter ready hold")
 
-	srv.redriveHeldMessagesForAgent(ctx, agentID)
+	srv.redriveAgentHeldMessagesOnce(ctx, agentID)
 
 	calls := dispatcher.getCalls()
 	require.Len(t, calls, 1, "held row must be redriven once")
