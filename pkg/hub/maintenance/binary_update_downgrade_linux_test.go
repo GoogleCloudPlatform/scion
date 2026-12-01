@@ -26,7 +26,6 @@ import (
 )
 
 func TestBinaryUpdate_DowngradeConfirmation(t *testing.T) {
-	requireLinux(t)
 
 	setup := func(t *testing.T, current string) (*fakeGitHub, *fakeInstaller, *fakeDBSnapshotter, *BinaryUpdateExecutor) {
 		gh := newFakeGitHub(t)
@@ -117,7 +116,6 @@ func TestBinaryUpdate_DowngradeConfirmation(t *testing.T) {
 }
 
 func TestBinaryUpdate_DowngradeFloor(t *testing.T) {
-	requireLinux(t)
 
 	t.Run("nightly below the floor is refused without any request", func(t *testing.T) {
 		gh := newFakeGitHub(t)
@@ -173,7 +171,6 @@ func TestBinaryUpdate_DowngradeFloor(t *testing.T) {
 }
 
 func TestBinaryUpdate_SnapshotBeforeEveryUpdate(t *testing.T) {
-	requireLinux(t)
 	newExec := func(t *testing.T, snaps *fakeDBSnapshotter) (*fakeInstaller, *BinaryUpdateExecutor) {
 		gh := newFakeGitHub(t)
 		gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
@@ -223,7 +220,6 @@ func TestBinaryUpdate_SnapshotBeforeEveryUpdate(t *testing.T) {
 }
 
 func TestBinaryUpdate_DowngradeUnsupportedDriver_SwitchOlderAtRunTime(t *testing.T) {
-	requireLinux(t)
 	gh := newFakeGitHub(t)
 	gh.addRelease("v0.3.0-preview.4", "2026-10-22T18:00:00Z", "v0.3.0-preview.4")
 	e := newTestExecutor(gh, &fakeInstaller{}, "nightly-20261023")

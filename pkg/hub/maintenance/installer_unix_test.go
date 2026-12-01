@@ -358,6 +358,15 @@ func TestDetect_SymlinkFirst(t *testing.T) {
 	}
 }
 
+func TestDetect_SudoInstall(t *testing.T) {
+	ctx := context.Background()
+	opts, _ := sudoOpts(t, ruleInstall, rulePlain)
+	inst := Detect(ctx, opts)
+	if inst.Name() != StrategySudoInstall || !inst.Status().Supported {
+		t.Fatalf("Detect = %s %+v", inst.Name(), inst.Status())
+	}
+}
+
 // shellStartRunner is a fakeRunner whose started commands are replaced by
 // `sh -c script`, run for real so the exit result is a genuine exec error.
 type shellStartRunner struct {

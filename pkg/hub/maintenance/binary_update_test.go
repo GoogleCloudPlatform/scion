@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -203,6 +202,9 @@ func (f *fakeInstaller) Status() InstallerStatus {
 	return InstallerStatus{Strategy: "fake", Supported: true}
 }
 
+// ctxAwareDeactivator is a fakeInstaller that can roll back, and whose
+// Deactivate fails like a real ctx-honouring rollback (a sudo command, a
+// store write) would when its context is already done.
 type ctxAwareDeactivator struct {
 	fakeInstaller
 	deactivated bool
@@ -240,13 +242,6 @@ func newTestExecutor(gh *fakeGitHub, inst Installer, current string) *BinaryUpda
 		HTTPClient:     client,
 		CurrentVersion: current,
 	})
-}
-
-func requireLinux(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("update-binary runs on Linux only")
-	}
 }
 
 func wantCode(t *testing.T, err error, code string) {

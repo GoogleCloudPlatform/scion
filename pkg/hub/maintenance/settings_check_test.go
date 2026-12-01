@@ -37,7 +37,6 @@ func unsetTrustedProxiesFinding() []preflight.Finding {
 // update-binary writes the settings check after its preflight, and an
 // unset required setting does not stop the update.
 func TestBinaryUpdate_SettingsCheckWarnsOnly(t *testing.T) {
-	requireLinux(t)
 	gh := newFakeGitHub(t)
 	gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
 	inst := &fakeInstaller{}

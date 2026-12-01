@@ -78,12 +78,9 @@ func (f *fakeRunner) Start(name string, args ...string) (<-chan error, error) {
 func sudoOpts(t *testing.T, allowed ...string) (DetectOptions, *fakeRunner) {
 	t.Helper()
 	repo := t.TempDir()
-	staged := filepath.Join(repo, SudoStagingName)
 	r := &fakeRunner{allowed: map[string]bool{}}
 	for _, a := range allowed {
-		a = strings.ReplaceAll(a, "$REPO/"+SudoStagingName, staged)
-		a = strings.ReplaceAll(a, "$REPO", repo)
-		r.allowed[a] = true
+		r.allowed[strings.ReplaceAll(a, "$REPO", repo)] = true
 	}
 	return DetectOptions{
 		InstallRoot: filepath.Join(t.TempDir(), "no-opt-scion"),
@@ -104,14 +101,6 @@ const (
 
 func TestDetect(t *testing.T) {
 	ctx := context.Background()
-
-	t.Run("sudo-install when repo path and rules", func(t *testing.T) {
-		opts, _ := sudoOpts(t, ruleInstall, rulePlain)
-		inst := Detect(ctx, opts)
-		if inst.Name() != StrategySudoInstall || !inst.Status().Supported {
-			t.Fatalf("Detect = %s %+v", inst.Name(), inst.Status())
-		}
-	})
 
 	t.Run("no repo path is not sudo-install, even with blanket sudo", func(t *testing.T) {
 		opts, r := sudoOpts(t)

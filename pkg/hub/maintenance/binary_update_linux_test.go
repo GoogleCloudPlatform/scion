@@ -29,7 +29,6 @@ import (
 )
 
 func TestBinaryUpdate_Success(t *testing.T) {
-	requireLinux(t)
 	gh := newFakeGitHub(t)
 	gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
 	inst := &fakeInstaller{}
@@ -66,7 +65,6 @@ func TestBinaryUpdate_Success(t *testing.T) {
 }
 
 func TestBinaryUpdate_PreflightFailureMakesNoRequest(t *testing.T) {
-	requireLinux(t)
 	gh := newFakeGitHub(t)
 	gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
 
@@ -84,7 +82,6 @@ func TestBinaryUpdate_PreflightFailureMakesNoRequest(t *testing.T) {
 }
 
 func TestBinaryUpdate_HookFailureSkipsRestart(t *testing.T) {
-	requireLinux(t)
 	gh := newFakeGitHub(t)
 	gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
 	inst := &fakeInstaller{}
@@ -102,7 +99,6 @@ func TestBinaryUpdate_HookFailureSkipsRestart(t *testing.T) {
 }
 
 func TestBinaryUpdate_RefusedDownloads(t *testing.T) {
-	requireLinux(t)
 	const tag = "nightly-20261023"
 	asset := BinaryAssetName()
 
@@ -194,7 +190,6 @@ func TestBinaryUpdate_RefusedDownloads(t *testing.T) {
 }
 
 func TestBinaryUpdate_SizeCap(t *testing.T) {
-	requireLinux(t)
 	gh := newFakeGitHub(t)
 	tarball := gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
 	inst := &fakeInstaller{}
@@ -214,7 +209,6 @@ func TestBinaryUpdate_SizeCap(t *testing.T) {
 }
 
 func TestBinaryUpdate_LatestChannel(t *testing.T) {
-	requireLinux(t)
 
 	run := func(e *BinaryUpdateExecutor, params map[string]string) (*PendingRestart, error) {
 		var hooked *PendingRestart
@@ -335,7 +329,6 @@ func TestBinaryUpdate_LatestChannel(t *testing.T) {
 }
 
 func TestBinaryUpdate_CrossChannelOrder(t *testing.T) {
-	requireLinux(t)
 
 	t.Run("switch to an older preview needs confirmation before download", func(t *testing.T) {
 		gh := newFakeGitHub(t)
@@ -385,7 +378,6 @@ func TestBinaryUpdate_CrossChannelOrder(t *testing.T) {
 }
 
 func TestBinaryUpdate_HookFailureSudoInstallSaysNoRollback(t *testing.T) {
-	requireLinux(t)
 	gh := newFakeGitHub(t)
 	gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
 	opts, r := sudoOpts(t, ruleInstall, ruleNoBlock)
@@ -407,7 +399,6 @@ func TestBinaryUpdate_HookFailureSudoInstallSaysNoRollback(t *testing.T) {
 }
 
 func TestBinaryUpdate_StepDeadlines(t *testing.T) {
-	requireLinux(t)
 
 	t.Run("hung sudo install fails the run", func(t *testing.T) {
 		gh := newFakeGitHub(t)
@@ -466,7 +457,6 @@ func TestBinaryUpdate_StepDeadlines(t *testing.T) {
 }
 
 func TestBinaryUpdate_RestartFailureSudoInstallSaysNoRollback(t *testing.T) {
-	requireLinux(t)
 	gh := newFakeGitHub(t)
 	gh.addRelease("nightly-20261023", "2026-10-23T04:00:00Z", "nightly-20261023")
 	opts, r := sudoOpts(t, ruleInstall, ruleNoBlock)
@@ -481,7 +471,6 @@ func TestBinaryUpdate_RestartFailureSudoInstallSaysNoRollback(t *testing.T) {
 }
 
 func TestBinaryUpdate_RollbackRunsWhenRunCtxIsCancelled(t *testing.T) {
-	requireLinux(t)
 
 	t.Run("undoActivation with an already-cancelled parent", func(t *testing.T) {
 		inst := &ctxAwareDeactivator{}
@@ -545,7 +534,6 @@ func TestBinaryUpdate_RollbackRunsWhenRunCtxIsCancelled(t *testing.T) {
 }
 
 func TestBinaryUpdate_FromPublishedAt(t *testing.T) {
-	requireLinux(t)
 	gh := newFakeGitHub(t)
 	gh.addRelease("v0.3.0-preview.4", "2026-10-22T18:00:00Z", "v0.3.0-preview.4")
 	gh.addRelease("v0.3.0-preview.5", "2026-10-25T18:00:00Z", "v0.3.0-preview.5")
