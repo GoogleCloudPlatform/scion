@@ -2543,11 +2543,13 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		"secrets.backend",
 	}
 
-	// hub.lifecycle_events, hub.triggers, and tokenomics.usage_ledger are read on every apply.
+	// hub.lifecycle_events, hub.triggers, tokenomics.usage_ledger, and
+	// hub.custom_default_user_role are read on every apply.
 	s.reconcileLifecycleEvents(context.Background())
 	s.reconcileTriggerDrainer(context.Background())
 	s.reconcileUsageLedgerAsync(context.Background())
 	s.reconcileTokenBudgets(context.Background())
+	s.reconcileHubMembersDefaultRole(context.Background())
 
 	return map[string]interface{}{
 		"applied":          applied,

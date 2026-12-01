@@ -691,6 +691,76 @@ func (s *Server) syncHubMembersBindingForDefaultRoleTx(
 	)
 }
 
+// reconcileHubMembersDefaultRole converges the canonical hub-members group's
+// system-scope role binding to match the server's current effective
+// default_user_role and hub.custom_default_user_role experiment state.
+//
+// It performs a fast read-only check first so unrelated settings applies do not
+// open a write transaction. Safe when s.store is nil or hub-members is absent.
+func (s *Server) reconcileHubMembersDefaultRole(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	defaultRole := s.DefaultUserRole()
+	if ops := s.GetOperationalSettings(); ops != nil {
+		defaultRole = ops.Snapshot().DefaultUserRole
+	}
+	s.reconcileHubMembersDefaultRoleFor(ctx, defaultRole)
+}
+
+func (s *Server) reconcileHubMembersDefaultRoleFor(ctx context.Context, defaultRole string) {
+	if s == nil || s.store == nil {
+		return
+	}
+	group, err := s.store.GetGroupBySlug(ctx, hubMembersSlug)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Warn("reconcile hub-members default role: lookup group failed", "error", err)
+		}
+		return
+	}
+	customEnabled := s.experimentEnabled(experiments.CustomDefaultUserRole)
+	targetRD, err := resolveHubMembersTargetRole(ctx, s.store, defaultRole, customEnabled, false)
+	if err != nil {
+		slog.Warn("reconcile hub-members default role: resolve target role failed", "error", err)
+		return
+	}
+	bindings, err := s.store.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalGroup, group.ID)
+	if err != nil {
+		slog.Warn("reconcile hub-members default role: list bindings failed", "error", err)
+		return
+	}
+	var sysCount int
+	var matchesTarget bool
+	for _, b := range bindings {
+		if b != nil && b.ScopeType == store.RoleScopeSystem {
+			sysCount++
+			if b.RoleDefinitionID == targetRD.ID && b.NotBefore == nil && b.ExpiresAt == nil {
+				matchesTarget = true
+			}
+		}
+	}
+	if sysCount == 1 && matchesTarget {
+		return
+	}
+
+	var changed bool
+	if err := s.store.WithTx(ctx, func(tx store.Store) error {
+		var txErr error
+		changed, txErr = s.syncHubMembersBindingForDefaultRoleTx(ctx, tx, defaultRole, customEnabled, store.SystemReconcileCreatedBy)
+		return txErr
+	}); err != nil {
+		slog.Warn("reconcile hub-members default role: failed to update binding",
+			"default_role", defaultRole, "target_role", targetRD.Name, "error", err)
+		return
+	}
+	if changed {
+		s.publishConduitAuthzChanged(conduitAuthzMatch{})
+		slog.Info("reconciled hub-members role binding after runtime config change",
+			"group_id", group.ID, "role", targetRD.Name, "role_definition_id", targetRD.ID)
+	}
+}
+
 // startupDefaultUserRoleConfig determines the effective default_user_role and
 // whether hub.custom_default_user_role is enabled during New(), before
 // OperationalSettings is attached by cmd/server_foreground.go.

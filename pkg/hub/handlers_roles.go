@@ -1130,6 +1130,7 @@ func (s *Server) updateRoleDefinition(w http.ResponseWriter, r *http.Request, id
 		}
 	}
 
+	oldName := existing.Name
 	existing.Name = req.Name
 	existing.Description = req.Description
 	existing.Permissions = req.Permissions
@@ -1142,6 +1143,16 @@ func (s *Server) updateRoleDefinition(w http.ResponseWriter, r *http.Request, id
 		}
 		writeErrorFromErr(w, err, "")
 		return
+	}
+
+	// If a system-scope role was renamed away from or onto the configured
+	// custom default_user_role, immediately reconcile hub-members so effective
+	// grants stay aligned with GET /admin/server-config warnings.
+	if existing.ScopeType == store.RoleScopeSystem && oldName != req.Name {
+		if activeDefault := s.configuredCustomDefaultUserRole(); activeDefault != "" &&
+			(oldName == activeDefault || req.Name == activeDefault) {
+			s.reconcileHubMembersDefaultRole(r.Context())
+		}
 	}
 
 	s.publishConduitAuthzChanged(conduitAuthzMatch{})

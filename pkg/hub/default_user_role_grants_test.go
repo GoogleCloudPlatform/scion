@@ -593,6 +593,7 @@ func TestCustomDefaultUserRole_AdminOverride(t *testing.T) {
 
 func TestCustomDefaultUserRole_RoleEditGuardBoundToHubMembers(t *testing.T) {
 	srv, st := testServer(t)
+	ctx := context.Background()
 	grantTestEnableExperiment(t, srv, st, true)
 
 	roleA := grantTestSeedRole(t, st, "holder-role-a", store.RoleScopeSystem, []string{"user.read"})
@@ -605,7 +606,15 @@ func TestCustomDefaultUserRole_RoleEditGuardBoundToHubMembers(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	grantTestAssertHubMembersBoundTo(t, st, roleA.ID)
 
-	// 1. Update guard blocks renaming an ineligible role onto the active default_user_role name.
+	// 1. Update guard blocks adding unsupported bare catalog write permissions to roleA.
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
+		Name:        roleA.Name,
+		Description: "attempt to add skill.create while bound",
+		Permissions: []string{"user.read", "skill.create"},
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+	// 2. Update guard blocks renaming an ineligible role onto the active default_user_role name.
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+ineligibleOther.ID, updateRoleDefinitionRequest{
 		Name:        roleA.Name,
 		Description: "rename bypass attempt",
@@ -613,45 +622,107 @@ func TestCustomDefaultUserRole_RoleEditGuardBoundToHubMembers(t *testing.T) {
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 
-	// 2. Rename roleA -> roleA-renamed (allowed while permissions remain clean).
+	// 3. Even if default_user_role is pointed elsewhere or the experiment is off,
+	// if hub-members still holds a custom role binding (e.g. before restart in
+	// file mode), roleIsBoundToHubMembers still blocks adding unsupported writes.
+	srv.config.DefaultUserRole = store.UserRoleMember
+	grantTestEnableExperiment(t, srv, st, false)
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
-		Name:        "holder-role-a-renamed",
-		Description: "renamed away from configured default",
-		Permissions: []string{"user.read"},
-	})
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-
-	// Adding an unsupported bare catalog write permission to the renamed role
-	// must still be rejected because roleA is bound to hub-members.
-	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
-		Name:        "holder-role-a-renamed",
-		Description: "attempt to add skill.create after rename",
-		Permissions: []string{"user.read", "skill.create"},
+		Name:        roleA.Name,
+		Description: "attempt while bound to hub-members with experiment off",
+		Permissions: []string{"user.read", "harness_config.create"},
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "hub-members")
 
-	// 3. Even with the experiment turned off, the hub-members binding guard still applies.
-	grantTestEnableExperiment(t, srv, st, false)
-	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
-		Name:        "holder-role-a-renamed",
-		Description: "attempt while experiment off",
-		Permissions: []string{"user.read", "harness_config.create"},
-	})
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-
-	// 4. Once default_user_role is changed back to "member" (unbinding roleA from hub-members),
-	// updating the unreferenced role succeeds.
+	// 4. Once hub-members is reconciled back to hub-member, updating the
+	// unreferenced role succeeds.
+	hubMemberRD, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubMember, store.RoleScopeSystem)
+	require.NoError(t, err)
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
 		"server": map[string]any{"auth": map[string]any{"default_user_role": store.UserRoleMember}},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
-		Name:        "holder-role-a-renamed",
+		Name:        roleA.Name,
 		Description: "no longer bound to hub-members",
 		Permissions: []string{"user.read", "skill.create"},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+func TestCustomDefaultUserRole_RuntimeExperimentToggleEchoAndRename(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	grantTestEnableExperiment(t, srv, st, true)
+	ops := srv.GetOperationalSettings()
+	require.NotNil(t, ops)
+
+	hubMemberRD, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubMember, store.RoleScopeSystem)
+	require.NoError(t, err)
+	customRD := grantTestSeedRole(t, st, "runtime-toggle-custom", store.RoleScopeSystem, []string{"user.read", "broker.read"})
+
+	// Save custom default_user_role -> hub-members immediately binds to customRD.
+	rec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"server": map[string]any{"auth": map[string]any{"default_user_role": customRD.Name}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	grantTestAssertHubMembersBoundTo(t, st, customRD.ID)
+
+	// (a) Runtime disable of hub.custom_default_user_role immediately falls back
+	// hub-members to built-in hub-member (matching GET default_user_role_warning).
+	_, err = ops.Update(ctx, "experiments",
+		json.RawMessage(`{"overrides":{"`+experiments.CustomDefaultUserRole+`":false}}`), "admin", -1, "managed")
+	require.NoError(t, err)
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
+	// (b) Simulate restart with experiment off (still hub-member), then runtime
+	// re-enable of hub.custom_default_user_role -> hub-members immediately
+	// converges back to customRD.
+	srv.ReconcileStartupAdminBindings(ctx)
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
+	_, err = ops.Update(ctx, "experiments",
+		json.RawMessage(`{"overrides":{"`+experiments.CustomDefaultUserRole+`":true}}`), "admin", -1, "managed")
+	require.NoError(t, err)
+	grantTestAssertHubMembersBoundTo(t, st, customRD.ID)
+
+	// (c) Echo save of default_user_role repairs any drift on hub-members even
+	// when the access row itself is unchanged.
+	hubMembersGrp, err := st.GetGroupBySlug(ctx, hubMembersSlug)
+	require.NoError(t, err)
+	require.NoError(t, st.WithTx(ctx, func(tx store.Store) error {
+		_, rErr := reconcileHubMembersGroupBindingTx(ctx, tx, nil, hubMembersGrp.ID, hubMemberRD, store.SystemReconcileCreatedBy, nil)
+		return rErr
+	}))
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"server": map[string]any{"auth": map[string]any{"default_user_role": customRD.Name}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	grantTestAssertHubMembersBoundTo(t, st, customRD.ID)
+
+	// (d) Renaming the configured custom role away immediately reconciles
+	// hub-members back to hub-member (matching GET role_not_found warning),
+	// and renaming it back immediately restores customRD on hub-members.
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+customRD.ID, updateRoleDefinitionRequest{
+		Name:        "runtime-toggle-custom-renamed",
+		Description: "renamed away",
+		Permissions: []string{"user.read", "broker.read"},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+customRD.ID, updateRoleDefinitionRequest{
+		Name:        customRD.Name,
+		Description: "renamed back",
+		Permissions: []string{"user.read", "broker.read"},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	grantTestAssertHubMembersBoundTo(t, st, customRD.ID)
 }
 
 func TestCustomDefaultUserRole_ReservedRoleNames(t *testing.T) {

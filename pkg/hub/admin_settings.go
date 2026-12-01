@@ -792,19 +792,13 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	// and echoes of an already-stored custom value always pass; setting or
 	// changing to a custom role requires hub.custom_default_user_role,
 	// eligibility validation, and CanDelegate (ptone/scion#8288).
-	var fileDefaultRoleChanged bool
-	if req.Server != nil && req.Server.Auth != nil {
+	if req.Server != nil && req.Server.Auth != nil && req.Server.Auth.DefaultUserRole != "" {
 		storedRole := ""
 		if stored.Server != nil && stored.Server.Auth != nil {
 			storedRole = stored.Server.Auth.DefaultUserRole
 		}
-		if req.Server.Auth.DefaultUserRole != "" {
-			if !s.validateDefaultUserRoleSave(w, r, req.Server.Auth.DefaultUserRole, storedRole) {
-				return
-			}
-		}
-		if req.Server.Auth.DefaultUserRole != storedRole {
-			fileDefaultRoleChanged = true
+		if !s.validateDefaultUserRoleSave(w, r, req.Server.Auth.DefaultUserRole, storedRole) {
+			return
 		}
 	}
 
@@ -1067,30 +1061,9 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 		"user", user(GetUserIdentityFromContext(r.Context())),
 	)
 
-	// Attempt to reload applicable runtime settings
+	// Attempt to reload applicable runtime settings (ApplySnapshot also
+	// reconciles the hub-members binding for server.auth.default_user_role).
 	reloadResults := s.reloadSettings()
-
-	// In file mode, reconcile the hub-members group binding after reloading
-	// settings so custom default_user_role changes take effect immediately
-	// (startup reconciliation also converges on restart).
-	if fileDefaultRoleChanged && s.store != nil {
-		actorID := ""
-		if u := GetUserIdentityFromContext(r.Context()); u != nil {
-			actorID = u.ID()
-		}
-		var changed bool
-		if err := s.store.WithTx(r.Context(), func(tx store.Store) error {
-			var txErr error
-			changed, txErr = s.syncHubMembersBindingForDefaultRoleTx(
-				r.Context(), tx, s.DefaultUserRole(), s.experimentEnabled(experiments.CustomDefaultUserRole), actorID,
-			)
-			return txErr
-		}); err != nil {
-			slog.Warn("PUT server-config (file mode): failed to reconcile hub-members role binding", "error", err)
-		} else if changed {
-			s.publishConduitAuthzChanged(conduitAuthzMatch{})
-		}
-	}
 
 	resp := map[string]interface{}{
 		"status": "saved",

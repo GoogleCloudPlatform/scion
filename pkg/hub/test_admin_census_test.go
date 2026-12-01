@@ -308,6 +308,7 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"seed.go:CleanupRedundantHubMemberBindings:ListRoleBindingsForPrincipal":              "startup: redundant hub-member binding cleanup",
 	"default_user_role.go:roleIsBoundToHubMembers:ListRoleBindingsForPrincipal":           "guard: refuse-only check preventing #7779 catalog write permissions on custom roles bound to hub-members; never grants authority",
 	"default_user_role.go:reconcileHubMembersGroupBindingTx:ListRoleBindingsForPrincipal": "mutation: hub-members group binding reconciliation for default_user_role",
+	"default_user_role.go:reconcileHubMembersDefaultRoleFor:ListRoleBindingsForPrincipal": "mutation: hub-members group binding reconciliation on runtime config/experiment apply",
 	"seed.go:migrateSystemDefaultRoleBindings:ListRoleBindingsForScope":                   "startup: legacy system-default-role binding migration",
 	"seed.go:hubViewerBindingsForUser:ListRoleBindingsForPrincipal":                       "mutation: hub grant sync",
 	"seed.go:projectHasOwnerBinding:ListRoleBindingsForScope":                             "startup: legacy owner backfill",

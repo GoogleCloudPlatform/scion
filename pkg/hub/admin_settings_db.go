@@ -1542,7 +1542,7 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	// on this node once its pin is removed. When this node pins the list
 	// through SCION_SERVER_*, a save that sends admin_emails is also
 	// checked against the pinned list, which applies here. Either refuses.
-	var defaultUserRoleChanged bool
+	var defaultUserRoleSent bool
 	var newDefaultUserRole string
 	if doc, ok := sectionDocs["access"]; ok {
 		fp := sectionBodyPresence("access", rawBody)
@@ -1568,10 +1568,8 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				if !s.validateDefaultUserRoleSave(w, r, merged.DefaultUserRole, storedRole) {
 					return
 				}
-				if merged.DefaultUserRole != storedRole {
-					defaultUserRoleChanged = true
-					newDefaultUserRole = merged.DefaultUserRole
-				}
+				defaultUserRoleSent = true
+				newDefaultUserRole = merged.DefaultUserRole
 			}
 			if adminsSent || domainsSent {
 				domains, admins := s.accessListsAfterDBSave(merged, false)
@@ -2297,6 +2295,12 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				// section is listed as unchanged, not as written.
 				applied[secName] = rev
 				unchanged = append(unchanged, secName)
+				// Even on an echo save of server.auth.default_user_role where
+				// the access row is unchanged, reconcile hub-members so
+				// re-saving repairs any binding drift.
+				if secName == "access" && defaultUserRoleSent {
+					s.reconcileHubMembersDefaultRoleFor(r.Context(), newDefaultUserRole)
+				}
 				continue
 			}
 		}
@@ -2382,7 +2386,7 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		skipCrossSection := secName == "agent_defaults" && hasAgentLimitsInPut
 		var accessTxHook func(ctx context.Context, tx store.Store) error
 		hubMembersBindingChanged := false
-		if secName == "access" && defaultUserRoleChanged {
+		if secName == "access" && defaultUserRoleSent {
 			actorID := ""
 			if u := GetUserIdentityFromContext(r.Context()); u != nil {
 				actorID = u.ID()
