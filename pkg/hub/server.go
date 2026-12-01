@@ -2647,6 +2647,7 @@ type Server struct {
 	scheduler               *Scheduler         // Unified scheduler for recurring tasks
 	actions                 actionRegistry     // Fire-core action registry (firecore_action.go)
 	cleanupOnce             sync.Once          // Ensures CleanupResources runs only once
+	cleanupStarted          bool               // Guarded by mu; set in CleanupBackgroundResources snapshot to block late setters
 	ctx                     context.Context    // Server-lifetime context; cancelled on Shutdown
 	ctxCancel               context.CancelFunc // Cancels ctx
 
@@ -5702,6 +5703,9 @@ func (s *Server) SetMessageBrokerProxy(p *MessageBrokerProxy) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cleanupStarted {
+		return
+	}
 	if p != nil {
 		p.SetIdleSuspendGate(s.idleSuspendDeliveryGateActive)
 	}
@@ -5744,9 +5748,22 @@ func (s *Server) SetAttachmentStore(as AttachmentStore) {
 // user presence tracking. It seeds the in-memory map from User.last_seen.
 // Call this after the event publisher is wired.
 func (s *Server) InitPresenceManager() {
-	pm := NewPresenceManager(s.events, s.store)
+	s.mu.RLock()
+	if s.cleanupStarted {
+		s.mu.RUnlock()
+		return
+	}
+	events := s.events
+	s.mu.RUnlock()
+
+	pm := NewPresenceManager(events, s.store)
 	pm.SeedFromStore(s.ctx, s.store)
 	s.mu.Lock()
+	if s.cleanupStarted {
+		s.mu.Unlock()
+		pm.Stop()
+		return
+	}
 	s.presenceManager = pm
 	s.mu.Unlock()
 }
@@ -6318,6 +6335,10 @@ func (s *Server) SetGCPProjectID(projectID string) {
 
 func (s *Server) SetEventPublisher(ep EventPublisher) {
 	s.mu.Lock()
+	if s.cleanupStarted {
+		s.mu.Unlock()
+		return
+	}
 	s.events = ep
 	rec := s.eventStreamMetrics
 	s.mu.Unlock()
@@ -6343,6 +6364,9 @@ func (s *Server) SetEventPublisher(ep EventPublisher) {
 func (s *Server) SetCommandBus(cb CommandBus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cleanupStarted {
+		return
+	}
 	s.commandBus = cb
 	if pgBus, ok := cb.(*PostgresCommandBus); ok {
 		pgBus.SetOnReconnect(func() {
@@ -6361,8 +6385,8 @@ func (s *Server) StartNotificationDispatcher() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.notificationDispatcher != nil {
-		return // already started
+	if s.cleanupStarted || s.notificationDispatcher != nil {
+		return // shutting down or already started
 	}
 
 	if _, isNoop := s.events.(noopEventPublisher); isNoop || s.events == nil {
@@ -6390,8 +6414,8 @@ func (s *Server) StartLifecycleHookEvaluator(opts ...EvaluatorOption) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.lifecycleHookEvaluator != nil {
-		return // already started
+	if s.cleanupStarted || s.lifecycleHookEvaluator != nil {
+		return // shutting down or already started
 	}
 
 	if _, isNoop := s.events.(noopEventPublisher); isNoop || s.events == nil {
@@ -6424,8 +6448,8 @@ func (s *Server) StartMessageBroker(b eventbus.EventBus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.messageBrokerProxy != nil {
-		return // already started
+	if s.cleanupStarted || s.messageBrokerProxy != nil {
+		return // shutting down or already started
 	}
 
 	if _, isNoop := s.events.(noopEventPublisher); isNoop || s.events == nil {
@@ -6482,6 +6506,14 @@ func (s *Server) GetControlChannelManager() *ControlChannelManager {
 	return s.controlChannel
 }
 
+// getBrokerClient returns the server's hybrid broker client, or nil.
+// Callers take one snapshot and use it for the whole operation.
+func (s *Server) getBrokerClient() *HybridBrokerClient {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.brokerClient
+}
+
 // CreateAuthenticatedDispatcher creates an HTTPAgentDispatcher with authenticated
 // broker communication. This dispatcher signs outgoing requests to Runtime Brokers
 // using HMAC authentication based on shared secrets stored in the database.
@@ -6501,7 +6533,9 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 		if statelessBrokerID := s.GetStatelessEmbeddedBrokerID(); statelessBrokerID != "" {
 			hbc.SetStatelessLocalBrokers([]string{statelessBrokerID})
 		}
+		s.mu.Lock()
 		s.brokerClient = hbc
+		s.mu.Unlock()
 		client = hbc
 	} else {
 		client = httpClient
@@ -8204,6 +8238,10 @@ func (s *Server) registerSchedulerHandlers() {
 // not invoked in that case.
 func (s *Server) StartBackgroundServices(ctx context.Context) {
 	s.mu.Lock()
+	if s.cleanupStarted {
+		s.mu.Unlock()
+		return
+	}
 	if s.startTime.IsZero() {
 		s.startTime = time.Now()
 	}
@@ -8226,6 +8264,10 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	sched := NewScheduler(s.store, logging.Subsystem("hub.scheduler"), schedOpts...)
 	sched.srv = s
 	s.mu.Lock()
+	if s.cleanupStarted {
+		s.mu.Unlock()
+		return
+	}
 	s.scheduler = sched
 	s.mu.Unlock()
 	s.registerSchedulerHandlers()
@@ -8283,6 +8325,11 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 		if dbp, ok := s.store.(interface{ DB() *sql.DB }); ok {
 			stop := dbmetrics.StartPoolSampler(ctx, rec, dbmetrics.PoolStore, dbp.DB(), 0)
 			s.mu.Lock()
+			if s.cleanupStarted {
+				s.mu.Unlock()
+				stop()
+				return
+			}
 			s.stopPoolSampler = stop
 			s.mu.Unlock()
 		}
@@ -8569,14 +8616,17 @@ func (s *Server) CloseAuditWriter(ctx context.Context) error {
 func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 	s.cleanupOnce.Do(func() {
 		// Fields whose setters take s.mu.Lock are snapshotted once here
-		// and only the locals are used below. Those setters
-		// (StartBackgroundServices, StartNotificationDispatcher,
-		// StartLifecycleHookEvaluator, StartMessageBroker,
-		// InitPresenceManager, SetEventPublisher, SetCommandBus) can run
-		// on the startup goroutine while this runs on shutdown during
-		// startup, and cleanupOnce does not order them. The other fields
-		// used below are set in New(), before any caller can reach this.
-		s.mu.RLock()
+		// and only the locals are used below. Setting s.cleanupStarted
+		// in the same critical section ensures any concurrent or later
+		// call to those setters (StartBackgroundServices,
+		// StartNotificationDispatcher, StartLifecycleHookEvaluator,
+		// StartMessageBroker, SetMessageBrokerProxy,
+		// InitPresenceManager, SetEventPublisher, SetCommandBus) sees
+		// cleanup has begun and installs nothing that would go
+		// unstopped. The other fields used below are set in New(),
+		// before any caller can reach this.
+		s.mu.Lock()
+		s.cleanupStarted = true
 		cc := s.controlChannel
 		stopPoolSampler := s.stopPoolSampler
 		scheduler := s.scheduler
@@ -8586,7 +8636,7 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		presenceManager := s.presenceManager
 		events := s.events
 		commandBus := s.commandBus
-		s.mu.RUnlock()
+		s.mu.Unlock()
 
 		slog.Info("Cleaning up Hub resources...")
 
