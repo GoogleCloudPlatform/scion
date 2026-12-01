@@ -114,12 +114,37 @@ function stringArraysEqual(
 
 const AGENT_RECIPIENT_SURFACES = new Set(['agent_dm', 'mention_delivery']);
 
+const SURFACE_IMPLIED_RECIPIENT_KIND: Readonly<Record<string, string>> = {
+  agent_to_user: 'user',
+  agent_to_conversation: 'conversation',
+  agent_dm: 'agent',
+  mention_delivery: 'agent',
+};
+
 export function hasAgentRecipientSurface(surfaces: readonly string[]): boolean {
   return surfaces.some((s) => AGENT_RECIPIENT_SURFACES.has(s));
 }
 
+/**
+ * Projects effective surfaces from a stored scope when legacy `scope.recipient.kinds`
+ * is non-empty, mirroring the server's `surfaceRecipientKind` mapping (E1).
+ * Once the server returns effective surfaces and omits `kinds`, this is a no-op.
+ */
+export function projectEffectiveSurfaces(scope: MessagePolicyScope | undefined): string[] {
+  const surfaces = scope?.surfaces ?? [];
+  const kinds = scope?.recipient?.kinds;
+  if (!kinds || kinds.length === 0) {
+    return [...surfaces];
+  }
+  const kindSet = new Set(kinds);
+  return surfaces.filter((s) => {
+    const implied = SURFACE_IMPLIED_RECIPIENT_KIND[s];
+    return implied === undefined || kindSet.has(implied);
+  });
+}
+
 function scopesEqual(a: MessagePolicyScope, b: MessagePolicyScope): boolean {
-  if (!stringArraysEqual(a.surfaces, b.surfaces)) return false;
+  if (!stringArraysEqual(projectEffectiveSurfaces(a), projectEffectiveSurfaces(b))) return false;
   const aAll = Boolean(a.sender?.all_agents || !a.sender?.agent_ids?.length);
   const bAll = Boolean(b.sender?.all_agents || !b.sender?.agent_ids?.length);
   if (aAll !== bAll) return false;
@@ -179,35 +204,59 @@ export function nextAutoStepId(
   return candidate;
 }
 
+export interface StepDialectBodyStash {
+  expr?: string | undefined;
+  system_one?: unknown;
+  verdict_mapping?: MessagePolicyVerdictMapping | undefined;
+}
+
 export function buildStepForRoleSwitch(
   step: MessagePolicyStep,
   nextRole: MessagePolicyStepRole,
   existingSteps: readonly MessagePolicyStep[],
-  index: number
+  index: number,
+  stashMap?: Map<number, StepDialectBodyStash>
 ): MessagePolicyStep {
   const nextId =
     !step.id || AUTO_STEP_ID_PATTERN.test(step.id)
       ? nextAutoStepId(nextRole, existingSteps, index)
       : step.id;
+  const stash = stashMap?.get(index) ?? {};
 
   if (nextRole === 'judgment') {
+    if (stashMap && step.dialect === 'cel') {
+      stashMap.set(index, { ...stash, expr: step.expr ?? '' });
+    }
     const next: MessagePolicyStep = {
       ...step,
       id: nextId,
       role: 'judgment',
       dialect: 'system_one',
-      system_one: step.system_one ?? JSON.stringify(DEFAULT_JUDGMENT_SPEC, null, 2),
+      system_one:
+        step.system_one ?? stash.system_one ?? JSON.stringify(DEFAULT_JUDGMENT_SPEC, null, 2),
+      ...(step.verdict_mapping !== undefined
+        ? { verdict_mapping: step.verdict_mapping }
+        : stash.verdict_mapping !== undefined
+          ? { verdict_mapping: stash.verdict_mapping }
+          : {}),
     };
     delete next.expr;
     return next;
   }
 
+  if (stashMap && (step.role === 'judgment' || step.dialect === 'system_one')) {
+    stashMap.set(index, {
+      ...stash,
+      system_one: step.system_one,
+      verdict_mapping: step.verdict_mapping,
+    });
+  }
   const next: MessagePolicyStep = {
     ...step,
     id: nextId,
     role: nextRole,
     dialect: 'cel',
-    expr: step.expr ?? '',
+    expr: step.expr ?? stash.expr ?? '',
   };
   delete next.system_one;
   delete next.verdict_mapping;
@@ -219,6 +268,8 @@ export interface ReconcileChainStepOptions {
   syncRoleOnDialectChange?: boolean;
   /** Whether System One judgment authoring is currently admitted (hub + flag). */
   canAuthorJudgment?: boolean;
+  /** Optional session-only stash preserving body content across Judgment <-> CEL flips. */
+  stashMap?: Map<number, StepDialectBodyStash>;
 }
 
 function isValidRoleDialectPair(role: string, dialect: string): boolean {
@@ -271,12 +322,12 @@ export function reconcileChainStepChanges(
       if (syncRole) {
         if (st.dialect === 'system_one' && prev.dialect === 'cel') {
           if (canAuthorJudgment) {
-            return buildStepForRoleSwitch(prev, 'judgment', prevSteps, idx);
+            return buildStepForRoleSwitch(prev, 'judgment', prevSteps, idx, opts?.stashMap);
           }
           return prev;
         }
         if (st.dialect === 'cel' && prev.dialect === 'system_one') {
-          return buildStepForRoleSwitch(prev, 'violation', prevSteps, idx);
+          return buildStepForRoleSwitch(prev, 'violation', prevSteps, idx, opts?.stashMap);
         }
       }
       return prev;
@@ -629,6 +680,7 @@ export class ScionMessagePolicyForm extends LitElement {
 
   private initializedForId: string | null | undefined = undefined;
   private discoveryLoadKey = '';
+  private stepBodyStash = new Map<number, StepDialectBodyStash>();
 
   static override styles = css`
     :host {
@@ -1031,6 +1083,7 @@ export class ScionMessagePolicyForm extends LitElement {
     this.revisionConflict = null;
     this.pendingSaveConfirm = null;
     this.failureSectionExpanded = false;
+    this.stepBodyStash.clear();
 
     if (!p) {
       this.replacingLegacy = false;
@@ -1057,7 +1110,9 @@ export class ScionMessagePolicyForm extends LitElement {
     this.description = p.description ?? '';
     this.enabled = p.enabled;
     this.mode = p.mode === 'enforce' ? 'enforce' : 'shadow';
-    this.selectedSurfaces = [...(p.scope?.surfaces ?? [])];
+    // E1: project effective surfaces when legacy `scope.recipient.kinds` is non-empty
+    // so kinds-narrowed stored rows do not silently widen on subsequent scope edits.
+    this.selectedSurfaces = projectEffectiveSurfaces(p.scope);
     this.allSenders = p.scope?.sender?.all_agents || !p.scope?.sender?.agent_ids?.length;
     this.senderAgentIds = [...(p.scope?.sender?.agent_ids ?? [])];
     // F1: tolerate legacy `scope.recipient.kinds` in GET responses by ignoring it on read
@@ -1186,7 +1241,13 @@ export class ScionMessagePolicyForm extends LitElement {
                   const sel = e.target as HTMLSelectElement;
                   const nextRole = sel.value as MessagePolicyStepRole;
                   if (nextRole === 'judgment' && judgmentCapReached) return;
-                  const replacement = buildStepForRoleSwitch(step, nextRole, this.steps, ctx.index);
+                  const replacement = buildStepForRoleSwitch(
+                    step,
+                    nextRole,
+                    this.steps,
+                    ctx.index,
+                    this.stepBodyStash
+                  );
                   ctx.onChange(replacement);
                 }}
               >
@@ -2069,28 +2130,38 @@ export class ScionMessagePolicyForm extends LitElement {
           </div>
 
           ${hasAgentRecipientSurface(this.selectedSurfaces)
-            ? html`
-                <div>
-                  <sl-select
-                    size="small"
-                    label="Specific recipient agents (optional)"
-                    placeholder="All recipient agents"
-                    multiple
-                    clearable
-                    hoist
-                    .value=${this.recipientAgentIds}
-                    data-input-recipient-agents
-                    @sl-change=${(e: Event) => {
-                      const val = (e.target as unknown as { value: string | string[] }).value;
-                      this.recipientAgentIds = Array.isArray(val) ? val : val ? [val] : [];
-                    }}
-                  >
-                    ${this.agents.map(
-                      (a) => html`<sl-option value=${a.id}>${a.name} (${a.id})</sl-option>`
-                    )}
-                  </sl-select>
-                </div>
-              `
+            ? (() => {
+                const knownIds = new Set(this.agents.map((a) => a.id));
+                const unknownIds = this.recipientAgentIds.filter((id) => !knownIds.has(id));
+                return html`
+                  <div>
+                    <sl-select
+                      size="small"
+                      label="Specific recipient agents (optional)"
+                      placeholder="All recipient agents"
+                      multiple
+                      clearable
+                      hoist
+                      .value=${this.recipientAgentIds}
+                      data-input-recipient-agents
+                      @sl-change=${(e: Event) => {
+                        const val = (e.target as unknown as { value: string | string[] }).value;
+                        this.recipientAgentIds = Array.isArray(val) ? val : val ? [val] : [];
+                      }}
+                    >
+                      ${this.agents.map(
+                        (a) => html`<sl-option value=${a.id}>${a.name} (${a.id})</sl-option>`
+                      )}
+                      ${unknownIds.map(
+                        (id) =>
+                          html`<sl-option value=${id} data-unknown-recipient-agent=${id}
+                            >unknown agent ${id}</sl-option
+                          >`
+                      )}
+                    </sl-select>
+                  </div>
+                `;
+              })()
             : nothing}
         </div>
 
@@ -2144,6 +2215,9 @@ export class ScionMessagePolicyForm extends LitElement {
             .rowSlots=${this.stepSlotRenderers}
             .createStep=${() => this.makeDefaultStep()}
             @steps-changed=${(e: CustomEvent<{ steps: MessagePolicyStep[] }>) => {
+              if (e.detail.steps.length !== this.steps.length) {
+                this.stepBodyStash.clear();
+              }
               this.steps = reconcileChainStepChanges(
                 this.steps,
                 e.detail.steps,
@@ -2151,6 +2225,7 @@ export class ScionMessagePolicyForm extends LitElement {
                 {
                   syncRoleOnDialectChange: true,
                   canAuthorJudgment: this.canAuthorJudgment,
+                  stashMap: this.stepBodyStash,
                 }
               );
               this.verdictFieldErrors = {};

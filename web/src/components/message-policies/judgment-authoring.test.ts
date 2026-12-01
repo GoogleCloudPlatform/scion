@@ -2030,4 +2030,216 @@ describe('Editor revision (F3/F4/F5/F7/F8, Step ID token validation, and shared 
       fetchSpy.mockRestore();
     }
   });
+
+  it('E1 (F1 safety): projects effective surfaces from stored recipient.kinds on read so untouched save omits scope and sender-only edit PATCHes only [agent_to_user] without widening', async () => {
+    const capturedPatches: Array<Record<string, unknown>> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      if (init?.method === 'PATCH') {
+        capturedPatches.push(JSON.parse(toBodyText(init.body)) as Record<string, unknown>);
+        return Promise.resolve(jsonResponse({ id: 'pol-e1', revision: 2 }, 200));
+      }
+      return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+    });
+
+    try {
+      const narrowedPolicy: MessagePolicy = {
+        id: 'pol-e1',
+        project_id: 'proj-1',
+        name: 'kinds-narrowed',
+        description: 'v1',
+        enabled: true,
+        mode: 'shadow',
+        scope: {
+          surfaces: ['agent_to_user', 'agent_dm'],
+          sender: { all_agents: true },
+          recipient: { kinds: ['user'] },
+        },
+        steps: [{ id: 'violation_1', role: 'violation', dialect: 'cel', expr: 'true' }],
+        on_failed: 'reject',
+        revision: 1,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+      };
+
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.policy = narrowedPolicy;
+      form.systemOneEnabled = false;
+      form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+      form.agents = [{ id: 'agent-1', name: 'worker-a', slug: 'worker-a' }];
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      // 1) Editor must show ONLY agent_to_user checked (agent_dm excluded by kinds: ['user'])
+      const userCb = form.shadowRoot!.querySelector(
+        '[data-surface-checkbox="agent_to_user"]'
+      ) as HTMLElement;
+      const dmCb = form.shadowRoot!.querySelector(
+        '[data-surface-checkbox="agent_dm"]'
+      ) as HTMLElement;
+      expect(userCb.hasAttribute('checked')).toBe(true);
+      expect(dmCb.hasAttribute('checked')).toBe(false);
+
+      // 2) Untouched save must NOT send `scope` in PATCH
+      const formEl = form.shadowRoot!.querySelector('form') as HTMLFormElement;
+      formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => {
+        expect(capturedPatches).toHaveLength(1);
+      });
+      expect('scope' in capturedPatches[0]).toBe(false);
+
+      // 3) Sender-only edit must PATCH surfaces: ['agent_to_user'] only (no agent_dm, no kinds)
+      const allSendersCb = form.shadowRoot!.querySelector(
+        '[data-input-all-senders]'
+      ) as HTMLElement & { checked: boolean };
+      allSendersCb.checked = false;
+      allSendersCb.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+
+      const senderSel = form.shadowRoot!.querySelector(
+        '[data-input-sender-agents]'
+      ) as HTMLElement & { value: string[] };
+      senderSel.value = ['agent-1'];
+      senderSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+
+      formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => {
+        expect(capturedPatches).toHaveLength(2);
+      });
+      const patchScope = capturedPatches[1].scope as {
+        surfaces: string[];
+        sender?: { all_agents?: boolean; agent_ids?: string[] };
+        recipient?: Record<string, unknown>;
+      };
+      expect(patchScope.surfaces).toEqual(['agent_to_user']);
+      expect(patchScope.sender).toEqual({ all_agents: false, agent_ids: ['agent-1'] });
+      expect('kinds' in (patchScope.recipient ?? {})).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('E2 (F1 safety): preserves unknown stored scope.recipient.agent_ids as selectable "unknown agent <id>" options so edits never widen to any agent', async () => {
+    const capturedPatches: Array<Record<string, unknown>> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      if (init?.method === 'PATCH') {
+        capturedPatches.push(JSON.parse(toBodyText(init.body)) as Record<string, unknown>);
+        return Promise.resolve(jsonResponse({ id: 'pol-e2', revision: 2 }, 200));
+      }
+      return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+    });
+
+    try {
+      const unknownAgentPolicy: MessagePolicy = {
+        id: 'pol-e2',
+        project_id: 'proj-1',
+        name: 'unknown-recip-agent',
+        enabled: true,
+        mode: 'shadow',
+        scope: {
+          surfaces: ['agent_dm'],
+          sender: { all_agents: true },
+          recipient: { agent_ids: ['deleted-agent-99'] },
+        },
+        steps: [{ id: 'violation_1', role: 'violation', dialect: 'cel', expr: 'true' }],
+        on_failed: 'reject',
+        revision: 1,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+      };
+
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.policy = unknownAgentPolicy;
+      form.systemOneEnabled = false;
+      form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+      form.agents = [{ id: 'agent-1', name: 'worker-a', slug: 'worker-a' }];
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const recipientSel = form.shadowRoot!.querySelector(
+        '[data-input-recipient-agents]'
+      ) as HTMLElement & { value: string[] };
+      expect(recipientSel).not.toBeNull();
+      expect(recipientSel.value).toEqual(['deleted-agent-99']);
+
+      // Unknown agent must have a matching <sl-option> so Shoelace displays and preserves it
+      const unknownOpt = recipientSel.querySelector(
+        '[data-unknown-recipient-agent="deleted-agent-99"]'
+      );
+      expect(unknownOpt).not.toBeNull();
+      expect(unknownOpt?.textContent?.trim()).toBe('unknown agent deleted-agent-99');
+
+      // Adding a known agent alongside the unknown one preserves both on save
+      recipientSel.value = ['deleted-agent-99', 'agent-1'];
+      recipientSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+
+      const formEl = form.shadowRoot!.querySelector('form') as HTMLFormElement;
+      formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => {
+        expect(capturedPatches).toHaveLength(1);
+      });
+      const patchScope = capturedPatches[0].scope as {
+        recipient?: { agent_ids?: string[] };
+      };
+      expect(patchScope.recipient?.agent_ids).toEqual(['deleted-agent-99', 'agent-1']);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('Optional (role-flip stash): preserves typed CEL expression and System One spec across Judgment <-> CEL flips within the card session', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+
+      // Type a CEL expression in row 0
+      const exprTa = editor.shadowRoot!.querySelector(
+        '[data-step-expr="0"]'
+      ) as HTMLTextAreaElement;
+      exprTa.value = 'message.urgent == true';
+      exprTa.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      // Flip row 0 Role -> judgment
+      const roleSel = editor.shadowRoot!.querySelector(
+        '[data-step-role-select="0"]'
+      ) as HTMLSelectElement;
+      roleSel.value = 'judgment';
+      roleSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.steps[0].role).toBe('judgment');
+
+      // Flip row 0 Role back -> violation: typed CEL expression must be restored
+      const roleSel2 = editor.shadowRoot!.querySelector(
+        '[data-step-role-select="0"]'
+      ) as HTMLSelectElement;
+      roleSel2.value = 'violation';
+      roleSel2.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.steps[0].role).toBe('violation');
+      expect(editor.steps[0].expr).toBe('message.urgent == true');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
