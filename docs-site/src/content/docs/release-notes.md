@@ -16,6 +16,13 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Custom system roles contained to the global catalog
+
+System-scope catalog grants (`skill`, `template`, `harness_config`) are now contained to the `global` catalog for every non-admin system-scope role — custom system roles (bound to users or groups) no longer grant cross-user or cross-project catalog access. Only built-in `hub-admin` and `super-admin` retain cross-scope catalog visibility.
+
+- **Cloned `hub-member` / `hub-viewer` roles eligible for `default_user_role`:** Catalog read/list permissions (`skill.{read,list}`, `template.{read,list}`, `harness_config.{read,list}`) are now allowed on custom `server.auth.default_user_role` definitions under `hub.custom_default_user_role` without leaking other users' or other projects' catalog records.
+- **Bare catalog writes and progeny execution-project admission:** A custom system-scope role carrying bare catalog write permissions (`skill|template|harness_config .{create,update,delete}`) no longer writes project- or user-scoped records (or global records — use `skill.*_global`/`template.*_global` for global writes and project-scoped roles for project writes). Likewise, a creator whose project-catalog read previously came only from a custom system role no longer receives execution-project progeny skill reads in projects where they are not a member. See [Hub roles](/scion/hosted/ha/permissions/#hub-roles).
+
 ## Triggers & Webhooks Stage 2: agent-bound endpoints, `dispatch_agent`, offline queuing, ordered `actions[]`, and large payloads
 
 Behind the `hub.triggers` [experiment](/scion/reference/experiments/) (alpha, off by default), the Triggers & Webhooks system now includes agent-bound endpoints, `dispatch_agent` and `exec` trigger actions, prefix-classified templating (`scion trigger render`), offline message queuing (`waiting`/`expired`), `hub_token`/`github_v1`/`stripe_v1` ingress modes with routing hints, large payloads up to 1 MiB in Hub-private object storage, ordered `actions[]` (1–8 actions per trigger), the project **Triggers** web page (`/projects/{id}/triggers`), notify-on-failure, and the `scion-triggers` platform skill. See [Triggers & Webhooks](/scion/hosted/user/triggers/).

@@ -81,7 +81,7 @@ func newSystemAuthoritySourceFixture(t *testing.T, s store.Store, name string) *
 	injectionID := tid(name + "-skill")
 
 	createDCProject(t, s, projectID, name+"-proj")
-	systemRoleUserWithPermissions(t, s, sourceUserID, []string{"skill.read"})
+	createTestUserWithRole(t, s, sourceUserID, sourceUserID+"@test.com", store.UserRoleMember, store.SystemRoleHubAdmin)
 	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
 		ID: agentID, Slug: name + "-agent", Name: name + "-agent",
 		ProjectID: projectID, Phase: "running",

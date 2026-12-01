@@ -1444,10 +1444,44 @@ func grantUserActionOnResource(t *testing.T, s store.Store, userID, resourceType
 	t.Helper()
 	ctx := context.Background()
 
-	// CO1: Policies no longer work. Use system-scoped role bindings instead.
-	// This grants the permission hub-wide (not per-resource); callers that need
-	// per-resource isolation should use project-scoped bindings instead.
+	// CO1: Policies no longer work. Use role bindings instead.
+	// Catalog resource types (skill, template, harness_config) are contained
+	// to the global catalog for non-admin system roles (ptone/scion#10374), so
+	// project-scoped catalog grants must use a project-scoped role binding.
+	// Upsert a single per-(user, project) role definition so repeated calls
+	// for the same user and project (e.g. ActionCreate + ActionRead) do not
+	// collide on the D4 single-membership-binding-per-project index.
 	permissionID := resourceType + "." + string(action)
+	switch resourceType {
+	case "skill", "template", "harness_config":
+		if resourceID == "" {
+			t.Fatalf("grantUserActionOnResource: catalog resourceType %q requires a non-empty project resourceID", resourceType)
+		}
+		roleName := "test-grant-proj-" + userID + "-" + resourceID
+		existing, err := s.GetRoleDefinitionByName(ctx, roleName, store.RoleScopeProject)
+		if err == nil && existing != nil {
+			existing.Permissions = append(existing.Permissions, permissionID)
+			_, err = s.UpdateRoleDefinition(ctx, existing)
+			require.NoError(t, err)
+			return
+		}
+		rd, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			Name:        roleName,
+			ScopeType:   store.RoleScopeProject,
+			Permissions: []string{permissionID},
+		})
+		require.NoError(t, err)
+		_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: rd.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      userID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          resourceID,
+			CreatedBy:        "test",
+		})
+		require.NoError(t, err)
+		return
+	}
 	roleName := "test-grant-" + userID + "-" + resourceType + "-" + resourceID + "-" + string(action)
 	rd, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
 		Name:        roleName,

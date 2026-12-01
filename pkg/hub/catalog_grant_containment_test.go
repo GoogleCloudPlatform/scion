@@ -343,4 +343,43 @@ func TestCatalogGrantContainment_SystemAuthorityProofAndMintTime(t *testing.T) {
 		require.True(t, found, "custom hub-member clone should hold %s at hub scope", perm)
 		assert.False(t, entry.AppliesInProjects, "custom hub-member clone %s must report appliesInProjects=false", perm)
 	}
+
+	// Regression (R1): built-in global-catalog-author and custom system roles
+	// carrying *_global permissions MUST remain mint-eligible for hub-boundary
+	// skill.create_global / template.create_global (TargetClassKindHubResource).
+	t.Run("global_catalog_author_and_custom_global_writer_mint_create_global", func(t *testing.T) {
+		author := createNamedTestUser(t, s, "gca-mint-r1", store.UserRoleMember)
+		gcaRole, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleGlobalCatalogAuthor, store.RoleScopeSystem)
+		require.NoError(t, err)
+		_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      author.ID,
+			RoleDefinitionID: gcaRole.ID,
+			ScopeType:        store.RoleScopeSystem,
+			CreatedBy:        store.AdminAPICreatedBy,
+		})
+		require.NoError(t, err)
+
+		customWriter := createNamedTestUser(t, s, "custom-global-writer-r1", store.UserRoleMember)
+		customWriterRole := seedCustomRoleDef(t, s, "custom-global-writer-r1", store.RoleScopeSystem, []string{
+			"skill.create_global", "template.create_global",
+		})
+		_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      customWriter.ID,
+			RoleDefinitionID: customWriterRole.ID,
+			ScopeType:        store.RoleScopeSystem,
+			CreatedBy:        store.AdminAPICreatedBy,
+		})
+		require.NoError(t, err)
+
+		for _, u := range []*store.User{author, customWriter} {
+			p := PrincipalContext{Kind: PrincipalKindUser, ID: u.ID}
+			for _, perm := range []string{"skill.create_global", "template.create_global"} {
+				ok, err := srv.authzService.MintTimeSystemGrant(ctx, p, perm)
+				require.NoError(t, err)
+				assert.True(t, ok, "user %s must retain MintTimeSystemGrant for %s", u.Email, perm)
+			}
+		}
+	})
 }

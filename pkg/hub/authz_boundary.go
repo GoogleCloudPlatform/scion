@@ -1311,7 +1311,15 @@ func (a *AuthzService) MintTimeSystemGrant(ctx context.Context, principal Princi
 	for _, ck := range classes {
 		class := ProjectTargetClass{ResourceType: resourceType}
 		switch ck {
-		case permissions.TargetClassKindGlobalCatalog:
+		case permissions.TargetClassKindGlobalCatalog, permissions.TargetClassKindHubResource:
+			// For catalog resource types (skill, template, harness_config),
+			// both TargetClassKindGlobalCatalog and TargetClassKindHubResource
+			// (e.g. skill.create_global, template.create_global, skill.register)
+			// target the hub-wide ("global") catalog. Set ScopeKind explicitly
+			// so filterHubWideCatalogGrants does not fail closed on an empty
+			// scope for non-admin *_global holders (such as
+			// global-catalog-author or custom system roles). Non-catalog hub
+			// resources pass through applyHubWideScopeFilters unchanged.
 			switch resourceType {
 			case permissions.ResourceSkill:
 				class.ScopeKind = store.SkillScopeGlobal
@@ -1322,10 +1330,6 @@ func (a *AuthzService) MintTimeSystemGrant(ctx context.Context, principal Princi
 			}
 		case permissions.TargetClassKindProjectScoped:
 			class = ContemplatedProjectClass(permissionID)
-		case permissions.TargetClassKindHubResource:
-			// No curated hub-wide/project split for this resource type;
-			// applyHubWideScopeFilters passes candidates through unchanged
-			// regardless of ScopeKind. class stays {ResourceType, ""}.
 		default:
 			// An unrecognized TargetClassKind value (e.g. a future enum
 			// member this switch has not been updated for) must never

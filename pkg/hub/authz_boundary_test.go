@@ -1111,7 +1111,7 @@ func TestProjectAdmissionForClass_MaterialScopeDiffersFromExecutionProject(t *te
 	projectID := tid("pafc-proj-2")
 	userID := tid("pafc-user-2")
 	createDelegateTestProject(t, s, projectID, "pafc-proj-2", "test")
-	systemRoleUserWithPermissions(t, s, userID, []string{"skill.read"})
+	createTestUserWithRole(t, s, userID, userID+"@test.com", store.UserRoleMember, store.SystemRoleHubAdmin)
 
 	// A class naming "skill" explicitly, independent of any agent Resource.
 	class := ProjectTargetClass{ResourceType: "skill", ScopeKind: store.SkillScopeProject}
@@ -1202,10 +1202,10 @@ func TestProjectAdmissionForClass_ConstraintLoadErrorNotMemoized(t *testing.T) {
 	projectID := tid("pafc-cle-proj")
 	userID := tid("pafc-cle-user")
 	createDelegateTestProject(t, s, projectID, "pafc-cle-proj", "test")
-	// A non-member with a target-applicable SYSTEM grant only, so
-	// ProjectMembershipEvidence denies and SystemAuthorityProof — the path
-	// that loads the access-constraint table — is the one exercised.
-	systemRoleUserWithPermissions(t, s, userID, []string{"skill.read"})
+	// A non-member with a target-applicable SYSTEM grant (built-in hub-admin)
+	// only, so ProjectMembershipEvidence denies and SystemAuthorityProof — the
+	// path that loads the access-constraint table — is the one exercised.
+	createTestUserWithRole(t, s, userID, userID+"@test.com", store.UserRoleMember, store.SystemRoleHubAdmin)
 
 	failing := &onceFailingConstraintStore{Store: s, failErr: errors.New("injected transient constraint-list failure")}
 	authz := NewAuthzService(failing, slog.Default())
