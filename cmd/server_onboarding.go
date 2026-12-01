@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -138,6 +139,17 @@ func quickstartStatusAllowed(baseURL string) bool {
 	return hubsync.CheckUserHubTransport(baseURL) == nil
 }
 
+// Retry parameters for the workstation quickstart onboarding-status probe
+// (ptone/scion#7062): right after readiness, a slow first status request can
+// hit the 5 s per-attempt timeout under load. Retrying up to 3 attempts within
+// a ~15 s total budget avoids falling back to the settings-file signal on a
+// transient startup hiccup, while a healthy hub returns on the first attempt.
+const (
+	quickstartStatusMaxAttempts = 3
+	quickstartStatusBudget      = 15 * time.Second
+	quickstartStatusBackoffBase = 250 * time.Millisecond
+)
+
 // Test seams for printWorkstationQuickstart, so unit tests never wait on or
 // talk to a real server.
 var (
@@ -146,7 +158,42 @@ var (
 	quickstartBrowserAllowed   = browserAutoOpenAllowed
 	quickstartOpenBrowser      = util.OpenBrowser
 	quickstartStdoutIsTerminal = stdoutIsTerminal
+	quickstartStatusNow        = time.Now
+	quickstartStatusSleep      = time.Sleep
 )
+
+// retryQuickstartOnboardingStatus calls probe up to quickstartStatusMaxAttempts
+// times with exponential backoff, stopping early if probe succeeds or if
+// quickstartStatusBudget has been exhausted.
+func retryQuickstartOnboardingStatus(probe func() (onboardingStatusResult, error)) (onboardingStatusResult, error) {
+	deadline := quickstartStatusNow().Add(quickstartStatusBudget)
+	var (
+		status onboardingStatusResult
+		err    error
+	)
+	for attempt := 0; attempt < quickstartStatusMaxAttempts; attempt++ {
+		status, err = probe()
+		if err == nil {
+			return status, nil
+		}
+		if attempt+1 >= quickstartStatusMaxAttempts {
+			break
+		}
+		backoff := quickstartStatusBackoffBase << attempt
+		remaining := deadline.Sub(quickstartStatusNow())
+		if remaining <= backoff {
+			break
+		}
+		slog.Debug("Onboarding status request failed; retrying",
+			"attempt", attempt+1,
+			"max_attempts", quickstartStatusMaxAttempts,
+			"backoff", backoff,
+			"error", err,
+		)
+		quickstartStatusSleep(backoff)
+	}
+	return status, err
+}
 
 // quickstartDevSignIn sends the server's dev token to baseURL. It does not
 // apply the transport rule itself; its caller checks quickstartStatusAllowed
