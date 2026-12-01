@@ -44,6 +44,15 @@ describe('payloadLeaves', () => {
     ]);
     expect(leaves.get('runtimes')).toEqual({ docker: { type: 'docker' } });
   });
+
+  it('skips undefined-valued leaves while keeping null leaves', () => {
+    const leaves = payloadLeaves(
+      { default_template: undefined, default_max_turns: null, image_registry: 'ghcr.io/x' },
+      new Set(Object.values(SECTIONS).flat())
+    );
+    expect([...leaves.keys()].sort()).toEqual(['default_max_turns', 'image_registry']);
+    expect(leaves.get('default_max_turns')).toBeNull();
+  });
 });
 
 describe('sectionOfPath', () => {
@@ -135,5 +144,72 @@ describe('dirtySectionsPayload', () => {
     expect(d.payload).toEqual({ extra: { x: 2 } });
     expect(d.sections).toEqual([]);
     expect(d.expectedRevisions).toEqual({});
+  });
+
+  it('a top-level leaf changing from undefined to null marks its section changed and sends null', () => {
+    const base: Record<string, unknown> = { ...clone(BASE), default_max_turns: undefined };
+    const unchanged: Record<string, unknown> = { ...clone(BASE), default_max_turns: undefined };
+    expect(dirtySectionsPayload(unchanged, base, SECTIONS, revs)).toEqual({
+      payload: {},
+      sections: [],
+      expectedRevisions: {},
+    });
+
+    const cleared: Record<string, unknown> = { ...clone(BASE), default_max_turns: null };
+    const d = dirtySectionsPayload(cleared, base, SECTIONS, revs);
+    expect(d.sections).toEqual(['agent_defaults']);
+    expect(d.payload).toEqual({ default_template: 'claude', default_max_turns: null });
+    expect(d.expectedRevisions).toEqual({ agent_defaults: 3 });
+  });
+
+  it('a koanf-path map leaf (runtimes.a.k) changing from undefined to null marks the section changed and sends null', () => {
+    const base: Record<string, unknown> = {
+      ...clone(BASE),
+      runtimes: { a: { k: undefined } },
+    };
+    const unchanged: Record<string, unknown> = {
+      ...clone(BASE),
+      runtimes: { a: { k: undefined } },
+    };
+    expect(dirtySectionsPayload(unchanged, base, SECTIONS, revs)).toEqual({
+      payload: {},
+      sections: [],
+      expectedRevisions: {},
+    });
+
+    const omitted: Record<string, unknown> = {
+      ...clone(BASE),
+      runtimes: { a: {} },
+    };
+    expect(dirtySectionsPayload(omitted, base, SECTIONS, revs)).toEqual({
+      payload: {},
+      sections: [],
+      expectedRevisions: {},
+    });
+
+    const cleared: Record<string, unknown> = {
+      ...clone(BASE),
+      runtimes: { a: { k: null } },
+    };
+    const d = dirtySectionsPayload(cleared, base, SECTIONS, revs);
+    expect(d.sections).toEqual(['runtimes']);
+    expect(d.payload).toEqual({ runtimes: { a: { k: null } } });
+    expect(d.expectedRevisions).toEqual({ runtimes: 2 });
+  });
+
+  it('treats undefined array elements as null like JSON.stringify', () => {
+    const base: Record<string, unknown> = {
+      ...clone(BASE),
+      runtimes: { a: { args: [undefined, 'x'] } },
+    };
+    const asNull: Record<string, unknown> = {
+      ...clone(BASE),
+      runtimes: { a: { args: [null, 'x'] } },
+    };
+    expect(dirtySectionsPayload(asNull, base, SECTIONS, revs)).toEqual({
+      payload: {},
+      sections: [],
+      expectedRevisions: {},
+    });
   });
 });

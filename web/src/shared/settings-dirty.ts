@@ -21,7 +21,8 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
  * The leaves of a payload, keyed by dotted path. Descent stops at a path that
  * is itself a koanf path of a section (so a list such as admin_emails, or a
  * map section such as runtimes, is one leaf) and at any value that is not a
- * plain object.
+ * plain object. Undefined-valued leaves are skipped the way JSON.stringify
+ * omits undefined object keys.
  */
 export function payloadLeaves(
   payload: Record<string, unknown>,
@@ -29,6 +30,7 @@ export function payloadLeaves(
 ): Map<string, Json> {
   const out = new Map<string, Json>();
   const walk = (value: unknown, path: string): void => {
+    if (path !== '' && value === undefined) return;
     if (path !== '' && (koanfPaths.has(path) || !isPlainObject(value))) {
       out.set(path, value);
       return;
@@ -77,16 +79,23 @@ function setAtPath(target: Record<string, unknown>, path: string, value: unknown
   if (last !== undefined) node[last] = value;
 }
 
-/** Stable JSON for comparison (object keys sorted at every level). */
+/**
+ * Stable JSON for comparison (object keys sorted at every level), matching
+ * JSON.stringify's treatment of undefined: undefined object keys are omitted
+ * and undefined array elements serialize as null.
+ */
 function stable(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
+  if (Array.isArray(value)) {
+    return `[${Array.from(value, (item) => (item === undefined ? 'null' : stable(item))).join(',')}]`;
+  }
   if (isPlainObject(value)) {
     return `{${Object.keys(value)
+      .filter((k) => value[k] !== undefined)
       .sort()
       .map((k) => `${JSON.stringify(k)}:${stable(value[k])}`)
       .join(',')}}`;
   }
-  return JSON.stringify(value ?? null);
+  return JSON.stringify(value);
 }
 
 /**
