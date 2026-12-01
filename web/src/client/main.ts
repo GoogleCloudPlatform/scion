@@ -1542,11 +1542,13 @@ async function renderRoute(path: string, options?: RouteNavigationOptions): Prom
     // A failed import is reported by the await below; a denied user is
     // redirected first and never reaches it.
     loadsReady.catch(() => undefined);
-    cachedAdminStatus = await loadAdminStatus(currentUser?.id, { fresh: true });
+    const adminStatus = await loadAdminStatus(currentUser?.id, { fresh: true });
     // A newer navigation started while the check ran: its result, allow or
     // deny, no longer applies (a deny must not redirect away from the newer
-    // page, ptone/scion#3767).
+    // page, ptone/scion#3767, and it must not overwrite cachedAdminStatus,
+    // ptone/scion#5887).
     if (thisNav !== navigationId) return;
+    cachedAdminStatus = adminStatus;
 
     if (SUPERADMIN_ROUTES.has(tag)) {
       if (!cachedAdminStatus?.isSuperAdmin) {
@@ -1677,8 +1679,8 @@ function setupRouter(): void {
     // window. The browser would open the raw app path, which misses a
     // non-root base path, so open the base-prefixed URL instead
     // (ptone/scion#4196), the same URL a full page load of the path gets.
-    // Served at the root, or for a relative href, the two agree: leave the
-    // browser's own handling alone.
+    // Served at the root, the two agree: leave the browser's own handling
+    // alone.
     const opensElsewhere =
       e.button === 1 || (e.button === 0 && (e.metaKey || e.ctrlKey || e.shiftKey));
     if (opensElsewhere) {
@@ -1745,14 +1747,13 @@ function setupRouter(): void {
 
 /**
  * The app path of an in-app link's href attribute, which the router
- * handles; null for anything the browser must load itself: an external,
- * protocol-relative, javascript: or fragment-only link, or a server route
+ * handles; null for anything the browser must load itself: anything that
+ * does not start with a single `/` (external, protocol-relative, relative,
+ * mailto:, tel:, javascript:, or fragment-only links) or a server route
  * (/api/, /auth/, /events).
  */
 function inAppLinkPath(href: string | null): string | null {
-  if (!href) return null;
-  if (href.startsWith('http') || href.startsWith('//')) return null;
-  if (href.startsWith('javascript:') || href.startsWith('#')) return null;
+  if (!href || !href.startsWith('/') || href.startsWith('//')) return null;
   if (href.startsWith('/api/') || href.startsWith('/auth/') || href.startsWith('/events')) {
     return null;
   }
@@ -1852,5 +1853,18 @@ if (document.readyState === 'loading') {
 // can reach them through the entry module without importing a second path.
 export { openTerminal, terminalHref } from './open-terminal.js';
 
+/** @internal Read-only accessor for unit tests verifying route-guard cache updates. */
+function getCachedAdminStatusForTests(): AdminStatus | null {
+  return cachedAdminStatus;
+}
+
 // Export for use in components and tests
-export { getInitialData, navigateTo, pushRoute, replaceRoute, stateManager };
+export {
+  getCachedAdminStatusForTests,
+  getInitialData,
+  inAppLinkPath,
+  navigateTo,
+  pushRoute,
+  replaceRoute,
+  stateManager,
+};
