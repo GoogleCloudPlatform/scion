@@ -180,6 +180,10 @@ type Config struct {
 	DefaultInstance string
 	// Logger receives content-free debug provenance lines. Defaults to slog.Default().
 	Logger *slog.Logger
+	// OnBatchAttestationRevert is optionally invoked when a post-response
+	// served_version_mismatch reverts a pre-dispatch attestation key to
+	// singleton evaluation (Part G O-4(b), Part D O-7).
+	OnBatchAttestationRevert func(key provider.BatchAttestationKey, expectedServed, observedServed string)
 }
 
 // Option configures test seams on New. Production callers pass no options.
@@ -397,8 +401,10 @@ type Runtime struct {
 	maxEvalTime        time.Duration
 	admission          *admissionController
 	defaultInstance    string
-	logger             *slog.Logger
-	egressOpts         []egress.Option
+	logger                   *slog.Logger
+	egressOpts               []egress.Option
+	batchReverts             *BatchRevertStore
+	onBatchAttestationRevert func(key provider.BatchAttestationKey, expectedServed, observedServed string)
 
 	transportMu sync.Mutex
 	transports  map[transportKey]provider.Transport
@@ -441,14 +447,18 @@ func New(cfg Config, opts ...Option) *Runtime {
 		allowedSecretNames: allowedNames,
 		maxEvalTime:        maxEval,
 		admission:          newAdmissionController(maxPerProject, admissionWait),
-		defaultInstance:    cfg.DefaultInstance,
-		logger:             logger,
-		transports:         make(map[transportKey]provider.Transport),
+		defaultInstance:          cfg.DefaultInstance,
+		logger:                   logger,
+		onBatchAttestationRevert: cfg.OnBatchAttestationRevert,
+		transports:               make(map[transportKey]provider.Transport),
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(r)
 		}
+	}
+	if r.batchReverts == nil {
+		r.batchReverts = NewBatchRevertStore()
 	}
 	return r
 }
