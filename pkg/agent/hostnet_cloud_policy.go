@@ -61,7 +61,7 @@ func hostNetworkBlockPolicy(agentName, warning string) (string, error) {
 				agentName, runtime.HostNetworkBlockPolicyEnvVar, hostNetworkMetadataFix)}
 	}
 	return "", &hostNetworkRefusal{reason: hostNetworkRefusalCloudHost,
-		msg: fmt.Sprintf("cannot start agent %q: GCP metadata mode \"block\" is not enforced under host networking, and this broker runs on a detected cloud host; %s, or set %s=allow on the broker to start anyway",
+		msg: fmt.Sprintf("cannot start agent %q: GCP metadata mode \"block\" is not enforced under host networking, and this broker runs on a detected cloud host; %s, or set %s to allow on the broker to start anyway",
 			agentName, hostNetworkMetadataFix, runtime.HostNetworkBlockPolicyEnvVar)}
 }
 
