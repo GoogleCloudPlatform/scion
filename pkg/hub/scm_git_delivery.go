@@ -22,7 +22,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/scmauth"
-	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -42,13 +41,13 @@ func (d *HTTPAgentDispatcher) scmMultiProviderEnabled() bool {
 // scmGitDeliveryResult carries the outcome of deliverSCMGitToken so
 // restrictPersonalTokenRemote / restrictCreateRequestTokenRemote can enforce
 // host-binding and cross-provider isolation on TokenRemote.
+// All fields are in-memory only and never serialized.
 type scmGitDeliveryResult struct {
-	multiProvider       bool
-	provider            scm.Provider
-	tokenEnv            string
-	projectToken        string
-	resolvedForProvider bool
-	clearLegacyProject  bool
+	multiProvider      bool
+	provider           scm.Provider
+	projectToken       string
+	resolvedToken      string
+	clearLegacyProject bool
 }
 
 // gitProviderContainerPrecheck refuses agent dispatch when scm.multi_provider
@@ -114,12 +113,22 @@ func (d *HTTPAgentDispatcher) deliverSCMGitToken(
 	if gitRemote == "" {
 		return resolvedSecrets, scmGitDeliveryResult{}
 	}
-	if isShellAgent(agent) || agent == nil {
-		return resolvedSecrets, scmGitDeliveryResult{multiProvider: true}
-	}
 
 	ghHost := d.personalTokenGitHubHost()
 	repo, ok := parseProjectSCMRemote(gitRemote, ghHost)
+	if isShellAgent(agent) || agent == nil {
+		// Shell agents receive no delivered git token (matching
+		// deliverGitHubToken's shell carve-out), while preserving the parsed
+		// provider so GitHub shell agents keep main's TokenRemote behavior and
+		// non-GitHub / unknown shell agents withhold TokenRemote.
+		if !ok {
+			return resolvedSecrets, scmGitDeliveryResult{multiProvider: true}
+		}
+		return resolvedSecrets, scmGitDeliveryResult{
+			multiProvider: true,
+			provider:      repo.Provider,
+		}
+	}
 	if !ok {
 		if noAuth && resolvedEnv != nil {
 			delete(resolvedEnv, provision.GitTokenEnv)
@@ -138,23 +147,31 @@ func (d *HTTPAgentDispatcher) deliverSCMGitToken(
 		res := scmGitDeliveryResult{
 			multiProvider: true,
 			provider:      scm.GitHub,
-			tokenEnv:      provision.GitTokenEnv,
 		}
 		if usesInstallationGitHubToken(agent) || ownAppToken != "" {
-			res.resolvedForProvider = ownAppToken != ""
+			res.resolvedToken = ownAppToken
 			return resolvedSecrets, res
 		}
 		// D4b: project convention keys (GH_{OWNER}__{REPO}, GH_{OWNER}) take
 		// precedence over GITHUB_TOKEN when no GitHub App token was minted.
-		if agent.ProjectID != "" {
-			if val, _ := d.lookupScopedSCMKeys(ctx, secret.ScopeProject, agent.ProjectID, scmauth.Keys(repo)); val != "" {
-				if resolvedEnv != nil {
-					resolvedEnv[provision.GitTokenEnv] = val
-					classifyEnv(envClassifications, provision.GitTokenEnv, api.EnvKindSecretFetchable)
+		// Candidates flow through selectDeliverySecretsForKeys so delivery
+		// authorization, DeliverableType/on_demand shadowing, and InjectionMode
+		// rules apply identically to standard secret delivery.
+		convKeys := scmauth.Keys(repo)
+		if agent.ProjectID != "" && len(convKeys) > 0 {
+			candidates, err := d.selectDeliverySecretsForKeys(
+				ctx, newDeliverySelector(d.authzService, agent, PurposeDispatch), agent, scmKeySet(convKeys),
+			)
+			if err == nil {
+				if val := pickSCMKeyFromCandidates(candidates, store.ScopeProject, convKeys); val != "" {
+					if resolvedEnv != nil {
+						resolvedEnv[provision.GitTokenEnv] = val
+						classifyEnv(envClassifications, provision.GitTokenEnv, api.EnvKindSecretFetchable)
+					}
+					resolvedSecrets = dropEnvResolvedSecretsForTarget(resolvedSecrets, provision.GitTokenEnv)
+					res.projectToken = val
+					res.resolvedToken = val
 				}
-				resolvedSecrets = dropEnvResolvedSecretsForTarget(resolvedSecrets, provision.GitTokenEnv)
-				res.projectToken = val
-				res.resolvedForProvider = true
 			}
 		}
 		return resolvedSecrets, res
@@ -183,52 +200,60 @@ func (d *HTTPAgentDispatcher) deliverSCMGitToken(
 	// In-container GitLab and Azure DevOps tokens are delivered under
 	// GITHUB_TOKEN so existing brokers and sciontool use the oauth2 helper path
 	// (which both providers accept), scoped to the bound TokenRemote.
-	targetEnv := provision.GitTokenEnv
+	// Candidates are selected through selectDeliverySecretsForKeys so
+	// delivery authorization, DeliverableType/on_demand shadowing, and
+	// InjectionMode rules apply identically to standard secret delivery.
+	convKeys := scmauth.Keys(repo)
+	defaultKey := scmauth.DefaultKey(p)
+	wanted := scmKeySet(convKeys)
+	if defaultKey != "" {
+		wanted[defaultKey] = struct{}{}
+	}
+
+	candidates, err := d.selectDeliverySecretsForKeys(
+		ctx, newDeliverySelector(d.authzService, agent, PurposeDispatch), agent, wanted,
+	)
 
 	var token string
 	var projectBound bool
-	defaultKey := scmauth.DefaultKey(p)
-
-	// (2) Project-scope convention keys scmauth.Keys(R), deepest-first.
-	if agent.ProjectID != "" {
-		if val, _ := d.lookupScopedSCMKeys(ctx, secret.ScopeProject, agent.ProjectID, scmauth.Keys(repo)); val != "" {
-			token = val
-			projectBound = true
-		}
-	}
-	// (3) Project-scope default key.
-	if token == "" && agent.ProjectID != "" && defaultKey != "" {
-		if val, _ := d.lookupScopedSCMKeys(ctx, secret.ScopeProject, agent.ProjectID, []string{defaultKey}); val != "" {
-			token = val
-			projectBound = true
-		}
-	}
-	// (4) Owner's user-scope default key, only when the recorded remote is on
-	// the provider's allowed host.
-	if token == "" && defaultKey != "" && personalTokenHostAllowedForProvider(gitRemote, p, ghHost) {
-		if agent.OwnerID != "" && (!noAuth || d.ownerCloneTokenAllowed(ctx, agent)) {
-			if val, _ := d.lookupScopedSCMKeys(ctx, secret.ScopeUser, agent.OwnerID, []string{defaultKey}); val != "" {
+	if err == nil && len(candidates) > 0 {
+		// (2) Project-scope convention keys scmauth.Keys(R), deepest-first.
+		if agent.ProjectID != "" && len(convKeys) > 0 {
+			if val := pickSCMKeyFromCandidates(candidates, store.ScopeProject, convKeys); val != "" {
 				token = val
+				projectBound = true
 			}
 		}
-		if token == "" && !noAuth && resolvedEnv != nil && resolvedEnv[defaultKey] != "" {
-			token = resolvedEnv[defaultKey]
+		// (3) Project-scope default key.
+		if token == "" && agent.ProjectID != "" && defaultKey != "" {
+			if val := pickSCMKeyFromCandidates(candidates, store.ScopeProject, []string{defaultKey}); val != "" {
+				token = val
+				projectBound = true
+			}
+		}
+		// (4) Owner's user-scope default key, only when the recorded remote is
+		// on the provider's allowed host.
+		if token == "" && defaultKey != "" && personalTokenHostAllowedForProvider(gitRemote, p, ghHost) {
+			if agent.OwnerID != "" && (!noAuth || d.ownerCloneTokenAllowed(ctx, agent)) {
+				if val := pickSCMKeyFromCandidates(candidates, store.ScopeUser, []string{defaultKey}); val != "" {
+					token = val
+				}
+			}
 		}
 	}
 
 	res := scmGitDeliveryResult{
 		multiProvider:      true,
 		provider:           p,
-		tokenEnv:           targetEnv,
 		clearLegacyProject: noAuth,
 	}
 	if token != "" {
 		if resolvedEnv != nil {
-			resolvedEnv[targetEnv] = token
-			classifyEnv(envClassifications, targetEnv, api.EnvKindSecretFetchable)
+			resolvedEnv[provision.GitTokenEnv] = token
+			classifyEnv(envClassifications, provision.GitTokenEnv, api.EnvKindSecretFetchable)
 		}
-		resolvedSecrets = dropEnvResolvedSecretsForTarget(resolvedSecrets, targetEnv)
-		res.resolvedForProvider = true
+		resolvedSecrets = dropEnvResolvedSecretsForTarget(resolvedSecrets, provision.GitTokenEnv)
+		res.resolvedToken = token
 		if projectBound {
 			res.projectToken = token
 		}
@@ -236,57 +261,33 @@ func (d *HTTPAgentDispatcher) deliverSCMGitToken(
 	return resolvedSecrets, res
 }
 
-// lookupScopedSCMKeys looks up orderedKeys in (scope, scopeID) via List +
-// FetchValues, enforcing isProvisionCredentialSecretType and returning the
-// first non-empty value in orderedKeys precedence order.
-func (d *HTTPAgentDispatcher) lookupScopedSCMKeys(ctx context.Context, scope, scopeID string, orderedKeys []string) (value, name string) {
-	if d.secretBackend == nil || scopeID == "" || len(orderedKeys) == 0 {
-		return "", ""
-	}
-	wanted := make(map[string]struct{}, len(orderedKeys))
-	for _, k := range orderedKeys {
+func scmKeySet(keys []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
 		if k != "" {
-			wanted[k] = struct{}{}
+			set[k] = struct{}{}
 		}
 	}
-	if len(wanted) == 0 {
-		return "", ""
-	}
-	metas, err := d.secretBackend.List(ctx, secret.Filter{
-		Scope:   scope,
-		ScopeID: scopeID,
-	})
-	if err != nil || len(metas) == 0 {
-		return "", ""
-	}
-	var matching []secret.SecretMeta
-	for _, m := range metas {
-		if !isProvisionCredentialSecretType(m.SecretType) {
-			continue
-		}
-		if _, ok := wanted[m.Name]; ok {
-			matching = append(matching, m)
-		}
-	}
-	if len(matching) == 0 {
-		return "", ""
-	}
-	vals, err := d.secretBackend.FetchValues(ctx, matching)
-	if err != nil {
-		return "", ""
-	}
-	byName := make(map[string]string, len(matching))
-	for _, m := range matching {
-		if fr, ok := vals[m.ID]; ok && fr.Err == nil && fr.Value != "" {
-			byName[m.Name] = fr.Value
+	return set
+}
+
+// pickSCMKeyFromCandidates returns the value of the first non-empty candidate
+// in orderedKeys order whose Source equals scope.
+func pickSCMKeyFromCandidates(candidates []ResolvedSecret, scope string, orderedKeys []string) string {
+	byName := make(map[string]string, len(candidates))
+	for _, c := range candidates {
+		if c.Source == scope && c.Value != "" {
+			if _, exists := byName[c.Name]; !exists {
+				byName[c.Name] = c.Value
+			}
 		}
 	}
 	for _, k := range orderedKeys {
 		if v := byName[k]; v != "" {
-			return v, k
+			return v
 		}
 	}
-	return "", ""
+	return ""
 }
 
 // dropEnvResolvedSecretsForTarget removes environment-type resolved secrets

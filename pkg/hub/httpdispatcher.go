@@ -4271,11 +4271,10 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		boundTokens: injRes.ProjectBoundTokens(),
 		// The project's own token, for an agent without credentials (as
 		// create passes it): it is not in secrets.
-		projectToken:        projectToken,
-		multiProvider:       scmDelivery.multiProvider,
-		provider:            scmDelivery.provider,
-		tokenEnv:            scmDelivery.tokenEnv,
-		resolvedForProvider: scmDelivery.resolvedForProvider,
+		projectToken:          projectToken,
+		multiProvider:         scmDelivery.multiProvider,
+		provider:              scmDelivery.provider,
+		resolvedProviderToken: scmDelivery.resolvedToken,
 	}, &wsSpec.GitClone, &wsSpec.SharedWorkspaceClone)
 	gitSSH, err := d.resolveDispatchGitSSH(ctx, agent, projectInfo.gitRemote, wsSpec.GitClone, wsSpec.SharedWorkspaceClone)
 	if err != nil {

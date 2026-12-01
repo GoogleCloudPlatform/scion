@@ -437,6 +437,26 @@ func (d *HTTPAgentDispatcher) selectDeliverySecrets(ctx context.Context, sel *de
 // A secret stored under the canonical name wins over one stored under an
 // alternative name. A nil gathered returns no asNeededEnv.
 func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel *deliverySelector, agent *store.Agent, gathered *reprovisionGatheredEnv) ([]ResolvedSecret, map[string]string, []skippedSecret, error) {
+	return d.selectDeliverySecretsCore(ctx, sel, agent, gathered, nil)
+}
+
+// selectDeliverySecretsForKeys reuses selectDeliverySecretsCore to select
+// authorized, deliverable, always-injected environment secrets matching
+// wantedKeys from project and user scopes. Every candidate passes the same
+// authorization (sel.authorize / UserScopeCheck), test-admin scope restriction,
+// secret.DeliverableType exclusion of on_demand, higher-scope on_demand
+// shadowing (secret.ShadowedKeys), and InjectionModeAsNeeded exclusion as
+// normal secret delivery, while preserving separate project and user candidates
+// so callers can apply provider precedence (project before user).
+func (d *HTTPAgentDispatcher) selectDeliverySecretsForKeys(ctx context.Context, sel *deliverySelector, agent *store.Agent, wantedKeys map[string]struct{}) ([]ResolvedSecret, error) {
+	if len(wantedKeys) == 0 {
+		return nil, nil
+	}
+	candidates, _, _, err := d.selectDeliverySecretsCore(ctx, sel, agent, nil, wantedKeys)
+	return candidates, err
+}
+
+func (d *HTTPAgentDispatcher) selectDeliverySecretsCore(ctx context.Context, sel *deliverySelector, agent *store.Agent, gathered *reprovisionGatheredEnv, onlyKeys map[string]struct{}) ([]ResolvedSecret, map[string]string, []skippedSecret, error) {
 	if d.secretBackend == nil || agent == nil {
 		return nil, nil, nil, nil
 	}
@@ -548,7 +568,20 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 			}
 			// An agent without credentials: only the git token candidates
 			// are considered, in every scope including the owner's.
-			if noAuth && !noAuthKeepsSecretCandidate(sc.scope, m.Name) {
+			if onlyKeys != nil {
+				if sc.scope != store.ScopeProject && sc.scope != store.ScopeUser {
+					continue
+				}
+				if _, want := onlyKeys[m.Name]; !want {
+					continue
+				}
+				if m.SecretType != "" && m.SecretType != store.SecretTypeEnvironment {
+					continue
+				}
+				if m.InjectionMode == store.InjectionModeAsNeeded {
+					continue
+				}
+			} else if noAuth && !noAuthKeepsSecretCandidate(sc.scope, m.Name) {
 				continue
 			}
 			if sc.scope != store.ScopeUser {
@@ -571,7 +604,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 	// Progeny secrets: the agent's own progeny decision, as resolveSecrets.
 	// startSecretResolveOpts sets AuthzCheck only for an agent with more
 	// than one ancestry entry.
-	if !noAuth && !isShellAgent(agent) && startOpts != nil && startOpts.AuthzCheck != nil {
+	if !noAuth && onlyKeys == nil && !isShellAgent(agent) && startOpts != nil && startOpts.AuthzCheck != nil {
 		progeny, err := d.store.ListProgenySecrets(ctx, agent.Ancestry)
 		if err != nil {
 			return nil, nil, nil, err
@@ -676,9 +709,16 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 			// path brokers mount, never the stored "gcpsm:" form).
 			sv.SecretRef = r.Ref
 		}
-		if noAuth {
+		if noAuth || onlyKeys != nil {
 			// A withheld (test-admin) candidate has no value and is not
 			// delivered; the next candidate stands in for it.
+			target := sv.Target
+			if target == "" {
+				target = sv.Name
+			}
+			if onlyKeys != nil && secret.IsReservedEnvTarget(target) {
+				continue
+			}
 			if sv.Value != "" {
 				tokenCandidates = append(tokenCandidates, ResolvedSecret{
 					Name: sv.Name, Type: sv.SecretType, Target: sv.Target,
@@ -698,7 +738,7 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsWith(ctx context.Context, sel
 	if len(decryptFailures) > 0 {
 		return nil, nil, nil, &secret.ResolveDecryptError{Failures: decryptFailures}
 	}
-	if noAuth {
+	if noAuth || onlyKeys != nil {
 		return tokenCandidates, nil, skipped, nil
 	}
 	names := make([]string, 0, len(merged))

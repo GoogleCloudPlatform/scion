@@ -615,6 +615,9 @@ func TestDeliverSCMGitToken_DeliveryMatrix(t *testing.T) {
 
 		err = bb.d.DispatchAgentRestart(ctx, bb.agent)
 		assertRefusal(t, err)
+
+		_, _, err = bb.d.DispatchFinalizeEnv(ctx, bb.agent, map[string]string{"FOO": "bar"})
+		assertRefusal(t, err)
 	})
 
 	t.Run("noAuth cross-provider isolation: GitLab project receives GitLab token, never GITHUB_TOKEN", func(t *testing.T) {
@@ -642,7 +645,7 @@ func TestDeliverSCMGitToken_DeliveryMatrix(t *testing.T) {
 		_, res := gl.d.deliverSCMGitToken(ctx, gl.agent, "gitlab.com/grp/api", resolvedEnv, &envCls, nil, "", true)
 		assert.NotContains(t, resolvedEnv, "GITHUB_TOKEN", "noAuth non-GitHub delivery must strip pre-populated GITHUB_TOKEN")
 		assert.NotContains(t, envCls, "GITHUB_TOKEN")
-		assert.False(t, res.resolvedForProvider)
+		assert.Empty(t, res.resolvedToken)
 	})
 
 	t.Run("D4b GH_* beats GITHUB_TOKEN and App token beats GH_* on dispatch", func(t *testing.T) {
@@ -686,5 +689,319 @@ func TestDeliverSCMGitToken_DeliveryMatrix(t *testing.T) {
 		_, err := bb.d.DispatchAgentCreate(ctx, bb.agent)
 		require.NoError(t, err, "experiment off must not refuse Bitbucket")
 		assert.Empty(t, bb.client.lastCreateReq.ResolvedEnv["BITBUCKET_TOKEN"])
+
+		gl := newSCMDispatchFixture(t, scmDispatchOpts{
+			gitRemote:      "gitlab.com/grp/api",
+			multiProvider:  false,
+			projectSecrets: map[string]string{"GITHUB_TOKEN": "fake-gh-proj", "GL_GRP__API": "fake-gl-ignored"},
+		})
+		_, err = gl.d.DispatchAgentCreate(ctx, gl.agent)
+		require.NoError(t, err)
+		assert.Equal(t, "gitlab.com/grp/api", gl.client.lastCreateReq.Config.GitClone.TokenRemote,
+			"experiment off must preserve main's project-bound GITHUB_TOKEN TokenRemote for GitLab")
+		var gotGHTok string
+		if v := gl.client.lastCreateReq.ResolvedEnv["GITHUB_TOKEN"]; v != "" {
+			gotGHTok = v
+		}
+		for _, s := range gl.client.lastCreateReq.ResolvedSecrets {
+			if s.Target == "GITHUB_TOKEN" || s.Name == "GITHUB_TOKEN" {
+				gotGHTok = s.Value
+			}
+		}
+		assert.Equal(t, "fake-gh-proj", gotGHTok, "experiment off must deliver project GITHUB_TOKEN, not GL_*")
+	})
+}
+
+func putSCMSecretWithMode(t *testing.T, st store.Store, id, scope, scopeID, key, secretType, injectionMode, val string) {
+	t.Helper()
+	require.NoError(t, st.CreateSecret(context.Background(), &store.Secret{
+		ID:             tid(id),
+		Key:            key,
+		EncryptedValue: val,
+		SecretType:     secretType,
+		Target:         key,
+		InjectionMode:  injectionMode,
+		Scope:          scope,
+		ScopeID:        scopeID,
+		Version:        1,
+	}))
+}
+
+func TestDeliverSCMGitToken_DeliveryPolicyAndInjectionModes(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("on_demand secrets never reach container env on Create or Start (GitLab and GitHub D4b)", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			remote string
+			key    string
+		}{
+			{"gitlab convention key", "gitlab.com/grp/api", "GL_GRP__API"},
+			{"gitlab default key", "gitlab.com/grp/api", "GITLAB_TOKEN"},
+			{"github D4b key", "github.com/acme/api", "GH_ACME__API"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newSCMDispatchFixture(t, scmDispatchOpts{
+					gitRemote:     tc.remote,
+					multiProvider: true,
+				})
+				putSCMSecretWithMode(t, f.st, "od-"+tc.key, store.ScopeProject, f.project.ID, tc.key, store.SecretTypeOnDemand, store.InjectionModeAlways, "fake-on-demand-val")
+
+				_, err := f.d.DispatchAgentCreate(ctx, f.agent)
+				require.NoError(t, err)
+				assert.NotEqual(t, "fake-on-demand-val", f.client.lastCreateReq.ResolvedEnv["GITHUB_TOKEN"],
+					"on_demand secret %s must never be injected on Create", tc.key)
+				if tc.remote == "gitlab.com/grp/api" {
+					assert.Empty(t, f.client.lastCreateReq.Config.GitClone.TokenRemote)
+				}
+
+				require.NoError(t, f.d.DispatchAgentStart(ctx, f.agent, "hi", false))
+				assert.NotEqual(t, "fake-on-demand-val", f.client.lastResolvedEnv["GITHUB_TOKEN"],
+					"on_demand secret %s must never be injected on Start", tc.key)
+			})
+		}
+	})
+
+	t.Run("higher-scope on_demand row shadows lower-scope deliverable row on Create and Start", func(t *testing.T) {
+		f := newSCMDispatchFixture(t, scmDispatchOpts{
+			gitRemote:      "gitlab.com/grp/api",
+			multiProvider:  true,
+			projectSecrets: map[string]string{"GITLAB_TOKEN": "fake-gl-project"},
+		})
+		// User scope outranks project scope in selectDeliverySecretsCore; an
+		// on_demand GITLAB_TOKEN in user scope must shadow project's deliverable one.
+		putSCMSecretWithMode(t, f.st, "user-od-gl", store.ScopeUser, f.agent.OwnerID, "GITLAB_TOKEN", store.SecretTypeOnDemand, store.InjectionModeAlways, "fake-gl-user-ondemand")
+
+		_, err := f.d.DispatchAgentCreate(ctx, f.agent)
+		require.NoError(t, err)
+		assert.Empty(t, f.client.lastCreateReq.ResolvedEnv["GITHUB_TOKEN"], "user on_demand must shadow project GITLAB_TOKEN on Create")
+		assert.Empty(t, f.client.lastCreateReq.Config.GitClone.TokenRemote)
+
+		require.NoError(t, f.d.DispatchAgentStart(ctx, f.agent, "hi", false))
+		assert.Empty(t, f.client.lastResolvedEnv["GITHUB_TOKEN"], "user on_demand must shadow project GITLAB_TOKEN on Start")
+	})
+
+	t.Run("as_needed secrets are excluded while always secrets are delivered (GitLab and GitHub D4b)", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			remote string
+			key    string
+		}{
+			{"gitlab convention key", "gitlab.com/grp/api", "GL_GRP__API"},
+			{"gitlab default key", "gitlab.com/grp/api", "GITLAB_TOKEN"},
+			{"github D4b key", "github.com/acme/api", "GH_ACME__API"},
+		} {
+			t.Run(tc.name+"/as_needed", func(t *testing.T) {
+				f := newSCMDispatchFixture(t, scmDispatchOpts{
+					gitRemote:     tc.remote,
+					multiProvider: true,
+				})
+				putSCMSecretWithMode(t, f.st, "an-"+tc.key, store.ScopeProject, f.project.ID, tc.key, store.SecretTypeEnvironment, store.InjectionModeAsNeeded, "fake-as-needed-val")
+
+				_, err := f.d.DispatchAgentCreate(ctx, f.agent)
+				require.NoError(t, err)
+				assert.NotEqual(t, "fake-as-needed-val", f.client.lastCreateReq.ResolvedEnv["GITHUB_TOKEN"],
+					"as_needed secret %s must not be auto-injected on Create", tc.key)
+
+				require.NoError(t, f.d.DispatchAgentStart(ctx, f.agent, "hi", false))
+				assert.NotEqual(t, "fake-as-needed-val", f.client.lastResolvedEnv["GITHUB_TOKEN"],
+					"as_needed secret %s must not be auto-injected on Start", tc.key)
+			})
+			t.Run(tc.name+"/always", func(t *testing.T) {
+				f := newSCMDispatchFixture(t, scmDispatchOpts{
+					gitRemote:     tc.remote,
+					multiProvider: true,
+				})
+				putSCMSecretWithMode(t, f.st, "al-"+tc.key, store.ScopeProject, f.project.ID, tc.key, store.SecretTypeEnvironment, store.InjectionModeAlways, "fake-always-val")
+
+				_, err := f.d.DispatchAgentCreate(ctx, f.agent)
+				require.NoError(t, err)
+				assert.Equal(t, "fake-always-val", f.client.lastCreateReq.ResolvedEnv["GITHUB_TOKEN"],
+					"always secret %s must be delivered on Create", tc.key)
+
+				require.NoError(t, f.d.DispatchAgentStart(ctx, f.agent, "hi", false))
+				assert.Equal(t, "fake-always-val", f.client.lastResolvedEnv["GITHUB_TOKEN"],
+					"always secret %s must be delivered on Start", tc.key)
+			})
+		}
+	})
+
+	t.Run("unauthorized delivery selector denies GitLab and GitHub D4b secrets", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			remote string
+			key    string
+		}{
+			{"gitlab convention key", "gitlab.com/grp/api", "GL_GRP__API"},
+			{"github D4b key", "github.com/acme/api", "GH_ACME__API"},
+		} {
+			t.Run(tc.name+"/nil_authz_fails_closed", func(t *testing.T) {
+				f := newSCMDispatchFixture(t, scmDispatchOpts{
+					gitRemote:      tc.remote,
+					multiProvider:  true,
+					projectSecrets: map[string]string{tc.key: "fake-secret-val"},
+				})
+				f.d.SetAuthzService(nil)
+				resolvedEnv := map[string]string{}
+				envCls := map[string]api.EnvKind{}
+				_, res := f.d.deliverSCMGitToken(ctx, f.agent, tc.remote, resolvedEnv, &envCls, nil, "", false)
+				assert.Empty(t, resolvedEnv["GITHUB_TOKEN"], "nil authzService must fail closed and deliver no token")
+				assert.Empty(t, res.resolvedToken)
+			})
+			t.Run(tc.name+"/project_association_mismatch_denied", func(t *testing.T) {
+				f := newSCMDispatchFixture(t, scmDispatchOpts{
+					gitRemote:      tc.remote,
+					multiProvider:  true,
+					projectSecrets: map[string]string{tc.key: "fake-secret-val"},
+				})
+				// Copy agent with a mismatched ProjectID so deliverySelector.mint
+				// refuses the association check.
+				otherAgent := *f.agent
+				otherAgent.ProjectID = tid("other-proj")
+				resolvedEnv := map[string]string{}
+				envCls := map[string]api.EnvKind{}
+				_, res := f.d.deliverSCMGitToken(ctx, &otherAgent, tc.remote, resolvedEnv, &envCls, nil, "", false)
+				assert.Empty(t, resolvedEnv["GITHUB_TOKEN"], "mismatched project association must be denied")
+				assert.Empty(t, res.resolvedToken)
+			})
+		}
+	})
+}
+
+func TestDeliverSCMGitToken_FinalizeEnvAndConfigEnvIsolation(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name           string
+		remote         string
+		projectSecrets map[string]string
+		userSecrets    map[string]string
+	}{
+		{
+			name:           "GitLab project convention key",
+			remote:         "gitlab.com/grp/api",
+			projectSecrets: map[string]string{"GL_GRP__API": "fake-gl-repo"},
+		},
+		{
+			name:           "GitLab project default key",
+			remote:         "gitlab.com/grp/api",
+			projectSecrets: map[string]string{"GITLAB_TOKEN": "fake-gl-def"},
+		},
+		{
+			name:        "GitLab user default key",
+			remote:      "gitlab.com/grp/api",
+			userSecrets: map[string]string{"GITLAB_TOKEN": "fake-gl-user"},
+		},
+		{
+			name:           "ADO project convention key",
+			remote:         "dev.azure.com/org/proj/_git/repo",
+			projectSecrets: map[string]string{"ADO_ORG__PROJ": "fake-ado-proj"},
+		},
+		{
+			name:        "ADO user default key",
+			remote:      "dev.azure.com/org/proj/_git/repo",
+			userSecrets: map[string]string{"AZURE_DEVOPS_EXT_PAT": "fake-ado-user"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("finalize-env submitted GITHUB_TOKEN withholds TokenRemote/"+tc.name, func(t *testing.T) {
+			f := newSCMDispatchFixture(t, scmDispatchOpts{
+				gitRemote:      tc.remote,
+				multiProvider:  true,
+				projectSecrets: tc.projectSecrets,
+				userSecrets:    tc.userSecrets,
+			})
+			_, _, err := f.d.DispatchFinalizeEnv(ctx, f.agent, map[string]string{
+				"GITHUB_TOKEN": "ghp_users_github_pat",
+			})
+			require.NoError(t, err)
+			require.NotNil(t, f.client.lastCreateReq)
+			assert.Empty(t, f.client.lastCreateReq.Config.GitClone.TokenRemote,
+				"submitted GITHUB_TOKEN PAT must never be offered to %s", tc.remote)
+		})
+	}
+
+	t.Run("requester config env GITHUB_TOKEN withholds TokenRemote on GitLab with no GitLab key", func(t *testing.T) {
+		f := newSCMDispatchFixture(t, scmDispatchOpts{
+			gitRemote:     "gitlab.com/grp/api",
+			multiProvider: true,
+		})
+		f.agent.AppliedConfig.Env = map[string]string{"GITHUB_TOKEN": "ghp_requester_pat"}
+		require.NoError(t, f.st.UpdateAgent(ctx, f.agent))
+
+		_, err := f.d.DispatchAgentCreate(ctx, f.agent)
+		require.NoError(t, err)
+		assert.Empty(t, f.client.lastCreateReq.Config.GitClone.TokenRemote,
+			"requester config GITHUB_TOKEN must not be offered to gitlab.com")
+	})
+}
+
+func TestDeliverSCMGitToken_ShellAgentGitHubPreserved(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name         string
+		remote       string
+		wantWithheld bool
+	}{
+		{"github shell agent keeps TokenRemote", "github.com/acme/api", false},
+		{"gitlab shell agent withholds TokenRemote", "gitlab.com/grp/api", true},
+		{"unknown host shell agent withholds TokenRemote", "attacker.example/org/repo", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSCMDispatchFixture(t, scmDispatchOpts{
+				gitRemote:     tc.remote,
+				multiProvider: true,
+			})
+			f.agent.AgentType = store.AgentTypeShell
+			resolvedEnv := map[string]string{"GITHUB_TOKEN": "ghp_shell_user"}
+			envCls := map[string]api.EnvKind{}
+			_, res := f.d.deliverSCMGitToken(ctx, f.agent, tc.remote, resolvedEnv, &envCls, nil, "", false)
+
+			withheld := f.d.withholdTokenRemote(gitTokenDispatch{
+				projectID:             f.project.ID,
+				gitRemote:             tc.remote,
+				env:                   resolvedEnv,
+				multiProvider:         res.multiProvider,
+				provider:              res.provider,
+				resolvedProviderToken: res.resolvedToken,
+			})
+			assert.Equal(t, tc.wantWithheld, withheld)
+		})
+	}
+}
+
+func TestDeliverSCMGitToken_PortedHostAndDirectBitbucketDefense(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("user-default key on non-default port gitlab.com:8443 is not delivered", func(t *testing.T) {
+		f := newSCMDispatchFixture(t, scmDispatchOpts{
+			gitRemote:     "gitlab.com:8443/grp/api",
+			multiProvider: true,
+			userSecrets:   map[string]string{"GITLAB_TOKEN": "fake-gl-user-tok"},
+		})
+		_, err := f.d.DispatchAgentCreate(ctx, f.agent)
+		require.NoError(t, err)
+		assert.Empty(t, f.client.lastCreateReq.ResolvedEnv["GITHUB_TOKEN"],
+			"user-default GITLAB_TOKEN must not be delivered to non-default port")
+		assert.Empty(t, f.client.lastCreateReq.Config.GitClone.TokenRemote)
+	})
+
+	t.Run("direct deliverSCMGitToken for Bitbucket delivers no token and strips noAuth GITHUB_TOKEN", func(t *testing.T) {
+		f := newSCMDispatchFixture(t, scmDispatchOpts{
+			gitRemote:      "bitbucket.org/ws/repo",
+			multiProvider:  true,
+			noAuth:         true,
+			projectSecrets: map[string]string{"BITBUCKET_TOKEN": "fake-bb-tok"},
+		})
+		resolvedEnv := map[string]string{"GITHUB_TOKEN": "fake-gh-stale"}
+		envCls := map[string]api.EnvKind{"GITHUB_TOKEN": api.EnvKindSecretFetchable}
+		_, res := f.d.deliverSCMGitToken(ctx, f.agent, "bitbucket.org/ws/repo", resolvedEnv, &envCls, nil, "", true)
+		assert.NotContains(t, resolvedEnv, "GITHUB_TOKEN")
+		assert.Empty(t, res.resolvedToken)
+		assert.Equal(t, scm.Bitbucket, res.provider)
 	})
 }
