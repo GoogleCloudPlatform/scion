@@ -1,0 +1,87 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "conv-joined-1",
+  "agent": {
+    "name": "antigravity",
+    "version": "1.5.18",
+    "model_name": "gemini-4-neon",
+    "extra": {
+      "scion": {
+        "parser_version": "antigravity-1"
+      }
+    }
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-11-26T13:33:20Z",
+      "source": "user",
+      "message": "Inspect the build configuration and report the Go version."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-11-26T13:33:25Z",
+      "source": "agent",
+      "model_name": "gemini-4-neon",
+      "message": "",
+      "reasoning_content": "Let me read go.mod to find the configured Go version.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_1_0",
+          "function_name": "read_file",
+          "arguments": {
+            "Path": "/workspace/go.mod"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call_1_0",
+            "content": "module example.com/demo\n\ngo 1.26.11\n"
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 17943,
+        "completion_tokens": 283
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "scion": {
+          "dedupe_key": "antigravity:11%3Areq-joined-1",
+          "input": 17943,
+          "input_derivation": "reported",
+          "output": 283,
+          "reasoning": 121,
+          "token_status": "reported"
+        }
+      }
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-11-26T13:33:35Z",
+      "source": "agent",
+      "model_name": "gemini-4-neon",
+      "message": "The project targets Go 1.26.11.",
+      "reasoning_content": "The go directive specifies 1.26.11.",
+      "metrics": {
+        "prompt_tokens": 19863,
+        "completion_tokens": 295,
+        "cached_tokens": 17772
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "scion": {
+          "cache_read": 17772,
+          "dedupe_key": "antigravity:11%3Areq-joined-2",
+          "input": 2091,
+          "input_derivation": "reported",
+          "output": 295,
+          "reasoning": 120,
+          "token_status": "reported"
+        }
+      }
+    }
+  ]
+}

@@ -233,11 +233,12 @@ func DecodeFile(ctx context.Context, dbPath string, opts Options) (*Result, erro
 	}
 
 	// Learn concrete model_id -> model_name mappings across all decoded rows
-	// (seeded from DedupeState when verified so later incremental polls keep
-	// consistent model attribution). Ambiguous mappings are discarded.
+	// (seeded from DedupeState when verified or DedupeUnverified is set).
+	// Ambiguous mappings are discarded.
+	applyDedupe := opts.Dedupe != nil && (verVerified || opts.DedupeUnverified)
 	learnedModels := make(map[int64]string)
 	ambiguousModels := make(map[int64]bool)
-	if opts.Dedupe != nil && verVerified {
+	if applyDedupe {
 		for id, name := range opts.Dedupe.LearnedModels {
 			learnedModels[id] = name
 		}
@@ -264,7 +265,7 @@ func DecodeFile(ctx context.Context, dbPath string, opts Options) (*Result, erro
 	for _, r := range stepRows {
 		recordLearned(r.meta.modelID, r.meta.model)
 	}
-	if opts.Dedupe != nil && verVerified && (len(learnedModels) > 0 || len(ambiguousModels) > 0) {
+	if applyDedupe && (len(learnedModels) > 0 || len(ambiguousModels) > 0) {
 		opts.Dedupe.ensureInit()
 		for id, name := range learnedModels {
 			opts.Dedupe.LearnedModels[id] = name
@@ -300,7 +301,7 @@ func DecodeFile(ctx context.Context, dbPath string, opts Options) (*Result, erro
 		var canonicalID, emissionKey string
 		tok := c.tokens
 		var isDelta bool
-		if opts.Dedupe != nil && verVerified {
+		if applyDedupe {
 			var emit bool
 			canonicalID, emissionKey, tok, isDelta, emit = opts.Dedupe.RecordDelta(c.tokens, allKeys...)
 			if !emit {
