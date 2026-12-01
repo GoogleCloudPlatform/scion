@@ -977,6 +977,56 @@ func TestMCPAuth_PermissionRevocationAndAgentDeletionTerminateActiveAttempt(t *t
 	assert.Equal(t, mcpauth.ErrPlacementChanged, *row3.ErrorCode)
 }
 
+func TestMCPAuth_SweepLeavesValidMemberAttemptUntouched(t *testing.T) {
+	ctx := context.Background()
+	env := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
+	require.Equal(t, store.UserRoleMember, env.creator.Role)
+
+	rec := doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+		"server_name": "auth-probe",
+		"request_id":  uuid.NewString(),
+	}, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var attempt mcpauth.SanitizedAttempt
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &attempt))
+	require.Equal(t, mcpauth.StateAwaitingAuthorization, attempt.State)
+
+	// Unchanged, valid awaiting_authorization attempt for a member-role creator
+	// with only project access must survive the invalidation sweep untouched.
+	beforeAwaiting, err := env.store.GetMCPAuthAttempt(ctx, attempt.ID)
+	require.NoError(t, err)
+	env.srv.expireMCPAuthAttemptsOnce(ctx)
+
+	afterAwaiting, err := env.store.GetMCPAuthAttempt(ctx, attempt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateAwaitingAuthorization, afterAwaiting.State)
+	assert.Equal(t, beforeAwaiting.Version, afterAwaiting.Version)
+	assert.Nil(t, afterAwaiting.ErrorCode)
+	assert.Equal(t, 0, env.brokerClient.cancelCalled[attempt.ID])
+
+	// Advance broker receipt to authorized and reconcile Hub state, then re-run sweep.
+	env.brokerClient.mu.Lock()
+	env.brokerClient.receipts[attempt.ID].State = mcpauth.StateAuthorized
+	env.brokerClient.receipts[attempt.ID].EventSeq++
+	env.brokerClient.mu.Unlock()
+
+	rec = doMCPAuthRequest(t, env.srv, http.MethodGet, env.basePath+"/"+attempt.ID, nil, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &attempt))
+	require.Equal(t, mcpauth.StateAuthorized, attempt.State)
+
+	beforeAuthorized, err := env.store.GetMCPAuthAttempt(ctx, attempt.ID)
+	require.NoError(t, err)
+	env.srv.expireMCPAuthAttemptsOnce(ctx)
+
+	afterAuthorized, err := env.store.GetMCPAuthAttempt(ctx, attempt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateAuthorized, afterAuthorized.State)
+	assert.Equal(t, beforeAuthorized.Version, afterAuthorized.Version)
+	assert.Nil(t, afterAuthorized.ErrorCode)
+	assert.Equal(t, 0, env.brokerClient.cancelCalled[attempt.ID])
+}
+
 func TestMCPAuth_ConcurrentTwoHubStartsEnforceExclusivity(t *testing.T) {
 	env := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
 	env.brokerClient.enforceExclusivity = true
