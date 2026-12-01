@@ -38,7 +38,7 @@ func (s *countingListDMsWebChatStore) ListDMs(ctx context.Context, userID string
 }
 
 func TestHandleChatDMs_RateLimitPreventsStoreStorm(t *testing.T) {
-	srv, _, wcs, _, _ := setupSendTest(t)
+	srv, s, wcs, _, _ := setupSendTest(t)
 	countingWCS := &countingListDMsWebChatStore{WebChatStore: wcs}
 	srv.SetWebChatStore(countingWCS)
 
@@ -88,6 +88,9 @@ func TestHandleChatDMs_RateLimitPreventsStoreStorm(t *testing.T) {
 		DisplayName: "Other",
 		Role:        store.UserRoleMember,
 		Status:      "active",
+	}
+	if err := s.CreateUser(context.Background(), otherUser); err != nil {
+		t.Fatalf("create other user: %v", err)
 	}
 	recOther := doRequestAsUser(t, srv, otherUser, http.MethodGet, "/api/v1/chat/dms", nil)
 	if recOther.Code != http.StatusOK {
