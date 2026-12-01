@@ -646,6 +646,8 @@ test.describe('desktop width', () => {
 
     const dialog = page.locator('scion-review-note-dialog sl-dialog');
     await expect(dialog).toHaveAttribute('open', '');
+    const note = page.locator('scion-review-note-dialog textarea');
+    await expect(note).toBeFocused();
 
     // Even if visualViewport shrinks on desktop, desktop CSS ignores mobile
     // --note-dialog-vv-* rules so sl-dialog::part(base) stays full-viewport centered.
