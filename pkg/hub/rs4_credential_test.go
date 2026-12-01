@@ -972,6 +972,12 @@ func TestRS4_AST_MutationCallSites(t *testing.T) {
 	entries, err := readGuardScanDirs(hubDir)
 	require.NoError(t, err)
 
+	// Test-only store forwarding wrappers scanned through guardScanSubdirs,
+	// keyed "file:enclosingFunc:method" (no prefix/wildcard exemptions).
+	exemptSites := map[string]string{
+		"internal/hubstorefakes/hook_store.go:CreateUserAccessToken:CreateUserAccessToken": "test-only store wrapper (internal/hubstorefakes.HookStore) forwarding to embedded store.Store",
+	}
+
 	fset := token.NewFileSet()
 	var violations []string
 
@@ -992,24 +998,34 @@ func TestRS4_AST_MutationCallSites(t *testing.T) {
 			continue
 		}
 
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
+		for _, decl := range f.Decls {
+			fnName := ""
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				fnName = fn.Name.Name
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			for _, sym := range mutationSymbols {
-				if sel.Sel.Name == sym {
-					pos := fset.Position(call.Pos())
-					violations = append(violations,
-						entry.Name()+":"+sym+" at "+pos.String())
+			ast.Inspect(decl, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
 				}
-			}
-			return true
-		})
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				for _, sym := range mutationSymbols {
+					if sel.Sel.Name == sym {
+						key := entry.Name() + ":" + fnName + ":" + sym
+						if _, exempt := exemptSites[key]; exempt {
+							continue
+						}
+						pos := fset.Position(call.Pos())
+						violations = append(violations,
+							entry.Name()+":"+sym+" at "+pos.String())
+					}
+				}
+				return true
+			})
+		}
 	}
 
 	assert.Empty(t, violations,
