@@ -28,6 +28,8 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -851,4 +853,208 @@ func TestHeartbeat_RedriveTriggerWithoutInitRunID_OldImageSequence(t *testing.T)
 	require.Eventually(t, func() bool {
 		return len(disp.getCalls()) == 1
 	}, 5*time.Second, 25*time.Millisecond, "heartbeat completing !accepts -> accepts transition must trigger redrive even without InitRunID")
+}
+
+// TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing verifies that
+// rowless artifact notices (explicit wake, deferred wake goroutine, review
+// auto-wake, dismiss auto-wake, transfer auto-wake) fall back to buffered
+// broker dispatch rather than dropping or failing when the woken agent stays
+// running/initializing past wakeReadyTimeout.
+func TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing(t *testing.T) {
+	origTimeout := wakeReadyTimeout
+	wakeReadyTimeout = 1200 * time.Millisecond
+	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
+
+	markInitializingOnStart := func(s store.Store, agentID string) {
+		go func() {
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				a, err := s.GetAgent(context.Background(), agentID)
+				if err == nil && a.Phase == string(state.PhaseStarting) {
+					_ = s.UpdateAgentStatus(context.Background(), agentID, store.AgentStatusUpdate{
+						Phase:    string(state.PhaseRunning),
+						Activity: string(state.ActivityInitializing),
+					})
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+	}
+
+	t.Run("explicit_wake_review_notice", func(t *testing.T) {
+		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseSuspended))
+		disp := &wakeRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+		markInitializingOnStart(s, agent.ID)
+
+		caller := wakeLifecycleUser(t, s, "rev-explicit-user", agent.ProjectID, "agent.read", "agent.lifecycle")
+		ctx := contextWithIdentity(context.Background(), NewAuthenticatedUser(caller.ID, caller.Email, caller.DisplayName, caller.Role, "user"))
+		info := srv.notifyArtifactReviewWithDelivery(ctx, nil, artifacts.ReviewNotice{
+			ArtifactID:   "art-1",
+			Seq:          2,
+			OwnerKind:    artifacts.PrincipalKindAgent,
+			OwnerRef:     agent.ID,
+			ReviewerKind: artifacts.PrincipalKindUser,
+			Wake:         true,
+		})
+		require.NotNil(t, info)
+		assert.Equal(t, artifacts.ReviewDeliveryWoken, info.Status, "explicit wake staying initializing must still deliver, not report WakeFailed")
+		assert.Len(t, disp.getCalls(), 1, "review notice must reach dispatcher exactly once")
+	})
+
+	t.Run("deferred_wake_review_notice_goroutine", func(t *testing.T) {
+		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseSuspended))
+		disp := &wakeRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+		t.Cleanup(srv.waitAutoWakeIdle)
+		ctx := context.Background()
+
+		// Hold an active start claim so wakeAgentForDMAuthorized returns WakeDeferred,
+		// entering the deferred-wake goroutine in notifyArtifactReviewWithDelivery.
+		claim, err := s.ClaimAgentStart(ctx, agent.ID, "other-start", store.StartClaimWake, "", time.Minute)
+		require.NoError(t, err)
+		require.True(t, claim.Acquired)
+
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			_ = s.UpdateAgentStatus(ctx, agent.ID, store.AgentStatusUpdate{
+				Phase:    string(state.PhaseRunning),
+				Activity: string(state.ActivityInitializing),
+			})
+		}()
+
+		caller := wakeLifecycleUser(t, s, "rev-deferred-user", agent.ProjectID, "agent.read", "agent.lifecycle")
+		reqCtx := contextWithIdentity(ctx, NewAuthenticatedUser(caller.ID, caller.Email, caller.DisplayName, caller.Role, "user"))
+		info := srv.notifyArtifactReviewWithDelivery(reqCtx, nil, artifacts.ReviewNotice{
+			ArtifactID:   "art-2",
+			Seq:          3,
+			OwnerKind:    artifacts.PrincipalKindAgent,
+			OwnerRef:     agent.ID,
+			ReviewerKind: artifacts.PrincipalKindUser,
+			Wake:         true,
+		})
+		require.NotNil(t, info)
+		assert.Equal(t, artifacts.ReviewDeliveryWaking, info.Status)
+
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) == 1
+		}, 5*time.Second, 25*time.Millisecond, "deferred-wake review notice must still reach dispatcher once")
+	})
+
+	t.Run("auto_wake_review_notice", func(t *testing.T) {
+		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+		setIdleSuspendExperiment(t, srv, true)
+		awSuspendFor(t, s, agent, state.SuspendReasonIdle)
+		disp := &wakeRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+		t.Cleanup(srv.waitAutoWakeIdle)
+		markInitializingOnStart(s, agent.ID)
+
+		ok := srv.queueAutoWake(agent, srv.artifactReviewAutoWakeItem(artifacts.ReviewNotice{
+			ArtifactID:   "art-3",
+			Seq:          4,
+			OwnerKind:    artifacts.PrincipalKindAgent,
+			OwnerRef:     agent.ID,
+			ReviewerKind: artifacts.PrincipalKindUser,
+		}))
+		require.True(t, ok)
+
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) == 1
+		}, 5*time.Second, 25*time.Millisecond, "auto-wake review notice must still reach dispatcher once")
+	})
+
+	t.Run("auto_wake_dismiss_notice", func(t *testing.T) {
+		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+		setIdleSuspendExperiment(t, srv, true)
+		awSuspendFor(t, s, agent, state.SuspendReasonIdle)
+		disp := &wakeRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+		t.Cleanup(srv.waitAutoWakeIdle)
+		markInitializingOnStart(s, agent.ID)
+
+		ok := srv.queueAutoWake(agent, srv.artifactReviewDismissAutoWakeItem("art-4", agent.ID, "review dismissed"))
+		require.True(t, ok)
+
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) == 1
+		}, 5*time.Second, 25*time.Millisecond, "auto-wake dismiss notice must still reach dispatcher once")
+	})
+
+	t.Run("auto_wake_transfer_notice", func(t *testing.T) {
+		srv, s, agent := createWakeTestFixtures(t, string(state.PhaseRunning))
+		setIdleSuspendExperiment(t, srv, true)
+		awSuspendFor(t, s, agent, state.SuspendReasonIdle)
+		disp := &wakeRecordingDispatcher{}
+		srv.SetDispatcher(disp)
+		t.Cleanup(srv.waitAutoWakeIdle)
+		markInitializingOnStart(s, agent.ID)
+
+		ok := srv.queueAutoWake(agent, srv.artifactTransferAutoWakeItem("art-5", agent.ID, "ownership transferred"))
+		require.True(t, ok)
+
+		require.Eventually(t, func() bool {
+			return len(disp.getCalls()) == 1
+		}, 5*time.Second, 25*time.Millisecond, "auto-wake transfer notice must still reach dispatcher once")
+	})
+}
+
+// TestRowlessWake_TriggerMessageFire_StillDispatchesWhenInitializing verifies
+// that trigger-defined message fires (DispatchedEventUsesPhaseANoRow == true,
+// no store.Message row) fall back to buffered broker dispatch instead of
+// failing with errScheduledWakeNotReady when the woken agent stays
+// running/initializing past wakeReadyTimeout.
+func TestRowlessWake_TriggerMessageFire_StillDispatchesWhenInitializing(t *testing.T) {
+	origTimeout := wakeReadyTimeout
+	wakeReadyTimeout = 1200 * time.Millisecond
+	t.Cleanup(func() { wakeReadyTimeout = origTimeout })
+
+	f := newSchedWake(t, state.PhaseSuspended)
+	setIdleSuspendExperiment(t, f.srv, true)
+	awSuspendFor(t, f.store, f.target, state.SuspendReasonIdle)
+	ctx := context.Background()
+
+	go func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a, err := f.store.GetAgent(ctx, f.target.ID)
+			if err == nil && a.Phase == string(state.PhaseStarting) {
+				_ = f.store.UpdateAgentStatus(ctx, f.target.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityInitializing),
+				})
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	u := f.user(t, "trig-rowless-user", lifecyclePerms...)
+	payloadBytes, err := json.Marshal(MessageEventPayload{
+		AgentID: f.target.ID,
+		Message: "trigger rowless poke",
+		Wake:    true,
+	})
+	require.NoError(t, err)
+	req := hubfire.FireRequest{
+		ProjectID: f.target.ProjectID,
+		Payload:   string(payloadBytes),
+		Authority: hubfire.RecordedAuthority{
+			DefinitionKind: hubfire.DefinitionKindTrigger,
+			DefinitionID:   "trig-1",
+			FireID:         "fire-trig-1",
+			CreatedBy:      u.ID,
+		},
+	}
+	require.True(t, DispatchedEventUsesPhaseANoRow(req))
+	out, err := f.srv.deliverMessageAction(ctx, req, &messageAuthorized{
+		agent:   f.target,
+		payload: MessageEventPayload{AgentID: f.target.ID, Message: "trigger rowless poke", Wake: true},
+		wake:    true,
+	})
+	require.NoError(t, err, "trigger fire must fall back to buffered dispatch instead of failing")
+	assert.NotEqual(t, hubfire.FireStatusFailed, out.Status)
+	require.Len(t, f.disp.getMessageCalls(), 1, "trigger message must reach dispatcher exactly once")
+	assert.Equal(t, "trigger rowless poke", f.disp.getMessageCalls()[0].Message)
 }

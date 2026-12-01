@@ -1118,7 +1118,7 @@ func TestMessageHold_ReadyKind_LifecycleAndMultiReplicaLease(t *testing.T) {
 			}
 			defer func() { _ = f.cs.ReleaseAgentRedriveLease(ctx, f.agentID, own) }()
 			cCtx := store.WithRedriveLeaseOwner(ctx, own)
-			rows, cErr := f.cs.ClaimHeldMessages(cCtx, f.agentID, 64, store.HoldQueueModeReadyOnly)
+			rows, cErr := f.cs.ClaimHeldMessages(cCtx, f.agentID, 64, store.MessageHoldKindReady)
 			if cErr == nil {
 				claimedByOwner[i] = rows
 			}
@@ -1284,7 +1284,7 @@ func TestMessageHold_PrepareOrHoldReadyOnly_DrainAndSessionIsolation(t *testing.
 	require.True(t, acquired)
 
 	claimCtx := store.WithRedriveLeaseOwner(ctx, "owner-drain")
-	claimed1, err := f.cs.ClaimHeldMessages(claimCtx, f.agentID, 10, store.HoldQueueModeReadyOnly)
+	claimed1, err := f.cs.ClaimHeldMessages(claimCtx, f.agentID, 10, store.MessageHoldKindReady)
 	require.NoError(t, err)
 	require.Len(t, claimed1, 1)
 
@@ -1302,9 +1302,65 @@ func TestMessageHold_PrepareOrHoldReadyOnly_DrainAndSessionIsolation(t *testing.
 	assert.Equal(t, store.MessageHoldKindReady, gotReady2.HoldKind)
 
 	// The same drain pass (or next pass) claims mReady2 with kind=ready.
-	claimed2, err := f.cs.ClaimHeldMessages(claimCtx, f.agentID, 10, store.HoldQueueModeReadyOnly)
+	claimed2, err := f.cs.ClaimHeldMessages(claimCtx, f.agentID, 10, store.MessageHoldKindReady)
 	require.NoError(t, err)
 	require.Len(t, claimed2, 1)
 	assert.Equal(t, mReady2.ID, claimed2[0].ID)
 	require.NoError(t, f.cs.ReleaseAgentRedriveLease(ctx, f.agentID, "owner-drain"))
+}
+
+// TestMessageHold_PrepareOrHoldSessionBranch_ClearsStaleReadyHoldKind verifies
+// that a row previously held with hold_kind="ready", claimed to dispatched, and
+// later re-queued behind a session-only marker via PrepareOrHoldMessage resets
+// hold_kind to NULL (session) instead of retaining stale "ready".
+func TestMessageHold_PrepareOrHoldSessionBranch_ClearsStaleReadyHoldKind(t *testing.T) {
+	ctx := context.Background()
+	f := newHoldStoreFixture(t)
+
+	// 1. Hold m1 with hold_kind="ready", then claim it so it moves to dispatched
+	// while retaining hold_kind="ready" in the column.
+	m1 := f.createDispatchedMsg(t, "was-ready-then-session", 0)
+	heldReady, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID: m1.ID,
+		AgentID:   f.agentID,
+		HoldTTL:   5 * time.Minute,
+		MaxHeld:   100,
+		HoldKind:  store.MessageHoldKindReady,
+	})
+	require.NoError(t, err)
+	require.True(t, heldReady)
+
+	acquired, err := f.cs.AcquireAgentRedriveLease(ctx, f.agentID, "owner-1", time.Minute)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	claimed, err := f.cs.ClaimHeldMessages(store.WithRedriveLeaseOwner(ctx, "owner-1"), f.agentID, 10, store.MessageHoldKindReady)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	require.NoError(t, f.cs.ReleaseAgentRedriveLease(ctx, f.agentID, "owner-1"))
+
+	// 2. Create a session-only hold marker on the agent.
+	mSess := f.createDispatchedMsg(t, "session-marker-seed", time.Millisecond)
+	_, err = f.cs.PrepareOrHoldMessage(ctx, f.agentID, mSess.ID, 0, store.HoldQueueModeAny)
+	require.NoError(t, err)
+	f.stampNoSession(t, mSess.ID)
+	heldSess, err := f.cs.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
+		MessageID:   mSess.ID,
+		AgentID:     f.agentID,
+		MaxProofAge: 2 * time.Minute,
+		HoldTTL:     10 * time.Minute,
+		MaxHeld:     100,
+	})
+	require.NoError(t, err)
+	require.True(t, heldSess)
+
+	// 3. Re-enter m1 into the session hold via PrepareOrHoldMessage: hold_kind must be cleared to "".
+	prep, err := f.cs.PrepareOrHoldMessage(ctx, f.agentID, m1.ID, 100, store.HoldQueueModeAny)
+	require.NoError(t, err)
+	assert.True(t, prep.Held)
+	assert.Equal(t, store.MessageHoldKindSession, prep.HoldKind)
+
+	got, err := f.cs.GetMessage(ctx, m1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.MessageDispatchAwaitingSession, got.DispatchState)
+	assert.Equal(t, store.MessageHoldKindSession, got.HoldKind, "re-entering session hold via PrepareOrHoldMessage must clear stale hold_kind=ready")
 }
