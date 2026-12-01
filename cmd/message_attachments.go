@@ -79,35 +79,64 @@ func probeAttachmentUploads(ctx context.Context, client hubclient.Client) (uploa
 		return nil, nil, "the hub did not offer uploads", nil
 	}
 	if probe.Uploads != hubclient.AttachmentUploadsArtifact {
-		return nil, nil, fmt.Sprintf("the hub answered %q", probe.Uploads), nil
+		return nil, probe, fmt.Sprintf("the hub answered %q", probe.Uploads), nil
 	}
 	return uploader, probe, "", nil
 }
 
+// formatAttachmentSizeWithBytes formats n in human binary units, adding exact
+// byte count in parentheses when n >= 1 KiB so 1-byte-over-limit rejections
+// remain unambiguous.
+func formatAttachmentSizeWithBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	return fmt.Sprintf("%s (%d bytes)", humanBytes(n), n)
+}
+
+// checkAttachmentSize rejects a file whose size exceeds maxBytes when
+// maxBytes > 0.
+func checkAttachmentSize(path string, size, maxBytes int64) error {
+	if maxBytes > 0 && size > maxBytes {
+		return fmt.Errorf("attachment %q: size %s exceeds maximum allowed size of %s",
+			path, formatAttachmentSizeWithBytes(size), formatAttachmentSizeWithBytes(maxBytes))
+	}
+	return nil
+}
+
 // prepareAttachmentUpload checks the --attach files for an upload and
-// returns the upload, or nil when the hub takes today's staged paths. With
-// toAgent, the total size must fit the hub's delivery budget; fallback
-// names why the files are staged instead. Nothing is uploaded here.
-func prepareAttachmentUpload(client hubclient.Client, paths []string, toAgent bool) (*attachmentUpload, string, error) {
+// returns the upload, or nil when the hub takes today's staged paths. It also
+// returns maxFileBytes (the per-file size limit the hub reported for the
+// chosen path, or 0 when absent). With toAgent, the total size must fit the
+// hub's delivery budget; fallback names why the files are staged instead.
+// Nothing is uploaded here.
+func prepareAttachmentUpload(client hubclient.Client, paths []string, toAgent bool) (*attachmentUpload, string, int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	uploader, probe, fallback, err := probeAttachmentUploads(ctx, client)
-	if err != nil || uploader == nil {
-		return nil, fallback, err
-	}
-	resolved, err := checkAttachmentFiles(paths, toAgent, probe.DeliveryMaxBytes)
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
-	return &attachmentUpload{uploader: uploader, paths: resolved}, "", nil
+	var maxFileBytes int64
+	if probe != nil && probe.MaxFileBytes > 0 {
+		maxFileBytes = probe.MaxFileBytes
+	}
+	if uploader == nil {
+		return nil, fallback, maxFileBytes, nil
+	}
+	resolved, err := checkAttachmentFiles(paths, toAgent, probe.DeliveryMaxBytes, maxFileBytes)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	return &attachmentUpload{uploader: uploader, paths: resolved}, "", maxFileBytes, nil
 }
 
 // checkAttachmentFiles applies the upload guard rails and returns the
 // absolute paths: each file exists, is a regular file and is readable; no
-// two share a base name (case-insensitive); no file is HTML or SVG; with
-// toAgent and a budget, the total fits it. A large Markdown file gets a
-// hint on stderr.
-func checkAttachmentFiles(paths []string, toAgent bool, budget *int64) ([]string, error) {
+// two share a base name (case-insensitive); no file is HTML or SVG; when
+// maxFileBytes > 0, no file exceeds it; with toAgent and a budget, the total
+// fits it. A large Markdown file gets a hint on stderr.
+func checkAttachmentFiles(paths []string, toAgent bool, budget *int64, maxFileBytes int64) ([]string, error) {
 	resolved := make([]string, 0, len(paths))
 	seen := make(map[string]string, len(paths))
 	reduced := make(map[string]string, len(paths))
@@ -126,6 +155,9 @@ func checkAttachmentFiles(paths []string, toAgent bool, budget *int64) ([]string
 				return nil, fmt.Errorf("attachment %q: is a directory, not a regular file", p)
 			}
 			return nil, fmt.Errorf("attachment %q: is not a regular file", p)
+		}
+		if err := checkAttachmentSize(p, info.Size(), maxFileBytes); err != nil {
+			return nil, err
 		}
 		head, err := readAttachmentHead(abs)
 		if err != nil {
@@ -227,31 +259,32 @@ func attachmentIDsForSend(ctx context.Context) ([]string, error) {
 // resolveAttachMode decides how the --attach files of a send travel: it
 // asks the hub's probe first (prepareAttachmentUpload); with "artifact" it
 // returns the upload and no staged paths, otherwise it runs today's path
-// validation and returns the paths to stage, unchanged, and the reason they
-// are staged (for stageAttachmentsWithWarning).
-func resolveAttachMode(client hubclient.Client, paths []string, toAgent bool) (*attachmentUpload, []string, string, error) {
-	upload, fallback, err := prepareAttachmentUpload(client, paths, toAgent)
+// validation and returns the paths to stage, unchanged, the reason they
+// are staged (for stageAttachmentsWithWarning), and the per-file size limit
+// the hub reported for the staged path (or 0 when absent).
+func resolveAttachMode(client hubclient.Client, paths []string, toAgent bool) (*attachmentUpload, []string, string, int64, error) {
+	upload, fallback, maxFileBytes, err := prepareAttachmentUpload(client, paths, toAgent)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", 0, err
 	}
 	if upload != nil {
-		return upload, nil, "", nil
+		return upload, nil, "", maxFileBytes, nil
 	}
 	if err := validateStagedAttachmentPaths(paths); err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", 0, err
 	}
-	return nil, paths, fallback, nil
+	return nil, paths, fallback, maxFileBytes, nil
 }
 
-// stageAttachmentsWithWarning stages the --attach files (stageAttachments)
-// and, once they are staged, prints one stderr line saying why they were
-// staged instead of uploaded (ptone/scion#6549). Nothing is printed for no
-// files or when staging fails.
-func stageAttachmentsWithWarning(paths []string, fallback string) ([]string, error) {
+// stageAttachmentsWithWarning stages the --attach files
+// (stageAttachmentsWithLimit) and, once they are staged, prints one stderr
+// line saying why they were staged instead of uploaded (ptone/scion#6549).
+// Nothing is printed for no files or when staging fails.
+func stageAttachmentsWithWarning(paths []string, fallback string, maxBytes int64) ([]string, error) {
 	if len(paths) == 0 {
 		return paths, nil
 	}
-	staged, err := stageAttachments(paths)
+	staged, err := stageAttachmentsWithLimit(paths, maxBytes)
 	if err != nil {
 		return nil, err
 	}

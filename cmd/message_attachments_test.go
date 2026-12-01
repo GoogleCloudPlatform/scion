@@ -40,12 +40,13 @@ import (
 // attachment ids each send names.
 
 type attachHub struct {
-	t           *testing.T
-	probeStatus int    // 0: 200
-	uploads     string // the probe's "uploads" answer
-	budget      *int64
-	failName    string // an uploaded file name the hub refuses
-	uploadDelay time.Duration
+	t            *testing.T
+	probeStatus  int    // 0: 200
+	uploads      string // the probe's "uploads" answer
+	budget       *int64
+	maxFileBytes int64
+	failName     string // an uploaded file name the hub refuses
+	uploadDelay  time.Duration
 
 	mu        sync.Mutex
 	probes    int
@@ -80,6 +81,9 @@ func (h *attachHub) serve(w http.ResponseWriter, r *http.Request) {
 		answer := map[string]interface{}{"uploads": h.uploads}
 		if h.budget != nil {
 			answer["delivery_max_bytes"] = *h.budget
+		}
+		if h.maxFileBytes != 0 {
+			answer["max_file_bytes"] = h.maxFileBytes
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	case r.URL.Path == "/api/v1/chat/attachments" && r.Method == http.MethodPost:
@@ -157,7 +161,7 @@ func TestAttachUpload_SendCarriesIDs(t *testing.T) {
 	dir := t.TempDir()
 	a := writeAttachFile(t, dir, "a.txt", "alpha")
 	b := writeAttachFile(t, dir, "b.log", "beta")
-	upload, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a, b}, true)
+	upload, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a, b}, true)
 	require.NoError(t, err)
 	require.NotNil(t, upload)
 	useAttachUpload(t, upload)
@@ -177,7 +181,7 @@ func TestAttachUpload_HumanSessionSendsIDs(t *testing.T) {
 	t.Setenv("SCION_AGENT_NAME", "")
 	h, srv := newAttachHub(t, "artifact")
 	a := writeAttachFile(t, t.TempDir(), "a.txt", "alpha")
-	upload, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a}, true)
+	upload, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a}, true)
 	require.NoError(t, err)
 	require.NotNil(t, upload, "a session gets artifact from the probe")
 	useAttachUpload(t, upload)
@@ -194,7 +198,7 @@ func TestAttachUpload_HumanSessionSendsIDs(t *testing.T) {
 func TestAttachUpload_LegacyAnswerKeepsTodaysPath(t *testing.T) {
 	h, srv := newAttachHub(t, "legacy")
 	page := writeAttachFile(t, t.TempDir(), "page.html", "<html></html>")
-	upload, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{page}, true)
+	upload, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{page}, true)
 	require.NoError(t, err)
 	require.Nil(t, upload, "today's staging path")
 	probes, uploads := h.counts()
@@ -213,7 +217,7 @@ func TestAttachUpload_OldHubFallsBack(t *testing.T) {
 			h, srv := newAttachHub(t, "artifact")
 			h.probeStatus = status
 			a := writeAttachFile(t, t.TempDir(), "a.txt", "alpha")
-			upload, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a}, true)
+			upload, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a}, true)
 			require.NoError(t, err)
 			require.Nil(t, upload)
 		})
@@ -221,7 +225,7 @@ func TestAttachUpload_OldHubFallsBack(t *testing.T) {
 	h, srv := newAttachHub(t, "artifact")
 	h.probeStatus = http.StatusInternalServerError
 	a := writeAttachFile(t, t.TempDir(), "a.txt", "alpha")
-	_, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a}, true)
+	_, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a}, true)
 	require.Error(t, err, "any other probe error stops the send")
 }
 
@@ -236,7 +240,7 @@ func TestAttachUpload_HTMLAndSVGRefusedBeforeUpload(t *testing.T) {
 		writeAttachFile(t, dir, "img.dat", "<?xml version=\"1.0\"?><svg xmlns=\"x\">"),
 	} {
 		h, srv := newAttachHub(t, "artifact")
-		_, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{p}, false)
+		_, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{p}, false)
 		require.Error(t, err, p)
 		require.Contains(t, err.Error(), htmlRefusal)
 		var usage *usageError
@@ -252,7 +256,7 @@ func TestAttachUpload_DuplicateNamesAndBudgetRefusedBeforeUpload(t *testing.T) {
 	d1, d2 := t.TempDir(), t.TempDir()
 	a := writeAttachFile(t, d1, "Report.txt", "one")
 	b := writeAttachFile(t, d2, "report.TXT", "two")
-	_, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a, b}, false)
+	_, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a, b}, false)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "same file name")
 
@@ -260,10 +264,10 @@ func TestAttachUpload_DuplicateNamesAndBudgetRefusedBeforeUpload(t *testing.T) {
 	h.budget = &budget
 	c := writeAttachFile(t, d1, "c.txt", "four")
 	e := writeAttachFile(t, d2, "e.txt", "four")
-	_, _, err = prepareAttachmentUpload(attachHubClient(t, srv), []string{c, e}, true)
+	_, _, _, err = prepareAttachmentUpload(attachHubClient(t, srv), []string{c, e}, true)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "over the hub's limit")
-	upload, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{c, e}, false)
+	upload, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{c, e}, false)
 	require.NoError(t, err, "the budget applies only with an agent recipient")
 	require.NotNil(t, upload)
 	_, uploads := h.counts()
@@ -275,7 +279,7 @@ func TestAttachUpload_MarkdownHint(t *testing.T) {
 	big := writeAttachFile(t, t.TempDir(), "notes.md", strings.Repeat("# x\n", markdownHintBytes/4+1))
 	var err error
 	_, stderr := captureStdoutStderr(t, func() {
-		_, _, err = prepareAttachmentUpload(attachHubClient(t, srv), []string{big}, false)
+		_, _, _, err = prepareAttachmentUpload(attachHubClient(t, srv), []string{big}, false)
 	})
 	require.NoError(t, err)
 	require.Contains(t, stderr, "large Markdown is easier to review as an artifact: scion artifact publish")
@@ -289,7 +293,7 @@ func TestAttachUpload_PartialFailureSendsNothing(t *testing.T) {
 	h, srv := newAttachHub(t, "artifact")
 	h.failName = "b.txt"
 	dir := t.TempDir()
-	upload, _, err := prepareAttachmentUpload(attachHubClient(t, srv),
+	upload, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv),
 		[]string{writeAttachFile(t, dir, "a.txt", "a"), writeAttachFile(t, dir, "b.txt", "b")}, true)
 	require.NoError(t, err)
 	useAttachUpload(t, upload)
@@ -309,7 +313,7 @@ func TestAttachUpload_GroupUploadsOncePerRecipient(t *testing.T) {
 	msgAttach = nil
 	t.Setenv("SCION_AGENT_NAME", "sender")
 	h, srv := newAttachHub(t, "artifact")
-	upload, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{writeAttachFile(t, t.TempDir(), "a.txt", "a")}, true)
+	upload, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{writeAttachFile(t, t.TempDir(), "a.txt", "a")}, true)
 	require.NoError(t, err)
 	useAttachUpload(t, upload)
 	hubCtx := &HubContext{Client: attachHubClient(t, srv), Endpoint: srv.URL, ProjectID: "proj-attach"}
@@ -343,7 +347,7 @@ func TestAttachUpload_SlowUploadKeepsSendTime(t *testing.T) {
 	})
 	h, srv := newAttachHub(t, "artifact")
 	h.uploadDelay = 3 * time.Second
-	upload, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{writeAttachFile(t, t.TempDir(), "a.txt", "a")}, true)
+	upload, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{writeAttachFile(t, t.TempDir(), "a.txt", "a")}, true)
 	require.NoError(t, err)
 	useAttachUpload(t, upload)
 	hubCtx := &HubContext{Client: attachHubClient(t, srv), Endpoint: srv.URL, ProjectID: "proj-attach"}
@@ -385,13 +389,13 @@ func TestResolveAttachMode(t *testing.T) {
 			h, srv := newAttachHub(t, tc.uploads)
 			h.probeStatus = tc.status
 			c := attachHubClient(t, srv)
-			_, _, _, err := resolveAttachMode(c, []string{"/etc/passwd"}, true)
+			_, _, _, _, err := resolveAttachMode(c, []string{"/etc/passwd"}, true)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "outside allowed roots")
-			_, _, _, err = resolveAttachMode(c, []string{root}, true)
+			_, _, _, _, err = resolveAttachMode(c, []string{root}, true)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "is a directory, not a regular file")
-			upload, staged, _, err := resolveAttachMode(c, []string{inRoot}, true)
+			upload, staged, _, _, err := resolveAttachMode(c, []string{inRoot}, true)
 			require.NoError(t, err)
 			require.Nil(t, upload)
 			require.Equal(t, []string{inRoot}, staged, "today's staging gets the paths unchanged")
@@ -400,7 +404,7 @@ func TestResolveAttachMode(t *testing.T) {
 		})
 	}
 	h, srv := newAttachHub(t, "artifact")
-	upload, staged, _, err := resolveAttachMode(attachHubClient(t, srv), []string{writeAttachFile(t, t.TempDir(), "a.txt", "a")}, true)
+	upload, staged, _, _, err := resolveAttachMode(attachHubClient(t, srv), []string{writeAttachFile(t, t.TempDir(), "a.txt", "a")}, true)
 	require.NoError(t, err)
 	require.NotNil(t, upload)
 	require.Nil(t, staged, "nothing is staged when the files are uploaded")
@@ -448,7 +452,7 @@ func TestResolveAttachMode_FallbackReason(t *testing.T) {
 			var fallback string
 			stderr := captureStderr(t, func() {
 				var err error
-				_, staged, fallback, err = resolveAttachMode(c, []string{inRoot}, true)
+				_, staged, fallback, _, err = resolveAttachMode(c, []string{inRoot}, true)
 				require.NoError(t, err)
 			})
 			require.Equal(t, []string{inRoot}, staged)
@@ -459,7 +463,7 @@ func TestResolveAttachMode_FallbackReason(t *testing.T) {
 	t.Run("invalid path on a legacy hub", func(t *testing.T) {
 		_, srv := newAttachHub(t, "legacy")
 		stderr := captureStderr(t, func() {
-			_, _, fallback, err := resolveAttachMode(attachHubClient(t, srv), []string{"/etc/passwd"}, true)
+			_, _, fallback, _, err := resolveAttachMode(attachHubClient(t, srv), []string{"/etc/passwd"}, true)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "outside allowed roots")
 			require.Empty(t, fallback)
@@ -471,7 +475,7 @@ func TestResolveAttachMode_FallbackReason(t *testing.T) {
 	t.Run("artifact", func(t *testing.T) {
 		_, srv := newAttachHub(t, "artifact")
 		stderr := captureStderr(t, func() {
-			upload, _, fallback, err := resolveAttachMode(attachHubClient(t, srv), []string{writeAttachFile(t, t.TempDir(), "a.txt", "a")}, true)
+			upload, _, fallback, _, err := resolveAttachMode(attachHubClient(t, srv), []string{writeAttachFile(t, t.TempDir(), "a.txt", "a")}, true)
 			require.NoError(t, err)
 			require.NotNil(t, upload)
 			require.Empty(t, fallback)
@@ -498,7 +502,7 @@ func TestStageAttachmentsWithWarning(t *testing.T) {
 		var staged []string
 		stderr := captureStderr(t, func() {
 			var err error
-			staged, err = stageAttachmentsWithWarning([]string{file}, reason)
+			staged, err = stageAttachmentsWithWarning([]string{file}, reason, 0)
 			require.NoError(t, err)
 		})
 		require.Len(t, staged, 1)
@@ -510,7 +514,7 @@ func TestStageAttachmentsWithWarning(t *testing.T) {
 	t.Run("staging fails", func(t *testing.T) {
 		withScratchpadTargets(t, filepath.Join(t.TempDir(), "missing"))
 		stderr := captureStderr(t, func() {
-			_, err := stageAttachmentsWithWarning([]string{file}, reason)
+			_, err := stageAttachmentsWithWarning([]string{file}, reason, 0)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "scratchpad volume not available")
 		})
@@ -519,7 +523,7 @@ func TestStageAttachmentsWithWarning(t *testing.T) {
 	t.Run("no files", func(t *testing.T) {
 		withScratchpadTargets(t, filepath.Join(t.TempDir(), "missing"))
 		stderr := captureStderr(t, func() {
-			staged, err := stageAttachmentsWithWarning(nil, reason)
+			staged, err := stageAttachmentsWithWarning(nil, reason, 0)
 			require.NoError(t, err)
 			require.Empty(t, staged)
 		})
@@ -533,7 +537,7 @@ func TestAttachUpload_ReducedNameCollisionRefusedBeforeUpload(t *testing.T) {
 	h, srv := newAttachHub(t, "artifact")
 	a := writeAttachFile(t, t.TempDir(), "a b.txt", "one")
 	b := writeAttachFile(t, t.TempDir(), "a_b.txt", "two")
-	_, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a, b}, false)
+	_, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{a, b}, false)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "would be delivered under one file name")
 	var usage *usageError
@@ -549,7 +553,7 @@ func TestAttachUpload_OutboundAndConversationRefSendIDs(t *testing.T) {
 	msgAttach = nil
 	t.Setenv("SCION_AGENT_NAME", "sender")
 	h, srv := newAttachHub(t, "artifact")
-	upload, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{writeAttachFile(t, t.TempDir(), "a.txt", "a")}, false)
+	upload, _, _, err := prepareAttachmentUpload(attachHubClient(t, srv), []string{writeAttachFile(t, t.TempDir(), "a.txt", "a")}, false)
 	require.NoError(t, err)
 	useAttachUpload(t, upload)
 	hubCtx := &HubContext{Client: attachHubClient(t, srv), Endpoint: srv.URL, ProjectID: "proj-attach"}
