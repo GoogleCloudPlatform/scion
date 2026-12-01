@@ -180,7 +180,7 @@
 - [project.github.write](#projectgithubwrite) — Change a project's GitHub installation, status check, GitHub permissions and git identity
 - [project.jira.read](#projectjiraread) — Read a project's unified Jira Cloud link, bindings, sharing summary, and capability flags (agents may read; 404 when hub.jira_integration is off)
 - [project.jira.bindings.write](#projectjirabindingswrite) — Bind or unbind a Jira Cloud project on a Scion project with access proof (project.update or hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
-- [project.jira.verify](#projectjiraverify) — Re-prove a Scion project's Jira project bindings with its assigned Atlassian service account (project.update, interactive session only; 404 when hub.jira_integration is off)
+- [project.jira.verify](#projectjiraverify) — Re-prove a Scion project's Jira project bindings with its assigned Atlassian service account (project.update or hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
 - [project.members.assignableroles](#projectmembersassignableroles) — List the roles the caller may assign in a project
 - [project.triggersources.github.read](#projecttriggersourcesgithubread) — Read a project's GitHub trigger source settings, readiness, and repository routing status
 - [project.triggersources.github.update](#projecttriggersourcesgithubupdate) — Update a project's GitHub trigger source unmatched-command reply settings
@@ -7357,7 +7357,7 @@
 
 **Domain:** project
 
-**Description:** Re-prove a Scion project's Jira project bindings with its assigned Atlassian service account (project.update, interactive session only; 404 when hub.jira_integration is off)
+**Description:** Re-prove a Scion project's Jira project bindings with its assigned Atlassian service account (project.update or hub.jira.update, interactive session only; 404 when hub.jira_integration is off)
 
 ### Entry Points
 

@@ -710,3 +710,194 @@ func TestJiraSiteAPI_DeleteSite409Force(t *testing.T) {
 		assert.NotContains(t, string(data), "11111111-2222-3333-4444-555555555555")
 	})
 }
+
+func TestJiraLinksAPI_MutationAuditsEmitted(t *testing.T) {
+	srv, s := testServer(t)
+	_, ts := newJiraLinksFakeAtlassian(t)
+	srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+	cloudID, asaRW, asaRO, projA, _ := seedJiraLinksFixture(t, srv, s)
+	ctx := context.Background()
+
+	// 1. Assign (PUT)
+	rec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRW.ID,
+		"access_level":       "read_write",
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var assigned jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &assigned))
+
+	// 2. Bind (POST)
+	rec = doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "ENG",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	// 3. Reassign (PUT)
+	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRO.ID,
+		"access_level":       "read",
+		"updated":            assigned.Updated,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 4. Unbind (DELETE)
+	rec = doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/projects/"+projA.ID+"/jira/bindings/10001", nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	// 5. Unassign (DELETE)
+	rec = doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	// 6. Site disconnect (DELETE /api/v1/jira)
+	rec = doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira", nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	// Assert exactly 3 jira.project_link.assign records (assign, reassign, unassign).
+	var assignAudits []*store.MutationAuditRecord
+	require.Eventually(t, func() bool {
+		var err error
+		assignAudits, _, err = s.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: "jira.project_link.assign",
+		})
+		return err == nil && len(assignAudits) == 3
+	}, 2*time.Second, 20*time.Millisecond, "expected 3 jira.project_link.assign audit records")
+
+	assignActions := map[string]*store.MutationAuditRecord{}
+	for _, r := range assignAudits {
+		assert.Equal(t, "jira_project_link", r.TargetType)
+		assert.Equal(t, projA.ID, r.TargetID)
+		assert.NotEmpty(t, r.ActorPrincipalID)
+		var after map[string]any
+		require.NoError(t, json.Unmarshal([]byte(r.AfterSummary), &after))
+		action, _ := after["action"].(string)
+		assignActions[action] = r
+	}
+	require.Contains(t, assignActions, "assign")
+	require.Contains(t, assignActions, "reassign")
+	require.Contains(t, assignActions, "unassign")
+
+	var reassignBefore, reassignAfter map[string]any
+	require.NoError(t, json.Unmarshal([]byte(assignActions["reassign"].BeforeSummary), &reassignBefore))
+	require.NoError(t, json.Unmarshal([]byte(assignActions["reassign"].AfterSummary), &reassignAfter))
+	assert.Equal(t, asaRW.ID, reassignBefore["service_account_id"])
+	assert.Equal(t, "read_write", reassignBefore["access_level"])
+	assert.Equal(t, asaRO.ID, reassignAfter["service_account_id"])
+	assert.Equal(t, "read", reassignAfter["access_level"])
+
+	var unassignBefore map[string]any
+	require.NoError(t, json.Unmarshal([]byte(assignActions["unassign"].BeforeSummary), &unassignBefore))
+	assert.Equal(t, asaRO.ID, unassignBefore["service_account_id"])
+	assert.Equal(t, "read", unassignBefore["access_level"])
+
+	// Assert exactly 2 project.jira.binding.write records (bind, unbind).
+	var bindingAudits []*store.MutationAuditRecord
+	require.Eventually(t, func() bool {
+		var err error
+		bindingAudits, _, err = s.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: "project.jira.binding.write",
+		})
+		return err == nil && len(bindingAudits) == 2
+	}, 2*time.Second, 20*time.Millisecond, "expected 2 project.jira.binding.write audit records")
+
+	var sawBind, sawUnbind bool
+	for _, r := range bindingAudits {
+		assert.Equal(t, "jira_project_binding", r.TargetType)
+		assert.Equal(t, projA.ID, r.TargetID)
+		assert.NotEmpty(t, r.ActorPrincipalID)
+		if r.AfterSummary != "" {
+			var after map[string]any
+			require.NoError(t, json.Unmarshal([]byte(r.AfterSummary), &after))
+			if after["action"] == "bind" {
+				sawBind = true
+				assert.Equal(t, "10001", after["jira_project_id"])
+				assert.Equal(t, "ENG", after["jira_project_key"])
+				assert.Equal(t, true, after["created"])
+			}
+		}
+		if r.BeforeSummary != "" {
+			var before map[string]any
+			require.NoError(t, json.Unmarshal([]byte(r.BeforeSummary), &before))
+			if before["action"] == "unbind" {
+				sawUnbind = true
+				assert.Equal(t, "10001", before["jira_project_id"])
+				assert.Equal(t, "ENG", before["jira_project_key"])
+			}
+		}
+	}
+	assert.True(t, sawBind, "expected bind audit record")
+	assert.True(t, sawUnbind, "expected unbind audit record")
+
+	// Assert exactly 1 jira.site.disconnect record.
+	var disconnectAudits []*store.MutationAuditRecord
+	require.Eventually(t, func() bool {
+		var err error
+		disconnectAudits, _, err = s.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: "jira.site.disconnect",
+		})
+		return err == nil && len(disconnectAudits) == 1
+	}, 2*time.Second, 20*time.Millisecond, "expected 1 jira.site.disconnect audit record")
+
+	var discBefore map[string]any
+	require.NoError(t, json.Unmarshal([]byte(disconnectAudits[0].BeforeSummary), &discBefore))
+	assert.Equal(t, "https://acme.atlassian.net", discBefore["site_url"])
+	assert.Equal(t, cloudID, discBefore["cloud_id"])
+}
+
+func TestJiraLinksAPI_VerifyAllowsHubJiraAdminWithoutProjectUpdate(t *testing.T) {
+	srv, s := testServer(t)
+	_, ts := newJiraLinksFakeAtlassian(t)
+	srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+	_, asaRW, _, projA, _ := seedJiraLinksFixture(t, srv, s)
+	ctx := context.Background()
+
+	// Seed a link and binding on projA.
+	require.Equal(t, http.StatusOK, doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRW.ID,
+		"access_level":       "read_write",
+	}).Code)
+	require.Equal(t, http.StatusCreated, doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/bindings", map[string]any{
+		"jira_project_key": "ENG",
+	}).Code)
+
+	// Create a user with a custom system role granting ONLY hub.jira.update (no project.update).
+	jiraAdminRole, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		ID:          uuid.New().String(),
+		Name:        "custom-jira-admin-only",
+		ScopeType:   store.RoleScopeSystem,
+		Permissions: []string{"hub.jira.update"},
+	})
+	require.NoError(t, err)
+
+	jiraOnlyUser := &store.User{
+		ID:          uuid.New().String(),
+		Email:       "jira-only-admin@example.com",
+		DisplayName: "Jira Only Admin",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Created:     time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, jiraOnlyUser))
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.New().String(),
+		RoleDefinitionID: jiraAdminRole.ID,
+		PrincipalType:    "user",
+		PrincipalID:      jiraOnlyUser.ID,
+		ScopeType:        store.RoleScopeSystem,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+	// Give project-viewer (read-only) so GET /projects/{id}/jira succeeds without project.update.
+	bindProjectRoleForJiraTest(t, s, jiraOnlyUser.ID, projA.ID, store.ProjectRoleViewer)
+
+	// Confirm read model reports can_bind=true for this hub Jira admin.
+	getRec := doJiraLinkReqAsInteractiveUser(t, srv, jiraOnlyUser, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+	var model jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &model))
+	assert.True(t, model.CanBind, "hub.jira.update admin must have can_bind=true")
+
+	// Confirm POST /api/v1/projects/{id}/jira/verify succeeds (200 OK) despite lacking project.update.
+	verifyRec := doJiraLinkReqAsInteractiveUser(t, srv, jiraOnlyUser, http.MethodPost, "/api/v1/projects/"+projA.ID+"/jira/verify", nil)
+	require.Equal(t, http.StatusOK, verifyRec.Code, "hub.jira.update admin must be allowed to verify: %s", verifyRec.Body.String())
+}

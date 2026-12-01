@@ -3412,7 +3412,7 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "project.jira.verify",
 		Domain:      "project",
-		Description: "Re-prove a Scion project's Jira project bindings with its assigned Atlassian service account (project.update, interactive session only; 404 when hub.jira_integration is off)",
+		Description: "Re-prove a Scion project's Jira project bindings with its assigned Atlassian service account (project.update or hub.jira.update, interactive session only; 404 when hub.jira_integration is off)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/jira/verify", Method: "POST"},
 		},

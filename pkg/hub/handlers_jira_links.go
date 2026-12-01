@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -88,6 +89,8 @@ func (s *Server) handleDeleteJira(w http.ResponseWriter, r *http.Request) {
 		updatedBy = user.Email()
 	}
 
+	prevCfg := s.effectiveJiraConfig()
+
 	marked, blockingProjects, err := s.DisconnectJiraSite(ctx, force, updatedBy)
 	if err != nil {
 		if errors.Is(err, ErrJiraSiteHasLinks) {
@@ -108,6 +111,19 @@ func (s *Server) handleDeleteJira(w http.ResponseWriter, r *http.Request) {
 			"Failed to disconnect Jira Cloud site", nil)
 		return
 	}
+
+	beforeSummary, _ := json.Marshal(map[string]any{
+		"site_url":     prevCfg.SiteURL,
+		"cloud_id":     prevCfg.CloudID,
+		"force":        force,
+		"marked_links": marked,
+	})
+	s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+		MutationType:  "jira.site.disconnect",
+		TargetType:    "jira_site",
+		TargetID:      s.hubID,
+		BeforeSummary: string(beforeSummary),
+	})
 
 	slog.Info("Jira Cloud site disconnected via admin API",
 		"user", userID,
@@ -272,7 +288,9 @@ func (s *Server) handlePutProjectJira(w http.ResponseWriter, r *http.Request, pr
 		userID = user.ID()
 	}
 
-	_, err = s.JiraLinkService().AssignLink(ctx, jiraapp.AssignLinkInput{
+	prevLink, _ := s.store.GetJiraProjectLink(ctx, project.ID)
+
+	assignedLink, err := s.JiraLinkService().AssignLink(ctx, jiraapp.AssignLinkInput{
 		ProjectID:        project.ID,
 		ServiceAccountID: req.ServiceAccountID,
 		AccessLevel:      req.AccessLevel,
@@ -283,6 +301,40 @@ func (s *Server) handlePutProjectJira(w http.ResponseWriter, r *http.Request, pr
 		s.writeJiraLinkServiceError(w, err, "assign Jira Atlassian service account to project")
 		return
 	}
+
+	action := "assign"
+	beforeMap := map[string]any{
+		"project_id":         project.ID,
+		"service_account_id": "",
+		"access_level":       "",
+	}
+	if prevLink != nil {
+		action = "reassign"
+		beforeMap["service_account_id"] = prevLink.ServiceAccountID
+		beforeMap["access_level"] = prevLink.AccessLevel
+	}
+	afterMap := map[string]any{
+		"action":             action,
+		"project_id":         project.ID,
+		"service_account_id": assignedLink.ServiceAccountID,
+		"access_level":       assignedLink.AccessLevel,
+	}
+	beforeSummary, _ := json.Marshal(beforeMap)
+	afterSummary, _ := json.Marshal(afterMap)
+	s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+		MutationType:  "jira.project_link.assign",
+		TargetType:    "jira_project_link",
+		TargetID:      project.ID,
+		BeforeSummary: string(beforeSummary),
+		AfterSummary:  string(afterSummary),
+	})
+	slog.Info("Assigned Jira Atlassian service account to project",
+		"user", userID,
+		"action", action,
+		"project_id", project.ID,
+		"service_account_id", assignedLink.ServiceAccountID,
+		"access_level", assignedLink.AccessLevel,
+	)
 
 	model, err := s.buildProjectJiraReadModelForRequest(r, project)
 	if err != nil {
@@ -314,10 +366,46 @@ func (s *Server) handleDeleteProjectJira(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	userID := ""
+	if user := GetUserIdentityFromContext(ctx); user != nil {
+		userID = user.ID()
+	}
+	prevLink, _ := s.store.GetJiraProjectLink(ctx, project.ID)
+
 	if err := s.JiraLinkService().UnassignLink(ctx, project.ID); err != nil {
 		s.writeJiraLinkServiceError(w, err, "unassign Jira link from project")
 		return
 	}
+
+	beforeMap := map[string]any{
+		"action":             "unassign",
+		"project_id":         project.ID,
+		"service_account_id": "",
+		"access_level":       "",
+	}
+	if prevLink != nil {
+		beforeMap["service_account_id"] = prevLink.ServiceAccountID
+		beforeMap["access_level"] = prevLink.AccessLevel
+	}
+	afterMap := map[string]any{
+		"action":             "unassign",
+		"project_id":         project.ID,
+		"service_account_id": "",
+		"access_level":       "",
+	}
+	beforeSummary, _ := json.Marshal(beforeMap)
+	afterSummary, _ := json.Marshal(afterMap)
+	s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+		MutationType:  "jira.project_link.assign",
+		TargetType:    "jira_project_link",
+		TargetID:      project.ID,
+		BeforeSummary: string(beforeSummary),
+		AfterSummary:  string(afterSummary),
+	})
+	slog.Info("Unassigned Jira link from project",
+		"user", userID,
+		"project_id", project.ID,
+	)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -375,6 +463,27 @@ func (s *Server) handleCreateProjectJiraBinding(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	afterSummary, _ := json.Marshal(map[string]any{
+		"action":           "bind",
+		"project_id":       project.ID,
+		"jira_project_id":  res.Binding.JiraProjectID,
+		"jira_project_key": res.Binding.JiraProjectKey,
+		"created":          res.Created,
+	})
+	s.emitMutationAudit(r.Context(), &store.MutationAuditRecord{
+		MutationType: "project.jira.binding.write",
+		TargetType:   "jira_project_binding",
+		TargetID:     project.ID,
+		AfterSummary: string(afterSummary),
+	})
+	slog.Info("Bound Jira project to Scion project",
+		"user", actor.ID(),
+		"project_id", project.ID,
+		"jira_project_id", res.Binding.JiraProjectID,
+		"jira_project_key", res.Binding.JiraProjectKey,
+		"created", res.Created,
+	)
+
 	var linkStatus store.JiraProjectLinkStatus
 	if res.Link != nil {
 		linkStatus = res.Link.Status
@@ -401,39 +510,49 @@ func (s *Server) handleCreateProjectJiraBinding(w http.ResponseWriter, r *http.R
 // handleDeleteProjectJiraBinding handles DELETE /api/v1/projects/{id}/jira/bindings/{jira_project_id}
 // (project.update or hub.jira.update, session-only).
 func (s *Server) handleDeleteProjectJiraBinding(w http.ResponseWriter, r *http.Request, projectID, jiraProjectID string) {
-	_, project, ok := s.authorizeProjectJiraBindingWrite(w, r, projectID)
+	actor, project, ok := s.authorizeProjectJiraBindingWrite(w, r, projectID)
 	if !ok {
 		return
 	}
 
-	if _, err := s.JiraLinkService().UnbindProject(r.Context(), project.ID, jiraProjectID); err != nil {
+	ctx := r.Context()
+	prevBinding, _ := s.store.GetJiraProjectBinding(ctx, project.ID, jiraProjectID)
+
+	if _, err := s.JiraLinkService().UnbindProject(ctx, project.ID, jiraProjectID); err != nil {
 		s.writeJiraLinkServiceError(w, err, "unbind Jira project")
 		return
 	}
+
+	jiraProjectKey := ""
+	if prevBinding != nil {
+		jiraProjectKey = prevBinding.JiraProjectKey
+	}
+	beforeSummary, _ := json.Marshal(map[string]any{
+		"action":           "unbind",
+		"project_id":       project.ID,
+		"jira_project_id":  jiraProjectID,
+		"jira_project_key": jiraProjectKey,
+	})
+	s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+		MutationType:  "project.jira.binding.write",
+		TargetType:    "jira_project_binding",
+		TargetID:      project.ID,
+		BeforeSummary: string(beforeSummary),
+	})
+	slog.Info("Unbound Jira project from Scion project",
+		"user", actor.ID(),
+		"project_id", project.ID,
+		"jira_project_id", jiraProjectID,
+		"jira_project_key", jiraProjectKey,
+	)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleVerifyProjectJira handles POST /api/v1/projects/{id}/jira/verify
-// (project.update, session-only).
+// (project.update or hub.jira.update, session-only).
 func (s *Server) handleVerifyProjectJira(w http.ResponseWriter, r *http.Request, projectID string) {
-	if _, ok := s.requireSessionCredentialFor(w, r.Context(), authzop.ReasonCredentialManagement); !ok {
-		return
-	}
-	if s.store == nil {
-		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable", nil)
-		return
-	}
-	project, err := s.store.GetProject(r.Context(), projectID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			NotFound(w, "Project")
-			return
-		}
-		writeErrorFromErr(w, err, "")
-		return
-	}
-	// SECURITY-GATE: CheckAccess — project update permission (session-only).
-	if !s.authorize(w, r, projectResource(project), ActionUpdate) {
+	actor, project, ok := s.authorizeProjectJiraBindingWrite(w, r, projectID)
+	if !ok {
 		return
 	}
 
@@ -448,6 +567,10 @@ func (s *Server) handleVerifyProjectJira(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load verified project Jira status", nil)
 		return
 	}
+	slog.Info("Verified project Jira bindings",
+		"user", actor.ID(),
+		"project_id", project.ID,
+	)
 	writeJSON(w, http.StatusOK, model)
 }
 
