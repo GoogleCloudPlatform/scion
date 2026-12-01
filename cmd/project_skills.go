@@ -25,7 +25,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
-	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
@@ -363,9 +362,10 @@ func printSkillInjectionTable(entries []api.SkillInjectionEntry) {
 	_ = tw.Flush()
 }
 
-// looksLikeSCMDirectoryURL returns true if s appears to be an HTTPS repository
-// directory URL on a supported SaaS SCM host (GitHub, GitLab, Azure DevOps, or
-// Bitbucket). This is a client-side pre-check; the Hub validates authoritatively.
+// looksLikeSCMDirectoryURL returns true if s appears to be an HTTPS GitHub
+// repository directory URL. Non-GitHub providers are rejected separately by
+// validateFromDirectoryURL until their skill URI schemes and broker resolvers
+// are supported.
 func looksLikeSCMDirectoryURL(s string) bool {
 	u, err := url.Parse(s)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || u.User != nil {
@@ -374,26 +374,10 @@ func looksLikeSCMDirectoryURL(s string) bool {
 	if u.Port() != "" && u.Port() != "443" {
 		return false
 	}
-	provider, ok := config.DefaultAllowedSCMWebHost(u.Hostname(), true)
-	if !ok {
-		return false
-	}
-	switch provider {
-	case scm.GitHub:
-		return strings.Contains(u.Path, "/tree/")
-	case scm.GitLab:
-		return strings.Contains(u.Path, "/-/tree/")
-	case scm.AzureDevOps:
-		return strings.Contains(u.Path, "/_git/")
-	case scm.Bitbucket:
-		return strings.Contains(u.Path, "/src/")
-	default:
-		return false
-	}
+	return strings.EqualFold(u.Hostname(), "github.com") && strings.Contains(u.Path, "/tree/")
 }
 
-const fromDirectoryUsageMsg = "--from-directory must be a supported HTTPS repository directory URL " +
-	"(for example https://github.com/<owner>/<repo>/tree/<ref>/<path>)"
+const fromDirectoryUsageMsg = "--from-directory must be an https://github.com/.../tree/<ref>/... URL"
 
 // validateFromDirectoryURL validates a --from-directory URL before calling the
 // Hub. Known non-GitHub SCM providers fail fast with a clear message until

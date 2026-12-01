@@ -139,20 +139,14 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 	multiProvider := s.experimentEnabled(experiments.SCMMultiProvider)
 	u, parseErr := url.Parse(req.SourceURL)
 	if parseErr != nil || u.Scheme != "https" || u.Opaque != "" {
-		msg := "sourceUrl must be an https://github.com/... URL"
-		if multiProvider {
-			msg = "sourceUrl must be an https:// URL for a supported SCM host"
-		}
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, msg, nil)
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"sourceUrl must be an https://github.com/... URL", nil)
 		return
 	}
 	hostEntry, hostOK := scm.DefaultHostTable().LookupWebHost(u.Host)
 	if !hostOK || (!multiProvider && hostEntry.Provider != scm.GitHub) {
-		msg := "sourceUrl must be an https://github.com/... URL"
-		if multiProvider {
-			msg = "sourceUrl must be an https:// URL for a supported SCM host"
-		}
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, msg, nil)
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"sourceUrl must be an https://github.com/... URL", nil)
 		return
 	}
 	if hostEntry.Provider != scm.GitHub {
@@ -208,44 +202,15 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 	u.Fragment = ""
 	base := u.String()
 
-	// Validate the provider web URL form through the Hub SCM registry and
-	// require a directory ref form (not a bare repository URL or blob URL), so
-	// bare-repo URLs fail up front with an actionable message instead of
-	// triggering a full archive fetch and failing child normalization.
+	// Validate the GitHub web URL form through the Hub SCM registry and require
+	// a directory ref form (/tree/<ref>/...), so bare-repo URLs fail up front
+	// with an actionable message instead of triggering a full archive fetch and
+	// failing child normalization.
 	reg := s.getImportSCMRegistry(s.templateReimportLimits())
-	_, src, forURLErr := reg.ForURL(base)
-	if forURLErr != nil {
-		if errors.Is(forURLErr, scmfetch.ErrProviderNotRegistered) {
-			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-				fmt.Sprintf("%s skill discovery is not yet supported", hostEntry.Provider.DisplayName()), nil)
-			return
-		}
-		msg := "sourceUrl must point to a directory in a GitHub repository " +
-			"(e.g. https://github.com/org/repo/tree/main/skills)"
-		if multiProvider {
-			msg = "sourceUrl must point to a directory in a supported SCM repository " +
-				"(e.g. https://github.com/org/repo/tree/main/skills or https://gitlab.com/group/project/-/tree/main/skills)"
-		}
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, msg, nil)
-		return
-	}
-	hasDirPath := false
-	switch src.Repo.Provider {
-	case scm.GitHub:
-		hasDirPath = strings.Contains(u.Path, "/tree/")
-	case scm.GitLab:
-		hasDirPath = strings.Contains(u.Path, "/-/tree/")
-	default:
-		hasDirPath = src.Ref != ""
-	}
-	if !hasDirPath {
-		msg := "sourceUrl must point to a directory in a GitHub repository " +
-			"(e.g. https://github.com/org/repo/tree/main/skills)"
-		if multiProvider {
-			msg = "sourceUrl must point to a directory in a supported SCM repository " +
-				"(e.g. https://github.com/org/repo/tree/main/skills or https://gitlab.com/group/project/-/tree/main/skills)"
-		}
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, msg, nil)
+	if _, _, forURLErr := reg.ForURL(base); forURLErr != nil || !strings.Contains(u.Path, "/tree/") {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"sourceUrl must point to a directory in a GitHub repository "+
+				"(e.g. https://github.com/org/repo/tree/main/skills)", nil)
 		return
 	}
 

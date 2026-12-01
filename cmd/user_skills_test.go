@@ -715,9 +715,16 @@ func TestRunUserSkillsFromDirectory_StripsUserinfo(t *testing.T) {
 }
 
 func TestRunUserSkillsFromDirectory_InvalidURL(t *testing.T) {
-	err := runUserSkillsFromDirectory(userSkillsAddCmd, "ftp://example.com/skills")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "--from-directory must be a supported HTTPS repository directory URL")
+	const want = "--from-directory must be an https://github.com/.../tree/<ref>/... URL"
+	for _, raw := range []string{
+		"ftp://example.com/skills",
+		"https://github.com/org/repo/blob/main/x",
+		"https://example.com/org/repo/tree/main/skills",
+	} {
+		err := runUserSkillsFromDirectory(userSkillsAddCmd, raw)
+		require.Error(t, err, raw)
+		assert.Equal(t, want, err.Error(), raw)
+	}
 }
 
 func TestRunUserSkillsAdd_FromDirConflictWithAs(t *testing.T) {

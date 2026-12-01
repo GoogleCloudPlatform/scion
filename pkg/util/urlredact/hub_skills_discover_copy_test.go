@@ -53,20 +53,14 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	}
 	u, parseErr := url.Parse(req.SourceURL)
 	if parseErr != nil || u.Scheme != "https" || u.Opaque != "" {
-		msg := "sourceUrl must be an https://github.com/... URL"
-		if multiProvider {
-			msg = "sourceUrl must be an https:// URL for a supported SCM host"
-		}
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, msg, nil)
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"sourceUrl must be an https://github.com/... URL", nil)
 		return
 	}
 	hostEntry, hostOK := scm.DefaultHostTable().LookupWebHost(u.Host)
 	if !hostOK || (!multiProvider && hostEntry.Provider != scm.GitHub) {
-		msg := "sourceUrl must be an https://github.com/... URL"
-		if multiProvider {
-			msg = "sourceUrl must be an https:// URL for a supported SCM host"
-		}
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, msg, nil)
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"sourceUrl must be an https://github.com/... URL", nil)
 		return
 	}
 	if hostEntry.Provider != scm.GitHub {

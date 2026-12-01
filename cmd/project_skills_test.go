@@ -43,10 +43,9 @@ func TestLooksLikeSCMDirectoryURL(t *testing.T) {
 		{"valid github directory URL", "https://github.com/org/repo/tree/main/skills", true},
 		{"valid github with nested path", "https://github.com/org/repo/tree/v1.0/skills/sub", true},
 		{"valid github with uppercase host", "https://GitHub.com/org/repo/tree/main/skills", true},
-		{"valid gitlab directory URL", "https://gitlab.com/org/repo/-/tree/main/skills", true},
-		{"valid gitlab nested group with ref_type", "https://gitlab.com/grp/sub/repo/-/tree/main/skills?ref_type=heads", true},
-		{"valid ado directory URL", "https://dev.azure.com/org/proj/_git/repo?path=/skills", true},
-		{"valid bitbucket directory URL", "https://bitbucket.org/ws/repo/src/main/skills", true},
+		{"gitlab directory URL not yet supported", "https://gitlab.com/org/repo/-/tree/main/skills", false},
+		{"ado directory URL not yet supported", "https://dev.azure.com/org/proj/_git/repo?path=/skills", false},
+		{"bitbucket directory URL not yet supported", "https://bitbucket.org/ws/repo/src/main/skills", false},
 		{"missing tree segment github", "https://github.com/org/repo/blob/main/file.go", false},
 		{"gitlab without dash tree", "https://gitlab.com/org/repo/tree/main/skills", false},
 		{"gitlab blob URL", "https://gitlab.com/org/repo/-/blob/main/SKILL.md", false},
@@ -891,9 +890,16 @@ func TestRunProjectSkillsFromDirectory_StripsUserinfo(t *testing.T) {
 }
 
 func TestRunProjectSkillsFromDirectory_InvalidURL(t *testing.T) {
-	err := runProjectSkillsFromDirectory(projectSkillsAddCmd, "", "ftp://example.com/skills")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "--from-directory must be a supported HTTPS repository directory URL")
+	const want = "--from-directory must be an https://github.com/.../tree/<ref>/... URL"
+	for _, raw := range []string{
+		"ftp://example.com/skills",
+		"https://github.com/org/repo/blob/main/x",
+		"https://example.com/org/repo/tree/main/skills",
+	} {
+		err := runProjectSkillsFromDirectory(projectSkillsAddCmd, "", raw)
+		require.Error(t, err, raw)
+		assert.Equal(t, want, err.Error(), raw)
+	}
 }
 
 func TestRunProjectSkillsAdd_FromDirConflictWithAs(t *testing.T) {
