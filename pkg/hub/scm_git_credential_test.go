@@ -1096,3 +1096,70 @@ func TestDeliverSCMGitToken_PortedHostAndDirectBitbucketDefense(t *testing.T) {
 		assert.Equal(t, scm.Bitbucket, res.provider)
 	})
 }
+
+// TestResolveHostGitAccess_GitLabSSHAndHTTPSNeverCross enforces D11 across
+// P6-core (per-provider HTTPS tokens) and P7a (project-scoped SSH keys):
+//   - An SSH gitlab.com remote never receives the project's GitLab HTTPS token
+//     or provider, and receives only the project SSH identity.
+//   - An HTTPS gitlab.com remote receives the project's GitLab HTTPS token and
+//     provider, and never receives the project SSH identity.
+func TestResolveHostGitAccess_GitLabSSHAndHTTPSNeverCross(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	srv.SetSecretBackend(secret.NewLocalBackend(st, "test-hub-id", "test-secret"))
+
+	// Enable both scm.multi_provider and git.project_ssh_key.
+	var active []experiments.Experiment
+	for _, e := range experiments.Default().All() {
+		if e.Name == experiments.SCMMultiProvider || e.Name == experiments.ProjectSSHKey {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	srv.mu.Lock()
+	srv.experiments = reg
+	srv.mu.Unlock()
+
+	proj := &store.Project{
+		ID:        tid("gl-d11-proj"),
+		Name:      "GitLab D11",
+		Slug:      "gitlab-d11",
+		GitRemote: "git@gitlab.com:grp/repo.git",
+		CreatedBy: DevUserID,
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	// Store both a project GitLab HTTPS token and a project SSH key.
+	putSCMSecret(t, st, "gl-d11-tok", store.ScopeProject, proj.ID, "GITLAB_TOKEN", store.SecretTypeEnvironment, "fake-gl-https-tok")
+	rec := doRequest(t, srv, http.MethodPut, "/api/v1/projects/"+proj.ID+"/git/ssh-key", map[string]any{
+		"generate":         true,
+		"expected_version": 0,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, "PUT ssh-key: %s", rec.Body.String())
+
+	t.Run("ssh gitlab.com remote gets SSH identity only, never HTTPS token or provider", func(t *testing.T) {
+		sshURL := "git@gitlab.com:grp/repo.git"
+		require.NoError(t, srv.refuseSSHCloneURL(ctx, proj, sshURL))
+		tok, hardening, err := srv.resolveHostGitAccess(ctx, proj, sshURL)
+		require.NoError(t, err)
+		assert.Empty(t, tok, "SSH remote must never receive an HTTPS token")
+		assert.Empty(t, hardening.Provider, "SSH remote must not set an HTTPS provider")
+		assert.True(t, hardening.NoCredentialHelpers)
+		require.NotNil(t, hardening.SSHIdentity, "SSH remote must receive the project SSH identity")
+	})
+
+	t.Run("https gitlab.com remote gets GitLab token and provider, never SSH identity", func(t *testing.T) {
+		httpsURL := "https://gitlab.com/grp/repo.git"
+		proj.GitRemote = httpsURL
+		require.NoError(t, st.UpdateProject(ctx, proj))
+
+		require.NoError(t, srv.refuseSSHCloneURL(ctx, proj, httpsURL))
+		tok, hardening, err := srv.resolveHostGitAccess(ctx, proj, httpsURL)
+		require.NoError(t, err)
+		assert.Equal(t, "fake-gl-https-tok", tok)
+		assert.Equal(t, scm.GitLab, hardening.Provider)
+		assert.Nil(t, hardening.SSHIdentity, "HTTPS remote must never receive an SSH identity")
+	})
+}
