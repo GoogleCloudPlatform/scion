@@ -83,7 +83,7 @@ func TestHandleChatDMs_RateLimitPreventsStoreStorm(t *testing.T) {
 
 	// A different user is unaffected by DevUserID's rate limit.
 	otherUser := &store.User{
-		ID:          "user-other",
+		ID:          "11111111-1111-4111-8111-111111111111",
 		Email:       "other@example.com",
 		DisplayName: "Other",
 		Role:        store.UserRoleMember,
