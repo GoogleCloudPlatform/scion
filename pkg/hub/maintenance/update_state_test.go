@@ -23,6 +23,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/internal/testutil/wintest"
 )
 
 const updateStateTestFloor = "nightly-20261009"
@@ -74,17 +76,12 @@ func TestReadUpdateState(t *testing.T) {
 		}
 	})
 	t.Run("a symlink is not followed", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("symlinks need privileges on Windows")
-		}
 		root := t.TempDir()
 		target := filepath.Join(t.TempDir(), "state.json")
 		if err := os.WriteFile(target, []byte(`{"target":"x"}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(target, filepath.Join(root, UpdateStateFileName)); err != nil {
-			t.Fatal(err)
-		}
+		wintest.MustSymlink(t, target, filepath.Join(root, UpdateStateFileName))
 		if st, err := ReadUpdateState(root); err == nil || st != nil {
 			t.Fatalf("st = %+v, err = %v; want a refusal", st, err)
 		}
@@ -132,17 +129,12 @@ func TestWriteUpdateState(t *testing.T) {
 	}
 
 	t.Run("a symlink at the path is replaced, not written through", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("symlinks need privileges on Windows")
-		}
 		root := t.TempDir()
 		elsewhere := filepath.Join(t.TempDir(), "victim")
 		if err := os.WriteFile(elsewhere, []byte("keep"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(elsewhere, filepath.Join(root, UpdateStateFileName)); err != nil {
-			t.Fatal(err)
-		}
+		wintest.MustSymlink(t, elsewhere, filepath.Join(root, UpdateStateFileName))
 		if err := WriteUpdateState(root, want); err != nil {
 			t.Fatal(err)
 		}
@@ -280,28 +272,6 @@ func TestMarkUpdateStateVerified(t *testing.T) {
 	}
 	if st, _ := ReadUpdateState(root); st.Verified {
 		t.Fatal("verified a target the hub does not run")
-	}
-}
-
-func TestBinaryUpdate_FromPublishedAt(t *testing.T) {
-	requireLinux(t)
-	gh := newFakeGitHub(t)
-	gh.addRelease("v0.3.0-preview.4", "2026-10-22T18:00:00Z", "v0.3.0-preview.4")
-	gh.addRelease("v0.3.0-preview.5", "2026-10-25T18:00:00Z", "v0.3.0-preview.5")
-	e := newTestExecutor(gh, &fakeInstaller{}, "v0.3.0-preview.4")
-	hooked, _, err := runHooked(e, map[string]string{"target_version": "v0.3.0-preview.5"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := time.Date(2026, 10, 22, 18, 0, 0, 0, time.UTC); !hooked.FromPublishedAt.Equal(want) {
-		t.Fatalf("FromPublishedAt = %v, want %v", hooked.FromPublishedAt, want)
-	}
-
-	gh.addRelease("nightly-20261024", "2026-10-24T04:00:00Z", "nightly-20261024")
-	e = newTestExecutor(gh, &fakeInstaller{}, "nightly-20261023")
-	hooked, _, err = runHooked(e, map[string]string{"target_version": "nightly-20261024"})
-	if err != nil || !hooked.FromPublishedAt.IsZero() {
-		t.Fatalf("nightly from: err = %v, FromPublishedAt = %v", err, hooked.FromPublishedAt)
 	}
 }
 

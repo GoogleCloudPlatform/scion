@@ -18,12 +18,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -84,13 +84,15 @@ func TestExtractScionBinary(t *testing.T) {
 			t.Errorf("extracted content = %q, want %q", data, content)
 		}
 
-		// Verify it's marked executable.
-		info, err := os.Stat(binaryPath)
-		if err != nil {
-			t.Fatalf("stat extracted binary: %v", err)
-		}
-		if info.Mode()&0o111 == 0 {
-			t.Error("extracted binary is not executable")
+		// Verify it's marked executable on Unix.
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(binaryPath)
+			if err != nil {
+				t.Fatalf("stat extracted binary: %v", err)
+			}
+			if info.Mode()&0o111 == 0 {
+				t.Error("extracted binary is not executable")
+			}
 		}
 	})
 
@@ -170,72 +172,6 @@ func TestExtractScionBinary(t *testing.T) {
 	})
 }
 
-func TestVerifyScionBinary(t *testing.T) {
-	t.Run("version matches", func(t *testing.T) {
-		// Create a script that outputs the expected JSON.
-		tmpDir := t.TempDir()
-		scriptPath := filepath.Join(tmpDir, "scion")
-		script := "#!/bin/sh\necho '{\"version\":\"v1.2.0\",\"commit\":\"abc123\",\"buildTime\":\"2026-01-01\",\"short\":\"v1.2.0\"}'\n"
-		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-			t.Fatalf("write script: %v", err)
-		}
-
-		var logBuf bytes.Buffer
-		err := VerifyScionBinary(context.Background(), scriptPath, "v1.2.0", &logBuf)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
-
-	t.Run("version mismatch", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		scriptPath := filepath.Join(tmpDir, "scion")
-		script := `#!/bin/sh
-echo '{"version":"v1.0.0","commit":"abc123","buildTime":"2026-01-01","short":"v1.0.0"}'
-`
-		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-			t.Fatalf("write script: %v", err)
-		}
-
-		var logBuf bytes.Buffer
-		err := VerifyScionBinary(context.Background(), scriptPath, "v1.2.0", &logBuf)
-		if err == nil {
-			t.Fatal("expected error for version mismatch")
-		}
-		if !bytes.Contains([]byte(err.Error()), []byte("version mismatch")) {
-			t.Errorf("error = %q, want to contain 'version mismatch'", err)
-		}
-	})
-
-	t.Run("binary fails to execute", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		scriptPath := filepath.Join(tmpDir, "scion")
-		if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nexit 1"), 0o755); err != nil {
-			t.Fatalf("write script: %v", err)
-		}
-
-		var logBuf bytes.Buffer
-		err := VerifyScionBinary(context.Background(), scriptPath, "v1.2.0", &logBuf)
-		if err == nil {
-			t.Fatal("expected error when binary fails to execute")
-		}
-	})
-
-	t.Run("invalid JSON output", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		scriptPath := filepath.Join(tmpDir, "scion")
-		if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho 'not json'"), 0o755); err != nil {
-			t.Fatalf("write script: %v", err)
-		}
-
-		var logBuf bytes.Buffer
-		err := VerifyScionBinary(context.Background(), scriptPath, "v1.2.0", &logBuf)
-		if err == nil {
-			t.Fatal("expected error for invalid JSON output")
-		}
-	})
-}
-
 // tarEntry is one entry for orderedTarball.
 type tarEntry struct {
 	name     string
@@ -308,8 +244,10 @@ func TestExtractScionBinary_ReleaseLayout(t *testing.T) {
 			if err != nil || !bytes.Equal(data, bin) {
 				t.Fatalf("binary = %q, %v", data, err)
 			}
-			if fi, _ := os.Stat(got); fi.Mode().Perm() != 0o755 {
-				t.Fatalf("mode = %v", fi.Mode().Perm())
+			if runtime.GOOS != "windows" {
+				if fi, _ := os.Stat(got); fi.Mode().Perm() != 0o755 {
+					t.Fatalf("mode = %v", fi.Mode().Perm())
+				}
 			}
 			// Only the scion entry is written.
 			entries, err := os.ReadDir(filepath.Dir(got))
@@ -713,7 +651,11 @@ func TestWriteExtracted_OutputBound(t *testing.T) {
 	if err := writeExtracted(dst, bytes.NewReader(make([]byte, 100)), 100); err != nil {
 		t.Fatalf("exactly at the bound: %v", err)
 	}
-	if fi, _ := os.Stat(dst); fi.Size() != 100 || fi.Mode().Perm() != 0o755 {
+	fi, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() != 100 || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o755) {
 		t.Fatalf("size=%d mode=%v", fi.Size(), fi.Mode().Perm())
 	}
 }

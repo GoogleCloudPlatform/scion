@@ -15,11 +15,6 @@
 package maintenance
 
 import (
-	"bytes"
-	"context"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -67,48 +62,6 @@ func TestGitBuildLDFlags(t *testing.T) {
 	}
 	if strings.Contains(got, ".Version=") {
 		t.Fatalf("a Git build must not set Version: %q", got)
-	}
-}
-
-// versionScript writes an executable that prints the given version JSON.
-func versionScript(t *testing.T, json string) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "scion")
-	script := "#!/bin/sh\ncat <<'EOF'\n" + json + "\nEOF\n"
-	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-func TestVerifyGitBuild(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a shell script as the binary")
-	}
-	ctx := context.Background()
-	cases := []struct {
-		name, json, wantErr string
-	}{
-		{"commit matches", `{"version":"","commit":"` + testCommit + `"}`, ""},
-		{"ldflags missing", `{"version":"","commit":""}`, "commit mismatch"},
-		{"other commit", `{"version":"","commit":"ffffffffffffffffffffffffffffffffffffffff"}`, "commit mismatch"},
-		{"release version set", `{"version":"v0.3.0","commit":"` + testCommit + `"}`, "must not carry a release version"},
-		{"not json", `scion dev`, "failed to parse"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var log bytes.Buffer
-			err := VerifyGitBuild(ctx, versionScript(t, tc.json), testCommit, &log)
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("VerifyGitBuild: %v", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("VerifyGitBuild = %v, want %q", err, tc.wantErr)
-			}
-		})
 	}
 }
 

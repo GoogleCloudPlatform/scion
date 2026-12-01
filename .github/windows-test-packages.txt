@@ -80,6 +80,7 @@
 ./pkg/hub/githubapp
 ./pkg/hub/imagecheck
 ./pkg/hub/internal/hubtestutil
+./pkg/hub/maintenance
 ./pkg/hub/permissions
 ./pkg/labels
 ./pkg/lifecyclehooks

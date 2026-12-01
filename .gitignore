@@ -8,7 +8,9 @@
 /build/
 /.build/
 /scion
+/scion.exe
 /sciontool
+/sciontool.exe
 scion-agent
 extras/scion-chat-app/scion-chat-app
 

@@ -22,9 +22,17 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+func requireLinux(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("update-binary runs on Linux only")
+	}
+}
 
 // TestBinaryUpdate_SymlinkEndToEnd runs the executor with the real symlink
 // installer on a temporary /opt/scion layout.

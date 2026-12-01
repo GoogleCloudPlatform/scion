@@ -18,9 +18,10 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/internal/testutil/wintest"
 )
 
 // Pure filesystem tests of the plugin staging cleanup (ptone/scion#7177).
@@ -141,17 +142,12 @@ func requireAppliedStaging(t *testing.T, p string) {
 // is itself a symlink is left alone, even when its target holds marked
 // staging, as the rollback reconcile leaves it.
 func TestRemoveAppliedPluginStaging_SymlinkedPluginDir(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("creating symlinks needs extra privileges on Windows")
-	}
 	base := t.TempDir()
 	target := filepath.Join(base, "target")
 	applied := filepath.Join(target, pluginStagingPrefix+"done")
 	makeAppliedStaging(t, applied)
 	link := filepath.Join(base, "plugins")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
+	wintest.MustSymlink(t, target, link)
 	removed, err := RemoveAppliedPluginStaging(link)
 	if err != nil || removed != nil {
 		t.Fatalf("RemoveAppliedPluginStaging(symlinked dir) = %v, %v; want nil, nil", removed, err)
@@ -163,9 +159,6 @@ func TestRemoveAppliedPluginStaging_SymlinkedPluginDir(t *testing.T) {
 // a symlink to a marked directory outside the plugin directory is left, and
 // so is everything in its target.
 func TestRemoveAppliedPluginStaging_SymlinkEntry(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("creating symlinks needs extra privileges on Windows")
-	}
 	base := t.TempDir()
 	dir := filepath.Join(base, "plugins")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -174,9 +167,7 @@ func TestRemoveAppliedPluginStaging_SymlinkEntry(t *testing.T) {
 	outside := filepath.Join(base, "outside")
 	makeAppliedStaging(t, outside)
 	entry := filepath.Join(dir, pluginStagingPrefix+"link")
-	if err := os.Symlink(outside, entry); err != nil {
-		t.Fatal(err)
-	}
+	wintest.MustSymlink(t, outside, entry)
 	removed, err := RemoveAppliedPluginStaging(dir)
 	if err != nil || removed != nil {
 		t.Fatalf("RemoveAppliedPluginStaging = %v, %v; want nil, nil", removed, err)

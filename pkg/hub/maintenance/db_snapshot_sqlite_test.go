@@ -247,11 +247,15 @@ func TestSQLiteSnapshotter_DiskCheck(t *testing.T) {
 	})
 
 	t.Run("the default reads the real file system", func(t *testing.T) {
-		if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-			t.Skip("free space is read on linux and darwin only")
-		}
 		s := NewSQLiteSnapshotter(SQLiteSnapshotOptions{File: file, Dir: t.TempDir()})
-		if _, err := s.Snapshot(context.Background(), "nightly-20261023", &bytes.Buffer{}); err != nil {
+		_, err := s.Snapshot(context.Background(), "nightly-20261023", &bytes.Buffer{})
+		if !freeDiskSpaceSupported {
+			if !errors.Is(err, errors.ErrUnsupported) {
+				t.Fatalf("Snapshot on unsupported platform = %v, want errors.ErrUnsupported", err)
+			}
+			return
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 	})
