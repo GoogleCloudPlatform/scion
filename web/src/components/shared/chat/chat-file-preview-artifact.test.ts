@@ -236,6 +236,22 @@ describe('scion-chat-file-preview artifact target', () => {
     expect(q(el, 'scion-artifact-markdown-frame')).toBeNull();
     expect(q(el, '.version-badge')?.textContent?.trim()).toBe('v1');
     expect(buttons(el)).toEqual(['Copy link', 'Open in artifact viewer']);
+    const viewer = el.shadowRoot?.querySelectorAll('.footer sl-button')[1];
+    expect(viewer?.getAttribute('href')).toBe(`/projects/proj-1/artifacts/${ID}/v/1`);
+  });
+
+  it('links "Open in artifact viewer" to /v/{seq} when pinned to the current version, and to the current page when unpinned', async () => {
+    apiFetchMock.mockImplementation((path: string) =>
+      Promise.resolve(path.includes('/files/') ? text('v3 text') : json(meta(3, 'text/plain')))
+    );
+    const pinned = await open(3);
+    const pinnedViewer = pinned.shadowRoot?.querySelectorAll('.footer sl-button')[1];
+    expect(pinnedViewer?.getAttribute('href')).toBe(`/projects/proj-1/artifacts/${ID}/v/3`);
+
+    document.body.innerHTML = '';
+    const unpinned = await open(0);
+    const unpinnedViewer = unpinned.shadowRoot?.querySelectorAll('.footer sl-button')[1];
+    expect(unpinnedViewer?.getAttribute('href')).toBe(`/projects/proj-1/artifacts/${ID}`);
   });
 
   it.each([403, 404])(

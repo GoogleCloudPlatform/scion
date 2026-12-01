@@ -763,7 +763,7 @@ export class ScionChatFilePreview extends LitElement {
         title: requestedPath ? baseName(entry.path) : data.artifact.title,
         version: version.seq,
         entry: entry.path,
-        pageUrl: artifactPagePath(data.artifact),
+        pageUrl: artifactPagePath(data.artifact, target.seq),
         current: version.seq === data.artifact.currentSeq,
         ownerKind: data.artifact.ownerKind,
         ownerRef: data.artifact.ownerRef,
