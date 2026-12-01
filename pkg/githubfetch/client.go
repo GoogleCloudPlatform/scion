@@ -304,6 +304,7 @@ func isInvalidConditionalError(err error) bool {
 
 func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential, ifNoneMatch string) (refName, sha string, kind RefKind, objType string, pathRest []string, etag string, notModified bool, err error) {
 	firstSeg := s.RefAmbiguous[0]
+	sawRepoAccess := false
 
 	// Try heads first (matches git ls-remote --heads precedence), then tags.
 	for _, ns := range []struct {
@@ -359,6 +360,7 @@ func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential,
 		if decErr != nil {
 			return "", "", "", "", nil, "", false, &Error{Kind: KindUpstream, Provider: scm.GitHub, Repo: s.RepoSlug(), Hint: "invalid matching-refs response", Err: decErr}
 		}
+		sawRepoAccess = true
 		bestSegs := 0
 		for _, e := range entries {
 			if !strings.HasPrefix(e.Ref, ns.prefix) {
@@ -384,12 +386,13 @@ func (c *Client) disambiguateRef(ctx context.Context, s Source, cred Credential,
 	}
 
 	return "", "", "", "", nil, "", false, &Error{
-		Kind:     KindNotFound,
-		Provider: scm.GitHub,
-		Status:   http.StatusNotFound,
-		Repo:     s.RepoSlug(),
-		CredKind: cred.Kind,
-		Hint:     cred.Hint,
+		Kind:           KindNotFound,
+		Provider:       scm.GitHub,
+		Status:         http.StatusNotFound,
+		Repo:           s.RepoSlug(),
+		CredKind:       cred.Kind,
+		Hint:           cred.Hint,
+		RepoAccessible: sawRepoAccess,
 	}
 }
 
@@ -477,6 +480,24 @@ func (c *Client) ListTree(ctx context.Context, s Source, commitSHA string, cred 
 // suitable for lightweight drift checks without enumerating nested subtrees.
 func (c *Client) ListTreeShallow(ctx context.Context, s Source, commitSHA string, cred Credential, l Limits) (Tree, error) {
 	return c.listTree(ctx, s, commitSHA, cred, l, false)
+}
+
+// ListRootTree fetches the recursive git tree at the repository root for
+// commitSHA without enforcing per-folder Limits on unrelated folders. Callers
+// slice individual subfolders with RootTree.Slice, which enforces Limits on
+// each sliced folder. When GitHub truncates the root tree, ListRootTree returns
+// RootTree{Truncated: true} with a nil error so callers can fall back to
+// per-path ListTree.
+func (c *Client) ListRootTree(ctx context.Context, s Source, commitSHA string, cred Credential) (RootTree, error) {
+	u := c.endpoint.APIBase + "/repos/" + url.PathEscape(s.Owner) + "/" + url.PathEscape(s.Repo) +
+		"/git/trees/" + url.PathEscape(commitSHA) + "?recursive=1"
+	hdr := http.Header{"Accept": {"application/vnd.github+json"}}
+	resp, err := c.doAPI(ctx, Request{URL: u, Header: hdr, MaxBytes: maxTreeResponseBytes}, s.RepoSlug(), cred)
+	if err != nil {
+		return RootTree{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return decodeRootTree(resp.Body, s.RepoSlug())
 }
 
 func (c *Client) listTree(ctx context.Context, s Source, commitSHA string, cred Credential, l Limits, recursive bool) (Tree, error) {

@@ -51,6 +51,12 @@ type Error struct {
 	Repo       string // repository slug when known (e.g. "owner/repo" or "grp/sub/proj")
 	CredKind   CredKind
 	Hint       string
+	// RepoAccessible is true when a synthesized KindNotFound followed an HTTP 200
+	// response from the repository (for example, disambiguateRef received an
+	// empty matching-refs array or a non-truncated root tree lacked a subpath),
+	// proving the credential can read the repo and only the requested ref or path
+	// was missing.
+	RepoAccessible bool
 	// Transient is true for transient network/timeout errors eligible for retry.
 	Transient bool
 	// Err is the optional wrapped underlying error.

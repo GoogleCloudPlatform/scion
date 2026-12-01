@@ -2208,6 +2208,7 @@ func (s *Server) getSkillGitHubClient(ep githubfetch.Endpoint) *githubfetch.Clie
 }
 
 func (s *Server) deleteGHRepoScopeCache(ctx context.Context, ep githubfetch.Endpoint, owner, repo, scope string) {
+	s.templateBatch.purgeRepoScope(ep.APIHost(), owner, repo, scope)
 	if s.ghResolutionStore == nil {
 		return
 	}

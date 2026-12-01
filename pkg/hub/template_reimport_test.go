@@ -1250,6 +1250,9 @@ func TestTemplateReimport_RateLimitedNDJSONKeepsPriorCommit(t *testing.T) {
 	assert.Equal(t, int64(30), last.RetryAfterSeconds)
 
 	// Without a prior SourceCommit, NDJSON must still emit an error event with code=rate_limited.
+	// Reset the in-memory batch memo from the earlier acme/repo@main reimport so
+	// this sub-scenario exercises the rate-limited upstream call.
+	srv.templateBatch.resetForTest()
 	noCommitTmpl := createReimportTemplate(t, s, "tmpl-rate-limit-ndjson-nocommit", "no-commit", store.TemplateScopeGlobal, "", reimportTestSource+"/no-commit")
 	srv.templateGitHubClient = newFakeReimportGitHubClient(t, &fakeReimportGitHub{
 		err: &remotefetch.Error{
@@ -1737,12 +1740,12 @@ func TestTemplateReimport_SlashedBranchETag304WhenCachedCommitAdvanced(t *testin
 			assert.GreaterOrEqual(t, treeCalls, 1, "ListTree must run when cached commitB != tmpl.SourceCommit")
 
 			treeURLs := doerB.recordedTreeURLs()
-			wantTreeFragment := "/git/trees/" + commitB + ":templates/my-template?recursive=1"
-			assert.Contains(t, treeURLs, "https://api.github.com/repos/acme/repo"+wantTreeFragment,
-				"ListTree after 304 on RefAmbiguous URL must use restored disambiguated path, got %v", treeURLs)
-			for _, u := range treeURLs {
-				assert.Contains(t, u, ":templates/my-template", "every ListTree call must carry restored path: %s", u)
-			}
+			wantRootTree := "https://api.github.com/repos/acme/repo/git/trees/" + commitB + "?recursive=1"
+			assert.Contains(t, treeURLs, wantRootTree,
+				"reimport after 304 must fetch root tree for commitB via batch memo, got %v", treeURLs)
+			rawURLs := inner.recordedRawURLs()
+			assert.Contains(t, rawURLs, "https://raw.githubusercontent.com/acme/repo/"+commitB+"/templates/my-template/scion-agent.yaml",
+				"raw fetch after 304 on RefAmbiguous URL must use restored disambiguated path, got %v", rawURLs)
 
 			gotB, err := s.GetTemplate(ctx, tmpl.ID)
 			require.NoError(t, err)

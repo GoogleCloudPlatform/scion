@@ -282,14 +282,17 @@ func disambiguatedSourceFromCache(src githubfetch.Source, bundleHash string) (gi
 	return resolved, true
 }
 
-// resolveTemplateGitHubRef resolves src using conditional If-None-Match
-// validation against the shared github_resolution_cache table (when wired).
+// resolveTemplateGitHubRef resolves src using the short-TTL per-repo batch memo
+// (singleflight + batch-sibling reuse across templates in the same repo/ref)
+// backed by conditional If-None-Match validation against the shared
+// github_resolution_cache table (when wired).
 // On 304 Not Modified, it retains the cached commit SHA (and disambiguated
 // ref/path for RefAmbiguous URLs) and extends the cache TTL without burning
 // GitHub REST rate-limit quota. On stale/corrupted cache entries it falls back
 // to an unconditional resolve. On authoritative denial (401/403/404) it purges
 // cached entries for the principal scope (or only the single ref key on
-// anonymous 404).
+// anonymous 404 or a synthesized missing-ref 404 where the repo itself was
+// readable).
 func (s *Server) resolveTemplateGitHubRef(
 	ctx context.Context,
 	client *githubfetch.Client,
@@ -301,6 +304,139 @@ func (s *Server) resolveTemplateGitHubRef(
 		return client.ResolveRef(ctx, src, cred)
 	}
 
+	ep := client.Endpoint()
+	scope := cred.EffectiveScope()
+	memoKey := newTemplateBatchRefKey(ep.APIHost(), src, scope)
+	callerPath := templateBatchCallerPath(src)
+
+	if entry, hit := s.templateBatch.lookupRefForBatch(memoKey, callerPath, s.ghClockNow()); hit {
+		if resolved, resolvedSrc, ok := reconstructBatchRefHit(src, entry); ok {
+			return resolved, resolvedSrc, nil
+		}
+	}
+
+	isLeader := false
+	ch := s.templateBatch.refFlight.DoChan(memoKey.flightKey(), func() (any, error) {
+		isLeader = true
+		flightCtx, cancel := detachedFlightContext(ctx, templateBatchFlightTimeout)
+		defer cancel()
+
+		resolved, resolvedSrc, err := s.resolveTemplateGitHubRefUncached(flightCtx, client, src, sourceURL, cred)
+		if err != nil {
+			return templateBatchRefFlightResult{originPath: callerPath}, err
+		}
+		if githubfetch.IsFullCommitSHA(resolved.CommitSHA) {
+			refName := resolved.Ref
+			if resolvedSrc.Ref != "" {
+				refName = resolvedSrc.Ref
+			}
+			s.templateBatch.putRef(memoKey, templateBatchRefEntry{
+				key:         memoKey,
+				resolvedRef: refName,
+				commitSHA:   resolved.CommitSHA,
+				kind:        resolved.Kind,
+				etag:        resolved.ETag,
+			}, callerPath, s.ghClockNow())
+		}
+		return templateBatchRefFlightResult{
+			resolved:    resolved,
+			resolvedSrc: resolvedSrc,
+			originPath:  callerPath,
+		}, nil
+	})
+
+	r, waitErr := waitBatchFlight(ctx, ch)
+	if waitErr != nil {
+		return githubfetch.ResolvedRef{}, src, classifyBatchFlightCtxErr(waitErr, src.RepoSlug(), cred, s.ghClockNow())
+	}
+	res, _ := r.Val.(templateBatchRefFlightResult)
+	if r.Err != nil {
+		if !isLeader && ctx.Err() == nil {
+			if isBatchFlightTimeoutOrCanceled(r.Err) {
+				resolved, resolvedSrc, retryErr := s.resolveTemplateGitHubRefUncached(ctx, client, src, sourceURL, cred)
+				if retryErr == nil && githubfetch.IsFullCommitSHA(resolved.CommitSHA) {
+					refName := resolved.Ref
+					if resolvedSrc.Ref != "" {
+						refName = resolvedSrc.Ref
+					}
+					s.templateBatch.putRef(memoKey, templateBatchRefEntry{
+						key:         memoKey,
+						resolvedRef: refName,
+						commitSHA:   resolved.CommitSHA,
+						kind:        resolved.Kind,
+						etag:        resolved.ETag,
+					}, callerPath, s.ghClockNow())
+				}
+				return resolved, resolvedSrc, retryErr
+			}
+			var ghe *githubfetch.Error
+			if len(src.RefAmbiguous) > 0 && callerPath != res.originPath &&
+				errors.As(r.Err, &ghe) && ghe.Kind == githubfetch.KindNotFound && ghe.RepoAccessible {
+				return s.resolveTemplateGitHubRefUncached(ctx, client, src, sourceURL, cred)
+			}
+		}
+		return githubfetch.ResolvedRef{}, src, r.Err
+	}
+	if callerPath == res.originPath {
+		return res.resolved, res.resolvedSrc, nil
+	}
+	refName := res.resolved.Ref
+	if res.resolvedSrc.Ref != "" {
+		refName = res.resolvedSrc.Ref
+	}
+	if resolved, resolvedSrc, ok := reconstructBatchRefHit(src, templateBatchRefEntry{
+		resolvedRef: refName,
+		commitSHA:   res.resolved.CommitSHA,
+		kind:        res.resolved.Kind,
+		etag:        res.resolved.ETag,
+	}); ok {
+		s.templateBatch.markRefSeenPath(memoKey, callerPath)
+		return resolved, resolvedSrc, nil
+	}
+	// Coalesced onto a different slashed branch sharing firstSeg (e.g.
+	// release/v1 vs release/v2): resolve this caller's exact ref directly.
+	return s.resolveTemplateGitHubRefUncached(ctx, client, src, sourceURL, cred)
+}
+
+func reconstructBatchRefHit(src githubfetch.Source, entry templateBatchRefEntry) (githubfetch.ResolvedRef, githubfetch.Source, bool) {
+	if !githubfetch.IsFullCommitSHA(entry.commitSHA) {
+		return githubfetch.ResolvedRef{}, src, false
+	}
+	resolved := githubfetch.ResolvedRef{
+		CommitSHA: entry.commitSHA,
+		Ref:       entry.resolvedRef,
+		Kind:      entry.kind,
+		ETag:      entry.etag,
+	}
+	if len(src.RefAmbiguous) > 0 {
+		// Reuse across different ambiguous callers only when the memoized entry
+		// is a branch: git's D/F rule forbids branch "rel" alongside "rel/...",
+		// whereas a shorter tag "rel" can coexist with a longer branch "rel/y"
+		// that disambiguateRef (heads before tags) would pick.
+		if entry.kind != githubfetch.RefBranch {
+			return githubfetch.ResolvedRef{}, src, false
+		}
+		disambig, ok := disambiguatedSourceFromCache(src, "ref:"+entry.resolvedRef)
+		if !ok {
+			return githubfetch.ResolvedRef{}, src, false
+		}
+		resolved.Ref = disambig.Ref
+		return resolved, disambig, true
+	}
+	outSrc := src
+	if outSrc.Ref == "" && entry.resolvedRef != "" {
+		outSrc.Ref = entry.resolvedRef
+	}
+	return resolved, outSrc, true
+}
+
+func (s *Server) resolveTemplateGitHubRefUncached(
+	ctx context.Context,
+	client *githubfetch.Client,
+	src githubfetch.Source,
+	sourceURL string,
+	cred githubfetch.Credential,
+) (githubfetch.ResolvedRef, githubfetch.Source, error) {
 	ep := client.Endpoint()
 	scope := cred.EffectiveScope()
 	refKey := templateRefCacheKey(ep.APIHost(), src, scope)
@@ -330,10 +466,11 @@ func (s *Server) resolveTemplateGitHubRef(
 	if err != nil {
 		if isGHAuthoritativeDenial(err) {
 			var ghe *githubfetch.Error
-			if scope == githubfetch.AnonScope && errors.As(err, &ghe) && ghe.Kind == githubfetch.KindNotFound {
+			if errors.As(err, &ghe) && ghe.Kind == githubfetch.KindNotFound && (scope == githubfetch.AnonScope || ghe.RepoAccessible) {
+				s.templateBatch.deleteRefIfMatches(newTemplateBatchRefKey(ep.APIHost(), src, scope), src)
 				if s.ghResolutionStore != nil {
 					if derr := s.ghResolutionStore.Delete(ctx, refKey); derr != nil {
-						slog.WarnContext(ctx, "github_resolution_cache: failed to delete anon template ref entry on not_found",
+						slog.WarnContext(ctx, "github_resolution_cache: failed to delete template ref entry on not_found",
 							"owner", src.Owner, "repo", src.Repo, "error", derr)
 					}
 				}
@@ -428,7 +565,7 @@ func (s *Server) reimportTemplateSourceWithLimits(ctx context.Context, src githu
 		return []string{tmpl.Name}, nil
 	}
 
-	tree, err := client.ListTree(ctx, resolvedSrc, resolved.CommitSHA, cred, lim)
+	tree, err := s.listTemplateGitHubTree(ctx, client, resolvedSrc, resolved.CommitSHA, cred, lim)
 	if err != nil {
 		s.resourceLog.Warn("template reimport: tree listing failed",
 			"owner", src.Owner, "repo", src.Repo, "commit", resolved.CommitSHA, "error", err)
@@ -439,7 +576,7 @@ func (s *Server) reimportTemplateSourceWithLimits(ctx context.Context, src githu
 	// stored content for this exact sourceURL and a newer commit has an
 	// identical upstream folder tree SHA.
 	if prevCommit != "" && tmpl.SourceURL == sourceURL && tmpl.ContentHash != "" && tree.TreeSHA != "" {
-		if prevTree, prevErr := client.ListTree(ctx, resolvedSrc, prevCommit, cred, lim); prevErr == nil && prevTree.TreeSHA != "" && prevTree.TreeSHA == tree.TreeSHA {
+		if prevTree, prevErr := s.listTemplateGitHubTree(ctx, client, resolvedSrc, prevCommit, cred, lim); prevErr == nil && prevTree.TreeSHA != "" && prevTree.TreeSHA == tree.TreeSHA {
 			precond := store.TemplateContentPrecondition{
 				ContentHash: tmpl.ContentHash,
 				Layout:      tmpl.Layout,
