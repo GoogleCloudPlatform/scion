@@ -141,6 +141,12 @@ var ProjectSettingPortability = map[string]SettingPortability{
 		Portable:      true,
 		ClampRole:     true,
 	},
+	"scion.io/default-installation-agent-role": {
+		AnnotationKey: "scion.io/default-installation-agent-role",
+		APIKey:        "defaultInstallationAgentRole",
+		Portable:      true,
+		ClampRole:     true,
+	},
 	"scion.io/usage-unmeasured-policy": {
 		AnnotationKey: "scion.io/usage-unmeasured-policy",
 		APIKey:        "usageUnmeasuredPolicy",
