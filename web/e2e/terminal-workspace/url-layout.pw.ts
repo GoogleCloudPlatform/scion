@@ -715,6 +715,6 @@ for (const { theme, bg } of THEME_CASES) {
     await expect.poll(() => placeholderCount(page)).toBe(0);
     await applyTheme();
     expect(await paneHostBackground(page)).toBe(TERMINAL_HOST_BG);
-    expect(socket.attaches).toBeGreaterThan(0);
+    await expect.poll(() => socket.attaches).toBeGreaterThan(0);
   });
 }
