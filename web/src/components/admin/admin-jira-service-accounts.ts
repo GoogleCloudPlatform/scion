@@ -102,6 +102,7 @@ export class ScionAdminJiraServiceAccounts extends LitElement {
   @property({ type: Object }) pageData?: PageData;
   @property({ type: Object }) jiraConfig: JiraConfigData | null = null;
   @property({ type: Number }) configVersion = 0;
+  @property({ type: Number }) linksVersion = 0;
 
   @state() private loading = true;
   @state() private loaded = false;
@@ -433,6 +434,9 @@ export class ScionAdminJiraServiceAccounts extends LitElement {
     super.updated(changed);
     if (changed.has('adminStatus') || changed.has('pageData')) {
       void this.loadAdminStatusForUser();
+    }
+    if (changed.has('linksVersion') && changed.get('linksVersion') !== undefined) {
+      void this.loadAccounts();
     }
   }
 
@@ -870,6 +874,7 @@ export class ScionAdminJiraServiceAccounts extends LitElement {
         variant: 'success',
         message: `Removed Atlassian service account "${removedName}".`,
       };
+      this.dispatchEvent(new CustomEvent('jira-asa-changed', { bubbles: true, composed: true }));
     } catch {
       this.removeError = 'Failed to remove Atlassian service account';
     } finally {
@@ -1361,7 +1366,19 @@ export class ScionAdminJiraServiceAccounts extends LitElement {
                             </td>
                             <td>${this.renderMcpKeysCell(account)}</td>
                             <td>${this.renderStatusCell(account)}</td>
-                            <td data-asa-assigned-count>${account.assigned_project_count}</td>
+                            <td>
+                              <div class="cell-primary" data-asa-assigned-count>
+                                ${account.assigned_project_count}
+                              </div>
+                              ${Array.isArray(account.assigned_projects) &&
+                              account.assigned_projects.length > 0
+                                ? html`
+                                    <div class="cell-sub" data-asa-assigned-projects>
+                                      ${account.assigned_projects.join(', ')}
+                                    </div>
+                                  `
+                                : nothing}
+                            </td>
                             ${this.isReadOnly
                               ? nothing
                               : html`

@@ -102,3 +102,89 @@ export interface JiraServiceAccountUpdateRequest {
   clear_mcp_read_api_key?: boolean;
   updated?: string;
 }
+
+export type JiraAccessLevel = 'read' | 'read_write';
+
+export type JiraLinkState = 'ok' | 'binding_lost' | 'site_mismatch' | 'unverified';
+
+export interface JiraLinkStatus {
+  state: JiraLinkState;
+  checked_at?: string;
+  bindings?: Record<string, string>;
+}
+
+export interface JiraProjectBinding {
+  id: string;
+  cloud_id: string;
+  jira_project_id: string;
+  jira_project_key: string;
+  verified_at?: string;
+  error_code?: string;
+}
+
+export interface JiraAdminLinkItem {
+  project_id: string;
+  project_name: string;
+  project_slug?: string;
+  service_account_id: string;
+  service_account_name: string;
+  service_account_display_name: string;
+  service_account_account_id: string;
+  service_account_state: JiraServiceAccountState;
+  access_level: JiraAccessLevel;
+  triggers_enabled: boolean;
+  status: JiraLinkStatus;
+  effective_ready: boolean;
+  bindings: JiraProjectBinding[];
+  created: string;
+  updated: string;
+}
+
+export interface JiraAdminLinksResponse {
+  links: JiraAdminLinkItem[];
+  total: number;
+}
+
+export interface ProjectJiraServiceAccount {
+  id: string;
+  name: string;
+  display_name: string;
+  account_id: string;
+  status: JiraServiceAccountStatus;
+}
+
+export interface ProjectJiraReadModel {
+  site_configured: boolean;
+  cloud_id_resolved: boolean;
+  site_url?: string;
+  cloud_id?: string;
+  linked: boolean;
+  service_account?: ProjectJiraServiceAccount;
+  access_level?: JiraAccessLevel;
+  mcp_available: boolean;
+  triggers_enabled: boolean;
+  status?: JiraLinkStatus;
+  effective_ready: boolean;
+  bindings: JiraProjectBinding[];
+  shared_with: string[];
+  shared_with_hidden_count: number;
+  can_bind: boolean;
+  can_assign: boolean;
+  updated?: string;
+}
+
+export interface JiraProjectLinkAssignRequest {
+  service_account_id: string;
+  access_level: JiraAccessLevel;
+  updated?: string;
+}
+
+export interface JiraProjectBindingCreateRequest {
+  jira_project_key: string;
+}
+
+export interface JiraProjectBindingCreateResponse {
+  binding: JiraProjectBinding;
+  created: boolean;
+  status: JiraLinkStatus;
+}

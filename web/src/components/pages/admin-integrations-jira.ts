@@ -33,6 +33,7 @@ export class ScionAdminIntegrationsJira extends LitElement {
   @state() private loadErrors = new Map<string, string>();
   @state() private jiraConfig: JiraConfigData | null = null;
   @state() private configVersion = 0;
+  @state() private linksVersion = 0;
 
   private sectionElements = new Map<string, HTMLElement>();
 
@@ -95,6 +96,20 @@ export class ScionAdminIntegrationsJira extends LitElement {
     }
   }
 
+  private handleJiraLinksChanged(): void {
+    this.linksVersion += 1;
+    for (const el of this.sectionElements.values()) {
+      this.syncSectionContext(el);
+    }
+  }
+
+  private handleJiraAsaChanged(): void {
+    this.configVersion += 1;
+    for (const el of this.sectionElements.values()) {
+      this.syncSectionContext(el);
+    }
+  }
+
   override updated(changed: Map<string, unknown>): void {
     super.updated(changed);
     if (changed.has('adminStatus') || changed.has('pageData')) {
@@ -110,6 +125,7 @@ export class ScionAdminIntegrationsJira extends LitElement {
       pageData?: PageData | undefined;
       jiraConfig?: JiraConfigData | null;
       configVersion?: number;
+      linksVersion?: number;
     };
     target.adminStatus = this.adminStatus;
     target.pageData = this.pageData;
@@ -117,6 +133,7 @@ export class ScionAdminIntegrationsJira extends LitElement {
       target.jiraConfig = this.jiraConfig;
     }
     target.configVersion = this.configVersion;
+    target.linksVersion = this.linksVersion;
   }
 
   private getOrCreateSectionElement(section: JiraAdminSection): HTMLElement {
@@ -136,6 +153,8 @@ export class ScionAdminIntegrationsJira extends LitElement {
         class="sections-stack"
         @jira-config-changed=${(e: CustomEvent<{ config?: JiraConfigData }>) =>
           this.handleJiraConfigChanged(e)}
+        @jira-links-changed=${() => this.handleJiraLinksChanged()}
+        @jira-asa-changed=${() => this.handleJiraAsaChanged()}
       >
         ${JIRA_ADMIN_SECTIONS.map((section) => {
           const err = this.loadErrors.get(section.id);

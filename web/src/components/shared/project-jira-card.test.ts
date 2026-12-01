@@ -1,0 +1,393 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+import type { ScionProjectJiraCard } from './project-jira-card.js';
+import type { JiraServiceAccount, ProjectJiraReadModel } from '../admin/admin-jira-types.js';
+
+function jsonResponse(body: unknown, status = 200): Promise<Response> {
+  return Promise.resolve(
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  );
+}
+
+function emptyResponse(status = 204): Promise<Response> {
+  return Promise.resolve(new Response(null, { status }));
+}
+
+function query(el: HTMLElement, selector: string): Element | null {
+  return el.shadowRoot?.querySelector(selector) ?? null;
+}
+
+function shadowText(el: HTMLElement): string {
+  return el.shadowRoot?.textContent ?? '';
+}
+
+function setSelectValue(el: HTMLElement, selector: string, value: string): void {
+  const sel = query(el, selector) as (HTMLElement & { value: string }) | null;
+  expect(sel).not.toBeNull();
+  sel!.value = value;
+  sel!.dispatchEvent(new Event('sl-change'));
+}
+
+function setInputValue(el: HTMLElement, selector: string, value: string): void {
+  const input = query(el, selector) as (HTMLElement & { value: string }) | null;
+  expect(input).not.toBeNull();
+  input!.value = value;
+  input!.dispatchEvent(new Event('sl-input'));
+}
+
+const SAMPLE_LINKED: ProjectJiraReadModel = {
+  site_configured: true,
+  cloud_id_resolved: true,
+  site_url: 'https://acme.atlassian.net',
+  cloud_id: 'cloud-1',
+  linked: true,
+  service_account: {
+    id: 'asa-rw',
+    name: 'eng-rw',
+    display_name: 'Scion Eng RW',
+    account_id: '712020:asa-rw',
+    status: {
+      state: 'ok',
+      checked_at: '2026-12-01T15:00:00Z',
+      mcp_ok: true,
+    },
+  },
+  access_level: 'read_write',
+  mcp_available: true,
+  triggers_enabled: false,
+  status: {
+    state: 'ok',
+    checked_at: '2026-12-01T15:00:00Z',
+    bindings: {},
+  },
+  effective_ready: true,
+  bindings: [
+    {
+      id: 'bind-1',
+      cloud_id: 'cloud-1',
+      jira_project_id: '10001',
+      jira_project_key: 'ENG',
+      verified_at: '2026-12-01T15:00:00Z',
+    },
+  ],
+  shared_with: ['project-x', 'project-y'],
+  shared_with_hidden_count: 2,
+  can_bind: true,
+  can_assign: true,
+  updated: '2026-12-01T15:00:00Z',
+};
+
+const SAMPLE_UNLINKED: ProjectJiraReadModel = {
+  site_configured: true,
+  cloud_id_resolved: true,
+  site_url: 'https://acme.atlassian.net',
+  cloud_id: 'cloud-1',
+  linked: false,
+  mcp_available: false,
+  triggers_enabled: false,
+  effective_ready: false,
+  bindings: [],
+  shared_with: [],
+  shared_with_hidden_count: 0,
+  can_bind: false,
+  can_assign: false,
+};
+
+const SAMPLE_ASA_RO_NO_MCP: JiraServiceAccount = {
+  id: 'asa-ro',
+  name: 'ops-ro',
+  client_id: 'client-ro',
+  account_id: '712020:asa-ro',
+  display_name: 'Scion Ops RO',
+  granted_scopes: ['read:jira-work'],
+  mcp_key_present: false,
+  mcp_read_key_present: false,
+  status: { state: 'ok' },
+  assigned_project_count: 0,
+  assigned_projects: [],
+  created: '2026-12-01T14:00:00Z',
+  updated: '2026-12-01T14:00:00Z',
+};
+
+describe('scion-project-jira-card', () => {
+  let element: ScionProjectJiraCard | null = null;
+
+  beforeAll(async () => {
+    await import('./project-jira-card.js');
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    vi.restoreAllMocks();
+  });
+
+  async function mountCard(
+    handler: (url: string | URL | Request, init?: RequestInit) => Promise<Response>,
+    opts?: { expectHidden?: boolean }
+  ): Promise<ScionProjectJiraCard> {
+    vi.stubGlobal('fetch', vi.fn(handler));
+    const el = document.createElement('scion-project-jira-card') as ScionProjectJiraCard;
+    el.projectId = 'proj-1';
+    document.body.appendChild(el);
+    await el.updateComplete;
+    if (opts?.expectHidden) {
+      await vi.waitFor(() => {
+        expect((el as unknown as { loading: boolean }).loading).toBe(false);
+      });
+    } else {
+      await vi.waitFor(() => {
+        expect(query(el, '[data-testid="project-settings-jira-card"]')).not.toBeNull();
+      });
+    }
+    await el.updateComplete;
+    return el;
+  }
+
+  it('stays hidden when site is not configured and user is not a hub admin', async () => {
+    element = await mountCard(
+      () =>
+        jsonResponse({
+          ...SAMPLE_UNLINKED,
+          site_configured: false,
+          cloud_id_resolved: false,
+          can_assign: false,
+        }),
+      { expectHidden: true }
+    );
+    expect(query(element, '[data-testid="project-settings-jira-card"]')).toBeNull();
+  });
+
+  it('shows Admin → Integrations → Jira note when site is not configured and can_assign is true', async () => {
+    element = await mountCard(() =>
+      jsonResponse({
+        ...SAMPLE_UNLINKED,
+        site_configured: false,
+        cloud_id_resolved: false,
+        can_assign: true,
+      })
+    );
+    const note = query(element, '[data-project-jira-site-unconfigured]');
+    expect(note).not.toBeNull();
+    expect(note!.querySelector('a')?.getAttribute('href')).toBe('/admin/integrations/jira');
+  });
+
+  it('renders unlinked message without inline assign for non-admin', async () => {
+    element = await mountCard(() => jsonResponse(SAMPLE_UNLINKED));
+    expect(query(element, '[data-project-jira-unlinked]')?.textContent).toContain(
+      'Ask a hub admin to link this project to Jira'
+    );
+    expect(query(element, '[data-project-jira-assign-form]')).toBeNull();
+  });
+
+  it('renders inline assign for hub admin with disabled read_write and MCP warning, and calls PUT', async () => {
+    const putCalls: Array<Record<string, unknown>> = [];
+    element = await mountCard((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.endsWith('/api/v1/jira/service-accounts')) {
+        return jsonResponse({ service_accounts: [SAMPLE_ASA_RO_NO_MCP], total: 1 });
+      }
+      if (init?.method === 'PUT' && path.endsWith('/api/v1/projects/proj-1/jira')) {
+        putCalls.push(JSON.parse(init.body as string) as Record<string, unknown>);
+        return jsonResponse({ ...SAMPLE_LINKED, access_level: 'read', mcp_available: false });
+      }
+      return jsonResponse({ ...SAMPLE_UNLINKED, can_assign: true });
+    });
+
+    await vi.waitFor(() => {
+      expect(query(element!, 'sl-option[value="asa-ro"]')).not.toBeNull();
+    });
+
+    setSelectValue(element, 'sl-select[data-field="assign_service_account_id"]', 'asa-ro');
+    await element.updateComplete;
+
+    expect(query(element, 'sl-option[value="read_write"]')?.hasAttribute('disabled')).toBe(true);
+    expect(query(element, '[data-project-jira-rw-disabled]')?.textContent).toContain(
+      'write:jira-work'
+    );
+    expect(query(element, '[data-project-jira-mcp-warning]')?.textContent).toContain(
+      'no read-only MCP API key'
+    );
+
+    const form = query(element, '[data-project-jira-assign-form]') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(putCalls).toEqual([{ service_account_id: 'asa-ro', access_level: 'read' }]);
+      expect(query(element!, '[data-project-jira-asa-name]')).not.toBeNull();
+    });
+  });
+
+  it('renders assigned ASA details, shared-with trust boundary, bindings, and never renders credential fields', async () => {
+    element = await mountCard(() => jsonResponse(SAMPLE_LINKED));
+
+    expect(query(element, '[data-project-jira-asa-name]')?.textContent?.trim()).toBe('eng-rw');
+    expect(query(element, '[data-project-jira-asa-account]')?.textContent).toContain(
+      'Scion Eng RW'
+    );
+    expect(query(element, '[data-project-jira-asa-account]')?.textContent).toContain(
+      '712020:asa-rw'
+    );
+    expect(query(element, '[data-project-jira-access-level]')?.textContent?.trim()).toBe(
+      'Read-write'
+    );
+    expect(query(element, '[data-project-jira-mcp]')?.textContent).toContain('Available');
+    expect(query(element, '[data-project-jira-status-pill="ok"]')?.textContent?.trim()).toBe('OK');
+
+    const sharedBox = query(element, '[data-project-jira-shared-with]');
+    expect(sharedBox).not.toBeNull();
+    expect(sharedBox!.textContent).toContain('Shared with:');
+    expect(sharedBox!.textContent).toContain('project-x, project-y (+2 more)');
+    expect(sharedBox!.textContent).toContain('share its Jira access reach');
+
+    // No credential fields or password inputs rendered.
+    expect(query(element, 'sl-input[type="password"]')).toBeNull();
+    expect(shadowText(element)).not.toContain('client_secret');
+  });
+
+  it.each([
+    ['binding_lost', 'ok', 'binding_lost', 'Binding lost'],
+    ['site_mismatch', 'ok', 'site_mismatch', 'Site mismatch'],
+    ['unverified', 'ok', 'unverified', 'Unverified'],
+    ['ok', 'auth_failed', 'auth_failed', 'Auth failed'],
+  ] as const)(
+    'renders status pill and actionable message for link=%s asa=%s',
+    async (linkState, asaState, expectedKey, expectedLabel) => {
+      element = await mountCard(() =>
+        jsonResponse({
+          ...SAMPLE_LINKED,
+          service_account: {
+            ...SAMPLE_LINKED.service_account!,
+            status: { state: asaState },
+          },
+          status: { state: linkState },
+        })
+      );
+
+      expect(
+        query(element, `[data-project-jira-status-pill="${expectedKey}"]`)?.textContent?.trim()
+      ).toBe(expectedLabel);
+      expect(
+        query(element, '[data-project-jira-status-message]')?.textContent?.trim()
+      ).toBeTruthy();
+    }
+  );
+
+  it('calls POST .../jira/verify on Verify click', async () => {
+    let verifyCalls = 0;
+    element = await mountCard((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (init?.method === 'POST' && path.endsWith('/api/v1/projects/proj-1/jira/verify')) {
+        verifyCalls += 1;
+        return jsonResponse(SAMPLE_LINKED);
+      }
+      return jsonResponse(SAMPLE_LINKED);
+    });
+
+    (query(element, 'sl-button[data-action="verify-project-jira"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(verifyCalls).toBe(1);
+      expect(query(element!, '[data-project-jira-notice]')?.textContent).toContain('verified');
+    });
+  });
+
+  it('shows inline role guidance on jira_project_not_visible, binds on success, and unbinds via DELETE', async () => {
+    const postBodies: Array<Record<string, unknown>> = [];
+    const deletePaths: string[] = [];
+    let attempt = 0;
+
+    element = await mountCard((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (init?.method === 'POST' && path.endsWith('/api/v1/projects/proj-1/jira/bindings')) {
+        attempt += 1;
+        postBodies.push(JSON.parse(init.body as string) as Record<string, unknown>);
+        if (attempt === 1) {
+          return jsonResponse(
+            {
+              error: {
+                code: 'jira_project_not_visible',
+                message: 'Jira project SEC is not visible',
+              },
+            },
+            422
+          );
+        }
+        return jsonResponse({ binding: { jira_project_key: 'OPS' }, created: true }, 201);
+      }
+      if (init?.method === 'DELETE' && path.includes('/jira/bindings/')) {
+        deletePaths.push(path);
+        return emptyResponse(204);
+      }
+      return jsonResponse({
+        ...SAMPLE_LINKED,
+        status: {
+          state: 'binding_lost',
+          bindings: { '10001': 'jira_project_not_visible' },
+        },
+      });
+    });
+
+    // Per-binding error badge from status.bindings map is shown.
+    expect(query(element, '[data-binding-error-badge="jira_project_not_visible"]')).not.toBeNull();
+
+    // Attempt bind -> 422 jira_project_not_visible inline guidance.
+    setInputValue(element, 'sl-input[data-field="jira_project_key"]', 'SEC');
+    await element.updateComplete;
+    const addForm = query(element, '[data-project-jira-add-binding-form]') as HTMLFormElement;
+    addForm.dispatchEvent(new Event('submit', { cancelable: true }));
+
+    await vi.waitFor(() => {
+      const err = query(element!, '[data-project-jira-binding-error]');
+      expect(err).not.toBeNull();
+      expect(err!.textContent).toContain('Jira admin');
+      expect(err!.textContent).toContain('Atlassian service account');
+    });
+
+    // Second attempt succeeds.
+    setInputValue(element, 'sl-input[data-field="jira_project_key"]', 'OPS');
+    await element.updateComplete;
+    addForm.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => {
+      expect(postBodies).toEqual([{ jira_project_key: 'SEC' }, { jira_project_key: 'OPS' }]);
+    });
+
+    // Unbind calls DELETE .../bindings/{jira_project_id}.
+    (query(element, 'sl-button[data-action="remove-jira-binding"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(deletePaths).toEqual(['/api/v1/projects/proj-1/jira/bindings/10001']);
+    });
+  });
+
+  it('renders read-only without verify, add-binding, remove-binding, or assign controls when can_bind and can_assign are false', async () => {
+    element = await mountCard(() =>
+      jsonResponse({
+        ...SAMPLE_LINKED,
+        can_bind: false,
+        can_assign: false,
+      })
+    );
+
+    expect(query(element, 'sl-button[data-action="verify-project-jira"]')).toBeNull();
+    expect(query(element, '[data-project-jira-add-binding-form]')).toBeNull();
+    expect(query(element, 'sl-button[data-action="remove-jira-binding"]')).toBeNull();
+    expect(query(element, '[data-project-jira-assign-form]')).toBeNull();
+  });
+});
