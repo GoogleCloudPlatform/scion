@@ -60,7 +60,7 @@ var errTemplateSourceUnsupported = errors.New(
 // source URL when scm.multi_provider is enabled. Fixed text, never includes
 // the URL.
 var errTemplateSourceUnsupportedMultiProvider = errors.New(
-	"refreshing from source is only supported for templates imported from a supported SCM folder URL (GitHub or GitLab)")
+	"refreshing from source is only supported for templates imported from a supported SCM folder URL (GitHub, GitLab, Azure DevOps, or Bitbucket)")
 
 // reimportFetchError carries a classified scmfetch failure with a
 // caller-safe fixed message and optional Retry-After duration for 429s.

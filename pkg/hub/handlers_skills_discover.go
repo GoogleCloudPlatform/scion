@@ -202,12 +202,10 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 	u.Fragment = ""
 	base := u.String()
 
-	// Validate the GitHub web URL form through the Hub SCM registry and require
-	// a directory ref form (/tree/<ref>/...), so bare-repo URLs fail up front
-	// with an actionable message instead of triggering a full archive fetch and
-	// failing child normalization.
-	reg := s.getImportSCMRegistry(s.templateReimportLimits())
-	if _, _, forURLErr := reg.ForURL(base); forURLErr != nil || !strings.Contains(u.Path, "/tree/") {
+	// Require a directory ref form (/tree/<ref>/...) so bare-repo URLs fail up
+	// front with an actionable message instead of triggering a full archive
+	// fetch and failing child normalization.
+	if !strings.Contains(u.Path, "/tree/") {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			"sourceUrl must point to a directory in a GitHub repository "+
 				"(e.g. https://github.com/org/repo/tree/main/skills)", nil)

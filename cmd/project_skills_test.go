@@ -34,7 +34,7 @@ import (
 // Tests for looksLikeGitHubDirectoryURL
 // =============================================================================
 
-func TestLooksLikeSCMDirectoryURL(t *testing.T) {
+func TestLooksLikeGitHubDirectoryURL(t *testing.T) {
 	cases := []struct {
 		name  string
 		input string
@@ -43,6 +43,7 @@ func TestLooksLikeSCMDirectoryURL(t *testing.T) {
 		{"valid github directory URL", "https://github.com/org/repo/tree/main/skills", true},
 		{"valid github with nested path", "https://github.com/org/repo/tree/v1.0/skills/sub", true},
 		{"valid github with uppercase host", "https://GitHub.com/org/repo/tree/main/skills", true},
+		{"github with explicit port 443 rejected client-side", "https://github.com:443/org/repo/tree/main/skills", false},
 		{"gitlab directory URL not yet supported", "https://gitlab.com/org/repo/-/tree/main/skills", false},
 		{"ado directory URL not yet supported", "https://dev.azure.com/org/proj/_git/repo?path=/skills", false},
 		{"bitbucket directory URL not yet supported", "https://bitbucket.org/ws/repo/src/main/skills", false},
@@ -61,7 +62,7 @@ func TestLooksLikeSCMDirectoryURL(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Equal(t, c.want, looksLikeSCMDirectoryURL(c.input))
+			assert.Equal(t, c.want, looksLikeGitHubDirectoryURL(c.input))
 		})
 	}
 }
@@ -894,6 +895,7 @@ func TestRunProjectSkillsFromDirectory_InvalidURL(t *testing.T) {
 	for _, raw := range []string{
 		"ftp://example.com/skills",
 		"https://github.com/org/repo/blob/main/x",
+		"https://github.com:443/org/repo/tree/main/skills",
 		"https://example.com/org/repo/tree/main/skills",
 	} {
 		err := runProjectSkillsFromDirectory(projectSkillsAddCmd, "", raw)

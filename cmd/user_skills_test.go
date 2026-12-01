@@ -719,6 +719,7 @@ func TestRunUserSkillsFromDirectory_InvalidURL(t *testing.T) {
 	for _, raw := range []string{
 		"ftp://example.com/skills",
 		"https://github.com/org/repo/blob/main/x",
+		"https://github.com:443/org/repo/tree/main/skills",
 		"https://example.com/org/repo/tree/main/skills",
 	} {
 		err := runUserSkillsFromDirectory(userSkillsAddCmd, raw)

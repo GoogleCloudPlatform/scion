@@ -888,8 +888,8 @@ func NewLocalSCMRegistry(lim scmfetch.Limits) *scmfetch.Registry {
 }
 
 // activeDetectionRegistry returns the registry used for URI detection,
-// validation, and repo extraction without constructing fresh HTTP clients on
-// every call unless a test override is installed.
+// validation, and repo extraction: defaultSCMRegistryForTest when installed in
+// tests, otherwise a fresh local registry built with NewLocalSCMRegistry.
 func activeDetectionRegistry() *scmfetch.Registry {
 	if defaultSCMRegistryForTest != nil {
 		return defaultSCMRegistryForTest

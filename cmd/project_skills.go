@@ -362,19 +362,17 @@ func printSkillInjectionTable(entries []api.SkillInjectionEntry) {
 	_ = tw.Flush()
 }
 
-// looksLikeSCMDirectoryURL returns true if s appears to be an HTTPS GitHub
-// repository directory URL. Non-GitHub providers are rejected separately by
-// validateFromDirectoryURL until their skill URI schemes and broker resolvers
-// are supported.
-func looksLikeSCMDirectoryURL(s string) bool {
+// looksLikeGitHubDirectoryURL returns true if s appears to be an HTTPS GitHub
+// repository directory URL (matching base's exact Host check, so explicit ports
+// like :443 are rejected client-side).
+func looksLikeGitHubDirectoryURL(s string) bool {
 	u, err := url.Parse(s)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || u.User != nil {
+	if err != nil {
 		return false
 	}
-	if u.Port() != "" && u.Port() != "443" {
-		return false
-	}
-	return strings.EqualFold(u.Hostname(), "github.com") && strings.Contains(u.Path, "/tree/")
+	return u.Scheme == "https" &&
+		strings.EqualFold(u.Host, "github.com") &&
+		strings.Contains(u.Path, "/tree/")
 }
 
 const fromDirectoryUsageMsg = "--from-directory must be an https://github.com/.../tree/<ref>/... URL"
@@ -389,7 +387,7 @@ func validateFromDirectoryURL(dirURL string) error {
 			return newUsageError("skill discovery from %s is not yet supported", entry.Provider.DisplayName())
 		}
 	}
-	if !looksLikeSCMDirectoryURL(dirURL) {
+	if !looksLikeGitHubDirectoryURL(dirURL) {
 		return newUsageError(fromDirectoryUsageMsg)
 	}
 	return nil
