@@ -1259,9 +1259,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: make test-fixture-coverage
 
-      # 41 cmd test files carry `//go:build !no_sqlite`; before this step
-      # they ran only in the non-blocking Full Test Suite
-      # (ptone/scion#1088). This runs the whole cmd package untagged.
+      # Cmd test files carrying `//go:build !no_sqlite` previously ran only
+      # in the non-blocking Full Test Suite (ptone/scion#1088). This runs
+      # the whole cmd package untagged.
       - name: Run cmd tests (SQLite)
         if: ${{ !cancelled() }}
         run: make test-cmd-sqlite
@@ -1409,9 +1409,9 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: make test-hub-shard SHARD="$SHARD" NOSQLITE=1
 
-      # go vet with -tags no_sqlite and -tags 'integration volume_test
-      # tzcontract': the shards together cover every pkg/hub file the
-      # module-wide make lint and make vet-integration covered.
+      # go vet with -tags no_sqlite and -tags 'integration tzcontract':
+      # the shards together cover every pkg/hub file the module-wide
+      # make lint and make vet-integration covered.
       - name: Vet pkg/hub shard
         if: ${{ !cancelled() }}
         env:
