@@ -826,7 +826,7 @@ func (s *Server) loadSourceAuthorIdentity(w http.ResponseWriter, ctx context.Con
 		return nil, false
 	}
 	if u.IsFederated() {
-		return visitorIdentityFromUser(u), true
+		return s.visitorIdentityFromUser(u), true
 	}
 	return applyViewAsMemberFromContext(ctx, NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, string(ClientTypeWeb))), true
 }

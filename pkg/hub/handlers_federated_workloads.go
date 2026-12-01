@@ -78,8 +78,8 @@ type FederatedWorkloadResponse struct {
 
 // federatedWorkloadIssuer returns the trusted issuer configuration and workload
 // class for issuer when the hub accepts federated workload registrations from
-// it. P7.1 supports issuer_type "service_account" only (class "service"); P7.2
-// adds peer-hub agent issuers ("hub"/empty).
+// it. "service_account" issuers map to workloadClassService; "hub" (or empty,
+// which defaults to "hub") issuers map to workloadClassAgent.
 func (s *Server) federatedWorkloadIssuer(issuer string) (config.TrustedIssuerConfig, workloadClass, bool) {
 	fa := s.federationAuth.Load()
 	if fa == nil {
@@ -92,9 +92,26 @@ func (s *Server) federatedWorkloadIssuer(issuer string) (config.TrustedIssuerCon
 	switch cfg.IssuerType {
 	case "service_account":
 		return cfg, workloadClassService, true
+	case "hub", "":
+		return cfg, workloadClassAgent, true
 	default:
 		return config.TrustedIssuerConfig{}, "", false
 	}
+}
+
+// checkFederatedAgentGroupMemberships checks whether a peer-hub agent subject
+// already holds agent-type group memberships that linking would silently shadow
+// (P7 addendum §3.1, §3.3 step 7, Q1).
+//
+// Q1 is answered NO: group_memberships.agent_id is a UUID foreign key to local
+// agents, and both AddGroupMember and GetEffectiveGroupsForAgent require a
+// local agent row. A federated agent keyed "issuer:agentID" therefore cannot
+// hold agent-type group memberships today, so this check is a guarded no-op
+// that returns (false, nil). If federated agent group memberships are ever
+// added, implement the lookup here and return true so registration refuses
+// with 409 Conflict.
+func (s *Server) checkFederatedAgentGroupMemberships(_ context.Context, _, _ string) (bool, error) {
+	return false, nil
 }
 
 func validateWorkloadSubject(subject string) string {
@@ -192,6 +209,19 @@ func (s *Server) handleAdminFederatedWorkloads(w http.ResponseWriter, r *http.Re
 	} else if !errors.Is(err, store.ErrNotFound) {
 		writeErrorFromErr(w, err, "")
 		return
+	}
+
+	if class == workloadClassAgent {
+		hasMemberships, err := s.checkFederatedAgentGroupMemberships(ctx, issuer, subject)
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+		if hasMemberships {
+			writeError(w, http.StatusConflict, ErrCodeConflict,
+				"Peer-hub agent already has agent group memberships and cannot be linked as a workload", nil)
+			return
+		}
 	}
 
 	resp, err := s.registerFederatedWorkload(ctx, issuer, subject, displayName, class)

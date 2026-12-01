@@ -195,7 +195,7 @@ var hubOperations = []OperationSpec{
 			AfterFields:   []string{"user_id", "issuer", "subject", "display_name", "class"},
 			Atomic:        true,
 		},
-		DenialCodes: []DenialCode{DenialForbidden, DenialResourceNotFound},
+		DenialCodes: []DenialCode{DenialForbidden, DenialResourceNotFound, DenialConflict, "validation_error"},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub/authzop", Function: "TestCatalogValidation"},
 			{Package: "pkg/hub", Function: "TestRegisterFederatedWorkload_ValidationAndAuthz"},

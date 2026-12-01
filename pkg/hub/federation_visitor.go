@@ -56,7 +56,8 @@ var errFederatedVisitorIssuerNotAccepted = errors.New("hub does not accept visit
 // federated account linked to the token's (issuer, subject) when all of
 // these hold:
 //   - the federation.project_visitors experiment is enabled now;
-//   - the verified identity is a *FederatedUserIdentity;
+//   - the verified identity is a *FederatedUserIdentity, a
+//     *FederatedServiceIdentity, or a *FederatedAgentIdentity;
 //   - the pair is linked (store.Store.GetFederatedUserBySubject) to a
 //     federated account whose status is active, or it is not linked and
 //     first contact (linkPendingVisitor) links it to a pending account or
@@ -93,6 +94,11 @@ func (s *Server) resolveFederatedVisitor(ctx context.Context, identity Federated
 			return nil, nil
 		}
 		return s.resolveWorkloadVisitor(ctx, id.IssuerURL(), id.Subject(), workloadClassService)
+	case *FederatedAgentIdentity:
+		if id == nil {
+			return nil, nil
+		}
+		return s.resolveWorkloadVisitor(ctx, id.IssuerURL(), id.RemoteAgentID(), workloadClassAgent)
 	default:
 		return nil, nil
 	}
@@ -154,6 +160,12 @@ func (s *Server) resolveWorkloadVisitor(ctx context.Context, issuer, subject str
 	}
 	switch u.Status {
 	case store.UserStatusActive:
+		// Re-check that the issuer is currently trusted for this workload class
+		// (defense in depth alongside the authenticator, matching the person
+		// path's visitorGrantIssuer re-check and IssuerAccepted).
+		if _, c, ok := s.federatedWorkloadIssuer(store.NormalizeFederatedIssuer(issuer)); !ok || c != class {
+			return nil, errFederatedVisitorIssuerNotAccepted
+		}
 	case store.UserStatusSuspended:
 		return nil, errFederatedVisitorRefused
 	default:

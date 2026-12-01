@@ -1749,7 +1749,7 @@ func (s *Server) revalidateUserHeldMessage(ctx context.Context, row *store.Messa
 		if !s.experimentEnabled(experiments.FederationProjectVisitors) {
 			return false, nil
 		}
-		identity = visitorIdentityFromUser(u)
+		identity = s.visitorIdentityFromUser(u)
 	case u != nil:
 		identity = NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, "redrive")
 	default:

@@ -432,7 +432,7 @@ var projectOperations = []OperationSpec{
 			AfterFields:   []string{"visitor_id", "principal", "issuer", "email (person form only)", "subject", "not_before", "expires_at"},
 			Atomic:        true,
 		},
-		DenialCodes: []DenialCode{DenialForbidden, DenialCredentialInsufficient, DenialPrincipalIneligible, DenialConflict},
+		DenialCodes: []DenialCode{DenialForbidden, DenialCredentialInsufficient, DenialPrincipalIneligible, DenialResourceNotFound, DenialConflict, "validation_error"},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub", Function: "TestProjectVisitors_AddListRemove"},
 			{Package: "pkg/hub", Function: "TestProjectVisitors_GrantNeedsEveryVisitorPermission"},
