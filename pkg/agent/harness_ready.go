@@ -305,7 +305,7 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 		out, err := m.Runtime.Exec(runtime.WithResolvedContainerID(pctx), target.ContainerID, readinessProbeArgv())
 		if err != nil {
 			cutByDeadline := clipped && ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(pctx.Err(), context.DeadlineExceeded))
-			return readinessProbe{Mode: readyModeNoInitRun, Reason: "probe failed: " + err.Error()}, cutByDeadline, err
+			return readinessProbe{Mode: readyModeNoInitRun, Reason: "probe failed: " + logging.SanitizeText(err.Error())}, cutByDeadline, err
 		}
 		return parseReadinessProbe(out, timings.SettleFallback, timings.Settle), false, nil
 	}

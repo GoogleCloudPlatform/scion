@@ -976,6 +976,53 @@ func TestWaitHarnessReady_DeadlineWarningNoCompletedProbe(t *testing.T) {
 	}
 }
 
+// TestWaitHarnessReady_DeadlineWarningNoCompletedProbeReasonSanitizedAndBounded
+// checks that when no probe completes before the deadline, the warning's reason
+// redacts secrets and bounds oversized runtime errors.
+func TestWaitHarnessReady_DeadlineWarningNoCompletedProbeReasonSanitizedAndBounded(t *testing.T) {
+	warns := captureDeadlineWarns(t, "test-agent")
+	clk := newFakeReadyClock()
+	const secret = "s3cr3tTok3nVal98765"
+	longErr := "exec failed: Authorization: Bearer " + secret + "; SCION_TOKEN=" + secret + "; " + strings.Repeat("detail ", logging.MaxSanitizedTextBytes/4)
+	rt := newFakeReadyRuntime(func(int) (string, error) {
+		clk.advance(500 * time.Millisecond)
+		return "", errors.New(longErr)
+	})
+	mgr := &AgentManager{
+		Runtime:      rt,
+		readyTimings: clk.timings(200*time.Millisecond, 500*time.Millisecond),
+	}
+
+	mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+	recs := warns.snapshot()
+	if len(recs) != 1 {
+		t.Fatalf("deadline warns = %d, want 1", len(recs))
+	}
+	got := recs[0]
+	assertAttrInt64(t, got, "completed_probes", 0)
+	if _, present := got["final_probe_error"]; present {
+		t.Errorf("final_probe_error should not be set when no probe completed, got %v", got["final_probe_error"])
+	}
+	reason := got["reason"].String()
+	if !strings.HasPrefix(reason, "probe failed: ") {
+		t.Errorf("reason = %q, want prefix %q", reason, "probe failed: ")
+	}
+	if strings.Contains(reason, secret) {
+		t.Errorf("reason leaked secret: %q", reason)
+	}
+	if !strings.Contains(reason, logging.RedactedMarker) {
+		t.Errorf("reason = %q, want %q", reason, logging.RedactedMarker)
+	}
+	if !strings.Contains(reason, "...[truncated,") {
+		t.Errorf("reason was not truncated: len=%d", len(reason))
+	}
+	const maxReasonLen = len("probe failed: ") + logging.MaxSanitizedTextBytes + 64
+	if len(reason) > maxReasonLen {
+		t.Errorf("reason length = %d, want <= %d", len(reason), maxReasonLen)
+	}
+}
+
 // TestWaitHarnessReady_DeadlineWarningExactlyAtDeadline checks boundary cases
 // where the clock lands exactly on the deadline (remaining == 0).
 func TestWaitHarnessReady_DeadlineWarningExactlyAtDeadline(t *testing.T) {
