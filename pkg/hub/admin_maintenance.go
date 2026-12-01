@@ -218,12 +218,12 @@ func (s *Server) executeMigration(w http.ResponseWriter, r *http.Request, key st
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Error("Migration executor panicked", maintenanceLogAttrs(key, "panic", fmt.Sprint(r))...)
+				log.Error("Migration executor panicked", maintenanceLogAttrs(key, "panic_type", fmt.Sprintf("%T", r))...)
 				finishedAt := time.Now()
 				op.CompletedAt = &finishedAt
 				op.Status = store.MaintenanceStatusFailed
 				result := map[string]interface{}{
-					"error": fmt.Sprintf("executor panic: %v", r),
+					"error": "executor panic",
 				}
 				resultJSON, _ := json.Marshal(result)
 				op.Result = string(resultJSON)

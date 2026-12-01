@@ -921,9 +921,9 @@ func (s *Scheduler) fireEvent(ctx context.Context, evt store.ScheduledEvent, was
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				errMsg = fmt.Sprintf("handler panicked: %v", r)
+				errMsg = "handler panicked"
 				s.log.Error("Scheduler: event handler panicked",
-					"eventID", evt.ID, "type", evt.EventType, "panic", r)
+					"eventID", evt.ID, "type", evt.EventType, "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 

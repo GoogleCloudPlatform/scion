@@ -15,11 +15,15 @@
 package unitdrift
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -202,7 +206,7 @@ func TestCheck_PanicsBecomeSkipped(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := checkText(context.Background(), opts)
-			if !strings.HasPrefix(got, "Systemd unit check skipped: ") || !strings.Contains(got, "internal error: boom") {
+			if !strings.HasPrefix(got, "Systemd unit check skipped: ") || !strings.Contains(got, "internal error") || strings.Contains(got, "boom") {
 				t.Fatalf("report = %q", got)
 			}
 		})
@@ -303,5 +307,148 @@ func TestCheck_DriftReportFields(t *testing.T) {
 	rep := Check(context.Background(), CheckOptions{RepoPath: repo, Service: "scion-hub", Locate: loc, Revision: fixedRevision})
 	if rep.Status != Drift || rep.Commit != "abc1234" || len(rep.Diff) != 2 || !strings.HasPrefix(rep.Text, DriftWarning) {
 		t.Fatalf("report = %+v", rep)
+	}
+}
+
+type unitdriftLogCapture struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *unitdriftLogCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Write(p)
+}
+
+func (c *unitdriftLogCapture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+func (c *unitdriftLogCapture) Records(t *testing.T) []map[string]any {
+	t.Helper()
+	raw := strings.TrimSpace(c.String())
+	if raw == "" {
+		return nil
+	}
+	var out []map[string]any
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("invalid JSON log line %q: %v", line, err)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+type unitdriftSecretPayload struct {
+	Token string
+}
+
+func TestCheck_PanicRedaction(t *testing.T) {
+	const secret = "ghp_SUPERSECRET_UNITDRIFT_PANIC_9876543210"
+	sentinels := []struct {
+		name          string
+		val           any
+		wantPanicType string
+	}{
+		{name: "string", val: secret, wantPanicType: "string"},
+		{name: "error", val: errors.New("upstream failed: " + secret), wantPanicType: "*errors.errorString"},
+		{name: "struct", val: unitdriftSecretPayload{Token: secret}, wantPanicType: "unitdrift.unitdriftSecretPayload"},
+	}
+
+	sites := []struct {
+		name       string
+		wantLogMsg string
+		makeOpts   func(repo string, loc Locator, val any) CheckOptions
+	}{
+		{
+			name:       "check_revision_panic",
+			wantLogMsg: "unitdrift: recovered panic during unit drift check",
+			makeOpts: func(repo string, loc Locator, val any) CheckOptions {
+				return CheckOptions{
+					RepoPath: repo,
+					Service:  "scion-hub",
+					Locate:   loc,
+					Revision: func(context.Context, string) (string, error) { panic(val) },
+				}
+			},
+		},
+		{
+			name:       "locate_bounded_panic",
+			wantLogMsg: "unitdrift: recovered panic locating systemd unit",
+			makeOpts: func(repo string, _ Locator, val any) CheckOptions {
+				return CheckOptions{
+					RepoPath: repo,
+					Service:  "scion-hub",
+					Locate:   func(context.Context, string) (UnitInfo, error) { panic(val) },
+				}
+			},
+		},
+	}
+
+	inst := strings.Replace(defaultRender(), "Restart=always", "Restart=no", 1)
+	repo, loc := setupRepo(t, sampleTemplate, inst)
+
+	for _, site := range sites {
+		for _, tc := range sentinels {
+			t.Run(site.name+"/"+tc.name, func(t *testing.T) {
+				cap := &unitdriftLogCapture{}
+				prev := slog.Default()
+				slog.SetDefault(slog.New(slog.NewJSONHandler(cap, &slog.HandlerOptions{Level: slog.LevelDebug})))
+				t.Cleanup(func() { slog.SetDefault(prev) })
+
+				rep := Check(context.Background(), site.makeOpts(repo, loc, tc.val))
+				if rep.Status != Skipped || rep.Structural {
+					t.Fatalf("report = %+v, want Skipped non-structural", rep)
+				}
+				if strings.Contains(rep.Reason, secret) {
+					t.Errorf("Report.Reason leaked sentinel: %q", rep.Reason)
+				}
+				if strings.Contains(rep.Text, secret) {
+					t.Errorf("Report.Text leaked sentinel: %q", rep.Text)
+				}
+				if !strings.Contains(rep.Reason, "internal error") {
+					t.Errorf("Report.Reason = %q, want internal error", rep.Reason)
+				}
+				if !strings.HasPrefix(rep.Text, "Systemd unit check skipped: ") || !strings.Contains(rep.Text, "internal error") {
+					t.Errorf("Report.Text = %q, want skipped internal error", rep.Text)
+				}
+
+				allLogs := cap.String()
+				if strings.Contains(allLogs, secret) {
+					t.Errorf("captured logs leaked sentinel:\n%s", allLogs)
+				}
+				if strings.Contains(allLogs, "goroutine ") {
+					t.Errorf("captured logs must not embed stack trace:\n%s", allLogs)
+				}
+				var found map[string]any
+				for _, rec := range cap.Records(t) {
+					if m, _ := rec["msg"].(string); m == site.wantLogMsg {
+						found = rec
+						break
+					}
+				}
+				if found == nil {
+					t.Fatalf("expected log record %q; got:\n%s", site.wantLogMsg, allLogs)
+				}
+				if gotType, _ := found["panic_type"].(string); gotType != tc.wantPanicType {
+					t.Errorf("panic_type = %q, want %q", gotType, tc.wantPanicType)
+				}
+				if gotSvc, _ := found["service"].(string); gotSvc != "scion-hub" {
+					t.Errorf("service = %q, want scion-hub", gotSvc)
+				}
+				if _, hasRaw := found["panic"]; hasRaw {
+					t.Errorf("log record must not carry raw panic attribute: %v", found)
+				}
+			})
+		}
 	}
 }

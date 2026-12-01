@@ -375,8 +375,9 @@ func (s *Server) autoNormalizeTimestamps(ctx context.Context, db *sql.DB, dbDial
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			finalize(store.MaintenanceStatusFailed, fmt.Sprintf("panic: %v", r))
-			slog.Error("timestamp normalize: recovered from panic; the hub retries at the next start", "panic", fmt.Sprint(r))
+			finalize(store.MaintenanceStatusFailed, "panic")
+			slog.Error("timestamp normalize: recovered from panic; the hub retries at the next start",
+				"tables", tables, "panic_type", fmt.Sprintf("%T", r))
 			out, youngTmp = autoRunFailed, time.Time{}
 		}
 	}()
