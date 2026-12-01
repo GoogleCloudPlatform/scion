@@ -122,8 +122,8 @@ func (s *RuleProposalStore) CreateRuleProposal(ctx context.Context, proposal *st
 
 	// Enforce strict invariant:
 	//   verb == "create" <=> target_id == nil && base_revision == nil
-	// NULL is distinct from 0; non-create verbs require both target_id and
-	// base_revision to be non-nil.
+	// Non-create verbs require both target_id (non-nil UUID) and
+	// base_revision >= 1 (a stored 0 can never be verified at approval).
 	var targetUUID *uuid.UUID
 	var baseRev *int64
 	if proposal.Verb == store.RuleProposalVerbCreate {
@@ -150,6 +150,9 @@ func (s *RuleProposalStore) CreateRuleProposal(ctx context.Context, proposal *st
 			return fmt.Errorf("%w: %s proposal requires base_revision", store.ErrInvalidInput, proposal.Verb)
 		}
 		rev := *proposal.BaseRevision
+		if rev < 1 {
+			return fmt.Errorf("%w: %s proposal requires base_revision >= 1 (got %d)", store.ErrInvalidInput, proposal.Verb, rev)
+		}
 		baseRev = &rev
 	}
 

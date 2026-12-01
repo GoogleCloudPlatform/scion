@@ -125,7 +125,7 @@ func TestRuleProposal_Property_PendingNeverMutatesActiveTrigger(t *testing.T) {
 		}
 		if verb != store.RuleProposalVerbCreate {
 			p.TargetID = strPtr(activeTrigger.ID)
-			p.BaseRevision = int64Ptr(int64(rng.Intn(10)))
+			p.BaseRevision = int64Ptr(int64(1 + rng.Intn(10)))
 		}
 
 		if err := cs.CreateRuleProposal(ctx, p); err != nil {
@@ -240,12 +240,12 @@ func TestRuleProposalStore_CreateGetValidationAndInvariants(t *testing.T) {
 		t.Fatalf("decision_ref = %v, want agent-1/D1@1", got.DecisionRef)
 	}
 
-	// Q2: base_revision=0 is distinct from NULL and valid on non-create verbs.
-	zeroRevProp := &store.RuleProposal{
+	// C1 / Q2: non-create verbs require target_id and base_revision >= 1.
+	rev1Prop := &store.RuleProposal{
 		ProjectID:             projectID,
 		Consumer:              store.RuleProposalConsumerTrigger,
 		TargetID:              strPtr(targetID),
-		BaseRevision:          int64Ptr(0),
+		BaseRevision:          int64Ptr(1),
 		Verb:                  store.RuleProposalVerbUpdate,
 		Content:               `{"name":"t1"}`,
 		ContentDigest:         store.ComputeRuleProposalDigest([]byte(`{"name":"t1"}`)),
@@ -253,15 +253,15 @@ func TestRuleProposalStore_CreateGetValidationAndInvariants(t *testing.T) {
 		ProposerPrincipalID:   uuid.NewString(),
 		ExpiresAt:             future,
 	}
-	if err := s.CreateRuleProposal(ctx, zeroRevProp); err != nil {
-		t.Fatalf("CreateRuleProposal(update, base_revision=0): %v", err)
+	if err := s.CreateRuleProposal(ctx, rev1Prop); err != nil {
+		t.Fatalf("CreateRuleProposal(update, base_revision=1): %v", err)
 	}
-	gotZero, err := s.GetRuleProposal(ctx, zeroRevProp.ID)
+	gotRev1, err := s.GetRuleProposal(ctx, rev1Prop.ID)
 	if err != nil {
-		t.Fatalf("GetRuleProposal(zeroRev): %v", err)
+		t.Fatalf("GetRuleProposal(rev1): %v", err)
 	}
-	if gotZero.BaseRevision == nil || *gotZero.BaseRevision != 0 {
-		t.Fatalf("expected non-nil BaseRevision == 0, got %v", gotZero.BaseRevision)
+	if gotRev1.BaseRevision == nil || *gotRev1.BaseRevision != 1 {
+		t.Fatalf("expected non-nil BaseRevision == 1, got %v", gotRev1.BaseRevision)
 	}
 
 	// Invalid cases: Q1 unknown consumer, Q2 verb/target/base_revision violations,
@@ -307,6 +307,20 @@ func TestRuleProposalStore_CreateGetValidationAndInvariants(t *testing.T) {
 			prop: &store.RuleProposal{
 				ProjectID: projectID, Consumer: store.RuleProposalConsumerTrigger, Verb: store.RuleProposalVerbUpdate,
 				TargetID: strPtr(targetID), Content: `{}`, ProposerPrincipalKind: "agent", ProposerPrincipalID: "a1", ExpiresAt: future,
+			},
+		},
+		{
+			name: "C1 update with base_revision=0",
+			prop: &store.RuleProposal{
+				ProjectID: projectID, Consumer: store.RuleProposalConsumerTrigger, Verb: store.RuleProposalVerbUpdate,
+				TargetID: strPtr(targetID), BaseRevision: int64Ptr(0), Content: `{}`, ProposerPrincipalKind: "agent", ProposerPrincipalID: "a1", ExpiresAt: future,
+			},
+		},
+		{
+			name: "C1 update with negative base_revision",
+			prop: &store.RuleProposal{
+				ProjectID: projectID, Consumer: store.RuleProposalConsumerTrigger, Verb: store.RuleProposalVerbUpdate,
+				TargetID: strPtr(targetID), BaseRevision: int64Ptr(-1), Content: `{}`, ProposerPrincipalKind: "agent", ProposerPrincipalID: "a1", ExpiresAt: future,
 			},
 		},
 		{
