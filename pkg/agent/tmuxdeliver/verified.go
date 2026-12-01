@@ -213,6 +213,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 	var totalConfirm time.Duration
 	var firstSeq0 int64
 	var haveFirstSeq0 bool
+	pastedAttempts := 0
 
 	// The container's own verify spec is authoritative: SkipReadyWait only
 	// applies when verification is disabled (verify=none).
@@ -237,6 +238,16 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			totalReady += now().Sub(readyStart)
 			res.ReadyMS = totalReady.Milliseconds()
 			if !readyOK {
+				if pastedAttempts > 0 {
+					// A prior attempt already pasted and submitted; never return
+					// not_ready_timeout (which would trigger Hub hold + redrive
+					// and a duplicate paste).
+					res.Attempts = pastedAttempts
+					res.Outcome = OutcomeUnconfirmed
+					res.Stage = StageConfirm
+					res.Verified = false
+					return res
+				}
 				if ctx.Err() != nil {
 					res.Outcome = OutcomeNotReadyTimeout
 					res.Stage = StageReady
@@ -255,6 +266,13 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		// 2. Acquire cross-process delivery lock.
 		unlock, lockErr := acquireDeliverLock(ctx, lockPath, sleep)
 		if lockErr != nil {
+			if pastedAttempts > 0 {
+				res.Attempts = pastedAttempts
+				res.Outcome = OutcomeUnconfirmed
+				res.Stage = StageConfirm
+				res.Verified = false
+				return res
+			}
 			res.Outcome = OutcomePasteFailed
 			res.Stage = StageLock
 			return res
@@ -314,6 +332,13 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		deliverErr := Deliver(ctx, opts.Runner, req)
 		if deliverErr != nil {
 			unlock()
+			if pastedAttempts > 0 {
+				res.Attempts = pastedAttempts
+				res.Outcome = OutcomeUnconfirmed
+				res.Stage = StageConfirm
+				res.Verified = false
+				return res
+			}
 			res.Outcome = OutcomePasteFailed
 			res.Stage = StagePaste
 			if pe, ok := deliverErr.(*PartialError); ok {
@@ -321,6 +346,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			}
 			return res
 		}
+		pastedAttempts = attempt
 
 		if verifyMode != state.DeliveryVerifyHook || text == "" {
 			unlock()

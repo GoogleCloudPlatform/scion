@@ -961,6 +961,133 @@ func TestDeliverVerified_BusyAfterPasteDoesNotRetry(t *testing.T) {
 	}
 }
 
+func TestDeliverVerified_RetryReadinessFailureAfterPasteReturnsUnconfirmed(t *testing.T) {
+	t.Run("attempt 2 readiness timeout after attempt 1 paste returns unconfirmed", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		readyPath := filepath.Join(dir, "ready")
+		eventsPath := filepath.Join(dir, "prompt-events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		nonce := "abcdef0123456789"
+
+		clk := newFakeClock(time.Unix(1700000100, 0))
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   100 * time.Millisecond,
+			Timeout:  500 * time.Millisecond,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, clk.Now().Add(-time.Second))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+		// Remove the ready marker as soon as attempt 1 pastes so attempt 2's
+		// readiness check never holds and times out.
+		runner.onPaste = func(_ int, _ string) {
+			_ = os.Remove(readyPath)
+		}
+
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy: state.ReadyStrategyHook,
+			ReadySettle:   100 * time.Millisecond,
+			ReadyTimeout:  500 * time.Millisecond,
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout: 200 * time.Millisecond,
+			Retries:       1,
+		}, "hello retry ready fail", VerifiedOptions{
+			Runner:              runner,
+			InitRunPath:         initPath,
+			ReadyMarkerPath:     readyPath,
+			PromptEventsPath:    eventsPath,
+			LockPath:            lockPath,
+			ReadyPollInterval:   50 * time.Millisecond,
+			ConfirmPollInterval: 50 * time.Millisecond,
+			IsBusy:              func() bool { return false },
+			Now:                 clk.Now,
+			Sleep:               clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeUnconfirmed || res.Verified || res.Attempts != 1 {
+			t.Fatalf("expected OutcomeUnconfirmed verified=false attempts=1 (never not_ready_timeout), got %+v", res)
+		}
+		var pasteCount int
+		for _, argv := range runner.calls {
+			if strings.Contains(strings.Join(argv, " "), "paste-buffer") {
+				pasteCount++
+			}
+		}
+		if pasteCount != 1 {
+			t.Fatalf("expected exactly 1 paste, got %d", pasteCount)
+		}
+	})
+
+	t.Run("attempt 2 ctx cancellation during readiness after attempt 1 paste returns unconfirmed", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		readyPath := filepath.Join(dir, "ready")
+		eventsPath := filepath.Join(dir, "prompt-events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		nonce := "abcdef0123456789"
+
+		clk := newFakeClock(time.Unix(1700000100, 0))
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   100 * time.Millisecond,
+			Timeout:  5 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, clk.Now().Add(-time.Second))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+		pasted := false
+		runner.onPaste = func(_ int, _ string) {
+			pasted = true
+			_ = os.Remove(readyPath)
+		}
+		sleep := func(sctx context.Context, d time.Duration) bool {
+			if pasted && clk.Now().Sub(time.Unix(1700000100, 0)) >= 300*time.Millisecond {
+				cancel()
+				return false
+			}
+			return clk.Sleep(sctx, d)
+		}
+
+		res := DeliverVerified(ctx, VerifiedSpec{
+			ReadyStrategy: state.ReadyStrategyHook,
+			ReadySettle:   100 * time.Millisecond,
+			ReadyTimeout:  5 * time.Second,
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout: 200 * time.Millisecond,
+			Retries:       1,
+		}, "hello retry ctx cancel", VerifiedOptions{
+			Runner:              runner,
+			InitRunPath:         initPath,
+			ReadyMarkerPath:     readyPath,
+			PromptEventsPath:    eventsPath,
+			LockPath:            lockPath,
+			ReadyPollInterval:   50 * time.Millisecond,
+			ConfirmPollInterval: 50 * time.Millisecond,
+			IsBusy:              func() bool { return false },
+			Now:                 clk.Now,
+			Sleep:               sleep,
+		})
+
+		if res.Outcome != OutcomeUnconfirmed || res.Verified || res.Attempts != 1 {
+			t.Fatalf("expected OutcomeUnconfirmed verified=false attempts=1 on attempt 2 ctx cancel, got %+v", res)
+		}
+	})
+}
+
 func TestDeliverVerified_ReadyTimedOutNoFollowSymlink(t *testing.T) {
 	dir := t.TempDir()
 	initPath := filepath.Join(dir, "init-run")
