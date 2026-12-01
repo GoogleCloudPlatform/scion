@@ -53,11 +53,10 @@ func (c *lifecycleRecoverLogCapture) String() string {
 	return c.buf.String()
 }
 
-func (c *lifecycleRecoverLogCapture) Records(t *testing.T) []map[string]any {
-	t.Helper()
+func (c *lifecycleRecoverLogCapture) parseRecords() ([]map[string]any, error) {
 	raw := strings.TrimSpace(c.String())
 	if raw == "" {
-		return nil
+		return nil, nil
 	}
 	var out []map[string]any
 	for _, line := range strings.Split(raw, "\n") {
@@ -66,9 +65,18 @@ func (c *lifecycleRecoverLogCapture) Records(t *testing.T) []map[string]any {
 			continue
 		}
 		var rec map[string]any
-		require.NoError(t, json.Unmarshal([]byte(line), &rec), "invalid JSON log line: %s", line)
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			return nil, err
+		}
 		out = append(out, rec)
 	}
+	return out, nil
+}
+
+func (c *lifecycleRecoverLogCapture) Records(t *testing.T) []map[string]any {
+	t.Helper()
+	out, err := c.parseRecords()
+	require.NoError(t, err, "invalid JSON log output:\n%s", c.String())
 	return out
 }
 
@@ -305,7 +313,8 @@ func TestRecoverRedaction_BestEffortCleanupStep(t *testing.T) {
 					panic(tc.val)
 				},
 			)
-			assert.ErrorIs(t, err, errCleanupStepPanicked)
+			require.ErrorIs(t, err, errCleanupStepPanicked)
+			assert.NotContains(t, err.Error(), secret, "returned error must not contain panic value")
 
 			rec := assertLifecyclePanicRedacted(t, logs, secret,
 				"Recovered panic in best-effort cleanup step", tc.wantPanicType)
@@ -541,7 +550,8 @@ func TestRecoverRedaction_SkillVersionDownloadCount(t *testing.T) {
 			require.NotNil(t, entry)
 
 			require.Eventually(t, func() bool {
-				return findLifecycleRecoverLogRecord(logs.Records(t), "panic incrementing skill version download count") != nil
+				recs, parseErr := logs.parseRecords()
+				return parseErr == nil && findLifecycleRecoverLogRecord(recs, "panic incrementing skill version download count") != nil
 			}, 5*time.Second, 10*time.Millisecond, "expected panic log record from skill download counter goroutine")
 
 			rec := assertLifecyclePanicRedacted(t, logs, secret,
