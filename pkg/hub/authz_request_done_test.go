@@ -157,6 +157,14 @@ func requestDoneNoteField(n *authzStoppedNote, field string) string {
 	return n.class
 }
 
+// requestDoneCounts is the shared read counter for a request-end fixture,
+// incremented by both srv.store and srv.authzService.store wrappers so
+// total() and countOf() cover reads through either handle (ptone/scion#6266).
+type requestDoneCounts struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
 // requestDoneStore counts reads and can run hooks on store reads.
 type requestDoneStore struct {
 	store.Store
@@ -164,8 +172,8 @@ type requestDoneStore struct {
 	// nothing is counted, so the fixture's setup (installed before it,
 	// installStoreFault) is invisible to the counts.
 	fault              *storeFaultSwitch
+	counter            *requestDoneCounts
 	mu                 sync.Mutex
-	counts             map[string]int
 	onGetAgent         func(ctx context.Context) error
 	onGetProject       func(ctx context.Context) error
 	onAfterListProject func()
@@ -178,9 +186,9 @@ func (s *requestDoneStore) note(op string) {
 	if !s.fault.Active() {
 		return
 	}
-	s.mu.Lock()
-	s.counts[op]++
-	s.mu.Unlock()
+	s.counter.mu.Lock()
+	s.counter.counts[op]++
+	s.counter.mu.Unlock()
 }
 
 // setOnGetAgent sets the GetAgent hook (nil clears it).
@@ -191,16 +199,16 @@ func (s *requestDoneStore) setOnGetAgent(h func(ctx context.Context) error) {
 }
 
 func (s *requestDoneStore) countOf(op string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.counts[op]
+	s.counter.mu.Lock()
+	defer s.counter.mu.Unlock()
+	return s.counter.counts[op]
 }
 
 func (s *requestDoneStore) total() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.counter.mu.Lock()
+	defer s.counter.mu.Unlock()
 	n := 0
-	for _, c := range s.counts {
+	for _, c := range s.counter.counts {
 		n += c
 	}
 	return n
@@ -320,14 +328,39 @@ func (s *requestDoneStore) clearHooks() {
 }
 
 // newRequestDoneFixture is newMSFixture with the counting store installed
-// on srv.store before any setup (installStoreFault, through
-// newMSFixtureWithStoreFault); the test arms the switch where it starts
-// counting.
+// on srv.store and srv.authzService.store before any setup (installStoreFault,
+// through testServerWithStoreFault); the test arms the switch where it starts
+// counting. The authzService wrapper shares the same counter and switch so
+// reads through srv.authzService.store are counted in rs.total()/rs.countOf()
+// without triggering server-store fault hooks installed on rs (ptone/scion#6266).
 func newRequestDoneFixture(t *testing.T, name string) (*msFixture, *requestDoneStore, *storeFaultSwitch) {
 	t.Helper()
-	return newMSFixtureWithStoreFault(t, name, func(inner store.Store, fs *storeFaultSwitch) *requestDoneStore {
-		return &requestDoneStore{Store: inner, fault: fs, counts: map[string]int{}}
+	counter := &requestDoneCounts{counts: map[string]int{}}
+	srv, s, wrapped, fault := testServerWithStoreFault(t, func(inner store.Store, fs *storeFaultSwitch) *requestDoneStore {
+		return &requestDoneStore{Store: inner, fault: fs, counter: counter}
 	})
+	srv.authzService.store = &requestDoneStore{
+		Store:   srv.authzService.store,
+		fault:   fault,
+		counter: counter,
+	}
+	return newMSFixtureOn(t, name, srv, s), wrapped, fault
+}
+
+// TestAuthzRequestDone_FixtureCountsAuthzServiceStoreReads pins that
+// newRequestDoneFixture counts reads made through srv.authzService.store as
+// well as srv.store (ptone/scion#6266).
+func TestAuthzRequestDone_FixtureCountsAuthzServiceStoreReads(t *testing.T) {
+	f, rs, fault := newRequestDoneFixture(t, "reqdone-authz-counts")
+	require.Zero(t, rs.total(), "setup reads are not counted before Arm")
+
+	fault.Arm()
+	user := NewAuthenticatedUser(f.userID, f.userID+"@test.com", "User", "member", "web")
+	_ = f.srv.authzService.CheckAccess(context.Background(), user, agentResource(f.agentA), ActionRead)
+
+	assert.Positive(t, rs.total(), "reads through srv.authzService.store must be counted")
+	assert.Positive(t, rs.countOf("GetEffectiveGroups")+rs.countOf("ListRoleBindingsForPrincipals"),
+		"authzService principal/binding reads must be reflected in rs counts")
 }
 
 // Once the request context has ended, no decision resolves the caller's
