@@ -292,7 +292,7 @@ Other callers without access to the message or its conversation receive `404` so
 | Code | Meaning |
 | :--- | :--- |
 | `0` | `delivered` |
-| `1` | Error (network, authentication, invalid `--wait` duration, send failure, or `hub.message_delivery_status` disabled) |
+| `1` | Error (network, authentication, invalid `--wait` duration, or `hub.message_delivery_status` disabled). If a message ID was printed (in text output or in `send.message_id` under `--format json`), the message **was sent** and waiting failed — check its status rather than resending. |
 | `2` | `failed` |
 | `3` | `unconfirmed` (`partial`) |
 | `4` | Timed out while still `accepted` |

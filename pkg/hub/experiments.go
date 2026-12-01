@@ -235,6 +235,7 @@ var dispatchExperimentNames = []string{
 	experiments.AgentPolicyDurationBackstop,
 	experiments.Triggers,
 	experiments.GitHubTriggers,
+	experiments.MessageDeliveryStatus,
 }
 
 // dispatchExperiments returns the dispatch experiments that are enabled

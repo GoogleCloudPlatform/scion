@@ -2716,6 +2716,14 @@ export class ScionChatMessage extends LitElement {
       color: var(--scion-warning-600, #d97706);
     }
 
+    .delivery-state.partial {
+      color: var(--scion-warning-600, #d97706);
+    }
+
+    .delivery-state.partial sl-icon {
+      color: var(--scion-warning-600, #d97706);
+    }
+
     /* ---- Phase-3: Reply preview quote block ---- */
     .reply-preview {
       display: flex;
@@ -4593,6 +4601,18 @@ export class ScionChatMessage extends LitElement {
             <div class="delivery-state no-recipient">
               <sl-icon name="info-circle"></sl-icon>
               Not delivered to any agent, mention an agent to send it
+            </div>
+          </sl-tooltip>
+        `;
+      case 'partial':
+        // ptone/scion#10322: the runtime pasted the message, but no
+        // confirmation hook fired; render a warning-toned "Unconfirmed" badge
+        // so live SSE partial updates stay visible rather than disappearing.
+        return html`
+          <sl-tooltip content="Delivery unconfirmed: check before resending" hoist>
+            <div class="delivery-state partial">
+              <sl-icon name="exclamation-triangle"></sl-icon>
+              Unconfirmed
             </div>
           </sl-tooltip>
         `;

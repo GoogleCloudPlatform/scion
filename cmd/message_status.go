@@ -173,9 +173,27 @@ func runMessageStatus(cmd *cobra.Command, args []string) error {
 	return writeMessageDeliveryStatusText(cmd, status)
 }
 
+// isTerminalDeliveryPollError reports whether err from GET /api/v1/messages/{id}/delivery
+// should abort polling immediately rather than retrying until the wait deadline.
+// Auth and not-found / client errors (401, 403, 404, other 4xx except 429/408)
+// are terminal; 5xx, 429, 408, and network/transport errors are transient.
+func isTerminalDeliveryPollError(err error) bool {
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusTooManyRequests, http.StatusRequestTimeout:
+			return false
+		}
+		return apiErr.StatusCode >= 400 && apiErr.StatusCode < 500
+	}
+	return false
+}
+
 // waitForMessageDelivery polls GET /api/v1/messages/{id}/delivery starting at
 // 1s and backing off exponentially to 5s until deliveryStatus is no longer
-// "accepted" or timeout elapses.
+// "accepted" or timeout elapses. Transient poll errors (5xx, 429, network)
+// are retried with the same backoff until the deadline; 401/403/404 stop
+// immediately.
 func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messageID string, timeout time.Duration) (*hubclient.MessageDeliveryStatus, bool, error) {
 	deadline := messageWaitClock().Add(timeout)
 	interval := messageWaitInitialInterval
@@ -194,10 +212,28 @@ func waitForMessageDelivery(ctx context.Context, client hubclient.Client, messag
 			if ctx.Err() != nil {
 				return nil, false, ctx.Err()
 			}
-			if errors.Is(err, context.DeadlineExceeded) && lastStatus != nil && !messageWaitClock().Before(deadline) {
-				return lastStatus, true, nil
+			if isTerminalDeliveryPollError(err) {
+				return nil, false, formatMessageStatusError(err)
 			}
-			return nil, false, formatMessageStatusError(err)
+			remaining = deadline.Sub(messageWaitClock())
+			if remaining <= 0 {
+				if errors.Is(err, context.DeadlineExceeded) && lastStatus != nil {
+					return lastStatus, true, nil
+				}
+				return nil, false, formatMessageStatusError(err)
+			}
+			sleepFor := interval
+			if sleepFor > remaining {
+				sleepFor = remaining
+			}
+			if serr := messageWaitSleep(ctx, sleepFor); serr != nil {
+				return nil, false, serr
+			}
+			interval *= 2
+			if interval > messageWaitMaxInterval {
+				interval = messageWaitMaxInterval
+			}
+			continue
 		}
 		lastStatus = st
 		if st.DeliveryStatus != store.DeliveryStatusAccepted {

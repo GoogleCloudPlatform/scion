@@ -70,6 +70,17 @@ func activeMessageWaitContext() context.Context {
 	return context.Background()
 }
 
+// messageSendWaitJSONResult is the single JSON document emitted by
+// `scion message <target> ... --wait --format json`. It always includes the
+// send response (message ID, mention_results, attachment/artifact warnings,
+// decision/secret/command-request IDs) alongside either the delivery projection
+// or the wait error, so callers never lose the sent message ID if waiting fails.
+type messageSendWaitJSONResult struct {
+	Send      any                              `json:"send"`
+	Delivery  *hubclient.MessageDeliveryStatus `json:"delivery,omitempty"`
+	WaitError string                           `json:"wait_error,omitempty"`
+}
+
 // finishMessageSend handles output and optional --wait polling after a
 // single-recipient send succeeds. When --wait is not enabled, it produces
 // identical output with zero additional Hub calls.
@@ -88,12 +99,46 @@ func finishMessageSend(hubCtx *HubContext, messageID string, jsonPayload any, em
 	if !isJSONOutput() {
 		printText()
 	}
+
+	var st *hubclient.MessageDeliveryStatus
+	var timedOut bool
+	var waitErr error
 	if messageID == "" {
-		return fmt.Errorf("cannot wait for delivery: Hub did not return a message ID")
+		waitErr = fmt.Errorf("cannot wait for delivery: Hub did not return a message ID")
+	} else {
+		st, timedOut, waitErr = waitForMessageDelivery(activeMessageWaitContext(), hubCtx.Client, messageID, msgWaitDuration)
 	}
-	st, timedOut, err := waitForMessageDelivery(activeMessageWaitContext(), hubCtx.Client, messageID, msgWaitDuration)
-	if err != nil {
-		return err
+
+	if isJSONOutput() {
+		doc := messageSendWaitJSONResult{
+			Send:     jsonPayload,
+			Delivery: st,
+		}
+		if waitErr != nil {
+			doc.WaitError = waitErr.Error()
+		}
+		if err := writeJSONTo(os.Stdout, doc); err != nil {
+			return err
+		}
+		if waitErr != nil {
+			msg := fmt.Sprintf("message was sent, but waiting for delivery failed: %v", waitErr)
+			if messageID != "" {
+				msg = fmt.Sprintf("message %s was sent, but waiting for delivery failed: %v", messageID, waitErr)
+			}
+			return &deliveryWaitExitError{
+				code:     exitCodeDeliveryError,
+				msg:      msg,
+				reported: true,
+			}
+		}
+		return deliveryWaitResultError(st, timedOut, true)
+	}
+
+	if waitErr != nil {
+		if messageID != "" {
+			return fmt.Errorf("message %s was sent, but waiting for delivery failed: %w", messageID, waitErr)
+		}
+		return fmt.Errorf("message was sent, but waiting for delivery failed: %w", waitErr)
 	}
 	return outputAndReturnMessageDeliveryWaitTo(os.Stdout, st, timedOut)
 }
@@ -209,9 +254,11 @@ retire open requests.
 Exit codes:
   0  Sent (or delivered when --wait is used). For a group, every recipient was
      accepted or deferred.
-  1  Not sent, or error (including --wait when hub.message_delivery_status is
-     disabled). For a group, no recipient received the message, so the whole
-     send can be retried.
+  1  Error. Without --wait: not sent (for a group, no recipient received the
+     message, so the whole send can be retried). With --wait: if a message ID
+     was printed, the message was sent and waiting failed (for example
+     hub.message_delivery_status is disabled or a network error occurred) —
+     check its status rather than resending.
   2  With --wait: delivery failed.
   3  With --wait: delivery unconfirmed (partial). For a group send: partly
      succeeded (some recipients received the message or may have; do not resend
@@ -939,8 +986,9 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 		if err != nil {
 			return formatCommandRequestSendError(ref.Raw, err)
 		}
-		// The hub stored the prompt: mark the agent waiting for input.
-		defer afterDecisionsSent()
+		// The hub stored the prompt: mark the agent waiting for input before
+		// any optional --wait polling so status updates are not delayed.
+		afterDecisionsSent()
 		var outMsgID string
 		if result != nil {
 			outMsgID = result.MessageID
@@ -1088,8 +1136,9 @@ func sendOutboundMessageViaHub(hubCtx *HubContext, userRecipient string, message
 	if err != nil {
 		return formatCommandRequestSendError(userRecipient, err)
 	}
-	// The hub stored the prompt: mark the agent waiting for input.
-	defer afterDecisionsSent()
+	// The hub stored the prompt: mark the agent waiting for input before
+	// any optional --wait polling so status updates are not delayed.
+	afterDecisionsSent()
 
 	var outMsgID string
 	if result != nil {

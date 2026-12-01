@@ -275,7 +275,6 @@ ready:
   strategy: hook                    # hook | delay (default delay)
   settle: 1.5s                      # 0 to 60s; default 8s for delay, 1.5s for hook
   timeout: 90s                      # hook only, 10s to 10m; default 90s
-  pane_pattern: "<regex>"           # optional; regex matched against tmux capture-pane, AND-ed with strategy
 delivery:
   submit_keys: [Enter]              # 1 to 4 tmux key names; default [Enter]
   extra_submits: 2                  # 0 to 5; default 2
@@ -287,7 +286,7 @@ delivery:
   retries: 1                        # 0 to 3; default 1 (retried only when harness stays idle)
 ```
 
-**`ready`.** One rule: the tool is ready at *signal time + `settle`* (and, when `pane_pattern` is set, `tmux capture-pane` matches the regex).
+**`ready`.** One rule: the tool is ready at *signal time + `settle`*.
 
 - `hook`: the signal is the ready marker that a session-start hook writes
   for the current run (with millisecond precision in `/tmp/scion-harness-ready`).
@@ -298,9 +297,6 @@ delivery:
   the Hub holds and redrives the message once the agent is ready.
 - `delay`: the signal is the creation of the tmux session. Use it when the
   tool has no early hook. `timeout` is not allowed with `delay`.
-- `pane_pattern`: optional Go regular expression matched against the visible
-  tmux pane content, AND-ed with `hook` or `delay`. Use only when a tool has a
-  stable, unambiguous input-prompt pattern.
 
 The broker passes the resolved `ready` block (project, template and hub
 harness-config overrides included) to the container, and both readiness
@@ -323,20 +319,19 @@ empty message (a bare confirmation) sends `submit_keys` once, with no extra
 passes. The defaults give paste, Enter, then two more Enters 300ms apart.
 
 **Delivery verification (`verify`, `verify_events`, `verify_timeout`, `retries`).**
-When `verify: hook` is set, in-container delivery (`sciontool deliver` and the
-Conduit control route) checks `/tmp/scion-prompt-events` (updated by
-`sciontool hook` on normalized `prompt-submit` and `model-start` events) for up
-to `verify_timeout` after submitting. If the counter advances, the message is
-reported `delivered` with `verified: true`. If the harness was busy at paste
-time (queuing input), it is reported `delivered` with `verified: false` and
-`verify: "busy"`. If the harness was idle and remained idle, delivery retries
-from readiness up to `retries` times before reporting `unconfirmed` (stored as
-`partial`). Custom harnesses default to `verify: none`.
+When `verify: hook` is set, in-container exec-path delivery (`sciontool deliver`)
+checks `/tmp/scion-prompt-events` (updated by `sciontool hook` on normalized
+`prompt-submit` and `model-start` events) for up to `verify_timeout` after
+submitting. If the counter advances, the message is reported `delivered` with
+`verified: true`. If the harness was busy at paste time (queuing input), it is
+reported `delivered` with `verified: false` and `verify: "busy"`. If the
+harness was idle and remained idle, delivery retries from readiness up to
+`retries` times before reporting `unconfirmed` (stored as `partial`). Custom
+harnesses default to `verify: none`.
 
 > **Built-in defaults applied in code.** Claude's `verify: hook`
-> (`verify_events: [prompt-submit]`) and Antigravity's `verify: hook`
-> (`verify_events: [model-start]`) defaults are applied in Go code
-> (`ResolvedDelivery()`), not written into their bundled `config.yaml` files —
+> (`verify_events: [prompt-submit]`) default is applied in Go code
+> (`ResolvedDelivery()`), not written into its bundled `config.yaml` file —
 > matching `escape_json_slash_commands`, so bundled configs stay compatible
 > with pre-3698 schema validation.
 
