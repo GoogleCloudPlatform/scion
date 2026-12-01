@@ -1947,7 +1947,7 @@ func TestDeliverToAgent_DoesNotMutateSharedMessageConversationID(t *testing.T) {
 	proxy.messageLog = msgLogger
 
 	msg := messages.NewInstruction("user:alice", "agent:test-agent", "hello agent")
-	msg.ThreadID = "test-thread-1"
+	msg.SenderID = tid("user-alice")
 	require.Empty(t, msg.ConversationID, "precondition: shared message starts without ConversationID")
 
 	proxy.deliverToAgent(context.Background(), projectID, "test-agent", msg)
