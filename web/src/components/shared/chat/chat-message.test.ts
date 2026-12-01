@@ -2373,6 +2373,12 @@ describe('scion-chat-message code block copy (ptone/scion#7555)', () => {
     return btn!;
   }
 
+  it('marks <pre> with has-copy-btn when injecting the Copy button', async () => {
+    const btn = await copyButton();
+    const pre = btn.closest('pre');
+    expect(pre?.classList.contains('has-copy-btn')).toBe(true);
+  });
+
   it('copies the code and shows "Copied!" on the button, with no toast', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     setClipboard({ writeText });

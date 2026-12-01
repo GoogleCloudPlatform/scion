@@ -1978,6 +1978,22 @@ export class ScionChatMessage extends LitElement {
       margin: 0.5em 0;
     }
 
+    /* Reserve room on the right for the injected .copy-btn and scroll the
+       inner <code> block so long lines clip before the button instead of
+       running underneath it. */
+    .md-content pre.has-copy-btn {
+      padding-right: calc(var(--chat-fs-sm, 0.875rem) * 4.75 + 1.5rem);
+    }
+
+    .md-content pre.has-copy-btn:has(> code) {
+      overflow-x: hidden;
+    }
+
+    .md-content pre.has-copy-btn > code {
+      display: block;
+      overflow-x: auto;
+    }
+
     .md-content pre code {
       background: none;
       border: none;
@@ -3382,6 +3398,7 @@ export class ScionChatMessage extends LitElement {
     type CopyButton = HTMLButtonElement & { _copyTimer?: ReturnType<typeof setTimeout> };
     this.shadowRoot?.querySelectorAll('.md-content pre').forEach((pre) => {
       if (pre.querySelector('.copy-btn')) return;
+      pre.classList.add('has-copy-btn');
       const btn = document.createElement('button');
       btn.className = 'copy-btn';
       btn.textContent = 'Copy';
