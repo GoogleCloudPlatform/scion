@@ -303,7 +303,7 @@ func (d *HTTPAgentDispatcher) selectDeliveryEnvWith(ctx context.Context, sel *de
 	for scopeIdx, filter := range d.envScopesForDispatch(ctx, agent) {
 		vars, err := d.store.ListEnvVars(ctx, filter)
 		if err != nil {
-			return nil, nil, fmt.Errorf("list %s env vars: %w", filter.Scope, err)
+			return nil, nil, &envStorageReadError{Scope: filter.Scope, Err: err}
 		}
 		for _, v := range vars {
 			asNeededKey := ""
@@ -361,7 +361,7 @@ func (d *HTTPAgentDispatcher) selectDeliveryEnvWith(ctx context.Context, sel *de
 	if len(agent.Ancestry) > 1 && !isShellAgent(agent) {
 		progenyVars, err := d.store.ListProgenyEnvVars(ctx, agent.Ancestry)
 		if err != nil {
-			return nil, nil, fmt.Errorf("list progeny env vars: %w", err)
+			return nil, nil, &envStorageReadError{Scope: envSourceProgeny, Err: err}
 		}
 		for _, v := range progenyVars {
 			if secret.IsReservedEnvTarget(v.Key) || v.Key == agentTZEnvKey {
