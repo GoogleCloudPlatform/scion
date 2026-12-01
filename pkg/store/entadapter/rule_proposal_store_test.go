@@ -104,7 +104,6 @@ func TestRuleProposal_Property_PendingNeverMutatesActiveTrigger(t *testing.T) {
 
 	rng := rand.New(rand.NewSource(9948))
 	const iterations = 50
-	createdIDs := make([]string, 0, iterations)
 
 	for i := 0; i < iterations; i++ {
 		verb := verbs[rng.Intn(len(verbs))]
@@ -132,7 +131,6 @@ func TestRuleProposal_Property_PendingNeverMutatesActiveTrigger(t *testing.T) {
 		if err := cs.CreateRuleProposal(ctx, p); err != nil {
 			t.Fatalf("iter %d (verb=%s) CreateRuleProposal: %v", i, verb, err)
 		}
-		createdIDs = append(createdIDs, p.ID)
 
 		// Active trigger must remain byte-for-byte identical after create.
 		afterCreate := snapshotTriggerJSON(t, cs, activeTrigger.ID)
