@@ -21,7 +21,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/spf13/cobra"
 )
@@ -142,5 +141,3 @@ func formatTrajectoryBytes(n int64) string {
 		return fmt.Sprintf("%d B", n)
 	}
 }
-
-var _ = hubclient.TrajectoryListOptions{}

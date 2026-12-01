@@ -24,7 +24,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -84,43 +83,18 @@ func (m *atifRunMarkers) record(mk l1.ParsedATIFMarker) {
 	}
 }
 
-// extractATIFRunID extracts the run ID segment from any object path under
-// {hub_id}/trajectories/v1/atif/project={p}/agent={a}/run={r}/... so
-// truncation boundary tracking accounts for non-marker objects (such as
-// *.atif.json.gz) as well as markers.
-func extractATIFRunID(hubID, objectPath string) (string, bool) {
-	prefix := strings.TrimRight(hubID, "/") + "/trajectories/v1/atif/"
-	if !strings.HasPrefix(objectPath, prefix) {
-		return "", false
-	}
-	rest := strings.TrimPrefix(objectPath, prefix)
-	parts := strings.SplitN(rest, "/", 4)
-	if len(parts) < 3 || !strings.HasPrefix(parts[2], "run=") {
-		return "", false
-	}
-	runID := strings.TrimPrefix(parts[2], "run=")
-	if runID == "" {
-		return "", false
-	}
-	return runID, true
-}
-
-// listATIFMarkersBounded lists ATIF markers under prefix in bounded pages
-// (up to atifListMaxObjects objects or atifListMaxPages pages). If storage
-// reports more objects past the bound, truncated is true and boundaryRunID
-// names the run of the last listed object (in lexical order) so callers never
-// mislabel the boundary run or any subsequent run.
-func listATIFMarkersBounded(ctx context.Context, stor storage.Storage, hubID, prefix string) (map[string]*atifRunMarkers, bool, string, error) {
-	byRun := make(map[string]*atifRunMarkers)
+// listMarkerPrefixBounded lists marker objects matching prefix (e.g.
+// ".../run={r}/sessions.p" or ".../run={r}/failed.p") in bounded pages so
+// listing cost scales with the number of releases rather than the number of
+// ATIF session payload objects.
+func listMarkerPrefixBounded(ctx context.Context, stor storage.Storage, hubID, prefix string, out *atifRunMarkers) (bool, error) {
 	if stor == nil {
-		return byRun, false, "", nil
+		return false, nil
 	}
 
 	var (
-		startOffset   string
-		seenObjects   int
-		truncated     bool
-		boundaryRunID string
+		startOffset string
+		seenObjects int
 	)
 	pageSize := trajectoryATIFListPageSize
 	if atifListMaxObjects > 0 && atifListMaxObjects < pageSize {
@@ -135,9 +109,9 @@ func listATIFMarkersBounded(ctx context.Context, stor storage.Storage, hubID, pr
 		})
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
-				return byRun, false, "", nil
+				return false, nil
 			}
-			return nil, false, "", err
+			return false, err
 		}
 		if res == nil {
 			break
@@ -145,36 +119,57 @@ func listATIFMarkersBounded(ctx context.Context, stor storage.Storage, hubID, pr
 		for _, obj := range res.Objects {
 			seenObjects++
 			if seenObjects > atifListMaxObjects {
-				truncated = true
-				break
+				return true, nil
 			}
-			if rID, ok := extractATIFRunID(hubID, obj.Name); ok {
-				boundaryRunID = rID
+			if mk, ok := l1.ParseATIFMarkerPath(hubID, obj.Name); ok {
+				out.record(mk)
 			}
-			mk, ok := l1.ParseATIFMarkerPath(hubID, obj.Name)
-			if !ok {
-				continue
-			}
-			entry := byRun[mk.RunID]
-			if entry == nil {
-				entry = &atifRunMarkers{}
-				byRun[mk.RunID] = entry
-			}
-			entry.record(mk)
-		}
-		if truncated {
-			break
 		}
 		if res.NextOffset == "" {
 			break
 		}
 		if seenObjects >= atifListMaxObjects || page == atifListMaxPages-1 {
-			truncated = true
-			break
+			return true, nil
 		}
 		startOffset = res.NextOffset
 	}
-	return byRun, truncated, boundaryRunID, nil
+	return false, nil
+}
+
+// listRunATIFMarkersBounded resolves the highest complete and failed markers
+// for one run by listing only its "sessions.p" and "failed.p" prefixes.
+// ATIF payload objects (*.atif.json.gz) are never enumerated, so a run with
+// 10,000+ session objects resolves in O(releases). If either marker prefix
+// exceeds the bound, truncated is true and callers must treat the run status
+// as "unknown" rather than mislabeling it.
+func listRunATIFMarkersBounded(ctx context.Context, stor storage.Storage, hubID, projectID, agentID, runID string) (*atifRunMarkers, bool, error) {
+	markers := &atifRunMarkers{}
+	if stor == nil {
+		return markers, false, nil
+	}
+	runPrefix := l1.ATIFRunPrefix(hubID, projectID, agentID, runID)
+
+	sessTrunc, err := listMarkerPrefixBounded(ctx, stor, hubID, runPrefix+"sessions.p", markers)
+	if err != nil {
+		return nil, false, err
+	}
+	if sessTrunc {
+		return nil, true, nil
+	}
+	// When at least one complete sessions.p* marker exists, the run is
+	// converted (highest complete sessions.p* wins) and failed.p* does not
+	// override it; skip the failed.p listing on the hot path.
+	if markers.bestSessions != nil {
+		return markers, false, nil
+	}
+	failTrunc, err := listMarkerPrefixBounded(ctx, stor, hubID, runPrefix+"failed.p", markers)
+	if err != nil {
+		return nil, false, err
+	}
+	if failTrunc {
+		return nil, true, nil
+	}
+	return markers, false, nil
 }
 
 // readBoundedStorageJSON downloads objectPath up to maxBytes and unmarshals it
@@ -214,13 +209,8 @@ func conversionStatusWithoutMarker(harness string) string {
 	return telemetrycontract.TrajectoryConversionStatusPending
 }
 
-func resolveRunStatusFromMarkers(runID string, markers *atifRunMarkers, harness string, listingTruncated bool, boundaryRunID string) (status, parserVersion string, inventorySeq int) {
-	// Under GCS/local lexical listing order, only runs whose "run=<id>/" prefix
-	// sorts strictly before "run=<boundaryRunID>/" were guaranteed to be listed
-	// in full. The boundary run itself and every run at or after it may be
-	// missing a sessions.p* marker (which sorts after failed.p* and *.atif.*)
-	// or a newer release, so resolve them to "unknown" rather than mislabeling.
-	if listingTruncated && (boundaryRunID == "" || runID >= boundaryRunID) {
+func resolveRunStatusFromMarkers(markers *atifRunMarkers, harness string, listingTruncated bool) (status, parserVersion string, inventorySeq int) {
+	if listingTruncated {
 		return telemetrycontract.TrajectoryConversionStatusUnknown, "", 0
 	}
 	if markers != nil && markers.bestSessions != nil {
@@ -342,9 +332,9 @@ func (s *Server) handleAgentTrajectoryRunsList(w http.ResponseWriter, r *http.Re
 		afterRunID = after
 	}
 
-	// Fetch committed raw-segment run aggregates (bounded) and ATIF markers
-	// under this agent's prefix in one bounded listing.
-	dbRuns, dbHasMore, err := s.store.ListCommittedTrajectoryRuns(ctx, agent.ProjectID, agent.ID, 1000, 0)
+	// Fetch one stable keyset page of committed runs (run_id ASC, afterRunID)
+	// and resolve marker status per run on this page only.
+	dbRuns, dbHasMore, err := s.store.ListCommittedTrajectoryRuns(ctx, agent.ProjectID, agent.ID, afterRunID, limit)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
@@ -352,28 +342,28 @@ func (s *Server) handleAgentTrajectoryRunsList(w http.ResponseWriter, r *http.Re
 
 	hubID := s.usageLedgerHubID()
 	stor := s.GetStorage()
-	agentATIFPrefix := l1.ATIFAgentPrefix(hubID, agent.ProjectID, agent.ID)
-	markersByRun, truncated, boundaryRunID, err := listATIFMarkersBounded(ctx, stor, hubID, agentATIFPrefix)
-	if err != nil {
-		slog.ErrorContext(ctx, "trajectory runs list: storage listing failed",
-			"agent_id", agent.ID, "project_id", agent.ProjectID, "error", err)
-		RuntimeError(w, "Failed to list converted trajectory runs")
-		return
-	}
-
-	seen := make(map[string]bool, len(dbRuns))
-	all := make([]telemetrycontract.TrajectoryRunSummary, 0, len(dbRuns)+len(markersByRun))
+	page := make([]telemetrycontract.TrajectoryRunSummary, 0, len(dbRuns))
+	anyTruncated := false
 	for _, agg := range dbRuns {
 		if agg == nil {
 			continue
 		}
-		seen[agg.RunID] = true
-		status, pv, seq := resolveRunStatusFromMarkers(agg.RunID, markersByRun[agg.RunID], agg.Harness, truncated, boundaryRunID)
+		markers, runTrunc, err := listRunATIFMarkersBounded(ctx, stor, hubID, agent.ProjectID, agent.ID, agg.RunID)
+		if err != nil {
+			slog.ErrorContext(ctx, "trajectory runs list: storage listing failed",
+				"agent_id", agent.ID, "project_id", agent.ProjectID, "run_id", agg.RunID, "error", err)
+			RuntimeError(w, "Failed to list converted trajectory runs")
+			return
+		}
+		if runTrunc {
+			anyTruncated = true
+		}
+		status, pv, seq := resolveRunStatusFromMarkers(markers, agg.Harness, runTrunc)
 		lastCommitted := ""
 		if agg.LastCommittedAt != nil {
 			lastCommitted = agg.LastCommittedAt.UTC().Format(time.RFC3339Nano)
 		}
-		all = append(all, telemetrycontract.TrajectoryRunSummary{
+		page = append(page, telemetrycontract.TrajectoryRunSummary{
 			RunID:            agg.RunID,
 			Harness:          agg.Harness,
 			ConversionStatus: status,
@@ -385,45 +375,9 @@ func (s *Server) handleAgentTrajectoryRunsList(w http.ResponseWriter, r *http.Re
 		})
 	}
 
-	// Merge any ATIF-only runs (e.g., where raw segments expired after conversion).
-	for runID := range markersByRun {
-		if seen[runID] {
-			continue
-		}
-		status, pv, seq := resolveRunStatusFromMarkers(runID, markersByRun[runID], "", truncated, boundaryRunID)
-		all = append(all, telemetrycontract.TrajectoryRunSummary{
-			RunID:            runID,
-			ConversionStatus: status,
-			ParserVersion:    pv,
-			InventorySeq:     seq,
-		})
-	}
-
-	// Sort deterministically by immutable run_id ASC and paginate with a keyset
-	// cursor (after_run_id) so concurrent segment commits never reorder pages.
-	sort.Slice(all, func(i, j int) bool {
-		return all[i].RunID < all[j].RunID
-	})
-
-	startIdx := 0
-	if afterRunID != "" {
-		startIdx = sort.Search(len(all), func(i int) bool {
-			return all[i].RunID > afterRunID
-		})
-	}
-
-	var page []telemetrycontract.TrajectoryRunSummary
 	var nextCursor string
-	if startIdx < len(all) {
-		end := startIdx + limit
-		if end < len(all) {
-			nextCursor = encodeTrajectoryRunsCursor(all[end-1].RunID)
-		} else {
-			end = len(all)
-		}
-		page = all[startIdx:end]
-	} else {
-		page = []telemetrycontract.TrajectoryRunSummary{}
+	if dbHasMore && len(page) > 0 {
+		nextCursor = encodeTrajectoryRunsCursor(page[len(page)-1].RunID)
 	}
 
 	writeJSON(w, http.StatusOK, telemetrycontract.TrajectoryRunsListResponse{
@@ -431,7 +385,7 @@ func (s *Server) handleAgentTrajectoryRunsList(w http.ResponseWriter, r *http.Re
 		ProjectID:  agent.ProjectID,
 		Runs:       page,
 		NextCursor: nextCursor,
-		Truncated:  dbHasMore || truncated,
+		Truncated:  anyTruncated,
 	})
 }
 
@@ -551,15 +505,13 @@ func (s *Server) handleAgentTrajectoryRunSessionsList(w http.ResponseWriter, r *
 		chosenSeq = pinnedSq
 		indexPath = l1.CompletionMarkerObjectPath(hubID, agent.ProjectID, agent.ID, runID, chosenPV, chosenSeq)
 	} else {
-		runPrefix := l1.ATIFRunPrefix(hubID, agent.ProjectID, agent.ID, runID)
-		markersByRun, truncated, _, err := listATIFMarkersBounded(ctx, stor, hubID, runPrefix)
+		markers, truncated, err := listRunATIFMarkersBounded(ctx, stor, hubID, agent.ProjectID, agent.ID, runID)
 		if err != nil {
 			slog.ErrorContext(ctx, "trajectory run sessions: storage listing failed",
 				"agent_id", agent.ID, "project_id", agent.ProjectID, "run_id", runID, "error", err)
 			RuntimeError(w, "Failed to list converted trajectory sessions")
 			return
 		}
-		markers := markersByRun[runID]
 
 		// If the per-run ATIF listing was truncated past the bound, never mislabel
 		// the run or serve a potentially stale release.
@@ -792,8 +744,7 @@ func (s *Server) handleAgentTrajectorySessionATIFDownload(w http.ResponseWriter,
 		seq = parsedSeq
 		indexPath = l1.CompletionMarkerObjectPath(hubID, agent.ProjectID, agent.ID, runID, pv, seq)
 	} else {
-		runPrefix := l1.ATIFRunPrefix(hubID, agent.ProjectID, agent.ID, runID)
-		markersByRun, truncated, _, err := listATIFMarkersBounded(ctx, stor, hubID, runPrefix)
+		markers, truncated, err := listRunATIFMarkersBounded(ctx, stor, hubID, agent.ProjectID, agent.ID, runID)
 		if err != nil {
 			slog.ErrorContext(ctx, "trajectory ATIF download: storage listing failed",
 				"agent_id", agent.ID, "run_id", runID, "error", err)
@@ -804,7 +755,6 @@ func (s *Server) handleAgentTrajectorySessionATIFDownload(w http.ResponseWriter,
 			RuntimeError(w, "Trajectory run listing exceeded maximum object bound")
 			return
 		}
-		markers := markersByRun[runID]
 		if markers == nil || markers.bestSessions == nil {
 			NotFound(w, "Trajectory session")
 			return

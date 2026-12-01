@@ -643,16 +643,14 @@ func (s *TrajectorySegmentStore) ListCommittedTrajectorySegments(ctx context.Con
 }
 
 // ListCommittedTrajectoryRuns implements store.TrajectorySegmentStore using a
-// single ANSI GROUP BY query over committed segments for (projectID, agentID).
-func (s *TrajectorySegmentStore) ListCommittedTrajectoryRuns(ctx context.Context, projectID, agentID string, limit, offset int) ([]*store.TrajectoryRunAggregate, bool, error) {
+// single ANSI GROUP BY query over committed segments for (projectID, agentID)
+// ordered by run_id ASC with keyset pagination (afterRunID).
+func (s *TrajectorySegmentStore) ListCommittedTrajectoryRuns(ctx context.Context, projectID, agentID, afterRunID string, limit int) ([]*store.TrajectoryRunAggregate, bool, error) {
 	if agentID == "" {
 		return nil, false, fmt.Errorf("%w: agent_id is required", store.ErrInvalidInput)
 	}
 	if limit <= 0 {
 		limit = 500
-	}
-	if offset < 0 {
-		offset = 0
 	}
 
 	drv := s.client.Driver()
@@ -671,14 +669,13 @@ func (s *TrajectorySegmentStore) ListCommittedTrajectoryRuns(ctx context.Context
 			entsql.EQ(trajectorysegment.FieldStatus, telemetrycontract.TrajectorySegmentStatusCommitted),
 		)).
 		GroupBy(trajectorysegment.FieldRunID).
-		OrderBy(
-			entsql.Desc("MAX("+trajectorysegment.FieldCommittedAt+")"),
-			entsql.Asc(trajectorysegment.FieldRunID),
-		).
-		Limit(limit + 1).
-		Offset(offset)
+		OrderBy(entsql.Asc(trajectorysegment.FieldRunID)).
+		Limit(limit + 1)
 	if projectID != "" {
 		sb.Where(entsql.EQ(trajectorysegment.FieldProjectID, projectID))
+	}
+	if afterRunID != "" {
+		sb.Where(entsql.GT(trajectorysegment.FieldRunID, afterRunID))
 	}
 
 	query, args := sb.Query()

@@ -279,8 +279,11 @@ func exportWholeTrajectoryRun(
 }
 
 func allocateUniqueTrajectoryFilename(baseName string, used map[string]bool) string {
-	if !used[baseName] {
-		used[baseName] = true
+	// Key by lowercase so names that differ only in case (e.g. "abc" vs "ABC")
+	// cannot clobber each other on case-insensitive filesystems (Windows/macOS).
+	key := strings.ToLower(baseName)
+	if !used[key] {
+		used[key] = true
 		return baseName
 	}
 	stem, rest, hasATIF := strings.Cut(baseName, ".atif.")
@@ -292,8 +295,9 @@ func allocateUniqueTrajectoryFilename(baseName string, used map[string]bool) str
 			ext := filepath.Ext(baseName)
 			candidate = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(baseName, ext), n, ext)
 		}
-		if !used[candidate] {
-			used[candidate] = true
+		candKey := strings.ToLower(candidate)
+		if !used[candKey] {
+			used[candKey] = true
 			return candidate
 		}
 	}
@@ -334,29 +338,29 @@ func writePrivateTrajectoryFile(outPath string, src io.Reader, contentEncoding s
 }
 
 // writePrivateTrajectoryFileInTree streams src into a private temporary file
-// inside tree and atomically renames it onto targetName so overwriting an
-// existing longer file never leaves stale trailing bytes.
+// inside tree and atomically renames the open handle onto targetName via
+// RenameOpen so overwriting an existing longer file never leaves stale
+// trailing bytes and a swapped temp path cannot land at the target.
 func writePrivateTrajectoryFileInTree(tree *privatefs.Tree, targetName string, src io.Reader, contentEncoding string, gunzip bool) (int64, error) {
 	tmpFile, tmpRel, err := tree.CreateTemp("", ".trajectory-export-*.tmp", privatefs.Private)
 	if err != nil {
 		return 0, fmt.Errorf("create temp file: %w", err)
 	}
 	cleanup := func() {
+		_ = tmpFile.Close()
 		_ = tree.Remove(tmpRel)
 	}
 	written, copyErr := copyTrajectoryStream(tmpFile, src, contentEncoding, gunzip)
-	closeErr := tmpFile.Close()
 	if copyErr != nil {
 		cleanup()
 		return 0, copyErr
 	}
-	if closeErr != nil {
-		cleanup()
-		return 0, closeErr
-	}
-	if err := tree.Rename(tmpRel, targetName); err != nil {
+	if err := tree.RenameOpen(tmpFile, targetName); err != nil {
 		cleanup()
 		return 0, fmt.Errorf("rename temp file to %s: %w", targetName, err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return 0, fmt.Errorf("close %s: %w", targetName, err)
 	}
 	return written, nil
 }
@@ -378,7 +382,10 @@ func writeTrajectoryExportSummary(w io.Writer, summary trajectoryExportSummary, 
 		return writeTrajectoryJSON(w, summary)
 	}
 	for _, f := range summary.Exported {
-		_, _ = fmt.Fprintf(w, "Exported session %s -> %s (%s)\n", f.SessionID, f.Path, formatTrajectoryBytes(f.Bytes))
+		_, _ = fmt.Fprintf(w, "Exported session %s -> %s (%s)\n",
+			sanitizeTrajectoryTerminalText(f.SessionID),
+			sanitizeTrajectoryTerminalText(f.Path),
+			formatTrajectoryBytes(f.Bytes))
 	}
 	if len(summary.SkippedNoATIF) > 0 {
 		_, _ = fmt.Fprintf(w, "Skipped %d zero-step session(s) without ATIF.\n", len(summary.SkippedNoATIF))

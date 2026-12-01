@@ -474,11 +474,12 @@ func TestTrajectorySegmentStore_ListCommittedTrajectoryRuns(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	runs, hasMore, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-1", "agent-1", 10, 0)
+	runs, hasMore, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-1", "agent-1", "", 10)
 	require.NoError(t, err)
 	assert.False(t, hasMore)
 	require.Len(t, runs, 2)
 
+	// Stable run_id ASC order: run-newer < run-older.
 	assert.Equal(t, "run-newer", runs[0].RunID)
 	assert.Equal(t, "codex", runs[0].Harness)
 	assert.Equal(t, int64(1), runs[0].SegmentCount)
@@ -493,21 +494,21 @@ func TestTrajectorySegmentStore_ListCommittedTrajectoryRuns(t *testing.T) {
 	require.NotNil(t, runs[1].LastCommittedAt)
 	assert.True(t, runs[1].LastCommittedAt.Equal(now.Add(2*time.Minute)))
 
-	// Pagination.
-	p1, more1, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-1", "agent-1", 1, 0)
+	// Keyset pagination.
+	p1, more1, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-1", "agent-1", "", 1)
 	require.NoError(t, err)
 	assert.True(t, more1)
 	require.Len(t, p1, 1)
 	assert.Equal(t, "run-newer", p1[0].RunID)
 
-	p2, more2, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-1", "agent-1", 1, 1)
+	p2, more2, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-1", "agent-1", p1[0].RunID, 1)
 	require.NoError(t, err)
 	assert.False(t, more2)
 	require.Len(t, p2, 1)
 	assert.Equal(t, "run-older", p2[0].RunID)
 
 	// Mismatched project returns empty.
-	other, moreOther, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-other", "agent-1", 10, 0)
+	other, moreOther, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-other", "agent-1", "", 10)
 	require.NoError(t, err)
 	assert.False(t, moreOther)
 	assert.Empty(t, other)

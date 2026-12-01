@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -308,9 +309,21 @@ func TestTrajectoryATIF_AuthzAndUATMatrix(t *testing.T) {
 	assert.Equal(t, http.StatusOK, f.doGet(t, dlPath, uatOK).Code)
 	assert.Len(t, f.listATIFAudits(t, runID+"/sess-1"), 3)
 
-	// UAT with project_trajectory:read on projB -> 403 on projA's agent.
-	uatWrongProj, _, err := f.srv.uatService.CreateTokenWithParams(rs4MintContext(f.ownerB.ID), CreateTokenParams{
-		UserID:   f.ownerB.ID,
+	// UAT for adminA (who DOES have project.trajectory.read on projA) bounded
+	// to projB -> 403 on projA's agent (isolates project boundary enforcement).
+	roleAdmin, err := f.s.GetRoleDefinitionByName(context.Background(), store.ProjectRoleAdmin, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateRoleBinding(context.Background(), &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: roleAdmin.ID,
+		PrincipalType:    "user",
+		PrincipalID:      f.adminA.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.projB.ID,
+	})
+	require.NoError(t, err)
+	uatWrongProj, _, err := f.srv.uatService.CreateTokenWithParams(rs4MintContext(f.adminA.ID), CreateTokenParams{
+		UserID:   f.adminA.ID,
 		Name:     "atif-uat-wrong-proj",
 		Boundary: projectBoundary(f.projB.ID),
 		Scopes:   []string{"project_trajectory:read"},
@@ -505,15 +518,13 @@ func TestTrajectoryATIF_ListingTruncationAndIndexSizeCap(t *testing.T) {
 
 	runID := "run-trunc"
 	f.commitRawSegment(t, runID, "claude", ".claude/projects/-w/a.jsonl", 0, 100, now)
-	for i := 0; i < 3; i++ {
-		p := l1.ATIFObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, l1.SessionKey(string(rune('a'+i))), "claude-1", 1, "json", "gzip")
-		f.putBytes(t, p, []byte("x"))
+	for seq := 1; seq <= 3; seq++ {
+		f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", seq), l1.SessionIndex{
+			SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: seq,
+		})
 	}
-	f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 1), l1.SessionIndex{
-		SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: 1,
-	})
 
-	// Force listing truncation at 2 objects: never mislabel as pending!
+	// Force marker-prefix listing truncation at 2 markers: never mislabel as stale release!
 	origMaxObj := atifListMaxObjects
 	atifListMaxObjects = 2
 	t.Cleanup(func() { atifListMaxObjects = origMaxObj })
@@ -522,6 +533,7 @@ func TestTrajectoryATIF_ListingTruncationAndIndexSizeCap(t *testing.T) {
 	require.Equal(t, http.StatusOK, runsRec.Code)
 	var runsResp telemetrycontract.TrajectoryRunsListResponse
 	require.NoError(t, json.Unmarshal(runsRec.Body.Bytes(), &runsResp))
+	assert.True(t, runsResp.Truncated)
 	require.Len(t, runsResp.Runs, 1)
 	assert.Equal(t, telemetrycontract.TrajectoryConversionStatusUnknown, runsResp.Runs[0].ConversionStatus)
 
@@ -542,9 +554,9 @@ func TestTrajectoryATIF_ListingTruncationAndIndexSizeCap(t *testing.T) {
 }
 
 func TestTrajectoryATIF_TruncationBoundaryNeverMislabelsRun(t *testing.T) {
-	// Case A: failed.p1.s1 + sessions.p1.s2 in one run, cut between them at 1 object.
-	// Must report "unknown" (never "parse_failed") and truncated=true.
-	t.Run("failed_and_sessions_cut_between", func(t *testing.T) {
+	// Case A: failed.p1.s1 + failed.p1.s2 in one run, cut between them at 1 marker.
+	// Must report "unknown" (never stale failed marker) and truncated=true.
+	t.Run("failed_markers_cut_between", func(t *testing.T) {
 		f := setupATIFReadFixture(t)
 		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 		tok := f.sessionTok(t, f.ownerA)
@@ -554,8 +566,8 @@ func TestTrajectoryATIF_TruncationBoundaryNeverMislabelsRun(t *testing.T) {
 		f.putJSON(t, l1.FailedMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 1), l1.FailedMarker{
 			SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: 1, Status: "parse_failed", Reason: "old failure",
 		})
-		f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 2), l1.SessionIndex{
-			SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: 2,
+		f.putJSON(t, l1.FailedMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 2), l1.FailedMarker{
+			SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: 2, Status: "parse_failed", Reason: "newer failure",
 		})
 
 		origMaxObj := atifListMaxObjects
@@ -573,7 +585,7 @@ func TestTrajectoryATIF_TruncationBoundaryNeverMislabelsRun(t *testing.T) {
 		assert.Zero(t, resp.Runs[0].InventorySeq)
 	})
 
-	// Case B: two sessions markers (s1 and s2) in one run, cut between them at 1 object.
+	// Case B: two sessions markers (s1 and s2) in one run, cut between them at 1 marker.
 	// Must report "unknown" (never stale s1) and truncated=true.
 	t.Run("two_sessions_markers_cut_between", func(t *testing.T) {
 		f := setupATIFReadFixture(t)
@@ -602,6 +614,127 @@ func TestTrajectoryATIF_TruncationBoundaryNeverMislabelsRun(t *testing.T) {
 		assert.Equal(t, telemetrycontract.TrajectoryConversionStatusUnknown, resp.Runs[0].ConversionStatus)
 		assert.Empty(t, resp.Runs[0].ParserVersion)
 		assert.Zero(t, resp.Runs[0].InventorySeq)
+	})
+}
+
+// syntheticManyATIFStorage wraps a real storage.Storage and injects N synthetic
+// *.atif.json.gz objects under runPrefix whenever List is called with a prefix
+// that would match them (i.e. NOT "sessions.p" or "failed.p"), proving that
+// marker-prefix listings never enumerate ATIF payload objects even when >10,000
+// ATIF objects exist in one run.
+type syntheticManyATIFStorage struct {
+	storage.Storage
+	runPrefix string
+	count     int
+}
+
+func (s *syntheticManyATIFStorage) List(ctx context.Context, opts storage.ListOptions) (*storage.ListResult, error) {
+	if strings.HasPrefix(s.runPrefix, opts.Prefix) || (strings.HasPrefix(opts.Prefix, s.runPrefix) && !strings.HasPrefix(strings.TrimPrefix(opts.Prefix, s.runPrefix), "sessions.p") && !strings.HasPrefix(strings.TrimPrefix(opts.Prefix, s.runPrefix), "failed.p")) {
+		objs := make([]storage.Object, 0, s.count)
+		for i := 0; i < s.count; i++ {
+			objs = append(objs, storage.Object{
+				Name: fmt.Sprintf("%s%016x.pclaude-1.s1.atif.json.gz", s.runPrefix, i),
+			})
+		}
+		return &storage.ListResult{Objects: objs, NextOffset: "more"}, nil
+	}
+	return s.Storage.List(ctx, opts)
+}
+
+func TestTrajectoryATIF_Over10kATIFObjectsAndOver1000Runs(t *testing.T) {
+	// 1. A run with >10,000 ATIF payload objects alongside one sessions.p1.s3
+	// marker must still resolve as converted, list sessions, and issue downloads.
+	t.Run("over_10k_atif_objects_in_one_run", func(t *testing.T) {
+		f := setupATIFReadFixture(t)
+		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+		tok := f.sessionTok(t, f.ownerA)
+
+		runID := "run-10k-atif"
+		f.commitRawSegment(t, runID, "claude", ".claude/projects/-w/a.jsonl", 0, 100, now)
+		atifPath := l1.ATIFObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, l1.SessionKey(".claude/projects/-w/a.jsonl"), "claude-1", 3, "json", "gzip")
+		f.putBytes(t, atifPath, []byte("atif-bytes"))
+		f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 3), l1.SessionIndex{
+			SchemaVersion:     1,
+			RunID:             runID,
+			ParserVersion:     "claude-1",
+			InventorySeq:      3,
+			ATIFSchemaVersion: telemetrycontract.ATIFSchemaVersionV18,
+			FileFormat:        telemetrycontract.ATIFFileFormatJSON,
+			Sessions: []l1.SessionIndexEntry{{
+				SessionID:          "sess-10k",
+				NativeRelativePath: ".claude/projects/-w/a.jsonl",
+				ATIFObject:         &atifPath,
+				StepCount:          5,
+				NormalizeStatus:    "ok",
+			}},
+		})
+
+		f.srv.SetStorage(&syntheticManyATIFStorage{
+			Storage:   f.stor,
+			runPrefix: l1.ATIFRunPrefix(f.hubID, f.projA.ID, f.agentA.ID, runID),
+			count:     10005,
+		})
+
+		runsRec := f.doGet(t, telemetrycontract.TrajectoryRunsListAgentPath(f.agentA.ID), tok)
+		require.Equal(t, http.StatusOK, runsRec.Code)
+		var runsResp telemetrycontract.TrajectoryRunsListResponse
+		require.NoError(t, json.Unmarshal(runsRec.Body.Bytes(), &runsResp))
+		assert.False(t, runsResp.Truncated)
+		require.Len(t, runsResp.Runs, 1)
+		assert.Equal(t, telemetrycontract.TrajectoryConversionStatusConverted, runsResp.Runs[0].ConversionStatus)
+		assert.Equal(t, 3, runsResp.Runs[0].InventorySeq)
+
+		sessRec := f.doGet(t, telemetrycontract.TrajectoryRunSessionsListAgentPath(f.agentA.ID, runID), tok)
+		require.Equal(t, http.StatusOK, sessRec.Code)
+		var sessResp telemetrycontract.TrajectoryRunSessionsResponse
+		require.NoError(t, json.Unmarshal(sessRec.Body.Bytes(), &sessResp))
+		assert.Equal(t, telemetrycontract.TrajectoryConversionStatusConverted, sessResp.ConversionStatus)
+		require.Len(t, sessResp.Sessions, 1)
+
+		dlRec := f.doGet(t, telemetrycontract.TrajectorySessionATIFDownloadAgentPath(f.agentA.ID, runID, "sess-10k"), tok)
+		require.Equal(t, http.StatusOK, dlRec.Code)
+	})
+
+	// 2. More than 1,000 committed runs in DB: every run must be reachable by
+	// paging with next_cursor (keyset pagination past 1000).
+	t.Run("over_1000_runs_keyset_pagination", func(t *testing.T) {
+		f := setupATIFReadFixture(t)
+		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+		tok := f.sessionTok(t, f.ownerA)
+
+		const totalRuns = 1005
+		for i := 0; i < totalRuns; i++ {
+			runID := fmt.Sprintf("run-%04d", i)
+			f.commitRawSegment(t, runID, "claude", ".claude/projects/-w/a.jsonl", 0, 10, now)
+		}
+
+		seen := make(map[string]bool, totalRuns)
+		cursor := ""
+		pages := 0
+		for {
+			pages++
+			require.LessOrEqual(t, pages, 10, "keyset pagination must terminate")
+			reqPath := telemetrycontract.TrajectoryRunsListAgentPath(f.agentA.ID) + "?limit=200"
+			if cursor != "" {
+				reqPath += "&cursor=" + url.QueryEscape(cursor)
+			}
+			rec := f.doGet(t, reqPath, tok)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var resp telemetrycontract.TrajectoryRunsListResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			assert.False(t, resp.Truncated)
+			for _, r := range resp.Runs {
+				assert.False(t, seen[r.RunID], "duplicate run %s across pages", r.RunID)
+				seen[r.RunID] = true
+			}
+			if resp.NextCursor == "" {
+				break
+			}
+			cursor = resp.NextCursor
+		}
+		assert.Len(t, seen, totalRuns)
+		assert.True(t, seen["run-0000"])
+		assert.True(t, seen["run-1004"])
 	})
 }
 

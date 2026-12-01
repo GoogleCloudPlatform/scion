@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -204,6 +205,8 @@ func TestTrajectoryExportCLI_OverwriteTruncatesAndCollisionsAreUnique(t *testing
 		"a/b":   []byte("short-1"),
 		"a_b-2": []byte("short-2"),
 		"a:b":   []byte("short-3"),
+		"abc":   []byte("lower-abc"),
+		"ABC":   []byte("upper-ABC"),
 	}
 	svc := &stubTrajectoryService{
 		listRunSessionsFn: func(_ context.Context, agentID, runID string, _ *hubclient.TrajectoryListOptions) (*telemetrycontract.TrajectoryRunSessionsResponse, error) {
@@ -217,6 +220,8 @@ func TestTrajectoryExportCLI_OverwriteTruncatesAndCollisionsAreUnique(t *testing
 					{SessionID: "a/b", StepCount: 1, HasATIF: true},
 					{SessionID: "a_b-2", StepCount: 1, HasATIF: true},
 					{SessionID: "a:b", StepCount: 1, HasATIF: true},
+					{SessionID: "abc", StepCount: 1, HasATIF: true},
+					{SessionID: "ABC", StepCount: 1, HasATIF: true},
 				},
 			}, nil
 		},
@@ -253,8 +258,9 @@ func TestTrajectoryExportCLI_OverwriteTruncatesAndCollisionsAreUnique(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, []byte("short-1"), got)
 
-	// 2. Whole-run export with colliding sanitized IDs (including one literally
-	// matching the "-2" suffix of the first) must produce 3 distinct files.
+	// 2. Whole-run export with colliding sanitized IDs (including "-2" suffix
+	// collision AND case-only variants "abc"/"ABC") must produce 5 distinct
+	// files even under case-insensitive comparison (Windows/macOS).
 	outDir := filepath.Join(t.TempDir(), "colliding")
 	out.Reset()
 	cmdAll := newTrajectoryExportCmd()
@@ -264,12 +270,13 @@ func TestTrajectoryExportCLI_OverwriteTruncatesAndCollisionsAreUnique(t *testing
 
 	var summary trajectoryExportSummary
 	require.NoError(t, json.Unmarshal(out.Bytes(), &summary))
-	require.Len(t, summary.Exported, 3)
+	require.Len(t, summary.Exported, 5)
 
-	seenPaths := map[string]bool{}
+	seenFoldedPaths := map[string]bool{}
 	for _, f := range summary.Exported {
-		assert.False(t, seenPaths[f.Path], "duplicate export path %s", f.Path)
-		seenPaths[f.Path] = true
+		folded := strings.ToLower(f.Path)
+		assert.False(t, seenFoldedPaths[folded], "case-insensitive duplicate export path %s", f.Path)
+		seenFoldedPaths[folded] = true
 		data, err := os.ReadFile(f.Path)
 		require.NoError(t, err)
 		assert.Equal(t, payloads[f.SessionID], data)

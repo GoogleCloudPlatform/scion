@@ -150,10 +150,10 @@ type TrajectorySegmentStore interface {
 	ListCommittedTrajectorySegments(ctx context.Context, filter TrajectorySegmentListFilter) ([]*TrajectorySegment, bool, error)
 
 	// ListCommittedTrajectoryRuns returns per-run aggregate metadata across
-	// committed segments for an agent in deterministic (last_committed_at DESC,
-	// run_id ASC) order, along with hasMore indicating whether additional runs
-	// exist beyond offset+len(result).
-	ListCommittedTrajectoryRuns(ctx context.Context, projectID, agentID string, limit, offset int) ([]*TrajectoryRunAggregate, bool, error)
+	// committed segments for an agent in stable keyset order (run_id ASC),
+	// starting strictly after afterRunID when non-empty, along with hasMore
+	// indicating whether additional runs exist beyond limit.
+	ListCommittedTrajectoryRuns(ctx context.Context, projectID, agentID, afterRunID string, limit int) ([]*TrajectoryRunAggregate, bool, error)
 }
 
 // TrajectoryRunAggregate holds per-run summary aggregates over committed raw
