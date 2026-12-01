@@ -558,7 +558,7 @@ func runSCMContainerDispatch(
 	require.NotNil(t, client.lastCreateReq.Config.GitClone)
 
 	require.NoError(t, d.DispatchAgentStart(ctx, agent, "hello", false))
-	require.NotNil(t, client.lastStartExtras.GitClone)
+	require.NotNil(t, client.lastStartExtras.Workspace.GitClone)
 
 	return scmContainerDispatchSnapshot{
 		createEnv:         client.lastCreateReq.ResolvedEnv,
@@ -566,7 +566,7 @@ func runSCMContainerDispatch(
 		createTokenRemote: client.lastCreateReq.Config.GitClone.TokenRemote,
 		startEnv:          client.lastResolvedEnv,
 		startSecrets:      client.lastStartResolvedSecrets,
-		startTokenRemote:  client.lastStartExtras.GitClone.TokenRemote,
+		startTokenRemote:  client.lastStartExtras.Workspace.GitClone.TokenRemote,
 	}
 }
 
