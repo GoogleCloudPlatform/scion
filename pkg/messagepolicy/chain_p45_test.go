@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
@@ -1662,7 +1664,7 @@ func TestF6_ThreePlusJudgmentSteps_EvalAndSharedBudgetCancel(t *testing.T) {
 		require.Len(t, res, 1)
 		cls := res[0].Classification
 		assert.Equal(t, messagepolicy.ClassFailed, cls.Class)
-		assert.Contains(t, []string{provider.FailReasonCanceled, provider.FailReasonTimeout}, cls.Reason,
+		assert.Contains(t, []string{celengine.ReasonCanceled, celengine.ReasonTimeout}, cls.Reason,
 			"budget exhaustion on later judgment step must surface canceled/timeout")
 		assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, messagepolicy.OutcomeAdmit, messagepolicy.OutcomeReject, nil))
 		assert.Equal(t, messagepolicy.OutcomeAdmit, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, messagepolicy.OutcomeReject, messagepolicy.OutcomeAdmit, nil))
