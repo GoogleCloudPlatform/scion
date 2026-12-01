@@ -35,7 +35,7 @@ import (
 // scanned files named authz*.go/authorize*.go, and only matched the exact
 // identifier "CredentialDecoration" — so a reference through the
 // CredentialDecorationFromContext accessor, or a reference in any other file
-// (capabilities.go, authorized_list.go, audit_authz.go, auth.go, ...), passed
+// (authz_capabilities.go, authorized_list.go, authz_decision_audit.go, auth.go, ...), passed
 // silently. That version was fixed to scan every non-test production file in
 // pkg/hub.
 //

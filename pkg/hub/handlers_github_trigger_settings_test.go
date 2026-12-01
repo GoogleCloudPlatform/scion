@@ -807,7 +807,7 @@ func TestProjectGitHubTriggerSettings_Capabilities(t *testing.T) {
 	bindProjectRoleForGitHubTriggerTest(t, s, projID, viewerUser.ID, store.ProjectRoleViewer)
 
 	// test_super_admin holds project.update (via super_admin bypass on non-denied perms)
-	// but is explicitly denied github_trigger.configure by test_admin_policy.go.
+	// but is explicitly denied github_trigger.configure by authz_test_admin_policy.go.
 	issuer := taUser(t, s, "ght-cap-issuer", store.SystemRoleSuperAdmin)
 	testSuper := tsaIssue(t, srv, issuer, testAdminRoleSuperAdmin)
 	testSuperIdent := tsaIdentity(t, s, testSuper.Identity.ID)

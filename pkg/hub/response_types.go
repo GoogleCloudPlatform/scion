@@ -67,7 +67,7 @@ type AgentWithCapabilities struct {
 	// Pointers, so "" still reaches the wire while unset means omitted.
 	ResolvedTimezone *string `json:"resolvedTimezone,omitempty"`
 	TimezoneSource   *string `json:"timezoneSource,omitempty"`
-	// Authority is the agent's authority state (agent_authority_state.go):
+	// Authority is the agent's authority state (authz_agent_authority_state.go):
 	// set on the single-agent GET, and on full-view list items when the
 	// request carries include=authority; never for a request made with an
 	// agent delegated credential.

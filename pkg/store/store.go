@@ -825,7 +825,7 @@ type AgentStore interface {
 	// sorted-mode total order for (sort, dir): sort="updated" orders by
 	// COALESCE(last_activity_event, updated) dir, then created DESC, id
 	// DESC; sort="created" orders by created dir, then id DESC. Each row
-	// carries exactly the fields agentResource (pkg/hub/capabilities.go)
+	// carries exactly the fields agentResource (pkg/hub/authz_capabilities.go)
 	// reads, plus Phase/Created/Updated/LastActivityEvent for positioning
 	// and stats — see AgentMember.
 	//

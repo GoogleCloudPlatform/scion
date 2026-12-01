@@ -24,7 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// Where an agent's authority state (agent_authority_state.go) is shown:
+// Where an agent's authority state (authz_agent_authority_state.go) is shown:
 //   - the single-agent GET always includes it;
 //   - the agent list endpoints include it in the full view only when the
 //     request carries include=authority, so a list without it makes no

@@ -410,7 +410,7 @@ func TestCheckRowsEnforcedOrReserved_NonRouteUseIsNotEvidence(t *testing.T) {
 // package. The constant declarations themselves do not count, nor do the
 // role tables in pkg/hub/seed.go (BuiltInRoles and the *PermissionIDs
 // functions), nor the test-admin policy classification table
-// (testAdminPermissionPolicy, test_admin_policy.go): a role listing a
+// (testAdminPermissionPolicy, authz_test_admin_policy.go): a role listing a
 // permission is a grant, and a classification lists every permission,
 // neither is a check, and
 // TestPermissionRegistryRowsEnforcedOrReserved fails any role holding a
