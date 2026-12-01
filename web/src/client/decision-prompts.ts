@@ -271,6 +271,12 @@ export type AnswerDecisionResult =
       replacedBy?: DecisionView;
       /** details.reason, on 403 message_denied / chat_post_denied. */
       reason?: string;
+      /**
+       * True on 403 message_denied when delivery was triggered solely by the
+       * comment on an interpreted confirmation (removing the comment lets the
+       * confirm succeed without delivery).
+       */
+      commentOnly?: boolean;
     };
 
 /**
@@ -325,6 +331,7 @@ export async function answerDecision(
     ...(isDecisionView(details.decision) ? { decision: details.decision } : {}),
     ...(isDecisionView(details.replacedBy) ? { replacedBy: details.replacedBy } : {}),
     ...(typeof details.reason === 'string' ? { reason: details.reason } : {}),
+    ...(details.commentOnly === true ? { commentOnly: true } : {}),
   };
 }
 
@@ -358,6 +365,12 @@ export type AnswerDecisionSetResult =
       reasons?: Record<string, string>;
       /** details.reason, on 403 message_denied / chat_post_denied. */
       reason?: string;
+      /**
+       * True on 403 message_denied when delivery was triggered solely by the
+       * comment on an interpreted confirmation (removing the comment lets the
+       * confirm succeed without delivery).
+       */
+      commentOnly?: boolean;
     };
 
 /**
@@ -426,6 +439,7 @@ export async function answerDecisionSet(
     ...(decisions ? { decisions } : {}),
     ...(reasons ? { reasons } : {}),
     ...(typeof details.reason === 'string' ? { reason: details.reason } : {}),
+    ...(details.commentOnly === true ? { commentOnly: true } : {}),
   };
 }
 

@@ -474,11 +474,15 @@ func (s *Server) handleDecisionAnswer(w http.ResponseWriter, r *http.Request, ro
 	willDeliver := !askerGone && (outcome != store.DecisionOutcomeConfirm || comment != "")
 	if willDeliver {
 		if allowed, reason, _ := s.authorizeAgentMessage(ctx, user, asker, false); !allowed {
-			writeError(w, http.StatusForbidden, ErrCodeMessageDenied, "Message delivery denied", map[string]interface{}{
+			details := map[string]interface{}{
 				"reason":        mapReasonToCode(reason),
 				"senderMode":    "user",
 				"recipientMode": asker.MessageMode,
-			})
+			}
+			if outcome == store.DecisionOutcomeConfirm && comment != "" {
+				details["commentOnly"] = true
+			}
+			writeError(w, http.StatusForbidden, ErrCodeMessageDenied, "Message delivery denied", details)
 			return
 		}
 	}

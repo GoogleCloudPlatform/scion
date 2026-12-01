@@ -1563,7 +1563,22 @@ func TestDecisionSetAnswer_Comment_AllConfirmDeliveryAndAuth(t *testing.T) {
 		},
 	})
 	require.Equal(t, http.StatusForbidden, denyRR.Code, denyRR.Body.String())
-	assert.Contains(t, denyRR.Body.String(), ErrCodeMessageDenied)
+	denyCode, denyDetails := errorCodeAndDetails(t, denyRR)
+	assert.Equal(t, ErrCodeMessageDenied, denyCode)
+	assert.Equal(t, true, denyDetails["commentOnly"])
+
+	// Mixed override + confirm WITH comment when asker denies user messages -> 403 message_denied WITHOUT commentOnly.
+	overrideDenyRR := doRequestAsUser(t, f.srv, f.bob, http.MethodPost, "/api/v1/decision-prompts/"+promptMsg2.ID+"/answers", map[string]interface{}{
+		"comment": "Cannot deliver override",
+		"answers": []map[string]interface{}{
+			{"decision_row_id": promptRes2.Decisions[0].RowID, "choice_id": "2"},
+			{"decision_row_id": promptRes2.Decisions[1].RowID, "choice_id": "2"},
+		},
+	})
+	require.Equal(t, http.StatusForbidden, overrideDenyRR.Code, overrideDenyRR.Body.String())
+	overrideCode, overrideDetails := errorCodeAndDetails(t, overrideDenyRR)
+	assert.Equal(t, ErrCodeMessageDenied, overrideCode)
+	assert.NotContains(t, overrideDetails, "commentOnly")
 
 	// Confirm without comment still succeeds and delivers nothing.
 	beforeNoCmt := len(f.dispatcher.getMessages())
