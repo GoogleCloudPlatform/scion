@@ -168,6 +168,24 @@ func (s *BackfillService) Run(ctx context.Context, cfg BackfillConfig) (*Backfil
 			return nil, fmt.Errorf("listing messages: %w", err)
 		}
 
+		var legacyThreadIDs map[string]string
+		if lr, ok := s.msgStore.(store.LegacyThreadIDReader); ok {
+			unattributedIDs := make([]string, 0, len(page.Items))
+			for i := range page.Items {
+				m := &page.Items[i]
+				if !m.Broadcasted && m.ConversationID == "" {
+					unattributedIDs = append(unattributedIDs, m.ID)
+				}
+			}
+			if len(unattributedIDs) > 0 {
+				var lrErr error
+				legacyThreadIDs, lrErr = lr.GetMessageLegacyThreadIDs(ctx, unattributedIDs)
+				if lrErr != nil {
+					return nil, fmt.Errorf("reading legacy message thread_ids: %w", lrErr)
+				}
+			}
+		}
+
 		for i := range page.Items {
 			msg := &page.Items[i]
 			result.TotalProcessed++
@@ -184,7 +202,7 @@ func (s *BackfillService) Run(ctx context.Context, cfg BackfillConfig) (*Backfil
 				continue
 			}
 
-			g, deriveErr := s.groupForMessage(msg, cfg.ProjectID, groups)
+			g, deriveErr := s.groupForMessage(msg, legacyThreadIDs[msg.ID], cfg.ProjectID, groups)
 			if deriveErr != nil {
 				// Classify and record the derive failure (DEF-114).
 				var de *DeriveError
@@ -260,12 +278,12 @@ func (s *BackfillService) Run(ctx context.Context, cfg BackfillConfig) (*Backfil
 // groupForMessage finds or creates the conversation group for a message.
 // Returns (nil, err) when key derivation fails; the caller propagates the
 // error into result.Errors with the actual cause (DEF-114).
-func (s *BackfillService) groupForMessage(msg *store.Message, projectID string, groups map[string]*conversationGroup) (*conversationGroup, error) {
+func (s *BackfillService) groupForMessage(msg *store.Message, legacyThreadID, projectID string, groups map[string]*conversationGroup) (*conversationGroup, error) {
 	senderKind, senderID := parsePrincipal(msg.Sender, msg.SenderID)
 	recipientKind, recipientID := parsePrincipal(msg.Recipient, msg.RecipientID)
 
 	extRef, derivedKind, _, deriveErr := DeriveConversationKey(KeyInputs{
-		ThreadID:      msg.ThreadID,
+		ThreadID:      legacyThreadID,
 		ProjectID:     projectID,
 		SenderKind:    senderKind,
 		SenderID:      senderID,

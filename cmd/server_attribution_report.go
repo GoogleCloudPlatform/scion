@@ -257,6 +257,24 @@ func runAttributionReportForProject(ctx context.Context, s store.Store, projectI
 			return nil, fmt.Errorf("listing messages: %w", err)
 		}
 
+		var legacyThreadIDs map[string]string
+		if lr, ok := s.(store.LegacyThreadIDReader); ok {
+			unattributedIDs := make([]string, 0, len(page.Items))
+			for i := range page.Items {
+				m := &page.Items[i]
+				if m.ConversationID == "" && !m.Broadcasted {
+					unattributedIDs = append(unattributedIDs, m.ID)
+				}
+			}
+			if len(unattributedIDs) > 0 {
+				var lrErr error
+				legacyThreadIDs, lrErr = lr.GetMessageLegacyThreadIDs(ctx, unattributedIDs)
+				if lrErr != nil {
+					return nil, fmt.Errorf("reading legacy message thread_ids: %w", lrErr)
+				}
+			}
+		}
+
 		for i := range page.Items {
 			msg := &page.Items[i]
 			report.Total++
@@ -273,7 +291,7 @@ func runAttributionReportForProject(ctx context.Context, s store.Store, projectI
 
 			// Collect diagnostic examples using DeriveConversationKey
 			// (thread-key precedence handles Divergence 1).
-			collectDiagnosticExample(report, msg, projectID)
+			collectDiagnosticExample(report, msg, legacyThreadIDs[msg.ID], projectID)
 		}
 
 		if page.NextCursor == "" {
@@ -328,7 +346,7 @@ func runAttributionReportForProject(ctx context.Context, s store.Store, projectI
 //
 // The Backfillable, SurfaceConflict, and Unresolvable counts are populated
 // from the dry-run backfill result in runAttributionReportForProject, not here.
-func collectDiagnosticExample(report *AttributionReport, msg *store.Message, projectID string) {
+func collectDiagnosticExample(report *AttributionReport, msg *store.Message, legacyThreadID, projectID string) {
 	senderKind, senderID := parsePrincipalForReport(msg.Sender, msg.SenderID)
 	recipientKind, recipientID := parsePrincipalForReport(msg.Recipient, msg.RecipientID)
 
@@ -336,7 +354,7 @@ func collectDiagnosticExample(report *AttributionReport, msg *store.Message, pro
 	// precedence (Case 2) means thread messages succeed regardless of
 	// principal UUID status.
 	_, _, _, deriveErr := messaging.DeriveConversationKey(messaging.KeyInputs{
-		ThreadID:      msg.ThreadID,
+		ThreadID:      legacyThreadID,
 		ProjectID:     projectID,
 		SenderKind:    senderKind,
 		SenderID:      senderID,
@@ -377,7 +395,7 @@ func collectDiagnosticExample(report *AttributionReport, msg *store.Message, pro
 			MessageID:   msg.ID,
 			SenderID:    senderID,
 			RecipientID: recipientID,
-			ThreadID:    msg.ThreadID,
+			ThreadID:    legacyThreadID,
 			DeriveError: deriveErr.Error(),
 		})
 	}

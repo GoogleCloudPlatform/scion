@@ -467,7 +467,6 @@ func (s *Server) decisionDismissResponseStoreMessage(ctx context.Context, user U
 		Type:           messages.TypeDecisionResponse,
 		AgentID:        first.AskerAgentID,
 		Channel:        "web",
-		ThreadID:       chatKey,
 		ConversationID: first.ConversationID,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      now,

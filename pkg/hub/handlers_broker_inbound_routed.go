@@ -562,8 +562,7 @@ func (s *Server) dispatchRoutedRecipient(
 	// Phase 5: inferred DM/thread conversation.
 	senderUserID := params.req.Message.SenderID
 	if effectiveConv == nil {
-		convFromPhase5, convErr := s.resolvePhase5Conversation(
-			ctx, "", params.req.ProjectID, senderUserID, agent.ID, params.req.Message.Channel)
+		convFromPhase5, convErr := s.resolvePhase5Conversation(ctx, senderUserID, agent.ID)
 		if convErr != nil {
 			messaging.WriteDenialMetrics.Inc("broker.routed.dm")
 			result.Status = "conversation_not_resolved"
@@ -603,13 +602,6 @@ func (s *Server) dispatchRoutedRecipient(
 	// and awaiting_session hold/re-drive, while preserving the non-fatal
 	// PersistenceWarning fallback when CreateMessage fails. When hub.conduit_deliver
 	// is off, preserve exact Phase A dispatch-first ordering.
-	storeThreadID := params.req.LegacyRef
-	if storeThreadID == "" {
-		storeThreadID = params.req.ExternalRef
-	}
-	if effectiveConv != nil && strings.HasPrefix(effectiveConv.ExternalRef, "dm:") {
-		storeThreadID = effectiveConv.ExternalRef
-	}
 	storeMsg := &store.Message{
 		ID:            msgID,
 		ProjectID:     params.req.ProjectID,
@@ -622,7 +614,6 @@ func (s *Server) dispatchRoutedRecipient(
 		Urgent:        msg.Urgent,
 		AgentID:       agent.ID,
 		Channel:       msg.Channel,
-		ThreadID:      storeThreadID,
 		DispatchState: store.MessageDispatchDispatched,
 		CreatedAt:     params.now,
 	}

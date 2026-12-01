@@ -341,18 +341,33 @@ func (sc *actionInboxScope) preloadPromptMessages(ctx context.Context, messageID
 }
 
 func (sc *actionInboxScope) getPromptMessage(ctx context.Context, messageID string) *store.Message {
+	m, _ := sc.getPromptMessageStrict(ctx, messageID)
+	return m
+}
+
+// getPromptMessageStrict loads the prompt message for messageID, memoising
+// hits and ErrNotFound but never memoising transient store errors so authz
+// callers can fail closed without caching a lookup failure.
+func (sc *actionInboxScope) getPromptMessageStrict(ctx context.Context, messageID string) (*store.Message, error) {
 	if messageID == "" {
-		return nil
+		return nil, nil
 	}
 	if sc.promptLoaded[messageID] {
-		return sc.promptMsgMemo[messageID]
+		return sc.promptMsgMemo[messageID], nil
+	}
+	m, err := sc.srv.store.GetMessage(ctx, messageID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			sc.promptLoaded[messageID] = true
+			return nil, nil
+		}
+		return nil, err
 	}
 	sc.promptLoaded[messageID] = true
-	if m, err := sc.srv.store.GetMessage(ctx, messageID); err == nil && m != nil {
+	if m != nil {
 		sc.promptMsgMemo[messageID] = m
-		return m
 	}
-	return nil
+	return m, nil
 }
 
 func (sc *actionInboxScope) isRecipient(ctx context.Context, chatKey, messageID string, answering bool) bool {

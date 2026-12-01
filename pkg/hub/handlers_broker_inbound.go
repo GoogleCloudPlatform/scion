@@ -374,7 +374,7 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 	var convFromPhase5 *messaging.ConversationResult
 	if !req.Message.Broadcasted && preDispatchConvResult == nil {
 		var convErr error
-		convFromPhase5, convErr = s.resolvePhase5Conversation(r.Context(), "", agent.ProjectID, senderUserID, agent.ID, req.Message.Channel)
+		convFromPhase5, convErr = s.resolvePhase5Conversation(r.Context(), senderUserID, agent.ID)
 		if convErr != nil {
 			messaging.WriteDenialMetrics.Inc("broker.dm")
 			s.messageLog.Error("conversation resolution failed", "error", convErr)
@@ -435,13 +435,6 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 	// Dispatch is skipped while the recipient is mid-`scion reincarnate`;
 	// the persisted row is then stamped "deferred" via agentReincarnating.
 	agentReincarnating := reincarnationInFlight(agent)
-	storeThreadID := req.LegacyRef
-	if storeThreadID == "" {
-		storeThreadID = req.ExternalRef
-	}
-	if effectiveConv != nil && strings.HasPrefix(effectiveConv.ExternalRef, "dm:") {
-		storeThreadID = effectiveConv.ExternalRef
-	}
 	storeMsg := &store.Message{
 		ID:            brokerInboundMsgID,
 		ProjectID:     agent.ProjectID,
@@ -454,7 +447,6 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 		Urgent:        req.Message.Urgent,
 		AgentID:       agent.ID,
 		Channel:       req.Message.Channel,
-		ThreadID:      storeThreadID,
 		Broadcasted:   req.Message.Broadcasted,
 		DispatchState: store.MessageDispatchDispatched,
 		CreatedAt:     now,
@@ -484,7 +476,7 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 	persistInbound := func() error {
 		// Divergence logging and consistency check.
 		if !storeMsg.Broadcasted {
-			oldRouting := messaging.OldRoutingFromMessage(senderUserID, agent.ID, storeMsg.ThreadID)
+			oldRouting := messaging.OldRoutingFromMessage(senderUserID, agent.ID, "")
 			convID := ""
 			actualRef := ""
 			if effectiveConv != nil {
@@ -503,7 +495,7 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 			// off the request path with its own deadline.
 			messaging.GoConsistencyCheck(messaging.ConsistencyInput{
 				Store: s.store, Log: log, MessageID: storeMsg.ID, ConversationID: convID,
-				ThreadID: storeMsg.ThreadID, SenderID: senderUserID, RecipientID: agent.ID,
+				SenderID: senderUserID, RecipientID: agent.ID,
 			}, func(ctx context.Context, in messaging.ConsistencyInput) {
 				if consistent := messaging.CheckConversationConsistency(ctx, in.Store, in.MessageID, in.ConversationID, in.ThreadID, in.SenderID, in.RecipientID, in.Log); !consistent {
 					in.Log.Warn("DEF-3: conversation consistency mismatch (inbound broker)",
@@ -707,14 +699,15 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// Validated dm: key: advance the sender's v2 watermarks before
 		// publish; their web client refetches unread state on this event.
-		if strings.HasPrefix(storeMsg.ThreadID, "dm:") && senderUserID != "" {
+		if effectiveConv != nil && effectiveConv.Kind == "direct" && strings.HasPrefix(effectiveConv.ExternalRef, "dm:") && senderUserID != "" {
+			dmKey := effectiveConv.ExternalRef
 			s.mu.RLock()
 			dmWcs := s.webChatStore
 			s.mu.RUnlock()
 			if dmWcs != nil {
-				registerDMParticipants(r.Context(), dmWcs, storeMsg.ThreadID)
-				s.touchConversationActivity(r.Context(), storeMsg.ThreadID, storeMsg.ID)
-				s.autoAdvanceSenderReadState(r.Context(), senderUserID, storeMsg.ThreadID, storeMsg.ID)
+				registerDMParticipants(r.Context(), dmWcs, dmKey)
+				s.touchConversationActivity(r.Context(), dmKey, storeMsg.ID)
+				s.autoAdvanceSenderReadState(r.Context(), senderUserID, dmKey, storeMsg.ID)
 			}
 		}
 		s.events.PublishUserMessage(r.Context(), storeMsg, boundAttachments, nil)
@@ -830,25 +823,8 @@ func resolveSenderUserID(ctx context.Context, st store.Store, senderID, sender s
 // message rather than dispatching without a conversation.
 func (s *Server) resolvePhase5Conversation(
 	ctx context.Context,
-	threadID, projectID, senderUserID, agentID, channel string,
+	senderUserID, agentID string,
 ) (*messaging.ConversationResult, error) {
-	if threadID != "" {
-		var threadOpts []messaging.ThreadConversationOption
-		s.mu.RLock()
-		wcs := s.webChatStore
-		s.mu.RUnlock()
-		if wcs != nil {
-			threadOpts = append(threadOpts, messaging.WithTopicLookup(wcs))
-		}
-		if surface := s.channelToSurface(channel, s.messageLog); surface != "native" {
-			threadOpts = append(threadOpts, messaging.WithThreadSurface(surface))
-		}
-		// A25.6 F1/F3: threadID may carry a dm: prefix, in which case this
-		// resolves as kind=="direct"; register both principals so the
-		// conversation is discoverable via `conversation list`.
-		threadOpts = append(threadOpts, messaging.WithThreadParticipants(s.store))
-		return messaging.ResolveOrCreateThreadConversation(ctx, s.store, s.messageLog, threadID, projectID, threadOpts...)
-	}
 	if senderUserID != "" && agentID != "" {
 		return messaging.ResolveOrCreateDMConversation(ctx, s.store, s.store, s.messageLog, "user", senderUserID, "agent", agentID)
 	}

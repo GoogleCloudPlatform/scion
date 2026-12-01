@@ -1117,13 +1117,14 @@ func (p *MessageBrokerProxy) deliverToUser(ctx context.Context, projectID, topic
 	}
 
 	if len(msg.MentionedUserIDs) > 0 {
+		mentionChatKey := nativeChatKeyFromConversation(ctx, p.store, storeMsg.ConversationID)
 		if p.recordHumanMentions != nil {
-			p.recordHumanMentions(ctx, storeMsg.ThreadID, storeMsg.ID, msg.MentionedUserIDs)
-		} else if p.webChatStore != nil && storeMsg.ThreadID != "" &&
-			!strings.HasPrefix(storeMsg.ThreadID, "dm:") && !strings.HasPrefix(storeMsg.ThreadID, "agent:") {
-			if err := p.webChatStore.RecordMentions(ctx, storeMsg.ThreadID, storeMsg.ID, msg.MentionedUserIDs); err != nil {
+			p.recordHumanMentions(ctx, mentionChatKey, storeMsg.ID, msg.MentionedUserIDs)
+		} else if p.webChatStore != nil && mentionChatKey != "" &&
+			!strings.HasPrefix(mentionChatKey, "dm:") && !strings.HasPrefix(mentionChatKey, "agent:") {
+			if err := p.webChatStore.RecordMentions(ctx, mentionChatKey, storeMsg.ID, msg.MentionedUserIDs); err != nil {
 				p.log.Warn("chat: failed to record mentions",
-					"conversation_key", storeMsg.ThreadID, "message_id", storeMsg.ID, "error", err)
+					"conversation_key", mentionChatKey, "message_id", storeMsg.ID, "error", err)
 			}
 		}
 	}
@@ -1140,6 +1141,32 @@ func (p *MessageBrokerProxy) deliverToUser(ctx context.Context, projectID, topic
 	recorded = true
 }
 
+// nativeChatKeyFromConversation resolves the native webchat key ("dm:..." for
+// direct conversations, topic UUID for native project topic groups) from a
+// stored conversation ID. Returns "" when missing or non-native.
+func nativeChatKeyFromConversation(ctx context.Context, convStore store.ConversationStore, conversationID string) string {
+	if convStore == nil || conversationID == "" {
+		return ""
+	}
+	conv, err := convStore.GetConversation(ctx, conversationID)
+	if err != nil || conv == nil {
+		return ""
+	}
+	if conv.Surface != "" && conv.Surface != "native" {
+		return ""
+	}
+	if conv.Kind == "direct" {
+		if strings.HasPrefix(conv.ExternalRef, "dm:") {
+			return conv.ExternalRef
+		}
+		return ""
+	}
+	if _, topicID, err := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); err == nil && topicID != "" {
+		return topicID
+	}
+	return ""
+}
+
 // afterUserMessagePersisted runs the watermark steps of a stored user
 // message, with its stored id, before its SSE event is published: the DM or
 // topic watermark, then the cross-channel DM watermark. deliverToUser runs
@@ -1147,7 +1174,7 @@ func (p *MessageBrokerProxy) deliverToUser(ctx context.Context, projectID, topic
 // (ptone/scion#4596, decision D2), so a client that refetches the rail on
 // the event already sees the new last_message_id.
 func (p *MessageBrokerProxy) afterUserMessagePersisted(ctx context.Context, storeMsg *store.Message) {
-	stampUserMessageWatermarks(ctx, p.webChatStore, storeMsg, p.log)
+	stampUserMessageWatermarks(ctx, p.webChatStore, p.store, storeMsg, p.log)
 }
 
 // stampUserMessageWatermarks updates the webchat topic or DM watermarks
@@ -1157,7 +1184,7 @@ func (p *MessageBrokerProxy) afterUserMessagePersisted(ctx context.Context, stor
 // !persisting broker fallback), and NotificationDispatcher.createInboxMessage
 // so unread badges and rail state update even when the message broker is
 // disabled (ptone/scion#9641).
-func stampUserMessageWatermarks(ctx context.Context, wcs WebChatStore, storeMsg *store.Message, log *slog.Logger) {
+func stampUserMessageWatermarks(ctx context.Context, wcs WebChatStore, convStore store.ConversationStore, storeMsg *store.Message, log *slog.Logger) {
 	if wcs == nil || storeMsg == nil {
 		return
 	}
@@ -1165,42 +1192,53 @@ func stampUserMessageWatermarks(ctx context.Context, wcs WebChatStore, storeMsg 
 		log = slog.Default()
 	}
 
-	// Stamp the DM watermark with the store-assigned message ID. The web
-	// channel spoke already registered the participant rows and bumped
-	// last_activity_at, but it runs before the ID exists — without this the
-	// unread indicator (last_message_id != last_read_message_id) never fires
-	// for agent replies.
-	if storeMsg.ThreadID != "" {
-		switch {
-		case strings.HasPrefix(storeMsg.ThreadID, "dm:"):
-			registerDMParticipants(ctx, wcs, storeMsg.ThreadID)
-			if err := wcs.TouchDMActivity(ctx, storeMsg.ThreadID, storeMsg.ID); err != nil {
-				log.Error("Failed to stamp DM watermark",
-					"thread_id", storeMsg.ThreadID, "error", err)
+	var (
+		chatKey  string
+		convKind string
+	)
+	if convStore != nil && storeMsg.ConversationID != "" {
+		if conv, err := convStore.GetConversation(ctx, storeMsg.ConversationID); err == nil && conv != nil {
+			convKind = conv.Kind
+			if conv.Surface == "" || conv.Surface == "native" {
+				if conv.Kind == "direct" {
+					if strings.HasPrefix(conv.ExternalRef, "dm:") {
+						chatKey = conv.ExternalRef
+					}
+				} else if _, topicID, pErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); pErr == nil && topicID != "" {
+					chatKey = topicID
+				}
 			}
-		case !strings.HasPrefix(storeMsg.ThreadID, "agent:"):
-			// Space topic. Same reasoning as DMs: the topic's unread dot is
-			// driven by last_message_id, and the spoke stamped only the
-			// activity timestamp.
-			if err := wcs.TouchTopicActivity(ctx, storeMsg.ThreadID, storeMsg.ID); err != nil {
+		}
+	}
+
+	// Stamp the DM or topic watermark with the store-assigned message ID.
+	if chatKey != "" {
+		switch {
+		case strings.HasPrefix(chatKey, "dm:"):
+			registerDMParticipants(ctx, wcs, chatKey)
+			if err := wcs.TouchDMActivity(ctx, chatKey, storeMsg.ID); err != nil {
+				log.Error("Failed to stamp DM watermark",
+					"conversation_key", chatKey, "conversation_id", storeMsg.ConversationID, "error", err)
+			}
+		case !strings.HasPrefix(chatKey, "agent:"):
+			if err := wcs.TouchTopicActivity(ctx, chatKey, storeMsg.ID); err != nil {
 				log.Error("Failed to stamp topic watermark",
-					"thread_id", storeMsg.ThreadID, "error", err)
+					"conversation_key", chatKey, "conversation_id", storeMsg.ConversationID, "error", err)
 			}
 		}
 	}
 
 	// Cross-channel DM fix: when a message arrives from a non-web channel
-	// (e.g. Discord), its ThreadID is not a DM key, so TouchDMActivity above
-	// is never called. Build the canonical DM key from the sender and
-	// recipient and touch it explicitly so the web chat's unread indicator
-	// tracks per-conversation, not per-channel.
+	// (e.g. Discord), its conversation is non-native so chatKey above is empty.
+	// Build the canonical DM key from the sender and recipient and touch it
+	// explicitly so the web chat's unread indicator tracks per-conversation,
+	// not per-channel.
 	//
-	// Guard: skip @mention fan-out copies. When a user is @mentioned in a
-	// space thread, the routed copy also has SenderID + RecipientID set, but
-	// it is NOT a DM — touching DM activity for it would create phantom
-	// unread indicators for conversations that don't exist.
+	// Guard: skip @mention fan-out copies and non-direct conversations so we
+	// never create phantom unread indicators for group conversations.
 	if storeMsg.SenderID != "" && storeMsg.RecipientID != "" &&
-		!strings.HasPrefix(storeMsg.ThreadID, "dm:") &&
+		!strings.HasPrefix(chatKey, "dm:") &&
+		(convKind == "" || convKind == "direct") &&
 		storeMsg.Type != messages.TypeMention {
 		senderKind, sOK := messages.PrincipalKindFromAddress(storeMsg.Sender)
 		recipientKind, rOK := messages.PrincipalKindFromAddress(storeMsg.Recipient)
@@ -1210,7 +1248,7 @@ func stampUserMessageWatermarks(ctx context.Context, wcs WebChatStore, storeMsg 
 				registerDMParticipants(ctx, wcs, dmKey)
 				if touchErr := wcs.TouchDMActivity(ctx, dmKey, storeMsg.ID); touchErr != nil {
 					log.Error("Failed to stamp cross-channel DM watermark",
-						"dm_key", dmKey, "thread_id", storeMsg.ThreadID, "error", touchErr)
+						"dm_key", dmKey, "conversation_id", storeMsg.ConversationID, "error", touchErr)
 				}
 			}
 		}
@@ -1300,39 +1338,6 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 	if convResult != nil && storeMsg.ConversationID == "" {
 		storeMsg.ConversationID = convResult.ConversationID
 	}
-	// P5d keeps writing store.Message.ThreadID (stopping DB writes is P5e) even
-	// though StructuredMessage.ThreadID is gone from the wire. Agent lifecycle
-	// notifications (TypeStateChange or Status != "", e.g. WAITING_FOR_INPUT)
-	// intentionally leave ThreadID empty so subscribers like scion-a2a-bridge
-	// can distinguish agent-wide status notifications from direct replies.
-	if storeMsg.ThreadID == "" && msg.Type != messages.TypeStateChange && msg.Type != messages.TypeMention && msg.Status == "" {
-		switch {
-		case msg.Conversation != nil && msg.Conversation.Kind == "direct":
-			if senderKind, sOK := messages.PrincipalKindFromAddress(msg.Sender); sOK {
-				if recipientKind, rOK := messages.PrincipalKindFromAddress(msg.Recipient); rOK && msg.SenderID != "" && msg.RecipientID != "" {
-					if dmKey, err := messages.DMConversationKey(senderKind, msg.SenderID, recipientKind, msg.RecipientID); err == nil {
-						storeMsg.ThreadID = dmKey
-					}
-				}
-			}
-		case msg.Conversation != nil && msg.Conversation.ExternalRef != "":
-			storeMsg.ThreadID = msg.Conversation.ExternalRef
-		case convResult != nil && convResult.ExternalRef != "" && msg.Type != messages.TypeMention:
-			storeMsg.ThreadID = convResult.ExternalRef
-		case storeMsg.ConversationID != "" && p.store != nil:
-			if conv, err := p.store.GetConversation(ctx, storeMsg.ConversationID); err == nil && conv != nil {
-				if conv.Kind == "direct" {
-					storeMsg.ThreadID = conv.ExternalRef
-				} else if conv.ExternalRef != "" {
-					if _, nativeRef, pErr := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); pErr == nil {
-						storeMsg.ThreadID = nativeRef
-					} else {
-						storeMsg.ThreadID = conv.ExternalRef
-					}
-				}
-			}
-		}
-	}
 	if msg.Channel == "web" && storeMsg.ConversationID == "" {
 		messaging.WriteDenialMetrics.Inc("mb.user.unresolved")
 		p.log.Error("native web message conversation could not be resolved, message not persisted",
@@ -1360,7 +1365,7 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 
 	default:
 		// No pre-resolved conversation — compare old-model vs new-model routing.
-		oldRouting := messaging.OldRoutingFromMessage(msg.SenderID, msg.RecipientID, storeMsg.ThreadID)
+		oldRouting := messaging.OldRoutingFromMessage(msg.SenderID, msg.RecipientID, "")
 		convID := ""
 		actualRef := ""
 		if convResult != nil {
@@ -1378,13 +1383,9 @@ func (p *MessageBrokerProxy) resolveUserMessageConversation(ctx context.Context,
 	}
 	// DEF-3: Independent consistency check against prior messages, run off
 	// the delivery path with its own deadline.
-	consistencyThreadID := storeMsg.ThreadID
-	if strings.HasPrefix(consistencyThreadID, "dm:") {
-		consistencyThreadID = ""
-	}
 	messaging.GoConsistencyCheck(messaging.ConsistencyInput{
 		Store: p.store, Log: p.log, MessageID: storeMsg.ID, ConversationID: storeMsg.ConversationID,
-		ThreadID: consistencyThreadID, SenderID: msg.SenderID, RecipientID: msg.RecipientID,
+		SenderID: msg.SenderID, RecipientID: msg.RecipientID,
 	}, func(ctx context.Context, in messaging.ConsistencyInput) {
 		if consistent := messaging.CheckConversationConsistency(ctx, in.Store, in.MessageID, in.ConversationID, in.ThreadID, in.SenderID, in.RecipientID, in.Log); !consistent {
 			in.Log.Warn("DEF-3: conversation consistency mismatch (user message from broker)",
@@ -1626,7 +1627,7 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 			return
 		}
 		// Always log divergence — even when convResult is nil, that is a divergence signal.
-		oldRouting := messaging.OldRoutingFromMessage(msg.SenderID, agent.ID, storeMsg.ThreadID)
+		oldRouting := messaging.OldRoutingFromMessage(msg.SenderID, agent.ID, "")
 		convID := ""
 		actualRef := ""
 		if convResult != nil {
@@ -1645,7 +1646,7 @@ func (p *MessageBrokerProxy) deliverToAgent(ctx context.Context, projectID, agen
 		// off the delivery path with its own deadline.
 		messaging.GoConsistencyCheck(messaging.ConsistencyInput{
 			Store: p.store, Log: p.log, MessageID: storeMsg.ID, ConversationID: convID,
-			ThreadID: storeMsg.ThreadID, SenderID: msg.SenderID, RecipientID: agent.ID,
+			SenderID: msg.SenderID, RecipientID: agent.ID,
 		}, func(ctx context.Context, in messaging.ConsistencyInput) {
 			if consistent := messaging.CheckConversationConsistency(ctx, in.Store, in.MessageID, in.ConversationID, in.ThreadID, in.SenderID, in.RecipientID, in.Log); !consistent {
 				in.Log.Warn("DEF-3: conversation consistency mismatch (agent message from broker)",

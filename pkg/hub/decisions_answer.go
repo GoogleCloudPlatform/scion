@@ -302,8 +302,19 @@ func (s *Server) loadAuthorizedDecision(w http.ResponseWriter, ctx context.Conte
 		return nil, "", false
 	}
 	chatKey := d.ChatKey
-	if chatKey == "" && prompt != nil {
-		chatKey = prompt.ThreadID
+	if chatKey == "" {
+		convID := d.ConversationID
+		if convID == "" && prompt != nil {
+			convID = prompt.ConversationID
+		}
+		if convID != "" {
+			derived, cerr := s.chatKeyForConversationID(ctx, convID)
+			if cerr != nil {
+				writeErrorFromErr(w, cerr, "")
+				return nil, "", false
+			}
+			chatKey = derived
+		}
 	}
 	if chatKey == "" {
 		NotFound(w, "Decision")
@@ -697,7 +708,6 @@ func (s *Server) decisionResponseStoreMessage(ctx context.Context, user UserIden
 		Type:           messages.TypeDecisionResponse,
 		AgentID:        d.AskerAgentID,
 		Channel:        "web",
-		ThreadID:       chatKey,
 		ConversationID: d.ConversationID,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().UTC(),
@@ -808,12 +818,16 @@ func (s *Server) publishDecisionResponse(ctx context.Context, m *store.Message, 
 	view := decisionResponseViewOf(a, d)
 	pubCtx := context.WithoutCancel(ctx)
 	opt := withDecisionEvent(&decisionEventPayload{Response: &view})
-	s.touchConversationActivity(pubCtx, m.ThreadID, m.ID)
+	chatKey := d.ChatKey
+	if chatKey == "" {
+		chatKey, _ = s.chatKeyForConversationID(pubCtx, m.ConversationID)
+	}
+	s.touchConversationActivity(pubCtx, chatKey, m.ID)
 	if strings.HasPrefix(m.Sender, "user:") {
-		s.autoAdvanceSenderReadState(pubCtx, m.SenderID, m.ThreadID, m.ID)
+		s.autoAdvanceSenderReadState(pubCtx, m.SenderID, chatKey, m.ID)
 	}
 	s.events.PublishUserMessage(pubCtx, m, nil, nil, opt)
-	if !strings.HasPrefix(m.ThreadID, "dm:") {
+	if !strings.HasPrefix(chatKey, "dm:") {
 		s.fanOutThreadMessageToMembersAsync(pubCtx, m, nil, nil, opt)
 	}
 }
@@ -878,7 +892,8 @@ func (s *Server) publishDecisionUpdated(ctx context.Context, prompt *store.Messa
 	if prompt == nil {
 		return
 	}
-	s.publishDecisionUpdatedAt(ctx, prompt.ProjectID, prompt.ID, prompt.ThreadID, view)
+	chatKey, _ := s.chatKeyForConversationID(ctx, prompt.ConversationID)
+	s.publishDecisionUpdatedAt(ctx, prompt.ProjectID, prompt.ID, chatKey, view)
 }
 
 // publishDecisionUpdatedAt publishes chat.decision.updated using the decision's

@@ -611,8 +611,7 @@ func deriveH2FactSnapshot(in *h2PolicyInput) h2FactSnapshot {
 		isGroup = res.ConvResult.Kind == "group"
 	} else {
 		isGroup = strings.HasPrefix(res.Recipient, "thread:") ||
-			strings.HasPrefix(res.Recipient, "conv:") ||
-			(req.ThreadID != "" && !strings.HasPrefix(req.ThreadID, "dm:") && !strings.HasPrefix(req.ThreadID, "agent:"))
+			strings.HasPrefix(res.Recipient, "conv:")
 	}
 
 	msgBody := req.Msg
@@ -655,8 +654,6 @@ func deriveH2FactSnapshot(in *h2PolicyInput) h2FactSnapshot {
 			snap.recipientSlug = strings.TrimPrefix(res.Recipient, "thread:")
 		case strings.HasPrefix(res.Recipient, "conv:"):
 			snap.recipientSlug = strings.TrimPrefix(res.Recipient, "conv:")
-		case req.ThreadID != "":
-			snap.recipientSlug = req.ThreadID
 		default:
 			snap.recipientSlug = snap.recipientID
 		}

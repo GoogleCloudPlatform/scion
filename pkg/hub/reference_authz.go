@@ -188,6 +188,31 @@ func (s *Server) chatKeyForConversationID(ctx context.Context, convID string) (s
 	return "", nil
 }
 
+// resolveConversationForEvent derives a conversation's kind and native web
+// chat projection key ("dm:..." or topic UUID) for eventBuilder SSE fan-out.
+func (s *Server) resolveConversationForEvent(ctx context.Context, conversationID string) (kind, chatKey string) {
+	if conversationID == "" || s.store == nil {
+		return "", ""
+	}
+	conv, err := s.store.GetConversation(ctx, conversationID)
+	if err != nil || conv == nil {
+		return "", ""
+	}
+	if conv.Surface != "" && conv.Surface != "native" {
+		return conv.Kind, ""
+	}
+	if conv.Kind == "direct" {
+		if strings.HasPrefix(conv.ExternalRef, "dm:") {
+			return conv.Kind, conv.ExternalRef
+		}
+		return conv.Kind, ""
+	}
+	if _, topicID, err := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); err == nil && topicID != "" {
+		return conv.Kind, topicID
+	}
+	return conv.Kind, ""
+}
+
 // attachmentLinkScanLimit bounds how many linked messages the download check
 // looks at for a file uploaded in a direct message.
 const attachmentLinkScanLimit = 20

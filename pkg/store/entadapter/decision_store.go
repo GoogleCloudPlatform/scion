@@ -326,9 +326,6 @@ func (c *CompositeStore) createDecisionPromptTx(ctx context.Context, in *store.D
 			chatKey = decisionChatKeyFromConversation(string(conv.Kind), conv.ExternalRef)
 		}
 	}
-	if chatKey == "" {
-		chatKey = in.Message.ThreadID
-	}
 
 	// 7. The decision rows.
 	creates := make([]*ent.DecisionCreate, len(keyed))

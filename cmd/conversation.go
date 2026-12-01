@@ -833,7 +833,6 @@ func writeGetMessageText(ctx context.Context, client hubclient.Client, out io.Wr
 	_, _ = fmt.Fprintf(tw, "READ\t%t\n", msg.Read)
 	_, _ = fmt.Fprintf(tw, "GROUP ID\t%s\n", msg.GroupID)
 	_, _ = fmt.Fprintf(tw, "CHANNEL\t%s\n", msg.Channel)
-	_, _ = fmt.Fprintf(tw, "THREAD ID\t%s\n", msg.ThreadID)
 	_, _ = fmt.Fprintf(tw, "CREATED\t%s\n", clitime.Format(msg.CreatedAt, clitime.Full))
 	if msg.EditedAt != nil {
 		_, _ = fmt.Fprintf(tw, "EDITED AT\t%s\n", clitime.Format(*msg.EditedAt, clitime.Full))

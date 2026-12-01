@@ -187,16 +187,20 @@ func writeDecisionStoreError(w http.ResponseWriter, err error) bool {
 }
 
 // decisionAnswerURL is the absolute link to the prompt in web chat, or "" when
-// the hub has no public URL or the message has no thread to link to.
-func (s *Server) decisionAnswerURL(m *store.Message) string {
+// the hub has no public URL or the message has no conversation to link to.
+func (s *Server) decisionAnswerURL(ctx context.Context, m *store.Message) string {
 	base := strings.TrimRight(s.HubEndpoints().Public, "/")
-	if base == "" || m.ThreadID == "" {
+	if base == "" || m == nil {
 		return ""
 	}
-	if strings.HasPrefix(m.ThreadID, "dm:") {
-		return base + starDMPermalink(m.ThreadID, m.ID)
+	chatKey, _ := s.chatKeyForConversationID(ctx, m.ConversationID)
+	if chatKey == "" {
+		return ""
 	}
-	return base + starPermalink(m.ProjectID, m.ThreadID, m.ID)
+	if strings.HasPrefix(chatKey, "dm:") {
+		return base + starDMPermalink(chatKey, m.ID)
+	}
+	return base + starPermalink(m.ProjectID, chatKey, m.ID)
 }
 
 // storeDecisionPrompt stores the prompt message and its decisions in one
@@ -214,7 +218,7 @@ func (s *Server) storeDecisionPrompt(ctx context.Context, dp *decisionPromptSend
 	res, err := s.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message:        storeMsg,
 		Intro:          dp.intro,
-		AnswerURL:      s.decisionAnswerURL(storeMsg),
+		AnswerURL:      s.decisionAnswerURL(ctx, storeMsg),
 		ArtifactRefs:   refURIs,
 		AskerAgentID:   agent.ID,
 		AskerAgentName: agentDisplayName(agent),
@@ -250,12 +254,15 @@ func (s *Server) publishReplacedDecisions(ctx context.Context, res *store.Decisi
 		}
 		chatKey := old.ChatKey
 		if chatKey == "" {
-			prompt, err := s.store.GetMessage(ctx, old.MessageID)
-			if err != nil {
-				s.messageLog.Warn("decisions: replaced decision's prompt not found for decision.updated", "row_id", old.ID, "message_id", old.MessageID, "error", err)
-				continue
+			convID := old.ConversationID
+			if convID == "" {
+				if prompt, err := s.store.GetMessage(ctx, old.MessageID); err == nil && prompt != nil {
+					convID = prompt.ConversationID
+				}
 			}
-			chatKey = prompt.ThreadID
+			if convID != "" {
+				chatKey, _ = s.chatKeyForConversationID(ctx, convID)
+			}
 		}
 		if chatKey == "" {
 			s.messageLog.Warn("decisions: replaced decision has no chat_key for decision.updated", "row_id", old.ID, "message_id", old.MessageID)

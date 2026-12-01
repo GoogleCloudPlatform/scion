@@ -212,12 +212,15 @@ func (c *CompositeStore) createSecretRequestPromptTx(ctx context.Context, in *st
 	}
 
 	var convUID *uuid.UUID
+	var chatKey string
 	if msg.ConversationID != "" {
 		if u, err := parseUUID(msg.ConversationID); err == nil {
 			convUID = &u
+			if conv, err := client.Conversation.Get(ctx, u); err == nil && conv != nil {
+				chatKey = decisionChatKeyFromConversation(string(conv.Kind), conv.ExternalRef)
+			}
 		}
 	}
-	chatKey := strings.TrimSpace(msg.ThreadID)
 	if chatKey == "" && strings.HasPrefix(msg.Recipient, "user:") && msg.RecipientID != "" {
 		if dmKey, dmErr := messages.DMConversationKey("agent", in.AgentID, "user", msg.RecipientID); dmErr == nil {
 			chatKey = dmKey

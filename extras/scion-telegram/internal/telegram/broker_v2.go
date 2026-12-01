@@ -3485,7 +3485,7 @@ func (b *TelegramBrokerV2) deliverInbound(topic string, msg *messages.Structured
 
 	payload := inboundPayload{
 		Topic:   topic,
-		Message: msg,
+		Message: stripPrivateMetadata(msg, "telegram_thread_id"),
 	}
 	if hubInboundConv {
 		payload.InboundConversation = telegramInboundConversation(msg)
@@ -3599,7 +3599,7 @@ func (b *TelegramBrokerV2) deliverInboundOutcome(ctx context.Context, topic stri
 
 	payload := inboundPayload{
 		Topic:         topic,
-		Message:       msg,
+		Message:       stripPrivateMetadata(msg, "telegram_thread_id"),
 		AttachmentIDs: attachmentIDs,
 	}
 	if hubInboundConv {

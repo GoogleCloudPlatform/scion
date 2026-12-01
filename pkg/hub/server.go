@@ -6454,6 +6454,9 @@ func (s *Server) SetEventPublisher(ep EventPublisher) {
 	if p, ok := ep.(inboxWaitingRecipientsSetter); ok {
 		p.SetInboxWaitingRecipients(s.inboxWaitingHintRecipients)
 	}
+	if p, ok := ep.(conversationResolverSetter); ok {
+		p.SetConversationResolver(s.resolveConversationForEvent)
+	}
 	// A running conduit stream re-check follows the new publisher.
 	s.bindConduitAuthzEvents()
 	s.bindConduitBrokerRevokeEvents()

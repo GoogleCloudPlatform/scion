@@ -2038,9 +2038,6 @@ func (s *PgWebChatStore) runMigrations() error {
 		}
 	}()
 
-	if err := s.migrateThreadIDs(DefaultMigrationBatchSize); err != nil {
-		return fmt.Errorf("thread_id backfill: %w", err)
-	}
 	if err := s.seedFromWave1(); err != nil {
 		return fmt.Errorf("wave-1 seed: %w", err)
 	}
@@ -2424,64 +2421,6 @@ func (s *PgWebChatStore) markMigrationCompleted(name string) error {
 	return err
 }
 
-// migrateThreadIDs backfills thread_id from "agent:<id>" to "dm:agent:<aid>:user:<uid>"
-// for web channel messages. Processes in batches to avoid locking.
-func (s *PgWebChatStore) migrateThreadIDs(batchSize int) error {
-	done, err := s.migrationCompleted("thread_id_backfill")
-	if err != nil {
-		return err
-	}
-	if done {
-		return nil
-	}
-
-	// messages is Ent-managed and may not exist yet. With no table there is
-	// nothing to backfill, so leave the migration unrecorded: the next Init
-	// runs it once the table exists.
-	tableExists, err := s.tableExists(context.Background(), "messages")
-	if err != nil {
-		return err
-	}
-	if !tableExists {
-		slog.Debug("Webchat thread_id backfill deferred: messages table does not exist yet")
-		return nil
-	}
-	messagesTable, err := s.table(context.Background(), "messages")
-	if err != nil {
-		return err
-	}
-
-	for {
-		res, err := s.db.Exec(`
-UPDATE `+messagesTable+` SET thread_id = 'dm:agent:' ||
-    CASE
-        WHEN sender LIKE 'agent:%' THEN sender_id
-        ELSE recipient_id
-    END || ':user:' ||
-    CASE
-        WHEN sender LIKE 'agent:%' THEN
-            CASE WHEN recipient_id IS NOT NULL AND recipient_id != '' THEN recipient_id ELSE REPLACE(recipient, 'user:', '') END
-        ELSE
-            CASE WHEN sender_id IS NOT NULL AND sender_id != '' THEN sender_id ELSE REPLACE(sender, 'user:', '') END
-    END
-WHERE id IN (
-    SELECT id FROM `+messagesTable+`
-     WHERE channel = 'web' AND thread_id LIKE 'agent:%'
-     LIMIT $1
-)
-`, batchSize)
-		if err != nil {
-			return fmt.Errorf("batch update: %w", err)
-		}
-		n, _ := res.RowsAffected()
-		if n == 0 {
-			break
-		}
-	}
-
-	return s.markMigrationCompleted("thread_id_backfill")
-}
-
 // seedFromWave1 populates webchat_dm and webchat_read_state from the wave-1
 // webchat_thread and webchat_thread_prefs tables.
 func (s *PgWebChatStore) seedFromWave1() error {
@@ -2840,21 +2779,6 @@ func (s *PgWebChatStore) UpdateMessageContent(ctx context.Context, messageID, co
 // DM-to-Space Promotion methods (Postgres)
 // ---------------------------------------------------------------------------
 
-// UpdateThreadID re-keys all messages from oldThreadID to newThreadID.
-func (s *PgWebChatStore) UpdateThreadID(ctx context.Context, oldThreadID, newThreadID string) (int, error) {
-	messagesTable, err := s.table(ctx, "messages")
-	if err != nil {
-		return 0, err
-	}
-	query := `UPDATE ` + messagesTable + ` SET thread_id = $1 WHERE thread_id = $2`
-	res, err := s.db.ExecContext(ctx, query, newThreadID, oldThreadID)
-	if err != nil {
-		return 0, fmt.Errorf("webchat store: update thread_id: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	return int(n), nil
-}
-
 // SoftDeleteDM atomically soft-deletes a native DM's live conversation row,
 // removes its thread-group membership, and clears its webchat_dm,
 // webchat_read_state, and webchat_mention rows.
@@ -3083,10 +3007,10 @@ func (s *PgWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, keys
 		// contiguous seqs in (created, id) order and update
 		// conversations.last_message_seq in the same tx (ptone/scion#8136).
 		res, err = tx.ExecContext(ctx,
-			`UPDATE `+messagesTable+` SET thread_id = $1, conversation_id = $2, conversation_seq = NULL
-			 WHERE conversation_id = NULLIF($3, '')::uuid
-			    OR thread_id = $4`,
-			topic.ID, topic.ConversationID,
+			`UPDATE `+messagesTable+` SET conversation_id = $1, conversation_seq = NULL
+			 WHERE conversation_id = NULLIF($2, '')::uuid
+			    OR thread_id = $3`,
+			topic.ConversationID,
 			directConvID,
 			dmKey)
 		if err != nil {
@@ -3095,30 +3019,15 @@ func (s *PgWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, keys
 		if _, err = entadapter.BackfillConversationSeqInTx(ctx, tx, true, messagesTable, conversationsTable, topic.ConversationID); err != nil {
 			return nil, fmt.Errorf("webchat store: re-sequence promoted messages: %w", err)
 		}
-	} else {
-		res, err = tx.ExecContext(ctx,
-			`UPDATE `+messagesTable+` SET thread_id = $1
-			 WHERE conversation_id = NULLIF($2, '')::uuid
-			    OR thread_id = $3`,
-			topic.ID,
-			directConvID,
-			dmKey)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("webchat store: re-key messages in promote: %w", err)
-	}
 
-	// Step 2b: Stars follow the messages actually moved (both arms above):
-	// the new topic is the only conversation with thread_id = topic.ID, so
-	// this join selects exactly the re-keyed rows. It is a new statement
-	// after the re-key, so a star added by a request that held a moved
-	// row's lock first (AddMessageStar locks it) is seen and moved too.
-	// Owner, message and save time stay; access is checked on every read.
-	if _, err = tx.ExecContext(ctx,
-		`UPDATE webchat_message_star SET conversation_key = $1, project_id = $2
-		 WHERE message_id IN (SELECT id::text FROM `+messagesTable+` WHERE thread_id = $3)`,
-		topic.ID, NullableString(topic.ProjectID), topic.ID); err != nil {
-		return nil, fmt.Errorf("webchat store: move stars in promote: %w", err)
+		// Step 2b: Stars follow the messages actually moved into topic.ConversationID.
+		// Owner, message and save time stay; access is checked again on every read.
+		if _, err = tx.ExecContext(ctx,
+			`UPDATE webchat_message_star SET conversation_key = $1, project_id = $2
+			 WHERE message_id IN (SELECT id::text FROM `+messagesTable+` WHERE conversation_id = $3::uuid)`,
+			topic.ID, NullableString(topic.ProjectID), topic.ConversationID); err != nil {
+			return nil, fmt.Errorf("webchat store: move stars in promote: %w", err)
+		}
 	}
 
 	// Step 2c: Reactions follow the messages actually moved in the same
@@ -3155,8 +3064,10 @@ func (s *PgWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, keys
 	}
 
 	// Populate topic with the message count for the response
-	n, _ := res.RowsAffected()
-	topic.MessageCount = int(n)
+	if res != nil {
+		n, _ := res.RowsAffected()
+		topic.MessageCount = int(n)
+	}
 	return &topic, nil
 }
 

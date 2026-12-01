@@ -1181,7 +1181,7 @@ func shouldTranslateHeldWebMentions(row *store.Message) bool {
 	if row.ProjectID == "" || row.ProjectID == uuid.Nil.String() {
 		return false
 	}
-	if row.ConversationID == "" && !hasCandidateChatV2Key(row.ThreadID, row.SenderID) {
+	if row.ChatV2Origin && row.ConversationID == "" {
 		return false
 	}
 	return strings.Contains(row.Msg, "@")
@@ -1257,12 +1257,22 @@ func (s *Server) enrichHeldWebMentions(
 		}
 	} else {
 		// Read-only fallback for pre-upgrade held rows without the
-		// chat_v2_origin marker; remove in P6.
-		if !hasCandidateChatV2Key(row.ThreadID, row.SenderID) {
+		// chat_v2_origin marker; reads the retired messages.thread_id column
+		// via store.LegacyThreadIDReader. Remove in P6.
+		lr, ok := s.store.(store.LegacyThreadIDReader)
+		if !ok {
 			return nil
 		}
-		if !strings.HasPrefix(row.ThreadID, "dm:") {
-			isTopic, err := s.isProjectChatV2Topic(ctx, row.ProjectID, row.ThreadID, cache)
+		legacyIDs, err := lr.GetMessageLegacyThreadIDs(ctx, []string{row.ID})
+		if err != nil {
+			return fmt.Errorf("held mention legacy thread_id lookup: %w", err)
+		}
+		legacyThreadID := legacyIDs[row.ID]
+		if !hasCandidateChatV2Key(legacyThreadID, row.SenderID) {
+			return nil
+		}
+		if !strings.HasPrefix(legacyThreadID, "dm:") {
+			isTopic, err := s.isProjectChatV2Topic(ctx, row.ProjectID, legacyThreadID, cache)
 			if err != nil {
 				return err
 			}

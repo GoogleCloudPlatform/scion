@@ -419,8 +419,6 @@ func (s *Server) fallbackConversationsForDecisions(ctx context.Context, ds []*st
 		}
 		if m.ConversationID != "" {
 			out[id] = m.ConversationID
-		} else {
-			out[id] = m.ThreadID
 		}
 	}
 	return out
@@ -728,7 +726,6 @@ func (s *Server) handleAgentDecisionInterpreted(w http.ResponseWriter, r *http.R
 		Type:           messages.TypeDecisionResponse,
 		AgentID:        agentID,
 		Channel:        "web",
-		ThreadID:       commonChatKey,
 		ConversationID: convID,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().UTC(),
@@ -1111,12 +1108,15 @@ func (s *Server) publishWithdrawnDecisions(ctx context.Context, rows []*store.De
 				chatKey, cached = promptsByID[d.MessageID]
 			}
 			if !cached {
-				prompt, err := s.store.GetMessage(ctx, d.MessageID)
-				if err != nil {
-					s.messageLog.Warn("decisions: withdrawn decision's prompt not found for decision.updated", "row_id", d.ID, "message_id", d.MessageID, "error", err)
-					continue
+				convID := d.ConversationID
+				if convID == "" {
+					if prompt, err := s.store.GetMessage(ctx, d.MessageID); err == nil && prompt != nil {
+						convID = prompt.ConversationID
+					}
 				}
-				chatKey = prompt.ThreadID
+				if convID != "" {
+					chatKey, _ = s.chatKeyForConversationID(ctx, convID)
+				}
 				if promptsByID == nil {
 					promptsByID = make(map[string]string)
 				}

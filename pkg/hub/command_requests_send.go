@@ -171,14 +171,7 @@ func (s *Server) resolveCommandRequestApprover(ctx context.Context, w http.Respo
 		return true
 	}
 
-	// Group conversation / thread target: --approver is required (D6), and a
-	// caller-supplied dm: thread_id is refused so group requests can never carry
-	// a DM-shaped chat key (R1, design §4.9).
-	if strings.HasPrefix(strings.TrimSpace(result.ThreadID), "dm:") {
-		ValidationError(w, "a dm: thread_id cannot be used with a non-DM conversation",
-			map[string]interface{}{"field": "thread_id"})
-		return false
-	}
+	// Group conversation / thread target: --approver is required (D6).
 	if raw == "" {
 		ValidationError(w, "command requests sent to a conversation or thread require --approver naming one human participant",
 			map[string]interface{}{"field": "command_request.approver"})
@@ -360,9 +353,15 @@ func (s *Server) publishReplacedCommandRequest(ctx context.Context, res *store.C
 	if res.Replaced != nil && res.Replaced.ID != "" {
 		old := res.Replaced
 		chatKey := old.ChatKey
-		if chatKey == "" && old.MessageID != "" {
-			if prompt, err := s.store.GetMessage(ctx, old.MessageID); err == nil && prompt != nil {
-				chatKey = prompt.ThreadID
+		if chatKey == "" {
+			convID := old.ConversationID
+			if convID == "" && old.MessageID != "" {
+				if prompt, err := s.store.GetMessage(ctx, old.MessageID); err == nil && prompt != nil {
+					convID = prompt.ConversationID
+				}
+			}
+			if convID != "" {
+				chatKey, _ = s.chatKeyForConversationID(ctx, convID)
 			}
 		}
 		if chatKey != "" {

@@ -111,7 +111,6 @@ func entMessageToStore(e *ent.Message) *store.Message {
 		AgentID:               e.AgentID,
 		GroupID:               e.GroupID,
 		Channel:               e.Channel,
-		ThreadID:              e.ThreadID,
 		ConversationID:        conversationID,
 		ConversationSeq:       conversationSeq,
 		CreatedAt:             e.Created,
@@ -255,9 +254,6 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 
 		if msg.Channel != "" {
 			create.SetChannel(msg.Channel)
-		}
-		if msg.ThreadID != "" {
-			create.SetThreadID(msg.ThreadID)
 		}
 		if hasConvID {
 			create.SetConversationID(convUUID)
@@ -665,9 +661,6 @@ func (s *MessageStore) ListMessages(ctx context.Context, filter store.MessageFil
 	if filter.Channel != "" {
 		query.Where(message.ChannelEQ(filter.Channel))
 	}
-	if filter.ThreadID != "" {
-		query.Where(message.ThreadIDEQ(filter.ThreadID))
-	}
 	if filter.ConversationID != "" {
 		cid, err := parseUUID(filter.ConversationID)
 		if err != nil {
@@ -976,6 +969,45 @@ func (s *MessageStore) CountUnreachableUnbackfilledMessages(ctx context.Context)
 		return 0, mapError(err)
 	}
 	return count, nil
+}
+
+// GetMessageLegacyThreadIDs implements store.LegacyThreadIDReader.
+// Read-only lookup of the retired messages.thread_id column for pre-P5e rows.
+// TODO(P6): remove once messages.thread_id is dropped.
+func (s *MessageStore) GetMessageLegacyThreadIDs(ctx context.Context, ids []string) (map[string]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	uids := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if u, err := parseUUID(id); err == nil {
+			uids = append(uids, u)
+		}
+	}
+	if len(uids) == 0 {
+		return nil, nil
+	}
+	var rows []struct {
+		ID       uuid.UUID `json:"id"`
+		ThreadID string    `json:"thread_id"`
+	}
+	err := s.client.Message.Query().
+		Where(
+			message.IDIn(uids...),
+			message.ThreadIDNEQ(""),
+		).
+		Select(message.FieldID, message.FieldThreadID).
+		Scan(ctx, &rows)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make(map[string]string, len(rows))
+	for _, r := range rows {
+		if r.ThreadID != "" {
+			out[r.ID.String()] = r.ThreadID
+		}
+	}
+	return out, nil
 }
 
 // logDefaultedPending writes the entered-pending line for a row whose writer
