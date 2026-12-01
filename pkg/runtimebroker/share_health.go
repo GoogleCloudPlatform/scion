@@ -47,6 +47,7 @@ var shareHealthInterval = DefaultNFSReconcileInterval
 type shareHealthState struct {
 	once   sync.Once
 	cancel context.CancelFunc
+	done   chan struct{}
 
 	mu             sync.Mutex
 	checked        bool
@@ -195,10 +196,13 @@ func (s *Server) startShareHealthLoop(ctx context.Context) {
 	c := &s.shareHealth
 	c.once.Do(func() {
 		loopCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
 		c.mu.Lock()
 		c.cancel = cancel
+		c.done = done
 		c.mu.Unlock()
 		go func() {
+			defer close(done)
 			// A broker that mounts the share does so in the reconciler's
 			// first pass; checking before it finishes would report a
 			// share about to be mounted as not visible.
@@ -234,5 +238,17 @@ func (s *Server) stopShareHealthLoop() {
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+}
+
+// waitShareHealthLoop blocks until the loop started by startShareHealthLoop
+// has exited. It is a no-op if the loop was never started.
+func (s *Server) waitShareHealthLoop() {
+	c := &s.shareHealth
+	c.mu.Lock()
+	done := c.done
+	c.mu.Unlock()
+	if done != nil {
+		<-done
 	}
 }

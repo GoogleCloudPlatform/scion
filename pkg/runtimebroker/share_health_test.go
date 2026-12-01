@@ -129,7 +129,10 @@ func TestShareHealth_LoopRechecks(t *testing.T) {
 
 	f := newShareVisibleFixture(t, "kubernetes", "")
 	f.srv.startShareHealthLoop(context.Background())
-	t.Cleanup(f.srv.stopShareHealthLoop)
+	t.Cleanup(func() {
+		f.srv.stopShareHealthLoop()
+		f.srv.waitShareHealthLoop()
+	})
 
 	waitShareHealth := func(want func(string) bool, what string) {
 		t.Helper()
@@ -143,7 +146,7 @@ func TestShareHealth_LoopRechecks(t *testing.T) {
 		t.Fatalf("timed out waiting for the share check to report %s", what)
 	}
 	waitShareHealth(func(v string) bool { return v == "healthy" }, "healthy")
-	if err := os.RemoveAll(filepath.Join(f.hostBase, "projects")); err != nil {
+	if err := os.Rename(filepath.Join(f.hostBase, "projects"), filepath.Join(f.hostBase, "projects.removed")); err != nil {
 		t.Fatal(err)
 	}
 	waitShareHealth(func(v string) bool { return strings.HasPrefix(v, shareHealthNotVisible) }, "not visible")
@@ -157,7 +160,10 @@ func TestShareHealth_MountingBrokerWaitsForFirstPass(t *testing.T) {
 		t.Skip("the fixture's reconciler does not mount shares in this environment")
 	}
 	f.srv.startShareHealthLoop(context.Background())
-	t.Cleanup(f.srv.stopShareHealthLoop)
+	t.Cleanup(func() {
+		f.srv.stopShareHealthLoop()
+		f.srv.waitShareHealthLoop()
+	})
 	time.Sleep(50 * time.Millisecond)
 	if v, ok := f.srv.GetHealthInfo(context.Background()).Checks[shareHealthCheck]; ok {
 		t.Fatalf("checks[%s] = %q before the reconciler's first pass, want no check yet", shareHealthCheck, v)

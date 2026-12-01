@@ -778,9 +778,14 @@ func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNot
 	projDir, _, homeDir, _ := setupHarvestTestAgentHome(t, "ag-f1", projID)
 	appendCrashLeftOutboxEvent(t, homeDir, "hub-1", agentUUID, "run-f1")
 
-	notAfter := time.Now().UTC().Add(2600 * time.Millisecond)
+	baseNow := time.Date(2026, 11, 28, 21, 0, 0, 0, time.UTC)
+	const fenceHarvestBudget = 2 * time.Second
+	notAfter := baseNow.Add(deleteHarvestFenceMargin + fenceHarvestBudget)
+	var wallStart time.Time
+	deleteNow := func() time.Time {
+		return baseNow.Add(time.Since(wallStart))
+	}
 
-	var deleteAt time.Time
 	rt := scionrt.NewDockerRuntime()
 	mgr := &harvestHandlerManager{
 		rt: rt,
@@ -794,15 +799,24 @@ func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNot
 			},
 		},
 	}
+	var attemptDL time.Time
+	var hasAttemptDL bool
 	fakeHub := &seamFakeHub{
 		onPrepare: func(ctx context.Context) {
+			attemptDL, hasAttemptDL = ctx.Deadline()
 			// Block until the reserved harvest attempt context expires.
 			<-ctx.Done()
 		},
 	}
 
-	srv := New(ServerConfig{BrokerID: "b1"}, mgr, rt, config.RuntimeBuildRecord{})
-	srv.SetHarvestEngine(harvest.New(harvest.Config{Hub: fakeHub, HubID: "hub-1"}))
+	srv := New(ServerConfig{
+		BrokerID:    "b1",
+		DeleteClock: deleteNow,
+	}, mgr, rt, config.RuntimeBuildRecord{})
+	srv.SetHarvestEngine(harvest.New(harvest.Config{
+		Hub:   fakeHub,
+		HubID: "hub-1",
+	}))
 
 	req := httptest.NewRequest(
 		http.MethodDelete,
@@ -810,11 +824,18 @@ func TestDeleteAgentFenced_HarvestDeadlineStillReportsPendingAndDeletesBeforeNot
 		nil,
 	)
 	rec := httptest.NewRecorder()
+	wallStart = time.Now()
 	srv.Handler().ServeHTTP(rec, req)
-	deleteAt = time.Now().UTC()
+	deleteAt := deleteNow()
 
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if !hasAttemptDL {
+		t.Fatalf("expected harvest attempt context to have a fence-derived deadline")
+	}
+	if maxAttemptDL := wallStart.Add(fenceHarvestBudget); attemptDL.After(maxAttemptDL) {
+		t.Fatalf("harvest attempt deadline %v exceeds fence harvest budget %v", attemptDL, maxAttemptDL)
 	}
 	if mgr.deleteTargetCalls != 1 {
 		t.Fatalf("DeleteTarget calls = %d, want 1", mgr.deleteTargetCalls)
