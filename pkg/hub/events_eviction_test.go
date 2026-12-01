@@ -32,8 +32,11 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/durablequeue"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/ssemetrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -848,43 +851,47 @@ func TestChannelEventPublisher_FanOutPanicDoesNotLeakRLock(t *testing.T) {
 	}
 }
 
-// stallingNotificationStore blocks the first GetNotificationSubscriptions call
-// and records every agent ID observed.
-type stallingNotificationStore struct {
-	store.Store
-	firstEntered chan struct{}
-	releaseFirst chan struct{}
-	firstOnce    sync.Once
-
-	mu       sync.Mutex
-	calls    int
-	seenIDs  map[string]int
-	sentinel chan string
-}
-
-func (s *stallingNotificationStore) GetNotificationSubscriptions(_ context.Context, agentID string) ([]store.NotificationSubscription, error) {
-	s.firstOnce.Do(func() {
-		close(s.firstEntered)
-		<-s.releaseFirst
-	})
-	s.mu.Lock()
-	s.calls++
-	if s.seenIDs == nil {
-		s.seenIDs = make(map[string]int)
-	}
-	s.seenIDs[agentID]++
-	s.mu.Unlock()
-	if agentID == "agent-after-stall" {
-		select {
-		case s.sentinel <- agentID:
-		default:
+// newStallingStore returns a *hubstorefakes.HookStore whose first intercepted
+// call signals firstEntered and blocks until releaseFirst is closed, and sends
+// matching sentinel IDs ("agent-after-stall") on sentinel.
+func newStallingStore() (st *hubstorefakes.HookStore, firstEntered chan struct{}, releaseFirst chan struct{}, sentinel chan string) {
+	firstEntered = make(chan struct{})
+	releaseFirst = make(chan struct{})
+	sentinel = make(chan string, 1)
+	var firstOnce sync.Once
+	gate := func(id string) {
+		firstOnce.Do(func() {
+			close(firstEntered)
+			<-releaseFirst
+		})
+		if id == "agent-after-stall" {
+			select {
+			case sentinel <- id:
+			default:
+			}
 		}
 	}
-	return nil, nil
-}
-
-func (s *stallingNotificationStore) GetNotificationSubscriptionsByProjectScope(_ context.Context, _ string) ([]store.NotificationSubscription, error) {
-	return nil, nil
+	st = &hubstorefakes.HookStore{
+		OnGetNotificationSubscriptions: func(_ context.Context, agentID string) ([]store.NotificationSubscription, error) {
+			gate(agentID)
+			return nil, nil
+		},
+		OnGetNotificationSubscriptionsByProjectScope: func(_ context.Context, _ string) ([]store.NotificationSubscription, error) {
+			return nil, nil
+		},
+		OnListAgents: func(_ context.Context, _ store.AgentFilter, _ store.ListOptions) (*store.ListResult[store.Agent], error) {
+			return &store.ListResult[store.Agent]{}, nil
+		},
+		OnGetAgent: func(_ context.Context, id string) (*store.Agent, error) {
+			gate(id)
+			return nil, store.ErrNotFound
+		},
+		OnListWaitingFiresForTarget: func(_ context.Context, targetID string, _ int) ([]string, error) {
+			gate(targetID)
+			return nil, nil
+		},
+	}
+	return st, firstEntered, releaseFirst, sentinel
 }
 
 func waitSubscriberDrained(t *testing.T, pub *ChannelEventPublisher, pattern string) {
@@ -908,11 +915,7 @@ func TestNotificationDispatcher_SurvivesStallAndProcessesLaterEvents(t *testing.
 	pub.log = slog.New(&capturingLogHandler{})
 	defer pub.Close()
 
-	st := &stallingNotificationStore{
-		firstEntered: make(chan struct{}),
-		releaseFirst: make(chan struct{}),
-		sentinel:     make(chan string, 1),
-	}
+	st, firstEntered, releaseFirst, sentinel := newStallingStore()
 	nd := NewNotificationDispatcher(st, pub, func() AgentDispatcher { return nil }, slog.New(&capturingLogHandler{}))
 	nd.Start()
 	defer nd.Stop()
@@ -925,7 +928,7 @@ func TestNotificationDispatcher_SurvivesStallAndProcessesLaterEvents(t *testing.
 		Activity:  string(state.ActivityWaitingForInput),
 	})
 	select {
-	case <-st.firstEntered:
+	case <-firstEntered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for NotificationDispatcher first store call")
 	}
@@ -942,7 +945,7 @@ func TestNotificationDispatcher_SurvivesStallAndProcessesLaterEvents(t *testing.
 	}
 
 	// 3. Release the block; the dispatcher must still be subscribed and drain its buffer.
-	close(st.releaseFirst)
+	close(releaseFirst)
 
 	pub.mu.RLock()
 	remaining := len(pub.subscribers["project.*.agent.status"])
@@ -960,37 +963,10 @@ func TestNotificationDispatcher_SurvivesStallAndProcessesLaterEvents(t *testing.
 		Activity:  string(state.ActivityWaitingForInput),
 	})
 	select {
-	case <-st.sentinel:
+	case <-sentinel:
 	case <-time.After(2 * time.Second):
 		t.Fatal("NotificationDispatcher did not process post-stall event")
 	}
-}
-
-// stallingAgentLookupStore blocks the first GetAgent call and records seen IDs.
-type stallingAgentLookupStore struct {
-	store.Store
-	firstEntered chan struct{}
-	releaseFirst chan struct{}
-	firstOnce    sync.Once
-	sentinel     chan string
-}
-
-func (s *stallingAgentLookupStore) ListAgents(_ context.Context, _ store.AgentFilter, _ store.ListOptions) (*store.ListResult[store.Agent], error) {
-	return &store.ListResult[store.Agent]{}, nil
-}
-
-func (s *stallingAgentLookupStore) GetAgent(_ context.Context, id string) (*store.Agent, error) {
-	s.firstOnce.Do(func() {
-		close(s.firstEntered)
-		<-s.releaseFirst
-	})
-	if id == "agent-after-stall" {
-		select {
-		case s.sentinel <- id:
-		default:
-		}
-	}
-	return nil, store.ErrNotFound
 }
 
 func TestLifecycleHookEvaluator_SurvivesStallAndProcessesLaterEvents(t *testing.T) {
@@ -998,11 +974,7 @@ func TestLifecycleHookEvaluator_SurvivesStallAndProcessesLaterEvents(t *testing.
 	pub.log = slog.New(&capturingLogHandler{})
 	defer pub.Close()
 
-	st := &stallingAgentLookupStore{
-		firstEntered: make(chan struct{}),
-		releaseFirst: make(chan struct{}),
-		sentinel:     make(chan string, 1),
-	}
+	st, firstEntered, releaseFirst, sentinel := newStallingStore()
 	eval := NewLifecycleHookEvaluator(st, pub, nil, slog.New(&capturingLogHandler{}))
 	eval.Start()
 	defer eval.Stop()
@@ -1013,7 +985,7 @@ func TestLifecycleHookEvaluator_SurvivesStallAndProcessesLaterEvents(t *testing.
 		Phase:     string(state.PhaseStopped),
 	})
 	select {
-	case <-st.firstEntered:
+	case <-firstEntered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for LifecycleHookEvaluator first store call")
 	}
@@ -1027,7 +999,7 @@ func TestLifecycleHookEvaluator_SurvivesStallAndProcessesLaterEvents(t *testing.
 		})
 	}
 
-	close(st.releaseFirst)
+	close(releaseFirst)
 
 	pub.mu.RLock()
 	statusSubs := len(pub.subscribers["project.*.agent.status"])
@@ -1044,7 +1016,7 @@ func TestLifecycleHookEvaluator_SurvivesStallAndProcessesLaterEvents(t *testing.
 		Phase:     string(state.PhaseStopped),
 	})
 	select {
-	case <-st.sentinel:
+	case <-sentinel:
 	case <-time.After(2 * time.Second):
 		t.Fatal("LifecycleHookEvaluator did not process post-stall event")
 	}
@@ -1055,11 +1027,7 @@ func TestMessageBrokerProxy_SurvivesStallAndProcessesLaterEvents(t *testing.T) {
 	pub.log = slog.New(&capturingLogHandler{})
 	defer pub.Close()
 
-	st := &stallingAgentLookupStore{
-		firstEntered: make(chan struct{}),
-		releaseFirst: make(chan struct{}),
-		sentinel:     make(chan string, 1),
-	}
+	st, firstEntered, releaseFirst, sentinel := newStallingStore()
 	bus := eventbus.NewInProcessEventBus(slog.New(&capturingLogHandler{}))
 	defer func() { _ = bus.Close() }()
 
@@ -1073,7 +1041,7 @@ func TestMessageBrokerProxy_SurvivesStallAndProcessesLaterEvents(t *testing.T) {
 		Slug:      "agent-0",
 	})
 	select {
-	case <-st.firstEntered:
+	case <-firstEntered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for MessageBrokerProxy first store call")
 	}
@@ -1086,7 +1054,7 @@ func TestMessageBrokerProxy_SurvivesStallAndProcessesLaterEvents(t *testing.T) {
 		})
 	}
 
-	close(st.releaseFirst)
+	close(releaseFirst)
 
 	pub.mu.RLock()
 	remaining := len(pub.subscribers["project.>.agent.created"])
@@ -1102,9 +1070,95 @@ func TestMessageBrokerProxy_SurvivesStallAndProcessesLaterEvents(t *testing.T) {
 		Slug:      "agent-after-stall",
 	})
 	select {
-	case <-st.sentinel:
+	case <-sentinel:
 	case <-time.After(2 * time.Second):
 		t.Fatal("MessageBrokerProxy did not process post-stall event")
+	}
+}
+
+func TestTriggerAgentStatusNudger_SurvivesStallAndProcessesLaterEvents(t *testing.T) {
+	pub := NewChannelEventPublisher()
+	pub.log = slog.New(&capturingLogHandler{})
+	defer pub.Close()
+
+	st, firstEntered, releaseFirst, sentinel := newStallingStore()
+	exp, ok := experiments.Default().Lookup(experiments.Triggers)
+	if !ok {
+		t.Fatalf("experiment %q not in default registry", experiments.Triggers)
+	}
+	exp.Default = true
+	reg, err := experiments.NewRegistry([]experiments.Experiment{exp}, nil)
+	if err != nil {
+		t.Fatalf("experiments.NewRegistry: %v", err)
+	}
+	srv := &Server{
+		store:       st,
+		events:      pub,
+		experiments: reg,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.runTriggerAgentStatusNudger(ctx, &durablequeue.StoreQueue{})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// Wait for the nudger goroutine to register its subscription.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		pub.mu.RLock()
+		n := len(pub.subscribers["project.*.agent.status"])
+		pub.mu.RUnlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	pub.PublishRaw("project.p1.agent.status", AgentStatusEvent{
+		AgentID:   "agent-0",
+		ProjectID: "p1",
+		Phase:     string(state.PhaseRunning),
+	})
+	select {
+	case <-firstEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for trigger nudger first store call")
+	}
+
+	for i := range DefaultSubscriberBufferSize + DefaultMaxConsecutiveDrops + 5 {
+		pub.PublishRaw("project.p1.agent.status", AgentStatusEvent{
+			AgentID:   "agent-burst",
+			ProjectID: "p1",
+			Phase:     string(state.PhaseRunning),
+			Detail:    &AgentDetail{CurrentTurns: i},
+		})
+	}
+
+	close(releaseFirst)
+
+	pub.mu.RLock()
+	remaining := len(pub.subscribers["project.*.agent.status"])
+	pub.mu.RUnlock()
+	if remaining != 1 {
+		t.Fatalf("trigger nudger subscribers after stall = %d, want 1", remaining)
+	}
+	waitSubscriberDrained(t, pub, "project.*.agent.status")
+
+	pub.PublishRaw("project.p1.agent.status", AgentStatusEvent{
+		AgentID:   "agent-after-stall",
+		ProjectID: "p1",
+		Phase:     string(state.PhaseRunning),
+	})
+	select {
+	case <-sentinel:
+	case <-time.After(2 * time.Second):
+		t.Fatal("trigger nudger did not process post-stall event")
 	}
 }
 
