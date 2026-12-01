@@ -96,6 +96,20 @@ export interface TriggerMatchSpec {
   rulesBroken?: boolean;
 }
 
+/**
+ * Closed trigger action-type identifiers matching `pkg/store/trigger_store.go`
+ * (`TriggerActionMessage`, `TriggerActionDispatchAgent`, `TriggerActionExec`,
+ * `TriggerActionGitHubComment`).
+ */
+export const TRIGGER_ACTION_TYPES = Object.freeze({
+  MESSAGE: 'message',
+  DISPATCH_AGENT: 'dispatch_agent',
+  EXEC: 'exec',
+  GITHUB_COMMENT: 'github.comment',
+} as const);
+
+export type TriggerActionType = (typeof TRIGGER_ACTION_TYPES)[keyof typeof TRIGGER_ACTION_TYPES];
+
 export interface TriggerActionSpec {
   type: string;
   agentId?: string;
@@ -306,6 +320,83 @@ export interface TriggerRenderResponse {
   slots: TriggerRenderSlots;
   errors: TriggerRenderError[];
   notes?: string[];
+}
+
+export interface SimulateTriggersRequest {
+  eventId: string;
+  triggerIds?: string[];
+  includeValues?: boolean;
+}
+
+export interface SimulateEventSummary {
+  id?: string;
+  type: string;
+  subject?: string;
+  attributes?: Record<string, string>;
+  source: TriggerSourceSpec;
+  synthetic: boolean;
+  receivedAt?: string;
+}
+
+export interface CandidateTriggerRef {
+  id: string;
+  name: string;
+  revision: number;
+  status: string;
+}
+
+export interface CandidateTypesResult {
+  match: boolean;
+}
+
+export interface CandidateRuleElement {
+  i: number;
+  dialect: string;
+  class: string;
+  reason?: string;
+  duration_ms: number;
+  provenance?: string;
+}
+
+export interface CandidateSubjectTrace {
+  value?: string;
+  mode?: string;
+  preview?: string;
+  agent_id?: string;
+}
+
+export interface CandidateActionTrace {
+  index: number;
+  type: string;
+  validate: string;
+  authority?: string;
+  note?: string;
+}
+
+export interface CandidateLimitsTrace {
+  rate?: string;
+  concurrency?: string;
+}
+
+export interface CandidateTrace {
+  trigger: CandidateTriggerRef;
+  types: CandidateTypesResult;
+  elements?: CandidateRuleElement[];
+  unexecuted?: number[];
+  matched_through: string;
+  decided_dialect?: string;
+  outcome: string;
+  reason?: string;
+  subject?: CandidateSubjectTrace;
+  actions?: CandidateActionTrace[];
+  limits?: CandidateLimitsTrace;
+}
+
+export interface SimulateTriggersResponse {
+  event: SimulateEventSummary;
+  candidates: CandidateTrace[];
+  notes?: string[];
+  budgetUsedMs: number;
 }
 
 export type TriggerDialectReason = 'not_granted' | 'experiment_off' | 'no_usable_instance';
