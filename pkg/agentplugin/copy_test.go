@@ -638,4 +638,124 @@ func TestCopyTreeBatchedReadDirBounds(t *testing.T) {
 			t.Fatalf("destination not cleaned up: %v", statErr)
 		}
 	})
+
+	t.Run("nested_dirs_bound_total_listed_entries", func(t *testing.T) {
+		src, dst := t.TempDir(), t.TempDir()
+		const (
+			maxFiles      = 100
+			maxDepth      = 32
+			levels        = 25
+			filesPerLevel = 80
+			batchSize     = 64
+		)
+		dir := src
+		for level := range levels {
+			makeManyFiles(t, dir, filesPerLevel)
+			if level < levels-1 {
+				// "0" sorts before "file-NNNN.txt", so CopyTree recurses
+				// before processing the parent's sibling files.
+				dir = filepath.Join(dir, "0")
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		srcRoot, dstRoot := openRoot(t, src), openRoot(t, dst)
+		totalListed := 0
+		var rep CopyReport
+		c := &treeCopier{
+			src:       srcRoot,
+			dst:       dstRoot,
+			lim:       Limits{MaxFiles: maxFiles, MaxDepth: maxDepth},
+			rep:       &rep,
+			batchSize: batchSize,
+			openDir: func(rel string) (dirReader, error) {
+				f, err := srcRoot.Open(rel)
+				if err != nil {
+					return nil, err
+				}
+				return &countingDirReader{
+					inner: f,
+					rel:   rel,
+					onCall: func(rel string, n int, returned int) {
+						if n <= 0 || n > batchSize {
+							t.Errorf("dir %q ReadDir requested n=%d, want 1..%d", rel, n, batchSize)
+						}
+						totalListed += returned
+					},
+				}, nil
+			},
+		}
+
+		_, err := copyTreeWithCopier(c, ".", "o")
+		if !IsLimitError(err) {
+			t.Fatalf("err = %v, want *LimitError", err)
+		}
+		if got := err.Error(); got != fmt.Sprintf("bundle exceeds %d files", maxFiles) {
+			t.Errorf("err = %q, want %q", got, fmt.Sprintf("bundle exceeds %d files", maxFiles))
+		}
+		if _, statErr := os.Lstat(filepath.Join(dst, "o")); !os.IsNotExist(statErr) {
+			t.Fatalf("destination not cleaned up: %v", statErr)
+		}
+		if totalListed > maxFiles+1 {
+			t.Errorf("total listed entries across nested dirs = %d, want at most %d (maxFiles+1)", totalListed, maxFiles+1)
+		}
+	})
+
+	t.Run("nested_dirs_exact_max_files_with_pending_siblings", func(t *testing.T) {
+		src, dst := t.TempDir(), t.TempDir()
+		const (
+			maxFiles      = 100
+			levels        = 5
+			filesPerLevel = 19 // + 1 subdir "0" = 20 entries per level; 5 * 20 = 100 total
+			batchSize     = 64
+		)
+		dir := src
+		for range levels {
+			makeManyFiles(t, dir, filesPerLevel)
+			dir = filepath.Join(dir, "0")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Deepest "0" is empty; entering it sees maxEntries == 0 while all
+		// 95 ancestor sibling files are still pending.
+
+		srcRoot, dstRoot := openRoot(t, src), openRoot(t, dst)
+		totalListed := 0
+		var rep CopyReport
+		c := &treeCopier{
+			src:       srcRoot,
+			dst:       dstRoot,
+			lim:       Limits{MaxFiles: maxFiles, MaxDepth: 32},
+			rep:       &rep,
+			batchSize: batchSize,
+			openDir: func(rel string) (dirReader, error) {
+				f, err := srcRoot.Open(rel)
+				if err != nil {
+					return nil, err
+				}
+				return &countingDirReader{
+					inner: f,
+					rel:   rel,
+					onCall: func(_ string, _ int, returned int) {
+						totalListed += returned
+					},
+				}, nil
+			},
+		}
+
+		got, err := copyTreeWithCopier(c, ".", "o")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantFiles := levels * filesPerLevel
+		if got.Files != wantFiles {
+			t.Errorf("files = %d, want %d", got.Files, wantFiles)
+		}
+		if totalListed != maxFiles {
+			t.Errorf("total listed entries = %d, want %d", totalListed, maxFiles)
+		}
+	})
 }

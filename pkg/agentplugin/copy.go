@@ -105,6 +105,7 @@ type treeCopier struct {
 	lim       Limits
 	rep       *CopyReport
 	entries   int
+	pending   int // entries listed in ancestor dirs not yet counted via count()
 	batchSize int
 	openDir   func(rel string) (dirReader, error)
 }
@@ -131,7 +132,9 @@ func (c *treeCopier) copyDir(src, dst, rel string, depth int) error {
 	if err != nil {
 		return err
 	}
+	c.pending += len(entries)
 	for _, e := range entries {
+		c.pending--
 		s, d := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
 		r := filepath.ToSlash(filepath.Join(rel, e.Name()))
 		// Re-check with Lstat: the directory entry type is advisory.
@@ -280,7 +283,7 @@ type readDirOpts struct {
 func (c *treeCopier) readDir(src string) ([]os.DirEntry, error) {
 	maxEntries := -1
 	if c.lim.MaxFiles > 0 {
-		maxEntries = c.lim.MaxFiles - c.entries
+		maxEntries = c.lim.MaxFiles - c.entries - c.pending
 		if maxEntries < 0 {
 			return nil, c.maxFilesError()
 		}
