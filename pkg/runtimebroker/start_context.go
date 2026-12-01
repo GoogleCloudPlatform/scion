@@ -2673,16 +2673,13 @@ func refusedCloneURL(agentID, mode, cloneURL string) *startContextError {
 	}
 }
 
-// globalProjectSlug is the hub slug of the global project.
-const globalProjectSlug = "global"
-
 // splitHubGlobalSlug separates the hub's global-project mark from the slug.
 // The hub sends the global slug together with a project path only for its
 // global project; the path still resolves the project, so the slug is
 // dropped (returned empty) and reported as the mark instead. Any other
 // slug is returned unchanged.
 func splitHubGlobalSlug(projectPath, projectSlug string) (slug string, hubGlobal bool) {
-	if projectPath != "" && projectSlug == globalProjectSlug {
+	if projectPath != "" && config.IsGlobalProjectSlug(projectSlug) {
 		return "", true
 	}
 	return projectSlug, false
@@ -2702,7 +2699,7 @@ func globalDirProjectConflict(projectPath, projectID string, hubGlobal bool) str
 	if !config.IsGlobalProjectDir(projectPath) && !config.IsGlobalProjectDir(filepath.Join(projectPath, config.DotScion)) {
 		return ""
 	}
-	if hubGlobal || projectID == "" || projectID == "global" || isGlobalDirProjectID(globalDir, projectID) {
+	if hubGlobal || projectID == "" || config.IsGlobalProjectSlug(projectID) || isGlobalDirProjectID(globalDir, projectID) {
 		return ""
 	}
 	return fmt.Sprintf("project path %q is this broker's global scion directory, which cannot hold project %s. "+
