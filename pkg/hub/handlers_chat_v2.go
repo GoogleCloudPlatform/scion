@@ -2369,7 +2369,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			primaryHeld, primaryDispatchErr = s.holdMessageAwaitingReady(retryCtx, primaryAgent, storeMsg.ID, storeMsg)
 		}
 		if !primaryHeld && primaryDispatchErr == nil {
-			primaryHeld, primaryDispatchErr = s.holdOrDispatch(retryCtx, primaryAgent, storeMsg.ID, storeMsg, func() error {
+			_, primaryDispatchErr = s.holdOrDispatch(retryCtx, primaryAgent, storeMsg.ID, storeMsg, func() error {
 				return dispatchWithBrokerRetry(
 					retryCtx,
 					s.deliveryMarker(),
