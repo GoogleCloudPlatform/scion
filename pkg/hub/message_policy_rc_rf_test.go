@@ -488,13 +488,36 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			health := srv.GetHealthInfo(ctx)
 			assert.Contains(t, health.Checks[messagePolicyStartupCheckKey], "degraded")
 
-			countDelivered := func() (int, int) {
+			type dmRowSnap struct {
+				ConversationKey string
+				ParticipantID   string
+				PeerID          string
+				LastMessageID   string
+			}
+			snapshotDMRows := func() []dmRowSnap {
+				rows, qErr := db.Query(`SELECT conversation_key, participant_id, peer_id, COALESCE(last_message_id, '') FROM webchat_dm ORDER BY participant_id, conversation_key`)
+				require.NoError(t, qErr)
+				defer func() { _ = rows.Close() }()
+				var out []dmRowSnap
+				for rows.Next() {
+					var r dmRowSnap
+					require.NoError(t, rows.Scan(&r.ConversationKey, &r.ParticipantID, &r.PeerID, &r.LastMessageID))
+					out = append(out, r)
+				}
+				require.NoError(t, rows.Err())
+				return out
+			}
+			listInboxMsgs := func() []store.Message {
 				msgs, lErr := cs.ListMessages(ctx, store.MessageFilter{SenderID: sender.ID}, store.ListOptions{Limit: 10})
 				require.NoError(t, lErr)
-				var dmRows int
-				require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_dm`).Scan(&dmRows))
-				return len(msgs.Items), dmRows
+				return msgs.Items
 			}
+
+			// (a) Baseline snapshot before any send: 0 inbox messages and 0 webchat_dm rows.
+			baselineMsgs := listInboxMsgs()
+			baselineDMs := snapshotDMRows()
+			require.Empty(t, baselineMsgs, "baseline must have 0 inbox messages")
+			require.Empty(t, baselineDMs, "baseline must have 0 webchat_dm rows")
 
 			// (1) Policies ON + fault -> 503 message_policy_gate_unavailable, zero deliveries,
 			//     while /readyz stays HTTP 200 with non-failing degraded detail (R1 / arch e6a3a153 #1).
@@ -502,9 +525,9 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			rr1 := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked by startup fault")
 			require.Equal(t, http.StatusServiceUnavailable, rr1.Code, rr1.Body.String())
 			assert.Contains(t, rr1.Body.String(), messagePolicyGateUnavailableCode)
-			msgCount, dmCount := countDelivered()
-			assert.Equal(t, 0, msgCount, "503 fail-closed must persist zero messages to inbox")
-			assert.Equal(t, 0, dmCount, "503 fail-closed must persist zero webchat DM rows")
+			// (b) Post-503 snapshot equals baseline (direct zero-persistence proof).
+			assert.Equal(t, baselineMsgs, listInboxMsgs(), "503 fail-closed must persist zero messages to inbox")
+			assert.Equal(t, baselineDMs, snapshotDMRows(), "503 fail-closed must persist zero webchat_dm rows")
 
 			readyRR := httptest.NewRecorder()
 			srv.handleReadyz(readyRR, httptest.NewRequest(http.MethodGet, "/readyz", nil))
@@ -521,12 +544,21 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			setServerExperimentDefault(t, srv, experiments.MessagePolicies, false)
 			rr2 := rcrfSendOutbound(t, srv, sender, alice.ID, "delivered while policies off")
 			require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
-			msgCount, dmCount = countDelivered()
-			assert.Equal(t, 1, msgCount, "policies OFF must deliver message to inbox")
-			assert.Equal(t, 2, dmCount, "policies OFF must create two webchat_dm participant rows (one per side)")
-			var distinctDMKeys int
-			require.NoError(t, db.QueryRow(`SELECT COUNT(DISTINCT conversation_key) FROM webchat_dm`).Scan(&distinctDMKeys))
-			assert.Equal(t, 1, distinctDMKeys, "both webchat_dm participant rows must belong to the single DM conversation")
+			// (c) Post-policies-OFF snapshot: attribute inbox message + both participant rows.
+			msgsAfterOff := listInboxMsgs()
+			require.Len(t, msgsAfterOff, 1, "policies OFF must deliver exactly 1 message to inbox")
+			assert.Equal(t, "delivered while policies off", msgsAfterOff[0].Msg, "persisted inbox message must be the policies-OFF send, not the refused 503 send")
+			dmAfterOff := snapshotDMRows()
+			require.Len(t, dmAfterOff, 2, "policies OFF must create two webchat_dm participant rows (one per side)")
+			assert.Equal(t, dmAfterOff[0].ConversationKey, dmAfterOff[1].ConversationKey, "both webchat_dm participant rows must share one conversation_key")
+			assert.NotEmpty(t, dmAfterOff[0].ConversationKey)
+			assert.ElementsMatch(t, [][2]string{
+				{sender.ID, alice.ID},
+				{alice.ID, sender.ID},
+			}, [][2]string{
+				{dmAfterOff[0].ParticipantID, dmAfterOff[0].PeerID},
+				{dmAfterOff[1].ParticipantID, dmAfterOff[1].PeerID},
+			}, "webchat_dm rows must correspond to {(sender, alice), (alice, sender)}")
 			healthOff := srv.GetHealthInfo(ctx)
 			assert.Contains(t, healthOff.Checks[messagePolicyStartupCheckKey], "degraded")
 
@@ -535,9 +567,11 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			rr3 := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked when re-enabled")
 			require.Equal(t, http.StatusServiceUnavailable, rr3.Code, rr3.Body.String())
 			assert.Contains(t, rr3.Body.String(), messagePolicyGateUnavailableCode)
-			msgCount, dmCount = countDelivered()
-			assert.Equal(t, 1, msgCount, "re-enabled 503 fail-closed must persist zero additional messages")
-			assert.Equal(t, 2, dmCount, "re-enabled 503 fail-closed must persist zero additional webchat_dm rows")
+			// Post-re-enable 503 snapshot: exact same inbox message ID and exact same webchat_dm row set.
+			msgsAfterReenable := listInboxMsgs()
+			require.Len(t, msgsAfterReenable, 1, "re-enabled 503 fail-closed must persist zero additional messages")
+			assert.Equal(t, msgsAfterOff[0].ID, msgsAfterReenable[0].ID, "inbox message ID must be unchanged after re-enabled 503")
+			assert.Equal(t, dmAfterOff, snapshotDMRows(), "webchat_dm row set must be unchanged after re-enabled 503")
 
 			// (4) Clear fault -> background retry succeeds, clears startupFailed, dispatch resumes.
 			failOn.Store(false)
