@@ -6244,6 +6244,39 @@ describe('scion-chat-thread touch tap-to-open context menu', () => {
     expect(el.shadowRoot?.querySelector('.context-menu')).toBeNull();
   });
 
+  it('ignores taps and contextmenu events originating inside an sl-dialog overlay', async () => {
+    mockHoverCapability(true);
+    const { el, bubble } = await mountWithMessage();
+
+    const dialog = document.createElement('sl-dialog');
+    const checkbox = document.createElement('sl-checkbox');
+    dialog.appendChild(checkbox);
+    bubble.shadowRoot!.querySelector('.bubble')!.appendChild(dialog);
+
+    const clickEv = new MouseEvent('click', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 20,
+    });
+    checkbox.dispatchEvent(clickEv);
+    expect(clickEv.defaultPrevented).toBe(false);
+
+    const ctxEv = new MouseEvent('contextmenu', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 20,
+    });
+    dialog.dispatchEvent(ctxEv);
+    expect(ctxEv.defaultPrevented).toBe(false);
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('.context-menu')).toBeNull();
+  });
+
   it('shows actions for a newly tapped message and hides the previous one', async () => {
     mockHoverCapability(true);
     apiFetch.mockReset();

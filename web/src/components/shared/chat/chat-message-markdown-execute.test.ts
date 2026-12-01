@@ -511,4 +511,244 @@ describe('Markdown Execute on fenced shell blocks (§4.14, AC-F9)', () => {
       bashDialog?.shadowRoot?.querySelector('[data-testid="console-fence-warning"]')
     ).toBeNull();
   });
+
+  it('tapping the share-output checkbox and dialog controls on touch toggles cleanly without opening the chat message menu', async () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === '(hover: none)',
+          media: query,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList
+    );
+
+    const script = 'echo hello\n';
+    const expectedHash = await computeCommandRequestCanonicalHash(script, '', 600);
+    let submittedShareOutput: boolean | null = null;
+    const fetchMock = vi.fn().mockImplementation((input: string | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/users/me/exec-container')) {
+        return Promise.resolve(
+          jsonResponse({
+            configured: true,
+            state: 'ready',
+            agent: {
+              id: 'exec-1',
+              slug: 'alice-shell',
+              name: 'alice-shell',
+              projectId: 'proj-1',
+              projectName: 'alpha',
+              homePersistent: true,
+            },
+          })
+        );
+      }
+      if (url.includes('/api/v1/command-requests/from-message')) {
+        const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+        const body = JSON.parse(rawBody) as { share_output?: boolean };
+        submittedShareOutput = Boolean(body.share_output);
+        return Promise.resolve(
+          jsonResponse(
+            {
+              request: {
+                rowId: 'row-touch-1',
+                messageId: 'msg-touch-1',
+                projectId: 'proj-1',
+                agentId: 'agent-1',
+                agentName: 'deploy-bot',
+                key: `md-msg-touch-1-${expectedHash.slice(0, 16)}`,
+                version: 1,
+                script,
+                workdir: '',
+                workdirKind: 'home',
+                timeoutS: 600,
+                shareOutputRequested: submittedShareOutput,
+                commandSha256: expectedHash,
+                approverUserId: 'user-alice',
+                status: 'approved',
+                createdAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 86400000).toISOString(),
+              },
+              run: {
+                runId: 'run-touch-1',
+                requestId: 'row-touch-1',
+                status: 'queued',
+                shareOutput: submittedShareOutput,
+                timeoutS: 600,
+                createdAt: new Date().toISOString(),
+              },
+            },
+            202
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ messages: [] }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const thread = document.createElement('scion-chat-thread') as ScionChatThread;
+    thread.currentUserId = 'user-alice';
+    thread.isDM = true;
+    thread.messages = [
+      {
+        id: 'msg-touch-1',
+        sender: 'agent:deploy-bot',
+        senderId: 'agent-1',
+        recipient: 'user:user-alice',
+        recipientId: 'user-alice',
+        msg: 'Run this:\n\n```sh\necho hello\n```\n',
+        type: 'instruction',
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    document.body.appendChild(thread);
+    await thread.updateComplete;
+
+    let msgEl: ScionChatMessage | null = null;
+    await vi.waitFor(() => {
+      msgEl = thread.shadowRoot?.querySelector(
+        'scion-chat-message#msg-msg-touch-1'
+      ) as ScionChatMessage | null;
+      expect(
+        msgEl?.shadowRoot?.querySelector('[data-testid="code-block-execute-btn"]')
+      ).not.toBeNull();
+    });
+
+    const execBtn = msgEl!.shadowRoot!.querySelector(
+      '[data-testid="code-block-execute-btn"]'
+    ) as HTMLButtonElement;
+    execBtn.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, composed: true, cancelable: true })
+    );
+    await msgEl!.updateComplete;
+    await thread.updateComplete;
+
+    // Opening the dialog must not have opened the message menu.
+    expect(thread.shadowRoot?.querySelector('.context-menu')).toBeNull();
+    expect(thread.shadowRoot?.querySelector('scion-action-sheet')).toBeNull();
+
+    const confirmDialog = msgEl!.shadowRoot!.querySelector(
+      'scion-command-confirm-dialog'
+    ) as ScionCommandConfirmDialog;
+    expect(confirmDialog).not.toBeNull();
+    await confirmDialog.updateComplete;
+
+    const checkbox = confirmDialog.shadowRoot!.querySelector(
+      '[data-testid="confirm-share-output-checkbox"]'
+    ) as HTMLElement & { checked: boolean };
+    expect(checkbox).not.toBeNull();
+    expect(checkbox.checked).toBeFalsy();
+
+    // Tap the share-output checkbox inside the confirm dialog: the click must
+    // NOT be prevented by handleMessageTap/handleMessageContextMenu and must
+    // NOT open the underlying chat message menu.
+    const checkboxTap = new MouseEvent('click', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+      clientX: 40,
+      clientY: 80,
+    });
+    checkbox.dispatchEvent(checkboxTap);
+    expect(checkboxTap.defaultPrevented).toBe(false);
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await confirmDialog.updateComplete;
+    await thread.updateComplete;
+
+    expect(checkbox.checked).toBe(true);
+    expect(thread.shadowRoot?.querySelector('.context-menu')).toBeNull();
+    expect(thread.shadowRoot?.querySelector('scion-action-sheet')).toBeNull();
+
+    // Tapping non-button text inside the dialog body or right-clicking /
+    // long-pressing inside the dialog must also not open the message menu.
+    const dialogBody = confirmDialog.shadowRoot!.querySelector(
+      '[data-testid="confirm-dialog-body"]'
+    )!;
+    const bodyTap = new MouseEvent('click', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+      clientX: 50,
+      clientY: 90,
+    });
+    dialogBody.dispatchEvent(bodyTap);
+    expect(bodyTap.defaultPrevented).toBe(false);
+
+    const bodyContext = new MouseEvent('contextmenu', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+      clientX: 50,
+      clientY: 90,
+    });
+    dialogBody.dispatchEvent(bodyContext);
+    expect(bodyContext.defaultPrevented).toBe(false);
+    await thread.updateComplete;
+    expect(thread.shadowRoot?.querySelector('.context-menu')).toBeNull();
+    expect(thread.shadowRoot?.querySelector('scion-action-sheet')).toBeNull();
+
+    // Touch events inside the confirm dialog must not bubble to outer swipe
+    // handlers (e.g. mobile panel swipe on chat.ts).
+    const touchSpy = vi.fn();
+    thread.addEventListener('touchstart', touchSpy);
+    const slDialog = confirmDialog.shadowRoot!.querySelector('sl-dialog.confirm-dialog')!;
+    slDialog.dispatchEvent(new Event('touchstart', { bubbles: true, composed: true }));
+    expect(touchSpy).not.toHaveBeenCalled();
+    thread.removeEventListener('touchstart', touchSpy);
+
+    // Tapping Cancel closes the dialog without opening the message menu.
+    const cancelBtn = Array.from(
+      confirmDialog.shadowRoot!.querySelectorAll('.confirm-dialog-footer sl-button')
+    ).find((b) => b.textContent?.trim() === 'Cancel') as HTMLElement | undefined;
+    expect(cancelBtn).toBeDefined();
+    cancelBtn!.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, composed: true, cancelable: true })
+    );
+    await msgEl!.updateComplete;
+    await thread.updateComplete;
+    expect(msgEl!.shadowRoot?.querySelector('scion-command-confirm-dialog')).toBeNull();
+    expect(thread.shadowRoot?.querySelector('.context-menu')).toBeNull();
+    expect(thread.shadowRoot?.querySelector('scion-action-sheet')).toBeNull();
+
+    // Re-open, tick share-output checkbox by tap, and tap Approve & run:
+    // submits with share_output: true and does not open the message menu.
+    execBtn.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, composed: true, cancelable: true })
+    );
+    await msgEl!.updateComplete;
+    const reopenedDialog = msgEl!.shadowRoot!.querySelector(
+      'scion-command-confirm-dialog'
+    ) as ScionCommandConfirmDialog;
+    expect(reopenedDialog).not.toBeNull();
+    await reopenedDialog.updateComplete;
+
+    const reopenedCheckbox = reopenedDialog.shadowRoot!.querySelector(
+      '[data-testid="confirm-share-output-checkbox"]'
+    ) as HTMLElement & { checked: boolean };
+    const reopenTap = new MouseEvent('click', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    reopenedCheckbox.dispatchEvent(reopenTap);
+    expect(reopenTap.defaultPrevented).toBe(false);
+    reopenedCheckbox.checked = true;
+    reopenedCheckbox.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await reopenedDialog.updateComplete;
+
+    const approveBtn = reopenedDialog.shadowRoot!.querySelector(
+      '[data-testid="confirm-approve-btn"]'
+    ) as HTMLElement;
+    approveBtn.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, composed: true, cancelable: true })
+    );
+    await vi.waitFor(() => {
+      expect(submittedShareOutput).toBe(true);
+    });
+    await thread.updateComplete;
+    expect(thread.shadowRoot?.querySelector('.context-menu')).toBeNull();
+    expect(thread.shadowRoot?.querySelector('scion-action-sheet')).toBeNull();
+  });
 });
