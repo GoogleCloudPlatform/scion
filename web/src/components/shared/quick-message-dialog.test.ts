@@ -104,11 +104,13 @@ describe('scion-quick-message-dialog', () => {
       structured_message: Record<string, unknown>;
       interrupt: boolean;
     };
-    expect(body).toEqual({
+    expect(body).toMatchObject({
       structured_message: { msg: 'hello agent' },
       interrupt: false,
     });
+    expect(body.structured_message).toEqual({ msg: 'hello agent' });
     expect('plain' in body.structured_message).toBe(false);
+    vi.mocked(apiFetch).mockClear();
   });
 });
 

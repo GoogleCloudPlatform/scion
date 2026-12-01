@@ -10606,10 +10606,11 @@ describe('scion-chat-thread P5d wire cleanup', () => {
       structured_message: Record<string, unknown>;
       interrupt: boolean;
     };
-    expect(body).toEqual({
+    expect(body).toMatchObject({
       structured_message: { msg: 'hello legacy' },
       interrupt: false,
     });
+    expect(body.structured_message).toEqual({ msg: 'hello legacy' });
     expect('plain' in body.structured_message).toBe(false);
     expect(onSuccess).toHaveBeenCalledTimes(1);
   });

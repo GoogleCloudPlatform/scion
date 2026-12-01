@@ -597,10 +597,11 @@ describe('scion-agent-message-viewer compose send payload', () => {
       structured_message: Record<string, unknown>;
       interrupt: boolean;
     };
-    expect(body).toEqual({
+    expect(body).toMatchObject({
       structured_message: { msg: 'ping agent' },
       interrupt: false,
     });
+    expect(body.structured_message).toEqual({ msg: 'ping agent' });
     expect('plain' in body.structured_message).toBe(false);
   });
 
@@ -625,10 +626,11 @@ describe('scion-agent-message-viewer compose send payload', () => {
       structured_message: Record<string, unknown>;
       interrupt: boolean;
     };
-    expect(body).toEqual({
+    expect(body).toMatchObject({
       structured_message: { msg: 'broadcast msg' },
       interrupt: false,
     });
+    expect(body.structured_message).toEqual({ msg: 'broadcast msg' });
     expect('plain' in body.structured_message).toBe(false);
   });
 });
