@@ -1159,9 +1159,8 @@ func TestGitHubSkillsDiscoverDirectory_SpacedSkillNamePreserved(t *testing.T) {
 				body = `{"sha":"` + sha + `"}`
 			case strings.Contains(req.URL, "/git/trees/"):
 				body = `{"sha":"` + sha + `","tree":[` +
-					`{"path":"skills","mode":"040000","type":"tree","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},` +
-					`{"path":"skills/my skill","mode":"040000","type":"tree","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},` +
-					`{"path":"skills/my skill/SKILL.md","mode":"100644","type":"blob","size":` + strconv.Itoa(len(skillContent)) + `,"sha":"` + blobSHA + `"}]}`
+					`{"path":"my skill","mode":"040000","type":"tree","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},` +
+					`{"path":"my skill/SKILL.md","mode":"100644","type":"blob","size":` + strconv.Itoa(len(skillContent)) + `,"sha":"` + blobSHA + `"}]}`
 			default:
 				body = string(skillContent)
 			}
