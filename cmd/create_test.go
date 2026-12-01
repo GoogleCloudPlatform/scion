@@ -16,8 +16,14 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -124,4 +130,184 @@ func TestCreateOutput_Hub(t *testing.T) {
 func TestCreateCmd_HelpSaysNotStarted(t *testing.T) {
 	assert.Contains(t, createCmd.Short, "without starting")
 	assert.Contains(t, createCmd.Long, "scion start <agent-name>")
+}
+
+// Regression test for ptone/scion#7823: running 'scion create --project <hub-slug>'
+// from an empty working directory outside any project checkout must neither
+// create an empty $PWD/.scion directory nor print a bogus "Agent directory:"
+// pointing at $PWD/.scion/agents/<name>.
+func TestCreateHub_NonCheckoutProjectSkipsWatermarkAndAgentDir(t *testing.T) {
+	const (
+		projectID   = "proj-remote-7823"
+		projectSlug = "hub-remote-slug"
+		brokerID    = "broker-local-7823"
+		agentName   = "qa-cap-1"
+	)
+
+	newTestHub := func(t *testing.T) *httptest.Server {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/healthz":
+				_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects":
+				if r.URL.Query().Get("slug") == projectSlug {
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{
+						"projects": []map[string]interface{}{
+							{"id": projectID, "slug": projectSlug, "name": "Remote Project"},
+						},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"projects": []interface{}{}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+projectID:
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"id": projectID, "slug": projectSlug, "name": "Remote Project",
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/"+projectID+"/agents":
+				_ = json.NewEncoder(w).Encode(&hubclient.CreateAgentResponse{
+					Agent: &hubclient.Agent{
+						ID:                "agent-7823",
+						Slug:              agentName,
+						Name:              agentName,
+						Phase:             "created",
+						ProvisionedOnly:   true,
+						RuntimeBrokerID:   brokerID,
+						RuntimeBrokerName: "local-broker",
+						Created:           time.Now().UTC(),
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	writeGlobalSettings := func(t *testing.T, home, endpoint string) string {
+		t.Helper()
+		globalDir := filepath.Join(home, ".scion")
+		require.NoError(t, os.MkdirAll(globalDir, 0o755))
+		settingsYAML := "hub:\n  endpoint: " + endpoint + "\n  brokerId: " + brokerID + "\n"
+		require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(settingsYAML), 0o600))
+		return globalDir
+	}
+
+	t.Run("hub-slug from empty cwd with SCION_HUB_ENDPOINT", func(t *testing.T) {
+		resetHubStartGlobals(t)
+		srv := newTestHub(t)
+
+		tmpHome := t.TempDir()
+		writeGlobalSettings(t, tmpHome, srv.URL)
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("SCION_HUB_ENDPOINT", srv.URL)
+		t.Setenv("SCION_HUB_TOKEN", "test-token")
+
+		emptyDir := t.TempDir()
+		t.Chdir(emptyDir)
+
+		origProjectPath := projectPath
+		origHubEndpoint := hubEndpoint
+		origAutoConfirm := autoConfirm
+		t.Cleanup(func() {
+			projectPath = origProjectPath
+			hubEndpoint = origHubEndpoint
+			autoConfirm = origAutoConfirm
+		})
+		projectPath = projectSlug
+		hubEndpoint = ""
+		autoConfirm = true
+		runtimeBrokerID = brokerID
+
+		hubCtx, err := requireHub(projectPath)
+		require.NoError(t, err)
+
+		var runErr error
+		_, stderr := captureStdIO(t, func() {
+			runErr = createAgentViaHubWithSecrets(hubCtx, agentName, "", nil, nil)
+		})
+		require.NoError(t, runErr)
+
+		_, statErr := os.Stat(filepath.Join(emptyDir, ".scion"))
+		assert.True(t, os.IsNotExist(statErr), "empty working directory must not get a .scion directory (got err=%v)", statErr)
+		assert.NotContains(t, stderr, "Agent directory:", "non-checkout hub-slug create must not print Agent directory")
+		assert.Contains(t, stderr, "Agent 'qa-cap-1' created via Hub on broker local-broker.")
+	})
+
+	t.Run("hub-slug from empty cwd without SCION_HUB_ENDPOINT", func(t *testing.T) {
+		resetHubStartGlobals(t)
+		srv := newTestHub(t)
+
+		tmpHome := t.TempDir()
+		globalDir := writeGlobalSettings(t, tmpHome, srv.URL)
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("SCION_HUB_TOKEN", "test-token")
+
+		emptyDir := t.TempDir()
+		t.Chdir(emptyDir)
+
+		origProjectPath := projectPath
+		origHubEndpoint := hubEndpoint
+		origAutoConfirm := autoConfirm
+		t.Cleanup(func() {
+			projectPath = origProjectPath
+			hubEndpoint = origHubEndpoint
+			autoConfirm = origAutoConfirm
+		})
+		projectPath = projectSlug
+		hubEndpoint = srv.URL
+		autoConfirm = true
+		runtimeBrokerID = brokerID
+
+		hubCtx, err := requireHub(projectPath)
+		require.NoError(t, err)
+
+		var runErr error
+		_, stderr := captureStdIO(t, func() {
+			runErr = createAgentViaHubWithSecrets(hubCtx, agentName, "", nil, nil)
+		})
+		require.NoError(t, runErr)
+
+		_, statErr := os.Stat(filepath.Join(emptyDir, ".scion"))
+		assert.True(t, os.IsNotExist(statErr), "empty working directory must not get a .scion directory")
+		_, stateErr := os.Stat(filepath.Join(globalDir, "state.yaml"))
+		assert.True(t, os.IsNotExist(stateErr), "global state.yaml must not receive watermark for a remote hub-slug project")
+		assert.NotContains(t, stderr, "Agent directory:", "non-checkout hub-slug create must not print Agent directory")
+	})
+
+	t.Run("local checkout still writes watermark and prints Agent directory", func(t *testing.T) {
+		resetHubStartGlobals(t)
+		srv := newTestHub(t)
+
+		localRoot := t.TempDir()
+		localProjectDir := filepath.Join(localRoot, ".scion")
+		require.NoError(t, os.MkdirAll(localProjectDir, 0o755))
+
+		origProjectPath := projectPath
+		t.Cleanup(func() { projectPath = origProjectPath })
+		projectPath = ""
+		runtimeBrokerID = brokerID
+
+		client, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+		hubCtx := &HubContext{
+			Client:      client,
+			Endpoint:    srv.URL,
+			ProjectID:   projectID,
+			BrokerID:    brokerID,
+			ProjectPath: localProjectDir,
+		}
+
+		var runErr error
+		_, stderr := captureStdIO(t, func() {
+			runErr = createAgentViaHubWithSecrets(hubCtx, agentName, "", nil, nil)
+		})
+		require.NoError(t, runErr)
+
+		_, stateErr := os.Stat(filepath.Join(localProjectDir, "state.yaml"))
+		assert.NoError(t, stateErr, "local checkout must write state.yaml watermark")
+		assert.Contains(t, stderr, "Agent directory: "+filepath.Join(localProjectDir, "agents", agentName))
+	})
 }
