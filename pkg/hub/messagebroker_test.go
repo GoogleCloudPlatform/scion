@@ -1931,9 +1931,11 @@ func TestMessageBrokerProxy_EnrichConversation_RealOutboundAndDMRows(t *testing.
 	assert.Nil(t, gotMissingID.Conversation, "failed lookup must clear pre-set Conversation")
 }
 
-// TestDeliverToAgent_DoesNotMutateSharedMessageConversationID verifies that
-// deliverToAgent logs the resolved conversation ID from a shallow copy rather
-// than mutating the shared *messages.StructuredMessage (ptone/scion#5509).
+// TestDeliverToAgent_DoesNotMutateSharedMessageConversationID guards
+// deliverToAgent's entry-copy invariant: deliverToAgent copies msg on entry so
+// setting ConversationID on the private copy for the delivery log never
+// mutates the caller's or event bus's shared *messages.StructuredMessage
+// (ptone/scion#5509).
 func TestDeliverToAgent_DoesNotMutateSharedMessageConversationID(t *testing.T) {
 	s := newBrokerTestStore(t)
 	projectID := setupBrokerTestProject(t, s)
