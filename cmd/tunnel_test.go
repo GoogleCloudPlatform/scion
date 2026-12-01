@@ -335,3 +335,12 @@ func TestTunnelCLIProjectFlagIgnoresCwdGlobalDir(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, cwdSettings, data, "./global/settings.yaml was rewritten")
 }
+
+func TestTunnelHelpStatesDefaultLocalPort(t *testing.T) {
+	code, stderr, out := tunnelRunCLIOutput(t, nil, nil, "tunnel", "--help")
+	assert.Equal(t, 0, code, "stderr %q", stderr)
+	assert.Contains(t, out, "random free local port")
+	assert.Contains(t, out, "--local-port 0")
+	assert.Contains(t, out, "--local-port <port>")
+	assert.Contains(t, out, "default: 0, a random free port")
+}

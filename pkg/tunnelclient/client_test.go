@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -897,5 +898,62 @@ func TestAgentUpgradeRequiredLine(t *testing.T) {
 	const want = "the agent must be restarted on an image whose sciontool supports stream renewal (agent_upgrade_required)"
 	if got := err.Error(); got != want {
 		t.Fatalf("error %q, want %q", got, want)
+	}
+}
+
+func TestListenerLocalPortInUseExitsUsageWithHint(t *testing.T) {
+	occ, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("occupy local port: %v", err)
+	}
+	defer func() { _ = occ.Close() }()
+	port := occ.Addr().(*net.TCPAddr).Port
+	portStr := strconv.Itoa(port)
+
+	const secretTok = "super-secret-tunnel-token-do-not-print"
+
+	cases := []struct {
+		name        string
+		req         Request
+		wantExample string
+	}{
+		{
+			name:        "tcp",
+			req:         Request{Agent: "a1", Project: "proj", Port: 5173, LocalPort: port},
+			wantExample: "scion tunnel a1 --port 5173 --local-port <port>",
+		},
+		{
+			name:        "ssh",
+			req:         Request{Agent: "a1", Project: "proj", SSH: true, LocalPort: port},
+			wantExample: "scion tunnel a1 --ssh --local-port <port>",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHub(t)
+			h.set(func() { h.users[secretTok] = "u1" })
+			rest := newFakeREST()
+			rest.users[secretTok] = User{ID: "u1"}
+			err := Run(runCtx(t), testConfig(h, rest, credSeq(oauth(secretTok))), tc.req)
+			if err == nil {
+				t.Fatalf("expected error for occupied local port %d", port)
+			}
+			if got := CodeOf(err); got != ExitUsage {
+				t.Fatalf("exit code = %d (%v), want %d", got, err, ExitUsage)
+			}
+			msg := err.Error()
+			if strings.Contains(msg, "\n") {
+				t.Errorf("error must be one line: %q", msg)
+			}
+			for _, want := range []string{portStr, "already in use", tc.wantExample, "omit --local-port", "random free port"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("error %q missing %q", msg, want)
+				}
+			}
+			if strings.Contains(msg, secretTok) {
+				t.Errorf("error leaked credential token: %q", msg)
+			}
+		})
 	}
 }
