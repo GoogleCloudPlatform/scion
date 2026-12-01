@@ -73,8 +73,12 @@ var fedCredentialCensus = map[string]string{
 	"federation_auth.go:extractServiceAccountClaims":             fedCensusNoCredential,
 	"federation_auth.go:extractUserClaims":                       fedCensusNoCredential,
 	"federation_auth.go:hasHubAgentClaims":                       fedCensusNoCredential,
-	"handlers_project_visitors.go:(*Server).visitorGrantIssuer":  fedCensusNoCredential,
-	"operational_settings.go:ApplySnapshot":                      fedCensusNoCredential,
+	// Reads trusted issuer config to validate the request-body issuer for
+	// admin workload registration; never receives or verifies a federation
+	// credential.
+	"handlers_federated_workloads.go:(*Server).federatedWorkloadIssuer": fedCensusNoCredential,
+	"handlers_project_visitors.go:(*Server).visitorGrantIssuer":         fedCensusNoCredential,
+	"operational_settings.go:ApplySnapshot":                             fedCensusNoCredential,
 	// Names the federation header only to remove it from a port proxy
 	// request before the request reaches the agent's app; verifies nothing.
 	"port_forward_handlers.go:sensitiveHeader": fedCensusNoCredential,
