@@ -2903,6 +2903,98 @@ export interface TrajectorySegmentDownloadResponse {
 }
 
 /**
+ * Run-level Track 2 ATIF conversion status values returned by
+ * GET /api/v1/agents/{id}/trajectory/runs and .../runs/{runId}/sessions.
+ */
+export type TrajectoryConversionStatus =
+  | 'converted'
+  | 'parse_failed'
+  | 'pending'
+  | 'no_converter'
+  | 'unknown'
+  | (string & Record<never, never>);
+
+/**
+ * One run summary returned by GET /api/v1/agents/{id}/trajectory/runs
+ * (behind tokenomics.trajectory_capture and project.trajectory.read).
+ */
+export interface TrajectoryRunSummary {
+  run_id: string;
+  harness?: string;
+  conversion_status: TrajectoryConversionStatus;
+  parser_version?: string;
+  inventory_seq?: number;
+  segment_count: number;
+  raw_bytes: number;
+  last_committed_at?: string;
+}
+
+export interface TrajectoryRunsListResponse {
+  agent_id: string;
+  project_id: string;
+  runs: TrajectoryRunSummary[];
+  next_cursor?: string;
+  truncated?: boolean;
+}
+
+/**
+ * One converted session summary returned by
+ * GET /api/v1/agents/{id}/trajectory/runs/{runId}/sessions.
+ */
+export interface TrajectorySessionSummary {
+  session_id: string;
+  native_relative_path: string;
+  is_subagent: boolean;
+  parent_session_id: string | null;
+  step_count: number;
+  normalize_status: string;
+  parse_error_count: number;
+  first_error?: string;
+  has_atif: boolean;
+  parser_version: string;
+  inventory_seq: number;
+  atif_schema_version: string;
+  file_format: string;
+}
+
+export interface TrajectoryRunSessionsResponse {
+  agent_id: string;
+  project_id: string;
+  run_id: string;
+  harness?: string;
+  conversion_status: TrajectoryConversionStatus;
+  parser_version?: string;
+  inventory_seq?: number;
+  atif_schema_version?: string;
+  file_format?: string;
+  converted_at?: string;
+  attribution_conflicts?: number;
+  attribution_incomplete?: boolean;
+  failure_reason?: string;
+  sessions: TrajectorySessionSummary[];
+  next_cursor?: string;
+}
+
+/**
+ * Audit-logged short-lived signed download URL response returned by
+ * GET /api/v1/agents/{id}/trajectory/runs/{runId}/sessions/{sessionId}/download.
+ */
+export interface TrajectorySessionATIFDownloadResponse {
+  agent_id: string;
+  run_id: string;
+  session_id: string;
+  parser_version: string;
+  inventory_seq: number;
+  atif_schema_version: string;
+  file_format: string;
+  content_encoding: string;
+  url: string;
+  method: string;
+  expires_at: string;
+  content_type: string;
+}
+
+/**
  * Track 1 operational token usage summary for a single agent.
  * Response from GET /api/v1/agents/{id}/usage (behind tokenomics.usage_ledger).
  */
