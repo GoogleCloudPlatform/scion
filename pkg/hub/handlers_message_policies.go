@@ -1790,7 +1790,7 @@ func (s *Server) handleTestMessagePolicy(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	if bodyTruncated {
+	if bodyTruncated && !messagepolicy.ChainHasJudgmentSteps(chainSteps) {
 		prov := messagepolicy.NewPreRunChainProvenance("", messagepolicy.ReasonBodyTruncated)
 		prov.Digest = computePolicyChainDigest(&effective)
 		cls = messagepolicy.Classification{

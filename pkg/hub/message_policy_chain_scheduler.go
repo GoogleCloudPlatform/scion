@@ -203,7 +203,10 @@ func (s *Server) runPhaseAChainPartitions(
 	}
 
 	// 1. Origin partition (unit 0).
-	if len(units) > 0 && !units[0].factsUnavailable && units[0].hasFacts && len(units[0].snap.msgBody) <= messagepolicy.MaxBodyBytes {
+	// Judgment chains proceed even when len(msgBody) > MaxBodyBytes so System One
+	// per-field on_oversize (truncate/reject/non-body) and per-step CEL AST
+	// body-reference guards run; CEL-only chains are never admitted to Phase A.
+	if len(units) > 0 && !units[0].factsUnavailable && units[0].hasFacts {
 		var originPols []messagepolicy.ChainPartitionPolicy
 		for i := range matches {
 			if !slices.Contains(matches[i].unitIdxs, 0) {
@@ -262,9 +265,6 @@ func (s *Server) runPhaseAChainPartitions(
 			if u.factsUnavailable || !u.hasFacts || (u.unmentionedUnavailable && policyUsesUnmentionedAgentSlugs(pol)) {
 				continue
 			}
-			if len(u.snap.msgBody) > messagepolicy.MaxBodyBytes {
-				continue
-			}
 			validCopies = append(validCopies, ui)
 		}
 		if len(validCopies) == 0 {
@@ -301,7 +301,7 @@ func (s *Server) runPhaseAChainPartitions(
 	// 3. Dependent-copy partitions: one partition per copy unit sequentially.
 	for ui := 1; ui < len(units); ui++ {
 		u := &units[ui]
-		if u.factsUnavailable || !u.hasFacts || len(u.snap.msgBody) > messagepolicy.MaxBodyBytes {
+		if u.factsUnavailable || !u.hasFacts {
 			continue
 		}
 		var depPols []messagepolicy.ChainPartitionPolicy

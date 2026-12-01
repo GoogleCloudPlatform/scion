@@ -847,7 +847,7 @@ func TestMessagePolicySystemOne_FullBodyLimitsRunBeforeCredentialIO(t *testing.T
 	assert.Equal(t, messagepolicy.ReasonBodyTruncated, reasonsByPolicy["b-cel-only"])
 
 	// 2. on_oversize: truncate -> truncates UTF-8 cleanly and records Truncated: true in provenance.
-	rejectPol.SystemOneRule = `{"dialect":"system_one","inputs":["message.body"],"on_oversize":"truncate","spec":{"version":1,"binding":{"instance":"gemini-oversize"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Check."}]}}`
+	rejectPol.Chain.Steps[0].SystemOne = json.RawMessage(`{"dialect":"system_one","inputs":["message.body"],"on_oversize":"truncate","spec":{"version":1,"binding":{"instance":"gemini-oversize"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Check."}]}}`)
 	require.NoError(t, f.s.UpdateMessagePolicy(ctx, rejectPol))
 
 	rrTrunc := f.sendOutbound(t, OutboundMessageRequest{

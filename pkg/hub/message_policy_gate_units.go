@@ -881,7 +881,11 @@ func (s *Server) evaluateChainPolicyOnUnit(
 		}, 0
 	}
 
-	if len(snap.msgBody) > messagepolicy.MaxBodyBytes {
+	// Only CEL-only chains short-circuit whole-chain to body_truncated when
+	// len(msgBody) > MaxBodyBytes. Chains with >=1 judgment step run through
+	// Phase A (RunChainPartition), where System One handles per-field on_oversize
+	// and any reached CEL step referencing message.body fails body_truncated.
+	if len(snap.msgBody) > messagepolicy.MaxBodyBytes && !messagepolicy.ChainHasJudgmentSteps(steps) {
 		return messagepolicy.Classification{
 			Class:           messagepolicy.ClassFailed,
 			Reason:          messagepolicy.ReasonBodyTruncated,
