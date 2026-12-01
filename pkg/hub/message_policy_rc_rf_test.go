@@ -122,6 +122,7 @@ func rcrfChainPolicy(projectID, name, mode, expr, onFailed string, onFailedReaso
 func rcrfSeedMessagingActors(t *testing.T, s store.Store) (*store.Project, *store.User, *store.User, *store.Agent) {
 	t.Helper()
 	ctx := context.Background()
+	reconcileBuiltInRoles(ctx, s)
 	proj := &store.Project{ID: uuid.NewString(), Name: "rcrf-proj", Slug: "rcrf-proj-" + uuid.NewString()[:8]}
 	require.NoError(t, s.CreateProject(ctx, proj))
 

@@ -178,7 +178,7 @@ func TestMessagePolicySystemOne_AuthoringMatrixAndPolicyTest(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeReject,
 	}
-	seedChainPolicy(t, context.Background(), f.s, seeded)
+	require.NoError(t, f.s.CreateMessagePolicy(context.Background(), seeded))
 
 	testRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+seeded.ID+"/test", TestMessagePolicyRequest{
 		Sample: &MessagePolicyTestSample{

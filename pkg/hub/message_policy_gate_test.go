@@ -2884,7 +2884,8 @@ func TestMessagePolicyGate_BodyExceedsMaxBodyBytes_FailsBodyTruncated(t *testing
 			Name:            pol.Name,
 			Mode:            pol.Mode,
 			Scope:           messagepolicy.Scope{Surfaces: []string{messagepolicy.SurfaceAgentToUser}},
-			ViolationRule:   pol.ViolationRule,
+			HasSteps:        true,
+			Steps:           chainStepSpecsFromStore(pol.Chain.Steps),
 			OnFailed:        messagepolicy.OutcomeReject,
 			OnFailedReasons: map[string]string{messagepolicy.ReasonBodyTruncated: messagepolicy.OutcomeAdmit},
 		})

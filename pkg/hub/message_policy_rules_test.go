@@ -91,7 +91,7 @@ func TestMessagePolicyRules_AdmissionGuard_Target9a(t *testing.T) {
 	re := srv.RuleEngine()
 	require.NotNil(t, re)
 	require.NotNil(t, srv.CELDialect())
-	celEnvEng, ok := srv.CELDialect().CELEngine(messagepolicy.EnvironmentName)
+	celEnvEng, ok := srv.CELDialect().CELEngine(messagepolicy.ChainEnvironmentName)
 	require.True(t, ok)
 	require.NotNil(t, celEnvEng)
 
