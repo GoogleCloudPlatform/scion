@@ -580,17 +580,16 @@ func TestHubGroups_SoCtxCancelOnRequestDisconnect(t *testing.T) {
 		messagepolicy.OutcomeAdmit,  // c-pol-admit:  on_failed_reasons["canceled"] = admit
 		messagepolicy.OutcomeReject, // c-pol-default: on_failed = reject
 	}
-	primaryIdx := 1 // c-pol-admit has lowest PolicyName
-	require.NotNil(t, results[primaryIdx].classification.Evaluation)
-	primaryEvalID := results[primaryIdx].classification.Evaluation.EvalID
-	require.NotEmpty(t, primaryEvalID)
 
-	seenEvalIDs := make(map[string]bool, len(pols))
+	// Under the shared ruleengine chain contract (C1 #9801 / R-2, A2 §4 "no late
+	// success after cancellation", P4+P5 §2.3), a step canceled in flight
+	// completes with an engine-synthesized canceled outcome and an empty
+	// evaluation projection (no EvalID or attempts from the abandoned call).
 	for i := range pols {
 		r := results[i]
 		require.NotNil(t, r.policy, "member %d must be populated", i)
 		assert.Equal(t, pols[i].ID, r.policy.ID, "result slot %d must map to policy %s", i, pols[i].ID)
-		assert.Equal(t, messagepolicy.ClassFailed, r.classification.Class, "member %d must be failed", i)
+		assert.Equal(t, messagepolicy.ClassFailed, r.classification.Class, "member %d must be failed (no late success)", i)
 		assert.Equal(t, string(provider.FailCanceled), r.classification.Reason, "member %d must receive runtime canceled classification", i)
 
 		outcome := messagepolicy.ResolveOutcome(
@@ -602,18 +601,17 @@ func TestHubGroups_SoCtxCancelOnRequestDisconnect(t *testing.T) {
 		)
 		assert.Equal(t, wantOutcomes[i], outcome, "member %d (%s) outcome mismatch", i, pols[i].Name)
 
-		require.NotNil(t, r.classification.Evaluation, "member %d must retain canceled provenance", i)
-		assert.Equal(t, pols[i].ID, r.classification.Evaluation.Rule.RuleID, "member %d rule_id mismatch", i)
-		assert.Equal(t, pols[i].Revision, r.classification.Evaluation.Rule.Revision, "member %d revision mismatch", i)
-		assert.False(t, seenEvalIDs[r.classification.Evaluation.EvalID], "member %d must have unique eval_id", i)
-		seenEvalIDs[r.classification.Evaluation.EvalID] = true
-		if i == primaryIdx {
-			assert.False(t, r.classification.Evaluation.CacheHit)
-			assert.Empty(t, r.classification.SourceEvalID)
-		} else {
-			assert.True(t, r.classification.Evaluation.CacheHit)
-			assert.Nil(t, r.classification.Evaluation.Usage)
-			assert.Equal(t, primaryEvalID, r.classification.SourceEvalID)
-		}
+		assert.Nil(t, r.classification.Evaluation, "member %d canceled step must carry empty evaluation projection (P4+P5 §2.3)", i)
+		assert.Empty(t, r.classification.SourceEvalID, "member %d canceled step must not carry source_eval_id", i)
+
+		prov := r.classification.ChainProvenance
+		require.NotNil(t, prov, "member %d must carry chain provenance", i)
+		assert.Equal(t, "canceled", prov.EngineClass, "member %d chain provenance engine_class must be canceled", i)
+		assert.Equal(t, messagepolicy.ChainVerdictError, prov.Verdict, "member %d chain provenance verdict must be error", i)
+		require.NotNil(t, prov.Deciding, "member %d must identify deciding step", i)
+		assert.Equal(t, "j1", prov.Deciding.ID, "member %d deciding step must be j1", i)
+		assert.Equal(t, messagepolicy.StepRoleJudgment, prov.Deciding.Role, "member %d deciding role must be judgment", i)
+		require.Len(t, prov.Steps, 1, "member %d must stop on canceled judgment step", i)
+		assert.Nil(t, prov.Steps[0].Evaluation, "member %d canceled step trace must carry empty evaluation projection", i)
 	}
 }
