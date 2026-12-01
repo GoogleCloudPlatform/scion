@@ -131,7 +131,6 @@ describe('R-A field -> request mapping and error mapping (pure helpers)', () => 
       surfaces: ['agent_to_user'],
       allSenders: true,
       senderAgentIds: [],
-      recipientKinds: ['user'],
       recipientAgentIds: [],
       steps: [
         {
@@ -175,7 +174,6 @@ describe('R-A field -> request mapping and error mapping (pure helpers)', () => 
       surfaces: ['agent_to_user', 'agent_to_conversation'],
       allSenders: true,
       senderAgentIds: [],
-      recipientKinds: [],
       recipientAgentIds: [],
       steps: [
         { id: 'g1', role: 'guard', dialect: 'cel', expr: 'true' },
@@ -200,7 +198,6 @@ describe('R-A field -> request mapping and error mapping (pure helpers)', () => 
       surfaces: ['agent_to_user'],
       allSenders: true,
       senderAgentIds: [],
-      recipientKinds: [],
       recipientAgentIds: [],
       steps: [
         { id: 'v1', role: 'violation', dialect: 'cel', expr: 'false' },

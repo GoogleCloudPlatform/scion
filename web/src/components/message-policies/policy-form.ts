@@ -112,13 +112,18 @@ function stringArraysEqual(
   return aa.every((v, i) => v === bb[i]);
 }
 
+const AGENT_RECIPIENT_SURFACES = new Set(['agent_dm', 'mention_delivery']);
+
+export function hasAgentRecipientSurface(surfaces: readonly string[]): boolean {
+  return surfaces.some((s) => AGENT_RECIPIENT_SURFACES.has(s));
+}
+
 function scopesEqual(a: MessagePolicyScope, b: MessagePolicyScope): boolean {
   if (!stringArraysEqual(a.surfaces, b.surfaces)) return false;
   const aAll = Boolean(a.sender?.all_agents || !a.sender?.agent_ids?.length);
   const bAll = Boolean(b.sender?.all_agents || !b.sender?.agent_ids?.length);
   if (aAll !== bAll) return false;
   if (!aAll && !stringArraysEqual(a.sender?.agent_ids, b.sender?.agent_ids)) return false;
-  if (!stringArraysEqual(a.recipient?.kinds, b.recipient?.kinds)) return false;
   if (!stringArraysEqual(a.recipient?.agent_ids, b.recipient?.agent_ids)) return false;
   return true;
 }
@@ -292,13 +297,17 @@ export function reconcileChainStepChanges(
   return reconciled;
 }
 
+const ROLE_TOOLTIP_LINES: readonly string[] = [
+  'Judgment: evaluates a System One spec (validated on Save only).',
+  'Violation: true → reject message',
+  'Guard: false → skip this policy (does not reject)',
+];
+
 const CHAIN_ROLE_BADGES: Record<string, StepRoleBadge> = {
   guard: { label: 'GUARD', variant: 'primary' },
   violation: { label: 'VIOLATION', variant: 'danger' },
   judgment: { label: 'JUDGMENT', variant: 'warning' },
 };
-
-const RECIPIENT_KIND_OPTIONS = ['user', 'conversation', 'agent'] as const;
 
 const CEL_FIELDS_REFERENCE: ReadonlyArray<{ field: string; desc: string }> = [
   { field: 'message.body', desc: 'Message text (string, truncated at 16 KiB)' },
@@ -389,7 +398,6 @@ export function buildPolicyPayload(input: {
   surfaces: string[];
   allSenders: boolean;
   senderAgentIds: string[];
-  recipientKinds: string[];
   recipientAgentIds: string[];
   steps: MessagePolicyStep[];
   onUncertain?: MessagePolicyOutcome | undefined;
@@ -398,14 +406,18 @@ export function buildPolicyPayload(input: {
   rejectReason: string;
   rejectRemediation: string;
 }): CreateMessagePolicyRequest | PatchMessagePolicyRequest {
+  const effectiveRecipientAgentIds = hasAgentRecipientSurface(input.surfaces)
+    ? input.recipientAgentIds
+    : [];
   const scope: MessagePolicyScope = {
     surfaces: [...input.surfaces],
     sender: input.allSenders
       ? { all_agents: true }
       : { all_agents: false, agent_ids: [...input.senderAgentIds] },
     recipient: {
-      ...(input.recipientKinds.length > 0 ? { kinds: [...input.recipientKinds] } : {}),
-      ...(input.recipientAgentIds.length > 0 ? { agent_ids: [...input.recipientAgentIds] } : {}),
+      ...(effectiveRecipientAgentIds.length > 0
+        ? { agent_ids: [...effectiveRecipientAgentIds] }
+        : {}),
     },
   };
 
@@ -588,7 +600,6 @@ export class ScionMessagePolicyForm extends LitElement {
   @state() private selectedSurfaces: string[] = [];
   @state() private allSenders = true;
   @state() private senderAgentIds: string[] = [];
-  @state() private recipientKinds: string[] = [];
   @state() private recipientAgentIds: string[] = [];
 
   @state() private steps: MessagePolicyStep[] = [];
@@ -1030,7 +1041,6 @@ export class ScionMessagePolicyForm extends LitElement {
       this.selectedSurfaces = this.offeredSurfaces.length > 0 ? [this.offeredSurfaces[0]] : [];
       this.allSenders = true;
       this.senderAgentIds = [];
-      this.recipientKinds = [];
       this.recipientAgentIds = [];
       this.steps = [this.makeDefaultStep('violation', 'violation_1')];
       this.onUncertain = 'admit';
@@ -1050,7 +1060,8 @@ export class ScionMessagePolicyForm extends LitElement {
     this.selectedSurfaces = [...(p.scope?.surfaces ?? [])];
     this.allSenders = p.scope?.sender?.all_agents || !p.scope?.sender?.agent_ids?.length;
     this.senderAgentIds = [...(p.scope?.sender?.agent_ids ?? [])];
-    this.recipientKinds = [...(p.scope?.recipient?.kinds ?? [])];
+    // F1: tolerate legacy `scope.recipient.kinds` in GET responses by ignoring it on read
+    // and never echoing it back in create/PATCH payloads.
     this.recipientAgentIds = [...(p.scope?.recipient?.agent_ids ?? [])];
     // R-A Update 2: "Replace with steps" opens with EMPTY steps (no prefill from legacy rules).
     // Keep original step references so untouched rows pass by reference (Base A).
@@ -1112,16 +1123,6 @@ export class ScionMessagePolicyForm extends LitElement {
       }
     } else {
       this.selectedSurfaces = this.selectedSurfaces.filter((s) => s !== surface);
-    }
-  }
-
-  private toggleRecipientKind(kind: string, checked: boolean): void {
-    if (checked) {
-      if (!this.recipientKinds.includes(kind)) {
-        this.recipientKinds = [...this.recipientKinds, kind];
-      }
-    } else {
-      this.recipientKinds = this.recipientKinds.filter((k) => k !== kind);
     }
   }
 
@@ -1200,9 +1201,8 @@ export class ScionMessagePolicyForm extends LitElement {
                   : nothing}
               </sl-select>
               <sl-tooltip hoist data-step-role-tooltip=${ctx.index}>
-                <div slot="content" style="white-space: pre-line; text-align: left;">
-                  Judgment: evaluates a System One spec (validated on Save only). Violation: true →
-                  reject message Guard: false → skip this policy (does not reject)
+                <div slot="content" style="text-align: left;">
+                  ${ROLE_TOOLTIP_LINES.map((line) => html`<div>${line}</div>`)}
                 </div>
                 <sl-icon-button
                   name="info-circle"
@@ -1488,7 +1488,6 @@ export class ScionMessagePolicyForm extends LitElement {
       surfaces: this.selectedSurfaces,
       allSenders: this.allSenders,
       senderAgentIds: this.senderAgentIds,
-      recipientKinds: this.recipientKinds,
       recipientAgentIds: this.recipientAgentIds,
       steps: this.steps,
       onUncertain: this.hasAnyJudgmentStep ? this.onUncertain : undefined,
@@ -1637,7 +1636,6 @@ export class ScionMessagePolicyForm extends LitElement {
       surfaces: this.selectedSurfaces,
       allSenders: this.allSenders,
       senderAgentIds: this.senderAgentIds,
-      recipientKinds: this.recipientKinds,
       recipientAgentIds: this.recipientAgentIds,
       steps: this.steps,
       onUncertain: this.hasAnyJudgmentStep ? this.onUncertain : undefined,
@@ -2070,24 +2068,30 @@ export class ScionMessagePolicyForm extends LitElement {
               : nothing}
           </div>
 
-          <div>
-            <span class="field-label">Recipient kinds (optional — empty matches any)</span>
-            <div class="checkbox-group">
-              ${RECIPIENT_KIND_OPTIONS.map(
-                (k) => html`
-                  <sl-checkbox
-                    ?checked=${this.recipientKinds.includes(k)}
-                    data-recipient-kind=${k}
+          ${hasAgentRecipientSurface(this.selectedSurfaces)
+            ? html`
+                <div>
+                  <sl-select
+                    size="small"
+                    label="Specific recipient agents (optional)"
+                    placeholder="All recipient agents"
+                    multiple
+                    clearable
+                    hoist
+                    .value=${this.recipientAgentIds}
+                    data-input-recipient-agents
                     @sl-change=${(e: Event) => {
-                      this.toggleRecipientKind(k, (e.target as HTMLInputElement).checked);
+                      const val = (e.target as unknown as { value: string | string[] }).value;
+                      this.recipientAgentIds = Array.isArray(val) ? val : val ? [val] : [];
                     }}
                   >
-                    ${k}
-                  </sl-checkbox>
-                `
-              )}
-            </div>
-          </div>
+                    ${this.agents.map(
+                      (a) => html`<sl-option value=${a.id}>${a.name} (${a.id})</sl-option>`
+                    )}
+                  </sl-select>
+                </div>
+              `
+            : nothing}
         </div>
 
         <div class="section">

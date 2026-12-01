@@ -218,7 +218,6 @@ describe('U2b: verdict_mapping field mapping, round-trip & Base A reference pres
       surfaces: ['agent_to_user'],
       allSenders: true,
       senderAgentIds: [],
-      recipientKinds: [],
       recipientAgentIds: [],
       steps: [untouchedGuard, judgmentStep],
       onUncertain: 'reject',
@@ -248,7 +247,6 @@ describe('U2b: verdict_mapping field mapping, round-trip & Base A reference pres
       surfaces: ['agent_to_user'],
       allSenders: true,
       senderAgentIds: [],
-      recipientKinds: [],
       recipientAgentIds: [],
       steps: [untouchedGuard, judgmentStep],
       onUncertain: 'admit',
@@ -1718,8 +1716,146 @@ describe('Editor revision (F3/F4/F5/F7/F8, Step ID token validation, and shared 
         'Judgment steps in this policy run one after another within a shared 1.5 s budget; later steps may time out and follow the failure setting.'
       );
 
-      // F1/F2 HELD: Recipient kinds checkboxes remain intact
-      expect(form.shadowRoot!.querySelectorAll('[data-recipient-kind]')).toHaveLength(3);
+      // F1: Recipient kinds checkboxes removed
+      expect(form.shadowRoot!.querySelectorAll('[data-recipient-kind]')).toHaveLength(0);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('F1: removes Recipient kinds control, never sends scope.recipient.kinds, ignores legacy kinds on GET, and offers/writes recipient.agent_ids only for agent_dm/mention_delivery', async () => {
+    const capturedPayloads: Array<{ method: string; body: Record<string, unknown> }> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'POST' || method === 'PATCH') {
+        capturedPayloads.push({
+          method,
+          body: JSON.parse(toBodyText(init?.body)) as Record<string, unknown>,
+        });
+        return Promise.resolve(
+          jsonResponse({ id: 'pol-f1', revision: 2 }, method === 'POST' ? 201 : 200)
+        );
+      }
+      return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+    });
+
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = false;
+      form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+      form.agents = [
+        { id: 'agent-1', name: 'worker-a', slug: 'worker-a' },
+        { id: 'agent-2', name: 'worker-b', slug: 'worker-b' },
+      ];
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      // No Recipient kinds controls anywhere
+      expect(form.shadowRoot!.querySelectorAll('[data-recipient-kind]')).toHaveLength(0);
+
+      // Default surface is agent_to_user -> specific recipient agents picker is NOT offered
+      expect(form.shadowRoot!.querySelector('[data-input-recipient-agents]')).toBeNull();
+
+      // Enable agent_dm surface -> specific recipient agents picker IS offered
+      const dmCheckbox = form.shadowRoot!.querySelector(
+        '[data-surface-checkbox="agent_dm"]'
+      ) as HTMLElement & { checked: boolean };
+      expect(dmCheckbox).not.toBeNull();
+      dmCheckbox.checked = true;
+      dmCheckbox.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+
+      const recipientSelect = form.shadowRoot!.querySelector(
+        '[data-input-recipient-agents]'
+      ) as HTMLElement & { value: string[] };
+      expect(recipientSelect).not.toBeNull();
+      recipientSelect.value = ['agent-2'];
+      recipientSelect.dispatchEvent(
+        new CustomEvent('sl-change', { bubbles: true, composed: true })
+      );
+      await form.updateComplete;
+
+      // Submit create -> writes scope.recipient.agent_ids and NEVER scope.recipient.kinds
+      const nameInput = form.shadowRoot!.querySelector('[data-input-name]') as HTMLInputElement;
+      nameInput.value = 'f1-dm-policy';
+      nameInput.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+      const formEl = form.shadowRoot!.querySelector('form') as HTMLFormElement;
+      formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => {
+        expect(capturedPayloads).toHaveLength(1);
+      });
+
+      const createScope = capturedPayloads[0].body.scope as {
+        surfaces: string[];
+        recipient?: Record<string, unknown>;
+      };
+      expect(createScope.surfaces).toContain('agent_dm');
+      expect(createScope.recipient?.agent_ids).toEqual(['agent-2']);
+      expect('kinds' in (createScope.recipient ?? {})).toBe(false);
+
+      // Edit a stored policy whose GET response includes legacy `scope.recipient.kinds: ['user']`:
+      // must ignore `kinds` on read and never echo it back in PATCH even when scope changes
+      const legacyKindsPolicy: MessagePolicy = {
+        id: 'pol-f1',
+        project_id: 'proj-1',
+        name: 'stored-kinds-policy',
+        enabled: true,
+        mode: 'shadow',
+        scope: {
+          surfaces: ['agent_to_user'],
+          sender: { all_agents: true },
+          recipient: { kinds: ['user'] },
+        },
+        steps: [{ id: 'violation_1', role: 'violation', dialect: 'cel', expr: 'true' }],
+        on_failed: 'reject',
+        revision: 1,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+      };
+
+      const editForm = document.createElement(
+        'scion-message-policy-form'
+      ) as ScionMessagePolicyForm;
+      editForm.projectId = 'proj-1';
+      editForm.policy = legacyKindsPolicy;
+      editForm.systemOneEnabled = false;
+      editForm.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+      editForm.agents = form.agents;
+      document.body.appendChild(editForm);
+      await editForm.updateComplete;
+
+      expect(editForm.shadowRoot!.querySelectorAll('[data-recipient-kind]')).toHaveLength(0);
+
+      // Select mention_delivery + recipient agent -> PATCH must include agent_ids and NEVER kinds
+      const mentionCb = editForm.shadowRoot!.querySelector(
+        '[data-surface-checkbox="mention_delivery"]'
+      ) as HTMLElement & { checked: boolean };
+      mentionCb.checked = true;
+      mentionCb.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await editForm.updateComplete;
+
+      const editRecipSel = editForm.shadowRoot!.querySelector(
+        '[data-input-recipient-agents]'
+      ) as HTMLElement & { value: string[] };
+      expect(editRecipSel).not.toBeNull();
+      editRecipSel.value = ['agent-1'];
+      editRecipSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await editForm.updateComplete;
+
+      const editFormEl = editForm.shadowRoot!.querySelector('form') as HTMLFormElement;
+      editFormEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => {
+        expect(capturedPayloads).toHaveLength(2);
+      });
+
+      const patchScope = capturedPayloads[1].body.scope as {
+        surfaces: string[];
+        recipient?: Record<string, unknown>;
+      };
+      expect(patchScope.surfaces).toContain('mention_delivery');
+      expect(patchScope.recipient?.agent_ids).toEqual(['agent-1']);
+      expect('kinds' in (patchScope.recipient ?? {})).toBe(false);
     } finally {
       fetchSpy.mockRestore();
     }
