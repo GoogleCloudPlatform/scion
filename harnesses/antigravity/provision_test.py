@@ -823,6 +823,15 @@ class ProvisionModelWiringTest(unittest.TestCase):
         self.assertEqual(argv[1:3], ["--model", ANTIGRAVITY_MODEL_ALIASES["medium"]])
         self.assertIn("-continue", argv)
 
+    def test_model_aliases_fixture_matches_config_yaml(self) -> None:
+        """Guard against drift between ANTIGRAVITY_MODEL_ALIASES and config.yaml (ptone/scion#5198)."""
+        shipped = _load_shipped_config()
+        self.assertEqual(
+            ANTIGRAVITY_MODEL_ALIASES,
+            shipped.get("model_aliases"),
+            "ANTIGRAVITY_MODEL_ALIASES in provision_test.py must match harnesses/antigravity/config.yaml",
+        )
+
     def test_shipped_config_precedence_and_ignores_agy_model(self) -> None:
         """Runs against the real shipped harnesses/antigravity/config.yaml:
         asserts config.yaml declares model: medium, verifies precedence
