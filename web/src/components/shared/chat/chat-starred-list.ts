@@ -574,6 +574,11 @@ export class ScionChatStarredList extends LitElement {
     const generation = this.generation;
     const abort = new AbortController();
     this.abort = abort;
+    // Empty-list Retry removes the focused button as soon as loading renders;
+    // keep focus on the list container so Escape still closes it.
+    if (this.items.length === 0 && this.focusIsOnRetry()) {
+      this.focusContainer();
+    }
     this.loading = true;
     this.reconciler.noteRefetched();
     const want = Math.max(this.items.length, STARRED_LIST_PAGE);
@@ -591,9 +596,13 @@ export class ScionChatStarredList extends LitElement {
         // the scan runs only on an explicit Load more.
         short = page.items.length < limit;
       } while (cursor && !short && rows.length < want);
+      const retryFocused = this.error !== '' && this.focusIsOnRetry();
       this.replaceItems(rows, cursor);
       this.error = '';
       this.moreError = '';
+      if (retryFocused && !this.pendingFocus) {
+        this.focusContainer();
+      }
     } catch (err) {
       if (generation !== this.generation || abort.signal.aborted) return;
       this.error = errorText(err);
@@ -680,6 +689,17 @@ export class ScionChatStarredList extends LitElement {
     return !!active?.closest?.('.more');
   }
 
+  private focusIsOnRetry(): boolean {
+    const active = (this.renderRoot as ShadowRoot).activeElement as HTMLElement | null;
+    return !!active?.closest?.('.status[role="alert"]');
+  }
+
+  private focusContainer(): void {
+    this.renderRoot
+      .querySelector<HTMLElement>(this.sheet ? '.close' : '.panel')
+      ?.focus({ preventScroll: false });
+  }
+
   /**
    * Move focus after a render: to the entry at the remembered index (or
    * the last one), else Load more, else the list container.
@@ -720,7 +740,9 @@ export class ScionChatStarredList extends LitElement {
     if (this.items.some((i) => i.messageId === messageId)) {
       const focused = this.focusedEntry();
       if (focused?.messageId === messageId) this.pendingFocus = { index: focused.index };
-      this.items = this.items.filter((i) => i.messageId !== messageId);
+      const next = this.items.filter((i) => i.messageId !== messageId);
+      if (next.length === 0 && this.loading && this.focusIsOnRetry()) this.focusContainer();
+      this.items = next;
     }
   };
 
