@@ -289,8 +289,9 @@ func (e *jiraASACommitError) Unwrap() error { return e.err }
 //     DELETE /api/v1/jira/service-accounts/{id} with the logged asa_id
 //     sweeps leftover keys.
 //     2. Process restart between secret writes and row insert on POST: leaves
-//     orphan secrets without a row; recovered by DELETE with the logged
-//     asa_id (periodic orphan sweep planned in Phase A4).
+//     orphan secrets without a row; recovered by DELETE with the asa_id logged
+//     before the first secret write (a periodic orphan sweep is planned for a
+//     later phase).
 func (s *Server) commitJiraASAMutation(reqCtx context.Context, plan jiraASACommitPlan) error {
 	opCtx, cancel := jiraASACommitContext(reqCtx)
 	defer cancel()
@@ -707,6 +708,11 @@ func (s *Server) handleCreateJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	asaID := uuid.New().String()
+	slog.Info("Committing new Jira Atlassian service account credentials",
+		"user", userID,
+		"asa_id", asaID,
+		"name", name,
+	)
 	mutations := []jiraASASecretMutation{
 		{field: JiraASASecretFieldClientSecret, value: req.ClientSecret},
 	}
@@ -925,8 +931,14 @@ func (s *Server) handleUpdateJiraServiceAccount(w http.ResponseWriter, r *http.R
 		if !clientSecretProvided {
 			loaded, err := s.loadJiraASAClientSecret(ctx, asaID)
 			if err != nil {
-				writeError(w, http.StatusUnprocessableEntity, jiraapp.ErrCodeASAAuthFailed,
-					"existing client_secret could not be loaded; supply client_secret alongside client_id", nil)
+				if errors.Is(err, store.ErrNotFound) {
+					writeError(w, http.StatusUnprocessableEntity, jiraapp.ErrCodeASAAuthFailed,
+						"existing client_secret could not be loaded; supply client_secret alongside client_id", nil)
+					return
+				}
+				slog.Error("Failed to load Jira Atlassian service account client_secret during update", "asa_id", asaID, "error", err)
+				writeError(w, http.StatusInternalServerError, ErrCodeJiraASASecretBackendError,
+					"failed to load existing client_secret from secret backend", nil)
 				return
 			}
 			secretToVerify = loaded
@@ -1391,12 +1403,21 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}
 
 	// Non-blocking Rovo MCP probes on stored keys (never exposes raw keys).
+	// A non-NotFound secret-backend error is recorded as secret_backend_error
+	// rather than treating the key as absent; presence flags on the row are
+	// never modified by verify.
 	var (
 		rwPresent, roPresent           bool
 		rwProbeOK, roProbeOK           *bool
 		rwProbeErrCode, roProbeErrCode string
 	)
-	if probe, present := s.ProbeJiraASAMCPKey(ctx, asaID, JiraASASecretFieldMCPAPIKey); present {
+	if probe, present, probeErr := s.ProbeJiraASAMCPKey(ctx, asaID, JiraASASecretFieldMCPAPIKey); probeErr != nil {
+		slog.Warn("Failed to load Jira Atlassian service account MCP key during verify", "asa_id", asaID, "field", JiraASASecretFieldMCPAPIKey, "error", probeErr)
+		rwPresent = true
+		ok := false
+		rwProbeOK = &ok
+		rwProbeErrCode = ErrCodeJiraASASecretBackendError
+	} else if present {
 		rwPresent = true
 		ok := probe.OK
 		rwProbeOK = &ok
@@ -1404,7 +1425,13 @@ func (s *Server) handleVerifyJiraServiceAccount(w http.ResponseWriter, r *http.R
 			rwProbeErrCode = probe.ErrorCode
 		}
 	}
-	if probe, present := s.ProbeJiraASAMCPKey(ctx, asaID, JiraASASecretFieldMCPReadAPIKey); present {
+	if probe, present, probeErr := s.ProbeJiraASAMCPKey(ctx, asaID, JiraASASecretFieldMCPReadAPIKey); probeErr != nil {
+		slog.Warn("Failed to load Jira Atlassian service account MCP read key during verify", "asa_id", asaID, "field", JiraASASecretFieldMCPReadAPIKey, "error", probeErr)
+		roPresent = true
+		ok := false
+		roProbeOK = &ok
+		roProbeErrCode = ErrCodeJiraASASecretBackendError
+	} else if present {
 		roPresent = true
 		ok := probe.OK
 		roProbeOK = &ok

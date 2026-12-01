@@ -2239,3 +2239,89 @@ func TestJiraASAAPI_DeleteEmitsMutationAudit(t *testing.T) {
 	assert.Equal(t, created.ID, before["asa_id"])
 	assert.Equal(t, "eng-audit-del", before["asa_name"])
 }
+
+func TestJiraASAAPI_VerifyMCPSecretBackendErrorRecordsErrorCode(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	_, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	localBackend := secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher)
+	fb := &failingGetSecretBackend{SecretBackend: localBackend}
+	srv.SetSecretBackend(fb)
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+		"name":          "eng-verify-mcp-err",
+		"client_id":     "cid-verify-mcp-err",
+		"client_secret": "original-secret",
+		"mcp_api_key":   "original-mcp-key",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	require.True(t, created.MCPKeyPresent)
+
+	// Inject a non-NotFound secret-backend error on mcp_api_key.
+	fb.mu.Lock()
+	fb.failGetKey = JiraASASecretKey(created.ID, JiraASASecretFieldMCPAPIKey)
+	fb.failErr = errors.New("kms read timeout")
+	fb.mu.Unlock()
+
+	verRec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts/"+created.ID+"/verify", nil)
+	require.Equal(t, http.StatusOK, verRec.Code, verRec.Body.String())
+	var verified JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(verRec.Body.Bytes(), &verified))
+	assert.Equal(t, store.JiraASAStateOK, verified.Status.State)
+	assert.True(t, verified.MCPKeyPresent, "verify must leave mcp_key_present untouched")
+	require.NotNil(t, verified.Status.MCPOK, "secret backend error must not be treated as key absent")
+	assert.False(t, *verified.Status.MCPOK)
+	assert.Equal(t, ErrCodeJiraASASecretBackendError, verified.Status.MCPErrorCode)
+}
+
+func TestJiraASAAPI_PutClientIDChangeSecretLoadErrorClassification(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	_, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	localBackend := secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher)
+	fb := &failingGetSecretBackend{SecretBackend: localBackend}
+	srv.SetSecretBackend(fb)
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+		"name":          "eng-put-cid-err",
+		"client_id":     "cid-original",
+		"client_secret": "original-secret",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+
+	secretKey := JiraASASecretKey(created.ID, JiraASASecretFieldClientSecret)
+
+	// Transient secret-backend error when loading existing client_secret -> 500 secret_backend_error.
+	fb.mu.Lock()
+	fb.failGetKey = secretKey
+	fb.failErr = errors.New("kms unavailable")
+	fb.mu.Unlock()
+
+	updErrRec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira/service-accounts/"+created.ID, map[string]any{
+		"client_id": "cid-updated",
+		"updated":   created.Updated,
+	})
+	require.Equal(t, http.StatusInternalServerError, updErrRec.Code, updErrRec.Body.String())
+	assert.Contains(t, updErrRec.Body.String(), ErrCodeJiraASASecretBackendError)
+
+	// Missing existing client_secret (store.ErrNotFound) -> 422 asa_auth_failed.
+	fb.mu.Lock()
+	fb.failGetKey = secretKey
+	fb.failErr = store.ErrNotFound
+	fb.mu.Unlock()
+
+	updNotFoundRec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira/service-accounts/"+created.ID, map[string]any{
+		"client_id": "cid-updated",
+		"updated":   created.Updated,
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, updNotFoundRec.Code, updNotFoundRec.Body.String())
+	assert.Contains(t, updNotFoundRec.Body.String(), jiraapp.ErrCodeASAAuthFailed)
+}
