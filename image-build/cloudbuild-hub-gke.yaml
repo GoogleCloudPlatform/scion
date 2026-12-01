@@ -48,13 +48,21 @@
 # emulation. Making it build arm64 efficiently means changing those stages,
 # which this file does not do.
 steps:
-  # Fail early, with a clear message, if _SHORT_SHA was not supplied.
+  # Fail early, with a clear message, if _SHORT_SHA was not supplied, or if
+  # _COMMIT_SHA is also set and _SHORT_SHA is not a prefix of it.
   - name: 'gcr.io/cloud-builders/gcloud'
     id: 'require-short-sha'
     entrypoint: 'bash'
     args:
       - '-c'
-      - 'test -n "$_SHORT_SHA" || { echo "ERROR: pass --substitutions=_SHORT_SHA=<git short sha>" >&2; exit 1; }'
+      - |
+        test -n "$_SHORT_SHA" || { echo "ERROR: pass --substitutions=_SHORT_SHA=<git short sha>" >&2; exit 1; }
+        if [ -n "$_COMMIT_SHA" ]; then
+          case "$_COMMIT_SHA" in
+            "$_SHORT_SHA"*) ;;
+            *) echo "ERROR: _SHORT_SHA ($_SHORT_SHA) is not a prefix of _COMMIT_SHA ($_COMMIT_SHA)" >&2; exit 1 ;;
+          esac
+        fi
 
   # Pre-flight: verify push access to catch permission errors early
   - name: 'gcr.io/cloud-builders/gcloud'
@@ -103,7 +111,9 @@ steps:
 substitutions:
   _REGISTRY: 'us-central1-docker.pkg.dev/${PROJECT_ID}/public-docker'
   _SHORT_SHA: ''
-  _COMMIT_SHA: ''
+  # Defaults to Cloud Build's built-in COMMIT_SHA for trigger-driven builds
+  # (empty on manual `gcloud builds submit` unless overridden).
+  _COMMIT_SHA: '${COMMIT_SHA}'
   _VERSION: ''
   _BUILD_TIME: ''
 options:
