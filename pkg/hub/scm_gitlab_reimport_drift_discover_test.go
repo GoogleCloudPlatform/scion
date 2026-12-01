@@ -908,6 +908,10 @@ func TestGitLabParentFolderImport_RefTypeChildURLsReimportAndDrift(t *testing.T)
 		for _, rf := range refs {
 			t.Run(mode.name+"/"+rf.name, func(t *testing.T) {
 				srv, s := p2bSetupServer(t, true, mode.workstation)
+				p2bSetExperiments(t, srv, map[string]bool{
+					experiments.SCMMultiProvider:     true,
+					experiments.TemplateDriftWarning: true,
+				})
 				ctx := context.Background()
 
 				project := &store.Project{
