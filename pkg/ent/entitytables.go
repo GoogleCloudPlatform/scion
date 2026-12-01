@@ -82,6 +82,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/policybinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectcontributor"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectprestarthook"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectsyncstate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorexclusion"
@@ -619,6 +620,12 @@ var EntityTables = []EntityTable{
 		Table:   projectcontributor.Table,
 		PK:      projectcontributor.FieldID,
 		Columns: projectcontributor.Columns,
+	},
+	{
+		Client:  "ProjectGitSSHKey",
+		Table:   projectgitsshkey.Table,
+		PK:      projectgitsshkey.FieldID,
+		Columns: projectgitsshkey.Columns,
 	},
 	{
 		Client:  "ProjectPreStartHook",

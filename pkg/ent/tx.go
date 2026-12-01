@@ -170,6 +170,8 @@ type Tx struct {
 	Project *ProjectClient
 	// ProjectContributor is the client for interacting with the ProjectContributor builders.
 	ProjectContributor *ProjectContributorClient
+	// ProjectGitSSHKey is the client for interacting with the ProjectGitSSHKey builders.
+	ProjectGitSSHKey *ProjectGitSSHKeyClient
 	// ProjectPreStartHook is the client for interacting with the ProjectPreStartHook builders.
 	ProjectPreStartHook *ProjectPreStartHookClient
 	// ProjectSyncState is the client for interacting with the ProjectSyncState builders.
@@ -480,6 +482,7 @@ func (tx *Tx) init() {
 	tx.PolicyBinding = NewPolicyBindingClient(tx.config)
 	tx.Project = NewProjectClient(tx.config)
 	tx.ProjectContributor = NewProjectContributorClient(tx.config)
+	tx.ProjectGitSSHKey = NewProjectGitSSHKeyClient(tx.config)
 	tx.ProjectPreStartHook = NewProjectPreStartHookClient(tx.config)
 	tx.ProjectSyncState = NewProjectSyncStateClient(tx.config)
 	tx.ProjectVisitorExclusion = NewProjectVisitorExclusionClient(tx.config)

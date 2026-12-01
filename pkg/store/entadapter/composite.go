@@ -139,6 +139,7 @@ type CompositeStore struct {
 	*TrajectorySegmentStore
 	*TrajectoryHarvestStore
 	*UploadSessionStore
+	*ProjectGitSSHKeyStore
 
 	client *ent.Client
 	inTx   bool // true when this CompositeStore wraps a transaction
@@ -390,6 +391,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		TrajectorySegmentStore:      NewTrajectorySegmentStore(client),
 		TrajectoryHarvestStore:      NewTrajectoryHarvestStore(client),
 		UploadSessionStore:          NewUploadSessionStore(client),
+		ProjectGitSSHKeyStore:       NewProjectGitSSHKeyStore(client),
 		client:                      client,
 	}
 }

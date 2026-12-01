@@ -280,6 +280,84 @@ func TestCloneTokenHost_BoundToRecordedRemote(t *testing.T) {
 	}
 }
 
+func TestCloneSSHKeyBound(t *testing.T) {
+	matched := []struct {
+		name, remote, cloneURL string
+	}{
+		{"scp standard", "github.com/org/repo", "git@github.com:org/repo.git"},
+		{"scp without .git", "github.com/org/repo", "git@github.com:org/repo"},
+		{"scp trailing slash", "github.com/org/repo", "git@github.com:org/repo.git/"},
+		{"scp custom user", "github.com/org/repo", "alice@github.com:org/repo.git"},
+		{"scp no user", "github.com/org/repo", "github.com:org/repo.git"},
+		{"scp case insensitive", "github.com/org/repo", "GIT@GitHub.COM:Org/Repo.git"},
+		{"scp from https remote", "https://github.com/org/repo.git", "git@github.com:org/repo.git"},
+		{"scp ipv6", "git@[::1]:org/repo.git", "git@[::1]:org/repo.git"},
+		{"ssh:// standard", "github.com/org/repo", "ssh://git@github.com/org/repo.git"},
+		{"ssh:// no user", "github.com/org/repo", "ssh://github.com/org/repo"},
+		{"ssh:// custom user", "github.com/org/repo", "ssh://deploy@github.com/org/repo.git"},
+		{"ssh:// case insensitive", "github.com/org/repo", "ssh://git@GitHub.COM/Org/Repo.git/"},
+		{"ssh:// explicit default port 22", "github.com/org/repo", "ssh://git@github.com:22/org/repo.git"},
+		{"ssh:// matching port from normalized", "altssh.gitlab.com:443/group/sub/repo", "ssh://git@altssh.gitlab.com:443/group/sub/repo.git"},
+		{"ssh:// matching port from ssh://", "ssh://git@host:2222/org/repo", "ssh://git@host:2222/org/repo.git"},
+		{"ssh:// matching loopback port", "ssh://git@127.0.0.1:45678/org/repo.git", "ssh://git@127.0.0.1:45678/org/repo"},
+		{"ssh:// https remote binds port 22", "https://github.com/org/repo.git", "ssh://git@github.com:22/org/repo.git"},
+		{"ssh:// ipv6", "ssh://git@[::1]/org/repo.git", "ssh://git@[::1]/org/repo"},
+		{"ssh:// ipv6 matching port", "ssh://git@[::1]:2222/org/repo.git", "ssh://git@[::1]:2222/org/repo"},
+		{"ssh:// from scp remote", "git@github.com:org/repo.git", "ssh://git@github.com/org/repo.git"},
+		{"git+ssh:// alias", "github.com/org/repo", "git+ssh://git@github.com/org/repo.git"},
+		{"ssh+git:// alias", "github.com/org/repo", "ssh+git://git@github.com/org/repo.git"},
+		{"uppercase SSH scheme", "github.com/org/repo", "SSH://git@github.com/org/repo.git"},
+	}
+	for _, tc := range matched {
+		t.Run("match/"+tc.name, func(t *testing.T) {
+			assert.True(t, CloneSSHKeyBound(tc.remote, tc.cloneURL), "%s / %s", tc.remote, tc.cloneURL)
+		})
+	}
+
+	refused := []struct {
+		name, remote, cloneURL string
+	}{
+		{"D11 https never matches", "github.com/org/repo", "https://github.com/org/repo.git"},
+		{"D11 https against ssh remote", "git@github.com:org/repo.git", "https://github.com/org/repo.git"},
+		{"http never matches", "github.com/org/repo", "http://github.com/org/repo.git"},
+		{"git:// never matches", "github.com/org/repo", "git://github.com/org/repo.git"},
+		{"file:// never matches", "github.com/org/repo", "file:///org/repo.git"},
+		{"local path", "github.com/org/repo", "/org/repo.git"},
+		{"different host scp", "github.com/org/repo", "git@gitlab.com:org/repo.git"},
+		{"different host ssh://", "github.com/org/repo", "ssh://git@gitlab.com/org/repo.git"},
+		{"look-alike host", "github.com/org/repo", "git@github.com.evil.example:org/repo.git"},
+		{"different owner", "github.com/org/repo", "git@github.com:other/repo.git"},
+		{"different repo", "github.com/org/repo", "git@github.com:org/other.git"},
+		{"extra path segment", "github.com/org/repo", "ssh://git@github.com/org/repo/extra.git"},
+		{"different port clone", "github.com/org/repo", "ssh://git@github.com:2222/org/repo.git"},
+		{"different port remote", "github.com:2222/org/repo", "ssh://git@github.com/org/repo.git"},
+		{"ssh:// port vs scp colon-number path", "ssh://git@host:2222/org/repo", "git@host:2222/org/repo"},
+		{"scp colon-number path vs ssh:// port", "git@host:2222/org/repo", "ssh://git@host:2222/org/repo"},
+		{"https project remote rejects non-22 ssh port", "https://github.com/org/repo.git", "ssh://git@github.com:2222/org/repo.git"},
+		{"https project remote with custom https port rejects same ssh port", "https://github.com:8443/org/repo.git", "ssh://git@github.com:8443/org/repo.git"},
+		{"ssh:// password", "github.com/org/repo", "ssh://git:pw@github.com/org/repo.git"},
+		{"scp password", "github.com/org/repo", "git@user:pw@github.com:org/repo.git"},
+		{"ssh:// query", "github.com/org/repo", "ssh://git@github.com/org/repo.git?x=1"},
+		{"ssh:// fragment", "github.com/org/repo", "ssh://git@github.com/org/repo.git#frag"},
+		{"empty remote", "", "git@github.com:org/repo.git"},
+		{"host-only remote", "github.com", "ssh://git@github.com"},
+		{"leading dash", "github.com/org/repo", "-oProxyCommand=id:org/repo.git"},
+		{"ext remote helper", "github.com/org/repo", "ext::sh -c id"},
+		{"control char", "github.com/org/repo", "git@github.com:org/repo\n.git"},
+		{"surrounding space", "github.com/org/repo", " git@github.com:org/repo.git"},
+	}
+	for _, tc := range refused {
+		t.Run("refuse/"+tc.name, func(t *testing.T) {
+			assert.False(t, CloneSSHKeyBound(tc.remote, tc.cloneURL), "%s / %s must be refused", tc.remote, tc.cloneURL)
+		})
+	}
+
+	// D11 symmetry: CloneTokenBound refuses SSH URLs and CloneSSHKeyBound refuses HTTPS URLs.
+	assert.False(t, CloneTokenBound("github.com/org/repo", "git@github.com:org/repo.git"))
+	assert.False(t, CloneTokenBound("github.com/org/repo", "ssh://git@github.com/org/repo.git"))
+	assert.False(t, CloneSSHKeyBound("github.com/org/repo", "https://github.com/org/repo.git"))
+}
+
 // tlsGitServer serves bareRepo over https (dumb HTTP) at /org/<name>,
 // demanding the test token, and records every request and whether any
 // request presented the token.
@@ -525,5 +603,30 @@ func TestProvisionShared_ParallelCheckoutWorkers(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotContains(t, string(repoConfig), "workers", "checkout.workers must not be written to .git/config")
 		})
+	}
+}
+
+func TestParseSSHCloneHostPort(t *testing.T) {
+	cases := []struct {
+		url      string
+		wantHost string
+		wantPort int
+		wantOK   bool
+	}{
+		{"ssh://git@github.com/org/repo.git", "github.com", 22, true},
+		{"ssh://git@altssh.gitlab.com:443/group/repo.git", "altssh.gitlab.com", 443, true},
+		{"ssh://git@127.0.0.1:2222/org/repo.git", "127.0.0.1", 2222, true},
+		{"git@github.com:org/repo.git", "github.com", 22, true},
+		{"git@[::1]:org/repo.git", "::1", 22, true},
+		{"https://github.com/org/repo.git", "", 0, false},
+		{"git+ssh://git@github.com/org/repo.git", "github.com", 22, true},
+		{"ssh+git://git@github.com/org/repo.git", "github.com", 22, true},
+		{"SSH://git@github.com/org/repo.git", "github.com", 22, true},
+	}
+	for _, tc := range cases {
+		h, p, ok := ParseSSHCloneHostPort(tc.url)
+		assert.Equal(t, tc.wantOK, ok, tc.url)
+		assert.Equal(t, tc.wantHost, h, tc.url)
+		assert.Equal(t, tc.wantPort, p, tc.url)
 	}
 }

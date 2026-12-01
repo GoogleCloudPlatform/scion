@@ -248,12 +248,14 @@ func appendConfigEnv(env []string, key, value string) []string {
 }
 
 // HostGitRemote is the remote a network host-side git command talks to and
-// the project credential offered to it ("" for none). HostGitCommand builds
-// the command's remote authentication from it (HostGitRemoteEnv). Its
-// formatted and logged forms never contain the token.
+// the project credential offered to it ("" for none, or an SSHIdentity for an
+// SSH remote). HostGitCommand builds the command's remote authentication from
+// it (HostGitRemoteEnv or HostGitRemoteEnvSSH). Its formatted and logged forms
+// never contain the token or SSH private key.
 type HostGitRemote struct {
 	url   string
 	token string
+	ssh   *SSHIdentity
 }
 
 // NewHostGitRemote returns the remote for a network host-side git command:
@@ -262,10 +264,20 @@ func NewHostGitRemote(remoteURL, token string) *HostGitRemote {
 	return &HostGitRemote{url: remoteURL, token: token}
 }
 
-// String describes r without the token or any URL credentials.
+// NewHostGitRemoteSSH returns the remote for a network host-side SSH git
+// command: the SSH URL it talks to and the project SSH identity offered.
+// No HTTPS token is carried (D11).
+func NewHostGitRemoteSSH(remoteURL string, ident *SSHIdentity) *HostGitRemote {
+	return &HostGitRemote{url: remoteURL, ssh: ident}
+}
+
+// String describes r without the token, SSH private key, or any URL credentials.
 func (r *HostGitRemote) String() string {
 	if r == nil {
 		return "HostGitRemote(nil)"
+	}
+	if r.ssh != nil {
+		return "HostGitRemote{url:" + redactRemoteURL(r.url) + ", ssh:" + r.ssh.String() + "}"
 	}
 	state := "unset"
 	if r.token != "" {

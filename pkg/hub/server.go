@@ -3207,6 +3207,11 @@ type Server struct {
 	// workstation).
 	skillGitHubDoer githubfetch.Doer
 
+	// sshKeyScanDialFn overrides the TCP dialer used by POST .../git/ssh-known-hosts/scan
+	// (tests only). nil uses remotefetch.DialTCP (NetworkVetted hosted,
+	// NetworkSystem workstation).
+	sshKeyScanDialFn func(ctx context.Context, host string, port int) (net.Conn, error)
+
 	// templateDrift holds the caches and optional test seams for the Hub-side
 	// template drift check at agent creation (template_drift.go).
 	templateDrift templateDriftChecker

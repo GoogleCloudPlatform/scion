@@ -51,6 +51,7 @@ type HookStore struct {
 	OnCreateMutationAudit                     func(ctx context.Context, r *store.MutationAuditRecord) error
 	OnCreateNotification                      func(ctx context.Context, notif *store.Notification) error
 	OnCreateNotificationSubscription          func(ctx context.Context, sub *store.NotificationSubscription) error
+	OnCreateProjectGitSSHKey                  func(ctx context.Context, key *store.ProjectGitSSHKey) (*store.ProjectGitSSHKey, error)
 	OnCreateUser                              func(ctx context.Context, user *store.User) error
 	OnCreateUserAccessToken                   func(ctx context.Context, token *store.UserAccessToken) error
 	OnDeactivateAgentServiceAccountAssigns    func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
@@ -81,6 +82,7 @@ type HookStore struct {
 	OnGetLimitDefinitionByName                func(ctx context.Context, name string) (*store.LimitDefinition, error)
 	OnGetMessage                              func(ctx context.Context, id string) (*store.Message, error)
 	OnGetProject                              func(ctx context.Context, id string) (*store.Project, error)
+	OnGetProjectGitSSHKey                     func(ctx context.Context, projectID string) (*store.ProjectGitSSHKey, error)
 	OnGetRoleDefinition                       func(ctx context.Context, id string) (*store.RoleDefinition, error)
 	OnGetRoleDefinitionByName                 func(ctx context.Context, name, scopeType string) (*store.RoleDefinition, error)
 	OnGetRoleDefinitionsByIDs                 func(ctx context.Context, ids []string) (map[string]*store.RoleDefinition, error)
@@ -217,6 +219,13 @@ func (h *HookStore) CreateNotificationSubscription(ctx context.Context, sub *sto
 		return h.OnCreateNotificationSubscription(ctx, sub)
 	}
 	return h.Store.CreateNotificationSubscription(ctx, sub)
+}
+
+func (h *HookStore) CreateProjectGitSSHKey(ctx context.Context, key *store.ProjectGitSSHKey) (*store.ProjectGitSSHKey, error) {
+	if h.OnCreateProjectGitSSHKey != nil && h.Fault.Active() {
+		return h.OnCreateProjectGitSSHKey(ctx, key)
+	}
+	return h.Store.CreateProjectGitSSHKey(ctx, key)
 }
 
 func (h *HookStore) CreateUser(ctx context.Context, user *store.User) error {
@@ -427,6 +436,13 @@ func (h *HookStore) GetProject(ctx context.Context, id string) (*store.Project, 
 		return h.OnGetProject(ctx, id)
 	}
 	return h.Store.GetProject(ctx, id)
+}
+
+func (h *HookStore) GetProjectGitSSHKey(ctx context.Context, projectID string) (*store.ProjectGitSSHKey, error) {
+	if h.OnGetProjectGitSSHKey != nil && h.Fault.Active() {
+		return h.OnGetProjectGitSSHKey(ctx, projectID)
+	}
+	return h.Store.GetProjectGitSSHKey(ctx, projectID)
 }
 
 func (h *HookStore) GetRoleDefinition(ctx context.Context, id string) (*store.RoleDefinition, error) {

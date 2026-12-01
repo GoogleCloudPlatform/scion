@@ -6522,6 +6522,8 @@
 | http_route | GET | `/api/v1/projects/{id}/github-status` |
 | http_route | GET | `/api/v1/projects/{id}/github-permissions` |
 | http_route | GET | `/api/v1/projects/{id}/git-identity` |
+| http_route | GET | `/api/v1/projects/{id}/git/ssh-key` |
+| http_route | GET | `/api/v1/projects/{id}/git/ssh-known-hosts` |
 
 **Principals:** `user`, `agent`
 
@@ -6636,6 +6638,10 @@
 | http_route | DELETE | `/api/v1/projects/{id}/github-extra-repos` |
 | http_route | PUT | `/api/v1/projects/{id}/git-identity` |
 | http_route | DELETE | `/api/v1/projects/{id}/git-identity` |
+| http_route | PUT | `/api/v1/projects/{id}/git/ssh-key` |
+| http_route | DELETE | `/api/v1/projects/{id}/git/ssh-key` |
+| http_route | PUT | `/api/v1/projects/{id}/git/ssh-known-hosts` |
+| http_route | POST | `/api/v1/projects/{id}/git/ssh-known-hosts/scan` |
 
 **Principals:** `user`
 

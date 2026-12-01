@@ -120,6 +120,9 @@ func (Project) Fields() []ent.Field {
 func (Project) Edges() []ent.Edge {
 	return []ent.Edge{
 		edge.To("agents", Agent.Type),
+		edge.To("git_ssh_key", ProjectGitSSHKey.Type).
+			Unique().
+			Annotations(entsql.OnDelete(entsql.Cascade)),
 	}
 }
 

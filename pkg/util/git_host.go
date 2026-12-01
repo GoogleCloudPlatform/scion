@@ -387,14 +387,33 @@ func readFilterPins(ctx context.Context, dir string, lead []string, env []string
 }
 
 // HostGitCmd is a host-side git command built by HostGitCommand. Run,
-// Output and CombinedOutput run it and then read the repository config
-// again: if the entries it was built from (repository filter drivers, and
-// for a remote operation every repository key) changed, they return an
+// Output and CombinedOutput run it, release any ephemeral credential material
+// (such as an SSH private key temp directory), and then read the repository
+// config again: if the entries it was built from (repository filter drivers,
+// and for a remote operation every repository key) changed, they return an
 // error wrapping ErrRepoConfigChanged, after logging it, whatever the
 // command's own result.
+//
+// Callers must execute the command through Run, Output, or CombinedOutput (and
+// defer Close when the command may not be run); calling the embedded
+// exec.Cmd's Start/Wait directly bypasses both config verification and
+// ephemeral credential cleanup.
 type HostGitCmd struct {
 	*exec.Cmd
-	verify func() error
+	verify  func() error
+	cleanup func()
+}
+
+// Close releases any ephemeral credential material created for the command
+// (such as an SSH private key temp directory). It is safe to call more than
+// once, and Run/Output/CombinedOutput also call it automatically.
+func (c *HostGitCmd) Close() {
+	if c == nil || c.cleanup == nil {
+		return
+	}
+	fn := c.cleanup
+	c.cleanup = nil
+	fn()
 }
 
 // Run runs the command, then checks the repository config.
@@ -417,6 +436,7 @@ func (c *HostGitCmd) CombinedOutput() ([]byte, error) {
 }
 
 func (c *HostGitCmd) after(runErr error) error {
+	defer c.Close()
 	if c.verify == nil {
 		return runErr
 	}
@@ -500,8 +520,23 @@ func HostGitCommand(ctx context.Context, dir string, opts HostGitOptions, args .
 	if opts.SkipLFSSmudge {
 		env = append(env, "GIT_LFS_SKIP_SMUDGE=1")
 	}
+	var sshCleanup func()
+	cmdBuilt := false
+	defer func() {
+		if !cmdBuilt && sshCleanup != nil {
+			sshCleanup()
+		}
+	}()
 	if opts.Network {
-		env = HostGitRemoteEnv(env, opts.Remote.url, opts.Remote.token)
+		if opts.Remote.ssh != nil {
+			var err error
+			env, sshCleanup, err = HostGitRemoteEnvSSH(env, opts.Remote.url, opts.Remote.ssh)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			env = HostGitRemoteEnv(env, opts.Remote.url, opts.Remote.token)
+		}
 	}
 	discover, err := hostGitDiscovers(dir, env, opts.Audience)
 	if err != nil {
@@ -614,7 +649,8 @@ func HostGitCommand(ctx context.Context, dir string, opts HostGitOptions, args .
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = runDir
 	cmd.Env = env
-	return &HostGitCmd{Cmd: cmd, verify: verify}, nil
+	cmdBuilt = true
+	return &HostGitCmd{Cmd: cmd, verify: verify, cleanup: sshCleanup}, nil
 }
 
 // hostGitError is a discovery-mode error: the fixed class, and for the local

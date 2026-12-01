@@ -1364,10 +1364,11 @@ func (s *Server) writeHubConnectionSettings(project *store.Project, scionDir str
 // repository, which the URL check and the hardened clone refuse.
 var provisionSharedClone = provision.ProvisionShared
 
-// writeSharedCloneSourceRefused answers 422 with fixed text when err is the
-// refusal of a project's clone URL for a hub-side clone, and reports whether
-// it wrote the response.
+// writeSharedCloneSourceRefused answers 422 (or 409 for an in-flight SSH key
+// rotation) with fixed text when err is the refusal of a project's clone URL
+// for a hub-side clone, and reports whether it wrote the response.
 func writeSharedCloneSourceRefused(w http.ResponseWriter, err error) bool {
+	var unpinned *sshHostKeyUnpinnedError
 	switch {
 	case errors.Is(err, provision.ErrHostCloneURLRefused):
 		writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidRequest, provision.ErrHostCloneURLRefused.Error(), nil)
@@ -1375,6 +1376,14 @@ func writeSharedCloneSourceRefused(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidRequest, errSSHCloneURLUnsupported.Error(), nil)
 	case errors.Is(err, errSSHCloneURLProjectSecretHTTPSOnly):
 		writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidRequest, errSSHCloneURLProjectSecretHTTPSOnly.Error(), nil)
+	case errors.Is(err, errSSHCloneURLProjectTokenHTTPSOnly):
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidRequest, errSSHCloneURLProjectTokenHTTPSOnly.Error(), nil)
+	case errors.Is(err, errSSHCloneURLNoKey):
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidRequest, errSSHCloneURLNoKey.Error(), nil)
+	case errors.As(err, &unpinned):
+		writeError(w, http.StatusUnprocessableEntity, ErrCodeInvalidRequest, unpinned.Error(), nil)
+	case errors.Is(err, ErrProjectSSHKeyRotating):
+		writeError(w, http.StatusConflict, ErrCodeConflict, ErrProjectSSHKeyRotating.Error(), nil)
 	default:
 		return false
 	}
@@ -1415,26 +1424,30 @@ func (s *Server) provisionSharedWorkspace(ctx context.Context, project *store.Pr
 		return storageErr("project root", err)
 	}
 
-	// The project's token is bound to its own recorded remote
-	// (CloneTokenRemote, from the project record, never the clone-url
-	// label): the clone gets it only when its URL is that remote over https,
-	// and only for that host.
-	var cloneToken string
-	if cloneCfg != nil && project.GitRemote != "" {
-		cloneToken = s.resolveCloneToken(ctx, project)
-	}
-	// With no project credential the clone runs anonymously: it is run
-	// unbound, so the hardened clone resets the hub host's own git
-	// authentication for it, on any host.
-	tokenRemote := project.GitRemote
-	if cloneToken == "" {
-		tokenRemote = ""
-	}
-	// An ssh clone URL is refused before any filesystem work, with or
-	// without a project credential (which only picks the message).
+	// Resolve transport-appropriate credentials (D11): an SSH clone URL is
+	// checked via refuseSSHCloneURL and, if admitted, loads only the project
+	// SSH identity (never the HTTPS token); a non-SSH clone URL resolves only
+	// the HTTPS token bound to the project's recorded remote (never the SSH key).
+	var cloneToken, tokenRemote string
+	var cloneSSHIdentity *util.SSHIdentity
+	var cloneSSHRemote string
 	if cloneCfg != nil {
-		if err := sshCloneURLRefused(cloneCfg.URL, cloneToken != ""); err != nil {
+		cloneURL := cloneCfg.URL
+		if err := s.refuseSSHCloneURL(ctx, project, cloneURL); err != nil {
 			return err
+		}
+		if isSSHCloneURL(cloneURL) {
+			_, h, err := s.resolveHostGitAccess(ctx, project, cloneURL)
+			if err != nil {
+				return err
+			}
+			cloneSSHIdentity = h.SSHIdentity
+			cloneSSHRemote = project.GitRemote
+		} else if project.GitRemote != "" {
+			cloneToken = s.resolveCloneToken(ctx, project)
+			if cloneToken != "" {
+				tokenRemote = project.GitRemote
+			}
 		}
 	}
 	createdRoot, err := projectProvisioner(layout).ProvisionSharedWorkspace(provisioner.SharedWorkspace{
@@ -1443,6 +1456,8 @@ func (s *Server) provisionSharedWorkspace(ctx context.Context, project *store.Pr
 		GitClone:         cloneCfg,
 		CloneToken:       cloneToken,
 		CloneTokenRemote: tokenRemote,
+		CloneSSHIdentity: cloneSSHIdentity,
+		CloneSSHRemote:   cloneSSHRemote,
 	})
 	if err == nil {
 		return nil
@@ -1704,7 +1719,10 @@ func (s *Server) cloneSharedWorkspaceProject(ctx context.Context, project *store
 		if err := s.refuseSSHCloneURL(ctx, project, cloneURL); err != nil {
 			return err
 		}
-		token, hardening := s.hostGitAccess(ctx, project, cloneURL)
+		token, hardening, err := s.resolveHostGitAccess(ctx, project, cloneURL)
+		if err != nil {
+			return err
+		}
 		cloneErr = util.CloneSharedWorkspaceHardened(workspacePath, cloneURL, defaultBranch, token, hardening)
 	}
 	if cloneErr != nil {
@@ -3052,6 +3070,12 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Project Git SSH key and known_hosts management (ptone/scion#1421)
+	if subPath == "git" || strings.HasPrefix(subPath, "git/") {
+		s.handleProjectGitRoutes(w, r, projectID, subPath)
+		return
+	}
+
 	if subPath == "trigger-sources" || strings.HasPrefix(subPath, "trigger-sources/") {
 		s.handleProjectTriggerSourcesRoutes(w, r, projectID, subPath)
 		return
@@ -4138,6 +4162,9 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, id string
 	for agentID, keys := range result.AgentSecretKeys {
 		s.removeAgentScopedSecrets(ctx, agentID, keys)
 	}
+	// Best-effort external backend cleanup of deleted project-scoped secrets
+	// (including internal secrets such as SCION_GIT_SSH_KEY).
+	s.removeProjectScopedSecrets(ctx, id, result.ProjectSecretKeys)
 	kept := s.executePostDeletionEffects(ctx, id, deletedProject, effectInputs)
 
 	// The Hub is the only remover of the project's tree on shared project

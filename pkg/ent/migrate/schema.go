@@ -3246,6 +3246,42 @@ var (
 			},
 		},
 	}
+	// ProjectGitSSHKeysColumns holds the columns for the "project_git_ssh_keys" table.
+	ProjectGitSSHKeysColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "public_key", Type: field.TypeString, Size: 2147483647},
+		{Name: "fingerprint", Type: field.TypeString},
+		{Name: "key_type", Type: field.TypeString},
+		{Name: "version", Type: field.TypeInt, Default: 1},
+		{Name: "key_version", Type: field.TypeInt, Default: 1},
+		{Name: "created_by", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "rotated_at", Type: field.TypeTime, Nullable: true},
+		{Name: "known_hosts", Type: field.TypeString, Size: 2147483647, Default: ""},
+		{Name: "known_hosts_source", Type: field.TypeString, Default: ""},
+		{Name: "project_id", Type: field.TypeUUID, Unique: true},
+	}
+	// ProjectGitSSHKeysTable holds the schema information for the "project_git_ssh_keys" table.
+	ProjectGitSSHKeysTable = &schema.Table{
+		Name:       "project_git_ssh_keys",
+		Columns:    ProjectGitSSHKeysColumns,
+		PrimaryKey: []*schema.Column{ProjectGitSSHKeysColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "project_git_ssh_keys_projects_git_ssh_key",
+				Columns:    []*schema.Column{ProjectGitSSHKeysColumns[11]},
+				RefColumns: []*schema.Column{ProjectsColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				Name:    "projectgitsshkey_project_id",
+				Unique:  true,
+				Columns: []*schema.Column{ProjectGitSSHKeysColumns[11]},
+			},
+		},
+	}
 	// ProjectPreStartHooksColumns holds the columns for the "project_pre_start_hooks" table.
 	ProjectPreStartHooksColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -5566,6 +5602,7 @@ var (
 		PolicyBindingsTable,
 		ProjectsTable,
 		ProjectContributorsTable,
+		ProjectGitSSHKeysTable,
 		ProjectPreStartHooksTable,
 		ProjectSyncStateTable,
 		ProjectVisitorExclusionsTable,
@@ -5828,6 +5865,10 @@ func init() {
 	}
 	ProjectContributorsTable.Annotation = &entsql.Annotation{
 		Table: "project_contributors",
+	}
+	ProjectGitSSHKeysTable.ForeignKeys[0].RefTable = ProjectsTable
+	ProjectGitSSHKeysTable.Annotation = &entsql.Annotation{
+		Table: "project_git_ssh_keys",
 	}
 	ProjectPreStartHooksTable.Annotation = &entsql.Annotation{
 		Table: "project_pre_start_hooks",
