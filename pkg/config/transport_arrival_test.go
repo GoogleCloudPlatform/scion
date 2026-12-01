@@ -80,6 +80,11 @@ func TestConfidentialArrival(t *testing.T) {
 		{name: "Forwarded with two proto pairs from a trusted proxy", remote: "10.20.3.4:1234", trusted: proxy,
 			headers: map[string][]string{"Forwarded": {"proto=http;proto=https"}}, want: false},
 
+		// Port-less RemoteAddr fails closed: RemotePeerIP requires host:port.
+		{name: "loopback IPv4 without port", remote: "127.0.0.1", want: false},
+		{name: "loopback IPv6 without port", remote: "::1", want: false},
+		{name: "loopback bracketed IPv6 without port", remote: "[::1]", want: false},
+
 		{name: "unparseable RemoteAddr", remote: "not-an-address", want: false},
 	}
 	for _, tc := range cases {

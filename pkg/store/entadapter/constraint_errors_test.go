@@ -22,10 +22,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/migrate"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 )
@@ -85,4 +87,45 @@ func TestReplaceAgentIdentityKeys_ConflictWithOtherAgent(t *testing.T) {
 
 	// The same key in a different project is not a conflict.
 	require.NoError(t, s.ReplaceAgentIdentityKeys(ctx, uuid.NewString(), uuid.NewString(), []string{"taken"}))
+}
+
+// TestHubSettingSectionConstraints_MatchSchema pins hubSettingSectionConstraints
+// against the generated ent schema so a rename of the section unique index or
+// unique column fails on SQLite CI rather than only in Postgres integration tests.
+func TestHubSettingSectionConstraints_MatchSchema(t *testing.T) {
+	table := migrate.HubSettingsTable
+	require.Equal(t, "hub_settings", table.Name)
+
+	// The section column must be Unique, which produces Postgres's
+	// hub_settings_section_key unique constraint.
+	var foundSectionUniqueCol bool
+	for _, col := range table.Columns {
+		if col.Name == "section" {
+			foundSectionUniqueCol = col.Unique
+			break
+		}
+	}
+	assert.True(t, foundSectionUniqueCol, "hub_settings.section column must be Unique (source of hub_settings_section_key)")
+	assert.True(t, hubSettingSectionConstraints["hub_settings_section_key"])
+
+	// The schema must declare the unique index hubsetting_section on section.
+	var foundSectionUniqueIdx bool
+	for _, idx := range table.Indexes {
+		if idx.Name == "hubsetting_section" {
+			require.True(t, idx.Unique, "index %q must be unique", idx.Name)
+			require.Len(t, idx.Columns, 1, "index %q must cover a single column", idx.Name)
+			assert.Equal(t, "section", idx.Columns[0].Name)
+			foundSectionUniqueIdx = true
+			break
+		}
+	}
+	assert.True(t, foundSectionUniqueIdx, "hub_settings must define unique index hubsetting_section on section")
+	assert.True(t, hubSettingSectionConstraints["hubsetting_section"])
+
+	// Verify isHubSettingSectionConflict accepts both constraint names and
+	// rejects unrelated constraints or non-unique errors.
+	assert.True(t, isHubSettingSectionConflict(&pgconn.PgError{Code: pgUniqueViolation, ConstraintName: "hubsetting_section"}))
+	assert.True(t, isHubSettingSectionConflict(&pgconn.PgError{Code: pgUniqueViolation, ConstraintName: "hub_settings_section_key"}))
+	assert.False(t, isHubSettingSectionConflict(&pgconn.PgError{Code: pgUniqueViolation, ConstraintName: "hub_settings_pkey"}))
+	assert.False(t, isHubSettingSectionConflict(&pgconn.PgError{Code: "23503", ConstraintName: "hubsetting_section"}))
 }
