@@ -139,7 +139,7 @@ func ChainAuthoringScope(chainsOn, systemOneOn bool) ChainAuthoringScopeInfo {
 			Role:    StepRoleJudgment,
 			Dialect: StepDialectSystemOne,
 		})
-		maxJudgment = MaxChainJudgmentSteps
+		maxJudgment = MaxChainSteps
 		mapping = ChainAuthoringJudgmentMapping{
 			Ops:             slices.Clone(VerdictMappingOps),
 			Verdicts:        slices.Clone(VerdictMappingVerdicts),
@@ -259,7 +259,9 @@ func IsCoveredSurface(surface string) bool {
 	}
 }
 
-func surfaceRecipientKind(surface string) string {
+// SurfaceRecipientKind returns the recipient kind ("user", "conversation", or
+// "agent") implied by a covered message-policy surface, or "" if unknown.
+func SurfaceRecipientKind(surface string) string {
 	switch surface {
 	case SurfaceAgentToUser:
 		return "user"
@@ -270,6 +272,26 @@ func surfaceRecipientKind(surface string) string {
 	default:
 		return ""
 	}
+}
+
+// EffectiveSurfaces returns the effective surface list for a policy whose
+// stored scope may still carry legacy recipient.kinds (F1): when recipientKinds
+// is non-empty, surfaces is narrowed to those whose SurfaceRecipientKind is in
+// recipientKinds (preserving order, always returning a non-nil slice).
+func EffectiveSurfaces(surfaces, recipientKinds []string) []string {
+	if len(surfaces) == 0 {
+		return []string{}
+	}
+	if len(recipientKinds) == 0 {
+		return slices.Clone(surfaces)
+	}
+	out := make([]string, 0, len(surfaces))
+	for _, s := range surfaces {
+		if rk := SurfaceRecipientKind(s); rk != "" && slices.Contains(recipientKinds, rk) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // IsCanonicalSlug reports whether s is a canonical lowercase ASCII slug of
@@ -534,31 +556,11 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 		}
 	}
 
-	for _, k := range spec.Scope.Recipient.Kinds {
-		if k != "user" && k != "conversation" && k != "agent" {
-			return "", &ValidationError{
-				Code:    ErrCodeValidation,
-				Field:   "scope.recipient.kinds",
-				Message: fmt.Sprintf("invalid recipient kind %q (must be \"user\", \"conversation\", or \"agent\")", k),
-			}
-		}
-	}
 	if len(spec.Scope.Recipient.Kinds) > 0 {
-		reachable := false
-		for _, s := range spec.Scope.Surfaces {
-			if rk := surfaceRecipientKind(s); rk != "" && slices.Contains(spec.Scope.Recipient.Kinds, rk) {
-				reachable = true
-				break
-			}
-		}
-		if !reachable {
-			return "", &ValidationError{
-				Code:  ErrCodeValidation,
-				Field: "scope.recipient.kinds",
-				Message: fmt.Sprintf("none of scope.recipient.kinds (%s) can match scope.surfaces (%s)",
-					strings.Join(spec.Scope.Recipient.Kinds, ", "),
-					strings.Join(spec.Scope.Surfaces, ", ")),
-			}
+		return "", &ValidationError{
+			Code:    ErrCodeValidation,
+			Field:   "scope.recipient.kinds",
+			Message: "scope.recipient.kinds is no longer supported; recipient kind is determined by scope.surfaces",
 		}
 	}
 	if len(spec.Scope.Recipient.AgentIDs) > 0 {
@@ -573,16 +575,16 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 		}
 		agentSurface := false
 		for _, s := range spec.Scope.Surfaces {
-			if surfaceRecipientKind(s) == "agent" {
+			if SurfaceRecipientKind(s) == "agent" {
 				agentSurface = true
 				break
 			}
 		}
-		if !agentSurface || (len(spec.Scope.Recipient.Kinds) > 0 && !slices.Contains(spec.Scope.Recipient.Kinds, "agent")) {
+		if !agentSurface {
 			return "", &ValidationError{
 				Code:    ErrCodeValidation,
 				Field:   "scope.recipient.agent_ids",
-				Message: "scope.recipient.agent_ids requires an agent-recipient surface and must not exclude recipient kind \"agent\"",
+				Message: "scope.recipient.agent_ids requires an agent-recipient surface",
 			}
 		}
 	}
@@ -751,18 +753,8 @@ func (e *Evaluator) validateChainAuthoring(ctx context.Context, mode string, spe
 			}
 		}
 
-		// Enforce the <=2 judgment-step cap outside the out-of-scope branch (O1)
-		// so chains with >2 judgment steps fail with 400 validation_error on
-		// steps[2].role even when judgment steps are admitted.
 		if st.Role == StepRoleJudgment {
 			judgmentCount++
-			if judgmentCount > MaxChainJudgmentSteps {
-				return &ValidationError{
-					Code:    ErrCodeValidation,
-					Field:   fieldPrefix + ".role",
-					Message: fmt.Sprintf("chain may contain at most %d judgment steps", MaxChainJudgmentSteps),
-				}
-			}
 		}
 
 		if !slices.Contains(scope.StepKinds, ChainAuthoringStepKind{Role: st.Role, Dialect: st.Dialect}) {

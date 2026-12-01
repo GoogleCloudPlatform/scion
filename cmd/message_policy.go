@@ -350,9 +350,6 @@ func writeMessagePolicyDetail(out io.Writer, pol *hubclient.MessagePolicyRespons
 	} else {
 		_, _ = fmt.Fprintln(out, "Sender Agents:      all project agents")
 	}
-	if len(pol.Scope.Recipient.Kinds) > 0 {
-		_, _ = fmt.Fprintf(out, "Recipient Kinds:    %s\n", safeListOrNone(pol.Scope.Recipient.Kinds))
-	}
 	_, _ = fmt.Fprintf(out, "On Failed:          %s\n", safeText(pol.OnFailed))
 	if pol.OnUncertain != "" {
 		_, _ = fmt.Fprintf(out, "On Uncertain:       %s\n", safeText(pol.OnUncertain))

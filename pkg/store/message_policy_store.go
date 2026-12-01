@@ -223,6 +223,8 @@ func (sc MessagePolicyScope) Clone() MessagePolicyScope {
 
 // Matches reports whether sc covers a send on surface from senderAgentID to a
 // recipient of recipientKind (and recipientAgentID when recipientKind == "agent").
+// Stored Recipient.Kinds values are still honored so pre-F1 multi-surface rows
+// narrowed by kinds do not silently widen enforcement.
 func (sc MessagePolicyScope) Matches(surface, senderAgentID, recipientKind, recipientAgentID string) bool {
 	if !slices.Contains(sc.Surfaces, surface) {
 		return false

@@ -63,6 +63,20 @@ func TestMessagePolicyScopeMatches_AndClone(t *testing.T) {
 	assert.False(t, pol.Matches(MessagePolicySurfaceAgentToUser, "agent-b", "user", ""), "unlisted sender must not match")
 	assert.False(t, pol.Matches(MessagePolicySurfaceAgentToUser, "agent-a", "agent", "agent-c"), "unlisted recipient kind must not match")
 
+	// F1: multi-surface stored row [agent_to_user, agent_dm] narrowed by stored kinds=[user]
+	// must continue matching agent_to_user (user) and NOT widen to agent_dm (agent).
+	narrowedPol := &MessagePolicy{
+		Enabled: true,
+		Scope: MessagePolicyScope{
+			Surfaces:  []string{MessagePolicySurfaceAgentToUser, MessagePolicySurfaceAgentDM},
+			Recipient: MessagePolicyRecipientSelector{Kinds: []string{"user"}},
+		},
+	}
+	assert.True(t, narrowedPol.Matches(MessagePolicySurfaceAgentToUser, "agent-a", "user", ""),
+		"narrowed row must match agent_to_user")
+	assert.False(t, narrowedPol.Matches(MessagePolicySurfaceAgentDM, "agent-a", "agent", "agent-c"),
+		"narrowed row must not widen to agent_dm when stored kinds=[user]")
+
 	cp := pol.Clone()
 	require.NotNil(t, cp)
 	cp.Scope.Surfaces[0] = "mutated"

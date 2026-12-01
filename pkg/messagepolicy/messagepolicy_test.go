@@ -367,9 +367,6 @@ func validAuthoringSpec() messagepolicy.AuthoringSpec {
 				messagepolicy.SurfaceAgentToConversation,
 			},
 			Sender: messagepolicy.SenderSelector{AllAgents: true},
-			Recipient: messagepolicy.RecipientSelector{
-				Kinds: []string{"user", "conversation"},
-			},
 		},
 		HasSteps: true,
 		Steps: []messagepolicy.ChainStepSpec{
@@ -453,75 +450,49 @@ func TestAuthoringValidationAndCoverage(t *testing.T) {
 		assert.Equal(t, messagepolicy.ErrCodeSurfaceNotCovered, vErr.Code)
 	}
 
-	// Covered agent-recipient surfaces and selectors are accepted when reachable.
+	// Covered agent-recipient surfaces and agent_ids selector are accepted (without recipient.kinds).
 	for _, surf := range []string{messagepolicy.SurfaceAgentDM, messagepolicy.SurfaceMentionDelivery} {
 		sp := validAuthoringSpec()
 		sp.Scope.Surfaces = []string{surf}
-		sp.Scope.Recipient.Kinds = []string{"agent"}
 		sp.Scope.Recipient.AgentIDs = []string{"agent-1"}
 		_, err := ev.ValidateAuthoring(ctx, sp)
 		require.NoError(t, err, "surface=%s", surf)
 	}
 
-	// Agent recipient selectors on non-agent surfaces are unreachable (validation_error).
-	agentKindSpec := validAuthoringSpec()
-	agentKindSpec.Scope.Recipient.Kinds = []string{"agent"}
-	_, err = ev.ValidateAuthoring(ctx, agentKindSpec)
-	vErr = nil
-	require.ErrorAs(t, err, &vErr)
-	assert.Equal(t, messagepolicy.ErrCodeValidation, vErr.Code)
-
+	// Agent recipient agent_ids on non-agent surfaces are refused (validation_error).
 	agentIDsSpec := validAuthoringSpec()
 	agentIDsSpec.Scope.Recipient.AgentIDs = []string{"agent-1"}
 	_, err = ev.ValidateAuthoring(ctx, agentIDsSpec)
 	vErr = nil
 	require.ErrorAs(t, err, &vErr)
 	assert.Equal(t, messagepolicy.ErrCodeValidation, vErr.Code)
+	assert.Equal(t, "scope.recipient.agent_ids", vErr.Field)
 
-	// Recipient kinds unreachable from the listed surfaces refused with validation_error (O3).
-	unreachableCases := []struct {
-		name     string
-		surfaces []string
-		kinds    []string
-	}{
-		{
-			name:     "agent_to_user with conversation kind",
-			surfaces: []string{messagepolicy.SurfaceAgentToUser},
-			kinds:    []string{"conversation"},
-		},
-		{
-			name:     "agent_to_conversation with user kind",
-			surfaces: []string{messagepolicy.SurfaceAgentToConversation},
-			kinds:    []string{"user"},
-		},
-	}
-	for _, tc := range unreachableCases {
-		unreachSpec := validAuthoringSpec()
-		unreachSpec.Scope.Surfaces = tc.surfaces
-		unreachSpec.Scope.Recipient.Kinds = tc.kinds
-		_, err = ev.ValidateAuthoring(ctx, unreachSpec)
-		vErr = nil
-		require.ErrorAs(t, err, &vErr, tc.name)
-		assert.Equal(t, messagepolicy.ErrCodeValidation, vErr.Code, tc.name)
-		assert.Equal(t, "scope.recipient.kinds", vErr.Field, tc.name)
-	}
-
-	// Reachable surface + recipient.kinds combinations remain accepted.
+	// F1: any non-empty scope.recipient.kinds is refused with validation_error naming scope.recipient.kinds.
 	for _, tc := range []struct {
 		surfaces []string
 		kinds    []string
 	}{
 		{[]string{messagepolicy.SurfaceAgentToUser}, []string{"user"}},
+		{[]string{messagepolicy.SurfaceAgentToUser}, []string{"conversation"}},
 		{[]string{messagepolicy.SurfaceAgentToConversation}, []string{"conversation"}},
-		{[]string{messagepolicy.SurfaceAgentToUser, messagepolicy.SurfaceAgentToConversation}, []string{"user"}},
-		{[]string{messagepolicy.SurfaceAgentToUser, messagepolicy.SurfaceAgentToConversation}, []string{"conversation"}},
+		{[]string{messagepolicy.SurfaceAgentDM}, []string{"agent"}},
 	} {
-		reachSpec := validAuthoringSpec()
-		reachSpec.Scope.Surfaces = tc.surfaces
-		reachSpec.Scope.Recipient.Kinds = tc.kinds
-		_, err = ev.ValidateAuthoring(ctx, reachSpec)
-		require.NoError(t, err, "surfaces=%v kinds=%v", tc.surfaces, tc.kinds)
+		kindSpec := validAuthoringSpec()
+		kindSpec.Scope.Surfaces = tc.surfaces
+		kindSpec.Scope.Recipient.Kinds = tc.kinds
+		_, err = ev.ValidateAuthoring(ctx, kindSpec)
+		vErr = nil
+		require.ErrorAs(t, err, &vErr, "surfaces=%v kinds=%v", tc.surfaces, tc.kinds)
+		assert.Equal(t, messagepolicy.ErrCodeValidation, vErr.Code)
+		assert.Equal(t, "scope.recipient.kinds", vErr.Field)
 	}
+
+	// EffectiveSurfaces narrows multi-surface stored scopes by stored recipient.kinds (F1).
+	assert.Equal(t, []string{messagepolicy.SurfaceAgentToUser},
+		messagepolicy.EffectiveSurfaces([]string{messagepolicy.SurfaceAgentToUser, messagepolicy.SurfaceAgentDM}, []string{"user"}))
+	assert.Equal(t, []string{messagepolicy.SurfaceAgentToUser, messagepolicy.SurfaceAgentDM},
+		messagepolicy.EffectiveSurfaces([]string{messagepolicy.SurfaceAgentToUser, messagepolicy.SurfaceAgentDM}, nil))
 
 	// Missing on_failed refused with validation_error (Target 4).
 	noOnFailed := validAuthoringSpec()

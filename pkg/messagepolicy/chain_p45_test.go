@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
@@ -255,19 +257,55 @@ func TestChainAuthoring_JudgmentMatrix(t *testing.T) {
 		assert.Equal(t, "steps[0].dialect", ve.Field)
 	})
 
-	t.Run("more_than_2_judgment_steps_rejected", func(t *testing.T) {
+	t.Run("three_or_more_judgment_steps_admitted_up_to_max_steps", func(t *testing.T) {
 		sp := baseSpec()
 		sp.Steps = []messagepolicy.ChainStepSpec{
 			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q1")},
 			{ID: "j2", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q2")},
 			{ID: "j3", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q3")},
-			{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `true`},
+			{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `chain.j1.flags.q1 && chain.j2.flags.q2 && chain.j3.flags.q3`},
 		}
 		_, err := ev.ValidateAuthoring(ctx, sp)
+		require.NoError(t, err, "F6: 3 judgment steps + violation must validate")
+
+		// 8 judgment steps (equal to MaxChainSteps) also validates when verdict-capable.
+		sp8 := baseSpec()
+		sp8.Steps = make([]messagepolicy.ChainStepSpec, 0, messagepolicy.MaxChainSteps)
+		for i := range messagepolicy.MaxChainSteps {
+			st := messagepolicy.ChainStepSpec{
+				ID:        fmt.Sprintf("j%d", i+1),
+				Role:      messagepolicy.StepRoleJudgment,
+				Dialect:   messagepolicy.StepDialectSystemOne,
+				SystemOne: p45BinarySpec("p45-inst", fmt.Sprintf("q%d", i+1)),
+			}
+			if i == messagepolicy.MaxChainSteps-1 {
+				st.VerdictMapping = &messagepolicy.VerdictMappingInput{
+					Question:    fmt.Sprintf("q%d", i+1),
+					AnswerMatch: &messagepolicy.AnswerMatchInput{Bool: boolPtr(true)},
+					Metric:      "p_top",
+					Op:          ">=",
+					Threshold:   0.8,
+					Verdict:     messagepolicy.ChainVerdictReject,
+				}
+			}
+			sp8.Steps = append(sp8.Steps, st)
+		}
+		_, err = ev.ValidateAuthoring(ctx, sp8)
+		require.NoError(t, err, "F6: max_steps (8) judgment steps must validate")
+
+		// 9 steps still fails the overall MaxChainSteps bound.
+		sp9 := baseSpec()
+		sp9.Steps = append(sp8.Steps, messagepolicy.ChainStepSpec{
+			ID:        "j9",
+			Role:      messagepolicy.StepRoleJudgment,
+			Dialect:   messagepolicy.StepDialectSystemOne,
+			SystemOne: p45BinarySpec("p45-inst", "q9"),
+		})
+		_, err = ev.ValidateAuthoring(ctx, sp9)
 		var ve *messagepolicy.ValidationError
 		require.ErrorAs(t, err, &ve)
 		assert.Equal(t, messagepolicy.ErrCodeValidation, ve.Code)
-		assert.Equal(t, "steps[2].role", ve.Field)
+		assert.Equal(t, "steps", ve.Field)
 	})
 
 	t.Run("expr_forbidden_on_judgment_step", func(t *testing.T) {
@@ -1540,6 +1578,110 @@ func TestTest_RuntimeParity_TwoJudgmentBudgetExhaustion(t *testing.T) {
 	require.NotNil(t, testCls.ChainProvenance.Deciding)
 	assert.Equal(t, gateCls.ChainProvenance.Deciding.ID, testCls.ChainProvenance.Deciding.ID)
 	assert.Equal(t, "j2", testCls.ChainProvenance.Deciding.ID)
+}
+
+// TestF6_ThreePlusJudgmentSteps_EvalAndSharedBudgetCancel verifies F6:
+//  1. A chain with 3 judgment steps + 1 CEL violation step is supported by
+//     IsChainSupported, evaluates all 3 judgment steps in order, and exposes
+//     chain.j1 / chain.j2 / chain.j3 to the downstream CEL violation step;
+//  2. A 4-judgment chain whose cumulative latency exceeds the single shared
+//     soCtx budget cancels later judgment steps with ClassFailed/ReasonCanceled,
+//     resolving through on_failed (reject or admit).
+func TestF6_ThreePlusJudgmentSteps_EvalAndSharedBudgetCancel(t *testing.T) {
+	t.Run("three_judgment_steps_evaluate_end_to_end", func(t *testing.T) {
+		ad := &p45FakeAdapter{
+			name: "f6-3j-adapter",
+			caps: p45DefaultCaps(true, nil),
+			invokeFn: func(_ context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+				ans := make(map[string]provider.Answer, len(req.Rule.Questions))
+				for _, q := range req.Rule.Questions {
+					ans[q.ID] = provider.Answer{
+						QuestionID: q.ID, Primitive: q.Type, Status: provider.AnswerStatusAnswered,
+						Bool: boolPtr(true), Distribution: map[string]float64{"true": 0.95, "false": 0.05},
+					}
+				}
+				return provider.ModelResult{Answers: ans}, nil
+			},
+		}
+		ev, _ := newP45ChainEvaluator(t, nil, ad, p45Allowlist{"proj-1": {"p45-inst"}})
+		facts := messagepolicy.Facts{
+			Surface:   messagepolicy.SurfaceAgentToUser,
+			Sender:    messagepolicy.SenderFacts{Kind: "agent", ID: "a1", Slug: "a1", ProjectID: "proj-1"},
+			Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: "u1", Slug: "u1"},
+			Message:   messagepolicy.MessageFacts{Type: "message", Body: "hello three judgments"},
+		}
+		steps := []messagepolicy.ChainStepInput{
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q1")},
+			{ID: "j2", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q2")},
+			{ID: "j3", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q3")},
+			{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `chain.j1.flags.q1 && chain.j2.flags.q2 && chain.j3.flags.q3`},
+		}
+		require.True(t, messagepolicy.IsChainSupported(steps), "F6: 3-judgment chain must be supported")
+
+		ctx := systemone.WithProjectID(context.Background(), "proj-1")
+		res := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+			Index: 0, PolicyID: "pol-f6-3j", PolicyName: "pol-f6-3j", Revision: 1, Steps: steps,
+		}}, "proj-1", facts, messagepolicy.NewSendBudget(), 5*time.Second)
+		require.Len(t, res, 1)
+		assert.Equal(t, messagepolicy.ClassViolation, res[0].Classification.Class)
+		require.NotNil(t, res[0].Classification.ChainProvenance)
+		assert.Equal(t, 4, res[0].Classification.ChainProvenance.Through)
+		assert.Equal(t, int32(3), ad.calls.Load(), "all 3 judgment steps must execute")
+	})
+
+	t.Run("later_judgment_steps_past_shared_budget_end_canceled_to_on_failed", func(t *testing.T) {
+		ad := &p45FakeAdapter{
+			name: "f6-budget-adapter",
+			caps: p45DefaultCaps(true, nil),
+			invokeFn: func(ctx context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+				select {
+				case <-time.After(70 * time.Millisecond):
+				case <-ctx.Done():
+					return provider.ModelResult{}, ctx.Err()
+				}
+				ans := make(map[string]provider.Answer, len(req.Rule.Questions))
+				for _, q := range req.Rule.Questions {
+					ans[q.ID] = provider.Answer{
+						QuestionID: q.ID, Primitive: q.Type, Status: provider.AnswerStatusAnswered,
+						Bool: boolPtr(false), Distribution: map[string]float64{"true": 0.1, "false": 0.9},
+					}
+				}
+				return provider.ModelResult{Answers: ans}, nil
+			},
+		}
+		ev, _ := newP45ChainEvaluator(t, nil, ad, p45Allowlist{"proj-1": {"p45-inst"}})
+		facts := messagepolicy.Facts{
+			Surface:   messagepolicy.SurfaceAgentToUser,
+			Sender:    messagepolicy.SenderFacts{Kind: "agent", ID: "a1", Slug: "a1", ProjectID: "proj-1"},
+			Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: "u1", Slug: "u1"},
+			Message:   messagepolicy.MessageFacts{Type: "message", Body: "hello four judgments"},
+		}
+		steps := []messagepolicy.ChainStepInput{
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q1")},
+			{ID: "j2", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q2")},
+			{ID: "j3", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q3")},
+			{ID: "j4", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: p45BinarySpec("p45-inst", "q4")},
+			{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `false`},
+		}
+
+		// Shared budget allows ~2 steps (2*70ms = 140ms < 180ms), cancelling j3/j4.
+		const sharedBudget = 180 * time.Millisecond
+		soCtx, cancel := context.WithTimeout(systemone.WithProjectID(context.Background(), "proj-1"), sharedBudget)
+		defer cancel()
+
+		res := ev.RunChainPartition(soCtx, []messagepolicy.ChainPartitionPolicy{{
+			Index: 0, PolicyID: "pol-f6-4j", PolicyName: "pol-f6-4j", Revision: 1, Steps: steps,
+		}}, "proj-1", facts, messagepolicy.NewSendBudget(), sharedBudget)
+		require.Len(t, res, 1)
+		cls := res[0].Classification
+		assert.Equal(t, messagepolicy.ClassFailed, cls.Class)
+		assert.Contains(t, []string{celengine.ReasonCanceled, celengine.ReasonTimeout}, cls.Reason,
+			"budget exhaustion on later judgment step must surface canceled/timeout")
+		assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, messagepolicy.OutcomeAdmit, messagepolicy.OutcomeReject, nil))
+		assert.Equal(t, messagepolicy.OutcomeAdmit, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, messagepolicy.OutcomeReject, messagepolicy.OutcomeAdmit, nil))
+		require.NotNil(t, cls.ChainProvenance)
+		assert.GreaterOrEqual(t, cls.ChainProvenance.Through, 3, "steps j1 and j2 complete before later judgment step hits budget")
+	})
 }
 
 // TestChainEnricher_CELStepReadsPriorJudgmentFlags pins Delta D-R1: a downstream

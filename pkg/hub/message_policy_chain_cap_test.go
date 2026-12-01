@@ -338,7 +338,7 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 	assert.Equal(t, string(wantStrippedList), string(gotStrippedList))
 
 	// 3. System One enabled golden (GET single and GET list include {judgment, system_one},
-	// max_judgment_steps=2, and populated judgment_mapping from PortableMetricDecls).
+	// max_judgment_steps=8 (equal to max_steps), and populated judgment_mapping from PortableMetricDecls).
 	setServerExperimentDefault(t, f.srv, experiments.SystemOne, true)
 	wantChainAuthoringWithS1 := map[string]any{
 		"enabled":       true,
@@ -351,7 +351,7 @@ func TestMessagePolicyChainAuthoring_ResponseGoldens(t *testing.T) {
 			map[string]any{"role": "judgment", "dialect": "system_one"},
 		},
 		"max_steps":          float64(8),
-		"max_judgment_steps": float64(2),
+		"max_judgment_steps": float64(8),
 		"judgment_mapping": map[string]any{
 			"ops":      []any{">=", ">", "<=", "<"},
 			"verdicts": []any{"reject", "skip_policy"},

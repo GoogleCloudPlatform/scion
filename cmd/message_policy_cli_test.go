@@ -759,12 +759,14 @@ func TestMessagePolicyCLI_StepsFileRuleSugarAndRemovedFlags(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--steps-file")
 
-	// 6. Removed --system-one-rule / --system-one-rule-file flags are rejected on create and update.
+	// 6. Removed --system-one-rule / --system-one-rule-file / --recipient-kind flags are rejected on create and update.
 	for _, args := range [][]string{
 		{"create", "s1", "--surface", "agent_to_user", "--rule", "true", "--system-one-rule", "{}", "--on-failed", "reject"},
 		{"create", "s1", "--surface", "agent_to_user", "--rule", "true", "--system-one-rule-file", stepsObjJSON, "--on-failed", "reject"},
+		{"create", "s1", "--surface", "agent_to_user", "--rule", "true", "--recipient-kind", "user", "--on-failed", "reject"},
 		{"update", "chain-pol", "--system-one-rule", "{}"},
 		{"update", "chain-pol", "--system-one-rule-file", stepsObjJSON},
+		{"update", "chain-pol", "--recipient-kind", "user"},
 	} {
 		_, err := runMessagePolicyCLI(t, args...)
 		require.Error(t, err, "expected unknown flag error for %v", args)

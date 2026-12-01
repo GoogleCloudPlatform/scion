@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/systemone"
 )
 
 type mpChainP1Fixture struct {
@@ -383,9 +384,16 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 	rr = f.ownerReq(t, http.MethodPatch, base+"/"+polResp.ID, PatchMessagePolicyRequest{Enabled: &disabled})
 	require.Equal(t, http.StatusOK, rr.Code)
 
-	// 4. Persisted chain policy with a shape unsupported in P2 (judgment step)
-	// on agent_dm/shadow resolves as failed/chain_unsupported via on_failed=admit
-	// with NO sentinel evaluation (D4).
+	// 4. Persisted chain policy with a shape unsupported by IsChainSupported
+	// (unknown step role "future_role" alongside a judgment/system_one step at
+	// index 0 — passes CreateMessagePolicy's 1..8 step-count check while failing
+	// IsChainSupported) on agent_dm/shadow resolves as failed/chain_unsupported
+	// (never dialect_disabled, no Phase A) via on_failed=admit with NO sentinel
+	// evaluation (D4).
+	unsupportedSteps := []store.MessagePolicyStep{
+		{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
+		{ID: "x2", Role: "future_role", Dialect: store.MessagePolicyStepDialectCEL, Expr: "true"},
+	}
 	seedUnsupported := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "seeded-unsupported-chain",
@@ -396,11 +404,7 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("seeded-unsupported-chain"),
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
-			Steps: []store.MessagePolicyStep{
-				{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
-				{ID: "j2", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
-				{ID: "j3", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
-			},
+			Steps:   unsupportedSteps,
 		},
 		OnFailed: store.MessagePolicyOutcomeAdmit,
 	}
@@ -435,7 +439,7 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 	assert.Equal(t, messagepolicy.HandlingOutcomeFailed+messagepolicy.ReasonChainUnsupported, prov.ConsumerHandling)
 	assert.Equal(t, messagepolicy.ChainVerdictError, prov.Verdict)
 
-	// Also verify shadow mode on a seeded unsupported (judgment) chain policy -> failed/chain_unsupported, never sentinel.
+	// Also verify shadow mode on a seeded unsupported (judgment + unknown role) chain policy -> failed/chain_unsupported, never sentinel.
 	seedShadow := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "seeded-shadow-chain",
@@ -446,11 +450,7 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("seeded-shadow-chain"),
 		Chain: &store.MessagePolicyChain{
 			Version: store.MessagePolicyChainVersion,
-			Steps: []store.MessagePolicyStep{
-				{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
-				{ID: "j2", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
-				{ID: "j3", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
-			},
+			Steps:   unsupportedSteps,
 		},
 		OnFailed: store.MessagePolicyOutcomeAdmit,
 	}
@@ -480,6 +480,53 @@ func TestMessagePolicyChainsP1_E1E2Gate_SkipRejectDisabledAndUnsupported(t *test
 	// Review O1: shadow chain_unsupported row carries non-empty provenance.
 	require.NotNil(t, rows[0].classification.ChainProvenance)
 	assert.Equal(t, messagepolicy.HandlingOutcomeFailed+messagepolicy.ReasonChainUnsupported, rows[0].classification.ChainProvenance.ConsumerHandling)
+
+	// F6: a 3-judgment-step chain is now supported (max-2 judgment limit removed);
+	// with hub.system_one OFF it compiles against the disabled dialect and fails
+	// closed as failed/dialect_disabled via on_failed=admit (never chain_unsupported).
+	threeJudgmentChain := &store.MessagePolicy{
+		ID:            tid("mp-chain-3j-s1off"),
+		ProjectID:     f.project.ID,
+		Name:          "f6-3j-s1-off",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
+		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
+		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("f6-3j-s1-off"),
+		Chain: &store.MessagePolicyChain{
+			Version: store.MessagePolicyChainVersion,
+			Steps: []store.MessagePolicyStep{
+				{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
+				{ID: "j2", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
+				{ID: "j3", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{"version":1}`)},
+			},
+		},
+		OnFailed: store.MessagePolicyOutcomeAdmit,
+	}
+	threeJRows := f.srv.evaluateMatchedPoliciesAcrossUnits(
+		ctx,
+		[]matchedPolicyUnits{{policy: *threeJudgmentChain, unitIdxs: []int{0}}},
+		[]policyEvalUnit{{
+			isOrigin: true,
+			hasFacts: true,
+			snap: h2FactSnapshot{
+				surface:   store.MessagePolicySurfaceAgentDM,
+				projectID: f.project.ID,
+				msgBody:   "hello",
+			},
+			facts: messagepolicy.Facts{Surface: store.MessagePolicySurfaceAgentDM, Message: messagepolicy.MessageFacts{Body: "hello"}},
+		}},
+		f.project.ID,
+		messagepolicy.NewSendBudget(),
+		messagepolicy.DefaultSystemOneSendBudget,
+		store.MessagePolicyModeEnforce,
+	)
+	require.Len(t, threeJRows, 1)
+	assert.Equal(t, messagepolicy.ClassFailed, threeJRows[0].classification.Class)
+	assert.Equal(t, systemone.ReasonDialectDisabled, threeJRows[0].classification.Reason)
+	assert.Equal(t, messagepolicy.OutcomeAdmit, threeJRows[0].outcome)
+	require.NotNil(t, threeJRows[0].classification.ChainProvenance)
+	assert.Equal(t, messagepolicy.HandlingOutcomeFailed+systemone.ReasonDialectDisabled, threeJRows[0].classification.ChainProvenance.ConsumerHandling)
 
 	// Review O4: unknown chain document version (v:2) -> failed/chain_unsupported via on_failed*.
 	v2Chain := &store.MessagePolicy{

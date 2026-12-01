@@ -339,6 +339,37 @@ func TestNewChainCap_Executions(t *testing.T) {
 	assert.True(t, capped[6], "7th chain with J=1 must be capped after cut (no bin-packing)")
 	assert.False(t, capped[7], "8th CEL-only chain (J=0) must be admitted even after cut")
 
+	// F6: policies with 3+ judgment steps (e.g. J=4, dependent U=11 -> W=44)
+	// are bounded by the same uniform weighted cap (Σ J·U <= 110):
+	// 2 * 44 = 88 <= 110 admitted, 3rd pushes to 132 > 110 -> capped.
+	make4J := func(name string) store.MessagePolicy {
+		return store.MessagePolicy{
+			ID: name, Name: name, Revision: 1, Mode: store.MessagePolicyModeEnforce,
+			OnUncertain: store.MessagePolicyOutcomeReject,
+			OnFailed:    store.MessagePolicyOutcomeReject,
+			Chain: &store.MessagePolicyChain{
+				Version: 1,
+				Steps: []store.MessagePolicyStep{
+					{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: depS1},
+					{ID: "j2", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: depS1},
+					{ID: "j3", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: depS1},
+					{ID: "j4", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: depS1},
+					{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `false`},
+				},
+			},
+		}
+	}
+	f6Matches := []matchedPolicyUnits{
+		{policy: make4J("f6-4j-1"), unitIdxs: allUnits},
+		{policy: make4J("f6-4j-2"), unitIdxs: allUnits},
+		{policy: make4J("f6-4j-3-cut"), unitIdxs: allUnits},
+	}
+	f6Capped, f6Wc := computeChainExecutionCap(f6Matches, make([]bool, len(f6Matches)))
+	assert.Equal(t, 88, f6Wc, "2 dependent 4-judgment chains = 88 <= 110")
+	assert.False(t, f6Capped[0])
+	assert.False(t, f6Capped[1])
+	assert.True(t, f6Capped[2], "3rd dependent 4-judgment chain (88 + 44 = 132 > 110) must be capped with system_one_cap_exceeded")
+
 	// End-to-end uniform cap verification:
 	// Fill Wc = 110 with 10 dependent 1-judgment chains (10 * 11 = 110),
 	// then append a 1-judgment chain (unique question "capped_q", unitIdxs [0, 1, 2])
