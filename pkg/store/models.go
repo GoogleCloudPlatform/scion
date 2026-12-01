@@ -2825,6 +2825,22 @@ const (
 	MessageNotReachedNoSession = "no_session"
 )
 
+// HoldQueueMode selects how PrepareOrHoldMessage queues behind an existing
+// agent_delivery_holds marker.
+type HoldQueueMode int
+
+const (
+	// HoldQueueModeAny (Conduit delivery path) queues behind any active hold
+	// marker (session or ready), preserving the ready kind when ready rows are
+	// held and otherwise recording a session hold (hold_kind IS NULL).
+	HoldQueueModeAny HoldQueueMode = iota
+	// HoldQueueModeReadyOnly (non-Conduit / exec delivery path) only queues
+	// behind a ready hold or an active zero-count redrive drain (never behind
+	// a session-only marker that exec redrive cannot claim), and always
+	// records hold_kind="ready".
+	HoldQueueModeReadyOnly
+)
+
 // PrepareOrHoldResult reports what PrepareOrHoldMessage recorded on a row
 // before broker dispatch.
 type PrepareOrHoldResult struct {

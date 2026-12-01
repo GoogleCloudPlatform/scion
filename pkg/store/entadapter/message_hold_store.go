@@ -378,8 +378,8 @@ func (s *BrokerDispatchStore) UnbindMessageDeliveryWithProof(ctx context.Context
 }
 
 // PrepareOrHoldMessage implements store.MessageHoldStore.
-func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueHoldKind ...string) (store.PrepareOrHoldResult, error) {
-	readyOnly := len(queueHoldKind) > 0 && queueHoldKind[0] == store.MessageHoldKindReady
+func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode store.HoldQueueMode) (store.PrepareOrHoldResult, error) {
+	readyOnly := queueMode == store.HoldQueueModeReadyOnly
 	agentUID, err := parseUUID(agentID)
 	if err != nil {
 		return store.PrepareOrHoldResult{}, err
@@ -459,6 +459,8 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 							ClearDispatchedAt()
 						if targetHoldKind != store.MessageHoldKindSession {
 							upd = upd.SetHoldKind(targetHoldKind)
+						} else {
+							upd = upd.ClearHoldKind()
 						}
 						upd = setOrClearHoldLaunchID(upd, launchID)
 						n, err := upd.Save(ctx)

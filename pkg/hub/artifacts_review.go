@@ -199,11 +199,6 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 				"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", agent.ID, "code", wakeErr.Code, "error", wakeErr.Message)
 			return deliveryInfo(status, wakeErr.Message)
 		}
-		if wakeRes != nil && wakeRes.StillInitializing {
-			slog.WarnContext(ctx, "artifacts: woken agent is still initializing; review notice not delivered",
-				"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", agent.ID)
-			return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, "agent was woken, but is still initializing; review notice could not be delivered")
-		}
 		if wakeRes != nil && wakeRes.Outcome == WakeDeferred {
 			if agent.StartClaimKind == store.StartClaimStop {
 				return deliveryInfo(artifacts.ReviewDeliveryWakeFailed, s.deferredReason(agent))
@@ -220,10 +215,10 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 				}()
 				waitCtx, cancelWait := context.WithTimeout(bgCtx, chatWakeResumeBudget)
 				defer cancelWait()
-				stillInit, err := s.awaitStartInProgress(waitCtx, &target)
-				if err != nil || stillInit {
+				_, err := s.awaitStartInProgress(waitCtx, &target)
+				if err != nil {
 					slog.WarnContext(bgCtx, "artifacts: deferred wake did not become ready for review notice",
-						"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", target.ID, "still_initializing", stillInit, "error", err)
+						"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", target.ID, "error", err)
 					return
 				}
 				dctx, cancelDispatch := context.WithTimeout(bgCtx, artifactReviewNoticeTimeout)
@@ -273,12 +268,7 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 // background auto-wake of the owning agent.
 func (s *Server) artifactReviewAutoWakeItem(n artifacts.ReviewNotice) autoWakeItem {
 	return autoWakeItem{
-		deliver: func(ctx context.Context, woken *store.Agent, stillInitializing bool) {
-			if stillInitializing {
-				slog.WarnContext(ctx, "artifacts: auto-woken agent still initializing; skipping review notice dispatch",
-					"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", woken.ID)
-				return
-			}
+		deliver: func(ctx context.Context, woken *store.Agent, _ bool) {
 			dctx, cancel := context.WithTimeout(ctx, chatWakeDeliveryBudget)
 			defer cancel()
 			if err := s.deliverArtifactReview(dctx, n); err != nil {
@@ -427,12 +417,7 @@ func (s *Server) deliverReviewRequestDismissToAgent(ctx context.Context, n artif
 
 func (s *Server) artifactReviewDismissAutoWakeItem(artifactID, agentID, text string) autoWakeItem {
 	return autoWakeItem{
-		deliver: func(ctx context.Context, woken *store.Agent, stillInitializing bool) {
-			if stillInitializing {
-				slog.WarnContext(ctx, "artifacts: auto-woken agent still initializing; skipping review request dismiss notice dispatch",
-					"artifact_id", artifactID, "agent_id", woken.ID)
-				return
-			}
+		deliver: func(ctx context.Context, woken *store.Agent, _ bool) {
 			dctx, cancel := context.WithTimeout(ctx, chatWakeDeliveryBudget)
 			defer cancel()
 			if err := s.dispatchReviewRequestDismissNotice(dctx, woken, text); err != nil {

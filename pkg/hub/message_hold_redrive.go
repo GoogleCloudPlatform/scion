@@ -852,7 +852,7 @@ func (s *Server) redriveAgentHeldMessagesOnce(parentCtx context.Context, agentID
 		}
 		claimedAny = true
 		if s.messageLog != nil {
-			s.messageLog.Info("claimed held messages for conduit re-drive",
+			s.messageLog.Info("claimed held messages for re-drive",
 				"agent_id", agentID,
 				"project_id", agent.ProjectID,
 				"claimed_count", len(claimed),

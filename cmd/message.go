@@ -551,7 +551,7 @@ func printAgentSendConfirmation(name, target string, resp *hubclient.MessageResp
 		return
 	}
 	if resp != nil && resp.Held {
-		fmt.Printf("Message accepted; the agent is starting, and the message will be delivered when it is ready%s.\n", receiptSuffix(resp.MessageID, resp.ConversationID))
+		fmt.Printf("Message accepted; it is held and will be delivered when the agent is ready%s.\n", receiptSuffix(resp.MessageID, resp.ConversationID))
 		return
 	}
 	fmt.Println(agentAcceptedLine(target, resp))

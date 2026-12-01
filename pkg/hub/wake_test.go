@@ -420,12 +420,12 @@ func TestWaitForAgentReady_OldImageWorkingAtOnce(t *testing.T) {
 	assert.Less(t, time.Since(start), 1500*time.Millisecond)
 }
 
-// TestHandleAgentMessage_WakeDMInterruptInitializingIsBuffered: a user DM
+// TestHandleAgentMessage_WakeDMInterruptInitializingIsHeld: a user DM
 // with wake and interrupt to an agent still initializing when the wake wait
 // ends is held with hold_kind=ready and then redriven as an ordinary (buffered,
 // non-interrupt) message once ready; an agent that reports working keeps the
 // interrupt (ptone/scion#10319).
-func TestHandleAgentMessage_WakeDMInterruptInitializingIsBuffered(t *testing.T) {
+func TestHandleAgentMessage_WakeDMInterruptInitializingIsHeld(t *testing.T) {
 	orig := wakeReadyTimeout
 	wakeReadyTimeout = 1500 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = orig })

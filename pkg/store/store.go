@@ -2558,11 +2558,10 @@ type MessageHoldStore interface {
 	// agent currently has a hold marker (agent_delivery_holds), is eligible
 	// for holding, and is under maxHeld, transitions the row to
 	// awaiting_session with hold_until = COALESCE(hold_until, marker.hold_until)
-	// and updates held_count. When queueHoldKind specifies MessageHoldKindReady
-	// (non-conduit / exec delivery path), it only queues behind a ready hold or
-	// an active zero-count redrive drain (never behind a session-only marker
-	// that exec redrive cannot claim) and records hold_kind="ready".
-	PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueHoldKind ...string) (PrepareOrHoldResult, error)
+	// and updates held_count. queueMode selects whether to queue behind any
+	// active hold (HoldQueueModeAny, Conduit path) or only behind ready holds
+	// and active zero-count drains (HoldQueueModeReadyOnly, non-Conduit path).
+	PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode HoldQueueMode) (PrepareOrHoldResult, error)
 
 	// HoldMessageAwaitingSession atomically evaluates the hold preconditions
 	// for a broker awaiting_session report and, when all hold, consumes and

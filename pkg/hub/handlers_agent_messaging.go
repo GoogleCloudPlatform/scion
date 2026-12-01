@@ -3900,15 +3900,17 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 					wctx, wcancel := dispatchContext(ctx, scheduledWakeBudget)
 					defer wcancel()
 					if err := s.syncWakeForDM(wctx, target, req.Wake, GetIdentityFromContext(ctx)); err != nil {
-						if errors.Is(err, errWakeStillInitializing) && persistedMsgID != "" {
-							holdCtx, holdCancel := dispatchContext(dispatchCtx, 30*time.Second)
-							heldAfterWake, holdErr := s.holdMessageAwaitingReady(holdCtx, target, persistedMsgID, nil)
-							holdCancel()
-							if holdErr != nil {
-								return nil, nil, holdErr
-							}
-							if heldAfterWake {
-								return nil, nil, errHeldAfterAutoWake
+						if errors.Is(err, errWakeStillInitializing) {
+							if persistedMsgID != "" {
+								holdCtx, holdCancel := dispatchContext(dispatchCtx, 30*time.Second)
+								heldAfterWake, holdErr := s.holdMessageAwaitingReady(holdCtx, target, persistedMsgID, nil)
+								holdCancel()
+								if holdErr != nil {
+									return nil, nil, holdErr
+								}
+								if heldAfterWake {
+									return nil, nil, errHeldAfterAutoWake
+								}
 							}
 						} else {
 							return nil, nil, err

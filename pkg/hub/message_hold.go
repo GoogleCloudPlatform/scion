@@ -127,11 +127,11 @@ func (s *Server) holdOrDispatch(
 		}
 	}
 
-	var queueHoldKind []string
+	queueMode := store.HoldQueueModeAny
 	if !conduitPath {
-		queueHoldKind = []string{store.MessageHoldKindReady}
+		queueMode = store.HoldQueueModeReadyOnly
 	}
-	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg, queueHoldKind...)
+	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg, queueMode)
 	if err != nil {
 		return false, err
 	}
@@ -150,10 +150,10 @@ func (s *Server) applyPrepareOrHold(
 	agent *store.Agent,
 	messageID string,
 	storeMsg *store.Message,
-	queueHoldKind ...string,
+	queueMode store.HoldQueueMode,
 ) (bool, error) {
 	finCtx, finCancel := finalizationContext(ctx)
-	res, err := s.store.PrepareOrHoldMessage(finCtx, agent.ID, messageID, s.heldMessagesCap(), queueHoldKind...)
+	res, err := s.store.PrepareOrHoldMessage(finCtx, agent.ID, messageID, s.heldMessagesCap(), queueMode)
 	finCancel()
 	if err != nil {
 		slog.Error("message-hold: prepare or hold message failed",
@@ -263,11 +263,11 @@ func (s *Server) refreshHoldLaunchAfterWake(
 			return nil
 		}
 	}
-	var queueHoldKind []string
+	queueMode := store.HoldQueueModeAny
 	if !conduitPath {
-		queueHoldKind = []string{store.MessageHoldKindReady}
+		queueMode = store.HoldQueueModeReadyOnly
 	}
-	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg, queueHoldKind...)
+	held, err := s.applyPrepareOrHold(ctx, agent, messageID, storeMsg, queueMode)
 	if err != nil {
 		return err
 	}

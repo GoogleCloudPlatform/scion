@@ -973,7 +973,7 @@ func TestAgentStore_ClaimAgentStartWakeYieldsToActiveIdleClaim(t *testing.T) {
 		CreatedAt:     now,
 	}
 	require.NoError(t, cs.CreateMessage(ctx, msg))
-	_, err = cs.PrepareOrHoldMessage(ctx, aMsg.ID, msg.ID, 100)
+	_, err = cs.PrepareOrHoldMessage(ctx, aMsg.ID, msg.ID, 100, store.HoldQueueModeAny)
 	require.NoError(t, err)
 	bindRes, err := cs.BindMessageDelivery(ctx, aMsg.ID, "deliv-1", []string{msg.ID}, now)
 	require.NoError(t, err)

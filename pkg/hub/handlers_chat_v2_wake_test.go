@@ -782,7 +782,7 @@ func TestChatV2Wake_StalledStoreAfterWake_EndsAtDeadline(t *testing.T) {
 // initializing when the wake wait ends is held in Hub DB (hold_kind=ready)
 // rather than dispatched into broker memory; an agent that reports working
 // delivers immediately and keeps the interrupt.
-func TestChatV2Interrupt_WakeInitializingIsBuffered(t *testing.T) {
+func TestChatV2Interrupt_WakeInitializingIsHeld(t *testing.T) {
 	orig := wakeReadyTimeout
 	wakeReadyTimeout = 1500 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = orig })

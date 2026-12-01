@@ -248,7 +248,7 @@ func isoSeedAwaitingSessionMessageFrom(t *testing.T, s store.Store, senderLabel,
 		CreatedAt:     now,
 	}
 	require.NoError(t, s.CreateMessage(ctx, row))
-	prep, err := s.PrepareOrHoldMessage(ctx, agent.ID, row.ID, 100)
+	prep, err := s.PrepareOrHoldMessage(ctx, agent.ID, row.ID, 100, store.HoldQueueModeAny)
 	require.NoError(t, err)
 	if !prep.Held {
 		delivID := uuid.NewString()

@@ -202,6 +202,6 @@ func TestPrintAgentSendConfirmation_Held(t *testing.T) {
 		})
 	})
 	assert.Equal(t,
-		"Message accepted; the agent is starting, and the message will be delivered when it is ready (message m-held-1).",
+		"Message accepted; it is held and will be delivered when the agent is ready (message m-held-1).",
 		lastLine(out))
 }

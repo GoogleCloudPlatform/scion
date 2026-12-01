@@ -140,13 +140,11 @@ func TestAutoSuspend_SkipsStalledWhileInitializing(t *testing.T) {
 	assert.Equal(t, string(state.PhaseRunning), gotInit.Phase, "stalled-while-initializing agent stays running")
 }
 
-// A wake whose agent is still initializing when the wake wait ends must not
-// paste an interrupt into the starting harness: the caller's agent records
 // A wake DM with interrupt to a suspended agent that is still initializing
 // when the wake wait ends is held in Hub DB (hold_kind=ready) rather than
 // dispatched into broker memory. An agent that reports working delivers
 // immediately and keeps the interrupt.
-func TestExecuteAgentDM_WakeInterrupt_InitializingIsBuffered(t *testing.T) {
+func TestExecuteAgentDM_WakeInterrupt_InitializingIsHeld(t *testing.T) {
 	orig := wakeReadyTimeout
 	wakeReadyTimeout = 1500 * time.Millisecond
 	t.Cleanup(func() { wakeReadyTimeout = orig })

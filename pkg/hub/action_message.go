@@ -594,12 +594,8 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 
 	var fireHeld bool
 	var fireDispatchErr error
-	if wakeStillInitializing {
-		if holdMsgID != "" {
-			fireHeld, fireDispatchErr = s.holdMessageAwaitingReady(dispatchCtx, agent, holdMsgID, storeMsg)
-		} else {
-			fireDispatchErr = errScheduledWakeNotReady
-		}
+	if wakeStillInitializing && holdMsgID != "" {
+		fireHeld, fireDispatchErr = s.holdMessageAwaitingReady(dispatchCtx, agent, holdMsgID, storeMsg)
 	}
 	if !fireHeld && fireDispatchErr == nil {
 		_, fireDispatchErr = s.holdOrDispatch(dispatchCtx, agent, holdMsgID, storeMsg, func() error {
@@ -676,9 +672,6 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 								cleanup()
 								return nil, nil, errHeldAfterAutoWake
 							}
-						} else {
-							cleanup()
-							return nil, nil, errScheduledWakeNotReady
 						}
 					}
 					if err := s.refreshHoldLaunchAfterWake(newCtx, target, holdMsgID, storeMsg); err != nil {
