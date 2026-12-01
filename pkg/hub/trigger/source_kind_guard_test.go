@@ -695,6 +695,7 @@ var allowedTriggerGitHubImportFiles = map[string]string{
 	"pkg/hub/github_source_registration.go":      "GitHub source-kind and preset catalog registration",
 	"pkg/hub/github_source_seams.go":             "GitHub implementations of pkg/hub/trigger/source seams",
 	"pkg/hub/github_trigger_enrichment.go":       "GitHub PR-comment trigger enricher",
+	"pkg/hub/githubapp/comments.go":              "GitHub App comment body length limit constant",
 	"pkg/hub/githubapp/githubapp.go":             "GitHub App webhook signature verification helper",
 	"pkg/hub/handlers_project_github_options.go": "GitHub-only project preset options endpoint",
 }
