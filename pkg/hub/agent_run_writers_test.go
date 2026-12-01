@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -68,10 +69,34 @@ func referencesOutsideStore(t *testing.T, names map[string]bool) []string {
 	return moduleReferences(t, names, filepath.Join("pkg", "store"), filepath.Join("pkg", "ent"))
 }
 
-// moduleReferences returns "file Func" for every non-test function in the
-// module, outside skip (module-relative directories), that references a
-// selector named in names.
+// moduleReferences returns "file Decl" for every non-test top-level function
+// or package-level var/const value spec in the root module, outside skip
+// (module-relative directories), that references a selector named in names or
+// contains a string literal equal to a name in names.
+//
+// Coverage limits:
+//   - extras/ is intentionally skipped to keep the scan fast and confined to
+//     the root Go module; standalone modules under extras/ (even those with a
+//     replace directive pointing at the root module) are outside this guard.
+//   - Calls through reflect cannot be detected statically when the target name
+//     is constructed dynamically or selected by index (e.g. Method(i)); literal
+//     name lookups (e.g. MethodByName("Name")) are flagged by the string-literal
+//     check.
 func moduleReferences(t *testing.T, names map[string]bool, skip ...string) []string {
+	t.Helper()
+	return moduleDeclMatches(t, func(n ast.Node) bool {
+		return referencesName(n, names)
+	}, skip...)
+}
+
+// moduleDeclMatches walks every non-test Go file in the root module outside
+// skip (module-relative directories) and returns sorted "file Decl" entries
+// for each top-level FuncDecl body or GenDecl ValueSpec matched by match.
+//
+// extras/ is intentionally skipped to keep the scan fast; standalone modules
+// under extras/ are outside this guard. Dynamic reflect dispatch cannot be
+// detected statically.
+func moduleDeclMatches(t *testing.T, match func(ast.Node) bool, skip ...string) []string {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	require.NoError(t, err)
@@ -82,10 +107,10 @@ func moduleReferences(t *testing.T, names map[string]bool, skip ...string) []str
 	for _, dir := range skip {
 		skipDirs[dir] = true
 	}
-	var refs []string
+	var matches []string
 	fset := token.NewFileSet()
 	// pkgmove:scan-covers pkg/hub/...
-	// recursive walk of the whole module: SkipDir only for module-level directories (.git, node_modules, web, docs-site, extras, vendor, .scion and the caller's pkg/store, pkg/ent), none under pkg/hub, so it covers every directory below pkg/hub.
+	// recursive walk of the whole module: SkipDir only for module-level directories (.git, node_modules, web, docs-site, extras, vendor, .scion and caller-supplied skip dirs), none under pkg/hub, so it covers every directory below pkg/hub.
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -104,27 +129,85 @@ func moduleReferences(t *testing.T, names map[string]bool, skip ...string) []str
 		if err != nil {
 			return err
 		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			found := false
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if sel, ok := n.(*ast.SelectorExpr); ok && names[sel.Sel.Name] {
-					found = true
-				}
-				return !found
-			})
-			if found {
-				refs = append(refs, filepath.ToSlash(rel)+" "+funcKey(fn))
-			}
-		}
+		matches = append(matches, fileDeclMatches(file, filepath.ToSlash(rel), match)...)
 		return nil
 	})
 	require.NoError(t, err)
-	sort.Strings(refs)
-	return refs
+	sort.Strings(matches)
+	return matches
+}
+
+// fileDeclMatches inspects top-level FuncDecl bodies and GenDecl ValueSpecs in
+// file and returns "rel Decl" for each declaration matched by match. For
+// GenDecl value specs, each matching expression is attributed to its variable
+// or constant name.
+func fileDeclMatches(file *ast.File, rel string, match func(ast.Node) bool) []string {
+	var matches []string
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Body != nil && match(d.Body) {
+				matches = append(matches, rel+" "+funcKey(d))
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				matched := make([]bool, len(vs.Names))
+				if vs.Type != nil && match(vs.Type) {
+					for i := range vs.Names {
+						matched[i] = true
+					}
+				}
+				if len(vs.Values) == len(vs.Names) {
+					for i, val := range vs.Values {
+						if match(val) {
+							matched[i] = true
+						}
+					}
+				} else {
+					for _, val := range vs.Values {
+						if match(val) {
+							for i := range vs.Names {
+								matched[i] = true
+							}
+							break
+						}
+					}
+				}
+				for i, name := range vs.Names {
+					if matched[i] {
+						matches = append(matches, rel+" "+name.Name)
+					}
+				}
+			}
+		}
+	}
+	return matches
+}
+
+// referencesName reports whether node contains a selector naming a symbol in
+// names or a string literal whose unquoted value is in names.
+func referencesName(node ast.Node, names map[string]bool) bool {
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if names[n.Sel.Name] {
+				found = true
+			}
+		case *ast.BasicLit:
+			if n.Kind == token.STRING {
+				if val, err := strconv.Unquote(n.Value); err == nil && names[val] {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // entRunIDSetters are the generated ent builder methods that write a
@@ -215,61 +298,29 @@ func TestAgentRunIDSoftFinishWritersAreAClosedSet(t *testing.T) {
 		moduleFieldUses(t, softFinishRunFields, filepath.Join("pkg", "store"), filepath.Join("pkg", "ent")))
 }
 
-// moduleFieldUses returns "file Func" for every non-test function in the
-// module, outside skip (module-relative directories), that names a field
-// in names: a selector (x.Name) or a composite literal key (T{Name: v}),
-// which moduleReferences does not see.
+// moduleFieldUses returns "file Decl" for every non-test top-level function or
+// package-level var/const value spec in the root module, outside skip
+// (module-relative directories), that names a field in names: a selector
+// (x.Name), a composite literal key (T{Name: v}), or a string literal equal to
+// a name in names.
+//
+// Coverage limits:
+//   - extras/ is intentionally skipped to keep the scan fast and confined to
+//     the root Go module; standalone modules under extras/ (even those with a
+//     replace directive pointing at the root module) are outside this guard.
+//   - Dynamic field lookups through reflect (e.g. FieldByName with a
+//     non-literal string or Field(i)) cannot be detected statically; literal
+//     name lookups (e.g. FieldByName("Name")) are flagged by the string-literal
+//     check.
 func moduleFieldUses(t *testing.T, names map[string]bool, skip ...string) []string {
 	t.Helper()
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	require.NoError(t, err)
-	skipDirs := map[string]bool{
-		".git": true, "node_modules": true, "web": true, "docs-site": true,
-		"extras": true, "vendor": true, ".scion": true,
-	}
-	for _, dir := range skip {
-		skipDirs[dir] = true
-	}
-	var uses []string
-	fset := token.NewFileSet()
-	// pkgmove:scan-covers pkg/hub/...
-	// recursive walk of the whole module from its root: SkipDir only for the module-relative directories in skipDirs (.git, node_modules, web, docs-site, extras, vendor, .scion and the caller's pkg/store and pkg/ent), so it covers every package directory below pkg/hub.
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, _ := filepath.Rel(root, path)
-		if d.IsDir() {
-			if skipDirs[rel] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			if namesField(fn.Body, names) {
-				uses = append(uses, filepath.ToSlash(rel)+" "+funcKey(fn))
-			}
-		}
-		return nil
-	})
-	require.NoError(t, err)
-	sort.Strings(uses)
-	return uses
+	return moduleDeclMatches(t, func(n ast.Node) bool {
+		return namesField(n, names)
+	}, skip...)
 }
 
-// namesField reports whether node contains a selector or a composite
-// literal key naming a field in names.
+// namesField reports whether node contains a selector, a composite literal key,
+// or a string literal naming a field in names.
 func namesField(node ast.Node, names map[string]bool) bool {
 	found := false
 	ast.Inspect(node, func(n ast.Node) bool {
@@ -282,14 +333,21 @@ func namesField(node ast.Node, names map[string]bool) bool {
 			if id, ok := n.Key.(*ast.Ident); ok && names[id.Name] {
 				found = true
 			}
+		case *ast.BasicLit:
+			if n.Kind == token.STRING {
+				if val, err := strconv.Unquote(n.Value); err == nil && names[val] {
+					found = true
+				}
+			}
 		}
 		return !found
 	})
 	return found
 }
 
-// TestNamesField pins moduleFieldUses' matcher on a selector and a
-// composite literal key, including one that is not the last node.
+// TestNamesField pins moduleFieldUses' matcher on a selector, composite
+// literal key, and string literal (quoted and raw), including matches that are
+// not the last node.
 func TestNamesField(t *testing.T) {
 	for _, tc := range []struct {
 		src  string
@@ -300,6 +358,9 @@ func TestNamesField(t *testing.T) {
 		{"_ = store.DeletionFields{RunID: &r}", false},
 		{"_ = SoftFinishRunID", false},
 		{"set.SoftFinishRunID = &r; x.Other = 1", true},
+		{`_ = v.FieldByName("SoftFinishRunID")`, true},
+		{"_ = v.FieldByName(`SoftFinishPreviousRunIDs`)", true},
+		{`_ = "SoftFinishRunID is not an exact match"`, false},
 	} {
 		t.Run(tc.src, func(t *testing.T) {
 			f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package x\nfunc f() {\n"+tc.src+"\n}\n", parser.SkipObjectResolution)
@@ -309,58 +370,144 @@ func TestNamesField(t *testing.T) {
 	}
 }
 
-// agentUpsertCalls returns the functions outside the generated ent code
-// that put a conflict clause (OnConflict, OnConflictColumns) on a chain
-// starting from an Agent create builder (….Agent.Create() or
-// ….Agent.CreateBulk(…)).
+// TestReferencesName pins moduleReferences' matcher on selectors, method values,
+// and string literals (quoted and raw).
+func TestReferencesName(t *testing.T) {
+	names := map[string]bool{"SetAgentRunID": true}
+	for _, tc := range []struct {
+		src  string
+		want bool
+	}{
+		{"s.SetAgentRunID(ctx, id, run, nil)", true},
+		{"_ = s.SetAgentRunID", true},
+		{`_ = reflect.ValueOf(s).MethodByName("SetAgentRunID")`, true},
+		{"_ = reflect.ValueOf(s).MethodByName(`SetAgentRunID`)", true},
+		{`_ = "SetAgentRunID failed"`, false},
+		{"s.OtherMethod()", false},
+		{"_ = SetAgentRunID", false},
+	} {
+		t.Run(tc.src, func(t *testing.T) {
+			f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package x\nfunc f() {\n"+tc.src+"\n}\n", parser.SkipObjectResolution)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, referencesName(f, names))
+		})
+	}
+}
+
+// TestFileDeclMatches pins that moduleReferences, moduleFieldUses, and
+// agentUpsertCalls walk both FuncDecl bodies and GenDecl value specs
+// (attributing value-spec hits to their variable/constant name) and detect
+// guarded names in string literals (ptone/scion#6349).
+func TestFileDeclMatches(t *testing.T) {
+	t.Run("references in FuncDecl and GenDecl value specs", func(t *testing.T) {
+		const src = `package x
+
+var (
+	hiddenCaller = func(s any) { s.SetAgentRunID() }
+	cleanVar     = func(s any) { s.Other() }
+	_            = func(s any) { s.SetAgentRunID() }
+	pairA, pairB = func() {}, func(s any) { s.SetAgentRunID() }
+	multiA, multiB = makePair(s.SetAgentRunID)
+	rawLit       = ` + "`SetAgentRunID`" + `
+)
+
+const litConst = "SetAgentRunID"
+const otherConst = "not a match"
+
+func normalFn() {
+	s.SetAgentRunID()
+}
+
+func reflectLookup() {
+	_ = v.MethodByName("SetAgentRunID")
+}
+
+func cleanFn() {
+	_ = "mentions SetAgentRunID in prose"
+}
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "x.go", src, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		names := map[string]bool{"SetAgentRunID": true}
+		got := fileDeclMatches(f, "pkg/x/x.go", func(n ast.Node) bool {
+			return referencesName(n, names)
+		})
+		sort.Strings(got)
+		assert.Equal(t, []string{
+			"pkg/x/x.go _",
+			"pkg/x/x.go hiddenCaller",
+			"pkg/x/x.go litConst",
+			"pkg/x/x.go multiA",
+			"pkg/x/x.go multiB",
+			"pkg/x/x.go normalFn",
+			"pkg/x/x.go pairB",
+			"pkg/x/x.go rawLit",
+			"pkg/x/x.go reflectLookup",
+		}, got)
+	})
+
+	t.Run("field uses in GenDecl value specs and string literals", func(t *testing.T) {
+		const src = `package x
+
+var (
+	softFields  = DeletionFields{SoftFinishRunID: nil}
+	plainFields = DeletionFields{RunID: nil}
+	fieldHolder = func(d *DeletionFields) { d.SoftFinishPreviousRunIDs = nil }
+)
+
+const fieldLit = "SoftFinishRunID"
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "x.go", src, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		got := fileDeclMatches(f, "pkg/x/x.go", func(n ast.Node) bool {
+			return namesField(n, softFinishRunFields)
+		})
+		sort.Strings(got)
+		assert.Equal(t, []string{
+			"pkg/x/x.go fieldHolder",
+			"pkg/x/x.go fieldLit",
+			"pkg/x/x.go softFields",
+		}, got)
+	})
+
+	t.Run("agent upsert calls in GenDecl value specs", func(t *testing.T) {
+		const src = `package x
+
+var upsertFn = func() {
+	tx.Agent.Create().OnConflict()
+}
+var safeFn = func() {
+	tx.Agent.Create().Save(ctx)
+}
+`
+		f, err := parser.ParseFile(token.NewFileSet(), "x.go", src, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		got := fileDeclMatches(f, "pkg/x/x.go", hasAgentUpsertCall)
+		assert.Equal(t, []string{"pkg/x/x.go upsertFn"}, got)
+	})
+}
+
+// agentUpsertCalls returns the top-level functions and package-level value
+// specs outside the generated ent code that put a conflict clause (OnConflict,
+// OnConflictColumns) on a chain starting from an Agent create builder
+// (….Agent.Create() or ….Agent.CreateBulk(…)).
 func agentUpsertCalls(t *testing.T) []string {
 	t.Helper()
-	var calls []string
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	require.NoError(t, err)
-	fset := token.NewFileSet()
-	// pkgmove:scan-covers pkg/hub/...
-	// recursive walk of the whole module: SkipDir only for module-level directories (.git, node_modules, web, docs-site, extras, vendor, .scion, pkg/ent), none under pkg/hub, so it covers every directory below pkg/hub.
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	return moduleDeclMatches(t, hasAgentUpsertCall, filepath.Join("pkg", "ent"))
+}
+
+// hasAgentUpsertCall reports whether node puts an OnConflict or
+// OnConflictColumns clause on a chain starting from an Agent create builder.
+func hasAgentUpsertCall(node ast.Node) bool {
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if ok && (sel.Sel.Name == "OnConflict" || sel.Sel.Name == "OnConflictColumns") && chainFromAgentCreate(sel.X) {
+			found = true
 		}
-		rel, _ := filepath.Rel(root, path)
-		if d.IsDir() {
-			switch rel {
-			case ".git", "node_modules", "web", "docs-site", "extras", "vendor", ".scion", filepath.Join("pkg", "ent"):
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			found := false
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				sel, ok := n.(*ast.SelectorExpr)
-				if ok && (sel.Sel.Name == "OnConflict" || sel.Sel.Name == "OnConflictColumns") && chainFromAgentCreate(sel.X) {
-					found = true
-				}
-				return !found
-			})
-			if found {
-				calls = append(calls, filepath.ToSlash(rel)+" "+funcKey(fn))
-			}
-		}
-		return nil
+		return !found
 	})
-	require.NoError(t, err)
-	return calls
+	return found
 }
 
 // TestAgentRunIDWritersAreAClosedSet: the functions that change an agent's
