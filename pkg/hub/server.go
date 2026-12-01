@@ -2851,6 +2851,10 @@ type Server struct {
 	// Set once in New and read without the lock; nil-safe.
 	chatSendLimiter *chatSendLimiter
 
+	// Per-user rate and concurrency limiter for GET /api/v1/chat/dms (#10481).
+	// Set once in New and read without the lock; nil-safe.
+	chatDMsLimiter *chatDMsLimiter
+
 	// Per-pair sliding-window limiter for agent @mention fan-out loop/storm
 	// protection. Set once in New and read without the lock; nil-safe.
 	mentionPairLimiter *mentionPairLimiter
@@ -3916,6 +3920,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 
 	// Per-sender chat send rate limiter (#1054).
 	srv.chatSendLimiter = newChatSendLimiter()
+	srv.chatDMsLimiter = newChatDMsLimiter()
 	srv.chatIdempotency = NewChatIdempotencyCache()
 
 	// Per-pair agent mention loop/storm protection.
