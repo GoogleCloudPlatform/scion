@@ -110,6 +110,8 @@ func loadReferenceConstants(t *testing.T) referenceConstants {
 			}
 		}
 	}
+	// Resolve single-hop const selector aliases (e.g., ScopeX = principal.ScopeX)
+	// against constants loaded above; multi-hop aliases stay unresolved and fail closed.
 	for _, a := range aliases {
 		if v, ok := out[a.target]; ok {
 			out[a.key] = v
