@@ -936,16 +936,22 @@ func TestDeliverSCMGitToken_NoAuthOwnerProviderDefaultKey(t *testing.T) {
 
 	t.Run("noAuth owner provider row withheld when UserScopeCheck fails even if GITHUB_TOKEN exists", func(t *testing.T) {
 		f := newSCMDispatchFixture(t, scmDispatchOpts{
-			gitRemote:      "gitlab.com/grp/api",
-			multiProvider:  true,
-			noAuth:         true,
-			rootMemberNone: true,
+			gitRemote:     "gitlab.com/grp/api",
+			multiProvider: true,
+			noAuth:        true,
 			userSecrets: map[string]string{
 				"GITLAB_TOKEN": "fake-gl-user-denied",
 				"GITHUB_TOKEN": "fake-gh-user-irrelevant",
 			},
 		})
-		_, err := f.d.DispatchAgentCreate(ctx, f.agent)
+		// Suspend the owner so startSecretResolveOpts's UserScopeCheck fails on
+		// the owner's provider row.
+		owner, err := f.st.GetUser(ctx, f.agent.OwnerID)
+		require.NoError(t, err)
+		owner.Status = "suspended"
+		require.NoError(t, f.st.UpdateUser(ctx, owner))
+
+		_, err = f.d.DispatchAgentCreate(ctx, f.agent)
 		require.NoError(t, err)
 		assert.Empty(t, f.client.lastCreateReq.ResolvedEnv["GITHUB_TOKEN"])
 		assert.Empty(t, f.client.lastCreateReq.Config.GitClone.TokenRemote)
