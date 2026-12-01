@@ -3008,7 +3008,7 @@ test_deploy_rerun_existing_hub_env_keeps_base_url_sources() {
 test_deploy_create_chat_plugins_writes_server_plugins_in_both_settings_files() {
   fresh_gcloud_state
   run_deploy_create_to_proxy_settings_yaml \
-    "$(base_config_json "$HUB" "" "registry" "us-docker.pkg.dev/demo-project/scion" '["discord", "slack"]')"
+    "$(base_config_json "$HUB" "" "registry" "us-docker.pkg.dev/demo-project/scion" '["discord", "slack", "discord"]')"
   assert_eq "true" "$DEPLOY_REACHED_SETTINGS_YAML" \
     "a chat_plugins create must reach the Phase-5 proxy-mode settings.yaml write"
   local log n yaml json mode
@@ -3018,6 +3018,10 @@ test_deploy_create_chat_plugins_writes_server_plugins_in_both_settings_files() {
   for n in 1 2; do
     if [[ "$n" == 1 ]]; then mode="dev"; else mode="proxy"; fi
     yaml="$(_settings_heredoc_nth "$log" "$n")"
+    assert_eq "1" "$(printf '%s\n' "$yaml" | grep -cE '^[[:space:]]*discord:[[:space:]]*\{\}[[:space:]]*$' || true)" \
+      "${mode}-mode write: duplicate discord selection must appear exactly once in raw YAML"
+    assert_eq "1" "$(printf '%s\n' "$yaml" | grep -cE '^[[:space:]]*slack:[[:space:]]*\{\}[[:space:]]*$' || true)" \
+      "${mode}-mode write: slack selection must appear exactly once in raw YAML"
     json="$(_settings_yaml_json "$yaml")"
     assert_eq "0" "$?" "the ${mode}-mode settings.yaml write with chat_plugins must parse as YAML"
     assert_eq "{}" "$(_json_get "$json" server.plugins.broker.discord)" \
