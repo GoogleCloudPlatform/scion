@@ -1516,6 +1516,29 @@ func Spec() []TableFixture {
 				"created_at": baseTime, "updated_at": baseTime,
 			},
 		}},
+		// ---- Consumer-neutral rule proposals (ptone/scion#10464) ----
+		{Table: "rule_proposals", Rows: []row{
+			{
+				"id":                      "b3000000-0000-0000-0000-000000000001",
+				"project_id":              projectID,
+				"consumer":                "trigger",
+				"target_id":               nil,
+				"base_revision":           nil,
+				"verb":                    "create",
+				"content":                 `{"name":"proposed-trigger","match":{"types":["webhook.received"]}}`,
+				"content_digest":          "sha256:6b2a6c76c7a8d089d8b7d42989e82f4c09457d2b574896f16d470e471a20e39d",
+				"proposer_principal_kind": "agent",
+				"proposer_principal_id":   agentID,
+				"status":                  "pending",
+				"approver_principal_kind": nil,
+				"approver_principal_id":   nil,
+				"decision_ref":            nil,
+				"decided_at":              nil,
+				"created_at":              baseTime,
+				"updated_at":              baseTime,
+				"expires_at":              baseTime.Add(24 * time.Hour),
+			},
+		}},
 		{Table: "message_policy_decisions", Rows: []row{
 			{ // rejected before message persistence: message_id is NULL
 				"id": "b2000000-0000-0000-0000-000000000001", "project_id": projectID,
