@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -88,6 +89,10 @@ var sharedGitLabCooldown = scmfetch.NewCooldown(nil)
 // sharedBitbucketCooldown is the process-wide Bitbucket rate-limit cooldown
 // tracker (kept separate from GitHub and GitLab cooldowns).
 var sharedBitbucketCooldown = scmfetch.NewCooldown(nil)
+
+// sharedADOCooldown is the process-wide Azure DevOps rate-limit cooldown
+// tracker (kept separate from GitHub, GitLab, and Bitbucket cooldowns).
+var sharedADOCooldown = scmfetch.NewCooldown(nil)
 
 // checkImportSource returns the URI to fetch for sourceURL, or an error
 // (wrapping config.ErrImportSourceNotAllowed, without the URL) when a hosted
@@ -161,6 +166,9 @@ func mapSCMImportError(err error, defaultProvider scm.Provider) error {
 		return &importFetchError{Kind: scme.Kind, Message: msg}
 	case scmfetch.KindAuthRejected:
 		msg := fmt.Sprintf("%s rejected the configured repository credential (it may be invalid or expired)", name)
+		if scme.CredKind == scmfetch.CredAnonymous && provider != scm.GitHub {
+			msg = fmt.Sprintf("%s requires authentication and no credential is configured for this repository", name)
+		}
 		if scme.Hint != "" {
 			msg += " (" + scme.Hint + ")"
 		}
@@ -319,10 +327,9 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 // isSCMImportURL reports whether fetchURI should dispatch through
 // fetchSCMForImport (scmfetch.Registry + scmCredential). With scm.multi_provider
 // disabled, only non-archive GitHub URLs match (identical to main). With
-// scm.multi_provider enabled, non-archive GitLab and Bitbucket web URLs plus
-// Azure DevOps web URLs route here (archive URLs on GitHub, GitLab, and
-// Bitbucket stay on the generic archive path with no credential; Azure DevOps
-// has no fetcher yet and fails cleanly with a typed KindInvalidSource error).
+// scm.multi_provider enabled, non-archive GitLab, Bitbucket, and Azure DevOps
+// web URLs route here (archive URLs on GitHub, GitLab, Bitbucket, and Azure
+// DevOps stay on the generic archive path with no credential).
 func (s *Server) isSCMImportURL(fetchURI string) bool {
 	if config.DetectRemoteType(fetchURI) == config.RemoteTypeGitHub {
 		return true
@@ -338,10 +345,25 @@ func (s *Server) isSCMImportURL(fetchURI string) bool {
 	if !ok {
 		return false
 	}
-	if (provider == scm.GitHub || provider == scm.GitLab || provider == scm.Bitbucket) && config.DetectRemoteType(fetchURI) == config.RemoteTypeArchive {
+	if (provider == scm.GitHub || provider == scm.GitLab || provider == scm.Bitbucket || provider == scm.AzureDevOps) &&
+		(config.DetectRemoteType(fetchURI) == config.RemoteTypeArchive ||
+			(provider == scm.AzureDevOps && hasADOZipFormatQuery(u.Query()))) {
 		return false
 	}
 	return true
+}
+
+func hasADOZipFormatQuery(q url.Values) bool {
+	for k, vals := range q {
+		if strings.EqualFold(k, "$format") {
+			for _, v := range vals {
+				if strings.EqualFold(v, "zip") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI string) (*config.RemoteFetchResult, error) {
@@ -360,21 +382,6 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 	reg := s.getImportSCMRegistry(lim)
 	fetcher, src, err := reg.ForURL(fetchURI)
 	if err != nil {
-		// Handle legacy *.visualstudio.com ADO URLs (which are not in
-		// HostTable.LookupWebHost) as an unregistered Azure DevOps provider so
-		// callers get the same clean typed error as dev.azure.com.
-		if errors.Is(err, scmfetch.ErrUnknownHost) {
-			if u, uerr := url.Parse(fetchURI); uerr == nil {
-				if provider, ok := config.DefaultAllowedSCMWebHost(u.Hostname(), s.experimentEnabled(experiments.SCMMultiProvider)); ok {
-					err = &scmfetch.Error{
-						Kind:     scmfetch.KindInvalidSource,
-						Provider: provider,
-						Hint:     "SCM provider is not registered",
-						Err:      scmfetch.ErrProviderNotRegistered,
-					}
-				}
-			}
-		}
 		return nil, mapSCMImportError(err, defaultProvider)
 	}
 
@@ -451,6 +458,7 @@ func (s *Server) getImportSCMRegistry(lim scmfetch.Limits) *scmfetch.Registry {
 	if s.experimentEnabled(experiments.SCMMultiProvider) {
 		gitlabfetch.Register(reg, s.getImportGitLabClient(lim))
 		bitbucketfetch.Register(reg, s.getImportBitbucketClient(lim))
+		adofetch.Register(reg, s.getImportADOClient(lim))
 	}
 	return reg
 }
@@ -520,6 +528,36 @@ func (s *Server) newImportBitbucketDoer(ep bitbucketfetch.Endpoint, lim scmfetch
 		reqTimeout = lim.Timeout
 	}
 	return scmfetch.NewDoer(ep.AllowedHosts(), network, lim.MaxDownload, reqTimeout, s.resourceLog)
+}
+
+func (s *Server) adoCooldownTracker() *scmfetch.Cooldown {
+	if s.adoCooldown != nil {
+		return s.adoCooldown
+	}
+	return sharedADOCooldown
+}
+
+func (s *Server) getImportADOClient(lim scmfetch.Limits) *adofetch.Client {
+	if s.templateADOClient != nil {
+		return s.templateADOClient
+	}
+	ep := adofetch.DefaultEndpoint()
+	doer := s.newImportADODoer(ep, lim)
+	return adofetch.New(adofetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		Cooldown:   s.adoCooldownTracker(),
+		MaxRetries: 2,
+	})
+}
+
+func (s *Server) newImportADODoer(ep adofetch.Endpoint, lim scmfetch.Limits) scmfetch.Doer {
+	network := s.templateReimportNetworkMode()
+	reqTimeout := lim.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = lim.Timeout
+	}
+	return scmfetch.NewNoRedirectDoer(ep.AllowedHosts(), network, lim.MaxDownload, reqTimeout, s.resourceLog)
 }
 
 // errImportGCSFetchFailed is the caller-facing error for a failed Cloud

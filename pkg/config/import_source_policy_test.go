@@ -291,10 +291,27 @@ func TestCheckHubImportSourceWithOptions_MultiProviderSCM(t *testing.T) {
 		assert.Equal(t, want, got, raw)
 	}
 
+	// Azure DevOps web URLs may carry only "path" and "version" query keys when MultiProviderSCM=true.
+	for raw, want := range map[string]string{
+		"https://dev.azure.com/org/proj/_git/repo?path=/templates&version=GBmain":           "https://dev.azure.com/org/proj/_git/repo?path=/templates&version=GBmain",
+		"https://myorg.visualstudio.com/proj/_git/repo?path=/sub&version=GBrelease/2026/q4": "https://myorg.visualstudio.com/proj/_git/repo?path=/sub&version=GBrelease/2026/q4",
+	} {
+		got, err := CheckHubImportSourceWithOptions(raw, nil, opts)
+		require.NoError(t, err, raw)
+		assert.Equal(t, want, got, raw)
+		// Must stay refused when MultiProviderSCM=false.
+		_, err = CheckHubImportSourceWithOptions(raw, nil, ImportSourcePolicyOptions{MultiProviderSCM: false})
+		require.ErrorIs(t, err, ErrImportSourceNotAllowed, "MultiProviderSCM=false must refuse %q", raw)
+	}
+
 	// Non-web hosts (SSH, API, multi-label subdomains, spoofed hosts, bad ports/schemes/userinfo/query) stay refused.
 	alwaysRefused := []string{
 		"https://vs-ssh.visualstudio.com/v3/org/proj/repo",
 		"https://ssh.dev.azure.com/v3/org/proj/repo",
+		"https://dev.azure.com/org/proj/_git/repo?token=SECRET",
+		"https://dev.azure.com/org/proj/_git/repo?path=/a&path=/b",
+		"https://dev.azure.com/org/proj/_git/repo?path=/a;version=GBmain",
+		"https://github.com/acme/repo?path=/a&version=GBmain",
 		"https://altssh.gitlab.com/grp/proj",
 		"https://api.bitbucket.org/2.0/repositories/ws/repo",
 		"https://api.github.com/repos/acme/repo",

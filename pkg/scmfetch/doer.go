@@ -100,24 +100,42 @@ func NewDoer(allowedHosts []string, network remotefetch.NetworkMode, maxBytes in
 	return &RemoteFetchDoer{Fetcher: f}
 }
 
+// NewNoRedirectDoer builds a production Doer backed by remotefetch.Fetcher
+// that refuses every HTTP redirect (DisableRedirects: true). Use for providers
+// whose legitimate endpoints do not redirect (such as Azure DevOps, where a
+// 302 redirect indicates a sign-in page rather than content).
+func NewNoRedirectDoer(allowedHosts []string, network remotefetch.NetworkMode, maxBytes int64, timeout time.Duration, logger *slog.Logger) Doer {
+	f := remotefetch.New(remotefetch.Config{
+		MaxBytes:         maxBytes,
+		Timeout:          timeout,
+		DisableRedirects: true,
+		Network:          network,
+		AllowedHosts:     allowedHosts,
+		Logger:           logger,
+	})
+	return &RemoteFetchDoer{Fetcher: f}
+}
+
 // GuardedHTTPDoer is a reusable Doer over an http.RoundTripper that enforces
 // the shared SCM transport invariants:
 //   - Authorization is refused if AllowedHosts is empty;
 //   - every hop's host must match AllowedHosts (exact case-insensitive or
 //     single-label wildcard "*.suffix");
 //   - Authorization is sent ONLY on hop 0 and NEVER on any redirect (hop > 0);
-//   - redirects are capped at MaxRedirects (default 3);
+//   - redirects are capped at MaxRedirects (default 3), or refused outright
+//     when DisableRedirects is true;
 //   - optional HTTPS-only enforcement when RequireHTTPS is true.
 //
-// Production fetchers should use NewDoer (which additionally performs DNS
-// vetting and IP denylisting via remotefetch). GuardedHTTPDoer provides the
-// same hop-0/redirect/allowlist contract for provider tests and custom
-// transports.
+// Production fetchers should use NewDoer or NewNoRedirectDoer (which
+// additionally perform DNS vetting and IP denylisting via remotefetch).
+// GuardedHTTPDoer provides the same hop-0/redirect/allowlist contract for
+// provider tests and custom transports.
 type GuardedHTTPDoer struct {
-	Transport    http.RoundTripper
-	AllowedHosts []string
-	MaxRedirects int
-	RequireHTTPS bool
+	Transport        http.RoundTripper
+	AllowedHosts     []string
+	MaxRedirects     int
+	DisableRedirects bool
+	RequireHTTPS     bool
 }
 
 // NewGuardedHTTPDoer builds a GuardedHTTPDoer over rt with allowedHosts and a
@@ -188,6 +206,9 @@ func (d *GuardedHTTPDoer) Open(ctx context.Context, r Request) (*Response, error
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Header.Get("Location") != "" {
 			loc := resp.Header.Get("Location")
 			_ = resp.Body.Close()
+			if d.DisableRedirects {
+				return nil, &remotefetch.Error{Reason: remotefetch.ReasonRedirects, Detail: "redirects are not allowed"}
+			}
 			if hop >= maxRedir {
 				return nil, &remotefetch.Error{Reason: remotefetch.ReasonRedirects, Detail: "too many redirects"}
 			}
