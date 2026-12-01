@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/fsutil"
@@ -271,6 +272,9 @@ type ProvisionInput struct {
 	// environment). Any other URL is cloned without a token. The hub sets it
 	// to the project's GitRemote for its clone at create.
 	CloneTokenRemote string
+	// CloneProvider selects the compile-time credential-helper username when a
+	// token is offered (oauth2 when empty, preserving legacy behavior).
+	CloneProvider scm.Provider
 
 	// CloneSSHIdentity, when non-nil, authenticates an SSH clone via
 	// util.HostGitRemoteEnvSSH (ephemeral private key + pinned known_hosts,
@@ -3000,7 +3004,13 @@ func runGitClone(ctx context.Context, in ProvisionInput) error {
 	// the clone URL resolves to that remote's host and owner/repo
 	// (cloneTokenHost), and is refused on any mismatch. The binding comes from the
 	// project record (CloneTokenRemote), never from the clone URL or a label.
-	withToken, token := in.CloneWithToken, os.Getenv(GitTokenEnv)
+	tokenEnv := GitTokenEnv
+	if in.CloneProvider != "" {
+		if envName := GitTokenEnvFor(in.CloneProvider); envName != "" {
+			tokenEnv = envName
+		}
+	}
+	withToken, token := in.CloneWithToken, os.Getenv(tokenEnv)
 	if in.CloneToken != "" {
 		bound := in.CloneTokenRemote == ""
 		if !bound {
@@ -3021,8 +3031,9 @@ func runGitClone(ctx context.Context, in ProvisionInput) error {
 	// CloneSSHIdentity, CloneSSHRemote must be non-empty and bound to gc.URL
 	// (fail closed otherwise); use HostGitRemoteEnvSSH with no HTTPS token
 	// (D11) and remove the ephemeral key directory when the clone finishes.
-	// Otherwise use HostGitRemoteEnv (anonymous when no token is offered;
-	// scoped helper when one is).
+	// Otherwise use HostGitRemoteEnvForProvider (anonymous when no token is
+	// offered; scoped per-provider helper when one is; non-http(s) URLs ignore
+	// the token).
 	if in.CloneSSHIdentity != nil {
 		if in.CloneSSHRemote == "" || !CloneSSHKeyBound(in.CloneSSHRemote, gc.URL) {
 			return errors.New("host-side ssh git: clone URL is not bound to the project's recorded remote")
@@ -3036,7 +3047,7 @@ func runGitClone(ctx context.Context, in ProvisionInput) error {
 		}
 		withToken, token = false, ""
 	} else {
-		env = util.HostGitRemoteEnv(env, gc.URL, offered)
+		env = util.HostGitRemoteEnvForProvider(env, gc.URL, offered, in.CloneProvider)
 	}
 	cmd.Env = env
 	output, err := cmd.CombinedOutput()
@@ -3049,15 +3060,126 @@ func runGitClone(ctx context.Context, in ProvisionInput) error {
 // redactedCredential replaces a credential value in clone error output.
 const redactedCredential = "[REDACTED]"
 
-// GitTokenEnv is the environment variable holding the project's git token,
-// the same variable the agent container's clone uses.
-const GitTokenEnv = "GITHUB_TOKEN"
+// Compile-time per-provider git token environment variable names and
+// credential-helper commands. Neither a username nor a token value is ever
+// formatted into helper text.
+const (
+	GitTokenEnvGitHub      = "GITHUB_TOKEN"
+	GitTokenEnvGitLab      = "GITLAB_TOKEN"
+	GitTokenEnvAzureDevOps = "AZURE_DEVOPS_EXT_PAT"
+	GitTokenEnvBitbucket   = "BITBUCKET_TOKEN"
+
+	gitTokenCredentialHelperGitHub      = `!f() { echo "password=${GITHUB_TOKEN}"; echo "username=oauth2"; }; f`
+	gitTokenCredentialHelperGitLab      = `!f() { echo "password=${GITLAB_TOKEN}"; echo "username=oauth2"; }; f`
+	gitTokenCredentialHelperAzureDevOps = `!f() { echo "password=${AZURE_DEVOPS_EXT_PAT}"; echo "username=pat"; }; f`
+	gitTokenCredentialHelperBitbucket   = `!f() { echo "password=${BITBUCKET_TOKEN}"; echo "username=x-token-auth"; }; f`
+)
+
+// GitTokenEnv is the environment variable holding a GitHub project's git token,
+// kept as the GitHub constant for compatibility. Prefer GitTokenEnvFor for
+// provider-aware paths.
+const GitTokenEnv = GitTokenEnvGitHub
 
 // GitTokenCredentialHelper is the git credential helper that answers with
 // the token in GITHUB_TOKEN, read from the environment when git runs it.
-// sciontool init configures the same helper for the agent container, so
-// workspace provisioning and the agent authenticate the same way.
-const GitTokenCredentialHelper = `!f() { echo "password=${GITHUB_TOKEN}"; echo "username=oauth2"; }; f`
+// Kept as the GitHub constant for compatibility; prefer
+// GitTokenCredentialHelperFor for provider-aware paths.
+const GitTokenCredentialHelper = gitTokenCredentialHelperGitHub
+
+// GitTokenEnvFor returns the compile-time environment variable name carrying
+// the git token for provider p, or "" if p is unknown.
+func GitTokenEnvFor(p scm.Provider) string {
+	switch p {
+	case scm.GitHub:
+		return GitTokenEnvGitHub
+	case scm.GitLab:
+		return GitTokenEnvGitLab
+	case scm.AzureDevOps:
+		return GitTokenEnvAzureDevOps
+	case scm.Bitbucket:
+		return GitTokenEnvBitbucket
+	default:
+		return ""
+	}
+}
+
+// GitTokenCredentialHelperFor returns the compile-time git credential helper
+// command for provider p, or "" if p is unknown.
+func GitTokenCredentialHelperFor(p scm.Provider) string {
+	switch p {
+	case scm.GitHub:
+		return gitTokenCredentialHelperGitHub
+	case scm.GitLab:
+		return gitTokenCredentialHelperGitLab
+	case scm.AzureDevOps:
+		return gitTokenCredentialHelperAzureDevOps
+	case scm.Bitbucket:
+		return gitTokenCredentialHelperBitbucket
+	default:
+		return ""
+	}
+}
+
+// AllGitTokenEnvNames returns a fresh slice of all four provider git token
+// environment variable names in fixed order.
+func AllGitTokenEnvNames() []string {
+	return []string{
+		GitTokenEnvGitHub,
+		GitTokenEnvGitLab,
+		GitTokenEnvAzureDevOps,
+		GitTokenEnvBitbucket,
+	}
+}
+
+// IsGitTokenEnvName reports whether name is one of the four provider git token
+// environment variable names.
+func IsGitTokenEnvName(name string) bool {
+	switch name {
+	case GitTokenEnvGitHub, GitTokenEnvGitLab, GitTokenEnvAzureDevOps, GitTokenEnvBitbucket:
+		return true
+	default:
+		return false
+	}
+}
+
+// AllGitTokenCredentialHelpers returns a fresh slice of all four compile-time
+// provider git credential helper strings.
+func AllGitTokenCredentialHelpers() []string {
+	return []string{
+		gitTokenCredentialHelperGitHub,
+		gitTokenCredentialHelperGitLab,
+		gitTokenCredentialHelperAzureDevOps,
+		gitTokenCredentialHelperBitbucket,
+	}
+}
+
+// GitProviderForRemote returns the built-in SCM provider for remote, or "" if
+// remote is empty, invalid, or does not name a built-in provider.
+//
+// remote may be a full git remote URL (https://, http://, ssh://, git://, or
+// scp-style host:path) or the normalized "host/path" form produced by
+// util.NormalizeGitRemote (as stored in project.GitRemote and relayed in
+// api.EnvGitTokenRemote).
+func GitProviderForRemote(remote string) scm.Provider {
+	s := strings.TrimSpace(remote)
+	if s == "" {
+		return ""
+	}
+	if repo, err := scm.ParseRemote(s, nil); err == nil {
+		return repo.Provider
+	}
+	// util.NormalizeGitRemote produces bare "host/path" without a scheme.
+	// If there is no scheme and no colon before the first slash (not scp-style),
+	// retry as an https:// URL so normalized TokenRemote values resolve.
+	if !strings.Contains(s, "://") && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, ".") {
+		if slash := strings.Index(s, "/"); slash > 0 && !strings.Contains(s[:slash], ":") {
+			if repo, err := scm.ParseRemote("https://"+s, nil); err == nil {
+				return repo.Provider
+			}
+		}
+	}
+	return ""
+}
 
 // Host-side git clones (runGitClone, util.CloneSharedWorkspace) authenticate
 // through util.ScopedCredentialHelperEnv, a credential helper scoped to the

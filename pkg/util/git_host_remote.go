@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 )
 
@@ -121,6 +122,9 @@ var hostGitRemoteDropped = []string{
 	"SSH_AUTH_SOCK",
 	"GSS_USE_PROXY",
 	"GITHUB_TOKEN",
+	"GITLAB_TOKEN",
+	"AZURE_DEVOPS_EXT_PAT",
+	"BITBUCKET_TOKEN",
 }
 
 // HostGitRemoteEnv returns base, the environment of a host-side git command
@@ -150,6 +154,14 @@ var hostGitRemoteDropped = []string{
 // Applying it to its own result with the same arguments returns that result
 // unchanged; with other arguments the earlier layer is replaced.
 func HostGitRemoteEnv(base []string, remoteURL, token string) []string {
+	return HostGitRemoteEnvForProvider(base, remoteURL, token, "")
+}
+
+// HostGitRemoteEnvForProvider is the provider-aware variant of
+// HostGitRemoteEnv. When provider is empty, it uses the legacy oauth2 helper
+// (byte-identical to HostGitRemoteEnv). When provider is a known scm.Provider,
+// it installs that provider's compile-time credential-helper constant.
+func HostGitRemoteEnvForProvider(base []string, remoteURL, token string, provider scm.Provider) []string {
 	env, start := withoutHostGitRemoteLayer(base)
 	for _, s := range hostGitRemoteSet {
 		env = append(env, s.key+"="+s.value)
@@ -160,7 +172,7 @@ func HostGitRemoteEnv(base []string, remoteURL, token string) []string {
 	}
 	env = NoCredentialHelperEnv(env, remoteURL)
 	if token != "" {
-		if scoped, ok := ScopedCredentialHelperEnv(env, remoteURL, token); ok {
+		if scoped, ok := ScopedCredentialHelperEnv(env, remoteURL, token, provider); ok {
 			env = scoped
 		}
 	}
@@ -253,9 +265,10 @@ func appendConfigEnv(env []string, key, value string) []string {
 // it (HostGitRemoteEnv or HostGitRemoteEnvSSH). Its formatted and logged forms
 // never contain the token or SSH private key.
 type HostGitRemote struct {
-	url   string
-	token string
-	ssh   *SSHIdentity
+	url      string
+	token    string
+	provider scm.Provider
+	ssh      *SSHIdentity
 }
 
 // NewHostGitRemote returns the remote for a network host-side git command:
@@ -269,6 +282,12 @@ func NewHostGitRemote(remoteURL, token string) *HostGitRemote {
 // No HTTPS token is carried (D11).
 func NewHostGitRemoteSSH(remoteURL string, ident *SSHIdentity) *HostGitRemote {
 	return &HostGitRemote{url: remoteURL, ssh: ident}
+}
+
+// NewHostGitRemoteWithProvider is NewHostGitRemote with an explicit provider
+// selecting the compile-time credential-helper username (oauth2 when empty).
+func NewHostGitRemoteWithProvider(remoteURL, token string, provider scm.Provider) *HostGitRemote {
+	return &HostGitRemote{url: remoteURL, token: token, provider: provider}
 }
 
 // String describes r without the token, SSH private key, or any URL credentials.
