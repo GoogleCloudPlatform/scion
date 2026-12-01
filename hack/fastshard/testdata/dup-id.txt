@@ -1,0 +1,3 @@
+agent     1   pkg/agent
+agent     1   pkg/hub/...
+rest      1   *
