@@ -522,13 +522,13 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	// Reject non-canonical-case or duplicate keys at envelope/spec/binding
 	// levels before struct decoding and instance resolution (Delta 3 M1).
 	if envMap, err := decodeCanonicalJSONObject(rawRule, "rule"); err != nil {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
 		return
 	} else if rawSpec, ok := envMap["spec"]; ok {
 		specMap, err := decodeCanonicalJSONObject(rawSpec, "rule.spec")
 		if err != nil {
-			s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+			s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 			writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
 			return
 		}
@@ -536,7 +536,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 			trimmed := bytes.TrimSpace(rawBinding)
 			if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
 				if _, err := decodeCanonicalJSONObject(rawBinding, "rule.spec.binding"); err != nil {
-					s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+					s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 					writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, err.Error(), nil)
 					return
 				}
@@ -716,7 +716,7 @@ func (s *Server) handleProjectSystemOneEvaluate(w http.ResponseWriter, r *http.R
 	}
 
 	if err := verifyCompiledSystemOneBinding(compiled, resolvedInstance); err != nil {
-		s.recordSystemOneEvaluateRefusal(ctx, ErrCodeInvalidRule)
+		s.recordSystemOneEvaluateRefusal(ctx, project.ID, ErrCodeInvalidRule)
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRule, "rule binding does not match the resolved instance", nil)
 		return
 	}
