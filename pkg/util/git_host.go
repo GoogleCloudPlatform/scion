@@ -237,8 +237,8 @@ type HostGitOptions struct {
 	// without Remote is refused.
 	Network bool
 	// Remote is the remote a Network command talks to and the project
-	// credential offered to it (NewHostGitRemote). It is required with
-	// Network and refused without it.
+	// credential offered to it (NewHostGitRemoteWithProvider or
+	// NewHostGitRemoteSSH). It is required with Network and refused without it.
 	Remote *HostGitRemote
 	// Policy selects the deny-by-default allow-list the repository config is
 	// checked against before the command runs. The zero value,
@@ -951,10 +951,6 @@ const (
 	scopedCredentialHelperOAuth2     = `!f() { echo username=oauth2; echo "password=${` + scopedGitCredentialEnv + `}"; }; f`
 	scopedCredentialHelperPAT        = `!f() { echo username=pat; echo "password=${` + scopedGitCredentialEnv + `}"; }; f`
 	scopedCredentialHelperXTokenAuth = `!f() { echo username=x-token-auth; echo "password=${` + scopedGitCredentialEnv + `}"; }; f`
-
-	// scopedCredentialHelperText is the default (oauth2) helper constant,
-	// retained as an alias for GitHub/GitLab and existing test references.
-	scopedCredentialHelperText = scopedCredentialHelperOAuth2
 )
 
 // scopedCredentialHelperFor returns the compile-time credential helper command

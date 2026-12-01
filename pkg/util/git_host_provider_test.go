@@ -18,6 +18,8 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -277,6 +279,140 @@ func TestScopedCredentialHelper_ExchangePerProviderAndHostIsolation(t *testing.T
 				if strings.Contains(otherOut, "password=") || strings.Contains(otherOut, "username=") {
 					t.Errorf("credential offered to unrelated host %s: output %q", other, otherOut)
 				}
+			}
+		})
+	}
+}
+
+// TestCloneAndPullSharedWorkspaceHardened_ProviderReachesGit verifies that
+// HostGitHardening.Provider reaches the effective git process environment at
+// both host-side sinks:
+//   - CloneSharedWorkspaceHardened (cloneSharedWorkspace)
+//   - PullSharedWorkspaceHardened (NewHostGitRemoteWithProvider -> HostGitCommand)
+//
+// Asserting per-provider helper usernames (GitLab oauth2, Azure DevOps pat,
+// Bitbucket x-token-auth) ensures Azure DevOps and Bitbucket cannot silently
+// regress to oauth2.
+func TestCloneAndPullSharedWorkspaceHardened_ProviderReachesGit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake git requires Unix")
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git binary not installed")
+	}
+
+	const tok = "tok-sink-test-123"
+	cases := []struct {
+		name         string
+		provider     scm.Provider
+		remoteURL    string
+		wantUsername string
+	}{
+		{
+			name:         "gitlab uses oauth2",
+			provider:     scm.GitLab,
+			remoteURL:    "https://gitlab.com/grp/repo.git",
+			wantUsername: "username=oauth2",
+		},
+		{
+			name:         "azuredevops uses pat",
+			provider:     scm.AzureDevOps,
+			remoteURL:    "https://dev.azure.com/org/proj/_git/repo",
+			wantUsername: "username=pat",
+		},
+		{
+			name:         "bitbucket uses x-token-auth",
+			provider:     scm.Bitbucket,
+			remoteURL:    "https://bitbucket.org/ws/repo.git",
+			wantUsername: "username=x-token-auth",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("clone/"+tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			binDir := filepath.Join(tmp, "bin")
+			if err := os.MkdirAll(binDir, 0o755); err != nil {
+				t.Fatalf("mkdir bin: %v", err)
+			}
+			envDump := filepath.Join(tmp, "clone-env.txt")
+			fakeGit := filepath.Join(binDir, "git")
+			script := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"clone\" ]; then\n    env | grep -E '^(GIT_CONFIG_[^=]*|SCION_SCOPED_GIT_CREDENTIAL)=' > \"" + envDump + "\"\n    exit 1\n  fi\ndone\nexit 0\n"
+			if err := os.WriteFile(fakeGit, []byte(script), 0o755); err != nil {
+				t.Fatalf("write fake git: %v", err)
+			}
+			t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+			dest := filepath.Join(tmp, "ws")
+			// Expected to fail because fake git exits 1 after capturing clone env.
+			_ = CloneSharedWorkspaceHardened(dest, tc.remoteURL, "", tok, HostGitHardening{Provider: tc.provider})
+			data, err := os.ReadFile(envDump)
+			if err != nil {
+				t.Fatalf("read captured clone env (git clone was not reached): %v", err)
+			}
+			envText := string(data)
+			if !strings.Contains(envText, tc.wantUsername) {
+				t.Errorf("clone git env missing %q:\n%s", tc.wantUsername, envText)
+			}
+			if !strings.Contains(envText, scopedGitCredentialEnv+"="+tok) {
+				t.Errorf("clone git env missing %s=%s", scopedGitCredentialEnv, tok)
+			}
+		})
+
+		t.Run("pull/"+tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			repoDir := filepath.Join(tmp, "repo")
+			if err := os.MkdirAll(repoDir, 0o755); err != nil {
+				t.Fatalf("mkdir repo: %v", err)
+			}
+			runRealGit := func(args ...string) {
+				t.Helper()
+				cmd := exec.Command(realGit, args...)
+				cmd.Dir = repoDir
+				cmd.Env = append(os.Environ(),
+					"GIT_AUTHOR_NAME=Test",
+					"GIT_AUTHOR_EMAIL=test@example.com",
+					"GIT_COMMITTER_NAME=Test",
+					"GIT_COMMITTER_EMAIL=test@example.com",
+				)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, string(out))
+				}
+			}
+			runRealGit("init", "-b", "main")
+			if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hi\n"), 0o644); err != nil {
+				t.Fatalf("write README: %v", err)
+			}
+			runRealGit("add", "README.md")
+			runRealGit("commit", "-m", "init")
+
+			binDir := filepath.Join(tmp, "bin")
+			if err := os.MkdirAll(binDir, 0o755); err != nil {
+				t.Fatalf("mkdir bin: %v", err)
+			}
+			envDump := filepath.Join(tmp, "fetch-env.txt")
+			fakeGit := filepath.Join(binDir, "git")
+			script := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"fetch\" ]; then\n    env | grep -E '^(GIT_CONFIG_[^=]*|SCION_SCOPED_GIT_CREDENTIAL)=' > \"" + envDump + "\"\n    exit 1\n  fi\ndone\nexec \"" + realGit + "\" \"$@\"\n"
+			if err := os.WriteFile(fakeGit, []byte(script), 0o755); err != nil {
+				t.Fatalf("write wrapper git: %v", err)
+			}
+			t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+			// PullSharedWorkspaceHardened is expected to fail because the wrapper
+			// exits 1 after capturing the fetch environment.
+			_, _ = PullSharedWorkspaceHardened(repoDir, tc.remoteURL, tok, HostGitHardening{Provider: tc.provider})
+
+			data, err := os.ReadFile(envDump)
+			if err != nil {
+				t.Fatalf("read captured fetch env (git fetch was not reached): %v", err)
+			}
+			envText := string(data)
+			if !strings.Contains(envText, tc.wantUsername) {
+				t.Errorf("pull fetch git env missing %q:\n%s", tc.wantUsername, envText)
+			}
+			if !strings.Contains(envText, scopedGitCredentialEnv+"="+tok) {
+				t.Errorf("pull fetch git env missing %s=%s", scopedGitCredentialEnv, tok)
 			}
 		})
 	}

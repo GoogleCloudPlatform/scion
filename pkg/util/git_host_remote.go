@@ -271,12 +271,6 @@ type HostGitRemote struct {
 	ssh      *SSHIdentity
 }
 
-// NewHostGitRemote returns the remote for a network host-side git command:
-// the URL it talks to and the project token offered, "" for none.
-func NewHostGitRemote(remoteURL, token string) *HostGitRemote {
-	return &HostGitRemote{url: remoteURL, token: token}
-}
-
 // NewHostGitRemoteSSH returns the remote for a network host-side SSH git
 // command: the SSH URL it talks to and the project SSH identity offered.
 // No HTTPS token is carried (D11).
@@ -284,8 +278,10 @@ func NewHostGitRemoteSSH(remoteURL string, ident *SSHIdentity) *HostGitRemote {
 	return &HostGitRemote{url: remoteURL, ssh: ident}
 }
 
-// NewHostGitRemoteWithProvider is NewHostGitRemote with an explicit provider
-// selecting the compile-time credential-helper username (oauth2 when empty).
+// NewHostGitRemoteWithProvider returns the remote for a network host-side git
+// command: the URL it talks to, the project token offered ("" for none), and
+// the provider selecting the compile-time credential-helper username (oauth2
+// when empty).
 func NewHostGitRemoteWithProvider(remoteURL, token string, provider scm.Provider) *HostGitRemote {
 	return &HostGitRemote{url: remoteURL, token: token, provider: provider}
 }

@@ -28,6 +28,15 @@ import (
 	"testing"
 )
 
+// Test-only aliases for the default (oauth2) helper constant and empty-provider
+// remote constructor, kept in tests after production callers migrated to
+// provider-aware helpers.
+const scopedCredentialHelperText = scopedCredentialHelperOAuth2
+
+func NewHostGitRemote(remoteURL, token string) *HostGitRemote {
+	return NewHostGitRemoteWithProvider(remoteURL, token, "")
+}
+
 // effectiveHelpers returns the credential helpers git would use from env's
 // GIT_CONFIG_COUNT entries, in order, for any URL: an empty
 // credential.helper (any scope) clears the list collected so far, as git

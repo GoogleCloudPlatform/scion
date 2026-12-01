@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/provision"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -207,6 +209,11 @@ func TestResolveGitCredential_AzureDevOpsAndBitbucket(t *testing.T) {
 		p, tok := srv.resolveGitCredential(ctx, proj)
 		assert.Equal(t, scm.AzureDevOps, p)
 		assert.Equal(t, "fake-ado-repo", tok)
+
+		hTok, h := srv.hostGitAccess(ctx, proj, "https://dev.azure.com/myorg/myproj/_git/myrepo")
+		assert.Equal(t, "fake-ado-repo", hTok)
+		assert.Equal(t, scm.AzureDevOps, h.Provider)
+		assert.False(t, h.NoCredentialHelpers)
 	})
 
 	t.Run("ADO visualstudio.com falls back to creator user AZURE_DEVOPS_EXT_PAT", func(t *testing.T) {
@@ -228,6 +235,11 @@ func TestResolveGitCredential_AzureDevOpsAndBitbucket(t *testing.T) {
 		p, tok := srv.resolveGitCredential(ctx, proj)
 		assert.Equal(t, scm.Bitbucket, p)
 		assert.Equal(t, "fake-bb-ws", tok)
+
+		hTok, h := srv.hostGitAccess(ctx, proj, "https://bitbucket.org/acme-ws/my-repo.git")
+		assert.Equal(t, "fake-bb-ws", hTok)
+		assert.Equal(t, scm.Bitbucket, h.Provider)
+		assert.False(t, h.NoCredentialHelpers)
 
 		proj2 := &store.Project{ID: "proj-bb-2", GitRemote: "bitbucket.org/acme-ws/my-repo", CreatedBy: "creator-bb"}
 		putSCMSecret(t, st, "bb-user", store.ScopeUser, proj2.CreatedBy, "BITBUCKET_TOKEN", store.SecretTypeEnvironment, "fake-bb-user")
@@ -745,5 +757,210 @@ func TestResolveHostGitAccess_GitLabSSHAndHTTPSNeverCross(t *testing.T) {
 		assert.Equal(t, "fake-gl-https-tok", tok)
 		assert.Equal(t, scm.GitLab, hardening.Provider)
 		assert.Nil(t, hardening.SSHIdentity, "HTTPS remote must never receive an SSH identity")
+	})
+}
+
+// TestProvisionSharedWorkspace_CloneProviderReachesProvisioner verifies that
+// provisionSharedWorkspace forwards the resolved scm.Provider through
+// provisioner.SharedWorkspace.CloneProvider into provision.ProvisionInput, so
+// Azure DevOps (pat) and Bitbucket (x-token-auth) cannot silently regress to
+// oauth2 on Hub shared-workspace provisioning.
+func TestProvisionSharedWorkspace_CloneProviderReachesProvisioner(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name          string
+		multiProvider bool
+		remote        string
+		cloneURL      string
+		secretKey     string
+		secretVal     string
+		wantProvider  scm.Provider
+		wantToken     string
+	}{
+		{
+			name:          "bitbucket experiment on forwards Bitbucket",
+			multiProvider: true,
+			remote:        "bitbucket.org/ws/repo",
+			cloneURL:      "https://bitbucket.org/ws/repo.git",
+			secretKey:     "BITBUCKET_TOKEN",
+			secretVal:     "fake-bb-tok",
+			wantProvider:  scm.Bitbucket,
+			wantToken:     "fake-bb-tok",
+		},
+		{
+			name:          "azuredevops experiment on forwards AzureDevOps",
+			multiProvider: true,
+			remote:        "dev.azure.com/org/proj/_git/repo",
+			cloneURL:      "https://dev.azure.com/org/proj/_git/repo",
+			secretKey:     "AZURE_DEVOPS_EXT_PAT",
+			secretVal:     "fake-ado-tok",
+			wantProvider:  scm.AzureDevOps,
+			wantToken:     "fake-ado-tok",
+		},
+		{
+			name:          "gitlab experiment on forwards GitLab",
+			multiProvider: true,
+			remote:        "gitlab.com/grp/repo",
+			cloneURL:      "https://gitlab.com/grp/repo.git",
+			secretKey:     "GITLAB_TOKEN",
+			secretVal:     "fake-gl-tok",
+			wantProvider:  scm.GitLab,
+			wantToken:     "fake-gl-tok",
+		},
+		{
+			name:          "experiment off stays GitHub oauth2",
+			multiProvider: false,
+			remote:        "bitbucket.org/ws/repo",
+			cloneURL:      "https://bitbucket.org/ws/repo.git",
+			secretKey:     "GITHUB_TOKEN",
+			secretVal:     "legacy-gh-tok",
+			wantProvider:  scm.GitHub,
+			wantToken:     "legacy-gh-tok",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWorkspaceLayoutFixture(t)
+			f.useNFS()
+			f.srv.SetSecretBackend(secret.NewLocalBackend(f.s, "test-hub-id", "test-secret"))
+			setSCMMultiProviderForTest(t, f.srv, tc.multiProvider)
+
+			var got []provision.ProvisionInput
+			orig := provisionSharedClone
+			provisionSharedClone = func(in provision.ProvisionInput) error {
+				got = append(got, in)
+				return nil
+			}
+			t.Cleanup(func() { provisionSharedClone = orig })
+
+			proj := &store.Project{
+				ID:            tid("prov-sink-" + tc.name),
+				Name:          "Provision Sink " + tc.name,
+				Slug:          "prov-sink",
+				GitRemote:     tc.remote,
+				WorkspaceMode: store.WorkspaceModeShared,
+				CreatedBy:     DevUserID,
+				Labels: map[string]string{
+					store.LabelCloneURL:      tc.cloneURL,
+					store.LabelDefaultBranch: "main",
+				},
+			}
+			require.NoError(t, f.s.CreateProject(ctx, proj))
+			putSCMSecret(t, f.s, "prov-sec-"+tc.name, store.ScopeProject, proj.ID, tc.secretKey, store.SecretTypeEnvironment, tc.secretVal)
+
+			require.NoError(t, f.srv.provisionSharedWorkspace(ctx, proj))
+			require.Len(t, got, 1, "expected exactly one ProvisionShared call")
+			assert.Equal(t, tc.wantProvider, got[0].CloneProvider)
+			assert.Equal(t, tc.wantToken, got[0].CloneToken)
+		})
+	}
+}
+
+// TestRefuseSSHCloneURL_NonGitHubHTTPSTokenMessage verifies that with
+// scm.multi_provider enabled, refuseSSHCloneURL detects a non-GitHub
+// provider's HTTPS token and selects the HTTPS-only token message rather than
+// the no-key / no-token message.
+func TestRefuseSSHCloneURL_NonGitHubHTTPSTokenMessage(t *testing.T) {
+	ctx := context.Background()
+
+	setExps := func(t *testing.T, srv *Server, multiProvider, sshKey bool) {
+		t.Helper()
+		var active []experiments.Experiment
+		for _, e := range experiments.Default().All() {
+			if e.Name == experiments.SCMMultiProvider {
+				e.Default = multiProvider
+			}
+			if e.Name == experiments.ProjectSSHKey {
+				e.Default = sshKey
+			}
+			active = append(active, e)
+		}
+		reg, err := experiments.NewRegistry(active, nil)
+		require.NoError(t, err)
+		srv.mu.Lock()
+		srv.experiments = reg
+		srv.mu.Unlock()
+	}
+
+	t.Run("ssh_key on: GitLab HTTPS token without SSH key returns errSSHCloneURLProjectTokenHTTPSOnly", func(t *testing.T) {
+		srv, st := testServer(t)
+		srv.SetSecretBackend(secret.NewLocalBackend(st, "test-hub-id", "test-secret"))
+		setExps(t, srv, true, true)
+
+		proj := &store.Project{
+			ID:        tid("ssh-msg-gl"),
+			Name:      "GitLab SSH Msg",
+			Slug:      "gitlab-ssh-msg",
+			GitRemote: "git@gitlab.com:grp/repo.git",
+			CreatedBy: DevUserID,
+		}
+		require.NoError(t, st.CreateProject(ctx, proj))
+		putSCMSecret(t, st, "ssh-msg-gl-tok", store.ScopeProject, proj.ID, "GITLAB_TOKEN", store.SecretTypeEnvironment, "fake-gl-tok")
+
+		err := srv.refuseSSHCloneURL(ctx, proj, "git@gitlab.com:grp/repo.git")
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, errSSHCloneURLProjectTokenHTTPSOnly), "got %v, want errSSHCloneURLProjectTokenHTTPSOnly", err)
+	})
+
+	t.Run("ssh_key on: Bitbucket HTTPS token without SSH key returns errSSHCloneURLProjectTokenHTTPSOnly", func(t *testing.T) {
+		srv, st := testServer(t)
+		srv.SetSecretBackend(secret.NewLocalBackend(st, "test-hub-id", "test-secret"))
+		setExps(t, srv, true, true)
+
+		proj := &store.Project{
+			ID:        tid("ssh-msg-bb"),
+			Name:      "Bitbucket SSH Msg",
+			Slug:      "bitbucket-ssh-msg",
+			GitRemote: "git@bitbucket.org:ws/repo.git",
+			CreatedBy: DevUserID,
+		}
+		require.NoError(t, st.CreateProject(ctx, proj))
+		putSCMSecret(t, st, "ssh-msg-bb-tok", store.ScopeProject, proj.ID, "BITBUCKET_TOKEN", store.SecretTypeEnvironment, "fake-bb-tok")
+
+		err := srv.refuseSSHCloneURL(ctx, proj, "git@bitbucket.org:ws/repo.git")
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, errSSHCloneURLProjectTokenHTTPSOnly), "got %v, want errSSHCloneURLProjectTokenHTTPSOnly", err)
+	})
+
+	t.Run("ssh_key on: GitLab with no token and no SSH key returns errSSHCloneURLNoKey", func(t *testing.T) {
+		srv, st := testServer(t)
+		srv.SetSecretBackend(secret.NewLocalBackend(st, "test-hub-id", "test-secret"))
+		setExps(t, srv, true, true)
+
+		proj := &store.Project{
+			ID:        tid("ssh-msg-gl-none"),
+			Name:      "GitLab SSH Msg None",
+			Slug:      "gitlab-ssh-msg-none",
+			GitRemote: "git@gitlab.com:grp/repo.git",
+			CreatedBy: DevUserID,
+		}
+		require.NoError(t, st.CreateProject(ctx, proj))
+
+		err := srv.refuseSSHCloneURL(ctx, proj, "git@gitlab.com:grp/repo.git")
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, errSSHCloneURLNoKey), "got %v, want errSSHCloneURLNoKey", err)
+	})
+
+	t.Run("ssh_key off: GitLab HTTPS token selects hasToken=true message", func(t *testing.T) {
+		srv, st := testServer(t)
+		srv.SetSecretBackend(secret.NewLocalBackend(st, "test-hub-id", "test-secret"))
+		setExps(t, srv, true, false)
+
+		proj := &store.Project{
+			ID:        tid("ssh-msg-gl-off"),
+			Name:      "GitLab SSH Msg Off",
+			Slug:      "gitlab-ssh-msg-off",
+			GitRemote: "git@gitlab.com:grp/repo.git",
+			CreatedBy: DevUserID,
+		}
+		require.NoError(t, st.CreateProject(ctx, proj))
+		putSCMSecret(t, st, "ssh-msg-gl-off-tok", store.ScopeProject, proj.ID, "GITLAB_TOKEN", store.SecretTypeEnvironment, "fake-gl-tok")
+
+		const sshURL = "git@gitlab.com:grp/repo.git"
+		err := srv.refuseSSHCloneURL(ctx, proj, sshURL)
+		require.Error(t, err)
+		assert.Equal(t, sshCloneURLRefused(sshURL, true).Error(), err.Error())
 	})
 }

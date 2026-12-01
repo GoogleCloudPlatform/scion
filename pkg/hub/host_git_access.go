@@ -37,8 +37,9 @@ import (
 // before this is reached (sshCloneURLRefused). The project's token is
 // offered only when cloneURL resolves to the project's recorded git remote
 // over https (provision.CloneTokenBound); it is not even resolved
-// otherwise, and the creator's personal token only for a remote on the
-// GitHub host (resolveCloneToken). Whenever no project credential is
+// otherwise, and the creator's personal token is resolved only when the remote
+// matches that provider's allowed host (resolveGitCredential /
+// personalTokenHostAllowedForProvider). Whenever no project credential is
 // offered (any other URL, or the recorded remote itself with none
 // resolved), git runs anonymously (util.HostGitHardening.NoCredentialHelpers).
 // On every clone and fetch, with or without a token, git offers no
