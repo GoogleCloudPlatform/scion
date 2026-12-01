@@ -1717,12 +1717,10 @@ func TestOversizeBody_MixedJudgmentChain_CELBodyRefASTGuard(t *testing.T) {
 			require.NotNil(t, cls.ChainProvenance)
 			require.NotNil(t, cls.ChainProvenance.Deciding)
 			assert.Equal(t, "v_body", cls.ChainProvenance.Deciding.ID)
-			// Pin engine-side StepOutcome/ChainTrace reason vs consumer classification reason
-			// (triggers-arch shepherd N2): enricher refusal records engine reason
-			// "invalid_enrichment" while consumer classification maps to "body_truncated"
-			// and routes through on_failed_reasons["body_truncated"].
+			// Persisted step trace reason and consumer classification both map to
+			// "body_truncated" (routed through on_failed_reasons["body_truncated"]).
 			require.Len(t, cls.ChainProvenance.Steps, 2)
-			assert.Equal(t, ruleengine.ReasonInvalidEnrichment, cls.ChainProvenance.Steps[1].Reason)
+			assert.Equal(t, messagepolicy.ReasonBodyTruncated, cls.ChainProvenance.Steps[1].Reason)
 			assert.Equal(t, messagepolicy.HandlingOutcomeFailed+messagepolicy.ReasonBodyTruncated, cls.ChainProvenance.Steps[1].Handling)
 			// Never admitted under on_failed=reject; admitted only under on_failed=admit or on_failed_reasons["body_truncated"]="admit".
 			assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeReject, nil))
@@ -1737,7 +1735,7 @@ func TestOversizeBody_MixedJudgmentChain_CELBodyRefASTGuard(t *testing.T) {
 			assert.Equal(t, messagepolicy.ReasonBodyTruncated, testCls.Reason)
 			require.NotNil(t, testCls.ChainProvenance)
 			require.Len(t, testCls.ChainProvenance.Steps, 2)
-			assert.Equal(t, ruleengine.ReasonInvalidEnrichment, testCls.ChainProvenance.Steps[1].Reason)
+			assert.Equal(t, messagepolicy.ReasonBodyTruncated, testCls.ChainProvenance.Steps[1].Reason)
 		})
 	}
 
@@ -1812,5 +1810,31 @@ func TestOversizeBody_MixedJudgmentChain_CELBodyRefASTGuard(t *testing.T) {
 		require.NotNil(t, res[0].Classification.ChainProvenance)
 		assert.Equal(t, messagepolicy.ChainVerdictSkipPolicy, res[0].Classification.ChainProvenance.Verdict)
 		assert.Equal(t, before, providerCalls.Load(), "skipped policy must make 0 provider calls")
+	})
+
+	// 5. Review-rcrf N2: body-referencing CEL step at index 0 of a mixed chain
+	// (before the judgment step) with an oversize body fails closed as
+	// body_truncated without evaluating and makes 0 provider calls.
+	t.Run("body_ref_at_index_0_zero_provider_calls", func(t *testing.T) {
+		before := providerCalls.Load()
+		steps := []messagepolicy.ChainStepInput{
+			{ID: "v_body_first", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `message.body.contains("TAIL_SECRET")`},
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: s1Truncate},
+		}
+		res := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+			Index: 0, PolicyID: "pol-body-idx0", PolicyName: "pol-body-idx0", Revision: 1, Steps: steps,
+		}}, "proj-1", oversizeFacts, messagepolicy.NewSendBudget(), 2*time.Second)
+		require.Len(t, res, 1)
+		cls := res[0].Classification
+		assert.Equal(t, messagepolicy.ClassFailed, cls.Class)
+		assert.Equal(t, messagepolicy.ReasonBodyTruncated, cls.Reason)
+		assert.Equal(t, before, providerCalls.Load(), "index-0 body_truncated must make 0 provider calls")
+		require.NotNil(t, cls.ChainProvenance)
+		require.NotNil(t, cls.ChainProvenance.Deciding)
+		assert.Equal(t, "v_body_first", cls.ChainProvenance.Deciding.ID)
+		require.Len(t, cls.ChainProvenance.Steps, 1)
+		assert.Equal(t, messagepolicy.ReasonBodyTruncated, cls.ChainProvenance.Steps[0].Reason)
+		assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeReject, nil))
+		assert.Equal(t, messagepolicy.OutcomeAdmit, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeReject, map[string]string{messagepolicy.ReasonBodyTruncated: messagepolicy.OutcomeAdmit}))
 	})
 }

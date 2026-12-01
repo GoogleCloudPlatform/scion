@@ -496,13 +496,25 @@ func classifyChainResultWithMeta(
 		if durMs < 0 {
 			durMs = 0
 		}
+		// Consumer-local provenance mapping (arch-policy-chain): when a CEL step
+		// fails through the oversize-body enricher guard, the engine StepOutcome
+		// carries ReasonInvalidEnrichment with Err wrapping FailedError{body_truncated}.
+		// Persist "body_truncated" on ChainDecisionStepTrace.Reason without altering
+		// any other invalid_enrichment error.
+		reason := s.Reason
+		if reason == ruleengine.ReasonInvalidEnrichment && s.Err != nil {
+			var fe *ruleengine.FailedError
+			if errors.As(s.Err, &fe) && fe.Reason == ReasonBodyTruncated {
+				reason = ReasonBodyTruncated
+			}
+		}
 		tr := ChainDecisionStepTrace{
 			Index:      s.Index,
 			ID:         id,
 			Role:       role,
 			Dialect:    s.Dialect,
 			Class:      string(s.Class),
-			Reason:     s.Reason,
+			Reason:     reason,
 			DurationMs: durMs,
 			GroupID:    s.GroupID,
 		}
