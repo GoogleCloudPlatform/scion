@@ -1995,6 +1995,123 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 				assertSecretKeys(t, env.srv, env.s, map[string]string{})
 			},
 		},
+		{
+			name:    "delete_force_secret_error_preserves_row_links_and_retry_succeeds",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				proj := &store.Project{ID: uuid.New().String(), Name: "ForceMatrix1", Slug: "force-matrix-1"}
+				require.NoError(t, env.s.CreateProject(context.Background(), proj))
+				require.NoError(t, env.s.CreateJiraProjectLink(context.Background(), &store.JiraProjectLink{
+					ProjectID:        proj.ID,
+					ServiceAccountID: env.asaID,
+					AccessLevel:      store.JiraAccessLevelReadWrite,
+				}))
+				_, _, err := env.s.CreateJiraProjectBinding(context.Background(), &store.JiraProjectBinding{
+					ProjectID: proj.ID, CloudID: "cloud-1", JiraProjectID: "10001", JiraProjectKey: "ENG",
+				})
+				require.NoError(t, err)
+				env.fb.failDeleteFn = func(name string) error {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						return errors.New("secret delete unavailable")
+					}
+					return nil
+				}
+				return http.MethodDelete, "/api/v1/jira/service-accounts/" + env.asaID + "?force=true", nil
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				// Row and links remain intact so retry can finish deleting secrets + links + row.
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.Equal(t, env.asaID, row.ID)
+				links, err := env.s.ListJiraProjectLinksByASA(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.Len(t, links, 1)
+
+				env.fb.mu.Lock()
+				env.fb.failDeleteFn = nil
+				env.fb.mu.Unlock()
+				retryRec := doJiraASAAdminReq(t, env.srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+env.asaID+"?force=true", nil)
+				require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				links, err = env.s.ListJiraProjectLinks(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, links)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name:    "delete_force_ctx_cancel_after_first_secret_delete",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				proj := &store.Project{ID: uuid.New().String(), Name: "ForceMatrix2", Slug: "force-matrix-2"}
+				require.NoError(t, env.s.CreateProject(context.Background(), proj))
+				require.NoError(t, env.s.CreateJiraProjectLink(context.Background(), &store.JiraProjectLink{
+					ProjectID:        proj.ID,
+					ServiceAccountID: env.asaID,
+					AccessLevel:      store.JiraAccessLevelRead,
+				}))
+				_, _, err := env.s.CreateJiraProjectBinding(context.Background(), &store.JiraProjectBinding{
+					ProjectID: proj.ID, CloudID: "cloud-1", JiraProjectID: "10002", JiraProjectKey: "OPS",
+				})
+				require.NoError(t, err)
+				env.fb.onAfterDelete = func(name string) {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldClientSecret) {
+						env.cancel()
+					}
+				}
+				return http.MethodDelete, "/api/v1/jira/service-accounts/" + env.asaID + "?force=true", nil
+			},
+			wantStatus: http.StatusNoContent,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				links, err := env.s.ListJiraProjectLinks(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, links)
+				bindings, err := env.s.ListAllJiraProjectBindings(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, bindings)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name:    "delete_force_row_delete_error_after_secrets_deleted_and_retry_succeeds",
+			seed:    true,
+			seedMCP: true,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				proj := &store.Project{ID: uuid.New().String(), Name: "ForceMatrix3", Slug: "force-matrix-3"}
+				require.NoError(t, env.s.CreateProject(context.Background(), proj))
+				require.NoError(t, env.s.CreateJiraProjectLink(context.Background(), &store.JiraProjectLink{
+					ProjectID:        proj.ID,
+					ServiceAccountID: env.asaID,
+					AccessLevel:      store.JiraAccessLevelRead,
+				}))
+				env.hooks.OnForceDeleteJiraServiceAccount = func(_ context.Context, _ string) ([]string, error) {
+					return nil, errors.New("db force delete failed")
+				}
+				return http.MethodDelete, "/api/v1/jira/service-accounts/" + env.asaID + "?force=true", nil
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+				env.hooks.OnForceDeleteJiraServiceAccount = nil
+				retryRec := doJiraASAAdminReq(t, env.srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+env.asaID+"?force=true", nil)
+				require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				links, err := env.s.ListJiraProjectLinks(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, links)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
 		// --- Commit-context deadline expiry & persist-then-error cells ---
 		{
 			name:          "post_commit_deadline_at_row",
@@ -2324,4 +2441,177 @@ func TestJiraASAAPI_PutClientIDChangeSecretLoadErrorClassification(t *testing.T)
 	})
 	require.Equal(t, http.StatusUnprocessableEntity, updNotFoundRec.Code, updNotFoundRec.Body.String())
 	assert.Contains(t, updNotFoundRec.Body.String(), jiraapp.ErrCodeASAAuthFailed)
+}
+
+func TestJiraASAAPI_AssignedProjectsAndDeleteForce(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	_, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+		"name":          "eng-linked",
+		"client_id":     "cid-linked",
+		"client_secret": "sec-linked",
+		"mcp_api_key":   "mcp-linked",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+
+	ctx := context.Background()
+	pB := &store.Project{ID: uuid.New().String(), Name: "Bravo", Slug: "bravo"}
+	pA := &store.Project{ID: uuid.New().String(), Name: "Alpha", Slug: "alpha"}
+	require.NoError(t, s.CreateProject(ctx, pB))
+	require.NoError(t, s.CreateProject(ctx, pA))
+	for _, p := range []*store.Project{pB, pA} {
+		require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+			ProjectID:        p.ID,
+			ServiceAccountID: created.ID,
+			AccessLevel:      store.JiraAccessLevelReadWrite,
+		}))
+		_, _, err := s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
+			ProjectID:      p.ID,
+			CloudID:        "a1b2c3d4-0000-4000-8000-000000000001",
+			JiraProjectID:  "10001",
+			JiraProjectKey: "ENG",
+		})
+		require.NoError(t, err)
+	}
+
+	// GET list populates assigned_project_count and sorted assigned_projects.
+	listRec := doJiraASAAdminReq(t, srv, http.MethodGet, "/api/v1/jira/service-accounts", nil)
+	require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
+	var listResp JiraServiceAccountListResponse
+	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.ServiceAccounts, 1)
+	assert.Equal(t, 2, listResp.ServiceAccounts[0].AssignedProjectCount)
+	assert.Equal(t, []string{"Alpha", "Bravo"}, listResp.ServiceAccounts[0].AssignedProjects)
+
+	// Verify response also populates assigned_projects.
+	verifyRec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts/"+created.ID+"/verify", nil)
+	require.Equal(t, http.StatusOK, verifyRec.Code, verifyRec.Body.String())
+	var verified JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(verifyRec.Body.Bytes(), &verified))
+	assert.Equal(t, 2, verified.AssignedProjectCount)
+	assert.Equal(t, []string{"Alpha", "Bravo"}, verified.AssignedProjects)
+
+	// DELETE without ?force=true returns 409 asa_in_use listing assigned projects,
+	// leaving ASA, links, bindings, and secrets untouched.
+	delConflictRec := doJiraASAAdminReq(t, srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+created.ID, nil)
+	require.Equal(t, http.StatusConflict, delConflictRec.Code, delConflictRec.Body.String())
+	assert.Contains(t, delConflictRec.Body.String(), ErrCodeJiraASAInUse)
+	assert.Contains(t, delConflictRec.Body.String(), "Alpha")
+	assert.Contains(t, delConflictRec.Body.String(), "Bravo")
+	assert.True(t, srv.HasJiraASASecret(ctx, created.ID, JiraASASecretFieldClientSecret))
+	_, err := s.GetJiraServiceAccount(ctx, created.ID)
+	require.NoError(t, err)
+
+	// Warm the minter cache so we can verify force-delete invalidates it.
+	_, err = srv.JiraMinter().MintForASA(ctx, created.ID, jiraapp.AccessLevelRead)
+	require.NoError(t, err)
+
+	// DELETE with ?force=true atomically removes links + bindings + ASA + secrets.
+	delForceRec := doJiraASAAdminReq(t, srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+created.ID+"?force=true", nil)
+	require.Equal(t, http.StatusNoContent, delForceRec.Code, delForceRec.Body.String())
+
+	_, err = s.GetJiraServiceAccount(ctx, created.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	links, err := s.ListJiraProjectLinks(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, links)
+	bindings, err := s.ListAllJiraProjectBindings(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, bindings)
+	assert.False(t, srv.HasJiraASASecret(ctx, created.ID, JiraASASecretFieldClientSecret))
+	assert.False(t, srv.HasJiraASASecret(ctx, created.ID, JiraASASecretFieldMCPAPIKey))
+
+	// Minter cache was invalidated, so minting now fails (no cached token returned).
+	_, err = srv.JiraMinter().MintForASA(ctx, created.ID, jiraapp.AccessLevelRead)
+	require.Error(t, err)
+}
+
+func TestJiraSiteAPI_SiteChangeAndDisconnect409Force(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	_, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	ctx := context.Background()
+	asa := &store.JiraServiceAccount{
+		Name:          "site-asa",
+		ClientID:      "cid-site",
+		AccountID:     "712020:site",
+		DisplayName:   "Site ASA",
+		GrantedScopes: []string{"read:jira-work", "write:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asa))
+	proj := &store.Project{ID: uuid.New().String(), Name: "LinkedProj", Slug: "linked-proj"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        proj.ID,
+		ServiceAccountID: asa.ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+		Status:           store.JiraProjectLinkStatus{State: store.JiraLinkStateOK, CheckedAt: &now},
+	}))
+
+	// 1. Non-site-changing PUT (toggling webhooks_enabled) succeeds without force
+	// and leaves link status ok.
+	rec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
+		"webhooks_enabled": true,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	link, err := s.GetJiraProjectLink(ctx, proj.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.JiraLinkStateOK, link.Status.State)
+
+	// 2. Site change (new cloud_id) without ?force=true -> 409 jira_site_has_links.
+	newCloudID := "b2c3d4e5-0000-4000-8000-000000000002"
+	recConflict := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
+		"site_url": "https://other.atlassian.net",
+		"cloud_id": newCloudID,
+	})
+	require.Equal(t, http.StatusConflict, recConflict.Code, recConflict.Body.String())
+	assert.Contains(t, recConflict.Body.String(), ErrCodeJiraSiteHasLinks)
+	assert.Contains(t, recConflict.Body.String(), "LinkedProj")
+	assert.Equal(t, "https://acme.atlassian.net", srv.effectiveJiraConfig().SiteURL)
+
+	// 3. Site change with ?force=true updates config and marks all links site_mismatch.
+	recForce := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira?force=true", map[string]any{
+		"site_url": "https://other.atlassian.net",
+		"cloud_id": newCloudID,
+	})
+	require.Equal(t, http.StatusOK, recForce.Code, recForce.Body.String())
+	assert.Equal(t, "https://other.atlassian.net", srv.effectiveJiraConfig().SiteURL)
+	assert.Equal(t, newCloudID, srv.effectiveJiraConfig().CloudID)
+
+	linkAfterForce, err := s.GetJiraProjectLink(ctx, proj.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.JiraLinkStateSiteMismatch, linkAfterForce.Status.State)
+
+	// 4. DisconnectJiraSite without force returns ErrJiraSiteHasLinks without clearing site.
+	_, blocking, err := srv.DisconnectJiraSite(ctx, false, "admin@example.com")
+	require.ErrorIs(t, err, ErrJiraSiteHasLinks)
+	require.Len(t, blocking, 1)
+	assert.Equal(t, "LinkedProj", blocking[0].Name)
+	assert.Equal(t, "https://other.atlassian.net", srv.effectiveJiraConfig().SiteURL)
+
+	// Reset link to ok to confirm DisconnectJiraSite(force=true) marks it site_mismatch.
+	_, err = s.UpdateJiraProjectLinkStatus(ctx, proj.ID, store.JiraProjectLinkStatusUpdate{
+		Status:    store.JiraProjectLinkStatus{State: store.JiraLinkStateOK},
+		CheckedAt: time.Now().UTC().Add(time.Minute),
+	})
+	require.NoError(t, err)
+
+	marked, _, err := srv.DisconnectJiraSite(ctx, true, "admin@example.com")
+	require.NoError(t, err)
+	assert.Equal(t, 1, marked)
+	assert.Empty(t, srv.effectiveJiraConfig().SiteURL)
+	assert.Empty(t, srv.effectiveJiraConfig().CloudID)
+
+	linkAfterDisconnect, err := s.GetJiraProjectLink(ctx, proj.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.JiraLinkStateSiteMismatch, linkAfterDisconnect.Status.State)
 }

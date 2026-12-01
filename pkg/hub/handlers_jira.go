@@ -41,6 +41,11 @@ const (
 	JiraSecretWebhookSecret         = config.SecretJiraWebhookSecret
 	JiraSecretWebhookSecretPrevious = config.SecretJiraWebhookSecretPrevious
 
+	// ErrCodeJiraSiteHasLinks is returned (HTTP 409) when changing or
+	// disconnecting the Jira site while Scion projects are linked without
+	// ?force=true.
+	ErrCodeJiraSiteHasLinks = "jira_site_has_links"
+
 	jiraPreviousSecretGracePeriod = 24 * time.Hour
 	jiraPreviousSecretDescPrefix  = "Jira webhook previous secret (expires_at="
 	jiraTenantInfoTimeout         = 5 * time.Second
@@ -186,13 +191,16 @@ func (s *Server) handleGetJira(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
+	force := false
 	if rawForce := r.URL.Query().Get("force"); rawForce != "" {
-		if _, err := strconv.ParseBool(rawForce); err != nil {
+		parsed, err := strconv.ParseBool(rawForce)
+		if err != nil {
 			ValidationError(w, "invalid force query parameter: must be a boolean", map[string]interface{}{
 				"field": "force",
 			})
 			return
 		}
+		force = parsed
 	}
 
 	var req JiraConfigUpdateRequest
@@ -218,6 +226,7 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	if normPrev, err := opsettings.NormalizeJiraSiteURL(prevSiteURL); err == nil {
 		prevSiteURL = normPrev
 	}
+	prevCloudID := strings.TrimSpace(next.CloudID)
 	siteChanged := false
 	explicitCloudID := false
 
@@ -304,6 +313,44 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Enforce 409 / ?force=true when changing the configured Jira site or
+	// cloud_id while Scion projects hold Jira links (§3.2, §3.3, §3.7).
+	prevSiteConfigured := prevSiteURL != "" || prevCloudID != ""
+	siteOrCloudChanged := prevSiteConfigured && (next.SiteURL != prevSiteURL || (prevCloudID != "" && next.CloudID != prevCloudID))
+	markSiteMismatch := false
+	if siteOrCloudChanged && s.store != nil {
+		linkedProjects, err := s.listAllLinkedJiraProjects(ctx)
+		if err != nil {
+			slog.Error("Failed to check linked Jira projects before site change", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to check linked Jira projects", nil)
+			return
+		}
+		if len(linkedProjects) > 0 {
+			if !force {
+				writeError(w, http.StatusConflict, ErrCodeJiraSiteHasLinks,
+					"changing the Jira Cloud site while Scion projects are linked requires ?force=true",
+					map[string]interface{}{
+						"linked_project_count": len(linkedProjects),
+						"linked_projects":      linkedProjects,
+					})
+				return
+			}
+			markSiteMismatch = true
+		}
+	}
+
+	if markSiteMismatch {
+		releaseLock, err := s.acquireJiraHealthCheckLock(ctx)
+		if err != nil {
+			slog.Error("Failed to acquire Jira health check lock for forced site change", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Failed to lock Jira health state for site change", nil)
+			return
+		}
+		defer releaseLock()
+	}
+
 	// Persist first when OperationalSettings is wired so a failed DB write
 	// does not leave stale in-memory state behind.
 	if ops := s.GetOperationalSettings(); ops != nil {
@@ -324,6 +371,20 @@ func (s *Server) handleUpdateJira(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.config.JiraConfig = next
 	s.mu.Unlock()
+
+	if markSiteMismatch {
+		if marked, err := s.store.MarkAllJiraProjectLinksSiteMismatch(ctx, s.jiraNow()); err != nil {
+			slog.Error("Failed to mark Jira project links site_mismatch after forced site change", "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Jira site updated, but failed to mark existing project links as site_mismatch", nil)
+			return
+		} else {
+			slog.Info("Marked Jira project links site_mismatch after forced site change",
+				"user", userID,
+				"marked_links", marked,
+			)
+		}
+	}
 
 	slog.Info("Jira Cloud configuration updated via admin API",
 		"user", userID,

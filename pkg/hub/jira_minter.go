@@ -17,9 +17,21 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// ErrJiraSiteHasLinks is returned by DisconnectJiraSite when Jira project links
+// still exist and force is false (mapped to HTTP 409 jira_site_has_links).
+var ErrJiraSiteHasLinks = errors.New("jira site still has linked Scion projects")
+
+const (
+	jiraHealthLockWaitTimeout  = 5 * time.Second
+	jiraHealthLockPollInterval = 25 * time.Millisecond
 )
 
 // JiraClient returns the Hub's cached Atlassian Cloud client (and its shared
@@ -111,4 +123,185 @@ func (s *Server) ProbeJiraASAMCPKey(ctx context.Context, asaID, field string) (j
 		return jiraapp.MCPProbeResult{}, false, nil
 	}
 	return s.JiraClient().ProbeMCP(ctx, key), true, nil
+}
+
+// JiraLinkService returns a jiraapp.LinkService wired to this Server's store,
+// shared token minter, SSRF-safe Atlassian client, effective site config, and
+// clock. Step 2 HTTP handlers call this for link assignment, binding, verify,
+// and read models so handlers stay thin.
+func (s *Server) JiraLinkService() *jiraapp.LinkService {
+	return jiraapp.NewLinkService(jiraapp.LinkServiceConfig{
+		Store:  s.store,
+		Minter: s.JiraMinter(),
+		Client: s.JiraClient(),
+		SiteConfigFunc: func() jiraapp.SiteConfig {
+			cfg := s.effectiveJiraConfig()
+			return jiraapp.SiteConfig{
+				SiteURL:    cfg.SiteURL,
+				CloudID:    cfg.CloudID,
+				MCPEnabled: cfg.MCPEnabled,
+			}
+		},
+		Now: s.jiraNow,
+	})
+}
+
+func (s *Server) jiraHealthSemaphore() chan struct{} {
+	s.jiraASALocksMu.Lock()
+	defer s.jiraASALocksMu.Unlock()
+	if s.jiraHealthLock == nil {
+		s.jiraHealthLock = make(chan struct{}, 1)
+	}
+	return s.jiraHealthLock
+}
+
+// acquireJiraHealthCheckLock serializes forced site-change/disconnect link
+// status transitions against the Phase A4 health sweep using an in-process
+// semaphore plus the cluster-wide store.LockJiraHealthCheck advisory lock when
+// supported by the store backend (§3.3).
+func (s *Server) acquireJiraHealthCheckLock(ctx context.Context) (func(), error) {
+	sem := s.jiraHealthSemaphore()
+	deadline := time.NewTimer(jiraHealthLockWaitTimeout)
+	defer deadline.Stop()
+
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-deadline.C:
+		return nil, fmt.Errorf("timed out waiting for Jira health check lock")
+	}
+
+	releaseLocal := func() { <-sem }
+
+	locker, ok := s.store.(store.AdvisoryLocker)
+	if !ok {
+		return releaseLocal, nil
+	}
+
+	for {
+		acquired, releaseAdvisory, err := locker.TryAdvisoryLock(ctx, store.LockJiraHealthCheck)
+		if err != nil {
+			releaseLocal()
+			return nil, fmt.Errorf("acquire Jira health check advisory lock: %w", err)
+		}
+		if acquired {
+			return func() {
+				if releaseErr := releaseAdvisory(); releaseErr != nil {
+					slog.Warn("Failed to release Jira health check advisory lock", "error", releaseErr)
+				}
+				releaseLocal()
+			}, nil
+		}
+		_ = releaseAdvisory()
+
+		select {
+		case <-ctx.Done():
+			releaseLocal()
+			return nil, ctx.Err()
+		case <-deadline.C:
+			releaseLocal()
+			return nil, fmt.Errorf("timed out waiting for Jira health check advisory lock")
+		case <-time.After(jiraHealthLockPollInterval):
+		}
+	}
+}
+
+// MarkAllJiraLinksSiteMismatch marks every existing Jira project link as
+// site_mismatch in a single transaction under LockJiraHealthCheck (§3.3).
+func (s *Server) MarkAllJiraLinksSiteMismatch(ctx context.Context) (int, error) {
+	if s.store == nil {
+		return 0, nil
+	}
+	releaseLock, err := s.acquireJiraHealthCheckLock(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer releaseLock()
+	return s.store.MarkAllJiraProjectLinksSiteMismatch(ctx, s.jiraNow())
+}
+
+// listAllLinkedJiraProjects returns all Scion projects currently holding a
+// JiraProjectLink, sorted by project name ascending, for 409 conflict details.
+func (s *Server) listAllLinkedJiraProjects(ctx context.Context) ([]jiraapp.AssignedProjectRef, error) {
+	if s.store == nil {
+		return nil, nil
+	}
+	byASA, err := s.JiraLinkService().ListAssignedProjectsByASA(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]jiraapp.AssignedProjectRef, 0)
+	for _, refs := range byASA {
+		out = append(out, refs...)
+	}
+	// Deterministic ordering by name then ID.
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && (out[j].Name < out[j-1].Name || (out[j].Name == out[j-1].Name && out[j].ID < out[j-1].ID)); j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out, nil
+}
+
+// DisconnectJiraSite disconnects the Hub's Jira Cloud site configuration
+// (reusable entry point for Step 2's DELETE /api/v1/jira, §3.7).
+//
+// When Jira project links exist and force is false, it returns
+// (0, linkedProjects, ErrJiraSiteHasLinks) without modifying configuration or
+// links. When force is true (or no links exist), it clears SiteURL, CloudID,
+// WebhooksEnabled, and MCPEnabled, persists the updated config, and—when links
+// exist—marks every link site_mismatch in one transaction under
+// LockJiraHealthCheck.
+func (s *Server) DisconnectJiraSite(
+	ctx context.Context,
+	force bool,
+	updatedBy string,
+) (int, []jiraapp.AssignedProjectRef, error) {
+	linkedProjects, err := s.listAllLinkedJiraProjects(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(linkedProjects) > 0 && !force {
+		return 0, linkedProjects, ErrJiraSiteHasLinks
+	}
+
+	s.mu.RLock()
+	next := s.config.JiraConfig
+	s.mu.RUnlock()
+
+	next.SiteURL = ""
+	next.CloudID = ""
+	next.WebhooksEnabled = false
+	next.MCPEnabled = false
+
+	var releaseLock func()
+	if len(linkedProjects) > 0 {
+		releaseLock, err = s.acquireJiraHealthCheckLock(ctx)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer releaseLock()
+	}
+
+	if ops := s.GetOperationalSettings(); ops != nil {
+		if err := s.persistJiraConfigToDB(ctx, ops, next, updatedBy); err != nil {
+			return 0, nil, err
+		}
+	} else if err := s.persistJiraConfigToYAML(next); err != nil {
+		slog.Warn("Failed to persist disconnected Jira config to settings.yaml (in-memory config updated)", "error", err)
+	}
+
+	s.mu.Lock()
+	s.config.JiraConfig = next
+	s.mu.Unlock()
+
+	marked := 0
+	if len(linkedProjects) > 0 && s.store != nil {
+		marked, err = s.store.MarkAllJiraProjectLinksSiteMismatch(ctx, s.jiraNow())
+		if err != nil {
+			return 0, nil, err
+		}
+	}
+	return marked, nil, nil
 }

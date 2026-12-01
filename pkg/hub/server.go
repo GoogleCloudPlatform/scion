@@ -3349,6 +3349,7 @@ type Server struct {
 	// channel so waiters honor context cancellation and bounded timeouts.
 	jiraASALocksMu sync.Mutex
 	jiraASALocks   map[string]chan struct{}
+	jiraHealthLock chan struct{}
 	// scimNowFn overrides time.Now for SCIM token timestamps (test seam).
 	scimNowFn func() time.Time
 	// githubAppIdentity caches GET /app metadata, subscribed events, and
