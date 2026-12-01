@@ -17,7 +17,7 @@ package hub
 // Launch delivery census: a READ-ONLY report of which live agents the launch
 // material delivery admission (material_delivery.go, hubDeliveryChainAdmission)
 // would refuse at start or restart, which of those the legacy fallback
-// (material_delivery_legacy.go) still serves, and why. It runs the same
+// (authz_material_delivery_legacy.go) still serves, and why. It runs the same
 // admission and fallback a start runs, for each deliver permission, without
 // reading any secret or env value,
 // and writes nothing: it only lists agents and reads the records the admission
@@ -41,6 +41,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -50,16 +51,20 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// LaunchDeliveryCensusPermissions are the deliver permissions launch selection
-// asks for (material_selection.go deliverPermissionForKind).
-var LaunchDeliveryCensusPermissions = []string{
+var launchDeliveryCensusPermissions = []string{
 	"secret.deliver",
 	"env_var.deliver",
 	"skill_injection.deliver",
 }
 
+// LaunchDeliveryCensusPermissionIDs returns a clone of the deliver permissions
+// launch selection asks for (material_selection.go deliverPermissionForKind).
+func LaunchDeliveryCensusPermissionIDs() []string {
+	return slices.Clone(launchDeliveryCensusPermissions)
+}
+
 // LaunchDeliveryVerdict is the admission outcome a start or restart gets for
-// one deliver permission, legacy fallback (material_delivery_legacy.go)
+// one deliver permission, legacy fallback (authz_material_delivery_legacy.go)
 // included. StrictAllowed and StrictCause are the outcome without the
 // fallback; LegacyCohort is set when the fallback admits it.
 type LaunchDeliveryVerdict struct {
@@ -297,7 +302,7 @@ func (a *AuthzService) LaunchDeliveryCensus(ctx context.Context, devLocal bool) 
 				rep.StrictWithheld++
 			}
 			rep.addUATFacts(row)
-			for _, p := range LaunchDeliveryCensusPermissions {
+			for _, p := range LaunchDeliveryCensusPermissionIDs() {
 				v, ok := row.Verdicts[p]
 				if !ok {
 					continue
@@ -508,7 +513,7 @@ func (a *AuthzService) launchDeliveryCensusRow(ctx context.Context, ag *store.Ag
 	}
 	var strictDeny, deny *hubDeliveryAdmissionOutcome
 	legacy := ""
-	for _, p := range LaunchDeliveryCensusPermissions {
+	for _, p := range LaunchDeliveryCensusPermissionIDs() {
 		strict := a.hubDeliveryChainAdmission(ctx, h, p, ag.ID, nil)
 		eff := strict
 		if !strict.ok {

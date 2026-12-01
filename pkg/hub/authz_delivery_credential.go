@@ -80,7 +80,7 @@ type hubDeliveryIdentity struct {
 	admission *hubDeliveryAdmissionMemo
 	// legacyFallback, when set, lets the admission admit a chain the walk
 	// refuses only because of legacy provenance (hubDeliveryLegacyFallback,
-	// material_delivery_legacy.go). It is hub-internal state, not request
+	// authz_material_delivery_legacy.go). It is hub-internal state, not request
 	// data. Only launch selection sets it (deliverySelector.mint), for the
 	// purposes legacyDeliveryFallbackPurpose names; every other credential
 	// enforces the walk strictly.
@@ -182,6 +182,26 @@ func (a *AuthzService) newHubDeliveryIdentity(ctx context.Context, agentID strin
 		boundAgentID: agent.ID,
 		evidence:     &storedAgentIdentity{agent: agent},
 	}, nil
+}
+
+// newLaunchDeliveryIdentity is the ONLY production caller of
+// newHubDeliveryIdentity (TestHubDelivery_ConstructorCallSites pins it). It
+// builds the delivery credential for agentID from the stored agent, with a
+// fresh admission memo, so one selection judges all its items against one
+// admission walk per permission and drops the memo with the credential, and
+// with the legacy fallback when legacyFallback is set. Its callers are
+// deliverySelector.mint and the read-only census (LaunchDeliveryCensus). The
+// credential is an in-memory value only: neither path issues a token from
+// it, persists it or puts it in a request context, and the census reads
+// only the admission outcomes it yields.
+func (a *AuthzService) newLaunchDeliveryIdentity(ctx context.Context, agentID string, legacyFallback bool) (*hubDeliveryIdentity, error) {
+	h, err := a.newHubDeliveryIdentity(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	h.admission = newHubDeliveryAdmissionMemo()
+	h.legacyFallback = legacyFallback
+	return h, nil
 }
 
 // deliveryCredentialRestriction is the 7b restriction for a hub_delivery
@@ -528,7 +548,7 @@ func (a *AuthzService) hubDeliveryChainWalk(ctx context.Context, startAgentID, s
 
 // hubDeliveryWalk is hubDeliveryChainWalk. With legacy nil it is exactly
 // the strict walk. With legacy set it is the legacy-tolerant walk of the
-// fallback (material_delivery_legacy.go): at the legacy points named
+// fallback (authz_material_delivery_legacy.go): at the legacy points named
 // there it records the hop's cohort in legacy and goes on instead of
 // denying; every other check is unchanged.
 func (a *AuthzService) hubDeliveryWalk(ctx context.Context, startAgentID, scopeProjectID, permissionID string, explain *[]DecisionStep, legacy *hubDeliveryLegacyNote) (bool, string, DenyCause) {

@@ -33,7 +33,7 @@ package hub
 //     or target (precedence runs after authorization). An agent whose
 //     delegation chain fails the admission walk only because of legacy
 //     provenance is admitted by the legacy fallback, with a rate-limited
-//     Warn per item (material_delivery_legacy.go);
+//     Warn per item (authz_material_delivery_legacy.go);
 //  4. fetch: secret values only for authorized items, by recorded metadata
 //     (FetchValues), so no value is read before the credential is minted
 //     and the item admitted;
@@ -113,26 +113,6 @@ func (s *deliverySelector) mint(ctx context.Context) error {
 	return nil
 }
 
-// newLaunchDeliveryIdentity is the ONLY production caller of
-// newHubDeliveryIdentity (TestHubDelivery_ConstructorCallSites pins it). It
-// builds the delivery credential for agentID from the stored agent, with a
-// fresh admission memo, so one selection judges all its items against one
-// admission walk per permission and drops the memo with the credential, and
-// with the legacy fallback when legacyFallback is set. Its callers are
-// deliverySelector.mint and the read-only census (LaunchDeliveryCensus). The
-// credential is an in-memory value only: neither path issues a token from
-// it, persists it or puts it in a request context, and the census reads
-// only the admission outcomes it yields.
-func (a *AuthzService) newLaunchDeliveryIdentity(ctx context.Context, agentID string, legacyFallback bool) (*hubDeliveryIdentity, error) {
-	h, err := a.newHubDeliveryIdentity(ctx, agentID)
-	if err != nil {
-		return nil, err
-	}
-	h.admission = newHubDeliveryAdmissionMemo()
-	h.legacyFallback = legacyFallback
-	return h, nil
-}
-
 // deliveryDecisionTimeout bounds one start or restart delivery decision,
 // which runs on a context detached from the request's cancellation
 // (deliverySelector.decisionContext).
@@ -201,7 +181,7 @@ func (s *deliverySelector) authorize(ctx context.Context, kind MaterialKind, rec
 
 // warnLegacyFallback logs, at Warn and rate-limited per agent, cohort and
 // item (AuthzService.legacyDeliveryLog), an item delivered only through the legacy
-// fallback (material_delivery_legacy.go): names and cohort, never a value.
+// fallback (authz_material_delivery_legacy.go): names and cohort, never a value.
 // The admission memo holds the outcome step 10 used for this permission.
 // The availability probe delivers nothing and stays quiet. Once the request
 // has ended nothing is logged and the rate-limit slot is not used, so a

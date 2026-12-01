@@ -571,7 +571,7 @@ func TestLegacyDeliveryFallback_Scope(t *testing.T) {
 	} {
 		assert.False(t, legacyFallbackCauses[c], "cause %q must never take the fallback", c)
 	}
-	for _, p := range LaunchDeliveryCensusPermissions {
+	for _, p := range LaunchDeliveryCensusPermissionIDs() {
 		assert.True(t, uatIntrinsicPermissionSet[p], "%s is intrinsic to a token-recorded hop", p)
 	}
 }
@@ -663,12 +663,12 @@ func TestDeliveryLogDedup_BoundedLRU(t *testing.T) {
 func TestLegacyDeliveryFallback_OnlyDeliverPermissions(t *testing.T) {
 	for _, role := range []AgentRole{AgentRoleReadOnly, AgentRoleBaseline} {
 		row := lgV1Row(t, role)
-		for _, p := range LaunchDeliveryCensusPermissions {
+		for _, p := range LaunchDeliveryCensusPermissionIDs() {
 			assert.NotContains(t, row, p, "the V1 %s row lacks %s: the adopted cohort is the ruled gap", role, p)
 		}
 	}
 	full := lgV1Row(t, AgentRoleFull)
-	for _, p := range LaunchDeliveryCensusPermissions {
+	for _, p := range LaunchDeliveryCensusPermissionIDs() {
 		assert.Contains(t, full, p)
 	}
 
@@ -682,7 +682,7 @@ func TestLegacyDeliveryFallback_OnlyDeliverPermissions(t *testing.T) {
 		AuthorityProvenance: store.AuthorityProvenance{ProvenanceVersion: store.ProvenanceVersionV1, SourceCredentialKind: store.SourceCredentialUAT},
 		EffectCeiling:       store.EffectCeiling{Kind: store.EffectCeilingBounded, PermissionIDs: []string{"agent.read"}},
 	}
-	for _, p := range LaunchDeliveryCensusPermissions {
+	for _, p := range LaunchDeliveryCensusPermissionIDs() {
 		assert.Equal(t, legacyDeliveryCohortAdoptedBaseline, legacyBoundedEdgeCohort(adopted, p), p)
 		assert.Empty(t, legacyBoundedEdgeCohort(uat, p), "%s: a token-recorded edge is never a legacy cohort", p)
 	}
