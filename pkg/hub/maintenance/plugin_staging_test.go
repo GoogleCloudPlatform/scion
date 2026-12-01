@@ -266,6 +266,17 @@ func TestPluginSwap_RestoreFailedMovesAside(t *testing.T) {
 		t.Fatalf("RemoveAppliedPluginStaging removed %v (%v)", removed, err)
 	}
 	wantFile(t, filepath.Join(sw.staging, "old", "scion-plugin-a"), "a old")
+
+	// A second failed restore leaves the already-moved directory in place
+	// rather than renaming it again.
+	kept := sw.staging
+	if err := sw.restore(); err == nil {
+		t.Fatal("second restore = nil, want failure")
+	}
+	if sw.staging != kept {
+		t.Fatalf("second restore moved staging from %s to %s", kept, sw.staging)
+	}
+	wantFile(t, filepath.Join(kept, "old", "scion-plugin-a"), "a old")
 }
 
 // TestPluginSwap_RestoreFailedNotMovable: when a restore fails after the
