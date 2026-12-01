@@ -1032,7 +1032,7 @@ func migrateLegacyYAMLKeysLocked(file, path string, renames []legacyYAMLKeyRenam
 // (planLegacyKeyActions). Malformed or empty YAML plans nothing.
 func parseLegacyKeyActions(data []byte, renames []legacyYAMLKeyRename) (*yaml.Node, *yaml.Node, []legacyKeyAction) {
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
+	if err := unmarshalSettingsYAML(data, &doc); err != nil || len(doc.Content) == 0 {
 		return nil, nil, nil
 	}
 	root := doc.Content[0]

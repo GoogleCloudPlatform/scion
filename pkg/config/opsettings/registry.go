@@ -1236,7 +1236,7 @@ func ValidateSchema(section string, doc json.RawMessage) []config.ValidationErro
 
 	err := sec.Schema.Validate(parsed)
 	if err != nil {
-		return extractValidationErrors(err)
+		return config.ExtractValidationErrors(err)
 	}
 	return nil
 }
@@ -1309,28 +1309,4 @@ func validateCrossField(section string, doc json.RawMessage) []config.Validation
 	default:
 		return nil
 	}
-}
-
-func extractValidationErrors(err error) []config.ValidationError {
-	ve, ok := err.(*jsonschema.ValidationError)
-	if !ok {
-		return []config.ValidationError{{Message: err.Error()}}
-	}
-	basic := ve.BasicOutput()
-	return collectBasicErrors(basic)
-}
-
-func collectBasicErrors(unit *jsonschema.OutputUnit) []config.ValidationError {
-	var result []config.ValidationError
-	if unit.Error != nil {
-		path := strings.TrimPrefix(unit.InstanceLocation, "/")
-		result = append(result, config.ValidationError{
-			Path:    path,
-			Message: unit.Error.String(),
-		})
-	}
-	for i := range unit.Errors {
-		result = append(result, collectBasicErrors(&unit.Errors[i])...)
-	}
-	return result
 }

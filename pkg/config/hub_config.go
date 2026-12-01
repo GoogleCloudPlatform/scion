@@ -2459,9 +2459,10 @@ func loadGlobalConfigLegacy(configPath string, topLevel map[string]interface{}) 
 		var probe GlobalConfig
 		_ = unmarshalWithUnusedKeyCheck(k, &probe, "server config", serverConfigSources(configPath))
 	}
-	// server.yaml names trustedProxies, even as an empty list: the
-	// operator chose a list (GlobalConfig.TrustedProxiesSet).
-	trustedProxiesInFile := k.Exists("trustedProxies")
+	// server.yaml names trustedProxies with a non-null value, even as an
+	// empty list: the operator chose a list (GlobalConfig.TrustedProxiesSet).
+	// A YAML null is treated as unset, matching settings.yaml.
+	trustedProxiesInFile := k.Exists("trustedProxies") && k.Get("trustedProxies") != nil
 
 	// 3b. settings.yaml top-level telemetry.enabled. Of the top-level
 	// sections only telemetryEnabled is env-overridable (the rest are

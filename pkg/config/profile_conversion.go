@@ -23,8 +23,6 @@ import (
 	"sort"
 	"strings"
 
-	yamlv3 "gopkg.in/yaml.v3"
-
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
@@ -1544,7 +1542,7 @@ func displayConversionValue(field string, v interface{}) string {
 // know (blocking), and the removed profiles.<p>.env (a notice).
 func checkRawConversionKeys(st *convState, vs *VersionedSettings, raw []byte, names []string) {
 	var doc map[string]interface{}
-	if err := yamlv3.Unmarshal(raw, &doc); err != nil {
+	if err := unmarshalSettingsYAML(raw, &doc); err != nil {
 		st.add(ConversionUnknownSettingsKey, ConversionSeverityBlocking, "",
 			"the raw settings cannot be parsed, so their keys cannot be checked: "+err.Error(), names...)
 		return

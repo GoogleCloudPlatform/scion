@@ -23,7 +23,6 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
-	yamlv3 "gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -256,7 +255,7 @@ func checkAgentPolicyKnownKeys() error {
 	var doc struct {
 		AgentPolicy map[string]any `yaml:"agent_policy"`
 	}
-	if err := yamlv3.Unmarshal(data, &doc); err != nil {
+	if err := unmarshalSettingsYAML(data, &doc); err != nil {
 		return err
 	}
 	var errs []error

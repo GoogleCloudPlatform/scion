@@ -861,7 +861,7 @@ func readServerSectionStrict(dir string) (map[string]interface{}, bool, error) {
 // file data (named path in errors), as readServerSectionStrict does.
 func parseServerSectionStrict(data []byte, path string) (map[string]interface{}, bool, error) {
 	var doc map[string]interface{}
-	if err := yamlv3.Unmarshal(data, &doc); err != nil {
+	if err := unmarshalSettingsYAML(data, &doc); err != nil {
 		return nil, false, fmt.Errorf("parse %s: %w", path, err)
 	}
 	serverRaw, ok := doc["server"]
@@ -953,7 +953,7 @@ func validateInstanceAgentDefaults(path string, d *V1InstanceAgentDefaults) []Va
 		return append(errs, ValidationError{Path: path, Message: err.Error()})
 	}
 	if err := agentDefaultsSchema.Validate(inst); err != nil {
-		for _, e := range extractValidationErrors(err) {
+		for _, e := range ExtractValidationErrors(err) {
 			e.Path = path + settingsPathSuffix(inst, e.Path)
 			errs = append(errs, e)
 		}
