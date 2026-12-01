@@ -44,8 +44,10 @@ func TestDetectRemoteSource(t *testing.T) {
 		{"gitlab repo root", "https://gitlab.com/grp/repo", RemoteTypeSCM, scm.GitLab},
 		{"github archive", "https://github.com/org/repo/archive/main.tar.gz", RemoteTypeArchive, ""},
 		{"gitlab archive", "https://gitlab.com/grp/repo/-/archive/main/repo-main.tar.gz", RemoteTypeArchive, ""},
-		{"unregistered ado host", "https://dev.azure.com/org/proj/_git/repo", RemoteTypeUnknown, ""},
-		{"unregistered bitbucket host", "https://bitbucket.org/ws/repo/src/main/templates", RemoteTypeUnknown, ""},
+		{"ado repo URL", "https://dev.azure.com/org/proj/_git/repo?path=/templates&version=GBmain", RemoteTypeSCM, scm.AzureDevOps},
+		{"ado legacy visualstudio host", "https://myorg.visualstudio.com/proj/_git/repo?path=/templates", RemoteTypeSCM, scm.AzureDevOps},
+		{"bitbucket tree URL", "https://bitbucket.org/ws/repo/src/main/templates", RemoteTypeSCM, scm.Bitbucket},
+		{"bitbucket archive", "https://bitbucket.org/ws/repo/get/main.tar.gz", RemoteTypeArchive, ""},
 		{"rclone", ":gcs:bucket/path", RemoteTypeRclone, ""},
 		{"unknown host", "https://example.com/folder", RemoteTypeUnknown, ""},
 	}

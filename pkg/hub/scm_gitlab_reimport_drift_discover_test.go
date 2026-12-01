@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
@@ -1010,6 +1011,52 @@ func TestGitLabParentFolderImport_RefTypeChildURLsReimportAndDrift(t *testing.T)
 			})
 		}
 	}
+}
+
+// TestJoinChildSourceURL_ADOAndGitLabQueries verifies that joinChildSourceURL
+// composes child folder URLs from parsed URLs across all SCM providers,
+// updating ?path= for Azure DevOps (including legacy *.visualstudio.com and
+// root repos without ?path=) and stripping ?ref_type=heads|tags for GitLab.
+func TestJoinChildSourceURL_ADOAndGitLabQueries(t *testing.T) {
+	t.Run("ADO parent folder with path and version", func(t *testing.T) {
+		got := joinChildSourceURL("https://dev.azure.com/org/proj/_git/repo?path=/templates&version=GBmain", "alpha")
+		src, err := adofetch.ParseWebURL(got)
+		require.NoError(t, err, got)
+		assert.Equal(t, "templates/alpha", src.Path)
+		assert.Equal(t, "main", src.Ref)
+		_, err = config.CheckHubImportSourceWithOptions(got, nil, config.ImportSourcePolicyOptions{MultiProviderSCM: true})
+		require.NoError(t, err, got)
+	})
+
+	t.Run("ADO repo root without path query", func(t *testing.T) {
+		got := joinChildSourceURL("https://dev.azure.com/org/proj/_git/repo?version=GBmain", "alpha")
+		src, err := adofetch.ParseWebURL(got)
+		require.NoError(t, err, got)
+		assert.Equal(t, "alpha", src.Path)
+		assert.Equal(t, "main", src.Ref)
+	})
+
+	t.Run("ADO legacy visualstudio.com parent folder", func(t *testing.T) {
+		got := joinChildSourceURL("https://myorg.visualstudio.com/proj/_git/repo?path=/templates", "alpha")
+		src, err := adofetch.ParseWebURL(got)
+		require.NoError(t, err, got)
+		assert.Equal(t, "templates/alpha", src.Path)
+		_, err = config.CheckHubImportSourceWithOptions(got, nil, config.ImportSourcePolicyOptions{MultiProviderSCM: true})
+		require.NoError(t, err, got)
+	})
+
+	t.Run("GitLab strips ref_type and joins path", func(t *testing.T) {
+		got := joinChildSourceURL("https://gitlab.com/grp/repo/-/tree/main/templates?ref_type=heads", "alpha")
+		assert.Equal(t, "https://gitlab.com/grp/repo/-/tree/main/templates/alpha", got)
+		assert.NotContains(t, got, "?")
+	})
+
+	t.Run("Bitbucket and rclone join path", func(t *testing.T) {
+		assert.Equal(t, "https://bitbucket.org/ws/repo/src/main/templates/alpha",
+			joinChildSourceURL("https://bitbucket.org/ws/repo/src/main/templates", "alpha"))
+		assert.Equal(t, ":gcs:bucket/templates/alpha",
+			joinChildSourceURL(":gcs:bucket/templates", "alpha"))
+	})
 }
 
 // Keep githubfetch import referenced for compile-time verification of the

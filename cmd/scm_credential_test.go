@@ -274,3 +274,243 @@ func TestCLI_GitLabUsesHTTPSProxyWithoutGitHelper(t *testing.T) {
 		config.FetchOptions{SCMLimits: &lim})
 	require.Error(t, err)
 }
+
+func TestRemoteFetchCredential_ADO(t *testing.T) {
+	t.Cleanup(func() { loglevel.Reset(false) })
+	loglevel.Apply(loglevel.Spec{Default: slog.LevelDebug}, loglevel.SourceFlag)
+	require.True(t, util.DebugEnabled())
+
+	const (
+		adoRepoKey = "ADO_ACME_ORG__PROJ__PRIVATE_CONFIGS"
+		adoProjKey = "ADO_ACME_ORG__PROJ"
+		adoOrgKey  = "ADO_ACME_ORG"
+		adoSource  = "https://dev.azure.com/acme-org/proj/_git/private.configs?path=/harness-configs/custom&version=GBmain"
+	)
+
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		for _, k := range []string{
+			adoRepoKey, adoProjKey, adoOrgKey, "AZURE_DEVOPS_EXT_PAT",
+			"ADO_OTHER_ORG", "GITHUB_TOKEN", "GITLAB_TOKEN", "BITBUCKET_TOKEN",
+			"GH_ACME_ORG", "GL_ACME_ORG", "BB_ACME_ORG",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	tests := []struct {
+		name     string
+		env      map[string]string
+		want     string
+		wantName string
+	}{
+		{
+			"repo key beats project, org, and default",
+			map[string]string{adoRepoKey: "fake-ado-repo", adoProjKey: "fake-ado-proj", adoOrgKey: "fake-ado-org", "AZURE_DEVOPS_EXT_PAT": "fake-ado-def"},
+			"fake-ado-repo", adoRepoKey,
+		},
+		{
+			"project key beats org and default",
+			map[string]string{adoProjKey: "fake-ado-proj", adoOrgKey: "fake-ado-org", "AZURE_DEVOPS_EXT_PAT": "fake-ado-def"},
+			"fake-ado-proj", adoProjKey,
+		},
+		{
+			"org key beats default",
+			map[string]string{adoOrgKey: "fake-ado-org", "AZURE_DEVOPS_EXT_PAT": "fake-ado-def"},
+			"fake-ado-org", adoOrgKey,
+		},
+		{
+			"default AZURE_DEVOPS_EXT_PAT when no convention key",
+			map[string]string{"AZURE_DEVOPS_EXT_PAT": "fake-ado-def"},
+			"fake-ado-def", "AZURE_DEVOPS_EXT_PAT",
+		},
+		{
+			"other provider tokens are never offered to ADO",
+			map[string]string{"GITHUB_TOKEN": "ghp_x", "GITLAB_TOKEN": "glpat_x", "BITBUCKET_TOKEN": "bb_x", "GH_ACME_ORG": "gh_x", "GL_ACME_ORG": "gl_x", "BB_ACME_ORG": "bb_x"},
+			"", "",
+		},
+		{
+			"keys for another org are ignored",
+			map[string]string{"ADO_OTHER_ORG": "fake-other-ado"},
+			"", "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			var cred scmfetch.Credential
+			stderr := captureStderr(t, func() {
+				cred = remoteFetchCredential(adoSource)
+			})
+			assert.Equal(t, tc.want, cred.Token)
+			if tc.want != "" {
+				assert.Equal(t, scmfetch.CredEnv, cred.Kind)
+				assert.True(t, strings.HasPrefix(cred.Scope, "azuredevops:env:"))
+				assert.Contains(t, stderr, tc.wantName)
+				assert.NotContains(t, stderr, tc.want)
+			} else {
+				assert.Equal(t, scmfetch.CredAnonymous, cred.Kind)
+				assert.Equal(t, scmfetch.AnonScope, cred.Scope)
+			}
+		})
+	}
+}
+
+func TestRemoteFetchCredential_Bitbucket(t *testing.T) {
+	t.Cleanup(func() { loglevel.Reset(false) })
+	loglevel.Apply(loglevel.Spec{Default: slog.LevelDebug}, loglevel.SourceFlag)
+	require.True(t, util.DebugEnabled())
+
+	const (
+		bbRepoKey = "BB_ACME_WS__PRIVATE_CONFIGS"
+		bbWSKey   = "BB_ACME_WS"
+		bbSource  = "https://bitbucket.org/acme-ws/private.configs/src/main/harness-configs/custom"
+	)
+
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		for _, k := range []string{
+			bbRepoKey, bbWSKey, "BITBUCKET_TOKEN",
+			"BB_OTHER_WS", "GITHUB_TOKEN", "GITLAB_TOKEN", "AZURE_DEVOPS_EXT_PAT",
+			"GH_ACME_WS", "GL_ACME_WS", "ADO_ACME_WS",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	tests := []struct {
+		name     string
+		env      map[string]string
+		want     string
+		wantName string
+	}{
+		{
+			"repo key beats workspace and default",
+			map[string]string{bbRepoKey: "fake-bb-repo", bbWSKey: "fake-bb-ws", "BITBUCKET_TOKEN": "fake-bb-def"},
+			"fake-bb-repo", bbRepoKey,
+		},
+		{
+			"workspace key beats default",
+			map[string]string{bbWSKey: "fake-bb-ws", "BITBUCKET_TOKEN": "fake-bb-def"},
+			"fake-bb-ws", bbWSKey,
+		},
+		{
+			"default BITBUCKET_TOKEN when no convention key",
+			map[string]string{"BITBUCKET_TOKEN": "fake-bb-def"},
+			"fake-bb-def", "BITBUCKET_TOKEN",
+		},
+		{
+			"other provider tokens are never offered to Bitbucket",
+			map[string]string{"GITHUB_TOKEN": "ghp_x", "GITLAB_TOKEN": "glpat_x", "AZURE_DEVOPS_EXT_PAT": "ado_x", "GH_ACME_WS": "gh_x", "GL_ACME_WS": "gl_x", "ADO_ACME_WS": "ado_x"},
+			"", "",
+		},
+		{
+			"keys for another workspace are ignored",
+			map[string]string{"BB_OTHER_WS": "fake-other-bb"},
+			"", "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			var cred scmfetch.Credential
+			stderr := captureStderr(t, func() {
+				cred = remoteFetchCredential(bbSource)
+			})
+			assert.Equal(t, tc.want, cred.Token)
+			if tc.want != "" {
+				assert.Equal(t, scmfetch.CredEnv, cred.Kind)
+				assert.True(t, strings.HasPrefix(cred.Scope, "bitbucket:env:"))
+				assert.Contains(t, stderr, tc.wantName)
+				assert.NotContains(t, stderr, tc.want)
+			} else {
+				assert.Equal(t, scmfetch.CredAnonymous, cred.Kind)
+				assert.Equal(t, scmfetch.AnonScope, cred.Scope)
+			}
+		})
+	}
+}
+
+func runCLIProxyProbeHelper(t *testing.T, helperTestName string) {
+	t.Helper()
+	var proxyHit bool
+	var mu sync.Mutex
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		proxyHit = true
+		mu.Unlock()
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	exe, err := os.Executable()
+	require.NoError(t, err)
+
+	sub := exec.Command(exe, "-test.run=^"+helperTestName+"$")
+	var filteredEnv []string
+	for _, kv := range os.Environ() {
+		upper := strings.ToUpper(kv)
+		if strings.HasPrefix(upper, "HTTPS_PROXY=") ||
+			strings.HasPrefix(upper, "HTTP_PROXY=") ||
+			strings.HasPrefix(upper, "NO_PROXY=") ||
+			strings.HasPrefix(upper, "PATH=") ||
+			strings.HasPrefix(upper, "HOME=") {
+			continue
+		}
+		filteredEnv = append(filteredEnv, kv)
+	}
+	sub.Env = append(filteredEnv,
+		"GO_WANT_HELPER_PROCESS=1",
+		"HOME="+t.TempDir(),
+		"PATH=",
+		"HTTPS_PROXY="+proxySrv.URL,
+		"NO_PROXY=",
+	)
+	out, err := sub.CombinedOutput()
+	require.NoError(t, err, "helper subprocess failed: %s", string(out))
+
+	mu.Lock()
+	gotHit := proxyHit
+	mu.Unlock()
+	assert.True(t, gotHit, "CLI NetworkSystem transport must route through HTTPS_PROXY")
+}
+
+func TestCLI_ADOUsesHTTPSProxyWithoutGit(t *testing.T) {
+	runCLIProxyProbeHelper(t, "TestCLI_ADOUsesHTTPSProxyWithoutGitHelper")
+}
+
+func TestCLI_ADOUsesHTTPSProxyWithoutGitHelper(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	lim := scmfetch.ImportLocalLimits()
+	lim.MaxDownload = 1 << 20
+	_, err := config.FetchRemoteTemplateWithOptions(context.Background(),
+		"https://dev.azure.com/acme/proj/_git/repo?path=/templates/demo&version=GBmain",
+		config.FetchOptions{SCMLimits: &lim})
+	require.Error(t, err)
+}
+
+func TestCLI_BitbucketUsesHTTPSProxyWithoutGit(t *testing.T) {
+	runCLIProxyProbeHelper(t, "TestCLI_BitbucketUsesHTTPSProxyWithoutGitHelper")
+}
+
+func TestCLI_BitbucketUsesHTTPSProxyWithoutGitHelper(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	lim := scmfetch.ImportLocalLimits()
+	lim.MaxDownload = 1 << 20
+	_, err := config.FetchRemoteTemplateWithOptions(context.Background(),
+		"https://bitbucket.org/acme/repo/src/main/templates/demo",
+		config.FetchOptions{SCMLimits: &lim})
+	require.Error(t, err)
+}

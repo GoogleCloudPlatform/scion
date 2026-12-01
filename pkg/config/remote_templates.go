@@ -39,7 +39,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
@@ -784,8 +786,10 @@ type LocalSCMProviderBuilder func(lim scmfetch.Limits) scmfetch.Fetcher
 var (
 	localSCMProvidersMu gosync.RWMutex
 	localSCMProviders   = map[scm.Provider]LocalSCMProviderBuilder{
-		scm.GitHub: defaultLocalGitHubFetcher,
-		scm.GitLab: defaultLocalGitLabFetcher,
+		scm.GitHub:      defaultLocalGitHubFetcher,
+		scm.GitLab:      defaultLocalGitLabFetcher,
+		scm.AzureDevOps: defaultLocalADOFetcher,
+		scm.Bitbucket:   defaultLocalBitbucketFetcher,
 	}
 )
 
@@ -923,6 +927,34 @@ func defaultLocalGitLabFetcher(lim scmfetch.Limits) scmfetch.Fetcher {
 	}
 	doer := scmfetch.NewDoer(ep.AllowedHosts(), remotefetch.NetworkSystem, lim.MaxDownload, reqTimeout, slog.Default())
 	return gitlabfetch.NewFetcher(gitlabfetch.New(gitlabfetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		MaxRetries: 3,
+	}))
+}
+
+func defaultLocalADOFetcher(lim scmfetch.Limits) scmfetch.Fetcher {
+	ep := adofetch.DefaultEndpoint()
+	reqTimeout := lim.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = lim.Timeout
+	}
+	doer := scmfetch.NewNoRedirectDoer(ep.AllowedHosts(), remotefetch.NetworkSystem, lim.MaxDownload, reqTimeout, slog.Default())
+	return adofetch.NewFetcher(adofetch.New(adofetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		MaxRetries: 3,
+	}))
+}
+
+func defaultLocalBitbucketFetcher(lim scmfetch.Limits) scmfetch.Fetcher {
+	ep := bitbucketfetch.DefaultEndpoint()
+	reqTimeout := lim.RequestTimeout
+	if reqTimeout <= 0 {
+		reqTimeout = lim.Timeout
+	}
+	doer := scmfetch.NewDoer(ep.AllowedHosts(), remotefetch.NetworkSystem, lim.MaxDownload, reqTimeout, slog.Default())
+	return bitbucketfetch.NewFetcher(bitbucketfetch.New(bitbucketfetch.Options{
 		Endpoint:   ep,
 		Doer:       doer,
 		MaxRetries: 3,

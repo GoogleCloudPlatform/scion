@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/templateimport"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -404,9 +405,10 @@ func (s *Server) credentialForImport(ctx context.Context, credScope, scopeID, ke
 //
 // joinChildSourceURL appends child as a path segment to sourceURL. For
 // http(s) URLs it strips any redundant GitLab ?ref_type=heads|tags query and
-// joins child onto the parsed URL path so a query or fragment is never buried
-// mid-path. Non-HTTP sources (such as rclone ":gcs:bucket/path") use slash
-// concatenation.
+// joins child onto the parsed URL path (or onto the ?path= query parameter for
+// Azure DevOps web URLs, where u.Path names /<org>/<project>/_git/<repo>) so a
+// query or fragment is never buried mid-path. Non-HTTP sources (such as rclone
+// ":gcs:bucket/path") use slash concatenation.
 func joinChildSourceURL(sourceURL, child string) string {
 	cleaned := config.StripGitLabRefTypeQuery(sourceURL)
 	if strings.HasPrefix(cleaned, ":") {
@@ -415,6 +417,17 @@ func joinChildSourceURL(sourceURL, child string) string {
 	u, err := url.Parse(cleaned)
 	if err != nil || u.Scheme == "" || u.Opaque != "" {
 		return strings.TrimRight(cleaned, "/") + "/" + child
+	}
+	if prov, ok := config.DefaultAllowedSCMWebHost(u.Hostname(), true); ok && prov == scm.AzureDevOps {
+		q := u.Query()
+		basePath := strings.Trim(q.Get("path"), "/")
+		if basePath == "" {
+			q.Set("path", "/"+child)
+		} else {
+			q.Set("path", "/"+basePath+"/"+child)
+		}
+		u.RawQuery = q.Encode()
+		return u.String()
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/" + child
 	return u.String()
