@@ -253,21 +253,21 @@ hubshard-skip-summary-selftest:
 hubshard-shard-run-selftest:
 	@./hack/hubshard/test-shard-run.sh
 
-## test-hub-shard: Run pkg/hub test shard SHARD=K (NOSQLITE=1: with -tags no_sqlite; RACE=1: with -race; RUN=pattern: -run pattern)
+## test-hub-shard: Run pkg/hub test shard SHARD=K (NOSQLITE=1: with -tags no_sqlite; RACE=1: with -race; VERBOSE=1: with -v; RUN=pattern: -run pattern)
 # Generates the shard overlay in a temp dir (the tree is not modified),
 # compiles the shard, checks its test list against hubshard -list, then
 # runs it. The common files' tests run only in shard 1.
 test-hub-shard:
-	@./hack/hubshard/shard.sh test $(SHARD) $(if $(NOSQLITE),--nosqlite) $(if $(RACE),--race) $(if $(value RUN),-run '$(subst ','\'',$(value RUN))')
+	@./hack/hubshard/shard.sh test $(SHARD) $(if $(NOSQLITE),--nosqlite) $(if $(RACE),--race) $(if $(VERBOSE),-v) $(if $(value RUN),-run '$(subst ','\'',$(value RUN))')
 
-## test-hub-shards: Run every pkg/hub test shard in turn (NOSQLITE=1, RACE=1 as for test-hub-shard)
+## test-hub-shards: Run every pkg/hub test shard in turn (NOSQLITE=1, RACE=1, VERBOSE=1 as for test-hub-shard)
 # The shard list comes from hack/hubshard/hubshard.sh -shards. Every shard
 # runs even when an earlier one fails; the target fails if any did.
 test-hub-shards:
 	@shards=$$(./hack/hubshard/hubshard.sh -shards) || exit 1; \
 	failed=; \
 	for k in $$shards; do \
-		./hack/hubshard/shard.sh test $$k $(if $(NOSQLITE),--nosqlite) $(if $(RACE),--race) || failed="$$failed $$k"; \
+		./hack/hubshard/shard.sh test $$k $(if $(NOSQLITE),--nosqlite) $(if $(RACE),--race) $(if $(VERBOSE),-v) || failed="$$failed $$k"; \
 	done; \
 	if [ -n "$$failed" ]; then echo "ERROR: pkg/hub shard(s) failed:$$failed" >&2; exit 1; fi
 

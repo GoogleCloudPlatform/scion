@@ -225,9 +225,10 @@ func (s *sharding) runShard(name string) int {
 }
 
 // locate prints "<test> <K>" for each test name: the shard that runs it
-// under tags. It fails if a name is in no file compiled under tags, so a
-// renamed or deleted test cannot drop out of a hand-maintained list
-// silently.
+// under tags. Known names are still printed before returning an error if
+// any name is in no file compiled under tags, so callers get partial
+// results while the non-zero exit status still prevents a renamed or
+// deleted test from dropping out of a hand-maintained list silently.
 func (s *sharding) locate(w io.Writer, tags []string, names []string) error {
 	// Without the hubshard tag, every (!hubshard || hubshard_K) clause
 	// evaluates to true, so testsIn(s.genFiles, tags) matches the exact
@@ -238,19 +239,42 @@ func (s *sharding) locate(w io.Writer, tags []string, names []string) error {
 	}
 	var b bytes.Buffer
 	var missing []string
+	var hasWhitespace, hasPipe bool
 	for _, t := range names {
 		decl := m[t]
 		if len(decl) == 0 {
-			missing = append(missing, t)
+			if strings.Contains(t, "|") {
+				hasPipe = true
+			}
+			if strings.ContainsAny(t, " \t\n\r") {
+				hasWhitespace = true
+				missing = append(missing, fmt.Sprintf("%q", t))
+			} else {
+				missing = append(missing, t)
+			}
 			continue
 		}
 		fmt.Fprintf(&b, "%s %d\n", t, s.runShard(decl[0]))
 	}
+	if b.Len() > 0 {
+		if _, err := w.Write(b.Bytes()); err != nil {
+			return err
+		}
+	}
 	if len(missing) > 0 {
+		var hints []string
+		if hasWhitespace {
+			hints = append(hints, "argument contains whitespace; pass each test name as a separate argument, not a single space-joined string")
+		}
+		if hasPipe {
+			hints = append(hints, "-locate takes exact test names as separate arguments, not a '|'-separated regex; use -match for regexes")
+		}
+		if len(hints) > 0 {
+			return fmt.Errorf("no pkg/hub test file compiled with -tags %q declares: %s (hint: %s)", strings.Join(tags, ","), strings.Join(missing, " "), strings.Join(hints, "; "))
+		}
 		return fmt.Errorf("no pkg/hub test file compiled with -tags %q declares: %s", strings.Join(tags, ","), strings.Join(missing, " "))
 	}
-	_, err = w.Write(b.Bytes())
-	return err
+	return nil
 }
 
 // topLevelRunRegex extracts the top-level test-name regex from a go test -run

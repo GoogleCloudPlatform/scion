@@ -212,13 +212,99 @@ assert_contains "multi-shard -run" "$tmp/out10" "ok  	pkg/hub shard $other_shard
 assert_contains "multi-shard -run" "$tmp/err10" "NOTE: -run '^TestShardFile' also matches"
 
 # 11. Makefile test-hub-shard preserves literal $ and single quotes in RUN=,
-# and omits -run when RUN is unset.
+# omits -run when RUN is unset, and passes -v only when VERBOSE is set.
 make -n -C "$root" test-hub-shard SHARD=1 RUN='^TestA$/sub|^TestB$' >"$tmp/make1" 2>&1
 assert_contains "make RUN with dollar" "$tmp/make1" "-run '^TestA\$/sub|^TestB\$'"
 make -n -C "$root" test-hub-shard SHARD=1 RUN="it's" >"$tmp/make2" 2>&1
 assert_contains "make RUN with quote" "$tmp/make2" "-run 'it'\''s'"
-env -u RUN make -n -C "$root" test-hub-shard SHARD=1 >"$tmp/make3" 2>&1
+env -u RUN -u VERBOSE make -n -C "$root" test-hub-shard SHARD=1 >"$tmp/make3" 2>&1
 assert_not_contains "make without RUN" "$tmp/make3" "-run"
+assert_not_contains "make without VERBOSE" "$tmp/make3" " -v"
+env -u RUN make -n -C "$root" test-hub-shard SHARD=1 VERBOSE=1 >"$tmp/make4" 2>&1
+assert_contains "make with VERBOSE=1" "$tmp/make4" " -v"
+
+# 12. -v passes -test.v directly without collapsing through run_skip_summary,
+# and is rejected by build.
+rc=0
+run_shard "$tmp/out12" "$tmp/err12" test "$other_shard" -v -run "^${other_test}\$" || rc=$?
+[ "$rc" -eq 0 ] || fail "verbose test: expected exit 0, got $rc (stderr: $(cat "$tmp/err12"))"
+assert_contains "verbose test" "$tmp/out12" "=== RUN   $other_test"
+assert_contains "verbose test" "$tmp/out12" "--- PASS: $other_test"
+assert_not_contains "verbose test" "$tmp/out12" "== skipped tests:"
+rc=0
+run_shard "$tmp/out12b" "$tmp/err12b" build 1 -v || rc=$?
+[ "$rc" -ne 0 ] || fail "build -v: expected non-zero exit, got 0"
+assert_contains "build -v" "$tmp/err12b" "-v is only valid for test"
+
+# 13. Keep-binary option: --keep-binary=PATH and HUB_SHARD_KEEP_BINARY=1 preserve
+# a runnable test binary, while default mode does not print a kept path.
+assert_not_contains "default does not keep binary" "$tmp/out5" "== kept pkg/hub shard"
+kept_path="$tmp/kept-hub.test"
+rc=0
+run_shard "$tmp/out13" "$tmp/err13" test "$other_shard" --keep-binary="$kept_path" -run "^${other_test}\$" || rc=$?
+[ "$rc" -eq 0 ] || fail "keep-binary=PATH: expected exit 0, got $rc (stderr: $(cat "$tmp/err13"))"
+assert_contains "keep-binary=PATH" "$tmp/out13" "== kept pkg/hub shard $other_shard test binary: $kept_path"
+if [ ! -x "$kept_path" ]; then
+	fail "keep-binary=PATH: expected executable binary at $kept_path"
+else
+	(cd "$repo/pkg/hub" && "$kept_path" -test.v -test.run "^${other_test}\$") >"$tmp/rerun13" 2>&1 || fail "keep-binary=PATH: rerun failed"
+	assert_contains "keep-binary=PATH rerun" "$tmp/rerun13" "--- PASS: $other_test"
+fi
+rc=0
+HUB_SHARD_KEEP_BINARY=1 TMPDIR="$tmp" run_shard "$tmp/out13b" "$tmp/err13b" build 1 || rc=$?
+[ "$rc" -eq 0 ] || fail "HUB_SHARD_KEEP_BINARY=1 build: expected exit 0, got $rc (stderr: $(cat "$tmp/err13b"))"
+kept_auto=$(sed -n 's/^== kept pkg\/hub shard 1 test binary: //p' "$tmp/out13b")
+if [ -z "$kept_auto" ] || [ ! -x "$kept_auto" ]; then
+	fail "HUB_SHARD_KEEP_BINARY=1 build: expected executable kept binary, got '$kept_auto'"
+fi
+rc=0
+HUB_SHARD_KEEP_BINARY=true TMPDIR="$tmp/" run_shard "$tmp/out13c" "$tmp/err13c" build 1 || rc=$?
+[ "$rc" -eq 0 ] || fail "HUB_SHARD_KEEP_BINARY=true build: expected exit 0, got $rc (stderr: $(cat "$tmp/err13c"))"
+kept_true=$(sed -n 's/^== kept pkg\/hub shard 1 test binary: //p' "$tmp/out13c")
+if [ -z "$kept_true" ] || [ ! -x "$kept_true" ] || [ "$kept_true" = "$repo/true" ]; then
+	fail "HUB_SHARD_KEEP_BINARY=true build: expected auto temp binary, got '$kept_true'"
+fi
+assert_not_contains "HUB_SHARD_KEEP_BINARY=true no double slash" "$tmp/out13c" "//hubshard-bin."
+
+# 14. hubshard.sh -locate prints known names even when an unknown name fails the call.
+rc=0
+(cd "$repo" && ./hack/hubshard/hubshard.sh -locate "$other_test" TestNoSuchName TestCommonHelper) >"$tmp/out14" 2>"$tmp/err14" || rc=$?
+[ "$rc" -ne 0 ] || fail "partial -locate: expected non-zero exit, got 0"
+assert_contains "partial -locate stdout" "$tmp/out14" "$other_test $other_shard"
+assert_contains "partial -locate stdout" "$tmp/out14" "TestCommonHelper 1"
+assert_contains "partial -locate stderr" "$tmp/err14" "TestNoSuchName"
+
+# 15. shard.sh postgres warns when TAGS env var differs from positional tags arg,
+# and stays quiet when they match.
+rc=0
+TAGS=integration run_shard "$tmp/out15" "$tmp/err15" postgres "$other_shard" "" "$other_test" || rc=$?
+[ "$rc" -eq 0 ] || fail "postgres TAGS mismatch: expected exit 0, got $rc (stderr: $(cat "$tmp/err15"))"
+assert_contains "postgres TAGS mismatch" "$tmp/err15" "WARNING: TAGS='integration' in the environment is ignored by 'shard.sh postgres'"
+rc=0
+TAGS=integration run_shard "$tmp/out15b" "$tmp/err15b" postgres "$other_shard" integration "$other_test" || rc=$?
+[ "$rc" -eq 0 ] || fail "postgres TAGS match: expected exit 0, got $rc (stderr: $(cat "$tmp/err15b"))"
+assert_not_contains "postgres TAGS match" "$tmp/err15b" "WARNING: TAGS="
+
+# 16. Space-joined test names emit separator warnings in both postgres and -run.
+rc=0
+run_shard "$tmp/out16" "$tmp/err16" postgres all "" "$other_test TestCommonHelper" || rc=$?
+[ "$rc" -ne 0 ] || fail "postgres space-joined: expected non-zero exit, got 0"
+assert_contains "postgres space-joined" "$tmp/err16" "WARNING: test name argument '$other_test TestCommonHelper' contains whitespace"
+assert_contains "postgres space-joined" "$tmp/err16" "separate argument"
+rc=0
+run_shard "$tmp/out16b" "$tmp/err16b" test "$other_shard" -run "$other_test TestCommonHelper" || rc=$?
+[ "$rc" -ne 0 ] || fail "-run space-joined: expected non-zero exit, got 0"
+assert_contains "-run space-joined" "$tmp/err16b" "WARNING: -run pattern '$other_test TestCommonHelper' contains whitespace"
+assert_contains "-run space-joined" "$tmp/err16b" "separate multiple test names with '|'"
+
+# 17. shard.sh with no args prints usage including both Usage: and Environment:.
+rc=0
+(cd "$repo" && ./hack/hubshard/shard.sh) >"$tmp/out17" 2>"$tmp/err17" || rc=$?
+[ "$rc" -eq 2 ] || fail "usage exit: expected 2, got $rc"
+assert_contains "usage --keep-binary" "$tmp/err17" "--keep-binary"
+assert_contains "usage Environment header" "$tmp/err17" "Environment:"
+assert_contains "usage HUB_SHARD_TIMEOUT" "$tmp/err17" "HUB_SHARD_TIMEOUT"
+assert_contains "usage HUB_SHARD_KEEP_BINARY" "$tmp/err17" "HUB_SHARD_KEEP_BINARY"
 
 if [ "$fails" -ne 0 ]; then
 	echo "hubshard shard -run selftest: $fails failure(s)" >&2

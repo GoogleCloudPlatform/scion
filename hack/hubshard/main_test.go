@@ -465,9 +465,38 @@ func TestListSkipLocate(t *testing.T) {
 	if _, err := runOut("-locate", "TestNoSuch"); err == nil || !strings.Contains(err.Error(), "TestNoSuch") {
 		t.Errorf("-locate of a missing test: %v", err)
 	}
-	// TestB is !no_sqlite: not in a no_sqlite build.
-	if _, err := runOut("-tags", "no_sqlite", "-locate", "TestB"); err == nil {
-		t.Error("-locate TestB under no_sqlite should fail")
+	// Mixed known and unknown names: prints the known ones to stdout and
+	// still returns an error naming the unknown ones.
+	got, err = runOut("-locate", "TestA", "TestNoSuch", "TestCommon")
+	if err == nil || !strings.Contains(err.Error(), "TestNoSuch") {
+		t.Errorf("-locate mixed known+unknown err = %v, want error naming TestNoSuch", err)
+	}
+	if want := fmt.Sprintf("TestA %d\nTestCommon 1\n", as["a_test.go"]); got != want {
+		t.Errorf("-locate mixed known+unknown stdout = %q, want %q", got, want)
+	}
+	// Space-joined test name argument produces a helpful separator hint.
+	got, err = runOut("-locate", "TestA TestCommon")
+	if err == nil || !strings.Contains(err.Error(), `"TestA TestCommon"`) || !strings.Contains(err.Error(), "separate argument") {
+		t.Errorf("-locate space-joined err = %v, want quoted arg and separate-argument hint", err)
+	}
+	if got != "" {
+		t.Errorf("-locate space-joined stdout = %q, want empty", got)
+	}
+	// Pipe-joined test name argument suggests separate arguments or -match.
+	if _, err := runOut("-locate", "TestA|TestCommon"); err == nil || !strings.Contains(err.Error(), "-match") {
+		t.Errorf("-locate pipe-joined err = %v, want -match hint", err)
+	}
+	// Argument with both whitespace and pipe reports both hints.
+	if _, err := runOut("-locate", "TestA | TestCommon"); err == nil || !strings.Contains(err.Error(), "separate argument") || !strings.Contains(err.Error(), "-match") {
+		t.Errorf("-locate whitespace+pipe err = %v, want both whitespace and -match hints", err)
+	}
+	// TestB is !no_sqlite: not in a no_sqlite build, but TestA is still printed.
+	got, err = runOut("-tags", "no_sqlite", "-locate", "TestA", "TestB")
+	if err == nil || !strings.Contains(err.Error(), "TestB") {
+		t.Errorf("-locate TestA TestB under no_sqlite err = %v, want error naming TestB", err)
+	}
+	if want := fmt.Sprintf("TestA %d\n", as["a_test.go"]); got != want {
+		t.Errorf("-locate TestA TestB under no_sqlite stdout = %q, want %q", got, want)
 	}
 
 	// -match supports regexes, subtest filters, alternation, and build tags.
