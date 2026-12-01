@@ -226,8 +226,17 @@ func configureJiraTestSite(srv *Server, ts *httptest.Server) {
 }
 
 func TestJiraASAAPI_ExperimentOffReturns404(t *testing.T) {
-	srv, _ := testServer(t)
-	id := uuid.New().String()
+	srv, s := testServer(t)
+	ctx := context.Background()
+	seeded := &store.JiraServiceAccount{
+		ID:        uuid.New().String(),
+		Name:      "seeded-exp-off",
+		ClientID:  "cid-exp-off",
+		AccountID: "712020:exp-off",
+		Status:    store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, seeded))
+	id := seeded.ID
 
 	for _, tc := range []struct {
 		method string
@@ -236,13 +245,18 @@ func TestJiraASAAPI_ExperimentOffReturns404(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1/jira/service-accounts", nil},
 		{http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{"name": "a", "client_id": "c", "client_secret": "s"}},
-		{http.MethodPut, "/api/v1/jira/service-accounts/" + id, map[string]any{"name": "b"}},
+		{http.MethodPut, "/api/v1/jira/service-accounts/" + id, map[string]any{"name": "b", "updated": seeded.Updated}},
 		{http.MethodDelete, "/api/v1/jira/service-accounts/" + id, nil},
 		{http.MethodPost, "/api/v1/jira/service-accounts/" + id + "/verify", nil},
 	} {
 		rec := doJiraASAAdminReq(t, srv, tc.method, tc.path, tc.body)
 		assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s should return 404 when hub.jira_integration is off", tc.method, tc.path)
 	}
+
+	// Confirm the experiment gate blocked DELETE rather than deleting the seeded row.
+	got, err := s.GetJiraServiceAccount(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "seeded-exp-off", got.Name)
 }
 
 func TestJiraASAAPI_AgentIdentityRefused(t *testing.T) {
@@ -1118,16 +1132,18 @@ func TestJiraASAAPI_VerifyOverlappingCredentialRotationDoesNotWriteStaleAuthFail
 
 type failingGetSecretBackend struct {
 	secret.SecretBackend
-	mu            sync.Mutex
-	failGetKey    string
-	failErr       error
-	failGetFn     func(name string) error
-	failSetFn     func(name string) error
-	failDeleteFn  func(name string) error
-	onAfterSet    func(name string)
-	onAfterDelete func(name string)
-	setCalls      int
-	delCalls      int
+	mu               sync.Mutex
+	failGetKey       string
+	failErr          error
+	failGetFn        func(name string) error
+	failSetFn        func(name string) error
+	failDeleteFn     func(name string) error
+	afterSetErrFn    func(ctx context.Context, name string) error
+	afterDeleteErrFn func(ctx context.Context, name string) error
+	onAfterSet       func(name string)
+	onAfterDelete    func(name string)
+	setCalls         int
+	delCalls         int
 }
 
 func (f *failingGetSecretBackend) Get(ctx context.Context, name, scope, scopeID string) (*secret.SecretWithValue, error) {
@@ -1148,7 +1164,7 @@ func (f *failingGetSecretBackend) Get(ctx context.Context, name, scope, scopeID 
 func (f *failingGetSecretBackend) Set(ctx context.Context, input *secret.SetSecretInput) (bool, *secret.SecretMeta, error) {
 	f.mu.Lock()
 	f.setCalls++
-	failFn, afterFn := f.failSetFn, f.onAfterSet
+	failFn, afterErrFn, afterFn := f.failSetFn, f.afterSetErrFn, f.onAfterSet
 	f.mu.Unlock()
 	if failFn != nil {
 		if err := failFn(input.Name); err != nil {
@@ -1156,6 +1172,11 @@ func (f *failingGetSecretBackend) Set(ctx context.Context, input *secret.SetSecr
 		}
 	}
 	created, meta, err := f.SecretBackend.Set(ctx, input)
+	if err == nil && afterErrFn != nil {
+		if postErr := afterErrFn(ctx, input.Name); postErr != nil {
+			return created, meta, postErr
+		}
+	}
 	if err == nil && afterFn != nil {
 		afterFn(input.Name)
 	}
@@ -1165,7 +1186,7 @@ func (f *failingGetSecretBackend) Set(ctx context.Context, input *secret.SetSecr
 func (f *failingGetSecretBackend) Delete(ctx context.Context, name, scope, scopeID string) error {
 	f.mu.Lock()
 	f.delCalls++
-	failFn, afterFn := f.failDeleteFn, f.onAfterDelete
+	failFn, afterErrFn, afterFn := f.failDeleteFn, f.afterDeleteErrFn, f.onAfterDelete
 	f.mu.Unlock()
 	if failFn != nil {
 		if err := failFn(name); err != nil {
@@ -1173,6 +1194,11 @@ func (f *failingGetSecretBackend) Delete(ctx context.Context, name, scope, scope
 		}
 	}
 	err := f.SecretBackend.Delete(ctx, name, scope, scopeID)
+	if err == nil && afterErrFn != nil {
+		if postErr := afterErrFn(ctx, name); postErr != nil {
+			return postErr
+		}
+	}
 	if err == nil && afterFn != nil {
 		afterFn(name)
 	}
@@ -1385,13 +1411,14 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		seed       bool
-		seedMCP    bool
-		setup      func(t *testing.T, env *matrixEnv) (method, path string, body any)
-		wantStatus int
-		wantErrSub string
-		verify     func(t *testing.T, env *matrixEnv, rec *httptest.ResponseRecorder)
+		name          string
+		seed          bool
+		seedMCP       bool
+		commitTimeout time.Duration
+		setup         func(t *testing.T, env *matrixEnv) (method, path string, body any)
+		wantStatus    int
+		wantErrSub    string
+		verify        func(t *testing.T, env *matrixEnv, rec *httptest.ResponseRecorder)
 	}{
 		// --- POST ---
 		{
@@ -1968,6 +1995,183 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 				assertSecretKeys(t, env.srv, env.s, map[string]string{})
 			},
 		},
+		// --- Commit-context deadline expiry & persist-then-error cells ---
+		{
+			name:          "post_commit_deadline_at_row",
+			commitTimeout: 50 * time.Millisecond,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnCreateJiraServiceAccount = func(ctx context.Context, _ *store.JiraServiceAccount) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+					"name": "eng-post-dl-row", "client_id": "cid-dl-1", "client_secret": "s-dl-1", "mcp_api_key": "m-dl-1",
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name:          "post_commit_deadline_at_secret_step2",
+			commitTimeout: 50 * time.Millisecond,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.fb.afterSetErrFn = func(ctx context.Context, name string) error {
+					if strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return nil
+				}
+				return http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+					"name": "eng-post-dl-sec", "client_id": "cid-dl-2", "client_secret": "s-dl-2", "mcp_api_key": "m-dl-2",
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				rows, err := env.s.ListJiraServiceAccounts(context.Background())
+				require.NoError(t, err)
+				assert.Empty(t, rows)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{})
+			},
+		},
+		{
+			name:          "put_set_key_commit_deadline_at_row",
+			seed:          true,
+			commitTimeout: 50 * time.Millisecond,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(ctx context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"mcp_api_key": "new-mcp-dl", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.False(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+				})
+			},
+		},
+		{
+			name:          "put_rotate_client_id_and_secret_commit_deadline_at_row",
+			seed:          true,
+			commitTimeout: 50 * time.Millisecond,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(ctx context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"client_id":     "cid-rotated-dl",
+					"client_secret": "rotated-secret-dl",
+					"mcp_api_key":   "new-mcp-dl",
+					"updated":       env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.Equal(t, "cid-matrix", row.ClientID)
+				assert.False(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+				})
+			},
+		},
+		{
+			name:          "put_clear_key_commit_deadline_at_row",
+			seed:          true,
+			seedMCP:       true,
+			commitTimeout: 50 * time.Millisecond,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				env.hooks.OnUpdateJiraServiceAccount = func(ctx context.Context, _ *store.JiraServiceAccount, _ time.Time) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"clear_mcp_api_key": true, "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.True(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+					JiraASASecretKey(env.asaID, JiraASASecretFieldMCPAPIKey):    "orig-mcp-key",
+				})
+			},
+		},
+		{
+			name:          "put_set_key_persist_then_deadline_at_secret",
+			seed:          true,
+			commitTimeout: 50 * time.Millisecond,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				var tripped bool
+				env.fb.afterSetErrFn = func(ctx context.Context, name string) error {
+					if !tripped && strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						tripped = true
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return nil
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"mcp_api_key": "persisted-then-timed-out", "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.False(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+				})
+			},
+		},
+		{
+			name:          "put_clear_key_persist_then_deadline_at_secret",
+			seed:          true,
+			seedMCP:       true,
+			commitTimeout: 50 * time.Millisecond,
+			setup: func(t *testing.T, env *matrixEnv) (string, string, any) {
+				var tripped bool
+				env.fb.afterDeleteErrFn = func(ctx context.Context, name string) error {
+					if !tripped && strings.HasSuffix(name, "."+JiraASASecretFieldMCPAPIKey) {
+						tripped = true
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return nil
+				}
+				return http.MethodPut, "/api/v1/jira/service-accounts/" + env.asaID, map[string]any{
+					"clear_mcp_api_key": true, "updated": env.asaUpd,
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+				row, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
+				require.NoError(t, err)
+				assert.True(t, row.MCPKeyPresent)
+				assertSecretKeys(t, env.srv, env.s, map[string]string{
+					JiraASASecretKey(env.asaID, JiraASASecretFieldClientSecret): "orig-client-secret",
+					JiraASASecretKey(env.asaID, JiraASASecretFieldMCPAPIKey):    "orig-mcp-key",
+				})
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -1975,6 +2179,11 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 			env := newMatrixEnv(t)
 			if tc.seed {
 				seedASA(t, env, tc.seedMCP)
+			}
+			if tc.commitTimeout > 0 {
+				origTimeout := jiraASACommitTimeout
+				jiraASACommitTimeout = tc.commitTimeout
+				t.Cleanup(func() { jiraASACommitTimeout = origTimeout })
 			}
 			reqCtx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -1989,4 +2198,44 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 			tc.verify(t, env, rec)
 		})
 	}
+}
+
+func TestJiraASAAPI_DeleteEmitsMutationAudit(t *testing.T) {
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+	_, ts := newFakeAtlassianServer(t)
+	configureJiraTestSite(srv, ts)
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPost, "/api/v1/jira/service-accounts", map[string]any{
+		"name":          "eng-audit-del",
+		"client_id":     "cid-audit-del",
+		"client_secret": "secret-audit-del",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created JiraServiceAccountResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+
+	delRec := doJiraASAAdminReq(t, srv, http.MethodDelete, "/api/v1/jira/service-accounts/"+created.ID, nil)
+	require.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
+
+	ctx := context.Background()
+	var records []*store.MutationAuditRecord
+	require.Eventually(t, func() bool {
+		var err error
+		records, _, err = s.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: "jira.service_account.delete",
+		})
+		return err == nil && len(records) == 1
+	}, 2*time.Second, 20*time.Millisecond, "expected jira.service_account.delete mutation audit record")
+
+	got := records[0]
+	assert.Equal(t, "jira.service_account.delete", got.MutationType)
+	assert.Equal(t, "jira_service_account", got.TargetType)
+	assert.Equal(t, created.ID, got.TargetID)
+	assert.NotEmpty(t, got.ActorPrincipalID)
+
+	var before map[string]string
+	require.NoError(t, json.Unmarshal([]byte(got.BeforeSummary), &before))
+	assert.Equal(t, created.ID, before["asa_id"])
+	assert.Equal(t, "eng-audit-del", before["asa_name"])
 }

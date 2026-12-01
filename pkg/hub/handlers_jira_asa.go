@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -46,10 +47,14 @@ const (
 	jiraASAMaxSecretLen              = 8192
 	jiraASALockWaitTimeout           = 2 * time.Second
 	jiraASALockPollInterval          = 25 * time.Millisecond
-	jiraASACommitTimeout             = 15 * time.Second
 )
 
-var errJiraASALockBusy = errors.New("concurrent mutation in progress for Atlassian service account")
+var (
+	errJiraASALockBusy = errors.New("concurrent mutation in progress for Atlassian service account")
+	// Overridable in tests to exercise commit-deadline expiry without waiting 15s.
+	jiraASACommitTimeout       = 15 * time.Second
+	jiraASACompensationTimeout = 15 * time.Second
+)
 
 // JiraServiceAccountResponse is the API representation of a Hub-pool Atlassian
 // service account (ASA). Secret values are never included.
@@ -115,11 +120,18 @@ func parseCanonicalJiraASAID(raw string) (string, bool) {
 }
 
 // jiraASACommitContext detaches the credential-and-row commit sequence from
-// request cancellation while bounding total commit/compensation duration so a
-// client disconnect mid-write cannot orphan hub-scoped secrets or leave row
-// presence flags out of sync with stored secrets.
+// request cancellation while bounding total commit duration so a client
+// disconnect mid-write cannot orphan hub-scoped secrets or leave row presence
+// flags out of sync with stored secrets.
 func jiraASACommitContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(parent), jiraASACommitTimeout)
+}
+
+// jiraASACompensationContext allocates a fresh detached, bounded context for
+// rollback and cleanup steps so an expired commit context never prevents
+// compensating secret restores or sweeps from completing.
+func jiraASACompensationContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(parent), jiraASACompensationTimeout)
 }
 
 func (s *Server) jiraASASemaphore(canonicalID string) chan struct{} {
@@ -241,7 +253,9 @@ func (e *jiraASACommitError) Unwrap() error { return e.err }
 
 // commitJiraASAMutation executes the secret-backend and store-row commit
 // sequence for Atlassian service account create, update, and delete on a
-// detached, bounded context (jiraASACommitContext).
+// detached, bounded context (jiraASACommitContext), running every compensating
+// cleanup or restore step on a fresh detached, bounded context
+// (jiraASACompensationContext) so commit-deadline expiry never aborts rollback.
 //
 // Guarantees:
 //   - External Atlassian/MCP probes run on the request context before entering
@@ -249,25 +263,34 @@ func (e *jiraASACommitError) Unwrap() error { return e.err }
 //     or request cancellation cannot abort the remaining secret writes, the row
 //     commit, or compensating rollback.
 //   - Create: writes all secrets then inserts the row. Any secret or row
-//     failure runs DeleteAllJiraASASecrets on opCtx so no secret exists without
-//     a row.
+//     failure (including commit-context deadline expiry) runs
+//     DeleteAllJiraASASecrets on a fresh compensation context so no secret
+//     exists without a row.
 //   - Update (called under acquireJiraASAMutationLock after re-read & OCC):
-//     snapshots every mutated secret before touching the backend; any non-
-//     NotFound snapshot error aborts before any mutation. Any secret write or
-//     row commit failure restores mutated secrets in reverse order on opCtx
-//     (or runs DeleteAllJiraASASecrets if the row disappeared with ErrNotFound),
-//     keeping mcp_*_present flags aligned with stored keys and preserving
-//     client_secret on failed updates.
-//   - Delete (called under acquireJiraASAMutationLock): removes all
-//     jira.asa.<id>.* secrets BEFORE deleting the row so a transient secret
-//     backend failure leaves the row intact for retry; when rowMissing is true,
-//     sweeps any residual secrets idempotently before returning ErrNotFound.
-//   - Residual case: if a compensating rollback/cleanup step itself fails
-//     because the secret backend is unavailable, the failure is logged with
-//     asa_id and field and the primary error is returned. For update and
-//     delete, retrying PUT or DELETE (which sweeps all keys even on 404)
-//     recovers consistency once the backend returns; for create, the logged
-//     unreferenced asa_id identifies any leftover key for operator cleanup.
+//     invalidates the minter cache before the first secret write and again
+//     after commit; snapshots every mutated secret before touching the backend
+//     (any non-NotFound snapshot error aborts before any mutation) and records
+//     each field's snapshot in the restore set before attempting its write so
+//     even a backend that persists then returns an error is restored. Any
+//     secret write or row commit failure restores mutated secrets in reverse
+//     order on a fresh compensation context (or runs DeleteAllJiraASASecrets if
+//     the row disappeared with ErrNotFound), keeping mcp_*_present flags aligned
+//     with stored keys and preserving client_secret on failed updates.
+//   - Delete (called under acquireJiraASAMutationLock): invalidates the minter
+//     cache before and after deleting secrets; removes all jira.asa.<id>.*
+//     secrets BEFORE deleting the row so a transient secret backend failure
+//     leaves the row intact for retry; when rowMissing is true, sweeps any
+//     residual secrets idempotently before returning ErrNotFound.
+//   - Residual cases:
+//     1. Compensation itself fails because the secret backend is unavailable:
+//     logged with asa_id and field and the primary error is returned. For
+//     update and delete, retrying PUT or DELETE (which sweeps all keys even
+//     on 404) recovers consistency once the backend returns; for create,
+//     DELETE /api/v1/jira/service-accounts/{id} with the logged asa_id
+//     sweeps leftover keys.
+//     2. Process restart between secret writes and row insert on POST: leaves
+//     orphan secrets without a row; recovered by DELETE with the logged
+//     asa_id (periodic orphan sweep planned in Phase A4).
 func (s *Server) commitJiraASAMutation(reqCtx context.Context, plan jiraASACommitPlan) error {
 	opCtx, cancel := jiraASACommitContext(reqCtx)
 	defer cancel()
@@ -276,18 +299,22 @@ func (s *Server) commitJiraASAMutation(reqCtx context.Context, plan jiraASACommi
 	case jiraASACommitCreate:
 		for _, m := range plan.mutations {
 			if err := s.SetJiraASASecret(opCtx, plan.asaID, m.field, m.value, plan.userID); err != nil {
-				if delErr := s.DeleteAllJiraASASecrets(opCtx, plan.asaID); delErr != nil {
+				compCtx, compCancel := jiraASACompensationContext(reqCtx)
+				if delErr := s.DeleteAllJiraASASecrets(compCtx, plan.asaID); delErr != nil {
 					slog.Error("Failed to clean up Jira Atlassian service account secrets after secret write failure",
 						"asa_id", plan.asaID, "field", m.field, "error", delErr)
 				}
+				compCancel()
 				return &jiraASACommitError{stage: jiraASAStageSecret, field: m.field, err: err}
 			}
 		}
 		if err := plan.rowCommit(opCtx); err != nil {
-			if delErr := s.DeleteAllJiraASASecrets(opCtx, plan.asaID); delErr != nil {
+			compCtx, compCancel := jiraASACompensationContext(reqCtx)
+			if delErr := s.DeleteAllJiraASASecrets(compCtx, plan.asaID); delErr != nil {
 				slog.Error("Failed to clean up Jira Atlassian service account secrets after row create failure",
 					"asa_id", plan.asaID, "error", delErr)
 			}
+			compCancel()
 			return &jiraASACommitError{stage: jiraASAStageRow, err: err}
 		}
 		return nil
@@ -302,8 +329,16 @@ func (s *Server) commitJiraASAMutation(reqCtx context.Context, plan jiraASACommi
 			snaps = append(snaps, snap)
 		}
 
+		// Invalidate before the first secret write so an in-flight minter holding
+		// the previous credentials cannot pass its generation check and overwrite
+		// this rotation's status.
+		s.InvalidateJiraASACache(plan.asaID)
+
 		var applied []jiraASASecretSnapshot
 		for i, m := range plan.mutations {
+			// Register the field's prior snapshot BEFORE attempting the write so a
+			// backend that persists and then returns an error/timeout is restored.
+			applied = append(applied, snaps[i])
 			var err error
 			if m.delete {
 				err = s.DeleteJiraASASecret(opCtx, plan.asaID, m.field)
@@ -311,21 +346,24 @@ func (s *Server) commitJiraASAMutation(reqCtx context.Context, plan jiraASACommi
 				err = s.SetJiraASASecret(opCtx, plan.asaID, m.field, m.value, plan.userID)
 			}
 			if err != nil {
-				s.restoreJiraASASecrets(opCtx, plan.asaID, plan.userID, applied)
+				compCtx, compCancel := jiraASACompensationContext(reqCtx)
+				s.restoreJiraASASecrets(compCtx, plan.asaID, plan.userID, applied)
+				compCancel()
 				return &jiraASACommitError{stage: jiraASAStageSecret, field: m.field, err: err}
 			}
-			applied = append(applied, snaps[i])
 		}
 
 		if err := plan.rowCommit(opCtx); err != nil {
+			compCtx, compCancel := jiraASACompensationContext(reqCtx)
 			if errors.Is(err, store.ErrNotFound) {
-				if delErr := s.DeleteAllJiraASASecrets(opCtx, plan.asaID); delErr != nil {
+				if delErr := s.DeleteAllJiraASASecrets(compCtx, plan.asaID); delErr != nil {
 					slog.Error("Failed to clean up Jira Atlassian service account secrets after row ErrNotFound",
 						"asa_id", plan.asaID, "error", delErr)
 				}
 			} else {
-				s.restoreJiraASASecrets(opCtx, plan.asaID, plan.userID, applied)
+				s.restoreJiraASASecrets(compCtx, plan.asaID, plan.userID, applied)
 			}
+			compCancel()
 			return &jiraASACommitError{stage: jiraASAStageRow, err: err}
 		}
 
@@ -336,11 +374,14 @@ func (s *Server) commitJiraASAMutation(reqCtx context.Context, plan jiraASACommi
 		return nil
 
 	case jiraASACommitDelete:
+		s.InvalidateJiraASACache(plan.asaID)
 		if plan.rowMissing {
-			if delErr := s.DeleteAllJiraASASecrets(opCtx, plan.asaID); delErr != nil {
+			compCtx, compCancel := jiraASACompensationContext(reqCtx)
+			if delErr := s.DeleteAllJiraASASecrets(compCtx, plan.asaID); delErr != nil {
 				slog.Warn("Failed to sweep residual Jira Atlassian service account secrets on missing row",
 					"asa_id", plan.asaID, "error", delErr)
 			}
+			compCancel()
 			s.InvalidateJiraASACache(plan.asaID)
 			return &jiraASACommitError{stage: jiraASAStageRow, err: store.ErrNotFound}
 		}
@@ -1242,6 +1283,16 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 	if user := GetUserIdentityFromContext(ctx); user != nil {
 		userID = user.ID()
 	}
+	beforeSummary, _ := json.Marshal(map[string]string{
+		"asa_id":   asaID,
+		"asa_name": existing.Name,
+	})
+	s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+		MutationType:  "jira.service_account.delete",
+		TargetType:    "jira_service_account",
+		TargetID:      asaID,
+		BeforeSummary: string(beforeSummary),
+	})
 	slog.Info("Deleted Jira Atlassian service account",
 		"user", userID,
 		"asa_id", asaID,
