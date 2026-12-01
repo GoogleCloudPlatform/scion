@@ -278,7 +278,12 @@ export class ChatReactionsStore {
         continue;
       }
       this.serverRev.set(msg.id, msg.reactions.rev);
-      this.byMessage.set(msg.id, msg.reactions);
+      this.byMessage.set(
+        msg.id,
+        Array.isArray(msg.reactions.items)
+          ? msg.reactions
+          : { rev: msg.reactions.rev, items: [] }
+      );
       changed = true;
     }
     return changed;

@@ -2245,6 +2245,9 @@ func (s *SqliteWebChatStore) SearchChatMessages(ctx context.Context, filter Chat
 	var args []interface{}
 
 	conditions = append(conditions, "m.channel = 'web'")
+	// Hub-minted reaction history and notice rows are never web chat bubbles
+	// and must not appear in web chat search results.
+	conditions = append(conditions, "m.type NOT IN ('reaction', 'reaction-notice')")
 	// The term is matched literally: EscapeLikeTerm escapes \, % and _, so
 	// user input can never widen the pattern (design v3 section 9 item 3).
 	conditions = append(conditions, `m.msg LIKE '%' || ? || '%' ESCAPE '\'`)

@@ -3139,6 +3139,13 @@ func (s *Server) handleMessageEdit(w http.ResponseWriter, r *http.Request, key, 
 		return
 	}
 
+	// Hub-minted reaction rows are immutable history records and cannot be
+	// edited through the chat edit route.
+	if isReactionRowType(msg.Type) {
+		writeError(w, http.StatusBadRequest, "invalid_target", "cannot edit a reaction message", nil)
+		return
+	}
+
 	// A token is re-checked against the conversation the message is in.
 	if !s.authorizeChatTokenMessageTarget(w, r, token, wcs, key) {
 		return
@@ -3273,6 +3280,13 @@ func (s *Server) handleMessageDelete(w http.ResponseWriter, r *http.Request, key
 	// Verify the caller is the message sender.
 	if msg.SenderID != user.ID() {
 		Forbidden(w)
+		return
+	}
+
+	// Hub-minted reaction rows are immutable history records and cannot be
+	// soft-deleted through the chat delete route.
+	if isReactionRowType(msg.Type) {
+		writeError(w, http.StatusBadRequest, "invalid_target", "cannot delete a reaction message", nil)
 		return
 	}
 

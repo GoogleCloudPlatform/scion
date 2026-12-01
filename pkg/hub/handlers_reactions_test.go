@@ -326,6 +326,85 @@ func TestChatReactions_AddRemoveIdempotentAndEnrichment(t *testing.T) {
 	assert.Empty(t, remDup.HistoryMessageID)
 	assert.Equal(t, int64(4), remDup.Reactions.Rev)
 
+	// 9b. Hub-minted reaction history rows cannot be edited or soft-deleted
+	// through the chat edit/delete routes; ordinary messages by the same user
+	// remain editable (positive control).
+	histBefore, err := f.s.GetMessage(ctx, addResp.HistoryMessageID)
+	require.NoError(t, err)
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/chat/conversations/"+f.topicID+"/messages/"+addResp.HistoryMessageID,
+		map[string]string{"content": "forged approval text"})
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "invalid_target")
+
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodDelete,
+		"/api/v1/chat/conversations/"+f.topicID+"/messages/"+addResp.HistoryMessageID, nil)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "invalid_target")
+
+	histAfter, err := f.s.GetMessage(ctx, addResp.HistoryMessageID)
+	require.NoError(t, err)
+	assert.Equal(t, histBefore.Msg, histAfter.Msg, "reaction history row body must remain unchanged")
+	histExt, err := f.wcs.GetMessageExt(ctx, addResp.HistoryMessageID)
+	require.NoError(t, err)
+	assert.True(t, histExt == nil || histExt.DeletedAt == nil, "reaction history row must not be soft-deleted")
+
+	// Positive control: Alice can still edit her ordinary message.
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/chat/conversations/"+f.topicID+"/messages/"+f.targetID,
+		map[string]string{"content": "Plan: migrate the reactions subsystem cleanly across SQLite and Postgres (updated)."})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 9c. Removing the last remaining reactions on a message keeps reactions
+	// non-nil with {rev, items: []} on both canonical and web history reads so
+	// clients can clear stale chips, while a never-reacted message omits it.
+	unreacted := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "thread:" + f.topicID,
+		Msg:            "never reacted",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: f.conv.ID,
+		CreatedAt:      time.Now().UTC(),
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, unreacted))
+
+	rec = doRequestAsUser(t, f.srv, f.bob, http.MethodDelete, putPath("+1"), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = doRequestAsUser(t, f.srv, f.bob, http.MethodDelete, putPath("eyes"), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodGet, "/api/v1/conversations/"+f.conv.ID+"/messages/"+f.targetID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var clearedTarget store.Message
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &clearedTarget))
+	require.NotNil(t, clearedTarget.Reactions, "cleared target must still carry rev and empty items")
+	assert.Equal(t, int64(6), clearedTarget.Reactions.Rev)
+	assert.Empty(t, clearedTarget.Reactions.Items)
+
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodGet, "/api/v1/chat/conversations/"+f.topicID+"/messages", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var histCleared chatHistoryResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &histCleared))
+	for _, m := range histCleared.Messages {
+		if m.ID == f.targetID {
+			require.NotNil(t, m.Reactions)
+			assert.Equal(t, int64(6), m.Reactions.Rev)
+			assert.Empty(t, m.Reactions.Items)
+		}
+		if m.ID == unreacted.ID {
+			assert.Nil(t, m.Reactions, "never-reacted message must omit reactions")
+		}
+	}
+
+	// Re-add one reaction before testing soft-delete clearing + rev bump.
+	rec = doRequestAsUser(t, f.srv, f.bob, http.MethodPut, putPath("eyes"), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
 	// 10. Soft-delete clears current reactions atomically and bumps rev,
 	// while preserving history rows and omitting deleted target excerpt on subsequent reads.
 	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodDelete, "/api/v1/chat/conversations/"+f.topicID+"/messages/"+f.targetID, nil)
@@ -334,7 +413,7 @@ func TestChatReactions_AddRemoveIdempotentAndEnrichment(t *testing.T) {
 	detail, err := messageReactionStoreFrom(f.wcs).GetMessageReactionDetail(ctx, f.targetID, "user", f.alice.ID)
 	require.NoError(t, err)
 	assert.Empty(t, detail.Items)
-	assert.Equal(t, int64(5), detail.Rev)
+	assert.Equal(t, int64(8), detail.Rev)
 
 	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodGet, "/api/v1/conversations/"+f.conv.ID+"/messages/"+addResp.HistoryMessageID, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -363,18 +442,25 @@ func TestChatReactions_AuthzAndErrors(t *testing.T) {
 		return "/api/v1/conversations/" + convID + "/messages/" + msgID + "/reactions/" + url.PathEscape(emoji)
 	}
 
-	// 1. Read-only member -> 403 with reason "read_only".
-	rec := doRequestAsUser(t, f.srv, f.viewer, http.MethodPut, reactPath(f.conv.ID, f.targetID, "+1"), nil)
-	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	assert.Equal(t, ChatReasonReadOnly, postDeniedReason(t, rec.Body.Bytes()))
+	// 1. Read-only member -> 403 with reason "read_only" (both PUT and DELETE).
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		rec := doRequestAsUser(t, f.srv, f.viewer, method, reactPath(f.conv.ID, f.targetID, "+1"), nil)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", method, rec.Body.String())
+		assert.Equal(t, ChatReasonReadOnly, postDeniedReason(t, rec.Body.Bytes()), method)
+	}
 
-	// 2. Outsider (unreadable conversation) -> 404 Message not found.
-	rec = doRequestAsUser(t, f.srv, f.bob, http.MethodPut, reactPath(f.conv.ID, f.targetID, "+1"), nil)
+	// 2. Outsider (unreadable conversation) -> 404 Message not found (both PUT and DELETE).
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		rec := doRequestAsUser(t, f.srv, f.bob, method, reactPath(f.conv.ID, f.targetID, "+1"), nil)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "%s: %s", method, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "Message not found", method)
+	}
+
+	// 3. Nonexistent message -> 404 Message not found (even with invalid emoji).
+	rec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut, reactPath(f.conv.ID, api.NewUUID(), "+1"), nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "Message not found")
-
-	// 3. Nonexistent message -> 404 Message not found.
-	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut, reactPath(f.conv.ID, api.NewUUID(), "+1"), nil)
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut, reactPath(f.conv.ID, api.NewUUID(), "🔥"), nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "Message not found")
 
@@ -416,11 +502,16 @@ func TestChatReactions_AuthzAndErrors(t *testing.T) {
 		ConversationID: extConv.ID,
 	}
 	require.NoError(t, f.s.CreateMessage(ctx, extMsg))
+	// Nonexistent message in a non-native conversation collapses to 404 before 409.
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut, reactPath(extConv.ID, api.NewUUID(), "+1"), nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "Message not found")
+
 	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut, reactPath(extConv.ID, extMsg.ID, "+1"), nil)
 	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "unsupported_surface")
 
-	// 7. Agent caller -> 403 Forbidden (P1a is human-only).
+	// 7. Agent caller -> 403 Forbidden (both PUT and DELETE; P1a is human-only).
 	agent := &store.Agent{
 		ID:        api.NewUUID(),
 		Slug:      "react-bot",
@@ -431,11 +522,13 @@ func TestChatReactions_AuthzAndErrors(t *testing.T) {
 	require.NoError(t, f.s.CreateAgent(ctx, agent))
 	agentTok, err := f.srv.GenerateAgentToken(agent.ID, agent.ProjectID, nil, AgentRoleBaseline, nil)
 	require.NoError(t, err)
-	agentReq := httptest.NewRequest(http.MethodPut, reactPath(f.conv.ID, f.targetID, "rocket"), nil)
-	agentReq.Header.Set("Authorization", "Bearer "+agentTok)
-	rec = httptest.NewRecorder()
-	f.srv.Handler().ServeHTTP(rec, agentReq)
-	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		agentReq := httptest.NewRequest(method, reactPath(f.conv.ID, f.targetID, "rocket"), nil)
+		agentReq.Header.Set("Authorization", "Bearer "+agentTok)
+		rec = httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, agentReq)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", method, rec.Body.String())
+	}
 
 	// 8. Scoped UATs: inbox:write on matching project succeeds; missing inbox:write or wrong project -> 403.
 	otherProj := &store.Project{ID: api.NewUUID(), Name: "Other", Slug: "other-" + api.NewUUID()[:8]}
@@ -460,11 +553,13 @@ func TestChatReactions_AuthzAndErrors(t *testing.T) {
 		return w
 	}
 	assert.Equal(t, http.StatusForbidden, doAsUAT(http.MethodPut, f.project.ID, []string{"inbox:read", "project:read"}, "rocket").Code)
+	assert.Equal(t, http.StatusForbidden, doAsUAT(http.MethodDelete, f.project.ID, []string{"inbox:read", "project:read"}, "rocket").Code)
 	assert.Equal(t, http.StatusForbidden, doAsUAT(http.MethodPut, otherProj.ID, []string{"inbox:write", "project:read"}, "rocket").Code)
+	assert.Equal(t, http.StatusForbidden, doAsUAT(http.MethodDelete, otherProj.ID, []string{"inbox:write", "project:read"}, "rocket").Code)
 	assert.Equal(t, http.StatusOK, doAsUAT(http.MethodPut, f.project.ID, []string{"inbox:write", "project:read"}, "rocket").Code)
 	assert.Equal(t, http.StatusOK, doAsUAT(http.MethodDelete, f.project.ID, []string{"inbox:write", "project:read"}, "rocket").Code)
 
-	// 9. Native DM: canonical participant succeeds; non-participant -> 404 Message not found.
+	// 9. Native DM: canonical participant succeeds; non-participant -> 404 Message not found (PUT and DELETE).
 	dmKey, err := messages.DMConversationKey("user", f.alice.ID, "user", f.bob.ID)
 	require.NoError(t, err)
 	dmConv := &store.Conversation{
@@ -489,9 +584,11 @@ func TestChatReactions_AuthzAndErrors(t *testing.T) {
 	require.NoError(t, f.s.CreateMessage(ctx, dmMsg))
 	rec = doRequestAsUser(t, f.srv, f.bob, http.MethodPut, reactPath(dmConv.ID, dmMsg.ID, "heart"), nil)
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	rec = doRequestAsUser(t, f.srv, f.viewer, http.MethodPut, reactPath(dmConv.ID, dmMsg.ID, "heart"), nil)
-	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	assert.True(t, strings.Contains(rec.Body.String(), "Message not found"))
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		rec = doRequestAsUser(t, f.srv, f.viewer, method, reactPath(dmConv.ID, dmMsg.ID, "heart"), nil)
+		assert.Equal(t, http.StatusNotFound, rec.Code, "%s: %s", method, rec.Body.String())
+		assert.True(t, strings.Contains(rec.Body.String(), "Message not found"), method)
+	}
 
 	// 10. Deleted message -> 404 Message not found.
 	require.NoError(t, f.wcs.SetMessageDeleted(ctx, f.targetID, time.Now().UTC()))

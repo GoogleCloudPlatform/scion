@@ -102,6 +102,9 @@ func (c *CompositeStore) ApplyReaction(ctx context.Context, in store.ApplyReacti
 
 	// Step 1: Lock target message row (FOR UPDATE on Postgres) and validate
 	// existence, conversation/channel match, liveness, surface, and type.
+	// On SQLite, this read-then-write sequence inside the transaction is
+	// serialized with concurrent soft-deletes because the SQLite pool is
+	// single-writer (MaxOpenConns(1)).
 	msgQuery := `SELECT type, conversation_id, COALESCE(channel, '') FROM messages WHERE id = ?`
 	if isPG {
 		msgQuery = `SELECT type, conversation_id::text, COALESCE(channel, '') FROM messages WHERE id = $1::uuid FOR UPDATE`

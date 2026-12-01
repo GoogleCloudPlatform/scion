@@ -1778,6 +1778,9 @@ func (s *PgWebChatStore) SearchChatMessages(ctx context.Context, filter ChatSear
 	argIdx := 1
 
 	conditions = append(conditions, "m.channel = 'web'")
+	// Hub-minted reaction history and notice rows are never web chat bubbles
+	// and must not appear in web chat search results.
+	conditions = append(conditions, "m.type NOT IN ('reaction', 'reaction-notice')")
 	// The term is matched literally (EscapeLikeTerm; design v3 section 9 item 3).
 	conditions = append(conditions, fmt.Sprintf(`m.msg ILIKE '%%' || $%d || '%%' ESCAPE '\'`, argIdx))
 	args = append(args, EscapeLikeTerm(filter.Query))

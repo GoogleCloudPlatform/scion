@@ -404,4 +404,46 @@ func TestApplyReaction_Guards(t *testing.T) {
 		Actor:          alice,
 	})
 	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Soft-deleted topic only (conversation and message ext still live) -> ErrNotFound.
+	delTopicConvID := uuid.NewString()
+	delTopicID := uuid.NewString()
+	require.NoError(t, cs.CreateConversation(ctx, &store.Conversation{
+		ID:          delTopicConvID,
+		ProjectID:   &projID,
+		Kind:        "group",
+		Surface:     "native",
+		ExternalRef: "topic-only-deleted",
+	}))
+	if isPG {
+		_, err = db.Exec(`INSERT INTO webchat_topic (id, project_id, name, deleted_at) VALUES ($1, $2, 'gone-topic', NOW())`, delTopicID, projID)
+	} else {
+		_, err = db.Exec(`INSERT INTO webchat_topic (id, project_id, name, deleted_at) VALUES (?, ?, 'gone-topic', ?)`, delTopicID, projID, time.Now().UTC().Format(time.RFC3339Nano))
+	}
+	require.NoError(t, err)
+	delTopicMsg := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projID,
+		Sender:         alice.Ref,
+		SenderID:       alice.ID,
+		Recipient:      "thread:" + delTopicID,
+		Msg:            "in deleted topic",
+		Type:           messages.TypeChat,
+		DispatchState:  store.MessageDispatchNoRecipient,
+		Channel:        "web",
+		ConversationID: delTopicConvID,
+	}
+	require.NoError(t, cs.CreateMessage(ctx, delTopicMsg))
+
+	_, err = cs.ApplyReaction(ctx, store.ApplyReactionInput{
+		Op:              store.ReactionOpAdd,
+		MessageID:       delTopicMsg.ID,
+		ConversationID:  delTopicConvID,
+		ConversationKey: delTopicID,
+		ProjectID:       projID,
+		Emoji:           "👍",
+		EmojiName:       "+1",
+		Actor:           alice,
+	})
+	assert.ErrorIs(t, err, store.ErrNotFound)
 }

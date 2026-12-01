@@ -41,6 +41,7 @@ type reactionStoreEnv struct {
 	setRev    func(t *testing.T, msgID string, rev int64)
 	getRev    func(t *testing.T, msgID string) int64
 	insertEv  func(t *testing.T, rowID, eventID, targetID, emoji, op, kind, actorID string)
+	insertMsg func(t *testing.T, id, projID, convID, msgType, body string, created time.Time)
 	migCount  func(t *testing.T) int
 }
 
@@ -108,16 +109,58 @@ func testMessageReactionStoreContract(t *testing.T, env reactionStoreEnv) {
 	assert.Equal(t, "remove", evs[row2].Op)
 
 	// Writer #2: MarkMessageDeletedAndClearDependents clears reactions and bumps rev atomically,
-	// while preserving webchat_reaction_event rows.
+	// while preserving webchat_reaction_event rows. ListMessageReactions still returns {rev, items: []}
+	// for msg1 (which has a rev row) while omitting never-reacted msg2.
 	_, err = env.stars.MarkMessageDeletedAndClearDependents(ctx, msg1, base.Add(time.Minute))
 	require.NoError(t, err)
-	afterDel, err := rs.ListMessageReactions(ctx, []string{msg1}, "user", "user-11")
+	afterDel, err := rs.ListMessageReactions(ctx, []string{msg1, msg2}, "user", "user-11")
 	require.NoError(t, err)
-	assert.Empty(t, afterDel)
+	assert.NotContains(t, afterDel, msg2, "never-reacted message must remain omitted")
+	require.Contains(t, afterDel, msg1, "message with rev row must return empty items so clients clear stale chips")
+	assert.Equal(t, int64(14), afterDel[msg1].Rev)
+	assert.NotNil(t, afterDel[msg1].Items)
+	assert.Empty(t, afterDel[msg1].Items)
 	assert.Equal(t, int64(14), env.getRev(t, msg1))
 	evsAfter, err := rs.ListReactionEvents(ctx, []string{row1})
 	require.NoError(t, err)
 	assert.Len(t, evsAfter, 1)
+
+	// SearchChatMessages excludes hub-minted reaction and reaction-notice rows
+	// on both SQLite and Postgres while still returning matching ordinary messages.
+	searchTopicID := uuid.NewString()
+	searchConvID := uuid.NewString()
+	require.NoError(t, env.wcs.CreateTopic(ctx, WebChatTopic{
+		ID:             searchTopicID,
+		ProjectID:      projID,
+		Name:           "search-reactions",
+		ConversationID: searchConvID,
+		CreatedBy:      "user-00",
+		CreatedAt:      base,
+		LastActivityAt: base,
+	}))
+	chatMsgID := uuid.NewString()
+	rxRowID := uuid.NewString()
+	rxNoticeID := uuid.NewString()
+	env.insertMsg(t, chatMsgID, projID, searchConvID, "chat", "Alice shipped the release", base)
+	env.insertMsg(t, rxRowID, projID, searchConvID, "reaction", "Alice reacted 👍 (+1)", base.Add(time.Second))
+	env.insertMsg(t, rxNoticeID, projID, searchConvID, "reaction-notice", "Alice reacted 👍 (+1) to your message", base.Add(2*time.Second))
+
+	resAlice, _, err := env.wcs.SearchChatMessages(ctx, ChatSearchFilter{
+		Query:           "Alice",
+		ConversationKey: searchTopicID,
+		Limit:           20,
+	})
+	require.NoError(t, err)
+	require.Len(t, resAlice, 1, "search must return only the ordinary chat message")
+	assert.Equal(t, chatMsgID, resAlice[0].MessageID)
+
+	resReacted, _, err := env.wcs.SearchChatMessages(ctx, ChatSearchFilter{
+		Query:           "reacted",
+		ConversationKey: searchTopicID,
+		Limit:           20,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, resReacted, "search must never return reaction or reaction-notice rows")
 }
 
 func TestMessageReactionStore_SQLite(t *testing.T) {
@@ -126,7 +169,9 @@ func TestMessageReactionStore_SQLite(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 
-	_, err = db.Exec(`CREATE TABLE messages (id TEXT PRIMARY KEY, project_id TEXT, created TEXT, channel TEXT, thread_id TEXT, conversation_id TEXT, msg TEXT, sender TEXT, sender_id TEXT, recipient TEXT, recipient_id TEXT)`)
+	_, err = db.Exec(`CREATE TABLE messages (id TEXT PRIMARY KEY, project_id TEXT, created TEXT, channel TEXT, thread_id TEXT, conversation_id TEXT, type TEXT, msg TEXT, sender TEXT, sender_id TEXT, recipient TEXT, recipient_id TEXT)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE conversations (id TEXT PRIMARY KEY, project_id TEXT, kind TEXT, surface TEXT, external_ref TEXT, parent_ref TEXT, display_name TEXT, default_agent_id TEXT, drift_state TEXT, last_activity_at TEXT, last_message_seq BIGINT NOT NULL DEFAULT 0, created_at TEXT, deleted_at TEXT)`)
 	require.NoError(t, err)
 
 	wcs := NewWebChatStore(db, "sqlite")
@@ -156,6 +201,11 @@ func TestMessageReactionStore_SQLite(t *testing.T) {
 				rowID, eventID, targetID, emoji, op, kind, actorID)
 			require.NoError(t, err)
 		},
+		insertMsg: func(t *testing.T, id, projID, convID, msgType, body string, created time.Time) {
+			_, err := db.Exec(`INSERT INTO messages (id, project_id, created, channel, conversation_id, type, msg, sender, sender_id, recipient) VALUES (?, ?, ?, 'web', ?, ?, ?, 'user:alice@test.com', 'user-00', 'thread:t')`,
+				id, projID, created.UTC().Format(time.RFC3339Nano), convID, msgType, body)
+			require.NoError(t, err)
+		},
 		migCount: func(t *testing.T) int {
 			var n int
 			require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM webchat_migrations WHERE name = ?`, messageReactionTablesMigration).Scan(&n))
@@ -179,7 +229,9 @@ func TestMessageReactionStore_Postgres(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = db.Exec("DROP SCHEMA " + schema + " CASCADE") })
 
-	_, err = db.ExecContext(ctx, `CREATE TABLE messages (id uuid PRIMARY KEY, project_id uuid, created timestamptz NOT NULL, channel text, thread_id text, conversation_id uuid, msg text, sender text, sender_id text, recipient text, recipient_id text)`)
+	_, err = db.ExecContext(ctx, `CREATE TABLE messages (id uuid PRIMARY KEY, project_id uuid, created timestamptz NOT NULL, channel text, thread_id text, conversation_id uuid, type text, msg text, sender text, sender_id text, recipient text, recipient_id text)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `CREATE TABLE conversations (id uuid PRIMARY KEY, project_id uuid, kind text, surface text, external_ref text, parent_ref text, display_name text, default_agent_id uuid, drift_state text, last_activity_at timestamptz, last_message_seq bigint NOT NULL DEFAULT 0, created_at timestamptz, deleted_at timestamptz)`)
 	require.NoError(t, err)
 
 	wcs := NewWebChatStore(db, "postgres")
@@ -207,6 +259,11 @@ func TestMessageReactionStore_Postgres(t *testing.T) {
 		insertEv: func(t *testing.T, rowID, eventID, targetID, emoji, op, kind, actorID string) {
 			_, err := db.Exec(`INSERT INTO webchat_reaction_event (message_id, event_id, target_message_id, emoji, op, actor_kind, actor_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 				rowID, eventID, targetID, emoji, op, kind, actorID)
+			require.NoError(t, err)
+		},
+		insertMsg: func(t *testing.T, id, projID, convID, msgType, body string, created time.Time) {
+			_, err := db.Exec(`INSERT INTO messages (id, project_id, created, channel, conversation_id, type, msg, sender, sender_id, recipient) VALUES ($1, $2, $3, 'web', $4, $5, $6, 'user:alice@test.com', 'user-00', 'thread:t')`,
+				id, projID, created.UTC(), convID, msgType, body)
 			require.NoError(t, err)
 		},
 		migCount: func(t *testing.T) int {

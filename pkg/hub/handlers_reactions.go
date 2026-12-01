@@ -51,6 +51,12 @@ func reactionWriterFrom(s store.Store) store.ReactionWriter {
 	return nil
 }
 
+// isReactionRowType reports whether t is a hub-minted reaction history or
+// reaction notice message type.
+func isReactionRowType(t string) bool {
+	return t == messages.TypeReaction || t == "reaction-notice"
+}
+
 // handleConversationMessageReaction handles:
 //   - PUT    /api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}
 //   - DELETE /api/v1/conversations/{id}/messages/{messageId}/reactions/{emoji}
@@ -156,11 +162,56 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 		return
 	}
 
+	// Verify target message exists and is live in this conversation before
+	// checking surface or emoji, so nonexistent/deleted targets consistently
+	// collapse to 404 Message not found.
+	targetMsg, err := s.store.GetMessage(ctx, messageID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			NotFound(w, "Message")
+			return
+		}
+		writeErrorFromErr(w, err, "Message")
+		return
+	}
+	if targetMsg == nil || targetMsg.ConversationID != conv.ID {
+		NotFound(w, "Message")
+		return
+	}
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+	if wcs != nil {
+		ext, extErr := wcs.GetMessageExt(ctx, targetMsg.ID)
+		if extErr != nil {
+			writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to check message state", nil)
+			return
+		}
+		if ext != nil && ext.DeletedAt != nil {
+			NotFound(w, "Message")
+			return
+		}
+	}
+
 	// Non-native surface check (409 unsupported_surface).
 	if conv.Surface != "native" {
 		writeError(w, http.StatusConflict, "unsupported_surface",
 			"reactions are only supported on native conversations", nil)
 		return
+	}
+
+	// For native project threads, verify the linked webchat_topic is still live
+	// before validating emoji so a deleted topic collapses to 404.
+	if wcs != nil && conversationKey != "" && !strings.HasPrefix(conversationKey, "dm:") {
+		topic, tErr := wcs.GetTopic(ctx, conversationKey)
+		if tErr != nil {
+			writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to check conversation state", nil)
+			return
+		}
+		if topic == nil {
+			NotFound(w, "Message")
+			return
+		}
 	}
 
 	// Curated emoji allowlist validation (400 invalid_emoji).
@@ -313,11 +364,14 @@ func (s *Server) noteMessageReactions(ctx context.Context, viewer Identity, item
 			}
 		}
 		var exts map[string]*WebChatMessageExt
+		extsOK := false
 		if len(targetIDs) > 0 && wcs != nil {
 			var err error
 			exts, err = wcs.GetMessageExts(ctx, targetIDs)
 			if err != nil {
 				slog.WarnContext(ctx, "noteMessageReactions: load target message extensions failed", "error", err)
+			} else {
+				extsOK = true
 			}
 		}
 
@@ -334,10 +388,10 @@ func (s *Server) noteMessageReactions(ctx context.Context, viewer Identity, item
 			}
 			// Only expose target sender & excerpt if the target exists in the
 			// same conversation (caller already authorized for this conversation)
-			// and is not soft-deleted.
+			// and its extension lookup confirmed it is not soft-deleted (fail closed).
 			if tMsg := targets[ev.TargetMessageID]; tMsg != nil &&
 				tMsg.ConversationID == items[i].ConversationID &&
-				(exts == nil || exts[ev.TargetMessageID] == nil || exts[ev.TargetMessageID].DeletedAt == nil) {
+				extsOK && (exts[ev.TargetMessageID] == nil || exts[ev.TargetMessageID].DeletedAt == nil) {
 				view.TargetSender = tMsg.Sender
 				view.TargetExcerpt = truncateReactionExcerpt(tMsg.Msg, reactionTargetExcerptMaxRunes)
 			}

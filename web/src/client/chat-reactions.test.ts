@@ -319,4 +319,31 @@ describe('ChatReactionsStore', () => {
     expect(store.reconcile('msg-1', { rev: 11, items: [] })).toBe(true);
     expect(store.get('msg-1')?.rev).toBe(11);
   });
+
+  it('clears stale chips when seedFromMessages receives an empty items list with a newer rev', () => {
+    const store = new ChatReactionsStore();
+    const initial: MessageReactions = {
+      rev: 1,
+      items: [
+        {
+          emoji: '👍',
+          name: '+1',
+          count: 1,
+          mine: false,
+          actors: [{ kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:00:00Z' }],
+        },
+      ],
+    };
+    expect(store.seedFromMessages([{ id: 'msg-1', reactions: initial }])).toBe(true);
+    expect(store.get('msg-1')?.items).toHaveLength(1);
+
+    // After Bob removes the last reaction, history returns { rev: 2, items: [] }.
+    expect(store.seedFromMessages([{ id: 'msg-1', reactions: { rev: 2, items: [] } }])).toBe(true);
+    expect(store.get('msg-1')).toEqual({ rev: 2, items: [] });
+
+    // Re-seeding with an equal or older rev is a no-op and preserves object identity.
+    const ref = store.get('msg-1');
+    expect(store.seedFromMessages([{ id: 'msg-1', reactions: initial }])).toBe(false);
+    expect(store.get('msg-1')).toBe(ref);
+  });
 });

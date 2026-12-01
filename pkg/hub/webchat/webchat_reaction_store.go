@@ -65,8 +65,9 @@ type MessageReactionStore interface {
 	// ListMessageReactions batch-loads reaction summaries (capped at
 	// ReactionSummaryActorCap actors per emoji) for messageIDs. When viewerKind
 	// and viewerID are non-empty, Mine is set across all actors before applying
-	// the display cap. Only messages with at least one current reaction appear
-	// in the returned map.
+	// the display cap. Messages with at least one current reaction, or with a
+	// webchat_message_reaction_rev row (e.g. after all reactions were removed),
+	// appear in the returned map; never-reacted messages are omitted.
 	ListMessageReactions(ctx context.Context, messageIDs []string, viewerKind, viewerID string) (map[string]store.MessageReactions, error)
 
 	// GetMessageReactionDetail loads the full uncapped reaction breakdown and
@@ -179,6 +180,17 @@ func buildReactionSummaries(rows []rawReactionRow, revs map[string]int64, actorC
 		out[msgID] = store.MessageReactions{
 			Rev:   revs[msgID],
 			Items: items,
+		}
+	}
+	// Include any requested message that has a reaction rev row even when all
+	// reactions have since been removed, so clients holding a stale lower rev
+	// can converge to an empty list without dropping never-reacted omitempty.
+	for msgID, rev := range revs {
+		if _, exists := out[msgID]; !exists {
+			out[msgID] = store.MessageReactions{
+				Rev:   rev,
+				Items: []store.ReactionSummary{},
+			}
 		}
 	}
 	return out
