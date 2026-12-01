@@ -1069,37 +1069,34 @@ func TestLoginRedirect_OAuthWithoutDevAuthUsesSessionReturnPath(t *testing.T) {
 	}
 }
 
-// /auth/login?returnTo= reaches the handler at /auth/login/ with its query,
-// which stores the return path only when it is a path on this server, and
-// / otherwise.
+// Both /auth/login?returnTo= and /auth/login/?returnTo= reach handleOAuthLogin
+// directly without a trailing-slash redirect, store the return path only when
+// it is a path on this server (and / otherwise), and redirect to /login.
 func TestOAuthLogin_ProviderlessStoresLocalReturnTo(t *testing.T) {
 	ws := newTestWebServer(t, WebServerConfig{})
 	h := ws.Handler()
 
-	for returnTo, want := range map[string]string{
-		"/projects/p1/agents/a1":  "/projects/p1/agents/a1",
-		"/projects/p1?tab=agents": "/projects/p1?tab=agents",
-		"https://evil.example/x":  "/",
-		"//evil.example/x":        "/",
-		"/\\evil.example/x":       "/",
-		"/\t/evil.example/x":      "/",
-		"evil.example/x":          "/",
-	} {
-		query := "?returnTo=" + url.QueryEscape(returnTo)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/auth/login"+query, nil))
-		require.Equal(t, http.StatusTemporaryRedirect, rec.Code, returnTo)
-		assert.Equal(t, "/auth/login/"+query, rec.Header().Get("Location"), returnTo)
+	for _, basePath := range []string{"/auth/login", "/auth/login/"} {
+		for returnTo, want := range map[string]string{
+			"/projects/p1/agents/a1":  "/projects/p1/agents/a1",
+			"/projects/p1?tab=agents": "/projects/p1?tab=agents",
+			"https://evil.example/x":  "/",
+			"//evil.example/x":        "/",
+			"/\\evil.example/x":       "/",
+			"/\t/evil.example/x":      "/",
+			"evil.example/x":          "/",
+		} {
+			query := "?returnTo=" + url.QueryEscape(returnTo)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, basePath+query, nil))
+			require.Equal(t, http.StatusFound, rec.Code, "%s%s", basePath, query)
+			assert.Equal(t, "/login", rec.Header().Get("Location"), "%s%s", basePath, query)
 
-		rec = httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/auth/login/"+query, nil))
-		require.Equal(t, http.StatusFound, rec.Code, returnTo)
-		assert.Equal(t, "/login", rec.Header().Get("Location"), returnTo)
-
-		cookie := sessionCookieOf(rec)
-		require.NotNil(t, cookie, returnTo)
-		sess, err := ws.sessionStore.Get(withCookies(httptest.NewRequest(http.MethodGet, "/", nil), cookie), webSessionName)
-		require.NoError(t, err)
-		assert.Equal(t, want, sess.Values[sessKeyReturnTo], returnTo)
+			cookie := sessionCookieOf(rec)
+			require.NotNil(t, cookie, "%s%s", basePath, query)
+			sess, err := ws.sessionStore.Get(withCookies(httptest.NewRequest(http.MethodGet, "/", nil), cookie), webSessionName)
+			require.NoError(t, err)
+			assert.Equal(t, want, sess.Values[sessKeyReturnTo], "%s%s", basePath, query)
+		}
 	}
 }

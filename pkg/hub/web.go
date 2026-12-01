@@ -1669,6 +1669,7 @@ func (ws *WebServer) registerRoutes() {
 	ws.mux.HandleFunc("/brand/", ws.handleBrandAsset)
 	ws.mux.HandleFunc("/manifest.webmanifest", ws.handleWebManifest)
 	// Auth routes (no session auth required)
+	ws.mux.HandleFunc("/auth/login", ws.handleOAuthLogin)
 	ws.mux.HandleFunc("/auth/login/", ws.handleOAuthLogin)
 	ws.mux.HandleFunc("/auth/callback/", ws.handleOAuthCallback)
 	ws.mux.HandleFunc("/auth/logout", ws.handleLogout)
@@ -2172,29 +2173,41 @@ func (ws *WebServer) prefetchPageData(r *http.Request) template.JS {
 		}
 	}
 
-	// Prefetch API data if Hub is mounted and the route maps to an API path.
-	if apiPath := resolveAPIPath(r.URL.Path); apiPath != "" && ws.hubHandler != nil {
-		if body, ok := ws.prefetchHubGET(r.Context(), apiPath, accessToken); ok {
-			var apiData interface{}
-			if err := json.Unmarshal(body, &apiData); err == nil {
-				envelope.Data = apiData
+	// Prefetch API data and resolved experiments under one shared 2-second
+	// deadline (ptone/scion#5699) so the worst-case shell delay stays bounded
+	// at 2 seconds across both in-process calls.
+	const prefetchBudget = 2 * time.Second
+	apiPath := resolveAPIPath(r.URL.Path)
+	wantPageData := apiPath != "" && ws.hubHandler != nil
+	wantExperiments := envelope.User != nil && accessToken != "" && ws.hubHandler != nil
+	if wantPageData || wantExperiments {
+		prefetchCtx, cancel := context.WithTimeout(r.Context(), prefetchBudget)
+		defer cancel()
+
+		// Prefetch API data if Hub is mounted and the route maps to an API path.
+		if wantPageData {
+			if body, ok := ws.prefetchHubGET(prefetchCtx, apiPath, accessToken); ok {
+				var apiData interface{}
+				if err := json.Unmarshal(body, &apiData); err == nil {
+					envelope.Data = apiData
+				}
 			}
 		}
-	}
 
-	// Embed the resolved experiment map (ptone/scion#2489), so the client
-	// can skip its boot request for GET /api/v1/experiments. Only for a
-	// signed-in shell with a session hub token, and only through that
-	// endpoint itself, called in-process as the session user: the hub's own
-	// route authorization decides, exactly as for the client's request. An
-	// anonymous shell (login, invite, a visitor without a session) never
-	// carries it; any non-200 answer leaves it out and the client falls
-	// back to its own request.
-	if envelope.User != nil && accessToken != "" && ws.hubHandler != nil {
-		if body, ok := ws.prefetchHubGET(r.Context(), "/api/v1/experiments", accessToken); ok {
-			var exp experimentsResponse
-			if err := json.Unmarshal(body, &exp); err == nil && exp.Experiments != nil {
-				envelope.Experiments = exp.Experiments
+		// Embed the resolved experiment map (ptone/scion#2489), so the client
+		// can skip its boot request for GET /api/v1/experiments. Only for a
+		// signed-in shell with a session hub token, and only through that
+		// endpoint itself, called in-process as the session user: the hub's own
+		// route authorization decides, exactly as for the client's request. An
+		// anonymous shell (login, invite, a visitor without a session) never
+		// carries it; any non-200 answer leaves it out and the client falls
+		// back to its own request.
+		if wantExperiments {
+			if body, ok := ws.prefetchHubGET(prefetchCtx, "/api/v1/experiments", accessToken); ok {
+				var exp experimentsResponse
+				if err := json.Unmarshal(body, &exp); err == nil && exp.Experiments != nil {
+					envelope.Experiments = exp.Experiments
+				}
 			}
 		}
 	}
@@ -2210,15 +2223,18 @@ func (ws *WebServer) prefetchPageData(r *http.Request) template.JS {
 
 // prefetchHubGET serves a synthetic GET for apiPath through the mounted Hub
 // API in-process, with accessToken (if any) as the bearer token, and
-// returns the body of a 200 answer. It has a 2-second deadline. The shell
-// head is already sent when this runs (spaHandler), so a panic here must
-// not cut the document short: it degrades to no data, like a timeout or an
-// error status. parent is used for cancellation only: the request's
-// identity comes from the Authorization header alone (the web session user
-// lives under a context key the hub does not read), so the token decides.
-func (ws *WebServer) prefetchHubGET(parent context.Context, apiPath, accessToken string) ([]byte, bool) {
-	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
-	defer cancel()
+// returns the body of a 200 answer. Callers supply the deadline on ctx
+// (prefetchPageData shares one 2-second deadline across all prefetches for a
+// shell). The shell head is already sent when this runs (spaHandler), so a
+// panic here must not cut the document short: it degrades to no data, like a
+// timeout or an error status. ctx is used for cancellation and deadline only:
+// the request's identity comes from the Authorization header alone (the web
+// session user lives under a context key the hub does not read), so the token
+// decides.
+func (ws *WebServer) prefetchHubGET(ctx context.Context, apiPath, accessToken string) ([]byte, bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
 
 	apiReq, err := http.NewRequestWithContext(ctx, http.MethodGet, apiPath, nil)
 	if err != nil {
@@ -4101,7 +4117,6 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				} else if user.Role == "admin" {
 					bindingSuperAdmin = "ensure"
 				}
-				ws.logger().Info("invite audit: user_activated", "email", proxyUser.Email, "user_id", user.ID)
 			} else {
 				// Update last login and backfill profile
 				user.LastLogin = time.Now()
@@ -4134,6 +4149,9 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				ws.logger().Warn("Failed to update user via proxy auth", "email", proxyUser.Email, "error", err)
 				syncGrants = false
 			} else {
+				if activating {
+					LogInviteAudit(ctx, ws.auditLogger(), InviteAuditUserActivated, proxyUser.Email, "", user.ID, proxyUser.Email, nil)
+				}
 				// Apply binding changes only after UpdateUser has succeeded.
 				switch bindingSuperAdmin {
 				case "ensure":
@@ -4373,9 +4391,12 @@ func (ws *WebServer) saveReturnTo(w http.ResponseWriter, r *http.Request, sessio
 // Route: GET /auth/login/{provider}
 // Also handles GET /auth/login (redirects to /login page).
 func (ws *WebServer) handleOAuthLogin(w http.ResponseWriter, r *http.Request) {
-	// Extract provider from path: /auth/login/{provider}
-	provider := strings.TrimPrefix(r.URL.Path, "/auth/login/")
-	provider = strings.TrimSuffix(provider, "/")
+	// Extract provider from path: /auth/login/{provider} (or empty for /auth/login)
+	var provider string
+	if p := r.URL.Path; p != "/auth/login" {
+		provider = strings.TrimPrefix(p, "/auth/login/")
+		provider = strings.TrimSuffix(provider, "/")
+	}
 
 	// If no provider specified, redirect to SPA login page
 	if provider == "" {
@@ -4606,9 +4627,6 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			} else if user.Role == "admin" {
 				bindingSuperAdmin = "ensure"
 			}
-			// Log the activation via slog (WebServer does not have a structured
-			// audit logger; the hub.Server audit path covers API/CLI auth).
-			ws.logger().Info("invite audit: user_activated", "email", userInfo.Email, "user_id", user.ID)
 		} else {
 			// Update last login
 			user.LastLogin = time.Now()
@@ -4645,6 +4663,9 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			ws.logger().Warn("Failed to update user on login", "email", userInfo.Email, "error", err)
 			syncGrants = false
 		} else {
+			if activating {
+				LogInviteAudit(ctx, ws.auditLogger(), InviteAuditUserActivated, userInfo.Email, "", user.ID, userInfo.Email, nil)
+			}
 			// Apply binding changes only after UpdateUser has succeeded.
 			switch bindingSuperAdmin {
 			case "ensure":

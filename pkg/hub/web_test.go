@@ -1965,6 +1965,56 @@ func TestOAuthLogin_NoProvider_RedirectsToLoginPage(t *testing.T) {
 	assert.Equal(t, "/login", resp.Header.Get("Location"))
 }
 
+func TestOAuthLogin_ExactPath_NoTrailingSlashRedirect(t *testing.T) {
+	t.Run("redirects directly to /login without 307", func(t *testing.T) {
+		ws := newTestWebServer(t, WebServerConfig{})
+
+		req := httptest.NewRequest(http.MethodGet, "/auth/login", nil)
+		rec := httptest.NewRecorder()
+
+		ws.Handler().ServeHTTP(rec, req)
+
+		resp := rec.Result()
+		assert.Equal(t, http.StatusFound, resp.StatusCode, "GET /auth/login should reach handleOAuthLogin directly without a trailing-slash redirect")
+		assert.Equal(t, "/login", resp.Header.Get("Location"))
+	})
+
+	t.Run("preserves returnTo query parameter", func(t *testing.T) {
+		ws := newTestWebServer(t, WebServerConfig{})
+
+		req := httptest.NewRequest(http.MethodGet, "/auth/login?returnTo=/projects/alpha", nil)
+		rec := httptest.NewRecorder()
+
+		ws.Handler().ServeHTTP(rec, req)
+
+		resp := rec.Result()
+		assert.Equal(t, http.StatusFound, resp.StatusCode)
+		assert.Equal(t, "/login", resp.Header.Get("Location"))
+
+		checkReq := httptest.NewRequest(http.MethodGet, "/login", nil)
+		for _, c := range resp.Cookies() {
+			checkReq.AddCookie(c)
+		}
+		sess, err := ws.sessionStore.Get(checkReq, webSessionName)
+		require.NoError(t, err)
+		assert.Equal(t, "/projects/alpha", sess.Values[sessKeyReturnTo])
+	})
+
+	t.Run("bypasses maintenance mode directly", func(t *testing.T) {
+		ws := newTestWebServer(t, WebServerConfig{})
+		ws.SetMaintenanceState(NewMaintenanceState(true, "scheduled maintenance"))
+
+		req := httptest.NewRequest(http.MethodGet, "/auth/login", nil)
+		rec := httptest.NewRecorder()
+
+		ws.Handler().ServeHTTP(rec, req)
+
+		resp := rec.Result()
+		assert.Equal(t, http.StatusFound, resp.StatusCode)
+		assert.Equal(t, "/login", resp.Header.Get("Location"))
+	})
+}
+
 func TestOAuthCallback_StateMismatch(t *testing.T) {
 	ws := newTestWebServer(t, WebServerConfig{
 		BaseURL: "http://localhost:8080",
@@ -2113,6 +2163,8 @@ func TestIsPublicRoute(t *testing.T) {
 		{"/shoelace/.hidden", false},
 		{"/shoelace/assets/.icons/check.svg", false},
 		{"/shoelace/\\..\\index.html", false},
+		{"/auth/login", true},
+		{"/auth/login/", true},
 		{"/auth/login/google", true},
 		{"/auth/callback/google", true},
 		{"/auth/me", true},

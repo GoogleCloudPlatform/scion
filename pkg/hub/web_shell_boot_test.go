@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -340,5 +341,122 @@ func TestSPAShell_FailureAfterFlush(t *testing.T) {
 		assert.NotContains(t, w.written.String(), "u@example.com")
 		assert.NotContains(t, w.written.String(), "__SCION_DATA__")
 		assert.Equal(t, "no-store", w.header.Get("Cache-Control"), "headers are set before the first write")
+	})
+}
+
+// TestSPAShell_PrefetchSharedDeadline verifies ptone/scion#5699: both the
+// page-resource prefetch and the /api/v1/experiments prefetch share a single
+// 2-second deadline derived in prefetchPageData, rather than each getting its
+// own 2-second budget.
+func TestSPAShell_PrefetchSharedDeadline(t *testing.T) {
+	renderWithSession := func(t *testing.T, ws *WebServer, path string) map[string]json.RawMessage {
+		t.Helper()
+		setupReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		setupRec := httptest.NewRecorder()
+		sess, err := ws.sessionStore.Get(setupReq, webSessionName)
+		require.NoError(t, err)
+		sess.Values[sessKeyHubAccessToken] = "test-access-token"
+		require.NoError(t, sess.Save(setupReq, setupRec))
+
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		for _, c := range setupRec.Result().Cookies() {
+			req.AddCookie(c)
+		}
+		req = req.WithContext(setWebSessionUser(req.Context(), &webSessionUser{
+			UserID: "u-prefetch",
+			Email:  "prefetch@example.com",
+			Name:   "Prefetch User",
+		}))
+		rec := httptest.NewRecorder()
+		ws.spaHandler()(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		return shellInitialData(t, rec.Body.String())
+	}
+
+	t.Run("both calls share one 2s deadline", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ws := newTestWebServer(t, WebServerConfig{})
+			var (
+				d1, d2 time.Time
+				ok1    bool
+				ok2    bool
+				rem2   time.Duration
+			)
+			ws.MountHubAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/agents/a-shared":
+					d1, ok1 = r.Context().Deadline()
+					time.Sleep(1500 * time.Millisecond)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"id":"a-shared","name":"shared"}`))
+				case "/api/v1/experiments":
+					d2, ok2 = r.Context().Deadline()
+					rem2 = time.Until(d2)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"experiments":{"hub.demo":true}}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}), func(ctx context.Context) error { return nil })
+
+			fields := renderWithSession(t, ws, "/agents/a-shared")
+			require.True(t, ok1, "page data call must carry a deadline")
+			require.True(t, ok2, "experiments call must carry a deadline")
+			assert.True(t, d1.Equal(d2), "both calls must share the exact same deadline (got %v vs %v)", d1, d2)
+			assert.Equal(t, 500*time.Millisecond, rem2, "second call must see only the remaining budget")
+			assert.Contains(t, fields, "data")
+			assert.Contains(t, fields, "experiments")
+		})
+	})
+
+	t.Run("first call exhausts budget so total delay stays 2s", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ws := newTestWebServer(t, WebServerConfig{})
+			expCalled := false
+			ws.MountHubAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/experiments" {
+					expCalled = true
+				}
+				<-r.Context().Done()
+				http.Error(w, "timeout", http.StatusGatewayTimeout)
+			}), func(ctx context.Context) error { return nil })
+
+			start := time.Now()
+			fields := renderWithSession(t, ws, "/agents/a-slow")
+			elapsed := time.Since(start)
+
+			assert.Equal(t, 2*time.Second, elapsed, "total prefetch time must be bounded by a single 2s deadline")
+			assert.False(t, expCalled, "expired shared context must not start a second prefetch call")
+			assert.NotContains(t, fields, "data")
+			assert.NotContains(t, fields, "experiments")
+			assert.Contains(t, fields, "user")
+		})
+	})
+
+	t.Run("second call bounded by remaining budget after slow first call", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ws := newTestWebServer(t, WebServerConfig{})
+			ws.MountHubAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/agents/a-partial":
+					time.Sleep(1500 * time.Millisecond)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"id":"a-partial","name":"partial"}`))
+				case "/api/v1/experiments":
+					<-r.Context().Done()
+					http.Error(w, "timeout", http.StatusGatewayTimeout)
+				default:
+					http.NotFound(w, r)
+				}
+			}), func(ctx context.Context) error { return nil })
+
+			start := time.Now()
+			fields := renderWithSession(t, ws, "/agents/a-partial")
+			elapsed := time.Since(start)
+
+			assert.Equal(t, 2*time.Second, elapsed, "combined time of both calls must stay within 2s")
+			assert.Contains(t, fields, "data")
+			assert.NotContains(t, fields, "experiments")
+		})
 	})
 }
