@@ -793,12 +793,9 @@ var (
 	}
 )
 
-// RegisterLocalSCMProvider registers a provider builder used by
-// NewLocalSCMRegistry for local CLI remote template fetches. Additional
-// providers (such as Azure DevOps and Bitbucket) register here and are picked
-// up automatically by DetectRemoteSource, SCMRepoForURL, ValidateRemoteURI,
-// and FetchRemoteTemplateWithOptions.
-func RegisterLocalSCMProvider(p scm.Provider, build LocalSCMProviderBuilder) {
+// registerLocalSCMProvider registers a provider builder used by
+// NewLocalSCMRegistry for local CLI remote template fetches.
+func registerLocalSCMProvider(p scm.Provider, build LocalSCMProviderBuilder) {
 	if !p.Valid() || build == nil {
 		return
 	}
@@ -867,9 +864,8 @@ func resolveSCMRegistry(opts FetchOptions, lim scmfetch.Limits) *scmfetch.Regist
 }
 
 // NewLocalSCMRegistry builds an *scmfetch.Registry populated with every
-// registered local SCM provider (GitHub and GitLab by default, plus any
-// provider registered via RegisterLocalSCMProvider), each configured with
-// remotefetch.NetworkSystem and lim.
+// registered local SCM provider (GitHub, GitLab, Azure DevOps, and Bitbucket
+// by default), each configured with remotefetch.NetworkSystem and lim.
 func NewLocalSCMRegistry(lim scmfetch.Limits) *scmfetch.Registry {
 	localSCMProvidersMu.RLock()
 	builders := make([]LocalSCMProviderBuilder, 0, len(localSCMProviders))
@@ -961,6 +957,25 @@ func defaultLocalBitbucketFetcher(lim scmfetch.Limits) scmfetch.Fetcher {
 	}))
 }
 
+// parseSCMURLWithRegistry dispatches uri directly to the detected provider's
+// ParseWebURL when its host is registered in reg, so provider-specific errors
+// (such as GitHub's "invalid GitHub source URL (...)" for http://, non-443
+// ports, and userinfo) retain their provider name rather than falling back to
+// scmfetch.Registry.ForURL's generic "SCM" pre-check errors.
+func parseSCMURLWithRegistry(reg *scmfetch.Registry, uri string) (scmfetch.Fetcher, scmfetch.Source, error) {
+	if reg != nil {
+		if u, err := url.Parse(uri); err == nil {
+			if entry, ok := reg.HostTable().LookupWebHost(u.Hostname()); ok {
+				if f, registered := reg.Fetcher(entry.Provider); registered {
+					src, perr := f.ParseWebURL(uri)
+					return f, src, perr
+				}
+			}
+		}
+	}
+	return reg.ForURL(uri)
+}
+
 // fetchSCMFolder fetches a folder from a registered SCM repository via
 // scmfetch.Registry into destPath opened as an *os.Root. No git binary is
 // invoked.
@@ -973,7 +988,7 @@ func (f *remoteFetcher) fetchSCMFolder(ctx context.Context, uri, destPath string
 	if reg == nil {
 		reg = resolveSCMRegistry(FetchOptions{}, lim)
 	}
-	fetcher, src, err := reg.ForURL(uri)
+	fetcher, src, err := parseSCMURLWithRegistry(reg, uri)
 	if err != nil {
 		return err
 	}
@@ -1629,8 +1644,9 @@ func ValidateRemoteURI(uri string) error {
 
 	switch remoteType {
 	case RemoteTypeSCM:
-		// Validate SCM URL format via the registered provider fetcher
-		_, _, err := activeDetectionRegistry().ForURL(uri)
+		// Validate SCM URL format via the detected provider's ParseWebURL
+		// so provider-specific error wording (including GitHub parity) is preserved.
+		_, _, err := parseSCMURLWithRegistry(activeDetectionRegistry(), uri)
 		return err
 
 	case RemoteTypeArchive:

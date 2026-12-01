@@ -340,3 +340,47 @@ func TestResolveFetchCredential_LegacyGitHubFieldsDoNotLeakToOtherProviders(t *t
 		assert.Equal(t, scmfetch.AnonScope, ado.gotCred.Scope)
 	})
 }
+
+// TestGitHubCLIErrorWordingByteIdentical pins the exact base error wording for
+// invalid GitHub CLI URLs (http scheme, non-443 port, userinfo) across both
+// ValidateRemoteURI and FetchRemoteTemplateWithOptions.
+func TestGitHubCLIErrorWordingByteIdentical(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cases := []struct {
+		name string
+		uri  string
+		want string
+	}{
+		{
+			name: "http scheme on github.com",
+			uri:  "http://github.com/o/r/tree/main/x",
+			want: "invalid GitHub source URL (unsupported GitHub source URL)",
+		},
+		{
+			name: "non-443 port on github.com",
+			uri:  "https://github.com:8443/o/r/tree/main/x",
+			want: "invalid GitHub source URL (unsupported GitHub source URL)",
+		},
+		{
+			name: "userinfo on github.com",
+			uri:  "https://user:pw@github.com/o/r/tree/main/x",
+			want: "invalid GitHub source URL (source URL must not include a username or password)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("ValidateRemoteURI/"+tc.name, func(t *testing.T) {
+			err := ValidateRemoteURI(tc.uri)
+			require.Error(t, err)
+			assert.Equal(t, tc.want, err.Error())
+		})
+		t.Run("FetchRemoteTemplateWithOptions/"+tc.name, func(t *testing.T) {
+			_, err := FetchRemoteTemplateWithOptions(context.Background(), tc.uri, FetchOptions{PrivateCacheDir: true})
+			require.Error(t, err)
+			assert.Equal(t, "failed to fetch GitHub folder: "+tc.want, err.Error())
+		})
+	}
+
+	// Smoke-check unexported registerLocalSCMProvider ignores invalid/nil args.
+	registerLocalSCMProvider("", nil)
+}
