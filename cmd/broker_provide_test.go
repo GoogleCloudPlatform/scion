@@ -484,7 +484,7 @@ func TestRunBrokerProvide_ExplicitPathDiffersFromStoredPathRejected(t *testing.T
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already provides this project")
 	assert.Contains(t, err.Error(), "path not changed")
-	assert.Contains(t, err.Error(), "withdraw")
+	assert.Contains(t, err.Error(), "scion runtime-broker withdraw")
 	assert.Empty(t, mock.adds, "no AddProvider request may be sent when explicit --path differs")
 }
 
@@ -592,4 +592,20 @@ func TestProvidePathsEqual(t *testing.T) {
 	assert.True(t, providePathsEqual(realDir, filepath.Join(dir, "repo", "sub", "..", ".scion"), false))
 	assert.False(t, providePathsEqual(realDir, filepath.Join(dir, "other", ".scion"), false))
 	assert.False(t, providePathsEqual("", realDir, false))
+}
+
+func TestCheckExistingProviderPath_ListProvidersErrorFailsClosed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"code":"internal_error","message":"db unavailable"}}`))
+	}))
+	defer srv.Close()
+
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+
+	err = checkExistingProviderPath(context.Background(), client, "p-web", "broker-1", "local-broker", "web-app", "/srv/repo", true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to check existing providers")
 }

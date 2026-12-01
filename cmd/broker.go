@@ -1696,9 +1696,9 @@ func checkExistingProviderPath(ctx context.Context, client hubclient.Client, pro
 			return nil
 		}
 		if p.LocalPath != "" {
-			return fmt.Errorf("broker %q already provides this project (current path: %q); path not changed — to change it, run 'scion broker withdraw' first and then re-run 'scion broker provide --path'", brokerName, p.LocalPath)
+			return fmt.Errorf("broker %q already provides this project (current path: %q); path not changed — to change it, run 'scion runtime-broker withdraw' first and then re-run 'scion runtime-broker provide --path'", brokerName, p.LocalPath)
 		}
-		return fmt.Errorf("broker %q already provides this project (no local path registered); path not changed — to set a local path, run 'scion broker withdraw' first and then re-run 'scion broker provide --path'", brokerName)
+		return fmt.Errorf("broker %q already provides this project (no local path registered); path not changed — to set a local path, run 'scion runtime-broker withdraw' first and then re-run 'scion runtime-broker provide --path'", brokerName)
 	}
 	return nil
 }
