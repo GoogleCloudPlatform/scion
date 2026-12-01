@@ -349,6 +349,17 @@ func (s *Server) resolveHeadlessPreCapRoleForToken(
 		requestedRole = AgentRoleNone
 		roleExplicit = true
 	}
+	// ptone/scion#10412 R1 (ruling A): when the effective token at fire is
+	// installation and the stored role was defaulted by the general ladder
+	// (source "ladder"), re-classify under the installation ladder without
+	// ever raising above the stored role.
+	if isInstallation && !noAuth && roleSource == AgentRoleSourceLadder && requestedRole != "" {
+		lowered := minRole(requestedRole, defaultAgentRole)
+		if CompareRoles(lowered, requestedRole) < 0 {
+			capSource = AgentRoleSourceInstallationDefault
+		}
+		requestedRole = lowered
+	}
 
 	if auth.PrincipalKind == store.DelegationPrincipalAgent {
 		parentRole, msgMode := s.fireParentAgentRoleCeiling(ctx, auth)
