@@ -137,6 +137,7 @@ var deliveryMetadataAllowlist = map[string]bool{
 // The recipient and version fields are stripped to save tokens.
 type deliveryMessage struct {
 	Timestamp   string            `json:"timestamp"`
+	MessageID   string            `json:"message_id,omitempty"`
 	Sender      string            `json:"sender"`
 	Recipients  string            `json:"recipients,omitempty"`
 	Msg         string            `json:"msg"`
@@ -159,6 +160,7 @@ func FormatForDelivery(msg *StructuredMessage) string {
 	allowTriggerCategory := msg.Type == TypeSystem && msg.Sender == "trigger" && msg.SenderID == "TRIGGER"
 	dm := deliveryMessage{
 		Timestamp:   msg.Timestamp,
+		MessageID:   msg.StoredMessageID,
 		Sender:      msg.Sender,
 		Recipients:  msg.Recipients,
 		Msg:         msg.Msg,
