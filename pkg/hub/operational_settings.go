@@ -939,6 +939,19 @@ func (o *OperationalSettings) updateInternal(
 	origin string,
 	skipAgentLimitsCrossSection bool,
 ) (int64, bool, error) {
+	return o.updateInternalWithTxHook(ctx, section, doc, updatedBy, expectedRevision, origin, skipAgentLimitsCrossSection, nil)
+}
+
+func (o *OperationalSettings) updateInternalWithTxHook(
+	ctx context.Context,
+	section string,
+	doc json.RawMessage,
+	updatedBy string,
+	expectedRevision int64,
+	origin string,
+	skipAgentLimitsCrossSection bool,
+	txHook func(ctx context.Context, tx store.Store) error,
+) (int64, bool, error) {
 	if err := o.checkWriteGuard(ctx, section); err != nil {
 		return 0, false, err
 	}
@@ -957,7 +970,24 @@ func (o *OperationalSettings) updateInternal(
 		}
 	}
 
-	result, err := o.store.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+	var result *store.HubSetting
+	var err error
+	if txHook != nil {
+		if txStore, ok := o.store.(store.Store); ok {
+			err = txStore.WithTx(ctx, func(tx store.Store) error {
+				var uErr error
+				result, uErr = tx.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+				if uErr != nil {
+					return uErr
+				}
+				return txHook(ctx, tx)
+			})
+		} else {
+			result, err = o.store.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+		}
+	} else {
+		result, err = o.store.UpsertHubSetting(ctx, section, doc, updatedBy, expectedRevision, origin)
+	}
 	if err != nil {
 		return 0, false, err
 	}
@@ -2118,6 +2148,7 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 	// the role definition (and fall back with a warning if missing/ineligible).
 	// When the experiment is off, normalize anything other than member/viewer
 	// to member (design D6). "" stays unset here (clear semantics).
+	prevDefaultRole := s.config.DefaultUserRole
 	defaultRole := snap.DefaultUserRole
 	if defaultRole != "" && !s.experimentEnabled(experiments.CustomDefaultUserRole) {
 		if n := normalizedDefaultRole(defaultRole); n != defaultRole {
@@ -2133,6 +2164,7 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		s.config.DefaultUserRole = ""
 		applied = append(applied, "default_user_role")
 	}
+	defaultRoleChanged := s.config.DefaultUserRole != prevDefaultRole
 
 	// GitHub App non-sensitive config. In a DB-backed snapshot without an
 	// app_id the startup values are used, so clearing the section reverts
@@ -2513,11 +2545,16 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		"secrets.backend",
 	}
 
-	// hub.lifecycle_events, hub.triggers, and tokenomics.usage_ledger are read on every apply.
+	// hub.lifecycle_events, hub.triggers, and tokenomics.usage_ledger are read on every apply;
+	// hub-members default role is reconciled only when the effective default_user_role changed
+	// (including when hub.custom_default_user_role toggles a custom role on or off).
 	s.reconcileLifecycleEvents(context.Background())
 	s.reconcileTriggerDrainer(context.Background())
 	s.reconcileUsageLedgerAsync(context.Background())
 	s.reconcileTokenBudgets(context.Background())
+	if defaultRoleChanged {
+		s.reconcileHubMembersDefaultRole(context.Background())
+	}
 
 	return map[string]interface{}{
 		"applied":          applied,

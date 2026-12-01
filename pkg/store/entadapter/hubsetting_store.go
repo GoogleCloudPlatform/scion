@@ -52,7 +52,11 @@ func isOperationalSection(section string) bool {
 // then revision row) and runs under SQLite's single writer, so concurrent
 // writers get distinct, increasing values.
 func bumpSettingsRevision(ctx context.Context, tx *ent.Tx) (int64, error) {
-	err := tx.HubSetting.Create().
+	return bumpSettingsRevisionClient(ctx, tx.Client())
+}
+
+func bumpSettingsRevisionClient(ctx context.Context, client *ent.Client) (int64, error) {
+	err := client.HubSetting.Create().
 		SetSection(store.HubSettingsRevisionSection).
 		SetValue(json.RawMessage(`{}`)).
 		SetRevision(1).
@@ -62,7 +66,7 @@ func bumpSettingsRevision(ctx context.Context, tx *ent.Tx) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("bump settings revision: %w", err)
 	}
-	row, err := tx.HubSetting.Query().
+	row, err := client.HubSetting.Query().
 		Where(hubsetting.SectionEQ(store.HubSettingsRevisionSection)).
 		Only(ctx)
 	if err != nil {
@@ -74,6 +78,7 @@ func bumpSettingsRevision(ctx context.Context, tx *ent.Tx) (int64, error) {
 // HubSettingStore implements store.HubSettingStore backed by Ent.
 type HubSettingStore struct {
 	client *ent.Client
+	inTx   bool
 }
 
 // NewHubSettingStore creates a new Ent-backed HubSettingStore.
@@ -168,6 +173,13 @@ func (s *HubSettingStore) UpsertHubSetting(
 	expectedRevision int64,
 	origin string,
 ) (*store.HubSetting, error) {
+	if s.inTx {
+		out, err := s.upsertHubSettingInClient(ctx, s.client, section, value, updatedBy, expectedRevision, origin)
+		if errors.Is(err, errHubSettingCreateRace) {
+			return nil, store.ErrRevisionConflict
+		}
+		return out, err
+	}
 	return retryHubSettingCreateRace(section, expectedRevision, func() (*store.HubSetting, error) {
 		return s.upsertHubSettingOnce(ctx, section, value, updatedBy, expectedRevision, origin)
 	})
@@ -219,8 +231,6 @@ func (s *HubSettingStore) upsertHubSettingOnce(
 	if section == store.HubSettingsRevisionSection {
 		return nil, errSettingsRevisionRowReserved
 	}
-	useLock := s.usesRowLocks()
-	bump := isOperationalSection(section)
 
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
@@ -228,8 +238,39 @@ func (s *HubSettingStore) upsertHubSettingOnce(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	out, err := s.upsertHubSettingInClient(ctx, tx.Client(), section, value, updatedBy, expectedRevision, origin)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		if isHubSettingSectionConflict(err) {
+			return nil, errHubSettingCreateRace
+		}
+		return nil, fmt.Errorf("upsert hub setting: commit: %w", err)
+	}
+	return out, nil
+}
+
+// upsertHubSettingInClient performs the hub-setting upsert inside an active
+// transaction-bound Ent client (either from upsertHubSettingOnce or an outer
+// CompositeStore.WithTx).
+func (s *HubSettingStore) upsertHubSettingInClient(
+	ctx context.Context,
+	client *ent.Client,
+	section string,
+	value json.RawMessage,
+	updatedBy string,
+	expectedRevision int64,
+	origin string,
+) (*store.HubSetting, error) {
+	if section == store.HubSettingsRevisionSection {
+		return nil, errSettingsRevisionRowReserved
+	}
+	useLock := s.usesRowLocks()
+	bump := isOperationalSection(section)
+
 	// Look up existing row (with FOR UPDATE on Postgres).
-	q := tx.HubSetting.Query().Where(hubsetting.SectionEQ(section))
+	q := client.HubSetting.Query().Where(hubsetting.SectionEQ(section))
 	if useLock {
 		q = q.ForUpdate()
 	}
@@ -242,7 +283,7 @@ func (s *HubSettingStore) upsertHubSettingOnce(
 			return nil, store.ErrRevisionConflict
 		}
 		// Create the row (expectedRevision == 0 or -1).
-		create := tx.HubSetting.Create().
+		create := client.HubSetting.Create().
 			SetSection(section).
 			SetValue(value).
 			SetRevision(1)
@@ -262,15 +303,9 @@ func (s *HubSettingStore) upsertHubSettingOnce(
 		}
 		var settingsRev int64
 		if bump {
-			if settingsRev, err = bumpSettingsRevision(ctx, tx); err != nil {
+			if settingsRev, err = bumpSettingsRevisionClient(ctx, client); err != nil {
 				return nil, fmt.Errorf("upsert hub setting: %w", err)
 			}
-		}
-		if err := tx.Commit(); err != nil {
-			if isHubSettingSectionConflict(err) {
-				return nil, errHubSettingCreateRace
-			}
-			return nil, fmt.Errorf("upsert hub setting: commit create: %w", err)
 		}
 		out := entHubSettingToStore(row)
 		out.SettingsRevision = settingsRev
@@ -292,7 +327,7 @@ func (s *HubSettingStore) upsertHubSettingOnce(
 
 	// Update: bump revision, set new value.
 	newRevision := existing.Revision + 1
-	update := tx.HubSetting.UpdateOneID(existing.ID).
+	update := client.HubSetting.UpdateOneID(existing.ID).
 		SetValue(value).
 		SetRevision(newRevision)
 	if updatedBy != "" {
@@ -309,12 +344,9 @@ func (s *HubSettingStore) upsertHubSettingOnce(
 	}
 	var settingsRev int64
 	if bump {
-		if settingsRev, err = bumpSettingsRevision(ctx, tx); err != nil {
+		if settingsRev, err = bumpSettingsRevisionClient(ctx, client); err != nil {
 			return nil, fmt.Errorf("upsert hub setting: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("upsert hub setting: commit update: %w", err)
 	}
 	out := entHubSettingToStore(row)
 	out.SettingsRevision = settingsRev

@@ -135,7 +135,7 @@ pkg/hub/decisions_bell_test.go | 5
 pkg/hub/decisions_dismiss_bell_test.go | 1
 pkg/hub/decisions_project_test.go | 1
 pkg/hub/decisions_test.go | 1
-pkg/hub/default_user_role_grants_test.go | 4
+pkg/hub/default_user_role_grants_test.go | 1
 pkg/hub/default_user_role_test.go | 1
 pkg/hub/deferred_delete_rowless_test.go | 1
 pkg/hub/deletion_redact_test.go | 1
