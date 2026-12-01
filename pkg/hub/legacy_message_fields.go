@@ -149,7 +149,8 @@ func checkLegacyMessageObject(obj map[string]json.RawMessage, policy legacyField
 // via strings.EqualFold to align with encoding/json.
 func findLegacyMessageField(body []byte, policy legacyFieldPolicy) (field, replacement string) {
 	var top map[string]json.RawMessage
-	if err := json.Unmarshal(body, &top); err != nil || top == nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if err := dec.Decode(&top); err != nil || top == nil {
 		return "", ""
 	}
 	if f, r := checkLegacyMessageObject(top, policy); f != "" {
@@ -170,6 +171,18 @@ func findLegacyMessageField(body []byte, policy legacyFieldPolicy) (field, repla
 		}
 	}
 	return "", ""
+}
+
+// hasTrailingJSONData reports whether body contains a valid first JSON value
+// followed by non-whitespace trailing data.
+func hasTrailingJSONData(body []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var first json.RawMessage
+	if err := dec.Decode(&first); err != nil {
+		return false
+	}
+	var extra json.RawMessage
+	return dec.Decode(&extra) != io.EOF
 }
 
 // rejectDecodedLegacyMessageFields enforces the retired-field 400 on decoded
@@ -221,11 +234,15 @@ func (s *Server) rejectLegacyMessageFields(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	field, replacement := findLegacyMessageField(body, policy)
-	if field == "" {
-		return false
+	if field != "" {
+		writeLegacyMessageFieldError(w, field, replacement)
+		return true
 	}
-	writeLegacyMessageFieldError(w, field, replacement)
-	return true
+	if hasTrailingJSONData(body) {
+		BadRequest(w, "Invalid request body: unexpected trailing data after JSON value")
+		return true
+	}
+	return false
 }
 
 func writeLegacyMessageFieldError(w http.ResponseWriter, field, replacement string) {
@@ -266,8 +283,7 @@ func (s *Server) validateAndBindBrokerInboundSurface(
 			map[string]interface{}{"field": "surface"})
 		return "", false
 	}
-	surfaceChannel, err := messaging.SurfaceToChannel(surface)
-	if err != nil {
+	if _, err := messaging.SurfaceToChannel(surface); err != nil {
 		ValidationError(w, fmt.Sprintf("invalid surface %q", surface),
 			map[string]interface{}{"field": "surface"})
 		return "", false
@@ -333,31 +349,29 @@ func (s *Server) validateAndBindBrokerInboundSurface(
 			}
 		}
 	}
-	if expectedSurface, mapErr := s.channelToSurfaceStrict(spokeChannel); mapErr == nil && expectedSurface != "" && expectedSurface != "native" {
-		if surface != expectedSurface {
+	expectedSurface, mapErr := s.channelToSurfaceStrict(spokeChannel)
+	if mapErr != nil || expectedSurface == "" || expectedSurface == "native" {
+		// Fail closed: every broker plugin delivering inbound messages must
+		// resolve to a built-in or declared non-native external surface.
+		writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
+			fmt.Sprintf("authenticated plugin %q has no declared external surface; declare a surface in plugin registration", spokeChannel),
+			map[string]interface{}{"field": "surface"})
+		return "", false
+	}
+	if surface != expectedSurface {
+		writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
+			fmt.Sprintf("surface %q does not match authenticated plugin surface %q", surface, expectedSurface),
+			map[string]interface{}{"field": "surface", "expected": expectedSurface})
+		return "", false
+	}
+	if bodyChannel != "" && bodyChannel != spokeChannel {
+		bodySurf, bodyErr := s.channelToSurfaceStrict(bodyChannel)
+		if bodyErr != nil || bodySurf != expectedSurface {
 			writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
-				fmt.Sprintf("surface %q does not match authenticated plugin surface %q", surface, expectedSurface),
-				map[string]interface{}{"field": "surface", "expected": expectedSurface})
+				fmt.Sprintf("message.channel %q does not match authenticated plugin channel %q", bodyChannel, spokeChannel),
+				map[string]interface{}{"field": "channel", "expected": spokeChannel})
 			return "", false
 		}
-		if bodyChannel != "" && bodyChannel != spokeChannel {
-			bodySurf, bodyErr := s.channelToSurfaceStrict(bodyChannel)
-			if bodyErr != nil || bodySurf != expectedSurface {
-				writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
-					fmt.Sprintf("message.channel %q does not match authenticated plugin channel %q", bodyChannel, spokeChannel),
-					map[string]interface{}{"field": "channel", "expected": spokeChannel})
-				return "", false
-			}
-		}
-		return spokeChannel, true
-	}
-	// Custom plugin name without a built-in surface mapping: still bind
-	// bodyChannel if supplied and use the spoke's routing key.
-	if bodyChannel != "" && bodyChannel != spokeChannel && bodyChannel != surface && bodyChannel != surfaceChannel {
-		writeError(w, http.StatusBadRequest, ErrCodeInboundSurfaceMismatch,
-			fmt.Sprintf("message.channel %q does not match authenticated plugin channel %q", bodyChannel, spokeChannel),
-			map[string]interface{}{"field": "channel", "expected": spokeChannel})
-		return "", false
 	}
 	return spokeChannel, true
 }

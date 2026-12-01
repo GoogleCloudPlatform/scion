@@ -49,9 +49,10 @@ const (
 )
 
 // inboundPayload is the JSON body sent to the hub API inbound endpoint.
-// Plugin authors copying this reference broker must set InboundConversation.Surface
-// (via Configure["surface"]) to their external surface name because the hub
-// requires a non-native top-level surface on POST /api/v1/broker/inbound.
+// Plugin authors copying this reference broker must declare a valid non-native
+// external surface in plugin registration and set InboundConversation.Surface
+// (via Configure["surface"]) to match it, because the hub binds POST
+// /api/v1/broker/inbound to the authenticated plugin's declared/mapped surface.
 type inboundPayload struct {
 	Topic   string                      `json:"topic"`
 	Message *messages.StructuredMessage `json:"message"`
@@ -111,9 +112,10 @@ func New(log *slog.Logger) *RefBroker {
 // Configure sets up the reference broker from the provided config map.
 // Recognized keys: hub_url, hmac_key, broker_id, plugin_name, surface.
 // When delivering inbound messages over HTTP (hub_url set without an
-// InboundHandler), surface must be configured to a valid non-native external
-// surface (e.g. "slack", "discord", "teams", "telegram", "gchat", "other")
-// so POST /api/v1/broker/inbound passes hub surface validation.
+// InboundHandler), the plugin must declare its external surface in hub plugin
+// registration and configure the matching surface here (e.g. "slack",
+// "discord", "teams", "telegram", or "gchat") so POST /api/v1/broker/inbound
+// passes hub surface binding.
 func (b *RefBroker) Configure(config map[string]string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

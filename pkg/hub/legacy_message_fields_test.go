@@ -780,6 +780,7 @@ func TestLegacyMessageField_CaseVariants_NoSideEffects(t *testing.T) {
 		{"Plain_top", `{"Plain":true,"structured_message":{"version":1,"msg":"hi"}}`, "plain"},
 		{"PLAIN_nested", `{"Structured_Message":{"version":1,"msg":"hi","PLAIN":true}}`, "plain"},
 		{"Thread_ID_nested", `{"structured_message":{"version":1,"msg":"hi","Thread_ID":"dm:bogus"}}`, "thread_id"},
+		{"thread_id_nested_with_trailing_bytes", `{"structured_message":{"version":1,"msg":"hi","thread_id":"t-trailing"}} trailing`, "thread_id"},
 		{"thread_ID_top", `{"thread_ID":"t-1","structured_message":{"version":1,"msg":"hi"}}`, "thread_id"},
 		{"Observer_Only_nested", `{"structured_message":{"version":1,"msg":"hi","Observer_Only":true}}`, "observer_only"},
 	}

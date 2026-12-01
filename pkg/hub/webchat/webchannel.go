@@ -67,12 +67,12 @@ func NewWebChannelBus(log *slog.Logger, store WebChatStore) eventbus.EventBus {
 // the canonical message row or emit the core SSE frame (deliverToUser
 // handles both on the inprocess path).
 //
-// Wave-2 re-key: when msg.ThreadID is present, the spoke routes metadata
-// updates through the thread_id-based path (TouchTopicActivity for space
-// threads, TouchDMActivity for DMs). The legacy (userID, projectID,
-// agentID) path via TouchThread is kept as a fallback for wave-1
-// messages that may still carry the old-style agent:<slug> thread_id.
-// Reply affinity (RecordChannel) still uses identityFromTopic.
+// Wave-2 re-key: when Conversation.Kind == "direct" the spoke derives the
+// canonical DM key and updates TouchDMActivity; otherwise when ConversationID
+// is present it updates TouchTopicActivity for space/group threads. The legacy
+// (userID, projectID, agentID) path via TouchThread is kept as a fallback when
+// neither conversation path applies. Reply affinity (RecordChannel) still uses
+// identityFromTopic.
 func (b *webChannelBus) Publish(ctx context.Context, topic string, msg *messages.StructuredMessage) error {
 	if msg == nil || msg.ObserverOnly {
 		return nil

@@ -381,7 +381,7 @@ func TestDeliverInbound_SendsConfiguredSurface(t *testing.T) {
 	require.NoError(t, b.Configure(map[string]string{
 		"hub_url":     ts.URL,
 		"plugin_name": "refbroker",
-		"surface":     "other",
+		"surface":     "slack",
 	}))
 	require.NoError(t, b.Subscribe("test.>"))
 
@@ -397,6 +397,6 @@ func TestDeliverInbound_SendsConfiguredSurface(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, "/api/v1/broker/inbound", gotPath)
-	assert.Equal(t, "other", gotBody["surface"])
+	assert.Equal(t, "slack", gotBody["surface"])
 	assert.Equal(t, "test.topic", gotBody["topic"])
 }
