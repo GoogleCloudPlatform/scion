@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/base64"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -211,4 +213,213 @@ func TestRelaySessionRecheck_BrokerOlderIncarnation(t *testing.T) {
 	assert.Equal(t, relay.SupersededIncarnationReason(), res[0].Reason)
 	assert.True(t, res[1].OK, "the reference session stays open: %+v", res[1])
 	assert.Equal(t, int64(1), count(brokerSupersededMetric, brokerID, brokerSupersededAtRecheck))
+}
+
+// TestConduitBrokerIncarnationMemo verifies the per-pass broker incarnation
+// memo: per-broker deduplication, concurrent coalescing, non-caching of failed
+// reads, context cancellation of waiters, and fresh execution on a new pass.
+func TestConduitBrokerIncarnationMemo(t *testing.T) {
+	ctx := context.Background()
+	memoOf := func() *conduitBrokerIncarnationMemo {
+		return conduitBrokerIncarnationMemoFrom(withConduitBrokerIncarnationMemo(ctx))
+	}
+
+	t.Run("runs once per broker per pass", func(t *testing.T) {
+		m := memoOf()
+		var calls atomic.Int64
+		for range 3 {
+			m.do(ctx, "broker-a", func() bool { calls.Add(1); return true })
+			m.do(ctx, "broker-b", func() bool { calls.Add(1); return true })
+		}
+		assert.Equal(t, int64(2), calls.Load())
+
+		// A fresh pass runs again; nothing leaks across passes.
+		m2 := memoOf()
+		m2.do(ctx, "broker-a", func() bool { calls.Add(1); return true })
+		assert.Equal(t, int64(3), calls.Load())
+	})
+
+	t.Run("concurrent callers coalesce onto leader", func(t *testing.T) {
+		m := memoOf()
+		var calls atomic.Int64
+		entered, release := make(chan struct{}), make(chan struct{})
+		var parked atomic.Int32
+		m.waitTestHook = func() { parked.Add(1) }
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.do(ctx, "broker-a", func() bool {
+				calls.Add(1)
+				close(entered)
+				<-release
+				return true
+			})
+		}()
+		<-entered
+		const waiters = 7
+		for range waiters {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				m.do(ctx, "broker-a", func() bool { calls.Add(1); return true })
+			}()
+		}
+		require.Eventually(t, func() bool { return parked.Load() == waiters }, 5*time.Second, time.Millisecond)
+		close(release)
+		wg.Wait()
+		assert.Equal(t, int64(1), calls.Load())
+	})
+
+	t.Run("failed read is not kept and retries", func(t *testing.T) {
+		m := memoOf()
+		var calls atomic.Int64
+		entered, release := make(chan struct{}), make(chan struct{})
+		var parked atomic.Int32
+		m.waitTestHook = func() { parked.Add(1) }
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.do(ctx, "broker-a", func() bool {
+				calls.Add(1)
+				close(entered)
+				<-release
+				return false
+			})
+		}()
+		<-entered
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.do(ctx, "broker-a", func() bool { calls.Add(1); return true })
+		}()
+		require.Eventually(t, func() bool { return parked.Load() == 1 }, 5*time.Second, time.Millisecond)
+		close(release)
+		wg.Wait()
+		assert.Equal(t, int64(1), calls.Load())
+
+		// A later call in the same pass retries because the failed run was evicted.
+		m.do(ctx, "broker-a", func() bool { calls.Add(1); return true })
+		assert.Equal(t, int64(2), calls.Load())
+		// Once it succeeds, subsequent calls in the same pass are deduplicated.
+		m.do(ctx, "broker-a", func() bool { calls.Add(1); return true })
+		assert.Equal(t, int64(2), calls.Load())
+	})
+
+	t.Run("waiter stops at its own deadline", func(t *testing.T) {
+		m := memoOf()
+		entered, release := make(chan struct{}), make(chan struct{})
+		defer close(release)
+		go func() {
+			m.do(ctx, "broker-a", func() bool {
+				close(entered)
+				<-release
+				return true
+			})
+		}()
+		<-entered
+		wctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		m.do(wctx, "broker-a", func() bool { t.Error("waiter must not execute fn"); return true })
+		assert.Less(t, time.Since(start), time.Second)
+	})
+}
+
+// TestConduitBrokerRevoke_SweepRunsIncarnationOncePerBroker verifies that a
+// periodic sweep or resync runs the broker incarnation check at most once per
+// broker regardless of how many sessions that broker has on this node, while
+// subsequent sweeps still observe new incarnations and close superseded
+// sessions, and notify re-checks read fresh.
+func TestConduitBrokerRevoke_SweepRunsIncarnationOncePerBroker(t *testing.T) {
+	f := newBrokerRevokeFixture(t, nil)
+	count := brokerIncarnationCounters(t, f.srv)
+	ctx := context.Background()
+	rt := f.srv.conduit.Load()
+	require.NotNil(t, rt)
+	v := f.srv.conduitBrokerRevoke.Load()
+	require.NotNil(t, v)
+	require.NotNil(t, v.authz.cfg.SweepContext, "broker revoker installs a per-sweep incarnation memo")
+
+	var mu sync.Mutex
+	checksByBroker := map[string]int{}
+	hook := func(brokerID string) {
+		mu.Lock()
+		checksByBroker[brokerID]++
+		mu.Unlock()
+	}
+	v.testHookIncarnationCheck.Store(&hook)
+	t.Cleanup(func() { v.testHookIncarnationCheck.Store(nil) })
+
+	resetCounts := func() {
+		mu.Lock()
+		clear(checksByBroker)
+		mu.Unlock()
+	}
+	getCount := func(brokerID string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return checksByBroker[brokerID]
+	}
+
+	// Open 3 sessions of broker 1 (same incarnation) and 2 sessions of broker 2.
+	s1a, w1a, err := f.dial(t, "", "proc-1")
+	require.NoError(t, err)
+	waitBrokerSessionRegistered(t, f.brokerConduitFixture, w1a.GetSessionId())
+	s1b, w1b, err := f.dial(t, "", "proc-1")
+	require.NoError(t, err)
+	waitBrokerSessionRegistered(t, f.brokerConduitFixture, w1b.GetSessionId())
+	s1c, w1c, err := f.dial(t, "", "proc-1")
+	require.NoError(t, err)
+	waitBrokerSessionRegistered(t, f.brokerConduitFixture, w1c.GetSessionId())
+
+	broker2, secret2 := f.addBroker(t, "inc-memo-broker-2")
+	s2a := f.dialAs(t, broker2, secret2)
+	s2b := f.dialAs(t, broker2, secret2)
+
+	// Sweep 1: 1 incarnation check per broker (2 total, not 5).
+	resetCounts()
+	v.authz.runSweep()
+	assert.Equal(t, 1, getCount(f.brokerID), "broker 1 checked once for its 3 sessions")
+	assert.Equal(t, 1, getCount(broker2), "broker 2 checked once for its 2 sessions")
+	assertSessionOpen(t, s1a)
+	assertSessionOpen(t, s1b)
+	assertSessionOpen(t, s1c)
+	assertSessionOpen(t, s2a)
+	assertSessionOpen(t, s2b)
+
+	// Register a newer incarnation of broker 1 on another node; sweep 2 must
+	// read fresh (not serve a stale allow from sweep 1) and close all 3 older
+	// sessions of broker 1 with 4409, while leaving broker 2 open.
+	gen, err := rt.registry.RegisterRelay(ctx, registry.RelayInstance{InstanceID: "hub-b", InternalEndpoint: "http://hub-b.invalid:9811"})
+	require.NoError(t, err)
+	_, err = rt.registry.InsertSessionWithNextEpoch(ctx, registry.SessionRecord{
+		SessionID: "s-hub-b-memo", PrincipalKind: registry.PrincipalBroker, PrincipalID: f.brokerID,
+		RelayInstanceID: "hub-b", RelayGeneration: gen, Transport: registry.TransportWS, EndpointIncarnation: "proc-2",
+	})
+	require.NoError(t, err)
+
+	resetCounts()
+	v.authz.runSweep()
+	assert.Equal(t, 1, getCount(f.brokerID), "sweep 2 checks broker 1 once")
+	assert.Equal(t, 1, getCount(broker2), "sweep 2 checks broker 2 once")
+	assert.Equal(t, relay.CloseSupersededIncarnation, waitSessionClosed(t, s1a), "%v", s1a.Err())
+	assert.Equal(t, relay.CloseSupersededIncarnation, waitSessionClosed(t, s1b), "%v", s1b.Err())
+	assert.Equal(t, relay.CloseSupersededIncarnation, waitSessionClosed(t, s1c), "%v", s1c.Err())
+	assert.Equal(t, int64(3), count(brokerSupersededMetric, f.brokerID, brokerSupersededAtRecheck))
+	assertSessionOpen(t, s2a)
+	assertSessionOpen(t, s2b)
+
+	// Notify re-check carries no memo and reads fresh for each session.
+	resetCounts()
+	v.authz.Recheck(ctx, conduitAuthzTriggerNotify, conduitBrokerMatch(broker2))
+	assert.Equal(t, 2, getCount(broker2), "notify reads fresh for each session of broker 2")
+
+	// Resync shares a memo within its pass.
+	resetCounts()
+	f.srv.bindConduitBrokerRevokeEvents()
+	assert.Equal(t, 1, getCount(broker2), "resync checks broker 2 once for its 2 sessions")
 }

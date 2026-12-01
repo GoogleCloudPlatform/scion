@@ -116,6 +116,10 @@ type conduitBrokerRevoker struct {
 	// testHookBeforeClose, when set, runs in a denying re-check's close
 	// just before the broker's registered sessions are closed. Tests only.
 	testHookBeforeClose atomic.Pointer[func(*conduitBrokerSession)]
+
+	// testHookIncarnationCheck, when set, runs each time an un-memoized
+	// broker incarnation check executes. Tests only.
+	testHookIncarnationCheck atomic.Pointer[func(brokerID string)]
 }
 
 // startConduitBrokerRevoke creates and starts this node's broker session
@@ -134,6 +138,8 @@ func (s *Server) startConduitBrokerRevoke(ctx context.Context, clk clock.Clock, 
 		UserStreamAuthzMax: -1,
 		Metrics:            serverConduitAuthzMetrics{s},
 		Logger:             slog.Default().With("subsystem", "hub.conduit", "recheck", "broker_session"),
+		// A sweep runs the broker incarnation check at most once per broker.
+		SweepContext: withConduitBrokerIncarnationMemo,
 	})
 	if next == nil {
 		next = func() {}
@@ -180,7 +186,7 @@ func (s *Server) bindConduitBrokerRevokeEvents() {
 	var removeListen func()
 	if ln, ok := events.(conduitListenNotifier); ok {
 		removeListen = ln.AddOnListen(func() {
-			v.authz.Recheck(ctx, conduitAuthzTriggerResync, conduitAuthzMatch{})
+			v.authz.Recheck(withConduitBrokerIncarnationMemo(ctx), conduitAuthzTriggerResync, conduitAuthzMatch{})
 		})
 	}
 	ch, unsubscribe := events.Subscribe(conduitBrokerChangedSubject)
@@ -206,7 +212,7 @@ func (s *Server) bindConduitBrokerRevokeEvents() {
 		go receiveConduitBrokerChanges(ctx, q, ch)
 		go q.work(ctx, v.authz)
 	}
-	v.authz.Recheck(ctx, conduitAuthzTriggerResync, conduitAuthzMatch{})
+	v.authz.Recheck(withConduitBrokerIncarnationMemo(ctx), conduitAuthzTriggerResync, conduitAuthzMatch{})
 }
 
 // receiveConduitBrokerChanges records the broker of every change event
@@ -362,9 +368,26 @@ func (v *conduitBrokerRevoker) check(ctx context.Context, st *conduitUserStream)
 	}
 	verdict, detail := v.s.conduitBrokerCredentialVerdict(ctx, bs.brokerID, bs.fp)
 	if verdict == conduitAuthzAllowed {
-		v.s.closeSupersededBrokerSessions(ctx, bs.brokerID)
+		v.closeSupersededBrokerSessions(ctx, bs.brokerID)
 	}
 	return verdict, detail
+}
+
+// closeSupersededBrokerSessions runs the broker incarnation check for
+// brokerID, deduplicated per broker within a sweep or resync pass when ctx
+// carries a conduitBrokerIncarnationMemo.
+func (v *conduitBrokerRevoker) closeSupersededBrokerSessions(ctx context.Context, brokerID string) {
+	run := func() bool {
+		if h := v.testHookIncarnationCheck.Load(); h != nil {
+			(*h)(brokerID)
+		}
+		return v.s.closeSupersededBrokerSessions(ctx, brokerID)
+	}
+	if m := conduitBrokerIncarnationMemoFrom(ctx); m != nil {
+		m.do(ctx, brokerID, run)
+		return
+	}
+	run()
 }
 
 // conduitBrokerCredentialVerdict evaluates whether brokerID is still
