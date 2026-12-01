@@ -27,10 +27,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
-import type {
-  TrajectorySessionATIFDownloadResponse,
-  TrajectorySessionSummary,
-} from '../../shared/types.js';
+import type { TrajectorySessionSummary } from '../../shared/types.js';
 import {
   ATIF_STEP_KNOWN_KEYS,
   ATIF_TRAJECTORY_KNOWN_KEYS,
@@ -41,8 +38,10 @@ import {
   type AtifTrajectory,
 } from '../../shared/atif-types.js';
 import {
+  AtifTooLargeError,
   DEFAULT_MAX_RENDER_CHARS,
   DEFAULT_STEPS_PAGE_SIZE,
+  MAX_EXPANDED_RENDER_CHARS,
   TrajectoryApiError,
   buildAtifDownloadFilename,
   extractUnknownFields,
@@ -91,9 +90,6 @@ export class ScionTrajectoryAtifViewer extends LitElement {
   private siblingSessions: TrajectorySessionSummary[] = [];
 
   @state()
-  private downloadMeta: TrajectorySessionATIFDownloadResponse | null = null;
-
-  @state()
   private rootTrajectory: AtifTrajectory | null = null;
 
   @state()
@@ -106,7 +102,10 @@ export class ScionTrajectoryAtifViewer extends LitElement {
   private error: string | null = null;
 
   @state()
-  private errorKind: 'forbidden' | 'not_found' | 'error' = 'error';
+  private errorKind: 'forbidden' | 'not_found' | 'too_large' | 'error' = 'error';
+
+  @state()
+  private downloadError: string | null = null;
 
   @state()
   private downloading = false;
@@ -123,6 +122,7 @@ export class ScionTrajectoryAtifViewer extends LitElement {
   @state()
   private expandedTextKeys: Set<string> = new Set();
 
+  private jsonPrettyCache: Map<string, string> = new Map();
   private loadGeneration = 0;
   private activeAbortController: AbortController | null = null;
 
@@ -423,6 +423,45 @@ export class ScionTrajectoryAtifViewer extends LitElement {
       line-height: 1.45;
     }
 
+    .download-error-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.625rem 0.875rem;
+      margin-bottom: 0.875rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      color: var(--scion-danger-600);
+      font-size: 0.8125rem;
+    }
+
+    .too-large-state {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.75rem;
+      padding: 1rem 1.25rem;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-lg);
+      color: var(--scion-text);
+      font-size: 0.875rem;
+      line-height: 1.5;
+    }
+
+    .too-large-detail {
+      color: var(--scion-text-secondary);
+      font-size: 0.8125rem;
+    }
+
+    .expanded-cap-note {
+      margin-top: 0.375rem;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
     .empty-steps {
       padding: 1.25rem;
       background: var(--scion-bg-subtle);
@@ -465,15 +504,16 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     this.runId = runId;
     this.session = session;
     this.siblingSessions = siblingSessions;
-    this.downloadMeta = null;
     this.rootTrajectory = null;
     this.subagentStack = [];
     this.error = null;
     this.errorKind = 'error';
+    this.downloadError = null;
     this.sourceFilter = 'all';
     this.currentPage = 1;
     this.jumpStepInput = '';
     this.expandedTextKeys = new Set();
+    this.jsonPrettyCache.clear();
     this.loading = true;
     this.open = true;
 
@@ -481,18 +521,23 @@ export class ScionTrajectoryAtifViewer extends LitElement {
       const download = await fetchTrajectorySessionDownload(agentId, runId, session.session_id, {
         parserVersion: session.parser_version,
         inventorySeq: session.inventory_seq,
+        mode: 'view',
         signal: controller.signal,
       });
       if (gen !== this.loadGeneration) return;
-      this.downloadMeta = download;
 
-      const trajectory = await fetchAndDecodeAtifFromSignedUrl(download, controller.signal);
+      const trajectory = await fetchAndDecodeAtifFromSignedUrl(download, {
+        signal: controller.signal,
+      });
       if (gen !== this.loadGeneration) return;
       this.rootTrajectory = trajectory;
     } catch (err) {
       if (gen !== this.loadGeneration) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
-      if (err instanceof TrajectoryApiError) {
+      if (err instanceof AtifTooLargeError) {
+        this.errorKind = 'too_large';
+        this.error = err.message;
+      } else if (err instanceof TrajectoryApiError) {
         this.errorKind = err.kind;
         this.error =
           err.kind === 'forbidden'
@@ -537,19 +582,25 @@ export class ScionTrajectoryAtifViewer extends LitElement {
   private async handleDownloadCurrent(): Promise<void> {
     if (!this.agentId || !this.runId || !this.session || this.downloading) return;
     this.downloading = true;
+    this.downloadError = null;
     try {
-      const dl =
-        this.downloadMeta ??
-        (await fetchTrajectorySessionDownload(this.agentId, this.runId, this.session.session_id, {
+      // Always request a fresh signed download URL so links never expire after
+      // reading a trajectory and every explicit download is audit-logged.
+      const dl = await fetchTrajectorySessionDownload(
+        this.agentId,
+        this.runId,
+        this.session.session_id,
+        {
           parserVersion: this.session.parser_version,
           inventorySeq: this.session.inventory_seq,
-        }));
-      if (!isSafeDownloadUrl(dl.url)) {
+        }
+      );
+      if (!dl.url || !isSafeDownloadUrl(dl.url)) {
         throw new Error('Download response did not include a valid signed URL');
       }
       this.triggerBrowserDownload(dl.url, buildAtifDownloadFilename(this.session.session_id, dl));
     } catch (err) {
-      this.error = err instanceof Error ? err.message : 'Failed to download ATIF artifact';
+      this.downloadError = err instanceof Error ? err.message : 'Failed to download ATIF artifact';
     } finally {
       this.downloading = false;
     }
@@ -596,6 +647,7 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     this.sourceFilter = 'all';
     this.currentPage = 1;
     this.expandedTextKeys = new Set();
+    this.jsonPrettyCache.clear();
   }
 
   private popSubagentTo(depth: number): void {
@@ -603,6 +655,7 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     this.sourceFilter = 'all';
     this.currentPage = 1;
     this.expandedTextKeys = new Set();
+    this.jsonPrettyCache.clear();
   }
 
   private renderTruncatableText(
@@ -612,11 +665,21 @@ export class ScionTrajectoryAtifViewer extends LitElement {
   ): TemplateResult {
     const expanded = this.expandedTextKeys.has(key);
     const trunc = truncateText(text, this.maxRenderChars);
-    const displayText = expanded ? text : trunc.text;
+    const expandedTrunc = expanded ? truncateText(text, MAX_EXPANDED_RENDER_CHARS) : null;
+    const displayText = expandedTrunc ? expandedTrunc.text : trunc.text;
 
     return html`
       <div>
         <pre class=${className}>${displayText}</pre>
+        ${expandedTrunc?.truncated
+          ? html`
+              <div class="expanded-cap-note">
+                Showing first ${formatNumber(MAX_EXPANDED_RENDER_CHARS)} of
+                ${formatNumber(trunc.totalChars)} characters. Download the ATIF file to inspect the
+                full text.
+              </div>
+            `
+          : nothing}
         ${trunc.truncated
           ? html`
               <button
@@ -635,29 +698,12 @@ export class ScionTrajectoryAtifViewer extends LitElement {
   }
 
   private renderTruncatableJson(key: string, value: unknown): TemplateResult {
-    const expanded = this.expandedTextKeys.has(key);
-    const full = safeJsonPretty(value, Number.MAX_SAFE_INTEGER);
-    const trunc = truncateText(full.text, this.maxRenderChars);
-    const displayText = expanded ? full.text : trunc.text;
-
-    return html`
-      <div>
-        <pre class="text-block">${displayText}</pre>
-        ${trunc.truncated
-          ? html`
-              <button
-                type="button"
-                class="expand-btn"
-                aria-expanded=${expanded ? 'true' : 'false'}
-                data-testid="atif-expand-btn"
-                @click=${(): void => this.toggleExpanded(key)}
-              >
-                ${expanded ? 'Show less' : `Show more (${formatNumber(trunc.totalChars)} chars)`}
-              </button>
-            `
-          : nothing}
-      </div>
-    `;
+    let cached = this.jsonPrettyCache.get(key);
+    if (cached === undefined) {
+      cached = safeJsonPretty(value, MAX_EXPANDED_RENDER_CHARS + 1).text;
+      this.jsonPrettyCache.set(key, cached);
+    }
+    return this.renderTruncatableText(key, cached, 'text-block');
   }
 
   private renderContentPart(key: string, part: AtifContentPart): TemplateResult {
@@ -844,7 +890,12 @@ export class ScionTrajectoryAtifViewer extends LitElement {
           ${Array.isArray(step.tool_calls) && step.tool_calls.length > 0
             ? html`
                 <sl-details
-                  summary=${`Tool calls (${step.tool_calls.length}): ${step.tool_calls.map((c) => c.function_name).join(', ')}`}
+                  summary=${`Tool calls (${step.tool_calls.length}): ${step.tool_calls
+                    .slice(0, 4)
+                    .map((c) => String(c.function_name ?? ''))
+                    .join(
+                      ', '
+                    )}${step.tool_calls.length > 4 ? ` +${step.tool_calls.length - 4} more` : ''}`}
                   data-testid="atif-step-tool-calls"
                 >
                   ${step.tool_calls.map(
@@ -1098,6 +1149,24 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     `;
   }
 
+  private renderDownloadErrorBanner(): TemplateResult | typeof nothing {
+    if (!this.downloadError) return nothing;
+    return html`
+      <div class="download-error-banner" data-testid="atif-viewer-download-error" role="alert">
+        <span>${this.downloadError}</span>
+        <sl-button
+          size="small"
+          variant="default"
+          @click=${(): void => {
+            this.downloadError = null;
+          }}
+        >
+          Dismiss
+        </sl-button>
+      </div>
+    `;
+  }
+
   private renderBody(): TemplateResult {
     if (this.loading) {
       return html`
@@ -1108,8 +1177,38 @@ export class ScionTrajectoryAtifViewer extends LitElement {
       `;
     }
 
+    if (this.error && this.errorKind === 'too_large') {
+      return html`
+        ${this.renderDownloadErrorBanner()}
+        <div class="too-large-state" data-testid="atif-viewer-too-large" role="alert">
+          <div>
+            <strong>This ATIF trajectory is too large to view in the browser.</strong>
+          </div>
+          <div class="too-large-detail">${this.error}</div>
+          <div class="too-large-detail">Download the ATIF file to inspect it locally instead.</div>
+          ${this.session && this.session.has_atif
+            ? html`
+                <sl-button
+                  size="small"
+                  variant="primary"
+                  ?loading=${this.downloading}
+                  data-testid="atif-too-large-download-btn"
+                  @click=${(): void => {
+                    void this.handleDownloadCurrent();
+                  }}
+                >
+                  <sl-icon slot="prefix" name="download"></sl-icon>
+                  Download ATIF
+                </sl-button>
+              `
+            : nothing}
+        </div>
+      `;
+    }
+
     if (this.error) {
       return html`
+        ${this.renderDownloadErrorBanner()}
         <div
           class="error-state"
           data-testid="atif-viewer-error"
@@ -1141,6 +1240,7 @@ export class ScionTrajectoryAtifViewer extends LitElement {
     ];
 
     return html`
+      ${this.renderDownloadErrorBanner()}
       ${this.subagentStack.length > 0
         ? html`
             <div class="subagent-breadcrumb" data-testid="atif-subagent-breadcrumb">

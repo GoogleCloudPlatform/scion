@@ -120,6 +120,7 @@ export class ScionTrajectoryRunsSection extends LitElement {
   private downloadingKey: string | null = null;
 
   private loadGeneration = 0;
+  private runSessionGenerations: Map<string, number> = new Map();
   private loadedForAgentId = '';
   private loadingForAgentId = '';
   private hasAttemptedLoad = false;
@@ -423,6 +424,8 @@ export class ScionTrajectoryRunsSection extends LitElement {
         this.accessUnavailable = null;
         this.actionError = null;
         this.runStates = new Map();
+        this.runSessionGenerations.clear();
+        this.loadGeneration++;
         this.loadedForAgentId = '';
         this.loadingForAgentId = '';
         if (this.hasAttemptedLoad && this.agentId) {
@@ -443,7 +446,10 @@ export class ScionTrajectoryRunsSection extends LitElement {
     if (!this.agentId) return;
     this.hasAttemptedLoad = true;
     const isMore = cursor !== '';
-    const gen = ++this.loadGeneration;
+    if (isMore && this.loadingMore) return;
+    // Only fresh loads/refreshes advance loadGeneration so paginating runs does
+    // not invalidate in-flight per-run sessions requests.
+    const gen = isMore ? this.loadGeneration : ++this.loadGeneration;
     const targetAgentId = this.agentId;
 
     if (isMore) {
@@ -452,6 +458,7 @@ export class ScionTrajectoryRunsSection extends LitElement {
       this.loading = true;
       this.error = null;
       this.accessUnavailable = null;
+      this.runSessionGenerations.clear();
       this.loadingForAgentId = targetAgentId;
     }
 
@@ -554,7 +561,9 @@ export class ScionTrajectoryRunsSection extends LitElement {
   public async loadRunSessions(runId: string, cursor = ''): Promise<void> {
     if (!this.agentId || !runId) return;
     const isMore = cursor !== '';
-    const gen = this.loadGeneration;
+    const listGen = this.loadGeneration;
+    const runGen = (this.runSessionGenerations.get(runId) ?? 0) + 1;
+    this.runSessionGenerations.set(runId, runGen);
     const prev = this.getRunState(runId);
 
     this.setRunState(runId, {
@@ -570,7 +579,9 @@ export class ScionTrajectoryRunsSection extends LitElement {
         runId,
         cursor ? { cursor } : undefined
       );
-      if (gen !== this.loadGeneration) return;
+      if (listGen !== this.loadGeneration || this.runSessionGenerations.get(runId) !== runGen) {
+        return;
+      }
       const latest = this.getRunState(runId);
       const incoming = Array.isArray(data.sessions) ? data.sessions : [];
       this.setRunState(runId, {
@@ -584,7 +595,9 @@ export class ScionTrajectoryRunsSection extends LitElement {
         nextCursor: data.next_cursor ?? '',
       });
     } catch (err) {
-      if (gen !== this.loadGeneration) return;
+      if (listGen !== this.loadGeneration || this.runSessionGenerations.get(runId) !== runGen) {
+        return;
+      }
       const latest = this.getRunState(runId);
       const msg =
         err instanceof TrajectoryApiError && err.kind === 'forbidden'
@@ -726,6 +739,16 @@ export class ScionTrajectoryRunsSection extends LitElement {
     }
 
     const resp = st.response;
+    if (resp && resp.conversion_status && resp.conversion_status !== 'converted') {
+      const effectiveRun: TrajectoryRunSummary = {
+        ...run,
+        conversion_status: resp.conversion_status,
+        ...(resp.parser_version !== undefined ? { parser_version: resp.parser_version } : {}),
+        ...(resp.inventory_seq !== undefined ? { inventory_seq: resp.inventory_seq } : {}),
+        ...(resp.harness !== undefined ? { harness: resp.harness } : {}),
+      };
+      return this.renderNonConvertedStatus(effectiveRun);
+    }
 
     return html`
       <div class="converted-section" data-testid="run-converted-sessions">

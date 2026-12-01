@@ -171,6 +171,11 @@ describe('scion-trajectory-atif-viewer', () => {
     await el.updateComplete;
 
     expect(el.open).toBe(true);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/v1/agents/agent-1/trajectory/runs/run-1/sessions/sess-1/download?parser_version=p1&inventory_seq=3&mode=view',
+      expect.any(Object)
+    );
     expect(
       el.shadowRoot!.querySelector('[data-testid="atif-final-metrics"]')?.textContent
     ).toContain('1,500');
@@ -356,5 +361,119 @@ describe('scion-trajectory-atif-viewer', () => {
     const errEl = el.shadowRoot!.querySelector('[data-testid="atif-viewer-error"]');
     expect(errEl?.getAttribute('data-error-kind')).toBe('forbidden');
     expect(errEl?.textContent).toContain('403');
+  });
+
+  it('shows a too-large state with Download ATIF when trajectory exceeds step cap', async () => {
+    const tinySteps = new Array<string>(50_010).fill('{}').join(',');
+    const gz = gzipSync(Buffer.from(`{"steps":[${tinySteps}]}`, 'utf-8'));
+
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            agent_id: 'agent-1',
+            run_id: 'run-1',
+            session_id: 'sess-1',
+            parser_version: 'p1',
+            inventory_seq: 3,
+            atif_schema_version: 'ATIF-v1.8',
+            file_format: 'json',
+            content_encoding: 'gzip',
+            url: '/api/v1/agents/agent-1/trajectory/runs/run-1/sessions/sess-1/content?sig=view',
+            method: 'GET',
+            expires_at: '2026-12-01T02:00:00Z',
+            content_type: 'application/gzip',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(gz, { status: 200, headers: { 'Content-Type': 'application/gzip' } })
+      );
+
+    const el = document.createElement('scion-trajectory-atif-viewer') as ScionTrajectoryAtifViewer;
+    container.appendChild(el);
+    await el.openSession('agent-1', 'run-1', makeSession());
+    await el.updateComplete;
+
+    const tooLargeEl = el.shadowRoot!.querySelector('[data-testid="atif-viewer-too-large"]');
+    expect(tooLargeEl).not.toBeNull();
+    expect(tooLargeEl?.textContent).toContain('too large to view in the browser');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="atif-too-large-download-btn"]')
+    ).not.toBeNull();
+  });
+
+  it('requests a fresh download URL (without mode=view) on Download ATIF click and surfaces download errors inline', async () => {
+    const traj: AtifTrajectory = {
+      schema_version: 'ATIF-v1.8',
+      session_id: 'sess-1',
+      agent: { name: 'claude-code', version: '1.0' },
+      steps: [{ step_id: 1, source: 'agent', message: 'Still visible after download error' }],
+    };
+    mockSignedAtifFetch(fetchMock, traj, 'identity');
+
+    const el = document.createElement('scion-trajectory-atif-viewer') as ScionTrajectoryAtifViewer;
+    const triggerSpy = vi
+      .spyOn(
+        el as unknown as { triggerBrowserDownload: (u: string, f: string) => void },
+        'triggerBrowserDownload'
+      )
+      .mockImplementation(() => {});
+    container.appendChild(el);
+    await el.openSession('agent-1', 'run-1', makeSession());
+    await el.updateComplete;
+
+    // First Download click gets a fresh signed URL (no mode=view)
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          agent_id: 'agent-1',
+          run_id: 'run-1',
+          session_id: 'sess-1',
+          parser_version: 'p1',
+          inventory_seq: 3,
+          atif_schema_version: 'ATIF-v1.8',
+          file_format: 'json',
+          content_encoding: 'gzip',
+          url: 'https://storage.googleapis.com/bucket/fresh-signed?sig=2',
+          method: 'GET',
+          expires_at: '2026-12-01T02:10:00Z',
+          content_type: 'application/gzip',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const dlBtn = el.shadowRoot!.querySelector(
+      '[data-testid="atif-viewer-download-btn"]'
+    ) as HTMLElement;
+    dlBtn.click();
+    await vi.waitFor(() => {
+      expect(triggerSpy).toHaveBeenCalledWith(
+        'https://storage.googleapis.com/bucket/fresh-signed?sig=2',
+        'sess-1.atif.json.gz'
+      );
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      '/api/v1/agents/agent-1/trajectory/runs/run-1/sessions/sess-1/download?parser_version=p1&inventory_seq=3',
+      expect.any(Object)
+    );
+
+    // Second Download click failing surfaces inline download error without wiping rendered steps
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: 'signing failed' } }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    dlBtn.click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot!.querySelector('[data-testid="atif-viewer-download-error"]')?.textContent
+      ).toContain('signing failed');
+    });
+    expect(el.shadowRoot!.querySelectorAll('[data-testid="atif-step"]').length).toBe(1);
   });
 });

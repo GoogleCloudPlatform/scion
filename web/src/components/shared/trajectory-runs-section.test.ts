@@ -520,4 +520,155 @@ describe('scion-trajectory-runs-section', () => {
       el.shadowRoot!.querySelector('[data-testid="trajectory-runs-unavailable"]')
     ).not.toBeNull();
   });
+
+  it('keeps in-flight sessions loading intact when Load more runs is clicked, while Refresh still discards stale results', async () => {
+    let resolveSessions!: (res: Response) => void;
+    const sessionsPromise = new Promise<Response>((resolve) => {
+      resolveSessions = resolve;
+    });
+
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/api/v1/agents/agent-1/trajectory/runs') {
+        return Promise.resolve(
+          jsonResponse({
+            agent_id: 'agent-1',
+            project_id: 'proj-1',
+            next_cursor: 'runs-p2',
+            runs: [
+              {
+                run_id: 'run-1',
+                harness: 'claude',
+                conversion_status: 'converted',
+                parser_version: 'p1',
+                inventory_seq: 1,
+                segment_count: 1,
+                raw_bytes: 100,
+              },
+            ],
+          })
+        );
+      }
+      if (input === '/api/v1/agents/agent-1/trajectory/runs?cursor=runs-p2') {
+        return Promise.resolve(
+          jsonResponse({
+            agent_id: 'agent-1',
+            project_id: 'proj-1',
+            runs: [
+              {
+                run_id: 'run-2',
+                harness: 'claude',
+                conversion_status: 'pending',
+                segment_count: 1,
+                raw_bytes: 100,
+              },
+            ],
+          })
+        );
+      }
+      if (input === '/api/v1/agents/agent-1/trajectory/runs/run-1/sessions') {
+        return sessionsPromise;
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${input}`));
+    });
+
+    const el = document.createElement(
+      'scion-trajectory-runs-section'
+    ) as ScionTrajectoryRunsSection;
+    el.agentId = 'agent-1';
+    container.appendChild(el);
+    await el.loadIfNeeded();
+    await el.updateComplete;
+
+    // run-1 sessions request is still in flight; load page 2 of runs now
+    expect(el.shadowRoot!.querySelector('[data-testid="run-sessions-loading"]')).not.toBeNull();
+    await el.loadRuns('runs-p2');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelectorAll('[data-testid="trajectory-converted-run"]').length).toBe(
+      2
+    );
+
+    // Now resolve run-1 sessions: spinner must clear and session row must render
+    resolveSessions(
+      jsonResponse({
+        agent_id: 'agent-1',
+        project_id: 'proj-1',
+        run_id: 'run-1',
+        conversion_status: 'converted',
+        parser_version: 'p1',
+        inventory_seq: 1,
+        sessions: [
+          {
+            session_id: 'sess-after-load-more',
+            native_relative_path: 's.jsonl',
+            is_subagent: false,
+            parent_session_id: null,
+            step_count: 7,
+            normalize_status: 'ok',
+            parse_error_count: 0,
+            has_atif: true,
+            parser_version: 'p1',
+            inventory_seq: 1,
+            atif_schema_version: 'ATIF-v1.8',
+            file_format: 'json',
+          },
+        ],
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="run-sessions-loading"]')).toBeNull();
+      expect(el.shadowRoot!.querySelectorAll('[data-testid="trajectory-session-row"]').length).toBe(
+        1
+      );
+    });
+  });
+
+  it('renders the real non-converted status when a converted run sessions response returns unknown or parse_failed', async () => {
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/api/v1/agents/agent-1/trajectory/runs') {
+        return Promise.resolve(
+          jsonResponse({
+            agent_id: 'agent-1',
+            project_id: 'proj-1',
+            runs: [
+              {
+                run_id: 'run-race',
+                harness: 'claude',
+                conversion_status: 'converted',
+                parser_version: 'p1',
+                inventory_seq: 1,
+                segment_count: 1,
+                raw_bytes: 100,
+              },
+            ],
+          })
+        );
+      }
+      if (input === '/api/v1/agents/agent-1/trajectory/runs/run-race/sessions') {
+        return Promise.resolve(
+          jsonResponse({
+            agent_id: 'agent-1',
+            project_id: 'proj-1',
+            run_id: 'run-race',
+            harness: 'claude',
+            conversion_status: 'unknown',
+            sessions: [],
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${input}`));
+    });
+
+    const el = document.createElement(
+      'scion-trajectory-runs-section'
+    ) as ScionTrajectoryRunsSection;
+    el.agentId = 'agent-1';
+    container.appendChild(el);
+    await el.loadIfNeeded();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-testid="run-status-unknown"]')).not.toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('[data-testid="run-sessions-empty"]')).toBeNull();
+  });
 });

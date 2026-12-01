@@ -17,6 +17,8 @@
 import { gzipSync } from 'node:zlib';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  AtifTooLargeError,
+  MAX_ATIF_STEPS,
   TrajectoryApiError,
   buildAtifDownloadFilename,
   decodeAtifPayload,
@@ -30,6 +32,7 @@ import {
   isGzipBytes,
   isSafeDownloadUrl,
   paginateAtifSteps,
+  readBoundedResponseBytes,
   resolveEmbeddedSubagent,
   safeJsonPretty,
   truncateText,
@@ -170,6 +173,36 @@ describe('trajectory-atif utilities', () => {
         '/api/v1/agents/agent-1/trajectory/runs/run-1/sessions/sess-1/download?parser_version=p1&inventory_seq=4',
         expect.any(Object)
       );
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            agent_id: 'agent-1',
+            run_id: 'run-1',
+            session_id: 'sess-1',
+            parser_version: 'p1',
+            inventory_seq: 4,
+            atif_schema_version: 'ATIF-v1.8',
+            file_format: 'json',
+            content_encoding: 'gzip',
+            url: '/api/v1/agents/agent-1/trajectory/runs/run-1/sessions/sess-1/content?sig=1',
+            method: 'GET',
+            expires_at: '2026-12-01T02:00:00Z',
+            content_type: 'application/gzip',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+      await fetchTrajectorySessionDownload('agent-1', 'run-1', 'sess-1', {
+        parserVersion: 'p1',
+        inventorySeq: 4,
+        mode: 'view',
+      });
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        3,
+        '/api/v1/agents/agent-1/trajectory/runs/run-1/sessions/sess-1/download?parser_version=p1&inventory_seq=4&mode=view',
+        expect.any(Object)
+      );
     });
   });
 
@@ -214,12 +247,75 @@ describe('trajectory-atif utilities', () => {
       expect(decoded.steps).toHaveLength(2);
     });
 
-    it('enforces max decompressed size cap on gzip payloads', async () => {
+    it('enforces max decompressed size cap on gzip payloads with AtifTooLargeError', async () => {
       const traj = makeSampleTrajectory(20);
       const gz = gzipSync(Buffer.from(JSON.stringify(traj), 'utf-8'));
-      await expect(decodeAtifPayload(new Uint8Array(gz), 'gzip', 64)).rejects.toThrow(
-        /exceeds maximum size/
-      );
+      await expect(decodeAtifPayload(new Uint8Array(gz), 'gzip', 64)).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'decompressed_size',
+      } satisfies Partial<AtifTooLargeError>);
+    });
+
+    it('rejects a small gzip bomb containing more than MAX_ATIF_STEPS tiny steps', async () => {
+      // Compresses to ~1 KiB and decompresses well under 32 MiB, but exceeds MAX_ATIF_STEPS.
+      const tinySteps = new Array<string>(MAX_ATIF_STEPS + 500).fill('{}').join(',');
+      const json = `{"steps":[${tinySteps}]}`;
+      const gz = gzipSync(Buffer.from(json, 'utf-8'));
+      expect(gz.byteLength).toBeLessThan(16 * 1024);
+
+      await expect(decodeAtifPayload(new Uint8Array(gz), 'gzip')).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'step_count',
+      } satisfies Partial<AtifTooLargeError>);
+    });
+
+    it('bounds compressed HTTP reads via Content-Length and streaming cancel', async () => {
+      const declaredTooBig = new Response('small', {
+        status: 200,
+        headers: { 'Content-Length': '999999' },
+      });
+      await expect(readBoundedResponseBytes(declaredTooBig, 128)).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'compressed_size',
+      } satisfies Partial<AtifTooLargeError>);
+
+      let cancelled = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller): void {
+          controller.enqueue(new Uint8Array(64));
+        },
+        cancel(): void {
+          cancelled = true;
+        },
+      });
+      const streamedTooBig = new Response(stream, { status: 200 });
+      await expect(readBoundedResponseBytes(streamedTooBig, 100)).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'compressed_size',
+      } satisfies Partial<AtifTooLargeError>);
+      expect(cancelled).toBe(true);
+    });
+
+    it('terminates Web Worker and rejects with parse_timeout when parsing hangs', async () => {
+      let terminated = false;
+      class HangingWorker {
+        onmessage: ((e: MessageEvent) => void) | null = null;
+        onerror: ((e: ErrorEvent) => void) | null = null;
+        postMessage(): void {
+          // Intentionally never responds to simulate a hung JSON.parse
+        }
+        terminate(): void {
+          terminated = true;
+        }
+      }
+      vi.stubGlobal('Worker', HangingWorker);
+
+      const raw = new TextEncoder().encode(JSON.stringify(makeSampleTrajectory(1)));
+      await expect(decodeAtifPayload(raw, 'identity', { timeoutMs: 25 })).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'parse_timeout',
+      } satisfies Partial<AtifTooLargeError>);
+      expect(terminated).toBe(true);
     });
 
     it('rejects invalid JSON or payloads missing steps', async () => {

@@ -15,26 +15,45 @@
  */
 
 /**
- * Data fetching, gzip decompression, and safe rendering helpers for the
- * Track 2 ATIF trajectory Audit UI.
+ * Data fetching, bounded gzip decompression, Web Worker JSON parsing, and safe
+ * rendering helpers for the Track 2 ATIF trajectory Audit UI.
  */
 
 import { apiFetch, extractApiError } from '../client/api.js';
+import { browserPath } from '../client/navigation.js';
+import { formatNumber } from './format-number.js';
 import type {
   TrajectoryRunSessionsResponse,
   TrajectoryRunsListResponse,
   TrajectorySessionATIFDownloadResponse,
 } from '../shared/types.js';
 import type { AtifStep, AtifSubagentTrajectoryRef, AtifTrajectory } from '../shared/atif-types.js';
+import type {
+  AtifTooLargeReason,
+  AtifWorkerRequest,
+  AtifWorkerResponse,
+} from './atif-parse-worker.js';
 
 /** Default maximum characters rendered before requiring an explicit Expand click. */
 export const DEFAULT_MAX_RENDER_CHARS = 2_000;
 
+/** Upper bound on characters rendered even when a block is expanded in-browser. */
+export const MAX_EXPANDED_RENDER_CHARS = 200_000;
+
 /** Default number of ATIF steps rendered per page to bound DOM size on 10k+ step runs. */
 export const DEFAULT_STEPS_PAGE_SIZE = 50;
 
-/** Maximum decompressed ATIF JSON size accepted in-browser (128 MiB). */
-export const MAX_ATIF_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
+/** Maximum compressed HTTP body accepted by the in-browser viewer (16 MiB). */
+export const MAX_ATIF_COMPRESSED_BYTES = 16 * 1024 * 1024;
+
+/** Maximum decompressed ATIF JSON size accepted in-browser (32 MiB). */
+export const MAX_ATIF_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
+
+/** Maximum ATIF step count accepted by the in-browser viewer. */
+export const MAX_ATIF_STEPS = 50_000;
+
+/** Maximum wall-clock milliseconds allowed for Worker gunzip + JSON.parse. */
+export const ATIF_PARSE_TIMEOUT_MS = 10_000;
 
 export type TrajectoryApiErrorKind = 'forbidden' | 'not_found' | 'error';
 
@@ -47,6 +66,16 @@ export class TrajectoryApiError extends Error {
     this.name = 'TrajectoryApiError';
     this.status = status;
     this.kind = status === 403 ? 'forbidden' : status === 404 ? 'not_found' : 'error';
+  }
+}
+
+export class AtifTooLargeError extends Error {
+  readonly reason: AtifTooLargeReason;
+
+  constructor(reason: AtifTooLargeReason, message: string) {
+    super(message);
+    this.name = 'AtifTooLargeError';
+    this.reason = reason;
   }
 }
 
@@ -67,7 +96,24 @@ export interface FetchRunSessionsOptions {
 export interface FetchSessionDownloadOptions {
   parserVersion?: string;
   inventorySeq?: number;
+  /**
+   * Pass 'view' when requesting a URL for in-browser fetch (requests a
+   * same-origin Hub-proxied capability URL so GCS CORS is not required).
+   * Omit for direct file downloads.
+   */
+  mode?: 'view';
   signal?: AbortSignal;
+}
+
+export interface DecodeAtifOptions {
+  maxDecompressedBytes?: number;
+  maxSteps?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface FetchAtifOptions extends DecodeAtifOptions {
+  maxCompressedBytes?: number;
 }
 
 /**
@@ -143,6 +189,9 @@ export async function fetchTrajectorySessionDownload(
     params.set('parser_version', opts.parserVersion);
     params.set('inventory_seq', String(opts.inventorySeq));
   }
+  if (opts?.mode === 'view') {
+    params.set('mode', 'view');
+  }
   const query = params.toString();
   const url = `/api/v1/agents/${encodeURIComponent(agentId)}/trajectory/runs/${encodeURIComponent(runId)}/sessions/${encodeURIComponent(sessionId)}/download${query ? `?${query}` : ''}`;
   const res = await apiFetch(url, {
@@ -180,6 +229,73 @@ export function isGzipBytes(bytes: Uint8Array): boolean {
 }
 
 /**
+ * Streams an HTTP response body up to maxBytes, aborting/cancelling the reader
+ * immediately if the payload exceeds the cap.
+ */
+export async function readBoundedResponseBytes(
+  res: Response,
+  maxBytes = MAX_ATIF_COMPRESSED_BYTES
+): Promise<Uint8Array> {
+  const contentLengthHeader = res.headers?.get('content-length');
+  if (contentLengthHeader) {
+    const declared = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // ignore cancel errors
+      }
+      throw new AtifTooLargeError(
+        'compressed_size',
+        `ATIF artifact size (${formatNumber(declared)} bytes) exceeds browser viewer limit (${formatNumber(maxBytes)} bytes)`
+      );
+    }
+  }
+
+  if (!res.body) {
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+      throw new AtifTooLargeError(
+        'compressed_size',
+        `ATIF artifact exceeds browser viewer limit (${formatNumber(maxBytes)} bytes)`
+      );
+    }
+    return new Uint8Array(buf);
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    for (;;) {
+      const result: ReadableStreamReadResult<unknown> = await reader.read();
+      if (result.done) break;
+      if (!(result.value instanceof Uint8Array) || result.value.byteLength === 0) continue;
+      total += result.value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new AtifTooLargeError(
+          'compressed_size',
+          `ATIF artifact exceeds browser viewer limit (${formatNumber(maxBytes)} bytes)`
+        );
+      }
+      chunks.push(result.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
  * Decompresses a gzip byte buffer using the Web Streams DecompressionStream API
  * with an upper bound on decompressed output size to guard against gzip bombs.
  */
@@ -209,7 +325,10 @@ export async function gunzipBytes(
       total += result.value.byteLength;
       if (total > maxBytes) {
         await reader.cancel();
-        throw new Error(`Decompressed ATIF trajectory exceeds maximum size of ${maxBytes} bytes`);
+        throw new AtifTooLargeError(
+          'decompressed_size',
+          `Decompressed ATIF trajectory exceeds browser viewer limit (${formatNumber(maxBytes)} bytes)`
+        );
       }
       chunks.push(result.value);
     }
@@ -226,31 +345,121 @@ export async function gunzipBytes(
   return out;
 }
 
-/**
- * Decodes an ATIF payload buffer according to content_encoding and gzip magic
- * bytes, then parses and minimally validates the resulting JSON object.
- *
- * If content_encoding is "gzip" but the bytes are already plain JSON (for
- * example because the browser transparently decoded an HTTP Content-Encoding:
- * gzip response), falls back cleanly to UTF-8 text decoding.
- */
-export async function decodeAtifPayload(
-  buffer: ArrayBuffer | Uint8Array,
-  contentEncoding?: string,
-  maxBytes = MAX_ATIF_DECOMPRESSED_BYTES
+function decodeAtifInWorker(
+  rawBytes: Uint8Array,
+  contentEncoding: string | undefined,
+  maxDecompressedBytes: number,
+  maxSteps: number,
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<AtifTrajectory> {
-  const rawBytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  return new Promise<AtifTrajectory>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+      return;
+    }
+
+    let worker: Worker;
+    try {
+      const workerPath = import.meta.env.DEV
+        ? '/src/utils/atif-parse-worker.ts'
+        : '/assets/atif-parse-worker.js';
+      worker = new Worker(browserPath(workerPath), {
+        type: 'module',
+      });
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error('Failed to start ATIF parse worker'));
+      return;
+    }
+
+    let settled = false;
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      worker.terminate();
+    };
+
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(
+        new AtifTooLargeError(
+          'parse_timeout',
+          `ATIF trajectory parsing exceeded the ${Math.round(timeoutMs / 1000)}s browser limit`
+        )
+      );
+    }, timeoutMs);
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    worker.onmessage = (event: MessageEvent<AtifWorkerResponse>): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const data = event.data;
+      if (data && data.ok) {
+        resolve(data.trajectory);
+        return;
+      }
+      if (data && data.tooLargeReason) {
+        reject(new AtifTooLargeError(data.tooLargeReason, data.message));
+        return;
+      }
+      reject(new Error(data?.message || 'Failed to decode ATIF trajectory'));
+    };
+
+    worker.onerror = (event: ErrorEvent): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(event.message || 'ATIF parse worker failed'));
+    };
+
+    // Copy into a standalone ArrayBuffer so transferring it never detaches a caller's view.
+    const transferable = new Uint8Array(rawBytes.byteLength);
+    transferable.set(rawBytes);
+    const req: AtifWorkerRequest = {
+      buffer: transferable.buffer,
+      contentEncoding,
+      maxDecompressedBytes,
+      maxSteps,
+    };
+    worker.postMessage(req, [transferable.buffer]);
+  });
+}
+
+async function decodeAtifInProcess(
+  rawBytes: Uint8Array,
+  contentEncoding: string | undefined,
+  maxDecompressedBytes: number,
+  maxSteps: number
+): Promise<AtifTrajectory> {
   const encoding = (contentEncoding ?? '').trim().toLowerCase();
   const shouldGunzip = isGzipBytes(rawBytes);
 
   let jsonBytes: Uint8Array;
   if (shouldGunzip) {
-    jsonBytes = await gunzipBytes(rawBytes, maxBytes);
+    jsonBytes = await gunzipBytes(rawBytes, maxDecompressedBytes);
   } else if (encoding === 'gzip' && rawBytes.byteLength === 0) {
     throw new Error('ATIF payload is empty');
   } else {
-    if (rawBytes.byteLength > maxBytes) {
-      throw new Error(`ATIF trajectory exceeds maximum size of ${maxBytes} bytes`);
+    if (rawBytes.byteLength > maxDecompressedBytes) {
+      throw new AtifTooLargeError(
+        'decompressed_size',
+        `ATIF trajectory exceeds browser viewer limit (${formatNumber(maxDecompressedBytes)} bytes)`
+      );
     }
     jsonBytes = rawBytes;
   }
@@ -271,33 +480,78 @@ export async function decodeAtifPayload(
   if (!Array.isArray(obj.steps)) {
     throw new Error('ATIF payload is missing a steps array');
   }
+  if (obj.steps.length > maxSteps) {
+    throw new AtifTooLargeError(
+      'step_count',
+      `ATIF trajectory has ${formatNumber(obj.steps.length)} steps, exceeding the browser viewer limit of ${formatNumber(maxSteps)} steps`
+    );
+  }
   return obj as AtifTrajectory;
 }
 
 /**
- * Fetches an ATIF trajectory directly from a Hub-issued signed URL without
- * attaching Hub credentials, decompresses gzip if needed, and parses JSON.
+ * Decodes an ATIF payload buffer according to content_encoding and gzip magic
+ * bytes, then parses and validates the resulting JSON object.
+ *
+ * Uses a Web Worker with a hard timeout when Worker is available (real
+ * browsers) so decompression and JSON.parse never block the main thread.
+ */
+export async function decodeAtifPayload(
+  buffer: ArrayBuffer | Uint8Array,
+  contentEncoding?: string,
+  maxBytesOrOpts: number | DecodeAtifOptions = MAX_ATIF_DECOMPRESSED_BYTES
+): Promise<AtifTrajectory> {
+  const rawBytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  const opts: DecodeAtifOptions =
+    typeof maxBytesOrOpts === 'number' ? { maxDecompressedBytes: maxBytesOrOpts } : maxBytesOrOpts;
+
+  const maxDecompressedBytes = opts.maxDecompressedBytes ?? MAX_ATIF_DECOMPRESSED_BYTES;
+  const maxSteps = opts.maxSteps ?? MAX_ATIF_STEPS;
+  const timeoutMs = opts.timeoutMs ?? ATIF_PARSE_TIMEOUT_MS;
+
+  if (typeof Worker !== 'undefined') {
+    return decodeAtifInWorker(
+      rawBytes,
+      contentEncoding,
+      maxDecompressedBytes,
+      maxSteps,
+      timeoutMs,
+      opts.signal
+    );
+  }
+
+  return decodeAtifInProcess(rawBytes, contentEncoding, maxDecompressedBytes, maxSteps);
+}
+
+/**
+ * Fetches an ATIF trajectory directly from a Hub-issued capability URL without
+ * attaching Hub credentials, streams the compressed body under a byte bound,
+ * decompresses gzip if needed, and parses JSON.
  */
 export async function fetchAndDecodeAtifFromSignedUrl(
   download: TrajectorySessionATIFDownloadResponse,
-  signal?: AbortSignal
+  signalOrOpts?: AbortSignal | FetchAtifOptions
 ): Promise<AtifTrajectory> {
   if (!download.url || !isSafeDownloadUrl(download.url)) {
     throw new Error('Download response did not include a valid signed URL');
   }
-  // Signed GCS / Hub capability URLs are self-authenticating and must not carry
-  // Hub session cookies or Authorization headers.
-  // eslint-disable-next-line no-restricted-globals -- signed storage URL must omit Hub credentials
+  const opts: FetchAtifOptions =
+    signalOrOpts && 'aborted' in signalOrOpts ? { signal: signalOrOpts } : (signalOrOpts ?? {});
+  const maxCompressedBytes = opts.maxCompressedBytes ?? MAX_ATIF_COMPRESSED_BYTES;
+
+  // Capability URLs are self-authenticating and must not carry Hub session
+  // cookies or Authorization headers.
+  // eslint-disable-next-line no-restricted-globals -- signed storage/capability URL must omit Hub credentials
   const res = await fetch(download.url, {
     method: 'GET',
     credentials: 'omit',
-    ...(signal ? { signal } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
   });
   if (!res.ok) {
     throw new TrajectoryApiError(`Failed to fetch ATIF content (HTTP ${res.status})`, res.status);
   }
-  const buf = await res.arrayBuffer();
-  return decodeAtifPayload(buf, download.content_encoding);
+  const bytes = await readBoundedResponseBytes(res, maxCompressedBytes);
+  return decodeAtifPayload(bytes, download.content_encoding, opts);
 }
 
 /**
