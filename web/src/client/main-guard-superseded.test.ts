@@ -33,6 +33,7 @@ vi.mock('../components/pages/projects.js', () => definePage('scion-page-projects
 vi.mock('../components/pages/agents.js', () => definePage('scion-page-agents'));
 vi.mock('../components/pages/home.js', () => definePage('scion-page-home'));
 vi.mock('../components/pages/admin-users.js', () => definePage('scion-page-admin-users'));
+vi.mock('../components/pages/admin-groups.js', () => definePage('scion-page-admin-groups'));
 
 const SUPER: AdminStatus = { isAdmin: true, isSuperAdmin: true, permissions: [] };
 const DENIED: AdminStatus = { isAdmin: false, isSuperAdmin: false, permissions: [] };
@@ -106,7 +107,7 @@ describe('main.ts route guard for a superseded navigation', () => {
     expect(document.querySelector('scion-page-projects')).not.toBeNull();
   });
 
-  it('control: a denial for the current navigation still redirects home', async () => {
+  it('control: a denial for the current navigation still redirects home and updates cachedAdminStatus', async () => {
     main.navigateTo('/admin/users');
     await vi.waitFor(() => expect(pendingGuards).toHaveLength(1), BOOT_WAIT);
     pendingGuards.shift()!(DENIED);
@@ -115,5 +116,62 @@ describe('main.ts route guard for a superseded navigation', () => {
       () => expect(document.querySelector('scion-page-home')).not.toBeNull(),
       BOOT_WAIT
     );
+    expect(main.getCachedAdminStatusForTests()).toEqual(DENIED);
+  });
+
+  it('a superseded admin guard response does not overwrite cachedAdminStatus from a newer navigation (#5887)', async () => {
+    // Navigation A starts an admin-status check that will resolve late.
+    main.navigateTo('/admin/users');
+    await vi.waitFor(() => expect(pendingGuards).toHaveLength(1), BOOT_WAIT);
+    const resolveStale = pendingGuards.shift()!;
+
+    // Navigation B supersedes A and completes first with SUPER.
+    main.navigateTo('/admin/groups');
+    await vi.waitFor(() => expect(pendingGuards).toHaveLength(1), BOOT_WAIT);
+    const resolveCurrent = pendingGuards.shift()!;
+    resolveCurrent(SUPER);
+    await vi.waitFor(
+      () => expect(document.querySelector('scion-page-admin-groups')).not.toBeNull(),
+      BOOT_WAIT
+    );
+    expect(main.getCachedAdminStatusForTests()).toEqual(SUPER);
+
+    // Stale A resolves late with DENIED — must not overwrite cachedAdminStatus.
+    resolveStale(DENIED);
+    await settle();
+
+    expect(window.location.pathname).toBe('/admin/groups');
+    expect(document.querySelector('scion-page-admin-groups')).not.toBeNull();
+    expect(main.getCachedAdminStatusForTests()).toEqual(SUPER);
+  });
+
+  it('a superseded admin guard response does not overwrite cachedAdminStatus after navigating to a non-admin route (#5887)', async () => {
+    // Establish a known cachedAdminStatus (SUPER) via a current admin navigation.
+    main.navigateTo('/admin/users');
+    await vi.waitFor(() => expect(pendingGuards).toHaveLength(1), BOOT_WAIT);
+    pendingGuards.shift()!(SUPER);
+    await vi.waitFor(
+      () => expect(document.querySelector('scion-page-admin-users')).not.toBeNull(),
+      BOOT_WAIT
+    );
+    expect(main.getCachedAdminStatusForTests()).toEqual(SUPER);
+
+    // Start a new admin navigation, then supersede it with a non-admin route.
+    main.navigateTo('/admin/groups');
+    await vi.waitFor(() => expect(pendingGuards).toHaveLength(1), BOOT_WAIT);
+    const resolveStale = pendingGuards.shift()!;
+
+    main.navigateTo('/agents');
+    await vi.waitFor(
+      () => expect(document.querySelector('scion-page-agents')).not.toBeNull(),
+      BOOT_WAIT
+    );
+
+    // Stale admin check resolves late — cachedAdminStatus must remain SUPER.
+    resolveStale(DENIED);
+    await settle();
+
+    expect(window.location.pathname).toBe('/agents');
+    expect(main.getCachedAdminStatusForTests()).toEqual(SUPER);
   });
 });

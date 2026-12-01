@@ -63,13 +63,14 @@ function press(a: HTMLAnchorElement, type: 'click' | 'auxclick', init: MouseEven
 }
 
 describe('main.ts link handling under a base path', () => {
+  let main: typeof import('./main.js');
   let openSpy: ReturnType<typeof vi.fn>;
 
   beforeAll(async () => {
     window.addEventListener('click', record);
     window.addEventListener('auxclick', record);
     vi.stubEnv('BASE_URL', '/scion/');
-    await bootMainAt('/scion/projects');
+    main = await bootMainAt('/scion/projects');
     await vi.waitFor(
       () => expect(document.querySelector('scion-page-projects')).not.toBeNull(),
       BOOT_WAIT
@@ -145,5 +146,70 @@ describe('main.ts link handling under a base path', () => {
       () => expect(document.querySelector('scion-page-agents')).not.toBeNull(),
       BOOT_WAIT
     );
+  });
+
+  it('a plain click leaves relative, mailto:, tel:, protocol-relative, external, fragment, and server-route links to the browser (#5954)', () => {
+    stubOpen();
+    const beforePath = window.location.pathname;
+    const nonAppHrefs = [
+      'relative',
+      'agents',
+      './agents',
+      '../agents',
+      '?tab=x',
+      'mailto:user@example.com',
+      'tel:+15551234567',
+      '//foo',
+      '//example.com/a',
+      'http://example.com/a',
+      'https://example.com/a',
+      'javascript:void(0)',
+      '#',
+      '#section',
+      '/api/v1/x',
+      '/auth/logout',
+      '/events',
+      '/events?sub=a',
+    ];
+    for (const href of nonAppHrefs) {
+      press(link(href), 'click', { button: 0 });
+      expect(prevented, href).toBe(false);
+    }
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe(beforePath);
+  });
+
+  describe('inAppLinkPath (#5954)', () => {
+    it.each(['/', '/foo', '/agents?phase=running', '/projects/123#details'])(
+      'accepts single-leading-slash app path %s',
+      (href) => {
+        expect(main.inAppLinkPath(href)).toBe(href);
+      }
+    );
+
+    it.each([
+      null,
+      '',
+      '//foo',
+      '//example.com/a',
+      'relative',
+      'agents',
+      './agents',
+      '../agents',
+      '?tab=x',
+      'mailto:user@example.com',
+      'tel:+15551234567',
+      'http://example.com',
+      'https://example.com/a',
+      'javascript:void(0)',
+      '#',
+      '#section',
+      '/api/v1/x',
+      '/auth/logout',
+      '/events',
+      '/events?sub=a',
+    ])('rejects non-app href %s', (href) => {
+      expect(main.inAppLinkPath(href)).toBeNull();
+    });
   });
 });
