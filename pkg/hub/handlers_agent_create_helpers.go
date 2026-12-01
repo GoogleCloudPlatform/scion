@@ -2468,33 +2468,13 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 		}
 
 		// Check if the requested broker is a provider to this project. Match
-		// the ID exactly and the name/slug case-insensitively, the same way
-		// findBrokerByIDOrSlug does, so a case variant of an existing
+		// the ID exactly and the live broker record's name/slug
+		// case-insensitively (p.BrokerName is a denormalized copy from link
+		// time and can be stale after a rename, ptone/scion#2910), the same
+		// way findBrokerByIDOrSlug does, so a case variant of an existing
 		// provider never falls through to the auto-link path below (which
 		// would rewrite the provider row).
-		matchedID := ""
-		for _, p := range allProviders {
-			if p.BrokerID == requestedBrokerID || strings.EqualFold(p.BrokerName, requestedBrokerID) {
-				matchedID = p.BrokerID
-				break
-			}
-		}
-		var matched *store.RuntimeBroker
-		var matchedErr error
-		if matchedID != "" {
-			matched, matchedErr = s.store.GetRuntimeBroker(ctx, matchedID)
-		} else {
-			// Slug lives on the broker record, so fetch per provider only
-			// when ID and name did not match.
-			for _, p := range allProviders {
-				b, err := s.store.GetRuntimeBroker(ctx, p.BrokerID)
-				if err == nil && b.Slug != "" && strings.EqualFold(b.Slug, requestedBrokerID) {
-					matchedID, matched = b.ID, b
-					break
-				}
-			}
-		}
-		if matchedID != "" {
+		if matchedID, matched, matchedErr, ok := s.matchProjectProviderBroker(ctx, allProviders, requestedBrokerID); ok {
 			if matchedErr != nil {
 				matched = nil
 			}
@@ -2525,8 +2505,7 @@ func (s *Server) resolveRuntimeBroker(ctx context.Context, w http.ResponseWriter
 		}
 		if err == nil && broker != nil {
 			// The lookup can find a broker that already is a provider even
-			// though the passes above missed it, e.g. by its current name
-			// after a rename (provider rows keep the name from link time).
+			// though the passes above missed it, e.g. by a prefix match.
 			// Treat that as the provider match: never re-link (the upsert
 			// would rewrite the provider row) or require project update.
 			for _, p := range allProviders {
@@ -3070,6 +3049,44 @@ func (s *Server) usableBrokerSummaries(ctx context.Context, summaries []RuntimeB
 		}
 	}
 	return usable
+}
+
+// matchProjectProviderBroker matches ref against a project's providers by exact
+// BrokerID first, then by the live runtime broker record's Name and Slug
+// case-insensitively (p.BrokerName is a denormalized copy from link time and
+// can be stale after a rename; ptone/scion#2910, ptone/scion#10491).
+//
+// When ref matches a provider's BrokerID directly, it fetches that broker once
+// and returns (brokerID, broker, err, true) so callers can distinguish a
+// matched ID whose record could not be read from no match. When ID does not
+// match, it fetches each provider's live broker record at most once, preserving
+// Name-over-Slug precedence (matching findBrokerByIDOrSlug) and skipping
+// providers whose broker record cannot be read.
+func (s *Server) matchProjectProviderBroker(ctx context.Context, providers []store.ProjectProvider, ref string) (string, *store.RuntimeBroker, error, bool) {
+	for _, p := range providers {
+		if p.BrokerID == ref {
+			b, err := s.store.GetRuntimeBroker(ctx, p.BrokerID)
+			return p.BrokerID, b, err, true
+		}
+	}
+	var slugMatchedID string
+	var slugMatched *store.RuntimeBroker
+	for _, p := range providers {
+		b, err := s.store.GetRuntimeBroker(ctx, p.BrokerID)
+		if err != nil || b == nil {
+			continue
+		}
+		if strings.EqualFold(b.Name, ref) {
+			return b.ID, b, nil, true
+		}
+		if slugMatchedID == "" && b.Slug != "" && strings.EqualFold(b.Slug, ref) {
+			slugMatchedID, slugMatched = b.ID, b
+		}
+	}
+	if slugMatchedID != "" {
+		return slugMatchedID, slugMatched, nil, true
+	}
+	return "", nil, nil, false
 }
 
 // findBrokerByIDOrSlug looks up a runtime broker by ID, slug, or name.

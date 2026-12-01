@@ -354,3 +354,55 @@ func TestListGCPServiceAccounts_AssignStatusReadGate(t *testing.T) {
 		assert.NotContains(t, rec.Body.String(), "assignStatus")
 	}
 }
+
+// ptone/scion#10491: assign-status broker resolution must match the live
+// runtime broker record's Name rather than the stale denormalized
+// ProjectProvider.BrokerName copied at link time.
+func TestListGCPServiceAccounts_AssignStatusRenamedBroker(t *testing.T) {
+	srv, s, projectID := newMappingProject(t)
+	ctx := context.Background()
+	mappingTestSA(t, s, projectID, mappedGSA)
+
+	brokerA := addProviderBroker(t, s, projectID, "alpha", reportedK8sProfile("gke"))
+	brokerA.Name = "omega"
+	require.NoError(t, s.UpdateRuntimeBroker(ctx, brokerA))
+
+	// Stale old name with no replacement must not match renamed broker A.
+	for _, path := range assignListPaths(projectID, "&profile=gke&broker=alpha") {
+		st := listAssignStatus(t, srv, path)[mappedGSA]
+		require.NotNil(t, st)
+		assert.Equal(t, SAMappingStateUnknown, st.State, "stale name must not resolve to renamed broker A")
+		assert.Equal(t, SAMappingReasonNoBroker, st.Reason)
+		assert.Empty(t, st.BrokerID)
+	}
+
+	// New live name resolves to renamed broker A.
+	for _, path := range assignListPaths(projectID, "&profile=gke&broker=omega") {
+		st := listAssignStatus(t, srv, path)[mappedGSA]
+		require.NotNil(t, st)
+		assert.Equal(t, SAMappingStateNotMapped, st.State)
+		assert.Equal(t, brokerA.ID, st.BrokerID)
+	}
+
+	// Give broker B broker A's old name; lookup by "alpha" must resolve to B,
+	// not A's stale provider row.
+	brokerB := &store.RuntimeBroker{
+		ID:       tid("rn-assign-status-b"),
+		Name:     "alpha",
+		Slug:     "rn-assign-status-b",
+		Endpoint: "http://localhost:9801",
+		Status:   store.BrokerStatusOnline,
+		Profiles: []store.BrokerProfile{reportedK8sProfile("gke", mappedGSA)},
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, brokerB))
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: projectID, BrokerID: brokerB.ID, BrokerName: brokerB.Name, Status: brokerB.Status,
+	}))
+
+	for _, path := range assignListPaths(projectID, "&profile=gke&broker=alpha") {
+		st := listAssignStatus(t, srv, path)[mappedGSA]
+		require.NotNil(t, st)
+		assert.Equal(t, SAMappingStateMapped, st.State, "old name must resolve to broker B, not renamed broker A")
+		assert.Equal(t, brokerB.ID, st.BrokerID)
+	}
+}
