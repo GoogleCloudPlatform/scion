@@ -85,9 +85,22 @@ describe('provision-only status (ptone/scion#2929)', () => {
     const el = badge(po, { size: 'small' });
     expect(el.getAttribute('status')).toBe('created');
     expect(el.getAttribute('label')).toBe('created (not started)');
-    expect(el.getAttribute('tooltip')).toContain('scion start po-agent');
+    expect(el.getAttribute('tooltip')).toBe(
+      'Not started yet. Use Start, or run: scion start po-agent'
+    );
     expect(el.hasAttribute('title')).toBe(false);
     expect(el.getAttribute('size')).toBe('small');
+  });
+
+  it('qualifies the start hint with --project <slug> when projectSlug is present (ptone/scion#3083)', () => {
+    const el = badge({ ...po, projectSlug: 'my-proj' });
+    expect(el.getAttribute('tooltip')).toBe(
+      'Not started yet. Use Start, or run: scion start po-agent --project my-proj'
+    );
+    const blank = badge({ ...po, projectSlug: '   ' });
+    expect(blank.getAttribute('tooltip')).toBe(
+      'Not started yet. Use Start, or run: scion start po-agent'
+    );
   });
 
   it('renders other agents unchanged', () => {

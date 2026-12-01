@@ -33,6 +33,7 @@ type Agent struct {
 	HarnessAuth        string            `json:"harnessAuth,omitempty"`
 	ProjectID          string            `json:"projectId,omitempty"`
 	Project            string            `json:"project,omitempty"`
+	ProjectSlug        string            `json:"projectSlug,omitempty"`
 	Labels             map[string]string `json:"labels,omitempty"`
 	Annotations        map[string]string `json:"annotations,omitempty"`
 	Phase              string            `json:"phase,omitempty"`    // Lifecycle phase (created, provisioning, running, stopped, error)

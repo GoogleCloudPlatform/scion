@@ -353,6 +353,10 @@ type GCPIdentityConfig struct {
 type CreateAgentResponse struct {
 	Agent    *Agent   `json:"agent"`
 	Warnings []string `json:"warnings,omitempty"`
+	// Provisioned reports whether the runtime broker provisioned the agent on
+	// a provision-only create (ptone/scion#2876). Nil when omitted by older
+	// hubs or on non-provision-only responses.
+	Provisioned *bool `json:"provisioned,omitempty"`
 	// AlreadyRunning is true when an explicit resume request targeted an agent
 	// that was already running; no broker dispatch or state mutation occurred.
 	AlreadyRunning bool `json:"alreadyRunning,omitempty"`

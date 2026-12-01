@@ -235,6 +235,7 @@ export function agentStatusTooltip(
     | 'activity'
     | 'suspendReason'
     | 'provisionedOnly'
+    | 'projectSlug'
     | 'detail'
     | 'message'
     | 'taskSummary'
@@ -242,7 +243,11 @@ export function agentStatusTooltip(
   status?: string
 ): string | undefined {
   if (isProvisionedOnly(agent)) {
-    return `Not started yet. Use Start, or run: scion start ${agent.name}`;
+    const projectSlug = agent.projectSlug?.trim();
+    const startCmd = projectSlug
+      ? `scion start ${agent.name} --project ${projectSlug}`
+      : `scion start ${agent.name}`;
+    return `Not started yet. Use Start, or run: ${startCmd}`;
   }
   const displayStatus = getAgentDisplayStatus(agent as Agent);
   const effectiveStatus = status ?? displayStatus;

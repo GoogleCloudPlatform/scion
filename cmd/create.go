@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
 
@@ -108,36 +109,49 @@ The agent is provisioned but not started, even when a task is given. Run
 // follow-up command.
 
 // createStartCommand returns the command that launches an agent made by
-// scion create.
-func createStartCommand(agentName string) string {
+// scion create. When projectSlug is non-empty, it qualifies the command with
+// --project <slug> so it works from outside the project directory
+// (ptone/scion#3083).
+func createStartCommand(agentName, projectSlug string) string {
+	if projectSlug != "" {
+		return fmt.Sprintf("scion start %s --project %s", agentName, projectSlug)
+	}
 	return "scion start " + agentName
 }
 
 // createNotStartedHint is the line that tells the user the agent was
 // provisioned but not started, and how to start it.
-func createNotStartedHint(agentName string) string {
-	return fmt.Sprintf("Agent '%s' is provisioned but not started. Run '%s' to start it.", agentName, createStartCommand(agentName))
+func createNotStartedHint(agentName, projectSlug string) string {
+	return fmt.Sprintf("Agent '%s' is provisioned but not started. Run '%s' to start it.", agentName, createStartCommand(agentName, projectSlug))
 }
 
 // createNotProvisionedHint is the line printed instead of
 // createNotStartedHint when the Hub kept the agent record but the runtime
 // broker could not provision it.
-func createNotProvisionedHint(agentName string) string {
-	return fmt.Sprintf("Agent '%s' was not fully provisioned (see the warning). Run '%s' to retry provisioning and start it.", agentName, createStartCommand(agentName))
+func createNotProvisionedHint(agentName, projectSlug string) string {
+	return fmt.Sprintf("Agent '%s' was not fully provisioned (see the warning). Run '%s' to retry provisioning and start it.", agentName, createStartCommand(agentName, projectSlug))
 }
 
 // createHint returns the closing line of a scion create output.
-func createHint(agentName string, provisioned bool) string {
+func createHint(agentName, projectSlug string, provisioned bool) string {
 	if provisioned {
-		return createNotStartedHint(agentName)
+		return createNotStartedHint(agentName, projectSlug)
 	}
-	return createNotProvisionedHint(agentName)
+	return createNotProvisionedHint(agentName, projectSlug)
 }
 
-// hubCreateProvisioned reports whether a Hub create provisioned the agent,
-// that is, whether none of the warnings says provisioning failed.
-func hubCreateProvisioned(warnings []string) bool {
-	for _, w := range warnings {
+// hubCreateProvisioned reports whether a Hub create provisioned the agent.
+// It prefers the structured Provisioned field when present and falls back to
+// matching api.ProvisionFailedWarningPrefix in Warnings for older Hubs that
+// omit it (ptone/scion#2876).
+func hubCreateProvisioned(resp *hubclient.CreateAgentResponse) bool {
+	if resp == nil {
+		return true
+	}
+	if resp.Provisioned != nil {
+		return *resp.Provisioned
+	}
+	for _, w := range resp.Warnings {
 		if strings.HasPrefix(w, api.ProvisionFailedWarningPrefix) {
 			return false
 		}
@@ -145,27 +159,55 @@ func hubCreateProvisioned(warnings []string) bool {
 	return true
 }
 
+// hubCreateProjectSlug returns the project slug to qualify the start hint
+// (ptone/scion#3083), preferring the Hub response's Agent.ProjectSlug and
+// falling back to a CLI-resolved slug when the response omits it.
+func hubCreateProjectSlug(resp *hubclient.CreateAgentResponse, fallbackSlug string) string {
+	if resp != nil && resp.Agent != nil {
+		if slug := strings.TrimSpace(resp.Agent.ProjectSlug); slug != "" {
+			return slug
+		}
+	}
+	return strings.TrimSpace(fallbackSlug)
+}
+
+// createFallbackProjectSlug returns a project slug resolved by the CLI when
+// the Hub's create response omits Agent.ProjectSlug (older Hubs).
+func createFallbackProjectSlug() string {
+	if slug := strings.TrimSpace(contextProjectSlug); slug != "" {
+		return slug
+	}
+	ref := strings.TrimSpace(projectPath)
+	if ref != "" && hubsync.IsHubProjectRef(ref) && !util.IsGitURL(ref) {
+		if _, err := uuid.Parse(ref); err != nil {
+			return ref
+		}
+	}
+	return ""
+}
+
 // addCreateNotStartedDetails records in JSON output details that the agent
 // was not started, whether it was provisioned, and the command that starts
 // it.
-func addCreateNotStartedDetails(details map[string]interface{}, agentName string, provisioned bool) {
+func addCreateNotStartedDetails(details map[string]interface{}, agentName, projectSlug string, provisioned bool) {
 	details["started"] = false
 	details["provisioned"] = provisioned
-	details["startCommand"] = createStartCommand(agentName)
+	details["startCommand"] = createStartCommand(agentName, projectSlug)
 }
 
 // hubCreateResult is the JSON result of a scion create through a Hub.
-func hubCreateResult(agentName string, resp *hubclient.CreateAgentResponse) ActionResult {
-	provisioned := hubCreateProvisioned(resp.Warnings)
+func hubCreateResult(agentName string, resp *hubclient.CreateAgentResponse, fallbackProjectSlug string) ActionResult {
+	provisioned := hubCreateProvisioned(resp)
+	projectSlug := hubCreateProjectSlug(resp, fallbackProjectSlug)
 	result := ActionResult{
 		Status:   "success",
 		Command:  "create",
 		Agent:    agentName,
-		Message:  fmt.Sprintf("Agent '%s' created via Hub. ", agentName) + createHint(agentName, provisioned),
+		Message:  fmt.Sprintf("Agent '%s' created via Hub. ", agentName) + createHint(agentName, projectSlug, provisioned),
 		Warnings: resp.Warnings,
 		Details:  map[string]interface{}{},
 	}
-	addCreateNotStartedDetails(result.Details, agentName, provisioned)
+	addCreateNotStartedDetails(result.Details, agentName, projectSlug, provisioned)
 	if resp.Agent != nil {
 		result.Details["slug"] = resp.Agent.Slug
 		phase, activity := hubAgentPhaseActivity(resp.Agent.Phase, resp.Agent.Activity, resp.Agent.Status)
@@ -186,7 +228,7 @@ func hubCreateResult(agentName string, resp *hubclient.CreateAgentResponse) Acti
 // writeHubCreateText prints the text result of a scion create through a
 // Hub: the agent summary, any warnings, then the closing hint. agentDir is
 // printed when not empty.
-func writeHubCreateText(w io.Writer, agentName string, resp *hubclient.CreateAgentResponse, agentDir string) {
+func writeHubCreateText(w io.Writer, agentName string, resp *hubclient.CreateAgentResponse, agentDir string, fallbackProjectSlug string) {
 	var b strings.Builder
 	if resp.Agent != nil {
 		brokerInfo := ""
@@ -208,7 +250,8 @@ func writeHubCreateText(w io.Writer, agentName string, resp *hubclient.CreateAge
 	for _, warning := range resp.Warnings {
 		fmt.Fprintf(&b, "Warning: %s\n", warning)
 	}
-	fmt.Fprintf(&b, "%s\n", createHint(agentName, hubCreateProvisioned(resp.Warnings)))
+	projectSlug := hubCreateProjectSlug(resp, fallbackProjectSlug)
+	fmt.Fprintf(&b, "%s\n", createHint(agentName, projectSlug, hubCreateProvisioned(resp)))
 	_, _ = io.WriteString(w, b.String())
 }
 
@@ -357,8 +400,10 @@ func createAgentViaHubWithSecrets(hubCtx *HubContext, agentName string, task str
 	// Print info line when broker was auto-resolved (not explicitly specified)
 	printAutoResolvedBroker(ctx, hubCtx, runtimeBrokerID, req.RuntimeBrokerID, resp)
 
+	fallbackSlug := createFallbackProjectSlug()
+
 	if isJSONOutput() {
-		return outputJSON(hubCreateResult(agentName, resp))
+		return outputJSON(hubCreateResult(agentName, resp, fallbackSlug))
 	}
 
 	// For a local broker on a local checkout, print the agent directory path
@@ -367,7 +412,7 @@ func createAgentViaHubWithSecrets(hubCtx *HubContext, agentName string, task str
 	if localCheckout && resp.Agent != nil && hubCtx.BrokerID != "" {
 		agentDir = filepath.Join(hubCtx.ProjectPath, "agents", agentName)
 	}
-	writeHubCreateText(os.Stderr, agentName, resp, agentDir)
+	writeHubCreateText(os.Stderr, agentName, resp, agentDir, fallbackSlug)
 
 	return nil
 }
