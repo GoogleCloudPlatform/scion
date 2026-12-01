@@ -1978,19 +1978,27 @@ export class ScionChatMessage extends LitElement {
       margin: 0.5em 0;
     }
 
-    /* Reserve room on the right for the injected .copy-btn and scroll the
-       inner <code> block so long lines clip before the button instead of
-       running underneath it. */
-    .md-content pre.has-copy-btn {
-      padding-right: calc(var(--chat-fs-sm, 0.875rem) * 4.75 + 1.5rem);
+    /* Frame around a plain markdown <pre> with an injected .copy-btn: keeps
+       <pre> at full width as the horizontal scroller (for mobile swipe/pinch
+       gestures) while reserving top clearance so line 1 starts below the
+       top-right Copy button and never runs underneath it, even on 320px screens
+       or while scrolled horizontally. */
+    .md-content .md-pre-wrap {
+      position: relative;
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      border-radius: calc(var(--scion-radius) * 0.75);
+      padding-top: calc(var(--chat-fs-sm, 0.875rem) * 1.35 + 0.75rem);
+      margin: 0.5em 0;
     }
 
-    .md-content pre.has-copy-btn:has(> code) {
-      overflow-x: hidden;
-    }
-
-    .md-content pre.has-copy-btn > code {
-      display: block;
+    .md-content .md-pre-wrap > pre {
+      position: static;
+      background: none;
+      border: none;
+      border-radius: 0;
+      margin: 0;
+      padding: 0.375rem 0.75rem 0.75rem;
       overflow-x: auto;
     }
 
@@ -3294,11 +3302,11 @@ export class ScionChatMessage extends LitElement {
     }
     if (changed.has('renderedContent')) {
       this.wrapTables();
-      this.injectCopyButtons();
       this.injectSyntaxHighlighting();
       this.injectDiffBlocks();
       this.injectCollapsibleBlocks();
       this.injectTestResults();
+      this.injectCopyButtons();
     } else if (
       changed.has('execContainer') ||
       changed.has('isDirectConversation') ||
@@ -3397,9 +3405,11 @@ export class ScionChatMessage extends LitElement {
     /** A copy button that carries the timer that resets its label. */
     type CopyButton = HTMLButtonElement & { _copyTimer?: ReturnType<typeof setTimeout> };
     this.shadowRoot?.querySelectorAll('.md-content pre').forEach((pre) => {
-      if (pre.querySelector('.copy-btn')) return;
-      pre.classList.add('has-copy-btn');
+      if (pre.parentElement?.classList.contains('md-pre-wrap')) return;
+      const wrapper = document.createElement('div');
+      wrapper.className = 'md-pre-wrap';
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'copy-btn';
       btn.textContent = 'Copy';
       btn.addEventListener('click', () => {
@@ -3418,7 +3428,9 @@ export class ScionChatMessage extends LitElement {
           }, 1500);
         });
       });
-      pre.appendChild(btn);
+      pre.replaceWith(wrapper);
+      wrapper.appendChild(pre);
+      wrapper.appendChild(btn);
     });
   }
 

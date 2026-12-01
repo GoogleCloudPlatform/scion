@@ -14,8 +14,9 @@
 
 /**
  * Guard for plain markdown `<pre>` code blocks with an injected `.copy-btn`:
- * the Copy button must not overlap the code content at rest or while scrolled,
- * on narrow mobile widths as well as desktop.
+ * the Copy button must not overlap the code text at rest or while scrolled,
+ * on narrow mobile widths (320–390 px) as well as desktop (1440 px), while
+ * keeping `<pre>` itself at full width as the horizontal scroller.
  */
 
 import { test, expect, type Page } from '@playwright/test';
@@ -55,66 +56,69 @@ async function openThreadWithCodeBlock(page: Page): Promise<void> {
 test('@static code block Copy button does not overlap long code lines', async ({ page }) => {
   await openThreadWithCodeBlock(page);
 
-  const pre = page.locator('scion-chat-message .md-content pre').first();
-  const code = pre.locator('code');
-  const copyBtn = pre.locator('.copy-btn');
+  const wrap = page.locator('scion-chat-message .md-content .md-pre-wrap').first();
+  const pre = wrap.locator('> pre');
+  const copyBtn = wrap.locator('> .copy-btn');
 
+  await expect(wrap).toBeVisible();
   await expect(pre).toBeVisible();
   await expect(copyBtn).toBeVisible();
 
-  const metrics = await pre.evaluate((preEl) => {
+  const metrics = await wrap.evaluate((wrapEl) => {
+    const preEl = wrapEl.querySelector(':scope > pre') as HTMLElement;
     const codeEl = preEl.querySelector('code') as HTMLElement;
-    const btnEl = preEl.querySelector('.copy-btn') as HTMLElement;
-    const preRect = preEl.getBoundingClientRect();
+    const btnEl = wrapEl.querySelector(':scope > .copy-btn') as HTMLElement;
+    const wrapRect = wrapEl.getBoundingClientRect();
     const codeRect = codeEl.getBoundingClientRect();
     const btnRect = btnEl.getBoundingClientRect();
     return {
-      preRight: preRect.right,
-      codeRight: codeRect.right,
-      btnLeft: btnRect.left,
+      wrapRight: wrapRect.right,
+      codeTop: codeRect.top,
+      btnBottom: btnRect.bottom,
       btnRight: btnRect.right,
-      codeScrollWidth: codeEl.scrollWidth,
-      codeClientWidth: codeEl.clientWidth,
+      preOverflowX: getComputedStyle(preEl).overflowX,
+      preScrollWidth: preEl.scrollWidth,
+      preClientWidth: preEl.clientWidth,
     };
   });
 
-  // The visible code box must end to the left of the Copy button so the button
-  // never covers code characters at rest.
-  expect(metrics.codeRight).toBeLessThanOrEqual(metrics.btnLeft);
-  // The Copy button itself stays inside the <pre> frame.
-  expect(metrics.btnRight).toBeLessThanOrEqual(metrics.preRight + 0.5);
+  // <pre> stays the horizontal scroller, and code starts strictly below the
+  // Copy button so long lines never run underneath it at rest.
+  expect(metrics.preOverflowX).toBe('auto');
+  expect(metrics.codeTop).toBeGreaterThanOrEqual(metrics.btnBottom);
+  // The Copy button itself stays inside the wrapper frame.
+  expect(metrics.btnRight).toBeLessThanOrEqual(metrics.wrapRight + 0.5);
 
-  // When the line overflows horizontally (narrow/mobile widths), the code
-  // scrolls horizontally while the Copy button stays put without overlapping.
-  if (metrics.codeScrollWidth > metrics.codeClientWidth) {
-    const afterScroll = await pre.evaluate((preEl) => {
+  // When the line overflows horizontally (narrow/mobile widths), <pre> scrolls
+  // horizontally while the Copy button stays pinned without overlapping code.
+  if (metrics.preScrollWidth > metrics.preClientWidth) {
+    const afterScroll = await wrap.evaluate((wrapEl) => {
+      const preEl = wrapEl.querySelector(':scope > pre') as HTMLElement;
       const codeEl = preEl.querySelector('code') as HTMLElement;
-      const btnEl = preEl.querySelector('.copy-btn') as HTMLElement;
-      codeEl.scrollLeft = codeEl.scrollWidth;
-      const codeRect = codeEl.getBoundingClientRect();
-      const btnRect = btnEl.getBoundingClientRect();
+      const btnEl = wrapEl.querySelector(':scope > .copy-btn') as HTMLElement;
+      preEl.scrollLeft = preEl.scrollWidth;
       return {
-        scrollLeft: codeEl.scrollLeft,
-        codeRight: codeRect.right,
-        btnLeft: btnRect.left,
+        scrollLeft: preEl.scrollLeft,
+        codeTop: codeEl.getBoundingClientRect().top,
+        btnBottom: btnEl.getBoundingClientRect().bottom,
       };
     });
     expect(afterScroll.scrollLeft).toBeGreaterThan(0);
-    expect(afterScroll.codeRight).toBeLessThanOrEqual(afterScroll.btnLeft);
+    expect(afterScroll.codeTop).toBeGreaterThanOrEqual(afterScroll.btnBottom);
   }
 
-  // Even when the button label widens to "Copied!", it still must not overlap.
+  // Even when the button label widens to "Copied!", it still does not overlap.
   await copyBtn.evaluate((btn) => {
     btn.textContent = 'Copied!';
   });
-  const copiedMetrics = await pre.evaluate((preEl) => {
-    const codeEl = preEl.querySelector('code') as HTMLElement;
-    const btnEl = preEl.querySelector('.copy-btn') as HTMLElement;
+  const copiedMetrics = await wrap.evaluate((wrapEl) => {
+    const codeEl = wrapEl.querySelector(':scope > pre > code') as HTMLElement;
+    const btnEl = wrapEl.querySelector(':scope > .copy-btn') as HTMLElement;
     return {
-      codeRight: codeEl.getBoundingClientRect().right,
-      btnLeft: btnEl.getBoundingClientRect().left,
+      codeTop: codeEl.getBoundingClientRect().top,
+      btnBottom: btnEl.getBoundingClientRect().bottom,
     };
   });
-  expect(copiedMetrics.codeRight).toBeLessThanOrEqual(copiedMetrics.btnLeft);
-  await expect(code).toContainText('make rollout');
+  expect(copiedMetrics.codeTop).toBeGreaterThanOrEqual(copiedMetrics.btnBottom);
+  await expect(pre).toContainText('make rollout');
 });
