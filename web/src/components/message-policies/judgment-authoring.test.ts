@@ -94,8 +94,8 @@ function toBodyText(body: BodyInit | null | undefined): string {
 }
 
 /**
- * F3 helper: adds a new step via Base A's single "+ Add step" button, then
- * selects the `judgment` role in its card header via the real Base A editor.
+ * F3 / 21:00 helper: adds a new step via Base A's single "+ Add step" button, then
+ * explicitly switches its Dialect to `system_one` (which selects the `judgment` role).
  */
 async function addJudgmentStepViaCard(form: ScionMessagePolicyForm): Promise<ScionStepListEditor> {
   const editor = form.shadowRoot!.querySelector('[data-chain-step-editor]') as ScionStepListEditor;
@@ -105,11 +105,11 @@ async function addJudgmentStepViaCard(form: ScionMessagePolicyForm): Promise<Sci
   await form.updateComplete;
   await editor.updateComplete;
   const newIdx = editor.steps.length - 1;
-  const roleSel = editor.shadowRoot!.querySelector(
-    `[data-step-role-select="${newIdx}"]`
+  const dialectSel = editor.shadowRoot!.querySelector(
+    `[data-step-dialect="${newIdx}"]`
   ) as HTMLSelectElement;
-  roleSel.value = 'judgment';
-  roleSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+  dialectSel.value = 'system_one';
+  dialectSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
   await form.updateComplete;
   await editor.updateComplete;
   return editor;
@@ -399,11 +399,18 @@ describe('U2b: judgment cap from server metadata, two-judgment warning, and 400/
     expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
       '0 of 1 allowed judgment steps remaining'
     );
-    // At cap (0 of 1 remaining), row 0 (CEL) must have its Judgment role option disabled
-    const row0JudgmentOpt = editor.shadowRoot!.querySelector(
-      '[data-step-role-select="0"] sl-option[value="judgment"]'
-    );
-    expect(row0JudgmentOpt?.hasAttribute('disabled')).toBe(true);
+    // CEL row 0 offers only CEL roles (no Judgment option) and explicit dialect switch to system_one is blocked at cap
+    expect(
+      editor.shadowRoot!.querySelector('[data-step-role-select="0"] sl-option[value="judgment"]')
+    ).toBeNull();
+    const row0Dialect = editor.shadowRoot!.querySelector(
+      '[data-step-dialect="0"]'
+    ) as HTMLSelectElement;
+    row0Dialect.value = 'system_one';
+    row0Dialect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await form.updateComplete;
+    await editor.updateComplete;
+    expect(editor.steps[0]?.dialect).toBe('cel');
     expect(form.shadowRoot!.querySelector('[data-two-judgment-time-warning]')).toBeNull();
 
     // Fixture 2: max_judgment_steps = 2
@@ -413,21 +420,22 @@ describe('U2b: judgment cap from server metadata, two-judgment warning, and 400/
     expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
       '1 of 2 allowed judgment steps remaining'
     );
-    expect(
-      editor
-        .shadowRoot!.querySelector('[data-step-role-select="0"] sl-option[value="judgment"]')
-        ?.hasAttribute('disabled')
-    ).toBe(false);
 
     await addJudgmentStepViaCard(form);
     expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
       '0 of 2 allowed judgment steps remaining'
     );
-    expect(
-      editor
-        .shadowRoot!.querySelector('[data-step-role-select="0"] sl-option[value="judgment"]')
-        ?.hasAttribute('disabled')
-    ).toBe(true);
+    // At cap (0 of 2 remaining), explicit dialect switch on row 0 to system_one is blocked
+    const row0DialectAtCap2 = editor.shadowRoot!.querySelector(
+      '[data-step-dialect="0"]'
+    ) as HTMLSelectElement;
+    row0DialectAtCap2.value = 'system_one';
+    row0DialectAtCap2.dispatchEvent(
+      new CustomEvent('sl-change', { bubbles: true, composed: true })
+    );
+    await form.updateComplete;
+    await editor.updateComplete;
+    expect(editor.steps[0]?.dialect).toBe('cel');
     const warning = form.shadowRoot!.querySelector('[data-two-judgment-time-warning]');
     expect(warning).not.toBeNull();
     expect(warning?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
@@ -2318,7 +2326,7 @@ describe('Policy form revision A–G (component tests through real Base A editor
       await editor.updateComplete;
 
       expect(readTooltipLines()).toEqual([
-        '- Judgment: the only role currently supported for System One steps. Evaluates a System One spec (validated on Save only).',
+        '- Judgment: Evaluates a System One spec (validated on Save only).',
       ]);
       const s1RoleSelect = editor.shadowRoot!.querySelector(
         '[data-step-role-select="0"]'
@@ -2630,12 +2638,12 @@ describe('Policy form revision A–G (component tests through real Base A editor
       await editor.updateComplete;
       expect(counterText()).toBe('6 of 8 allowed judgment steps remaining');
 
-      // Role change (judgment -> violation on row 2) -> recomputes to 7 of 8 remaining
-      const roleSel2 = editor.shadowRoot!.querySelector(
-        '[data-step-role-select="2"]'
+      // Explicit dialect change (system_one -> cel on row 2) -> recomputes to 7 of 8 remaining
+      const dialectSel2 = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="2"]'
       ) as HTMLSelectElement;
-      roleSel2.value = 'violation';
-      roleSel2.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      dialectSel2.value = 'cel';
+      dialectSel2.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
       await form.updateComplete;
       await editor.updateComplete;
       expect(counterText()).toBe('7 of 8 allowed judgment steps remaining');
@@ -2648,5 +2656,154 @@ describe('Policy form revision A–G (component tests through real Base A editor
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+});
+
+describe('Policy UI feedback 21:00 (ptone 7c9f16bf)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  it('scopes Role options per dialect, forbids role-triggered dialect switches, and updates Role on explicit dialect changes', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+
+      // CEL step: Role dropdown offers ONLY Guard and Violation (never Judgment)
+      const celRoleSel = editor.shadowRoot!.querySelector(
+        '[data-step-role-select="0"]'
+      ) as HTMLSelectElement;
+      const celRoleValues = Array.from(celRoleSel.querySelectorAll('sl-option')).map((o) =>
+        o.getAttribute('value')
+      );
+      expect(celRoleValues).toEqual(['guard', 'violation']);
+
+      // Attempting to select 'judgment' on a CEL step's Role dropdown NEVER switches dialect
+      celRoleSel.value = 'judgment';
+      celRoleSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.steps[0]?.dialect).toBe('cel');
+      expect(editor.steps[0]?.role).toBe('violation');
+
+      // Explicit dialect change cel -> system_one selects Judgment and shows ONLY Judgment option
+      const dialectSel = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="0"]'
+      ) as HTMLSelectElement;
+      dialectSel.value = 'system_one';
+      dialectSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.steps[0]?.dialect).toBe('system_one');
+      expect(editor.steps[0]?.role).toBe('judgment');
+
+      const s1RoleSel = editor.shadowRoot!.querySelector(
+        '[data-step-role-select="0"]'
+      ) as HTMLSelectElement;
+      expect(s1RoleSel.tagName.toLowerCase()).toBe('sl-select');
+      expect(
+        Array.from(s1RoleSel.querySelectorAll('sl-option')).map((o) => o.getAttribute('value'))
+      ).toEqual(['judgment']);
+
+      // Attempting to select 'violation' on a System One step's Role dropdown NEVER switches dialect
+      s1RoleSel.value = 'violation';
+      s1RoleSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.steps[0]?.dialect).toBe('system_one');
+      expect(editor.steps[0]?.role).toBe('judgment');
+
+      // Explicit dialect change system_one -> cel selects a valid CEL role (violation)
+      const dialectSel2 = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="0"]'
+      ) as HTMLSelectElement;
+      dialectSel2.value = 'cel';
+      dialectSel2.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.steps[0]?.dialect).toBe('cel');
+      expect(editor.steps[0]?.role).toBe('violation');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('scopes CEL fields-reference and Optional failure hints to stable row identity across independent toggles, Step ID edits, and reorders', async () => {
+    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+    form.projectId = 'proj-1';
+    form.systemOneEnabled = true;
+    form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+    document.body.appendChild(form);
+    await form.updateComplete;
+
+    const editor = form.shadowRoot!.querySelector(
+      '[data-chain-step-editor]'
+    ) as ScionStepListEditor;
+    await editor.updateComplete;
+
+    // Add a second CEL step -> 2 CEL steps (row 0 and row 1)
+    (editor.shadowRoot!.querySelector('[data-add-step]') as HTMLElement).click();
+    await form.updateComplete;
+    await editor.updateComplete;
+    expect(editor.steps).toHaveLength(2);
+
+    // Open Fields reference AND Optional failure hints on row 0 ONLY
+    (editor.shadowRoot!.querySelector('[data-toggle-fields-ref="0"]') as HTMLElement).click();
+    (
+      editor.shadowRoot!.querySelector('[data-step-failure-hints-toggle="0"]') as HTMLElement
+    ).click();
+    await form.updateComplete;
+    await editor.updateComplete;
+
+    expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="0"]')).not.toBeNull();
+    expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="1"]')).toBeNull();
+    expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).not.toBeNull();
+    expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="1"]')).toBeNull();
+
+    // Edit Step ID of row 0 -> both disclosures stay open on row 0 (not keyed by editable step.id)
+    const idInput0 = editor.shadowRoot!.querySelector(
+      '[data-step-id-input="0"]'
+    ) as HTMLInputElement;
+    idInput0.value = 'renamed_cel_step';
+    idInput0.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await form.updateComplete;
+    await editor.updateComplete;
+
+    expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="0"]')).not.toBeNull();
+    expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="1"]')).toBeNull();
+    expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).not.toBeNull();
+    expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="1"]')).toBeNull();
+
+    // Reorder: move row 0 down to row 1 -> both disclosures follow the renamed step to index 1
+    (editor.shadowRoot!.querySelector('[data-step-down="0"]') as HTMLElement).click();
+    await form.updateComplete;
+    await editor.updateComplete;
+
+    expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="0"]')).toBeNull();
+    expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="1"]')).not.toBeNull();
+    expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).toBeNull();
+    expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="1"]')).not.toBeNull();
+
+    // Toggling row 0's fields reference now opens row 0 without closing row 1
+    (editor.shadowRoot!.querySelector('[data-toggle-fields-ref="0"]') as HTMLElement).click();
+    await form.updateComplete;
+    await editor.updateComplete;
+    expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="0"]')).not.toBeNull();
+    expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="1"]')).not.toBeNull();
   });
 });

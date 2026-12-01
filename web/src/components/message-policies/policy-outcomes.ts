@@ -116,6 +116,10 @@ export class ScionMessagePolicyOutcomes extends LitElement {
       width: 170px;
     }
 
+    .filters-refresh {
+      margin-left: auto;
+    }
+
     .table-wrap {
       background: var(--scion-surface);
       border: 1px solid var(--scion-border);
@@ -407,6 +411,13 @@ export class ScionMessagePolicyOutcomes extends LitElement {
         this.actionFilter = value;
         break;
     }
+    this.cursorStack = [''];
+    this.pageIndex = 0;
+    void this.loadDecisions();
+  }
+
+  private handleRefresh(): void {
+    if (this.loading) return;
     this.cursorStack = [''];
     this.pageIndex = 0;
     void this.loadDecisions();
@@ -833,6 +844,19 @@ export class ScionMessagePolicyOutcomes extends LitElement {
           <sl-option value="rejected">Rejected</sl-option>
           <sl-option value="shadow">Shadow</sl-option>
         </sl-select>
+
+        <sl-button
+          class="filters-refresh"
+          size="small"
+          variant="default"
+          ?disabled=${this.loading}
+          ?loading=${this.loading}
+          data-outcomes-refresh
+          @click=${() => this.handleRefresh()}
+        >
+          <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+          Refresh
+        </sl-button>
       </div>
 
       ${this.error
