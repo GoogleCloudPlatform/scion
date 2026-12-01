@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -28,42 +27,17 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
-func TestGitTokenEnvAndHelperFor_PerProvider(t *testing.T) {
+func TestGitTokenEnvFor_MatchesSCMGitAuth(t *testing.T) {
 	cases := []struct {
-		provider   scm.Provider
-		wantEnv    string
-		wantHelper string
+		provider scm.Provider
+		wantEnv  string
 	}{
-		{
-			provider:   scm.GitHub,
-			wantEnv:    "GITHUB_TOKEN",
-			wantHelper: `!f() { echo "password=${GITHUB_TOKEN}"; echo "username=oauth2"; }; f`,
-		},
-		{
-			provider:   scm.GitLab,
-			wantEnv:    "GITLAB_TOKEN",
-			wantHelper: `!f() { echo "password=${GITLAB_TOKEN}"; echo "username=oauth2"; }; f`,
-		},
-		{
-			provider:   scm.AzureDevOps,
-			wantEnv:    "AZURE_DEVOPS_EXT_PAT",
-			wantHelper: `!f() { echo "password=${AZURE_DEVOPS_EXT_PAT}"; echo "username=pat"; }; f`,
-		},
-		{
-			provider:   scm.Bitbucket,
-			wantEnv:    "BITBUCKET_TOKEN",
-			wantHelper: `!f() { echo "password=${BITBUCKET_TOKEN}"; echo "username=x-token-auth"; }; f`,
-		},
-		{
-			provider:   "",
-			wantEnv:    "",
-			wantHelper: "",
-		},
-		{
-			provider:   scm.Provider("unknown"),
-			wantEnv:    "",
-			wantHelper: "",
-		},
+		{provider: scm.GitHub, wantEnv: "GITHUB_TOKEN"},
+		{provider: scm.GitLab, wantEnv: "GITLAB_TOKEN"},
+		{provider: scm.AzureDevOps, wantEnv: "AZURE_DEVOPS_EXT_PAT"},
+		{provider: scm.Bitbucket, wantEnv: "BITBUCKET_TOKEN"},
+		{provider: "", wantEnv: ""},
+		{provider: scm.Provider("unknown"), wantEnv: ""},
 	}
 
 	for _, tc := range cases {
@@ -71,72 +45,20 @@ func TestGitTokenEnvAndHelperFor_PerProvider(t *testing.T) {
 			if got := GitTokenEnvFor(tc.provider); got != tc.wantEnv {
 				t.Errorf("GitTokenEnvFor(%q) = %q, want %q", tc.provider, got, tc.wantEnv)
 			}
-			if got := GitTokenCredentialHelperFor(tc.provider); got != tc.wantHelper {
-				t.Errorf("GitTokenCredentialHelperFor(%q) = %q, want %q", tc.provider, got, tc.wantHelper)
-			}
 			if tc.provider.Valid() {
 				auth := tc.provider.GitAuth()
 				if auth.EnvName != tc.wantEnv {
 					t.Errorf("scm.Provider(%q).GitAuth().EnvName = %q, want %q", tc.provider, auth.EnvName, tc.wantEnv)
 				}
-				if !strings.Contains(tc.wantHelper, "username="+auth.Username) {
-					t.Errorf("GitTokenCredentialHelperFor(%q) missing username=%s", tc.provider, auth.Username)
-				}
-				if !strings.Contains(tc.wantHelper, "password=${"+auth.EnvName+"}") {
-					t.Errorf("GitTokenCredentialHelperFor(%q) missing password=${%s}", tc.provider, auth.EnvName)
-				}
-				if !IsGitTokenEnvName(tc.wantEnv) {
-					t.Errorf("IsGitTokenEnvName(%q) = false, want true", tc.wantEnv)
-				}
-				if !slices.Contains(AllGitTokenEnvNames(), tc.wantEnv) {
-					t.Errorf("AllGitTokenEnvNames() missing %q", tc.wantEnv)
-				}
-				if !slices.Contains(AllGitTokenCredentialHelpers(), tc.wantHelper) {
-					t.Errorf("AllGitTokenCredentialHelpers() missing helper for %q", tc.provider)
-				}
 			}
 		})
 	}
 
-	// GitHub legacy constants stay byte-identical.
 	if GitTokenEnv != GitTokenEnvFor(scm.GitHub) {
 		t.Errorf("GitTokenEnv = %q, want %q", GitTokenEnv, GitTokenEnvFor(scm.GitHub))
 	}
-	if GitTokenCredentialHelper != GitTokenCredentialHelperFor(scm.GitHub) {
-		t.Errorf("GitTokenCredentialHelper = %q, want %q", GitTokenCredentialHelper, GitTokenCredentialHelperFor(scm.GitHub))
-	}
-	if IsGitTokenEnvName("OPENAI_API_KEY") || IsGitTokenEnvName("") {
-		t.Error("IsGitTokenEnvName must reject non-git-token env names")
-	}
-}
-
-func TestGitProviderForRemote(t *testing.T) {
-	cases := []struct {
-		remote string
-		want   scm.Provider
-	}{
-		{"https://github.com/org/repo.git", scm.GitHub},
-		{"github.com/org/repo", scm.GitHub},
-		{"git@github.com:org/repo.git", scm.GitHub},
-		{"https://gitlab.com/grp/sub/proj.git", scm.GitLab},
-		{"gitlab.com/grp/sub/proj", scm.GitLab},
-		{"https://dev.azure.com/myorg/myproj/_git/myrepo", scm.AzureDevOps},
-		{"dev.azure.com/myorg/myproj/_git/myrepo", scm.AzureDevOps},
-		{"https://myorg.visualstudio.com/myproj/_git/myrepo", scm.AzureDevOps},
-		{"myorg.visualstudio.com/myproj/_git/myrepo", scm.AzureDevOps},
-		{"https://bitbucket.org/ws/repo.git", scm.Bitbucket},
-		{"bitbucket.org/ws/repo", scm.Bitbucket},
-		{"https://git.example.com/org/repo.git", ""},
-		{"git.example.com/org/repo", ""},
-		{"", ""},
-		{"/local/path/repo", ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.remote, func(t *testing.T) {
-			if got := GitProviderForRemote(tc.remote); got != tc.want {
-				t.Errorf("GitProviderForRemote(%q) = %q, want %q", tc.remote, got, tc.want)
-			}
-		})
+	if GitTokenCredentialHelper != `!f() { echo "password=${GITHUB_TOKEN}"; echo "username=oauth2"; }; f` {
+		t.Errorf("GitTokenCredentialHelper = %q, unexpected value", GitTokenCredentialHelper)
 	}
 }
 
