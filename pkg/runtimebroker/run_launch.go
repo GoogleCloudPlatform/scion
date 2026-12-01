@@ -1082,6 +1082,9 @@ func classifyStartErrorCode(err error, templateSlug, op string) (code, message s
 	if pe, ok := agentPolicyErrorFrom(err); ok {
 		return api.LaunchCodeAgentPolicyRefused, pe.PublicMessage()
 	}
+	if msg, ok := agent.HostNetworkRefusalMessage(err); ok {
+		return api.LaunchCodeAgentPolicyRefused, msg
+	}
 	if genericCmdMsg, ok := genericCommandErrorFrom(err); ok {
 		return ErrCodeHarnessConfigUnusable, genericCmdMsg
 	}

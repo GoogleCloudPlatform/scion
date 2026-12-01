@@ -268,9 +268,84 @@ func TestHostNetworkRefusalReason(t *testing.T) {
 	if got := hostNetworkRefusalReason(errors.New("other")); got != "unknown" {
 		t.Errorf("reason of a plain error = %q, want unknown", got)
 	}
-	wrapped := fmt.Errorf("wrapped: %w", &hostNetworkRefusal{reason: hostNetworkRefusalStrict, msg: "m"})
+	wrapped := fmt.Errorf("wrapped: %w", &hostNetworkRefusal{reason: HostNetworkRefusalStrict, msg: "m"})
 	if got := hostNetworkRefusalReason(wrapped); got != "strict" {
 		t.Errorf("reason of a wrapped refusal = %q, want strict", got)
+	}
+}
+
+func TestHostNetworkRefusal_PublicMessageAndUnwrap(t *testing.T) {
+	if msg, ok := HostNetworkRefusalMessage(errors.New("other")); ok || msg != "" {
+		t.Errorf("HostNetworkRefusalMessage(plain) = (%q, %v), want (\"\", false)", msg, ok)
+	}
+
+	cases := []struct {
+		name     string
+		reason   string
+		wantSubs []string
+	}{
+		{
+			name:   "assign_unsupported",
+			reason: HostNetworkRefusalAssignUnsupported,
+			wantSubs: []string{
+				`GCP metadata mode "assign" is not supported under host networking`,
+				"SCION_SERVER_BASE_URL",
+				"SCION_FORCE_HOST_NETWORK",
+			},
+		},
+		{
+			name:   "strict",
+			reason: HostNetworkRefusalStrict,
+			wantSubs: []string{
+				`GCP metadata mode "block" is not enforced under host networking`,
+				runtime.HostNetworkBlockPolicyEnvVar + " refuses",
+				"SCION_SERVER_BASE_URL",
+			},
+		},
+		{
+			name:   "cloud_host",
+			reason: HostNetworkRefusalCloudHost,
+			wantSubs: []string{
+				`GCP metadata mode "block" is not enforced under host networking`,
+				"detected cloud host",
+				"SCION_SERVER_BASE_URL",
+				runtime.HostNetworkBlockPolicyEnvVar + " to allow",
+			},
+		},
+		{
+			name:   "unknown_reason_fallback",
+			reason: "unexpected",
+			wantSubs: []string{
+				"host networking metadata policy",
+				"SCION_SERVER_BASE_URL",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := NewHostNetworkRefusal(tc.reason, "secret-agent-marker")
+			wrapped := fmt.Errorf("outer /var/lib/scion/internal: %w", raw)
+
+			if !errors.Is(wrapped, ErrAgentPolicy) {
+				t.Errorf("errors.Is(wrapped, ErrAgentPolicy) = false, want true")
+			}
+
+			msg, ok := HostNetworkRefusalMessage(wrapped)
+			if !ok {
+				t.Fatalf("HostNetworkRefusalMessage(wrapped) = false, want true")
+			}
+			for _, sub := range tc.wantSubs {
+				if !strings.Contains(msg, sub) {
+					t.Errorf("PublicMessage %q missing %q", msg, sub)
+				}
+			}
+			for _, forbidden := range []string{"secret-agent-marker", "/var/lib/scion/internal", "outer "} {
+				if strings.Contains(msg, forbidden) {
+					t.Errorf("PublicMessage %q leaked %q", msg, forbidden)
+				}
+			}
+		})
 	}
 }
 

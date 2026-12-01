@@ -2366,6 +2366,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		unusableErr, isUnusable := unusableProvisionerFrom(err)
 		hostedErr, isHostedRefusal := hostedConfigRefusalFrom(err)
 		agentPolicyErr, isAgentPolicyRefusal := agentPolicyErrorFrom(err)
+		hostNetRefusalMsg, isHostNetRefusal := agent.HostNetworkRefusalMessage(err)
 		isWorkspaceNotPermitted := workspaceNotPermittedFrom(err)
 		storageErr, isStorageRefusal := storageMigrationRequiredFrom(err)
 		resourceErr, isResourceRefusal := resourceLimitsErrorFrom(err)
@@ -2379,6 +2380,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			markAttemptFailed(http.StatusBadRequest, hostedErr.Error())
 		case isAgentPolicyRefusal:
 			markAttemptFailed(agentPolicyRefusedStatus, agentPolicyErr.PublicMessage())
+		case isHostNetRefusal:
+			markAttemptFailed(agentPolicyRefusedStatus, hostNetRefusalMsg)
 		case isWorkspaceNotPermitted:
 			markAttemptFailed(http.StatusBadRequest, launchFailureText[api.LaunchCodeWorkspaceNotPermitted])
 		case isStorageRefusal:
@@ -2481,6 +2484,8 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			writeHostedConfigRefusalDetails(w, hostedErr, nil)
 		case isAgentPolicyRefusal:
 			writeAgentPolicyRefused(w, agentPolicyErr, opCreateAgent, nil)
+		case isHostNetRefusal:
+			writeAgentPolicyRefusedMessage(w, hostNetRefusalMsg, opCreateAgent, nil)
 		case isWorkspaceNotPermitted:
 			writeWorkspaceNotPermitted(w, nil)
 		case isStorageRefusal:
@@ -4650,6 +4655,7 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 		ue, unusable := unusableProvisionerFrom(err)
 		hostedErr, isHostedRefusal := hostedConfigRefusalFrom(err)
 		agentPolicyErr, isAgentPolicyRefusal := agentPolicyErrorFrom(err)
+		hostNetRefusalMsg, isHostNetRefusal := agent.HostNetworkRefusalMessage(err)
 		isWorkspaceNotPermitted := workspaceNotPermittedFrom(err)
 		gitRefusal, isGitRefusal := util.StartRefusalText(err)
 		storageErr, isStorageRefusal := storageMigrationRequiredFrom(err)
@@ -4662,6 +4668,8 @@ func (s *Server) startAgent(w http.ResponseWriter, r *http.Request, id, projectI
 			writeHostedConfigRefusalDetails(w, hostedErr, details)
 		case isAgentPolicyRefusal:
 			writeAgentPolicyRefused(w, agentPolicyErr, "start agent", details)
+		case isHostNetRefusal:
+			writeAgentPolicyRefusedMessage(w, hostNetRefusalMsg, "start agent", details)
 		case isWorkspaceNotPermitted:
 			writeWorkspaceNotPermitted(w, details)
 		case isStorageRefusal:
@@ -5699,6 +5707,10 @@ func (s *Server) restartAgent(w http.ResponseWriter, r *http.Request, id, projec
 		}
 		if pe, ok := agentPolicyErrorFrom(err); ok {
 			writeAgentPolicyRefused(w, pe, "restart agent", details)
+			return
+		}
+		if msg, ok := agent.HostNetworkRefusalMessage(err); ok {
+			writeAgentPolicyRefusedMessage(w, msg, "restart agent", details)
 			return
 		}
 		if workspaceNotPermittedFrom(err) {

@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	scionrt "github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -41,7 +42,9 @@ const (
 	// The broker's git config refusal text (util.RepoConfigRefusals): every
 	// refused key and its remedy, no value or path (ptone/scion#6835).
 	gitConfigRefusedMessage = `agent git config refused: repository config sets 2 keys that are not allowed: core.editor (not on the linked-checkout allow-list), grep.threads (not on the linked-checkout allow-list): remove each from the repository's .git/config. The git-based checks (the cross-check and the submodule check) run once these are fixed and can report more.`
-	projectStorageMessage   = `project storage share is not visible on this broker at its configured mount point: make the share (the same storage the hub uses) available in this broker's container at that path`
+	// The broker's host-networking metadata policy refusal text (ptone/scion#7521).
+	hostNetworkPolicyRefusedMessage = `Failed to start agent: GCP metadata mode "block" is not enforced under host networking, and this broker runs on a detected cloud host; configure a public or bridge-reachable hub URL (SCION_SERVER_BASE_URL) so agents run on bridge networking, and leave SCION_FORCE_HOST_NETWORK unset on the broker, or set SCION_HOST_NETWORK_BLOCK_POLICY to allow on the broker to start anyway`
+	projectStorageMessage           = `project storage share is not visible on this broker at its configured mount point: make the share (the same storage the hub uses) available in this broker's container at that path`
 )
 
 // brokerHarnessConfigErr is a broker error answer as it reaches the hub.
@@ -71,6 +74,9 @@ var brokerRefusals = []struct {
 	// start agent" (ptone/scion#6835).
 	{name: "422 git config refused", status: http.StatusUnprocessableEntity, code: "git_config_refused", message: gitConfigRefusedMessage},
 	{name: "403 policy", status: http.StatusForbidden, code: "forbidden", message: harnessPolicyMessage},
+	// A broker 400 agent_policy_refused (operator agent_policy or host-network
+	// metadata policy, ptone/scion#7521) is relayed with its public text.
+	{name: "400 agent policy refused", status: http.StatusBadRequest, code: api.LaunchCodeAgentPolicyRefused, message: hostNetworkPolicyRefusedMessage},
 	// A broker 400 validation_error is relayed by the same helper
 	// (ptone/scion#2666).
 	{name: "400 validation", status: http.StatusBadRequest, code: "validation_error", message: brokerValidationMessage},
@@ -106,6 +112,7 @@ func TestDispatchCreateErrorResponse_OtherBrokerErrorsStay502(t *testing.T) {
 		{name: "500 storage_migration_required", err: brokerHarnessConfigErr(http.StatusInternalServerError, "storage_migration_required", "boom")},
 		{name: "503 forbidden", err: brokerHarnessConfigErr(http.StatusServiceUnavailable, "forbidden", "boom")},
 		{name: "500 git_config_refused", err: brokerHarnessConfigErr(http.StatusInternalServerError, "git_config_refused", "boom")},
+		{name: "500 agent_policy_refused", err: brokerHarnessConfigErr(http.StatusInternalServerError, api.LaunchCodeAgentPolicyRefused, "boom")},
 		{name: "500 project_storage_unavailable", err: brokerHarnessConfigErr(http.StatusInternalServerError, "project_storage_unavailable", "boom")},
 		{name: "403 without broker envelope", err: &brokerStatusError{StatusCode: http.StatusForbidden, Body: "<html>Forbidden</html>"}},
 		{name: "422 other code", err: brokerHarnessConfigErr(http.StatusUnprocessableEntity, "validation_error", "boom")},
