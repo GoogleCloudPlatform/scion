@@ -82,6 +82,53 @@ scion server start --foreground
 
 A foreground server does not open a browser: run `scion server open` in another terminal to sign in to the Web Dashboard.
 
+## HTTP Request Logging
+
+HTTP request logging is **off by default** on a workstation server. Both `scion server start` (which spawns the server process with `--foreground` behind the daemon) and `scion server start --foreground` suppress request logs unless an output target is configured, and log a single notice at startup:
+
+```text
+HTTP request logging is off; set SCION_SERVER_REQUEST_LOG_PATH=<path> to write JSON request logs to a file
+```
+
+To record HTTP requests to a local file, set `SCION_SERVER_REQUEST_LOG_PATH` before starting the server (this setting is environment-variable only; there is no `settings.yaml` key for it):
+
+```bash
+SCION_SERVER_REQUEST_LOG_PATH=~/.scion/requests.log scion server start
+```
+
+Scion opens the file in append mode (`0644`) and writes one JSON object per completed HTTP request. The file is not automatically rotated.
+
+### What Each Log Line Contains
+
+Each line is a structured JSON log entry (`time`, `level` — `INFO` for `< 400`, `WARN` for `4xx`, `ERROR` for `5xx` — and `msg` as `""`) with:
+
+- **`request_id`**: Generated UUID for the request. The server also echoes this value in the `X-Request-ID` HTTP response header so browser requests and CLI calls can be correlated with server log lines.
+- **`httpRequest`**:
+  - `requestMethod`: HTTP method (`GET`, `POST`, `DELETE`, etc.).
+  - `requestUrl`: Request path and query string (with sensitive paths and parameters redacted).
+  - `requestSize`: `Content-Length` in bytes (`-1` if unknown).
+  - `status`: HTTP status code.
+  - `responseSize`: Response body bytes written.
+  - `userAgent`: Client `User-Agent` header.
+  - `remoteIp`: Client address (`host:port`).
+  - `referer`: `Referer` header (redacted).
+  - `latency`: Request duration in seconds (for example `"0.045s"`).
+  - `protocol`: HTTP protocol version (for example `"HTTP/1.1"`).
+- **Routing and identity fields**:
+  - `component`: Which server component handled the request (`hub`, `broker`, or `web`).
+  - `project_id`, `agent_id`, `broker_id`: Resource IDs extracted from the route or set by the handler (empty when not applicable).
+  - `auth_type`: Authentication mechanism classified for the request (for example `dev`, `session`, `uat`, `agent`, or `jwt`; empty if unauthenticated).
+  - Optional fields emitted only when present: `trace_id` (from `X-Cloud-Trace-Context`, `traceparent`, or `X-Trace-ID`), `client` (sanitized `X-Scion-Client` header, capped at 64 characters), `user_id`, `principal_kind`, `credential` (non-secret token metadata), `session_mode`, and `aborted` (`true` if a handler aborted mid-response).
+
+See [HTTP Request Logging](/scion/contributing/logging/#http-request-logging) for example entries, `jq` queries, and Cloud Logging routing.
+
+### Privacy Notes
+
+- **No request or response bodies**: Only byte counts (`requestSize` and `responseSize`) are recorded.
+- **No bearer tokens or cookies**: `Authorization` and `Cookie` headers are not logged. Only authentication metadata (`auth_type`, `user_id`, `principal_kind`, and non-secret token decoration) is written.
+- **Redacted URLs and referrers**: Credential-bearing query parameters (`sig` and `code`, including dev sign-in links and OAuth callbacks) are replaced with `REDACTED`. Paths that carry capability tokens (`/api/v1/artifacts/...`, `/api/v1/portview/...`, `/api/v1/attachment-deliveries/...`, or paths that remain percent-encoded after decoding) are replaced with redacted placeholders in both `requestUrl` and `referer`.
+- **Other metadata**: Non-credential query parameters, `User-Agent`, `remoteIp`, and redacted `Referer` values are logged as received.
+
 ## Network Configuration and Bridges
 
 Because the Workstation Server mode involves both a central Hub (running on your host network) and agents (running in isolated containers), network configuration can occasionally require attention, especially depending on your chosen runtime.
