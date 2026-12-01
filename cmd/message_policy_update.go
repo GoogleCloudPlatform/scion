@@ -34,7 +34,6 @@ func newMessagePolicyUpdateCmd() *cobra.Command {
 		surfaces          []string
 		senderAgentIDs    []string
 		allAgents         bool
-		recipientKinds    []string
 		rule              string
 		ruleFile          string
 		onUncertain       string
@@ -102,7 +101,7 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 				v := enabled
 				req.Enabled = &v
 			}
-			if cmd.Flags().Changed("surface") || cmd.Flags().Changed("sender-agent") || cmd.Flags().Changed("all-agents") || cmd.Flags().Changed("recipient-kind") {
+			if cmd.Flags().Changed("surface") || cmd.Flags().Changed("sender-agent") || cmd.Flags().Changed("all-agents") {
 				if req.Scope == nil {
 					req.Scope = &store.MessagePolicyScope{}
 				}
@@ -114,9 +113,6 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 				}
 				if cmd.Flags().Changed("all-agents") {
 					req.Scope.Sender.AllAgents = allAgents
-				}
-				if cmd.Flags().Changed("recipient-kind") {
-					req.Scope.Recipient.Kinds = cleanStringSlice(recipientKinds)
 				}
 			}
 			if stepsFile != "" {
@@ -201,7 +197,6 @@ Requires project owner/admin or Hub admin permissions (human mode only).`,
 	cmd.Flags().StringSliceVar(&surfaces, "surface", nil, "Covered surface(s) to evaluate on this Hub")
 	cmd.Flags().StringSliceVar(&senderAgentIDs, "sender-agent", nil, "Restrict policy to specific project sender agent UUID(s)")
 	cmd.Flags().BoolVar(&allAgents, "all-agents", false, "Match all sender agents in the project")
-	cmd.Flags().StringSliceVar(&recipientKinds, "recipient-kind", nil, "Restrict recipient kind(s): user, conversation, agent")
 	cmd.Flags().StringVar(&rule, "rule", "", "Shorthand for a one-step CEL violation chain (true means violation)")
 	cmd.Flags().StringVar(&ruleFile, "rule-file", "", "Read shorthand one-step CEL violation expression from file (- for stdin)")
 	cmd.Flags().StringVar(&onUncertain, "on-uncertain", "", "Fallback outcome on uncertain evaluation: admit or reject")
