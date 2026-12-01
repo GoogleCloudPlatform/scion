@@ -83,6 +83,7 @@ type HookStore struct {
 	OnGetGroupMembership                      func(ctx context.Context, groupID, memberType, memberID string) (*store.GroupMember, error)
 	OnGetLimitDefinitionByName                func(ctx context.Context, name string) (*store.LimitDefinition, error)
 	OnGetMessage                              func(ctx context.Context, id string) (*store.Message, error)
+	OnGetNotification                         func(ctx context.Context, id string) (*store.Notification, error)
 	OnGetProject                              func(ctx context.Context, id string) (*store.Project, error)
 	OnGetProjectGitSSHKey                     func(ctx context.Context, projectID string) (*store.ProjectGitSSHKey, error)
 	OnGetRoleDefinition                       func(ctx context.Context, id string) (*store.RoleDefinition, error)
@@ -435,6 +436,13 @@ func (h *HookStore) GetMessage(ctx context.Context, id string) (*store.Message, 
 		return h.OnGetMessage(ctx, id)
 	}
 	return h.Store.GetMessage(ctx, id)
+}
+
+func (h *HookStore) GetNotification(ctx context.Context, id string) (*store.Notification, error) {
+	if h.OnGetNotification != nil && h.Fault.Active() {
+		return h.OnGetNotification(ctx, id)
+	}
+	return h.Store.GetNotification(ctx, id)
 }
 
 func (h *HookStore) GetProject(ctx context.Context, id string) (*store.Project, error) {

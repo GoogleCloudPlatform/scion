@@ -82,7 +82,7 @@ func (s *Server) fanOutThreadMessageToMembersAsync(ctx context.Context, msg *sto
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.messageLog.Error("chat member fan-out: panic",
-					"thread", msg.ThreadID, "panic", fmt.Sprint(rec))
+					"thread", msg.ThreadID, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(ctx, s.chatMemberFanout.withDefaults().timeout)
@@ -112,7 +112,7 @@ func (s *Server) recordThreadMembersThenFanOutAsync(ctx context.Context, m threa
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.messageLog.Error("thread membership and fan-out: panic",
-					"thread", m.ThreadKey, "panic", fmt.Sprint(rec))
+					"thread", m.ThreadKey, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		if record {
@@ -167,7 +167,7 @@ func (s *Server) recordThreadMembersThenFanOutStagedAsync(
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.messageLog.Error("thread membership and staged fan-out: panic",
-					"thread", m.ThreadKey, "panic", fmt.Sprint(rec))
+					"thread", m.ThreadKey, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		if record {

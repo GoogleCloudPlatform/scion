@@ -210,7 +210,7 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 				defer func() {
 					if r := recover(); r != nil {
 						slog.Error("artifacts: panic delivering review notice after deferred wake",
-							"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", target.ID, "panic", fmt.Sprint(r))
+							"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", target.ID, "panic_type", fmt.Sprintf("%T", r))
 					}
 				}()
 				waitCtx, cancelWait := context.WithTimeout(bgCtx, chatWakeResumeBudget)
@@ -251,7 +251,7 @@ func (s *Server) notifyArtifactReviewWithDelivery(ctx context.Context, w http.Re
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("artifacts: review notice panicked",
-					"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", n.OwnerRef, "panic", fmt.Sprint(r))
+					"artifact_id", n.ArtifactID, "seq", n.Seq, "agent_id", n.OwnerRef, "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), artifactReviewNoticeTimeout)
@@ -362,7 +362,7 @@ func (s *Server) deliverReviewRequestDismissToAgent(ctx context.Context, n artif
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("artifacts: review request dismiss notice panicked",
-				"artifact_id", n.ArtifactID, "agent_id", agentID, "panic", fmt.Sprint(r))
+				"artifact_id", n.ArtifactID, "agent_id", agentID, "panic_type", fmt.Sprintf("%T", r))
 			delivered = false
 		}
 	}()
@@ -393,7 +393,7 @@ func (s *Server) deliverReviewRequestDismissToAgent(ctx context.Context, n artif
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("artifacts: review request dismiss notice panicked",
-					"artifact_id", n.ArtifactID, "agent_id", target.ID, "panic", fmt.Sprint(r))
+					"artifact_id", n.ArtifactID, "agent_id", target.ID, "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		dctx, cancel := context.WithTimeout(bgCtx, artifactReviewNoticeTimeout)

@@ -6333,7 +6333,7 @@ func (s *Server) recordThreadMembersAsync(ctx context.Context, m threadMembershi
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.messageLog.Error("thread membership: panic recording members",
-					"thread", m.ThreadKey, "panic", fmt.Sprint(rec))
+					"thread", m.ThreadKey, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(ctx, threadMembershipTimeout)
