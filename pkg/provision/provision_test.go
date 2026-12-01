@@ -2102,19 +2102,14 @@ func TestServerNow_WriteErrorStillRemovesProbe(t *testing.T) {
 // long as the holder is alive, so a waiter must not be able to reclaim it
 // even after waiting past the (test-scale) stale threshold.
 func TestAcquireFileLock_HeartbeatPreventsReclaimOfLiveHolder(t *testing.T) {
-	// Shrink the stale threshold and heartbeat interval so this test can
-	// actually wait PAST the stale threshold without a multi-minute sleep.
-	// The ratio is deliberately much wider than the production ~1:6: a
-	// test-scale threshold of a few hundred milliseconds is within reach of
-	// ordinary scheduler and filesystem stalls on a loaded CI runner (the
-	// holder's heartbeat goroutine missing ~6 beats in a row let the waiter
-	// reclaim a live lock), and that would test the runner, not the
-	// heartbeat. A full second still lets the test wait past it quickly
-	// while needing a stall dozens of beats long before it flakes. The
-	// property under test — every beat resets the staleness clock, so a
-	// live holder outlives the threshold — does not depend on the ratio.
+	// Use a wide stale threshold relative to the 25ms heartbeat interval so
+	// ordinary scheduler or filesystem stalls on a loaded CI runner (even a
+	// multi-second pause) cannot falsely trip staleness detection. Instead of
+	// sleeping past the full stale window, we backdate the lock directory and
+	// heartbeat marker past the threshold and observe the live heartbeat
+	// goroutine refresh the marker back to fresh.
 	origStale, origHeartbeat, origDelay := provisionLockStaleAfter, provisionLockHeartbeatInterval, fileLockRetryDelay
-	provisionLockStaleAfter = time.Second
+	provisionLockStaleAfter = 5 * time.Second
 	provisionLockHeartbeatInterval = 25 * time.Millisecond
 	fileLockRetryDelay = 20 * time.Millisecond
 	t.Cleanup(func() {
@@ -2125,29 +2120,31 @@ func TestAcquireFileLock_HeartbeatPreventsReclaimOfLiveHolder(t *testing.T) {
 
 	held, err := acquireFileLock(context.Background(), dir)
 	require.NoError(t, err)
-	acquiredAt := time.Now()
 	defer func() { _ = held.release() }()
 
-	heartbeatPath := filepath.Join(dir, provisionFileLockName, provisionLockHeartbeatFile)
+	lockPath := filepath.Join(dir, provisionFileLockName)
+	heartbeatPath := filepath.Join(lockPath, provisionLockHeartbeatFile)
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(heartbeatPath)
 		return err == nil
-	}, time.Second, 5*time.Millisecond, "heartbeat marker should appear after the first beat")
+	}, 2*time.Second, 5*time.Millisecond, "heartbeat marker should appear after the first beat")
 
-	// Wait for an observed refresh rather than sleeping a fixed number of
-	// intervals and hoping a beat landed in that window.
-	initial, err := os.Stat(heartbeatPath)
-	require.NoError(t, err)
+	// Backdate both the lock directory and the heartbeat marker well past the
+	// stale threshold so that, without an active heartbeat, the lock would
+	// immediately look abandoned. Then wait for the live heartbeat goroutine
+	// to refresh the marker back to fresh.
+	old := time.Now().Add(-2 * provisionLockStaleAfter)
+	require.NoError(t, os.Chtimes(lockPath, old, old))
+	require.NoError(t, os.Chtimes(heartbeatPath, old, old))
+	freshCutoff := old.Add(provisionLockStaleAfter)
 	require.Eventually(t, func() bool {
 		refreshed, err := os.Stat(heartbeatPath)
-		return err == nil && refreshed.ModTime().After(initial.ModTime())
+		return err == nil && refreshed.ModTime().After(freshCutoff)
 	}, 2*time.Second, 5*time.Millisecond, "heartbeat should have refreshed its marker's mtime while held")
 
-	// Wait until the lock is older than the stale threshold — measured
-	// from acquisition, so time already spent above counts — so that,
-	// without a heartbeat, it would now look abandoned. Then confirm a
-	// waiter still cannot acquire it: it looks fresh, not stale.
-	time.Sleep(time.Until(acquiredAt.Add(provisionLockStaleAfter + 200*time.Millisecond)))
+	// Confirm a waiter still cannot acquire the lock: the refreshed heartbeat
+	// keeps it fresh even though the lock directory itself is older than
+	// provisionLockStaleAfter.
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	stolen, err := acquireFileLock(ctx, dir)
