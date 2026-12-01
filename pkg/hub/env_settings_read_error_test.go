@@ -435,11 +435,19 @@ func (m *armedGatherBrokerClient) CreateAgentWithGather(ctx context.Context, bro
 
 // TestEnvReadError_AsNeededGatherAndFinalize_503 verifies that when the
 // runtime broker returns 202 with Needs and the second-pass as-needed
-// ListEnvVars read fails, DispatchAgentCreateWithGather, DispatchFinalizeEnv,
-// and DispatchAgentProvision wrap the *envStorageReadError as a
-// *secretResolutionError (Source: env_settings) and the HTTP create and
-// finalize-env handlers answer 503 unavailable with the fixed body rather
-// than 502 runtime_error, with no backend error text leaked.
+// ListEnvVars read fails:
+//   - DispatchAgentCreateWithGather and DispatchFinalizeEnv wrap the
+//     *envStorageReadError as a *secretResolutionError (Source: env_settings)
+//     and the HTTP create and finalize-env handlers answer 503 unavailable
+//     with the fixed body rather than 502 runtime_error, with no backend error
+//     text leaked;
+//   - DispatchAgentProvision (and provision-only HTTP create) logs the failed
+//     scope only and continues without stored env settings, completing in
+//     phase "created" with no false "agent was not created" warning or backend
+//     error leak;
+//   - DispatchAgentReprovision logs the failed scope only and continues
+//     without stored env settings, failing on the remaining missing env needs
+//     without a false "agent was not created" error or backend error leak.
 func TestEnvReadError_AsNeededGatherAndFinalize_503(t *testing.T) {
 	needsResp := &RemoteEnvRequirementsResponse{
 		AgentID: "agent-asneeded-err",
@@ -458,9 +466,6 @@ func TestEnvReadError_AsNeededGatherAndFinalize_503(t *testing.T) {
 			{"finalize_env", func(d *HTTPAgentDispatcher, agent *store.Agent) error {
 				_, err := d.DispatchFinalizeEnv(context.Background(), agent, map[string]string{"OTHER_KEY": "val"})
 				return err
-			}},
-			{"provision", func(d *HTTPAgentDispatcher, agent *store.Agent) error {
-				return d.DispatchAgentProvision(context.Background(), agent)
 			}},
 		}
 		for _, tc := range cases {
@@ -494,6 +499,117 @@ func TestEnvReadError_AsNeededGatherAndFinalize_503(t *testing.T) {
 				assertNoEnvReadDetail(t, logs.String(), "the hub log")
 			})
 		}
+	})
+
+	t.Run("dispatcher_provision_continues", func(t *testing.T) {
+		f := newEnvReadFixture(t, nil)
+		errStore := &envReadErrStore{
+			Store:      f.store,
+			failScopes: map[string]bool{store.ScopeProject: true},
+			scopesOK:   true,
+		}
+		logs := &bytes.Buffer{}
+		svc, err := NewAgentTokenService(AgentTokenConfig{})
+		require.NoError(t, err)
+		gatherClient := &armedGatherBrokerClient{
+			envGatherMockBrokerClient: envGatherMockBrokerClient{gatherReturnEnvReqs: needsResp},
+			onGather:                  func() { errStore.setScopesOK(false) },
+		}
+		d := NewHTTPAgentDispatcherWithClient(errStore, gatherClient, false, slog.New(slog.NewTextHandler(logs, nil)))
+		d.SetTokenGenerator(runTokenGenerator{svc: svc})
+		d.SetSecretBackend(&mockSecretBackend{})
+
+		err = d.DispatchAgentProvision(context.Background(), f.agent)
+		require.NoError(t, err)
+		require.True(t, gatherClient.createWithGatherCalled, "broker must have returned 202 Needs")
+		assert.Contains(t, logs.String(), "DispatchAgentProvision: failed to read stored env settings; provisioning without them")
+		assert.Contains(t, logs.String(), "scope="+store.ScopeProject)
+		assert.NotContains(t, logs.String(), "agent not created")
+		assertNoEnvReadDetail(t, logs.String(), "the hub log")
+	})
+
+	t.Run("dispatcher_reprovision_continues_without_created_error", func(t *testing.T) {
+		f := newEnvReadFixture(t, nil)
+		errStore := &envReadErrStore{
+			Store:      f.store,
+			failScopes: map[string]bool{store.ScopeProject: true},
+			scopesOK:   true,
+		}
+		logs := &bytes.Buffer{}
+		svc, err := NewAgentTokenService(AgentTokenConfig{})
+		require.NoError(t, err)
+		gatherClient := &armedGatherBrokerClient{
+			envGatherMockBrokerClient: envGatherMockBrokerClient{gatherReturnEnvReqs: needsResp},
+			onGather:                  func() { errStore.setScopesOK(false) },
+		}
+		d := NewHTTPAgentDispatcherWithClient(errStore, gatherClient, false, slog.New(slog.NewTextHandler(logs, nil)))
+		d.SetTokenGenerator(runTokenGenerator{svc: svc})
+		d.SetSecretBackend(&mockSecretBackend{})
+
+		err = d.DispatchAgentReprovision(context.Background(), f.agent, ReprovisionOptions{})
+		require.Error(t, err)
+		require.True(t, gatherClient.createWithGatherCalled, "broker must have returned 202 Needs")
+		assert.False(t, isSecretResolutionError(err), "reprovision must not wrap as *secretResolutionError, got %T: %v", err, err)
+		assert.Contains(t, err.Error(), "required env still missing after reprovision")
+		assert.NotContains(t, err.Error(), "was not created")
+		assertNoEnvReadDetail(t, err.Error(), "the error text")
+		assert.Contains(t, logs.String(), "DispatchAgentReprovision: failed to read stored env settings; provisioning without them")
+		assert.Contains(t, logs.String(), "scope="+store.ScopeProject)
+		assert.NotContains(t, logs.String(), "agent not created")
+		assertNoEnvReadDetail(t, logs.String(), "the hub log")
+	})
+
+	t.Run("http_provision_only_continues_201", func(t *testing.T) {
+		ctx := context.Background()
+		srv, s := testServer(t)
+		broker := &store.RuntimeBroker{
+			ID: tid("asneeded-provision-broker"), Name: "asneeded-provision-broker", Slug: "asneeded-provision-broker",
+			Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+		project := &store.Project{
+			ID: tid("asneeded-provision-project"), Name: "asneeded-provision-project", Slug: "asneeded-provision-project",
+			DefaultRuntimeBrokerID: broker.ID,
+		}
+		require.NoError(t, s.CreateProject(ctx, project))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name, LocalPath: "/tmp/test-project", Status: broker.Status,
+		}))
+
+		errStore := &envReadErrStore{
+			Store:      s,
+			failScopes: map[string]bool{store.ScopeProject: true},
+			scopesOK:   true,
+		}
+		logs := &bytes.Buffer{}
+		gatherClient := &armedGatherBrokerClient{
+			envGatherMockBrokerClient: envGatherMockBrokerClient{gatherReturnEnvReqs: needsResp},
+			onGather:                  func() { errStore.setScopesOK(false) },
+		}
+		d := NewHTTPAgentDispatcherWithClient(errStore, gatherClient, false, slog.New(slog.NewTextHandler(logs, nil)))
+		d.SetSecretBackend(&mockSecretBackend{})
+		srv.SetDispatcher(d)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", map[string]interface{}{
+			"name":          "asneeded-provision-agent",
+			"projectId":     project.ID,
+			"template":      "claude",
+			"provisionOnly": true,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		require.True(t, gatherClient.createWithGatherCalled, "broker must have returned 202 Needs")
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Agent)
+		assert.Equal(t, string(state.PhaseCreated), resp.Agent.Phase)
+		assert.Empty(t, resp.Warnings, "provision-only must not emit a failure warning")
+		assert.NotContains(t, rec.Body.String(), "was not created")
+		assertNoEnvReadDetail(t, rec.Body.String(), "the API body")
+		assert.Contains(t, logs.String(), "DispatchAgentProvision: failed to read stored env settings; provisioning without them")
+		assert.Contains(t, logs.String(), "scope="+store.ScopeProject)
+		assert.NotContains(t, logs.String(), "agent not created")
+		assertNoEnvReadDetail(t, logs.String(), "the hub log")
 	})
 
 	t.Run("http_create_with_gather_503", func(t *testing.T) {

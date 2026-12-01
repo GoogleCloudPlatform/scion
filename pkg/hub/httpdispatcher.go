@@ -2618,7 +2618,16 @@ func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.C
 			var asErr error
 			asNeededEnv, asErr = d.resolveAsNeededForKeys(ctx, agent, envReqs.Needs, envReqs.Alternatives)
 			if asErr != nil {
-				return d.wrapAsNeededEnvReadError(ctx, callerName, agent, asErr)
+				if isEnvStorageReadError(asErr) {
+					// Provision and reprovision continue without stored env
+					// settings (matching continueOnSecretResolutionError in
+					// buildCreateRequestFor); the follow-up start re-reads
+					// stored settings and fails closed.
+					d.log.WarnContext(ctx, callerName+": failed to read stored env settings; provisioning without them",
+						"agent_id", agent.ID, "scope", envReadScope(asErr))
+				} else {
+					return asErr
+				}
 			}
 		}
 		if len(asNeededEnv) > 0 || tzNeeded {
