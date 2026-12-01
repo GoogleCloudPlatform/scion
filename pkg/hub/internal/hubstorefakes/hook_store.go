@@ -89,6 +89,7 @@ type HookStore struct {
 	OnGetRoleDefinitionByName                 func(ctx context.Context, name, scopeType string) (*store.RoleDefinition, error)
 	OnGetRoleDefinitionsByIDs                 func(ctx context.Context, ids []string) (map[string]*store.RoleDefinition, error)
 	OnGetRuntimeBroker                        func(ctx context.Context, id string) (*store.RuntimeBroker, error)
+	OnGetSystemOneInstanceByName              func(ctx context.Context, name string) (*store.SystemOneInstance, error)
 	OnGetUser                                 func(ctx context.Context, id string) (*store.User, error)
 	OnGetUserAccessToken                      func(ctx context.Context, id string) (*store.UserAccessToken, error)
 	OnGetUserByEmail                          func(ctx context.Context, email string) (*store.User, error)
@@ -477,6 +478,13 @@ func (h *HookStore) GetRuntimeBroker(ctx context.Context, id string) (*store.Run
 		return h.OnGetRuntimeBroker(ctx, id)
 	}
 	return h.Store.GetRuntimeBroker(ctx, id)
+}
+
+func (h *HookStore) GetSystemOneInstanceByName(ctx context.Context, name string) (*store.SystemOneInstance, error) {
+	if h.OnGetSystemOneInstanceByName != nil && h.Fault.Active() {
+		return h.OnGetSystemOneInstanceByName(ctx, name)
+	}
+	return h.Store.GetSystemOneInstanceByName(ctx, name)
 }
 
 func (h *HookStore) GetUser(ctx context.Context, id string) (*store.User, error) {

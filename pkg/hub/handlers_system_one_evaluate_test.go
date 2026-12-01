@@ -44,6 +44,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -947,43 +948,32 @@ func TestProjectSystemOneEvaluate_RefusalMatrixZeroIO(t *testing.T) {
 	})
 }
 
-type toctouEvalInstanceStore struct {
-	store.Store
-	fault        *storeFaultSwitch
-	targetName   string
-	switchOnCall int32
-	calls        atomic.Int32
-}
-
-func (w *toctouEvalInstanceStore) GetSystemOneInstanceByName(ctx context.Context, name string) (*store.SystemOneInstance, error) {
-	inst, err := w.Store.GetSystemOneInstanceByName(ctx, name)
-	if err != nil || inst == nil || !w.fault.Active() || name != w.targetName {
-		return inst, err
-	}
-	n := w.calls.Add(1)
-	if n >= w.switchOnCall {
-		cp := *inst
-		cp.Options = map[string]string{
-			"secret_scope": "project",
-			"secret_name":  "switched_proj_secret",
-		}
-		return &cp, nil
-	}
-	return inst, nil
-}
-
 // TestProjectSystemOneEvaluate_TOCTOUProjectScopedRuntimeGuard proves design
 // §4.6 enforcement (3): if an instance is switched to project-scoped
 // credentials between the handler check and the runtime's own instance read,
 // WithHubScopedCredentialsOnly fails closed with no_eligible_instance, 0 secret
 // reads, and 0 provider calls.
 func TestProjectSystemOneEvaluate_TOCTOUProjectScopedRuntimeGuard(t *testing.T) {
-	srv, s, wrapper, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *toctouEvalInstanceStore {
-		return &toctouEvalInstanceStore{
-			Store:        inner,
-			fault:        f,
-			targetName:   "inst-toctou",
-			switchOnCall: 4, // 1: EffectiveConfig, 2: handler live check, 3: Compile/ValidateCompiled, 4: Runtime.Evaluate
+	var calls atomic.Int32
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetSystemOneInstanceByName: func(ctx context.Context, name string) (*store.SystemOneInstance, error) {
+				inst, err := inner.GetSystemOneInstanceByName(ctx, name)
+				if err != nil || inst == nil || name != "inst-toctou" {
+					return inst, err
+				}
+				if calls.Add(1) >= 4 { // 1: EffectiveConfig, 2: handler live check, 3: Compile/ValidateCompiled, 4: Runtime.Evaluate
+					cp := *inst
+					cp.Options = map[string]string{
+						"secret_scope": "project",
+						"secret_name":  "switched_proj_secret",
+					}
+					return &cp, nil
+				}
+				return inst, nil
+			},
 		}
 	})
 	h := attachEvalTestHarness(t, srv, s, nil)
@@ -1009,7 +999,7 @@ func TestProjectSystemOneEvaluate_TOCTOUProjectScopedRuntimeGuard(t *testing.T) 
 	assert.Equal(t, string(systemone.ClassFailed), resp.Class)
 	assert.Equal(t, string(systemoneprovider.FailNoEligibleInstance), resp.Reason)
 	assert.Nil(t, resp.Outcome)
-	assert.GreaterOrEqual(t, wrapper.calls.Load(), int32(4), "expected runtime to reach its own instance read")
+	assert.GreaterOrEqual(t, calls.Load(), int32(4), "expected runtime to reach its own instance read")
 	assert.Zero(t, h.secrets.reads.Load(), "runtime guard must trip BEFORE secret reads")
 	assert.Zero(t, h.providerCalls.Load(), "runtime guard must trip BEFORE provider calls")
 }
