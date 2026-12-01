@@ -395,7 +395,7 @@ func TestDeliverExec_VerifyHookNoLegacyFallbackOnTransientOrToolError(t *testing
 		}
 	})
 
-	t.Run("sciontool deliver tool error returns not_ready without legacy paste", func(t *testing.T) {
+	t.Run("sciontool deliver tool error reports unconfirmed without legacy paste or not_ready", func(t *testing.T) {
 		var legacyPasteCalls int
 		rt := &deliverExecMockRuntime{
 			agents: []api.AgentInfo{{ID: "claude-2", Name: "claude-2", ContainerID: "ctr-c2", ContainerStatus: "running"}},
@@ -417,9 +417,16 @@ func TestDeliverExec_VerifyHookNoLegacyFallbackOnTransientOrToolError(t *testing
 		defer mgr.Close()
 		mgr.(*AgentManager).newHarness = func(string) api.Harness { return harness.New("claude") }
 
-		err := mgr.Message(context.Background(), "claude-2", "", "hello", true)
-		if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
-			t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession on tool error for verify=hook, got %v", err)
+		var gotOutcome tmuxdeliver.Result
+		ctx := WithDeliveryOutcomeHandler(context.Background(), func(res tmuxdeliver.Result) {
+			gotOutcome = res
+		})
+		err := mgr.Message(ctx, "claude-2", "", "hello", true)
+		if err != nil {
+			t.Fatalf("expected nil error (unconfirmed outcome) on post-start tool error for verify=hook, got %v", err)
+		}
+		if gotOutcome.Outcome != tmuxdeliver.OutcomeUnconfirmed || gotOutcome.Verified {
+			t.Fatalf("expected OutcomeUnconfirmed verified=false, got %+v", gotOutcome)
 		}
 		if legacyPasteCalls != 0 {
 			t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
@@ -690,7 +697,7 @@ func TestDeliverExec_ContainerVerifyHookOverridesGenericBrokerHarness(t *testing
 		}
 	})
 
-	t.Run("tool error holds as not_ready without legacy paste when container reports verify=hook", func(t *testing.T) {
+	t.Run("tool error reports unconfirmed without legacy paste or not_ready when container reports verify=hook", func(t *testing.T) {
 		var legacyPasteCalls int
 		rt := &deliverExecMockRuntime{
 			agents: []api.AgentInfo{genericAgent},
@@ -711,9 +718,16 @@ func TestDeliverExec_ContainerVerifyHookOverridesGenericBrokerHarness(t *testing
 		mgr := NewManager(rt)
 		defer mgr.Close()
 
-		err := mgr.Message(context.Background(), "k8s-claude", "", "hello", true)
-		if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
-			t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession, got %v", err)
+		var gotOutcome tmuxdeliver.Result
+		ctx := WithDeliveryOutcomeHandler(context.Background(), func(res tmuxdeliver.Result) {
+			gotOutcome = res
+		})
+		err := mgr.Message(ctx, "k8s-claude", "", "hello", true)
+		if err != nil {
+			t.Fatalf("expected nil error (unconfirmed outcome), got %v", err)
+		}
+		if gotOutcome.Outcome != tmuxdeliver.OutcomeUnconfirmed || gotOutcome.Verified {
+			t.Fatalf("expected OutcomeUnconfirmed verified=false, got %+v", gotOutcome)
 		}
 		if legacyPasteCalls != 0 {
 			t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
@@ -1053,6 +1067,204 @@ func TestDeliverExec_CapabilitiesCacheScopedByRunAndEvictsOnUnavailable(t *testi
 		}
 		if capsProbes != 2 || deliverAttempts != 2 || legacyPasteCalls != 2 {
 			t.Fatalf("after msg 3: probes=%d deliverAttempts=%d legacy=%d, want 2/2/2", capsProbes, deliverAttempts, legacyPasteCalls)
+		}
+	})
+}
+
+func TestDeliverExec_CancelledInterruptAndPostStartErrorsReportUnconfirmed(t *testing.T) {
+	extractFlagValue := func(argv []string, flag string) (string, bool) {
+		for i := 0; i < len(argv)-1; i++ {
+			if argv[i] == flag {
+				return argv[i+1], true
+			}
+		}
+		return "", false
+	}
+
+	t.Run("cancelled-ctx interrupt passes bounded --deadline and reports unconfirmed (never not_ready)", func(t *testing.T) {
+		var deliverArgv []string
+		var legacyPasteCalls int
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "hook-int", Name: "hook-int", ContainerID: "ctr-hook-int", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n", nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					deliverArgv = append([]string(nil), cmd...)
+					// Simulate caller ctx cancellation killing the exec client while
+					// sciontool deliver may keep running inside the container.
+					return "", context.DeadlineExceeded
+				}
+				if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		callerBudget := 30 * time.Second
+		ctx, cancel := context.WithTimeout(context.Background(), callerBudget)
+		defer cancel()
+		var gotOutcome tmuxdeliver.Result
+		ctx = WithDeliveryOutcomeHandler(ctx, func(res tmuxdeliver.Result) {
+			gotOutcome = res
+		})
+
+		err := mgr.Message(ctx, "hook-int", "", "urgent", true)
+		if err != nil {
+			t.Fatalf("cancelled interrupt must report unconfirmed (nil err), never not_ready; got %v", err)
+		}
+		if gotOutcome.Outcome != tmuxdeliver.OutcomeUnconfirmed || gotOutcome.Verified {
+			t.Fatalf("expected OutcomeUnconfirmed verified=false, got %+v", gotOutcome)
+		}
+		if legacyPasteCalls != 0 {
+			t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
+		}
+		rawDL, ok := extractFlagValue(deliverArgv, "--deadline")
+		if !ok {
+			t.Fatalf("expected --deadline flag on caller-ctx interrupt, got argv %v", deliverArgv)
+		}
+		gotDL, perr := time.ParseDuration(rawDL)
+		if perr != nil {
+			t.Fatalf("parse --deadline %q: %v", rawDL, perr)
+		}
+		if gotDL <= 0 || gotDL >= callerBudget {
+			t.Fatalf("expected 0 < --deadline < %v, got %v", callerBudget, gotDL)
+		}
+	})
+
+	t.Run("interrupt without ctx deadline passes bounded default --deadline", func(t *testing.T) {
+		var deliverArgv []string
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "hook-int-bg", Name: "hook-int-bg", ContainerID: "ctr-hook-int-bg", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n", nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					deliverArgv = append([]string(nil), cmd...)
+					return `{"v":1,"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}` + "\n", nil
+				}
+				return "", nil
+			},
+		}
+
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		if err := mgr.Message(context.Background(), "hook-int-bg", "", "urgent", true); err != nil {
+			t.Fatalf("Message: %v", err)
+		}
+		rawDL, ok := extractFlagValue(deliverArgv, "--deadline")
+		if !ok {
+			t.Fatalf("expected --deadline on interrupt without ctx deadline, got %v", deliverArgv)
+		}
+		gotDL, perr := time.ParseDuration(rawDL)
+		if perr != nil || gotDL != deliverInterruptDefault {
+			t.Fatalf("expected --deadline=%v, got %q (err=%v)", deliverInterruptDefault, rawDL, perr)
+		}
+	})
+
+	t.Run("buffered flush exec dying after start or unparsable output reports unconfirmed (never not_ready)", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			out    string
+			retErr error
+		}{
+			{name: "exec stream died after start", out: "", retErr: errors.New("exit status 137: stream closed")},
+			{name: "unparsable deliver stdout", out: "partial garbage\n", retErr: nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var deliverArgv []string
+				var legacyPasteCalls int
+				rt := &deliverExecMockRuntime{
+					agents: []api.AgentInfo{{ID: "hook-buf", Name: "hook-buf", ContainerID: "ctr-hook-buf-" + tc.name, ContainerStatus: "running"}},
+					execHandler: func(cmd []string, _ string) (string, error) {
+						joined := strings.Join(cmd, " ")
+						if joined == "sciontool deliver --capabilities" {
+							return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n", nil
+						}
+						if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+							deliverArgv = append([]string(nil), cmd...)
+							return tc.out, tc.retErr
+						}
+						if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
+							legacyPasteCalls++
+						}
+						return "", nil
+					},
+				}
+
+				mgr := NewManager(rt).(*AgentManager)
+				mgr.msgBuffer.Close()
+				mgr.msgBuffer = NewMessageBuffer(10*time.Millisecond, func(agentID, projectID string, message string, interrupt bool) error {
+					return mgr.deliverImmediate(context.Background(), agentID, projectID, message, interrupt)
+				})
+				mgr.msgBuffer.deliverFlush = func(f bufferedFlush) error {
+					return mgr.deliver(context.Background(), deliveryRequest{
+						agentID: f.agentID, projectID: f.projectID, message: f.text,
+						messageIDs: f.messageIDs, partialIDs: f.partialIDs, readyWanted: f.readyWanted,
+						hasAttachments: f.hasAttachments, parts: f.parts, onSuccess: f.onSuccess, onOutcome: f.onOutcome,
+					})
+				}
+				mgr.msgBuffer.waitReady = mgr.waitHarnessReady
+				defer mgr.Close()
+
+				outcomeCh := make(chan tmuxdeliver.Result, 1)
+				failureCh := make(chan error, 1)
+				ctx := WithDeliveryOutcomeHandler(context.Background(), func(res tmuxdeliver.Result) {
+					outcomeCh <- res
+				})
+				ctx = WithDeliveryFailureHandler(ctx, func(err error) {
+					failureCh <- err
+				})
+				if err := mgr.Message(ctx, "hook-buf", "", "buffered hello", false); err != nil {
+					t.Fatalf("Message: %v", err)
+				}
+
+				select {
+				case res := <-outcomeCh:
+					if res.Outcome != tmuxdeliver.OutcomeUnconfirmed || res.Verified {
+						t.Fatalf("expected OutcomeUnconfirmed verified=false, got %+v", res)
+					}
+				case err := <-failureCh:
+					t.Fatalf("expected unconfirmed outcome, not failure/not_ready: %v", err)
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for unconfirmed outcome")
+				}
+				if _, hasDL := extractFlagValue(deliverArgv, "--deadline"); hasDL {
+					t.Fatalf("buffered flush (unbounded ctx) should omit --deadline, got %v", deliverArgv)
+				}
+				if legacyPasteCalls != 0 {
+					t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
+				}
+			})
+		}
+	})
+
+	t.Run("sciontool not_ready_timeout still returns not_ready", func(t *testing.T) {
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "hook-nr", Name: "hook-nr", ContainerID: "ctr-hook-nr", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n", nil
+				}
+				return `{"v":1,"outcome":"not_ready_timeout","stage":"ready","verified":false,"attempts":1}` + "\n", nil
+			},
+		}
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		err := mgr.Message(ctx, "hook-nr", "", "urgent", true)
+		if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+			t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession on sciontool not_ready_timeout, got %v", err)
 		}
 	})
 }

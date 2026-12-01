@@ -36,6 +36,13 @@ var ErrHarnessNotReady = errors.New("not_ready")
 const (
 	deliverCapsProbeTimeout = 5 * time.Second
 	maxDeliverCapsEntries   = 1024
+
+	// deliverDeadlineMargin is subtracted from a caller context's remaining
+	// deadline when passing --deadline to `sciontool deliver` so the
+	// in-container process gives up cleanly before the broker's exec client is
+	// cancelled (preventing orphan late pastes).
+	deliverDeadlineMargin   = 5 * time.Second
+	deliverInterruptDefault = 20 * time.Second
 )
 
 var deliverCapsRetryBackoff = 100 * time.Millisecond
@@ -233,6 +240,36 @@ func parseDeliverCapabilities(out string) (deliverCapsPayload, bool) {
 	return deliverCapsPayload{}, false
 }
 
+// computeDeliverExecDeadline derives an explicit --deadline for `sciontool
+// deliver` on caller-bounded paths so the in-container wait gives up before the
+// broker/caller context expires and leaves an orphan exec running. Returns 0 on
+// unbounded non-interrupt (buffered) paths so sciontool auto-derives from spec.
+func computeDeliverExecDeadline(ctx context.Context, isInterrupt bool) time.Duration {
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			return 0
+		}
+		var budget time.Duration
+		switch {
+		case rem >= 2*deliverDeadlineMargin:
+			budget = rem - deliverDeadlineMargin
+		case rem > 200*time.Millisecond:
+			budget = rem * 3 / 4
+		default:
+			budget = rem / 2
+		}
+		if budget < 50*time.Millisecond {
+			budget = 50 * time.Millisecond
+		}
+		return budget.Truncate(time.Millisecond)
+	}
+	if isInterrupt {
+		return deliverInterruptDefault
+	}
+	return 0
+}
+
 // deliverViaSciontool runs `sciontool deliver` inside containerID in a single
 // exec, passing req.Text on stdin and parsing the single JSON Result line on
 // stdout. When ok is false, definitiveUnavailable reports whether the error
@@ -245,7 +282,8 @@ func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID stri
 			argv = append(argv, "--message-id", id)
 		}
 	}
-	if req.Op == tmuxdeliver.OpInterruptPaste || req.Op == tmuxdeliver.OpInterruptSubmit {
+	isInterrupt := req.Op == tmuxdeliver.OpInterruptPaste || req.Op == tmuxdeliver.OpInterruptSubmit
+	if isInterrupt {
 		argv = append(argv, "--interrupt")
 		for _, k := range req.InterruptKeys {
 			if k != "" {
@@ -255,6 +293,9 @@ func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID stri
 	}
 	if noReadyWait {
 		argv = append(argv, "--no-ready-wait")
+	}
+	if budget := computeDeliverExecDeadline(ctx, isInterrupt); budget > 0 {
+		argv = append(argv, "--deadline", budget.String())
 	}
 
 	out, err := m.execRunner(containerID).Run(ctx, argv, strings.NewReader(req.Text))

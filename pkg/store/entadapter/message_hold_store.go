@@ -503,11 +503,10 @@ func (s *BrokerDispatchStore) PrepareOrHoldMessage(ctx context.Context, agentID,
 // HoldMessageAwaitingSession implements store.MessageHoldStore.
 func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p store.HoldMessageParams) (bool, error) {
 	isReadyHold := p.HoldKind == store.MessageHoldKindReady
-	skipProof := isReadyHold || p.SkipProof
 	if p.MessageID == "" || p.AgentID == "" || p.HoldTTL <= 0 || p.MaxHeld <= 0 {
 		return false, nil
 	}
-	if !skipProof && p.MaxProofAge <= 0 {
+	if !isReadyHold && p.MaxProofAge <= 0 {
 		return false, nil
 	}
 	agentUID, err := parseUUID(p.AgentID)
@@ -574,7 +573,7 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 		}
 
 		var n int
-		if skipProof {
+		if isReadyHold {
 			upd := c.Message.Update().
 				Where(
 					message.IDEQ(msgUID),
@@ -585,14 +584,12 @@ func (s *BrokerDispatchStore) HoldMessageAwaitingSession(ctx context.Context, p 
 				).
 				SetDispatchState(store.MessageDispatchAwaitingSession).
 				SetHoldUntil(effectiveHoldUntil).
+				SetHoldKind(store.MessageHoldKindReady).
 				ClearNotReached().
 				ClearNotReachedAt().
 				ClearDispatchedAt()
-			if isReadyHold {
-				upd = upd.SetHoldKind(store.MessageHoldKindReady)
-				if msgRow.HoldLaunchID == nil || *msgRow.HoldLaunchID == "" {
-					upd = setOrClearHoldLaunchID(upd, agentRow.RunID)
-				}
+			if msgRow.HoldLaunchID == nil || *msgRow.HoldLaunchID == "" {
+				upd = setOrClearHoldLaunchID(upd, agentRow.RunID)
 			}
 			if p.DeliveryOutcome != "" {
 				upd = upd.SetDeliveryOutcome(p.DeliveryOutcome)

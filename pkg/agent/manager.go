@@ -1735,6 +1735,20 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 				return &finalDeliveryError{Err: fmt.Errorf("paste failed (stage %s)", res.Stage)}
 			}
 		}
+		reportUnconfirmed := func() {
+			unconf := tmuxdeliver.Result{
+				V:        1,
+				Outcome:  tmuxdeliver.OutcomeUnconfirmed,
+				Stage:    tmuxdeliver.StageConfirm,
+				Verified: false,
+				Attempts: 1,
+			}
+			for _, fn := range d.onOutcome {
+				if fn != nil {
+					fn(unconf)
+				}
+			}
+		}
 		if definitiveUnavailable {
 			// The cached capability no longer matches the running container
 			// (e.g. an older image restarted under a reused ContainerID).
@@ -1752,11 +1766,20 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 				}
 			default:
 				if reprobe.isVerifyHook() {
-					return &finalDeliveryError{Err: fmt.Errorf("sciontool deliver failed (%v) (%w): %w", toolErr, ErrHarnessNotReady, ErrAwaitingSession)}
+					reportUnconfirmed()
+					return nil
 				}
 			}
 		} else if probe.isVerifyHook() {
-			return &finalDeliveryError{Err: fmt.Errorf("sciontool deliver failed (%v) (%w): %w", toolErr, ErrHarnessNotReady, ErrAwaitingSession)}
+			// Ambiguous failure after `sciontool deliver` started (ctx
+			// cancellation, exec stream failure, non-zero exit, or unparsable
+			// output): the paste may already have occurred in-container. Report
+			// unconfirmed (partial: no hold, no redrive) rather than not_ready
+			// so P2A redrive cannot produce a duplicate paste.
+			slog.Warn("sciontool deliver ended ambiguously on verify=hook; reporting unconfirmed",
+				"container_id", agent.ContainerID, "error", toolErr)
+			reportUnconfirmed()
+			return nil
 		}
 		// Tool error (exit!=0 or unparseable JSON) on verify!=hook, or
 		// confirmed old image after eviction + re-probe: fall back to legacy path.

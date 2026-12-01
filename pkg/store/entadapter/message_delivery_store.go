@@ -266,6 +266,8 @@ func (s *BrokerDispatchStore) MarkMessageDelivered(ctx context.Context, id strin
 		SetDeliveredAt(time.Now().UTC().Truncate(time.Microsecond))
 	if outcome != "" {
 		upd = upd.SetDeliveryOutcome(outcome)
+	} else {
+		upd = upd.ClearDeliveryOutcome()
 	}
 	n, err := upd.Save(ctx)
 	if err != nil {
@@ -288,6 +290,8 @@ func (s *BrokerDispatchStore) MarkMessageUnconfirmed(ctx context.Context, id str
 		SetDispatchState(store.MessageDispatchPartial)
 	if outcome != "" {
 		upd = upd.SetDeliveryOutcome(outcome)
+	} else {
+		upd = upd.ClearDeliveryOutcome()
 	}
 	n, err := upd.Save(ctx)
 	if err != nil {

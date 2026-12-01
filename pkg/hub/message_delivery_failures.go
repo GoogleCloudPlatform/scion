@@ -339,8 +339,9 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 	// in-container not_ready_timeout), hold the pending/dispatched row with
 	// hold_kind=ready and the structured not_ready outcome on both exec and
 	// Conduit runtimes.
-	if f.Code == messageFailureCodeAwaitingSession &&
-		strings.EqualFold(strings.TrimSpace(f.Reason), messageFailureReasonNotReady) &&
+	isNotReady := f.Code == messageFailureCodeAwaitingSession &&
+		strings.EqualFold(strings.TrimSpace(f.Reason), messageFailureReasonNotReady)
+	if isNotReady &&
 		(msg.DispatchState == store.MessageDispatchDispatched || msg.DispatchState == store.MessageDispatchPending) {
 		finCtx, finCancel := finalizationContext(ctx)
 		held, hErr := s.store.HoldMessageAwaitingSession(finCtx, store.HoldMessageParams{
@@ -420,7 +421,7 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 	}
 
 	reason := sanitizeFailureReason(f.Reason)
-	if f.Code == messageFailureCodeAwaitingSession && f.Reason == "not_ready" {
+	if isNotReady {
 		reason = "agent harness did not become ready"
 	} else if reason == "" {
 		reason = "broker delivery failed after buffering"

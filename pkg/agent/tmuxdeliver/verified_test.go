@@ -896,6 +896,71 @@ func TestDeliverVerified_RetryPreservesFirstSeqBaseline(t *testing.T) {
 	}
 }
 
+func TestDeliverVerified_BusyAfterPasteDoesNotRetry(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready")
+	eventsPath := filepath.Join(dir, "prompt-events")
+	lockPath := filepath.Join(dir, "deliver.lock")
+	nonce := "abcdef0123456789"
+
+	clk := newFakeClock(time.Unix(1700000100, 0))
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   100 * time.Millisecond,
+		Timeout:  5 * time.Second,
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, clk.Now().Add(-time.Second))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+	// Idle before paste (call 1 -> false), then busy after unconfirmed paste
+	// (call 2 -> true): must return unconfirmed with Attempts==1 and 1 paste
+	// rather than retrying into a harness that already started a turn.
+	busyCalls := 0
+	isBusy := func() bool {
+		busyCalls++
+		return busyCalls >= 2
+	}
+
+	res := DeliverVerified(context.Background(), VerifiedSpec{
+		ReadyStrategy: state.ReadyStrategyHook,
+		ReadySettle:   100 * time.Millisecond,
+		ReadyTimeout:  5 * time.Second,
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyHook,
+		VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+		VerifyTimeout: 300 * time.Millisecond,
+		Retries:       1,
+	}, "hello busy after", VerifiedOptions{
+		Runner:              runner,
+		InitRunPath:         initPath,
+		ReadyMarkerPath:     readyPath,
+		PromptEventsPath:    eventsPath,
+		LockPath:            lockPath,
+		ConfirmPollInterval: 100 * time.Millisecond,
+		IsBusy:              isBusy,
+		Now:                 clk.Now,
+		Sleep:               clk.Sleep,
+	})
+
+	if res.Outcome != OutcomeUnconfirmed || res.Verified || res.Attempts != 1 {
+		t.Fatalf("expected OutcomeUnconfirmed verified=false attempts=1 when busyAfter=true, got %+v", res)
+	}
+	var pasteCount int
+	for _, argv := range runner.calls {
+		if strings.Contains(strings.Join(argv, " "), "paste-buffer") {
+			pasteCount++
+		}
+	}
+	if pasteCount != 1 {
+		t.Fatalf("expected exactly 1 paste when busyAfter=true (no retry), got %d", pasteCount)
+	}
+}
+
 func TestDeliverVerified_ReadyTimedOutNoFollowSymlink(t *testing.T) {
 	dir := t.TempDir()
 	initPath := filepath.Join(dir, "init-run")

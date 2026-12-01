@@ -491,6 +491,23 @@ func TestMarkMessageDelivered_CAS(t *testing.T) {
 		}
 	})
 
+	t.Run("empty outcome clears stale not_ready delivery_outcome", func(t *testing.T) {
+		f := newDeliveryFixture(t)
+		id := f.msg(t, store.MessageDispatchDispatched)
+		uid := uuid.MustParse(id)
+		require.NoError(t, f.ds.client.Message.UpdateOneID(uid).SetDeliveryOutcome(`{"outcome":"not_ready","stage":"ready"}`).Exec(ctx))
+
+		won, err := f.ds.MarkMessageDelivered(ctx, id, "")
+		require.NoError(t, err)
+		assert.True(t, won)
+		assert.Equal(t, store.MessageDispatchDelivered, f.state(t, id))
+
+		got, err := f.ms.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.NotNil(t, got.DeliveredAt)
+		assert.Nil(t, got.DeliveryOutcome, "empty outcome must clear stale not_ready outcome")
+	})
+
 	t.Run("invalid UUID returns error", func(t *testing.T) {
 		f := newDeliveryFixture(t)
 		won, err := f.ds.MarkMessageDelivered(ctx, "not-a-uuid", "")

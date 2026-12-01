@@ -2878,10 +2878,6 @@ type HoldMessageParams struct {
 	// (MessageHoldKindReady) holds a pending or dispatched row awaiting
 	// harness readiness without requiring a Conduit no_session proof.
 	HoldKind string
-	// SkipProof, when true, holds a pending/dispatched row without requiring a
-	// hub-stamped conduit not_reached=no_session proof (used for exec-path
-	// not_ready_timeout holds; design §3.2/§3.3).
-	SkipProof bool
 	// DeliveryOutcome, when non-empty, is persisted alongside the hold transition.
 	DeliveryOutcome string
 }
