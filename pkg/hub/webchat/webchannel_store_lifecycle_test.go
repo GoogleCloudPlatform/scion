@@ -659,3 +659,93 @@ func TestTopicReads_MalformedConversationID_Postgres(t *testing.T) {
 
 	testTopicReadsMalformedConversationIDParity(t, wcs, db, true)
 }
+
+// TestTopicActiveCount_UppercaseArchivedSibling_Postgres verifies that the
+// lower() normalization in pgUUIDText("lower(t.conversation_id)") is preserved
+// at both active-thread count sites (ArchiveTopicGuarded and
+// DeleteTopicWithOptions). If lower() were dropped, an archived sibling topic
+// whose conversation_id is stored in uppercase would fail the LEFT JOIN,
+// appear with c.archived_at IS NULL, and be miscounted as active—allowing the
+// last active thread to be archived or deleted instead of returning
+// ErrLastThread.
+//
+// Postgres-only: SQLite stores conversation_id as case-sensitive TEXT without
+// UUID normalization.
+func TestTopicActiveCount_UppercaseArchivedSibling_Postgres(t *testing.T) {
+	dsn := hubtestutil.RequirePostgresDSN(t)
+	ctx := context.Background()
+	schema := fmt.Sprintf("test_topic_upper_active_%d", time.Now().UnixNano())
+
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	cfg.RuntimeParams["search_path"] = schema
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err = db.ExecContext(ctx, "CREATE SCHEMA "+schema)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = db.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE") })
+
+	drv := entsql.OpenDB(dialect.Postgres, db)
+	client := ent.NewClient(ent.Driver(drv))
+	require.NoError(t, entc.AutoMigrate(ctx, client))
+
+	wcs := NewWebChatStore(db, "postgres")
+	require.NoError(t, wcs.Init())
+
+	projID := uuid.NewString()
+	userID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	archTime := now.Add(-30 * time.Minute)
+	oldActivity := now.Add(-2 * time.Hour)
+
+	insertGroupConv := func(id, topicID string, archivedAt *time.Time) {
+		_, execErr := db.ExecContext(ctx, `
+			INSERT INTO conversations (id, project_id, kind, surface, external_ref, parent_ref, display_name, drift_state, last_activity_at, last_message_seq, created_at, archived_at)
+			VALUES ($1, $2, 'group', 'native', $3, '', '', 'active', $4, 0, $5, $6)
+		`, id, projID, fmt.Sprintf("thread:%s:%s", projID, topicID), oldActivity, oldActivity, archivedAt)
+		require.NoError(t, execErr)
+	}
+
+	// Only active topic in the project.
+	activeTopicID := uuid.NewString()
+	activeConvID := uuid.NewString()
+	insertGroupConv(activeConvID, activeTopicID, nil)
+	require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+		ID:             activeTopicID,
+		ProjectID:      projID,
+		Name:           "active",
+		IsGeneral:      true,
+		ConversationID: activeConvID,
+		CreatedBy:      userID,
+		CreatedAt:      oldActivity,
+		LastActivityAt: oldActivity,
+	}))
+
+	// Only other topic in the project: an archived conversation stored with an
+	// UPPERCASE canonical UUID in webchat_topic.conversation_id.
+	upperArchivedTopicID := uuid.NewString()
+	upperArchivedConvID := uuid.NewString()
+	insertGroupConv(upperArchivedConvID, upperArchivedTopicID, &archTime)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_at, last_activity_at)
+		VALUES ($1, $2, 'upper-archived', $3, $4, $5, $6, $7)
+	`, upperArchivedTopicID, projID, false, strings.ToUpper(upperArchivedConvID), userID, oldActivity, oldActivity)
+	require.NoError(t, err)
+
+	// Archiving the active topic must return ErrLastThread because the uppercase
+	// sibling is archived and must not count as active.
+	archiveNow := now.Add(-5 * time.Minute)
+	require.ErrorIs(t, wcs.ArchiveTopicGuarded(ctx, activeTopicID, &archiveNow, nil), ErrLastThread,
+		"ArchiveTopicGuarded must recognize uppercase archived sibling as archived")
+
+	// Deleting the active topic with ArchivedAware must also return ErrLastThread.
+	require.ErrorIs(t, wcs.DeleteTopicWithOptions(ctx, activeTopicID, DeleteTopicOptions{ArchivedAware: true}), ErrLastThread,
+		"DeleteTopicWithOptions(ArchivedAware) must recognize uppercase archived sibling as archived")
+
+	// Confirm the active topic remains intact and unarchived.
+	got, err := wcs.GetTopic(ctx, activeTopicID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Nil(t, got.ArchivedAt)
+}
