@@ -7235,11 +7235,13 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 			required[k] = struct{}{}
 		}
 
-		// Get harness config env keys
-		for _, hcfg := range settings.HarnessConfigs {
-			for k, v := range hcfg.Env {
-				if v == "" {
-					required[k] = struct{}{}
+		// Get harness config env keys for the selected harness config only.
+		if harnessConfigName != "" {
+			if hcfg, ok := settings.HarnessConfigs[harnessConfigName]; ok {
+				for k, v := range hcfg.Env {
+					if v == "" {
+						required[k] = struct{}{}
+					}
 				}
 			}
 		}

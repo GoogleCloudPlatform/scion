@@ -17,9 +17,11 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -223,4 +225,278 @@ func TestUpdateHarnessConfig_PreservesScopeAndOwnership(t *testing.T) {
 	assert.Equal(t, hc.ScopeID, stored.ScopeID, "stored scope ID must be unchanged")
 	assert.Equal(t, hc.OwnerID, stored.OwnerID, "stored owner must be unchanged")
 	assert.Equal(t, "Updated Name", stored.Name)
+}
+
+// TestCreateHarnessConfig_ProjectScopeRequiresScopeID verifies ptone/scion#6841
+// (item 1): createHarnessConfig rejects scope="project" with an empty scopeId
+// with 400 and stores nothing, both for hub admins and for project members.
+func TestCreateHarnessConfig_ProjectScopeRequiresScopeID(t *testing.T) {
+	srv, s, alice, _, _ := setupHarnessConfigScopeTest(t)
+
+	body := CreateHarnessConfigRequest{
+		Name:    "orphan-project-hc",
+		Harness: "claude",
+		Scope:   store.HarnessConfigScopeProject,
+		ScopeID: "",
+	}
+
+	t.Run("admin", func(t *testing.T) {
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/harness-configs", body)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "scopeId", "body: %s", rec.Body.String())
+	})
+
+	t.Run("project_member", func(t *testing.T) {
+		rec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/harness-configs", body)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "scopeId", "body: %s", rec.Body.String())
+	})
+
+	result, err := s.ListHarnessConfigs(t.Context(), store.HarnessConfigFilter{}, store.ListOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, result.Items, "no harness config should be stored when project scopeId is missing")
+}
+
+// TestHandleHarnessConfigClone_ProjectScopeDefaultAndAuthz verifies ptone/scion#6841
+// (item 2): omitting scopeId when cloning a project-scoped harness config defaults
+// scopeId to source.ScopeID so project members can clone within their project,
+// while preserving authorization boundaries for explicit scopeId, req.ProjectID
+// fallback ordering, viewers/non-members, global/user sources, and empty source
+// scopeId.
+func TestHandleHarnessConfigClone_ProjectScopeDefaultAndAuthz(t *testing.T) {
+	srv, s, alice, carol, projectA := setupHarnessConfigScopeTest(t)
+	ctx := context.Background()
+
+	bindProjectRole := func(t *testing.T, userID, projectID, roleName string) {
+		t.Helper()
+		rd, err := s.GetRoleDefinitionByName(ctx, roleName, store.RoleScopeProject)
+		require.NoError(t, err)
+		_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: rd.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      userID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          projectID,
+			CreatedBy:        "test",
+		})
+		require.NoError(t, err)
+	}
+
+	// Second project where only dualMember (not alice) has membership.
+	projectB := &store.Project{
+		ID: tid("hc-clone-project-b"), Name: "Project B", Slug: "hc-clone-project-b",
+		OwnerID: carol.ID, CreatedBy: carol.ID, Created: time.Now(), Updated: time.Now(),
+	}
+	require.NoError(t, s.CreateProject(ctx, projectB))
+	srv.seedProjectCreatorMembership(ctx, projectB)
+
+	// projectMember has project-member role on projectA only.
+	projectMember := createNamedTestUser(t, s, "hc-clone-member", store.UserRoleMember)
+	ensureHubMembership(ctx, s, projectMember.ID)
+	bindProjectRole(t, projectMember.ID, projectA.ID, store.ProjectRoleMember)
+
+	// projectReader has harness_config.read on projectA (can read source, cannot create).
+	projectReader := createNamedTestUser(t, s, "hc-clone-reader", store.UserRoleMember)
+	ensureHubMembership(ctx, s, projectReader.ID)
+	readOnlyRole, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "hc-clone-read-only-test",
+		Description: "Read-only harness_config permission for clone authz test",
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"harness_config.read"},
+	})
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: readOnlyRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      projectReader.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectA.ID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+
+	// dualMember has project-member role on both projectA and projectB.
+	dualMember := createNamedTestUser(t, s, "hc-clone-dual", store.UserRoleMember)
+	ensureHubMembership(ctx, s, dualMember.ID)
+	bindProjectRole(t, dualMember.ID, projectA.ID, store.ProjectRoleMember)
+	bindProjectRole(t, dualMember.ID, projectB.ID, store.ProjectRoleMember)
+
+	projSource := createAuthzTestHarnessConfig(t, s, "proj-a-source", store.HarnessConfigScopeProject, projectA.ID, alice.ID)
+	globalSource := createAuthzTestHarnessConfig(t, s, "global-source", store.HarnessConfigScopeGlobal, "", alice.ID)
+	userSource := createAuthzTestHarnessConfig(t, s, "user-source", store.HarnessConfigScopeUser, alice.ID, alice.ID)
+	emptyScopeIDSource := createAuthzTestHarnessConfig(t, s, "empty-scopeid-source", store.HarnessConfigScopeProject, "", alice.ID)
+
+	t.Run("project_member_omits_scope_and_scopeId_defaults_to_source", func(t *testing.T) {
+		rec := doRequestAsUser(t, srv, projectMember, http.MethodPost,
+			"/api/v1/harness-configs/"+projSource.ID+"/clone",
+			CloneTemplateRequest{Name: "member-default-clone"})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+		var clone store.HarnessConfig
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &clone))
+		assert.Equal(t, store.HarnessConfigScopeProject, clone.Scope)
+		assert.Equal(t, projectA.ID, clone.ScopeID)
+
+		stored, err := s.GetHarnessConfig(ctx, clone.ID)
+		require.NoError(t, err)
+		assert.Equal(t, projectA.ID, stored.ScopeID)
+	})
+
+	t.Run("project_member_explicit_project_scope_omits_scopeId_defaults_to_source", func(t *testing.T) {
+		rec := doRequestAsUser(t, srv, projectMember, http.MethodPost,
+			"/api/v1/harness-configs/"+projSource.ID+"/clone",
+			CloneTemplateRequest{Name: "member-explicit-scope-clone", Scope: store.HarnessConfigScopeProject})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+		var clone store.HarnessConfig
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &clone))
+		assert.Equal(t, store.HarnessConfigScopeProject, clone.Scope)
+		assert.Equal(t, projectA.ID, clone.ScopeID)
+	})
+
+	t.Run("project_reader_omits_scopeId_forbidden", func(t *testing.T) {
+		rec := doRequestAsUser(t, srv, projectReader, http.MethodPost,
+			"/api/v1/harness-configs/"+projSource.ID+"/clone",
+			CloneTemplateRequest{Name: "reader-clone-attempt"})
+		assert.Equal(t, http.StatusForbidden, rec.Code, "reader can read source but must be forbidden from creating in project; body: %s", rec.Body.String())
+		_, err := s.GetHarnessConfigBySlug(ctx, "reader-clone-attempt", store.HarnessConfigScopeProject, projectA.ID)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+	})
+
+	t.Run("non_member_direct_clone_omits_scopeId_forbidden", func(t *testing.T) {
+		// Direct handler call bypasses the route-level read gate to verify
+		// handleHarnessConfigClone's own destination-scope authorization
+		// against source.ScopeID for a non-member of projectA.
+		payload, err := json.Marshal(CloneTemplateRequest{Name: "nonmember-direct-clone"})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/harness-configs/"+projSource.ID+"/clone", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(contextWithIdentity(req.Context(), NewAuthenticatedUser(carol.ID, carol.Email, carol.DisplayName, carol.Role, "user")))
+		rec := httptest.NewRecorder()
+		srv.handleHarnessConfigClone(rec, req, projSource)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "non-member must be forbidden when cloning into projectA; body: %s", rec.Body.String())
+	})
+
+	t.Run("explicit_scopeId_cross_project_unauthorized_forbidden", func(t *testing.T) {
+		// projectMember belongs to projectA (can read source), NOT projectB.
+		// Explicit scopeId=projectB must be authorized against projectB, not source.ScopeID.
+		rec := doRequestAsUser(t, srv, projectMember, http.MethodPost,
+			"/api/v1/harness-configs/"+projSource.ID+"/clone",
+			CloneTemplateRequest{
+				Name:    "cross-proj-denied",
+				Scope:   store.HarnessConfigScopeProject,
+				ScopeID: projectB.ID,
+			})
+		assert.Equal(t, http.StatusForbidden, rec.Code, "explicit scopeId must authorize against target project, not source; body: %s", rec.Body.String())
+		_, err := s.GetHarnessConfigBySlug(ctx, "cross-proj-denied", store.HarnessConfigScopeProject, projectB.ID)
+		assert.ErrorIs(t, err, store.ErrNotFound)
+	})
+
+	t.Run("explicit_scopeId_cross_project_authorized_succeeds", func(t *testing.T) {
+		// dualMember belongs to both projectA and projectB.
+		rec := doRequestAsUser(t, srv, dualMember, http.MethodPost,
+			"/api/v1/harness-configs/"+projSource.ID+"/clone",
+			CloneTemplateRequest{
+				Name:    "cross-proj-allowed",
+				Scope:   store.HarnessConfigScopeProject,
+				ScopeID: projectB.ID,
+			})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var clone store.HarnessConfig
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &clone))
+		assert.Equal(t, store.HarnessConfigScopeProject, clone.Scope)
+		assert.Equal(t, projectB.ID, clone.ScopeID)
+	})
+
+	t.Run("projectId_fallback_takes_precedence_over_source_scopeId", func(t *testing.T) {
+		// Authorized for projectB: req.ProjectID wins over source.ScopeID (projectA).
+		rec := doRequestAsUser(t, srv, dualMember, http.MethodPost,
+			"/api/v1/harness-configs/"+projSource.ID+"/clone",
+			CloneTemplateRequest{
+				Name:      "projectid-fallback-allowed",
+				ProjectID: projectB.ID,
+			})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var clone store.HarnessConfig
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &clone))
+		assert.Equal(t, projectB.ID, clone.ScopeID)
+
+		// Unauthorized for projectB: req.ProjectID is authorized against projectB, not source.ScopeID.
+		deniedRec := doRequestAsUser(t, srv, projectMember, http.MethodPost,
+			"/api/v1/harness-configs/"+projSource.ID+"/clone",
+			CloneTemplateRequest{
+				Name:      "projectid-fallback-denied",
+				ProjectID: projectB.ID,
+			})
+		assert.Equal(t, http.StatusForbidden, deniedRec.Code, "body: %s", deniedRec.Body.String())
+	})
+
+	t.Run("scopeId_takes_precedence_over_projectId", func(t *testing.T) {
+		rec := doRequestAsUser(t, srv, dualMember, http.MethodPost,
+			"/api/v1/harness-configs/"+projSource.ID+"/clone",
+			CloneTemplateRequest{
+				Name:      "scopeid-beats-projectid",
+				ScopeID:   projectA.ID,
+				ProjectID: projectB.ID,
+			})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var clone store.HarnessConfig
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &clone))
+		assert.Equal(t, projectA.ID, clone.ScopeID)
+	})
+
+	t.Run("global_scope_clone_from_project_source_does_not_inherit_scopeId", func(t *testing.T) {
+		// Member cannot escalate project source to global scope.
+		memberRec := doRequestAsUser(t, srv, projectMember, http.MethodPost,
+			"/api/v1/harness-configs/"+projSource.ID+"/clone",
+			CloneTemplateRequest{
+				Name:  "member-to-global",
+				Scope: store.HarnessConfigScopeGlobal,
+			})
+		assert.Equal(t, http.StatusForbidden, memberRec.Code, "body: %s", memberRec.Body.String())
+
+		// Admin cloning project source to global scope must not inherit source.ScopeID.
+		adminRec := doRequest(t, srv, http.MethodPost,
+			"/api/v1/harness-configs/"+projSource.ID+"/clone",
+			CloneTemplateRequest{
+				Name:  "admin-to-global",
+				Scope: store.HarnessConfigScopeGlobal,
+			})
+		require.Equal(t, http.StatusCreated, adminRec.Code, "body: %s", adminRec.Body.String())
+		var clone store.HarnessConfig
+		require.NoError(t, json.Unmarshal(adminRec.Body.Bytes(), &clone))
+		assert.Equal(t, store.HarnessConfigScopeGlobal, clone.Scope)
+		assert.Empty(t, clone.ScopeID, "global clone must not inherit source project scopeId")
+	})
+
+	t.Run("global_source_cloned_to_project_without_scopeId_returns_400", func(t *testing.T) {
+		rec := doRequest(t, srv, http.MethodPost,
+			"/api/v1/harness-configs/"+globalSource.ID+"/clone",
+			CloneTemplateRequest{
+				Name:  "global-to-project-missing-id",
+				Scope: store.HarnessConfigScopeProject,
+			})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "scopeId")
+	})
+
+	t.Run("user_source_cloned_to_project_without_scopeId_returns_400", func(t *testing.T) {
+		// Must not inherit userSource.ScopeID (alice.ID) as a project scopeId.
+		rec := doRequestAsUser(t, srv, alice, http.MethodPost,
+			"/api/v1/harness-configs/"+userSource.ID+"/clone",
+			CloneTemplateRequest{
+				Name:  "user-to-project-missing-id",
+				Scope: store.HarnessConfigScopeProject,
+			})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "scopeId")
+	})
+
+	t.Run("empty_source_scopeId_without_request_scopeId_returns_400", func(t *testing.T) {
+		rec := doRequest(t, srv, http.MethodPost,
+			"/api/v1/harness-configs/"+emptyScopeIDSource.ID+"/clone",
+			CloneTemplateRequest{Name: "empty-source-scopeid-clone"})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "scopeId")
+	})
 }

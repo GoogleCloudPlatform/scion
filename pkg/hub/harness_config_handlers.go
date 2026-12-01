@@ -316,6 +316,10 @@ func (s *Server) createHarnessConfig(w http.ResponseWriter, r *http.Request) {
 	if createScope == "" {
 		createScope = store.HarnessConfigScopeGlobal
 	}
+	if createScope == store.HarnessConfigScopeProject && req.ScopeID == "" {
+		ValidationError(w, "scopeId is required for project-scoped harness configs", nil)
+		return
+	}
 	// A user-scope harness config belongs to the caller: its scope and
 	// owner are the caller for every caller, never a request field.
 	var owner UserIdentity
@@ -1371,6 +1375,13 @@ func (s *Server) handleHarnessConfigClone(w http.ResponseWriter, r *http.Request
 	}
 	if destScope == "" {
 		destScope = store.HarnessConfigScopeGlobal
+	}
+	if destScope == store.HarnessConfigScopeProject && scopeID == "" && source.Scope == store.HarnessConfigScopeProject {
+		scopeID = source.ScopeID
+	}
+	if destScope == store.HarnessConfigScopeProject && scopeID == "" {
+		ValidationError(w, "scopeId is required for project-scoped harness configs", nil)
+		return
 	}
 	switch destScope {
 	case store.HarnessConfigScopeGlobal:
