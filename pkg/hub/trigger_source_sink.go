@@ -33,17 +33,17 @@ import (
 
 // Provider-neutral skip reasons and header storage limits for triggerSourceEventSink.
 const (
-	TriggerSourceSkipReasonQueueFull    = "queue_full"
-	TriggerSourceSkipReasonInvalidEvent = "invalid_event"
+	sourceEventSkipReasonQueueFull    = "queue_full"
+	sourceEventSkipReasonInvalidEvent = "invalid_event"
 
 	maxTriggerSourceStoredUserAgentBytes = 512
 	maxTriggerSourceStoredHeaderBytes    = 256
 )
 
 var (
-	errTriggerSourceDuplicateDelivery       = errors.New("duplicate trigger source webhook delivery")
-	errTriggerSourceProjectQueueFull        = errors.New("trigger event queue full for project")
-	errTriggerSourceMissingPendingCounterTx = errors.New("transaction store does not implement DurableQueuePendingCounter")
+	errSourceDuplicateDelivery       = errors.New("duplicate source webhook delivery")
+	errSourceProjectQueueFull        = errors.New("source trigger event queue full for project")
+	errSourceMissingPendingCounterTx = errors.New("transaction store does not implement DurableQueuePendingCounter")
 )
 
 // triggerSourceEventSink implements source.EventSink for app-shaped webhook
@@ -69,7 +69,7 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 
 	sourceKind := ev.SourceKind
 	if sourceKind == "" {
-		return nil, errors.New("trigger source event sink: missing event source kind")
+		return nil, errors.New("source event sink: missing event source kind")
 	}
 	storedHeaders := sanitizeTriggerSourceHeaders(ev.Headers)
 	projectedPayload := string(ev.Payload)
@@ -121,7 +121,7 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 			existing, gErr := tx.GetTriggerEventByDedupKey(ctx, sourceKind, ev.SourceID, storeEv.DedupKey)
 			if gErr == nil && existing != nil {
 				dupEventID = existing.ID
-				return errTriggerSourceDuplicateDelivery
+				return errSourceDuplicateDelivery
 			}
 			if gErr != nil && !errors.Is(gErr, store.ErrNotFound) {
 				return gErr
@@ -130,7 +130,7 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 			existingByBody, bErr := tx.GetTriggerEventByBodySHA256(ctx, tgt.ProjectID, sourceKind, storeEv.BodySHA256)
 			if bErr == nil && existingByBody != nil {
 				dupEventID = existingByBody.ID
-				return errTriggerSourceDuplicateDelivery
+				return errSourceDuplicateDelivery
 			}
 			if bErr != nil && !errors.Is(bErr, store.ErrNotFound) {
 				return bErr
@@ -138,14 +138,14 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 
 			txCounter, ok := tx.(store.DurableQueuePendingCounter)
 			if !ok {
-				return errTriggerSourceMissingPendingCounterTx
+				return errSourceMissingPendingCounterTx
 			}
 			pending, cErr := txCounter.CountDurableQueuePending(ctx, trigger.EventQueueKind, tgt.ProjectID)
 			if cErr != nil {
 				return cErr
 			}
 			if pending >= trigger.MaxPendingEventsPerProject {
-				return errTriggerSourceProjectQueueFull
+				return errSourceProjectQueueFull
 			}
 
 			_, enqErr := trigger.EnqueueEvent(ctx, tx, tx, queue, &storeEv)
@@ -162,32 +162,32 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 			continue
 		}
 
-		if errors.Is(txErr, errTriggerSourceProjectQueueFull) {
+		if errors.Is(txErr, errSourceProjectQueueFull) {
 			results = append(results, source.TargetResult{
 				ProjectID: tgt.ProjectID,
 				Status:    source.TargetStatusSkipped,
-				Reason:    TriggerSourceSkipReasonQueueFull,
+				Reason:    sourceEventSkipReasonQueueFull,
 			})
 			continue
 		}
 
 		if errors.Is(txErr, store.ErrInvalidInput) {
-			slog.Warn("Skipping trigger event rejected by store validation",
+			slog.Warn("Skipping source trigger event rejected by store validation",
 				"source_kind", sourceKind,
 				"project_id", tgt.ProjectID,
 				"source_id", ev.SourceID,
 				"delivery_id", ev.DeliveryID,
-				"reason", TriggerSourceSkipReasonInvalidEvent,
+				"reason", sourceEventSkipReasonInvalidEvent,
 			)
 			results = append(results, source.TargetResult{
 				ProjectID: tgt.ProjectID,
 				Status:    source.TargetStatusSkipped,
-				Reason:    TriggerSourceSkipReasonInvalidEvent,
+				Reason:    sourceEventSkipReasonInvalidEvent,
 			})
 			continue
 		}
 
-		if errors.Is(txErr, errTriggerSourceDuplicateDelivery) ||
+		if errors.Is(txErr, errSourceDuplicateDelivery) ||
 			(!errors.Is(txErr, durablequeue.ErrDuplicate) && errors.Is(txErr, store.ErrAlreadyExists)) {
 			if dupEventID == "" {
 				existing, gErr := sink.srv.store.GetTriggerEventByDedupKey(ctx, sourceKind, ev.SourceID, storeEv.DedupKey)
@@ -198,7 +198,7 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 					if anyQueued {
 						queue.Wake(trigger.EventQueueKind)
 					}
-					slog.Error("Failed to resolve trigger event after unique conflict",
+					slog.Error("Failed to resolve source trigger event after unique conflict",
 						"source_kind", sourceKind,
 						"project_id", tgt.ProjectID,
 						"source_id", ev.SourceID,
@@ -221,7 +221,7 @@ func (sink *triggerSourceEventSink) EnqueueForTargets(ctx context.Context, ev so
 		if anyQueued {
 			queue.Wake(trigger.EventQueueKind)
 		}
-		slog.Error("Failed to persist trigger event",
+		slog.Error("Failed to persist source trigger event",
 			"source_kind", sourceKind,
 			"project_id", tgt.ProjectID,
 			"source_id", ev.SourceID,
