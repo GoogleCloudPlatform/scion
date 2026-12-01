@@ -155,6 +155,12 @@ func TestClient_MintToken_ErrorMappingAndNoSecretLeak(t *testing.T) {
 			wantCode: ErrCodeInvalidScope,
 		},
 		{
+			name:     "401 hostile upstream error not echoed",
+			status:   http.StatusUnauthorized,
+			body:     `{"error":"<script>alert(1)</script> hostile-upstream-payload"}`,
+			wantCode: ErrCodeASAAuthFailed,
+		},
+		{
 			name:     "500 persistent upstream error",
 			status:   http.StatusInternalServerError,
 			body:     `internal error`,
@@ -179,6 +185,8 @@ func TestClient_MintToken_ErrorMappingAndNoSecretLeak(t *testing.T) {
 			require.Error(t, err)
 			assert.Equal(t, tc.wantCode, ErrorCodeOf(err))
 			assert.NotContains(t, err.Error(), secret, "error must never leak client_secret")
+			assert.NotContains(t, err.Error(), "hostile-upstream-payload", "error must never interpolate arbitrary upstream error strings")
+			assert.NotContains(t, err.Error(), "<script>", "error must never interpolate arbitrary upstream error strings")
 		})
 	}
 }

@@ -130,7 +130,7 @@ func (m *Minter) MintForASA(ctx context.Context, asaID, accessLevel string) (Min
 	if asaID == "" {
 		return MintedToken{}, &Error{
 			Code:    ErrCodeInvalidConfig,
-			Message: "jira service account id is required",
+			Message: "Atlassian service account id is required",
 		}
 	}
 	if _, err := ScopeForAccessLevel(accessLevel); err != nil {
@@ -159,7 +159,7 @@ func (m *Minter) MintForASA(ctx context.Context, asaID, accessLevel string) (Min
 
 		clientID, clientSecret, credErr := m.credentials(flightCtx, asaID)
 		if credErr != nil {
-			return MintedToken{}, fmt.Errorf("load jira service account credentials: %w", credErr)
+			return MintedToken{}, fmt.Errorf("load Atlassian service account credentials: %w", credErr)
 		}
 		tok, mintErr := m.client.MintToken(flightCtx, clientID, clientSecret, accessLevel)
 		if mintErr != nil {

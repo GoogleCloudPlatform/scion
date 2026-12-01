@@ -584,7 +584,8 @@ func classifyTokenError(status int, body []byte) *Error {
 	if status == http.StatusUnauthorized || status == http.StatusForbidden ||
 		(status == http.StatusBadRequest && (errCode == "invalid_client" || errCode == "unauthorized_client" || errCode == "access_denied" || errCode == "invalid_grant")) {
 		msg := "Atlassian OAuth token mint failed"
-		if errCode != "" {
+		switch errCode {
+		case "invalid_client", "unauthorized_client", "access_denied", "invalid_grant":
 			msg = fmt.Sprintf("Atlassian OAuth token mint failed (%s)", errCode)
 		}
 		return &Error{
