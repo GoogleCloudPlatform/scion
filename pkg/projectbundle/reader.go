@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/rootopen"
 )
 
 // Bundle is a verified, staged project template bundle. Callers must call
@@ -71,7 +72,7 @@ func (b *Bundle) ReadFile(relPath string) ([]byte, error) {
 	if err := validateRelativePath(relPath, 0); err != nil {
 		return nil, err
 	}
-	f, err := b.root.Open(relPath)
+	f, _, err := rootopen.OpenRegularForRead(b.root, relPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +324,7 @@ func readFromRoot(root *os.Root, dir string, ownsDir bool, l Limits) (*Bundle, e
 		}
 
 		// Hash file content.
-		f, err := root.Open(rel)
+		f, _, err := rootopen.OpenRegularForRead(root, rel, info)
 		if err != nil {
 			return newError(ErrCodeInvalidBundle, rel, "failed to open bundle file", err)
 		}
@@ -396,7 +397,7 @@ func readBoundedFromRoot(root *os.Root, rel string, maxBytes int64) ([]byte, err
 		return nil, newError(ErrCodeBundleTooLarge, rel,
 			fmt.Sprintf("file exceeds limit of %d bytes", maxBytes), nil)
 	}
-	f, err := root.Open(rel)
+	f, _, err := rootopen.OpenRegularForRead(root, rel, info)
 	if err != nil {
 		return nil, err
 	}
