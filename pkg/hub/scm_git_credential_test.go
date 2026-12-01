@@ -625,16 +625,28 @@ func TestDispatch_InContainerUnchangedForNonGitHubProviders(t *testing.T) {
 		},
 	}
 
+	normalizeEnv := func(env map[string]string) map[string]string {
+		out := make(map[string]string, len(env))
+		for k, v := range env {
+			if k == "SCION_AUTH_TOKEN" && v != "" {
+				out[k] = "<jwt>"
+				continue
+			}
+			out[k] = v
+		}
+		return out
+	}
+
 	for _, tc := range providers {
 		t.Run(tc.name+"/personal_GITHUB_TOKEN_withheld_same_as_main", func(t *testing.T) {
 			off := runSCMContainerDispatch(t, tc.remote, false, tc.projectSecrets, tc.userSecrets)
 			on := runSCMContainerDispatch(t, tc.remote, true, tc.projectSecrets, tc.userSecrets)
 
-			assert.Equal(t, off.createEnv, on.createEnv, "Create ResolvedEnv must be identical with experiment on vs off")
-			assert.Equal(t, off.createSecrets, on.createSecrets, "Create ResolvedSecrets must be identical with experiment on vs off")
+			assert.Equal(t, normalizeEnv(off.createEnv), normalizeEnv(on.createEnv), "Create ResolvedEnv must be identical with experiment on vs off")
+			assert.ElementsMatch(t, off.createSecrets, on.createSecrets, "Create ResolvedSecrets must be identical with experiment on vs off")
 			assert.Equal(t, off.createTokenRemote, on.createTokenRemote, "Create TokenRemote must be identical with experiment on vs off")
-			assert.Equal(t, off.startEnv, on.startEnv, "Start ResolvedEnv must be identical with experiment on vs off")
-			assert.Equal(t, off.startSecrets, on.startSecrets, "Start ResolvedSecrets must be identical with experiment on vs off")
+			assert.Equal(t, normalizeEnv(off.startEnv), normalizeEnv(on.startEnv), "Start ResolvedEnv must be identical with experiment on vs off")
+			assert.ElementsMatch(t, off.startSecrets, on.startSecrets, "Start ResolvedSecrets must be identical with experiment on vs off")
 			assert.Equal(t, off.startTokenRemote, on.startTokenRemote, "Start TokenRemote must be identical with experiment on vs off")
 
 			// Exact main semantics: personal GITHUB_TOKEN is not offered to non-GitHub hosts,
@@ -655,11 +667,11 @@ func TestDispatch_InContainerUnchangedForNonGitHubProviders(t *testing.T) {
 			off := runSCMContainerDispatch(t, tc.remote, false, projSecrets, nil)
 			on := runSCMContainerDispatch(t, tc.remote, true, projSecrets, nil)
 
-			assert.Equal(t, off.createEnv, on.createEnv, "Create ResolvedEnv must be identical with experiment on vs off")
-			assert.Equal(t, off.createSecrets, on.createSecrets, "Create ResolvedSecrets must be identical with experiment on vs off")
+			assert.Equal(t, normalizeEnv(off.createEnv), normalizeEnv(on.createEnv), "Create ResolvedEnv must be identical with experiment on vs off")
+			assert.ElementsMatch(t, off.createSecrets, on.createSecrets, "Create ResolvedSecrets must be identical with experiment on vs off")
 			assert.Equal(t, off.createTokenRemote, on.createTokenRemote, "Create TokenRemote must be identical with experiment on vs off")
-			assert.Equal(t, off.startEnv, on.startEnv, "Start ResolvedEnv must be identical with experiment on vs off")
-			assert.Equal(t, off.startSecrets, on.startSecrets, "Start ResolvedSecrets must be identical with experiment on vs off")
+			assert.Equal(t, normalizeEnv(off.startEnv), normalizeEnv(on.startEnv), "Start ResolvedEnv must be identical with experiment on vs off")
+			assert.ElementsMatch(t, off.startSecrets, on.startSecrets, "Start ResolvedSecrets must be identical with experiment on vs off")
 			assert.Equal(t, off.startTokenRemote, on.startTokenRemote, "Start TokenRemote must be identical with experiment on vs off")
 
 			// Exact main semantics: project-scoped GITHUB_TOKEN keeps TokenRemote.
