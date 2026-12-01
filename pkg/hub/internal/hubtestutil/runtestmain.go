@@ -24,7 +24,8 @@ import (
 
 // RunTestMain is the TestMain harness of pkg/hub and its area packages for
 // the default (non-integration) build. It starts the memory guard, isolates
-// $HOME, clears the ambient GCP project env, installs the hermetic git
+// $HOME, installs a concrete default slog handler, silences sciontool logging,
+// clears the ambient GCP project env, installs the hermetic git
 // ls-remote and sparse-checkout runners, runs m, applies the package-exit
 // leak guard to the exit code, then undoes the setup in reverse order and
 // returns the exit code for os.Exit. The integration build's variant is in
@@ -34,6 +35,7 @@ import (
 func RunTestMain(m *testing.M) int {
 	stopMemGuard := StartMemGuard()
 	teardown := testutil.IsolateHome("scion-hub-test-home-*")
+	InstallDefaultSlog()
 	SilenceSciontoolLog()
 	ClearAmbientGCPProjectEnv()
 	code := m.Run()

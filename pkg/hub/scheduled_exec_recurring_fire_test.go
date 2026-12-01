@@ -109,6 +109,7 @@ func nextRealScheduleTick(after *time.Time) time.Time {
 // and experiment-off skip, plus run_count / error_count / last_run_status
 // accounting (D6, AC3-AC5).
 func TestScheduledExecRecurring_OutcomesAndAccounting(t *testing.T) {
+	logs := captureDefaultLog(t)
 	f := newExecRouteFixture(t)
 	f.startAgent(t)
 	ctx := context.Background()
@@ -194,7 +195,7 @@ func TestScheduledExecRecurring_OutcomesAndAccounting(t *testing.T) {
 
 	// 6. Fire-time authz refusal (revision ceiling lacks agent.attach) -> failed ("exec refused"),
 	// ErrorCount=3, 0 new exec-start RPCs, and schedule.exec.refused audit emitted.
-	logs := captureDefaultLog(t)
+	logsBefore := len(logs.String())
 	gotSc.AuthorityCeiling = store.EffectCeiling{
 		Kind:              store.EffectCeilingBounded,
 		Version:           1,
@@ -213,7 +214,7 @@ func TestScheduledExecRecurring_OutcomesAndAccounting(t *testing.T) {
 	assert.Equal(t, store.ScheduleRunError, gotSc.LastRunStatus)
 	assert.Equal(t, execReasonRefused, gotSc.LastRunError)
 	assert.Equal(t, startsBefore, f.capture.count(execRoutePath(agentcontrol.RouteExecStart)))
-	assert.Contains(t, logs.String(), "audit_action=schedule.exec.refused")
+	assert.Contains(t, logs.String()[logsBefore:], "audit_action=schedule.exec.refused")
 }
 
 // TestScheduledExecRecurring_DBOverlapAndSciontoolOverlap (AC8):
@@ -499,6 +500,7 @@ func TestScheduledExecRecurring_ShutdownAndSweeperInterleavingMatrix(t *testing.
 	})
 
 	t.Run("unadmitted crash recovery records schedule failed once", func(t *testing.T) {
+		logs := captureDefaultLog(t)
 		f := newExecRouteFixture(t)
 		ctx := context.Background()
 		now := time.Now().UTC()
@@ -521,7 +523,7 @@ func TestScheduledExecRecurring_ShutdownAndSweeperInterleavingMatrix(t *testing.
 		}, f.launched.OwnerID)
 		require.NoError(t, f.store.CreateScheduledEvent(ctx, &crashedEvt))
 
-		logs := captureDefaultLog(t)
+		logsBefore := len(logs.String())
 		f.srv.sweepScheduledExecRuns(ctx)
 		// Second sweep must be a no-op (idempotent once-write).
 		f.srv.sweepScheduledExecRuns(ctx)
@@ -538,8 +540,9 @@ func TestScheduledExecRecurring_ShutdownAndSweeperInterleavingMatrix(t *testing.
 		assert.Equal(t, store.ScheduleRunError, gotSc.LastRunStatus)
 		assert.Equal(t, execReasonNotDispatched, gotSc.LastRunError)
 		assert.Equal(t, 0, f.capture.count(execRoutePath(agentcontrol.RouteExecStart)))
-		assert.Contains(t, logs.String(), "audit_action=schedule.exec.outcome")
-		assert.Contains(t, logs.String(), "schedule_id="+sc.ID)
+		out := logs.String()[logsBefore:]
+		assert.Contains(t, out, "audit_action=schedule.exec.outcome")
+		assert.Contains(t, out, "schedule_id="+sc.ID)
 	})
 
 	t.Run("post-admission shutdown preserves admitted run for sweeper recovery", func(t *testing.T) {
@@ -695,6 +698,7 @@ func (s *recoverBeforeRunInsertStore) CreateScheduledExecRun(ctx context.Context
 // schedule run_count is incremented only once.
 func TestScheduledExec_UnadmittedRecoveryBeforeRunInsertClosesAdmission(t *testing.T) {
 	t.Run("recurring", func(t *testing.T) {
+		logs := captureDefaultLog(t)
 		var wrapped *recoverBeforeRunInsertStore
 		var fault *storeFaultSwitch
 		f := newExecRouteFixtureWith(t, func(srv *Server) {
@@ -706,7 +710,7 @@ func TestScheduledExec_UnadmittedRecoveryBeforeRunInsertClosesAdmission(t *testi
 		setExecTiming(t, &scheduledExecAdmitWindow, -time.Minute)
 		fault.Arm()
 		f.startAgent(t)
-		logs := captureDefaultLog(t)
+		logsBefore := len(logs.String())
 
 		argv, marker := f.markerCommand(t)
 		now := time.Now().UTC()
@@ -735,11 +739,13 @@ func TestScheduledExec_UnadmittedRecoveryBeforeRunInsertClosesAdmission(t *testi
 		assert.Equal(t, 1, gotSc.ErrorCount)
 		assert.Equal(t, store.ScheduleRunError, gotSc.LastRunStatus)
 		assert.Equal(t, execReasonNotDispatched, gotSc.LastRunError)
-		assert.NotContains(t, logs.String(), "audit_action=schedule.exec.admit")
-		assert.Equal(t, 1, strings.Count(logs.String(), "audit_action=schedule.exec.outcome"))
+		out := logs.String()[logsBefore:]
+		assert.NotContains(t, out, "audit_action=schedule.exec.admit")
+		assert.Equal(t, 1, strings.Count(out, "audit_action=schedule.exec.outcome"))
 	})
 
 	t.Run("one-shot", func(t *testing.T) {
+		logs := captureDefaultLog(t)
 		var wrapped *recoverBeforeRunInsertStore
 		var fault *storeFaultSwitch
 		f := newExecRouteFixtureWith(t, func(srv *Server) {
@@ -751,7 +757,7 @@ func TestScheduledExec_UnadmittedRecoveryBeforeRunInsertClosesAdmission(t *testi
 		setExecTiming(t, &scheduledExecAdmitWindow, -time.Minute)
 		fault.Arm()
 		f.startAgent(t)
-		logs := captureDefaultLog(t)
+		logsBefore := len(logs.String())
 
 		argv, marker := f.markerCommand(t)
 		evt := f.event(t, 10, argv...)
@@ -768,7 +774,8 @@ func TestScheduledExec_UnadmittedRecoveryBeforeRunInsertClosesAdmission(t *testi
 		gotEvt := f.getEvent(t, evt.ID)
 		assert.Equal(t, store.ScheduledEventFailed, gotEvt.Status)
 		assert.Equal(t, execReasonNotDispatched, gotEvt.Error, "one-shot event must preserve recovery failure reason")
-		assert.NotContains(t, logs.String(), "audit_action=schedule.exec.admit")
-		assert.Equal(t, 1, strings.Count(logs.String(), "audit_action=schedule.exec.outcome"))
+		out := logs.String()[logsBefore:]
+		assert.NotContains(t, out, "audit_action=schedule.exec.admit")
+		assert.Equal(t, 1, strings.Count(out, "audit_action=schedule.exec.outcome"))
 	})
 }
