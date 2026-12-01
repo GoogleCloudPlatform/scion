@@ -20,11 +20,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { apiFetch } from './api.js';
 import {
   archiveConversation,
+  bulkConversationLifecycle,
+  countBulkStatuses,
   deleteConversation,
   dmDeleteConfirmMessage,
+  executeBulkConversationLifecycle,
+  explainBulkReason,
   LAST_THREAD_ERROR_MESSAGE,
   lookupDMConversationMeta,
   unarchiveConversation,
+  validateInactiveDays,
 } from './chat-conversation-lifecycle.js';
 
 vi.mock('./api.js', async () => {
@@ -176,6 +181,148 @@ describe('chat-conversation-lifecycle', () => {
       });
       expect(meta).toBeNull();
       expect(apiFetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('bulk lifecycle helpers', () => {
+    it('validates inactivity days strictly in 1..36500', () => {
+      expect(validateInactiveDays('1')).toEqual({ valid: true, days: 1 });
+      expect(validateInactiveDays('90')).toEqual({ valid: true, days: 90 });
+      expect(validateInactiveDays(36500)).toEqual({ valid: true, days: 36500 });
+      expect(validateInactiveDays('0').valid).toBe(false);
+      expect(validateInactiveDays('-5').valid).toBe(false);
+      expect(validateInactiveDays('36501').valid).toBe(false);
+      expect(validateInactiveDays('12.5').valid).toBe(false);
+      expect(validateInactiveDays('').valid).toBe(false);
+    });
+
+    it('explains known bulk skip/error reasons', () => {
+      expect(explainBulkReason('last_thread')).toBe(LAST_THREAD_ERROR_MESSAGE);
+      expect(explainBulkReason('became_active')).toContain('active');
+      expect(explainBulkReason('forbidden')).toContain('Permission');
+      expect(explainBulkReason('not_found')).toContain('no longer exists');
+      expect(explainBulkReason(null)).toBe('');
+    });
+
+    it('counts bulk statuses including actionable total', () => {
+      const counts = countBulkStatuses([
+        {
+          conversationId: 'c1',
+          kind: 'direct',
+          key: 'k1',
+          displayName: 'a',
+          lastActivityAt: '2026-01-01T00:00:00Z',
+          status: 'would_archive',
+        },
+        {
+          conversationId: 'c2',
+          kind: 'group',
+          key: 'k2',
+          displayName: 'general',
+          lastActivityAt: '2026-01-01T00:00:00Z',
+          status: 'skipped',
+          reason: 'last_thread',
+        },
+      ]);
+      expect(counts.wouldArchive).toBe(1);
+      expect(counts.actionable).toBe(1);
+      expect(counts.skipped).toBe(1);
+    });
+
+    it('sends camelCase request body and omits inapplicable fields', async () => {
+      apiFetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            dryRun: true,
+            action: 'archive',
+            inactiveBefore: '2026-08-31T00:00:00Z',
+            items: [],
+            truncated: false,
+          }),
+          { status: 200 }
+        )
+      );
+      const res = await bulkConversationLifecycle({
+        action: 'archive',
+        inactiveDays: 45,
+        kinds: ['group'],
+        peerKind: 'any',
+        projectId: 'proj-1',
+        includeArchived: true,
+        dryRun: true,
+      });
+      expect(res.ok).toBe(true);
+      const sent = JSON.parse(apiFetchMock.mock.calls[0][1]?.body as string);
+      expect(sent).toEqual({
+        action: 'archive',
+        inactiveDays: 45,
+        kinds: ['group'],
+        projectId: 'proj-1',
+        dryRun: true,
+      });
+    });
+
+    it('pages while truncated, deduplicates persistent skips, and stops when mutated=0', async () => {
+      apiFetchMock
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              dryRun: false,
+              action: 'archive',
+              inactiveBefore: '2026-08-31T00:00:00Z',
+              items: [
+                {
+                  conversationId: 'c1',
+                  kind: 'group',
+                  key: 't1',
+                  displayName: 'old-1',
+                  lastActivityAt: '2026-01-01T00:00:00Z',
+                  status: 'archived',
+                },
+              ],
+              truncated: true,
+            }),
+            { status: 200 }
+          )
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              dryRun: false,
+              action: 'archive',
+              inactiveBefore: '2026-08-31T00:00:00Z',
+              items: [
+                {
+                  conversationId: 'c2',
+                  kind: 'group',
+                  key: 't2',
+                  displayName: 'general',
+                  lastActivityAt: '2026-01-02T00:00:00Z',
+                  status: 'skipped',
+                  reason: 'last_thread',
+                },
+              ],
+              truncated: true,
+            }),
+            { status: 200 }
+          )
+        );
+
+      const result = await executeBulkConversationLifecycle({
+        action: 'archive',
+        inactiveBefore: '2026-08-31T00:00:00Z',
+        kinds: ['group'],
+        projectId: 'proj-1',
+        limit: 1,
+      });
+
+      expect(result.ok).toBe(true);
+      expect(result.pagesFetched).toBe(2);
+      expect(result.truncated).toBe(true);
+      expect(result.items.map((i) => `${i.conversationId}:${i.status}`)).toEqual([
+        'c1:archived',
+        'c2:skipped',
+      ]);
     });
   });
 });

@@ -53,6 +53,8 @@ import {
   lookupDMConversationMeta,
   unarchiveConversation,
 } from '../../../client/chat-conversation-lifecycle.js';
+import './chat-bulk-cleanup-dialog.js';
+import type { BulkCleanupCompletedDetail } from './chat-bulk-cleanup-dialog.js';
 import {
   conversationLifecycleEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
@@ -606,6 +608,12 @@ export class ScionChatSpaceRail extends LitElement {
   @state() private archivedError = false;
   @state() private archivedDMs: ChatDMListEntry[] = [];
   @state() private archivedThreadsBySpace = new Map<string, ChatSpaceThread[]>();
+  @state() private bulkCleanupDialog: {
+    mode: 'direct' | 'group';
+    projectId: string;
+    projectName: string;
+  } | null = null;
+  private _activeBulkDeleteKeys = new Set<string>();
   private _archivedDMsLoaded = false;
   private _archivedThreadsLoadedSpaces = new Set<string>();
   private _onFeatureFlagsChanged = (): void => {
@@ -1849,6 +1857,9 @@ export class ScionChatSpaceRail extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    if (this._activeBulkDeleteKeys.size > 0) {
+      this.handleBulkDeleteKeys('remove', [...this._activeBulkDeleteKeys]);
+    }
     this.pullToRefresh.detach();
     this.starred.removeEventListener('change', this.handleStarredChange);
     stateManager.removeEventListener('chat-stars-updated', this.handleStarredInvalidate);
@@ -5164,8 +5175,86 @@ export class ScionChatSpaceRail extends LitElement {
       ${this.contextMenuTarget && !this.menuAsSheet ? this.renderContextMenu() : nothing}
       ${this.groupContextMenuTarget && !this.menuAsSheet ? this.renderGroupContextMenu() : nothing}
       ${this.renderMenuSheet()} ${this.emojiPickerSpaceId ? this.renderEmojiPicker() : nothing}
+      ${conversationLifecycleEnabled()
+        ? html`<scion-chat-bulk-cleanup-dialog
+            ?open=${this.bulkCleanupDialog !== null}
+            .mode=${this.bulkCleanupDialog?.mode ?? 'direct'}
+            .projectId=${this.bulkCleanupDialog?.projectId ?? ''}
+            .projectName=${this.bulkCleanupDialog?.projectName ?? ''}
+            .onBulkDeleteKeys=${this.handleBulkDeleteKeys}
+            @bulk-cleanup-close=${this.handleBulkCleanupClose}
+            @bulk-cleanup-completed=${this.handleBulkCleanupCompleted}
+          ></scion-chat-bulk-cleanup-dialog>`
+        : nothing}
     `;
   }
+
+  private readonly handleBulkDeleteKeys = (op: 'add' | 'remove', keys: string[]): void => {
+    if (keys.length === 0) return;
+    if (op === 'add') {
+      for (const k of keys) this._activeBulkDeleteKeys.add(k);
+      this.dispatchEvent(
+        new CustomEvent('bulk-cleanup-deleting', {
+          detail: { keys },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    } else {
+      for (const k of keys) this._activeBulkDeleteKeys.delete(k);
+      this.dispatchEvent(
+        new CustomEvent('bulk-cleanup-delete-settled', {
+          detail: { keys },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+  };
+
+  private openBulkCleanup(mode: 'direct' | 'group', projectId = '', projectName = ''): void {
+    if (!conversationLifecycleEnabled()) return;
+    this.bulkCleanupDialog = { mode, projectId, projectName };
+  }
+
+  private readonly handleBulkCleanupClose = (): void => {
+    this.bulkCleanupDialog = null;
+  };
+
+  private readonly handleBulkCleanupCompleted = (
+    e: CustomEvent<BulkCleanupCompletedDetail>
+  ): void => {
+    const { action, items, mode, projectId } = e.detail;
+    const mutated = items.filter((i) => i.status === 'deleted' || i.status === 'archived');
+    if (mutated.length === 0) return;
+
+    chatUnread.scheduleRefresh();
+    if (this.spaceFilter === 'starred') void this.starred.refresh();
+
+    if (mode === 'direct') {
+      const deletedKeys = new Set(mutated.filter((i) => i.status === 'deleted').map((i) => i.key));
+      if (deletedKeys.size > 0 && this.archivedDMs.length > 0) {
+        this.archivedDMs = this.archivedDMs.filter((d) => !deletedKeys.has(d.conversationKey));
+      }
+      if (action === 'archive' && this._archivedDMsLoaded) {
+        void this.loadArchivedDMs();
+      }
+    } else if (mode === 'group' && projectId) {
+      const deletedKeys = new Set(mutated.filter((i) => i.status === 'deleted').map((i) => i.key));
+      const archivedKeys = new Set(
+        mutated.filter((i) => i.status === 'archived').map((i) => i.key)
+      );
+      const removedFromActive = new Set([...deletedKeys, ...archivedKeys]);
+      if (removedFromActive.size > 0) {
+        this.patchThreads(projectId, (threads) =>
+          threads.filter((t) => !removedFromActive.has(t.id))
+        );
+      }
+      if (this._archivedThreadsLoadedSpaces.has(projectId)) {
+        void this.loadArchivedThreadsForSpace(projectId);
+      }
+    }
+  };
 
   /** The pull-to-refresh indicator: an arrow while pulling, a spinner while refreshing. */
   private renderPullIndicator() {
@@ -5254,6 +5343,15 @@ export class ScionChatSpaceRail extends LitElement {
             <sl-icon slot="prefix" name="arrow-clockwise" aria-hidden="true"></sl-icon>
             Refresh spaces
           </sl-menu-item>
+          ${conversationLifecycleEnabled()
+            ? html`
+                <sl-divider></sl-divider>
+                <sl-menu-item value="bulk-cleanup" data-bulk-cleanup-menu-item>
+                  <sl-icon slot="prefix" name="clock-history" aria-hidden="true"></sl-icon>
+                  Clean up inactive conversations…
+                </sl-menu-item>
+              `
+            : nothing}
         </sl-menu>
       </sl-dropdown>
     `;
@@ -5496,6 +5594,11 @@ export class ScionChatSpaceRail extends LitElement {
       return;
     }
 
+    if (value === 'bulk-cleanup') {
+      this.openBulkCleanup('direct');
+      return;
+    }
+
     // Space + thread sort modes
     if (value === 'activity' || value === 'alpha') {
       void this.savePrefs({ spaceSortMode: value, threadSortMode: value, threadOrder: {} });
@@ -5617,6 +5720,33 @@ export class ScionChatSpaceRail extends LitElement {
     return filtered.map((space) => this.renderSpace(space));
   }
 
+  /** DM section header actions menu (shown only when `hub.conversation_lifecycle` is enabled). */
+  private renderDMHeaderMenu() {
+    return html`
+      <sl-dropdown>
+        <sl-icon-button
+          slot="trigger"
+          name="three-dots-vertical"
+          label="Direct messages actions"
+          data-dm-header-menu-btn
+        ></sl-icon-button>
+        <sl-menu
+          @sl-select=${(e: Event) => {
+            const detail = (e as CustomEvent<{ item?: HTMLElement }>).detail;
+            if (detail?.item?.getAttribute('value') === 'bulk-cleanup') {
+              this.openBulkCleanup('direct');
+            }
+          }}
+        >
+          <sl-menu-item value="bulk-cleanup" data-bulk-cleanup-menu-item>
+            <sl-icon slot="prefix" name="clock-history" aria-hidden="true"></sl-icon>
+            Clean up inactive conversations…
+          </sl-menu-item>
+        </sl-menu>
+      </sl-dropdown>
+    `;
+  }
+
   /**
    * The Unread DMs section, shown under the Unread filter: every DM the
    * unread badge counts, whatever space its peer is in (or none, for a
@@ -5631,11 +5761,13 @@ export class ScionChatSpaceRail extends LitElement {
       <div class="space-section dm-section">
         <div class="space-header dm-header">
           <span class="space-name">Direct messages</span>
-          <div class="space-actions">
+          <div class="space-actions" @click=${(e: Event) => e.stopPropagation()}>
             ${unread > 0 ? html`<span class="unread-badge">${unread}</span>` : nothing}
-            <span class="menu-spacer" aria-hidden="true" inert>
-              <sl-icon-button name="three-dots-vertical" tabindex="-1"></sl-icon-button>
-            </span>
+            ${lifecycleOn
+              ? this.renderDMHeaderMenu()
+              : html`<span class="menu-spacer" aria-hidden="true" inert>
+                  <sl-icon-button name="three-dots-vertical" tabindex="-1"></sl-icon-button>
+                </span>`}
           </div>
         </div>
         <div class="thread-list">
@@ -5732,6 +5864,11 @@ export class ScionChatSpaceRail extends LitElement {
         ? html`<div class="space-section dm-section">
             <div class="space-header dm-header">
               <span class="space-name">Direct messages</span>
+              ${conversationLifecycleEnabled()
+                ? html`<div class="space-actions" @click=${(e: Event) => e.stopPropagation()}>
+                    ${this.renderDMHeaderMenu()}
+                  </div>`
+                : nothing}
             </div>
             <div class="thread-list">${groups.dms.map((row) => this.renderStarredDM(row))}</div>
           </div>`
@@ -6172,6 +6309,8 @@ export class ScionChatSpaceRail extends LitElement {
                     void this.moveSpace(space.projectId, -1);
                   } else if (value === 'move-down') {
                     void this.moveSpace(space.projectId, 1);
+                  } else if (value === 'bulk-cleanup') {
+                    this.openBulkCleanup('group', space.projectId, space.projectName);
                   }
                 }}
               >
@@ -6203,6 +6342,15 @@ export class ScionChatSpaceRail extends LitElement {
                   <sl-icon slot="prefix" name="arrow-down"></sl-icon>
                   Move down
                 </sl-menu-item>
+                ${conversationLifecycleEnabled()
+                  ? html`
+                      <sl-divider></sl-divider>
+                      <sl-menu-item value="bulk-cleanup" data-bulk-cleanup-menu-item>
+                        <sl-icon slot="prefix" name="clock-history" aria-hidden="true"></sl-icon>
+                        Clean up inactive conversations…
+                      </sl-menu-item>
+                    `
+                  : nothing}
               </sl-menu>
             </sl-dropdown>
           </div>

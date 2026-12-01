@@ -560,4 +560,76 @@ describe('scion-chat-space-rail conversation lifecycle', () => {
       expect(el.shadowRoot.querySelector('[data-archived-thread-id="topic-3"]')).not.toBeNull();
     });
   });
+
+  it('hides bulk cleanup menu items and dialog when experiment is off', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, false);
+    const el = await mountRail({ filter: 'unread' });
+    expect(el.shadowRoot.querySelectorAll('[data-bulk-cleanup-menu-item]').length).toBe(0);
+    expect(el.shadowRoot.querySelector('scion-chat-bulk-cleanup-dialog')).toBeNull();
+  });
+
+  it('exposes bulk cleanup menu items in DM header, rail header, and space header when experiment is on', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const el = await mountRail({ filter: 'unread' });
+
+    // DM section header menu opens direct bulk cleanup
+    const dmHeaderMenu = el.shadowRoot.querySelector('.dm-header sl-menu') as HTMLElement;
+    expect(dmHeaderMenu).not.toBeNull();
+    const dmItem = dmHeaderMenu.querySelector('[value="bulk-cleanup"]') as HTMLElement;
+    expect(dmItem?.textContent).toContain('Clean up inactive conversations');
+    dmHeaderMenu.dispatchEvent(new CustomEvent('sl-select', { detail: { item: dmItem } }));
+    await el.updateComplete;
+
+    const dialog = el.shadowRoot.querySelector('scion-chat-bulk-cleanup-dialog') as any;
+    expect(dialog).not.toBeNull();
+    expect(dialog.open).toBe(true);
+    expect(dialog.mode).toBe('direct');
+
+    // Close and switch to All filter, then open from space header menu -> group mode with projectId
+    dialog.dispatchEvent(new CustomEvent('bulk-cleanup-close', { bubbles: true, composed: true }));
+    el.spaceFilter = 'all';
+    await el.updateComplete;
+    expect(dialog.open).toBe(false);
+
+    const spaceMenu = el.shadowRoot.querySelector(
+      '.space-section:not(.dm-section) .space-header sl-menu'
+    ) as HTMLElement;
+    const spaceItem = spaceMenu.querySelector('[value="bulk-cleanup"]') as HTMLElement;
+    expect(spaceItem?.textContent).toContain('Clean up inactive conversations');
+    spaceMenu.dispatchEvent(new CustomEvent('sl-select', { detail: { item: spaceItem } }));
+    await el.updateComplete;
+
+    expect(dialog.open).toBe(true);
+    expect(dialog.mode).toBe('group');
+    expect(dialog.projectId).toBe(SPACE.projectId);
+    expect(dialog.projectName).toBe(SPACE.projectName);
+  });
+
+  it('settles in-flight bulk delete keys from the rail when the experiment flag flips off mid-run (O1)', async () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const el = await mountRail({ filter: 'all' });
+
+    const events: Array<{ type: string; keys: string[] }> = [];
+    el.addEventListener('bulk-cleanup-deleting', (e: Event) => {
+      events.push({ type: 'deleting', keys: (e as CustomEvent<{ keys: string[] }>).detail.keys });
+    });
+    el.addEventListener('bulk-cleanup-delete-settled', (e: Event) => {
+      events.push({ type: 'settled', keys: (e as CustomEvent<{ keys: string[] }>).detail.keys });
+    });
+
+    const dialog = el.shadowRoot.querySelector('scion-chat-bulk-cleanup-dialog') as any;
+    expect(dialog).not.toBeNull();
+    // Simulate active delete key tracked inside the dialog
+    dialog.addActiveDeleteKeys(['dm:user:u1:agent:a1']);
+    expect(events).toEqual([{ type: 'deleting', keys: ['dm:user:u1:agent:a1'] }]);
+
+    // Flipping the flag off unmounts the dialog; rail stays mounted and must emit settled
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, false);
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector('scion-chat-bulk-cleanup-dialog')).toBeNull();
+    expect(events).toEqual([
+      { type: 'deleting', keys: ['dm:user:u1:agent:a1'] },
+      { type: 'settled', keys: ['dm:user:u1:agent:a1'] },
+    ]);
+  });
 });

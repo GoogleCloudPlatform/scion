@@ -419,4 +419,101 @@ describe('chat archived banner and live lifecycle events', () => {
     expect(resetSpy).toHaveBeenLastCalledWith({ replace: true });
     expect(showToastMock).toHaveBeenCalledWith(CONVERSATION_DELETED_TOAST, 'warning');
   });
+
+  it('suppresses duplicate delete toast during bulk delete in the acting tab', () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const page = document.createElement('scion-page-chat') as any;
+    const resetSpy = vi.spyOn(page, 'handleResetView').mockImplementation(() => {
+      page.v2Conversation = null;
+    });
+    vi.spyOn(page, 'loadUnreadDMPeers').mockResolvedValue(undefined);
+    page.v2Conversation = {
+      conversationKey: 'dm:user:u1:agent:a1',
+      conversationId: 'conv-1',
+      projectId: '',
+      projectSlug: '',
+      threadName: '',
+      defaultAgent: '',
+      isDM: true,
+      peerName: 'old-bot',
+      peerId: 'a1',
+      peerKind: 'agent',
+    };
+
+    page.handleBulkCleanupDeleting(
+      new CustomEvent('bulk-cleanup-deleting', {
+        detail: { keys: ['dm:user:u1:agent:a1'] },
+      })
+    );
+
+    // SSE arrives while bulk delete is in flight: resets view, no toast
+    page.handleDMLifecycle(
+      new CustomEvent('chat-dm-lifecycle', {
+        detail: {
+          data: {
+            conversationKey: 'dm:user:u1:agent:a1',
+            conversationId: 'conv-1',
+            action: 'deleted',
+          },
+        },
+      })
+    );
+    expect(resetSpy).toHaveBeenCalledWith({ replace: true });
+    expect(showToastMock).not.toHaveBeenCalled();
+
+    page.handleBulkCleanupDeleteSettled(
+      new CustomEvent('bulk-cleanup-delete-settled', {
+        detail: { keys: ['dm:user:u1:agent:a1'] },
+      })
+    );
+  });
+
+  it('still toasts when a different open conversation is deleted remotely during a bulk delete run (O1)', () => {
+    setFeatureFlag(CONVERSATION_LIFECYCLE_FLAG, true);
+    const page = document.createElement('scion-page-chat') as any;
+    const resetSpy = vi.spyOn(page, 'handleResetView').mockImplementation(() => {
+      page.v2Conversation = null;
+    });
+    vi.spyOn(page, 'loadUnreadDMPeers').mockResolvedValue(undefined);
+    page.v2Conversation = {
+      conversationKey: 'dm:user:u1:user:u2',
+      conversationId: 'conv-open',
+      projectId: '',
+      projectSlug: '',
+      threadName: '',
+      defaultAgent: '',
+      isDM: true,
+      peerName: 'Alice',
+      peerId: 'u2',
+      peerKind: 'user',
+    };
+
+    // Bulk delete is in flight for a DIFFERENT conversation key
+    page.handleBulkCleanupDeleting(
+      new CustomEvent('bulk-cleanup-deleting', {
+        detail: { keys: ['dm:user:u1:agent:a1'] },
+      })
+    );
+
+    // Remote session deletes the currently open conversation -> MUST still toast!
+    page.handleDMLifecycle(
+      new CustomEvent('chat-dm-lifecycle', {
+        detail: {
+          data: {
+            conversationKey: 'dm:user:u1:user:u2',
+            conversationId: 'conv-open',
+            action: 'deleted',
+          },
+        },
+      })
+    );
+    expect(resetSpy).toHaveBeenCalledWith({ replace: true });
+    expect(showToastMock).toHaveBeenCalledWith(CONVERSATION_DELETED_TOAST, 'warning');
+
+    page.handleBulkCleanupDeleteSettled(
+      new CustomEvent('bulk-cleanup-delete-settled', {
+        detail: { keys: ['dm:user:u1:agent:a1'] },
+      })
+    );
+  });
 });

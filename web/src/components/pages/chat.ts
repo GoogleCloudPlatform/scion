@@ -136,6 +136,10 @@ import {
   unarchiveConversation,
 } from '../../client/chat-conversation-lifecycle.js';
 import type {
+  BulkCleanupCompletedDetail,
+  BulkCleanupDeletingDetail,
+} from '../shared/chat/chat-bulk-cleanup-dialog.js';
+import type {
   MessageFilterChangeDetail,
   PeerAgentResolvedDetail,
   StarOpenDetail,
@@ -3586,6 +3590,50 @@ export class ScionPageChat extends LitElement {
   ): void => {
     const key = e.detail?.conversationKey;
     if (key) this._pendingLocalDeletes.delete(key);
+  };
+
+  private handleBulkCleanupDeleting = (e: CustomEvent<BulkCleanupDeletingDetail>): void => {
+    for (const key of e.detail?.keys ?? []) {
+      if (key) this._pendingLocalDeletes.add(key);
+    }
+  };
+
+  private handleBulkCleanupDeleteSettled = (e: CustomEvent<BulkCleanupDeletingDetail>): void => {
+    for (const key of e.detail?.keys ?? []) {
+      if (key) this._pendingLocalDeletes.delete(key);
+    }
+  };
+
+  private handleBulkCleanupCompleted = (e: CustomEvent<BulkCleanupCompletedDetail>): void => {
+    const { items, mode } = e.detail;
+    const mutated = items.filter((i) => i.status === 'deleted' || i.status === 'archived');
+    if (mutated.length === 0) return;
+
+    if (mode === 'direct') {
+      this._markPaletteGroupsDirty('people');
+      this._markAgentDmsStale();
+      this._noteDMListChange();
+      const removedKeys = new Set(mutated.map((i) => i.key));
+      this.v2DMList = this.v2DMList.filter((d) => !removedKeys.has(d.conversationKey));
+      void this.loadUnreadDMPeers();
+    } else {
+      this._markPaletteGroupsDirty('threads');
+    }
+
+    const openKey = this.v2Conversation?.conversationKey;
+    if (!openKey) return;
+    const openMatch = mutated.find((i) => i.key === openKey);
+    if (!openMatch) return;
+    if (openMatch.status === 'deleted') {
+      this.handleResetView({ replace: true });
+    } else if (openMatch.status === 'archived') {
+      const next: V2ConversationState = {
+        ...this.v2Conversation!,
+        archivedAt: openMatch.archivedAt || new Date().toISOString(),
+      };
+      if (openMatch.conversationId) next.conversationId = openMatch.conversationId;
+      this.v2Conversation = next;
+    }
   };
 
   private handleRailConversationDeleted = (
@@ -7362,6 +7410,9 @@ export class ScionPageChat extends LitElement {
           @conversation-archived=${this.handleRailConversationArchived}
           @conversation-unarchived=${this.handleRailConversationUnarchived}
           @conversation-read-state-changed=${this.handleRailDMReadStateChanged}
+          @bulk-cleanup-deleting=${this.handleBulkCleanupDeleting}
+          @bulk-cleanup-delete-settled=${this.handleBulkCleanupDeleteSettled}
+          @bulk-cleanup-completed=${this.handleBulkCleanupCompleted}
         ></scion-chat-space-rail>
       `;
     }
