@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -461,9 +462,9 @@ func TestPrintWorkstationQuickstart_OnboardingStatusRetry(t *testing.T) {
 		for _, statusCode := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
 			t.Run(http.StatusText(statusCode), func(t *testing.T) {
 				rec := stubQuickstartProbes(t, true, onboardingStatusResult{}, nil)
-				hits := 0
+				var hits atomic.Int32
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					hits++
+					hits.Add(1)
 					w.WriteHeader(statusCode)
 				}))
 				defer srv.Close()
@@ -479,7 +480,7 @@ func TestPrintWorkstationQuickstart_OnboardingStatusRetry(t *testing.T) {
 				})
 
 				assert.Contains(t, out, "Web UI:  http://127.0.0.1:8080\n")
-				assert.Equal(t, 1, hits)
+				assert.Equal(t, int32(1), hits.Load())
 				assert.Empty(t, rec.statusSleeps)
 			})
 		}
@@ -489,10 +490,9 @@ func TestPrintWorkstationQuickstart_OnboardingStatusRetry(t *testing.T) {
 		for _, statusCode := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 			t.Run(http.StatusText(statusCode), func(t *testing.T) {
 				rec := stubQuickstartProbes(t, true, onboardingStatusResult{}, nil)
-				hits := 0
+				var hits atomic.Int32
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					hits++
-					if hits == 1 {
+					if hits.Add(1) == 1 {
 						w.WriteHeader(statusCode)
 						return
 					}
@@ -512,7 +512,7 @@ func TestPrintWorkstationQuickstart_OnboardingStatusRetry(t *testing.T) {
 				})
 
 				assert.Contains(t, out, "Web UI:  http://127.0.0.1:8080/onboarding\n")
-				assert.Equal(t, 2, hits)
+				assert.Equal(t, int32(2), hits.Load())
 				assert.Equal(t, []time.Duration{quickstartStatusBackoffBase}, rec.statusSleeps)
 			})
 		}
