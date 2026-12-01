@@ -187,7 +187,9 @@ func TestMessagePolicySystemOne_AuthoringMatrixAndPolicyTest(t *testing.T) {
 		},
 	})
 	require.Equal(t, http.StatusBadRequest, testRec.Code, testRec.Body.String())
-	assert.Equal(t, messagepolicy.ErrCodeValidation, decodeErr(testRec).Code)
+	testErr := decodeErr(testRec)
+	assert.Equal(t, messagepolicy.ErrCodeValidation, testErr.Code)
+	assert.Equal(t, "steps", testErr.Details["field"])
 
 	patchRec := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+seeded.ID, map[string]any{
 		"system_one_rule": "",

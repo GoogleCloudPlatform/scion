@@ -94,6 +94,8 @@ func TestMessagePolicyRules_AdmissionGuard_Target9a(t *testing.T) {
 	celEnvEng, ok := srv.CELDialect().CELEngine(messagepolicy.ChainEnvironmentName)
 	require.True(t, ok)
 	require.NotNil(t, celEnvEng)
+	_, legacyOK := srv.CELDialect().CELEngine(messagepolicy.EnvironmentName)
+	assert.False(t, legacyOK, "legacy message_policy v1 CEL environment must be removed")
 
 	// 1. message_policy is admitted to "cel" (AllowIO: false) and "system_one" (AllowIO: true),
 	// and the message_policy v1 ContentEnvironment is registered on the system_one dialect.
