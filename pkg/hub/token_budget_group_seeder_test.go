@@ -341,8 +341,12 @@ func TestPooledGroupSeeder_ReconcileStep2AndProjectScopeE2E(t *testing.T) {
 	srv.reconcileTokenBudgets(ctx)
 	srv.stopGroupBudgetSeedDrainer(ctx)
 
-	tPre := time.Date(2026, 11, 12, 8, 0, 0, 0, time.UTC)
-	tCreate := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+	// CreateEntitlementBinding stamps real wall-clock CreatedAt, so anchor the
+	// test clock to the current UTC month (using monthStart for pre-activation
+	// spend and keeping evaluation time inside the binding's UTC month even on
+	// the 1st or last minutes of a month).
+	monthStart, monthEnd := utcMonthWindow(time.Now().UTC())
+	tPre := monthStart
 	now := tPre
 	srv.TokenBudgetEvaluator().nowFn = func() time.Time { return now }
 	srv.PooledGroupResolver().nowFn = func() time.Time { return now }
@@ -378,10 +382,9 @@ func TestPooledGroupSeeder_ReconcileStep2AndProjectScopeE2E(t *testing.T) {
 
 	// O5: Insert a project-scoped pooled binding directly into the store (bypassing admin HTTP API),
 	// so no charging episode exists yet — exercises ReconcileMissingSeeds step 2 AND project-scope E2E.
-	now = tCreate.Add(5 * time.Minute)
 	monthDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMTokensPerGroupMonth)
 	require.NoError(t, err)
-	_, err = st.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+	createdBind, err := st.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
 		ID:                uuid.NewString(),
 		LimitDefinitionID: monthDef.ID,
 		SubjectType:       store.EntitlementSubjectGroup,
@@ -389,10 +392,13 @@ func TestPooledGroupSeeder_ReconcileStep2AndProjectScopeE2E(t *testing.T) {
 		ScopeType:         store.QuotaScopeProject,
 		ScopeID:           proj1.ID,
 		Value:             500,
-		CreatedAt:         tCreate,
-		UpdatedAt:         tCreate,
 	})
 	require.NoError(t, err)
+
+	// Recompute the month window from the persisted binding's CreatedAt so
+	// ReconcileMissingSeeds step 2 sees an in-window binding regardless of wall-clock date.
+	monthStart, monthEnd = utcMonthWindow(createdBind.CreatedAt.UTC())
+	now = createdBind.CreatedAt.UTC()
 
 	enq, err := seeder.ReconcileMissingSeeds(ctx)
 	require.NoError(t, err)
@@ -401,6 +407,9 @@ func TestPooledGroupSeeder_ReconcileStep2AndProjectScopeE2E(t *testing.T) {
 	ep, err := st.GetOpenUsageGroupChargingEpisode(ctx, groupG.ID)
 	require.NoError(t, err)
 	now = ep.CutoffAt
+	if !now.Before(monthEnd) {
+		now = monthEnd.Add(-time.Second)
+	}
 	assert.Equal(t, 1, drainGroupSeedQueueAt(t, ctx, st, seeder, ep.CutoffAt))
 
 	// Verify GET /api/v1/groups/{id}/usage/budgets?project_id=proj1 sees ONLY proj1's 300 tokens (warn),
@@ -417,7 +426,7 @@ func TestPooledGroupSeeder_ReconcileStep2AndProjectScopeE2E(t *testing.T) {
 	assert.Equal(t, userA.ID, resp.Budgets[0].Members[0].UserID)
 	assert.Equal(t, int64(300), resp.Budgets[0].Members[0].TokensSummable)
 
-	monthStart, monthEnd := utcMonthWindow(now)
+	monthStart, monthEnd = utcMonthWindow(now)
 	sysSum, err := st.SumUsageGroupRollupTokens(ctx, groupG.ID, "", monthStart, monthEnd)
 	require.NoError(t, err)
 	assert.Equal(t, int64(550), sysSum, "episode seed mirrors ingest by writing both system (550) and project (300/250) rows")
