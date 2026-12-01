@@ -66,7 +66,7 @@ DEFAULT_TIER = "medium"
 def _clean_env(home: str) -> dict[str, str]:
     """Build a minimal isolated process env so ambient SCION_*/GEMINI_* vars never leak."""
     env = {"HOME": home}
-    for key in ("PATH", "LANG", "LC_ALL", "TMPDIR"):
+    for key in ("PATH", "LANG", "LC_ALL", "TMPDIR", "SystemRoot", "SystemDrive"):
         if key in os.environ:
             env[key] = os.environ[key]
     return env
