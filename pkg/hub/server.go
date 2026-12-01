@@ -4900,13 +4900,6 @@ func (s *Server) ensureSigningKeyWithSource(ctx context.Context, keyName string,
 	hasSecretBackend := s.secretBackend != nil
 	_, isGCPBackend := s.secretBackend.(*secret.GCPBackend)
 
-	// Snapshot whether any hub signing keys already exist before this startup
-	// generates or persists any, so genuine first-boot generation of all
-	// startup signing keys is distinguishable from regenerating a key on an
-	// existing hub. Only applies when the local DB is authoritative (never for
-	// GCP Secret Manager, where a DB reset can leave existing keys in SM).
-	isFirstBoot := !isGCPBackend && s.isInitialSigningKeyBootstrap(ctx)
-
 	slog.Info("ensureSigningKey: resolving key",
 		"key", keyName,
 		"hub_id", hubID,
@@ -5097,6 +5090,13 @@ func (s *Server) ensureSigningKeyWithSource(ctx context.Context, keyName string,
 		return nil, "", fmt.Errorf("refusing to generate a new signing key %q: RequireStableSigningKey is set and no existing key was found "+
 			"(generating one would invalidate all live agent/user tokens); provide a SharedSigningSecret or pre-provision the key", keyName)
 	}
+	// Snapshot whether any hub signing keys already exist before this startup
+	// generates or persists any, so genuine first-boot generation of all
+	// startup signing keys is distinguishable from regenerating a key on an
+	// existing hub. Only applies when the local DB is authoritative (never for
+	// GCP Secret Manager, where a DB reset can leave existing keys in SM), and
+	// only checked when a missing key is actually about to be generated.
+	isFirstBoot := !isGCPBackend && s.isInitialSigningKeyBootstrap(ctx)
 	if isFirstBoot {
 		slog.Info("ensureSigningKey: no signing keys stored yet (first boot); generating initial signing key",
 			"key", keyName,

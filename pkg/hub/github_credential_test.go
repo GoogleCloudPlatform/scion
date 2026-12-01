@@ -146,6 +146,10 @@ func (failingGitHubScopeStore) SetSecret(context.Context, *store.Secret) (bool, 
 	return false, errors.New("store unavailable")
 }
 
+func (failingGitHubScopeStore) ListSecrets(context.Context, store.SecretFilter) ([]store.Secret, error) {
+	return nil, errors.New("store unavailable")
+}
+
 func TestGitHubScopeKey_FailClosedNoUnkeyedSHA256(t *testing.T) {
 	const tok = "ghp_fail_closed_test_token"
 	unkeyed := "secret:" + githubfetch.TokenFingerprint(tok)[:32]
