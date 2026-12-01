@@ -756,6 +756,21 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 			t.Fatalf("message %q leaked raw error details", msg)
 		}
 	})
+	t.Run("git_provider_unsupported classifies cleanly without leaking raw details", func(t *testing.T) {
+		err := &scionrt.LaunchFailure{
+			Code: api.LaunchCodeGitProviderUnsupported,
+			Step: api.LaunchStepLaunching,
+			Err:  errors.New("bitbucket /var/secret/path not yet supported in agent containers"),
+		}
+		code, step, msg := classifyStartError(context.Background(), err, "", api.LaunchStepLaunching, store.LaunchKindCreate)
+		wantMsg := launchFailureText[api.LaunchCodeGitProviderUnsupported]
+		if code != api.LaunchCodeGitProviderUnsupported || step != api.LaunchStepLaunching || msg != wantMsg {
+			t.Fatalf("got (%q, %q, %q), want (%q, %q, %q)", code, step, msg, api.LaunchCodeGitProviderUnsupported, api.LaunchStepLaunching, wantMsg)
+		}
+		if strings.Contains(msg, "/var/secret/path") {
+			t.Fatalf("message %q leaked raw error details", msg)
+		}
+	})
 	t.Run("invalid_max_duration sentinel classifies cleanly without leaking raw details", func(t *testing.T) {
 		err := fmt.Errorf("agent /var/secret/broker/path: %w: invalid duration \"1d\"", agent.ErrInvalidMaxDuration)
 		code, step, msg := classifyStartError(context.Background(), err, "", api.LaunchStepLaunching, store.LaunchKindStart)

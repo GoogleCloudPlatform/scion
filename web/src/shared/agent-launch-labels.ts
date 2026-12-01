@@ -79,6 +79,7 @@ export const LAUNCH_CODE_LABELS: Readonly<Record<string, string>> = {
   git_ssh_unsupported_by_broker:
     'the runtime broker does not support project ssh git keys; upgrade the broker',
   git_ssh_unsupported_by_runtime: 'this runtime does not support project ssh git keys',
+  git_provider_unsupported: 'git provider is not yet supported in agent containers',
   skill_resolution_failed: 'a required skill could not be resolved',
   storage_migration_required: "the agent's storage settings must be migrated first",
   image_pull_failed: 'the agent image could not be pulled',

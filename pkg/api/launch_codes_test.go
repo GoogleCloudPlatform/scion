@@ -60,6 +60,7 @@ func TestLaunchVocabularyValues(t *testing.T) {
 		{LaunchCodeTelemetryEnforcementUnsupported, "telemetry_enforcement_unsupported"},
 		{LaunchCodeGitSSHUnsupportedByBroker, "git_ssh_unsupported_by_broker"},
 		{LaunchCodeGitSSHUnsupportedByRuntime, "git_ssh_unsupported_by_runtime"},
+		{LaunchCodeGitProviderUnsupported, "git_provider_unsupported"},
 		{LaunchCodeImagePullFailed, "image_pull_failed"},
 		{LaunchCodeInvalidImage, "invalid_image"},
 		{LaunchCodeRuntimeUnavailable, "runtime_unavailable"},

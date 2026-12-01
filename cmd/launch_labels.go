@@ -73,6 +73,7 @@ var launchCodeLabels = map[string]string{
 	api.LaunchCodeTelemetryEnforcementUnsupported:      "the runtime broker does not support enforced telemetry; upgrade the broker",
 	api.LaunchCodeGitSSHUnsupportedByBroker:            "the runtime broker does not support project ssh git keys; upgrade the broker",
 	api.LaunchCodeGitSSHUnsupportedByRuntime:           "this runtime does not support project ssh git keys",
+	api.LaunchCodeGitProviderUnsupported:               "git provider is not yet supported in agent containers",
 	api.BrokerErrCodeSkillResolution:                   "a required skill could not be resolved",
 	api.BrokerErrCodeStorageMigrationRequired:          "the agent's storage settings must be migrated first",
 	api.LaunchCodeImagePullFailed:                      "the agent image could not be pulled",
