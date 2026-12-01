@@ -1508,7 +1508,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		ownAppTok = req.projectBoundTokens[0]
 	}
 	req.ResolvedSecrets, req.scmGitDelivery = d.deliverSCMGitToken(
-		ctx, agent, req.projectGitRemote, req.ResolvedEnv, &req.EnvClassifications, req.ResolvedSecrets, ownAppTok, noAuth,
+		ctx, newDeliverySelector(d.authzService, agent, PurposeDispatch), agent, req.projectGitRemote, req.ResolvedEnv, &req.EnvClassifications, req.ResolvedSecrets, ownAppTok, noAuth,
 	)
 
 	// A personal git token goes only to a recorded remote on the provider's
@@ -4252,7 +4252,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		appToken = b[0]
 	}
 	var scmDelivery scmGitDeliveryResult
-	resolvedSecrets, scmDelivery = d.deliverSCMGitToken(ctx, agent, projectInfo.gitRemote, resolvedEnv, &envClassifications, resolvedSecrets, appToken, noAuth)
+	resolvedSecrets, scmDelivery = d.deliverSCMGitToken(ctx, sel, agent, projectInfo.gitRemote, resolvedEnv, &envClassifications, resolvedSecrets, appToken, noAuth)
 	projectToken := gitToken.projectBound()
 	// Defense in depth: the noAuth fetch above is already skipped for installation-only agents.
 	if usesInstallationGitHubToken(agent) || scmDelivery.clearLegacyProject {

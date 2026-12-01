@@ -99,6 +99,7 @@ func (d *HTTPAgentDispatcher) gitProviderContainerPrecheck(ctx context.Context, 
 //     Bitbucket.
 func (d *HTTPAgentDispatcher) deliverSCMGitToken(
 	ctx context.Context,
+	sel *deliverySelector,
 	agent *store.Agent,
 	gitRemote string,
 	resolvedEnv map[string]string,
@@ -159,9 +160,10 @@ func (d *HTTPAgentDispatcher) deliverSCMGitToken(
 		// rules apply identically to standard secret delivery.
 		convKeys := scmauth.Keys(repo)
 		if agent.ProjectID != "" && len(convKeys) > 0 {
-			candidates, err := d.selectDeliverySecretsForKeys(
-				ctx, newDeliverySelector(d.authzService, agent, PurposeDispatch), agent, scmKeySet(convKeys),
-			)
+			if sel == nil {
+				sel = newDeliverySelector(d.authzService, agent, PurposeDispatch)
+			}
+			candidates, err := d.selectDeliverySecretsForKeys(ctx, sel, agent, scmKeySet(convKeys))
 			if err == nil {
 				if val := pickSCMKeyFromCandidates(candidates, store.ScopeProject, convKeys); val != "" {
 					if resolvedEnv != nil {
@@ -210,9 +212,10 @@ func (d *HTTPAgentDispatcher) deliverSCMGitToken(
 		wanted[defaultKey] = struct{}{}
 	}
 
-	candidates, err := d.selectDeliverySecretsForKeys(
-		ctx, newDeliverySelector(d.authzService, agent, PurposeDispatch), agent, wanted,
-	)
+	if sel == nil {
+		sel = newDeliverySelector(d.authzService, agent, PurposeDispatch)
+	}
+	candidates, err := d.selectDeliverySecretsForKeys(ctx, sel, agent, wanted)
 
 	var token string
 	var projectBound bool
@@ -232,9 +235,11 @@ func (d *HTTPAgentDispatcher) deliverSCMGitToken(
 			}
 		}
 		// (4) Owner's user-scope default key, only when the recorded remote is
-		// on the provider's allowed host.
+		// on the provider's allowed host. selectDeliverySecretsCore already
+		// enforces startOpts.UserScopeCheck on the owner's provider row itself,
+		// so noAuth agents do not depend on an unrelated GITHUB_TOKEN row.
 		if token == "" && defaultKey != "" && personalTokenHostAllowedForProvider(gitRemote, p, ghHost) {
-			if agent.OwnerID != "" && (!noAuth || d.ownerCloneTokenAllowed(ctx, agent)) {
+			if agent.OwnerID != "" {
 				if val := pickSCMKeyFromCandidates(candidates, store.ScopeUser, []string{defaultKey}); val != "" {
 					token = val
 				}
