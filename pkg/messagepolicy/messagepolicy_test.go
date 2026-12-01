@@ -488,6 +488,12 @@ func TestAuthoringValidationAndCoverage(t *testing.T) {
 		assert.Equal(t, "scope.recipient.kinds", vErr.Field)
 	}
 
+	// EffectiveSurfaces narrows multi-surface stored scopes by stored recipient.kinds (F1).
+	assert.Equal(t, []string{messagepolicy.SurfaceAgentToUser},
+		messagepolicy.EffectiveSurfaces([]string{messagepolicy.SurfaceAgentToUser, messagepolicy.SurfaceAgentDM}, []string{"user"}))
+	assert.Equal(t, []string{messagepolicy.SurfaceAgentToUser, messagepolicy.SurfaceAgentDM},
+		messagepolicy.EffectiveSurfaces([]string{messagepolicy.SurfaceAgentToUser, messagepolicy.SurfaceAgentDM}, nil))
+
 	// Missing on_failed refused with validation_error (Target 4).
 	noOnFailed := validAuthoringSpec()
 	noOnFailed.OnFailed = ""

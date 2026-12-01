@@ -281,10 +281,9 @@ func (s *Server) chainAuthoringScope() messagepolicy.ChainAuthoringScopeInfo {
 
 func toMessagePolicyResponse(pol store.MessagePolicy, chainScope messagepolicy.ChainAuthoringScopeInfo, _ bool) MessagePolicyResponse {
 	cp := pol.Clone()
-	if cp.Scope.Surfaces == nil {
-		cp.Scope.Surfaces = []string{}
-	}
-	// F1: omit stored scope.recipient.kinds from GET/list responses without rewriting storage.
+	// F1: project effective surfaces narrowed by any stored recipient.kinds and
+	// omit scope.recipient.kinds from GET/list responses without rewriting storage.
+	cp.Scope.Surfaces = messagepolicy.EffectiveSurfaces(cp.Scope.Surfaces, cp.Scope.Recipient.Kinds)
 	cp.Scope.Recipient.Kinds = nil
 	var steps []store.MessagePolicyStep
 	if cp.HasChain() {

@@ -259,7 +259,9 @@ func IsCoveredSurface(surface string) bool {
 	}
 }
 
-func surfaceRecipientKind(surface string) string {
+// SurfaceRecipientKind returns the recipient kind ("user", "conversation", or
+// "agent") implied by a covered message-policy surface, or "" if unknown.
+func SurfaceRecipientKind(surface string) string {
 	switch surface {
 	case SurfaceAgentToUser:
 		return "user"
@@ -270,6 +272,26 @@ func surfaceRecipientKind(surface string) string {
 	default:
 		return ""
 	}
+}
+
+// EffectiveSurfaces returns the effective surface list for a policy whose
+// stored scope may still carry legacy recipient.kinds (F1): when recipientKinds
+// is non-empty, surfaces is narrowed to those whose SurfaceRecipientKind is in
+// recipientKinds (preserving order, always returning a non-nil slice).
+func EffectiveSurfaces(surfaces, recipientKinds []string) []string {
+	if len(surfaces) == 0 {
+		return []string{}
+	}
+	if len(recipientKinds) == 0 {
+		return slices.Clone(surfaces)
+	}
+	out := make([]string, 0, len(surfaces))
+	for _, s := range surfaces {
+		if rk := SurfaceRecipientKind(s); rk != "" && slices.Contains(recipientKinds, rk) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // IsCanonicalSlug reports whether s is a canonical lowercase ASCII slug of
@@ -553,7 +575,7 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 		}
 		agentSurface := false
 		for _, s := range spec.Scope.Surfaces {
-			if surfaceRecipientKind(s) == "agent" {
+			if SurfaceRecipientKind(s) == "agent" {
 				agentSurface = true
 				break
 			}

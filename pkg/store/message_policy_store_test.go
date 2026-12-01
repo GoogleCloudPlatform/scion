@@ -61,19 +61,21 @@ func TestMessagePolicyScopeMatches_AndClone(t *testing.T) {
 	assert.True(t, pol.Matches(MessagePolicySurfaceAgentToConversation, "agent-a", "conversation", ""))
 	assert.False(t, pol.Matches(MessagePolicySurfaceAgentDM, "agent-a", "user", ""), "uncovered surface must not match")
 	assert.False(t, pol.Matches(MessagePolicySurfaceAgentToUser, "agent-b", "user", ""), "unlisted sender must not match")
-	// F1: stored Recipient.Kinds is ignored at match time (surface determines recipient kind).
-	assert.True(t, pol.Matches(MessagePolicySurfaceAgentToUser, "agent-a", "agent", "agent-c"), "stored recipient.kinds must be ignored by matcher")
+	assert.False(t, pol.Matches(MessagePolicySurfaceAgentToUser, "agent-a", "agent", "agent-c"), "unlisted recipient kind must not match")
 
-	// Explicit F1 mismatch case: stored Kinds=["conversation"] on agent_to_user still matches user sends.
-	mismatchPol := &MessagePolicy{
+	// F1: multi-surface stored row [agent_to_user, agent_dm] narrowed by stored kinds=[user]
+	// must continue matching agent_to_user (user) and NOT widen to agent_dm (agent).
+	narrowedPol := &MessagePolicy{
 		Enabled: true,
 		Scope: MessagePolicyScope{
-			Surfaces:  []string{MessagePolicySurfaceAgentToUser},
-			Recipient: MessagePolicyRecipientSelector{Kinds: []string{"conversation"}},
+			Surfaces:  []string{MessagePolicySurfaceAgentToUser, MessagePolicySurfaceAgentDM},
+			Recipient: MessagePolicyRecipientSelector{Kinds: []string{"user"}},
 		},
 	}
-	assert.True(t, mismatchPol.Matches(MessagePolicySurfaceAgentToUser, "agent-a", "user", ""),
-		"row with stored mismatching recipient.kinds must still match by surface")
+	assert.True(t, narrowedPol.Matches(MessagePolicySurfaceAgentToUser, "agent-a", "user", ""),
+		"narrowed row must match agent_to_user")
+	assert.False(t, narrowedPol.Matches(MessagePolicySurfaceAgentDM, "agent-a", "agent", "agent-c"),
+		"narrowed row must not widen to agent_dm when stored kinds=[user]")
 
 	cp := pol.Clone()
 	require.NotNil(t, cp)
