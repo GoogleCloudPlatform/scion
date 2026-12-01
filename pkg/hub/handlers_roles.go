@@ -32,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authz/accessconstraint"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -671,7 +672,7 @@ func (s *Server) replaceGovernedRoleBinding(
 		// hub-viewer), so binding the canonical hub-members group to a custom
 		// system role with bare catalog permissions would grant cross-user and
 		// cross-project catalog access. Refuse those permissions here.
-		if err == nil && existing.ScopeType == store.RoleScopeSystem && g.Slug == "hub-members" && !newRD.System {
+		if err == nil && existing.ScopeType == store.RoleScopeSystem && g.Slug == hubMembersSlug && !newRD.System {
 			if bad := unsupportedPermissionsForDefaultUserRole(newRD.Permissions); len(bad) > 0 {
 				writeError(w, http.StatusUnprocessableEntity, ErrCodeUnprocessable,
 					fmt.Sprintf("custom role %q cannot be bound to the hub-members group because it carries catalog permissions that bypass hub-wide scope filtering: %s",
@@ -763,7 +764,7 @@ func (s *Server) replaceGovernedRoleBinding(
 		CreatedBy:        user.ID(),
 	}
 
-	created, err := s.governanceService.ReplaceRoleBindingWithOptions(ctx, existing.ID, newBinding, "", ReplaceRoleBindingOptions{
+	created, err := s.governanceService.ReplaceRoleBindingWithOptions(ctx, existing.ID, newBinding, "", accessconstraint.ReplaceRoleBindingOptions{
 		PreMutationCheck: func(ctx context.Context, tx store.Store, txExisting *store.RoleBinding, txOldRD, txNewRD *store.RoleDefinition) error {
 			if txExisting.RoleDefinitionID == txNewRD.ID {
 				return errReplaceNoOp
@@ -776,6 +777,14 @@ func (s *Server) replaceGovernedRoleBinding(
 			return nil
 		},
 		AuditHook: func(ctx context.Context, tx store.Store, txExisting, txCreated *store.RoleBinding, _, _ *store.RoleDefinition) error {
+			// A project-scoped custom role replacement can end a principal's
+			// access to the project (ptone/scion#3433): enqueue the
+			// membership-loss check in the same transaction as the mutation.
+			if txExisting.ScopeType == store.RoleScopeProject && txExisting.ScopeID != "" {
+				if err := enqueueMembershipLossForPrincipalTx(ctx, tx, txExisting.PrincipalType, txExisting.PrincipalID, txExisting.ScopeID, store.MembershipLossTriggerMemberRoleChange, auditActorFromContext(ctx)); err != nil {
+					return err
+				}
+			}
 			return s.writeRoleBindingAuditTx(ctx, tx, &store.MutationAuditRecord{
 				MutationType:      "role_binding_replace",
 				TargetType:        "role_binding",
@@ -823,6 +832,9 @@ func (s *Server) replaceGovernedRoleBinding(
 		return
 	}
 
+	if existing.ScopeType == store.RoleScopeProject && s.membershipService != nil {
+		s.membershipService.notifyMembershipLoss()
+	}
 	s.publishConduitAuthzChanged(conduitAuthzMatchForRoleBinding(existing))
 	slog.Info("role binding replaced",
 		"old_binding_id", existing.ID, "new_binding_id", created.ID,

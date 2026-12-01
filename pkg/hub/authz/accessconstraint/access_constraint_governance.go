@@ -949,6 +949,16 @@ func (gs *GovernanceService) ReplaceRoleBindingWithOptions(ctx context.Context, 
 			}
 		}
 
+		// For project-scoped replacements, acquire the project membership lock
+		// after the constraint-admin guard (matching UpdateMemberRole and
+		// RemoveMember lock order: admin guard -> project lock) so concurrent
+		// project membership changes and membership-loss checks serialize cleanly.
+		if existing.ScopeType == store.RoleScopeProject && existing.ScopeID != "" {
+			if err := tx.LockProjectForMembership(ctx, existing.ScopeID); err != nil {
+				return fmt.Errorf("lock project: %w", err)
+			}
+		}
+
 		// The create and the delete commit together or not at all.
 		created, err = tx.CreateRoleBinding(ctx, newBinding)
 		if err != nil {

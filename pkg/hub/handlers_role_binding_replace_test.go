@@ -320,12 +320,17 @@ func TestAdminRoleBindingReplace_SystemScopeAndInvariants(t *testing.T) {
 	t.Run("super-admin replacement guards: UAT refused, CanDelegate required, self-lockout, last-admin", func(t *testing.T) {
 		srv, s := testServer(t)
 		sa1 := replaceTestSuperAdmin(t, s, "sa-guard-1", "sa-guard-1@test.com")
-		hubAdmin, _ := replaceTestUserWithSystemRole(t, s, "ha-guard-1", "ha-guard-1@test.com", "hub-admin-lite", []string{"role_binding.create", "role_binding.delete", "agent.read"})
 
 		saRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
 		require.NoError(t, err)
 		hubViewerRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubViewer, store.RoleScopeSystem)
 		require.NoError(t, err)
+
+		// Give hubAdmin role_binding.create/delete PLUS every permission of
+		// hub-viewer so new-role CanDelegate on hub-viewer would succeed,
+		// isolating the super-admin CanDelegate guard.
+		hubAdminPerms := append([]string{"role_binding.create", "role_binding.delete"}, hubViewerRD.Permissions...)
+		hubAdmin, _ := replaceTestUserWithSystemRole(t, s, "ha-guard-1", "ha-guard-1@test.com", "hub-admin-lite", hubAdminPerms)
 
 		sa1Bindings, err := s.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, sa1.ID())
 		require.NoError(t, err)
@@ -346,11 +351,12 @@ func TestAdminRoleBindingReplace_SystemScopeAndInvariants(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), "interactive session")
 
-		// Non-super-admin (lacks CanDelegate on super-admin) -> 403.
+		// Non-super-admin (can delegate hub-viewer, lacks CanDelegate on super-admin) -> 403.
 		rec = doReplaceSessionRequest(t, srv, hubAdmin, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]interface{}{
 			"existingBindingId": sa1Binding.ID, "newRoleDefinitionId": hubViewerRD.ID,
 		})
 		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "insufficient authority to replace super-admin binding")
 
 		// Self-lockout: sa1 replacing own super-admin binding -> 409 self_lockout.
 		rec = doReplaceSessionRequest(t, srv, sa1, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]interface{}{
@@ -490,8 +496,10 @@ func TestAdminRoleBindingReplace_SystemScopeAndInvariants(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	})
 
-	t.Run("custom project role replacement and mixed built-in/custom refusal", func(t *testing.T) {
+	t.Run("custom project role replacement enqueues membership-loss checks and refuses mixed built-in/custom", func(t *testing.T) {
 		srv, s := testServer(t)
+		// Keep membership-loss checks pending so we can assert them deterministically.
+		srv.membershipService.onMembershipLoss = nil
 		admin := replaceTestSuperAdmin(t, s, "sa-cproj-1", "sa-cproj-1@test.com")
 		now := time.Now().UTC()
 
@@ -526,11 +534,33 @@ func TestAdminRoleBindingReplace_SystemScopeAndInvariants(t *testing.T) {
 		})
 		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 
-		// Custom -> custom succeeds for super-admin.
+		// Custom -> custom for user principal succeeds and enqueues MembershipLossCheck.
 		rec = doReplaceSessionRequest(t, srv, admin, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]interface{}{
 			"existingBindingId": customBinding.ID, "newRoleDefinitionId": c2.ID,
 		})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		requireCheck(t, s, targetID, store.MembershipLossTriggerMemberRoleChange)
+
+		// Custom -> custom for group principal enqueues MembershipLossCheck for group member.
+		grpMemberID := tid("u-cproj-grp-member")
+		require.NoError(t, s.CreateUser(ctx, &store.User{
+			ID: grpMemberID, Email: "cproj-grp-member@test.com", DisplayName: "Grp Member", Role: store.UserRoleMember, Status: store.UserStatusActive,
+		}))
+		grp := &store.Group{ID: tid("grp-cproj-rep"), Name: "Custom Proj Grp", Slug: "custom-proj-grp", GroupType: store.GroupTypeExplicit}
+		require.NoError(t, s.CreateGroup(ctx, grp))
+		require.NoError(t, s.AddGroupMember(ctx, &store.GroupMember{
+			GroupID: grp.ID, MemberType: store.GroupMemberTypeUser, MemberID: grpMemberID, Role: store.GroupMemberRoleMember,
+		}))
+		grpCustomBinding, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: c1.ID, PrincipalType: store.RoleBindingPrincipalGroup, PrincipalID: grp.ID,
+			ScopeType: store.RoleScopeProject, ScopeID: proj.ID, CreatedBy: admin.ID(),
+		})
+		require.NoError(t, err)
+		rec = doReplaceSessionRequest(t, srv, admin, http.MethodPost, "/api/v1/admin/role-bindings/replace", map[string]interface{}{
+			"existingBindingId": grpCustomBinding.ID, "newRoleDefinitionId": c2.ID,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		requireCheck(t, s, grpMemberID, store.MembershipLossTriggerMemberRoleChange)
 
 		// Mixed built-in -> custom refused with 400.
 		builtInBinding, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
