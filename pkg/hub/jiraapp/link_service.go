@@ -15,6 +15,7 @@
 package jiraapp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,10 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+// ErrSiteHasLinks is returned by LinkService.DisconnectSite when Jira project
+// links still exist and force is false (mapped to HTTP 409 jira_site_has_links).
+var ErrSiteHasLinks = errors.New("jira site still has linked Scion projects")
 
 // LinkStore is the subset of store.Store required by LinkService.
 type LinkStore interface {
@@ -337,38 +342,35 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 	}
 
 	asaChanged := existing.ServiceAccountID != asa.ID
-	var (
-		reprovedStatus *store.JiraProjectLinkStatus
-	)
+	var statusUpdate *store.JiraProjectLinkStatusUpdate
 	if asaChanged {
 		bindings, bErr := s.store.ListJiraProjectBindings(ctx, projectID)
 		if bErr != nil {
 			return nil, bErr
 		}
 		if len(bindings) > 0 {
-			st := s.evaluateBindingsWithASA(ctx, asa.ID, bindings)
-			reprovedStatus = &st
+			st, evalErr := s.evaluateBindingsWithASA(ctx, asa.ID, bindings)
+			if evalErr != nil {
+				return nil, evalErr
+			}
+			statusUpdate = &store.JiraProjectLinkStatusUpdate{
+				Status:    st,
+				CheckedAt: s.nextMonotonicCheckedAt(existing.Status.CheckedAt),
+			}
 		}
 	}
 
 	next := *existing
 	next.ServiceAccountID = asa.ID
 	next.AccessLevel = accessLevel
-	if err := s.store.UpdateJiraProjectLink(ctx, &next, expectedUpdated); err != nil {
+	// Persist the reassignment and re-proved status atomically in one store
+	// transaction so a failed status write cannot leave a reassigned link
+	// showing stale status from the previous ASA.
+	if err := s.store.UpdateJiraProjectLinkWithStatus(ctx, &next, expectedUpdated, statusUpdate); err != nil {
 		return nil, err
 	}
 
-	if reprovedStatus != nil {
-		checkedAt := s.nextMonotonicCheckedAt(existing.Status.CheckedAt)
-		if _, sErr := s.store.UpdateJiraProjectLinkStatus(ctx, projectID, store.JiraProjectLinkStatusUpdate{
-			Status:    *reprovedStatus,
-			CheckedAt: checkedAt,
-		}); sErr != nil {
-			return nil, sErr
-		}
-	}
-
-	return s.store.GetJiraProjectLink(ctx, projectID)
+	return &next, nil
 }
 
 // UnassignLink removes a Scion project's Jira link (and its bindings via FK
@@ -423,30 +425,45 @@ func (s *LinkService) BindProject(ctx context.Context, input BindProjectInput) (
 
 	now := s.now()
 	binding, created, err := s.store.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
-		ProjectID:      projectID,
-		CloudID:        cloudID,
-		JiraProjectID:  jp.ID,
-		JiraProjectKey: jp.Key,
-		VerifiedAt:     now,
-		CreatedBy:      input.CreatedBy,
-		Created:        now,
+		ProjectID:                projectID,
+		CloudID:                  cloudID,
+		JiraProjectID:            jp.ID,
+		JiraProjectKey:           jp.Key,
+		VerifiedAt:               now,
+		CreatedBy:                input.CreatedBy,
+		Created:                  now,
+		ExpectedServiceAccountID: link.ServiceAccountID,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	// Clear any recorded error for this binding and recompute link status.
-	nextStatus := recomputeLinkStatusAfterBindingChange(link.Status, jp.ID, cloudID, nil)
-	bindings, listErr := s.store.ListJiraProjectBindings(ctx, projectID)
-	if listErr == nil {
-		nextStatus = recomputeLinkStatusAfterBindingChange(link.Status, jp.ID, cloudID, bindings)
+	// Reload the current link status and clear any recorded error for this
+	// binding under the ExpectedServiceAccountID predicate so a concurrent
+	// reassignment cannot be overwritten with stale status.
+	freshLink, reloadErr := s.store.GetJiraProjectLink(ctx, projectID)
+	if reloadErr != nil {
+		return nil, reloadErr
 	}
-	checkedAt := s.nextMonotonicCheckedAt(link.Status.CheckedAt)
-	if _, sErr := s.store.UpdateJiraProjectLinkStatus(ctx, projectID, store.JiraProjectLinkStatusUpdate{
-		Status:    nextStatus,
-		CheckedAt: checkedAt,
-	}); sErr != nil {
+	if freshLink.ServiceAccountID != link.ServiceAccountID {
+		return nil, store.ErrJiraLinkServiceAccountChanged
+	}
+	bindings, listErr := s.store.ListJiraProjectBindings(ctx, projectID)
+	if listErr != nil {
+		return nil, listErr
+	}
+	nextStatus := recomputeLinkStatusAfterBindingChange(freshLink.Status, jp.ID, cloudID, bindings)
+	checkedAt := s.nextMonotonicCheckedAt(freshLink.Status.CheckedAt)
+	applied, sErr := s.store.UpdateJiraProjectLinkStatus(ctx, projectID, store.JiraProjectLinkStatusUpdate{
+		Status:                   nextStatus,
+		CheckedAt:                checkedAt,
+		ExpectedServiceAccountID: link.ServiceAccountID,
+	})
+	if sErr != nil {
 		return nil, sErr
+	}
+	if !applied {
+		return nil, store.ErrVersionConflict
 	}
 
 	updatedLink, err := s.store.GetJiraProjectLink(ctx, projectID)
@@ -517,13 +534,21 @@ func (s *LinkService) VerifyProject(ctx context.Context, projectID string) (*Ver
 		return nil, err
 	}
 
-	nextStatus := s.evaluateBindingsWithASA(ctx, link.ServiceAccountID, bindings)
-	checkedAt := s.nextMonotonicCheckedAt(link.Status.CheckedAt)
-	if _, err := s.store.UpdateJiraProjectLinkStatus(ctx, projectID, store.JiraProjectLinkStatusUpdate{
-		Status:    nextStatus,
-		CheckedAt: checkedAt,
-	}); err != nil {
+	nextStatus, err := s.evaluateBindingsWithASA(ctx, link.ServiceAccountID, bindings)
+	if err != nil {
 		return nil, err
+	}
+	checkedAt := s.nextMonotonicCheckedAt(link.Status.CheckedAt)
+	applied, err := s.store.UpdateJiraProjectLinkStatus(ctx, projectID, store.JiraProjectLinkStatusUpdate{
+		Status:                   nextStatus,
+		CheckedAt:                checkedAt,
+		ExpectedServiceAccountID: link.ServiceAccountID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !applied {
+		return nil, store.ErrVersionConflict
 	}
 
 	updatedLink, err := s.store.GetJiraProjectLink(ctx, projectID)
@@ -540,43 +565,61 @@ func (s *LinkService) evaluateBindingsWithASA(
 	ctx context.Context,
 	asaID string,
 	bindings []store.JiraProjectBinding,
-) store.JiraProjectLinkStatus {
+) (store.JiraProjectLinkStatus, error) {
 	cloudID := strings.TrimSpace(s.siteConfig().CloudID)
+	if cloudID == "" {
+		return store.JiraProjectLinkStatus{}, &Error{
+			Code:    ErrCodeSiteNotConfigured,
+			Message: "Jira Cloud site must be configured with a resolved cloud_id before verifying bindings",
+		}
+	}
 	bindingErrors := make(map[string]string)
 	hasSiteMismatch := false
 
 	for _, b := range bindings {
-		if cloudID != "" && b.CloudID != cloudID {
+		// Never re-prove a binding from a different Jira site against the new
+		// site's numeric IDs; keep it flagged as site_mismatch (O2).
+		if b.CloudID != cloudID {
 			hasSiteMismatch = true
+			continue
 		}
 		if _, err := s.ProveProjectAccess(ctx, asaID, b.JiraProjectID); err != nil {
-			code := ErrorCodeOf(err)
-			if code == "" {
-				code = ErrCodeUpstreamError
+			// Only definitive per-binding invisibility (403/404) marks a binding
+			// lost (O1). Transient or ASA-level errors (5xx, timeout, network,
+			// asa_auth_failed, invalid_scope) return as request errors without
+			// flipping bindings to binding_lost.
+			if ErrorCodeOf(err) == ErrCodeProjectNotVisible {
+				bindingErrors[b.JiraProjectID] = ErrCodeProjectNotVisible
+				continue
 			}
-			bindingErrors[b.JiraProjectID] = code
+			return store.JiraProjectLinkStatus{}, err
 		}
 	}
 
+	if len(bindingErrors) == 0 {
+		bindingErrors = nil
+	}
+	// site_mismatch stays dominant over binding_lost (O2).
+	if hasSiteMismatch {
+		return store.JiraProjectLinkStatus{
+			State:    store.JiraLinkStateSiteMismatch,
+			Bindings: bindingErrors,
+		}, nil
+	}
 	if len(bindingErrors) > 0 {
 		return store.JiraProjectLinkStatus{
 			State:    store.JiraLinkStateBindingLost,
 			Bindings: bindingErrors,
-		}
-	}
-	if hasSiteMismatch {
-		return store.JiraProjectLinkStatus{
-			State: store.JiraLinkStateSiteMismatch,
-		}
+		}, nil
 	}
 	return store.JiraProjectLinkStatus{
 		State: store.JiraLinkStateOK,
-	}
+	}, nil
 }
 
 // recomputeLinkStatusAfterBindingChange removes clearedJiraProjectID from the
 // status's binding error map and derives the resulting link state from the
-// remaining errors and bindings.
+// remaining errors and bindings. site_mismatch stays dominant over binding_lost.
 func recomputeLinkStatusAfterBindingChange(
 	prev store.JiraProjectLinkStatus,
 	clearedJiraProjectID string,
@@ -596,13 +639,6 @@ func recomputeLinkStatusAfterBindingChange(
 		}
 	}
 
-	if len(remainingErrors) > 0 {
-		return store.JiraProjectLinkStatus{
-			State:    store.JiraLinkStateBindingLost,
-			Bindings: remainingErrors,
-		}
-	}
-
 	hasSiteMismatch := false
 	if currentCloudID != "" {
 		for _, b := range bindings {
@@ -611,15 +647,20 @@ func recomputeLinkStatusAfterBindingChange(
 				break
 			}
 		}
+	} else if prev.State == store.JiraLinkStateSiteMismatch && len(bindings) > 0 {
+		hasSiteMismatch = true
 	}
+
 	if hasSiteMismatch {
 		return store.JiraProjectLinkStatus{
-			State: store.JiraLinkStateSiteMismatch,
+			State:    store.JiraLinkStateSiteMismatch,
+			Bindings: remainingErrors,
 		}
 	}
-	if prev.State == store.JiraLinkStateSiteMismatch && len(bindings) > 0 && currentCloudID == "" {
+	if len(remainingErrors) > 0 {
 		return store.JiraProjectLinkStatus{
-			State: store.JiraLinkStateSiteMismatch,
+			State:    store.JiraLinkStateBindingLost,
+			Bindings: remainingErrors,
 		}
 	}
 	return store.JiraProjectLinkStatus{
@@ -883,12 +924,75 @@ func (s *LinkService) loadProjectMapForLinks(ctx context.Context, links []store.
 }
 
 func sortAssignedProjectRefs(refs []AssignedProjectRef) {
-	sort.Slice(refs, func(i, j int) bool {
-		if refs[i].Name != refs[j].Name {
-			return refs[i].Name < refs[j].Name
+	slices.SortFunc(refs, func(a, b AssignedProjectRef) int {
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
 		}
-		return refs[i].ID < refs[j].ID
+		return cmp.Compare(a.ID, b.ID)
 	})
+}
+
+// ListAllLinkedProjects returns every Scion project that currently holds a
+// JiraProjectLink, sorted by project name ascending then ID ascending.
+func (s *LinkService) ListAllLinkedProjects(ctx context.Context) ([]AssignedProjectRef, error) {
+	if s.store == nil {
+		return nil, nil
+	}
+	byASA, err := s.ListAssignedProjectsByASA(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AssignedProjectRef, 0)
+	for _, refs := range byASA {
+		out = append(out, refs...)
+	}
+	sortAssignedProjectRefs(out)
+	return out, nil
+}
+
+// DisconnectSite enforces the 409/force policy for disconnecting the Hub's Jira
+// site (DELETE /api/v1/jira). When links exist and force is false, returns
+// (0, linkedProjects, ErrSiteHasLinks) without invoking persistDisconnected.
+// When links exist and force is true, acquires the health-check lock via
+// withHealthLock (if provided), marks all links site_mismatch BEFORE invoking
+// persistDisconnected (fail-closed O3 ordering), and returns the marked count.
+func (s *LinkService) DisconnectSite(
+	ctx context.Context,
+	force bool,
+	withHealthLock func(ctx context.Context, fn func(context.Context) error) error,
+	persistDisconnected func(ctx context.Context) error,
+) (int, []AssignedProjectRef, error) {
+	linkedProjects, err := s.ListAllLinkedProjects(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(linkedProjects) > 0 && !force {
+		return 0, linkedProjects, ErrSiteHasLinks
+	}
+
+	marked := 0
+	run := func(lockCtx context.Context) error {
+		if len(linkedProjects) > 0 && s.store != nil {
+			n, mErr := s.store.MarkAllJiraProjectLinksSiteMismatch(lockCtx, s.now())
+			if mErr != nil {
+				return mErr
+			}
+			marked = n
+		}
+		if persistDisconnected != nil {
+			return persistDisconnected(lockCtx)
+		}
+		return nil
+	}
+
+	if len(linkedProjects) > 0 && withHealthLock != nil {
+		if err := withHealthLock(ctx, run); err != nil {
+			return 0, nil, err
+		}
+	} else if err := run(ctx); err != nil {
+		return 0, nil, err
+	}
+	return marked, nil, nil
 }
 
 func buildBindingViews(bindings []store.JiraProjectBinding, errMap map[string]string) []ProjectBindingView {
