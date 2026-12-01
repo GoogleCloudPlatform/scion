@@ -914,7 +914,7 @@ func TestRowlessWake_ArtifactNotices_StillDispatchWhenInitializing(t *testing.T)
 		// entering the deferred-wake goroutine in notifyArtifactReviewWithDelivery.
 		claim, err := s.ClaimAgentStart(ctx, agent.ID, "other-start", store.StartClaimWake, "", time.Minute)
 		require.NoError(t, err)
-		require.True(t, claim.Acquired)
+		require.NotEmpty(t, claim.ID)
 
 		go func() {
 			time.Sleep(80 * time.Millisecond)
@@ -1030,7 +1030,6 @@ func TestRowlessWake_TriggerMessageFire_StillDispatchesWhenInitializing(t *testi
 		}
 	}()
 
-	u := f.user(t, "trig-rowless-user", lifecyclePerms...)
 	payloadBytes, err := json.Marshal(MessageEventPayload{
 		AgentID: f.target.ID,
 		Message: "trigger rowless poke",
@@ -1044,7 +1043,6 @@ func TestRowlessWake_TriggerMessageFire_StillDispatchesWhenInitializing(t *testi
 			DefinitionKind: hubfire.DefinitionKindTrigger,
 			DefinitionID:   "trig-1",
 			FireID:         "fire-trig-1",
-			CreatedBy:      u.ID,
 		},
 	}
 	require.True(t, DispatchedEventUsesPhaseANoRow(req))
