@@ -870,7 +870,8 @@ WEBCHAT_PKG_POSTGRES_TESTS := TestListTopicsByProjects_Postgres \
 	TestUserPrefsThreadGroupsMigratedAt_Postgres_PreExistingDB \
 	TestTopicIdentityOwnership_Postgres \
 	TestTopicReconcile_Postgres \
-	TestUpdateTopic_ConcurrentLockOrder_Postgres
+	TestUpdateTopic_ConcurrentLockOrder_Postgres \
+	TestTopicReads_MalformedConversationID_Postgres
 
 test-webchat-pkg-postgres:
 	@if [ -z "$$SCION_TEST_POSTGRES_DSN" ]; then \

@@ -554,7 +554,7 @@ SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
        t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
        t.last_activity_at, t.deleted_at, c.archived_at
   FROM webchat_topic t
-  LEFT JOIN ` + conversationsTable + ` c ON c.id = NULLIF(t.conversation_id, '')::uuid
+  LEFT JOIN ` + conversationsTable + ` c ON c.id = ` + pgUUIDText("lower(t.conversation_id)") + `
  WHERE t.id = $1 AND t.deleted_at IS NULL
 `
 		var t WebChatTopic
@@ -786,7 +786,7 @@ SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
        t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
        t.last_activity_at, t.deleted_at, c.archived_at
   FROM webchat_topic t
-  LEFT JOIN ` + conversationsTable + ` c ON c.id = NULLIF(t.conversation_id, '')::uuid
+  LEFT JOIN ` + conversationsTable + ` c ON c.id = ` + pgUUIDText("lower(t.conversation_id)") + `
  WHERE ` + whereClause + `
  ORDER BY t.last_activity_at DESC
 `
@@ -894,10 +894,10 @@ SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
        t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
        t.last_activity_at, t.deleted_at, c.archived_at
   FROM webchat_topic t
-  LEFT JOIN %s c ON c.id = NULLIF(t.conversation_id, '')::uuid
+  LEFT JOIN %s c ON c.id = %s
  WHERE t.project_id IN (%s) AND t.deleted_at IS NULL%s
  ORDER BY t.project_id, t.last_activity_at DESC
-`, conversationsTable, strings.Join(placeholders, ","), topicArchivedWhereClause(archived))
+`, conversationsTable, pgUUIDText("lower(t.conversation_id)"), strings.Join(placeholders, ","), topicArchivedWhereClause(archived))
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("webchat store: list topics by projects: %w", err)
@@ -1146,7 +1146,7 @@ func (s *PgWebChatStore) DeleteTopicWithOptions(ctx context.Context, topicID str
 		err = tx.QueryRowContext(ctx, `
 SELECT COUNT(*)
   FROM webchat_topic t
-  LEFT JOIN `+conversationsTable+` c ON c.id = NULLIF(t.conversation_id, '')::uuid
+  LEFT JOIN `+conversationsTable+` c ON c.id = `+pgUUIDText("lower(t.conversation_id)")+`
  WHERE t.project_id = $1 AND t.deleted_at IS NULL AND t.id <> $2 AND c.archived_at IS NULL
 `, projectID, topicID).Scan(&otherActive)
 	} else {
@@ -1281,7 +1281,7 @@ func (s *PgWebChatStore) ArchiveTopicGuarded(ctx context.Context, topicID string
 		if err := tx.QueryRowContext(ctx, `
 SELECT COUNT(*)
   FROM webchat_topic t
-  LEFT JOIN `+conversationsTable+` c ON c.id = NULLIF(t.conversation_id, '')::uuid
+  LEFT JOIN `+conversationsTable+` c ON c.id = `+pgUUIDText("lower(t.conversation_id)")+`
  WHERE t.project_id = $1 AND t.deleted_at IS NULL AND t.id <> $2 AND c.archived_at IS NULL
 `, projectID, topicID).Scan(&otherActive); err != nil {
 			return fmt.Errorf("webchat store: archive topic active count: %w", err)

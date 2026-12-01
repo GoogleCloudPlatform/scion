@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -437,4 +438,224 @@ func TestTopicArchiveAndDelete_Postgres(t *testing.T) {
 	require.NoError(t, wcs.Init())
 
 	testTopicArchiveAndDeleteParity(t, wcs, db, true)
+}
+
+func testTopicReadsMalformedConversationIDParity(t *testing.T, wcs WebChatStore, db *sql.DB, isPostgres bool) {
+	t.Helper()
+	ctx := context.Background()
+
+	rebind := func(q string) string {
+		if !isPostgres {
+			return q
+		}
+		var out []byte
+		arg := 1
+		for i := 0; i < len(q); i++ {
+			if q[i] == '?' {
+				out = append(out, fmt.Sprintf("$%d", arg)...)
+				arg++
+			} else {
+				out = append(out, q[i])
+			}
+		}
+		return string(out)
+	}
+
+	projA := uuid.NewString()
+	projB := uuid.NewString()
+	userID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	archTime := now.Add(-30 * time.Minute)
+	oldActivity := now.Add(-2 * time.Hour)
+
+	insertGroupConv := func(id, projID, topicID string, archivedAt *time.Time) {
+		_, err := db.ExecContext(ctx, rebind(`
+			INSERT INTO conversations (id, project_id, kind, surface, external_ref, parent_ref, display_name, drift_state, last_activity_at, last_message_seq, created_at, archived_at)
+			VALUES (?, ?, 'group', 'native', ?, '', '', 'active', ?, 0, ?, ?)
+		`), id, projID, fmt.Sprintf("thread:%s:%s", projID, topicID), oldActivity, oldActivity, archivedAt)
+		require.NoError(t, err)
+	}
+
+	// Project A topics:
+	// 1. Valid active conversation
+	activeTopicID := uuid.NewString()
+	activeConvID := uuid.NewString()
+	insertGroupConv(activeConvID, projA, activeTopicID, nil)
+	require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+		ID:             activeTopicID,
+		ProjectID:      projA,
+		Name:           "active",
+		IsGeneral:      true,
+		ConversationID: activeConvID,
+		CreatedBy:      userID,
+		CreatedAt:      oldActivity,
+		LastActivityAt: oldActivity,
+	}))
+
+	// 2. Valid archived conversation
+	archivedTopicID := uuid.NewString()
+	archivedConvID := uuid.NewString()
+	insertGroupConv(archivedConvID, projA, archivedTopicID, &archTime)
+	require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+		ID:             archivedTopicID,
+		ProjectID:      projA,
+		Name:           "archived",
+		ConversationID: archivedConvID,
+		CreatedBy:      userID,
+		CreatedAt:      oldActivity,
+		LastActivityAt: oldActivity,
+	}))
+
+	// 3. Empty conversation_id (unlinked legacy topic, inserted directly as CreateTopic mints a conversation)
+	emptyTopicID := uuid.NewString()
+	_, err := db.ExecContext(ctx, rebind(`
+		INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_at, last_activity_at)
+		VALUES (?, ?, 'empty-conv', ?, '', ?, ?, ?)
+	`), emptyTopicID, projA, false, userID, oldActivity, oldActivity)
+	require.NoError(t, err)
+
+	// 4. Malformed (non-UUID) conversation_id (simulating a corrupted stored row)
+	badTopicID := uuid.NewString()
+	_, err = db.ExecContext(ctx, rebind(`
+		INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_at, last_activity_at)
+		VALUES (?, ?, 'malformed-conv', ?, 'not-a-uuid', ?, ?, ?)
+	`), badTopicID, projA, false, userID, oldActivity, oldActivity)
+	require.NoError(t, err)
+
+	// 5. On Postgres, also verify uppercase canonical UUID still matches conversations.id.
+	var upperTopicID string
+	if isPostgres {
+		upperTopicID = uuid.NewString()
+		upperConvID := uuid.NewString()
+		insertGroupConv(upperConvID, projA, upperTopicID, &archTime)
+		_, err = db.ExecContext(ctx, rebind(`
+			INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_at, last_activity_at)
+			VALUES (?, ?, 'upper-uuid', ?, ?, ?, ?, ?)
+		`), upperTopicID, projA, false, strings.ToUpper(upperConvID), userID, oldActivity, oldActivity)
+		require.NoError(t, err)
+	}
+
+	// Project B topic (valid active conversation, sibling project in batch read).
+	siblingTopicID := uuid.NewString()
+	siblingConvID := uuid.NewString()
+	insertGroupConv(siblingConvID, projB, siblingTopicID, nil)
+	require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+		ID:             siblingTopicID,
+		ProjectID:      projB,
+		Name:           "sibling-general",
+		IsGeneral:      true,
+		ConversationID: siblingConvID,
+		CreatedBy:      userID,
+		CreatedAt:      oldActivity,
+		LastActivityAt: oldActivity,
+	}))
+
+	// 1. GetTopic on malformed, empty, valid active, valid archived (and uppercase on Postgres).
+	gotBad, err := wcs.GetTopic(ctx, badTopicID)
+	require.NoError(t, err, "GetTopic must tolerate malformed conversation_id")
+	require.NotNil(t, gotBad)
+	assert.Equal(t, "not-a-uuid", gotBad.ConversationID)
+	assert.Nil(t, gotBad.ArchivedAt)
+
+	gotEmpty, err := wcs.GetTopic(ctx, emptyTopicID)
+	require.NoError(t, err)
+	require.NotNil(t, gotEmpty)
+	assert.Empty(t, gotEmpty.ConversationID)
+	assert.Nil(t, gotEmpty.ArchivedAt)
+
+	gotActive, err := wcs.GetTopic(ctx, activeTopicID)
+	require.NoError(t, err)
+	require.NotNil(t, gotActive)
+	assert.Nil(t, gotActive.ArchivedAt)
+
+	gotArchived, err := wcs.GetTopic(ctx, archivedTopicID)
+	require.NoError(t, err)
+	require.NotNil(t, gotArchived)
+	require.NotNil(t, gotArchived.ArchivedAt)
+	assert.True(t, gotArchived.ArchivedAt.Equal(archTime))
+
+	if isPostgres {
+		gotUpper, err := wcs.GetTopic(ctx, upperTopicID)
+		require.NoError(t, err)
+		require.NotNil(t, gotUpper)
+		require.NotNil(t, gotUpper.ArchivedAt, "uppercase canonical UUID must still match conversations.id on Postgres")
+		assert.True(t, gotUpper.ArchivedAt.Equal(archTime))
+	}
+
+	// 2. ListTopics / ListTopicsWithFilter on project A (contains malformed row).
+	wantProjATotal := 4
+	wantProjAArchived := 1
+	if isPostgres {
+		wantProjATotal = 5
+		wantProjAArchived = 2
+	}
+
+	listedAll, err := wcs.ListTopics(ctx, projA)
+	require.NoError(t, err, "ListTopics must tolerate malformed conversation_id")
+	assert.Len(t, listedAll, wantProjATotal)
+
+	listedActive, err := wcs.ListTopicsWithFilter(ctx, projA, store.ArchivedExclude)
+	require.NoError(t, err, "ListTopicsWithFilter(ArchivedExclude) must tolerate malformed conversation_id")
+	assert.Len(t, listedActive, 3) // active + empty + malformed
+
+	listedArchived, err := wcs.ListTopicsWithFilter(ctx, projA, store.ArchivedOnly)
+	require.NoError(t, err, "ListTopicsWithFilter(ArchivedOnly) must tolerate malformed conversation_id")
+	assert.Len(t, listedArchived, wantProjAArchived)
+
+	// 3. ListTopicsByProjects / ListTopicsByProjectsWithFilter across projA + projB
+	// (malformed row in projA must not break sibling project projB).
+	byProjAll, err := wcs.ListTopicsByProjects(ctx, []string{projA, projB})
+	require.NoError(t, err, "ListTopicsByProjects must tolerate malformed conversation_id")
+	assert.Len(t, byProjAll, wantProjATotal+1)
+
+	byProjActive, err := wcs.ListTopicsByProjectsWithFilter(ctx, []string{projA, projB}, store.ArchivedExclude)
+	require.NoError(t, err, "ListTopicsByProjectsWithFilter(ArchivedExclude) must tolerate malformed conversation_id")
+	assert.Len(t, byProjActive, 4) // 3 in projA + 1 in projB
+
+	byProjArchived, err := wcs.ListTopicsByProjectsWithFilter(ctx, []string{projA, projB}, store.ArchivedOnly)
+	require.NoError(t, err, "ListTopicsByProjectsWithFilter(ArchivedOnly) must tolerate malformed conversation_id")
+	assert.Len(t, byProjArchived, wantProjAArchived)
+
+	// 4. ArchiveTopicGuarded active-thread count query tolerates malformed sibling row.
+	archiveNow := now.Add(-5 * time.Minute)
+	require.NoError(t, wcs.ArchiveTopicGuarded(ctx, activeTopicID, &archiveNow, nil),
+		"ArchiveTopicGuarded must tolerate sibling topic with malformed conversation_id")
+
+	// Unarchive so we can also test DeleteTopicWithOptions(ArchivedAware: true)
+	// against the same project containing the malformed sibling row.
+	require.NoError(t, wcs.ArchiveTopicGuarded(ctx, activeTopicID, nil, nil))
+
+	// 5. DeleteTopicWithOptions(ArchivedAware: true) active-thread count query tolerates malformed sibling row.
+	require.NoError(t, wcs.DeleteTopicWithOptions(ctx, activeTopicID, DeleteTopicOptions{ArchivedAware: true}),
+		"DeleteTopicWithOptions(ArchivedAware) must tolerate sibling topic with malformed conversation_id")
+}
+
+func TestTopicReads_MalformedConversationID_SQLite(t *testing.T) {
+	wcs, _, db := newEntWebChatStore(t)
+	testTopicReadsMalformedConversationIDParity(t, wcs, db, false)
+}
+
+func TestTopicReads_MalformedConversationID_Postgres(t *testing.T) {
+	dsn := hubtestutil.RequirePostgresDSN(t)
+	ctx := context.Background()
+	schema := fmt.Sprintf("test_topic_malformed_conv_%d", time.Now().UnixNano())
+
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	cfg.RuntimeParams["search_path"] = schema
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err = db.ExecContext(ctx, "CREATE SCHEMA "+schema)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = db.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE") })
+
+	drv := entsql.OpenDB(dialect.Postgres, db)
+	client := ent.NewClient(ent.Driver(drv))
+	require.NoError(t, entc.AutoMigrate(ctx, client))
+
+	wcs := NewWebChatStore(db, "postgres")
+	require.NoError(t, wcs.Init())
+
+	testTopicReadsMalformedConversationIDParity(t, wcs, db, true)
 }
