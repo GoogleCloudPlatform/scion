@@ -128,7 +128,7 @@ func newFakeConvHub(t *testing.T) *fakeConvHub {
 
 // addRowLocked appends a message to the conversation. Created times and
 // IDs both increase, so the hub's keyset order matches insertion order.
-func (f *fakeConvHub) addRowLocked(senderID, sender, msgType, threadID, text string) string {
+func (f *fakeConvHub) addRowLocked(senderID, sender, msgType, channel, text string) string {
 	f.seq++
 	id := fmt.Sprintf("m%04d", f.seq)
 	f.rows = append(f.rows, hubstore.Message{
@@ -137,7 +137,7 @@ func (f *fakeConvHub) addRowLocked(senderID, sender, msgType, threadID, text str
 		SenderID:       senderID,
 		Msg:            text,
 		Type:           msgType,
-		ThreadID:       threadID,
+		Channel:        channel,
 		ConversationID: execTestConvID,
 		CreatedAt:      f.base.Add(time.Duration(f.seq) * 10 * time.Millisecond),
 	})

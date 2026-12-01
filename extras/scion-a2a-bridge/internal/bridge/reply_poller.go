@@ -180,17 +180,17 @@ const (
 // classifyReplyRow returns how a message from the agent counts for reply
 // selection. The message types are the closed list of pkg/messages.
 //
-// An input-needed message is a question only when it carries a thread ID:
+// An input-needed message is a question only when it carries a channel:
 // the agent's own outbound messages filed in a direct conversation always
-// do, while the hub's subscriber notifications (sent on WAITING_FOR_INPUT
-// to every subscriber of the agent, whatever conversation it came from) do
-// not, and are skipped.
+// set Channel (e.g. "web" or an external surface), while the hub's subscriber
+// notifications (sent on WAITING_FOR_INPUT to every subscriber of the agent,
+// whatever conversation it came from) leave Channel empty and are skipped.
 func classifyReplyRow(m *hubstore.Message) replyRowKind {
 	switch m.Type {
 	case "", messages.TypeInstruction, messages.TypeReply, messages.TypeChat, messages.TypeGroupSet:
 		return replyRowAnswer
 	case messages.TypeInputNeeded:
-		if m.ThreadID != "" {
+		if m.Channel != "" {
 			return replyRowQuestion
 		}
 		return replyRowSkip

@@ -38,14 +38,14 @@ const (
 var pollTestBase = time.Date(2026, 10, 18, 12, 0, 30, 250_000_000, time.UTC)
 
 // dmRow builds a conversation message created offset after pollTestBase.
-func dmRow(id, senderID, msgType, threadID, text string, offset time.Duration) hubstore.Message {
+func dmRow(id, senderID, msgType, channel, text string, offset time.Duration) hubstore.Message {
 	return hubstore.Message{
 		ID:        id,
 		Sender:    "agent:helper",
 		SenderID:  senderID,
 		Msg:       text,
 		Type:      msgType,
-		ThreadID:  threadID,
+		Channel:   channel,
 		CreatedAt: pollTestBase.Add(offset),
 	}
 }

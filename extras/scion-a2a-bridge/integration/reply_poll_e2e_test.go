@@ -1344,7 +1344,7 @@ func rplRunAgentWideStatus(t *testing.T, e *rplEnv) {
 	e.rplAgentStatus(t, label, "waiting_for_input", "a question for bob")
 
 	// The hub files the WAITING_FOR_INPUT notification in Alice's
-	// conversation with no thread ID.
+	// conversation with no channel.
 	var notifiedAt time.Time
 	rplWaitFor(t, label+": the WAITING_FOR_INPUT notification in alice's conversation", func() bool {
 		res, err := e.hubStore.ListMessages(ctx, store.MessageFilter{RecipientID: alice.user.ID}, store.ListOptions{})
@@ -1352,7 +1352,7 @@ func rplRunAgentWideStatus(t *testing.T, e *rplEnv) {
 			return false
 		}
 		for _, m := range res.Items {
-			if m.Type == messages.TypeInputNeeded && m.ThreadID == "" && m.SenderID == e.agent.ID && m.ConversationID != "" {
+			if m.Type == messages.TypeInputNeeded && m.Channel == "" && m.SenderID == e.agent.ID && m.ConversationID != "" {
 				notifiedAt = m.CreatedAt
 				return true
 			}
