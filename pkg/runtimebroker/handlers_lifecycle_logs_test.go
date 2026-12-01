@@ -107,6 +107,199 @@ func TestRestartAgent_StopFailureTolerated(t *testing.T) {
 	}
 }
 
+func TestRestartAgent_StopFailureAborts(t *testing.T) {
+	srv := newTestServer(t)
+	mgr := srv.manager.(*mockManager)
+	mgr.stopErr = fmt.Errorf("podman stop test-agent-1 failed: exit status 1: Error: permission denied")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/test-agent-1/restart", nil)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusInternalServerError, w.Code, w.Body.String())
+	}
+	if mgr.StopCalls() != 1 {
+		t.Fatalf("expected Stop to be called once, got %d", mgr.StopCalls())
+	}
+	if mgr.StartCalls() != 0 {
+		t.Fatalf("expected Start not to be called after non-tolerable stop error, got %d", mgr.StartCalls())
+	}
+	var errResp ErrorResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("unmarshal error response: %v (body=%q)", err, w.Body.String())
+	}
+	if errResp.Error.Code != ErrCodeRuntimeError {
+		t.Errorf("error code = %q, want %q", errResp.Error.Code, ErrCodeRuntimeError)
+	}
+	if !strings.Contains(errResp.Error.Message, "stop agent") {
+		t.Errorf("error message = %q, want mention of stop agent failure", errResp.Error.Message)
+	}
+}
+
+func TestRestartAgent_PreviousRunID(t *testing.T) {
+	t.Run("stops matching run and starts new run", func(t *testing.T) {
+		srv := newTestServer(t)
+		mgr := srv.manager.(*mockManager)
+		mgr.agents = []api.AgentInfo{{
+			ID: "c1", ContainerID: "c1", Name: "test-agent-1",
+			ProjectID: "proj-1", RunID: "run-old", Phase: "running",
+		}}
+
+		body := strings.NewReader(`{"runId":"run-new","previousRunId":"run-old"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/test-agent-1/restart?projectId=proj-1&runId=run-new", body)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
+		}
+		if mgr.StopCalls() != 1 {
+			t.Fatalf("expected Stop to be called once, got %d", mgr.StopCalls())
+		}
+		if mgr.lastStopRunID != "run-old" {
+			t.Errorf("stop RunID = %q, want %q", mgr.lastStopRunID, "run-old")
+		}
+		if mgr.StartCalls() != 1 {
+			t.Fatalf("expected Start to be called once, got %d", mgr.StartCalls())
+		}
+		if mgr.LastStartOpts().RunID != "run-new" {
+			t.Errorf("start RunID = %q, want %q", mgr.LastStartOpts().RunID, "run-new")
+		}
+	})
+
+	t.Run("legacy unlabelled entry carries previousRunId to stop", func(t *testing.T) {
+		srv := newTestServer(t)
+		mgr := srv.manager.(*mockManager)
+		mgr.agents = []api.AgentInfo{{
+			ID: "c1", ContainerID: "c1", Name: "test-agent-1",
+			ProjectID: "proj-1", RunID: "", Phase: "running",
+		}}
+
+		body := strings.NewReader(`{"runId":"run-new","previousRunId":"run-old"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/test-agent-1/restart?projectId=proj-1&runId=run-new", body)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
+		}
+		if mgr.StopCalls() != 1 {
+			t.Fatalf("expected Stop to be called once, got %d", mgr.StopCalls())
+		}
+		if mgr.lastStopRunID != "run-old" {
+			t.Errorf("stop RunID = %q, want %q", mgr.lastStopRunID, "run-old")
+		}
+		if mgr.StartCalls() != 1 {
+			t.Fatalf("expected Start to be called once, got %d", mgr.StartCalls())
+		}
+	})
+
+	t.Run("other run holds name aborts without stopping or starting", func(t *testing.T) {
+		srv := newTestServer(t)
+		mgr := srv.manager.(*mockManager)
+		mgr.agents = []api.AgentInfo{{
+			ID: "c1", ContainerID: "c1", Name: "test-agent-1",
+			ProjectID: "proj-1", RunID: "run-newer", Phase: "running",
+		}}
+
+		body := strings.NewReader(`{"runId":"run-new","previousRunId":"run-old"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/test-agent-1/restart?projectId=proj-1&runId=run-new", body)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+
+		if w.Code != http.StatusConflict {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusConflict, w.Code, w.Body.String())
+		}
+		if mgr.StopCalls() != 0 {
+			t.Fatalf("expected Stop not to be called when another run holds the name, got %d", mgr.StopCalls())
+		}
+		if mgr.StartCalls() != 0 {
+			t.Fatalf("expected Start not to be called when another run holds the name, got %d", mgr.StartCalls())
+		}
+		var errResp ErrorResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+			t.Fatalf("unmarshal error response: %v", err)
+		}
+		if errResp.Error.Code != ErrCodeConflict {
+			t.Errorf("error code = %q, want %q", errResp.Error.Code, ErrCodeConflict)
+		}
+		if got, _ := errResp.Error.Details[api.BrokerErrorDetailCurrentRunID].(string); got != "run-newer" {
+			t.Errorf("details[%q] = %q, want %q", api.BrokerErrorDetailCurrentRunID, got, "run-newer")
+		}
+	})
+
+	t.Run("stop returns ErrRunMismatch aborts without starting", func(t *testing.T) {
+		srv := newTestServer(t)
+		mgr := srv.manager.(*mockManager)
+		mgr.agents = []api.AgentInfo{{
+			ID: "c1", ContainerID: "c1", Name: "test-agent-1",
+			ProjectID: "proj-1", RunID: "run-old", Phase: "running",
+		}}
+		mgr.stopErr = fmt.Errorf("pod replaced: %w", runtime.ErrRunMismatch)
+
+		body := strings.NewReader(`{"runId":"run-new","previousRunId":"run-old"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/test-agent-1/restart?projectId=proj-1&runId=run-new", body)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+
+		if w.Code != http.StatusConflict {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusConflict, w.Code, w.Body.String())
+		}
+		if mgr.StopCalls() != 1 {
+			t.Fatalf("expected Stop to be called once, got %d", mgr.StopCalls())
+		}
+		if mgr.StartCalls() != 0 {
+			t.Fatalf("expected Start not to be called after ErrRunMismatch, got %d", mgr.StartCalls())
+		}
+	})
+
+	t.Run("empty previousRunId keeps name-scoped behaviour", func(t *testing.T) {
+		srv := newTestServer(t)
+		mgr := srv.manager.(*mockManager)
+		mgr.agents = []api.AgentInfo{{
+			ID: "c1", ContainerID: "c1", Name: "test-agent-1",
+			ProjectID: "proj-1", RunID: "run-other", Phase: "running",
+		}}
+
+		body := strings.NewReader(`{"runId":"run-new"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/test-agent-1/restart?projectId=proj-1&runId=run-new", body)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
+		}
+		if mgr.StopCalls() != 1 {
+			t.Fatalf("expected Stop to be called once, got %d", mgr.StopCalls())
+		}
+		if mgr.StartCalls() != 1 {
+			t.Fatalf("expected Start to be called once, got %d", mgr.StartCalls())
+		}
+	})
+
+	t.Run("previousRunId not found without projectId skips bare-slug stop", func(t *testing.T) {
+		srv := newTestServer(t)
+		mgr := srv.manager.(*mockManager)
+		mgr.agents = nil
+
+		body := strings.NewReader(`{"runId":"run-new","previousRunId":"run-old"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/test-agent-1/restart?runId=run-new", body)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
+		}
+		if mgr.StopCalls() != 0 {
+			t.Fatalf("expected Stop not to be called on bare slug when previousRunId is set, got %d", mgr.StopCalls())
+		}
+		if mgr.StartCalls() != 1 {
+			t.Fatalf("expected Start to be called once, got %d", mgr.StartCalls())
+		}
+	})
+}
+
 func TestRestartAgent_BrokerModeSet(t *testing.T) {
 	srv := newTestServer(t)
 	mgr := srv.manager.(*mockManager)

@@ -320,6 +320,30 @@ func (s *Server) runtimeOfManager(mgr agent.Manager) scionrt.Runtime {
 	return nil
 }
 
+// runtimeAndRecordOfManager returns the runtime and build record behind mgr,
+// checking the agent's own runtime, the default pair, auxiliary runtimes, and
+// finally an *agent.AgentManager's runtime.
+func (s *Server) runtimeAndRecordOfManager(ctx context.Context, mgr agent.Manager) (scionrt.Runtime, config.RuntimeBuildRecord) {
+	if own := s.ownRuntimeFor(ctx); own != nil && own.mgr == mgr {
+		return own.rt, own.record
+	}
+	if defMgr, defRT, defRec := s.defaultPair(); mgr == defMgr {
+		return defRT, defRec
+	}
+	s.auxiliaryRuntimesMu.RLock()
+	for _, aux := range s.auxiliaryRuntimes {
+		if aux.Manager == mgr {
+			s.auxiliaryRuntimesMu.RUnlock()
+			return aux.Runtime, aux.Record
+		}
+	}
+	s.auxiliaryRuntimesMu.RUnlock()
+	if am, ok := mgr.(*agent.AgentManager); ok {
+		return am.Runtime, config.RuntimeBuildRecord{}
+	}
+	return nil, config.RuntimeBuildRecord{}
+}
+
 // knownAgentProjectDir returns the .scion directory of the project that holds
 // agent id's files and, when projectID is set, identifies as projectID. The
 // candidates are, in order: a hub-managed project; the linked project at the

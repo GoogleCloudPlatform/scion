@@ -2763,9 +2763,8 @@ func (s *Server) lookupAgentMatchForRun(ctx context.Context, slug, projectID, ru
 		return agentMatch{}, fmt.Errorf("agent '%s' is ambiguous: %d agents match in project %q", slug, len(targets), projectID)
 	case len(targets) == 1:
 		c := targets[0]
-		// Stop only; the record is never consumed here, and a runtime
-		// paired through runtimeOfManager carries no record.
-		return agentMatchFrom(slug, []api.AgentInfo{c.entry}, c.mgr, s.runtimeOfManager(c.mgr), config.RuntimeBuildRecord{})
+		rt, rec := s.runtimeAndRecordOfManager(ctx, c.mgr)
+		return agentMatchFrom(slug, []api.AgentInfo{c.entry}, c.mgr, rt, rec)
 	case listErr != nil:
 		return agentMatch{}, fmt.Errorf("%w: failed to list agents: %w", ErrAgentListUnavailable, listErr)
 	default:

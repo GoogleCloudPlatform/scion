@@ -84,6 +84,7 @@ func TestSwapRuntime_ConcurrentDispatchReadsUnderLock(t *testing.T) {
 		func() { _ = projectFilter("proj-1") },
 		func() { _ = srv.hasRecordlessProber() },
 		func() { _, _ = srv.forcedRuntime() },
+		func() { _, _ = srv.assignDiscoveryClientset(fakeMockManager{}) },
 	}
 	for _, read := range readers {
 		wg.Add(1)
