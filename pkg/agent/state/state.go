@@ -394,6 +394,9 @@ func ParseDeliverySpecEnv(raw string) (api.DeliverySpec, error) {
 		return api.DeliverySpec{}, fmt.Errorf("%s: unknown verify mode %q", HarnessDeliveryEnv, verify)
 	}
 	verifyTimeout := DefaultDeliveryVerifyTimeout
+	if w.VerifyTimeoutMs < 0 {
+		return api.DeliverySpec{}, fmt.Errorf("%s: verify_timeout_ms=%d must be non-negative", HarnessDeliveryEnv, w.VerifyTimeoutMs)
+	}
 	if w.VerifyTimeoutMs > 0 {
 		verifyTimeout = time.Duration(w.VerifyTimeoutMs) * time.Millisecond
 		if verifyTimeout < MinDeliveryVerifyTimeout || verifyTimeout > MaxDeliveryVerifyTimeout {

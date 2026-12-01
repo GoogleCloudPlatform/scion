@@ -140,3 +140,89 @@ profiles:
 		})
 	}
 }
+
+// TestRunAgent_SetsHarnessDeliveryEnv verifies that AgentManager.Start
+// unconditionally injects SCION_HARNESS_DELIVERY from the resolved harness
+// DeliverySpec on both first start and resume, overwriting any template or
+// caller-supplied env value.
+func TestRunAgent_SetsHarnessDeliveryEnv(t *testing.T) {
+	tmpDir := t.TempDir()
+	oldWd, _ := os.Getwd()
+	_ = os.Chdir(tmpDir)
+	t.Cleanup(func() { _ = os.Chdir(oldWd) })
+	t.Setenv("HOME", tmpDir)
+
+	const spoofedValue = `{"verify":"none","retries":0}`
+	globalScionDir := filepath.Join(tmpDir, ".scion")
+	hcDir := filepath.Join(globalScionDir, "harness-configs", "claude-hc")
+	_ = os.MkdirAll(filepath.Join(hcDir, "home"), 0o755)
+	_ = os.WriteFile(filepath.Join(hcDir, "config.yaml"),
+		[]byte("harness: claude\nuser: scion\nimage: scion-claude:latest\ncommand:\n  base: [claude]\n"), 0o644)
+	tplDir := filepath.Join(globalScionDir, "templates", "default")
+	_ = os.MkdirAll(tplDir, 0o755)
+	tplEnv := strings.ReplaceAll(spoofedValue, `"`, `\"`)
+	_ = os.WriteFile(filepath.Join(tplDir, "scion-agent.json"),
+		[]byte(`{"default_harness_config":"claude-hc","env":{"`+state.HarnessDeliveryEnv+`":"`+tplEnv+`"}}`), 0o644)
+	_ = os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte(`schema_version: "1"
+active_profile: local
+profiles:
+  local:
+    runtime: docker
+`), 0o644)
+	projectScionDir := filepath.Join(tmpDir, "project", ".scion")
+	_ = os.MkdirAll(projectScionDir, 0o755)
+
+	var captured runtime.RunConfig
+	mgr := NewManager(&runtime.MockRuntime{
+		ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
+			return []api.AgentInfo{}, nil
+		},
+		RunFunc: func(ctx context.Context, config runtime.RunConfig) (string, error) {
+			captured = config
+			return "mock-id", nil
+		},
+	})
+
+	check := func(step string) {
+		t.Helper()
+		var values []string
+		for _, e := range captured.Env {
+			if v, ok := strings.CutPrefix(e, state.HarnessDeliveryEnv+"="); ok {
+				values = append(values, v)
+			}
+		}
+		if len(values) != 1 {
+			t.Fatalf("%s: %s values = %q, want exactly one", step, state.HarnessDeliveryEnv, values)
+		}
+		got, err := state.ParseDeliverySpecEnv(values[0])
+		if err != nil {
+			t.Fatalf("%s: %s = %q does not parse: %v", step, state.HarnessDeliveryEnv, values[0], err)
+		}
+		if got.Verify != state.DeliveryVerifyHook {
+			t.Fatalf("%s: Verify = %q, want %q", step, got.Verify, state.DeliveryVerifyHook)
+		}
+		if len(got.VerifyEvents) != 1 || got.VerifyEvents[0] != state.DeliveryVerifyEventPromptSubmit {
+			t.Fatalf("%s: VerifyEvents = %v, want [%s]", step, got.VerifyEvents, state.DeliveryVerifyEventPromptSubmit)
+		}
+		if got.VerifyTimeout != 10*time.Second || got.Retries != 1 {
+			t.Fatalf("%s: VerifyTimeout=%v Retries=%d, want 10s / 1", step, got.VerifyTimeout, got.Retries)
+		}
+	}
+
+	allowHydratedTemplate(t, tplDir)
+	if _, err := mgr.Start(context.Background(), api.StartOptions{
+		Name: "delivery-agent", Template: tplDir, ProjectPath: projectScionDir, NoAuth: true,
+	}); err != nil {
+		t.Fatalf("create Start: %v", err)
+	}
+	check("create (template env dropped)")
+
+	captured = runtime.RunConfig{}
+	if _, err := mgr.Start(context.Background(), api.StartOptions{
+		Name: "delivery-agent", ProjectPath: projectScionDir, Resume: true,
+		NoAuth: true, Env: map[string]string{state.HarnessDeliveryEnv: spoofedValue},
+	}); err != nil {
+		t.Fatalf("resume Start: %v", err)
+	}
+	check("resume (caller env overwritten)")
+}

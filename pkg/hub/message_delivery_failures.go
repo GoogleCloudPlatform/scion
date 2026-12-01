@@ -420,7 +420,9 @@ func (s *Server) applyBrokerMessageFailureOutcome(ctx context.Context, brokerID 
 	}
 
 	reason := sanitizeFailureReason(f.Reason)
-	if reason == "" {
+	if f.Code == messageFailureCodeAwaitingSession && f.Reason == "not_ready" {
+		reason = "agent harness did not become ready"
+	} else if reason == "" {
 		reason = "broker delivery failed after buffering"
 	}
 	// One conditional write decides (review R4): a /deliver finish racing

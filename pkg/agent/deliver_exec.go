@@ -36,6 +36,8 @@ const (
 	maxDeliverCapsEntries   = 1024
 )
 
+var deliverCapsRetryBackoff = 100 * time.Millisecond
+
 type deliverCapsPayload struct {
 	V      int      `json:"v"`
 	Verify []string `json:"verify"`
@@ -103,6 +105,25 @@ func (m *AgentManager) probeDeliverSubcommand(ctx context.Context, containerID s
 		}
 		return deliverProbeUnsupported
 	}
+	res := m.runDeliverCapsProbeOnce(ctx, containerID)
+	if res == deliverProbeTransientError && ctx.Err() == nil {
+		// Retry once after a short backoff before surfacing a transient probe
+		// failure (which holds verify=hook deliveries as not_ready).
+		if deliverCapsRetryBackoff > 0 {
+			t := time.NewTimer(deliverCapsRetryBackoff)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return deliverProbeTransientError
+			case <-t.C:
+			}
+		}
+		res = m.runDeliverCapsProbeOnce(ctx, containerID)
+	}
+	return res
+}
+
+func (m *AgentManager) runDeliverCapsProbeOnce(ctx context.Context, containerID string) deliverProbeResult {
 	pctx, cancel := context.WithTimeout(ctx, deliverCapsProbeTimeout)
 	defer cancel()
 	out, err := m.execRunner(containerID).Run(pctx, []string{"sciontool", "deliver", "--capabilities"}, nil)

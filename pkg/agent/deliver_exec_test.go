@@ -217,7 +217,7 @@ func TestDeliverExec_TransientProbeErrorNotCached(t *testing.T) {
 			joined := strings.Join(cmd, " ")
 			if joined == "sciontool deliver --capabilities" {
 				capsProbes++
-				if capsProbes == 1 {
+				if capsProbes <= 2 { // initial probe + single retry both fail transiently
 					return "", context.DeadlineExceeded
 				}
 				return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}`, nil
@@ -247,8 +247,8 @@ func TestDeliverExec_TransientProbeErrorNotCached(t *testing.T) {
 		t.Fatalf("second Message failed: %v", err)
 	}
 
-	if capsProbes != 2 {
-		t.Fatalf("expected 2 capabilities probes after transient error, got %d", capsProbes)
+	if capsProbes != 3 {
+		t.Fatalf("expected 3 capabilities probes (2 on first delivery + 1 on second), got %d", capsProbes)
 	}
 	if sciontoolDeliverCalls != 1 {
 		t.Fatalf("expected second delivery to use sciontool deliver, got %d calls", sciontoolDeliverCalls)
@@ -294,7 +294,7 @@ func TestDeliverExec_EmptyProbeOutputNotCached(t *testing.T) {
 		execHandler: func(cmd []string, _ string) (string, error) {
 			if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
 				capsProbes++
-				if capsProbes == 1 {
+				if capsProbes <= 2 { // initial probe + single retry both return empty stdout
 					return "", nil // exit 0 with empty output must not be cached as unsupported
 				}
 				return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}`, nil
@@ -316,11 +316,49 @@ func TestDeliverExec_EmptyProbeOutputNotCached(t *testing.T) {
 	if err := mgr.Message(context.Background(), "empty-1", "", "second", true); err != nil {
 		t.Fatalf("second Message failed: %v", err)
 	}
-	if capsProbes != 2 {
-		t.Fatalf("expected 2 probes after empty exit-0 output, got %d", capsProbes)
+	if capsProbes != 3 {
+		t.Fatalf("expected 3 probes (2 on first delivery + 1 on second) after empty exit-0 output, got %d", capsProbes)
 	}
 	if sciontoolDeliverCalls != 1 {
 		t.Fatalf("expected second delivery to use sciontool deliver, got %d calls", sciontoolDeliverCalls)
+	}
+}
+
+func TestDeliverExec_ProbeRetriesOnceOnTransientFailure(t *testing.T) {
+	origBackoff := deliverCapsRetryBackoff
+	deliverCapsRetryBackoff = 0
+	t.Cleanup(func() { deliverCapsRetryBackoff = origBackoff })
+
+	capsProbes := 0
+	deliverCalls := 0
+	rt := &deliverExecMockRuntime{
+		agents: []api.AgentInfo{{ID: "retry-1", Name: "retry-1", ContainerID: "ctr-retry-1", ContainerStatus: "running"}},
+		execHandler: func(cmd []string, _ string) (string, error) {
+			joined := strings.Join(cmd, " ")
+			if joined == "sciontool deliver --capabilities" {
+				capsProbes++
+				if capsProbes == 1 {
+					return "", context.DeadlineExceeded
+				}
+				return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}`, nil
+			}
+			if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+				deliverCalls++
+				return `{"v":1,"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}`, nil
+			}
+			return "", errors.New("unexpected legacy exec: " + joined)
+		},
+	}
+
+	mgr := NewManager(rt)
+	defer mgr.Close()
+	mgr.(*AgentManager).newHarness = func(string) api.Harness { return harness.New("claude") }
+
+	if err := mgr.Message(context.Background(), "retry-1", "", "hello retry", true); err != nil {
+		t.Fatalf("expected single probe retry to succeed for verify=hook, got %v", err)
+	}
+	if capsProbes != 2 || deliverCalls != 1 {
+		t.Fatalf("expected capsProbes=2 deliverCalls=1, got %d / %d", capsProbes, deliverCalls)
 	}
 }
 

@@ -16,13 +16,17 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
 )
@@ -237,4 +241,265 @@ func TestRecordPromptEventAndMsReadyMarker(t *testing.T) {
 	if _, err := os.Stat(promptEventsFilePath); !os.IsNotExist(err) {
 		t.Fatalf("expected stale prompt-events file to be removed on new init run, err=%v", err)
 	}
+}
+
+func TestResolveDeliverVerifiedSpec(t *testing.T) {
+	readyRaw := state.FormatReadySpecEnv(api.ReadySpec{
+		Strategy: state.ReadyStrategyHook,
+		Settle:   1500 * time.Millisecond,
+		Timeout:  5 * time.Minute,
+	})
+	deliveryRaw := state.FormatDeliverySpecEnv(api.DeliverySpec{
+		SubmitKeys:       []string{"Enter"},
+		ExtraSubmits:     2,
+		ExtraSubmitDelay: 300 * time.Millisecond,
+		Verify:           state.DeliveryVerifyHook,
+		VerifyEvents:     []string{state.DeliveryVerifyEventPromptSubmit},
+		VerifyTimeout:    15 * time.Second,
+		Retries:          2,
+	})
+	env := map[string]string{
+		state.HarnessReadyEnv:    readyRaw,
+		state.HarnessDeliveryEnv: deliveryRaw,
+	}
+	getenv := func(k string) string { return env[k] }
+
+	spec, err := resolveDeliverVerifiedSpec(getenv, "", []string{"Escape", "C-c"})
+	if err != nil {
+		t.Fatalf("resolveDeliverVerifiedSpec: %v", err)
+	}
+	if spec.ReadyStrategy != state.ReadyStrategyHook || spec.ReadySettle != 1500*time.Millisecond || spec.ReadyTimeout != 5*time.Minute {
+		t.Fatalf("unexpected ready fields: %+v", spec)
+	}
+	if spec.Verify != state.DeliveryVerifyHook || len(spec.VerifyEvents) != 1 || spec.VerifyEvents[0] != state.DeliveryVerifyEventPromptSubmit || spec.VerifyTimeout != 15*time.Second || spec.Retries != 2 {
+		t.Fatalf("unexpected verify fields: %+v", spec)
+	}
+	if len(spec.InterruptKeys) != 2 || spec.InterruptKeys[0] != "Escape" || spec.InterruptKeys[1] != "C-c" {
+		t.Fatalf("unexpected InterruptKeys: %v", spec.InterruptKeys)
+	}
+
+	// --spec-json overrides SCION_HARNESS_DELIVERY.
+	overrideJSON := state.FormatDeliverySpecEnv(api.DeliverySpec{
+		SubmitKeys:    []string{"C-m"},
+		Verify:        state.DeliveryVerifyNone,
+		VerifyTimeout: 5 * time.Second,
+		Retries:       0,
+	})
+	specOverride, err := resolveDeliverVerifiedSpec(getenv, overrideJSON, nil)
+	if err != nil {
+		t.Fatalf("resolveDeliverVerifiedSpec(--spec-json): %v", err)
+	}
+	if specOverride.Verify != state.DeliveryVerifyNone || len(specOverride.SubmitKeys) != 1 || specOverride.SubmitKeys[0] != "C-m" {
+		t.Fatalf("expected --spec-json override, got %+v", specOverride)
+	}
+
+	// Disabled env returns Disabled=true.
+	envDisabled := map[string]string{state.HarnessDeliveryDisabledEnv: "1"}
+	specDis, err := resolveDeliverVerifiedSpec(func(k string) string { return envDisabled[k] }, "", nil)
+	if err != nil || !specDis.Disabled {
+		t.Fatalf("expected Disabled=true, got %+v (err=%v)", specDis, err)
+	}
+}
+
+type fakeDeliverCmdRunner struct {
+	pasteCount int
+	onPaste    func()
+}
+
+func (f *fakeDeliverCmdRunner) Run(_ context.Context, argv []string, stdin io.Reader) (string, error) {
+	if stdin != nil {
+		_, _ = io.ReadAll(stdin)
+	}
+	if len(argv) >= 2 && argv[0] == "tmux" {
+		switch argv[1] {
+		case "display-message":
+			return "1700000000\n", nil
+		case "paste-buffer":
+			f.pasteCount++
+			if f.onPaste != nil {
+				f.onPaste()
+			}
+		}
+	}
+	return "", nil
+}
+
+func TestRunDeliver_DerivedDeadlineAllowsLongReadyTimeouts(t *testing.T) {
+	setup := func(t *testing.T, readySpec api.ReadySpec, delSpec api.DeliverySpec) (dir, initPath, readyPath, timedOutPath, eventsPath, lockPath string) {
+		t.Helper()
+		dir = t.TempDir()
+		initPath = filepath.Join(dir, "init-run")
+		readyPath = filepath.Join(dir, "ready")
+		timedOutPath = filepath.Join(dir, "timedout")
+		eventsPath = filepath.Join(dir, "events")
+		lockPath = filepath.Join(dir, "deliver.lock")
+
+		origInit, origReady, origTO, origEv := initRunFilePath, harnessReadyFilePath, readyTimedOutFilePath, promptEventsFilePath
+		origRunner, origNow, origSleep, origLock, origBusy := deliverRunnerFn, deliverNowFn, deliverSleepFn, deliverLockPath, deliverIsBusyFn
+		origCaps, origDeadline, origSpecJSON, origInt, origNoWait := deliverCapabilitiesFlag, deliverDeadline, deliverSpecJSON, deliverInterrupt, deliverNoReadyWait
+		t.Cleanup(func() {
+			initRunFilePath, harnessReadyFilePath, readyTimedOutFilePath, promptEventsFilePath = origInit, origReady, origTO, origEv
+			deliverRunnerFn, deliverNowFn, deliverSleepFn, deliverLockPath, deliverIsBusyFn = origRunner, origNow, origSleep, origLock, origBusy
+			deliverCapabilitiesFlag, deliverDeadline, deliverSpecJSON, deliverInterrupt, deliverNoReadyWait = origCaps, origDeadline, origSpecJSON, origInt, origNoWait
+			deliverCmd.SetIn(nil)
+			deliverCmd.SetOut(nil)
+		})
+
+		initRunFilePath = initPath
+		harnessReadyFilePath = readyPath
+		readyTimedOutFilePath = timedOutPath
+		promptEventsFilePath = eventsPath
+		deliverLockPath = lockPath
+		deliverCapabilitiesFlag = false
+		deliverDeadline = 0 // no --deadline flag passed
+		deliverSpecJSON = ""
+		deliverInterrupt = false
+		deliverNoReadyWait = false
+		deliverIsBusyFn = func() bool { return false }
+
+		t.Setenv(state.HarnessReadyEnv, state.FormatReadySpecEnv(readySpec))
+		t.Setenv(state.HarnessDeliveryEnv, state.FormatDeliverySpecEnv(delSpec))
+		t.Setenv(state.HarnessDeliveryDisabledEnv, "")
+		return
+	}
+
+	t.Run("verify none with 5m ready timeout pastes after 5m", func(t *testing.T) {
+		readySpec := api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: time.Second, Timeout: 5 * time.Minute}
+		delSpec := api.DeliverySpec{SubmitKeys: []string{"Enter"}, Verify: state.DeliveryVerifyNone}
+		_, initPath, _, _, _, _ := setup(t, readySpec, delSpec)
+
+		if _, err := writeInitRunFile(readySpec); err != nil {
+			t.Fatal(err)
+		}
+
+		// Confirm derived deadline exceeds the 5m ready timeout (would fail under old 120s fixed default).
+		spec, err := resolveDeliverVerifiedSpec(os.Getenv, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		derived := computeDefaultDeliverDeadline(spec, initPath)
+		if derived <= 5*time.Minute {
+			t.Fatalf("derived deadline = %v, want > 5m", derived)
+		}
+
+		// Drive runDeliver with fake clock bounded by the derived deadline.
+		start := time.Unix(1700000000, 0)
+		cur := start
+		runner := &fakeDeliverCmdRunner{}
+		deliverRunnerFn = func() tmuxdeliver.Runner { return runner }
+		deliverNowFn = func() time.Time { return cur }
+		deliverSleepFn = func(ctx context.Context, d time.Duration) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			cur = cur.Add(d)
+			return cur.Sub(start) <= derived
+		}
+
+		var out bytes.Buffer
+		deliverCmd.SetContext(context.Background())
+		deliverCmd.SetIn(strings.NewReader("hello long timeout"))
+		deliverCmd.SetOut(&out)
+		if err := runDeliver(deliverCmd, nil); err != nil {
+			t.Fatalf("runDeliver: %v", err)
+		}
+
+		var res tmuxdeliver.Result
+		if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &res); err != nil {
+			t.Fatalf("unmarshal stdout %q: %v", out.String(), err)
+		}
+		if res.Outcome != tmuxdeliver.OutcomeDelivered || res.Verify != state.DeliveryVerifyNone {
+			t.Fatalf("expected delivered/verify:none after 5m timeout, got %+v", res)
+		}
+		if runner.pasteCount != 1 {
+			t.Fatalf("expected exactly 1 paste after 5m timeout, got %d", runner.pasteCount)
+		}
+		if res.ReadyMS < (5 * time.Minute).Milliseconds() {
+			t.Fatalf("expected ReadyMS >= 300000, got %d", res.ReadyMS)
+		}
+	})
+
+	t.Run("verify hook with 3m ready timeout confirms when marker arrives at 2m30s", func(t *testing.T) {
+		readySpec := api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: time.Second, Timeout: 3 * time.Minute}
+		delSpec := api.DeliverySpec{
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout: 10 * time.Second,
+			Retries:       1,
+		}
+		_, initPath, readyPath, _, eventsPath, _ := setup(t, readySpec, delSpec)
+
+		nonce, err := writeInitRunFile(readySpec)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		spec, err := resolveDeliverVerifiedSpec(os.Getenv, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		derived := computeDefaultDeliverDeadline(spec, initPath)
+		if derived <= 3*time.Minute+20*time.Second {
+			t.Fatalf("derived deadline = %v, want > 3m20s", derived)
+		}
+
+		start := time.Unix(1700000000, 0)
+		cur := start
+		markerWritten := false
+		runner := &fakeDeliverCmdRunner{
+			onPaste: func() {
+				b, _ := json.Marshal(state.PromptEvents{
+					Nonce:    nonce,
+					Seq:      1,
+					AtMS:     cur.UnixMilli(),
+					Event:    state.DeliveryVerifyEventPromptSubmit,
+					EventSeq: map[string]int64{state.DeliveryVerifyEventPromptSubmit: 1},
+				})
+				_ = os.WriteFile(eventsPath, b, 0o644)
+			},
+		}
+		deliverRunnerFn = func() tmuxdeliver.Runner { return runner }
+		deliverNowFn = func() time.Time { return cur }
+		deliverSleepFn = func(ctx context.Context, d time.Duration) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			cur = cur.Add(d)
+			if !markerWritten && cur.Sub(start) >= 150*time.Second {
+				markerWritten = true
+				_ = os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, cur)), 0o644)
+			}
+			return cur.Sub(start) <= derived
+		}
+
+		var out bytes.Buffer
+		deliverCmd.SetContext(context.Background())
+		deliverCmd.SetIn(strings.NewReader("hello hook 3m"))
+		deliverCmd.SetOut(&out)
+		if err := runDeliver(deliverCmd, nil); err != nil {
+			t.Fatalf("runDeliver: %v", err)
+		}
+
+		var res tmuxdeliver.Result
+		if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &res); err != nil {
+			t.Fatalf("unmarshal stdout %q: %v", out.String(), err)
+		}
+		if res.Outcome != tmuxdeliver.OutcomeDelivered || !res.Verified || res.Verify != "hook:prompt-submit" {
+			t.Fatalf("expected verified hook:prompt-submit delivery, got %+v", res)
+		}
+		if runner.pasteCount != 1 {
+			t.Fatalf("expected 1 paste, got %d", runner.pasteCount)
+		}
+	})
+
+	t.Run("stdin exceeding 2 MiB is rejected", func(t *testing.T) {
+		setup(t, api.ReadySpec{Strategy: state.ReadyStrategyDelay}, api.DeliverySpec{Verify: state.DeliveryVerifyNone})
+		deliverCmd.SetContext(context.Background())
+		deliverCmd.SetIn(bytes.NewReader(make([]byte, maxDeliverStdinBytes+1)))
+		deliverCmd.SetOut(io.Discard)
+		if err := runDeliver(deliverCmd, nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("expected stdin size limit error, got %v", err)
+		}
+	})
 }

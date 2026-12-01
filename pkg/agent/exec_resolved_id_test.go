@@ -126,9 +126,9 @@ func countContainerCalls(t *testing.T, logPath string) (lists, execs int) {
 // TestDeliveryFlush_SkipsInnerListOnContainerRuntimes verifies that a buffered
 // delivery flush through AgentManager on Docker, Podman and Apple Container
 // runs exactly 3 List calls (checkDeliveryTarget, waitHarnessReady,
-// findMessageTargetCounted) + 11 exec calls (2 uncached empty-output
-// capabilities probes + 1 readiness probe + 8 tmuxdeliver steps), with 0 inner
-// List calls inside Exec/ExecWithStdin.
+// findMessageTargetCounted) + 13 exec calls (2 uncached empty-output
+// capabilities probes retried once each + 1 readiness probe + 8 tmuxdeliver
+// steps), with 0 inner List calls inside Exec/ExecWithStdin.
 func TestDeliveryFlush_SkipsInnerListOnContainerRuntimes(t *testing.T) {
 	for _, spec := range containerFakeSpecs() {
 		t.Run(spec.name, func(t *testing.T) {
@@ -170,8 +170,8 @@ func TestDeliveryFlush_SkipsInnerListOnContainerRuntimes(t *testing.T) {
 			}
 
 			lists, execs := countContainerCalls(t, logPath)
-			if lists != 3 || execs != 11 {
-				t.Fatalf("%s delivery flush counts: lists=%d execs=%d, want lists=3 execs=11", spec.name, lists, execs)
+			if lists != 3 || execs != 13 {
+				t.Fatalf("%s delivery flush counts: lists=%d execs=%d, want lists=3 execs=13", spec.name, lists, execs)
 			}
 		})
 	}

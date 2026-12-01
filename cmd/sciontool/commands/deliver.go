@@ -35,7 +35,16 @@ import (
 
 const (
 	defaultDeliverDeadline = 120 * time.Second
+	deliverDeadlineMargin  = 30 * time.Second
 	maxDeliverStdinBytes   = 2 << 20 // 2 MiB
+)
+
+var (
+	deliverRunnerFn = func() tmuxdeliver.Runner { return &sciontoolTmuxRunner{} }
+	deliverNowFn    func() time.Time
+	deliverSleepFn  func(context.Context, time.Duration) bool
+	deliverLockPath string
+	deliverIsBusyFn func() bool
 )
 
 type deliverCapabilities struct {
@@ -69,7 +78,7 @@ func init() {
 	deliverCmd.Flags().StringArrayVar(&deliverMessageIDs, "message-id", nil, "Hub message ID(s) carried in this delivery (informational)")
 	deliverCmd.Flags().BoolVar(&deliverInterrupt, "interrupt", false, "Send interrupt keys before pasting")
 	deliverCmd.Flags().BoolVar(&deliverNoReadyWait, "no-ready-wait", false, "Skip the readiness wait before pasting when verify=none (ignored when verify=hook)")
-	deliverCmd.Flags().DurationVar(&deliverDeadline, "deadline", defaultDeliverDeadline, "Overall deadline for readiness, paste, and confirmation")
+	deliverCmd.Flags().DurationVar(&deliverDeadline, "deadline", 0, "Overall deadline for readiness, paste, and confirmation (0 derives from the resolved delivery/ready spec)")
 	deliverCmd.Flags().StringVar(&deliverSpecJSON, "spec-json", "", "JSON override for the delivery spec (same schema as SCION_HARNESS_DELIVERY)")
 	deliverCmd.Flags().StringArrayVar(&deliverInterruptKeys, "interrupt-key", nil, "Tmux key(s) to send when --interrupt is set")
 }
@@ -104,19 +113,23 @@ func runDeliver(cmd *cobra.Command, _ []string) error {
 
 	deadline := deliverDeadline
 	if deadline <= 0 {
-		deadline = defaultDeliverDeadline
+		deadline = computeDefaultDeliverDeadline(spec, initRunFilePath)
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), deadline)
 	defer cancel()
 
 	res := tmuxdeliver.DeliverVerified(ctx, spec, string(rawStdin), tmuxdeliver.VerifiedOptions{
-		Runner:            &sciontoolTmuxRunner{},
+		Runner:            deliverRunnerFn(),
 		Interrupt:         deliverInterrupt,
 		SkipReadyWait:     deliverNoReadyWait,
 		InitRunPath:       initRunFilePath,
 		ReadyMarkerPath:   harnessReadyFilePath,
 		ReadyTimedOutPath: readyTimedOutFilePath,
 		PromptEventsPath:  promptEventsFilePath,
+		LockPath:          deliverLockPath,
+		IsBusy:            deliverIsBusyFn,
+		Now:               deliverNowFn,
+		Sleep:             deliverSleepFn,
 	})
 
 	b, err := json.Marshal(res)
@@ -125,6 +138,73 @@ func runDeliver(cmd *cobra.Command, _ []string) error {
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
 	return err
+}
+
+// computeDefaultDeliverDeadline derives a command-level deadline that covers
+// the resolved readiness timeout, settle period, verification/retry budget,
+// extra-submit delays, and a safety margin, floored at defaultDeliverDeadline.
+// This ensures legal harness ready timeouts (up to state.MaxReadyTimeout = 10m)
+// and multi-attempt confirm windows are never prematurely cut off.
+func computeDefaultDeliverDeadline(spec tmuxdeliver.VerifiedSpec, initRunPath string) time.Duration {
+	strategy := spec.ReadyStrategy
+	settle := spec.ReadySettle
+	timeout := spec.ReadyTimeout
+
+	if initRunPath != "" {
+		if raw, err := os.ReadFile(initRunPath); err == nil {
+			if run, parsed := state.ParseInitRunSpec(string(raw)); parsed {
+				if strategy == "" {
+					strategy = run.Spec.Strategy
+				}
+				if run.HasSpec {
+					if settle <= 0 {
+						settle = run.Spec.Settle
+					}
+					if timeout <= 0 && run.Mode == state.ReadyModeHook {
+						timeout = run.Spec.Timeout
+					}
+				}
+			}
+		}
+	}
+	if strategy == "" {
+		strategy = state.ReadyStrategyDelay
+	}
+	def := state.DefaultReadySpec(strategy)
+	if settle < 0 {
+		settle = def.Settle
+	}
+	if timeout <= 0 {
+		if strategy == state.ReadyStrategyHook {
+			timeout = def.Timeout
+		} else {
+			timeout = settle + 30*time.Second
+		}
+	}
+
+	attempts := 1
+	var verifyBudget time.Duration
+	if spec.Verify == state.DeliveryVerifyHook {
+		if spec.Retries > 0 {
+			attempts = 1 + spec.Retries
+		}
+		vt := spec.VerifyTimeout
+		if vt <= 0 {
+			vt = state.DefaultDeliveryVerifyTimeout
+		}
+		verifyBudget = time.Duration(attempts) * vt
+	}
+
+	var extraBudget time.Duration
+	if spec.ExtraSubmits > 0 && spec.ExtraSubmitDelay > 0 {
+		extraBudget = time.Duration(attempts) * time.Duration(spec.ExtraSubmits) * spec.ExtraSubmitDelay
+	}
+
+	total := timeout + settle + verifyBudget + extraBudget + deliverDeadlineMargin
+	if total < defaultDeliverDeadline {
+		total = defaultDeliverDeadline
+	}
+	return total
 }
 
 func resolveDeliverVerifiedSpec(getenv func(string) string, specJSON string, interruptKeys []string) (tmuxdeliver.VerifiedSpec, error) {

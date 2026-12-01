@@ -325,6 +325,24 @@ func TestBrokerMessageDeliveryOutcomeMapping_AndUnknownFields(t *testing.T) {
 		assert.Equal(t, "not_ready", got.DeliveryOutcome.Outcome)
 	})
 
+	t.Run("not_ready hold refused fails row with human-readable reason", func(t *testing.T) {
+		// A row already in partial cannot be held by HoldMessageAwaitingSession
+		// (only pending|dispatched are holdable), so it falls through to
+		// FailUndeliveredMessage and must get a human-readable reason instead
+		// of the bare wire token "not_ready".
+		id := makeMsg(store.MessageDispatchPartial)
+		raw := `{"failures":[{"messageId":"` + id + `","agentId":"` + target.ID + `","code":"awaiting_session","reason":"not_ready"}]}`
+		rr, resp := postRaw(raw)
+		require.Equal(t, http.StatusOK, rr.Code)
+		assert.Equal(t, 1, resp.Marked)
+
+		got, err := s.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageDispatchFailed, got.DispatchState)
+		require.NotNil(t, got.DispatchFailureReason)
+		assert.Equal(t, "agent harness did not become ready", *got.DispatchFailureReason)
+	})
+
 	t.Run("unknown delivery outcome is ignored", func(t *testing.T) {
 		id := makeMsg(store.MessageDispatchDispatched)
 		raw := `{"failures":[],"deliveries":[{"messageId":"` + id + `","agentId":"` + target.ID + `","outcome":"not_ready_timeout","stage":"ready","verified":false,"attempts":1}]}`
