@@ -1208,8 +1208,8 @@ func printWorkstationQuickstart(settingsMissingBeforeStart bool, globalDir strin
 			serverToken = readServerDevToken(serverCfg, globalDir)
 		}
 		if serverUp && hubEnabled && tokenAllowed {
-			status, statusErr = retryQuickstartOnboardingStatus(func() (onboardingStatusResult, error) {
-				return quickstartOnboardingStatus(baseURL, serverToken)
+			status, statusErr = retryQuickstartOnboardingStatus(func(timeout time.Duration) (onboardingStatusResult, error) {
+				return quickstartOnboardingStatus(baseURL, serverToken, timeout)
 			})
 		}
 		if statusErr != nil {
