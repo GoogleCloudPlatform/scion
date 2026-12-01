@@ -7573,6 +7573,10 @@ func relayBrokerRefusalWithDefaultTier(w http.ResponseWriter, err error, tier *d
 	case se.StatusCode == http.StatusBadRequest && code == hostedguard.ErrorCode:
 		// A hosted broker refused member-written config. The broker's
 		// text names the field and entry only, never a host path or value.
+	case se.StatusCode == http.StatusBadRequest && code == api.LaunchCodeAgentPolicyRefused:
+		// A broker policy refused the start (operator agent_policy or
+		// host-networking metadata policy). The broker's text is fixed or
+		// bounded public text, never a host path or raw runtime error.
 	case se.StatusCode == http.StatusPreconditionFailed && code == api.BrokerErrCodeUnsupportedCapability:
 	case se.StatusCode == http.StatusUnprocessableEntity && code == harnessConfigUnusableErrorCode:
 	case se.StatusCode == http.StatusUnprocessableEntity && code == storageMigrationRequiredErrorCode:

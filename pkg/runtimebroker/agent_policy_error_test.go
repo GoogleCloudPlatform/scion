@@ -81,3 +81,74 @@ func TestClassifyStartError_AgentPolicy(t *testing.T) {
 		}
 	}
 }
+
+func hostNetworkRefusalErr(t *testing.T, reason string) error {
+	t.Helper()
+	return fmt.Errorf("start /var/lib/scion/hostnet-internal: %w", agent.NewHostNetworkRefusal(reason, "hostnet-agent-marker"))
+}
+
+func TestClassifyStartError_HostNetworkRefusal(t *testing.T) {
+	reasons := []struct {
+		reason  string
+		wantSub string
+	}{
+		{agent.HostNetworkRefusalCloudHost, "detected cloud host"},
+		{agent.HostNetworkRefusalStrict, "SCION_HOST_NETWORK_BLOCK_POLICY refuses"},
+		{agent.HostNetworkRefusalAssignUnsupported, `GCP metadata mode "assign" is not supported under host networking`},
+	}
+	for _, tc := range reasons {
+		for _, kind := range []string{store.LaunchKindCreate, store.LaunchKindStart} {
+			t.Run(tc.reason+"/"+kind, func(t *testing.T) {
+				code, _, msg := classifyStartError(context.Background(), hostNetworkRefusalErr(t, tc.reason), "", "", kind)
+				if code != api.LaunchCodeAgentPolicyRefused {
+					t.Errorf("code = %q, want %q", code, api.LaunchCodeAgentPolicyRefused)
+				}
+				if !strings.Contains(msg, tc.wantSub) {
+					t.Errorf("message = %q, want substring %q", msg, tc.wantSub)
+				}
+				if !strings.Contains(msg, "SCION_SERVER_BASE_URL") {
+					t.Errorf("message = %q, want remedy naming SCION_SERVER_BASE_URL", msg)
+				}
+				for _, forbidden := range []string{"/var/lib/scion/hostnet-internal", "hostnet-agent-marker"} {
+					if strings.Contains(msg, forbidden) {
+						t.Errorf("message %q leaked %q", msg, forbidden)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHostNetworkRefusal_DispatchPathsAnswer400(t *testing.T) {
+	cases := []struct{ name, path, body, op string }{
+		{"create sync start", "/api/v1/agents", `{"name": "h1", "id": "id-h1", "slug": "h1", "requestId": "req-h1", "config": {"template": "none"}}`, "create agent"},
+		{"start", "/api/v1/agents/h2/start", `{"runId": "run-h2"}`, "start agent"},
+		{"restart", "/api/v1/agents/h3/restart", `{"runId": "run-h3"}`, "restart agent"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := dispatchTestEnv(t, true)
+			srv.manager = &unusableManager{at: "start", err: hostNetworkRefusalErr(t, agent.HostNetworkRefusalCloudHost)}
+			code, body := postJSON(t, srv, tc.path, tc.body)
+			if code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", code, body)
+			}
+			var resp ErrorResponse
+			if err := json.Unmarshal([]byte(body), &resp); err != nil {
+				t.Fatalf("not an ErrorResponse: %v: %s", err, body)
+			}
+			if resp.Error.Code != api.LaunchCodeAgentPolicyRefused {
+				t.Errorf("code = %q, want %q", resp.Error.Code, api.LaunchCodeAgentPolicyRefused)
+			}
+			if !strings.HasPrefix(resp.Error.Message, "Failed to "+tc.op+": ") ||
+				!strings.Contains(resp.Error.Message, "detected cloud host") ||
+				!strings.Contains(resp.Error.Message, "SCION_HOST_NETWORK_BLOCK_POLICY") {
+				t.Errorf("message = %q, want the public host-network refusal", resp.Error.Message)
+			}
+			if strings.Contains(resp.Error.Message, "/var/lib/scion/hostnet-internal") ||
+				strings.Contains(resp.Error.Message, "hostnet-agent-marker") {
+				t.Errorf("message %q leaked internal detail", resp.Error.Message)
+			}
+		})
+	}
+}

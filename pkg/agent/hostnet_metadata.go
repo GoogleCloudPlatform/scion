@@ -14,8 +14,6 @@
 
 package agent
 
-import "fmt"
-
 const hostNetworkMode = "host"
 
 // hostNetworkMetadataFix is the remedy named in the refusal and the warning
@@ -70,8 +68,7 @@ func checkHostNetworkMetadata(agentName, runtimeName, networkMode string, env []
 		return "", nil
 	}
 	if metadataModeIn(env, "assign") {
-		return "", &hostNetworkRefusal{reason: hostNetworkRefusalAssignUnsupported,
-			msg: fmt.Sprintf("cannot start agent %q: GCP metadata mode \"assign\" is not supported under host networking; %s", agentName, hostNetworkMetadataFix)}
+		return "", NewHostNetworkRefusal(HostNetworkRefusalAssignUnsupported, agentName)
 	}
 	if metadataModeIn(env, "block") {
 		return hostNetworkBlockPolicy(agentName, hostNetworkMetadataWarning)
