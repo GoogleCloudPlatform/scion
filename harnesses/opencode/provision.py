@@ -38,9 +38,10 @@ This script's job is therefore minimal:
      and resume-time consistency).
   4. Write outputs/env.json — always carries SCION_USAGE_SOURCE=hooks (the
      D10 opt-in for hook-sourced usage; see dialect.yaml); for vertex-ai it
-     additionally contains ${VAR} placeholders so the host can expand at
-     launch. For api-key/auth-file, that usage-source entry is the only one
-     (the harness child otherwise inherits the projected env as-is).
+     additionally carries resolved Vertex AI project/location values (omitting
+     any key with no resolved value). For api-key/auth-file, that usage-source
+     entry is the only one (the harness child otherwise inherits the projected
+     env as-is).
 
 The script is intentionally stdlib-only so it works on any container image
 that ships python3 (declared in config.yaml's required_image_tools).
@@ -95,6 +96,20 @@ AUTH = sh.AuthSpec(
 _VERTEX_PROJECT_VARS = ("GOOGLE_CLOUD_PROJECT", "VERTEXAI_PROJECT")
 # Shared precedence LOCATION > REGION (ptone/scion#4719), then VERTEX_LOCATION.
 _VERTEX_LOCATION_VARS = sh.vertex_location_keys(include_ml_region=False, fallback=("VERTEX_LOCATION",))
+# Vertex AI discovery names: project and location, never credentials.
+_VERTEX_DISCOVERY_KEYS = frozenset((*_VERTEX_PROJECT_VARS, *_VERTEX_LOCATION_VARS))
+
+
+def _read_vertex(ctx: sh.ProvisionContext, name: str) -> str:
+    """Read a Vertex AI discovery value ("" when unset).
+
+    Order: a staged secret file, then the process env for auth candidate
+    names. Only names in _VERTEX_DISCOVERY_KEYS are accepted, so a
+    credential cannot take the process-env fallback through this helper.
+    """
+    if name not in _VERTEX_DISCOVERY_KEYS:
+        raise ValueError(f"{name} is not a Vertex AI discovery name")
+    return ctx.read_secret(name, env_fallback=name in ctx.env_keys)
 
 
 def _has_vertex(ctx: sh.ProvisionContext) -> bool:
@@ -128,26 +143,33 @@ def _select_vertex_explicit(ctx: sh.ProvisionContext) -> sh.ResolvedAuth:
 
 
 def _vertex_env_overlay(ctx: sh.ProvisionContext) -> dict[str, str]:
-    """Build vertex env.json with ${VAR} placeholders (§4.2)."""
+    """Build vertex env.json with resolved Vertex AI discovery values.
+
+    The overlay is applied literally by sciontool, so a key with no value from
+    either a staged secret or the process environment is left out instead of
+    emitting a ${VAR} placeholder (ptone/scion#7315).
+    """
     env_keys = ctx.env_keys
     project_key = next((k for k in _VERTEX_PROJECT_VARS if k in env_keys), "")
     location_key = next((k for k in _VERTEX_LOCATION_VARS if k in env_keys), "")
     if location_key in (sh.VERTEX_LOCATION_KEY, sh.VERTEX_REGION_KEY):
         sh.warn_vertex_location_conflict(
-            lambda k: ctx.read_secret(k, env_fallback=True) if k in env_keys else "",
+            lambda k: _read_vertex(ctx, k) if k in env_keys else "",
             ctx.warn,
         )
 
     env: dict[str, str] = {}
     if project_key:
-        placeholder = f"${{{project_key}}}"
-        env["VERTEXAI_PROJECT"] = placeholder
-        env["GOOGLE_CLOUD_PROJECT"] = placeholder
+        project = _read_vertex(ctx, project_key)
+        if project:
+            env["VERTEXAI_PROJECT"] = project
+            env["GOOGLE_CLOUD_PROJECT"] = project
     if location_key:
-        placeholder = f"${{{location_key}}}"
-        env["VERTEX_LOCATION"] = placeholder
-        env["GOOGLE_CLOUD_REGION"] = placeholder
-        env["VERTEXAI_LOCATION"] = placeholder
+        location = _read_vertex(ctx, location_key)
+        if location:
+            env["VERTEX_LOCATION"] = location
+            env["GOOGLE_CLOUD_REGION"] = location
+            env["VERTEXAI_LOCATION"] = location
     return env
 
 

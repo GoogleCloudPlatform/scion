@@ -120,7 +120,11 @@ class OpencodeProvisionTest(unittest.TestCase):
             ):
                 env = _invoke(tmp, env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"], explicit_type="vertex-ai")
         self.assertEqual(env["SCION_USAGE_SOURCE"], "hooks")
-        self.assertIn("VERTEXAI_PROJECT", env)
+        self.assertEqual(env["VERTEXAI_PROJECT"], "proj-1")
+        self.assertEqual(env["GOOGLE_CLOUD_PROJECT"], "proj-1")
+        self.assertEqual(env["VERTEX_LOCATION"], "us-central1")
+        self.assertEqual(env["GOOGLE_CLOUD_REGION"], "us-central1")
+        self.assertEqual(env["VERTEXAI_LOCATION"], "us-central1")
 
 
 class ModelResolutionTest(unittest.TestCase):
@@ -539,17 +543,54 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(home_dir, ".opencode.json")))
 
 
-class VertexLocationPrecedenceTest(unittest.TestCase):
-    """GOOGLE_CLOUD_LOCATION wins over GOOGLE_CLOUD_REGION (ptone/scion#4719)."""
+def _write_secrets(home: str, values: dict[str, str]) -> dict[str, str]:
+    """Stage env secret files under home; returns name -> path."""
+    secrets = os.path.join(home, "secrets")
+    os.makedirs(secrets, exist_ok=True)
+    paths: dict[str, str] = {}
+    for key, value in values.items():
+        paths[key] = os.path.join(secrets, key)
+        with open(paths[key], "w", encoding="utf-8") as f:
+            f.write(value)
+    return paths
 
-    def _overlay(self, env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+
+class VertexLocationPrecedenceTest(unittest.TestCase):
+    """GOOGLE_CLOUD_LOCATION wins over GOOGLE_CLOUD_REGION (ptone/scion#4719)
+    and Vertex overlay drops unset values instead of writing ${VAR} placeholders
+    (ptone/scion#7315).
+    """
+
+    _ALL_VERTEX_ENV = (
+        "GOOGLE_CLOUD_PROJECT",
+        "VERTEXAI_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "GOOGLE_CLOUD_REGION",
+        "CLOUD_ML_REGION",
+        "VERTEX_LOCATION",
+    )
+
+    def _overlay(
+        self,
+        env: dict[str, str],
+        *,
+        env_vars: list[str] | None = None,
+        secrets: dict[str, str] | None = None,
+    ) -> tuple[dict[str, str], list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
             bundle = os.path.join(tmp, ".scion", "harness")
             os.makedirs(os.path.join(bundle, "inputs"))
+            candidates: dict[str, object] = {
+                "env_vars": list(env) if env_vars is None else list(env_vars),
+            }
+            if secrets:
+                candidates["env_secret_files"] = _write_secrets(tmp, secrets)
             with open(os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8") as f:
-                json.dump({"env_vars": list(env)}, f)
-            clear = {k: "" for k in ("GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_REGION", "CLOUD_ML_REGION", "VERTEX_LOCATION")}
-            with unittest.mock.patch.dict(os.environ, {**clear, **env}):
+                json.dump(candidates, f)
+            with unittest.mock.patch.dict(os.environ, {}, clear=False):
+                for k in self._ALL_VERTEX_ENV:
+                    os.environ.pop(k, None)
+                os.environ.update(env)
                 ctx = scion_harness.ProvisionContext("opencode", {"harness_bundle_dir": bundle})
                 warnings: list[str] = []
                 ctx.warn = warnings.append
@@ -561,14 +602,19 @@ class VertexLocationPrecedenceTest(unittest.TestCase):
             "GOOGLE_CLOUD_REGION": "us-central1",
             "GOOGLE_CLOUD_LOCATION": "europe-west4",
         })
-        self.assertEqual(overlay["VERTEX_LOCATION"], "${GOOGLE_CLOUD_LOCATION}")
-        self.assertEqual(overlay["GOOGLE_CLOUD_REGION"], "${GOOGLE_CLOUD_LOCATION}")
+        self.assertEqual(overlay["VERTEXAI_PROJECT"], "proj-1")
+        self.assertEqual(overlay["GOOGLE_CLOUD_PROJECT"], "proj-1")
+        self.assertEqual(overlay["VERTEX_LOCATION"], "europe-west4")
+        self.assertEqual(overlay["GOOGLE_CLOUD_REGION"], "europe-west4")
+        self.assertEqual(overlay["VERTEXAI_LOCATION"], "europe-west4")
         self.assertEqual(len(warnings), 1)
         self.assertIn("GOOGLE_CLOUD_REGION", warnings[0])
 
     def test_region_alone(self) -> None:
         overlay, warnings = self._overlay({"GOOGLE_CLOUD_PROJECT": "proj-1", "GOOGLE_CLOUD_REGION": "us-central1"})
-        self.assertEqual(overlay["VERTEX_LOCATION"], "${GOOGLE_CLOUD_REGION}")
+        self.assertEqual(overlay["VERTEX_LOCATION"], "us-central1")
+        self.assertEqual(overlay["GOOGLE_CLOUD_REGION"], "us-central1")
+        self.assertEqual(overlay["VERTEXAI_LOCATION"], "us-central1")
         self.assertEqual(warnings, [])
 
     def test_location_beats_vertex_location(self) -> None:
@@ -577,7 +623,7 @@ class VertexLocationPrecedenceTest(unittest.TestCase):
             "VERTEX_LOCATION": "asia-east1",
             "GOOGLE_CLOUD_LOCATION": "europe-west4",
         })
-        self.assertEqual(overlay["VERTEX_LOCATION"], "${GOOGLE_CLOUD_LOCATION}")
+        self.assertEqual(overlay["VERTEX_LOCATION"], "europe-west4")
         self.assertEqual(warnings, [])
 
     def test_cloud_ml_region_not_read(self) -> None:
@@ -587,31 +633,99 @@ class VertexLocationPrecedenceTest(unittest.TestCase):
             "CLOUD_ML_REGION": "europe-west4",
             "VERTEX_LOCATION": "asia-east1",
         })
-        self.assertEqual(overlay["VERTEX_LOCATION"], "${VERTEX_LOCATION}")
+        self.assertEqual(overlay["VERTEX_LOCATION"], "asia-east1")
         self.assertEqual(warnings, [])
+
+    def test_unset_candidates_are_omitted_without_placeholders(self) -> None:
+        # Candidates with neither a staged secret nor a process-env value are
+        # left out of the overlay rather than written as literal ${KEY}
+        # placeholders (ptone/scion#7315).
+        overlay, warnings = self._overlay(
+            {},
+            env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION", "GOOGLE_CLOUD_LOCATION"],
+        )
+        self.assertEqual(overlay, {})
+        self.assertEqual(warnings, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.dict(os.environ, {}, clear=False):
+                for k in self._ALL_VERTEX_ENV:
+                    os.environ.pop(k, None)
+                env = _invoke(
+                    tmp,
+                    env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"],
+                    explicit_type="vertex-ai",
+                )
+        self.assertEqual(env, {"SCION_USAGE_SOURCE": "hooks"})
+
+    def test_staged_secret_wins_over_process_env(self) -> None:
+        overlay, warnings = self._overlay(
+            {"GOOGLE_CLOUD_PROJECT": "proj-env", "GOOGLE_CLOUD_LOCATION": "loc-env"},
+            env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+            secrets={"GOOGLE_CLOUD_PROJECT": "proj-staged", "GOOGLE_CLOUD_LOCATION": "loc-staged"},
+        )
+        self.assertEqual(overlay, {
+            "VERTEXAI_PROJECT": "proj-staged",
+            "GOOGLE_CLOUD_PROJECT": "proj-staged",
+            "VERTEX_LOCATION": "loc-staged",
+            "GOOGLE_CLOUD_REGION": "loc-staged",
+            "VERTEXAI_LOCATION": "loc-staged",
+        })
+        self.assertEqual(warnings, [])
+
+    def test_staged_secret_location_conflict_warns(self) -> None:
+        overlay, warnings = self._overlay(
+            {"GOOGLE_CLOUD_LOCATION": "same-env", "GOOGLE_CLOUD_REGION": "same-env"},
+            env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION", "GOOGLE_CLOUD_LOCATION"],
+            secrets={
+                "GOOGLE_CLOUD_PROJECT": "proj-staged",
+                "GOOGLE_CLOUD_REGION": "us-central1",
+                "GOOGLE_CLOUD_LOCATION": "europe-west4",
+            },
+        )
+        self.assertEqual(overlay["VERTEX_LOCATION"], "europe-west4")
+        self.assertEqual(overlay["GOOGLE_CLOUD_REGION"], "europe-west4")
+        self.assertEqual(overlay["VERTEXAI_LOCATION"], "europe-west4")
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("GOOGLE_CLOUD_REGION", warnings[0])
+
+    def test_vertexai_project_without_location_value_omits_location_keys(self) -> None:
+        overlay, warnings = self._overlay(
+            {"VERTEXAI_PROJECT": "proj-vertexai"},
+            env_vars=["VERTEXAI_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+        )
+        self.assertEqual(overlay, {
+            "VERTEXAI_PROJECT": "proj-vertexai",
+            "GOOGLE_CLOUD_PROJECT": "proj-vertexai",
+        })
+        self.assertEqual(warnings, [])
+
+    def test_read_vertex_rejects_credential_names(self) -> None:
+        # The process-env fallback is limited to opencode's Vertex discovery names.
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = os.path.join(tmp, ".scion", "harness")
+            os.makedirs(os.path.join(bundle, "inputs"))
+            with open(os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8") as f:
+                json.dump({"env_vars": ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUD_ML_REGION"]}, f)
+            ctx = scion_harness.ProvisionContext("opencode", {"harness_bundle_dir": bundle})
+            for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUD_ML_REGION"):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    provision._read_vertex(ctx, name)
 
     def test_secret_file_only_location_not_compared(self) -> None:
         # opencode resolves the location only from candidate env_vars. A
         # LOCATION staged only as a secret file is not used, so it must not
         # produce a "using GOOGLE_CLOUD_LOCATION" warning (ptone/scion#4719).
-        with tempfile.TemporaryDirectory() as tmp:
-            bundle = os.path.join(tmp, ".scion", "harness")
-            os.makedirs(os.path.join(bundle, "inputs"))
-            secret = os.path.join(tmp, "GOOGLE_CLOUD_LOCATION")
-            with open(secret, "w", encoding="utf-8") as f:
-                f.write("europe-west4")
-            with open(os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8") as f:
-                json.dump({
-                    "env_vars": ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"],
-                    "env_secret_files": {"GOOGLE_CLOUD_LOCATION": secret},
-                }, f)
-            clear = {k: "" for k in ("GOOGLE_CLOUD_LOCATION", "CLOUD_ML_REGION", "VERTEX_LOCATION")}
-            with unittest.mock.patch.dict(os.environ, {**clear, "GOOGLE_CLOUD_REGION": "us-central1"}):
-                ctx = scion_harness.ProvisionContext("opencode", {"harness_bundle_dir": bundle})
-                warnings: list[str] = []
-                ctx.warn = warnings.append
-                overlay = provision._vertex_env_overlay(ctx)
-        self.assertEqual(overlay["VERTEX_LOCATION"], "${GOOGLE_CLOUD_REGION}")
+        overlay, warnings = self._overlay(
+            {"GOOGLE_CLOUD_REGION": "us-central1"},
+            env_vars=["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"],
+            secrets={"GOOGLE_CLOUD_LOCATION": "europe-west4"},
+        )
+        self.assertEqual(overlay, {
+            "VERTEX_LOCATION": "us-central1",
+            "GOOGLE_CLOUD_REGION": "us-central1",
+            "VERTEXAI_LOCATION": "us-central1",
+        })
         self.assertEqual(warnings, [])
 
 
