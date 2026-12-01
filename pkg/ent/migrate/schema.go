@@ -3504,6 +3504,60 @@ var (
 			},
 		},
 	}
+	// RuleProposalsColumns holds the columns for the "rule_proposals" table.
+	RuleProposalsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "consumer", Type: field.TypeString, Size: 32},
+		{Name: "target_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "base_revision", Type: field.TypeInt64, Nullable: true},
+		{Name: "verb", Type: field.TypeEnum, Enums: []string{"create", "update", "delete", "enable", "mode_change"}},
+		{Name: "content", Type: field.TypeString, Size: 2147483647},
+		{Name: "content_digest", Type: field.TypeString, Size: 71},
+		{Name: "proposer_principal_kind", Type: field.TypeString, Size: 32},
+		{Name: "proposer_principal_id", Type: field.TypeString, Size: 128},
+		{Name: "status", Type: field.TypeEnum, Enums: []string{"pending", "approved", "rejected", "withdrawn", "stale", "expired"}, Default: "pending"},
+		{Name: "approver_principal_kind", Type: field.TypeString, Nullable: true, Size: 32},
+		{Name: "approver_principal_id", Type: field.TypeString, Nullable: true, Size: 128},
+		{Name: "decision_ref", Type: field.TypeString, Nullable: true, Size: 256},
+		{Name: "decided_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime},
+	}
+	// RuleProposalsTable holds the schema information for the "rule_proposals" table.
+	RuleProposalsTable = &schema.Table{
+		Name:       "rule_proposals",
+		Columns:    RuleProposalsColumns,
+		PrimaryKey: []*schema.Column{RuleProposalsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "ruleproposal_project_id_consumer_status_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{RuleProposalsColumns[1], RuleProposalsColumns[2], RuleProposalsColumns[10], RuleProposalsColumns[15]},
+			},
+			{
+				Name:    "ruleproposal_project_id_proposer_principal_id_status",
+				Unique:  false,
+				Columns: []*schema.Column{RuleProposalsColumns[1], RuleProposalsColumns[9], RuleProposalsColumns[10]},
+			},
+			{
+				Name:    "ruleproposal_status_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{RuleProposalsColumns[10], RuleProposalsColumns[17]},
+			},
+			{
+				Name:    "ruleproposal_project_id_consumer_target_id_status",
+				Unique:  false,
+				Columns: []*schema.Column{RuleProposalsColumns[1], RuleProposalsColumns[2], RuleProposalsColumns[3], RuleProposalsColumns[10]},
+			},
+			{
+				Name:    "ruleproposal_decision_ref",
+				Unique:  false,
+				Columns: []*schema.Column{RuleProposalsColumns[13]},
+			},
+		},
+	}
 	// RunAttributionColumns holds the columns for the "run_attribution" table.
 	RunAttributionColumns = []*schema.Column{
 		{Name: "run_id", Type: field.TypeString},
@@ -5611,6 +5665,7 @@ var (
 		RelayInstancesTable,
 		RoleBindingsTable,
 		RoleDefinitionsTable,
+		RuleProposalsTable,
 		RunAttributionTable,
 		RuntimeBrokersTable,
 		RuntimeOrphansTable,
@@ -5881,6 +5936,9 @@ func init() {
 		Table: "relay_instances",
 	}
 	RoleBindingsTable.ForeignKeys[0].RefTable = RoleDefinitionsTable
+	RuleProposalsTable.Annotation = &entsql.Annotation{
+		Table: "rule_proposals",
+	}
 	RunAttributionTable.Annotation = &entsql.Annotation{
 		Table: "run_attribution",
 	}

@@ -631,6 +631,9 @@ type Store interface {
 	// Project-scoped message admission policies and decisions (ptone/scion#8047)
 	MessagePolicyStore
 
+	// Consumer-neutral agent rule proposals (ptone/scion#10464)
+	RuleProposalStore
+
 	// Tokenomics Track 1 operational usage ledger (ptone/scion#9233)
 	UsageLedgerStore
 

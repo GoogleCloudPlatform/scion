@@ -100,6 +100,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/ruleproposal"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimeorphan"
@@ -245,6 +246,7 @@ const (
 	TypeRelayInstance                 = "RelayInstance"
 	TypeRoleBinding                   = "RoleBinding"
 	TypeRoleDefinition                = "RoleDefinition"
+	TypeRuleProposal                  = "RuleProposal"
 	TypeRunAttribution                = "RunAttribution"
 	TypeRuntimeBroker                 = "RuntimeBroker"
 	TypeRuntimeOrphan                 = "RuntimeOrphan"
@@ -100972,6 +100974,1356 @@ func (m *RoleDefinitionMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown RoleDefinition edge %s", name)
+}
+
+// RuleProposalMutation represents an operation that mutates the RuleProposal nodes in the graph.
+type RuleProposalMutation struct {
+	config
+	op                      Op
+	typ                     string
+	id                      *uuid.UUID
+	project_id              *uuid.UUID
+	consumer                *string
+	target_id               *uuid.UUID
+	base_revision           *int64
+	addbase_revision        *int64
+	verb                    *ruleproposal.Verb
+	content                 *string
+	content_digest          *string
+	proposer_principal_kind *string
+	proposer_principal_id   *string
+	status                  *ruleproposal.Status
+	approver_principal_kind *string
+	approver_principal_id   *string
+	decision_ref            *string
+	decided_at              *time.Time
+	created_at              *time.Time
+	updated_at              *time.Time
+	expires_at              *time.Time
+	clearedFields           map[string]struct{}
+	done                    bool
+	oldValue                func(context.Context) (*RuleProposal, error)
+	predicates              []predicate.RuleProposal
+}
+
+var _ ent.Mutation = (*RuleProposalMutation)(nil)
+
+// ruleproposalOption allows management of the mutation configuration using functional options.
+type ruleproposalOption func(*RuleProposalMutation)
+
+// newRuleProposalMutation creates new mutation for the RuleProposal entity.
+func newRuleProposalMutation(c config, op Op, opts ...ruleproposalOption) *RuleProposalMutation {
+	m := &RuleProposalMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeRuleProposal,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withRuleProposalID sets the ID field of the mutation.
+func withRuleProposalID(id uuid.UUID) ruleproposalOption {
+	return func(m *RuleProposalMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *RuleProposal
+		)
+		m.oldValue = func(ctx context.Context) (*RuleProposal, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().RuleProposal.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withRuleProposal sets the old RuleProposal of the mutation.
+func withRuleProposal(node *RuleProposal) ruleproposalOption {
+	return func(m *RuleProposalMutation) {
+		m.oldValue = func(context.Context) (*RuleProposal, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m RuleProposalMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m RuleProposalMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of RuleProposal entities.
+func (m *RuleProposalMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *RuleProposalMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *RuleProposalMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().RuleProposal.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *RuleProposalMutation) SetProjectID(u uuid.UUID) {
+	m.project_id = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *RuleProposalMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *RuleProposalMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetConsumer sets the "consumer" field.
+func (m *RuleProposalMutation) SetConsumer(s string) {
+	m.consumer = &s
+}
+
+// Consumer returns the value of the "consumer" field in the mutation.
+func (m *RuleProposalMutation) Consumer() (r string, exists bool) {
+	v := m.consumer
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConsumer returns the old "consumer" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldConsumer(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConsumer is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConsumer requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConsumer: %w", err)
+	}
+	return oldValue.Consumer, nil
+}
+
+// ResetConsumer resets all changes to the "consumer" field.
+func (m *RuleProposalMutation) ResetConsumer() {
+	m.consumer = nil
+}
+
+// SetTargetID sets the "target_id" field.
+func (m *RuleProposalMutation) SetTargetID(u uuid.UUID) {
+	m.target_id = &u
+}
+
+// TargetID returns the value of the "target_id" field in the mutation.
+func (m *RuleProposalMutation) TargetID() (r uuid.UUID, exists bool) {
+	v := m.target_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTargetID returns the old "target_id" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldTargetID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTargetID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTargetID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTargetID: %w", err)
+	}
+	return oldValue.TargetID, nil
+}
+
+// ClearTargetID clears the value of the "target_id" field.
+func (m *RuleProposalMutation) ClearTargetID() {
+	m.target_id = nil
+	m.clearedFields[ruleproposal.FieldTargetID] = struct{}{}
+}
+
+// TargetIDCleared returns if the "target_id" field was cleared in this mutation.
+func (m *RuleProposalMutation) TargetIDCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldTargetID]
+	return ok
+}
+
+// ResetTargetID resets all changes to the "target_id" field.
+func (m *RuleProposalMutation) ResetTargetID() {
+	m.target_id = nil
+	delete(m.clearedFields, ruleproposal.FieldTargetID)
+}
+
+// SetBaseRevision sets the "base_revision" field.
+func (m *RuleProposalMutation) SetBaseRevision(i int64) {
+	m.base_revision = &i
+	m.addbase_revision = nil
+}
+
+// BaseRevision returns the value of the "base_revision" field in the mutation.
+func (m *RuleProposalMutation) BaseRevision() (r int64, exists bool) {
+	v := m.base_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBaseRevision returns the old "base_revision" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldBaseRevision(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBaseRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBaseRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBaseRevision: %w", err)
+	}
+	return oldValue.BaseRevision, nil
+}
+
+// AddBaseRevision adds i to the "base_revision" field.
+func (m *RuleProposalMutation) AddBaseRevision(i int64) {
+	if m.addbase_revision != nil {
+		*m.addbase_revision += i
+	} else {
+		m.addbase_revision = &i
+	}
+}
+
+// AddedBaseRevision returns the value that was added to the "base_revision" field in this mutation.
+func (m *RuleProposalMutation) AddedBaseRevision() (r int64, exists bool) {
+	v := m.addbase_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearBaseRevision clears the value of the "base_revision" field.
+func (m *RuleProposalMutation) ClearBaseRevision() {
+	m.base_revision = nil
+	m.addbase_revision = nil
+	m.clearedFields[ruleproposal.FieldBaseRevision] = struct{}{}
+}
+
+// BaseRevisionCleared returns if the "base_revision" field was cleared in this mutation.
+func (m *RuleProposalMutation) BaseRevisionCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldBaseRevision]
+	return ok
+}
+
+// ResetBaseRevision resets all changes to the "base_revision" field.
+func (m *RuleProposalMutation) ResetBaseRevision() {
+	m.base_revision = nil
+	m.addbase_revision = nil
+	delete(m.clearedFields, ruleproposal.FieldBaseRevision)
+}
+
+// SetVerb sets the "verb" field.
+func (m *RuleProposalMutation) SetVerb(r ruleproposal.Verb) {
+	m.verb = &r
+}
+
+// Verb returns the value of the "verb" field in the mutation.
+func (m *RuleProposalMutation) Verb() (r ruleproposal.Verb, exists bool) {
+	v := m.verb
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVerb returns the old "verb" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldVerb(ctx context.Context) (v ruleproposal.Verb, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVerb is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVerb requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVerb: %w", err)
+	}
+	return oldValue.Verb, nil
+}
+
+// ResetVerb resets all changes to the "verb" field.
+func (m *RuleProposalMutation) ResetVerb() {
+	m.verb = nil
+}
+
+// SetContent sets the "content" field.
+func (m *RuleProposalMutation) SetContent(s string) {
+	m.content = &s
+}
+
+// Content returns the value of the "content" field in the mutation.
+func (m *RuleProposalMutation) Content() (r string, exists bool) {
+	v := m.content
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContent returns the old "content" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldContent(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContent: %w", err)
+	}
+	return oldValue.Content, nil
+}
+
+// ResetContent resets all changes to the "content" field.
+func (m *RuleProposalMutation) ResetContent() {
+	m.content = nil
+}
+
+// SetContentDigest sets the "content_digest" field.
+func (m *RuleProposalMutation) SetContentDigest(s string) {
+	m.content_digest = &s
+}
+
+// ContentDigest returns the value of the "content_digest" field in the mutation.
+func (m *RuleProposalMutation) ContentDigest() (r string, exists bool) {
+	v := m.content_digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContentDigest returns the old "content_digest" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldContentDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContentDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContentDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContentDigest: %w", err)
+	}
+	return oldValue.ContentDigest, nil
+}
+
+// ResetContentDigest resets all changes to the "content_digest" field.
+func (m *RuleProposalMutation) ResetContentDigest() {
+	m.content_digest = nil
+}
+
+// SetProposerPrincipalKind sets the "proposer_principal_kind" field.
+func (m *RuleProposalMutation) SetProposerPrincipalKind(s string) {
+	m.proposer_principal_kind = &s
+}
+
+// ProposerPrincipalKind returns the value of the "proposer_principal_kind" field in the mutation.
+func (m *RuleProposalMutation) ProposerPrincipalKind() (r string, exists bool) {
+	v := m.proposer_principal_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProposerPrincipalKind returns the old "proposer_principal_kind" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldProposerPrincipalKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProposerPrincipalKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProposerPrincipalKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProposerPrincipalKind: %w", err)
+	}
+	return oldValue.ProposerPrincipalKind, nil
+}
+
+// ResetProposerPrincipalKind resets all changes to the "proposer_principal_kind" field.
+func (m *RuleProposalMutation) ResetProposerPrincipalKind() {
+	m.proposer_principal_kind = nil
+}
+
+// SetProposerPrincipalID sets the "proposer_principal_id" field.
+func (m *RuleProposalMutation) SetProposerPrincipalID(s string) {
+	m.proposer_principal_id = &s
+}
+
+// ProposerPrincipalID returns the value of the "proposer_principal_id" field in the mutation.
+func (m *RuleProposalMutation) ProposerPrincipalID() (r string, exists bool) {
+	v := m.proposer_principal_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProposerPrincipalID returns the old "proposer_principal_id" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldProposerPrincipalID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProposerPrincipalID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProposerPrincipalID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProposerPrincipalID: %w", err)
+	}
+	return oldValue.ProposerPrincipalID, nil
+}
+
+// ResetProposerPrincipalID resets all changes to the "proposer_principal_id" field.
+func (m *RuleProposalMutation) ResetProposerPrincipalID() {
+	m.proposer_principal_id = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *RuleProposalMutation) SetStatus(r ruleproposal.Status) {
+	m.status = &r
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *RuleProposalMutation) Status() (r ruleproposal.Status, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldStatus(ctx context.Context) (v ruleproposal.Status, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *RuleProposalMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetApproverPrincipalKind sets the "approver_principal_kind" field.
+func (m *RuleProposalMutation) SetApproverPrincipalKind(s string) {
+	m.approver_principal_kind = &s
+}
+
+// ApproverPrincipalKind returns the value of the "approver_principal_kind" field in the mutation.
+func (m *RuleProposalMutation) ApproverPrincipalKind() (r string, exists bool) {
+	v := m.approver_principal_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldApproverPrincipalKind returns the old "approver_principal_kind" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldApproverPrincipalKind(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldApproverPrincipalKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldApproverPrincipalKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldApproverPrincipalKind: %w", err)
+	}
+	return oldValue.ApproverPrincipalKind, nil
+}
+
+// ClearApproverPrincipalKind clears the value of the "approver_principal_kind" field.
+func (m *RuleProposalMutation) ClearApproverPrincipalKind() {
+	m.approver_principal_kind = nil
+	m.clearedFields[ruleproposal.FieldApproverPrincipalKind] = struct{}{}
+}
+
+// ApproverPrincipalKindCleared returns if the "approver_principal_kind" field was cleared in this mutation.
+func (m *RuleProposalMutation) ApproverPrincipalKindCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldApproverPrincipalKind]
+	return ok
+}
+
+// ResetApproverPrincipalKind resets all changes to the "approver_principal_kind" field.
+func (m *RuleProposalMutation) ResetApproverPrincipalKind() {
+	m.approver_principal_kind = nil
+	delete(m.clearedFields, ruleproposal.FieldApproverPrincipalKind)
+}
+
+// SetApproverPrincipalID sets the "approver_principal_id" field.
+func (m *RuleProposalMutation) SetApproverPrincipalID(s string) {
+	m.approver_principal_id = &s
+}
+
+// ApproverPrincipalID returns the value of the "approver_principal_id" field in the mutation.
+func (m *RuleProposalMutation) ApproverPrincipalID() (r string, exists bool) {
+	v := m.approver_principal_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldApproverPrincipalID returns the old "approver_principal_id" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldApproverPrincipalID(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldApproverPrincipalID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldApproverPrincipalID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldApproverPrincipalID: %w", err)
+	}
+	return oldValue.ApproverPrincipalID, nil
+}
+
+// ClearApproverPrincipalID clears the value of the "approver_principal_id" field.
+func (m *RuleProposalMutation) ClearApproverPrincipalID() {
+	m.approver_principal_id = nil
+	m.clearedFields[ruleproposal.FieldApproverPrincipalID] = struct{}{}
+}
+
+// ApproverPrincipalIDCleared returns if the "approver_principal_id" field was cleared in this mutation.
+func (m *RuleProposalMutation) ApproverPrincipalIDCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldApproverPrincipalID]
+	return ok
+}
+
+// ResetApproverPrincipalID resets all changes to the "approver_principal_id" field.
+func (m *RuleProposalMutation) ResetApproverPrincipalID() {
+	m.approver_principal_id = nil
+	delete(m.clearedFields, ruleproposal.FieldApproverPrincipalID)
+}
+
+// SetDecisionRef sets the "decision_ref" field.
+func (m *RuleProposalMutation) SetDecisionRef(s string) {
+	m.decision_ref = &s
+}
+
+// DecisionRef returns the value of the "decision_ref" field in the mutation.
+func (m *RuleProposalMutation) DecisionRef() (r string, exists bool) {
+	v := m.decision_ref
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDecisionRef returns the old "decision_ref" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldDecisionRef(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDecisionRef is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDecisionRef requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDecisionRef: %w", err)
+	}
+	return oldValue.DecisionRef, nil
+}
+
+// ClearDecisionRef clears the value of the "decision_ref" field.
+func (m *RuleProposalMutation) ClearDecisionRef() {
+	m.decision_ref = nil
+	m.clearedFields[ruleproposal.FieldDecisionRef] = struct{}{}
+}
+
+// DecisionRefCleared returns if the "decision_ref" field was cleared in this mutation.
+func (m *RuleProposalMutation) DecisionRefCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldDecisionRef]
+	return ok
+}
+
+// ResetDecisionRef resets all changes to the "decision_ref" field.
+func (m *RuleProposalMutation) ResetDecisionRef() {
+	m.decision_ref = nil
+	delete(m.clearedFields, ruleproposal.FieldDecisionRef)
+}
+
+// SetDecidedAt sets the "decided_at" field.
+func (m *RuleProposalMutation) SetDecidedAt(t time.Time) {
+	m.decided_at = &t
+}
+
+// DecidedAt returns the value of the "decided_at" field in the mutation.
+func (m *RuleProposalMutation) DecidedAt() (r time.Time, exists bool) {
+	v := m.decided_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDecidedAt returns the old "decided_at" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldDecidedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDecidedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDecidedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDecidedAt: %w", err)
+	}
+	return oldValue.DecidedAt, nil
+}
+
+// ClearDecidedAt clears the value of the "decided_at" field.
+func (m *RuleProposalMutation) ClearDecidedAt() {
+	m.decided_at = nil
+	m.clearedFields[ruleproposal.FieldDecidedAt] = struct{}{}
+}
+
+// DecidedAtCleared returns if the "decided_at" field was cleared in this mutation.
+func (m *RuleProposalMutation) DecidedAtCleared() bool {
+	_, ok := m.clearedFields[ruleproposal.FieldDecidedAt]
+	return ok
+}
+
+// ResetDecidedAt resets all changes to the "decided_at" field.
+func (m *RuleProposalMutation) ResetDecidedAt() {
+	m.decided_at = nil
+	delete(m.clearedFields, ruleproposal.FieldDecidedAt)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *RuleProposalMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *RuleProposalMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *RuleProposalMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *RuleProposalMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *RuleProposalMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *RuleProposalMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *RuleProposalMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *RuleProposalMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the RuleProposal entity.
+// If the RuleProposal object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RuleProposalMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *RuleProposalMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// Where appends a list predicates to the RuleProposalMutation builder.
+func (m *RuleProposalMutation) Where(ps ...predicate.RuleProposal) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the RuleProposalMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *RuleProposalMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.RuleProposal, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *RuleProposalMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *RuleProposalMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (RuleProposal).
+func (m *RuleProposalMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *RuleProposalMutation) Fields() []string {
+	fields := make([]string, 0, 17)
+	if m.project_id != nil {
+		fields = append(fields, ruleproposal.FieldProjectID)
+	}
+	if m.consumer != nil {
+		fields = append(fields, ruleproposal.FieldConsumer)
+	}
+	if m.target_id != nil {
+		fields = append(fields, ruleproposal.FieldTargetID)
+	}
+	if m.base_revision != nil {
+		fields = append(fields, ruleproposal.FieldBaseRevision)
+	}
+	if m.verb != nil {
+		fields = append(fields, ruleproposal.FieldVerb)
+	}
+	if m.content != nil {
+		fields = append(fields, ruleproposal.FieldContent)
+	}
+	if m.content_digest != nil {
+		fields = append(fields, ruleproposal.FieldContentDigest)
+	}
+	if m.proposer_principal_kind != nil {
+		fields = append(fields, ruleproposal.FieldProposerPrincipalKind)
+	}
+	if m.proposer_principal_id != nil {
+		fields = append(fields, ruleproposal.FieldProposerPrincipalID)
+	}
+	if m.status != nil {
+		fields = append(fields, ruleproposal.FieldStatus)
+	}
+	if m.approver_principal_kind != nil {
+		fields = append(fields, ruleproposal.FieldApproverPrincipalKind)
+	}
+	if m.approver_principal_id != nil {
+		fields = append(fields, ruleproposal.FieldApproverPrincipalID)
+	}
+	if m.decision_ref != nil {
+		fields = append(fields, ruleproposal.FieldDecisionRef)
+	}
+	if m.decided_at != nil {
+		fields = append(fields, ruleproposal.FieldDecidedAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, ruleproposal.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, ruleproposal.FieldUpdatedAt)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, ruleproposal.FieldExpiresAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *RuleProposalMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case ruleproposal.FieldProjectID:
+		return m.ProjectID()
+	case ruleproposal.FieldConsumer:
+		return m.Consumer()
+	case ruleproposal.FieldTargetID:
+		return m.TargetID()
+	case ruleproposal.FieldBaseRevision:
+		return m.BaseRevision()
+	case ruleproposal.FieldVerb:
+		return m.Verb()
+	case ruleproposal.FieldContent:
+		return m.Content()
+	case ruleproposal.FieldContentDigest:
+		return m.ContentDigest()
+	case ruleproposal.FieldProposerPrincipalKind:
+		return m.ProposerPrincipalKind()
+	case ruleproposal.FieldProposerPrincipalID:
+		return m.ProposerPrincipalID()
+	case ruleproposal.FieldStatus:
+		return m.Status()
+	case ruleproposal.FieldApproverPrincipalKind:
+		return m.ApproverPrincipalKind()
+	case ruleproposal.FieldApproverPrincipalID:
+		return m.ApproverPrincipalID()
+	case ruleproposal.FieldDecisionRef:
+		return m.DecisionRef()
+	case ruleproposal.FieldDecidedAt:
+		return m.DecidedAt()
+	case ruleproposal.FieldCreatedAt:
+		return m.CreatedAt()
+	case ruleproposal.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case ruleproposal.FieldExpiresAt:
+		return m.ExpiresAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *RuleProposalMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case ruleproposal.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case ruleproposal.FieldConsumer:
+		return m.OldConsumer(ctx)
+	case ruleproposal.FieldTargetID:
+		return m.OldTargetID(ctx)
+	case ruleproposal.FieldBaseRevision:
+		return m.OldBaseRevision(ctx)
+	case ruleproposal.FieldVerb:
+		return m.OldVerb(ctx)
+	case ruleproposal.FieldContent:
+		return m.OldContent(ctx)
+	case ruleproposal.FieldContentDigest:
+		return m.OldContentDigest(ctx)
+	case ruleproposal.FieldProposerPrincipalKind:
+		return m.OldProposerPrincipalKind(ctx)
+	case ruleproposal.FieldProposerPrincipalID:
+		return m.OldProposerPrincipalID(ctx)
+	case ruleproposal.FieldStatus:
+		return m.OldStatus(ctx)
+	case ruleproposal.FieldApproverPrincipalKind:
+		return m.OldApproverPrincipalKind(ctx)
+	case ruleproposal.FieldApproverPrincipalID:
+		return m.OldApproverPrincipalID(ctx)
+	case ruleproposal.FieldDecisionRef:
+		return m.OldDecisionRef(ctx)
+	case ruleproposal.FieldDecidedAt:
+		return m.OldDecidedAt(ctx)
+	case ruleproposal.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case ruleproposal.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case ruleproposal.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown RuleProposal field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *RuleProposalMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case ruleproposal.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case ruleproposal.FieldConsumer:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConsumer(v)
+		return nil
+	case ruleproposal.FieldTargetID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTargetID(v)
+		return nil
+	case ruleproposal.FieldBaseRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBaseRevision(v)
+		return nil
+	case ruleproposal.FieldVerb:
+		v, ok := value.(ruleproposal.Verb)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVerb(v)
+		return nil
+	case ruleproposal.FieldContent:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContent(v)
+		return nil
+	case ruleproposal.FieldContentDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContentDigest(v)
+		return nil
+	case ruleproposal.FieldProposerPrincipalKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProposerPrincipalKind(v)
+		return nil
+	case ruleproposal.FieldProposerPrincipalID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProposerPrincipalID(v)
+		return nil
+	case ruleproposal.FieldStatus:
+		v, ok := value.(ruleproposal.Status)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case ruleproposal.FieldApproverPrincipalKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetApproverPrincipalKind(v)
+		return nil
+	case ruleproposal.FieldApproverPrincipalID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetApproverPrincipalID(v)
+		return nil
+	case ruleproposal.FieldDecisionRef:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDecisionRef(v)
+		return nil
+	case ruleproposal.FieldDecidedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDecidedAt(v)
+		return nil
+	case ruleproposal.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case ruleproposal.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case ruleproposal.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown RuleProposal field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *RuleProposalMutation) AddedFields() []string {
+	var fields []string
+	if m.addbase_revision != nil {
+		fields = append(fields, ruleproposal.FieldBaseRevision)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *RuleProposalMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case ruleproposal.FieldBaseRevision:
+		return m.AddedBaseRevision()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *RuleProposalMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case ruleproposal.FieldBaseRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBaseRevision(v)
+		return nil
+	}
+	return fmt.Errorf("unknown RuleProposal numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *RuleProposalMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(ruleproposal.FieldTargetID) {
+		fields = append(fields, ruleproposal.FieldTargetID)
+	}
+	if m.FieldCleared(ruleproposal.FieldBaseRevision) {
+		fields = append(fields, ruleproposal.FieldBaseRevision)
+	}
+	if m.FieldCleared(ruleproposal.FieldApproverPrincipalKind) {
+		fields = append(fields, ruleproposal.FieldApproverPrincipalKind)
+	}
+	if m.FieldCleared(ruleproposal.FieldApproverPrincipalID) {
+		fields = append(fields, ruleproposal.FieldApproverPrincipalID)
+	}
+	if m.FieldCleared(ruleproposal.FieldDecisionRef) {
+		fields = append(fields, ruleproposal.FieldDecisionRef)
+	}
+	if m.FieldCleared(ruleproposal.FieldDecidedAt) {
+		fields = append(fields, ruleproposal.FieldDecidedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *RuleProposalMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *RuleProposalMutation) ClearField(name string) error {
+	switch name {
+	case ruleproposal.FieldTargetID:
+		m.ClearTargetID()
+		return nil
+	case ruleproposal.FieldBaseRevision:
+		m.ClearBaseRevision()
+		return nil
+	case ruleproposal.FieldApproverPrincipalKind:
+		m.ClearApproverPrincipalKind()
+		return nil
+	case ruleproposal.FieldApproverPrincipalID:
+		m.ClearApproverPrincipalID()
+		return nil
+	case ruleproposal.FieldDecisionRef:
+		m.ClearDecisionRef()
+		return nil
+	case ruleproposal.FieldDecidedAt:
+		m.ClearDecidedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown RuleProposal nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *RuleProposalMutation) ResetField(name string) error {
+	switch name {
+	case ruleproposal.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case ruleproposal.FieldConsumer:
+		m.ResetConsumer()
+		return nil
+	case ruleproposal.FieldTargetID:
+		m.ResetTargetID()
+		return nil
+	case ruleproposal.FieldBaseRevision:
+		m.ResetBaseRevision()
+		return nil
+	case ruleproposal.FieldVerb:
+		m.ResetVerb()
+		return nil
+	case ruleproposal.FieldContent:
+		m.ResetContent()
+		return nil
+	case ruleproposal.FieldContentDigest:
+		m.ResetContentDigest()
+		return nil
+	case ruleproposal.FieldProposerPrincipalKind:
+		m.ResetProposerPrincipalKind()
+		return nil
+	case ruleproposal.FieldProposerPrincipalID:
+		m.ResetProposerPrincipalID()
+		return nil
+	case ruleproposal.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case ruleproposal.FieldApproverPrincipalKind:
+		m.ResetApproverPrincipalKind()
+		return nil
+	case ruleproposal.FieldApproverPrincipalID:
+		m.ResetApproverPrincipalID()
+		return nil
+	case ruleproposal.FieldDecisionRef:
+		m.ResetDecisionRef()
+		return nil
+	case ruleproposal.FieldDecidedAt:
+		m.ResetDecidedAt()
+		return nil
+	case ruleproposal.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case ruleproposal.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case ruleproposal.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	}
+	return fmt.Errorf("unknown RuleProposal field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *RuleProposalMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *RuleProposalMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *RuleProposalMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *RuleProposalMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *RuleProposalMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *RuleProposalMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *RuleProposalMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown RuleProposal unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *RuleProposalMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown RuleProposal edge %s", name)
 }
 
 // RunAttributionMutation represents an operation that mutates the RunAttribution nodes in the graph.

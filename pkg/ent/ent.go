@@ -99,6 +99,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/ruleproposal"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimeorphan"
@@ -289,6 +290,7 @@ func checkColumn(t, c string) error {
 			relayinstance.Table:                 relayinstance.ValidColumn,
 			rolebinding.Table:                   rolebinding.ValidColumn,
 			roledefinition.Table:                roledefinition.ValidColumn,
+			ruleproposal.Table:                  ruleproposal.ValidColumn,
 			runattribution.Table:                runattribution.ValidColumn,
 			runtimebroker.Table:                 runtimebroker.ValidColumn,
 			runtimeorphan.Table:                 runtimeorphan.ValidColumn,

@@ -90,6 +90,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/ruleproposal"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimeorphan"
@@ -668,6 +669,12 @@ var EntityTables = []EntityTable{
 		Table:   roledefinition.Table,
 		PK:      roledefinition.FieldID,
 		Columns: roledefinition.Columns,
+	},
+	{
+		Client:  "RuleProposal",
+		Table:   ruleproposal.Table,
+		PK:      ruleproposal.FieldID,
+		Columns: ruleproposal.Columns,
 	},
 	{
 		Client:  "RunAttribution",

@@ -103,6 +103,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/relayinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/roledefinition"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/ruleproposal"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runtimeorphan"
@@ -327,6 +328,8 @@ type Client struct {
 	RoleBinding *RoleBindingClient
 	// RoleDefinition is the client for interacting with the RoleDefinition builders.
 	RoleDefinition *RoleDefinitionClient
+	// RuleProposal is the client for interacting with the RuleProposal builders.
+	RuleProposal *RuleProposalClient
 	// RunAttribution is the client for interacting with the RunAttribution builders.
 	RunAttribution *RunAttributionClient
 	// RuntimeBroker is the client for interacting with the RuntimeBroker builders.
@@ -511,6 +514,7 @@ func (c *Client) init() {
 	c.RelayInstance = NewRelayInstanceClient(c.config)
 	c.RoleBinding = NewRoleBindingClient(c.config)
 	c.RoleDefinition = NewRoleDefinitionClient(c.config)
+	c.RuleProposal = NewRuleProposalClient(c.config)
 	c.RunAttribution = NewRunAttributionClient(c.config)
 	c.RuntimeBroker = NewRuntimeBrokerClient(c.config)
 	c.RuntimeOrphan = NewRuntimeOrphanClient(c.config)
@@ -733,6 +737,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		RelayInstance:                 NewRelayInstanceClient(cfg),
 		RoleBinding:                   NewRoleBindingClient(cfg),
 		RoleDefinition:                NewRoleDefinitionClient(cfg),
+		RuleProposal:                  NewRuleProposalClient(cfg),
 		RunAttribution:                NewRunAttributionClient(cfg),
 		RuntimeBroker:                 NewRuntimeBrokerClient(cfg),
 		RuntimeOrphan:                 NewRuntimeOrphanClient(cfg),
@@ -882,6 +887,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		RelayInstance:                 NewRelayInstanceClient(cfg),
 		RoleBinding:                   NewRoleBindingClient(cfg),
 		RoleDefinition:                NewRoleDefinitionClient(cfg),
+		RuleProposal:                  NewRuleProposalClient(cfg),
 		RunAttribution:                NewRunAttributionClient(cfg),
 		RuntimeBroker:                 NewRuntimeBrokerClient(cfg),
 		RuntimeOrphan:                 NewRuntimeOrphanClient(cfg),
@@ -977,10 +983,10 @@ func (c *Client) Use(hooks ...Hook) {
 		c.Notification, c.NotificationSubscription, c.PendingSecret, c.PolicyBinding,
 		c.Project, c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
 		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
-		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RunAttribution,
-		c.RuntimeBroker, c.RuntimeOrphan, c.Schedule, c.ScheduledEvent,
-		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
-		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
+		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.Schedule,
+		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
+		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
 		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
 		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
 		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
@@ -1022,10 +1028,10 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.Notification, c.NotificationSubscription, c.PendingSecret, c.PolicyBinding,
 		c.Project, c.ProjectContributor, c.ProjectGitSSHKey, c.ProjectPreStartHook,
 		c.ProjectSyncState, c.ProjectVisitorExclusion, c.ProjectVisitorRule,
-		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RunAttribution,
-		c.RuntimeBroker, c.RuntimeOrphan, c.Schedule, c.ScheduledEvent,
-		c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret, c.SecretRequest,
-		c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
+		c.RelayInstance, c.RoleBinding, c.RoleDefinition, c.RuleProposal,
+		c.RunAttribution, c.RuntimeBroker, c.RuntimeOrphan, c.Schedule,
+		c.ScheduledEvent, c.ScheduledExecPollCursor, c.ScheduledExecRun, c.Secret,
+		c.SecretRequest, c.Skill, c.SkillInjection, c.SkillRegistry, c.SkillVersion,
 		c.SubscriptionTemplate, c.SystemOneInstance, c.Template,
 		c.TestIdentityDelegation, c.TestIdentityLoginCode, c.TestInfraMarker,
 		c.ThreadGroup, c.ThreadGroupMember, c.TrajectoryHarvest, c.TrajectorySegment,
@@ -1217,6 +1223,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.RoleBinding.mutate(ctx, m)
 	case *RoleDefinitionMutation:
 		return c.RoleDefinition.mutate(ctx, m)
+	case *RuleProposalMutation:
+		return c.RuleProposal.mutate(ctx, m)
 	case *RunAttributionMutation:
 		return c.RunAttribution.mutate(ctx, m)
 	case *RuntimeBrokerMutation:
@@ -13439,6 +13447,139 @@ func (c *RoleDefinitionClient) mutate(ctx context.Context, m *RoleDefinitionMuta
 	}
 }
 
+// RuleProposalClient is a client for the RuleProposal schema.
+type RuleProposalClient struct {
+	config
+}
+
+// NewRuleProposalClient returns a client for the RuleProposal from the given config.
+func NewRuleProposalClient(c config) *RuleProposalClient {
+	return &RuleProposalClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `ruleproposal.Hooks(f(g(h())))`.
+func (c *RuleProposalClient) Use(hooks ...Hook) {
+	c.hooks.RuleProposal = append(c.hooks.RuleProposal, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `ruleproposal.Intercept(f(g(h())))`.
+func (c *RuleProposalClient) Intercept(interceptors ...Interceptor) {
+	c.inters.RuleProposal = append(c.inters.RuleProposal, interceptors...)
+}
+
+// Create returns a builder for creating a RuleProposal entity.
+func (c *RuleProposalClient) Create() *RuleProposalCreate {
+	mutation := newRuleProposalMutation(c.config, OpCreate)
+	return &RuleProposalCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of RuleProposal entities.
+func (c *RuleProposalClient) CreateBulk(builders ...*RuleProposalCreate) *RuleProposalCreateBulk {
+	return &RuleProposalCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *RuleProposalClient) MapCreateBulk(slice any, setFunc func(*RuleProposalCreate, int)) *RuleProposalCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &RuleProposalCreateBulk{err: fmt.Errorf("calling to RuleProposalClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*RuleProposalCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &RuleProposalCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for RuleProposal.
+func (c *RuleProposalClient) Update() *RuleProposalUpdate {
+	mutation := newRuleProposalMutation(c.config, OpUpdate)
+	return &RuleProposalUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *RuleProposalClient) UpdateOne(_m *RuleProposal) *RuleProposalUpdateOne {
+	mutation := newRuleProposalMutation(c.config, OpUpdateOne, withRuleProposal(_m))
+	return &RuleProposalUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *RuleProposalClient) UpdateOneID(id uuid.UUID) *RuleProposalUpdateOne {
+	mutation := newRuleProposalMutation(c.config, OpUpdateOne, withRuleProposalID(id))
+	return &RuleProposalUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for RuleProposal.
+func (c *RuleProposalClient) Delete() *RuleProposalDelete {
+	mutation := newRuleProposalMutation(c.config, OpDelete)
+	return &RuleProposalDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *RuleProposalClient) DeleteOne(_m *RuleProposal) *RuleProposalDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *RuleProposalClient) DeleteOneID(id uuid.UUID) *RuleProposalDeleteOne {
+	builder := c.Delete().Where(ruleproposal.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &RuleProposalDeleteOne{builder}
+}
+
+// Query returns a query builder for RuleProposal.
+func (c *RuleProposalClient) Query() *RuleProposalQuery {
+	return &RuleProposalQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeRuleProposal},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a RuleProposal entity by its id.
+func (c *RuleProposalClient) Get(ctx context.Context, id uuid.UUID) (*RuleProposal, error) {
+	return c.Query().Where(ruleproposal.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *RuleProposalClient) GetX(ctx context.Context, id uuid.UUID) *RuleProposal {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *RuleProposalClient) Hooks() []Hook {
+	return c.hooks.RuleProposal
+}
+
+// Interceptors returns the client interceptors.
+func (c *RuleProposalClient) Interceptors() []Interceptor {
+	return c.inters.RuleProposal
+}
+
+func (c *RuleProposalClient) mutate(ctx context.Context, m *RuleProposalMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&RuleProposalCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&RuleProposalUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&RuleProposalUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&RuleProposalDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown RuleProposal mutation op: %q", m.Op())
+	}
+}
+
 // RunAttributionClient is a client for the RunAttribution schema.
 type RunAttributionClient struct {
 	config
@@ -19485,8 +19626,8 @@ type (
 		MutationAudit, NonceCache, Notification, NotificationSubscription,
 		PendingSecret, PolicyBinding, Project, ProjectContributor, ProjectGitSSHKey,
 		ProjectPreStartHook, ProjectSyncState, ProjectVisitorExclusion,
-		ProjectVisitorRule, RelayInstance, RoleBinding, RoleDefinition, RunAttribution,
-		RuntimeBroker, RuntimeOrphan, Schedule, ScheduledEvent,
+		ProjectVisitorRule, RelayInstance, RoleBinding, RoleDefinition, RuleProposal,
+		RunAttribution, RuntimeBroker, RuntimeOrphan, Schedule, ScheduledEvent,
 		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
 		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
 		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,
@@ -19518,8 +19659,8 @@ type (
 		MutationAudit, NonceCache, Notification, NotificationSubscription,
 		PendingSecret, PolicyBinding, Project, ProjectContributor, ProjectGitSSHKey,
 		ProjectPreStartHook, ProjectSyncState, ProjectVisitorExclusion,
-		ProjectVisitorRule, RelayInstance, RoleBinding, RoleDefinition, RunAttribution,
-		RuntimeBroker, RuntimeOrphan, Schedule, ScheduledEvent,
+		ProjectVisitorRule, RelayInstance, RoleBinding, RoleDefinition, RuleProposal,
+		RunAttribution, RuntimeBroker, RuntimeOrphan, Schedule, ScheduledEvent,
 		ScheduledExecPollCursor, ScheduledExecRun, Secret, SecretRequest, Skill,
 		SkillInjection, SkillRegistry, SkillVersion, SubscriptionTemplate,
 		SystemOneInstance, Template, TestIdentityDelegation, TestIdentityLoginCode,

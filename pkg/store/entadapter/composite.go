@@ -134,6 +134,7 @@ type CompositeStore struct {
 	*SystemOneInstanceStore
 	*TriggerStore
 	*MessagePolicyStore
+	*RuleProposalStore
 	*AgentSuspendScreenStore
 	*UsageLedgerStore
 	*TrajectorySegmentStore
@@ -322,6 +323,7 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.ExternalStore.inTx = true
 	txStore.TriggerStore.inTx = true
 	txStore.MessagePolicyStore.inTx = true
+	txStore.RuleProposalStore.inTx = true
 	txStore.UsageLedgerStore.inTx = true
 	txStore.TrajectorySegmentStore.inTx = true
 	txStore.TrajectoryHarvestStore.inTx = true
@@ -387,6 +389,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		SystemOneInstanceStore:      NewSystemOneInstanceStore(client),
 		TriggerStore:                NewTriggerStore(client),
 		MessagePolicyStore:          NewMessagePolicyStore(client),
+		RuleProposalStore:           NewRuleProposalStore(client),
 		AgentSuspendScreenStore:     NewAgentSuspendScreenStore(client),
 		UsageLedgerStore:            usageLedgerStore,
 		TrajectorySegmentStore:      NewTrajectorySegmentStore(client),
@@ -668,6 +671,11 @@ func (c *CompositeStore) DeleteProject(ctx context.Context, id string) error {
 	// Message policies and their decision records carry project_id with no
 	// DB-level FK edge; cascade them explicitly in the same transaction.
 	if err := deleteProjectMessagePolicies(ctx, c.client, uid); err != nil {
+		return err
+	}
+	// Rule proposals carry project_id as a plain UUID with no DB-level FK
+	// edge; delete them idempotently in the same transaction (ptone/scion#10464).
+	if err := deleteProjectRuleProposals(ctx, c.client, uid); err != nil {
 		return err
 	}
 	// Prune any per-project decision_retention override in the same transaction

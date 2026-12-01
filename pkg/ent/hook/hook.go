@@ -1053,6 +1053,18 @@ func (f RoleDefinitionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Val
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.RoleDefinitionMutation", m)
 }
 
+// The RuleProposalFunc type is an adapter to allow the use of ordinary
+// function as RuleProposal mutator.
+type RuleProposalFunc func(context.Context, *ent.RuleProposalMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f RuleProposalFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.RuleProposalMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.RuleProposalMutation", m)
+}
+
 // The RunAttributionFunc type is an adapter to allow the use of ordinary
 // function as RunAttribution mutator.
 type RunAttributionFunc func(context.Context, *ent.RunAttributionMutation) (ent.Value, error)
