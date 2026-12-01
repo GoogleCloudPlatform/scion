@@ -242,6 +242,93 @@ func TestProjectSettingsUnset_SendsClearForms(t *testing.T) {
 	assert.JSONEq(t, `{"requests":{"cpu":"1","memory":"2Gi"}}`, string(f.puts[0]["defaultResources"]), "read from GET, limits removed, requests kept")
 }
 
+func TestProjectSettings_StringListSetAndUnset(t *testing.T) {
+	withTextOutput(t)
+
+	// Confirm reflection maps []string fields to kindStringList.
+	field, _, err := resolveProjectSettingKey("systemOneEvaluationInstances")
+	require.NoError(t, err)
+	assert.Equal(t, kindStringList, field.Kind)
+
+	cases := []struct {
+		name      string
+		change    settingsChange
+		wantJSON  string
+		wantSlice []string
+	}{
+		{
+			name:      "comma_separated",
+			change:    settingsChange{Key: "systemOneEvaluationInstances", Value: "inst-a,inst-b"},
+			wantJSON:  `["inst-a","inst-b"]`,
+			wantSlice: []string{"inst-a", "inst-b"},
+		},
+		{
+			name:      "json_array",
+			change:    settingsChange{Key: "systemOneEvaluationInstances", Value: `["inst-a"]`},
+			wantJSON:  `["inst-a"]`,
+			wantSlice: []string{"inst-a"},
+		},
+		{
+			name:      "yaml_flow_array",
+			change:    settingsChange{Key: "systemOneEvaluationInstances", Value: `[inst-a, inst-b]`},
+			wantJSON:  `["inst-a","inst-b"]`,
+			wantSlice: []string{"inst-a", "inst-b"},
+		},
+		{
+			name:      "yaml_block_array",
+			change:    settingsChange{Key: "systemOneEvaluationInstances", Value: "- inst-a\n- inst-b"},
+			wantJSON:  `["inst-a","inst-b"]`,
+			wantSlice: []string{"inst-a", "inst-b"},
+		},
+		{
+			name:      "predecoded_yaml_file_slice",
+			change:    settingsChange{Key: "systemOneEvaluationInstances", Value: []interface{}{"inst-a", "inst-b"}},
+			wantJSON:  `["inst-a","inst-b"]`,
+			wantSlice: []string{"inst-a", "inst-b"},
+		},
+		{
+			name:      "unset_sends_empty_array",
+			change:    settingsChange{Key: "systemOneEvaluationInstances", Unset: true},
+			wantJSON:  `[]`,
+			wantSlice: []string{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFakeProjectSettingsHub(t)
+			var out, errw bytes.Buffer
+			err := runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw, []settingsChange{tc.change})
+			require.NoError(t, err)
+			require.Len(t, f.puts, 1)
+
+			raw, ok := f.puts[0]["systemOneEvaluationInstances"]
+			require.True(t, ok, "PUT body must include systemOneEvaluationInstances")
+			assert.NotEqual(t, byte('"'), raw[0], "value must never reach the Hub as a JSON string: %s", string(raw))
+			assert.JSONEq(t, tc.wantJSON, string(raw))
+
+			// Verify the full PUT body decodes into hubclient.ProjectSettings
+			// the same way the Hub's mergeProjectSettingsPut decodes it.
+			fullBody, err := json.Marshal(f.puts[0])
+			require.NoError(t, err)
+			var decoded hubclient.ProjectSettings
+			require.NoError(t, json.Unmarshal(fullBody, &decoded))
+			assert.Equal(t, tc.wantSlice, decoded.SystemOneEvaluationInstances)
+		})
+	}
+
+	t.Run("invalid_values_refused_before_put", func(t *testing.T) {
+		f, c := newFakeProjectSettingsHub(t)
+		var out, errw bytes.Buffer
+		for _, bad := range []interface{}{"", "   ", `{"a":1}`, `[inst-a`, "inst-a,,inst-b", `["inst-a", 42]`} {
+			err := runProjectSettingsWrite(context.Background(), c.Projects(), "proj-1", &out, &errw,
+				[]settingsChange{{Key: "systemOneEvaluationInstances", Value: bad}})
+			require.Error(t, err, "expected error for %v", bad)
+		}
+		assert.Empty(t, f.puts, "invalid list values must not send any PUT")
+	})
+}
+
 func TestProjectSettingsWrite_UnknownAndNotStoredKeysSendNothing(t *testing.T) {
 	withTextOutput(t)
 	f, c := newFakeProjectSettingsHub(t)

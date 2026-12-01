@@ -45,6 +45,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/transfer"
@@ -1380,12 +1381,36 @@ func TestWelcome_CoordinatorRoleIsProjectScopedWithNoHubWideRole(t *testing.T) {
 	assert.True(t, strings.HasSuffix(agent.AppliedConfig.Task,
 		" (user:"+DevUserID+") once with scion message; ask what project they want to start; then wait."), agent.AppliedConfig.Task)
 
-	// (2) scopes: project:agent:create, and every scope is project-relative.
+	// (2) scopes: project:agent:create, and every scope is project-bounded.
+	// ScopeSystemOneEvaluate ("system_one:evaluate") is granted to baseline and
+	// full agent roles under D7(a) (ptone/scion#10138); its name does not carry
+	// a project:/agent: prefix, so assert via the permission registry that any
+	// such scope targets only existing project-scoped resources (no hub-wide or
+	// collection target).
 	scopes := ScopesForRole(AgentRole(agent.AppliedConfig.AgentRole))
 	assert.Contains(t, scopes, ScopeAgentCreate)
+	assert.Contains(t, scopes, ScopeSystemOneEvaluate)
 	for _, sc := range scopes {
-		assert.True(t, strings.HasPrefix(string(sc), "project:") || strings.HasPrefix(string(sc), "agent:"),
-			"scope %s is project-relative", sc)
+		if strings.HasPrefix(string(sc), "project:") || strings.HasPrefix(string(sc), "agent:") {
+			continue
+		}
+		var matched []permissions.Permission
+		for _, p := range permissions.Registry {
+			if slices.Contains(p.AgentScopes, string(sc)) {
+				matched = append(matched, p)
+			}
+		}
+		require.NotEmpty(t, matched, "scope %s must map to a registered permission", sc)
+		for _, p := range matched {
+			assert.Equal(t, permissions.ResourceProject, p.Resource,
+				"scope %s permission %s must target project resources only", sc, p.ID)
+			applies, reviewed := permissions.AppliesToExistingProjectTarget(p.ID)
+			assert.True(t, reviewed && applies,
+				"scope %s permission %s must apply to an existing project target", sc, p.ID)
+			assert.Equal(t, []permissions.TargetClassKind{permissions.TargetClassKindProjectScoped},
+				permissions.SupportedTargetClassesFor(p.ID),
+				"scope %s permission %s must be project-scoped only (no hub-wide target class)", sc, p.ID)
+		}
 	}
 	// (3) the token is bound to the welcome project.
 	tok, err := f.srv.GenerateAgentToken(agent.ID, agent.ProjectID, nil, AgentRole(agent.AppliedConfig.AgentRole), nil)
@@ -1410,6 +1435,27 @@ func TestWelcome_CoordinatorRoleIsProjectScopedWithNoHubWideRole(t *testing.T) {
 	assert.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, rec.Code, rec.Body.String())
 	_, err = f.store.GetAgentBySlug(ctx, other.ID, "intruder")
 	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// (5b) system_one:evaluate on the coordinator token is also strictly
+	// project-bounded: with both experiment gates open, calling another
+	// project's evaluation route is rejected by cross-project isolation (404),
+	// whereas the welcome project's own route reaches the project-scoped gate (403).
+	setServerExperimentDefault(t, f.srv, experiments.SystemOne, true)
+	setServerExperimentDefault(t, f.srv, experiments.SystemOneEvaluate, true)
+	rec = doLoopbackSystemRequest(f.srv, http.MethodPost, "/api/v1/projects/"+other.ID+"/system-one/evaluations",
+		`{}`, map[string]string{"X-Scion-Agent-Token": tok})
+	assert.Equal(t, http.StatusNotFound, rec.Code, "cross-project system_one:evaluate must be denied: %s", rec.Body.String())
+	rec = doLoopbackSystemRequest(f.srv, http.MethodPost, "/api/v1/projects/"+st.ProjectID+"/system-one/evaluations",
+		`{}`, map[string]string{"X-Scion-Agent-Token": tok})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "own-project route must pass experiment and project-boundary gates: %s", rec.Body.String())
+	var evalErr struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &evalErr), rec.Body.String())
+	assert.Equal(t, ErrCodeEvaluationNotEnabled, evalErr.Error.Code,
+		"own-project 403 must come from project opt-in gate, not authz: %s", rec.Body.String())
 
 	// Q4: the coordinator resolves --type <role> against the welcome
 	// project's templates.

@@ -257,6 +257,29 @@ type transportKey struct {
 
 type evalCallTrackerKey struct{}
 type evalProjectIDKey struct{}
+type hubScopedCredentialsOnlyKey struct{}
+
+// WithHubScopedCredentialsOnly marks ctx so Runtime.Evaluate and
+// Runtime.ValidateCompiled refuse any instance whose credential resolution can
+// consult a project-scoped secret (options["secret_scope"] != "" and != "hub"),
+// failing closed with FailNoEligibleInstance before credential resolution or
+// provider I/O (design §4.6 D3-b).
+func WithHubScopedCredentialsOnly(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, hubScopedCredentialsOnlyKey{}, true)
+}
+
+// HubScopedCredentialsOnlyFromContext reports whether ctx requires
+// hub-scoped-only credentials via WithHubScopedCredentialsOnly.
+func HubScopedCredentialsOnlyFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(hubScopedCredentialsOnlyKey{}).(bool)
+	return v
+}
 
 // WithEvalProjectID attaches a validated evaluation project ID to ctx so
 // CredentialSource implementations resolving project-scoped named secrets
@@ -577,6 +600,13 @@ func (r *Runtime) resolveValidationCandidates(ctx context.Context, compiled *spe
 				Message:  fmt.Sprintf("instance %q is not found or disabled", compiled.Spec.Binding.Instance),
 			}
 		}
+		if HubScopedCredentialsOnlyFromContext(ctx) && !provider.IsHubScopedCredentialOptions(inst.Options) {
+			return nil, &spec.CompileError{
+				Path:     "spec.binding.instance",
+				Category: spec.CategoryBinding,
+				Message:  fmt.Sprintf("instance %q uses project-scoped credentials and is not eligible for hub-scoped-only evaluation", compiled.Spec.Binding.Instance),
+			}
+		}
 		candidates = []Instance{inst}
 
 	case r.defaultInstance != "":
@@ -607,6 +637,13 @@ func (r *Runtime) resolveValidationCandidates(ctx context.Context, compiled *spe
 				Message:  fmt.Sprintf("default instance %q is not found or disabled", r.defaultInstance),
 			}
 		}
+		if HubScopedCredentialsOnlyFromContext(ctx) && !provider.IsHubScopedCredentialOptions(inst.Options) {
+			return nil, &spec.CompileError{
+				Path:     "spec.binding",
+				Category: spec.CategoryBinding,
+				Message:  fmt.Sprintf("default instance %q uses project-scoped credentials and is not eligible for hub-scoped-only evaluation", r.defaultInstance),
+			}
+		}
 		candidates = []Instance{inst}
 
 	default:
@@ -623,6 +660,9 @@ func (r *Runtime) resolveValidationCandidates(ctx context.Context, compiled *spe
 		}
 		for _, inst := range all {
 			if !inst.Enabled {
+				continue
+			}
+			if HubScopedCredentialsOnlyFromContext(ctx) && !provider.IsHubScopedCredentialOptions(inst.Options) {
 				continue
 			}
 			if checkAllowlist {
@@ -1360,6 +1400,9 @@ func (r *Runtime) resolveBinding(
 			if !candidate.Enabled {
 				continue
 			}
+			if HubScopedCredentialsOnlyFromContext(callerCtx) && !provider.IsHubScopedCredentialOptions(candidate.Options) {
+				continue
+			}
 			if checkAllowlist {
 				if _, ok := allowedSet[candidate.Name]; !ok {
 					continue
@@ -1380,6 +1423,9 @@ func (r *Runtime) resolveBinding(
 	}
 
 	if !inst.Enabled {
+		return Instance{}, nil, provider.Capabilities{}, provider.FailNoEligibleInstance
+	}
+	if HubScopedCredentialsOnlyFromContext(callerCtx) && !provider.IsHubScopedCredentialOptions(inst.Options) {
 		return Instance{}, nil, provider.Capabilities{}, provider.FailNoEligibleInstance
 	}
 	adapter, ok := r.registry.Get(inst.Adapter)

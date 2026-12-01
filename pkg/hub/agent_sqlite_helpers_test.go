@@ -1985,7 +1985,7 @@ func decodeReissueSummary(t *testing.T, rec *store.MutationAuditRecord) reissueA
 }
 
 func artifactScopeStrings() []string {
-	return []string{string(ScopeProjectArtifactRead), string(ScopeProjectArtifactRequestReview), string(ScopeProjectArtifactWrite), string(ScopeProjectSkillWrite)}
+	return []string{string(ScopeProjectArtifactRead), string(ScopeProjectArtifactRequestReview), string(ScopeProjectArtifactWrite), string(ScopeProjectSkillWrite), string(ScopeSystemOneEvaluate)}
 }
 
 func reissueSorted(in []string) []string {

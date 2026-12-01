@@ -169,7 +169,7 @@ func TestUATChildRoleCappedWithinCeiling(t *testing.T) {
 	// beyond the ceiling.
 	capped, _, _ := childRoleWithinCeiling(minimal, AgentRoleFull, false)
 	want := []AgentTokenScope{ScopeProjectRead, ScopeAgentStatusUpdate, ScopeAgentTokenRefresh, ScopeAgentNotify, ScopeAgentPortForward}
-	assert.ElementsMatch(t, append(append([]AgentTokenScope{}, want...), ScopeProjectArtifactRead, ScopeProjectArtifactWrite, ScopeProjectArtifactRequestReview), ScopesForRole(capped))
+	assert.ElementsMatch(t, append(append([]AgentTokenScope{}, want...), ScopeProjectArtifactRead, ScopeProjectArtifactWrite, ScopeProjectArtifactRequestReview, ScopeSystemOneEvaluate), ScopesForRole(capped))
 	assert.ElementsMatch(t, want, filterScopes(ScopesForRole(capped), minimal, ScopeCeilings{}))
 }
 

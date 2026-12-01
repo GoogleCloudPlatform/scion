@@ -100,6 +100,19 @@ func ProjectIDFromContext(ctx context.Context) string {
 	return runtime.EvalProjectIDFromContext(ctx)
 }
 
+// WithHubScopedCredentialsOnly marks ctx so the System One runtime refuses any
+// instance whose credential resolution can consult a project-scoped secret,
+// failing closed with no_eligible_instance before credential resolution.
+func WithHubScopedCredentialsOnly(ctx context.Context) context.Context {
+	return runtime.WithHubScopedCredentialsOnly(ctx)
+}
+
+// HubScopedCredentialsOnlyFromContext reports whether ctx requires
+// hub-scoped-only credentials via WithHubScopedCredentialsOnly.
+func HubScopedCredentialsOnlyFromContext(ctx context.Context) bool {
+	return runtime.HubScopedCredentialsOnlyFromContext(ctx)
+}
+
 // EvaluationFrom extracts the *Evaluation provenance record from err via
 // errors.As, traversing any outer error wrapping (runtime-design §5, P1 brief §5).
 func EvaluationFrom(err error) (*Evaluation, bool) {

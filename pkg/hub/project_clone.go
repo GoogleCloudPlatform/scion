@@ -181,6 +181,11 @@ func (s *Server) handleProjectClone(w http.ResponseWriter, r *http.Request, proj
 				clone.Annotations[key] = v
 			}
 		}
+		// Reset standalone System One evaluation opt-in on clone
+		// (ptone/scion#10138, design §4.11): absent == "off". Copied subset
+		// and default remain inert while mode is off and are re-intersected at
+		// read time.
+		delete(clone.Annotations, projectSettingSystemOneEvaluation)
 		if len(clone.Annotations) == 0 {
 			clone.Annotations = nil
 		}

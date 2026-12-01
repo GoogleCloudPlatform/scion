@@ -223,7 +223,8 @@ func TestBuiltInRoles_HubAdminConstraintPermissions(t *testing.T) {
 // (ptone/scion#4603).
 func TestBuiltInRoles_HubAdminRevision(t *testing.T) {
 	admin := builtInRoleByName(t, store.SystemRoleHubAdmin)
-	assert.Equal(t, 21, admin.Revision)
+	assert.Equal(t, 22, admin.Revision)
+	assert.Contains(t, admin.Permissions, "system_one.evaluate")
 	assert.Contains(t, admin.Permissions, "project.trajectory.read")
 	assert.Contains(t, admin.Permissions, "project.manage_system_one_instances")
 	assert.Contains(t, admin.Permissions, "broker.manage")
@@ -1112,6 +1113,7 @@ func TestProjectRoleExactPermissionSets(t *testing.T) {
 				"scheduled_event.list", "scheduled_event.read", "scheduled_event.update",
 				"skill.create", "skill.delete", "skill.list", "skill.read",
 				"skill.register", "skill.update",
+				"system_one.evaluate",
 				"template.create", "template.delete", "template.list",
 				"template.read", "template.update",
 				"trigger.create", "trigger.delete", "trigger.list",
@@ -1141,6 +1143,7 @@ func TestProjectRoleExactPermissionSets(t *testing.T) {
 				"scheduled_event.list", "scheduled_event.read", "scheduled_event.update",
 				"skill.create", "skill.list", "skill.read",
 				"skill.register", "skill.update",
+				"system_one.evaluate",
 				"template.create", "template.list",
 				"template.read", "template.update",
 				"trigger.create", "trigger.list", "trigger.read", "trigger.update",
@@ -1160,6 +1163,7 @@ func TestProjectRoleExactPermissionSets(t *testing.T) {
 				"project.chat_post", "project.list", "project.read", "project.read_message_policies",
 				"scheduled_event.create", "scheduled_event.list", "scheduled_event.read",
 				"skill.list", "skill.read",
+				"system_one.evaluate",
 				"template.create", "template.list", "template.read",
 				"trigger.create", "trigger.list", "trigger.read",
 				"webhook_endpoint.create", "webhook_endpoint.list", "webhook_endpoint.read",
@@ -1190,9 +1194,9 @@ func TestProjectRoleExactPermissionSets(t *testing.T) {
 // TestProjectRoleRevisions verifies the current revision of each project role.
 func TestProjectRoleRevisions(t *testing.T) {
 	wantRevisions := map[string]int{
-		store.ProjectRoleOwner:   19,
-		store.ProjectRoleAdmin:   17,
-		store.ProjectRoleMember:  11,
+		store.ProjectRoleOwner:   20,
+		store.ProjectRoleAdmin:   18,
+		store.ProjectRoleMember:  12,
 		store.ProjectRoleVisitor: 1,
 		store.ProjectRoleViewer:  2,
 	}
@@ -1217,9 +1221,9 @@ func TestProjectRoleReconciliationConverges(t *testing.T) {
 		revision    int
 		permissions func() []string
 	}{
-		{store.ProjectRoleOwner, 19, projectOwnerPermissionIDs},
-		{store.ProjectRoleAdmin, 17, projectAdminPermissionIDs},
-		{store.ProjectRoleMember, 11, projectMemberCuratedPermissionIDs},
+		{store.ProjectRoleOwner, 20, projectOwnerPermissionIDs},
+		{store.ProjectRoleAdmin, 18, projectAdminPermissionIDs},
+		{store.ProjectRoleMember, 12, projectMemberCuratedPermissionIDs},
 		{store.ProjectRoleVisitor, 1, projectVisitorPermissionIDs},
 		{store.ProjectRoleViewer, 2, projectViewerPermissionIDs},
 	}

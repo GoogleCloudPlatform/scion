@@ -218,6 +218,7 @@ func TestAgentScopeSplit_GoldenPermissionSets(t *testing.T) {
 			"harness_config.read", "harness_config.list",
 			"agent.status_update", "agent.token_refresh", "agent.notify", "agent.port_forward",
 			"artifact.create", "artifact.request_review",
+			"system_one.evaluate",
 		},
 		AgentRoleFull: {
 			"project.read", "artifact.read", "skill.read", "skill.list",
@@ -231,6 +232,7 @@ func TestAgentScopeSplit_GoldenPermissionSets(t *testing.T) {
 			"skill.create", "skill.update",
 			"agent.set_message_mode",
 			"artifact.create", "artifact.request_review",
+			"system_one.evaluate",
 		},
 	}
 
@@ -261,7 +263,7 @@ func TestAgentScopeSplit_GoldenPermissionSets(t *testing.T) {
 			// (ptone/scion#7926).
 			wantLegacy := slices.DeleteFunc(slices.Clone(want), func(p string) bool {
 				return p == "artifact.read" || p == "artifact.create" || p == "artifact.request_review" ||
-					p == "skill.create" || p == "skill.update" ||
+					p == "skill.create" || p == "skill.update" || p == "system_one.evaluate" ||
 					(role == AgentRoleReadOnly && p == "agent.status_update")
 			})
 			assert.ElementsMatch(t, wantLegacy, got,

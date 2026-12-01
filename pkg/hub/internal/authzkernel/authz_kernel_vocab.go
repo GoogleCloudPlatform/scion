@@ -73,6 +73,10 @@ const (
 	// project's System One hub instance allowlist
 	// (project.manage_system_one_instances; ptone/scion#8045 D1).
 	ActionManageSystemOneInstances Action = "manage_system_one_instances"
+	// ActionEvaluate covers running standalone System One evaluations against
+	// an opted-in project's hub-credentialed instances (system_one.evaluate;
+	// ptone/scion#10138).
+	ActionEvaluate Action = "evaluate"
 	// ActionManageVisitors covers granting, changing and revoking project
 	// visitor access for federated accounts (project.manage_visitors).
 	ActionManageVisitors Action = "manage_visitors"

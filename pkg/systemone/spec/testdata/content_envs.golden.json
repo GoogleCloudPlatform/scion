@@ -1,0 +1,21 @@
+{
+  "system_one_evaluate/evaluate@v1": {
+    "name": "evaluate",
+    "version": 1,
+    "fields": [
+      {
+        "path": "input.text",
+        "type": "text",
+        "grade": "untrusted",
+        "max_bytes": 32768
+      },
+      {
+        "path": "input.json",
+        "type": "json",
+        "grade": "untrusted",
+        "max_bytes": 32768
+      }
+    ],
+    "max_total_bytes": 65536
+  }
+}

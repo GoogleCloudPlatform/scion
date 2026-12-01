@@ -184,6 +184,7 @@ func droppedCeilingOptionalScopes(candidates, issued []AgentTokenScope) []AgentT
 var debugOnlyDroppedScopes = map[AgentTokenScope]bool{
 	ScopeProjectSkillWrite:            true,
 	ScopeProjectArtifactRequestReview: true,
+	ScopeSystemOneEvaluate:            true,
 }
 
 // debugOnlyDroppedScopesFromGrant returns the dropped scopes on grant that are

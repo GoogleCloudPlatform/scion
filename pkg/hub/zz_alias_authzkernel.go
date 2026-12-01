@@ -57,6 +57,7 @@ const (
 	ActionDeleteGlobal             = authzkernel.ActionDeleteGlobal
 	ActionDeliver                  = authzkernel.ActionDeliver
 	ActionDispatch                 = authzkernel.ActionDispatch
+	ActionEvaluate                 = authzkernel.ActionEvaluate
 	ActionExecute                  = authzkernel.ActionExecute
 	ActionInvite                   = authzkernel.ActionInvite
 	ActionIssue                    = authzkernel.ActionIssue

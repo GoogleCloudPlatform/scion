@@ -98,6 +98,7 @@ const (
 	ActionPromote        = "promote"
 	ActionClone          = "clone"
 	ActionExecute        = "execute"
+	ActionEvaluate       = "evaluate"
 	ActionMessage        = "message"
 	ActionSend           = "send"
 	ActionSetMessageMode = "set_message_mode"
@@ -257,6 +258,7 @@ var Registry = []Permission{
 	{ID: "project.manage_message_policies", Resource: ResourceProject, Action: "manage_message_policies", CapabilityKind: CapabilityResource, UATScope: "project:manage_message_policies", Description: "Create, update, delete, test, and inspect decisions for a project's message policies (project owner/admin or hub admin)", Enforcement: []string{"pkg/hub/handlers_message_policies.go"}},
 	{ID: "project.read_message_policies", Resource: ResourceProject, Action: "read_message_policies", CapabilityKind: CapabilityResource, UATScope: "project:read_message_policies", Description: "List and read a project's message policies and surface coverage", Enforcement: []string{"pkg/hub/handlers_message_policies.go"}},
 	{ID: "project.manage_system_one_instances", Resource: ResourceProject, Action: "manage_system_one_instances", CapabilityKind: CapabilityResource, UATScope: "project:manage_system_one_instances", Description: "Manage a project's System One provider instance allowlist (project owner/admin or hub admin)", Enforcement: []string{"pkg/hub/handlers_project_system_one_instances.go"}},
+	{ID: "system_one.evaluate", Resource: ResourceProject, Action: ActionEvaluate, CapabilityKind: CapabilityResource, UATScope: "system_one:evaluate", AgentScopes: []string{"system_one:evaluate"}, Description: "Run standalone System One evaluations against an opted-in project's hub-credentialed instances", Enforcement: []string{"pkg/hub/handlers_system_one_evaluate.go"}},
 	{ID: "project.manage_visitors", Resource: ResourceProject, Action: "manage_visitors", CapabilityKind: CapabilityResource, Description: "Grant and revoke project visitor access for federated accounts (project owner/admin, hub admin)", Enforcement: []string{"pkg/hub/handlers_project_visitors.go"}},
 	// project.manage_pre_start_hooks gates writing a project's pre-start
 	// hooks. A hook runs inside every agent of the project, with each

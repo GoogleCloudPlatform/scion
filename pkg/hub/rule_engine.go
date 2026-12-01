@@ -50,6 +50,9 @@ func registerRuleConsumers(s *Server) error {
 	if err := s.registerTriggerRules(); err != nil {
 		return err
 	}
+	if err := s.registerSystemOneEvaluateRules(); err != nil {
+		return err
+	}
 	return nil
 }
 

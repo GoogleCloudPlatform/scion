@@ -3629,6 +3629,12 @@ func wireHubCoreMetrics(hubSrv *hub.Server, mp metric.MeterProvider) dbmetrics.R
 		hubSrv.SetChatSearchMetrics(searchRec)
 	}
 
+	if evalRec, err := hub.NewOTelSystemOneEvaluateMetrics(mp); err != nil {
+		log.Printf("WARNING: hub system one evaluate metrics disabled: %v", err)
+	} else {
+		hubSrv.SetSystemOneEvaluateMetrics(evalRec)
+	}
+
 	if refreshRec, err := hub.NewOTelConduitAgentRefreshMetrics(mp); err != nil {
 		log.Printf("WARNING: hub conduit agent refresh metrics disabled: %v", err)
 	} else {

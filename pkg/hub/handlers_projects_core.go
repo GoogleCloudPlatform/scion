@@ -3012,6 +3012,13 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Standalone System One evaluation (ptone/scion#10138):
+	// …/system-one/evaluations.
+	if subPath == "system-one/evaluations" {
+		s.handleProjectSystemOneEvaluate(w, r, projectID)
+		return
+	}
+
 	// Project message policies (ptone/scion#8047):
 	// …/message-policies, …/message-policies/test, …/message-policies/decisions,
 	// …/message-policies/{policyId}, …/message-policies/{policyId}/test, and

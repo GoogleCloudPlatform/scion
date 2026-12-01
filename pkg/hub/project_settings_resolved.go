@@ -385,6 +385,17 @@ var resolvedSettingDescriptors = map[string]resolvedSettingDescriptor{
 	projectSettingUsageUnmeasuredPolicy: {
 		source: hubSourceNone,
 	},
+
+	// Standalone System One evaluation opt-in (project-only, no hub default)
+	projectSettingSystemOneEvaluation: {
+		source: hubSourceNone,
+	},
+	projectSettingSystemOneEvaluationInstances: {
+		source: hubSourceNone,
+	},
+	projectSettingSystemOneEvaluationDefaultInstance: {
+		source: hubSourceNone,
+	},
 }
 
 // handleProjectSettingsResolved serves GET

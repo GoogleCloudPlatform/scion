@@ -219,6 +219,21 @@ func IsValidSecretRefScope(scope string) bool {
 	return slices.Contains(secretRefScopes, scope)
 }
 
+// IsHubScopedCredentialOptions reports whether an instance's Options map is
+// eligible when hub-scoped-only credential enforcement is active (design §4.6
+// D3-b):
+//   - Eligible: options["secret_scope"] is absent (instance-managed Hub secret,
+//     ADC, or none), or equals SecretScopeHub ("hub").
+//   - Ineligible: any other value (including "project", "project_or_hub", or
+//     an empty/unknown scope when the key is present — fail closed).
+func IsHubScopedCredentialOptions(opts map[string]string) bool {
+	scope, isNamedRef := SecretRefModeFromOptions(opts)
+	if !isNamedRef {
+		return true
+	}
+	return scope == SecretScopeHub
+}
+
 func isSecretRefStartByte(b byte) bool {
 	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
 }

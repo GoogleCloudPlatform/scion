@@ -897,6 +897,14 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'system_one:evaluate',
+    label: 'system_one:evaluate',
+    description:
+      "Run standalone System One evaluations against an opted-in project's hub-credentialed instances",
+    resource: 'project',
+    isAlias: false,
+  },
+  {
     value: 'quota:create',
     label: 'quota:create',
     description: 'Create limit definitions and entitlement bindings',
