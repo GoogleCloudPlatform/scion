@@ -15,7 +15,6 @@
 package hub
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -43,6 +42,9 @@ func TestRuleAuthorDirectPermission_CustomRoleOnlyNoDefaultRoleGrants(t *testing
 	assert.Equal(t, permissions.CapabilityScope, found.CapabilityKind)
 	assert.False(t, found.IsReserved(), "rule.author_direct must be non-reserved so custom roles can include it")
 	assert.Empty(t, found.UATScope, "rule.author_direct has no UAT scope")
+	// Agent role bundles (none, readonly, baseline, full, federation) map to
+	// permissions solely through Permission.AgentScopes, so asserting it is
+	// empty guarantees no default agent role grants rule.author_direct.
 	assert.Empty(t, found.AgentScopes, "rule.author_direct must not map to any default agent scope")
 
 	// Grantable via custom role definitions.
@@ -61,14 +63,5 @@ func TestRuleAuthorDirectPermission_CustomRoleOnlyNoDefaultRoleGrants(t *testing
 		}
 		assert.NotContains(t, role.Permissions, "rule.author_direct",
 			"built-in role %q must not grant rule.author_direct", role.Name)
-	}
-
-	// No default agent role bundle (none, readonly, baseline, full, federation)
-	// may map to rule.author_direct.
-	for roleName, scopes := range stockAgentRoleBundles(t) {
-		for _, scope := range scopes {
-			assert.False(t, slices.Contains(found.AgentScopes, string(scope)),
-				"agent role bundle %q scope %q must not grant rule.author_direct", roleName, scope)
-		}
 	}
 }

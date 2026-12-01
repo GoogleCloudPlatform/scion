@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	entsql "entgo.io/ent/dialect/sql"
 	"github.com/google/uuid"
@@ -162,8 +163,12 @@ func (s *RuleProposalStore) CreateRuleProposal(ctx context.Context, proposal *st
 	if len(proposal.Content) > store.MaxRuleProposalContentBytes {
 		return fmt.Errorf("%w: content exceeds %d bytes", store.ErrInvalidInput, store.MaxRuleProposalContentBytes)
 	}
-	if !json.Valid([]byte(proposal.Content)) {
-		return fmt.Errorf("%w: content must be valid JSON", store.ErrInvalidInput)
+	if !utf8.ValidString(proposal.Content) {
+		return fmt.Errorf("%w: content must be valid UTF-8", store.ErrInvalidInput)
+	}
+	trimmedContent := strings.TrimSpace(proposal.Content)
+	if len(trimmedContent) == 0 || trimmedContent[0] != '{' || !json.Valid([]byte(proposal.Content)) {
+		return fmt.Errorf("%w: content must be a valid JSON object", store.ErrInvalidInput)
 	}
 
 	computedDigest := store.ComputeRuleProposalDigest([]byte(proposal.Content))
@@ -381,9 +386,14 @@ func (s *RuleProposalStore) CountPendingRuleProposalsByProposer(ctx context.Cont
 }
 
 // TransitionRuleProposalStatus performs a single atomic compare-and-set UPDATE
-// (WHERE id = ? AND status = fromStatus) to transition a proposal's status.
+// (WHERE id = ? AND status = fromStatus) to transition a pending proposal to a
+// terminal status (approved, rejected, withdrawn, stale, or expired).
+// Single-use is structural: only fromStatus == "pending" and terminal toStatus
+// values are accepted; any other pair returns ErrInvalidInput.
 // Rows affected == 1 means the transition succeeded; 0 means either the row
 // does not exist (ErrNotFound) or was already in a different status (false, nil).
+// The returned RuleProposal is a post-transition read: outside WithTx it may
+// reflect a later state or return ErrNotFound if deleted concurrently.
 func (s *RuleProposalStore) TransitionRuleProposalStatus(
 	ctx context.Context,
 	id, fromStatus, toStatus string,
@@ -393,14 +403,11 @@ func (s *RuleProposalStore) TransitionRuleProposalStatus(
 	if err != nil {
 		return nil, false, err
 	}
-	if !store.IsValidRuleProposalStatus(fromStatus) {
-		return nil, false, fmt.Errorf("%w: invalid fromStatus %q", store.ErrInvalidInput, fromStatus)
+	if fromStatus != store.RuleProposalStatusPending {
+		return nil, false, fmt.Errorf("%w: fromStatus must be %q (got %q)", store.ErrInvalidInput, store.RuleProposalStatusPending, fromStatus)
 	}
-	if !store.IsValidRuleProposalStatus(toStatus) {
-		return nil, false, fmt.Errorf("%w: invalid toStatus %q", store.ErrInvalidInput, toStatus)
-	}
-	if fromStatus == toStatus {
-		return nil, false, fmt.Errorf("%w: fromStatus and toStatus must differ (%q)", store.ErrInvalidInput, fromStatus)
+	if !store.IsValidRuleProposalStatus(toStatus) || toStatus == store.RuleProposalStatusPending {
+		return nil, false, fmt.Errorf("%w: toStatus must be a terminal status (got %q)", store.ErrInvalidInput, toStatus)
 	}
 	if len(tr.ApproverPrincipalKind) > 32 {
 		return nil, false, fmt.Errorf("%w: approver_principal_kind exceeds 32 chars", store.ErrInvalidInput)

@@ -180,10 +180,14 @@ type RuleProposalStore interface {
 	CountPendingRuleProposalsByProposer(ctx context.Context, projectID, proposerPrincipalID string) (int, error)
 
 	// TransitionRuleProposalStatus atomically transitions a proposal from
-	// fromStatus to toStatus via a single conditional UPDATE
-	// (WHERE id = ? AND status = fromStatus).
+	// pending to a terminal status (approved, rejected, withdrawn, stale, or
+	// expired) via a single conditional UPDATE (WHERE id = ? AND status = fromStatus).
+	// Single-use is structural: only fromStatus == "pending" and terminal
+	// toStatus values are accepted; any other pair returns ErrInvalidInput.
 	// Returns (updated, true, nil) when exactly 1 row transitioned,
 	// (nil, false, nil) when the row exists in a different status (no change),
 	// or (nil, false, ErrNotFound) when the proposal ID does not exist.
+	// The returned RuleProposal is a post-transition read: outside WithTx it
+	// may reflect a later state or return ErrNotFound if deleted concurrently.
 	TransitionRuleProposalStatus(ctx context.Context, id, fromStatus, toStatus string, tr RuleProposalTransition) (*RuleProposal, bool, error)
 }

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 )
@@ -60,24 +62,60 @@ func seedTestTriggerForProposal(t *testing.T, cs *CompositeStore, projectID stri
 	return tr
 }
 
-func snapshotTriggerJSON(t *testing.T, cs *CompositeStore, triggerID string) []byte {
+func seedTestMessagePolicyForProposal(t *testing.T, cs *CompositeStore, projectID string) *store.MessagePolicy {
 	t.Helper()
-	got, err := cs.GetTrigger(context.Background(), triggerID)
-	if err != nil {
-		t.Fatalf("GetTrigger(%s): %v", triggerID, err)
+	ctx := context.Background()
+	mp := &store.MessagePolicy{
+		ID:            uuid.NewString(),
+		ProjectID:     projectID,
+		Name:          "active-policy-" + uuid.NewString()[:8],
+		Description:   "active message policy that must never be mutated by proposals",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		ViolationRule: `message.body.contains("forbidden")`,
+		OnFailed:      store.MessagePolicyOutcomeReject,
+		CreatedBy:     "user-1",
+		UpdatedBy:     "user-1",
 	}
-	b, err := json.Marshal(got)
+	if err := cs.CreateMessagePolicy(ctx, mp); err != nil {
+		t.Fatalf("CreateMessagePolicy: %v", err)
+	}
+	return mp
+}
+
+func snapshotRawTriggerRow(t *testing.T, client *ent.Client, triggerID string) []byte {
+	t.Helper()
+	row, err := client.Trigger.Get(context.Background(), uuid.MustParse(triggerID))
 	if err != nil {
-		t.Fatalf("json.Marshal(trigger): %v", err)
+		t.Fatalf("ent Trigger.Get(%s): %v", triggerID, err)
+	}
+	b, err := json.Marshal(row)
+	if err != nil {
+		t.Fatalf("json.Marshal(ent.Trigger): %v", err)
+	}
+	return b
+}
+
+func snapshotRawMessagePolicyRow(t *testing.T, client *ent.Client, policyID string) []byte {
+	t.Helper()
+	row, err := client.MessagePolicy.Get(context.Background(), uuid.MustParse(policyID))
+	if err != nil {
+		t.Fatalf("ent MessagePolicy.Get(%s): %v", policyID, err)
+	}
+	b, err := json.Marshal(row)
+	if err != nil {
+		t.Fatalf("json.Marshal(ent.MessagePolicy): %v", err)
 	}
 	return b
 }
 
 // TestRuleProposal_Property_PendingNeverMutatesActiveTrigger is the oracle /
 // property test verifying that creating, listing, counting, and transitioning
-// rule proposals across all verbs and randomized payloads targeting an existing
-// active trigger NEVER mutates the active trigger row, and deleting the active
-// trigger does NOT cascade-delete its proposal rows (no FK cascade).
+// rule proposals across all verbs, both consumers (trigger and message_policy),
+// and randomized payloads targeting existing active rules NEVER mutates the
+// active raw rows (including json:"-" attribution/revision/ceiling columns),
+// and deleting the active rules does NOT cascade-delete proposal rows.
 func TestRuleProposal_Property_PendingNeverMutatesActiveTrigger(t *testing.T) {
 	client := enttest.NewClient(t)
 	cs := NewCompositeStore(client)
@@ -85,8 +123,15 @@ func TestRuleProposal_Property_PendingNeverMutatesActiveTrigger(t *testing.T) {
 
 	projectID := uuid.NewString()
 	activeTrigger := seedTestTriggerForProposal(t, cs, projectID)
-	beforeBytes := snapshotTriggerJSON(t, cs, activeTrigger.ID)
+	activePolicy := seedTestMessagePolicyForProposal(t, cs, projectID)
 
+	beforeTriggerBytes := snapshotRawTriggerRow(t, client, activeTrigger.ID)
+	beforePolicyBytes := snapshotRawMessagePolicyRow(t, client, activePolicy.ID)
+
+	consumers := []string{
+		store.RuleProposalConsumerTrigger,
+		store.RuleProposalConsumerMessagePolicy,
+	}
 	verbs := []string{
 		store.RuleProposalVerbCreate,
 		store.RuleProposalVerbUpdate,
@@ -103,20 +148,21 @@ func TestRuleProposal_Property_PendingNeverMutatesActiveTrigger(t *testing.T) {
 	}
 
 	rng := rand.New(rand.NewSource(9948))
-	const iterations = 50
+	const iterations = 60
 
 	for i := 0; i < iterations; i++ {
+		consumer := consumers[i%len(consumers)]
 		verb := verbs[rng.Intn(len(verbs))]
 		proposerID := fmt.Sprintf("agent-%02d", rng.Intn(5))
 
-		// Build varied JSON payloads with non-canonical key order and whitespace.
+		// Build varied JSON object payloads with non-canonical key order and whitespace.
 		payload := fmt.Sprintf(
-			`{ "iter": %d , "verb": %q, "status": "paused", "name": "mutated-%d", "match": {"rules": [{"dialect": "cel", "expr": "event.seq == %d"}]} }`,
-			i, verb, i, rng.Intn(10000),
+			`{ "iter": %d , "consumer": %q, "verb": %q, "status": "paused", "enabled": false, "mode": "shadow", "name": "mutated-%d", "seq": %d }`,
+			i, consumer, verb, i, rng.Intn(10000),
 		)
 		p := &store.RuleProposal{
 			ProjectID:             projectID,
-			Consumer:              store.RuleProposalConsumerTrigger,
+			Consumer:              consumer,
 			Verb:                  verb,
 			Content:               payload,
 			ProposerPrincipalKind: store.DelegationPrincipalAgent,
@@ -124,19 +170,26 @@ func TestRuleProposal_Property_PendingNeverMutatesActiveTrigger(t *testing.T) {
 			ExpiresAt:             time.Now().UTC().Add(time.Duration(1+rng.Intn(72)) * time.Hour),
 		}
 		if verb != store.RuleProposalVerbCreate {
-			p.TargetID = strPtr(activeTrigger.ID)
+			if consumer == store.RuleProposalConsumerTrigger {
+				p.TargetID = strPtr(activeTrigger.ID)
+			} else {
+				p.TargetID = strPtr(activePolicy.ID)
+			}
 			p.BaseRevision = int64Ptr(int64(1 + rng.Intn(10)))
 		}
 
 		if err := cs.CreateRuleProposal(ctx, p); err != nil {
-			t.Fatalf("iter %d (verb=%s) CreateRuleProposal: %v", i, verb, err)
+			t.Fatalf("iter %d (consumer=%s verb=%s) CreateRuleProposal: %v", i, consumer, verb, err)
 		}
 
-		// Active trigger must remain byte-for-byte identical after create.
-		afterCreate := snapshotTriggerJSON(t, cs, activeTrigger.ID)
-		if !bytes.Equal(beforeBytes, afterCreate) {
-			t.Fatalf("iter %d (verb=%s): active trigger mutated after CreateRuleProposal\nbefore: %s\nafter:  %s",
-				i, verb, beforeBytes, afterCreate)
+		// Both active raw rows must remain byte-for-byte identical after create.
+		if after := snapshotRawTriggerRow(t, client, activeTrigger.ID); !bytes.Equal(beforeTriggerBytes, after) {
+			t.Fatalf("iter %d (consumer=%s verb=%s): active trigger raw row mutated after CreateRuleProposal\nbefore: %s\nafter:  %s",
+				i, consumer, verb, beforeTriggerBytes, after)
+		}
+		if after := snapshotRawMessagePolicyRow(t, client, activePolicy.ID); !bytes.Equal(beforePolicyBytes, after) {
+			t.Fatalf("iter %d (consumer=%s verb=%s): active message policy raw row mutated after CreateRuleProposal\nbefore: %s\nafter:  %s",
+				i, consumer, verb, beforePolicyBytes, after)
 		}
 
 		// Randomly transition half the proposals to a terminal state.
@@ -150,44 +203,48 @@ func TestRuleProposal_Property_PendingNeverMutatesActiveTrigger(t *testing.T) {
 			if err != nil || !ok {
 				t.Fatalf("iter %d TransitionRuleProposalStatus(%s): ok=%v err=%v", i, nextStatus, ok, err)
 			}
-			afterTransition := snapshotTriggerJSON(t, cs, activeTrigger.ID)
-			if !bytes.Equal(beforeBytes, afterTransition) {
-				t.Fatalf("iter %d (verb=%s, to=%s): active trigger mutated after TransitionRuleProposalStatus",
-					i, verb, nextStatus)
+			if after := snapshotRawTriggerRow(t, client, activeTrigger.ID); !bytes.Equal(beforeTriggerBytes, after) {
+				t.Fatalf("iter %d (consumer=%s verb=%s to=%s): active trigger raw row mutated after TransitionRuleProposalStatus",
+					i, consumer, verb, nextStatus)
+			}
+			if after := snapshotRawMessagePolicyRow(t, client, activePolicy.ID); !bytes.Equal(beforePolicyBytes, after) {
+				t.Fatalf("iter %d (consumer=%s verb=%s to=%s): active message policy raw row mutated after TransitionRuleProposalStatus",
+					i, consumer, verb, nextStatus)
 			}
 		}
 	}
 
-	// Verify active trigger list still contains only the single untouched trigger.
-	listed, err := cs.ListTriggers(ctx, store.TriggerFilter{ProjectID: projectID}, store.ListOptions{Limit: 100})
+	// Verify active rule lists still contain only the single untouched trigger & policy.
+	listedTriggers, err := cs.ListTriggers(ctx, store.TriggerFilter{ProjectID: projectID}, store.ListOptions{Limit: 100})
 	if err != nil {
 		t.Fatalf("ListTriggers: %v", err)
 	}
-	if len(listed.Items) != 1 || listed.Items[0].ID != activeTrigger.ID {
-		t.Fatalf("expected 1 untouched active trigger, got %d", len(listed.Items))
+	if len(listedTriggers.Items) != 1 || listedTriggers.Items[0].ID != activeTrigger.ID {
+		t.Fatalf("expected 1 untouched active trigger, got %d", len(listedTriggers.Items))
 	}
-	listedBytes, err := json.Marshal(&listed.Items[0])
+	listedPolicies, err := cs.ListMessagePolicies(ctx, store.MessagePolicyFilter{ProjectID: projectID}, store.ListOptions{Limit: 100})
 	if err != nil {
-		t.Fatalf("json.Marshal(listed trigger): %v", err)
+		t.Fatalf("ListMessagePolicies: %v", err)
 	}
-	if !bytes.Equal(beforeBytes, listedBytes) {
-		t.Fatalf("listed active trigger differs from baseline\nbefore: %s\nafter:  %s", beforeBytes, listedBytes)
+	if len(listedPolicies.Items) != 1 || listedPolicies.Items[0].ID != activePolicy.ID {
+		t.Fatalf("expected 1 untouched active message policy, got %d", len(listedPolicies.Items))
 	}
 
-	// Verify NO FK cascade: deleting the active trigger must leave every
-	// proposal targeting it intact.
+	// Verify NO FK cascade: deleting both active rules must leave all proposals intact.
 	if err := cs.DeleteTrigger(ctx, activeTrigger.ID); err != nil {
 		t.Fatalf("DeleteTrigger: %v", err)
 	}
+	if err := cs.DeleteMessagePolicy(ctx, activePolicy.ID); err != nil {
+		t.Fatalf("DeleteMessagePolicy: %v", err)
+	}
 	proposalsAfterDelete, err := cs.ListRuleProposals(ctx, store.RuleProposalFilter{
 		ProjectID: projectID,
-		Consumer:  store.RuleProposalConsumerTrigger,
 	}, store.ListOptions{Limit: 100})
 	if err != nil {
-		t.Fatalf("ListRuleProposals after DeleteTrigger: %v", err)
+		t.Fatalf("ListRuleProposals after deleting targets: %v", err)
 	}
 	if len(proposalsAfterDelete.Items) != iterations {
-		t.Fatalf("expected all %d proposals to survive DeleteTrigger (no FK cascade), got %d",
+		t.Fatalf("expected all %d proposals to survive target deletion (no FK cascade), got %d",
 			iterations, len(proposalsAfterDelete.Items))
 	}
 }
@@ -240,28 +297,53 @@ func TestRuleProposalStore_CreateGetValidationAndInvariants(t *testing.T) {
 		t.Fatalf("decision_ref = %v, want agent-1/D1@1", got.DecisionRef)
 	}
 
-	// C1 / Q2: non-create verbs require target_id and base_revision >= 1.
-	rev1Prop := &store.RuleProposal{
-		ProjectID:             projectID,
-		Consumer:              store.RuleProposalConsumerTrigger,
-		TargetID:              strPtr(targetID),
-		BaseRevision:          int64Ptr(1),
-		Verb:                  store.RuleProposalVerbUpdate,
-		Content:               `{"name":"t1"}`,
-		ContentDigest:         store.ComputeRuleProposalDigest([]byte(`{"name":"t1"}`)),
-		ProposerPrincipalKind: store.DelegationPrincipalAgent,
-		ProposerPrincipalID:   uuid.NewString(),
-		ExpiresAt:             future,
-	}
-	if err := s.CreateRuleProposal(ctx, rev1Prop); err != nil {
-		t.Fatalf("CreateRuleProposal(update, base_revision=1): %v", err)
-	}
-	gotRev1, err := s.GetRuleProposal(ctx, rev1Prop.ID)
-	if err != nil {
-		t.Fatalf("GetRuleProposal(rev1): %v", err)
-	}
-	if gotRev1.BaseRevision == nil || *gotRev1.BaseRevision != 1 {
-		t.Fatalf("expected non-nil BaseRevision == 1, got %v", gotRev1.BaseRevision)
+	// R1 / C1 / Q2: every non-create verb accepts base_revision=1 and rejects
+	// 0, -1, and math.MinInt64.
+	for _, verb := range []string{
+		store.RuleProposalVerbUpdate,
+		store.RuleProposalVerbDelete,
+		store.RuleProposalVerbEnable,
+		store.RuleProposalVerbModeChange,
+	} {
+		okProp := &store.RuleProposal{
+			ProjectID:             projectID,
+			Consumer:              store.RuleProposalConsumerTrigger,
+			TargetID:              strPtr(targetID),
+			BaseRevision:          int64Ptr(1),
+			Verb:                  verb,
+			Content:               `{"name":"t1"}`,
+			ContentDigest:         store.ComputeRuleProposalDigest([]byte(`{"name":"t1"}`)),
+			ProposerPrincipalKind: store.DelegationPrincipalAgent,
+			ProposerPrincipalID:   uuid.NewString(),
+			ExpiresAt:             future,
+		}
+		if err := s.CreateRuleProposal(ctx, okProp); err != nil {
+			t.Fatalf("CreateRuleProposal(%s, base_revision=1): %v", verb, err)
+		}
+		gotRev1, err := s.GetRuleProposal(ctx, okProp.ID)
+		if err != nil {
+			t.Fatalf("GetRuleProposal(%s, rev1): %v", verb, err)
+		}
+		if gotRev1.BaseRevision == nil || *gotRev1.BaseRevision != 1 {
+			t.Fatalf("verb %s: expected non-nil BaseRevision == 1, got %v", verb, gotRev1.BaseRevision)
+		}
+
+		for _, badRev := range []int64{0, -1, math.MinInt64} {
+			badProp := &store.RuleProposal{
+				ProjectID:             projectID,
+				Consumer:              store.RuleProposalConsumerTrigger,
+				TargetID:              strPtr(targetID),
+				BaseRevision:          int64Ptr(badRev),
+				Verb:                  verb,
+				Content:               `{}`,
+				ProposerPrincipalKind: store.DelegationPrincipalAgent,
+				ProposerPrincipalID:   "a1",
+				ExpiresAt:             future,
+			}
+			if err := s.CreateRuleProposal(ctx, badProp); !errors.Is(err, store.ErrInvalidInput) {
+				t.Fatalf("verb=%s base_revision=%d: expected ErrInvalidInput, got %v", verb, badRev, err)
+			}
+		}
 	}
 
 	// Invalid cases: Q1 unknown consumer, Q2 verb/target/base_revision violations,
@@ -349,6 +431,34 @@ func TestRuleProposalStore_CreateGetValidationAndInvariants(t *testing.T) {
 			prop: &store.RuleProposal{
 				ProjectID: projectID, Consumer: store.RuleProposalConsumerTrigger, Verb: store.RuleProposalVerbCreate,
 				Content: `{not-json`, ProposerPrincipalKind: "agent", ProposerPrincipalID: "a1", ExpiresAt: future,
+			},
+		},
+		{
+			name: "O3 invalid UTF-8 content",
+			prop: &store.RuleProposal{
+				ProjectID: projectID, Consumer: store.RuleProposalConsumerTrigger, Verb: store.RuleProposalVerbCreate,
+				Content: "{\"a\":\"\xff\xfe\"}", ProposerPrincipalKind: "agent", ProposerPrincipalID: "a1", ExpiresAt: future,
+			},
+		},
+		{
+			name: "O3 JSON null content",
+			prop: &store.RuleProposal{
+				ProjectID: projectID, Consumer: store.RuleProposalConsumerTrigger, Verb: store.RuleProposalVerbCreate,
+				Content: `null`, ProposerPrincipalKind: "agent", ProposerPrincipalID: "a1", ExpiresAt: future,
+			},
+		},
+		{
+			name: "O3 JSON scalar content",
+			prop: &store.RuleProposal{
+				ProjectID: projectID, Consumer: store.RuleProposalConsumerTrigger, Verb: store.RuleProposalVerbCreate,
+				Content: `1`, ProposerPrincipalKind: "agent", ProposerPrincipalID: "a1", ExpiresAt: future,
+			},
+		},
+		{
+			name: "O3 JSON array content",
+			prop: &store.RuleProposal{
+				ProjectID: projectID, Consumer: store.RuleProposalConsumerTrigger, Verb: store.RuleProposalVerbCreate,
+				Content: `[1,2]`, ProposerPrincipalKind: "agent", ProposerPrincipalID: "a1", ExpiresAt: future,
 			},
 		},
 		{
@@ -516,20 +626,30 @@ func TestRuleProposalStore_TransitionCAS(t *testing.T) {
 		t.Fatalf("CreateRuleProposal: %v", err)
 	}
 
-	// Wrong from-status -> (nil, false, nil) and row stays pending.
-	res, ok, err := s.TransitionRuleProposalStatus(ctx, p.ID, store.RuleProposalStatusRejected, store.RuleProposalStatusApproved, store.RuleProposalTransition{
-		ApproverPrincipalKind: store.DelegationPrincipalUser,
-		ApproverPrincipalID:   "user-wrong",
-	})
-	if err != nil || ok || res != nil {
-		t.Fatalf("wrong from-status: got (%v, %v, %v), want (nil, false, nil)", res, ok, err)
+	// O1: structural single-use refuses non-pending fromStatus and pending toStatus.
+	for _, tc := range []struct {
+		name     string
+		from, to string
+	}{
+		{"pending->pending", store.RuleProposalStatusPending, store.RuleProposalStatusPending},
+		{"rejected->approved", store.RuleProposalStatusRejected, store.RuleProposalStatusApproved},
+		{"approved->pending", store.RuleProposalStatusApproved, store.RuleProposalStatusPending},
+		{"approved->rejected", store.RuleProposalStatusApproved, store.RuleProposalStatusRejected},
+	} {
+		res, ok, err := s.TransitionRuleProposalStatus(ctx, p.ID, tc.from, tc.to, store.RuleProposalTransition{
+			ApproverPrincipalKind: store.DelegationPrincipalUser,
+			ApproverPrincipalID:   "user-wrong",
+		})
+		if !errors.Is(err, store.ErrInvalidInput) || ok || res != nil {
+			t.Fatalf("%s: got (%v, %v, %v), want (nil, false, ErrInvalidInput)", tc.name, res, ok, err)
+		}
 	}
 	check, err := s.GetRuleProposal(ctx, p.ID)
 	if err != nil {
 		t.Fatalf("GetRuleProposal: %v", err)
 	}
 	if check.Status != store.RuleProposalStatusPending || check.ApproverPrincipalID != nil {
-		t.Fatalf("row changed on failed CAS: status=%q approver=%v", check.Status, check.ApproverPrincipalID)
+		t.Fatalf("row changed on refused transition: status=%q approver=%v", check.Status, check.ApproverPrincipalID)
 	}
 
 	// Valid CAS: pending -> approved sets approver, decision_ref, decided_at.
@@ -692,5 +812,76 @@ func TestRuleProposalStore_DeleteProjectCascadeAndIdempotency(t *testing.T) {
 	projAUUID := uuid.MustParse(projA.ID)
 	if err := deleteProjectRuleProposals(ctx, client, projAUUID); err != nil {
 		t.Fatalf("second deleteProjectRuleProposals must be idempotent, got %v", err)
+	}
+}
+
+// TestRuleProposalStore_WithTxRollback verifies O2: CreateRuleProposal and
+// TransitionRuleProposalStatus participate in CompositeStore.WithTx and roll
+// back cleanly when the transaction callback returns an error.
+func TestRuleProposalStore_WithTxRollback(t *testing.T) {
+	cs := NewCompositeStore(enttest.NewClient(t))
+	ctx := context.Background()
+	projectID := uuid.NewString()
+	sentinel := errors.New("abort tx")
+
+	// 1. Create inside a rolled-back tx must not persist.
+	var rolledBackID string
+	err := cs.WithTx(ctx, func(tx store.Store) error {
+		p := &store.RuleProposal{
+			ProjectID:             projectID,
+			Consumer:              store.RuleProposalConsumerTrigger,
+			Verb:                  store.RuleProposalVerbCreate,
+			Content:               `{"tx":"create-rollback"}`,
+			ProposerPrincipalKind: store.DelegationPrincipalAgent,
+			ProposerPrincipalID:   "agent-tx",
+			ExpiresAt:             time.Now().UTC().Add(time.Hour),
+		}
+		if err := tx.CreateRuleProposal(ctx, p); err != nil {
+			return err
+		}
+		rolledBackID = p.ID
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("WithTx create rollback: expected sentinel, got %v", err)
+	}
+	if _, err := cs.GetRuleProposal(ctx, rolledBackID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("rolled-back CreateRuleProposal must not persist, got err=%v", err)
+	}
+
+	// 2. Transition inside a rolled-back tx must leave the proposal pending.
+	committed := &store.RuleProposal{
+		ProjectID:             projectID,
+		Consumer:              store.RuleProposalConsumerMessagePolicy,
+		Verb:                  store.RuleProposalVerbCreate,
+		Content:               `{"tx":"transition-rollback"}`,
+		ProposerPrincipalKind: store.DelegationPrincipalAgent,
+		ProposerPrincipalID:   "agent-tx",
+		ExpiresAt:             time.Now().UTC().Add(time.Hour),
+	}
+	if err := cs.CreateRuleProposal(ctx, committed); err != nil {
+		t.Fatalf("CreateRuleProposal: %v", err)
+	}
+	err = cs.WithTx(ctx, func(tx store.Store) error {
+		updated, ok, tErr := tx.TransitionRuleProposalStatus(ctx, committed.ID, store.RuleProposalStatusPending, store.RuleProposalStatusApproved, store.RuleProposalTransition{
+			ApproverPrincipalKind: store.DelegationPrincipalUser,
+			ApproverPrincipalID:   "user-tx",
+			DecisionRef:           "agent-tx/D1@1",
+		})
+		if tErr != nil || !ok || updated == nil {
+			return fmt.Errorf("unexpected transition result: ok=%v err=%v", ok, tErr)
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("WithTx transition rollback: expected sentinel, got %v", err)
+	}
+	after, err := cs.GetRuleProposal(ctx, committed.ID)
+	if err != nil {
+		t.Fatalf("GetRuleProposal after tx rollback: %v", err)
+	}
+	if after.Status != store.RuleProposalStatusPending || after.ApproverPrincipalID != nil || after.DecidedAt != nil {
+		t.Fatalf("rolled-back transition leaked state: status=%q approver=%v decidedAt=%v",
+			after.Status, after.ApproverPrincipalID, after.DecidedAt)
 	}
 }
