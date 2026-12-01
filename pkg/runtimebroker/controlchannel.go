@@ -160,7 +160,14 @@ type ControlChannelClient struct {
 	// context instead of letting it run to completion uncancellably.
 	// Entries are added before the request waits for a dispatch slot and
 	// removed when it finishes (see trackRequest).
+	//
+	// connCtxs holds a shared parent context per connection (also guarded by
+	// cancelMu) so cancelRequestsForConn can cancel all queued and running
+	// requests on a dropped connection atomically — otherwise cancelling a
+	// running request before a queued one could release a dispatch slot and
+	// let the queued request enter its handler before its cancel runs.
 	cancels  map[string]*requestCancel
+	connCtxs map[*wsprotocol.Connection]connContext
 	cancelMu sync.Mutex
 
 	// writePing sends one keepalive ping on conn. It is nil in production
@@ -201,11 +208,16 @@ type StreamHandler struct {
 	streamType string
 	slug       string
 	projectID  string
-	dataCh     chan []byte
-	resizeCh   chan [2]int // [cols, rows]
-	closeCh    chan struct{}
-	closed     bool
-	closeMu    sync.Mutex
+	// conn is the control-channel connection on which this stream was opened.
+	// Outbound stream data and close frames are written only to this
+	// connection; if the client reconnects on a new connection, frames for
+	// this stream are dropped instead of leaking to the new Hub session.
+	conn     *wsprotocol.Connection
+	dataCh   chan []byte
+	resizeCh chan [2]int // [cols, rows]
+	closeCh  chan struct{}
+	closed   bool
+	closeMu  sync.Mutex
 
 	// input holds client input not yet taken from dataCh. It is set by
 	// handleStreamOpen; handlers built directly (tests) feed dataCh instead.
@@ -706,6 +718,7 @@ func (c *ControlChannelClient) runMessageLoop() {
 		c.pingLoop(conn, loopDone)
 	}()
 	defer func() {
+		c.cancelRequestsForConn(conn)
 		close(loopDone)
 		// Close is idempotent, so this is safe when the ping loop already
 		// closed the connection after a failed write.
@@ -834,9 +847,10 @@ func (c *ControlChannelClient) handleRequest(data []byte) error {
 	// the dispatch goroutine starts. The read loop handles frames in order,
 	// so a "cancel" frame the Hub sends for this RequestID always finds it,
 	// including while the request is still queued for a dispatch slot
-	// (ptone/scion#2877).
-	ctx, done := c.trackRequest(req.RequestID)
-	go c.runRequest(ctx, done, conn, req)
+	// (ptone/scion#2877). Tagging it with conn also lets runMessageLoop's
+	// teardown cancel it if the connection drops (ptone/scion#3044).
+	ctx, connCtx, done := c.trackRequestWithConnCtx(req.RequestID, conn)
+	go c.runRequest(ctx, connCtx, done, conn, req)
 	return nil
 }
 
@@ -846,27 +860,33 @@ func (c *ControlChannelClient) handleRequest(data []byte) error {
 // handleRequest's, which registers on the read loop before starting
 // runRequest. The caller must have called c.wg.Add(1).
 func (c *ControlChannelClient) dispatchRequest(conn *wsprotocol.Connection, req wsprotocol.RequestEnvelope) {
-	ctx, done := c.trackRequest(req.RequestID)
-	c.runRequest(ctx, done, conn, req)
+	ctx, connCtx, done := c.trackRequestWithConnCtx(req.RequestID, conn)
+	c.runRequest(ctx, connCtx, done, conn, req)
 }
 
 // trackRequest derives the per-request cancellable context and registers its
-// CancelFunc under requestID, so a "cancel" message from the Hub (sent when
-// it gives up waiting, e.g. its own dispatch timeout elapsed or the original
-// caller's request was itself cancelled) can abort the request: while it is
-// queued for a dispatch slot, or while its handler runs. Without this, a
-// queued request keeps its place in the queue after nobody is waiting for
-// it, and a handler keeps running for a caller that has gone. The handler
-// decides what the cancel ends: a synchronous create's start, once begun,
-// deliberately does not follow it (syncStart.bind, ptone/scion#4817); the
-// hub ends such a start with a stop or delete of the agent.
+// CancelFunc under requestID (tagged with conn), so a "cancel" message from
+// the Hub — or teardown of conn when the control channel drops — can abort
+// the request: while it is queued for a dispatch slot, or while its handler
+// runs. Without this, a queued request keeps its place in the queue after
+// nobody is waiting for it, and a handler keeps running for a caller that
+// has gone. The handler decides what the cancel ends: a synchronous create's
+// start, once begun, deliberately does not follow it (syncStart.bind,
+// ptone/scion#4817); the hub ends such a start with a stop or delete of the
+// agent.
 //
 // The returned done func unregisters and cancels the context; call it
 // exactly once, when the request has finished.
-func (c *ControlChannelClient) trackRequest(requestID string) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	entry := c.registerCancel(requestID, cancel)
-	return ctx, func() {
+func (c *ControlChannelClient) trackRequest(requestID string, conn *wsprotocol.Connection) (context.Context, func()) {
+	ctx, _, done := c.trackRequestWithConnCtx(requestID, conn)
+	return ctx, done
+}
+
+func (c *ControlChannelClient) trackRequestWithConnCtx(requestID string, conn *wsprotocol.Connection) (context.Context, context.Context, func()) {
+	connCtx := c.connContext(conn)
+	ctx, cancel := context.WithCancel(connCtx)
+	entry := c.registerCancel(requestID, conn, cancel)
+	return ctx, connCtx, func() {
 		c.unregisterCancel(requestID, entry)
 		cancel()
 	}
@@ -875,15 +895,20 @@ func (c *ControlChannelClient) trackRequest(requestID string) (context.Context, 
 // runRequest runs the HTTP handler for a tunneled request and sends the
 // response back over the WebSocket. It acquires the dispatch semaphore to
 // bound concurrency and releases it when done. ctx is the request's own
-// context from trackRequest; done is called when runRequest returns.
+// context from trackRequest; connCtx is its per-connection parent context;
+// done is called when runRequest returns.
 //
-// A request whose ctx is cancelled before it obtains a dispatch slot leaves
-// the queue at once: its handler never runs, so nothing it would have done
-// (for keys, terminal injection) can happen, and no response is sent — the
-// Hub has already stopped waiting for this RequestID. This never reports
-// non-execution to the Hub; the Hub decides its own outcome when it gives up
-// (for keys, keys_outcome_unknown unless non-execution is proven otherwise).
-func (c *ControlChannelClient) runRequest(ctx context.Context, done func(), conn *wsprotocol.Connection, req wsprotocol.RequestEnvelope) {
+// A request whose ctx or connCtx is cancelled before it obtains a dispatch
+// slot leaves the queue at once: its handler never runs, so nothing it would
+// have done (for keys, terminal injection) can happen, and no response is
+// sent — the Hub has already stopped waiting for this RequestID. Checking
+// connCtx alongside ctx closes the propagation window in context.cancelCtx
+// (which cancels children in map order): connCtx is already cancelled before
+// any running sibling wakes up and releases a dispatch slot. This never
+// reports non-execution to the Hub; the Hub decides its own outcome when it
+// gives up (for keys, keys_outcome_unknown unless non-execution is proven
+// otherwise).
+func (c *ControlChannelClient) runRequest(ctx, connCtx context.Context, done func(), conn *wsprotocol.Connection, req wsprotocol.RequestEnvelope) {
 	defer c.wg.Done()
 	defer done()
 
@@ -894,12 +919,15 @@ func (c *ControlChannelClient) runRequest(ctx context.Context, done func(), conn
 	case <-ctx.Done():
 		c.logQueuedCancel(req)
 		return
+	case <-connCtx.Done():
+		c.logQueuedCancel(req)
+		return
 	case <-c.ctx.Done():
 		return
 	}
 	// select picks at random when a slot and the cancel are both ready:
 	// recheck so a request cancelled while queued never runs its handler.
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || connCtx.Err() != nil {
 		c.logQueuedCancel(req)
 		return
 	}
@@ -918,15 +946,45 @@ func (c *ControlChannelClient) logQueuedCancel(req wsprotocol.RequestEnvelope) {
 	}
 }
 
-// requestCancel is one registration in ControlChannelClient.cancels. Its
-// pointer identity lets unregisterCancel remove only its own entry.
-type requestCancel struct {
+// connContext holds the shared parent context for all tunneled requests
+// received on one WebSocket connection.
+type connContext struct {
+	ctx    context.Context
 	cancel context.CancelFunc
 }
 
-// registerCancel records the CancelFunc for a dispatched request so a later
-// "cancel" message from the Hub can abort it, and returns the registration
-// for unregisterCancel.
+// connContext returns the shared parent context for conn, creating one on
+// first use. A nil conn falls back to context.Background().
+func (c *ControlChannelClient) connContext(conn *wsprotocol.Connection) context.Context {
+	if conn == nil {
+		return context.Background()
+	}
+	c.cancelMu.Lock()
+	defer c.cancelMu.Unlock()
+	if c.connCtxs == nil {
+		c.connCtxs = make(map[*wsprotocol.Connection]connContext)
+	}
+	cc, ok := c.connCtxs[conn]
+	if !ok {
+		ctx, cancel := context.WithCancel(context.Background())
+		cc = connContext{ctx: ctx, cancel: cancel}
+		c.connCtxs[conn] = cc
+	}
+	return cc.ctx
+}
+
+// requestCancel is one registration in ControlChannelClient.cancels. Its
+// pointer identity lets unregisterCancel remove only its own entry, and conn
+// scopes teardown cancellation to the connection that received the request.
+type requestCancel struct {
+	cancel context.CancelFunc
+	conn   *wsprotocol.Connection
+}
+
+// registerCancel records the CancelFunc for a dispatched request (tagged with
+// the connection it arrived on) so a later "cancel" message from the Hub or
+// teardown of that connection can abort it, and returns the registration for
+// unregisterCancel.
 //
 // RequestIDs are unique in practice (the Hub generates a UUID per request).
 // Handling of a reused ID is best-effort: if one is reused while an earlier
@@ -937,7 +995,7 @@ type requestCancel struct {
 //
 // cancelMu guards only the map: it is never held while calling a handler or
 // a CancelFunc, so the read loop cannot block on a running handler here.
-func (c *ControlChannelClient) registerCancel(requestID string, cancel context.CancelFunc) *requestCancel {
+func (c *ControlChannelClient) registerCancel(requestID string, conn *wsprotocol.Connection, cancel context.CancelFunc) *requestCancel {
 	c.cancelMu.Lock()
 	defer c.cancelMu.Unlock()
 	if c.cancels == nil {
@@ -946,7 +1004,7 @@ func (c *ControlChannelClient) registerCancel(requestID string, cancel context.C
 		// via struct literal.
 		c.cancels = make(map[string]*requestCancel)
 	}
-	entry := &requestCancel{cancel: cancel}
+	entry := &requestCancel{cancel: cancel, conn: conn}
 	if prev, ok := c.cancels[requestID]; ok {
 		prevCancel := prev.cancel
 		entry.cancel = func() {
@@ -956,6 +1014,41 @@ func (c *ControlChannelClient) registerCancel(requestID string, cancel context.C
 	}
 	c.cancels[requestID] = entry
 	return entry
+}
+
+// cancelRequestsForConn cancels every tracked request that arrived on conn.
+// Called from runMessageLoop's teardown when conn drops, so queued requests
+// leave the dispatch queue without running and running handlers observe
+// context cancellation instead of continuing work whose response can no
+// longer be delivered. Cancelling the shared per-connection parent context
+// first ensures all queued and running requests observe cancellation
+// atomically, so a running request releasing a dispatch slot cannot unblock a
+// queued request before it is cancelled. Requests from other (newer)
+// connections are untouched. cancelMu is never held while invoking CancelFuncs.
+func (c *ControlChannelClient) cancelRequestsForConn(conn *wsprotocol.Connection) {
+	if conn == nil {
+		return
+	}
+	c.cancelMu.Lock()
+	var connCancel context.CancelFunc
+	if cc, ok := c.connCtxs[conn]; ok {
+		connCancel = cc.cancel
+		delete(c.connCtxs, conn)
+	}
+	var toCancel []context.CancelFunc
+	for _, entry := range c.cancels {
+		if entry.conn == conn {
+			toCancel = append(toCancel, entry.cancel)
+		}
+	}
+	c.cancelMu.Unlock()
+
+	if connCancel != nil {
+		connCancel()
+	}
+	for _, cancel := range toCancel {
+		cancel()
+	}
 }
 
 // unregisterCancel removes entry once its request has finished
@@ -1020,12 +1113,18 @@ func (c *ControlChannelClient) handleStreamOpen(data []byte) error {
 		)
 	}
 
-	// Create stream handler
+	c.mu.RLock()
+	conn := c.conn
+	c.mu.RUnlock()
+
+	// Create stream handler, recording the opening connection so outbound
+	// frames are never written to a newer connection after a reconnect.
 	handler := &StreamHandler{
 		streamID:   open.StreamID,
 		streamType: open.StreamType,
 		slug:       open.Slug,
 		projectID:  open.ProjectID,
+		conn:       conn,
 		// Unbuffered: input waits in the byte-bounded input queue instead.
 		dataCh:   make(chan []byte),
 		resizeCh: make(chan [2]int, 8),
@@ -1131,7 +1230,21 @@ func (c *ControlChannelClient) closeStreamAsync(handler *StreamHandler, reason s
 	if !handler.claimClose() {
 		return false
 	}
-	conn := c.conn
+	c.mu.RLock()
+	currentConn := c.conn
+	c.mu.RUnlock()
+
+	conn := handler.conn
+	if conn == nil {
+		// Handlers built directly in tests may not set handler.conn.
+		conn = currentConn
+	}
+	if conn == nil || conn != currentConn {
+		if c.log != nil {
+			c.log.Debug("Dropping async stream close after control channel reconnect", "streamID", handler.streamID, "reason", reason, "code", code)
+		}
+		return false
+	}
 	closeMsg := wsprotocol.NewStreamCloseMessage(handler.streamID, reason, code)
 	return c.goTracked(func() {
 		if err := conn.WriteJSON(closeMsg); err != nil {
@@ -1322,17 +1435,43 @@ func (c *ControlChannelClient) handlePTYStream(handler *StreamHandler, cols, row
 	c.log.Info("PTY stream ended via control channel", "slug", handler.slug)
 }
 
-// SendStreamData sends data on a stream.
+// SendStreamData sends data on a stream. Frames are written only to the
+// connection on which the stream was opened; if the stream is no longer
+// registered or the client has reconnected on a newer connection, the frame
+// is dropped with a debug log instead of leaking to the new Hub session.
 func (c *ControlChannelClient) SendStreamData(streamID string, data []byte) error {
+	c.streamMu.RLock()
+	handler, ok := c.streams[streamID]
+	c.streamMu.RUnlock()
+
+	if !ok {
+		if c.log != nil {
+			c.log.Debug("Dropping stream data for unknown or closed stream", "streamID", streamID)
+		}
+		return nil
+	}
+
 	// PTY goroutines are not tracked by c.wg and can outlive a connection,
 	// so read c.conn under c.mu: a reconnect's doConnect may be writing it.
 	c.mu.RLock()
 	connected := c.connected
-	conn := c.conn
+	currentConn := c.conn
 	c.mu.RUnlock()
 
 	if !connected {
 		return fmt.Errorf("not connected")
+	}
+
+	conn := handler.conn
+	if conn == nil {
+		// Handlers built directly in tests may not set handler.conn.
+		conn = currentConn
+	}
+	if conn == nil || conn != currentConn {
+		if c.log != nil {
+			c.log.Debug("Dropping stream data after control channel reconnect", "streamID", streamID)
+		}
+		return nil
 	}
 
 	frame := wsprotocol.NewStreamFrame(streamID, data)
@@ -1342,7 +1481,9 @@ func (c *ControlChannelClient) SendStreamData(streamID string, data []byte) erro
 // CloseStream closes a stream and reports code and reason to the Hub. If the
 // stream is still registered but another path already closed it with a
 // reported code (input overflow), CloseStream only unregisters it and sends
-// nothing, so the Hub sees a single close code.
+// nothing, so the Hub sees a single close code. Close frames are written only
+// to the connection on which the stream was opened; after a disconnect or
+// reconnect, close frames for old streams are dropped with a debug log.
 func (c *ControlChannelClient) CloseStream(streamID, reason string, code int) error {
 	c.streamMu.Lock()
 	handler, ok := c.streams[streamID]
@@ -1351,7 +1492,14 @@ func (c *ControlChannelClient) CloseStream(streamID, reason string, code int) er
 	}
 	c.streamMu.Unlock()
 
-	if handler != nil && !handler.claimClose() {
+	if !ok {
+		if c.log != nil {
+			c.log.Debug("Dropping stream close for unknown or closed stream", "streamID", streamID, "reason", reason, "code", code)
+		}
+		return nil
+	}
+
+	if !handler.claimClose() {
 		// Another path (input overflow) already closed the stream and
 		// reported its code to the Hub; do not send a second one.
 		return nil
@@ -1359,8 +1507,20 @@ func (c *ControlChannelClient) CloseStream(streamID, reason string, code int) er
 
 	// See SendStreamData for why c.conn is read under c.mu.
 	c.mu.RLock()
-	conn := c.conn
+	currentConn := c.conn
 	c.mu.RUnlock()
+
+	conn := handler.conn
+	if conn == nil {
+		// Handlers built directly in tests may not set handler.conn.
+		conn = currentConn
+	}
+	if conn == nil || conn != currentConn {
+		if c.log != nil {
+			c.log.Debug("Dropping stream close after control channel reconnect", "streamID", streamID, "reason", reason, "code", code)
+		}
+		return nil
+	}
 
 	closeMsg := wsprotocol.NewStreamCloseMessage(streamID, reason, code)
 	return conn.WriteJSON(closeMsg)

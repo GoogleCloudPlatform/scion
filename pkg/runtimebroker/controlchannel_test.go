@@ -751,8 +751,8 @@ func TestHandleRequest_DuplicateRequestIDIsHarmless(t *testing.T) {
 	}
 
 	// The first request finishing must not unregister the second.
-	ctx1, done1 := client.trackRequest("dup2")
-	ctx2, done2 := client.trackRequest("dup2")
+	ctx1, done1 := client.trackRequest("dup2", client.conn)
+	ctx2, done2 := client.trackRequest("dup2", client.conn)
 	done1()
 	if ctx1.Err() == nil {
 		t.Error("first request's ctx not cancelled by its own done")
@@ -1069,6 +1069,7 @@ func TestStreamInput_OverflowAndCloseStreamReportOnce(t *testing.T) {
 	t.Run("overflow first", func(t *testing.T) {
 		client, hubConn := newCancelTestClient(t, http.NotFoundHandler(), 1)
 		openInputTestStream(t, client, "s") // nobody consumes: the PTY has stopped
+		openInputTestStream(t, client, sentinel)
 		pasteFrames(t, client, "s", StreamInputLimit+1)
 		// The PTY goroutine finishes classifying and reports its own code.
 		if err := client.CloseStream("s", wsprotocol.CloseReasonSessionEnded, wsprotocol.ClosePTYSessionGone); err != nil {
@@ -1087,6 +1088,7 @@ func TestStreamInput_OverflowAndCloseStreamReportOnce(t *testing.T) {
 	t.Run("CloseStream first", func(t *testing.T) {
 		client, hubConn := newCancelTestClient(t, http.NotFoundHandler(), 1)
 		openInputTestStream(t, client, "s")
+		openInputTestStream(t, client, sentinel)
 		if err := client.CloseStream("s", wsprotocol.CloseReasonSessionEnded, wsprotocol.ClosePTYSessionGone); err != nil {
 			t.Fatalf("CloseStream: %v", err)
 		}

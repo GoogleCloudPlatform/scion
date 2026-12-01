@@ -239,12 +239,12 @@ exec "$TW_CLEANUP_TMUX" -S "$TW_CLEANUP_SOCKET" "$@"
 	client.streamMu.RUnlock()
 	require.Zero(t, remaining, "broker stream registry must release attachment")
 
-	// Verify: hub received close
+	// Verify: hub does not receive a redundant stream_close after its own
+	// handleStreamClose already closed and unregistered the stream.
 	select {
 	case id := <-closedStreams:
-		require.Equal(t, streamID, id)
-	case <-time.After(5 * time.Second):
-		t.Fatal("Hub did not receive stream close")
+		t.Fatalf("unexpected stream close for already-closed stream %q", id)
+	case <-time.After(100 * time.Millisecond):
 	}
 
 	// Verify: tmux client detached (no residual attach process)
