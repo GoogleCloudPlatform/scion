@@ -2791,3 +2791,224 @@ describe('scion-chat-decisions set-card optional comment (ptone/scion#9839)', ()
     expect((window as unknown as { __setCmtXss?: number }).__setCmtXss).toBeUndefined();
   });
 });
+
+describe('scion-chat-decisions comment-only 403 refusal (ptone/scion#9994)', () => {
+  beforeEach(() => {
+    apiFetch.mockReset();
+    showToast.mockReset();
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  function interpretedView(
+    choiceId: string,
+    by: { id: string; name: string },
+    over: Partial<DecisionView> = {}
+  ): DecisionView {
+    return view({
+      status: 'decided',
+      decision: {
+        choiceId,
+        label: choiceId === 'yes' ? 'Yes' : 'No',
+        answeredByUserId: by.id,
+        answeredByName: by.name,
+        provenance: 'agent_interpreted',
+        outcome: 'answer',
+        interpretedByAgentId: 'a1',
+        sourceMessageId: 'msg-reply-1',
+        surface: 'web',
+        responseMessageId: 'resp-interp',
+        at: '2026-11-12T15:44:00Z',
+      },
+      ...over,
+    });
+  }
+
+  it('single card: comment-only 403 keeps card interactive, prompts to remove comment, and succeeds once cleared', async () => {
+    const interp = interpretedView('yes', { id: 'u-me', name: 'Me' });
+    const confirmed = answered('yes', { id: 'u-me', name: 'Me' });
+    apiFetch
+      .mockResolvedValueOnce(
+        res(403, {
+          error: {
+            code: 'message_denied',
+            message: 'Message delivery denied',
+            details: { reason: 'mode_none', commentOnly: true },
+          },
+        })
+      )
+      .mockResolvedValueOnce(res(200, { decision: confirmed, responseMessageId: 'resp-ok' }));
+
+    const el = await mount([interp]);
+    await settle(el);
+    const deniedEvents: Event[] = [];
+    el.addEventListener('decision-answer-denied', (e) => deniedEvents.push(e));
+
+    // Open comment field and enter a draft.
+    root(el).querySelector<HTMLButtonElement>('[data-action="add-comment"]')!.click();
+    await el.updateComplete;
+    const input = root(el).querySelector<HTMLElement & { value: string }>('.cbox sl-input')!;
+    input.value = 'please note this';
+    input.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+
+    // Click Confirm -> 403 message_denied with commentOnly: true.
+    root(el).querySelector<HTMLElement>('[data-action="confirm"]')!.click();
+    await settle(el);
+
+    expect(el.answerBlocked).toBe(false);
+    expect(deniedEvents).toHaveLength(0);
+    const errEl = root(el).querySelector('[data-comment-error]');
+    // Announced once via toast; inline help-text stays non-live (linked by sl-input aria-describedby).
+    expect(errEl?.getAttribute('role')).toBeNull();
+    expect(errEl?.textContent).toContain("Comments can't be delivered to");
+    expect(errEl?.textContent).toContain('Remove the comment to confirm.');
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith(
+      expect.stringContaining('Remove the comment to confirm.'),
+      'warning'
+    );
+    // Switching to an override hides the confirm-only inline hint; cancelling restores confirm view.
+    root(el).querySelector<HTMLButtonElement>('[data-choice="no"]')!.click();
+    await el.updateComplete;
+    expect(root(el).querySelector('[data-comment-error]')).toBeNull();
+    root(el).querySelector<HTMLElement>('[data-action="cancel-change"]')!.click();
+    await el.updateComplete;
+    expect(root(el).querySelector('[data-comment-error]')).not.toBeNull();
+
+    // Draft stays visible in the open input and Confirm remains interactive.
+    const inputAfter = root(el).querySelector<HTMLElement & { value: string }>('.cbox sl-input')!;
+    expect(inputAfter).not.toBeNull();
+    expect(inputAfter.value).toBe('please note this');
+    const confirmBtn = root(el).querySelector<HTMLElement>('[data-action="confirm"]')!;
+    expect(confirmBtn).not.toBeNull();
+
+    // Remove the comment -> inline error clears -> Confirm succeeds without comment.
+    inputAfter.value = '';
+    inputAfter.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+    expect(root(el).querySelector('[data-comment-error]')).toBeNull();
+
+    confirmBtn.click();
+    await settle(el);
+    const secondBody = JSON.parse(apiFetch.mock.calls[1]![1]!.body as string) as Record<
+      string,
+      unknown
+    >;
+    expect('comment' in secondBody).toBe(false);
+    expect(root(el).querySelector('[data-action="confirm"]')).toBeNull();
+  });
+
+  it('single card: non-comment 403 message_denied still blocks the card and emits decision-answer-denied', async () => {
+    const interp = interpretedView('yes', { id: 'u-me', name: 'Me' });
+    apiFetch.mockResolvedValueOnce(
+      res(403, {
+        error: {
+          code: 'message_denied',
+          message: 'Message delivery denied',
+          details: { reason: 'mode_none' },
+        },
+      })
+    );
+    const el = await mount([interp]);
+    await settle(el);
+    const deniedEvents: Event[] = [];
+    el.addEventListener('decision-answer-denied', (e) => deniedEvents.push(e));
+
+    root(el).querySelector<HTMLElement>('[data-action="confirm"]')!.click();
+    await settle(el);
+
+    expect(el.answerBlocked).toBe(true);
+    expect(deniedEvents).toHaveLength(1);
+    expect(root(el).querySelector('[data-comment-error]')).toBeNull();
+  });
+
+  it('set card: comment-only 403 keeps card interactive, prompts to remove comment, and succeeds once cleared', async () => {
+    const interpSet: DecisionView[] = [
+      interpretedView('yes', { id: 'u-me', name: 'Me' }, { rowId: 'r1', key: 'region' }),
+      interpretedView('no', { id: 'u-me', name: 'Me' }, { rowId: 'r2', key: 'notify' }),
+    ];
+    const confirmedSet: DecisionView[] = [
+      { ...answered('yes', { id: 'u-me', name: 'Me' }), rowId: 'r1', key: 'region' },
+      { ...answered('no', { id: 'u-me', name: 'Me' }), rowId: 'r2', key: 'notify' },
+    ];
+    apiFetch
+      .mockResolvedValueOnce(
+        res(403, {
+          error: {
+            code: 'message_denied',
+            message: 'Message delivery denied',
+            details: { reason: 'mode_none', commentOnly: true },
+          },
+        })
+      )
+      .mockResolvedValueOnce(
+        res(200, {
+          decisions: confirmedSet,
+          responseMessageId: 'resp-set-ok',
+          batchId: 'b-ok',
+        })
+      );
+
+    const el = await mount(interpSet);
+    await settle(el);
+    const deniedEvents: Event[] = [];
+    el.addEventListener('decision-answer-denied', (e) => deniedEvents.push(e));
+
+    root(el).querySelector<HTMLButtonElement>('.card-cmt [data-action="add-comment"]')!.click();
+    await el.updateComplete;
+    const input = root(el).querySelector<HTMLElement & { value: string }>('.card-cmt sl-input')!;
+    input.value = 'set confirm note';
+    input.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+
+    root(el).querySelector<HTMLElement>('.card-foot sl-button.submit')!.click();
+    await settle(el);
+
+    expect(el.answerBlocked).toBe(false);
+    expect(deniedEvents).toHaveLength(0);
+    const errEl = root(el).querySelector('.card-cmt [data-comment-error]');
+    // Announced once via toast; inline help-text stays non-live (linked by sl-input aria-describedby).
+    expect(errEl?.getAttribute('role')).toBeNull();
+    expect(errEl?.textContent).toContain("Comments can't be delivered to");
+    expect(errEl?.textContent).toContain('Remove the comment to confirm.');
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith(
+      expect.stringContaining('Remove the comment to confirm.'),
+      'warning'
+    );
+    // Switching a row to an override hides the confirm-only inline hint; switching back restores it.
+    const rows = root(el).querySelectorAll('.row');
+    rows[0]!.querySelector<HTMLButtonElement>('[data-choice="no"]')!.click();
+    await el.updateComplete;
+    expect(root(el).querySelector('.card-cmt [data-comment-error]')).toBeNull();
+    rows[0]!.querySelector<HTMLButtonElement>('[data-choice="yes"]')!.click();
+    await el.updateComplete;
+    expect(root(el).querySelector('.card-cmt [data-comment-error]')).not.toBeNull();
+
+    const inputAfter = root(el).querySelector<HTMLElement & { value: string }>(
+      '.card-cmt sl-input'
+    )!;
+    expect(inputAfter).not.toBeNull();
+    expect(inputAfter.value).toBe('set confirm note');
+    const submitBtn = root(el).querySelector<HTMLElement>('.card-foot sl-button.submit')!;
+    expect(submitBtn).not.toBeNull();
+
+    // Clear comment -> inline error clears -> Submit succeeds without comment.
+    inputAfter.value = '';
+    inputAfter.dispatchEvent(new Event('sl-input', { bubbles: true }));
+    await el.updateComplete;
+    expect(root(el).querySelector('.card-cmt [data-comment-error]')).toBeNull();
+
+    submitBtn.click();
+    await settle(el);
+    const secondBody = JSON.parse(apiFetch.mock.calls[1]![1]!.body as string) as Record<
+      string,
+      unknown
+    >;
+    expect('comment' in secondBody).toBe(false);
+    expect(root(el).querySelector('.card-foot sl-button.submit')).toBeNull();
+  });
+});

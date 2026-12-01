@@ -2205,7 +2205,8 @@ func TestDecisions_Comment_ConfirmWithAndWithoutComment(t *testing.T) {
 		dispatched[0].structured.Msg)
 	assert.Equal(t, "Yes, and page me when staging is green.", dispatched[0].structured.Metadata[messages.MetadataDecisionComment])
 
-	// 3. Confirm WITH comment when user may not message agent -> 403 message_denied before recording.
+	// 3. Confirm WITH comment when user may not message agent -> 403 message_denied
+	//    with details.commentOnly=true before recording; removing the comment lets confirm succeed.
 	rowDenied := makeInterpreted("confirm-denied-cmt")
 	f.agent.MessageMode = store.MessageModeNone
 	require.NoError(t, f.store.UpdateAgent(ctx, f.agent))
@@ -2214,10 +2215,40 @@ func TestDecisions_Comment_ConfirmWithAndWithoutComment(t *testing.T) {
 		"comment":   "blocked comment",
 	})
 	require.Equal(t, http.StatusForbidden, rrDenied.Code, rrDenied.Body.String())
-	errCode, _ := errorCodeAndDetails(t, rrDenied)
+	errCode, errDetails := errorCodeAndDetails(t, rrDenied)
 	assert.Equal(t, ErrCodeMessageDenied, errCode)
+	assert.Equal(t, true, errDetails["commentOnly"])
 	// Still interpreted, no direct answer recorded.
 	dDenied, err := f.store.GetDecision(ctx, rowDenied)
 	require.NoError(t, err)
 	assert.Equal(t, store.DecisionProvenanceAgentInterpreted, dDenied.EffectiveAnswer().Provenance)
+
+	// Override WITH comment when user may not message agent -> 403 message_denied WITHOUT commentOnly.
+	rrOverrideDenied := f.answer(t, f.bob, rowDenied, map[string]interface{}{
+		"choice_id": "canary",
+		"comment":   "blocked override comment",
+	})
+	require.Equal(t, http.StatusForbidden, rrOverrideDenied.Code, rrOverrideDenied.Body.String())
+	overrideCode, overrideDetails := errorCodeAndDetails(t, rrOverrideDenied)
+	assert.Equal(t, ErrCodeMessageDenied, overrideCode)
+	assert.NotContains(t, overrideDetails, "commentOnly")
+
+	// Pending answer WITH comment when user may not message agent -> 403 message_denied WITHOUT commentOnly.
+	_, pendingRes := f.topicPrompt(t, `[{"id":"pending-denied-cmt","question":"Ship?","choices":["Yes","No"]}]`, false)
+	rrPendingDenied := f.answer(t, f.bob, pendingRes.Decisions[0].RowID, map[string]interface{}{
+		"choice_id": "1",
+		"comment":   "blocked pending comment",
+	})
+	require.Equal(t, http.StatusForbidden, rrPendingDenied.Code, rrPendingDenied.Body.String())
+	pendingCode, pendingDetails := errorCodeAndDetails(t, rrPendingDenied)
+	assert.Equal(t, ErrCodeMessageDenied, pendingCode)
+	assert.NotContains(t, pendingDetails, "commentOnly")
+
+	// Confirm WITHOUT comment succeeds with zero delivery.
+	beforeNoCmt := len(f.dispatcher.getMessages())
+	rrConfirmOK := f.answer(t, f.bob, rowDenied, map[string]interface{}{
+		"choice_id": "staging",
+	})
+	require.Equal(t, http.StatusOK, rrConfirmOK.Code, rrConfirmOK.Body.String())
+	assert.Len(t, f.dispatcher.getMessages()[beforeNoCmt:], 0)
 }

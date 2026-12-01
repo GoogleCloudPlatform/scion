@@ -456,6 +456,65 @@ describe('answerDecision', () => {
     expect(JSON.parse(init?.body as string)).toEqual({ choice_id: 'y', idempotency_key: 'key-1' });
   });
 
+  it('parses details.commentOnly on 403 message_denied and omits it otherwise', async () => {
+    apiFetch.mockResolvedValueOnce(
+      res(403, {
+        error: {
+          code: 'message_denied',
+          message: 'Message delivery denied',
+          details: { reason: 'mode_none', commentOnly: true },
+        },
+      })
+    );
+    const commentDenied = await answerDecision('r1', 'y', 'key-c1', undefined, undefined, 'note');
+    expect(commentDenied).toEqual({
+      ok: false,
+      status: 403,
+      code: 'message_denied',
+      message: 'Message delivery denied',
+      reason: 'mode_none',
+      commentOnly: true,
+    });
+
+    apiFetch.mockResolvedValueOnce(
+      res(403, {
+        error: {
+          code: 'message_denied',
+          message: 'Message delivery denied',
+          details: { reason: 'mode_none', commentOnly: 'true' },
+        },
+      })
+    );
+    const nonBool = await answerDecision('r1', 'y', 'key-c2');
+    expect(nonBool.ok).toBe(false);
+    if (!nonBool.ok) expect(nonBool.commentOnly).toBeUndefined();
+
+    apiFetch.mockResolvedValueOnce(
+      res(403, {
+        error: {
+          code: 'message_denied',
+          message: 'Message delivery denied',
+          details: { reason: 'mode_none', commentOnly: true },
+        },
+      })
+    );
+    const setCommentDenied = await answerDecisionSet(
+      'm1',
+      [{ rowId: 'r1', choiceId: 'y' }],
+      'key-sc1',
+      undefined,
+      'note'
+    );
+    expect(setCommentDenied).toEqual({
+      ok: false,
+      status: 403,
+      code: 'message_denied',
+      message: 'Message delivery denied',
+      reason: 'mode_none',
+      commentOnly: true,
+    });
+  });
+
   it('includes surface when surface is decisions_page or inbox and omits it on native', async () => {
     apiFetch.mockResolvedValue(res(200, { decision: decided(), responseMessageId: 'resp' }));
     await answerDecision('r1', 'y', 'key-page', 'decisions_page');

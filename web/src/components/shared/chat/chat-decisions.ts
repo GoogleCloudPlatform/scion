@@ -226,6 +226,10 @@ export class ScionChatDecisions extends LitElement {
   @state()
   private commentDraft = '';
 
+  /** Inline hint shown on the comment field when a confirm-with-comment was refused 403. */
+  @state()
+  private commentError = '';
+
   /** Single mode: row/response key whose interpreted Other text seeded `otherDraft`. */
   @state()
   private interpretedOtherSeedKey = '';
@@ -1335,9 +1339,17 @@ export class ScionChatDecisions extends LitElement {
       color: var(--scion-text-muted, #64748b);
     }
 
+    .cbox.has-error sl-input::part(base) {
+      border-color: var(--scion-status-danger, #dc2626);
+    }
+
     .cbox .sub {
       font-size: 0.75rem;
       color: var(--scion-text-muted, #64748b);
+    }
+
+    .cbox .sub.err {
+      color: var(--scion-status-danger, #dc2626);
     }
 
     .cmt {
@@ -1516,24 +1528,28 @@ export class ScionChatDecisions extends LitElement {
           }
         }
       }
-      if (this.commentOpen || this.commentDraft) {
+      if (this.commentOpen || this.commentDraft || this.commentError) {
         if (!row || !isOpenDecision(row) || !this.rowActionable(row)) {
           this.commentOpen = false;
           this.commentDraft = '';
+          this.commentError = '';
         } else if (this.answerBlocked) {
           this.commentOpen = false;
+          this.commentError = '';
         }
       }
     } else if (
       this.isSet &&
       (changed.has('decisions') || changed.has('currentUserId') || changed.has('answerability')) &&
-      (this.commentOpen || this.commentDraft)
+      (this.commentOpen || this.commentDraft || this.commentError)
     ) {
       if (!this.views.some((d) => this.rowActionable(d))) {
         this.commentOpen = false;
         this.commentDraft = '';
+        this.commentError = '';
       } else if (this.answerBlocked) {
         this.commentOpen = false;
+        this.commentError = '';
       }
     }
   }
@@ -2144,6 +2160,10 @@ export class ScionChatDecisions extends LitElement {
 
   private async openCommentField(): Promise<void> {
     this.commentOpen = true;
+    await this.focusCommentInput();
+  }
+
+  private async focusCommentInput(): Promise<void> {
     await this.updateComplete;
     const input = this.shadowRoot?.querySelector<
       HTMLElement & { updateComplete?: Promise<unknown> }
@@ -2152,6 +2172,21 @@ export class ScionChatDecisions extends LitElement {
       await input.updateComplete;
     }
     focusElement(input);
+  }
+
+  /**
+   * A 403 message_denied whose delivery was triggered solely by the comment
+   * on an interpreted confirmation (single or set): keep the card interactive,
+   * keep the comment draft visible, and prompt the user to remove it so the
+   * confirm can succeed without delivery.
+   */
+  private applyCommentDenied(d: DecisionView): void {
+    const who = d.askerAgentName || 'the agent';
+    const msg = `Comments can't be delivered to ${who}. Remove the comment to confirm.`;
+    this.commentOpen = true;
+    this.commentError = msg;
+    showToast(msg, 'warning');
+    void this.focusCommentInput();
   }
 
   private async closeEmptyComment(): Promise<void> {
@@ -2181,6 +2216,7 @@ export class ScionChatDecisions extends LitElement {
         this.otherDraft = '';
         this.commentOpen = false;
         this.commentDraft = '';
+        this.commentError = '';
         this.applyOwn(res.decision, res.responseMessageId);
         return;
       }
@@ -2196,6 +2232,7 @@ export class ScionChatDecisions extends LitElement {
         this.otherDraft = '';
         this.commentOpen = false;
         this.commentDraft = '';
+        this.commentError = '';
         this.applyOwn(res.decision);
         if (res.code === 'already_answered') {
           const who = this.answeredBy(res.decision);
@@ -2224,8 +2261,13 @@ export class ScionChatDecisions extends LitElement {
         return;
       }
       if (res.status === 403) {
+        if (res.code === 'message_denied' && res.commentOnly) {
+          this.applyCommentDenied(d);
+          return;
+        }
         this.otherOpen = false;
         this.commentOpen = false;
+        this.commentError = '';
         this.applyDenied(d, res.code, res.reason);
         return;
       }
@@ -3012,16 +3054,25 @@ export class ScionChatDecisions extends LitElement {
       isInterpretedConfirm && trimmed.length > 0
         ? `Confirming with a comment sends it to ${d.askerAgentName || 'the agent'}.`
         : 'Sent with the choice you click.';
-    return this.renderCommentBox({ disabled: !!this.submitting, subText });
+    return this.renderCommentBox({
+      disabled: !!this.submitting,
+      subText,
+      showError: isInterpretedConfirm,
+    });
   }
 
-  private renderCommentBox(opts: { disabled: boolean; subText: string }): TemplateResult {
+  private renderCommentBox(opts: {
+    disabled: boolean;
+    subText: string;
+    showError: boolean;
+  }): TemplateResult {
     const trimmedLen = [...this.commentDraft.trim()].length;
     const showCounter = trimmedLen >= 160;
     const warnCounter = trimmedLen >= 180 && trimmedLen <= 200;
     const overCounter = trimmedLen > 200;
     const announceCounter = warnCounter || overCounter;
-    return html`<div class="cbox" data-comment-editor>
+    const hasError = opts.showError && this.commentError.length > 0;
+    return html`<div class="cbox${hasError ? ' has-error' : ''}" data-comment-editor>
       <span class="lab">
         <sl-icon name="chat-square-text" aria-hidden="true"></sl-icon>
         Comment <span class="opt-tag">(optional)</span>
@@ -3043,6 +3094,9 @@ export class ScionChatDecisions extends LitElement {
         ?disabled=${opts.disabled}
         @sl-input=${(e: Event) => {
           this.commentDraft = (e.target as HTMLInputElement).value ?? '';
+          if (this.commentError && this.commentDraft.trim() === '') {
+            this.commentError = '';
+          }
         }}
         @keydown=${(e: KeyboardEvent) => {
           if (e.key === 'Enter') {
@@ -3055,7 +3109,13 @@ export class ScionChatDecisions extends LitElement {
           }
         }}
       >
-        ${opts.subText ? html`<span slot="help-text" class="sub">${opts.subText}</span>` : nothing}
+        ${hasError
+          ? html`<span slot="help-text" class="sub err" data-comment-error
+              >${this.commentError}</span
+            >`
+          : opts.subText
+            ? html`<span slot="help-text" class="sub">${opts.subText}</span>`
+            : nothing}
       </sl-input>
     </div>`;
   }
@@ -3475,6 +3535,7 @@ export class ScionChatDecisions extends LitElement {
         this.setOtherDrafts = new Map();
         this.commentOpen = false;
         this.commentDraft = '';
+        this.commentError = '';
         this.applyOwnViews(res.decisions, res.responseMessageId);
         return;
       }
@@ -3483,9 +3544,14 @@ export class ScionChatDecisions extends LitElement {
         return;
       }
       if (res.status === 403 && actionable[0]) {
+        if (res.code === 'message_denied' && res.commentOnly) {
+          this.applyCommentDenied(actionable[0]);
+          return;
+        }
         const hadComment = this.commentDraft.trim().length > 0;
         this.commentOpen = false;
         this.commentDraft = '';
+        this.commentError = '';
         this.applyDenied(actionable[0], res.code, res.reason, hadComment);
         return;
       }
@@ -3517,10 +3583,11 @@ export class ScionChatDecisions extends LitElement {
     }
     this.setOtherDrafts = keptDrafts;
     const stillActionable = fresh.some((d) => this.rowActionable(d));
-    if (!stillActionable && (this.commentOpen || this.commentDraft)) {
+    if (!stillActionable && (this.commentOpen || this.commentDraft || this.commentError)) {
       const hadComment = this.commentDraft.trim().length > 0;
       this.commentOpen = false;
       this.commentDraft = '';
+      this.commentError = '';
       if (hadComment) {
         showToast('Your comment was not sent.', 'warning');
       }
@@ -4141,7 +4208,7 @@ export class ScionChatDecisions extends LitElement {
         ? `Confirming with a comment sends it to ${actionable[0]?.askerAgentName || 'the agent'}.`
         : '';
     return html`<div class="card-cmt">
-      ${this.renderCommentBox({ disabled: this.setSubmitting, subText })}
+      ${this.renderCommentBox({ disabled: this.setSubmitting, subText, showError: allConfirm })}
     </div>`;
   }
 
