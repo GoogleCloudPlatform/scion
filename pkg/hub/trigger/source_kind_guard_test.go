@@ -168,6 +168,7 @@ var triggerNeutralGitHubLiteralFiles = map[string]bool{
 	"pkg/hub/credential_injector.go":       true,
 	"pkg/hub/firecore_schedule_adapter.go": true,
 	"pkg/hub/handlers_trigger_presets.go":  true,
+	"pkg/hub/handlers_trigger_simulate.go": true,
 	"pkg/hub/handlers_triggers.go":         true,
 	"pkg/hub/trigger_authz.go":             true,
 	"pkg/hub/trigger_dispatch.go":          true,

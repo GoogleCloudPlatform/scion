@@ -98,7 +98,7 @@ func authorizeGitHubEventSource(ctx context.Context, srv *Server, ev *store.Trig
 	if srv == nil {
 		return false, nil
 	}
-	return srv.authorizeGitHubEventSource(ctx, ev, true)
+	return srv.authorizeGitHubEventSource(ctx, ev, !isDryRunPreview(ctx))
 }
 
 // authorizeGitHubEventSource checks whether a github event's installation
