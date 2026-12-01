@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -496,6 +497,96 @@ func TestOutboxConcurrentWritersAndDrainer(t *testing.T) {
 		if s != i+1 {
 			t.Fatalf("seq %d at position %d: seqs must be 1..%d without gaps or reuse", s, i, len(seqs))
 		}
+	}
+}
+
+// Concurrent writers using the production lock wait (analyticsLockWait) must
+// acquire the flock well within the timeout. Uses lockWait and lockAcquiredHook
+// to measure the actual flock wait with no wall-clock sleeps; the budget keeps
+// a generous margin below analyticsLockWait so the test stays deterministic
+// under -race and slower CI runners.
+func TestOutboxConcurrentWritersBoundedLockWait(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "outbox")
+	base, err := OpenAnalyticsOutbox(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		writers        = 4
+		perWriter      = 10
+		maxAllowedWait = analyticsLockWait / 2
+	)
+
+	handles := make([]*AnalyticsOutbox, writers)
+	for w := range handles {
+		o, err := OpenAnalyticsOutbox(dir)
+		if err != nil {
+			t.Fatalf("open writer %d: %v", w, err)
+		}
+		o.lockWait = analyticsLockWait
+		handles[w] = o
+	}
+
+	var (
+		maxWaitNs atomic.Int64
+		acquired  atomic.Int64
+		ready     sync.WaitGroup
+		wg        sync.WaitGroup
+	)
+	startGate := make(chan struct{})
+	ready.Add(writers)
+
+	for w, o := range handles {
+		wg.Add(1)
+		go func(w int, o *AnalyticsOutbox) {
+			defer wg.Done()
+			var reqStart time.Time
+			o.lockAcquiredHook = func() {
+				wait := time.Since(reqStart).Nanoseconds()
+				for {
+					prev := maxWaitNs.Load()
+					if wait <= prev || maxWaitNs.CompareAndSwap(prev, wait) {
+						break
+					}
+				}
+				acquired.Add(1)
+			}
+
+			ready.Done()
+			<-startGate
+
+			for i := 0; i < perWriter; i++ {
+				ev := draftUsage(telemetrycontract.SourceIdentityComposite, fmt.Sprintf("cmp1:lock-%d-%d", w, i), 1)
+				reqStart = time.Now()
+				got, err := o.AppendUsage(ev)
+				if err != nil {
+					t.Errorf("writer %d append %d: %v", w, i, err)
+					return
+				}
+				if got != AppendWritten {
+					t.Errorf("writer %d append %d: outcome = %d, want AppendWritten", w, i, got)
+					return
+				}
+			}
+		}(w, o)
+	}
+
+	ready.Wait()
+	close(startGate)
+	wg.Wait()
+
+	if got := acquired.Load(); got != writers*perWriter {
+		t.Fatalf("lockAcquiredHook calls = %d, want %d", got, writers*perWriter)
+	}
+	if l, err := base.LedgerSnapshot(); err != nil || l.AppendFailedTotal != 0 {
+		t.Fatalf("append_failed = %d (%v), want 0", l.AppendFailedTotal, err)
+	}
+	maxWait := time.Duration(maxWaitNs.Load())
+	t.Logf("worst observed lock wait across %d writers x %d appends: %s (budget %s, production timeout %s)",
+		writers, perWriter, maxWait, maxAllowedWait, analyticsLockWait)
+	if maxWait >= maxAllowedWait {
+		t.Fatalf("worst lock wait = %s, want < %s (production timeout %s)", maxWait, maxAllowedWait, analyticsLockWait)
 	}
 }
 

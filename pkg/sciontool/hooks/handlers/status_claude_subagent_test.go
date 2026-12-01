@@ -85,7 +85,15 @@ func TestClaudeSubagent_IsSubagentEvent(t *testing.T) {
 // and still holds unchanged: an agent-set waiting_for_input (sciontool status
 // ask_user), blocked, completed, limits_exceeded and crashed.
 func TestClaudeSubagent_HeldActivitiesKept(t *testing.T) {
-	for _, held := range []state.Activity{state.ActivityWaitingForInput, state.ActivityBlocked, state.ActivityIdle, state.ActivityCompleted, state.ActivityLimitsExceeded, state.ActivityCrashed} {
+	heldActivities := []state.Activity{
+		state.ActivityWaitingForInput,
+		state.ActivityBlocked,
+		state.ActivityIdle,
+		state.ActivityCompleted,
+		state.ActivityLimitsExceeded,
+		state.ActivityCrashed,
+	}
+	for _, held := range heldActivities {
 		for _, raw := range []string{"UserPromptSubmit", "PreToolUse"} {
 			t.Run(string(held)+"/"+raw, func(t *testing.T) {
 				statusPath := filepath.Join(t.TempDir(), "agent-info.json")
@@ -154,7 +162,9 @@ func TestClaudeSubagent_ParentEventsUnchanged(t *testing.T) {
 		{"prompt with agent_id equal to session clears ask_user", func(t *testing.T) *hooks.Event {
 			return claudeEvent(t, "UserPromptSubmit", "", claudeSubagentParentSession)
 		}, state.ActivityWaitingForInput, "thinking", ""},
-		{"tool-start clears ask_user", func(t *testing.T) *hooks.Event { return claudeParentEvent(t, "PreToolUse") }, state.ActivityWaitingForInput, "executing", "Bash"},
+		{"tool-start clears ask_user", func(t *testing.T) *hooks.Event {
+			return claudeParentEvent(t, "PreToolUse")
+		}, state.ActivityWaitingForInput, "executing", "Bash"},
 		{"tool-start with agent_id equal to session clears ask_user", func(t *testing.T) *hooks.Event {
 			return claudeEvent(t, "PreToolUse", "Bash", claudeSubagentParentSession)
 		}, state.ActivityWaitingForInput, "executing", "Bash"},
@@ -298,24 +308,42 @@ func TestClaudeSubagent_HubFollowsLocal(t *testing.T) {
 		wantStatus string
 		wantLocal  string
 	}{
-		{"sub-agent prompt with ask_user", state.ActivityWaitingForInput, false, sub, "UserPromptSubmit", "", "waiting_for_input"},
-		{"sub-agent tool-start with ask_user", state.ActivityWaitingForInput, false, sub, "PreToolUse", "", "waiting_for_input"},
+		{
+			name: "sub-agent prompt with ask_user", held: state.ActivityWaitingForInput,
+			event: sub, raw: "UserPromptSubmit", wantLocal: "waiting_for_input",
+		},
+		{
+			name: "sub-agent tool-start with ask_user", held: state.ActivityWaitingForInput,
+			event: sub, raw: "PreToolUse", wantLocal: "waiting_for_input",
+		},
 		{"sub-agent prompt with blocked", state.ActivityBlocked, false, sub, "UserPromptSubmit", "", "blocked"},
 		{"sub-agent tool-start with blocked", state.ActivityBlocked, false, sub, "PreToolUse", "", "blocked"},
 		{"sub-agent prompt with idle", state.ActivityIdle, false, sub, "UserPromptSubmit", "", "idle"},
 		{"sub-agent tool-start with idle", state.ActivityIdle, false, sub, "PreToolUse", "", "idle"},
 		{"sub-agent prompt with completed", state.ActivityCompleted, false, sub, "UserPromptSubmit", "", "completed"},
 		{"sub-agent tool-start with crashed", state.ActivityCrashed, false, sub, "PreToolUse", "", "crashed"},
-		{"sub-agent prompt with limits_exceeded", state.ActivityLimitsExceeded, false, sub, "UserPromptSubmit", "", "limits_exceeded"},
-		{"sub-agent tool-start with limits_exceeded", state.ActivityLimitsExceeded, false, sub, "PreToolUse", "", "limits_exceeded"},
+		{
+			name: "sub-agent prompt with limits_exceeded", held: state.ActivityLimitsExceeded,
+			event: sub, raw: "UserPromptSubmit", wantLocal: "limits_exceeded",
+		},
+		{
+			name: "sub-agent tool-start with limits_exceeded", held: state.ActivityLimitsExceeded,
+			event: sub, raw: "PreToolUse", wantLocal: "limits_exceeded",
+		},
 		{"sub-agent prompt with notification wait", "", true, sub, "UserPromptSubmit", "thinking", "thinking"},
 		{"sub-agent tool-start with notification wait", "", true, sub, "PreToolUse", "executing", "executing"},
 		{"sub-agent prompt with no hold", state.ActivityWorking, false, sub, "UserPromptSubmit", "thinking", "thinking"},
 		{"sub-agent tool-start with no hold", state.ActivityWorking, false, sub, "PreToolUse", "executing", "executing"},
-		{"parent prompt with ask_user", state.ActivityWaitingForInput, false, parent, "UserPromptSubmit", "thinking", "thinking"},
+		{
+			name: "parent prompt with ask_user", held: state.ActivityWaitingForInput,
+			event: parent, raw: "UserPromptSubmit", wantStatus: "thinking", wantLocal: "thinking",
+		},
 		{"parent prompt with blocked", state.ActivityBlocked, false, parent, "UserPromptSubmit", "thinking", "thinking"},
 		{"parent prompt with idle", state.ActivityIdle, false, parent, "UserPromptSubmit", "thinking", "thinking"},
-		{"parent tool-start with ask_user", state.ActivityWaitingForInput, false, parent, "PreToolUse", "executing", "executing"},
+		{
+			name: "parent tool-start with ask_user", held: state.ActivityWaitingForInput,
+			event: parent, raw: "PreToolUse", wantStatus: "executing", wantLocal: "executing",
+		},
 		{"parent tool-start with notification wait", "", true, parent, "PreToolUse", "executing", "executing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -334,8 +362,9 @@ func TestClaudeSubagent_HubFollowsLocal(t *testing.T) {
 // it still sets waiting_for_input locally and reports it to the Hub, as the
 // parent's does. The wait is recorded as notification-set. A
 // waiting_for_input the agent set itself is kept as parentWaitAgent next to
-// the sub-agent's entry, and no Hub update replaces its message. blocked, completed, limits_exceeded and
-// crashed are kept too; status_subagent_held_question_test.go covers them.
+// the sub-agent's entry, and no Hub update replaces its message. blocked,
+// completed, limits_exceeded and crashed are kept too;
+// status_subagent_held_question_test.go covers them.
 func TestClaudeSubagent_UserWaitToolSetsWaiting(t *testing.T) {
 	waitingStatus := state.AgentState{Phase: state.PhaseRunning, Activity: state.ActivityWaitingForInput}.DisplayStatus()
 	for _, tool := range []string{"AskUserQuestion", "ExitPlanMode"} {
@@ -409,7 +438,8 @@ func TestClaudeSubagent_ParentUserWaitUnchanged(t *testing.T) {
 			assert.NotContains(t, info, activitySourceKey)
 
 			claudeHubHandle(t, statusHandler, hubHandler, claudeEvent(t, "PostToolUse", tool, ""))
-			assert.Equal(t, "waiting_for_input", readAgentInfo(t, statusHandler.StatusPath).Activity, "the parent's tool-end keeps its wait")
+			assert.Equal(t, "waiting_for_input", readAgentInfo(t, statusHandler.StatusPath).Activity,
+				"the parent's tool-end keeps its wait")
 
 			claudeHubHandle(t, statusHandler, hubHandler, claudeParentEvent(t, "PreToolUse"))
 			assert.Equal(t, "executing", readAgentInfo(t, statusHandler.StatusPath).Activity)
