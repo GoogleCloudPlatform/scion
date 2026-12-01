@@ -19,6 +19,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -204,5 +205,166 @@ func TestEnsureSigningKey_PreConfiguredKeyTakesPrecedence(t *testing.T) {
 	}
 	if !bytes.Equal(got, explicit) {
 		t.Fatal("a pre-configured key must take precedence over shared-secret derivation")
+	}
+}
+
+// TestEnsureSigningKey_FirstBootLogsInfoNotError verifies that on genuine first
+// boot (no signing keys stored yet), generating startup signing keys with a
+// configured secret backend logs at INFO rather than ERROR (ptone/scion#7524),
+// including for subsequent keys generated during the same first boot.
+func TestEnsureSigningKey_FirstBootLogsInfoNotError(t *testing.T) {
+	st, err := newTestStore(t, ":memory:")
+	if err != nil {
+		t.Fatalf("newTestStore: %v", err)
+	}
+
+	var buf bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	const hubID = "local-first-boot"
+	s := &Server{
+		hubID:         hubID,
+		store:         st,
+		secretBackend: secret.NewLocalBackend(st, hubID, ""),
+		config:        ServerConfig{},
+		cipher:        secret.NewLegacyValueCipher(""),
+	}
+
+	ctx := context.Background()
+	for _, keyName := range []string{SecretKeyAgentSigningKey, SecretKeyUserSigningKey, SecretKeyDownloadSigningKey} {
+		if _, err := s.ensureSigningKey(ctx, keyName, nil); err != nil {
+			t.Fatalf("ensureSigningKey(%s): %v", keyName, err)
+		}
+	}
+
+	logs := buf.String()
+	if strings.Contains(logs, "level=ERROR") {
+		t.Fatalf("expected no ERROR log lines on first boot, got:\n%s", logs)
+	}
+	if strings.Contains(logs, "ALL previously issued tokens are now INVALID") {
+		t.Fatalf("expected no token-invalidation error on first boot, got:\n%s", logs)
+	}
+	var sawFirstBootInfo bool
+	for _, line := range strings.Split(logs, "\n") {
+		if strings.Contains(line, "level=INFO") && strings.Contains(line, "first boot") {
+			sawFirstBootInfo = true
+			break
+		}
+	}
+	if !sawFirstBootInfo {
+		t.Fatalf("expected INFO first-boot log line, got:\n%s", logs)
+	}
+}
+
+// TestEnsureSigningKey_GCPFreshDBNewHubIDLogsError verifies that on a
+// GCP-backed hub whose local database was reset (empty DB) and whose HubID
+// changed while old keys still exist in Secret Manager, ensureSigningKey does
+// NOT treat the startup as first boot and still logs ERROR with the
+// token-invalidation message (ptone/scion#7524).
+func TestEnsureSigningKey_GCPFreshDBNewHubIDLogsError(t *testing.T) {
+	ctx := context.Background()
+	mockSM := newCopyForwardMockSMClient()
+
+	// Seed an existing signing key in Secret Manager under an old hub ID.
+	oldStore, err := newTestStore(t, ":memory:")
+	if err != nil {
+		t.Fatalf("newTestStore(old): %v", err)
+	}
+	oldServer := &Server{
+		hubID:         "gcp-old-hub",
+		store:         oldStore,
+		secretBackend: secret.NewGCPBackendWithClient(oldStore, mockSM, "test-project", "gcp-old-hub"),
+		config:        ServerConfig{},
+		cipher:        secret.NewLegacyValueCipher(""),
+	}
+	if _, err := oldServer.ensureSigningKey(ctx, SecretKeyAgentSigningKey, nil); err != nil {
+		t.Fatalf("seed ensureSigningKey: %v", err)
+	}
+
+	// Simulate a DB reset (fresh empty DB) + new HubID against the same SM.
+	freshStore, err := newTestStore(t, ":memory:")
+	if err != nil {
+		t.Fatalf("newTestStore(fresh): %v", err)
+	}
+
+	var buf bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	restarted := &Server{
+		hubID:         "gcp-new-hub",
+		store:         freshStore,
+		secretBackend: secret.NewGCPBackendWithClient(freshStore, mockSM, "test-project", "gcp-new-hub"),
+		config:        ServerConfig{},
+		cipher:        secret.NewLegacyValueCipher(""),
+	}
+	if _, err := restarted.ensureSigningKey(ctx, SecretKeyAgentSigningKey, nil); err != nil {
+		t.Fatalf("restarted ensureSigningKey: %v", err)
+	}
+
+	logs := buf.String()
+	var sawInvalidationError bool
+	for _, line := range strings.Split(logs, "\n") {
+		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "ALL previously issued tokens are now INVALID") {
+			sawInvalidationError = true
+			break
+		}
+	}
+	if !sawInvalidationError {
+		t.Fatalf("expected ERROR token-invalidation log on GCP fresh DB + new HubID, got:\n%s", logs)
+	}
+	if strings.Contains(logs, "first boot") {
+		t.Fatalf("expected GCP-backed hub not to log first-boot INFO, got:\n%s", logs)
+	}
+}
+
+// TestEnsureSigningKey_RegeneratedKeyOnExistingHubLogsError verifies that once
+// a hub already has stored signing keys (e.g. after a restart with a changed
+// hub ID or after a key is lost), generating a new key with a configured secret
+// backend still logs at ERROR so token invalidation is never silently hidden
+// (ptone/scion#7524).
+func TestEnsureSigningKey_RegeneratedKeyOnExistingHubLogsError(t *testing.T) {
+	st, err := newTestStore(t, ":memory:")
+	if err != nil {
+		t.Fatalf("newTestStore: %v", err)
+	}
+
+	ctx := context.Background()
+	// Seed an existing hub startup under the original hub ID.
+	origServer := &Server{
+		hubID:         "hub-id-before-restart",
+		store:         st,
+		secretBackend: secret.NewLocalBackend(st, "hub-id-before-restart", ""),
+		config:        ServerConfig{},
+		cipher:        secret.NewLegacyValueCipher(""),
+	}
+	if _, err := origServer.ensureSigningKey(ctx, SecretKeyAgentSigningKey, nil); err != nil {
+		t.Fatalf("initial ensureSigningKey: %v", err)
+	}
+
+	// Simulate a restart with a new hub ID (e.g. new pod hostname) sharing the
+	// same store/secret backend.
+	var buf bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	restarted := &Server{
+		hubID:         "hub-id-after-restart",
+		store:         st,
+		secretBackend: secret.NewLocalBackend(st, "hub-id-after-restart", ""),
+		config:        ServerConfig{},
+		cipher:        secret.NewLegacyValueCipher(""),
+	}
+	if _, err := restarted.ensureSigningKey(ctx, SecretKeyAgentSigningKey, nil); err != nil {
+		t.Fatalf("restarted ensureSigningKey: %v", err)
+	}
+
+	logs := buf.String()
+	if !strings.Contains(logs, "level=ERROR") || !strings.Contains(logs, "ALL previously issued tokens are now INVALID") {
+		t.Fatalf("expected ERROR token-invalidation log when regenerating on existing hub, got:\n%s", logs)
 	}
 }

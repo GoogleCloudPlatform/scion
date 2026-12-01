@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
 // stubHostNetworkBlockPolicy pins the broker block policy setting and the
@@ -51,7 +52,7 @@ func TestHostNetworkBlockPolicy(t *testing.T) {
 		wantDetected bool     // whether detection must have been consulted
 	}{
 		{name: "default on cloud refuses", policy: "", host: cloud,
-			wantErr: []string{"detected cloud host", "bridge-reachable hub URL", runtime.HostNetworkBlockPolicyEnvVar + "=allow"}, wantDetected: true},
+			wantErr: []string{"detected cloud host", "bridge-reachable hub URL", runtime.HostNetworkBlockPolicyEnvVar + " to allow"}, wantDetected: true},
 		{name: "default off cloud warns", policy: "", host: none, wantWarning: baseWarning, wantDetected: true},
 		{name: "auto off cloud warns", policy: "auto", host: none, wantWarning: baseWarning, wantDetected: true},
 		{name: "strict refuses without detection", policy: "strict", host: none,
@@ -105,7 +106,7 @@ func TestStart_HostNetworkBlockRefusedOnCloudHostBeforeRun(t *testing.T) {
 	if err == nil {
 		t.Fatal("Start succeeded, want a refusal for block under host networking on a detected cloud host")
 	}
-	for _, want := range []string{`"block"`, "host networking", "detected cloud host", "bridge-reachable hub URL", runtime.HostNetworkBlockPolicyEnvVar + "=allow"} {
+	for _, want := range []string{`"block"`, "host networking", "detected cloud host", "bridge-reachable hub URL", runtime.HostNetworkBlockPolicyEnvVar + " to allow"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -270,5 +271,29 @@ func TestHostNetworkRefusalReason(t *testing.T) {
 	wrapped := fmt.Errorf("wrapped: %w", &hostNetworkRefusal{reason: hostNetworkRefusalStrict, msg: "m"})
 	if got := hostNetworkRefusalReason(wrapped); got != "strict" {
 		t.Errorf("reason of a wrapped refusal = %q, want strict", got)
+	}
+}
+
+func TestHostNetworkBlockPolicy_CloudHostRefusalSanitizedLogKeepsAllow(t *testing.T) {
+	stubHostNetworkBlockPolicy(t, "", runtime.CloudHost{Detected: true, Source: "dmi", Provider: "gce"})
+	_, err := hostNetworkBlockPolicy("a1", "w")
+	if err == nil {
+		t.Fatal("expected refusal error on detected cloud host")
+	}
+
+	var buf bytes.Buffer
+	logger := slog.New(logging.NewGCPHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}, "broker", ""))
+	logger.Error("refusing agent start", "error", err)
+
+	rendered := buf.String()
+	wantRemedy := runtime.HostNetworkBlockPolicyEnvVar + " to allow"
+	if !strings.Contains(rendered, wantRemedy) {
+		t.Errorf("sanitized log line does not preserve remedy %q:\n%s", wantRemedy, rendered)
+	}
+	if strings.Contains(rendered, "[REDACTED]") {
+		t.Errorf("sanitized log line redacted the remedy:\n%s", rendered)
+	}
+	if sanitized := logging.SanitizeText(err.Error()); !strings.Contains(sanitized, wantRemedy) {
+		t.Errorf("SanitizeText(err) = %q, want substring %q", sanitized, wantRemedy)
 	}
 }

@@ -2934,6 +2934,13 @@ type Server struct {
 	signingKeySourcesMu sync.Mutex
 	signingKeySources   map[string]string
 
+	// signingKeyBootstrapOnce snapshots once per Server instance whether no
+	// hub signing keys existed yet before ensureSigningKey generated any
+	// (genuine first boot). Cached so subsequent signing-key initializations
+	// during the same first boot still see first-boot status.
+	signingKeyBootstrapOnce    sync.Once
+	signingKeyInitialBootstrap bool
+
 	// signingNotReadyLogged is set once /readyz has logged that the
 	// keyring's signing ring cannot issue (signingNotReadyReason).
 	signingNotReadyLogged atomic.Bool
@@ -5083,15 +5090,28 @@ func (s *Server) ensureSigningKeyWithSource(ctx context.Context, keyName string,
 		return nil, "", fmt.Errorf("refusing to generate a new signing key %q: RequireStableSigningKey is set and no existing key was found "+
 			"(generating one would invalidate all live agent/user tokens); provide a SharedSigningSecret or pre-provision the key", keyName)
 	}
-	if hasSecretBackend {
-		slog.Error("ensureSigningKey: no existing signing key found despite a configured secret backend; generating a NEW key — ALL previously issued tokens are now INVALID",
+	// Snapshot whether any hub signing keys already exist before this startup
+	// generates or persists any, so genuine first-boot generation of all
+	// startup signing keys is distinguishable from regenerating a key on an
+	// existing hub. Only applies when the local DB is authoritative (never for
+	// GCP Secret Manager, where a DB reset can leave existing keys in SM), and
+	// only checked when a missing key is actually about to be generated.
+	isFirstBoot := !isGCPBackend && s.isInitialSigningKeyBootstrap(ctx)
+	if isFirstBoot {
+		slog.Info("ensureSigningKey: no signing keys stored yet (first boot); generating initial signing key",
 			"key", keyName,
 			"hub_id", hubID,
-			"hint", "set a SharedSigningSecret (SESSION_SECRET) or pin a stable HubID so signing keys persist across restarts/redeploys",
 		)
+	} else {
+		if hasSecretBackend {
+			slog.Error("ensureSigningKey: no existing signing key found despite a configured secret backend; generating a NEW key — ALL previously issued tokens are now INVALID",
+				"key", keyName,
+				"hub_id", hubID,
+				"hint", "set a SharedSigningSecret (SESSION_SECRET) or pin a stable HubID so signing keys persist across restarts/redeploys",
+			)
+		}
+		slog.Warn("Signing key not found in any source, generating new key", "key", keyName, "hub_id", hubID)
 	}
-
-	slog.Warn("Signing key not found in any source, generating new key", "key", keyName, "hub_id", hubID)
 	newKey := make([]byte, 32)
 	if _, err := rand.Read(newKey); err != nil {
 		return nil, "", fmt.Errorf("failed to generate random signing key: %w", err)
@@ -5140,6 +5160,38 @@ func (s *Server) ensureSigningKeyWithSource(ctx context.Context, keyName string,
 	}
 
 	return newKey, signingKeySourceGenerated, nil
+}
+
+// isInitialSigningKeyBootstrap reports whether no hub signing or internal
+// infrastructure keys existed in the store when this Server instance began
+// resolving signing keys (genuine first boot on a DB-backed hub). Always
+// returns false for GCP Secret Manager backends because GCPBackend.List reads
+// only the local database and cannot rule out existing keys in Secret Manager
+// after a database reset. The result is snapshotted once per Server instance
+// using the first ensureSigningKey caller's context (startup callers run first;
+// any lookup or context error fails closed to false) so that generating the
+// first key during startup does not cause subsequent startup keys in the same
+// boot to log a spurious token-invalidation error.
+func (s *Server) isInitialSigningKeyBootstrap(ctx context.Context) bool {
+	if _, isGCPBackend := s.secretBackend.(*secret.GCPBackend); isGCPBackend {
+		return false
+	}
+	s.signingKeyBootstrapOnce.Do(func() {
+		if s.store == nil {
+			return
+		}
+		secrets, err := s.store.ListSecrets(ctx, store.SecretFilter{Scope: store.ScopeHub})
+		if err != nil {
+			return
+		}
+		for _, sec := range secrets {
+			if sec.SecretType == store.SecretTypeInternal || isInfraBackup(sec.Key, store.ScopeHub) {
+				return
+			}
+		}
+		s.signingKeyInitialBootstrap = true
+	})
+	return s.signingKeyInitialBootstrap
 }
 
 // syncSigningKeyToBackend syncs a signing key (found in SQLite) to the secret backend
