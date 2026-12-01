@@ -2618,7 +2618,7 @@ func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.C
 			var asErr error
 			asNeededEnv, asErr = d.resolveAsNeededForKeys(ctx, agent, envReqs.Needs, envReqs.Alternatives)
 			if asErr != nil {
-				return asErr
+				return d.wrapAsNeededEnvReadError(ctx, callerName, agent, asErr)
 			}
 		}
 		if len(asNeededEnv) > 0 || tzNeeded {
@@ -2884,7 +2884,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreateWithGather(ctx context.Context,
 			var asErr error
 			asNeededEnv, asErr = d.resolveAsNeededForKeys(ctx, agent, envReqs.Needs, envReqs.Alternatives)
 			if asErr != nil {
-				return nil, asErr
+				return nil, d.wrapAsNeededEnvReadError(ctx, "DispatchAgentCreateWithGather", agent, asErr)
 			}
 		}
 		if len(asNeededEnv) > 0 || tzNeeded {
@@ -3116,7 +3116,7 @@ func (d *HTTPAgentDispatcher) finalizeEnv(ctx context.Context, agent *store.Agen
 			var asErr error
 			asNeededEnv, asErr = d.resolveAsNeededForKeys(ctx, agent, envReqs.Needs, envReqs.Alternatives)
 			if asErr != nil {
-				return nil, asErr
+				return nil, d.wrapAsNeededEnvReadError(ctx, "DispatchFinalizeEnv", agent, asErr)
 			}
 		}
 		if len(asNeededEnv) > 0 || tzNeeded {
@@ -3533,6 +3533,26 @@ func envReadScope(err error) string {
 		return e.Scope
 	}
 	return "unknown"
+}
+
+// isEnvStorageReadError reports whether err is or wraps an *envStorageReadError.
+func isEnvStorageReadError(err error) bool {
+	var e *envStorageReadError
+	return errors.As(err, &e)
+}
+
+// wrapAsNeededEnvReadError wraps an *envStorageReadError from
+// resolveAsNeededForKeys in a *secretResolutionError so create and
+// finalize-env handlers answer 503 unavailable with the fixed env-settings
+// message, and logs the failed scope kind without backend detail. Other
+// errors (such as secret.ErrResolveDecrypt) are returned unchanged.
+func (d *HTTPAgentDispatcher) wrapAsNeededEnvReadError(ctx context.Context, callerName string, agent *store.Agent, err error) error {
+	if !isEnvStorageReadError(err) {
+		return err
+	}
+	d.log.WarnContext(ctx, callerName+": failed to read stored env settings; agent not created",
+		"agent_id", agent.ID, "scope", envReadScope(err))
+	return &secretResolutionError{Verb: "created", Source: resolutionSourceEnvSettings, Err: err}
 }
 
 // resolveEnvFromStorageWithSource is resolveEnvFromStorage that also returns,

@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -46,13 +47,23 @@ const fakeEnvReadBackendError = "fake env settings backend failure"
 // scopesOK; and ListProgenyEnvVars when failProgeny.
 type envReadErrStore struct {
 	store.Store
+	mu          sync.Mutex
 	failScopes  map[string]bool
 	scopesOK    bool
 	failProgeny bool
 }
 
+func (s *envReadErrStore) setScopesOK(ok bool) {
+	s.mu.Lock()
+	s.scopesOK = ok
+	s.mu.Unlock()
+}
+
 func (s *envReadErrStore) ListEnvVars(ctx context.Context, filter store.EnvVarFilter) ([]store.EnvVar, error) {
-	if !s.scopesOK && (s.failScopes == nil || s.failScopes[filter.Scope]) {
+	s.mu.Lock()
+	ok := s.scopesOK
+	s.mu.Unlock()
+	if !ok && (s.failScopes == nil || s.failScopes[filter.Scope]) {
 		return nil, errors.New(fakeEnvReadBackendError)
 	}
 	return s.Store.ListEnvVars(ctx, filter)
@@ -408,6 +419,189 @@ func TestResolveAsNeededForKeys_ListEnvVarsErrorPropagates(t *testing.T) {
 	var readErr *envStorageReadError
 	require.ErrorAs(t, err, &readErr)
 	assert.EqualError(t, readErr.Unwrap(), fakeEnvReadBackendError)
+}
+
+type armedGatherBrokerClient struct {
+	envGatherMockBrokerClient
+	onGather func()
+}
+
+func (m *armedGatherBrokerClient) CreateAgentWithGather(ctx context.Context, brokerID, brokerEndpoint string, req *RemoteCreateAgentRequest) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+	if m.onGather != nil {
+		m.onGather()
+	}
+	return m.envGatherMockBrokerClient.CreateAgentWithGather(ctx, brokerID, brokerEndpoint, req)
+}
+
+// TestEnvReadError_AsNeededGatherAndFinalize_503 verifies that when the
+// runtime broker returns 202 with Needs and the second-pass as-needed
+// ListEnvVars read fails, DispatchAgentCreateWithGather, DispatchFinalizeEnv,
+// and DispatchAgentProvision wrap the *envStorageReadError as a
+// *secretResolutionError (Source: env_settings) and the HTTP create and
+// finalize-env handlers answer 503 unavailable with the fixed body rather
+// than 502 runtime_error, with no backend error text leaked.
+func TestEnvReadError_AsNeededGatherAndFinalize_503(t *testing.T) {
+	needsResp := &RemoteEnvRequirementsResponse{
+		AgentID: "agent-asneeded-err",
+		Needs:   []string{"MY_API_KEY"},
+	}
+
+	t.Run("dispatcher_wraps_as_secret_resolution_error", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			dispatch func(d *HTTPAgentDispatcher, agent *store.Agent) error
+		}{
+			{"create_with_gather", func(d *HTTPAgentDispatcher, agent *store.Agent) error {
+				_, err := d.DispatchAgentCreateWithGather(context.Background(), agent)
+				return err
+			}},
+			{"finalize_env", func(d *HTTPAgentDispatcher, agent *store.Agent) error {
+				_, err := d.DispatchFinalizeEnv(context.Background(), agent, map[string]string{"OTHER_KEY": "val"})
+				return err
+			}},
+			{"provision", func(d *HTTPAgentDispatcher, agent *store.Agent) error {
+				return d.DispatchAgentProvision(context.Background(), agent)
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newEnvReadFixture(t, nil)
+				errStore := &envReadErrStore{
+					Store:      f.store,
+					failScopes: map[string]bool{store.ScopeProject: true},
+					scopesOK:   true,
+				}
+				logs := &bytes.Buffer{}
+				svc, err := NewAgentTokenService(AgentTokenConfig{})
+				require.NoError(t, err)
+				gatherClient := &armedGatherBrokerClient{
+					envGatherMockBrokerClient: envGatherMockBrokerClient{gatherReturnEnvReqs: needsResp},
+					onGather:                  func() { errStore.setScopesOK(false) },
+				}
+				d := NewHTTPAgentDispatcherWithClient(errStore, gatherClient, false, slog.New(slog.NewTextHandler(logs, nil)))
+				d.SetTokenGenerator(runTokenGenerator{svc: svc})
+				d.SetSecretBackend(&mockSecretBackend{})
+
+				err = tc.dispatch(d, f.agent)
+				require.Error(t, err)
+				require.True(t, gatherClient.createWithGatherCalled, "broker must have returned 202 Needs")
+				assert.True(t, isSecretResolutionError(err), "must wrap as *secretResolutionError, got %T: %v", err, err)
+				assert.Equal(t, resolutionSourceEnvSettings, secretResolutionSourceOf(err))
+				assert.Equal(t, envReadFixedMessage("created"), err.Error())
+				assert.Equal(t, store.ScopeProject, envReadScope(err))
+				assertNoEnvReadDetail(t, err.Error(), "the error text")
+				assert.Contains(t, logs.String(), "scope="+store.ScopeProject)
+				assertNoEnvReadDetail(t, logs.String(), "the hub log")
+			})
+		}
+	})
+
+	t.Run("http_create_with_gather_503", func(t *testing.T) {
+		ctx := context.Background()
+		srv, s := testServer(t)
+		broker := &store.RuntimeBroker{
+			ID: tid("asneeded-create-broker"), Name: "asneeded-create-broker", Slug: "asneeded-create-broker",
+			Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+		project := &store.Project{
+			ID: tid("asneeded-create-project"), Name: "asneeded-create-project", Slug: "asneeded-create-project",
+			DefaultRuntimeBrokerID: broker.ID,
+		}
+		require.NoError(t, s.CreateProject(ctx, project))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name, LocalPath: "/tmp/test-project", Status: broker.Status,
+		}))
+
+		errStore := &envReadErrStore{
+			Store:      s,
+			failScopes: map[string]bool{store.ScopeProject: true},
+			scopesOK:   true,
+		}
+		logs := &bytes.Buffer{}
+		gatherClient := &armedGatherBrokerClient{
+			envGatherMockBrokerClient: envGatherMockBrokerClient{gatherReturnEnvReqs: needsResp},
+			onGather:                  func() { errStore.setScopesOK(false) },
+		}
+		d := NewHTTPAgentDispatcherWithClient(errStore, gatherClient, false, slog.New(slog.NewTextHandler(logs, nil)))
+		d.SetSecretBackend(&mockSecretBackend{})
+		srv.SetDispatcher(d)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", map[string]interface{}{
+			"name":      "asneeded-create-agent",
+			"projectId": project.ID,
+			"template":  "claude",
+			"gatherEnv": true,
+		})
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		require.True(t, gatherClient.createWithGatherCalled, "broker must have returned 202 Needs")
+
+		var body map[string]interface{}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		e, _ := body["error"].(map[string]interface{})
+		assert.Equal(t, ErrCodeUnavailable, e["code"])
+		assert.Equal(t, envReadFixedMessage("created"), e["message"])
+		assertNoEnvReadDetail(t, rec.Body.String(), "the API body")
+		assert.Contains(t, logs.String(), "scope="+store.ScopeProject)
+		assertNoEnvReadDetail(t, logs.String(), "the hub log")
+	})
+
+	t.Run("http_finalize_env_503", func(t *testing.T) {
+		ctx := context.Background()
+		srv, s := testServer(t)
+		broker := &store.RuntimeBroker{
+			ID: tid("asneeded-finalize-broker"), Name: "asneeded-finalize-broker", Slug: "asneeded-finalize-broker",
+			Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline,
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+		project := &store.Project{
+			ID: tid("asneeded-finalize-project"), Name: "asneeded-finalize-project", Slug: "asneeded-finalize-project",
+			DefaultRuntimeBrokerID: broker.ID,
+		}
+		require.NoError(t, s.CreateProject(ctx, project))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name, LocalPath: "/tmp/test-project", Status: broker.Status,
+		}))
+		agent := &store.Agent{
+			ID:              tid("asneeded-finalize-agent"),
+			Name:            "asneeded-finalize-agent",
+			Slug:            "asneeded-finalize-agent",
+			ProjectID:       project.ID,
+			RuntimeBrokerID: broker.ID,
+			Phase:           string(state.PhaseProvisioning),
+			AppliedConfig:   &store.AgentAppliedConfig{HarnessConfig: "claude"},
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+
+		errStore := &envReadErrStore{
+			Store:      s,
+			failScopes: map[string]bool{store.ScopeProject: true},
+			scopesOK:   true,
+		}
+		logs := &bytes.Buffer{}
+		gatherClient := &armedGatherBrokerClient{
+			envGatherMockBrokerClient: envGatherMockBrokerClient{gatherReturnEnvReqs: needsResp},
+			onGather:                  func() { errStore.setScopesOK(false) },
+		}
+		d := NewHTTPAgentDispatcherWithClient(errStore, gatherClient, false, slog.New(slog.NewTextHandler(logs, nil)))
+		d.SetSecretBackend(&mockSecretBackend{})
+		srv.SetDispatcher(d)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/agents/"+agent.Slug+"/env", map[string]interface{}{
+			"env": map[string]string{"OTHER_KEY": "val"},
+		})
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		require.True(t, gatherClient.createWithGatherCalled, "broker must have returned 202 Needs")
+
+		var body map[string]interface{}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		e, _ := body["error"].(map[string]interface{})
+		assert.Equal(t, ErrCodeUnavailable, e["code"])
+		assert.Equal(t, envReadFixedMessage("created"), e["message"])
+		assertNoEnvReadDetail(t, rec.Body.String(), "the API body")
+		assert.Contains(t, logs.String(), "scope="+store.ScopeProject)
+		assertNoEnvReadDetail(t, logs.String(), "the hub log")
+	})
 }
 
 // Absence is not an error: with no failing reads, create, start, restart

@@ -53,7 +53,8 @@ const (
 	// resolutionSourceSecrets is the secret backend (the zero value).
 	resolutionSourceSecrets resolutionSource = ""
 	// resolutionSourceEnvSettings is the hub's stored environment settings
-	// (resolveEnvFromStorage: the scope env vars and the progeny list).
+	// (resolveEnvFromStorage and resolveAsNeededForKeys: the scope env vars
+	// and the progeny list).
 	resolutionSourceEnvSettings resolutionSource = "env_settings"
 )
 
