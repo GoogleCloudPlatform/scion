@@ -135,7 +135,10 @@ func setupChatMatrixEnv(t *testing.T) *chatMatrixEnv {
 	}))
 
 	// Plugin credentials, obtained the way a hub-managed plugin gets them.
-	creds := srv.getPluginHubCreds(ctx, "chat-matrix-plugin")
+	// Use a built-in external surface plugin name ("slack") matching the
+	// inbound requests below; fail-closed broker inbound surface binding
+	// refuses plugins without a declared or built-in external surface.
+	creds := srv.getPluginHubCreds(ctx, "slack")
 	brokerID := creds["broker_id"]
 	require.NotEmpty(t, brokerID)
 	require.NotEmpty(t, creds["hmac_key"], "plugin credentials must include a key")
