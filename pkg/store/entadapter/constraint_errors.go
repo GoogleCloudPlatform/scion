@@ -37,8 +37,8 @@ const pgUniqueViolation = "23505"
 // not null). It decides from the driver's structured error code rather than
 // the error text, so it does not depend on driver message wording.
 //
-// The driver errors are matched through small interfaces instead of their
-// concrete types so this package does not import either driver: pgx's
+// The driver errors are matched through small interfaces so this helper does
+// not depend on the SQLite driver package or concrete pgx error types: pgx's
 // *pgconn.PgError exposes SQLState(), and modernc.org/sqlite's *sqlite.Error
 // exposes Code(). Ent's *ConstraintError wraps the driver error, so
 // errors.As reaches it through ent's wrapping.

@@ -103,30 +103,40 @@ type overlayDispatch struct {
 }
 
 func overlayDispatches() []overlayDispatch {
+	return overlayDispatchesWith(nil)
+}
+
+func overlayDispatchesWith(extra map[string]any) []overlayDispatch {
+	body := func(base map[string]any) map[string]any {
+		for k, v := range extra {
+			base[k] = v
+		}
+		return base
+	}
 	return []overlayDispatch{
 		{name: "start", run: func(t *testing.T, f *lifecycleFixture, name string) *httptest.ResponseRecorder {
-			return lifecyclePost(t, f.srv, "/api/v1/agents/"+name+"/start", map[string]any{
+			return lifecyclePost(t, f.srv, "/api/v1/agents/"+name+"/start", body(map[string]any{
 				"projectPath":        f.projectPath,
 				"hubEndpoint":        lifecycleHubEndpoint,
 				"resolvedEnv":        lifecycleHubTokenEnv(),
 				"envClassifications": lifecycleHubTokenClass(),
-			})
+			}))
 		}},
 		{name: "resume", run: func(t *testing.T, f *lifecycleFixture, name string) *httptest.ResponseRecorder {
-			return lifecyclePost(t, f.srv, "/api/v1/agents/"+name+"/start", map[string]any{
+			return lifecyclePost(t, f.srv, "/api/v1/agents/"+name+"/start", body(map[string]any{
 				"projectPath":        f.projectPath,
 				"hubEndpoint":        lifecycleHubEndpoint,
 				"resolvedEnv":        lifecycleHubTokenEnv(),
 				"envClassifications": lifecycleHubTokenClass(),
 				"resume":             true,
-			})
+			}))
 		}},
 		{name: "restart", run: func(t *testing.T, f *lifecycleFixture, name string) *httptest.ResponseRecorder {
-			return lifecyclePost(t, f.srv, "/api/v1/agents/"+name+"/restart", map[string]any{
+			return lifecyclePost(t, f.srv, "/api/v1/agents/"+name+"/restart", body(map[string]any{
 				"hubEndpoint":        lifecycleHubEndpoint,
 				"resolvedEnv":        lifecycleHubTokenEnv(),
 				"envClassifications": lifecycleHubTokenClass(),
-			})
+			}))
 		}},
 	}
 }
