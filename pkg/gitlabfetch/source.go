@@ -51,7 +51,10 @@ func parseWebURLForHost(raw, expectedHost string) (scmfetch.Source, error) {
 	if !strings.EqualFold(u.Hostname(), expectedHost) || (u.Port() != "" && u.Port() != "443") {
 		return scmfetch.Source{}, &scmfetch.Error{Kind: scmfetch.KindInvalidSource, Provider: scm.GitLab, Hint: "unsupported GitLab source URL"}
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
+	if u.Fragment != "" || u.ForceQuery {
+		return scmfetch.Source{}, &scmfetch.Error{Kind: scmfetch.KindInvalidSource, Provider: scm.GitLab, Hint: "unsupported GitLab source URL"}
+	}
+	if u.RawQuery != "" && u.RawQuery != "ref_type=heads" && u.RawQuery != "ref_type=tags" {
 		return scmfetch.Source{}, &scmfetch.Error{Kind: scmfetch.KindInvalidSource, Provider: scm.GitLab, Hint: "unsupported GitLab source URL"}
 	}
 

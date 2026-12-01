@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubsync"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
@@ -361,9 +362,9 @@ func printSkillInjectionTable(entries []api.SkillInjectionEntry) {
 	_ = tw.Flush()
 }
 
-// looksLikeGitHubDirectoryURL returns true if s appears to be a GitHub
-// directory URL of the form https://github.com/org/repo/tree/<ref>/...
-// This is a client-side pre-check; the server validates authoritatively.
+// looksLikeGitHubDirectoryURL returns true if s appears to be an HTTPS GitHub
+// repository directory URL (matching base's exact Host check, so explicit ports
+// like :443 are rejected client-side).
 func looksLikeGitHubDirectoryURL(s string) bool {
 	u, err := url.Parse(s)
 	if err != nil {
@@ -374,6 +375,24 @@ func looksLikeGitHubDirectoryURL(s string) bool {
 		strings.Contains(u.Path, "/tree/")
 }
 
+const fromDirectoryUsageMsg = "--from-directory must be an https://github.com/.../tree/<ref>/... URL"
+
+// validateFromDirectoryURL validates a --from-directory URL before calling the
+// Hub. Known non-GitHub SCM providers fail fast with a clear message until
+// their skill URI schemes and broker resolvers are supported.
+func validateFromDirectoryURL(dirURL string) error {
+	u, err := url.Parse(strings.TrimSpace(dirURL))
+	if err == nil && strings.EqualFold(u.Scheme, "https") && u.Opaque == "" && (u.Port() == "" || u.Port() == "443") {
+		if entry, ok := scm.DefaultHostTable().LookupWebHost(u.Hostname()); ok && entry.Provider != scm.GitHub {
+			return newUsageError("skill discovery from %s is not yet supported", entry.Provider.DisplayName())
+		}
+	}
+	if !looksLikeGitHubDirectoryURL(dirURL) {
+		return newUsageError(fromDirectoryUsageMsg)
+	}
+	return nil
+}
+
 func runProjectSkillsFromDirectory(cmd *cobra.Command, projectArg, dirURL string) error {
 	// Fix 1: Strip userinfo (e.g. token:secret@) before sending.
 	if parsed, err := url.Parse(dirURL); err == nil && parsed.User != nil {
@@ -382,8 +401,8 @@ func runProjectSkillsFromDirectory(cmd *cobra.Command, projectArg, dirURL string
 	}
 
 	// Fix 2: Client-side URL validation.
-	if !looksLikeGitHubDirectoryURL(dirURL) {
-		return newUsageError("--from-directory must be an https://github.com/.../tree/<ref>/... URL")
+	if err := validateFromDirectoryURL(dirURL); err != nil {
+		return err
 	}
 
 	// Fix 4: Split nil-error check.

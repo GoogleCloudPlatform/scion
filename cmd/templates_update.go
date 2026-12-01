@@ -16,13 +16,16 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 	"github.com/spf13/cobra"
 )
@@ -33,11 +36,12 @@ var templatesUpdateCmd = &cobra.Command{
 	Long: `Refreshes a Hub template from its stored source URL, replacing its files with
 the latest version of the source.
 
-Only templates imported from a GitHub folder URL can be refreshed. Built-in
-templates and templates created without a source URL are skipped.
+Only templates imported from a supported SCM repository URL (such as GitHub or
+GitLab) can be refreshed. Built-in templates and templates created without a
+source URL are skipped.
 
 If --url is provided, it overrides (and updates) the stored source URL.
-Use --all to refresh every template that has a GitHub source URL.
+Use --all to refresh every template that has a refreshable source URL.
 In agent mode, --scope defaults to project and --url is not allowed.
 
 Examples:
@@ -128,14 +132,19 @@ const templateUpdateTimeout = 5 * time.Minute
 const templateListTimeout = time.Minute
 
 // templateSourceRefreshable reports whether a stored template source URL is
-// one the Hub can refresh from: an https URL on github.com with no username
-// or password. This matches the Web UI; the Hub applies the full check.
+// one the Hub can refresh from: an https URL on a registered SCM web host
+// (such as github.com or gitlab.com) with no username or password and not a
+// raw archive URL. The Hub applies the full check.
 func templateSourceRefreshable(sourceURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(sourceURL))
-	if err != nil {
+	trimmed := strings.TrimSpace(sourceURL)
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
 		return false
 	}
-	return strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "github.com") && u.User == nil
+	if u.Port() != "" && u.Port() != "443" {
+		return false
+	}
+	return config.DetectRemoteType(trimmed) == config.RemoteTypeSCM
 }
 
 // displaySourceURL returns sourceURL for printing. The display never shows
@@ -230,7 +239,7 @@ func updateSingleTemplate(ctx context.Context, svc hubclient.TemplateService, na
 			return fmt.Errorf("template %q has no stored source URL, use --url to specify one", name)
 		}
 		if !templateSourceRefreshable(match.SourceURL) {
-			return fmt.Errorf("template %q was not imported from a GitHub URL and cannot be refreshed from source, use --url to specify one", name)
+			return fmt.Errorf("template %q was not imported from a supported SCM repository URL and cannot be refreshed from source, use --url to specify one", name)
 		}
 	}
 
@@ -330,6 +339,16 @@ func updateAllTemplates(ctx context.Context, svc hubclient.TemplateService, scop
 		res, err := svc.Reimport(tctx, t.ID, "")
 		cancel()
 		if err != nil {
+			var apiErr *apiclient.APIError
+			if errors.As(err, &apiErr) && apiErr.Code == "unsupported_source" {
+				if _, prov := config.DetectRemoteSource(t.SourceURL); prov != scm.GitHub {
+					if !jsonOut {
+						fmt.Printf("  Skipped (%s).\n", apiErr.Message)
+					}
+					skipped++
+					continue
+				}
+			}
 			if !jsonOut {
 				fmt.Printf("  Failed: %s\n", err)
 			}
@@ -365,10 +384,10 @@ func updateAllTemplates(ctx context.Context, svc hubclient.TemplateService, scop
 
 	var msg string
 	if notRefreshed > 0 {
-		msg = fmt.Sprintf("Updated %d, not refreshed %d (rate limited), skipped %d (no GitHub source URL), failed %d",
+		msg = fmt.Sprintf("Updated %d, not refreshed %d (rate limited), skipped %d (no refreshable source URL), failed %d",
 			updated, notRefreshed, skipped, failed)
 	} else {
-		msg = fmt.Sprintf("Updated %d, skipped %d (no GitHub source URL), failed %d", updated, skipped, failed)
+		msg = fmt.Sprintf("Updated %d, skipped %d (no refreshable source URL), failed %d", updated, skipped, failed)
 	}
 	if jsonOut {
 		status := "success"
@@ -405,7 +424,7 @@ func updateAllTemplates(ctx context.Context, svc hubclient.TemplateService, scop
 
 func registerTemplatesUpdateFlags(cmd *cobra.Command) {
 	cmd.Flags().String("url", "", "Override (and store) the template's source URL")
-	cmd.Flags().Bool("all", false, "Update all templates that have a GitHub source URL")
+	cmd.Flags().Bool("all", false, "Update all templates that have a refreshable source URL")
 	cmd.Flags().String("scope", "", "Only consider templates in this scope (global, project, user)")
 }
 

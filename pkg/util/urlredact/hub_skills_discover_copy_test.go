@@ -15,6 +15,7 @@
 package urlredact
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact/urlredacttest"
 )
 
@@ -45,22 +47,32 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	req := struct{ SourceURL string }{SourceURL: sourceURL}
 	var w http.ResponseWriter
 	const ErrCodeInvalidRequest = "invalid_request"
+	const multiProvider = true
 	writeError := func(_ http.ResponseWriter, _ int, _, _ string, _ map[string]interface{}) {
 		out = hubSkillsRejected
 	}
 	u, parseErr := url.Parse(req.SourceURL)
-	if parseErr != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") {
+	if parseErr != nil || u.Scheme != "https" || u.Opaque != "" {
 		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
 			"sourceUrl must be an https://github.com/... URL", nil)
+		return
+	}
+	hostEntry, hostOK := scm.DefaultHostTable().LookupWebHost(u.Host)
+	if !hostOK || (!multiProvider && hostEntry.Provider != scm.GitHub) {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			"sourceUrl must be an https://github.com/... URL", nil)
+		return
+	}
+	if hostEntry.Provider != scm.GitHub {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			fmt.Sprintf("skill discovery from %s is not yet supported", hostEntry.Provider.DisplayName()), nil)
 		return
 	}
 
 	// Canonicalize before anything downstream sees the URL:
 	//
-	//   - Lowercase the host. The gate above is case-insensitive (hostnames are),
-	//     but config.DetectRemoteType matches "github.com" exactly, so a
-	//     "https://GitHub.com/..." URL would otherwise sail past this check and
-	//     die later with a generic fetch error.
+	//   - Lowercase the host via hostEntry.WebHost so downstream host matching
+	//     always sees the canonical lowercase host.
 	//   - Split off a ?token=SECRET_NAME suffix. A skill URI may name the secret
 	//     used to resolve it, but discoverResourceDirs builds child URLs by plain
 	//     concatenation ("<sourceURL>/<child>"), which would bury the query
@@ -68,8 +80,8 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	//     skill below. It is also irrelevant to the fetch itself, which
 	//     authenticates from project credentials, so the fetch gets the bare URL.
 	//     Only the supported query parameter (token) is kept; every other
-	//     parameter is dropped here, so nothing else the caller put in the
-	//     query is copied onto the returned URIs.
+	//     parameter (including GitLab's ?ref_type=heads|tags) is dropped here, so
+	//     nothing else the caller put in the query is copied onto the returned URIs.
 	//   - Drop any #fragment, for the same concatenation reason: ".../skills#notes"
 	//     would yield child URLs like ".../skills#notes/alpha-skill".
 	//   - Drop any userinfo. "https://x-access-token:SECRET@github.com/..." parses
@@ -94,7 +106,7 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	if hasToken {
 		tokenSuffix = "?token=" + tokenName
 	}
-	u.Host = "github.com"
+	u.Host = hostEntry.WebHost
 	u.User = nil
 	u.RawQuery = ""
 	// A bare trailing '?' (".../skills?" or ".../skills?#notes") parses with an

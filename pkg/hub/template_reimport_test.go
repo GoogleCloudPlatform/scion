@@ -35,6 +35,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -80,9 +81,11 @@ func TestResolveTemplateReimportSource(t *testing.T) {
 		{name: "credentials in override", override: "https://user:secret@github.com/acme/repo/tree/main/t", wantCode: "unsupported_source"},
 		{name: "token only in override", override: "https://secret@github.com/acme/repo/tree/main/t", wantCode: "unsupported_source"},
 	}
+	reg := scmfetch.NewRegistry(nil)
+	reg.Register(githubfetch.NewFetcher(nil))
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			src, got, err := resolveTemplateReimportSource(tt.stored, tt.override)
+			_, src, got, err := resolveTemplateReimportSourceWithRegistry(reg, false, tt.stored, tt.override)
 			if tt.wantCode != "" {
 				require.NotNil(t, err, "expected refusal, got %q", got)
 				assert.Equal(t, tt.wantCode, err.code)
@@ -91,7 +94,7 @@ func TestResolveTemplateReimportSource(t *testing.T) {
 				return
 			}
 			require.Nil(t, err)
-			assert.NotEmpty(t, src.Owner)
+			assert.NotEmpty(t, src.Repo.Path)
 			assert.Equal(t, tt.want, got)
 		})
 	}

@@ -17,15 +17,22 @@ package hub
 import (
 	"container/list"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -37,16 +44,16 @@ const (
 	templateDriftBranchMax       = 512
 )
 
-// templateDriftKey identifies a cached drift lookup scoped to a GitHub
+// templateDriftKey identifies a cached drift lookup scoped to an SCM
 // principal (Credential.EffectiveScope()) so cached metadata never crosses
-// principals.
+// principals or providers.
 type templateDriftKey struct {
-	owner     string // lowercased
-	repo      string // lowercased
+	provider  scm.Provider
+	repo      string // lowercased "<host>/<path>" (src.Repo.Canonical())
 	ref       string // 40-char commit SHA, ref name, or "" for repo default branch
 	path      string // "" for repo root, else slash-separated relative folder path
 	ambiguous bool   // true for multi-segment /tree/<rest> branch-cache keys
-	scope     string // githubfetch.Credential.EffectiveScope()
+	scope     string // scmfetch.Credential.EffectiveScope()
 }
 
 type templateDriftCommitEntry struct {
@@ -63,13 +70,13 @@ type templateDriftBranchEntry struct {
 }
 
 // templateDriftCredScopeKey memoizes the actual Credential.EffectiveScope()
-// returned by Server.githubCredential per (projectID, owner, repo) for the
+// returned by Server.scmCredential per (projectID, provider, repo) for the
 // branch TTL. It is strictly per-project so one project's authorization result
 // is never reused for another project.
 type templateDriftCredScopeKey struct {
 	projectID string
-	owner     string // lowercased
-	repo      string // lowercased
+	provider  scm.Provider
+	repo      string // lowercased "<host>/<path>" (src.Repo.Canonical())
 }
 
 type templateDriftCredScopeEntry struct {
@@ -77,28 +84,29 @@ type templateDriftCredScopeEntry struct {
 	expiresAt time.Time
 }
 
-// templateDriftChecker caches GitHub ref and folder tree-SHA lookups for the
-// Hub-side template drift check at agent creation. Its zero value is ready for
-// use. Rate-limit cooldowns use the Hub's shared githubfetch.Cooldown
-// (s.githubCooldown()).
+// templateDriftChecker caches SCM ref and folder tree-SHA/fingerprint lookups
+// for the Hub-side template drift check at agent creation. Its zero value is
+// ready for use. Rate-limit cooldowns use the per-provider Hub cooldown
+// (s.scmCooldown(provider)).
 type templateDriftChecker struct {
 	mu sync.Mutex
 
-	// Immutable commit folder tree-SHA LRU cache (no TTL).
+	// Immutable commit folder tree-SHA/fingerprint LRU cache (no TTL).
 	commitOrder *list.List
 	commitItems map[templateDriftKey]*list.Element
 
-	// Ref resolution + folder tree-SHA TTL cache (60s TTL).
+	// Ref resolution + folder tree-SHA/fingerprint TTL cache (60s TTL).
 	branchItems map[templateDriftKey]templateDriftBranchEntry
 
 	// Per-project memo of actual resolved Credential.EffectiveScope() (60s TTL).
 	credScopes map[templateDriftCredScopeKey]templateDriftCredScopeEntry
 
 	// Optional test seams; nil/zero select production defaults.
-	client   *githubfetch.Client
-	endpoint *githubfetch.Endpoint
-	now      func() time.Time
-	budget   time.Duration
+	client       *githubfetch.Client
+	gitlabClient *gitlabfetch.Client
+	endpoint     *githubfetch.Endpoint
+	now          func() time.Time
+	budget       time.Duration
 }
 
 func (c *templateDriftChecker) clock() time.Time {
@@ -297,15 +305,82 @@ func (s *Server) getTemplateDriftClient() *githubfetch.Client {
 	})
 }
 
+func (s *Server) getTemplateDriftGitLabClient() *gitlabfetch.Client {
+	s.templateDrift.mu.Lock()
+	c := s.templateDrift.gitlabClient
+	nowFn := s.templateDrift.now
+	s.templateDrift.mu.Unlock()
+	if c != nil {
+		return c
+	}
+	if s.templateGitLabClient != nil {
+		return s.templateGitLabClient
+	}
+	ep := gitlabfetch.DefaultEndpoint()
+	doer := s.newImportGitLabDoer(ep, s.templateDriftLimits())
+	return gitlabfetch.New(gitlabfetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		Cooldown:   s.gitlabCooldown(),
+		Clock:      nowFn,
+		MaxRetries: 0,
+	})
+}
+
+func (s *Server) getTemplateDriftADOClient() *adofetch.Client {
+	if s.templateADOClient != nil {
+		return s.templateADOClient
+	}
+	ep := adofetch.DefaultEndpoint()
+	doer := s.newImportADODoer(ep, s.templateDriftLimits())
+	return adofetch.New(adofetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		Cooldown:   s.adoCooldownTracker(),
+		MaxRetries: 0,
+	})
+}
+
+// getTemplateDriftSCMRegistry builds the SCM registry used by template drift
+// checks. Under scm.multi_provider it registers GitLab (per-file blob SHAs)
+// and Azure DevOps (folder TreeSHA). Bitbucket Cloud is intentionally omitted
+// because its /src directory listing API exposes neither a folder TreeSHA nor
+// per-file blob SHAs, so drift checks are skipped rather than spending API
+// calls on every agent creation.
+func (s *Server) getTemplateDriftSCMRegistry() *scmfetch.Registry {
+	reg := scmfetch.NewRegistry(nil)
+	reg.Register(githubfetch.NewFetcher(s.getTemplateDriftClient()))
+	if s.experimentEnabled(experiments.SCMMultiProvider) {
+		gitlabfetch.Register(reg, s.getTemplateDriftGitLabClient())
+		adofetch.Register(reg, s.getTemplateDriftADOClient())
+	}
+	return reg
+}
+
+func (s *Server) scmCooldown(p scm.Provider) *scmfetch.Cooldown {
+	switch p {
+	case scm.GitHub:
+		return s.githubCooldown()
+	case scm.GitLab:
+		return s.gitlabCooldown()
+	case scm.AzureDevOps:
+		return s.adoCooldownTracker()
+	default:
+		return nil
+	}
+}
+
 type templateDriftTarget struct {
-	src          githubfetch.Source
+	fetcher      scmfetch.Fetcher
+	src          scmfetch.Source
 	sourceCommit string
 }
 
-// resolveTemplateDriftTarget returns the validated GitHub source and commit
-// when all preconditions for a drift check hold, or nil if the check should be
-// skipped. Source URLs pinned to a full 40-hex commit SHA are immutable and
-// never drift.
+// resolveTemplateDriftTarget returns the validated SCM fetcher, source, and
+// commit when all preconditions for a drift check hold, or nil if the check
+// should be skipped. Source URLs pinned to a full 40-hex commit SHA are
+// immutable and never drift. With scm.multi_provider disabled, only GitHub
+// sources are checked (identical to main).
 func (s *Server) resolveTemplateDriftTarget(project *store.Project, tmpl *store.Template) *templateDriftTarget {
 	if !s.experimentEnabled(experiments.TemplateDriftWarning) {
 		return nil
@@ -317,11 +392,12 @@ func (s *Server) resolveTemplateDriftTarget(project *store.Project, tmpl *store.
 	if commit == "" {
 		return nil
 	}
-	parsed, err := githubfetch.ParseURL(tmpl.SourceURL)
+	reg := s.getTemplateDriftSCMRegistry()
+	fetcher, parsed, err := reg.ForURL(tmpl.SourceURL)
 	if err != nil {
 		return nil
 	}
-	if len(parsed.RefAmbiguous) == 0 && githubfetch.IsFullCommitSHA(parsed.Ref) {
+	if len(parsed.RefAmbiguous) == 0 && scmfetch.IsFullCommitSHA(parsed.Ref) {
 		return nil
 	}
 	remote := strings.TrimSpace(project.GitRemote)
@@ -331,14 +407,24 @@ func (s *Server) resolveTemplateDriftTarget(project *store.Project, tmpl *store.
 	if remote == "" {
 		return nil
 	}
-	projOwner, projRepo, ok := githubapp.RemoteOwnerRepo(remote, "github.com")
-	if !ok {
-		return nil
+	if parsed.Repo.Provider == scm.GitHub {
+		if len(parsed.Repo.Path) != 2 {
+			return nil
+		}
+		projOwner, projRepo, ok := githubapp.RemoteOwnerRepo(remote, "github.com")
+		if !ok {
+			return nil
+		}
+		if !strings.EqualFold(projOwner, parsed.Repo.Path[0]) || !strings.EqualFold(projRepo, parsed.Repo.Path[1]) {
+			return nil
+		}
+	} else {
+		projRepo, rerr := scm.ParseRemote(remote, nil)
+		if rerr != nil || projRepo.Provider != parsed.Repo.Provider || projRepo.Canonical() != parsed.Repo.Canonical() {
+			return nil
+		}
 	}
-	if !strings.EqualFold(projOwner, parsed.Owner) || !strings.EqualFold(projRepo, parsed.Repo) {
-		return nil
-	}
-	return &templateDriftTarget{src: parsed, sourceCommit: commit}
+	return &templateDriftTarget{fetcher: fetcher, src: parsed, sourceCommit: commit}
 }
 
 // startTemplateDriftCheck launches the fail-open template drift check
@@ -365,40 +451,88 @@ func awaitTemplateDriftWarning(ch <-chan string) string {
 	return <-ch
 }
 
+// listDriftTreeFingerprint returns a deterministic tree identifier for src at
+// commitSHA: Tree.TreeSHA when the provider populates it (using GitHub's
+// shallow non-recursive tree endpoint), or a deterministic SHA-256 digest of
+// the sorted (mode, blobSHA, path) listing for providers without Tree.TreeSHA
+// (such as GitLab). Returns "" when the provider listing omits blob SHAs.
+func listDriftTreeFingerprint(ctx context.Context, fetcher scmfetch.Fetcher, src scmfetch.Source, commitSHA string, cred scmfetch.Credential, lim scmfetch.Limits) (string, error) {
+	if ghf, ok := fetcher.(*githubfetch.Fetcher); ok && len(src.Repo.Path) == 2 {
+		ghSrc := githubfetch.Source{
+			Owner: src.Repo.Path[0],
+			Repo:  src.Repo.Path[1],
+			Ref:   src.Ref,
+			Path:  src.Path,
+		}
+		tree, err := ghf.Client.ListTreeShallow(ctx, ghSrc, commitSHA, cred, lim)
+		if err != nil {
+			return "", err
+		}
+		return tree.TreeSHA, nil
+	}
+	tree, err := fetcher.ListTree(ctx, src, commitSHA, cred, lim)
+	if err != nil {
+		return "", err
+	}
+	if tree.TreeSHA != "" {
+		return tree.TreeSHA, nil
+	}
+	return computeTreeFingerprint(tree), nil
+}
+
+func computeTreeFingerprint(tree scmfetch.Tree) string {
+	if len(tree.Files) == 0 {
+		return "digest:empty"
+	}
+	sorted := slices.Clone(tree.Files)
+	slices.SortFunc(sorted, func(a, b scmfetch.File) int {
+		return strings.Compare(a.Path, b.Path)
+	})
+	h := sha256.New()
+	_, _ = h.Write([]byte("v1\n"))
+	for _, f := range sorted {
+		if f.BlobSHA == "" {
+			return ""
+		}
+		_, _ = fmt.Fprintf(h, "%o\t%s\t%s\n", f.Mode, strings.ToLower(f.BlobSHA), f.Path)
+	}
+	return "digest:" + hex.EncodeToString(h.Sum(nil))
+}
+
 func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project, tmpl *store.Template, target *templateDriftTarget, agentID string) string {
 	src := target.src
-	ownerLower := strings.ToLower(src.Owner)
-	repoLower := strings.ToLower(src.Repo)
+	repoCanon := src.Repo.Canonical()
+	provider := src.Repo.Provider
+	cooldown := s.scmCooldown(provider)
 
-	credReq := ghCredRequest{
+	credReq := scmCredRequest{
+		Repo:    src.Repo,
 		Scope:   store.TemplateScopeProject,
 		ScopeID: project.ID,
-		Owner:   src.Owner,
-		Repo:    src.Repo,
 		Quiet:   true,
 	}
 	scopeKey := templateDriftCredScopeKey{
 		projectID: project.ID,
-		owner:     ownerLower,
-		repo:      repoLower,
+		provider:  provider,
+		repo:      repoCanon,
 	}
 	now := s.templateDrift.clock()
 
 	var (
-		cred        githubfetch.Credential
+		cred        scmfetch.Credential
 		hasResolved bool
 	)
 	scope, hasScope := s.templateDrift.getCredScope(scopeKey, now)
 	if !hasScope {
-		cred = s.githubCredential(ctx, credReq)
+		cred = s.scmCredential(ctx, credReq)
 		hasResolved = true
 		scope = cred.EffectiveScope()
 		s.templateDrift.putCredScope(scopeKey, scope, now)
 	}
 
 	branchKey := templateDriftKey{
-		owner:     ownerLower,
-		repo:      repoLower,
+		provider:  provider,
+		repo:      repoCanon,
 		ref:       src.Ref,
 		path:      src.Path,
 		ambiguous: len(src.RefAmbiguous) > 0,
@@ -425,11 +559,11 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 		}
 		if branchTree == "" {
 			headTreeKey := templateDriftKey{
-				owner: ownerLower,
-				repo:  repoLower,
-				ref:   headCommit,
-				path:  resolvedPath,
-				scope: scope,
+				provider: provider,
+				repo:     repoCanon,
+				ref:      headCommit,
+				path:     resolvedPath,
+				scope:    scope,
 			}
 			if cachedHeadTree, ok := s.templateDrift.getCommitTree(headTreeKey); ok {
 				branchTree = cachedHeadTree
@@ -437,27 +571,29 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 			}
 		}
 		commitKey := templateDriftKey{
-			owner: ownerLower,
-			repo:  repoLower,
-			ref:   target.sourceCommit,
-			path:  resolvedPath,
-			scope: scope,
+			provider: provider,
+			repo:     repoCanon,
+			ref:      target.sourceCommit,
+			path:     resolvedPath,
+			scope:    scope,
 		}
 		commitTree, hasCommit = s.templateDrift.getCommitTree(commitKey)
 	}
 
 	if !hasBranch || branchTree == "" || !hasCommit {
-		if _, cooling := s.githubCooldown().Active(scope); cooling {
-			s.agentLifecycleLog.Debug("template drift check skipped (rate-limit cooldown)",
-				"template_id", tmpl.ID, "project_id", project.ID, "agent_id", agentID,
-				"owner", src.Owner, "repo", src.Repo)
-			return ""
+		if cooldown != nil {
+			if _, cooling := cooldown.Active(scope); cooling {
+				s.agentLifecycleLog.Debug("template drift check skipped (rate-limit cooldown)",
+					"template_id", tmpl.ID, "project_id", project.ID, "agent_id", agentID,
+					"provider", provider, "repo", repoCanon)
+				return ""
+			}
 		}
 
 		// Resolve the full credential if we came from a scope memo hit and now
-		// need to make an outbound GitHub API call.
+		// need to make an outbound SCM API call.
 		if !hasResolved {
-			cred = s.githubCredential(ctx, credReq)
+			cred = s.scmCredential(ctx, credReq)
 			actualScope := cred.EffectiveScope()
 			s.templateDrift.putCredScope(scopeKey, actualScope, s.templateDrift.clock())
 			if actualScope != scope {
@@ -465,26 +601,27 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 				branchKey.scope = scope
 				hasBranch = false
 				branchTree = ""
-				if _, cooling := s.githubCooldown().Active(scope); cooling {
-					s.agentLifecycleLog.Debug("template drift check skipped (rate-limit cooldown)",
-						"template_id", tmpl.ID, "project_id", project.ID, "agent_id", agentID,
-						"owner", src.Owner, "repo", src.Repo)
-					return ""
+				if cooldown != nil {
+					if _, cooling := cooldown.Active(scope); cooling {
+						s.agentLifecycleLog.Debug("template drift check skipped (rate-limit cooldown)",
+							"template_id", tmpl.ID, "project_id", project.ID, "agent_id", agentID,
+							"provider", provider, "repo", repoCanon)
+						return ""
+					}
 				}
 			}
 		}
 
-		client := s.getTemplateDriftClient()
+		fetcher := target.fetcher
 		lim := s.templateDriftLimits()
-		resolvedSrc := githubfetch.Source{
-			Owner: src.Owner,
-			Repo:  src.Repo,
-			Ref:   resolvedRef,
-			Path:  resolvedPath,
+		resolvedSrc := scmfetch.Source{
+			Repo: src.Repo,
+			Ref:  resolvedRef,
+			Path: resolvedPath,
 		}
 
 		if !hasBranch {
-			resolved, rSrc, err := s.resolveTemplateGitHubRef(ctx, client, src, tmpl.SourceURL, cred)
+			resolved, rSrc, err := s.resolveTemplateSCMRef(ctx, fetcher, src, tmpl.SourceURL, cred)
 			if err != nil {
 				s.handleTemplateDriftError(project, tmpl, target, agentID, err)
 				return ""
@@ -494,7 +631,7 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 			headCommit = resolved.CommitSHA
 			resolvedSrc = rSrc
 
-			if resolved.Kind == githubfetch.RefSHA || headCommit == target.sourceCommit {
+			if resolved.Kind == scmfetch.RefSHA || headCommit == target.sourceCommit {
 				s.templateDrift.putBranchTree(branchKey, templateDriftBranchEntry{
 					resolvedRef:  resolvedRef,
 					resolvedPath: resolvedPath,
@@ -506,31 +643,33 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 
 		if branchTree == "" {
 			headTreeKey := templateDriftKey{
-				owner: ownerLower,
-				repo:  repoLower,
-				ref:   headCommit,
-				path:  resolvedPath,
-				scope: scope,
+				provider: provider,
+				repo:     repoCanon,
+				ref:      headCommit,
+				path:     resolvedPath,
+				scope:    scope,
 			}
 			var hasHeadTree bool
 			branchTree, hasHeadTree = s.templateDrift.getCommitTree(headTreeKey)
 			if !hasHeadTree {
-				if memoSHA, ok := s.lookupTemplateBatchTreeSHA(client.Endpoint().APIHost(), resolvedSrc.Owner, resolvedSrc.Repo, headCommit, resolvedPath, scope); ok {
-					branchTree = memoSHA
-					s.templateDrift.putCommitTree(headTreeKey, branchTree)
-					hasHeadTree = true
+				if ghf, ok := fetcher.(*githubfetch.Fetcher); ok && len(resolvedSrc.Repo.Path) == 2 {
+					if memoSHA, ok := s.lookupTemplateBatchTreeSHA(ghf.Client.Endpoint().APIHost(), resolvedSrc.Repo.Path[0], resolvedSrc.Repo.Path[1], headCommit, resolvedPath, scope); ok {
+						branchTree = memoSHA
+						s.templateDrift.putCommitTree(headTreeKey, branchTree)
+						hasHeadTree = true
+					}
 				}
 			}
 			if !hasHeadTree {
-				tree, err := client.ListTreeShallow(ctx, resolvedSrc, headCommit, cred, lim)
+				fp, err := listDriftTreeFingerprint(ctx, fetcher, resolvedSrc, headCommit, cred, lim)
 				if err != nil {
 					s.handleTemplateDriftError(project, tmpl, target, agentID, err)
 					return ""
 				}
-				if tree.TreeSHA == "" {
+				if fp == "" {
 					return ""
 				}
-				branchTree = tree.TreeSHA
+				branchTree = fp
 				s.templateDrift.putCommitTree(headTreeKey, branchTree)
 			}
 			if !hasBranch {
@@ -546,30 +685,32 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 		}
 
 		commitKey := templateDriftKey{
-			owner: ownerLower,
-			repo:  repoLower,
-			ref:   target.sourceCommit,
-			path:  resolvedPath,
-			scope: scope,
+			provider: provider,
+			repo:     repoCanon,
+			ref:      target.sourceCommit,
+			path:     resolvedPath,
+			scope:    scope,
 		}
 		commitTree, hasCommit = s.templateDrift.getCommitTree(commitKey)
 		if !hasCommit {
-			if memoSHA, ok := s.lookupTemplateBatchTreeSHA(client.Endpoint().APIHost(), resolvedSrc.Owner, resolvedSrc.Repo, target.sourceCommit, resolvedPath, scope); ok {
-				commitTree = memoSHA
-				s.templateDrift.putCommitTree(commitKey, commitTree)
-				hasCommit = true
+			if ghf, ok := fetcher.(*githubfetch.Fetcher); ok && len(resolvedSrc.Repo.Path) == 2 {
+				if memoSHA, ok := s.lookupTemplateBatchTreeSHA(ghf.Client.Endpoint().APIHost(), resolvedSrc.Repo.Path[0], resolvedSrc.Repo.Path[1], target.sourceCommit, resolvedPath, scope); ok {
+					commitTree = memoSHA
+					s.templateDrift.putCommitTree(commitKey, commitTree)
+					hasCommit = true
+				}
 			}
 		}
 		if !hasCommit {
-			tree, err := client.ListTreeShallow(ctx, resolvedSrc, target.sourceCommit, cred, lim)
+			fp, err := listDriftTreeFingerprint(ctx, fetcher, resolvedSrc, target.sourceCommit, cred, lim)
 			if err != nil {
 				s.handleTemplateDriftError(project, tmpl, target, agentID, err)
 				return ""
 			}
-			if tree.TreeSHA == "" {
+			if fp == "" {
 				return ""
 			}
-			commitTree = tree.TreeSHA
+			commitTree = fp
 			s.templateDrift.putCommitTree(commitKey, commitTree)
 		}
 	}
@@ -582,9 +723,9 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 	if tmplName == "" {
 		tmplName = tmpl.Name
 	}
-	sourceLoc := fmt.Sprintf("github.com/%s/%s", src.Owner, src.Repo)
+	sourceLoc := src.Repo.Host + "/" + src.Repo.Path.String()
 	if resolvedPath != "" {
-		sourceLoc = fmt.Sprintf("github.com/%s/%s/%s", src.Owner, src.Repo, resolvedPath)
+		sourceLoc += "/" + resolvedPath
 	}
 	shortSHA := target.sourceCommit[:7]
 
@@ -595,8 +736,8 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 		"agent_id", agentID,
 		"source_commit", target.sourceCommit,
 		"ref", resolvedRef,
-		"owner", src.Owner,
-		"repo", src.Repo,
+		"provider", provider,
+		"repo", repoCanon,
 		"path", resolvedPath,
 	)
 
@@ -607,17 +748,17 @@ func (s *Server) checkTemplateDrift(ctx context.Context, project *store.Project,
 }
 
 func (s *Server) handleTemplateDriftError(project *store.Project, tmpl *store.Template, target *templateDriftTarget, agentID string, err error) {
-	var kind githubfetch.Kind
-	var ghe *githubfetch.Error
-	if errors.As(err, &ghe) {
-		kind = ghe.Kind
+	var kind scmfetch.Kind
+	var scme *scmfetch.Error
+	if errors.As(err, &scme) {
+		kind = scme.Kind
 	}
 	s.agentLifecycleLog.Debug("template drift check failed (fail-open)",
 		"template_id", tmpl.ID,
 		"project_id", project.ID,
 		"agent_id", agentID,
-		"owner", target.src.Owner,
-		"repo", target.src.Repo,
+		"provider", target.src.Repo.Provider,
+		"repo", target.src.Repo.Canonical(),
 		"ref", target.src.Ref,
 		"path", target.src.Path,
 		"kind", kind,

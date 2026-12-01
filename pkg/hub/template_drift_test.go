@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts/remotefetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -275,7 +276,7 @@ func TestTemplateDrift_Caches(t *testing.T) {
 	c := &templateDriftChecker{now: func() time.Time { return now }}
 
 	// Commit LRU cache scoped by credential scope
-	ck := templateDriftKey{owner: "o", repo: "r", ref: "1111111111111111111111111111111111111111", path: "p", scope: githubfetch.AnonScope}
+	ck := templateDriftKey{provider: scm.GitHub, repo: "github.com/o/r", ref: "1111111111111111111111111111111111111111", path: "p", scope: githubfetch.AnonScope}
 	_, ok := c.getCommitTree(ck)
 	assert.False(t, ok)
 	c.putCommitTree(ck, "tree-1")
@@ -290,7 +291,7 @@ func TestTemplateDrift_Caches(t *testing.T) {
 	assert.False(t, ok)
 
 	// Branch TTL cache (60s)
-	bk := templateDriftKey{owner: "o", repo: "r", ref: "main", path: "p", scope: githubfetch.AnonScope}
+	bk := templateDriftKey{provider: scm.GitHub, repo: "github.com/o/r", ref: "main", path: "p", scope: githubfetch.AnonScope}
 	c.putBranchTree(bk, templateDriftBranchEntry{
 		resolvedRef:  "main",
 		resolvedPath: "p",
@@ -1050,11 +1051,11 @@ func TestCreateAgent_TemplateDriftWarning(t *testing.T) {
 		// Pre-cache the anonymous commit tree for sourceCommit so commit-key
 		// scoping cannot mask a missing scope on branchKey.
 		f.srv.templateDrift.putCommitTree(templateDriftKey{
-			owner: "o",
-			repo:  "r",
-			ref:   commitOld,
-			path:  ".scion/templates/my-tmpl",
-			scope: githubfetch.AnonScope,
+			provider: scm.GitHub,
+			repo:     "github.com/o/r",
+			ref:      commitOld,
+			path:     ".scion/templates/my-tmpl",
+			scope:    githubfetch.AnonScope,
 		}, treeOld)
 
 		f.srv.SetSecretBackend(&importCredSecretBackend{
@@ -1566,8 +1567,8 @@ func TestTemplateDrift_BarePathSourceURL(t *testing.T) {
 	}
 	target := srv.resolveTemplateDriftTarget(project, tmpl)
 	require.NotNil(t, target, "bare-path GitHub source URL must resolve for drift")
-	assert.Equal(t, "acme", target.src.Owner)
-	assert.Equal(t, "repo", target.src.Repo)
+	assert.Equal(t, scm.GitHub, target.src.Repo.Provider)
+	assert.Equal(t, scm.RepoPath{"acme", "repo"}, target.src.Repo.Path)
 	assert.Equal(t, "main", target.src.Ref)
 	assert.Equal(t, "templates/my-template", target.src.Path)
 	assert.Equal(t, commitSHA, target.sourceCommit)

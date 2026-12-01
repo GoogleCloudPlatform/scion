@@ -301,6 +301,7 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 	if s.workstation {
 		return config.FetchRemoteTemplateWithResult(ctx, fetchURI, config.FetchOptions{
 			PrivateCacheDir: true,
+			SCMRegistry:     s.getImportSCMRegistry(s.templateReimportLimits()),
 		})
 	}
 
@@ -312,6 +313,7 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 		MaxFiles:         importMaxTreeFiles,
 		MaxUnpackedBytes: importMaxUnpackedBytes,
 		PrivateCacheDir:  true,
+		SCMRegistry:      s.getImportSCMRegistry(s.templateReimportLimits()),
 	})
 	if err != nil && strings.HasPrefix(fetchURI, ":gcs:") && !errors.Is(err, config.ErrRemoteFetchLimit) {
 		// Cloud Storage errors can name the Hub's service account and
@@ -331,7 +333,7 @@ func (s *Server) fetchRemoteForImportWithResult(ctx context.Context, scope, scop
 // web URLs route here (archive URLs on GitHub, GitLab, Bitbucket, and Azure
 // DevOps stay on the generic archive path with no credential).
 func (s *Server) isSCMImportURL(fetchURI string) bool {
-	if config.DetectRemoteType(fetchURI) == config.RemoteTypeGitHub {
+	if typ, prov := config.DetectRemoteSource(fetchURI); typ == config.RemoteTypeSCM && prov == scm.GitHub {
 		return true
 	}
 	if !s.experimentEnabled(experiments.SCMMultiProvider) {
@@ -375,8 +377,8 @@ func (s *Server) fetchSCMForImport(ctx context.Context, scope, scopeID, fetchURI
 	}
 
 	defaultProvider := scm.Provider("")
-	if config.DetectRemoteType(fetchURI) == config.RemoteTypeGitHub {
-		defaultProvider = scm.GitHub
+	if typ, prov := config.DetectRemoteSource(fetchURI); typ == config.RemoteTypeSCM {
+		defaultProvider = prov
 	}
 
 	reg := s.getImportSCMRegistry(lim)
