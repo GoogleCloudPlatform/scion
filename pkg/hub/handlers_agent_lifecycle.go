@@ -1138,11 +1138,8 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 			// itself, and a stopped or halted agent restarts fresh even if
 			// asked to resume, matching the create-agent path's behavior.
 			var startReq AgentLifecycleStartRequest
-			if r.ContentLength > 0 {
-				if err := readJSON(r, &startReq); err != nil {
-					BadRequest(w, "invalid request body: "+err.Error())
-					return
-				}
+			if !decodeOptionalJSON(w, r, &startReq) {
+				return
 			}
 			if agent.IdleSuspendClaimActive {
 				s.waitForIdleSuspendBeforeUserStart(ctx, agent)
@@ -1311,10 +1308,8 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		// rejected a body, so one that cannot be decoded is ignored, as
 		// before.
 		var restartReq AgentLifecycleStartRequest
-		if r.ContentLength > 0 {
-			if err := readJSON(r, &restartReq); err != nil {
-				restartReq = AgentLifecycleStartRequest{}
-			}
+		if err := readOptionalJSON(r, &restartReq); err != nil {
+			restartReq = AgentLifecycleStartRequest{}
 		}
 		var restartClaim *startClaimRun
 		if hasBroker {

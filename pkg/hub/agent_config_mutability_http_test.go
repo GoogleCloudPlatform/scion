@@ -912,3 +912,116 @@ func TestAgentConfigPatch_RemovedEntriesWarnings(t *testing.T) {
 	assert.Equal(t, []string{"config.mcp_servers", "config.volumes"}, resp.Disposition.Applied)
 	assert.Empty(t, resp.Disposition.HeldForReincarnate)
 }
+
+// TestAgentConfigPatch_TaskSetReplaceClearAbsent verifies ptone/scion#5647:
+// PATCH /api/v1/agents/{id} supports setting, replacing, preserving (when
+// absent), and clearing (with explicit null or empty string) AppliedConfig.Task,
+// including when the task was set at agent creation (only in AppliedConfig.Task,
+// not InlineConfig.Task).
+func TestAgentConfigPatch_TaskSetReplaceClearAbsent(t *testing.T) {
+	disp := &inlineCaptureDispatcher{reincarnateTestDispatcher: newReincarnateTestDispatcher()}
+	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	agent := newEditTestAgent(t, s, project, broker, state.PhaseStopped)
+
+	// 1. Set task from empty.
+	resp, code, body := patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+		"config": map[string]interface{}{"task": "first task"},
+	})
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, []string{"config.task"}, resp.Disposition.Applied)
+	assert.Empty(t, resp.Disposition.HeldForReincarnate)
+	assert.Empty(t, resp.Warnings)
+	after, err := s.GetAgent(context.Background(), agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "first task", after.AppliedConfig.Task)
+	assert.Equal(t, "first task", after.AppliedConfig.InlineConfig.Task)
+
+	// 2. Replace task with a new value.
+	resp, code, body = patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+		"config": map[string]interface{}{"task": "second task"},
+	})
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, []string{"config.task"}, resp.Disposition.Applied)
+	assert.Empty(t, resp.Disposition.HeldForReincarnate)
+	assert.Empty(t, resp.Warnings)
+	after, err = s.GetAgent(context.Background(), agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "second task", after.AppliedConfig.Task)
+	assert.Equal(t, "second task", after.AppliedConfig.InlineConfig.Task)
+
+	// 3. Absent task key leaves stored task unchanged.
+	resp, code, body = patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+		"config": map[string]interface{}{"model": "new-model"},
+	})
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Equal(t, []string{"config.model"}, resp.Disposition.Applied)
+	assert.Empty(t, resp.Disposition.HeldForReincarnate)
+	after, err = s.GetAgent(context.Background(), agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "second task", after.AppliedConfig.Task)
+	assert.Equal(t, "second task", after.AppliedConfig.InlineConfig.Task)
+
+	// 4. Clear task with explicit null.
+	resp, code, body = patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+		"config": map[string]interface{}{"task": nil},
+	})
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Empty(t, resp.Disposition.Applied)
+	assert.Equal(t, []string{"config.task"}, resp.Disposition.HeldForReincarnate)
+	require.Len(t, resp.Warnings, 1, "%v", resp.Warnings)
+	assert.Contains(t, resp.Warnings[0], "config.task: cleared now")
+	after, err = s.GetAgent(context.Background(), agent.ID)
+	require.NoError(t, err)
+	assert.Empty(t, after.AppliedConfig.Task)
+	assert.Empty(t, after.AppliedConfig.InlineConfig.Task)
+
+	// 5. Clearing an already-empty task is a no-op with empty disposition.
+	resp, code, body = patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+		"config": map[string]interface{}{"task": nil},
+	})
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Empty(t, resp.Disposition.Applied)
+	assert.Empty(t, resp.Disposition.HeldForReincarnate)
+	assert.Empty(t, resp.Warnings)
+
+	// 5b. Clear task with explicit empty string ("").
+	resp, code, body = patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+		"config": map[string]interface{}{"task": "third task"},
+	})
+	require.Equal(t, http.StatusOK, code, body)
+	resp, code, body = patchAgentBody(t, srv, agent.ID, map[string]interface{}{
+		"config": map[string]interface{}{"task": ""},
+	})
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Empty(t, resp.Disposition.Applied)
+	assert.Equal(t, []string{"config.task"}, resp.Disposition.HeldForReincarnate)
+	require.Len(t, resp.Warnings, 1, "%v", resp.Warnings)
+	assert.Contains(t, resp.Warnings[0], "config.task: cleared now")
+	after, err = s.GetAgent(context.Background(), agent.ID)
+	require.NoError(t, err)
+	assert.Empty(t, after.AppliedConfig.Task)
+	assert.Empty(t, after.AppliedConfig.InlineConfig.Task)
+
+	// 6. Clearing a task that was set at agent creation (only AppliedConfig.Task
+	// populated, InlineConfig.Task empty) clears AppliedConfig.Task and reports
+	// config.task in disposition.
+	createdAgent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
+		a.ID = api.NewUUID()
+		a.Slug = "created-task-agent"
+		a.Name = "created-task-agent"
+		a.Phase = string(state.PhaseStopped)
+		a.AppliedConfig.Task = "created task"
+		a.AppliedConfig.InlineConfig = &api.ScionConfig{Harness: "claude", Model: "old-model"}
+	})
+	resp, code, body = patchAgentBody(t, srv, createdAgent.ID, map[string]interface{}{
+		"config": map[string]interface{}{"task": nil},
+	})
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Empty(t, resp.Disposition.Applied)
+	assert.Equal(t, []string{"config.task"}, resp.Disposition.HeldForReincarnate)
+	require.Len(t, resp.Warnings, 1, "%v", resp.Warnings)
+	assert.Contains(t, resp.Warnings[0], "config.task: cleared now")
+	afterCreated, err := s.GetAgent(context.Background(), createdAgent.ID)
+	require.NoError(t, err)
+	assert.Empty(t, afterCreated.AppliedConfig.Task)
+}

@@ -1187,3 +1187,78 @@ func TestJSONBodyLimits_ProjectBroadcast(t *testing.T) {
 		assert.Equal(t, ErrCodeInvalidRequest, errResp.Error.Code)
 	})
 }
+
+// TestOptionalJSONBody_ChunkedHandlers verifies ptone/scion#5730 for the
+// optional-body workspace sync-from and broker rotate-secret handlers: chunked
+// bodies (ContentLength == -1) are decoded, empty chunked bodies are treated as
+// no options, malformed chunked JSON returns 400, and oversized chunked bodies
+// return 413 payload_too_large.
+func TestOptionalJSONBody_ChunkedHandlers(t *testing.T) {
+	t.Run("workspace sync-from", func(t *testing.T) {
+		srv, _, owner, _, _, _, runningAgent := setupAgentBodyLimitFixture(t)
+		path := "/api/v1/agents/" + runningAgent.ID + "/workspace/sync-from"
+
+		doChunked := func(body []byte) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+			req.ContentLength = -1
+			req.Header.Set("Content-Type", "application/json")
+			token, _, _, err := srv.userTokenService.GenerateTokenPair(
+				owner.ID, owner.Email, owner.DisplayName, owner.Role, ClientTypeWeb,
+			)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			return rec
+		}
+
+		t.Run("empty chunked body passes decode", func(t *testing.T) {
+			rec := doChunked(nil)
+			assertPassedBodyDecode(t, rec)
+		})
+
+		t.Run("malformed chunked body returns 400", func(t *testing.T) {
+			rec := doChunked([]byte(`{"excludePatterns":`))
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		})
+
+		t.Run("oversized chunked body returns 413", func(t *testing.T) {
+			payload := exactSizeJSON(t, `{"excludePatterns":["`, `"]}`, int(apierr.DefaultMaxJSONBodyBytes)+1)
+			rec := doChunked(payload)
+			assertPayloadTooLarge(t, rec)
+		})
+	})
+
+	t.Run("broker rotate-secret", func(t *testing.T) {
+		srv, _, _, _, _, broker, _ := setupAgentBodyLimitFixture(t)
+		ctx := context.Background()
+		path := "/api/v1/brokers/" + broker.ID + "/rotate-secret"
+
+		doChunked := func(body []byte) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+			req.ContentLength = -1
+			req.RemoteAddr = "127.0.0.1:12345"
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(contextWithBrokerIdentity(ctx, NewBrokerIdentity(broker.ID)))
+			rec := httptest.NewRecorder()
+			srv.handleBrokerRotateSecret(rec, req, broker.ID)
+			return rec
+		}
+
+		t.Run("empty chunked body passes decode", func(t *testing.T) {
+			rec := doChunked(nil)
+			assertPassedBodyDecode(t, rec)
+		})
+
+		t.Run("malformed chunked body returns 400", func(t *testing.T) {
+			rec := doChunked([]byte(`{"gracePeriod":`))
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		})
+
+		t.Run("oversized chunked body returns 413", func(t *testing.T) {
+			payload := exactSizeJSON(t, `{"gracePeriod":60000000000,"pad":"`, `"}`, int(maxBrokerSignedJSONBodySize)+1)
+			rec := doChunked(payload)
+			assertPayloadTooLarge(t, rec)
+		})
+	})
+}

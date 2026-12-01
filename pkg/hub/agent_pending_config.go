@@ -323,10 +323,7 @@ func (s *Server) holdAgentConfigPatch(ctx context.Context, agent *store.Agent, p
 	// the clears that application would record and the broker's filters.
 	// If an earlier pending env edit exists, combine it with ep so
 	// classification and persistence reflect the merged pending env patch.
-	var applied *api.ScionConfig
-	if agent.AppliedConfig != nil {
-		applied = agent.AppliedConfig.InlineConfig
-	}
+	applied := appliedInlineWithTask(agent.AppliedConfig)
 	combinedEP := ep
 	if ep.present && agent.PendingConfig != nil && len(agent.PendingConfig.Config) > 0 {
 		combinedEP = mergeEnvPatches(parseEnvPatch(agent.PendingConfig.Config), ep)
@@ -705,10 +702,7 @@ func (s *Server) planPendingFold(ctx context.Context, stored *store.Agent, sup b
 	if cmp.Model != "" {
 		cmp.Model = s.resolveModelAliasForAgent(ctx, stored, cmp.Model)
 	}
-	var applied *api.ScionConfig
-	if stored.AppliedConfig != nil {
-		applied = stored.AppliedConfig.InlineConfig
-	}
+	applied := appliedInlineWithTask(stored.AppliedConfig)
 	c := classifyHeldEdits(applied, &cmp, p.raw, p.present, plan.envCanView, sup, candidates)
 	plan.reincarnate = c.heldForReincarnate
 	skip := make(map[string]bool, len(candidates))
@@ -1156,10 +1150,7 @@ func cloneAppliedConfig(ac *store.AgentAppliedConfig) *store.AgentAppliedConfig 
 // would see it: the applied inline config with every pending config key
 // laid over it (present-key overlay). It is a fresh copy.
 func effectiveNextRunInline(agent *store.Agent) *api.ScionConfig {
-	var base *api.ScionConfig
-	if agent.AppliedConfig != nil {
-		base = agent.AppliedConfig.InlineConfig
-	}
+	base := appliedInlineWithTask(agent.AppliedConfig)
 	if agent.PendingConfig.IsEmpty() {
 		return deepCopyScionConfig(base)
 	}

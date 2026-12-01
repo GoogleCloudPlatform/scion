@@ -171,3 +171,128 @@ func TestDecodeJSONWithLimit(t *testing.T) {
 		}
 	})
 }
+
+func TestReadOptionalJSON_ChunkedAndEmpty(t *testing.T) {
+	type payload struct {
+		Data string `json:"data"`
+	}
+
+	t.Run("chunked valid JSON decodes", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(`{"data":"ok"}`))
+		req.ContentLength = -1
+		var dst payload
+		if err := ReadOptionalJSON(req, &dst); err != nil {
+			t.Fatalf("ReadOptionalJSON failed: %v", err)
+		}
+		if dst.Data != "ok" {
+			t.Fatalf("dst.Data = %q, want ok", dst.Data)
+		}
+	})
+
+	t.Run("chunked empty body succeeds as no-op", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(nil))
+		req.ContentLength = -1
+		var dst payload
+		if err := ReadOptionalJSON(req, &dst); err != nil {
+			t.Fatalf("ReadOptionalJSON on empty chunked body failed: %v", err)
+		}
+		if dst.Data != "" {
+			t.Fatalf("dst.Data = %q, want empty", dst.Data)
+		}
+	})
+
+	t.Run("chunked whitespace-only body succeeds as no-op", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString("   \r\n\t "))
+		req.ContentLength = -1
+		var dst payload
+		if err := ReadOptionalJSON(req, &dst); err != nil {
+			t.Fatalf("ReadOptionalJSON on whitespace chunked body failed: %v", err)
+		}
+	})
+
+	t.Run("nil body succeeds as no-op", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Body = nil
+		var dst payload
+		if err := ReadOptionalJSON(req, &dst); err != nil {
+			t.Fatalf("ReadOptionalJSON on nil body failed: %v", err)
+		}
+	})
+
+	t.Run("chunked malformed JSON returns error", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(`{"data":`))
+		req.ContentLength = -1
+		var dst payload
+		if err := ReadOptionalJSON(req, &dst); err == nil {
+			t.Fatal("expected error for malformed chunked JSON")
+		}
+	})
+
+	t.Run("chunked oversized body returns MaxBytesError", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(exactJSONPayload(t, 257)))
+		req.ContentLength = -1
+		var dst payload
+		err := ReadOptionalJSONWithLimit(rec, req, 256, &dst)
+		if !IsMaxBytesError(err) {
+			t.Fatalf("expected *http.MaxBytesError, got %T: %v", err, err)
+		}
+	})
+}
+
+func TestDecodeOptionalJSONWithLimit(t *testing.T) {
+	type payload struct {
+		Data string `json:"data"`
+	}
+
+	const customLimit = 256
+
+	t.Run("chunked empty body succeeds", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(nil))
+		req.ContentLength = -1
+		var dst payload
+		if !DecodeOptionalJSONWithLimit(rec, req, customLimit, "too big", &dst) {
+			t.Fatalf("expected empty chunked body to succeed, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("chunked valid body decodes", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(`{"data":"hi"}`))
+		req.ContentLength = -1
+		var dst payload
+		if !DecodeOptionalJSONWithLimit(rec, req, customLimit, "too big", &dst) {
+			t.Fatalf("expected valid chunked body to succeed, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if dst.Data != "hi" {
+			t.Fatalf("dst.Data = %q, want hi", dst.Data)
+		}
+	})
+
+	t.Run("chunked oversized body writes 413", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(exactJSONPayload(t, customLimit+1)))
+		req.ContentLength = -1
+		var dst payload
+		if DecodeOptionalJSONWithLimit(rec, req, customLimit, "custom too large", &dst) {
+			t.Fatal("expected oversized chunked body to fail")
+		}
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d, want 413: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("chunked malformed body writes 400", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString("{bad"))
+		req.ContentLength = -1
+		var dst payload
+		if DecodeOptionalJSON(rec, req, &dst) {
+			t.Fatal("expected malformed chunked body to fail")
+		}
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+		}
+	})
+}
