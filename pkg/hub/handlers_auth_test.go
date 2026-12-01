@@ -1330,9 +1330,6 @@ func TestColdStartSuperAdminBinding(t *testing.T) {
 
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping test because sqlite driver is not registered")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 	_ = s.DeleteHubSetting(ctx, "migration_delegation_edge_backfill_v1")
@@ -1411,9 +1408,6 @@ func TestD11Fix2_LoginDemotionDeletesBinding(t *testing.T) {
 
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping test because sqlite driver is not registered")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 	_ = s.DeleteHubSetting(ctx, "migration_delegation_edge_backfill_v1")
@@ -2208,9 +2202,6 @@ func TestHandleTestLogin_ColdStartAdminHasEffectiveGrant(t *testing.T) {
 
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping test because sqlite driver is not registered")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 	_ = s.DeleteHubSetting(ctx, "migration_delegation_edge_backfill_v1")

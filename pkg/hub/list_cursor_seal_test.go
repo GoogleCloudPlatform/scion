@@ -455,9 +455,6 @@ func TestListCursorKey_SharedSigningSecretDerivesConsistentKeyNameSeparatedFromD
 	newSrv := func(hubID string) *Server {
 		s, err := newTestStore(t, ":memory:")
 		if err != nil {
-			if strings.Contains(err.Error(), "sqlite driver not registered") {
-				t.Skip("Skipping test because sqlite driver is not registered (build with -tags sqlite to enable)")
-			}
 			t.Fatalf("failed to create test store: %v", err)
 		}
 
@@ -540,9 +537,6 @@ func TestListCursorKey_PersistsAcrossSealerInstances(t *testing.T) {
 func TestListCursorKey_PersistsAcrossServerRestart(t *testing.T) {
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping test because sqlite driver is not registered (build with -tags sqlite to enable)")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 

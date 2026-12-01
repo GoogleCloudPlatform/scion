@@ -46,9 +46,6 @@ func testTemplateBootstrapServer(t *testing.T) (*Server, store.Store, *mockStora
 	t.Helper()
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping: sqlite driver not registered")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 
@@ -182,9 +179,6 @@ func newCommitTestServer(t *testing.T, stor storage.Storage) (*Server, store.Sto
 	t.Helper()
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping: sqlite driver not registered")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 	cfg := DefaultServerConfig()
@@ -376,9 +370,6 @@ func testTemplateFileServer(t *testing.T) (*Server, store.Store, *contentMockSto
 	t.Helper()
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping: sqlite driver not registered")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 

@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -126,9 +125,6 @@ func newMDFixture(t *testing.T, n int) *mdFixture {
 	t.Helper()
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("sqlite driver not registered")
-		}
 		t.Fatalf("test store: %v", err)
 	}
 	ctx := context.Background()

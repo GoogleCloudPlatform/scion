@@ -144,7 +144,10 @@ func writeRootTempFile(root *os.Root, name, content string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		_, werr := f.WriteString(content)
+		werr := f.Chmod(0o644)
+		if werr == nil {
+			_, werr = f.WriteString(content)
+		}
 		if werr == nil {
 			werr = f.Sync()
 		}

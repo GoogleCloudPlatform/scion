@@ -71,9 +71,6 @@ func newPerfPairWith(t *testing.T, agentCount int, independent bool) *perfPair {
 	t.Helper()
 	s, err := newTestStore(t, ":memory:") // closes the store at test end
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("sqlite driver not registered")
-		}
 		t.Fatalf("test store: %v", err)
 	}
 	ctx := context.Background()

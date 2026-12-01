@@ -231,9 +231,6 @@ func newPerfBudgetFixture(t *testing.T) *perfBudgetFixture {
 	t.Helper()
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("sqlite driver not registered")
-		}
 		t.Fatalf("test store: %v", err)
 	}
 	ctx := context.Background()
