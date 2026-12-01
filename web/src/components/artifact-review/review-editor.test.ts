@@ -171,6 +171,58 @@ describe('scion-review-editor review-change', () => {
     view.dom.dispatchEvent(new FocusEvent('blur'));
     expect(sent).toHaveLength(2);
   });
+
+  it('reports an IME composition committed by blur before settle once, with blur: true (ptone/scion#7044)', async () => {
+    const { el } = await mount('a dog\n');
+    const sent: ReviewChangeDetail[] = [];
+    el.addEventListener('review-change', (e) =>
+      sent.push((e as CustomEvent<ReviewChangeDetail>).detail)
+    );
+    const c = controllerOf(el);
+    const view = c.view;
+
+    c.beginComposition();
+    const tr = view.state.tr.insertText('犬', 3);
+    tr.setMeta('composition', 1);
+    view.dispatch(tr);
+    c.endComposition();
+
+    // Focus leaves before the deferred settleComposition() runs.
+    view.dom.dispatchEvent(new FocusEvent('blur'));
+    expect(sent).toEqual([{ text: 'a {++犬++}dog\n', blur: true }]);
+
+    // No trailing duplicate after the settle timer and debounce elapse.
+    await pause();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('does not re-emit when an edit is reverted back to the last reported text (ptone/scion#7044)', async () => {
+    const { el } = await mount('a dog\n');
+    const sent: ReviewChangeDetail[] = [];
+    el.addEventListener('review-change', (e) =>
+      sent.push((e as CustomEvent<ReviewChangeDetail>).detail)
+    );
+    const view = controllerOf(el).view;
+
+    // Initial edit is reported after typing pauses.
+    view.dispatch(view.state.tr.insertText('big ', 3));
+    await pause();
+    expect(sent).toEqual([{ text: 'a {++big ++}dog\n', blur: false }]);
+
+    // Edit then revert back to the reported text before debounce fires.
+    view.dispatch(view.state.tr.insertText('very ', 3));
+    view.dispatch(view.state.tr.delete(3, 8));
+    await pause();
+    expect(sent).toHaveLength(1);
+
+    // Edit then revert back to the reported text before blur fires.
+    view.dispatch(view.state.tr.insertText('very ', 3));
+    view.dispatch(view.state.tr.delete(3, 8));
+    view.dom.dispatchEvent(new FocusEvent('blur'));
+    await pause();
+    expect(sent).toHaveLength(1);
+    expect(el.flush()).toBe('a {++big ++}dog\n');
+  });
 });
 
 describe('scion-review-editor scrollInset', () => {
