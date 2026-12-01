@@ -3139,6 +3139,26 @@ else
     "
 fi
 
+# --- Render server.plugins fragment for settings.yaml ---
+# Render once and splice into both settings.yaml writes (bootstrap below and
+# Phase 5 proxy-auth rewrite). initPluginManager returns early when
+# server.plugins is absent, so installing the binary into
+# /home/scion/.scion/plugins/broker is not enough on its own. When no chat
+# plugins are selected, CHAT_PLUGINS_YAML stays empty and no plugins: key is
+# emitted.
+CHAT_PLUGINS_YAML=""
+if [[ ${#CHAT_PLUGINS[@]} -gt 0 ]]; then
+  CHAT_PLUGINS_YAML=$'  plugins:\n    broker:'
+  _seen_chat_plugins=" "
+  for PLUGIN in "${CHAT_PLUGINS[@]}"; do
+    if [[ "$_seen_chat_plugins" != *" ${PLUGIN} "* ]]; then
+      _seen_chat_plugins="${_seen_chat_plugins}${PLUGIN} "
+      CHAT_PLUGINS_YAML="${CHAT_PLUGINS_YAML}"$'\n'"      ${PLUGIN}: {}"
+    fi
+  done
+  unset _seen_chat_plugins
+fi
+
 # --- Write settings.yaml (bootstrap config for initial startup) ---
 # auth.mode: dev here does not enable dev auth (that needs --dev-auth or
 # server.auth.dev_mode, and the server refuses dev auth on a non-loopback
@@ -3192,7 +3212,8 @@ ${ADMIN_EMAIL:+    admin_emails:
     local_path: /home/scion/.scion/workspace-storage
   secrets:
     backend: local
-  auth:
+${CHAT_PLUGINS_YAML:+${CHAT_PLUGINS_YAML}
+}  auth:
     mode: dev
 ${HYBRID_AUTH_TRANSPORT_YAML:+${HYBRID_AUTH_TRANSPORT_YAML}
 }${HYBRID_USER_ACCESS_YAML:+${HYBRID_USER_ACCESS_YAML}
@@ -3898,7 +3919,8 @@ ${ADMIN_EMAIL:+    admin_emails:
     local_path: /home/scion/.scion/workspace-storage
   secrets:
     backend: local
-  auth:
+${CHAT_PLUGINS_YAML:+${CHAT_PLUGINS_YAML}
+}  auth:
     mode: proxy
     proxy:
       provider: iap
