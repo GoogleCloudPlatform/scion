@@ -52,6 +52,7 @@ func (r *KubernetesRuntime) RunDiagnostics(opts DiagnosticOpts) DiagnosticReport
 	report.Checks = append(report.Checks, r.checkNamespaceAccess(namespace))
 	report.Checks = append(report.Checks, r.checkPodPermissions(namespace))
 	report.Checks = append(report.Checks, r.checkSecretPermissions(namespace))
+	report.Checks = append(report.Checks, r.checkEventPermissions(namespace))
 	if opts.CreateServiceAccounts {
 		report.Checks = append(report.Checks, r.checkServiceAccountPermissions(namespace))
 	}
@@ -276,6 +277,45 @@ func (r *KubernetesRuntime) checkSecretPermissions(namespace string) CheckResult
 		Name:    "secret-permissions",
 		Status:  "pass",
 		Message: fmt.Sprintf("Secret permissions verified in namespace %q", namespace),
+	}
+}
+
+func (r *KubernetesRuntime) checkEventPermissions(namespace string) CheckResult {
+	ctx, cancel := r.diagnosticContext()
+	defer cancel()
+
+	review := &authv1.SelfSubjectAccessReview{
+		Spec: authv1.SelfSubjectAccessReviewSpec{
+			ResourceAttributes: &authv1.ResourceAttributes{
+				Namespace: namespace,
+				Verb:      "list",
+				Resource:  "events",
+			},
+		},
+	}
+
+	result, err := r.Client.Clientset.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
+	if err != nil {
+		return CheckResult{
+			Name:        "event-permissions",
+			Status:      "warn",
+			Message:     fmt.Sprintf("Could not verify event list permission in %q: %v", namespace, err),
+			Remediation: brokerRoleRemediation(namespace),
+		}
+	}
+	if !result.Status.Allowed {
+		return CheckResult{
+			Name:        "event-permissions",
+			Status:      "warn",
+			Message:     fmt.Sprintf("Missing event \"list\" permission in namespace %q (optional; preemption, eviction, and volume-mount failure reasons will not be reported)", namespace),
+			Remediation: `Grant "list" permission on events. ` + brokerRoleRemediation(namespace),
+		}
+	}
+
+	return CheckResult{
+		Name:    "event-permissions",
+		Status:  "pass",
+		Message: fmt.Sprintf("Event list permission verified in namespace %q", namespace),
 	}
 }
 

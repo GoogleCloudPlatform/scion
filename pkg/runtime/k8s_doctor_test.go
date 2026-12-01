@@ -62,7 +62,7 @@ func TestRunDiagnostics_BasicChecks(t *testing.T) {
 		checkNames[c.Name] = true
 	}
 
-	for _, expected := range []string{"cluster-connectivity", "namespace-access", "pod-permissions", "secret-permissions"} {
+	for _, expected := range []string{"cluster-connectivity", "namespace-access", "pod-permissions", "secret-permissions", "event-permissions"} {
 		if !checkNames[expected] {
 			t.Errorf("expected check %q not found in report", expected)
 		}
@@ -271,6 +271,15 @@ func TestRunDiagnostics_PermissionRemediationsUseNamespacedBrokerRole(t *testing
 			}
 			return true, nil
 		}, "secret-permissions", "warn", ""},
+		{"event list denied", func(a *authv1.ResourceAttributes) (bool, error) {
+			return a.Resource != "events" || a.Verb != "list", nil
+		}, "event-permissions", "warn", `Grant "list" permission on events. `},
+		{"event review error", func(a *authv1.ResourceAttributes) (bool, error) {
+			if a.Resource == "events" {
+				return false, errReview
+			}
+			return true, nil
+		}, "event-permissions", "warn", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report := doctorWithAccess(tc.decide).RunDiagnostics(DiagnosticOpts{Namespace: "agents"})
@@ -301,16 +310,23 @@ func TestRunDiagnostics_PermissionRemediationsUseNamespacedBrokerRole(t *testing
 	}
 }
 
-// With every review allowed, the pod and secret checks pass and carry no
-// remediation.
+// With every review allowed, the pod, secret, and event checks pass and carry
+// no remediation.
 func TestRunDiagnostics_PermissionChecksPassWhenAllowed(t *testing.T) {
 	report := doctorWithAccess(func(*authv1.ResourceAttributes) (bool, error) { return true, nil }).RunDiagnostics(DiagnosticOpts{Namespace: "agents"})
+	seen := map[string]bool{}
 	for _, c := range report.Checks {
-		if c.Name != "pod-permissions" && c.Name != "secret-permissions" {
+		if c.Name != "pod-permissions" && c.Name != "secret-permissions" && c.Name != "event-permissions" {
 			continue
 		}
+		seen[c.Name] = true
 		if c.Status != "pass" || c.Remediation != "" {
 			t.Errorf("%s = %q, remediation %q; want pass with no remediation", c.Name, c.Status, c.Remediation)
+		}
+	}
+	for _, want := range []string{"pod-permissions", "secret-permissions", "event-permissions"} {
+		if !seen[want] {
+			t.Errorf("expected check %q in report", want)
 		}
 	}
 }
