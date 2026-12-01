@@ -30,7 +30,9 @@ import (
 // plugin names the same way, so they cannot drift.
 
 // resolveBrokerInboundSender resolves the "user:<email>" sender a broker
-// plugin names to the hub user it stands for. The identity is synthesized
+// plugin names to the hub user it stands for, also returning the loaded
+// store.User so callers can reuse fields such as Preferences.Timezone without
+// a second primary-key lookup (ptone/scion#7034). The identity is synthesized
 // below the auth middleware, so the checks that middleware applies to a
 // session are made here: a hub test identity is refused (it is reachable
 // only through its own hub-issued token), an unknown email is refused, and
@@ -38,15 +40,7 @@ import (
 // and a sender without the "user:" prefix (400). The caller logs the
 // refusal (a store lookup failure is logged here with the underlying error);
 // no store write happens here.
-func (s *Server) resolveBrokerInboundSender(ctx context.Context, sender string) (*AuthenticatedUser, *apiError) {
-	authUser, _, refusal := s.resolveBrokerInboundSenderWithUser(ctx, sender)
-	return authUser, refusal
-}
-
-// resolveBrokerInboundSenderWithUser is resolveBrokerInboundSender, also
-// returning the loaded store.User so callers can reuse fields such as
-// Preferences.Timezone without a second primary-key lookup (ptone/scion#7034).
-func (s *Server) resolveBrokerInboundSenderWithUser(ctx context.Context, sender string) (*AuthenticatedUser, *store.User, *apiError) {
+func (s *Server) resolveBrokerInboundSender(ctx context.Context, sender string) (*AuthenticatedUser, *store.User, *apiError) {
 	if !strings.HasPrefix(sender, "user:") {
 		return nil, nil, &apiError{status: http.StatusBadRequest, code: ErrCodeValidationError,
 			message: "sender must use user: prefix for mapped identity"}

@@ -196,7 +196,7 @@ type brokerAttachmentCheckResponse struct {
 // req. It returns the sender (nil when it could not be resolved) and the
 // refusal (403 or 500), nil when the sender is authorized.
 func (s *Server) authorizeBrokerAttachmentRequest(ctx context.Context, req *brokerAttachmentRequest) (*AuthenticatedUser, *apiError) {
-	sender, refusal := s.resolveBrokerInboundSender(ctx, req.Sender)
+	sender, _, refusal := s.resolveBrokerInboundSender(ctx, req.Sender)
 	if refusal != nil {
 		return nil, refusal
 	}

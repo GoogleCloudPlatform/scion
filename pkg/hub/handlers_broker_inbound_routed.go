@@ -173,7 +173,7 @@ func (s *Server) handleBrokerInboundRouted(w http.ResponseWriter, r *http.Reques
 	}
 
 	// --- Resolve sender identity ---
-	senderIdentity, senderRecord, refusal := s.resolveBrokerInboundSenderWithUser(r.Context(), req.Message.Sender)
+	senderIdentity, senderRecord, refusal := s.resolveBrokerInboundSender(r.Context(), req.Message.Sender)
 	if refusal != nil {
 		log.Warn("routed inbound sender refused",
 			"sender", req.Message.Sender, "refusal", brokerRefusalLogText(refusal))

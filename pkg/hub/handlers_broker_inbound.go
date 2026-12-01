@@ -169,7 +169,7 @@ func (s *Server) handleBrokerInbound(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(req.Message.Sender, "user:") {
 		var senderRecord *store.User
 		var refusal *apiError
-		senderUser, senderRecord, refusal = s.resolveBrokerInboundSenderWithUser(r.Context(), req.Message.Sender)
+		senderUser, senderRecord, refusal = s.resolveBrokerInboundSender(r.Context(), req.Message.Sender)
 		if refusal != nil {
 			log.Warn("broker inbound sender refused",
 				"sender", req.Message.Sender, "refusal", brokerRefusalLogText(refusal))
