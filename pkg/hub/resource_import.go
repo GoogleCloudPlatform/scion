@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -400,6 +401,25 @@ func (s *Server) credentialForImport(ctx context.Context, credScope, scopeID, ke
 //   - Parent: root's immediate children are scanned; each child that is a
 //     resource is named by its own directory name. Children without the marker
 //     file are returned as skipped (reported to the user) rather than imported.
+//
+// joinChildSourceURL appends child as a path segment to sourceURL. For
+// http(s) URLs it strips any redundant GitLab ?ref_type=heads|tags query and
+// joins child onto the parsed URL path so a query or fragment is never buried
+// mid-path. Non-HTTP sources (such as rclone ":gcs:bucket/path") use slash
+// concatenation.
+func joinChildSourceURL(sourceURL, child string) string {
+	cleaned := config.StripGitLabRefTypeQuery(sourceURL)
+	if strings.HasPrefix(cleaned, ":") {
+		return strings.TrimRight(cleaned, "/") + "/" + child
+	}
+	u, err := url.Parse(cleaned)
+	if err != nil || u.Scheme == "" || u.Opaque != "" {
+		return strings.TrimRight(cleaned, "/") + "/" + child
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/" + child
+	return u.String()
+}
+
 func discoverResourceDirs(root, sourceURL string, kind resourceImportKind) ([]resourceDir, []skippedDir, error) {
 	if kind.isResourceDir(root) {
 		name := filepath.Base(root)
@@ -415,7 +435,7 @@ func discoverResourceDirs(root, sourceURL string, kind resourceImportKind) ([]re
 				nameFromConfig = true
 			}
 		}
-		return []resourceDir{{name: name, path: root, sourceURL: sourceURL, nameFromConfig: nameFromConfig}}, nil, nil
+		return []resourceDir{{name: name, path: root, sourceURL: config.StripGitLabRefTypeQuery(sourceURL), nameFromConfig: nameFromConfig}}, nil, nil
 	}
 
 	entries, err := os.ReadDir(root)
@@ -446,7 +466,7 @@ func discoverResourceDirs(root, sourceURL string, kind resourceImportKind) ([]re
 			}
 			childSourceURL := sourceURL
 			if sourceURL != "" {
-				childSourceURL = strings.TrimRight(sourceURL, "/") + "/" + entry.Name()
+				childSourceURL = joinChildSourceURL(sourceURL, entry.Name())
 			}
 			dirs = append(dirs, resourceDir{name: childName, path: dir, sourceURL: childSourceURL, nameFromConfig: nameFromConfig})
 		} else {

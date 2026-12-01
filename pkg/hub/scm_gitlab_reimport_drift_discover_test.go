@@ -185,7 +185,7 @@ func TestGitLabTemplateReimport_NewCommitSameCommitContentHashAndRateLimit(t *te
 	tmpl, err := s.GetTemplateBySlug(ctx, "demo", store.TemplateScopeProject, project.ID)
 	require.NoError(t, err)
 	assert.Equal(t, sha1, tmpl.SourceCommit)
-	assert.Equal(t, importURL, tmpl.SourceURL)
+	assert.Equal(t, "https://gitlab.com/grp/sub/repo/-/tree/release/v1/templates/demo", tmpl.SourceURL)
 	initialHash := tmpl.ContentHash
 	require.NotEmpty(t, initialHash)
 
@@ -720,6 +720,22 @@ func TestGitLabSkillsDiscoverDirectory_RefusedUntilP5AndExperimentOff(t *testing
 	assert.NotContains(t, rec.Body.String(), "pastedsecret")
 	assert.Empty(t, fake.Requests())
 
+	// 1b. Experiment on: bad GitHub directory URL and unknown host still return
+	// exact GitHub error strings (no misleading GitLab example).
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
+		SourceURL: "https://github.com/org/repo/blob/main/skills",
+		ProjectID: project.ID,
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "sourceUrl must point to a directory in a GitHub repository (e.g. https://github.com/org/repo/tree/main/skills)")
+
+	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
+		SourceURL: "https://example.com/org/repo/tree/main/skills",
+		ProjectID: project.ID,
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "sourceUrl must be an https://github.com/... URL")
+
 	// 2. Experiment off: gitlab.com returns exact GitHub-only error, zero wire traffic.
 	p2bSetExperiments(t, srv, map[string]bool{experiments.SCMMultiProvider: false})
 	fake.ResetRequests()
@@ -856,6 +872,140 @@ func TestGitLabImport_ExperimentOffFallbackBlockedWorkstationAndHostedAllowlist(
 			assert.Equal(t, "Bearer glpat-hub-allowlist-tok", r.Authorization)
 		}
 	})
+}
+
+// TestGitLabParentFolderImport_RefTypeChildURLsReimportAndDrift verifies that
+// importing a GitLab parent folder holding multiple templates or
+// harness-configs with ?ref_type=heads or ?ref_type=tags (on both hosted and
+// workstation Hubs) stores canonical child SourceURLs with no query string,
+// so child templates reimport cleanly (200, advancing SourceCommit), drift
+// resolution evaluates them (non-nil target), and child harness-configs
+// reimport cleanly.
+func TestGitLabParentFolderImport_RefTypeChildURLsReimportAndDrift(t *testing.T) {
+	const (
+		sha1 = "1111111111111111111111111111111111111111"
+		sha2 = "2222222222222222222222222222222222222222"
+	)
+
+	modes := []struct {
+		name        string
+		workstation bool
+	}{
+		{"hosted", false},
+		{"workstation", true},
+	}
+	refs := []struct {
+		name    string
+		ref     string
+		refType string
+		isTag   bool
+	}{
+		{"heads", "main", "heads", false},
+		{"tags", "v1.0.0", "tags", true},
+	}
+
+	for _, mode := range modes {
+		for _, rf := range refs {
+			t.Run(mode.name+"/"+rf.name, func(t *testing.T) {
+				srv, s := p2bSetupServer(t, true, mode.workstation)
+				ctx := context.Background()
+
+				project := &store.Project{
+					ID:        tid("gl-parent-" + mode.name + "-" + rf.name),
+					Name:      "GL Parent " + mode.name + " " + rf.name,
+					Slug:      "gl-parent-" + mode.name + "-" + rf.name,
+					GitRemote: "https://gitlab.com/grp/repo.git",
+				}
+				require.NoError(t, s.CreateProject(ctx, project))
+
+				fake := gitlabfake.New()
+				defer fake.Close()
+
+				repo := gitlabfake.NewRepo("grp/repo")
+				setRef := func(sha string) {
+					if rf.isTag {
+						repo.Tags[rf.ref] = sha
+					} else {
+						repo.Branches[rf.ref] = sha
+					}
+				}
+				setRef(sha1)
+				repo.AddCommit(sha1, map[string][]byte{
+					"templates/alpha/scion-agent.yaml":     []byte("harness: claude\n"),
+					"templates/beta/scion-agent.yaml":      []byte("harness: claude\n"),
+					"harness-configs/hc-alpha/config.yaml": []byte("harness: claude\nimage: example.com/c:v1\n"),
+					"harness-configs/hc-beta/config.yaml":  []byte("harness: gemini\nimage: example.com/g:v1\n"),
+				})
+				repo.AddCommit(sha2, map[string][]byte{
+					"templates/alpha/scion-agent.yaml":     []byte("harness: gemini\n"),
+					"templates/beta/scion-agent.yaml":      []byte("harness: claude\n"),
+					"harness-configs/hc-alpha/config.yaml": []byte("harness: claude\nimage: example.com/c:v2\n"),
+					"harness-configs/hc-beta/config.yaml":  []byte("harness: gemini\nimage: example.com/g:v1\n"),
+				})
+				fake.AddRepo(repo)
+				srv.templateGitLabClient = p2bNewGitLabClient(fake, nil)
+
+				// 1. Multi-template parent-folder import with ?ref_type=.
+				tplParentURL := "https://gitlab.com/grp/repo/-/tree/" + rf.ref + "/templates?ref_type=" + rf.refType
+				rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+					ImportTemplatesRequest{SourceURL: tplParentURL})
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				for _, slug := range []string{"alpha", "beta"} {
+					tmpl, err := s.GetTemplateBySlug(ctx, slug, store.TemplateScopeProject, project.ID)
+					require.NoError(t, err)
+					wantURL := "https://gitlab.com/grp/repo/-/tree/" + rf.ref + "/templates/" + slug
+					assert.Equal(t, wantURL, tmpl.SourceURL)
+					assert.NotContains(t, tmpl.SourceURL, "?")
+					assert.Equal(t, sha1, tmpl.SourceCommit)
+
+					// Drift target must resolve (not nil / skipped).
+					target := srv.resolveTemplateDriftTarget(project, tmpl)
+					require.NotNil(t, target, "drift target must resolve for child %s", slug)
+				}
+
+				// Advance commit and reimport child "alpha".
+				setRef(sha2)
+				alpha, err := s.GetTemplateBySlug(ctx, "alpha", store.TemplateScopeProject, project.ID)
+				require.NoError(t, err)
+				rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+alpha.ID+"/reimport", map[string]any{})
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				alpha, err = s.GetTemplate(ctx, alpha.ID)
+				require.NoError(t, err)
+				assert.Equal(t, sha2, alpha.SourceCommit)
+				assert.NotContains(t, alpha.SourceURL, "?")
+
+				// 2. Multi-harness-config parent-folder import with ?ref_type=.
+				setRef(sha1)
+				hcParentURL := "https://gitlab.com/grp/repo/-/tree/" + rf.ref + "/harness-configs?ref_type=" + rf.refType
+				rec = doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-harness-configs",
+					ImportHarnessConfigsRequest{SourceURL: hcParentURL})
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				for _, slug := range []string{"hc-alpha", "hc-beta"} {
+					hc, err := s.GetHarnessConfigBySlug(ctx, slug, store.HarnessConfigScopeProject, project.ID)
+					require.NoError(t, err)
+					wantURL := "https://gitlab.com/grp/repo/-/tree/" + rf.ref + "/harness-configs/" + slug
+					assert.Equal(t, wantURL, hc.SourceURL)
+					assert.NotContains(t, hc.SourceURL, "?")
+				}
+
+				// Advance commit and reimport child harness-config "hc-alpha".
+				setRef(sha2)
+				hcAlpha, err := s.GetHarnessConfigBySlug(ctx, "hc-alpha", store.HarnessConfigScopeProject, project.ID)
+				require.NoError(t, err)
+				hash1 := hcAlpha.ContentHash
+				rec = doRequest(t, srv, http.MethodPost, "/api/v1/harness-configs/"+hcAlpha.ID+"/reimport", map[string]any{})
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+				hcAlpha, err = s.GetHarnessConfig(ctx, hcAlpha.ID)
+				require.NoError(t, err)
+				assert.NotEqual(t, hash1, hcAlpha.ContentHash)
+				assert.NotContains(t, hcAlpha.SourceURL, "?")
+			})
+		}
+	}
 }
 
 // Keep githubfetch import referenced for compile-time verification of the

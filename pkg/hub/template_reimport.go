@@ -97,7 +97,7 @@ func resolveTemplateReimportSourceWithRegistry(reg *scmfetch.Registry, multiProv
 		return nil, scmfetch.Source{}, "", &reimportSourceError{"unsupported_source", msg}
 	}
 
-	return fetcher, src, raw, nil
+	return fetcher, src, config.StripGitLabRefTypeQuery(raw), nil
 }
 
 // reimportNotRefreshed describes a transient rate-limited template reimport
