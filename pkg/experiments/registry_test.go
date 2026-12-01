@@ -718,6 +718,9 @@ func TestAgentEditHeld_RegisteredDefaultOff(t *testing.T) {
 	if entry.Stage != StageAlpha || entry.Issue != "ptone/scion#3952" {
 		t.Errorf("held edits experiment metadata mismatch: %+v", entry)
 	}
+	if !strings.Contains(entry.Description, "secrets") || !strings.Contains(entry.Description, "all but secrets") {
+		t.Errorf("description must state that secrets edits stay pending even when the Runtime Broker re-renders at start (changedFields): %q", entry.Description)
+	}
 }
 
 // TestSecretRotationExperimentRegistered pins server.secret_rotation
