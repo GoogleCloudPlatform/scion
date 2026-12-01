@@ -582,7 +582,7 @@ func TestBitbucketImport_ErrorKindsAndExperimentOff(t *testing.T) {
 			body:           `{"error":{"message":"unauthorized"}}`,
 			wantHTTP:       http.StatusBadRequest,
 			wantCode:       "import_failed",
-			wantMsgContain: "Bitbucket rejected the configured repository credential",
+			wantMsgContain: "Bitbucket requires authentication and no credential is configured for this repository",
 		},
 		{
 			name:           "403 forbidden",
@@ -617,7 +617,7 @@ func TestBitbucketImport_ErrorKindsAndExperimentOff(t *testing.T) {
 			body:           "<!DOCTYPE html><html><body>Sign in</body></html>",
 			wantHTTP:       http.StatusBadRequest,
 			wantCode:       "import_failed",
-			wantMsgContain: "Bitbucket rejected the configured repository credential",
+			wantMsgContain: "Bitbucket requires authentication and no credential is configured for this repository",
 		},
 	}
 
