@@ -188,13 +188,23 @@ func TestMinter_AuthFailureDebounceAndInvalidScopeIsolation(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, 2, rec.callCount())
 
-	// invalid_scope does NOT mark the whole ASA auth_failed (§3.6.2).
+	// invalid_scope records last_error_code=invalid_scope without failing the
+	// whole ASA (§3.6.1, §3.6.2). Reset current state to ok first to prove it
+	// is preserved.
+	rec.mu.Lock()
+	rec.current = &store.JiraServiceAccount{
+		ID:     "asa-1",
+		Status: store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	rec.mu.Unlock()
 	curNow = curNow.Add(2 * time.Minute)
 	responseBody.Store(`{"error":"invalid_scope"}`)
 	_, err = minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
 	require.Error(t, err)
 	assert.True(t, IsInvalidScope(err))
-	assert.Equal(t, 2, rec.callCount(), "invalid_scope must not trigger auth_failed status write")
+	require.Equal(t, 3, rec.callCount(), "invalid_scope must record last_error_code")
+	assert.Equal(t, store.JiraASAStateOK, rec.calls[2].Status.State, "invalid_scope must preserve existing ASA state")
+	assert.Equal(t, ErrCodeInvalidScope, rec.calls[2].Status.LastErrorCode)
 }
 
 func TestMinter_InvalidateMidFlightDoesNotRepopulateCache(t *testing.T) {
@@ -408,4 +418,113 @@ func TestMinter_InvalidateMidFlightPreventsStaleAuthFailed(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, IsAuthFailure(err))
 	assert.Equal(t, 0, rec.callCount(), "stale pre-invalidation flight must not write auth_failed")
+}
+
+func TestMinter_InvalidScopeRecordsErrorWithoutFailingASA(t *testing.T) {
+	curNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time { return curNow }
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_scope"}`))
+	}))
+	defer ts.Close()
+
+	mcpOK := true
+	mcpReadOK := false
+	rec := &fakeStatusRecorder{
+		current: &store.JiraServiceAccount{
+			ID: "asa-scope",
+			Status: store.JiraServiceAccountStatus{
+				State:        store.JiraASAStateOK,
+				MCPOK:        &mcpOK,
+				MCPReadOK:    &mcpReadOK,
+				MCPErrorCode: ErrCodeMCPAuthFailed,
+			},
+		},
+	}
+
+	client := NewClient(ClientConfig{
+		Endpoints:  Endpoints{AuthURL: ts.URL},
+		HTTPClient: ts.Client(),
+		Now:        getNow,
+	})
+	minter := NewMinter(MinterConfig{
+		Client: client,
+		Credentials: func(_ context.Context, _ string) (string, string, error) {
+			return "cid", "csec", nil
+		},
+		StatusRecorder: rec,
+		Now:            getNow,
+	})
+
+	_, err := minter.MintForASA(context.Background(), "asa-scope", AccessLevelRead)
+	require.Error(t, err)
+	assert.True(t, IsInvalidScope(err))
+	require.Equal(t, 1, rec.callCount())
+
+	got := rec.calls[0].Status
+	assert.Equal(t, store.JiraASAStateOK, got.State, "state must stay ok (not auth_failed)")
+	assert.Equal(t, ErrCodeInvalidScope, got.LastErrorCode)
+	require.NotNil(t, got.MCPOK)
+	assert.True(t, *got.MCPOK, "mcp_ok must be preserved")
+	require.NotNil(t, got.MCPReadOK)
+	assert.False(t, *got.MCPReadOK, "mcp_read_ok must be preserved")
+	assert.Equal(t, ErrCodeMCPAuthFailed, got.MCPErrorCode, "mcp_error_code must be preserved")
+
+	// Debounced within 1 minute.
+	curNow = curNow.Add(30 * time.Second)
+	_, err = minter.MintForASA(context.Background(), "asa-scope", AccessLevelRead)
+	require.Error(t, err)
+	assert.True(t, IsInvalidScope(err))
+	assert.Equal(t, 1, rec.callCount(), "invalid_scope write must be debounced within 1 minute")
+}
+
+func TestMinter_InvalidateMidFlightPreventsStaleInvalidScope(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+
+	reqEntered := make(chan struct{})
+	releaseReq := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(reqEntered)
+		<-releaseReq
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_scope"}`))
+	}))
+	defer ts.Close()
+
+	rec := &fakeStatusRecorder{
+		current: &store.JiraServiceAccount{
+			ID:     "asa-1",
+			Status: store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+		},
+	}
+	client := NewClient(ClientConfig{
+		Endpoints:  Endpoints{AuthURL: ts.URL},
+		HTTPClient: ts.Client(),
+		Now:        func() time.Time { return fixedNow },
+	})
+	minter := NewMinter(MinterConfig{
+		Client: client,
+		Credentials: func(_ context.Context, _ string) (string, string, error) {
+			return "cid", "old-secret", nil
+		},
+		StatusRecorder: rec,
+		Now:            func() time.Time { return fixedNow },
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := minter.MintForASA(context.Background(), "asa-1", AccessLevelRead)
+		errCh <- err
+	}()
+
+	<-reqEntered
+	minter.Invalidate("asa-1")
+	close(releaseReq)
+
+	err := <-errCh
+	require.Error(t, err)
+	assert.True(t, IsInvalidScope(err))
+	assert.Equal(t, 0, rec.callCount(), "stale pre-invalidation flight must not record invalid_scope")
 }

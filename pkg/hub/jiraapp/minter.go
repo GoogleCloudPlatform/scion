@@ -122,9 +122,11 @@ func NewMinter(cfg MinterConfig) *Minter {
 // from the in-memory cache when at least refreshSkew remains before expiry and
 // deduplicating concurrent refreshes with singleflight.
 //
-// On ErrCodeASAAuthFailed, MintForASA invokes RecordAuthFailure (debounced at
-// most once per minute per ASA). On ErrCodeInvalidScope, it returns the error
-// without marking the whole ASA auth_failed (§3.6.2).
+// On ErrCodeASAAuthFailed, MintForASA records State=auth_failed and
+// LastErrorCode (debounced at most once per minute per ASA). On
+// ErrCodeInvalidScope, MintForASA records LastErrorCode=invalid_scope with the
+// same debounce, generation, and checked_at guards while preserving the ASA's
+// existing State and MCP status fields (§3.6.1, §3.6.2).
 func (m *Minter) MintForASA(ctx context.Context, asaID, accessLevel string) (MintedToken, error) {
 	asaID = strings.TrimSpace(asaID)
 	if asaID == "" {
@@ -163,8 +165,11 @@ func (m *Minter) MintForASA(ctx context.Context, asaID, accessLevel string) (Min
 		}
 		tok, mintErr := m.client.MintToken(flightCtx, clientID, clientSecret, accessLevel)
 		if mintErr != nil {
-			if IsAuthFailure(mintErr) {
-				_, _ = m.recordAuthFailureForGeneration(flightCtx, asaID, ErrorCodeOf(mintErr), &startGen)
+			switch {
+			case IsAuthFailure(mintErr):
+				_, _ = m.recordMintErrorForGeneration(flightCtx, asaID, ErrorCodeOf(mintErr), true, &startGen)
+			case IsInvalidScope(mintErr):
+				_, _ = m.recordMintErrorForGeneration(flightCtx, asaID, ErrorCodeOf(mintErr), false, &startGen)
 			}
 			return MintedToken{}, mintErr
 		}
@@ -198,12 +203,13 @@ type statusGetter interface {
 // recorded=true when a store write was actually applied, recorded=false when
 // debounced or superseded by a newer checked_at in the store.
 func (m *Minter) RecordAuthFailure(ctx context.Context, asaID, errorCode string) (recorded bool, err error) {
-	return m.recordAuthFailureForGeneration(ctx, asaID, errorCode, nil)
+	return m.recordMintErrorForGeneration(ctx, asaID, errorCode, true, nil)
 }
 
-func (m *Minter) recordAuthFailureForGeneration(
+func (m *Minter) recordMintErrorForGeneration(
 	ctx context.Context,
 	asaID, errorCode string,
+	failASA bool,
 	expectedGen *uint64,
 ) (recorded bool, err error) {
 	asaID = strings.TrimSpace(asaID)
@@ -245,8 +251,10 @@ func (m *Minter) recordAuthFailureForGeneration(
 	}
 
 	nextStatus := store.JiraServiceAccountStatus{
-		State:         store.JiraASAStateAuthFailed,
 		LastErrorCode: errorCode,
+	}
+	if failASA {
+		nextStatus.State = store.JiraASAStateAuthFailed
 	}
 	if getter, ok := m.statusStore.(statusGetter); ok {
 		cur, getErr := getter.GetJiraServiceAccount(ctx, asaID)
@@ -255,7 +263,7 @@ func (m *Minter) recordAuthFailureForGeneration(
 			return false, getErr
 		}
 		if cur != nil {
-			nextStatus = cloneStatusPreservingMCP(cur.Status, errorCode)
+			nextStatus = cloneStatusPreservingMCP(cur.Status, errorCode, failASA)
 		}
 	}
 
@@ -280,9 +288,11 @@ func (m *Minter) recordAuthFailureForGeneration(
 	return applied, nil
 }
 
-func cloneStatusPreservingMCP(existing store.JiraServiceAccountStatus, errorCode string) store.JiraServiceAccountStatus {
+func cloneStatusPreservingMCP(existing store.JiraServiceAccountStatus, errorCode string, failASA bool) store.JiraServiceAccountStatus {
 	out := existing
-	out.State = store.JiraASAStateAuthFailed
+	if failASA {
+		out.State = store.JiraASAStateAuthFailed
+	}
 	out.LastErrorCode = errorCode
 	if existing.MCPOK != nil {
 		v := *existing.MCPOK
