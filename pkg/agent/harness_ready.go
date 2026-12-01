@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
 // Default harness-readiness wait timings. See waitHarnessReady. They apply
@@ -56,6 +57,9 @@ type harnessReadyTimings struct {
 	now func() time.Time
 	// sleep waits for d or until ctx is cancelled; nil uses sleepCtx. Tests set it.
 	sleep func(ctx context.Context, d time.Duration) bool
+	// probeTimeoutCtx derives a per-probe context bounded by d; nil uses
+	// context.WithTimeout. Tests set it so fake-clock tests create no real timers.
+	probeTimeoutCtx func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (t harnessReadyTimings) withDefaults() harnessReadyTimings {
@@ -76,6 +80,9 @@ func (t harnessReadyTimings) withDefaults() harnessReadyTimings {
 	}
 	if t.sleep == nil {
 		t.sleep = sleepCtx
+	}
+	if t.probeTimeoutCtx == nil {
+		t.probeTimeoutCtx = context.WithTimeout
 	}
 	return t
 }
@@ -293,7 +300,7 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 		if probeTimeout <= 0 {
 			probeTimeout = time.Millisecond
 		}
-		pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+		pctx, cancel := timings.probeTimeoutCtx(ctx, probeTimeout)
 		defer cancel()
 		out, err := m.Runtime.Exec(runtime.WithResolvedContainerID(pctx), target.ContainerID, readinessProbeArgv())
 		if err != nil {
@@ -358,7 +365,8 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 		remaining := deadline.Sub(timings.now())
 		if remaining <= 0 {
 			report := res
-			if perr != nil && completedProbes > 0 {
+			substituted := perr != nil && completedProbes > 0
+			if substituted {
 				report = lastCompleted
 			}
 			warn := true
@@ -375,6 +383,9 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 				}
 				if cutByDeadline {
 					attrs = append(attrs, "final_probe_cut_by_deadline", true)
+				}
+				if substituted {
+					attrs = append(attrs, "final_probe_error", logging.SanitizeText(perr.Error()))
 				}
 				slog.Warn("harness not ready by deadline; delivering message anyway", attrs...)
 			}
