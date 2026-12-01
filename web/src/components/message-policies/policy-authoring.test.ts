@@ -881,6 +881,10 @@ describe('scion-message-policy-form (authoring, convert, errors, admission)', ()
     document.body.appendChild(form);
     await form.updateComplete;
 
+    // F7: expand the collapsed-by-default Failure & rejection handling section
+    (form.shadowRoot!.querySelector('[data-failure-section-toggle]') as HTMLElement).click();
+    await form.updateComplete;
+
     const overrideRow = form.shadowRoot!.querySelector('[data-failed-reason-row="0"]')!;
     expect(overrideRow).not.toBeNull();
     (overrideRow.querySelector('sl-icon-button') as HTMLElement).click();

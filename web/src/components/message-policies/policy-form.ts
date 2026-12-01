@@ -142,6 +142,80 @@ export const DEFAULT_JUDGMENT_SPEC = Object.freeze({
   inputs: Object.freeze(['message.body']),
 });
 
+export const STEP_ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
+
+const AUTO_STEP_ID_PATTERN = /^(violation|guard|judgment)(_\d+)?$/;
+
+export function validateStepId(id: string): string | null {
+  if (!id || !id.trim()) {
+    return 'Step ID is required (1–32 lowercase letters, digits, or underscores; start with a letter).';
+  }
+  if (!STEP_ID_PATTERN.test(id)) {
+    return 'Use 1–32 lowercase letters, digits, or underscores, starting with a letter (used as chain.<step_id>).';
+  }
+  return null;
+}
+
+export function nextAutoStepId(
+  role: 'guard' | 'violation' | 'judgment',
+  existingSteps: readonly MessagePolicyStep[],
+  excludeIndex?: number
+): string {
+  const used = new Set<string>();
+  existingSteps.forEach((s, i) => {
+    if (i !== excludeIndex && s.id) used.add(s.id);
+  });
+  let n = 1;
+  let candidate = `${role}_${n}`;
+  while (used.has(candidate)) {
+    n += 1;
+    candidate = `${role}_${n}`;
+  }
+  return candidate;
+}
+
+export function buildStepForRoleSwitch(
+  step: MessagePolicyStep,
+  nextRole: MessagePolicyStepRole,
+  existingSteps: readonly MessagePolicyStep[],
+  index: number
+): MessagePolicyStep {
+  const nextId =
+    !step.id || AUTO_STEP_ID_PATTERN.test(step.id)
+      ? nextAutoStepId(nextRole, existingSteps, index)
+      : step.id;
+
+  if (nextRole === 'judgment') {
+    const next: MessagePolicyStep = {
+      ...step,
+      id: nextId,
+      role: 'judgment',
+      dialect: 'system_one',
+      system_one: step.system_one ?? JSON.stringify(DEFAULT_JUDGMENT_SPEC, null, 2),
+    };
+    delete next.expr;
+    return next;
+  }
+
+  const next: MessagePolicyStep = {
+    ...step,
+    id: nextId,
+    role: nextRole,
+    dialect: 'cel',
+    expr: step.expr ?? '',
+  };
+  delete next.system_one;
+  delete next.verdict_mapping;
+  return next;
+}
+
+export interface ReconcileChainStepOptions {
+  /** When true, dialect edits on valid rows sync the paired role (F3) instead of rejecting. */
+  syncRoleOnDialectChange?: boolean;
+  /** Whether System One judgment authoring is currently admitted (hub + flag). */
+  canAuthorJudgment?: boolean;
+}
+
 function isValidRoleDialectPair(role: string, dialect: string): boolean {
   if (role === 'judgment') return dialect === 'system_one';
   if (role === 'guard' || role === 'violation') return dialect === 'cel';
@@ -149,21 +223,21 @@ function isValidRoleDialectPair(role: string, dialect: string): boolean {
 }
 
 /**
- * Pure helper enforcing R1 role-dialect pinning and judgment cap on Base A
+ * Pure helper enforcing R1/F3 role-dialect pinning and judgment cap on Base A
  * `steps-changed` emissions:
- * - Keys reconciliation by step `id` (not array index) so structural moves and
- *   deletes next to unknown `(role, dialect)` pairs pass through unchanged
- *   without duplicating or dropping steps.
- * - Rejects any in-place row edit that turns a valid `(role, dialect)` pair
- *   into a mismatched pair (e.g. switching a CEL `violation`/`guard` row's
- *   dialect to `system_one` or switching a `judgment` row's dialect to `cel`),
- *   restoring the prior row reference unchanged.
- * - Prevents exceeding `maxJudgmentSteps` via dialect switching.
+ * - Keys reconciliation by same-slot positional match when lengths & IDs agree,
+ *   falling back to unique `step.id` only so moves, deletes, and duplicate IDs
+ *   never duplicate or drop steps.
+ * - When `syncRoleOnDialectChange` is enabled (F3), switching Dialect on a valid
+ *   row updates the paired Role in lockstep (`cel` ↔ `violation`/`guard`,
+ *   `system_one` ↔ `judgment` with default spec) subject to `canAuthorJudgment`
+ *   and `maxJudgmentSteps`. Otherwise rejects mismatched pairs by restoring `prev`.
  */
 export function reconcileChainStepChanges(
   prevSteps: readonly MessagePolicyStep[],
   nextSteps: readonly MessagePolicyStep[],
-  maxJudgmentSteps: number
+  maxJudgmentSteps: number,
+  opts?: ReconcileChainStepOptions
 ): MessagePolicyStep[] {
   const prevById = new Map<string, MessagePolicyStep>();
   const idCount = new Map<string, number>();
@@ -174,6 +248,8 @@ export function reconcileChainStepChanges(
     }
   }
 
+  const syncRole = Boolean(opts?.syncRoleOnDialectChange);
+  const canAuthorJudgment = Boolean(opts?.canAuthorJudgment);
   const sameLength = nextSteps.length === prevSteps.length;
   const reconciled = nextSteps.map((st, idx) => {
     if (isValidRoleDialectPair(st.role, st.dialect)) {
@@ -187,6 +263,17 @@ export function reconcileChainStepChanges(
           ? prevById.get(st.id)
           : undefined;
     if (prev && isValidRoleDialectPair(prev.role, prev.dialect)) {
+      if (syncRole) {
+        if (st.dialect === 'system_one' && prev.dialect === 'cel') {
+          if (canAuthorJudgment) {
+            return buildStepForRoleSwitch(prev, 'judgment', prevSteps, idx);
+          }
+          return prev;
+        }
+        if (st.dialect === 'cel' && prev.dialect === 'system_one') {
+          return buildStepForRoleSwitch(prev, 'violation', prevSteps, idx);
+        }
+      }
       return prev;
     }
     return st;
@@ -492,6 +579,7 @@ export class ScionMessagePolicyForm extends LitElement {
 
   @state() private replacingLegacy = false;
   @state() private showFieldsRef = false;
+  @state() private failureSectionExpanded = false;
 
   @state() private name = '';
   @state() private description = '';
@@ -528,7 +616,6 @@ export class ScionMessagePolicyForm extends LitElement {
   @state() private allowlistedInstances: string[] = [];
   @state() private allowlistLoaded = false;
 
-  private stepCounter = 1;
   private initializedForId: string | null | undefined = undefined;
   private discoveryLoadKey = '';
 
@@ -702,6 +789,24 @@ export class ScionMessagePolicyForm extends LitElement {
       flex-wrap: wrap;
       padding-top: 0.5rem;
       border-top: 1px solid var(--scion-border);
+    }
+
+    .section-toggle {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      width: 100%;
+      padding: 0;
+      border: none;
+      background: transparent;
+      color: var(--scion-text);
+      font: inherit;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .section-toggle:hover {
+      color: var(--scion-primary);
     }
 
     .footer-actions {
@@ -914,6 +1019,7 @@ export class ScionMessagePolicyForm extends LitElement {
     this.verdictFieldErrors = {};
     this.revisionConflict = null;
     this.pendingSaveConfirm = null;
+    this.failureSectionExpanded = false;
 
     if (!p) {
       this.replacingLegacy = false;
@@ -926,7 +1032,7 @@ export class ScionMessagePolicyForm extends LitElement {
       this.senderAgentIds = [];
       this.recipientKinds = [];
       this.recipientAgentIds = [];
-      this.steps = [this.makeDefaultStep('violation', 'violation')];
+      this.steps = [this.makeDefaultStep('violation', 'violation_1')];
       this.onUncertain = 'admit';
       this.onFailed = 'reject';
       this.onFailedReasons = [];
@@ -990,7 +1096,7 @@ export class ScionMessagePolicyForm extends LitElement {
         : roles.includes('violation')
           ? 'violation'
           : (roles[0] ?? 'violation');
-    const id = preferredId ?? `${role}_${this.stepCounter++}`;
+    const id = preferredId ?? nextAutoStepId(role, this.steps);
     return {
       id,
       role,
@@ -1019,35 +1125,95 @@ export class ScionMessagePolicyForm extends LitElement {
     }
   }
 
-  private makeDefaultJudgmentStep(): MessagePolicyStep {
-    const existingIds = new Set(this.steps.map((s) => s.id));
-    let n = this.judgmentStepCount + 1;
-    let id = `judgment_${n}`;
-    while (existingIds.has(id)) {
-      n += 1;
-      id = `judgment_${n}`;
-    }
-    return {
-      id,
-      role: 'judgment',
-      dialect: 'system_one',
-      system_one: JSON.stringify(DEFAULT_JUDGMENT_SPEC, null, 2),
-    };
-  }
-
-  private handleAddJudgmentStep(): void {
-    if (
-      !this.canAuthorJudgment ||
-      this.judgmentStepCount >= this.maxJudgmentSteps ||
-      this.steps.length >= this.effectiveMaxSteps
-    ) {
-      return;
-    }
-    this.steps = [...this.steps, this.makeDefaultJudgmentStep()];
-  }
-
   private get stepSlotRenderers(): StepRowSlotRenderers<StepListStep> {
     return {
+      badge: (ctx: StepBodyRenderContext<StepListStep>) => {
+        const step = ctx.step as MessagePolicyStep;
+        const isJudgment = step.role === 'judgment' || step.dialect === 'system_one';
+        const isReadonly = ctx.readonly || (isJudgment && !this.systemOneEnabled);
+        const admittedCelRoles = this.admittedChainRoles;
+        const showJudgmentOption = this.canAuthorJudgment || step.role === 'judgment';
+        const judgmentCapReached =
+          step.role !== 'judgment' &&
+          (!this.canAuthorJudgment || this.judgmentStepCount >= this.maxJudgmentSteps);
+        const idError = isReadonly ? null : validateStepId(step.id);
+
+        return html`
+          <div
+            data-step-header-controls=${ctx.index}
+            style="display: flex; align-items: flex-start; gap: 0.5rem; flex-wrap: wrap; flex: 1; min-width: 240px;"
+          >
+            <div
+              style="display: flex; flex-direction: column; gap: 0.125rem; min-width: 140px; flex: 1;"
+            >
+              <sl-input
+                size="small"
+                label="Step ID"
+                placeholder="e.g. violation_1"
+                ?disabled=${isReadonly}
+                .value=${step.id}
+                data-step-id-input=${ctx.index}
+                @sl-input=${(e: Event) => {
+                  const inp = e.target as HTMLInputElement;
+                  const nextStep: MessagePolicyStep = { ...step, id: inp.value };
+                  ctx.onChange(nextStep);
+                }}
+              ></sl-input>
+              ${idError
+                ? html`
+                    <div
+                      role="alert"
+                      data-step-id-error=${ctx.index}
+                      style="font-size: 0.72rem; color: var(--sl-color-danger-700, #b91c1c);"
+                    >
+                      ${idError}
+                    </div>
+                  `
+                : nothing}
+            </div>
+            <div style="display: flex; align-items: flex-end; gap: 0.25rem;">
+              <sl-select
+                size="small"
+                label="Role"
+                hoist
+                style="min-width: 120px;"
+                ?disabled=${isReadonly}
+                .value=${step.role}
+                data-step-role-select=${ctx.index}
+                @sl-change=${(e: Event) => {
+                  if (isReadonly) return;
+                  const sel = e.target as HTMLSelectElement;
+                  const nextRole = sel.value as MessagePolicyStepRole;
+                  if (nextRole === 'judgment' && judgmentCapReached) return;
+                  const replacement = buildStepForRoleSwitch(step, nextRole, this.steps, ctx.index);
+                  ctx.onChange(replacement);
+                }}
+              >
+                ${admittedCelRoles.map(
+                  (r) =>
+                    html`<sl-option value=${r}>${r === 'guard' ? 'Guard' : 'Violation'}</sl-option>`
+                )}
+                ${showJudgmentOption
+                  ? html`<sl-option value="judgment" ?disabled=${judgmentCapReached}
+                      >Judgment</sl-option
+                    >`
+                  : nothing}
+              </sl-select>
+              <sl-tooltip hoist data-step-role-tooltip=${ctx.index}>
+                <div slot="content" style="white-space: pre-line; text-align: left;">
+                  Judgment: evaluates a System One spec (validated on Save only). Violation: true →
+                  reject message Guard: false → skip this policy (does not reject)
+                </div>
+                <sl-icon-button
+                  name="info-circle"
+                  label="Role descriptions"
+                  data-step-role-info=${ctx.index}
+                ></sl-icon-button>
+              </sl-tooltip>
+            </div>
+          </div>
+        `;
+      },
       detail: (ctx: StepBodyRenderContext<StepListStep>) => {
         const step = ctx.step as MessagePolicyStep;
         if (step.role !== 'judgment' && step.dialect !== 'system_one') {
@@ -1097,51 +1263,44 @@ export class ScionMessagePolicyForm extends LitElement {
     return {
       cel: (ctx: StepBodyRenderContext<StepListStep>) => {
         const step = ctx.step as MessagePolicyStep;
-        const admittedRoles = this.admittedChainRoles;
-        const roleHelp =
-          step.role === 'guard'
-            ? 'Guard: false → skip this policy (does not reject)'
-            : 'Violation: true → reject message';
         const hasErr = Boolean(this.rowErrors[ctx.index]);
 
         return html`
-          <div class="step-body" data-chain-step-body=${ctx.index}>
-            <div class="step-meta-row">
-              <sl-select
-                size="small"
-                label="Role"
-                hoist
-                ?disabled=${ctx.readonly}
-                .value=${step.role}
-                data-step-role-select=${ctx.index}
-                @sl-change=${(e: Event) => {
-                  const sel = e.target as HTMLSelectElement;
-                  const role = sel.value as MessagePolicyStepRole;
-                  ctx.onChange({ ...step, role });
-                }}
-              >
-                ${admittedRoles.map(
-                  (r) =>
-                    html`<sl-option value=${r}>${r === 'guard' ? 'Guard' : 'Violation'}</sl-option>`
-                )}
-              </sl-select>
-              <sl-input
-                size="small"
-                label="Step ID"
-                placeholder="e.g. check_body"
-                ?disabled=${ctx.readonly}
-                .value=${step.id}
-                data-step-id-input=${ctx.index}
-                @sl-input=${(e: Event) => {
-                  const inp = e.target as HTMLInputElement;
-                  const nextStep: MessagePolicyStep = { ...step, id: inp.value };
-                  ctx.onChange(nextStep);
-                }}
-              ></sl-input>
-            </div>
-            <div class="step-role-meaning">${roleHelp}</div>
+          <div class="step-body" data-chain-step-body=${ctx.index} data-cel-step-body=${ctx.index}>
             <div>
-              <label class="field-label" for=${`step-cel-${ctx.index}`}>CEL expression</label>
+              <div
+                style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.25rem;"
+              >
+                <label class="field-label" style="margin: 0;" for=${`step-cel-${ctx.index}`}
+                  >CEL expression</label
+                >
+                <sl-button
+                  size="small"
+                  variant="text"
+                  data-toggle-fields-ref=${ctx.index}
+                  @click=${() => {
+                    this.showFieldsRef = !this.showFieldsRef;
+                  }}
+                >
+                  ${this.showFieldsRef ? 'Hide fields reference' : 'Fields reference'}
+                </sl-button>
+              </div>
+              ${this.showFieldsRef
+                ? html`
+                    <div
+                      class="fields-ref"
+                      data-fields-reference
+                      style="margin-bottom: 0.5rem; padding: 0.5rem 0.625rem; background: var(--scion-surface); border: 1px solid var(--scion-border); border-radius: var(--scion-radius-sm); font-size: 0.75rem;"
+                    >
+                      <strong>CEL activation fields</strong>
+                      <ul style="margin: 0.25rem 0 0 0; padding-left: 1.125rem;">
+                        ${CEL_FIELDS_REFERENCE.map(
+                          (f) => html`<li><code>${f.field}</code> — ${f.desc}</li>`
+                        )}
+                      </ul>
+                    </div>
+                  `
+                : nothing}
               <textarea
                 id=${`step-cel-${ctx.index}`}
                 class="cel-textarea ${hasErr ? 'has-error' : ''}"
@@ -1219,26 +1378,6 @@ export class ScionMessagePolicyForm extends LitElement {
             data-chain-step-body=${ctx.index}
             data-judgment-step-body=${ctx.index}
           >
-            <div class="step-meta-row">
-              <sl-input size="small" label="Role" readonly value="Judgment (system_one)"></sl-input>
-              <sl-input
-                size="small"
-                label="Step ID"
-                placeholder="e.g. classify_risk"
-                ?disabled=${isReadonly}
-                .value=${step.id}
-                data-step-id-input=${ctx.index}
-                @sl-input=${(e: Event) => {
-                  const inp = e.target as HTMLInputElement;
-                  const nextStep: MessagePolicyStep = { ...step, id: inp.value };
-                  ctx.onChange(nextStep);
-                }}
-              ></sl-input>
-            </div>
-            <div class="step-role-meaning">
-              Judgment: evaluates a System One spec (validated on Save only).
-            </div>
-
             ${this.systemOneEnabled
               ? html`
                   <scion-system-one-instance-picker
@@ -1447,6 +1586,27 @@ export class ScionMessagePolicyForm extends LitElement {
     return true;
   }
 
+  private validateClientStepIds(): boolean {
+    for (let i = 0; i < this.steps.length; i++) {
+      const st = this.steps[i];
+      const isJudgmentOff =
+        (st.role === 'judgment' || st.dialect === 'system_one') && !this.systemOneEnabled;
+      if (st.readonly || isJudgmentOff) continue;
+      const err = validateStepId(st.id);
+      if (err) {
+        this.rowErrors = {
+          [i]: {
+            category: 'invalid_step_id',
+            message: err,
+          },
+        };
+        this.formError = `Step #${i + 1}: ${err}`;
+        return false;
+      }
+    }
+    return true;
+  }
+
   private async executeSave(): Promise<void> {
     if (this.saving || !this.projectId || !this.canAuthorChain) return;
 
@@ -1457,7 +1617,7 @@ export class ScionMessagePolicyForm extends LitElement {
     this.verdictFieldErrors = {};
     this.revisionConflict = null;
 
-    if (!this.validateClientOverlap()) {
+    if (!this.validateClientStepIds() || !this.validateClientOverlap()) {
       return;
     }
 
@@ -1512,6 +1672,9 @@ export class ScionMessagePolicyForm extends LitElement {
           this.rowErrors = mapped.rowErrors;
           this.verdictFieldErrors = mapped.verdictFieldErrors;
           this.onUncertainError = mapped.onUncertainError ?? null;
+          if (this.onUncertainError) {
+            this.failureSectionExpanded = true;
+          }
           this.formError = mapped.bannerMessage;
         }
         return;
@@ -1930,36 +2093,13 @@ export class ScionMessagePolicyForm extends LitElement {
         <div class="section">
           <div class="section-header">
             <h3 class="section-title">Policy steps</h3>
-            <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
-              ${this.canAuthorJudgment
-                ? html`
-                    <span class="help-text" data-judgment-cap-counter>
-                      ${this.judgmentStepCount} of ${this.maxJudgmentSteps} judgment steps
-                    </span>
-                    <sl-button
-                      size="small"
-                      variant="default"
-                      ?disabled=${this.judgmentStepCount >= this.maxJudgmentSteps ||
-                      this.steps.length >= this.effectiveMaxSteps}
-                      data-add-judgment-step
-                      @click=${() => this.handleAddJudgmentStep()}
-                    >
-                      <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-                      Judgment
-                    </sl-button>
-                  `
-                : nothing}
-              <sl-button
-                size="small"
-                variant="text"
-                data-toggle-fields-ref
-                @click=${() => {
-                  this.showFieldsRef = !this.showFieldsRef;
-                }}
-              >
-                ${this.showFieldsRef ? 'Hide fields reference' : 'Fields reference'}
-              </sl-button>
-            </div>
+            ${this.canAuthorJudgment && this.maxJudgmentSteps < this.effectiveMaxSteps
+              ? html`
+                  <span class="help-text" data-judgment-cap-counter>
+                    ${this.judgmentStepCount} of ${this.maxJudgmentSteps} judgment steps
+                  </span>
+                `
+              : nothing}
           </div>
 
           ${this.canAuthorJudgment && this.allowlistLoaded && this.allowlistedInstances.length === 0
@@ -1979,33 +2119,17 @@ export class ScionMessagePolicyForm extends LitElement {
                 <sl-alert variant="warning" open data-two-judgment-time-warning>
                   <sl-icon slot="icon" name="clock"></sl-icon>
                   <div>
-                    Two judgment steps share a single System One evaluation time window. If the
-                    shared deadline expires, evaluation resolves through
-                    <code>on_failed</code>.
+                    Judgment steps in this policy run one after another within a shared 1.5 s
+                    budget; later steps may time out and follow the failure setting.
                   </div>
                 </sl-alert>
               `
             : nothing}
-          ${this.showFieldsRef
-            ? html`
-                <div class="fields-ref" data-fields-reference>
-                  <strong>CEL activation fields</strong>
-                  <ul>
-                    ${CEL_FIELDS_REFERENCE.map(
-                      (f) => html`<li><code>${f.field}</code> — ${f.desc}</li>`
-                    )}
-                  </ul>
-                </div>
-              `
-            : nothing}
-          <p class="help-text">
-            Steps run top to bottom. Validation runs on Save only. Guard false skips the policy;
-            violation true rejects the send.
-          </p>
+          <p class="help-text">Steps run top to bottom. Validation runs on Save only.</p>
           <scion-step-list-editor
             data-chain-step-editor
             heading="Steps"
-            addLabel="Add CEL step"
+            addLabel="Add step"
             emptyText="Add at least one violation step."
             .steps=${this.steps}
             .admittedDialects=${this.admittedDialects}
@@ -2019,158 +2143,193 @@ export class ScionMessagePolicyForm extends LitElement {
               this.steps = reconcileChainStepChanges(
                 this.steps,
                 e.detail.steps,
-                this.maxJudgmentSteps
+                this.maxJudgmentSteps,
+                {
+                  syncRoleOnDialectChange: true,
+                  canAuthorJudgment: this.canAuthorJudgment,
+                }
               );
               this.verdictFieldErrors = {};
             }}
           ></scion-step-list-editor>
         </div>
 
-        <div class="section">
-          <h3 class="section-title">Failure &amp; rejection handling</h3>
+        <div class="section" data-failure-section>
+          <button
+            type="button"
+            class="section-toggle"
+            aria-expanded=${String(this.failureSectionExpanded)}
+            data-failure-section-toggle
+            @click=${() => {
+              this.failureSectionExpanded = !this.failureSectionExpanded;
+            }}
+          >
+            <sl-icon
+              name=${this.failureSectionExpanded ? 'chevron-down' : 'chevron-right'}
+            ></sl-icon>
+            <h3 class="section-title">Failure &amp; rejection handling</h3>
+          </button>
 
-          ${this.hasAnyJudgmentStep
+          ${this.failureSectionExpanded
             ? html`
-                <div>
-                  <sl-radio-group
-                    label="On uncertain judgment (required)"
-                    size="small"
-                    .value=${this.onUncertain}
-                    data-input-on-uncertain
-                    @sl-change=${(e: Event) => {
-                      this.onUncertain = (e.target as HTMLInputElement)
-                        .value as MessagePolicyOutcome;
-                    }}
-                  >
-                    <sl-radio-button value="admit">Admit</sl-radio-button>
-                    <sl-radio-button value="reject">Reject</sl-radio-button>
-                  </sl-radio-group>
-                  <p class="help-text">
-                    Applies when a judgment abstains, ties, or a verdict_mapping metric is
-                    unavailable, not applicable, or below floor.
-                  </p>
-                  ${this.onUncertainError
+                <div
+                  data-failure-section-body
+                  style="display: flex; flex-direction: column; gap: 0.75rem;"
+                >
+                  ${this.hasAnyJudgmentStep
                     ? html`
-                        <div class="inline-error" role="alert" data-on-uncertain-error>
-                          ${this.onUncertainError}
+                        <div>
+                          <sl-radio-group
+                            label="On uncertain judgment (required)"
+                            size="small"
+                            .value=${this.onUncertain}
+                            data-input-on-uncertain
+                            @sl-change=${(e: Event) => {
+                              this.onUncertain = (e.target as HTMLInputElement)
+                                .value as MessagePolicyOutcome;
+                            }}
+                          >
+                            <sl-radio-button value="admit">Admit</sl-radio-button>
+                            <sl-radio-button value="reject">Reject</sl-radio-button>
+                          </sl-radio-group>
+                          <p class="help-text">
+                            Applies when a judgment abstains, ties, or a verdict_mapping metric is
+                            unavailable, not applicable, or below floor.
+                          </p>
+                          ${this.onUncertainError
+                            ? html`
+                                <div class="inline-error" role="alert" data-on-uncertain-error>
+                                  ${this.onUncertainError}
+                                </div>
+                              `
+                            : nothing}
                         </div>
                       `
                     : nothing}
+
+                  <sl-radio-group
+                    label="On technical failure"
+                    size="small"
+                    .value=${this.onFailed}
+                    data-input-on-failed
+                    @sl-change=${(e: Event) => {
+                      this.onFailed = (e.target as HTMLInputElement).value as MessagePolicyOutcome;
+                    }}
+                  >
+                    <sl-radio-button value="reject">Reject</sl-radio-button>
+                    <sl-radio-button value="admit">Admit</sl-radio-button>
+                  </sl-radio-group>
+
+                  <div>
+                    <div class="section-header" style="margin-bottom: 0.375rem;">
+                      <span class="field-label" style="margin: 0;"
+                        >Per-reason failure overrides</span
+                      >
+                      <sl-button
+                        size="small"
+                        variant="default"
+                        data-add-failed-reason
+                        @click=${() => {
+                          this.onFailedReasons = [
+                            ...this.onFailedReasons,
+                            { reason: 'timeout', outcome: 'admit' },
+                          ];
+                        }}
+                      >
+                        <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                        Add override
+                      </sl-button>
+                    </div>
+                    ${this.onFailedReasons.map((ov, idx) => {
+                      const selectableReasons = this.hasAnyJudgmentStep
+                        ? KNOWN_SYSTEM_ONE_FAILURE_REASONS
+                        : KNOWN_CEL_FAILURE_REASONS;
+                      // Preserve any already-stored legacy reason (e.g. `chain_disabled`) on its
+                      // existing row so it renders and round-trips untouched on save without being
+                      // offered for new selections. Lock outcome edits on retired keys because R-F
+                      // rejects value changes (only keeping unchanged or removing is allowed).
+                      const isRetiredReason = Boolean(
+                        ov.reason && !selectableReasons.includes(ov.reason)
+                      );
+                      const rowReasons = isRetiredReason
+                        ? [ov.reason, ...selectableReasons]
+                        : selectableReasons;
+                      return html`
+                        <div class="override-row" data-failed-reason-row=${idx}>
+                          <sl-select
+                            size="small"
+                            label="Failure reason"
+                            hoist
+                            .value=${ov.reason}
+                            help-text=${isRetiredReason
+                              ? 'Retired reason; keep unchanged or remove.'
+                              : ''}
+                            @sl-change=${(e: Event) => {
+                              const next = [...this.onFailedReasons];
+                              next[idx] = { ...ov, reason: (e.target as HTMLSelectElement).value };
+                              this.onFailedReasons = next;
+                            }}
+                          >
+                            ${rowReasons.map((r) => html`<sl-option value=${r}>${r}</sl-option>`)}
+                          </sl-select>
+                          <sl-select
+                            size="small"
+                            label="Outcome"
+                            hoist
+                            ?disabled=${isRetiredReason}
+                            .value=${ov.outcome}
+                            @sl-change=${(e: Event) => {
+                              if (isRetiredReason) return;
+                              const next = [...this.onFailedReasons];
+                              next[idx] = {
+                                ...ov,
+                                outcome: (e.target as HTMLSelectElement)
+                                  .value as MessagePolicyOutcome,
+                              };
+                              this.onFailedReasons = next;
+                            }}
+                          >
+                            <sl-option value="reject">reject</sl-option>
+                            <sl-option value="admit">admit</sl-option>
+                          </sl-select>
+                          <sl-icon-button
+                            name="trash"
+                            label="Remove override"
+                            @click=${() => {
+                              this.onFailedReasons = this.onFailedReasons.filter(
+                                (_, i) => i !== idx
+                              );
+                            }}
+                          ></sl-icon-button>
+                        </div>
+                      `;
+                    })}
+                  </div>
+
+                  <div class="field-grid">
+                    <sl-input
+                      label="Reject reason (optional)"
+                      placeholder="Shown to sender when rejected"
+                      .value=${this.rejectReason}
+                      data-input-reject-reason
+                      @sl-input=${(e: Event) => {
+                        this.rejectReason = (e.target as HTMLInputElement).value;
+                      }}
+                    ></sl-input>
+
+                    <sl-input
+                      label="Reject remediation (optional)"
+                      placeholder="How the sender can fix the message"
+                      .value=${this.rejectRemediation}
+                      data-input-reject-remediation
+                      @sl-input=${(e: Event) => {
+                        this.rejectRemediation = (e.target as HTMLInputElement).value;
+                      }}
+                    ></sl-input>
+                  </div>
                 </div>
               `
             : nothing}
-
-          <sl-radio-group
-            label="On technical failure"
-            size="small"
-            .value=${this.onFailed}
-            data-input-on-failed
-            @sl-change=${(e: Event) => {
-              this.onFailed = (e.target as HTMLInputElement).value as MessagePolicyOutcome;
-            }}
-          >
-            <sl-radio-button value="reject">Reject</sl-radio-button>
-            <sl-radio-button value="admit">Admit</sl-radio-button>
-          </sl-radio-group>
-
-          <div>
-            <div class="section-header" style="margin-bottom: 0.375rem;">
-              <span class="field-label" style="margin: 0;">Per-reason failure overrides</span>
-              <sl-button
-                size="small"
-                variant="default"
-                data-add-failed-reason
-                @click=${() => {
-                  this.onFailedReasons = [
-                    ...this.onFailedReasons,
-                    { reason: 'timeout', outcome: 'admit' },
-                  ];
-                }}
-              >
-                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-                Add override
-              </sl-button>
-            </div>
-            ${this.onFailedReasons.map((ov, idx) => {
-              const selectableReasons = this.hasAnyJudgmentStep
-                ? KNOWN_SYSTEM_ONE_FAILURE_REASONS
-                : KNOWN_CEL_FAILURE_REASONS;
-              // Preserve any already-stored legacy reason (e.g. `chain_disabled`) on its
-              // existing row so it renders and round-trips untouched on save without being
-              // offered for new selections. Lock outcome edits on retired keys because R-F
-              // rejects value changes (only keeping unchanged or removing is allowed).
-              const isRetiredReason = Boolean(ov.reason && !selectableReasons.includes(ov.reason));
-              const rowReasons = isRetiredReason
-                ? [ov.reason, ...selectableReasons]
-                : selectableReasons;
-              return html`
-                <div class="override-row" data-failed-reason-row=${idx}>
-                  <sl-select
-                    size="small"
-                    label="Failure reason"
-                    hoist
-                    .value=${ov.reason}
-                    help-text=${isRetiredReason ? 'Retired reason; keep unchanged or remove.' : ''}
-                    @sl-change=${(e: Event) => {
-                      const next = [...this.onFailedReasons];
-                      next[idx] = { ...ov, reason: (e.target as HTMLSelectElement).value };
-                      this.onFailedReasons = next;
-                    }}
-                  >
-                    ${rowReasons.map((r) => html`<sl-option value=${r}>${r}</sl-option>`)}
-                  </sl-select>
-                  <sl-select
-                    size="small"
-                    label="Outcome"
-                    hoist
-                    ?disabled=${isRetiredReason}
-                    .value=${ov.outcome}
-                    @sl-change=${(e: Event) => {
-                      if (isRetiredReason) return;
-                      const next = [...this.onFailedReasons];
-                      next[idx] = {
-                        ...ov,
-                        outcome: (e.target as HTMLSelectElement).value as MessagePolicyOutcome,
-                      };
-                      this.onFailedReasons = next;
-                    }}
-                  >
-                    <sl-option value="reject">reject</sl-option>
-                    <sl-option value="admit">admit</sl-option>
-                  </sl-select>
-                  <sl-icon-button
-                    name="trash"
-                    label="Remove override"
-                    @click=${() => {
-                      this.onFailedReasons = this.onFailedReasons.filter((_, i) => i !== idx);
-                    }}
-                  ></sl-icon-button>
-                </div>
-              `;
-            })}
-          </div>
-
-          <div class="field-grid">
-            <sl-input
-              label="Reject reason (optional)"
-              placeholder="Shown to sender when rejected"
-              .value=${this.rejectReason}
-              data-input-reject-reason
-              @sl-input=${(e: Event) => {
-                this.rejectReason = (e.target as HTMLInputElement).value;
-              }}
-            ></sl-input>
-
-            <sl-input
-              label="Reject remediation (optional)"
-              placeholder="How the sender can fix the message"
-              .value=${this.rejectRemediation}
-              data-input-reject-remediation
-              @sl-input=${(e: Event) => {
-                this.rejectRemediation = (e.target as HTMLInputElement).value;
-              }}
-            ></sl-input>
-          </div>
         </div>
 
         <div class="form-footer">
