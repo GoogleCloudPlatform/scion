@@ -47,12 +47,14 @@ type HookStore struct {
 	OnCreateAgent                             func(ctx context.Context, agent *store.Agent) error
 	OnCreateAgentDelegatedCredential          func(ctx context.Context, cred *store.AgentDelegatedCredential) error
 	OnCreateAgentDelegationGrant              func(ctx context.Context, grant *store.AgentDelegationGrant) error
+	OnCreateFederatedUser                     func(ctx context.Context, user *store.User) error
 	OnCreateMessage                           func(ctx context.Context, msg *store.Message) error
 	OnCreateMutationAudit                     func(ctx context.Context, r *store.MutationAuditRecord) error
 	OnCreateNotification                      func(ctx context.Context, notif *store.Notification) error
 	OnCreateNotificationSubscription          func(ctx context.Context, sub *store.NotificationSubscription) error
 	OnCreateUser                              func(ctx context.Context, user *store.User) error
 	OnCreateUserAccessToken                   func(ctx context.Context, token *store.UserAccessToken) error
+	OnCreateVisitorRoleBinding                func(ctx context.Context, rb *store.RoleBinding) (*store.RoleBinding, error)
 	OnDeactivateAgentServiceAccountAssigns    func(ctx context.Context, agentID string, d store.Deactivation) (int, error)
 	OnDeactivateDelegationEdgesForDelegate    func(ctx context.Context, delegateType, delegateID string, d store.Deactivation) (int, error)
 	OnDeleteAgent                             func(ctx context.Context, id string) error
@@ -93,6 +95,8 @@ type HookStore struct {
 	OnHasOutstandingBrokerDispatch            func(ctx context.Context, agentID, op string) (bool, error)
 	OnIsEmailAllowListed                      func(ctx context.Context, email string) (bool, error)
 	OnIsUserInvitedOrActive                   func(ctx context.Context, email string) (bool, error)
+	OnLinkFederatedIdentity                   func(ctx context.Context, userID, issuer, subject, email string) (*store.ExternalIdentityBinding, error)
+	OnLinkPendingFederatedUser                func(ctx context.Context, userID, issuer, subject, email string) (*store.User, error)
 	OnListAccessConstraints                   func(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error)
 	OnListAgentMembers                        func(ctx context.Context, filter store.AgentFilter, sort, dir string, max int) ([]store.AgentMember, error)
 	OnListAgents                              func(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error)
@@ -742,4 +746,32 @@ func (h *HookStore) WithTx(ctx context.Context, fn func(tx store.Store) error) e
 		return h.OnWithTx(ctx, fn)
 	}
 	return h.Store.WithTx(ctx, fn)
+}
+
+func (h *HookStore) CreateFederatedUser(ctx context.Context, user *store.User) error {
+	if h.OnCreateFederatedUser != nil && h.Fault.Active() {
+		return h.OnCreateFederatedUser(ctx, user)
+	}
+	return h.Store.CreateFederatedUser(ctx, user)
+}
+
+func (h *HookStore) CreateVisitorRoleBinding(ctx context.Context, rb *store.RoleBinding) (*store.RoleBinding, error) {
+	if h.OnCreateVisitorRoleBinding != nil && h.Fault.Active() {
+		return h.OnCreateVisitorRoleBinding(ctx, rb)
+	}
+	return h.Store.CreateVisitorRoleBinding(ctx, rb)
+}
+
+func (h *HookStore) LinkFederatedIdentity(ctx context.Context, userID, issuer, subject, email string) (*store.ExternalIdentityBinding, error) {
+	if h.OnLinkFederatedIdentity != nil && h.Fault.Active() {
+		return h.OnLinkFederatedIdentity(ctx, userID, issuer, subject, email)
+	}
+	return h.Store.LinkFederatedIdentity(ctx, userID, issuer, subject, email)
+}
+
+func (h *HookStore) LinkPendingFederatedUser(ctx context.Context, userID, issuer, subject, email string) (*store.User, error) {
+	if h.OnLinkPendingFederatedUser != nil && h.Fault.Active() {
+		return h.OnLinkPendingFederatedUser(ctx, userID, issuer, subject, email)
+	}
+	return h.Store.LinkPendingFederatedUser(ctx, userID, issuer, subject, email)
 }

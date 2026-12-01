@@ -141,6 +141,7 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/admin/scheduler":                               "hub-admin:scheduler",
 	"/api/v1/admin/allow-list":                              "hub-admin:allow-list",
 	"/api/v1/admin/allow-list/":                             "hub-admin:allow-list",
+	"/api/v1/admin/federated-workloads":                     "hub-admin:server-config",
 	"/api/v1/admin/users/invite/bulk":                       "hub-admin:invite",
 	"/api/v1/admin/users/invite":                            "hub-admin:invite",
 	"/api/v1/admin/invites":                                 "hub-admin:invite",
