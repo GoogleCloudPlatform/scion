@@ -45,6 +45,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/registry"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -3195,6 +3196,12 @@ type Server struct {
 	// glCooldown overrides the process-wide GitLab rate-limit cooldown tracker
 	// (tests only). nil uses sharedGitLabCooldown.
 	glCooldown *scmfetch.Cooldown
+	// templateBitbucketClient fetches Bitbucket template sources for import.
+	// nil selects the default client (getImportBitbucketClient); tests replace it.
+	templateBitbucketClient *bitbucketfetch.Client
+	// bbCooldown overrides the process-wide Bitbucket rate-limit cooldown
+	// tracker (tests only). nil uses sharedBitbucketCooldown.
+	bbCooldown *scmfetch.Cooldown
 	// skillGitHubDoer overrides the HTTP transport used by Hub skill resolution
 	// (tests only). nil uses remotefetch (NetworkVetted hosted, NetworkSystem
 	// workstation).

@@ -74,8 +74,14 @@ type TarExtractOptions struct {
 	// ExpectedSHA, when non-empty, is verified against the archive's PAX
 	// global header comment.
 	ExpectedSHA string
+	// RequireTopDirContains, when non-empty, requires every archive entry
+	// in SubPath mode to share a single top-level directory whose name
+	// contains this case-insensitive substring (for example a Bitbucket
+	// 12-hex commit SHA prefix).
+	RequireTopDirContains string
 	// Tree, when non-nil and not truncated, is verified against the written
-	// files and their git blob SHAs (SubPath mode only).
+	// files, their git blob SHAs (when File.BlobSHA is non-empty), and their
+	// byte sizes (when File.Size >= 0) (SubPath mode only).
 	Tree *Tree
 	// Limits bounds the extraction.
 	Limits Limits
@@ -169,6 +175,7 @@ func ExtractTarGz(r io.Reader, dst *os.Root, opts TarExtractOptions) (ExtractRes
 		callWritten int64
 		skipped     SkipCounts
 		actualBlobs = make(map[string]string)
+		actualSizes = make(map[string]int64)
 	)
 	budget := opts.Budget
 	if budget == nil {
@@ -290,6 +297,11 @@ func ExtractTarGz(r io.Reader, dst *os.Root, opts TarExtractOptions) (ExtractRes
 				continue
 			}
 		} else {
+			if opts.RequireTopDirContains != "" {
+				if err := checkTopDirContains(hdr.Name, &top, opts.RequireTopDirContains, prov, repo); err != nil {
+					return ExtractResult{Skipped: skipped}, err
+				}
+			}
 			// Decide whether the entry falls inside subPath on the raw tar name
 			// first, skipping out-of-scope entries so an unusual filename or
 			// device elsewhere in the repository does not abort a sub-path fetch.
@@ -460,6 +472,7 @@ func ExtractTarGz(r io.Reader, dst *os.Root, opts TarExtractOptions) (ExtractRes
 		}
 		if blobHash != nil {
 			actualBlobs[dests[0]] = hex.EncodeToString(blobHash.Sum(nil))
+			actualSizes[dests[0]] = n
 		}
 	}
 
@@ -483,6 +496,9 @@ func ExtractTarGz(r io.Reader, dst *os.Root, opts TarExtractOptions) (ExtractRes
 			}
 			if tf.BlobSHA != "" && gotSHA != tf.BlobSHA {
 				return ExtractResult{Skipped: skipped}, &Error{Kind: KindUpstream, Provider: prov, Repo: repo, Hint: "archive file blob SHA mismatch"}
+			}
+			if tf.Size >= 0 && actualSizes[rel] != tf.Size {
+				return ExtractResult{Skipped: skipped}, &Error{Kind: KindUpstream, Provider: prov, Repo: repo, Hint: "archive file size does not match listing"}
 			}
 		}
 		for _, tf := range opts.Tree.Files {
@@ -515,6 +531,29 @@ func parseStrictTarPath(rawName string, top *string, prov scm.Provider, repo str
 		return "", &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive has more than one top-level directory"}
 	}
 	return rel, nil
+}
+
+func checkTopDirContains(rawName string, top *string, substr string, prov scm.Provider, repo string) error {
+	if rawName == "" || strings.HasPrefix(rawName, "/") || strings.ContainsAny(rawName, "\x00\\") {
+		return &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "unsafe archive entry path"}
+	}
+	trimmed := strings.TrimSuffix(rawName, "/")
+	if trimmed == "" {
+		return &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "unsafe archive entry path"}
+	}
+	head, _, _ := strings.Cut(trimmed, "/")
+	if head == "" || head == "." || head == ".." {
+		return &Error{Kind: KindUnsupportedContent, Provider: prov, Repo: repo, Hint: "archive contains unsafe path segment"}
+	}
+	if *top == "" {
+		if !strings.Contains(strings.ToLower(head), strings.ToLower(substr)) {
+			return &Error{Kind: KindUpstream, Provider: prov, Repo: repo, Hint: "archive top-level directory does not contain expected commit prefix"}
+		}
+		*top = head
+	} else if head != *top {
+		return &Error{Kind: KindUpstream, Provider: prov, Repo: repo, Hint: "archive has more than one top-level directory"}
+	}
+	return nil
 }
 
 func onRootPath(roots []string, rel string) bool {

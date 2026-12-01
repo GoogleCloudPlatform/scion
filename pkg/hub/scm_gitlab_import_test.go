@@ -836,7 +836,7 @@ func TestSCMImport_ExperimentOffAndUnsupportedProviders(t *testing.T) {
 		assert.Empty(t, fake.Requests(), "gitlabfetch must not run while scm.multi_provider is off")
 	})
 
-	t.Run("experiment on fails ADO and Bitbucket cleanly without generic fallback", func(t *testing.T) {
+	t.Run("experiment on fails unregistered ADO cleanly without generic fallback", func(t *testing.T) {
 		setSCMMultiProviderExperiment(t, srv, true)
 		downloadCalled := false
 		origOverride := importDownloadOverride
@@ -852,8 +852,6 @@ func TestSCMImport_ExperimentOffAndUnsupportedProviders(t *testing.T) {
 		}{
 			{"https://dev.azure.com/org/proj/_git/repo", "Azure DevOps source imports are not yet supported"},
 			{"https://myorg.visualstudio.com/proj/_git/repo", "Azure DevOps source imports are not yet supported"},
-			{"https://bitbucket.org/ws/repo/src/main/tmpl", "Bitbucket source imports are not yet supported"},
-			{"https://bitbucket.org/ws/repo/get/main.tar.gz", "Bitbucket source imports are not yet supported"},
 		}
 		for _, tc := range cases {
 			downloadCalled = false
