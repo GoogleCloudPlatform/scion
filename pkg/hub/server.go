@@ -1926,7 +1926,6 @@ type RemoteCreateAgentRequest struct {
 	projectGitRemote   string
 	projectBoundTokens []string
 	noAuthProjectToken string
-	scmGitDelivery     scmGitDeliveryResult
 	// CreatorName is the human-readable identity of who created this agent.
 	// Injected as the SCION_CREATOR environment variable in the agent container.
 	CreatorName string `json:"creatorName,omitempty"`
@@ -6660,7 +6659,6 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	dispatcher.SetDispatchExperimentsProvider(s.dispatchExperiments)
 	dispatcher.SetAgentSecretsEnabledProvider(func() bool { return s.experimentEnabled(experiments.AgentSecrets) })
 	dispatcher.SetProjectSSHKeyEnabledProvider(func() bool { return s.experimentEnabled(experiments.ProjectSSHKey) })
-	dispatcher.SetSCMMultiProviderEnabledProvider(func() bool { return s.experimentEnabled(experiments.SCMMultiProvider) })
 	dispatcher.SetConduitPolicyProvider(s.conduitAgentPolicy)
 
 	// Set image registry so bare image names are rewritten before dispatch.

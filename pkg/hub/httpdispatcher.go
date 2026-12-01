@@ -384,9 +384,6 @@ type HTTPAgentDispatcher struct {
 	// projectSSHKeyEnabledProvider reports whether the git.project_ssh_key
 	// experiment is enabled, read at each dispatch. Nil means disabled.
 	projectSSHKeyEnabledProvider func() bool
-	// scmMultiProviderEnabledProvider reports whether the scm.multi_provider
-	// experiment is enabled, read at each dispatch. Nil means disabled.
-	scmMultiProviderEnabledProvider func() bool
 }
 
 // NewHTTPAgentDispatcher creates a new HTTP-based agent dispatcher.
@@ -1503,17 +1500,10 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	req.AvailableAsNeededKeys = injReq.AvailableAsNeededKeys
 	req.InlineConfig = injReq.InlineConfig
 	req.projectBoundTokens = injRes.ProjectBoundTokens()
-	var ownAppTok string
-	if len(req.projectBoundTokens) > 0 {
-		ownAppTok = req.projectBoundTokens[0]
-	}
-	req.ResolvedSecrets, req.scmGitDelivery = d.deliverSCMGitToken(
-		ctx, newDeliverySelector(d.authzService, agent, PurposeDispatch), agent, req.projectGitRemote, req.ResolvedEnv, &req.EnvClassifications, req.ResolvedSecrets, ownAppTok, noAuth,
-	)
 
-	// A personal git token goes only to a recorded remote on the provider's
-	// allowed host (personal_git_token.go). This runs after secret resolution
-	// and token minting, when the token git will see is known.
+	// A personal git token goes only to a recorded remote on the GitHub
+	// host (personal_git_token.go). This runs after secret resolution and
+	// the App mint, when the token git will see is known.
 	d.restrictCreateRequestTokenRemote(req)
 
 	// Project-scoped SSH git key (design §3.9.3): populated only when
@@ -2409,10 +2399,6 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreate(ctx context.Context, agent *st
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
-	if err := d.gitProviderContainerPrecheck(ctx, agent); err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		return nil, err
-	}
 
 	req, err := d.buildCreateRequestFor(ctx, agent, "DispatchAgentCreate", failOnSecretResolutionError)
 	if err != nil {
@@ -2571,9 +2557,6 @@ func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.C
 		return err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
-		return err
-	}
-	if err := d.gitProviderContainerPrecheck(ctx, agent); err != nil {
 		return err
 	}
 
@@ -2851,9 +2834,6 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreateWithGather(ctx context.Context,
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
 		return nil, err
 	}
-	if err := d.gitProviderContainerPrecheck(ctx, agent); err != nil {
-		return nil, err
-	}
 
 	req, err := d.buildCreateRequestFor(ctx, agent, "DispatchAgentCreateWithGather", failOnSecretResolutionError)
 	if err != nil {
@@ -3089,9 +3069,6 @@ func (d *HTTPAgentDispatcher) finalizeEnv(ctx context.Context, agent *store.Agen
 		return nil, err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
-		return nil, err
-	}
-	if err := d.gitProviderContainerPrecheck(ctx, agent); err != nil {
 		return nil, err
 	}
 
@@ -4247,22 +4224,13 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	resolvedEnv = injReq.ResolvedEnv
 	envClassifications = injReq.EnvClassifications
 	resolvedSecrets = injReq.ResolvedSecrets
-	var appToken string
-	if b := injRes.ProjectBoundTokens(); len(b) > 0 {
-		appToken = b[0]
-	}
-	var scmDelivery scmGitDeliveryResult
-	resolvedSecrets, scmDelivery = d.deliverSCMGitToken(ctx, sel, agent, projectInfo.gitRemote, resolvedEnv, &envClassifications, resolvedSecrets, appToken, noAuth)
 	projectToken := gitToken.projectBound()
 	// Defense in depth: the noAuth fetch above is already skipped for installation-only agents.
-	if usesInstallationGitHubToken(agent) || scmDelivery.clearLegacyProject {
+	if usesInstallationGitHubToken(agent) {
 		projectToken = ""
 	}
-	if scmDelivery.projectToken != "" {
-		projectToken = scmDelivery.projectToken
-	}
-	// A personal git token goes only to a recorded remote on the provider's
-	// allowed host (personal_git_token.go).
+	// A personal git token goes only to a recorded remote on the GitHub
+	// host (personal_git_token.go).
 	d.restrictPersonalTokenRemote(gitTokenDispatch{
 		projectID:   agent.ProjectID,
 		gitRemote:   projectInfo.gitRemote,
@@ -4271,10 +4239,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		boundTokens: injRes.ProjectBoundTokens(),
 		// The project's own token, for an agent without credentials (as
 		// create passes it): it is not in secrets.
-		projectToken:          projectToken,
-		multiProvider:         scmDelivery.multiProvider,
-		provider:              scmDelivery.provider,
-		resolvedProviderToken: scmDelivery.resolvedToken,
+		projectToken: projectToken,
 	}, &wsSpec.GitClone, &wsSpec.SharedWorkspaceClone)
 	gitSSH, err := d.resolveDispatchGitSSH(ctx, agent, projectInfo.gitRemote, wsSpec.GitClone, wsSpec.SharedWorkspaceClone)
 	if err != nil {
@@ -4430,10 +4395,6 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		return nil, err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		return nil, err
-	}
-	if err := d.gitProviderContainerPrecheck(ctx, agent); err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
@@ -4874,9 +4835,6 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		return err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
-		return err
-	}
-	if err := d.gitProviderContainerPrecheck(ctx, agent); err != nil {
 		return err
 	}
 	ctx = withRecordedRuntime(ctx, agent.Runtime)

@@ -976,7 +976,6 @@ var launchFailureText = map[string]string{
 	api.LaunchCodeTelemetryEnforcementUnsupported: "the runtime broker does not support enforced telemetry; upgrade the broker",
 	api.LaunchCodeGitSSHUnsupportedByBroker:       "the runtime broker does not support project ssh git keys; upgrade the broker",
 	api.LaunchCodeGitSSHUnsupportedByRuntime:      "this runtime does not support project ssh git keys",
-	api.LaunchCodeGitProviderUnsupported:          "git provider is not yet supported in agent containers",
 	api.LaunchCodeBudgetExhausted:                 "the token budget has been exhausted",
 	api.LaunchCodeBudgetUnmeasured:                "the harness is not measured for token usage under this project's policy",
 	api.LaunchCodeInvalidMaxDuration:              "invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)",

@@ -317,12 +317,10 @@ const ConversationLifecycle = "hub.conversation_lifecycle"
 // SCMMultiProvider gates multi-provider SCM support (GitLab, Azure DevOps,
 // Bitbucket) in the Hub (ptone/scion#1421): default-allowing their SaaS web
 // hosts in CheckHubImportSource, routing their import URLs through the
-// scmfetch.Registry with provider-scoped credentials, resolving per-provider
-// git HTTPS credentials (host-side clones and in-container GitLab/Azure DevOps
-// delivery with cross-provider isolation), and refusing in-container agent
-// launches for Bitbucket projects until container auth support ships. While
-// off, only GitHub is default-allowed and routed through the SCM fetcher, and
-// git credential resolution stays unchanged.
+// scmfetch.Registry with provider-scoped credentials, and resolving
+// per-provider git HTTPS credentials for Hub and host-side git operations.
+// While off, only GitHub is default-allowed and routed through the SCM
+// fetcher, and git credential resolution stays unchanged.
 const SCMMultiProvider = "scm.multi_provider"
 
 // PortView gates the page view mode of the agent port proxy
@@ -1706,7 +1704,7 @@ var compiled = []Experiment{
 	{
 		Name:        SCMMultiProvider,
 		Title:       "Multi-provider SCM",
-		Description: "Enables multi-provider SCM imports (GitLab, Azure DevOps, Bitbucket), per-provider git HTTPS credential resolution (host-side clones and in-container GitLab/Azure DevOps delivery), and refuses in-container agent launches in Bitbucket projects until Bitbucket container auth is supported (ptone/scion#1421). While off, only GitHub is default-allowed and git credential resolution is unchanged.",
+		Description: "Enables multi-provider SCM imports (GitLab, Azure DevOps, Bitbucket) and per-provider git HTTPS credential resolution for Hub and host-side git operations (ptone/scion#1421). While off, only GitHub is default-allowed and git credential resolution is unchanged.",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,

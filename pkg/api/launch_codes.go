@@ -124,10 +124,6 @@ const (
 	// SSH git key, but the target container runtime cannot deliver it to
 	// in-memory storage (design §3.9.4, D10(a)).
 	LaunchCodeGitSSHUnsupportedByRuntime = "git_ssh_unsupported_by_runtime"
-	// LaunchCodeGitProviderUnsupported: the project's git remote uses a
-	// provider (such as Bitbucket) that is not yet supported for in-container
-	// git authentication.
-	LaunchCodeGitProviderUnsupported = "git_provider_unsupported"
 
 	// LaunchCodeImagePullFailed: the agent image could not be pulled
 	// (Kubernetes ImagePullBackOff or ErrImagePull, or a failed local

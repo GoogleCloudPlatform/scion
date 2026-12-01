@@ -166,41 +166,22 @@ func (d *HTTPAgentDispatcher) personalTokenGitHubHost() string {
 // the project-scope GITHUB_TOKEN it put into the env itself ("" when none; the
 // no-auth path).
 type gitTokenDispatch struct {
-	projectID             string
-	gitRemote             string
-	env                   map[string]string
-	secrets               []ResolvedSecret
-	boundTokens           []string
-	projectToken          string
-	multiProvider         bool
-	provider              scm.Provider
-	resolvedProviderToken string
+	projectID    string
+	gitRemote    string
+	env          map[string]string
+	secrets      []ResolvedSecret
+	boundTokens  []string
+	projectToken string
 }
 
 // withholdTokenRemote reports whether the dispatch must send no token remote
 // (api.GitCloneConfig.TokenRemote), so that sciontool init, sciontool
 // provision and the shared-workspace helper offer git no token at all. It is
-// true when the recorded remote is not on the allowed provider host and the
-// token git would see is not positively project-bound (gitTokenProjectBound).
+// true when the recorded remote is not on the GitHub host and the token git
+// would see is not positively project-bound (gitTokenProjectBound).
 func (d *HTTPAgentDispatcher) withholdTokenRemote(td gitTokenDispatch) bool {
 	if td.gitRemote == "" {
 		return false // no token remote is sent anyway
-	}
-	if td.multiProvider {
-		if !td.provider.Valid() {
-			return true
-		}
-		// Non-GitHub providers: require every GITHUB_TOKEN candidate currently
-		// bound for the container to equal the token resolved for td.provider
-		// (constant-time). Re-evaluated after finalize-env so a caller-submitted
-		// GITHUB_TOKEN PAT can never be offered to gitlab.com or dev.azure.com.
-		if td.provider != scm.GitHub && !gitTokenMatchesResolved(td.env, td.secrets, td.resolvedProviderToken) {
-			return true
-		}
-		if personalTokenHostAllowedForProvider(td.gitRemote, td.provider, d.personalTokenGitHubHost()) {
-			return false
-		}
-		return !gitTokenProjectBound(td)
 	}
 	if personalTokenHostAllowed(td.gitRemote, d.personalTokenGitHubHost()) {
 		return false
@@ -208,48 +189,16 @@ func (d *HTTPAgentDispatcher) withholdTokenRemote(td gitTokenDispatch) bool {
 	return !gitTokenProjectBound(td)
 }
 
-// gitTokenMatchesResolved reports whether at least one GITHUB_TOKEN candidate
-// is present in env or environment-type secrets and every candidate equals
-// resolved in constant time.
-func gitTokenMatchesResolved(env map[string]string, secrets []ResolvedSecret, resolved string) bool {
-	if resolved == "" {
-		return false
-	}
-	candidates := 0
-	for _, s := range secrets {
-		if s.Type != "" && s.Type != "environment" {
-			continue
-		}
-		target := s.Target
-		if target == "" {
-			target = s.Name
-		}
-		if target != provision.GitTokenEnv {
-			continue
-		}
-		candidates++
-		if subtle.ConstantTimeCompare([]byte(s.Value), []byte(resolved)) != 1 {
-			return false
-		}
-	}
-	if v := env[provision.GitTokenEnv]; v != "" {
-		candidates++
-		if subtle.ConstantTimeCompare([]byte(v), []byte(resolved)) != 1 {
-			return false
-		}
-	}
-	return candidates > 0
-}
-
-// gitTokenProjectBound reports whether every git token the agent can see under
-// GITHUB_TOKEN is project-bound. The candidates are the env value and every
+// gitTokenProjectBound reports whether every GITHUB_TOKEN the agent can see
+// is project-bound. The candidates are the env value and every
 // environment-type secret projected to GITHUB_TOKEN. A secret candidate is
 // project-bound only when the hub resolved it from the project scope. The env
-// value is project-bound only when it equals the App installation token minted
-// for the agent's own project in this dispatch, the project-scope token the
-// dispatch itself put into the env, or a project-scope secret candidate. No
-// candidate at all is not project-bound: the token then comes from somewhere
-// the hub does not see (the caller's env at gather, or the broker).
+// value is project-bound only when it equals the App installation token
+// minted for the agent's own project in this dispatch, the project-scope
+// GITHUB_TOKEN the dispatch itself put into the env, or a project-scope
+// secret candidate. No candidate at all is not project-bound: the token then
+// comes from somewhere the hub does not see (the caller's env at gather, or
+// the broker).
 func gitTokenProjectBound(td gitTokenDispatch) bool {
 	bound := make([]string, 0, len(td.boundTokens)+1)
 	bound = append(bound, td.boundTokens...)
@@ -296,23 +245,18 @@ func withoutTokenRemote(gc *api.GitCloneConfig) *api.GitCloneConfig {
 
 // restrictPersonalTokenRemote clears the token remote of both clone settings
 // when withholdTokenRemote says so. It only ever clears, so running it again
-// after finalize-env is safe.
+// after more env is merged (finalize-env) is safe.
 func (d *HTTPAgentDispatcher) restrictPersonalTokenRemote(td gitTokenDispatch, gitClone, sharedClone **api.GitCloneConfig) {
 	if (*gitClone == nil || (*gitClone).TokenRemote == "") && (*sharedClone == nil || (*sharedClone).TokenRemote == "") {
 		return
 	}
-	if d.withholdTokenRemote(td) {
-		if td.multiProvider {
-			d.log.Info("git token not offered: no credential was resolved for the project's git provider or remote",
-				"project_id", td.projectID, "provider", string(td.provider))
-		} else {
-			d.log.Info("git token not offered: the project's git remote is not on the GitHub host and the token is not the project's own",
-				"project_id", td.projectID)
-		}
-		*gitClone = withoutTokenRemote(*gitClone)
-		*sharedClone = withoutTokenRemote(*sharedClone)
+	if !d.withholdTokenRemote(td) {
 		return
 	}
+	d.log.Info("git token not offered: the project's git remote is not on the GitHub host and the token is not the project's own",
+		"project_id", td.projectID)
+	*gitClone = withoutTokenRemote(*gitClone)
+	*sharedClone = withoutTokenRemote(*sharedClone)
 }
 
 // restrictCreateRequestTokenRemote applies restrictPersonalTokenRemote to a
@@ -321,22 +265,12 @@ func (d *HTTPAgentDispatcher) restrictCreateRequestTokenRemote(req *RemoteCreate
 	if req == nil || req.Config == nil {
 		return
 	}
-	projectToken := req.noAuthProjectToken
-	if req.scmGitDelivery.clearLegacyProject {
-		projectToken = ""
-	}
-	if req.scmGitDelivery.projectToken != "" {
-		projectToken = req.scmGitDelivery.projectToken
-	}
 	d.restrictPersonalTokenRemote(gitTokenDispatch{
-		projectID:             req.ProjectID,
-		gitRemote:             req.projectGitRemote,
-		env:                   req.ResolvedEnv,
-		secrets:               req.ResolvedSecrets,
-		boundTokens:           req.projectBoundTokens,
-		projectToken:          projectToken,
-		multiProvider:         req.scmGitDelivery.multiProvider,
-		provider:              req.scmGitDelivery.provider,
-		resolvedProviderToken: req.scmGitDelivery.resolvedToken,
+		projectID:    req.ProjectID,
+		gitRemote:    req.projectGitRemote,
+		env:          req.ResolvedEnv,
+		secrets:      req.ResolvedSecrets,
+		boundTokens:  req.projectBoundTokens,
+		projectToken: req.noAuthProjectToken,
 	}, &req.Config.GitClone, &req.Config.SharedWorkspaceClone)
 }
