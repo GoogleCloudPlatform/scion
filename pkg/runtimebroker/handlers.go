@@ -890,7 +890,8 @@ func (s *Server) attachSkillResolver(ctx context.Context, r *http.Request, in sk
 			}, nil
 		}
 
-		router := buildSkillRouter(hubResolver, ghResolver, agent.NewGCPSkillResolver(gcpLookup))
+		scmResolver := agent.NewSCMSkillResolver(nil, in.ResolvedEnv, in.ProvisionCredentials, s.ghResolutionCache)
+		router := buildSkillRouter(hubResolver, ghResolver, agent.NewGCPSkillResolver(gcpLookup), scmResolver)
 
 		var resolver agent.SkillResolver = router
 		if s.skCache != nil {

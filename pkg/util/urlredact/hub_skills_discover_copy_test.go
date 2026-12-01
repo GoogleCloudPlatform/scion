@@ -15,7 +15,6 @@
 package urlredact
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -63,16 +62,13 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 			"sourceUrl must be an https://github.com/... URL", nil)
 		return
 	}
-	if hostEntry.Provider != scm.GitHub {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-			fmt.Sprintf("skill discovery from %s is not yet supported", hostEntry.Provider.DisplayName()), nil)
-		return
-	}
 
 	// Canonicalize before anything downstream sees the URL:
 	//
 	//   - Lowercase the host via hostEntry.WebHost so downstream host matching
-	//     always sees the canonical lowercase host.
+	//     always sees the canonical lowercase host. For Azure DevOps (including
+	//     legacy *.visualstudio.com URLs), canonicalize via scm.ParseRemote and
+	//     keep only validated path/version query parameters.
 	//   - Split off a ?token=SECRET_NAME suffix. A skill URI may name the secret
 	//     used to resolve it, but discoverResourceDirs builds child URLs by plain
 	//     concatenation ("<sourceURL>/<child>"), which would bury the query
@@ -106,14 +102,36 @@ func hubSkillsDiscoverBase(sourceURL string) (out string) {
 	if hasToken {
 		tokenSuffix = "?token=" + tokenName
 	}
-	u.Host = hostEntry.WebHost
 	u.User = nil
-	u.RawQuery = ""
 	// A bare trailing '?' (".../skills?" or ".../skills?#notes") parses with an
 	// empty RawQuery but ForceQuery set, and u.String() would still write the
 	// '?': base and every child URL would carry it.
 	u.ForceQuery = false
 	u.Fragment = ""
+	if hostEntry.Provider == scm.AzureDevOps {
+		if repo, rerr := scm.ParseRemote("https://"+strings.ToLower(u.Hostname())+u.EscapedPath(), scm.DefaultHostTable()); rerr == nil && repo.Provider == scm.AzureDevOps && len(repo.Path) == 3 {
+			u.Host = hostEntry.WebHost
+			u.Path = "/" + repo.Path[0] + "/" + repo.Path[1] + "/_git/" + repo.Path[2]
+			u.RawPath = ""
+		} else {
+			u.Host = hostEntry.WebHost
+		}
+		cleanQuery := url.Values{}
+		if u.RawQuery != "" && !strings.Contains(u.RawQuery, ";") {
+			if q, qerr := url.ParseQuery(u.RawQuery); qerr == nil {
+				if p := q.Get("path"); p != "" {
+					cleanQuery.Set("path", p)
+				}
+				if v := q.Get("version"); v != "" {
+					cleanQuery.Set("version", v)
+				}
+			}
+		}
+		u.RawQuery = cleanQuery.Encode()
+	} else {
+		u.Host = hostEntry.WebHost
+		u.RawQuery = ""
+	}
 	base := u.String()
 	_ = tokenSuffix
 	return base

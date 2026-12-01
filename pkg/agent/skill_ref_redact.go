@@ -56,7 +56,7 @@ func RedactSkillRef(uri string) string {
 
 // skillSchemes are the skill reference schemes whose references can be
 // shown as they are (see isSkillSchemeRefShown).
-var skillSchemes = []string{"gh://", "gcp-skill://", "skill://"}
+var skillSchemes = []string{"gh://", "gl://", "ado://", "bb://", "gcp-skill://", "skill://"}
 
 // skillSchemeRest returns the part of uri after its skill scheme (one of
 // skillSchemes, in any case, at the start of uri), and whether it has one.

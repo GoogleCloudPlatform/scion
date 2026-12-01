@@ -17,7 +17,6 @@ package hub
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -149,16 +148,13 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 			"sourceUrl must be an https://github.com/... URL", nil)
 		return
 	}
-	if hostEntry.Provider != scm.GitHub {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-			fmt.Sprintf("skill discovery from %s is not yet supported", hostEntry.Provider.DisplayName()), nil)
-		return
-	}
 
 	// Canonicalize before anything downstream sees the URL:
 	//
 	//   - Lowercase the host via hostEntry.WebHost so downstream host matching
-	//     always sees the canonical lowercase host.
+	//     always sees the canonical lowercase host. For Azure DevOps (including
+	//     legacy *.visualstudio.com URLs), canonicalize via scm.ParseRemote and
+	//     keep only validated path/version query parameters.
 	//   - Split off a ?token=SECRET_NAME suffix. A skill URI may name the secret
 	//     used to resolve it, but discoverResourceDirs builds child URLs by plain
 	//     concatenation ("<sourceURL>/<child>"), which would bury the query
@@ -192,24 +188,70 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 	if hasToken {
 		tokenSuffix = "?token=" + tokenName
 	}
-	u.Host = hostEntry.WebHost
 	u.User = nil
-	u.RawQuery = ""
 	// A bare trailing '?' (".../skills?" or ".../skills?#notes") parses with an
 	// empty RawQuery but ForceQuery set, and u.String() would still write the
 	// '?': base and every child URL would carry it.
 	u.ForceQuery = false
 	u.Fragment = ""
+	if hostEntry.Provider == scm.AzureDevOps {
+		if repo, rerr := scm.ParseRemote("https://"+strings.ToLower(u.Hostname())+u.EscapedPath(), scm.DefaultHostTable()); rerr == nil && repo.Provider == scm.AzureDevOps && len(repo.Path) == 3 {
+			u.Host = hostEntry.WebHost
+			u.Path = "/" + repo.Path[0] + "/" + repo.Path[1] + "/_git/" + repo.Path[2]
+			u.RawPath = ""
+		} else {
+			u.Host = hostEntry.WebHost
+		}
+		cleanQuery := url.Values{}
+		if u.RawQuery != "" && !strings.Contains(u.RawQuery, ";") {
+			if q, qerr := url.ParseQuery(u.RawQuery); qerr == nil {
+				if p := q.Get("path"); p != "" {
+					cleanQuery.Set("path", p)
+				}
+				if v := q.Get("version"); v != "" {
+					cleanQuery.Set("version", v)
+				}
+			}
+		}
+		u.RawQuery = cleanQuery.Encode()
+	} else {
+		u.Host = hostEntry.WebHost
+		u.RawQuery = ""
+	}
 	base := u.String()
 
-	// Require a directory ref form (/tree/<ref>/...) so bare-repo URLs fail up
-	// front with an actionable message instead of triggering a full archive
-	// fetch and failing child normalization.
-	if !strings.Contains(u.Path, "/tree/") {
-		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
-			"sourceUrl must point to a directory in a GitHub repository "+
-				"(e.g. https://github.com/org/repo/tree/main/skills)", nil)
-		return
+	// Require a directory ref form so bare-repo URLs fail up front with an
+	// actionable message instead of triggering a full archive fetch and failing
+	// child normalization.
+	switch hostEntry.Provider {
+	case scm.GitHub:
+		if !strings.Contains(u.Path, "/tree/") {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+				"sourceUrl must point to a directory in a GitHub repository "+
+					"(e.g. https://github.com/org/repo/tree/main/skills)", nil)
+			return
+		}
+	case scm.GitLab:
+		if !strings.Contains(u.Path, "/-/tree/") {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+				"sourceUrl must point to a directory in a GitLab repository "+
+					"(e.g. https://gitlab.com/group/project/-/tree/main/skills)", nil)
+			return
+		}
+	case scm.AzureDevOps:
+		if !strings.Contains(u.Path, "/_git/") {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+				"sourceUrl must point to a directory in an Azure DevOps repository "+
+					"(e.g. https://dev.azure.com/org/project/_git/repo?path=/skills&version=GBmain)", nil)
+			return
+		}
+	case scm.Bitbucket:
+		if !strings.Contains(u.Path, "/src/") {
+			writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+				"sourceUrl must point to a directory in a Bitbucket repository "+
+					"(e.g. https://bitbucket.org/workspace/repo/src/main/skills)", nil)
+			return
+		}
 	}
 
 	cachePath, err := s.fetchRemoteForImport(ctx, store.TemplateScopeProject, req.ProjectID, base)
@@ -265,19 +307,32 @@ func (s *Server) handleSkillsDiscoverDirectory(w http.ResponseWriter, r *http.Re
 		// normalizing first and appending gives the same URI as normalizing
 		// the URI with the suffix.
 		candidate := api.SkillURIWithoutQuery(d.sourceURL)
+		if hostEntry.Provider == scm.AzureDevOps {
+			// ADO encodes the skill path and ref in ?path=...&version=...;
+			// base already stripped token and all other caller query params.
+			candidate = d.sourceURL
+		}
 		uri, normErr := discoverNormalizeSkillURI(candidate)
 		if normErr != nil {
 			// Defence in depth. The registry check above means a well-formed
-			// GitHub directory URL should always normalize, so this branch is
+			// SCM directory URL should always normalize, so this branch is
 			// not reachable from validated input — but a directory whose URL
 			// cannot be expressed as a skill URI is not addressable and so
 			// cannot be added. Drop it rather than failing the whole discovery.
 			s.resourceLog.Warn("skipping discovered skill with unnormalizable URI",
-				"sourceURL", candidate, "error", normErr)
+				"sourceURL", api.SkillURIWithoutQuery(candidate), "error", normErr)
 			droppedNames = append(droppedNames, d.name)
 			continue
 		}
-		skills = append(skills, DiscoveredSkill{URI: uri + tokenSuffix, Name: d.name})
+		fullURI := uri
+		if hasToken {
+			if strings.Contains(uri, "?") {
+				fullURI = uri + "&token=" + tokenName
+			} else {
+				fullURI = uri + tokenSuffix
+			}
+		}
+		skills = append(skills, DiscoveredSkill{URI: fullURI, Name: d.name})
 	}
 
 	if len(skills) == 0 {

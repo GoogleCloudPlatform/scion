@@ -378,19 +378,34 @@ func looksLikeGitHubDirectoryURL(s string) bool {
 const fromDirectoryUsageMsg = "--from-directory must be an https://github.com/.../tree/<ref>/... URL"
 
 // validateFromDirectoryURL validates a --from-directory URL before calling the
-// Hub. Known non-GitHub SCM providers fail fast with a clear message until
-// their skill URI schemes and broker resolvers are supported.
+// Hub. Supports GitHub (/tree/), GitLab (/-/tree/), Azure DevOps (/_git/), and
+// Bitbucket (/src/) directory URLs; Hub enforces the scm.multi_provider
+// experiment for non-GitHub providers.
 func validateFromDirectoryURL(dirURL string) error {
 	u, err := url.Parse(strings.TrimSpace(dirURL))
-	if err == nil && strings.EqualFold(u.Scheme, "https") && u.Opaque == "" && (u.Port() == "" || u.Port() == "443") {
-		if entry, ok := scm.DefaultHostTable().LookupWebHost(u.Hostname()); ok && entry.Provider != scm.GitHub {
-			return newUsageError("skill discovery from %s is not yet supported", entry.Provider.DisplayName())
+	if err == nil && u.Scheme == "https" && u.Opaque == "" && u.Host != "" {
+		if entry, ok := scm.DefaultHostTable().LookupWebHost(u.Host); ok {
+			switch entry.Provider {
+			case scm.GitHub:
+				if strings.Contains(u.Path, "/tree/") {
+					return nil
+				}
+			case scm.GitLab:
+				if strings.Contains(u.Path, "/-/tree/") {
+					return nil
+				}
+			case scm.AzureDevOps:
+				if strings.Contains(u.Path, "/_git/") {
+					return nil
+				}
+			case scm.Bitbucket:
+				if strings.Contains(u.Path, "/src/") {
+					return nil
+				}
+			}
 		}
 	}
-	if !looksLikeGitHubDirectoryURL(dirURL) {
-		return newUsageError(fromDirectoryUsageMsg)
-	}
-	return nil
+	return newUsageError(fromDirectoryUsageMsg)
 }
 
 func runProjectSkillsFromDirectory(cmd *cobra.Command, projectArg, dirURL string) error {

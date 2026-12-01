@@ -1,0 +1,504 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package agent
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch/adofake"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch/bitbucketfake"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch/gitlabfake"
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
+	"github.com/GoogleCloudPlatform/scion/pkg/scmfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/templatecache"
+)
+
+func buildFakeSCMRegistry(t *testing.T, gl *gitlabfake.Server, ado *adofake.Server, bb *bitbucketfake.Server) *scmfetch.Registry {
+	t.Helper()
+	reg := scmfetch.NewRegistry(scm.DefaultHostTable())
+	if gl != nil {
+		reg.Register(gitlabfetch.NewFetcher(gitlabfetch.New(gitlabfetch.Options{
+			Endpoint:   gitlabfetch.DefaultEndpoint(),
+			Doer:       gl.Doer(),
+			Cooldown:   scmfetch.NewCooldown(nil),
+			MaxRetries: 0,
+		})))
+	}
+	if ado != nil {
+		reg.Register(adofetch.NewFetcher(adofetch.New(adofetch.Options{
+			Endpoint:   adofetch.DefaultEndpoint(),
+			Doer:       ado.Doer(),
+			Cooldown:   scmfetch.NewCooldown(nil),
+			MaxRetries: 0,
+		})))
+	}
+	if bb != nil {
+		reg.Register(bitbucketfetch.NewFetcher(bitbucketfetch.New(bitbucketfetch.Options{
+			Endpoint:   bitbucketfetch.DefaultEndpoint(),
+			Doer:       bb.Doer(),
+			Cooldown:   scmfetch.NewCooldown(nil),
+			MaxRetries: 0,
+		})))
+	}
+	return reg
+}
+
+func TestSCMSkillResolver_PublicAndPrivateAllProviders(t *testing.T) {
+	const sha = "1111111111111111111111111111111111111111"
+	skillFiles := map[string][]byte{
+		"skills/my-skill/SKILL.md": []byte("# My Skill\n"),
+		"skills/my-skill/run.sh":   []byte("#!/bin/sh\necho hi\n"),
+	}
+
+	gl := gitlabfake.New()
+	defer gl.Close()
+	glPub := gitlabfake.NewRepo("grp/sub/pub-repo")
+	glPub.Branches["main"] = sha
+	glPub.AddCommit(sha, skillFiles)
+	gl.AddRepo(glPub)
+
+	glPriv := gitlabfake.NewRepo("grp/sub/priv-repo")
+	glPriv.Private = true
+	glPriv.AcceptedTokens = []string{"gl-explicit", "gl-repo-key", "gl-sub-key", "gl-grp-key", "gl-default"}
+	glPriv.Branches["main"] = sha
+	glPriv.AddCommit(sha, skillFiles)
+	gl.AddRepo(glPriv)
+
+	ado := adofake.New()
+	defer ado.Close()
+	adoPub := adofake.NewRepo("myorg", "myproj", "pub-repo")
+	adoPub.Branches["main"] = sha
+	adoPub.AddCommit(sha, skillFiles)
+	ado.AddRepo(adoPub)
+
+	adoPriv := adofake.NewRepo("myorg", "myproj", "priv-repo")
+	adoPriv.Private = true
+	adoPriv.AcceptedTokens = []string{"ado-explicit", "ado-repo-key", "ado-proj-key", "ado-org-key", "ado-default"}
+	adoPriv.Branches["main"] = sha
+	adoPriv.AddCommit(sha, skillFiles)
+	ado.AddRepo(adoPriv)
+
+	bb := bitbucketfake.New()
+	defer bb.Close()
+	bbPub := bitbucketfake.NewRepo("myws", "pub-repo")
+	bbPub.Branches["main"] = sha
+	bbPub.AddCommit(sha, skillFiles)
+	bb.AddRepo(bbPub)
+
+	bbPriv := bitbucketfake.NewRepo("myws", "priv-repo")
+	bbPriv.Private = true
+	bbPriv.AcceptedTokens = []string{"bb-explicit", "bb-repo-key", "bb-ws-key", "bb-default"}
+	bbPriv.Branches["main"] = sha
+	bbPriv.AddCommit(sha, skillFiles)
+	bb.AddRepo(bbPriv)
+
+	reg := buildFakeSCMRegistry(t, gl, ado, bb)
+
+	cases := []struct {
+		name      string
+		uri       string
+		env       map[string]string
+		procEnv   map[string]string
+		provCreds map[string]string
+		wantToken string // expected token substring in Authorization header (empty for anon)
+	}{
+		// Public (anonymous)
+		{name: "gitlab public nested shorthand", uri: "gl://grp/sub/pub-repo//my-skill@main"},
+		{name: "ado public shorthand", uri: "ado://myorg/myproj/pub-repo/my-skill@main"},
+		{name: "bitbucket public shorthand", uri: "bb://myws/pub-repo/my-skill@main"},
+		{name: "gitlab public web URL", uri: "https://gitlab.com/grp/sub/pub-repo/-/tree/main/skills/my-skill"},
+		{name: "ado public web URL", uri: "https://dev.azure.com/myorg/myproj/_git/pub-repo?path=/skills/my-skill&version=GBmain"},
+		{name: "bitbucket public web URL", uri: "https://bitbucket.org/myws/pub-repo/src/main/skills/my-skill"},
+
+		// GitLab private: each key level
+		{
+			name:      "gitlab explicit ?token= wins over convention and default",
+			uri:       "gl://grp/sub/priv-repo//my-skill@main?token=CUSTOM_GL",
+			env:       map[string]string{"GITLAB_TOKEN": "gl-default"},
+			provCreds: map[string]string{"CUSTOM_GL": "gl-explicit", "GL_GRP__SUB__PRIV_REPO": "gl-repo-key"},
+		},
+		{
+			name:      "gitlab repo convention key wins over subgroup and group",
+			uri:       "gl://grp/sub/priv-repo//my-skill@main",
+			env:       map[string]string{"GITLAB_TOKEN": "gl-default"},
+			provCreds: map[string]string{"GL_GRP__SUB__PRIV_REPO": "gl-repo-key", "GL_GRP__SUB": "gl-sub-key", "GL_GRP": "gl-grp-key"},
+		},
+		{
+			name:      "gitlab subgroup convention key wins over root group",
+			uri:       "gl://grp/sub/priv-repo//my-skill@main",
+			provCreds: map[string]string{"GL_GRP__SUB": "gl-sub-key", "GL_GRP": "gl-grp-key"},
+		},
+		{
+			name:      "gitlab root group convention key",
+			uri:       "gl://grp/sub/priv-repo//my-skill@main",
+			provCreds: map[string]string{"GL_GRP": "gl-grp-key"},
+		},
+		{
+			name: "gitlab default key from resolvedEnv",
+			uri:  "gl://grp/sub/priv-repo//my-skill@main",
+			env:  map[string]string{"GITLAB_TOKEN": "gl-default"},
+		},
+		{
+			name:    "gitlab default key from process env",
+			uri:     "gl://grp/sub/priv-repo//my-skill@main",
+			procEnv: map[string]string{"GITLAB_TOKEN": "gl-default"},
+		},
+		{
+			name:      "gitlab default key from provisionCredentials",
+			uri:       "gl://grp/sub/priv-repo//my-skill@main",
+			provCreds: map[string]string{"GITLAB_TOKEN": "gl-default"},
+		},
+
+		// Azure DevOps private: each key level
+		{
+			name:      "ado explicit ?token=",
+			uri:       "ado://myorg/myproj/priv-repo/my-skill@main?token=CUSTOM_ADO",
+			provCreds: map[string]string{"CUSTOM_ADO": "ado-explicit", "ADO_MYORG__MYPROJ__PRIV_REPO": "ado-repo-key"},
+		},
+		{
+			name:      "ado repo convention key",
+			uri:       "ado://myorg/myproj/priv-repo/my-skill@main",
+			provCreds: map[string]string{"ADO_MYORG__MYPROJ__PRIV_REPO": "ado-repo-key", "ADO_MYORG__MYPROJ": "ado-proj-key"},
+		},
+		{
+			name:      "ado project convention key",
+			uri:       "ado://myorg/myproj/priv-repo/my-skill@main",
+			provCreds: map[string]string{"ADO_MYORG__MYPROJ": "ado-proj-key", "ADO_MYORG": "ado-org-key"},
+		},
+		{
+			name:      "ado org convention key",
+			uri:       "ado://myorg/myproj/priv-repo/my-skill@main",
+			provCreds: map[string]string{"ADO_MYORG": "ado-org-key"},
+		},
+		{
+			name: "ado default key",
+			uri:  "ado://myorg/myproj/priv-repo/my-skill@main",
+			env:  map[string]string{"AZURE_DEVOPS_EXT_PAT": "ado-default"},
+		},
+
+		// Bitbucket private: each key level
+		{
+			name:      "bitbucket explicit ?token=",
+			uri:       "bb://myws/priv-repo/my-skill@main?token=CUSTOM_BB",
+			provCreds: map[string]string{"CUSTOM_BB": "bb-explicit", "BB_MYWS__PRIV_REPO": "bb-repo-key"},
+		},
+		{
+			name:      "bitbucket repo convention key",
+			uri:       "bb://myws/priv-repo/my-skill@main",
+			provCreds: map[string]string{"BB_MYWS__PRIV_REPO": "bb-repo-key", "BB_MYWS": "bb-ws-key"},
+		},
+		{
+			name:      "bitbucket workspace convention key",
+			uri:       "bb://myws/priv-repo/my-skill@main",
+			provCreds: map[string]string{"BB_MYWS": "bb-ws-key"},
+		},
+		{
+			name: "bitbucket default key",
+			uri:  "bb://myws/priv-repo/my-skill@main",
+			env:  map[string]string{"BITBUCKET_TOKEN": "bb-default"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := NewSCMSkillResolver(reg, tc.env, tc.provCreds, nil)
+			resolver.envLookup = func(k string) string { return tc.procEnv[k] }
+
+			res, err := resolver.Resolve(context.Background(), []api.SkillReference{{URI: tc.uri}}, ResolveOpts{})
+			if err != nil {
+				t.Fatalf("Resolve(%q) unexpected error: %v", tc.uri, err)
+			}
+			if len(res.Errors) != 0 {
+				t.Fatalf("Resolve(%q) returned errors: %+v", tc.uri, res.Errors)
+			}
+			if len(res.Resolved) != 1 {
+				t.Fatalf("Resolve(%q) returned %d skills, want 1", tc.uri, len(res.Resolved))
+			}
+			sk := res.Resolved[0]
+			if sk.Name != "my-skill" {
+				t.Errorf("Name = %q, want %q", sk.Name, "my-skill")
+			}
+			if sk.URI != tc.uri {
+				t.Errorf("URI = %q, want %q", sk.URI, tc.uri)
+			}
+			if sk.Version != sha[:12] {
+				t.Errorf("Version = %q, want %q", sk.Version, sha[:12])
+			}
+			if sk.Hash == "" {
+				t.Errorf("Hash is empty")
+			}
+			if len(sk.Files) != 2 {
+				t.Fatalf("len(Files) = %d, want 2", len(sk.Files))
+			}
+			for _, f := range sk.Files {
+				if len(f.Content) == 0 {
+					t.Errorf("file %q has empty Content", f.Path)
+				}
+				if f.Mode == "" {
+					t.Errorf("file %q has empty Mode", f.Path)
+				}
+			}
+		})
+	}
+}
+
+func TestSCMSkillResolver_CrossProviderIsolation(t *testing.T) {
+	const sha = "2222222222222222222222222222222222222222"
+	skillFiles := map[string][]byte{
+		"skills/s/SKILL.md": []byte("# S\n"),
+	}
+
+	gl := gitlabfake.New()
+	defer gl.Close()
+	glPriv := gitlabfake.NewRepo("acme/repo")
+	glPriv.Private = true
+	glPriv.AcceptedTokens = []string{"gl-real-token"}
+	glPriv.Branches["main"] = sha
+	glPriv.AddCommit(sha, skillFiles)
+	gl.AddRepo(glPriv)
+
+	ado := adofake.New()
+	defer ado.Close()
+	adoPriv := adofake.NewRepo("acme", "proj", "repo")
+	adoPriv.Private = true
+	adoPriv.AcceptedTokens = []string{"ado-real-token"}
+	adoPriv.Branches["main"] = sha
+	adoPriv.AddCommit(sha, skillFiles)
+	ado.AddRepo(adoPriv)
+
+	bb := bitbucketfake.New()
+	defer bb.Close()
+	bbPriv := bitbucketfake.NewRepo("acme", "repo")
+	bbPriv.Private = true
+	bbPriv.AcceptedTokens = []string{"bb-real-token"}
+	bbPriv.Branches["main"] = sha
+	bbPriv.AddCommit(sha, skillFiles)
+	bb.AddRepo(bbPriv)
+
+	reg := buildFakeSCMRegistry(t, gl, ado, bb)
+
+	t.Run("GL and GH and ADO keys never sent to Bitbucket", func(t *testing.T) {
+		bb.ResetRequests()
+		resolver := NewSCMSkillResolver(reg,
+			map[string]string{
+				"GITHUB_TOKEN":         "gh-secret",
+				"GITLAB_TOKEN":         "gl-secret",
+				"AZURE_DEVOPS_EXT_PAT": "ado-secret",
+			},
+			map[string]string{
+				"GL_ACME__REPO":      "gl-repo-secret",
+				"GL_ACME":            "gl-grp-secret",
+				"GH_ACME__REPO":      "gh-repo-secret",
+				"ADO_ACME__PROJ__REPO": "ado-repo-secret",
+			},
+			nil,
+		)
+		resolver.envLookup = func(string) string { return "" }
+
+		res, err := resolver.Resolve(context.Background(), []api.SkillReference{{URI: "bb://acme/repo/s@main"}}, ResolveOpts{})
+		if err != nil {
+			t.Fatalf("Resolve error: %v", err)
+		}
+		if len(res.Resolved) != 0 || len(res.Errors) != 1 {
+			t.Fatalf("expected resolution error for unauthenticated private bb repo, got resolved=%d errors=%+v", len(res.Resolved), res.Errors)
+		}
+		for _, req := range bb.Requests() {
+			if req.Authorization != "" {
+				t.Errorf("Bitbucket received non-empty Authorization %q from other providers' keys", req.Authorization)
+			}
+		}
+	})
+
+	t.Run("BB and GH and ADO keys never sent to GitLab", func(t *testing.T) {
+		gl.ResetRequests()
+		resolver := NewSCMSkillResolver(reg,
+			map[string]string{
+				"GITHUB_TOKEN":         "gh-secret",
+				"BITBUCKET_TOKEN":      "bb-secret",
+				"AZURE_DEVOPS_EXT_PAT": "ado-secret",
+			},
+			map[string]string{
+				"BB_ACME__REPO":        "bb-repo-secret",
+				"BB_ACME":              "bb-ws-secret",
+				"GH_ACME__REPO":        "gh-repo-secret",
+				"ADO_ACME__PROJ__REPO": "ado-repo-secret",
+			},
+			nil,
+		)
+		resolver.envLookup = func(string) string { return "" }
+
+		res, err := resolver.Resolve(context.Background(), []api.SkillReference{{URI: "gl://acme/repo/s@main"}}, ResolveOpts{})
+		if err != nil {
+			t.Fatalf("Resolve error: %v", err)
+		}
+		if len(res.Resolved) != 0 || len(res.Errors) != 1 {
+			t.Fatalf("expected resolution error for unauthenticated private gl repo, got resolved=%d errors=%+v", len(res.Resolved), res.Errors)
+		}
+		for _, req := range gl.Requests() {
+			if req.Authorization != "" {
+				t.Errorf("GitLab received non-empty Authorization %q from other providers' keys", req.Authorization)
+			}
+		}
+	})
+
+	t.Run("GL and BB and GH keys never sent to Azure DevOps", func(t *testing.T) {
+		ado.ResetRequests()
+		resolver := NewSCMSkillResolver(reg,
+			map[string]string{
+				"GITHUB_TOKEN":    "gh-secret",
+				"GITLAB_TOKEN":    "gl-secret",
+				"BITBUCKET_TOKEN": "bb-secret",
+			},
+			map[string]string{
+				"GL_ACME__REPO": "gl-repo-secret",
+				"BB_ACME__REPO": "bb-repo-secret",
+				"GH_ACME__REPO": "gh-repo-secret",
+			},
+			nil,
+		)
+		resolver.envLookup = func(string) string { return "" }
+
+		res, err := resolver.Resolve(context.Background(), []api.SkillReference{{URI: "ado://acme/proj/repo/s@main"}}, ResolveOpts{})
+		if err != nil {
+			t.Fatalf("Resolve error: %v", err)
+		}
+		if len(res.Resolved) != 0 || len(res.Errors) != 1 {
+			t.Fatalf("expected resolution error for unauthenticated private ado repo, got resolved=%d errors=%+v", len(res.Resolved), res.Errors)
+		}
+		for _, req := range ado.Requests() {
+			if req.Authorization != "" {
+				t.Errorf("ADO received non-empty Authorization %q from other providers' keys", req.Authorization)
+			}
+		}
+	})
+
+	t.Run("missing explicit ?token= fails fast without hitting network", func(t *testing.T) {
+		gl.ResetRequests()
+		resolver := NewSCMSkillResolver(reg, map[string]string{"GITLAB_TOKEN": "gl-real-token"}, nil, nil)
+		resolver.envLookup = func(string) string { return "" }
+
+		res, err := resolver.Resolve(context.Background(), []api.SkillReference{{URI: "gl://acme/repo/s@main?token=MISSING_SECRET"}}, ResolveOpts{})
+		if err != nil {
+			t.Fatalf("Resolve error: %v", err)
+		}
+		if len(res.Errors) != 1 || !strings.Contains(res.Errors[0].Message, "MISSING_SECRET") {
+			t.Fatalf("expected missing secret error, got %+v", res.Errors)
+		}
+		if len(gl.Requests()) != 0 {
+			t.Errorf("expected 0 wire requests for missing ?token=, got %d", len(gl.Requests()))
+		}
+	})
+}
+
+func TestSCMSkillResolver_CacheKeyIncludesProviderAndHost(t *testing.T) {
+	resolver := NewSCMSkillResolver(scmfetch.NewRegistry(nil), nil, nil, nil)
+
+	glRef, err := ParseSCMSkillURI("gl://acme/repo/my-skill@main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bbRef, err := ParseSCMSkillURI("bb://acme/repo/my-skill@main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := scmBrokerCredential(scm.GitLab, "tok")
+	glKey := resolver.CacheKey(glRef, cred)
+	bbKey := resolver.CacheKey(bbRef, scmBrokerCredential(scm.Bitbucket, "tok"))
+
+	if glKey == bbKey {
+		t.Fatalf("cache keys collided across providers: %q", glKey)
+	}
+	if !strings.Contains(glKey, "gitlab") || !strings.Contains(glKey, "gitlab.com") {
+		t.Errorf("GitLab cache key %q missing provider or host", glKey)
+	}
+	if !strings.Contains(bbKey, "bitbucket") || !strings.Contains(bbKey, "bitbucket.org") {
+		t.Errorf("Bitbucket cache key %q missing provider or host", bbKey)
+	}
+}
+
+func TestSCMSkillResolver_BehindCachingAndPreResolvedResolvers(t *testing.T) {
+	const sha = "3333333333333333333333333333333333333333"
+	gl := gitlabfake.New()
+	defer gl.Close()
+	repo := gitlabfake.NewRepo("acme/skills-repo")
+	repo.Branches["main"] = sha
+	repo.AddCommit(sha, map[string][]byte{
+		"skills/demo/SKILL.md": []byte("# Demo\n"),
+	})
+	gl.AddRepo(repo)
+
+	reg := buildFakeSCMRegistry(t, gl, nil, nil)
+	scmResolver := NewSCMSkillResolver(reg, nil, nil, nil)
+	scmResolver.envLookup = func(string) string { return "" }
+
+	router := NewRoutingSkillResolver(nil)
+	router.Register("gl", scmResolver)
+
+	skCache, err := templatecache.New(t.TempDir(), templatecache.DefaultMaxSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached := NewCachingSkillResolver(router, skCache)
+	preResolved := NewPreResolvedSkillResolver(&hubclient.ResolveSkillsResponse{}, cached, "")
+
+	res, err := preResolved.Resolve(context.Background(), []api.SkillReference{
+		{URI: "gl://acme/skills-repo/demo@main"},
+	}, ResolveOpts{})
+	if err != nil {
+		t.Fatalf("Resolve error: %v", err)
+	}
+	if len(res.Errors) != 0 || len(res.Resolved) != 1 {
+		t.Fatalf("got resolved=%d errors=%+v, want 1 resolved", len(res.Resolved), res.Errors)
+	}
+	if res.Resolved[0].Name != "demo" {
+		t.Errorf("Name = %q, want %q", res.Resolved[0].Name, "demo")
+	}
+}
+
+func TestDetectScheme_MultiProvider(t *testing.T) {
+	tests := []struct {
+		uri  string
+		want string
+	}{
+		{"gl://grp/proj/skill", "gl"},
+		{"GL://grp/sub/proj//skill@v1", "gl"},
+		{"https://gitlab.com/grp/proj/-/tree/main/skills/s", "gl"},
+		{"https://GitLab.com/grp/sub/proj/-/tree/main/skills/s", "gl"},
+		{"http://gitlab.com/grp/proj/-/tree/main/skills/s", "http"}, // non-GitHub http not routed
+		{"ado://org/proj/repo/skill", "ado"},
+		{"https://dev.azure.com/org/proj/_git/repo?path=/skills/s", "ado"},
+		{"https://org.visualstudio.com/proj/_git/repo?path=/skills/s", "ado"},
+		{"bb://ws/repo/skill", "bb"},
+		{"https://bitbucket.org/ws/repo/src/main/skills/s", "bb"},
+		{"gh://owner/repo/skill", "gh"},
+		{"https://github.com/owner/repo/tree/main/skills/s", "gh"},
+		{"http://github.com/owner/repo/tree/main/skills/s", "gh"},
+		{"skill://scion/global/foo", "skill"},
+		{"bare-skill", "skill"},
+		{"gcp-skill://alias/id", "gcp-skill"},
+	}
+	for _, tc := range tests {
+		if got := detectScheme(tc.uri); got != tc.want {
+			t.Errorf("detectScheme(%q) = %q, want %q", tc.uri, got, tc.want)
+		}
+	}
+}
