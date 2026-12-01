@@ -515,12 +515,18 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			assert.Contains(t, readyBody["degraded"], messagePolicyGateUnavailableCode)
 
 			// (2) Policies OFF + fault -> delivered (200), health still reports degraded.
+			// ensureDMRegistered (pkg/hub/webchat/webchannel.go:243-270) upserts two
+			// webchat_dm rows per DM conversation — one per participant (sender + alice)
+			// sharing a single conversation_key.
 			setServerExperimentDefault(t, srv, experiments.MessagePolicies, false)
 			rr2 := rcrfSendOutbound(t, srv, sender, alice.ID, "delivered while policies off")
 			require.Equal(t, http.StatusOK, rr2.Code, rr2.Body.String())
 			msgCount, dmCount = countDelivered()
 			assert.Equal(t, 1, msgCount, "policies OFF must deliver message to inbox")
-			assert.Equal(t, 1, dmCount, "policies OFF must create webchat DM row")
+			assert.Equal(t, 2, dmCount, "policies OFF must create two webchat_dm participant rows (one per side)")
+			var distinctDMKeys int
+			require.NoError(t, db.QueryRow(`SELECT COUNT(DISTINCT conversation_key) FROM webchat_dm`).Scan(&distinctDMKeys))
+			assert.Equal(t, 1, distinctDMKeys, "both webchat_dm participant rows must belong to the single DM conversation")
 			healthOff := srv.GetHealthInfo(ctx)
 			assert.Contains(t, healthOff.Checks[messagePolicyStartupCheckKey], "degraded")
 
@@ -529,8 +535,9 @@ func TestRCRF_StartupFailure_FailClosedDispatch_AndBackgroundRetry(t *testing.T)
 			rr3 := rcrfSendOutbound(t, srv, sender, alice.ID, "blocked when re-enabled")
 			require.Equal(t, http.StatusServiceUnavailable, rr3.Code, rr3.Body.String())
 			assert.Contains(t, rr3.Body.String(), messagePolicyGateUnavailableCode)
-			msgCount, _ = countDelivered()
+			msgCount, dmCount = countDelivered()
 			assert.Equal(t, 1, msgCount, "re-enabled 503 fail-closed must persist zero additional messages")
+			assert.Equal(t, 2, dmCount, "re-enabled 503 fail-closed must persist zero additional webchat_dm rows")
 
 			// (4) Clear fault -> background retry succeeds, clears startupFailed, dispatch resumes.
 			failOn.Store(false)
