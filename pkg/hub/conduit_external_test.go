@@ -400,13 +400,59 @@ func TestConduitExternal_IngressOffWithoutHMAC(t *testing.T) {
 				code, msg, reason := conduitDialRefusal(t, rec)
 				assert.Equal(t, ErrCodeUnavailable, code)
 				assert.Equal(t, ptyReasonConduitNotServing, reason)
-				assert.Equal(t, conduitExternalIngressOff, msg)
+				assert.Equal(t, conduitExternalIngressOff+": "+tc.cause, msg)
 				assert.Zero(t, hits.Load(), "no request reaches a relay while the proxy is off")
 			}
 
 			ready := httptest.NewRecorder()
 			f.srv.handleReadyz(ready, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 			assert.Equal(t, http.StatusOK, ready.Code, "HTTP readiness is unaffected: %s", ready.Body.String())
+		})
+	}
+}
+
+// TestRefuseConduitExternal_IngressOffCause verifies that refuseConduitExternal
+// appends the ingress-off cause token when set and omits it when empty.
+func TestRefuseConduitExternal_IngressOffCause(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		cause          string
+		eligibleRelays int64
+		wantMsg        string
+	}{
+		{
+			name:           "cause set appends cause token",
+			cause:          ConduitIngressCauseRequiresHMAC,
+			eligibleRelays: 1,
+			wantMsg:        conduitExternalIngressOff + ": " + ConduitIngressCauseRequiresHMAC,
+		},
+		{
+			name:           "empty cause omits cause token with eligible relays",
+			cause:          "",
+			eligibleRelays: 1,
+			wantMsg:        conduitExternalNoIngressMsg,
+		},
+		{
+			name:           "empty cause omits cause token with no eligible relays",
+			cause:          "",
+			eligibleRelays: 0,
+			wantMsg:        conduitExternalNoRelayMsg,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{}
+			s.conduitEligibleRelays.Store(tc.eligibleRelays)
+			rt := &conduitExternalRuntime{ingressOffCause: tc.cause}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/conduit", nil)
+
+			s.refuseConduitExternal(rec, req, rt)
+
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+			code, msg, reason := conduitDialRefusal(t, rec)
+			assert.Equal(t, ErrCodeUnavailable, code)
+			assert.Equal(t, ptyReasonConduitNotServing, reason)
+			assert.Equal(t, tc.wantMsg, msg)
 		})
 	}
 }

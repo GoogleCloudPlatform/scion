@@ -370,7 +370,7 @@ func (s *Server) refuseConduitExternal(w http.ResponseWriter, r *http.Request, r
 		msg = conduitExternalTerminating
 		slog.Debug("Conduit ingress: dial refused", "cause", conduitIngressCauseTerminating)
 	case rt != nil && rt.ingressOffCause != "":
-		msg = conduitExternalIngressOff
+		msg = conduitExternalIngressOff + ": " + rt.ingressOffCause
 	case s.conduitEligibleRelays.Load() <= 0:
 		msg = conduitExternalNoRelayMsg
 	}
