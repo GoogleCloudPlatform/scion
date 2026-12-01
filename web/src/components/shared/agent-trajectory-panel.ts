@@ -37,6 +37,13 @@ import { apiFetch, extractApiError } from '../../client/api.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { formatInstantWithZone, formatRelative } from '../../utils/time.js';
 import { formatNumber } from '../../utils/format-number.js';
+import './trajectory-runs-section.js';
+import './trajectory-atif-viewer.js';
+import type {
+  ScionTrajectoryRunsSection,
+  TrajectoryViewSessionDetail,
+} from './trajectory-runs-section.js';
+import type { ScionTrajectoryAtifViewer } from './trajectory-atif-viewer.js';
 
 interface GenerationGroup {
   generation: number;
@@ -337,6 +344,10 @@ export class ScionAgentTrajectoryPanel extends LitElement {
       justify-content: center;
       margin-top: 0.75rem;
     }
+
+    .raw-segments-details {
+      margin-top: 1.5rem;
+    }
   `;
 
   override updated(changed: PropertyValues): void {
@@ -362,9 +373,29 @@ export class ScionAgentTrajectoryPanel extends LitElement {
    */
   public async loadIfNeeded(): Promise<void> {
     if (!this.agentId) return;
-    if (this.loadedForAgentId === this.agentId && !this.error) return;
-    if (this.loadingForAgentId === this.agentId) return;
-    await this.loadSegments();
+    await this.updateComplete;
+    const runsSection = this.shadowRoot?.querySelector(
+      'scion-trajectory-runs-section'
+    ) as ScionTrajectoryRunsSection | null;
+    const tasks: Array<Promise<void>> = [];
+    if (runsSection) {
+      tasks.push(runsSection.loadIfNeeded());
+    }
+    if (
+      !(this.loadedForAgentId === this.agentId && !this.error) &&
+      this.loadingForAgentId !== this.agentId
+    ) {
+      tasks.push(this.loadSegments());
+    }
+    await Promise.all(tasks);
+  }
+
+  private handleViewSession(e: CustomEvent<TrajectoryViewSessionDetail>): void {
+    const viewer = this.shadowRoot?.querySelector(
+      'scion-trajectory-atif-viewer'
+    ) as ScionTrajectoryAtifViewer | null;
+    if (!viewer || !this.agentId) return;
+    void viewer.openSession(this.agentId, e.detail.runId, e.detail.session, e.detail.sessions);
   }
 
   public async loadSegments(cursor = ''): Promise<void> {
@@ -461,9 +492,10 @@ export class ScionAgentTrajectoryPanel extends LitElement {
       <div class="audit-notice" data-testid="trajectory-audit-notice" role="note">
         <sl-icon name="exclamation-triangle"></sl-icon>
         <div>
-          <strong>Unredacted audit trail:</strong> Raw trajectory segments contain verbatim harness
-          session content (including user prompts, assistant outputs, and tool output). Every
-          download issues a short-lived signed URL and is recorded in the Hub audit log.
+          <strong>Unredacted audit trail:</strong> Converted ATIF sessions and raw trajectory
+          segments contain verbatim harness session content (including user prompts, assistant
+          outputs, and tool output). Every ATIF view/download and raw download issues a short-lived
+          signed URL and is recorded in the Hub audit log.
         </div>
       </div>
     `;
@@ -476,187 +508,209 @@ export class ScionAgentTrajectoryPanel extends LitElement {
 
   override render(): TemplateResult {
     const groups = groupTrajectorySegments(this.segments);
+    const rawSummaryLabel =
+      this.segments.length === 1
+        ? 'Raw Trajectory Segments (1 committed segment)'
+        : `Raw Trajectory Segments (${formatNumber(this.segments.length)} committed segments)`;
 
     return html`
       ${this.renderAuditNotice()}
 
-      <div class="toolbar">
-        <span class="summary-count" data-testid="trajectory-segment-count">
-          ${this.segments.length === 1
-            ? '1 committed segment'
-            : `${formatNumber(this.segments.length)} committed segments`}
-        </span>
-        <sl-button
-          size="small"
-          variant="default"
-          ?loading=${this.loading}
-          @click=${(): void => {
-            void this.loadSegments();
-          }}
-          data-testid="trajectory-refresh-btn"
-        >
-          <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
-          Refresh
-        </sl-button>
-      </div>
+      <scion-trajectory-runs-section
+        agentId=${this.agentId}
+        @trajectory-view-session=${(e: CustomEvent<TrajectoryViewSessionDetail>): void =>
+          this.handleViewSession(e)}
+      ></scion-trajectory-runs-section>
 
-      ${this.downloadError
-        ? html`
-            <div class="error-state" data-testid="trajectory-download-error" role="alert">
-              <span>${this.downloadError}</span>
-              <sl-button
-                size="small"
-                variant="default"
-                @click=${(): void => {
-                  this.downloadError = null;
-                }}
-              >
-                Dismiss
-              </sl-button>
-            </div>
-          `
-        : nothing}
-      ${this.loading && this.segments.length === 0
-        ? html`
-            <div class="loading-state" data-testid="trajectory-loading">
-              <sl-spinner></sl-spinner>
-              <span>Loading trajectory segments…</span>
-            </div>
-          `
-        : this.error
+      <sl-details
+        class="raw-segments-details"
+        summary=${rawSummaryLabel}
+        data-testid="trajectory-raw-segments-details"
+      >
+        <div class="toolbar">
+          <span class="summary-count" data-testid="trajectory-segment-count">
+            ${this.segments.length === 1
+              ? '1 committed segment'
+              : `${formatNumber(this.segments.length)} committed segments`}
+          </span>
+          <sl-button
+            size="small"
+            variant="default"
+            ?loading=${this.loading}
+            @click=${(): void => {
+              void this.loadSegments();
+            }}
+            data-testid="trajectory-refresh-btn"
+          >
+            <sl-icon slot="prefix" name="arrow-clockwise"></sl-icon>
+            Refresh
+          </sl-button>
+        </div>
+
+        ${this.downloadError
           ? html`
-              <div class="error-state" data-testid="trajectory-error" role="alert">
-                <span>${this.error}</span>
+              <div class="error-state" data-testid="trajectory-download-error" role="alert">
+                <span>${this.downloadError}</span>
                 <sl-button
                   size="small"
                   variant="default"
                   @click=${(): void => {
-                    void this.loadSegments();
+                    this.downloadError = null;
                   }}
                 >
-                  Retry
+                  Dismiss
                 </sl-button>
               </div>
             `
-          : groups.length === 0
+          : nothing}
+        ${this.loading && this.segments.length === 0
+          ? html`
+              <div class="loading-state" data-testid="trajectory-loading">
+                <sl-spinner></sl-spinner>
+                <span>Loading trajectory segments…</span>
+              </div>
+            `
+          : this.error
             ? html`
-                <div class="empty-state" data-testid="trajectory-empty">
-                  No committed raw trajectory segments have been captured for this agent yet.
+                <div class="error-state" data-testid="trajectory-error" role="alert">
+                  <span>${this.error}</span>
+                  <sl-button
+                    size="small"
+                    variant="default"
+                    @click=${(): void => {
+                      void this.loadSegments();
+                    }}
+                  >
+                    Retry
+                  </sl-button>
                 </div>
               `
-            : html`
-                ${groups.map(
-                  (run) => html`
-                    <section
-                      class="run-card"
-                      data-testid="trajectory-run-group"
-                      data-run-id=${run.runId}
-                    >
-                      <div class="run-header">
-                        <h3 class="run-title">Run ${run.runId}</h3>
-                      </div>
-                      ${run.files.map(
-                        (file) => html`
-                          <div
-                            class="file-block"
-                            data-testid="trajectory-file-group"
-                            data-file-path=${file.nativeRelativePath}
-                          >
-                            <div class="file-header">
-                              <sl-icon name="file-earmark-code"></sl-icon>
-                              <span class="file-path">${file.nativeRelativePath}</span>
-                              <sl-badge variant="neutral">${file.harness}</sl-badge>
-                            </div>
-                            ${file.generations.map(
-                              (gen) => html`
-                                <div
-                                  class="gen-block"
-                                  data-testid="trajectory-gen-group"
-                                  data-generation=${String(gen.generation)}
-                                >
-                                  <div class="gen-label">Generation ${gen.generation}</div>
-                                  <div class="table-wrap">
-                                    <table>
-                                      <thead>
-                                        <tr>
-                                          <th>Byte Range</th>
-                                          <th class="num">Raw Size</th>
-                                          <th class="num">Compressed</th>
-                                          <th>Committed</th>
-                                          <th class="num">Action</th>
-                                        </tr>
-                                      </thead>
-                                      <tbody>
-                                        ${gen.segments.map(
-                                          (seg) => html`
-                                            <tr
-                                              data-testid="trajectory-segment-row"
-                                              data-segment-id=${seg.segment_id}
-                                            >
-                                              <td class="mono">
-                                                ${formatNumber(seg.byte_start)} –
-                                                ${formatNumber(seg.byte_end)}
-                                                ${seg.incomplete_tail
-                                                  ? html`<sl-badge variant="warning"
-                                                      >incomplete tail</sl-badge
-                                                    >`
-                                                  : nothing}
-                                              </td>
-                                              <td class="num">${formatByteSize(seg.raw_size)}</td>
-                                              <td class="num">
-                                                ${formatByteSize(seg.compressed_size)}
-                                              </td>
-                                              <td>${this.renderCommittedAt(seg.committed_at)}</td>
-                                              <td class="num">
-                                                <sl-button
-                                                  size="small"
-                                                  variant="default"
-                                                  ?loading=${this.downloadingSegmentId ===
-                                                  seg.segment_id}
-                                                  ?disabled=${this.downloadingSegmentId !== null &&
-                                                  this.downloadingSegmentId !== seg.segment_id}
-                                                  data-testid="trajectory-download-btn"
-                                                  @click=${(): void => {
-                                                    void this.handleDownload(seg);
-                                                  }}
-                                                >
-                                                  <sl-icon slot="prefix" name="download"></sl-icon>
-                                                  Download
-                                                </sl-button>
-                                              </td>
-                                            </tr>
-                                          `
-                                        )}
-                                      </tbody>
-                                    </table>
+            : groups.length === 0
+              ? html`
+                  <div class="empty-state" data-testid="trajectory-empty">
+                    No committed raw trajectory segments have been captured for this agent yet.
+                  </div>
+                `
+              : html`
+                  ${groups.map(
+                    (run) => html`
+                      <section
+                        class="run-card"
+                        data-testid="trajectory-run-group"
+                        data-run-id=${run.runId}
+                      >
+                        <div class="run-header">
+                          <h3 class="run-title">Run ${run.runId}</h3>
+                        </div>
+                        ${run.files.map(
+                          (file) => html`
+                            <div
+                              class="file-block"
+                              data-testid="trajectory-file-group"
+                              data-file-path=${file.nativeRelativePath}
+                            >
+                              <div class="file-header">
+                                <sl-icon name="file-earmark-code"></sl-icon>
+                                <span class="file-path">${file.nativeRelativePath}</span>
+                                <sl-badge variant="neutral">${file.harness}</sl-badge>
+                              </div>
+                              ${file.generations.map(
+                                (gen) => html`
+                                  <div
+                                    class="gen-block"
+                                    data-testid="trajectory-gen-group"
+                                    data-generation=${String(gen.generation)}
+                                  >
+                                    <div class="gen-label">Generation ${gen.generation}</div>
+                                    <div class="table-wrap">
+                                      <table>
+                                        <thead>
+                                          <tr>
+                                            <th>Byte Range</th>
+                                            <th class="num">Raw Size</th>
+                                            <th class="num">Compressed</th>
+                                            <th>Committed</th>
+                                            <th class="num">Action</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody>
+                                          ${gen.segments.map(
+                                            (seg) => html`
+                                              <tr
+                                                data-testid="trajectory-segment-row"
+                                                data-segment-id=${seg.segment_id}
+                                              >
+                                                <td class="mono">
+                                                  ${formatNumber(seg.byte_start)} –
+                                                  ${formatNumber(seg.byte_end)}
+                                                  ${seg.incomplete_tail
+                                                    ? html`<sl-badge variant="warning"
+                                                        >incomplete tail</sl-badge
+                                                      >`
+                                                    : nothing}
+                                                </td>
+                                                <td class="num">${formatByteSize(seg.raw_size)}</td>
+                                                <td class="num">
+                                                  ${formatByteSize(seg.compressed_size)}
+                                                </td>
+                                                <td>${this.renderCommittedAt(seg.committed_at)}</td>
+                                                <td class="num">
+                                                  <sl-button
+                                                    size="small"
+                                                    variant="default"
+                                                    ?loading=${this.downloadingSegmentId ===
+                                                    seg.segment_id}
+                                                    ?disabled=${this.downloadingSegmentId !==
+                                                      null &&
+                                                    this.downloadingSegmentId !== seg.segment_id}
+                                                    data-testid="trajectory-download-btn"
+                                                    @click=${(): void => {
+                                                      void this.handleDownload(seg);
+                                                    }}
+                                                  >
+                                                    <sl-icon
+                                                      slot="prefix"
+                                                      name="download"
+                                                    ></sl-icon>
+                                                    Download
+                                                  </sl-button>
+                                                </td>
+                                              </tr>
+                                            `
+                                          )}
+                                        </tbody>
+                                      </table>
+                                    </div>
                                   </div>
-                                </div>
-                              `
-                            )}
-                          </div>
-                        `
-                      )}
-                    </section>
-                  `
-                )}
-                ${this.nextCursor
-                  ? html`
-                      <div class="load-more">
-                        <sl-button
-                          size="small"
-                          variant="default"
-                          ?loading=${this.loadingMore}
-                          data-testid="trajectory-load-more-btn"
-                          @click=${(): void => {
-                            void this.loadSegments(this.nextCursor);
-                          }}
-                        >
-                          Load more segments
-                        </sl-button>
-                      </div>
+                                `
+                              )}
+                            </div>
+                          `
+                        )}
+                      </section>
                     `
-                  : nothing}
-              `}
+                  )}
+                  ${this.nextCursor
+                    ? html`
+                        <div class="load-more">
+                          <sl-button
+                            size="small"
+                            variant="default"
+                            ?loading=${this.loadingMore}
+                            data-testid="trajectory-load-more-btn"
+                            @click=${(): void => {
+                              void this.loadSegments(this.nextCursor);
+                            }}
+                          >
+                            Load more segments
+                          </sl-button>
+                        </div>
+                      `
+                    : nothing}
+                `}
+      </sl-details>
+
+      <scion-trajectory-atif-viewer></scion-trajectory-atif-viewer>
     `;
   }
 }

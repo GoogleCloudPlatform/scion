@@ -17,9 +17,16 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import type { ScionAgentTrajectoryPanel } from './agent-trajectory-panel.js';
 
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
 describe('scion-agent-trajectory-panel', () => {
   let container: HTMLElement;
-  let fetchMock: ReturnType<typeof vi.fn>;
+  let fetchMock: ReturnType<typeof vi.fn<(input: string) => Promise<Response>>>;
 
   beforeAll(async () => {
     await import('./agent-trajectory-panel.js');
@@ -28,7 +35,7 @@ describe('scion-agent-trajectory-panel', () => {
   beforeEach(() => {
     container = document.createElement('div');
     document.body.appendChild(container);
-    fetchMock = vi.fn();
+    fetchMock = vi.fn<(input: string) => Promise<Response>>();
     vi.stubGlobal('fetch', fetchMock);
   });
 
@@ -38,66 +45,77 @@ describe('scion-agent-trajectory-panel', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders unredacted audit notice and groups segments by run, file path, and generation', async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          agent_id: 'agent-1',
-          project_id: 'proj-1',
-          segments: [
-            {
-              segment_id: 'seg-1',
-              run_id: 'run-a',
-              harness: 'claude',
-              native_relative_path: '.claude/projects/-workspace/sess-1.jsonl',
-              artifact_kind: 'jsonl_append',
-              generation: 0,
-              byte_start: 0,
-              byte_end: 2048,
-              raw_size: 2048,
-              compressed_size: 512,
-              raw_sha256: 'a'.repeat(64),
-              compressed_sha256: 'b'.repeat(64),
-              incomplete_tail: false,
-              committed_at: '2026-11-27T12:00:00Z',
-            },
-            {
-              segment_id: 'seg-2',
-              run_id: 'run-a',
-              harness: 'claude',
-              native_relative_path: '.claude/projects/-workspace/sess-1.jsonl',
-              artifact_kind: 'jsonl_append',
-              generation: 1,
-              byte_start: 0,
-              byte_end: 1024,
-              raw_size: 1024,
-              compressed_size: 256,
-              raw_sha256: 'c'.repeat(64),
-              compressed_sha256: 'd'.repeat(64),
-              incomplete_tail: true,
-              committed_at: '2026-11-27T12:05:00Z',
-            },
-            {
-              segment_id: 'seg-3',
-              run_id: 'run-b',
-              harness: 'claude',
-              native_relative_path: '.claude/projects/-workspace/sess-2.jsonl',
-              artifact_kind: 'jsonl_append',
-              generation: 0,
-              byte_start: 0,
-              byte_end: 500,
-              raw_size: 500,
-              compressed_size: 200,
-              raw_sha256: 'e'.repeat(64),
-              compressed_sha256: 'f'.repeat(64),
-              incomplete_tail: false,
-              committed_at: '2026-11-27T13:00:00Z',
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
+  it('renders unredacted audit notice, converted runs section, and groups raw segments by run, file path, and generation', async () => {
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/api/v1/agents/agent-1/trajectory/runs') {
+        return Promise.resolve(
+          jsonResponse({
+            agent_id: 'agent-1',
+            project_id: 'proj-1',
+            runs: [],
+          })
+        );
+      }
+      if (input === '/api/v1/agents/agent-1/trajectory/segments') {
+        return Promise.resolve(
+          jsonResponse({
+            agent_id: 'agent-1',
+            project_id: 'proj-1',
+            segments: [
+              {
+                segment_id: 'seg-1',
+                run_id: 'run-a',
+                harness: 'claude',
+                native_relative_path: '.claude/projects/-workspace/sess-1.jsonl',
+                artifact_kind: 'jsonl_append',
+                generation: 0,
+                byte_start: 0,
+                byte_end: 2048,
+                raw_size: 2048,
+                compressed_size: 512,
+                raw_sha256: 'a'.repeat(64),
+                compressed_sha256: 'b'.repeat(64),
+                incomplete_tail: false,
+                committed_at: '2026-11-27T12:00:00Z',
+              },
+              {
+                segment_id: 'seg-2',
+                run_id: 'run-a',
+                harness: 'claude',
+                native_relative_path: '.claude/projects/-workspace/sess-1.jsonl',
+                artifact_kind: 'jsonl_append',
+                generation: 1,
+                byte_start: 0,
+                byte_end: 1024,
+                raw_size: 1024,
+                compressed_size: 256,
+                raw_sha256: 'c'.repeat(64),
+                compressed_sha256: 'd'.repeat(64),
+                incomplete_tail: true,
+                committed_at: '2026-11-27T12:05:00Z',
+              },
+              {
+                segment_id: 'seg-3',
+                run_id: 'run-b',
+                harness: 'claude',
+                native_relative_path: '.claude/projects/-workspace/sess-2.jsonl',
+                artifact_kind: 'jsonl_append',
+                generation: 0,
+                byte_start: 0,
+                byte_end: 500,
+                raw_size: 500,
+                compressed_size: 200,
+                raw_sha256: 'e'.repeat(64),
+                compressed_sha256: 'f'.repeat(64),
+                incomplete_tail: false,
+                committed_at: '2026-11-27T13:00:00Z',
+              },
+            ],
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${input}`));
+    });
 
     const el = document.createElement('scion-agent-trajectory-panel') as ScionAgentTrajectoryPanel;
     el.agentId = 'agent-1';
@@ -108,6 +126,9 @@ describe('scion-agent-trajectory-panel', () => {
     const notice = el.shadowRoot!.querySelector('[data-testid="trajectory-audit-notice"]');
     expect(notice?.textContent).toContain('Unredacted audit trail');
     expect(notice?.textContent).toContain('audit log');
+
+    expect(el.shadowRoot!.querySelector('scion-trajectory-runs-section')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('scion-trajectory-atif-viewer')).not.toBeNull();
 
     const runGroups = el.shadowRoot!.querySelectorAll('[data-testid="trajectory-run-group"]');
     expect(runGroups.length).toBe(2);
@@ -126,11 +147,16 @@ describe('scion-agent-trajectory-panel', () => {
     expect(rows[1].textContent).toContain('incomplete tail');
   });
 
-  it('calls the signed download route when clicking Download on a segment', async () => {
-    fetchMock
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
+  it('calls the signed download route when clicking Download on a raw segment', async () => {
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/api/v1/agents/agent-1/trajectory/runs') {
+        return Promise.resolve(
+          jsonResponse({ agent_id: 'agent-1', project_id: 'proj-1', runs: [] })
+        );
+      }
+      if (input === '/api/v1/agents/agent-1/trajectory/segments') {
+        return Promise.resolve(
+          jsonResponse({
             agent_id: 'agent-1',
             project_id: 'proj-1',
             segments: [
@@ -151,13 +177,12 @@ describe('scion-agent-trajectory-panel', () => {
                 committed_at: '2026-11-27T12:00:00Z',
               },
             ],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
+          })
+        );
+      }
+      if (input === '/api/v1/agents/agent-1/trajectory/segments/seg-dl-1/download') {
+        return Promise.resolve(
+          jsonResponse({
             segment_id: 'seg-dl-1',
             object_path: 'hub/trajectories/v1/raw/.../g0-0000000000000000.seg.gz',
             url: 'https://storage.example/signed-get?sig=abc',
@@ -167,10 +192,11 @@ describe('scion-agent-trajectory-panel', () => {
             compressed_size: 64,
             raw_sha256: 'a'.repeat(64),
             compressed_sha256: 'b'.repeat(64),
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      );
+          })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${input}`));
+    });
 
     const el = document.createElement('scion-agent-trajectory-panel') as ScionAgentTrajectoryPanel;
     el.agentId = 'agent-1';
@@ -203,16 +229,19 @@ describe('scion-agent-trajectory-panel', () => {
   });
 
   it('renders empty state when no committed segments exist', async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          agent_id: 'agent-1',
-          project_id: 'proj-1',
-          segments: [],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/api/v1/agents/agent-1/trajectory/runs') {
+        return Promise.resolve(
+          jsonResponse({ agent_id: 'agent-1', project_id: 'proj-1', runs: [] })
+        );
+      }
+      if (input === '/api/v1/agents/agent-1/trajectory/segments') {
+        return Promise.resolve(
+          jsonResponse({ agent_id: 'agent-1', project_id: 'proj-1', segments: [] })
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${input}`));
+    });
 
     const el = document.createElement('scion-agent-trajectory-panel') as ScionAgentTrajectoryPanel;
     el.agentId = 'agent-1';
