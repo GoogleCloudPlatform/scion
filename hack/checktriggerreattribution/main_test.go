@@ -15,6 +15,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/packages"
 )
 
 // memoryGuardImporter resolves synthetic packages for in-memory type-checked
@@ -622,4 +624,46 @@ func TestVerifyExcludedTestSupportInAreaDAG_Tripwire(t *testing.T) {
 	if err := verifyExcludedTestSupportInAreaDAG(filepath.Join(t.TempDir(), "missing.txt")); err == nil {
 		t.Fatal("expected tripwire failure for missing dag.txt, got nil")
 	}
+}
+
+func TestSelectTargets_ExcludesOnlyExactHubStoreFakes(t *testing.T) {
+	storePkg := &packages.Package{PkgPath: storePkgPath}
+	withStore := func(path string) *packages.Package {
+		return &packages.Package{
+			PkgPath: path,
+			Imports: map[string]*packages.Package{storePkgPath: storePkg},
+		}
+	}
+
+	list := []*packages.Package{
+		withStore(hubPkgPath),
+		withStore("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"),
+		withStore("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakesx"),
+		withStore("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes/sub"),
+		withStore("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"),
+		withStore("github.com/GoogleCloudPlatform/scion/pkg/hub/internal/other"),
+		{PkgPath: "github.com/GoogleCloudPlatform/scion/pkg/hub/nostore"},
+	}
+
+	got := selectTargets(list)
+	want := []string{
+		hubPkgPath,
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes/sub",
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakesx",
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil",
+		"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/other",
+	}
+	assert.Equal(t, want, got)
+}
+
+func TestRun_DefaultScanEnforcesAreaDAGTripwire(t *testing.T) {
+	tmp := t.TempDir()
+	dagDir := filepath.Join(tmp, "hack", "areadag")
+	require.NoError(t, os.MkdirAll(dagDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dagDir, "dag.txt"), []byte("area internal/hubstorefakes\n"), 0o600))
+
+	var stdout, stderr bytes.Buffer
+	got := run(tmp, nil, &stdout, &stderr)
+	assert.Equal(t, 1, got, "default scan must fail with exit 1 when internal/hubstorefakes is not declared testsupport; stderr=%s", stderr.String())
+	assert.Contains(t, stderr.String(), "not declared as 'testsupport internal/hubstorefakes'")
 }

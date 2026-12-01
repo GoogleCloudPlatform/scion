@@ -650,6 +650,20 @@ func importsPackageTransitively(p *packages.Package, wantPkgPath string, seen ma
 	return false
 }
 
+func selectTargets(list []*packages.Package) []string {
+	var targetPatterns []string
+	for _, p := range list {
+		if isExcludedTestSupportPkg(p.PkgPath) {
+			continue
+		}
+		if p.PkgPath == hubPkgPath || importsPackageTransitively(p, storePkgPath, map[string]bool{}) {
+			targetPatterns = append(targetPatterns, p.PkgPath)
+		}
+	}
+	sort.Strings(targetPatterns)
+	return targetPatterns
+}
+
 // load discovers packages matching patterns under dir and type-checks those
 // that are pkg/hub or transitively import pkg/store.
 func load(dir, relBaseDir string, requireHub bool, patterns ...string) ([]checkedTriggerGuardPackage, triggerReattributionTargets, error) {
@@ -669,16 +683,7 @@ func load(dir, relBaseDir string, requireHub bool, patterns ...string) ([]checke
 		return nil, triggerReattributionTargets{}, fmt.Errorf("%d package discovery error(s)", n)
 	}
 
-	var targetPatterns []string
-	for _, p := range list {
-		if isExcludedTestSupportPkg(p.PkgPath) {
-			continue
-		}
-		if p.PkgPath == hubPkgPath || importsPackageTransitively(p, storePkgPath, map[string]bool{}) {
-			targetPatterns = append(targetPatterns, p.PkgPath)
-		}
-	}
-	sort.Strings(targetPatterns)
+	targetPatterns := selectTargets(list)
 	if len(targetPatterns) == 0 {
 		return nil, triggerReattributionTargets{}, nil
 	}
