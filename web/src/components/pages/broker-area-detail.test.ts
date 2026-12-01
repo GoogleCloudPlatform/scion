@@ -127,7 +127,8 @@ describe('scion-page-broker-area-detail', () => {
       if (url.startsWith('/api/v1/agents')) return jsonResponse({ agents: [] });
       if (url === '/api/v1/admin/health/summary') {
         if (summaryStatus !== 200) {
-          return jsonResponse({ error: { code: 'forbidden', message: 'no' } }, summaryStatus);
+          const code = summaryStatus === 401 ? 'unauthorized' : 'forbidden';
+          return jsonResponse({ error: { code, message: 'no' } }, summaryStatus);
         }
         if (summaryBadJson) {
           return new Response('not json', {
@@ -154,12 +155,28 @@ describe('scion-page-broker-area-detail', () => {
     expect(fetchMock.mock.calls.some(([u]) => u === '/api/v1/admin/health/summary')).toBe(false);
   });
 
-  it('Health tab: absent on a 403 from the summary', async () => {
-    vi.mocked(loadAdminStatus).mockResolvedValue(adminStatus(true));
-    summaryStatus = 403;
-    const el = await mount(FLAT_K8S);
-    expect(tabs(el)).not.toContain('health');
-  });
+  it.each([401, 403])(
+    'Health tab: absent on a %i from the summary, with no global auth events',
+    async (status) => {
+      const globalAuthEvents: string[] = [];
+      const record = (e: Event): void => {
+        globalAuthEvents.push(e.type);
+      };
+      window.addEventListener('scion:access-denied', record);
+      window.addEventListener('scion:account-teardown', record);
+      try {
+        vi.mocked(loadAdminStatus).mockResolvedValue(adminStatus(true));
+        summaryStatus = status;
+        const el = await mount(FLAT_K8S);
+        expect(fetchMock.mock.calls.some(([u]) => u === '/api/v1/admin/health/summary')).toBe(true);
+        expect(tabs(el)).not.toContain('health');
+        expect(globalAuthEvents).toEqual([]);
+      } finally {
+        window.removeEventListener('scion:access-denied', record);
+        window.removeEventListener('scion:account-teardown', record);
+      }
+    }
+  );
 
   it('Health tab: present with the permission and a 200', async () => {
     vi.mocked(loadAdminStatus).mockResolvedValue(adminStatus(true));

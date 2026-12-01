@@ -43,24 +43,26 @@ function recordNavigation(e: Event): void {
   navigations.push((e as CustomEvent<{ path: string }>).detail.path);
 }
 
-/** A start response; defaults to success. */
-interface StartResponse {
+/** A stubbed POST response; defaults to success. */
+interface StubResponse {
   ok: boolean;
   status: number;
   body?: unknown;
-  /** When set, the start fetch rejects with this error. */
+  /** When set, the fetch rejects with this error. */
   reject?: Error;
 }
 
 /**
- * Accepts the create request and records every POST for inspection. `created`
- * is the created agent's phase, or extra fields of the created agent (e.g. an
- * async `launch`). `createWarnings` are the create response's warnings.
+ * Accepts the create request (unless `createResponse` overrides it) and records
+ * every POST for inspection. `created` is the created agent's phase, or extra
+ * fields of the created agent (e.g. an async `launch`). `createWarnings` are
+ * the create response's warnings.
  */
 function stubFetch(
   created?: string | Record<string, unknown>,
-  start: StartResponse = { ok: true, status: 200 },
-  createWarnings?: string[]
+  start: StubResponse = { ok: true, status: 200 },
+  createWarnings?: string[],
+  createResponse?: StubResponse
 ): void {
   const createdAgent =
     typeof created === 'object' ? { id: 'agent-1', ...created } : { id: 'agent-1', phase: created };
@@ -80,6 +82,19 @@ function stubFetch(
               : undefined,
         });
         if (url.endsWith('/api/v1/agents')) {
+          if (createResponse) {
+            if (createResponse.reject) return Promise.reject(createResponse.reject);
+            return Promise.resolve({
+              ok: createResponse.ok,
+              status: createResponse.status,
+              json: () => {
+                if (createResponse.body === undefined) {
+                  return Promise.reject(new SyntaxError('no JSON body'));
+                }
+                return Promise.resolve(createResponse.body);
+              },
+            } as Response);
+          }
           return Promise.resolve({
             ok: true,
             status: 201,
@@ -423,9 +438,10 @@ describe('Create Agent form actions', () => {
 });
 
 // The create and start requests go through apiFetch with
-// `authErrors: 'caller'` (ptone/scion#5641): the page reports a refused start
-// itself, so the helper's access-denied toast and sign-in redirect stay out.
-describe('Create Agent start refusals are handled by the page', () => {
+// `authErrors: 'caller'` (ptone/scion#5641): the page reports refused create
+// and start requests itself, so the helper's access-denied toast and sign-in
+// redirect stay out.
+describe('Create Agent create and start refusals are handled by the page', () => {
   let globalAuthEvents: string[] = [];
   const record = (e: Event): void => {
     globalAuthEvents.push(e.type);
@@ -440,6 +456,31 @@ describe('Create Agent start refusals are handled by the page', () => {
   afterEach(() => {
     window.removeEventListener('scion:access-denied', record);
     window.removeEventListener('scion:account-teardown', record);
+  });
+
+  it.each([
+    [403, 'forbidden', 'not allowed to create agents'],
+    [401, 'unauthorized', 'session expired'],
+  ])('reports a %i create inline, with no global auth handling', async (status, code, message) => {
+    stubFetch(undefined, undefined, undefined, {
+      ok: false,
+      status,
+      body: { error: { code, message } },
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const el = await mountAgentCreate();
+    const page = el as unknown as AgentCreateInternals;
+    page.name = 'test-agent';
+    page.projectId = 'p1';
+
+    await clickStart(el);
+    await el.updateComplete;
+
+    expect(requests.map((r) => r.url)).toEqual(['/api/v1/agents']);
+    expect(el.shadowRoot?.querySelector('.error-banner')?.textContent).toContain(message);
+    expect(showToast).not.toHaveBeenCalled();
+    expect(globalAuthEvents).toEqual([]);
+    expect(navigations).toEqual([]);
   });
 
   it.each([

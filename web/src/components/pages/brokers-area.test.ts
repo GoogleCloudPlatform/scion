@@ -82,7 +82,8 @@ describe('scion-page-brokers-area', () => {
       }
       if (url.startsWith('/api/v1/admin/health/summary')) {
         if (summaryStatus !== 200) {
-          return jsonResponse({ error: { code: 'forbidden', message: 'no' } }, summaryStatus);
+          const code = summaryStatus === 401 ? 'unauthorized' : 'forbidden';
+          return jsonResponse({ error: { code, message: 'no' } }, summaryStatus);
         }
         const summary = healthSummary([
           { id: FLAT_K8S.id },
@@ -194,13 +195,28 @@ describe('scion-page-brokers-area', () => {
     expect(row(root, FLAT_K8S.id)?.textContent).not.toContain('ok');
   });
 
-  it('a 403 from the summary hides the Health column', async () => {
-    vi.mocked(loadAdminStatus).mockResolvedValue(adminStatus(true));
-    summaryStatus = 403;
-    const root = await mount();
-    expect(requested('/api/v1/admin/health/summary')).toBe(true);
-    expect(root.querySelector('th.health-col')).toBeNull();
-  });
+  it.each([401, 403])(
+    'a %i from the summary hides the Health column, with no global auth events',
+    async (status) => {
+      const globalAuthEvents: string[] = [];
+      const record = (e: Event): void => {
+        globalAuthEvents.push(e.type);
+      };
+      window.addEventListener('scion:access-denied', record);
+      window.addEventListener('scion:account-teardown', record);
+      try {
+        vi.mocked(loadAdminStatus).mockResolvedValue(adminStatus(true));
+        summaryStatus = status;
+        const root = await mount();
+        expect(requested('/api/v1/admin/health/summary')).toBe(true);
+        expect(root.querySelector('th.health-col')).toBeNull();
+        expect(globalAuthEvents).toEqual([]);
+      } finally {
+        window.removeEventListener('scion:access-denied', record);
+        window.removeEventListener('scion:account-teardown', record);
+      }
+    }
+  );
 
   describe('version against the hub (ptone/scion#5972)', () => {
     beforeEach(() => {
