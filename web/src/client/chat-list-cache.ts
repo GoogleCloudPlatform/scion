@@ -74,7 +74,14 @@ export function chatLoadClock(): number {
 
 interface Entry<T> {
   startedAt: number;
+  attemptSeq: number;
   promise: Promise<T | null>;
+}
+
+interface DeferredCooldown<T> {
+  promise: Promise<T | null>;
+  resolve: (value: T | null) => void;
+  armedFor: number;
 }
 
 export interface SharedJsonLoadConfig {
@@ -114,7 +121,10 @@ export class SharedJsonLoad<T> {
   private entry: Entry<T> | null = null;
   private inFlight: Entry<T> | null = null;
   private queued: Promise<T | null> | null = null;
+  private deferred: DeferredCooldown<T> | null = null;
+  private deferredTimer: ReturnType<typeof setTimeout> | null = null;
   private cooldownUntil = -Infinity;
+  private attemptSeq = 0;
   private generation = 0;
   private readonly singleFlight: boolean;
 
@@ -141,7 +151,7 @@ export class SharedJsonLoad<T> {
       if (youngEnough && afterEvent) return current.promise;
     }
     if (this.now() < this.cooldownUntil) {
-      return Promise.resolve(null);
+      return this.scheduleAfterCooldown();
     }
     const useSingleFlight =
       options.singleFlight ??
@@ -150,10 +160,19 @@ export class SharedJsonLoad<T> {
       if (this.queued !== null) return this.queued;
       const waitingOn = this.inFlight;
       const gen = this.generation;
+      const queuedAttemptSeq = this.attemptSeq;
       const trailing = waitingOn.promise.then(() => {
         if (this.queued === trailing) this.queued = null;
         if (this.generation !== gen) return null;
-        if (this.now() < this.cooldownUntil) return null;
+        // If a newer attempt (such as a cooldown-deferred retry) already ran
+        // after this trailing load was queued, reuse its result rather than
+        // firing a redundant request or starting a retry loop.
+        if (this.attemptSeq > queuedAttemptSeq) {
+          return this.entry && this.entry.attemptSeq > queuedAttemptSeq ? this.entry.promise : null;
+        }
+        if (this.now() < this.cooldownUntil) {
+          return this.scheduleAfterCooldown();
+        }
         return this.start();
       });
       this.queued = trailing;
@@ -170,20 +189,86 @@ export class SharedJsonLoad<T> {
   /** Suppress new network requests for `ms` milliseconds (e.g. after HTTP 429). */
   setCooldown(ms: number): void {
     if (ms <= 0) return;
-    this.cooldownUntil = Math.max(this.cooldownUntil, this.now() + ms);
+    const nextUntil = this.now() + ms;
+    if (nextUntil > this.cooldownUntil) {
+      this.cooldownUntil = nextUntil;
+      if (this.deferred !== null) {
+        this.armDeferredTimer();
+      }
+    }
   }
 
-  /** Forget the cached result; the next load of any kind fetches. */
+  /**
+   * Forget the cached result so the next load fetches. Preserves any active
+   * rate-limit cooldown, which reflects the server's state rather than the cache.
+   */
   invalidate(): void {
     this.generation++;
     this.entry = null;
     this.inFlight = null;
     this.queued = null;
-    this.cooldownUntil = -Infinity;
   }
 
-  private start(): Promise<T | null> {
-    const entry: Entry<T> = { startedAt: this.now(), promise: Promise.resolve(null) };
+  /**
+   * Clear cached state, any active rate-limit cooldown, and any pending
+   * deferred retry timer (used in test teardown).
+   */
+  reset(): void {
+    this.invalidate();
+    this.cooldownUntil = -Infinity;
+    if (this.deferredTimer !== null) {
+      clearTimeout(this.deferredTimer);
+      this.deferredTimer = null;
+    }
+    if (this.deferred !== null) {
+      const pending = this.deferred;
+      this.deferred = null;
+      pending.resolve(null);
+    }
+  }
+
+  private scheduleAfterCooldown(): Promise<T | null> {
+    if (this.deferred === null) {
+      let resolveDeferred!: (value: T | null) => void;
+      const promise = new Promise<T | null>((resolve) => {
+        resolveDeferred = resolve;
+      });
+      this.deferred = { promise, resolve: resolveDeferred, armedFor: this.cooldownUntil };
+      this.armDeferredTimer();
+    }
+    return this.deferred.promise;
+  }
+
+  private armDeferredTimer(): void {
+    if (this.deferred === null) return;
+    if (this.deferredTimer !== null) {
+      clearTimeout(this.deferredTimer);
+      this.deferredTimer = null;
+    }
+    const armedFor = this.cooldownUntil;
+    this.deferred.armedFor = armedFor;
+    const delay = Math.max(0, armedFor - this.now());
+    this.deferredTimer = setTimeout(() => {
+      this.deferredTimer = null;
+      const current = this.deferred;
+      if (current === null) return;
+      if (this.cooldownUntil > current.armedFor) {
+        this.armDeferredTimer();
+        return;
+      }
+      this.deferred = null;
+      const run = this.inFlight !== null ? this.inFlight.promise : this.start(true);
+      void run.then(current.resolve);
+    }, delay);
+  }
+
+  private start(isDeferredRetry = false): Promise<T | null> {
+    const attemptSeq = ++this.attemptSeq;
+    const entry: Entry<T> = {
+      startedAt: this.now(),
+      attemptSeq,
+      promise: Promise.resolve(null),
+    };
     entry.promise = this.fetchOnce()
       .catch(() => null)
       .then((value) => {
@@ -191,6 +276,13 @@ export class SharedJsonLoad<T> {
         // A failure is not worth sharing: drop it so the next caller retries,
         // unless a newer request has replaced this one in the meantime.
         if (value === null && this.entry === entry) this.entry = null;
+        // When an attempt hits a 429 cooldown, defer once until cooldown
+        // expiry so the refresh is delayed rather than dropped. Deferred
+        // retries do not chain further, keeping persistent 429s bounded to at
+        // most one fetch per cooldown window.
+        if (value === null && !isDeferredRetry && this.now() < this.cooldownUntil) {
+          return this.scheduleAfterCooldown();
+        }
         return value;
       });
     this.entry = entry;
@@ -231,6 +323,24 @@ export interface ChatDMsBody {
 export const chatSpacesLoad = new SharedJsonLoad<ChatSpacesBody>(() =>
   fetchJson<ChatSpacesBody>('/api/v1/chat/spaces')
 );
+
+/** Max Retry-After delay a direct `/chat/dms?archived=...` caller will wait before giving up. */
+const MAX_DIRECT_RETRY_AFTER_MS = 5_000;
+
+/**
+ * Fetch a `/api/v1/chat/dms` variant (`?archived=include`, `?archived=only`)
+ * with a single bounded retry on HTTP 429. Also propagates the server's
+ * `Retry-After` cooldown to `chatDMsLoad` so background DM refreshes back off.
+ */
+export async function fetchChatDMsWithRetry(path: string): Promise<Response> {
+  const res = await apiFetch(path);
+  if (res.status !== 429) return res;
+  const retryAfterMs = parseRetryAfterMs(res.headers?.get('Retry-After') ?? null);
+  chatDMsLoad.setCooldown(retryAfterMs);
+  if (retryAfterMs > MAX_DIRECT_RETRY_AFTER_MS) return res;
+  await new Promise<void>((resolve) => setTimeout(resolve, retryAfterMs));
+  return apiFetch(path);
+}
 
 /** The page-wide shared `/api/v1/chat/dms` load. */
 export const chatDMsLoad: SharedJsonLoad<ChatDMsBody> = new SharedJsonLoad<ChatDMsBody>(

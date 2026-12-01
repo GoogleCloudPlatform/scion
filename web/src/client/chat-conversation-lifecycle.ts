@@ -20,6 +20,7 @@
  */
 
 import { apiFetch, parseApiError } from './api.js';
+import { fetchChatDMsWithRetry } from './chat-list-cache.js';
 import type { ChatDMListEntry } from './chat-unread-dms.js';
 
 export const LAST_THREAD_ERROR_MESSAGE = 'A project needs at least one active thread.';
@@ -157,7 +158,7 @@ export async function lookupDMConversationMeta(
     return null;
   }
   try {
-    const res = await apiFetch('/api/v1/chat/dms?archived=include');
+    const res = await fetchChatDMsWithRetry('/api/v1/chat/dms?archived=include');
     if (!res.ok) return null;
     const body = (await res.json()) as { dms?: ChatDMListEntry[] };
     const match = (body.dms ?? []).find((d) => d.conversationKey === conversationKey);

@@ -3828,6 +3828,69 @@ describe('chat page — startup after the page is removed', () => {
         el.remove();
       }
     });
+
+    it('recovers DM list and unread dots after a 429 without waiting for the 60s fallback poll', async () => {
+      vi.useFakeTimers();
+      const { el } = await connectedPageWithUnread();
+      try {
+        let dmAttempts = 0;
+        vi.mocked(apiFetch).mockImplementation((path) => {
+          const url = String(path);
+          if (url === '/api/v1/chat/dms') {
+            dmAttempts++;
+            if (dmAttempts === 1) {
+              return Promise.resolve(
+                new Response('{}', { status: 429, headers: { 'Retry-After': '1' } })
+              );
+            }
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  dms: [
+                    {
+                      conversationKey: OTHER_DM_KEY,
+                      peerId: 'peer-carol',
+                      peerKind: 'user',
+                      peerName: 'Carol',
+                      hasUnread: true,
+                      lastMessageId: 'm-carol-1',
+                    },
+                  ],
+                }),
+                { status: 200 }
+              )
+            );
+          }
+          return Promise.resolve(new Response(JSON.stringify({ spaces: [] }), { status: 200 }));
+        });
+
+        // A single DM event arrives; the hub rejects the initial refresh with 429.
+        dispatchSSE('chat-dm-lifecycle', {
+          data: { conversationKey: OTHER_DM_KEY, action: 'unarchived' },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(dmAttempts).toBe(1);
+
+        // Inside the 1s Retry-After cooldown, no retry fires yet.
+        await vi.advanceTimersByTimeAsync(900);
+        expect(dmAttempts).toBe(1);
+
+        // Once the 1s cooldown expires, one deferred fetch runs and updates DM list + unread dots
+        // without advancing to the 60s fallback poll.
+        await vi.advanceTimersByTimeAsync(200);
+        expect(dmAttempts).toBe(2);
+        const page = el as unknown as {
+          v2DMList: Array<{ peerId: string }>;
+          v2UnreadFromIds: string[];
+        };
+        expect(page.v2DMList.map((d) => d.peerId)).toEqual(['peer-carol']);
+        expect(page.v2UnreadFromIds).toEqual(['peer-carol']);
+      } finally {
+        chatDMsLoad.reset();
+        el.remove();
+      }
+    });
   });
 
   describe('when a lazy import fails', () => {

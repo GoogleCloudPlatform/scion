@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
 vi.mock('./api.js', () => ({ apiFetch }));
@@ -23,6 +23,7 @@ import {
   SharedJsonLoad,
   chatDMsLoad,
   chatSpacesLoad,
+  fetchChatDMsWithRetry,
   parseRetryAfterMs,
 } from './chat-list-cache.js';
 
@@ -57,6 +58,10 @@ describe('SharedJsonLoad', () => {
 
   beforeEach(() => {
     now = 1_000;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('shares one in-flight request between initial loads', async () => {
@@ -235,24 +240,98 @@ describe('SharedJsonLoad', () => {
     expect(await r3).toEqual({ n: 2 });
   });
 
-  it('suppresses fetches during a cooldown window and resumes once it elapses', async () => {
+  it('defers loads requested during a cooldown until expiry and resolves them with the deferred fetch', async () => {
+    vi.useFakeTimers();
     const f = deferredFetcher();
-    const load = new SharedJsonLoad(f.fetchOnce, clock, { singleFlight: true });
+    const load = new SharedJsonLoad(f.fetchOnce, () => Date.now(), { singleFlight: true });
 
-    load.setCooldown(3_000);
-    expect(await load.load()).toBeNull();
-    expect(await load.load({ maxAgeMs: 5_000 })).toBeNull();
+    load.setCooldown(1_000);
+    const eventAt = Date.now();
+    const p1 = load.load({ startedAfter: eventAt });
+    const p2 = load.load({ maxAgeMs: 5_000 });
+    expect(p2).toBe(p1);
     expect(f.calls).toBe(0);
 
-    now += 2_999;
-    expect(await load.load()).toBeNull();
+    await vi.advanceTimersByTimeAsync(999);
     expect(f.calls).toBe(0);
 
-    now += 1;
-    const retry = load.load();
+    // At cooldown expiry, exactly one fetch fires and resolves all waiting callers.
+    await vi.advanceTimersByTimeAsync(1);
     expect(f.calls).toBe(1);
     f.resolve(0, { n: 7 });
-    expect(await retry).toEqual({ n: 7 });
+    expect(await p1).toEqual({ n: 7 });
+    expect(await p2).toEqual({ n: 7 });
+  });
+
+  it('defers a queued single-flight trailing load when the in-flight request triggers a cooldown', async () => {
+    vi.useFakeTimers();
+    const f = deferredFetcher();
+    const load = new SharedJsonLoad(f.fetchOnce, () => Date.now(), { singleFlight: true });
+
+    const first = load.load();
+    expect(f.calls).toBe(1);
+
+    // Queue a trailing load while the first request is in flight.
+    const trailing = load.load({ startedAfter: Date.now() });
+    expect(f.calls).toBe(1);
+
+    // The in-flight request triggers a 429 cooldown and resolves null.
+    load.setCooldown(1_000);
+    f.resolve(0, null);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Neither the initial request nor the trailing load may fire inside the cooldown.
+    await vi.advanceTimersByTimeAsync(999);
+    expect(f.calls).toBe(1);
+
+    // At cooldown expiry, exactly one deferred fetch runs and resolves both callers.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.calls).toBe(2);
+    f.resolve(1, { n: 9 });
+    expect(await first).toEqual({ n: 9 });
+    expect(await trailing).toEqual({ n: 9 });
+  });
+
+  it('trailing single-flight load defers instead of fetching inside an active cooldown after a non-429 completion', async () => {
+    vi.useFakeTimers();
+    const f = deferredFetcher();
+    const load = new SharedJsonLoad(f.fetchOnce, () => Date.now(), { singleFlight: true });
+
+    const first = load.load();
+    const trailing = load.load({ startedAfter: Date.now() });
+
+    // Cooldown set externally (e.g. from a direct ?archived= 429) while first is in flight.
+    load.setCooldown(1_000);
+    f.resolve(0, { n: 1 });
+    expect(await first).toEqual({ n: 1 });
+
+    // Trailing load must not fetch inside the cooldown.
+    await vi.advanceTimersByTimeAsync(999);
+    expect(f.calls).toBe(1);
+
+    // Fires once when cooldown expires.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.calls).toBe(2);
+    f.resolve(1, { n: 2 });
+    expect(await trailing).toEqual({ n: 2 });
+  });
+
+  it('invalidate clears cached data while preserving an active cooldown', async () => {
+    vi.useFakeTimers();
+    const f = deferredFetcher();
+    const load = new SharedJsonLoad(f.fetchOnce, () => Date.now(), { singleFlight: true });
+
+    load.setCooldown(1_000);
+    load.invalidate();
+
+    const pending = load.load({ maxAgeMs: 5_000 });
+    expect(f.calls).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.calls).toBe(1);
+    f.resolve(0, { n: 4 });
+    expect(await pending).toEqual({ n: 4 });
   });
 });
 
@@ -272,8 +351,14 @@ describe('parseRetryAfterMs', () => {
 describe('page-wide chat list loads', () => {
   beforeEach(() => {
     apiFetch.mockReset();
-    chatSpacesLoad.invalidate();
-    chatDMsLoad.invalidate();
+    chatSpacesLoad.reset();
+    chatDMsLoad.reset();
+  });
+
+  afterEach(() => {
+    chatSpacesLoad.reset();
+    chatDMsLoad.reset();
+    vi.useRealTimers();
   });
 
   it('read their endpoints and hand every caller the parsed body', async () => {
@@ -305,16 +390,94 @@ describe('page-wide chat list loads', () => {
     expect(await chatSpacesLoad.load()).toBeNull();
   });
 
-  it('chatDMsLoad backs off on 429 Retry-After without hammering /api/v1/chat/dms', async () => {
-    apiFetch.mockResolvedValue(
-      new Response('{}', { status: 429, headers: { 'Retry-After': '5' } })
-    );
-    expect(await chatDMsLoad.load()).toBeNull();
+  it('chatDMsLoad defers one retry after 429 Retry-After and resolves callers with the recovered body', async () => {
+    vi.useFakeTimers();
+    apiFetch
+      .mockResolvedValueOnce(new Response('{}', { status: 429, headers: { 'Retry-After': '1' } }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ dms: [{ peerId: 'p1' }] }), { status: 200 })
+      );
+
+    const first = chatDMsLoad.load();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(apiFetch).toHaveBeenCalledTimes(1);
 
-    // Subsequent calls inside the Retry-After window do not hit the network.
-    expect(await chatDMsLoad.load()).toBeNull();
-    expect(await chatDMsLoad.load({ maxAgeMs: 5_000 })).toBeNull();
+    // Caller arriving during cooldown shares the single deferred retry.
+    const duringCooldown = chatDMsLoad.load({ startedAfter: performance.now() });
+    await vi.advanceTimersByTimeAsync(999);
     expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(await first).toEqual({ dms: [{ peerId: 'p1' }] });
+    expect(await duringCooldown).toEqual({ dms: [{ peerId: 'p1' }] });
+  });
+
+  it('chatDMsLoad bounds persistent 429s to at most one fetch per cooldown window without looping', async () => {
+    vi.useFakeTimers();
+    apiFetch.mockImplementation(() =>
+      Promise.resolve(new Response('{}', { status: 429, headers: { 'Retry-After': '5' } }))
+    );
+
+    const first = chatDMsLoad.load();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    // Multiple callers during the first 5s cooldown trigger zero extra fetches.
+    const second = chatDMsLoad.load();
+    const third = chatDMsLoad.load({ maxAgeMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    // At 5s, exactly one deferred retry runs, gets 429, and resolves null without looping.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(await first).toBeNull();
+    expect(await second).toBeNull();
+    expect(await third).toBeNull();
+
+    // Advancing much further with no new callers causes zero additional fetches.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetchChatDMsWithRetry retries once on 429 and propagates cooldown to chatDMsLoad', async () => {
+    vi.useFakeTimers();
+    apiFetch
+      .mockResolvedValueOnce(new Response('{}', { status: 429, headers: { 'Retry-After': '1' } }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ dms: [{ conversationKey: 'dm:1' }] }), { status: 200 })
+      );
+
+    const pending = fetchChatDMsWithRetry('/api/v1/chat/dms?archived=include');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    // Cooldown was propagated to chatDMsLoad, so a background load waits too.
+    const bg = chatDMsLoad.load({ maxAgeMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const res = await pending;
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ dms: [{ conversationKey: 'dm:1' }] });
+    await bg;
+  });
+
+  it('fetchChatDMsWithRetry does not loop on persistent 429', async () => {
+    vi.useFakeTimers();
+    apiFetch.mockImplementation(() =>
+      Promise.resolve(new Response('{}', { status: 429, headers: { 'Retry-After': '1' } }))
+    );
+
+    const pending = fetchChatDMsWithRetry('/api/v1/chat/dms?archived=only');
+    await vi.advanceTimersByTimeAsync(1_000);
+    const res = await pending;
+    expect(res.status).toBe(429);
+    expect(apiFetch).toHaveBeenCalledTimes(2);
   });
 });

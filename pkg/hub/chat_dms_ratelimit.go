@@ -43,8 +43,9 @@ const (
 	chatDMsBurst = 20
 
 	// chatDMsMaxInFlightPerUser caps concurrent handleChatDMs executions per
-	// user so one client cannot pile up parallel latestMessagesPerGroup queries.
-	chatDMsMaxInFlightPerUser = 2
+	// user so one client cannot pile up parallel latestMessagesPerGroup queries,
+	// while still accommodating normal multi-tab/multi-device SSE fan-out.
+	chatDMsMaxInFlightPerUser = 4
 
 	// chatDMsLimiterIdleTTL is how long an untouched bucket is kept before
 	// being evicted.
@@ -56,9 +57,10 @@ const (
 )
 
 type chatDMsBucket struct {
-	tokens   float64
-	last     time.Time
-	inFlight int
+	tokens     float64
+	lastRefill time.Time
+	lastSeen   time.Time
+	inFlight   int
 }
 
 type chatDMsDecision struct {
@@ -144,7 +146,7 @@ func (l *chatDMsLimiter) Acquire(userID string) (func(), chatDMsDecision) {
 			if b.inFlight > 0 {
 				b.inFlight--
 			}
-			b.last = l.now()
+			b.lastSeen = l.now()
 		})
 	}
 	return release, chatDMsDecision{Allowed: true}
@@ -154,17 +156,18 @@ func (l *chatDMsLimiter) refillLocked(userID string, now time.Time) *chatDMsBuck
 	capacity := math.Max(1, l.burst)
 	b, ok := l.buckets[userID]
 	if !ok {
-		b = &chatDMsBucket{tokens: capacity, last: now}
+		b = &chatDMsBucket{tokens: capacity, lastRefill: now, lastSeen: now}
 		l.buckets[userID] = b
 		return b
 	}
 	if l.ratePerMinute > 0 {
-		elapsed := now.Sub(b.last).Seconds()
+		elapsed := now.Sub(b.lastRefill).Seconds()
 		if elapsed > 0 {
 			b.tokens = math.Min(capacity, b.tokens+elapsed*l.ratePerMinute/60)
 		}
 	}
-	b.last = now
+	b.lastRefill = now
+	b.lastSeen = now
 	return b
 }
 
@@ -176,7 +179,7 @@ func (l *chatDMsLimiter) sweepLocked(now time.Time) {
 	l.lastSweep = now
 
 	for k, b := range l.buckets {
-		if b.inFlight == 0 && now.Sub(b.last) >= chatDMsLimiterIdleTTL {
+		if b.inFlight == 0 && now.Sub(b.lastSeen) >= chatDMsLimiterIdleTTL {
 			delete(l.buckets, k)
 		}
 	}
@@ -191,7 +194,7 @@ func (l *chatDMsLimiter) sweepLocked(now time.Time) {
 		}
 	}
 	sort.Slice(keys, func(i, j int) bool {
-		return l.buckets[keys[i]].last.Before(l.buckets[keys[j]].last)
+		return l.buckets[keys[i]].lastSeen.Before(l.buckets[keys[j]].lastSeen)
 	})
 	for _, k := range keys[:len(keys)/2] {
 		delete(l.buckets, k)

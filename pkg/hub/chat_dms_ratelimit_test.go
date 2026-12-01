@@ -110,6 +110,45 @@ func TestChatDMsLimiter_InFlightCap(t *testing.T) {
 	rel4()
 }
 
+func TestChatDMsLimiter_ReleaseKeepsAccruedTokens(t *testing.T) {
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	lim := newChatDMsLimiterWithParams(60, 1, 2, func() time.Time { return now })
+
+	rel, dec := lim.Acquire("user-a")
+	if !dec.Allowed {
+		t.Fatalf("initial Acquire denied: %+v", dec)
+	}
+
+	// Simulate a slow 5s request: tokens accrue while in flight and must not
+	// be discarded when release updates the idle timestamp.
+	now = now.Add(5 * time.Second)
+	rel()
+
+	rel2, dec2 := lim.Acquire("user-a")
+	if !dec2.Allowed {
+		t.Fatalf("second Acquire after 5s in-flight request denied: %+v", dec2)
+	}
+	rel2()
+}
+
+func TestChatDMsLimiter_DefaultAllowsMultiTabFanOut(t *testing.T) {
+	lim := newChatDMsLimiter()
+	releases := make([]func(), 0, chatDMsMaxInFlightPerUser)
+	for i := 0; i < chatDMsMaxInFlightPerUser; i++ {
+		rel, dec := lim.Acquire("user-multi-tab")
+		if !dec.Allowed {
+			t.Fatalf("concurrent request %d/%d denied: %+v", i+1, chatDMsMaxInFlightPerUser, dec)
+		}
+		releases = append(releases, rel)
+	}
+	if _, dec := lim.Acquire("user-multi-tab"); dec.Allowed || dec.Reason != "concurrency" {
+		t.Fatalf("expected request %d to hit concurrency cap, got %+v", chatDMsMaxInFlightPerUser+1, dec)
+	}
+	for _, rel := range releases {
+		rel()
+	}
+}
+
 func TestChatDMsLimiter_NilSafe(t *testing.T) {
 	var lim *chatDMsLimiter
 	rel, dec := lim.Acquire("user-a")
