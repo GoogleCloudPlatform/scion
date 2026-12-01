@@ -87,6 +87,8 @@ export function formatJiraAsaErrorCode(
       return 'These credentials authenticate as a different Atlassian service account. Register a new Atlassian service account instead.';
     case 'version_conflict':
       return 'This Atlassian service account was modified concurrently. Refresh the list and try again.';
+    case 'updated_required':
+      return 'Missing concurrency timestamp. Refresh the list and try again.';
     default:
       return fallbackMessage || 'Atlassian service account request failed.';
   }
@@ -791,6 +793,11 @@ export class ScionAdminJiraServiceAccounts extends LitElement {
           variant: 'error',
           message: `Verification failed for "${verified.name}": ${formatJiraAsaErrorCode(verified.status.last_error_code)}`,
         };
+      } else if (verified.status.state !== 'ok') {
+        this.notice = {
+          variant: 'warning',
+          message: `Verification incomplete for "${verified.name}": ${formatJiraAsaErrorCode(verified.status.last_error_code)}`,
+        };
       } else if (verified.status.mcp_ok === false || verified.status.mcp_read_ok === false) {
         this.notice = {
           variant: 'warning',
@@ -931,9 +938,12 @@ export class ScionAdminJiraServiceAccounts extends LitElement {
               ? html`<sl-badge variant="success" data-asa-mcp-badge>MCP OK</sl-badge>`
               : nothing}
         </div>
-        ${st.state === 'auth_failed' && st.last_error_code
+        ${st.last_error_code
           ? html`
-              <span class="status-hint error" data-asa-status-error>
+              <span
+                class="status-hint ${st.state === 'auth_failed' ? 'error' : 'warning'}"
+                data-asa-status-error
+              >
                 ${formatJiraAsaErrorCode(st.last_error_code)}
               </span>
             `

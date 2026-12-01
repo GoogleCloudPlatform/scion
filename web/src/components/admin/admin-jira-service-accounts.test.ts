@@ -416,6 +416,72 @@ describe('scion-admin-jira-service-accounts', () => {
     expect(query(element, '[data-jira-asa-notice]')?.textContent).toContain('Verified');
   });
 
+  it('shows warning notice and row error hint when verify returns unverified with atlassian_network_error', async () => {
+    element = await mountSection((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.endsWith('/verify') && init?.method === 'POST') {
+        return jsonResponse({
+          ...SAMPLE_ASA_OK,
+          status: {
+            state: 'unverified',
+            checked_at: '2026-11-30T16:05:00Z',
+            last_error_code: 'atlassian_network_error',
+          },
+        });
+      }
+      return jsonResponse({ service_accounts: [SAMPLE_ASA_OK], total: 1 });
+    });
+
+    (query(element, 'sl-button[data-action="verify-asa"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      const notice = query(element!, '[data-jira-asa-notice]');
+      expect(notice).not.toBeNull();
+      expect(notice!.classList.contains('warning')).toBe(true);
+      expect(notice!.classList.contains('success')).toBe(false);
+      expect(notice!.textContent).toContain('Could not reach Atlassian over the network');
+    });
+
+    expect(query(element, '[data-asa-status-pill]')?.textContent?.trim()).toBe('Unverified');
+    const rowErr = query(element, '[data-asa-status-error]');
+    expect(rowErr).not.toBeNull();
+    expect(rowErr!.classList.contains('warning')).toBe(true);
+    expect(rowErr!.textContent).toContain('Could not reach Atlassian over the network');
+  });
+
+  it('shows error notice and row error hint when verify returns auth_failed', async () => {
+    element = await mountSection((url, init) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.pathname : url.url;
+      if (path.endsWith('/verify') && init?.method === 'POST') {
+        return jsonResponse({
+          ...SAMPLE_ASA_OK,
+          status: {
+            state: 'auth_failed',
+            checked_at: '2026-11-30T16:10:00Z',
+            last_error_code: 'asa_auth_failed',
+          },
+        });
+      }
+      return jsonResponse({ service_accounts: [SAMPLE_ASA_OK], total: 1 });
+    });
+
+    (query(element, 'sl-button[data-action="verify-asa"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      const notice = query(element!, '[data-jira-asa-notice]');
+      expect(notice).not.toBeNull();
+      expect(notice!.classList.contains('error')).toBe(true);
+      expect(notice!.classList.contains('success')).toBe(false);
+      expect(notice!.textContent).toContain('Atlassian rejected the OAuth credentials');
+    });
+
+    expect(query(element, '[data-asa-status-pill]')?.textContent?.trim()).toBe('Auth failed');
+    const rowErr = query(element, '[data-asa-status-error]');
+    expect(rowErr).not.toBeNull();
+    expect(rowErr!.classList.contains('error')).toBe(true);
+    expect(rowErr!.textContent).toContain('Atlassian rejected the OAuth credentials');
+  });
+
   it('removes an unassigned account via DELETE without force', async () => {
     const deleteCalls: string[] = [];
     element = await mountSection((url, init) => {
