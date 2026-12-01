@@ -1108,6 +1108,11 @@ func (s *Server) checkUserPromotePermission(
 				"super-admin role definition not found", nil)
 			return err
 		}
+		if superAdminRD == nil {
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"super-admin role definition not found", nil)
+			return errors.New("super-admin role definition not found")
+		}
 		canDel := s.authzService.CanDelegate(ctx, actor, GrantDescriptor{
 			Type:             GrantTypeRoleBinding,
 			RoleDefinitionID: superAdminRD.ID,

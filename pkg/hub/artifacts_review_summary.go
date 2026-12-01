@@ -77,7 +77,7 @@ func (s *Server) notifyArtifactReviewSummary(ctx context.Context, n artifacts.Re
 		return
 	}
 	owner, err := s.store.GetUser(ctx, n.OwnerRef)
-	if err != nil {
+	if err != nil || owner == nil {
 		log.WarnContext(ctx, "artifacts: review summary skipped: owner not found", "error", err)
 		return
 	}
@@ -131,14 +131,14 @@ func buildReviewSummaryNotification(n artifacts.ReviewNotice, ownerID, label str
 func (s *Server) reviewerLabel(ctx context.Context, kind, ref string) string {
 	switch kind {
 	case artifacts.PrincipalKindUser:
-		if u, err := s.store.GetUser(ctx, ref); err == nil {
+		if u, err := s.store.GetUser(ctx, ref); err == nil && u != nil {
 			if l := cleanNotificationText(u.DisplayName, reviewerLabelMaxRunes); l != "" {
 				return l
 			}
 		}
 		return "a user"
 	case artifacts.PrincipalKindAgent:
-		if a, err := s.store.GetAgent(ctx, ref); err == nil {
+		if a, err := s.store.GetAgent(ctx, ref); err == nil && a != nil {
 			name := a.Name
 			if name == "" {
 				name = a.Slug
