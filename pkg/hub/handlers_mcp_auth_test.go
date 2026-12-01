@@ -1316,3 +1316,104 @@ func TestMCPAuth_ListAttemptsReloadRecoveryAndIsolation(t *testing.T) {
 	rec = doMCPAuthRequest(t, env.srv, http.MethodGet, env.basePath, nil, otherIdent, env.cred, nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
+
+func TestMCPAuth_DisableExperimentCancelsActiveAndPreservesReady(t *testing.T) {
+	ctx := context.Background()
+	env := setupMCPAuthTestEnv(t, api.MCPScopeGlobal)
+
+	// 1. Create a first attempt and advance it to terminal ready, keeping a
+	// stale non-terminal snapshot to exercise the CAS race against completion.
+	rec := doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+		"server_name": "auth-probe",
+		"request_id":  uuid.NewString(),
+	}, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var readyAtt mcpauth.SanitizedAttempt
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &readyAtt))
+
+	env.brokerClient.mu.Lock()
+	env.brokerClient.receipts[readyAtt.ID].State = mcpauth.StateAuthorized
+	env.brokerClient.receipts[readyAtt.ID].EventSeq++
+	env.brokerClient.mu.Unlock()
+
+	rec = doMCPAuthRequest(t, env.srv, http.MethodGet, env.basePath+"/"+readyAtt.ID, nil, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &readyAtt))
+	require.Equal(t, mcpauth.StateAuthorized, readyAtt.State)
+
+	stalePreReady, err := env.store.GetMCPAuthAttempt(ctx, readyAtt.ID)
+	require.NoError(t, err)
+
+	rec = doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath+"/"+readyAtt.ID+"/check", map[string]any{
+		"expected_version": readyAtt.Version,
+	}, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &readyAtt))
+	require.Equal(t, mcpauth.StateReady, readyAtt.State)
+
+	readyBefore, err := env.store.GetMCPAuthAttempt(ctx, readyAtt.ID)
+	require.NoError(t, err)
+	require.Equal(t, mcpauth.StateReady, readyBefore.State)
+
+	// 2. Start a second active attempt (awaiting_authorization with private link).
+	rec = doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath, map[string]any{
+		"server_name": "auth-probe",
+		"request_id":  uuid.NewString(),
+	}, env.ident, env.cred, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var activeAtt mcpauth.SanitizedAttempt
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &activeAtt))
+	require.Equal(t, mcpauth.StateAwaitingAuthorization, activeAtt.State)
+
+	env.brokerClient.mu.Lock()
+	_, hasLinkBefore := env.brokerClient.links[activeAtt.ID]
+	env.brokerClient.mu.Unlock()
+	require.True(t, hasLinkBefore, "active attempt should have an in-memory broker authorization link")
+
+	// While hub.mcp_client_auth is enabled, sweep leaves the valid active attempt untouched.
+	env.srv.expireMCPAuthAttemptsOnce(ctx)
+	stillActive, err := env.store.GetMCPAuthAttempt(ctx, activeAtt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateAwaitingAuthorization, stillActive.State)
+	assert.Equal(t, 0, env.brokerClient.cancelCalled[activeAtt.ID])
+
+	// 3. Disable hub.mcp_client_auth.
+	setExperimentOverrides(t, env.srv, map[string]bool{experiments.MCPClientAuth: false})
+
+	// Private authorization-link endpoint is immediately inaccessible (404).
+	rec = doMCPAuthRequest(t, env.srv, http.MethodPost, env.basePath+"/"+activeAtt.ID+"/authorization-link", map[string]any{
+		"expected_version": activeAtt.Version,
+	}, env.ident, env.cred, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	// 4. Sweep cancels the active attempt via CAS, calls broker cancel, and clears broker link.
+	env.srv.expireMCPAuthAttemptsOnce(ctx)
+
+	cancelledRow, err := env.store.GetMCPAuthAttempt(ctx, activeAtt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateCancelled, cancelledRow.State)
+	require.NotNil(t, cancelledRow.ErrorCode)
+	assert.Equal(t, mcpauth.ErrCancelled, *cancelledRow.ErrorCode)
+	assert.NotNil(t, cancelledRow.TerminalAt)
+	assert.Equal(t, 1, env.brokerClient.cancelCalled[activeAtt.ID])
+
+	env.brokerClient.mu.Lock()
+	_, hasLinkAfter := env.brokerClient.links[activeAtt.ID]
+	env.brokerClient.mu.Unlock()
+	assert.False(t, hasLinkAfter, "broker cancel must clear the private authorization link")
+
+	// 5. Terminal ready attempt is untouched (no-op, no broker cancel).
+	readyAfter, err := env.store.GetMCPAuthAttempt(ctx, readyAtt.ID)
+	require.NoError(t, err)
+	assert.Equal(t, mcpauth.StateReady, readyAfter.State)
+	assert.Equal(t, readyBefore.Version, readyAfter.Version)
+	assert.Nil(t, readyAfter.ErrorCode)
+	assert.NotNil(t, readyAfter.VerifiedAt)
+	assert.Equal(t, 0, env.brokerClient.cancelCalled[readyAtt.ID])
+
+	// 6. CAS race guard: a stale pre-ready snapshot cannot overwrite terminal ready.
+	raced, ok := env.srv.cancelSingleAttempt(ctx, stalePreReady, time.Now().UTC())
+	assert.False(t, ok, "stale CAS cancel must not succeed against terminal ready")
+	assert.Equal(t, mcpauth.StateReady, raced.State)
+	assert.Equal(t, readyBefore.Version, raced.Version)
+}
