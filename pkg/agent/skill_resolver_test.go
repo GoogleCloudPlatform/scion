@@ -1306,9 +1306,9 @@ func TestDownloadSkillFile_LocalWriteError(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		origTransport := http.DefaultTransport
-		http.DefaultTransport = srv.Client().Transport
-		defer func() { http.DefaultTransport = origTransport }()
+		origTransport := skillDownloadTransport
+		skillDownloadTransport = srv.Client().Transport
+		defer func() { skillDownloadTransport = origTransport }()
 
 		dest := filepath.Join(t.TempDir(), "SKILL.md")
 		if err := os.Symlink("/dev/full", dest); err != nil {
