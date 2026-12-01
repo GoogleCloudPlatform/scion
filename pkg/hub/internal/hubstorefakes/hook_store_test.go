@@ -17,6 +17,7 @@ package hubstorefakes
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
@@ -107,5 +108,100 @@ func TestHookStore_WithTxHook(t *testing.T) {
 	})
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("WithTx wrapped DeleteAgent: got %v, want %v", err, wantErr)
+	}
+}
+
+func TestHookStore_TriggerHooksGatedByFaultSwitch(t *testing.T) {
+	ctx := context.Background()
+	listErr := errors.New("injected list triggers")
+	updateErr := errors.New("injected update trigger")
+	inner := &HookStore{
+		OnListTriggers: func(_ context.Context, _ store.TriggerFilter, _ store.ListOptions) (*store.ListResult[store.Trigger], error) {
+			return &store.ListResult[store.Trigger]{}, nil
+		},
+		OnUpdateTrigger: func(_ context.Context, _ *store.Trigger, _ store.TriggerFieldMask, _ int, _ bool, _ *store.InitiatorAttribution) error {
+			return nil
+		},
+	}
+	sw := &hubtestutil.StoreFaultSwitch{}
+	h := &HookStore{
+		Store: inner,
+		Fault: sw,
+		OnListTriggers: func(_ context.Context, _ store.TriggerFilter, _ store.ListOptions) (*store.ListResult[store.Trigger], error) {
+			return nil, listErr
+		},
+		OnUpdateTrigger: func(_ context.Context, _ *store.Trigger, _ store.TriggerFieldMask, _ int, _ bool, _ *store.InitiatorAttribution) error {
+			return updateErr
+		},
+	}
+	if _, err := h.ListTriggers(ctx, store.TriggerFilter{}, store.ListOptions{}); err != nil {
+		t.Fatalf("ListTriggers before Arm: got %v, want nil", err)
+	}
+	if err := h.UpdateTrigger(ctx, &store.Trigger{}, store.TriggerFieldMask{}, 0, false, nil); err != nil {
+		t.Fatalf("UpdateTrigger before Arm: got %v, want nil", err)
+	}
+	sw.Arm()
+	if _, err := h.ListTriggers(ctx, store.TriggerFilter{}, store.ListOptions{}); !errors.Is(err, listErr) {
+		t.Fatalf("ListTriggers after Arm: got %v, want %v", err, listErr)
+	}
+	if err := h.UpdateTrigger(ctx, &store.Trigger{}, store.TriggerFieldMask{}, 0, false, nil); !errors.Is(err, updateErr) {
+		t.Fatalf("UpdateTrigger after Arm: got %v, want %v", err, updateErr)
+	}
+}
+
+func TestHookStore_TriggerUnsetHooksDelegateVerbatim(t *testing.T) {
+	ctx := context.Background()
+	wantFilter := store.TriggerFilter{ProjectID: "proj-1", Status: store.TriggerStatusActive}
+	wantOpts := store.ListOptions{Limit: 17, Cursor: "cur-1"}
+	wantRes := &store.ListResult[store.Trigger]{
+		Items:      []store.Trigger{{ID: "tr-1", ProjectID: "proj-1"}},
+		NextCursor: "cur-2",
+	}
+	wantTrigger := &store.Trigger{ID: "tr-1", ProjectID: "proj-1"}
+	wantMask := store.TriggerFieldMask{Actions: true}
+	wantAttr := &store.InitiatorAttribution{
+		InitiatorPrincipalKind: store.DelegationPrincipalUser,
+		InitiatorPrincipalID:   "user-1",
+	}
+
+	var gotFilter store.TriggerFilter
+	var gotOpts store.ListOptions
+	var gotTrigger *store.Trigger
+	var gotMask store.TriggerFieldMask
+	var gotPrevRev int
+	var gotPrevRevKnown bool
+	var gotAttr *store.InitiatorAttribution
+
+	inner := &HookStore{
+		OnListTriggers: func(_ context.Context, filter store.TriggerFilter, opts store.ListOptions) (*store.ListResult[store.Trigger], error) {
+			gotFilter = filter
+			gotOpts = opts
+			return wantRes, nil
+		},
+		OnUpdateTrigger: func(_ context.Context, tr *store.Trigger, fields store.TriggerFieldMask, prevRev int, prevRevKnown bool, attr *store.InitiatorAttribution) error {
+			gotTrigger = tr
+			gotMask = fields
+			gotPrevRev = prevRev
+			gotPrevRevKnown = prevRevKnown
+			gotAttr = attr
+			return nil
+		},
+	}
+
+	h := &HookStore{Store: inner}
+
+	res, err := h.ListTriggers(ctx, wantFilter, wantOpts)
+	if err != nil {
+		t.Fatalf("ListTriggers unset hook: unexpected err %v", err)
+	}
+	if res != wantRes || !reflect.DeepEqual(gotFilter, wantFilter) || !reflect.DeepEqual(gotOpts, wantOpts) {
+		t.Fatalf("ListTriggers did not delegate verbatim: got (%+v, %+v, %+v)", res, gotFilter, gotOpts)
+	}
+
+	if err := h.UpdateTrigger(ctx, wantTrigger, wantMask, 7, true, wantAttr); err != nil {
+		t.Fatalf("UpdateTrigger unset hook: unexpected err %v", err)
+	}
+	if gotTrigger != wantTrigger || gotMask != wantMask || gotPrevRev != 7 || !gotPrevRevKnown || gotAttr != wantAttr || *gotAttr != *wantAttr {
+		t.Fatalf("UpdateTrigger did not delegate verbatim: got (%p, %+v, %d, %v, %p/%+v)", gotTrigger, gotMask, gotPrevRev, gotPrevRevKnown, gotAttr, gotAttr)
 	}
 }

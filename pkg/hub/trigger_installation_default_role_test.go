@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -1004,51 +1005,51 @@ func TestInstallationAgentDefaultRole_EscalationClosedSet(t *testing.T) {
 	assert.Equal(t, "APP_KEY", filteredSecrets[0].Name)
 }
 
-type triggerBackfillConflictStore struct {
-	store.Store
-	fault           *storeFaultSwitch
+type triggerBackfillFaultState struct {
 	conflictID      string
 	corruptActionID string
 }
 
-func (w *triggerBackfillConflictStore) ListTriggers(ctx context.Context, filter store.TriggerFilter, opts store.ListOptions) (*store.ListResult[store.Trigger], error) {
-	res, err := w.Store.ListTriggers(ctx, filter, opts)
-	if err != nil || res == nil || !w.fault.Active() || w.corruptActionID == "" {
-		return res, err
-	}
-	for i := range res.Items {
-		if res.Items[i].ID == w.corruptActionID && len(res.Items[i].Actions) > 0 {
-			res.Items[i].Actions[0].Payload = "{corrupt"
-		}
-	}
-	return res, nil
-}
-
-func (w *triggerBackfillConflictStore) UpdateTrigger(
-	ctx context.Context,
-	tr *store.Trigger,
-	fields store.TriggerFieldMask,
-	prevRevision int,
-	prevRevisionKnown bool,
-	attribution *store.InitiatorAttribution,
-) error {
-	if w.fault.Active() && tr != nil && tr.ID == w.conflictID {
-		return store.ErrRevisionConflict
-	}
-	if w.fault.Active() && tr != nil && tr.ID == w.corruptActionID && len(tr.Actions) > 0 && tr.Actions[0].Payload == "{corrupt" {
-		// entadapter validates action JSON on UpdateTrigger; sanitize only the
-		// synthetic corrupt action[0] while persisting the updated action[1].
-		cloned := *tr
-		cloned.Actions = append([]store.TriggerAction(nil), tr.Actions...)
-		cloned.Actions[0].Payload = "{}"
-		return w.Store.UpdateTrigger(ctx, &cloned, fields, prevRevision, prevRevisionKnown, attribution)
-	}
-	return w.Store.UpdateTrigger(ctx, tr, fields, prevRevision, prevRevisionKnown, attribution)
-}
-
 func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
-	srv, s, faultStore, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *triggerBackfillConflictStore {
-		return &triggerBackfillConflictStore{Store: inner, fault: f}
+	faultState := &triggerBackfillFaultState{}
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnListTriggers: func(ctx context.Context, filter store.TriggerFilter, opts store.ListOptions) (*store.ListResult[store.Trigger], error) {
+				res, err := inner.ListTriggers(ctx, filter, opts)
+				if err != nil || res == nil || faultState.corruptActionID == "" {
+					return res, err
+				}
+				for i := range res.Items {
+					if res.Items[i].ID == faultState.corruptActionID && len(res.Items[i].Actions) > 0 {
+						res.Items[i].Actions[0].Payload = "{corrupt"
+					}
+				}
+				return res, nil
+			},
+			OnUpdateTrigger: func(
+				ctx context.Context,
+				tr *store.Trigger,
+				fields store.TriggerFieldMask,
+				prevRevision int,
+				prevRevisionKnown bool,
+				attribution *store.InitiatorAttribution,
+			) error {
+				if tr != nil && tr.ID == faultState.conflictID {
+					return store.ErrRevisionConflict
+				}
+				if tr != nil && tr.ID == faultState.corruptActionID && len(tr.Actions) > 0 && tr.Actions[0].Payload == "{corrupt" {
+					// entadapter validates action JSON on UpdateTrigger; sanitize only the
+					// synthetic corrupt action[0] while persisting the updated action[1].
+					cloned := *tr
+					cloned.Actions = append([]store.TriggerAction(nil), tr.Actions...)
+					cloned.Actions[0].Payload = "{}"
+					return inner.UpdateTrigger(ctx, &cloned, fields, prevRevision, prevRevisionKnown, attribution)
+				}
+				return inner.UpdateTrigger(ctx, tr, fields, prevRevision, prevRevisionKnown, attribution)
+			},
+		}
 	})
 	ctx := context.Background()
 
@@ -1259,7 +1260,7 @@ func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
 		AuthorityCeiling:     store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
 	}
 	require.NoError(t, s.CreateTrigger(ctx, trConflict))
-	faultStore.conflictID = trConflict.ID
+	faultState.conflictID = trConflict.ID
 	fault.Arm()
 
 	// 9. N3: Multi-action trigger with 1 corrupt payload + 1 valid empty-role installation action
@@ -1282,7 +1283,7 @@ func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
 		AuthorityCeiling:     store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
 	}
 	require.NoError(t, s.CreateTrigger(ctx, trMultiMixedSkip))
-	faultStore.corruptActionID = trMultiMixedSkip.ID
+	faultState.corruptActionID = trMultiMixedSkip.ID
 
 	// 10. Legacy webhook trigger with empty githubToken -> stamped to user_preferred (RQ1), role stays empty.
 	trWebhookEmptyToken := &store.Trigger{
@@ -1418,7 +1419,7 @@ func TestInstallationAgentDefaultRole_StartupBackfill(t *testing.T) {
 	}
 
 	// Idempotency: clear conflict target and re-run; only trConflict updates, then a third run updates 0.
-	faultStore.conflictID = ""
+	faultState.conflictID = ""
 	res2, err := srv.BackfillInstallationTriggerAgentRoles(ctx)
 	require.NoError(t, err)
 	assert.Len(t, res2.Updated, 1)
