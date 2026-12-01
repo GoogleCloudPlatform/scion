@@ -5340,4 +5340,584 @@ func TestInstallationAgentDefaultRole_FireRoleLadderOracle(t *testing.T) {
 			})
 		}
 	})
+
+	// 7. path=interactive_create oracle extension (ptone/scion#10515 L-2):
+	//    interactive sub-agent creation by an installation-preference parent
+	//    applies the same installation ladder to defaulted roles, honours
+	//    explicit roles within ceilings and parent bound, never raises above
+	//    parent-derived default, and records installation provenance.
+	t.Run("path=interactive_create", func(t *testing.T) {
+		createInteractive := func(t *testing.T, parent *store.Agent, parentRole AgentRole, reqRole AgentRole, name string) (int, *store.Agent) {
+			t.Helper()
+			// Grant ScopeAgentCreate so even readonly/baseline parents reach
+			// interactive role resolution and exercise the parent-bound min.
+			tok, err := f.srv.GenerateAgentToken(parent.ID, f.proj.ID, parent.Ancestry, parentRole, []AgentTokenScope{ScopeAgentCreate})
+			require.NoError(t, err)
+			bodyBytes, err := json.Marshal(CreateAgentRequest{
+				Name:      name,
+				Template:  "developer",
+				Task:      "interactive-oracle",
+				AgentRole: string(reqRole),
+			})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/agents", f.proj.ID), bytes.NewReader(bodyBytes))
+			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			f.srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusCreated {
+				return rec.Code, nil
+			}
+			child, gErr := f.store.GetAgentBySlug(ctx, f.proj.ID, name)
+			require.NoError(t, gErr)
+			t.Cleanup(func() {
+				child.Phase = string(state.PhaseStopped)
+				_ = f.store.UpdateAgent(ctx, child)
+			})
+			return rec.Code, child
+		}
+
+		parentInstRO, _ := createParentAgent(t, "oracle-int-parent-inst-ro", AgentRoleReadOnly, DispatchAgentGitHubTokenInstallation)
+		parentInstBase, _ := createParentAgent(t, "oracle-int-parent-inst-base", AgentRoleBaseline, DispatchAgentGitHubTokenInstallation)
+
+		type interactiveParentSpec struct {
+			name        string
+			parent      *store.Agent
+			parentRole  AgentRole
+			isInst      bool
+			wantDefault AgentRole
+		}
+		parents := []interactiveParentSpec{
+			{name: "inst_parent_full", parent: parentInstFull, parentRole: AgentRoleFull, isInst: true, wantDefault: AgentRoleBaseline},
+			{name: "inst_parent_ro", parent: parentInstRO, parentRole: AgentRoleReadOnly, isInst: true, wantDefault: AgentRoleReadOnly},
+			{name: "non_inst_parent_full", parent: parentUserPrefFull, parentRole: AgentRoleFull, isInst: false, wantDefault: AgentRoleFull},
+		}
+		requestedRoles := []AgentRole{"", AgentRoleReadOnly, AgentRoleBaseline, AgentRoleFull}
+
+		idx := 0
+		for _, p := range parents {
+			for _, reqRole := range requestedRoles {
+				reqLabel := string(reqRole)
+				if reqLabel == "" {
+					reqLabel = "empty"
+				}
+				idx++
+				cellIdx := idx
+				t.Run(fmt.Sprintf("parent=%s/req=%s", p.name, reqLabel), func(t *testing.T) {
+					code, child := createInteractive(t, p.parent, p.parentRole, reqRole, fmt.Sprintf("oracle-int-%d", cellIdx))
+					if reqRole != "" && CompareRoles(reqRole, p.parentRole) > 0 {
+						assert.Equal(t, http.StatusForbidden, code, "explicit role above parent bound must be refused")
+						return
+					}
+					require.Equal(t, http.StatusCreated, code)
+					require.NotNil(t, child)
+					require.NotNil(t, child.AppliedConfig)
+					actualRole := AgentRole(child.AppliedConfig.AgentRole)
+
+					var wantRole AgentRole
+					if reqRole == "" {
+						wantRole = minRole(p.wantDefault, p.parentRole)
+					} else {
+						wantRole = minRole(reqRole, p.parentRole)
+					}
+					assert.Equal(t, string(wantRole), string(actualRole),
+						"interactive cell (parent=%s, req=%q) effective role mismatch", p.name, reqRole)
+					assert.LessOrEqual(t, CompareRoles(actualRole, p.parentRole), 0, "must never exceed parent bound")
+					if reqRole == "" {
+						assert.LessOrEqual(t, CompareRoles(actualRole, minRole(p.wantDefault, p.parentRole)), 0,
+							"defaulted role must be <= min(applicable ladder default, parent-derived)")
+					} else {
+						assert.LessOrEqual(t, CompareRoles(actualRole, reqRole), 0, "explicit role must be <= requested")
+					}
+
+					if p.isInst {
+						assert.Equal(t, DispatchAgentGitHubTokenInstallation, child.AppliedConfig.GitHubTokenPreference)
+						sum := readDelegationSummary(t, child.ID)
+						assert.Equal(t, string(actualRole), sum["agent_role"])
+						assert.Equal(t, "installation", sum["role_ladder"])
+						assert.Equal(t, "parent_preference", sum["token_source"])
+						if reqRole == "" {
+							assert.Equal(t, AgentRoleSourceInstallationDefault, sum["agent_role_source"])
+						} else {
+							assert.Equal(t, AgentRoleSourceExplicit, sum["agent_role_source"])
+						}
+					} else {
+						assert.Empty(t, child.AppliedConfig.GitHubTokenPreference)
+					}
+				})
+			}
+		}
+
+		// Elevated installation default (full) under a baseline parent must NEVER raise above parentRole.
+		t.Run("elevated_install_default_never_raises_above_parent_role", func(t *testing.T) {
+			f.setProjectAnnotation(t, projectSettingDefaultInstallationAgentRole, string(AgentRoleFull))
+			defer f.setProjectAnnotation(t, projectSettingDefaultInstallationAgentRole, "")
+			code, child := createInteractive(t, parentInstBase, AgentRoleBaseline, "", "oracle-int-no-raise")
+			require.Equal(t, http.StatusCreated, code)
+			assert.Equal(t, string(AgentRoleBaseline), child.AppliedConfig.AgentRole,
+				"defaulted interactive child must never raise above parent-derived default")
+		})
+
+		// Project max ceiling caps defaulted role and refuses explicit over-request.
+		t.Run("project_max_ceiling_enforced_on_interactive_installation_child", func(t *testing.T) {
+			f.setProjectAnnotation(t, projectSettingMaxAgentRole, string(AgentRoleReadOnly))
+			defer f.setProjectAnnotation(t, projectSettingMaxAgentRole, "")
+
+			codeDef, childDef := createInteractive(t, parentInstFull, AgentRoleFull, "", "oracle-int-pmax-def")
+			require.Equal(t, http.StatusCreated, codeDef)
+			assert.Equal(t, string(AgentRoleReadOnly), childDef.AppliedConfig.AgentRole,
+				"project max readonly must cap defaulted installation child")
+
+			codeExp, _ := createInteractive(t, parentInstFull, AgentRoleFull, AgentRoleFull, "oracle-int-pmax-exp")
+			assert.Equal(t, http.StatusForbidden, codeExp,
+				"explicit full above project max readonly must be refused")
+		})
+	})
+}
+
+// TestInstallationAgentDefaultRole_InteractiveSubAgentParity verifies
+// ptone/scion#10515 L-2: interactive sub-agent creation by an installation-pref
+// parent defaults to baseline (installation ladder), honours explicit full
+// within ceilings/parent bound, records installation provenance, and leaves
+// non-installation parents unchanged.
+func TestInstallationAgentDefaultRole_InteractiveSubAgentParity(t *testing.T) {
+	f := newInstDefaultRoleFixture(t, "interactive-subagent-parity")
+	ctx := context.Background()
+
+	createParent := func(t *testing.T, slug string, role AgentRole, ghPref string) (*store.Agent, string) {
+		t.Helper()
+		ag := &store.Agent{
+			ID:              uuid.NewString(),
+			Slug:            slug,
+			Name:            slug,
+			ProjectID:       f.proj.ID,
+			RuntimeBrokerID: f.broker.ID,
+			Phase:           string(state.PhaseRunning),
+			CreatedBy:       f.creator.ID,
+			OwnerID:         f.creator.ID,
+			Ancestry:        []string{f.creator.ID},
+			AppliedConfig: &store.AgentAppliedConfig{
+				AgentRole:             string(role),
+				GitHubTokenPreference: ghPref,
+			},
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, ag))
+		require.NoError(t, f.store.CreateDelegationEdge(ctx, &store.DelegationEdge{
+			ID:            uuid.NewString(),
+			DelegatorType: store.DelegationPrincipalUser,
+			DelegatorID:   f.creator.ID,
+			DelegateType:  store.DelegationPrincipalAgent,
+			DelegateID:    ag.ID,
+			ScopeType:     store.RoleScopeProject,
+			ScopeID:       f.proj.ID,
+			Role:          string(role),
+			Active:        true,
+			AuthorityProvenance: store.AuthorityProvenance{
+				ProvenanceVersion:    store.ProvenanceVersionV1,
+				SourcePrincipalKind:  store.DelegationPrincipalUser,
+				SourcePrincipalID:    f.creator.ID,
+				SourceCredentialKind: store.SourceCredentialSession,
+			},
+			EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+		}))
+		tok, err := f.srv.GenerateAgentToken(ag.ID, f.proj.ID, ag.Ancestry, role, []AgentTokenScope{ScopeAgentCreate})
+		require.NoError(t, err)
+		return ag, tok
+	}
+
+	postCreate := func(t *testing.T, token string, reqBody CreateAgentRequest) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(reqBody)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/agents", f.proj.ID), bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	readAudit := func(t *testing.T, agentID string) map[string]any {
+		t.Helper()
+		audits, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: mutationTypeAgentDelegation,
+			TargetID:     agentID,
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, audits)
+		var sum map[string]any
+		require.NoError(t, json.Unmarshal([]byte(audits[0].AfterSummary), &sum))
+		return sum
+	}
+
+	_, instFullTok := createParent(t, "l2-inst-full", AgentRoleFull, DispatchAgentGitHubTokenInstallation)
+	_, instROTok := createParent(t, "l2-inst-ro", AgentRoleReadOnly, DispatchAgentGitHubTokenInstallation)
+	_, nonInstFullTok := createParent(t, "l2-noninst-full", AgentRoleFull, "")
+
+	t.Run("installation_parent_full_omitted_role_defaults_to_baseline", func(t *testing.T) {
+		rec := postCreate(t, instFullTok, CreateAgentRequest{
+			Name:     "l2-child-default",
+			Template: "developer",
+			Task:     "run",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		child, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "l2-child-default")
+		require.NoError(t, err)
+		assert.Equal(t, string(AgentRoleBaseline), child.AppliedConfig.AgentRole)
+		assert.Equal(t, DispatchAgentGitHubTokenInstallation, child.AppliedConfig.GitHubTokenPreference)
+
+		sum := readAudit(t, child.ID)
+		assert.Equal(t, string(AgentRoleBaseline), sum["agent_role"])
+		assert.Equal(t, "installation", sum["role_ladder"])
+		assert.Equal(t, "parent_preference", sum["token_source"])
+		assert.Equal(t, AgentRoleSourceInstallationDefault, sum["agent_role_source"])
+		assert.Equal(t, DispatchAgentGitHubTokenInstallation, sum["github_token_preference"])
+	})
+
+	t.Run("installation_parent_full_explicit_full_honoured", func(t *testing.T) {
+		rec := postCreate(t, instFullTok, CreateAgentRequest{
+			Name:      "l2-child-explicit-full",
+			Template:  "developer",
+			Task:      "run",
+			AgentRole: string(AgentRoleFull),
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		child, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "l2-child-explicit-full")
+		require.NoError(t, err)
+		assert.Equal(t, string(AgentRoleFull), child.AppliedConfig.AgentRole)
+		assert.Equal(t, DispatchAgentGitHubTokenInstallation, child.AppliedConfig.GitHubTokenPreference)
+
+		sum := readAudit(t, child.ID)
+		assert.Equal(t, string(AgentRoleFull), sum["agent_role"])
+		assert.Equal(t, "installation", sum["role_ladder"])
+		assert.Equal(t, "parent_preference", sum["token_source"])
+		assert.Equal(t, AgentRoleSourceExplicit, sum["agent_role_source"])
+	})
+
+	t.Run("installation_parent_readonly_omitted_role_never_raises", func(t *testing.T) {
+		rec := postCreate(t, instROTok, CreateAgentRequest{
+			Name:     "l2-child-ro-default",
+			Template: "developer",
+			Task:     "run",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		child, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "l2-child-ro-default")
+		require.NoError(t, err)
+		assert.Equal(t, string(AgentRoleReadOnly), child.AppliedConfig.AgentRole)
+		assert.Equal(t, DispatchAgentGitHubTokenInstallation, child.AppliedConfig.GitHubTokenPreference)
+	})
+
+	t.Run("non_installation_parent_full_omitted_role_unchanged", func(t *testing.T) {
+		rec := postCreate(t, nonInstFullTok, CreateAgentRequest{
+			Name:     "l2-child-noninst",
+			Template: "developer",
+			Task:     "run",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		child, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "l2-child-noninst")
+		require.NoError(t, err)
+		assert.Equal(t, string(AgentRoleFull), child.AppliedConfig.AgentRole)
+		assert.Empty(t, child.AppliedConfig.GitHubTokenPreference)
+	})
+}
+
+// TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate verifies
+// ptone/scion#10515 L-1: dispatchAgentAction.Authorize carries the parent
+// injection decision into fireTriggerDispatchAgent and createAgentHeadless so
+// create does not re-read the store, and fails closed with a content-free error
+// when create's own observation disagrees with Authorize's carried decision.
+func TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate(t *testing.T) {
+	f := newInstDefaultRoleFixture(t, "carry-injection-decision")
+	ctx := context.Background()
+	action := &dispatchAgentAction{srv: f.srv}
+	principalCeiling := store.EffectCeiling{Kind: store.EffectCeilingPrincipal}
+
+	createParent := func(t *testing.T, slug string, ghPref string) (*store.Agent, AgentIdentity) {
+		t.Helper()
+		ag := &store.Agent{
+			ID:              uuid.NewString(),
+			Slug:            slug,
+			Name:            slug,
+			ProjectID:       f.proj.ID,
+			RuntimeBrokerID: f.broker.ID,
+			Phase:           string(state.PhaseRunning),
+			CreatedBy:       f.creator.ID,
+			OwnerID:         f.creator.ID,
+			Ancestry:        []string{f.creator.ID},
+			AppliedConfig: &store.AgentAppliedConfig{
+				AgentRole:             string(AgentRoleFull),
+				GitHubTokenPreference: ghPref,
+			},
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, ag))
+		require.NoError(t, f.store.CreateDelegationEdge(ctx, &store.DelegationEdge{
+			ID:            uuid.NewString(),
+			DelegatorType: store.DelegationPrincipalUser,
+			DelegatorID:   f.creator.ID,
+			DelegateType:  store.DelegationPrincipalAgent,
+			DelegateID:    ag.ID,
+			ScopeType:     store.RoleScopeProject,
+			ScopeID:       f.proj.ID,
+			Role:          string(AgentRoleFull),
+			Active:        true,
+			AuthorityProvenance: store.AuthorityProvenance{
+				ProvenanceVersion:    store.ProvenanceVersionV1,
+				SourcePrincipalKind:  store.DelegationPrincipalUser,
+				SourcePrincipalID:    f.creator.ID,
+				SourceCredentialKind: store.SourceCredentialSession,
+			},
+			EffectCeiling: principalCeiling,
+		}))
+		ident := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: ag.ID},
+			ProjectID: f.proj.ID,
+			Scopes:    ScopesForRole(AgentRoleFull),
+		}}
+		return ag, ident
+	}
+
+	buildTriggerFireReq := func(t *testing.T, name string, payload DispatchAgentEventPayload, parent *store.Agent) (hubfire.FireRequest, FireAuthority) {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		require.NoError(t, err)
+		tr := &store.Trigger{
+			ID:          uuid.NewString(),
+			ProjectID:   f.proj.ID,
+			Name:        name,
+			SourceKind:  store.TriggerSourceKindWebhook,
+			SourceID:    f.endpoint.ID,
+			MatchTypes:  []string{"webhook.received"},
+			Actions:     []store.TriggerAction{{Type: store.TriggerActionDispatchAgent, Payload: string(raw)}},
+			SubjectMode: store.TriggerSubjectModeNew,
+			Status:      store.TriggerStatusActive,
+			CreatedBy:   parent.ID,
+			CreatedAt:   time.Now().UTC(),
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind:  store.DelegationPrincipalAgent,
+				InitiatorPrincipalID:    parent.ID,
+				InitiatorCredentialKind: store.InitiatorCredentialKindAgent,
+				AttributionVersion:      1,
+				AuthorizationRevision:   1,
+			},
+			AuthorityCeiling: principalCeiling,
+		}
+		require.NoError(t, f.store.CreateTrigger(ctx, tr))
+		fireID := uuid.NewString()
+		req := hubfire.FireRequest{
+			ProjectID:  f.proj.ID,
+			ActionType: store.TriggerActionDispatchAgent,
+			Payload:    tr.Actions[0].Payload,
+			Authority: hubfire.RecordedAuthority{
+				DefinitionKind: hubfire.DefinitionKindTrigger,
+				DefinitionID:   tr.ID,
+				FireID:         fireID,
+				Attribution:    tr.InitiatorAttribution,
+				Ceiling:        tr.AuthorityCeiling,
+			},
+			Event: &hubfire.FireEvent{
+				ID:         uuid.NewString(),
+				ProjectID:  f.proj.ID,
+				SourceKind: store.TriggerSourceKindWebhook,
+				SourceID:   f.endpoint.ID,
+				Type:       "webhook.received",
+				Subject:    "s-" + fireID,
+				ReceivedAt: time.Now().UTC(),
+				Attributes: map[string]string{"signature_mode": store.WebhookSignatureModeScionV1, "delivery": fireID},
+				Trigger:    &hubfire.FireTriggerRef{ID: tr.ID, Name: tr.Name, SubjectMode: store.TriggerSubjectModeNew},
+			},
+			FireAt: time.Now().UTC(),
+		}
+		fireAuth := FireAuthority{
+			Recorded:      req.Authority,
+			PrincipalKind: store.DelegationPrincipalAgent,
+			PrincipalID:   parent.ID,
+			Ceiling:       tr.AuthorityCeiling,
+			Revision:      tr.AuthorizationRevision,
+			agent:         parent,
+		}
+		return req, fireAuth
+	}
+
+	t.Run("agreement_uses_carried_decision_without_rereading_store", func(t *testing.T) {
+		parent, ident := createParent(t, "l1-parent-general-flip", DispatchAgentGitHubTokenUserPreferred)
+		req, fireAuth := buildTriggerFireReq(t, "l1-trig-flip", DispatchAgentEventPayload{
+			AgentName:       "l1-child-no-reread",
+			Template:        "developer",
+			Task:            "run",
+			GithubToken:     DispatchAgentGitHubTokenUserPreferred,
+			AgentRole:       string(AgentRoleFull),
+			AgentRoleSource: AgentRoleSourceLadder,
+		}, parent)
+
+		authz, refusal, err := action.Authorize(ctx, req, fireAuth, ident)
+		require.NoError(t, err)
+		require.Nil(t, refusal)
+		da, ok := authz.(*dispatchAgentAuthorized)
+		require.True(t, ok)
+		assert.True(t, da.resolvedRole.parentInstDecided)
+		assert.False(t, da.resolvedRole.parentUsesInst)
+		assert.Equal(t, roleLadderGeneral, da.resolvedRole.roleLadder)
+		assert.Equal(t, tokenSourcePayload, da.resolvedRole.tokenSource)
+
+		// Clear da.auth.agent (forcing any re-read to hit the store) and flip
+		// the parent's stored preference to installation AFTER Authorize and
+		// BEFORE Fire. Because Fire and createAgentHeadless use Authorize's
+		// carried decision instead of re-reading the store, the child must NOT
+		// receive the installation token alongside the general-ladder full role.
+		da.auth.agent = nil
+		parent.AppliedConfig.GitHubTokenPreference = DispatchAgentGitHubTokenInstallation
+		require.NoError(t, f.store.UpdateAgent(ctx, parent))
+
+		out, fErr := action.Fire(ctx, req, authz)
+		require.NoError(t, fErr)
+		require.Equal(t, hubfire.FireStatusFired, out.Status)
+		child, gErr := f.store.GetAgent(ctx, out.TargetAgentID)
+		require.NoError(t, gErr)
+		assert.Equal(t, string(AgentRoleFull), child.AppliedConfig.AgentRole)
+		assert.Equal(t, DispatchAgentGitHubTokenUserPreferred, child.AppliedConfig.GitHubTokenPreference,
+			"createAgentHeadless must use Authorize's carried decision, not re-read the store")
+	})
+
+	t.Run("agreement_installation_parent_end_to_end_unchanged", func(t *testing.T) {
+		parent, ident := createParent(t, "l1-parent-inst-agree", DispatchAgentGitHubTokenInstallation)
+		req, fireAuth := buildTriggerFireReq(t, "l1-trig-agree", DispatchAgentEventPayload{
+			AgentName:       "l1-child-inst-agree",
+			Template:        "developer",
+			Task:            "run",
+			GithubToken:     DispatchAgentGitHubTokenUserPreferred,
+			AgentRole:       string(AgentRoleFull),
+			AgentRoleSource: AgentRoleSourceLadder,
+		}, parent)
+
+		authz, refusal, err := action.Authorize(ctx, req, fireAuth, ident)
+		require.NoError(t, err)
+		require.Nil(t, refusal)
+		da, ok := authz.(*dispatchAgentAuthorized)
+		require.True(t, ok)
+		assert.True(t, da.resolvedRole.parentInstDecided)
+		assert.True(t, da.resolvedRole.parentUsesInst)
+		assert.Equal(t, roleLadderInstallation, da.resolvedRole.roleLadder)
+		assert.Equal(t, tokenSourceParentInjection, da.resolvedRole.tokenSource)
+
+		out, fErr := action.Fire(ctx, req, authz)
+		require.NoError(t, fErr)
+		require.Equal(t, hubfire.FireStatusFired, out.Status)
+		child, gErr := f.store.GetAgent(ctx, out.TargetAgentID)
+		require.NoError(t, gErr)
+		assert.Equal(t, string(AgentRoleBaseline), child.AppliedConfig.AgentRole)
+		assert.Equal(t, DispatchAgentGitHubTokenInstallation, child.AppliedConfig.GitHubTokenPreference)
+	})
+
+	t.Run("disagreement_fails_closed_content_free", func(t *testing.T) {
+		parentInst, parentInstIdent := createParent(t, "l1-parent-disagree-inst", DispatchAgentGitHubTokenInstallation)
+		parentGen, parentGenIdent := createParent(t, "l1-parent-disagree-gen", DispatchAgentGitHubTokenUserPreferred)
+
+		baseHC := func(parent *store.Agent, ident AgentIdentity, name string, hcToken string, rr headlessResolvedRole, attachAgent bool) HeadlessCreate {
+			fa := FireAuthority{
+				PrincipalKind: store.DelegationPrincipalAgent,
+				PrincipalID:   parent.ID,
+				Revision:      1,
+				Recorded: hubfire.RecordedAuthority{
+					DefinitionKind: hubfire.DefinitionKindTrigger,
+					DefinitionID:   uuid.NewString(),
+					FireID:         uuid.NewString(),
+				},
+			}
+			if attachAgent {
+				fa.agent = parent
+			}
+			return HeadlessCreate{
+				ProjectID:   f.proj.ID,
+				Authority:   fa,
+				Identity:    ident,
+				CreatorName: parent.Name,
+				EdgeCeiling: principalCeiling,
+				EdgeProvenance: store.AuthorityProvenance{
+					ProvenanceVersion:           store.ProvenanceVersionV1,
+					SourcePrincipalKind:         store.DelegationPrincipalAgent,
+					SourcePrincipalID:           parent.ID,
+					SourceCredentialKind:        store.SourceCredentialScheduler,
+					SourceEventID:               uuid.NewString(),
+					SourceAuthorizationRevision: 1,
+				},
+				resolvedRole: &rr,
+				Name:         name,
+				Template:     "developer",
+				Task:         "run",
+				GitHubToken:  hcToken,
+				Detached:     true,
+			}
+		}
+
+		cases := []struct {
+			name        string
+			parent      *store.Agent
+			ident       AgentIdentity
+			hcToken     string
+			rr          headlessResolvedRole
+			attachAgent bool
+		}{
+			{
+				name:        "hc_installation_token_with_general_ladder",
+				parent:      parentGen,
+				ident:       parentGenIdent,
+				hcToken:     DispatchAgentGitHubTokenInstallation,
+				rr:          headlessResolvedRole{preCapRole: AgentRoleFull, roleLadder: roleLadderGeneral, tokenSource: tokenSourcePayload, parentUsesInst: false, parentInstDecided: true},
+				attachAgent: false,
+			},
+			{
+				name:        "attached_parent_installation_disagrees_with_carried_false",
+				parent:      parentInst,
+				ident:       parentInstIdent,
+				hcToken:     DispatchAgentGitHubTokenUserPreferred,
+				rr:          headlessResolvedRole{preCapRole: AgentRoleFull, roleLadder: roleLadderGeneral, tokenSource: tokenSourcePayload, parentUsesInst: false, parentInstDecided: true},
+				attachAgent: true,
+			},
+			{
+				name:        "store_fallback_observes_installation_with_general_ladder",
+				parent:      parentInst,
+				ident:       parentInstIdent,
+				hcToken:     DispatchAgentGitHubTokenUserPreferred,
+				rr:          headlessResolvedRole{preCapRole: AgentRoleFull, roleLadder: roleLadderGeneral, tokenSource: tokenSourcePayload, parentInstDecided: false},
+				attachAgent: false,
+			},
+			{
+				name:        "attached_parent_general_disagrees_with_carried_true",
+				parent:      parentGen,
+				ident:       parentGenIdent,
+				hcToken:     DispatchAgentGitHubTokenUserPreferred,
+				rr:          headlessResolvedRole{preCapRole: AgentRoleBaseline, roleLadder: roleLadderInstallation, tokenSource: tokenSourceParentInjection, parentUsesInst: true, parentInstDecided: true},
+				attachAgent: true,
+			},
+		}
+
+		for i, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				beforeAudits, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{
+					TargetType:   "agent",
+					MutationType: mutationTypeAgentDelegation,
+				})
+				require.NoError(t, err)
+
+				childSlug := fmt.Sprintf("l1-disagree-%d", i)
+				ag, cErr := f.srv.createAgentHeadless(ctx, baseHC(tc.parent, tc.ident, childSlug, tc.hcToken, tc.rr, tc.attachAgent))
+				require.Error(t, cErr)
+				assert.ErrorIs(t, cErr, errHeadlessTokenDecisionMismatch)
+				assert.Nil(t, ag)
+				// Content-free check: error must not leak parent ID or token preference values.
+				assert.NotContains(t, cErr.Error(), tc.parent.ID)
+				assert.NotContains(t, cErr.Error(), DispatchAgentGitHubTokenInstallation)
+
+				_, gErr := f.store.GetAgentBySlug(ctx, f.proj.ID, childSlug)
+				assert.ErrorIs(t, gErr, store.ErrNotFound, "no child agent may be persisted on decision mismatch")
+
+				afterAudits, _, err := f.store.ListMutationAudits(ctx, store.MutationAuditFilter{
+					TargetType:   "agent",
+					MutationType: mutationTypeAgentDelegation,
+				})
+				require.NoError(t, err)
+				assert.Len(t, afterAudits, len(beforeAudits), "no delegation audit may be written on decision mismatch")
+			})
+		}
+	})
 }
