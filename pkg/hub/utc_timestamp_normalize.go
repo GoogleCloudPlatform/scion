@@ -179,7 +179,7 @@ func (s *Server) startStoredTimestampCheck(ctx context.Context) {
 		defer cancel()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("timestamp check: recovered from panic", "panic", fmt.Sprint(r))
+				slog.Error("timestamp check: recovered from panic", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		check(s, runCtx)

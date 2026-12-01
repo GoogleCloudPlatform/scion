@@ -20,6 +20,7 @@ package hubstorefakes
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
@@ -69,6 +70,7 @@ type HookStore struct {
 	OnGetAgentDelegatedCredentialByKeyHash    func(ctx context.Context, keyHash string) (*store.AgentDelegatedCredential, error)
 	OnGetAgentDelegationGrant                 func(ctx context.Context, id string) (*store.AgentDelegationGrant, error)
 	OnGetAgentsByIDs                          func(ctx context.Context, ids []string) (map[string]*store.Agent, error)
+	OnGetBrokerProjects                       func(ctx context.Context, brokerID string) ([]store.ProjectProvider, error)
 	OnGetBrokerSecret                         func(ctx context.Context, brokerID string) (*store.BrokerSecret, error)
 	OnGetConversation                         func(ctx context.Context, id string) (*store.Conversation, error)
 	OnGetConversationByExternalRef            func(ctx context.Context, surface, externalRef string) (*store.Conversation, error)
@@ -81,6 +83,7 @@ type HookStore struct {
 	OnGetGroupBySlug                          func(ctx context.Context, slug string) (*store.Group, error)
 	OnGetGroupMembers                         func(ctx context.Context, groupID string) ([]store.GroupMember, error)
 	OnGetGroupMembership                      func(ctx context.Context, groupID, memberType, memberID string) (*store.GroupMember, error)
+	OnGetHubSetting                           func(ctx context.Context, section string) (*store.HubSetting, error)
 	OnGetLimitDefinitionByName                func(ctx context.Context, name string) (*store.LimitDefinition, error)
 	OnGetMessage                              func(ctx context.Context, id string) (*store.Message, error)
 	OnGetProject                              func(ctx context.Context, id string) (*store.Project, error)
@@ -106,6 +109,7 @@ type HookStore struct {
 	OnListDecisionFacets                      func(ctx context.Context, projectIDs, chatKeys []string) ([]store.ProjectDecisionActor, []store.ProjectDecisionActor, []string, error)
 	OnListGroups                              func(ctx context.Context, filter store.GroupFilter, opts store.ListOptions) (*store.ListResult[store.Group], error)
 	OnListHubInstances                        func(ctx context.Context, window time.Duration) ([]store.HubInstance, time.Time, error)
+	OnListHubSettings                         func(ctx context.Context) ([]store.HubSetting, error)
 	OnListMessages                            func(ctx context.Context, filter store.MessageFilter, opts store.ListOptions) (*store.ListResult[store.Message], error)
 	OnListProgenySecrets                      func(ctx context.Context, ancestorIDs []string) ([]store.Secret, error)
 	OnListProjectMembers                      func(ctx context.Context, projectID string) ([]*store.ProjectMembership, error)
@@ -127,6 +131,7 @@ type HookStore struct {
 	OnSwapSystemRunIntent                     func(ctx context.Context, agentID string, intent store.RunIntent) (store.RunIntent, time.Time, error)
 	OnUpdateAgentDeletion                     func(ctx context.Context, id string, pred store.DeletionPredicate, set store.DeletionFields) (int, error)
 	OnUpdateAgentStatus                       func(ctx context.Context, id string, status store.AgentStatusUpdate) error
+	OnUpdateMaintenanceRun                    func(ctx context.Context, run *store.MaintenanceOperationRun) error
 	OnUpdateNotificationState                 func(ctx context.Context, id, message, resourceID string, acknowledged bool) error
 	OnUpdateNotificationStateIfAcknowledged   func(ctx context.Context, id, message, resourceID string, observedAcknowledged bool) error
 	OnUpdateRuntimeBroker                     func(ctx context.Context, broker *store.RuntimeBroker) error
@@ -134,6 +139,7 @@ type HookStore struct {
 	OnUpdateUser                              func(ctx context.Context, user *store.User) error
 	OnUpdateUserLastLogin                     func(ctx context.Context, id string, t time.Time) error
 	OnUpsertConversationByExternalRef         func(ctx context.Context, conv *store.Conversation) (*store.Conversation, error)
+	OnUpsertHubSetting                        func(ctx context.Context, section string, value json.RawMessage, updatedBy string, expectedRevision int64, origin string) (*store.HubSetting, error)
 	OnWithTx                                  func(ctx context.Context, fn func(tx store.Store) error) error
 }
 
@@ -814,4 +820,39 @@ func (h *HookStore) LinkPendingFederatedUser(ctx context.Context, userID, issuer
 		return h.OnLinkPendingFederatedUser(ctx, userID, issuer, subject, email)
 	}
 	return h.Store.LinkPendingFederatedUser(ctx, userID, issuer, subject, email)
+}
+
+func (h *HookStore) GetBrokerProjects(ctx context.Context, brokerID string) ([]store.ProjectProvider, error) {
+	if h.OnGetBrokerProjects != nil && h.Fault.Active() {
+		return h.OnGetBrokerProjects(ctx, brokerID)
+	}
+	return h.Store.GetBrokerProjects(ctx, brokerID)
+}
+
+func (h *HookStore) GetHubSetting(ctx context.Context, section string) (*store.HubSetting, error) {
+	if h.OnGetHubSetting != nil && h.Fault.Active() {
+		return h.OnGetHubSetting(ctx, section)
+	}
+	return h.Store.GetHubSetting(ctx, section)
+}
+
+func (h *HookStore) ListHubSettings(ctx context.Context) ([]store.HubSetting, error) {
+	if h.OnListHubSettings != nil && h.Fault.Active() {
+		return h.OnListHubSettings(ctx)
+	}
+	return h.Store.ListHubSettings(ctx)
+}
+
+func (h *HookStore) UpdateMaintenanceRun(ctx context.Context, run *store.MaintenanceOperationRun) error {
+	if h.OnUpdateMaintenanceRun != nil && h.Fault.Active() {
+		return h.OnUpdateMaintenanceRun(ctx, run)
+	}
+	return h.Store.UpdateMaintenanceRun(ctx, run)
+}
+
+func (h *HookStore) UpsertHubSetting(ctx context.Context, section string, value json.RawMessage, updatedBy string, expectedRevision int64, origin string) (*store.HubSetting, error) {
+	if h.OnUpsertHubSetting != nil && h.Fault.Active() {
+		return h.OnUpsertHubSetting(ctx, section, value, updatedBy, expectedRevision, origin)
+	}
+	return h.Store.UpsertHubSetting(ctx, section, value, updatedBy, expectedRevision, origin)
 }

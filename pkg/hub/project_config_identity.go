@@ -172,7 +172,7 @@ func (s *Server) startProjectConfigIdentityEnsure(ctx context.Context) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("project configuration identity: recovered from panic", "panic", fmt.Sprint(r))
+				slog.Error("project configuration identity: recovered from panic", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(ctx, projectConfigIdentityTimeout)

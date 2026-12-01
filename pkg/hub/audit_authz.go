@@ -321,7 +321,7 @@ func (s *Server) recordMutationAudit(ctx context.Context, record *store.Mutation
 				logger.Warn("recovered panic in mutation audit emit",
 					"mutation_type", record.MutationType,
 					"target_id", record.TargetID,
-					"panic", r)
+					"panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		if st == nil {

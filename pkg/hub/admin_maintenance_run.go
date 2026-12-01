@@ -364,9 +364,9 @@ func (s *Server) launchMaintenanceRunWithBuf(run *store.MaintenanceOperationRun,
 				run.CompletedAt = &finishedAt
 				run.Status = store.MaintenanceStatusFailed
 				run.Log = buf.String()
-				result, resultPanic := panicRunResult(executor, "executor panic")
-				if resultPanic != nil {
-					log.Error("Operation executor's RunResult panicked; storing only the run error", maintenanceLogAttrs(key, "run_id", runID, "panic_type", fmt.Sprintf("%T", resultPanic))...)
+				result, resultPanicType := panicRunResult(executor, "executor panic")
+				if resultPanicType != "" {
+					log.Error("Operation executor's RunResult panicked; storing only the run error", maintenanceLogAttrs(key, "run_id", runID, "panic_type", resultPanicType)...)
 				}
 				run.Result = encode(result)
 				cleanup(func(ctx context.Context) {

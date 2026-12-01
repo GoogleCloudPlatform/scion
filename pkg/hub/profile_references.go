@@ -164,7 +164,7 @@ func (s *Server) runProfileReferenceCount(ctx context.Context) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("Built-in profile reference count panicked; keeping the previous references", "panic", r)
+			slog.Error("Built-in profile reference count panicked; keeping the previous references", "panic_type", fmt.Sprintf("%T", r))
 		}
 	}()
 	runCtx, cancel := context.WithTimeout(ctx, profileReferenceRunTimeout)

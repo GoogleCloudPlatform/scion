@@ -52,21 +52,25 @@ type legacyPromotionCounts struct {
 	promoted, cleaned, unchanged, failed, notReached int
 }
 
+// legacyProvisionPromote is (*Server).promoteLegacyProvisionMarkers, overridden in tests.
+var legacyProvisionPromote = (*Server).promoteLegacyProvisionMarkers
+
 // startLegacyProvisionPromotion runs promoteLegacyProvisionMarkers in the
 // background on a shared workspace backend.
 func (s *Server) startLegacyProvisionPromotion(ctx context.Context) {
 	if !s.workspaceBackendShared() {
 		return
 	}
+	promote := legacyProvisionPromote // read once, before the goroutine starts
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("provisioning state promotion: recovered from panic", "panic", fmt.Sprint(r))
+				slog.Error("provisioning state promotion: recovered from panic", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(ctx, legacyProvisionPromotionTimeout)
 		defer cancel()
-		s.promoteLegacyProvisionMarkers(ctx)
+		promote(s, ctx)
 	}()
 }
 
