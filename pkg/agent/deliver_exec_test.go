@@ -20,7 +20,9 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -238,9 +240,11 @@ func TestDeliverExec_TransientProbeErrorNotCached(t *testing.T) {
 		outcomes = append(outcomes, res)
 	})
 
-	// First delivery: probe times out -> falls back to legacy without caching false.
-	if err := mgr.Message(ctx, "trans-1", "", "first", true); err != nil {
-		t.Fatalf("first Message failed: %v", err)
+	// First delivery: probe times out -> holds as not_ready without caching false
+	// and without falling back to legacy blind paste.
+	err := mgr.Message(ctx, "trans-1", "", "first", true)
+	if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+		t.Fatalf("first Message expected ErrHarnessNotReady+ErrAwaitingSession, got %v", err)
 	}
 	// Second delivery: probe succeeds -> uses sciontool deliver.
 	if err := mgr.Message(ctx, "trans-1", "", "second", true); err != nil {
@@ -253,7 +257,7 @@ func TestDeliverExec_TransientProbeErrorNotCached(t *testing.T) {
 	if sciontoolDeliverCalls != 1 {
 		t.Fatalf("expected second delivery to use sciontool deliver, got %d calls", sciontoolDeliverCalls)
 	}
-	if len(outcomes) != 2 || outcomes[0].Verify != "legacy" || !outcomes[1].Verified {
+	if len(outcomes) != 1 || !outcomes[0].Verified {
 		t.Fatalf("unexpected outcomes: %+v", outcomes)
 	}
 }
@@ -398,7 +402,7 @@ func TestDeliverExec_VerifyHookNoLegacyFallbackOnTransientOrToolError(t *testing
 			execHandler: func(cmd []string, _ string) (string, error) {
 				joined := strings.Join(cmd, " ")
 				if joined == "sciontool deliver --capabilities" {
-					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}`, nil
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}`, nil
 				}
 				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
 					return "", errors.New("exit status 1: container exec failed")
@@ -448,4 +452,421 @@ func TestDeliverExec_VerifyHookNoLegacyFallbackOnTransientOrToolError(t *testing
 			t.Fatalf("expected 1 legacy paste call, got %d", legacyPasteCalls)
 		}
 	})
+}
+
+func TestDeliverExec_VerifyNoneParity_InterruptAndCloseDoNotBlockOnReadiness(t *testing.T) {
+	t.Run("interrupt reaches sciontool deliver without waiting for buffered readiness wait", func(t *testing.T) {
+		var readyFlag atomic.Bool
+		probeSeen := make(chan struct{}, 1)
+		var mu sync.Mutex
+		var deliverCalls [][]string
+
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "vnone-1", Name: "vnone-1", ContainerID: "ctr-vnone-1", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"none"}` + "\n", nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sh" && cmd[1] == "-c" {
+					select {
+					case probeSeen <- struct{}{}:
+					default:
+					}
+					return hookProbe(readyFlag.Load()), nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					mu.Lock()
+					deliverCalls = append(deliverCalls, append([]string(nil), cmd...))
+					mu.Unlock()
+					return `{"v":1,"outcome":"delivered","stage":"submit","verified":false,"verify":"none","attempts":1}` + "\n", nil
+				}
+				return "", errors.New("unexpected exec: " + joined)
+			},
+		}
+
+		mgr := NewManager(rt).(*AgentManager)
+		mgr.readyTimings = harnessReadyTimings{
+			PollInterval:   20 * time.Millisecond,
+			Deadline:       4 * time.Second,
+			Settle:         10 * time.Millisecond,
+			SettleFallback: 10 * time.Millisecond,
+		}
+		mgr.msgBuffer.Close()
+		mgr.msgBuffer = NewMessageBuffer(10*time.Millisecond, func(agentID, projectID string, message string, interrupt bool) error {
+			return mgr.deliverImmediate(context.Background(), agentID, projectID, message, interrupt)
+		})
+		mgr.msgBuffer.deliverFlush = func(f bufferedFlush) error {
+			return mgr.deliver(context.Background(), deliveryRequest{
+				agentID: f.agentID, projectID: f.projectID, message: f.text,
+				messageIDs: f.messageIDs, partialIDs: f.partialIDs, readyWanted: f.readyWanted,
+				hasAttachments: f.hasAttachments, parts: f.parts, onSuccess: f.onSuccess, onOutcome: f.onOutcome,
+			})
+		}
+		mgr.msgBuffer.waitReady = mgr.waitHarnessReady
+		defer mgr.Close()
+
+		flushDone := make(chan struct{}, 1)
+		flushCtx := WithDeliverySuccessHandler(context.Background(), func() {
+			select {
+			case flushDone <- struct{}{}:
+			default:
+			}
+		})
+		if err := mgr.Message(flushCtx, "vnone-1", "", "buffered msg", false); err != nil {
+			t.Fatalf("buffered Message: %v", err)
+		}
+
+		// Wait until the buffered flush is actively polling readiness outside injectionLock.
+		select {
+		case <-probeSeen:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for broker-side readiness probe on verify=none")
+		}
+
+		// Concurrent interrupt with a short ctx must NOT block behind the 4s readiness wait.
+		intStart := time.Now()
+		intCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		if err := mgr.Message(intCtx, "vnone-1", "", "urgent interrupt", true); err != nil {
+			t.Fatalf("interrupt blocked behind readiness wait (took %v): %v", time.Since(intStart), err)
+		}
+		if elapsed := time.Since(intStart); elapsed >= 500*time.Millisecond {
+			t.Fatalf("interrupt took %v, want < 500ms", elapsed)
+		}
+
+		// Release readiness so the buffered flush completes cleanly.
+		readyFlag.Store(true)
+		select {
+		case <-flushDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for buffered flush after marker appeared")
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(deliverCalls) != 2 {
+			t.Fatalf("expected 2 sciontool deliver calls (interrupt + flush), got %d: %v", len(deliverCalls), deliverCalls)
+		}
+		intJoined := strings.Join(deliverCalls[0], " ")
+		if !strings.Contains(intJoined, "--interrupt") || !strings.Contains(intJoined, "--no-ready-wait") {
+			t.Fatalf("first deliver call (interrupt) = %q, want --interrupt and --no-ready-wait", intJoined)
+		}
+		flushJoined := strings.Join(deliverCalls[1], " ")
+		if strings.Contains(flushJoined, "--interrupt") || !strings.Contains(flushJoined, "--no-ready-wait") {
+			t.Fatalf("second deliver call (flush) = %q, want --no-ready-wait without --interrupt", flushJoined)
+		}
+	})
+
+	t.Run("MessageBuffer.Close does not block on readiness for verify=none", func(t *testing.T) {
+		var readyProbes atomic.Int32
+		var mu sync.Mutex
+		var deliverCalls [][]string
+
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "vnone-close", Name: "vnone-close", ContainerID: "ctr-vnone-close", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"none"}` + "\n", nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sh" && cmd[1] == "-c" {
+					readyProbes.Add(1)
+					return hookProbe(false), nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					mu.Lock()
+					deliverCalls = append(deliverCalls, append([]string(nil), cmd...))
+					mu.Unlock()
+					return `{"v":1,"outcome":"delivered","stage":"submit","verified":false,"verify":"none","attempts":1}` + "\n", nil
+				}
+				return "", errors.New("unexpected exec: " + joined)
+			},
+		}
+
+		mgr := NewManager(rt).(*AgentManager)
+		mgr.readyTimings = harnessReadyTimings{
+			PollInterval:   50 * time.Millisecond,
+			Deadline:       10 * time.Second,
+			Settle:         10 * time.Millisecond,
+			SettleFallback: 10 * time.Millisecond,
+		}
+		mgr.msgBuffer.Close()
+		mgr.msgBuffer = NewMessageBuffer(5*time.Second, func(agentID, projectID string, message string, interrupt bool) error {
+			return mgr.deliverImmediate(context.Background(), agentID, projectID, message, interrupt)
+		})
+		mgr.msgBuffer.deliverFlush = func(f bufferedFlush) error {
+			return mgr.deliver(context.Background(), deliveryRequest{
+				agentID: f.agentID, projectID: f.projectID, message: f.text,
+				messageIDs: f.messageIDs, partialIDs: f.partialIDs, readyWanted: f.readyWanted,
+				hasAttachments: f.hasAttachments, parts: f.parts, onSuccess: f.onSuccess, onOutcome: f.onOutcome,
+			})
+		}
+		mgr.msgBuffer.waitReady = mgr.waitHarnessReady
+
+		if err := mgr.Message(context.Background(), "vnone-close", "", "shutdown msg", false); err != nil {
+			t.Fatalf("Message: %v", err)
+		}
+
+		closeStart := time.Now()
+		mgr.Close()
+		if elapsed := time.Since(closeStart); elapsed >= time.Second {
+			t.Fatalf("Close() blocked for %v (want < 1s)", elapsed)
+		}
+		if readyProbes.Load() != 0 {
+			t.Fatalf("Close() ran %d readiness probes, want 0", readyProbes.Load())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(deliverCalls) != 1 || !strings.Contains(strings.Join(deliverCalls[0], " "), "--no-ready-wait") {
+			t.Fatalf("expected 1 Close flush deliver call with --no-ready-wait, got %v", deliverCalls)
+		}
+	})
+}
+
+func TestDeliverExec_ContainerVerifyHookOverridesGenericBrokerHarness(t *testing.T) {
+	// Agent has empty ProjectPath (no scion-agent.json), so broker resolves
+	// harness to "generic" (ds.Verify == "none"), simulating K8s.
+	genericAgent := api.AgentInfo{ID: "k8s-claude", Name: "k8s-claude", ContainerID: "ctr-k8s-claude", ContainerStatus: "running"}
+
+	t.Run("interrupt does not pass --no-ready-wait when container reports verify=hook", func(t *testing.T) {
+		var deliverArgv []string
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{genericAgent},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n", nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					deliverArgv = append([]string(nil), cmd...)
+					return `{"v":1,"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}` + "\n", nil
+				}
+				return "", errors.New("unexpected exec: " + strings.Join(cmd, " "))
+			},
+		}
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		if err := mgr.Message(context.Background(), "k8s-claude", "", "stop", true); err != nil {
+			t.Fatalf("Message interrupt: %v", err)
+		}
+		joined := strings.Join(deliverArgv, " ")
+		if !strings.Contains(joined, "--interrupt") {
+			t.Fatalf("expected --interrupt in %q", joined)
+		}
+		if strings.Contains(joined, "--no-ready-wait") {
+			t.Fatalf("container verify=hook interrupt must NOT pass --no-ready-wait, got %q", joined)
+		}
+	})
+
+	t.Run("transient probe error holds as not_ready without legacy paste even when broker resolves generic", func(t *testing.T) {
+		origBackoff := deliverCapsRetryBackoff
+		deliverCapsRetryBackoff = 0
+		t.Cleanup(func() { deliverCapsRetryBackoff = origBackoff })
+
+		var legacyPasteCalls int
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{genericAgent},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return "", context.DeadlineExceeded
+				}
+				if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		err := mgr.Message(context.Background(), "k8s-claude", "", "hello", true)
+		if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+			t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession, got %v", err)
+		}
+		if legacyPasteCalls != 0 {
+			t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
+		}
+	})
+
+	t.Run("tool error holds as not_ready without legacy paste when container reports verify=hook", func(t *testing.T) {
+		var legacyPasteCalls int
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{genericAgent},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n", nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					return "", errors.New("exit status 1: exec transport failed")
+				}
+				if strings.Contains(joined, "paste-buffer") || strings.Contains(joined, "load-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		err := mgr.Message(context.Background(), "k8s-claude", "", "hello", true)
+		if !errors.Is(err, ErrHarnessNotReady) || !errors.Is(err, ErrAwaitingSession) {
+			t.Fatalf("expected ErrHarnessNotReady+ErrAwaitingSession, got %v", err)
+		}
+		if legacyPasteCalls != 0 {
+			t.Fatalf("expected 0 legacy paste calls, got %d", legacyPasteCalls)
+		}
+	})
+
+	t.Run("broker ready-wait skip follows container verify mode not broker harness", func(t *testing.T) {
+		// Case 1: broker resolves generic (verify=none), container reports verify=hook
+		// -> broker MUST skip waitHarnessReady and NOT pass --no-ready-wait.
+		var hookReadyProbes atomic.Int32
+		var hookDeliverArgv []string
+		rtHook := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{genericAgent},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n", nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sh" && cmd[1] == "-c" {
+					hookReadyProbes.Add(1)
+					return hookProbe(true), nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					hookDeliverArgv = append([]string(nil), cmd...)
+					return `{"v":1,"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}` + "\n", nil
+				}
+				return "", errors.New("unexpected exec: " + joined)
+			},
+		}
+		mgrHook := NewManager(rtHook).(*AgentManager)
+		mgrHook.readyTimings = fastReadyTimings
+		mgrHook.msgBuffer.Close()
+		mgrHook.msgBuffer = NewMessageBuffer(10*time.Millisecond, func(agentID, projectID string, message string, interrupt bool) error {
+			return mgrHook.deliverImmediate(context.Background(), agentID, projectID, message, interrupt)
+		})
+		mgrHook.msgBuffer.deliverFlush = func(f bufferedFlush) error {
+			return mgrHook.deliver(context.Background(), deliveryRequest{
+				agentID: f.agentID, projectID: f.projectID, message: f.text,
+				messageIDs: f.messageIDs, partialIDs: f.partialIDs, readyWanted: f.readyWanted,
+				hasAttachments: f.hasAttachments, parts: f.parts, onSuccess: f.onSuccess, onOutcome: f.onOutcome,
+			})
+		}
+		mgrHook.msgBuffer.waitReady = mgrHook.waitHarnessReady
+		defer mgrHook.Close()
+
+		doneHook := make(chan struct{}, 1)
+		ctxHook := WithDeliverySuccessHandler(context.Background(), func() { doneHook <- struct{}{} })
+		if err := mgrHook.Message(ctxHook, "k8s-claude", "", "hello hook", false); err != nil {
+			t.Fatalf("Message (hook): %v", err)
+		}
+		select {
+		case <-doneHook:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for hook flush")
+		}
+		if hookReadyProbes.Load() != 0 {
+			t.Fatalf("expected broker to skip readiness wait for container verify=hook, got %d probes", hookReadyProbes.Load())
+		}
+		if strings.Contains(strings.Join(hookDeliverArgv, " "), "--no-ready-wait") {
+			t.Fatalf("expected no --no-ready-wait for container verify=hook, got %v", hookDeliverArgv)
+		}
+
+		// Case 2: broker resolves claude (verify=hook), container reports verify=none
+		// -> broker MUST run waitHarnessReady and pass --no-ready-wait.
+		var noneReadyProbes atomic.Int32
+		var noneDeliverArgv []string
+		rtNone := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{ID: "claude-optout", Name: "claude-optout", ContainerID: "ctr-optout", ContainerStatus: "running"}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"none"}` + "\n", nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sh" && cmd[1] == "-c" {
+					noneReadyProbes.Add(1)
+					return hookProbe(true), nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					noneDeliverArgv = append([]string(nil), cmd...)
+					return `{"v":1,"outcome":"delivered","stage":"submit","verified":false,"verify":"none","attempts":1}` + "\n", nil
+				}
+				return "", errors.New("unexpected exec: " + joined)
+			},
+		}
+		mgrNone := NewManager(rtNone).(*AgentManager)
+		mgrNone.newHarness = func(string) api.Harness { return harness.New("claude") }
+		mgrNone.readyTimings = fastReadyTimings
+		mgrNone.msgBuffer.Close()
+		mgrNone.msgBuffer = NewMessageBuffer(10*time.Millisecond, func(agentID, projectID string, message string, interrupt bool) error {
+			return mgrNone.deliverImmediate(context.Background(), agentID, projectID, message, interrupt)
+		})
+		mgrNone.msgBuffer.deliverFlush = func(f bufferedFlush) error {
+			return mgrNone.deliver(context.Background(), deliveryRequest{
+				agentID: f.agentID, projectID: f.projectID, message: f.text,
+				messageIDs: f.messageIDs, partialIDs: f.partialIDs, readyWanted: f.readyWanted,
+				hasAttachments: f.hasAttachments, parts: f.parts, onSuccess: f.onSuccess, onOutcome: f.onOutcome,
+			})
+		}
+		mgrNone.msgBuffer.waitReady = mgrNone.waitHarnessReady
+		defer mgrNone.Close()
+
+		doneNone := make(chan struct{}, 1)
+		ctxNone := WithDeliverySuccessHandler(context.Background(), func() { doneNone <- struct{}{} })
+		if err := mgrNone.Message(ctxNone, "claude-optout", "", "hello optout", false); err != nil {
+			t.Fatalf("Message (optout): %v", err)
+		}
+		select {
+		case <-doneNone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for optout flush")
+		}
+		if noneReadyProbes.Load() == 0 {
+			t.Fatal("expected broker to run readiness wait when container reports verify=none")
+		}
+		if !strings.Contains(strings.Join(noneDeliverArgv, " "), "--no-ready-wait") {
+			t.Fatalf("expected --no-ready-wait when container reports verify=none, got %v", noneDeliverArgv)
+		}
+	})
+}
+
+func TestDeliverExec_LegacyCapabilitiesWithoutResolvedVerify(t *testing.T) {
+	// Images whose --capabilities output omits resolved_verify keep legacy
+	// verify=none behaviour (pass --no-ready-wait, fall back to legacy on tool error).
+	var deliverArgv []string
+	var legacyPasteCalls int
+	rt := &deliverExecMockRuntime{
+		agents: []api.AgentInfo{{ID: "mid-1", Name: "mid-1", ContainerID: "ctr-mid-1", ContainerStatus: "running"}},
+		execHandler: func(cmd []string, _ string) (string, error) {
+			joined := strings.Join(cmd, " ")
+			if joined == "sciontool deliver --capabilities" {
+				return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"]}` + "\n", nil
+			}
+			if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+				deliverArgv = append([]string(nil), cmd...)
+				return "", errors.New("exit status 1: tool error")
+			}
+			if strings.Contains(joined, "paste-buffer") {
+				legacyPasteCalls++
+			}
+			return "", nil
+		},
+	}
+	mgr := NewManager(rt)
+	defer mgr.Close()
+	mgr.(*AgentManager).newHarness = func(string) api.Harness { return harness.New("claude") }
+
+	if err := mgr.Message(context.Background(), "mid-1", "", "hello mid", true); err != nil {
+		t.Fatalf("expected legacy fallback when resolved_verify is absent, got %v", err)
+	}
+	if !strings.Contains(strings.Join(deliverArgv, " "), "--no-ready-wait") {
+		t.Fatalf("expected --no-ready-wait when resolved_verify is absent, got %v", deliverArgv)
+	}
+	if legacyPasteCalls != 1 {
+		t.Fatalf("expected 1 legacy paste call on tool error, got %d", legacyPasteCalls)
+	}
 }

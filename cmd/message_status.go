@@ -16,10 +16,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"text/tabwriter"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/spf13/cobra"
@@ -56,7 +59,7 @@ func runMessageStatus(cmd *cobra.Command, args []string) error {
 
 	status, err := client.Messages().GetDelivery(ctx, args[0])
 	if err != nil {
-		return err
+		return formatMessageStatusError(err)
 	}
 
 	if isJSONOutput() {
@@ -64,6 +67,14 @@ func runMessageStatus(cmd *cobra.Command, args []string) error {
 	}
 
 	return writeMessageDeliveryStatusText(cmd, status)
+}
+
+func formatMessageStatusError(err error) error {
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%w (hint: message delivery status requires the hub.message_delivery_status experiment)", err)
+	}
+	return err
 }
 
 func writeMessageDeliveryStatusText(cmd *cobra.Command, st *hubclient.MessageDeliveryStatus) error {

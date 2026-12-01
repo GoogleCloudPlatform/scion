@@ -30,6 +30,11 @@ const lockPollInterval = 25 * time.Millisecond
 // acquireDeliverLock acquires an exclusive advisory flock on path, respecting
 // ctx cancellation. The returned unlock function releases the lock and closes
 // the file descriptor.
+//
+// This deliberately deviates from pkg/util/filelock: DeliverVerified only runs
+// inside Unix agent containers (never on Windows hosts, where flock_other.go
+// fails closed) and requires context-cancellable non-blocking polling plus
+// O_NOFOLLOW protection against symlink races in /tmp.
 func acquireDeliverLock(ctx context.Context, path string, sleep func(context.Context, time.Duration) bool) (func(), error) {
 	if path == "" {
 		return func() {}, nil

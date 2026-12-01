@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
 	"github.com/spf13/cobra"
@@ -48,9 +49,10 @@ var (
 )
 
 type deliverCapabilities struct {
-	V      int      `json:"v"`
-	Verify []string `json:"verify"`
-	Ready  []string `json:"ready"`
+	V              int      `json:"v"`
+	Verify         []string `json:"verify"`
+	Ready          []string `json:"ready"`
+	ResolvedVerify string   `json:"resolved_verify,omitempty"`
 }
 
 var (
@@ -85,10 +87,19 @@ func init() {
 
 func runDeliver(cmd *cobra.Command, _ []string) error {
 	if deliverCapabilitiesFlag {
+		resolvedVerify := state.DeliveryVerifyNone
+		if spec, err := resolveDeliverVerifiedSpec(os.Getenv, deliverSpecJSON, nil); err == nil {
+			if spec.Disabled {
+				resolvedVerify = ""
+			} else if spec.Verify != "" {
+				resolvedVerify = spec.Verify
+			}
+		}
 		caps := deliverCapabilities{
-			V:      1,
-			Verify: []string{state.DeliveryVerifyNone, state.DeliveryVerifyHook},
-			Ready:  []string{state.ReadyStrategyHook, state.ReadyStrategyDelay},
+			V:              1,
+			Verify:         []string{state.DeliveryVerifyNone, state.DeliveryVerifyHook},
+			Ready:          []string{state.ReadyStrategyHook, state.ReadyStrategyDelay},
+			ResolvedVerify: resolvedVerify,
 		}
 		b, err := json.Marshal(caps)
 		if err != nil {
@@ -151,7 +162,7 @@ func computeDefaultDeliverDeadline(spec tmuxdeliver.VerifiedSpec, initRunPath st
 	timeout := spec.ReadyTimeout
 
 	if initRunPath != "" {
-		if raw, err := os.ReadFile(initRunPath); err == nil {
+		if raw, err := dirfd.ReadFileNoFollow(initRunPath, readinessFileMaxBytes); err == nil {
 			if run, parsed := state.ParseInitRunSpec(string(raw)); parsed {
 				if strategy == "" {
 					strategy = run.Spec.Strategy

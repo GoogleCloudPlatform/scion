@@ -32,30 +32,91 @@ import (
 )
 
 func TestDeliverCapabilities(t *testing.T) {
-	prev := deliverCapabilitiesFlag
-	deliverCapabilitiesFlag = true
-	t.Cleanup(func() { deliverCapabilitiesFlag = prev })
+	runCaps := func(t *testing.T) string {
+		t.Helper()
+		prev := deliverCapabilitiesFlag
+		prevSpec := deliverSpecJSON
+		deliverCapabilitiesFlag = true
+		deliverSpecJSON = ""
+		t.Cleanup(func() {
+			deliverCapabilitiesFlag = prev
+			deliverSpecJSON = prevSpec
+		})
 
-	var out bytes.Buffer
-	deliverCmd.SetOut(&out)
-	t.Cleanup(func() { deliverCmd.SetOut(nil) })
+		var out bytes.Buffer
+		deliverCmd.SetOut(&out)
+		t.Cleanup(func() { deliverCmd.SetOut(nil) })
 
-	if err := runDeliver(deliverCmd, nil); err != nil {
-		t.Fatalf("runDeliver --capabilities: %v", err)
+		if err := runDeliver(deliverCmd, nil); err != nil {
+			t.Fatalf("runDeliver --capabilities: %v", err)
+		}
+		return strings.TrimSpace(out.String())
 	}
-	var caps deliverCapabilities
-	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &caps); err != nil {
-		t.Fatalf("unmarshal capabilities %q: %v", out.String(), err)
-	}
-	if caps.V != 1 {
-		t.Fatalf("caps.V = %d, want 1", caps.V)
-	}
-	if len(caps.Verify) != 2 || caps.Verify[0] != "none" || caps.Verify[1] != "hook" {
-		t.Fatalf("caps.Verify = %v, want [none hook]", caps.Verify)
-	}
-	if len(caps.Ready) != 2 || caps.Ready[0] != "hook" || caps.Ready[1] != "delay" {
-		t.Fatalf("caps.Ready = %v, want [hook delay]", caps.Ready)
-	}
+
+	t.Run("default verify none and old broker struct compat", func(t *testing.T) {
+		t.Setenv(state.HarnessDeliveryEnv, "")
+		t.Setenv(state.HarnessDeliveryDisabledEnv, "")
+
+		raw := runCaps(t)
+		var caps deliverCapabilities
+		if err := json.Unmarshal([]byte(raw), &caps); err != nil {
+			t.Fatalf("unmarshal capabilities %q: %v", raw, err)
+		}
+		if caps.V != 1 {
+			t.Fatalf("caps.V = %d, want 1", caps.V)
+		}
+		if len(caps.Verify) != 2 || caps.Verify[0] != "none" || caps.Verify[1] != "hook" {
+			t.Fatalf("caps.Verify = %v, want [none hook]", caps.Verify)
+		}
+		if len(caps.Ready) != 2 || caps.Ready[0] != "hook" || caps.Ready[1] != "delay" {
+			t.Fatalf("caps.Ready = %v, want [hook delay]", caps.Ready)
+		}
+		if caps.ResolvedVerify != state.DeliveryVerifyNone {
+			t.Fatalf("caps.ResolvedVerify = %q, want %q", caps.ResolvedVerify, state.DeliveryVerifyNone)
+		}
+
+		// Golden backward-compatibility test: older brokers unmarshaling into
+		// the original 3-field struct ignore the additive resolved_verify field.
+		var oldBrokerCaps struct {
+			V      int      `json:"v"`
+			Verify []string `json:"verify"`
+			Ready  []string `json:"ready"`
+		}
+		if err := json.Unmarshal([]byte(raw), &oldBrokerCaps); err != nil {
+			t.Fatalf("old broker struct unmarshal %q: %v", raw, err)
+		}
+		if oldBrokerCaps.V != 1 || len(oldBrokerCaps.Verify) != 2 || len(oldBrokerCaps.Ready) != 2 {
+			t.Fatalf("old broker struct mismatch: %+v", oldBrokerCaps)
+		}
+	})
+
+	t.Run("verify hook from SCION_HARNESS_DELIVERY", func(t *testing.T) {
+		t.Setenv(state.HarnessDeliveryDisabledEnv, "")
+		t.Setenv(state.HarnessDeliveryEnv, state.FormatDeliverySpecEnv(api.DeliverySpec{
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout: 10 * time.Second,
+			Retries:       1,
+		}))
+
+		raw := runCaps(t)
+		var caps deliverCapabilities
+		if err := json.Unmarshal([]byte(raw), &caps); err != nil {
+			t.Fatalf("unmarshal capabilities %q: %v", raw, err)
+		}
+		if caps.ResolvedVerify != state.DeliveryVerifyHook {
+			t.Fatalf("caps.ResolvedVerify = %q, want %q (raw=%s)", caps.ResolvedVerify, state.DeliveryVerifyHook, raw)
+		}
+	})
+
+	t.Run("disabled omits resolved_verify", func(t *testing.T) {
+		t.Setenv(state.HarnessDeliveryDisabledEnv, "1")
+		raw := runCaps(t)
+		if strings.Contains(raw, "resolved_verify") {
+			t.Fatalf("expected resolved_verify to be omitted when disabled, got %q", raw)
+		}
+	})
 }
 
 func TestMarkHarnessReady_IgnoresCompactSessionStart(t *testing.T) {
@@ -382,9 +443,13 @@ func TestRunDeliver_DerivedDeadlineAllowsLongReadyTimeouts(t *testing.T) {
 			t.Fatalf("derived deadline = %v, want > 5m", derived)
 		}
 
-		// Drive runDeliver with fake clock bounded by the derived deadline.
+		// Drive runDeliver with fake clock bounded by the REAL context deadline
+		// attached by runDeliver, so reverting runDeliver to a fixed 120s
+		// deadline trips the deadline check and fails this test.
 		start := time.Unix(1700000000, 0)
 		cur := start
+		wallStart := time.Now()
+		var gotCtxBudget time.Duration
 		runner := &fakeDeliverCmdRunner{}
 		deliverRunnerFn = func() tmuxdeliver.Runner { return runner }
 		deliverNowFn = func() time.Time { return cur }
@@ -392,8 +457,17 @@ func TestRunDeliver_DerivedDeadlineAllowsLongReadyTimeouts(t *testing.T) {
 			if ctx.Err() != nil {
 				return false
 			}
+			dl, ok := ctx.Deadline()
+			if !ok {
+				t.Errorf("expected runDeliver to attach a context deadline")
+				return false
+			}
+			budget := dl.Sub(wallStart)
+			if gotCtxBudget == 0 {
+				gotCtxBudget = budget
+			}
 			cur = cur.Add(d)
-			return cur.Sub(start) <= derived
+			return cur.Sub(start) <= budget
 		}
 
 		var out bytes.Buffer
@@ -402,6 +476,9 @@ func TestRunDeliver_DerivedDeadlineAllowsLongReadyTimeouts(t *testing.T) {
 		deliverCmd.SetOut(&out)
 		if err := runDeliver(deliverCmd, nil); err != nil {
 			t.Fatalf("runDeliver: %v", err)
+		}
+		if gotCtxBudget <= 5*time.Minute {
+			t.Fatalf("actual runDeliver context deadline budget = %v, want > 5m", gotCtxBudget)
 		}
 
 		var res tmuxdeliver.Result
@@ -446,6 +523,8 @@ func TestRunDeliver_DerivedDeadlineAllowsLongReadyTimeouts(t *testing.T) {
 
 		start := time.Unix(1700000000, 0)
 		cur := start
+		wallStart := time.Now()
+		var gotCtxBudget time.Duration
 		markerWritten := false
 		runner := &fakeDeliverCmdRunner{
 			onPaste: func() {
@@ -465,12 +544,21 @@ func TestRunDeliver_DerivedDeadlineAllowsLongReadyTimeouts(t *testing.T) {
 			if ctx.Err() != nil {
 				return false
 			}
+			dl, ok := ctx.Deadline()
+			if !ok {
+				t.Errorf("expected runDeliver to attach a context deadline")
+				return false
+			}
+			budget := dl.Sub(wallStart)
+			if gotCtxBudget == 0 {
+				gotCtxBudget = budget
+			}
 			cur = cur.Add(d)
 			if !markerWritten && cur.Sub(start) >= 150*time.Second {
 				markerWritten = true
 				_ = os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, cur)), 0o644)
 			}
-			return cur.Sub(start) <= derived
+			return cur.Sub(start) <= budget
 		}
 
 		var out bytes.Buffer
@@ -479,6 +567,9 @@ func TestRunDeliver_DerivedDeadlineAllowsLongReadyTimeouts(t *testing.T) {
 		deliverCmd.SetOut(&out)
 		if err := runDeliver(deliverCmd, nil); err != nil {
 			t.Fatalf("runDeliver: %v", err)
+		}
+		if gotCtxBudget <= 3*time.Minute+20*time.Second {
+			t.Fatalf("actual runDeliver context deadline budget = %v, want > 3m20s", gotCtxBudget)
 		}
 
 		var res tmuxdeliver.Result
@@ -500,6 +591,30 @@ func TestRunDeliver_DerivedDeadlineAllowsLongReadyTimeouts(t *testing.T) {
 		deliverCmd.SetOut(io.Discard)
 		if err := runDeliver(deliverCmd, nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
 			t.Fatalf("expected stdin size limit error, got %v", err)
+		}
+	})
+
+	t.Run("computeDefaultDeliverDeadline ignores symlink init-run file", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "real-init-run")
+		content := state.FormatInitRunSpec("abcdef0123456789", api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   time.Second,
+			Timeout:  8 * time.Minute,
+		})
+		if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "symlink-init-run")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		// Regular file yields > 8m; symlink must be ignored and yield default floor (120s).
+		if got := computeDefaultDeliverDeadline(tmuxdeliver.VerifiedSpec{}, target); got <= 8*time.Minute {
+			t.Fatalf("regular init-run file deadline = %v, want > 8m", got)
+		}
+		if got := computeDefaultDeliverDeadline(tmuxdeliver.VerifiedSpec{}, link); got != defaultDeliverDeadline {
+			t.Fatalf("symlink init-run file deadline = %v, want %v", got, defaultDeliverDeadline)
 		}
 	})
 }

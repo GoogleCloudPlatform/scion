@@ -16,9 +16,12 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/spf13/cobra"
@@ -75,4 +78,20 @@ func TestFormatVerifiedStatus(t *testing.T) {
 	assert.Equal(t, "true", formatVerifiedStatus(&tr, store.DeliveryStatusDelivered))
 	fa := false
 	assert.Equal(t, "false", formatVerifiedStatus(&fa, store.DeliveryStatusUnconfirmed))
+}
+
+func TestFormatMessageStatusError(t *testing.T) {
+	notFoundErr := &apiclient.APIError{StatusCode: http.StatusNotFound, Message: "Message not found"}
+	got404 := formatMessageStatusError(notFoundErr)
+	require.Error(t, got404)
+	assert.Contains(t, got404.Error(), "hub.message_delivery_status")
+	var unwrapped *apiclient.APIError
+	assert.True(t, errors.As(got404, &unwrapped))
+	assert.Equal(t, http.StatusNotFound, unwrapped.StatusCode)
+
+	otherAPI := &apiclient.APIError{StatusCode: http.StatusInternalServerError, Message: "boom"}
+	assert.Equal(t, otherAPI, formatMessageStatusError(otherAPI))
+
+	plain := errors.New("network timeout")
+	assert.Equal(t, plain, formatMessageStatusError(plain))
 }

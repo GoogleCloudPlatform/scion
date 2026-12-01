@@ -1688,20 +1688,23 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 	// 5. Execute over exec. Prefer the single-exec `sciontool deliver`
 	// subcommand when the container advertises it (ptone/scion#4484); fall
 	// back to the legacy multi-exec tmux sequence for containers that
-	// definitively lack the subcommand, or on transient errors when
-	// verification is disabled (verify=none). For verify=hook harnesses,
-	// transient probe failures and sciontool tool errors return a retryable
-	// not_ready hold rather than falling back to blind legacy paste.
-	probeStatus := m.probeDeliverSubcommand(ctx, agent.ContainerID)
-	if probeStatus == deliverProbeTransientError && ds.Verify == state.DeliveryVerifyHook {
+	// definitively lack the subcommand, or on tool errors when the container
+	// reported verify!=hook. All broker decisions use the container-reported
+	// verify mode from --capabilities rather than broker-side ds.Verify, so
+	// brokers without scion-agent.json (e.g. K8s) never downgrade verify=hook
+	// containers to blind legacy paste.
+	probe := m.probeDeliverSubcommand(ctx, agent.ContainerID)
+	if probe.status == deliverProbeTransientError {
 		return &finalDeliveryError{Err: fmt.Errorf("harness delivery capabilities probe failed (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
 	}
-	if probeStatus == deliverProbeSupported {
-		// Interrupts on verify=none skip the readiness wait so they fire
-		// immediately (matching legacy broker behavior). Interrupts on
-		// verify=hook still wait for readiness so they never blind-paste
-		// into an unready harness.
-		noReadyWait := (req.Op == tmuxdeliver.OpInterruptPaste || req.Op == tmuxdeliver.OpInterruptSubmit) && ds.Verify != state.DeliveryVerifyHook
+	if probe.status == deliverProbeSupported {
+		// For verify=hook, readiness waits in-container (never pass
+		// --no-ready-wait). For verify=none (or older images omitting
+		// resolved_verify), the broker already ran waitHarnessReady outside
+		// injectionLock when d.readyWanted was true, and must not wait when
+		// d.readyWanted is false (MessageBuffer.Close flushes, interrupts),
+		// so pass --no-ready-wait.
+		noReadyWait := !probe.isVerifyHook()
 		res, ok, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
 		if ok {
 			switch res.Outcome {
@@ -1732,13 +1735,12 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 				return &finalDeliveryError{Err: fmt.Errorf("paste failed (stage %s)", res.Stage)}
 			}
 		}
-		if ds.Verify == state.DeliveryVerifyHook {
+		if probe.isVerifyHook() {
 			return &finalDeliveryError{Err: fmt.Errorf("sciontool deliver failed (%v) (%w): %w", toolErr, ErrHarnessNotReady, ErrAwaitingSession)}
 		}
-		// Tool error (exit!=0 or unparseable JSON) on verify=none: fall back to legacy path.
-		if d.readyWanted {
-			m.waitHarnessReadyNow(ctx, agentID, projectID)
-		}
+		// Tool error (exit!=0 or unparseable JSON) on verify!=hook: fall back
+		// to legacy path. When d.readyWanted was true, waitHarnessReady already
+		// ran outside injectionLock, so no extra readiness wait is needed here.
 	}
 
 	// Legacy exec path: once the paste succeeds the message is in the
