@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/urlredact"
 	"github.com/spf13/cobra"
 )
@@ -340,11 +341,13 @@ func updateAllTemplates(ctx context.Context, svc hubclient.TemplateService, scop
 		if err != nil {
 			var apiErr *apiclient.APIError
 			if errors.As(err, &apiErr) && apiErr.Code == "unsupported_source" {
-				if !jsonOut {
-					fmt.Printf("  Skipped (source URL not supported by Hub).\n")
+				if _, prov := config.DetectRemoteSource(t.SourceURL); prov != scm.GitHub {
+					if !jsonOut {
+						fmt.Printf("  Skipped (%s).\n", apiErr.Message)
+					}
+					skipped++
+					continue
 				}
-				skipped++
-				continue
 			}
 			if !jsonOut {
 				fmt.Printf("  Failed: %s\n", err)

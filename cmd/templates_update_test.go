@@ -543,37 +543,75 @@ func TestUpdateAllTemplates_NotRefreshed(t *testing.T) {
 
 func TestUpdateAllTemplates_UnsupportedSourceCountedAsSkipped(t *testing.T) {
 	const (
-		ghSource = "https://github.com/acme/repo/tree/main/templates/a"
-		glSource = "https://gitlab.com/grp/proj/-/tree/main/templates/b"
+		ghSource    = "https://github.com/acme/repo/tree/main/templates/a"
+		ghBadSource = "https://github.com/acme/repo/tree/main/templates/bad?x=1"
+		glSource    = "https://gitlab.com/grp/proj/-/tree/main/templates/b"
 	)
-	svc := &fakeTemplateUpdateService{
-		templates: []hubclient.Template{
-			{ID: "a", Name: "a", Scope: "project", SourceURL: ghSource},
-			{ID: "b", Name: "b", Scope: "project", SourceURL: glSource},
-		},
-		reimportErr: map[string]error{
-			"b": &apiclient.APIError{
-				StatusCode: 400,
-				Code:       "unsupported_source",
-				Message:    "refreshing from source is only supported for templates imported from a GitHub folder URL",
+
+	t.Run("non-GitHub unsupported_source is skipped", func(t *testing.T) {
+		svc := &fakeTemplateUpdateService{
+			templates: []hubclient.Template{
+				{ID: "a", Name: "a", Scope: "project", SourceURL: ghSource},
+				{ID: "b", Name: "b", Scope: "project", SourceURL: glSource},
 			},
-		},
-	}
+			reimportErr: map[string]error{
+				"b": &apiclient.APIError{
+					StatusCode: 400,
+					Code:       "unsupported_source",
+					Message:    "refreshing from source is only supported for templates imported from a GitHub folder URL",
+				},
+			},
+		}
 
-	origJSON := outputFormat
-	outputFormat = "json"
-	t.Cleanup(func() { outputFormat = origJSON })
+		origJSON := outputFormat
+		outputFormat = "json"
+		t.Cleanup(func() { outputFormat = origJSON })
 
-	out := captureStdout(t, func() {
-		err := updateAllTemplates(context.Background(), svc, "", "", time.Minute)
-		require.NoError(t, err)
+		out := captureStdout(t, func() {
+			err := updateAllTemplates(context.Background(), svc, "", "", time.Minute)
+			require.NoError(t, err)
+		})
+
+		var res ActionResult
+		require.NoError(t, json.Unmarshal([]byte(out), &res))
+		assert.Equal(t, "success", res.Status)
+		assert.Equal(t, float64(1), res.Details["updated"])
+		assert.Equal(t, float64(1), res.Details["skipped"])
+		assert.Equal(t, float64(0), res.Details["failed"])
+		assert.Contains(t, res.Message, "Updated 1, skipped 1 (no refreshable source URL), failed 0")
 	})
 
-	var res ActionResult
-	require.NoError(t, json.Unmarshal([]byte(out), &res))
-	assert.Equal(t, "success", res.Status)
-	assert.Equal(t, float64(1), res.Details["updated"])
-	assert.Equal(t, float64(1), res.Details["skipped"])
-	assert.Equal(t, float64(0), res.Details["failed"])
-	assert.Contains(t, res.Message, "Updated 1, skipped 1 (no refreshable source URL), failed 0")
+	t.Run("GitHub unsupported_source remains a failure", func(t *testing.T) {
+		svc := &fakeTemplateUpdateService{
+			templates: []hubclient.Template{
+				{ID: "a", Name: "a", Scope: "project", SourceURL: ghSource},
+				{ID: "bad", Name: "bad", Scope: "project", SourceURL: ghBadSource},
+			},
+			reimportErr: map[string]error{
+				"bad": &apiclient.APIError{
+					StatusCode: 400,
+					Code:       "unsupported_source",
+					Message:    "refreshing from source is only supported for templates imported from a GitHub folder URL",
+				},
+			},
+		}
+
+		origJSON := outputFormat
+		outputFormat = "json"
+		t.Cleanup(func() { outputFormat = origJSON })
+
+		var runErr error
+		out := captureStdout(t, func() {
+			runErr = updateAllTemplates(context.Background(), svc, "", "", time.Minute)
+		})
+		require.Error(t, runErr)
+		assert.Contains(t, runErr.Error(), "1 template(s) failed")
+
+		var res ActionResult
+		require.NoError(t, json.Unmarshal([]byte(out), &res))
+		assert.Equal(t, "warn", res.Status)
+		assert.Equal(t, float64(1), res.Details["updated"])
+		assert.Equal(t, float64(0), res.Details["skipped"])
+		assert.Equal(t, float64(1), res.Details["failed"])
+	})
 }
