@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
@@ -111,14 +112,38 @@ func dirTotalBytes(root string) (int64, error) {
 	return total, err
 }
 
+// workDirQuotaPollInterval controls how frequently the live WorkDir quota
+// monitor polls dirTotalBytes and statfsAvailBytes while a snapshot converter
+// subprocess is running.
+var workDirQuotaPollInterval = 100 * time.Millisecond
+
+// statfsAvailBytesFn is the filesystem free-space probe used for live quota
+// monitoring and ENOSPC attribution (overridable in unit tests).
+var statfsAvailBytesFn = statfsAvailBytes
+
 // classifyRunFailureForMode wraps classifyRunFailure for the live converter
-// Execute error path: ENOSPC raised while a snapshot converter is live (with
-// non-zero RLIMIT_FSIZE and writable WorkDir) is attempt-counted as
-// file_size_exceeded, whereas post-Execute parent ENOSPC remains transient per
-// contract-v3 §F.
-func classifyRunFailureForMode(err error, hasSnapshot bool) (string, string) {
+// Execute error path. On snapshot runs (non-zero RLIMIT_FSIZE and writable
+// WorkDir), ENOSPC is attempt-counted as file_size_exceeded ONLY when this
+// run's converter actually caused the exhaustion — measured by the larger of
+// visible WorkDir bytes and the peak net filesystem free-space drop
+// (availBefore - availNow - parentSpoolBytes) over the converter's lifetime,
+// catching unlinked-but-open files and writes outside WorkDir on the same
+// filesystem. Genuine external disk pressure (low availBefore with no
+// converter-driven drop, or drop fully explained by parent spool writes) stays
+// transient per contract-v3 §F.
+func classifyRunFailureForMode(err error, hasSnapshot bool, workDirUsed, fsDeltaConsumed, maxWorkDirBytes, availBefore int64, workDirMeasureErr error) (string, string) {
 	if hasSnapshot && isNoSpaceErr(err) {
-		return FailureKindAttempt, FailureClassFileSizeExceeded
+		effectiveUsed := workDirUsed
+		if fsDeltaConsumed > effectiveUsed {
+			effectiveUsed = fsDeltaConsumed
+		}
+		converterCaused := workDirMeasureErr != nil ||
+			(maxWorkDirBytes > 0 && effectiveUsed > maxWorkDirBytes) ||
+			(effectiveUsed > 0 && availBefore > 0 && availBefore >= maxWorkDirBytes && effectiveUsed >= availBefore/2)
+		if converterCaused {
+			return FailureKindAttempt, FailureClassFileSizeExceeded
+		}
+		return FailureKindTransient, ""
 	}
 	return classifyRunFailure(err)
 }
@@ -283,10 +308,12 @@ func convertRunIsolated(
 
 	// 1. Reassemble and verify contiguity, length bounds, and raw_sha256,
 	// reading strictly from the authoritative listed storage paths.
-	artifacts, skippedCorruptGens, err := reassembleSegments(ctx, store, snap.Segments, spoolDir, cfg.maxSnapshotGenerations)
-	outcome.SkippedCorruptGenerations = skippedCorruptGens
-	if skippedCorruptGens > 0 {
-		log.Printf("convjob: run=%s skipped_corrupt_generations=%d", snap.Key.RunID, skippedCorruptGens)
+	artifacts, reasmStats, err := reassembleSegments(ctx, store, snap.Segments, spoolDir, cfg.maxSnapshotGenerations)
+	outcome.SkippedCorruptGenerations = reasmStats.skippedCorruptGenerations
+	outcome.NewestSnapshotGenerationSkipped = reasmStats.newestSnapshotGenerationSkipped
+	if reasmStats.skippedCorruptGenerations > 0 || reasmStats.newestSnapshotGenerationSkipped {
+		log.Printf("convjob: run=%s skipped_corrupt_generations=%d newest_snapshot_generation_skipped=%v",
+			snap.Key.RunID, reasmStats.skippedCorruptGenerations, reasmStats.newestSnapshotGenerationSkipped)
 	}
 	if err != nil {
 		if err := ctx.Err(); err != nil {
@@ -395,16 +422,115 @@ func convertRunIsolated(
 		extraEnv = map[string]string{"GOMEMLIMIT": cfg.goMemLimit}
 	}
 
+	const statfsFixedSlackBytes int64 = 1 << 20
+
+	var availBefore int64
+	var fsBlockSize int64 = 4096
+	var maxNetFSConsumed atomic.Int64
+	if hasSnapshot && convWorkDir != "" {
+		availBefore = statfsAvailBytesFn(convWorkDir)
+		fsBlockSize = statfsBlockSize(convWorkDir)
+	}
+
+	// recordStatfsSample measures the current filesystem free-space drop net
+	// of the parent's own spool allocation (the larger of allocated on-disk
+	// blocks via fstat Blocks*512 and logical SpoolBytesWritten so buffered
+	// bytes are also accounted for) and updates maxNetFSConsumed. Returns
+	// (netConsumed, openSpools).
+	recordStatfsSample := func() (int64, int) {
+		if availBefore <= 0 || convWorkDir == "" {
+			return 0, 0
+		}
+		availNow := statfsAvailBytesFn(convWorkDir)
+		if availNow < 0 {
+			return 0, 0
+		}
+		parentAllocated, openSpools := streamParser.SpoolAllocatedBytes()
+		parentSpool := streamParser.SpoolBytesWritten()
+		if parentAllocated > parentSpool {
+			parentSpool = parentAllocated
+		}
+		netConsumed := availBefore - availNow - parentSpool
+		if netConsumed <= 0 {
+			return 0, openSpools
+		}
+		for {
+			prev := maxNetFSConsumed.Load()
+			if netConsumed <= prev || maxNetFSConsumed.CompareAndSwap(prev, netConsumed) {
+				break
+			}
+		}
+		return netConsumed, openSpools
+	}
+
 	safeOnStdoutLine := func(b []byte) (lineErr error) {
 		defer func() {
 			if r := recover(); r != nil {
 				lineErr = permanentErr(FailureClassPanic, fmt.Errorf("panic while processing converter output: %v", r))
 			}
 		}()
-		return streamParser.ProcessLine(b)
+		lErr := streamParser.ProcessLine(b)
+		if lErr != nil && hasSnapshot && isNoSpaceErr(lErr) {
+			// Sample filesystem free space immediately while the converter is
+			// still alive so unlinked-but-open files that caused this ENOSPC
+			// are captured even if they exit before the next monitor tick.
+			_, _ = recordStatfsSample()
+		}
+		return lErr
 	}
 
-	execRes, err := executor.Execute(ctx, trajectory.NormalizeExecRequest{
+	execCtx, cancelExec := context.WithCancel(ctx)
+	var liveQuotaExceeded atomic.Bool
+	var liveQuotaBytes atomic.Int64
+	var liveQuotaMsg atomic.Value // string
+	var watchDone chan struct{}
+	if hasSnapshot && convWorkDir != "" && maxWorkDirBytes > 0 {
+		watchDone = make(chan struct{})
+		poll := workDirQuotaPollInterval
+		if poll <= 0 {
+			poll = 100 * time.Millisecond
+		}
+		go func() {
+			defer close(watchDone)
+			ticker := time.NewTicker(poll)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-execCtx.Done():
+					return
+				case <-ticker.C:
+					// 1. Check filesystem free-space delta net of parent
+					// allocated spool bytes on the dedicated --work-dir
+					// filesystem, with bounded slack (1 block per open parent
+					// spool + 1 MiB) so block rounding on honest spools or
+					// small converter files cannot trip the guard.
+					if netFS, openSpools := recordStatfsSample(); netFS > maxWorkDirBytes+int64(openSpools)*fsBlockSize+statfsFixedSlackBytes {
+						liveQuotaBytes.Store(netFS)
+						liveQuotaExceeded.Store(true)
+						cancelExec()
+						return
+					}
+					// 2. Walk WorkDir; fail closed on any non-ENOENT error
+					// (e.g. chmod 000 subdirectory attempting to blind the monitor).
+					used, uErr := dirTotalBytes(convWorkDir)
+					if uErr != nil && !os.IsNotExist(uErr) {
+						liveQuotaMsg.Store(fmt.Sprintf("measure converter WorkDir during execution: %v", uErr))
+						liveQuotaExceeded.Store(true)
+						cancelExec()
+						return
+					}
+					if uErr == nil && used > maxWorkDirBytes {
+						liveQuotaBytes.Store(used)
+						liveQuotaExceeded.Store(true)
+						cancelExec()
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	execRes, err := executor.Execute(execCtx, trajectory.NormalizeExecRequest{
 		Command:             cmdArgs,
 		Input:               reqBytes,
 		Limits:              execLimits,
@@ -414,8 +540,19 @@ func convertRunIsolated(
 		MaxStdoutTotalBytes: cfg.maxStdoutBytes,
 		OnStdoutLine:        safeOnStdoutLine,
 	})
+	cancelExec()
+	if watchDone != nil {
+		<-watchDone
+	}
+	if hasSnapshot && convWorkDir != "" {
+		// Sample once more after Execute returns (before RemoveAll) to capture
+		// fast bursts or files written outside WorkDir on the same filesystem.
+		_, _ = recordStatfsSample()
+	}
 	var reapErr error
 	var workDirQuotaErr error
+	var workDirUsed int64
+	var workDirMeasureErr error
 	if cfg.isSingleRunWorker {
 		// Kill and reap ALL surviving descendants (including setsid/setpgid
 		// escapees on both JSONL and snapshot runs) and confirm none remain
@@ -427,12 +564,26 @@ func convertRunIsolated(
 		// the quota check by chmodding a subdirectory to 000; fail closed on
 		// any walk error.
 		_ = makeTreeWritable(convWorkDir)
-		if maxWorkDirBytes > 0 {
-			usedBytes, szErr := dirTotalBytes(convWorkDir)
-			if szErr != nil {
-				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("measure converter WorkDir size: %w", szErr))
-			} else if usedBytes > maxWorkDirBytes {
-				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeds %d byte cap", usedBytes, maxWorkDirBytes))
+		workDirUsed, workDirMeasureErr = dirTotalBytes(convWorkDir)
+		fsDelta := maxNetFSConsumed.Load()
+		if liveQuotaExceeded.Load() {
+			if msg, ok := liveQuotaMsg.Load().(string); ok && msg != "" {
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, errors.New(msg))
+			} else {
+				observed := liveQuotaBytes.Load()
+				if workDirUsed > observed {
+					observed = workDirUsed
+				}
+				if fsDelta > observed {
+					observed = fsDelta
+				}
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir/filesystem usage %d exceeded %d byte cap during execution", observed, maxWorkDirBytes))
+			}
+		} else if maxWorkDirBytes > 0 {
+			if workDirMeasureErr != nil {
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("measure converter WorkDir size: %w", workDirMeasureErr))
+			} else if workDirUsed > maxWorkDirBytes {
+				workDirQuotaErr = attemptErr(FailureClassFileSizeExceeded, fmt.Errorf("converter WorkDir total size %d exceeds %d byte cap", workDirUsed, maxWorkDirBytes))
 			}
 		}
 		_ = os.RemoveAll(convWorkDir)
@@ -443,15 +594,23 @@ func convertRunIsolated(
 		fk, fc := classifyRunFailure(reapErr)
 		return outcome, fk, fc, nil
 	}
+	if workDirQuotaErr != nil && liveQuotaExceeded.Load() && ctx.Err() == nil {
+		outcome.Status = RunStatusParseFailed
+		outcome.Error = workDirQuotaErr.Error()
+		fk, fc := classifyRunFailure(workDirQuotaErr)
+		return outcome, fk, fc, nil
+	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return outcome, FailureKindFatalCancel, "", ctxErr
 		}
 		outcome.Status = RunStatusParseFailed
 		outcome.Error = fmt.Sprintf("execute converter: %v", err)
-		// Unclassified errors remain FailureKindTransient per contract-v3 §F,
-		// except ENOSPC raised while a snapshot converter is live (attempt-counted).
-		fk, fc := classifyRunFailureForMode(err, hasSnapshot)
+		// Unclassified errors remain FailureKindTransient per contract-v3 §F.
+		// Live ENOSPC on snapshot runs is attempt-counted when this run's
+		// converter caused the exhaustion (visible WorkDir bytes or net
+		// filesystem free-space drop over the converter's lifetime).
+		fk, fc := classifyRunFailureForMode(err, hasSnapshot, workDirUsed, maxNetFSConsumed.Load(), maxWorkDirBytes, availBefore, workDirMeasureErr)
 		return outcome, fk, fc, nil
 	}
 	if workDirQuotaErr != nil {
@@ -1170,13 +1329,18 @@ func (s *spoolTrackingWriter) Write(p []byte) (int, error) {
 // permanently only when no verified generation exists for a path. For
 // jsonl_append artifacts, all generations are reassembled in ascending
 // Generation order.
+type reassemblyStats struct {
+	skippedCorruptGenerations       int
+	newestSnapshotGenerationSkipped bool
+}
+
 func reassembleSegments(
 	ctx context.Context,
 	store storage.Storage,
 	segments []VerifiedSegment,
 	spoolDir string,
 	maxSnapshotGens int,
-) ([]converterArtifact, int, error) {
+) ([]converterArtifact, reassemblyStats, error) {
 	if maxSnapshotGens <= 0 {
 		maxSnapshotGens = DefaultMaxSnapshotGenerations
 	}
@@ -1403,8 +1567,14 @@ func reassembleSegments(
 		}, nil
 	}
 
+	type wholeFileCandidate struct {
+		grp         preparedGroup
+		incomplete  bool
+		manifestErr error
+	}
+
 	artifacts := make([]converterArtifact, 0, len(groups))
-	skippedCorruptGens := 0
+	var stats reassemblyStats
 	outIdx := 0
 	for _, path := range paths {
 		pathKeys := keysByPath[path]
@@ -1413,17 +1583,16 @@ func reassembleSegments(
 		})
 
 		var (
-			wholeFileComplete []preparedGroup
-			sawWholeFile      bool
-			sawJSONL          bool
-			latestWholeGen    int
-			firstManifestErr  error
-			jsonlGroups       []preparedGroup
+			wholeFileCandidates []wholeFileCandidate
+			sawWholeFile        bool
+			sawJSONL            bool
+			latestWholeGen      int
+			jsonlGroups         []preparedGroup
 		)
 
-		// Iterate newest-to-oldest for whole-file candidate inspection so a
-		// malformed older fallback generation is skipped when a newer complete
-		// generation is valid.
+		// Iterate newest-to-oldest for whole-file candidate inspection so we
+		// evaluate at most K verified generations newest-first and do not count
+		// corrupt historical generations beyond K.
 		for i := len(pathKeys) - 1; i >= 0; i-- {
 			k := pathKeys[i]
 			segs := groups[k]
@@ -1457,13 +1626,10 @@ func reassembleSegments(
 					if k.gen > latestWholeGen {
 						latestWholeGen = k.gen
 					}
-					if firstManifestErr == nil {
-						firstManifestErr = genKindErr
-					}
-					skippedCorruptGens++
+					wholeFileCandidates = append(wholeFileCandidates, wholeFileCandidate{manifestErr: genKindErr})
 					continue
 				}
-				return nil, skippedCorruptGens, genKindErr
+				return nil, stats, genKindErr
 			}
 
 			snapshotMethod := segs[0].Manifest.SnapshotMethod
@@ -1477,18 +1643,16 @@ func reassembleSegments(
 				if k.gen > latestWholeGen {
 					latestWholeGen = k.gen
 				}
-				recordManifestErr := func(mErr error) {
-					if firstManifestErr == nil {
-						firstManifestErr = mErr
-					}
-					skippedCorruptGens++
-				}
 				if segs[0].Manifest.ArtifactSize == nil || *segs[0].Manifest.ArtifactSize < 0 {
-					recordManifestErr(permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing valid artifact_size", artifactKind, k.path, k.gen)))
+					wholeFileCandidates = append(wholeFileCandidates, wholeFileCandidate{
+						manifestErr: permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing valid artifact_size", artifactKind, k.path, k.gen)),
+					})
 					continue
 				}
 				if strings.TrimSpace(segs[0].Manifest.ArtifactSHA256) == "" {
-					recordManifestErr(permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing required artifact_sha256", artifactKind, k.path, k.gen)))
+					wholeFileCandidates = append(wholeFileCandidates, wholeFileCandidate{
+						manifestErr: permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("%s %s gen %d missing required artifact_sha256", artifactKind, k.path, k.gen)),
+					})
 					continue
 				}
 				wantArtifactSize = *segs[0].Manifest.ArtifactSize
@@ -1523,30 +1687,33 @@ func reassembleSegments(
 					}
 				}
 				if segMetaErr != nil {
-					recordManifestErr(segMetaErr)
+					wholeFileCandidates = append(wholeFileCandidates, wholeFileCandidate{manifestErr: segMetaErr})
 					continue
 				}
 				if expectedOffset != wantArtifactSize {
 					complete = false
 				}
 				if !complete {
+					wholeFileCandidates = append(wholeFileCandidates, wholeFileCandidate{incomplete: true})
 					continue
 				}
-				wholeFileComplete = append(wholeFileComplete, preparedGroup{
-					key:              k,
-					segs:             segs,
-					artifactKind:     artifactKind,
-					snapshotMethod:   snapshotMethod,
-					isWholeFile:      true,
-					wantArtifactSize: wantArtifactSize,
-					hasArtifactSize:  hasArtifactSize,
-					wantArtifactSHA:  wantArtifactSHA,
+				wholeFileCandidates = append(wholeFileCandidates, wholeFileCandidate{
+					grp: preparedGroup{
+						key:              k,
+						segs:             segs,
+						artifactKind:     artifactKind,
+						snapshotMethod:   snapshotMethod,
+						isWholeFile:      true,
+						wantArtifactSize: wantArtifactSize,
+						hasArtifactSize:  hasArtifactSize,
+						wantArtifactSHA:  wantArtifactSHA,
+					},
 				})
 			} else {
 				sawJSONL = true
 				if segs[0].Manifest.ArtifactSize != nil {
 					if *segs[0].Manifest.ArtifactSize < 0 {
-						return nil, skippedCorruptGens, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d has negative artifact_size %d", k.path, k.gen, *segs[0].Manifest.ArtifactSize))
+						return nil, stats, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s gen %d has negative artifact_size %d", k.path, k.gen, *segs[0].Manifest.ArtifactSize))
 					}
 					wantArtifactSize = *segs[0].Manifest.ArtifactSize
 					hasArtifactSize = true
@@ -1566,38 +1733,50 @@ func reassembleSegments(
 		}
 
 		if sawWholeFile && sawJSONL {
-			return nil, skippedCorruptGens, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s mixes whole-file and jsonl_append artifact_kind across generations", path))
+			return nil, stats, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s mixes whole-file and jsonl_append artifact_kind across generations", path))
 		}
 
 		if sawWholeFile {
-			if len(wholeFileComplete) == 0 {
-				if firstManifestErr != nil {
-					return nil, skippedCorruptGens, firstManifestErr
-				}
-				return nil, skippedCorruptGens, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no complete generation (latest gen %d incomplete)", path, latestWholeGen))
-			}
-			// wholeFileComplete is already ordered newest-first (descending Generation).
-			// Any generation (including the newest) that fails permanent
-			// integrity verification falls back to the next older complete
-			// generation; the run fails permanently only if zero generations
-			// verify for this path.
+			// wholeFileCandidates is ordered newest-first (descending Generation).
+			// Stop as soon as K verified generations are kept so corrupt
+			// historical generations beyond K are neither downloaded nor counted.
 			kept := 0
+			var firstManifestErr error
 			var firstVerifyErr error
-			for _, grp := range wholeFileComplete {
+			for idx, cand := range wholeFileCandidates {
 				if kept >= maxSnapshotGens {
 					break
 				}
-				art, err := reassembleOne(outIdx, grp)
+				if cand.incomplete {
+					if idx == 0 {
+						stats.newestSnapshotGenerationSkipped = true
+					}
+					continue
+				}
+				if cand.manifestErr != nil {
+					if firstManifestErr == nil {
+						firstManifestErr = cand.manifestErr
+					}
+					stats.skippedCorruptGenerations++
+					if idx == 0 {
+						stats.newestSnapshotGenerationSkipped = true
+					}
+					continue
+				}
+				art, err := reassembleOne(outIdx, cand.grp)
 				if err != nil {
 					var ce *classifiedRunError
 					if errors.As(err, &ce) && ce.kind == FailureKindPermanent && ce.class == FailureClassReassemblyInvalid {
 						if firstVerifyErr == nil {
 							firstVerifyErr = err
 						}
-						skippedCorruptGens++
+						stats.skippedCorruptGenerations++
+						if idx == 0 {
+							stats.newestSnapshotGenerationSkipped = true
+						}
 						continue
 					}
-					return nil, skippedCorruptGens, err
+					return nil, stats, err
 				}
 				outIdx++
 				kept++
@@ -1605,23 +1784,26 @@ func reassembleSegments(
 			}
 			if kept == 0 {
 				if firstVerifyErr != nil {
-					return nil, skippedCorruptGens, firstVerifyErr
+					return nil, stats, firstVerifyErr
 				}
-				return nil, skippedCorruptGens, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no verified generation (latest gen %d failed)", path, latestWholeGen))
+				if firstManifestErr != nil {
+					return nil, stats, firstManifestErr
+				}
+				return nil, stats, permanentErr(FailureClassReassemblyInvalid, fmt.Errorf("artifact %s has no complete generation (latest gen %d incomplete)", path, latestWholeGen))
 			}
 		} else {
 			// Restore ascending generation order for jsonl_append.
 			for i := len(jsonlGroups) - 1; i >= 0; i-- {
 				art, err := reassembleOne(outIdx, jsonlGroups[i])
 				if err != nil {
-					return nil, skippedCorruptGens, err
+					return nil, stats, err
 				}
 				outIdx++
 				artifacts = append(artifacts, art)
 			}
 		}
 	}
-	return artifacts, skippedCorruptGens, nil
+	return artifacts, stats, nil
 }
 
 func buildTrajectoryURI(baseURI, objPath string) string {
@@ -1684,11 +1866,14 @@ func createPrivateRunDir(baseWorkDir, runID string) (string, error) {
 }
 
 func makeTreeWritable(root string) error {
-	return filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if info.IsDir() {
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
 			_ = os.Chmod(p, 0o700) //winsec:not-protection cleanup permission restore
 		} else {
 			_ = os.Chmod(p, 0o600) //winsec:not-protection cleanup permission restore

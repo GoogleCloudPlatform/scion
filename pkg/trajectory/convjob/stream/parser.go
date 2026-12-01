@@ -35,6 +35,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -254,6 +256,9 @@ type Parser struct {
 	usageSpoolFile     *os.File
 	usageSpoolHW       *hashingWriter
 	usageSpoolWriter   *bufio.Writer
+	spoolBytesWritten  atomic.Int64
+	spoolFDsMu         sync.Mutex
+	openSpoolFDs       []*os.File
 	out                *ParsedOutput
 	seenDedupeKeys     map[[16]byte]struct{}
 	stepWriters        map[string]*openStepWriter
@@ -311,6 +316,7 @@ func NewParser(harness, stepsDir, usageSpoolPath string, maxRunMemoryBytes, maxA
 		maxRunMemoryBytes:  maxRunMemoryBytes,
 		maxATIFBytes:       maxATIFBytes,
 		maxSessionsPerRun:  maxSessionsPerRun,
+		openSpoolFDs:       []*os.File{f},
 	}, nil
 }
 
@@ -348,6 +354,52 @@ func (p *Parser) chargeMemory(additional int64) error {
 	return nil
 }
 
+// SpoolBytesWritten returns the cumulative number of logical bytes written by
+// the parent stream parser to its usage and ATIF step spools so far. Safe to
+// call concurrently from a live disk-quota monitor while ProcessLine is active.
+func (p *Parser) SpoolBytesWritten() int64 {
+	return p.spoolBytesWritten.Load()
+}
+
+func (p *Parser) registerSpoolFD(f *os.File) {
+	if f == nil {
+		return
+	}
+	p.spoolFDsMu.Lock()
+	p.openSpoolFDs = append(p.openSpoolFDs, f)
+	p.spoolFDsMu.Unlock()
+}
+
+func (p *Parser) unregisterSpoolFD(f *os.File) {
+	if f == nil {
+		return
+	}
+	p.spoolFDsMu.Lock()
+	for i, cur := range p.openSpoolFDs {
+		if cur == f {
+			p.openSpoolFDs[i] = p.openSpoolFDs[len(p.openSpoolFDs)-1]
+			p.openSpoolFDs[len(p.openSpoolFDs)-1] = nil
+			p.openSpoolFDs = p.openSpoolFDs[:len(p.openSpoolFDs)-1]
+			break
+		}
+	}
+	p.spoolFDsMu.Unlock()
+}
+
+// SpoolAllocatedBytes returns the sum of on-disk allocated bytes (fstat
+// Blocks*512) across all currently open parent spool file descriptors, along
+// with the number of open spool descriptors. Safe to call concurrently from a
+// live disk-quota monitor while ProcessLine is active.
+func (p *Parser) SpoolAllocatedBytes() (allocatedBytes int64, openSpools int) {
+	p.spoolFDsMu.Lock()
+	defer p.spoolFDsMu.Unlock()
+	var total int64
+	for _, f := range p.openSpoolFDs {
+		total += fileAllocatedBytes(f)
+	}
+	return total, len(p.openSpoolFDs)
+}
+
 // Close flushes and closes all open spool file writers and unlinked spool
 // descriptors. Callers that need to read ParsedOutput spools after Finalize
 // must keep the Parser open until read-back finishes (e.g. via defer p.Close()).
@@ -356,6 +408,9 @@ func (p *Parser) Close() error {
 		return nil
 	}
 	p.closed = true
+	p.spoolFDsMu.Lock()
+	p.openSpoolFDs = nil
+	p.spoolFDsMu.Unlock()
 	var firstErr error
 	if p.usageSpoolWriter != nil {
 		if err := p.usageSpoolWriter.Flush(); err != nil && firstErr == nil {
@@ -438,6 +493,7 @@ func (p *Parser) writeStepLine(sessionID string, sa *SessionAccum, line []byte) 
 				sa.StepsHandle = f
 				sa.StepsFile = namedPath
 				p.unlinkedStepFDs++
+				p.registerSpoolFD(f)
 			} else {
 				// Past the per-session FD budget: spill into a single shared
 				// O_TMPFILE overflow spool so NO named step file is ever created.
@@ -449,6 +505,7 @@ func (p *Parser) writeStepLine(sessionID string, sa *SessionAccum, line []byte) 
 					p.overflowStepFile = f
 					p.overflowStepPath = namedPath
 					p.overflowStepWriter = bufio.NewWriterSize(f, 64*1024)
+					p.registerSpoolFD(f)
 				}
 				p.overflowNextOrd++
 				sa.overflowOrdinal = p.overflowNextOrd
@@ -515,6 +572,9 @@ func (p *Parser) writeOverflowStepLine(sa *SessionAccum, line []byte) error {
 	if err := p.overflowStepWriter.WriteByte('\n'); err != nil {
 		return err
 	}
+	// Count the 8-byte framing header (ProcessLine counts len(line)+1 after
+	// writeStepLine returns nil).
+	p.spoolBytesWritten.Add(int64(len(hdr)))
 	if sa.stepsHash == nil {
 		sa.stepsHash = sha256.New()
 	}
@@ -526,6 +586,7 @@ func (p *Parser) writeOverflowStepLine(sa *SessionAccum, line []byte) error {
 func (p *Parser) closeAndRemoveStepWriter(sessionID string, sa *SessionAccum) {
 	if w, ok := p.stepWriters[sessionID]; ok {
 		_ = w.buf.Flush()
+		p.unregisterSpoolFD(w.file)
 		_ = w.file.Close()
 		if w.unlinked && p.unlinkedStepFDs > 0 {
 			p.unlinkedStepFDs--
@@ -542,6 +603,7 @@ func (p *Parser) closeAndRemoveStepWriter(sessionID string, sa *SessionAccum) {
 		}
 	}
 	if sa.StepsHandle != nil {
+		p.unregisterSpoolFD(sa.StepsHandle)
 		_ = sa.StepsHandle.Close()
 		sa.StepsHandle = nil
 		if p.unlinkedStepFDs > 0 {
@@ -551,6 +613,13 @@ func (p *Parser) closeAndRemoveStepWriter(sessionID string, sa *SessionAccum) {
 	if sa.StepsFile != "" {
 		_ = os.Remove(sa.StepsFile)
 		sa.StepsFile = ""
+	}
+	if sa.overflowFile == nil && sa.StepsBytes > 0 {
+		// Release logical spool credit for per-session step files that were
+		// closed/removed so degraded sessions cannot bank credit to launder
+		// converter disk consumption. Overflow sessions' bytes remain in the
+		// shared overflow file on disk and stay counted.
+		p.spoolBytesWritten.Add(-sa.StepsBytes)
 	}
 	sa.overflowFile = nil
 	sa.overflowOrdinal = 0
@@ -692,6 +761,7 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 		if err := p.usageSpoolWriter.WriteByte('\n'); err != nil {
 			return fmt.Errorf("spool usage_record newline: %w", err)
 		}
+		p.spoolBytesWritten.Add(int64(len(recBytes)) + 1)
 		p.out.UsageRecordCount++
 
 	case "atif_step":
@@ -756,6 +826,7 @@ func (p *Parser) ProcessLine(rawLine []byte) error {
 		if err := p.writeStepLine(sessionID, sa, compactStep); err != nil {
 			return fmt.Errorf("spool ATIF step: %w", err)
 		}
+		p.spoolBytesWritten.Add(int64(len(compactStep)) + 1)
 		sa.StepsBytes += int64(len(compactStep)) + 1
 		sa.StepCount++
 		sa.PrevStepID = step.StepID

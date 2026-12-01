@@ -23,3 +23,15 @@ func isFileSizeLimitErr(_ error) bool {
 func isNoSpaceErr(_ error) bool {
 	return false
 }
+
+func statfsAvailBytes(_ string) int64 {
+	return 0
+}
+
+func statfsBlockSize(_ string) int64 {
+	return 4096
+}
+
+func sameFilesystemDevice(_, _ string) (bool, error) {
+	return false, nil
+}

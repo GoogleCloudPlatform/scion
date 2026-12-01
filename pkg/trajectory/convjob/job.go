@@ -18,7 +18,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/trajectory"
@@ -201,9 +204,13 @@ type RunOutcome struct {
 	StrippedDimensions        int    `json:"stripped_dimensions,omitempty"`
 	DuplicateUsageMerged      int    `json:"duplicate_usage_merged,omitempty"`
 	SkippedCorruptGenerations int    `json:"skipped_corrupt_generations,omitempty"`
-	SpoolMode                 string `json:"spool_mode,omitempty"`
-	MarkerPath                string `json:"marker_path,omitempty"`
-	Error                     string `json:"error,omitempty"`
+	// NewestSnapshotGenerationSkipped is true when the newest generation of any
+	// whole-file snapshot/export artifact was skipped (whether incomplete or
+	// corrupt) and conversion fell back to an older generation (or failed).
+	NewestSnapshotGenerationSkipped bool   `json:"newest_snapshot_generation_skipped,omitempty"`
+	SpoolMode                       string `json:"spool_mode,omitempty"`
+	MarkerPath                      string `json:"marker_path,omitempty"`
+	Error                           string `json:"error,omitempty"`
 }
 
 // ProjectError records a transient storage listing error for a single project
@@ -222,16 +229,17 @@ type ProjectError struct {
 // not grow with hub history. Runs retains entries for converted, parse_failed,
 // skipped_unsettled, skipped_max_runs, and dry_run outcomes.
 type Summary struct {
-	HubID                     string         `json:"hub_id"`
-	DryRun                    bool           `json:"dry_run"`
-	DiscoveredRuns            int            `json:"discovered_runs"`
-	ConvertedRuns             int            `json:"converted_runs"`
-	ParseFailedRuns           int            `json:"parse_failed_runs"`
-	SkippedRuns               int            `json:"skipped_runs"`
-	SkippedCorruptGenerations int            `json:"skipped_corrupt_generations,omitempty"`
-	SkipCounts                map[string]int `json:"skip_counts,omitempty"`
-	ProjectErrors             []ProjectError `json:"project_errors,omitempty"`
-	Runs                      []RunOutcome   `json:"runs"`
+	HubID                            string         `json:"hub_id"`
+	DryRun                           bool           `json:"dry_run"`
+	DiscoveredRuns                   int            `json:"discovered_runs"`
+	ConvertedRuns                    int            `json:"converted_runs"`
+	ParseFailedRuns                  int            `json:"parse_failed_runs"`
+	SkippedRuns                      int            `json:"skipped_runs"`
+	SkippedCorruptGenerations        int            `json:"skipped_corrupt_generations,omitempty"`
+	NewestSnapshotGenerationsSkipped int            `json:"newest_snapshot_generations_skipped,omitempty"`
+	SkipCounts                       map[string]int `json:"skip_counts,omitempty"`
+	ProjectErrors                    []ProjectError `json:"project_errors,omitempty"`
+	Runs                             []RunOutcome   `json:"runs"`
 }
 
 func (s *Summary) recordRoutineSkip(status string) {
@@ -461,6 +469,20 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 	// Executor/onStdoutLineHook mock is supplied by unit tests).
 	useSubprocess := !opts.InProcess && (opts.SingleRunExecutor != nil || (opts.Storage == nil && opts.StorageURL != "" && opts.Executor == nil && opts.onStdoutLineHook == nil))
 
+	if !opts.DryRun {
+		warnIfWorkDirSharedFS(cfg.workDir, opts.StorageURL, log.Printf)
+	}
+
+	if useSubprocess && !opts.DryRun {
+		// Mark the orchestrator as a Linux child subreaper so any converter
+		// descendant orphaned when a single-run worker is SIGKILLed or hits its
+		// reap timeout reparents here rather than PID 1, and is killed/reaped
+		// before the next run starts.
+		if err := enableChildSubreaper(); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -623,6 +645,33 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 					return err
 				}
 				singleRes, err = executeSingleRunChild(ctx, childExec, opts, cfg, cand, pv, settle, now)
+				// Always kill and reap any surviving descendants (e.g., setsid
+				// escapees reparented to this orchestrator after a worker
+				// SIGKILL or worker reap timeout) before inspecting the result
+				// or starting the next run.
+				if reapErr := killAndReapAllDescendants(ctx, descendantReapTimeout); reapErr != nil {
+					reapOutcome := singleRes.Outcome
+					if reapOutcome.RunID == "" {
+						reapOutcome = RunOutcome{
+							ProjectID:     cand.Key.ProjectID,
+							AgentID:       cand.Key.AgentID,
+							RunID:         cand.Key.RunID,
+							Harness:       cand.Harness,
+							ParserVersion: pv,
+							InventorySeq:  cand.InventorySeq,
+						}
+					}
+					reapOutcome.Status = RunStatusParseFailed
+					reapOutcome.Error = reapErr.Error()
+					_ = persistRunFailureMarker(
+						ctx, store, hubID, cand.Key, pv, cand.InventorySeq,
+						existingAttempts, hasCompletionMarker,
+						FailureKindAttempt, FailureClassDescendantAlive, &reapOutcome,
+					)
+					summary.ParseFailedRuns++
+					summary.Runs = append(summary.Runs, reapOutcome)
+					return fmt.Errorf("previous run %s left live descendants: %w", FormatRunKey(cand.Key), reapErr)
+				}
 				if err != nil {
 					return err
 				}
@@ -678,6 +727,9 @@ func Run(ctx context.Context, opts Options) (*Summary, error) {
 				summary.SkippedRuns++
 			}
 			summary.SkippedCorruptGenerations += outcome.SkippedCorruptGenerations
+			if outcome.NewestSnapshotGenerationSkipped {
+				summary.NewestSnapshotGenerationsSkipped++
+			}
 			summary.Runs = append(summary.Runs, outcome)
 			return nil
 		})
@@ -789,4 +841,48 @@ func defaultConverterCommand(harness, parserVersion string) ([]string, error) {
 		"--harness", harness,
 		"--parser-version", parserVersion,
 	}, nil
+}
+
+// sameFilesystemDeviceFn is overridable in unit tests.
+var sameFilesystemDeviceFn = sameFilesystemDevice
+
+// existingAncestor walks up from path until it finds an existing filesystem
+// entry so st_dev can be inspected even when --work-dir has not been created yet.
+func existingAncestor(path string) string {
+	cur := filepath.Clean(path)
+	for {
+		if _, err := os.Stat(cur); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cur
+		}
+		cur = parent
+	}
+}
+
+// warnIfWorkDirSharedFS logs a startup warning (never an error) when
+// --work-dir shares a filesystem device (st_dev) with "/" or with a file://
+// storage root (contract-v3 §G).
+func warnIfWorkDirSharedFS(workDir, storageURL string, logf func(format string, args ...any)) {
+	if logf == nil {
+		return
+	}
+	dir := strings.TrimSpace(workDir)
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	probeDir := existingAncestor(dir)
+	if same, err := sameFilesystemDeviceFn(probeDir, "/"); err == nil && same {
+		logf("convjob: WARNING: --work-dir %q shares filesystem device with \"/\"; use a dedicated filesystem (a Cloud Run in-memory empty_dir volume, tmpfs, or a dedicated volume) so ambient disk writes cannot trigger live quota cancellation or attempt-counted ENOSPC on honest runs", dir)
+	}
+	if strings.HasPrefix(strings.TrimSpace(storageURL), "file://") {
+		if target, err := ParseStorageURL(storageURL); err == nil && target.LocalDir != "" {
+			probeStore := existingAncestor(target.LocalDir)
+			if same, err := sameFilesystemDeviceFn(probeDir, probeStore); err == nil && same {
+				logf("convjob: WARNING: --work-dir %q shares filesystem device with file:// storage root %q; use a dedicated filesystem for --work-dir so storage writes and converter scratch do not interfere", dir, target.LocalDir)
+			}
+		}
+	}
 }
