@@ -503,8 +503,7 @@ func guardAgentPhaseTransition(agent *store.Agent, status *store.AgentStatusUpda
 				status.ReportAgentToken &&
 				status.ReportRunID != "" && status.ReportRunID == agent.RunID &&
 				agent.RunIntent == store.RunIntentRunning &&
-				agent.ExitCode == nil && agent.ExitReason == "" &&
-				!disruptionSettled(agent) {
+				agent.ExitCode == nil && agent.ExitReason == "" {
 				status.Phase = string(state.PhaseRunning)
 			}
 		}

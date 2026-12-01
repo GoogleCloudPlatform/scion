@@ -1055,8 +1055,7 @@ func TestSessionStart_InPlaceKeepsSticky(t *testing.T) {
 				before := readAgentInfoMap(t, sh.StatusPath)
 
 				got, info := sessionStartStep(t, sh, hh, sent, claudeSessionStart(t, source))
-				before[primarySessionIDKey] = "sess-123"
-				assert.Equal(t, before, info, "local state unchanged apart from primarySessionId")
+				assert.Equal(t, before, info, "local state unchanged")
 				assert.Equal(t, string(held), info["activity"])
 				assert.NotContains(t, info, activitySourceKey)
 				assert.Empty(t, got, "no Hub report")
@@ -1076,8 +1075,7 @@ func TestSessionStart_InPlaceKeepsInitializing(t *testing.T) {
 			require.Equal(t, "initializing", before["activity"])
 
 			got, info := sessionStartStep(t, sh, hh, sent, claudeSessionStart(t, source))
-			before[primarySessionIDKey] = "sess-123"
-			assert.Equal(t, before, info, "local state unchanged apart from primarySessionId")
+			assert.Equal(t, before, info, "local state unchanged")
 			assert.Empty(t, got, "no Hub report")
 		})
 	}
@@ -1093,8 +1091,7 @@ func TestSessionStart_InPlaceDoesNotForceWorking(t *testing.T) {
 				before := readAgentInfoMap(t, sh.StatusPath)
 
 				got, info := sessionStartStep(t, sh, hh, sent, claudeSessionStart(t, source))
-				before[primarySessionIDKey] = "sess-123"
-				assert.Equal(t, before, info, "local state unchanged apart from primarySessionId")
+				assert.Equal(t, before, info, "local state unchanged")
 				assert.Equal(t, string(current), info["activity"])
 				assert.Empty(t, got, "no Hub report")
 			})
@@ -1205,8 +1202,7 @@ func TestSessionStart_PromptlessKeepsInitializing(t *testing.T) {
 			require.Equal(t, "initializing", before["activity"])
 
 			got, info := sessionStartStep(t, sh, hh, sent, claudeSessionStart(t, source))
-			before[primarySessionIDKey] = "sess-123"
-			assert.Equal(t, before, info, "local state unchanged apart from primarySessionId while initializing on promptless start")
+			assert.Equal(t, before, info, "local state unchanged while initializing on promptless start")
 			assert.Equal(t, "initializing", info["activity"])
 			assert.Empty(t, got, "no Hub working report while initializing on promptless start")
 		})

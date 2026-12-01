@@ -99,6 +99,13 @@ func dispatchBoth(t *testing.T, sh *StatusHandler, hh *HubHandler, ev *hooks.Eve
 	require.NoError(t, hh.Handle(ev))
 }
 
+func assertNoHubStopped(t *testing.T, calls []recordedHubStatus) {
+	t.Helper()
+	for _, call := range calls {
+		assert.NotEqual(t, string(state.PhaseStopped), call.Phase, "Hub must not receive PhaseStopped for auxiliary SessionEnd")
+	}
+}
+
 func TestSessionEnd_AuxiliaryDuringStartupDoesNotStopAgent(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -108,21 +115,19 @@ func TestSessionEnd_AuxiliaryDuringStartupDoesNotStopAgent(t *testing.T) {
 		{name: "with initial task", initialTaskEnv: "1", wantActivity: string(state.ActivityWorking)},
 		{name: "promptless start", initialTaskEnv: "", wantActivity: string(state.ActivityInitializing)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.name+"/primary-first", func(t *testing.T) {
 			t.Setenv(envInitialTask, tc.initialTaskEnv)
 			sh, hh, statusPath, getCalls := newSessionEndTestHarness(t)
 
-			// 1. sciontool init starts the harness (running/initializing).
+			require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPreStart}))
 			require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
 
-			// 2. Primary Claude Code session starts.
+			// Primary Claude Code session starts, then auxiliary starts and ends.
 			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
 				"hook_event_name": "SessionStart",
 				"session_id":      "sess-primary",
 				"source":          "startup",
 			}))
-
-			// 3. Auxiliary Claude Code session starts and ends during startup.
 			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
 				"hook_event_name": "SessionStart",
 				"session_id":      "sess-aux",
@@ -137,24 +142,161 @@ func TestSessionEnd_AuxiliaryDuringStartupDoesNotStopAgent(t *testing.T) {
 			info := readRawAgentInfo(t, statusPath)
 			assert.Equal(t, string(state.PhaseRunning), info["phase"], "auxiliary SessionEnd must not mark agent stopped")
 			assert.Equal(t, tc.wantActivity, info["activity"])
-			assert.Equal(t, "sess-primary", info[primarySessionIDKey], "primary session_id must not be clobbered by auxiliary session")
+			assertNoHubStopped(t, getCalls())
+		})
 
-			for _, call := range getCalls() {
-				assert.NotEqual(t, string(state.PhaseStopped), call.Phase, "Hub must not receive PhaseStopped for auxiliary SessionEnd")
-			}
+		t.Run(tc.name+"/auxiliary-first-interleaved", func(t *testing.T) {
+			t.Setenv(envInitialTask, tc.initialTaskEnv)
+			sh, hh, statusPath, getCalls := newSessionEndTestHarness(t)
+
+			require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPreStart}))
+			require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
+
+			// Auxiliary SessionStart reaches the lock BEFORE primary SessionStart.
+			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+				"hook_event_name": "SessionStart",
+				"session_id":      "sess-aux-1",
+				"source":          "startup",
+			}))
+			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+				"hook_event_name": "SessionStart",
+				"session_id":      "sess-primary",
+				"source":          "startup",
+			}))
+			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+				"hook_event_name": "SessionEnd",
+				"session_id":      "sess-aux-1",
+				"reason":          "other",
+			}))
+
+			info := readRawAgentInfo(t, statusPath)
+			assert.Equal(t, string(state.PhaseRunning), info["phase"], "auxiliary-first SessionEnd must not mark agent stopped")
+			assert.Equal(t, tc.wantActivity, info["activity"])
+			assertNoHubStopped(t, getCalls())
+		})
+
+		t.Run(tc.name+"/auxiliary-start-and-end-before-primary", func(t *testing.T) {
+			t.Setenv(envInitialTask, tc.initialTaskEnv)
+			sh, hh, statusPath, getCalls := newSessionEndTestHarness(t)
+
+			require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPreStart}))
+			require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
+
+			// Auxiliary pair completes entirely before primary SessionStart arrives.
+			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+				"hook_event_name": "SessionStart",
+				"session_id":      "sess-aux-1",
+				"source":          "startup",
+			}))
+			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+				"hook_event_name": "SessionEnd",
+				"session_id":      "sess-aux-1",
+				"reason":          "other",
+			}))
+			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+				"hook_event_name": "SessionStart",
+				"session_id":      "sess-primary",
+				"source":          "startup",
+			}))
+
+			info := readRawAgentInfo(t, statusPath)
+			assert.Equal(t, string(state.PhaseRunning), info["phase"])
+			assert.Equal(t, tc.wantActivity, info["activity"])
+			assertNoHubStopped(t, getCalls())
 		})
 	}
+}
+
+func TestSessionEnd_PostStartRaceDoesNotErasePrimaryOrStop(t *testing.T) {
+	t.Run("primary SessionStart before PostStart followed by auxiliary pair", func(t *testing.T) {
+		t.Setenv(envInitialTask, "1")
+		sh, hh, statusPath, getCalls := newSessionEndTestHarness(t)
+
+		// PreStart runs before child launch; primary SessionStart lands within
+		// init's 100ms startup check window before PostStart.
+		require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPreStart}))
+		dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+			"hook_event_name": "SessionStart",
+			"session_id":      "sess-primary",
+			"source":          "startup",
+		}))
+		require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
+
+		// Subsequent auxiliary start/end pair must not mark the agent stopped.
+		dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+			"hook_event_name": "SessionStart",
+			"session_id":      "sess-aux",
+			"source":          "startup",
+		}))
+		dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+			"hook_event_name": "SessionEnd",
+			"session_id":      "sess-aux",
+			"reason":          "other",
+		}))
+
+		info := readRawAgentInfo(t, statusPath)
+		assert.Equal(t, string(state.PhaseRunning), info["phase"])
+		assertNoHubStopped(t, getCalls())
+	})
+
+	t.Run("confirmed primary before PostStart is preserved by PostStart", func(t *testing.T) {
+		t.Setenv(envInitialTask, "1")
+		sh, hh, statusPath, getCalls := newSessionEndTestHarness(t)
+
+		require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPreStart}))
+		dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+			"hook_event_name": "SessionStart",
+			"session_id":      "sess-primary",
+			"source":          "startup",
+		}))
+		dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+			"hook_event_name": "UserPromptSubmit",
+			"session_id":      "sess-primary",
+			"prompt":          "hello",
+		}))
+		require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
+
+		info := readRawAgentInfo(t, statusPath)
+		assert.Equal(t, "sess-primary", info[primarySessionIDKey], "PostStart must preserve confirmed primarySessionId")
+
+		// Auxiliary end is ignored, real primary end still stops the agent.
+		dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+			"hook_event_name": "SessionEnd",
+			"session_id":      "sess-aux",
+			"reason":          "other",
+		}))
+		info = readRawAgentInfo(t, statusPath)
+		assert.Equal(t, string(state.PhaseRunning), info["phase"])
+		assertNoHubStopped(t, getCalls())
+
+		dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+			"hook_event_name": "SessionEnd",
+			"session_id":      "sess-primary",
+			"reason":          "prompt_input_exit",
+		}))
+		info = readRawAgentInfo(t, statusPath)
+		assert.Equal(t, string(state.PhaseStopped), info["phase"])
+		calls := getCalls()
+		require.NotEmpty(t, calls)
+		assert.Equal(t, string(state.PhaseStopped), calls[len(calls)-1].Phase)
+	})
 }
 
 func TestSessionEnd_PrimarySessionEndStillMarksStopped(t *testing.T) {
 	t.Setenv(envInitialTask, "1")
 	sh, hh, statusPath, getCalls := newSessionEndTestHarness(t)
 
+	require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPreStart}))
 	require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
 	dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
 		"hook_event_name": "SessionStart",
 		"session_id":      "sess-primary",
 		"source":          "startup",
+	}))
+	dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+		"hook_event_name": "UserPromptSubmit",
+		"session_id":      "sess-primary",
+		"prompt":          "do the task",
 	}))
 
 	// Real primary SessionEnd must transition to stopped locally and on Hub.
@@ -181,11 +323,17 @@ func TestSessionEnd_InPlaceRestartClearCompactDoesNotStopAndUpdatesPrimary(t *te
 			t.Setenv(envInitialTask, "1")
 			sh, hh, statusPath, getCalls := newSessionEndTestHarness(t)
 
+			require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPreStart}))
 			require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
 			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
 				"hook_event_name": "SessionStart",
 				"session_id":      "sess-1",
 				"source":          "startup",
+			}))
+			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+				"hook_event_name": "PreToolUse",
+				"session_id":      "sess-1",
+				"tool_name":       "Bash",
 			}))
 
 			// In-place SessionEnd (clear/compact/reload) must not stop the agent.
@@ -196,11 +344,9 @@ func TestSessionEnd_InPlaceRestartClearCompactDoesNotStopAndUpdatesPrimary(t *te
 			}))
 			info := readRawAgentInfo(t, statusPath)
 			assert.Equal(t, string(state.PhaseRunning), info["phase"])
-			for _, call := range getCalls() {
-				assert.NotEqual(t, string(state.PhaseStopped), call.Phase)
-			}
+			assertNoHubStopped(t, getCalls())
 
-			// Subsequent in-place SessionStart updates primarySessionId to sess-2.
+			// Subsequent in-place SessionStart rolls over primarySessionId to sess-2.
 			dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
 				"hook_event_name": "SessionStart",
 				"session_id":      "sess-2",
@@ -237,11 +383,17 @@ func TestSessionEnd_SubagentSessionEndIgnored(t *testing.T) {
 	t.Setenv(envInitialTask, "1")
 	sh, hh, statusPath, getCalls := newSessionEndTestHarness(t)
 
+	require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPreStart}))
 	require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
 	dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
 		"hook_event_name": "SessionStart",
 		"session_id":      "sess-primary",
 		"source":          "startup",
+	}))
+	dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+		"hook_event_name": "UserPromptSubmit",
+		"session_id":      "sess-primary",
+		"prompt":          "run a subagent",
 	}))
 
 	// Sub-agent SessionEnd carries parent session_id plus distinct agent_id.
@@ -254,15 +406,14 @@ func TestSessionEnd_SubagentSessionEndIgnored(t *testing.T) {
 
 	info := readRawAgentInfo(t, statusPath)
 	assert.Equal(t, string(state.PhaseRunning), info["phase"])
-	for _, call := range getCalls() {
-		assert.NotEqual(t, string(state.PhaseStopped), call.Phase)
-	}
+	assertNoHubStopped(t, getCalls())
 }
 
 func TestSessionEnd_InitLifecycleWithoutSessionIDStillMarksStopped(t *testing.T) {
 	t.Setenv(envInitialTask, "1")
 	sh, hh, statusPath, getCalls := newSessionEndTestHarness(t)
 
+	require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPreStart}))
 	require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
 	dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
 		"hook_event_name": "SessionStart",
@@ -280,22 +431,28 @@ func TestSessionEnd_InitLifecycleWithoutSessionIDStillMarksStopped(t *testing.T)
 	assert.Equal(t, string(state.PhaseStopped), calls[len(calls)-1].Phase)
 }
 
-func TestSessionEnd_PostStartClearsStalePrimarySessionID(t *testing.T) {
+func TestSessionEnd_PreStartClearsStalePrimarySessionID(t *testing.T) {
 	t.Setenv(envInitialTask, "1")
 	sh, hh, statusPath, getCalls := newSessionEndTestHarness(t)
 
 	// Simulate a leftover agent-info.json from a prior container run.
 	require.NoError(t, os.WriteFile(statusPath, []byte(`{"phase":"stopped","primarySessionId":"sess-old"}`), 0644))
 
-	// New container run's PostStart must clear the stale primarySessionId.
-	require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
+	// New container run's PreStart must clear the stale primarySessionId.
+	require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPreStart}))
 	info := readRawAgentInfo(t, statusPath)
 	assert.NotContains(t, info, primarySessionIDKey)
 
+	require.NoError(t, sh.Handle(&hooks.Event{Name: hooks.EventPostStart}))
 	dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
 		"hook_event_name": "SessionStart",
 		"session_id":      "sess-new",
 		"source":          "resume",
+	}))
+	dispatchBoth(t, sh, hh, parseClaudeEvent(t, map[string]interface{}{
+		"hook_event_name": "UserPromptSubmit",
+		"session_id":      "sess-new",
+		"prompt":          "continue",
 	}))
 	info = readRawAgentInfo(t, statusPath)
 	assert.Equal(t, "sess-new", info[primarySessionIDKey])
