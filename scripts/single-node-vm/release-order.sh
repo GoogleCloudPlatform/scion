@@ -149,6 +149,7 @@ release_order() {
     kb="${BASH_REMATCH[1]}"
     bp="${BASH_REMATCH[3]}"
     if [[ "$ka" == "$kb" ]]; then
+      if [[ "$ap" == "$bp" ]]; then echo same; return 0; fi
       # Same core version: the release outranks any pre-release of it.
       if [[ -z "$ap" ]]; then echo newer; return 0; fi
       if [[ -z "$bp" ]]; then echo older; return 0; fi

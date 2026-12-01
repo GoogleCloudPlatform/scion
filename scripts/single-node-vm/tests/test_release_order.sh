@@ -29,9 +29,23 @@ test_release_order_pinned_cases() {
   _ro_expect v1.10.0 v1.9.0 newer
   _ro_expect v0.9.9 v1.0.0 older
   _ro_expect v2.0.0 v10.0.0 older
-  # Same core, both releases: the "release outranks a pre-release" branch
-  # answers newer before any comparison (unchanged from before).
-  _ro_expect 1.2.3 v1.2.3 newer
+  # Leading 'v' is optional on semver tags; v-prefixed and bare forms of
+  # the same version are equal in both directions (antisymmetric).
+  _ro_expect 1.2.3 v1.2.3 same
+  _ro_expect v1.2.3 1.2.3 same
+  _ro_expect 1.2.3 1.2.3 same
+  _ro_expect v1.2.3 v1.2.3 same
+  _ro_expect 1.2.3-rc.1 v1.2.3-rc.1 same
+  _ro_expect v1.2.3-rc.1 1.2.3-rc.1 same
+  _ro_expect 1.2.3 v1.2.3-rc.1 newer
+  _ro_expect v1.2.3-rc.1 1.2.3 older
+  _ro_expect v1.2.3 1.2.3-rc.1 newer
+  _ro_expect 1.2.3-rc.1 v1.2.3 older
+  _ro_expect 1.9.0 v1.10.0 older
+  _ro_expect v1.10.0 1.9.0 newer
+  # Non-semver strings do not get a leading 'v' stripped.
+  _ro_expect vnightly-20261001 nightly-20261001 unknown
+  _ro_expect nightly-20261001 vnightly-20261001 unknown
   # A pre-release is older than its release; pre-releases order by their
   # own components.
   _ro_expect v1.0.0-test v1.0.0 older

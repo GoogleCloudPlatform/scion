@@ -371,13 +371,18 @@ func checkHubGKECloudBuildContract(content string) []string {
 			errs = append(errs, "cloudbuild-hub-gke.yaml substitution "+k+" must not mention latest: "+v)
 		}
 	}
-	for _, sub := range []string{"_VERSION", "_COMMIT_SHA", "_BUILD_TIME"} {
+	for _, sub := range []string{"_VERSION", "_BUILD_TIME"} {
 		v, ok := cb.Substitutions[sub]
 		if !ok {
 			errs = append(errs, "cloudbuild-hub-gke.yaml must define substitution "+sub)
 		} else if v != "" {
 			errs = append(errs, "cloudbuild-hub-gke.yaml substitution "+sub+" must default to empty string; got "+v)
 		}
+	}
+	if v, ok := cb.Substitutions["_COMMIT_SHA"]; !ok {
+		errs = append(errs, "cloudbuild-hub-gke.yaml must define substitution _COMMIT_SHA")
+	} else if v != "${COMMIT_SHA}" {
+		errs = append(errs, "cloudbuild-hub-gke.yaml substitution _COMMIT_SHA must default to ${COMMIT_SHA}; got "+v)
 	}
 
 	buildIdx, shaIdx := -1, -1
@@ -397,6 +402,9 @@ func checkHubGKECloudBuildContract(content string) []string {
 		}
 		if s.ID == "require-short-sha" && strings.Contains(joined, `test -n "$_SHORT_SHA"`) {
 			shaIdx = i
+			if !strings.Contains(joined, `"$_COMMIT_SHA"`) || !strings.Contains(joined, `"$_SHORT_SHA"*`) {
+				errs = append(errs, "cloudbuild-hub-gke.yaml require-short-sha step must verify $_SHORT_SHA is a prefix of $_COMMIT_SHA when both are set")
+			}
 		}
 	}
 	if shaIdx < 0 {
@@ -648,11 +656,13 @@ func TestDockerfileContractCheckerDetectsViolations(t *testing.T) {
 		{"multi-arch platform", mustReplace(t, cb, "'linux/amd64'", "'linux/amd64,linux/arm64'"), "--platform linux/amd64"},
 		{"--push dropped", mustReplace(t, cb, "      - '--push'\n", ""), "must pass --push"},
 		{"-f swapped", mustReplace(t, cb, "      - 'Dockerfile'\n", "      - 'image-build/hub/Dockerfile'\n"), "-f Dockerfile"},
-		{"require-short-sha neutered", mustReplace(t, cb, `'test -n "$_SHORT_SHA" || { echo "ERROR: pass --substitutions=_SHORT_SHA=<git short sha>" >&2; exit 1; }'`, "'true'"), "require-short-sha step"},
+		{"require-short-sha neutered", mustReplace(t, cb, `test -n "$_SHORT_SHA"`, `true`), "require-short-sha step"},
+		{"require-short-sha prefix check dropped", mustReplace(t, cb, `"$_SHORT_SHA"*) ;;`, `*) ;;`), "prefix of $_COMMIT_SHA"},
 		{"ignore file reverted to default", mustReplace(t, cb, "--ignore-file="+hubGKEIgnoreFile, "--ignore-file=.gcloudignore"), "--ignore-file=" + hubGKEIgnoreFile},
 		{"missing _VERSION substitution", mustReplace(t, cb, "  _VERSION: ''\n", ""), "must define substitution _VERSION"},
 		{"non-empty _VERSION substitution", mustReplace(t, cb, "  _VERSION: ''\n", "  _VERSION: 'dev'\n"), "substitution _VERSION must default to empty string"},
-		{"missing _COMMIT_SHA substitution", mustReplace(t, cb, "  _COMMIT_SHA: ''\n", ""), "must define substitution _COMMIT_SHA"},
+		{"missing _COMMIT_SHA substitution", mustReplace(t, cb, "  _COMMIT_SHA: '${COMMIT_SHA}'\n", ""), "must define substitution _COMMIT_SHA"},
+		{"wrong _COMMIT_SHA default", mustReplace(t, cb, "  _COMMIT_SHA: '${COMMIT_SHA}'\n", "  _COMMIT_SHA: ''\n"), "substitution _COMMIT_SHA must default to ${COMMIT_SHA}"},
 		{"missing _BUILD_TIME substitution", mustReplace(t, cb, "  _BUILD_TIME: ''\n", ""), "must define substitution _BUILD_TIME"},
 		{"missing VERSION build-arg", mustReplace(t, cb, "      - '--build-arg'\n      - 'VERSION=$_VERSION'\n", ""), "--build-arg VERSION=$_VERSION once"},
 		{"missing GIT_COMMIT build-arg", mustReplace(t, cb, "      - '--build-arg'\n      - 'GIT_COMMIT=$_COMMIT_SHA'\n", ""), "--build-arg GIT_COMMIT=$_COMMIT_SHA once"},
