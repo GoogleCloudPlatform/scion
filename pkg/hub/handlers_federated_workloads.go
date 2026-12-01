@@ -242,11 +242,12 @@ func (s *Server) registerFederatedWorkload(ctx context.Context, issuer, subject,
 			return fmt.Errorf("workload registration audit summary: %w", err)
 		}
 		record := &store.MutationAuditRecord{
-			MutationType: mutationTypeFederatedWorkloadRegistered,
-			TargetType:   "user",
-			TargetID:     u.ID,
-			AfterSummary: string(after),
-			Timestamp:    time.Now(),
+			MutationType:  mutationTypeFederatedWorkloadRegistered,
+			TargetType:    "user",
+			TargetID:      u.ID,
+			BeforeSummary: "unlinked",
+			AfterSummary:  string(after),
+			Timestamp:     time.Now(),
 		}
 		auditActorFromContext(ctx).ApplyActor(record)
 		if err := tx.CreateMutationAudit(ctx, record); err != nil {

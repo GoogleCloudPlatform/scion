@@ -60,7 +60,7 @@
 - [project.membership.rolebinding.delete](#projectmembershiprolebindingdelete) — Delete a project-scoped role binding through the role-binding API
 - [project.membership.rolebinding.replace](#projectmembershiprolebindingreplace) — Atomically replace a project-scoped binding of a built-in project role with another built-in project role through the role-binding API
 - [project.visitors.list](#projectvisitorslist) — List a project's visitor grants (federated accounts holding the project-visitor role)
-- [project.visitors.add](#projectvisitorsadd) — Grant a user of a trusted issuer visitor access to a project by email; creates the federated account in status pending when none exists
+- [project.visitors.add](#projectvisitorsadd) — Grant a user or registered workload of a trusted issuer visitor access to a project by email or {issuer, subject}; the email form creates the federated account in status pending when none exists, while the subject form requires an existing active workload account and never creates an account
 - [project.visitors.update](#projectvisitorsupdate) — Replace the window (not before, expires at) of a project visitor grant
 - [project.visitors.remove](#projectvisitorsremove) — Revoke a project visitor grant; the visitor's next request is refused. Revoking a binding a visitor rule created also excludes the visitor from that rule, so the rule does not bind them again
 - [project.visitors.rules.list](#projectvisitorsruleslist) — List a project's visitor rules (visitor access by issuer and email domain)
@@ -2730,7 +2730,7 @@
 
 **Domain:** project.visitors
 
-**Description:** Grant a user of a trusted issuer visitor access to a project by email; creates the federated account in status pending when none exists
+**Description:** Grant a user or registered workload of a trusted issuer visitor access to a project by email or {issuer, subject}; the email form creates the federated account in status pending when none exists, while the subject form requires an existing active workload account and never creates an account
 
 ### Entry Points
 
@@ -2758,7 +2758,7 @@
 ### Governance
 
 - **Kind:** peer_superior
-- Holders of project.manage_visitors (project owners and admins, and hub admins) grant visitor access; granting also needs every permission of the project-visitor role on the project. A visitor holds no management authority. The issuer must be trusted with allow_visitor_grants and the email must pass its allowed_emails and allowed_domains.
+- Holders of project.manage_visitors (project owners and admins, and hub admins) grant visitor access; granting also needs every permission of the project-visitor role on the project. A visitor holds no management authority. Both forms are gated by federation.project_visitors. For the email form, the issuer must be trusted with allow_visitor_grants and the email must pass its allowed_emails and allowed_domains. For the subject form, (issuer, subject) must already be registered as an active workload account via hub.federatedworkloads.register.
 
 ### Invariants
 
@@ -2770,7 +2770,7 @@
 
 - **Event Type:** `project_visitor_grant`
 - **Context Fields:** actor_id, project_id
-- **After Fields:** visitor_id, issuer, email, not_before, expires_at
+- **After Fields:** visitor_id, principal, issuer, email (person form only), subject, not_before, expires_at
 - **Atomic:** Yes
 
 **Denial Codes:** `forbidden`, `credential_insufficient`, `principal_ineligible`, `conflict`
@@ -2780,6 +2780,7 @@
 - `pkg/hub:TestProjectVisitors_AddListRemove`
 - `pkg/hub:TestProjectVisitors_GrantNeedsEveryVisitorPermission`
 - `pkg/hub:TestProjectVisitors_AuditFailureLeavesNoChange`
+- `pkg/hub:TestProjectVisitorGrant_SubjectFormAndMarkerSuppression`
 
 ---
 
@@ -13429,12 +13430,13 @@
 
 **Resource Resolver:** hub-scoped
 
-**Effects:** `create-resource`
+**Effects:** `create-resource`, `change-principal-status`
 
 ### Audit
 
 - **Event Type:** `federated_workload_registered`
 - **Context Fields:** actor_id
+- **Before Fields:** link_state
 - **After Fields:** user_id, issuer, subject, display_name, class
 - **Atomic:** Yes
 

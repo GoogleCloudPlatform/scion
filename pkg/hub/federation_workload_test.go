@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -675,4 +676,232 @@ func TestAuthorizeMessage_RawWorkloadIdentityRefused(t *testing.T) {
 			assert.Equal(t, tc.wantReason, reason)
 		})
 	}
+}
+
+// R2: visitorIdentityFromUser returns a workload VisitorIdentity (empty Email)
+// for workload rows and a person VisitorIdentity (FederatedEmail) for person rows.
+func TestVisitorIdentityFromUser_WorkloadVsPerson(t *testing.T) {
+	_, st := testServer(t)
+	ctx := context.Background()
+
+	wl := seedLinkedWorkload(t, st, workloadTestSAIssuer, "rebuilt-wl-sub", "Rebuilt SA", store.UserStatusActive)
+	wlIdent := visitorIdentityFromUser(wl)
+	require.NotNil(t, wlIdent)
+	assert.True(t, wlIdent.IsWorkload())
+	assert.Equal(t, "service", wlIdent.WorkloadClass())
+	assert.Empty(t, wlIdent.Email(), "rebuilt workload identity must never expose marker email")
+	assert.Equal(t, "Rebuilt SA", wlIdent.DisplayName())
+	assert.Equal(t, workloadTestSAIssuer, wlIdent.IssuerURL())
+
+	iss, email := workloadTestUserIssuer, "person@corp.example"
+	person := &store.User{
+		DisplayName: "Person Visitor", Kind: store.UserKindFederated, Status: store.UserStatusActive,
+		HomeIssuer: &iss, FederatedEmail: &email,
+	}
+	require.NoError(t, st.CreateFederatedUser(ctx, person))
+	personIdent := visitorIdentityFromUser(person)
+	require.NotNil(t, personIdent)
+	assert.False(t, personIdent.IsWorkload())
+	assert.Equal(t, email, personIdent.Email())
+	assert.Equal(t, "Person Visitor", personIdent.DisplayName())
+}
+
+// R2: A decision view whose source author is a workload account contains no
+// fed+wl- marker (loadSourceAuthorIdentity uses visitorIdentityFromUser).
+func TestDecisionView_WorkloadSourceAuthorContainsNoMarker(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	setupWorkloadIssuers(t, srv)
+	visitorSetExperiment(t, srv, true)
+
+	wl := seedLinkedWorkload(t, st, workloadTestSAIssuer, "decision-wl-sub", "Deploy SA", store.UserStatusActive)
+	project := &store.Project{ID: tid("dec-wl-proj"), Name: "Dec WL", Slug: "dec-wl"}
+	require.NoError(t, st.CreateProject(ctx, project))
+	agent := &store.Agent{ID: tid("dec-wl-agent"), Name: "worker", Slug: "worker", ProjectID: project.ID, Phase: "running"}
+	require.NoError(t, st.CreateAgent(ctx, agent))
+
+	rec := httptest.NewRecorder()
+	authorIdent, ok := srv.loadSourceAuthorIdentity(rec, ctx, wl.ID)
+	require.True(t, ok, "loadSourceAuthorIdentity failed: %s", rec.Body.String())
+	require.NotNil(t, authorIdent)
+	assert.Empty(t, authorIdent.Email(), "workload source author must have empty email")
+	assert.Equal(t, "Deploy SA", authorIdent.DisplayName())
+	v, isVisitor := authorIdent.(*VisitorIdentity)
+	require.True(t, isVisitor)
+	assert.True(t, v.IsWorkload())
+
+	dmKey, err := messages.DMConversationKey("agent", agent.ID, "user", wl.ID)
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	promptMsg := &store.Message{
+		ID:        uuid.NewString(),
+		ProjectID: project.ID,
+		Sender:    "agent:" + agent.Slug,
+		SenderID:  agent.ID,
+		Recipient: "user:" + wl.ID,
+		Type:      messages.TypeDecisionPrompt,
+		AgentID:   agent.ID,
+		Channel:   "web",
+		ThreadID:  dmKey,
+		CreatedAt: now.Add(-2 * time.Second),
+	}
+	promptRes, err := st.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+		Message:        promptMsg,
+		AskerAgentID:   agent.ID,
+		AskerAgentName: agent.Slug,
+		Decisions: []messages.Decision{{
+			Key:      "deploy-ok",
+			Question: "Proceed with deploy?",
+			Choices:  []messages.Choice{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}},
+		}},
+	})
+	require.NoError(t, err)
+	require.Len(t, promptRes.Decisions, 1)
+	dec := promptRes.Decisions[0]
+
+	sourceMsg := &store.Message{
+		ID:        uuid.NewString(),
+		ProjectID: project.ID,
+		Sender:    "user:" + wl.ID,
+		SenderID:  wl.ID,
+		Recipient: "agent:" + agent.Slug,
+		Msg:       "yes, proceed",
+		Type:      messages.TypeInstruction,
+		AgentID:   agent.ID,
+		Channel:   "web",
+		ThreadID:  dmKey,
+		CreatedAt: now.Add(-1 * time.Second),
+	}
+	require.NoError(t, st.CreateMessage(ctx, sourceMsg))
+
+	respMsg := &store.Message{
+		ID:        uuid.NewString(),
+		ProjectID: project.ID,
+		Sender:    "agent:" + agent.Slug,
+		SenderID:  agent.ID,
+		Recipient: userSenderAddress(authorIdent),
+		Msg:       "recorded",
+		Type:      messages.TypeDecisionResponse,
+		AgentID:   agent.ID,
+		Channel:   "web",
+		ThreadID:  dmKey,
+		CreatedAt: now,
+	}
+	_, err = st.RecordInterpretedAnswers(ctx, &store.RecordInterpretedInput{
+		InterpretedByAgentID: agent.ID,
+		SourceMessageID:      sourceMsg.ID,
+		AnsweredByUserID:     authorIdent.ID(),
+		AnsweredByName:       authorIdent.DisplayName(),
+		AnsweredByEmail:      authorIdent.Email(),
+		Surface:              decisionSurfaceFromChannel(sourceMsg.Channel),
+		Answers:              []store.InterpretedAnswerPair{{DecisionRowID: dec.RowID, Key: dec.Key, ChoiceID: "yes"}},
+		ResponseMessage:      respMsg,
+		FormatMessage:        func(_ []store.InterpretedFormattedItem) string { return "recorded" },
+	})
+	require.NoError(t, err)
+
+	updated, err := st.GetDecision(ctx, dec.RowID)
+	require.NoError(t, err)
+	view := srv.decisionViewFor(ctx, updated)
+	rawView, err := json.Marshal(view)
+	require.NoError(t, err)
+	assert.NotContains(t, string(rawView), "fed+wl-", "decision view must never leak workload marker")
+	assert.NotContains(t, string(rawView), ".invalid", "decision view must never leak synthetic domain")
+	require.NotNil(t, view.Decision)
+	assert.Empty(t, view.Decision.AnsweredByEmail)
+	assert.Equal(t, "Deploy SA", view.Decision.AnsweredByName)
+}
+
+type workloadRedriveDispatcher struct {
+	AgentDispatcher
+	mu   sync.Mutex
+	msgs []*messages.StructuredMessage
+}
+
+func (d *workloadRedriveDispatcher) DispatchAgentMessage(_ context.Context, _ *store.Agent, _ string, _ bool, sm *messages.StructuredMessage) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.msgs = append(d.msgs, sm)
+	return nil
+}
+
+// R2: Held-message redrive for a workload sender revalidates via
+// visitorIdentityFromUser and never leaks the fed+wl- marker into the
+// delivered message.
+func TestHeldMessageRedrive_WorkloadSenderContainsNoMarker(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	setupWorkloadIssuers(t, srv)
+	visitorSetExperiment(t, srv, true)
+
+	wl := seedLinkedWorkload(t, st, workloadTestSAIssuer, "redrive-wl-sub", "Redrive SA", store.UserStatusActive)
+	project := &store.Project{ID: tid("redrive-wl-proj"), Name: "Redrive WL", Slug: "redrive-wl"}
+	require.NoError(t, st.CreateProject(ctx, project))
+
+	_, err := st.CreateVisitorRoleBinding(ctx, &store.RoleBinding{
+		PrincipalType: store.RoleBindingPrincipalUser,
+		PrincipalID:   wl.ID,
+		ScopeType:     store.RoleScopeProject,
+		ScopeID:       project.ID,
+		CreatedBy:     DevUserID,
+	})
+	require.NoError(t, err)
+
+	agent := &store.Agent{
+		ID:          tid("redrive-wl-agent"),
+		Name:        "worker",
+		Slug:        "worker",
+		ProjectID:   project.ID,
+		Phase:       "running",
+		MessageMode: "project",
+		RunID:       "run-redrive-1",
+	}
+	require.NoError(t, st.CreateAgent(ctx, agent))
+	_, err = st.SetAgentRunID(ctx, agent.ID, agent.RunID, nil)
+	require.NoError(t, err)
+
+	holdUntil := time.Now().Add(5 * time.Minute)
+	heldRow := &store.Message{
+		ID:            uuid.NewString(),
+		ProjectID:     project.ID,
+		Sender:        "user:" + wl.ID,
+		SenderID:      wl.ID,
+		Recipient:     "agent:" + agent.Slug,
+		RecipientID:   agent.ID,
+		Msg:           "held message from workload",
+		Type:          messages.TypeInstruction,
+		AgentID:       agent.ID,
+		DispatchState: store.MessageDispatchAwaitingSession,
+		HoldLaunchID:  agent.RunID,
+		HoldUntil:     &holdUntil,
+		CreatedAt:     time.Now().UTC(),
+	}
+	require.NoError(t, st.CreateMessage(ctx, heldRow))
+
+	// Revalidation admits the workload when experiment is on and refuses when off.
+	allowed, err := srv.revalidateHeldMessageSender(ctx, heldRow, agent)
+	require.NoError(t, err)
+	assert.True(t, allowed, "linked granted workload must pass held-message revalidation")
+
+	// Redrive via processClaimedHeldRow exercises revalidateClaimedHeldMessage ->
+	// revalidateUserHeldMessage -> visitorIdentityFromUser -> dispatchClaimedHeldMessage
+	// and delivers with no fed+wl- marker in metadata or DeliveryText.
+	disp := &workloadRedriveDispatcher{}
+	outcome := srv.processClaimedHeldRow(ctx, disp, agent.ID, heldRow, nil)
+	assert.Equal(t, claimedRowDispatched, outcome, "expected held message to be dispatched on redrive")
+
+	disp.mu.Lock()
+	msgs := append([]*messages.StructuredMessage(nil), disp.msgs...)
+	disp.mu.Unlock()
+	require.Len(t, msgs, 1, "expected held message to be redriven")
+	rawSM, err := json.Marshal(msgs[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(rawSM), "fed+wl-", "redriven workload message must never leak marker")
+	assert.NotContains(t, string(rawSM), ".invalid", "redriven workload message must never leak synthetic domain")
+
+	visitorSetExperiment(t, srv, false)
+	allowedOff, err := srv.revalidateHeldMessageSender(ctx, heldRow, agent)
+	require.NoError(t, err)
+	assert.False(t, allowedOff, "workload must not pass revalidation when experiment is off")
 }

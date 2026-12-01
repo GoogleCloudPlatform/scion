@@ -826,15 +826,7 @@ func (s *Server) loadSourceAuthorIdentity(w http.ResponseWriter, ctx context.Con
 		return nil, false
 	}
 	if u.IsFederated() {
-		email := u.Email
-		if u.FederatedEmail != nil && *u.FederatedEmail != "" {
-			email = *u.FederatedEmail
-		}
-		issuer := ""
-		if u.HomeIssuer != nil {
-			issuer = *u.HomeIssuer
-		}
-		return NewVisitorIdentity(u.ID, issuer, u.ID, email, u.DisplayName), true
+		return visitorIdentityFromUser(u), true
 	}
 	return applyViewAsMemberFromContext(ctx, NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, string(ClientTypeWeb))), true
 }

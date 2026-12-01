@@ -14,6 +14,8 @@
 
 package hub
 
+import "github.com/GoogleCloudPlatform/scion/pkg/store"
+
 // workloadClass identifies the class of a linked federated workload account.
 type workloadClass string
 
@@ -107,4 +109,26 @@ func (v *VisitorIdentity) Subject() string { return v.subject }
 func isVisitorIdentity(identity Identity) bool {
 	v, ok := identity.(*VisitorIdentity)
 	return ok && v != nil
+}
+
+// visitorIdentityFromUser rebuilds a *VisitorIdentity from a stored federated
+// user row u (for paths such as decision author resolution and held-message
+// redrive that reconstruct the sender's identity from the database rather than
+// a live federation token). For a workload account it returns a workload
+// VisitorIdentity with an empty email so the synthetic workload marker is
+// never exposed; for a person account it returns a person VisitorIdentity with
+// the account's federated email.
+func visitorIdentityFromUser(u *store.User) *VisitorIdentity {
+	issuer := ""
+	if u.HomeIssuer != nil {
+		issuer = *u.HomeIssuer
+	}
+	if u.IsFederatedWorkload() {
+		return NewWorkloadVisitorIdentity(u.ID, issuer, u.ID, u.DisplayName, workloadClassService)
+	}
+	email := u.Email
+	if u.FederatedEmail != nil && *u.FederatedEmail != "" {
+		email = *u.FederatedEmail
+	}
+	return NewVisitorIdentity(u.ID, issuer, u.ID, email, u.DisplayName)
 }
