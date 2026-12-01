@@ -498,7 +498,7 @@ func TestStageAttachmentsWithWarning(t *testing.T) {
 		var staged []string
 		stderr := captureStderr(t, func() {
 			var err error
-			staged, err = stageAttachmentsWithWarning([]string{file}, reason)
+			staged, err = stageAttachmentsWithWarning([]string{file}, reason, 0)
 			require.NoError(t, err)
 		})
 		require.Len(t, staged, 1)
@@ -510,7 +510,7 @@ func TestStageAttachmentsWithWarning(t *testing.T) {
 	t.Run("staging fails", func(t *testing.T) {
 		withScratchpadTargets(t, filepath.Join(t.TempDir(), "missing"))
 		stderr := captureStderr(t, func() {
-			_, err := stageAttachmentsWithWarning([]string{file}, reason)
+			_, err := stageAttachmentsWithWarning([]string{file}, reason, 0)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "scratchpad volume not available")
 		})
@@ -519,7 +519,7 @@ func TestStageAttachmentsWithWarning(t *testing.T) {
 	t.Run("no files", func(t *testing.T) {
 		withScratchpadTargets(t, filepath.Join(t.TempDir(), "missing"))
 		stderr := captureStderr(t, func() {
-			staged, err := stageAttachmentsWithWarning(nil, reason)
+			staged, err := stageAttachmentsWithWarning(nil, reason, 0)
 			require.NoError(t, err)
 			require.Empty(t, staged)
 		})

@@ -414,7 +414,8 @@ Examples:
 		// Stage attachments to shared volume; once staged, say why they were
 		// not uploaded.
 		if len(msgAttach) > 0 {
-			staged, err := stageAttachmentsWithWarning(msgAttach, attachFallback)
+			maxAttachmentBytes := fetchMaxAttachmentSize(context.Background(), hubCtx.Client)
+			staged, err := stageAttachmentsWithWarning(msgAttach, attachFallback, maxAttachmentBytes)
 			if err != nil {
 				return fmt.Errorf("attachment staging failed: %w", err)
 			}
@@ -2199,6 +2200,14 @@ func findScratchpad() string {
 // and returns the new paths. Returns an error if the scratchpad is not
 // available — attachments require shared storage for cross-agent delivery.
 func stageAttachments(paths []string) (staged []string, err error) {
+	return stageAttachmentsWithLimit(paths, 0)
+}
+
+// stageAttachmentsWithLimit copies attachment files to the scratchpad shared
+// volume and returns the new paths. When maxBytes > 0, any file whose target
+// size exceeds maxBytes is rejected before any file is copied, and the
+// staging directory is cleaned up.
+func stageAttachmentsWithLimit(paths []string, maxBytes int64) (staged []string, err error) {
 	scratchpad := findScratchpad()
 
 	// Check scratchpad availability — hard error if absent
@@ -2233,7 +2242,11 @@ func stageAttachments(paths []string) (staged []string, err error) {
 		}
 	}()
 
-	staged = make([]string, 0, len(paths))
+	type resolvedAttachment struct {
+		orig     string
+		resolved string
+	}
+	validated := make([]resolvedAttachment, 0, len(paths))
 	for _, p := range paths {
 		// Resolve path
 		resolved := resolveAttachmentPath(p)
@@ -2241,7 +2254,8 @@ func stageAttachments(paths []string) (staged []string, err error) {
 			continue // filtered out (warning already printed)
 		}
 
-		// Validate file exists and is a regular file
+		// Validate file exists, is a regular file, and fits the hub's advertised limit.
+		// os.Stat follows symlinks so the target's size is checked, not the link's.
 		info, err := os.Stat(resolved)
 		if err != nil {
 			return nil, fmt.Errorf("attachment %q: %w", p, err)
@@ -2249,14 +2263,21 @@ func stageAttachments(paths []string) (staged []string, err error) {
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("attachment %q: not a regular file", p)
 		}
-
-		// Copy to staging directory (handle duplicate basenames)
-		dest, err := uniqueDest(stageDir, filepath.Base(resolved))
-		if err != nil {
-			return nil, fmt.Errorf("failed to determine destination for attachment %q: %w", p, err)
+		if err := checkAttachmentSize(p, info.Size(), maxBytes); err != nil {
+			return nil, err
 		}
-		if err := copyFile(resolved, dest); err != nil {
-			return nil, fmt.Errorf("failed to stage attachment %q: %w", p, err)
+		validated = append(validated, resolvedAttachment{orig: p, resolved: resolved})
+	}
+
+	staged = make([]string, 0, len(validated))
+	for _, item := range validated {
+		// Copy to staging directory (handle duplicate basenames)
+		dest, err := uniqueDest(stageDir, filepath.Base(item.resolved))
+		if err != nil {
+			return nil, fmt.Errorf("failed to determine destination for attachment %q: %w", item.orig, err)
+		}
+		if err := copyFile(item.resolved, dest); err != nil {
+			return nil, fmt.Errorf("failed to stage attachment %q: %w", item.orig, err)
 		}
 		staged = append(staged, dest)
 	}
