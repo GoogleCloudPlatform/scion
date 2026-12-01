@@ -221,8 +221,8 @@ func (s *Server) projectDefaultAgentRole(project *store.Project) AgentRole {
 }
 
 // projectDefaultInstallationAgentRole returns the installation-agent default
-// role ladder (ptone/scion#9837): project annotation
-// scion.io/default-installation-agent-role -> hub
+// role ladder (ptone/scion#9837): project default-installation-agent-role
+// setting (projectSettingDefaultInstallationAgentRole) -> hub
 // agent_defaults.default_installation_agent_role -> baseline.
 func (s *Server) projectDefaultInstallationAgentRole(project *store.Project) AgentRole {
 	if project != nil && project.Annotations != nil {
@@ -241,7 +241,7 @@ func (s *Server) projectDefaultInstallationAgentRole(project *store.Project) Age
 }
 
 // effectiveMaxAgentRole returns the effective maximum agent role cap for a
-// project: min(scion.io/max-agent-role, hub agent_defaults.default_max_agent_role).
+// project: min(projectSettingMaxAgentRole, hub agent_defaults.default_max_agent_role).
 func (s *Server) effectiveMaxAgentRole(project *store.Project) AgentRole {
 	maxRole := projectMaxAgentRole(project)
 	if hubMax := s.hubAgentDefaults().DefaultMaxAgentRole; hubMax != "" && ValidAgentRole(AgentRole(hubMax)) {
