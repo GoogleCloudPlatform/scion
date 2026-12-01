@@ -486,6 +486,10 @@ func TestListSkipLocate(t *testing.T) {
 	if _, err := runOut("-locate", "TestA|TestCommon"); err == nil || !strings.Contains(err.Error(), "-match") {
 		t.Errorf("-locate pipe-joined err = %v, want -match hint", err)
 	}
+	// Argument with both whitespace and pipe reports both hints.
+	if _, err := runOut("-locate", "TestA | TestCommon"); err == nil || !strings.Contains(err.Error(), "separate argument") || !strings.Contains(err.Error(), "-match") {
+		t.Errorf("-locate whitespace+pipe err = %v, want both whitespace and -match hints", err)
+	}
 	// TestB is !no_sqlite: not in a no_sqlite build, but TestA is still printed.
 	got, err = runOut("-tags", "no_sqlite", "-locate", "TestA", "TestB")
 	if err == nil || !strings.Contains(err.Error(), "TestB") {

@@ -243,13 +243,13 @@ func (s *sharding) locate(w io.Writer, tags []string, names []string) error {
 	for _, t := range names {
 		decl := m[t]
 		if len(decl) == 0 {
+			if strings.Contains(t, "|") {
+				hasPipe = true
+			}
 			if strings.ContainsAny(t, " \t\n\r") {
 				hasWhitespace = true
 				missing = append(missing, fmt.Sprintf("%q", t))
 			} else {
-				if strings.Contains(t, "|") {
-					hasPipe = true
-				}
 				missing = append(missing, t)
 			}
 			continue
