@@ -167,7 +167,16 @@ type headlessResolvedRole struct {
 	roleExplicit      bool
 	parentMessageMode string
 	capSource         string
+	roleLadder        string
+	tokenSource       string
 }
+
+const (
+	roleLadderInstallation     = "installation"
+	roleLadderGeneral          = "general"
+	tokenSourcePayload         = "payload"
+	tokenSourceParentInjection = "parent_injection"
+)
 
 func headlessDispatchKindLabel(kind string) string {
 	switch kind {
@@ -806,7 +815,7 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		CanDelegateResult:  "allow",
 		AfterSummary:       createAuditAfterSummaryWithSecrets(validatedSecrets),
 	}
-	if effectiveGitHubToken != "" || hc.AgentRoleSource != "" {
+	if effectiveGitHubToken != "" || hc.AgentRoleSource != "" || hc.resolvedRole.roleLadder != "" || hc.resolvedRole.tokenSource != "" {
 		summary := map[string]any{}
 		if scheduledDispatchAudit.AfterSummary != "" {
 			_ = json.Unmarshal([]byte(scheduledDispatchAudit.AfterSummary), &summary)
@@ -819,6 +828,12 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		}
 		if hc.AgentRoleSource != "" {
 			summary["agent_role_source"] = hc.AgentRoleSource
+		}
+		if hc.resolvedRole.roleLadder != "" {
+			summary["role_ladder"] = hc.resolvedRole.roleLadder
+		}
+		if hc.resolvedRole.tokenSource != "" {
+			summary["token_source"] = hc.resolvedRole.tokenSource
 		}
 		isDefaulted := hc.AgentRoleSource == AgentRoleSourceInstallationDefault || hc.AgentRoleSource == AgentRoleSourceLadder
 		if isDefaulted && hc.AgentRole != "" && CompareRoles(childRole, hc.AgentRole) < 0 {
