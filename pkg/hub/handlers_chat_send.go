@@ -46,6 +46,10 @@ type chatSendInput struct {
 	DetachWake     bool
 	OfferWake      bool
 	IdempotencyKey string
+	// ClientTimezone is an optional IANA time zone name auto-detected by the
+	// sending client (browser or CLI). Used as a fallback for sender_timezone
+	// only when the sender has no pinned profile time zone (ptone/scion#10366).
+	ClientTimezone string
 	// OnPersisted, when set, is called for an agent-routed send right
 	// after the row is stored and before dispatch. See
 	// chatSendOptions.OnPersisted.
@@ -962,7 +966,7 @@ func (s *Server) sendChatMessage(ctx context.Context, user UserIdentity, key str
 		// watermark update — see the comment there.
 		return s.sendAgentRouted(ctx, key, projectID, user, content, senderLabel, plan.Agents, plan.MentionNames, plan.MentionResults, attachmentRefs, now, in.ReplyToID, in.Metadata,
 			chatSendOptions{Interrupt: in.Interrupt, Wake: in.Wake, DetachWake: in.DetachWake, OfferWake: in.OfferWake,
-				IdempotencyKey: in.IdempotencyKey, OnPersisted: in.OnPersisted, BeforeWake: in.BeforeWake,
+				IdempotencyKey: in.IdempotencyKey, ClientTimezone: in.ClientTimezone, OnPersisted: in.OnPersisted, BeforeWake: in.BeforeWake,
 				HumanMentionNames: humanMentionNames, HumanMentionsResolved: true})
 	}
 

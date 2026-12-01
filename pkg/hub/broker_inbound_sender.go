@@ -30,7 +30,9 @@ import (
 // plugin names the same way, so they cannot drift.
 
 // resolveBrokerInboundSender resolves the "user:<email>" sender a broker
-// plugin names to the hub user it stands for. The identity is synthesized
+// plugin names to the hub user it stands for, also returning the loaded
+// store.User so callers can reuse fields such as Preferences.Timezone without
+// a second primary-key lookup (ptone/scion#7034). The identity is synthesized
 // below the auth middleware, so the checks that middleware applies to a
 // session are made here: a hub test identity is refused (it is reachable
 // only through its own hub-issued token), an unknown email is refused, and
@@ -38,41 +40,41 @@ import (
 // and a sender without the "user:" prefix (400). The caller logs the
 // refusal (a store lookup failure is logged here with the underlying error);
 // no store write happens here.
-func (s *Server) resolveBrokerInboundSender(ctx context.Context, sender string) (*AuthenticatedUser, *apiError) {
+func (s *Server) resolveBrokerInboundSender(ctx context.Context, sender string) (*AuthenticatedUser, *store.User, *apiError) {
 	if !strings.HasPrefix(sender, "user:") {
-		return nil, &apiError{status: http.StatusBadRequest, code: ErrCodeValidationError,
+		return nil, nil, &apiError{status: http.StatusBadRequest, code: ErrCodeValidationError,
 			message: "sender must use user: prefix for mapped identity"}
 	}
 	senderEmail := strings.TrimPrefix(sender, "user:")
 	if emailResolvedPrincipalRefused(senderEmail, nil) {
-		return nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
+		return nil, nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
 			message: "sender identity not eligible", details: map[string]interface{}{"sender": sender}}
 	}
 	senderUser, err := s.store.GetUserByEmail(ctx, senderEmail)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
+			return nil, nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
 				message: "sender identity could not be resolved", details: map[string]interface{}{"sender": sender}}
 		}
 		if s.messageLog != nil {
 			s.messageLog.Error("broker inbound sender lookup failed",
 				"sender", sender, "error", err)
 		}
-		return nil, &apiError{status: http.StatusInternalServerError, code: ErrCodeInternalError,
+		return nil, nil, &apiError{status: http.StatusInternalServerError, code: ErrCodeInternalError,
 			message: "internal error resolving sender identity"}
 	}
 	// Require active status before constructing an AuthenticatedUser from
 	// broker-supplied sender data.
 	if senderUser.Status != store.UserStatusActive {
-		return nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
+		return nil, nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
 			message: "sender identity is not active",
 			details: map[string]interface{}{"sender": sender, "status": senderUser.Status}}
 	}
 	if emailResolvedPrincipalRefused(senderEmail, senderUser) {
-		return nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
+		return nil, nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
 			message: "sender identity not eligible", details: map[string]interface{}{"sender": sender}}
 	}
-	return NewAuthenticatedUser(senderUser.ID, senderUser.Email, senderUser.DisplayName, senderUser.Role, "integration"), nil
+	return NewAuthenticatedUser(senderUser.ID, senderUser.Email, senderUser.DisplayName, senderUser.Role, "integration"), senderUser, nil
 }
 
 // authorizeBrokerAttachmentSender decides whether sender, already resolved

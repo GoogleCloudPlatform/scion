@@ -33,6 +33,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/clitime"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -41,6 +42,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
+
+// cliClientTimezone returns the host's local IANA time zone when running as a
+// human CLI user, or "" when running inside an agent container (where the
+// sender is an agent, not a person). The Hub uses this only when the user's
+// profile has no pinned time zone (ptone/scion#10366).
+func cliClientTimezone() string {
+	if os.Getenv("SCION_AGENT_NAME") != "" {
+		return ""
+	}
+	return clitime.DetectLocalIANA()
+}
 
 var msgInterrupt bool
 var msgAttach []string
@@ -647,10 +659,11 @@ func sendMessageViaHub(hubCtx *HubContext, agentName string, message string, int
 	}
 	defer sendCancel()
 	resp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, agentName, msg, hubclient.SendMessageOptions{
-		Interrupt:     interrupt,
-		Wake:          wake,
-		Mentions:      mentions,
-		AttachmentIDs: attachmentIDs,
+		Interrupt:      interrupt,
+		Wake:           wake,
+		Mentions:       mentions,
+		AttachmentIDs:  attachmentIDs,
+		ClientTimezone: cliClientTimezone(),
 	})
 	if err != nil {
 		return agentMessageSendError(agentName, err)
@@ -718,7 +731,7 @@ func sendCrossProjectMessage(hubCtx *HubContext, targetProject, agentSlug, messa
 	}
 	defer sendCancel()
 	resp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, result.Agent.ID, msg, hubclient.SendMessageOptions{
-		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs,
+		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
 	})
 	if err != nil {
 		if isSendTimeoutError(err) {
@@ -941,7 +954,7 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 	}
 	defer sendCancel()
 	humanResp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, ref.Value, agentMsg, hubclient.SendMessageOptions{
-		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs,
+		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
 	})
 	if err != nil {
 		return agentMessageSendError(ref.Value, err)
@@ -1374,7 +1387,7 @@ func sendGroupMessageViaHubCtx(hubCtx *HubContext, recipients []messages.GroupRe
 			}
 			defer sendCancel()
 			sendResp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, slug, msg, hubclient.SendMessageOptions{
-				Interrupt: interrupt, AttachmentIDs: attachmentIDs,
+				Interrupt: interrupt, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
 			})
 			if err != nil {
 				recordErr(idx, recipStr, err)
@@ -1967,7 +1980,9 @@ func sendMentionMessages(hubCtx *HubContext, sender, primaryRecipient, messageTe
 			defer cancel()
 
 			mentionMsg := messages.NewMention(sender, "agent:"+agentSlug, messageText, primaryRecipient)
-			if _, err := agentSvc.SendStructuredMessage(ctx, agentSlug, mentionMsg, false, false, false); err != nil {
+			if _, err := agentSvc.SendStructuredMessageWithOptions(ctx, agentSlug, mentionMsg, hubclient.SendMessageOptions{
+				ClientTimezone: cliClientTimezone(),
+			}); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to send mention to @%s: %s\n", agentSlug, err)
 				return
 			}

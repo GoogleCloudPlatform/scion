@@ -53,14 +53,19 @@ const (
 	MetadataSenderDisplay = "sender_display"
 )
 
-// MetadataSenderTimezone is the IANA time zone name from a human sender's
-// user profile, as stored, so the recipient agent can read times the
-// sender mentions in the sender's own zone. Only the hub sets it: the hub
-// strips any client-supplied value (messaging.StripReservedMetadata) and
-// sets it on a message from a human user whose profile has a time zone.
-// It is absent when the profile has none and when the sender is not a
-// human user.
-const MetadataSenderTimezone = "sender_timezone"
+// MetadataSenderTimezone is the IANA time zone name for a human sender, so
+// the recipient agent can read times the sender mentions in the sender's own
+// zone. Only the hub sets it: the hub strips any client-supplied value
+// (messaging.StripReservedMetadata) and sets it from the sender's pinned user
+// profile time zone, or — when no zone is pinned — from a validated IANA zone
+// supplied by the sending client (in which case MetadataSenderTimezoneSource
+// is set to SenderTimezoneSourceAuto). It is absent when neither is available
+// and when the sender is not a human user.
+const (
+	MetadataSenderTimezone       = "sender_timezone"
+	MetadataSenderTimezoneSource = "sender_timezone_source"
+	SenderTimezoneSourceAuto     = "auto"
+)
 
 // Decision response metadata (design choices v4, 4.4): the hub sets these on
 // the decision-response message it delivers to the asking agent and strips
@@ -109,7 +114,8 @@ var deliveryMetadataAllowlist = map[string]bool{
 	MetadataSenderIssuer:  true,
 	MetadataSenderDisplay: true,
 	// Hub-set only (see MetadataSenderTimezone).
-	MetadataSenderTimezone: true,
+	MetadataSenderTimezone:       true,
+	MetadataSenderTimezoneSource: true,
 	// Hub-set only (see MetadataDecisionKey).
 	MetadataDecisionKey:           true,
 	MetadataDecisionVersion:       true,

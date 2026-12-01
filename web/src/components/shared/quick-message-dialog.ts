@@ -34,6 +34,7 @@ import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.
 import { seedChatDraft } from '../../client/chat-drafts.js';
 import { stateManager } from '../../client/state.js';
 import { isFeatureEnabled } from '../../utils/feature-flags.js';
+import { autoDetectedClientTimeZone } from '../../utils/time.js';
 
 @customElement('scion-quick-message-dialog')
 export class ScionQuickMessageDialog extends LitElement {
@@ -153,9 +154,11 @@ export class ScionQuickMessageDialog extends LitElement {
 
     try {
       const url = `/api/v1/agents/${this.agentId}/message`;
-      const body = {
+      const clientTz = autoDetectedClientTimeZone();
+      const body: Record<string, unknown> = {
         structured_message: { msg: text, plain: false },
         interrupt: false,
+        ...(clientTz ? { client_timezone: clientTz } : {}),
       };
 
       const res = await apiFetch(url, {

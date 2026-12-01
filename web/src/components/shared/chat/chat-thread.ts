@@ -161,7 +161,12 @@ import {
 } from './chat-date-divider.js';
 import { hasMessagesAfter, unreadDividerAfter } from './chat-unread-divider.js';
 import { DisplayZoneController } from '../../../utils/display-zone-controller.js';
-import { effectiveTimeZone, formatInstantWithZone, toWallClockInput } from '../../../utils/time.js';
+import {
+  autoDetectedClientTimeZone,
+  effectiveTimeZone,
+  formatInstantWithZone,
+  toWallClockInput,
+} from '../../../utils/time.js';
 import '../code-editor.js';
 import '../markdown-preview.js';
 import './chat-file-preview.js';
@@ -3922,6 +3927,13 @@ export class ScionChatThread extends LitElement {
           [ARTIFACTS_METADATA_KEY]: JSON.stringify(artifactRefs),
         };
       }
+      // ptone/scion#10366: when the user's profile time zone is Auto, send the
+      // browser-detected IANA zone so the hub can stamp sender_timezone
+      // (marked auto-detected). Pinned profile zones take precedence on the hub.
+      const clientTz = autoDetectedClientTimeZone();
+      if (clientTz) {
+        body.client_timezone = clientTz;
+      }
 
       const res = await this.postChatSend(
         `/api/v1/chat/conversations/${encodeURIComponent(sendConversationKey)}/messages`,
@@ -7427,6 +7439,10 @@ export class ScionChatThread extends LitElement {
       };
       if (mentions && mentions.length > 0) {
         body.mentions = mentions;
+      }
+      const clientTz = autoDetectedClientTimeZone();
+      if (clientTz) {
+        body.client_timezone = clientTz;
       }
 
       const res = await apiFetch(`/api/v1/agents/${encodeURIComponent(this.agentId)}/message`, {

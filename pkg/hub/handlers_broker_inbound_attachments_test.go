@@ -1014,9 +1014,11 @@ func TestBrokerInboundRouted_AttachmentIDsRefused(t *testing.T) {
 // built it, so checks that read the identity behave the same.
 func TestResolveBrokerInboundSender_IdentityFields(t *testing.T) {
 	f := newSendFixture(t)
-	got, refusal := f.srv.resolveBrokerInboundSender(context.Background(), "user:"+f.ua.Email)
+	got, gotUser, refusal := f.srv.resolveBrokerInboundSender(context.Background(), "user:"+f.ua.Email)
 	require.Nil(t, refusal)
 	require.NotNil(t, got)
+	require.NotNil(t, gotUser)
+	assert.Equal(t, f.ua.ID, gotUser.ID)
 	assert.Equal(t, f.ua.ID, got.ID())
 	assert.Equal(t, f.ua.Email, got.Email())
 	assert.Equal(t, f.ua.DisplayName, got.DisplayName())

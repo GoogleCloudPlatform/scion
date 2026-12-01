@@ -1217,6 +1217,10 @@ func (s *Server) handleConversationSend(w http.ResponseWriter, r *http.Request, 
 		// primary is suspended and the caller may wake it, so the client
 		// can ask the user first. See chatSendOptions.OfferWake.
 		OfferWake bool `json:"offer_wake,omitempty"`
+		// ClientTimezone is the client's auto-detected IANA time zone name,
+		// stamped as sender_timezone (marked auto-detected) when the user's
+		// profile has no pinned time zone (ptone/scion#10366).
+		ClientTimezone string `json:"client_timezone,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		BadRequest(w, "invalid request body")
@@ -1232,6 +1236,7 @@ func (s *Server) handleConversationSend(w http.ResponseWriter, r *http.Request, 
 		DetachWake:     true,
 		OfferWake:      body.OfferWake,
 		IdempotencyKey: body.IdempotencyKey,
+		ClientTimezone: body.ClientTimezone,
 	}
 
 	// Validated before the idempotency lookup, so an invalid body is never
@@ -1647,6 +1652,9 @@ type chatSendOptions struct {
 	// transient auto-resume progress SSE events (user.<id>.send-progress)
 	// to the sender's optimistic message bubble. Empty for non-interactive callers.
 	IdempotencyKey string
+	// ClientTimezone is an optional client-detected IANA time zone name used
+	// when the sender has no pinned profile time zone (ptone/scion#10366).
+	ClientTimezone string
 	// OnPersisted, when set, is called with the message ID right after the
 	// row is stored and before any dispatch. The caller notes the message
 	// against its idempotency key while keeping the key in flight (the
@@ -1859,8 +1867,9 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	var artifactWarning string
 	msg.Metadata, artifactRefs, artifactWarning = s.admitMessageArtifacts(ctx, msg.Metadata, directAgentRecipient(primaryAgent, ""))
 	msg.ArtifactRefsAdmitted = len(artifactRefs) > 0
-	// The sender's profile time zone travels with the message.
-	msg.Metadata = s.stampSenderTimezone(ctx, msg.Metadata, msg.Sender, msg.SenderID)
+	// The sender's time zone (pinned profile zone or validated client zone)
+	// travels with the message.
+	msg.Metadata = s.stampSenderTimezone(ctx, msg.Metadata, msg.Sender, msg.SenderID, opts.ClientTimezone)
 
 	// Phase gate (nc-delivery-unreachable): a primary that is soft-deleted or
 	// in a lifecycle phase where the container cannot accept a buffered
@@ -2489,7 +2498,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			// already stripped above, so this is a defence-in-depth no-op
 			// today, not a load-bearing second strip.
 			mentionMsg.Metadata = messaging.StripReservedMetadata(mentionMsg.Metadata)
-			mentionMsg.Metadata = s.stampSenderTimezone(ctx, mentionMsg.Metadata, mentionMsg.Sender, mentionMsg.SenderID)
+			mentionMsg.Metadata = s.stampSenderTimezone(ctx, mentionMsg.Metadata, mentionMsg.Sender, mentionMsg.SenderID, opts.ClientTimezone)
 
 			// Migration gate (design agent-reincarnate §3.7, F2 p2a-r2
 			// review): a mentioned (secondary) agent is a recipient in its
