@@ -295,20 +295,119 @@ func TestEnvReadError_ProvisionContinues(t *testing.T) {
 	}
 }
 
-// The hub log carries the scope and the backend error, never a stored key
-// or value.
+// The hub log carries a fixed reason and the failed scope kind, never the
+// backend error text or a stored key or value, across start (selectDeliveryEnv),
+// create (resolveEnvFromStorage fail-closed), provision (resolveEnvFromStorage
+// continue), and progeny scope failures.
 func TestEnvReadError_HubLogNamesScopeOnly(t *testing.T) {
-	f := newEnvReadFixture(t, func(s store.Store) store.Store {
-		return &envReadErrStore{Store: s, failScopes: map[string]bool{store.ScopeProject: true}}
-	})
-	err := f.d.DispatchAgentStart(context.Background(), f.agent, "", false)
-	require.Error(t, err)
+	t.Run("start_project_scope", func(t *testing.T) {
+		f := newEnvReadFixture(t, func(s store.Store) store.Store {
+			return &envReadErrStore{Store: s, failScopes: map[string]bool{store.ScopeProject: true}}
+		})
+		err := f.d.DispatchAgentStart(context.Background(), f.agent, "", false)
+		require.Error(t, err)
 
-	logs := f.logs.String()
-	assert.Contains(t, logs, "failed to read stored env settings; agent not started")
-	assert.Contains(t, logs, "list project env vars: "+fakeEnvReadBackendError)
-	assert.NotContains(t, logs, "FAKE_STORED_KEY")
-	assert.NotContains(t, logs, "fake-stored-value")
+		logs := f.logs.String()
+		assert.Contains(t, logs, "failed to read stored env settings; agent not started")
+		assert.Contains(t, logs, "scope="+store.ScopeProject)
+		assertNoEnvReadDetail(t, logs, "the hub log")
+	})
+
+	t.Run("create_project_scope", func(t *testing.T) {
+		f := newEnvReadFixture(t, func(s store.Store) store.Store {
+			return &envReadErrStore{Store: s, failScopes: map[string]bool{store.ScopeProject: true}}
+		})
+		_, err := f.d.DispatchAgentCreate(context.Background(), f.agent)
+		require.Error(t, err)
+
+		logs := f.logs.String()
+		assert.Contains(t, logs, "failed to read stored env settings; agent not created")
+		assert.Contains(t, logs, "scope="+store.ScopeProject)
+		assertNoEnvReadDetail(t, logs, "the hub log")
+	})
+
+	t.Run("provision_project_scope", func(t *testing.T) {
+		f := newEnvReadFixture(t, func(s store.Store) store.Store {
+			return &envReadErrStore{Store: s, failScopes: map[string]bool{store.ScopeProject: true}}
+		})
+		require.NoError(t, f.d.DispatchAgentProvision(context.Background(), f.agent))
+
+		logs := f.logs.String()
+		assert.Contains(t, logs, "failed to read stored env settings; provisioning without them")
+		assert.Contains(t, logs, "scope="+store.ScopeProject)
+		assertNoEnvReadDetail(t, logs, "the hub log")
+	})
+
+	t.Run("progeny_scope", func(t *testing.T) {
+		f := newEnvReadFixture(t, func(s store.Store) store.Store {
+			return &envReadErrStore{Store: s, scopesOK: true, failProgeny: true}
+		})
+		f.agent.Ancestry = []string{f.agent.OwnerID, tid("parent-envread")}
+		_, err := f.d.DispatchAgentCreate(context.Background(), f.agent)
+		require.Error(t, err)
+
+		logs := f.logs.String()
+		assert.Contains(t, logs, "failed to read stored env settings; agent not created")
+		assert.Contains(t, logs, "scope="+envSourceProgeny)
+		assertNoEnvReadDetail(t, logs, "the hub log")
+	})
+}
+
+// TestEnvStorageReadError_FixedText: the error text is a fixed reason plus
+// the scope kind; the backend error is reachable only through Unwrap.
+func TestEnvStorageReadError_FixedText(t *testing.T) {
+	backend := errors.New(fakeEnvReadBackendError)
+	err := error(&envStorageReadError{Scope: store.ScopeProject, Err: backend})
+	assert.Equal(t, "stored env settings could not be read (project scope)", err.Error())
+	assert.ErrorIs(t, err, backend)
+	assert.Equal(t, store.ScopeProject, envReadScope(err))
+	wrapped := &secretResolutionError{Verb: "started", Source: resolutionSourceEnvSettings, Err: err}
+	assert.Equal(t, store.ScopeProject, envReadScope(wrapped))
+	assert.NotContains(t, wrapped.Error(), fakeEnvReadBackendError)
+	assert.Equal(t, "unknown", envReadScope(backend))
+}
+
+// TestResolveAsNeededForKeys_ListEnvVarsErrorPropagates: a ListEnvVars error
+// during the as-needed env-var pass fails resolution instead of being
+// swallowed (ptone/scion#6089), and returns an *envStorageReadError whose text
+// names only the scope kind and not the backend error.
+func TestResolveAsNeededForKeys_ListEnvVarsErrorPropagates(t *testing.T) {
+	ctx := context.Background()
+	memStore := createTestStore(t)
+	// Seed a lower-precedence hub-scoped as_needed env var so we verify a
+	// failing higher-precedence scope does not silently fall back to it.
+	require.NoError(t, memStore.CreateEnvVar(ctx, &store.EnvVar{
+		ID:            tid("asneeded-hub-fallback"),
+		Key:           "MY_API_KEY",
+		Value:         "hub-fallback-value",
+		Scope:         store.ScopeHub,
+		ScopeID:       "hub-1",
+		InjectionMode: store.InjectionModeAsNeeded,
+	}))
+
+	errStore := &envReadErrStore{
+		Store:      memStore,
+		failScopes: map[string]bool{store.ScopeProject: true},
+	}
+	d := NewHTTPAgentDispatcherWithClient(errStore, &mockRuntimeBrokerClient{}, false, slog.Default())
+	d.SetHubID("hub-1")
+	agent := &store.Agent{
+		ID:            "agent-resolve-env-err",
+		Name:          "resolve-env-err",
+		OwnerID:       "user-1",
+		ProjectID:     "project-1",
+		AppliedConfig: &store.AgentAppliedConfig{},
+	}
+
+	got, err := d.resolveAsNeededForKeys(ctx, agent, []string{"MY_API_KEY"}, nil)
+	require.Error(t, err)
+	assert.Nil(t, got)
+	assert.Equal(t, store.ScopeProject, envReadScope(err))
+	assert.NotContains(t, err.Error(), fakeEnvReadBackendError)
+	assert.Contains(t, err.Error(), "project scope")
+	var readErr *envStorageReadError
+	require.ErrorAs(t, err, &readErr)
+	assert.EqualError(t, readErr.Unwrap(), fakeEnvReadBackendError)
 }
 
 // Absence is not an error: with no failing reads, create, start, restart
