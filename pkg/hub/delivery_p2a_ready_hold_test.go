@@ -417,6 +417,20 @@ func TestReadyHold_ChatV2PrimaryWakeTimeout_HoldsAndRedrivesOnReady(t *testing.T
 	require.NoError(t, err)
 
 	// Keep the resumed agent in running/initializing past wakeReadyTimeout.
+	go func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a, gerr := f.s.GetAgent(ctx, f.agent.ID)
+			if gerr == nil && a.Phase == string(state.PhaseStarting) {
+				_ = f.s.UpdateAgentStatus(ctx, f.agent.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityInitializing),
+				})
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
 	member := f.memberWithoutLifecycle(t)
 	rec := doRequestAsUser(t, f.srv, member, http.MethodPost, f.path(), map[string]any{"content": "hello chat-v2 ready hold"})
 	require.Equal(t, http.StatusCreated, rec.Code, "body=%s", rec.Body.String())
@@ -464,7 +478,22 @@ func TestReadyHold_ScheduledFireWakeTimeout_HoldsAndRedrivesOnReady(t *testing.T
 	// Persist the scheduled event so held-message redrive revalidation finds it.
 	require.NoError(t, f.store.CreateScheduledEvent(ctx, &evt))
 
-	// Do NOT report ready on start: wakeFireTarget times out with stillInitializing=true.
+	// Report running/initializing on start, but do NOT report idle yet:
+	// wakeFireTarget times out with stillInitializing=true.
+	go func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a, gerr := f.store.GetAgent(ctx, f.target.ID)
+			if gerr == nil && a.Phase == string(state.PhaseStarting) {
+				_ = f.store.UpdateAgentStatus(ctx, f.target.ID, store.AgentStatusUpdate{
+					Phase:    string(state.PhaseRunning),
+					Activity: string(state.ActivityInitializing),
+				})
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
 	require.NoError(t, f.fire(evt))
 	assert.Empty(t, f.disp.getMessageCalls(), "scheduled fire must not dispatch into broker memory while initializing")
 
@@ -494,6 +523,7 @@ type syncAutoWakeHookDispatcher struct {
 	mu            sync.Mutex
 	failFirst     atomic.Bool
 	onFirstFail   func()
+	onStart       func()
 	postWakeCalls []string
 	startCalls    int
 }
@@ -502,6 +532,9 @@ func (d *syncAutoWakeHookDispatcher) DispatchAgentStart(_ context.Context, _ *st
 	d.mu.Lock()
 	d.startCalls++
 	d.mu.Unlock()
+	if d.onStart != nil {
+		d.onStart()
+	}
 	return nil
 }
 
@@ -547,12 +580,21 @@ func TestReadyHold_ExecuteAgentDM_SyncAutoWakeHook_HoldsAndRedrivesOnReady(t *te
 			Activity:      "",
 		})
 	}
+	disp.onStart = func() {
+		// Resumed container enters running/initializing and stays there past wakeReadyTimeout.
+		_ = s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityInitializing),
+		})
+	}
 	srv.SetDispatcher(disp)
 
 	res, dmErr := srv.ExecuteAgentDM(ctx, &AgentDMInput{
 		SenderAgent:    sender,
 		TargetAgent:    target,
 		Msg:            "hello via sync auto-wake hook",
+		Type:           messages.TypeInstruction,
+		ProjectID:      sender.ProjectID,
 		SenderIdentity: wakeDMSenderIdentity(sender, ScopeProjectRead, ScopeAgentLifecycle),
 	})
 	require.Nil(t, dmErr)
