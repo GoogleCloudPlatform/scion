@@ -43,6 +43,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
+import { specTextareaStyles } from '../styles.js';
 
 /**
  * Default maximum spec payload size in UTF-8 bytes (16 KiB).
@@ -139,94 +140,68 @@ export class ScionSystemOneSpecEditor extends LitElement {
   @property({ type: String })
   placeholder = DEFAULT_SPEC_PLACEHOLDER;
 
-  static override styles = css`
-    :host {
-      display: block;
-    }
+  static override styles = [
+    specTextareaStyles,
+    css`
+      :host {
+        display: block;
+      }
 
-    .editor-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 0.375rem;
-    }
+      .editor-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+      }
 
-    .editor-label {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-      font-size: 0.75rem;
-      font-weight: 600;
-      color: var(--scion-text-secondary);
-    }
+      .editor-label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        font-size: 0.75rem;
+        font-weight: 600;
+        color: var(--scion-text-secondary);
+      }
 
-    .byte-count {
-      font-family: var(--scion-font-mono);
-      font-weight: 500;
-      color: var(--scion-text-muted);
-    }
+      .byte-count {
+        font-family: var(--scion-font-mono);
+        font-weight: 500;
+        color: var(--scion-text-muted);
+      }
 
-    .spec-textarea {
-      width: 100%;
-      box-sizing: border-box;
-      min-height: 7rem;
-      padding: 0.5rem 0.625rem;
-      font-family: var(--scion-font-mono);
-      font-size: 0.8125rem;
-      line-height: 1.45;
-      color: var(--scion-text);
-      background: var(--scion-surface);
-      border: 1px solid var(--scion-border);
-      border-radius: var(--scion-radius-sm);
-      resize: vertical;
-    }
+      .status-line {
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+        font-size: 0.75rem;
+        color: var(--scion-text-muted);
+      }
 
-    .spec-textarea:focus {
-      outline: 2px solid var(--scion-border-active);
-      outline-offset: 1px;
-    }
+      .status-line.status-ok {
+        color: var(--scion-success-text);
+      }
 
-    .spec-textarea[readonly] {
-      background: var(--scion-bg-subtle);
-      color: var(--scion-text-secondary);
-    }
+      .error-box {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.375rem;
+        font-size: 0.75rem;
+        color: var(--sl-color-danger-700);
+        background: var(--sl-color-danger-50);
+        border: 1px solid var(--sl-color-danger-200);
+        border-radius: var(--scion-radius-sm);
+        padding: 0.375rem 0.5rem;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
 
-    .spec-textarea.has-error {
-      border-color: var(--sl-color-danger-500);
-    }
-
-    .status-line {
-      display: flex;
-      align-items: center;
-      gap: 0.375rem;
-      font-size: 0.75rem;
-      color: var(--scion-text-muted);
-    }
-
-    .status-line.status-ok {
-      color: var(--scion-success-text);
-    }
-
-    .error-box {
-      display: flex;
-      align-items: flex-start;
-      gap: 0.375rem;
-      font-size: 0.75rem;
-      color: var(--sl-color-danger-700);
-      background: var(--sl-color-danger-50);
-      border: 1px solid var(--sl-color-danger-200);
-      border-radius: var(--scion-radius-sm);
-      padding: 0.375rem 0.5rem;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-
-    .error-loc {
-      font-family: var(--scion-font-mono);
-      font-weight: 600;
-      flex-shrink: 0;
-    }
-  `;
+      .error-loc {
+        font-family: var(--scion-font-mono);
+        font-weight: 600;
+        flex-shrink: 0;
+      }
+    `,
+  ];
 
   private handleInput(e: Event): void {
     if (this.readonly) return;

@@ -43,6 +43,7 @@ import {
   type TemplateResult,
 } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
+import { specTextareaStyles } from './styles.js';
 import { Directive, directive, type ElementPart } from 'lit/directive.js';
 import { repeat } from 'lit/directives/repeat.js';
 
@@ -102,9 +103,10 @@ export type StepBodyRenderer<T extends StepListStep = StepListStep> = (
   ctx: StepBodyRenderContext<T>
 ) => TemplateResult | typeof nothing;
 
-/** Optional fallback renderers for Base A's per-row badge, detail, and help slots. */
+/** Optional fallback renderers for Base A's per-row badge, afterDialect, detail, and help slots. */
 export interface StepRowSlotRenderers<T extends StepListStep = StepListStep> {
   badge?: StepBodyRenderer<T>;
+  afterDialect?: StepBodyRenderer<T>;
   detail?: StepBodyRenderer<T>;
   help?: StepBodyRenderer<T>;
 }
@@ -248,11 +250,23 @@ export const stepListEditorStyles = css`
     border-color: var(--sl-color-danger-500);
   }
 
+  .step-row-ordinal-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+  }
+
   .step-row-top {
     display: flex;
     align-items: center;
     gap: 0.5rem;
     flex-wrap: wrap;
+  }
+
+  .step-row-top.step-row-fields {
+    align-items: flex-start;
   }
 
   .order-badge {
@@ -544,6 +558,10 @@ export interface RenderStepListOptions<T extends StepListStep = StepListStep> {
   renderers: StepDialectRenderers<T>;
   rowSlots?: StepRowSlotRenderers<T> | undefined;
   showDisabledDialects?: boolean | undefined;
+  /** When true, places the ordinal step badge (and row actions) on its own top bar above the fields row. */
+  ordinalTopRow?: boolean | undefined;
+  /** When true, suppresses the static `.role-badge` pill (used when a consumer renders an editable Role control). */
+  hideRoleBadge?: boolean | undefined;
   /**
    * Optional predicate returning true when a step's own renderer/slot displays
    * `rowErrors[index]`, suppressing Base A's duplicate `.row-error` banner.
@@ -574,6 +592,8 @@ export function renderStepListEditor<T extends StepListStep>(
     renderers,
     rowSlots,
     showDisabledDialects,
+    ordinalTopRow,
+    hideRoleBadge,
     suppressRowError,
     createStep,
     onStepsChanged,
@@ -658,6 +678,65 @@ export function renderStepListEditor<T extends StepListStep>(
                 },
               };
 
+              const orderBadgeTpl = html`
+                <button
+                  type="button"
+                  class="order-badge"
+                  title="Evaluation order"
+                  aria-label=${`Select step ${index + 1}`}
+                  data-step-select=${index}
+                  @click=${(e: Event) => {
+                    e.stopPropagation();
+                    onStepSelect(index);
+                  }}
+                  @keydown=${(e: KeyboardEvent) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onStepSelect(index);
+                    }
+                  }}
+                >
+                  ${index + 1}
+                </button>
+              `;
+
+              const rowActionsTpl = readonly
+                ? nothing
+                : html`
+                    <div class="row-actions">
+                      <sl-icon-button
+                        name="arrow-up"
+                        label=${copy.moveUpLabel}
+                        ?disabled=${index === 0}
+                        ${dataAttrs({ [attrs.moveUp]: String(index) })}
+                        @click=${() => {
+                          const next = controller.moveStep(steps, index, -1, rowErrors, readonly);
+                          if (next) onStepsChanged(next);
+                        }}
+                      ></sl-icon-button>
+                      <sl-icon-button
+                        name="arrow-down"
+                        label=${copy.moveDownLabel}
+                        ?disabled=${index === steps.length - 1}
+                        ${dataAttrs({ [attrs.moveDown]: String(index) })}
+                        @click=${() => {
+                          const next = controller.moveStep(steps, index, 1, rowErrors, readonly);
+                          if (next) onStepsChanged(next);
+                        }}
+                      ></sl-icon-button>
+                      <sl-icon-button
+                        name="trash"
+                        label=${copy.removeLabel}
+                        ${dataAttrs({ [attrs.remove]: String(index) })}
+                        @click=${() => {
+                          const next = controller.removeStep(steps, index, rowErrors, readonly);
+                          if (next) onStepsChanged(next);
+                        }}
+                      ></sl-icon-button>
+                    </div>
+                  `;
+
               return html`
                 <div
                   class="step-row ${err ? 'has-error' : ''}"
@@ -671,28 +750,19 @@ export function renderStepListEditor<T extends StepListStep>(
                     onStepSelect(index);
                   }}
                 >
-                  <div class="step-row-top">
-                    <button
-                      type="button"
-                      class="order-badge"
-                      title="Evaluation order"
-                      aria-label=${`Select step ${index + 1}`}
-                      data-step-select=${index}
-                      @click=${(e: Event) => {
-                        e.stopPropagation();
-                        onStepSelect(index);
-                      }}
-                      @keydown=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onStepSelect(index);
-                        }
-                      }}
-                    >
-                      ${index + 1}
-                    </button>
-                    ${step.role
+                  ${ordinalTopRow
+                    ? html`
+                        <div class="step-row-ordinal-bar" data-step-ordinal-row=${index}>
+                          ${orderBadgeTpl} ${rowActionsTpl}
+                        </div>
+                      `
+                    : nothing}
+                  <div
+                    class="step-row-top ${ordinalTopRow ? 'step-row-fields' : ''}"
+                    data-step-fields-row=${index}
+                  >
+                    ${ordinalTopRow ? nothing : orderBadgeTpl}
+                    ${step.role && !hideRoleBadge
                       ? html`
                           <span
                             class="role-badge"
@@ -747,58 +817,8 @@ export function renderStepListEditor<T extends StepListStep>(
                             )}
                           </sl-select>
                         `}
-                    ${readonly
-                      ? nothing
-                      : html`
-                          <div class="row-actions">
-                            <sl-icon-button
-                              name="arrow-up"
-                              label=${copy.moveUpLabel}
-                              ?disabled=${index === 0}
-                              ${dataAttrs({ [attrs.moveUp]: String(index) })}
-                              @click=${() => {
-                                const next = controller.moveStep(
-                                  steps,
-                                  index,
-                                  -1,
-                                  rowErrors,
-                                  readonly
-                                );
-                                if (next) onStepsChanged(next);
-                              }}
-                            ></sl-icon-button>
-                            <sl-icon-button
-                              name="arrow-down"
-                              label=${copy.moveDownLabel}
-                              ?disabled=${index === steps.length - 1}
-                              ${dataAttrs({ [attrs.moveDown]: String(index) })}
-                              @click=${() => {
-                                const next = controller.moveStep(
-                                  steps,
-                                  index,
-                                  1,
-                                  rowErrors,
-                                  readonly
-                                );
-                                if (next) onStepsChanged(next);
-                              }}
-                            ></sl-icon-button>
-                            <sl-icon-button
-                              name="trash"
-                              label=${copy.removeLabel}
-                              ${dataAttrs({ [attrs.remove]: String(index) })}
-                              @click=${() => {
-                                const next = controller.removeStep(
-                                  steps,
-                                  index,
-                                  rowErrors,
-                                  readonly
-                                );
-                                if (next) onStepsChanged(next);
-                              }}
-                            ></sl-icon-button>
-                          </div>
-                        `}
+                    ${rowSlots?.afterDialect ? rowSlots.afterDialect(rowCtx) : nothing}
+                    ${ordinalTopRow ? nothing : rowActionsTpl}
                   </div>
                   ${renderer
                     ? renderer(rowCtx)
@@ -876,6 +896,12 @@ export class ScionStepListEditor extends LitElement {
   @property({ type: Boolean })
   showDisabledDialects = false;
 
+  @property({ type: Boolean })
+  ordinalTopRow = false;
+
+  @property({ type: Boolean })
+  hideRoleBadge = false;
+
   @property({ attribute: false })
   createStep?: (dialect: string) => StepListStep;
 
@@ -893,7 +919,7 @@ export class ScionStepListEditor extends LitElement {
 
   private readonly ctrl = new StepListEditorController(this);
 
-  static override styles = stepListEditorStyles;
+  static override styles = [stepListEditorStyles, specTextareaStyles];
 
   private emitSteps(next: StepListStep[]): void {
     this.steps = next;
@@ -928,6 +954,8 @@ export class ScionStepListEditor extends LitElement {
       renderers: this.renderers,
       rowSlots: this.rowSlots,
       showDisabledDialects: this.showDisabledDialects,
+      ordinalTopRow: this.ordinalTopRow,
+      hideRoleBadge: this.hideRoleBadge,
       createStep: this.createStep,
       copy: {
         heading: this.heading,

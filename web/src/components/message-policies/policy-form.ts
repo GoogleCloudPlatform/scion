@@ -34,7 +34,7 @@
  * - Validates on Save only (no debounced `/test` calls while typing).
  */
 
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch } from '../../client/api.js';
@@ -322,11 +322,15 @@ export function reconcileChainStepChanges(
   return reconciled;
 }
 
-const ROLE_TOOLTIP_LINES: readonly string[] = [
-  'Judgment: evaluates a System One spec (validated on Save only).',
-  'Violation: true → reject message',
-  'Guard: false → skip this policy (does not reject)',
-];
+const CEL_ROLE_TOOLTIP_MAP: Readonly<Record<'violation' | 'guard', string>> = {
+  violation: '- Violation: true → reject message',
+  guard: '- Guard: false → skip this policy (does not reject)',
+};
+
+const SYSTEM_ONE_ROLE_TOOLTIP_MAP: Readonly<Record<'judgment', string>> = {
+  judgment:
+    '- Judgment: the only role currently supported for System One steps. Evaluates a System One spec (validated on Save only).',
+};
 
 const CHAIN_ROLE_BADGES: Record<string, StepRoleBadge> = {
   guard: { label: 'GUARD', variant: 'primary' },
@@ -617,6 +621,7 @@ export class ScionMessagePolicyForm extends LitElement {
   @state() private replacingLegacy = false;
   @state() private showFieldsRef = false;
   @state() private failureSectionExpanded = false;
+  @state() private expandedFailureHints = new Set<string>();
 
   @state() private name = '';
   @state() private description = '';
@@ -718,30 +723,6 @@ export class ScionMessagePolicyForm extends LitElement {
       margin: 0;
     }
 
-    .cel-textarea {
-      width: 100%;
-      box-sizing: border-box;
-      min-height: 4.5rem;
-      padding: 0.5rem 0.625rem;
-      font-family: var(--scion-font-mono);
-      font-size: 0.8125rem;
-      line-height: 1.45;
-      color: var(--scion-text);
-      background: var(--scion-surface);
-      border: 1px solid var(--scion-border);
-      border-radius: var(--scion-radius-sm);
-      resize: vertical;
-    }
-
-    .cel-textarea.has-error {
-      border-color: var(--sl-color-danger-500);
-    }
-
-    .cel-textarea:focus {
-      outline: 2px solid var(--scion-border-active);
-      outline-offset: 1px;
-    }
-
     .inline-error {
       display: flex;
       align-items: flex-start;
@@ -765,18 +746,6 @@ export class ScionMessagePolicyForm extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 0.5rem;
-    }
-
-    .step-meta-row {
-      display: grid;
-      grid-template-columns: 160px 1fr;
-      gap: 0.5rem;
-      align-items: end;
-    }
-
-    .step-role-meaning {
-      font-size: 0.75rem;
-      color: var(--scion-text-muted);
     }
 
     .step-reject-fields {
@@ -884,6 +853,17 @@ export class ScionMessagePolicyForm extends LitElement {
       }
     }
     return roles;
+  }
+
+  private roleTooltipLinesForDialect(dialect: string): string[] {
+    if (dialect === 'system_one') {
+      return [SYSTEM_ONE_ROLE_TOOLTIP_MAP.judgment];
+    }
+    const admitted = new Set(this.admittedChainRoles);
+    const lines: string[] = [];
+    if (admitted.has('violation')) lines.push(CEL_ROLE_TOOLTIP_MAP.violation);
+    if (admitted.has('guard')) lines.push(CEL_ROLE_TOOLTIP_MAP.guard);
+    return lines;
   }
 
   private get canAuthorJudgment(): boolean {
@@ -1056,6 +1036,7 @@ export class ScionMessagePolicyForm extends LitElement {
     this.revisionConflict = null;
     this.pendingSaveConfirm = null;
     this.failureSectionExpanded = false;
+    this.expandedFailureHints = new Set();
 
     if (!p) {
       this.replacingLegacy = false;
@@ -1153,91 +1134,186 @@ export class ScionMessagePolicyForm extends LitElement {
     }
   }
 
+  private failureHintsKey(step: MessagePolicyStep, index: number): string {
+    return step.id ? `id:${step.id}` : `idx:${index}`;
+  }
+
+  private toggleFailureHints(key: string): void {
+    const next = new Set(this.expandedFailureHints);
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      next.add(key);
+    }
+    this.expandedFailureHints = next;
+  }
+
+  private renderOptionalFailureHints(
+    ctx: StepBodyRenderContext<StepListStep>,
+    step: MessagePolicyStep,
+    isReadonly: boolean
+  ): TemplateResult {
+    const key = this.failureHintsKey(step, ctx.index);
+    const isOpen = this.expandedFailureHints.has(key);
+    return html`
+      <div
+        data-step-failure-hints=${ctx.index}
+        style="display: flex; flex-direction: column; gap: 0.375rem;"
+      >
+        <button
+          type="button"
+          aria-expanded=${String(isOpen)}
+          data-step-failure-hints-toggle=${ctx.index}
+          style="display: inline-flex; align-items: center; gap: 0.25rem; align-self: flex-start; padding: 0; border: none; background: transparent; color: var(--scion-text-muted); font-size: 0.75rem; font-weight: 500; cursor: pointer;"
+          @click=${() => this.toggleFailureHints(key)}
+        >
+          <sl-icon name=${isOpen ? 'chevron-down' : 'chevron-right'}></sl-icon>
+          <span>Optional failure hints</span>
+        </button>
+        ${isOpen
+          ? html`
+              <div
+                class="step-reject-fields"
+                data-step-failure-hints-body=${ctx.index}
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.5rem;"
+              >
+                <sl-input
+                  size="small"
+                  label="Step reject reason (optional)"
+                  ?disabled=${isReadonly}
+                  .value=${step.reason ?? ''}
+                  data-step-reason-input=${ctx.index}
+                  @sl-input=${(e: Event) => {
+                    const inp = e.target as HTMLInputElement;
+                    const nextStep: MessagePolicyStep = { ...step, reason: inp.value };
+                    ctx.onChange(nextStep);
+                  }}
+                ></sl-input>
+                <sl-input
+                  size="small"
+                  label="Step remediation (optional)"
+                  ?disabled=${isReadonly}
+                  .value=${step.remediation ?? ''}
+                  data-step-remediation-input=${ctx.index}
+                  @sl-input=${(e: Event) => {
+                    const inp = e.target as HTMLInputElement;
+                    const nextStep: MessagePolicyStep = { ...step, remediation: inp.value };
+                    ctx.onChange(nextStep);
+                  }}
+                ></sl-input>
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
   private get stepSlotRenderers(): StepRowSlotRenderers<StepListStep> {
     return {
       badge: (ctx: StepBodyRenderContext<StepListStep>) => {
         const step = ctx.step as MessagePolicyStep;
         const isJudgment = step.role === 'judgment' || step.dialect === 'system_one';
         const isReadonly = ctx.readonly || (isJudgment && !this.systemOneEnabled);
+        const idError = isReadonly ? null : validateStepId(step.id);
+
+        return html`
+          <div
+            data-step-id-field=${ctx.index}
+            style="display: flex; flex-direction: column; gap: 0.125rem; min-width: 150px; flex: 1;"
+          >
+            <sl-input
+              size="small"
+              label="Step ID"
+              placeholder="e.g. violation_1"
+              ?disabled=${isReadonly}
+              .value=${step.id}
+              data-step-id-input=${ctx.index}
+              @sl-input=${(e: Event) => {
+                const inp = e.target as HTMLInputElement;
+                const nextStep: MessagePolicyStep = { ...step, id: inp.value };
+                ctx.onChange(nextStep);
+              }}
+            ></sl-input>
+            ${idError
+              ? html`
+                  <div
+                    role="alert"
+                    data-step-id-error=${ctx.index}
+                    style="font-size: 0.72rem; color: var(--sl-color-danger-700, #b91c1c);"
+                  >
+                    ${idError}
+                  </div>
+                `
+              : nothing}
+          </div>
+        `;
+      },
+      afterDialect: (ctx: StepBodyRenderContext<StepListStep>) => {
+        const step = ctx.step as MessagePolicyStep;
+        const isSystemOneDialect = step.dialect === 'system_one';
+        const isJudgment = step.role === 'judgment' || isSystemOneDialect;
+        const isReadonly = ctx.readonly || (isJudgment && !this.systemOneEnabled);
         const admittedCelRoles = this.admittedChainRoles;
         const showJudgmentOption = this.canAuthorJudgment || step.role === 'judgment';
         const judgmentCapReached =
           step.role !== 'judgment' &&
           (!this.canAuthorJudgment || this.judgmentStepCount >= this.maxJudgmentSteps);
-        const idError = isReadonly ? null : validateStepId(step.id);
+        const tooltipLines = this.roleTooltipLinesForDialect(step.dialect);
 
         return html`
           <div
-            data-step-header-controls=${ctx.index}
-            style="display: flex; align-items: flex-start; gap: 0.5rem; flex-wrap: wrap; flex: 1; min-width: 240px;"
+            data-step-role-field=${ctx.index}
+            style="display: flex; align-items: flex-end; gap: 0.25rem; flex-shrink: 0;"
           >
-            <div
-              style="display: flex; flex-direction: column; gap: 0.125rem; min-width: 140px; flex: 1;"
+            <sl-select
+              size="small"
+              label="Role"
+              hoist
+              style="min-width: 120px;"
+              ?disabled=${isReadonly}
+              .value=${step.role}
+              data-step-role-select=${ctx.index}
+              @sl-change=${(e: Event) => {
+                if (isReadonly) return;
+                const sel = e.target as HTMLSelectElement;
+                const nextRole = sel.value as MessagePolicyStepRole;
+                if (nextRole === 'judgment' && judgmentCapReached) return;
+                const replacement = buildStepForRoleSwitch(step, nextRole, this.steps, ctx.index);
+                ctx.onChange(replacement);
+              }}
             >
-              <sl-input
-                size="small"
-                label="Step ID"
-                placeholder="e.g. violation_1"
-                ?disabled=${isReadonly}
-                .value=${step.id}
-                data-step-id-input=${ctx.index}
-                @sl-input=${(e: Event) => {
-                  const inp = e.target as HTMLInputElement;
-                  const nextStep: MessagePolicyStep = { ...step, id: inp.value };
-                  ctx.onChange(nextStep);
-                }}
-              ></sl-input>
-              ${idError
-                ? html`
-                    <div
-                      role="alert"
-                      data-step-id-error=${ctx.index}
-                      style="font-size: 0.72rem; color: var(--sl-color-danger-700, #b91c1c);"
-                    >
-                      ${idError}
-                    </div>
-                  `
-                : nothing}
-            </div>
-            <div style="display: flex; align-items: flex-end; gap: 0.25rem;">
-              <sl-select
-                size="small"
-                label="Role"
-                hoist
-                style="min-width: 120px;"
-                ?disabled=${isReadonly}
-                .value=${step.role}
-                data-step-role-select=${ctx.index}
-                @sl-change=${(e: Event) => {
-                  if (isReadonly) return;
-                  const sel = e.target as HTMLSelectElement;
-                  const nextRole = sel.value as MessagePolicyStepRole;
-                  if (nextRole === 'judgment' && judgmentCapReached) return;
-                  const replacement = buildStepForRoleSwitch(step, nextRole, this.steps, ctx.index);
-                  ctx.onChange(replacement);
-                }}
+              ${isSystemOneDialect
+                ? html`<sl-option value="judgment">Judgment</sl-option>`
+                : html`
+                    ${admittedCelRoles.map(
+                      (r) =>
+                        html`<sl-option value=${r}
+                          >${r === 'guard' ? 'Guard' : 'Violation'}</sl-option
+                        >`
+                    )}
+                    ${showJudgmentOption
+                      ? html`<sl-option value="judgment" ?disabled=${judgmentCapReached}
+                          >Judgment</sl-option
+                        >`
+                      : nothing}
+                  `}
+            </sl-select>
+            <sl-tooltip hoist data-step-role-tooltip=${ctx.index}>
+              <div
+                slot="content"
+                data-role-tooltip-content
+                style="display: flex; flex-direction: column; gap: 0.25rem; text-align: left; white-space: normal;"
               >
-                ${admittedCelRoles.map(
-                  (r) =>
-                    html`<sl-option value=${r}>${r === 'guard' ? 'Guard' : 'Violation'}</sl-option>`
+                ${tooltipLines.map(
+                  (line) => html`<div data-role-tooltip-line style="display: block;">${line}</div>`
                 )}
-                ${showJudgmentOption
-                  ? html`<sl-option value="judgment" ?disabled=${judgmentCapReached}
-                      >Judgment</sl-option
-                    >`
-                  : nothing}
-              </sl-select>
-              <sl-tooltip hoist data-step-role-tooltip=${ctx.index}>
-                <div slot="content" style="text-align: left;">
-                  ${ROLE_TOOLTIP_LINES.map((line) => html`<div>${line}</div>`)}
-                </div>
-                <sl-icon-button
-                  name="info-circle"
-                  label="Role descriptions"
-                  data-step-role-info=${ctx.index}
-                ></sl-icon-button>
-              </sl-tooltip>
-            </div>
+              </div>
+              <sl-icon-button
+                name="info-circle"
+                label="Role descriptions"
+                data-step-role-info=${ctx.index}
+              ></sl-icon-button>
+            </sl-tooltip>
           </div>
         `;
       },
@@ -1330,7 +1406,9 @@ export class ScionMessagePolicyForm extends LitElement {
                 : nothing}
               <textarea
                 id=${`step-cel-${ctx.index}`}
-                class="cel-textarea ${hasErr ? 'has-error' : ''}"
+                class="spec-textarea ${hasErr ? 'has-error' : ''}"
+                aria-label="CEL expression"
+                aria-invalid=${hasErr ? 'true' : 'false'}
                 spellcheck="false"
                 ?readonly=${ctx.readonly}
                 placeholder=${step.role === 'guard'
@@ -1346,34 +1424,7 @@ export class ScionMessagePolicyForm extends LitElement {
               ></textarea>
             </div>
             ${step.role === 'violation'
-              ? html`
-                  <div class="step-reject-fields">
-                    <sl-input
-                      size="small"
-                      label="Step reject reason (optional)"
-                      ?disabled=${ctx.readonly}
-                      .value=${step.reason ?? ''}
-                      data-step-reason-input=${ctx.index}
-                      @sl-input=${(e: Event) => {
-                        const inp = e.target as HTMLInputElement;
-                        const nextStep: MessagePolicyStep = { ...step, reason: inp.value };
-                        ctx.onChange(nextStep);
-                      }}
-                    ></sl-input>
-                    <sl-input
-                      size="small"
-                      label="Step remediation (optional)"
-                      ?disabled=${ctx.readonly}
-                      .value=${step.remediation ?? ''}
-                      data-step-remediation-input=${ctx.index}
-                      @sl-input=${(e: Event) => {
-                        const inp = e.target as HTMLInputElement;
-                        const nextStep: MessagePolicyStep = { ...step, remediation: inp.value };
-                        ctx.onChange(nextStep);
-                      }}
-                    ></sl-input>
-                  </div>
-                `
+              ? this.renderOptionalFailureHints(ctx, step, ctx.readonly)
               : nothing}
           </div>
         `;
@@ -1462,34 +1513,7 @@ export class ScionMessagePolicyForm extends LitElement {
             ></scion-system-one-spec-editor>
 
             ${step.verdict_mapping?.verdict === 'reject'
-              ? html`
-                  <div class="step-reject-fields">
-                    <sl-input
-                      size="small"
-                      label="Step reject reason (optional)"
-                      ?disabled=${isReadonly}
-                      .value=${step.reason ?? ''}
-                      data-step-reason-input=${ctx.index}
-                      @sl-input=${(e: Event) => {
-                        const inp = e.target as HTMLInputElement;
-                        const nextStep: MessagePolicyStep = { ...step, reason: inp.value };
-                        ctx.onChange(nextStep);
-                      }}
-                    ></sl-input>
-                    <sl-input
-                      size="small"
-                      label="Step remediation (optional)"
-                      ?disabled=${isReadonly}
-                      .value=${step.remediation ?? ''}
-                      data-step-remediation-input=${ctx.index}
-                      @sl-input=${(e: Event) => {
-                        const inp = e.target as HTMLInputElement;
-                        const nextStep: MessagePolicyStep = { ...step, remediation: inp.value };
-                        ctx.onChange(nextStep);
-                      }}
-                    ></sl-input>
-                  </div>
-                `
+              ? this.renderOptionalFailureHints(ctx, step, isReadonly)
               : nothing}
           </div>
         `;
@@ -2134,10 +2158,10 @@ export class ScionMessagePolicyForm extends LitElement {
         <div class="section">
           <div class="section-header">
             <h3 class="section-title">Policy steps</h3>
-            ${this.canAuthorJudgment && this.maxJudgmentSteps < this.effectiveMaxSteps
+            ${this.canAuthorJudgment && this.maxJudgmentSteps > 0
               ? html`
                   <span class="help-text" data-judgment-cap-counter>
-                    ${this.judgmentStepCount} of ${this.maxJudgmentSteps} judgment steps
+                    ${`${Math.max(0, this.maxJudgmentSteps - this.judgmentStepCount)} of ${this.maxJudgmentSteps} allowed judgment steps remaining`}
                   </span>
                 `
               : nothing}
@@ -2172,6 +2196,8 @@ export class ScionMessagePolicyForm extends LitElement {
             heading="Steps"
             addLabel="Add step"
             emptyText="Add at least one violation step."
+            ordinalTopRow
+            hideRoleBadge
             .steps=${this.steps}
             .admittedDialects=${this.admittedDialects}
             .rowErrors=${this.rowErrors}

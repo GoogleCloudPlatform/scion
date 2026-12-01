@@ -391,15 +391,15 @@ describe('U2b: judgment cap from server metadata, two-judgment warning, and 400/
     await form.updateComplete;
 
     expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
-      '0 of 1 judgment steps'
+      '1 of 1 allowed judgment steps remaining'
     );
     expect(form.shadowRoot!.querySelector('[data-add-judgment-step]')).toBeNull();
 
     const editor = await addJudgmentStepViaCard(form);
     expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
-      '1 of 1 judgment steps'
+      '0 of 1 allowed judgment steps remaining'
     );
-    // At cap (1 of 1), row 0 (CEL) must have its Judgment role option disabled
+    // At cap (0 of 1 remaining), row 0 (CEL) must have its Judgment role option disabled
     const row0JudgmentOpt = editor.shadowRoot!.querySelector(
       '[data-step-role-select="0"] sl-option[value="judgment"]'
     );
@@ -411,7 +411,7 @@ describe('U2b: judgment cap from server metadata, two-judgment warning, and 400/
     await form.updateComplete;
     await editor.updateComplete;
     expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
-      '1 of 2 judgment steps'
+      '1 of 2 allowed judgment steps remaining'
     );
     expect(
       editor
@@ -421,7 +421,7 @@ describe('U2b: judgment cap from server metadata, two-judgment warning, and 400/
 
     await addJudgmentStepViaCard(form);
     expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()).toBe(
-      '2 of 2 judgment steps'
+      '0 of 2 allowed judgment steps remaining'
     );
     expect(
       editor
@@ -1212,7 +1212,7 @@ describe('U2b: Base B I1-I3 security invariants and synthetic/live /test (SYN)',
       expect(editor.steps[0]).toMatchObject({ role: 'violation', dialect: 'cel' });
       expect(
         form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()
-      ).toBe('1 of 1 judgment steps');
+      ).toBe('0 of 1 allowed judgment steps remaining');
 
       // Direction 2 (F3 pinned pair switch): switching judgment row 1's dialect select -> cel
       // must keep the pair pinned by switching role to violation (never mismatched judgment/cel)
@@ -1230,7 +1230,7 @@ describe('U2b: Base B I1-I3 security invariants and synthetic/live /test (SYN)',
       expect(editor.steps[1]).toMatchObject({ role: 'violation', dialect: 'cel' });
       expect(
         form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()
-      ).toBe('0 of 1 judgment steps');
+      ).toBe('1 of 1 allowed judgment steps remaining');
     } finally {
       fetchSpy.mockRestore();
     }
@@ -1690,7 +1690,9 @@ describe('Editor revision (F3/F4/F5/F7/F8, Step ID token validation, and shared 
 
       // Single "+ Add step" button inside Base A; no separate "+ Judgment" or "Add CEL step"
       expect(form.shadowRoot!.querySelector('[data-add-judgment-step]')).toBeNull();
-      expect(form.shadowRoot!.querySelector('[data-judgment-cap-counter]')).toBeNull();
+      expect(
+        form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim()
+      ).toBe('8 of 8 allowed judgment steps remaining');
       const editor = form.shadowRoot!.querySelector(
         '[data-chain-step-editor]'
       ) as ScionStepListEditor;
@@ -1912,24 +1914,24 @@ describe('Editor revision (F3/F4/F5/F7/F8, Step ID token validation, and shared 
       ) as ScionStepListEditor;
       await editor.updateComplete;
 
-      // F4: header row (.step-row-top) contains Step ID, Role, Role tooltip, Dialect, reorder/delete
-      const headerRow = editor.shadowRoot!.querySelector('.step-row-top')!;
+      // F4 / A / B: ordinal top bar has ordinal + reorder/delete; fields row has Step ID -> Dialect -> Role (tooltip)
+      const ordinalBar = editor.shadowRoot!.querySelector('[data-step-ordinal-row="0"]')!;
+      const headerRow = editor.shadowRoot!.querySelector('[data-step-fields-row="0"]')!;
+      expect(ordinalBar.querySelector('[data-step-select="0"]')).not.toBeNull();
+      expect(ordinalBar.querySelector('[data-step-up="0"]')).not.toBeNull();
+      expect(ordinalBar.querySelector('[data-step-down="0"]')).not.toBeNull();
+      expect(ordinalBar.querySelector('[data-step-remove="0"]')).not.toBeNull();
       expect(headerRow.querySelector('[data-step-id-input="0"]')).not.toBeNull();
+      expect(headerRow.querySelector('[data-step-dialect="0"]')).not.toBeNull();
       expect(headerRow.querySelector('[data-step-role-select="0"]')).not.toBeNull();
       expect(headerRow.querySelector('[data-step-role-info="0"]')).not.toBeNull();
-      expect(headerRow.querySelector('[data-step-dialect="0"]')).not.toBeNull();
-      expect(headerRow.querySelector('[data-step-up="0"]')).not.toBeNull();
-      expect(headerRow.querySelector('[data-step-down="0"]')).not.toBeNull();
-      expect(headerRow.querySelector('[data-step-remove="0"]')).not.toBeNull();
 
-      // F8: verbatim Role tooltip text
+      // F8 / C amendment: dialect-specific Role tooltip text (CEL step shows Violation + Guard)
       const tooltipText =
         headerRow.querySelector('[data-step-role-tooltip="0"]')?.textContent ?? '';
-      expect(tooltipText).toContain(
-        'Judgment: evaluates a System One spec (validated on Save only).'
-      );
       expect(tooltipText).toContain('Violation: true → reject message');
       expect(tooltipText).toContain('Guard: false → skip this policy (does not reject)');
+      expect(tooltipText).not.toContain('Judgment:');
 
       // F5 (CEL body): CEL expression + Fields reference toggle inside CEL body, no System One editor
       expect(editor.shadowRoot!.querySelector('[data-step-expr="0"]')).not.toBeNull();
@@ -2185,6 +2187,464 @@ describe('Editor revision (F3/F4/F5/F7/F8, Step ID token validation, and shared 
         recipient?: { agent_ids?: string[] };
       };
       expect(patchScope.recipient?.agent_ids).toEqual(['deleted-agent-99', 'agent-1']);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe('Policy form revision A–G (component tests through real Base A editor)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('A & B: places ordinal step number on its own top-left bar (updates on reorder), removes duplicate role badge, and orders fields Step ID -> Dialect -> Role', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+
+      // Add a second step so we can reorder
+      (editor.shadowRoot!.querySelector('[data-add-step]') as HTMLElement).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      // A: ordinal row is distinct from fields row and sits above it
+      const ordRow0 = editor.shadowRoot!.querySelector('[data-step-ordinal-row="0"]')!;
+      const fieldsRow0 = editor.shadowRoot!.querySelector('[data-step-fields-row="0"]')!;
+      expect(ordRow0).not.toBeNull();
+      expect(fieldsRow0).not.toBeNull();
+      expect(
+        ordRow0.compareDocumentPosition(fieldsRow0) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).not.toBe(0);
+      expect(ordRow0.querySelector('[data-step-select="0"]')?.textContent?.trim()).toBe('1');
+      expect(
+        editor
+          .shadowRoot!.querySelector('[data-step-ordinal-row="1"] [data-step-select="1"]')
+          ?.textContent?.trim()
+      ).toBe('2');
+      expect(ordRow0.querySelector('[data-step-id-input="0"]')).toBeNull();
+
+      // Reorder step 0 down -> step IDs swap positions while ordinals stay 1 and 2
+      expect(editor.steps.map((s) => s.id)).toEqual(['violation_1', 'violation_2']);
+      (ordRow0.querySelector('[data-step-down="0"]') as HTMLElement).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.steps.map((s) => s.id)).toEqual(['violation_2', 'violation_1']);
+      expect(
+        editor
+          .shadowRoot!.querySelector('[data-step-ordinal-row="0"] [data-step-select="0"]')
+          ?.textContent?.trim()
+      ).toBe('1');
+      expect(
+        editor
+          .shadowRoot!.querySelector('[data-step-ordinal-row="1"] [data-step-select="1"]')
+          ?.textContent?.trim()
+      ).toBe('2');
+
+      // B: no duplicate static role badge; exact DOM order Step ID -> Dialect -> Role
+      expect(editor.shadowRoot!.querySelectorAll('.role-badge')).toHaveLength(0);
+      const reorderedFieldsRow0 = editor.shadowRoot!.querySelector('[data-step-fields-row="0"]')!;
+      const idInput = reorderedFieldsRow0.querySelector('[data-step-id-input="0"]')!;
+      const dialectSelect = reorderedFieldsRow0.querySelector('[data-step-dialect="0"]')!;
+      const roleSelect = reorderedFieldsRow0.querySelector('[data-step-role-select="0"]')!;
+      const roleInfo = reorderedFieldsRow0.querySelector('[data-step-role-info="0"]')!;
+      expect(
+        idInput.compareDocumentPosition(dialectSelect) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).not.toBe(0);
+      expect(
+        dialectSelect.compareDocumentPosition(roleSelect) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).not.toBe(0);
+      expect(
+        roleSelect.compareDocumentPosition(roleInfo) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).not.toBe(0);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('C (amendment): renders dialect-specific Role tooltip lines, swaps on dialect switch, and keeps Role dropdown with single System One option', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+
+      const readTooltipLines = () =>
+        Array.from(
+          editor.shadowRoot!.querySelectorAll(
+            '[data-step-role-tooltip="0"] [data-role-tooltip-line]'
+          )
+        ).map((el) => el.textContent?.trim());
+
+      // 1. CEL step: 2 separate "- " bullet lines
+      expect(readTooltipLines()).toEqual([
+        '- Violation: true → reject message',
+        '- Guard: false → skip this policy (does not reject)',
+      ]);
+
+      // 2. Switch dialect to system_one: single Judgment bullet + Role dropdown stays present with single Judgment option
+      const dialectSel = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="0"]'
+      ) as HTMLSelectElement;
+      dialectSel.value = 'system_one';
+      dialectSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      expect(readTooltipLines()).toEqual([
+        '- Judgment: the only role currently supported for System One steps. Evaluates a System One spec (validated on Save only).',
+      ]);
+      const s1RoleSelect = editor.shadowRoot!.querySelector(
+        '[data-step-role-select="0"]'
+      ) as HTMLSelectElement | null;
+      expect(s1RoleSelect).not.toBeNull();
+      expect(s1RoleSelect?.tagName.toLowerCase()).toBe('sl-select');
+      expect(s1RoleSelect?.value).toBe('judgment');
+      const s1RoleOptions = Array.from(s1RoleSelect!.querySelectorAll('sl-option')).map((o) =>
+        o.getAttribute('value')
+      );
+      expect(s1RoleOptions).toEqual(['judgment']);
+
+      // 3. Switch dialect back to cel: 2 CEL bullet lines return
+      const dialectSelAfter = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="0"]'
+      ) as HTMLSelectElement;
+      dialectSelAfter.value = 'cel';
+      dialectSelAfter.dispatchEvent(
+        new CustomEvent('sl-change', { bubbles: true, composed: true })
+      );
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      expect(readTooltipLines()).toEqual([
+        '- Violation: true → reject message',
+        '- Guard: false → skip this policy (does not reject)',
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('D: CEL expression uses shared styled native <textarea class="spec-textarea"> with accessible name, aria-invalid on error, single @input emission, no JSON parsing, and fields reference', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      if (init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              error: {
+                code: 'invalid_rule',
+                message: 'syntax error',
+                details: { field: 'steps[0].expr', line: 1, column: 3 },
+              },
+            },
+            400
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+    });
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = false;
+      form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+
+      const celEl = editor.shadowRoot!.querySelector('[data-step-expr="0"]') as HTMLTextAreaElement;
+      expect(celEl).not.toBeNull();
+      // Same native <textarea class="spec-textarea"> element type & shared style class as S1 spec editor
+      expect(celEl.tagName.toLowerCase()).toBe('textarea');
+      expect(celEl.classList.contains('spec-textarea')).toBe(true);
+      // Accessible name via both <label for="step-cel-0"> and aria-label
+      expect(celEl.id).toBe('step-cel-0');
+      const labelEl = editor.shadowRoot!.querySelector('label[for="step-cel-0"]');
+      expect(labelEl?.textContent?.trim()).toBe('CEL expression');
+      expect(celEl.getAttribute('aria-label')).toBe('CEL expression');
+      expect(celEl.getAttribute('aria-invalid')).toBe('false');
+      // No JSON parser or spec-specific controls for CEL
+      expect(editor.shadowRoot!.querySelector('[data-spec-parse-status]')).toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-spec-byte-count]')).toBeNull();
+
+      // Single @input listener fires steps-changed once per keystroke (no duplicate onChange)
+      let stepsChangedCount = 0;
+      editor.addEventListener('steps-changed', () => {
+        stepsChangedCount += 1;
+      });
+      celEl.value = "message.body.contains('TOKEN') && !message.urgent";
+      celEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(stepsChangedCount).toBe(1);
+      expect(editor.steps[0].expr).toBe("message.body.contains('TOKEN') && !message.urgent");
+
+      // Row error sets aria-invalid="true" and has-error class on CEL textarea
+      const nameInp = form.shadowRoot!.querySelector('[data-input-name]') as HTMLInputElement;
+      nameInp.value = 'cel-err-policy';
+      nameInp.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+      const formEl = form.shadowRoot!.querySelector('form') as HTMLFormElement;
+      formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(async () => {
+        await form.updateComplete;
+        await editor.updateComplete;
+        const ta = editor.shadowRoot!.querySelector('[data-step-expr="0"]') as HTMLTextAreaElement;
+        expect(ta.getAttribute('aria-invalid')).toBe('true');
+        expect(ta.classList.contains('has-error')).toBe(true);
+      });
+
+      // Fields reference toggle works
+      const toggleBtn = editor.shadowRoot!.querySelector(
+        '[data-toggle-fields-ref="0"]'
+      ) as HTMLElement;
+      expect(toggleBtn).not.toBeNull();
+      toggleBtn.click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.shadowRoot!.querySelector('[data-fields-reference]')).not.toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('E: "Optional failure hints" disclosure is collapsed by default, and reason/remediation values survive collapse, reopen, and save', async () => {
+    let capturedPostBody: Record<string, unknown> | undefined;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      if (init?.method === 'POST') {
+        capturedPostBody = JSON.parse(toBodyText(init.body)) as Record<string, unknown>;
+        return Promise.resolve(jsonResponse({ id: 'pol-e', revision: 1 }, 201));
+      }
+      return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+    });
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = false;
+      form.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+
+      // Collapsed by default, exact label "Optional failure hints"
+      const toggle = editor.shadowRoot!.querySelector(
+        '[data-step-failure-hints-toggle="0"]'
+      ) as HTMLElement;
+      expect(toggle).not.toBeNull();
+      expect(toggle.textContent?.trim()).toBe('Optional failure hints');
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).toBeNull();
+
+      // Expand and enter reason + remediation
+      toggle.click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+      const reasonInp = editor.shadowRoot!.querySelector(
+        '[data-step-reason-input="0"]'
+      ) as HTMLInputElement;
+      reasonInp.value = 'Contains restricted token';
+      reasonInp.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      const remInp = editor.shadowRoot!.querySelector(
+        '[data-step-remediation-input="0"]'
+      ) as HTMLInputElement;
+      remInp.value = 'Remove the token before sending';
+      remInp.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      // Collapse and reopen -> values survive; add a 2nd step and reorder -> open state follows step identity
+      toggle.click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).toBeNull();
+
+      toggle.click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(
+        (editor.shadowRoot!.querySelector('[data-step-reason-input="0"]') as HTMLInputElement).value
+      ).toBe('Contains restricted token');
+      expect(
+        (editor.shadowRoot!.querySelector('[data-step-remediation-input="0"]') as HTMLInputElement)
+          .value
+      ).toBe('Remove the token before sending');
+
+      // Add violation_2 and move violation_1 down to index 1 -> open state follows violation_1 (not index 0)
+      (editor.shadowRoot!.querySelector('[data-add-step]') as HTMLElement).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      (editor.shadowRoot!.querySelector('[data-step-down="0"]') as HTMLElement).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="1"]')).not.toBeNull();
+      // Remove violation_2 (now at index 0) so violation_1 returns to index 0
+      (editor.shadowRoot!.querySelector('[data-step-remove="0"]') as HTMLElement).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      // Collapse again, fill name & expr, save -> POST payload includes both values
+      (
+        editor.shadowRoot!.querySelector('[data-step-failure-hints-toggle="0"]') as HTMLElement
+      ).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      const nameInp = form.shadowRoot!.querySelector('[data-input-name]') as HTMLInputElement;
+      nameInp.value = 'hints-policy';
+      nameInp.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+      const exprEl = editor.shadowRoot!.querySelector(
+        '[data-step-expr="0"]'
+      ) as HTMLTextAreaElement;
+      exprEl.value = 'true';
+      exprEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      await form.updateComplete;
+
+      const formEl = form.shadowRoot!.querySelector('form') as HTMLFormElement;
+      formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => {
+        expect(capturedPostBody).toBeDefined();
+      });
+      const steps = capturedPostBody!.steps as Array<Record<string, unknown>>;
+      expect(steps[0].reason).toBe('Contains restricted token');
+      expect(steps[0].remediation).toBe('Remove the token before sending');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('F: moves "Without a verdict mapping..." explanation into an accessible info-glyph tooltip beside Direct verdict mapping label', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const editor = await addJudgmentStepViaCard(form);
+      const controls = editor.shadowRoot!.querySelector(
+        'scion-judgment-verdict-controls'
+      ) as ScionJudgmentVerdictControls;
+      expect(controls).not.toBeNull();
+      await controls.updateComplete;
+
+      // Inline meta-note paragraph is gone
+      expect(controls.shadowRoot!.querySelector('p.meta-note')).toBeNull();
+
+      // Accessible info-glyph tooltip sits beside Direct verdict mapping label and preserves chain.<step_id> meaning
+      const infoBtn = controls.shadowRoot!.querySelector('[data-vm-info-btn]');
+      const infoContent = controls.shadowRoot!.querySelector('[data-vm-info-content]');
+      expect(infoBtn).not.toBeNull();
+      expect(infoBtn?.getAttribute('name')).toBe('info-circle');
+      expect(infoContent?.textContent).toContain('Without a verdict mapping');
+      expect(infoContent?.textContent).toContain('chain.<step_id>');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('G: shows "R of M allowed judgment steps remaining" at cap 2 and F6 cap 8, recomputing on add, remove, role change, and capability reload', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES; // cap 2
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const counterText = () =>
+        form.shadowRoot!.querySelector('[data-judgment-cap-counter]')?.textContent?.trim();
+
+      // Cap 2: 0 -> 1 -> 2 judgments
+      expect(counterText()).toBe('2 of 2 allowed judgment steps remaining');
+      const editor = await addJudgmentStepViaCard(form);
+      expect(counterText()).toBe('1 of 2 allowed judgment steps remaining');
+      await addJudgmentStepViaCard(form);
+      expect(counterText()).toBe('0 of 2 allowed judgment steps remaining');
+
+      // Over-cap clamp: capability reload to max_judgment_steps=1 while 2 judgments exist -> clamped to "0 of 1"
+      form.chainCapabilities = {
+        ...P45_JUDGMENT_CHAIN_CAPABILITIES,
+        max_judgment_steps: 1,
+      };
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(counterText()).toBe('0 of 1 allowed judgment steps remaining');
+
+      // Capability reload to F6-style cap 8 -> immediately recomputes to 6 of 8 remaining
+      form.chainCapabilities = {
+        ...P45_JUDGMENT_CHAIN_CAPABILITIES,
+        max_steps: 8,
+        max_judgment_steps: 8,
+      };
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(counterText()).toBe('6 of 8 allowed judgment steps remaining');
+
+      // Role change (judgment -> violation on row 2) -> recomputes to 7 of 8 remaining
+      const roleSel2 = editor.shadowRoot!.querySelector(
+        '[data-step-role-select="2"]'
+      ) as HTMLSelectElement;
+      roleSel2.value = 'violation';
+      roleSel2.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(counterText()).toBe('7 of 8 allowed judgment steps remaining');
+
+      // Remove remaining judgment step (row 1) -> recomputes to 8 of 8 remaining
+      (editor.shadowRoot!.querySelector('[data-step-remove="1"]') as HTMLElement).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(counterText()).toBe('8 of 8 allowed judgment steps remaining');
     } finally {
       fetchSpy.mockRestore();
     }
