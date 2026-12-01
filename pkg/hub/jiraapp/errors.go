@@ -66,6 +66,25 @@ const (
 	// ErrCodeMCPForbidden indicates Rovo MCP answered 403 (insufficient scopes
 	// or org policy refusal).
 	ErrCodeMCPForbidden = "mcp_forbidden"
+
+	// ErrCodeProjectNotVisible indicates the assigned ASA cannot see the
+	// requested Jira project (HTTP 403 or 404 from /rest/api/3/project/{keyOrId}).
+	ErrCodeProjectNotVisible = "jira_project_not_visible"
+
+	// ErrCodeSiteNotConfigured indicates the Hub Jira site has no resolved
+	// cloud_id yet.
+	ErrCodeSiteNotConfigured = "jira_site_not_configured"
+
+	// ErrCodeInvalidProjectKey indicates a malformed Jira project key or ID.
+	ErrCodeInvalidProjectKey = "invalid_jira_project_key"
+
+	// ErrCodeAccessLevelNotAllowed indicates access_level=read_write was
+	// requested for an ASA whose granted_scopes do not include write:jira-work.
+	ErrCodeAccessLevelNotAllowed = "access_level_not_allowed"
+
+	// ErrCodeLinkNotAssigned indicates an operation (such as binding) requires
+	// a Scion project to have an assigned Atlassian service account first.
+	ErrCodeLinkNotAssigned = "jira_link_not_assigned"
 )
 
 // Error is a structured, secret-free error returned by Client and Minter.

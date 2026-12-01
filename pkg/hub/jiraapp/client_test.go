@@ -361,3 +361,89 @@ func TestProductionSSRFTransport_RefusesLoopbackPrivateAndNonAtlassianRedirect(t
 	assert.Equal(t, ErrCodeNetwork, ErrorCodeOf(err))
 	assert.Contains(t, err.Error(), "redirect to non-Atlassian host refused")
 }
+
+func TestValidateJiraProjectKeyAndKeyOrID(t *testing.T) {
+	validKeys := []string{"ENG", "SDT", "A", "APP_1", "eng2"}
+	for _, k := range validKeys {
+		got, err := ValidateJiraProjectKey(k)
+		require.NoError(t, err, "key %q should be valid", k)
+		assert.Equal(t, k, got)
+	}
+	invalidKeys := []string{"", "   ", "123", "../etc", "ENG/foo", "ENG?x=1", "ENG-1", "ENG KEY", strings.Repeat("A", 65)}
+	for _, k := range invalidKeys {
+		_, err := ValidateJiraProjectKey(k)
+		require.Error(t, err, "key %q should be invalid", k)
+		assert.Equal(t, ErrCodeInvalidProjectKey, ErrorCodeOf(err))
+	}
+
+	gotID, err := ValidateJiraProjectKeyOrID("10042")
+	require.NoError(t, err)
+	assert.Equal(t, "10042", gotID)
+
+	_, err = ValidateJiraProjectKeyOrID("10042/issues")
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeInvalidProjectKey, ErrorCodeOf(err))
+}
+
+func TestClient_GetProject(t *testing.T) {
+	const testToken = "secret-bearer-token-do-not-leak"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer "+testToken, r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/ex/jira/cloud-1/rest/api/3/project/ENG":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"10001","key":"ENG","name":"Engineering"}`))
+		case "/ex/jira/cloud-1/rest/api/3/project/10001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"10001","key":"ENG_NEW","name":"Engineering"}`))
+		case "/ex/jira/cloud-1/rest/api/3/project/SEC":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errorMessages":["No project could be found"]}`))
+		case "/ex/jira/cloud-1/rest/api/3/project/PRIV":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"errorMessages":["Forbidden"]}`))
+		case "/ex/jira/cloud-1/rest/api/3/project/UNAUTH":
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+
+	c := NewClient(ClientConfig{
+		Endpoints:  Endpoints{APIBaseURL: ts.URL},
+		HTTPClient: ts.Client(),
+	})
+
+	jp, err := c.GetProject(context.Background(), "cloud-1", testToken, "ENG")
+	require.NoError(t, err)
+	assert.Equal(t, JiraProject{ID: "10001", Key: "ENG", Name: "Engineering"}, jp)
+
+	jpByID, err := c.GetProject(context.Background(), "cloud-1", testToken, "10001")
+	require.NoError(t, err)
+	assert.Equal(t, JiraProject{ID: "10001", Key: "ENG_NEW", Name: "Engineering"}, jpByID)
+
+	_, err = c.GetProject(context.Background(), "cloud-1", testToken, "SEC")
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeProjectNotVisible, ErrorCodeOf(err))
+	assert.NotContains(t, err.Error(), testToken)
+
+	_, err = c.GetProject(context.Background(), "cloud-1", testToken, "PRIV")
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeProjectNotVisible, ErrorCodeOf(err))
+	assert.NotContains(t, err.Error(), testToken)
+
+	_, err = c.GetProject(context.Background(), "cloud-1", testToken, "UNAUTH")
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeASAAuthFailed, ErrorCodeOf(err))
+	assert.True(t, IsAuthFailure(err))
+	assert.NotContains(t, err.Error(), testToken)
+
+	_, err = c.GetProject(context.Background(), "", testToken, "ENG")
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeSiteNotConfigured, ErrorCodeOf(err))
+
+	_, err = c.GetProject(context.Background(), "cloud-1", testToken, "../evil")
+	require.Error(t, err)
+	assert.Equal(t, ErrCodeInvalidProjectKey, ErrorCodeOf(err))
+}

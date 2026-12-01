@@ -98,6 +98,14 @@ type Myself struct {
 	Active      bool
 }
 
+// JiraProject is the Jira project metadata returned by
+// GET {api_base_url}/ex/jira/{cloud_id}/rest/api/3/project/{keyOrId}.
+type JiraProject struct {
+	ID   string // numeric, stable across key renames
+	Key  string // display key, e.g. "ENG"
+	Name string
+}
+
 // MCPProbeResult is the non-blocking result of probing Rovo MCP initialize
 // with an ASA API key.
 type MCPProbeResult struct {
@@ -397,6 +405,152 @@ func (c *Client) GetMyself(ctx context.Context, cloudID, accessToken string) (My
 		DisplayName: strings.TrimSpace(parsed.DisplayName),
 		AccountType: strings.TrimSpace(parsed.AccountType),
 		Active:      parsed.Active,
+	}, nil
+}
+
+// ValidateJiraProjectKey validates a Jira project key (ASCII letter followed by
+// up to 63 ASCII letters, digits, or underscores) and returns the trimmed key.
+func ValidateJiraProjectKey(raw string) (string, error) {
+	key := strings.TrimSpace(raw)
+	if len(key) == 0 || len(key) > 64 {
+		return "", &Error{
+			Code:    ErrCodeInvalidProjectKey,
+			Message: "Jira project key must be 1 to 64 characters",
+		}
+	}
+	for i := 0; i < len(key); i++ {
+		ch := key[i]
+		isLetter := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+		isDigit := ch >= '0' && ch <= '9'
+		if i == 0 {
+			if !isLetter {
+				return "", &Error{
+					Code:    ErrCodeInvalidProjectKey,
+					Message: "Jira project key must start with an ASCII letter",
+				}
+			}
+			continue
+		}
+		if !isLetter && !isDigit && ch != '_' {
+			return "", &Error{
+				Code:    ErrCodeInvalidProjectKey,
+				Message: "Jira project key may contain only ASCII letters, digits, and underscores",
+			}
+		}
+	}
+	return key, nil
+}
+
+// ValidateJiraProjectKeyOrID validates either a numeric Jira project ID
+// (1-32 ASCII digits) or a Jira project key (ValidateJiraProjectKey).
+func ValidateJiraProjectKeyOrID(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if len(v) == 0 || len(v) > 64 {
+		return "", &Error{
+			Code:    ErrCodeInvalidProjectKey,
+			Message: "Jira project key or id is required",
+		}
+	}
+	allDigits := len(v) <= 32
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return v, nil
+	}
+	return ValidateJiraProjectKey(v)
+}
+
+// GetProject calls GET {api_base_url}/ex/jira/{cloud_id}/rest/api/3/project/{keyOrId}
+// with the given bearer accessToken to prove the ASA can see the Jira project
+// and resolve its stable numeric ID and current key (§3.7).
+//
+// HTTP 403 and 404 map to ErrCodeProjectNotVisible; HTTP 401 maps to
+// ErrCodeASAAuthFailed. Never includes accessToken or raw response bodies in
+// errors.
+func (c *Client) GetProject(ctx context.Context, cloudID, accessToken, keyOrID string) (JiraProject, error) {
+	cloudID = strings.TrimSpace(cloudID)
+	if cloudID == "" {
+		return JiraProject{}, &Error{
+			Code:    ErrCodeSiteNotConfigured,
+			Message: "cloud_id is required",
+		}
+	}
+	if accessToken == "" {
+		return JiraProject{}, &Error{
+			Code:    ErrCodeInvalidConfig,
+			Message: "access_token is required",
+		}
+	}
+	validated, err := ValidateJiraProjectKeyOrID(keyOrID)
+	if err != nil {
+		return JiraProject{}, err
+	}
+
+	ep := c.resolvedEndpoints()
+	projectURL := fmt.Sprintf("%s/ex/jira/%s/rest/api/3/project/%s",
+		ep.APIBaseURL, url.PathEscape(cloudID), url.PathEscape(validated))
+
+	respStatus, respBody, err := c.doWithSingle5xxRetry(ctx, http.MethodGet, projectURL, nil, map[string]string{
+		"Authorization": "Bearer " + accessToken,
+		"Accept":        "application/json",
+	})
+	if err != nil {
+		return JiraProject{}, err
+	}
+
+	switch respStatus {
+	case http.StatusOK:
+		// parsed below
+	case http.StatusNotFound, http.StatusForbidden:
+		return JiraProject{}, &Error{
+			Code:       ErrCodeProjectNotVisible,
+			StatusCode: respStatus,
+			Message:    fmt.Sprintf("Jira project %q is not visible to the assigned Atlassian service account", validated),
+		}
+	case http.StatusUnauthorized:
+		return JiraProject{}, &Error{
+			Code:       ErrCodeASAAuthFailed,
+			StatusCode: respStatus,
+			Message:    "Atlassian Jira API rejected the service account bearer token (HTTP 401)",
+		}
+	default:
+		return JiraProject{}, &Error{
+			Code:       ErrCodeUpstreamError,
+			StatusCode: respStatus,
+			Message:    fmt.Sprintf("Atlassian Jira project lookup returned HTTP %d", respStatus),
+		}
+	}
+
+	var parsed struct {
+		ID   string `json:"id"`
+		Key  string `json:"key"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return JiraProject{}, &Error{
+			Code:       ErrCodeUpstreamError,
+			StatusCode: respStatus,
+			Message:    "Atlassian Jira project lookup returned invalid JSON",
+		}
+	}
+	id := strings.TrimSpace(parsed.ID)
+	key := strings.TrimSpace(parsed.Key)
+	if id == "" || key == "" {
+		return JiraProject{}, &Error{
+			Code:       ErrCodeUpstreamError,
+			StatusCode: respStatus,
+			Message:    "Atlassian Jira project lookup response missing id or key",
+		}
+	}
+
+	return JiraProject{
+		ID:   id,
+		Key:  key,
+		Name: strings.TrimSpace(parsed.Name),
 	}, nil
 }
 
