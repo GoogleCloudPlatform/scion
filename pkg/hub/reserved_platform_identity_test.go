@@ -22,7 +22,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -52,9 +51,6 @@ func TestNew_WiresPlatformAuthSAToBothGuards(t *testing.T) {
 
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping test because sqlite driver is not registered")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 

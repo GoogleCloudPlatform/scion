@@ -211,9 +211,6 @@ func TestBootstrapTemplatesFromDir_NoopWhenNoStorage(t *testing.T) {
 	// Create server without storage
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping: sqlite driver not registered")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 

@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -1746,9 +1745,6 @@ func TestAuthzService_DevLocalAuthorityEnabled(t *testing.T) {
 	t.Run("dev-auth off: flag false, and the real wiring cannot produce a trusted dev identity, even though the seeded DevUserID row exists", func(t *testing.T) {
 		s, err := newTestStore(t, ":memory:")
 		if err != nil {
-			if strings.Contains(err.Error(), "sqlite driver not registered") {
-				t.Skip("Skipping test because sqlite driver is not registered (build with -tags sqlite to enable)")
-			}
 			t.Fatalf("failed to create test store: %v", err)
 		}
 		ctx := context.Background()

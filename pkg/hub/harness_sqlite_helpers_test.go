@@ -76,9 +76,6 @@ func testHarnessConfigFileServer(t *testing.T) (*Server, store.Store, *contentMo
 	t.Helper()
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping: sqlite driver not registered")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 

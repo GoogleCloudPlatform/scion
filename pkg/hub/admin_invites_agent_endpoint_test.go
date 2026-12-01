@@ -31,9 +31,6 @@ import (
 func TestAdminInvitesCreate_UsesHubEndpointNotAgentEndpoint(t *testing.T) {
 	s, err := newTestStore(t, ":memory:")
 	if err != nil {
-		if strings.Contains(err.Error(), "sqlite driver not registered") {
-			t.Skip("Skipping test because sqlite driver is not registered (build with -tags sqlite to enable)")
-		}
 		t.Fatalf("failed to create test store: %v", err)
 	}
 
