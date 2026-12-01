@@ -453,7 +453,7 @@ func TestListDefaultRoles_EligibleAndIneligible(t *testing.T) {
 	_ = seedCustomRoleDef(t, st, "z-eligible", store.RoleScopeSystem, []string{"user.read"})
 	_ = seedCustomRoleDef(t, st, "a-eligible", store.RoleScopeSystem, []string{"skill.read", "template.list"})
 	_ = seedCustomRoleDef(t, st, "z-ineligible", store.RoleScopeSystem, []string{"template.update", "skill.create", "template.update"})
-	_ = seedCustomRoleDef(t, st, "member", store.RoleScopeSystem, []string{"user.read"})
+	_ = seedCustomRoleDef(t, st, "member", store.RoleScopeSystem, []string{"user.read", "skill.create"})
 	_ = seedCustomRoleDef(t, st, "project-only", store.RoleScopeProject, []string{"template.create"})
 
 	eligible, ineligible := listDefaultRoles(ctx, st)

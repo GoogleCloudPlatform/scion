@@ -351,11 +351,10 @@ func listDefaultRoles(ctx context.Context, st store.Store) ([]EligibleDefaultRol
 		}
 		if isBuiltinDefaultUserRole(rd.Name) || rd.Name == store.UserRoleAdmin {
 			ineligible = append(ineligible, IneligibleDefaultRole{
-				ID:                  rd.ID,
-				Name:                rd.Name,
-				Description:         rd.Description,
-				Reason:              fmt.Sprintf("role name %q is reserved and cannot be selected as a custom default user role", rd.Name),
-				BlockingPermissions: unsupportedPermissionsForDefaultUserRole(rd.Permissions),
+				ID:          rd.ID,
+				Name:        rd.Name,
+				Description: rd.Description,
+				Reason:      fmt.Sprintf("role name %q is reserved and cannot be selected as a custom default user role", rd.Name),
 			})
 			continue
 		}
