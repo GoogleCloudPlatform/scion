@@ -524,17 +524,17 @@ func TestLaunchMaintenanceRun_MergesTheExecutorResult(t *testing.T) {
 		{"failure", &resultTestExecutor{logText: "built\n", result: recorded, err: errors.New("install failed")},
 			store.MaintenanceStatusFailed, map[string]any{"commit": "abc", "installed": true, "error": "install failed"}},
 		{"panic", &resultTestExecutor{logText: "built\n", result: recorded, panicWith: "boom"},
-			store.MaintenanceStatusFailed, map[string]any{"commit": "abc", "installed": true, "error": "executor panic: boom"}},
+			store.MaintenanceStatusFailed, map[string]any{"commit": "abc", "installed": true, "error": "executor panic"}},
 		{"executor error key loses", &resultTestExecutor{logText: "built\n", result: map[string]any{"error": "mine"}, err: errors.New("real")},
 			store.MaintenanceStatusFailed, map[string]any{"error": "real"}},
 		{"RunResult panics on a panicked run", &resultTestExecutor{logText: "built\n", resultPanics: true, panicWith: "boom"},
-			store.MaintenanceStatusFailed, map[string]any{"error": "executor panic: boom", "resultError": "internal"}},
+			store.MaintenanceStatusFailed, map[string]any{"error": "executor panic", "resultError": "internal"}},
 		// A RunResult panic on the failure or success path is caught by the
 		// run's recover, so the run fails with only the panic as its error.
 		{"RunResult panics on a failed run", &resultTestExecutor{logText: "built\n", resultPanics: true, err: errors.New("install failed")},
-			store.MaintenanceStatusFailed, map[string]any{"error": "executor panic: RunResult broke", "resultError": "internal"}},
+			store.MaintenanceStatusFailed, map[string]any{"error": "executor panic", "resultError": "internal"}},
 		{"RunResult panics on a successful run", &resultTestExecutor{logText: "built\n", resultPanics: true},
-			store.MaintenanceStatusFailed, map[string]any{"error": "executor panic: RunResult broke", "resultError": "internal"}},
+			store.MaintenanceStatusFailed, map[string]any{"error": "executor panic", "resultError": "internal"}},
 		// A Result that cannot be encoded keeps only its error.
 		{"unencodable result on a failed run", &resultTestExecutor{logText: "built\n", result: map[string]any{"commit": "abc", "bad": func() {}}, err: errors.New("install failed")},
 			store.MaintenanceStatusFailed, map[string]any{"error": "install failed", "resultError": "internal"}},
@@ -574,7 +574,7 @@ func TestLaunchMaintenanceRun_ExecutorWithoutResult(t *testing.T) {
 	}
 
 	got = runStoredOperation(t, &plainTestExecutor{logText: "before the panic\n", panicWith: "boom"})
-	if got.Status != store.MaintenanceStatusFailed || got.Result != `{"error":"executor panic: boom"}` {
+	if got.Status != store.MaintenanceStatusFailed || got.Result != `{"error":"executor panic"}` {
 		t.Errorf("panic: status %q, Result %q", got.Status, got.Result)
 	}
 	if got.Log != "before the panic\n" {

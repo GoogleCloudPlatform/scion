@@ -412,7 +412,8 @@ func TestUTCTimestampAutoRun_PanicFinalizesRow(t *testing.T) {
 	assert.Contains(t, logs.String(), "timestamp normalize: recovered from panic")
 	op := normOp(t, s)
 	assert.Equal(t, store.MaintenanceStatusFailed, op.Status)
-	assert.Contains(t, op.Result, "panic: boom")
+	assert.Contains(t, op.Result, `"error":"panic"`)
+	assert.NotContains(t, op.Result, "boom")
 	assert.True(t, normIncomplete(t, s))
 }
 

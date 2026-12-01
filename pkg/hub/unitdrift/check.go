@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -141,7 +142,9 @@ func UnitName(service string) string {
 func Check(ctx context.Context, opts CheckOptions) (report Report) {
 	defer func() {
 		if r := recover(); r != nil {
-			report = skipped(fmt.Sprintf("internal error: %v", r), false)
+			slog.Error("unitdrift: recovered panic during unit drift check",
+				"service", opts.Service, "panic_type", fmt.Sprintf("%T", r))
+			report = skipped("internal error", false)
 		}
 	}()
 
@@ -213,7 +216,9 @@ func locateBounded(ctx context.Context, locate Locator, service string) (UnitInf
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				ch <- result{err: fmt.Errorf("internal error: %v", r)}
+				slog.Error("unitdrift: recovered panic locating systemd unit",
+					"service", service, "panic_type", fmt.Sprintf("%T", r))
+				ch <- result{err: errors.New("internal error")}
 			}
 		}()
 		info, err := locate(ctx, service)
