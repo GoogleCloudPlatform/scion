@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -748,6 +749,90 @@ func TestMetadataServer_AssignMode_SingleflightToken(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("expected 1 Hub request (singleflight), got %d", count)
 	}
+}
+
+func TestAccessTokenSingleflight_LeaderCancelDoesNotFailFollowers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var calls atomic.Int64
+
+		srv := New(Config{
+			Mode:    "assign",
+			SAEmail: "agent@project.iam.gserviceaccount.com",
+			FetchGCPToken: func(ctx context.Context, _ []string) (*GCPAccessTokenResponse, error) {
+				if calls.Add(1) == 1 {
+					close(started)
+				}
+				<-release
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return &GCPAccessTokenResponse{
+					AccessToken: "ya29.leader-cancel-token",
+					ExpiresIn:   3600,
+					TokenType:   "Bearer",
+				}, nil
+			},
+		})
+
+		leaderCtx, cancelLeader := context.WithCancel(context.Background())
+		leaderDone := make(chan int, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/computeMetadata/v1/instance/service-accounts/default/token", nil).WithContext(leaderCtx)
+			srv.handleToken(w, r)
+			leaderDone <- w.Code
+		}()
+		<-started
+
+		const followerCount = 3
+		type followerResult struct {
+			code int
+			body string
+		}
+		followerChs := make([]chan followerResult, followerCount)
+		for i := range followerCount {
+			ch := make(chan followerResult, 1)
+			followerChs[i] = ch
+			go func() {
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest(http.MethodGet, "/computeMetadata/v1/instance/service-accounts/default/token", nil)
+				srv.handleToken(w, r)
+				ch <- followerResult{code: w.Code, body: w.Body.String()}
+			}()
+		}
+
+		// Wait until every follower goroutine is durably blocked on <-done
+		// inside handleToken's singleflight wait.
+		synctest.Wait()
+
+		// Cancel the leader's request context mid-fetch; every follower must still receive the token.
+		cancelLeader()
+		close(release)
+
+		for i, ch := range followerChs {
+			res := <-ch
+			if res.code != http.StatusOK {
+				t.Fatalf("follower %d: status %d (body %q), want 200", i, res.code, res.body)
+			}
+			var tok struct {
+				AccessToken string `json:"access_token"`
+				TokenType   string `json:"token_type"`
+			}
+			if err := json.Unmarshal([]byte(res.body), &tok); err != nil {
+				t.Fatalf("follower %d: decode body %q: %v", i, res.body, err)
+			}
+			if tok.AccessToken != "ya29.leader-cancel-token" || tok.TokenType != "Bearer" {
+				t.Fatalf("follower %d: got token %+v, want ya29.leader-cancel-token (Bearer)", i, tok)
+			}
+		}
+
+		<-leaderDone
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("hub calls = %d, want 1", got)
+		}
+	})
 }
 
 func TestMetadataServer_ProbeHealth(t *testing.T) {

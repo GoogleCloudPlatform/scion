@@ -172,8 +172,9 @@ func TestIDTokenSingleflight_LeaderCancelDoesNotFailFollower(t *testing.T) {
 		Mode:    "assign",
 		SAEmail: "agent@project.iam.gserviceaccount.com",
 		FetchGCPIdentityToken: func(ctx context.Context, audience string) (string, error) {
-			calls.Add(1)
-			close(started)
+			if calls.Add(1) == 1 {
+				close(started)
+			}
 			<-release
 			if ctx.Err() != nil {
 				return "", ctx.Err()
@@ -181,7 +182,8 @@ func TestIDTokenSingleflight_LeaderCancelDoesNotFailFollower(t *testing.T) {
 			return "id-token-" + audience, nil
 		},
 	})
-	joined := make(chan struct{}, 1)
+	const followerCount = 3
+	joined := make(chan struct{}, followerCount)
 	srv.afterFollowerJoin = func(string) { joined <- struct{}{} }
 
 	leaderCtx, cancelLeader := context.WithCancel(context.Background())
@@ -194,28 +196,34 @@ func TestIDTokenSingleflight_LeaderCancelDoesNotFailFollower(t *testing.T) {
 	}()
 	<-started
 
-	followerDone := make(chan struct {
+	type followerResult struct {
 		code int
 		body string
-	}, 1)
-	go func() {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodGet, "/identity?audience=aud-x", nil)
-		srv.handleIdentityToken(w, r)
-		followerDone <- struct {
-			code int
-			body string
-		}{w.Code, w.Body.String()}
-	}()
-	<-joined
+	}
+	followerChs := make([]chan followerResult, followerCount)
+	for i := range followerCount {
+		ch := make(chan followerResult, 1)
+		followerChs[i] = ch
+		go func() {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/identity?audience=aud-x", nil)
+			srv.handleIdentityToken(w, r)
+			ch <- followerResult{code: w.Code, body: w.Body.String()}
+		}()
+	}
+	for range followerCount {
+		<-joined
+	}
 
-	// Cancel the leader's request context mid-fetch; follower must still succeed.
+	// Cancel the leader's request context mid-fetch; every follower must still succeed.
 	cancelLeader()
 	close(release)
 
-	res := <-followerDone
-	if res.code != http.StatusOK || res.body != "id-token-aud-x" {
-		t.Fatalf("follower: %d %q, want 200 id-token-aud-x", res.code, res.body)
+	for i, ch := range followerChs {
+		res := <-ch
+		if res.code != http.StatusOK || res.body != "id-token-aud-x" {
+			t.Fatalf("follower %d: %d %q, want 200 id-token-aud-x", i, res.code, res.body)
+		}
 	}
 	<-leaderDone
 	if got := calls.Load(); got != 1 {
