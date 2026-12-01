@@ -79,27 +79,45 @@ func CopyTree(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, 
 		return rep, err
 	}
 	c := &treeCopier{src: srcRoot, dst: dstRoot, lim: lim, rep: &rep}
-	if err := dstRoot.Mkdir(dstRel, 0o755); err != nil {
-		return rep, err
-	}
-	if err := c.copyDir(srcRel, dstRel, "", 0); err != nil {
-		_ = dstRoot.RemoveAll(dstRel)
-		return rep, err
-	}
-	return rep, nil
+	return copyTreeWithCopier(c, srcRel, dstRel)
 }
 
+func copyTreeWithCopier(c *treeCopier, srcRel, dstRel string) (CopyReport, error) {
+	if err := c.dst.Mkdir(dstRel, 0o755); err != nil {
+		return *c.rep, err
+	}
+	if err := c.copyDir(srcRel, dstRel, "", 0); err != nil {
+		_ = c.dst.RemoveAll(dstRel)
+		return *c.rep, err
+	}
+	return *c.rep, nil
+}
+
+type dirReader interface {
+	ReadDir(n int) ([]os.DirEntry, error)
+	Close() error
+}
+
+const defaultReadDirBatchSize = 256
+
 type treeCopier struct {
-	src, dst *os.Root
-	lim      Limits
-	rep      *CopyReport
-	entries  int
+	src, dst  *os.Root
+	lim       Limits
+	rep       *CopyReport
+	entries   int
+	pending   int // entries listed in ancestor dirs not yet counted via count()
+	batchSize int
+	openDir   func(rel string) (dirReader, error)
+}
+
+func (c *treeCopier) maxFilesError() error {
+	return &LimitError{Limit: fmt.Sprintf("%d files", c.lim.MaxFiles)}
 }
 
 func (c *treeCopier) count() error {
 	c.entries++
 	if c.lim.MaxFiles > 0 && c.entries > c.lim.MaxFiles {
-		return &LimitError{Limit: fmt.Sprintf("%d files", c.lim.MaxFiles)}
+		return c.maxFilesError()
 	}
 	return nil
 }
@@ -110,11 +128,13 @@ func (c *treeCopier) copyDir(src, dst, rel string, depth int) error {
 	if err := c.dst.Chmod(dst, 0o755); err != nil {
 		return err
 	}
-	entries, err := readRootDir(c.src, src)
+	entries, err := c.readDir(src)
 	if err != nil {
 		return err
 	}
+	c.pending += len(entries)
 	for _, e := range entries {
+		c.pending--
 		s, d := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
 		r := filepath.ToSlash(filepath.Join(rel, e.Name()))
 		// Re-check with Lstat: the directory entry type is advisory.
@@ -210,16 +230,97 @@ func formatBytes(n int64) string {
 	return fmt.Sprintf("%d bytes", n)
 }
 
-// readRootDir lists the directory rel inside root, sorted by name.
-func readRootDir(root *os.Root, rel string) ([]os.DirEntry, error) {
-	f, err := root.Open(rel)
+var errMaxEntriesExceeded = errors.New("directory entry limit exceeded")
+
+func compareDirEntryName(a, b os.DirEntry) int {
+	return strings.Compare(a.Name(), b.Name())
+}
+
+// readDirEntries reads entries from dir in batches of at most batchSize.
+// When maxEntries >= 0, it stops and returns errMaxEntriesExceeded as soon as
+// more than maxEntries entries have been read, avoiding listing a huge
+// directory in full before enforcing MaxFiles. Returned entries are sorted by
+// name.
+func readDirEntries(dir dirReader, batchSize, maxEntries int) ([]os.DirEntry, error) {
+	if batchSize <= 0 {
+		batchSize = defaultReadDirBatchSize
+	}
+	var entries []os.DirEntry
+	for {
+		n := batchSize
+		if maxEntries >= 0 {
+			rem := maxEntries + 1 - len(entries)
+			if rem <= 0 {
+				return nil, errMaxEntriesExceeded
+			}
+			if rem < n {
+				n = rem
+			}
+		}
+		batch, err := dir.ReadDir(n)
+		entries = append(entries, batch...)
+		if err != nil && !errors.Is(err, io.EOF) {
+			slices.SortFunc(entries, compareDirEntryName)
+			return entries, err
+		}
+		if maxEntries >= 0 && len(entries) > maxEntries {
+			return nil, errMaxEntriesExceeded
+		}
+		if errors.Is(err, io.EOF) || len(batch) == 0 {
+			break
+		}
+	}
+	slices.SortFunc(entries, compareDirEntryName)
+	return entries, nil
+}
+
+type readDirOpts struct {
+	batchSize  int
+	maxEntries int
+	openDir    func(rel string) (dirReader, error)
+}
+
+func (c *treeCopier) readDir(src string) ([]os.DirEntry, error) {
+	maxEntries := -1
+	if c.lim.MaxFiles > 0 {
+		maxEntries = c.lim.MaxFiles - c.entries - c.pending
+		if maxEntries < 0 {
+			return nil, c.maxFilesError()
+		}
+	}
+	entries, err := readRootDir(c.src, src, readDirOpts{
+		batchSize:  c.batchSize,
+		maxEntries: maxEntries,
+		openDir:    c.openDir,
+	})
+	if errors.Is(err, errMaxEntriesExceeded) {
+		return nil, c.maxFilesError()
+	}
+	return entries, err
+}
+
+// readRootDir lists the directory rel inside root in batches, sorted by name.
+// When opts specifies a non-negative maxEntries, it stops and returns
+// errMaxEntriesExceeded as soon as more than maxEntries entries are read.
+func readRootDir(root *os.Root, rel string, opts ...readDirOpts) ([]os.DirEntry, error) {
+	opt := readDirOpts{batchSize: defaultReadDirBatchSize, maxEntries: -1}
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	var (
+		f   dirReader
+		err error
+	)
+	if opt.openDir != nil {
+		f, err = opt.openDir(rel)
+	} else {
+		f, err = root.Open(rel)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	entries, err := f.ReadDir(-1)
-	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
-	return entries, err
+	return readDirEntries(f, opt.batchSize, opt.maxEntries)
 }
 
 // IsLimitError reports whether err is (or wraps) a *LimitError.
