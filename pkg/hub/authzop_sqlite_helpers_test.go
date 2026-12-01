@@ -906,7 +906,8 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 			e.Name == experiments.TokenomicsTokenBudgets ||
 			e.Name == experiments.TokenomicsTrajectoryCapture ||
 			e.Name == experiments.AccessConstraints ||
-			e.Name == experiments.JiraIntegration {
+			e.Name == experiments.JiraIntegration ||
+			e.Name == experiments.ProjectTemplateBundles {
 			e.Default = true
 		}
 		active = append(active, e)
@@ -1430,6 +1431,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/messaging-policy":                   {"id": f.project},
 		"/api/v1/projects/{id}/set-template":                       {"id": f.project},
 		"/api/v1/projects/{id}/clone":                              {"id": f.project},
+		"/api/v1/projects/{id}/export":                             {"id": f.project},
 		"/api/v1/projects/{id}/discover-templates":                 {"id": f.project},
 		"/api/v1/projects/{id}/import-templates":                   {"id": f.project},
 		"/api/v1/projects/{id}/discover-harness-configs":           {"id": f.project},

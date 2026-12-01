@@ -33,7 +33,12 @@ _Avoid_: grove, group, repo, workspace
 **Template**:
 A harness-agnostic folder resource defining a generic agent — its system prompt, agent instructions, skills, services, and more — containing nothing specific to any one harness. Templates can live locally (in project or global scopes) or be managed as fully fledged Hub-level resources (user, project, and global scopes) with CRUD, CLI, SDK, and Web UI support. A default harness-config may optionally be named, but is not required.
 _Avoid_: role, blueprint, profile, config
-_See also_: Harness-config (its harness-specific counterpart), Skill
+_See also_: Harness-config (its harness-specific counterpart), Skill, Project template bundle
+
+**Project template bundle** ("bundle"):
+A portable, versioned export artifact (`.scion-project.tgz` archive, or the same directory layout in a git folder) with a `scion-project.yaml` manifest, used to export a project or Hub project template and import it as a new project or Hub project template on any Hub. Called an *exported template* in the web UI.
+_Avoid_: app package, project archive, plugin
+_See also_: Project, Template
 
 **Harness**:
 The external, vendor-supplied agent software that Scion drives, such as Claude Code, Gemini CLI, Codex, or OpenCode. Provided outside Scion; Scion only configures and runs it.

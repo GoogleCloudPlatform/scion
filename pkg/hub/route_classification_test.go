@@ -64,6 +64,7 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/agents/":                                       "policy:agent",
 	"/api/v1/projects":                                      "policy:project",
 	"/api/v1/projects/register":                             "policy:project-register",
+	"/api/v1/projects/import":                               "policy:project-import",
 	"/api/v1/projects/":                                     "policy:project-subroute",
 	"/api/v1/runtime-brokers":                               "policy:broker",
 	"/api/v1/runtime-brokers/":                              "policy:broker",

@@ -80,6 +80,7 @@ var routeAuthzManifest = map[string]string{
 	// ── Projects ───────────────────────────────────────────────────────
 	"/api/v1/projects":          "authenticated", // List/create projects
 	"/api/v1/projects/register": "authenticated", // Project registration
+	"/api/v1/projects/import":   "authenticated", // Project template bundle import
 	"/api/v1/projects/":         "authenticated", // Project routes (by-id, nested resources)
 
 	// ── Runtime brokers ────────────────────────────────────────────────

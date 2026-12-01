@@ -34,6 +34,11 @@ pkg/hub/handlers_projects_core.go | createProject | 2
 # service-account assignment.
 pkg/hub/project_clone.go | handleProjectClone | 1
 
+# executeProjectImport: the rollback deletes the imported project this request
+# created moments earlier, before its ID is returned. Project import creates no
+# agents, so it has no delegation edge or service-account assignment.
+pkg/hub/project_import_executor.go | executeProjectImport | 1
+
 # --- Store implementation ----------------------------------------------------
 
 # CompositeStore.DeleteAgent: re-enters itself on the transactional store,

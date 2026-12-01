@@ -8937,6 +8937,7 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("/api/v1/projects", s.guarded("/api/v1/projects", s.handleProjects))
 	s.mux.HandleFunc("/api/v1/projects/register", s.guarded("/api/v1/projects/register", s.handleProjectRegister))
+	s.mux.HandleFunc("/api/v1/projects/import", s.guarded("/api/v1/projects/import", s.requireExperiment(experiments.ProjectTemplateBundles, s.handleProjectImport)))
 	// Project-nested routes: /api/v1/projects/{projectId}/agents, /api/v1/projects/{projectId}/env, etc.
 	// This handler must come before the generic project-by-id handler
 	s.mux.HandleFunc("/api/v1/projects/", s.guarded("/api/v1/projects/", s.handleProjectRoutes))

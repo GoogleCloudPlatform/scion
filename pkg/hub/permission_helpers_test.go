@@ -177,6 +177,8 @@ var nonRouteCallSites = map[string][]permissionCallSite{
 		{"handlers_access_constraints.go", "Server.canReadConstraintAudit"},
 	},
 	"project.clone":       {{"project_clone.go", "Server.handleProjectClone"}},
+	"project.export":      {{"project_export_handlers.go", "Server.authorizeProjectExport"}},
+	"project.import":      {{"project_import_handlers.go", "Server.authorizeProjectBundleImport"}},
 	"agent.status_update": {{"handlers_agent_lifecycle.go", "Server.updateAgentStatus"}},
 	"project.secret_read": {
 		{"material_runtime.go", "Server.materialRuntimePrecheckAllowViewer"},

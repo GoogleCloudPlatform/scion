@@ -205,6 +205,14 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "a clone needs project:update, project:clone and project:create together, the creator is bound to the seeded project-owner role (some of its permissions have no selector), and only a super-admin can mint project:clone; the dedicated test sets this up and drives the route with real tokens and with the holder's session",
 		Pin:    "TestProjectCloneToken_RequiresSourceReadCloneAndCreate",
 	},
+	{OperationID: "project.export", Method: "POST", Pattern: "/api/v1/projects/{id}/export"}: {
+		Reason: "project export requires both project:update and project:export on a scoped token; the single-selector matrix cannot satisfy both at once, so TestProjectBundle_ScopedTokenAuthz pins the token ceiling and boundary checks directly",
+		Pin:    "TestProjectBundle_ScopedTokenAuthz",
+	},
+	{OperationID: "project.import", Method: "POST", Pattern: "/api/v1/projects/import"}: {
+		Reason: "project import requires both project:create and project:import on a hub-boundary scoped token; the single-selector matrix cannot satisfy both at once, so TestProjectBundle_ScopedTokenAuthz pins the token ceiling and boundary checks directly",
+		Pin:    "TestProjectBundle_ScopedTokenAuthz",
+	},
 	{OperationID: "project.lifecycle.delete", Method: "DELETE", Pattern: "/api/v1/projects/{id}"}: {
 		Reason: "project.delete has no token selector, so a token is refused by the deletion service's base permission check (403 project_delete_forbidden) before its session-only credential step is reached; the session-only step and its IRREVERSIBLE_CASCADE reason are pinned at the service",
 		Pin:    "TestRS3_ProjectDeleteScopedUATDenied",

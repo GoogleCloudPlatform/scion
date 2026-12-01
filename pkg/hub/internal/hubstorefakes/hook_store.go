@@ -53,6 +53,7 @@ type HookStore struct {
 	OnCreateNotification                      func(ctx context.Context, notif *store.Notification) error
 	OnCreateNotificationSubscription          func(ctx context.Context, sub *store.NotificationSubscription) error
 	OnCreateProjectGitSSHKey                  func(ctx context.Context, key *store.ProjectGitSSHKey) (*store.ProjectGitSSHKey, error)
+	OnCreateTemplate                          func(ctx context.Context, tmpl *store.Template) error
 	OnCreateUser                              func(ctx context.Context, user *store.User) error
 	OnCreateUserAccessToken                   func(ctx context.Context, token *store.UserAccessToken) error
 	OnCreateVisitorRoleBinding                func(ctx context.Context, rb *store.RoleBinding) (*store.RoleBinding, error)
@@ -238,6 +239,13 @@ func (h *HookStore) CreateProjectGitSSHKey(ctx context.Context, key *store.Proje
 		return h.OnCreateProjectGitSSHKey(ctx, key)
 	}
 	return h.Store.CreateProjectGitSSHKey(ctx, key)
+}
+
+func (h *HookStore) CreateTemplate(ctx context.Context, tmpl *store.Template) error {
+	if h.OnCreateTemplate != nil && h.Fault.Active() {
+		return h.OnCreateTemplate(ctx, tmpl)
+	}
+	return h.Store.CreateTemplate(ctx, tmpl)
 }
 
 func (h *HookStore) CreateUser(ctx context.Context, user *store.User) error {

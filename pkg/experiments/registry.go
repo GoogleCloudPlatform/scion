@@ -245,6 +245,11 @@ const ProjectSSHKey = "git.project_ssh_key"
 // every artifact surface.
 const Artifacts = "hub.artifacts"
 
+// ProjectTemplateBundles gates portable project template bundle export and
+// import (ptone/scion#1174): while it is off, the project export and import
+// endpoints answer 404 (experiment_disabled).
+const ProjectTemplateBundles = "project.template_bundles"
+
 // AttachmentArtifacts gates storing web-chat attachments as message-scoped
 // artifacts (ptone/scion#4595): while it is on, POST /api/v1/chat/attachments
 // stores each file through the artifact service, which must be installed
@@ -1699,6 +1704,17 @@ var compiled = []Experiment{
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#1421",
 		Owner:       "auth",
+		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        ProjectTemplateBundles,
+		Title:       "Project template bundles",
+		Description: "Enables exporting projects as portable .scion-project.tgz template bundles and importing them as new projects or Hub project templates (ptone/scion#1174). While off, export and import endpoints answer 404.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#1174",
+		Owner:       "@ptone",
 		ReviewBy:    "2027-05-31",
 	},
 }

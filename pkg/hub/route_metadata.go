@@ -512,6 +512,13 @@ var routeMetadataTable = map[string]RouteMetadata{
 		// embedded-broker form is session-only.
 		Permission: "project.create", Resource: "project", Action: "create",
 	},
+	"/api/v1/projects/import": {
+		Pattern: "/api/v1/projects/import", RouteID: "projects.import",
+		Classification: RoutePolicy,
+		// Import checks project.create + owner grant (handleProjectImport)
+		// behind the project.template_bundles experiment.
+		Permission: "project.create", Resource: "project", Action: "create",
+	},
 	"/api/v1/projects/": {
 		Pattern: "/api/v1/projects/", RouteID: "projects.byId",
 		Classification: RoutePolicy,
