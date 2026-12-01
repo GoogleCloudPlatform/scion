@@ -836,13 +836,13 @@ func TestProvisionSharedWorkspace_CloneProviderReachesProvisioner(t *testing.T) 
 			t.Cleanup(func() { provisionSharedClone = orig })
 
 			proj := &store.Project{
-				ID:            tid("prov-sink-" + tc.name),
-				Name:          "Provision Sink " + tc.name,
-				Slug:          "prov-sink",
-				GitRemote:     tc.remote,
-				WorkspaceMode: store.WorkspaceModeShared,
-				CreatedBy:     DevUserID,
+				ID:        tid("prov-sink-" + tc.name),
+				Name:      "Provision Sink " + tc.name,
+				Slug:      "prov-sink",
+				GitRemote: tc.remote,
+				CreatedBy: DevUserID,
 				Labels: map[string]string{
+					store.LabelWorkspaceMode: store.WorkspaceModeShared,
 					store.LabelCloneURL:      tc.cloneURL,
 					store.LabelDefaultBranch: "main",
 				},
