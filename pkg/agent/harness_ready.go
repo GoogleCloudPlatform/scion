@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
 // Default harness-readiness wait timings. See waitHarnessReady. They apply
@@ -52,6 +53,13 @@ type harnessReadyTimings struct {
 	// SettleFallback is the minimum tmux session age that counts as ready
 	// in settle mode, or when the image writes no init-run file.
 	SettleFallback time.Duration
+	// now returns the current time; nil uses time.Now. Tests set it.
+	now func() time.Time
+	// sleep waits for d or until ctx is cancelled; nil uses sleepCtx. Tests set it.
+	sleep func(ctx context.Context, d time.Duration) bool
+	// probeTimeoutCtx derives a per-probe context bounded by d; nil uses
+	// context.WithTimeout. Tests set it so fake-clock tests create no real timers.
+	probeTimeoutCtx func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (t harnessReadyTimings) withDefaults() harnessReadyTimings {
@@ -66,6 +74,15 @@ func (t harnessReadyTimings) withDefaults() harnessReadyTimings {
 	}
 	if t.SettleFallback <= 0 {
 		t.SettleFallback = defaultReadySettleSession
+	}
+	if t.now == nil {
+		t.now = time.Now
+	}
+	if t.sleep == nil {
+		t.sleep = sleepCtx
+	}
+	if t.probeTimeoutCtx == nil {
+		t.probeTimeoutCtx = context.WithTimeout
 	}
 	return t
 }
@@ -255,7 +272,7 @@ func (m *AgentManager) waitHarnessReadyNow(ctx context.Context, agentID, project
 
 func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, projectID string, skipConduit bool) {
 	timings := m.readyTimings.withDefaults()
-	start := time.Now()
+	start := timings.now()
 	deadline := start.Add(timings.Deadline)
 
 	target, matches, err := m.findMessageTargetCounted(ctx, agentID, projectID)
@@ -273,27 +290,36 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 		return
 	}
 
-	probe := func() (readinessProbe, error) {
-		probeTimeout := time.Until(deadline)
+	probe := func() (readinessProbe, bool, error) {
+		remainingBefore := deadline.Sub(timings.now())
+		clipped := remainingBefore < readyProbeExecTimeout
+		probeTimeout := remainingBefore
 		if probeTimeout > readyProbeExecTimeout {
 			probeTimeout = readyProbeExecTimeout
 		}
 		if probeTimeout <= 0 {
 			probeTimeout = time.Millisecond
 		}
-		pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+		pctx, cancel := timings.probeTimeoutCtx(ctx, probeTimeout)
 		defer cancel()
 		out, err := m.Runtime.Exec(runtime.WithResolvedContainerID(pctx), target.ContainerID, readinessProbeArgv())
 		if err != nil {
-			return readinessProbe{Mode: readyModeNoInitRun, Reason: "probe failed: " + err.Error()}, err
+			cutByDeadline := clipped && ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(pctx.Err(), context.DeadlineExceeded))
+			return readinessProbe{Mode: readyModeNoInitRun, Reason: "probe failed: " + logging.SanitizeText(err.Error())}, cutByDeadline, err
 		}
-		return parseReadinessProbe(out, timings.SettleFallback, timings.Settle), nil
+		return parseReadinessProbe(out, timings.SettleFallback, timings.Settle), false, nil
 	}
 
 	lastNonce := ""
 	var memo readyMemo
+	var lastCompleted readinessProbe
+	completedProbes := 0
 	for first := true; ; first = false {
-		res, perr := probe()
+		res, cutByDeadline, perr := probe()
+		if perr == nil {
+			completedProbes++
+			lastCompleted = res
+		}
 		if res.Deadline > 0 {
 			deadline = start.Add(res.Deadline)
 		}
@@ -310,13 +336,13 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 			if !res.MarkerFresh && (first || memo.ready) {
 				return
 			}
-			if !sleepCtx(ctx, res.Settle) {
+			if !timings.sleep(ctx, res.Settle) {
 				return
 			}
 			slog.Info("message delivery waited for harness readiness",
 				"agent", agentID,
 				"mode", res.Mode,
-				"waited_ms", time.Since(start).Milliseconds(),
+				"waited_ms", timings.now().Sub(start).Milliseconds(),
 			)
 			return
 		}
@@ -336,23 +362,36 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 			slog.Debug("harness readiness wait stopped: container gone", "agent", agentID, "error", perr)
 			return
 		}
-		remaining := time.Until(deadline)
+		remaining := deadline.Sub(timings.now())
 		if remaining <= 0 {
+			report := res
+			substituted := perr != nil && completedProbes > 0
+			if substituted {
+				report = lastCompleted
+			}
 			warn := true
-			if res.Mode == state.ReadyModeHook && lastNonce != "" {
+			if report.Mode == state.ReadyModeHook && lastNonce != "" {
 				warn = m.readyMemos.markTimedOut(target.ContainerID, lastNonce)
 			}
 			if warn {
-				slog.Warn("harness not ready by deadline; delivering message anyway",
+				attrs := []any{
 					"agent", agentID,
-					"mode", res.Mode,
-					"waited_ms", time.Since(start).Milliseconds(),
-					"reason", res.Reason,
-				)
+					"mode", report.Mode,
+					"waited_ms", timings.now().Sub(start).Milliseconds(),
+					"reason", report.Reason,
+					"completed_probes", completedProbes,
+				}
+				if cutByDeadline {
+					attrs = append(attrs, "final_probe_cut_by_deadline", true)
+				}
+				if substituted {
+					attrs = append(attrs, "final_probe_error", logging.SanitizeText(perr.Error()))
+				}
+				slog.Warn("harness not ready by deadline; delivering message anyway", attrs...)
 			}
 			return
 		}
-		if !sleepCtx(ctx, min(timings.PollInterval, remaining)) {
+		if !timings.sleep(ctx, min(timings.PollInterval, remaining)) {
 			return
 		}
 	}

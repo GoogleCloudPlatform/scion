@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
 
 func probeOutput(sessionCreated, now int64, initRun, ready string) string {
@@ -533,40 +534,55 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 // deadline.
 const deadlineWarnMsg = "harness not ready by deadline; delivering message anyway"
 
-// warnCounter is a slog handler counting the deadline Warn for one agent.
-// It is installed as the process-wide default logger, so it ignores every
-// other record: a Warn logged late by a goroutine left over from an earlier
-// test (for example a MessageBuffer flush retry) must not be counted.
-type warnCounter struct {
-	agent string
-	n     atomic.Int32
+// warnCapture is a slog handler recording the attributes of every
+// deadlineWarnMsg logged for one agent. It is installed as the process-wide
+// default logger, so it ignores every other record: a Warn logged late by a
+// goroutine left over from an earlier test (for example a MessageBuffer flush
+// retry) must not be counted.
+type warnCapture struct {
+	agent   string
+	mu      sync.Mutex
+	records []map[string]slog.Value
 }
 
-func (w *warnCounter) Enabled(_ context.Context, l slog.Level) bool { return l >= slog.LevelWarn }
-func (w *warnCounter) Handle(_ context.Context, r slog.Record) error {
+func (w *warnCapture) Enabled(_ context.Context, l slog.Level) bool { return l >= slog.LevelWarn }
+func (w *warnCapture) Handle(_ context.Context, r slog.Record) error {
 	if r.Level < slog.LevelWarn || r.Message != deadlineWarnMsg {
 		return nil
 	}
-	agent := ""
+	attrs := make(map[string]slog.Value)
 	r.Attrs(func(a slog.Attr) bool {
-		if a.Key == "agent" {
-			agent = a.Value.String()
-			return false
-		}
+		attrs[a.Key] = a.Value
 		return true
 	})
-	if agent == w.agent {
-		w.n.Add(1)
+	if attrs["agent"].String() == w.agent {
+		w.mu.Lock()
+		w.records = append(w.records, attrs)
+		w.mu.Unlock()
 	}
 	return nil
 }
-func (w *warnCounter) WithAttrs([]slog.Attr) slog.Handler { return w }
-func (w *warnCounter) WithGroup(string) slog.Handler      { return w }
+func (w *warnCapture) WithAttrs([]slog.Attr) slog.Handler { return w }
+func (w *warnCapture) WithGroup(string) slog.Handler      { return w }
 
-// countWarns counts deadline Warns for agent until the test ends.
-func countWarns(t *testing.T, agent string) *warnCounter {
+func (w *warnCapture) count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.records)
+}
+
+func (w *warnCapture) snapshot() []map[string]slog.Value {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]map[string]slog.Value, len(w.records))
+	copy(out, w.records)
+	return out
+}
+
+// captureDeadlineWarns records deadline Warns for agent until the test ends.
+func captureDeadlineWarns(t *testing.T, agent string) *warnCapture {
 	t.Helper()
-	w := &warnCounter{agent: agent}
+	w := &warnCapture{agent: agent}
 	old := slog.Default()
 	slog.SetDefault(slog.New(w))
 	t.Cleanup(func() { slog.SetDefault(old) })
@@ -586,7 +602,7 @@ func hookProbeNonce(nonce string, ready bool) string {
 // probes once and does not wait, with one Warn per run; a new run (new
 // nonce) waits again. Warns are counted per wait, as deltas.
 func TestWaitHarnessReady_DeadlineRememberedPerNonce(t *testing.T) {
-	warns := countWarns(t, "test-agent")
+	warns := captureDeadlineWarns(t, "test-agent")
 	var nonce atomic.Value
 	nonce.Store("aa11")
 	rt := newFakeReadyRuntime(func(int) (string, error) { return hookProbeNonce(nonce.Load().(string), false), nil })
@@ -595,18 +611,18 @@ func TestWaitHarnessReady_DeadlineRememberedPerNonce(t *testing.T) {
 	mgr := newReadyTestManager(rt)
 	mgr.readyTimings = timings
 
-	w0 := warns.n.Load()
+	w0 := warns.count()
 	start := time.Now()
 	mgr.waitHarnessReady(context.Background(), "test-agent", "")
 	if el := time.Since(start); el < timings.Deadline {
 		t.Fatalf("first wait %v, want the full deadline", el)
 	}
-	if got := warns.n.Load() - w0; got != 1 {
+	if got := warns.count() - w0; got != 1 {
 		t.Fatalf("deadline warns in first wait = %d, want 1", got)
 	}
 
 	before, _ := rt.snapshot()
-	w0 = warns.n.Load()
+	w0 = warns.count()
 	start = time.Now()
 	mgr.waitHarnessReady(context.Background(), "test-agent", "")
 	if el := time.Since(start); el > 100*time.Millisecond {
@@ -615,18 +631,18 @@ func TestWaitHarnessReady_DeadlineRememberedPerNonce(t *testing.T) {
 	if after, _ := rt.snapshot(); after-before != 1 {
 		t.Fatalf("second wait probed %d times, want 1", after-before)
 	}
-	if got := warns.n.Load() - w0; got != 0 {
+	if got := warns.count() - w0; got != 0 {
 		t.Fatalf("deadline warns in second wait for the same run = %d, want 0", got)
 	}
 
 	nonce.Store("bb22") // the harness restarted: a new init run
-	w0 = warns.n.Load()
+	w0 = warns.count()
 	start = time.Now()
 	mgr.waitHarnessReady(context.Background(), "test-agent", "")
 	if el := time.Since(start); el < timings.Deadline {
 		t.Fatalf("wait for a new run took %v, want the full deadline", el)
 	}
-	if got := warns.n.Load() - w0; got != 1 {
+	if got := warns.count() - w0; got != 1 {
 		t.Fatalf("deadline warns in wait for a new run = %d, want 1", got)
 	}
 	if n := mgr.readyMemos.size(); n != 1 {
@@ -803,5 +819,507 @@ func TestWaitHarnessReady_TimedOutRunSkipsWaitAfterFailedFirstProbe(t *testing.T
 	}
 	if after, _ := rt.snapshot(); after-before != 2 {
 		t.Fatalf("probes = %d, want 2 (failed, then same nonce)", after-before)
+	}
+}
+
+func assertAttrInt64(t *testing.T, attrs map[string]slog.Value, key string, want int64) {
+	t.Helper()
+	v, ok := attrs[key]
+	if !ok || v.Kind() != slog.KindInt64 || v.Int64() != want {
+		t.Errorf("%s = %v (present=%v, kind=%v), want %d", key, v, ok, v.Kind(), want)
+	}
+}
+
+func assertAttrBool(t *testing.T, attrs map[string]slog.Value, key string, want bool) {
+	t.Helper()
+	v, ok := attrs[key]
+	if !ok || v.Kind() != slog.KindBool || v.Bool() != want {
+		t.Errorf("%s = %v (present=%v, kind=%v), want %v", key, v, ok, v.Kind(), want)
+	}
+}
+
+// fakeReadyClock is a deterministic clock, sleep, and probe-context hook with
+// no real waits, no real timers, and no time-of-day dependence.
+type fakeReadyClock struct {
+	mu  sync.Mutex
+	cur time.Time
+}
+
+func newFakeReadyClock() *fakeReadyClock {
+	return &fakeReadyClock{cur: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+}
+
+func (c *fakeReadyClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cur
+}
+
+func (c *fakeReadyClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.cur = c.cur.Add(d)
+	c.mu.Unlock()
+}
+
+func (c *fakeReadyClock) sleep(ctx context.Context, d time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	c.advance(d)
+	return true
+}
+
+func (c *fakeReadyClock) probeCtx(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithCancel(ctx)
+}
+
+func (c *fakeReadyClock) timings(poll, deadline time.Duration) harnessReadyTimings {
+	return harnessReadyTimings{
+		PollInterval:    poll,
+		Deadline:        deadline,
+		Settle:          50 * time.Millisecond,
+		SettleFallback:  8 * time.Second,
+		now:             c.now,
+		sleep:           c.sleep,
+		probeTimeoutCtx: c.probeCtx,
+	}
+}
+
+func hookProbeNoSession(nonce string) string {
+	return probeOutputMtime(0, 1001, strings.TrimSuffix(state.FormatInitRun(nonce, state.ReadyModeHook), "\n"), "", 0)
+}
+
+// TestWaitHarnessReady_DeadlineWarningKeepsLastCompletedProbe checks that when
+// the final probe's exec timeout is clipped by the readiness deadline and fails
+// with DeadlineExceeded, the warning reports the last completed probe's mode
+// and reason (not the clipped probe's error), records completed_probes,
+// final_probe_cut_by_deadline, and final_probe_error, and marks the hook-mode
+// nonce as timed out.
+func TestWaitHarnessReady_DeadlineWarningKeepsLastCompletedProbe(t *testing.T) {
+	warns := captureDeadlineWarns(t, "test-agent")
+	clk := newFakeReadyClock()
+	rt := newFakeReadyRuntime(func(n int) (string, error) {
+		switch n {
+		case 1:
+			clk.advance(50 * time.Millisecond)
+			return hookProbeNoSession("aa11"), nil
+		case 2:
+			clk.advance(50 * time.Millisecond)
+			return hookProbeNonce("aa11", false), nil
+		default:
+			clk.advance(100 * time.Millisecond)
+			return "", fmt.Errorf("docker exec: %w", context.DeadlineExceeded)
+		}
+	})
+	mgr := &AgentManager{
+		Runtime:      rt,
+		readyTimings: clk.timings(400*time.Millisecond, time.Second),
+	}
+
+	mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+	recs := warns.snapshot()
+	if len(recs) != 1 {
+		t.Fatalf("deadline warns = %d, want 1", len(recs))
+	}
+	got := recs[0]
+	if got["mode"].String() != state.ReadyModeHook {
+		t.Errorf("mode = %q, want %q", got["mode"].String(), state.ReadyModeHook)
+	}
+	if got["reason"].String() != "ready marker missing" {
+		t.Errorf("reason = %q, want %q", got["reason"].String(), "ready marker missing")
+	}
+	assertAttrInt64(t, got, "completed_probes", 2)
+	assertAttrBool(t, got, "final_probe_cut_by_deadline", true)
+	assertAttrInt64(t, got, "waited_ms", 1000)
+	if fpe, ok := got["final_probe_error"]; !ok || !strings.Contains(fpe.String(), "context deadline exceeded") {
+		t.Errorf("final_probe_error = %v (present=%v), want substring %q", fpe, ok, "context deadline exceeded")
+	}
+	if !mgr.readyMemos.get("agent-1", "aa11").timedOut {
+		t.Errorf("readyMemos timedOut = false, want true for hook-mode nonce after clipped final probe")
+	}
+}
+
+// TestWaitHarnessReady_DeadlineWarningNoCompletedProbe checks that when no
+// probe completes before the deadline, the warning reports the probe failure,
+// completed_probes=0, and final_probe_cut_by_deadline=true (without duplicating
+// the error into final_probe_error).
+func TestWaitHarnessReady_DeadlineWarningNoCompletedProbe(t *testing.T) {
+	warns := captureDeadlineWarns(t, "test-agent")
+	clk := newFakeReadyClock()
+	rt := newFakeReadyRuntime(func(int) (string, error) {
+		clk.advance(500 * time.Millisecond)
+		return "", fmt.Errorf("docker exec: %w", context.DeadlineExceeded)
+	})
+	mgr := &AgentManager{
+		Runtime:      rt,
+		readyTimings: clk.timings(200*time.Millisecond, 500*time.Millisecond),
+	}
+
+	mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+	recs := warns.snapshot()
+	if len(recs) != 1 {
+		t.Fatalf("deadline warns = %d, want 1", len(recs))
+	}
+	got := recs[0]
+	if got["mode"].String() != readyModeNoInitRun {
+		t.Errorf("mode = %q, want %q", got["mode"].String(), readyModeNoInitRun)
+	}
+	if !strings.Contains(got["reason"].String(), "context deadline exceeded") {
+		t.Errorf("reason = %q, want substring %q", got["reason"].String(), "context deadline exceeded")
+	}
+	assertAttrInt64(t, got, "completed_probes", 0)
+	assertAttrBool(t, got, "final_probe_cut_by_deadline", true)
+	if _, present := got["final_probe_error"]; present {
+		t.Errorf("final_probe_error should not be set when no probe completed, got %v", got["final_probe_error"])
+	}
+}
+
+// TestWaitHarnessReady_DeadlineWarningNoCompletedProbeReasonSanitizedAndBounded
+// checks that when no probe completes before the deadline, the warning's reason
+// redacts secrets and bounds oversized runtime errors.
+func TestWaitHarnessReady_DeadlineWarningNoCompletedProbeReasonSanitizedAndBounded(t *testing.T) {
+	warns := captureDeadlineWarns(t, "test-agent")
+	clk := newFakeReadyClock()
+	const secret = "s3cr3tTok3nVal98765"
+	longErr := "exec failed: Authorization: Bearer " + secret + "; SCION_TOKEN=" + secret + "; " + strings.Repeat("detail ", logging.MaxSanitizedTextBytes/4)
+	rt := newFakeReadyRuntime(func(int) (string, error) {
+		clk.advance(500 * time.Millisecond)
+		return "", errors.New(longErr)
+	})
+	mgr := &AgentManager{
+		Runtime:      rt,
+		readyTimings: clk.timings(200*time.Millisecond, 500*time.Millisecond),
+	}
+
+	mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+	recs := warns.snapshot()
+	if len(recs) != 1 {
+		t.Fatalf("deadline warns = %d, want 1", len(recs))
+	}
+	got := recs[0]
+	assertAttrInt64(t, got, "completed_probes", 0)
+	if _, present := got["final_probe_error"]; present {
+		t.Errorf("final_probe_error should not be set when no probe completed, got %v", got["final_probe_error"])
+	}
+	reason := got["reason"].String()
+	if !strings.HasPrefix(reason, "probe failed: ") {
+		t.Errorf("reason = %q, want prefix %q", reason, "probe failed: ")
+	}
+	if strings.Contains(reason, secret) {
+		t.Errorf("reason leaked secret: %q", reason)
+	}
+	if !strings.Contains(reason, logging.RedactedMarker) {
+		t.Errorf("reason = %q, want %q", reason, logging.RedactedMarker)
+	}
+	if !strings.Contains(reason, "...[truncated,") {
+		t.Errorf("reason was not truncated: len=%d", len(reason))
+	}
+	const maxReasonLen = len("probe failed: ") + logging.MaxSanitizedTextBytes + 64
+	if len(reason) > maxReasonLen {
+		t.Errorf("reason length = %d, want <= %d", len(reason), maxReasonLen)
+	}
+}
+
+// TestWaitHarnessReady_DeadlineWarningExactlyAtDeadline checks boundary cases
+// where the clock lands exactly on the deadline (remaining == 0).
+func TestWaitHarnessReady_DeadlineWarningExactlyAtDeadline(t *testing.T) {
+	t.Run("first probe completes exactly at deadline", func(t *testing.T) {
+		warns := captureDeadlineWarns(t, "test-agent")
+		clk := newFakeReadyClock()
+		rt := newFakeReadyRuntime(func(int) (string, error) {
+			clk.advance(500 * time.Millisecond)
+			return hookProbeNonce("aa11", false), nil
+		})
+		mgr := &AgentManager{
+			Runtime:      rt,
+			readyTimings: clk.timings(200*time.Millisecond, 500*time.Millisecond),
+		}
+
+		mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+		if probes, _ := rt.snapshot(); probes != 1 {
+			t.Fatalf("probes = %d, want 1", probes)
+		}
+		recs := warns.snapshot()
+		if len(recs) != 1 {
+			t.Fatalf("deadline warns = %d, want 1", len(recs))
+		}
+		got := recs[0]
+		if got["mode"].String() != state.ReadyModeHook {
+			t.Errorf("mode = %q, want %q", got["mode"].String(), state.ReadyModeHook)
+		}
+		if got["reason"].String() != "ready marker missing" {
+			t.Errorf("reason = %q, want %q", got["reason"].String(), "ready marker missing")
+		}
+		assertAttrInt64(t, got, "completed_probes", 1)
+		if _, present := got["final_probe_cut_by_deadline"]; present {
+			t.Errorf("final_probe_cut_by_deadline should not be set when final probe completed, got %v", got["final_probe_cut_by_deadline"])
+		}
+		if _, present := got["final_probe_error"]; present {
+			t.Errorf("final_probe_error should not be set when final probe completed, got %v", got["final_probe_error"])
+		}
+	})
+
+	t.Run("final probe starts at deadline and is cut", func(t *testing.T) {
+		warns := captureDeadlineWarns(t, "test-agent")
+		clk := newFakeReadyClock()
+		rt := newFakeReadyRuntime(func(n int) (string, error) {
+			if n == 1 {
+				return hookProbeNonce("aa11", false), nil
+			}
+			return "", context.DeadlineExceeded
+		})
+		mgr := &AgentManager{
+			Runtime:      rt,
+			readyTimings: clk.timings(200*time.Millisecond, 200*time.Millisecond),
+		}
+
+		mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+		if probes, _ := rt.snapshot(); probes != 2 {
+			t.Fatalf("probes = %d, want 2", probes)
+		}
+		recs := warns.snapshot()
+		if len(recs) != 1 {
+			t.Fatalf("deadline warns = %d, want 1", len(recs))
+		}
+		got := recs[0]
+		if got["mode"].String() != state.ReadyModeHook {
+			t.Errorf("mode = %q, want %q", got["mode"].String(), state.ReadyModeHook)
+		}
+		if got["reason"].String() != "ready marker missing" {
+			t.Errorf("reason = %q, want %q", got["reason"].String(), "ready marker missing")
+		}
+		assertAttrInt64(t, got, "completed_probes", 1)
+		assertAttrBool(t, got, "final_probe_cut_by_deadline", true)
+		if fpe, ok := got["final_probe_error"]; !ok || !strings.Contains(fpe.String(), "context deadline exceeded") {
+			t.Errorf("final_probe_error = %v (present=%v), want substring %q", fpe, ok, "context deadline exceeded")
+		}
+	})
+
+	t.Run("final probe starts at deadline and completes", func(t *testing.T) {
+		warns := captureDeadlineWarns(t, "test-agent")
+		clk := newFakeReadyClock()
+		rt := newFakeReadyRuntime(func(n int) (string, error) {
+			if n == 1 {
+				return hookProbeNoSession("aa11"), nil
+			}
+			return hookProbeNonce("aa11", false), nil
+		})
+		mgr := &AgentManager{
+			Runtime:      rt,
+			readyTimings: clk.timings(200*time.Millisecond, 200*time.Millisecond),
+		}
+
+		mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+		if probes, _ := rt.snapshot(); probes != 2 {
+			t.Fatalf("probes = %d, want 2", probes)
+		}
+		recs := warns.snapshot()
+		if len(recs) != 1 {
+			t.Fatalf("deadline warns = %d, want 1", len(recs))
+		}
+		got := recs[0]
+		if got["mode"].String() != state.ReadyModeHook {
+			t.Errorf("mode = %q, want %q", got["mode"].String(), state.ReadyModeHook)
+		}
+		if got["reason"].String() != "ready marker missing" {
+			t.Errorf("reason = %q, want %q", got["reason"].String(), "ready marker missing")
+		}
+		assertAttrInt64(t, got, "completed_probes", 2)
+		if _, present := got["final_probe_cut_by_deadline"]; present {
+			t.Errorf("final_probe_cut_by_deadline should not be set when final probe completed, got %v", got["final_probe_cut_by_deadline"])
+		}
+		if _, present := got["final_probe_error"]; present {
+			t.Errorf("final_probe_error should not be set when final probe completed, got %v", got["final_probe_error"])
+		}
+	})
+}
+
+// TestWaitHarnessReady_DeadlineWarningNonDeadlineFinalError checks that a
+// non-deadline exec error on the final probe preserves the last completed
+// probe's result, records final_probe_error, and does not set
+// final_probe_cut_by_deadline.
+func TestWaitHarnessReady_DeadlineWarningNonDeadlineFinalError(t *testing.T) {
+	warns := captureDeadlineWarns(t, "test-agent")
+	clk := newFakeReadyClock()
+	rt := newFakeReadyRuntime(func(n int) (string, error) {
+		if n == 1 {
+			return hookProbeNonce("aa11", false), nil
+		}
+		// Started at t=600ms with 400ms remaining (< readyProbeExecTimeout=5s,
+		// so clipped is true) and finishes at t=1s with a non-deadline error.
+		clk.advance(400 * time.Millisecond)
+		return "", errors.New("transient exec failure")
+	})
+	mgr := &AgentManager{
+		Runtime:      rt,
+		readyTimings: clk.timings(600*time.Millisecond, time.Second),
+	}
+
+	mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+	recs := warns.snapshot()
+	if len(recs) != 1 {
+		t.Fatalf("deadline warns = %d, want 1", len(recs))
+	}
+	got := recs[0]
+	if got["mode"].String() != state.ReadyModeHook {
+		t.Errorf("mode = %q, want %q", got["mode"].String(), state.ReadyModeHook)
+	}
+	if got["reason"].String() != "ready marker missing" {
+		t.Errorf("reason = %q, want %q", got["reason"].String(), "ready marker missing")
+	}
+	assertAttrInt64(t, got, "completed_probes", 1)
+	if _, present := got["final_probe_cut_by_deadline"]; present {
+		t.Errorf("final_probe_cut_by_deadline should not be set for non-deadline error, got %v", got["final_probe_cut_by_deadline"])
+	}
+	if fpe, ok := got["final_probe_error"]; !ok || fpe.String() != "transient exec failure" {
+		t.Errorf("final_probe_error = %v (present=%v), want %q", fpe, ok, "transient exec failure")
+	}
+}
+
+// TestWaitHarnessReady_DeadlineWarningFinalProbeErrorSanitizedAndBounded checks
+// that final_probe_error redacts secrets and bounds oversized runtime errors.
+func TestWaitHarnessReady_DeadlineWarningFinalProbeErrorSanitizedAndBounded(t *testing.T) {
+	warns := captureDeadlineWarns(t, "test-agent")
+	clk := newFakeReadyClock()
+	const secret = "s3cr3tTok3nVal98765"
+	longErr := "exec failed: Authorization: Bearer " + secret + "; SCION_TOKEN=" + secret + "; " + strings.Repeat("detail ", logging.MaxSanitizedTextBytes/4)
+	rt := newFakeReadyRuntime(func(n int) (string, error) {
+		if n == 1 {
+			return hookProbeNonce("aa11", false), nil
+		}
+		clk.advance(400 * time.Millisecond)
+		return "", errors.New(longErr)
+	})
+	mgr := &AgentManager{
+		Runtime:      rt,
+		readyTimings: clk.timings(600*time.Millisecond, time.Second),
+	}
+
+	mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+	recs := warns.snapshot()
+	if len(recs) != 1 {
+		t.Fatalf("deadline warns = %d, want 1", len(recs))
+	}
+	got := recs[0]
+	fpe, ok := got["final_probe_error"]
+	if !ok {
+		t.Fatalf("final_probe_error missing")
+	}
+	val := fpe.String()
+	if strings.Contains(val, secret) {
+		t.Errorf("final_probe_error leaked secret: %q", val)
+	}
+	if !strings.Contains(val, logging.RedactedMarker) {
+		t.Errorf("final_probe_error = %q, want %q", val, logging.RedactedMarker)
+	}
+	if !strings.Contains(val, "...[truncated,") {
+		t.Errorf("final_probe_error was not truncated: len=%d", len(val))
+	}
+	if len(val) > logging.MaxSanitizedTextBytes+64 {
+		t.Errorf("final_probe_error length = %d, want <= %d", len(val), logging.MaxSanitizedTextBytes+64)
+	}
+}
+
+// TestWaitHarnessReady_DeadlineWarningUnclippedTimeoutNotMarkedCut checks that
+// when the final probe had the full readyProbeExecTimeout (not clipped by the
+// deadline) and timed out, it preserves the last completed probe without
+// setting final_probe_cut_by_deadline.
+func TestWaitHarnessReady_DeadlineWarningUnclippedTimeoutNotMarkedCut(t *testing.T) {
+	warns := captureDeadlineWarns(t, "test-agent")
+	clk := newFakeReadyClock()
+	rt := newFakeReadyRuntime(func(n int) (string, error) {
+		if n == 1 {
+			return hookProbeNonce("aa11", false), nil
+		}
+		// Started at t=4s with 6s remaining (> readyProbeExecTimeout=5s),
+		// so exec timeout was not clipped by the readiness deadline.
+		clk.advance(6 * time.Second)
+		return "", context.DeadlineExceeded
+	})
+	mgr := &AgentManager{
+		Runtime:      rt,
+		readyTimings: clk.timings(4*time.Second, 10*time.Second),
+	}
+
+	mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+	recs := warns.snapshot()
+	if len(recs) != 1 {
+		t.Fatalf("deadline warns = %d, want 1", len(recs))
+	}
+	got := recs[0]
+	if got["mode"].String() != state.ReadyModeHook {
+		t.Errorf("mode = %q, want %q", got["mode"].String(), state.ReadyModeHook)
+	}
+	if got["reason"].String() != "ready marker missing" {
+		t.Errorf("reason = %q, want %q", got["reason"].String(), "ready marker missing")
+	}
+	assertAttrInt64(t, got, "completed_probes", 1)
+	if _, present := got["final_probe_cut_by_deadline"]; present {
+		t.Errorf("final_probe_cut_by_deadline should not be set when probe was not clipped, got %v", got["final_probe_cut_by_deadline"])
+	}
+	if fpe, ok := got["final_probe_error"]; !ok || !strings.Contains(fpe.String(), "context deadline exceeded") {
+		t.Errorf("final_probe_error = %v (present=%v), want substring %q", fpe, ok, "context deadline exceeded")
+	}
+}
+
+// TestWaitHarnessReady_DeadlineWarningProbeCtxExpiredWithPlainError checks that
+// when a clipped final probe's context expires and the runtime returns a plain
+// error that does not wrap context.DeadlineExceeded (such as exec.CommandContext
+// killing docker with "signal: killed"), final_probe_cut_by_deadline=true is
+// still logged via pctx.Err() and the last completed probe is reported.
+func TestWaitHarnessReady_DeadlineWarningProbeCtxExpiredWithPlainError(t *testing.T) {
+	warns := captureDeadlineWarns(t, "test-agent")
+	clk := newFakeReadyClock()
+	var ctxCalls atomic.Int32
+	rt := newFakeReadyRuntime(func(n int) (string, error) {
+		if n == 1 {
+			return hookProbeNonce("aa11", false), nil
+		}
+		clk.advance(400 * time.Millisecond)
+		return "", errors.New("docker failed: signal: killed")
+	})
+	timings := clk.timings(600*time.Millisecond, time.Second)
+	timings.probeTimeoutCtx = func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		if ctxCalls.Add(1) == 1 {
+			return context.WithCancel(ctx)
+		}
+		// Already-expired deadline creates no real timer and sets pctx.Err() to
+		// context.DeadlineExceeded while keeping ctx live.
+		return context.WithDeadline(ctx, time.Unix(0, 0))
+	}
+	mgr := &AgentManager{
+		Runtime:      rt,
+		readyTimings: timings,
+	}
+
+	mgr.waitHarnessReady(context.Background(), "test-agent", "")
+
+	recs := warns.snapshot()
+	if len(recs) != 1 {
+		t.Fatalf("deadline warns = %d, want 1", len(recs))
+	}
+	got := recs[0]
+	if got["mode"].String() != state.ReadyModeHook {
+		t.Errorf("mode = %q, want %q", got["mode"].String(), state.ReadyModeHook)
+	}
+	if got["reason"].String() != "ready marker missing" {
+		t.Errorf("reason = %q, want %q", got["reason"].String(), "ready marker missing")
+	}
+	assertAttrInt64(t, got, "completed_probes", 1)
+	assertAttrBool(t, got, "final_probe_cut_by_deadline", true)
+	if fpe, ok := got["final_probe_error"]; !ok || fpe.String() != "docker failed: signal: killed" {
+		t.Errorf("final_probe_error = %v (present=%v), want %q", fpe, ok, "docker failed: signal: killed")
+	}
+	if !mgr.readyMemos.get("agent-1", "aa11").timedOut {
+		t.Errorf("readyMemos timedOut = false, want true for hook-mode nonce after clipped final probe")
 	}
 }
