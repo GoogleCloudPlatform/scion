@@ -3640,11 +3640,15 @@ func isCompressBypassPath(path string) bool {
 					// POST /api/v1/agents/{id}/trajectory/segments:prepare
 					// returns a signed or capability upload URL;
 					// GET /api/v1/agents/{id}/trajectory/segments/{segmentId}/download
-					// returns a short-lived signed GET download URL.
+					// and GET /api/v1/agents/{id}/trajectory/runs/{runId}/sessions/{sessionId}/download
+					// return short-lived signed GET download URLs.
 					if i+3 < len(segs) && segs[i+3] == "segments:prepare" {
 						return true
 					}
 					if i+5 < len(segs) && segs[i+3] == "segments" && segs[i+5] == "download" {
+						return true
+					}
+					if i+7 < len(segs) && segs[i+3] == "runs" && segs[i+5] == "sessions" && segs[i+7] == "download" {
 						return true
 					}
 				}

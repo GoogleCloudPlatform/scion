@@ -195,6 +195,9 @@ type Client interface {
 	// Usage returns the Track 1 token usage read operations interface.
 	Usage() UsageService
 
+	// Trajectories returns the Track 2 trajectory read operations interface.
+	Trajectories() TrajectoryService
+
 	// Experiments returns the resolved experiment flag read operations interface.
 	Experiments() ExperimentService
 
@@ -247,6 +250,7 @@ type client struct {
 	myDecisions           *myDecisionService
 	commandRequests       *commandRequestService
 	usage                 *usageService
+	trajectories          *trajectoryService
 	experiments           *experimentService
 
 	// pluginName, when set (WithPluginName), is sent as
@@ -320,6 +324,7 @@ func New(baseURL string, opts ...Option) (Client, error) {
 	c.myDecisions = &myDecisionService{c: c}
 	c.commandRequests = &commandRequestService{c: c}
 	c.usage = &usageService{c: c}
+	c.trajectories = &trajectoryService{c: c}
 	c.experiments = &experimentService{c: c}
 
 	return c, nil
@@ -541,6 +546,11 @@ func (c *client) CommandRequests() CommandRequestService {
 
 func (c *client) Usage() UsageService {
 	return c.usage
+}
+
+// Trajectories returns the Track 2 trajectory read operations interface.
+func (c *client) Trajectories() TrajectoryService {
+	return c.trajectories
 }
 
 // get performs an HTTP GET request.

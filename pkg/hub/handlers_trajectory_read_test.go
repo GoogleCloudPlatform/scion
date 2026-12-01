@@ -266,17 +266,55 @@ func TestTrajectoryRead_AuthzMatrixAndReadAudit(t *testing.T) {
 	require.Equal(t, http.StatusOK, doTrajectoryUserGet(t, srv, dlPath, hubAdminTok).Code)
 	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 3)
 
-	// 7. Scoped UATs are refused (session-only in P5; project.trajectory.read has no UATScope).
-	uatAdmin, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminA.ID), CreateTokenParams{
+	// 7. Scoped UATs: require project_trajectory:read on the agent's project
+	// (p7-followups #7). Without the scope or on another project -> 403; with
+	// project_trajectory:read on projA -> 200 and read-audited.
+	uatWithoutScope, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminA.ID), CreateTokenParams{
 		UserID:   adminA.ID,
-		Name:     "traj-uat-admin-session-only",
+		Name:     "traj-uat-without-scope",
 		Boundary: projectBoundary(projA.ID),
 		Scopes:   []string{"agent:read", "project:read"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, listPath, uatAdmin).Code)
-	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, dlPath, uatAdmin).Code)
+	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, listPath, uatWithoutScope).Code)
+	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, dlPath, uatWithoutScope).Code)
 	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 3)
+
+	uatWithScope, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminA.ID), CreateTokenParams{
+		UserID:   adminA.ID,
+		Name:     "traj-uat-with-scope",
+		Boundary: projectBoundary(projA.ID),
+		Scopes:   []string{"project_trajectory:read"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, doTrajectoryUserGet(t, srv, listPath, uatWithScope).Code)
+	assert.Equal(t, http.StatusOK, doTrajectoryUserGet(t, srv, dlPath, uatWithScope).Code)
+	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 4)
+
+	// UAT for adminA (who DOES have project.trajectory.read on projA) bounded
+	// to projB must still be denied 403 on projA's agent (proves UAT project
+	// boundary enforcement independent of underlying user role).
+	roleAdmin, err := s.GetRoleDefinitionByName(context.Background(), store.ProjectRoleAdmin, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(context.Background(), &store.RoleBinding{
+		ID:               api.NewUUID(),
+		RoleDefinitionID: roleAdmin.ID,
+		PrincipalType:    "user",
+		PrincipalID:      adminA.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projB.ID,
+	})
+	require.NoError(t, err)
+	uatWrongProject, _, err := srv.uatService.CreateTokenWithParams(rs4MintContext(adminA.ID), CreateTokenParams{
+		UserID:   adminA.ID,
+		Name:     "traj-uat-wrong-project",
+		Boundary: projectBoundary(projB.ID),
+		Scopes:   []string{"project_trajectory:read"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, listPath, uatWrongProject).Code)
+	assert.Equal(t, http.StatusForbidden, doTrajectoryUserGet(t, srv, dlPath, uatWrongProject).Code)
+	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 4)
 }
 
 func TestTrajectoryRead_ExperimentOffReturns404(t *testing.T) {
@@ -612,4 +650,38 @@ func TestTrajectoryRead_GCSSignedGET(t *testing.T) {
 	assert.Equal(t, telemetrycontract.DefaultTrajectoryDownloadURLExpiry, fakeGCS.lastOpts.Expires)
 	assert.Equal(t, trajectoryContentTypeGzip, fakeGCS.lastOpts.ResponseContentType)
 	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 1)
+}
+
+func TestRequireUserTrajectoryReadAuth_CredentialKinds(t *testing.T) {
+	srv := &Server{}
+	user := NewAuthenticatedUser("u-1", "u1@test.com", "U1", "member", string(ClientTypeWeb))
+	fed := NewFederatedUserIdentity("https://issuer.example", "sub-1", "u1@test.com", "U1", "member", nil)
+	cases := []struct {
+		name     string
+		identity Identity
+		kind     CredentialKind
+		want     int
+	}{
+		{"interactive", user, CredentialKindInteractive, http.StatusOK},
+		{"dev", user, CredentialKindDev, http.StatusOK},
+		{"uat", user, CredentialKindUAT, http.StatusOK},
+		{"federated user, federation credential", fed, CredentialKindFederation, http.StatusForbidden},
+		{"federated user, no credential context", fed, "", http.StatusForbidden},
+		{"broker on behalf of user", user, CredentialKindBroker, http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := contextWithIdentity(context.Background(), tc.identity)
+			if tc.kind != "" {
+				ctx = contextWithCredentialContext(ctx, CredentialContext{Kind: tc.kind})
+			}
+			req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+			rec := httptest.NewRecorder()
+			ok := srv.requireUserTrajectoryReadAuth(rec, req)
+			assert.Equal(t, tc.want == http.StatusOK, ok)
+			if !ok {
+				assert.Equal(t, tc.want, rec.Code)
+			}
+		})
+	}
 }

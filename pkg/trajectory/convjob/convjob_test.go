@@ -846,7 +846,12 @@ func TestParseStorageURL(t *testing.T) {
 // TestAC8_NoHubOrBrokerImportOfConvjob enforces contract-v3 §C AC8
 // transitively via `go list -f '{{range .Deps}}...'`:
 //   - pkg/hub and pkg/runtimebroker must never transitively depend on
-//     pkg/trajectory/convjob, pkg/trajectory/l1, or pkg/trajectory/convert.
+//     pkg/trajectory/convjob or pkg/trajectory/convert (pkg/trajectory/l1 is
+//     the shared path/marker package per contract-v3 §C and may be imported by
+//     pkg/hub for the read side).
+//   - pkg/trajectory/l1 must never transitively depend on
+//     pkg/trajectory/convjob or pkg/trajectory/convert (so l1 cannot become a
+//     back door into converter or convert-job code).
 //   - pkg/trajectory/convjob and pkg/trajectory/l1 must never transitively
 //     depend on pkg/hub or pkg/hubclient (no Hub client or token anywhere).
 func TestAC8_NoHubOrBrokerImportOfConvjob(t *testing.T) {
@@ -898,7 +903,17 @@ func TestAC8_NoHubOrBrokerImportOfConvjob(t *testing.T) {
 		[]string{"./pkg/hub/...", "./pkg/runtimebroker/..."},
 		[]string{
 			"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob",
-			"github.com/GoogleCloudPlatform/scion/pkg/trajectory/l1",
+			"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert",
+		},
+	)
+
+	// Guard against pkg/trajectory/l1 becoming a back door into converter or
+	// convert-job packages now that pkg/hub imports l1 for shared read-side
+	// path and marker helpers.
+	checkTransitive(
+		[]string{"./pkg/trajectory/l1"},
+		[]string{
+			"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convjob",
 			"github.com/GoogleCloudPlatform/scion/pkg/trajectory/convert",
 		},
 	)

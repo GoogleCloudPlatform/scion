@@ -641,3 +641,78 @@ func (s *TrajectorySegmentStore) ListCommittedTrajectorySegments(ctx context.Con
 	}
 	return out, hasMore, nil
 }
+
+// ListCommittedTrajectoryRuns implements store.TrajectorySegmentStore using a
+// single ANSI GROUP BY query over committed segments for (projectID, agentID)
+// ordered by run_id ASC with keyset pagination (afterRunID).
+func (s *TrajectorySegmentStore) ListCommittedTrajectoryRuns(ctx context.Context, projectID, agentID, afterRunID string, limit int) ([]*store.TrajectoryRunAggregate, bool, error) {
+	if agentID == "" {
+		return nil, false, fmt.Errorf("%w: agent_id is required", store.ErrInvalidInput)
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+
+	drv := s.client.Driver()
+	rawExpr := "(" + trajectorysegment.FieldByteEnd + " - " + trajectorysegment.FieldByteStart + ")"
+	sb := entsql.Dialect(drv.Dialect()).
+		Select(
+			trajectorysegment.FieldRunID,
+			"MIN("+trajectorysegment.FieldHarness+")",
+			"COUNT(*)",
+			sqlBigIntSumExpr(drv.Dialect(), rawExpr),
+			"MAX("+trajectorysegment.FieldCommittedAt+")",
+		).
+		From(entsql.Table(trajectorysegment.Table)).
+		Where(entsql.And(
+			entsql.EQ(trajectorysegment.FieldAgentID, agentID),
+			entsql.EQ(trajectorysegment.FieldStatus, telemetrycontract.TrajectorySegmentStatusCommitted),
+		)).
+		GroupBy(trajectorysegment.FieldRunID).
+		OrderBy(entsql.Asc(trajectorysegment.FieldRunID)).
+		Limit(limit + 1)
+	if projectID != "" {
+		sb.Where(entsql.EQ(trajectorysegment.FieldProjectID, projectID))
+	}
+	if afterRunID != "" {
+		sb.Where(entsql.GT(trajectorysegment.FieldRunID, afterRunID))
+	}
+
+	query, args := sb.Query()
+	var rows entsql.Rows
+	if err := drv.Query(ctx, query, args, &rows); err != nil {
+		if errors.Is(mapError(err), store.ErrNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]*store.TrajectoryRunAggregate, 0)
+	for rows.Next() {
+		var (
+			agg             store.TrajectoryRunAggregate
+			lastCommittedAt sql.NullString
+		)
+		if err := rows.Scan(&agg.RunID, &agg.Harness, &agg.SegmentCount, &agg.RawBytes, &lastCommittedAt); err != nil {
+			return nil, false, mapError(err)
+		}
+		if lastCommittedAt.Valid && lastCommittedAt.String != "" {
+			if t := parseAggregateTime(lastCommittedAt.String); !t.IsZero() {
+				utc := t.UTC()
+				agg.LastCommittedAt = &utc
+			}
+		}
+		out = append(out, &agg)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, mapError(err)
+	}
+
+	hasMore := false
+	if len(out) > limit {
+		hasMore = true
+		out = out[:limit]
+	}
+	return out, hasMore, nil
+}

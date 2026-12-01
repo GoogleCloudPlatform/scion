@@ -32,7 +32,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
-	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
@@ -172,11 +171,13 @@ func (s *Server) matchTrajectoryDownloadMAC(kid string, exp int64, got []byte, a
 }
 
 // isSignedTrajectoryContentRequest reports whether r has the shape of a
-// capability-URL trajectory segment content download: a credential-less GET of
-// /api/v1/agents/{id}/trajectory/segments/{segmentId}/content carrying exp and
-// sig query parameters. UnifiedAuthMiddleware lets such requests through
-// without an identity; handleAgentTrajectorySegmentContentRead verifies the
-// HMAC signature unconditionally before serving any bytes.
+// capability-URL trajectory content download: a credential-less GET of
+//   - /api/v1/agents/{id}/trajectory/segments/{segmentId}/content
+//   - /api/v1/agents/{id}/trajectory/runs/{runId}/sessions/{sessionId}/content
+//
+// carrying exp and sig query parameters. UnifiedAuthMiddleware lets such
+// requests through without an identity; the content handlers verify the HMAC
+// signature unconditionally before serving any bytes.
 func isSignedTrajectoryContentRequest(r *http.Request) bool {
 	if r.Method != http.MethodGet {
 		return false
@@ -189,7 +190,14 @@ func isSignedTrajectoryContentRequest(r *http.Request) bool {
 		return false
 	}
 	parts := strings.Split(rest, "/")
-	if len(parts) != 5 || parts[0] == "" || parts[1] != "trajectory" || parts[2] != "segments" || parts[3] == "" || parts[4] != "content" {
+	isSegmentContent := len(parts) == 5 &&
+		parts[0] != "" && parts[1] == "trajectory" &&
+		parts[2] == "segments" && parts[3] != "" && parts[4] == "content"
+	isATIFContent := len(parts) == 7 &&
+		parts[0] != "" && parts[1] == "trajectory" &&
+		parts[2] == "runs" && parts[3] != "" &&
+		parts[4] == "sessions" && parts[5] != "" && parts[6] == "content"
+	if !isSegmentContent && !isATIFContent {
 		return false
 	}
 	if !strings.Contains(r.URL.RawQuery, "sig=") || !strings.Contains(r.URL.RawQuery, "exp=") {
@@ -199,10 +207,10 @@ func isSignedTrajectoryContentRequest(r *http.Request) bool {
 	return q.Get(skillFileSigParam) != "" && q.Get(skillFileExpParam) != ""
 }
 
-// requireUserTrajectoryReadAuth rejects agent-token callers (403),
-// unauthenticated callers (401), and scoped UATs (403 session_required /
-// GOV_PENDING). Agents must never read their own raw audit trail through the
-// user-facing trajectory read API, and UAT delegation is deferred to P7.
+// requireUserTrajectoryReadAuth rejects agent-token callers (403) and
+// unauthenticated callers (401). Both interactive user sessions and scoped
+// UATs (carrying project_trajectory:read, enforced by authorizeAgentTrajectoryRead)
+// are admitted. Agents must never read their own raw or converted audit trail.
 func (s *Server) requireUserTrajectoryReadAuth(w http.ResponseWriter, r *http.Request) bool {
 	ctx := r.Context()
 	if GetAgentIdentityFromContext(ctx) != nil {
@@ -210,14 +218,29 @@ func (s *Server) requireUserTrajectoryReadAuth(w http.ResponseWriter, r *http.Re
 			"Agent tokens cannot access trajectory read endpoints", nil)
 		return false
 	}
-	_, ok := s.requireSessionCredentialFor(w, ctx, authzop.ReasonGovernancePending)
-	return ok
+	if GetUserIdentityFromContext(ctx) == nil {
+		Unauthorized(w)
+		return false
+	}
+	// Admit only the credential kinds the catalog declares for these routes.
+	switch GetCredentialContextFromContext(ctx).Kind {
+	case CredentialKindInteractive, CredentialKindDev, CredentialKindUAT:
+	default:
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"Credential kind not allowed for trajectory reads", nil)
+		return false
+	}
+	return true
 }
 
 // authorizeAgentTrajectoryRead checks that the authenticated user principal
 // holds project.trajectory.read on agent's project. Never bundled into
 // agent.read; cross-project callers are refused with 403.
 func (s *Server) authorizeAgentTrajectoryRead(w http.ResponseWriter, r *http.Request, agent *store.Agent) bool {
+	if s.authzService == nil {
+		RuntimeError(w, "Authorization service is not configured")
+		return false
+	}
 	if agent == nil || agent.ProjectID == "" {
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"Access denied: project.trajectory.read is required", nil)

@@ -261,6 +261,8 @@ var PermissionAllowedBoundaries = map[string][]BoundaryKind{
 	// project.chat_post's selector targets an existing project, like
 	// project.set_messaging_policy.
 	"project.chat_post": {BoundaryKindProject, BoundaryKindHub},
+	// project.trajectory.read targets an existing project's trajectories.
+	"project.trajectory.read": {BoundaryKindProject, BoundaryKindHub},
 	// project.list's selector lists projects on either boundary; a project
 	// token lists only its boundary project.
 	"project.list": {BoundaryKindProject, BoundaryKindHub},
@@ -460,6 +462,8 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 	"project.manage_system_one_instances": {TargetClassKindProjectScoped},
 	// project.chat_post targets an existing project's chat threads.
 	"project.chat_post": {TargetClassKindProjectScoped},
+	// project.trajectory.read targets an existing project's trajectories.
+	"project.trajectory.read": {TargetClassKindProjectScoped},
 	// project.list is a hub-level collection action (false in
 	// ProjectTargetApplicability), so hub-boundary mint needs a system grant.
 	"project.list": {TargetClassKindHubResource},

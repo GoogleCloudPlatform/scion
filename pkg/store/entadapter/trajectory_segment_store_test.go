@@ -411,3 +411,105 @@ func TestTrajectorySegmentStore_ListCommittedFiltersAndPaging(t *testing.T) {
 	assert.False(t, moreWP)
 	assert.Empty(t, wrongProj)
 }
+
+func TestTrajectorySegmentStore_ListCommittedTrajectoryRuns(t *testing.T) {
+	ctx := context.Background()
+	cs := newTestCompositeStore(t)
+	now := time.Date(2026, 11, 30, 20, 0, 0, 0, time.UTC)
+
+	commit := func(runID, harness, relPath string, byteStart, byteEnd int64, commitAt time.Time, tag byte) {
+		t.Helper()
+		seg, err := cs.PrepareTrajectorySegment(ctx, &store.TrajectorySegment{
+			HubID:              "hub-1",
+			OriginHubID:        "hub-1",
+			ProjectID:          "proj-1",
+			AgentID:            "agent-1",
+			RunID:              runID,
+			Harness:            harness,
+			NativeRelativePath: relPath,
+			ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+			Generation:         0,
+			ByteStart:          byteStart,
+			ByteEnd:            byteEnd,
+			RawSHA256:          strings.Repeat(string(tag), 64),
+			CompressedSize:     64,
+			CompressedSHA256:   strings.Repeat(string(tag), 64),
+			ObjectPath:         "hub-1/" + runID + "/" + string(tag) + ".seg.gz",
+			CreatedAt:          now,
+			PrepareExpiresAt:   now.Add(15 * time.Minute),
+		})
+		require.NoError(t, err)
+		_, err = cs.CommitTrajectorySegment(ctx, seg.ID, seg.ObjectPath+".manifest.json", commitAt, store.TrajectorySegmentCommitExpectation{
+			ByteEnd:          byteEnd,
+			RawSHA256:        seg.RawSHA256,
+			CompressedSize:   64,
+			CompressedSHA256: seg.CompressedSHA256,
+		})
+		require.NoError(t, err)
+	}
+
+	commit("run-older", "claude", ".claude/projects/-w/a.jsonl", 0, 100, now.Add(1*time.Minute), 'a')
+	commit("run-older", "claude", ".claude/projects/-w/a.jsonl", 100, 350, now.Add(2*time.Minute), 'b')
+	commit("run-newer", "codex", ".codex/sessions/b.jsonl", 0, 500, now.Add(5*time.Minute), 'c')
+
+	// Pending-only run must not appear.
+	_, err := cs.PrepareTrajectorySegment(ctx, &store.TrajectorySegment{
+		HubID:              "hub-1",
+		OriginHubID:        "hub-1",
+		ProjectID:          "proj-1",
+		AgentID:            "agent-1",
+		RunID:              "run-pending",
+		Harness:            "claude",
+		NativeRelativePath: ".claude/projects/-w/p.jsonl",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindJSONLAppend,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            50,
+		RawSHA256:          strings.Repeat("d", 64),
+		CompressedSize:     32,
+		CompressedSHA256:   strings.Repeat("d", 64),
+		ObjectPath:         "hub-1/run-pending/d.seg.gz",
+		CreatedAt:          now,
+		PrepareExpiresAt:   now.Add(15 * time.Minute),
+	})
+	require.NoError(t, err)
+
+	runs, hasMore, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-1", "agent-1", "", 10)
+	require.NoError(t, err)
+	assert.False(t, hasMore)
+	require.Len(t, runs, 2)
+
+	// Stable run_id ASC order: run-newer < run-older.
+	assert.Equal(t, "run-newer", runs[0].RunID)
+	assert.Equal(t, "codex", runs[0].Harness)
+	assert.Equal(t, int64(1), runs[0].SegmentCount)
+	assert.Equal(t, int64(500), runs[0].RawBytes)
+	require.NotNil(t, runs[0].LastCommittedAt)
+	assert.True(t, runs[0].LastCommittedAt.Equal(now.Add(5*time.Minute)))
+
+	assert.Equal(t, "run-older", runs[1].RunID)
+	assert.Equal(t, "claude", runs[1].Harness)
+	assert.Equal(t, int64(2), runs[1].SegmentCount)
+	assert.Equal(t, int64(350), runs[1].RawBytes)
+	require.NotNil(t, runs[1].LastCommittedAt)
+	assert.True(t, runs[1].LastCommittedAt.Equal(now.Add(2*time.Minute)))
+
+	// Keyset pagination.
+	p1, more1, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-1", "agent-1", "", 1)
+	require.NoError(t, err)
+	assert.True(t, more1)
+	require.Len(t, p1, 1)
+	assert.Equal(t, "run-newer", p1[0].RunID)
+
+	p2, more2, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-1", "agent-1", p1[0].RunID, 1)
+	require.NoError(t, err)
+	assert.False(t, more2)
+	require.Len(t, p2, 1)
+	assert.Equal(t, "run-older", p2[0].RunID)
+
+	// Mismatched project returns empty.
+	other, moreOther, err := cs.ListCommittedTrajectoryRuns(ctx, "proj-other", "agent-1", "", 10)
+	require.NoError(t, err)
+	assert.False(t, moreOther)
+	assert.Empty(t, other)
+}

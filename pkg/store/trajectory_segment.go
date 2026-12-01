@@ -148,6 +148,22 @@ type TrajectorySegmentStore interface {
 	// byte_start, id) order, along with hasMore indicating whether additional
 	// rows exist beyond filter.Offset+len(result).
 	ListCommittedTrajectorySegments(ctx context.Context, filter TrajectorySegmentListFilter) ([]*TrajectorySegment, bool, error)
+
+	// ListCommittedTrajectoryRuns returns per-run aggregate metadata across
+	// committed segments for an agent in stable keyset order (run_id ASC),
+	// starting strictly after afterRunID when non-empty, along with hasMore
+	// indicating whether additional runs exist beyond limit.
+	ListCommittedTrajectoryRuns(ctx context.Context, projectID, agentID, afterRunID string, limit int) ([]*TrajectoryRunAggregate, bool, error)
+}
+
+// TrajectoryRunAggregate holds per-run summary aggregates over committed raw
+// trajectory segments for an agent.
+type TrajectoryRunAggregate struct {
+	RunID           string
+	Harness         string
+	SegmentCount    int64
+	RawBytes        int64
+	LastCommittedAt *time.Time
 }
 
 // TrajectorySegmentListFilter scopes committed trajectory segment listing for an agent.

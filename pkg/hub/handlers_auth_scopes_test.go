@@ -68,11 +68,12 @@ func TestHandleAuthScopes_Authenticated(t *testing.T) {
 		if scope.Description == "" {
 			t.Errorf("scope %q has empty description", scope.ID)
 		}
-		if !strings.HasSuffix(scope.ID, ":"+scope.Action) {
-			t.Errorf("scope ID %q does not end in the action %q", scope.ID, ":"+scope.Action)
-		}
-		if expected := selectorForPermissionID(scope.PermissionID); scope.ID != expected {
-			t.Errorf("scope ID %q of permission %q does not match the derived selector %q", scope.ID, scope.PermissionID, expected)
+		if err := validateUATScopeFormat(permissions.Permission{
+			ID:       scope.PermissionID,
+			Action:   scope.Action,
+			UATScope: scope.ID,
+		}); err != nil {
+			t.Error(err)
 		}
 	}
 
@@ -338,20 +339,60 @@ func selectorForPermissionID(id string) string {
 	return strings.Join(segments[:last], "_") + ":" + segments[last]
 }
 
+// validateUATScopeFormat enforces that a permission's UATScope equals
+// selectorForPermissionID(perm.ID) and ends in ":" + perm.Action (or, for
+// multi-segment dotted IDs such as "project.trajectory.read" whose Action is
+// the underscore-joined suffix "trajectory_read" to avoid colliding with
+// (ResourceProject, ActionRead), that perm.Action equals strings.Join(segments[1:], "_")).
+func validateUATScopeFormat(perm permissions.Permission) error {
+	if perm.UATScope == "" {
+		return nil
+	}
+	expected := selectorForPermissionID(perm.ID)
+	if perm.UATScope != expected {
+		return fmt.Errorf("permission %q has UATScope %q, expected %q", perm.ID, perm.UATScope, expected)
+	}
+	if !strings.HasSuffix(perm.UATScope, ":"+perm.Action) {
+		segments := strings.Split(perm.ID, ".")
+		if len(segments) <= 2 || perm.Action != strings.Join(segments[1:], "_") {
+			return fmt.Errorf("permission %q has UATScope %q, which does not end in %q", perm.ID, perm.UATScope, ":"+perm.Action)
+		}
+	}
+	return nil
+}
+
 // TestUATScopes_FormatConsistency requires every selector to equal the one
 // selectorForPermissionID derives from its permission ID and to end in ":"
-// plus the permission's action.
+// plus the permission's action (with the narrow multi-segment dotted-ID
+// underscored-action exception).
 func TestUATScopes_FormatConsistency(t *testing.T) {
 	for _, perm := range permissions.Registry {
-		if perm.UATScope == "" {
-			continue
+		if err := validateUATScopeFormat(perm); err != nil {
+			t.Error(err)
 		}
-		if !strings.HasSuffix(perm.UATScope, ":"+perm.Action) {
-			t.Errorf("permission %q has UATScope %q, which does not end in %q", perm.ID, perm.UATScope, ":"+perm.Action)
-		}
-		if expected := selectorForPermissionID(perm.ID); perm.UATScope != expected {
-			t.Errorf("permission %q has UATScope %q, expected %q", perm.ID, perm.UATScope, expected)
-		}
+	}
+
+	// Prove that a genuinely mismatched scope or action still fails.
+	if err := validateUATScopeFormat(permissions.Permission{
+		ID:       "project.trajectory.read",
+		Action:   "trajectory_read",
+		UATScope: "project:trajectory_read",
+	}); err == nil {
+		t.Error("expected mismatched selector project:trajectory_read to fail")
+	}
+	if err := validateUATScopeFormat(permissions.Permission{
+		ID:       "project.trajectory.read",
+		Action:   "unrelated_action",
+		UATScope: "project_trajectory:read",
+	}); err == nil {
+		t.Error("expected mismatched action unrelated_action to fail")
+	}
+	if err := validateUATScopeFormat(permissions.Permission{
+		ID:       "project.read",
+		Action:   "write",
+		UATScope: "project:read",
+	}); err == nil {
+		t.Error("expected 2-segment action mismatch to fail")
 	}
 }
 

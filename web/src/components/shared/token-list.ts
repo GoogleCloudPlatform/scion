@@ -889,6 +889,14 @@ const FALLBACK_SCOPES: ScopeOption[] = [
     isAlias: false,
   },
   {
+    value: 'project_trajectory:read',
+    label: 'project_trajectory:read',
+    description:
+      'List and download unredacted Track 2 agent trajectory segments and converted ATIF sessions for a project (audit-logged; project owner/admin or hub admin)',
+    resource: 'project',
+    isAlias: false,
+  },
+  {
     value: 'quota:create',
     label: 'quota:create',
     description: 'Create limit definitions and entitlement bindings',
