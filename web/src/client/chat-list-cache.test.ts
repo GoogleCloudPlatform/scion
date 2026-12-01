@@ -19,7 +19,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
 vi.mock('./api.js', () => ({ apiFetch }));
 
-import { SharedJsonLoad, chatDMsLoad, chatSpacesLoad } from './chat-list-cache.js';
+import {
+  SharedJsonLoad,
+  chatDMsLoad,
+  chatSpacesLoad,
+  parseRetryAfterMs,
+} from './chat-list-cache.js';
 
 /** A fetcher whose calls resolve only when the test says so. */
 function deferredFetcher(): {
@@ -200,6 +205,68 @@ describe('SharedJsonLoad', () => {
     void load.load({ maxAgeMs: 5_000 });
     expect(f.calls).toBe(2);
   });
+
+  it('singleFlight keeps at most one request in flight and collapses concurrent refreshes into one trailing fetch', async () => {
+    const f = deferredFetcher();
+    const load = new SharedJsonLoad(f.fetchOnce, clock, { singleFlight: true });
+
+    const first = load.load();
+    expect(f.calls).toBe(1);
+
+    // Burst of event-driven refreshes while the first request is still in flight:
+    // none starts concurrently; all share one queued trailing follow-up.
+    const r1 = load.load({ startedAfter: now });
+    const r2 = load.load({ startedAfter: now + 1 });
+    const r3 = load.load({ singleFlight: true });
+    expect(f.calls).toBe(1);
+    expect(r2).toBe(r1);
+    expect(r3).toBe(r1);
+
+    // Settling the first triggers exactly one trailing request.
+    f.resolve(0, { n: 1 });
+    expect(await first).toEqual({ n: 1 });
+    // Flush microtasks so the trailing fetch starts.
+    await Promise.resolve();
+    expect(f.calls).toBe(2);
+
+    f.resolve(1, { n: 2 });
+    expect(await r1).toEqual({ n: 2 });
+    expect(await r2).toEqual({ n: 2 });
+    expect(await r3).toEqual({ n: 2 });
+  });
+
+  it('suppresses fetches during a cooldown window and resumes once it elapses', async () => {
+    const f = deferredFetcher();
+    const load = new SharedJsonLoad(f.fetchOnce, clock, { singleFlight: true });
+
+    load.setCooldown(3_000);
+    expect(await load.load()).toBeNull();
+    expect(await load.load({ maxAgeMs: 5_000 })).toBeNull();
+    expect(f.calls).toBe(0);
+
+    now += 2_999;
+    expect(await load.load()).toBeNull();
+    expect(f.calls).toBe(0);
+
+    now += 1;
+    const retry = load.load();
+    expect(f.calls).toBe(1);
+    f.resolve(0, { n: 7 });
+    expect(await retry).toEqual({ n: 7 });
+  });
+});
+
+describe('parseRetryAfterMs', () => {
+  it('parses integer seconds, HTTP dates, and clamps to [1s, 60s]', () => {
+    expect(parseRetryAfterMs(null)).toBe(2_000);
+    expect(parseRetryAfterMs('5')).toBe(5_000);
+    expect(parseRetryAfterMs('0')).toBe(1_000);
+    expect(parseRetryAfterMs('300')).toBe(60_000);
+    const now = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const fiveSecLater = new Date(now + 5_000).toUTCString();
+    expect(parseRetryAfterMs(fiveSecLater, now)).toBe(5_000);
+    expect(parseRetryAfterMs('not-a-date', now)).toBe(2_000);
+  });
 });
 
 describe('page-wide chat list loads', () => {
@@ -236,5 +303,18 @@ describe('page-wide chat list loads', () => {
   it('resolve null for a non-OK response', async () => {
     apiFetch.mockResolvedValue(new Response('{}', { status: 503 }));
     expect(await chatSpacesLoad.load()).toBeNull();
+  });
+
+  it('chatDMsLoad backs off on 429 Retry-After without hammering /api/v1/chat/dms', async () => {
+    apiFetch.mockResolvedValue(
+      new Response('{}', { status: 429, headers: { 'Retry-After': '5' } })
+    );
+    expect(await chatDMsLoad.load()).toBeNull();
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    // Subsequent calls inside the Retry-After window do not hit the network.
+    expect(await chatDMsLoad.load()).toBeNull();
+    expect(await chatDMsLoad.load({ maxAgeMs: 5_000 })).toBeNull();
+    expect(apiFetch).toHaveBeenCalledTimes(1);
   });
 });
