@@ -25,7 +25,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -265,11 +264,11 @@ func (h *evalInstTestHarness) seedInstance(t *testing.T, inst *store.SystemOneIn
 			inst.Auth.SecretName = secretKey
 		} else {
 			_, _, err := h.secrets.SecretBackend.Set(ctx, &secret.SetSecretInput{
-				Key:     inst.Auth.SecretName,
-				Value:   secretVal,
-				Scope:   store.ScopeHub,
-				ScopeID: h.srv.hubID,
-				Type:    store.SecretTypeVariable,
+				Name:       inst.Auth.SecretName,
+				Value:      secretVal,
+				SecretType: store.SecretTypeInternal,
+				Scope:      store.ScopeHub,
+				ScopeID:    h.srv.hubID,
 			})
 			require.NoError(t, err)
 		}
@@ -814,7 +813,7 @@ func TestProjectSystemOneEvaluationInstances_QuestionCountBoundaryAgreement(t *t
 			}
 		}
 		return spec.Spec{
-			Version:   spec.SpecVersion1,
+			Version:   spec.CurrentVersion,
 			Binding:   spec.Binding{Instance: inst.Name},
 			Questions: qs,
 		}
@@ -822,12 +821,12 @@ func TestProjectSystemOneEvaluationInstances_QuestionCountBoundaryAgreement(t *t
 
 	// 2. Portable spec validation agrees: 8 accepted, 9 refused.
 	sp8 := buildSpec(discoveredCap)
-	require.Empty(t, spec.ValidatePortable(&sp8, rawCaps.SpecLimits()), "spec validation must accept %d questions", discoveredCap)
+	require.NoError(t, spec.ValidatePortable(&sp8, rawCaps.SpecLimits()), "spec validation must accept %d questions", discoveredCap)
 
 	sp9 := buildSpec(discoveredCap + 1)
-	errs9 := spec.ValidatePortable(&sp9, rawCaps.SpecLimits())
-	require.NotEmpty(t, errs9, "spec validation must reject %d questions", discoveredCap+1)
-	assert.True(t, strings.Contains(errs9[0].Message, "1..8"), "unexpected validation error: %v", errs9)
+	err9 := spec.ValidatePortable(&sp9, rawCaps.SpecLimits())
+	require.Error(t, err9, "spec validation must reject %d questions", discoveredCap+1)
+	assert.Contains(t, err9.Error(), "1..8", "unexpected validation error: %v", err9)
 
 	// 3. Evaluate endpoint agrees (via spec validation): 8 accepted (200 success), 9 refused (400 invalid_rule, 0 I/O).
 	evalPath := "/api/v1/projects/" + h.project.ID + "/system-one/evaluations"
