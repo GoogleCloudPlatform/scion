@@ -2284,10 +2284,11 @@ func (s *PgWebChatStore) reconcileTopicConversations() error {
 	// conversation whose (surface, external_ref) is already held by another live
 	// conversation. Skipping those avoids tripping the partial unique index
 	// during startup Init().
+	convUUID := pgUUIDText("lower(t.conversation_id)")
 	conflictRows, err := s.db.QueryContext(ctx,
 		`SELECT t.id, c.id::text, other.id::text, c.surface, c.external_ref
 		   FROM webchat_topic t
-		   JOIN `+conversationsTable+` c ON c.id = t.conversation_id::uuid
+		   JOIN `+conversationsTable+` c ON c.id = `+convUUID+`
 		   JOIN `+conversationsTable+` other
 		     ON other.surface = c.surface
 		    AND other.external_ref = c.external_ref
@@ -2327,7 +2328,7 @@ func (s *PgWebChatStore) reconcileTopicConversations() error {
 		   FROM webchat_topic t
 		  WHERE t.conversation_id IS NOT NULL
 		    AND t.conversation_id <> ''
-		    AND c.id = t.conversation_id::uuid
+		    AND c.id = `+convUUID+`
 		    AND (
 		        c.display_name IS DISTINCT FROM t.name
 		        OR c.deleted_at IS DISTINCT FROM t.deleted_at

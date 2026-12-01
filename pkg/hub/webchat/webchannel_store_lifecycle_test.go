@@ -523,10 +523,10 @@ func testTopicReadsMalformedConversationIDParity(t *testing.T, wcs WebChatStore,
 	require.NoError(t, err)
 
 	// 5. On Postgres, also verify uppercase canonical UUID still matches conversations.id.
-	var upperTopicID string
+	var upperTopicID, upperConvID string
 	if isPostgres {
 		upperTopicID = uuid.NewString()
-		upperConvID := uuid.NewString()
+		upperConvID = uuid.NewString()
 		insertGroupConv(upperConvID, projA, upperTopicID, &archTime)
 		_, err = db.ExecContext(ctx, rebind(`
 			INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_at, last_activity_at)
@@ -549,6 +549,22 @@ func testTopicReadsMalformedConversationIDParity(t *testing.T, wcs WebChatStore,
 		CreatedAt:      oldActivity,
 		LastActivityAt: oldActivity,
 	}))
+
+	// 0. Startup migration reconcileTopicConversations must tolerate malformed
+	// conversation_id rows (and still reconcile valid and uppercase rows)
+	// rather than failing wcs.Init() with SQLSTATE 22P02.
+	_, err = db.ExecContext(ctx, rebind(`DELETE FROM webchat_migrations WHERE name = ?`), "topic_conversation_reconcile")
+	require.NoError(t, err)
+	require.NoError(t, wcs.Init(), "Init must tolerate malformed conversation_id during reconcileTopicConversations")
+
+	var activeDisplayName string
+	require.NoError(t, db.QueryRowContext(ctx, rebind(`SELECT display_name FROM conversations WHERE id = ?`), activeConvID).Scan(&activeDisplayName))
+	assert.Equal(t, "active", activeDisplayName, "reconcileTopicConversations must still converge valid rows")
+	if isPostgres {
+		var upperDisplayName string
+		require.NoError(t, db.QueryRowContext(ctx, rebind(`SELECT display_name FROM conversations WHERE id = ?`), upperConvID).Scan(&upperDisplayName))
+		assert.Equal(t, "upper-uuid", upperDisplayName, "reconcileTopicConversations must still converge uppercase canonical UUID rows on Postgres")
+	}
 
 	// 1. GetTopic on malformed, empty, valid active, valid archived (and uppercase on Postgres).
 	gotBad, err := wcs.GetTopic(ctx, badTopicID)
