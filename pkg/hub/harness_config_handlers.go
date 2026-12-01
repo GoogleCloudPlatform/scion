@@ -1011,8 +1011,20 @@ func validReimportSourceURLWithOptions(s string, multiProvider bool) bool {
 		return true
 	}
 	if idx := strings.IndexByte(s, '/'); idx > 0 {
-		if _, ok := config.DefaultAllowedSCMWebHost(s[:idx], multiProvider); ok {
-			return validRecordedSourceURL("https://" + s)
+		host := s[:idx]
+		// Only ASCII hostnames may match built-in SCM hosts so Unicode
+		// case-folding (e.g. 'İ' -> 'i') is refused.
+		ascii := true
+		for i := 0; i < len(host); i++ {
+			if host[i] >= 0x80 {
+				ascii = false
+				break
+			}
+		}
+		if ascii {
+			if _, ok := config.DefaultAllowedSCMWebHost(host, multiProvider); ok {
+				return validRecordedSourceURL("https://" + s)
+			}
 		}
 	}
 	return false
