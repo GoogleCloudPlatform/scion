@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
@@ -191,8 +190,9 @@ const (
 )
 
 // EncryptionVerifyReport is the result of VerifyEncryption: aggregate
-// counts only. Failures (record identities, never payloads) is excluded
-// from JSON; the CLI writes it only to a private report file.
+// counts only. Individual record failures (identities, never payloads) are
+// streamed to VerifyEncryption's onFailure callback as they are found
+// rather than held in memory.
 type EncryptionVerifyReport struct {
 	// OK is true when every row that holds a local payload authenticates
 	// in enc:v2: under an allowed writer key ID.
@@ -213,8 +213,6 @@ type EncryptionVerifyReport struct {
 	// FailedByReason counts failures by reason: a decrypt failure kind,
 	// invalid_payload, plaintext, v1 or v2_kid_not_allowed.
 	FailedByReason map[string]int `json:"failed_by_reason"`
-	// Failures lists every failing record (identity and reason only).
-	Failures []VerifyFailure `json:"-"`
 }
 
 // VerifyFailure identifies one record that failed verification: identity
@@ -236,9 +234,15 @@ type VerifyFailure struct {
 // key when c is a managed (keyring file) cipher writing enc:v2:; otherwise
 // empty, so every payload row fails. It is read-only and takes no policy
 // lock: the result is a point-in-time check, not a fence against
-// concurrent writes. A store error is returned; record failures are in
-// the report.
-func VerifyEncryption(ctx context.Context, st store.Store, c *secret.ValueCipher) (EncryptionVerifyReport, error) {
+// concurrent writes.
+//
+// When onFailure is non-nil, it is called for each failing record as it is
+// found — stored secret failures in ascending ID order, followed by pending
+// secret failures in ascending ID order — so callers can stream failures
+// without holding them in memory. A store error or an error returned by
+// onFailure stops the scan and is returned; otherwise record failures are
+// counted in the report.
+func VerifyEncryption(ctx context.Context, st store.Store, c *secret.ValueCipher, onFailure func(VerifyFailure) error) (EncryptionVerifyReport, error) {
 	r := EncryptionVerifyReport{FailedByReason: map[string]int{}, AllowedWriteKIDs: []string{}, AllowedSource: VerifyAllowedNone}
 	p, err := st.GetEncryptionPolicy(ctx)
 	switch {
@@ -269,14 +273,17 @@ func VerifyEncryption(ctx context.Context, st store.Store, c *secret.ValueCipher
 		}
 		r.Failed++
 		r.FailedByReason[reason]++
-		r.Failures = append(r.Failures, VerifyFailure{ID: row.ID, Key: row.Key, Scope: row.Scope, ScopeID: row.ScopeID, Pending: row.Pending, Reason: reason})
+		if onFailure != nil {
+			if err := onFailure(VerifyFailure{ID: row.ID, Key: row.Key, Scope: row.Scope, ScopeID: row.ScopeID, Pending: row.Pending, Reason: reason}); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return EncryptionVerifyReport{}, err
 	}
 	r.Scanned = n
-	sort.Slice(r.Failures, func(i, j int) bool { return r.Failures[i].ID < r.Failures[j].ID })
 	r.OK = r.Failed == 0 && r.Passed == r.Scanned
 	return r, nil
 }
