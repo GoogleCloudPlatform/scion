@@ -723,6 +723,106 @@ func TestCustomDefaultUserRole_RuntimeExperimentToggleEchoAndRename(t *testing.T
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	grantTestAssertHubMembersBoundTo(t, st, customRD.ID)
+
+	// (e) Experiment-on flow: rename custom role away (falls back to hub-member),
+	// then POST /api/v1/admin/roles creating a new role under the configured name ->
+	// hub-members immediately binds to the newly created role.
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+customRD.ID, updateRoleDefinitionRequest{
+		Name:        "runtime-toggle-custom-old",
+		Description: "renamed away to make room for new role",
+		Permissions: []string{"user.read", "broker.read"},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/admin/roles", createRoleDefinitionRequest{
+		Name:        customRD.Name,
+		Description: "newly created under configured default name",
+		ScopeType:   store.RoleScopeSystem,
+		Permissions: []string{"user.read", "broker.read"},
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var createdRD store.RoleDefinition
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createdRD))
+	grantTestAssertHubMembersBoundTo(t, st, createdRD.ID)
+
+	// (f) Delete while experiment off -> re-enable (stays hub-member) ->
+	// duplicate or import under the configured name immediately binds hub-members.
+	_, err = ops.Update(ctx, "experiments",
+		json.RawMessage(`{"overrides":{"`+experiments.CustomDefaultUserRole+`":false}}`), "admin", -1, "managed")
+	require.NoError(t, err)
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
+	rec = doRequest(t, srv, http.MethodDelete, "/api/v1/admin/roles/"+createdRD.ID, nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	_, err = ops.Update(ctx, "experiments",
+		json.RawMessage(`{"overrides":{"`+experiments.CustomDefaultUserRole+`":true}}`), "admin", -1, "managed")
+	require.NoError(t, err)
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
+	// Duplicate customRD (currently named runtime-toggle-custom-old) back to customRD.Name.
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/admin/roles/"+customRD.ID+"/duplicate", duplicateRoleDefinitionRequest{
+		Name: customRD.Name,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var dupRD store.RoleDefinition
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &dupRD))
+	grantTestAssertHubMembersBoundTo(t, st, dupRD.ID)
+
+	// (g) Edit from ineligible -> eligible without renaming: disable experiment,
+	// add skill.create to dupRD, re-enable experiment (hub-members stays hub-member
+	// due to role_ineligible), then remove skill.create keeping the same name ->
+	// hub-members immediately binds to dupRD.
+	_, err = ops.Update(ctx, "experiments",
+		json.RawMessage(`{"overrides":{"`+experiments.CustomDefaultUserRole+`":false}}`), "admin", -1, "managed")
+	require.NoError(t, err)
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+dupRD.ID, updateRoleDefinitionRequest{
+		Name:        dupRD.Name,
+		Description: "made ineligible while experiment off",
+		Permissions: []string{"user.read", "skill.create"},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	_, err = ops.Update(ctx, "experiments",
+		json.RawMessage(`{"overrides":{"`+experiments.CustomDefaultUserRole+`":true}}`), "admin", -1, "managed")
+	require.NoError(t, err)
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+dupRD.ID, updateRoleDefinitionRequest{
+		Name:        dupRD.Name,
+		Description: "made eligible again without renaming",
+		Permissions: []string{"user.read", "broker.read"},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	grantTestAssertHubMembersBoundTo(t, st, dupRD.ID)
+
+	// (h) Import under configured name after rename-away also reconciles immediately.
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+dupRD.ID, updateRoleDefinitionRequest{
+		Name:        "runtime-toggle-custom-dup-old",
+		Description: "renamed away before import",
+		Permissions: []string{"user.read", "broker.read"},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	grantTestAssertHubMembersBoundTo(t, st, hubMemberRD.ID)
+
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/admin/roles/import", map[string]any{
+		"version": "1",
+		"roles": []map[string]any{
+			{
+				"name":        customRD.Name,
+				"description": "imported under configured default name",
+				"scopeType":   store.RoleScopeSystem,
+				"permissions": []string{"user.read", "broker.read"},
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	importedRD, err := st.GetRoleDefinitionByName(ctx, customRD.Name, store.RoleScopeSystem)
+	require.NoError(t, err)
+	grantTestAssertHubMembersBoundTo(t, st, importedRD.ID)
 }
 
 func TestCustomDefaultUserRole_ReservedRoleNames(t *testing.T) {

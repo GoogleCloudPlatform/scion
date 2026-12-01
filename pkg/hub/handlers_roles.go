@@ -1047,6 +1047,8 @@ func (s *Server) createRoleDefinition(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 
+	s.reconcileHubMembersIfRoleMatchesDefault(r.Context(), created.ScopeType, created.Name)
+
 	slog.Info("role definition created",
 		"role_id", created.ID, "name", created.Name, "actor", user.Email())
 
@@ -1145,15 +1147,11 @@ func (s *Server) updateRoleDefinition(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
-	// If a system-scope role was renamed away from or onto the configured
-	// custom default_user_role, immediately reconcile hub-members so effective
-	// grants stay aligned with GET /admin/server-config warnings.
-	if existing.ScopeType == store.RoleScopeSystem && oldName != req.Name {
-		if activeDefault := s.configuredCustomDefaultUserRole(); activeDefault != "" &&
-			(oldName == activeDefault || req.Name == activeDefault) {
-			s.reconcileHubMembersDefaultRole(r.Context())
-		}
-	}
+	// If a system-scope role write touches the configured custom
+	// default_user_role (rename away/onto, or permission edit changing
+	// eligibility), immediately reconcile hub-members so effective grants stay
+	// aligned with GET /admin/server-config.
+	s.reconcileHubMembersIfRoleMatchesDefault(r.Context(), existing.ScopeType, oldName, req.Name)
 
 	s.publishConduitAuthzChanged(conduitAuthzMatch{})
 	slog.Info("role definition updated",
@@ -1260,6 +1258,8 @@ func (s *Server) duplicateRoleDefinition(w http.ResponseWriter, r *http.Request,
 		writeErrorFromErr(w, err, "")
 		return
 	}
+
+	s.reconcileHubMembersIfRoleMatchesDefault(r.Context(), created.ScopeType, created.Name)
 
 	slog.Info("role definition duplicated",
 		"source_id", sourceID, "new_role_id", created.ID,
@@ -1518,6 +1518,8 @@ func (s *Server) importRoleDefinitions(w http.ResponseWriter, r *http.Request, u
 		item.ID = created.ID
 		resp.Created++
 		resp.Items = append(resp.Items, item)
+
+		s.reconcileHubMembersIfRoleMatchesDefault(r.Context(), created.ScopeType, created.Name)
 
 		slog.Info("role definition imported",
 			"role_id", created.ID, "name", created.Name, "actor", user.Email())

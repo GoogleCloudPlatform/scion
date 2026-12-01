@@ -761,6 +761,29 @@ func (s *Server) reconcileHubMembersDefaultRoleFor(ctx context.Context, defaultR
 	}
 }
 
+// reconcileHubMembersIfRoleMatchesDefault reconciles the canonical hub-members
+// group binding when a system-scope role definition write (create, update,
+// duplicate, or import) touches a role whose old or new name matches the
+// configured custom server.auth.default_user_role.
+func (s *Server) reconcileHubMembersIfRoleMatchesDefault(ctx context.Context, scopeType string, names ...string) {
+	if s == nil || scopeType != store.RoleScopeSystem {
+		return
+	}
+	configured := s.DefaultUserRole()
+	if ops := s.GetOperationalSettings(); ops != nil {
+		configured = ops.Snapshot().DefaultUserRole
+	}
+	if isBuiltinDefaultUserRole(configured) || configured == store.UserRoleAdmin {
+		return
+	}
+	for _, n := range names {
+		if n == configured {
+			s.reconcileHubMembersDefaultRole(ctx)
+			return
+		}
+	}
+}
+
 // startupDefaultUserRoleConfig determines the effective default_user_role and
 // whether hub.custom_default_user_role is enabled during New(), before
 // OperationalSettings is attached by cmd/server_foreground.go.
