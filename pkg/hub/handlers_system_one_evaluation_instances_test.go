@@ -253,32 +253,37 @@ func (h *evalInstTestHarness) seedInstance(t *testing.T, inst *store.SystemOneIn
 		inst.Endpoint = h.tlsSrv.URL
 	}
 	if inst.Auth.Kind == "" {
-		inst.Auth.Kind = systemoneprovider.InstanceAuthAPIKey
-	}
-	if inst.Auth.SecretName == "" {
-		inst.Auth.SecretName = systemOneInstanceSecretKey(inst.ID)
+		inst.Auth.Kind = store.SystemOneAuthKindAPIKey
 	}
 	if inst.Revision == 0 {
 		inst.Revision = 1
 	}
-	require.NoError(t, h.store.CreateSystemOneInstance(ctx, inst))
 	if secretVal != "" {
-		_, _, err := h.secrets.SecretBackend.Set(ctx, &secret.SetSecretInput{
-			Key:     inst.Auth.SecretName,
-			Value:   secretVal,
-			Scope:   store.ScopeHub,
-			ScopeID: h.srv.hubID,
-			Type:    store.SecretTypeVariable,
-		})
-		require.NoError(t, err)
+		if inst.Auth.SecretName == "" {
+			secretKey, err := h.srv.setSystemOneInstanceSecret(ctx, inst.ID, secretVal, h.member.ID)
+			require.NoError(t, err)
+			inst.Auth.SecretName = secretKey
+		} else {
+			_, _, err := h.secrets.SecretBackend.Set(ctx, &secret.SetSecretInput{
+				Key:     inst.Auth.SecretName,
+				Value:   secretVal,
+				Scope:   store.ScopeHub,
+				ScopeID: h.srv.hubID,
+				Type:    store.SecretTypeVariable,
+			})
+			require.NoError(t, err)
+		}
 	}
+	require.NoError(t, h.store.CreateSystemOneInstance(ctx, inst))
+	h.secrets.reads.Store(0)
 	return inst
 }
 
 func (h *evalInstTestHarness) configureProjectEval(t *testing.T, proj *store.Project, mode string, allowlist, subset []string, def string) {
 	t.Helper()
 	ctx := context.Background()
-	require.NoError(t, h.store.SetProjectSystemOneInstances(ctx, proj.ID, allowlist))
+	_, _, err := h.store.SetProjectSystemOneInstances(ctx, proj.ID, allowlist)
+	require.NoError(t, err)
 	fresh, err := h.store.GetProject(ctx, proj.ID)
 	require.NoError(t, err)
 	if fresh.Annotations == nil {
@@ -310,15 +315,17 @@ func (h *evalInstTestHarness) sessionCC() CredentialContext {
 	return CredentialContext{Kind: CredentialKindInteractive, ID: "eval-inst-session"}
 }
 
-func (h *evalInstTestHarness) mintAgentToken(t *testing.T, proj *store.Project, role AgentRole) string {
+func (h *evalInstTestHarness) seedAgentIdent(t *testing.T, proj *store.Project, role AgentRole) (Identity, CredentialContext) {
 	t.Helper()
-	ctx := context.Background()
-	agent := seedExecutionAgent(t, h.store, proj.ID, h.member.ID)
-	agent.Role = string(role)
-	require.NoError(t, h.store.UpdateAgent(ctx, agent))
-	tok, err := h.srv.agentTokenService.GenerateAgentToken(agent.ID, proj.ID, ScopesForRole(role), nil)
-	require.NoError(t, err)
-	return tok
+	agentID := api.NewUUID()
+	seedExecutionAgent(t, h.store, agentID, proj.ID, []string{h.member.ID}, []string{h.member.ID})
+	agentIdent := &agentIdentityWrapper{AgentTokenClaims: &AgentTokenClaims{
+		ProjectID: proj.ID,
+		Scopes:    ScopesForRole(role),
+		Ancestry:  []string{h.member.ID},
+	}}
+	agentIdent.Subject = agentID
+	return agentIdent, CredentialContext{Kind: CredentialKindAgentJWT, ID: "ajwt-" + agentID[:8]}
 }
 
 // TestProjectSystemOneEvaluationInstances_CapabilityProjectionGolden verifies
@@ -326,12 +333,12 @@ func (h *evalInstTestHarness) mintAgentToken(t *testing.T, proj *store.Project, 
 // checked-in golden fixture, including effective-cap clamping from raw 64 -> 8,
 // is_default marking, MaxInputTokens clamping, and native_metrics projection.
 func TestProjectSystemOneEvaluationInstances_CapabilityProjectionGolden(t *testing.T) {
-	// Unit-check effective cap clamping across raw values.
-	assert.Equal(t, 8, effectiveEvaluationMaxQuestionsPerRequest(64), "raw 64 must clamp to spec.MaxQuestionsPerSpec (8)")
-	assert.Equal(t, 8, effectiveEvaluationMaxQuestionsPerRequest(8), "raw 8 stays 8")
-	assert.Equal(t, 4, effectiveEvaluationMaxQuestionsPerRequest(4), "more restrictive adapter cap (4) is preserved")
-	assert.Equal(t, 8, effectiveEvaluationMaxQuestionsPerRequest(0), "unspecified adapter cap defaults to spec.MaxQuestionsPerSpec (8)")
-	assert.Equal(t, 8, effectiveEvaluationMaxQuestionsPerRequest(-1), "negative adapter cap defaults to spec.MaxQuestionsPerSpec (8)")
+	// Unit-check effective cap clamping across raw values via shared SingleSpecQuestionLimit.
+	assert.Equal(t, 8, systemoneprovider.SingleSpecQuestionLimit(systemoneprovider.Capabilities{MaxQuestionsPerRequest: 64}), "raw 64 must clamp to spec.MaxQuestionsPerSpec (8)")
+	assert.Equal(t, 8, systemoneprovider.SingleSpecQuestionLimit(systemoneprovider.Capabilities{MaxQuestionsPerRequest: 8}), "raw 8 stays 8")
+	assert.Equal(t, 4, systemoneprovider.SingleSpecQuestionLimit(systemoneprovider.Capabilities{MaxQuestionsPerRequest: 4}), "more restrictive adapter cap (4) is preserved")
+	assert.Equal(t, 8, systemoneprovider.SingleSpecQuestionLimit(systemoneprovider.Capabilities{MaxQuestionsPerRequest: 0}), "unspecified adapter cap defaults to spec.MaxQuestionsPerSpec (8)")
+	assert.Equal(t, 8, systemoneprovider.SingleSpecQuestionLimit(systemoneprovider.Capabilities{MaxQuestionsPerRequest: -1}), "negative adapter cap defaults to spec.MaxQuestionsPerSpec (8)")
 
 	h := newEvalInstTestHarness(t, nil)
 
@@ -404,13 +411,11 @@ func TestProjectSystemOneEvaluationInstances_SchemaExcludesSecretsAndEndpoints(t
 		Endpoint: "https://internal-endpoint.example.invalid/v1/secret-path",
 		Location: "us-central1-sentinel",
 		Auth: store.SystemOneInstanceAuth{
-			Kind:                systemoneprovider.InstanceAuthAPIKey,
-			SecretName:          "systemone.instance.sentinel-secret-name",
-			HeaderName:          "X-Secret-Header-Sentinel",
-			Scopes:              []string{"https://www.googleapis.com/auth/cloud-platform"},
-			Audience:            "https://aud.example.invalid",
-			QuotaProject:        "quota-proj-sentinel",
-			ServiceAccountEmail: "sa-sentinel@proj.iam.gserviceaccount.com",
+			Kind:       store.SystemOneAuthKindAPIKey,
+			SecretName: "systemone.instance.sentinel-secret-name",
+			HeaderName: "X-Secret-Header-Sentinel",
+			Scopes:     []string{"https://www.googleapis.com/auth/cloud-platform"},
+			Audience:   "https://aud.example.invalid",
 		},
 		Options: map[string]string{
 			systemoneprovider.OptionSecretScope:  systemoneprovider.SecretScopeHub,
@@ -642,44 +647,44 @@ func TestProjectSystemOneEvaluationInstances_RefusalMatrixZeroIO(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 
 		// Unscoped UAT (lacks system_one:evaluate) -> 403.
-		unscopedUAT := evalInstMintUAT(t, h.srv, h.member, TokenBoundary{Kind: TokenBoundaryProject, ProjectID: h.project.ID}, "project:read")
+		unscopedUAT := evalInstMintUAT(t, h.srv, h.member, TokenBoundary{Kind: BoundaryKindProject, ProjectID: h.project.ID}, "project:read")
 		rec = evalInstDoBearerReq(t, h.srv, http.MethodGet, pathA, unscopedUAT, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 
 		// Other-project UAT with system_one:evaluate -> 403.
-		otherProjUAT := evalInstMintUAT(t, h.srv, h.member, TokenBoundary{Kind: TokenBoundaryProject, ProjectID: h.otherProject.ID}, "system_one:evaluate")
+		otherProjUAT := evalInstMintUAT(t, h.srv, h.member, TokenBoundary{Kind: BoundaryKindProject, ProjectID: h.otherProject.ID}, "system_one:evaluate")
 		rec = evalInstDoBearerReq(t, h.srv, http.MethodGet, pathA, otherProjUAT, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 
 		// Same-project UAT with system_one:evaluate -> 200.
-		sameProjUAT := evalInstMintUAT(t, h.srv, h.member, TokenBoundary{Kind: TokenBoundaryProject, ProjectID: h.project.ID}, "system_one:evaluate")
+		sameProjUAT := evalInstMintUAT(t, h.srv, h.member, TokenBoundary{Kind: BoundaryKindProject, ProjectID: h.project.ID}, "system_one:evaluate")
 		rec = evalInstDoBearerReq(t, h.srv, http.MethodGet, pathA, sameProjUAT, nil)
 		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 		// Hub-boundary UAT with system_one:evaluate -> 200.
-		hubUAT := evalInstMintUAT(t, h.srv, h.member, TokenBoundary{Kind: TokenBoundaryHub}, "system_one:evaluate")
+		hubUAT := evalInstMintUAT(t, h.srv, h.member, TokenBoundary{Kind: BoundaryKindHub}, "system_one:evaluate")
 		rec = evalInstDoBearerReq(t, h.srv, http.MethodGet, pathA, hubUAT, nil)
 		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 		// Readonly agent -> 403.
-		readonlyTok := h.mintAgentToken(t, h.project, AgentRoleReadOnly)
-		rec = evalInstDoBearerReq(t, h.srv, http.MethodGet, pathA, readonlyTok, nil)
+		readonlyIdent, readonlyCC := h.seedAgentIdent(t, h.project, AgentRoleReadOnly)
+		rec = evalInstDoIdentityReq(t, h.srv, readonlyIdent, readonlyCC, http.MethodGet, pathA, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 
 		// Same-project baseline agent -> 200.
-		baselineTok := h.mintAgentToken(t, h.project, AgentRoleBaseline)
-		rec = evalInstDoBearerReq(t, h.srv, http.MethodGet, pathA, baselineTok, nil)
+		baselineIdent, baselineCC := h.seedAgentIdent(t, h.project, AgentRoleBaseline)
+		rec = evalInstDoIdentityReq(t, h.srv, baselineIdent, baselineCC, http.MethodGet, pathA, nil)
 		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 		// Cross-project baseline agent -> 404 (isolation before authz).
-		rec = evalInstDoBearerReq(t, h.srv, http.MethodGet, pathB, baselineTok, nil)
+		rec = evalInstDoIdentityReq(t, h.srv, baselineIdent, baselineCC, http.MethodGet, pathB, nil)
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 
 		assertZeroIO(t)
 	})
 
 	t.Run("opt_in_modes_and_caller_kind", func(t *testing.T) {
-		baselineTok := h.mintAgentToken(t, h.project, AgentRoleBaseline)
+		baselineIdent, baselineCC := h.seedAgentIdent(t, h.project, AgentRoleBaseline)
 
 		// Mode off -> 403 evaluation_not_enabled for both user and agent.
 		h.configureProjectEval(t, h.project, SystemOneEvaluationModeOff,
@@ -688,7 +693,7 @@ func TestProjectSystemOneEvaluationInstances_RefusalMatrixZeroIO(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 		assert.Equal(t, ErrCodeEvaluationNotEnabled, evalInstDecodeErrorCode(t, rec))
 
-		rec = evalInstDoBearerReq(t, h.srv, http.MethodGet, pathA, baselineTok, nil)
+		rec = evalInstDoIdentityReq(t, h.srv, baselineIdent, baselineCC, http.MethodGet, pathA, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 		assert.Equal(t, ErrCodeEvaluationNotEnabled, evalInstDecodeErrorCode(t, rec))
 
@@ -698,7 +703,7 @@ func TestProjectSystemOneEvaluationInstances_RefusalMatrixZeroIO(t *testing.T) {
 		rec = evalInstDoIdentityReq(t, h.srv, h.memberIdent(), h.sessionCC(), http.MethodGet, pathA, nil)
 		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-		rec = evalInstDoBearerReq(t, h.srv, http.MethodGet, pathA, baselineTok, nil)
+		rec = evalInstDoIdentityReq(t, h.srv, baselineIdent, baselineCC, http.MethodGet, pathA, nil)
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 		assert.Equal(t, ErrCodeEvaluationNotEnabled, evalInstDecodeErrorCode(t, rec))
 

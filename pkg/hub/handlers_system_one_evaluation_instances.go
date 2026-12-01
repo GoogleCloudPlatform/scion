@@ -22,7 +22,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	systemoneprovider "github.com/GoogleCloudPlatform/scion/pkg/systemone/provider"
-	"github.com/GoogleCloudPlatform/scion/pkg/systemone/spec"
 )
 
 // SystemOneEvaluationInstancesResponse is the v1 response body for
@@ -68,20 +67,6 @@ type SystemOneEvaluationNativeMetric struct {
 	Min         float64 `json:"min"`
 	Max         float64 `json:"max"`
 	HigherMeans string  `json:"higher_means,omitempty"`
-}
-
-// effectiveEvaluationMaxQuestionsPerRequest returns the effective per-request
-// question ceiling advertised by discovery: min(spec.MaxQuestionsPerSpec,
-// caps.MaxQuestionsPerRequest) when capsMax > 0, or spec.MaxQuestionsPerSpec
-// otherwise (design §4.7; ptone/scion#10139).
-//
-// TODO(ptone/scion#10061): switch to provider.SingleSpecQuestionLimit once
-// pkg/systemone/provider/limits.go lands on main.
-func effectiveEvaluationMaxQuestionsPerRequest(capsMax int) int {
-	if capsMax <= 0 || capsMax > spec.MaxQuestionsPerSpec {
-		return spec.MaxQuestionsPerSpec
-	}
-	return capsMax
 }
 
 // toSystemOneEvaluationInstanceItem builds the credential-free discovery item
@@ -150,7 +135,7 @@ func toSystemOneEvaluationInstanceItem(
 
 	item.Capabilities = SystemOneEvaluationInstanceCapability{
 		Primitives:             primitives,
-		MaxQuestionsPerRequest: effectiveEvaluationMaxQuestionsPerRequest(caps.MaxQuestionsPerRequest),
+		MaxQuestionsPerRequest: systemoneprovider.SingleSpecQuestionLimit(caps),
 		MaxInputTokens:         effMaxTokens,
 		ReturnsDistribution:    caps.ReturnsDistribution,
 		NativeMetrics:          nativeMetrics,
