@@ -41,6 +41,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -50,12 +51,16 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// LaunchDeliveryCensusPermissions are the deliver permissions launch selection
-// asks for (material_selection.go deliverPermissionForKind).
-var LaunchDeliveryCensusPermissions = []string{
+var launchDeliveryCensusPermissions = []string{
 	"secret.deliver",
 	"env_var.deliver",
 	"skill_injection.deliver",
+}
+
+// LaunchDeliveryCensusPermissionIDs returns a clone of the deliver permissions
+// launch selection asks for (material_selection.go deliverPermissionForKind).
+func LaunchDeliveryCensusPermissionIDs() []string {
+	return slices.Clone(launchDeliveryCensusPermissions)
 }
 
 // LaunchDeliveryVerdict is the admission outcome a start or restart gets for
@@ -297,7 +302,7 @@ func (a *AuthzService) LaunchDeliveryCensus(ctx context.Context, devLocal bool) 
 				rep.StrictWithheld++
 			}
 			rep.addUATFacts(row)
-			for _, p := range LaunchDeliveryCensusPermissions {
+			for _, p := range LaunchDeliveryCensusPermissionIDs() {
 				v, ok := row.Verdicts[p]
 				if !ok {
 					continue
@@ -508,7 +513,7 @@ func (a *AuthzService) launchDeliveryCensusRow(ctx context.Context, ag *store.Ag
 	}
 	var strictDeny, deny *hubDeliveryAdmissionOutcome
 	legacy := ""
-	for _, p := range LaunchDeliveryCensusPermissions {
+	for _, p := range LaunchDeliveryCensusPermissionIDs() {
 		strict := a.hubDeliveryChainAdmission(ctx, h, p, ag.ID, nil)
 		eff := strict
 		if !strict.ok {

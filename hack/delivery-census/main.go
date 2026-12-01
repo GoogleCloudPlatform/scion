@@ -16,10 +16,10 @@
 // database the launch material delivery admission would refuse at start or
 // restart, which of those the fallback still serves (legacy_* cohorts: no
 // edge, sentinel edge, unadopted edge, adopted; see
-// pkg/hub/material_delivery_legacy.go), and which stay
+// pkg/hub/authz_material_delivery_legacy.go), and which stay
 // withheld (deleted or held parent, held agent, duplicate edges, recorded
 // ceiling, ...), with counts by cohort and by deny cause with and without
-// the fallback. It runs hub.(*AuthzService).LaunchDeliveryCensus, the same
+// the fallback. It runs hub.NewAuthzService(...).LaunchDeliveryCensus, the same
 // admission and fallback a start runs, and reads no secret value.
 // For agents created from a user access token it also reports the stored
 // role against the role their chain allows, and how many of their owner's
@@ -173,7 +173,7 @@ func writeText(w io.Writer, rep *hub.LaunchDeliveryCensusReport, devAuth, all bo
 	o.printf("%s\n", "# rows")
 	cols := []string{"agent_id", "project_id", "owner_id", "phase", "cohort", "strict_cohort", "edges", "delegator", "role", "prov_version", "source_kind", "ceiling_kind",
 		"initiator_kind", "uat_stored_role", "uat_filtered_role", "uat_owner_shared", "uat_owner_admitted", "uat_owner_intrinsic"}
-	cols = append(cols, hub.LaunchDeliveryCensusPermissions...)
+	cols = append(cols, hub.LaunchDeliveryCensusPermissionIDs()...)
 	cols = append(cols, "first_reason")
 	o.printf("%s\n", strings.Join(cols, "\t"))
 	for _, r := range rep.Rows {
@@ -193,7 +193,7 @@ func writeText(w io.Writer, rep *hub.LaunchDeliveryCensusReport, devAuth, all bo
 			f = append(f, "-", "-", "-", "-", "-")
 		}
 		reason := r.MintError
-		for _, p := range hub.LaunchDeliveryCensusPermissions {
+		for _, p := range hub.LaunchDeliveryCensusPermissionIDs() {
 			v, ok := r.Verdicts[p]
 			switch {
 			case !ok:

@@ -184,6 +184,26 @@ func (a *AuthzService) newHubDeliveryIdentity(ctx context.Context, agentID strin
 	}, nil
 }
 
+// newLaunchDeliveryIdentity is the ONLY production caller of
+// newHubDeliveryIdentity (TestHubDelivery_ConstructorCallSites pins it). It
+// builds the delivery credential for agentID from the stored agent, with a
+// fresh admission memo, so one selection judges all its items against one
+// admission walk per permission and drops the memo with the credential, and
+// with the legacy fallback when legacyFallback is set. Its callers are
+// deliverySelector.mint and the read-only census (LaunchDeliveryCensus). The
+// credential is an in-memory value only: neither path issues a token from
+// it, persists it or puts it in a request context, and the census reads
+// only the admission outcomes it yields.
+func (a *AuthzService) newLaunchDeliveryIdentity(ctx context.Context, agentID string, legacyFallback bool) (*hubDeliveryIdentity, error) {
+	h, err := a.newHubDeliveryIdentity(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	h.admission = newHubDeliveryAdmissionMemo()
+	h.legacyFallback = legacyFallback
+	return h, nil
+}
+
 // deliveryCredentialRestriction is the 7b restriction for a hub_delivery
 // principal: it allows exactly hubDeliveryPermissionIDs, in place of
 // agentScopeRestriction. agentScopeRestriction would deny every permission
