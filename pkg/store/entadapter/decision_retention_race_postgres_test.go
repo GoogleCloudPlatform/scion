@@ -74,7 +74,7 @@ func TestDecisionRetentionRace_PurgeVsAnswer(t *testing.T) {
 	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
 
 	p := f.prompt("", false, yesNo("RA1", "v1"))
-	p.Message.ThreadID = "topic-race-1"
+	p.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic-race-1")
 	res, err := f.cs.CreateDecisionPrompt(ctx, p)
 	require.NoError(t, err)
 	rowID := res.Decisions[0].RowID
@@ -126,7 +126,7 @@ func TestDecisionRetentionRace_PurgeVsDismiss(t *testing.T) {
 	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
 
 	p := f.prompt("", false, yesNo("RD1", "v1"))
-	p.Message.ThreadID = "topic-race-dismiss"
+	p.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic-race-dismiss")
 	res, err := f.cs.CreateDecisionPrompt(ctx, p)
 	require.NoError(t, err)
 	rowID := res.Decisions[0].RowID
@@ -141,7 +141,7 @@ func TestDecisionRetentionRace_PurgeVsDismiss(t *testing.T) {
 		User:      store.DecisionAnswerer{UserID: "user-1", Name: "User 1", Email: "u1@test.com"},
 		Surface:   store.DecisionSurfaceNative,
 		ResponseMessage: &store.Message{
-			ID: uuid.NewString(), ProjectID: f.projectID, ThreadID: "topic-race-dismiss",
+			ID: uuid.NewString(), ProjectID: f.projectID,
 			Sender: "user:user-1", SenderID: "user-1", Recipient: "agent:bot", RecipientID: f.agentID,
 		},
 	})
@@ -182,7 +182,7 @@ func TestDecisionRetentionRace_PurgeVsRepost(t *testing.T) {
 	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
 
 	p1 := f.prompt("", false, yesNo("RR1", "v1"))
-	p1.Message.ThreadID = "topic-race-repost"
+	p1.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic-race-repost")
 	r1, err := f.cs.CreateDecisionPrompt(ctx, p1)
 	require.NoError(t, err)
 	rowID := r1.Decisions[0].RowID
@@ -195,7 +195,7 @@ func TestDecisionRetentionRace_PurgeVsRepost(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
 	p2 := f.prompt("", true, yesNo("RR1", "v2"))
-	p2.Message.ThreadID = "topic-race-repost"
+	p2.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic-race-repost")
 	_, err = newTxCompositeStore(tx).createDecisionPromptTx(ctx, p2)
 	require.NoError(t, err)
 
@@ -246,7 +246,7 @@ func TestDecisionRetentionRace_PurgeVsFacetIndexerAndUserDelete(t *testing.T) {
 			Question: "Race Q",
 			Choices:  []messages.Choice{{ID: "1", Label: "Yes"}, {ID: "2", Label: "No"}},
 		})
-		p.Message.ThreadID = "topic-race-mix"
+		p.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic-race-mix")
 		r, err := f.cs.CreateDecisionPrompt(ctx, p)
 		require.NoError(t, err)
 		_, _, err = f.cs.RecordAnswer(ctx, f.answer(r.Decisions[0].RowID, "1", uid, ""))
@@ -337,7 +337,7 @@ func TestDecisionRetentionRace_DeterministicAnswersIndexerSnapshotVsPurge(t *tes
 	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
 
 	pIdx := f.prompt("", false, yesNo("DET-IDX", "v1"))
-	pIdx.Message.ThreadID = "topic-race-det"
+	pIdx.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic-race-det")
 	rIdx, err := f.cs.CreateDecisionPrompt(ctx, pIdx)
 	require.NoError(t, err)
 	_, _, err = f.cs.RecordAnswer(ctx, f.answer(rIdx.Decisions[0].RowID, "1", "user-1", ""))
@@ -345,7 +345,7 @@ func TestDecisionRetentionRace_DeterministicAnswersIndexerSnapshotVsPurge(t *tes
 	backdateDecisionForRace(t, f.cs, rIdx.Decisions[0].RowID, oldTime, &oldTime, &oldTime)
 
 	pUnidx := f.prompt("", false, yesNo("DET-UNIDX", "v1"))
-	pUnidx.Message.ThreadID = "topic-race-det"
+	pUnidx.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic-race-det")
 	rUnidx, err := f.cs.CreateDecisionPrompt(ctx, pUnidx)
 	require.NoError(t, err)
 	_, _, err = f.cs.RecordAnswer(ctx, f.answer(rUnidx.Decisions[0].RowID, "1", "user-1", ""))
@@ -450,7 +450,7 @@ func TestDecisionRetentionRace_DeterministicPurgeVsRepostVersionLockOrder(t *tes
 		rowIDs = make([]string, 0, versions)
 		for v := 0; v < versions; v++ {
 			p := f.prompt("", v > 0, yesNo(key, "v"))
-			p.Message.ThreadID = "topic-race-lockorder"
+			p.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic-race-lockorder")
 			res, err := f.cs.CreateDecisionPrompt(ctx, p)
 			require.NoError(t, err)
 			rowID := res.Decisions[0].RowID
@@ -533,7 +533,7 @@ func TestDecisionRetentionRace_DeterministicPurgeVsRepostVersionLockOrder(t *tes
 	// v1..v6 without blocking, marks v6 replaced with a fresh replaced_at, and
 	// commits; purge then unblocks, purges v1..v5, skips v6, and succeeds.
 	p7 := f.prompt("", true, yesNo(key, "v7"))
-	p7.Message.ThreadID = "topic-race-lockorder"
+	p7.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic-race-lockorder")
 	_, repostErr := newTxCompositeStore(repostTx).createDecisionPromptTx(ctx, p7)
 	var commitErr error
 	if repostErr == nil {

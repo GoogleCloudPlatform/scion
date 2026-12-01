@@ -139,7 +139,7 @@ func TestListDecisionAnswersPerProject_PerProjectLimitFiltersAndEnrichment(t *te
 	srcMsgID := uuid.New().String()
 	require.NoError(t, cs.CreateMessage(ctx, &store.Message{
 		ID: srcMsgID, ProjectID: pSmall, Sender: "user:" + aliceID, SenderID: aliceID,
-		Recipient: "group:topic", ThreadID: topicSmall, Msg: "warm and pin please", CreatedAt: base.Add(-5 * time.Minute),
+		Recipient: "group:topic", Msg: "warm and pin please", CreatedAt: base.Add(-5 * time.Minute),
 	}))
 	interpRes, err := cs.RecordInterpretedAnswers(ctx, &store.RecordInterpretedInput{
 		InterpretedByAgentID: agentB,
@@ -153,7 +153,7 @@ func TestListDecisionAnswersPerProject_PerProjectLimitFiltersAndEnrichment(t *te
 		},
 		ResponseMessage: &store.Message{
 			ID: uuid.New().String(), ProjectID: pSmall, Sender: "agent:beta-bot", SenderID: agentB,
-			Recipient: "group:topic", ThreadID: topicSmall, Msg: "recorded", CreatedAt: base.Add(-4 * time.Minute),
+			Recipient: "group:topic", Msg: "recorded", CreatedAt: base.Add(-4 * time.Minute),
 		},
 		FormatMessage: func(_ []store.InterpretedFormattedItem) string { return "recorded" },
 	})

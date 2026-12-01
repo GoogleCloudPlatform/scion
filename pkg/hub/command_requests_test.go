@@ -891,17 +891,17 @@ func TestCommandRequests_FromMessage_EndToEnd(t *testing.T) {
 	hash := messages.CommandRequestCanonicalHash(script, "", messages.DefaultCommandRequestTimeoutS)
 
 	dmMsg := &store.Message{
-		ID:            api.NewUUID(),
-		ProjectID:     f.project.ID,
-		ThreadID:      dmKey,
-		Sender:        "agent:" + f.agent.Slug,
-		SenderID:      f.agent.ID,
-		Recipient:     "user:" + f.alice.Email,
-		RecipientID:   f.alice.ID,
-		Msg:           "Please run this:\n\n```sh\n" + script + "```\n",
-		Type:          "instruction",
-		DispatchState: store.MessageDispatchDispatched,
-		CreatedAt:     time.Now().UTC(),
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, dmKey),
+		Sender:         "agent:" + f.agent.Slug,
+		SenderID:       f.agent.ID,
+		Recipient:      "user:" + f.alice.Email,
+		RecipientID:    f.alice.ID,
+		Msg:            "Please run this:\n\n```sh\n" + script + "```\n",
+		Type:           "instruction",
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      time.Now().UTC(),
 	}
 	require.NoError(t, f.store.CreateMessage(ctx, dmMsg))
 
@@ -1035,17 +1035,17 @@ func TestCommandRequests_FromMessage_EndToEnd(t *testing.T) {
 
 	// 7. Human-authored message -> 422 markdown_block_not_found.
 	humanMsg := &store.Message{
-		ID:            api.NewUUID(),
-		ProjectID:     f.project.ID,
-		ThreadID:      dmKey,
-		Sender:        "user:" + f.alice.Email,
-		SenderID:      f.alice.ID,
-		Recipient:     "agent:" + f.agent.Slug,
-		RecipientID:   f.agent.ID,
-		Msg:           "```sh\n" + script + "```\n",
-		Type:          "instruction",
-		DispatchState: store.MessageDispatchDispatched,
-		CreatedAt:     time.Now().UTC(),
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, dmKey),
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "agent:" + f.agent.Slug,
+		RecipientID:    f.agent.ID,
+		Msg:            "```sh\n" + script + "```\n",
+		Type:           "instruction",
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      time.Now().UTC(),
 	}
 	require.NoError(t, f.store.CreateMessage(ctx, humanMsg))
 	rrHuman := f.doUserJSON(t, http.MethodPost, "/api/v1/command-requests/from-message", f.alice, messages.CreateCommandRequestFromMessageBody{
@@ -1067,17 +1067,17 @@ func TestCommandRequests_FromMessage_EndToEnd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &store.Message{
-				ID:            api.NewUUID(),
-				ProjectID:     f.project.ID,
-				ThreadID:      dmKey,
-				Sender:        "agent:" + f.agent.Slug,
-				SenderID:      f.agent.ID,
-				Recipient:     "user:" + f.alice.Email,
-				RecipientID:   f.alice.ID,
-				Msg:           tc.body,
-				Type:          "instruction",
-				DispatchState: store.MessageDispatchDispatched,
-				CreatedAt:     time.Now().UTC(),
+				ID:             api.NewUUID(),
+				ProjectID:      f.project.ID,
+				ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, dmKey),
+				Sender:         "agent:" + f.agent.Slug,
+				SenderID:       f.agent.ID,
+				Recipient:      "user:" + f.alice.Email,
+				RecipientID:    f.alice.ID,
+				Msg:            tc.body,
+				Type:           "instruction",
+				DispatchState:  store.MessageDispatchDispatched,
+				CreatedAt:      time.Now().UTC(),
 			}
 			require.NoError(t, f.store.CreateMessage(ctx, m))
 			rr := f.doUserJSON(t, http.MethodPost, "/api/v1/command-requests/from-message", f.alice, messages.CreateCommandRequestFromMessageBody{
@@ -1092,17 +1092,17 @@ func TestCommandRequests_FromMessage_EndToEnd(t *testing.T) {
 
 	// 9. Message older than 24 h -> 409 expired.
 	oldMsg := &store.Message{
-		ID:            api.NewUUID(),
-		ProjectID:     f.project.ID,
-		ThreadID:      dmKey,
-		Sender:        "agent:" + f.agent.Slug,
-		SenderID:      f.agent.ID,
-		Recipient:     "user:" + f.alice.Email,
-		RecipientID:   f.alice.ID,
-		Msg:           "```sh\n" + script + "```\n",
-		Type:          "instruction",
-		DispatchState: store.MessageDispatchDispatched,
-		CreatedAt:     time.Now().UTC().Add(-25 * time.Hour),
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, dmKey),
+		Sender:         "agent:" + f.agent.Slug,
+		SenderID:       f.agent.ID,
+		Recipient:      "user:" + f.alice.Email,
+		RecipientID:    f.alice.ID,
+		Msg:            "```sh\n" + script + "```\n",
+		Type:           "instruction",
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      time.Now().UTC().Add(-25 * time.Hour),
 	}
 	require.NoError(t, f.store.CreateMessage(ctx, oldMsg))
 	rrOld := f.doUserJSON(t, http.MethodPost, "/api/v1/command-requests/from-message", f.alice, messages.CreateCommandRequestFromMessageBody{
@@ -1115,17 +1115,17 @@ func TestCommandRequests_FromMessage_EndToEnd(t *testing.T) {
 
 	// 10. Structured command-request message -> 422 markdown_block_not_found.
 	cardMsg := &store.Message{
-		ID:            api.NewUUID(),
-		ProjectID:     f.project.ID,
-		ThreadID:      dmKey,
-		Sender:        "agent:" + f.agent.Slug,
-		SenderID:      f.agent.ID,
-		Recipient:     "user:" + f.alice.Email,
-		RecipientID:   f.alice.ID,
-		Msg:           "```sh\n" + script + "```\n",
-		Type:          messages.TypeCommandRequest,
-		DispatchState: store.MessageDispatchDispatched,
-		CreatedAt:     time.Now().UTC(),
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, dmKey),
+		Sender:         "agent:" + f.agent.Slug,
+		SenderID:       f.agent.ID,
+		Recipient:      "user:" + f.alice.Email,
+		RecipientID:    f.alice.ID,
+		Msg:            "```sh\n" + script + "```\n",
+		Type:           messages.TypeCommandRequest,
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      time.Now().UTC(),
 	}
 	require.NoError(t, f.store.CreateMessage(ctx, cardMsg))
 	rrCard := f.doUserJSON(t, http.MethodPost, "/api/v1/command-requests/from-message", f.alice, messages.CreateCommandRequestFromMessageBody{
@@ -1418,17 +1418,17 @@ func TestCommandRequests_FromMessage_EndToEnd(t *testing.T) {
 		messages.TypeCommandRequest,
 	} {
 		nonChatMsg := &store.Message{
-			ID:            api.NewUUID(),
-			ProjectID:     f.project.ID,
-			ThreadID:      dmKey,
-			Sender:        "agent:" + f.agent.Slug,
-			SenderID:      f.agent.ID,
-			Recipient:     "user:" + f.alice.Email,
-			RecipientID:   f.alice.ID,
-			Msg:           "```sh\n" + script + "```\n",
-			Type:          disallowedType,
-			DispatchState: store.MessageDispatchDispatched,
-			CreatedAt:     time.Now().UTC(),
+			ID:             api.NewUUID(),
+			ProjectID:      f.project.ID,
+			ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, dmKey),
+			Sender:         "agent:" + f.agent.Slug,
+			SenderID:       f.agent.ID,
+			Recipient:      "user:" + f.alice.Email,
+			RecipientID:    f.alice.ID,
+			Msg:            "```sh\n" + script + "```\n",
+			Type:           disallowedType,
+			DispatchState:  store.MessageDispatchDispatched,
+			CreatedAt:      time.Now().UTC(),
 		}
 		require.NoError(t, f.store.CreateMessage(ctx, nonChatMsg))
 		f.audit.reset()
@@ -1483,17 +1483,17 @@ func TestCommandRequests_FromMessage_ConcurrentExecOnce(t *testing.T) {
 	script := "echo concurrent-once\n"
 	hash := messages.CommandRequestCanonicalHash(script, "", messages.DefaultCommandRequestTimeoutS)
 	dmMsg := &store.Message{
-		ID:            api.NewUUID(),
-		ProjectID:     f.project.ID,
-		ThreadID:      dmKey,
-		Sender:        "agent:" + f.agent.Slug,
-		SenderID:      f.agent.ID,
-		Recipient:     "user:" + f.alice.Email,
-		RecipientID:   f.alice.ID,
-		Msg:           "```bash\n" + script + "```\n",
-		Type:          "instruction",
-		DispatchState: store.MessageDispatchDispatched,
-		CreatedAt:     time.Now().UTC(),
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, dmKey),
+		Sender:         "agent:" + f.agent.Slug,
+		SenderID:       f.agent.ID,
+		Recipient:      "user:" + f.alice.Email,
+		RecipientID:    f.alice.ID,
+		Msg:            "```bash\n" + script + "```\n",
+		Type:           "instruction",
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      time.Now().UTC(),
 	}
 	require.NoError(t, f.store.CreateMessage(ctx, dmMsg))
 

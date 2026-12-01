@@ -64,16 +64,16 @@ func recordTestInterpretedForUser(
 	ctx := context.Background()
 	srcID := api.NewUUID()
 	require.NoError(t, st.CreateMessage(ctx, &store.Message{
-		ID:        srcID,
-		ProjectID: projectID,
-		Sender:    "user:" + user.ID,
-		SenderID:  user.ID,
-		Recipient: "chat",
-		ThreadID:  topicID,
-		Type:      messages.TypeChat,
-		Channel:   "web",
-		Msg:       "reply",
-		CreatedAt: time.Now().UTC(),
+		ID:             srcID,
+		ProjectID:      projectID,
+		Sender:         "user:" + user.ID,
+		SenderID:       user.ID,
+		Recipient:      "chat",
+		ConversationID: testEnsureConvForKey(t, st, projectID, topicID),
+		Type:           messages.TypeChat,
+		Channel:        "web",
+		Msg:            "reply",
+		CreatedAt:      time.Now().UTC(),
 	}))
 	_, err := st.RecordInterpretedAnswers(ctx, &store.RecordInterpretedInput{
 		InterpretedByAgentID: ag.ID,
@@ -88,9 +88,7 @@ func recordTestInterpretedForUser(
 			ProjectID: projectID,
 			Sender:    "agent:" + ag.Slug,
 			SenderID:  ag.ID,
-			Recipient: "chat",
-			ThreadID:  topicID,
-			Channel:   "web",
+			Recipient: "chat", Channel: "web",
 			CreatedAt: time.Now().UTC(),
 		},
 		FormatMessage: func(_ []store.InterpretedFormattedItem) string { return "recorded" },
@@ -198,7 +196,7 @@ func TestUserMeDecisions_TokenAndCallerAuthz(t *testing.T) {
 		_, cerr := f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: projID, Sender: "agent:" + agent.Slug, SenderID: agent.ID,
-				Recipient: recipient, ThreadID: chatKey, Channel: "web", CreatedAt: at,
+				Recipient: recipient, ConversationID: testEnsureConvForKey(t, f.s, projID, chatKey), Channel: "web", CreatedAt: at,
 			},
 			Intro: key, AskerAgentID: agent.ID, AskerAgentName: agent.Slug, Decisions: decs,
 		})
@@ -317,7 +315,7 @@ func TestUserMeDecisions_DMPrivacyAndMembershipScope(t *testing.T) {
 	dmRes, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:" + dmOnlyAgent.Slug, SenderID: dmOnlyAgent.ID,
-			Recipient: "user:" + f.bob.ID, ThreadID: dmBobKey, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "user:" + f.bob.ID, ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, dmBobKey), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		Intro: "Private", AskerAgentID: dmOnlyAgent.ID, AskerAgentName: dmOnlyAgent.Name, Decisions: decsDM,
 	})
@@ -352,7 +350,7 @@ func TestUserMeDecisions_DMPrivacyAndMembershipScope(t *testing.T) {
 	_, err = f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: projGroup.ID, Sender: "agent:" + groupAgent.Slug, SenderID: groupAgent.ID,
-			Recipient: "chat", ThreadID: topicGroupID, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, projGroup.ID, topicGroupID), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		Intro: "Group", AskerAgentID: groupAgent.ID, AskerAgentName: groupAgent.Name, Decisions: decsGrp,
 	})
@@ -386,7 +384,7 @@ func TestUserMeDecisions_DMPrivacyAndMembershipScope(t *testing.T) {
 	_, err = f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: projVisitorOnly.ID, Sender: "agent:vis-bot", SenderID: visBotID,
-			Recipient: "chat", ThreadID: topicVisID, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, projVisitorOnly.ID, topicVisID), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		Intro: "Visitor", AskerAgentID: visBotID, AskerAgentName: "vis-bot", Decisions: decsVis,
 	})
@@ -411,7 +409,7 @@ func TestUserMeDecisions_DMPrivacyAndMembershipScope(t *testing.T) {
 	_, err = f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: projDMOnly.ID, Sender: "agent:" + dm4Bot.Slug, SenderID: dm4Bot.ID,
-			Recipient: "user:" + f.bob.ID, ThreadID: dm4Key, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "user:" + f.bob.ID, ConversationID: testEnsureConvForKey(t, f.store, projDMOnly.ID, dm4Key), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		Intro: "DM4", AskerAgentID: dm4Bot.ID, AskerAgentName: dm4Bot.Name, Decisions: decsDM4,
 	})
@@ -502,7 +500,7 @@ func TestUserMeDecisions_PendingSortsPaginationAndProjectFilter(t *testing.T) {
 		res, cerr := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: projID, Sender: "agent:" + ag.Slug, SenderID: ag.ID,
-				Recipient: "chat", ThreadID: topicID, Channel: "web", CreatedAt: at,
+				Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, projID, topicID), Channel: "web", CreatedAt: at,
 			},
 			Intro: key, AskerAgentID: ag.ID, AskerAgentName: ag.Name, Decisions: decs,
 		})
@@ -656,7 +654,7 @@ func TestUserMeDecisions_MadeSortsOverviewAndSearch(t *testing.T) {
 		res, cerr := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: projID, Sender: "agent:" + ag.Slug, SenderID: ag.ID,
-				Recipient: "chat", ThreadID: topicID, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, projID, topicID), Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 			Intro: key, AskerAgentID: ag.ID, AskerAgentName: ag.Name, Decisions: decs,
 		})
@@ -739,7 +737,7 @@ func TestUserMeDecisions_ProjectSortPagingStability(t *testing.T) {
 		res, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: p.ID, Sender: "agent:bot", SenderID: botID,
-				Recipient: "chat", ThreadID: topicID, Channel: "web",
+				Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, p.ID, topicID), Channel: "web",
 				CreatedAt: base.Add(time.Duration(offsetSec) * time.Second),
 			},
 			Intro: key, AskerAgentID: botID, AskerAgentName: "bot-" + key, Decisions: decs,
@@ -818,7 +816,7 @@ func TestUserMeDecisions_ProjectSortPagingStability(t *testing.T) {
 				Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceDecisionsPage,
 				ResponseMessage: &store.Message{
 					ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "user:" + f.bob.ID, SenderID: f.bob.ID,
-					Recipient: "chat", ThreadID: f.topicID, Channel: "web", CreatedAt: base.Add(20 * time.Second),
+					Recipient: "chat", Channel: "web", CreatedAt: base.Add(20 * time.Second),
 				},
 			})
 			require.NoError(t, err)
@@ -861,7 +859,7 @@ func TestUserMeDecisions_ProjectSortPagingStability(t *testing.T) {
 			Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceDecisionsPage,
 			ResponseMessage: &store.Message{
 				ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "user:" + f.bob.ID, SenderID: f.bob.ID,
-				Recipient: "chat", ThreadID: f.topicID, Channel: "web", CreatedAt: base.Add(20 * time.Second),
+				Recipient: "chat", Channel: "web", CreatedAt: base.Add(20 * time.Second),
 			},
 		})
 		require.NoError(t, err)
@@ -931,7 +929,7 @@ func TestUserMeDecisions_ProjectCap200AndTimeout(t *testing.T) {
 			_, err = f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 				Message: &store.Message{
 					ID: api.NewUUID(), ProjectID: p.ID, Sender: "agent:" + botName, SenderID: botID,
-					Recipient: "chat", ThreadID: tpID, Channel: "web",
+					Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, p.ID, tpID), Channel: "web",
 					CreatedAt: ts,
 				},
 				Intro: openKey, AskerAgentID: botID, AskerAgentName: botName, Decisions: decs,
@@ -944,7 +942,7 @@ func TestUserMeDecisions_ProjectCap200AndTimeout(t *testing.T) {
 			madePrompt, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 				Message: &store.Message{
 					ID: api.NewUUID(), ProjectID: p.ID, Sender: "agent:" + botName, SenderID: botID,
-					Recipient: "chat", ThreadID: tpID, Channel: "web",
+					Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, p.ID, tpID), Channel: "web",
 					CreatedAt: ts.Add(time.Second),
 				},
 				Intro: madeKey, AskerAgentID: botID, AskerAgentName: botName, Decisions: madeDecs,
@@ -956,7 +954,7 @@ func TestUserMeDecisions_ProjectCap200AndTimeout(t *testing.T) {
 				Provenance: store.DecisionProvenanceDirect, Surface: store.DecisionSurfaceDecisionsPage,
 				ResponseMessage: &store.Message{
 					ID: api.NewUUID(), ProjectID: p.ID, Sender: "user:" + f.bob.ID, SenderID: f.bob.ID,
-					Recipient: "chat", ThreadID: tpID, Channel: "web", CreatedAt: ts.Add(time.Second),
+					Recipient: "chat", Channel: "web", CreatedAt: ts.Add(time.Second),
 				},
 			})
 			require.NoError(t, err)
@@ -1113,7 +1111,7 @@ func TestWaitingOnYouTotal(t *testing.T) {
 	_, err = f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: projDM.ID, Sender: "agent:" + dmBot.Slug, SenderID: dmBot.ID,
-			Recipient: "user:" + f.bob.ID, ThreadID: dmKey, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "user:" + f.bob.ID, ConversationID: testEnsureConvForKey(t, f.store, projDM.ID, dmKey), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		Intro: "DM", AskerAgentID: dmBot.ID, AskerAgentName: dmBot.Name, Decisions: decsDM,
 	})
@@ -1138,7 +1136,7 @@ func TestWaitingOnYouTotal(t *testing.T) {
 	res3, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: projOthersOnly.ID, Sender: "agent:" + bot3.Slug, SenderID: bot3.ID,
-			Recipient: "chat", ThreadID: tp3ID, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, projOthersOnly.ID, tp3ID), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		Intro: "P3", AskerAgentID: bot3.ID, AskerAgentName: bot3.Name, Decisions: decs3,
 	})
@@ -1155,7 +1153,7 @@ func TestWaitingOnYouTotal(t *testing.T) {
 	_, err = f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: projOut.ID, Sender: "agent:out-bot", SenderID: outBotID,
-			Recipient: "chat", ThreadID: tp4ID, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, projOut.ID, tp4ID), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		Intro: "P4", AskerAgentID: outBotID, AskerAgentName: "out-bot", Decisions: decs4,
 	})

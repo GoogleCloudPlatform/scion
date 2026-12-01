@@ -462,7 +462,7 @@ func TestDecisionsBell_DebounceCoalescesBurst(t *testing.T) {
 		_, cerr := baseStore.CreateDecisionPrompt(context.Background(), &store.DecisionPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:" + f.agent.Slug, SenderID: f.agent.ID,
-				Recipient: "user:" + f.bob.ID, ThreadID: dmKey, Channel: "web", CreatedAt: time.Now().UTC(),
+				Recipient: "user:" + f.bob.ID, ConversationID: testEnsureConvForKey(t, baseStore, f.project.ID, dmKey), Channel: "web", CreatedAt: time.Now().UTC(),
 			},
 			Intro: "Rapid burst", AskerAgentID: f.agent.ID, AskerAgentName: f.agent.Name, Decisions: decs,
 		})
@@ -550,7 +550,7 @@ func TestDecisionsBell_DeterministicIDConcurrentRace(t *testing.T) {
 	_, err = baseStore.CreateDecisionPrompt(context.Background(), &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:" + f.agent.Slug, SenderID: f.agent.ID,
-			Recipient: "user:" + f.bob.ID, ThreadID: dmKey, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "user:" + f.bob.ID, ConversationID: testEnsureConvForKey(t, baseStore, f.project.ID, dmKey), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		Intro: "Race test", AskerAgentID: f.agent.ID, AskerAgentName: f.agent.Name, Decisions: decs,
 	})
@@ -697,7 +697,7 @@ func TestDecisionsBell_NoExternalChannelOrBrokerDispatch(t *testing.T) {
 	_, err = f.store.CreateDecisionPrompt(context.Background(), &store.DecisionPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID, Sender: "agent:" + f.agent.Slug, SenderID: f.agent.ID,
-			Recipient: "user:" + f.bob.ID, ThreadID: dmKey, Channel: "web", CreatedAt: time.Now().UTC(),
+			Recipient: "user:" + f.bob.ID, ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, dmKey), Channel: "web", CreatedAt: time.Now().UTC(),
 		},
 		Intro: "No external dispatch", AskerAgentID: f.agent.ID, AskerAgentName: f.agent.Name, Decisions: decs,
 	})
@@ -804,7 +804,6 @@ func TestDecisionsBell_InterpretedAndReplacedLifecycle(t *testing.T) {
 		Sender:         "user:" + f.bob.ID,
 		SenderID:       f.bob.ID,
 		Recipient:      "chat",
-		ThreadID:       f.topicID,
 		Type:           messages.TypeChat,
 		Channel:        "web",
 		Msg:            "yes please",

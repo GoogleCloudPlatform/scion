@@ -110,7 +110,6 @@ func setupPromoteBusyFixture(t *testing.T) (*Server, store.Store, WebChatStore, 
 		Msg:            "hello agent",
 		Type:           "chat",
 		Channel:        "web",
-		ThreadID:       dmKey,
 		DispatchState:  store.MessageDispatchDispatched,
 		CreatedAt:      time.Now().Add(-5 * time.Second),
 	}
@@ -159,7 +158,7 @@ func TestDeliverToUser_PersistsDispatchedNotPending(t *testing.T) {
 
 	deliverAgentReplyViaBroker(t, s, wcs, agent, dmKey, "hi back from agent")
 
-	result, err := s.ListMessages(context.Background(), store.MessageFilter{ThreadID: dmKey}, store.ListOptions{})
+	result, err := s.ListMessages(context.Background(), store.MessageFilter{ConversationID: testConvIDForKey(t, s, "", dmKey)}, store.ListOptions{})
 	if err != nil {
 		t.Fatalf("ListMessages: %v", err)
 	}
@@ -223,7 +222,6 @@ func TestPromoteDM_GenuinelyPendingMessage_StillBlocks(t *testing.T) {
 		Msg:            "are you still there?",
 		Type:           "chat",
 		Channel:        "web",
-		ThreadID:       dmKey,
 		ConversationID: dmConv.ID,
 		DispatchState:  store.MessageDispatchPending,
 		CreatedAt:      time.Now(),

@@ -91,7 +91,7 @@ func (f *chatFixture) chatMessage(t *testing.T, sender, senderID, threadID, proj
 	id := uuid.NewString()
 	require.NoError(t, f.s.CreateMessage(ctx, &store.Message{
 		ID: id, ProjectID: projectID, Sender: sender, SenderID: senderID, Recipient: "chat",
-		Msg: text, Type: "chat", Channel: "web", ThreadID: threadID, ConversationID: convID,
+		Msg: text, Type: "chat", Channel: "web", ConversationID: convID,
 		CreatedAt: time.Now().UTC().Add(-time.Minute),
 	}))
 	f.srv.touchConversationActivity(ctx, threadID, id)

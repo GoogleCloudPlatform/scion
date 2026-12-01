@@ -42,7 +42,7 @@ func seedThreadMsgAt(t *testing.T, s store.Store, projectID, topicID, sender, se
 	if err := s.CreateMessage(t.Context(), &store.Message{
 		ID: id, ProjectID: projectID, Sender: sender, SenderID: senderID,
 		Recipient: "thread:" + topicID, Msg: "earlier", Type: "chat",
-		ThreadID: topicID, ConversationID: convID, CreatedAt: at,
+		ConversationID: convID, CreatedAt: at,
 	}); err != nil {
 		t.Fatalf("seedThreadMsgAt: %v", err)
 	}

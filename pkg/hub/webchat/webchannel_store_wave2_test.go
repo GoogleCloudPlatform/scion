@@ -643,117 +643,6 @@ func TestWave2_DM_ListEmpty(t *testing.T) {
 	require.Nil(t, dms)
 }
 
-// --- Migration: thread_id backfill ---
-
-func TestWave2_Migration_ThreadIDBackfill(t *testing.T) {
-	db := hubtestutil.OpenTestMemorySQLite(t, "sqlite")
-
-	// Create a minimal messages table.
-	_, err := db.Exec(`
-CREATE TABLE messages (
-    id TEXT PRIMARY KEY,
-    sender TEXT NOT NULL,
-    sender_id TEXT NOT NULL DEFAULT '',
-    recipient TEXT NOT NULL,
-    recipient_id TEXT NOT NULL DEFAULT '',
-    channel TEXT,
-    thread_id TEXT,
-    msg TEXT NOT NULL DEFAULT ''
-)
-`)
-	require.NoError(t, err)
-
-	// Insert test messages in both directions.
-	_, err = db.Exec(`
-INSERT INTO messages (id, sender, sender_id, recipient, recipient_id, channel, thread_id, msg) VALUES
-    ('m1', 'user:alice', 'alice-uuid', 'agent:coder', 'coder-uuid', 'web', 'agent:coder-uuid', 'hello'),
-    ('m2', 'agent:coder', 'coder-uuid', 'user:alice', 'alice-uuid', 'web', 'agent:coder-uuid', 'hi back'),
-    ('m3', 'user:bob', 'bob-uuid', 'agent:reviewer', 'reviewer-uuid', 'web', 'agent:reviewer-uuid', 'review this'),
-    ('m4', 'user:alice', 'alice-uuid', 'agent:coder', 'coder-uuid', 'discord', 'agent:coder-uuid', 'discord msg'),
-    ('m5', 'user:alice', 'alice-uuid', 'agent:coder', 'coder-uuid', 'web', 'dm:agent:coder-uuid:user:alice-uuid', 'already migrated')
-`)
-	require.NoError(t, err)
-
-	// Initialize the store (triggers migration).
-	store := NewWebChatStore(db, "sqlite")
-	require.NoError(t, store.Init())
-
-	// Verify: m1, m2, m3 should be backfilled.
-	var threadID string
-	err = db.QueryRow("SELECT thread_id FROM messages WHERE id = 'm1'").Scan(&threadID)
-	require.NoError(t, err)
-	require.Equal(t, "dm:agent:coder-uuid:user:alice-uuid", threadID)
-
-	err = db.QueryRow("SELECT thread_id FROM messages WHERE id = 'm2'").Scan(&threadID)
-	require.NoError(t, err)
-	require.Equal(t, "dm:agent:coder-uuid:user:alice-uuid", threadID)
-
-	err = db.QueryRow("SELECT thread_id FROM messages WHERE id = 'm3'").Scan(&threadID)
-	require.NoError(t, err)
-	require.Equal(t, "dm:agent:reviewer-uuid:user:bob-uuid", threadID)
-
-	// m4 should be unchanged (discord channel, not web).
-	err = db.QueryRow("SELECT thread_id FROM messages WHERE id = 'm4'").Scan(&threadID)
-	require.NoError(t, err)
-	require.Equal(t, "agent:coder-uuid", threadID)
-
-	// m5 should be unchanged (already migrated, doesn't match 'agent:%' pattern).
-	err = db.QueryRow("SELECT thread_id FROM messages WHERE id = 'm5'").Scan(&threadID)
-	require.NoError(t, err)
-	require.Equal(t, "dm:agent:coder-uuid:user:alice-uuid", threadID)
-}
-
-func TestWave2_Migration_ThreadIDBackfill_Batching(t *testing.T) {
-	db := hubtestutil.OpenTestMemorySQLite(t, "sqlite")
-
-	// Create a minimal messages table.
-	_, err := db.Exec(`
-CREATE TABLE messages (
-    id TEXT PRIMARY KEY,
-    sender TEXT NOT NULL,
-    sender_id TEXT NOT NULL DEFAULT '',
-    recipient TEXT NOT NULL,
-    recipient_id TEXT NOT NULL DEFAULT '',
-    channel TEXT,
-    thread_id TEXT,
-    msg TEXT NOT NULL DEFAULT ''
-)
-`)
-	require.NoError(t, err)
-
-	// Insert 5 messages, then use batch size 2 to verify batching works.
-	for i := 0; i < 5; i++ {
-		_, err = db.Exec(`INSERT INTO messages (id, sender, sender_id, recipient, recipient_id, channel, thread_id, msg)
-			VALUES (?, 'user:alice', 'alice-uuid', 'agent:coder', 'coder-uuid', 'web', 'agent:coder-uuid', 'msg')`,
-			"m-"+string(rune('a'+i)))
-		require.NoError(t, err)
-	}
-
-	// Create tables first (needed for migration marker).
-	storeImpl := &SqliteWebChatStore{db: db}
-	_, err = db.Exec(`
-CREATE TABLE IF NOT EXISTS webchat_migrations (
-    name TEXT PRIMARY KEY,
-    completed_at TEXT
-)
-`)
-	require.NoError(t, err)
-
-	// Run migration with small batch size.
-	require.NoError(t, storeImpl.migrateThreadIDs(2))
-
-	// All 5 should be migrated.
-	var count int
-	err = db.QueryRow("SELECT COUNT(*) FROM messages WHERE thread_id LIKE 'agent:%'").Scan(&count)
-	require.NoError(t, err)
-	require.Equal(t, 0, count)
-
-	var migrated int
-	err = db.QueryRow("SELECT COUNT(*) FROM messages WHERE thread_id LIKE 'dm:%'").Scan(&migrated)
-	require.NoError(t, err)
-	require.Equal(t, 5, migrated)
-}
-
 func TestWave2_Migration_Idempotent(t *testing.T) {
 	db := hubtestutil.OpenTestMemorySQLite(t, "sqlite")
 
@@ -784,11 +673,11 @@ CREATE TABLE messages (
 	store2 := NewWebChatStore(db, "sqlite")
 	require.NoError(t, store2.Init())
 
-	// Should still have the correct thread_id.
+	// P5e does not rewrite messages.thread_id.
 	var threadID string
 	err = db.QueryRow("SELECT thread_id FROM messages WHERE id = 'm1'").Scan(&threadID)
 	require.NoError(t, err)
-	require.Equal(t, "dm:agent:coder-uuid:user:alice-uuid", threadID)
+	require.Equal(t, "agent:coder-uuid", threadID)
 }
 
 // --- Wave-1 seeding ---

@@ -496,7 +496,6 @@ func TestHoldA2_WebAgentMessageEndpointRedrivesVerbatim(t *testing.T) {
 	}, secondaryAgent.Slug)
 	heldDirectStored := f.waitMessageState(t, heldDirect.MessageID, store.MessageDispatchAwaitingSession)
 	assert.Equal(t, "web", heldDirectStored.Channel)
-	assert.Empty(t, heldDirectStored.ThreadID)
 
 	// 3. Held POST /api/v1/agents/{id}/message asserting the topic's conversation_id
 	//    (so processMentions creates a row with Channel="web", RecipientProjectID == nil,

@@ -228,7 +228,6 @@ func TestDEF100_T2_S1_ProductionWriter_HTTPEndpoint(t *testing.T) {
 		Msg:            "DEF-100 regression test message",
 		Type:           "output",
 		Channel:        "web",
-		ThreadID:       topicID,
 		ConversationID: convID,
 	}
 	if err := s.CreateMessage(ctx, msg); err != nil {
@@ -427,7 +426,6 @@ func TestDEF100_T5_S3_ProductionWriter_HTTPEndpoint(t *testing.T) {
 		Msg:            "DEF-100 S3 regression test message",
 		Type:           "output",
 		Channel:        "web",
-		ThreadID:       topicID,
 		ConversationID: convID,
 	}
 	if err := s.CreateMessage(ctx, msg); err != nil {

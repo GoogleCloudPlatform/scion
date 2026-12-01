@@ -71,10 +71,11 @@ func newTokenFixture(t *testing.T) *tokenFixture {
 func (f *tokenFixture) storeMsg(t *testing.T, projectID, thread string, conv *store.Conversation, sender *store.User) string {
 	t.Helper()
 	msg := &store.Message{ID: uuid.NewString(), ProjectID: projectID, Sender: "user:" + sender.Email, SenderID: sender.ID,
-		Recipient: "thread:" + thread, Msg: "with a file", Type: "instruction", Channel: "web", ThreadID: thread}
+		Recipient: "thread:" + thread, Msg: "with a file", Type: "instruction", Channel: "web"}
 	if conv != nil {
 		msg.ConversationID = conv.ID
-		msg.ThreadID = conv.ExternalRef
+	} else if thread != "" {
+		msg.ConversationID = testEnsureConvForKey(t, f.st, projectID, thread)
 	}
 	require.NoError(t, f.st.CreateMessage(context.Background(), msg))
 	return msg.ID

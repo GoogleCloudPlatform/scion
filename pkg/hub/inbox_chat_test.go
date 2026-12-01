@@ -87,15 +87,15 @@ func (h *inboxChatTestHelper) seedThread(proj *store.Project, name, senderID, bo
 	}))
 	msgID = api.NewUUID()
 	require.NoError(h.t, h.s.CreateMessage(ctx, &store.Message{
-		ID:        msgID,
-		ProjectID: proj.ID,
-		ThreadID:  topicID,
-		Sender:    "user:" + senderID,
-		SenderID:  senderID,
-		Recipient: "project:" + proj.ID,
-		Msg:       body,
-		Type:      messages.TypeInstruction,
-		CreatedAt: at,
+		ID:             msgID,
+		ProjectID:      proj.ID,
+		ConversationID: testEnsureConvForKey(h.t, h.s, proj.ID, topicID),
+		Sender:         "user:" + senderID,
+		SenderID:       senderID,
+		Recipient:      "project:" + proj.ID,
+		Msg:            body,
+		Type:           messages.TypeInstruction,
+		CreatedAt:      at,
 	}))
 	require.NoError(h.t, h.wcs.TouchTopicActivity(ctx, topicID, msgID))
 	if dbProvider, ok := h.s.(interface{ DB() *sql.DB }); ok {
@@ -129,7 +129,6 @@ func (h *inboxChatTestHelper) seedUserDM(projectID, meID, peerID, body string, a
 	require.NoError(h.t, h.s.CreateMessage(ctx, &store.Message{
 		ID:             msgID,
 		ProjectID:      projectID,
-		ThreadID:       dmKey,
 		ConversationID: convID,
 		Channel:        "web",
 		Sender:         "user:" + peerID,
@@ -162,7 +161,6 @@ func (h *inboxChatTestHelper) seedAgentDM(meID string, agent *store.Agent, body 
 	require.NoError(h.t, h.s.CreateMessage(ctx, &store.Message{
 		ID:             msgID,
 		ProjectID:      agent.ProjectID,
-		ThreadID:       dmKey,
 		ConversationID: convID,
 		Channel:        "web",
 		Sender:         "agent:" + agent.Slug,
@@ -779,7 +777,6 @@ func TestUserMeInboxSummary_ChatStarredMessagesProjectsAndCap(t *testing.T) {
 			require.NoError(t, f.s.CreateMessage(ctx, &store.Message{
 				ID:             msgID,
 				ProjectID:      proj.ID,
-				ThreadID:       topicID,
 				ConversationID: convID,
 				Channel:        "web",
 				Sender:         "user:" + peerID,

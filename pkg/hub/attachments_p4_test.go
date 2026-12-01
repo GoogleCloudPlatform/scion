@@ -385,7 +385,7 @@ func TestSweepLegacyAttachmentBlobs_Rules(t *testing.T) {
 		id := api.NewUUID()
 		require.NoError(t, s.CreateMessage(ctx, &store.Message{
 			ID: id, ProjectID: pid, Sender: "user:u1", SenderID: "u1", Recipient: "agent:a", Msg: "m",
-			Type: messages.TypeInstruction, Channel: "web", ThreadID: "dm:x", CreatedAt: time.Now().UTC(),
+			Type: messages.TypeInstruction, Channel: "web", ConversationID: testEnsureConvForKey(t, s, pid, "dm:x"), CreatedAt: time.Now().UTC(),
 			DispatchState: state,
 		}))
 		return id

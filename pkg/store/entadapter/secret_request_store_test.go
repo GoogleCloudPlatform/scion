@@ -58,12 +58,12 @@ func makeSecretRequestPromptInput(projID, agentID string, update bool, now time.
 	msgID := uuid.New().String()
 	return &store.SecretRequestPromptInput{
 		Message: &store.Message{
-			ID:        msgID,
-			ProjectID: projID,
-			Sender:    "agent:sr-agent",
-			SenderID:  agentID,
-			Recipient: "user:alice@example.com",
-			ThreadID:  "dm:agent:" + agentID + ":user:" + uuid.New().String(),
+			ID:          msgID,
+			ProjectID:   projID,
+			Sender:      "agent:sr-agent",
+			SenderID:    agentID,
+			Recipient:   "user:alice@example.com",
+			RecipientID: uuid.New().String(),
 		},
 		Intro:         "Need credentials",
 		ProjectName:   "SR Project",
@@ -624,7 +624,7 @@ func TestSecretRequestStore_ListOpenAndResolved(t *testing.T) {
 	dmAliceIn := makeSecretRequestPromptInput(projB, agentB, false, base.Add(3*time.Second),
 		messages.SecretRequest{Key: "KEY_DM_ALICE", KeyNorm: "KEY_DM_ALICE", SecretType: "environment"},
 	)
-	dmAliceIn.Message.ThreadID = dmAlice
+	dmAliceIn.Message.ConversationID = ensureTestConversationForChatKey(t, cs, projB, dmAlice)
 	dmAliceRes, err := cs.CreateSecretRequestPrompt(ctx, dmAliceIn)
 	if err != nil {
 		t.Fatalf("create dmAlice: %v", err)
@@ -635,7 +635,7 @@ func TestSecretRequestStore_ListOpenAndResolved(t *testing.T) {
 	dmBobIn := makeSecretRequestPromptInput(projB, agentB, false, base.Add(4*time.Second),
 		messages.SecretRequest{Key: "KEY_DM_BOB", KeyNorm: "KEY_DM_BOB", SecretType: "environment"},
 	)
-	dmBobIn.Message.ThreadID = dmBob
+	dmBobIn.Message.ConversationID = ensureTestConversationForChatKey(t, cs, projB, dmBob)
 	if _, err := cs.CreateSecretRequestPrompt(ctx, dmBobIn); err != nil {
 		t.Fatalf("create dmBob: %v", err)
 	}

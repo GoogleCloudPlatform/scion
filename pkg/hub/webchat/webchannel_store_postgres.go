@@ -3009,7 +3009,7 @@ func (s *PgWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, keys
 		res, err = tx.ExecContext(ctx,
 			`UPDATE `+messagesTable+` SET conversation_id = $1, conversation_seq = NULL
 			 WHERE conversation_id = NULLIF($2, '')::uuid
-			    OR thread_id = $3`,
+			    OR (conversation_id IS NULL AND thread_id = $3)`,
 			topic.ConversationID,
 			directConvID,
 			dmKey)

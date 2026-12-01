@@ -54,7 +54,7 @@ func TestOutbound_FreeTextThreadID_Unresolved_Rejected(t *testing.T) {
 	before := countProjectConversations(t, s, project.ID)
 
 	const threadID = "c0ffee00-old-thread-uuid"
-	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+	rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 		Recipient: "user:" + user.Email,
 		Msg:       "to a thread that does not exist",
 		ThreadID:  threadID,
@@ -86,7 +86,7 @@ func TestOutbound_FreeTextThreadID_Existing_Succeeds_WithConversationID(t *testi
 
 	// Under P5d, legacy thread_id/channel are rejected with 400; addressing the
 	// conversation with conversation_ref succeeds and reuses the conversation.
-	rrLegacy := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+	rrLegacy := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 		Recipient: "user:" + user.Email,
 		Msg:       "legacy thread_id rejected",
 		ThreadID:  threadID,
@@ -119,7 +119,7 @@ func TestOutbound_FreeTextThreadID_ExternalChannel_NotGated(t *testing.T) {
 	setupThreadTestChannels(t, srv, s, project, "web", "slack")
 
 	const threadID = "C123:1700000000.000100"
-	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+	rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 		Recipient: "user:" + user.Email,
 		Msg:       "to a slack thread",
 		ThreadID:  threadID,
@@ -128,7 +128,7 @@ func TestOutbound_FreeTextThreadID_ExternalChannel_NotGated(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rr.Code, "slack legacy fields rejected: %s", rr.Body.String())
 	assert.Equal(t, ErrCodeLegacyMessageField, decodeErrorResponse(t, rr.Body.Bytes()).Code)
 
-	rr = postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+	rr = postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 		Recipient: "user:" + user.Email,
 		Msg:       "to a web thread",
 		ThreadID:  "another-unknown-thread",
@@ -182,7 +182,7 @@ func TestOutbound_FreeTextThreadID_DeletedTopic_Rejected(t *testing.T) {
 	}))
 	require.NoError(t, wcs.DeleteTopic(ctx, topicID))
 
-	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+	rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 		Recipient: "user:" + user.Email,
 		Msg:       "to a deleted topic",
 		ThreadID:  topicID,
@@ -216,7 +216,7 @@ func TestOutbound_FreeTextThreadID_LookupFailure_500(t *testing.T) {
 	setupThreadTestChannels(t, srv, s, project, "web")
 
 	before := countProjectConversations(t, s, project.ID)
-	rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+	rr := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 		Recipient: "user:" + user.Email,
 		Msg:       "lookup will fail",
 		ThreadID:  "some-thread",
@@ -358,7 +358,10 @@ func TestOutbound_ExternalChannelThread_SharesInboundConversation(t *testing.T) 
 	setupThreadTestChannels(t, srv, s, project, "web", "slack")
 
 	const threadID = "C999:1700000000.000200"
-	inbound, err := srv.resolvePhase5Conversation(context.Background(), threadID, project.ID, user.ID, agent.ID, "slack")
+	inbound, err := messaging.ResolveOrCreateThreadConversation(
+		context.Background(), s, srv.messageLog, threadID, project.ID,
+		messaging.WithThreadSurface("slack"), messaging.WithThreadParticipants(s),
+	)
 	require.NoError(t, err)
 	require.NotNil(t, inbound)
 	assert.Equal(t, "slack", inbound.Surface)

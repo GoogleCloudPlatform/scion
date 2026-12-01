@@ -73,15 +73,15 @@ func seedThreadSecretRequest(
 	t.Helper()
 	ctx := context.Background()
 	msg := &store.Message{
-		ID:          api.NewUUID(),
-		ProjectID:   projID,
-		Sender:      "agent:" + agentName,
-		SenderID:    agentID,
-		Recipient:   chatKey,
-		RecipientID: chatKey,
-		ThreadID:    chatKey,
-		Msg:         "placeholder",
-		Type:        messages.TypeSecretRequest,
+		ID:             api.NewUUID(),
+		ProjectID:      projID,
+		Sender:         "agent:" + agentName,
+		SenderID:       agentID,
+		Recipient:      chatKey,
+		RecipientID:    chatKey,
+		ConversationID: testEnsureConvForKey(t, st, projID, chatKey),
+		Msg:            "placeholder",
+		Type:           messages.TypeSecretRequest,
 	}
 	res, err := st.CreateSecretRequestPrompt(ctx, &store.SecretRequestPromptInput{
 		Message:   msg,
@@ -108,15 +108,15 @@ func seedDMSecretRequest(
 	dmKey, err := messages.DMConversationKey("agent", agentID, "user", userID)
 	require.NoError(t, err)
 	msg := &store.Message{
-		ID:          api.NewUUID(),
-		ProjectID:   projID,
-		Sender:      "agent:" + agentName,
-		SenderID:    agentID,
-		Recipient:   "user:" + userID,
-		RecipientID: userID,
-		ThreadID:    dmKey,
-		Msg:         "placeholder",
-		Type:        messages.TypeSecretRequest,
+		ID:             api.NewUUID(),
+		ProjectID:      projID,
+		Sender:         "agent:" + agentName,
+		SenderID:       agentID,
+		Recipient:      "user:" + userID,
+		RecipientID:    userID,
+		ConversationID: testEnsureConvForKey(t, st, projID, dmKey),
+		Msg:            "placeholder",
+		Type:           messages.TypeSecretRequest,
 	}
 	res, err := st.CreateSecretRequestPrompt(ctx, &store.SecretRequestPromptInput{
 		Message:   msg,
@@ -1228,7 +1228,6 @@ func TestActionInbox_IsRecipient_ConversationLookupErrorFailsClosedAndDoesNotMem
 		Msg:            "topic decision prompt",
 		Type:           messages.TypeChat,
 		Channel:        "web",
-		ThreadID:       "",
 		ConversationID: conv.ID,
 		CreatedAt:      time.Now().UTC(),
 	}))

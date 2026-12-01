@@ -690,17 +690,17 @@ func TestExecuteAgentKeys_StoreSpyPositiveControl(t *testing.T) {
 	}
 
 	msg := &store.Message{
-		ID:        tid("execkeys-storespy-control-msg"),
-		ProjectID: f.projectA.ID,
-		AgentID:   f.agentInA.ID,
-		Sender:    "user:" + f.owner.Email,
-		SenderID:  f.owner.ID,
-		Recipient: "agent:" + f.agentInA.Slug,
-		Msg:       "control message",
-		Type:      messages.TypeChat,
-		Channel:   "web",
-		ThreadID:  "execkeys-storespy-control-thread",
-		CreatedAt: time.Now().UTC(),
+		ID:             tid("execkeys-storespy-control-msg"),
+		ProjectID:      f.projectA.ID,
+		AgentID:        f.agentInA.ID,
+		Sender:         "user:" + f.owner.Email,
+		SenderID:       f.owner.ID,
+		Recipient:      "agent:" + f.agentInA.Slug,
+		Msg:            "control message",
+		Type:           messages.TypeChat,
+		Channel:        "web",
+		ConversationID: testEnsureConvForKey(t, f.srv.store, f.projectA.ID, "execkeys-storespy-control-thread"),
+		CreatedAt:      time.Now().UTC(),
 	}
 	require.NoError(t, f.srv.store.CreateMessage(context.Background(), msg))
 	if got := storeSpy.totalWrites(); got != 1 {

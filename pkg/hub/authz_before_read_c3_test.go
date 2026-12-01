@@ -587,7 +587,6 @@ func TestBodyLimitC3_MessageEdit(t *testing.T) {
 	msg := &store.Message{
 		ID:             uuid.NewString(),
 		ProjectID:      proj.ID,
-		ThreadID:       convKey,
 		ConversationID: convRes.ConversationID,
 		Sender:         "user:" + sender.Email,
 		SenderID:       sender.ID,

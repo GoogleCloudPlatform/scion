@@ -898,7 +898,6 @@ func TestHandleBrokerInboundRouted_LegacyChannelThreadIDOnly(t *testing.T) {
 	require.Len(t, msgs.Items, 1)
 	assert.NotEmpty(t, msgs.Items[0].ConversationID)
 	assert.Equal(t, "slack", msgs.Items[0].Channel)
-	assert.Equal(t, "C9999:1700000002.000300", msgs.Items[0].ThreadID)
 }
 
 func TestHandleBrokerInboundRouted_StripsClientSuppliedConversation(t *testing.T) {

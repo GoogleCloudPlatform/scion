@@ -315,10 +315,7 @@ func TestResolvePhase5Conversation_A257_R1_M9_ThreadIDDM_RegistersBothParticipan
 	user := &store.User{ID: tid("m9-user"), Email: "m9-user@test.com", DisplayName: "M9 User"}
 	require.NoError(t, s.CreateUser(ctx, user))
 
-	dmKey, err := messages.DMConversationKey("agent", agent.ID, "user", user.ID)
-	require.NoError(t, err)
-
-	convResult, err := srv.resolvePhase5Conversation(ctx, dmKey, project.ID, user.ID, agent.ID, "")
+	convResult, err := srv.resolvePhase5Conversation(ctx, user.ID, agent.ID)
 	require.NoError(t, err)
 	require.NotNil(t, convResult)
 

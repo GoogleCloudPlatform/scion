@@ -3603,7 +3603,7 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 			res, err = tx.ExecContext(ctx,
 				`UPDATE messages SET conversation_id = ?, conversation_seq = NULL
 				 WHERE (? <> '' AND conversation_id = ?)
-				    OR thread_id = ?`,
+				    OR ((conversation_id IS NULL OR conversation_id = '') AND thread_id = ?)`,
 				topic.ConversationID,
 				directConvID, directConvID,
 				dmKey)
@@ -3619,7 +3619,7 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 			res, err = tx.ExecContext(ctx,
 				`UPDATE messages SET conversation_id = ?
 				 WHERE (? <> '' AND conversation_id = ?)
-				    OR thread_id = ?`,
+				    OR ((conversation_id IS NULL OR conversation_id = '') AND thread_id = ?)`,
 				topic.ConversationID,
 				directConvID, directConvID,
 				dmKey)

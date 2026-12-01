@@ -649,8 +649,8 @@ func TestProcessMentions_ThreadIDNeverCopiedOntoMentionRow(t *testing.T) {
 			rows, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: bystander.ID, Type: messages.TypeMention}, store.ListOptions{Limit: 10})
 			require.NoError(t, err)
 			require.Len(t, rows.Items, 1)
-			require.Empty(t, rows.Items[0].ThreadID,
-				"the persisted mention row must not carry the primary send's thread_id either")
+			require.Empty(t, rows.Items[0].ConversationID,
+				"the persisted mention row must not carry a group conversation ID")
 		})
 	}
 }
@@ -706,8 +706,8 @@ func TestProcessMentions_VerifiedGroupConversationThreadKeyIsCarried(t *testing.
 	rows, err := s.ListMessages(ctx, store.MessageFilter{RecipientID: bystander.ID, Type: messages.TypeMention}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, rows.Items, 1)
-	require.Equal(t, created.ExternalRef, rows.Items[0].ThreadID,
-		"a mention into a verified, caller-referenced group conversation must carry that group's own thread key on the stored row")
+	require.Equal(t, created.ID, rows.Items[0].ConversationID,
+		"a mention into a verified, caller-referenced group conversation must carry that group's conversation ID on the stored row")
 
 	participants, err := s.ListParticipants(ctx, created.ID)
 	require.NoError(t, err)

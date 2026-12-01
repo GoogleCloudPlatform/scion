@@ -627,7 +627,7 @@ func TestDecisionSetAnswer_AskerGoneRecordsWithoutDelivery(t *testing.T) {
 	assert.Len(t, f.dispatcher.getMessages(), before, "nothing is sent to a gone asker")
 	// Positive control for assertNoDecisionResponse: the same thread filter
 	// finds this one response row.
-	rows, err := f.store.ListMessages(ctx, store.MessageFilter{ThreadID: f.topicID, Type: messages.TypeDecisionResponse}, store.ListOptions{Limit: 10})
+	rows, err := f.store.ListMessages(ctx, store.MessageFilter{ConversationID: testConvIDForKey(t, f.store, f.project.ID, f.topicID), Type: messages.TypeDecisionResponse}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	assert.Len(t, rows.Items, 1, "control: the thread filter sees the stored response row")
 }
@@ -684,7 +684,7 @@ func TestDecisionAnswer_AskerLookupFaultRecordsNothing(t *testing.T) {
 // decision-response message.
 func (f *decisionsFixture) assertNoDecisionResponse(t *testing.T) {
 	t.Helper()
-	rows, err := f.store.ListMessages(context.Background(), store.MessageFilter{ThreadID: f.topicID, Type: messages.TypeDecisionResponse}, store.ListOptions{Limit: 10})
+	rows, err := f.store.ListMessages(context.Background(), store.MessageFilter{ConversationID: testConvIDForKey(t, f.store, f.project.ID, f.topicID), Type: messages.TypeDecisionResponse}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	assert.Empty(t, rows.Items, "no decision-response row is stored")
 }
@@ -1066,7 +1066,6 @@ func TestDecisionSetAnswer_AllowOther_EndToEnd(t *testing.T) {
 			Type:           messages.TypeDecisionResponse,
 			AgentID:        f.agent.ID,
 			Channel:        "web",
-			ThreadID:       f.topicID,
 			ConversationID: dsmRow0.ConversationID,
 		},
 		Now: func() time.Time { return dsmRow0.CreatedAt.Add(store.DecisionDismissMinAge) },
@@ -1499,7 +1498,7 @@ func TestDecisionSetAnswer_Comment_AllConfirmDeliveryAndAuth(t *testing.T) {
 		{"id":"conf-a","question":"Region?","choices":["us-central1","europe-west1"]},
 		{"id":"conf-b","question":"Notify?","choices":["Yes","No"]}
 	]`, false)
-	reply := f.storeUserReply(t, f.bob, promptMsg.ThreadID, promptMsg.ConversationID, "slack", "us-central1 and no")
+	reply := f.storeUserReply(t, f.bob, "", promptMsg.ConversationID, "slack", "us-central1 and no")
 	recRR := f.agentDecisionReq(t, f.agent, http.MethodPost, "/api/v1/agent/decisions/interpreted", RecordInterpretedRequest{
 		SourceMessageID: reply.ID,
 		Answers: []InterpretedAnswerInput{
@@ -1542,7 +1541,7 @@ func TestDecisionSetAnswer_Comment_AllConfirmDeliveryAndAuth(t *testing.T) {
 		{"id":"conf-deny-a","question":"Region?","choices":["us-central1","europe-west1"]},
 		{"id":"conf-deny-b","question":"Notify?","choices":["Yes","No"]}
 	]`, false)
-	reply2 := f.storeUserReply(t, f.bob, promptMsg2.ThreadID, promptMsg2.ConversationID, "slack", "us-central1 and no")
+	reply2 := f.storeUserReply(t, f.bob, "", promptMsg2.ConversationID, "slack", "us-central1 and no")
 	recRR2 := f.agentDecisionReq(t, f.agent, http.MethodPost, "/api/v1/agent/decisions/interpreted", RecordInterpretedRequest{
 		SourceMessageID: reply2.ID,
 		Answers: []InterpretedAnswerInput{

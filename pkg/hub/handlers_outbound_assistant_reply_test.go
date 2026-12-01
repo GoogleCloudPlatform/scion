@@ -241,7 +241,7 @@ func (f *assistantReplyFixture) webDMRows(t *testing.T, convID string) int {
 	t.Helper()
 	ctx := context.Background()
 	n := 0
-	byThread, err := f.s.ListMessages(ctx, store.MessageFilter{Channel: "web", ThreadID: f.dmKey}, store.ListOptions{Limit: 50})
+	byThread, err := f.s.ListMessages(ctx, store.MessageFilter{Channel: "web", ConversationID: testConvIDForKey(t, f.s, "", f.dmKey)}, store.ListOptions{Limit: 50})
 	require.NoError(t, err)
 	n += len(byThread.Items)
 	if convID != "" {
@@ -339,7 +339,6 @@ func TestOutboundDeliberate_WebAffinity_LandsInWebDM(t *testing.T) {
 	assert.NotZero(t, f.wcs.affinityLookups.Load(), "positive control: routing looks up affinity")
 
 	assert.Equal(t, "web", stored.Channel, "deliberate message must follow web affinity")
-	assert.Equal(t, f.dmKey, stored.ThreadID)
 	assert.NotZero(t, f.webDMRows(t, stored.ConversationID), "deliberate message must land in the web DM")
 
 	dms, err := f.wcs.ListDMs(context.Background(), f.user.ID)
@@ -361,7 +360,6 @@ func TestOutboundDeliberate_DirectPath_StillBackfillsWebDM(t *testing.T) {
 	stored := f.waitStored(t, body)
 
 	assert.Equal(t, "web", stored.Channel)
-	assert.Equal(t, f.dmKey, stored.ThreadID)
 	dms, err := f.wcs.ListDMs(context.Background(), f.user.ID)
 	require.NoError(t, err)
 	assert.NotEmpty(t, dms)

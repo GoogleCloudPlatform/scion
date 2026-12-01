@@ -181,7 +181,6 @@ func (f *cmdRunExecFixture) createPendingRequest(t *testing.T, key, script strin
 			ID:             api.NewUUID(),
 			ProjectID:      f.launched.ProjectID,
 			ConversationID: api.NewUUID(),
-			ThreadID:       "dm:user:" + f.owner.ID() + ":agent:" + f.asker.ID,
 			Sender:         "agent:" + f.asker.Slug,
 			SenderID:       f.asker.ID,
 			Recipient:      "user:" + f.owner.Email(),
@@ -732,8 +731,7 @@ func TestCommandRunP2_AC_S5_ContainerChangedDuringWake(t *testing.T) {
 		pr, err := fx.store.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: fx.launched.ProjectID, ConversationID: api.NewUUID(),
-				ThreadID: "dm:user:" + approver2ID + ":agent:" + fx.asker.ID,
-				Sender:   "agent:" + fx.asker.Slug, SenderID: fx.asker.ID,
+				Sender: "agent:" + fx.asker.Slug, SenderID: fx.asker.ID,
 				Recipient: "user:approver2@conduit.test", RecipientID: approver2ID,
 			},
 			AgentID: fx.asker.ID, AgentName: fx.asker.Slug, ApproverID: approver2ID,

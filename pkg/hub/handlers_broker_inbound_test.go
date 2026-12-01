@@ -787,7 +787,7 @@ func TestHandleBrokerInbound_CrossChannelDM_AdvancesSenderReadState(t *testing.T
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 
 	// Find the persisted message to get its server-assigned ID.
-	msgs, err := s.ListMessages(ctx, store.MessageFilter{ThreadID: dmKey}, store.ListOptions{Limit: 10})
+	msgs, err := s.ListMessages(ctx, store.MessageFilter{ConversationID: testConvIDForKey(t, s, "", dmKey)}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, msgs.Items, 1, "expected exactly one persisted message for the DM key")
 	persisted := msgs.Items[0]
@@ -1262,7 +1262,6 @@ func TestHandleBrokerInbound_LegacyChannelThreadIDOnly(t *testing.T) {
 	require.Len(t, msgs.Items, 1)
 	assert.NotEmpty(t, msgs.Items[0].ConversationID)
 	assert.Equal(t, "slack", msgs.Items[0].Channel)
-	assert.Equal(t, "C9999:1700000001.000200", msgs.Items[0].ThreadID)
 }
 
 func TestHandleBrokerInbound_ParentRefWithoutExternalRef(t *testing.T) {
@@ -1524,7 +1523,7 @@ func TestHandleBrokerInbound_R1_InboundAndOutboundShareConversation(t *testing.T
 		require.NotEmpty(t, inboundConvID)
 
 		// 2. Legacy `--channel discord --thread-id ...` is rejected with 400 under P5d.
-		rrThread := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
+		rrThread := postLegacyOutboundRequest(t, srv, project.ID, agent.ID, legacyOutboundWireRequest{
 			Recipient: "user:" + user.Email,
 			Msg:       "reply via --channel/--thread-id",
 			Channel:   "discord",

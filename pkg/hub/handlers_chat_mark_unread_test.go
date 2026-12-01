@@ -42,9 +42,9 @@ func TestChatV2_MarkUnread_TopicMovesToPredecessor(t *testing.T) {
 	convID := topicConversationID(t, wcs, topicID)
 	base := time.Now().UTC().Add(-time.Minute)
 	older := &store.Message{ID: tid("unread-older"), ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
-		Recipient: "thread:" + topicID, Msg: "first", Type: messages.TypeChat, Channel: "web", ThreadID: topicID, ConversationID: convID, CreatedAt: base}
+		Recipient: "thread:" + topicID, Msg: "first", Type: messages.TypeChat, Channel: "web", ConversationID: convID, CreatedAt: base}
 	newer := &store.Message{ID: tid("unread-newer"), ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
-		Recipient: "thread:" + topicID, Msg: "second", Type: messages.TypeChat, Channel: "web", ThreadID: topicID, ConversationID: convID, CreatedAt: base.Add(time.Second)}
+		Recipient: "thread:" + topicID, Msg: "second", Type: messages.TypeChat, Channel: "web", ConversationID: convID, CreatedAt: base.Add(time.Second)}
 	if err := s.CreateMessage(ctx, older); err != nil {
 		t.Fatalf("CreateMessage(older): %v", err)
 	}
@@ -121,9 +121,9 @@ func TestChatV2_MarkUnread_TieBreaksByID(t *testing.T) {
 	convID := topicConversationID(t, wcs, topicID)
 	tied := time.Now().UTC()
 	a := &store.Message{ID: tid("unread-tie-a"), ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
-		Recipient: "thread:" + topicID, Msg: "a", Type: messages.TypeChat, Channel: "web", ThreadID: topicID, ConversationID: convID, CreatedAt: tied}
+		Recipient: "thread:" + topicID, Msg: "a", Type: messages.TypeChat, Channel: "web", ConversationID: convID, CreatedAt: tied}
 	b := &store.Message{ID: tid("unread-tie-b"), ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
-		Recipient: "thread:" + topicID, Msg: "b", Type: messages.TypeChat, Channel: "web", ThreadID: topicID, ConversationID: convID, CreatedAt: tied}
+		Recipient: "thread:" + topicID, Msg: "b", Type: messages.TypeChat, Channel: "web", ConversationID: convID, CreatedAt: tied}
 	if err := s.CreateMessage(ctx, a); err != nil {
 		t.Fatalf("CreateMessage(a): %v", err)
 	}
@@ -171,7 +171,7 @@ func TestChatV2_MarkUnread_TopicClearsWithSingleMessage(t *testing.T) {
 
 	convID := topicConversationID(t, wcs, topicID)
 	only := &store.Message{ID: tid("unread-only"), ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
-		Recipient: "thread:" + topicID, Msg: "solo", Type: messages.TypeChat, Channel: "web", ThreadID: topicID, ConversationID: convID, CreatedAt: time.Now().UTC()}
+		Recipient: "thread:" + topicID, Msg: "solo", Type: messages.TypeChat, Channel: "web", ConversationID: convID, CreatedAt: time.Now().UTC()}
 	if err := s.CreateMessage(ctx, only); err != nil {
 		t.Fatalf("CreateMessage: %v", err)
 	}
@@ -235,9 +235,9 @@ func TestChatV2_MarkUnread_DM(t *testing.T) {
 
 	base := time.Now().UTC().Add(-time.Minute)
 	older := &store.Message{ID: tid("unread-dm-older"), ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
-		Recipient: "user:peer", RecipientID: peerID, Msg: "hi", Type: messages.TypeChat, Channel: "web", ThreadID: dmKey, ConversationID: dmConvID, CreatedAt: base}
+		Recipient: "user:peer", RecipientID: peerID, Msg: "hi", Type: messages.TypeChat, Channel: "web", ConversationID: dmConvID, CreatedAt: base}
 	newer := &store.Message{ID: tid("unread-dm-newer"), ProjectID: proj.ID, Sender: "user:peer", SenderID: peerID,
-		Recipient: "user:dev", RecipientID: DevUserID, Msg: "hello back", Type: messages.TypeChat, Channel: "web", ThreadID: dmKey, ConversationID: dmConvID, CreatedAt: base.Add(time.Second)}
+		Recipient: "user:dev", RecipientID: DevUserID, Msg: "hello back", Type: messages.TypeChat, Channel: "web", ConversationID: dmConvID, CreatedAt: base.Add(time.Second)}
 	if err := s.CreateMessage(ctx, older); err != nil {
 		t.Fatalf("CreateMessage(older): %v", err)
 	}
@@ -315,11 +315,11 @@ func TestChatV2_MarkUnread_DM_ExcludesMentionRowFromPredecessor(t *testing.T) {
 	// with it, the predecessor of "the newest VISIBLE row" (`visible2`) is
 	// `visible1`.
 	visible1 := &store.Message{ID: tid("unread-dm-mention-v1"), ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
-		Recipient: "user:peer", RecipientID: peerID, Msg: "first", Type: messages.TypeChat, Channel: "web", ThreadID: dmKey, ConversationID: dmConvID, CreatedAt: base}
+		Recipient: "user:peer", RecipientID: peerID, Msg: "first", Type: messages.TypeChat, Channel: "web", ConversationID: dmConvID, CreatedAt: base}
 	visible2 := &store.Message{ID: tid("unread-dm-mention-v2"), ProjectID: proj.ID, Sender: "user:peer", SenderID: peerID,
-		Recipient: "user:dev", RecipientID: DevUserID, Msg: "second", Type: messages.TypeChat, Channel: "web", ThreadID: dmKey, ConversationID: dmConvID, CreatedAt: base.Add(time.Second)}
+		Recipient: "user:dev", RecipientID: DevUserID, Msg: "second", Type: messages.TypeChat, Channel: "web", ConversationID: dmConvID, CreatedAt: base.Add(time.Second)}
 	mentionCopy := &store.Message{ID: tid("unread-dm-mention-copy"), ProjectID: proj.ID, Sender: "user:peer", SenderID: peerID,
-		Recipient: "user:dev", RecipientID: DevUserID, Msg: "@dev fyi", Type: messages.TypeMention, Channel: "web", ThreadID: dmKey, ConversationID: dmConvID, CreatedAt: base.Add(2 * time.Second)}
+		Recipient: "user:dev", RecipientID: DevUserID, Msg: "@dev fyi", Type: messages.TypeMention, Channel: "web", ConversationID: dmConvID, CreatedAt: base.Add(2 * time.Second)}
 	for _, m := range []*store.Message{visible1, visible2, mentionCopy} {
 		if err := s.CreateMessage(ctx, m); err != nil {
 			t.Fatalf("CreateMessage(%s): %v", m.ID, err)
@@ -387,11 +387,11 @@ func TestChatV2_MarkUnread_NormalReadStaysMonotonicAfterward(t *testing.T) {
 	convID := topicConversationID(t, wcs, topicID)
 	base := time.Now().UTC().Add(-time.Minute)
 	oldest := &store.Message{ID: tid("unread-mono-oldest"), ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
-		Recipient: "thread:" + topicID, Msg: "one", Type: messages.TypeChat, Channel: "web", ThreadID: topicID, ConversationID: convID, CreatedAt: base}
+		Recipient: "thread:" + topicID, Msg: "one", Type: messages.TypeChat, Channel: "web", ConversationID: convID, CreatedAt: base}
 	middle := &store.Message{ID: tid("unread-mono-middle"), ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
-		Recipient: "thread:" + topicID, Msg: "two", Type: messages.TypeChat, Channel: "web", ThreadID: topicID, ConversationID: convID, CreatedAt: base.Add(time.Second)}
+		Recipient: "thread:" + topicID, Msg: "two", Type: messages.TypeChat, Channel: "web", ConversationID: convID, CreatedAt: base.Add(time.Second)}
 	latest := &store.Message{ID: tid("unread-mono-latest"), ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
-		Recipient: "thread:" + topicID, Msg: "three", Type: messages.TypeChat, Channel: "web", ThreadID: topicID, ConversationID: convID, CreatedAt: base.Add(2 * time.Second)}
+		Recipient: "thread:" + topicID, Msg: "three", Type: messages.TypeChat, Channel: "web", ConversationID: convID, CreatedAt: base.Add(2 * time.Second)}
 	for _, m := range []*store.Message{oldest, middle, latest} {
 		if err := s.CreateMessage(ctx, m); err != nil {
 			t.Fatalf("CreateMessage(%s): %v", m.ID, err)

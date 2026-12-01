@@ -47,7 +47,7 @@ func seedDirectConversation(t *testing.T, s store.Store, key string) *store.Conv
 func projectForBind(t *testing.T, f *refFixture, convID, thread, senderID string) string {
 	t.Helper()
 	got, err := f.srv.messageProjectForBind(context.Background(), &store.Message{
-		ID: uuid.NewString(), ConversationID: convID, ThreadID: thread, SenderID: senderID,
+		ID: uuid.NewString(), ConversationID: convID, SenderID: senderID,
 	})
 	require.NoError(t, err)
 	return got

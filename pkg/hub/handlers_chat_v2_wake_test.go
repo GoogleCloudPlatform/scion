@@ -116,7 +116,7 @@ func decodeWakeResp(t *testing.T, rec *httptest.ResponseRecorder) map[string]any
 // countThreadMessages returns how many rows the topic thread holds.
 func (f *chatWakeFixture) countThreadMessages(t *testing.T) int {
 	t.Helper()
-	res, err := f.s.ListMessages(t.Context(), store.MessageFilter{ThreadID: f.topic}, store.ListOptions{Limit: 100})
+	res, err := f.s.ListMessages(t.Context(), store.MessageFilter{ConversationID: testConvIDForKey(t, f.s, f.proj.ID, f.topic)}, store.ListOptions{Limit: 100})
 	require.NoError(t, err)
 	return len(res.Items)
 }
@@ -575,7 +575,7 @@ func TestChatV2Wake_PanicDuringDispatch_ReplayReportsInterrupted(t *testing.T) {
 	require.Equal(t, http.StatusOK, retry.Code, "body=%s", retry.Body.String())
 	resp := decodeWakeResp(t, retry)
 
-	res, err := f.s.ListMessages(t.Context(), store.MessageFilter{ThreadID: f.topic}, store.ListOptions{Limit: 10})
+	res, err := f.s.ListMessages(t.Context(), store.MessageFilter{ConversationID: testConvIDForKey(t, f.s, f.proj.ID, f.topic)}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, res.Items, 1)
 	assert.Equal(t, res.Items[0].ID, resp["id"], "the replay names the stored message")
@@ -630,7 +630,7 @@ func TestChatV2Wake_PanicAfterPersist_KeepsGateState(t *testing.T) {
 			replyTarget := tid("chat-wake-reply-target-" + tc.name)
 			require.NoError(t, f.s.CreateMessage(t.Context(), &store.Message{
 				ID: replyTarget, ProjectID: f.proj.ID, Sender: "user:dev", SenderID: DevUserID, Recipient: "thread:" + f.topic,
-				Msg: "earlier", Type: "instruction", Channel: "web", ThreadID: f.topic,
+				Msg: "earlier", Type: "instruction", Channel: "web",
 				ConversationID: topicConversationID(t, wcs, f.topic),
 				CreatedAt:      time.Now().Add(-time.Minute).UTC(),
 			}))
@@ -641,7 +641,7 @@ func TestChatV2Wake_PanicAfterPersist_KeepsGateState(t *testing.T) {
 					map[string]any{"content": "hello", "reply_to_id": replyTarget})
 			}()
 
-			res, err := f.s.ListMessages(t.Context(), store.MessageFilter{ThreadID: f.topic}, store.ListOptions{Limit: 10})
+			res, err := f.s.ListMessages(t.Context(), store.MessageFilter{ConversationID: testConvIDForKey(t, f.s, f.proj.ID, f.topic)}, store.ListOptions{Limit: 10})
 			require.NoError(t, err)
 			require.Len(t, res.Items, 2, "the row was stored before the panic")
 			m := res.Items[0]
@@ -727,7 +727,7 @@ func TestChatV2Wake_ClientCancelDuringWake_ReplayGetsOutcome(t *testing.T) {
 	require.Equal(t, http.StatusOK, retry.Code, "body=%s", retry.Body.String())
 	resp := decodeWakeResp(t, retry)
 	assert.Equal(t, "dispatched", resp["dispatchState"])
-	res, err := f.s.ListMessages(t.Context(), store.MessageFilter{ThreadID: f.topic}, store.ListOptions{Limit: 10})
+	res, err := f.s.ListMessages(t.Context(), store.MessageFilter{ConversationID: testConvIDForKey(t, f.s, f.proj.ID, f.topic)}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, res.Items, 1)
 	assert.Equal(t, res.Items[0].ID, resp["id"])

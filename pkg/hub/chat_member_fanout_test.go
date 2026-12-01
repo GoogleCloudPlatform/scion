@@ -99,7 +99,6 @@ func TestThreadMessageFanOut_ScopeChecks(t *testing.T) {
 	})
 	require.NoError(t, err)
 	dm := f.threadMessage("x")
-	dm.ThreadID = dmKey
 	dm.ConversationID = dmConv.ID
 	f.srv.fanOutThreadMessageToMembers(ctx, dm, nil, nil)
 

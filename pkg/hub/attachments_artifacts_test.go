@@ -790,7 +790,7 @@ func TestAttachmentArtifacts_AgentStreamOmitsArtifactAttachmentsForTokens(t *tes
 	msg := &store.Message{
 		ID: uuid.NewString(), ProjectID: f.projA.ID, Sender: "user:alice", SenderID: f.ua.ID,
 		Recipient: "user:carol", RecipientID: f.uc.ID, AgentID: f.aa.ID, Msg: "message-with-files",
-		Channel: "web", ThreadID: f.topicA, ConversationID: dmConvID, CreatedAt: time.Now().UTC(),
+		Channel: "web", ConversationID: dmConvID, CreatedAt: time.Now().UTC(),
 	}
 
 	// Every subject the publish reaches, once.

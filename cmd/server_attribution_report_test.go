@@ -182,7 +182,6 @@ func TestAttributionReport_MutationGuard(t *testing.T) {
 		assert.Equal(t, pre.ConversationID, post.ConversationID, "conversation_id mutated on message %s", msgID)
 		assert.Equal(t, pre.SenderID, post.SenderID, "sender_id mutated on message %s", msgID)
 		assert.Equal(t, pre.RecipientID, post.RecipientID, "recipient_id mutated on message %s", msgID)
-		assert.Equal(t, pre.ThreadID, post.ThreadID, "thread_id mutated on message %s", msgID)
 		assert.Equal(t, pre.Read, post.Read, "read flag mutated on message %s", msgID)
 		assert.Equal(t, pre.Msg, post.Msg, "message content mutated on message %s", msgID)
 	}
@@ -385,10 +384,10 @@ func TestAttributionReport_UnresolvableMessages(t *testing.T) {
 		RecipientID: recipientID,
 		Msg:         "unresolvable message",
 		Type:        "instruction",
-		ThreadID:    "dm:broken:key", // malformed dm: key
 		CreatedAt:   time.Now(),
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, msgID, "dm:broken:key")
 
 	report, err := runAttributionReportForProject(ctx, s, projectID)
 	require.NoError(t, err)
@@ -736,10 +735,10 @@ func TestAttributionReport_DerivationBehavioral(t *testing.T) {
 			RecipientID: tc.recipID,
 			Msg:         "test",
 			Type:        "instruction",
-			ThreadID:    tc.threadID,
 			CreatedAt:   time.Now().Add(time.Duration(len(tc.name)) * time.Millisecond),
 		})
 		require.NoError(t, err, "seeding message for %s", tc.name)
+		setLegacyMessageThreadID(t, s, msgID, tc.threadID)
 	}
 
 	report, err := runAttributionReportForProject(ctx, s, projectID)
@@ -801,10 +800,10 @@ func TestAttributionReport_ThreadMessageNonUUIDPrincipal(t *testing.T) {
 		RecipientID: recipientID,
 		Msg:         "thread message with federated sender",
 		Type:        "instruction",
-		ThreadID:    threadID,
 		CreatedAt:   time.Now(),
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, msgID, threadID)
 
 	report, err := runAttributionReportForProject(ctx, s, projectID)
 	require.NoError(t, err)
@@ -862,8 +861,9 @@ func TestAttributionReport_SurfaceConflict(t *testing.T) {
 	// Seed two messages in the same thread but with different channels.
 	// Channel "" maps to surface "native"; channel "discord" maps to "discord".
 	// These conflict, and the backfill would refuse the entire group.
+	legacyMsgID_873 := uuid.NewString()
 	err := s.CreateMessage(ctx, &store.Message{
-		ID:          uuid.NewString(),
+		ID:          legacyMsgID_873,
 		ProjectID:   projectID,
 		Sender:      "user:" + senderID,
 		SenderID:    senderID,
@@ -871,14 +871,15 @@ func TestAttributionReport_SurfaceConflict(t *testing.T) {
 		RecipientID: recipientID,
 		Msg:         "message 1 native channel",
 		Type:        "instruction",
-		ThreadID:    threadID,
 		Channel:     "", // maps to "native"
 		CreatedAt:   time.Now(),
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, legacyMsgID_873, threadID)
 
+	legacyMsgID_888 := uuid.NewString()
 	err = s.CreateMessage(ctx, &store.Message{
-		ID:          uuid.NewString(),
+		ID:          legacyMsgID_888,
 		ProjectID:   projectID,
 		Sender:      "user:" + senderID,
 		SenderID:    senderID,
@@ -886,11 +887,11 @@ func TestAttributionReport_SurfaceConflict(t *testing.T) {
 		RecipientID: recipientID,
 		Msg:         "message 2 discord channel",
 		Type:        "instruction",
-		ThreadID:    threadID,
 		Channel:     "discord", // maps to "discord" — conflicts with "native"
 		CreatedAt:   time.Now().Add(time.Second),
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, legacyMsgID_888, threadID)
 
 	report, err := runAttributionReportForProject(ctx, s, projectID)
 	require.NoError(t, err)
@@ -917,8 +918,9 @@ func TestAttributionReport_SameChannelNoConflict(t *testing.T) {
 	threadID := "compat-thread"
 
 	// "" and "web" both map to surface "native" — should not conflict.
+	legacyMsgID_928 := uuid.NewString()
 	err := s.CreateMessage(ctx, &store.Message{
-		ID:          uuid.NewString(),
+		ID:          legacyMsgID_928,
 		ProjectID:   projectID,
 		Sender:      "user:" + senderID,
 		SenderID:    senderID,
@@ -926,14 +928,15 @@ func TestAttributionReport_SameChannelNoConflict(t *testing.T) {
 		RecipientID: recipientID,
 		Msg:         "message 1 empty channel",
 		Type:        "instruction",
-		ThreadID:    threadID,
 		Channel:     "", // maps to "native"
 		CreatedAt:   time.Now(),
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, legacyMsgID_928, threadID)
 
+	legacyMsgID_943 := uuid.NewString()
 	err = s.CreateMessage(ctx, &store.Message{
-		ID:          uuid.NewString(),
+		ID:          legacyMsgID_943,
 		ProjectID:   projectID,
 		Sender:      "user:" + senderID,
 		SenderID:    senderID,
@@ -941,11 +944,11 @@ func TestAttributionReport_SameChannelNoConflict(t *testing.T) {
 		RecipientID: recipientID,
 		Msg:         "message 2 web channel",
 		Type:        "instruction",
-		ThreadID:    threadID,
 		Channel:     "web", // also maps to "native"
 		CreatedAt:   time.Now().Add(time.Second),
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, legacyMsgID_943, threadID)
 
 	report, err := runAttributionReportForProject(ctx, s, projectID)
 	require.NoError(t, err)
@@ -979,8 +982,9 @@ func TestAttributionReport_DryRunParity(t *testing.T) {
 	seedDMMessage(t, ctx, s, projectID, senderID, recipientID, now)
 
 	// 2. Thread message with non-UUID principal (backfillable via thread key).
+	legacyMsgID_990 := uuid.NewString()
 	err := s.CreateMessage(ctx, &store.Message{
-		ID:          uuid.NewString(),
+		ID:          legacyMsgID_990,
 		ProjectID:   projectID,
 		Sender:      "user:federated@example.com",
 		SenderID:    "federated@example.com",
@@ -988,10 +992,10 @@ func TestAttributionReport_DryRunParity(t *testing.T) {
 		RecipientID: recipientID,
 		Msg:         "thread with federated sender",
 		Type:        "instruction",
-		ThreadID:    "parity-thread",
 		CreatedAt:   now.Add(time.Second),
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, legacyMsgID_990, "parity-thread")
 
 	// 3. Threadless message with non-UUID principal (not backfillable).
 	seedFederatedMessage(t, ctx, s, projectID)
@@ -1048,8 +1052,9 @@ func TestAttributionReport_SurfaceConflictFlipBlocking(t *testing.T) {
 	threadID := "conflict-output-thread"
 
 	// Seed two messages with conflicting channels.
+	legacyMsgID_1059 := uuid.NewString()
 	err := s.CreateMessage(ctx, &store.Message{
-		ID:          uuid.NewString(),
+		ID:          legacyMsgID_1059,
 		ProjectID:   projectID,
 		Sender:      "user:" + senderID,
 		SenderID:    senderID,
@@ -1057,14 +1062,15 @@ func TestAttributionReport_SurfaceConflictFlipBlocking(t *testing.T) {
 		RecipientID: recipientID,
 		Msg:         "native msg",
 		Type:        "instruction",
-		ThreadID:    threadID,
 		Channel:     "",
 		CreatedAt:   time.Now(),
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, legacyMsgID_1059, threadID)
 
+	legacyMsgID_1074 := uuid.NewString()
 	err = s.CreateMessage(ctx, &store.Message{
-		ID:          uuid.NewString(),
+		ID:          legacyMsgID_1074,
 		ProjectID:   projectID,
 		Sender:      "user:" + senderID,
 		SenderID:    senderID,
@@ -1072,11 +1078,11 @@ func TestAttributionReport_SurfaceConflictFlipBlocking(t *testing.T) {
 		RecipientID: recipientID,
 		Msg:         "slack msg",
 		Type:        "instruction",
-		ThreadID:    threadID,
 		Channel:     "slack",
 		CreatedAt:   time.Now().Add(time.Second),
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, legacyMsgID_1074, threadID)
 
 	report, err := runAttributionReportForProject(ctx, s, projectID)
 	require.NoError(t, err)

@@ -194,3 +194,36 @@ func TestHubClient_Reads_NoLinkedUserOmitsHeader(t *testing.T) {
 		assert.Empty(t, h.Get("X-Scion-Signed-Headers"))
 	}
 }
+
+func TestHubClient_DeliverInbound_StripsTeamsLegacyRef(t *testing.T) {
+	var received inboundPayload
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&received))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	hmacKey := base64.StdEncoding.EncodeToString([]byte("test-secret-key-1234"))
+	client := NewHubClient(ts.URL, hmacKey, "teams-broker-1", slog.Default())
+	client.httpClient = ts.Client()
+	client.SetHubInboundConversation(true)
+
+	msg := &messages.StructuredMessage{
+		Sender:    "user:alice@example.com",
+		Recipient: "agent:bot",
+		Msg:       "hello",
+		Type:      messages.TypeInstruction,
+		Metadata: map[string]string{
+			"teams_conversation_id": "19:abc;messageid=123",
+			"teams_legacy_ref":      "legacy-ref-42",
+		},
+	}
+	require.NoError(t, client.DeliverInbound(context.Background(), "scion.p.agent.bot.messages", msg))
+
+	assert.Equal(t, "teams", received.Surface)
+	assert.Equal(t, "legacy-ref-42", received.LegacyRef)
+	assert.NotContains(t, received.Message.Metadata, "teams_legacy_ref")
+	assert.Equal(t, "19:abc;messageid=123", received.Message.Metadata["teams_conversation_id"])
+	// Caller's original map must not be mutated.
+	assert.Equal(t, "legacy-ref-42", msg.Metadata["teams_legacy_ref"])
+}

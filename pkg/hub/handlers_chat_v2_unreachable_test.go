@@ -523,7 +523,7 @@ func dmRefusal(t *testing.T, srv *Server, s store.Store, d *brokerMockDispatcher
 	before := len(d.getMessages())
 	rec := doRequest(t, srv, http.MethodPost, "/api/v1/chat/conversations/"+dmKey+"/messages",
 		map[string]string{"content": "hello"})
-	res, err := s.ListMessages(t.Context(), store.MessageFilter{ThreadID: dmKey}, store.ListOptions{Limit: 10})
+	res, err := s.ListMessages(t.Context(), store.MessageFilter{ConversationID: testConvIDForKey(t, s, "", dmKey)}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
 	require.Empty(t, res.Items, "a refused DM must not persist a message")
 	require.Equal(t, before, len(d.getMessages()), "a refused DM must not dispatch")

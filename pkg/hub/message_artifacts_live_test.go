@@ -88,12 +88,13 @@ func TestPublishUserMessage_ArtifactRefsOnChatSubjectsOnly(t *testing.T) {
 	userID := "11111111-0000-4000-8000-000000000001"
 	agentID := "22222222-0000-4000-8000-000000000002"
 
+	topicKey := "33333333-0000-4000-8000-000000000003"
 	type publish func(pub *ChannelEventPublisher, refs []artifacts.MessageRef)
 	topic := func(pub *ChannelEventPublisher, refs []artifacts.MessageRef) {
 		pub.PublishUserMessage(context.Background(), &store.Message{
 			ID: "m-topic", ProjectID: "p1", Sender: "agent:coder", SenderID: agentID,
 			Recipient: "user:alice", RecipientID: userID, AgentID: agentID, Msg: "see this",
-			Channel: "web", ThreadID: "33333333-0000-4000-8000-000000000003", CreatedAt: time.Now(),
+			Channel: "web", ConversationID: "conv-topic", CreatedAt: time.Now(),
 		}, nil, refs)
 	}
 	dmKey := "dm:agent:" + agentID + ":user:" + userID
@@ -101,14 +102,14 @@ func TestPublishUserMessage_ArtifactRefsOnChatSubjectsOnly(t *testing.T) {
 		pub.PublishUserMessage(context.Background(), &store.Message{
 			ID: "m-dm", ProjectID: "p1", Sender: "agent:coder", SenderID: agentID,
 			Recipient: "user:alice", RecipientID: userID, AgentID: agentID, Msg: "see this",
-			Channel: "web", ThreadID: dmKey, CreatedAt: time.Now(),
+			Channel: "web", ConversationID: "conv-dm", CreatedAt: time.Now(),
 		}, nil, refs)
 	}
 	member := func(pub *ChannelEventPublisher, refs []artifacts.MessageRef) {
 		pub.PublishChatMemberMessage(context.Background(), &store.Message{
 			ID: "m-member", ProjectID: "p1", Sender: "agent:coder", SenderID: agentID,
 			Recipient: "user:alice", RecipientID: userID, AgentID: agentID, Msg: "see this",
-			Channel: "web", ThreadID: "33333333-0000-4000-8000-000000000003", CreatedAt: time.Now(),
+			Channel: "web", ConversationID: "conv-topic", CreatedAt: time.Now(),
 		}, nil, refs, []string{"u2"})
 	}
 
@@ -139,6 +140,16 @@ func TestPublishUserMessage_ArtifactRefsOnChatSubjectsOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, withRefs := range []bool{true, false} {
 				pub := NewChannelEventPublisher()
+				pub.SetConversationResolver(func(_ context.Context, convID string) (string, string) {
+					switch convID {
+					case "conv-topic":
+						return "group", topicKey
+					case "conv-dm":
+						return "direct", dmKey
+					default:
+						return "", ""
+					}
+				})
 				chans := map[string]<-chan Event{}
 				for _, subj := range append(append([]string{}, tc.carry...), tc.omit...) {
 					ch, unsub := pub.Subscribe(subj)

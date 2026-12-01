@@ -33,14 +33,15 @@ func seedDecisionPromptForBackfillTest(t *testing.T, cs *CompositeStore, project
 	t.Helper()
 	ctx := context.Background()
 	msgID = uuid.New().String()
+	convID := ensureTestConversationForChatKey(t, cs, projectID, threadID)
 	res, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
-			ID:        msgID,
-			ProjectID: projectID,
-			Sender:    "agent:release-bot",
-			SenderID:  agentID,
-			Recipient: "group:topic",
-			ThreadID:  threadID,
+			ID:             msgID,
+			ProjectID:      projectID,
+			Sender:         "agent:release-bot",
+			SenderID:       agentID,
+			Recipient:      "group:topic",
+			ConversationID: convID,
 		},
 		AskerAgentID:   agentID,
 		AskerAgentName: "release-bot",
@@ -57,6 +58,11 @@ func seedDecisionPromptForBackfillTest(t *testing.T, cs *CompositeStore, project
 	})
 	require.NoError(t, err)
 	require.Len(t, res.Decisions, 1)
+	// Simulate pre-P5e prompt row with messages.thread_id populated so
+	// BackfillDecisionChatKeys can backfill decisions.chat_key from it.
+	if threadID != "" {
+		require.NoError(t, cs.client.Message.UpdateOneID(uuid.MustParse(msgID)).SetThreadID(threadID).Exec(ctx))
+	}
 	return msgID, res.Decisions[0].RowID
 }
 
@@ -239,14 +245,15 @@ func TestRecordAnswerAndSet_SurfaceDecisionsPage(t *testing.T) {
 
 	// Set answer with surface=decisions_page, even after the prompt row in messages is purged!
 	setMsgID := uuid.New().String()
+	setConvID := ensureTestConversationForChatKey(t, cs, projectID, "topic-1")
 	setRes, err := cs.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: &store.Message{
-			ID:        setMsgID,
-			ProjectID: projectID,
-			Sender:    "agent:release-bot",
-			SenderID:  agentID,
-			Recipient: "group:topic",
-			ThreadID:  "topic-1",
+			ID:             setMsgID,
+			ProjectID:      projectID,
+			Sender:         "agent:release-bot",
+			SenderID:       agentID,
+			Recipient:      "group:topic",
+			ConversationID: setConvID,
 		},
 		AskerAgentID:   agentID,
 		AskerAgentName: "release-bot",

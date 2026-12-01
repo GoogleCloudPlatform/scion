@@ -208,8 +208,6 @@ func TestWebChatStore_Postgres_MessagesInOtherSchema(t *testing.T) {
 
 		_, err = store.CountMessages(ctx, "agent:agent-a")
 		require.Error(t, err, "CountMessages must not count another schema's messages")
-		_, err = store.UpdateThreadID(ctx, "agent:agent-a", "moved")
-		require.Error(t, err, "UpdateThreadID must not re-key another schema's messages")
 		require.Error(t, store.UpdateMessageContent(ctx, foreignID, "rewritten"),
 			"UpdateMessageContent must not edit another schema's messages")
 		assert.Equal(t, "agent:agent-a", foreignThreadID(t))
@@ -325,19 +323,20 @@ func TestWebChatStore_Postgres_ThreadMigrationsWaitForMessagesTable(t *testing.T
 	insertLegacyAgentThreadMessage(t, db, legacyID)
 	require.False(t, pgIndexExists(db, "idx_messages_thread_id"))
 
-	// The next store start runs both migrations and records them.
+	// The next store start runs the index migration and records it (P5e
+	// deleted migrateThreadIDs so thread_id values are left untouched).
 	require.NoError(t, NewWebChatStore(db, "postgres").Init())
-	assert.Equal(t, "dm:agent:agent-a:user:user-1", pgMessageThreadID(t, db, legacyID),
-		"backfill must run once messages exists")
+	assert.Equal(t, "agent:agent-a", pgMessageThreadID(t, db, legacyID),
+		"P5e does not rewrite messages.thread_id")
 	assert.True(t, pgIndexExists(db, "idx_messages_thread_id"),
 		"thread_id index must be created once messages exists")
-	assert.Equal(t, 1, pgMigrationRecords(t, db, "thread_id_backfill"))
+	assert.Equal(t, 0, pgMigrationRecords(t, db, "thread_id_backfill"))
 	assert.Equal(t, 1, pgMigrationRecords(t, db, "thread_id_index"))
 }
 
 // TestWebChatStore_Postgres_ThreadMigrationsRunOnce checks that with messages
-// present the thread_id migrations run on the first Init and are recorded,
-// and that a later Init does not run them again. Requires
+// present the thread_id index migration runs on the first Init and is recorded,
+// and that a later Init does not run it again. Requires
 // SCION_TEST_POSTGRES_DSN; runs in its own throwaway schema.
 func TestWebChatStore_Postgres_ThreadMigrationsRunOnce(t *testing.T) {
 	db, _ := openPGThreadMigrationSchema(t, "wc_thread_mig_once")
@@ -349,18 +348,16 @@ func TestWebChatStore_Postgres_ThreadMigrationsRunOnce(t *testing.T) {
 	insertLegacyAgentThreadMessage(t, db, firstID)
 
 	require.NoError(t, NewWebChatStore(db, "postgres").Init())
-	assert.Equal(t, "dm:agent:agent-a:user:user-1", pgMessageThreadID(t, db, firstID))
+	assert.Equal(t, "agent:agent-a", pgMessageThreadID(t, db, firstID))
 	assert.True(t, pgIndexExists(db, "idx_messages_thread_id"))
-	assert.Equal(t, 1, pgMigrationRecords(t, db, "thread_id_backfill"))
+	assert.Equal(t, 0, pgMigrationRecords(t, db, "thread_id_backfill"))
 	assert.Equal(t, 1, pgMigrationRecords(t, db, "thread_id_index"))
 
-	// A recorded migration does not run again: a legacy row written after
-	// the first Init is left as it is, and nothing is recorded twice.
+	// A recorded migration does not run again, and nothing is recorded twice.
 	insertLegacyAgentThreadMessage(t, db, laterID)
 	require.NoError(t, NewWebChatStore(db, "postgres").Init())
-	assert.Equal(t, "agent:agent-a", pgMessageThreadID(t, db, laterID),
-		"a recorded backfill must not run again")
-	assert.Equal(t, 1, pgMigrationRecords(t, db, "thread_id_backfill"))
+	assert.Equal(t, "agent:agent-a", pgMessageThreadID(t, db, laterID))
+	assert.Equal(t, 0, pgMigrationRecords(t, db, "thread_id_backfill"))
 	assert.Equal(t, 1, pgMigrationRecords(t, db, "thread_id_index"))
 }
 
@@ -415,19 +412,20 @@ func TestSQLiteWebChatStore_ThreadMigrationsWaitForMessagesTable(t *testing.T) {
 	insertSQLiteLegacyAgentThreadMessage(t, db, legacyID)
 	require.False(t, sqliteIndexExists(db, "idx_messages_thread_id"))
 
-	// The next store start runs both migrations and records them.
+	// The next store start runs the index migration and records it (P5e
+	// deleted migrateThreadIDs so thread_id values are left untouched).
 	require.NoError(t, NewWebChatStore(db, "sqlite").Init())
-	assert.Equal(t, "dm:agent:agent-a:user:user-1", sqliteMessageThreadID(t, db, legacyID),
-		"backfill must run once messages exists")
+	assert.Equal(t, "agent:agent-a", sqliteMessageThreadID(t, db, legacyID),
+		"P5e does not rewrite messages.thread_id")
 	assert.True(t, sqliteIndexExists(db, "idx_messages_thread_id"),
 		"thread_id index must be created once messages exists")
-	assert.Equal(t, 1, sqliteMigrationRecords(t, db, "thread_id_backfill"))
+	assert.Equal(t, 0, sqliteMigrationRecords(t, db, "thread_id_backfill"))
 	assert.Equal(t, 1, sqliteMigrationRecords(t, db, "thread_id_index"))
 }
 
 // TestSQLiteWebChatStore_ThreadMigrationsRunOnce checks that with messages
-// present the thread_id migrations run on the first Init and are recorded,
-// and that a later Init does not run them again.
+// present the thread_id index migration runs on the first Init and is recorded,
+// and that a later Init does not run it again.
 func TestSQLiteWebChatStore_ThreadMigrationsRunOnce(t *testing.T) {
 	db := hubtestutil.OpenTestMemorySQLite(t, "sqlite")
 	const firstID = "msg-first"
@@ -438,18 +436,16 @@ func TestSQLiteWebChatStore_ThreadMigrationsRunOnce(t *testing.T) {
 	insertSQLiteLegacyAgentThreadMessage(t, db, firstID)
 
 	require.NoError(t, NewWebChatStore(db, "sqlite").Init())
-	assert.Equal(t, "dm:agent:agent-a:user:user-1", sqliteMessageThreadID(t, db, firstID))
+	assert.Equal(t, "agent:agent-a", sqliteMessageThreadID(t, db, firstID))
 	assert.True(t, sqliteIndexExists(db, "idx_messages_thread_id"))
-	assert.Equal(t, 1, sqliteMigrationRecords(t, db, "thread_id_backfill"))
+	assert.Equal(t, 0, sqliteMigrationRecords(t, db, "thread_id_backfill"))
 	assert.Equal(t, 1, sqliteMigrationRecords(t, db, "thread_id_index"))
 
-	// A recorded migration does not run again: a legacy row written after
-	// the first Init is left as it is, and nothing is recorded twice.
+	// A recorded migration does not run again, and nothing is recorded twice.
 	insertSQLiteLegacyAgentThreadMessage(t, db, laterID)
 	require.NoError(t, NewWebChatStore(db, "sqlite").Init())
-	assert.Equal(t, "agent:agent-a", sqliteMessageThreadID(t, db, laterID),
-		"a recorded backfill must not run again")
-	assert.Equal(t, 1, sqliteMigrationRecords(t, db, "thread_id_backfill"))
+	assert.Equal(t, "agent:agent-a", sqliteMessageThreadID(t, db, laterID))
+	assert.Equal(t, 0, sqliteMigrationRecords(t, db, "thread_id_backfill"))
 	assert.Equal(t, 1, sqliteMigrationRecords(t, db, "thread_id_index"))
 }
 
@@ -596,7 +592,6 @@ func TestSQLiteWebChatStore_TableExistsError_Surfaces(t *testing.T) {
 	})
 
 	for name, run := range map[string]func(*SqliteWebChatStore) error{
-		"migrateThreadIDs": func(s *SqliteWebChatStore) error { return s.migrateThreadIDs(DefaultMigrationBatchSize) },
 		"addThreadIDIndex": func(s *SqliteWebChatStore) error { return s.addThreadIDIndex() },
 	} {
 		t.Run(name, func(t *testing.T) {

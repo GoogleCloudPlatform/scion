@@ -90,7 +90,7 @@ func (f *mentionDotFixture) messageAt(topicID, id string, at time.Time, mentione
 	ctx := context.Background()
 	msg := &store.Message{ID: id, ProjectID: f.proj.ID, Sender: "user:other@test.com",
 		SenderID: tid("md-other-user"), Recipient: "thread:" + topicID, RecipientID: topicID,
-		Msg: id, Type: messages.TypeChat, Channel: "web", ThreadID: topicID, CreatedAt: at}
+		Msg: id, Type: messages.TypeChat, Channel: "web", ConversationID: testEnsureConvForKey(f.t, f.s, f.proj.ID, topicID), CreatedAt: at}
 	if err := f.s.CreateMessage(ctx, msg); err != nil {
 		f.t.Fatalf("CreateMessage %s: %v", id, err)
 	}
@@ -653,7 +653,7 @@ func TestAgentThreadMessage_BrokerPathRecordsHumanMentions(t *testing.T) {
 	srv.SetEventPublisher(mentionCheckEvents{
 		EventPublisher: events,
 		onPublish: func(pubCtx context.Context, msg *store.Message) {
-			if msg.ThreadID != topicID {
+			if key, _ := srv.chatKeyForConversationID(pubCtx, msg.ConversationID); key != topicID {
 				return
 			}
 			keys, err := wcs.UnreadMentionKeys(pubCtx, alice.ID, []string{topicID})

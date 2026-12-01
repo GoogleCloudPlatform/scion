@@ -65,7 +65,7 @@ func TestChatDMs_UnreadMatchesNativeHistory(t *testing.T) {
 				t.Helper()
 				msg := &store.Message{ID: tid(id), ProjectID: project.ID, Sender: "agent:unread-peer",
 					SenderID: peer, Recipient: "user:dev@localhost", RecipientID: DevUserID,
-					Msg: id, Type: kind, Channel: channel, ThreadID: thread, ConversationID: conversation, CreatedAt: at}
+					Msg: id, Type: kind, Channel: channel, ConversationID: conversation, CreatedAt: at}
 				if err := s.CreateMessage(ctx, msg); err != nil {
 					t.Fatal(err)
 				}

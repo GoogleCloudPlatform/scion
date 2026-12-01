@@ -2018,13 +2018,11 @@ func TestHoldA2_Round1_REQ1_SchedulerChannelRejectedAndSpoofBlocked(t *testing.T
 		control := f.seedHeldWith(t, "user:"+uid, uid, "control-no-spoof", nil)
 		spoofChannel := f.seedHeldWith(t, "user:"+uid, uid, "spoofed-scheduler-channel", func(m *store.Message) {
 			m.Channel = "scheduler"
-			m.ThreadID = evtTarget.ID
 		})
 		senderProj := f.launched.ProjectID
 		mismatchedEvt := f.seedHeldWith(t, "scheduler", "SCHEDULER", "mismatched-target-event", func(m *store.Message) {
 			m.Type = messages.TypeSystem
 			m.Channel = "scheduler"
-			m.ThreadID = evtOther.ID
 			m.ScheduledEventID = evtOther.ID
 			m.SenderProjectID = &senderProj
 		})

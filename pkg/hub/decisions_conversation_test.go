@@ -91,7 +91,7 @@ func TestConversationDecisions_Authz(t *testing.T) {
 	require.NoError(t, err)
 	topicMsg := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.projA, Sender: "agent:" + f.agentA.Slug, SenderID: f.agentA.ID,
-		Recipient: "chat", ThreadID: f.topicA, Channel: "web", CreatedAt: time.Now().UTC().Add(-2 * time.Minute),
+		Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.s, f.projA, f.topicA), Channel: "web", CreatedAt: time.Now().UTC().Add(-2 * time.Minute),
 	}
 	_, err = f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: topicMsg, Intro: "Topic intro", AskerAgentID: f.agentA.ID, AskerAgentName: f.agentA.Slug, Decisions: decsTopic,
@@ -103,7 +103,7 @@ func TestConversationDecisions_Authz(t *testing.T) {
 	require.NoError(t, err)
 	dmMsg := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.projA, Sender: "agent:" + f.agentA.Slug, SenderID: f.agentA.ID,
-		Recipient: "user:" + f.member, ThreadID: dmKey, Channel: "web", CreatedAt: time.Now().UTC().Add(-time.Minute),
+		Recipient: "user:" + f.member, ConversationID: testEnsureConvForKey(t, f.s, f.projA, dmKey), Channel: "web", CreatedAt: time.Now().UTC().Add(-time.Minute),
 	}
 	_, err = f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: dmMsg, Intro: "DM intro", AskerAgentID: f.agentA.ID, AskerAgentName: f.agentA.Slug, Decisions: decsDM,
@@ -196,7 +196,7 @@ func TestConversationDecisions_Authz(t *testing.T) {
 	require.NoError(t, err)
 	adminDMMsg := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.projA, Sender: "agent:" + f.agentA.Slug, SenderID: f.agentA.ID,
-		Recipient: "user:" + f.admin, ThreadID: adminDMKey, Channel: "web", CreatedAt: time.Now().UTC(),
+		Recipient: "user:" + f.admin, ConversationID: testEnsureConvForKey(t, f.s, f.projA, adminDMKey), Channel: "web", CreatedAt: time.Now().UTC(),
 	}
 	_, err = f.s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 		Message: adminDMMsg, Intro: "Admin DM intro", AskerAgentID: f.agentA.ID, AskerAgentName: f.agentA.Slug, Decisions: decsAdminDM,
@@ -243,7 +243,7 @@ func TestConversationDecisions_ParityAndStates(t *testing.T) {
 		msg := &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID,
 			Sender: "agent:" + f.agent.Slug, SenderID: f.agent.ID,
-			Recipient: "chat", ThreadID: f.topicID, Channel: "web",
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, f.topicID), Channel: "web",
 			CreatedAt: baseTime.Add(offset),
 		}
 		res, cerr := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
@@ -266,7 +266,7 @@ func TestConversationDecisions_ParityAndStates(t *testing.T) {
 		return &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID,
 			Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
-			Recipient: "chat", ThreadID: f.topicID, Channel: "web",
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, f.topicID), Channel: "web",
 			Type: messages.TypeDecisionResponse, Msg: "answered", CreatedAt: time.Now().UTC(),
 		}
 	}
@@ -291,7 +291,7 @@ func TestConversationDecisions_ParityAndStates(t *testing.T) {
 	srcMsg := &store.Message{
 		ID: api.NewUUID(), ProjectID: f.project.ID,
 		Sender: "user:" + f.bob.Email, SenderID: f.bob.ID,
-		Recipient: "chat", ThreadID: f.topicID, Channel: "web",
+		Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, f.topicID), Channel: "web",
 		Msg: "yes please", CreatedAt: time.Now().UTC(),
 	}
 	require.NoError(t, f.store.CreateMessage(ctx, srcMsg))
@@ -452,7 +452,7 @@ func TestConversationDecisions_OrderCapAndSingleKey(t *testing.T) {
 		msg := &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID,
 			Sender: "agent:" + ag.Slug, SenderID: ag.ID,
-			Recipient: "chat", ThreadID: f.topicID, Channel: "web",
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, f.topicID), Channel: "web",
 			CreatedAt: baseTime.Add(time.Duration(i) * time.Minute),
 		}
 		_, cerr := spy.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
@@ -474,7 +474,7 @@ func TestConversationDecisions_OrderCapAndSingleKey(t *testing.T) {
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: f.project.ID,
 			Sender: "agent:" + f.agent.Slug, SenderID: f.agent.ID,
-			Recipient: "chat", ThreadID: otherTopic.ID, Channel: "web",
+			Recipient: "chat", ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, otherTopic.ID), Channel: "web",
 			CreatedAt: baseTime,
 		},
 		Intro: "other", AskerAgentID: f.agent.ID, AskerAgentName: f.agent.Slug, Decisions: otherDecs,

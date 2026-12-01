@@ -2288,7 +2288,7 @@ func TestDismissDecisions_WholePromptAndMinimumAge(t *testing.T) {
 	ctx := context.Background()
 
 	promptIn := f.prompt("", false, yesNo("DSM-1", "Ship v0.9 today?"), yesNo("DSM-2", "Which approach?"))
-	promptIn.Message.ThreadID = "topic:general"
+	promptIn.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic:general")
 	createdPrompt, err := f.cs.CreateDecisionPrompt(ctx, promptIn)
 	require.NoError(t, err)
 	msgID := promptIn.Message.ID
@@ -2539,7 +2539,7 @@ func TestDismissDecisions_FreesPendingCapacity(t *testing.T) {
 func (f *decisionFixture) createTopicSet(t *testing.T, ds ...messages.Decision) (string, []string) {
 	t.Helper()
 	in := f.prompt("", false, ds...)
-	in.Message.ThreadID = "topic:general"
+	in.Message.ConversationID = ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic:general")
 	res, err := f.cs.CreateDecisionPrompt(context.Background(), in)
 	require.NoError(t, err)
 	ids := make([]string, len(res.Decisions))
@@ -2736,16 +2736,16 @@ func TestDismissDecisions_InterpretedWithdrawReuseMadeAndAgentList(t *testing.T)
 	t5m := d0.CreatedAt.Add(store.DecisionDismissMinAge)
 
 	srcMsg := &store.Message{
-		ID:            uuid.NewString(),
-		ProjectID:     f.projectID,
-		ThreadID:      "topic:general",
-		Sender:        "user:user-1",
-		SenderID:      "user-1",
-		Recipient:     "group:topic",
-		RecipientID:   "topic:general",
-		Msg:           "looks good",
-		DispatchState: store.MessageDispatchDispatched,
-		CreatedAt:     d0.CreatedAt.Add(time.Minute),
+		ID:             uuid.NewString(),
+		ProjectID:      f.projectID,
+		ConversationID: ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic:general"),
+		Sender:         "user:user-1",
+		SenderID:       "user-1",
+		Recipient:      "group:topic",
+		RecipientID:    "topic:general",
+		Msg:            "looks good",
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      d0.CreatedAt.Add(time.Minute),
 	}
 	require.NoError(t, f.cs.CreateMessage(ctx, srcMsg))
 
@@ -2758,9 +2758,9 @@ func TestDismissDecisions_InterpretedWithdrawReuseMadeAndAgentList(t *testing.T)
 		Surface:              store.DecisionSurfaceNative,
 		Answers:              []store.InterpretedAnswerPair{{Key: "D-INT-1", ChoiceID: "1"}},
 		ResponseMessage: &store.Message{
-			ID:            uuid.NewString(),
-			ProjectID:     f.projectID,
-			ThreadID:      "topic:general",
+			ID:        uuid.NewString(),
+			ProjectID: f.projectID,
+
 			Sender:        "agent:architect",
 			SenderID:      f.agentID,
 			Recipient:     "group:topic",
@@ -2824,9 +2824,9 @@ func TestDismissDecisions_InterpretedWithdrawReuseMadeAndAgentList(t *testing.T)
 		Surface:              store.DecisionSurfaceNative,
 		Answers:              []store.InterpretedAnswerPair{{Key: "D-INT-1", ChoiceID: "2"}},
 		ResponseMessage: &store.Message{
-			ID:            uuid.NewString(),
-			ProjectID:     f.projectID,
-			ThreadID:      "topic:general",
+			ID:        uuid.NewString(),
+			ProjectID: f.projectID,
+
 			Sender:        "agent:architect",
 			SenderID:      f.agentID,
 			Recipient:     "group:topic",
@@ -3201,16 +3201,16 @@ func TestRecordAnswerSet_AllowOther_AtomicIdempotencyAndDismiss(t *testing.T) {
 			Surface:          store.DecisionSurfaceNative,
 			Answers:          items,
 			ResponseMessage: &store.Message{
-				ID:        uuid.NewString(),
-				ProjectID: f.projectID,
-				Sender:    "user:alice@example.com",
-				SenderID:  "user-1",
-				Recipient: "agent:dev",
-				Msg:       "set response",
-				Type:      messages.TypeDecisionResponse,
-				AgentID:   f.agentID,
-				Channel:   "web",
-				ThreadID:  "topic:general",
+				ID:             uuid.NewString(),
+				ProjectID:      f.projectID,
+				Sender:         "user:alice@example.com",
+				SenderID:       "user-1",
+				Recipient:      "agent:dev",
+				Msg:            "set response",
+				Type:           messages.TypeDecisionResponse,
+				AgentID:        f.agentID,
+				Channel:        "web",
+				ConversationID: ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic:general"),
 			},
 			IdempotencyKey: idem,
 		}
@@ -3343,7 +3343,7 @@ func TestRecordAnswerSet_AllowOther_AtomicIdempotencyAndDismiss(t *testing.T) {
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: f.projectID, Sender: "user:alice@example.com",
 			SenderID: "user-1", Recipient: "agent:dev", Msg: "late", Type: messages.TypeDecisionResponse,
-			AgentID: f.agentID, Channel: "web", ThreadID: "topic:general",
+			AgentID: f.agentID, Channel: "web",
 		},
 		IdempotencyKey: "shared-set-dsm-key",
 	})
@@ -3359,31 +3359,31 @@ func TestRecordInterpretedAnswers_AllowOther_ReplayConfirmOverrideAndSearch(t *t
 
 	mkSrc := func() *store.Message {
 		m := &store.Message{
-			ID:            uuid.NewString(),
-			ProjectID:     f.projectID,
-			ThreadID:      "topic:general",
-			Sender:        "user:user-1",
-			SenderID:      "user-1",
-			Recipient:     "group:topic",
-			RecipientID:   "topic:general",
-			Msg:           "use europe-west4",
-			DispatchState: store.MessageDispatchDispatched,
-			CreatedAt:     time.Now().UTC(),
+			ID:             uuid.NewString(),
+			ProjectID:      f.projectID,
+			ConversationID: ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic:general"),
+			Sender:         "user:user-1",
+			SenderID:       "user-1",
+			Recipient:      "group:topic",
+			RecipientID:    "topic:general",
+			Msg:            "use europe-west4",
+			DispatchState:  store.MessageDispatchDispatched,
+			CreatedAt:      time.Now().UTC(),
 		}
 		require.NoError(t, f.cs.CreateMessage(ctx, m))
 		return m
 	}
 	mkResp := func() *store.Message {
 		return &store.Message{
-			ID:            uuid.NewString(),
-			ProjectID:     f.projectID,
-			ThreadID:      "topic:general",
-			Sender:        "agent:architect",
-			SenderID:      f.agentID,
-			Recipient:     "group:topic",
-			RecipientID:   "topic:general",
-			DispatchState: store.MessageDispatchDispatched,
-			CreatedAt:     time.Now().UTC(),
+			ID:             uuid.NewString(),
+			ProjectID:      f.projectID,
+			ConversationID: ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic:general"),
+			Sender:         "agent:architect",
+			SenderID:       f.agentID,
+			Recipient:      "group:topic",
+			RecipientID:    "topic:general",
+			DispatchState:  store.MessageDispatchDispatched,
+			CreatedAt:      time.Now().UTC(),
 		}
 	}
 
@@ -3585,16 +3585,16 @@ func TestRecordAnswerSet_InterpretedOther_ConfirmAndOverride(t *testing.T) {
 	r0, r1 := created.Decisions[0].RowID, created.Decisions[1].RowID
 
 	src := &store.Message{
-		ID:            uuid.NewString(),
-		ProjectID:     f.projectID,
-		Sender:        "user:user-1",
-		SenderID:      "user-1",
-		Recipient:     "group:topic",
-		RecipientID:   "topic:general",
-		Msg:           "europe-west4, after 6 PM",
-		ThreadID:      "topic:general",
-		CreatedAt:     time.Now().UTC().Add(time.Second),
-		DispatchState: store.MessageDispatchDispatched,
+		ID:             uuid.NewString(),
+		ProjectID:      f.projectID,
+		Sender:         "user:user-1",
+		SenderID:       "user-1",
+		Recipient:      "group:topic",
+		RecipientID:    "topic:general",
+		Msg:            "europe-west4, after 6 PM",
+		ConversationID: ensureTestConversationForChatKey(t, f.cs, f.projectID, "topic:general"),
+		CreatedAt:      time.Now().UTC().Add(time.Second),
+		DispatchState:  store.MessageDispatchDispatched,
 	}
 	require.NoError(t, f.cs.CreateMessage(ctx, src))
 
@@ -3612,7 +3612,7 @@ func TestRecordAnswerSet_InterpretedOther_ConfirmAndOverride(t *testing.T) {
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: f.projectID, Sender: "agent:dev", SenderID: f.agentID,
 			Recipient: "group:topic", RecipientID: "topic:general", Msg: "interpreted", Type: messages.TypeDecisionResponse,
-			AgentID: f.agentID, Channel: "web", ThreadID: "topic:general", DispatchState: store.MessageDispatchDispatched,
+			AgentID: f.agentID, Channel: "web", DispatchState: store.MessageDispatchDispatched,
 		},
 		FormatMessage: func(items []store.InterpretedFormattedItem) string { return "interpreted" },
 	})
@@ -3632,7 +3632,7 @@ func TestRecordAnswerSet_InterpretedOther_ConfirmAndOverride(t *testing.T) {
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: f.projectID, Sender: "user:alice@test.com", SenderID: "user-1",
 			Recipient: "agent:dev", RecipientID: f.agentID, Msg: "answered", Type: messages.TypeDecisionResponse,
-			AgentID: f.agentID, Channel: "web", ThreadID: "topic:general",
+			AgentID: f.agentID, Channel: "web",
 		},
 	})
 	var changedErr *store.AnswerSetChangedError
@@ -3654,7 +3654,7 @@ func TestRecordAnswerSet_InterpretedOther_ConfirmAndOverride(t *testing.T) {
 		ResponseMessage: &store.Message{
 			ID: uuid.NewString(), ProjectID: f.projectID, Sender: "user:alice@test.com", SenderID: "user-1",
 			Recipient: "agent:dev", RecipientID: f.agentID, Msg: "answered", Type: messages.TypeDecisionResponse,
-			AgentID: f.agentID, Channel: "web", ThreadID: "topic:general",
+			AgentID: f.agentID, Channel: "web",
 		},
 	})
 	require.NoError(t, err)

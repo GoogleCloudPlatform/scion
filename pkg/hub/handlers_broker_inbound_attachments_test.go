@@ -600,7 +600,7 @@ func TestBrokerInbound_AttachmentIDsDelivered(t *testing.T) {
 
 	// At the classifier: a plugin conversation key is never a project
 	// audience.
-	for _, key := range []string{"telegram:chat:-100123", stored.ConversationID, stored.ThreadID} {
+	for _, key := range []string{"telegram:chat:-100123", stored.ConversationID} {
 		assert.False(t, f.srv.projectionAudienceIsProject(context.Background(), key, f.projA.ID), "key %q", key)
 	}
 }

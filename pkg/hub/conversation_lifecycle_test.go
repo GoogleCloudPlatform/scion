@@ -285,7 +285,6 @@ func TestConversationLifecycle_DeleteDM_FreshConversationAndSideEffects(t *testi
 		Msg:            "hello before delete",
 		Type:           "chat",
 		Channel:        "web",
-		ThreadID:       dmKey,
 		ConversationID: oldConv.ID,
 		DispatchState:  store.MessageDispatchDispatched,
 	}
@@ -470,7 +469,6 @@ func TestConversationLifecycle_ChatRetentionPhaseBPurgesDeletedDM(t *testing.T) 
 		Msg:            "message to be purged by phase B",
 		Type:           "chat",
 		Channel:        "web",
-		ThreadID:       dmKey,
 		ConversationID: conv.ID,
 		DispatchState:  store.MessageDispatchDispatched,
 	}
@@ -545,7 +543,6 @@ func TestConversationLifecycle_DeleteDM_AgentMessageMintsFreshConversation(t *te
 		Msg:            "old agent message before delete",
 		Type:           "chat",
 		Channel:        "web",
-		ThreadID:       dmKey,
 		ConversationID: oldConv.ID,
 		DispatchState:  store.MessageDispatchDispatched,
 	}
@@ -632,7 +629,6 @@ func TestConversationLifecycle_SendDeleteRaceCosmeticOutcome(t *testing.T) {
 		Msg:            "in-flight message racing delete",
 		Type:           "chat",
 		Channel:        "web",
-		ThreadID:       dmKey,
 		ConversationID: resolvedConvID,
 		DispatchState:  store.MessageDispatchDispatched,
 	}

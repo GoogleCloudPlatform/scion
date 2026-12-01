@@ -508,7 +508,7 @@ func TestChatStarredConversations_DriftedRowAgreesWithStarList(t *testing.T) {
 	m := uuid.NewString()
 	require.NoError(t, f.s.CreateMessage(ctx, &store.Message{
 		ID: m, ProjectID: f.projA, Sender: "user:" + f.member + "@test.com", SenderID: f.member, Recipient: "chat",
-		Msg: "drifted", Type: "chat", Channel: "web", ThreadID: drifted, ConversationID: uuid.NewString(),
+		Msg: "drifted", Type: "chat", Channel: "web", ConversationID: uuid.NewString(),
 		CreatedAt: time.Now().UTC().Add(-time.Minute),
 	}))
 	_, err := f.db.Exec(`INSERT INTO webchat_message_star (user_id, message_id, conversation_key, project_id, starred_at) VALUES (?, ?, ?, ?, ?)`,

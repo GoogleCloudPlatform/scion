@@ -246,17 +246,18 @@ func TestP5c_WriteGapAndRecentMessages(t *testing.T) {
 	proj := &store.Project{ID: uuid.NewString(), Name: "p5c-recent", Slug: "p5c-recent"}
 	require.NoError(t, s.CreateProject(ctx, proj))
 	topicID := uuid.NewString()
+	orphanMsgID := uuid.NewString()
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
-		ID:        uuid.NewString(),
+		ID:        orphanMsgID,
 		ProjectID: proj.ID,
 		Sender:    "user:a",
 		Recipient: "chat",
 		Channel:   "web",
-		ThreadID:  topicID,
 		Msg:       "orphan thread_id row",
 		Type:      messages.TypeChat,
 		CreatedAt: time.Now().UTC(),
 	}))
+	testSetLegacyMessageThreadID(t, s, orphanMsgID, topicID)
 	msgs, err := srv.conversationRecentMessages(ctx, topicID, false, nil, 10)
 	require.NoError(t, err)
 	assert.Nil(t, msgs, "topic branch with no resolved conversation must return nil")
@@ -325,7 +326,6 @@ func TestP5c_HeldWebMentionsOriginMarker(t *testing.T) {
 		SenderID:       DevUserID,
 		Recipient:      "agent:bot",
 		Channel:        "web",
-		ThreadID:       "",
 		ConversationID: topicConvID,
 		ChatV2Origin:   true,
 		Msg:            "Ping @alice-smith please",
@@ -345,7 +345,6 @@ func TestP5c_HeldWebMentionsOriginMarker(t *testing.T) {
 		SenderID:       DevUserID,
 		Recipient:      "agent:bot",
 		Channel:        "web",
-		ThreadID:       "",
 		ConversationID: topicConvID,
 		Msg:            "Ping @alice-smith please",
 		Type:           messages.TypeInstruction,
@@ -364,7 +363,6 @@ func TestP5c_HeldWebMentionsOriginMarker(t *testing.T) {
 		SenderID:       DevUserID,
 		Recipient:      "agent:bot",
 		Channel:        "web",
-		ThreadID:       topicID,
 		ConversationID: topicConvID,
 		Msg:            "Ping @alice-smith please",
 		Type:           messages.TypeInstruction,
@@ -401,13 +399,13 @@ func TestP5c_F1StoredReadersWithoutThreadID(t *testing.T) {
 		require.NoError(t, s.CreateMessage(ctx, &store.Message{
 			ID: sameConvMsgID, ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
 			Recipient: "thread:" + topicID, Msg: "in same conv", Type: messages.TypeChat,
-			Channel: "web", ThreadID: "", ConversationID: topicConvID, CreatedAt: time.Now().UTC(),
+			Channel: "web", ConversationID: topicConvID, CreatedAt: time.Now().UTC(),
 		}))
 		otherConvMsgID := uuid.NewString()
 		require.NoError(t, s.CreateMessage(ctx, &store.Message{
 			ID: otherConvMsgID, ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
 			Recipient: "thread:" + otherTopicID, Msg: "in other conv", Type: messages.TypeChat,
-			Channel: "web", ThreadID: "", ConversationID: otherConvID, CreatedAt: time.Now().UTC(),
+			Channel: "web", ConversationID: otherConvID, CreatedAt: time.Now().UTC(),
 		}))
 
 		check := srv.checkScheduledFire(ctx, &ScheduledChatMessage{
@@ -440,7 +438,7 @@ func TestP5c_F1StoredReadersWithoutThreadID(t *testing.T) {
 		require.NoError(t, s.CreateMessage(ctx, &store.Message{
 			ID: promptID, ProjectID: proj.ID, Sender: "user:dev", SenderID: DevUserID,
 			Recipient: "user:peer", RecipientID: "", Msg: "decision prompt", Type: messages.TypeChat,
-			Channel: "web", ThreadID: "", ConversationID: dmConv.ID, CreatedAt: time.Now().UTC(),
+			Channel: "web", ConversationID: dmConv.ID, CreatedAt: time.Now().UTC(),
 		}))
 
 		peerUser, err := s.GetUser(ctx, peer)

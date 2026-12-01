@@ -134,7 +134,7 @@ func TestChatSendTopic_ChatPostSelectorDoesNotPost(t *testing.T) {
 	f := newChatFixture(t)
 	topicMessages := func() int {
 		t.Helper()
-		rows, err := f.s.ListMessages(context.Background(), store.MessageFilter{ThreadID: f.topicA}, store.ListOptions{Limit: 100})
+		rows, err := f.s.ListMessages(context.Background(), store.MessageFilter{ConversationID: testConvIDForKey(t, f.s, f.projA, f.topicA)}, store.ListOptions{Limit: 100})
 		require.NoError(t, err)
 		return len(rows.Items)
 	}
@@ -187,7 +187,7 @@ func TestChatPromote_RequiresChatPost(t *testing.T) {
 	memberDM := f.dm(t, f.member, "agent", f.agentA.ID)
 	require.NoError(t, f.s.CreateMessage(context.Background(), &store.Message{
 		ID: uuid.NewString(), ProjectID: f.projA, Sender: "user:" + f.member, SenderID: f.member, Recipient: "chat",
-		Msg: "promote me too", Type: "chat", Channel: "web", ThreadID: memberDM, CreatedAt: time.Now().UTC().Add(-time.Minute),
+		Msg: "promote me too", Type: "chat", Channel: "web", ConversationID: testEnsureConvForKey(t, f.s, f.projA, memberDM), CreatedAt: time.Now().UTC().Add(-time.Minute),
 		DispatchState: store.MessageDispatchDispatched,
 	}))
 	rec = f.session(t, f.member, http.MethodPost, chatConversationPath(memberDM, "promote"), map[string]string{"name": "member promoted"})

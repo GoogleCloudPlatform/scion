@@ -19,6 +19,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -30,6 +31,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// setLegacyMessageThreadID stamps the retired messages.thread_id column
+// directly on SQLite so pre-P5e backfill and attribution tests can seed legacy
+// rows after P5e stops writing messages.thread_id on CreateMessage.
+func setLegacyMessageThreadID(t *testing.T, s store.Store, msgID, threadID string) {
+	t.Helper()
+	if threadID == "" {
+		return
+	}
+	dbProvider, ok := s.(interface{ DB() *sql.DB })
+	require.True(t, ok, "store %T does not expose DB() *sql.DB", s)
+	_, err := dbProvider.DB().Exec(`UPDATE messages SET thread_id = ? WHERE id = ?`, threadID, msgID)
+	require.NoError(t, err)
+}
 
 // ---------------------------------------------------------------------------
 // Store wrappers for fault injection
@@ -163,7 +178,6 @@ func seedBackfillProjectWithMessage(t *testing.T, ctx context.Context, s store.S
 	err = s.CreateMessage(ctx, &store.Message{
 		ID:          messageID,
 		ProjectID:   projectID,
-		ThreadID:    "thread:" + uuid.NewString(),
 		Msg:         "test message in " + name,
 		Sender:      "user:" + senderID,
 		SenderID:    senderID,
@@ -172,6 +186,7 @@ func seedBackfillProjectWithMessage(t *testing.T, ctx context.Context, s store.S
 		// ConversationID is empty — this message is unattributed.
 	})
 	require.NoError(t, err)
+	setLegacyMessageThreadID(t, s, messageID, "thread:"+uuid.NewString())
 
 	return projectID, messageID
 }
@@ -277,7 +292,6 @@ func TestBootBackfill_RowRefusal_MarkerWritten(t *testing.T) {
 	err = s.CreateMessage(ctx, &store.Message{
 		ID:        msgID,
 		ProjectID: projectID,
-		ThreadID:  "", // no thread ID — forces principal-pair derivation
 		Msg:       "test message with bad principals",
 		Sender:    "user:alice@example.com", // non-UUID principal
 		Recipient: "agent:bob@example.com",  // non-UUID principal
@@ -708,7 +722,6 @@ func TestBootBackfill_PermanentInfoFires(t *testing.T) {
 	err = s.CreateMessage(ctx, &store.Message{
 		ID:        uuid.NewString(),
 		ProjectID: projectID,
-		ThreadID:  "",
 		Msg:       "unattributable message",
 		Sender:    "user:alice@example.com",
 		Recipient: "agent:bot",

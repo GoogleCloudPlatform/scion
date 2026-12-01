@@ -436,7 +436,7 @@ func TestInteragent_ListModePreviewTruncated(t *testing.T) {
 		Msg:                longBody,
 		Type:               "instruction",
 		AgentID:            dmAgent.ID,
-		ThreadID:           "thread-unused",
+		ConversationID:     testEnsureConvForKey(t, s, projA.ID, "thread-unused"),
 		Channel:            "web",
 		DispatchState:      "dispatched",
 		SenderProjectID:    &senderProj,

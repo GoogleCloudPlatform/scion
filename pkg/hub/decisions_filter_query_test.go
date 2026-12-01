@@ -105,13 +105,13 @@ func TestProjectDecisions_FilterQueryDialect(t *testing.T) {
 		msgID := api.NewUUID()
 		res, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID:        msgID,
-				ProjectID: f.project.ID,
-				Sender:    "agent:" + ag.Slug,
-				SenderID:  ag.ID,
-				Recipient: "group:topic",
-				ThreadID:  chatKey,
-				CreatedAt: time.Now().UTC(),
+				ID:             msgID,
+				ProjectID:      f.project.ID,
+				Sender:         "agent:" + ag.Slug,
+				SenderID:       ag.ID,
+				Recipient:      "group:topic",
+				ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, chatKey),
+				CreatedAt:      time.Now().UTC(),
 			},
 			AskerAgentID:   ag.ID,
 			AskerAgentName: ag.Name,
@@ -368,13 +368,13 @@ func TestProjectDecisions_AnswererSortThenCap600(t *testing.T) {
 		email := fmt.Sprintf("ans%04d@example.com", i)
 		res, err := f.store.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 			Message: &store.Message{
-				ID:        api.NewUUID(),
-				ProjectID: f.project.ID,
-				Sender:    "agent:" + f.agent.Slug,
-				SenderID:  f.agent.ID,
-				Recipient: "group:topic",
-				ThreadID:  f.topicID,
-				CreatedAt: time.Now().UTC(),
+				ID:             api.NewUUID(),
+				ProjectID:      f.project.ID,
+				Sender:         "agent:" + f.agent.Slug,
+				SenderID:       f.agent.ID,
+				Recipient:      "group:topic",
+				ConversationID: testEnsureConvForKey(t, f.store, f.project.ID, f.topicID),
+				CreatedAt:      time.Now().UTC(),
 			},
 			AskerAgentID:   f.agent.ID,
 			AskerAgentName: f.agent.Name,

@@ -97,8 +97,6 @@ func TestDEF160_AC3_StoredRow_ChannelThreadIDRecipient(t *testing.T) {
 		"AC-3: Channel must be non-empty")
 	assert.Equal(t, "web", msg.Channel,
 		"AC-3: Channel must be 'web' for native surface")
-	assert.Equal(t, "d160-ac3-topic", msg.ThreadID,
-		"AC-3: ThreadID must be the topic key")
 }
 
 // ---------------------------------------------------------------------------

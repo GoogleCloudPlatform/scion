@@ -164,8 +164,6 @@ func TestAgentOutbound_ThreadIDOfOtherProjectTopicMatchesMissing(t *testing.T) {
 		rr := postOutboundRequest(t, srv, project.ID, agent.ID, OutboundMessageRequest{
 			Recipient: "user:" + user.Email,
 			Msg:       "to a thread",
-			ThreadID:  threadID,
-			Channel:   "web",
 		})
 		return refAnswer{status: rr.Code, body: strings.ReplaceAll(rr.Body.String(), threadID, "<thread>")}
 	}

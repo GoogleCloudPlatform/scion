@@ -148,15 +148,15 @@ func BenchmarkUserMeInboxSummary_50Projects(b *testing.B) {
 		if i < 10 {
 			msgID := api.NewUUID()
 			require.NoError(b, s.CreateMessage(ctx, &store.Message{
-				ID:        msgID,
-				ProjectID: p.ID,
-				ThreadID:  topicID,
-				Sender:    "user:" + peer.ID,
-				SenderID:  peer.ID,
-				Recipient: "project:" + p.ID,
-				Msg:       fmt.Sprintf("Unread update %d", i),
-				Type:      messages.TypeInstruction,
-				CreatedAt: now.Add(-time.Duration(i+1) * time.Minute),
+				ID:             msgID,
+				ProjectID:      p.ID,
+				ConversationID: testEnsureConvForKey(b, s, p.ID, topicID),
+				Sender:         "user:" + peer.ID,
+				SenderID:       peer.ID,
+				Recipient:      "project:" + p.ID,
+				Msg:            fmt.Sprintf("Unread update %d", i),
+				Type:           messages.TypeInstruction,
+				CreatedAt:      now.Add(-time.Duration(i+1) * time.Minute),
 			}))
 			require.NoError(b, wcs.TouchTopicActivity(ctx, topicID, msgID))
 			if i < 5 {
@@ -191,14 +191,14 @@ func BenchmarkUserMeInboxSummary_50Projects(b *testing.B) {
 			require.NoError(b, nErr)
 			_, err = s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
 				Message: &store.Message{
-					ID:        api.NewUUID(),
-					ProjectID: p.ID,
-					Sender:    "agent:" + ag.Slug,
-					SenderID:  ag.ID,
-					Recipient: "chat",
-					ThreadID:  topicID,
-					Channel:   "web",
-					CreatedAt: now.Add(-time.Duration(10-i) * time.Minute),
+					ID:             api.NewUUID(),
+					ProjectID:      p.ID,
+					Sender:         "agent:" + ag.Slug,
+					SenderID:       ag.ID,
+					Recipient:      "chat",
+					ConversationID: testEnsureConvForKey(b, s, p.ID, topicID),
+					Channel:        "web",
+					CreatedAt:      now.Add(-time.Duration(10-i) * time.Minute),
 				},
 				Intro:          "Please decide",
 				AskerAgentID:   ag.ID,
@@ -297,7 +297,6 @@ func BenchmarkUserMeInboxSummary_50Projects(b *testing.B) {
 	require.NoError(b, s.CreateMessage(ctx, &store.Message{
 		ID:             dmMsgID,
 		ProjectID:      projects[0].ID,
-		ThreadID:       dmKey,
 		ConversationID: dmConv.ID,
 		Channel:        "web",
 		Sender:         "user:" + peer.ID,

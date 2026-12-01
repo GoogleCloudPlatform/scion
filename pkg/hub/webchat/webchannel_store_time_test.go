@@ -252,7 +252,7 @@ func TestSearchChatMessages_PagesToExhaustionOnEntSchema(t *testing.T) {
 		require.NoError(t, s.CreateMessage(ctx, &store.Message{
 			ID: hubtestutil.TID("search-paging-" + m.name), ProjectID: proj.ID,
 			Sender: "user:alice", Recipient: "agent:bot", Msg: "needle " + m.name,
-			Channel: "web", ThreadID: "topic-1", ConversationID: conv.ID, CreatedAt: m.created,
+			Channel: "web", ConversationID: conv.ID, CreatedAt: m.created,
 		}))
 	}
 	// Expected order: created DESC, id DESC within a tie.

@@ -163,15 +163,15 @@ func crInboxSeedDM(
 	require.NoError(t, err)
 	res, err := st.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{
 		Message: &store.Message{
-			ID:          api.NewUUID(),
-			ProjectID:   projID,
-			Sender:      "agent:" + agentName,
-			SenderID:    agentID,
-			Recipient:   "user:" + approverID,
-			RecipientID: approverID,
-			ThreadID:    dmKey,
-			Msg:         "placeholder",
-			Type:        messages.TypeCommandRequest,
+			ID:             api.NewUUID(),
+			ProjectID:      projID,
+			Sender:         "agent:" + agentName,
+			SenderID:       agentID,
+			Recipient:      "user:" + approverID,
+			RecipientID:    approverID,
+			ConversationID: testEnsureConvForKey(t, st, projID, dmKey),
+			Msg:            "placeholder",
+			Type:           messages.TypeCommandRequest,
 		},
 		Intro:        "Please run " + key,
 		ProjectName:  "Project",
@@ -204,15 +204,15 @@ func crInboxSeedThread(
 	require.NoError(t, err)
 	res, err := st.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{
 		Message: &store.Message{
-			ID:          api.NewUUID(),
-			ProjectID:   projID,
-			Sender:      "agent:" + agentName,
-			SenderID:    agentID,
-			Recipient:   chatKey,
-			RecipientID: chatKey,
-			ThreadID:    chatKey,
-			Msg:         "placeholder",
-			Type:        messages.TypeCommandRequest,
+			ID:             api.NewUUID(),
+			ProjectID:      projID,
+			Sender:         "agent:" + agentName,
+			SenderID:       agentID,
+			Recipient:      chatKey,
+			RecipientID:    chatKey,
+			ConversationID: testEnsureConvForKey(t, st, projID, chatKey),
+			Msg:            "placeholder",
+			Type:           messages.TypeCommandRequest,
 		},
 		Intro:        "Thread prompt for " + key,
 		ProjectName:  "Project",
@@ -371,10 +371,8 @@ func TestUserMeCommandRequests_AuthorizationAndScope(t *testing.T) {
 			Sender:      "agent:" + agentA.Name,
 			SenderID:    agentA.ID,
 			Recipient:   "agent:" + agentA.Name, // non-user: prefix so chat_key stays empty
-			RecipientID: "",
-			ThreadID:    "",
-			Msg:         "placeholder",
-			Type:        messages.TypeCommandRequest,
+			RecipientID: "", Msg: "placeholder",
+			Type: messages.TypeCommandRequest,
 		},
 		AgentID:    agentA.ID,
 		AgentName:  agentA.Name,
@@ -473,7 +471,7 @@ func TestUserMeCommandRequests_CountParityAndSummary(t *testing.T) {
 	_, err = st.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{
 		Message: &store.Message{
 			ID: api.NewUUID(), ProjectID: projs[0].ID, Sender: "agent:" + agents[0].Name, SenderID: agents[0].ID,
-			Recipient: "user:" + alice.ID, RecipientID: alice.ID, ThreadID: dm0, Msg: "x", Type: messages.TypeCommandRequest,
+			Recipient: "user:" + alice.ID, RecipientID: alice.ID, ConversationID: testEnsureConvForKey(t, st, projs[0].ID, dm0), Msg: "x", Type: messages.TypeCommandRequest,
 		},
 		AgentID: agents[0].ID, AgentName: agents[0].Name, ApproverID: alice.ID, Request: expReq,
 		Now: now.Add(-2 * time.Hour), TTL: time.Minute,
@@ -589,7 +587,7 @@ func TestUserMeCommandRequests_TabsPaginationAndExclusions(t *testing.T) {
 			_, err = st.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{
 				Message: &store.Message{
 					ID: api.NewUUID(), ProjectID: proj.ID, Sender: "agent:" + agent.Name, SenderID: agent.ID,
-					Recipient: "user:" + alice.ID, RecipientID: alice.ID, ThreadID: dmKey, Msg: "x", Type: messages.TypeCommandRequest,
+					Recipient: "user:" + alice.ID, RecipientID: alice.ID, ConversationID: testEnsureConvForKey(t, st, proj.ID, dmKey), Msg: "x", Type: messages.TypeCommandRequest,
 				},
 				AgentID: agent.ID, AgentName: agent.Name, ApproverID: alice.ID, Request: req,
 				Now: createdAt, TTL: time.Second,
@@ -748,7 +746,7 @@ func TestUserMeCommandRequests_CardShapeParityAndPromptAvailable(t *testing.T) {
 	_, err = st.CreateSecretRequestPrompt(ctx, &store.SecretRequestPromptInput{
 		Message: &store.Message{
 			ID: srMsgID, ProjectID: proj.ID, Sender: "agent:" + agent.Name, SenderID: agent.ID,
-			Recipient: "user:" + alice.ID, RecipientID: alice.ID, ThreadID: dmKey, Msg: "placeholder", Type: messages.TypeSecretRequest,
+			Recipient: "user:" + alice.ID, RecipientID: alice.ID, ConversationID: testEnsureConvForKey(t, st, proj.ID, dmKey), Msg: "placeholder", Type: messages.TypeSecretRequest,
 		},
 		Intro:     "Need secret",
 		AgentID:   agent.ID,
@@ -1055,7 +1053,7 @@ func TestUserMeCommandRequests_InboxHints(t *testing.T) {
 		_, cerr := st.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{
 			Message: &store.Message{
 				ID: api.NewUUID(), ProjectID: proj.ID, Sender: "agent:" + agent.Name, SenderID: agent.ID,
-				Recipient: topicID, RecipientID: topicID, ThreadID: topicID, Msg: "x", Type: messages.TypeCommandRequest,
+				Recipient: topicID, RecipientID: topicID, ConversationID: testEnsureConvForKey(t, st, proj.ID, topicID), Msg: "x", Type: messages.TypeCommandRequest,
 			},
 			AgentID: agent.ID, AgentName: agent.Name, ApproverID: alice.ID, Request: req,
 			Now: now.Add(-2 * time.Hour), TTL: time.Minute,
@@ -1077,9 +1075,9 @@ func TestUserMeCommandRequests_InboxHints(t *testing.T) {
 	mdMsg := &store.Message{
 		ID: api.NewUUID(), ProjectID: proj.ID, Sender: "agent:" + agent.Name, SenderID: agent.ID,
 		Recipient: "user:" + alice.ID, RecipientID: alice.ID,
-		ThreadID: fmt.Sprintf("dm:agent:%s:user:%s", agent.ID, alice.ID),
-		Msg:      "Try this:\n```sh\necho hi-md\n```\n",
-		Type:     messages.TypeInstruction,
+		ConversationID: testEnsureConvForKey(t, st, proj.ID, fmt.Sprintf("dm:agent:%s:user:%s", agent.ID, alice.ID)),
+		Msg:            "Try this:\n```sh\necho hi-md\n```\n",
+		Type:           messages.TypeInstruction,
 	}
 	require.NoError(t, st.CreateMessage(ctx, mdMsg))
 	mdBody := fmt.Sprintf(`{"message_id":%q,"script":"echo hi-md","command_sha256":%q}`,

@@ -61,7 +61,11 @@ func decodeChatCaps(t *testing.T, body []byte) chatCapsBody {
 // topicMessageCount counts the stored messages of a chat thread.
 func (f *chatFixture) topicMessageCount(t *testing.T, key string) int {
 	t.Helper()
-	rows, err := f.s.ListMessages(context.Background(), store.MessageFilter{ThreadID: key}, store.ListOptions{Limit: 200})
+	projID := f.projA
+	if key == f.topicB {
+		projID = f.projB
+	}
+	rows, err := f.s.ListMessages(context.Background(), store.MessageFilter{ConversationID: testConvIDForKey(t, f.s, projID, key)}, store.ListOptions{Limit: 200})
 	require.NoError(t, err)
 	return len(rows.Items)
 }

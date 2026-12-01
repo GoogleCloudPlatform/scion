@@ -106,7 +106,7 @@ func TestScheduledSend_TwoHubReplicasPostgres_OneDelivery(t *testing.T) {
 		assert.Equal(t, 1, <-results+<-results, "round %d: exactly one replica claims the message", i)
 	}
 
-	rows, err := storeA.ListMessages(ctx, store.MessageFilter{ThreadID: topicID}, store.ListOptions{Limit: 100})
+	rows, err := storeA.ListMessages(ctx, store.MessageFilter{ConversationID: testConvIDForKey(t, storeA, project.ID, topicID)}, store.ListOptions{Limit: 100})
 	require.NoError(t, err)
 	assert.Len(t, rows.Items, rounds, "one delivered message per scheduled message")
 	assert.Equal(t, rounds, len(dispA.getMessages())+len(dispB.getMessages()), "one dispatch per scheduled message")

@@ -106,7 +106,6 @@ func TestListMessages_ConsistencyCheckLookupsUseIndexes(t *testing.T) {
 			m.RecipientID = busyRecipient
 		}
 		if i%2 == 0 {
-			m.ThreadID = "dm:busy"
 			m.Channel = []string{"web", "cli"}[i%4/2]
 		}
 		m.CreatedAt = at.Add(time.Duration(i) * time.Second)
@@ -139,7 +138,6 @@ func TestListMessages_ConsistencyCheckLookupsUseIndexes(t *testing.T) {
 	}{
 		{"pair", store.MessageFilter{SenderID: busySender, RecipientID: busyRecipient}, dmOpts, messageSenderRecipientCreatedIDIndex, ""},
 		{"pair_reverse", store.MessageFilter{SenderID: busyRecipient, RecipientID: busySender}, dmOpts, messageSenderRecipientCreatedIDIndex, ""},
-		{"thread", store.MessageFilter{ThreadID: "dm:busy"}, store.ListOptions{Limit: 50, SkipTotalCount: true}, messageThreadCreatedIDIndex, ""},
 		{"unrelated_pair", store.MessageFilter{SenderID: peer, RecipientID: busyRecipient}, dmOpts, messageSenderRecipientCreatedIDIndex, ""},
 		// A sender_id-only or recipient_id-only read must keep its own
 		// (column, created, id) index: the pair index is partial on
@@ -183,7 +181,7 @@ func TestListMessages_ConsistencyCheckLookupsUseIndexes(t *testing.T) {
 	for _, name := range []string{messageSenderRecipientCreatedIDIndex, messageThreadCreatedIDIndex} {
 		require.NoError(t, base.Driver().Exec(ctx, "DROP INDEX "+name, []any{}, nil))
 	}
-	for _, name := range []string{"pair", "thread"} {
+	for _, name := range []string{"pair"} {
 		q, ok := recorded[name]
 		require.True(t, ok, "no recorded query for %s", name)
 		plan := explain(t, q)

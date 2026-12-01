@@ -467,26 +467,26 @@ func TestArtifactHostMessageRoute(t *testing.T) {
 
 	// 1. Topic message (ThreadID -> topic in webChatStore).
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
-		ID:        msgTopicID,
-		ProjectID: projID,
-		Sender:    "user:u1",
-		Recipient: "project:" + projID,
-		Msg:       "hello topic",
-		Type:      "instruction",
-		ThreadID:  topicID,
-		CreatedAt: now,
+		ID:             msgTopicID,
+		ProjectID:      projID,
+		Sender:         "user:u1",
+		Recipient:      "project:" + projID,
+		Msg:            "hello topic",
+		Type:           "instruction",
+		ConversationID: testEnsureConvForKey(t, s, projID, topicID),
+		CreatedAt:      now,
 	}))
 
 	// 2. DM thread message (ThreadID starts with "dm:").
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
-		ID:        msgDMThreadID,
-		ProjectID: projID,
-		Sender:    "user:u1",
-		Recipient: "user:u2",
-		Msg:       "hello dm",
-		Type:      "instruction",
-		ThreadID:  dmKey,
-		CreatedAt: now,
+		ID:             msgDMThreadID,
+		ProjectID:      projID,
+		Sender:         "user:u1",
+		Recipient:      "user:u2",
+		Msg:            "hello dm",
+		Type:           "instruction",
+		ConversationID: testEnsureConvForKey(t, s, projID, dmKey),
+		CreatedAt:      now,
 	}))
 
 	// 3. Direct conversation without ThreadID.

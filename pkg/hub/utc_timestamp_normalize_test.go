@@ -263,7 +263,7 @@ func TestUTCTimestampNormalize_OrderingOverMigratedAndNewRows(t *testing.T) {
 		id := tid("norm-order-" + name)
 		require.NoError(t, s.CreateMessage(ctx, &store.Message{
 			ID: id, ProjectID: proj.ID, Sender: "user:alice", Recipient: "agent:bot",
-			Msg: "needle " + name, Channel: "web", ThreadID: "topic-1", ConversationID: convLegacyWeb, CreatedAt: at,
+			Msg: "needle " + name, Channel: "web", ConversationID: convLegacyWeb, CreatedAt: at,
 		}))
 		if legacy != "" {
 			execOne(t, db, "UPDATE messages SET created = ? WHERE id = ?", legacy, id)
@@ -753,7 +753,7 @@ func TestUTCTimestampNormalize_LeavesStarTimesFixedWidth(t *testing.T) {
 	for i, at := range []time.Time{whole, frac} {
 		require.NoError(t, s.CreateMessage(ctx, &store.Message{
 			ID: ids[i], ProjectID: proj.ID, Sender: "user:alice", Recipient: "chat",
-			Msg: fmt.Sprintf("star %d", i), Type: "chat", Channel: "web", ThreadID: topicID, ConversationID: topicConvID, CreatedAt: normBase,
+			Msg: fmt.Sprintf("star %d", i), Type: "chat", Channel: "web", ConversationID: topicConvID, CreatedAt: normBase,
 		}))
 		_, changed, err := stars.AddMessageStar(ctx, "u1", StarTarget{MessageID: ids[i], ProjectID: proj.ID, Selector: sel})
 		require.NoError(t, err)

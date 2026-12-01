@@ -145,7 +145,7 @@ func TestAuthzBeforeReadC2_Decisions(t *testing.T) {
 	msg := &store.Message{
 		ID: api.NewUUID(), ProjectID: projA.ID,
 		Sender: "agent:" + agent.Slug, SenderID: agent.ID,
-		Recipient: "user:" + alice.ID, ThreadID: dmKey, Channel: "web",
+		Recipient: "user:" + alice.ID, ConversationID: testEnsureConvForKey(t, st, projA.ID, dmKey), Channel: "web",
 		CreatedAt: time.Now().UTC().Add(-10 * time.Minute),
 	}
 	_, err = st.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
@@ -253,7 +253,7 @@ func TestAuthzBeforeReadC2_Decisions(t *testing.T) {
 			goneMsg := &store.Message{
 				ID: api.NewUUID(), ProjectID: projA.ID,
 				Sender: "agent:" + goneAgent.Slug, SenderID: goneAgent.ID,
-				Recipient: "user:" + alice.ID, ThreadID: goneDMKey, Channel: "web",
+				Recipient: "user:" + alice.ID, ConversationID: testEnsureConvForKey(t, st, projA.ID, goneDMKey), Channel: "web",
 				CreatedAt: time.Now().UTC().Add(-10 * time.Minute),
 			}
 			_, err = st.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
@@ -328,7 +328,7 @@ func TestAuthzBeforeReadC2_CommandRequests(t *testing.T) {
 	promptMsg := &store.Message{
 		ID: api.NewUUID(), ProjectID: proj.ID,
 		Sender: "agent:" + agent.Slug, SenderID: agent.ID,
-		Recipient: "user:" + alice.ID, ThreadID: dmKey, Channel: "web",
+		Recipient: "user:" + alice.ID, ConversationID: testEnsureConvForKey(t, st, proj.ID, dmKey), Channel: "web",
 		CreatedAt: time.Now().UTC(),
 	}
 	crRes, err := st.CreateCommandRequestPrompt(ctx, &store.CommandRequestPromptInput{

@@ -57,7 +57,7 @@ func (f *starFixture) dmMsg(t *testing.T, threadID, convID, projectID, sender, s
 	id := uuid.NewString()
 	require.NoError(t, f.s.CreateMessage(context.Background(), &store.Message{
 		ID: id, ProjectID: projectID, Sender: sender, SenderID: senderID, Recipient: "chat",
-		Msg: text, Type: "chat", Channel: channel, ThreadID: threadID, ConversationID: convID, CreatedAt: at.UTC(),
+		Msg: text, Type: "chat", Channel: channel, ConversationID: convID, CreatedAt: at.UTC(),
 		DispatchState: store.MessageDispatchDispatched,
 	}))
 	return id
@@ -297,7 +297,7 @@ func TestChatStars_SenderLabels(t *testing.T) {
 		id := uuid.NewString()
 		require.NoError(t, f.s.CreateMessage(ctx, &store.Message{
 			ID: id, ProjectID: f.projA, Sender: c.sender, SenderID: c.senderID, Recipient: "chat", Msg: "label " + fmt.Sprint(i),
-			Type: "chat", Channel: "web", ThreadID: f.topicA, ConversationID: conv, CreatedAt: time.Now().UTC(),
+			Type: "chat", Channel: "web", ConversationID: conv, CreatedAt: time.Now().UTC(),
 		}))
 		decodeStarPut(t, f.put(t, f.admin, id, f.topicA))
 		rec := f.session(t, f.admin, http.MethodGet, starPath(id), nil)

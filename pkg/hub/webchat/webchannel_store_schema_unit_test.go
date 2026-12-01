@@ -162,7 +162,6 @@ func TestPgWebChatStore_TableExistsError_Surfaces(t *testing.T) {
 	})
 
 	for name, run := range map[string]func(*PgWebChatStore) error{
-		"migrateThreadIDs":                   func(s *PgWebChatStore) error { return s.migrateThreadIDs(DefaultMigrationBatchSize) },
 		"addThreadIDIndex":                   func(s *PgWebChatStore) error { return s.addThreadIDIndex() },
 		"backfillNativeMessageConversations": func(s *PgWebChatStore) error { return s.backfillNativeMessageConversations() },
 	} {
@@ -176,12 +175,11 @@ func TestPgWebChatStore_TableExistsError_Surfaces(t *testing.T) {
 }
 
 // TestPgWebChatStore_ThreadMigrations_MessagesAbsent_NotRecorded checks that
-// when messages does not exist yet, the thread_id backfill and thread_id
-// index migrations do nothing and are not marked completed, so the next Init
+// when messages does not exist yet, the thread_id index and conversation
+// backfill migrations do nothing and are not marked completed, so the next Init
 // runs them once the Ent migration has created the table.
 func TestPgWebChatStore_ThreadMigrations_MessagesAbsent_NotRecorded(t *testing.T) {
 	for name, run := range map[string]func(*PgWebChatStore) error{
-		"migrateThreadIDs":                   func(s *PgWebChatStore) error { return s.migrateThreadIDs(DefaultMigrationBatchSize) },
 		"addThreadIDIndex":                   func(s *PgWebChatStore) error { return s.addThreadIDIndex() },
 		"backfillNativeMessageConversations": func(s *PgWebChatStore) error { return s.backfillNativeMessageConversations() },
 	} {
