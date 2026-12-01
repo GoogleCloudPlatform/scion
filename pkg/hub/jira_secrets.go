@@ -26,14 +26,17 @@ import (
 
 const (
 	// jiraReservedSecretPrefix is the canonical secret-key prefix reserved for
-	// hub-managed Jira Cloud credentials (e.g. "jira.asa.<id>.client_secret", §3.3).
-	jiraReservedSecretPrefix = "jira."
+	// hub-managed Jira Atlassian service account credentials
+	// (e.g. "jira.asa.<id>.client_secret", §3.3). Narrowed to "jira.asa." so
+	// ordinary user/project secrets like "jira-api-token", "JIRA_API_TOKEN",
+	// and "jira.url" remain allowed across all scopes.
+	jiraReservedSecretPrefix = "jira.asa."
 
 	// jiraSanitizedSecretPrefix is the GCP Secret Manager secret-ID sanitized
 	// counterpart of jiraReservedSecretPrefix (where '.' maps to '-' while '_'
-	// is preserved, so ordinary user env/secret names like JIRA_TOKEN and A1's
-	// JIRA_WEBHOOK_SECRET are not matched).
-	jiraSanitizedSecretPrefix = "jira-"
+	// is preserved, so ordinary user env/secret names like JIRA_API_TOKEN,
+	// jira-api-token, and jira_asa_token are not matched).
+	jiraSanitizedSecretPrefix = "jira-asa-"
 
 	// JiraASASecretFieldClientSecret is the OAuth 2.0 client_secret field for
 	// an Atlassian service account. Stored as "jira.asa.<id>.client_secret".
@@ -60,9 +63,9 @@ func hasJiraReservedPrefix(s string) bool {
 	return strings.HasPrefix(strings.ToLower(sanitized), jiraSanitizedSecretPrefix)
 }
 
-// isJiraReservedSecretKey reports whether key falls under the reserved "jira."
-// secret-key namespace (including case-folded and GCP Secret Manager
-// character-sanitized forms such as "jira-...").
+// isJiraReservedSecretKey reports whether key falls under the reserved
+// "jira.asa." secret-key namespace (including case-folded and GCP Secret
+// Manager character-sanitized forms such as "jira-asa-...").
 func isJiraReservedSecretKey(key string) bool {
 	if hasJiraReservedPrefix(key) {
 		return true
@@ -72,14 +75,14 @@ func isJiraReservedSecretKey(key string) bool {
 }
 
 // rejectJiraReservedSecretWrite rejects generic secret/env writes to the
-// reserved "jira." namespace. Callers run this after
+// reserved "jira.asa." namespace. Callers run this after
 // refuseInternalSecretMutation so mutations of an already-stored
 // SecretTypeInternal row continue to answer 409 internal_secret.
 func rejectJiraReservedSecretWrite(w http.ResponseWriter, key string) bool {
 	if !isJiraReservedSecretKey(key) {
 		return false
 	}
-	ValidationError(w, fmt.Sprintf("secret key prefix %q is reserved for Jira integration secrets", jiraReservedSecretPrefix), map[string]interface{}{
+	ValidationError(w, fmt.Sprintf("secret key prefix %q is reserved for Jira Atlassian service account secrets", jiraReservedSecretPrefix), map[string]interface{}{
 		"field": "key",
 		"value": key,
 	})
@@ -141,26 +144,65 @@ func (s *Server) HasJiraASASecret(ctx context.Context, asaID, field string) bool
 	return s.hasStoredJiraSecret(ctx, JiraASASecretKey(asaID, field))
 }
 
+// errJiraASASecretTypeMismatch is returned when a hub-scope secret row under
+// the reserved "jira.asa." namespace does not carry SecretTypeInternal.
+// Callers fail closed rather than treating a non-internal row as a usable ASA
+// credential, and can distinguish this from store.ErrNotFound.
+var errJiraASASecretTypeMismatch = errors.New("jira service account secret row is not SecretTypeInternal")
+
 // loadJiraASAClientSecret loads the hub-scoped internal OAuth client_secret for
 // an Atlassian service account. Unexported: only the Hub-internal token minter
-// may read client_secret; no HTTP handler may return it.
+// may read client_secret; no HTTP handler may return it. Fails closed with
+// errJiraASASecretTypeMismatch when a row exists with a non-internal SecretType.
 func (s *Server) loadJiraASAClientSecret(ctx context.Context, asaID string) (string, error) {
 	asaID = strings.TrimSpace(asaID)
 	if asaID == "" {
 		return "", store.ErrNotFound
 	}
-	return s.loadJiraHubSecret(ctx, JiraASASecretKey(asaID, JiraASASecretFieldClientSecret))
+	return s.loadJiraASASecret(ctx, JiraASASecretKey(asaID, JiraASASecretFieldClientSecret))
 }
 
 // loadJiraASAMCPKey loads an optional hub-scoped internal Rovo MCP API key
 // ("mcp_api_key" or "mcp_read_api_key") for hub-internal verification or
-// dispatch delivery. Unexported so no HTTP handler may return it.
+// dispatch delivery. Unexported so no HTTP handler may return it. Fails closed
+// with errJiraASASecretTypeMismatch when a row exists with a non-internal
+// SecretType.
 func (s *Server) loadJiraASAMCPKey(ctx context.Context, asaID, field string) (string, error) {
 	asaID = strings.TrimSpace(asaID)
 	if asaID == "" || (field != JiraASASecretFieldMCPAPIKey && field != JiraASASecretFieldMCPReadAPIKey) {
 		return "", store.ErrNotFound
 	}
-	return s.loadJiraHubSecret(ctx, JiraASASecretKey(asaID, field))
+	return s.loadJiraASASecret(ctx, JiraASASecretKey(asaID, field))
+}
+
+func (s *Server) loadJiraASASecret(ctx context.Context, name string) (string, error) {
+	if s.secretBackend != nil {
+		meta, err := s.secretBackend.GetMeta(ctx, name, store.ScopeHub, s.hubID)
+		if err != nil {
+			return "", err
+		}
+		if meta == nil {
+			return "", store.ErrNotFound
+		}
+		if meta.SecretType != store.SecretTypeInternal {
+			return "", fmt.Errorf("%w: got %q", errJiraASASecretTypeMismatch, meta.SecretType)
+		}
+		return s.loadJiraHubSecret(ctx, name)
+	}
+	if s.store == nil {
+		return "", store.ErrNotFound
+	}
+	sec, err := s.store.GetSecret(ctx, name, store.ScopeHub, s.hubID)
+	if err != nil {
+		return "", err
+	}
+	if sec == nil {
+		return "", store.ErrNotFound
+	}
+	if sec.SecretType != store.SecretTypeInternal {
+		return "", fmt.Errorf("%w: got %q", errJiraASASecretTypeMismatch, sec.SecretType)
+	}
+	return s.loadJiraHubSecret(ctx, name)
 }
 
 // DeleteJiraASASecret removes a single hub-scoped internal credential for an

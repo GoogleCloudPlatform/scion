@@ -194,7 +194,7 @@ func (s *Server) validateCreateAgentSecrets(inputs []AgentSecretInput) ([]valida
 			return nil, &secretValidationError{
 				status:  http.StatusBadRequest,
 				code:    ErrCodeValidationError,
-				message: fmt.Sprintf("secret key prefix %q is reserved for Jira integration secrets", jiraReservedSecretPrefix),
+				message: fmt.Sprintf("secret key prefix %q is reserved for Jira Atlassian service account secrets", jiraReservedSecretPrefix),
 				details: map[string]interface{}{"field": fmt.Sprintf("secrets[%d].key", i), "key": in.Key},
 			}
 		}

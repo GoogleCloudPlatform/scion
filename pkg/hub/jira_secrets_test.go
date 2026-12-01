@@ -39,14 +39,16 @@ func TestIsJiraReservedSecretKey(t *testing.T) {
 		"jira.asa.123.client_secret",
 		"jira.asa.123.mcp_api_key",
 		"jira.asa.123.mcp_read_api_key",
-		"jira.custom",
+		"jira.asa.x.client_secret",
+		"JIRA.ASA.x",
 		"JIRA.ASA.123.CLIENT_SECRET",
-		"Jira.Something",
+		"Jira.Asa.Something",
+		"jira-asa-x",
 		"jira-asa-123-client_secret",
-		"JIRA-FOO",
-		"  jira.padded  ",
-		"  jira-padded  ",
-		"jira:colon", // ':' sanitizes to '-' in GCP Secret Manager IDs
+		"JIRA-ASA-FOO",
+		"  jira.asa.padded  ",
+		"  jira-asa-padded  ",
+		"jira:asa:colon", // ':' sanitizes to '-' in GCP Secret Manager IDs
 	}
 	for _, k := range reserved {
 		assert.True(t, isJiraReservedSecretKey(k), "expected %q to be reserved", k)
@@ -54,13 +56,21 @@ func TestIsJiraReservedSecretKey(t *testing.T) {
 
 	allowed := []string{
 		"",
+		"jira-api-token",
+		"JIRA_API_TOKEN",
+		"jira.url",
+		"jira.custom",
+		"JIRA-FOO",
+		"jira:colon",
 		"JIRA_WEBHOOK_SECRET",
 		"JIRA_WEBHOOK_SECRET_PREVIOUS",
 		"JIRA_TOKEN",
-		"JIRA_API_TOKEN",
 		"jira_token",
-		"my_jira.key",
-		"xjira.foo",
+		"jira_asa_token",
+		"jira.asa",
+		"jira-asa",
+		"my_jira.asa.key",
+		"xjira.asa.foo",
 		"jira",
 	}
 	for _, k := range allowed {
@@ -88,10 +98,9 @@ func TestJiraReservedSecretGuard_GenericAPIsReject(t *testing.T) {
 
 	reservedKeys := []string{
 		JiraASASecretKey("asa-1", JiraASASecretFieldClientSecret),
-		"jira.custom.key",
-		"JIRA.ASA.asa-1.client_secret",
-		"jira-asa-asa-1-client_secret",
-		"JIRA-CUSTOM",
+		"jira.asa.x.client_secret",
+		"JIRA.ASA.x",
+		"jira-asa-x",
 	}
 
 	assertValidationReserved := func(t *testing.T, code int, body []byte) {
@@ -100,21 +109,23 @@ func TestJiraReservedSecretGuard_GenericAPIsReject(t *testing.T) {
 		var errResp ErrorResponse
 		require.NoError(t, json.Unmarshal(body, &errResp), string(body))
 		assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
-		assert.Contains(t, errResp.Error.Message, "jira.")
+		assert.Contains(t, errResp.Error.Message, "jira.asa.")
+	}
+
+	scopes := []struct {
+		scope   string
+		scopeID string
+	}{
+		{store.ScopeHub, ""},
+		{store.ScopeProject, project.ID},
+		{store.ScopeUser, ""},
 	}
 
 	for _, key := range reservedKeys {
 		escaped := url.PathEscape(key)
 
 		// Global PUT /api/v1/secrets/{key} across hub, project, user scopes.
-		for _, sc := range []struct {
-			scope   string
-			scopeID string
-		}{
-			{store.ScopeHub, ""},
-			{store.ScopeProject, project.ID},
-			{store.ScopeUser, ""},
-		} {
+		for _, sc := range scopes {
 			rec := doRequest(t, srv, http.MethodPut, "/api/v1/secrets/"+escaped, map[string]any{
 				"value":    "planted",
 				"encoding": "raw",
@@ -134,6 +145,38 @@ func TestJiraReservedSecretGuard_GenericAPIsReject(t *testing.T) {
 				"secret":  asSecret,
 			})
 			assertValidationReserved(t, rec.Code, rec.Body.Bytes())
+		}
+	}
+
+	// Ordinary Jira user/project/hub keys outside "jira.asa." are accepted across
+	// user, project, and hub scope via generic secret and env APIs (§3.3).
+	allowedKeys := []string{
+		"jira-api-token",
+		"JIRA_API_TOKEN",
+		"jira.url",
+	}
+	for _, key := range allowedKeys {
+		escaped := url.PathEscape(key)
+		for _, sc := range scopes {
+			rec := doRequest(t, srv, http.MethodPut, "/api/v1/secrets/"+escaped, map[string]any{
+				"value":    "user-value",
+				"encoding": "raw",
+				"type":     "environment",
+				"scope":    sc.scope,
+				"scopeId":  sc.scopeID,
+			})
+			assert.Contains(t, []int{http.StatusOK, http.StatusCreated}, rec.Code,
+				"key=%s scope=%s body=%s", key, sc.scope, rec.Body.String())
+		}
+		for _, asSecret := range []bool{false, true} {
+			rec := doRequest(t, srv, http.MethodPut, "/api/v1/env/"+escaped, map[string]any{
+				"value":   "user-value",
+				"scope":   store.ScopeProject,
+				"scopeId": project.ID,
+				"secret":  asSecret,
+			})
+			assert.Contains(t, []int{http.StatusOK, http.StatusCreated}, rec.Code,
+				"env key=%s secret=%v body=%s", key, asSecret, rec.Body.String())
 		}
 	}
 
@@ -276,13 +319,13 @@ func TestJiraReservedSecretGuard_AllEntryPoints(t *testing.T) {
 		var errResp ErrorResponse
 		require.NoError(t, json.Unmarshal(body, &errResp), string(body))
 		assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
-		assert.Contains(t, errResp.Error.Message, "jira.")
+		assert.Contains(t, errResp.Error.Message, "jira.asa.")
 	}
 
 	reservedKeys := []string{
-		JiraASASecretKey("asa-1", JiraASASecretFieldClientSecret),
-		"JIRA.ASA.asa-1.client_secret",
-		"jira-asa-asa-1-client_secret",
+		"jira.asa.x.client_secret",
+		"JIRA.ASA.x",
+		"jira-asa-x",
 	}
 
 	for _, key := range reservedKeys {
@@ -347,7 +390,7 @@ func TestJiraReservedSecretGuard_AllEntryPoints(t *testing.T) {
 			require.NotNil(t, valErr)
 			assert.Equal(t, http.StatusBadRequest, valErr.status)
 			assert.Equal(t, ErrCodeValidationError, valErr.code)
-			assert.Contains(t, valErr.message, "jira.")
+			assert.Contains(t, valErr.message, "jira.asa.")
 		})
 
 		t.Run("agent_secret_request_send/"+key, func(t *testing.T) {
@@ -362,9 +405,13 @@ func TestJiraReservedSecretGuard_AllEntryPoints(t *testing.T) {
 		})
 	}
 
-	// Pending-secret approve refuses a pre-existing pending row under jira.*.
+	for _, allowed := range []string{"jira-api-token", "JIRA_API_TOKEN", "jira.url"} {
+		assert.False(t, isHubInfrastructureSecretKey(allowed), "expected %q not to be hub infrastructure key", allowed)
+	}
+
+	// Pending-secret approve refuses a pre-existing pending row under jira.asa.*.
 	t.Run("pending_secret_approve", func(t *testing.T) {
-		key := "jira.pending.approval.key"
+		key := "jira.asa.pending.approval.key"
 		res, err := s.CreateOrReplacePendingSecret(ctx, &store.PendingSecret{
 			ID:          tid("ps_jira_approve"),
 			Key:         key,
@@ -386,4 +433,82 @@ func TestJiraReservedSecretGuard_AllEntryPoints(t *testing.T) {
 		_, getErr := s.GetSecret(ctx, key, store.ScopeUser, DevUserID)
 		assert.ErrorIs(t, getErr, store.ErrNotFound)
 	})
+}
+
+func TestJiraASASecrets_FailClosedOnNonInternalRow(t *testing.T) {
+	ctx := context.Background()
+
+	for _, withBackend := range []bool{false, true} {
+		mode := "direct_store"
+		if withBackend {
+			mode = "secret_backend"
+		}
+		t.Run(mode, func(t *testing.T) {
+			srv, s := testServer(t)
+			if withBackend {
+				srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.hubID, srv.cipher))
+			} else {
+				srv.SetSecretBackend(nil)
+			}
+
+			asaID := "22222222-3333-4444-5555-666666666666"
+
+			// Missing rows still report store.ErrNotFound (not type mismatch).
+			_, err := srv.loadJiraASAClientSecret(ctx, asaID)
+			require.ErrorIs(t, err, store.ErrNotFound)
+			assert.NotErrorIs(t, err, errJiraASASecretTypeMismatch)
+			_, err = srv.loadJiraASAMCPKey(ctx, asaID, JiraASASecretFieldMCPAPIKey)
+			require.ErrorIs(t, err, store.ErrNotFound)
+			assert.NotErrorIs(t, err, errJiraASASecretTypeMismatch)
+
+			// Create valid internal rows first, then overwrite their SecretType with
+			// non-internal types directly in the store to simulate corrupted/planted rows.
+			require.NoError(t, srv.SetJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret, "real-oauth", DevUserID))
+			require.NoError(t, srv.SetJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey, "real-mcp", DevUserID))
+
+			csKey := JiraASASecretKey(asaID, JiraASASecretFieldClientSecret)
+			mcpKey := JiraASASecretKey(asaID, JiraASASecretFieldMCPAPIKey)
+
+			for _, tc := range []struct {
+				secretType string
+				target     string
+			}{
+				{secretType: store.SecretTypeEnvironment},
+				{secretType: store.SecretTypeOnDemand},
+				{secretType: store.SecretTypeFile, target: "/tmp/planted-secret"},
+			} {
+				require.NoError(t, s.UpdateSecret(ctx, &store.Secret{
+					Key:            csKey,
+					EncryptedValue: "planted-secret",
+					SecretType:     tc.secretType,
+					Target:         tc.target,
+					Scope:          store.ScopeHub,
+					ScopeID:        srv.hubID,
+				}))
+				require.NoError(t, s.UpdateSecret(ctx, &store.Secret{
+					Key:            mcpKey,
+					EncryptedValue: "planted-mcp",
+					SecretType:     tc.secretType,
+					Target:         tc.target,
+					Scope:          store.ScopeHub,
+					ScopeID:        srv.hubID,
+				}))
+
+				// HasJiraASASecret must treat non-internal rows as absent.
+				assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldClientSecret), "type=%q", tc.secretType)
+				assert.False(t, srv.HasJiraASASecret(ctx, asaID, JiraASASecretFieldMCPAPIKey), "type=%q", tc.secretType)
+
+				// Loaders must fail closed with errJiraASASecretTypeMismatch (distinct from store.ErrNotFound).
+				val, loadErr := srv.loadJiraASAClientSecret(ctx, asaID)
+				assert.Empty(t, val)
+				require.ErrorIs(t, loadErr, errJiraASASecretTypeMismatch, "type=%q", tc.secretType)
+				assert.NotErrorIs(t, loadErr, store.ErrNotFound, "type=%q", tc.secretType)
+
+				mcpVal, mcpErr := srv.loadJiraASAMCPKey(ctx, asaID, JiraASASecretFieldMCPAPIKey)
+				assert.Empty(t, mcpVal)
+				require.ErrorIs(t, mcpErr, errJiraASASecretTypeMismatch, "type=%q", tc.secretType)
+				assert.NotErrorIs(t, mcpErr, store.ErrNotFound, "type=%q", tc.secretType)
+			}
+		})
+	}
 }
