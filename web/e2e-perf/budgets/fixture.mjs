@@ -223,6 +223,7 @@ export function buildFixture() {
           'web.agents_column_picker': false,
           'web.artifact_manage_access': true,
           'web.artifact_review_editor': true,
+          'web.chat_reactions': false,
           'web.decisions': false,
           'web.inbox_dashboard': false,
           'web.sse_hidden_tab_close': true,

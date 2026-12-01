@@ -278,9 +278,13 @@ RETURNING rev`), []any{targetIDStr}, func(rows *entsql.Rows) error {
 			historyRecipient = "thread:" + in.ConversationKey
 		}
 	}
+	historyProjectID := in.ProjectID
+	if historyProjectID == "" {
+		historyProjectID = uuid.Nil.String()
+	}
 	historyMsg := &store.Message{
 		ID:                       historyID,
-		ProjectID:                in.ProjectID,
+		ProjectID:                historyProjectID,
 		Sender:                   in.Actor.Ref,
 		SenderID:                 in.Actor.ID,
 		Recipient:                historyRecipient,

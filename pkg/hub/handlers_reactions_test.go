@@ -86,26 +86,30 @@ func setupReactionTest(t *testing.T) *reactionTestFixture {
 		Created:     time.Now().UTC(),
 	}
 	require.NoError(t, s.CreateUser(ctx, viewer))
-	require.NoError(t, s.CreateRoleBinding(ctx, &store.RoleBinding{
-		ID:            api.NewUUID(),
-		RoleID:        "role-project-viewer",
-		PrincipalType: store.PrincipalTypeUser,
-		PrincipalID:   viewer.ID,
-		ScopeType:     store.ScopeTypeProject,
-		ScopeID:       project.ID,
-		CreatedAt:     time.Now().UTC(),
-	}))
+	viewerRole, err := s.GetRoleDefinitionByName(ctx, store.ProjectRoleViewer, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: viewerRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      viewer.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          project.ID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
 
 	// Create a native group conversation linked to a live webchat_topic.
 	topicID := api.NewUUID()
 	convID := api.NewUUID()
 	baseTime := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
+	extRef, err := messaging.ThreadConversationExternalRef(project.ID, topicID)
+	require.NoError(t, err)
 	conv := &store.Conversation{
 		ID:             convID,
 		ProjectID:      &project.ID,
 		Kind:           "group",
 		Surface:        "native",
-		ExternalRef:    messaging.ThreadConversationExternalRef(project.ID, topicID),
+		ExternalRef:    extRef,
 		DisplayName:    "general",
 		LastActivityAt: baseTime,
 	}
@@ -134,7 +138,7 @@ func setupReactionTest(t *testing.T) *reactionTestFixture {
 		CreatedAt:      baseTime,
 	}
 	require.NoError(t, s.CreateMessage(ctx, target))
-	require.NoError(t, wcs.TouchTopicActivity(ctx, topicID, target.ID, baseTime))
+	require.NoError(t, wcs.TouchTopicActivity(ctx, topicID, target.ID))
 
 	return &reactionTestFixture{
 		srv:      srv,
@@ -156,15 +160,17 @@ func TestChatReactions_AddRemoveIdempotentAndEnrichment(t *testing.T) {
 	f := setupReactionTest(t)
 
 	// Make bob a project member with chat_post so two humans can react.
-	require.NoError(t, f.s.CreateRoleBinding(ctx, &store.RoleBinding{
-		ID:            api.NewUUID(),
-		RoleID:        "role-project-member",
-		PrincipalType: store.PrincipalTypeUser,
-		PrincipalID:   f.bob.ID,
-		ScopeType:     store.ScopeTypeProject,
-		ScopeID:       f.project.ID,
-		CreatedAt:     time.Now().UTC(),
-	}))
+	memberRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: memberRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      f.bob.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          f.project.ID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
 
 	putPath := func(emoji string) string {
 		return "/api/v1/conversations/" + f.conv.ID + "/messages/" + f.targetID + "/reactions/" + url.PathEscape(emoji)
@@ -325,7 +331,7 @@ func TestChatReactions_AddRemoveIdempotentAndEnrichment(t *testing.T) {
 	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodDelete, "/api/v1/chat/conversations/"+f.topicID+"/messages/"+f.targetID, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	detail, err := MessageReactionStoreFrom(f.wcs).GetMessageReactionDetail(ctx, f.targetID, "user", f.alice.ID)
+	detail, err := messageReactionStoreFrom(f.wcs).GetMessageReactionDetail(ctx, f.targetID, "user", f.alice.ID)
 	require.NoError(t, err)
 	assert.Empty(t, detail.Items)
 	assert.Equal(t, int64(5), detail.Rev)
@@ -434,6 +440,17 @@ func TestChatReactions_AuthzAndErrors(t *testing.T) {
 	// 8. Scoped UATs: inbox:write on matching project succeeds; missing inbox:write or wrong project -> 403.
 	otherProj := &store.Project{ID: api.NewUUID(), Name: "Other", Slug: "other-" + api.NewUUID()[:8]}
 	require.NoError(t, f.s.CreateProject(ctx, otherProj))
+	memberRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: memberRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      f.alice.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          otherProj.ID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
 	doAsUAT := func(method, projID string, scopes []string, emoji string) *httptest.ResponseRecorder {
 		tok := mintHubConfigToken(t, f.srv, f.alice.ID, projectBoundary(projID), scopes...)
 		req := httptest.NewRequest(method, reactPath(f.conv.ID, f.targetID, emoji), nil)
@@ -448,7 +465,8 @@ func TestChatReactions_AuthzAndErrors(t *testing.T) {
 	assert.Equal(t, http.StatusOK, doAsUAT(http.MethodDelete, f.project.ID, []string{"inbox:write", "project:read"}, "rocket").Code)
 
 	// 9. Native DM: canonical participant succeeds; non-participant -> 404 Message not found.
-	dmKey := makeUserDMKey(f.alice.ID, f.bob.ID)
+	dmKey, err := messages.DMConversationKey("user", f.alice.ID, "user", f.bob.ID)
+	require.NoError(t, err)
 	dmConv := &store.Conversation{
 		ID:          api.NewUUID(),
 		Kind:        "direct",
@@ -458,7 +476,7 @@ func TestChatReactions_AuthzAndErrors(t *testing.T) {
 	require.NoError(t, f.s.CreateConversation(ctx, dmConv))
 	dmMsg := &store.Message{
 		ID:             api.NewUUID(),
-		ProjectID:      "",
+		ProjectID:      "00000000-0000-0000-0000-000000000000",
 		Sender:         "user:" + f.alice.Email,
 		SenderID:       f.alice.ID,
 		Recipient:      dmKey,
