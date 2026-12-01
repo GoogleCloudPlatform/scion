@@ -273,3 +273,68 @@ func TestFetchRemoteTemplate_AutomaticallyDispatchesAnyRegisteredProvider(t *tes
 	assert.True(t, strings.HasPrefix(ado.gotCred.Scope, "azuredevops:env:"))
 	assert.FileExists(t, filepath.Join(res.Path, "scion-agent.yaml"))
 }
+
+func TestResolveFetchCredential_LegacyGitHubFieldsDoNotLeakToOtherProviders(t *testing.T) {
+	ghCred := scmfetch.Credential{
+		Token: "ghp_legacy_secret",
+		Scope: "github:env:abc",
+		Kind:  scmfetch.CredEnv,
+	}
+
+	t.Run("GitHub receives legacy GitHubCredential and AuthToken", func(t *testing.T) {
+		for _, prov := range []scm.Provider{scm.GitHub, ""} {
+			got := resolveFetchCredential(FetchOptions{GitHubCredential: ghCred}, prov)
+			assert.Equal(t, ghCred, got)
+
+			gotToken := resolveFetchCredential(FetchOptions{AuthToken: "ghp_auth_token"}, prov)
+			assert.Equal(t, "ghp_auth_token", gotToken.Token)
+			assert.Equal(t, scmfetch.CredEnv, gotToken.Kind)
+		}
+	})
+
+	t.Run("non-GitHub providers ignore legacy GitHubCredential and AuthToken", func(t *testing.T) {
+		for _, prov := range []scm.Provider{scm.GitLab, scm.AzureDevOps, scm.Bitbucket} {
+			got := resolveFetchCredential(FetchOptions{
+				GitHubCredential: ghCred,
+				AuthToken:        "ghp_auth_token",
+			}, prov)
+			assert.Empty(t, got.Token, "provider %s must not receive legacy GitHub token", prov)
+			assert.Equal(t, scmfetch.CredAnonymous, got.Kind)
+			assert.Equal(t, scmfetch.AnonScope, got.Scope)
+		}
+	})
+
+	t.Run("explicit SCMCredential still applies to any provider", func(t *testing.T) {
+		glCred := scmfetch.Credential{
+			Token: "glpat_explicit",
+			Scope: "gitlab:env:xyz",
+			Kind:  scmfetch.CredEnv,
+		}
+		got := resolveFetchCredential(FetchOptions{
+			SCMCredential:    glCred,
+			GitHubCredential: ghCred,
+			AuthToken:        "ghp_auth_token",
+		}, scm.GitLab)
+		assert.Equal(t, glCred, got)
+	})
+
+	t.Run("FetchRemoteTemplateWithResult does not pass legacy GitHub fields to non-GitHub fetcher", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		const sha = "cccccccccccccccccccccccccccccccccccccccc"
+		ado := &stubADOFetcher{commit: sha}
+		reg := scmfetch.NewRegistry(nil)
+		reg.Register(ado)
+
+		res, err := FetchRemoteTemplateWithResult(context.Background(), "https://dev.azure.com/org/proj/_git/repo", FetchOptions{
+			SCMRegistry:      reg,
+			GitHubCredential: ghCred,
+			AuthToken:        "ghp_auth_token",
+			PrivateCacheDir:  true,
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(res.Path) })
+		assert.Empty(t, ado.gotCred.Token)
+		assert.Equal(t, scmfetch.CredAnonymous, ado.gotCred.Kind)
+		assert.Equal(t, scmfetch.AnonScope, ado.gotCred.Scope)
+	})
+}

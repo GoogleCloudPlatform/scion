@@ -579,14 +579,18 @@ func resolveFetchCredential(opts FetchOptions, provider scm.Provider) scmfetch.C
 	if isNonZeroCredential(opts.SCMCredential) {
 		return opts.SCMCredential
 	}
-	if isNonZeroCredential(opts.GitHubCredential) {
-		return opts.GitHubCredential
-	}
-	if opts.AuthToken != "" {
-		return scmfetch.Credential{
-			Token: opts.AuthToken,
-			Scope: envCredentialScope(provider, opts.AuthToken),
-			Kind:  scmfetch.CredEnv,
+	// Legacy GitHub-only credential fields apply only to GitHub fetches so a
+	// GitHub token can never cross onto another provider's wire.
+	if provider == "" || provider == scm.GitHub {
+		if isNonZeroCredential(opts.GitHubCredential) {
+			return opts.GitHubCredential
+		}
+		if opts.AuthToken != "" {
+			return scmfetch.Credential{
+				Token: opts.AuthToken,
+				Scope: envCredentialScope(provider, opts.AuthToken),
+				Kind:  scmfetch.CredEnv,
+			}
 		}
 	}
 	return scmfetch.Credential{
