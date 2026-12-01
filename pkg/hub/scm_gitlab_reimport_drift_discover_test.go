@@ -30,6 +30,9 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch/adofake"
+	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch/bitbucketfake"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
@@ -697,6 +700,8 @@ func TestGitLabHarnessConfigReimport_StoredOverrideAndExperimentOff(t *testing.T
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/harness-configs/"+hc.ID+"/reimport",
 		ReimportHarnessConfigRequest{SourceURL: "gitlab.com/grp/sub/repo/-/tree/main/harness-configs/my-claude"})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"code":"validation_error"`)
+	assert.Contains(t, rec.Body.String(), invalidSourceURLMessage)
 	assert.Empty(t, fake.Requests())
 }
 
@@ -1185,6 +1190,179 @@ func TestGitHubSkillsDiscoverDirectory_SpacedSkillNamePreserved(t *testing.T) {
 	require.Len(t, resp.Skills, 1)
 	assert.Equal(t, "gh://acme/repo/my skill@main", resp.Skills[0].URI)
 	assert.NotContains(t, resp.Skills[0].URI, "%20")
+}
+
+// TestADOAndBitbucketTemplateReimportAndDrift exercises Hub template reimport
+// (same-commit no-op and new-commit refresh with private credentials) and
+// template drift detection against adofake and bitbucketfake.
+func TestADOAndBitbucketTemplateReimportAndDrift(t *testing.T) {
+	const (
+		sha1 = "1111111111111111111111111111111111111111"
+		sha2 = "2222222222222222222222222222222222222222"
+		sha3 = "3333333333333333333333333333333333333333"
+	)
+
+	t.Run("Azure DevOps reimport and drift", func(t *testing.T) {
+		srv, s := p2bSetupServer(t, true, false)
+		p2bSetExperiments(t, srv, map[string]bool{
+			experiments.SCMMultiProvider:     true,
+			experiments.TemplateDriftWarning: true,
+		})
+		ctx := context.Background()
+
+		project := &store.Project{
+			ID:        tid("ado-reimp-proj"),
+			Name:      "ADO Reimp",
+			Slug:      "ado-reimp",
+			GitRemote: "https://dev.azure.com/acme/platform/_git/templates",
+		}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		fake := adofake.New()
+		defer fake.Close()
+
+		repo := adofake.NewRepo("acme", "platform", "templates")
+		repo.Private = true
+		repo.AcceptedTokens = []string{"ado-reimp-pat"}
+		repo.Branches["main"] = sha1
+		repo.AddCommit(sha1, map[string][]byte{
+			"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+		})
+		repo.AddCommit(sha2, map[string][]byte{
+			"templates/demo/scion-agent.yaml": []byte("harness: gemini\n"),
+		})
+		repo.AddCommit(sha3, map[string][]byte{
+			"templates/demo/scion-agent.yaml": []byte("harness: codex\n"),
+		})
+		fake.AddRepo(repo)
+
+		srv.templateADOClient = adofetch.New(adofetch.Options{
+			Endpoint:   adofetch.DefaultEndpoint(),
+			Doer:       fake.Doer(),
+			Cooldown:   scmfetch.NewCooldown(nil),
+			MaxRetries: 0,
+		})
+		p2bSetSecret(t, srv, secret.ScopeProject, project.ID, "ADO_ACME__PLATFORM__TEMPLATES", "ado-reimp-pat")
+
+		const importURL = "https://dev.azure.com/acme/platform/_git/templates?path=/templates/demo&version=GBmain"
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{SourceURL: importURL})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		tmpl, err := s.GetTemplateBySlug(ctx, "demo", store.TemplateScopeProject, project.ID)
+		require.NoError(t, err)
+		assert.Equal(t, sha1, tmpl.SourceCommit)
+		hash1 := tmpl.ContentHash
+		require.NotEmpty(t, hash1)
+
+		// Same-commit reimport is a no-op (only ref resolution, no tree/item fetch).
+		fake.ResetRequests()
+		rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", map[string]any{})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		for _, r := range fake.Requests() {
+			assert.NotContains(t, r.URL, "/items", "same-commit ADO reimport must skip item downloads")
+		}
+
+		// New commit refreshes template and advances SourceCommit + ContentHash.
+		repo.Branches["main"] = sha2
+		fake.ResetRequests()
+		rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", map[string]any{})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		tmpl, err = s.GetTemplate(ctx, tmpl.ID)
+		require.NoError(t, err)
+		assert.Equal(t, sha2, tmpl.SourceCommit)
+		assert.NotEqual(t, hash1, tmpl.ContentHash)
+
+		// Drift check detects change when branch advances to sha3.
+		repo.Branches["main"] = sha3
+		target := srv.resolveTemplateDriftTarget(project, tmpl)
+		require.NotNil(t, target, "ADO drift target must resolve")
+		warning := srv.checkTemplateDrift(ctx, project, tmpl, target, "agent-ado-1")
+		assert.Contains(t, warning, "may be out of date")
+	})
+
+	t.Run("Bitbucket reimport and drift", func(t *testing.T) {
+		srv, s := p2bSetupServer(t, true, false)
+		p2bSetExperiments(t, srv, map[string]bool{
+			experiments.SCMMultiProvider:     true,
+			experiments.TemplateDriftWarning: true,
+		})
+		ctx := context.Background()
+
+		project := &store.Project{
+			ID:        tid("bb-reimp-proj"),
+			Name:      "BB Reimp",
+			Slug:      "bb-reimp",
+			GitRemote: "https://bitbucket.org/myws/myrepo.git",
+		}
+		require.NoError(t, s.CreateProject(ctx, project))
+
+		fake := bitbucketfake.New()
+		defer fake.Close()
+
+		repo := bitbucketfake.NewRepo("myws", "myrepo")
+		repo.Private = true
+		repo.AcceptedTokens = []string{"bb-reimp-tok"}
+		repo.DefaultBranch = "main"
+		repo.Branches["main"] = sha1
+		repo.AddCommit(sha1, map[string][]byte{
+			"templates/demo/scion-agent.yaml": []byte("harness: claude\n"),
+		})
+		repo.AddCommit(sha2, map[string][]byte{
+			"templates/demo/scion-agent.yaml": []byte("harness: gemini\n"),
+		})
+		repo.AddCommit(sha3, map[string][]byte{
+			"templates/demo/scion-agent.yaml": []byte("harness: codex\n"),
+		})
+		fake.AddRepo(repo)
+
+		srv.templateBitbucketClient = bitbucketfetch.New(bitbucketfetch.Options{
+			Endpoint:   bitbucketfetch.DefaultEndpoint(),
+			Doer:       fake.Doer(),
+			Cooldown:   scmfetch.NewCooldown(nil),
+			MaxRetries: 0,
+		})
+		p2bSetSecret(t, srv, secret.ScopeProject, project.ID, "BB_MYWS__MYREPO", "bb-reimp-tok")
+
+		const importURL = "https://bitbucket.org/myws/myrepo/src/main/templates/demo"
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+project.ID+"/import-templates",
+			ImportTemplatesRequest{SourceURL: importURL})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		tmpl, err := s.GetTemplateBySlug(ctx, "demo", store.TemplateScopeProject, project.ID)
+		require.NoError(t, err)
+		assert.Equal(t, sha1, tmpl.SourceCommit)
+		hash1 := tmpl.ContentHash
+		require.NotEmpty(t, hash1)
+
+		// Same-commit reimport is a no-op (no /src/<sha>/ file or archive downloads).
+		fake.ResetRequests()
+		rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", map[string]any{})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		for _, r := range fake.Requests() {
+			assert.NotContains(t, r.URL, "/get/", "same-commit Bitbucket reimport must skip archive downloads")
+			assert.NotContains(t, r.URL, "/src/"+sha1+"/", "same-commit Bitbucket reimport must skip file downloads")
+		}
+
+		// New commit refreshes template and advances SourceCommit + ContentHash.
+		repo.Branches["main"] = sha2
+		fake.ResetRequests()
+		rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", map[string]any{})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		tmpl, err = s.GetTemplate(ctx, tmpl.ID)
+		require.NoError(t, err)
+		assert.Equal(t, sha2, tmpl.SourceCommit)
+		assert.NotEqual(t, hash1, tmpl.ContentHash)
+
+		// Drift check detects change when branch advances to sha3.
+		repo.Branches["main"] = sha3
+		target := srv.resolveTemplateDriftTarget(project, tmpl)
+		require.NotNil(t, target, "Bitbucket drift target must resolve")
+		warning := srv.checkTemplateDrift(ctx, project, tmpl, target, "agent-bb-1")
+		assert.Contains(t, warning, "may be out of date")
+	})
 }
 
 // Keep githubfetch import referenced for compile-time verification of the

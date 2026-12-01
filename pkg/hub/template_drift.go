@@ -26,6 +26,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
+	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
@@ -326,11 +328,41 @@ func (s *Server) getTemplateDriftGitLabClient() *gitlabfetch.Client {
 	})
 }
 
+func (s *Server) getTemplateDriftADOClient() *adofetch.Client {
+	if s.templateADOClient != nil {
+		return s.templateADOClient
+	}
+	ep := adofetch.DefaultEndpoint()
+	doer := s.newImportADODoer(ep, s.templateDriftLimits())
+	return adofetch.New(adofetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		Cooldown:   s.adoCooldownTracker(),
+		MaxRetries: 0,
+	})
+}
+
+func (s *Server) getTemplateDriftBitbucketClient() *bitbucketfetch.Client {
+	if s.templateBitbucketClient != nil {
+		return s.templateBitbucketClient
+	}
+	ep := bitbucketfetch.DefaultEndpoint()
+	doer := s.newImportBitbucketDoer(ep, s.templateDriftLimits())
+	return bitbucketfetch.New(bitbucketfetch.Options{
+		Endpoint:   ep,
+		Doer:       doer,
+		Cooldown:   s.bitbucketCooldown(),
+		MaxRetries: 0,
+	})
+}
+
 func (s *Server) getTemplateDriftSCMRegistry() *scmfetch.Registry {
 	reg := scmfetch.NewRegistry(nil)
 	reg.Register(githubfetch.NewFetcher(s.getTemplateDriftClient()))
 	if s.experimentEnabled(experiments.SCMMultiProvider) {
 		gitlabfetch.Register(reg, s.getTemplateDriftGitLabClient())
+		adofetch.Register(reg, s.getTemplateDriftADOClient())
+		bitbucketfetch.Register(reg, s.getTemplateDriftBitbucketClient())
 	}
 	return reg
 }
@@ -341,6 +373,10 @@ func (s *Server) scmCooldown(p scm.Provider) *scmfetch.Cooldown {
 		return s.githubCooldown()
 	case scm.GitLab:
 		return s.gitlabCooldown()
+	case scm.AzureDevOps:
+		return s.adoCooldownTracker()
+	case scm.Bitbucket:
+		return s.bitbucketCooldown()
 	default:
 		return nil
 	}

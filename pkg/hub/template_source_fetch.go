@@ -66,7 +66,6 @@ var errTemplateSourceUnsupportedMultiProvider = errors.New(
 // caller-safe fixed message and optional Retry-After duration for 429s.
 type reimportFetchError struct {
 	Kind       scmfetch.Kind
-	Provider   scm.Provider
 	RetryAfter time.Duration
 	Message    string
 }
@@ -86,9 +85,8 @@ func mapTemplateReimportError(err error, defaultProvider scm.Provider) error {
 
 	if !hasSCME {
 		return &reimportFetchError{
-			Kind:     scmfetch.KindUnreachable,
-			Provider: provider,
-			Message:  "could not download the template source",
+			Kind:    scmfetch.KindUnreachable,
+			Message: "could not download the template source",
 		}
 	}
 	switch scme.Kind {
@@ -100,55 +98,49 @@ func mapTemplateReimportError(err error, defaultProvider scm.Provider) error {
 		if scme.Hint != "" {
 			msg += " (" + scme.Hint + ")"
 		}
-		return &reimportFetchError{Kind: scme.Kind, Provider: provider, Message: msg}
+		return &reimportFetchError{Kind: scme.Kind, Message: msg}
 	case scmfetch.KindAuthRejected:
 		msg := fmt.Sprintf("%s rejected the template scope's repository credential (it may be invalid or expired)", name)
 		if scme.Hint != "" {
 			msg += " (" + scme.Hint + ")"
 		}
-		return &reimportFetchError{Kind: scme.Kind, Provider: provider, Message: msg}
+		return &reimportFetchError{Kind: scme.Kind, Message: msg}
 	case scmfetch.KindForbidden:
 		msg := fmt.Sprintf("%s denied access to the template repository", name)
 		if scme.Hint != "" {
 			msg += " (" + scme.Hint + ")"
 		}
-		return &reimportFetchError{Kind: scme.Kind, Provider: provider, Message: msg}
+		return &reimportFetchError{Kind: scme.Kind, Message: msg}
 	case scmfetch.KindRateLimited:
 		return &reimportFetchError{
 			Kind:       scme.Kind,
-			Provider:   provider,
 			RetryAfter: scme.RetryAfter,
 			Message:    fmt.Sprintf("%s rate limit exceeded; retry later", name),
 		}
 	case scmfetch.KindTooLarge:
 		return &reimportFetchError{
-			Kind:     scme.Kind,
-			Provider: provider,
-			Message:  "template source exceeds the size or file count limit",
+			Kind:    scme.Kind,
+			Message: "template source exceeds the size or file count limit",
 		}
 	case scmfetch.KindTimeout:
 		return &reimportFetchError{
-			Kind:     scme.Kind,
-			Provider: provider,
-			Message:  "timed out downloading the template source",
+			Kind:    scme.Kind,
+			Message: "timed out downloading the template source",
 		}
 	case scmfetch.KindUnsupportedContent:
 		return &reimportFetchError{
-			Kind:     scme.Kind,
-			Provider: provider,
-			Message:  "template source contains unsupported content",
+			Kind:    scme.Kind,
+			Message: "template source contains unsupported content",
 		}
 	case scmfetch.KindUpstream:
 		return &reimportFetchError{
-			Kind:     scme.Kind,
-			Provider: provider,
-			Message:  fmt.Sprintf("%s returned an invalid or inconsistent response", name),
+			Kind:    scme.Kind,
+			Message: fmt.Sprintf("%s returned an invalid or inconsistent response", name),
 		}
 	default:
 		return &reimportFetchError{
-			Kind:     scme.Kind,
-			Provider: provider,
-			Message:  "could not download the template source",
+			Kind:    scme.Kind,
+			Message: "could not download the template source",
 		}
 	}
 }

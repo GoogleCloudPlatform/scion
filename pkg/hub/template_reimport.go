@@ -88,11 +88,7 @@ func resolveTemplateReimportSourceWithRegistry(reg *scmfetch.Registry, multiProv
 		if errors.As(err, &scme) && scme.Hint == "source URL must not include a username or password" {
 			msg = scme.Hint
 		} else if multiProvider {
-			if errors.Is(err, scmfetch.ErrProviderNotRegistered) && scme != nil && scme.Provider.Valid() {
-				msg = fmt.Sprintf("%s template refresh is not yet supported", scme.Provider.DisplayName())
-			} else {
-				msg = errTemplateSourceUnsupportedMultiProvider.Error()
-			}
+			msg = errTemplateSourceUnsupportedMultiProvider.Error()
 		}
 		return nil, scmfetch.Source{}, "", &reimportSourceError{"unsupported_source", msg}
 	}
