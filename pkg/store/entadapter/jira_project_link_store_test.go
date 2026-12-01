@@ -445,3 +445,85 @@ func TestJiraProjectLinkStore_MarkAllSiteMismatch(t *testing.T) {
 	require.NotNil(t, got2.Status.CheckedAt)
 	assert.Equal(t, origUpd2, got2.Updated)
 }
+
+func TestJiraProjectLinkStore_ExpectedASAPredicateAndAtomicUpdate(t *testing.T) {
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+	ctx := context.Background()
+
+	p := seedJiraLinkTestProject(t, s, "Guard", "guard")
+	asa1 := seedJiraLinkTestASA(t, s, "asa-guard-1", "712020:g1")
+	asa2 := seedJiraLinkTestASA(t, s, "asa-guard-2", "712020:g2")
+
+	t1 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	link := &store.JiraProjectLink{
+		ProjectID:        p.ID,
+		ServiceAccountID: asa1.ID,
+		AccessLevel:      store.JiraAccessLevelRead,
+		Status: store.JiraProjectLinkStatus{
+			State:     store.JiraLinkStateOK,
+			CheckedAt: &t1,
+		},
+	}
+	require.NoError(t, s.CreateJiraProjectLink(ctx, link))
+
+	// 1. CreateJiraProjectBinding with mismatched ExpectedServiceAccountID fails with ErrJiraLinkServiceAccountChanged.
+	_, _, err := s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
+		ProjectID:                p.ID,
+		CloudID:                  "cloud-1",
+		JiraProjectID:            "10001",
+		JiraProjectKey:           "ENG",
+		ExpectedServiceAccountID: asa2.ID,
+	})
+	assert.ErrorIs(t, err, store.ErrJiraLinkServiceAccountChanged)
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+	bindings, err := s.ListJiraProjectBindings(ctx, p.ID)
+	require.NoError(t, err)
+	assert.Empty(t, bindings)
+
+	// Matching ExpectedServiceAccountID succeeds.
+	b, created, err := s.CreateJiraProjectBinding(ctx, &store.JiraProjectBinding{
+		ProjectID:                p.ID,
+		CloudID:                  "cloud-1",
+		JiraProjectID:            "10001",
+		JiraProjectKey:           "ENG",
+		ExpectedServiceAccountID: asa1.ID,
+	})
+	require.NoError(t, err)
+	assert.True(t, created)
+	assert.Equal(t, "10001", b.JiraProjectID)
+
+	// 2. UpdateJiraProjectLinkStatus with mismatched ExpectedServiceAccountID returns ErrJiraLinkServiceAccountChanged.
+	applied, err := s.UpdateJiraProjectLinkStatus(ctx, p.ID, store.JiraProjectLinkStatusUpdate{
+		Status:                   store.JiraProjectLinkStatus{State: store.JiraLinkStateBindingLost},
+		CheckedAt:                t1.Add(time.Minute),
+		ExpectedServiceAccountID: asa2.ID,
+	})
+	assert.False(t, applied)
+	assert.ErrorIs(t, err, store.ErrJiraLinkServiceAccountChanged)
+
+	// 3. UpdateJiraProjectLinkWithStatus persists reassignment + status atomically.
+	stale := link.Updated.Add(-time.Second)
+	next := *link
+	next.ServiceAccountID = asa2.ID
+	next.AccessLevel = store.JiraAccessLevelReadWrite
+	err = s.UpdateJiraProjectLinkWithStatus(ctx, &next, stale, &store.JiraProjectLinkStatusUpdate{
+		Status: store.JiraProjectLinkStatus{
+			State:    store.JiraLinkStateBindingLost,
+			Bindings: map[string]string{"10001": "jira_project_not_visible"},
+		},
+		CheckedAt: t1.Add(2 * time.Minute),
+	})
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+	require.NoError(t, s.UpdateJiraProjectLinkWithStatus(ctx, &next, link.Updated, &store.JiraProjectLinkStatusUpdate{
+		Status: store.JiraProjectLinkStatus{
+			State:    store.JiraLinkStateBindingLost,
+			Bindings: map[string]string{"10001": "jira_project_not_visible"},
+		},
+		CheckedAt: t1.Add(2 * time.Minute),
+	}))
+	assert.Equal(t, asa2.ID, next.ServiceAccountID)
+	assert.Equal(t, store.JiraLinkStateBindingLost, next.Status.State)
+	assert.Equal(t, "jira_project_not_visible", next.Status.Bindings["10001"])
+}

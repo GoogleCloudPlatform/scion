@@ -45,6 +45,12 @@ var (
 	// ErrJiraProjectLinkExists is returned when creating a link for a Scion
 	// project that already has one.
 	ErrJiraProjectLinkExists = fmt.Errorf("%w: jira project link already exists", ErrAlreadyExists)
+
+	// ErrJiraLinkServiceAccountChanged is returned when a binding insert or
+	// proof-derived status write targets a link whose assigned
+	// service_account_id changed since the proof ran. Wraps ErrVersionConflict
+	// so API handlers map it to HTTP 409 (retryable).
+	ErrJiraLinkServiceAccountChanged = fmt.Errorf("%w: jira project link service_account_id changed concurrently", ErrVersionConflict)
 )
 
 // JiraProjectLinkStatus records the latest verification/health state of a
@@ -69,10 +75,14 @@ type JiraProjectLink struct {
 }
 
 // JiraProjectLinkStatusUpdate describes a status-only update guarded by a
-// monotonic CheckedAt check.
+// monotonic CheckedAt check and optional ExpectedServiceAccountID predicate.
 type JiraProjectLinkStatusUpdate struct {
 	Status    JiraProjectLinkStatus
 	CheckedAt time.Time
+	// ExpectedServiceAccountID, when non-empty, requires the link's currently
+	// assigned service_account_id to match before applying the status write;
+	// otherwise UpdateJiraProjectLinkStatus returns ErrJiraLinkServiceAccountChanged.
+	ExpectedServiceAccountID string
 }
 
 // JiraProjectBinding represents one verified (Scion project, Jira project)
@@ -86,6 +96,11 @@ type JiraProjectBinding struct {
 	VerifiedAt     time.Time `json:"verified_at"`
 	CreatedBy      string    `json:"created_by,omitempty"`
 	Created        time.Time `json:"created"`
+	// ExpectedServiceAccountID, when non-empty on CreateJiraProjectBinding,
+	// locks the parent link row and returns ErrJiraLinkServiceAccountChanged
+	// if the link's assigned service_account_id no longer matches the ASA that
+	// produced the access proof. Not persisted or serialized.
+	ExpectedServiceAccountID string `json:"-"`
 }
 
 // JiraProjectLinkStore defines persistence operations for Jira project links,
@@ -118,6 +133,13 @@ type JiraProjectLinkStore interface {
 	// if absent (or if the target ServiceAccountID does not exist), or
 	// ErrVersionConflict if the row was modified concurrently.
 	UpdateJiraProjectLink(ctx context.Context, link *JiraProjectLink, expectedUpdated time.Time) error
+
+	// UpdateJiraProjectLinkWithStatus atomically updates admin-owned assignment
+	// fields (service_account_id, access_level) with OCC on expectedUpdated AND
+	// applies an optional statusUpdate in the same transaction so a reassignment
+	// cannot commit without its re-proved status. Locks the target ASA row to
+	// serialize against concurrent ASA deletion.
+	UpdateJiraProjectLinkWithStatus(ctx context.Context, link *JiraProjectLink, expectedUpdated time.Time, statusUpdate *JiraProjectLinkStatusUpdate) error
 
 	// UpdateJiraProjectLinkStatus applies a status-only update iff
 	// update.CheckedAt is strictly newer than the stored status.checked_at (or

@@ -72,6 +72,8 @@ type HookStore struct {
 	OnDeleteHubSetting                                 func(ctx context.Context, section string) error
 	OnDeleteJiraServiceAccount                         func(ctx context.Context, id string) error
 	OnForceDeleteJiraServiceAccount                    func(ctx context.Context, serviceAccountID string) ([]string, error)
+	OnCreateJiraProjectBinding                         func(ctx context.Context, binding *store.JiraProjectBinding) (*store.JiraProjectBinding, bool, error)
+	OnUpdateJiraProjectLinkStatus                      func(ctx context.Context, projectID string, update store.JiraProjectLinkStatusUpdate) (bool, error)
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
 	OnTryAdvisoryLock                                  func(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error)
@@ -1149,4 +1151,18 @@ func (h *HookStore) ForceDeleteJiraServiceAccount(ctx context.Context, serviceAc
 		return h.OnForceDeleteJiraServiceAccount(ctx, serviceAccountID)
 	}
 	return h.Store.ForceDeleteJiraServiceAccount(ctx, serviceAccountID)
+}
+
+func (h *HookStore) CreateJiraProjectBinding(ctx context.Context, binding *store.JiraProjectBinding) (*store.JiraProjectBinding, bool, error) {
+	if h.OnCreateJiraProjectBinding != nil && h.Fault.Active() {
+		return h.OnCreateJiraProjectBinding(ctx, binding)
+	}
+	return h.Store.CreateJiraProjectBinding(ctx, binding)
+}
+
+func (h *HookStore) UpdateJiraProjectLinkStatus(ctx context.Context, projectID string, update store.JiraProjectLinkStatusUpdate) (bool, error) {
+	if h.OnUpdateJiraProjectLinkStatus != nil && h.Fault.Active() {
+		return h.OnUpdateJiraProjectLinkStatus(ctx, projectID, update)
+	}
+	return h.Store.UpdateJiraProjectLinkStatus(ctx, projectID, update)
 }
