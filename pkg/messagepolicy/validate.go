@@ -534,31 +534,11 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 		}
 	}
 
-	for _, k := range spec.Scope.Recipient.Kinds {
-		if k != "user" && k != "conversation" && k != "agent" {
-			return "", &ValidationError{
-				Code:    ErrCodeValidation,
-				Field:   "scope.recipient.kinds",
-				Message: fmt.Sprintf("invalid recipient kind %q (must be \"user\", \"conversation\", or \"agent\")", k),
-			}
-		}
-	}
 	if len(spec.Scope.Recipient.Kinds) > 0 {
-		reachable := false
-		for _, s := range spec.Scope.Surfaces {
-			if rk := surfaceRecipientKind(s); rk != "" && slices.Contains(spec.Scope.Recipient.Kinds, rk) {
-				reachable = true
-				break
-			}
-		}
-		if !reachable {
-			return "", &ValidationError{
-				Code:  ErrCodeValidation,
-				Field: "scope.recipient.kinds",
-				Message: fmt.Sprintf("none of scope.recipient.kinds (%s) can match scope.surfaces (%s)",
-					strings.Join(spec.Scope.Recipient.Kinds, ", "),
-					strings.Join(spec.Scope.Surfaces, ", ")),
-			}
+		return "", &ValidationError{
+			Code:    ErrCodeValidation,
+			Field:   "scope.recipient.kinds",
+			Message: "scope.recipient.kinds is no longer supported; recipient kind is determined by scope.surfaces",
 		}
 	}
 	if len(spec.Scope.Recipient.AgentIDs) > 0 {
@@ -578,11 +558,11 @@ func (e *Evaluator) ValidateAuthoring(ctx context.Context, spec AuthoringSpec) (
 				break
 			}
 		}
-		if !agentSurface || (len(spec.Scope.Recipient.Kinds) > 0 && !slices.Contains(spec.Scope.Recipient.Kinds, "agent")) {
+		if !agentSurface {
 			return "", &ValidationError{
 				Code:    ErrCodeValidation,
 				Field:   "scope.recipient.agent_ids",
-				Message: "scope.recipient.agent_ids requires an agent-recipient surface and must not exclude recipient kind \"agent\"",
+				Message: "scope.recipient.agent_ids requires an agent-recipient surface",
 			}
 		}
 	}

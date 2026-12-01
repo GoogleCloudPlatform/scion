@@ -499,10 +499,9 @@ func TestMessagePolicyHandlers_AuthoringValidation400s(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		assert.Equal(t, ErrCodeValidationError, decodeErr(t, rec).Code)
 
-		// Own-project recipient agent_id on agent_dm / mention_delivery is accepted.
+		// Own-project recipient agent_id on agent_dm / mention_delivery is accepted (without recipient.kinds).
 		ownRecip := mphValidCreateBody("own-recip-id")
 		ownRecip.Scope.Surfaces = []string{store.MessagePolicySurfaceAgentDM, store.MessagePolicySurfaceMentionDelivery}
-		ownRecip.Scope.Recipient.Kinds = []string{"agent"}
 		ownRecip.Scope.Recipient.AgentIDs = []string{f.projectAgent}
 		rec = mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, ownRecip)
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
@@ -1363,61 +1362,118 @@ func TestMessagePolicyHandlers_CanonicalizeSenderAgentIDsAndEnforceMatches(t *te
 	assert.Equal(t, store.MessagePolicyActionRejected, dryRunResp.Action)
 }
 
-// TestMessagePolicyHandlers_UnreachableRecipientKinds400 verifies O3:
-// authoring or patching a policy whose scope.recipient.kinds cannot be reached
-// from any of its scope.surfaces returns HTTP 400 validation_error.
-func TestMessagePolicyHandlers_UnreachableRecipientKinds400(t *testing.T) {
+// TestMessagePolicyHandlers_RecipientKindsRefusedAndOmitted_F1 verifies F1:
+//   - POST, PATCH, and /test (inline, nested policy, and stored override) refuse
+//     scope.recipient.kinds with HTTP 400 validation_error, field="scope.recipient.kinds";
+//   - GET single and GET list omit scope.recipient.kinds for a seeded row that
+//     has stored kinds, without rewriting storage;
+//   - PATCH without scope leaves stored kinds untouched; PATCH with scope drops them;
+//   - The matcher ignores stored kinds (mismatching stored kinds still match by surface).
+func TestMessagePolicyHandlers_RecipientKindsRefusedAndOmitted_F1(t *testing.T) {
 	f := newMPHFixture(t, true)
+	ctx := context.Background()
 	base := f.basePath()
 
-	for _, tc := range []struct {
-		name       string
-		policyName string
-		surfaces   []string
-		kinds      []string
-	}{
-		{
-			name:       "agent_to_user cannot reach conversation kind",
-			policyName: "unreach-kind-user",
-			surfaces:   []string{store.MessagePolicySurfaceAgentToUser},
-			kinds:      []string{"conversation"},
-		},
-		{
-			name:       "agent_to_conversation cannot reach user kind",
-			policyName: "unreach-kind-conv",
-			surfaces:   []string{store.MessagePolicySurfaceAgentToConversation},
-			kinds:      []string{"user"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body := mphValidCreateBody(tc.policyName)
-			body.Scope.Surfaces = tc.surfaces
-			body.Scope.Recipient.Kinds = tc.kinds
-			rec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, body)
-			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-			var env ErrorResponse
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
-			assert.Equal(t, ErrCodeValidationError, env.Error.Code)
-			assert.Equal(t, "scope.recipient.kinds", env.Error.Details["field"])
-		})
+	assertKindsRejected := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		var env ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+		assert.Equal(t, ErrCodeValidationError, env.Error.Code)
+		assert.Equal(t, "scope.recipient.kinds", env.Error.Details["field"])
 	}
 
-	// PATCH narrowing surfaces so stored recipient.kinds becomes unreachable also returns 400.
-	seedBody := mphValidCreateBody("patch-unreach-seed")
-	seedBody.Scope.Recipient.Kinds = []string{"conversation"}
-	seedRec := mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, seedBody)
-	require.Equal(t, http.StatusCreated, seedRec.Code, seedRec.Body.String())
+	// 1. POST with scope.recipient.kinds (non-empty or empty array) -> 400.
+	t.Run("create_refused", func(t *testing.T) {
+		body := mphValidCreateBody("f1-create-kinds")
+		body.Scope.Recipient.Kinds = []string{"user"}
+		assertKindsRejected(t, mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, body))
 
-	patchScope := store.MessagePolicyScope{
-		Surfaces:  []string{store.MessagePolicySurfaceAgentToUser},
-		Recipient: store.MessagePolicyRecipientSelector{Kinds: []string{"conversation"}},
-	}
-	patchRec := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/patch-unreach-seed", PatchMessagePolicyRequest{
-		Scope: &patchScope,
+		rawEmpty := `{"name":"f1-create-empty-kinds","mode":"shadow","scope":{"surfaces":["agent_to_user"],"recipient":{"kinds":[]}},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"false"}],"on_failed":"reject"}`
+		assertKindsRejected(t, mphSessionDo(t, f.srv, f.owner, http.MethodPost, base, json.RawMessage(rawEmpty)))
 	})
-	require.Equal(t, http.StatusBadRequest, patchRec.Code, patchRec.Body.String())
-	var patchErr ErrorResponse
-	require.NoError(t, json.Unmarshal(patchRec.Body.Bytes(), &patchErr))
-	assert.Equal(t, ErrCodeValidationError, patchErr.Error.Code)
-	assert.Equal(t, "scope.recipient.kinds", patchErr.Error.Details["field"])
+
+	// Seed a chain policy directly in the store WITH stored mismatching recipient.kinds.
+	seeded := &store.MessagePolicy{
+		ProjectID:     f.project,
+		Name:          "f1-stored-kinds",
+		Description:   "initial",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}, Recipient: store.MessagePolicyRecipientSelector{Kinds: []string{"conversation"}}},
+		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
+		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("f1-stored-kinds"),
+		Chain: &store.MessagePolicyChain{
+			Version: store.MessagePolicyChainVersion,
+			Steps: []store.MessagePolicyStep{
+				{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `message.body.contains("BAD")`},
+			},
+		},
+		OnFailed: store.MessagePolicyOutcomeReject,
+	}
+	require.NoError(t, f.s.CreateMessagePolicy(ctx, seeded))
+
+	// 2. Matcher ignores stored mismatching kinds (surface determines match).
+	assert.True(t, seeded.Matches(store.MessagePolicySurfaceAgentToUser, f.projectAgent, "user", ""),
+		"matcher must ignore stored mismatching scope.recipient.kinds")
+
+	// 3. GET single and GET list omit scope.recipient.kinds from JSON without rewriting storage.
+	t.Run("get_and_list_omit_stored_kinds", func(t *testing.T) {
+		getRec := mphSessionDo(t, f.srv, f.owner, http.MethodGet, base+"/"+seeded.ID, nil)
+		require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+		assert.NotContains(t, getRec.Body.String(), `"kinds"`)
+
+		listRec := mphSessionDo(t, f.srv, f.owner, http.MethodGet, base, nil)
+		require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
+		assert.NotContains(t, listRec.Body.String(), `"kinds"`)
+
+		// Storage is NOT rewritten by GET.
+		stored, err := f.s.GetMessagePolicy(ctx, seeded.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"conversation"}, stored.Scope.Recipient.Kinds)
+	})
+
+	// 4. PATCH with scope.recipient.kinds -> 400.
+	t.Run("patch_refused", func(t *testing.T) {
+		patchScope := store.MessagePolicyScope{
+			Surfaces:  []string{store.MessagePolicySurfaceAgentToUser},
+			Recipient: store.MessagePolicyRecipientSelector{Kinds: []string{"user"}},
+		}
+		assertKindsRejected(t, mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+seeded.ID, PatchMessagePolicyRequest{
+			Scope: &patchScope,
+		}))
+	})
+
+	// 5. /test with scope.recipient.kinds (top-level, nested policy, and stored override) -> 400.
+	t.Run("test_refused", func(t *testing.T) {
+		topRaw := `{"mode":"enforce","scope":{"surfaces":["agent_to_user"],"recipient":{"kinds":["user"]}},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}],"on_failed":"reject","sample":{"surface":"agent_to_user","body":"hi"}}`
+		assertKindsRejected(t, mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/test", json.RawMessage(topRaw)))
+
+		nestedRaw := `{"policy":{"mode":"enforce","scope":{"surfaces":["agent_to_user"],"recipient":{"kinds":["user"]}},"steps":[{"id":"v1","role":"violation","dialect":"cel","expr":"true"}],"on_failed":"reject"},"sample":{"surface":"agent_to_user","body":"hi"}}`
+		assertKindsRejected(t, mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/test", json.RawMessage(nestedRaw)))
+
+		overrideRaw := `{"scope":{"surfaces":["agent_to_user"],"recipient":{"kinds":["user"]}},"sample":{"surface":"agent_to_user","body":"hi"}}`
+		assertKindsRejected(t, mphSessionDo(t, f.srv, f.owner, http.MethodPost, base+"/"+seeded.ID+"/test", json.RawMessage(overrideRaw)))
+	})
+
+	// 6. PATCH of non-scope field on row with stored kinds succeeds and keeps storage untouched;
+	//    PATCH of scope (without kinds) naturally drops stored kinds.
+	t.Run("patch_without_kinds_on_stored_row", func(t *testing.T) {
+		desc := "updated-desc"
+		rec := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+seeded.ID, PatchMessagePolicyRequest{Description: &desc})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), `"kinds"`)
+
+		afterDesc, err := f.s.GetMessagePolicy(ctx, seeded.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"conversation"}, afterDesc.Scope.Recipient.Kinds, "non-scope PATCH must not rewrite stored kinds")
+
+		newScope := store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}}
+		rec2 := mphSessionDo(t, f.srv, f.owner, http.MethodPatch, base+"/"+seeded.ID, PatchMessagePolicyRequest{Scope: &newScope})
+		require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+
+		afterScope, err := f.s.GetMessagePolicy(ctx, seeded.ID)
+		require.NoError(t, err)
+		assert.Empty(t, afterScope.Scope.Recipient.Kinds, "scope PATCH naturally drops stored kinds")
+	})
 }
