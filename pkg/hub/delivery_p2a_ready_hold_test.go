@@ -490,7 +490,7 @@ func TestReadyHold_ScheduledFireWakeTimeout_HoldsAndRedrivesOnReady(t *testing.T
 }
 
 type syncAutoWakeHookDispatcher struct {
-	mockAgentDispatcher
+	recordingDispatcher
 	mu            sync.Mutex
 	failFirst     atomic.Bool
 	onFirstFail   func()
@@ -498,7 +498,7 @@ type syncAutoWakeHookDispatcher struct {
 	startCalls    int
 }
 
-func (d *syncAutoWakeHookDispatcher) DispatchAgentStart(_ context.Context, _ *store.Agent, _ string) error {
+func (d *syncAutoWakeHookDispatcher) DispatchAgentStart(_ context.Context, _ *store.Agent, _ string, _ bool) error {
 	d.mu.Lock()
 	d.startCalls++
 	d.mu.Unlock()
@@ -580,7 +580,7 @@ func TestReadyHold_ExecuteAgentDM_SyncAutoWakeHook_HoldsAndRedrivesOnReady(t *te
 }
 
 type blockingOrderDispatcher struct {
-	mockAgentDispatcher
+	recordingDispatcher
 	mu             sync.Mutex
 	blockFirst     chan struct{}
 	firstEntered   chan struct{}
@@ -711,14 +711,15 @@ func TestReadyHold_ExecSendDoesNotQueueBehindSessionOnlyMarker(t *testing.T) {
 		AgentID:       agent.ID,
 		Msg:           "stale-session-hold",
 		Type:          messages.TypeInstruction,
-		DispatchState: store.MessageDispatchDelivering,
-		DeliveryID:    "del-sess-1",
+		DispatchState: store.MessageDispatchDispatched,
 		CreatedAt:     now,
 	}
 	require.NoError(t, s.CreateMessage(ctx, mSess))
-	require.NoError(t, s.UnbindMessageDeliveryWithProof(ctx, "del-sess-1", []string{mSess.ID}, store.MessageNotReachedNoSession))
 	_, err = s.PrepareOrHoldMessage(ctx, agent.ID, mSess.ID, 0)
 	require.NoError(t, err)
+	_, err = s.BindMessageDelivery(ctx, agent.ID, "del-sess-1", []string{mSess.ID}, now.Add(time.Minute))
+	require.NoError(t, err)
+	require.NoError(t, s.UnbindMessageDeliveryWithProof(ctx, "del-sess-1", []string{mSess.ID}, store.MessageNotReachedNoSession))
 	heldSess, err := s.HoldMessageAwaitingSession(ctx, store.HoldMessageParams{
 		MessageID:   mSess.ID,
 		AgentID:     agent.ID,

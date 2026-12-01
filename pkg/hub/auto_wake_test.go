@@ -431,7 +431,7 @@ func TestAutoWake_AsyncRunSkipsErrorMemoryRow(t *testing.T) {
 	require.Equal(t, autoWakeNone, srv.autoWakeModeOf(row))
 	awReadyOnStart(t, s, target.ID)
 
-	_, dmErr := srv.autoWakeAgent(ctx, target) // the enqueuer's copy is idle-suspended
+	_, _, dmErr := srv.autoWakeAgent(ctx, target) // the enqueuer's copy is idle-suspended
 	require.NotNil(t, dmErr, "the run refuses the error row")
 	assert.Empty(t, disp.getStartCalls(), "it is not resumed again")
 }

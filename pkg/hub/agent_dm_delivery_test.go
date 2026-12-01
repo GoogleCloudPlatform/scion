@@ -558,7 +558,7 @@ func TestDelivery_AutoWakeMentionDispatchTimeout_FinalizedFailed(t *testing.T) {
 	}
 
 	item := srv.agentDMAutoWakeItem(in, storeMsg, sm, sm)
-	item.deliver(ctx, target)
+	item.deliver(ctx, target, false)
 
 	got, err := s.GetMessage(ctx, storeMsg.ID)
 	require.NoError(t, err)
@@ -660,7 +660,7 @@ func TestDelivery_AutoWakeMentionAmbiguousDispatch_NotifiesSenderOnce(t *testing
 			}
 
 			item := srv.agentDMAutoWakeItem(in, storeMsg, sm, sm)
-			item.deliver(ctx, target)
+			item.deliver(ctx, target, false)
 
 			got, err := s.GetMessage(ctx, storeMsg.ID)
 			require.NoError(t, err)
@@ -749,7 +749,7 @@ func TestDelivery_AutoWakeMentionAmbiguousDispatch_NotifiesSenderOnce(t *testing
 		}
 
 		item := srv.agentDMAutoWakeItem(in, storeMsg, sm, sm)
-		item.deliver(ctx, target)
+		item.deliver(ctx, target, false)
 
 		got, err := s.GetMessage(ctx, storeMsg.ID)
 		require.NoError(t, err)
@@ -801,7 +801,7 @@ func TestDelivery_AutoWakeMentionAmbiguousDispatch_NotifiesSenderOnce(t *testing
 		}
 
 		item := srv.agentDMAutoWakeItem(in, storeMsg, sm, sm)
-		item.deliver(ctx, target)
+		item.deliver(ctx, target, false)
 
 		got, err := s.GetMessage(ctx, storeMsg.ID)
 		require.NoError(t, err)
