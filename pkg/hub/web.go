@@ -2248,7 +2248,7 @@ func (ws *WebServer) prefetchHubGET(ctx context.Context, apiPath, accessToken st
 		defer func() {
 			if p := recover(); p != nil {
 				panicked = true
-				ws.logger().Error("SPA shell page data prefetch panicked; rendering the shell without it", "path", apiPath, "panic", p)
+				ws.logger().Error("SPA shell page data prefetch panicked; rendering the shell without it", "path", apiPath, "panic_type", fmt.Sprintf("%T", p))
 			}
 		}()
 		ws.hubHandler.ServeHTTP(rec, apiReq)

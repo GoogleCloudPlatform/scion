@@ -488,7 +488,7 @@ func (s *Server) executeDecisionBellWorkItem(item decisionBellWorkItem) {
 					slog.Error("decisions bell: topic worker panic",
 						"project_id", item.topic.projectID,
 						"chat_key", item.topic.chatKey,
-						"panic", fmt.Sprint(rec),
+						"panic_type", fmt.Sprintf("%T", rec),
 					)
 				}
 			}()
@@ -520,7 +520,7 @@ func (s *Server) executeDecisionBellWorkItem(item decisionBellWorkItem) {
 	func() {
 		defer func() {
 			if rec := recover(); rec != nil {
-				slog.Error("decisions bell: worker panic", "user_id", item.userID, "panic", fmt.Sprint(rec))
+				slog.Error("decisions bell: worker panic", "user_id", item.userID, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), s.chatSearchTimeout())
@@ -957,7 +957,7 @@ func (s *Server) reconcileDecisionBellInline(userID string, total, projects int,
 	func() {
 		defer func() {
 			if rec := recover(); rec != nil {
-				slog.Error("decisions bell: inline reconcile panic", "user_id", userID, "panic", fmt.Sprint(rec))
+				slog.Error("decisions bell: inline reconcile panic", "user_id", userID, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), s.chatSearchTimeout())
