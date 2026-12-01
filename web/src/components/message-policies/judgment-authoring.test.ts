@@ -2806,4 +2806,110 @@ describe('Policy UI feedback 21:00 (ptone 7c9f16bf)', () => {
     expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="0"]')).not.toBeNull();
     expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="1"]')).not.toBeNull();
   });
+
+  it('R1 regression: moving a judgment row (no hints/reference rendered) past a keyed CEL row never couples Fields reference or Optional failure hints', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      form.policy = {
+        id: 'pol-r1',
+        project_id: 'proj-1',
+        name: 'r1-repro',
+        description: '',
+        enabled: true,
+        mode: 'shadow',
+        revision: 1,
+        scope: { surfaces: ['agent_to_user'], sender: { all_agents: true }, recipient: {} },
+        steps: [
+          {
+            id: 'j_zero',
+            role: 'judgment',
+            dialect: 'system_one',
+            system_one: JSON.stringify(SAMPLE_JUDGMENT_SPEC),
+          },
+          {
+            id: 'c_one',
+            role: 'violation',
+            dialect: 'cel',
+            expr: 'message.body.contains("X")',
+          },
+        ],
+        on_failed: 'admit',
+      };
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+
+      // Open c_one's Fields reference and Optional failure hints (row 1)
+      (editor.shadowRoot!.querySelector('[data-toggle-fields-ref="1"]') as HTMLElement).click();
+      (
+        editor.shadowRoot!.querySelector('[data-step-failure-hints-toggle="1"]') as HTMLElement
+      ).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="1"]')).not.toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="1"]')).not.toBeNull();
+
+      // Move row 0 (j_zero) down -> order becomes [c_one, j_zero]
+      (editor.shadowRoot!.querySelector('[data-step-down="0"]') as HTMLElement).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+      expect(editor.steps.map((s) => (s as { id?: string }).id)).toEqual(['c_one', 'j_zero']);
+      expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="0"]')).not.toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).not.toBeNull();
+
+      // Switch j_zero (row 1) to CEL via Dialect select -> both disclosures must start CLOSED (never coupled to c_one)
+      const dialectSel1 = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="1"]'
+      ) as HTMLSelectElement;
+      dialectSel1.value = 'cel';
+      dialectSel1.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="0"]')).not.toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="1"]')).toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).not.toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="1"]')).toBeNull();
+
+      // Toggling row 1's Fields reference and hints must NOT close row 0's
+      (editor.shadowRoot!.querySelector('[data-toggle-fields-ref="1"]') as HTMLElement).click();
+      (
+        editor.shadowRoot!.querySelector('[data-step-failure-hints-toggle="1"]') as HTMLElement
+      ).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="0"]')).not.toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="1"]')).not.toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).not.toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="1"]')).not.toBeNull();
+
+      // Closing row 1 again leaves row 0 open
+      (editor.shadowRoot!.querySelector('[data-toggle-fields-ref="1"]') as HTMLElement).click();
+      (
+        editor.shadowRoot!.querySelector('[data-step-failure-hints-toggle="1"]') as HTMLElement
+      ).click();
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="0"]')).not.toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-fields-reference-step="1"]')).toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="0"]')).not.toBeNull();
+      expect(editor.shadowRoot!.querySelector('[data-step-failure-hints-body="1"]')).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

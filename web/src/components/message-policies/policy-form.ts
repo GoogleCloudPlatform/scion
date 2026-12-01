@@ -623,8 +623,6 @@ export class ScionMessagePolicyForm extends LitElement {
   @state() private expandedFieldsRef = new Set<number>();
   @state() private failureSectionExpanded = false;
   @state() private expandedFailureHints = new Set<number>();
-  private stepRowKeyMap = new WeakMap<object, number>();
-  private nextStepRowKey = 1;
 
   @state() private name = '';
   @state() private description = '';
@@ -1138,34 +1136,6 @@ export class ScionMessagePolicyForm extends LitElement {
     }
   }
 
-  /** Returns a stable WeakMap-backed row key that survives reorders and editable Step ID changes. */
-  private getStepRowKey(step: MessagePolicyStep): number {
-    let key = this.stepRowKeyMap.get(step);
-    if (key === undefined) {
-      key = this.nextStepRowKey++;
-      this.stepRowKeyMap.set(step, key);
-    }
-    return key;
-  }
-
-  /** Transfers stable row keys from `prevSteps` to newly allocated step objects on in-place edits. */
-  private transferStepRowKeys(
-    prevSteps: readonly MessagePolicyStep[],
-    nextSteps: readonly MessagePolicyStep[]
-  ): void {
-    if (prevSteps.length !== nextSteps.length) return;
-    for (let i = 0; i < nextSteps.length; i++) {
-      const prev = prevSteps[i];
-      const next = nextSteps[i];
-      if (prev && next && prev !== next && !this.stepRowKeyMap.has(next)) {
-        const prevKey = this.stepRowKeyMap.get(prev);
-        if (prevKey !== undefined) {
-          this.stepRowKeyMap.set(next, prevKey);
-        }
-      }
-    }
-  }
-
   private toggleFieldsRef(key: number): void {
     const next = new Set(this.expandedFieldsRef);
     if (next.has(key)) {
@@ -1191,7 +1161,7 @@ export class ScionMessagePolicyForm extends LitElement {
     step: MessagePolicyStep,
     isReadonly: boolean
   ): TemplateResult {
-    const key = this.getStepRowKey(step);
+    const key = ctx.rowKey;
     const isOpen = this.expandedFailureHints.has(key);
     return html`
       <div
@@ -1402,7 +1372,7 @@ export class ScionMessagePolicyForm extends LitElement {
         const step = ctx.step as MessagePolicyStep;
         const hasErr = Boolean(this.rowErrors[ctx.index]);
 
-        const rowKey = this.getStepRowKey(step);
+        const rowKey = ctx.rowKey;
         const showFieldsRef = this.expandedFieldsRef.has(rowKey);
 
         return html`
@@ -2245,12 +2215,11 @@ export class ScionMessagePolicyForm extends LitElement {
             .rowSlots=${this.stepSlotRenderers}
             .createStep=${() => this.makeDefaultStep()}
             @steps-changed=${(e: CustomEvent<{ steps: MessagePolicyStep[] }>) => {
-              const prevSteps = this.steps;
               const defaultCelRole = this.admittedChainRoles.includes('violation')
                 ? 'violation'
                 : (this.admittedChainRoles[0] ?? 'violation');
-              const reconciled = reconcileChainStepChanges(
-                prevSteps,
+              this.steps = reconcileChainStepChanges(
+                this.steps,
                 e.detail.steps,
                 this.maxJudgmentSteps,
                 {
@@ -2259,8 +2228,6 @@ export class ScionMessagePolicyForm extends LitElement {
                   defaultCelRole,
                 }
               );
-              this.transferStepRowKeys(prevSteps, reconciled);
-              this.steps = reconciled;
               this.verdictFieldErrors = {};
             }}
           ></scion-step-list-editor>

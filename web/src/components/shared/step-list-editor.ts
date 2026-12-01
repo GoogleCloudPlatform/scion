@@ -91,6 +91,8 @@ export interface StepRoleBadge {
 export interface StepBodyRenderContext<T extends StepListStep = StepListStep> {
   step: T;
   index: number;
+  /** Stable WeakMap-backed row identity managed by StepListEditorController (survives edits & reorders). */
+  rowKey: number;
   readonly: boolean;
   nonAdmitted: boolean;
   admission?: StepDialectAdmission | undefined;
@@ -662,6 +664,7 @@ export function renderStepListEditor<T extends StepListStep>(
               const rowCtx: StepBodyRenderContext<T> = {
                 step,
                 index,
+                rowKey: controller.getStepKey(step),
                 readonly: rowReadonly,
                 nonAdmitted,
                 admission,
