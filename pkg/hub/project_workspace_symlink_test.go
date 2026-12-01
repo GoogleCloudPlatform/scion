@@ -482,9 +482,11 @@ func TestSymlink_WorkspaceBaseIsSymlink(t *testing.T) {
 	// Nor archived: zip entry names are stored uncompressed, so a followed
 	// link would show its file names in the body.
 	rec = doRequest(t, srv, http.MethodGet, archiveURL, nil)
-	assert.Equal(t, http.StatusInternalServerError, rec.Code, "archive: %s", rec.Body.String())
-	assertNotLeaked(t, rec)
-	assert.NotContains(t, rec.Body.String(), "victim.txt", "the archive enumerated the link target")
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, "archive: %d bytes", rec.Body.Len())
+	assert.False(t, bytes.Contains(rec.Body.Bytes(), []byte(outsideSecret)),
+		"archive response (%d bytes) leaked content from outside the served directory", rec.Body.Len())
+	assert.False(t, bytes.Contains(rec.Body.Bytes(), []byte("victim.txt")),
+		"the archive (%d bytes) enumerated the link target", rec.Body.Len())
 
 	// Nor written into. PUT and POST are the verbs that may create the
 	// workspace, so they are the ones that would adopt the link.

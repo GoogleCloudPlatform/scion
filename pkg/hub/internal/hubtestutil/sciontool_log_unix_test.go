@@ -18,6 +18,7 @@ package hubtestutil_test
 
 import (
 	"io"
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -32,13 +33,22 @@ func TestSilenceSciontoolLog_SuppressesStderrAndIsolatesLogFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
-	prevDefault := slog.Default()
+	prevDefault, prevWriter, prevFlags := slog.Default(), log.Writer(), log.Flags()
 	t.Cleanup(func() {
 		slog.SetDefault(prevDefault)
+		log.SetOutput(prevWriter)
+		log.SetFlags(prevFlags)
 		sciontoollog.SetLogPath(filepath.Join(home, "agent.log"))
 	})
 
 	hubtestutil.SilenceSciontoolLog()
+
+	if slog.Default() != prevDefault {
+		t.Fatal("SilenceSciontoolLog replaced slog.Default()")
+	}
+	if log.Writer() != prevWriter || log.Flags() != prevFlags {
+		t.Fatal("SilenceSciontoolLog modified stdlib log writer or flags")
+	}
 
 	origStderr := os.Stderr
 	r, w, err := os.Pipe()
@@ -56,6 +66,9 @@ func TestSilenceSciontoolLog_SuppressesStderrAndIsolatesLogFile(t *testing.T) {
 	_ = r.Close()
 	if err != nil {
 		t.Fatalf("io.ReadAll: %v", err)
+	}
+	if slog.Default() != prevDefault {
+		t.Error("sciontoollog.Info replaced slog.Default() after SilenceSciontoolLog")
 	}
 	if len(stderrBytes) != 0 {
 		t.Errorf("expected no stderr output when SilenceSciontoolLog is active, got %q", string(stderrBytes))

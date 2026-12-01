@@ -15,6 +15,8 @@
 package hubtestutil
 
 import (
+	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -27,13 +29,19 @@ import (
 // host/container's real /home/scion/agent.log. Call after testutil.IsolateHome
 // so HOME points at the test's isolated temporary directory.
 //
-// Trade-off: SetQuiet(true) suppresses all sciontool stderr output for the
-// test binary (including ERROR lines, and once sciontool's lazy Init installs
-// its process-wide slog default, hub slog errors as well); those lines are
-// written only to the isolated $HOME/agent.log removed on IsolateHome teardown.
+// It also trips sciontool/log's lazy Init once and restores the process-wide
+// slog default and stdlib log output/flags (ptone/scion#2337, ptone/scion#6183).
+// Without this, the first test that calls into sciontool/log would trigger
+// ensureInit and replace slog.Default() for every subsequent test in the
+// binary, redirecting hub slog output to agent.log instead of test output.
 func SilenceSciontoolLog() {
+	prevDefault, prevWriter, prevFlags := slog.Default(), log.Writer(), log.Flags()
 	sciontoollog.SetQuiet(true)
 	if home := os.Getenv("HOME"); home != "" {
 		sciontoollog.SetLogPath(filepath.Join(home, "agent.log"))
 	}
+	sciontoollog.Init()
+	slog.SetDefault(prevDefault)
+	log.SetOutput(prevWriter)
+	log.SetFlags(prevFlags)
 }
