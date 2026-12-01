@@ -2635,7 +2635,10 @@ func (s *Server) resolveGitHubSkillWithCredMemo(ctx context.Context, rawURI, pro
 	resultCh := s.ghResolveFlight.DoChan(flightKey, func() (result interface{}, ferr error) {
 		defer func() {
 			if r := recover(); r != nil {
-				ferr = fmt.Errorf("panic during GitHub skill resolution for %s: %v", flightKey, r)
+				slog.ErrorContext(ctx, "github_resolution_cache: panic during skill resolution",
+					"uri", agent.LoggedSkillRef(rawURI),
+					"panic_type", fmt.Sprintf("%T", r))
+				ferr = errors.New("internal error during GitHub skill resolution")
 			}
 		}()
 
@@ -2733,7 +2736,10 @@ func (s *Server) refreshGitHubSkillInBackground(
 	resultCh := s.ghResolveFlight.DoChan(flightKey, func() (result interface{}, ferr error) {
 		defer func() {
 			if r := recover(); r != nil {
-				ferr = fmt.Errorf("panic during background GitHub skill refresh for %s: %v", flightKey, r)
+				slog.ErrorContext(ctx, "github_resolution_cache: panic during background skill refresh",
+					"uri", agent.LoggedSkillRef(rawURI),
+					"panic_type", fmt.Sprintf("%T", r))
+				ferr = errors.New("internal error during background GitHub skill refresh")
 			}
 		}()
 		if s.ghResolutionStore != nil {

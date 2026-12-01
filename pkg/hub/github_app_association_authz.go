@@ -1227,10 +1227,10 @@ func (s *Server) evaluateGitHubAssociationReadModel(
 		defer func() {
 			if r := recover(); r != nil {
 				slog.ErrorContext(ctx, "Panic recovered in GitHub App association read-model check",
-					"project_id", project.ID, "panic", r)
+					"project_id", project.ID, "panic_type", fmt.Sprintf("%T", r))
 				s.githubReadModelInconclusive.put(key, project.ID)
 				res = githubAssociationGrant{}
-				err = fmt.Errorf("%w: recovered panic: %v", errGitHubAssociationCheckFailed, r)
+				err = fmt.Errorf("%w: internal error", errGitHubAssociationCheckFailed)
 			}
 		}()
 		if s.githubReadModelInconclusive.recent(key) {
