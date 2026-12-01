@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 )
 
@@ -75,6 +76,59 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, v interface{}) bool {
 // decode errors, and returns false.
 func DecodeJSONWithLimit(w http.ResponseWriter, r *http.Request, maxBytes int64, tooLargeMsg string, v interface{}) bool {
 	if err := ReadJSONWithLimit(w, r, maxBytes, v); err != nil {
+		if IsMaxBytesError(err) {
+			if tooLargeMsg == "" {
+				tooLargeMsg = defaultBodyTooLargeMsg
+			}
+			WriteError(w, http.StatusRequestEntityTooLarge, "payload_too_large", tooLargeMsg, nil)
+			return false
+		}
+		BadRequest(w, "Invalid request body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// ReadOptionalJSON reads an optional JSON request body bounded by
+// DefaultMaxJSONBodyBytes. A nil body, ContentLength == 0, or an empty body
+// (including chunked transfer encoding with zero bytes, where ContentLength is
+// -1) returns nil and leaves v untouched.
+func ReadOptionalJSON(r *http.Request, v interface{}) error {
+	return ReadOptionalJSONWithLimit(nil, r, DefaultMaxJSONBodyBytes, v)
+}
+
+// ReadOptionalJSONWithLimit reads an optional JSON request body bounded by
+// maxBytes via http.MaxBytesReader. A nil body, ContentLength == 0, or an
+// empty body (io.EOF, such as an empty chunked body) returns nil and leaves v
+// untouched.
+func ReadOptionalJSONWithLimit(w http.ResponseWriter, r *http.Request, maxBytes int64, v interface{}) error {
+	if r.Body == nil || r.ContentLength == 0 {
+		return nil
+	}
+	if err := ReadJSONWithLimit(w, r, maxBytes, v); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// DecodeOptionalJSON decodes an optional JSON request body bounded by
+// DefaultMaxJSONBodyBytes. An absent or empty body (including an empty chunked
+// body) succeeds without modifying v. On decode failure it writes 413
+// payload_too_large or 400 invalid_request and returns false.
+func DecodeOptionalJSON(w http.ResponseWriter, r *http.Request, v interface{}) bool {
+	return DecodeOptionalJSONWithLimit(w, r, DefaultMaxJSONBodyBytes, defaultBodyTooLargeMsg, v)
+}
+
+// DecodeOptionalJSONWithLimit decodes an optional JSON request body bounded by
+// maxBytes. An absent or empty body (including an empty chunked body) succeeds
+// without modifying v. On failure it writes 413 payload_too_large with
+// tooLargeMsg (or a default message if empty) for *http.MaxBytesError, or 400
+// invalid_request for other decode errors, and returns false.
+func DecodeOptionalJSONWithLimit(w http.ResponseWriter, r *http.Request, maxBytes int64, tooLargeMsg string, v interface{}) bool {
+	if err := ReadOptionalJSONWithLimit(w, r, maxBytes, v); err != nil {
 		if IsMaxBytesError(err) {
 			if tooLargeMsg == "" {
 				tooLargeMsg = defaultBodyTooLargeMsg

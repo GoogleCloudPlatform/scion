@@ -1372,8 +1372,8 @@ func (s *Server) deleteAccessConstraint(w http.ResponseWriter, r *http.Request, 
 	// HMAC credentials and must not appear in URLs.
 	var previewToken string
 
-	// Try reading from body first (if content-type is JSON).
-	if r.Header.Get("Content-Type") == "application/json" || r.ContentLength > 0 {
+	// Try reading from body first (when a body is present, including chunked).
+	if r.Body != nil && (r.Header.Get("Content-Type") == "application/json" || r.ContentLength != 0) {
 		var req accessConstraintDeleteRequest
 		if err := readJSONStrict(w, r, &req); err == nil {
 			previewToken = req.PreviewToken

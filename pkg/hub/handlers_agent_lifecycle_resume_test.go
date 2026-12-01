@@ -17,8 +17,10 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -147,4 +149,56 @@ func TestAgentLifecycle_Start_SuspendedPhase_AlwaysResumes(t *testing.T) {
 
 	assert.True(t, disp.startCalled, "DispatchAgentStart should be called")
 	assert.True(t, disp.lastStartResume, "a suspended agent should always resume on start")
+}
+
+// TestAgentLifecycle_Start_ChunkedRequestBody verifies ptone/scion#5730:
+// optional JSON bodies sent with chunked transfer encoding (ContentLength == -1)
+// are decoded on /start, while an empty chunked body is treated as no options
+// and malformed chunked JSON is rejected with 400.
+func TestAgentLifecycle_Start_ChunkedRequestBody(t *testing.T) {
+	doChunkedStart := func(t *testing.T, srv *Server, agentID string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentID+"/start", bytes.NewReader(body))
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("chunked forceResume is honoured", func(t *testing.T) {
+		srv, s := testServer(t)
+		disp := &lifecycleResumeDispatcher{}
+		srv.SetDispatcher(disp)
+		agent := setupBrokerAgentInPhase(t, s, "chunked-resume", state.PhaseError)
+
+		rec := doChunkedStart(t, srv, agent.ID, []byte(`{"forceResume":true}`))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.True(t, disp.startCalled)
+		assert.True(t, disp.lastStartResume, "chunked forceResume body must be read")
+	})
+
+	t.Run("empty chunked body is treated as no options", func(t *testing.T) {
+		srv, s := testServer(t)
+		disp := &lifecycleResumeDispatcher{}
+		srv.SetDispatcher(disp)
+		agent := setupBrokerAgentInPhase(t, s, "chunked-empty", state.PhaseError)
+
+		rec := doChunkedStart(t, srv, agent.ID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.True(t, disp.startCalled)
+		assert.False(t, disp.lastStartResume, "empty chunked body must start fresh")
+	})
+
+	t.Run("malformed chunked body returns 400", func(t *testing.T) {
+		srv, s := testServer(t)
+		disp := &lifecycleResumeDispatcher{}
+		srv.SetDispatcher(disp)
+		agent := setupBrokerAgentInPhase(t, s, "chunked-bad", state.PhaseError)
+
+		rec := doChunkedStart(t, srv, agent.ID, []byte(`{"forceResume":`))
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.False(t, disp.startCalled)
+	})
 }

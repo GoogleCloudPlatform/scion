@@ -946,10 +946,8 @@ func (s *Server) handleBrokerRotateSecret(w http.ResponseWriter, r *http.Request
 
 	// Parse request (optional)
 	var req RotateSecretRequest
-	if r.ContentLength > 0 {
-		if !decodeJSONWithLimit(w, r, maxBrokerSignedJSONBodySize, brokerSignedBodyTooLargeMsg, &req) {
-			return
-		}
+	if !decodeOptionalJSONWithLimit(w, r, maxBrokerSignedJSONBodySize, brokerSignedBodyTooLargeMsg, &req) {
+		return
 	}
 
 	// Default grace period

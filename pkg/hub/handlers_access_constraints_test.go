@@ -484,6 +484,48 @@ func TestB7_RecoveryDisabledDeleteImmutable(t *testing.T) {
 	assert.Equal(t, ErrCodeRecoveryDisabledImmutable, errResp.Error.Code)
 }
 
+// TestB7_DeleteAccessConstraint_ChunkedBody verifies ptone/scion#5730:
+// DELETE /api/v1/admin/access-constraints/{id} reads previewToken from a
+// chunked (ContentLength == -1) JSON body even without exact
+// Content-Type: application/json, and falls back to X-Preview-Token when a
+// chunked body is empty.
+func TestB7_DeleteAccessConstraint_ChunkedBody(t *testing.T) {
+	srv, s := b7TestServer(t)
+	created := b7SeedConstraint(t, s, "chunked-delete-boundary")
+	require.NoError(t, s.DisableAccessConstraint(t.Context(), created.ID))
+
+	t.Run("chunked JSON body without Content-Type supplies previewToken", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete,
+			"/api/v1/admin/access-constraints/"+created.ID,
+			bytes.NewReader([]byte(`{"previewToken":"some-token"}`)))
+		req.ContentLength = -1
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeRecoveryDisabledImmutable, errResp.Error.Code)
+	})
+
+	t.Run("empty chunked body falls back to X-Preview-Token header", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete,
+			"/api/v1/admin/access-constraints/"+created.ID,
+			bytes.NewReader(nil))
+		req.ContentLength = -1
+		req.Header.Set("Authorization", "Bearer "+testDevToken)
+		req.Header.Set("X-Preview-Token", "some-token")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		var errResp ErrorResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		assert.Equal(t, ErrCodeRecoveryDisabledImmutable, errResp.Error.Code)
+	})
+}
+
 // ---------------------------------------------------------------------------
 // 7. Error codes
 // ---------------------------------------------------------------------------

@@ -627,7 +627,9 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	if p.present["thinking_level"] {
 		agent.AppliedConfig.ThinkingLevel = cfg.ThinkingLevel
 	}
-	if cfg.Task != "" {
+	// Task is applied only when the request names it; an explicit null or
+	// empty string clears the stored task, an absent key leaves it alone.
+	if p.present["task"] {
 		agent.AppliedConfig.Task = cfg.Task
 	}
 	if cfg.AuthSelectedType != "" {
@@ -666,8 +668,11 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	// provision, cleared and removed are computed once and drive both
 	// the reincarnation warnings and the disposition, so a key warned
 	// as taking effect at the next reincarnation is the key reported
-	// held for it.
-	provision, cleared := reincarnateOnlyConfigEdits(p.raw, effectiveCfg, old.InlineConfig)
+	// held for it. storedInline fills Task from old.Task when the task
+	// was set at creation (only on AppliedConfig.Task) so clearing it is
+	// detected as a change and reported in disposition.
+	storedInline := appliedInlineWithTask(&old)
+	provision, cleared := reincarnateOnlyConfigEdits(p.raw, effectiveCfg, storedInline)
 	removed := removedConfigEntries(old.InlineConfig, effectiveCfg, p.present, canAttachEnv)
 	// The broker's start-time merge keeps a previous value the inline
 	// config leaves empty; the cleared paths it sends with each start
@@ -700,8 +705,28 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 	removed = sup.heldRemovals(removed, merged.ClearedFields)
 	res.warnings = append(res.warnings, sup.reincarnateOnlyEditWarnings(provision, cleared)...)
 	res.warnings = append(res.warnings, removedEntriesWarnings(removed)...)
-	res.applied, res.heldForReincarnate = configEditDisposition(p.raw, effectiveCfg, old.InlineConfig, provision, cleared, removed)
+	res.applied, res.heldForReincarnate = configEditDisposition(p.raw, effectiveCfg, storedInline, provision, cleared, removed)
 	return res, nil
+}
+
+// appliedInlineWithTask returns ac.InlineConfig, or a shallow copy with Task
+// populated from ac.Task when ac.Task is non-empty and InlineConfig.Task is
+// empty (as happens when a task was set via CreateAgentRequest.Task rather
+// than config.task). Used as the stored baseline for PATCH diff/disposition
+// and held-edit classification so clearing a create-time task is detected.
+func appliedInlineWithTask(ac *store.AgentAppliedConfig) *api.ScionConfig {
+	if ac == nil {
+		return nil
+	}
+	if ac.Task == "" || (ac.InlineConfig != nil && ac.InlineConfig.Task != "") {
+		return ac.InlineConfig
+	}
+	var cp api.ScionConfig
+	if ac.InlineConfig != nil {
+		cp = *ac.InlineConfig
+	}
+	cp.Task = ac.Task
+	return &cp
 }
 
 // unlimitedCheckBase is the base validateUnlimitedCounts compares a request
