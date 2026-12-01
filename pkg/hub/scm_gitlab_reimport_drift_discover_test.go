@@ -1260,7 +1260,7 @@ func TestADOAndBitbucketTemplateReimportAndDrift(t *testing.T) {
 		rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", map[string]any{})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		for _, r := range fake.Requests() {
-			assert.NotContains(t, r.URL, "/items", "same-commit ADO reimport must skip item downloads")
+			assert.NotContains(t, r.Path, "/items", "same-commit ADO reimport must skip item downloads")
 		}
 
 		// New commit refreshes template and advances SourceCommit + ContentHash.
@@ -1341,8 +1341,8 @@ func TestADOAndBitbucketTemplateReimportAndDrift(t *testing.T) {
 		rec = doRequest(t, srv, http.MethodPost, "/api/v1/templates/"+tmpl.ID+"/reimport", map[string]any{})
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		for _, r := range fake.Requests() {
-			assert.NotContains(t, r.URL, "/get/", "same-commit Bitbucket reimport must skip archive downloads")
-			assert.NotContains(t, r.URL, "/src/"+sha1+"/", "same-commit Bitbucket reimport must skip file downloads")
+			assert.NotContains(t, r.Path, "/get/", "same-commit Bitbucket reimport must skip archive downloads")
+			assert.NotContains(t, r.Path, "/src/"+sha1+"/", "same-commit Bitbucket reimport must skip file downloads")
 		}
 
 		// New commit refreshes template and advances SourceCommit + ContentHash.
