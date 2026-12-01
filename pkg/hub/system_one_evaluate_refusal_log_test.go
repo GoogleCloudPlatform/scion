@@ -246,24 +246,17 @@ func (h *refusalLogHarness) configureEval(t *testing.T, proj *store.Project, mod
 	require.NoError(t, h.store.UpdateProject(ctx, fresh))
 }
 
-func (h *refusalLogHarness) seedAgent(t *testing.T, projectID string) (AgentIdentity, CredentialContext) {
+func (h *refusalLogHarness) seedAgent(t *testing.T, projectID string) (Identity, CredentialContext) {
 	t.Helper()
-	ctx := context.Background()
-	ag := &store.Agent{
-		ID:        api.NewUUID(),
-		Slug:      "refusal-agent-" + api.NewUUID()[:6],
-		Name:      "refusal-agent",
+	agentID := api.NewUUID()
+	seedExecutionAgent(t, h.store, agentID, projectID, []string{h.member.ID}, []string{h.member.ID})
+	agentIdent := &agentIdentityWrapper{AgentTokenClaims: &AgentTokenClaims{
 		ProjectID: projectID,
-		State:     "running",
-		Role:      AgentRoleBaseline,
-	}
-	require.NoError(t, h.store.CreateAgent(ctx, ag))
-	claims := &AgentTokenClaims{
-		ProjectID: projectID,
-		Scopes:    AgentRoleScopes(AgentRoleBaseline),
-	}
-	claims.Subject = ag.ID
-	return NewAuthenticatedAgent(claims), CredentialContext{Kind: CredentialKindAgentJWT, ID: "agent-jwt-cred-" + api.NewUUID()[:8]}
+		Scopes:    ScopesForRole(AgentRoleBaseline),
+		Ancestry:  []string{h.member.ID},
+	}}
+	agentIdent.Subject = agentID
+	return agentIdent, CredentialContext{Kind: CredentialKindAgentJWT, ID: "agent-jwt-cred-" + agentID[:8]}
 }
 
 func refusalDoIdentityReq(t *testing.T, srv *Server, ident Identity, cc CredentialContext, path string, body any) *httptest.ResponseRecorder {
@@ -864,16 +857,21 @@ func TestProjectSystemOneEvaluate_DelegatedAgentRefused(t *testing.T) {
 		"inst-hub",
 	)
 
-	delegated := &DelegatedAgentIdentity{
-		agentID:           "delegated-agent-123",
-		agentProjectID:    h.project.ID,
-		authorizingUserID: h.member.ID,
-		credentialID:      "dcred-eval-refusal-1",
-	}
-	delegatedCC := CredentialContext{
-		Kind: CredentialKindDelegatedAgent,
-		ID:   delegated.credentialID,
-	}
+	delegated := newDelegatedAgentIdentity(
+		&store.AgentDelegatedCredential{
+			ID:                   "dcred-eval-refusal-1",
+			CeilingPermissionIDs: []string{"system_one.evaluate"},
+		},
+		&store.AgentDelegationGrant{
+			ID:                "dgrant-eval-refusal-1",
+			AgentID:           "delegated-agent-123",
+			AgentProjectID:    h.project.ID,
+			IssuerUserID:      h.member.ID,
+			BoundaryKind:      string(BoundaryKindProject),
+			BoundaryProjectID: h.project.ID,
+		},
+	)
+	delegatedCC := credentialContextForIdentity(delegated)
 
 	evalPath := "/api/v1/projects/" + h.project.ID + "/system-one/evaluations"
 	h.logBuf.Reset()
