@@ -175,8 +175,11 @@ func (s *chatLinkService) ConsumePending(providerUserID string) {
 	if db != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), chatLinkStoreTimeout)
 		defer cancel()
-		db.ConsumePending(ctx, s.provider, providerUserID)
-		return
+		if err := db.ConsumePending(ctx, s.provider, providerUserID); err != nil {
+			slog.Error(s.providerName+" link: DB ConsumePending failed, falling back to in-memory", "error", err)
+		} else {
+			return
+		}
 	}
 
 	s.mu.Lock()
@@ -197,6 +200,17 @@ func (s *chatLinkService) Close() {
 	s.closeOnce.Do(func() { close(s.done) })
 }
 
+func (s *chatLinkService) cleanupExpired(now time.Time) {
+	s.mu.Lock()
+	for code, pending := range s.pending {
+		if now.After(pending.ExpiresAt) {
+			delete(s.pending, code)
+		}
+	}
+	s.mu.Unlock()
+	s.verifyLimiter.Cleanup(now)
+}
+
 func (s *chatLinkService) cleanupLoop() {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -206,15 +220,7 @@ func (s *chatLinkService) cleanupLoop() {
 		case <-s.done:
 			return
 		case <-ticker.C:
-			now := time.Now()
-			s.mu.Lock()
-			for code, pending := range s.pending {
-				if now.After(pending.ExpiresAt) {
-					delete(s.pending, code)
-				}
-			}
-			s.mu.Unlock()
-			s.verifyLimiter.Cleanup(now)
+			s.cleanupExpired(time.Now())
 		}
 	}
 }

@@ -19,7 +19,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -200,7 +199,7 @@ func (s *ChatLinkStore) GetStatusByUser(ctx context.Context, provider chatlinkco
 }
 
 // ConsumePending removes a confirmed entry so it isn't returned again.
-func (s *ChatLinkStore) ConsumePending(ctx context.Context, provider chatlinkcode.Provider, userIdentifier string) {
+func (s *ChatLinkStore) ConsumePending(ctx context.Context, provider chatlinkcode.Provider, userIdentifier string) error {
 	_, err := s.client.ChatLinkCode.
 		Delete().
 		Where(
@@ -209,12 +208,9 @@ func (s *ChatLinkStore) ConsumePending(ctx context.Context, provider chatlinkcod
 		).
 		Exec(ctx)
 	if err != nil {
-		slog.Error("chat link: ConsumePending failed",
-			"provider", string(provider),
-			"user_identifier", userIdentifier,
-			"error", err,
-		)
+		return fmt.Errorf("chat link consume pending: %w", err)
 	}
+	return nil
 }
 
 // PurgeExpired deletes all link codes where expires_at < now.

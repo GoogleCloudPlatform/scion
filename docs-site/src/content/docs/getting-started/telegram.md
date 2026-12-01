@@ -162,8 +162,8 @@ Scion needs to know which Scion user a Telegram account belongs to. You do this 
    Desktop** on that machine is the smoothest path. See
    [Troubleshooting](#registration-link-wont-open) if you started `/register` from your phone.
    :::
-4. The page verifies the code automatically and shows *"Telegram account linked
-   successfully!"*.
+4. Review the pre-filled 6-character code on the page and click **Link Account** to confirm.
+   The page shows *"Telegram account linked successfully!"*.
 
 **What you should see:** back in Telegram, the bot sends a confirmation:
 *"Linked! You are you@example.com"*.
@@ -171,8 +171,8 @@ Scion needs to know which Scion user a Telegram account belongs to. You do this 
 The code expires after **15 minutes**. If it lapses, just send `/register` again.
 
 :::note[Manual code entry]
-If the automatic link doesn't work, open **Profile → Telegram** in the dashboard and type
-the 6-character code into the form there. You can check your status anytime by sending
+If you cannot open the registration link directly, open **Profile → Telegram** in the dashboard
+and type the 6-character code into the form there. You can check your status anytime by sending
 `/status` to the bot in a DM.
 :::
 

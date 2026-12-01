@@ -84,7 +84,7 @@ func TestDiscordLinkService_FallsBackToInMemory(t *testing.T) {
 	assert.Equal(t, "user@test.com", email)
 }
 
-func TestTeamsLinkService_FallsBackToInMemory_WithStore(t *testing.T) {
+func TestTeamsLinkService_FallsBackToInMemory(t *testing.T) {
 	svc := NewTeamsLinkService()
 	defer svc.Close()
 
@@ -100,7 +100,7 @@ func TestTeamsLinkService_FallsBackToInMemory_WithStore(t *testing.T) {
 	assert.Equal(t, "not_found", status)
 }
 
-func TestSlackLinkService_FallsBackToInMemory_WithStore(t *testing.T) {
+func TestSlackLinkService_FallsBackToInMemory(t *testing.T) {
 	svc := NewSlackLinkService()
 	defer svc.Close()
 

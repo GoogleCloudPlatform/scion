@@ -34,8 +34,14 @@ func TestRegistrationHandler_TrailingSlashAndQueryEscaping(t *testing.T) {
 			registerURI = r.RequestURI
 			registerHMAC = r.Header.Get("X-Scion-Signature")
 			raw, err := io.ReadAll(r.Body)
-			require.NoError(t, err)
-			require.NoError(t, json.Unmarshal(raw, &registeredBody))
+			if !assert.NoError(t, err) {
+				http.Error(w, "failed to read request body", http.StatusInternalServerError)
+				return
+			}
+			if !assert.NoError(t, json.Unmarshal(raw, &registeredBody)) {
+				http.Error(w, "failed to unmarshal request body", http.StatusInternalServerError)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"status":"registered"}`))

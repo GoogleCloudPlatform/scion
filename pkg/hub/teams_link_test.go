@@ -227,15 +227,8 @@ func TestTeamsLinkService_CleanupExpired(t *testing.T) {
 	svc.pending["CLEAN1"].ExpiresAt = time.Now().Add(-1 * time.Minute)
 	svc.mu.Unlock()
 
-	// Trigger a manual cleanup cycle (simulating the ticker).
-	now := time.Now()
-	svc.mu.Lock()
-	for code, p := range svc.pending {
-		if now.After(p.ExpiresAt) {
-			delete(svc.pending, code)
-		}
-	}
-	svc.mu.Unlock()
+	// Trigger cleanup via the production cleanup method.
+	svc.cleanupExpired(time.Now())
 
 	// CLEAN1 should be gone, CLEAN2 should remain.
 	svc.mu.Lock()

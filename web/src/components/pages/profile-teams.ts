@@ -17,14 +17,14 @@
 /**
  * Profile Microsoft Teams linking page
  *
- * When opened via the bot's registration link (?code=...), automatically
- * verifies the code and shows a confirmation. Otherwise shows a manual
- * code-entry form.
+ * When opened via the bot's registration link (?code=...), pre-fills the code
+ * and requires explicit user confirmation before submitting POST
+ * /api/v1/teams/link/verify. Otherwise shows the same manual code-entry form.
  */
 
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { apiFetch } from '../../client/api.js';
+import { apiFetch, extractApiError } from '../../client/api.js';
 
 @customElement('scion-page-profile-teams')
 export class ScionPageProfileTeams extends LitElement {
@@ -38,7 +38,7 @@ export class ScionPageProfileTeams extends LitElement {
   private _message = '';
 
   @state()
-  private _autoLinked = false;
+  private _prefilledFromLink = false;
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -50,8 +50,7 @@ export class ScionPageProfileTeams extends LitElement {
         .replace(/[^A-Z0-9]/g, '')
         .slice(0, 6);
       if (this._code.length === 6) {
-        this._autoLinked = true;
-        void this._autoSubmit();
+        this._prefilledFromLink = true;
       }
     }
   }
@@ -66,29 +65,23 @@ export class ScionPageProfileTeams extends LitElement {
       });
 
       if (resp.ok) {
-        await resp.json();
+        await resp.json().catch(() => null);
         this._status = 'success';
         this._message =
           'Microsoft Teams account linked successfully! You can close this page and return to Teams.';
         this._code = '';
+        this._prefilledFromLink = false;
       } else {
-        const errData = (await resp.json().catch(() => null)) as {
-          message?: string;
-        } | null;
         this._status = 'error';
-        this._message =
-          errData?.message ||
-          'Code not found or expired. Please try again with a new code from the bot.';
+        this._message = await extractApiError(
+          resp,
+          'Code not found or expired. Please try again with a new code from the bot.'
+        );
       }
     } catch {
       this._status = 'error';
       this._message = 'Failed to connect to the server. Please try again.';
     }
-  }
-
-  private async _autoSubmit(): Promise<void> {
-    this._message = 'Linking your Microsoft Teams account…';
-    await this._verifyCode(this._code);
   }
 
   static override styles = css`
@@ -156,6 +149,24 @@ export class ScionPageProfileTeams extends LitElement {
       margin-bottom: 0.375rem;
     }
 
+    .confirm-notice {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin: 0 0 1rem 0;
+      padding: 0.625rem 0.875rem;
+      border-radius: calc(var(--scion-radius) * 0.75);
+      font-size: 0.8125rem;
+      background: var(--sl-color-primary-50, #eff6ff);
+      color: var(--sl-color-primary-700, #1d4ed8);
+      border: 1px solid var(--sl-color-primary-200, #bfdbfe);
+    }
+
+    .confirm-notice sl-icon {
+      font-size: 1rem;
+      flex-shrink: 0;
+    }
+
     .code-form {
       display: flex;
       align-items: flex-end;
@@ -164,6 +175,19 @@ export class ScionPageProfileTeams extends LitElement {
 
     .code-input {
       flex: 0 0 auto;
+    }
+
+    .code-input sl-input::part(form-control-label) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
     }
 
     .code-input sl-input::part(input) {
@@ -200,15 +224,6 @@ export class ScionPageProfileTeams extends LitElement {
       color: var(--sl-color-danger-700, #b91c1c);
       border: 1px solid var(--sl-color-danger-200, #fecaca);
     }
-
-    .auto-link-status {
-      display: flex;
-      align-items: center;
-      gap: 0.75rem;
-      font-size: 0.9375rem;
-      color: var(--scion-text-muted, #64748b);
-      padding: 0.5rem 0;
-    }
   `;
 
   private _handleInput(e: Event): void {
@@ -218,10 +233,16 @@ export class ScionPageProfileTeams extends LitElement {
       .replace(/[^A-Z0-9]/g, '')
       .slice(0, 6);
     input.value = this._code;
+    this._prefilledFromLink = false;
+    if (this._status === 'error' || this._status === 'success') {
+      this._status = 'idle';
+      this._message = '';
+    }
   }
 
   private async _handleSubmit(e: Event): Promise<void> {
     e.preventDefault();
+    if (this._status === 'submitting') return;
     if (this._code.length !== 6) {
       this._status = 'error';
       this._message = 'Please enter the full 6-character code.';
@@ -231,47 +252,20 @@ export class ScionPageProfileTeams extends LitElement {
     await this._verifyCode(this._code);
   }
 
-  private _renderAutoLink() {
+  override render(): TemplateResult {
     return html`
-      <div class="settings-card">
-        <h2 class="section-title">
-          <sl-icon name="link-45deg"></sl-icon>
-          Link Microsoft Teams Account
-        </h2>
-
-        ${this._status === 'submitting'
-          ? html`
-              <div class="auto-link-status">
-                <sl-spinner></sl-spinner>
-                <span>${this._message}</span>
-              </div>
-            `
-          : nothing}
-        ${this._status === 'success'
-          ? html`
-              <div class="result-message result-success">
-                <sl-icon name="check-circle"></sl-icon>
-                ${this._message}
-              </div>
-            `
-          : nothing}
-        ${this._status === 'error'
-          ? html`
-              <div class="result-message result-error">
-                <sl-icon name="exclamation-circle"></sl-icon>
-                ${this._message}
-              </div>
-            `
-          : nothing}
+      <div class="page-header">
+        <div class="page-header-info">
+          <h1>Microsoft Teams</h1>
+          <p>
+            Link your Microsoft Teams account to receive notifications and interact with agents.
+          </p>
+        </div>
       </div>
-    `;
-  }
 
-  private _renderForm() {
-    return html`
       <div class="settings-card">
         <h2 class="section-title">
-          <sl-icon name="link-45deg"></sl-icon>
+          <sl-icon name="link-45deg" aria-hidden="true"></sl-icon>
           Link Microsoft Teams Account
         </h2>
 
@@ -279,13 +273,27 @@ export class ScionPageProfileTeams extends LitElement {
           <ol>
             <li>Open a direct message with the Scion bot in Microsoft Teams</li>
             <li>Send <strong>register</strong> to the bot</li>
-            <li>Enter the 6-character code below</li>
+            <li>Open the verification link from the bot (or enter the 6-character code below)</li>
+            <li>Review the code and click <strong>Link Account</strong> to confirm</li>
           </ol>
         </div>
+
+        ${this._prefilledFromLink && this._status !== 'success'
+          ? html`
+              <div class="confirm-notice" role="status">
+                <sl-icon name="info-circle" aria-hidden="true"></sl-icon>
+                <span>
+                  Confirm that you requested this link in Microsoft Teams, review the code below,
+                  and click <strong>Link Account</strong> to continue.
+                </span>
+              </div>
+            `
+          : nothing}
 
         <form class="code-form" @submit=${this._handleSubmit}>
           <div class="code-input">
             <sl-input
+              label="6-character verification code"
               placeholder="XXXXXX"
               maxlength="6"
               size="large"
@@ -307,36 +315,21 @@ export class ScionPageProfileTeams extends LitElement {
 
         ${this._status === 'success'
           ? html`
-              <div class="result-message result-success">
-                <sl-icon name="check-circle"></sl-icon>
+              <div class="result-message result-success" role="status">
+                <sl-icon name="check-circle" aria-hidden="true"></sl-icon>
                 ${this._message}
               </div>
             `
           : nothing}
         ${this._status === 'error'
           ? html`
-              <div class="result-message result-error">
-                <sl-icon name="exclamation-circle"></sl-icon>
+              <div class="result-message result-error" role="alert">
+                <sl-icon name="exclamation-circle" aria-hidden="true"></sl-icon>
                 ${this._message}
               </div>
             `
           : nothing}
       </div>
-    `;
-  }
-
-  override render() {
-    return html`
-      <div class="page-header">
-        <div class="page-header-info">
-          <h1>Microsoft Teams</h1>
-          <p>
-            Link your Microsoft Teams account to receive notifications and interact with agents.
-          </p>
-        </div>
-      </div>
-
-      ${this._autoLinked ? this._renderAutoLink() : this._renderForm()}
     `;
   }
 }

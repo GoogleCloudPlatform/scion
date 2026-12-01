@@ -55,6 +55,10 @@ const PROFILE_TITLES: Record<string, string> = {
   '/profile/tokens': 'Access Tokens',
   '/profile/skills': 'Skills',
   '/profile/templates': 'Templates',
+  '/profile/telegram': 'Telegram',
+  '/profile/teams': 'Microsoft Teams',
+  '/profile/discord': 'Discord',
+  '/profile/slack': 'Slack',
 };
 
 @customElement('scion-profile-shell')
@@ -217,6 +221,10 @@ export class ScionProfileShell extends LitElement {
 
   private updateDocumentTitle(): void {
     const title = this.getPageTitle();
+    if (title === 'Profile') {
+      setDocumentTitle('Profile');
+      return;
+    }
     setDocumentTitle(title, 'Profile');
   }
 
@@ -271,7 +279,8 @@ export class ScionProfileShell extends LitElement {
   }
 
   private getPageTitle(): string {
-    const pathname = this.currentPath.split(/[?#]/, 1)[0] || '';
+    const rawPathname = this.currentPath.split(/[?#]/, 1)[0] || '';
+    const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, '') || '/' : rawPathname;
     if (/^\/profile\/templates\/[^/]+$/.test(pathname)) {
       return 'Template';
     }
