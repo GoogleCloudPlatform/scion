@@ -327,6 +327,11 @@ func toolStatusLabel(outcome telemetry.ToolOutcome) string {
 // a failed call (described by its error string, or "failed" when it has
 // none), Ok when the harness reported success, and unset otherwise,
 // including for an interrupted call.
+//
+// Interrupted calls keep the "interrupted" boolean attribute (and any raw
+// "error" text the harness sent) on both the paired span and the correlated
+// log record, while leaving the span status unset and labeling the
+// agent.tool.calls metric status="interrupted" rather than "error".
 func setEndSpanStatus(span trace.Span, event *hooks.Event) {
 	switch toolOutcome(event) {
 	case telemetry.ToolFailed:
