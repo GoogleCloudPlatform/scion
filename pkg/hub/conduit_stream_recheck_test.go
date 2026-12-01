@@ -143,7 +143,7 @@ func classOfRenewal(err error) recheckClass {
 		return recheckRenewed
 	}
 	switch ClassifyConduitRenewal(err) {
-	case ConduitRenewalDeny:
+	case ConduitRenewalDeny, ConduitRenewalForbidden:
 		return recheckDeny
 	case ConduitRenewalTargetGone:
 		return recheckTargetGone
@@ -156,7 +156,7 @@ func classOfRelay(r relay.HubStreamRecheckResult) recheckClass {
 	switch {
 	case r.Renew:
 		return recheckRenewed
-	case r.Close && r.CloseCode == conduit.CloseUnauthenticated:
+	case r.Close && (r.CloseCode == conduit.CloseUnauthenticated || r.CloseCode == conduit.CloseForbidden):
 		return recheckDeny
 	case r.Close && r.CloseCode == relay.CloseTargetNotFound:
 		return recheckTargetGone
@@ -226,8 +226,8 @@ func TestStreamRecheck_ThreeEntriesSameClass(t *testing.T) {
 // TestRelayStreamRecheck_ExternalModeRenewsAndDenies (design §3.9 gate 1):
 // in external relay mode a relay-held stream's re-check is evaluated: it
 // renews with a grant the target accepts while the permission holds, and
-// is a deny (4401) once it is revoked. The hub-held renewal on the same
-// node renews too.
+// closes with 4403 forbidden once the permission is revoked while the
+// principal stays active. The hub-held renewal on the same node renews too.
 func TestRelayStreamRecheck_ExternalModeRenewsAndDenies(t *testing.T) {
 	f := newRelayRenewalFixture(t)
 	tok, open := f.openGrant(t, grant.ViaPTY, renewalPTYHeader(), nil)
@@ -247,14 +247,14 @@ func TestRelayStreamRecheck_ExternalModeRenewsAndDenies(t *testing.T) {
 	res = f.relayRecheck(t, f.item(tok, open, 7))
 	assert.False(t, res.Renew)
 	assert.True(t, res.Close)
-	assert.Equal(t, conduit.CloseUnauthenticated, res.CloseCode)
-	assert.Equal(t, conduitReasonAuthzExpired, res.Reason)
+	assert.Equal(t, conduit.CloseForbidden, res.CloseCode)
+	assert.Equal(t, relay.ReasonForbidden, res.Reason)
 }
 
 // TestRelayStreamRecheck_ScopedStaysScoped (B2): a relay-held stream opened
 // with a scoped token is re-checked under the grant's scope, never as the
-// unscoped user: it is denied where the scope denies, though the user holds
-// the permission.
+// unscoped user: it is denied with 4403 forbidden where the scope denies,
+// though the user holds the permission.
 func TestRelayStreamRecheck_ScopedStaysScoped(t *testing.T) {
 	f := newRelayRenewalFixture(t)
 	portOnly := mustScope(t, NewScopedUserIdentity(f.user, f.agent.ProjectID, []string{store.UATScopeAgentPortAccess}))
@@ -264,7 +264,8 @@ func TestRelayStreamRecheck_ScopedStaysScoped(t *testing.T) {
 	})
 	res := f.relayRecheck(t, f.item(scopedPTY, scopedPTYOpen, 7))
 	assert.True(t, res.Close, "the user holds attach, the token's scope does not")
-	assert.Equal(t, conduit.CloseUnauthenticated, res.CloseCode)
+	assert.Equal(t, conduit.CloseForbidden, res.CloseCode)
+	assert.Equal(t, relay.ReasonForbidden, res.Reason)
 
 	plainPTY, plainPTYOpen := f.openGrant(t, grant.ViaPTY, renewalPTYHeader(), nil)
 	assert.True(t, f.relayRecheck(t, f.item(plainPTY, plainPTYOpen, 8)).Renew, "the same user's unscoped PTY stream renews")
@@ -320,6 +321,49 @@ func TestRelayStreamRecheck_InactivePrincipal(t *testing.T) {
 	res := f.relayRecheck(t, f.item(tok, open, 7))
 	assert.True(t, res.Close)
 	assert.Equal(t, conduit.CloseUnauthenticated, res.CloseCode)
+	assert.Equal(t, conduitReasonAuthzExpired, res.Reason)
+}
+
+// TestRelayStreamRecheck_RoleDowngradeVsIdentityDelete verifies that losing
+// permission while still active closes with 4403 forbidden (hub-held and
+// relay-held), whereas deleting the user's identity closes with 4401
+// authz_expired.
+func TestRelayStreamRecheck_RoleDowngradeVsIdentityDelete(t *testing.T) {
+	t.Run("role downgrade closes 4403 forbidden", func(t *testing.T) {
+		f := newRelayRenewalFixture(t)
+		tok, open := f.openGrant(t, grant.ViaPTY, renewalPTYHeader(), nil)
+		require.True(t, f.relayRecheck(t, f.item(tok, open, 7)).Renew)
+
+		// Remove the role binding that granted attach; the user remains active.
+		f.deleteBinding(t, f.attachBind)
+
+		_, err := f.renew(tok, open, 7)
+		assert.Equal(t, ConduitRenewalForbidden, ClassifyConduitRenewal(err))
+
+		res := f.relayRecheck(t, f.item(tok, open, 7))
+		assert.False(t, res.Renew)
+		assert.True(t, res.Close)
+		assert.Equal(t, conduit.CloseForbidden, res.CloseCode)
+		assert.Equal(t, relay.ReasonForbidden, res.Reason)
+	})
+
+	t.Run("identity delete closes 4401 authz_expired", func(t *testing.T) {
+		f := newRelayRenewalFixture(t)
+		tok, open := f.openGrant(t, grant.ViaPTY, renewalPTYHeader(), nil)
+		require.True(t, f.relayRecheck(t, f.item(tok, open, 7)).Renew)
+
+		require.NoError(t, f.store.DeleteUser(context.Background(), f.user.ID()))
+
+		_, err := f.renew(tok, open, 7)
+		assert.ErrorIs(t, err, errConduitPrincipalInactive)
+		assert.Equal(t, ConduitRenewalDeny, ClassifyConduitRenewal(err))
+
+		res := f.relayRecheck(t, f.item(tok, open, 7))
+		assert.False(t, res.Renew)
+		assert.True(t, res.Close)
+		assert.Equal(t, conduit.CloseUnauthenticated, res.CloseCode)
+		assert.Equal(t, conduitReasonAuthzExpired, res.Reason)
+	})
 }
 
 // TestRelayStreamRecheck_UnavailableCarriesNoDeadline (B5): when the hub
