@@ -336,6 +336,7 @@ test('edits become suggestions, comments work by button and shortcut, and the re
   await editor(page).locator('.critic-comment').nth(1).click();
   await expect(dialog).toHaveAttribute('open', '');
   await expect(dialog).toHaveAttribute('label', 'Edit comment 2');
+  await expect(note).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(dialog).not.toHaveAttribute('open', '');
   await expect(dialog.locator('div.dialog[part="base"]')).toBeHidden();
