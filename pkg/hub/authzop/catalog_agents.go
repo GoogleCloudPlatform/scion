@@ -1094,7 +1094,7 @@ var agentOperations = []OperationSpec{
 	{
 		ID:          "project.trajectory.sessions.download",
 		Domain:      "project",
-		Description: "Issue a short-lived signed GET URL for one converted ATIF session object after synchronously writing a mandatory read-audit row (behind tokenomics.trajectory_capture; requires project.trajectory.read on the agent's project; session or UAT with project_trajectory:read; agent tokens barred)",
+		Description: "Issue a short-lived signed GET URL (or same-origin Hub-proxied HMAC content URL with ?mode=view) for one converted ATIF session object after synchronously writing a mandatory read-audit row (behind tokenomics.trajectory_capture; requires project.trajectory.read on the agent's project; session or UAT with project_trajectory:read; agent tokens barred)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/agents/{id}/trajectory/runs/{runId}/sessions/{sessionId}/download", Method: "GET", Response: ResponseCredential},
 		},

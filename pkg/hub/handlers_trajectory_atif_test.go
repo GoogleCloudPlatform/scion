@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -713,7 +714,7 @@ func TestTrajectoryATIF_Over10kATIFObjectsAndOver1000Runs(t *testing.T) {
 		pages := 0
 		for {
 			pages++
-			require.LessOrEqual(t, pages, 10, "keyset pagination must terminate")
+			require.LessOrEqual(t, pages, 15, "keyset pagination must terminate")
 			reqPath := telemetrycontract.TrajectoryRunsListAgentPath(f.agentA.ID) + "?limit=200"
 			if cursor != "" {
 				reqPath += "&cursor=" + url.QueryEscape(cursor)
@@ -723,6 +724,7 @@ func TestTrajectoryATIF_Over10kATIFObjectsAndOver1000Runs(t *testing.T) {
 			var resp telemetrycontract.TrajectoryRunsListResponse
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 			assert.False(t, resp.Truncated)
+			assert.LessOrEqual(t, len(resp.Runs), maxTrajectoryRunsLimit, "limit=200 must be clamped to maxTrajectoryRunsLimit")
 			for _, r := range resp.Runs {
 				assert.False(t, seen[r.RunID], "duplicate run %s across pages", r.RunID)
 				seen[r.RunID] = true
@@ -732,10 +734,105 @@ func TestTrajectoryATIF_Over10kATIFObjectsAndOver1000Runs(t *testing.T) {
 			}
 			cursor = resp.NextCursor
 		}
+		assert.Equal(t, 11, pages, "1005 runs clamped at 100/page must take 11 pages")
 		assert.Len(t, seen, totalRuns)
 		assert.True(t, seen["run-0000"])
 		assert.True(t, seen["run-1004"])
 	})
+}
+
+type concurrencyTrackingStorage struct {
+	storage.Storage
+	inFlight atomic.Int64
+	peak     atomic.Int64
+}
+
+func (s *concurrencyTrackingStorage) List(ctx context.Context, opts storage.ListOptions) (*storage.ListResult, error) {
+	cur := s.inFlight.Add(1)
+	defer s.inFlight.Add(-1)
+	for {
+		prev := s.peak.Load()
+		if cur <= prev || s.peak.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	// Small yield so parallel workers overlap and finish out of index order.
+	time.Sleep(time.Millisecond)
+	return s.Storage.List(ctx, opts)
+}
+
+func TestTrajectoryATIF_RunsListLimitClampAndParallelOrdering(t *testing.T) {
+	f := setupATIFReadFixture(t)
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	tok := f.sessionTok(t, f.ownerA)
+
+	const totalRuns = 110
+	wantStatus := make(map[string]string, totalRuns)
+	for i := 0; i < totalRuns; i++ {
+		runID := fmt.Sprintf("run-%03d", i)
+		switch i % 4 {
+		case 0:
+			f.commitRawSegment(t, runID, "claude", ".claude/projects/-w/a.jsonl", 0, 10, now)
+			f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", i+1), l1.SessionIndex{
+				SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: i + 1,
+			})
+			wantStatus[runID] = telemetrycontract.TrajectoryConversionStatusConverted
+		case 1:
+			f.commitRawSegment(t, runID, "claude", ".claude/projects/-w/a.jsonl", 0, 10, now)
+			f.putJSON(t, l1.FailedMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 1), l1.FailedMarker{
+				SchemaVersion: 1, RunID: runID, ParserVersion: "claude-1", InventorySeq: 1, Status: "parse_failed", Reason: "bad",
+			})
+			wantStatus[runID] = telemetrycontract.TrajectoryConversionStatusParseFailed
+		case 2:
+			f.commitRawSegment(t, runID, "claude", ".claude/projects/-w/a.jsonl", 0, 10, now)
+			wantStatus[runID] = telemetrycontract.TrajectoryConversionStatusPending
+		case 3:
+			f.commitRawSegment(t, runID, "antigravity", ".gemini/antigravity-cli/conversations/a.db", 0, 10, now)
+			wantStatus[runID] = telemetrycontract.TrajectoryConversionStatusNoConverter
+		}
+	}
+
+	tracker := &concurrencyTrackingStorage{Storage: f.stor}
+	f.srv.SetStorage(tracker)
+
+	// Invalid limits still return 400.
+	assert.Equal(t, http.StatusBadRequest, f.doGet(t, telemetrycontract.TrajectoryRunsListAgentPath(f.agentA.ID)+"?limit=0", tok).Code)
+	assert.Equal(t, http.StatusBadRequest, f.doGet(t, telemetrycontract.TrajectoryRunsListAgentPath(f.agentA.ID)+"?limit=-5", tok).Code)
+
+	// limit=200 clamps to 100 (does not return 400) and preserves run_id ASC order.
+	rec1 := f.doGet(t, telemetrycontract.TrajectoryRunsListAgentPath(f.agentA.ID)+"?limit=200", tok)
+	require.Equal(t, http.StatusOK, rec1.Code)
+	var page1 telemetrycontract.TrajectoryRunsListResponse
+	require.NoError(t, json.Unmarshal(rec1.Body.Bytes(), &page1))
+	require.Len(t, page1.Runs, maxTrajectoryRunsLimit)
+	require.NotEmpty(t, page1.NextCursor)
+
+	// Bound concurrency was observed and never exceeded maxTrajectoryRunsMarkerConcurrency.
+	assert.Greater(t, tracker.peak.Load(), int64(1), "expected concurrent per-run marker listings")
+	assert.LessOrEqual(t, tracker.peak.Load(), int64(maxTrajectoryRunsMarkerConcurrency), "concurrency must be bounded to 8")
+
+	for i, r := range page1.Runs {
+		wantID := fmt.Sprintf("run-%03d", i)
+		assert.Equal(t, wantID, r.RunID)
+		assert.Equal(t, wantStatus[wantID], r.ConversionStatus)
+		if i%4 == 0 {
+			assert.Equal(t, i+1, r.InventorySeq)
+		}
+	}
+
+	// Page 2 returns the remaining 10 runs in order.
+	rec2 := f.doGet(t, telemetrycontract.TrajectoryRunsListAgentPath(f.agentA.ID)+"?limit=200&cursor="+url.QueryEscape(page1.NextCursor), tok)
+	require.Equal(t, http.StatusOK, rec2.Code)
+	var page2 telemetrycontract.TrajectoryRunsListResponse
+	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &page2))
+	require.Len(t, page2.Runs, totalRuns-maxTrajectoryRunsLimit)
+	assert.Empty(t, page2.NextCursor)
+	for i, r := range page2.Runs {
+		idx := maxTrajectoryRunsLimit + i
+		wantID := fmt.Sprintf("run-%03d", idx)
+		assert.Equal(t, wantID, r.RunID)
+		assert.Equal(t, wantStatus[wantID], r.ConversionStatus)
+	}
 }
 
 func TestTrajectoryATIF_SessionPaginationPinnedAcrossReleaseChange(t *testing.T) {
@@ -851,6 +948,95 @@ func TestTrajectoryATIF_LocalHMACDownloadEndToEnd(t *testing.T) {
 	// Advance clock past expiry -> 403.
 	f.srv.trajectoryClock = func() time.Time { return now.Add(10 * time.Minute) }
 	assert.Equal(t, http.StatusForbidden, f.doGet(t, u.RequestURI(), "").Code)
+}
+
+type fakeGCSATIFStorage struct {
+	storage.Storage
+	signCalls int
+}
+
+func (g *fakeGCSATIFStorage) Provider() storage.Provider {
+	return storage.ProviderGCS
+}
+
+func (g *fakeGCSATIFStorage) GenerateSignedURL(_ context.Context, objectPath string, opts storage.SignedURLOptions) (*storage.SignedURL, error) {
+	g.signCalls++
+	return &storage.SignedURL{
+		URL:     "https://storage.googleapis.com/fake-bucket/" + objectPath + "?X-Goog-Signature=fake",
+		Method:  opts.Method,
+		Expires: time.Now().UTC().Add(opts.Expires),
+	}, nil
+}
+
+func TestTrajectoryATIF_ModeViewForcesHubProxyOnGCS(t *testing.T) {
+	f := setupATIFReadFixture(t)
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	f.srv.trajectoryClock = func() time.Time { return now }
+	tok := f.sessionTok(t, f.ownerA)
+
+	runID := "run-view-gcs"
+	payload := []byte("gcs-backed-atif-payload")
+	atifPath := l1.ATIFObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, l1.SessionKey(".claude/projects/-w/a.jsonl"), "claude-1", 1, "json", "gzip")
+	f.putBytes(t, atifPath, payload)
+	f.putJSON(t, l1.CompletionMarkerObjectPath(f.hubID, f.projA.ID, f.agentA.ID, runID, "claude-1", 1), l1.SessionIndex{
+		SchemaVersion:     1,
+		RunID:             runID,
+		ParserVersion:     "claude-1",
+		InventorySeq:      1,
+		ATIFSchemaVersion: telemetrycontract.ATIFSchemaVersionV18,
+		FileFormat:        telemetrycontract.ATIFFileFormatJSON,
+		Sessions: []l1.SessionIndexEntry{{
+			SessionID:          "sess-view",
+			NativeRelativePath: ".claude/projects/-w/a.jsonl",
+			ATIFObject:         &atifPath,
+			StepCount:          2,
+			NormalizeStatus:    "ok",
+		}},
+	})
+
+	fakeGCS := &fakeGCSATIFStorage{Storage: f.stor}
+	f.srv.SetStorage(fakeGCS)
+
+	baseDL := telemetrycontract.TrajectorySessionATIFDownloadAgentPath(f.agentA.ID, runID, "sess-view")
+
+	// Invalid mode -> 400 and no audit row.
+	assert.Equal(t, http.StatusBadRequest, f.doGet(t, baseDL+"?mode=invalid", tok).Code)
+	assert.Empty(t, f.listATIFAudits(t, runID+"/sess-view"))
+
+	// mode=view on GCS must bypass GenerateSignedURL and return same-origin /content HMAC URL.
+	viewRec := f.doGet(t, baseDL+"?mode=view", tok)
+	require.Equal(t, http.StatusOK, viewRec.Code)
+	assert.Equal(t, "no-store", viewRec.Header().Get("Cache-Control"))
+	assert.Zero(t, fakeGCS.signCalls, "mode=view must not call GCS GenerateSignedURL")
+	require.Len(t, f.listATIFAudits(t, runID+"/sess-view"), 1, "mode=view must write read-audit row")
+
+	var viewResp telemetrycontract.TrajectorySessionATIFDownloadResponse
+	require.NoError(t, json.Unmarshal(viewRec.Body.Bytes(), &viewResp))
+	u, err := url.Parse(viewResp.URL)
+	require.NoError(t, err)
+	assert.Equal(t, telemetrycontract.TrajectorySessionATIFContentAgentPath(f.agentA.ID, runID, "sess-view"), u.Path)
+
+	// Credential-less GET of the Hub-proxied /content URL succeeds.
+	contentRec := f.doGet(t, u.RequestURI(), "")
+	require.Equal(t, http.StatusOK, contentRec.Code)
+	assert.Equal(t, payload, contentRec.Body.Bytes())
+	assert.Equal(t, "no-store", contentRec.Header().Get("Cache-Control"))
+
+	// Tampered obj on the Hub-proxied /content URL is rejected with 403.
+	tamperedQ := u.Query()
+	tamperedQ.Set("obj", "tampered.atif.json.gz")
+	uTampered := *u
+	uTampered.RawQuery = tamperedQ.Encode()
+	assert.Equal(t, http.StatusForbidden, f.doGet(t, uTampered.RequestURI(), "").Code)
+
+	// Default mode (download) still uses GCS GenerateSignedURL.
+	dlRec := f.doGet(t, baseDL, tok)
+	require.Equal(t, http.StatusOK, dlRec.Code)
+	assert.Equal(t, 1, fakeGCS.signCalls)
+	var dlResp telemetrycontract.TrajectorySessionATIFDownloadResponse
+	require.NoError(t, json.Unmarshal(dlRec.Body.Bytes(), &dlResp))
+	assert.True(t, strings.HasPrefix(dlResp.URL, "https://storage.googleapis.com/"))
+	assert.Len(t, f.listATIFAudits(t, runID+"/sess-view"), 2)
 }
 
 func TestTrajectoryATIF_PathContainmentAndAuditFailureBlocksDownload(t *testing.T) {

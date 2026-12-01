@@ -26,6 +26,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -41,14 +43,15 @@ const (
 	mutationTypeTrajectoryATIFRead    = "trajectory_atif_read"
 	trajectoryATIFReadAuditTargetType = "trajectory_atif"
 
-	trajectoryDownloadKindATIF  = "atif"
-	trajectoryDownloadObjParam  = "obj"
-	defaultTrajectoryRunsLimit  = 50
-	maxTrajectoryRunsLimit      = 200
-	defaultTrajectorySessLimit  = 100
-	maxTrajectorySessLimit      = 500
-	trajectoryATIFListPageSize  = 1000
-	trajectoryContentTypeBinary = "application/octet-stream"
+	trajectoryDownloadKindATIF         = "atif"
+	trajectoryDownloadObjParam         = "obj"
+	defaultTrajectoryRunsLimit         = 50
+	maxTrajectoryRunsLimit             = 100
+	maxTrajectoryRunsMarkerConcurrency = 8
+	defaultTrajectorySessLimit         = 100
+	maxTrajectorySessLimit             = 500
+	trajectoryATIFListPageSize         = 1000
+	trajectoryContentTypeBinary        = "application/octet-stream"
 )
 
 // Package-level bounds overridable in unit tests.
@@ -316,9 +319,12 @@ func (s *Server) handleAgentTrajectoryRunsList(w http.ResponseWriter, r *http.Re
 	limit := defaultTrajectoryRunsLimit
 	if limitStr := strings.TrimSpace(q.Get("limit")); limitStr != "" {
 		n, err := strconv.Atoi(limitStr)
-		if err != nil || n < 1 || n > maxTrajectoryRunsLimit {
-			ValidationError(w, fmt.Sprintf("limit must be between 1 and %d", maxTrajectoryRunsLimit), nil)
+		if err != nil || n < 1 {
+			ValidationError(w, "limit must be a positive integer", nil)
 			return
+		}
+		if n > maxTrajectoryRunsLimit {
+			n = maxTrajectoryRunsLimit
 		}
 		limit = n
 	}
@@ -333,46 +339,90 @@ func (s *Server) handleAgentTrajectoryRunsList(w http.ResponseWriter, r *http.Re
 	}
 
 	// Fetch one stable keyset page of committed runs (run_id ASC, afterRunID)
-	// and resolve marker status per run on this page only.
+	// and resolve marker status per run on this page only, with bounded
+	// parallelism so GCS latency stays well within CLI/UI deadlines.
 	dbRuns, dbHasMore, err := s.store.ListCommittedTrajectoryRuns(ctx, agent.ProjectID, agent.ID, afterRunID, limit)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
 		return
 	}
 
+	validRuns := make([]*store.TrajectoryRunAggregate, 0, len(dbRuns))
+	for _, agg := range dbRuns {
+		if agg != nil {
+			validRuns = append(validRuns, agg)
+		}
+	}
+
 	hubID := s.usageLedgerHubID()
 	stor := s.GetStorage()
-	page := make([]telemetrycontract.TrajectoryRunSummary, 0, len(dbRuns))
-	anyTruncated := false
-	for _, agg := range dbRuns {
-		if agg == nil {
-			continue
+	page := make([]telemetrycontract.TrajectoryRunSummary, len(validRuns))
+	var (
+		anyTruncated atomic.Bool
+		firstErr     error
+		firstErrRun  string
+		errOnce      sync.Once
+	)
+	if len(validRuns) > 0 {
+		listCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		workers := maxTrajectoryRunsMarkerConcurrency
+		if len(validRuns) < workers {
+			workers = len(validRuns)
 		}
-		markers, runTrunc, err := listRunATIFMarkersBounded(ctx, stor, hubID, agent.ProjectID, agent.ID, agg.RunID)
-		if err != nil {
-			slog.ErrorContext(ctx, "trajectory runs list: storage listing failed",
-				"agent_id", agent.ID, "project_id", agent.ProjectID, "run_id", agg.RunID, "error", err)
-			RuntimeError(w, "Failed to list converted trajectory runs")
-			return
+		var nextIdx atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for wIdx := 0; wIdx < workers; wIdx++ {
+			go func() {
+				defer wg.Done()
+				for {
+					i := int(nextIdx.Add(1) - 1)
+					if i >= len(validRuns) {
+						return
+					}
+					if listCtx.Err() != nil {
+						return
+					}
+					agg := validRuns[i]
+					markers, runTrunc, listErr := listRunATIFMarkersBounded(listCtx, stor, hubID, agent.ProjectID, agent.ID, agg.RunID)
+					if listErr != nil {
+						errOnce.Do(func() {
+							firstErr = listErr
+							firstErrRun = agg.RunID
+							cancel()
+						})
+						return
+					}
+					if runTrunc {
+						anyTruncated.Store(true)
+					}
+					status, pv, seq := resolveRunStatusFromMarkers(markers, agg.Harness, runTrunc)
+					lastCommitted := ""
+					if agg.LastCommittedAt != nil {
+						lastCommitted = agg.LastCommittedAt.UTC().Format(time.RFC3339Nano)
+					}
+					page[i] = telemetrycontract.TrajectoryRunSummary{
+						RunID:            agg.RunID,
+						Harness:          agg.Harness,
+						ConversionStatus: status,
+						ParserVersion:    pv,
+						InventorySeq:     seq,
+						SegmentCount:     agg.SegmentCount,
+						RawBytes:         agg.RawBytes,
+						LastCommittedAt:  lastCommitted,
+					}
+				}
+			}()
 		}
-		if runTrunc {
-			anyTruncated = true
-		}
-		status, pv, seq := resolveRunStatusFromMarkers(markers, agg.Harness, runTrunc)
-		lastCommitted := ""
-		if agg.LastCommittedAt != nil {
-			lastCommitted = agg.LastCommittedAt.UTC().Format(time.RFC3339Nano)
-		}
-		page = append(page, telemetrycontract.TrajectoryRunSummary{
-			RunID:            agg.RunID,
-			Harness:          agg.Harness,
-			ConversionStatus: status,
-			ParserVersion:    pv,
-			InventorySeq:     seq,
-			SegmentCount:     agg.SegmentCount,
-			RawBytes:         agg.RawBytes,
-			LastCommittedAt:  lastCommitted,
-		})
+		wg.Wait()
+	}
+	if firstErr != nil {
+		slog.ErrorContext(ctx, "trajectory runs list: storage listing failed",
+			"agent_id", agent.ID, "project_id", agent.ProjectID, "run_id", firstErrRun, "error", firstErr)
+		RuntimeError(w, "Failed to list converted trajectory runs")
+		return
 	}
 
 	var nextCursor string
@@ -385,7 +435,7 @@ func (s *Server) handleAgentTrajectoryRunsList(w http.ResponseWriter, r *http.Re
 		ProjectID:  agent.ProjectID,
 		Runs:       page,
 		NextCursor: nextCursor,
-		Truncated:  anyTruncated,
+		Truncated:  anyTruncated.Load(),
 	})
 }
 
@@ -721,6 +771,17 @@ func (s *Server) handleAgentTrajectorySessionATIFDownload(w http.ResponseWriter,
 
 	hubID := s.usageLedgerHubID()
 	q := r.URL.Query()
+	modeParam := strings.TrimSpace(q.Get("mode"))
+	var forceHubProxy bool
+	switch modeParam {
+	case "", "download":
+		forceHubProxy = false
+	case "view":
+		forceHubProxy = true
+	default:
+		ValidationError(w, "mode must be download or view", nil)
+		return
+	}
 	pvParam := strings.TrimSpace(q.Get("parser_version"))
 	seqParam := strings.TrimSpace(q.Get("inventory_seq"))
 
@@ -835,7 +896,7 @@ func (s *Server) handleAgentTrajectorySessionATIFDownload(w http.ResponseWriter,
 		return
 	}
 
-	downloadURL, expiresAt, err := s.buildTrajectoryATIFDownloadURL(ctx, r, stor, agent.ID, runID, sessionID, basename, objectPath, contentType, now)
+	downloadURL, expiresAt, err := s.buildTrajectoryATIFDownloadURL(ctx, r, stor, agent.ID, runID, sessionID, basename, objectPath, contentType, forceHubProxy, now)
 	if err != nil {
 		slog.ErrorContext(ctx, "trajectory ATIF download: failed to issue signed URL",
 			"agent_id", agent.ID, "run_id", runID, "session_id", sessionID, "provider", stor.Provider(), "error", err)
@@ -865,13 +926,14 @@ func (s *Server) buildTrajectoryATIFDownloadURL(
 	r *http.Request,
 	stor storage.Storage,
 	agentID, runID, sessionID, basename, objectPath, contentType string,
+	forceHubProxy bool,
 	now time.Time,
 ) (string, time.Time, error) {
 	ttl := s.trajectoryDownloadURLTTLDuration()
 	expiresAt := now.Add(ttl)
 	disposition := fmt.Sprintf("attachment; filename=%q", basename)
 
-	if stor.Provider() == storage.ProviderGCS {
+	if !forceHubProxy && stor.Provider() == storage.ProviderGCS {
 		signed, err := stor.GenerateSignedURL(ctx, objectPath, storage.SignedURLOptions{
 			Method:                     http.MethodGet,
 			Expires:                    ttl,

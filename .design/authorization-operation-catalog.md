@@ -47,7 +47,7 @@
 - [agent.trajectory.segments.content.read](#agenttrajectorysegmentscontentread) — Download committed Track 2 raw trajectory segment or manifest bytes via a Hub-issued short-lived HMAC capability URL issued by the audit-logged download endpoint (behind tokenomics.trajectory_capture)
 - [project.trajectory.runs.list](#projecttrajectoryrunslist) — List Track 2 trajectory runs and conversion status for an agent (behind tokenomics.trajectory_capture; requires project.trajectory.read on the agent's project; session or UAT with project_trajectory:read; agent tokens barred)
 - [project.trajectory.sessions.list](#projecttrajectorysessionslist) — List converted ATIF sessions from the latest complete session index for a run (behind tokenomics.trajectory_capture; requires project.trajectory.read on the agent's project; session or UAT with project_trajectory:read; agent tokens barred)
-- [project.trajectory.sessions.download](#projecttrajectorysessionsdownload) — Issue a short-lived signed GET URL for one converted ATIF session object after synchronously writing a mandatory read-audit row (behind tokenomics.trajectory_capture; requires project.trajectory.read on the agent's project; session or UAT with project_trajectory:read; agent tokens barred)
+- [project.trajectory.sessions.download](#projecttrajectorysessionsdownload) — Issue a short-lived signed GET URL (or same-origin Hub-proxied HMAC content URL with ?mode=view) for one converted ATIF session object after synchronously writing a mandatory read-audit row (behind tokenomics.trajectory_capture; requires project.trajectory.read on the agent's project; session or UAT with project_trajectory:read; agent tokens barred)
 - [agent.trajectory.sessions.content.read](#agenttrajectorysessionscontentread) — Download converted Track 2 ATIF session bytes via a Hub-issued short-lived HMAC capability URL issued by the audit-logged download endpoint (behind tokenomics.trajectory_capture)
 - [agent.secrets.access](#agentsecretsaccess) — List, read, write and delete the secrets available to the calling agent: its own agent-scoped secrets, its project's and its creating user's. A user-scope write is held as a pending secret for the owner's approval (secret.user.pending.*)
 - [agent.stopall](#agentstopall) — Stop all running agents on the hub
@@ -2062,7 +2062,7 @@
 
 **Domain:** project
 
-**Description:** Issue a short-lived signed GET URL for one converted ATIF session object after synchronously writing a mandatory read-audit row (behind tokenomics.trajectory_capture; requires project.trajectory.read on the agent's project; session or UAT with project_trajectory:read; agent tokens barred)
+**Description:** Issue a short-lived signed GET URL (or same-origin Hub-proxied HMAC content URL with ?mode=view) for one converted ATIF session object after synchronously writing a mandatory read-audit row (behind tokenomics.trajectory_capture; requires project.trajectory.read on the agent's project; session or UAT with project_trajectory:read; agent tokens barred)
 
 ### Entry Points
 
