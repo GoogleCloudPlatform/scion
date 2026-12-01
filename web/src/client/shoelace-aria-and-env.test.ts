@@ -36,13 +36,12 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import ts from 'typescript';
 
 /** `web/src`, relative to this file (`web/src/client/`). */
 const srcDir = resolve(__dirname, '..');
 
 const DEAD_HOST_ARIA_RE = /\b(aria-pressed|aria-expanded|aria-checked|aria-selected)\s*=/g;
-const PROCESS_ENV_RE = /\bprocess\.env\b/g;
-const TYPEOF_PROCESS_GUARD_RE = /\btypeof\s+process\s*!==?\s*['"]undefined['"]/;
 const IGNORE_DIRECTIVE_RE = /\/\/\s*scion-a11y-ignore\b(.*)/;
 
 export interface Finding {
@@ -69,194 +68,70 @@ function normalizeRelPath(filePath: string): string {
   return relative(srcDir, filePath).split(sep).join('/');
 }
 
-function lineAt(src: string, idx: number): number {
-  let line = 1;
-  for (let i = 0; i < idx; i++) {
-    if (src.charCodeAt(i) === 10) line++;
-  }
-  return line;
-}
-
-interface MaskedSource {
-  /**
-   * Template literal text (HTML markup) preserved; JS code, comments, and
-   * non-template string literals replaced with spaces (preserving `\n`).
-   * Used for scanning `<sl-*>` host tags so non-template strings and comments
-   * never produce false positives.
-   */
-  templateOnly: string;
-  /**
-   * Executable JS/TS code preserved; comments, string literals, and template
-   * text outside `${...}` replaced with spaces (preserving `\n`).
-   * Used for scanning `process.env` references.
-   */
-  codeOnly: string;
+function lineOf(sf: ts.SourceFile, pos: number): number {
+  return sf.getLineAndCharacterOfPosition(pos).line + 1;
 }
 
 /**
- * Single-pass lexer that separates JS/TS code from template literal markup
- * while masking comments and string literals, preserving every `\n` so
- * character indices map 1:1 to original 1-based line numbers.
+ * Extract the raw markup of a template literal with its `${...}` interpolation
+ * bodies blanked to spaces (preserving `\n`) so character indices map 1:1 to
+ * `baseOffset + index` in `rawSrc` and nested expressions cannot leak into the
+ * enclosing template's tag scan.
  */
-function splitCodeAndTemplates(src: string): MaskedSource {
-  const n = src.length;
-  const tplChars = new Array<string>(n);
-  const codeChars = new Array<string>(n);
-
-  const blank = (i: number): void => {
-    const ch = src[i] === '\n' ? '\n' : ' ';
-    tplChars[i] = ch;
-    codeChars[i] = ch;
-  };
-  const keepCode = (i: number): void => {
-    tplChars[i] = src[i] === '\n' ? '\n' : ' ';
-    codeChars[i] = src[i]!;
-  };
-  const keepTpl = (i: number): void => {
-    tplChars[i] = src[i]!;
-    codeChars[i] = src[i] === '\n' ? '\n' : ' ';
-  };
-
-  // Stack of active template literal `${...}` brace depths.
-  // When empty, we are in top-level JS code; when non-empty and top === 0,
-  // we are inside template markup; when top > 0, we are inside `${...}` code.
-  const tplBraceStack: number[] = [];
-  const inTemplateMarkup = (): boolean =>
-    tplBraceStack.length > 0 && tplBraceStack[tplBraceStack.length - 1] === 0;
-
-  let i = 0;
-  while (i < n) {
-    const ch = src[i]!;
-    const next = i + 1 < n ? src[i + 1] : '';
-
-    if (inTemplateMarkup()) {
-      if (ch === '\\' && i + 1 < n) {
-        keepTpl(i);
-        keepTpl(i + 1);
-        i += 2;
-        continue;
-      }
-      if (ch === '`') {
-        tplBraceStack.pop();
-        blank(i);
-        i++;
-        continue;
-      }
-      if (ch === '$' && next === '{') {
-        tplBraceStack[tplBraceStack.length - 1] = 1;
-        // Keep `${` in templateOnly so extractOpeningTags tracks interpolations.
-        keepTpl(i);
-        keepTpl(i + 1);
-        i += 2;
-        continue;
-      }
-      keepTpl(i);
-      i++;
-      continue;
-    }
-
-    // In JS/TS code (either top-level or inside `${...}`).
-    // Line comment
-    if (ch === '/' && next === '/') {
-      while (i < n && src[i] !== '\n') {
-        blank(i);
-        i++;
-      }
-      continue;
-    }
-    // Block comment
-    if (ch === '/' && next === '*') {
-      blank(i);
-      blank(i + 1);
-      i += 2;
-      while (i < n) {
-        if (src[i] === '*' && src[i + 1] === '/') {
-          blank(i);
-          blank(i + 1);
-          i += 2;
-          break;
-        }
-        blank(i);
-        i++;
-      }
-      continue;
-    }
-    // Single- or double-quoted string literal
-    if (ch === "'" || ch === '"') {
-      const quote = ch;
-      blank(i);
-      i++;
-      while (i < n) {
-        if (src[i] === '\\' && i + 1 < n) {
-          blank(i);
-          blank(i + 1);
-          i += 2;
-          continue;
-        }
-        const cur = src[i]!;
-        blank(i);
-        i++;
-        if (cur === quote || cur === '\n') break;
-      }
-      continue;
-    }
-    // Template literal start
-    if (ch === '`') {
-      tplBraceStack.push(0);
-      blank(i);
-      i++;
-      continue;
-    }
-    // Track braces when inside `${...}`
-    if (tplBraceStack.length > 0) {
-      if (ch === '{') {
-        tplBraceStack[tplBraceStack.length - 1]!++;
-        keepCode(i);
-        i++;
-        continue;
-      }
-      if (ch === '}') {
-        tplBraceStack[tplBraceStack.length - 1]!--;
-        if (tplBraceStack[tplBraceStack.length - 1] === 0) {
-          // Keep closing `}` in templateOnly to balance `${` for tag extraction.
-          keepTpl(i);
-        } else {
-          keepCode(i);
-        }
-        i++;
-        continue;
-      }
-    }
-
-    keepCode(i);
-    i++;
+function maskTemplateMarkup(
+  sf: ts.SourceFile,
+  rawSrc: string,
+  node: ts.NoSubstitutionTemplateLiteral | ts.TemplateExpression
+): { baseOffset: number; text: string } {
+  if (ts.isNoSubstitutionTemplateLiteral(node)) {
+    const start = node.getStart(sf) + 1;
+    const end = node.end > start && rawSrc[node.end - 1] === '`' ? node.end - 1 : node.end;
+    return { baseOffset: start, text: rawSrc.slice(start, end) };
   }
 
-  return {
-    templateOnly: tplChars.join(''),
-    codeOnly: codeChars.join(''),
-  };
+  const start = node.head.getStart(sf) + 1;
+  const spans = node.templateSpans;
+  const lastLiteral = spans[spans.length - 1]!.literal;
+  const end =
+    lastLiteral.end > start && rawSrc[lastLiteral.end - 1] === '`'
+      ? lastLiteral.end - 1
+      : lastLiteral.end;
+
+  const parts: string[] = [rawSrc.slice(start, node.head.end)];
+  let prevEnd = node.head.end;
+  for (let i = 0; i < spans.length; i++) {
+    const literal = spans[i]!.literal;
+    const litStart = literal.getStart(sf);
+    if (litStart > prevEnd) {
+      parts.push(rawSrc.slice(prevEnd, litStart).replace(/[^\n]/g, ' '));
+    }
+    const litEnd = i === spans.length - 1 ? end : literal.end;
+    parts.push(rawSrc.slice(litStart, litEnd));
+    prevEnd = litEnd;
+  }
+
+  return { baseOffset: start, text: parts.join('') };
 }
 
 /**
- * Extract `<sl-*>` opening tags from template markup, skipping `${...}`
+ * Extract `<sl-*>` opening tags from masked template markup, skipping `${...}`
  * interpolations and quoted attribute values so `>` inside expressions does
  * not terminate the tag early.
  */
 function extractShoelaceOpeningTags(
-  templateOnly: string
-): Array<{ tagName: string; start: number; line: number; rawTag: string }> {
-  const tags: Array<{ tagName: string; start: number; line: number; rawTag: string }> = [];
+  templateText: string
+): Array<{ tagName: string; start: number; rawTag: string }> {
+  const tags: Array<{ tagName: string; start: number; rawTag: string }> = [];
   const re = /<(sl-[a-z][a-z0-9-]*)(?=[\s>/])/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(templateOnly)) !== null) {
+  while ((m = re.exec(templateText)) !== null) {
     const tagName = m[1]!;
     const start = m.index;
     let i = start + m[0].length;
     let braceDepth = 0;
     let quote: string | null = null;
-    while (i < templateOnly.length) {
-      const ch = templateOnly[i]!;
+    while (i < templateText.length) {
+      const ch = templateText[i]!;
       if (quote) {
         if (ch === '\\') {
           i += 2;
@@ -266,7 +141,7 @@ function extractShoelaceOpeningTags(
       } else {
         if (ch === '"' || ch === "'") {
           quote = ch;
-        } else if (ch === '$' && templateOnly[i + 1] === '{') {
+        } else if (ch === '$' && templateText[i + 1] === '{') {
           braceDepth++;
           i += 2;
           continue;
@@ -281,8 +156,8 @@ function extractShoelaceOpeningTags(
       }
       i++;
     }
-    const rawTag = templateOnly.slice(start, i);
-    tags.push({ tagName, start, line: lineAt(templateOnly, start), rawTag });
+    const rawTag = templateText.slice(start, i);
+    tags.push({ tagName, start, rawTag });
   }
   return tags;
 }
@@ -329,28 +204,116 @@ function parseSuppressions(
   return { suppressedLines, bareViolations };
 }
 
-/**
- * True if `process.env` on 1-based `lineNum` is guarded by a
- * `typeof process !== 'undefined'` check on the same line or in an enclosing
- * `if` / ternary / logical-AND guard in the preceding lines.
- */
-function hasProcessGuard(rawLines: string[], lineNum: number): boolean {
-  const idx = lineNum - 1;
-  if (TYPEOF_PROCESS_GUARD_RE.test(rawLines[idx]!)) return true;
+function unwrapParens(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  while (ts.isParenthesizedExpression(cur)) cur = cur.expression;
+  return cur;
+}
 
-  // Walk backwards up to 12 lines tracking brace balance to see if an
-  // enclosing `if (... typeof process !== 'undefined' ...)` or chained `&&`
-  // / `?` expression guards this line.
-  let braceBalance = 0;
-  for (let j = idx - 1; j >= Math.max(0, idx - 12); j--) {
-    const l = rawLines[j]!;
-    for (let k = l.length - 1; k >= 0; k--) {
-      if (l[k] === '}') braceBalance++;
-      else if (l[k] === '{') braceBalance--;
+function isTypeofProcess(expr: ts.Expression): boolean {
+  const e = unwrapParens(expr);
+  if (!ts.isTypeOfExpression(e)) return false;
+  const target = unwrapParens(e.expression);
+  return ts.isIdentifier(target) && target.text === 'process';
+}
+
+function isUndefinedLiteral(expr: ts.Expression): boolean {
+  const e = unwrapParens(expr);
+  return (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) && e.text === 'undefined';
+}
+
+function isTypeofProcessComparison(left: ts.Expression, right: ts.Expression): boolean {
+  return (
+    (isTypeofProcess(left) && isUndefinedLiteral(right)) ||
+    (isUndefinedLiteral(left) && isTypeofProcess(right))
+  );
+}
+
+/** True when `expr` evaluating truthy guarantees `typeof process !== 'undefined'`. */
+function guaranteesProcessDefined(expr: ts.Expression): boolean {
+  const e = unwrapParens(expr);
+  if (ts.isBinaryExpression(e)) {
+    const op = e.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      return guaranteesProcessDefined(e.left) || guaranteesProcessDefined(e.right);
     }
-    if (braceBalance <= 0 && TYPEOF_PROCESS_GUARD_RE.test(l)) {
-      return true;
+    if (
+      op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      op === ts.SyntaxKind.ExclamationEqualsToken
+    ) {
+      return isTypeofProcessComparison(e.left, e.right);
     }
+  }
+  if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
+    return guaranteesProcessUndefined(e.operand);
+  }
+  return false;
+}
+
+/** True when `expr` evaluating falsy guarantees `typeof process !== 'undefined'`. */
+function guaranteesProcessUndefined(expr: ts.Expression): boolean {
+  const e = unwrapParens(expr);
+  if (ts.isBinaryExpression(e)) {
+    const op = e.operatorToken.kind;
+    if (op === ts.SyntaxKind.BarBarToken) {
+      return guaranteesProcessUndefined(e.left) || guaranteesProcessUndefined(e.right);
+    }
+    if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken) {
+      return isTypeofProcessComparison(e.left, e.right);
+    }
+  }
+  if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
+    return guaranteesProcessDefined(e.operand);
+  }
+  return false;
+}
+
+function isProcessEnvAccess(node: ts.Node): node is ts.PropertyAccessExpression {
+  if (!ts.isPropertyAccessExpression(node) || node.name.text !== 'env') return false;
+  const target = unwrapParens(node.expression);
+  return ts.isIdentifier(target) && target.text === 'process';
+}
+
+/**
+ * True if `node` sits inside an enclosing `if`, ternary (`?:`), or short-circuit
+ * (`&&` / `||`) branch guarded by a `typeof process !== 'undefined'` check.
+ */
+function isGuardedByTypeofProcess(node: ts.Node): boolean {
+  let current: ts.Node = node;
+  while (current.parent) {
+    const parent = current.parent;
+    if (ts.isIfStatement(parent)) {
+      if (current === parent.thenStatement && guaranteesProcessDefined(parent.expression)) {
+        return true;
+      }
+      if (current === parent.elseStatement && guaranteesProcessUndefined(parent.expression)) {
+        return true;
+      }
+    } else if (ts.isConditionalExpression(parent)) {
+      if (current === parent.whenTrue && guaranteesProcessDefined(parent.condition)) {
+        return true;
+      }
+      if (current === parent.whenFalse && guaranteesProcessUndefined(parent.condition)) {
+        return true;
+      }
+    } else if (ts.isBinaryExpression(parent)) {
+      const op = parent.operatorToken.kind;
+      if (
+        op === ts.SyntaxKind.AmpersandAmpersandToken &&
+        current === parent.right &&
+        guaranteesProcessDefined(parent.left)
+      ) {
+        return true;
+      }
+      if (
+        op === ts.SyntaxKind.BarBarToken &&
+        current === parent.right &&
+        guaranteesProcessUndefined(parent.left)
+      ) {
+        return true;
+      }
+    }
+    current = parent;
   }
   return false;
 }
@@ -362,7 +325,7 @@ export function scanSource(relPath: string, rawSrc: string): Finding[] {
       rawSrc.includes('aria-expanded') ||
       rawSrc.includes('aria-checked') ||
       rawSrc.includes('aria-selected'));
-  const hasProcessEnv = rawSrc.includes('process.env');
+  const hasProcessEnv = rawSrc.includes('process.env') || rawSrc.includes('process?.env');
   const hasIgnore = rawSrc.includes('scion-a11y-ignore');
   if (!hasSlAriaCandidate && !hasProcessEnv && !hasIgnore) return [];
 
@@ -370,48 +333,54 @@ export function scanSource(relPath: string, rawSrc: string): Finding[] {
   const { suppressedLines, bareViolations } = hasIgnore
     ? parseSuppressions(relPath, rawLines)
     : { suppressedLines: new Set<number>(), bareViolations: [] };
-  const { templateOnly, codeOnly } =
-    hasSlAriaCandidate || hasProcessEnv
-      ? splitCodeAndTemplates(rawSrc)
-      : { templateOnly: '', codeOnly: '' };
   const findings: Finding[] = [...bareViolations];
 
-  // 1. shoelace-dead-host-aria
-  if (hasSlAriaCandidate) {
-    for (const tag of extractShoelaceOpeningTags(templateOnly)) {
-      DEAD_HOST_ARIA_RE.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = DEAD_HOST_ARIA_RE.exec(tag.rawTag)) !== null) {
-        const attrLine = tag.line + lineAt(tag.rawTag, m.index) - 1;
-        if (suppressedLines.has(tag.line) || suppressedLines.has(attrLine)) continue;
+  if (!hasSlAriaCandidate && !hasProcessEnv) return findings;
+
+  const sf = ts.createSourceFile(relPath, rawSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+
+  const visit = (node: ts.Node): void => {
+    // 1. shoelace-dead-host-aria (template literal markup only, excluding type literals)
+    if (
+      hasSlAriaCandidate &&
+      (ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) &&
+      !ts.isLiteralTypeNode(node.parent)
+    ) {
+      const { baseOffset, text } = maskTemplateMarkup(sf, rawSrc, node);
+      for (const tag of extractShoelaceOpeningTags(text)) {
+        const tagLine = lineOf(sf, baseOffset + tag.start);
+        DEAD_HOST_ARIA_RE.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = DEAD_HOST_ARIA_RE.exec(tag.rawTag)) !== null) {
+          const attrLine = lineOf(sf, baseOffset + tag.start + m.index);
+          if (suppressedLines.has(tagLine) || suppressedLines.has(attrLine)) continue;
+          findings.push({
+            rule: 'shoelace-dead-host-aria',
+            file: relPath,
+            line: attrLine,
+            message: `<${tag.tagName}> does not forward ${m[1]} to its inner control; use a native element for toggle state`,
+          });
+        }
+      }
+    }
+
+    // 2. browser-no-unguarded-process-env
+    if (hasProcessEnv && isProcessEnvAccess(node)) {
+      const lineNum = lineOf(sf, node.getStart(sf));
+      if (!suppressedLines.has(lineNum) && !isGuardedByTypeofProcess(node)) {
         findings.push({
-          rule: 'shoelace-dead-host-aria',
+          rule: 'browser-no-unguarded-process-env',
           file: relPath,
-          line: attrLine,
-          message: `<${tag.tagName}> does not forward ${m[1]} to its inner control; use a native element for toggle state`,
+          line: lineNum,
+          message: `unguarded process.env in browser module; guard with typeof process !== 'undefined'`,
         });
       }
     }
-  }
 
-  // 2. browser-no-unguarded-process-env
-  if (hasProcessEnv) {
-    const codeLines = codeOnly.split('\n');
-    for (let i = 0; i < codeLines.length; i++) {
-      const lineNum = i + 1;
-      PROCESS_ENV_RE.lastIndex = 0;
-      if (!PROCESS_ENV_RE.test(codeLines[i]!)) continue;
-      if (suppressedLines.has(lineNum)) continue;
-      if (hasProcessGuard(rawLines, lineNum)) continue;
-      findings.push({
-        rule: 'browser-no-unguarded-process-env',
-        file: relPath,
-        line: lineNum,
-        message: `unguarded process.env in browser module; guard with typeof process !== 'undefined'`,
-      });
-    }
-  }
+    ts.forEachChild(node, visit);
+  };
 
+  visit(sf);
   return findings;
 }
 
@@ -496,6 +465,35 @@ describe('Shoelace dead host ARIA & browser process.env guard', () => {
       `;
       expect(scanSource('fixture.ts', src)).toEqual([]);
     });
+
+    it('does not desync after regex literals containing slashes, quotes, or backticks (ptone/scion#9894)', () => {
+      const src = [
+        'const leadingSlash = /^\\//;',
+        'const quoteOrTick = /[\'"`]/;',
+        'const tpl = html`<sl-button aria-pressed="true">After regex</sl-button>`;',
+        'const mode = process.env.NODE_ENV;',
+      ].join('\n');
+      const findings = scanSource('fixture.ts', src);
+      expect(findings).toHaveLength(2);
+      expect(findings[0]).toMatchObject({ rule: 'shoelace-dead-host-aria', line: 3 });
+      expect(findings[1]).toMatchObject({ rule: 'browser-no-unguarded-process-env', line: 4 });
+    });
+
+    it('still scans unclosed template literals and nested template interpolations', () => {
+      const unclosed = 'const tpl = html`<sl-button aria-pressed="true">Unclosed</sl-button>';
+      const unclosedFindings = scanSource('fixture.ts', unclosed);
+      expect(unclosedFindings).toHaveLength(1);
+      expect(unclosedFindings[0]).toMatchObject({ rule: 'shoelace-dead-host-aria', line: 1 });
+
+      const nested = `
+        const tpl = html\`
+          <div>\${cond ? html\`<sl-button aria-expanded="true">Inner</sl-button>\` : nothing}</div>
+        \`;
+      `;
+      const nestedFindings = scanSource('fixture.ts', nested);
+      expect(nestedFindings).toHaveLength(1);
+      expect(nestedFindings[0]).toMatchObject({ rule: 'shoelace-dead-host-aria', line: 3 });
+    });
   });
 
   describe('browser-no-unguarded-process-env fixtures', () => {
@@ -510,7 +508,7 @@ describe('Shoelace dead host ARIA & browser process.env guard', () => {
       expect(findings[1]).toMatchObject({ rule: 'browser-no-unguarded-process-env', line: 3 });
     });
 
-    it('passes typeof process !== "undefined" guards (inline and block)', () => {
+    it('passes typeof process !== "undefined" guards (inline, block, and negated)', () => {
       const src = `
         const a = typeof process !== 'undefined' ? process.env.NODE_ENV : 'production';
         const b = typeof process !== "undefined" && process.env.DEBUG;
@@ -518,10 +516,43 @@ describe('Shoelace dead host ARIA & browser process.env guard', () => {
         if (typeof process !== 'undefined') {
           c = process.env.SCION_FOO ?? '';
         }
+        const d = typeof process === 'undefined' ? 'production' : process.env.NODE_ENV;
+        let e = '';
+        if (typeof process === 'undefined') {
+          e = 'fallback';
+        } else {
+          e = process.env.SCION_BAR ?? '';
+        }
+        const f = typeof process === 'undefined' || process.env.SCION_BAZ;
         // process.env.COMMENTED
         const text = 'process.env.LITERAL';
       `;
       expect(scanSource('fixture.ts', src)).toEqual([]);
+    });
+
+    it('flags process.env after a closed sibling guard or in the unguarded branch (ptone/scion#9894)', () => {
+      const src = `
+        if (typeof process !== 'undefined') {
+          void process.env.OK;
+        }
+        const sibling = process.env.LEAKED_AFTER_BLOCK;
+        if (typeof process !== 'undefined') {
+          void 0;
+        } else {
+          void process.env.LEAKED_IN_ELSE;
+        }
+        const badTernary = typeof process !== 'undefined' ? 'ok' : process.env.LEAKED_TERNARY;
+        const badOrder = process.env.LEAKED_LHS && typeof process !== 'undefined';
+        const sameLine = (typeof process !== 'undefined' ? process.env.OK : '') + process.env.LEAKED_TAIL;
+      `;
+      const findings = scanSource('fixture.ts', src);
+      expect(findings.map((f) => ({ rule: f.rule, line: f.line }))).toEqual([
+        { rule: 'browser-no-unguarded-process-env', line: 5 },
+        { rule: 'browser-no-unguarded-process-env', line: 9 },
+        { rule: 'browser-no-unguarded-process-env', line: 11 },
+        { rule: 'browser-no-unguarded-process-env', line: 12 },
+        { rule: 'browser-no-unguarded-process-env', line: 13 },
+      ]);
     });
   });
 
