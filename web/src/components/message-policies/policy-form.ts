@@ -204,59 +204,35 @@ export function nextAutoStepId(
   return candidate;
 }
 
-export interface StepDialectBodyStash {
-  expr?: string | undefined;
-  system_one?: unknown;
-  verdict_mapping?: MessagePolicyVerdictMapping | undefined;
-}
-
 export function buildStepForRoleSwitch(
   step: MessagePolicyStep,
   nextRole: MessagePolicyStepRole,
   existingSteps: readonly MessagePolicyStep[],
-  index: number,
-  stashMap?: Map<number, StepDialectBodyStash>
+  index: number
 ): MessagePolicyStep {
   const nextId =
     !step.id || AUTO_STEP_ID_PATTERN.test(step.id)
       ? nextAutoStepId(nextRole, existingSteps, index)
       : step.id;
-  const stash = stashMap?.get(index) ?? {};
 
   if (nextRole === 'judgment') {
-    if (stashMap && step.dialect === 'cel') {
-      stashMap.set(index, { ...stash, expr: step.expr ?? '' });
-    }
     const next: MessagePolicyStep = {
       ...step,
       id: nextId,
       role: 'judgment',
       dialect: 'system_one',
-      system_one:
-        step.system_one ?? stash.system_one ?? JSON.stringify(DEFAULT_JUDGMENT_SPEC, null, 2),
-      ...(step.verdict_mapping !== undefined
-        ? { verdict_mapping: step.verdict_mapping }
-        : stash.verdict_mapping !== undefined
-          ? { verdict_mapping: stash.verdict_mapping }
-          : {}),
+      system_one: step.system_one ?? JSON.stringify(DEFAULT_JUDGMENT_SPEC, null, 2),
     };
     delete next.expr;
     return next;
   }
 
-  if (stashMap && (step.role === 'judgment' || step.dialect === 'system_one')) {
-    stashMap.set(index, {
-      ...stash,
-      system_one: step.system_one,
-      verdict_mapping: step.verdict_mapping,
-    });
-  }
   const next: MessagePolicyStep = {
     ...step,
     id: nextId,
     role: nextRole,
     dialect: 'cel',
-    expr: step.expr ?? stash.expr ?? '',
+    expr: step.expr ?? '',
   };
   delete next.system_one;
   delete next.verdict_mapping;
@@ -268,8 +244,6 @@ export interface ReconcileChainStepOptions {
   syncRoleOnDialectChange?: boolean;
   /** Whether System One judgment authoring is currently admitted (hub + flag). */
   canAuthorJudgment?: boolean;
-  /** Optional session-only stash preserving body content across Judgment <-> CEL flips. */
-  stashMap?: Map<number, StepDialectBodyStash>;
 }
 
 function isValidRoleDialectPair(role: string, dialect: string): boolean {
@@ -322,12 +296,12 @@ export function reconcileChainStepChanges(
       if (syncRole) {
         if (st.dialect === 'system_one' && prev.dialect === 'cel') {
           if (canAuthorJudgment) {
-            return buildStepForRoleSwitch(prev, 'judgment', prevSteps, idx, opts?.stashMap);
+            return buildStepForRoleSwitch(prev, 'judgment', prevSteps, idx);
           }
           return prev;
         }
         if (st.dialect === 'cel' && prev.dialect === 'system_one') {
-          return buildStepForRoleSwitch(prev, 'violation', prevSteps, idx, opts?.stashMap);
+          return buildStepForRoleSwitch(prev, 'violation', prevSteps, idx);
         }
       }
       return prev;
@@ -680,7 +654,6 @@ export class ScionMessagePolicyForm extends LitElement {
 
   private initializedForId: string | null | undefined = undefined;
   private discoveryLoadKey = '';
-  private stepBodyStash = new Map<number, StepDialectBodyStash>();
 
   static override styles = css`
     :host {
@@ -1083,7 +1056,6 @@ export class ScionMessagePolicyForm extends LitElement {
     this.revisionConflict = null;
     this.pendingSaveConfirm = null;
     this.failureSectionExpanded = false;
-    this.stepBodyStash.clear();
 
     if (!p) {
       this.replacingLegacy = false;
@@ -1241,13 +1213,7 @@ export class ScionMessagePolicyForm extends LitElement {
                   const sel = e.target as HTMLSelectElement;
                   const nextRole = sel.value as MessagePolicyStepRole;
                   if (nextRole === 'judgment' && judgmentCapReached) return;
-                  const replacement = buildStepForRoleSwitch(
-                    step,
-                    nextRole,
-                    this.steps,
-                    ctx.index,
-                    this.stepBodyStash
-                  );
+                  const replacement = buildStepForRoleSwitch(step, nextRole, this.steps, ctx.index);
                   ctx.onChange(replacement);
                 }}
               >
@@ -2215,9 +2181,6 @@ export class ScionMessagePolicyForm extends LitElement {
             .rowSlots=${this.stepSlotRenderers}
             .createStep=${() => this.makeDefaultStep()}
             @steps-changed=${(e: CustomEvent<{ steps: MessagePolicyStep[] }>) => {
-              if (e.detail.steps.length !== this.steps.length) {
-                this.stepBodyStash.clear();
-              }
               this.steps = reconcileChainStepChanges(
                 this.steps,
                 e.detail.steps,
@@ -2225,7 +2188,6 @@ export class ScionMessagePolicyForm extends LitElement {
                 {
                   syncRoleOnDialectChange: true,
                   canAuthorJudgment: this.canAuthorJudgment,
-                  stashMap: this.stepBodyStash,
                 }
               );
               this.verdictFieldErrors = {};
