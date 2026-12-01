@@ -18,28 +18,16 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-// curatedSkillDirectoryRoles are the built-in, system-scoped roles whose
-// skill.read/skill.list permission (hubMemberPermissionIDs,
-// hubViewerPermissionIDs in seed.go) exists purely so every hub member can
-// browse the hub-wide (global) skill catalog. It is a directory
-// convenience for hub-scoped resources, not a scope override for user- or
-// project-scoped skills.
-var curatedSkillDirectoryRoles = map[string]struct{}{
-	store.SystemRoleHubMember: {},
-	store.SystemRoleHubViewer: {},
-	agentSkillCatalogRoleName: {},
-}
-
 // agentSkillCatalogRoleName names the synthetic, never-persisted role that
 // Decide grants agent principals so they can read the hub-wide (global)
 // skill catalog (ptone/scion#1968). No role definition or binding with this
-// name is stored. It is listed in curatedSkillDirectoryRoles so that
-// filterHubWideSkillGrants strips it for every non-hub-scoped skill exactly
-// as it does the hub-member/hub-viewer grant: the agent's own-project skills
-// are covered by its project-scoped JWT binding instead, its creator's own
-// user-scoped skills by the common progeny grant (skillProgenyAdapter,
-// authz_skill_progeny.go), and other users' or other projects' skills by
-// nothing.
+// name is stored. Because it is not in catalogCrossScopeRoles (and has
+// System == false), filterHubWideSkillGrants strips it for every non-hub-scoped
+// skill just like hub-member, hub-viewer, and custom system roles: the agent's
+// own-project skills are covered by its project-scoped JWT binding instead, its
+// creator's own user-scoped skills by the common progeny grant
+// (skillProgenyAdapter, authz_skill_progeny.go), and other users' or other
+// projects' skills by nothing.
 const agentSkillCatalogRoleName = "agent-skill-catalog"
 
 // agentSkillCatalogPermissions is the complete permission set of the
@@ -73,30 +61,31 @@ func agentSkillCatalogBinding(agent AgentIdentity) (CandidateBinding, *RolePermi
 	return cb, role
 }
 
-// filterHubWideSkillGrants removes system-scoped candidate bindings for the
-// curated hub-member/hub-viewer roles unless the target skill is itself
-// hub-scoped (scope "global").
+// filterHubWideSkillGrants removes every system-scoped candidate binding
+// outside catalogCrossScopeRoles (built-in hub-admin and super-admin) unless
+// the target skill is itself hub-scoped (scope "global").
 //
-// ptone/scion#1901: a hub member must not be able to read another user's
-// user-scoped skill, or another project's project-scoped skill, merely
-// because the hub-member role carries skill.read/skill.list at system
-// scope. That grant is meant to cover the hub-wide catalog only — per the
-// ptone/scion#1793 ruling, "the hub-scope grant must cover hub-scope
-// resources only."
+// ptone/scion#1901 / ptone/scion#10374: a non-admin system-scope role
+// (built-in hub-member/hub-viewer, synthetic agent-skill-catalog, or any custom
+// system-scope role) must not be able to read another user's user-scoped skill,
+// or another project's project-scoped skill, merely because the role carries
+// skill.read/skill.list at system scope. That grant is meant to cover the
+// hub-wide catalog only — per the ptone/scion#1793 ruling, "the hub-scope
+// grant must cover hub-scope resources only."
 //
 // Left untouched, by construction:
 //   - Project-scoped bindings (project-member/owner/admin): already
 //     correctly contained by the kernel's scope containment check
 //     (scopeApplies), which only applies a project-scoped grant when its
 //     ScopeID matches the resource's project.
-//   - Elevated system-scoped roles (hub-admin, super-admin): hub admins
-//     retain visibility into every skill regardless of scope, per the
-//     ptone/scion#1901 ruling ("readable only by the owning user and hub
-//     admins").
+//   - Elevated built-in system-scoped roles (catalogCrossScopeRoles: hub-admin,
+//     super-admin): hub admins retain visibility into every skill regardless of
+//     scope, per the ptone/scion#1901 ruling ("readable only by the owning user
+//     and hub admins").
 //   - The resource-owner relationship grant (checkRelationshipGrants),
 //     evaluated separately after the kernel: an owner keeps access to their
-//     own user-scoped skill even once the hub-member grant no longer
-//     applies to it here.
+//     own user-scoped skill even once system-scoped catalog grants no longer
+//     apply to it here.
 //
 // skillScope is the skill's own Scope value (store.SkillScope*), taken from
 // Resource.ScopeKind. ptone/scion#1901 finding F4: this fails closed. Only
@@ -104,37 +93,10 @@ func agentSkillCatalogBinding(agent AgentIdentity) (CandidateBinding, *RolePermi
 // future or unrecognized value are all filtered like project/user. Before
 // this fix, an ad hoc Resource{Type:"skill"} literal that forgot to set
 // ScopeKind (see finding F3, canUseProjectGitHubToken) silently kept the
-// curated hub-member/hub-viewer grant in force — exactly the #1901 leak,
-// reopened through a different call site. Legitimate create-time checks
-// that have no existing skill to read still pass an explicit scope via
-// skillScopeResource (never a bare literal), so they are unaffected.
+// system-scoped grant in force — exactly the #1901 leak, reopened through a
+// different call site. Legitimate create-time checks that have no existing
+// skill to read still pass an explicit scope via skillScopeResource (never a
+// bare literal), so they are unaffected.
 func filterHubWideSkillGrants(candidates []CandidateBinding, roleDefs map[string]*RolePermissions, skillScope string) []CandidateBinding {
-	if len(candidates) == 0 {
-		return candidates
-	}
-	// Fail closed (ptone/scion#1901 finding F4): only an explicit hub-scope
-	// value (global) is exempt from filtering. Anything else — user,
-	// project, an unrecognized future scope, or a caller-built Resource
-	// literal that forgot to set ScopeKind — is filtered the same as
-	// user/project. A hand-built ad hoc Resource{Type:"skill"} literal that
-	// omits ScopeKind (the exact shape of finding F3) must not silently fail
-	// open and re-admit the curated hub-member/hub-viewer grant; every
-	// legitimate caller builds its Resource via skillResource or
-	// skillScopeResource, both of which always set ScopeKind explicitly.
-	if skillScope == store.SkillScopeGlobal {
-		return candidates
-	}
-
-	filtered := make([]CandidateBinding, 0, len(candidates))
-	for _, cb := range candidates {
-		if cb.ScopeType == ScopeTypeSystem {
-			if role := roleDefs[cb.RoleDefinitionID]; role != nil {
-				if _, curated := curatedSkillDirectoryRoles[role.RoleName]; curated {
-					continue
-				}
-			}
-		}
-		filtered = append(filtered, cb)
-	}
-	return filtered
+	return filterHubWideCatalogGrants(candidates, roleDefs, skillScope, store.SkillScopeGlobal)
 }

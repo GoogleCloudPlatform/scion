@@ -125,10 +125,41 @@ func TestUATEnforcement_ScopeAndBinding_Allowed(t *testing.T) {
 		},
 	}
 
+	var projRole *store.RoleDefinition
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Grant the permission via a system-scoped role binding
-			grantPermissionViaRoleBinding(t, s, userID, tc.permissionID, store.RoleScopeSystem, "")
+			// Catalog permissions (skill, template, harness_config) on custom
+			// system roles are contained to the global catalog (ptone/scion#10374),
+			// so grant them via an upserted project-scoped role on projectID;
+			// keep system-scope grants for non-catalog permissions.
+			switch tc.resource.Type {
+			case "skill", "template", "harness_config":
+				if projRole == nil {
+					var err error
+					projRole, err = s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+						Name:        "test-uat-proj-" + userID,
+						ScopeType:   store.RoleScopeProject,
+						Permissions: []string{tc.permissionID},
+					})
+					require.NoError(t, err)
+					_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+						RoleDefinitionID: projRole.ID,
+						PrincipalType:    store.RoleBindingPrincipalUser,
+						PrincipalID:      userID,
+						ScopeType:        store.RoleScopeProject,
+						ScopeID:          projectID,
+						CreatedBy:        "test",
+					})
+					require.NoError(t, err)
+				} else {
+					projRole.Permissions = append(projRole.Permissions, tc.permissionID)
+					var err error
+					projRole, err = s.UpdateRoleDefinition(ctx, projRole)
+					require.NoError(t, err)
+				}
+			default:
+				grantPermissionViaRoleBinding(t, s, userID, tc.permissionID, store.RoleScopeSystem, "")
+			}
 
 			decision := decideAsUAT(ctx, authz, userID, projectID, []string{tc.uatScope}, tc.resource, tc.action, tc.permissionID)
 			if !projectBoundaryEligible(tc.permissionID) {
@@ -274,8 +305,9 @@ func TestUATEnforcement_ProjectConstraints(t *testing.T) {
 	authz, s, userID, projectID := uatTestSetup(t)
 	ctx := context.Background()
 
-	// Grant skill.read so the user has the binding.
-	grantPermissionViaRoleBinding(t, s, userID, "skill.read", store.RoleScopeSystem, "")
+	// Grant built-in hub-admin so the user has cross-project skill.read
+	// authority, ensuring project Y is denied solely by the UAT project scope.
+	grantSystemRole(t, s, userID, store.SystemRoleHubAdmin)
 
 	t.Run("UAT for project X, resource in project X -> allowed", func(t *testing.T) {
 		resource := skillResource(&store.Skill{

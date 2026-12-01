@@ -488,7 +488,7 @@ func TestCustomDefaultUserRole_RuntimeFailClosedAndFallback(t *testing.T) {
 	grantTestEnableExperiment(t, srv, st, true)
 
 	activeRole := grantTestSeedRole(t, st, "custom-guarded", store.RoleScopeSystem, []string{"user.read"})
-	ineligibleOther := grantTestSeedRole(t, st, "other-with-skill", store.RoleScopeSystem, []string{"user.read", "skill.read"})
+	ineligibleOther := grantTestSeedRole(t, st, "other-with-skill", store.RoleScopeSystem, []string{"user.read", "skill.create"})
 	srv.config.DefaultUserRole = activeRole.Name
 	srv.config.UserAccessMode = "open"
 
@@ -496,14 +496,14 @@ func TestCustomDefaultUserRole_RuntimeFailClosedAndFallback(t *testing.T) {
 	rec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+ineligibleOther.ID, updateRoleDefinitionRequest{
 		Name:        activeRole.Name,
 		Description: "rename bypass attempt",
-		Permissions: []string{"user.read", "skill.read"},
+		Permissions: []string{"user.read", "skill.create"},
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 
 	// 2. Delete + recreate bypass (0 bindings allows deletion; createRoleDefinition has no guard):
 	// runtime resolveDefaultUserRole rechecks eligibility and fails closed to built-in hub-member.
 	require.NoError(t, st.DeleteRoleDefinition(ctx, activeRole.ID))
-	recreatedIneligible := grantTestSeedRole(t, st, activeRole.Name, store.RoleScopeSystem, []string{"user.read", "skill.read"})
+	recreatedIneligible := grantTestSeedRole(t, st, activeRole.Name, store.RoleScopeSystem, []string{"user.read", "skill.create"})
 
 	uRecreate, err := srv.provisionUser(ctx, &ExternalUserInfo{Email: "recreate-fallback@example.com", DisplayName: "Recreate"})
 	require.NoError(t, err)
@@ -563,13 +563,13 @@ func TestCustomDefaultUserRole_ReservedRoleNames(t *testing.T) {
 	assert.NotContains(t, names, customAdmin.Name)
 
 	// When default_user_role is unset (built-in "member"), updating the unrelated
-	// custom role named "member" to add skill.read must NOT be blocked by the guard.
+	// custom role named "member" to add skill.create must NOT be blocked by the guard.
 	srv.config.DefaultUserRole = ""
 	srv.config.UserAccessMode = "open"
 	rec := doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+customMember.ID, updateRoleDefinitionRequest{
 		Name:        "member",
 		Description: "unrelated custom role named member",
-		Permissions: []string{"user.read", "skill.read"},
+		Permissions: []string{"user.read", "skill.create"},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
@@ -680,21 +680,21 @@ func TestCustomDefaultUserRole_ExistingHolderGuardAfterRenameOrDefaultChange(t *
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	// Adding an unsupported #7779 permission to the renamed role must still be rejected.
+	// Adding an unsupported bare catalog write permission to the renamed role must still be rejected.
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
 		Name:        "holder-role-a-renamed",
-		Description: "attempt to add skill.read after rename",
-		Permissions: []string{"user.read", "skill.read"},
+		Description: "attempt to add skill.create after rename",
+		Permissions: []string{"user.read", "skill.create"},
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 
 	// 2. Move default_user_role to roleB: roleA still has a sentinel-binding holder,
-	// so adding template.list must still be rejected.
+	// so adding template.create must still be rejected.
 	srv.config.DefaultUserRole = roleB.Name
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
 		Name:        "holder-role-a-renamed",
-		Description: "attempt to add template.list after default changed",
-		Permissions: []string{"user.read", "template.list"},
+		Description: "attempt to add template.create after default changed",
+		Permissions: []string{"user.read", "template.create"},
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 
@@ -703,7 +703,7 @@ func TestCustomDefaultUserRole_ExistingHolderGuardAfterRenameOrDefaultChange(t *
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
 		Name:        "holder-role-a-renamed",
 		Description: "attempt while experiment off",
-		Permissions: []string{"user.read", "harness_config.read"},
+		Permissions: []string{"user.read", "harness_config.create"},
 	})
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 
@@ -714,7 +714,7 @@ func TestCustomDefaultUserRole_ExistingHolderGuardAfterRenameOrDefaultChange(t *
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/admin/roles/"+roleA.ID, updateRoleDefinitionRequest{
 		Name:        "holder-role-a-renamed",
 		Description: "no sentinel holders left",
-		Permissions: []string{"user.read", "skill.read"},
+		Permissions: []string{"user.read", "skill.create"},
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }

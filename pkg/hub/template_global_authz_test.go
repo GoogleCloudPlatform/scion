@@ -693,13 +693,12 @@ func TestGlobalTemplate_PlainPermissionsDeniedOnGlobalAllowedOnProject(t *testin
 
 	charlie := createNamedTestUser(t, s, "tmpl-plain-sys-charlie", store.UserRoleMember)
 	ensureHubMembership(ctx, s, charlie.ID)
-	createTestUserWithProjectRole(t, s, charlie.ID, charlie.Email, project.ID, store.ProjectRoleViewer)
 
 	customRole := &store.RoleDefinition{
 		ID:          tid("custom-plain-tmpl-crud"),
 		Name:        "custom-plain-tmpl-crud",
-		ScopeType:   store.RoleScopeSystem,
-		Permissions: []string{"template.create", "template.update", "template.delete"},
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read", "template.read", "template.list", "template.create", "template.update", "template.delete"},
 	}
 	_, err := s.CreateRoleDefinition(ctx, customRole)
 	require.NoError(t, err)
@@ -707,7 +706,8 @@ func TestGlobalTemplate_PlainPermissionsDeniedOnGlobalAllowedOnProject(t *testin
 		RoleDefinitionID: customRole.ID,
 		PrincipalType:    store.RoleBindingPrincipalUser,
 		PrincipalID:      charlie.ID,
-		ScopeType:        store.RoleScopeSystem,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          project.ID,
 		CreatedBy:        alice.ID,
 	})
 	require.NoError(t, err)

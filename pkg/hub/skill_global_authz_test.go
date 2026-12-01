@@ -695,17 +695,16 @@ func TestGlobalSkillUpdate_PlainSkillUpdateDeniedOnGlobal(t *testing.T) {
 	}
 	require.NoError(t, s.CreateSkill(ctx, projectSkill))
 
-	// Give Charlie project-member in project (no skill.update/delete) plus a
-	// custom system role with plain skill.update and skill.delete only.
+	// Give Charlie a custom project role with plain skill.update and skill.delete
+	// (no *_global twins).
 	charlie := createNamedTestUser(t, s, "plain-skill-sys-user", store.UserRoleMember)
 	ensureHubMembership(ctx, s, charlie.ID)
-	createTestUserWithProjectRole(t, s, charlie.ID, charlie.Email, project.ID, store.ProjectRoleMember)
 
 	customRole := &store.RoleDefinition{
 		ID:          tid("custom-plain-skill-rw"),
 		Name:        "custom-plain-skill-rw",
-		ScopeType:   store.RoleScopeSystem,
-		Permissions: []string{"skill.update", "skill.delete"},
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read", "skill.read", "skill.list", "skill.update", "skill.delete"},
 	}
 	_, err := s.CreateRoleDefinition(ctx, customRole)
 	require.NoError(t, err)
@@ -713,7 +712,8 @@ func TestGlobalSkillUpdate_PlainSkillUpdateDeniedOnGlobal(t *testing.T) {
 		RoleDefinitionID: customRole.ID,
 		PrincipalType:    store.RoleBindingPrincipalUser,
 		PrincipalID:      charlie.ID,
-		ScopeType:        store.RoleScopeSystem,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          project.ID,
 		CreatedBy:        alice.ID,
 	})
 	require.NoError(t, err)

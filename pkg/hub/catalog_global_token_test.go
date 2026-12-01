@@ -192,7 +192,9 @@ func TestSkillRegistryToken_RequiresRegisterSelector(t *testing.T) {
 
 	target, evidence, ok := routeGuardTarget(routeMetadataTable["/api/v1/skill-registries/"])
 	require.True(t, ok)
-	assert.Equal(t, hubScopedResource("skill", "hub"), target)
+	wantTarget := hubScopedResource("skill", "hub")
+	wantTarget.ScopeKind = store.SkillScopeGlobal
+	assert.Equal(t, wantTarget, target)
 	assert.False(t, evidence.IsCollectionLevel)
 
 	byID := "/api/v1/skill-registries/" + reg.ID

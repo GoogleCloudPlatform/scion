@@ -939,14 +939,56 @@ func registryResourceType(permissionID string) string {
 	return ""
 }
 
+// catalogCrossScopeRoles is the explicit allowlist of built-in system-scope
+// roles whose catalog permissions (skill, template, harness_config) may cross
+// into user- and project-scoped records. Every other system-scope candidate
+// binding — including built-in hub-member/hub-viewer, synthetic agent catalog
+// roles, and custom system-scope roles — is stripped for non-"global" catalog
+// targets so system-scope catalog grants stay contained to the global catalog.
+var catalogCrossScopeRoles = map[string]struct{}{
+	store.SystemRoleHubAdmin:   {},
+	store.SystemRoleSuperAdmin: {},
+}
+
+// filterHubWideCatalogGrants removes every system-scope candidate binding
+// unless the target catalog record is hub-wide (targetScope == globalScope) or
+// the binding's role is an elevated built-in in catalogCrossScopeRoles.
+// Project-scoped bindings are left untouched for the kernel's scopeApplies
+// check. Fails closed on empty/unrecognized targetScope, nil role definitions,
+// and non-built-in roles (role.System == false).
+func filterHubWideCatalogGrants(candidates []CandidateBinding, roleDefs map[string]*RolePermissions, targetScope, globalScope string) []CandidateBinding {
+	if len(candidates) == 0 {
+		return candidates
+	}
+	if targetScope == globalScope {
+		return candidates
+	}
+
+	filtered := make([]CandidateBinding, 0, len(candidates))
+	for _, cb := range candidates {
+		if cb.ScopeType == ScopeTypeSystem {
+			role := roleDefs[cb.RoleDefinitionID]
+			if role == nil || !role.System {
+				continue
+			}
+			if _, allowed := catalogCrossScopeRoles[role.RoleName]; !allowed {
+				continue
+			}
+		}
+		filtered = append(filtered, cb)
+	}
+	return filtered
+}
+
 // applyHubWideScopeFilters is the single shared dispatcher for the
-// curated-role scope filters: it strips a curated hub-member/hub-viewer (or
-// synthetic agent-catalog) system-scope candidate binding unless the
-// contemplated/actual target is genuinely the hub-wide catalog for that
-// resource type. Both Decide's kernel path (steps 5c/5d/5e) and
-// SystemAuthorityProof/MintTimeSystemGrant call this one function — not a
-// copy of filterHubWideSkillGrants/Template/HarnessConfig — so the two
-// paths cannot drift apart.
+// catalog scope filters: it strips every system-scope candidate binding
+// outside catalogCrossScopeRoles (hub-member, hub-viewer, custom system roles,
+// and the synthetic agent-catalog role) unless the contemplated/actual target
+// is genuinely the hub-wide ("global") catalog for that resource type. Both
+// Decide's kernel path (steps 5c/5d/5e) and SystemAuthorityProof/
+// MintTimeSystemGrant call this one function — not a copy of
+// filterHubWideSkillGrants/Template/HarnessConfig — so the two paths cannot
+// drift apart.
 func applyHubWideScopeFilters(candidates []CandidateBinding, roleDefs map[string]*RolePermissions, class ProjectTargetClass) []CandidateBinding {
 	switch class.ResourceType {
 	case permissions.ResourceSkill:
@@ -1269,21 +1311,19 @@ func (a *AuthzService) MintTimeSystemGrant(ctx context.Context, principal Princi
 	for _, ck := range classes {
 		class := ProjectTargetClass{ResourceType: resourceType}
 		switch ck {
-		case permissions.TargetClassKindGlobalCatalog:
-			switch resourceType {
-			case permissions.ResourceSkill:
-				class.ScopeKind = store.SkillScopeGlobal
-			case permissions.ResourceTemplate:
-				class.ScopeKind = store.TemplateScopeGlobal
-			case permissions.ResourceHarnessConfig:
-				class.ScopeKind = store.HarnessConfigScopeGlobal
-			}
+		case permissions.TargetClassKindGlobalCatalog, permissions.TargetClassKindHubResource:
+			// For catalog resource types (skill, template, harness_config),
+			// both TargetClassKindGlobalCatalog and TargetClassKindHubResource
+			// (e.g. skill.create_global, template.create_global, skill.register)
+			// target the hub-wide ("global") catalog. Set ScopeKind explicitly
+			// via globalCatalogScopeKind (shared with routeGuardTarget) so
+			// filterHubWideCatalogGrants does not fail closed on an empty
+			// scope for non-admin *_global / skill.register holders. Non-catalog
+			// hub resources get "" and pass through applyHubWideScopeFilters
+			// unchanged.
+			class.ScopeKind = globalCatalogScopeKind(resourceType)
 		case permissions.TargetClassKindProjectScoped:
 			class = ContemplatedProjectClass(permissionID)
-		case permissions.TargetClassKindHubResource:
-			// No curated hub-wide/project split for this resource type;
-			// applyHubWideScopeFilters passes candidates through unchanged
-			// regardless of ScopeKind. class stays {ResourceType, ""}.
 		default:
 			// An unrecognized TargetClassKind value (e.g. a future enum
 			// member this switch has not been updated for) must never

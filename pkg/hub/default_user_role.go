@@ -56,23 +56,19 @@ type EligibleDefaultRole struct {
 	Description string `json:"description,omitempty"`
 }
 
-// unsupportedDefaultUserRolePermissions lists catalog permissions that rely on
-// built-in-only scope filters and therefore cannot be carried by a custom
-// system-scope default user role (ptone/scion#7779, ptone/scion#8288).
-// Global-only write twins (skill.*_global, template.*_global) are permitted.
+// unsupportedDefaultUserRolePermissions lists bare catalog write permissions
+// that cannot be carried by a custom system-scope default user role
+// (ptone/scion#7779, ptone/scion#8288, ptone/scion#10374). Global-only write
+// twins (skill.*_global, template.*_global) and catalog read/list permissions
+// (skill.{read,list}, template.{read,list}, harness_config.{read,list} —
+// contained to the global catalog by filterHubWideCatalogGrants) are permitted.
 var unsupportedDefaultUserRolePermissions = map[string]struct{}{
-	"skill.read":            {},
-	"skill.list":            {},
 	"skill.create":          {},
 	"skill.update":          {},
 	"skill.delete":          {},
-	"template.read":         {},
-	"template.list":         {},
 	"template.create":       {},
 	"template.update":       {},
 	"template.delete":       {},
-	"harness_config.read":   {},
-	"harness_config.list":   {},
 	"harness_config.create": {},
 	"harness_config.update": {},
 	"harness_config.delete": {},

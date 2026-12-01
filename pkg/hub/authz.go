@@ -1017,14 +1017,17 @@ func (a *AuthzService) decide(ctx context.Context, request AuthzRequest) Decisio
 	}
 
 	// ── Step 5c/5d/5e: Hub-wide catalog scope containment (ptone/scion#1901,
-	// #1916) ───────────────────────────────────────────────────────────
-	// The curated hub-member/hub-viewer roles carry skill/template/
-	// harness_config read/list at system scope purely so every hub member
-	// can browse the hub-wide (global) catalog. That grant must not
-	// leak into user- or project-scoped records. applyHubWideScopeFilters
-	// (authz_boundary.go) is the single shared dispatcher for this rule —
-	// ptone/scion#2117's SystemAuthorityProof/MintTimeSystemGrant call the
-	// exact same function, so the two paths cannot drift apart.
+	// #1916, #10374) ────────────────────────────────────────────────────
+	// Non-admin system-scope roles (built-in hub-member/hub-viewer, synthetic
+	// agent-skill-catalog, and custom system-scope roles) may hold
+	// skill/template/harness_config permissions at system scope so callers can
+	// browse the hub-wide (global) catalog. Those grants must not leak into
+	// user- or project-scoped records; only built-in hub-admin and super-admin
+	// (catalogCrossScopeRoles) retain cross-scope catalog visibility.
+	// applyHubWideScopeFilters (authz_boundary.go) is the single shared
+	// dispatcher for this rule — ptone/scion#2117's SystemAuthorityProof /
+	// MintTimeSystemGrant call the exact same function, so the two paths
+	// cannot drift apart.
 	candidates = applyHubWideScopeFilters(candidates, roleDefs, ProjectTargetClass{ResourceType: request.Resource.Type, ScopeKind: request.Resource.ScopeKind})
 
 	// ── Step 6: Build resource context ────────────────────────────────
