@@ -283,6 +283,7 @@ func TestSCMSkillProvider_OldBrokerRefusalAllDispatchOps(t *testing.T) {
 		RuntimeBrokerID: project.DefaultRuntimeBrokerID,
 		AppliedConfig:   &store.AgentAppliedConfig{},
 	}
+	require.NoError(t, s.CreateAgent(ctx, agent))
 
 	for _, tc := range []struct {
 		name string
