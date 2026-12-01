@@ -18,8 +18,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
-	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
@@ -137,27 +135,6 @@ func MarshalChainProvenance(prov *ChainDecisionProvenance) json.RawMessage {
 	return json.RawMessage(b)
 }
 
-// MapLegacyToSteps returns the read-time chain projection of a legacy policy
-// (SP1 §1.3): [judgment?, violation]. Legacy rows are never rewritten.
-func MapLegacyToSteps(violationRule, systemOneRule string) []ChainStepSpec {
-	var out []ChainStepSpec
-	if strings.TrimSpace(systemOneRule) != "" {
-		out = append(out, ChainStepSpec{
-			ID:        "judgment",
-			Role:      StepRoleJudgment,
-			Dialect:   StepDialectSystemOne,
-			SystemOne: json.RawMessage(systemOneRule),
-		})
-	}
-	out = append(out, ChainStepSpec{
-		ID:      "violation",
-		Role:    StepRoleViolation,
-		Dialect: StepDialectCEL,
-		Expr:    violationRule,
-	})
-	return out
-}
-
 // IsCELChainSupported reports whether steps can be evaluated by the CEL-only
 // ChainRun runtime adapter (non-empty, within cap, every step CEL guard or
 // violation). Any judgment/system_one step or unknown role/dialect returns
@@ -175,38 +152,6 @@ func IsCELChainSupported(steps []ChainStepInput) bool {
 		}
 	}
 	return true
-}
-
-// LegacyReservedJudgmentNames returns the reserved legacy judgment-carry
-// variable names declared on legacy-mapped ChainRuns (Amendment A1 §5).
-func LegacyReservedJudgmentNames() []string {
-	return []string{"judgment_flags", "judgment_labels", "judgment_scores"}
-}
-
-// BuildLegacyJudgmentEnricherMap builds the strictly JSON-shaped reserved
-// judgment-carry map for legacy-mapped CEL steps (Amendment A1 §5, L19,
-// SEC-S2-L1). judgment_scores is always empty.
-func BuildLegacyJudgmentEnricherMap(j Judgments) map[string]any {
-	flags := make(map[string]bool, len(j.Flags))
-	maps.Copy(flags, j.Flags)
-
-	labels := make(map[string]string, len(j.Labels))
-	maps.Copy(labels, j.Labels)
-
-	scores := make(map[string]float64)
-	return map[string]any{
-		"judgment_flags":  flags,
-		"judgment_labels": labels,
-		"judgment_scores": scores,
-	}
-}
-
-type legacyJudgmentEnricher struct {
-	judgments Judgments
-}
-
-func (e legacyJudgmentEnricher) Additions(int, ruleengine.JudgmentView) (map[string]any, error) {
-	return BuildLegacyJudgmentEnricherMap(e.judgments), nil
 }
 
 // BuildChainEnricherMap builds the strictly JSON-shaped `chain` map for step
@@ -279,12 +224,8 @@ func NewPreRunChainProvenanceWithSource(source, engineClass, reason string) *Cha
 	}
 }
 
-func makeChainStepPolicy(steps []ChainStepInput) ruleengine.StepPolicy {
-	return makeChainStepPolicyWithRecorder(steps, nil)
-}
-
 // prepareCELChainEval normalizes ctx and runs the shared pre-run ctx/budget
-// checks for EvaluateLegacyCELChain, EvaluateChain, and EvaluateChainTest.
+// checks for EvaluateChain and EvaluateChainTest.
 func prepareCELChainEval(
 	ctx context.Context,
 	source string,
@@ -356,70 +297,6 @@ func (e *Evaluator) runCELChain(
 	}
 
 	return driveChainRunWithMeta(run, steps, rec, source, digest, rejectReason, rejectRemediation)
-}
-
-// EvaluateLegacyCELChain evaluates a legacy CEL-only policy (chain == NULL &&
-// system_one_rule == "") through ruleengine.ChainRun using MapLegacyToSteps
-// ([violation{id:"violation"}]) in the v1 CEL environment as a Source-form
-// Inline element (Amendment A1 §4 D1, lazy compile at reach charged to the
-// send tracker, per-policy cache scope ScopeForPolicy(policyID, revision),
-// reserved legacy judgment_* names bound via Enricher per A1 §5 / L19).
-//
-// Legacy-mapped evaluation is NOT gated by hub.message_policy_chains (SP1 §1.8).
-func (e *Evaluator) EvaluateLegacyCELChain(
-	ctx context.Context,
-	policyID string,
-	revision int64,
-	violationRule string,
-	rejectReason string,
-	rejectRemediation string,
-	facts Facts,
-	opts ...EvalOption,
-) Classification {
-	ctx, cfg, preErr := prepareCELChainEval(ctx, ChainSourceLegacyMapped, opts)
-	if preErr != nil {
-		return *preErr
-	}
-
-	mapped := MapLegacyToSteps(violationRule, "")
-	steps := make([]ChainStepInput, len(mapped))
-	elements := make([]ruleengine.ChainElement, len(mapped))
-	scope := ScopeForPolicy(policyID, revision)
-	envRef := ViolationEnvironmentRef()
-	for i, st := range mapped {
-		steps[i] = ChainStepInput{
-			ID:      st.ID,
-			Role:    st.Role,
-			Dialect: st.Dialect,
-			Expr:    st.Expr,
-		}
-		elements[i] = ruleengine.ChainElement{
-			Index:   i,
-			Dialect: ruleengine.DialectCEL,
-			Kind:    ruleengine.KindFilter,
-			Source: &ruleengine.ChainElementSource{
-				Expr:       st.Expr,
-				Scope:      scope,
-				Kind:       ruleengine.KindFilter,
-				EnvRef:     envRef,
-				EnvVersion: EnvironmentVersion,
-			},
-			Role: st.Role,
-		}
-	}
-
-	return e.runCELChain(
-		ctx,
-		steps,
-		elements,
-		legacyJudgmentEnricher{judgments: facts.Judgments},
-		LegacyReservedJudgmentNames(),
-		ChainSourceLegacyMapped,
-		rejectReason,
-		rejectRemediation,
-		facts,
-		cfg,
-	)
 }
 
 // EvaluateChain evaluates a CEL-only ordered rule chain through
@@ -494,28 +371,6 @@ func (e *Evaluator) EvaluateChain(
 		facts,
 		cfg,
 	)
-}
-
-// driveChainRun advances an inline-only authored ChainRun to completion and
-// fails closed if any PendingStep is ever issued.
-func driveChainRun(
-	run *ruleengine.ChainRun,
-	steps []ChainStepInput,
-	chainRejectReason string,
-	chainRejectRemediation string,
-) Classification {
-	return driveChainRunWithSource(run, steps, ChainSourceAuthored, chainRejectReason, chainRejectRemediation)
-}
-
-func driveChainRunWithSource(
-	run *ruleengine.ChainRun,
-	steps []ChainStepInput,
-	source string,
-	chainRejectReason string,
-	chainRejectRemediation string,
-) Classification {
-	digest, _ := ComputeChainDigest(chainStepSpecsFromInputs(steps), chainRejectReason, chainRejectRemediation)
-	return driveChainRunWithMeta(run, steps, nil, source, digest, chainRejectReason, chainRejectRemediation)
 }
 
 func driveChainRunWithMeta(

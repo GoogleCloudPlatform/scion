@@ -51,9 +51,8 @@ func newPolicyTypedMirrorEngine(t *testing.T, scope rulefacts.Scope) *celengine.
 //
 // Production messagepolicy environments remain untouched in R3-b (no adoption).
 func TestObject_AbsentIsError_NeverZero(t *testing.T) {
-	// Verify production environments are still untouched (empty Types).
-	assert.Empty(t, messagepolicy.Env().Types, "legacy message_policy v1 env must remain untyped")
-	assert.Empty(t, messagepolicy.ChainEnv().Types, "legacy message_policy_chain v2 env must remain untyped")
+	// Verify production chain environment is still untouched (empty Types).
+	assert.Empty(t, messagepolicy.ChainEnv().Types, "message_policy_chain v2 env must remain untyped")
 
 	boolKind := celengine.Kind{Name: "violation", Result: celengine.Bool()}
 

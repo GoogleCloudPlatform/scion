@@ -87,7 +87,7 @@ func startInProcessMessagePolicyE2EEnv(t *testing.T) *inProcessMessagePolicyE2EE
 	require.NoError(t, err)
 	srv.SetOperationalSettings(ops)
 
-	expDoc := fmt.Sprintf(`{"overrides":{%q:true,%q:true}}`, experiments.MessagePolicies, experiments.MessagePolicyChains)
+	expDoc := fmt.Sprintf(`{"overrides":{%q:true}}`, experiments.MessagePolicies)
 	_, err = ops.Update(ctx, "experiments", json.RawMessage(expDoc), "test-admin", ops.SectionRevision("experiments"), "managed")
 	require.NoError(t, err)
 

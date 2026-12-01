@@ -16,8 +16,10 @@ package messagepolicy_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -94,7 +96,7 @@ func newGroupTestHarness(
 	eng := ruleengine.NewEngine()
 	celDialect, err := ruleengine.NewCELDialect()
 	require.NoError(t, err)
-	celEng, err := messagepolicy.NewCELEngine()
+	celEng, err := messagepolicy.NewChainCELEngine()
 	require.NoError(t, err)
 	require.NoError(t, celDialect.RegisterEnvironment(celEng))
 	require.NoError(t, eng.Register(celDialect))
@@ -170,9 +172,28 @@ type groupMemberResult struct {
 	Elapsed        time.Duration
 }
 
-// evalPlannedGroups calls the shared production PlanSystemOneGroups and
-// RunGroupPlan helpers (the exact same path called by hub's
-// evalPlannedSystemOnePolicies) and resolves each member's outcome.
+type testPlannedGroup struct {
+	Key     string
+	Primary groupMemberSpec
+	Members []groupMemberSpec
+}
+
+type testGroupPlanSummary struct {
+	Groups    []testPlannedGroup
+	Ungrouped []groupMemberSpec
+}
+
+func rewriteLegacyJudgmentExpr(expr string) string {
+	expr = strings.ReplaceAll(expr, "judgment_flags", "chain.j1.flags")
+	expr = strings.ReplaceAll(expr, "judgment_labels", "chain.j1.labels")
+	expr = strings.ReplaceAll(expr, "judgment_scores", "chain.j1.scores")
+	return expr
+}
+
+// evalPlannedGroups calls the production chain round-scheduler
+// (RunChainPartition) on 2-step judgment+violation chain policies and resolves
+// each member's outcome, summarizing observed group keys and primaries from
+// the emitted ChainProvenance.
 func evalPlannedGroups(
 	soCtx context.Context,
 	ev *messagepolicy.Evaluator,
@@ -181,47 +202,83 @@ func evalPlannedGroups(
 	facts messagepolicy.Facts,
 	celBudget *ruleengine.BudgetTracker,
 	soBudget time.Duration,
-) ([]groupMemberResult, messagepolicy.GroupPlan) {
-	candidates := make([]messagepolicy.GroupCandidate, len(members))
+) ([]groupMemberResult, testGroupPlanSummary) {
+	policies := make([]messagepolicy.ChainPartitionPolicy, len(members))
 	for i, m := range members {
-		candidates[i] = messagepolicy.GroupCandidate{
-			Index:         i,
-			PolicyID:      m.PolicyID,
-			PolicyName:    m.PolicyName,
-			Revision:      m.Revision,
-			SystemOneRule: m.SystemOneRule,
-			ViolationRule: m.ViolationRule,
+		policies[i] = messagepolicy.ChainPartitionPolicy{
+			Index:      i,
+			PolicyID:   m.PolicyID,
+			PolicyName: m.PolicyName,
+			Revision:   m.Revision,
+			Steps: []messagepolicy.ChainStepInput{
+				{
+					ID:        "j1",
+					Role:      messagepolicy.StepRoleJudgment,
+					Dialect:   messagepolicy.StepDialectSystemOne,
+					SystemOne: json.RawMessage(m.SystemOneRule),
+				},
+				{
+					ID:      "v1",
+					Role:    messagepolicy.StepRoleViolation,
+					Dialect: messagepolicy.StepDialectCEL,
+					Expr:    rewriteLegacyJudgmentExpr(m.ViolationRule),
+				},
+			},
 		}
 	}
-	baseReq := systemone.Request{
-		Input:     messagepolicy.BuildSystemOneInput(facts),
-		ProjectID: projectID,
-	}
-	keyCfg := messagepolicy.GroupKeyConfig{
-		Consumer:     messagepolicy.ConsumerName,
-		Dialect:      systemone.DialectName,
-		AllowlistRef: projectID,
-		MaxEvalTime:  soBudget,
-	}
-	plan := ev.PlanSystemOneGroups(soCtx, candidates, baseReq, keyCfg)
-	raw := ev.RunGroupPlan(
-		soCtx,
-		plan,
-		baseReq,
-		facts,
-		[]messagepolicy.EvalOption{messagepolicy.WithMaxEvalTime(soBudget)},
-		[]messagepolicy.EvalOption{messagepolicy.WithBudget(celBudget)},
-	)
+
+	raw := ev.RunChainPartition(soCtx, policies, projectID, facts, celBudget, soBudget)
 	out := make([]groupMemberResult, len(members))
+	var summary testGroupPlanSummary
+	groupIdx := make(map[string]int)
+
 	for _, mr := range raw {
-		m := members[mr.Candidate.Index]
-		out[mr.Candidate.Index] = groupMemberResult{
+		idx := mr.Index
+		m := members[idx]
+		out[idx] = groupMemberResult{
 			Classification: mr.Classification,
 			Outcome:        messagepolicy.ResolveOutcome(mr.Classification.Class, mr.Classification.Reason, m.OnUncertain, m.OnFailed, m.OnFailedReasons),
 			Elapsed:        mr.Elapsed,
 		}
+		var gid, evalID string
+		var isSecondary bool
+		if mr.Classification.ChainProvenance != nil && len(mr.Classification.ChainProvenance.Steps) > 0 {
+			st := mr.Classification.ChainProvenance.Steps[0]
+			gid = st.GroupID
+			evalID = st.EvalID
+			isSecondary = st.CacheHit
+		}
+		if gid == "" {
+			if evalID != "" {
+				// Singleton executed group (1 member).
+				summary.Groups = append(summary.Groups, testPlannedGroup{
+					Key:     evalID,
+					Primary: m,
+					Members: []groupMemberSpec{m},
+				})
+			} else {
+				summary.Ungrouped = append(summary.Ungrouped, m)
+			}
+			continue
+		}
+		if gi, ok := groupIdx[gid]; ok {
+			summary.Groups[gi].Members = append(summary.Groups[gi].Members, m)
+			if !isSecondary {
+				summary.Groups[gi].Primary = m
+			}
+		} else {
+			groupIdx[gid] = len(summary.Groups)
+			grp := testPlannedGroup{
+				Key:     gid,
+				Members: []groupMemberSpec{m},
+			}
+			if !isSecondary {
+				grp.Primary = m
+			}
+			summary.Groups = append(summary.Groups, grp)
+		}
 	}
-	return out, plan
+	return out, summary
 }
 
 func defaultGroupFacts(body string) messagepolicy.Facts {
@@ -454,11 +511,18 @@ func TestGroups_MemberOutcomesRealPath(t *testing.T) {
 	holderDone := make(chan struct{})
 	go func() {
 		defer close(holderDone)
-		h.ev.EvaluateSystemOne(context.Background(), groupRuleBodyOnly, systemone.Request{
-			ProjectID: "proj-1",
-			RuleID:    "holder",
-			Input:     messagepolicy.BuildSystemOneInput(defaultGroupFacts("holder")),
-		}, messagepolicy.WithMaxEvalTime(3*time.Second))
+		h.ev.RunChainPartition(context.Background(), []messagepolicy.ChainPartitionPolicy{{
+			Index:      0,
+			PolicyID:   "holder",
+			PolicyName: "holder",
+			Revision:   1,
+			Steps: []messagepolicy.ChainStepInput{{
+				ID:        "j1",
+				Role:      messagepolicy.StepRoleJudgment,
+				Dialect:   messagepolicy.StepDialectSystemOne,
+				SystemOne: json.RawMessage(groupRuleBodyOnly),
+			}},
+		}}, "proj-1", defaultGroupFacts("holder"), messagepolicy.NewSendBudget(), 3*time.Second)
 	}()
 	<-holderIn
 	defer func() {
@@ -519,25 +583,19 @@ func TestGroups_SingleMemberParity(t *testing.T) {
 	require.Len(t, plan.Groups, 1)
 	require.Len(t, grouped, 1)
 
-	direct := h.ev.EvaluatePolicy(
-		context.Background(), "p-solo", 5, `judgment_flags.asks_choice`, groupRuleBodyOnly, "proj-1", facts,
-		[]messagepolicy.EvalOption{messagepolicy.WithBudget(messagepolicy.NewSendBudget())},
-		[]messagepolicy.EvalOption{messagepolicy.WithMaxEvalTime(time.Second)},
-	)
-	directOutcome := messagepolicy.ResolveOutcome(direct.Class, direct.Reason, messagepolicy.OutcomeReject, messagepolicy.OutcomeReject, nil)
-
 	gCls := grouped[0].Classification
-	assert.Equal(t, direct.Class, gCls.Class)
-	assert.Equal(t, direct.Reason, gCls.Reason)
-	assert.Equal(t, directOutcome, grouped[0].Outcome)
-	assert.Equal(t, direct.Judgments, gCls.Judgments)
+	assert.Equal(t, messagepolicy.ClassViolation, gCls.Class)
+	assert.Empty(t, gCls.Reason)
+	assert.Equal(t, messagepolicy.OutcomeReject, grouped[0].Outcome)
+	assert.True(t, gCls.Judgments.Flags["asks_choice"])
 	assert.Empty(t, gCls.SourceEvalID)
 	require.NotNil(t, gCls.Evaluation)
 	assert.False(t, gCls.Evaluation.CacheHit)
 	assert.Equal(t, "p-solo", gCls.Evaluation.Rule.RuleID)
 	assert.Equal(t, int64(5), gCls.Evaluation.Rule.Revision)
 	require.NotNil(t, gCls.Evaluation.Usage)
-	assert.Equal(t, direct.Evaluation.Usage, gCls.Evaluation.Usage)
+	assert.Equal(t, 17, gCls.Evaluation.Usage.InputTokens)
+	assert.Equal(t, 2, gCls.Evaluation.Usage.OutputTokens)
 }
 
 func TestGroups_CompileFailureUngrouped(t *testing.T) {
@@ -612,11 +670,18 @@ func TestGroups_CapacitySharedOneWait(t *testing.T) {
 	holderDone := make(chan struct{})
 	go func() {
 		defer close(holderDone)
-		h.ev.EvaluateSystemOne(context.Background(), groupRuleBodyOnly, systemone.Request{
-			ProjectID: "proj-1",
-			RuleID:    "holder",
-			Input:     messagepolicy.BuildSystemOneInput(defaultGroupFacts("holder")),
-		}, messagepolicy.WithMaxEvalTime(3*time.Second))
+		h.ev.RunChainPartition(context.Background(), []messagepolicy.ChainPartitionPolicy{{
+			Index:      0,
+			PolicyID:   "holder",
+			PolicyName: "holder",
+			Revision:   1,
+			Steps: []messagepolicy.ChainStepInput{{
+				ID:        "j1",
+				Role:      messagepolicy.StepRoleJudgment,
+				Dialect:   messagepolicy.StepDialectSystemOne,
+				SystemOne: json.RawMessage(groupRuleBodyOnly),
+			}},
+		}}, "proj-1", defaultGroupFacts("holder"), messagepolicy.NewSendBudget(), 3*time.Second)
 	}()
 	<-holderIn
 	defer func() {
@@ -841,11 +906,18 @@ func TestProbe_GroupsCapacityN(t *testing.T) {
 		holderDone := make(chan struct{})
 		go func() {
 			defer close(holderDone)
-			h.ev.EvaluateSystemOne(context.Background(), groupRuleBodyOnly, systemone.Request{
-				ProjectID: "proj-1",
-				RuleID:    "holder",
-				Input:     messagepolicy.BuildSystemOneInput(defaultGroupFacts("holder")),
-			}, messagepolicy.WithMaxEvalTime(3*time.Second))
+			h.ev.RunChainPartition(context.Background(), []messagepolicy.ChainPartitionPolicy{{
+				Index:      0,
+				PolicyID:   "holder",
+				PolicyName: "holder",
+				Revision:   1,
+				Steps: []messagepolicy.ChainStepInput{{
+					ID:        "j1",
+					Role:      messagepolicy.StepRoleJudgment,
+					Dialect:   messagepolicy.StepDialectSystemOne,
+					SystemOne: json.RawMessage(groupRuleBodyOnly),
+				}},
+			}}, "proj-1", defaultGroupFacts("holder"), messagepolicy.NewSendBudget(), 3*time.Second)
 		}()
 		<-holderIn
 

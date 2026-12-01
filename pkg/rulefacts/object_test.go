@@ -134,8 +134,8 @@ func TestTypeSet_Golden_TriggerChat(t *testing.T) {
 	assertTypeSetGolden(t, rulefacts.ScopeTriggerChat)
 }
 
-func TestTypeSet_LegacyAndInvalidAreNil(t *testing.T) {
-	assert.Nil(t, rulefacts.TypeSet(rulefacts.ScopeLegacyPolicyV1))
+func TestTypeSet_InvalidScopeIsNil(t *testing.T) {
+	assert.Nil(t, rulefacts.TypeSet(rulefacts.Scope("legacy_policy_v1")))
 	assert.Nil(t, rulefacts.TypeSet(rulefacts.Scope("unknown")))
 }
 
@@ -1136,15 +1136,7 @@ func TestValueDependent_AbsentByValue(t *testing.T) {
 	assert.True(t, b)
 }
 
-func TestLegacyEnvsUnchanged(t *testing.T) {
-	legacyVars := rulefacts.Declarations(rulefacts.ScopeLegacyPolicyV1, rulefacts.NamingLegacyPolicyV1)
-	require.NotEmpty(t, legacyVars)
-	for _, v := range legacyVars {
-		assert.False(t, strings.HasPrefix(v.Type.String(), "object("),
-			"legacy variable %q must remain frozen as map/scalar, got %s", v.Name, v.Type.String())
-	}
-	assert.Nil(t, rulefacts.TypeSet(rulefacts.ScopeLegacyPolicyV1))
-
+func TestCanonicalScopeDeclarations_MatchTypeSet(t *testing.T) {
 	// Canonical scopes under NamingPolicy emit declared object types matching TypeSet.
 	for _, sc := range rulefacts.AllScopes {
 		vars := rulefacts.Declarations(sc, rulefacts.NamingPolicy)

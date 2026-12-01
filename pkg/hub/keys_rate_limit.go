@@ -92,7 +92,7 @@ func newKeysRateLimiterWithClock(ratePerSecond, burst float64, now func() time.T
 // meaningful backoff signal).
 //
 // Allow is a single-bucket convenience built on reserve, used by single-bucket
-// production callers (such as allowMessagePolicyLiveTest) and by tests to
+// production callers (such as allowMessagePolicyLiveTestN) and by tests to
 // drain or probe a single bucket. A caller that must check two independent
 // limiters together and consume from neither unless both allow (as
 // ExecuteAgentKeys does for its principal+project and target buckets) must use

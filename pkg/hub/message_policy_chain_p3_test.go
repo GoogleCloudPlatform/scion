@@ -26,170 +26,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-
-func TestChainConvert_LegacyToChainAndGuards(t *testing.T) {
-	f := newMPChainP1Fixture(t, true, true)
-	ctx := context.Background()
-	base := "/api/v1/projects/" + f.project.ID + "/message-policies"
-
-	steps := []store.MessagePolicyStep{
-		{
-			ID:      "only_user",
-			Role:    store.MessagePolicyStepRoleGuard,
-			Dialect: store.MessagePolicyStepDialectCEL,
-			Expr:    `surface == "agent_to_user"`,
-		},
-		{
-			ID:          "no_secret",
-			Role:        store.MessagePolicyStepRoleViolation,
-			Dialect:     store.MessagePolicyStepDialectCEL,
-			Expr:        `message.body.contains("SECRET")`,
-			Reason:      "Step blocked secret.",
-			Remediation: "Remove secret.",
-		},
-	}
-
-	// Seed a legacy policy with system_one_refs and custom reject_reason/remediation
-	// to verify conversion clears system_one_refs and moves reasons to chain level.
-	legacy := &store.MessagePolicy{
-		ProjectID:         f.project.ID,
-		Name:              "legacy-convert-ok",
-		Enabled:           true,
-		Mode:              store.MessagePolicyModeEnforce,
-		Scope:             store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule:     `message.body.contains("OLD_RULE")`,
-		SystemOneRule:     `{"version":1,"inputs":["message.body"],"questions":[]}`,
-		SystemOneRefs:     []string{"inst-legacy"},
-		OnUncertain:       store.MessagePolicyOutcomeReject,
-		OnFailed:          store.MessagePolicyOutcomeReject,
-		RejectReason:      "Inherited legacy reason",
-		RejectRemediation: "Inherited legacy remediation",
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacy))
-	require.Equal(t, int64(1), legacy.Revision)
-
-	// 1. Stale expected_revision -> 409 revision_conflict; row remains legacy.
-	rr := f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-		Steps:            &steps,
-		ExpectedRevision: 99,
-	})
-	assert.Equal(t, http.StatusConflict, rr.Code)
-	assert.Contains(t, rr.Body.String(), ErrCodeRevisionConflict)
-	stillLegacy, err := f.s.GetMessagePolicy(ctx, legacy.ID)
-	require.NoError(t, err)
-	assert.Nil(t, stillLegacy.Chain)
-	assert.Equal(t, int64(1), stillLegacy.Revision)
-
-	// 2. Mixing steps with explicit violation_rule or system_one_rule -> 400 validation_error.
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, map[string]any{
-		"steps":             steps,
-		"violation_rule":    "true",
-		"expected_revision": 1,
-	})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), ErrCodeValidationError)
-
-	// 3. Flag off -> convert returns 400 experiment_disabled.
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, false)
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-		Steps:            &steps,
-		ExpectedRevision: 1,
-	})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), ErrCodeExperimentDisabled)
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, true)
-
-	// 4. Valid convert with matching expected_revision -> 200, single revision bump (1->2),
-	// sentinel in DB row, legacy reject_reason/remediation not inherited when omitted, system_one_refs cleared.
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, PatchMessagePolicyRequest{
-		Steps:            &steps,
-		ExpectedRevision: 1,
-	})
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-
-	var resp MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
-	assert.Equal(t, int64(2), resp.Revision)
-	assert.NotContains(t, rr.Body.String(), `"chain_source"`)
-	require.Len(t, resp.Steps, 2)
-	assert.Empty(t, resp.RejectReason)
-	assert.Empty(t, resp.RejectRemediation)
-	assert.Empty(t, resp.SystemOneRefs)
-	assert.Empty(t, resp.ViolationRule)
-	assert.Nil(t, resp.Chain)
-
-	stored, err := f.s.GetMessagePolicy(ctx, legacy.ID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), stored.Revision)
-	require.NotNil(t, stored.Chain)
-	assert.Equal(t, store.MessagePolicyChainVersion, stored.Chain.Version)
-	assert.Empty(t, stored.Chain.RejectReason)
-	assert.Empty(t, stored.Chain.RejectRemediation)
-	assert.Equal(t, messagepolicy.ChainLegacySentinelViolationRule, stored.ViolationRule)
-	assert.Empty(t, stored.SystemOneRule)
-	assert.Empty(t, stored.SystemOneRefs)
-	assert.Equal(t, messagepolicy.ChainLegacySentinelRejectReason("legacy-convert-ok"), stored.RejectReason)
-	assert.Empty(t, stored.RejectRemediation)
-
-	// 5. No chain -> legacy path: setting violation_rule or system_one_rule on chain policy -> 400.
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, map[string]any{"violation_rule": "false"})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), ErrCodeValidationError)
-
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacy.ID, map[string]any{"system_one_rule": `{"version":1}`})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), ErrCodeValidationError)
-
-	// 6. W phase scope: converting shadow and agent_dm legacy policies succeeds (200);
-	// judgment step remains 400 not_yet_supported.
-	legacyShadow := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "legacy-shadow",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeShadow,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `false`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyShadow))
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyShadow.ID, PatchMessagePolicyRequest{Steps: &steps, ExpectedRevision: 1})
-	assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-
-	legacyDM := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "legacy-dm",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentDM}},
-		ViolationRule: `false`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyDM))
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyDM.ID, PatchMessagePolicyRequest{Steps: &steps, ExpectedRevision: 1})
-	assert.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-
-	judgmentSteps := []store.MessagePolicyStep{
-		{ID: "j1", Role: store.MessagePolicyStepRoleJudgment, Dialect: store.MessagePolicyStepDialectSystemOne, SystemOne: json.RawMessage(`{}`)},
-		{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `true`},
-	}
-	legacyForJdg := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "legacy-jdg",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `false`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyForJdg))
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyForJdg.ID, PatchMessagePolicyRequest{Steps: &judgmentSteps, ExpectedRevision: 1})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), messagepolicy.ErrCodeUnsupportedDialect)
-}
 
 func TestChainSentinel_LegacyColumns(t *testing.T) {
 	f := newMPChainP1Fixture(t, true, true)
@@ -277,27 +116,6 @@ func TestChainSentinel_LegacyColumns(t *testing.T) {
 	rr = f.ownerReq(t, http.MethodGet, base, nil)
 	require.Equal(t, http.StatusOK, rr.Code)
 	assertSentinelHidden(t, rr.Body.String(), newName)
-
-	// 6. Convert -> sentinel written in DB and hidden in response.
-	convPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "sentinel-convert",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `false`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		Revision:      1,
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, convPol))
-
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+convPol.ID, PatchMessagePolicyRequest{
-		Steps:            &reordered,
-		ExpectedRevision: 1,
-	})
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	assertSentinelHidden(t, rr.Body.String(), "sentinel-convert")
-	assertSentinelInDB(t, convPol.ID, "sentinel-convert")
 }
 
 func TestTest_PerStep(t *testing.T) {
@@ -503,12 +321,6 @@ func TestTest_PerStep(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rrOn.Code, rrOn.Body.String())
 	assert.Contains(t, rrOn.Body.String(), ErrCodeValidationError)
 	assert.Contains(t, rrOn.Body.String(), "violation_rule")
-
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, false)
-	rrOff := f.ownerReq(t, http.MethodPost, base+"/test", legacyTestReq)
-	assert.Equal(t, http.StatusBadRequest, rrOff.Code, rrOff.Body.String())
-	assert.Contains(t, rrOff.Body.String(), ErrCodeValidationError)
-	assert.Contains(t, rrOff.Body.String(), "violation_rule")
 }
 
 func TestChainReject422_StepRoleDetails(t *testing.T) {
@@ -537,19 +349,6 @@ func TestChainReject422_StepRoleDetails(t *testing.T) {
 		RejectReason: "Chain fallback.",
 	})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
-
-	// Also seed a legacy policy matching E1 directly in the store (runtime evaluation unchanged).
-	legacyPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "legacy-422-details",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `message.body.contains("LEGACY_BLOCK")`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "Legacy rejected.",
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyPol))
 
 	// 1. E1 authored chain reject -> 422 details carry step and role.
 	rr = f.sendOutbound(t, OutboundMessageRequest{
@@ -605,165 +404,16 @@ func TestChainReject422_StepRoleDetails(t *testing.T) {
 	assert.Equal(t, http.StatusUnprocessableEntity, dmErr.HTTPStatus)
 	assert.Equal(t, "block_token", dmErr.Details["step"])
 	assert.Equal(t, store.MessagePolicyStepRoleViolation, dmErr.Details["role"])
-
-	// 4. Legacy reject -> 422 details MUST NOT carry step or role.
-	rr = f.sendOutbound(t, OutboundMessageRequest{
-		Recipient: "user:" + f.alice.ID,
-		Msg:       "contains LEGACY_BLOCK",
-	})
-	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
-	body.Error.Details = nil
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
-	assert.Equal(t, "Legacy rejected.", body.Error.Message)
-	assert.Equal(t, "legacy-422-details", body.Error.Details["policy"])
-	assert.NotContains(t, body.Error.Details, "step")
-	assert.NotContains(t, body.Error.Details, "role")
 }
 
-func TestChainDisabledFlag(t *testing.T) {
+func TestChainDisableOnlyPatch_SkipsFullRevalidation(t *testing.T) {
 	f := newMPChainP1Fixture(t, true, true)
 	ctx := context.Background()
 	base := "/api/v1/projects/" + f.project.ID + "/message-policies"
-
-	steps := []store.MessagePolicyStep{
-		{
-			ID:      "v1",
-			Role:    store.MessagePolicyStepRoleViolation,
-			Dialect: store.MessagePolicyStepDialectCEL,
-			Expr:    `false`,
-		},
-	}
-
-	// Create two chain policies: one on_failed=admit, one on_failed=reject.
-	rr := f.ownerReq(t, http.MethodPost, base, CreateMessagePolicyRequest{
-		Name:     "chain-admit-on-disabled",
-		Mode:     store.MessagePolicyModeEnforce,
-		Scope:    store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		Steps:    steps,
-		OnFailed: store.MessagePolicyOutcomeAdmit,
-	})
-	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
-	var admitPol MessagePolicyResponse
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &admitPol))
-
-	// Seed a legacy policy directly in the store that must stay unaffected when chains flag is off.
-	legacyPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "legacy-unaffected",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `message.body.contains("LEGACY_HIT")`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "Legacy active",
-		Revision:      1,
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyPol))
-
-	// Turn chains flag OFF.
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, false)
-
-	// 1. Existing chain with on_failed=admit -> admits with failed/chain_disabled (never falls back to sentinel!).
-	rr = f.sendOutbound(t, OutboundMessageRequest{
-		Recipient: "user:" + f.alice.ID,
-		Msg:       "clean message",
-	})
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	decs, err := f.s.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
-		ProjectID: f.project.ID,
-		PolicyID:  admitPol.ID,
-	}, store.ListOptions{Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, decs.Items, 1)
-	assert.Equal(t, store.MessagePolicyClassFailed, decs.Items[0].Class)
-	assert.Equal(t, messagepolicy.ReasonChainDisabled, decs.Items[0].CELErrorReason)
-	assert.Equal(t, store.MessagePolicyActionAdmitted, decs.Items[0].Action)
-
-	// Legacy policy still enforces while chains flag is off.
-	rr = f.sendOutbound(t, OutboundMessageRequest{
-		Recipient: "user:" + f.alice.ID,
-		Msg:       "contains LEGACY_HIT",
-	})
-	require.Equal(t, http.StatusUnprocessableEntity, rr.Code)
-	assert.Contains(t, rr.Body.String(), "Legacy active")
-
-	// Seed a chain policy with on_failed=reject -> rejects with failed/chain_disabled.
-	rejectPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "chain-reject-on-disabled",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
-		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("chain-reject-on-disabled"),
-		Chain: &store.MessagePolicyChain{
-			Version: store.MessagePolicyChainVersion,
-			Steps:   steps,
-		},
-		OnFailed: store.MessagePolicyOutcomeReject,
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, rejectPol))
-
-	rr = f.sendOutbound(t, OutboundMessageRequest{
-		Recipient: "user:" + f.alice.ID,
-		Msg:       "clean message blocked by on_failed=reject",
-	})
-	require.Equal(t, http.StatusUnprocessableEntity, rr.Code)
-	decs, err = f.s.ListMessagePolicyDecisions(ctx, store.MessagePolicyDecisionFilter{
-		ProjectID: f.project.ID,
-		PolicyID:  rejectPol.ID,
-	}, store.ListOptions{Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, decs.Items, 1)
-	assert.Equal(t, store.MessagePolicyClassFailed, decs.Items[0].Class)
-	assert.Equal(t, messagepolicy.ReasonChainDisabled, decs.Items[0].CELErrorReason)
-	assert.Equal(t, store.MessagePolicyActionRejected, decs.Items[0].Action)
-
-	// 2. Flag off: create, convert, reorder/step edit, description edit, and /test on chain input -> 400 experiment_disabled.
-	rr = f.ownerReq(t, http.MethodPost, base, CreateMessagePolicyRequest{
-		Name:     "blocked-create",
-		Mode:     store.MessagePolicyModeEnforce,
-		Scope:    store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		Steps:    steps,
-		OnFailed: store.MessagePolicyOutcomeReject,
-	})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), ErrCodeExperimentDisabled)
-
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+legacyPol.ID, PatchMessagePolicyRequest{Steps: &steps, ExpectedRevision: 1})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), ErrCodeExperimentDisabled)
-
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+admitPol.ID, PatchMessagePolicyRequest{Steps: &steps})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), ErrCodeExperimentDisabled)
-
-	rr = f.ownerReq(t, http.MethodPost, base+"/"+admitPol.ID+"/test", TestMessagePolicyRequest{
-		Sample: &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "hi"},
-	})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), ErrCodeExperimentDisabled)
-
-	rr = f.ownerReq(t, http.MethodPost, base+"/test", TestMessagePolicyRequest{
-		Mode:     store.MessagePolicyModeEnforce,
-		Steps:    steps,
-		OnFailed: store.MessagePolicyOutcomeReject,
-		Sample:   &MessagePolicyTestSample{Surface: store.MessagePolicySurfaceAgentToUser, Body: "hi"},
-	})
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-	assert.Contains(t, rr.Body.String(), ErrCodeExperimentDisabled)
-
-	// 3. Flag off: disable-only PATCH and DELETE stay allowed.
 	disabled := false
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+rejectPol.ID, PatchMessagePolicyRequest{Enabled: &disabled})
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-
-	rr = f.ownerReq(t, http.MethodDelete, base+"/"+rejectPol.ID, nil)
-	assert.Equal(t, http.StatusNoContent, rr.Code)
 
 	// 4. Flag ON: disable-only PATCH succeeds even when the stored chain would no longer validate
 	// (P1 audit recommendation + EM decision #4).
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, true)
 	invalidStoredChain := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "stored-invalid-chain",
@@ -784,7 +434,7 @@ func TestChainDisabledFlag(t *testing.T) {
 
 	// Non-disable edit on the invalid stored chain fails validation (400).
 	desc := "should fail validation"
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+invalidStoredChain.ID, PatchMessagePolicyRequest{Description: &desc})
+	rr := f.ownerReq(t, http.MethodPatch, base+"/"+invalidStoredChain.ID, PatchMessagePolicyRequest{Description: &desc})
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 
 	// Disable-only PATCH succeeds (200) even with flag ON.
@@ -798,6 +448,23 @@ func TestChainDisabledFlag(t *testing.T) {
 	// combining enabled:false with any other mutable field (mode, scope, steps,
 	// violation_rule, or on_failed_reasons) must NOT bypass full chain validation
 	// and must leave the stored policy unchanged at the same revision.
+	admitPol := &store.MessagePolicy{
+		ProjectID:     f.project.ID,
+		Name:          "p3-neg-disable-target",
+		Enabled:       true,
+		Mode:          store.MessagePolicyModeEnforce,
+		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
+		ViolationRule: messagepolicy.ChainLegacySentinelViolationRule,
+		RejectReason:  messagepolicy.ChainLegacySentinelRejectReason("p3-neg-disable-target"),
+		Chain: &store.MessagePolicyChain{
+			Version: store.MessagePolicyChainVersion,
+			Steps: []store.MessagePolicyStep{
+				{ID: "v1", Role: store.MessagePolicyStepRoleViolation, Dialect: store.MessagePolicyStepDialectCEL, Expr: `message.body.contains("BLOCK")`},
+			},
+		},
+		OnFailed: store.MessagePolicyOutcomeAdmit,
+	}
+	require.NoError(t, f.s.CreateMessagePolicy(ctx, admitPol))
 	beforeNeg, err := f.s.GetMessagePolicy(ctx, admitPol.ID)
 	require.NoError(t, err)
 	require.True(t, beforeNeg.Enabled)

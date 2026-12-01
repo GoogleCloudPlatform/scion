@@ -35,11 +35,9 @@ import (
 
 func newTestChainEvaluator(t *testing.T) *messagepolicy.Evaluator {
 	t.Helper()
-	celV1, err := messagepolicy.NewCELEngine()
-	require.NoError(t, err)
 	celV2, err := messagepolicy.NewChainCELEngine()
 	require.NoError(t, err)
-	dial, err := ruleengine.NewCELDialect(celV1, celV2)
+	dial, err := ruleengine.NewCELDialect(celV2)
 	require.NoError(t, err)
 	eng := ruleengine.NewEngine()
 	require.NoError(t, eng.Register(dial))

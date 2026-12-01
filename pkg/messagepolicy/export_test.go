@@ -17,10 +17,10 @@ package messagepolicy
 import "github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
 
 // NewDefault builds a standalone *Evaluator backed by a fresh *ruleengine.Engine
-// with the message_policy v1 CEL environment registered and ConsumerName granted
-// DialectCEL (no I/O). Compiled only for package messagepolicy tests.
+// with the message_policy_chain v2 CEL environment registered and ConsumerName
+// granted DialectCEL (no I/O). Compiled only for package messagepolicy tests.
 func NewDefault() (*Evaluator, error) {
-	celEng, err := NewCELEngine()
+	celEng, err := NewChainCELEngine()
 	if err != nil {
 		return nil, err
 	}

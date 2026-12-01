@@ -95,10 +95,20 @@ const (
 	MessagePolicyStepDialectCEL       = "cel"
 	MessagePolicyStepDialectSystemOne = "system_one"
 
-	// MessagePolicyChainSource constants distinguish authored chains from
-	// read-time mapped legacy policies on GET responses (SP1 §1.2).
-	MessagePolicyChainSourceAuthored     = "authored"
-	MessagePolicyChainSourceLegacyMapped = "legacy_mapped"
+	// MutationTypeMessagePolicyLegacyDeleted is the MutationAudit mutation_type
+	// recorded for each old-format (chain IS NULL) message policy deleted by
+	// startup cleanup.
+	MutationTypeMessagePolicyLegacyDeleted = "message_policy.legacy_deleted"
+
+	// MutationTypeMessagePolicyFlagFoldActivated is the MutationAudit
+	// mutation_type recorded once per previously-gated chain policy when
+	// hub.message_policy_chains is folded into hub.message_policies.
+	MutationTypeMessagePolicyFlagFoldActivated = "message_policy.flag_fold_activated"
+
+	// HubSettingsMessagePolicyFlagFoldSection is the non-operational
+	// hub_settings section recording that AuditFlagFoldedMessagePolicies has
+	// completed. Older binaries ignore unregistered non-operational sections.
+	HubSettingsMessagePolicyFlagFoldSection = "migration:message_policy_chains_flag_fold"
 )
 
 // IsValidMessagePolicyName reports whether name is a canonical slug suitable
@@ -474,6 +484,17 @@ func (t MessagePolicyDecisionTrim) TotalDeleted() int {
 	return t.AgedDeleted + t.OverflowDeleted
 }
 
+// LegacyPolicyDeletion summarizes one old-format (chain IS NULL) message policy
+// row deleted by DeleteLegacyMessagePolicies. Carries identity and metadata
+// only — never rule text or message content.
+type LegacyPolicyDeletion struct {
+	PolicyID  string `json:"policy_id"`
+	ProjectID string `json:"project_id"`
+	Name      string `json:"name"`
+	Mode      string `json:"mode"`
+	Enabled   bool   `json:"enabled"`
+}
+
 // MessagePolicyStore defines persistence operations for project-scoped message
 // policies and their content-free decision records (ptone/scion#8047).
 type MessagePolicyStore interface {
@@ -520,4 +541,19 @@ type MessagePolicyStore interface {
 	// above maxRowsPerProject (when maxRowsPerProject > 0), in bounded batches
 	// safe on both SQLite and PostgreSQL.
 	TrimMessagePolicyDecisions(ctx context.Context, now time.Time, maxAge time.Duration, maxRowsPerProject int) (MessagePolicyDecisionTrim, error)
+
+	// DeleteLegacyMessagePolicies deletes all old-format message_policies rows
+	// (WHERE chain IS NULL) and writes one content-free MutationAudit record per
+	// deleted row in a single database transaction. Runs on every startup with
+	// no completion marker; returns an empty slice and nil error when no legacy
+	// rows exist.
+	DeleteLegacyMessagePolicies(ctx context.Context) ([]LegacyPolicyDeletion, error)
+
+	// AuditFlagFoldedMessagePolicies writes one content-free MutationAudit record
+	// per previously-gated chain policy (when persisted hub.message_policy_chains
+	// was not explicitly enabled) together with a durable non-operational marker
+	// in hub_settings in a single database transaction. Never modifies retained
+	// message_policies rows or the persisted experiments setting. Subsequent calls
+	// after the marker is committed are a no-op returning (0, nil).
+	AuditFlagFoldedMessagePolicies(ctx context.Context) (int, error)
 }

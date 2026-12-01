@@ -105,8 +105,22 @@ func (e *Evaluator) CompileChainJudgment(ctx context.Context, rawRule string) (r
 	return e.engine.Compile(ctx, systemone.DialectName, rawRule, ruleengine.KindJudgment, SystemOneEnvironmentRef())
 }
 
+// celProgramReferencesMessageBody reports whether prog's checked AST references
+// message.body via message.body, message["body"], has(message.body),
+// "body" in message, comprehensions/macros, or any non-literal dynamic key /
+// whole-map use of message. Fail-safe: returns true if the checked AST is
+// missing or cannot be inspected.
+func celProgramReferencesMessageBody(prog celengine.Program) bool {
+	keys, dynamic, err := prog.MapKeyAccesses("message")
+	if err != nil || dynamic {
+		return true
+	}
+	return slices.Contains(keys, "body")
+}
+
 type chainEnricher struct {
-	steps []ChainStepInput
+	steps              []ChainStepInput
+	bodyTruncatedSteps map[int]bool
 }
 
 func (e chainEnricher) Additions(step int, j ruleengine.JudgmentView) (map[string]any, error) {
@@ -116,6 +130,18 @@ func (e chainEnricher) Additions(step int, j ruleengine.JudgmentView) (map[strin
 	// with different prior judgments to fail with incompatible_group (Audit M1).
 	if step >= 0 && step < len(e.steps) && e.steps[step].Role == StepRoleJudgment {
 		return nil, nil
+	}
+	// Oversize body guard for mixed judgment chains (R-C / audit-rcrf):
+	// when the message body exceeds MaxBodyBytes, any reached CEL step whose
+	// checked AST references message.body fails closed as body_truncated before
+	// CEL evaluation so a padded tail can never bypass a body-referencing CEL
+	// rule by evaluating only the 16 KiB prefix. Unreached steps (e.g. skipped
+	// by an earlier guard) never hit Additions.
+	if e.bodyTruncatedSteps[step] {
+		return nil, &ruleengine.FailedError{
+			Reason: ReasonBodyTruncated,
+			Cause:  errors.New("messagepolicy: message.body exceeds MaxBodyBytes"),
+		}
 	}
 	return map[string]any{
 		"chain": BuildChainEnricherMap(e.steps, j),
@@ -470,13 +496,25 @@ func classifyChainResultWithMeta(
 		if durMs < 0 {
 			durMs = 0
 		}
+		// Consumer-local provenance mapping (arch-policy-chain): when a CEL step
+		// fails through the oversize-body enricher guard, the engine StepOutcome
+		// carries ReasonInvalidEnrichment with Err wrapping FailedError{body_truncated}.
+		// Persist "body_truncated" on ChainDecisionStepTrace.Reason without altering
+		// any other invalid_enrichment error.
+		reason := s.Reason
+		if reason == ruleengine.ReasonInvalidEnrichment && s.Err != nil {
+			var fe *ruleengine.FailedError
+			if errors.As(s.Err, &fe) && fe.Reason == ReasonBodyTruncated {
+				reason = ReasonBodyTruncated
+			}
+		}
 		tr := ChainDecisionStepTrace{
 			Index:      s.Index,
 			ID:         id,
 			Role:       role,
 			Dialect:    s.Dialect,
 			Class:      string(s.Class),
-			Reason:     s.Reason,
+			Reason:     reason,
 			DurationMs: durMs,
 			GroupID:    s.GroupID,
 		}

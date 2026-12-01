@@ -384,14 +384,6 @@ func writeMessagePolicyDetail(out io.Writer, pol *hubclient.MessagePolicyRespons
 			}
 			_, _ = fmt.Fprintf(out, "  %d. [%s/%s] %s: %s\n", i+1, safeText(st.Role), safeText(st.Dialect), safeText(st.ID), detail)
 		}
-	} else {
-		_, _ = fmt.Fprintln(out, "Notice:             Old-format policy (read-only); re-create with steps before the cleanup release.")
-		if strings.TrimSpace(pol.ViolationRule) != "" {
-			_, _ = fmt.Fprintf(out, "Violation Rule:     %s\n", collapseSingleLine(pol.ViolationRule))
-		}
-		if strings.TrimSpace(pol.SystemOneRule) != "" {
-			_, _ = fmt.Fprintf(out, "System One Rule:    %s\n", collapseSingleLine(pol.SystemOneRule))
-		}
 	}
 	if len(pol.SystemOneRefs) > 0 {
 		_, _ = fmt.Fprintf(out, "System One Refs:    %s\n", safeListOrNone(pol.SystemOneRefs))

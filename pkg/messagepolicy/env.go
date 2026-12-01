@@ -48,10 +48,7 @@ const (
 	ChainEnvironmentName    = "message_policy_chain"
 	ChainEnvironmentVersion = 2
 
-	// KindViolation is the boolean rule projection slot for violation_rule.
-	KindViolation ruleengine.Kind = "violation"
-
-	// KindJudgments is the multi-question System One projection slot for system_one_rule.
+	// KindJudgments is the multi-question System One projection slot for judgment steps.
 	KindJudgments ruleengine.Kind = ruleengine.Kind(spec.KindJudgments)
 )
 
@@ -69,8 +66,7 @@ const (
 	StepDialectCEL       = "cel"
 	StepDialectSystemOne = "system_one"
 
-	ChainSourceAuthored     = "authored"
-	ChainSourceLegacyMapped = "legacy_mapped"
+	ChainSourceAuthored = "authored"
 
 	// ChainLegacySentinelViolationRule is stored in the legacy violation_rule
 	// column of chain-native policies so older binaries fail closed (SP1 §1.7, D6).
@@ -170,49 +166,9 @@ const (
 	SurfaceMentionDelivery     = "mention_delivery"
 )
 
-// Env returns the load-bearing message_policy v1 CEL Environment declaration
-// (consumer design §5.4).
-func Env() celengine.Environment {
-	return celengine.Environment{
-		Name:    EnvironmentName,
-		Version: EnvironmentVersion,
-		Variables: []celengine.Variable{
-			{Name: "surface", Type: celengine.String()},
-			{Name: "sender", Type: celengine.Map(celengine.String(), celengine.String())},
-			{Name: "recipient", Type: celengine.Map(celengine.String(), celengine.String())},
-			{Name: "message", Type: celengine.Map(celengine.String(), celengine.Dyn())},
-			{Name: "mentioned_agent_ids", Type: celengine.List(celengine.String())},
-			{Name: "mentioned_user_ids", Type: celengine.List(celengine.String())},
-			{Name: "conversation", Type: celengine.Map(celengine.String(), celengine.Dyn())},
-			{Name: "judgment_flags", Type: celengine.Map(celengine.String(), celengine.Bool())},
-			{Name: "judgment_labels", Type: celengine.Map(celengine.String(), celengine.String())},
-			{Name: "judgment_scores", Type: celengine.Map(celengine.String(), celengine.Double())},
-		},
-		Extensions: []celengine.Extension{celengine.ExtensionStrings},
-		Macros:     celengine.MacrosStandard,
-	}
-}
-
 // DefaultLimits returns the CEL ceiling Limits used by message_policy.
 func DefaultLimits() celengine.Limits {
 	return celengine.DefaultLimits()
-}
-
-// NewCELEngine constructs the message_policy *celengine.Engine with DefaultLimits
-// and DefaultCacheConfig for registration on the Hub's shared CELDialect.
-func NewCELEngine() (*celengine.Engine, error) {
-	return celengine.New(Env(), DefaultLimits(), celengine.DefaultCacheConfig())
-}
-
-// ViolationEnvironmentRef returns the ruleengine.EnvironmentRef for compiling
-// boolean violation_rule expressions against the message_policy environment.
-func ViolationEnvironmentRef() ruleengine.EnvironmentRef {
-	return ruleengine.EnvironmentRef{
-		Consumer:     ConsumerName,
-		Name:         EnvironmentName,
-		MaxRuleBytes: MaxViolationRuleBytes,
-		ResultType:   celengine.Bool(),
-	}
 }
 
 // ChainEnv returns the message_policy_chain v2 CEL Environment declaration

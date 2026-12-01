@@ -4737,6 +4737,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	if err := registerRuleConsumers(srv); err != nil {
 		return nil, fmt.Errorf("rule engine consumers: %w", err)
 	}
+	srv.runMessagePolicyStartupCleanup(context.Background())
 	if err := srv.initMessagePolicyGate(); err != nil {
 		return nil, fmt.Errorf("message policy gate: %w", err)
 	}

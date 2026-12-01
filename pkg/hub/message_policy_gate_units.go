@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -169,6 +168,13 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 	if !s.experimentEnabled(experiments.MessagePolicies) {
 		return h2PolicyOutcome{}, nil
 	}
+	if s.messagePolicyStartupFailed() {
+		return h2PolicyOutcome{}, &originPolicyRejection{
+			httpStatus: http.StatusServiceUnavailable,
+			code:       messagePolicyGateUnavailableCode,
+			message:    "message policy gate unavailable: startup cleanup pending retry",
+		}
+	}
 	if ctx.Err() != nil {
 		return h2PolicyOutcome{}, &originPolicyRejection{
 			httpStatus: 499,
@@ -297,6 +303,15 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 	)
 	for i := range polList.Items {
 		p := &polList.Items[i]
+		// Mixed-version safety (R-C §1.5a / Low-2): count and log content-free
+		// any chain IS NULL row written by an older replica after startup
+		// cleanup, and do NOT skip it; let it flow through matching into
+		// evaluateChainPolicyOnUnit, which resolves pre-run as
+		// failed/chain_unsupported via the row's stored on_failed_reasons /
+		// on_failed. The next startup deletes the row.
+		if !p.HasChain() {
+			s.recordMessagePolicyLegacyRowUnsupported(p)
+		}
 		var matchedIdxs []int
 		for ui := range units {
 			u := &units[ui]
@@ -380,7 +395,7 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 			units[unitIdx].unmentionedUnavailable = ts.unmentionedErr != nil
 			units[unitIdx].hasUnmentioned = needUnmentionedCopies
 			if ts.factsErr == nil {
-				units[unitIdx].act = messagepolicy.NewActivation(ts.facts)
+				units[unitIdx].act = messagepolicy.NewChainBaseActivation(ts.facts)
 				units[unitIdx].hasFacts = true
 			}
 			unitIdx++
@@ -435,7 +450,7 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 	for i := range activeEnforce {
 		if slices.Contains(activeEnforce[i].unitIdxs, 0) {
 			originMatched = true
-			if !activeEnforce[i].policy.HasChain() && strings.TrimSpace(activeEnforce[i].policy.SystemOneRule) != "" {
+			if policyHasJudgmentStep(&activeEnforce[i].policy) {
 				originHasS1 = true
 			}
 			if policyUsesUnmentionedAgentSlugs(&activeEnforce[i].policy) {
@@ -455,7 +470,7 @@ func (s *Server) evaluateOriginMessagePolicies(ctx context.Context, in originPol
 		units[0].hasUnmentioned = needUnmentionedOrigin
 		if factsErr == nil {
 			units[0].facts = builtFacts
-			units[0].act = messagepolicy.NewActivation(builtFacts)
+			units[0].act = messagepolicy.NewChainBaseActivation(builtFacts)
 			units[0].hasFacts = true
 		}
 	}
@@ -638,7 +653,7 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 	ev := s.messagePolicyGate.evaluator
 
 	// Determine recipient-independence per matched policy (only needed when it
-	// matches copy units). Chain-native policies check all steps (SP2 §2.2).
+	// matches copy units). Every active policy is chain-native (SP2 §2.2).
 	isIndependent := make([]bool, len(matches))
 	for i := range matches {
 		hasCopy := slices.ContainsFunc(matches[i].unitIdxs, func(idx int) bool { return idx > 0 })
@@ -646,133 +661,34 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 			continue
 		}
 		pol := &matches[i].policy
-		if pol.HasChain() {
-			if pol.Chain != nil && pol.Chain.Version == store.MessagePolicyChainVersion {
-				indep, err := ev.IsChainRecipientIndependentCached(ctx, pol.ID, pol.Revision, chainStepInputsFromStore(pol.Chain.Steps))
-				if err == nil && indep {
-					isIndependent[i] = true
-				}
+		if pol.HasChain() && pol.Chain != nil && pol.Chain.Version == store.MessagePolicyChainVersion {
+			indep, err := ev.IsChainRecipientIndependentCached(ctx, pol.ID, pol.Revision, chainStepInputsFromStore(pol.Chain.Steps))
+			if err == nil && indep {
+				isIndependent[i] = true
 			}
-			continue
-		}
-		indep, err := ev.IsRecipientIndependentCached(ctx, pol.ID, pol.Revision, pol.ViolationRule, pol.SystemOneRule)
-		if err == nil && indep {
-			isIndependent[i] = true
 		}
 	}
 
-	// Compute the D1 per-mode weighted System One execution cap once before any
-	// evaluation (SP2 §2.4, P4+P5 §1.4). Legacy policies are never capped.
-	chainsEnabled := s.experimentEnabled(experiments.MessagePolicyChains)
-	chainCapped, _, _ := computeChainExecutionCap(matches, isIndependent, chainsEnabled)
+	// Compute the uniform per-mode weighted System One execution cap
+	// (Σ J·U ≤ 110) once before any evaluation (R-C §1.2).
+	chainCapped, _ := computeChainExecutionCap(matches, isIndependent)
 
 	// Collect per-context System One evaluations under one shared soCtx for
 	// this mode (enforce or shadow, never shared across modes).
 	soCtx, soCancel := context.WithTimeout(ctx, soBudget)
 	defer soCancel()
 
-	// 1. Origin unit (unit 0) System One batch.
-	originS1Res := make(map[int]policyEvalResult)
-	if len(units) > 0 && !units[0].factsUnavailable && units[0].hasFacts {
-		var originPols []store.MessagePolicy
-		var originMatchIdxs []int
-		for i := range matches {
-			if slices.Contains(matches[i].unitIdxs, 0) && !matches[i].policy.HasChain() && strings.TrimSpace(matches[i].policy.SystemOneRule) != "" {
-				originPols = append(originPols, matches[i].policy)
-				originMatchIdxs = append(originMatchIdxs, i)
-			}
-		}
-		if len(originPols) > 0 {
-			res := make([]policyEvalResult, len(originPols))
-			s.evalPlannedSystemOnePolicies(soCtx, originPols, len(originPols), projectID, units[0].facts, units[0].act, budget, soBudget, units[0].unmentionedUnavailable, res)
-			for j, mi := range originMatchIdxs {
-				if res[j].policy != nil {
-					originS1Res[mi] = res[j]
-				}
-			}
-		}
-	}
-
-	// 2. Copy independent System One batch (evaluated ONCE on mention_delivery
-	// using the primary valid copy unit's facts).
-	indepCopyS1Res := make(map[int]policyEvalResult)
-	var indepS1Pols []store.MessagePolicy
-	var indepS1MatchIdxs []int
-	var indepFactsUnit *policyEvalUnit
-	for i := range matches {
-		if !isIndependent[i] || matches[i].policy.HasChain() || strings.TrimSpace(matches[i].policy.SystemOneRule) == "" {
-			continue
-		}
-		// Find first valid copy unit matched by this policy.
-		for _, ui := range matches[i].unitIdxs {
-			if ui > 0 && !units[ui].factsUnavailable && units[ui].hasFacts {
-				if indepFactsUnit == nil {
-					indepFactsUnit = &units[ui]
-				}
-				indepS1Pols = append(indepS1Pols, matches[i].policy)
-				indepS1MatchIdxs = append(indepS1MatchIdxs, i)
-				break
-			}
-		}
-	}
-	if len(indepS1Pols) > 0 && indepFactsUnit != nil {
-		res := make([]policyEvalResult, len(indepS1Pols))
-		s.evalPlannedSystemOnePolicies(soCtx, indepS1Pols, len(indepS1Pols), projectID, indepFactsUnit.facts, indepFactsUnit.act, budget, soBudget, false, res)
-		for j, mi := range indepS1MatchIdxs {
-			if res[j].policy != nil {
-				indepCopyS1Res[mi] = res[j]
-			}
-		}
-	}
-
-	// 3. Copy dependent System One batches: one plan per copy unit (U1: no
-	// cross-recipient sharing for dependent units).
-	//
-	// O2 disclosure: dependent per-recipient copy units run SEQUENTIALLY under
-	// the shared soCtx/soBudget in Slice B (groups within each unit still run
-	// concurrently via RunGroupPlan). With many copies and a slow dependent
-	// System One policy, later units can hit the shared deadline and fail as
-	// ClassFailed, yielding a latency-caused 422 under on_failed=reject.
-	// Cross-unit concurrency is deferred to a separate follow-up.
-	depCopyS1Res := make(map[unitMatchKey]policyEvalResult)
-	for ui := 1; ui < len(units); ui++ {
-		if units[ui].factsUnavailable || !units[ui].hasFacts {
-			continue
-		}
-		var depPols []store.MessagePolicy
-		var depMatchIdxs []int
-		for i := range matches {
-			if isIndependent[i] || matches[i].policy.HasChain() || strings.TrimSpace(matches[i].policy.SystemOneRule) == "" {
-				continue
-			}
-			if slices.Contains(matches[i].unitIdxs, ui) {
-				depPols = append(depPols, matches[i].policy)
-				depMatchIdxs = append(depMatchIdxs, i)
-			}
-		}
-		if len(depPols) > 0 {
-			res := make([]policyEvalResult, len(depPols))
-			s.evalPlannedSystemOnePolicies(soCtx, depPols, len(depPols), projectID, units[ui].facts, units[ui].act, budget, soBudget, units[ui].unmentionedUnavailable, res)
-			for j, mi := range depMatchIdxs {
-				if res[j].policy != nil {
-					depCopyS1Res[unitMatchKey{matchIdx: mi, unitIdx: ui}] = res[j]
-				}
-			}
-		}
-	}
-
-	// Phase A (P4+P5 §1.3): run admitted chain-native policies with >=1 judgment
-	// step across origin, independent-copy, and dependent-copy partitions after
-	// legacy System One batches.
-	phaseAChain := s.runPhaseAChainPartitions(soCtx, matches, units, isIndependent, chainCapped, chainsEnabled, projectID, budget, soBudget, mode)
+	// Phase A (P4+P5 §1.3): run admitted chain policies with >=1 judgment step
+	// across origin, independent-copy, and dependent-copy partitions.
+	phaseAChain := s.runPhaseAChainPartitions(soCtx, matches, units, isIndependent, chainCapped, projectID, budget, soBudget, mode)
 
 	// Phase B: assemble decision rows in deterministic matches order.
 	rows := make([]unitPolicyEvalRow, 0, len(matches)*2)
 	for i := range matches {
 		pol := &matches[i].policy
 
-		// Capped chain-native policy (§1.4): emit ONE row on its first matched
-		// unit with failed/system_one_cap_exceeded and zero provider I/O.
+		// Capped chain policy (§1.4): emit ONE row on its first matched unit
+		// with failed/system_one_cap_exceeded and zero provider I/O.
 		if chainCapped[i] {
 			firstUnitIdx := matches[i].unitIdxs[0]
 			prov := messagepolicy.NewPreRunChainProvenance("", messagepolicy.ReasonSystemOneCapExceeded)
@@ -786,35 +702,16 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 			continue
 		}
 
-		polHasS1 := !pol.HasChain() && strings.TrimSpace(pol.SystemOneRule) != ""
-
 		// 3a. Origin unit row (if matched).
 		if slices.Contains(matches[i].unitIdxs, 0) {
 			u := &units[0]
-			bodyTruncated := len(u.snap.msgBody) > messagepolicy.MaxBodyBytes
 			var cls messagepolicy.Classification
 			var elapsed time.Duration
-			switch {
-			case pol.HasChain() && phaseAChain.originRes[i].policy != nil:
+			if phaseAChain.originRes[i].policy != nil {
 				cls = phaseAChain.originRes[i].classification
 				elapsed = phaseAChain.originRes[i].elapsed
-			case pol.HasChain():
-				cls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, 0, u.snap, u, budget, chainsEnabled)
-			case !polHasS1 && bodyTruncated:
-				cls = messagepolicy.Classification{Class: messagepolicy.ClassFailed, Reason: messagepolicy.ReasonBodyTruncated}
-			case u.factsUnavailable || (u.unmentionedUnavailable && policyUsesUnmentionedAgentSlugs(pol)):
-				cls = messagepolicy.Classification{Class: messagepolicy.ClassFailed, Reason: messagepolicy.ReasonFactsUnavailable}
-			case polHasS1 && originS1Res[i].policy != nil:
-				cls = originS1Res[i].classification
-				elapsed = originS1Res[i].elapsed
-			case !polHasS1:
-				start := time.Now()
-				cls = s.evalLegacyCELPolicyWithFacts(ctx, pol, u.facts, u.act, budget)
-				elapsed = time.Since(start)
-			default:
-				start := time.Now()
-				cls = s.evalOneMessagePolicyWithFacts(ctx, pol, projectID, u.facts, u.act, budget, soBudget)
-				elapsed = time.Since(start)
+			} else {
+				cls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, 0, u.snap, u, budget)
 			}
 			rows = append(rows, s.finalizeEvalRow(pol, 0, u.snap, cls, elapsed, mode))
 		}
@@ -844,11 +741,12 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 			}
 
 			for _, ui := range unavailCopies {
-				cls := messagepolicy.Classification{Class: messagepolicy.ClassFailed, Reason: messagepolicy.ReasonFactsUnavailable}
-				if pol.HasChain() {
-					prov := messagepolicy.NewPreRunChainProvenance("", messagepolicy.ReasonFactsUnavailable)
-					prov.Digest = computePolicyChainDigest(pol)
-					cls.ChainProvenance = prov
+				prov := messagepolicy.NewPreRunChainProvenance("", messagepolicy.ReasonFactsUnavailable)
+				prov.Digest = computePolicyChainDigest(pol)
+				cls := messagepolicy.Classification{
+					Class:           messagepolicy.ClassFailed,
+					Reason:          messagepolicy.ReasonFactsUnavailable,
+					ChainProvenance: prov,
 				}
 				rows = append(rows, s.finalizeEvalRow(pol, ui, units[ui].snap, cls, 0, mode))
 			}
@@ -860,29 +758,14 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 				})
 				primaryUnitIdx := validCopies[0]
 				primaryUnit := &units[primaryUnitIdx]
-				bodyTruncated := len(primaryUnit.snap.msgBody) > messagepolicy.MaxBodyBytes
 
 				var primaryCls messagepolicy.Classification
 				var elapsed time.Duration
-				switch {
-				case pol.HasChain() && phaseAChain.indepCopyRes[i].policy != nil:
+				if phaseAChain.indepCopyRes[i].policy != nil {
 					primaryCls = phaseAChain.indepCopyRes[i].classification
 					elapsed = phaseAChain.indepCopyRes[i].elapsed
-				case pol.HasChain():
-					primaryCls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, primaryUnitIdx, primaryUnit.snap, primaryUnit, budget, chainsEnabled)
-				case !polHasS1 && bodyTruncated:
-					primaryCls = messagepolicy.Classification{Class: messagepolicy.ClassFailed, Reason: messagepolicy.ReasonBodyTruncated}
-				case polHasS1 && indepCopyS1Res[i].policy != nil:
-					primaryCls = indepCopyS1Res[i].classification
-					elapsed = indepCopyS1Res[i].elapsed
-				case !polHasS1:
-					start := time.Now()
-					primaryCls = s.evalLegacyCELPolicyWithFacts(ctx, pol, primaryUnit.facts, primaryUnit.act, budget)
-					elapsed = time.Since(start)
-				default:
-					start := time.Now()
-					primaryCls = s.evalOneMessagePolicyWithFacts(ctx, pol, projectID, primaryUnit.facts, primaryUnit.act, budget, soBudget)
-					elapsed = time.Since(start)
+				} else {
+					primaryCls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, primaryUnitIdx, primaryUnit.snap, primaryUnit, budget)
 				}
 
 				// Primary row carries usage; secondary rows carry CacheHit=true,
@@ -916,38 +799,32 @@ func (s *Server) evaluateMatchedPoliciesAcrossUnits(
 		// Dependent policy: evaluate once per matched copy unit (U1).
 		for _, ui := range matchedCopies {
 			u := &units[ui]
-			bodyTruncated := len(u.snap.msgBody) > messagepolicy.MaxBodyBytes
 			var cls messagepolicy.Classification
 			var elapsed time.Duration
-			switch {
-			case pol.HasChain() && phaseAChain.depCopyRes[unitMatchKey{matchIdx: i, unitIdx: ui}].policy != nil:
+			if phaseAChain.depCopyRes[unitMatchKey{matchIdx: i, unitIdx: ui}].policy != nil {
 				r := phaseAChain.depCopyRes[unitMatchKey{matchIdx: i, unitIdx: ui}]
 				cls = r.classification
 				elapsed = r.elapsed
-			case pol.HasChain():
-				cls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, ui, u.snap, u, budget, chainsEnabled)
-			case !polHasS1 && bodyTruncated:
-				cls = messagepolicy.Classification{Class: messagepolicy.ClassFailed, Reason: messagepolicy.ReasonBodyTruncated}
-			case u.factsUnavailable || (u.unmentionedUnavailable && policyUsesUnmentionedAgentSlugs(pol)):
-				cls = messagepolicy.Classification{Class: messagepolicy.ClassFailed, Reason: messagepolicy.ReasonFactsUnavailable}
-			case polHasS1 && depCopyS1Res[unitMatchKey{matchIdx: i, unitIdx: ui}].policy != nil:
-				r := depCopyS1Res[unitMatchKey{matchIdx: i, unitIdx: ui}]
-				cls = r.classification
-				elapsed = r.elapsed
-			case !polHasS1:
-				start := time.Now()
-				cls = s.evalLegacyCELPolicyWithFacts(ctx, pol, u.facts, u.act, budget)
-				elapsed = time.Since(start)
-			default:
-				start := time.Now()
-				cls = s.evalOneMessagePolicyWithFacts(ctx, pol, projectID, u.facts, u.act, budget, soBudget)
-				elapsed = time.Since(start)
+			} else {
+				cls, elapsed = s.evaluateChainPolicyOnUnit(ctx, pol, mode, ui, u.snap, u, budget)
 			}
 			rows = append(rows, s.finalizeEvalRow(pol, ui, u.snap, cls, elapsed, mode))
 		}
 	}
 
 	return rows
+}
+
+func policyHasJudgmentStep(pol *store.MessagePolicy) bool {
+	if pol == nil || !pol.HasChain() || pol.Chain == nil {
+		return false
+	}
+	for _, st := range pol.Chain.Steps {
+		if st.Role == store.MessagePolicyStepRoleJudgment {
+			return true
+		}
+	}
+	return false
 }
 
 func chainStepInputsFromStore(in []store.MessagePolicyStep) []messagepolicy.ChainStepInput {
@@ -967,50 +844,9 @@ func chainStepInputsFromStore(in []store.MessagePolicyStep) []messagepolicy.Chai
 	return out
 }
 
-// evalLegacyCELPolicyWithFacts evaluates a legacy CEL-only policy
-// (chain == NULL && system_one_rule == "") through the ChainRun adapter via
-// MapLegacyToSteps in env v1 (Source form, lazy compile at reach, A1 §4 D1).
-// Legacy-mapped evaluation is NOT gated by hub.message_policy_chains (SP1 §1.8).
-func (s *Server) evalLegacyCELPolicyWithFacts(
-	ctx context.Context,
-	pol *store.MessagePolicy,
-	facts messagepolicy.Facts,
-	act messagepolicy.Activation,
-	budget *ruleengine.BudgetTracker,
-) messagepolicy.Classification {
-	if fn := s.messagePolicyGate.evalOverride; fn != nil {
-		if c, handled := fn(ctx, pol, act, budget); handled {
-			return c
-		}
-	}
-	ev := s.messagePolicyGate.evaluator
-	if ev == nil {
-		cls := messagepolicy.ClassifyError(&ruleengine.UnsupportedDialectError{
-			Dialect:  ruleengine.DialectCEL,
-			Consumer: messagepolicy.ConsumerName,
-			Reason:   ruleengine.ReasonConsumerNotRegistered,
-		})
-		cls.ChainProvenance = messagepolicy.NewPreRunChainProvenanceWithSource(messagepolicy.ChainSourceLegacyMapped, "", cls.Reason)
-		return cls
-	}
-	return ev.EvaluateLegacyCELChain(
-		ctx,
-		pol.ID,
-		pol.Revision,
-		pol.ViolationRule,
-		pol.RejectReason,
-		pol.RejectRemediation,
-		facts,
-		messagepolicy.WithBudget(budget),
-	)
-}
-
-// evaluateChainPolicyOnUnit evaluates a persisted chain-native policy on one
-// unit under P2 runtime boundaries (D3 chain_disabled, D4 chain_unsupported).
-// All covered surfaces, copy units, and both enforce and shadow modes are
-// evaluated for CEL-only v1 chains; judgment/system_one steps, unknown roles or
-// dialects, and non-v1 documents return failed/chain_unsupported via on_failed*.
-// It never executes the legacy sentinel columns.
+// evaluateChainPolicyOnUnit evaluates a persisted chain policy on one unit.
+// Unsupported chain shapes return failed/chain_unsupported via on_failed*.
+// It never executes legacy columns.
 func (s *Server) evaluateChainPolicyOnUnit(
 	ctx context.Context,
 	pol *store.MessagePolicy,
@@ -1019,7 +855,6 @@ func (s *Server) evaluateChainPolicyOnUnit(
 	snap h2FactSnapshot,
 	u *policyEvalUnit,
 	budget *ruleengine.BudgetTracker,
-	chainsEnabled bool,
 ) (messagepolicy.Classification, time.Duration) {
 	digest := computePolicyChainDigest(pol)
 	preRunProv := func(reason string) *messagepolicy.ChainDecisionProvenance {
@@ -1028,17 +863,6 @@ func (s *Server) evaluateChainPolicyOnUnit(
 		return p
 	}
 
-	// D3: hub.message_policy_chains off -> failed/chain_disabled via on_failed*.
-	if !chainsEnabled {
-		return messagepolicy.Classification{
-			Class:           messagepolicy.ClassFailed,
-			Reason:          messagepolicy.ReasonChainDisabled,
-			ChainProvenance: preRunProv(messagepolicy.ReasonChainDisabled),
-		}, 0
-	}
-
-	// P4+P5 runtime predicate (§1.8): v1 chains with <=8 steps, <=2 judgment steps,
-	// roles {guard,violation}/cel and judgment/system_one across enforce/shadow.
 	if pol == nil || pol.Chain == nil ||
 		pol.Chain.Version != store.MessagePolicyChainVersion ||
 		(mode != store.MessagePolicyModeEnforce && mode != store.MessagePolicyModeShadow) {
@@ -1057,7 +881,11 @@ func (s *Server) evaluateChainPolicyOnUnit(
 		}, 0
 	}
 
-	if len(snap.msgBody) > messagepolicy.MaxBodyBytes {
+	// Only CEL-only chains short-circuit whole-chain to body_truncated when
+	// len(msgBody) > MaxBodyBytes. Chains with >=1 judgment step run through
+	// Phase A (RunChainPartition), where System One handles per-field on_oversize
+	// and any reached CEL step referencing message.body fails body_truncated.
+	if len(snap.msgBody) > messagepolicy.MaxBodyBytes && !messagepolicy.ChainHasJudgmentSteps(steps) {
 		return messagepolicy.Classification{
 			Class:           messagepolicy.ClassFailed,
 			Reason:          messagepolicy.ReasonBodyTruncated,
@@ -1070,6 +898,13 @@ func (s *Server) evaluateChainPolicyOnUnit(
 			Reason:          messagepolicy.ReasonFactsUnavailable,
 			ChainProvenance: preRunProv(messagepolicy.ReasonFactsUnavailable),
 		}, 0
+	}
+
+	if fn := s.messagePolicyGate.evalOverride; fn != nil {
+		start := time.Now()
+		if c, handled := fn(ctx, pol, u.act, budget); handled {
+			return c, time.Since(start)
+		}
 	}
 
 	ev := s.messagePolicyGate.evaluator
@@ -1188,7 +1023,7 @@ func (s *Server) processMultiUnitShadowJob(ctx context.Context, job messagePolic
 		for i := range job.shadowMatches {
 			if slices.Contains(job.shadowMatches[i].unitIdxs, ui) {
 				unitMatched = true
-				if !job.shadowMatches[i].policy.HasChain() && strings.TrimSpace(job.shadowMatches[i].policy.SystemOneRule) != "" {
+				if policyHasJudgmentStep(&job.shadowMatches[i].policy) {
 					unitHasS1 = true
 				}
 				if policyUsesUnmentionedAgentSlugs(&job.shadowMatches[i].policy) {
@@ -1207,7 +1042,7 @@ func (s *Server) processMultiUnitShadowJob(ctx context.Context, job messagePolic
 			units[ui].hasUnmentioned = needUnmentioned
 			if factsErr == nil {
 				units[ui].facts = builtFacts
-				units[ui].act = messagepolicy.NewActivation(builtFacts)
+				units[ui].act = messagepolicy.NewChainBaseActivation(builtFacts)
 				units[ui].hasFacts = true
 			}
 		}

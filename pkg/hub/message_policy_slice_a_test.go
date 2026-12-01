@@ -101,7 +101,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			OnFailed:     store.MessagePolicyOutcomeAdmit,
 			RejectReason: "Matched decision prompt text via CEL.",
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, celPol))
+		seedChainPolicy(t, ctx, f.s, celPol)
 
 		// System One policy selecting message.body so we can inspect the exact provider request payload.
 		s1Pol := &store.MessagePolicy{
@@ -116,7 +116,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, s1Pol))
+		seedChainPolicy(t, ctx, f.s, s1Pol)
 
 		rr := f.sendOutbound(t, OutboundMessageRequest{
 			Recipient: "user:" + f.alice.Email,
@@ -197,7 +197,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			OnFailed:     store.MessagePolicyOutcomeAdmit,
 			RejectReason: "Matched secret request prompt text via CEL.",
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, celPol))
+		seedChainPolicy(t, ctx, f.s, celPol)
 
 		s1Pol := &store.MessagePolicy{
 			ProjectID:     f.project.ID,
@@ -211,7 +211,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, s1Pol))
+		seedChainPolicy(t, ctx, f.s, s1Pol)
 
 		rr := f.sendOutbound(t, OutboundMessageRequest{
 			Recipient: "user:" + f.alice.Email,
@@ -272,7 +272,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			OnFailed:     store.MessagePolicyOutcomeAdmit,
 			RejectReason: "Matched command request prompt text via CEL.",
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, celPol))
+		seedChainPolicy(t, ctx, f.s, celPol)
 
 		s1Pol := &store.MessagePolicy{
 			ProjectID:     f.project.ID,
@@ -286,7 +286,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, s1Pol))
+		seedChainPolicy(t, ctx, f.s, s1Pol)
 
 		rr := f.sendOutbound(t, OutboundMessageRequest{
 			Recipient: "user:" + f.alice.Email,
@@ -352,7 +352,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			OnFailed:      store.MessagePolicyOutcomeReject,
 			RejectReason:  "Policy {policy} blocked message.",
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, enforcePol))
+		seedChainPolicy(t, ctx, f.s, enforcePol)
 
 		shadowPol := &store.MessagePolicy{
 			ProjectID:     f.project.ID,
@@ -363,7 +363,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			ViolationRule: `message.body.contains("` + sentinel + `")`,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, shadowPol))
+		seedChainPolicy(t, ctx, f.s, shadowPol)
 
 		rr := f.sendOutbound(t, OutboundMessageRequest{
 			Recipient: "user:" + f.alice.Email,
@@ -417,7 +417,7 @@ func TestL1_PromptTextInBody(t *testing.T) {
 			OnFailed:      store.MessagePolicyOutcomeReject,
 			RejectReason:  "Unexpected mention detected.",
 		}
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, mentionOnlyPol))
+		seedChainPolicy(t, ctx, f.s, mentionOnlyPol)
 
 		// (a) Intro has NO mentions; decision question and choice label contain @<peerAgent> and @<alice email>.
 		rr := f.sendOutbound(t, OutboundMessageRequest{
@@ -565,7 +565,7 @@ func TestOversize_Composite(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, truncPol))
+	seedChainPolicy(t, ctx, f.s, truncPol)
 
 	// 2. System One on_oversize="reject"
 	rejectPol := &store.MessagePolicy{
@@ -580,7 +580,7 @@ func TestOversize_Composite(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, rejectPol))
+	seedChainPolicy(t, ctx, f.s, rejectPol)
 
 	// 3. System One rule NOT selecting message.body (selects message.type only)
 	noBodyPol := &store.MessagePolicy{
@@ -595,7 +595,7 @@ func TestOversize_Composite(t *testing.T) {
 		OnUncertain:   store.MessagePolicyOutcomeAdmit,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, noBodyPol))
+	seedChainPolicy(t, ctx, f.s, noBodyPol)
 
 	// 4. CEL-only policy (admit on failure so we observe all 4 decision rows)
 	celPol := &store.MessagePolicy{
@@ -607,7 +607,7 @@ func TestOversize_Composite(t *testing.T) {
 		ViolationRule: `message.body.contains("nope")`,
 		OnFailed:      store.MessagePolicyOutcomeAdmit,
 	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, celPol))
+	seedChainPolicy(t, ctx, f.s, celPol)
 
 	// Build a decision prompt with a short intro (< 100 bytes) whose composite
 	// message.body exceeds MaxBodyBytes (16 KiB) while staying under

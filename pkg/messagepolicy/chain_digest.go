@@ -116,13 +116,6 @@ func ComputeChainDigest(steps []ChainStepSpec, rejectReason, rejectRemediation s
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// ComputeLegacyChainDigest computes the canonical chain_digest for a legacy
-// (non-chain) policy by projecting it through MapLegacyToSteps (P4+P5 §2.4).
-func ComputeLegacyChainDigest(violationRule, systemOneRule, rejectReason, rejectRemediation string) (string, error) {
-	steps := MapLegacyToSteps(violationRule, systemOneRule)
-	return ComputeChainDigest(steps, rejectReason, rejectRemediation)
-}
-
 func canonicalJSON(v any) ([]byte, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {

@@ -204,6 +204,9 @@ func (s *Server) healthChecks(ctx context.Context) map[string]string {
 	// (non-critical).
 	s.checkTransportProxyHealth(checks)
 
+	// Message policy startup cleanup (non-critical: degraded until retry succeeds).
+	s.checkMessagePolicyStartupHealth(checks)
+
 	return checks
 }
 
@@ -718,6 +721,17 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"status": "not_ready",
 			"reason": reason,
+		})
+		return
+	}
+
+	// Surface message-policy startup cleanup failure as non-failing readiness
+	// detail (HTTP 200) so the Hub stays reachable and Kubernetes startup/readiness
+	// probes do not restart the pod while only gated dispatch fails closed (503).
+	if s.messagePolicyGateDegraded() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":   "ready",
+			"degraded": []string{messagePolicyGateUnavailableCode},
 		})
 		return
 	}

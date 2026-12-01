@@ -27,12 +27,10 @@ import (
 )
 
 func TestEvaluateChainTest_UncachedAndPerStep(t *testing.T) {
-	celEng, err := NewCELEngine()
-	require.NoError(t, err)
 	chainEng, err := NewChainCELEngine()
 	require.NoError(t, err)
 
-	celDialect, err := ruleengine.NewCELDialect(celEng, chainEng)
+	celDialect, err := ruleengine.NewCELDialect(chainEng)
 	require.NoError(t, err)
 
 	eng := ruleengine.NewEngine()
@@ -182,11 +180,9 @@ func TestEvaluateChainTest_UncachedAndPerStep(t *testing.T) {
 }
 
 func TestChainAuthoring_Validation_P3Matrix(t *testing.T) {
-	celEng, err := NewCELEngine()
-	require.NoError(t, err)
 	chainEng, err := NewChainCELEngine()
 	require.NoError(t, err)
-	celDialect, err := ruleengine.NewCELDialect(celEng, chainEng)
+	celDialect, err := ruleengine.NewCELDialect(chainEng)
 	require.NoError(t, err)
 	eng := ruleengine.NewEngine()
 	require.NoError(t, eng.Register(celDialect))

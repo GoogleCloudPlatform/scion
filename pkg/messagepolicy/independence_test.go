@@ -16,9 +16,11 @@ package messagepolicy_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -104,25 +106,25 @@ func TestIndependence_CheckedAST(t *testing.T) {
 		},
 		{
 			name:            "system one body-only with independent CEL is independent",
-			violationRule:   `judgment_flags["q"]`,
+			violationRule:   `chain.j1.flags["q"]`,
 			systemOneRule:   s1BodyOnly,
 			wantIndependent: true,
 		},
 		{
 			name:            "system one recipient.slug makes policy dependent",
-			violationRule:   `judgment_flags["q"]`,
+			violationRule:   `chain.j1.flags["q"]`,
 			systemOneRule:   s1RecipientSlug,
 			wantIndependent: false,
 		},
 		{
 			name:            "system one unmentioned_agent_slugs makes policy dependent",
-			violationRule:   `judgment_flags["q"]`,
+			violationRule:   `chain.j1.flags["q"]`,
 			systemOneRule:   s1Unmentioned,
 			wantIndependent: false,
 		},
 		{
 			name:            "system one compile error is conservatively dependent",
-			violationRule:   `judgment_flags["q"]`,
+			violationRule:   `chain.j1.flags["q"]`,
 			systemOneRule:   s1Invalid,
 			wantIndependent: false,
 			wantErr:         true,
@@ -131,7 +133,22 @@ func TestIndependence_CheckedAST(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			indep, err := ev.IsRecipientIndependent(ctx, tc.violationRule, tc.systemOneRule)
+			var steps []messagepolicy.ChainStepInput
+			if tc.systemOneRule != "" {
+				steps = append(steps, messagepolicy.ChainStepInput{
+					ID:        "j1",
+					Role:      messagepolicy.StepRoleJudgment,
+					Dialect:   messagepolicy.StepDialectSystemOne,
+					SystemOne: json.RawMessage(tc.systemOneRule),
+				})
+			}
+			steps = append(steps, messagepolicy.ChainStepInput{
+				ID:      "v1",
+				Role:    messagepolicy.StepRoleViolation,
+				Dialect: messagepolicy.StepDialectCEL,
+				Expr:    tc.violationRule,
+			})
+			indep, err := ev.IsChainRecipientIndependent(ctx, steps)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {

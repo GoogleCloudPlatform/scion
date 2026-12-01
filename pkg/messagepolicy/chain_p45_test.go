@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -118,9 +119,6 @@ func newP45ChainEvaluator(
 	eng := ruleengine.NewEngine()
 	celDialect, err := ruleengine.NewCELDialect()
 	require.NoError(t, err)
-	v1Eng, err := messagepolicy.NewCELEngine()
-	require.NoError(t, err)
-	require.NoError(t, celDialect.RegisterEnvironment(v1Eng))
 	v2Eng, err := messagepolicy.NewChainCELEngine()
 	require.NoError(t, err)
 	require.NoError(t, celDialect.RegisterEnvironment(v2Eng))
@@ -369,9 +367,6 @@ func TestVerdictMapping_Validation(t *testing.T) {
 	eng := ruleengine.NewEngine()
 	celDialect, err := ruleengine.NewCELDialect()
 	require.NoError(t, err)
-	v1Eng, err := messagepolicy.NewCELEngine()
-	require.NoError(t, err)
-	require.NoError(t, celDialect.RegisterEnvironment(v1Eng))
 	v2Eng, err := messagepolicy.NewChainCELEngine()
 	require.NoError(t, err)
 	require.NoError(t, celDialect.RegisterEnvironment(v2Eng))
@@ -736,7 +731,7 @@ func TestVerdictMapping_Precedence_And_StepPolicyRoles(t *testing.T) {
 	})
 }
 
-func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
+func TestJudgmentClass_ClassificationMatrix(t *testing.T) {
 	ctx := systemone.WithProjectID(context.Background(), "proj-1")
 	s1On := true
 	var nextRes provider.ModelResult
@@ -757,18 +752,14 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 		Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: "u1", Slug: "u1"},
 		Message:   messagepolicy.MessageFacts{Type: "message", Body: "hello"},
 	}
-	req := systemone.Request{
-		Input:     messagepolicy.BuildSystemOneInput(facts),
-		ProjectID: "proj-1",
-		RuleID:    "pol-diff",
-		Revision:  1,
-	}
 
 	cases := []struct {
-		name string
-		s1On bool
-		res  provider.ModelResult
-		err  error
+		name       string
+		s1On       bool
+		res        provider.ModelResult
+		err        error
+		wantClass  string
+		wantReason string
 	}{
 		{
 			name: "pass",
@@ -777,6 +768,7 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 				QuestionID: "asks_choice", Primitive: spec.PrimitiveBinary, Status: provider.AnswerStatusAnswered,
 				Bool: boolPtr(true), Distribution: map[string]float64{"true": 0.9, "false": 0.1},
 			}}},
+			wantClass: messagepolicy.ClassPass,
 		},
 		{
 			name: "uncertain_abstained",
@@ -784,14 +776,16 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 			res: provider.ModelResult{Answers: map[string]provider.Answer{"asks_choice": {
 				QuestionID: "asks_choice", Primitive: spec.PrimitiveBinary, Status: provider.AnswerStatusAbstained,
 			}}},
+			wantClass: messagepolicy.ClassUncertain,
 		},
 		{
-			name: "uncertain_tie",
+			name: "failed_binary_tie",
 			s1On: true,
 			res: provider.ModelResult{Answers: map[string]provider.Answer{"asks_choice": {
 				QuestionID: "asks_choice", Primitive: spec.PrimitiveBinary, Status: provider.AnswerStatusAnswered,
 				Bool: boolPtr(true), Distribution: map[string]float64{"true": 0.5, "false": 0.5},
 			}}},
+			wantClass: messagepolicy.ClassFailed,
 		},
 		{
 			name: "failed_provider_refused",
@@ -799,15 +793,21 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 			res: provider.ModelResult{Answers: map[string]provider.Answer{"asks_choice": {
 				QuestionID: "asks_choice", Primitive: spec.PrimitiveBinary, Status: provider.AnswerStatusRefused,
 			}}},
+			wantClass:  messagepolicy.ClassFailed,
+			wantReason: string(provider.FailProviderRefused),
 		},
 		{
-			name: "failed_unavailable",
-			s1On: true,
-			err:  &provider.ProviderError{Reason: provider.FailUnavailable, Message: "down"},
+			name:       "failed_unavailable",
+			s1On:       true,
+			err:        &provider.ProviderError{Reason: provider.FailUnavailable, Message: "down"},
+			wantClass:  messagepolicy.ClassFailed,
+			wantReason: string(provider.FailUnavailable),
 		},
 		{
-			name: "failed_dialect_disabled",
-			s1On: false,
+			name:       "failed_dialect_disabled",
+			s1On:       false,
+			wantClass:  messagepolicy.ClassFailed,
+			wantReason: systemone.ReasonDialectDisabled,
 		},
 	}
 
@@ -817,7 +817,6 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 			nextRes = tc.res
 			nextErr = tc.err
 
-			_, legacyCls := ev.EvaluateSystemOne(ctx, rawRule, req, messagepolicy.WithMaxEvalTime(time.Second))
 			chainRes := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
 				Index: 0, PolicyID: "pol-diff", PolicyName: "pol-diff", Revision: 1,
 				Steps: []messagepolicy.ChainStepInput{{
@@ -828,8 +827,10 @@ func TestJudgmentClass_DifferentialVsLegacy(t *testing.T) {
 			require.Len(t, chainRes, 1)
 			chainCls := chainRes[0].Classification
 
-			assert.Equal(t, legacyCls.Class, chainCls.Class, "class mismatch between legacy and chain judgment")
-			assert.Equal(t, legacyCls.Reason, chainCls.Reason, "reason mismatch between legacy and chain judgment")
+			assert.Equal(t, tc.wantClass, chainCls.Class)
+			if tc.wantReason != "" {
+				assert.Equal(t, tc.wantReason, chainCls.Reason)
+			}
 		})
 	}
 }
@@ -1106,14 +1107,6 @@ func TestCopyAdmission_ChainDigest_Golden(t *testing.T) {
 	dMod, err := messagepolicy.ComputeChainDigest(stepsModified, "Blocked", "Fix it")
 	require.NoError(t, err)
 	assert.NotEqual(t, d1, dMod)
-
-	// Legacy digest stability.
-	dLeg1, err := messagepolicy.ComputeLegacyChainDigest(`message.body.contains("x")`, "", "No x", "")
-	require.NoError(t, err)
-	dLeg2, err := messagepolicy.ComputeLegacyChainDigest(`message.body.contains("x")`, "", "No x", "")
-	require.NoError(t, err)
-	assert.Equal(t, dLeg1, dLeg2)
-	assert.NotEqual(t, d1, dLeg1)
 }
 
 func TestSyntheticDialect_NotAdmittedForGate_OrTriggers(t *testing.T) {
@@ -1640,4 +1633,208 @@ func TestChainEnricher_CELStepReadsPriorJudgmentFlags(t *testing.T) {
 			assertOutcome(t, testSynth, val)
 		})
 	}
+}
+
+// TestOversizeBody_MixedJudgmentChain_CELBodyRefASTGuard pins the arch/audit
+// ruling for mixed judgment chains when len(message.body) > MaxBodyBytes:
+//   - Any reached CEL step whose checked AST references message.body (select,
+//     literal index, has(), in, comprehension/macro, dynamic key, whole-map
+//     use) fails closed as failed/body_truncated without evaluating on the
+//     16 KiB prefix (so a padded tail never bypasses under on_failed=reject).
+//   - CEL steps that do not reference message.body run normally.
+//   - Reachability is unchanged: an earlier guard that skips still skips.
+//   - Judgment steps go through System One per-field on_oversize (truncate
+//     sends <= MaxBodyBytes with Truncated=true; reject fails input_too_large
+//     with 0 provider calls; non-body inputs run unaffected).
+func TestOversizeBody_MixedJudgmentChain_CELBodyRefASTGuard(t *testing.T) {
+	ctx := systemone.WithProjectID(context.Background(), "proj-1")
+	var providerCalls atomic.Int32
+	var lastSentBodyLen atomic.Int64
+	ad := &p45FakeAdapter{
+		name: "oversize-ast-guard-adapter",
+		caps: p45DefaultCaps(true, nil),
+		invokeFn: func(_ context.Context, _ provider.Transport, _ provider.InstanceView, req provider.ModelRequest) (provider.ModelResult, error) {
+			providerCalls.Add(1)
+			for _, f := range req.Input {
+				if f.Name == messagepolicy.FieldMessageBody {
+					lastSentBodyLen.Store(int64(len(f.Value)))
+				}
+			}
+			v := false
+			ans := make(map[string]provider.Answer, len(req.Rule.Questions))
+			for _, q := range req.Rule.Questions {
+				ans[q.ID] = provider.Answer{
+					QuestionID: q.ID, Primitive: q.Type, Status: provider.AnswerStatusAnswered,
+					Bool: &v, Distribution: map[string]float64{"true": 0.1, "false": 0.9},
+				}
+			}
+			return provider.ModelResult{Answers: ans}, nil
+		},
+	}
+	ev, _ := newP45ChainEvaluator(t, nil, ad, p45Allowlist{"proj-1": {"p45-inst"}})
+
+	oversizeBody := strings.Repeat("a", messagepolicy.MaxBodyBytes+64) + "TAIL_SECRET"
+	oversizeFacts := messagepolicy.Facts{
+		Surface:   messagepolicy.SurfaceAgentToUser,
+		Sender:    messagepolicy.SenderFacts{Kind: "agent", ID: "a1", Slug: "a1", ProjectID: "proj-1"},
+		Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: "u1", Slug: "u1"},
+		Message:   messagepolicy.MessageFacts{Type: "message", Body: oversizeBody},
+	}
+
+	s1Truncate := json.RawMessage(`{"dialect":"system_one","inputs":["message.body"],"on_oversize":"truncate","spec":{"version":1,"binding":{"instance":"p45-inst"},"questions":[{"id":"ok","type":"binary","instructions":"Check."}]}}`)
+	s1Reject := json.RawMessage(`{"dialect":"system_one","inputs":["message.body"],"on_oversize":"reject","spec":{"version":1,"binding":{"instance":"p45-inst"},"questions":[{"id":"ok","type":"binary","instructions":"Check."}]}}`)
+	s1NoBody := json.RawMessage(`{"dialect":"system_one","inputs":["message.type"],"on_oversize":"reject","spec":{"version":1,"binding":{"instance":"p45-inst"},"questions":[{"id":"ok","type":"binary","instructions":"Check."}]}}`)
+
+	// 1. Every checked-AST form referencing message.body fails closed as body_truncated
+	// on both RunChainPartition (cached CEL) and EvaluateChainTestWithJudgments (uncached CEL).
+	bodyRefCases := []struct {
+		name string
+		expr string
+	}{
+		{"select", `message.body.contains("TAIL_SECRET")`},
+		{"literal_index", `message["body"].contains("TAIL_SECRET")`},
+		{"has_macro", `has(message.body)`},
+		{"in_operator", `"body" in message`},
+		{"comprehension_macro", `["TAIL_SECRET"].exists(x, message.body.contains(x))`},
+		{"dynamic_key_failsafe", `["body"].exists(k, message[k] == "x")`},
+		{"whole_map_failsafe", `size(message) > 0`},
+	}
+	for _, tc := range bodyRefCases {
+		t.Run("body_ref/"+tc.name, func(t *testing.T) {
+			steps := []messagepolicy.ChainStepInput{
+				{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: s1Truncate},
+				{ID: "v_body", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: tc.expr},
+			}
+
+			// Gate / RunChainPartition path.
+			gateRes := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+				Index: 0, PolicyID: "pol-body-" + tc.name, PolicyName: "pol-body-" + tc.name, Revision: 1, Steps: steps,
+			}}, "proj-1", oversizeFacts, messagepolicy.NewSendBudget(), 2*time.Second)
+			require.Len(t, gateRes, 1)
+			cls := gateRes[0].Classification
+			assert.Equal(t, messagepolicy.ClassFailed, cls.Class)
+			assert.Equal(t, messagepolicy.ReasonBodyTruncated, cls.Reason)
+			require.NotNil(t, cls.ChainProvenance)
+			require.NotNil(t, cls.ChainProvenance.Deciding)
+			assert.Equal(t, "v_body", cls.ChainProvenance.Deciding.ID)
+			// Persisted step trace reason and consumer classification both map to
+			// "body_truncated" (routed through on_failed_reasons["body_truncated"]).
+			require.Len(t, cls.ChainProvenance.Steps, 2)
+			assert.Equal(t, messagepolicy.ReasonBodyTruncated, cls.ChainProvenance.Steps[1].Reason)
+			assert.Equal(t, messagepolicy.HandlingOutcomeFailed+messagepolicy.ReasonBodyTruncated, cls.ChainProvenance.Steps[1].Handling)
+			// Never admitted under on_failed=reject; admitted only under on_failed=admit or on_failed_reasons["body_truncated"]="admit".
+			assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeReject, nil))
+			assert.Equal(t, messagepolicy.OutcomeAdmit, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeAdmit, nil))
+			assert.Equal(t, messagepolicy.OutcomeAdmit, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeReject, map[string]string{messagepolicy.ReasonBodyTruncated: messagepolicy.OutcomeAdmit}))
+			assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeAdmit, map[string]string{messagepolicy.ReasonBodyTruncated: messagepolicy.OutcomeReject}))
+
+			// /test live path.
+			testCls := ev.EvaluateChainTestWithJudgments(ctx, steps, "", "", "proj-1", oversizeFacts, nil,
+				[]messagepolicy.EvalOption{messagepolicy.WithBudget(messagepolicy.NewSendBudget())}, 2*time.Second)
+			assert.Equal(t, messagepolicy.ClassFailed, testCls.Class)
+			assert.Equal(t, messagepolicy.ReasonBodyTruncated, testCls.Reason)
+			require.NotNil(t, testCls.ChainProvenance)
+			require.Len(t, testCls.ChainProvenance.Steps, 2)
+			assert.Equal(t, messagepolicy.ReasonBodyTruncated, testCls.ChainProvenance.Steps[1].Reason)
+		})
+	}
+
+	// 2. Non-body CEL step runs normally alongside judgment truncate (never sends > MaxBodyBytes)
+	// and alongside judgment not selecting message.body.
+	t.Run("non_body_cel_runs_with_s1_truncate", func(t *testing.T) {
+		lastSentBodyLen.Store(0)
+		steps := []messagepolicy.ChainStepInput{
+			{ID: "g1", Role: messagepolicy.StepRoleGuard, Dialect: messagepolicy.StepDialectCEL, Expr: `surface == "agent_to_user" && !message.has_choices`},
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: s1Truncate},
+			{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `chain.j1.flags.ok`},
+		}
+		res := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+			Index: 0, PolicyID: "pol-trunc-ok", PolicyName: "pol-trunc-ok", Revision: 1, Steps: steps,
+		}}, "proj-1", oversizeFacts, messagepolicy.NewSendBudget(), 2*time.Second)
+		require.Len(t, res, 1)
+		assert.Equal(t, messagepolicy.ClassPass, res[0].Classification.Class)
+		require.NotNil(t, res[0].Classification.Evaluation)
+		proj := messagepolicy.ProjectEvaluation(res[0].Classification.Evaluation)
+		require.NotNil(t, proj)
+		assert.True(t, proj.Truncated)
+		assert.Greater(t, lastSentBodyLen.Load(), int64(0))
+		assert.LessOrEqual(t, lastSentBodyLen.Load(), int64(messagepolicy.MaxBodyBytes), "oversize body must never be sent untruncated")
+	})
+
+	t.Run("non_body_cel_runs_with_s1_no_body_input", func(t *testing.T) {
+		steps := []messagepolicy.ChainStepInput{
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: s1NoBody},
+			{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `chain.j1.flags.ok`},
+		}
+		res := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+			Index: 0, PolicyID: "pol-nobody-ok", PolicyName: "pol-nobody-ok", Revision: 1, Steps: steps,
+		}}, "proj-1", oversizeFacts, messagepolicy.NewSendBudget(), 2*time.Second)
+		require.Len(t, res, 1)
+		assert.Equal(t, messagepolicy.ClassPass, res[0].Classification.Class)
+		require.NotNil(t, res[0].Classification.Evaluation)
+		proj := messagepolicy.ProjectEvaluation(res[0].Classification.Evaluation)
+		require.NotNil(t, proj)
+		assert.False(t, proj.Truncated)
+	})
+
+	// 3. Judgment on_oversize="reject" fails input_too_large with 0 provider calls.
+	t.Run("s1_reject_fails_input_too_large_zero_calls", func(t *testing.T) {
+		before := providerCalls.Load()
+		steps := []messagepolicy.ChainStepInput{
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: s1Reject},
+			{ID: "v1", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `chain.j1.flags.ok`},
+		}
+		res := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+			Index: 0, PolicyID: "pol-s1-reject", PolicyName: "pol-s1-reject", Revision: 1, Steps: steps,
+		}}, "proj-1", oversizeFacts, messagepolicy.NewSendBudget(), 2*time.Second)
+		require.Len(t, res, 1)
+		assert.Equal(t, messagepolicy.ClassFailed, res[0].Classification.Class)
+		assert.Equal(t, string(provider.FailInputTooLarge), res[0].Classification.Reason)
+		assert.Equal(t, before, providerCalls.Load(), "on_oversize=reject must make 0 provider calls")
+	})
+
+	// 4. Reachability preserved: an earlier guard that skips still skips even when
+	// a later unreached CEL step references message.body on an oversize body.
+	t.Run("earlier_guard_skip_leaves_later_body_cel_unreached", func(t *testing.T) {
+		before := providerCalls.Load()
+		steps := []messagepolicy.ChainStepInput{
+			{ID: "g_skip", Role: messagepolicy.StepRoleGuard, Dialect: messagepolicy.StepDialectCEL, Expr: `surface == "agent_dm"`},
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: s1Truncate},
+			{ID: "v_body", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `message.body.contains("TAIL_SECRET")`},
+		}
+		res := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+			Index: 0, PolicyID: "pol-guard-skip", PolicyName: "pol-guard-skip", Revision: 1, Steps: steps,
+		}}, "proj-1", oversizeFacts, messagepolicy.NewSendBudget(), 2*time.Second)
+		require.Len(t, res, 1)
+		assert.Equal(t, messagepolicy.ClassPass, res[0].Classification.Class)
+		require.NotNil(t, res[0].Classification.ChainProvenance)
+		assert.Equal(t, messagepolicy.ChainVerdictSkipPolicy, res[0].Classification.ChainProvenance.Verdict)
+		assert.Equal(t, before, providerCalls.Load(), "skipped policy must make 0 provider calls")
+	})
+
+	// 5. Review-rcrf N2: body-referencing CEL step at index 0 of a mixed chain
+	// (before the judgment step) with an oversize body fails closed as
+	// body_truncated without evaluating and makes 0 provider calls.
+	t.Run("body_ref_at_index_0_zero_provider_calls", func(t *testing.T) {
+		before := providerCalls.Load()
+		steps := []messagepolicy.ChainStepInput{
+			{ID: "v_body_first", Role: messagepolicy.StepRoleViolation, Dialect: messagepolicy.StepDialectCEL, Expr: `message.body.contains("TAIL_SECRET")`},
+			{ID: "j1", Role: messagepolicy.StepRoleJudgment, Dialect: messagepolicy.StepDialectSystemOne, SystemOne: s1Truncate},
+		}
+		res := ev.RunChainPartition(ctx, []messagepolicy.ChainPartitionPolicy{{
+			Index: 0, PolicyID: "pol-body-idx0", PolicyName: "pol-body-idx0", Revision: 1, Steps: steps,
+		}}, "proj-1", oversizeFacts, messagepolicy.NewSendBudget(), 2*time.Second)
+		require.Len(t, res, 1)
+		cls := res[0].Classification
+		assert.Equal(t, messagepolicy.ClassFailed, cls.Class)
+		assert.Equal(t, messagepolicy.ReasonBodyTruncated, cls.Reason)
+		assert.Equal(t, before, providerCalls.Load(), "index-0 body_truncated must make 0 provider calls")
+		require.NotNil(t, cls.ChainProvenance)
+		require.NotNil(t, cls.ChainProvenance.Deciding)
+		assert.Equal(t, "v_body_first", cls.ChainProvenance.Deciding.ID)
+		require.Len(t, cls.ChainProvenance.Steps, 1)
+		assert.Equal(t, messagepolicy.ReasonBodyTruncated, cls.ChainProvenance.Steps[0].Reason)
+		assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeReject, nil))
+		assert.Equal(t, messagepolicy.OutcomeAdmit, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeReject, map[string]string{messagepolicy.ReasonBodyTruncated: messagepolicy.OutcomeAdmit}))
+	})
 }

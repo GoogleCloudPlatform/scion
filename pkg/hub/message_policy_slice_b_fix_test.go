@@ -53,7 +53,7 @@ func TestR1_GroupCopyNormalization(t *testing.T) {
 
 		if withPolicies {
 			mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-r1-e2", sliceBS1Handler(nil, false))
-			require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+			seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 				ProjectID:     f.project.ID,
 				Name:          "r1-e2-participants",
 				Enabled:       true,
@@ -61,8 +61,8 @@ func TestR1_GroupCopyNormalization(t *testing.T) {
 				Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
 				ViolationRule: `size(conversation.agent_participant_ids) == 999`,
 				OnFailed:      store.MessagePolicyOutcomeReject,
-			}))
-			require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+			})
+			seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 				ProjectID:     f.project.ID,
 				Name:          "r1-e2-unmentioned",
 				Enabled:       true,
@@ -73,7 +73,7 @@ func TestR1_GroupCopyNormalization(t *testing.T) {
 				SystemOneRefs: []string{"ts-r1-e2"},
 				OnUncertain:   store.MessagePolicyOutcomeReject,
 				OnFailed:      store.MessagePolicyOutcomeReject,
-			}))
+			})
 		}
 
 		sliceBResetDispatcher(f.dispatcher)
@@ -109,7 +109,7 @@ func TestR1_GroupCopyNormalization(t *testing.T) {
 
 		if withPolicies {
 			mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-r1-e3b", sliceBS1Handler(nil, false))
-			require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+			seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 				ProjectID:     f.project.ID,
 				Name:          "r1-e3b-participants",
 				Enabled:       true,
@@ -117,8 +117,8 @@ func TestR1_GroupCopyNormalization(t *testing.T) {
 				Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
 				ViolationRule: `size(conversation.agent_participant_ids) == 999`,
 				OnFailed:      store.MessagePolicyOutcomeReject,
-			}))
-			require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+			})
+			seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 				ProjectID:     f.project.ID,
 				Name:          "r1-e3b-unmentioned",
 				Enabled:       true,
@@ -129,7 +129,7 @@ func TestR1_GroupCopyNormalization(t *testing.T) {
 				SystemOneRefs: []string{"ts-r1-e3b"},
 				OnUncertain:   store.MessagePolicyOutcomeReject,
 				OnFailed:      store.MessagePolicyOutcomeReject,
-			}))
+			})
 		}
 
 		sliceBResetDispatcher(f.dispatcher)
@@ -397,7 +397,7 @@ func TestR2_ShadowOnlyUnmentionedFactsIsolation(t *testing.T) {
 		})
 
 		// Enforce policy does NOT read unmentioned_agent_slugs.
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID:     f.project.ID,
 			Name:          "r2-enf-no-unmentioned",
 			Enabled:       true,
@@ -405,10 +405,10 @@ func TestR2_ShadowOnlyUnmentionedFactsIsolation(t *testing.T) {
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation, store.MessagePolicySurfaceMentionDelivery}},
 			ViolationRule: `false`,
 			OnFailed:      store.MessagePolicyOutcomeReject,
-		}))
+		})
 		// Shadow policy DOES read conversation.unmentioned_agent_slugs on both origin and copy.
 		s1Unm := `{"dialect":"system_one","inputs":["message.body","conversation.unmentioned_agent_slugs"],"spec":{"version":1,"binding":{"instance":"ts-r2"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Check unmentioned."}]}}`
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID:     f.project.ID,
 			Name:          "r2-shd-unmentioned",
 			Enabled:       true,
@@ -419,7 +419,7 @@ func TestR2_ShadowOnlyUnmentionedFactsIsolation(t *testing.T) {
 			SystemOneRefs: []string{"ts-r2"},
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
-		}))
+		})
 
 		rr := f.sendOutbound(t, OutboundMessageRequest{
 			ConversationRef: "conv:" + f.groupConv.ID,
@@ -448,7 +448,7 @@ func TestR2_ShadowOnlyUnmentionedFactsIsolation(t *testing.T) {
 		mpgEnableSystemOne(t, f.srv, f.s, f.project.ID, "ts-r2-fault", sliceBS1Handler(nil, false))
 
 		// Enforce policy does NOT read unmentioned_agent_slugs.
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID:     f.project.ID,
 			Name:          "r2-enf-clean",
 			Enabled:       true,
@@ -456,10 +456,10 @@ func TestR2_ShadowOnlyUnmentionedFactsIsolation(t *testing.T) {
 			Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToConversation, store.MessagePolicySurfaceMentionDelivery}},
 			ViolationRule: `false`,
 			OnFailed:      store.MessagePolicyOutcomeReject,
-		}))
+		})
 		// Shadow policy reads unmentioned_agent_slugs.
 		s1Unm := `{"dialect":"system_one","inputs":["message.body","conversation.unmentioned_agent_slugs"],"spec":{"version":1,"binding":{"instance":"ts-r2-fault"},"questions":[{"id":"asks_choice","type":"binary","instructions":"Check unmentioned."}]}}`
-		require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+		seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 			ProjectID:     f.project.ID,
 			Name:          "r2-shd-fault",
 			Enabled:       true,
@@ -470,7 +470,7 @@ func TestR2_ShadowOnlyUnmentionedFactsIsolation(t *testing.T) {
 			SystemOneRefs: []string{"ts-r2-fault"},
 			OnUncertain:   store.MessagePolicyOutcomeAdmit,
 			OnFailed:      store.MessagePolicyOutcomeAdmit,
-		}))
+		})
 
 		// Inject ListAgents fault ONLY inside the shadow worker after foreground
 		// copy delivery completes, so we deterministically test a shadow-only
@@ -612,7 +612,7 @@ func TestO3_AttachmentCountPinning(t *testing.T) {
 		m1 := sliceBMakeAgent(t, f, "o3-m1")
 
 		if withPolicy {
-			require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+			seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 				ProjectID:     f.project.ID,
 				Name:          "o3-attach-check",
 				Enabled:       true,
@@ -620,7 +620,7 @@ func TestO3_AttachmentCountPinning(t *testing.T) {
 				Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
 				ViolationRule: `message.attachment_count > 5`,
 				OnFailed:      store.MessagePolicyOutcomeReject,
-			}))
+			})
 		}
 
 		// Plan with 2 attempted attachments.
@@ -1002,7 +1002,7 @@ func TestCopyAdmission_CopiedOrUnregisteredValueRefused(t *testing.T) {
 func TestSliceB_HumanTargetedGroupPostSkipsDefaultWake_PoliciesOn(t *testing.T) {
 	ctx := context.Background()
 	f := newMpgFixture(t, true)
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, &store.MessagePolicy{
+	seedChainPolicy(t, ctx, f.s, &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "reject-all-mention-delivery",
 		Enabled:       true,
@@ -1010,7 +1010,7 @@ func TestSliceB_HumanTargetedGroupPostSkipsDefaultWake_PoliciesOn(t *testing.T) 
 		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceMentionDelivery}},
 		ViolationRule: `true`,
 		OnFailed:      store.MessagePolicyOutcomeReject,
-	}))
+	})
 
 	humanCases := []struct {
 		name string

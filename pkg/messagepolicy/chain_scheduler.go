@@ -213,11 +213,37 @@ func (e *Evaluator) newPolicyChainRun(
 	elems := make([]ruleengine.ChainElement, len(opts.steps))
 	scope := ScopeForPolicy(opts.policyID, opts.revision)
 	envRef := ChainStepEnvironmentRef()
+	bodyOversize := len(opts.facts.Message.Body) > MaxBodyBytes
+	var bodyTruncatedSteps map[int]bool
+	if bodyOversize {
+		bodyTruncatedSteps = make(map[int]bool)
+	}
 
 	for si, st := range opts.steps {
 		switch st.Role {
 		case StepRoleGuard, StepRoleViolation:
 			if opts.useCachedCEL {
+				if bodyOversize {
+					compiled, err := e.engine.CachedCompile(
+						soCtx,
+						ruleengine.DialectCEL,
+						scope,
+						st.Expr,
+						ruleengine.KindFilter,
+						envRef,
+					)
+					if err == nil {
+						prog, ok := compiled.Rep().(celengine.Program)
+						if !ok || prog.IsZero() || celProgramReferencesMessageBody(prog) {
+							bodyTruncatedSteps[si] = true
+						}
+					} else {
+						// Fail-safe: if cached compile errors, Next() will surface
+						// the compile error before Additions; marking true guarantees
+						// the step can never evaluate on a truncated prefix.
+						bodyTruncatedSteps[si] = true
+					}
+				}
 				elems[si] = ruleengine.ChainElement{
 					Index:   si,
 					Dialect: ruleengine.DialectCEL,
@@ -243,6 +269,12 @@ func (e *Evaluator) newPolicyChainRun(
 					prov.Digest = opts.digest
 					cls.ChainProvenance = prov
 					return nil, nil, &cls
+				}
+				if bodyOversize {
+					prog, ok := compiled.Rep().(celengine.Program)
+					if !ok || prog.IsZero() || celProgramReferencesMessageBody(prog) {
+						bodyTruncatedSteps[si] = true
+					}
 				}
 				elems[si] = ruleengine.ChainElement{
 					Index:    si,
@@ -340,7 +372,7 @@ func (e *Evaluator) newPolicyChainRun(
 			MaxTraceBytes: MaxChainTraceBytes,
 		},
 		makeChainStepPolicyWithRecorder(opts.steps, rec),
-		chainEnricher{steps: opts.steps},
+		chainEnricher{steps: opts.steps, bodyTruncatedSteps: bodyTruncatedSteps},
 		nil,
 	)
 	if runErr != nil {

@@ -15,7 +15,6 @@
 package messagepolicy
 
 import (
-	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -153,30 +152,9 @@ func baseActivationVars(f Facts) map[string]any {
 	}
 }
 
-// NewActivation constructs a message_policy v1 CEL Activation from f.
-// Unevaluated judgment maps are populated as empty maps so reading any key
-// produces EvalError{Reason: "missing_input"} -> ClassFailed, never false.
-func NewActivation(f Facts) Activation {
-	flags := make(map[string]bool, len(f.Judgments.Flags))
-	maps.Copy(flags, f.Judgments.Flags)
-
-	labels := make(map[string]string, len(f.Judgments.Labels))
-	maps.Copy(labels, f.Judgments.Labels)
-
-	scores := make(map[string]float64, len(f.Judgments.Scores))
-	maps.Copy(scores, f.Judgments.Scores)
-
-	vars := baseActivationVars(f)
-	vars["judgment_flags"] = flags
-	vars["judgment_labels"] = labels
-	vars["judgment_scores"] = scores
-	return Activation{vars: vars}
-}
-
 // NewChainBaseActivation constructs a message_policy_chain v2 base CEL
 // Activation from f without the reserved legacy judgment_* variables
-// (Amendment A1 §5). The ChainRun Enricher supplies `chain.*` (or reserved
-// legacy judgment_* maps for legacy-mapped runs) per step.
+// (Amendment A1 §5). The ChainRun Enricher supplies `chain.*` per step.
 func NewChainBaseActivation(f Facts) Activation {
 	return Activation{vars: baseActivationVars(f)}
 }

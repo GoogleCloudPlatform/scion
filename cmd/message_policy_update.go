@@ -52,8 +52,7 @@ func newMessagePolicyUpdateCmd() *cobra.Command {
 
 Only specified flags (or fields present in --file) are modified; omitted fields
 preserve their stored values. Every update increments the policy's revision.
-Use --expected-revision for optimistic concurrency control (required when
-replacing an old-format policy in place with --steps-file or --rule).
+Use --expected-revision for optimistic concurrency control.
 
 Requires project owner/admin or Hub admin permissions (human mode only).`,
 		Args: cobra.ExactArgs(1),

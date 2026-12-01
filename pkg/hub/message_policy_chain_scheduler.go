@@ -18,7 +18,6 @@ import (
 	"context"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
@@ -27,9 +26,8 @@ import (
 	systemoneruntime "github.com/GoogleCloudPlatform/scion/pkg/systemone/runtime"
 )
 
-// maxSystemOneExecutionsPerMode is the D1 per-mode System One execution ceiling
-// shared across legacy System One policies (counted first, never capped) and
-// chain-native policies with judgment steps (SP2 §2.4, P4+P5 §1.4).
+// maxSystemOneExecutionsPerMode is the uniform D1 per-mode System One
+// execution ceiling over all policies in name order (Σ J·U ≤ 110; R-C §1.2).
 const maxSystemOneExecutionsPerMode = 110
 
 func verdictMappingInputFromStore(vm *store.MessagePolicyVerdictMapping) *messagepolicy.VerdictMappingInput {
@@ -64,28 +62,13 @@ func verdictMappingInputFromStore(vm *store.MessagePolicyVerdictMapping) *messag
 }
 
 func computePolicyChainDigest(pol *store.MessagePolicy) string {
-	if pol == nil {
+	if pol == nil || !pol.HasChain() || pol.Chain == nil {
 		return ""
 	}
-	if pol.HasChain() {
-		if pol.Chain == nil {
-			return ""
-		}
-		d, err := messagepolicy.ComputeChainDigest(
-			chainStepSpecsFromStore(pol.Chain.Steps),
-			pol.Chain.RejectReason,
-			pol.Chain.RejectRemediation,
-		)
-		if err != nil {
-			return ""
-		}
-		return d
-	}
-	d, err := messagepolicy.ComputeLegacyChainDigest(
-		pol.ViolationRule,
-		pol.SystemOneRule,
-		pol.RejectReason,
-		pol.RejectRemediation,
+	d, err := messagepolicy.ComputeChainDigest(
+		chainStepSpecsFromStore(pol.Chain.Steps),
+		pol.Chain.RejectReason,
+		pol.Chain.RejectRemediation,
 	)
 	if err != nil {
 		return ""
@@ -93,24 +76,22 @@ func computePolicyChainDigest(pol *store.MessagePolicy) string {
 	return d
 }
 
-// computeChainExecutionCap evaluates the P4+P5 §1.4 D1 weighted execution cap
-// once per mode per send, after the existing 10-policy cap and matching, and
-// before any evaluation:
+// computeChainExecutionCap evaluates the uniform per-mode weighted System One
+// execution cap (Σ J·U ≤ 110) once per mode per send, after the 10-policy cap
+// and matching, and before any evaluation:
 //   - U(p) = [matches origin] + (independent(p) ? [matches >=1 copy] : #matched copies)
-//   - L = sum over legacy System One policies of 1 * U(p) (never capped)
-//   - W(p) = J(p) * U(p) for supported chain-native policies with J(p) > 0
-//   - Walk matches in order with running total Wc:
+//   - W(p) = J(p) * U(p) for supported chain policies with J(p) > 0
+//   - Walk matches in deterministic name order with running total Wc:
 //     J == 0 -> always admitted;
-//     J > 0  -> if !cut && Wc + W(p) <= 110 - L -> admit & Wc += W(p), else cut
-//     (p and every later chain-native policy with J > 0 are capped; no bin-packing).
+//     J > 0  -> if !cut && Wc + W(p) <= 110 -> admit & Wc += W(p), else cut
+//     (p and every later policy with J > 0 are capped; no bin-packing).
 func computeChainExecutionCap(
 	matches []matchedPolicyUnits,
 	isIndependent []bool,
-	chainsEnabled bool,
-) (capped []bool, legacyWeight int, chainWeight int) {
+) (capped []bool, chainWeight int) {
 	capped = make([]bool, len(matches))
 	if len(matches) == 0 {
-		return capped, 0, 0
+		return capped, 0
 	}
 
 	unitWeight := func(i int) int {
@@ -134,23 +115,6 @@ func computeChainExecutionCap(
 		return uOrigin + uCopy
 	}
 
-	for i := range matches {
-		pol := &matches[i].policy
-		if !pol.HasChain() && strings.TrimSpace(pol.SystemOneRule) != "" {
-			legacyWeight += unitWeight(i)
-		}
-	}
-
-	if !chainsEnabled {
-		// Flag-off stays failed/chain_disabled on every path (§1.8).
-		return capped, legacyWeight, 0
-	}
-
-	budgetRemaining := maxSystemOneExecutionsPerMode - legacyWeight
-	if budgetRemaining < 0 {
-		budgetRemaining = 0
-	}
-
 	cut := false
 	for i := range matches {
 		pol := &matches[i].policy
@@ -168,7 +132,7 @@ func computeChainExecutionCap(
 			continue
 		}
 		w := j * unitWeight(i)
-		if !cut && chainWeight+w <= budgetRemaining {
+		if !cut && chainWeight+w <= maxSystemOneExecutionsPerMode {
 			chainWeight += w
 		} else {
 			cut = true
@@ -176,7 +140,7 @@ func computeChainExecutionCap(
 		}
 	}
 
-	return capped, legacyWeight, chainWeight
+	return capped, chainWeight
 }
 
 type unitMatchKey struct {
@@ -190,8 +154,8 @@ type phaseAChainResults struct {
 	depCopyRes   map[unitMatchKey]policyEvalResult
 }
 
-// runPhaseAChainPartitions executes admitted chain-native policies with >=1
-// judgment step across all three partition classes in deterministic order:
+// runPhaseAChainPartitions executes admitted chain policies with >=1 judgment
+// step across all three partition classes in deterministic order:
 // origin -> independent-copy (primary valid copy unit by lowest RecipientID)
 // -> each dependent copy unit sequentially (P4+P5 §1.3).
 func (s *Server) runPhaseAChainPartitions(
@@ -200,7 +164,6 @@ func (s *Server) runPhaseAChainPartitions(
 	units []policyEvalUnit,
 	isIndependent []bool,
 	capped []bool,
-	chainsEnabled bool,
 	projectID string,
 	budget *ruleengine.BudgetTracker,
 	soBudget time.Duration,
@@ -212,7 +175,7 @@ func (s *Server) runPhaseAChainPartitions(
 		depCopyRes:   make(map[unitMatchKey]policyEvalResult),
 	}
 	ev := s.messagePolicyGate.evaluator
-	if ev == nil || !chainsEnabled {
+	if ev == nil {
 		return out
 	}
 	if mode != store.MessagePolicyModeEnforce && mode != store.MessagePolicyModeShadow {
@@ -240,7 +203,10 @@ func (s *Server) runPhaseAChainPartitions(
 	}
 
 	// 1. Origin partition (unit 0).
-	if len(units) > 0 && !units[0].factsUnavailable && units[0].hasFacts && len(units[0].snap.msgBody) <= messagepolicy.MaxBodyBytes {
+	// Judgment chains proceed even when len(msgBody) > MaxBodyBytes so System One
+	// per-field on_oversize (truncate/reject/non-body) and per-step CEL AST
+	// body-reference guards run; CEL-only chains are never admitted to Phase A.
+	if len(units) > 0 && !units[0].factsUnavailable && units[0].hasFacts {
 		var originPols []messagepolicy.ChainPartitionPolicy
 		for i := range matches {
 			if !slices.Contains(matches[i].unitIdxs, 0) {
@@ -299,9 +265,6 @@ func (s *Server) runPhaseAChainPartitions(
 			if u.factsUnavailable || !u.hasFacts || (u.unmentionedUnavailable && policyUsesUnmentionedAgentSlugs(pol)) {
 				continue
 			}
-			if len(u.snap.msgBody) > messagepolicy.MaxBodyBytes {
-				continue
-			}
 			validCopies = append(validCopies, ui)
 		}
 		if len(validCopies) == 0 {
@@ -338,7 +301,7 @@ func (s *Server) runPhaseAChainPartitions(
 	// 3. Dependent-copy partitions: one partition per copy unit sequentially.
 	for ui := 1; ui < len(units); ui++ {
 		u := &units[ui]
-		if u.factsUnavailable || !u.hasFacts || len(u.snap.msgBody) > messagepolicy.MaxBodyBytes {
+		if u.factsUnavailable || !u.hasFacts {
 			continue
 		}
 		var depPols []messagepolicy.ChainPartitionPolicy

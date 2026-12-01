@@ -349,7 +349,7 @@ func DeliveryObject(scope Scope, d DeliveryFacts) *Object {
 //     "conversation") and optional "actor"/"target" objects; wrap as
 //     map[string]any{"event": m} when evaluating against
 //     Declarations(ScopeTriggerChat, NamingTrigger).
-//   - For ScopeLegacyPolicyV1 or invalid scopes, returns nil.
+//   - For invalid scopes, returns nil.
 func ProjectObjects(f Facts, scope Scope) map[string]any {
 	switch scope {
 	case ScopePolicyOut:
@@ -429,10 +429,9 @@ var allSchemaRoots = []string{"message", "sender", "recipient", "conversation", 
 // contains only fields statically visible in scope (excluding content-only
 // fields). For ScopeTriggerChat, trigger_chat.Message also carries the contract
 // v1 §3.6 "context" field of type trigger_chat.MessageContext grouping
-// conversation, mentions, and delivery. Returns nil for ScopeLegacyPolicyV1 and
-// invalid scopes.
+// conversation, mentions, and delivery. Returns nil for invalid scopes.
 func TypeSet(scope Scope) []celengine.ObjectTypeDecl {
-	if !scope.Valid() || scope == ScopeLegacyPolicyV1 {
+	if !scope.Valid() {
 		return nil
 	}
 	decls := typeSetForRoots(scope, allSchemaRoots)
@@ -469,7 +468,7 @@ func typeSetForRoots(scope Scope, roots []string) []celengine.ObjectTypeDecl {
 }
 
 func typeSetForFields(scope Scope, schemaFields []Field, roots []string) ([]celengine.ObjectTypeDecl, error) {
-	if !scope.Valid() || scope == ScopeLegacyPolicyV1 {
+	if !scope.Valid() {
 		return nil, nil
 	}
 

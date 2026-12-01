@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
@@ -51,7 +50,6 @@ func newMPHFixture(t *testing.T, policiesOn bool) *mphFixture {
 	t.Helper()
 	srv, s := testServer(t)
 	mpgSetExperiment(t, srv, policiesOn, true)
-	setServerExperimentDefault(t, srv, experiments.MessagePolicyChains, policiesOn)
 
 	ctx := context.Background()
 	project := projectOpsProject(t, s, "mph-proj")
@@ -211,15 +209,13 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 	f := newMPHFixture(t, true)
 	base := f.basePath()
 
-	// Install a real CEL CachedDialect (with both v1 and v2 chain environments)
+	// Install a real CEL CachedDialect (with the v2 chain environment)
 	// wrapped in mphSpyDialect so we can assert both the exact
 	// Invalidate(Consumer: "message_policy") call and that cached program
 	// eviction takes effect (target 5).
-	celEng, err := messagepolicy.NewCELEngine()
-	require.NoError(t, err)
 	chainCELEng, err := messagepolicy.NewChainCELEngine()
 	require.NoError(t, err)
-	baseCEL, err := ruleengine.NewCELDialect(celEng, chainCELEng)
+	baseCEL, err := ruleengine.NewCELDialect(chainCELEng)
 	require.NoError(t, err)
 	spy := &mphSpyDialect{CELDialect: baseCEL}
 	reEng := ruleengine.NewEngine()
@@ -288,7 +284,7 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 	assert.Contains(t, listed.Coverage.UncoveredAgentPaths, "broadcast")
 
 	// Prime the compiled program cache at revision 1 before editing.
-	act := messagepolicy.NewActivation(messagepolicy.Facts{
+	sampleFacts := messagepolicy.Facts{
 		Surface:   messagepolicy.SurfaceAgentToUser,
 		Sender:    messagepolicy.SenderFacts{Kind: "agent", ID: f.projectAgent, Slug: "mph-agent", ProjectID: f.project},
 		Recipient: messagepolicy.RecipientFacts{Kind: "user", ID: f.owner, Slug: "mph-owner"},
@@ -296,10 +292,10 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 		Conversation: messagepolicy.ConversationFacts{
 			Kind: "direct",
 		},
-	})
-	clsBefore := ev.EvaluateViolation(context.Background(), created.ID, 1, created.Steps[0].Expr, act)
+	}
+	clsBefore := ev.EvaluateChain(context.Background(), created.ID, 1, chainStepInputsFromStore(created.Steps), "", "", sampleFacts)
 	assert.Equal(t, messagepolicy.ClassViolation, clsBefore.Class)
-	assert.Equal(t, 1, celEng.CacheStats().Entries, "revision 1 compiled rule should be cached")
+	assert.Equal(t, 1, chainCELEng.CacheStats().Entries, "revision 1 compiled rule should be cached")
 
 	// 4. PATCH bumps revision to 2, updates mode/steps, and calls Invalidate with
 	// Consumer: "message_policy" (target 5).
@@ -329,17 +325,17 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 
 	invals := spy.snapshot()
 	require.Len(t, invals, 1, "PATCH must call Invalidate once")
-	assert.Equal(t, messagepolicy.EnvironmentName, invals[0].envName)
+	assert.Equal(t, messagepolicy.ChainEnvironmentName, invals[0].envName)
 	assert.Equal(t, celengine.CacheScope{
 		Consumer: messagepolicy.ConsumerName, // "message_policy"
 		ID:       created.ID,
 		Revision: 1,
 	}, invals[0].scope)
-	assert.Equal(t, 0, celEng.CacheStats().Entries, "Invalidate must evict the cached revision 1 program")
+	assert.Equal(t, 0, chainCELEng.CacheStats().Entries, "Invalidate must evict the cached revision 1 program")
 
 	// Evaluating with the updated policy takes effect immediately: the old
 	// "Option A" phrase now passes, while "FORBIDDEN_TOKEN" violates.
-	clsAfterOldSample := ev.EvaluateViolation(context.Background(), patched.ID, patched.Revision, patched.Steps[0].Expr, act)
+	clsAfterOldSample := ev.EvaluateChain(context.Background(), patched.ID, patched.Revision, chainStepInputsFromStore(patched.Steps), "", "", sampleFacts)
 	assert.Equal(t, messagepolicy.ClassPass, clsAfterOldSample.Class)
 
 	// Stale ExpectedRevision -> 409 revision_conflict.
@@ -350,8 +346,8 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, staleRec.Code, staleRec.Body.String())
 
 	// Prime cache at revision 2, then DELETE -> 204 and cache invalidated again.
-	_ = ev.EvaluateViolation(context.Background(), patched.ID, patched.Revision, patched.Steps[0].Expr, act)
-	assert.Equal(t, 1, celEng.CacheStats().Entries)
+	_ = ev.EvaluateChain(context.Background(), patched.ID, patched.Revision, chainStepInputsFromStore(patched.Steps), "", "", sampleFacts)
+	assert.Equal(t, 1, chainCELEng.CacheStats().Entries)
 
 	delRec := mphSessionDo(t, f.srv, f.owner, http.MethodDelete, base+"/"+created.ID, nil)
 	require.Equal(t, http.StatusNoContent, delRec.Code, delRec.Body.String())
@@ -363,7 +359,7 @@ func TestMessagePolicyHandlers_CRUDCoverageAndCacheInvalidation(t *testing.T) {
 		ID:       created.ID,
 		Revision: 2,
 	}, invals[1].scope)
-	assert.Equal(t, 0, celEng.CacheStats().Entries, "DELETE Invalidate must evict the cached revision 2 program")
+	assert.Equal(t, 0, chainCELEng.CacheStats().Entries, "DELETE Invalidate must evict the cached revision 2 program")
 
 	getAfterDel := mphSessionDo(t, f.srv, f.owner, http.MethodGet, base+"/"+created.ID, nil)
 	assert.Equal(t, http.StatusNotFound, getAfterDel.Code)
@@ -572,7 +568,7 @@ func TestMessagePolicyHandlers_AuthoringValidation400s(t *testing.T) {
 
 	t.Run("unsupported dialect returns 400 unsupported_dialect with reason", func(t *testing.T) {
 		fUnreg := newMPHFixture(t, true)
-		celEng, err := messagepolicy.NewCELEngine()
+		celEng, err := messagepolicy.NewChainCELEngine()
 		require.NoError(t, err)
 		celDialect, err := ruleengine.NewCELDialect(celEng)
 		require.NoError(t, err)
@@ -1238,7 +1234,6 @@ func TestMessagePolicyAuthz_Target7_CredentialMatrix(t *testing.T) {
 // sender agent_ids matches at send time and rejects with HTTP 422.
 func TestMessagePolicyHandlers_CanonicalizeSenderAgentIDsAndEnforceMatches(t *testing.T) {
 	f := newMpgFixture(t, true)
-	setServerExperimentDefault(t, f.srv, experiments.MessagePolicyChains, true)
 	ctx := context.Background()
 	owner := projectOpsUser(t, f.s, "mph-r1-owner", false)
 	projectOpsGrant(t, f.s, owner, f.project.ID, store.ProjectRoleOwner)

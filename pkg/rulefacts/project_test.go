@@ -1569,7 +1569,7 @@ func TestProject_UnmentionedAgentSlugsContentOnly(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	for _, sc := range append(rulefacts.AllScopes, rulefacts.ScopeLegacyPolicyV1) {
+	for _, sc := range rulefacts.AllScopes {
 		m := rulefacts.Project(facts, sc).Map()
 		var conv map[string]any
 		if sc == rulefacts.ScopeTriggerChat {
