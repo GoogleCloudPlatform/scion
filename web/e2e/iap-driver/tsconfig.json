@@ -5,5 +5,5 @@
     "noEmit": true
   },
   "include": ["./*.ts", "../harness/*.ts", "../../src/**/*.ts"],
-  "exclude": ["../../src/**/*.test.ts"]
+  "exclude": ["../../src/**/*.test.ts", "../../src/components/artifact-review/**"]
 }

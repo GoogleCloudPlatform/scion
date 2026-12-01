@@ -192,6 +192,11 @@ export interface JourneyOptions<K extends string> {
    * the evidence or the hard-failure list. Identity when unset.
    */
   redactError?: (text: string) => string;
+  /**
+   * Optional hook run after every row body finishes (whether it passed or
+   * threw), e.g. to drain in-flight header reads before the next step starts.
+   */
+  afterRow?: (id: string) => Promise<void> | void;
 }
 
 /**
@@ -392,6 +397,14 @@ export function createJourney<K extends string>(opts: JourneyOptions<K>) {
       await test.step(`${id}: ${r.title}`, () => fn(r));
     } catch (err) {
       threw = err;
+    } finally {
+      if (opts.afterRow) {
+        try {
+          await opts.afterRow(id);
+        } catch (err) {
+          threw ??= err;
+        }
+      }
     }
     const generic = spec?.genericError;
     // A row with a generic error keeps only that text; any other row keeps

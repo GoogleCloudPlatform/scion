@@ -93,7 +93,7 @@ async function createProjectTopic(
   return id;
 }
 
-function mirrorEvidence(testInfo: TestInfo, outFile: string, filename: string): void {
+function mirrorEvidence(_testInfo: TestInfo, outFile: string, filename: string): void {
   const evidenceDir = process.env.REC_EVIDENCE_DIR;
   if (evidenceDir) {
     fs.mkdirSync(evidenceDir, { recursive: true });

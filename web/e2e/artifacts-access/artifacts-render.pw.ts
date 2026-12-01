@@ -87,6 +87,7 @@ import {
 import {
   annotationsOf,
   classifyRead,
+  createPendingReads,
   firstLine,
   isGone,
   redactPath,
@@ -251,6 +252,9 @@ const j = createJourney<Key>({
   // Full error messages can name a view URL (a bearer capability) in their
   // call logs; it never reaches the evidence.
   redactError: (text) => redactViews(text),
+  afterRow: async () => {
+    await r2.pendingHeaderReads.drain();
+  },
 });
 
 /** One request made by an HTML bundle document (frame or top-level view). */
@@ -333,8 +337,8 @@ const r2 = {
   dirs: {} as Record<string, string>,
   fileSizes: {} as Record<string, number>,
   frameRequests: [] as FrameRequest[],
-  /** Header reads still in flight (awaited before any session check). */
-  pendingHeaderReads: [] as Array<Promise<void>>,
+  /** Header reads still in flight (drained after every step and before session checks). */
+  pendingHeaderReads: createPendingReads(5_000),
   /**
    * Requests from any page to the bundle's remote image host (host only
    * kept), and how many of them the browser refused by CSP before any
@@ -478,7 +482,7 @@ function readCookieHeader(req: Request, rec: FrameRequest): void {
       rec.authorizationPresent = 'authorization' in h;
     })
     .catch(() => undefined);
-  r2.pendingHeaderReads.push(p);
+  r2.pendingHeaderReads.track(p);
 }
 
 /** Reads the Set-Cookie cookie names of a document response once (names only, never values). */
@@ -492,7 +496,7 @@ function readSetCookieNames(res: Response, rec: FrameRequest): void {
         .filter((n) => n !== '');
     })
     .catch(() => undefined);
-  r2.pendingHeaderReads.push(p);
+  r2.pendingHeaderReads.track(p);
 }
 
 /**
@@ -609,14 +613,7 @@ async function frameSessionFacts(records: FrameRequest[]): Promise<{
   excludedParentLoadsWithCookie: number;
   authBearing: number;
 }> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    Promise.allSettled([...r2.pendingHeaderReads]),
-    new Promise((resolve) => {
-      timer = setTimeout(resolve, 5_000);
-    }),
-  ]);
-  if (timer) clearTimeout(timer);
+  await r2.pendingHeaderReads.drain();
   const notTopLevel = records.filter((q) => !q.topLevelDocument);
   // Rule 7a: only the app page's own src load of the frame is excluded; its
   // cookie presence is still recorded.
@@ -673,6 +670,7 @@ function requestsIn(who: Key | 'anonymous', steps: string[]): FrameRequest[] {
 /** Lets the async header and body reads of the request listeners finish. */
 async function settle(page: Page): Promise<void> {
   await page.waitForTimeout(500);
+  await r2.pendingHeaderReads.drain();
 }
 
 /**

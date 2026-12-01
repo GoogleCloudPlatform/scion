@@ -361,7 +361,6 @@ export function responsesThread(): DecisionThread {
 export function responsesPhase2Thread(): DecisionThread {
   const otherPrompt = shipDecision('prompt-other', {
     key: 'D9',
-    ref: 'D9',
     question: 'When?',
     status: 'decided',
     decision: answer('2', '2 · Later', BOB_ID, 'Bob', 5),

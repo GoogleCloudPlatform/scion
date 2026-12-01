@@ -151,6 +151,60 @@ export function recordRequests(context: BrowserContext): RequestRecord[] {
 }
 
 /**
+ * Tracks in-flight async reads (such as Playwright request/response header
+ * reads) so each step can drain them with a bounded wait and verify none
+ * remain unsettled.
+ */
+export interface PendingReads {
+  /** Registers an async read; it removes itself once settled. */
+  track(promise: Promise<unknown>): void;
+  /** Number of reads still in flight. */
+  readonly pending: number;
+  /**
+   * Waits for every tracked read (including any added while waiting) to settle,
+   * up to timeoutMs. Returns the number of reads still unsettled when the
+   * timeout elapsed (0 when fully drained).
+   */
+  drain(timeoutMs?: number): Promise<number>;
+}
+
+export function createPendingReads(defaultTimeoutMs = 5_000): PendingReads {
+  const inflight = new Set<Promise<void>>();
+  return {
+    track(promise: Promise<unknown>): void {
+      const wrapped: Promise<void> = Promise.resolve(promise)
+        .then(
+          () => undefined,
+          () => undefined
+        )
+        .finally(() => {
+          inflight.delete(wrapped);
+        });
+      inflight.add(wrapped);
+    },
+    get pending(): number {
+      return inflight.size;
+    },
+    async drain(timeoutMs = defaultTimeoutMs): Promise<number> {
+      const deadline = Date.now() + timeoutMs;
+      while (inflight.size > 0) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          Promise.allSettled([...inflight]),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, remaining);
+          }),
+        ]);
+        if (timer) clearTimeout(timer);
+      }
+      return inflight.size;
+    },
+  };
+}
+
+/**
  * Offsets of secret-shaped strings in text: a known token prefix at a word
  * start followed by 8+ token characters, or a scion_<kind>_ token. Used to
  * check the serialised evidence before it is written.
