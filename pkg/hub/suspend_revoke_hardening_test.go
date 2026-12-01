@@ -218,7 +218,7 @@ func TestSuspendRevoke_CredentialPanicRecoversAndContinues(t *testing.T) {
 			assert.Empty(t, audits, "panicked credential revoke must not emit a revoke audit")
 
 			logStr := logs.String()
-			assertHasWarnLog(t, logStr, "Recovered panic revoking agent credentials on suspend", agent.ID, "injected credential revoke panic")
+			assertHasWarnLog(t, logStr, "Recovered panic revoking agent credentials on suspend", agent.ID, `"panic_type":"string"`)
 			assert.NotContains(t, logStr, token, "token secret must not appear in logs")
 		})
 	}
@@ -269,7 +269,7 @@ func TestSuspendRevoke_DelegationPanicRecoversAndContinues(t *testing.T) {
 			require.NotNil(t, cred.RevokedAt, "credential must remain revoked")
 
 			logStr := logs.String()
-			assertHasWarnLog(t, logStr, "Recovered panic revoking agent delegation grants", agent.ID, "injected delegation revoke panic")
+			assertHasWarnLog(t, logStr, "Recovered panic revoking agent delegation grants", agent.ID, `"panic_type":"string"`)
 			assert.NotContains(t, logStr, token, "token secret must not appear in logs")
 		})
 	}

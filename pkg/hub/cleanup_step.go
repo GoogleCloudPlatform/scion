@@ -34,7 +34,7 @@ var errCleanupStepPanicked = errors.New("best-effort cleanup step panicked")
 //
 // Caller-provided attrs must never include secrets. When fn panics, it logs
 // panicMsg (or a default message naming step) at Warn with step, attrs, and the
-// recovered value, and returns errCleanupStepPanicked. When fn returns a
+// recovered value's type ("panic_type"), and returns errCleanupStepPanicked. When fn returns a
 // non-nil error, it logs at Warn with step, attrs, and error, and returns err.
 // Callers that log errors with richer context or ignore benign sentinels (such
 // as store.ErrNotFound) may handle them inside fn and return nil.
@@ -64,7 +64,7 @@ func runBestEffortCleanupStep(
 			logAttrs := make([]any, 0, len(attrs)+4)
 			logAttrs = append(logAttrs, "step", step)
 			logAttrs = append(logAttrs, attrs...)
-			logAttrs = append(logAttrs, "panic", fmt.Sprint(r))
+			logAttrs = append(logAttrs, "panic_type", fmt.Sprintf("%T", r))
 			logger.Warn(msg, logAttrs...)
 			err = errCleanupStepPanicked
 		}

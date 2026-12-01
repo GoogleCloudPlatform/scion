@@ -2173,7 +2173,7 @@ func (s *Server) handleStopAllAgents(w http.ResponseWriter, r *http.Request, pro
 			defer func() {
 				if r := recover(); r != nil {
 					s.lifecycleLogger().Error("stop-all: recovered panic stopping agent",
-						"agent_id", agent.ID, "panic", fmt.Sprint(r))
+						"agent_id", agent.ID, "panic_type", fmt.Sprintf("%T", r))
 					mu.Lock()
 					results = append(results, stopAllResult{
 						ID:     agent.ID,

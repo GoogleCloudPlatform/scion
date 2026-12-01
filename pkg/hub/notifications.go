@@ -369,7 +369,7 @@ func (nd *NotificationDispatcher) deliverDeletedNotification(ctx context.Context
 	defer func() {
 		if rec := recover(); rec != nil {
 			nd.log.Error("DELETED notification delivery panicked",
-				"agent_id", p.agent.ID, "subscriptionID", p.sub.ID, "panic", fmt.Sprint(rec))
+				"agent_id", p.agent.ID, "subscriptionID", p.sub.ID, "panic_type", fmt.Sprintf("%T", rec))
 		}
 	}()
 	evt := AgentStatusEvent{

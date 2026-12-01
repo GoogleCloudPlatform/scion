@@ -89,6 +89,7 @@ type HookStore struct {
 	OnGetRoleDefinitionByName                 func(ctx context.Context, name, scopeType string) (*store.RoleDefinition, error)
 	OnGetRoleDefinitionsByIDs                 func(ctx context.Context, ids []string) (map[string]*store.RoleDefinition, error)
 	OnGetRuntimeBroker                        func(ctx context.Context, id string) (*store.RuntimeBroker, error)
+	OnGetSkillBySlug                          func(ctx context.Context, slug, scope, scopeID string) (*store.Skill, error)
 	OnGetSystemOneInstanceByName              func(ctx context.Context, name string) (*store.SystemOneInstance, error)
 	OnGetUser                                 func(ctx context.Context, id string) (*store.User, error)
 	OnGetUserAccessToken                      func(ctx context.Context, id string) (*store.UserAccessToken, error)
@@ -96,6 +97,7 @@ type HookStore struct {
 	OnGetUsersByIDs                           func(ctx context.Context, ids []string) (map[string]*store.User, error)
 	OnHasActiveAgentHold                      func(ctx context.Context, agentID string) (bool, error)
 	OnHasOutstandingBrokerDispatch            func(ctx context.Context, agentID, op string) (bool, error)
+	OnIncrementSkillVersionDownloadCount      func(ctx context.Context, versionID string) error
 	OnIsEmailAllowListed                      func(ctx context.Context, email string) (bool, error)
 	OnIsUserInvitedOrActive                   func(ctx context.Context, email string) (bool, error)
 	OnLinkFederatedIdentity                   func(ctx context.Context, userID, issuer, subject, email string) (*store.ExternalIdentityBinding, error)
@@ -114,12 +116,14 @@ type HookStore struct {
 	OnListRoleBindingsForPrincipals           func(ctx context.Context, principals []store.PrincipalRef, scopeTypes, scopeIDs []string) ([]*store.RoleBinding, error)
 	OnListRuntimeBrokers                      func(ctx context.Context, filter store.RuntimeBrokerFilter, opts store.ListOptions) (*store.ListResult[store.RuntimeBroker], error)
 	OnListTriggers                            func(ctx context.Context, filter store.TriggerFilter, opts store.ListOptions) (*store.ListResult[store.Trigger], error)
+	OnListUserDeletionAgentsForAgent          func(ctx context.Context, agentID string) ([]store.UserDeletionAgent, error)
 	OnListUsers                               func(ctx context.Context, filter store.UserFilter, opts store.ListOptions) (*store.ListResult[store.User], error)
 	OnLockAgentDelegationGrant                func(ctx context.Context, id string) (*store.AgentDelegationGrant, error)
 	OnLockUserRow                             func(ctx context.Context, id string, exclusive bool) error
 	OnMigrate                                 func(ctx context.Context) error
 	OnPing                                    func(ctx context.Context) error
 	OnRefreshRuntimeBrokerState               func(ctx context.Context, id string, refresh func(*store.RuntimeBroker) bool) error
+	OnResolveSkillVersion                     func(ctx context.Context, skillID, constraint string) (*store.SkillVersion, error)
 	OnRevokeAgentCredentialsByAgent           func(ctx context.Context, agentID, revokedBy, reason string) (int, error)
 	OnRevokeAgentDelegationGrant              func(ctx context.Context, id, revokedBy, reason, auditID string, at time.Time) (bool, error)
 	OnSwapAutoSuspendRunIntent                func(ctx context.Context, agentID string, intent store.RunIntent, clear bool) (store.RunIntent, time.Time, error)
@@ -480,6 +484,13 @@ func (h *HookStore) GetRuntimeBroker(ctx context.Context, id string) (*store.Run
 	return h.Store.GetRuntimeBroker(ctx, id)
 }
 
+func (h *HookStore) GetSkillBySlug(ctx context.Context, slug, scope, scopeID string) (*store.Skill, error) {
+	if h.OnGetSkillBySlug != nil && h.Fault.Active() {
+		return h.OnGetSkillBySlug(ctx, slug, scope, scopeID)
+	}
+	return h.Store.GetSkillBySlug(ctx, slug, scope, scopeID)
+}
+
 func (h *HookStore) GetSystemOneInstanceByName(ctx context.Context, name string) (*store.SystemOneInstance, error) {
 	if h.OnGetSystemOneInstanceByName != nil && h.Fault.Active() {
 		return h.OnGetSystemOneInstanceByName(ctx, name)
@@ -527,6 +538,13 @@ func (h *HookStore) HasOutstandingBrokerDispatch(ctx context.Context, agentID, o
 		return h.OnHasOutstandingBrokerDispatch(ctx, agentID, op)
 	}
 	return h.Store.HasOutstandingBrokerDispatch(ctx, agentID, op)
+}
+
+func (h *HookStore) IncrementSkillVersionDownloadCount(ctx context.Context, versionID string) error {
+	if h.OnIncrementSkillVersionDownloadCount != nil && h.Fault.Active() {
+		return h.OnIncrementSkillVersionDownloadCount(ctx, versionID)
+	}
+	return h.Store.IncrementSkillVersionDownloadCount(ctx, versionID)
 }
 
 func (h *HookStore) IsEmailAllowListed(ctx context.Context, email string) (bool, error) {
@@ -641,6 +659,13 @@ func (h *HookStore) ListTriggers(ctx context.Context, filter store.TriggerFilter
 	return h.Store.ListTriggers(ctx, filter, opts)
 }
 
+func (h *HookStore) ListUserDeletionAgentsForAgent(ctx context.Context, agentID string) ([]store.UserDeletionAgent, error) {
+	if h.OnListUserDeletionAgentsForAgent != nil && h.Fault.Active() {
+		return h.OnListUserDeletionAgentsForAgent(ctx, agentID)
+	}
+	return h.Store.ListUserDeletionAgentsForAgent(ctx, agentID)
+}
+
 func (h *HookStore) ListUsers(ctx context.Context, filter store.UserFilter, opts store.ListOptions) (*store.ListResult[store.User], error) {
 	if h.OnListUsers != nil && h.Fault.Active() {
 		return h.OnListUsers(ctx, filter, opts)
@@ -681,6 +706,13 @@ func (h *HookStore) RefreshRuntimeBrokerState(ctx context.Context, id string, re
 		return h.OnRefreshRuntimeBrokerState(ctx, id, refresh)
 	}
 	return h.Store.RefreshRuntimeBrokerState(ctx, id, refresh)
+}
+
+func (h *HookStore) ResolveSkillVersion(ctx context.Context, skillID, constraint string) (*store.SkillVersion, error) {
+	if h.OnResolveSkillVersion != nil && h.Fault.Active() {
+		return h.OnResolveSkillVersion(ctx, skillID, constraint)
+	}
+	return h.Store.ResolveSkillVersion(ctx, skillID, constraint)
 }
 
 func (h *HookStore) RevokeAgentCredentialsByAgent(ctx context.Context, agentID, revokedBy, reason string) (int, error) {

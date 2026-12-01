@@ -365,7 +365,7 @@ func TestQuotaRelease_Hardening(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, int64(0), activeProj, "project quota must still be released after broker quota panic")
 
-		assertHasWarnLog(t, logs.String(), "recovered panic releasing quota reservation", "", "injected quota limit lookup panic")
+		assertHasWarnLog(t, logs.String(), "recovered panic releasing quota reservation", "", `"panic_type":"string"`)
 	})
 
 	t.Run("cancelled_context_still_releases", func(t *testing.T) {
@@ -439,7 +439,7 @@ func TestRevokeAgentCredentialsBestEffort_Hardening(t *testing.T) {
 
 		assert.True(t, wrapped.bulkRevokeCalled.Load())
 		logStr := logs.String()
-		assertHasWarnLog(t, logStr, "Recovered panic revoking agent credentials", agentID, "injected bulk credential revoke panic")
+		assertHasWarnLog(t, logStr, "Recovered panic revoking agent credentials", agentID, `"panic_type":"string"`)
 		assert.NotContains(t, logStr, token, "token secret must not appear in logs")
 	})
 
@@ -509,7 +509,7 @@ func TestTokenRefreshRevoke_Hardening(t *testing.T) {
 		assert.True(t, wrapped.singleRevokeCalled.Load())
 
 		logStr := logs.String()
-		assertHasWarnLog(t, logStr, "Recovered panic revoking old credential after refresh", agentID, "injected single credential revoke panic")
+		assertHasWarnLog(t, logStr, "Recovered panic revoking old credential after refresh", agentID, `"panic_type":"string"`)
 		assert.NotContains(t, logStr, token, "token secret must not appear in logs")
 	})
 
@@ -575,7 +575,7 @@ func TestStopRunStillCurrent_Hardening(t *testing.T) {
 
 		assert.True(t, wrapped.getAgentCalled.Load())
 		assert.True(t, stillCurrent, "panic in stopRunStillCurrent must fail open so stopped container credentials are still revoked")
-		assertHasWarnLog(t, logs.String(), "Recovered panic checking stop run currency", agent.ID, "injected get agent panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic checking stop run currency", agent.ID, `"panic_type":"string"`)
 	})
 
 	t.Run("cancelled_context_detects_newer_run", func(t *testing.T) {
@@ -656,7 +656,7 @@ func TestReleaseSupersededClaim_Hardening(t *testing.T) {
 		})
 
 		assert.True(t, wrapped.releaseClaimCalled.Load())
-		assertHasWarnLog(t, logs.String(), "Recovered panic releasing superseded start claim", agent.ID, "injected release superseded start panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic releasing superseded start claim", agent.ID, `"panic_type":"string"`)
 	})
 
 	t.Run("nil_context_still_releases", func(t *testing.T) {
@@ -719,7 +719,7 @@ func TestSyncAgentAfterStopRecord_Hardening(t *testing.T) {
 		assert.Equal(t, int64(0), activeProj, "project quota must still be released after GetAgent panic")
 
 		assert.Contains(t, pub.publishedPhases(agent.ID), string(state.PhaseSuspended), "PublishAgentStatus must still run after GetAgent panic")
-		assertHasWarnLog(t, logs.String(), "Recovered panic refreshing agent after stop", agent.ID, "injected get agent panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic refreshing agent after stop", agent.ID, `"panic_type":"string"`)
 	})
 
 	t.Run("auto_suspend_get_agent_panic_still_releases_quotas_and_claim", func(t *testing.T) {
@@ -769,7 +769,7 @@ func TestSyncAgentAfterStopRecord_Hardening(t *testing.T) {
 		assert.Equal(t, int64(0), activeProj, "project quota must still be released after GetAgent panic in autoSuspendAgent")
 
 		assert.Contains(t, pub.publishedPhases(agent.ID), string(state.PhaseSuspended), "PublishAgentStatus must still run after GetAgent panic in autoSuspendAgent")
-		assertHasWarnLog(t, logs.String(), "Recovered panic refreshing agent after stop", agent.ID, "injected get agent panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic refreshing agent after stop", agent.ID, `"panic_type":"string"`)
 	})
 
 	t.Run("cancelled_context_and_timeout_bounds_slow_refresh", func(t *testing.T) {
@@ -864,7 +864,7 @@ func TestNotifyThirdPartyLifecycleAction_Hardening(t *testing.T) {
 		assert.Equal(t, int64(0), activeProj)
 
 		assert.Contains(t, pub.publishedPhases(agent.ID), string(state.PhaseSuspended), "PublishAgentStatus must still run after sync notify panic")
-		assertHasWarnLog(t, logs.String(), "Recovered panic preparing third-party lifecycle notification", agent.ID, "injected get user panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic preparing third-party lifecycle notification", agent.ID, `"panic_type":"string"`)
 	})
 
 	t.Run("cancelled_context_still_persists_notification", func(t *testing.T) {
@@ -997,7 +997,7 @@ func TestClearIdleSuspendClaim_Hardening(t *testing.T) {
 
 		assert.Contains(t, pub.publishedPhases(agent1.ID), string(state.PhaseSuspended), "PublishAgentStatus must still run for agent1 after ClearIdleSuspendClaim panic")
 		assert.Contains(t, pub.publishedPhases(agent2.ID), string(state.PhaseSuspended), "PublishAgentStatus must run for agent2")
-		assertHasWarnLog(t, logs.String(), "Recovered panic clearing idle-suspend claim", agent1.ID, "injected clear idle suspend claim panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic clearing idle-suspend claim", agent1.ID, `"panic_type":"string"`)
 	})
 
 	t.Run("non_panic_store_error_logged_at_warn", func(t *testing.T) {
@@ -1057,7 +1057,7 @@ func TestExpireHeldMessagesForAgent_Hardening(t *testing.T) {
 		assert.Equal(t, int64(0), activeProj)
 
 		assert.Contains(t, pub.publishedPhases(agent.ID), string(state.PhaseSuspended))
-		assertHasWarnLog(t, logs.String(), "Recovered panic expiring held messages for agent", agent.ID, "injected has delivery hold panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic expiring held messages for agent", agent.ID, `"panic_type":"string"`)
 	})
 }
 
@@ -1107,7 +1107,7 @@ func TestStopAllSettleLifecycleWrite_Hardening(t *testing.T) {
 		assert.Equal(t, int64(0), activeProj, "project quota must be released before/despite settleLifecycleWrite panic")
 
 		assert.Contains(t, pub.publishedPhases(agent.ID), string(state.PhaseStopped), "PublishAgentStatus must still run after settleLifecycleWrite panic")
-		assertHasWarnLog(t, logs.String(), "Recovered panic settling lifecycle write", agent.ID, "injected get agent panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic settling lifecycle write", agent.ID, `"panic_type":"string"`)
 	})
 
 	t.Run("goroutine_panic_recovers_without_crashing_hub", func(t *testing.T) {
@@ -1204,7 +1204,7 @@ func TestRecordStopStatusErrRunChanged_Hardening(t *testing.T) {
 		assert.False(t, recorded)
 		assert.NoError(t, err)
 		assert.True(t, wrapped.getAgentCalled.Load())
-		assertHasWarnLog(t, logs.String(), "Recovered panic refreshing agent after stop", agent.ID, "injected get agent panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic refreshing agent after stop", agent.ID, `"panic_type":"string"`)
 	})
 
 	t.Run("queued_stop_err_run_changed_panic_still_releases_claim", func(t *testing.T) {
@@ -1252,7 +1252,7 @@ func TestRecordStopStatusErrRunChanged_Hardening(t *testing.T) {
 
 		after := mustGetAgent(t, s, agent.ID)
 		assert.Empty(t, after.StartClaimID, "releaseSupersededClaim must still run after ErrRunChanged GetAgent panic in execDispatchStop")
-		assertHasWarnLog(t, logs.String(), "Recovered panic refreshing agent after stop", agent.ID, "injected get agent panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic refreshing agent after stop", agent.ID, `"panic_type":"string"`)
 	})
 }
 
@@ -1350,7 +1350,7 @@ func TestPersistSuspendScreen_Hardening(t *testing.T) {
 		assert.Equal(t, int64(0), activeProj, "project quota must still be released after persistSuspendScreen panic")
 
 		assert.Contains(t, pub.publishedPhases(agent.ID), string(state.PhaseSuspended), "PublishAgentStatus must still run after persistSuspendScreen panic")
-		assertHasWarnLog(t, logs.String(), "Recovered panic persisting pre-suspend terminal screen", agent.ID, "injected delete suspend screen panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic persisting pre-suspend terminal screen", agent.ID, `"panic_type":"string"`)
 	})
 
 	t.Run("put_panic_detaches_cancelled_ctx_and_bounds_timeout", func(t *testing.T) {
@@ -1374,7 +1374,7 @@ func TestPersistSuspendScreen_Hardening(t *testing.T) {
 			srv.persistSuspendScreen(context.Background(), agent.ID, cap)
 		})
 		assert.True(t, wrapped.putSuspendScreenCalled.Load())
-		assertHasWarnLog(t, logs.String(), "Recovered panic persisting pre-suspend terminal screen", agent.ID, "injected put suspend screen panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic persisting pre-suspend terminal screen", agent.ID, `"panic_type":"string"`)
 		assert.NotContains(t, logs.String(), cap.Content, "screen content must never be logged")
 
 		// Cancelled caller context still detaches and slow Put is bounded by suspendScreenWriteTimeout.
@@ -1454,6 +1454,6 @@ func TestPersistSuspendScreen_Hardening(t *testing.T) {
 
 		assert.Contains(t, pub.publishedPhases(agent1.ID), string(state.PhaseSuspended))
 		assert.Contains(t, pub.publishedPhases(agent2.ID), string(state.PhaseSuspended))
-		assertHasWarnLog(t, logs.String(), "Recovered panic persisting pre-suspend terminal screen", agent1.ID, "injected delete suspend screen panic")
+		assertHasWarnLog(t, logs.String(), "Recovered panic persisting pre-suspend terminal screen", agent1.ID, `"panic_type":"string"`)
 	})
 }

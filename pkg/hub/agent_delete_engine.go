@@ -479,7 +479,7 @@ func (s *Server) runAgentDeletion(reqCtx context.Context, plan *agentDeletionPla
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.agentLifecycleLog.Error("delete engine panicked",
-					"agent_id", plan.snapshot.ID, "claim", plan.claim, "finished", e.finished, "panic", fmt.Sprint(rec))
+					"agent_id", plan.snapshot.ID, "claim", plan.claim, "finished", e.finished, "panic_type", fmt.Sprintf("%T", rec))
 				if e.finished {
 					// The delete committed: report it, never "retry".
 					out = deletionOutcome{kind: deletionOutcomeDeleted}
@@ -569,7 +569,7 @@ func (e *deletionEngine) tailStep(name string, fn func()) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			e.s.agentLifecycleLog.Error("delete engine: post-finish step panicked",
-				"agent_id", e.agentID(), "step", name, "panic", fmt.Sprint(rec))
+				"agent_id", e.agentID(), "step", name, "panic_type", fmt.Sprintf("%T", rec))
 		}
 	}()
 	fn()
@@ -617,7 +617,7 @@ func (e *deletionEngine) startRenewal() {
 				// Without renewal the lease lapses; stop the engine rather
 				// than let it act on a claim it may no longer hold.
 				e.s.agentLifecycleLog.Error("delete engine: lease renewal panicked",
-					"agent_id", e.agentID(), "claim", e.plan.claim, "panic", fmt.Sprint(rec))
+					"agent_id", e.agentID(), "claim", e.plan.claim, "panic_type", fmt.Sprintf("%T", rec))
 				e.cancel(errDeletionLeaseLapsing)
 			}
 		}()

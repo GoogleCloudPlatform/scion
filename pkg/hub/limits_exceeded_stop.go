@@ -91,7 +91,7 @@ func (s *Server) stopRunOnLimitsExceeded(ctx context.Context, before *store.Agen
 		defer s.limitsStops.CompareAndDelete(agentID, runID)
 		defer func() {
 			if rec := recover(); rec != nil {
-				s.agentLifecycleLog.Error("limits_exceeded stop panicked", "agent_id", agentID, "panic", fmt.Sprint(rec))
+				s.agentLifecycleLog.Error("limits_exceeded stop panicked", "agent_id", agentID, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		bctx := context.WithoutCancel(ctx)
