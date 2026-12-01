@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -205,4 +206,110 @@ func TestLinkedProjectInitDir_SkipsOwnGlobalDir(t *testing.T) {
 		assert.True(t, ok, "path %q", path)
 		assert.Equal(t, filepath.Join(repo, ".scion"), dir, "path %q", path)
 	}
+}
+
+func TestLinkedProjectInitDir_SkipsProjectConfigsTree(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	externalProj := filepath.Join(home, ".scion", "project-configs", "myproj__12345678")
+	externalScion := filepath.Join(externalProj, ".scion")
+	require.NoError(t, os.MkdirAll(externalScion, 0o755))
+
+	linkHome := filepath.Join(t.TempDir(), "home-link")
+	require.NoError(t, os.Symlink(home, linkHome))
+
+	for _, path := range []string{
+		externalScion,
+		externalScion + "/",
+		externalProj,
+		filepath.Join(linkHome, ".scion", "project-configs", "myproj__12345678", ".scion"),
+	} {
+		dir, ok := linkedProjectInitDir(path)
+		assert.False(t, ok, "external project-configs path %q must be skipped by linked-project init", path)
+		assert.Empty(t, dir, "path %q", path)
+	}
+
+	// Prefix siblings and real outdated non-git directories outside
+	// project-configs must still be returned for initialization.
+	sibling := filepath.Join(home, ".scion", "project-configs-other", "proj", ".scion")
+	dir, ok := linkedProjectInitDir(sibling)
+	assert.True(t, ok, "prefix sibling %q must not be skipped", sibling)
+	assert.Equal(t, sibling, dir)
+
+	outdatedRoot := filepath.Join(home, "old-nongit")
+	outdatedScion := filepath.Join(outdatedRoot, ".scion")
+	for _, path := range []string{outdatedRoot, outdatedScion} {
+		dir, ok := linkedProjectInitDir(path)
+		assert.True(t, ok, "real outdated directory %q must still be initialized (so it warns)", path)
+		assert.Equal(t, outdatedScion, dir)
+	}
+}
+
+// Linking a freshly initialized non-git project whose provider path is its
+// external configuration directory under ~/.scion/project-configs produces no
+// InitProject error, while a real outdated non-git .scion directory outside
+// project-configs still produces the outdated-format error (ptone/scion#7523).
+func TestProviderLocalPath_EmbeddedRegisterExternalProjectConfigNoInitError(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Cleanup(config.OverrideIsGitRepo(func() bool { return false }))
+
+	// Initialize a real non-git project: creates marker file and external
+	// config directory under ~/.scion/project-configs/<slug>__<id>/.scion.
+	projRoot := filepath.Join(t.TempDir(), "fresh-nongit")
+	require.NoError(t, os.MkdirAll(projRoot, 0o755))
+	require.NoError(t, config.InitProject(filepath.Join(projRoot, ".scion"), nil, config.InitProjectOpts{SkipRuntimeCheck: true}))
+
+	externalScionDir, isGlobal, err := config.ResolveProjectPath(projRoot)
+	require.NoError(t, err)
+	require.False(t, isGlobal)
+	require.Contains(t, externalScionDir, filepath.Join(".scion", "project-configs"))
+
+	f := brokerAssocSetup(t, "localpath-external-config")
+	f.srv.SetEmbeddedBrokerID(f.ownBroker.ID)
+
+	// Spy on initLinkedProjectDir while still executing the real config.InitProject.
+	origInit := initLinkedProjectDir
+	var initErrs []error
+	var initCalls []string
+	initLinkedProjectDir = func(targetDir string, harnesses []api.Harness, opts ...config.InitProjectOpts) error {
+		initCalls = append(initCalls, targetDir)
+		err := origInit(targetDir, harnesses, opts...)
+		if err != nil {
+			initErrs = append(initErrs, err)
+		}
+		return err
+	}
+	t.Cleanup(func() { initLinkedProjectDir = origInit })
+
+	rec := doRequestAsUser(t, f.srv, f.projectOwner, http.MethodPost, "/api/v1/projects/register", RegisterProjectRequest{
+		ID:       f.project.ID,
+		Name:     f.project.Name,
+		BrokerID: f.ownBroker.ID,
+		Path:     externalScionDir,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Empty(t, initErrs, "linking an external project-configs directory must produce no InitProject error")
+	assert.Empty(t, initCalls, "external project-configs directory is already initialized and must be skipped")
+
+	// A real outdated non-git project (a .scion directory in the workspace root)
+	// must still run InitProject and report the outdated directory format error.
+	outdatedRoot := filepath.Join(t.TempDir(), "outdated-nongit")
+	outdatedScion := filepath.Join(outdatedRoot, ".scion")
+	require.NoError(t, os.MkdirAll(outdatedScion, 0o755))
+
+	f2 := brokerAssocSetup(t, "localpath-outdated-nongit")
+	f2.srv.SetEmbeddedBrokerID(f2.ownBroker.ID)
+	rec2 := doRequestAsUser(t, f2.srv, f2.projectOwner, http.MethodPost, "/api/v1/projects/register", RegisterProjectRequest{
+		ID:       f2.project.ID,
+		Name:     f2.project.Name,
+		BrokerID: f2.ownBroker.ID,
+		Path:     outdatedScion,
+	})
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+	require.Len(t, initErrs, 1, "a real outdated non-git .scion directory must still trigger InitProject error")
+	assert.Contains(t, initErrs[0].Error(), "outdated directory format")
 }
