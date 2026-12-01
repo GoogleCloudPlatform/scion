@@ -294,7 +294,7 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 	// resolved verify=hook. For verify=none (and older images), keep the
 	// broker-side wait outside injectionLock so interrupts and Close flushes
 	// never block behind a readiness wait.
-	if probe := m.probeDeliverSubcommand(ctx, target.ContainerID); probe.status == deliverProbeSupported && probe.isVerifyHook() {
+	if probe := m.probeDeliverSubcommand(ctx, target); probe.status == deliverProbeSupported && probe.isVerifyHook() {
 		return
 	}
 

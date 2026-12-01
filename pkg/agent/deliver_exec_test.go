@@ -870,3 +870,189 @@ func TestDeliverExec_LegacyCapabilitiesWithoutResolvedVerify(t *testing.T) {
 		t.Fatalf("expected 1 legacy paste call on tool error, got %d", legacyPasteCalls)
 	}
 }
+
+func TestDeliverExec_CapabilitiesCacheScopedByRunAndEvictsOnUnavailable(t *testing.T) {
+	t.Run("same ContainerID with new RunID upgrades unsupported to supported+hook", func(t *testing.T) {
+		var capsProbes int
+		var sciontoolDeliverCalls int
+		var legacyPasteCalls int
+		upgraded := false
+
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{
+				ID:              "k8s-pod-1",
+				Name:            "k8s-pod-1",
+				ContainerID:     "scion-pod-reused",
+				RunID:           "run-old",
+				ContainerStatus: "running",
+			}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					capsProbes++
+					if !upgraded {
+						return `Error: unknown command "deliver" for "sciontool"`, errors.New("exit status 1")
+					}
+					return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n", nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					sciontoolDeliverCalls++
+					return `{"v":1,"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}` + "\n", nil
+				}
+				if strings.Contains(joined, "paste-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		// Run 1: old image caches unsupported under (scion-pod-reused, run-old).
+		if err := mgr.Message(context.Background(), "k8s-pod-1", "", "msg run 1", true); err != nil {
+			t.Fatalf("run 1 Message failed: %v", err)
+		}
+		if legacyPasteCalls != 1 || sciontoolDeliverCalls != 0 || capsProbes != 1 {
+			t.Fatalf("after run 1: legacy=%d sciontool=%d probes=%d, want 1/0/1", legacyPasteCalls, sciontoolDeliverCalls, capsProbes)
+		}
+
+		// Run 2: same ContainerID, new RunID, upgraded image -> must re-probe and use sciontool deliver with 0 new legacy pastes.
+		upgraded = true
+		rt.agents[0].RunID = "run-new"
+		if err := mgr.Message(context.Background(), "k8s-pod-1", "", "msg run 2", true); err != nil {
+			t.Fatalf("run 2 Message failed: %v", err)
+		}
+		if legacyPasteCalls != 1 {
+			t.Fatalf("upgraded run must not legacy-paste; total legacyPasteCalls=%d, want 1", legacyPasteCalls)
+		}
+		if sciontoolDeliverCalls != 1 || capsProbes != 2 {
+			t.Fatalf("after run 2: sciontool=%d probes=%d, want 1/2", sciontoolDeliverCalls, capsProbes)
+		}
+	})
+
+	t.Run("same ContainerID with new RunID downgrades supported+hook to old image", func(t *testing.T) {
+		var capsProbes int
+		var sciontoolDeliverCalls int
+		var legacyPasteCalls int
+		downgraded := false
+
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{
+				ID:              "k8s-pod-2",
+				Name:            "k8s-pod-2",
+				ContainerID:     "scion-pod-downgrade",
+				RunID:           "run-hook",
+				ContainerStatus: "running",
+			}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					capsProbes++
+					if !downgraded {
+						return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n", nil
+					}
+					return `Error: unknown command "deliver" for "sciontool"`, errors.New("exit status 1")
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					if downgraded {
+						return `Error: unknown command "deliver" for "sciontool"`, errors.New("exit status 1")
+					}
+					sciontoolDeliverCalls++
+					return `{"v":1,"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}` + "\n", nil
+				}
+				if strings.Contains(joined, "paste-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		// Run 1: supported+hook.
+		if err := mgr.Message(context.Background(), "k8s-pod-2", "", "msg run 1", true); err != nil {
+			t.Fatalf("run 1 Message failed: %v", err)
+		}
+		if sciontoolDeliverCalls != 1 || legacyPasteCalls != 0 || capsProbes != 1 {
+			t.Fatalf("after run 1: sciontool=%d legacy=%d probes=%d, want 1/0/1", sciontoolDeliverCalls, legacyPasteCalls, capsProbes)
+		}
+
+		// Run 2: same ContainerID, new RunID, downgraded image -> must re-probe and use legacy path (never hold not_ready).
+		downgraded = true
+		rt.agents[0].RunID = "run-old-img"
+		if err := mgr.Message(context.Background(), "k8s-pod-2", "", "msg run 2", true); err != nil {
+			t.Fatalf("run 2 Message on downgraded image failed (must not hold not_ready): %v", err)
+		}
+		if legacyPasteCalls != 1 || capsProbes != 2 {
+			t.Fatalf("after run 2: legacy=%d probes=%d, want 1/2", legacyPasteCalls, capsProbes)
+		}
+	})
+
+	t.Run("definitive unavailable error on cached supported+hook evicts entry and re-probes", func(t *testing.T) {
+		var capsProbes int
+		var deliverAttempts int
+		var legacyPasteCalls int
+		downgraded := false
+
+		// Same ContainerID and empty RunID (simulating a container replaced
+		// in-place without a RunID change).
+		rt := &deliverExecMockRuntime{
+			agents: []api.AgentInfo{{
+				ID:              "pod-same-run",
+				Name:            "pod-same-run",
+				ContainerID:     "ctr-same-id",
+				ContainerStatus: "running",
+			}},
+			execHandler: func(cmd []string, _ string) (string, error) {
+				joined := strings.Join(cmd, " ")
+				if joined == "sciontool deliver --capabilities" {
+					capsProbes++
+					if !downgraded {
+						return `{"v":1,"verify":["none","hook"],"ready":["hook","delay"],"resolved_verify":"hook"}` + "\n", nil
+					}
+					return `Error: unknown command "deliver" for "sciontool"`, errors.New("exit status 1")
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					deliverAttempts++
+					if downgraded {
+						return `Error: unknown command "deliver" for "sciontool"`, errors.New("exit status 1")
+					}
+					return `{"v":1,"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}` + "\n", nil
+				}
+				if strings.Contains(joined, "paste-buffer") {
+					legacyPasteCalls++
+				}
+				return "", nil
+			},
+		}
+
+		mgr := NewManager(rt)
+		defer mgr.Close()
+
+		// Message 1 caches supported+hook.
+		if err := mgr.Message(context.Background(), "pod-same-run", "", "msg 1", true); err != nil {
+			t.Fatalf("msg 1 failed: %v", err)
+		}
+
+		// Container is replaced in-place with an older image (no RunID change).
+		// Message 2 hits cached supported+hook, gets unknown command from
+		// `sciontool deliver`, evicts the cache, re-probes, and falls back to legacy.
+		downgraded = true
+		if err := mgr.Message(context.Background(), "pod-same-run", "", "msg 2", true); err != nil {
+			t.Fatalf("msg 2 failed (expected eviction + re-probe + legacy fallback): %v", err)
+		}
+		if capsProbes != 2 || deliverAttempts != 2 || legacyPasteCalls != 1 {
+			t.Fatalf("after msg 2: probes=%d deliverAttempts=%d legacy=%d, want 2/2/1", capsProbes, deliverAttempts, legacyPasteCalls)
+		}
+
+		// Message 3 uses the newly cached unsupported entry without re-probing.
+		if err := mgr.Message(context.Background(), "pod-same-run", "", "msg 3", true); err != nil {
+			t.Fatalf("msg 3 failed: %v", err)
+		}
+		if capsProbes != 2 || deliverAttempts != 2 || legacyPasteCalls != 2 {
+			t.Fatalf("after msg 3: probes=%d deliverAttempts=%d legacy=%d, want 2/2/2", capsProbes, deliverAttempts, legacyPasteCalls)
+		}
+	})
+}

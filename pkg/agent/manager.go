@@ -1693,7 +1693,7 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 	// verify mode from --capabilities rather than broker-side ds.Verify, so
 	// brokers without scion-agent.json (e.g. K8s) never downgrade verify=hook
 	// containers to blind legacy paste.
-	probe := m.probeDeliverSubcommand(ctx, agent.ContainerID)
+	probe := m.probeDeliverSubcommand(ctx, agent)
 	if probe.status == deliverProbeTransientError {
 		return &finalDeliveryError{Err: fmt.Errorf("harness delivery capabilities probe failed (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
 	}
@@ -1705,7 +1705,7 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		// d.readyWanted is false (MessageBuffer.Close flushes, interrupts),
 		// so pass --no-ready-wait.
 		noReadyWait := !probe.isVerifyHook()
-		res, ok, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
+		res, ok, definitiveUnavailable, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
 		if ok {
 			switch res.Outcome {
 			case tmuxdeliver.OutcomeDelivered:
@@ -1735,12 +1735,31 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 				return &finalDeliveryError{Err: fmt.Errorf("paste failed (stage %s)", res.Stage)}
 			}
 		}
-		if probe.isVerifyHook() {
+		if definitiveUnavailable {
+			// The cached capability no longer matches the running container
+			// (e.g. an older image restarted under a reused ContainerID).
+			// Evict the stale entry and re-probe once so delivery heals
+			// instead of holding every message not_ready forever.
+			wasVerifyHook := probe.isVerifyHook()
+			m.deliverCaps.delete(deliverCapsKeyFor(agent))
+			reprobe := m.probeDeliverSubcommand(ctx, agent)
+			switch reprobe.status {
+			case deliverProbeTransientError:
+				return &finalDeliveryError{Err: fmt.Errorf("harness delivery capabilities probe failed (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
+			case deliverProbeUnsupported, deliverProbeEmptyOutput:
+				if d.readyWanted && wasVerifyHook {
+					m.waitHarnessReadyNow(ctx, agentID, projectID)
+				}
+			default:
+				if reprobe.isVerifyHook() {
+					return &finalDeliveryError{Err: fmt.Errorf("sciontool deliver failed (%v) (%w): %w", toolErr, ErrHarnessNotReady, ErrAwaitingSession)}
+				}
+			}
+		} else if probe.isVerifyHook() {
 			return &finalDeliveryError{Err: fmt.Errorf("sciontool deliver failed (%v) (%w): %w", toolErr, ErrHarnessNotReady, ErrAwaitingSession)}
 		}
-		// Tool error (exit!=0 or unparseable JSON) on verify!=hook: fall back
-		// to legacy path. When d.readyWanted was true, waitHarnessReady already
-		// ran outside injectionLock, so no extra readiness wait is needed here.
+		// Tool error (exit!=0 or unparseable JSON) on verify!=hook, or
+		// confirmed old image after eviction + re-probe: fall back to legacy path.
 	}
 
 	// Legacy exec path: once the paste succeeds the message is in the

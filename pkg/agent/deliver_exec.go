@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
 // ErrHarnessNotReady is wrapped alongside ErrAwaitingSession when in-container
@@ -51,33 +52,62 @@ type deliverCapsEntry struct {
 	resolvedVerify string
 }
 
-// deliverCapsStore caches per-container `sciontool deliver --capabilities`
-// probe results (including the container's resolved verify mode) so the broker
-// probes at most once per container ID and makes all delivery decisions from
-// the container-reported verify mode rather than broker-side harness lookup.
-type deliverCapsStore struct {
-	mu sync.Mutex
-	m  map[string]deliverCapsEntry
+// deliverCapsKey scopes cached `sciontool deliver --capabilities` results to a
+// single container run so runtimes that reuse ContainerID across runs (e.g.
+// Kubernetes pod names, Cloud Run sandboxes) never inherit an earlier run's
+// capability or resolved_verify mode.
+type deliverCapsKey struct {
+	containerID string
+	runID       string
+	k8sUID      string
 }
 
-func (s *deliverCapsStore) get(containerID string) (deliverCapsEntry, bool) {
-	if containerID == "" {
+func deliverCapsKeyFor(target *api.AgentInfo) deliverCapsKey {
+	if target == nil {
+		return deliverCapsKey{}
+	}
+	return deliverCapsKey{
+		containerID: target.ContainerID,
+		runID:       target.RunID,
+		k8sUID:      kubernetesUID(*target),
+	}
+}
+
+// deliverCapsStore caches per-run `sciontool deliver --capabilities` probe
+// results (including the container's resolved verify mode) so the broker
+// probes at most once per (ContainerID, RunID, k8sUID) and makes all delivery
+// decisions from the container-reported verify mode rather than broker-side
+// harness lookup.
+type deliverCapsStore struct {
+	mu sync.Mutex
+	m  map[deliverCapsKey]deliverCapsEntry
+}
+
+func (s *deliverCapsStore) get(key deliverCapsKey) (deliverCapsEntry, bool) {
+	if key.containerID == "" {
 		return deliverCapsEntry{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v, ok := s.m[containerID]
+	v, ok := s.m[key]
 	return v, ok
 }
 
-func (s *deliverCapsStore) set(containerID string, entry deliverCapsEntry) {
-	if containerID == "" {
+func (s *deliverCapsStore) set(key deliverCapsKey, entry deliverCapsEntry) {
+	if key.containerID == "" {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.m == nil {
-		s.m = make(map[string]deliverCapsEntry)
+		s.m = make(map[deliverCapsKey]deliverCapsEntry)
+	}
+	// Evict any earlier run's entry for the same containerID so pod-name reuse
+	// does not accumulate stale entries.
+	for k := range s.m {
+		if k.containerID == key.containerID && k != key {
+			delete(s.m, k)
+		}
 	}
 	if len(s.m) >= maxDeliverCapsEntries {
 		for k := range s.m {
@@ -85,7 +115,16 @@ func (s *deliverCapsStore) set(containerID string, entry deliverCapsEntry) {
 			break
 		}
 	}
-	s.m[containerID] = entry
+	s.m[key] = entry
+}
+
+func (s *deliverCapsStore) delete(key deliverCapsKey) {
+	if key.containerID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, key)
 }
 
 // deliverProbeResult distinguishes a container that supports `sciontool deliver`,
@@ -113,22 +152,23 @@ func (p deliverProbeInfo) isVerifyHook() bool {
 	return p.resolvedVerify == state.DeliveryVerifyHook
 }
 
-// probeDeliverSubcommand reports whether containerID has the `sciontool deliver`
+// probeDeliverSubcommand reports whether target has the `sciontool deliver`
 // subcommand and its resolved verify mode, caching positive results and
 // definitive unavailability (exit 127 or cobra's `unknown command "deliver"`)
-// per container ID. Transient probe failures (timeouts, transport errors, or
-// empty exit-0 output) are retried once and not cached.
-func (m *AgentManager) probeDeliverSubcommand(ctx context.Context, containerID string) deliverProbeInfo {
-	if containerID == "" || m.Runtime == nil {
+// per (ContainerID, RunID, k8sUID). Transient probe failures (timeouts,
+// transport errors, or empty exit-0 output) are retried once and not cached.
+func (m *AgentManager) probeDeliverSubcommand(ctx context.Context, target *api.AgentInfo) deliverProbeInfo {
+	key := deliverCapsKeyFor(target)
+	if key.containerID == "" || m.Runtime == nil {
 		return deliverProbeInfo{status: deliverProbeUnsupported}
 	}
-	if entry, ok := m.deliverCaps.get(containerID); ok {
+	if entry, ok := m.deliverCaps.get(key); ok {
 		if entry.supported {
 			return deliverProbeInfo{status: deliverProbeSupported, resolvedVerify: entry.resolvedVerify}
 		}
 		return deliverProbeInfo{status: deliverProbeUnsupported}
 	}
-	res := m.runDeliverCapsProbeOnce(ctx, containerID)
+	res := m.runDeliverCapsProbeOnce(ctx, key)
 	if (res.status == deliverProbeTransientError || res.status == deliverProbeEmptyOutput) && ctx.Err() == nil {
 		// Retry once after a short backoff before surfacing a transient probe
 		// failure (which holds delivery as not_ready).
@@ -141,18 +181,18 @@ func (m *AgentManager) probeDeliverSubcommand(ctx context.Context, containerID s
 			case <-t.C:
 			}
 		}
-		res = m.runDeliverCapsProbeOnce(ctx, containerID)
+		res = m.runDeliverCapsProbeOnce(ctx, key)
 	}
 	return res
 }
 
-func (m *AgentManager) runDeliverCapsProbeOnce(ctx context.Context, containerID string) deliverProbeInfo {
+func (m *AgentManager) runDeliverCapsProbeOnce(ctx context.Context, key deliverCapsKey) deliverProbeInfo {
 	pctx, cancel := context.WithTimeout(ctx, deliverCapsProbeTimeout)
 	defer cancel()
-	out, err := m.execRunner(containerID).Run(pctx, []string{"sciontool", "deliver", "--capabilities"}, nil)
+	out, err := m.execRunner(key.containerID).Run(pctx, []string{"sciontool", "deliver", "--capabilities"}, nil)
 	if err != nil {
 		if isDefinitiveDeliverUnavailable(out, err) {
-			m.deliverCaps.set(containerID, deliverCapsEntry{supported: false})
+			m.deliverCaps.set(key, deliverCapsEntry{supported: false})
 			return deliverProbeInfo{status: deliverProbeUnsupported}
 		}
 		return deliverProbeInfo{status: deliverProbeTransientError}
@@ -162,7 +202,7 @@ func (m *AgentManager) runDeliverCapsProbeOnce(ctx context.Context, containerID 
 	}
 	caps, supported := parseDeliverCapabilities(out)
 	entry := deliverCapsEntry{supported: supported, resolvedVerify: caps.ResolvedVerify}
-	m.deliverCaps.set(containerID, entry)
+	m.deliverCaps.set(key, entry)
 	if supported {
 		return deliverProbeInfo{status: deliverProbeSupported, resolvedVerify: caps.ResolvedVerify}
 	}
@@ -195,9 +235,10 @@ func parseDeliverCapabilities(out string) (deliverCapsPayload, bool) {
 
 // deliverViaSciontool runs `sciontool deliver` inside containerID in a single
 // exec, passing req.Text on stdin and parsing the single JSON Result line on
-// stdout. When ok is false, the invocation failed as a tool error (exit!=0 or
-// unparseable output) and the caller should fall back to the legacy path.
-func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool) (tmuxdeliver.Result, bool, error) {
+// stdout. When ok is false, definitiveUnavailable reports whether the error
+// definitively indicates `sciontool deliver` is absent (unknown command / 127)
+// so the caller can evict a stale capabilities entry and re-probe.
+func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool) (tmuxdeliver.Result, bool, bool, error) {
 	argv := []string{"sciontool", "deliver"}
 	for _, id := range messageIDs {
 		if id != "" {
@@ -220,15 +261,15 @@ func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID stri
 	if err != nil {
 		slog.Warn("sciontool deliver exited non-zero",
 			"container_id", containerID, "error", err)
-		return tmuxdeliver.Result{}, false, err
+		return tmuxdeliver.Result{}, false, isDefinitiveDeliverUnavailable(out, err), err
 	}
 	res, ok := parseDeliverResult(out)
 	if !ok {
 		slog.Warn("sciontool deliver returned unparseable output",
 			"container_id", containerID, "output", strings.TrimSpace(out))
-		return tmuxdeliver.Result{}, false, fmt.Errorf("invalid sciontool deliver output")
+		return tmuxdeliver.Result{}, false, false, fmt.Errorf("invalid sciontool deliver output")
 	}
-	return res, true, nil
+	return res, true, false, nil
 }
 
 func parseDeliverResult(out string) (tmuxdeliver.Result, bool) {
