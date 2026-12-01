@@ -136,6 +136,16 @@ var testAdminAuthorityReadCensus = map[string]string{
 	"perftrace_store.go:ListRoleBindingsForPrincipal:ListRoleBindingsForPrincipal":            "wrapper: perf-trace decorator inside the clamp",
 	"perftrace_store.go:ListRoleBindingsForPrincipals:ListRoleBindingsForPrincipals":          "wrapper: perf-trace decorator inside the clamp",
 
+	// Test-only store wrapper (internal/hubstorefakes.HookStore, scanned
+	// through guardScanSubdirs; testsupport only, never imported by production).
+	"internal/hubstorefakes/hook_store.go:GetEffectiveGroups:GetEffectiveGroups":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:GetEffectiveGroupsForAgent:GetEffectiveGroupsForAgent":       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:GetGroupMembers:GetGroupMembers":                             "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:GetGroupMembership:GetGroupMembership":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:ListProjectMembers:ListProjectMembers":                       "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:ListRoleBindingsForPrincipal:ListRoleBindingsForPrincipal":   "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+	"internal/hubstorefakes/hook_store.go:ListRoleBindingsForPrincipals:ListRoleBindingsForPrincipals": "wrapper: test-only forwarding wrapper (internal/hubstorefakes.HookStore)",
+
 	// Decision sites outside the authorization service: clamped.
 	"authz/accessconstraint/access_constraint_governance.go:IsConstraintAdmin:GetEffectiveGroups":            censusClamped,
 	"authz/accessconstraint/access_constraint_governance.go:IsConstraintAdmin:ListRoleBindingsForPrincipals": censusClamped,

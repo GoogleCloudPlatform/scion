@@ -29,6 +29,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// stubNonUserIdentity is a test-local Identity declared outside pkg/hub.
+// The real attestor (AncestryIsHubAttested) would reject it as a foreign type;
+// TestFakeAttestor_DefaultAndWithAttested uses it to exercise FakeAttestor's
+// ID-based opt-in semantics.
 type stubNonUserIdentity struct {
 	id string
 }

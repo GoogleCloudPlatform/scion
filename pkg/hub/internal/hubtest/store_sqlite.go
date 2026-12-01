@@ -23,11 +23,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-func openDefaultStore(t testing.TB) store.Store {
-	t.Helper()
-	s, err := hubtestutil.OpenMigratedTestStore(t)
-	if err != nil {
-		t.Fatalf("hubtest: open default migrated SQLite store: %v", err)
+func init() {
+	openDefaultStore = func(t testing.TB) store.Store {
+		t.Helper()
+		s, err := hubtestutil.OpenMigratedTestStore(t)
+		if err != nil {
+			t.Fatalf("hubtest: open default migrated SQLite store: %v", err)
+		}
+		return s
 	}
-	return s
 }

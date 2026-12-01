@@ -15,6 +15,10 @@
 // Package hubtest provides a minimal test harness for pkg/hub area packages.
 // It is declared testsupport in hack/areadag/dag.txt and may be imported only
 // by _test.go files.
+//
+// Under -tags no_sqlite, New(t) without WithStore skips the calling test;
+// pass WithStore (for example WithStore(nil)) when a test does not need the
+// default migrated SQLite store.
 package hubtest
 
 import (
@@ -96,6 +100,8 @@ func WithStoreFault(configure func(h *hubstorefakes.HookStore)) Option {
 }
 
 // WithAttested marks the given identity IDs as hub-attested in Env.Attestor.
+// FakeAttestor attests purely by Identity.ID() and does not model the real
+// attestor's (AncestryIsHubAttested) federated or foreign-type rejection.
 func WithAttested(identityIDs ...string) Option {
 	return func(e *Env) {
 		if e.Attestor.attested == nil {
@@ -207,6 +213,8 @@ func (f *FakeCallers) User(ctx context.Context) principal.UserIdentity {
 
 // FakeAttestor implements hubdeps.Attestor. By default it attests nothing
 // (fail closed); pass WithAttested to New to opt specific identity IDs in.
+// Because it matches by Identity.ID() only, it does not model the real
+// attestor's (AncestryIsHubAttested) federated or foreign-type rejection.
 type FakeAttestor struct {
 	attested map[string]bool
 }

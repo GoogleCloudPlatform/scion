@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build no_sqlite
-
 package hubtest
 
 import (
@@ -22,7 +20,11 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
-func openDefaultStore(t testing.TB) store.Store {
+// openDefaultStore opens the default store for New when WithStore is not
+// passed. Under default build tags, store_sqlite.go overrides this in init()
+// to open a migrated in-memory SQLite store via hubtestutil.OpenMigratedTestStore.
+// Under -tags no_sqlite, this fallback skips the calling test.
+var openDefaultStore = func(t testing.TB) store.Store {
 	t.Helper()
 	t.Skip("hubtest default SQLite store is unavailable under -tags no_sqlite; pass hubtest.WithStore")
 	return nil
