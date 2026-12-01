@@ -54,9 +54,10 @@ var tunnelCmd = &cobra.Command{
 	Short: "Open a tunnel to a port inside an agent through the Hub",
 	Long: `Open a tunnel to a port inside an agent through the Hub.
 
-By default the tunnel listens on 127.0.0.1 (a random port, or --local-port)
-and forwards each connection to the agent's loopback port. With --stdio the
-tunnel carries bytes on stdin and stdout instead, for use as an ssh
+By default the tunnel listens on 127.0.0.1 on a random free local port
+(--local-port 0) and forwards each connection to the agent's loopback port.
+Pass --local-port <port> to bind a specific local port instead. With --stdio
+the tunnel carries bytes on stdin and stdout instead, for use as an ssh
 ProxyCommand. --ssh asks for the agent's ssh service instead of a port.
 
 The command never prompts. --hub and --project make it independent of the
@@ -80,7 +81,7 @@ working directory. Exit codes:
 
 func init() {
 	tunnelCmd.Flags().IntVar(&tunnelPort, "port", 0, "Agent-local TCP port to reach")
-	tunnelCmd.Flags().IntVar(&tunnelLocalPort, "local-port", 0, "Local port to listen on (default: a random free port)")
+	tunnelCmd.Flags().IntVar(&tunnelLocalPort, "local-port", 0, "Local TCP port on 127.0.0.1 to listen on (default: 0, a random free port)")
 	tunnelCmd.Flags().BoolVar(&tunnelStdio, "stdio", false, "Carry the tunnel on stdin/stdout instead of a local listener")
 	tunnelCmd.Flags().BoolVar(&tunnelSSH, "ssh", false, "Reach the agent's ssh service instead of a port")
 	tunnelCmd.Flags().StringVar(&tunnelKnownHosts, "known-hosts", "", "With --ssh: absolute path of the known-hosts file holding the agent's pin, for the host-key hint only (written by scion vscode)")

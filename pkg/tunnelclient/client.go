@@ -673,6 +673,9 @@ func streamState(st conduit.Stream) conduit.StreamState {
 func (c *client) runListener(ctx context.Context) error {
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(c.req.LocalPort)))
 	if err != nil {
+		if isAddrInUse(err) {
+			return c.addrInUseError()
+		}
 		return Errorf(ExitError, "cannot listen on 127.0.0.1:%d: %v", c.req.LocalPort, err)
 	}
 	defer func() { _ = ln.Close() }()
@@ -734,6 +737,24 @@ func (c *client) runListener(ctx context.Context) error {
 		c.setListener(nil)
 		return c.stopAccepting(ctx, ln, acceptDone, &conns, &open, err)
 	}
+}
+
+// addrInUseError returns a usage-class error naming the taken local port
+// and hinting how to pick another port or omit --local-port for a random
+// free port. It never includes endpoints, credentials, or tokens.
+func (c *client) addrInUseError() error {
+	target := fmt.Sprintf("--port %d", c.req.Port)
+	if c.req.SSH {
+		target = "--ssh"
+	}
+	if c.req.LocalPort > 0 {
+		return Errorf(ExitUsage,
+			"local port %d on 127.0.0.1 is already in use; pick another port (e.g. scion tunnel %s %s --local-port <port>) or omit --local-port for a random free port",
+			c.req.LocalPort, c.req.Agent, target)
+	}
+	return Errorf(ExitUsage,
+		"cannot listen on 127.0.0.1:0: address already in use; pass --local-port <port> (e.g. scion tunnel %s %s --local-port <port>)",
+		c.req.Agent, target)
 }
 
 // setListener records the listener accepting on addr, or none for nil,
