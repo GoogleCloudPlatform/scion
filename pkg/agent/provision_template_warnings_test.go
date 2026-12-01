@@ -55,3 +55,64 @@ func TestResolveTemplate_TemplateWarningsIgnoreHarnessConfig(t *testing.T) {
 		})
 	}
 }
+
+// TestProvisionAgent_TemplateWarningsStderr pins the end-to-end stderr output
+// of ProvisionAgent for deprecated template-field warnings (ptone/scion#6030):
+// dispatching from a stock or plain template with a harness-config that sets
+// an image must emit no deprecated-field warning on stderr, while a template
+// that sets a deprecated field still prints one.
+func TestProvisionAgent_TemplateWarningsStderr(t *testing.T) {
+	e := newPolicyTestEnv(t)
+	e.projectHC(t, "hc-img", policyTestDecl)
+	e.template(t, "plain", "model: small\n")
+	e.template(t, "deprecated-model", "model: tpl-model\n")
+
+	cases := []struct {
+		name        string
+		agentName   string
+		template    string
+		wantSub     string
+		wantWarning bool
+	}{
+		{
+			name:        "stock default template with harness-config image emits no warning",
+			agentName:   "warn-stock-default",
+			template:    "default",
+			wantWarning: false,
+		},
+		{
+			name:        "plain template with harness-config image emits no warning",
+			agentName:   "warn-plain",
+			template:    "plain",
+			wantWarning: false,
+		},
+		{
+			name:        "template with deprecated model field prints warning on stderr",
+			agentName:   "warn-deprecated-model",
+			template:    "deprecated-model",
+			wantSub:     "'model'",
+			wantWarning: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var provErr error
+			stderr := refLogCaptureStderr(t, func() {
+				_, _, _, provErr = ProvisionAgent(context.Background(), tc.agentName, tc.template, "", "hc-img", e.scion, "", "", "", "")
+			})
+			if provErr != nil {
+				t.Fatalf("ProvisionAgent(%q): %v (stderr=%q)", tc.template, provErr, stderr)
+			}
+			if tc.wantWarning {
+				if !strings.Contains(stderr, "Warning:") || !strings.Contains(stderr, tc.wantSub) {
+					t.Errorf("expected stderr to contain Warning and %s, got %q", tc.wantSub, stderr)
+				}
+				return
+			}
+			if strings.Contains(stderr, "Warning:") || strings.Contains(stderr, "deprecated") {
+				t.Errorf("expected no template deprecation warning on stderr, got %q", stderr)
+			}
+		})
+	}
+}

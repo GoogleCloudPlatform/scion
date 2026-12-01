@@ -64,13 +64,13 @@ func sharedDirsNotSharedWarning(sdLayout projectfs.Layout, split bool, runtimeNa
 // split reports the transitional legacy split (shared dirs on
 // server.shared_dir_storage's nfs export while workspaces are not on nfs).
 //
-// On the local backend, behaviour is byte-identical to the pre-Layout
-// local layout: shared dirs are ensured and mounted under the broker-local
-// layout, and errors are logged and swallowed rather than failing agent
-// start. Runtimes that neither bind-mount host paths nor consume
-// RunConfig.SharedDirStorage (e.g. cloudrun-sandbox) also keep that
-// behaviour, unless the shared dirs are on the split legacy export, which
-// they cannot mount.
+// On the local backend, shared dirs are ensured and mounted under the
+// broker-local layout, and errors are logged and swallowed rather than
+// failing agent start; invalid or duplicate names are skipped with a
+// warning instead of being created or mounted. Runtimes that neither
+// bind-mount host paths nor consume RunConfig.SharedDirStorage (e.g.
+// cloudrun-sandbox) also keep that behaviour, unless the shared dirs are
+// on the split legacy export, which they cannot mount.
 //
 // On a shared backend, resolution fails closed (design G5): a missing or
 // invalid hub project ID, an invalid shared-dir name, or a missing host
