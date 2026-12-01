@@ -50,6 +50,7 @@ import {
   DEFAULT_JUDGMENT_SPEC,
   buildPolicyPayload,
   mapPolicyErrorToUi,
+  reconcileChainStepChanges,
   type ScionMessagePolicyForm,
 } from './policy-form.js';
 import {
@@ -64,12 +65,15 @@ import {
   POLICY_TRACE_ROLE_LABELS,
   adaptTestResponseToStepTrace,
 } from './trace-adapter.js';
-import type {
-  MessagePolicy,
-  MessagePolicyStep,
-  MessagePolicyVerdictMapping,
-  SystemOneAvailableInstanceMeta,
-  TestMessagePolicyResponse,
+import {
+  KNOWN_CEL_FAILURE_REASONS,
+  KNOWN_SYSTEM_ONE_FAILURE_REASONS,
+  type MessagePolicy,
+  type MessagePolicyStep,
+  type MessagePolicyVerdictMapping,
+  type SystemOneAvailableInstanceMeta,
+  type TestMessagePolicyRequest,
+  type TestMessagePolicyResponse,
 } from './types.js';
 
 function jsonResponse(body: unknown, status = 200, headers?: Record<string, string>): Response {
@@ -1334,17 +1338,302 @@ describe('U2b: Base B I1-I3 security invariants and synthetic/live /test (SYN)',
 
       (form.shadowRoot!.querySelector('[data-add-judgment-step]') as HTMLElement).click();
       await form.updateComplete;
-      const editor = form.shadowRoot!.querySelector(
-        '[data-chain-step-editor]'
-      ) as ScionStepListEditor;
-      await editor.updateComplete;
-      // Regression (caught by C-UI): Base A property is `.rowSlots` (not `.slotRenderers`),
-      // so `<scion-judgment-verdict-controls>` must actually mount in the detail slot.
-      expect(editor.shadowRoot!.querySelector('scion-judgment-verdict-controls')).not.toBeNull();
 
       const inline = form.getInlineSpec();
       const jStep = inline.steps.find((s) => s.role === 'judgment');
       expect(jStep?.system_one).toEqual(DEFAULT_JUDGMENT_SPEC);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe('U2b follow-up: R-F chain_disabled, ID reconciliation, empty-spec binding, and form-level Base A wiring', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('Item 1 (R-F): excludes chain_disabled from selectable options for new entries, keeps trace label, and preserves stored key untouched on save', async () => {
+    expect(KNOWN_CEL_FAILURE_REASONS).not.toContain('chain_disabled');
+    expect(KNOWN_SYSTEM_ONE_FAILURE_REASONS).not.toContain('chain_disabled');
+    expect(POLICY_TRACE_REASON_LABELS.chain_disabled?.label).toBe('Chains disabled');
+
+    let capturedPatchBody: Record<string, unknown> | undefined;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = toUrl(input);
+      if (init?.method === 'PATCH') {
+        capturedPatchBody = JSON.parse(toBodyText(init.body)) as Record<string, unknown>;
+        return Promise.resolve(jsonResponse({ id: 'pol-rf', revision: 2 }, 200));
+      }
+      if (url.endsWith('/available-instances')) {
+        return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+      }
+      if (url.endsWith('/instances')) {
+        return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+
+    try {
+      // 1) New policy: adding an override does not offer `chain_disabled` (CEL-only or with judgment)
+      const newForm = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      newForm.projectId = 'proj-1';
+      newForm.systemOneEnabled = true;
+      newForm.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(newForm);
+      await newForm.updateComplete;
+
+      (newForm.shadowRoot!.querySelector('[data-add-failed-reason]') as HTMLElement).click();
+      await newForm.updateComplete;
+      const newRow = newForm.shadowRoot!.querySelector('[data-failed-reason-row="0"]')!;
+      const newOptions = Array.from(
+        newRow.querySelectorAll('sl-select:first-of-type sl-option')
+      ).map((el) => el.getAttribute('value'));
+      expect(newOptions).not.toContain('chain_disabled');
+
+      // 2) Existing policy with stored `chain_disabled` key: renders on its row, new row doesn't offer it,
+      // and saving the policy preserves `chain_disabled` untouched in `on_failed_reasons`.
+      const existingPolicy: MessagePolicy = {
+        id: 'pol-rf',
+        project_id: 'proj-1',
+        name: 'stored-chain-disabled',
+        description: 'before edit',
+        enabled: true,
+        mode: 'enforce',
+        scope: { surfaces: ['agent_to_user'], sender: { all_agents: true } },
+        steps: [{ id: 'violation', role: 'violation', dialect: 'cel', expr: 'true' }],
+        on_failed: 'reject',
+        on_failed_reasons: { chain_disabled: 'admit' },
+        revision: 1,
+        created_at: '2026-11-30T00:00:00Z',
+        updated_at: '2026-11-30T00:00:00Z',
+      };
+
+      const editForm = document.createElement(
+        'scion-message-policy-form'
+      ) as ScionMessagePolicyForm;
+      editForm.projectId = 'proj-1';
+      editForm.policy = existingPolicy;
+      editForm.systemOneEnabled = false;
+      editForm.chainCapabilities = W_PRESENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(editForm);
+      await editForm.updateComplete;
+
+      const storedRow = editForm.shadowRoot!.querySelector('[data-failed-reason-row="0"]')!;
+      const storedSelects = storedRow.querySelectorAll('sl-select');
+      const storedReasonSelect = storedSelects[0] as HTMLSelectElement;
+      const storedOutcomeSelect = storedSelects[1] as HTMLSelectElement;
+      expect(storedReasonSelect.value).toBe('chain_disabled');
+      // Stored retired-key row must include its own <sl-option> so it does not render blank
+      const storedReasonOptions = Array.from(storedReasonSelect.querySelectorAll('sl-option')).map(
+        (el) => el.getAttribute('value')
+      );
+      expect(storedReasonOptions).toContain('chain_disabled');
+      // Retired-key row locks outcome select so flipping admit<->reject cannot trigger R-F 400
+      expect(storedOutcomeSelect.hasAttribute('disabled')).toBe(true);
+
+      // Adding a second override must NOT offer `chain_disabled` on the new row, and its outcome is editable
+      (editForm.shadowRoot!.querySelector('[data-add-failed-reason]') as HTMLElement).click();
+      await editForm.updateComplete;
+      const addedRow = editForm.shadowRoot!.querySelector('[data-failed-reason-row="1"]')!;
+      const addedSelects = addedRow.querySelectorAll('sl-select');
+      const addedOptions = Array.from(addedSelects[0].querySelectorAll('sl-option')).map((el) =>
+        el.getAttribute('value')
+      );
+      expect(addedOptions).not.toContain('chain_disabled');
+      expect(addedSelects[1].hasAttribute('disabled')).toBe(false);
+
+      // Remove the newly added row so only the stored `chain_disabled` remains, then save
+      (addedRow.querySelector('sl-icon-button[name="trash"]') as HTMLElement).click();
+      await editForm.updateComplete;
+
+      const formEl = editForm.shadowRoot!.querySelector('form') as HTMLFormElement;
+      formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => {
+        expect(capturedPatchBody).toBeDefined();
+      });
+      expect(capturedPatchBody!.on_failed_reasons).toEqual({ chain_disabled: 'admit' });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('Item 2: reconcileChainStepChanges keys by step id so moves and deletes next to unknown pairs do not duplicate or drop steps', () => {
+    const stepA: MessagePolicyStep = { id: 'a', role: 'guard', dialect: 'cel', expr: 'true' };
+    const stepB: MessagePolicyStep = { id: 'b', role: 'violation', dialect: 'cel', expr: 'false' };
+    const stepX: MessagePolicyStep = {
+      id: 'x',
+      role: 'violation',
+      dialect: 'future_dialect',
+      expr: 'x',
+    };
+
+    // Move: [A, X] -> [X, A] must preserve [X, A] (not duplicate A and drop X)
+    const moved = reconcileChainStepChanges([stepA, stepX], [stepX, stepA], 2);
+    expect(moved).toEqual([stepX, stepA]);
+
+    // Delete: [A, B, X] -> [B, X] must preserve [B, X] (not duplicate B and drop X)
+    const deleted = reconcileChainStepChanges([stepA, stepB, stepX], [stepB, stepX], 2);
+    expect(deleted).toEqual([stepB, stepX]);
+
+    // In-place invalid dialect switch on a known valid row is still rejected
+    const mutatedA: MessagePolicyStep = { ...stepA, dialect: 'system_one' };
+    const rejected = reconcileChainStepChanges([stepA, stepX], [mutatedA, stepX], 2);
+    expect(rejected).toEqual([stepA, stepX]);
+
+    // F1: duplicate step IDs on an in-place forbidden dialect switch must restore the same-slot row
+    // without duplicating the later row or dropping the earlier one.
+    const dupA: MessagePolicyStep = { id: 'dup', role: 'guard', dialect: 'cel', expr: 'A' };
+    const dupB: MessagePolicyStep = { id: 'dup', role: 'violation', dialect: 'cel', expr: 'B' };
+    const mutatedDupA: MessagePolicyStep = { ...dupA, dialect: 'system_one' };
+    const dupReconciled = reconcileChainStepChanges([dupA, dupB], [mutatedDupA, dupB], 2);
+    expect(dupReconciled).toEqual([dupA, dupB]);
+    expect(dupReconciled.map((s) => s.expr)).toEqual(['A', 'B']);
+  });
+
+  it('Item 3: updateSpecBoundInstance on empty spec emits a valid minimal Envelope with 1 question (never questions: [])', () => {
+    expect(updateSpecBoundInstance('', undefined)).toBe('');
+
+    const bound = updateSpecBoundInstance('', 'synth-inst');
+    const parsed = JSON.parse(bound) as {
+      spec: {
+        version: number;
+        binding?: { instance?: string };
+        questions: Array<Record<string, unknown>>;
+      };
+      inputs: string[];
+    };
+    expect(parsed.spec.version).toBe(1);
+    expect(parsed.spec.binding).toEqual({ instance: 'synth-inst' });
+    expect(parsed.spec.questions).toHaveLength(1);
+    expect(parsed.spec.questions[0]).toEqual({
+      id: 'q1',
+      type: 'binary',
+      instructions: 'Evaluate whether this message violates the policy.',
+    });
+    expect(Object.prototype.hasOwnProperty.call(parsed.spec.questions[0], 'prompt')).toBe(false);
+    expect(parsed.inputs).toEqual(['message.body']);
+  });
+
+  it('Item 5a: mounts <scion-judgment-verdict-controls> inside Base A <scion-step-list-editor> via .rowSlots', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      (form.shadowRoot!.querySelector('[data-add-judgment-step]') as HTMLElement).click();
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+
+      const controls = editor.shadowRoot!.querySelector(
+        'scion-judgment-verdict-controls'
+      ) as ScionJudgmentVerdictControls | null;
+      expect(controls).not.toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('Item 5b: mounted verdict controls wire verdict-mapping-changed through Base A into form payload and render server verdictFieldErrors', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = toUrl(input);
+      if (init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              error: {
+                code: 'invalid_verdict_mapping',
+                message: 'threshold must be in [0, 1]',
+                details: { field: 'steps[1].verdict_mapping.threshold' },
+              },
+            },
+            400
+          )
+        );
+      }
+      if (url.endsWith('/available-instances')) {
+        return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+      }
+      if (url.endsWith('/instances')) {
+        return Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }));
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
+
+      // Set policy name so client-side validation passes on submit
+      const nameInput = form.shadowRoot!.querySelector('[data-input-name]') as HTMLInputElement;
+      nameInput.value = 'form-wiring-test';
+      nameInput.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+
+      // Add a judgment step (row 1)
+      (form.shadowRoot!.querySelector('[data-add-judgment-step]') as HTMLElement).click();
+      await form.updateComplete;
+
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
+
+      const controls = editor.shadowRoot!.querySelector(
+        'scion-judgment-verdict-controls'
+      ) as ScionJudgmentVerdictControls;
+      expect(controls).not.toBeNull();
+      await controls.updateComplete;
+
+      // Toggle verdict mapping ON inside the mounted controls -> must flow into form payload
+      const enableToggle = controls.shadowRoot!.querySelector(
+        '[data-vm-enable-toggle]'
+      ) as HTMLElement & { checked: boolean };
+      expect(enableToggle).not.toBeNull();
+      enableToggle.checked = true;
+      enableToggle.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await controls.updateComplete;
+      await form.updateComplete;
+
+      const inline = form.getInlineSpec();
+      const jStep = inline.steps.find((s) => s.role === 'judgment');
+      expect(jStep?.verdict_mapping).toEqual({
+        question: 'q1',
+        answer_match: { bool: true },
+        metric: 'p_top',
+        op: '>=',
+        threshold: 0.8,
+        verdict: 'reject',
+      });
+
+      // Submit form -> server returns 400 invalid_verdict_mapping on steps[1].verdict_mapping.threshold
+      // -> must render [data-vm-error="threshold"] inside the mounted controls
+      const formEl = form.shadowRoot!.querySelector('form') as HTMLFormElement;
+      formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+      await vi.waitFor(async () => {
+        await form.updateComplete;
+        await editor.updateComplete;
+        await controls.updateComplete;
+        const errEl = controls.shadowRoot!.querySelector('[data-vm-error="threshold"]');
+        expect(errEl).not.toBeNull();
+        expect(errEl?.textContent).toContain('threshold must be in [0, 1]');
+      });
     } finally {
       fetchSpy.mockRestore();
     }

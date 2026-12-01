@@ -599,14 +599,14 @@ export async function parsePolicyApiError(
 }
 
 /**
- * Known CEL-only failure reasons accepted in `on_failed_reasons`
- * (mirrors `KnownFailureReasons()` in `pkg/messagepolicy/validate.go`).
+ * Known CEL-only failure reasons offered for NEW `on_failed_reasons` selections
+ * (mirrors `KnownFailureReasons()` in `pkg/messagepolicy/validate.go`, excluding
+ * legacy `chain_disabled` which R-F tolerates only when already stored unchanged).
  */
 export const KNOWN_CEL_FAILURE_REASONS: readonly string[] = [
   'body_truncated',
   'budget_exhausted',
   'canceled',
-  'chain_disabled',
   'chain_unsupported',
   'compile_error',
   'consumer_not_registered',
