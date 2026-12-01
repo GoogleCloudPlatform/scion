@@ -1255,3 +1255,106 @@ func TestListAndGetFederatedWorkloads_AuthzAndResponses(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, r.Code, "path %s should return 404", path)
 	}
 }
+
+// TestValidateWorkloadSubject_PullRequestRefusal verifies R1: any ':'-separated
+// "pull_request" segment (suffix, mid-string, bare) or "refs/pull/" reference
+// is refused, while benign look-alikes are accepted.
+func TestValidateWorkloadSubject_PullRequestRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		subject    string
+		wantRefuse bool
+	}{
+		{"suffix pull_request", "repo:org/repo:pull_request", true},
+		{"mid-string pull_request in custom template", "repo:o/r:pull_request:job_workflow_ref:o/r/.github/workflows/ci.yml@refs/heads/main", true},
+		{"bare pull_request", "pull_request", true},
+		{"ref-template merge ref", "repository_owner_id:123:repository_id:456:ref:refs/pull/42/merge", true},
+		{"ref-template head ref", "repo:o/r:ref:refs/pull/7/head", true},
+		{"benign repo name pull_requests-bot", "repo:org/pull_requests-bot:ref:refs/heads/main", false},
+		{"benign repo name my_pull_request_tool", "repo:org/my_pull_request_tool:ref:refs/heads/main", false},
+		{"benign uppercase branch name", "repo:org/repo:ref:refs/heads/PULL_REQUEST", false},
+		{"benign hardened custom template", "repository_owner_id:123:repository_id:456:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := validateWorkloadSubject(tc.subject)
+			if tc.wantRefuse {
+				assert.NotEmpty(t, msg, "subject %q should be refused", tc.subject)
+			} else {
+				assert.Empty(t, msg, "subject %q should be accepted, got: %s", tc.subject, msg)
+			}
+		})
+	}
+}
+
+// TestFederatedWorkloads_ReadOnlyAuthzCannotRegister verifies R2: the in-handler
+// hub.config.update elevation on POST /api/v1/admin/federated-workloads refuses
+// callers that hold only hub.config.read (both a read-only UAT and a custom
+// read-only system role) while admitting them on GET list and GET by ID.
+func TestFederatedWorkloads_ReadOnlyAuthzCannotRegister(t *testing.T) {
+	srv, st := testServer(t)
+	ctx := context.Background()
+	setupWorkloadIssuers(t, srv)
+	visitorSetExperiment(t, srv, true)
+
+	// Seed one existing workload so GET by ID exercises a 200 hit.
+	seedRec := doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     "seed-sub-readonly-test",
+		DisplayName: "Seed Workload",
+	})
+	require.Equal(t, http.StatusCreated, seedRec.Code, seedRec.Body.String())
+	var seed FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(seedRec.Body.Bytes(), &seed))
+
+	// Case 1: Hub-bounded UAT with hub_config:read only.
+	adminID := hubConfigTokenUser(t, st, "wl-uat-admin", store.SystemRoleHubAdmin)
+	readOnlyUAT := mintHubConfigToken(t, srv, adminID, hubBoundary(), "hub_config:read")
+
+	rec := doRequestWithToken(t, srv, readOnlyUAT, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	assert.Equal(t, http.StatusOK, rec.Code, "read-only UAT must list workloads: %s", rec.Body.String())
+
+	rec = doRequestWithToken(t, srv, readOnlyUAT, http.MethodGet, "/api/v1/admin/federated-workloads/"+seed.ID, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, "read-only UAT must read workload by ID: %s", rec.Body.String())
+
+	const uatBlockedSub = "sub-blocked-by-readonly-uat"
+	rec = doRequestWithToken(t, srv, readOnlyUAT, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     uatBlockedSub,
+		DisplayName: "Should Not Register",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "read-only UAT must be refused on POST: %s", rec.Body.String())
+	_, err := st.GetFederatedUserBySubject(ctx, workloadTestSAIssuer, uatBlockedSub)
+	assert.ErrorIs(t, err, store.ErrNotFound, "refused POST must not create a workload account")
+
+	// Case 2: Interactive session whose custom system role grants hub.config.read only.
+	readRoleUserID := tid("wl-readonly-role-user")
+	systemRoleUserWithPermissions(t, st, readRoleUserID, []string{"hub.config.read"})
+	readRoleUser, err := st.GetUser(ctx, readRoleUserID)
+	require.NoError(t, err)
+
+	rec = doRequestAsUser(t, srv, readRoleUser, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
+	assert.Equal(t, http.StatusOK, rec.Code, "read-only role must list workloads: %s", rec.Body.String())
+
+	rec = doRequestAsUser(t, srv, readRoleUser, http.MethodGet, "/api/v1/admin/federated-workloads/"+seed.ID, nil)
+	assert.Equal(t, http.StatusOK, rec.Code, "read-only role must read workload by ID: %s", rec.Body.String())
+
+	const roleBlockedSub = "sub-blocked-by-readonly-role"
+	rec = doRequestAsUser(t, srv, readRoleUser, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     roleBlockedSub,
+		DisplayName: "Should Not Register",
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "read-only role must be refused on POST: %s", rec.Body.String())
+	_, err = st.GetFederatedUserBySubject(ctx, workloadTestSAIssuer, roleBlockedSub)
+	assert.ErrorIs(t, err, store.ErrNotFound, "refused POST must not create a workload account")
+
+	// Control: Hub-bounded UAT with both hub_config:read and hub_config:update succeeds.
+	readWriteUAT := mintHubConfigToken(t, srv, adminID, hubBoundary(), "hub_config:read", "hub_config:update")
+	rec = doRequestWithToken(t, srv, readWriteUAT, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestSAIssuer,
+		Subject:     "sub-allowed-by-rw-uat",
+		DisplayName: "Allowed RW UAT",
+	})
+	assert.Equal(t, http.StatusCreated, rec.Code, "read+write UAT must be allowed on POST: %s", rec.Body.String())
+}

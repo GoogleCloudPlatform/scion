@@ -135,8 +135,13 @@ func validateWorkloadSubject(subject string) string {
 			return "subject must not contain control characters"
 		}
 	}
-	if strings.HasSuffix(subject, ":pull_request") {
+	if strings.Contains(subject, "refs/pull/") {
 		return "pull_request subjects are not allowed; scope the workload to a branch, tag, or environment"
+	}
+	for _, seg := range strings.Split(subject, ":") {
+		if seg == "pull_request" {
+			return "pull_request subjects are not allowed; scope the workload to a branch, tag, or environment"
+		}
 	}
 	return ""
 }

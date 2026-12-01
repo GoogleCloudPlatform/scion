@@ -198,7 +198,7 @@ server:
 
 By default, GitHub Actions emits subjects using mutable names such as `repo:ORG/REPO:ref:refs/heads/main` or `repo:ORG/REPO:environment:prod`. If a repository or organization is ever renamed, transferred, or deleted and recreated under the same name, a name-only subject could match the new repository.
 
-Configure a **custom OIDC subject claim template** at the organization or repository level (via GitHub's OIDC customization API) that includes the immutable `repository_owner_id` and `repository_id` claims alongside `ref` or `environment`:
+In addition, a template containing only `repository_owner_id`, `repository_id`, and `ref` allows **any workflow** running on that ref — including `pull_request_target` workflows — to mint the same subject. Include **`job_workflow_ref`** (to pin the exact workflow file) or a protected **`environment`** claim alongside the immutable IDs:
 
 ```json
 {
@@ -206,19 +206,22 @@ Configure a **custom OIDC subject claim template** at the organization or reposi
   "include_claim_keys": [
     "repository_owner_id",
     "repository_id",
-    "ref"
+    "ref",
+    "job_workflow_ref"
   ]
 }
 ```
 
-This produces an immutable subject such as:
+This produces an immutable, workflow-pinned subject such as:
 
 ```text
-repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main
+repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main
 ```
 
-:::danger[Never register `pull_request` subjects]
-Never register a `...:pull_request` subject (for example `repo:ORG/REPO:pull_request`). GitHub's `pull_request` subject does not pin a branch and can be minted by workflows triggered from untrusted pull requests. The Hub **refuses** any subject ending in `:pull_request` at registration (`400 Bad Request`). Always scope CI workloads to a protected branch (`:ref:refs/heads/main`), a release tag, or a protected deployment environment (`:environment:prod`).
+:::danger[Never register `pull_request` subjects — and watch `pull_request_target`]
+Never register a `pull_request` subject (for example `repo:ORG/REPO:pull_request` or `...:ref:refs/pull/123/merge`). While fork pull requests normally do not receive `id-token: write`, any same-repository pull request branch can mint a `pull_request` subject without naming a protected branch. The Hub **refuses** any subject containing a `:`-separated `pull_request` segment or a `refs/pull/` reference at registration (`400 Bad Request`).
+
+Be equally careful with **`pull_request_target`**: workflows triggered by `pull_request_target` run in the context of the base branch (`ref:refs/heads/main`) with `id-token: write` available. Including `job_workflow_ref` (or a protected `environment` requiring reviewer approval) in your custom subject template ensures a `pull_request_target` workflow cannot impersonate your deploy workflow.
 :::
 
 ### 3. Register and grant the CI workload
@@ -230,7 +233,7 @@ curl -fsS -X POST "https://hub.example.com/api/v1/admin/federated-workloads" \
   -H "Content-Type: application/json" \
   -d '{
     "issuer": "https://token.actions.githubusercontent.com",
-    "subject": "repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main",
+    "subject": "repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main",
     "display_name": "deploy (org/repo@main)"
   }'
 
@@ -240,7 +243,7 @@ curl -fsS -X POST "https://hub.example.com/api/v1/projects/${PROJECT_ID}/visitor
   -H "Content-Type: application/json" \
   -d '{
     "issuer": "https://token.actions.githubusercontent.com",
-    "subject": "repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main"
+    "subject": "repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main:job_workflow_ref:org/repo/.github/workflows/deploy.yml@refs/heads/main"
   }'
 ```
 
