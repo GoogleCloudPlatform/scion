@@ -562,6 +562,7 @@ interface ServerConfigResponse {
   default_user_role_warning?: DefaultUserRoleWarning;
   telemetry_enforced_warning?: string;
   eligible_default_roles?: EligibleDefaultRole[];
+  ineligible_default_roles?: IneligibleDefaultRole[];
 }
 
 interface DefaultUserRoleWarning {
@@ -575,6 +576,14 @@ interface EligibleDefaultRole {
   id: string;
   name: string;
   description?: string;
+}
+
+interface IneligibleDefaultRole {
+  id: string;
+  name: string;
+  description?: string;
+  reason: string;
+  blocking_permissions?: string[];
 }
 
 interface HarnessConfigEntry {
@@ -1673,6 +1682,8 @@ export class ScionPageAdminServerConfig extends LitElement {
   @state() private authDefaultUserRole = 'member';
   @state() private defaultUserRoleWarning: DefaultUserRoleWarning | null = null;
   @state() private eligibleDefaultRoles: EligibleDefaultRole[] = [];
+  @state() private ineligibleDefaultRoles: IneligibleDefaultRole[] = [];
+  private customDefaultRoleFlagEnabled = false;
 
   // Storage
   @state() private storageProvider = '';
@@ -2582,11 +2593,18 @@ export class ScionPageAdminServerConfig extends LitElement {
   `;
 
   private readonly onFlagsChanged = (): void => {
+    const nowEnabled = isFeatureEnabled(CUSTOM_DEFAULT_USER_ROLE_FLAG);
+    const turnedOn = !this.customDefaultRoleFlagEnabled && nowEnabled;
+    this.customDefaultRoleFlagEnabled = nowEnabled;
     this.requestUpdate();
+    if (turnedOn) {
+      void this.refreshDefaultUserRoles();
+    }
   };
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.customDefaultRoleFlagEnabled = isFeatureEnabled(CUSTOM_DEFAULT_USER_ROLE_FLAG);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFlagsChanged);
     void this.loadConfig();
     void this.loadHarnessConfigs();
@@ -2599,6 +2617,24 @@ export class ScionPageAdminServerConfig extends LitElement {
   override disconnectedCallback(): void {
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFlagsChanged);
     super.disconnectedCallback();
+  }
+
+  private async refreshDefaultUserRoles(): Promise<void> {
+    try {
+      const res = await apiFetch('/api/v1/admin/server-config');
+      if (!res.ok || !this.isConnected) return;
+      const data = (await res.json()) as ServerConfigResponse;
+      if (!this.isConnected) return;
+      this.defaultUserRoleWarning = data.default_user_role_warning ?? null;
+      this.eligibleDefaultRoles = Array.isArray(data.eligible_default_roles)
+        ? data.eligible_default_roles
+        : [];
+      this.ineligibleDefaultRoles = Array.isArray(data.ineligible_default_roles)
+        ? data.ineligible_default_roles
+        : [];
+    } catch {
+      // Leave current role lists intact if background refresh fails.
+    }
   }
 
   private async loadConfig(): Promise<void> {
@@ -2866,6 +2902,9 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.defaultUserRoleWarning = data.default_user_role_warning ?? null;
     this.eligibleDefaultRoles = Array.isArray(data.eligible_default_roles)
       ? data.eligible_default_roles
+      : [];
+    this.ineligibleDefaultRoles = Array.isArray(data.ineligible_default_roles)
+      ? data.ineligible_default_roles
       : [];
 
     // Storage
@@ -8346,15 +8385,25 @@ export class ScionPageAdminServerConfig extends LitElement {
     );
   }
 
+  private formatIneligibleRoleReason(role: IneligibleDefaultRole): string {
+    if (role.blocking_permissions && role.blocking_permissions.length > 0) {
+      return `unsupported permissions: ${role.blocking_permissions.join(', ')}`;
+    }
+    return role.reason || 'not eligible';
+  }
+
   private renderDefaultUserRoleControl() {
     const customDefaultRoleEnabled = isFeatureEnabled(CUSTOM_DEFAULT_USER_ROLE_FLAG);
     const eligibleRoles = customDefaultRoleEnabled ? this.eligibleDefaultRoles : [];
+    const ineligibleRoles = customDefaultRoleEnabled ? this.ineligibleDefaultRoles : [];
     const isBuiltinRole =
       !this.authDefaultUserRole ||
       this.authDefaultUserRole === 'member' ||
       this.authDefaultUserRole === 'viewer';
     const hasUnavailableConfiguredRole =
-      !isBuiltinRole && !eligibleRoles.some((r) => r.name === this.authDefaultUserRole);
+      !isBuiltinRole &&
+      !eligibleRoles.some((r) => r.name === this.authDefaultUserRole) &&
+      !ineligibleRoles.some((r) => r.name === this.authDefaultUserRole);
 
     return html`
       ${this.renderFieldValue(
@@ -8369,7 +8418,7 @@ export class ScionPageAdminServerConfig extends LitElement {
           >
             <sl-option value="member">Member</sl-option>
             <sl-option value="viewer">Viewer</sl-option>
-            ${eligibleRoles.length > 0 || hasUnavailableConfiguredRole
+            ${eligibleRoles.length > 0 || ineligibleRoles.length > 0 || hasUnavailableConfiguredRole
               ? html`<sl-divider></sl-divider>`
               : nothing}
             ${eligibleRoles.map(
@@ -8379,6 +8428,17 @@ export class ScionPageAdminServerConfig extends LitElement {
                 </sl-option>
               `
             )}
+            ${ineligibleRoles.map((role) => {
+              const optionValue =
+                role.name === 'member' || role.name === 'viewer'
+                  ? `ineligible:${role.id}`
+                  : role.name;
+              return html`
+                <sl-option value=${optionValue} disabled>
+                  ${role.name} (ineligible: ${this.formatIneligibleRoleReason(role)})
+                </sl-option>
+              `;
+            })}
             ${hasUnavailableConfiguredRole
               ? html`
                   <sl-option value=${this.authDefaultUserRole} disabled>
@@ -8388,6 +8448,31 @@ export class ScionPageAdminServerConfig extends LitElement {
               : nothing}
           </sl-select>`
       )}
+      ${ineligibleRoles.length > 0
+        ? html`
+            <div class="hint default-user-role-ineligible" style="margin-top: 0.5rem">
+              <p>
+                <strong>Ineligible custom system roles</strong> (cannot be selected as default user
+                role; edit on <a href="/admin/roles">Admin &gt; Roles</a>):
+              </p>
+              <ul>
+                ${ineligibleRoles.map(
+                  (role) => html`
+                    <li>
+                      <code>${role.name}</code>:
+                      ${role.blocking_permissions && role.blocking_permissions.length > 0
+                        ? html`unsupported permissions:
+                          ${role.blocking_permissions.map(
+                            (perm, idx) => html`${idx > 0 ? ', ' : ''}<code>${perm}</code>`
+                          )}`
+                        : role.reason || 'not eligible'}
+                    </li>
+                  `
+                )}
+              </ul>
+            </div>
+          `
+        : nothing}
       ${this.defaultUserRoleWarning
         ? html`<sl-alert
             class="default-user-role-warning"

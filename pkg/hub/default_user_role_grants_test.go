@@ -551,8 +551,8 @@ func TestCustomDefaultUserRole_ReservedRoleNames(t *testing.T) {
 	customAdmin := grantTestSeedRole(t, st, "admin", store.RoleScopeSystem, []string{"user.read"})
 	eligible := grantTestSeedRole(t, st, "custom-safe", store.RoleScopeSystem, []string{"user.read"})
 
-	// Reserved names must never appear in eligible_default_roles.
-	listed := listEligibleDefaultRoles(ctx, st)
+	// Reserved names must never appear in eligible_default_roles; they appear in ineligible_default_roles.
+	listed, ineligible := listDefaultRoles(ctx, st)
 	var names []string
 	for _, r := range listed {
 		names = append(names, r.Name)
@@ -561,6 +561,13 @@ func TestCustomDefaultUserRole_ReservedRoleNames(t *testing.T) {
 	assert.NotContains(t, names, customMember.Name)
 	assert.NotContains(t, names, customViewer.Name)
 	assert.NotContains(t, names, customAdmin.Name)
+	var ineligibleNames []string
+	for _, r := range ineligible {
+		ineligibleNames = append(ineligibleNames, r.Name)
+	}
+	assert.Contains(t, ineligibleNames, customMember.Name)
+	assert.Contains(t, ineligibleNames, customViewer.Name)
+	assert.Contains(t, ineligibleNames, customAdmin.Name)
 
 	// When default_user_role is unset (built-in "member"), updating the unrelated
 	// custom role named "member" to add skill.create must NOT be blocked by the guard.

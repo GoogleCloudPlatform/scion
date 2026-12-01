@@ -56,6 +56,17 @@ type EligibleDefaultRole struct {
 	Description string `json:"description,omitempty"`
 }
 
+// IneligibleDefaultRole describes a custom system-scope role definition that
+// cannot be selected for server.auth.default_user_role, along with the reason
+// and any blocking permissions.
+type IneligibleDefaultRole struct {
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	Description         string   `json:"description,omitempty"`
+	Reason              string   `json:"reason"`
+	BlockingPermissions []string `json:"blocking_permissions,omitempty"`
+}
+
 // unsupportedDefaultUserRolePermissions lists bare catalog write permissions
 // that cannot be carried by a custom system-scope default user role
 // (ptone/scion#7779, ptone/scion#8288, ptone/scion#10374). Global-only write
@@ -319,36 +330,62 @@ func (s *Server) validateDefaultUserRoleSave(w http.ResponseWriter, r *http.Requ
 	return true
 }
 
-// listEligibleDefaultRoles returns all custom system-scope role definitions
-// eligible for server.auth.default_user_role, sorted by name.
-func listEligibleDefaultRoles(ctx context.Context, st store.Store) []EligibleDefaultRole {
+// listDefaultRoles partitions all custom system-scope role definitions into
+// eligible and ineligible lists for server.auth.default_user_role, each sorted
+// by name. Built-in system roles and non-system-scope roles are excluded from
+// both lists.
+func listDefaultRoles(ctx context.Context, st store.Store) ([]EligibleDefaultRole, []IneligibleDefaultRole) {
 	if st == nil {
-		return nil
+		return nil, nil
 	}
 	defs, err := st.ListRoleDefinitions(ctx)
 	if err != nil {
-		slog.Warn("GET server-config: failed to list role definitions for eligible_default_roles", "error", err)
-		return nil
+		slog.Warn("GET server-config: failed to list role definitions for default_user_role", "error", err)
+		return nil, nil
 	}
-	var out []EligibleDefaultRole
+	var eligible []EligibleDefaultRole
+	var ineligible []IneligibleDefaultRole
 	for _, rd := range defs {
-		if checkCustomDefaultUserRoleEligible(rd) == nil {
-			out = append(out, EligibleDefaultRole{
+		if rd == nil || rd.ScopeType != store.RoleScopeSystem || rd.System {
+			continue
+		}
+		if isBuiltinDefaultUserRole(rd.Name) || rd.Name == store.UserRoleAdmin {
+			ineligible = append(ineligible, IneligibleDefaultRole{
 				ID:          rd.ID,
 				Name:        rd.Name,
 				Description: rd.Description,
+				Reason:      fmt.Sprintf("role name %q is reserved and cannot be selected as a custom default user role", rd.Name),
 			})
+			continue
 		}
+		if bad := unsupportedPermissionsForDefaultUserRole(rd.Permissions); len(bad) > 0 {
+			ineligible = append(ineligible, IneligibleDefaultRole{
+				ID:                  rd.ID,
+				Name:                rd.Name,
+				Description:         rd.Description,
+				Reason:              fmt.Sprintf("contains unsupported permissions: %s", strings.Join(bad, ", ")),
+				BlockingPermissions: bad,
+			})
+			continue
+		}
+		eligible = append(eligible, EligibleDefaultRole{
+			ID:          rd.ID,
+			Name:        rd.Name,
+			Description: rd.Description,
+		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Name < out[j].Name
+	sort.Slice(eligible, func(i, j int) bool {
+		return eligible[i].Name < eligible[j].Name
 	})
-	return out
+	sort.Slice(ineligible, func(i, j int) bool {
+		return ineligible[i].Name < ineligible[j].Name
+	})
+	return eligible, ineligible
 }
 
 // populateDefaultUserRoleView attaches default_user_role_warning (when a
-// fallback is active) and eligible_default_roles (when the experiment is
-// enabled) to a GET /api/v1/admin/server-config response.
+// fallback is active) and eligible_default_roles / ineligible_default_roles
+// (when the experiment is enabled) to a GET /api/v1/admin/server-config response.
 func (s *Server) populateDefaultUserRoleView(ctx context.Context, resp *ServerConfigResponse) {
 	if resp == nil {
 		return
@@ -361,7 +398,7 @@ func (s *Server) populateDefaultUserRoleView(ctx context.Context, resp *ServerCo
 	res := resolveDefaultUserRole(ctx, s.store, configured, customEnabled, false)
 	resp.DefaultUserRoleWarning = res.Warning
 	if customEnabled && s.store != nil {
-		resp.EligibleDefaultRoles = listEligibleDefaultRoles(ctx, s.store)
+		resp.EligibleDefaultRoles, resp.IneligibleDefaultRoles = listDefaultRoles(ctx, s.store)
 	}
 }
 

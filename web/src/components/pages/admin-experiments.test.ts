@@ -17,6 +17,11 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import type { ScionAdminExperiments } from './admin-experiments.js';
 import { setPreferredTimeZone } from '../../utils/time.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  isFeatureEnabled,
+  resetServerFlagStateForTests,
+} from '../../utils/feature-flags.js';
 
 // ── Fixtures ──
 
@@ -94,6 +99,8 @@ describe('scion-admin-experiments', () => {
   afterEach(() => {
     element?.remove();
     element = null;
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -911,6 +918,68 @@ describe('scion-admin-experiments', () => {
       expect(filterLabels(element)).toEqual(['All (2)', 'On (2)', 'Off (0)', 'Overridden (0)']);
       expect(rowNames(element)).toEqual([]);
       expect(shadowText(element)).toContain('No experiments are currently overridden.');
+    });
+
+    it('refreshes client feature flags via setServerFlags after saving an override', async () => {
+      const webExp = makeEntry({
+        name: 'hub.custom_default_user_role',
+        title: 'Custom default user role',
+        layers: ['server', 'web'],
+        default: false,
+        override: null,
+        enabled: false,
+      });
+      const serverOnlyExp = makeEntry({
+        name: 'hub.server_only_flag',
+        title: 'Server only',
+        layers: ['server'],
+        default: false,
+        override: null,
+        enabled: true,
+      });
+
+      const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+        if (init?.method === 'PUT') {
+          return Promise.resolve(
+            jsonResponse(
+              makeResponse({
+                revision: 2,
+                experiments: [{ ...webExp, override: true, enabled: true }, serverOnlyExp],
+              })
+            )
+          );
+        }
+        return Promise.resolve(
+          jsonResponse(makeResponse({ experiments: [webExp, serverOnlyExp] }))
+        );
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const events: Event[] = [];
+      const listener = (e: Event) => events.push(e);
+      window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, listener);
+      try {
+        element = await createElement();
+        await activate(element);
+        // Initial read-only load does not dispatch a flag change event.
+        expect(events).toHaveLength(0);
+        expect(isFeatureEnabled('hub.custom_default_user_role')).toBe(false);
+
+        const switchEl = query(element, 'sl-switch') as HTMLElement & { checked: boolean };
+        expect(switchEl).toBeTruthy();
+        switchEl.checked = true;
+        switchEl.dispatchEvent(new Event('sl-change'));
+        await element.updateComplete;
+        await new Promise((r) => setTimeout(r, 0));
+        await element.updateComplete;
+
+        expect(events).toHaveLength(1);
+        expect(isFeatureEnabled('hub.custom_default_user_role')).toBe(true);
+        // Server-only experiments are not written into window.__SCION_FEATURES__.
+        expect(window.__SCION_FEATURES__?.['hub.server_only_flag']).toBeUndefined();
+      } finally {
+        window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, listener);
+      }
     });
   });
 });

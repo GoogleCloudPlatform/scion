@@ -273,6 +273,7 @@ func TestDefaultUserRole_DBMode_ExperimentGate_Validation_Warning_And_Echo(t *te
 	require.NotNil(t, getResp.DefaultUserRoleWarning)
 	assert.Equal(t, DefaultUserRoleWarningExperimentDisabled, getResp.DefaultUserRoleWarning.Code)
 	assert.Empty(t, getResp.EligibleDefaultRoles)
+	assert.Empty(t, getResp.IneligibleDefaultRoles)
 
 	echoRec := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"default_user_role":"custom-basic","user_access_mode":"open"}}}`)
 	require.Equal(t, http.StatusOK, echoRec.Code, echoRec.Body.String())
@@ -299,8 +300,9 @@ func TestDefaultUserRole_DBMode_ExperimentGate_Validation_Warning_And_Echo(t *te
 	require.NoError(t, err)
 	assert.Equal(t, "custom-basic", ops.Snapshot().DefaultUserRole)
 
-	// GET returns no warning and lists only eligible custom system-scope roles
-	// (including cloned hub-member).
+	// GET returns no warning, lists eligible custom system-scope roles
+	// (including cloned hub-member), and lists ineligible custom system-scope
+	// roles with their blocking permissions.
 	getRec = httptest.NewRecorder()
 	srv.handleGetServerConfigDB(getRec, adminRequest(http.MethodGet, "/api/v1/admin/server-config", ""), ops)
 	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
@@ -310,8 +312,12 @@ func TestDefaultUserRole_DBMode_ExperimentGate_Validation_Warning_And_Echo(t *te
 	require.Len(t, getResp.EligibleDefaultRoles, 2)
 	assert.Equal(t, "custom-basic", getResp.EligibleDefaultRoles[0].Name)
 	assert.Equal(t, "custom-hub-member-clone", getResp.EligibleDefaultRoles[1].Name)
+	require.Len(t, getResp.IneligibleDefaultRoles, 1)
+	assert.Equal(t, "custom-unfiltered", getResp.IneligibleDefaultRoles[0].Name)
+	assert.Equal(t, []string{"template.create"}, getResp.IneligibleDefaultRoles[0].BlockingPermissions)
+	assert.Contains(t, getResp.IneligibleDefaultRoles[0].Reason, "template.create")
 
-	// Echoing the full GET body (including eligible_default_roles) passes echo validation.
+	// Echoing the full GET body (including eligible_default_roles and ineligible_default_roles) passes echo validation.
 	fullEchoRec := putServerConfigDB(t, srv, ops, getRec.Body.String())
 	assert.Equal(t, http.StatusOK, fullEchoRec.Code, fullEchoRec.Body.String())
 
@@ -394,6 +400,7 @@ func TestDefaultUserRole_FileMode_CustomRole_Save_Get_And_Echo(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".scion"), 0o755))
 
 	_ = seedCustomRoleDef(t, st, "custom-file-role", store.RoleScopeSystem, []string{"user.read"})
+	_ = seedCustomRoleDef(t, st, "custom-file-ineligible", store.RoleScopeSystem, []string{"skill.delete", "harness_config.create"})
 	enableCustomDefaultRoleExperiment(t, srv, nil, true)
 
 	// Save eligible custom role in file mode.
@@ -403,7 +410,7 @@ func TestDefaultUserRole_FileMode_CustomRole_Save_Get_And_Echo(t *testing.T) {
 	srv.handlePutServerConfig(putRec, putReq)
 	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
 
-	// GET returns custom role, no warning, and eligible_default_roles.
+	// GET returns custom role, no warning, eligible_default_roles, and ineligible_default_roles.
 	getRec := httptest.NewRecorder()
 	srv.handleGetServerConfig(getRec)
 	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
@@ -415,8 +422,13 @@ func TestDefaultUserRole_FileMode_CustomRole_Save_Get_And_Echo(t *testing.T) {
 	assert.Nil(t, resp.DefaultUserRoleWarning)
 	require.Len(t, resp.EligibleDefaultRoles, 1)
 	assert.Equal(t, "custom-file-role", resp.EligibleDefaultRoles[0].Name)
+	require.Len(t, resp.IneligibleDefaultRoles, 1)
+	assert.Equal(t, "custom-file-ineligible", resp.IneligibleDefaultRoles[0].Name)
+	assert.Equal(t, []string{"harness_config.create", "skill.delete"}, resp.IneligibleDefaultRoles[0].BlockingPermissions)
+	assert.Contains(t, resp.IneligibleDefaultRoles[0].Reason, "harness_config.create")
 
-	// Turn experiment off -> GET shows experiment_disabled warning, and echoing the GET body still passes!
+	// Turn experiment off -> GET shows experiment_disabled warning, omits eligible/ineligible lists,
+	// and echoing the GET body still passes!
 	enableCustomDefaultRoleExperiment(t, srv, nil, false)
 	getRec2 := httptest.NewRecorder()
 	srv.handleGetServerConfig(getRec2)
@@ -426,11 +438,39 @@ func TestDefaultUserRole_FileMode_CustomRole_Save_Get_And_Echo(t *testing.T) {
 	require.NotNil(t, resp2.DefaultUserRoleWarning)
 	assert.Equal(t, DefaultUserRoleWarningExperimentDisabled, resp2.DefaultUserRoleWarning.Code)
 	assert.Empty(t, resp2.EligibleDefaultRoles)
+	assert.Empty(t, resp2.IneligibleDefaultRoles)
 
 	echoReq := adminRequest(http.MethodPut, "/api/v1/admin/server-config", getRec2.Body.String())
 	echoRec := httptest.NewRecorder()
 	srv.handlePutServerConfig(echoRec, echoReq)
 	require.Equal(t, http.StatusOK, echoRec.Code, echoRec.Body.String())
+}
+
+func TestListDefaultRoles_EligibleAndIneligible(t *testing.T) {
+	_, st := testServer(t)
+	ctx := context.Background()
+
+	_ = seedCustomRoleDef(t, st, "z-eligible", store.RoleScopeSystem, []string{"user.read"})
+	_ = seedCustomRoleDef(t, st, "a-eligible", store.RoleScopeSystem, []string{"skill.read", "template.list"})
+	_ = seedCustomRoleDef(t, st, "z-ineligible", store.RoleScopeSystem, []string{"template.update", "skill.create", "template.update"})
+	_ = seedCustomRoleDef(t, st, "member", store.RoleScopeSystem, []string{"user.read", "skill.create"})
+	_ = seedCustomRoleDef(t, st, "project-only", store.RoleScopeProject, []string{"template.create"})
+
+	eligible, ineligible := listDefaultRoles(ctx, st)
+
+	require.Len(t, eligible, 2)
+	assert.Equal(t, "a-eligible", eligible[0].Name)
+	assert.Equal(t, "z-eligible", eligible[1].Name)
+
+	// Built-in system roles (System: true) and project-scope roles are excluded from both lists.
+	require.Len(t, ineligible, 2)
+	assert.Equal(t, "member", ineligible[0].Name)
+	assert.Contains(t, ineligible[0].Reason, "reserved")
+	assert.Empty(t, ineligible[0].BlockingPermissions)
+
+	assert.Equal(t, "z-ineligible", ineligible[1].Name)
+	assert.Equal(t, []string{"skill.create", "template.update"}, ineligible[1].BlockingPermissions)
+	assert.Contains(t, ineligible[1].Reason, "skill.create, template.update")
 }
 
 func TestUpdateRoleDefinition_GuardsActiveDefaultUserRole(t *testing.T) {
