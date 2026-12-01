@@ -257,8 +257,8 @@ func TestMessagePolicyChainsP1_AuthoringFlagOffAndValidatorMatrix(t *testing.T) 
 	assert.Len(t, testResp.Steps, 2)
 
 	// 5. Old-format (legacy) policy seeded in store: GET omits steps and chain_source
-	// (no legacy_mapped projection), keeps violation_rule read-only, and PATCH with
-	// steps + expected_revision replaces it in place.
+	// (no legacy_mapped projection) and keeps violation_rule read-only. (Under R-C,
+	// PATCH on a NULL-chain row is refused with 400 validation_error.)
 	legacySeed := &store.MessagePolicy{
 		ProjectID:     f.project.ID,
 		Name:          "legacy-cel",

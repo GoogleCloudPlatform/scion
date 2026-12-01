@@ -539,9 +539,7 @@ func TestShadow_ChainOwnRunsNoReuse(t *testing.T) {
 }
 
 // TestMessagePolicyChainsP2_BoundaryAndFlagOff verifies:
-// - seeded judgment-step, v:2, and unknown-role chains -> failed/chain_unsupported via on_failed* with no run on every path;
-// - flag off -> failed/chain_disabled on every path while legacy CEL-only policies evaluate unchanged;
-// - dormant single-unit shadow path forces chain rows to chain_unsupported/chain_disabled (never sentinel).
+// - seeded judgment-step, v:2, and unknown-role chains -> failed/chain_unsupported via on_failed* with no run on every path.
 func TestMessagePolicyChainsP2_BoundaryAndFlagOff(t *testing.T) {
 	ctx := context.Background()
 

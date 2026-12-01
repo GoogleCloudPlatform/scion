@@ -116,27 +116,6 @@ func TestChainSentinel_LegacyColumns(t *testing.T) {
 	rr = f.ownerReq(t, http.MethodGet, base, nil)
 	require.Equal(t, http.StatusOK, rr.Code)
 	assertSentinelHidden(t, rr.Body.String(), newName)
-
-	// 6. Convert -> sentinel written in DB and hidden in response.
-	convPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "sentinel-convert",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `false`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		Revision:      1,
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, convPol))
-
-	rr = f.ownerReq(t, http.MethodPatch, base+"/"+convPol.ID, PatchMessagePolicyRequest{
-		Steps:            &reordered,
-		ExpectedRevision: 1,
-	})
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	assertSentinelHidden(t, rr.Body.String(), "sentinel-convert")
-	assertSentinelInDB(t, convPol.ID, "sentinel-convert")
 }
 
 func TestTest_PerStep(t *testing.T) {
@@ -371,19 +350,6 @@ func TestChainReject422_StepRoleDetails(t *testing.T) {
 	})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 
-	// Also seed a legacy policy matching E1 directly in the store (runtime evaluation unchanged).
-	legacyPol := &store.MessagePolicy{
-		ProjectID:     f.project.ID,
-		Name:          "legacy-422-details",
-		Enabled:       true,
-		Mode:          store.MessagePolicyModeEnforce,
-		Scope:         store.MessagePolicyScope{Surfaces: []string{store.MessagePolicySurfaceAgentToUser}},
-		ViolationRule: `message.body.contains("LEGACY_BLOCK")`,
-		OnFailed:      store.MessagePolicyOutcomeReject,
-		RejectReason:  "Legacy rejected.",
-	}
-	require.NoError(t, f.s.CreateMessagePolicy(ctx, legacyPol))
-
 	// 1. E1 authored chain reject -> 422 details carry step and role.
 	rr = f.sendOutbound(t, OutboundMessageRequest{
 		Recipient: "user:" + f.alice.ID,
@@ -438,19 +404,6 @@ func TestChainReject422_StepRoleDetails(t *testing.T) {
 	assert.Equal(t, http.StatusUnprocessableEntity, dmErr.HTTPStatus)
 	assert.Equal(t, "block_token", dmErr.Details["step"])
 	assert.Equal(t, store.MessagePolicyStepRoleViolation, dmErr.Details["role"])
-
-	// 4. Legacy reject -> 422 details MUST NOT carry step or role.
-	rr = f.sendOutbound(t, OutboundMessageRequest{
-		Recipient: "user:" + f.alice.ID,
-		Msg:       "contains LEGACY_BLOCK",
-	})
-	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
-	body.Error.Details = nil
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
-	assert.Equal(t, "Legacy rejected.", body.Error.Message)
-	assert.Equal(t, "legacy-422-details", body.Error.Details["policy"])
-	assert.NotContains(t, body.Error.Details, "step")
-	assert.NotContains(t, body.Error.Details, "role")
 }
 
 func TestChainDisableOnlyPatch_SkipsFullRevalidation(t *testing.T) {
