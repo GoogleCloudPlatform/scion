@@ -663,7 +663,10 @@ func welcomeWriteFile(root *os.Root, dest string, data []byte, mode os.FileMode)
 	if err != nil {
 		return fmt.Errorf("%w: cannot create a file", errWelcomeRefused)
 	}
-	_, werr := f.Write(data)
+	werr := f.Chmod(mode) //winsec:not-protection apply explicit file mode regardless of umask
+	if werr == nil {
+		_, werr = f.Write(data)
+	}
 	cerr := f.Close()
 	if werr != nil || cerr != nil {
 		return fmt.Errorf("%w: cannot write a file", errWelcomeRefused)

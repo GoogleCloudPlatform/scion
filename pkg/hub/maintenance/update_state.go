@@ -142,7 +142,10 @@ func WriteUpdateState(root string, st UpdateState) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(data, '\n'))
+	err = f.Chmod(0o644) //winsec:not-protection normalize update state file mode to 0644 regardless of umask
+	if err == nil {
+		_, err = f.Write(append(data, '\n'))
+	}
 	if serr := f.Sync(); err == nil {
 		err = serr
 	}
