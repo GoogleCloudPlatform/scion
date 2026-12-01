@@ -417,7 +417,10 @@ func TestGitLabTemplateReimport_CredentialScopesAndCrossProviderIsolation(t *tes
 				body = `{"sha":"` + sha2 + `"}`
 			case strings.Contains(req.URL, "/git/trees/"):
 				blobSHA := gitlabfake.GitBlobSHA([]byte("harness: gemini\n"))
-				body = `{"sha":"` + sha2 + `","tree":[{"path":"templates/gh-demo/scion-agent.yaml","mode":"100644","type":"blob","size":16,"sha":"` + blobSHA + `"}]}`
+				body = `{"sha":"` + sha2 + `","tree":[` +
+					`{"path":"templates","mode":"040000","type":"tree","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},` +
+					`{"path":"templates/gh-demo","mode":"040000","type":"tree","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},` +
+					`{"path":"templates/gh-demo/scion-agent.yaml","mode":"100644","type":"blob","size":16,"sha":"` + blobSHA + `"}]}`
 			default:
 				body = "harness: gemini\n"
 			}
@@ -1023,7 +1026,7 @@ func TestJoinChildSourceURL_ADOAndGitLabQueries(t *testing.T) {
 		src, err := adofetch.ParseWebURL(got)
 		require.NoError(t, err, got)
 		assert.Equal(t, "templates/alpha", src.Path)
-		assert.Equal(t, "main", src.Ref)
+		assert.Equal(t, "refs/heads/main", src.Ref)
 		_, err = config.CheckHubImportSourceWithOptions(got, nil, config.ImportSourcePolicyOptions{MultiProviderSCM: true})
 		require.NoError(t, err, got)
 	})
@@ -1033,7 +1036,7 @@ func TestJoinChildSourceURL_ADOAndGitLabQueries(t *testing.T) {
 		src, err := adofetch.ParseWebURL(got)
 		require.NoError(t, err, got)
 		assert.Equal(t, "alpha", src.Path)
-		assert.Equal(t, "main", src.Ref)
+		assert.Equal(t, "refs/heads/main", src.Ref)
 	})
 
 	t.Run("ADO legacy visualstudio.com parent folder", func(t *testing.T) {

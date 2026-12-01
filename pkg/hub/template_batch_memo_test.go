@@ -518,9 +518,10 @@ func TestTemplateBatchMemo_DriftUsesCachedRootTree(t *testing.T) {
 
 	_, rootBefore, subBefore := doer.stats()
 
-	parsed, err := githubfetch.ParseURL(tmpl.SourceURL)
+	fetcher := githubfetch.NewFetcher(client)
+	parsed, err := fetcher.ParseWebURL(tmpl.SourceURL)
 	require.NoError(t, err)
-	warning := srv.checkTemplateDrift(ctx, proj, tmpl, &templateDriftTarget{src: parsed, sourceCommit: commitA}, "agent-1")
+	warning := srv.checkTemplateDrift(ctx, proj, tmpl, &templateDriftTarget{fetcher: fetcher, src: parsed, sourceCommit: commitA}, "agent-1")
 	assert.Contains(t, warning, "may be out of date", "drift warning should fire when folder tree SHA differs between commitA and commitB")
 
 	_, rootAfter, subAfter := doer.stats()
