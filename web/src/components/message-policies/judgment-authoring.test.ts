@@ -1926,14 +1926,12 @@ describe('Editor revision (F3/F4/F5/F7/F8, Step ID token validation, and shared 
       expect(headerRow.querySelector('[data-step-role-select="0"]')).not.toBeNull();
       expect(headerRow.querySelector('[data-step-role-info="0"]')).not.toBeNull();
 
-      // F8: verbatim Role tooltip text
+      // F8 / C amendment: dialect-specific Role tooltip text (CEL step shows Violation + Guard)
       const tooltipText =
         headerRow.querySelector('[data-step-role-tooltip="0"]')?.textContent ?? '';
-      expect(tooltipText).toContain(
-        'Judgment: evaluates a System One spec (validated on Save only).'
-      );
       expect(tooltipText).toContain('Violation: true → reject message');
       expect(tooltipText).toContain('Guard: false → skip this policy (does not reject)');
+      expect(tooltipText).not.toContain('Judgment:');
 
       // F5 (CEL body): CEL expression + Fields reference toggle inside CEL body, no System One editor
       expect(editor.shadowRoot!.querySelector('[data-step-expr="0"]')).not.toBeNull();
@@ -2278,28 +2276,79 @@ describe('Policy form revision A–G (component tests through real Base A editor
     }
   });
 
-  it('C: renders Role tooltip as separate "- " bullet lines (not a flattened paragraph)', async () => {
-    const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
-    form.projectId = 'proj-1';
-    form.systemOneEnabled = true;
-    form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
-    document.body.appendChild(form);
-    await form.updateComplete;
+  it('C (amendment): renders dialect-specific Role tooltip lines, swaps on dialect switch, and keeps Role dropdown with single System One option', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ projectId: 'proj-1', instances: [] }))
+      );
+    try {
+      const form = document.createElement('scion-message-policy-form') as ScionMessagePolicyForm;
+      form.projectId = 'proj-1';
+      form.systemOneEnabled = true;
+      form.chainCapabilities = P45_JUDGMENT_CHAIN_CAPABILITIES;
+      document.body.appendChild(form);
+      await form.updateComplete;
 
-    const editor = form.shadowRoot!.querySelector(
-      '[data-chain-step-editor]'
-    ) as ScionStepListEditor;
-    await editor.updateComplete;
+      const editor = form.shadowRoot!.querySelector(
+        '[data-chain-step-editor]'
+      ) as ScionStepListEditor;
+      await editor.updateComplete;
 
-    const tooltip = editor.shadowRoot!.querySelector('[data-step-role-tooltip="0"]')!;
-    const lines = Array.from(tooltip.querySelectorAll('[data-role-tooltip-line]')).map((el) =>
-      el.textContent?.trim()
-    );
-    expect(lines).toEqual([
-      '- Judgment: evaluates a System One spec (validated on Save only).',
-      '- Violation: true → reject message',
-      '- Guard: false → skip this policy (does not reject)',
-    ]);
+      const readTooltipLines = () =>
+        Array.from(
+          editor.shadowRoot!.querySelectorAll(
+            '[data-step-role-tooltip="0"] [data-role-tooltip-line]'
+          )
+        ).map((el) => el.textContent?.trim());
+
+      // 1. CEL step: 2 separate "- " bullet lines
+      expect(readTooltipLines()).toEqual([
+        '- Violation: true → reject message',
+        '- Guard: false → skip this policy (does not reject)',
+      ]);
+
+      // 2. Switch dialect to system_one: single Judgment bullet + Role dropdown stays present with single Judgment option
+      const dialectSel = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="0"]'
+      ) as HTMLSelectElement;
+      dialectSel.value = 'system_one';
+      dialectSel.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      expect(readTooltipLines()).toEqual([
+        '- Judgment: the only role currently supported for System One steps. Evaluates a System One spec (validated on Save only).',
+      ]);
+      const s1RoleSelect = editor.shadowRoot!.querySelector(
+        '[data-step-role-select="0"]'
+      ) as HTMLSelectElement | null;
+      expect(s1RoleSelect).not.toBeNull();
+      expect(s1RoleSelect?.tagName.toLowerCase()).toBe('sl-select');
+      expect(s1RoleSelect?.value).toBe('judgment');
+      const s1RoleOptions = Array.from(s1RoleSelect!.querySelectorAll('sl-option')).map((o) =>
+        o.getAttribute('value')
+      );
+      expect(s1RoleOptions).toEqual(['judgment']);
+
+      // 3. Switch dialect back to cel: 2 CEL bullet lines return
+      const dialectSelAfter = editor.shadowRoot!.querySelector(
+        '[data-step-dialect="0"]'
+      ) as HTMLSelectElement;
+      dialectSelAfter.value = 'cel';
+      dialectSelAfter.dispatchEvent(
+        new CustomEvent('sl-change', { bubbles: true, composed: true })
+      );
+      await form.updateComplete;
+      await editor.updateComplete;
+
+      expect(readTooltipLines()).toEqual([
+        '- Violation: true → reject message',
+        '- Guard: false → skip this policy (does not reject)',
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('D: CEL expression uses shared styled native <textarea class="spec-textarea"> with accessible name, aria-invalid on error, single @input emission, no JSON parsing, and fields reference', async () => {

@@ -322,11 +322,15 @@ export function reconcileChainStepChanges(
   return reconciled;
 }
 
-const ROLE_TOOLTIP_LINES: readonly string[] = [
-  '- Judgment: evaluates a System One spec (validated on Save only).',
-  '- Violation: true → reject message',
-  '- Guard: false → skip this policy (does not reject)',
-];
+const CEL_ROLE_TOOLTIP_MAP: Readonly<Record<'violation' | 'guard', string>> = {
+  violation: '- Violation: true → reject message',
+  guard: '- Guard: false → skip this policy (does not reject)',
+};
+
+const SYSTEM_ONE_ROLE_TOOLTIP_MAP: Readonly<Record<'judgment', string>> = {
+  judgment:
+    '- Judgment: the only role currently supported for System One steps. Evaluates a System One spec (validated on Save only).',
+};
 
 const CHAIN_ROLE_BADGES: Record<string, StepRoleBadge> = {
   guard: { label: 'GUARD', variant: 'primary' },
@@ -851,6 +855,17 @@ export class ScionMessagePolicyForm extends LitElement {
     return roles;
   }
 
+  private roleTooltipLinesForDialect(dialect: string): string[] {
+    if (dialect === 'system_one') {
+      return [SYSTEM_ONE_ROLE_TOOLTIP_MAP.judgment];
+    }
+    const admitted = new Set(this.admittedChainRoles);
+    const lines: string[] = [];
+    if (admitted.has('violation')) lines.push(CEL_ROLE_TOOLTIP_MAP.violation);
+    if (admitted.has('guard')) lines.push(CEL_ROLE_TOOLTIP_MAP.guard);
+    return lines;
+  }
+
   private get canAuthorJudgment(): boolean {
     return hasJudgmentStepAdmission(this.effectiveCapabilities, this.systemOneEnabled);
   }
@@ -1235,13 +1250,15 @@ export class ScionMessagePolicyForm extends LitElement {
       },
       afterDialect: (ctx: StepBodyRenderContext<StepListStep>) => {
         const step = ctx.step as MessagePolicyStep;
-        const isJudgment = step.role === 'judgment' || step.dialect === 'system_one';
+        const isSystemOneDialect = step.dialect === 'system_one';
+        const isJudgment = step.role === 'judgment' || isSystemOneDialect;
         const isReadonly = ctx.readonly || (isJudgment && !this.systemOneEnabled);
         const admittedCelRoles = this.admittedChainRoles;
         const showJudgmentOption = this.canAuthorJudgment || step.role === 'judgment';
         const judgmentCapReached =
           step.role !== 'judgment' &&
           (!this.canAuthorJudgment || this.judgmentStepCount >= this.maxJudgmentSteps);
+        const tooltipLines = this.roleTooltipLinesForDialect(step.dialect);
 
         return html`
           <div
@@ -1265,15 +1282,21 @@ export class ScionMessagePolicyForm extends LitElement {
                 ctx.onChange(replacement);
               }}
             >
-              ${admittedCelRoles.map(
-                (r) =>
-                  html`<sl-option value=${r}>${r === 'guard' ? 'Guard' : 'Violation'}</sl-option>`
-              )}
-              ${showJudgmentOption
-                ? html`<sl-option value="judgment" ?disabled=${judgmentCapReached}
-                    >Judgment</sl-option
-                  >`
-                : nothing}
+              ${isSystemOneDialect
+                ? html`<sl-option value="judgment">Judgment</sl-option>`
+                : html`
+                    ${admittedCelRoles.map(
+                      (r) =>
+                        html`<sl-option value=${r}
+                          >${r === 'guard' ? 'Guard' : 'Violation'}</sl-option
+                        >`
+                    )}
+                    ${showJudgmentOption
+                      ? html`<sl-option value="judgment" ?disabled=${judgmentCapReached}
+                          >Judgment</sl-option
+                        >`
+                      : nothing}
+                  `}
             </sl-select>
             <sl-tooltip hoist data-step-role-tooltip=${ctx.index}>
               <div
@@ -1281,7 +1304,7 @@ export class ScionMessagePolicyForm extends LitElement {
                 data-role-tooltip-content
                 style="display: flex; flex-direction: column; gap: 0.25rem; text-align: left; white-space: normal;"
               >
-                ${ROLE_TOOLTIP_LINES.map(
+                ${tooltipLines.map(
                   (line) => html`<div data-role-tooltip-line style="display: block;">${line}</div>`
                 )}
               </div>
