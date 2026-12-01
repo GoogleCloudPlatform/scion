@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/projecttransfer"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
@@ -513,23 +514,30 @@ func TestProjectBundle_HostedGuardAndGlobalShadow(t *testing.T) {
 	require.NotEmpty(t, badPlan.Violations, "unparseable scion-agent.yaml must surface as a plan violation")
 }
 
-type failCreateTemplateStore struct {
-	store.Store
-	fault          *storeFaultSwitch
+type createTemplateFaultState struct {
 	failOnCall     int
 	calls          int
 	capturedProjID string
 }
 
-func (f *failCreateTemplateStore) CreateTemplate(ctx context.Context, tmpl *store.Template) error {
-	if f.fault.Active() {
-		f.calls++
-		f.capturedProjID = tmpl.ScopeID
-		if f.failOnCall <= 0 || f.calls >= f.failOnCall {
-			return errors.New("injected CreateTemplate failure")
+func installCreateTemplateFault(t *testing.T, srv *Server, failOnCall int) (*createTemplateFaultState, *storeFaultSwitch) {
+	t.Helper()
+	state := &createTemplateFaultState{failOnCall: failOnCall}
+	_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: sw,
+			OnCreateTemplate: func(ctx context.Context, tmpl *store.Template) error {
+				state.calls++
+				state.capturedProjID = tmpl.ScopeID
+				if state.failOnCall <= 0 || state.calls >= state.failOnCall {
+					return errors.New("injected CreateTemplate failure")
+				}
+				return inner.CreateTemplate(ctx, tmpl)
+			},
 		}
-	}
-	return f.Store.CreateTemplate(ctx, tmpl)
+	})
+	return state, fault
 }
 
 func TestProjectBundle_ImportRollback(t *testing.T) {
@@ -567,9 +575,7 @@ func TestProjectBundle_ImportRollback(t *testing.T) {
 	projectsBefore, err := s.ListProjects(ctx, store.ProjectFilter{}, store.ListOptions{Limit: 100})
 	require.NoError(t, err)
 
-	wrapped, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *failCreateTemplateStore {
-		return &failCreateTemplateStore{Store: inner, fault: sw, failOnCall: 2}
-	})
+	wrapped, fault := installCreateTemplateFault(t, srv, 2)
 	fault.Arm()
 
 	rec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
@@ -743,9 +749,7 @@ func TestProjectBundle_DefaultsQuotaAndStrictJSON(t *testing.T) {
 	require.NoError(t, err)
 
 	// 3. Inject a template failure on the first import to verify quota reservation is released on rollback.
-	wrapped, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *failCreateTemplateStore {
-		return &failCreateTemplateStore{Store: inner, fault: sw, failOnCall: 1}
-	})
+	wrapped, fault := installCreateTemplateFault(t, srv, 1)
 	fault.Arm()
 	failRec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
 		Name:           "Quota Rollback",
