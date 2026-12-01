@@ -43,6 +43,7 @@ const (
 	projectSubRouteCatalogImport     projectSubRouteKind = "catalog-import"
 	projectSubRouteWorkspace         projectSubRouteKind = "workspace"
 	projectSubRouteGitHub            projectSubRouteKind = "github"
+	projectSubRouteJira              projectSubRouteKind = "jira"
 	projectSubRouteVisitors          projectSubRouteKind = "visitors"
 	projectSubRouteLeave             projectSubRouteKind = "leave"
 	projectSubRouteDecisions         projectSubRouteKind = "decisions"
@@ -99,6 +100,7 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"github-permissions":       projectSubRouteGitHub,
 	"github-extra-repos":       projectSubRouteGitHub,
 	"git-identity":             projectSubRouteGitHub,
+	"jira":                     projectSubRouteJira,
 	"visitors":                 projectSubRouteVisitors,
 	"leave":                    projectSubRouteLeave,
 	"decisions":                projectSubRouteDecisions,

@@ -142,6 +142,23 @@ func jiraLinksRedirectClient(ts *httptest.Server) *http.Client {
 	}
 }
 
+func bindProjectRoleForJiraTest(t *testing.T, s store.Store, userID, projectID, roleName string) {
+	t.Helper()
+	ctx := context.Background()
+	rd, err := s.GetRoleDefinitionByName(ctx, roleName, store.RoleScopeProject)
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.New().String(),
+		RoleDefinitionID: rd.ID,
+		PrincipalType:    "user",
+		PrincipalID:      userID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        "test",
+	})
+	require.NoError(t, err)
+}
+
 func doJiraLinkReqAsInteractiveUser(t *testing.T, srv *Server, user *store.User, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var buf bytes.Buffer
@@ -296,7 +313,7 @@ func TestJiraLinksAPI_MutatingRoutesSessionOnly(t *testing.T) {
 	agentToken, cred, err := srv.GetAgentTokenService().SignAgentToken(AgentTokenGrant{
 		AgentID:   agent.ID,
 		ProjectID: projA.ID,
-		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate, ScopeProjectRead},
 	}, "run-jira-a3")
 	require.NoError(t, err)
 	require.NoError(t, s.CreateAgentCredential(ctx, cred))
@@ -313,19 +330,13 @@ func TestJiraLinksAPI_MutatingRoutesSessionOnly(t *testing.T) {
 	}
 
 	// 3. Interactive project viewer vs project admin permissions.
-	viewer := &store.User{ID: uuid.New().String(), Email: "viewer@example.com", DisplayName: "Viewer", Role: store.SystemRoleHubMember, Status: store.UserStatusActive, Created: time.Now()}
-	projAdmin := &store.User{ID: uuid.New().String(), Email: "projadmin@example.com", DisplayName: "ProjAdmin", Role: store.SystemRoleHubMember, Status: store.UserStatusActive, Created: time.Now()}
+	viewer := &store.User{ID: uuid.New().String(), Email: "viewer@example.com", DisplayName: "Viewer", Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now()}
+	projAdmin := &store.User{ID: uuid.New().String(), Email: "projadmin@example.com", DisplayName: "ProjAdmin", Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now()}
 	require.NoError(t, s.CreateUser(ctx, viewer))
 	require.NoError(t, s.CreateUser(ctx, projAdmin))
 
-	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
-		ID: uuid.New().String(), RoleSlug: "project-viewer", PrincipalType: "user", PrincipalID: viewer.ID, ScopeType: "project", ScopeID: projA.ID, Created: time.Now(),
-	})
-	require.NoError(t, err)
-	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
-		ID: uuid.New().String(), RoleSlug: "project-admin", PrincipalType: "user", PrincipalID: projAdmin.ID, ScopeType: "project", ScopeID: projA.ID, Created: time.Now(),
-	})
-	require.NoError(t, err)
+	bindProjectRoleForJiraTest(t, s, viewer.ID, projA.ID, store.ProjectRoleViewer)
+	bindProjectRoleForJiraTest(t, s, projAdmin.ID, projA.ID, store.ProjectRoleAdmin)
 
 	// Project viewer can GET project Jira, cannot bind/unbind/verify/assign.
 	rec = doJiraLinkReqAsInteractiveUser(t, srv, viewer, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
@@ -378,13 +389,10 @@ func TestJiraLinksAPI_ProjectReadModelAndSharedWith(t *testing.T) {
 	}
 
 	// User who can read projA and projB, but NOT projC.
-	member := &store.User{ID: uuid.New().String(), Email: "member-ab@example.com", DisplayName: "Member AB", Role: store.SystemRoleHubMember, Status: store.UserStatusActive, Created: time.Now()}
+	member := &store.User{ID: uuid.New().String(), Email: "member-ab@example.com", DisplayName: "Member AB", Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now()}
 	require.NoError(t, s.CreateUser(ctx, member))
 	for _, pid := range []string{projA.ID, projB.ID} {
-		_, err := s.CreateRoleBinding(ctx, &store.RoleBinding{
-			ID: uuid.New().String(), RoleSlug: "project-viewer", PrincipalType: "user", PrincipalID: member.ID, ScopeType: "project", ScopeID: pid, Created: time.Now(),
-		})
-		require.NoError(t, err)
+		bindProjectRoleForJiraTest(t, s, member.ID, pid, store.ProjectRoleViewer)
 	}
 
 	rec := doJiraLinkReqAsInteractiveUser(t, srv, member, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
@@ -423,7 +431,7 @@ func TestJiraLinksAPI_ProjectReadModelAndSharedWith(t *testing.T) {
 	agentToken, cred, err := srv.GetAgentTokenService().SignAgentToken(AgentTokenGrant{
 		AgentID:   agent.ID,
 		ProjectID: projA.ID,
-		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate},
+		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate, ScopeProjectRead},
 	}, "run-jira-shared")
 	require.NoError(t, err)
 	require.NoError(t, s.CreateAgentCredential(ctx, cred))
@@ -675,7 +683,14 @@ func TestJiraSiteAPI_DeleteSite409Force(t *testing.T) {
 
 		srv, _ := testServer(t)
 		srv.SetOperationalSettings(nil)
-		setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+		// Enable hub.jira_integration via the server's experiment registry without
+		// creating OperationalSettings so the YAML fallback path runs.
+		exp, ok := experiments.Default().Lookup(experiments.JiraIntegration)
+		require.True(t, ok)
+		exp.Default = true
+		reg, err := experiments.NewRegistry([]experiments.Experiment{exp}, nil)
+		require.NoError(t, err)
+		srv.setExperimentRegistry(reg)
 		srv.mu.Lock()
 		srv.config.JiraConfig = JiraServerConfig{
 			SiteURL:         "https://acme.atlassian.net",
