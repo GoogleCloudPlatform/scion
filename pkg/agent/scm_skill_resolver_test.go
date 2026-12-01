@@ -305,9 +305,9 @@ func TestSCMSkillResolver_CrossProviderIsolation(t *testing.T) {
 				"AZURE_DEVOPS_EXT_PAT": "ado-secret",
 			},
 			map[string]string{
-				"GL_ACME__REPO":      "gl-repo-secret",
-				"GL_ACME":            "gl-grp-secret",
-				"GH_ACME__REPO":      "gh-repo-secret",
+				"GL_ACME__REPO":        "gl-repo-secret",
+				"GL_ACME":              "gl-grp-secret",
+				"GH_ACME__REPO":        "gh-repo-secret",
 				"ADO_ACME__PROJ__REPO": "ado-repo-secret",
 			},
 			nil,
