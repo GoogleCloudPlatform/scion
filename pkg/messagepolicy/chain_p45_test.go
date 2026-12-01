@@ -1717,15 +1717,27 @@ func TestOversizeBody_MixedJudgmentChain_CELBodyRefASTGuard(t *testing.T) {
 			require.NotNil(t, cls.ChainProvenance)
 			require.NotNil(t, cls.ChainProvenance.Deciding)
 			assert.Equal(t, "v_body", cls.ChainProvenance.Deciding.ID)
-			// Never admitted under on_failed=reject; admitted only under on_failed=admit.
+			// Pin engine-side StepOutcome/ChainTrace reason vs consumer classification reason
+			// (triggers-arch shepherd N2): enricher refusal records engine reason
+			// "invalid_enrichment" while consumer classification maps to "body_truncated"
+			// and routes through on_failed_reasons["body_truncated"].
+			require.Len(t, cls.ChainProvenance.Steps, 2)
+			assert.Equal(t, ruleengine.ReasonInvalidEnrichment, cls.ChainProvenance.Steps[1].Reason)
+			assert.Equal(t, messagepolicy.HandlingOutcomeFailed+messagepolicy.ReasonBodyTruncated, cls.ChainProvenance.Steps[1].Handling)
+			// Never admitted under on_failed=reject; admitted only under on_failed=admit or on_failed_reasons["body_truncated"]="admit".
 			assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeReject, nil))
 			assert.Equal(t, messagepolicy.OutcomeAdmit, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeAdmit, nil))
+			assert.Equal(t, messagepolicy.OutcomeAdmit, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeReject, map[string]string{messagepolicy.ReasonBodyTruncated: messagepolicy.OutcomeAdmit}))
+			assert.Equal(t, messagepolicy.OutcomeReject, messagepolicy.ResolveOutcome(cls.Class, cls.Reason, "", messagepolicy.OutcomeAdmit, map[string]string{messagepolicy.ReasonBodyTruncated: messagepolicy.OutcomeReject}))
 
 			// /test live path.
 			testCls := ev.EvaluateChainTestWithJudgments(ctx, steps, "", "", "proj-1", oversizeFacts, nil,
 				[]messagepolicy.EvalOption{messagepolicy.WithBudget(messagepolicy.NewSendBudget())}, 2*time.Second)
 			assert.Equal(t, messagepolicy.ClassFailed, testCls.Class)
 			assert.Equal(t, messagepolicy.ReasonBodyTruncated, testCls.Reason)
+			require.NotNil(t, testCls.ChainProvenance)
+			require.Len(t, testCls.ChainProvenance.Steps, 2)
+			assert.Equal(t, ruleengine.ReasonInvalidEnrichment, testCls.ChainProvenance.Steps[1].Reason)
 		})
 	}
 
