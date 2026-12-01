@@ -307,8 +307,7 @@ func TestSCMSkillProvider_OldBrokerRefusalAllDispatchOps(t *testing.T) {
 			return err
 		}},
 		{"DispatchAgentStart", func() error {
-			_, err := d.DispatchAgentStart(ctx, agent, "")
-			return err
+			return d.DispatchAgentStart(ctx, agent, "", false)
 		}},
 		{"DispatchAgentRestart", func() error {
 			return d.DispatchAgentRestart(ctx, agent)
