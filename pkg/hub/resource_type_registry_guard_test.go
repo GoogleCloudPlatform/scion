@@ -824,13 +824,13 @@ func missingActionMapEntries(values []resourceTypeLiteral, resourceActions, scop
 		var name string
 		switch v.helper {
 		case capabilityResourceHelper:
-			// capabilities.go:181 reads ResourceActions[resource.Type].
+			// authz_capabilities.go:191 reads ResourceActions[resource.Type].
 			actions, name = resourceActions, "ResourceActions"
 		case "ComputeCapabilitiesBatch":
-			// capabilities.go:276 reads ResourceActions[resourceType].
+			// authz_capabilities.go:287 reads ResourceActions[resourceType].
 			actions, name = resourceActions, "ResourceActions"
 		case "ComputeScopeCapabilities":
-			// capabilities.go:220 reads ScopeActions[resourceType], the
+			// authz_capabilities.go:230 reads ScopeActions[resourceType], the
 			// last argument only; scopeType is not a map key and is
 			// not checked.
 			actions, name = scopeActions, "ScopeActions"
