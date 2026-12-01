@@ -236,8 +236,8 @@ func (agentWorkspaceOffShareError) Unwrap() error { return config.ErrAgentStateC
 var provisioningOnlyEntries = []string{".scion", ".scion-volumes"}
 
 // workspaceHoldsOnlyProvisioningEntries reports whether dir, a directory,
-// holds nothing but provisioningOnlyEntries. Unlike isWorkspaceEmptyDir it
-// fails closed: any read error is returned, never read as "empty".
+// holds nothing but provisioningOnlyEntries. It fails closed on every read
+// error (including fs.ErrNotExist), never treating an error as "empty".
 func workspaceHoldsOnlyProvisioningEntries(dir string) (bool, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

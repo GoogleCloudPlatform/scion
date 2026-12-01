@@ -5118,19 +5118,21 @@ func GetAgent(ctx context.Context, agentName string, templateName string, agentI
 	// Not for an agent-scoped workspace on a shared Layout: the agent's
 	// directory on the share is managed by the NFS workspace code (the leaf
 	// helpers and RemoveNFSAgentFiles), never cleared from here.
-	if gitClone := api.GitCloneFromContext(ctx); gitClone != nil && api.IsFreshProvisionFromContext(ctx) && sharedAgentWorkspace == "" {
-		if info, err := os.Stat(agentWorkspace); err == nil && info.IsDir() {
-			if !isWorkspaceEmptyDir(agentWorkspace) {
-				util.Debugf("GetAgent: clearing existing workspace for git-clone re-provision: %s", agentWorkspace)
-				if err := projectAgentFilesGuard(ctx, projectDir, agentName, agentDir).removeAll(agentWorkspace); err != nil {
-					if errors.Is(err, ErrAgentFilesDeleteRefused) {
-						return "", "", "", nil, fmt.Errorf("failed to clear the workspace for a fresh clone: %w", err)
-					}
-					util.Debugf("GetAgent: failed to clear workspace: %v", err)
+	if gitClone := api.GitCloneFromContext(ctx); gitClone != nil && api.IsFreshProvisionFromContext(ctx) && sharedAgentWorkspace == "" && agentWorkspace != "" {
+		empty, err := isWorkspaceEmptyDir(agentWorkspace)
+		if err != nil {
+			return "", "", "", nil, fmt.Errorf("failed to inspect workspace %s before fresh clone: %w", agentWorkspace, err)
+		}
+		if !empty {
+			util.Debugf("GetAgent: clearing existing workspace for git-clone re-provision: %s", agentWorkspace)
+			if err := projectAgentFilesGuard(ctx, projectDir, agentName, agentDir).removeAll(agentWorkspace); err != nil {
+				if errors.Is(err, ErrAgentFilesDeleteRefused) {
+					return "", "", "", nil, fmt.Errorf("failed to clear the workspace for a fresh clone: %w", err)
 				}
-				if err := os.MkdirAll(agentWorkspace, 0755); err != nil {
-					util.Debugf("GetAgent: failed to recreate workspace: %v", err)
-				}
+				util.Debugf("GetAgent: failed to clear workspace: %v", err)
+			}
+			if err := os.MkdirAll(agentWorkspace, 0755); err != nil {
+				util.Debugf("GetAgent: failed to recreate workspace: %v", err)
 			}
 		}
 	}
@@ -5305,20 +5307,25 @@ func resolveModelAliasForExistingAgent(ctx context.Context, cfg *api.ScionConfig
 	}
 }
 
-// isWorkspaceEmptyDir returns true if the directory is empty or contains only
+// isWorkspaceEmptyDir reports whether path does not exist or contains only
 // workspace marker entries (api.IsWorkspaceMarkerEntry: .scion,
-// .scion-volumes, .agents), the same rule as the clone step.
-func isWorkspaceEmptyDir(path string) bool {
+// .scion-volumes, .agents), the same rule as the clone step. Any read error
+// other than fs.ErrNotExist is returned so callers fail closed rather than
+// treating an unreadable workspace as empty.
+func isWorkspaceEmptyDir(path string) (bool, error) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		return true
+		if errors.Is(err, fs.ErrNotExist) {
+			return true, nil
+		}
+		return false, err
 	}
 	for _, e := range entries {
 		if !api.IsWorkspaceMarkerEntry(path, e.Name()) {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // infoTemplateFields returns the template name and content hash to record in
