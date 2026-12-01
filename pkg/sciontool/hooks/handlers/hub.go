@@ -334,6 +334,14 @@ func (h *HubHandler) Handle(event *hooks.Event) error {
 		})
 
 	case hooks.EventSessionEnd:
+		// Ignore session-end events from non-primary sessions (auxiliary
+		// startup/helper sessions, sub-agents, or in-place clear/compact
+		// restarts). StatusHandler runs first and keeps primarySessionId in
+		// agent-info.json when it ignores the event (ptone/scion#10502).
+		if isNonPrimarySessionEnd(event, readLocalAgentInfo()) {
+			log.Debug("Hub: Skipping stopped (non-primary session end)")
+			return nil
+		}
 		// Session ended
 		log.Debug("Hub: Reporting stopped (session end)")
 		as := state.AgentState{Phase: state.PhaseStopped}

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -120,6 +121,13 @@ const activitySinceKey = "activitySince"
 // initRunIDKey is the agent-info.json field carrying sciontool init's per-run
 // nonce alongside Activity (ptone/scion#10319).
 const initRunIDKey = "initRunId"
+
+// primarySessionIDKey is the agent-info.json field recording the primary
+// harness session's session_id for the current run. Short auxiliary sessions
+// (for example Claude Code helper sessions during startup) carry a different
+// session_id; their SessionEnd must not mark the live agent stopped
+// (ptone/scion#10502).
+const primarySessionIDKey = "primarySessionId"
 
 // stampInitRunID records initRunID in agent-info.json whenever a non-empty
 // activity is present and initRunID is configured, and removes it when
@@ -329,6 +337,9 @@ func (h *StatusHandler) Handle(event *hooks.Event) error {
 
 	// Phase-level changes (pre-start, post-start, pre-stop, session-end)
 	if result.isPhase {
+		if event.Name == hooks.EventSessionEnd {
+			return h.handleSessionEnd(event, result.phase, result.activity)
+		}
 		return h.UpdatePhase(result.phase, result.activity, "")
 	}
 
@@ -343,9 +354,10 @@ func (h *StatusHandler) Handle(event *hooks.Event) error {
 	// A session-start that restarts the session inside the running harness
 	// (clear, compact) is not new work. It releases only a notification-set
 	// wait, which keeps the stale-owner bound for that wait; every other
-	// activity is kept.
+	// activity is kept. It also updates primarySessionId so the restarted
+	// session's eventual SessionEnd is recognized as primary.
 	if isInPlaceSessionStart(event) {
-		return h.releaseNotificationWaitOnRestart()
+		return h.releaseNotificationWaitOnRestart(event.Data.SessionID)
 	}
 
 	// New work events (prompt-submit, agent-start, and a session-start of a
@@ -356,9 +368,9 @@ func (h *StatusHandler) Handle(event *hooks.Event) error {
 	// readiness settles.
 	if isNewWorkEvent(event.Name) {
 		if event.Name == hooks.EventSessionStart && !hasInitialTask() {
-			return h.updateSessionStartWithoutInitialTask(result.activity)
+			return h.updateSessionStartWithoutInitialTask(result.activity, event.Data.SessionID)
 		}
-		return h.UpdateActivity(result.activity, "")
+		return h.handleNewWorkEvent(event, result.activity)
 	}
 
 	// Tool-start events require special handling for sticky states.
@@ -661,10 +673,11 @@ func (h *StatusHandler) releaseNotificationWaitOwner(owner string) error {
 // wait, blocked, completed, limits_exceeded, crashed, initializing (a restart
 // during init says nothing about readiness) and any non-sticky activity. It
 // is one locked update.
-func (h *StatusHandler) releaseNotificationWaitOnRestart() error {
+func (h *StatusHandler) releaseNotificationWaitOnRestart(sessionID string) error {
 	return h.update(func(info map[string]interface{}) bool {
+		updatedSession := recordPrimarySessionID(info, sessionID, true)
 		if !isNotificationWaiting(info) {
-			return false
+			return updatedSession
 		}
 		if isParentAgentWait(parentWaitOf(info)) {
 			restoreParentWait(info)
@@ -681,6 +694,92 @@ func (h *StatusHandler) releaseNotificationWaitOnRestart() error {
 // reload, see hooks.ClassifySessionStart).
 func isInPlaceSessionStart(event *hooks.Event) bool {
 	return event.Name == hooks.EventSessionStart && hooks.ClassifySessionStart(event.Data.Source) == hooks.SessionInPlace
+}
+
+// isInPlaceSessionEnd reports whether event is a session-end whose reason
+// indicates an in-place session restart (clear, compact, reload) rather than
+// the harness exiting. Claude Code fires SessionEnd(reason="clear") right
+// before SessionStart(source="clear") while the harness stays alive.
+func isInPlaceSessionEnd(event *hooks.Event) bool {
+	if event.Name != hooks.EventSessionEnd {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(event.Data.Reason)) {
+	case "clear", "compact", "reload":
+		return true
+	}
+	return false
+}
+
+// isNonPrimarySessionEnd reports whether a session-end event belongs to a
+// non-primary session and must not transition the agent to PhaseStopped:
+//   - an in-place session restart (reason clear, compact, or reload);
+//   - a sub-agent event (agent_id != "" && agent_id != session_id);
+//   - an event carrying a non-empty session_id that does not match the
+//     recorded primarySessionId.
+//
+// An event with no session_id (such as sciontool init's RunSessionEnd
+// lifecycle hook, or harnesses that do not report session_id) is never
+// rejected by the primary-session check.
+func isNonPrimarySessionEnd(event *hooks.Event, info map[string]interface{}) bool {
+	if event.Name != hooks.EventSessionEnd {
+		return false
+	}
+	if isInPlaceSessionEnd(event) || isSubagentEvent(event) {
+		return true
+	}
+	if event.Data.SessionID == "" {
+		return false
+	}
+	primary := stringField(info, primarySessionIDKey)
+	return primary != "" && event.Data.SessionID != primary
+}
+
+// recordPrimarySessionID stores sessionID in info[primarySessionIDKey] when
+// sessionID is non-empty and either overwrite is true (in-place session
+// restart such as clear/compact) or no primary session ID is recorded yet.
+// It returns true when info was modified.
+func recordPrimarySessionID(info map[string]interface{}, sessionID string, overwrite bool) bool {
+	if sessionID == "" {
+		return false
+	}
+	current := stringField(info, primarySessionIDKey)
+	if current == sessionID || (current != "" && !overwrite) {
+		return false
+	}
+	info[primarySessionIDKey] = sessionID
+	return true
+}
+
+// handleSessionEnd transitions the agent to PhaseStopped only when event
+// belongs to the primary session (or carries no session_id, such as
+// sciontool init's shutdown lifecycle hook). Non-primary SessionEnd events
+// leave agent-info.json untouched.
+func (h *StatusHandler) handleSessionEnd(event *hooks.Event, phase state.Phase, activity state.Activity) error {
+	return h.update(func(info map[string]interface{}) bool {
+		if isNonPrimarySessionEnd(event, info) {
+			return false
+		}
+		info["phase"] = string(phase)
+		delete(info, primarySessionIDKey)
+		applyActivity(info, activity, "")
+		return true
+	})
+}
+
+// handleNewWorkEvent handles a parent new-work event (prompt-submit,
+// agent-start, or new session-start), recording primarySessionId if none is
+// set yet, restoring phase from stopped to running on session-start, and
+// updating activity unconditionally.
+func (h *StatusHandler) handleNewWorkEvent(event *hooks.Event, activity state.Activity) error {
+	return h.update(func(info map[string]interface{}) bool {
+		recordPrimarySessionID(info, event.Data.SessionID, false)
+		if event.Name == hooks.EventSessionStart && stringField(info, "phase") == string(state.PhaseStopped) {
+			info["phase"] = string(state.PhaseRunning)
+		}
+		applyActivity(info, activity, "")
+		return true
+	})
 }
 
 // isHeldNonWaitingActivity reports whether activity is a held status other
@@ -876,6 +975,7 @@ func applyMessage(info map[string]interface{}, message string) {
 func (h *StatusHandler) UpdatePhase(phase state.Phase, activity state.Activity, toolName string) error {
 	return h.update(func(info map[string]interface{}) bool {
 		info["phase"] = string(phase)
+		delete(info, primarySessionIDKey)
 		applyActivity(info, activity, toolName)
 		return true
 	})
@@ -887,6 +987,7 @@ func (h *StatusHandler) UpdatePhase(phase state.Phase, activity state.Activity, 
 func (h *StatusHandler) UpdatePhaseAndMessage(phase state.Phase, activity state.Activity, message string) error {
 	return h.update(func(info map[string]interface{}) bool {
 		info["phase"] = string(phase)
+		delete(info, primarySessionIDKey)
 		applyActivity(info, activity, "")
 		applyMessage(info, message)
 		return true
@@ -1224,10 +1325,14 @@ func hasInitialTask() bool {
 // settles. Once past initializing (e.g. a later new session), it writes
 // activity unconditionally like any other new-work event. It is one locked
 // update.
-func (h *StatusHandler) updateSessionStartWithoutInitialTask(activity state.Activity) error {
+func (h *StatusHandler) updateSessionStartWithoutInitialTask(activity state.Activity, sessionID string) error {
 	return h.update(func(info map[string]interface{}) bool {
+		updatedSession := recordPrimarySessionID(info, sessionID, false)
 		if current, _ := info["activity"].(string); current == string(state.ActivityInitializing) {
-			return false
+			return updatedSession
+		}
+		if stringField(info, "phase") == string(state.PhaseStopped) {
+			info["phase"] = string(state.PhaseRunning)
 		}
 		applyActivity(info, activity, "")
 		return true
