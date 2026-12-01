@@ -261,6 +261,55 @@ The host `forward`-hook recipes above do **not** cover:
 - **Rootless Podman**: `pasta` / `slirp4netns` user-mode networking originates egress from a host user process rather than a container bridge, so `forward`-hook bridge rules do not match it. If rootless Podman runs on a cloud VM and needs host-level enforcement, add a host `output` rule scoped to the rootless user's UID (keeping DNS on port 53 allowed).
 - **Custom bridge names and `macvlan`/`ipvlan` networks**: bridges with custom interface names outside `docker0`, `br-*`, `podman*`, and `cni-*` are not matched unless you add corresponding `iifname` rules. Containers attached via `macvlan` or `ipvlan` bypass container bridges altogether and are not matched by bridge-scoped `forward` rules.
 
+## Troubleshooting
+
+### Container DNS failures (`EAI_AGAIN`) on GCE with legacy `DOCKER-USER` rules
+
+On GCE VMs, `169.254.169.254` serves both compute metadata (`TCP/80`) and VPC DNS (`UDP/53` and `TCP/53`). When Docker Engine falls back to `/run/systemd/resolve/resolv.conf`, bridged containers inherit `nameserver 169.254.169.254`. Scion's in-container `block` mode only intercepts and blocks `TCP/80`, so DNS continues to work by default.
+
+If a host has a legacy or manually added **unscoped** `DOCKER-USER` rule that drops all traffic to `169.254.169.254` (without `-p tcp --dport 80`), DNS queries from bridged containers are dropped and external lookups time out with `EAI_AGAIN`.
+
+**Detect an unscoped `DOCKER-USER` drop:**
+
+```bash
+sudo iptables -S DOCKER-USER | grep -F 169.254.169.254
+# On hosts using the nftables backend, also inspect:
+sudo nft list chain ip filter DOCKER-USER
+```
+
+An unscoped rule looks like `-A DOCKER-USER -d 169.254.169.254/32 -j DROP` (no `-p tcp --dport 80` match). Also check whether a legacy systemd unit re-applies it on boot (`systemctl cat scion-metadata-block.service`).
+
+**Replace it with the canonical `nftables` recipe (install and verify before removing the legacy rule):**
+
+Install, validate, load, and verify `deploy/host-hardening/scion-metadata-block.nft` and `deploy/host-hardening/scion-metadata-block.service` **before** deleting the legacy `DOCKER-USER` rule, so host-level `TCP/80` blocking stays continuous. Use `systemctl restart` rather than `systemctl enable --now`: if a legacy `scion-metadata-block.service` unit is already `active (exited)`, `enable --now` is a silent no-op and will not run the updated `ExecStart` until reboot.
+
+```bash
+# 1. Install, validate, and immediately load the canonical nftables ruleset
+#    (explicitly accepts UDP/53 and TCP/53; drops TCP/80):
+sudo install -D -m 0644 deploy/host-hardening/scion-metadata-block.nft /etc/nftables.d/scion-metadata-block.nft
+sudo nft -c -f /etc/nftables.d/scion-metadata-block.nft
+sudo nft -f /etc/nftables.d/scion-metadata-block.nft
+
+# 2. Replace, enable, and restart the systemd unit so ExecStart runs even if
+#    a legacy unit of the same name was already active (exited):
+sudo install -D -m 0644 deploy/host-hardening/scion-metadata-block.service /etc/systemd/system/scion-metadata-block.service
+sudo systemctl daemon-reload
+sudo systemctl enable scion-metadata-block.service
+sudo systemctl restart scion-metadata-block.service
+
+# 3. Verify that TCP/80 to 169.254.169.254 is dropped and UDP/TCP 53 are accepted:
+sudo nft list table inet scion_metadata_block
+
+# 4. Only after confirming the nftables table is loaded, remove the legacy
+#    unscoped DOCKER-USER rule (match the exact specification printed by
+#    `iptables -S DOCKER-USER`, including any `-i` flag; repeat if listed more than once):
+sudo iptables -D DOCKER-USER -d 169.254.169.254/32 -j DROP
+```
+
+After removing the legacy rule, verify that container DNS lookups succeed while `http://169.254.169.254` remains blocked.
+
+If the host must remain on `iptables` `DOCKER-USER` instead of `nftables`, follow the same safe order: run `deploy/host-hardening/scion-metadata-block-iptables.sh` **first**, verify with `sudo iptables -S DOCKER-USER | grep -F 169.254.169.254` that the scoped `TCP/80 DROP` and `UDP/TCP 53 RETURN` rules are present, and only **then** remove the legacy unscoped `DOCKER-USER` rule, update or disable any legacy systemd unit that would re-apply it on boot, and re-verify container DNS.
+
 ## Related documentation
 
 - [Authentication & Identity — GCP Identity & Metadata Emulation](/scion/hosted/single-node/auth/#gcp-identity--metadata-emulation)

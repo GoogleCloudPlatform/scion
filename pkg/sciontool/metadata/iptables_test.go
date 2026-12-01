@@ -604,3 +604,193 @@ func TestIP6TablesCmd_EnvIsFromScratch(t *testing.T) {
 		}
 	}
 }
+
+// TestInstallInterceptionRules_PreservesDNSAndBlocksOnlyHTTP verifies that
+// metadata interception rules in block and assign modes (both IPv4 and IPv6)
+// never emit unscoped drops/rejects/redirects or rules matching DNS (UDP/53 or
+// TCP/53) to the cloud metadata addresses, while keeping HTTP (TCP/80)
+// intercepted (nat REDIRECT) and blocked (filter REJECT in block mode and IPv6).
+// On GCE, 169.254.169.254 also serves as the VPC DNS resolver.
+func TestInstallInterceptionRules_PreservesDNSAndBlocksOnlyHTTP(t *testing.T) {
+	type parsedRule struct {
+		tool   string // "iptables" or "ip6tables"
+		table  string // "filter" (default) or "nat"
+		dst    string
+		proto  string
+		dport  string
+		target string
+		raw    []string
+	}
+	type probePacket struct {
+		tool  string
+		table string
+		dst   string
+		proto string
+		dport string
+	}
+
+	parseRule := func(tool string, args []string) parsedRule {
+		r := parsedRule{
+			tool:  tool,
+			table: "filter",
+			raw:   append([]string(nil), args...),
+		}
+		for i := 0; i < len(args); i++ {
+			switch args[i] {
+			case "-t":
+				if i+1 < len(args) {
+					r.table = args[i+1]
+					i++
+				}
+			case "-d", "--destination":
+				if i+1 < len(args) {
+					r.dst = args[i+1]
+					i++
+				}
+			case "-p", "--protocol":
+				if i+1 < len(args) {
+					r.proto = args[i+1]
+					i++
+				}
+			case "--dport", "--destination-port":
+				if i+1 < len(args) {
+					r.dport = args[i+1]
+					i++
+				}
+			case "-j", "--jump":
+				if i+1 < len(args) {
+					r.target = args[i+1]
+					i++
+				}
+			}
+		}
+		return r
+	}
+
+	normalizeDst := func(dst string) string {
+		dst = strings.TrimSuffix(dst, "/32")
+		dst = strings.TrimSuffix(dst, "/128")
+		return dst
+	}
+
+	isBlockingOrRedirect := func(target string) bool {
+		return target == "DROP" || target == "REJECT" || target == "REDIRECT"
+	}
+
+	matches := func(r parsedRule, p probePacket) bool {
+		if r.tool != p.tool || r.table != p.table {
+			return false
+		}
+		if r.dst != "" && normalizeDst(r.dst) != normalizeDst(p.dst) {
+			return false
+		}
+		if r.proto != "" && r.proto != "all" && r.proto != p.proto {
+			return false
+		}
+		if r.dport != "" && r.dport != p.dport {
+			return false
+		}
+		return true
+	}
+
+	metadataDsts := map[string]bool{metadataIP: true}
+	for _, addr := range ipv6MetadataAddrs {
+		metadataDsts[addr] = true
+	}
+
+	for _, mode := range []string{modeBlock, modeAssign} {
+		for _, hasIPv6 := range []bool{false, true} {
+			name := mode + "/ipv6=false"
+			if hasIPv6 {
+				name = mode + "/ipv6=true"
+			}
+			t.Run(name, func(t *testing.T) {
+				var rules []parsedRule
+				stubIPv6Netns(t, hasIPv6, func(args ...string) ([]byte, error) {
+					rules = append(rules, parseRule("ip6tables", args))
+					return nil, nil
+				})
+				stubRunIPTables(t, func(args ...string) ([]byte, error) {
+					rules = append(rules, parseRule("iptables", args))
+					return nil, nil
+				})
+
+				if err := InstallInterceptionRules(mode, 18380); err != nil {
+					t.Fatalf("InstallInterceptionRules(%q, 18380) = %v", mode, err)
+				}
+
+				// 1. Every DROP/REJECT/REDIRECT rule targeting a metadata IP
+				//    must be strictly scoped to TCP port 80 (never unscoped,
+				//    never UDP, never port 53).
+				for _, r := range rules {
+					if !isBlockingOrRedirect(r.target) {
+						continue
+					}
+					if !metadataDsts[normalizeDst(r.dst)] && r.dst != "" {
+						continue
+					}
+					if r.proto != "tcp" || r.dport != "80" {
+						t.Errorf("metadata rule is not scoped strictly to tcp/80: %s %v", r.tool, r.raw)
+					}
+				}
+
+				// 2. DNS traffic (UDP/53 and TCP/53) to 169.254.169.254 must
+				//    never match any DROP, REJECT, or REDIRECT rule.
+				for _, table := range []string{"filter", "nat"} {
+					for _, proto := range []string{"udp", "tcp"} {
+						dnsPkt := probePacket{tool: "iptables", table: table, dst: metadataIP, proto: proto, dport: "53"}
+						for _, r := range rules {
+							if isBlockingOrRedirect(r.target) && matches(r, dnsPkt) {
+								t.Errorf("DNS packet %+v unexpectedly matched rule: %s %v", dnsPkt, r.tool, r.raw)
+							}
+						}
+					}
+				}
+
+				// 3. HTTP (TCP/80) to 169.254.169.254 must stay redirected in
+				//    nat (all modes) and rejected/dropped in filter (block mode).
+				hasIPv4Redirect := false
+				hasIPv4FilterBlock := false
+				for _, r := range rules {
+					if r.target == "REDIRECT" && matches(r, probePacket{tool: "iptables", table: "nat", dst: metadataIP, proto: "tcp", dport: "80"}) {
+						hasIPv4Redirect = true
+					}
+					if (r.target == "REJECT" || r.target == "DROP") && matches(r, probePacket{tool: "iptables", table: "filter", dst: metadataIP, proto: "tcp", dport: "80"}) {
+						hasIPv4FilterBlock = true
+					}
+				}
+				if !hasIPv4Redirect {
+					t.Errorf("missing IPv4 nat REDIRECT for %s tcp/80", metadataIP)
+				}
+				if mode == modeBlock && !hasIPv4FilterBlock {
+					t.Errorf("missing IPv4 filter REJECT/DROP for %s tcp/80 in block mode", metadataIP)
+				}
+
+				// 4. When IPv6 is enabled, each IPv6 metadata address must
+				//    block TCP/80 while leaving UDP/53 and TCP/53 untouched.
+				if hasIPv6 {
+					for _, addr := range ipv6MetadataAddrs {
+						for _, proto := range []string{"udp", "tcp"} {
+							dns6 := probePacket{tool: "ip6tables", table: "filter", dst: addr, proto: proto, dport: "53"}
+							for _, r := range rules {
+								if isBlockingOrRedirect(r.target) && matches(r, dns6) {
+									t.Errorf("IPv6 DNS packet %+v unexpectedly matched rule: %s %v", dns6, r.tool, r.raw)
+								}
+							}
+						}
+						hasIPv6Block := false
+						http6 := probePacket{tool: "ip6tables", table: "filter", dst: addr, proto: "tcp", dport: "80"}
+						for _, r := range rules {
+							if (r.target == "REJECT" || r.target == "DROP") && matches(r, http6) {
+								hasIPv6Block = true
+							}
+						}
+						if !hasIPv6Block {
+							t.Errorf("missing IPv6 filter REJECT/DROP for %s tcp/80", addr)
+						}
+					}
+				}
+			})
+		}
+	}
+}
