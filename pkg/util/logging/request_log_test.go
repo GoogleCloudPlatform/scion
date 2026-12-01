@@ -372,6 +372,9 @@ func TestRequestLogMiddleware_FileOutput(t *testing.T) {
 		t.Fatalf("NewRequestLogger failed: %v", err)
 	}
 	defer cleanup()
+	if !IsRequestLoggerEnabled(logger) {
+		t.Fatal("expected IsRequestLoggerEnabled to be true when file target is configured")
+	}
 
 	handler := RequestLogMiddleware(logger, "test", nil, 0)(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -422,6 +425,9 @@ func TestNewRequestLogger_ForegroundSuppression(t *testing.T) {
 	if cleanup != nil {
 		defer cleanup()
 	}
+	if IsRequestLoggerEnabled(logger) {
+		t.Fatal("expected IsRequestLoggerEnabled to be false for foreground discard logger")
+	}
 
 	// The logger should not panic and should handle calls gracefully
 	handler := RequestLogMiddleware(logger, "test", nil, 0)(
@@ -450,6 +456,9 @@ func TestNewRequestLogger_ForegroundWithFile(t *testing.T) {
 		t.Fatalf("NewRequestLogger failed: %v", err)
 	}
 	defer cleanup()
+	if !IsRequestLoggerEnabled(logger) {
+		t.Fatal("expected IsRequestLoggerEnabled to be true when file target is configured")
+	}
 
 	handler := RequestLogMiddleware(logger, "test", nil, 0)(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

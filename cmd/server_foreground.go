@@ -240,6 +240,7 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 	// handlers built by initServerLogging follow the shared level state, so
 	// this takes effect for every later record.
 	applyServerLogLevelSetting(cfg.LogLevel)
+	logWorkstationRequestLogNotice(slog.Default(), hostedMode, requestLogger)
 	if enableHub {
 		warnRetiredServerSettings(slog.Default(), serverConfigPath)
 		if err := resolveHubProjectStorage(cfg); err != nil {
@@ -1449,7 +1450,7 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 	requestLogger, reqLogCleanup, reqErr := logging.NewRequestLogger(reqLogCfg)
 	if reqErr != nil {
 		slog.Warn("Failed to initialize request logger", "error", reqErr)
-		requestLogger = slog.New(slog.NewJSONHandler(io.Discard, nil))
+		requestLogger = slog.New(slog.DiscardHandler)
 	}
 	if reqLogCleanup != nil {
 		cleanups = append(cleanups, reqLogCleanup)
@@ -1512,6 +1513,17 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 func applyServerLogLevelSetting(level string) {
 	logging.ApplyLogLevelSetting("server.log_level", level)
 	logging.LogResolvedLevel(slog.Default())
+}
+
+// logWorkstationRequestLogNotice emits a single startup notice in workstation
+// mode when HTTP request logging is inactive (neither SCION_SERVER_REQUEST_LOG_PATH
+// nor Cloud Logging is enabled). Hosted hubs are unchanged.
+func logWorkstationRequestLogNotice(logger *slog.Logger, hosted bool, requestLogger *slog.Logger) {
+	if logger == nil || hosted || logging.IsRequestLoggerEnabled(requestLogger) {
+		return
+	}
+	logger.Info("HTTP request logging is off; set SCION_SERVER_REQUEST_LOG_PATH=<path> to write JSON request logs to a file",
+		"env_var", logging.EnvRequestLogPath)
 }
 
 // applyServerListenHosts applies the listen-host rules for the hub/web

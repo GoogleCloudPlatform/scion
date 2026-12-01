@@ -18,7 +18,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -289,7 +288,7 @@ func NewRequestLogger(cfg RequestLoggerConfig) (*slog.Logger, func(), error) {
 
 	// If no handlers at all (foreground with no file/cloud), use discard
 	if len(handlers) == 0 {
-		return slog.New(slog.NewJSONHandler(io.Discard, nil)), nil, nil
+		return slog.New(slog.DiscardHandler), nil, nil
 	}
 
 	var handler slog.Handler
@@ -306,6 +305,12 @@ func NewRequestLogger(cfg RequestLoggerConfig) (*slog.Logger, func(), error) {
 	}
 
 	return slog.New(handler), cleanup, nil
+}
+
+// IsRequestLoggerEnabled reports whether l writes HTTP request logs to at
+// least one sink (not nil and not slog.DiscardHandler).
+func IsRequestLoggerEnabled(l *slog.Logger) bool {
+	return l != nil && l.Handler() != slog.DiscardHandler
 }
 
 // PathPattern defines a URL pattern for extracting project/agent IDs.
