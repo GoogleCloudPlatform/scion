@@ -45,9 +45,16 @@ type ControlChannelConfig struct {
 	MaxMessageSize int64
 	// RequestTimeout is the timeout for tunneled HTTP requests.
 	RequestTimeout time.Duration
+	// ShutdownCallbackTimeout bounds how long Shutdown waits for in-flight
+	// onDisconnect callbacks to complete. Zero uses defaultShutdownCallbackTimeout.
+	ShutdownCallbackTimeout time.Duration
 	// Debug enables verbose logging.
 	Debug bool
 }
+
+// defaultShutdownCallbackTimeout bounds how long Shutdown waits for in-flight
+// onDisconnect callbacks started before Shutdown to finish.
+const defaultShutdownCallbackTimeout = 5 * time.Second
 
 // requestTimeout is the bound on one tunneled request: RequestTimeout, or
 // the hub-to-broker request limit (brokerRequestTimeout) when it is unset.
@@ -56,6 +63,15 @@ func (c ControlChannelConfig) requestTimeout() time.Duration {
 		return brokerRequestTimeout
 	}
 	return c.RequestTimeout
+}
+
+// shutdownCallbackTimeout is the bound on waiting for in-flight onDisconnect
+// callbacks during Shutdown.
+func (c ControlChannelConfig) shutdownCallbackTimeout() time.Duration {
+	if c.ShutdownCallbackTimeout <= 0 {
+		return defaultShutdownCallbackTimeout
+	}
+	return c.ShutdownCallbackTimeout
 }
 
 // DefaultControlChannelConfig returns the default control channel configuration.
@@ -78,6 +94,7 @@ type ControlChannelManager struct {
 	log          *slog.Logger
 	upgrader     websocket.Upgrader
 	onDisconnect func(brokerID, sessionID string)
+	disconnectWG sync.WaitGroup
 
 	// closed is set by Shutdown. HandleUpgrade refuses new connections
 	// once it is set, so a broker that reconnects while the hub shuts down
@@ -123,6 +140,9 @@ func NewControlChannelManager(config ControlChannelConfig, log *slog.Logger) *Co
 func (m *ControlChannelManager) SetOnDisconnect(fn func(brokerID, sessionID string)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
 	m.onDisconnect = fn
 }
 
@@ -664,6 +684,8 @@ func (m *ControlChannelManager) handleEvent(hc *BrokerConnection, data []byte) e
 }
 
 // pingLoop sends periodic pings to keep the connection alive.
+// A failed ping means the connection is lost: close it so handleConnection
+// unblocks from ReadMessage immediately instead of stalling until PongWait.
 func (m *ControlChannelManager) pingLoop(hc *BrokerConnection) {
 	ticker := time.NewTicker(m.config.PingInterval)
 	defer ticker.Stop()
@@ -675,8 +697,8 @@ func (m *ControlChannelManager) pingLoop(hc *BrokerConnection) {
 		case <-ticker.C:
 			hc.lastPingAt = time.Now()
 			if err := hc.conn.WritePing(); err != nil {
-				m.log.Error("Failed to ping broker", "brokerID", hc.brokerID, "error", err)
-				hc.cancel()
+				m.log.Error("Failed to ping broker; closing control channel", "brokerID", hc.brokerID, "error", err)
+				hc.Close()
 				return
 			}
 		}
@@ -696,10 +718,18 @@ func (m *ControlChannelManager) removeConnection(brokerID, sessionID string) {
 		delete(m.connections, brokerID)
 	}
 	cb := m.onDisconnect
+	if cb != nil && existed {
+		// Register on disconnectWG under m.mu so Shutdown's wait cannot
+		// race with Add after Shutdown clears m.onDisconnect.
+		m.disconnectWG.Add(1)
+	}
 	m.mu.Unlock()
 
 	if cb != nil && existed {
-		go cb(brokerID, sessionID)
+		go func() {
+			defer m.disconnectWG.Done()
+			cb(brokerID, sessionID)
+		}()
 	}
 }
 
@@ -802,6 +832,30 @@ func (m *ControlChannelManager) Shutdown() {
 
 	for _, conn := range conns {
 		conn.Close()
+	}
+
+	m.waitDisconnectCallbacks()
+}
+
+// waitDisconnectCallbacks waits (bounded) for any in-flight onDisconnect
+// callbacks launched before Shutdown to finish.
+func (m *ControlChannelManager) waitDisconnectCallbacks() {
+	done := make(chan struct{})
+	go func() {
+		m.disconnectWG.Wait()
+		close(done)
+	}()
+
+	timeout := m.config.shutdownCallbackTimeout()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+	case <-timer.C:
+		if m.log != nil {
+			m.log.Warn("Control channel shutdown timed out waiting for disconnect callbacks", "timeout", timeout)
+		}
 	}
 }
 

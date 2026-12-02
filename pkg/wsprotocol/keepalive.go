@@ -26,7 +26,8 @@ import (
 // handler that extends the deadline by cfg.PongWait every time a pong
 // arrives, and starts a background goroutine that writes a WebSocket ping
 // every cfg.PingInterval. The ping loop runs until ctx is done or a ping
-// write fails (which it treats as the connection being gone, and stops).
+// write fails (which it treats as the connection being gone, closing conn
+// so blocked readers unblock immediately, and stops).
 //
 // Every write StartKeepalive makes goes through mu, so a caller that also
 // writes application data on the same conn must pass the same mutex it uses
@@ -91,7 +92,9 @@ func pingIntervalFor(pingInterval, pongWait time.Duration) time.Duration {
 }
 
 // keepaliveLoop writes a WebSocket ping frame every cfg.PingInterval until
-// ctx is done or a write fails.
+// ctx is done or a write fails. On a ping write failure, it closes conn so
+// a reader blocked in ReadMessage unblocks immediately instead of waiting
+// for PongWait to expire.
 func keepaliveLoop(ctx context.Context, conn *websocket.Conn, mu *sync.Mutex, cfg ConnectionConfig) {
 	ticker := time.NewTicker(cfg.PingInterval)
 	defer ticker.Stop()
@@ -105,6 +108,7 @@ func keepaliveLoop(ctx context.Context, conn *websocket.Conn, mu *sync.Mutex, cf
 			err := conn.WriteControl(websocket.PingMessage, []byte{}, time.Now().Add(cfg.WriteWait))
 			mu.Unlock()
 			if err != nil {
+				_ = conn.Close()
 				return
 			}
 		}

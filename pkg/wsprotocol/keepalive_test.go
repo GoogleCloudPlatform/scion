@@ -465,3 +465,43 @@ func TestPingIntervalFor(t *testing.T) {
 		})
 	}
 }
+
+// TestStartKeepalive_PingFailureClosesConn verifies that when a ping write fails
+// (e.g., half-open write failure), keepaliveLoop closes conn immediately so a
+// blocked ReadMessage unblocks instead of hanging until PongWait expires.
+func TestStartKeepalive_PingFailureClosesConn(t *testing.T) {
+	_, server, cleanup := newRawKeepaliveWSPair(t)
+	defer cleanup()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	cfg := ConnectionConfig{
+		PingInterval: 25 * time.Millisecond,
+		PongWait:     30 * time.Second,
+		WriteWait:    100 * time.Millisecond,
+	}
+	require.NoError(t, StartKeepalive(ctx, server, &mu, cfg))
+
+	readErrCh := make(chan error, 1)
+	go func() {
+		_, _, err := server.ReadMessage()
+		readErrCh <- err
+	}()
+
+	// Simulate a half-open write-side failure (SHUT_WR on the server TCP socket):
+	// WriteControl(PingMessage) fails immediately, while the peer keeps its send
+	// half open so ReadMessage would remain blocked until PongWait (30s) unless
+	// keepaliveLoop closes conn.
+	tcpConn, ok := server.NetConn().(*net.TCPConn)
+	require.True(t, ok, "expected *net.TCPConn, got %T", server.NetConn())
+	require.NoError(t, tcpConn.CloseWrite())
+
+	select {
+	case err := <-readErrCh:
+		require.Error(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadMessage remained blocked after ping write failure; keepaliveLoop did not close conn")
+	}
+}
