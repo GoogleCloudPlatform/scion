@@ -136,6 +136,7 @@ func newAssistantReplyFixture(t *testing.T, withBroker bool) *assistantReplyFixt
 	t.Cleanup(unsub)
 	f.events = ch
 
+	srv.SetEventPublisher(events)
 	if withBroker {
 		fanout := eventbus.NewFanOutEventBus([]eventbus.NamedEventBus{
 			{Name: eventbus.InProcessBusName, Bus: eventbus.NewInProcessEventBus(slog.Default())},
@@ -152,8 +153,6 @@ func newAssistantReplyFixture(t *testing.T, withBroker bool) *assistantReplyFixt
 		proxy.webChatStore = srv.webChatStore
 		srv.mu.RUnlock()
 		proxy.subscribeProjectUserMessages(project.ID)
-	} else {
-		srv.events = events
 	}
 
 	// The user has web-DMed the agent: "web" reply affinity is recorded.
