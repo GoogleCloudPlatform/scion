@@ -300,6 +300,12 @@ func (s *LinkService) AssignLink(ctx context.Context, input AssignLinkInput) (*s
 
 	asa, err := s.store.GetJiraServiceAccount(ctx, asaID)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, &Error{
+				Code:    ErrCodeASANotFound,
+				Message: fmt.Sprintf("Atlassian service account %q not found", asaID),
+			}
+		}
 		return nil, err
 	}
 	if accessLevel == store.JiraAccessLevelReadWrite && !slices.Contains(asa.GrantedScopes, WriteScopeRequired) {

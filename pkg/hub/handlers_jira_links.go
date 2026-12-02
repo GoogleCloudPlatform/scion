@@ -613,6 +613,7 @@ func (s *Server) writeJiraLinkServiceError(w http.ResponseWriter, err error, op 
 		case jiraapp.ErrCodeSiteNotConfigured,
 			jiraapp.ErrCodeAccessLevelNotAllowed,
 			jiraapp.ErrCodeLinkNotAssigned,
+			jiraapp.ErrCodeASANotFound,
 			jiraapp.ErrCodeProjectNotVisible,
 			jiraapp.ErrCodeASAAuthFailed,
 			jiraapp.ErrCodeInvalidScope,

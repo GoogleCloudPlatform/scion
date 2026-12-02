@@ -85,6 +85,10 @@ const (
 	// ErrCodeLinkNotAssigned indicates an operation (such as binding) requires
 	// a Scion project to have an assigned Atlassian service account first.
 	ErrCodeLinkNotAssigned = "jira_link_not_assigned"
+
+	// ErrCodeASANotFound indicates the body-supplied Atlassian service account ID
+	// does not exist in the Hub pool (HTTP 422, distinct from a missing path project's 404).
+	ErrCodeASANotFound = "asa_not_found"
 )
 
 // Error is a structured, secret-free error returned by Client and Minter.

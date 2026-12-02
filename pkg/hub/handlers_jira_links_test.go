@@ -502,9 +502,16 @@ func TestJiraLinksAPI_AssignBindVerifyUnbindUnassign(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), jiraapp.ErrCodeAccessLevelNotAllowed)
 
-	// 3. Assign unknown ASA -> 404.
+	// 3. Assign unknown body-supplied ASA -> 422 asa_not_found (distinct from missing path project's 404).
 	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
 		"service_account_id": uuid.New().String(),
+		"access_level":       "read",
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), jiraapp.ErrCodeASANotFound)
+
+	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/project-does-not-exist/jira", map[string]any{
+		"service_account_id": asaRO.ID,
 		"access_level":       "read",
 	})
 	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
@@ -563,11 +570,27 @@ func TestJiraLinksAPI_AssignBindVerifyUnbindUnassign(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), jiraapp.ErrCodeProjectNotVisible)
 
-	// 8. Reassign to asaRO (cannot see OPS): keeps OPS binding with binding_lost in response!
+	// 8. Binding writes bump link.updated: sending the pre-bind assigned.Updated must return 409 version_conflict.
 	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
 		"service_account_id": asaRO.ID,
 		"access_level":       "read",
 		"updated":            assigned.Updated,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), ErrCodeJiraASAVersionConflict)
+
+	// Re-read link after binds to obtain the fresh updated timestamp, then reassign to asaRO
+	// (cannot see OPS): keeps OPS binding with binding_lost in response!
+	freshRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, freshRec.Code, freshRec.Body.String())
+	var postBind jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(freshRec.Body.Bytes(), &postBind))
+	require.NotNil(t, postBind.Updated)
+
+	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+		"service_account_id": asaRO.ID,
+		"access_level":       "read",
+		"updated":            postBind.Updated,
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var reassigned jiraapp.ProjectJiraReadModel
@@ -575,7 +598,8 @@ func TestJiraLinksAPI_AssignBindVerifyUnbindUnassign(t *testing.T) {
 	require.NotNil(t, reassigned.Status)
 	assert.Equal(t, store.JiraLinkStateBindingLost, reassigned.Status.State)
 	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, reassigned.Status.Bindings["10002"])
-	assert.False(t, reassigned.EffectiveReady)
+	// Per §3.3, EffectiveReady remains true while at least one current-cloud binding (ENG) has no error.
+	assert.True(t, reassigned.EffectiveReady)
 	assert.Len(t, reassigned.Bindings, 2)
 
 	// 9. Verify re-proves bindings without calling /myself (does not re-verify ASA itself).
@@ -780,11 +804,17 @@ func TestJiraLinksAPI_MutationAuditsEmitted(t *testing.T) {
 	})
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
-	// 3. Reassign (PUT)
+	// 3. Reassign (PUT): re-read updated after bind (bind bumps link.updated).
+	freshRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/projects/"+projA.ID+"/jira", nil)
+	require.Equal(t, http.StatusOK, freshRec.Code, freshRec.Body.String())
+	var afterBind jiraapp.ProjectJiraReadModel
+	require.NoError(t, json.Unmarshal(freshRec.Body.Bytes(), &afterBind))
+	require.NotNil(t, afterBind.Updated)
+
 	rec = doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
 		"service_account_id": asaRO.ID,
 		"access_level":       "read",
-		"updated":            assigned.Updated,
+		"updated":            afterBind.Updated,
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
