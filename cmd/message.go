@@ -282,6 +282,9 @@ Examples:
 		if err := checkRemovedMessageFlags(cmd); err != nil {
 			return err
 		}
+		if err := checkSpaceSeparatedWaitArg(cmd, args, true); err != nil {
+			return err
+		}
 		// --body-file provides the message, so we only need recipient.
 		// With decisions or secret requests the body (the intro above the card) is optional.
 		bodyFile, _ := cmd.Flags().GetString("body-file")
@@ -2140,8 +2143,8 @@ func init() {
 	// Retained flags (core message functionality)
 	messageCmd.Flags().BoolVarP(&msgInterrupt, "interrupt", "i", false, "Interrupt the harness before sending the message")
 	messageCmd.Flags().BoolVarP(&msgWake, "wake", "w", false, "Resume a suspended agent before delivering the message")
-	messageCmd.Flags().StringVar(&msgWait, "wait", "", "Wait for delivery to settle after sending (optional duration, e.g. --wait or --wait=2m; default 120s, max 10m; requires hub.message_delivery_status)")
-	messageCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultFlagValue
+	messageCmd.Flags().StringVar(&msgWait, "wait", "", "Wait for delivery to settle after sending (optional duration with '=', e.g. --wait or --wait=2m; default 120s, max 10m; requires hub.message_delivery_status)")
+	messageCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 	messageCmd.Flags().StringArrayVar(&msgArtifacts, "artifact", nil, "Reference a published artifact (work product to review, version or find later; use --attach for a file that is part of this message) (scion://artifact/<id>[@<seq>]), repeatable, at most 10. The reference is added to the message text and the recipient is shown how to fetch it; the hub attaches only artifacts you can read.")
 	messageCmd.Flags().StringArrayVar(&msgAttach, "attach", nil, "Attach a file as part of this message, repeatable (use --artifact for work product to review, version or find later). Files exceeding the hub's per-file size limit for the active attachment path are refused before uploading or staging. When the hub stores attachments as artifacts, the file is uploaded and an agent recipient gets it in ~/.scion/inbox/<message-id>/; HTML and SVG are refused. Otherwise use paths under /workspace or /scion-volumes (bare relative paths resolve to /workspace); attachments the hub cannot read are reported as warnings after an agent's send.")
 	messageCmd.Flags().StringVar(&msgBodyFile, "body-file", "", "Read message body from a file instead of positional args ('-' reads stdin; trailing CR/LF characters are trimmed)")

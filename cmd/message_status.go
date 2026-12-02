@@ -35,6 +35,12 @@ import (
 const (
 	messageWaitDefaultDuration  = 120 * time.Second
 	messageWaitDefaultFlagValue = "120s"
+	// messageWaitDefaultSentinel is set as NoOptDefVal on --wait so bare
+	// --wait can be distinguished from an explicit --wait=120s when checking
+	// for a mistakenly space-separated duration argument (e.g. --wait 2m).
+	// Must be printable: pflag uses NUL ("\x00") as its internal usage column
+	// separator, so a NUL sentinel corrupts --help output.
+	messageWaitDefaultSentinel  = "default"
 	messageWaitMaxDuration      = 10 * time.Minute
 	messageWaitInitialInterval  = 1 * time.Second
 	messageWaitMaxInterval      = 5 * time.Second
@@ -104,20 +110,86 @@ Exit codes (with --wait):
   2  Failed
   3  Unconfirmed (partial)
   4  Timed out while still accepted`,
-	Args: cobra.ExactArgs(1),
+	Args: func(cmd *cobra.Command, args []string) error {
+		if err := checkSpaceSeparatedWaitArg(cmd, args, false); err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			if cmd != nil && cmd.Flags().Changed("wait") {
+				if waitVal, err := cmd.Flags().GetString("wait"); err == nil && waitVal == messageWaitDefaultSentinel && len(args) > 1 {
+					return newUsageError("accepts 1 arg(s), received %d (for a custom wait duration, use --wait=<duration>, e.g. --wait=2m)", len(args))
+				}
+			}
+			return cobra.ExactArgs(1)(cmd, args)
+		}
+		return nil
+	},
 	RunE: runMessageStatus,
 }
 
 func init() {
 	messageStatusCmd.Flags().BoolVar(&messageStatusJSON, "json", false, "Output delivery status as JSON")
-	messageStatusCmd.Flags().StringVar(&messageStatusWait, "wait", "", "Wait for delivery to settle (optional duration, e.g. --wait or --wait=2m; default 120s, max 10m)")
-	messageStatusCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultFlagValue
+	messageStatusCmd.Flags().StringVar(&messageStatusWait, "wait", "", "Wait for delivery to settle (optional duration with '=', e.g. --wait or --wait=2m; default 120s, max 10m)")
+	messageStatusCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 	messageCmd.AddCommand(messageStatusCmd)
+}
+
+// isWaitDurationToken reports whether arg looks like a Go duration token that
+// a caller likely intended as a value for --wait (e.g. "2m", "30s", "1m30s",
+// "500ms", "0s"). Requiring a duration unit character excludes unitless zero
+// literals ("0", "+0", "-0", "0.0") that time.ParseDuration otherwise accepts,
+// so ordinary numeric tokens are not mistaken for durations.
+func isWaitDurationToken(arg string) bool {
+	if !strings.ContainsAny(arg, "nsumhµμ") {
+		return false
+	}
+	_, err := time.ParseDuration(arg)
+	return err == nil
+}
+
+// checkSpaceSeparatedWaitArg rejects space-separated `--wait DUR` invocations
+// (e.g. `scion message @agent "hi" --wait 2m` or `scion message status <id> --wait 2m`).
+// Because --wait sets NoOptDefVal = messageWaitDefaultSentinel so bare --wait
+// works, pflag does not consume a space-separated duration and leaves it in
+// positional args. Only args before `--` (ArgsLenAtDash) are inspected, so
+// `--wait -- 2m` and `--wait=120s 2m` remain unambiguous escape hatches.
+// Callers that accept a message body pass includeMessageHint=true so the error
+// also explains `--` and quoting; callers like `scion message status` pass false.
+func checkSpaceSeparatedWaitArg(cmd *cobra.Command, args []string, includeMessageHint bool) error {
+	if cmd == nil || !cmd.Flags().Changed("wait") {
+		return nil
+	}
+	waitVal, err := cmd.Flags().GetString("wait")
+	if err != nil || waitVal != messageWaitDefaultSentinel {
+		return nil
+	}
+	limit := len(args)
+	if dash := cmd.Flags().ArgsLenAtDash(); dash >= 0 && dash < limit {
+		limit = dash
+	}
+	for _, arg := range args[:limit] {
+		if isWaitDurationToken(arg) {
+			if includeMessageHint {
+				return newUsageError(
+					"--wait does not accept a space-separated duration (%q); use --wait=%s or bare --wait (default %s). If %q is the message, pass -- before positional arguments (e.g., -- %s). If it is part of a multi-word message, quote the entire message.",
+					arg, arg, messageWaitDefaultFlagValue, arg, arg,
+				)
+			}
+			return newUsageError(
+				"--wait does not accept a space-separated duration (%q); use --wait=%s or bare --wait (default %s)",
+				arg, arg, messageWaitDefaultFlagValue,
+			)
+		}
+	}
+	return nil
 }
 
 func parseMessageWaitDuration(cmd *cobra.Command, raw string) (time.Duration, bool, error) {
 	if cmd == nil || !cmd.Flags().Changed("wait") {
 		return 0, false, nil
+	}
+	if raw == messageWaitDefaultSentinel {
+		return messageWaitDefaultDuration, true, nil
 	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

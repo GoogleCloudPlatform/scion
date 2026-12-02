@@ -113,8 +113,12 @@ func TestMessageWaitFlagRegistrationAndParsing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := tc.cmd.Flags().Lookup("wait")
 			require.NotNil(t, f, "--wait flag must be registered")
-			assert.Equal(t, messageWaitDefaultFlagValue, f.NoOptDefVal)
+			assert.Equal(t, messageWaitDefaultSentinel, f.NoOptDefVal)
 			assert.False(t, f.Hidden)
+
+			usages := tc.cmd.Flags().FlagUsages()
+			assert.NotContains(t, usages, "\x00", "FlagUsages must not contain NUL bytes (pflag uses NUL as its internal usage column marker)")
+			assert.Contains(t, usages, "--wait string", "FlagUsages must render --wait flag cleanly")
 		})
 	}
 
@@ -127,7 +131,7 @@ func TestMessageWaitFlagRegistrationAndParsing(t *testing.T) {
 		var val string
 		c := &cobra.Command{Use: "test"}
 		c.Flags().StringVar(&val, "wait", "", "")
-		c.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultFlagValue
+		c.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 		err := c.ParseFlags(args)
 		return c, val, err
 	}
@@ -698,4 +702,281 @@ func TestMessageCmd_WaitRejectsGroupAndUserRecipients(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.wantErr)
 		})
 	}
+}
+
+func TestMessageWaitSpaceSeparatedForm(t *testing.T) {
+	newMessageProbe := func() (*cobra.Command, *string) {
+		var waitVal, bodyFile string
+		c := &cobra.Command{Use: "message", Args: messageCmd.Args}
+		c.Flags().StringVar(&waitVal, "wait", "", "")
+		c.Flags().Lookup("wait").NoOptDefVal = messageCmd.Flags().Lookup("wait").NoOptDefVal
+		c.Flags().StringVar(&bodyFile, "body-file", "", "")
+		c.Flags().Bool("raw", false, "")
+		return c, &waitVal
+	}
+
+	newStatusProbe := func() (*cobra.Command, *string) {
+		var waitVal string
+		c := &cobra.Command{Use: "status", Args: messageStatusCmd.Args}
+		c.Flags().StringVar(&waitVal, "wait", "", "")
+		c.Flags().Lookup("wait").NoOptDefVal = messageStatusCmd.Flags().Lookup("wait").NoOptDefVal
+		return c, &waitVal
+	}
+
+	t.Run("isWaitDurationToken", func(t *testing.T) {
+		for _, tc := range []struct {
+			arg  string
+			want bool
+		}{
+			{"", false},
+			{"0", false},
+			{"+0", false},
+			{"-0", false},
+			{"0.0", false},
+			{"hello", false},
+			{"msg-123", false},
+			{"0s", true},
+			{"2m", true},
+			{"500ms", true},
+			{"1m30s", true},
+			{"100µs", true},
+			{"100μs", true},
+		} {
+			assert.Equal(t, tc.want, isWaitDurationToken(tc.arg), "isWaitDurationToken(%q)", tc.arg)
+		}
+	})
+
+	t.Run("message", func(t *testing.T) {
+		cases := []struct {
+			name            string
+			cliArgs         []string
+			wantErr         string
+			wantErrContains []string
+			wantUsage       bool
+			wantEnabled     bool
+			wantDur         time.Duration
+		}{
+			{
+				name:        "bare --wait",
+				cliArgs:     []string{"@agent", "hello", "--wait"},
+				wantEnabled: true,
+				wantDur:     120 * time.Second,
+			},
+			{
+				name:        "explicit --wait=2m",
+				cliArgs:     []string{"@agent", "hello", "--wait=2m"},
+				wantEnabled: true,
+				wantDur:     2 * time.Minute,
+			},
+			{
+				name:        "explicit --wait=120s allows duration-like body",
+				cliArgs:     []string{"@agent", "2m", "--wait=120s"},
+				wantEnabled: true,
+				wantDur:     120 * time.Second,
+			},
+			{
+				name:        "bare --wait with -- terminator allows duration-like body",
+				cliArgs:     []string{"@agent", "--wait", "--", "2m"},
+				wantEnabled: true,
+				wantDur:     120 * time.Second,
+			},
+			{
+				name:        "bare --wait allows bare 0 body",
+				cliArgs:     []string{"@agent", "0", "--wait"},
+				wantEnabled: true,
+				wantDur:     120 * time.Second,
+			},
+			{
+				name:        "bare --wait allows unitless 0.0 body",
+				cliArgs:     []string{"@agent", "0.0", "--wait"},
+				wantEnabled: true,
+				wantDur:     120 * time.Second,
+			},
+			{
+				name:        "bare --wait allows multi-word quoted message containing duration",
+				cliArgs:     []string{"@agent", "please wait 2m", "--wait"},
+				wantEnabled: true,
+				wantDur:     120 * time.Second,
+			},
+			{
+				name:        "omitted --wait allows duration-like body",
+				cliArgs:     []string{"@agent", "2m"},
+				wantEnabled: false,
+				wantDur:     0,
+			},
+			{
+				name:      "space-separated --wait 2m after message rejected",
+				cliArgs:   []string{"@agent", "hello", "--wait", "2m"},
+				wantErr:   "--wait=2m",
+				wantUsage: true,
+			},
+			{
+				name:      "space-separated --wait 2m before recipient rejected",
+				cliArgs:   []string{"--wait", "2m", "@agent", "hello"},
+				wantErr:   "--wait=2m",
+				wantUsage: true,
+			},
+			{
+				name:      "space-separated --wait 30s between recipient and message rejected",
+				cliArgs:   []string{"@agent", "--wait", "30s", "hello"},
+				wantErr:   "--wait=30s",
+				wantUsage: true,
+			},
+			{
+				name:      "space-separated --wait 2m with --body-file rejected with wait hint",
+				cliArgs:   []string{"@agent", "--body-file", "msg.txt", "--wait", "2m"},
+				wantErr:   "--wait=2m",
+				wantUsage: true,
+			},
+			{
+				name:      "space-separated --wait 0s rejected",
+				cliArgs:   []string{"@agent", "hello", "--wait", "0s"},
+				wantErr:   "--wait=0s",
+				wantUsage: true,
+			},
+			{
+				name:            "single-word duration message with bare --wait clarifies -- vs multi-word quoting",
+				cliArgs:         []string{"@agent", "2m", "--wait"},
+				wantErr:         "--wait=2m",
+				wantErrContains: []string{"-- 2m", "multi-word message, quote the entire message"},
+				wantUsage:       true,
+			},
+			{
+				name:            "unquoted multi-word message with duration token suggests quoting and --",
+				cliArgs:         []string{"@agent", "meet", "in", "5m", "--wait"},
+				wantErr:         "--wait=5m",
+				wantErrContains: []string{"-- 5m", "multi-word message, quote the entire message"},
+				wantUsage:       true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				c, waitVal := newMessageProbe()
+				require.NoError(t, c.ParseFlags(tc.cliArgs))
+				posArgs := c.Flags().Args()
+				err := c.Args(c, posArgs)
+				if tc.wantErr != "" {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), tc.wantErr)
+					for _, sub := range tc.wantErrContains {
+						assert.Contains(t, err.Error(), sub)
+					}
+					if tc.wantUsage {
+						var ue *usageError
+						assert.True(t, errors.As(err, &ue), "expected usageError, got %T: %v", err, err)
+					}
+					return
+				}
+				require.NoError(t, err)
+				d, enabled, err := parseMessageWaitDuration(c, *waitVal)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantEnabled, enabled)
+				assert.Equal(t, tc.wantDur, d)
+			})
+		}
+	})
+
+	t.Run("message status", func(t *testing.T) {
+		cases := []struct {
+			name               string
+			cliArgs            []string
+			wantErr            string
+			wantErrContains    []string
+			wantErrNotContains []string
+			wantUsage          bool
+			wantEnabled        bool
+			wantDur            time.Duration
+		}{
+			{
+				name:        "bare --wait after id",
+				cliArgs:     []string{"msg-123", "--wait"},
+				wantEnabled: true,
+				wantDur:     120 * time.Second,
+			},
+			{
+				name:        "bare --wait before id",
+				cliArgs:     []string{"--wait", "msg-123"},
+				wantEnabled: true,
+				wantDur:     120 * time.Second,
+			},
+			{
+				name:        "explicit --wait=2m",
+				cliArgs:     []string{"msg-123", "--wait=2m"},
+				wantEnabled: true,
+				wantDur:     2 * time.Minute,
+			},
+			{
+				name:        "explicit --wait=120s",
+				cliArgs:     []string{"msg-123", "--wait=120s"},
+				wantEnabled: true,
+				wantDur:     120 * time.Second,
+			},
+			{
+				name:        "omitted --wait",
+				cliArgs:     []string{"msg-123"},
+				wantEnabled: false,
+				wantDur:     0,
+			},
+			{
+				name:               "space-separated --wait 2m after id rejected",
+				cliArgs:            []string{"msg-123", "--wait", "2m"},
+				wantErr:            "--wait=2m",
+				wantErrContains:    []string{"bare --wait"},
+				wantErrNotContains: []string{"-- 2m", "quote", "message,"},
+				wantUsage:          true,
+			},
+			{
+				name:               "space-separated --wait 2m before id rejected",
+				cliArgs:            []string{"--wait", "2m", "msg-123"},
+				wantErr:            "--wait=2m",
+				wantErrContains:    []string{"bare --wait"},
+				wantErrNotContains: []string{"-- 2m", "quote", "message,"},
+				wantUsage:          true,
+			},
+			{
+				name:               "space-separated --wait 500ms rejected",
+				cliArgs:            []string{"msg-123", "--wait", "500ms"},
+				wantErr:            "--wait=500ms",
+				wantErrContains:    []string{"bare --wait"},
+				wantErrNotContains: []string{"-- 500ms", "quote", "message,"},
+				wantUsage:          true,
+			},
+			{
+				name:      "space-separated non-duration extra arg with bare --wait gives hint",
+				cliArgs:   []string{"msg-123", "--wait", "bogus"},
+				wantErr:   "--wait=<duration>",
+				wantUsage: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				c, waitVal := newStatusProbe()
+				require.NoError(t, c.ParseFlags(tc.cliArgs))
+				posArgs := c.Flags().Args()
+				err := c.Args(c, posArgs)
+				if tc.wantErr != "" {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), tc.wantErr)
+					for _, sub := range tc.wantErrContains {
+						assert.Contains(t, err.Error(), sub)
+					}
+					for _, sub := range tc.wantErrNotContains {
+						assert.NotContains(t, err.Error(), sub)
+					}
+					if tc.wantUsage {
+						var ue *usageError
+						assert.True(t, errors.As(err, &ue), "expected usageError, got %T: %v", err, err)
+					}
+					return
+				}
+				require.NoError(t, err)
+				d, enabled, err := parseMessageWaitDuration(c, *waitVal)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantEnabled, enabled)
+				assert.Equal(t, tc.wantDur, d)
+			})
+		}
+	})
 }

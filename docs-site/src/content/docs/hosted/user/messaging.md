@@ -281,7 +281,7 @@ scion message @tech-lead "Please review the auth module." --wait
 scion message @tech-lead "Wake and run tests." --wake --wait=5m
 ```
 
-Other callers without access to the message or its conversation receive `404` so message IDs are not revealed. `--wait` applies to agent recipients only (it is refused for `user:`, `@<email>`, and `group[...]` targets, and stops immediately if a `conv:` or `#thread` message resolves to a non-agent recipient).
+Other callers without access to the message or its conversation receive `404` so message IDs are not revealed. `--wait` applies to agent recipients only (it is refused for `user:`, `@<email>`, and `group[...]` targets, and stops immediately while `accepted` if a `conv:` or `#thread` message resolves to a non-agent recipient). When passing a custom duration, use the `=` form (`--wait=2m`, not `--wait 2m`).
 
 When combining `--wait` with `--format json` on `scion message`, stdout always contains a single JSON object `{ "send": <send-response>, "delivery"?: <delivery-projection>, "wait_error"?: <string> }`, so the sent `message_id` and any mention or attachment metadata are preserved even if waiting fails.
 
@@ -291,7 +291,7 @@ When combining `--wait` with `--format json` on `scion message`, stdout always c
 | :--- | :--- | :--- |
 | `accepted` | `pending`, `dispatched`, `delivering`, `awaiting_session`, `deferred` | The Hub accepted the message and is delivering or holding it until the agent is ready. |
 | `delivered` | `delivered` | The message was delivered to the agent. Check `verified` alongside it: `true` means the harness fired a prompt-submit or model-start hook after the paste; `false` means it was delivered without hook confirmation (for example a busy target or a legacy container image); omitted (`unverified (legacy)`) means an older row or broker with no outcome metadata. |
-| `unconfirmed` | `partial` | The runtime pasted the message (and retried once if the harness stayed idle), but no confirmation hook fired. Check the conversation or agent before resending. |
+| `unconfirmed` | `partial` | The runtime pasted the message (and retried up to `delivery.retries` times — default `1`, configurable `0–3` — if the harness stayed idle), but no confirmation hook fired. Check the conversation or agent before resending. |
 | `failed` | `failed`, `no_recipient` | Delivery failed permanently (see `failureReason`, for example `agent did not become ready`). |
 
 **Exit codes with `--wait`:**
