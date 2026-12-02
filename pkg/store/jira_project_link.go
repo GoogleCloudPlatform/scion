@@ -103,6 +103,73 @@ type JiraProjectBinding struct {
 	ExpectedServiceAccountID string `json:"-"`
 }
 
+// JiraProjectLinkMutationKind identifies the operation executed atomically by
+// MutateJiraProjectLink under the jira_project_links row lock (FOR UPDATE on
+// PostgreSQL; SQLite transaction serialization).
+type JiraProjectLinkMutationKind string
+
+const (
+	// JiraLinkMutationBind inserts (or dedups) Binding, bumps link.Updated,
+	// clears only Binding.JiraProjectID from the locked link's status.bindings,
+	// and re-derives link.Status.State from the locked row (never clearing
+	// site_mismatch).
+	JiraLinkMutationBind JiraProjectLinkMutationKind = "bind"
+
+	// JiraLinkMutationUnbind deletes JiraProjectID, bumps link.Updated, clears
+	// only JiraProjectID from the locked link's status.bindings, and re-derives
+	// link.Status.State from the locked row (never clearing site_mismatch).
+	JiraLinkMutationUnbind JiraProjectLinkMutationKind = "unbind"
+
+	// JiraLinkMutationVerify writes Status under the locked link row iff
+	// ExpectedServiceAccountID, ExpectedBindingIDs, and monotonic CheckedAt
+	// all match. Preserves link.Updated.
+	JiraLinkMutationVerify JiraProjectLinkMutationKind = "verify"
+
+	// JiraLinkMutationAssign locks the target ASA row then the link row,
+	// validates ExpectedUpdated (OCC) and ExpectedBindingIDs (binding set),
+	// updates ServiceAccountID/AccessLevel/Updated, and atomically writes
+	// Status (when non-nil) in the same transaction.
+	JiraLinkMutationAssign JiraProjectLinkMutationKind = "assign"
+)
+
+// JiraProjectLinkMutation describes an atomic, link-row-locked mutation
+// executed by JiraProjectLinkStore.MutateJiraProjectLink.
+type JiraProjectLinkMutation struct {
+	Kind JiraProjectLinkMutationKind
+
+	// ExpectedServiceAccountID, when non-empty, requires the locked link's
+	// current service_account_id to match (else ErrJiraLinkServiceAccountChanged).
+	ExpectedServiceAccountID string
+
+	// CheckBindingSet, when true (used by Assign and Verify), requires the
+	// locked link's current set of jira_project_id bindings to equal
+	// ExpectedBindingIDs (including empty sets; else ErrVersionConflict).
+	CheckBindingSet    bool
+	ExpectedBindingIDs []string
+
+	// Bind fields (JiraLinkMutationBind):
+	Binding *JiraProjectBinding
+
+	// Unbind fields (JiraLinkMutationUnbind):
+	JiraProjectID string
+
+	// Assign fields (JiraLinkMutationAssign):
+	ServiceAccountID string
+	AccessLevel      string
+	ExpectedUpdated  time.Time
+
+	// Status fields (JiraLinkMutationVerify and optional on JiraLinkMutationAssign):
+	Status    *JiraProjectLinkStatus
+	CheckedAt time.Time
+}
+
+// JiraProjectLinkMutationResult is returned by MutateJiraProjectLink.
+type JiraProjectLinkMutationResult struct {
+	Link    *JiraProjectLink
+	Binding *JiraProjectBinding // populated for JiraLinkMutationBind
+	Created bool                // populated for JiraLinkMutationBind
+}
+
 // JiraProjectLinkStore defines persistence operations for Jira project links,
 // Jira project bindings, and transactional ASA/site-change coordination (§3.3).
 type JiraProjectLinkStore interface {
@@ -187,4 +254,11 @@ type JiraProjectLinkStore interface {
 	// DeleteJiraProjectBinding deletes the binding for (projectID, jiraProjectID).
 	// Returns ErrNotFound if absent.
 	DeleteJiraProjectBinding(ctx context.Context, projectID, jiraProjectID string) error
+
+	// MutateJiraProjectLink executes a bind, unbind, verify, or assign mutation
+	// atomically in one transaction holding the link row lock (FOR UPDATE on
+	// PostgreSQL; SQLite tx serialization). Status is always derived from the
+	// locked row's current state; binding insert/delete bumps link.Updated so
+	// concurrent reassignments see binding-set changes.
+	MutateJiraProjectLink(ctx context.Context, projectID string, op JiraProjectLinkMutation) (*JiraProjectLinkMutationResult, error)
 }

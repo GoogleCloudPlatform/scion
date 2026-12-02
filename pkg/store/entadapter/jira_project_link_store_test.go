@@ -18,6 +18,10 @@ package entadapter
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -526,4 +530,143 @@ func TestJiraProjectLinkStore_ExpectedASAPredicateAndAtomicUpdate(t *testing.T) 
 	assert.Equal(t, asa2.ID, next.ServiceAccountID)
 	assert.Equal(t, store.JiraLinkStateBindingLost, next.Status.State)
 	assert.Equal(t, "jira_project_not_visible", next.Status.Bindings["10001"])
+}
+
+// TestJiraProjectLinkStore_MutateConcurrencyProbe exercises concurrent
+// ForceDelete, MutateJiraProjectLink (Assign/Bind/Unbind/Verify),
+// MarkAllJiraProjectLinksSiteMismatch, and CreateJiraProjectLink to verify
+// deadlock-free global lock ordering (rev2-O1) and FK integrity on both SQLite
+// and PostgreSQL.
+func TestJiraProjectLinkStore_MutateConcurrencyProbe(t *testing.T) {
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+	bg := context.Background()
+
+	var mu sync.Mutex
+	unexpected := map[string]int{}
+	note := func(op string, err error) {
+		if err == nil ||
+			errors.Is(err, store.ErrNotFound) ||
+			errors.Is(err, store.ErrVersionConflict) ||
+			errors.Is(err, store.ErrJiraServiceAccountInUse) {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		msg := err.Error()
+		if len(msg) > 120 {
+			msg = msg[:120]
+		}
+		unexpected[op+": "+msg]++
+	}
+
+	timeouts := 0
+	for it := 0; it < 20; it++ {
+		a := seedJiraLinkTestASA(t, s, fmt.Sprintf("ca%d", it), fmt.Sprintf("acc-ca%d", it))
+		b := seedJiraLinkTestASA(t, s, fmt.Sprintf("cb%d", it), fmt.Sprintf("acc-cb%d", it))
+		var ps []*store.Project
+		for i := 0; i < 4; i++ {
+			p := seedJiraLinkTestProject(t, s, fmt.Sprintf("cp%d-%d", it, i), fmt.Sprintf("cp%d-%d", it, i))
+			require.NoError(t, s.CreateJiraProjectLink(bg, &store.JiraProjectLink{
+				ProjectID: p.ID, ServiceAccountID: a.ID, AccessLevel: store.JiraAccessLevelRead,
+			}))
+			_, err := s.MutateJiraProjectLink(bg, p.ID, store.JiraProjectLinkMutation{
+				Kind:                     store.JiraLinkMutationBind,
+				ExpectedServiceAccountID: a.ID,
+				Binding: &store.JiraProjectBinding{
+					ProjectID: p.ID, CloudID: "c", JiraProjectID: "1", JiraProjectKey: "K",
+				},
+				CheckedAt: time.Now(),
+			})
+			require.NoError(t, err)
+			ps = append(ps, p)
+		}
+
+		ctx, cancel := context.WithTimeout(bg, 15*time.Second)
+		var wg sync.WaitGroup
+		run := func(op string, f func() error) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				note(op, f())
+			}()
+		}
+
+		run("force", func() error { _, err := s.ForceDeleteJiraServiceAccount(ctx, a.ID); return err })
+		run("assign", func() error {
+			l, err := s.GetJiraProjectLink(ctx, ps[0].ID)
+			if err != nil {
+				return err
+			}
+			st := store.JiraProjectLinkStatus{State: store.JiraLinkStateOK}
+			_, err = s.MutateJiraProjectLink(ctx, ps[0].ID, store.JiraProjectLinkMutation{
+				Kind:               store.JiraLinkMutationAssign,
+				ServiceAccountID:   b.ID,
+				AccessLevel:        store.JiraAccessLevelRead,
+				ExpectedUpdated:    l.Updated,
+				CheckBindingSet:    true,
+				ExpectedBindingIDs: []string{"1"},
+				Status:             &st,
+				CheckedAt:          time.Now(),
+			})
+			return err
+		})
+		run("bind", func() error {
+			_, err := s.MutateJiraProjectLink(ctx, ps[1].ID, store.JiraProjectLinkMutation{
+				Kind:                     store.JiraLinkMutationBind,
+				ExpectedServiceAccountID: a.ID,
+				Binding: &store.JiraProjectBinding{
+					ProjectID: ps[1].ID, CloudID: "c", JiraProjectID: "2", JiraProjectKey: "K2",
+				},
+				CheckedAt: time.Now(),
+			})
+			return err
+		})
+		run("unbind", func() error {
+			_, err := s.MutateJiraProjectLink(ctx, ps[2].ID, store.JiraProjectLinkMutation{
+				Kind:          store.JiraLinkMutationUnbind,
+				JiraProjectID: "1",
+				CheckedAt:     time.Now(),
+			})
+			return err
+		})
+		run("verify", func() error {
+			st := store.JiraProjectLinkStatus{State: store.JiraLinkStateOK}
+			_, err := s.MutateJiraProjectLink(ctx, ps[3].ID, store.JiraProjectLinkMutation{
+				Kind:                     store.JiraLinkMutationVerify,
+				ExpectedServiceAccountID: a.ID,
+				CheckBindingSet:          true,
+				ExpectedBindingIDs:       []string{"1"},
+				Status:                   &st,
+				CheckedAt:                time.Now().Add(time.Second),
+			})
+			return err
+		})
+		run("markall", func() error { _, err := s.MarkAllJiraProjectLinksSiteMismatch(ctx, time.Now()); return err })
+		run("newlink", func() error {
+			p := seedJiraLinkTestProject(t, s, fmt.Sprintf("cn%d", it), fmt.Sprintf("cn%d", it))
+			return s.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+				ProjectID: p.ID, ServiceAccountID: a.ID, AccessLevel: store.JiraAccessLevelRead,
+			})
+		})
+
+		wg.Wait()
+		if ctx.Err() != nil {
+			timeouts++
+		}
+		cancel()
+
+		if _, err := s.GetJiraServiceAccount(bg, a.ID); errors.Is(err, store.ErrNotFound) {
+			n, _ := s.CountJiraProjectLinksByASA(bg, a.ID)
+			require.Zero(t, n, "links must never reference a deleted ASA")
+		}
+	}
+
+	for k := range unexpected {
+		if strings.Contains(k, "deadlock") {
+			t.Errorf("deadlock observed: %s", k)
+		}
+	}
+	require.Empty(t, unexpected, "unexpected concurrency errors: %v", unexpected)
+	require.Zero(t, timeouts)
 }
