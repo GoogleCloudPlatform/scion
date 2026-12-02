@@ -117,9 +117,9 @@ type KubernetesRuntime struct {
 
 	// HomeStorageBackend records the configured home storage backend for
 	// broker capability checks (e.g. HomeStorageNFS). Plain pods leave it
-	// empty or "local". Note: currently populated by factory.go build() from
-	// global settings (flat-host NewKubernetesRuntimeFromClient leaves it
-	// empty and fails safe to unavailable), and Kubernetes ResolveDirs also
+	// empty or "local". Populated by NewKubernetesRuntimeFromClient (covering
+	// both GetRuntime and flat-host construction) from global settings via
+	// config.VersionedSettings.ResolveHomeStorage; Kubernetes ResolveDirs also
 	// requires an NFS workspace mount for broker-local home resolution.
 	HomeStorageBackend string
 
