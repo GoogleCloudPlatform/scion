@@ -175,6 +175,14 @@ func (m *OTelLegacyAdoptedFallbackMetrics) RecordLegacyAdoptedFallback(ctx conte
 	))
 }
 
+// SetLegacyAdoptedFallbackMetrics installs the fallback-use counter.
+func (a *AuthzService) SetLegacyAdoptedFallbackMetrics(m legacyAdoptedFallbackMetrics) {
+	if a == nil {
+		return
+	}
+	a.legacyFallbackMetrics = m
+}
+
 // LegacyAdoptedFallbackUses returns the number of fallback uses since the
 // process started.
 func (a *AuthzService) LegacyAdoptedFallbackUses() int64 {

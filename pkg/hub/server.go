@@ -4297,26 +4297,16 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// With server.hub.perf_trace on, the authorization service gets a store
 	// decorator that counts and times its input reads (perftrace_store.go).
 	// With it off, wrapAuthzStoreForPerfTrace returns s itself.
-	srv.authzService = NewAuthzService(wrapAuthzStoreForPerfTrace(s, cfg.PerfTrace), logging.Subsystem("hub.auth"))
+	srv.authzService = newAuthzServiceWith(
+		wrapAuthzStoreForPerfTrace(s, cfg.PerfTrace),
+		logging.Subsystem("hub.auth"),
+		srv.authzWiring(cfg),
+	)
 	// ptone/scion#2342 (B.3 R6): the same condition that enables dev-token
 	// acceptance and DevUserID seeding below (cfg.DevAuthToken != "") also
 	// gates whether this server currently admits dev_local authority at
 	// all. See devLocalAuthorityEnabled's doc comment (devauth.go).
 	srv.authzService.setDevLocalAuthorityEnabled(cfg.DevAuthToken != "")
-	// Admin test identities (ptone/scion#4240): the authorization
-	// service's admin-kind clamp reads the immutable gate and the test
-	// identity clock through these closures.
-	setAuthzTestAdminTier(srv.authzService,
-		func(kind string) bool { return srv.testAdminTierEnabled(testAdminKind(kind)) },
-		func() time.Time { return srv.testIdentities.clock() })
-	// The test-admin policy refusals decide makes are written to the test
-	// admin audit sink.
-	setAuthzTestAdminPolicyDenied(srv.authzService, func(ctx context.Context, userID, class, subject string) {
-		srv.recordTestAdminPolicyDenial(ctx, userID, class, subject)
-	})
-	srv.authzService.mintDevAuthOverride = cfg.DevAuthToken != ""
-	srv.authzService.saIAMCheckMode = srv.saAssignCheckModeValue
-	srv.wireAgentDelegation()
 
 	// Wire decision logging (remaining-audit P1): an async, non-blocking
 	// writer over the process default handler captured here. Always on.

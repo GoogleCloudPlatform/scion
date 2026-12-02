@@ -95,20 +95,18 @@ var errDelegatedCredentialUnavailable = errors.New("delegated credential status 
 // experiment is off. The middleware answers 401.
 var errDelegatedCredentialRefused = errors.New("delegated credential refused")
 
-// wireAgentDelegation installs the server facts decideAgentDelegation reads.
-func (s *Server) wireAgentDelegation() {
-	if s.authzService == nil {
-		return
-	}
-	s.authzService.agentDelegation = agentDelegationHooks{
-		enabled:  func() bool { return s.experimentEnabled(experiments.AgentDelegation) },
-		audience: s.agentDelegationAudience,
-		reservedIdentity: func(email string) bool {
+// agentDelegationHooks returns the lazy server callbacks decideAgentDelegation
+// reads, passed to AuthzService at construction via Server.authzWiring.
+func (s *Server) agentDelegationHooks() AgentDelegationHooks {
+	return AgentDelegationHooks{
+		Enabled:  func() bool { return s.experimentEnabled(experiments.AgentDelegation) },
+		Audience: s.agentDelegationAudience,
+		ReservedIdentity: func(email string) bool {
 			return s.isTransportIdentity(email)
 		},
-		standing: s.agentStanding,
-		policy:   s.agentDelegationPolicyNarrowing,
-		now:      time.Now,
+		Standing: s.agentStanding,
+		Policy:   s.agentDelegationPolicyNarrowing,
+		Now:      time.Now,
 	}
 }
 

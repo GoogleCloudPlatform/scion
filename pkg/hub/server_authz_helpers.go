@@ -14,7 +14,11 @@
 
 package hub
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+	"time"
+)
 
 // requireWritePermission checks that the authenticated user has the specified
 // permission on the hub resource with an "update" action. It writes an error
@@ -63,5 +67,22 @@ func (s *Server) SetUATIntrinsicMetrics(m uatIntrinsicMetrics) {
 	if s == nil || s.authzService == nil {
 		return
 	}
-	s.authzService.uatIntrinsicMetrics = m
+	s.authzService.SetUATIntrinsicMetrics(m)
+}
+
+// authzWiring builds the construction-time security wiring for s.authzService.
+// All callbacks close over s and read live state lazily at call time.
+func (s *Server) authzWiring(cfg ServerConfig) authzWiring {
+	return authzWiring{
+		MintDevAuthOverride: cfg.DevAuthToken != "",
+		SAIAMCheckMode:      s.saAssignCheckModeValue,
+		AgentDelegation:     s.agentDelegationHooks(),
+		TestAdminTier: TestAdminTierHooks{
+			Enabled: func(kind string) bool { return s.testAdminTierEnabled(testAdminKind(kind)) },
+			Now:     func() time.Time { return s.testIdentities.clock() },
+		},
+		TestAdminDenied: func(ctx context.Context, userID, class, subject string) {
+			s.recordTestAdminPolicyDenial(ctx, userID, class, subject)
+		},
+	}
 }

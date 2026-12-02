@@ -477,20 +477,35 @@ type AuthzService struct {
 
 	// agentDelegation holds the server facts decideAgentDelegation needs
 	// (experiment state, audience, reserved identities, agent standing).
-	// Set once at server construction by Server.wireAgentDelegation. The
-	// zero value denies every delegated request.
-	agentDelegation agentDelegationHooks
+	// Passed at construction via authzWiring. The zero value denies every
+	// delegated request.
+	agentDelegation AgentDelegationHooks
 }
 
-// NewAuthzService creates a new AuthzService.
-func NewAuthzService(s store.Store, logger *slog.Logger) *AuthzService {
+// authzWiring carries the security-relevant server configuration and lazy
+// server callbacks passed to AuthzService at construction. Zero value produces
+// bare-service fail-closed behaviour. Maps 1:1 to authz.Wiring at A3-p4.
+type authzWiring struct {
+	MintDevAuthOverride bool
+	SAIAMCheckMode      func() string
+	AgentDelegation     AgentDelegationHooks
+	TestAdminTier       TestAdminTierHooks
+	TestAdminDenied     func(ctx context.Context, userID, class, subject string)
+}
+
+// newAuthzServiceWith creates an AuthzService wired with w. It is the sole
+// non-test constructor path for AuthzService (maps to authz.New at A3-p4).
+func newAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *AuthzService {
 	svc := &AuthzService{
 		// Every role-binding read of the authorization service goes
 		// through the test-identity grant clamp (authz_test_fixture_clamp.go).
-		store:                   wrapAuthzStoreWithTestFixtureClamp(s),
+		store:                   wrapAuthzStoreWithTestFixtureClampWired(s, w.TestAdminTier, w.TestAdminDenied),
 		logger:                  logger,
 		DecisionAuditSampleRate: 1.0,
 		legacyDeliveryLog:       newDeliveryLogDedup(legacyDeliveryLogDedupSize, legacyDeliveryLogDedupWindow),
+		mintDevAuthOverride:     w.MintDevAuthOverride,
+		saIAMCheckMode:          w.SAIAMCheckMode,
+		agentDelegation:         w.AgentDelegation,
 	}
 	// ptone/scion#2128: personal (user-scoped) skills are a progeny sharing
 	// source keyed on the owning user's bucket (see authz_skill_progeny.go).
@@ -505,6 +520,11 @@ func NewAuthzService(s store.Store, logger *slog.Logger) *AuthzService {
 		}
 	}
 	return svc
+}
+
+// NewAuthzService creates a new AuthzService with zero (fail-closed) wiring.
+func NewAuthzService(s store.Store, logger *slog.Logger) *AuthzService {
+	return newAuthzServiceWith(s, logger, authzWiring{})
 }
 
 // SetDecisionAuditEmitter configures the decision audit emitter.
