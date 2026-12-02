@@ -435,7 +435,10 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 			// not refused. The refusal is synchronous so pushed[] reports it.
 			if unreachable, why := s.isAgentUnreachable(ag); unreachable && !s.canAutoWakeActionAsker(ctx, ag) {
 				fctx, fcancel := finalizationContext(ctx)
-				_ = s.markFailed(fctx, noticeRow.ID, agentUnreachableReason(why))
+				if mfErr := s.markFailed(fctx, noticeRow.ID, agentUnreachableReason(why)); mfErr != nil {
+					slog.WarnContext(ctx, "reactions: mark unreachable notice failed",
+						"message_id", noticeRow.ID, "error", mfErr)
+				}
 				fcancel()
 				state = store.MessageDispatchFailed
 			} else {

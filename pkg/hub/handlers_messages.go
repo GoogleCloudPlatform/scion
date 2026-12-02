@@ -390,7 +390,7 @@ func (s *Server) handleGetMessageDelivery(w http.ResponseWriter, r *http.Request
 
 	status := msg.DeliveryStatus
 	if status == "" {
-		status = store.DeriveDeliveryStatus(msg.DispatchState)
+		status = store.DeriveMessageDeliveryStatus(msg.Type, msg.DispatchState)
 	}
 
 	resp := messageDeliveryStatusResponse{

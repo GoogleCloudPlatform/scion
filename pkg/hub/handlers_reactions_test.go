@@ -3236,3 +3236,25 @@ func TestChatReactions_NoticeToStoppedOrSuspendedAgentIsRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestChatReactions_HistoryRowDeliveryEndpointReportsNoStatus(t *testing.T) {
+	f := setupReactionTest(t)
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.ChatReactions:         true,
+		experiments.MessageDeliveryStatus: true,
+	})
+
+	rec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+f.targetID+"/reactions/+1", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var resp reactionChangeResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.NotEmpty(t, resp.HistoryMessageID)
+
+	rr := doRequestAsUser(t, f.srv, f.alice, http.MethodGet, "/api/v1/messages/"+resp.HistoryMessageID+"/delivery", nil)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &got))
+	assert.Equal(t, store.MessageDispatchNoRecipient, got["dispatchState"])
+	assert.Empty(t, got["deliveryStatus"], "a reaction history row must not report a failed delivery")
+}
