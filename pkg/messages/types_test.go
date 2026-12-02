@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestValidateType(t *testing.T) {
@@ -695,5 +696,170 @@ func TestMentionedUserIDs_JSONIgnored(t *testing.T) {
 	}
 	if len(decoded.MentionedUserIDs) != 0 {
 		t.Fatalf("decoded MentionedUserIDs = %v; want empty", decoded.MentionedUserIDs)
+	}
+}
+
+func TestLogAttrs_TruncatesLargeMessageContent(t *testing.T) {
+	const maxBound = 1024
+	const suffix = "...[truncated]"
+
+	attrsMap := func(attrs []any) map[string]any {
+		kv := make(map[string]any, len(attrs)/2)
+		for i := 0; i+1 < len(attrs); i += 2 {
+			if k, ok := attrs[i].(string); ok {
+				kv[k] = attrs[i+1]
+			}
+		}
+		return kv
+	}
+
+	t.Run("at bound is kept verbatim", func(t *testing.T) {
+		body := strings.Repeat("a", maxBound)
+		m := &StructuredMessage{
+			Version:   Version,
+			Sender:    "user:alice",
+			Recipient: "agent:dev",
+			Msg:       body,
+			Type:      TypeInstruction,
+		}
+		kv := attrsMap(m.LogAttrs())
+		if got, _ := kv["message_content"].(string); got != body {
+			t.Fatalf("message_content len = %d, want exact %d", len(got), len(body))
+		}
+		if _, hasTrunc := kv["message_content_truncated"]; hasTrunc {
+			t.Errorf("message_content_truncated should be omitted when within bound")
+		}
+		if _, hasLen := kv["message_content_len"]; hasLen {
+			t.Errorf("message_content_len should be omitted when within bound")
+		}
+	})
+
+	t.Run("large 1 MiB body is bounded and drops tail", func(t *testing.T) {
+		const sentinel = "TAIL_SENTINEL_MUST_NOT_APPEAR"
+		body := strings.Repeat("a", 1024*1024-len(sentinel)) + sentinel
+		m := &StructuredMessage{
+			Version:     Version,
+			Sender:      "user:alice",
+			Recipient:   "all",
+			Msg:         body,
+			Type:        TypeInstruction,
+			Broadcasted: true,
+		}
+		kv := attrsMap(m.LogAttrs())
+		got, ok := kv["message_content"].(string)
+		if !ok {
+			t.Fatalf("message_content missing or non-string: %T", kv["message_content"])
+		}
+		if len(got) > maxBound+len(suffix) {
+			t.Fatalf("message_content len = %d exceeds bound %d", len(got), maxBound+len(suffix))
+		}
+		if strings.Contains(got, sentinel) {
+			t.Errorf("message_content must not contain tail sentinel")
+		}
+		if !strings.HasSuffix(got, suffix) {
+			t.Errorf("message_content = %q, want suffix %q", got[max(0, len(got)-32):], suffix)
+		}
+		if kv["message_content_truncated"] != true {
+			t.Errorf("message_content_truncated = %v, want true", kv["message_content_truncated"])
+		}
+		if kv["message_content_len"] != len(body) {
+			t.Errorf("message_content_len = %v, want %d", kv["message_content_len"], len(body))
+		}
+	})
+
+	t.Run("multi-byte UTF-8 rune boundary preserved", func(t *testing.T) {
+		// 3-byte UTF-8 runes crossing the 1024-byte boundary (1024 % 3 == 1).
+		body := strings.Repeat("世", maxBound)
+		m := &StructuredMessage{
+			Version:   Version,
+			Sender:    "user:alice",
+			Recipient: "agent:dev",
+			Msg:       body,
+			Type:      TypeInstruction,
+		}
+		kv := attrsMap(m.LogAttrs())
+		got, _ := kv["message_content"].(string)
+		if !utf8.ValidString(got) {
+			t.Fatalf("truncated message_content is not valid UTF-8")
+		}
+		if len(got) > maxBound+len(suffix) {
+			t.Fatalf("message_content len = %d exceeds bound %d", len(got), maxBound+len(suffix))
+		}
+		if kv["message_content_truncated"] != true {
+			t.Errorf("message_content_truncated = %v, want true", kv["message_content_truncated"])
+		}
+		if kv["message_content_len"] != len(body) {
+			t.Errorf("message_content_len = %v, want %d", kv["message_content_len"], len(body))
+		}
+	})
+}
+
+func TestTruncateLogContent(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		maxBytes int
+		want     string
+	}{
+		{
+			name:     "shorter than maxBytes returned unchanged",
+			input:    "hello",
+			maxBytes: 10,
+			want:     "hello",
+		},
+		{
+			name:     "equal to maxBytes returned unchanged",
+			input:    "hello",
+			maxBytes: 5,
+			want:     "hello",
+		},
+		{
+			name:     "empty string with zero maxBytes returned unchanged",
+			input:    "",
+			maxBytes: 0,
+			want:     "",
+		},
+		{
+			name:     "non-empty string with zero maxBytes returns suffix",
+			input:    "hello",
+			maxBytes: 0,
+			want:     logContentTruncatedSuffix,
+		},
+		{
+			name:     "negative maxBytes returns suffix",
+			input:    "hello",
+			maxBytes: -5,
+			want:     logContentTruncatedSuffix,
+		},
+		{
+			name:     "ascii truncated at maxBytes",
+			input:    "hello world",
+			maxBytes: 5,
+			want:     "hello" + logContentTruncatedSuffix,
+		},
+		{
+			name:     "utf8 cut backs up to rune boundary",
+			input:    "世世世", // 9 bytes (3 bytes per rune)
+			maxBytes: 4,     // mid-rune; should back up to 3
+			want:     "世" + logContentTruncatedSuffix,
+		},
+		{
+			name:     "utf8 cut smaller than first rune",
+			input:    "世a", // first rune is 3 bytes
+			maxBytes: 2,
+			want:     logContentTruncatedSuffix,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := truncateLogContent(tc.input, tc.maxBytes)
+			if got != tc.want {
+				t.Errorf("truncateLogContent(%q, %d) = %q, want %q", tc.input, tc.maxBytes, got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("truncateLogContent(%q, %d) produced invalid UTF-8: %q", tc.input, tc.maxBytes, got)
+			}
+		})
 	}
 }
