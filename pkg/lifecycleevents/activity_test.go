@@ -77,6 +77,17 @@ func TestDeriveActivityChanged(t *testing.T) {
 		}
 	})
 
+	t.Run("free-text prior activity omits previous_activity", func(t *testing.T) {
+		p := Derive(runningFacts("free text status note", string(state.ActivityCompleted)))
+		if len(p.Events) != 1 {
+			t.Fatalf("got %d events (%+v), want 1", len(p.Events), p.Events)
+		}
+		ev := p.Events[0]
+		if ev.Transition != tc.TransitionActivityChanged || ev.Activity != tc.ActivityCompleted || ev.PreviousActivity != "" {
+			t.Errorf("unexpected planned event: %+v", ev)
+		}
+	})
+
 	t.Run("unchanged completed emits nothing", func(t *testing.T) {
 		p := Derive(runningFacts(string(state.ActivityCompleted), string(state.ActivityCompleted)))
 		if len(p.Events) != 0 {

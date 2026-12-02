@@ -85,7 +85,15 @@ func TestLifecycleActivityChanged_TaskCompleted(t *testing.T) {
 	})
 	assert.Len(t, f.events(a.ID), 3, "unchanged completed activity must not emit again")
 
-	// Non-running agent status write with ActivityCompleted produces no activity_changed.
+	// Non-running agent status write with ActivityCompleted produces no
+	// activity_changed. Move back to working before stopping so the stopped
+	// row's activity is not already "completed" (making the assertion depend
+	// on the running-phase gate rather than BeforeActivity == AfterActivity).
+	f.status(ctx, a.ID, store.AgentStatusUpdate{
+		Activity:     string(state.ActivityWorking),
+		ReportSource: store.StatusReportSourceAgent,
+		ReportRunID:  "R1",
+	})
 	f.stopRecord(a.ID, "R1", string(state.PhaseStopped))
 	require.Len(t, f.events(a.ID), 4)
 	f.status(ctx, a.ID, store.AgentStatusUpdate{

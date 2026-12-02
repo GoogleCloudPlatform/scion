@@ -727,15 +727,17 @@ func (f Facts) derivePhase(plan *Plan, s bool) {
 
 // isEmittedActivity reports whether entering activity emits an
 // activity_changed lifecycle event. Only low-frequency milestone activities
-// are emitted (currently ActivityCompleted) to avoid flooding the lifecycle
-// outbox, cursor table, and analytics log with high-frequency
-// working/thinking/executing/idle/blocked churn.
+// are emitted (currently telemetrycontract.ActivityCompleted) to avoid
+// flooding the lifecycle outbox, cursor table, and analytics log with
+// high-frequency working/thinking/executing/idle/blocked churn.
 func isEmittedActivity(activity string) bool {
-	return state.Activity(activity) == state.ActivityCompleted
+	return activity == telemetrycontract.ActivityCompleted
 }
 
 // deriveActivity emits activity_changed on status writes when a running
 // agent's activity transitions into an emitted milestone activity.
+// PreviousActivity is populated only when the prior stored activity is a
+// valid state.Activity value; unvalidated free-text values are omitted.
 func (f Facts) deriveActivity(plan *Plan) {
 	if f.Op != store.AgentWriteStatus || groupOf(f.AfterPhase) != groupRun {
 		return
@@ -743,11 +745,15 @@ func (f Facts) deriveActivity(plan *Plan) {
 	if f.AfterActivity == f.BeforeActivity || !isEmittedActivity(f.AfterActivity) {
 		return
 	}
+	prev := ""
+	if state.Activity(f.BeforeActivity).IsValid() {
+		prev = f.BeforeActivity
+	}
 	plan.Events = append(plan.Events, Planned{
 		Transition:       telemetrycontract.TransitionActivityChanged,
 		Row:              RowAfter,
 		Activity:         f.AfterActivity,
-		PreviousActivity: f.BeforeActivity,
+		PreviousActivity: prev,
 	})
 }
 
