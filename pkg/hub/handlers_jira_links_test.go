@@ -997,8 +997,8 @@ func TestJiraLinksAPI_PreviousSiteBindingConflictAndSameKeyReproof(t *testing.T)
 
 	// Add ABC=10000 on site A.
 	fa.mu.Lock()
-	fa.projects["token-rw"]["ABC"] = map[string]string{"id": "10000", "key": "ABC", "name": "Alpha"}
-	fa.projects["token-rw"]["10000"] = map[string]string{"id": "10000", "key": "ABC", "name": "Alpha"}
+	fa.projects["tok-rw"]["ABC"] = `{"id":"10000","key":"ABC","name":"Alpha"}`
+	fa.projects["tok-rw"]["10000"] = `{"id":"10000","key":"ABC","name":"Alpha"}`
 	fa.mu.Unlock()
 
 	require.Equal(t, http.StatusOK, doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
@@ -1019,7 +1019,7 @@ func TestJiraLinksAPI_PreviousSiteBindingConflictAndSameKeyReproof(t *testing.T)
 
 	// Site B has XYZ with colliding numeric id 10000.
 	fa.mu.Lock()
-	fa.projects["token-rw"]["XYZ"] = map[string]string{"id": "10000", "key": "XYZ", "name": "Xray"}
+	fa.projects["tok-rw"]["XYZ"] = `{"id":"10000","key":"XYZ","name":"Xray"}`
 	fa.mu.Unlock()
 
 	time.Sleep(2 * time.Millisecond)

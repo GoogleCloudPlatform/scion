@@ -175,10 +175,18 @@ func (s *Server) effectiveJiraConfig() JiraServerConfig {
 //     YAML mode has no hub_settings revision counter; persistJiraConfigToYAML
 //     serializes file writes with config.LockSettingsDir on the single-node hub.
 func (s *Server) authoritativeJiraConfigWithRevision(ctx context.Context) (JiraServerConfig, int64, error) {
-	if s.GetOperationalSettings() == nil || s.store == nil {
+	ops := s.GetOperationalSettings()
+	if ops == nil {
 		return s.effectiveJiraConfig(), -1, nil
 	}
-	setting, err := s.store.GetHubSetting(ctx, "jira")
+	hsStore := ops.store
+	if hsStore == nil {
+		hsStore = s.store
+	}
+	if hsStore == nil {
+		return s.effectiveJiraConfig(), -1, nil
+	}
+	setting, err := hsStore.GetHubSetting(ctx, "jira")
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return s.effectiveJiraConfig(), 0, nil

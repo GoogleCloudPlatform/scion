@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -3126,13 +3127,18 @@ func TestJiraLinksAPI_ForceSiteChangeRebindUpdatedAndSiteChanged409(t *testing.T
 // 409 version_conflict instead of silently reverting the site back to A.
 func TestJiraSiteAPI_ConcurrentSiteChangePreventsStaleToggleRevert(t *testing.T) {
 	var hooks *hubstorefakes.HookStore
-	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
-		hooks = &hubstorefakes.HookStore{Store: inner}
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, flt *storeFaultSwitch) *hubstorefakes.HookStore {
+		hooks = &hubstorefakes.HookStore{Store: inner, Fault: flt}
 		return hooks
 	})
-	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
-
-	ops := NewOperationalSettings(hooks, nil, nil, nil)
+	ctx := context.Background()
+	rawExp, err := json.Marshal(map[string]any{"overrides": map[string]bool{experiments.JiraIntegration: true}})
+	require.NoError(t, err)
+	_, err = s.UpsertHubSetting(ctx, "experiments", rawExp, "test", -1, "managed")
+	require.NoError(t, err)
+	ops := NewOperationalSettings(hooks, emptyKoanf(), emptyKoanf())
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
 	srv.SetOperationalSettings(ops)
 
 	const (
@@ -3149,7 +3155,6 @@ func TestJiraSiteAPI_ConcurrentSiteChangePreventsStaleToggleRevert(t *testing.T)
 	require.Equal(t, http.StatusOK, initRec.Code, initRec.Body.String())
 
 	// Seed a linked project so a site change without ?force=true would be 409.
-	ctx := context.Background()
 	asa := &store.JiraServiceAccount{
 		Name: "asa-r5o1", ClientID: "cid-r5o1", AccountID: "712020:r5o1", DisplayName: "R5O1",
 		GrantedScopes: []string{"read:jira-work"},
@@ -3175,8 +3180,7 @@ func TestJiraSiteAPI_ConcurrentSiteChangePreventsStaleToggleRevert(t *testing.T)
 		}
 		return hooks.Store.UpsertHubSetting(hCtx, section, value, updatedBy, expectedRevision, origin)
 	}
-	fault.Enable()
-	defer fault.Disable()
+	fault.Arm()
 
 	toggleRec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/jira", map[string]any{
 		"mcp_enabled": false,
