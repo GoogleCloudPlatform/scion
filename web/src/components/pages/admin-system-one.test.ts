@@ -1030,14 +1030,15 @@ describe('scion-page-admin-system-one', () => {
   });
 
   it('renders served_version_mismatch note label in probe result', async () => {
-    installFetch((path, init) => {
-      if (path === '/api/v1/admin/system-one/instances' && (!init?.method || init.method === 'GET')) {
-        return Promise.resolve(json({ instances: [SAMPLE_INSTANCES[0]] }));
-      }
+    setFeatureFlag(SYSTEM_ONE_FLAG, true);
+    apiFetch.mockImplementation((path: string, init?: RequestInit) => {
       if (path === '/api/v1/admin/system-one/adapters') {
-        return Promise.resolve(json({ adapters: [] }));
+        return Promise.resolve(json({ adapters: SAMPLE_ADAPTERS }));
       }
-      if (path === '/api/v1/admin/system-one/instances/gemini-named/projects') {
+      if (path === '/api/v1/admin/system-one/instances') {
+        return Promise.resolve(json({ instances: SAMPLE_INSTANCES, totalCount: 3 }));
+      }
+      if (path === '/api/v1/projects') {
         return Promise.resolve(
           json({ projects: [{ id: 'proj-1', name: 'Alpha', slug: 'alpha' }] })
         );
