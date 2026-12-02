@@ -199,7 +199,7 @@ If you don't need to build from source, `scripts/single-node-vm/deploy.sh` stand
 ./scripts/single-node-vm/deploy.sh --version v0.5.0   # pin a release
 ```
 
-The wizard asks for the Hub name, region, machine size, disk size, chat plugins, container image source, admin email, and **update policy**.
+The wizard asks for the Hub name, region, machine size, disk size, chat plugins, container image source, admin email, and **update policy**. When you select chat plugins, `deploy.sh` installs their binaries into `/home/scion/.scion/plugins/broker/` and registers each one under `server.plugins.broker` in `settings.yaml` (omitting `server.plugins` when none are selected) so the Hub loads them on startup; plugins without credentials yet log a configure error without blocking Hub startup so you can add tokens afterward.
 
 **Headless installs.** Pass `--config <file>` to pre-answer the wizard from JSON. This is intended for non-interactive and agent-driven installs:
 

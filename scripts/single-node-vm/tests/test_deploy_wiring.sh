@@ -33,7 +33,7 @@ INSTANCE_NAME="scion-hub-${HUB}"
 # fixture shape); tier-on create tests must override to "registry" plus
 # a real-looking path, since the tier now refuses source=build.
 base_config_json() {
-  local hub="$1" extra="${2:-}" image_source="${3:-build}" image_registry="${4:-}"
+  local hub="$1" extra="${2:-}" image_source="${3:-build}" image_registry="${4:-}" chat_plugins_json="${5:-[]}"
   cat <<EOF
 {
   "hub_name": "${hub}",
@@ -41,7 +41,7 @@ base_config_json() {
   "region": "us-central1",
   "machine_size": "small",
   "disk_size_gb": 200,
-  "chat_plugins": [],
+  "chat_plugins": ${chat_plugins_json},
   "container_images": {"source": "${image_source}", "registry": "${image_registry}", "force_rebuild": false},
   "admin_email": "admin@example.com",
   "update_policy": "auto",
@@ -2999,4 +2999,60 @@ test_deploy_rerun_existing_hub_env_keeps_base_url_sources() {
   assert_eq "0" "$?" "the Phase 5 settings.yaml write must parse as YAML"
   assert_eq "<missing>" "$(_json_get "$proxy_json" server.hub.host)" \
     "the Phase 5 write on a re-run drops the bind as well"
+}
+
+# =====================================================================
+# Chat plugins registration in settings.yaml (ptone/scion#7175).
+# =====================================================================
+
+test_deploy_create_chat_plugins_writes_server_plugins_in_both_settings_files() {
+  fresh_gcloud_state
+  run_deploy_create_to_proxy_settings_yaml \
+    "$(base_config_json "$HUB" "" "registry" "us-docker.pkg.dev/demo-project/scion" '["discord", "slack", "discord"]')"
+  assert_eq "true" "$DEPLOY_REACHED_SETTINGS_YAML" \
+    "a chat_plugins create must reach the Phase-5 proxy-mode settings.yaml write"
+  local log n yaml json mode
+  log="$(gcloud_log)"
+  assert_eq "2" "$(echo "$log" | grep -c "<< 'SETTINGSEOF'" || true)" \
+    "a create through Phase 5 must write settings.yaml twice (Phase 3 bootstrap, then Phase 5 proxy mode)"
+  for n in 1 2; do
+    if [[ "$n" == 1 ]]; then mode="dev"; else mode="proxy"; fi
+    yaml="$(_settings_heredoc_nth "$log" "$n")"
+    assert_eq "1" "$(printf '%s\n' "$yaml" | grep -cE '^[[:space:]]*discord:[[:space:]]*\{\}[[:space:]]*$' || true)" \
+      "${mode}-mode write: duplicate discord selection must appear exactly once in raw YAML"
+    assert_eq "1" "$(printf '%s\n' "$yaml" | grep -cE '^[[:space:]]*slack:[[:space:]]*\{\}[[:space:]]*$' || true)" \
+      "${mode}-mode write: slack selection must appear exactly once in raw YAML"
+    json="$(_settings_yaml_json "$yaml")"
+    assert_eq "0" "$?" "the ${mode}-mode settings.yaml write with chat_plugins must parse as YAML"
+    assert_eq "{}" "$(_json_get "$json" server.plugins.broker.discord)" \
+      "${mode}-mode write: server.plugins.broker.discord must be registered"
+    assert_eq "{}" "$(_json_get "$json" server.plugins.broker.slack)" \
+      "${mode}-mode write: server.plugins.broker.slack must be registered"
+    assert_eq "<missing>" "$(_json_get "$json" server.plugins.broker.telegram)" \
+      "${mode}-mode write: unselected chat plugin must not be registered"
+    assert_eq "<missing>" "$(_json_get "$json" server.plugins.broker.teams)" \
+      "${mode}-mode write: unselected chat plugin must not be registered"
+  done
+}
+
+test_deploy_create_chat_plugins_empty_omits_server_plugins() {
+  fresh_gcloud_state
+  run_deploy_create_to_proxy_settings_yaml \
+    "$(base_config_json "$HUB" "" "registry" "us-docker.pkg.dev/demo-project/scion" '[]')"
+  assert_eq "true" "$DEPLOY_REACHED_SETTINGS_YAML" \
+    "an empty chat_plugins create must reach the Phase-5 proxy-mode settings.yaml write"
+  local log n yaml json mode
+  log="$(gcloud_log)"
+  assert_eq "2" "$(echo "$log" | grep -c "<< 'SETTINGSEOF'" || true)" \
+    "a create through Phase 5 must write settings.yaml twice (Phase 3 bootstrap, then Phase 5 proxy mode)"
+  for n in 1 2; do
+    if [[ "$n" == 1 ]]; then mode="dev"; else mode="proxy"; fi
+    yaml="$(_settings_heredoc_nth "$log" "$n")"
+    assert_not_contains "$yaml" "plugins:" \
+      "${mode}-mode write: empty chat_plugins must not emit a plugins: key"
+    json="$(_settings_yaml_json "$yaml")"
+    assert_eq "0" "$?" "the ${mode}-mode settings.yaml write with empty chat_plugins must parse as YAML"
+    assert_eq "<missing>" "$(_json_get "$json" server.plugins)" \
+      "${mode}-mode write: empty chat_plugins must leave server.plugins absent"
+  done
 }

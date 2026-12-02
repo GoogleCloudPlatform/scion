@@ -803,6 +803,11 @@ Key settings:
 - `storage.local_path` — all workspace data stored on the VM's local disk.
 - `secrets.backend: local` — secrets are read from `hub.env` on disk, not from
   GCP Secret Manager.
+- `plugins.broker.<name>` — written only when one or more chat plugins are
+  selected (see [Chat Plugins](#chat-plugins)). Each selected plugin gets an
+  empty map entry (`<name>: {}`) so the Hub discovers and loads its binary from
+  `/home/scion/.scion/plugins/broker/`. Omitted entirely when no chat plugins
+  are selected.
 - `auth.mode: proxy` — the Hub trusts the IAP proxy header for user identity.
 - `auth.proxy.iap.audience` — the IAP audience string, computed automatically
   from the project number, region, and proxy service name.
@@ -916,6 +921,25 @@ installed to `/home/scion/.scion/plugins/broker/`. Each plugin runs as a
 broker plugin within the Hub process. Like the main binary, each plugin
 tarball is verified against the release's `SHA256SUMS` asset before
 installation (see [Quick Start](#quick-start)).
+
+When one or more plugins are selected, `deploy.sh` also registers them under
+`server.plugins.broker` in `/home/scion/.scion/settings.yaml` (in both the
+Phase 3 bootstrap write and the Phase 5 proxy-auth write, idempotently on
+re-runs), for example:
+
+```yaml
+server:
+  plugins:
+    broker:
+      discord: {}
+      slack: {}
+```
+
+When no chat plugins are selected, no `server.plugins` key is written. A
+registered plugin that does not have its credentials configured yet logs a
+configuration error on startup while the Hub continues starting, so you can
+add tokens and configure the integration afterward.
+
 When the Hub later updates itself, it updates these plugins to the same
 release (see [Chat plugins and updates](#chat-plugins-and-updates)).
 
