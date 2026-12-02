@@ -124,7 +124,7 @@ func entMessageToStore(e *ent.Message) *store.Message {
 		DeliveredAt:           timePtrUTC(e.DeliveredAt),
 		DeliveringAt:          timePtrUTC(e.DeliveringAt),
 		DeliveryOutcome:       parseDeliveryOutcome(e.DeliveryOutcome),
-		DeliveryStatus:        store.DeriveDeliveryStatus(e.DispatchState),
+		DeliveryStatus:        store.DeriveMessageDeliveryStatus(e.Type, e.DispatchState),
 		DispatchFailureReason: e.DispatchFailureReason,
 		HoldUntil:             timePtrUTC(e.HoldUntil),
 		HoldLaunchID:          derefString(e.HoldLaunchID),

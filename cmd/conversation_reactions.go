@@ -190,7 +190,11 @@ func formatReactionHistoryLine(msg *store.Message) string {
 	var targetPart string
 	if ev.TargetMessageID != "" {
 		shortID := shortReactionTargetID(ev.TargetMessageID)
-		if targetActor := stripReactionActorPrefix(ev.TargetSender); targetActor != "" {
+		targetActor := ev.TargetSenderName
+		if targetActor == "" {
+			targetActor = stripReactionActorPrefix(ev.TargetSender)
+		}
+		if targetActor != "" {
 			targetPart = fmt.Sprintf(" on %s's message %s", targetActor, shortID)
 		} else {
 			targetPart = fmt.Sprintf(" on message %s", shortID)

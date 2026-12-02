@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 )
 
@@ -75,6 +76,7 @@ func runConversationReact(cmd *cobra.Command, args []string) error {
 
 	messageID := args[1]
 	emoji := args[2]
+	display := reactionDisplayEmoji(emoji)
 
 	var resp *hubclient.ReactionChangeResponse
 	if convReactRemove {
@@ -96,19 +98,29 @@ func runConversationReact(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
 	if convReactRemove {
 		if resp.Changed {
-			_, _ = fmt.Fprintf(out, "Removed %s from message %s\n", emoji, messageID)
+			_, _ = fmt.Fprintf(out, "Removed %s from message %s\n", display, messageID)
 		} else {
-			_, _ = fmt.Fprintf(out, "No %s reaction to remove on message %s\n", emoji, messageID)
+			_, _ = fmt.Fprintf(out, "No %s reaction to remove on message %s\n", display, messageID)
 		}
 	} else {
 		if resp.Changed {
-			_, _ = fmt.Fprintf(out, "Reacted %s to message %s\n", emoji, messageID)
+			_, _ = fmt.Fprintf(out, "Reacted %s to message %s\n", display, messageID)
 		} else {
-			_, _ = fmt.Fprintf(out, "Already reacted %s to message %s\n", emoji, messageID)
+			_, _ = fmt.Fprintf(out, "Already reacted %s to message %s\n", display, messageID)
 		}
 	}
 	if summary := formatReactionSummaryLine(&resp.Reactions); summary != "" {
 		_, _ = fmt.Fprintln(out, summary)
 	}
 	return nil
+}
+
+// reactionDisplayEmoji returns the canonical glyph for a typed emoji token
+// (glyph or shortcode), so output is the same whichever form was typed. The
+// hub rejects an unknown token, so the typed form only survives on that path.
+func reactionDisplayEmoji(token string) string {
+	if glyph, _, ok := webchat.NormalizeReactionEmoji(token); ok {
+		return glyph
+	}
+	return token
 }
