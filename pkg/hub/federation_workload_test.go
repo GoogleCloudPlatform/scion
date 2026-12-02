@@ -1195,7 +1195,7 @@ func TestListAndGetFederatedWorkloads_AuthzAndResponses(t *testing.T) {
 	_, err := st.LinkFederatedIdentity(ctx, person.ID, personIssuer, "person-sub-list", personEmail)
 	require.NoError(t, err)
 
-	// Register two workloads.
+	// Register two service-class workloads and one peer-hub agent-class workload.
 	reg1 := doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
 		Issuer:      workloadTestSAIssuer,
 		Subject:     "100000000000000000001",
@@ -1214,13 +1214,23 @@ func TestListAndGetFederatedWorkloads_AuthzAndResponses(t *testing.T) {
 	var wl2 FederatedWorkloadResponse
 	require.NoError(t, json.Unmarshal(reg2.Body.Bytes(), &wl2))
 
-	// List returns only the two workloads, with subjects and classes, and no marker.
+	reg3 := doRequest(t, srv, http.MethodPost, "/api/v1/admin/federated-workloads", RegisterFederatedWorkloadRequest{
+		Issuer:      workloadTestHubIssuer,
+		Subject:     "peer-agent-uuid-1",
+		DisplayName: "Peer Coordinator",
+	})
+	require.Equal(t, http.StatusCreated, reg3.Code, reg3.Body.String())
+	var wl3 FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(reg3.Body.Bytes(), &wl3))
+	assert.Equal(t, "agent", wl3.Class)
+
+	// List returns only the three workloads, with subjects and classes, and no marker.
 	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads", nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), "fed+wl-")
 	var listResp ListFederatedWorkloadsResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
-	require.Len(t, listResp.Workloads, 2)
+	require.Len(t, listResp.Workloads, 3)
 	byID := map[string]FederatedWorkloadResponse{}
 	for _, w := range listResp.Workloads {
 		byID[w.ID] = w
@@ -1231,8 +1241,11 @@ func TestListAndGetFederatedWorkloads_AuthzAndResponses(t *testing.T) {
 	assert.Equal(t, wl2.Subject, byID[wl2.ID].Subject)
 	assert.Equal(t, "service", byID[wl2.ID].Class)
 	assert.Equal(t, "CI Deploy", byID[wl2.ID].DisplayName)
+	assert.Equal(t, wl3.Subject, byID[wl3.ID].Subject)
+	assert.Equal(t, "agent", byID[wl3.ID].Class)
+	assert.Equal(t, "Peer Coordinator", byID[wl3.ID].DisplayName)
 
-	// Get by ID returns 200 for a workload, with no marker.
+	// Get by ID returns 200 for both service and agent workloads, with no marker.
 	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads/"+wl2.ID, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), "fed+wl-")
@@ -1242,6 +1255,35 @@ func TestListAndGetFederatedWorkloads_AuthzAndResponses(t *testing.T) {
 	assert.Equal(t, wl2.Subject, got.Subject)
 	assert.Equal(t, "service", got.Class)
 	assert.Equal(t, store.UserStatusActive, got.Status)
+
+	rec = doRequest(t, srv, http.MethodGet, "/api/v1/admin/federated-workloads/"+wl3.ID, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "fed+wl-")
+	var gotAgent FederatedWorkloadResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &gotAgent))
+	assert.Equal(t, wl3.ID, gotAgent.ID)
+	assert.Equal(t, wl3.Subject, gotAgent.Subject)
+	assert.Equal(t, "agent", gotAgent.Class)
+	assert.Equal(t, store.UserStatusActive, gotAgent.Status)
+
+	// Grant the peer-hub agent workload on a project and verify ProjectVisitor.WorkloadClass == "agent".
+	proj := &store.Project{ID: tid("wl-list-proj"), Name: "WL List Proj", Slug: "wl-list-proj"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+	grantRec := doRequest(t, srv, http.MethodPost, "/api/v1/projects/"+proj.ID+"/visitors", AddProjectVisitorRequest{
+		Issuer:  workloadTestHubIssuer,
+		Subject: wl3.Subject,
+	})
+	require.Equal(t, http.StatusCreated, grantRec.Code, grantRec.Body.String())
+	listVisRec := doRequest(t, srv, http.MethodGet, "/api/v1/projects/"+proj.ID+"/visitors", nil)
+	require.Equal(t, http.StatusOK, listVisRec.Code, listVisRec.Body.String())
+	assert.NotContains(t, listVisRec.Body.String(), "fed+wl-")
+	var visResp ListProjectVisitorsResponse
+	require.NoError(t, json.Unmarshal(listVisRec.Body.Bytes(), &visResp))
+	require.Len(t, visResp.Visitors, 1)
+	assert.Equal(t, projectVisitorPrincipalWorkload, visResp.Visitors[0].Principal)
+	assert.Equal(t, "agent", visResp.Visitors[0].WorkloadClass)
+	assert.Equal(t, wl3.Subject, visResp.Visitors[0].Subject)
+	assert.Empty(t, visResp.Visitors[0].Email)
 
 	// Get by ID returns 404 for unknown ID, human user, person visitor, empty or nested path.
 	for _, path := range []string{

@@ -119,7 +119,7 @@ server:
     enabled: true
     trusted_issuers:
       - issuer_url: "https://peer-hub.example.com"
-        issuer_type: "hub"
+        issuer_type: "hub" # or omitted (defaults to "hub")
         expected_audience: "https://hub.example.com"
         allowed_projects: ["peer-project-uuid"]
         allowed_root_users: ["alice@example.com"]
@@ -221,7 +221,7 @@ repository_owner_id:12345678:repository_id:987654321:ref:refs/heads/main:job_wor
 :::danger[Never register `pull_request` subjects — and watch `pull_request_target`]
 Never register a `pull_request` subject (for example `repo:ORG/REPO:pull_request` or `...:ref:refs/pull/123/merge`). While fork pull requests normally do not receive `id-token: write`, any same-repository pull request branch can mint a `pull_request` subject without naming a protected branch. The Hub **refuses** any subject containing a `:`-separated `pull_request` segment or a `refs/pull/` reference at registration (`400 Bad Request`).
 
-Be equally careful with **`pull_request_target`**: workflows triggered by `pull_request_target` run in the context of the base branch (`ref:refs/heads/main`) with `id-token: write` available. Including `job_workflow_ref` (or a protected `environment` requiring reviewer approval) in your custom subject template ensures a `pull_request_target` workflow cannot impersonate your deploy workflow.
+Be equally careful with **`pull_request_target`**: workflows triggered by `pull_request_target` run in the context of the base branch (`ref:refs/heads/main`) with `id-token: write` available. Including `job_workflow_ref` (or a protected `environment` requiring reviewer approval) in your custom subject template ensures a `pull_request_target` workflow cannot impersonate your deploy workflow — and the deploy workflow itself must never trigger on `pull_request_target`.
 :::
 
 ### 3. Register and grant the CI workload
