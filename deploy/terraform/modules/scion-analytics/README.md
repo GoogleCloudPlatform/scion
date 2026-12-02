@@ -209,19 +209,31 @@ running under a dedicated curation service account:
      `curation_event_quarantine`, and merges valid rows into
      `curated_usage_events` / `curated_lifecycle_events`.
 - **Schedule, overlap window, and end-to-end latency:**
-  - `warehouse_curation_schedule` defaults to `"every 1 hours"`. BigQuery DTS
-    anchors simple `"every N hours"` schedules to config creation time rather
-    than top-of-hour; release activation relies on count-verified completeness
-    rather than a fixed minute offset between DTS loads and curation. Operators
-    who need a custom schedule can override `warehouse_curation_schedule`.
+  - `warehouse_curation_schedule` defaults to
+    `"every 1 hours from 00:30 to 23:30"` (hourly at `:30` past each UTC hour,
+    offset from synchronized top-of-hour DTS loads). BigQuery Scheduled Queries
+    use the App Engine custom-schedule syntax referenced by
+    `TransferConfig.schedule`
+    (https://cloud.google.com/bigquery/docs/scheduling-queries — *"For details
+    about valid schedules including custom intervals, see the schedule field
+    under Resource: TransferConfig"* — and
+    https://cloud.google.com/appengine/docs/legacy/standard/python/config/cronref
+    — *"For the `every 5 minutes from 10:00 to 14:00` schedule, the first job
+    starts running at `10:00`, and then every 5 minutes thereafter"*). Note that
+    `warehouse_transfer_schedule` defaults to `"every 1 hours"` (anchored to
+    transfer creation time; operators who want an exact 30-minute offset can set
+    `warehouse_transfer_schedule = "every 1 hours synchronized"`). Correctness
+    never depends on schedule alignment because Track 2 activation is
+    count-verified.
   - `warehouse_curation_overlap_hours` defaults to `24`. Because `raw_*` tables
     use `DAY` ingestion-time partitions (`_PARTITIONTIME` is truncated to UTC
     midnight), an overlap of at least 24 hours ensures the prior UTC day's
     partition is always re-scanned for late writes or backfills.
-  - Typical end-to-end latency from GCS landing to curated visibility is up to
-    ~1–2 hours (DTS load interval + curation interval; longer if a run's chunks
-    span multiple DTS runs, in which case the release waits until all chunks
-    match `expected_row_count`).
+  - Typical end-to-end latency from GCS landing to curated visibility is ~30–90
+    minutes when DTS loads are synchronized at `:00` and curation runs at `:30`
+    (up to ~1–2 hours with creation-anchored DTS loads, or longer if a run's
+    chunks span multiple DTS runs, in which case the release waits until all
+    chunks match `expected_row_count`).
 - **Cost model & bounded scan guarantees:**
   - **Raw reads:** candidate discovery scans only `run_id` and `_PARTITIONTIME`
     within `watermark - warehouse_curation_overlap_hours` (default 24h). Full
@@ -386,7 +398,7 @@ first real GCP apply:
    running `terraform apply` also has `iam.serviceAccounts.actAs` on the
    dedicated curation SA (`warehouse_curation_service_account_email`), verify
    BigQuery DTS accepts `warehouse_curation_schedule` (default
-   `"every 1 hours"`), run a BigQuery dry-run byte estimate on the rendered
+   `"every 1 hours from 00:30 to 23:30"`), run a BigQuery dry-run byte estimate on the rendered
    curation script to confirm partition + cluster pruning bounds scanned bytes
    on `raw_usage_records`, then trigger one manual scheduled-query run against
    populated `raw_*` tables, record actual bytes billed on a real run (and as

@@ -384,9 +384,9 @@ variable "warehouse_curation_service_account_id" {
 }
 
 variable "warehouse_curation_schedule" {
-  description = "BigQuery Data Transfer Service schedule expression for the curation scheduled query (defaults to 'every 1 hours'; DTS anchors simple intervals to creation time and release activation relies on count-verified completeness rather than a fixed minute offset)."
+  description = "BigQuery Data Transfer Service schedule expression for the curation scheduled query (defaults to 'every 1 hours from 00:30 to 23:30', a fixed :30 UTC hourly start-time interval offset from synchronized top-of-hour DTS loads; release activation also remains count-verified)."
   type        = string
-  default     = "every 1 hours"
+  default     = "every 1 hours from 00:30 to 23:30"
 
   validation {
     condition     = length(trimspace(var.warehouse_curation_schedule)) > 0

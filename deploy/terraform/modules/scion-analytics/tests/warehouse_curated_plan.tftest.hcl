@@ -196,11 +196,11 @@ run "curated_enabled_provisions_tables_partitioning_clustering_and_scheduled_que
     condition = (
       google_bigquery_data_transfer_config.curate[0].data_source_id == "scheduled_query" &&
       google_bigquery_data_transfer_config.curate[0].location == "US" &&
-      google_bigquery_data_transfer_config.curate[0].schedule == "every 1 hours" &&
+      google_bigquery_data_transfer_config.curate[0].schedule == "every 1 hours from 00:30 to 23:30" &&
       google_bigquery_data_transfer_config.curate[0].destination_dataset_id == null &&
       !contains(keys(google_bigquery_data_transfer_config.curate[0].params), "destination_table_name_template")
     )
-    error_message = "Curation config must be a multi-statement scheduled_query at US with hourly schedule and no single-table destination."
+    error_message = "Curation config must be a multi-statement scheduled_query at US with default offset hourly schedule 'every 1 hours from 00:30 to 23:30' and no single-table destination."
   }
 
   assert {

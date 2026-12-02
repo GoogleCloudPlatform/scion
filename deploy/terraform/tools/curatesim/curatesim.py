@@ -1105,6 +1105,47 @@ def run_scenarios(sim: CurateSimulator) -> None:
     assert {r["event_id"]: r["ts_invalid"] for r in le_rows} == {"le-1": False, "le-bad": True}
     print("[PASS] Scenario 13 (O3): staged_usage_events & staged_lifecycle_events dedupe + A1 timestamp flagging")
 
+    # Scenario 14 (O3a): Chunk with expected_row_count=2 but 3 distinct row_ordinals
+    # must NOT activate (catches completeness `=` -> `>=` mutant s1).
+    s14 = sim.run_pass(
+        raw_inventories=[make_inv("run-1", "claude-2", 1, [("ch-over", 2)])],
+        raw_records=[
+            make_rec("run-1", "claude-2", 1, "ch-over", 0, "dk-o1"),
+            make_rec("run-1", "claude-2", 1, "ch-over", 1, "dk-o2"),
+            make_rec("run-1", "claude-2", 1, "ch-over", 2, "dk-o3"),
+        ],
+        active=s1["run_release_active"],
+        quarantine=[],
+        curated_records=s1["curated_usage_records"],
+    )
+    assert s14["changed_run_ids"] == set()
+    assert len(s14["curated_usage_records"]) == 3
+    assert [(a["run_id"], a["parser_version"], a["inventory_seq"]) for a in s14["run_release_active"]] == [
+        ("run-1", "claude-1", 1)
+    ]
+    print("[PASS] Scenario 14 (O3a): over-populated chunk (3 distinct ordinals vs expected 2) does not activate")
+
+    # Scenario 15 (O3b): Idempotent re-run where active release equals best candidate
+    # must yield empty changed_run_ids and no mutation (catches `>` -> `>=` mutant s2).
+    s15 = sim.run_pass(
+        raw_inventories=[make_inv("run-1", "claude-1", 1, [("ch-a", 2), ("ch-b", 1)])],
+        raw_records=[
+            make_rec("run-1", "claude-1", 1, "ch-a", 0, "dk-1"),
+            make_rec("run-1", "claude-1", 1, "ch-a", 1, "dk-2"),
+            make_rec("run-1", "claude-1", 1, "ch-b", 0, "dk-3"),
+        ],
+        active=s1["run_release_active"],
+        quarantine=[],
+        curated_records=s1["curated_usage_records"],
+    )
+    assert s15["changed_run_ids"] == set()
+    assert s15["valid_releases"] == []
+    assert len(s15["curated_usage_records"]) == 3
+    assert [(a["run_id"], a["parser_version"], a["inventory_seq"]) for a in s15["run_release_active"]] == [
+        ("run-1", "claude-1", 1)
+    ]
+    print("[PASS] Scenario 15 (O3b): idempotent re-run with active == best candidate yields empty changed_run_ids")
+
 
 def main() -> int:
     ver = getattr(zetasql, "__version__", "unknown")
@@ -1118,7 +1159,7 @@ def main() -> int:
     sim = CurateSimulator(rendered)
     sim.verify_all_statements_analyze()
     run_scenarios(sim)
-    print("\nALL PER-STATEMENT ANALYSES AND 13 ZETASQL SCENARIOS PASSED.")
+    print("\nALL PER-STATEMENT ANALYSES AND 15 ZETASQL SCENARIOS PASSED.")
     return 0
 
 
