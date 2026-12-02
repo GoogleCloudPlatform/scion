@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -704,6 +705,76 @@ func TestChannelEventPublisher_Close(t *testing.T) {
 
 	// Double close should not panic
 	pub.Close()
+}
+
+func TestChannelEventPublisher_SubscribeAfterClose(t *testing.T) {
+	pub := NewChannelEventPublisher()
+	pub.Close()
+
+	ch, unsub := pub.Subscribe("agent.>")
+	defer unsub()
+
+	// Calling Close() again is a no-op because p.closed is already true.
+	pub.Close()
+
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("expected closed channel from Subscribe after Close()")
+		}
+	default:
+		t.Fatal("Subscribe after Close() returned an open channel that would block readers")
+	}
+
+	// Unsubscribe must be a safe no-op and no subscriber should remain registered.
+	unsub()
+	pub.mu.RLock()
+	remaining := len(pub.subscribers["agent.>"])
+	pub.mu.RUnlock()
+	if remaining != 0 {
+		t.Fatalf("expected 0 registered subscribers after Close(), got %d", remaining)
+	}
+}
+
+func TestChannelEventPublisher_SubscribeConcurrentWithClose(t *testing.T) {
+	const workers = 16
+	pub := NewChannelEventPublisher()
+
+	start := make(chan struct{})
+	chs := make([]<-chan Event, workers)
+	unsubs := make([]func(), workers)
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			chs[idx], unsubs[idx] = pub.Subscribe("agent.>")
+		}(i)
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		pub.Close()
+	}()
+
+	close(start)
+	wg.Wait()
+
+	for i, ch := range chs {
+		select {
+		case _, ok := <-ch:
+			if ok {
+				t.Fatalf("subscriber %d channel still open with value after Close()", i)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("subscriber %d channel was not closed after Close()", i)
+		}
+		unsubs[i]()
+	}
 }
 
 func TestChannelEventPublisher_WildcardSubscription(t *testing.T) {
