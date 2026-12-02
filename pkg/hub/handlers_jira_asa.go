@@ -1320,8 +1320,11 @@ func (s *Server) handleDeleteJiraServiceAccount(w http.ResponseWriter, r *http.R
 	}); err != nil {
 		var ce *jiraASACommitError
 		if errors.As(err, &ce) && ce.stage == jiraASAStageSecret {
-			slog.Error("Failed to delete Jira Atlassian service account secrets", "asa_id", asaID, "error", ce.err)
-			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to delete Atlassian service account secrets", nil)
+			slog.Error("Failed to delete Jira Atlassian service account secrets after row deletion; retry DELETE with this asa_id to sweep orphan secrets",
+				"asa_id", asaID, "error", ce.err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Atlassian service account row was deleted, but failed to delete its stored secrets; retry DELETE with asa_id to clean up",
+				map[string]interface{}{"asa_id": asaID})
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {

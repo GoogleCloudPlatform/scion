@@ -74,6 +74,8 @@ type HookStore struct {
 	OnForceDeleteJiraServiceAccount                    func(ctx context.Context, serviceAccountID string) ([]string, error)
 	OnCreateJiraProjectBinding                         func(ctx context.Context, binding *store.JiraProjectBinding) (*store.JiraProjectBinding, bool, error)
 	OnUpdateJiraProjectLinkStatus                      func(ctx context.Context, projectID string, update store.JiraProjectLinkStatusUpdate) (bool, error)
+	OnMutateJiraProjectLink                            func(ctx context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error)
+	OnListJiraProjectBindings                          func(ctx context.Context, projectID string) ([]store.JiraProjectBinding, error)
 	OnDeleteUser                                       func(ctx context.Context, id string) error
 	OnTransitionRuleProposalStatus                     func(ctx context.Context, id, fromStatus, toStatus string, tr store.RuleProposalTransition) (*store.RuleProposal, bool, error)
 	OnTryAdvisoryLock                                  func(ctx context.Context, key store.AdvisoryLockKey) (bool, func() error, error)
@@ -1165,4 +1167,18 @@ func (h *HookStore) UpdateJiraProjectLinkStatus(ctx context.Context, projectID s
 		return h.OnUpdateJiraProjectLinkStatus(ctx, projectID, update)
 	}
 	return h.Store.UpdateJiraProjectLinkStatus(ctx, projectID, update)
+}
+
+func (h *HookStore) MutateJiraProjectLink(ctx context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error) {
+	if h.OnMutateJiraProjectLink != nil && h.Fault.Active() {
+		return h.OnMutateJiraProjectLink(ctx, projectID, op)
+	}
+	return h.Store.MutateJiraProjectLink(ctx, projectID, op)
+}
+
+func (h *HookStore) ListJiraProjectBindings(ctx context.Context, projectID string) ([]store.JiraProjectBinding, error) {
+	if h.OnListJiraProjectBindings != nil && h.Fault.Active() {
+		return h.OnListJiraProjectBindings(ctx, projectID)
+	}
+	return h.Store.ListJiraProjectBindings(ctx, projectID)
 }

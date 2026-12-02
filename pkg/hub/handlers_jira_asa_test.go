@@ -1923,7 +1923,9 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 				return http.MethodDelete, "/api/v1/jira/service-accounts/" + env.asaID, nil
 			},
 			wantStatus: http.StatusInternalServerError,
-			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+			verify: func(t *testing.T, env *matrixEnv, rec *httptest.ResponseRecorder) {
+				// rev2-O2: 500 body includes asa_id so an operator can retry orphan sweep.
+				assert.Contains(t, rec.Body.String(), env.asaID)
 				// Row is already gone (no link can attach); retrying DELETE runs
 				// the rowMissing orphan sweep (404) and cleans all residual secrets.
 				_, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
@@ -2095,7 +2097,9 @@ func TestJiraASAAPI_CredentialCommitFailureMatrix(t *testing.T) {
 				return http.MethodDelete, "/api/v1/jira/service-accounts/" + env.asaID + "?force=true", nil
 			},
 			wantStatus: http.StatusInternalServerError,
-			verify: func(t *testing.T, env *matrixEnv, _ *httptest.ResponseRecorder) {
+			verify: func(t *testing.T, env *matrixEnv, rec *httptest.ResponseRecorder) {
+				// rev2-O2: 500 body includes asa_id so an operator can retry orphan sweep.
+				assert.Contains(t, rec.Body.String(), env.asaID)
 				// Row and links are atomically gone; retrying DELETE hits rowMissing (404)
 				// and sweeps any leftover orphan secrets cleanly.
 				_, err := env.s.GetJiraServiceAccount(context.Background(), env.asaID)
@@ -2758,15 +2762,15 @@ func TestJiraLinksAPI_BindReassignRaceReturns409AndDoesNotBindInvisible(t *testi
 	require.NoError(t, err)
 
 	var raced bool
-	hooks.OnCreateJiraProjectBinding = func(c context.Context, b *store.JiraProjectBinding) (*store.JiraProjectBinding, bool, error) {
-		if !raced {
+	hooks.OnMutateJiraProjectLink = func(c context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error) {
+		if !raced && op.Kind == store.JiraLinkMutationBind {
 			raced = true
 			_, assignErr := srv.JiraLinkService().AssignLink(c, jiraapp.AssignLinkInput{
 				ProjectID: proj.ID, ServiceAccountID: asaRO.ID, AccessLevel: store.JiraAccessLevelRead,
 			})
 			require.NoError(t, assignErr)
 		}
-		return hooks.Store.CreateJiraProjectBinding(c, b)
+		return hooks.Store.MutateJiraProjectLink(c, projectID, op)
 	}
 	fault.Arm()
 
@@ -2848,17 +2852,17 @@ func TestJiraLinksAPI_VerifyReassignRaceReturns409AndPreservesNewASAStatus(t *te
 	})
 	require.NoError(t, err)
 
-	// Reassign to asaRO right before VerifyProject's status write lands.
+	// Reassign to asaRO right before VerifyProject's locked status write lands.
 	var raced bool
-	hooks.OnUpdateJiraProjectLinkStatus = func(c context.Context, projectID string, upd store.JiraProjectLinkStatusUpdate) (bool, error) {
-		if !raced && upd.ExpectedServiceAccountID == asaRW.ID {
+	hooks.OnMutateJiraProjectLink = func(c context.Context, projectID string, op store.JiraProjectLinkMutation) (*store.JiraProjectLinkMutationResult, error) {
+		if !raced && op.Kind == store.JiraLinkMutationVerify && op.ExpectedServiceAccountID == asaRW.ID {
 			raced = true
 			_, assignErr := srv.JiraLinkService().AssignLink(c, jiraapp.AssignLinkInput{
 				ProjectID: proj.ID, ServiceAccountID: asaRO.ID, AccessLevel: store.JiraAccessLevelRead,
 			})
 			require.NoError(t, assignErr)
 		}
-		return hooks.Store.UpdateJiraProjectLinkStatus(c, projectID, upd)
+		return hooks.Store.MutateJiraProjectLink(c, projectID, op)
 	}
 	fault.Arm()
 
@@ -2870,4 +2874,97 @@ func TestJiraLinksAPI_VerifyReassignRaceReturns409AndPreservesNewASAStatus(t *te
 	assert.Equal(t, asaRO.ID, link.ServiceAccountID)
 	assert.Equal(t, store.JiraLinkStateBindingLost, link.Status.State, "stale verify under asaRW must not overwrite asaRO's binding_lost status")
 	assert.Equal(t, jiraapp.ErrCodeProjectNotVisible, link.Status.Bindings["10002"])
+}
+
+// R2 residual regression test (rev-1 fixverify probe): a bind under the old ASA
+// that lands during AssignLink's re-proof window must cause PUT /jira to return
+// 409 rather than committing asaRO with an unproven OPS binding in state=ok.
+func TestJiraLinksAPI_BindDuringReassignReproofReturns409(t *testing.T) {
+	var hooks *hubstorefakes.HookStore
+	srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+		hooks = &hubstorefakes.HookStore{Store: inner}
+		return hooks
+	})
+	setExperimentOverrides(t, srv, map[string]bool{experiments.JiraIntegration: true})
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth/token":
+			var req struct {
+				ClientID string `json:"client_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "tok-" + req.ClientID,
+				"expires_in":   3600,
+				"scope":        "read:jira-work write:jira-work read:jira-user",
+			})
+		case "/ex/jira/11111111-2222-3333-4444-555555555555/rest/api/3/project/ENG",
+			"/ex/jira/11111111-2222-3333-4444-555555555555/rest/api/3/project/10001":
+			_, _ = w.Write([]byte(`{"id":"10001","key":"ENG","name":"Engineering"}`))
+		case "/ex/jira/11111111-2222-3333-4444-555555555555/rest/api/3/project/OPS",
+			"/ex/jira/11111111-2222-3333-4444-555555555555/rest/api/3/project/10002":
+			if r.Header.Get("Authorization") == "Bearer tok-cid-rw" {
+				_, _ = w.Write([]byte(`{"id":"10002","key":"OPS","name":"Operations"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	configureJiraTestSite(srv, ts)
+
+	ctx := context.Background()
+	asaRW := &store.JiraServiceAccount{
+		Name: "asa-rrw", ClientID: "cid-rw", AccountID: "712020:rrw", DisplayName: "RW",
+		GrantedScopes: []string{"read:jira-work", "write:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	asaRO := &store.JiraServiceAccount{
+		Name: "asa-rro", ClientID: "cid-ro", AccountID: "712020:rro", DisplayName: "RO",
+		GrantedScopes: []string{"read:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asaRW))
+	require.NoError(t, s.CreateJiraServiceAccount(ctx, asaRO))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaRW.ID, JiraASASecretFieldClientSecret, "sec-rw", "admin"))
+	require.NoError(t, srv.SetJiraASASecret(ctx, asaRO.ID, JiraASASecretFieldClientSecret, "sec-ro", "admin"))
+
+	proj := &store.Project{ID: uuid.New().String(), Name: "ReproofRace", Slug: "reproof-race"}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	_, err := srv.JiraLinkService().AssignLink(ctx, jiraapp.AssignLinkInput{
+		ProjectID: proj.ID, ServiceAccountID: asaRW.ID, AccessLevel: store.JiraAccessLevelRead,
+	})
+	require.NoError(t, err)
+	_, err = srv.JiraLinkService().BindProject(ctx, jiraapp.BindProjectInput{
+		ProjectID: proj.ID, JiraProjectKey: "ENG",
+	})
+	require.NoError(t, err)
+
+	var raced bool
+	hooks.OnListJiraProjectBindings = func(c context.Context, projectID string) ([]store.JiraProjectBinding, error) {
+		out, lErr := hooks.Store.ListJiraProjectBindings(c, projectID)
+		if !raced {
+			raced = true
+			_, bErr := srv.JiraLinkService().BindProject(c, jiraapp.BindProjectInput{
+				ProjectID: proj.ID, JiraProjectKey: "OPS",
+			})
+			require.NoError(t, bErr)
+		}
+		return out, lErr
+	}
+	fault.Arm()
+
+	rec := doJiraASAAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+proj.ID+"/jira", map[string]any{
+		"service_account_id": asaRO.ID,
+		"access_level":       store.JiraAccessLevelRead,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+	link, err := s.GetJiraProjectLink(ctx, proj.ID)
+	require.NoError(t, err)
+	assert.Equal(t, asaRW.ID, link.ServiceAccountID, "aborted reassign must leave link on asaRW")
 }
