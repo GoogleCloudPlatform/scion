@@ -64,6 +64,15 @@ const (
 	// trajectory shipping never delays container stop past telemetryStopBudget.
 	DefaultPreStopTimeout = 5 * time.Second
 
+	// DefaultOriginResolveTimeout bounds lazy origin-hub resolution during
+	// normal background rounds.
+	DefaultOriginResolveTimeout = 2 * time.Second
+
+	// DefaultPreStopOriginResolveTimeout bounds lazy origin-hub resolution
+	// during Final=true pre_stop rounds so a down Hub cannot consume a large
+	// fraction of DefaultPreStopTimeout before capture and upload run.
+	DefaultPreStopOriginResolveTimeout = 500 * time.Millisecond
+
 	// DefaultPreStopMaxBytes bounds raw bytes attempted during pre_stop.
 	DefaultPreStopMaxBytes int64 = 16 * 1024 * 1024
 
@@ -112,19 +121,20 @@ type Config struct {
 	// synchronously during sciontool init) so state.json pins the origin hub
 	// without delaying agent startup or issuing Hub requests before
 	// ResolveWorkingDir's fail-closed check.
-	ResolveOriginHubID    func(ctx context.Context) (string, error)
-	Uploader              shipper.Uploader
-	PeriodicInterval      time.Duration
-	ModelEndDebounce      time.Duration
-	SessionEndMinInterval time.Duration
-	UnavailableBackoff    time.Duration
-	RoundTimeout          time.Duration
-	PreStopTimeout        time.Duration
-	PreStopMaxBytes       int64
-	LockTimeout           time.Duration
-	OwnerUID              int
-	OwnerGID              int
-	Now                   func() time.Time
+	ResolveOriginHubID          func(ctx context.Context) (string, error)
+	Uploader                    shipper.Uploader
+	PeriodicInterval            time.Duration
+	ModelEndDebounce            time.Duration
+	SessionEndMinInterval       time.Duration
+	UnavailableBackoff          time.Duration
+	RoundTimeout                time.Duration
+	PreStopTimeout              time.Duration
+	PreStopOriginResolveTimeout time.Duration
+	PreStopMaxBytes             int64
+	LockTimeout                 time.Duration
+	OwnerUID                    int
+	OwnerGID                    int
+	Now                         func() time.Time
 }
 
 // Runner coordinates trajectory shipping rounds inside sciontool init:
@@ -185,6 +195,9 @@ func NewRunner(cfg Config) (*Runner, error) {
 	}
 	if cfg.PreStopTimeout <= 0 {
 		cfg.PreStopTimeout = DefaultPreStopTimeout
+	}
+	if cfg.PreStopOriginResolveTimeout <= 0 {
+		cfg.PreStopOriginResolveTimeout = DefaultPreStopOriginResolveTimeout
 	}
 	if cfg.PreStopMaxBytes <= 0 {
 		cfg.PreStopMaxBytes = DefaultPreStopMaxBytes
@@ -459,7 +472,17 @@ func (r *Runner) executeRound(parent context.Context, opts shipper.RoundOptions,
 	}()
 
 	if needOrigin {
-		resolveCtx, resolveCancel := context.WithTimeout(roundCtx, min(2*time.Second, timeout))
+		resolveBudget := DefaultOriginResolveTimeout
+		if opts.Final {
+			resolveBudget = r.cfg.PreStopOriginResolveTimeout
+			if resolveBudget <= 0 {
+				resolveBudget = DefaultPreStopOriginResolveTimeout
+			}
+		}
+		if timeout > 0 && resolveBudget > timeout {
+			resolveBudget = timeout
+		}
+		resolveCtx, resolveCancel := context.WithTimeout(roundCtx, resolveBudget)
 		id, rerr := r.cfg.ResolveOriginHubID(resolveCtx)
 		resolveCancel()
 		if rerr == nil {
@@ -469,6 +492,8 @@ func (r *Runner) executeRound(parent context.Context, opts shipper.RoundOptions,
 				r.originResolved = true
 				r.mu.Unlock()
 			}
+		} else if opts.Final {
+			log.Warn("Trajectory pre_stop: origin hub ID resolve did not complete within %s (proceeding with capture): %v", resolveBudget, rerr)
 		} else {
 			log.Debug("Trajectory shipper: hub ID not resolved yet: %v", rerr)
 		}
