@@ -343,6 +343,14 @@ var (
 					Where: "deleted_at IS NULL AND phase = 'running'",
 				},
 			},
+			{
+				Name:    "agent_deletion_state_retry",
+				Unique:  false,
+				Columns: []*schema.Column{AgentsColumns[76], AgentsColumns[86], AgentsColumns[0]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "deletion_state <> ''",
+				},
+			},
 		},
 	}
 	// AgentCredentialsColumns holds the columns for the "agent_credentials" table.

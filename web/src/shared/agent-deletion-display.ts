@@ -85,7 +85,11 @@ export function deletionAllowsForce(d: DeletionInfo | null | undefined): boolean
 export function deletionBannerText(d: DeletionInfo): { title: string; detail: string } {
   const title = deletionBadgeLabel(d);
   let detail: string;
-  if (d.code === 'in_doubt') {
+  if (d.state === 'held') {
+    detail = d.error
+      ? `${d.error}. The hub will retry automatically once trajectory capture finishes.`
+      : 'Delete is held awaiting trajectory capture harvest. The hub will retry automatically once capture finishes.';
+  } else if (d.code === 'in_doubt') {
     detail =
       "The broker hasn't confirmed that the agent's container was removed. " +
       'Starting this agent is blocked until it does. Force delete is the way out: ' +

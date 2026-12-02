@@ -225,17 +225,20 @@ func applyAgentDeletionFields(ctx context.Context, tx *ent.Tx, row *ent.Agent, s
 	return n, nil
 }
 
-// ListHeldDeletionAgents implements store.AgentStore. It returns live rows
-// in DeletionStateHeld whose backoff timer is ready, as well as lease-expired
-// Deleting rows with DeletionCodeCapturePending (a held retry whose hub
-// crashed mid-dispatch) so they are automatically retried.
+// ListHeldDeletionAgents implements store.AgentStore. It returns live and
+// soft-deleted rows in DeletionStateHeld whose backoff timer is ready, as well
+// as lease-expired Deleting rows with DeletionCodeCapturePending (a held retry
+// whose hub crashed mid-dispatch) so they are automatically retried.
 func (s *AgentStore) ListHeldDeletionAgents(ctx context.Context, readyBefore time.Time, limit int) ([]store.Agent, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	rows, err := s.client.Agent.Query().
 		Where(
-			agent.DeletedAtIsNil(),
+			// Matches the partial index agent_deletion_state_retry
+			// (WHERE deletion_state <> '') so the per-minute retry scan stays
+			// O(active/held deletes) in both SQLite and PostgreSQL.
+			agent.DeletionStateNEQ(store.DeletionStateNone),
 			agent.Or(
 				agent.And(
 					agent.DeletionStateEQ(store.DeletionStateHeld),

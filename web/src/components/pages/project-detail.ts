@@ -2757,21 +2757,25 @@ export class ScionPageProjectDetail extends LitElement {
   }
 
   /**
-   * Failure banner with Retry and Force. Cards get the full form; table
-   * rows the compact one, which fits the status cell.
+   * Failure or custody-hold banner with Retry / Force. Cards get the full form;
+   * table rows the compact one, which fits the status cell.
    */
   private renderDeletionBanner(agent: Agent, compact: boolean): TemplateResult | typeof nothing {
     const view = this.deletionLease.view(agent);
-    if (view?.state !== 'failed') return nothing;
+    if (view?.state !== 'failed' && view?.state !== 'held') return nothing;
+    const canForceDelete =
+      view.canForceDelete === true || can(this.project?._capabilities, 'trajectory_force_delete');
     return html`<scion-deletion-banner
       class="deletion-banner"
       .deletion=${view}
       agent-name=${agent.name}
       ?can-delete=${can(agent._capabilities, 'delete')}
+      ?can-force-delete=${canForceDelete}
       ?busy=${this.actionLoading[agent.id] || false}
       ?compact=${compact}
       @deletion-retry=${(): void => void this.deleteAgent(agent.id, { confirm: false })}
-      @deletion-force=${(): void => void this.deleteAgent(agent.id, { force: true })}
+      @deletion-force=${(): void =>
+        void this.deleteAgent(agent.id, { force: true, held: view.state === 'held' })}
     ></scion-deletion-banner>`;
   }
 

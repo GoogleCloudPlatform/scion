@@ -728,5 +728,15 @@ func (Agent) Indexes() []ent.Index {
 			Annotations(
 				entsql.IndexWhere("deleted_at IS NULL AND phase = 'running'"),
 			),
+		// Partial index backing ListHeldDeletionAgents's per-minute retry scan
+		// (ptone/scion#10611). Contains only rows with a non-empty
+		// deletion_state (empty for almost all rows in the table), so the
+		// periodic scan stays O(held/active deletes) rather than scanning the
+		// entire agents table.
+		index.Fields("deletion_state", "deletion_next_retry_at", "id").
+			StorageKey("agent_deletion_state_retry").
+			Annotations(
+				entsql.IndexWhere("deletion_state <> ''"),
+			),
 	}
 }

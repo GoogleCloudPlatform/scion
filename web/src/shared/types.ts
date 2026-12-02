@@ -1369,6 +1369,11 @@ export interface DeletionInfo {
    * view and blocks start until a retry or force (design note D4).
    */
   stage?: DeletionStage;
+  /**
+   * True when `state === 'held'` and the caller holds
+   * `project.trajectory.force_delete` on the agent's project (ptone/scion#10611).
+   */
+  canForceDelete?: boolean;
 }
 
 /** `DeletionInfo.stage` values (open-ended for forward compatibility). */

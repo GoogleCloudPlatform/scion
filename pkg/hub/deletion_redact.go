@@ -108,42 +108,48 @@ func deletionViewForCaller(a *store.Agent, now time.Time, isAdmin bool) *store.D
 	return computeRedactedDeletionView(a, now, isAdmin, nil)
 }
 
-// callerSeesHeldDeletionDetail reports whether the caller in ctx may see the
-// held deletion code (capture_pending) and human summary for an agent in
-// projectID: true for unscoped platform admins, project owners/admins, and any
-// caller holding project.trajectory.force_delete on projectID.
-func (s *Server) callerSeesHeldDeletionDetail(ctx context.Context, projectID string) bool {
-	if callerSeesDeletionDetail(ctx) {
-		return true
-	}
-	if projectID == "" || ctx == nil {
-		return false
-	}
-	identity := GetIdentityFromContext(ctx)
-	if identity == nil {
-		return false
-	}
-	return s.authorizeTrajectoryForceDelete(ctx, identity, &store.Agent{ProjectID: projectID})
-}
-
 // agentDeletionViewForCaller computes an agent's deletion view at now and
 // redacts it for the caller in ctx, preserving held capture_pending code and
 // summary for platform admins, project owners/admins, and callers holding
-// project.trajectory.force_delete on the agent's project. An optional
-// per-project cache avoids repeated authz lookups when enriching agent lists.
+// project.trajectory.force_delete on the agent's project. When the view is
+// held, it also sets CanForceDelete from project.trajectory.force_delete so
+// web clients (including cross-project lists) can gate the Force action on
+// the exact same permission. An optional per-project cache avoids repeated
+// authz lookups when enriching agent lists.
 func (s *Server) agentDeletionViewForCaller(ctx context.Context, a *store.Agent, now time.Time, isAdmin bool, holdCache ...map[string]bool) *store.DeletionInfo {
-	return computeRedactedDeletionView(a, now, isAdmin, func() bool {
-		if a == nil || a.ProjectID == "" {
+	var (
+		checkedForce bool
+		canForce     bool
+	)
+	checkForce := func() bool {
+		if checkedForce {
+			return canForce
+		}
+		checkedForce = true
+		if ctx == nil || a == nil || a.ProjectID == "" {
 			return false
 		}
 		if len(holdCache) > 0 && holdCache[0] != nil {
 			if cached, ok := holdCache[0][a.ProjectID]; ok {
+				canForce = cached
 				return cached
 			}
-			allowed := s.callerSeesHeldDeletionDetail(ctx, a.ProjectID)
+			allowed := s.authorizeTrajectoryForceDelete(ctx, GetIdentityFromContext(ctx), a)
 			holdCache[0][a.ProjectID] = allowed
+			canForce = allowed
 			return allowed
 		}
-		return s.callerSeesHeldDeletionDetail(ctx, a.ProjectID)
+		canForce = s.authorizeTrajectoryForceDelete(ctx, GetIdentityFromContext(ctx), a)
+		return canForce
+	}
+	view := computeRedactedDeletionView(a, now, isAdmin, func() bool {
+		if isAdmin {
+			return true
+		}
+		return checkForce()
 	})
+	if view != nil && view.State == store.DeletionStateHeld {
+		view.CanForceDelete = checkForce()
+	}
+	return view
 }

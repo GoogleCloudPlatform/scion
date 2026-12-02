@@ -1321,9 +1321,10 @@ type AgentStore interface {
 	// WithTx.
 	UpdateAgentDeletion(ctx context.Context, id string, pred DeletionPredicate, set DeletionFields) (affected int, err error)
 
-	// ListHeldDeletionAgents returns live (deleted_at IS NULL) agents whose
+	// ListHeldDeletionAgents returns live and soft-deleted agents whose
 	// deletion_state is "held" and whose deletion_next_retry_at is nil or
-	// at/before readyBefore, ordered by deletion_next_retry_at ASC, id ASC.
+	// at/before readyBefore (plus crash-expired deleting/capture_pending rows),
+	// ordered by deletion_next_retry_at ASC, id ASC.
 	// Up to limit rows are returned (limit <= 0 defaults to 100).
 	ListHeldDeletionAgents(ctx context.Context, readyBefore time.Time, limit int) ([]Agent, error)
 

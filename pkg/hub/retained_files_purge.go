@@ -160,10 +160,16 @@ func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff
 	}
 	if err != nil {
 		log.Warn("Purge: could not read the agent's broker; will retry", "error", err)
+		if a.IsUnderCaptureHold() {
+			s.bumpHeldDeletionBackoff(ctx, a, deleteClock())
+		}
 		return s.retainedPurgeKeepOrGiveUp(log, a, cutoff, "broker lookup failed")
 	}
 	if !s.brokerRecordReachable(ctx, broker) {
 		log.Debug("Purge: the agent's broker is not reachable; will retry")
+		if a.IsUnderCaptureHold() {
+			s.bumpHeldDeletionBackoff(ctx, a, deleteClock())
+		}
 		return s.retainedPurgeKeepOrGiveUp(log, a, cutoff, "broker not reachable")
 	}
 
@@ -189,10 +195,11 @@ func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff
 	wasHeld := a.IsUnderCaptureHold() || row.IsUnderCaptureHold()
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
-		s.releaseRetainedPurgeClaim(ctx, a.ID, claim)
 		if wasHeld {
+			s.holdRetainedPurgeRetryError(ctx, a.ID, claim, errors.New("no dispatcher"))
 			return retainedPurgeKeep
 		}
+		s.releaseRetainedPurgeClaim(ctx, a.ID, claim)
 		return s.retainedPurgeKeepOrGiveUp(log, a, cutoff, "no dispatcher")
 	}
 
@@ -218,9 +225,9 @@ func (s *Server) settleRetainedFiles(ctx context.Context, a *store.Agent, cutoff
 		// H3a hold-survival invariant: once a soft-deleted agent's purge is
 		// under custody hold, any non-capture broker error (5xx, transport,
 		// 400, run mismatch, retained_files_refused) keeps the hold intact
-		// (the store choke point rewrites releaseRetainedPurgeClaim back to
-		// DeletionStateHeld) and never silently removes the record.
-		s.releaseRetainedPurgeClaim(ctx, a.ID, claim)
+		// with bumped backoff and a refreshed summary, never silently removing
+		// the record.
+		s.holdRetainedPurgeRetryError(ctx, a.ID, claim, err)
 		log.Warn("Purge: broker error while retrying capture-held retained files purge; keeping hold intact", "error", err)
 		return retainedPurgeKeep
 	}
@@ -299,7 +306,7 @@ func (s *Server) retainedPurgeKeepOrGiveUp(log *slog.Logger, a *store.Agent, cut
 // (deleted_at null), held by a live claim, or finalizing matches nothing.
 // It returns the claim taken.
 func (s *Server) claimForRetainedPurge(ctx context.Context, id string) (int64, bool) {
-	now := time.Now()
+	now := deleteClock()
 	lease := now.Add(retainedPurgeLease)
 	deleting := store.DeletionStateDeleting
 	set := store.DeletionFields{State: &deleting, BumpClaim: true, LeaseAt: &lease, KeepUpdated: true}
@@ -341,13 +348,14 @@ func (s *Server) releaseRetainedPurgeClaim(ctx context.Context, id string, claim
 }
 
 // holdRetainedPurgeClaim marks the soft-deleted row held with code
-// capture_pending and summary when the broker refuses a retained-files purge
-// for custody hold (P6.2 O2). The row stays visibly held and is never silently
-// timed out.
+// capture_pending, summary, and exponential backoff (deletion_next_retry_at)
+// when the broker refuses a retained-files purge for custody hold (P6.2 O2,
+// ptone/scion#10611). The row stays visibly held and is never silently timed out.
 func (s *Server) holdRetainedPurgeClaim(ctx context.Context, id string, claim int64, info *capturePendingInfo) {
+	now := deleteClock()
 	held := store.DeletionStateHeld
 	code := store.DeletionCodeCapturePending
-	summary := formatCaptureHoldSummary(info, deleteClock())
+	summary := formatCaptureHoldSummary(info, now)
 	pred := store.DeletionPredicate{Claim: &claim, States: []string{store.DeletionStateDeleting}, DeletedAtNotNull: true}
 	set := store.DeletionFields{
 		State:        &held,
@@ -355,9 +363,45 @@ func (s *Server) holdRetainedPurgeClaim(ctx context.Context, id string, claim in
 		Error:        &summary,
 		ClearLeaseAt: true,
 		KeepUpdated:  true,
+		Derive: func(cur *store.Agent, f *store.DeletionFields) {
+			delay := deletionHoldBackoff(cur.DeletionRetryCount)
+			nextCount := cur.DeletionRetryCount + 1
+			nextAt := now.Add(delay).UTC().Truncate(time.Microsecond)
+			f.RetryCount = &nextCount
+			f.NextRetryAt = &nextAt
+		},
 	}
 	if _, err := s.store.UpdateAgentDeletion(ctx, id, pred, set); err != nil {
 		s.agentLifecycleLog.Warn("Purge: could not mark soft-deleted agent held for capture_pending",
+			"agent_id", id, "error", err)
+	}
+}
+
+// holdRetainedPurgeRetryError keeps a soft-deleted purge-held row in
+// deletion_state=held with bumped exponential backoff and a refreshed summary
+// when a retry encounters a non-capture broker/transport error (ptone/scion#10611).
+func (s *Server) holdRetainedPurgeRetryError(ctx context.Context, id string, claim int64, retryErr error) {
+	now := deleteClock()
+	held := store.DeletionStateHeld
+	code := store.DeletionCodeCapturePending
+	summary := formatRetryHoldSummary(retryErr)
+	pred := store.DeletionPredicate{Claim: &claim, States: []string{store.DeletionStateDeleting}, DeletedAtNotNull: true}
+	set := store.DeletionFields{
+		State:        &held,
+		Code:         &code,
+		Error:        &summary,
+		ClearLeaseAt: true,
+		KeepUpdated:  true,
+		Derive: func(cur *store.Agent, f *store.DeletionFields) {
+			delay := deletionHoldBackoff(cur.DeletionRetryCount)
+			nextCount := cur.DeletionRetryCount + 1
+			nextAt := now.Add(delay).UTC().Truncate(time.Microsecond)
+			f.RetryCount = &nextCount
+			f.NextRetryAt = &nextAt
+		},
+	}
+	if _, err := s.store.UpdateAgentDeletion(ctx, id, pred, set); err != nil {
+		s.agentLifecycleLog.Warn("Purge: could not update backoff on capture-held soft-deleted agent",
 			"agent_id", id, "error", err)
 	}
 }

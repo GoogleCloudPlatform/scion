@@ -91,6 +91,11 @@ type DeletionInfo struct {
 	// never "false": a client that sees no blocksStart infers the block from
 	// state and stage as before.
 	BlocksStart *bool `json:"blocksStart,omitempty"`
+	// CanForceDelete is true when State is "held" and the HTTP caller holds
+	// project.trajectory.force_delete on the agent's project (ptone/scion#10611).
+	// Set only on caller-scoped HTTP responses (omitted on SSE events and
+	// non-held rows).
+	CanForceDelete bool `json:"canForceDelete,omitempty"`
 }
 
 // DeletionStageFinalizing is the DeletionInfo.Stage value for a row whose
