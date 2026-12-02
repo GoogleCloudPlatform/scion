@@ -3636,19 +3636,19 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 			topic.ID, NullableString(topic.ProjectID), topic.ConversationID); err != nil {
 			return nil, fmt.Errorf("webchat store: move stars in promote: %w", err)
 		}
-	}
 
-	// Step 2c: Reactions follow the messages actually moved in the same
-	// transaction so denormalized conversation_key, conversation_id, and
-	// project_id stay aligned with the promoted topic.
-	if _, err = tx.ExecContext(ctx,
-		`UPDATE webchat_message_reaction
-		 SET conversation_key = ?,
-		     conversation_id = CASE WHEN ? <> '' THEN ? ELSE conversation_id END,
-		     project_id = ?
-		 WHERE message_id IN (SELECT id FROM messages WHERE thread_id = ?)`,
-		topic.ID, topic.ConversationID, topic.ConversationID, NullableString(topic.ProjectID), topic.ID); err != nil {
-		return nil, fmt.Errorf("webchat store: move reactions in promote: %w", err)
+		// Step 2c: Reactions follow the messages actually moved into topic.ConversationID
+		// so denormalized conversation_key, conversation_id, and project_id stay aligned
+		// with the promoted topic.
+		if _, err = tx.ExecContext(ctx,
+			`UPDATE webchat_message_reaction
+			 SET conversation_key = ?,
+			     conversation_id = CASE WHEN ? <> '' THEN ? ELSE conversation_id END,
+			     project_id = ?
+			 WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`,
+			topic.ID, topic.ConversationID, topic.ConversationID, NullableString(topic.ProjectID), topic.ConversationID); err != nil {
+			return nil, fmt.Errorf("webchat store: move reactions in promote: %w", err)
+		}
 	}
 
 	// Step 3: Migrate read state
