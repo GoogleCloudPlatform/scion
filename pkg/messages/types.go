@@ -474,32 +474,62 @@ const MaxLogAttrKeyBytes = 64
 // attribute keys and values in a single LogAttrs call (ptone/scion#10653).
 const MaxLogMetaTotalBytes = 1024
 
-const logContentTruncatedSuffix = "...[truncated]"
+const (
+	logContentTruncatedSuffix = "...[truncated]"
+	logAttrKeyTruncatedSuffix = "_trunc"
+)
 
-// truncateLogContent returns s unchanged when len(s) <= maxBytes; otherwise it
-// returns a UTF-8 rune-aligned prefix of s of at most maxBytes bytes (empty
-// when maxBytes <= 0) followed by logContentTruncatedSuffix.
-func truncateLogContent(s string, maxBytes int) string {
+// truncateLogWithSuffix returns s unchanged when len(s) <= maxBytes; otherwise
+// it returns a UTF-8 rune-aligned prefix of s of at most maxBytes bytes (empty
+// when maxBytes <= 0) followed by suffix.
+func truncateLogWithSuffix(s string, maxBytes int, suffix string) string {
 	if len(s) <= maxBytes {
 		return s
 	}
 	if maxBytes <= 0 {
-		return logContentTruncatedSuffix
+		return suffix
 	}
 	cut := maxBytes
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + logContentTruncatedSuffix
+	return s[:cut] + suffix
+}
+
+// truncateLogContent returns s unchanged when len(s) <= maxBytes; otherwise it
+// returns a UTF-8 rune-aligned prefix of s of at most maxBytes bytes (empty
+// when maxBytes <= 0) followed by logContentTruncatedSuffix.
+func truncateLogContent(s string, maxBytes int) string {
+	return truncateLogWithSuffix(s, maxBytes, logContentTruncatedSuffix)
+}
+
+// truncateLogAttrKey bounds a metadata key name using an alphanumeric/underscore
+// suffix so truncated slog field keys remain safe for structured logging
+// backends (such as Cloud Logging, BigQuery, and Elasticsearch).
+func truncateLogAttrKey(k string, maxBytes int) string {
+	return truncateLogWithSuffix(k, maxBytes, logAttrKeyTruncatedSuffix)
 }
 
 // LogAttrs returns slog attributes for structured logging of this message.
 func (m *StructuredMessage) LogAttrs() []any {
-	attrs := []any{
+	// Pre-allocate for base attributes plus emitted metadata entries, capped
+	// against MaxLogMetaTotalBytes so untrusted metadata maps cannot force an
+	// unbounded slice allocation.
+	const maxEmittedMetaEntries = MaxLogMetaTotalBytes / len("meta_")
+	metaCap := 0
+	if len(m.Metadata) > 0 {
+		n := min(len(m.Metadata), maxEmittedMetaEntries)
+		metaCap = n * 2
+		if len(m.Metadata) > n {
+			metaCap += 4 // meta_truncated + meta_omitted_count
+		}
+	}
+	attrs := make([]any, 0, 18+metaCap)
+	attrs = append(attrs,
 		"sender", truncateLogContent(m.Sender, MaxLogAttrValueBytes),
 		"recipient", truncateLogContent(m.Recipient, MaxLogAttrValueBytes),
 		"msg_type", truncateLogContent(m.Type, MaxLogAttrValueBytes),
-	}
+	)
 	if m.Type == TypeCommandRequest || m.Type == TypeCommandResponse {
 		// Command request messages embed the proposed script in their Markdown
 		// fallback body, and command response messages may embed a shared
@@ -549,7 +579,7 @@ func (m *StructuredMessage) LogAttrs() []any {
 		metaBytes := 0
 		omitted := 0
 		for i, k := range metaKeys {
-			mk := "meta_" + truncateLogContent(k, MaxLogAttrKeyBytes)
+			mk := "meta_" + truncateLogAttrKey(k, MaxLogAttrKeyBytes)
 			mv := truncateLogContent(m.Metadata[k], MaxLogAttrValueBytes)
 			entryBytes := len(mk) + len(mv)
 			if metaBytes+entryBytes > MaxLogMetaTotalBytes {

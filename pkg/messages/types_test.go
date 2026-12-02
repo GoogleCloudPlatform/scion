@@ -867,8 +867,9 @@ func TestTruncateLogContent(t *testing.T) {
 
 func TestLogAttrs_BoundsAttributesAndMetadata(t *testing.T) {
 	const (
-		sentinel = "TAIL_SENTINEL_NEVER_LOGGED"
-		suffix   = "...[truncated]"
+		sentinel  = "TAIL_SENTINEL_NEVER_LOGGED"
+		suffix    = "...[truncated]"
+		keySuffix = "_trunc"
 	)
 
 	attrsToPairs := func(attrs []any) ([]string, map[string]any) {
@@ -943,12 +944,13 @@ func TestLogAttrs_BoundsAttributesAndMetadata(t *testing.T) {
 	})
 
 	cases := []struct {
-		name              string
-		msg               *StructuredMessage
-		wantTruncatedKey  string
-		wantMetaTruncated bool
-		wantMinOmitted    int
-		checkTotalMetaCap bool
+		name                 string
+		msg                  *StructuredMessage
+		wantTruncatedKey     string
+		wantTruncatedMetaKey bool
+		wantMetaTruncated    bool
+		wantMinOmitted       int
+		checkTotalMetaCap    bool
 	}{
 		{
 			name: "oversized non-content string fields are bounded",
@@ -991,6 +993,7 @@ func TestLogAttrs_BoundsAttributesAndMetadata(t *testing.T) {
 					strings.Repeat("k", 512) + sentinel: "val",
 				},
 			},
+			wantTruncatedMetaKey: true,
 		},
 		{
 			name: "multi-byte UTF-8 metadata key and value stay valid UTF-8",
@@ -1052,8 +1055,14 @@ func TestLogAttrs_BoundsAttributesAndMetadata(t *testing.T) {
 					}
 				}
 				if strings.HasPrefix(k, "meta_") && k != "meta_truncated" && k != "meta_omitted_count" {
-					if len(k) > len("meta_")+MaxLogAttrKeyBytes+len(suffix) {
-						t.Errorf("meta key %q has len %d, exceeds bound %d", k, len(k), len("meta_")+MaxLogAttrKeyBytes+len(suffix))
+					if len(k) > len("meta_")+MaxLogAttrKeyBytes+len(keySuffix) {
+						t.Errorf("meta key %q has len %d, exceeds bound %d", k, len(k), len("meta_")+MaxLogAttrKeyBytes+len(keySuffix))
+					}
+					if strings.ContainsAny(k, ".[]") {
+						t.Errorf("meta key %q contains characters unsafe for structured log backends", k)
+					}
+					if tc.wantTruncatedMetaKey && !strings.HasSuffix(k, keySuffix) {
+						t.Errorf("truncated meta key %q does not end with %q", k, keySuffix)
 					}
 					if isStr {
 						metaBytes += len(k) + len(s)
