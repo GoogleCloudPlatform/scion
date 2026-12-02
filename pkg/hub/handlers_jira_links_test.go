@@ -308,12 +308,25 @@ func TestJiraLinksAPI_MutatingRoutesSessionOnly(t *testing.T) {
 
 	// 2. Agent identity is refused on GET /api/v1/jira/links and on every mutating route,
 	//    but IS allowed on GET /api/v1/projects/{id}/jira.
+	//    Grant broad project write scopes (including a synthetic project:update scope) so
+	//    the agent refusal is pinned independently of scope/permission checks. Note:
+	//    requireSessionCredentialFor and routePermissionDecision intentionally refuse
+	//    non-user identities with plain 403 (no details.reason; pinned by
+	//    TestSessionOnlyGate_AllowsInteractiveAndDevOnly), before project lookup or
+	//    permission evaluation; the UAT leg above pins authzop.ReasonCredentialManagement.
 	agent := &store.Agent{ID: uuid.New().String(), Name: "agent-jira-ro", Slug: "agent-jira-ro", ProjectID: projA.ID}
 	require.NoError(t, s.CreateAgent(ctx, agent))
 	agentToken, cred, err := srv.GetAgentTokenService().SignAgentToken(AgentTokenGrant{
 		AgentID:   agent.ID,
 		ProjectID: projA.ID,
-		Scopes:    []AgentTokenScope{ScopeAgentStatusUpdate, ScopeProjectRead},
+		Scopes: []AgentTokenScope{
+			ScopeAgentStatusUpdate,
+			ScopeProjectRead,
+			ScopeProjectArtifactWrite,
+			ScopeProjectSkillWrite,
+			ScopeProjectTemplateWrite,
+			AgentTokenScope("project:update"),
+		},
 	}, "run-jira-a3")
 	require.NoError(t, err)
 	require.NoError(t, s.CreateAgentCredential(ctx, cred))
@@ -326,7 +339,27 @@ func TestJiraLinksAPI_MutatingRoutesSessionOnly(t *testing.T) {
 
 	for _, tc := range mutatingCalls {
 		rec = doRequestWithToken(t, srv, agentToken, tc.method, tc.path, tc.body)
-		assert.Equal(t, http.StatusForbidden, rec.Code, "agent must be refused on %s %s", tc.method, tc.path)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "agent must be refused on %s %s: %s", tc.method, tc.path, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeForbidden, "agent refusal on %s %s must carry forbidden error code", tc.method, tc.path)
+	}
+
+	// Prove the agent refusal on project-scoped mutating routes happens at the non-user /
+	// session-only gate BEFORE project lookup or project.update permission evaluation:
+	// a nonexistent project ID returns 403 (not 404).
+	nonexistentProjCalls := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPut, "/api/v1/projects/nonexistent-proj-for-agent-gate/jira", map[string]any{"service_account_id": asaRW.ID, "access_level": "read"}},
+		{http.MethodDelete, "/api/v1/projects/nonexistent-proj-for-agent-gate/jira", nil},
+		{http.MethodPost, "/api/v1/projects/nonexistent-proj-for-agent-gate/jira/bindings", map[string]any{"jira_project_key": "ENG"}},
+		{http.MethodDelete, "/api/v1/projects/nonexistent-proj-for-agent-gate/jira/bindings/10001", nil},
+		{http.MethodPost, "/api/v1/projects/nonexistent-proj-for-agent-gate/jira/verify", nil},
+	}
+	for _, tc := range nonexistentProjCalls {
+		rec = doRequestWithToken(t, srv, agentToken, tc.method, tc.path, tc.body)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "agent must be refused before project lookup on %s %s: %s", tc.method, tc.path, rec.Body.String())
 	}
 
 	// 3. Interactive project viewer vs project admin permissions.

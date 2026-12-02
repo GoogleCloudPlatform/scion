@@ -36,7 +36,11 @@ var hubJiraAssignCmd = &cobra.Command{
 	Long: `Assign or reassign a registered Atlassian service account (ASA) and access
 level (read or read-write) to a Scion project.
 
-<project> may be a project ID, slug, or exact name.`,
+<project> may be a project ID, slug, or exact name.
+
+This command uses last-writer-wins semantics: it omits the optimistic-concurrency
+'updated' timestamp on PUT, so the Hub applies the assignment against the current
+link row.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if _, err := settingsOutputFormat(); err != nil {
@@ -142,12 +146,11 @@ func runHubJiraAssign(
 		return err
 	}
 
+	// Last-writer-wins: omit req.Updated so the Hub defaults OCC to the loaded row
+	// rather than pre-fetching a timestamp immediately before PUT.
 	req := &hubclient.AssignProjectJiraRequest{
 		ServiceAccountID: asa.ID,
 		AccessLevel:      accessLevel,
-	}
-	if current, err := svc.GetProjectJira(ctx, projectID); err == nil && current != nil && current.Linked && current.Updated != nil {
-		req.Updated = current.Updated
 	}
 
 	status, err := svc.AssignProjectJira(ctx, projectID, req)

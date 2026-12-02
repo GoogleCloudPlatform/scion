@@ -46,20 +46,21 @@ type stubJiraService struct {
 	lastDeleteOpts *hubclient.DeleteJiraServiceAccountOptions
 	lastVerifyID   string
 
-	deleteCfgOpts   *hubclient.DeleteJiraConfigOptions
-	listLinksResp   *hubclient.ListJiraLinksResponse
-	projectJiraResp *hubclient.ProjectJiraStatus
-	assignResp      *hubclient.ProjectJiraStatus
-	bindResp        *hubclient.BindProjectJiraResponse
-	verifyProjResp  *hubclient.ProjectJiraStatus
-	lastAssignProj  string
-	lastAssignReq   *hubclient.AssignProjectJiraRequest
-	lastUnassignID  string
-	lastBindProj    string
-	lastBindReq     *hubclient.BindProjectJiraRequest
-	lastUnbindProj  string
-	lastUnbindKeyID string
-	lastVerifyProj  string
+	deleteCfgOpts       *hubclient.DeleteJiraConfigOptions
+	listLinksResp       *hubclient.ListJiraLinksResponse
+	projectJiraResp     *hubclient.ProjectJiraStatus
+	getProjectJiraCalls int
+	assignResp          *hubclient.ProjectJiraStatus
+	bindResp            *hubclient.BindProjectJiraResponse
+	verifyProjResp      *hubclient.ProjectJiraStatus
+	lastAssignProj      string
+	lastAssignReq       *hubclient.AssignProjectJiraRequest
+	lastUnassignID      string
+	lastBindProj        string
+	lastBindReq         *hubclient.BindProjectJiraRequest
+	lastUnbindProj      string
+	lastUnbindKeyID     string
+	lastVerifyProj      string
 }
 
 func (s *stubJiraService) GetConfig(_ context.Context) (*hubclient.JiraConfig, error) {
@@ -113,6 +114,7 @@ func (s *stubJiraService) ListLinks(_ context.Context) (*hubclient.ListJiraLinks
 }
 
 func (s *stubJiraService) GetProjectJira(_ context.Context, _ string) (*hubclient.ProjectJiraStatus, error) {
+	s.getProjectJiraCalls++
 	return s.projectJiraResp, nil
 }
 

@@ -122,8 +122,8 @@ func TestHubJiraAssignAndUnassign(t *testing.T) {
 	require.NotNil(t, svc.lastAssignReq)
 	assert.Equal(t, "asa-uuid-1", svc.lastAssignReq.ServiceAccountID)
 	assert.Equal(t, "read_write", svc.lastAssignReq.AccessLevel)
-	require.NotNil(t, svc.lastAssignReq.Updated)
-	assert.Equal(t, now, *svc.lastAssignReq.Updated)
+	assert.Nil(t, svc.lastAssignReq.Updated, "CLI assign is last-writer-wins and must not pre-fetch updated")
+	assert.Equal(t, 0, svc.getProjectJiraCalls, "CLI assign must not pre-fetch GetProjectJira")
 	assert.Contains(t, out.String(), "Assigned Atlassian service account \"eng-rw\"")
 	assert.Contains(t, out.String(), "binding_lost")
 	assert.Contains(t, out.String(), "OPS")
@@ -211,15 +211,20 @@ func TestProjectJira_StatusBindUnbindVerify(t *testing.T) {
 	assert.Equal(t, "OPS", svc.lastBindReq.JiraProjectKey)
 	assert.Contains(t, out.String(), "Bound Jira project OPS (id: 10002)")
 
-	// Unbind resolves key -> jira_project_id from read model (case-insensitive)
+	// Unbind resolves exact key -> jira_project_id from read model.
 	out.Reset()
-	require.NoError(t, runProjectJiraUnbind(context.Background(), svc, "proj-1", "eng", &out))
+	require.NoError(t, runProjectJiraUnbind(context.Background(), svc, "proj-1", "ENG", "", &out))
 	assert.Equal(t, "proj-1", svc.lastUnbindProj)
 	assert.Equal(t, "10001", svc.lastUnbindKeyID)
 	assert.Contains(t, out.String(), "Unbound Jira project ENG (id: 10001)")
 
+	// Unbind requires exact key match (wrong case is not matched).
+	err := runProjectJiraUnbind(context.Background(), svc, "proj-1", "eng", "", &out)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not found")
+
 	// Unbind unknown key returns error
-	err := runProjectJiraUnbind(context.Background(), svc, "proj-1", "UNKNOWN", &out)
+	err = runProjectJiraUnbind(context.Background(), svc, "proj-1", "UNKNOWN", "", &out)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
 
@@ -228,6 +233,61 @@ func TestProjectJira_StatusBindUnbindVerify(t *testing.T) {
 	require.NoError(t, runProjectJiraVerify(context.Background(), svc, "proj-1", &out))
 	assert.Equal(t, "proj-1", svc.lastVerifyProj)
 	assert.Contains(t, out.String(), "Effective Ready:   true")
+}
+
+func TestProjectJiraUnbind_Disambiguation(t *testing.T) {
+	prevFormat := outputFormat
+	defer func() { outputFormat = prevFormat }()
+	outputFormat = ""
+
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	svc := &stubJiraService{
+		projectJiraResp: &hubclient.ProjectJiraStatus{
+			Linked: true,
+			Bindings: []hubclient.JiraProjectBinding{
+				{ID: "b-old", CloudID: "cloud-old", JiraProjectID: "10001", JiraProjectKey: "ENG", VerifiedAt: now},
+				{ID: "b-new", CloudID: "cloud-new", JiraProjectID: "20001", JiraProjectKey: "ENG", VerifiedAt: now},
+			},
+		},
+	}
+
+	var out bytes.Buffer
+
+	// Ambiguous key across two clouds returns an error listing both jira_project_ids.
+	err := runProjectJiraUnbind(context.Background(), svc, "proj-1", "ENG", "", &out)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "multiple Jira bindings match key \"ENG\"")
+	assert.Contains(t, err.Error(), "10001")
+	assert.Contains(t, err.Error(), "20001")
+	assert.Contains(t, err.Error(), "--jira-project-id")
+	assert.Empty(t, svc.lastUnbindKeyID)
+
+	// Disambiguate with --jira-project-id (with key).
+	out.Reset()
+	require.NoError(t, runProjectJiraUnbind(context.Background(), svc, "proj-1", "ENG", "10001", &out))
+	assert.Equal(t, "10001", svc.lastUnbindKeyID)
+	assert.Contains(t, out.String(), "Unbound Jira project ENG (id: 10001)")
+
+	// Disambiguate with --jira-project-id alone (no positional key).
+	out.Reset()
+	svc.lastUnbindKeyID = ""
+	require.NoError(t, runProjectJiraUnbind(context.Background(), svc, "proj-1", "", "20001", &out))
+	assert.Equal(t, "20001", svc.lastUnbindKeyID)
+	assert.Contains(t, out.String(), "Unbound Jira project ENG (id: 20001)")
+
+	// Disambiguate with direct numeric jira_project_id positional argument.
+	out.Reset()
+	svc.lastUnbindKeyID = ""
+	require.NoError(t, runProjectJiraUnbind(context.Background(), svc, "proj-1", "10001", "", &out))
+	assert.Equal(t, "10001", svc.lastUnbindKeyID)
+	assert.Contains(t, out.String(), "Unbound Jira project ENG (id: 10001)")
+
+	// Mismatched key + --jira-project-id fails instead of unbinding wrong project.
+	svc.lastUnbindKeyID = ""
+	err = runProjectJiraUnbind(context.Background(), svc, "proj-1", "OPS", "10001", &out)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not found")
+	assert.Empty(t, svc.lastUnbindKeyID)
 }
 
 func TestProjectJiraCommands_AgentAndWindowsGating(t *testing.T) {
