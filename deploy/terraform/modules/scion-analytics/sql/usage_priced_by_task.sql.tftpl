@@ -1,8 +1,11 @@
 -- Anti-fan-out task-level priced usage rollup with all-or-nothing cost honesty
 -- and saturating INT64 token sums (contract C6, C7 P8.3b; design §5.6 items 3-4).
 --
--- Joins pre-aggregated usage_priced_by_run to agent_dim_current (final labels)
--- and agent_runs without label fan-out, preserving all-or-nothing cost honesty:
+-- Reuses usage_by_run's canonical namespaced task_key ('task:', 'issue:', 'pr:',
+-- 'run:'), project_id, labels, and run timing attributes (single task_key
+-- definition in the module — never re-derived here), while taking all token
+-- sums and cost columns from usage_priced_by_run with saturating INT64
+-- BIGNUMERIC accumulation and all-or-nothing cost honesty:
 --   - total_cost_usd is NULL whenever SUM(unpriced_rows) > 0 across all runs
 --     in the task; otherwise equals priced_subtotal_usd.
 --   - priced_subtotal_usd, priced_rows, unpriced_rows, unpriced_tokens, and
@@ -13,9 +16,13 @@
 WITH run_enriched AS (
   SELECT
     u.hub_id,
-    COALESCE(u.project_id, dim.project_id) AS project_id,
+    r.project_id,
     u.agent_id,
     u.run_id,
+    r.task_key,
+    r.task_label,
+    r.issue_label,
+    r.pr_label,
     u.source_fallback,
     u.calls,
     u.input,
@@ -38,34 +45,10 @@ WITH run_enriched AS (
     r.stopped_at,
     r.duration_sec,
     r.task_completed_at,
-    dim.agent_id IS NOT NULL AS has_agent_dim,
-    dim.labels AS agent_labels,
-    (
-      SELECT l.value
-      FROM UNNEST(dim.labels) AS l
-      WHERE l.key = 'task'
-      ORDER BY l.value ASC
-      LIMIT 1
-    ) AS task_label,
-    (
-      SELECT l.value
-      FROM UNNEST(dim.labels) AS l
-      WHERE l.key = 'issue'
-      ORDER BY l.value ASC
-      LIMIT 1
-    ) AS issue_label,
-    (
-      SELECT l.value
-      FROM UNNEST(dim.labels) AS l
-      WHERE l.key = 'pr'
-      ORDER BY l.value ASC
-      LIMIT 1
-    ) AS pr_label
+    r.has_agent_dim,
+    r.labels AS agent_labels
   FROM `${project_id}.${dataset_id}.usage_priced_by_run` AS u
-  LEFT JOIN `${project_id}.${dataset_id}.agent_dim_current` AS dim
-    ON dim.hub_id = u.hub_id
-    AND dim.agent_id = u.agent_id
-  LEFT JOIN `${project_id}.${dataset_id}.agent_runs` AS r
+  INNER JOIN `${project_id}.${dataset_id}.usage_by_run` AS r
     ON r.hub_id = u.hub_id
     AND r.agent_id = u.agent_id
     AND r.run_id = u.run_id
@@ -74,12 +57,13 @@ task_agg AS (
   SELECT
     hub_id,
     project_id,
-    COALESCE(task_label, issue_label, pr_label, CONCAT('run:', run_id)) AS task_key,
+    task_key,
     ARRAY_AGG(task_label IGNORE NULLS ORDER BY task_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS task_label,
     ARRAY_AGG(issue_label IGNORE NULLS ORDER BY issue_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS issue_label,
     ARRAY_AGG(pr_label IGNORE NULLS ORDER BY pr_label ASC LIMIT 1)[SAFE_OFFSET(0)] AS pr_label,
     COUNT(DISTINCT run_id) AS run_count,
     COUNT(DISTINCT agent_id) AS agent_count,
+    COUNTIF(duration_sec IS NULL) AS open_run_count,
     CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(calls AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS calls,
     CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(input AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS input,
     CAST(GREATEST(CAST(-9223372036854775808 AS BIGNUMERIC), LEAST(COALESCE(SUM(CAST(output AS BIGNUMERIC)), CAST(0 AS BIGNUMERIC)), CAST(9223372036854775807 AS BIGNUMERIC))) AS INT64) AS output,
@@ -124,6 +108,7 @@ SELECT
   pr_label,
   run_count,
   agent_count,
+  open_run_count,
   calls,
   input,
   output,

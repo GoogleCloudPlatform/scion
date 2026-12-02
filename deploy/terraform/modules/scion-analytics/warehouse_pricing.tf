@@ -429,6 +429,26 @@ resource "google_bigquery_table" "view_usage_priced" {
     use_legacy_sql = false
   }
 
+  lifecycle {
+    # Guard against BigQuery's 12 MB (12,582,912 bytes) resolved GoogleSQL query
+    # length limit (https://cloud.google.com/bigquery/quotas#query_jobs). Each
+    # catalog view is read once in usage_priced (unpriceable_models twice via
+    # model_price_overrides_effective), so total resolved size grows linearly
+    # with snapshot count (~60 KB/snapshot; budget 9.5 MB leaves >24% margin).
+    precondition {
+      condition = (
+        length(local.warehouse_pricing_view_sql["usage_priced"]) +
+        length(local.warehouse_pricing_view_sql["model_price_overrides_effective"]) +
+        length(local.pricing_snapshots_view_sql) +
+        sum([for v in values(local.pricing_snapshot_prices_sql) : length(v)]) +
+        sum([for v in values(local.pricing_snapshot_aliases_sql) : length(v)]) +
+        sum([for v in values(local.pricing_snapshot_normalization_sql) : length(v)]) +
+        2 * sum([for v in values(local.pricing_snapshot_unpriceable_sql) : length(v)])
+      ) < 9500000
+      error_message = "Resolved usage_priced SQL length approaches BigQuery's 12 MB resolved-query limit (https://cloud.google.com/bigquery/quotas#query_jobs); prune/compact historical snapshots or migrate catalog storage."
+    }
+  }
+
   depends_on = [
     google_bigquery_table.view_usage_rows,
     google_bigquery_table.view_pricing_snapshots,
@@ -467,7 +487,7 @@ resource "google_bigquery_table" "view_usage_priced_by_task" {
   project             = var.project_id
   dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
   table_id            = "usage_priced_by_task"
-  description         = "Anti-fan-out task-level priced usage rollup joining usage_priced_by_run to agent_dim_current and agent_runs with all-or-nothing cost honesty."
+  description         = "Anti-fan-out task-level priced usage rollup joining usage_priced_by_run to usage_by_run (single canonical namespaced task_key) with all-or-nothing cost honesty."
   deletion_protection = false
   labels              = var.labels
 
@@ -478,7 +498,6 @@ resource "google_bigquery_table" "view_usage_priced_by_task" {
 
   depends_on = [
     google_bigquery_table.view_usage_priced_by_run,
-    google_bigquery_table.view_agent_dim_current,
-    google_bigquery_table.view_agent_runs,
+    google_bigquery_table.view_usage_by_run,
   ]
 }

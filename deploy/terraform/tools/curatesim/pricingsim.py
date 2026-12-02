@@ -124,6 +124,8 @@ UPSTREAM_VIEW_DAG = (
     "usage_rows",
     "agent_dim_current",
     "usage_best",
+    "usage_by_run",
+    "usage_by_task",
 )
 
 PRICING_VIEW_DAG = (
@@ -580,6 +582,39 @@ def build_test_overrides() -> list[dict[str, Any]]:
             "pricing_source": "operator_override",
             "priority": 100,
         },
+        # 6. O1: exact-keyed override with provider prefix alongside stripped override (kills strip-before-exact mutant)
+        {
+            "model_key": "openai/gpt-5.4",
+            "provider": "openai",
+            "service_tier": "default",
+            "context_tier_threshold_tokens": 0,
+            "effective_from": "2026-12-28T00:00:00Z",
+            "effective_to": "2026-12-29T00:00:00Z",
+            "input": "9.0",
+            "output": "36.0",
+            "cache_read": "0.9",
+            "cache_write_5m": None,
+            "cache_write_1h": None,
+            "speed_multiplier": None,
+            "pricing_source": "operator_override",
+            "priority": 100,
+        },
+        {
+            "model_key": "gpt-5.4",
+            "provider": "openai",
+            "service_tier": "default",
+            "context_tier_threshold_tokens": 0,
+            "effective_from": "2026-12-28T00:00:00Z",
+            "effective_to": "2026-12-29T00:00:00Z",
+            "input": "4.0",
+            "output": "16.0",
+            "cache_read": "0.4",
+            "cache_write_5m": None,
+            "cache_write_1h": None,
+            "speed_multiplier": None,
+            "pricing_source": "operator_override",
+            "priority": 100,
+        },
     ]
 
 
@@ -792,6 +827,12 @@ def build_parity_fixture_rows() -> list[dict[str, Any]]:
                        input_tok=1000, output_tok=500),
         make_usage_row("r61_snap2_only_suffix", "claude-haiku-4-5[2m]", "2027-01-16T12:01:00Z",
                        input_tok=1000, output_tok=500),
+        # 62-63: r3 O1 fixture gaps (reported cost with cat_total_cost=0; exact override beats prefix-stripped)
+        make_usage_row("r62_reported_zero_micros_zero_tokens", "claude-haiku-4-5", "2026-12-03T12:25:00Z",
+                       input_tok=0, output_tok=0, cache_read=0, cache_write=0, cache_write_1h=0, reasoning=0,
+                       reported_cost_micros=0, reported_cost_currency="USD"),
+        make_usage_row("r63_exact_override_beats_stripped", "openai/gpt-5.4", "2026-12-28T12:00:00Z",
+                       input_tok=1000, output_tok=500),
     ]
 
 
@@ -839,6 +880,14 @@ def build_group_fixture_rows() -> list[dict[str, Any]]:
                        input_tok=1000, output_tok=500),
         make_usage_row("g6_adopted_canon", "claude-haiku-4-5", "2026-12-03T15:01:00Z",
                        track="t2", run_id="run-adopted-canon", agent_id="ag-adopt", harness="codex",
+                       input_tok=2000, output_tok=1000),
+        # R1 namespace collision test: task=42 on ag-ns-task42 vs pr=42 (no task label) on ag-ns-pr42
+        # MUST remain two distinct tasks ('task:42' and 'pr:42') and join usage_by_task 1:1.
+        make_usage_row("g7_ns_task42", "claude-haiku-4-5", "2026-12-03T16:00:00Z",
+                       track="t2", run_id="run-ns-task42", agent_id="ag-ns-task42", harness="codex",
+                       input_tok=1000, output_tok=500),
+        make_usage_row("g8_ns_pr42", "claude-haiku-4-5", "2026-12-03T16:01:00Z",
+                       track="t2", run_id="run-ns-pr42", agent_id="ag-ns-pr42", harness="codex",
                        input_tok=2000, output_tok=1000),
     ]
 
@@ -1141,6 +1190,18 @@ class PricingSimulator:
                     "labels": [{"key": "task", "value": "task-adopted"}],
                     "valid_from": "2026-12-03T14:50:00Z", "valid_to": None, "is_current": True,
                 },
+                {
+                    "hub_id": HUB_ID, "agent_id": "ag-ns-task42", "project_id": "proj-1",
+                    "harness_config": "codex-default", "requested_template": "dev", "effective_template": "dev",
+                    "labels": [{"key": "task", "value": "42"}],
+                    "valid_from": "2026-12-03T15:50:00Z", "valid_to": None, "is_current": True,
+                },
+                {
+                    "hub_id": HUB_ID, "agent_id": "ag-ns-pr42", "project_id": "proj-1",
+                    "harness_config": "codex-default", "requested_template": "dev", "effective_template": "dev",
+                    "labels": [{"key": "pr", "value": "42"}],
+                    "valid_from": "2026-12-03T15:50:00Z", "valid_to": None, "is_current": True,
+                },
             ]),
         )
         runs_cols = table_cols["agent_runs"]
@@ -1166,6 +1227,16 @@ class PricingSimulator:
                     "hub_id": HUB_ID, "agent_id": "ag-adopt", "run_id": "run-adopted-canon",
                     "started_at": "2026-12-03T14:59:00Z", "stopped_at": "2026-12-03T15:05:00Z",
                     "duration_sec": 360, "task_completed_at": "2026-12-03T15:04:00Z",
+                },
+                {
+                    "hub_id": HUB_ID, "agent_id": "ag-ns-task42", "run_id": "run-ns-task42",
+                    "started_at": "2026-12-03T15:59:00Z", "stopped_at": "2026-12-03T16:05:00Z",
+                    "duration_sec": 360, "task_completed_at": "2026-12-03T16:04:00Z",
+                },
+                {
+                    "hub_id": HUB_ID, "agent_id": "ag-ns-pr42", "run_id": "run-ns-pr42",
+                    "started_at": "2026-12-03T15:59:00Z", "stopped_at": "2026-12-03T16:06:00Z",
+                    "duration_sec": 420, "task_completed_at": "2026-12-03T16:05:00Z",
                 },
             ]),
         )
@@ -1240,25 +1311,25 @@ class PricingSimulator:
             assert_cost_equal(f"{run_id}.cache_savings_usd", got["cache_savings_usd"], want["cache_savings_usd"], exact=True)
 
         assert by_run["run-clean"]["summable_tokens"] == (1000 + 500 + 2000 + 300) + (2000 + 1000)
-        assert by_run["run-overflow"]["unpriced_tokens"] == MAX_INT64
-        assert by_run["run-overflow"]["unpriced_rows"] == 2
-        assert by_run["run-overflow"]["total_cost_usd"] is None
         # Adopted run: both raw + canonical rows collapsed under canonical run-adopted-canon
         assert "run-adopted-raw" not in by_run
         assert by_run["run-adopted-canon"]["priced_rows"] == 2
 
         by_task = {t["task_key"]: t for t in task_rows}
-        assert by_task["task-clean"]["total_cost_usd"] is not None
-        assert by_task["task-clean"]["summable_tokens"] == (1000 + 500 + 2000 + 300) + (2000 + 1000)
-        assert_cost_equal("task-clean.total_cost_usd", by_task["task-clean"]["total_cost_usd"], oracle_groups["run-clean"]["total_cost_usd"], exact=True)
-        assert by_task["task-poisoned"]["total_cost_usd"] is None
-        assert by_task["task-poisoned"]["unpriced_rows"] == 1
-        assert_cost_equal("task-poisoned.priced_subtotal_usd", by_task["task-poisoned"]["priced_subtotal_usd"], oracle_groups["run-poisoned"]["priced_subtotal_usd"], exact=True)
-        assert by_task["task-overflow"]["total_cost_usd"] is None
-        assert by_task["task-overflow"]["unpriced_tokens"] == MAX_INT64
-        assert by_task["task-overflow"]["unpriced_rows"] == 2
-        assert by_task["task-adopted"]["priced_rows"] == 2
-        assert_cost_equal("task-adopted.total_cost_usd", by_task["task-adopted"]["total_cost_usd"], oracle_groups["run-adopted-canon"]["total_cost_usd"], exact=True)
+        assert by_task["task:task-clean"]["total_cost_usd"] is not None
+        assert by_task["task:task-clean"]["summable_tokens"] == (1000 + 500 + 2000 + 300) + (2000 + 1000)
+        assert_cost_equal("task:task-clean.total_cost_usd", by_task["task:task-clean"]["total_cost_usd"], oracle_groups["run-clean"]["total_cost_usd"], exact=True)
+        assert by_task["task:task-poisoned"]["total_cost_usd"] is None
+        assert by_task["task:task-poisoned"]["unpriced_rows"] == 1
+        assert_cost_equal("task:task-poisoned.priced_subtotal_usd", by_task["task:task-poisoned"]["priced_subtotal_usd"], oracle_groups["run-poisoned"]["priced_subtotal_usd"], exact=True)
+        assert by_task["task:task-adopted"]["priced_rows"] == 2
+        assert_cost_equal("task:task-adopted.total_cost_usd", by_task["task:task-adopted"]["total_cost_usd"], oracle_groups["run-adopted-canon"]["total_cost_usd"], exact=True)
+        # R1: task=42 and pr=42 MUST remain two distinct namespaced tasks ('task:42' vs 'pr:42'), never merged.
+        assert "42" not in by_task, "task_key must be namespaced ('task:42' / 'pr:42'), not bare '42'"
+        assert "task:42" in by_task and "pr:42" in by_task, f"expected distinct task:42 and pr:42 keys, got {sorted(by_task)}"
+        assert by_task["task:42"]["run_count"] == 1 and by_task["pr:42"]["run_count"] == 1
+        assert_cost_equal("task:42.total_cost_usd", by_task["task:42"]["total_cost_usd"], oracle_groups["run-ns-task42"]["total_cost_usd"], exact=True)
+        assert_cost_equal("pr:42.total_cost_usd", by_task["pr:42"]["total_cost_usd"], oracle_groups["run-ns-pr42"]["total_cost_usd"], exact=True)
 
     def verify_operator_override_edits(self, table_cols: dict[str, list[tuple[str, Any]]]) -> None:
         """R3 (fail closed): Every invalid or overlapping operator edit MUST be
@@ -1340,6 +1411,8 @@ class PricingSimulator:
             "run-malformed-zero": ["g4_priced", "g4_malformed"],
             "run-overflow": ["g5_over", "g5_unp"],
             "run-adopted-canon": ["g6_adopted_raw", "g6_adopted_canon"],
+            "run-ns-task42": ["g7_ns_task42"],
+            "run-ns-pr42": ["g8_ns_pr42"],
         }
 
         oracle = invoke_go_oracle(snapshots, overrides, all_rows, groups)
@@ -1361,20 +1434,102 @@ class PricingSimulator:
                 "canonical_run_id": "run-adopted-canon",
             }
         ]
+        # Normal group rows (excluding INT64-overflow row so usage_by_run/usage_by_task execute verbatim for 1:1 join check)
+        normal_group_rows = [r for r in group_rows if r["run_id"] != "run-overflow"]
+        normal_oracle_groups = {k: v for k, v in oracle["groups"].items() if k != "run-overflow"}
         tables_group = self._build_eval_tables(
-            table_cols, snapshots, overrides, group_rows, run_aliases_rows=run_aliases_rows
+            table_cols, snapshots, overrides, normal_group_rows, run_aliases_rows=run_aliases_rows
         )
+        ubr_cols, ubr_tc, ubr_rows = self._run_select(self.upstream_view_sql["usage_by_run"], tables_group)
+        tables_group["usage_by_run"] = (ubr_cols, ubr_tc)
+        ubt_cols, ubt_tc, ubt_rows = self._run_select(self.upstream_view_sql["usage_by_task"], tables_group)
+        tables_group["usage_by_task"] = (ubt_cols, ubt_tc)
         up_cols, up_tc, _ = self._run_select(self.pricing_view_sql["usage_priced"], tables_group)
         tables_group["usage_priced"] = (up_cols, up_tc)
         run_cols, run_tc, run_rows = self._run_select(self.pricing_view_sql["usage_priced_by_run"], tables_group)
         tables_group["usage_priced_by_run"] = (run_cols, run_tc)
-        _, _, task_rows = self._run_select(self.pricing_view_sql["usage_priced_by_task"], tables_group)
-        self._assert_group_honesty(run_rows, task_rows, oracle["groups"])
+        task_cols, task_tc, task_rows = self._run_select(self.pricing_view_sql["usage_priced_by_task"], tables_group)
+        tables_group["usage_priced_by_task"] = (task_cols, task_tc)
+        self._assert_group_honesty(run_rows, task_rows, normal_oracle_groups)
+
+        # Retro 1:1 key/grain parity join tests:
+        #   usage_priced_by_run FULL OUTER JOIN usage_by_run on (hub_id, agent_id, run_id)
+        #   usage_priced_by_task FULL OUTER JOIN usage_by_task on (hub_id, project_id, task_key)
+        _, _, run_join_check = self._run_select(
+            """
+            SELECT
+              COUNT(*) AS total_joined,
+              COUNTIF(p.run_id IS NULL) AS missing_priced,
+              COUNTIF(u.run_id IS NULL) AS missing_unpriced
+            FROM usage_priced_by_run AS p
+            FULL OUTER JOIN usage_by_run AS u
+              ON p.hub_id = u.hub_id
+              AND p.agent_id = u.agent_id
+              AND p.run_id = u.run_id
+            """,
+            tables_group,
+        )
+        assert run_join_check[0]["total_joined"] == len(ubr_rows) == len(run_rows), f"by_run 1:1 join mismatch: {run_join_check}"
+        assert run_join_check[0]["missing_priced"] == 0 and run_join_check[0]["missing_unpriced"] == 0, f"by_run key drift: {run_join_check}"
+
+        _, _, task_join_check = self._run_select(
+            """
+            SELECT
+              COUNT(*) AS total_joined,
+              COUNTIF(p.task_key IS NULL) AS missing_priced,
+              COUNTIF(u.task_key IS NULL) AS missing_unpriced
+            FROM usage_priced_by_task AS p
+            FULL OUTER JOIN usage_by_task AS u
+              ON p.hub_id = u.hub_id
+              AND p.project_id = u.project_id
+              AND p.task_key = u.task_key
+            """,
+            tables_group,
+        )
+        assert task_join_check[0]["total_joined"] == len(ubt_rows) == len(task_rows), f"by_task 1:1 join mismatch: {task_join_check}"
+        assert task_join_check[0]["missing_priced"] == 0 and task_join_check[0]["missing_unpriced"] == 0, f"by_task key drift: {task_join_check}"
+
+        # Overflow saturation test (R1): run-overflow saturates at MAX_INT64 in usage_priced_by_run and usage_priced_by_task
+        overflow_rows = [r for r in group_rows if r["run_id"] == "run-overflow"]
+        tables_over = self._build_eval_tables(table_cols, snapshots, overrides, overflow_rows)
+        up_o_cols, up_o_tc, _ = self._run_select(self.pricing_view_sql["usage_priced"], tables_over)
+        tables_over["usage_priced"] = (up_o_cols, up_o_tc)
+        run_o_cols, run_o_tc, run_o_rows = self._run_select(self.pricing_view_sql["usage_priced_by_run"], tables_over)
+        tables_over["usage_priced_by_run"] = (run_o_cols, run_o_tc)
+        assert len(run_o_rows) == 1
+        assert run_o_rows[0]["unpriced_tokens"] == MAX_INT64
+        assert run_o_rows[0]["unpriced_rows"] == 2
+        assert run_o_rows[0]["total_cost_usd"] is None
+        # Provide usage_by_run run-metadata row for run-overflow to verify usage_priced_by_task's own BIGNUMERIC saturation
+        tables_over["usage_by_run"] = (
+            ubr_cols,
+            self._rows_to_tc(
+                ubr_cols,
+                [{
+                    "hub_id": HUB_ID, "project_id": "proj-1", "agent_id": "ag-over", "run_id": "run-overflow",
+                    "billing_user_id": "user-1", "harness": "codex", "harness_config": "codex-default",
+                    "template": "dev", "selected_track": "t2", "source_fallback": False,
+                    "task_key": "task:task-overflow", "task_label": "task-overflow", "issue_label": None, "pr_label": None,
+                    "calls": 2, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0,
+                    "cache_write_1h": 0, "reasoning": 0, "total_tokens": 0,
+                    "started_at": "2026-12-03T13:59:00Z", "stopped_at": "2026-12-03T14:05:00Z",
+                    "duration_sec": 360, "task_completed_at": None,
+                    "first_event_ts": "2026-12-03T14:00:00Z", "last_event_ts": "2026-12-03T14:01:00Z",
+                    "has_agent_dim": True, "labels": [{"key": "task", "value": "task-overflow"}],
+                }],
+            ),
+        )
+        _, _, task_o_rows = self._run_select(self.pricing_view_sql["usage_priced_by_task"], tables_over)
+        assert len(task_o_rows) == 1 and task_o_rows[0]["task_key"] == "task:task-overflow"
+        assert task_o_rows[0]["unpriced_tokens"] == MAX_INT64
+        assert task_o_rows[0]["unpriced_rows"] == 2
+        assert task_o_rows[0]["total_cost_usd"] is None
 
         print(
             f"[PASS] EXECUTED (Go-oracle exact parity: {len(parity_rows)}/{len(parity_rows)} usage_priced cases "
             f"[forward + reversed order] across {len(snapshots)} snapshots with varied normalization + "
-            f"{len(groups)}/{len(groups)} group-honesty/overflow/adoption runs + task rollup; "
+            f"{len(groups)}/{len(groups)} group-honesty/overflow/adoption/namespace runs + "
+            f"1:1 SQL FULL OUTER JOIN parity for by_run ({len(run_rows)}/{len(ubr_rows)}) & by_task ({len(task_rows)}/{len(ubt_rows)}); "
             f"unscaled=EXACT diff==0, scaled<={float(SCALED_FRAC_TOLERANCE):.0e} USD)"
         )
 
@@ -1430,18 +1585,36 @@ class PricingSimulator:
                     1,
                 ),
             ),
+            # r3 O1: reported cost scaling without positive catalog-total check (div-by-zero on r62)
+            (
+                "scale_without_positive_check",
+                self.pricing_view_sql["usage_priced"].replace(
+                    "AND t.cat_total_cost > CAST(0 AS BIGNUMERIC)",
+                    "AND t.cat_total_cost >= CAST(0 AS BIGNUMERIC)",
+                    1,
+                ),
+            ),
+            # r3 O1: try prefix-stripped candidate before exact candidate (fails r63)
+            (
+                "strip_before_exact_candidate",
+                self.pricing_view_sql["usage_priced"].replace(
+                    "1 AS step_priority,\n    0 AS prefix_order",
+                    "9 AS step_priority,\n    0 AS prefix_order",
+                    1,
+                ),
+            ),
         ]
         for name, mutated_sql in probes:
             assert mutated_sql != self.pricing_view_sql["usage_priced"], f"probe {name} failed to mutate SQL"
-            _, _, mut_rows = self._run_select(mutated_sql, tables_parity)
             caught = False
             try:
+                _, _, mut_rows = self._run_select(mutated_sql, tables_parity)
                 self._assert_parity(mut_rows, oracle_parity)
-            except AssertionError:
+            except Exception:
                 caught = True
             assert caught, f"mutation probe {name} unexpectedly passed parity!"
 
-        # Probe 7: allow partial group sums in usage_priced_by_run.
+        # Probe 9: allow partial group sums in usage_priced_by_run.
         mut_run_sql = self.pricing_view_sql["usage_priced_by_run"].replace(
             "IF(unpriced_rows = 0, priced_subtotal_usd, CAST(NULL AS BIGNUMERIC)) AS total_cost_usd",
             "priced_subtotal_usd AS total_cost_usd",
@@ -1451,16 +1624,17 @@ class PricingSimulator:
         _, _, mut_run_rows = self._run_select(mut_run_sql, tables_group)
         caught_group = False
         try:
-            self._assert_group_honesty(mut_run_rows, task_rows, oracle["groups"])
+            self._assert_group_honesty(mut_run_rows, task_rows, normal_oracle_groups)
         except AssertionError:
             caught_group = True
         assert caught_group, "mutation probe partial_group_sum unexpectedly passed group honesty!"
 
         print(
-            "[PASS] MUTATION PROBES (7/7 caught): "
+            "[PASS] MUTATION PROBES (9/9 caught): "
             "drop_whole_model_fallback, swap_override_reported_precedence, "
             "gte_catalog_context_threshold, gte_override_context_threshold, "
-            "M2_catalog_synonym_active_not_matched, M6_override_ignores_tier_synonyms, partial_group_sum"
+            "M2_catalog_synonym_active_not_matched, M6_override_ignores_tier_synonyms, "
+            "scale_without_positive_check, strip_before_exact_candidate, partial_group_sum"
         )
 
 

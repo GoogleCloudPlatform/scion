@@ -216,6 +216,71 @@ snapshot_windows AS (
     ROW_NUMBER() OVER (ORDER BY snapshot_date ASC) AS snapshot_rank
   FROM `${project_id}.${dataset_id}.pricing_snapshots`
 ),
+-- Single-read catalog & override CTEs: each view is referenced exactly once
+-- so BigQuery's 12 MB resolved-query length limit is not multiplied by repeated
+-- view references (https://cloud.google.com/bigquery/quotas#query_jobs).
+cat_prices AS (
+  SELECT
+    snapshot_date,
+    model_key,
+    provider,
+    service_tier,
+    context_tier_threshold_tokens,
+    input_per_1m,
+    output_per_1m,
+    cache_read_per_1m,
+    cache_write_5m_per_1m,
+    cache_write_1h_per_1m,
+    speed_multiplier,
+    pricing_source,
+    priority
+  FROM `${project_id}.${dataset_id}.model_prices`
+),
+cat_aliases AS (
+  SELECT
+    snapshot_date,
+    alias,
+    model_key
+  FROM `${project_id}.${dataset_id}.model_aliases`
+),
+cat_norm AS (
+  SELECT
+    snapshot_date,
+    rule_type,
+    raw_value,
+    canonical_value,
+    rule_order
+  FROM `${project_id}.${dataset_id}.pricing_normalization`
+),
+cat_unpriceable AS (
+  SELECT
+    snapshot_date,
+    model_key
+  FROM `${project_id}.${dataset_id}.unpriceable_models`
+),
+ov_eff AS (
+  SELECT
+    model_key,
+    normalized_model_key,
+    provider,
+    service_tier,
+    context_tier_threshold_tokens,
+    effective_from,
+    effective_to,
+    input_per_1m,
+    output_per_1m,
+    cache_read_per_1m,
+    cache_write_5m_per_1m,
+    cache_write_1h_per_1m,
+    speed_multiplier,
+    pricing_source,
+    priority,
+    effective_window_valid,
+    is_invalid,
+    invalid_reason,
+    is_ambiguous
+  FROM `${project_id}.${dataset_id}.model_price_overrides_effective`
+),
 usage_with_active_snap AS (
   SELECT
     u.*,
@@ -233,7 +298,7 @@ strip_prefixes AS (
     snapshot_date,
     raw_value AS prefix,
     rule_order
-  FROM `${project_id}.${dataset_id}.pricing_normalization`
+  FROM cat_norm
   WHERE rule_type = 'strip_provider_prefix'
 ),
 strip_suffixes AS (
@@ -241,7 +306,7 @@ strip_suffixes AS (
     snapshot_date,
     raw_value AS suffix,
     rule_order
-  FROM `${project_id}.${dataset_id}.pricing_normalization`
+  FROM cat_norm
   WHERE rule_type = 'strip_suffix'
 ),
 tier_synonyms AS (
@@ -249,33 +314,33 @@ tier_synonyms AS (
     snapshot_date,
     raw_value,
     canonical_value
-  FROM `${project_id}.${dataset_id}.pricing_normalization`
+  FROM cat_norm
   WHERE rule_type = 'service_tier_synonym'
 ),
 snapshot_price_models AS (
   SELECT DISTINCT
     snapshot_date,
     model_key
-  FROM `${project_id}.${dataset_id}.model_prices`
+  FROM cat_prices
 ),
 snapshot_context_tiers AS (
   SELECT
     snapshot_date,
     model_key,
     LOGICAL_OR(context_tier_threshold_tokens > 0) AS has_context_tiers
-  FROM `${project_id}.${dataset_id}.model_prices`
+  FROM cat_prices
   GROUP BY snapshot_date, model_key
 ),
 override_models AS (
   SELECT DISTINCT
     model_key
-  FROM `${project_id}.${dataset_id}.model_price_overrides_effective`
+  FROM ov_eff
   WHERE NOT is_invalid
 ),
 invalid_override_models AS (
   SELECT DISTINCT
     normalized_model_key AS model_key
-  FROM `${project_id}.${dataset_id}.model_price_overrides_effective`
+  FROM ov_eff
   WHERE is_invalid
     AND normalized_model_key != ''
 ),
@@ -403,7 +468,7 @@ override_resolutions AS (
     c.suffix_order,
     1 AS exact_priority
   FROM model_candidates AS c
-  INNER JOIN `${project_id}.${dataset_id}.unpriceable_models` AS um
+  INNER JOIN cat_unpriceable AS um
     ON um.snapshot_date = c.snapshot_date
     AND um.model_key = c.candidate
   WHERE c.snapshot_date = c.active_snapshot_date
@@ -442,7 +507,7 @@ override_resolutions AS (
     c.suffix_order,
     3 AS exact_priority
   FROM model_candidates AS c
-  INNER JOIN `${project_id}.${dataset_id}.model_aliases` AS a
+  INNER JOIN cat_aliases AS a
     ON a.snapshot_date = c.snapshot_date
     AND a.alias = c.candidate
   INNER JOIN override_models AS om
@@ -480,7 +545,7 @@ override_active_context_tiers AS (
     AND u.join_run_id = r.join_run_id
     AND u.row_key = r.row_key
     AND u.event_ts = r.event_ts
-  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
+  INNER JOIN ov_eff AS ov
     ON NOT ov.is_invalid
     AND ov.model_key = r.canonical_model
     AND u.event_ts >= ov.effective_from
@@ -523,7 +588,7 @@ invalid_override_resolutions AS (
     c.suffix_order,
     2 AS exact_priority
   FROM model_candidates AS c
-  INNER JOIN `${project_id}.${dataset_id}.model_aliases` AS a
+  INNER JOIN cat_aliases AS a
     ON a.snapshot_date = c.snapshot_date
     AND a.alias = c.candidate
   INNER JOIN invalid_override_models AS im
@@ -539,7 +604,7 @@ invalid_override_hit AS (
     r.event_ts,
     ARRAY_AGG(r.canonical_model ORDER BY r.step_priority ASC, r.prefix_order ASC, r.suffix_order ASC, r.exact_priority ASC LIMIT 1)[SAFE_OFFSET(0)] AS canonical_model
   FROM invalid_override_resolutions AS r
-  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
+  INNER JOIN ov_eff AS ov
     ON ov.is_invalid
     AND ov.normalized_model_key = r.canonical_model
     AND (
@@ -581,7 +646,7 @@ override_best_candidate AS (
   LEFT JOIN tier_synonyms AS syn
     ON syn.snapshot_date = u.active_snapshot_date
     AND syn.raw_value = u.raw_tier
-  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
+  INNER JOIN ov_eff AS ov
     ON NOT ov.is_invalid
     AND ov.model_key = r.canonical_model
     AND ov.service_tier = COALESCE(syn.canonical_value, IF(u.raw_tier = '', 'default', u.raw_tier))
@@ -629,7 +694,7 @@ override_max_triggered AS (
     AND u.join_run_id = b.join_run_id
     AND u.row_key = b.row_key
     AND u.event_ts = b.event_ts
-  INNER JOIN `${project_id}.${dataset_id}.model_price_overrides_effective` AS ov
+  INNER JOIN ov_eff AS ov
     ON NOT ov.is_invalid
     AND ov.model_key = b.canonical_model
     AND ov.priority = b.priority
@@ -672,7 +737,7 @@ catalog_resolutions AS (
     c.suffix_order,
     1 AS exact_priority
   FROM model_candidates AS c
-  INNER JOIN `${project_id}.${dataset_id}.unpriceable_models` AS um
+  INNER JOIN cat_unpriceable AS um
     ON um.snapshot_date = c.snapshot_date
     AND um.model_key = c.candidate
 
@@ -712,7 +777,7 @@ catalog_resolutions AS (
     c.suffix_order,
     3 AS exact_priority
   FROM model_candidates AS c
-  INNER JOIN `${project_id}.${dataset_id}.model_aliases` AS a
+  INNER JOIN cat_aliases AS a
     ON a.snapshot_date = c.snapshot_date
     AND a.alias = c.candidate
   INNER JOIN snapshot_price_models AS pm
@@ -771,7 +836,7 @@ catalog_best_candidate AS (
   LEFT JOIN tier_synonyms AS syn
     ON syn.snapshot_date = r.matched_snapshot_date
     AND syn.raw_value = u.raw_tier
-  INNER JOIN `${project_id}.${dataset_id}.model_prices` AS mp
+  INNER JOIN cat_prices AS mp
     ON mp.snapshot_date = r.matched_snapshot_date
     AND mp.model_key = r.canonical_model
     AND mp.service_tier = COALESCE(syn.canonical_value, IF(u.raw_tier = '', 'default', u.raw_tier))
@@ -811,7 +876,7 @@ catalog_max_triggered AS (
     AND u.join_run_id = b.join_run_id
     AND u.row_key = b.row_key
     AND u.event_ts = b.event_ts
-  INNER JOIN `${project_id}.${dataset_id}.model_prices` AS mp
+  INNER JOIN cat_prices AS mp
     ON mp.snapshot_date = b.matched_snapshot_date
     AND mp.model_key = b.canonical_model
     AND mp.priority = b.priority

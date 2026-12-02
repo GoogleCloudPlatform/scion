@@ -8,6 +8,6 @@ SELECT
   r.rule_order
 FROM UNNEST(ARRAY<STRUCT<rule_type STRING, raw_value STRING, canonical_value STRING, rule_order INT64>>[
 %{ for idx, n in normalization_rows ~}
-  STRUCT(${jsonencode(n.rule_type)}, ${jsonencode(n.raw_value)}, %{ if n.canonical_value != null }${jsonencode(n.canonical_value)}%{ else }CAST(NULL AS STRING)%{ endif }, ${n.rule_order})%{ if idx < length(normalization_rows) - 1 },%{ endif }
+(${jsonencode(n.rule_type)},${jsonencode(n.raw_value)},%{ if n.canonical_value != null }${jsonencode(n.canonical_value)}%{ else }NULL%{ endif },${n.rule_order})%{ if idx < length(normalization_rows) - 1 },%{ endif }
 %{ endfor ~}
 ]) AS r

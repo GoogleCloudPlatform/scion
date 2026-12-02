@@ -93,7 +93,7 @@ run "pricing_enabled_provisions_literal_views_override_table_and_cost_views" {
         for fname in fileset("../../../../pkg/pricing/snapshots", "*.json") : (
           length(google_bigquery_table.view_pricing_snapshot_prices[trimsuffix(fname, ".json")].view[0].query) < 256000 &&
           length(regexall(
-            "[0-9]+,\\s*CAST\\(\"[0-9.]+\" AS BIGNUMERIC\\),\\s*CAST\\(\"[0-9.]+\" AS BIGNUMERIC\\)",
+            "[0-9]+,BIGNUMERIC \"[0-9.]+\",BIGNUMERIC \"[0-9.]+\"",
             google_bigquery_table.view_pricing_snapshot_prices[trimsuffix(fname, ".json")].view[0].query
           )) == length(jsondecode(file("../../../../pkg/pricing/snapshots/${fname}")).prices) &&
           strcontains(
@@ -132,7 +132,9 @@ run "pricing_enabled_provisions_literal_views_override_table_and_cost_views" {
       strcontains(google_bigquery_table.view_usage_priced_by_run[0].view[0].query, "usage_best") &&
       strcontains(google_bigquery_table.view_usage_priced_by_run[0].view[0].query, "b.raw_run_id") &&
       !can(regex("`[^`]+\\.usage_source_precedence`", google_bigquery_table.view_usage_priced_by_run[0].view[0].query)) &&
-      google_bigquery_table.view_usage_priced_by_task[0].table_id == "usage_priced_by_task"
+      google_bigquery_table.view_usage_priced_by_task[0].table_id == "usage_priced_by_task" &&
+      strcontains(google_bigquery_table.view_usage_priced_by_task[0].view[0].query, "usage_by_run") &&
+      !can(regex("(?i)AS\\s+task_key\\b", google_bigquery_table.view_usage_priced_by_task[0].view[0].query))
     )
     error_message = "Pricing views must wire fail-closed override validation, natural-key joins, and usage_best raw_run_id join."
   }

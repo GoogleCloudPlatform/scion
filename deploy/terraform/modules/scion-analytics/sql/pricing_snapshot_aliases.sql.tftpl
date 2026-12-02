@@ -6,6 +6,6 @@ SELECT
   r.model_key
 FROM UNNEST(ARRAY<STRUCT<alias STRING, model_key STRING>>[
 %{ for idx, a in model_aliases ~}
-  STRUCT(${jsonencode(a.alias)}, ${jsonencode(a.model_key)})%{ if idx < length(model_aliases) - 1 },%{ endif }
+(${jsonencode(a.alias)},${jsonencode(a.model_key)})%{ if idx < length(model_aliases) - 1 },%{ endif }
 %{ endfor ~}
 ]) AS r
