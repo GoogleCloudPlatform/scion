@@ -782,8 +782,19 @@ func TestAgentCompactView_PayloadBytesRecord(t *testing.T) {
 			comp := doRequestAsUser(t, f.srv, f.admin, http.MethodGet, withQuery(ep.base, "sort=updated&fit=500", "view=compact"), nil)
 			require.Equal(t, http.StatusOK, full.Code, full.Body.String())
 			require.Equal(t, http.StatusOK, comp.Code, comp.Body.String())
-			require.Len(t, mustDecodeListAgentsResponse(t, comp.Body).Agents, n)
-			t.Logf("payload %s n=%d: full=%d bytes compact=%d bytes (%.1f%%)", ep.name, n, full.Body.Len(), comp.Body.Len(),
+			// On the project endpoint, once n exceeds completeBranchMaxCandidates()
+			// (444 under the uniform per-row decision budget), listProjectAgentsSorted
+			// switches to the paged branch and caps the first page at
+			// effectivePagedPageSize(maxSortedLimit, n) (437 at n=500). Both full and
+			// compact must return the same row count so the byte comparison stays
+			// apples-to-apples.
+			wantLen := n
+			if ep.name == "project" && n > completeBranchMaxCandidates() {
+				wantLen = effectivePagedPageSize(maxSortedLimit, n)
+			}
+			require.Len(t, mustDecodeListAgentsResponse(t, full.Body).Agents, wantLen)
+			require.Len(t, mustDecodeListAgentsResponse(t, comp.Body).Agents, wantLen)
+			t.Logf("payload %s n=%d rows=%d: full=%d bytes compact=%d bytes (%.1f%%)", ep.name, n, wantLen, full.Body.Len(), comp.Body.Len(),
 				100*float64(comp.Body.Len())/float64(full.Body.Len()))
 			assert.Less(t, comp.Body.Len(), full.Body.Len(), "%s n=%d", ep.name, n)
 		}
