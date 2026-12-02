@@ -213,6 +213,10 @@ func entUsageEventToStore(row *ent.UsageEvent) *store.UsageEvent {
 		ProducerSeq:          row.ProducerSeq,
 		Anomalous:            row.Anomalous,
 		RelocatedFromHubID:   row.RelocatedFromHubID,
+		InputDerivation:      row.InputDerivation,
+		IdentityAmbiguous:    row.IdentityAmbiguous,
+		SourceOccurrence:     row.SourceOccurrence,
+		SourceEventID:        row.SourceEventID,
 	}
 	if len(row.MalformedFields) > 0 {
 		ev.MalformedFields = append([]string(nil), row.MalformedFields...)

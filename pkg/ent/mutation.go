@@ -148860,6 +148860,11 @@ type UsageEventMutation struct {
 	charged_group_ids       *[]string
 	appendcharged_group_ids []string
 	relocated_from_hub_id   *string
+	input_derivation        *string
+	identity_ambiguous      *bool
+	source_occurrence       *int64
+	addsource_occurrence    *int64
+	source_event_id         *string
 	clearedFields           map[string]struct{}
 	run_attribution         *string
 	clearedrun_attribution  bool
@@ -150698,6 +150703,223 @@ func (m *UsageEventMutation) ResetRelocatedFromHubID() {
 	delete(m.clearedFields, usageevent.FieldRelocatedFromHubID)
 }
 
+// SetInputDerivation sets the "input_derivation" field.
+func (m *UsageEventMutation) SetInputDerivation(s string) {
+	m.input_derivation = &s
+}
+
+// InputDerivation returns the value of the "input_derivation" field in the mutation.
+func (m *UsageEventMutation) InputDerivation() (r string, exists bool) {
+	v := m.input_derivation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldInputDerivation returns the old "input_derivation" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldInputDerivation(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldInputDerivation is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldInputDerivation requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldInputDerivation: %w", err)
+	}
+	return oldValue.InputDerivation, nil
+}
+
+// ClearInputDerivation clears the value of the "input_derivation" field.
+func (m *UsageEventMutation) ClearInputDerivation() {
+	m.input_derivation = nil
+	m.clearedFields[usageevent.FieldInputDerivation] = struct{}{}
+}
+
+// InputDerivationCleared returns if the "input_derivation" field was cleared in this mutation.
+func (m *UsageEventMutation) InputDerivationCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldInputDerivation]
+	return ok
+}
+
+// ResetInputDerivation resets all changes to the "input_derivation" field.
+func (m *UsageEventMutation) ResetInputDerivation() {
+	m.input_derivation = nil
+	delete(m.clearedFields, usageevent.FieldInputDerivation)
+}
+
+// SetIdentityAmbiguous sets the "identity_ambiguous" field.
+func (m *UsageEventMutation) SetIdentityAmbiguous(b bool) {
+	m.identity_ambiguous = &b
+}
+
+// IdentityAmbiguous returns the value of the "identity_ambiguous" field in the mutation.
+func (m *UsageEventMutation) IdentityAmbiguous() (r bool, exists bool) {
+	v := m.identity_ambiguous
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIdentityAmbiguous returns the old "identity_ambiguous" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldIdentityAmbiguous(ctx context.Context) (v *bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIdentityAmbiguous is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIdentityAmbiguous requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIdentityAmbiguous: %w", err)
+	}
+	return oldValue.IdentityAmbiguous, nil
+}
+
+// ClearIdentityAmbiguous clears the value of the "identity_ambiguous" field.
+func (m *UsageEventMutation) ClearIdentityAmbiguous() {
+	m.identity_ambiguous = nil
+	m.clearedFields[usageevent.FieldIdentityAmbiguous] = struct{}{}
+}
+
+// IdentityAmbiguousCleared returns if the "identity_ambiguous" field was cleared in this mutation.
+func (m *UsageEventMutation) IdentityAmbiguousCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldIdentityAmbiguous]
+	return ok
+}
+
+// ResetIdentityAmbiguous resets all changes to the "identity_ambiguous" field.
+func (m *UsageEventMutation) ResetIdentityAmbiguous() {
+	m.identity_ambiguous = nil
+	delete(m.clearedFields, usageevent.FieldIdentityAmbiguous)
+}
+
+// SetSourceOccurrence sets the "source_occurrence" field.
+func (m *UsageEventMutation) SetSourceOccurrence(i int64) {
+	m.source_occurrence = &i
+	m.addsource_occurrence = nil
+}
+
+// SourceOccurrence returns the value of the "source_occurrence" field in the mutation.
+func (m *UsageEventMutation) SourceOccurrence() (r int64, exists bool) {
+	v := m.source_occurrence
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceOccurrence returns the old "source_occurrence" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldSourceOccurrence(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceOccurrence is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceOccurrence requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceOccurrence: %w", err)
+	}
+	return oldValue.SourceOccurrence, nil
+}
+
+// AddSourceOccurrence adds i to the "source_occurrence" field.
+func (m *UsageEventMutation) AddSourceOccurrence(i int64) {
+	if m.addsource_occurrence != nil {
+		*m.addsource_occurrence += i
+	} else {
+		m.addsource_occurrence = &i
+	}
+}
+
+// AddedSourceOccurrence returns the value that was added to the "source_occurrence" field in this mutation.
+func (m *UsageEventMutation) AddedSourceOccurrence() (r int64, exists bool) {
+	v := m.addsource_occurrence
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearSourceOccurrence clears the value of the "source_occurrence" field.
+func (m *UsageEventMutation) ClearSourceOccurrence() {
+	m.source_occurrence = nil
+	m.addsource_occurrence = nil
+	m.clearedFields[usageevent.FieldSourceOccurrence] = struct{}{}
+}
+
+// SourceOccurrenceCleared returns if the "source_occurrence" field was cleared in this mutation.
+func (m *UsageEventMutation) SourceOccurrenceCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldSourceOccurrence]
+	return ok
+}
+
+// ResetSourceOccurrence resets all changes to the "source_occurrence" field.
+func (m *UsageEventMutation) ResetSourceOccurrence() {
+	m.source_occurrence = nil
+	m.addsource_occurrence = nil
+	delete(m.clearedFields, usageevent.FieldSourceOccurrence)
+}
+
+// SetSourceEventID sets the "source_event_id" field.
+func (m *UsageEventMutation) SetSourceEventID(s string) {
+	m.source_event_id = &s
+}
+
+// SourceEventID returns the value of the "source_event_id" field in the mutation.
+func (m *UsageEventMutation) SourceEventID() (r string, exists bool) {
+	v := m.source_event_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceEventID returns the old "source_event_id" field's value of the UsageEvent entity.
+// If the UsageEvent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageEventMutation) OldSourceEventID(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceEventID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceEventID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceEventID: %w", err)
+	}
+	return oldValue.SourceEventID, nil
+}
+
+// ClearSourceEventID clears the value of the "source_event_id" field.
+func (m *UsageEventMutation) ClearSourceEventID() {
+	m.source_event_id = nil
+	m.clearedFields[usageevent.FieldSourceEventID] = struct{}{}
+}
+
+// SourceEventIDCleared returns if the "source_event_id" field was cleared in this mutation.
+func (m *UsageEventMutation) SourceEventIDCleared() bool {
+	_, ok := m.clearedFields[usageevent.FieldSourceEventID]
+	return ok
+}
+
+// ResetSourceEventID resets all changes to the "source_event_id" field.
+func (m *UsageEventMutation) ResetSourceEventID() {
+	m.source_event_id = nil
+	delete(m.clearedFields, usageevent.FieldSourceEventID)
+}
+
 // SetRunAttributionID sets the "run_attribution" edge to the RunAttribution entity by id.
 func (m *UsageEventMutation) SetRunAttributionID(id string) {
 	m.run_attribution = &id
@@ -150772,7 +150994,7 @@ func (m *UsageEventMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageEventMutation) Fields() []string {
-	fields := make([]string, 0, 35)
+	fields := make([]string, 0, 39)
 	if m.hub_id != nil {
 		fields = append(fields, usageevent.FieldHubID)
 	}
@@ -150878,6 +151100,18 @@ func (m *UsageEventMutation) Fields() []string {
 	if m.relocated_from_hub_id != nil {
 		fields = append(fields, usageevent.FieldRelocatedFromHubID)
 	}
+	if m.input_derivation != nil {
+		fields = append(fields, usageevent.FieldInputDerivation)
+	}
+	if m.identity_ambiguous != nil {
+		fields = append(fields, usageevent.FieldIdentityAmbiguous)
+	}
+	if m.source_occurrence != nil {
+		fields = append(fields, usageevent.FieldSourceOccurrence)
+	}
+	if m.source_event_id != nil {
+		fields = append(fields, usageevent.FieldSourceEventID)
+	}
 	return fields
 }
 
@@ -150956,6 +151190,14 @@ func (m *UsageEventMutation) Field(name string) (ent.Value, bool) {
 		return m.ChargedGroupIds()
 	case usageevent.FieldRelocatedFromHubID:
 		return m.RelocatedFromHubID()
+	case usageevent.FieldInputDerivation:
+		return m.InputDerivation()
+	case usageevent.FieldIdentityAmbiguous:
+		return m.IdentityAmbiguous()
+	case usageevent.FieldSourceOccurrence:
+		return m.SourceOccurrence()
+	case usageevent.FieldSourceEventID:
+		return m.SourceEventID()
 	}
 	return nil, false
 }
@@ -151035,6 +151277,14 @@ func (m *UsageEventMutation) OldField(ctx context.Context, name string) (ent.Val
 		return m.OldChargedGroupIds(ctx)
 	case usageevent.FieldRelocatedFromHubID:
 		return m.OldRelocatedFromHubID(ctx)
+	case usageevent.FieldInputDerivation:
+		return m.OldInputDerivation(ctx)
+	case usageevent.FieldIdentityAmbiguous:
+		return m.OldIdentityAmbiguous(ctx)
+	case usageevent.FieldSourceOccurrence:
+		return m.OldSourceOccurrence(ctx)
+	case usageevent.FieldSourceEventID:
+		return m.OldSourceEventID(ctx)
 	}
 	return nil, fmt.Errorf("unknown UsageEvent field %s", name)
 }
@@ -151289,6 +151539,34 @@ func (m *UsageEventMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetRelocatedFromHubID(v)
 		return nil
+	case usageevent.FieldInputDerivation:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetInputDerivation(v)
+		return nil
+	case usageevent.FieldIdentityAmbiguous:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIdentityAmbiguous(v)
+		return nil
+	case usageevent.FieldSourceOccurrence:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceOccurrence(v)
+		return nil
+	case usageevent.FieldSourceEventID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceEventID(v)
+		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent field %s", name)
 }
@@ -151324,6 +151602,9 @@ func (m *UsageEventMutation) AddedFields() []string {
 	if m.addproducer_seq != nil {
 		fields = append(fields, usageevent.FieldProducerSeq)
 	}
+	if m.addsource_occurrence != nil {
+		fields = append(fields, usageevent.FieldSourceOccurrence)
+	}
 	return fields
 }
 
@@ -151350,6 +151631,8 @@ func (m *UsageEventMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedReportedCostMicros()
 	case usageevent.FieldProducerSeq:
 		return m.AddedProducerSeq()
+	case usageevent.FieldSourceOccurrence:
+		return m.AddedSourceOccurrence()
 	}
 	return nil, false
 }
@@ -151422,6 +151705,13 @@ func (m *UsageEventMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddProducerSeq(v)
 		return nil
+	case usageevent.FieldSourceOccurrence:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSourceOccurrence(v)
+		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent numeric field %s", name)
 }
@@ -151486,6 +151776,18 @@ func (m *UsageEventMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(usageevent.FieldRelocatedFromHubID) {
 		fields = append(fields, usageevent.FieldRelocatedFromHubID)
+	}
+	if m.FieldCleared(usageevent.FieldInputDerivation) {
+		fields = append(fields, usageevent.FieldInputDerivation)
+	}
+	if m.FieldCleared(usageevent.FieldIdentityAmbiguous) {
+		fields = append(fields, usageevent.FieldIdentityAmbiguous)
+	}
+	if m.FieldCleared(usageevent.FieldSourceOccurrence) {
+		fields = append(fields, usageevent.FieldSourceOccurrence)
+	}
+	if m.FieldCleared(usageevent.FieldSourceEventID) {
+		fields = append(fields, usageevent.FieldSourceEventID)
 	}
 	return fields
 }
@@ -151557,6 +151859,18 @@ func (m *UsageEventMutation) ClearField(name string) error {
 		return nil
 	case usageevent.FieldRelocatedFromHubID:
 		m.ClearRelocatedFromHubID()
+		return nil
+	case usageevent.FieldInputDerivation:
+		m.ClearInputDerivation()
+		return nil
+	case usageevent.FieldIdentityAmbiguous:
+		m.ClearIdentityAmbiguous()
+		return nil
+	case usageevent.FieldSourceOccurrence:
+		m.ClearSourceOccurrence()
+		return nil
+	case usageevent.FieldSourceEventID:
+		m.ClearSourceEventID()
 		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent nullable field %s", name)
@@ -151670,6 +151984,18 @@ func (m *UsageEventMutation) ResetField(name string) error {
 		return nil
 	case usageevent.FieldRelocatedFromHubID:
 		m.ResetRelocatedFromHubID()
+		return nil
+	case usageevent.FieldInputDerivation:
+		m.ResetInputDerivation()
+		return nil
+	case usageevent.FieldIdentityAmbiguous:
+		m.ResetIdentityAmbiguous()
+		return nil
+	case usageevent.FieldSourceOccurrence:
+		m.ResetSourceOccurrence()
+		return nil
+	case usageevent.FieldSourceEventID:
+		m.ResetSourceEventID()
 		return nil
 	}
 	return fmt.Errorf("unknown UsageEvent field %s", name)

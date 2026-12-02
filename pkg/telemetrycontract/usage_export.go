@@ -67,6 +67,12 @@ type UsageExportRecordV1 struct {
 	Anomalous            bool     `json:"anomalous"`
 	ChargedGroupIDs      []string `json:"charged_group_ids"`
 	RelocatedFromHubID   *string  `json:"relocated_from_hub_id"`
+	// Source provenance persisted at ingest; null on rows ingested before
+	// these columns existed (additive, schema_version stays 1).
+	InputDerivation   *string `json:"input_derivation"`
+	IdentityAmbiguous *bool   `json:"identity_ambiguous"`
+	SourceOccurrence  *int64  `json:"source_occurrence"`
+	SourceEventID     *string `json:"source_event_id"`
 }
 
 // Normalize returns a copy of r with SchemaVersion set to

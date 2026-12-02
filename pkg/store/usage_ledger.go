@@ -304,6 +304,14 @@ type UsageEvent struct {
 	Anomalous            bool      `json:"anomalous"`
 	ChargedGroupIDs      []string  `json:"chargedGroupIds,omitempty"`
 	RelocatedFromHubID   *string   `json:"relocatedFromHubId,omitempty"`
+
+	// Source provenance persisted at ingest. nil means "not recorded" (rows
+	// ingested before these columns existed, legacy conversions); it is never
+	// equivalent to "", false or 0.
+	InputDerivation   *string `json:"inputDerivation,omitempty"`
+	IdentityAmbiguous *bool   `json:"identityAmbiguous,omitempty"`
+	SourceOccurrence  *int64  `json:"sourceOccurrence,omitempty"`
+	SourceEventID     *string `json:"sourceEventId,omitempty"`
 }
 
 // UsageRollupDaily is one row in usage_rollups_daily. BillingUserID uses ""

@@ -4994,6 +4994,10 @@ var (
 		{Name: "anomalous", Type: field.TypeBool, Default: false},
 		{Name: "charged_group_ids", Type: field.TypeJSON, Nullable: true},
 		{Name: "relocated_from_hub_id", Type: field.TypeString, Nullable: true},
+		{Name: "input_derivation", Type: field.TypeString, Nullable: true},
+		{Name: "identity_ambiguous", Type: field.TypeBool, Nullable: true},
+		{Name: "source_occurrence", Type: field.TypeInt64, Nullable: true},
+		{Name: "source_event_id", Type: field.TypeString, Nullable: true},
 		{Name: "run_id", Type: field.TypeString},
 	}
 	// UsageEventsTable holds the schema information for the "usage_events" table.
@@ -5004,7 +5008,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "usage_events_run_attribution_usage_events",
-				Columns:    []*schema.Column{UsageEventsColumns[35]},
+				Columns:    []*schema.Column{UsageEventsColumns[39]},
 				RefColumns: []*schema.Column{RunAttributionColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
@@ -5038,7 +5042,7 @@ var (
 			{
 				Name:    "usageevent_run_id",
 				Unique:  false,
-				Columns: []*schema.Column{UsageEventsColumns[35]},
+				Columns: []*schema.Column{UsageEventsColumns[39]},
 			},
 			{
 				Name:    "usageevent_event_ts",

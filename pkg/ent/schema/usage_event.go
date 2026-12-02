@@ -162,6 +162,25 @@ func (UsageEvent) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			Immutable(),
+		// Source provenance persisted at ingest. All four are NULL on rows
+		// written before they were persisted (and on legacy-conversion rows),
+		// which readers must treat as "not recorded", never as false/0/"".
+		field.String("input_derivation").
+			Optional().
+			Nillable().
+			Immutable(),
+		field.Bool("identity_ambiguous").
+			Optional().
+			Nillable().
+			Immutable(),
+		field.Int64("source_occurrence").
+			Optional().
+			Nillable().
+			Immutable(),
+		field.String("source_event_id").
+			Optional().
+			Nillable().
+			Immutable(),
 	}
 }
 

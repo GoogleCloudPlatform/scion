@@ -240,6 +240,8 @@ func TestUsageExportRecordFromStore_AllFieldsPopulatedNonNull(t *testing.T) {
 				elem.Elem().SetString("ptr-" + ft.Name)
 			case reflect.Int64:
 				elem.Elem().SetInt(int64(i + 100))
+			case reflect.Bool:
+				elem.Elem().SetBool(true)
 			default:
 				t.Fatalf("unhandled pointer field %s (%s)", ft.Name, f.Type())
 			}
