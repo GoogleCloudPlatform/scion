@@ -318,6 +318,93 @@ describe('trajectory-atif utilities', () => {
       expect(terminated).toBe(true);
     });
 
+    it('enforces maxNodes on in-process decode and propagates node_count from Web Worker', async () => {
+      const extraBlob = Array.from({ length: 200 }, (_, i) => ({ idx: i }));
+      const raw = new TextEncoder().encode(
+        JSON.stringify({
+          schema_version: 'ATIF-v1.8',
+          steps: [{ step_id: 1, source: 'agent', extra: { blob: extraBlob } }],
+        })
+      );
+      await expect(decodeAtifPayload(raw, 'identity', { maxNodes: 100 })).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'node_count',
+      } satisfies Partial<AtifTooLargeError>);
+
+      let postedMaxNodes: number | undefined;
+      class NodeCapWorker {
+        onmessage: ((e: MessageEvent) => void) | null = null;
+        onerror: ((e: ErrorEvent) => void) | null = null;
+        postMessage(req: { maxNodes?: number }): void {
+          postedMaxNodes = req.maxNodes;
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: {
+                ok: false,
+                tooLargeReason: 'node_count',
+                message: 'ATIF trajectory exceeds the browser viewer limit of 100 JSON nodes',
+              },
+            } as MessageEvent);
+          });
+        }
+        terminate(): void {}
+      }
+      vi.stubGlobal('Worker', NodeCapWorker);
+
+      await expect(decodeAtifPayload(raw, 'identity', { maxNodes: 100 })).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'node_count',
+      } satisfies Partial<AtifTooLargeError>);
+      expect(postedMaxNodes).toBe(100);
+    });
+
+    it('enforces maxDepth on in-process decode and propagates nesting_depth from Web Worker', async () => {
+      const deep = `${'{"n":'.repeat(3_000)}1${'}'.repeat(3_000)}`;
+      const raw = new TextEncoder().encode(
+        `{"schema_version":"ATIF-v1.8","steps":[{"step_id":1,"source":"agent","extra":${deep}}]}`
+      );
+      await expect(decodeAtifPayload(raw, 'identity')).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'nesting_depth',
+      } satisfies Partial<AtifTooLargeError>);
+
+      // Exact maxDepth succeeds in-process (root=1, steps=2, step=3, extra=4, 10 nested objects = 14)
+      const exactDepth = 14;
+      const exactExtra = `${'{"n":'.repeat(exactDepth - 4)}1${'}'.repeat(exactDepth - 4)}`;
+      const exactRaw = new TextEncoder().encode(
+        `{"schema_version":"ATIF-v1.8","steps":[{"step_id":1,"source":"agent","extra":{"k":${exactExtra}}}]}`
+      );
+      const ok = await decodeAtifPayload(exactRaw, 'identity', { maxDepth: exactDepth });
+      expect(ok.steps).toHaveLength(1);
+
+      let postedMaxDepth: number | undefined;
+      class DepthCapWorker {
+        onmessage: ((e: MessageEvent) => void) | null = null;
+        onerror: ((e: ErrorEvent) => void) | null = null;
+        postMessage(req: { maxDepth?: number }): void {
+          postedMaxDepth = req.maxDepth;
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: {
+                ok: false,
+                tooLargeReason: 'nesting_depth',
+                message:
+                  'ATIF trajectory exceeds the browser viewer nesting depth limit of 64 levels',
+              },
+            } as MessageEvent);
+          });
+        }
+        terminate(): void {}
+      }
+      vi.stubGlobal('Worker', DepthCapWorker);
+
+      await expect(decodeAtifPayload(raw, 'identity', { maxDepth: 64 })).rejects.toMatchObject({
+        name: 'AtifTooLargeError',
+        reason: 'nesting_depth',
+      } satisfies Partial<AtifTooLargeError>);
+      expect(postedMaxDepth).toBe(64);
+    });
+
     it('rejects invalid JSON or payloads missing steps', async () => {
       const badJson = new TextEncoder().encode('{not-json');
       await expect(decodeAtifPayload(badJson, 'identity')).rejects.toThrow(/Failed to parse ATIF/);

@@ -739,16 +739,6 @@ export class ScionTrajectoryRunsSection extends LitElement {
     }
 
     const resp = st.response;
-    if (resp && resp.conversion_status && resp.conversion_status !== 'converted') {
-      const effectiveRun: TrajectoryRunSummary = {
-        ...run,
-        conversion_status: resp.conversion_status,
-        ...(resp.parser_version !== undefined ? { parser_version: resp.parser_version } : {}),
-        ...(resp.inventory_seq !== undefined ? { inventory_seq: resp.inventory_seq } : {}),
-        ...(resp.harness !== undefined ? { harness: resp.harness } : {}),
-      };
-      return this.renderNonConvertedStatus(effectiveRun);
-    }
 
     return html`
       <div class="converted-section" data-testid="run-converted-sessions">
@@ -1018,41 +1008,63 @@ export class ScionTrajectoryRunsSection extends LitElement {
     }
   }
 
+  private resolveEffectiveRun(
+    run: TrajectoryRunSummary,
+    st: RunSessionsState
+  ): TrajectoryRunSummary {
+    const resp = st.response;
+    if (!resp) {
+      return run;
+    }
+    return {
+      ...run,
+      ...(resp.conversion_status ? { conversion_status: resp.conversion_status } : {}),
+      ...(resp.parser_version !== undefined ? { parser_version: resp.parser_version } : {}),
+      ...(resp.inventory_seq !== undefined ? { inventory_seq: resp.inventory_seq } : {}),
+      ...(resp.harness !== undefined ? { harness: resp.harness } : {}),
+    };
+  }
+
   private renderRunCard(run: TrajectoryRunSummary): TemplateResult {
-    const isConverted = run.conversion_status === 'converted';
     const st = this.getRunState(run.run_id);
+    const effectiveRun = this.resolveEffectiveRun(run, st);
+    const isConverted = effectiveRun.conversion_status === 'converted';
     const releaseText =
-      run.parser_version && run.inventory_seq !== undefined
-        ? `${run.parser_version} · seq ${run.inventory_seq}`
-        : run.parser_version || '';
+      effectiveRun.parser_version && effectiveRun.inventory_seq !== undefined
+        ? `${effectiveRun.parser_version} · seq ${effectiveRun.inventory_seq}`
+        : effectiveRun.parser_version || '';
 
     return html`
       <section
         class="run-card"
         data-testid="trajectory-converted-run"
-        data-run-id=${run.run_id}
-        data-conversion-status=${run.conversion_status}
+        data-run-id=${effectiveRun.run_id}
+        data-conversion-status=${effectiveRun.conversion_status}
       >
         <div class="run-header">
           <div class="run-header-left">
-            <h3 class="run-title">Run ${run.run_id}</h3>
-            ${run.harness ? html`<sl-badge variant="neutral">${run.harness}</sl-badge>` : nothing}
-            ${this.renderStatusBadge(run.conversion_status)}
+            <h3 class="run-title">Run ${effectiveRun.run_id}</h3>
+            ${effectiveRun.harness
+              ? html`<sl-badge variant="neutral">${effectiveRun.harness}</sl-badge>`
+              : nothing}
+            ${this.renderStatusBadge(effectiveRun.conversion_status)}
             ${releaseText ? html`<span class="run-meta mono">${releaseText}</span>` : nothing}
           </div>
 
           <div class="run-header-right">
-            ${run.segment_count > 0 || run.raw_bytes > 0
+            ${effectiveRun.segment_count > 0 || effectiveRun.raw_bytes > 0
               ? html`
                   <span class="run-meta">
-                    ${formatNumber(run.segment_count)}
-                    ${run.segment_count === 1 ? 'segment' : 'segments'} ·
-                    ${formatByteSize(run.raw_bytes)}
+                    ${formatNumber(effectiveRun.segment_count)}
+                    ${effectiveRun.segment_count === 1 ? 'segment' : 'segments'} ·
+                    ${formatByteSize(effectiveRun.raw_bytes)}
                   </span>
                 `
               : nothing}
-            ${run.last_committed_at
-              ? html`<span class="run-meta">${formatRelative(run.last_committed_at)}</span>`
+            ${effectiveRun.last_committed_at
+              ? html`<span class="run-meta"
+                  >${formatRelative(effectiveRun.last_committed_at)}</span
+                >`
               : nothing}
             ${isConverted
               ? html`
@@ -1061,7 +1073,7 @@ export class ScionTrajectoryRunsSection extends LitElement {
                     class="run-toggle-btn"
                     aria-expanded=${st.expanded ? 'true' : 'false'}
                     data-testid="run-toggle-sessions-btn"
-                    @click=${(): void => this.toggleRunExpanded(run.run_id)}
+                    @click=${(): void => this.toggleRunExpanded(effectiveRun.run_id)}
                   >
                     <sl-icon name=${st.expanded ? 'chevron-down' : 'chevron-right'}></sl-icon>
                     ${st.expanded ? 'Hide sessions' : 'Show sessions'}
@@ -1071,7 +1083,9 @@ export class ScionTrajectoryRunsSection extends LitElement {
           </div>
         </div>
 
-        ${isConverted ? this.renderConvertedRunBody(run) : this.renderNonConvertedStatus(run)}
+        ${isConverted
+          ? this.renderConvertedRunBody(effectiveRun)
+          : this.renderNonConvertedStatus(effectiveRun)}
       </section>
     `;
   }
