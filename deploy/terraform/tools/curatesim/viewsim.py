@@ -91,6 +91,7 @@ VIEW_DAG = [
     "agent_dim_current",
     "usage_best",
     "usage_reconciliation",
+    "usage_by_run",
     "usage_by_task",
 ]
 
@@ -412,7 +413,7 @@ class ViewSimulator:
 
 def make_t1(
     event_id: str,
-    run_id: str,
+    run_id: str | None,
     agent_id: str,
     harness: str,
     model: str,
@@ -421,6 +422,10 @@ def make_t1(
     output_tok: int,
     project_id: str = "proj-1",
     calls: int = 1,
+    cache_read: int = 0,
+    cache_write: int = 0,
+    cache_write_1h: int = 5,
+    reasoning: int = 10,
 ) -> dict[str, Any]:
     return {
         "schema_version": 1,
@@ -443,10 +448,10 @@ def make_t1(
         "calls": calls,
         "input": input_tok,
         "output": output_tok,
-        "cache_read": 0,
-        "cache_write": 0,
-        "cache_write_1h": 0,
-        "reasoning": 0,
+        "cache_read": cache_read,
+        "cache_write": cache_write,
+        "cache_write_1h": cache_write_1h,
+        "reasoning": reasoning,
         "token_status": "complete",
         "malformed_fields": [],
         "reported_cost_micros": None,
@@ -464,7 +469,7 @@ def make_t1(
 
 def make_t2(
     dedupe_key: str,
-    run_id: str,
+    run_id: str | None,
     agent_id: str,
     harness: str,
     model: str,
@@ -475,6 +480,10 @@ def make_t2(
     harness_config: str = "default-cfg",
     service_tier: str | None = "default",
     calls: int = 1,
+    cache_read: int = 0,
+    cache_write: int = 0,
+    cache_write_1h: int = 5,
+    reasoning: int = 10,
 ) -> dict[str, Any]:
     return {
         "schema_version": 1,
@@ -492,11 +501,11 @@ def make_t2(
         "calls": calls,
         "input": input_tok,
         "output": output_tok,
-        "cache_read": 0,
-        "cache_write": 0,
-        "cache_write_1h": 0,
-        "reasoning": 0,
-        "context_input_total": input_tok,
+        "cache_read": cache_read,
+        "cache_write": cache_write,
+        "cache_write_1h": cache_write_1h,
+        "reasoning": reasoning,
+        "context_input_total": input_tok + cache_read + cache_write,
         "input_derivation": "direct",
         "token_status": "complete",
         "reported_cost_micros": None,
@@ -541,6 +550,7 @@ def make_lifecycle(
     harness: str = "claude",
     harness_config: str = "claude-default",
     template: str = "developer",
+    segment_metadata_revision: int | None = None,
 ) -> dict[str, Any]:
     metadata = None
     if include_metadata:
@@ -595,7 +605,7 @@ def make_lifecycle(
         "stop_kind": "stopped" if transition == "stopped" else None,
         "delete_mode": "soft" if transition == "deleted" else None,
         "run_changed_at": None,
-        "segment_metadata_revision": None,
+        "segment_metadata_revision": segment_metadata_revision,
         "adopted_from_launch_id": None,
         "adopted_at": None,
         "adoption_source": None,
@@ -648,16 +658,19 @@ def run_all() -> None:
     assert all(r["source_fallback"] is False for r in best_cx)
     assert sum(r["input"] + r["output"] for r in best_cx) == 600, "Must NOT sum t1 + t2 for codex"
 
-    recon_by_key = {(r["run_id"], r["model"]): r for r in res1["usage_reconciliation"]}
-    cl_main = recon_by_key[("run-claude", "claude-sonnet-4")]
+    recon_by_key = {(r["row_grain"], r["run_id"], r["model"]): r for r in res1["usage_reconciliation"]}
+    cl_main = recon_by_key[("run_model", "run-claude", "claude-sonnet-4")]
     assert cl_main["t1_total_tokens"] == 1000 and cl_main["t2_total_tokens"] == 1000
     assert cl_main["delta_total_tokens"] == 0 and cl_main["delta_total_tokens_pct"] == 0.0
     assert cl_main["both_tracks_present"] is True
-    cl_help = recon_by_key[("run-claude", "claude-haiku-4-5")]
+    cl_help = recon_by_key[("run_model", "run-claude", "claude-haiku-4-5")]
     assert cl_help["t1_total_tokens"] == 200 and cl_help["t2_total_tokens"] == 0
     assert cl_help["delta_total_tokens"] == -200 and cl_help["delta_total_tokens_pct"] == -100.0
     assert cl_help["both_tracks_present"] is False
-    cx_rec = recon_by_key[("run-codex", "gpt-5-codex")]
+    cl_tot = recon_by_key[("run_total", "run-claude", None)]
+    assert cl_tot["t1_total_tokens"] == 1200 and cl_tot["t2_total_tokens"] == 1000
+    assert cl_tot["delta_total_tokens"] == -200 and cl_tot["both_tracks_present"] is True
+    cx_rec = recon_by_key[("run_model", "run-codex", "gpt-5-codex")]
     assert cx_rec["t1_total_tokens"] == 500 and cx_rec["t2_total_tokens"] == 600
     assert cx_rec["delta_total_tokens"] == 100 and abs(cx_rec["delta_total_tokens_pct"] - 20.0) < 1e-9
     print("[PASS] Scenario 1: both tracks present -> precedence honored (claude=t1, codex=t2), no summing, reconciliation delta verified")
@@ -729,21 +742,21 @@ def run_all() -> None:
     ]
     res4, tables4 = sim.eval_pipeline(s4_t1, [], s4_lc, seed_rows)
     by_task4 = {r["task_key"]: r for r in res4["usage_by_task"]}
-    assert by_task4["ptone/scion#9263"]["total_tokens"] == 1500
-    assert by_task4["ptone/scion#9999"]["total_tokens"] == 1500
-    assert by_task4["ptone/scion#9263"]["total_tokens"] == by_task4["ptone/scion#9999"]["total_tokens"]
-    assert by_task4["ptone/scion#9263"]["summed_agent_runtime_sec"] == 300
+    assert by_task4["issue:ptone/scion#9263"]["total_tokens"] == 1500
+    assert by_task4["issue:ptone/scion#9999"]["total_tokens"] == 1500
+    assert by_task4["issue:ptone/scion#9263"]["total_tokens"] == by_task4["issue:ptone/scion#9999"]["total_tokens"]
+    assert by_task4["issue:ptone/scion#9263"]["summed_agent_runtime_sec"] == 300
     assert by_task4["run:run-empty"]["labels"] == []
     assert by_task4["run:run-nodim"]["labels"] is None
 
-    # Execute EXISTS label filter over usage_by_task verbatim in ZetaSQL.
+    # Execute EXISTS label filter over usage_by_run verbatim in ZetaSQL.
     _, _, filtered4 = sim._run_select(
-        "SELECT task_key, total_tokens FROM `usage_by_task` "
+        "SELECT run_id, task_key, total_tokens FROM `usage_by_run` "
         "WHERE EXISTS (SELECT 1 FROM UNNEST(labels) AS l WHERE l.key = 'area' AND l.value = 'tokenomics')",
         tables4,
     )
-    assert filtered4 == [{"task_key": "ptone/scion#9263", "total_tokens": 1500}]
-    print("[PASS] Scenario 4: multi-label anti-fan-out (4 labels == 1 label spend), EXISTS filter, and NULL vs [] labels verified")
+    assert filtered4 == [{"run_id": "run-ml", "task_key": "issue:ptone/scion#9263", "total_tokens": 1500}]
+    print("[PASS] Scenario 4: multi-label anti-fan-out (4 labels == 1 label spend), EXISTS filter on usage_by_run, and NULL vs [] labels verified")
 
     # Scenario 5: Concurrent multi-agent task (wall clock vs summed runtime).
     s5_lc = [
@@ -826,7 +839,7 @@ def run_all() -> None:
 
     # Current attribution in usage_by_task: entire run (1200 tokens) attributed to final pr= label.
     assert len(res7["usage_by_task"]) == 1
-    assert res7["usage_by_task"][0]["task_key"] == "ptone/scion#10636"
+    assert res7["usage_by_task"][0]["task_key"] == "pr:ptone/scion#10636"
     assert res7["usage_by_task"][0]["total_tokens"] == 1200
 
     # Point-in-time attribution via agent_dim_history: call 1 -> rev 1 (no pr=), call 2 -> rev 2 (pr=).
@@ -846,7 +859,107 @@ def run_all() -> None:
     ]
     print("[PASS] Scenario 7: SCD2 mid-run label change (final-labels in usage_by_task vs point-in-time in agent_dim_history)")
 
-    # --- Mutation Probes (no-summing, fallback, fan-out) ---
+    # Scenario 8 (R1 / P1): SummableTokens excludes reasoning & cache_write_1h subsets.
+    s8_t1 = [
+        make_t1(
+            "e-p1", "run-p1", "ag-p1", "claude", "claude-sonnet-4", "2026-12-02T10:01:00Z",
+            input_tok=100, output_tok=50, cache_read=0, cache_write=40, cache_write_1h=10, reasoning=20,
+        )
+    ]
+    res8, _ = sim.eval_pipeline(s8_t1, [], [], seed_rows)
+    assert res8["usage_by_run"][0]["total_tokens"] == 190
+    assert res8["usage_by_run"][0]["reasoning"] == 20
+    assert res8["usage_by_run"][0]["cache_write_1h"] == 10
+    assert res8["usage_by_task"][0]["total_tokens"] == 190
+    p1_recon = [r for r in res8["usage_reconciliation"] if r["row_grain"] == "run_total"][0]
+    assert p1_recon["t1_total_tokens"] == 190 and p1_recon["t1_reasoning"] == 20 and p1_recon["t1_cache_write_1h"] == 10
+    print("[PASS] Scenario 8 (R1/P1): total_tokens = 190 (reasoning=20 and cache_write_1h=10 kept as subsets, not double-counted)")
+
+    # Scenario 9 (R2 / P2): Namespaced task_key keeps task=42 and pr=42 distinct.
+    s9_lc = [
+        make_lifecycle("lc-p2-a", "ag-p2-a", "created", 1, 1, "2026-12-02T10:00:00Z", include_metadata=True, labels=[{"key": "task", "value": "42"}]),
+        make_lifecycle("lc-p2-b", "ag-p2-b", "created", 1, 1, "2026-12-02T10:00:00Z", include_metadata=True, labels=[{"key": "pr", "value": "42"}]),
+    ]
+    s9_t1 = [
+        make_t1("e-p2-a", "run-p2-a", "ag-p2-a", "claude", "claude-sonnet-4", "2026-12-02T10:01:00Z", 70, 30),
+        make_t1("e-p2-b", "run-p2-b", "ag-p2-b", "claude", "claude-sonnet-4", "2026-12-02T10:01:00Z", 150, 50),
+    ]
+    res9, _ = sim.eval_pipeline(s9_t1, [], s9_lc, seed_rows)
+    by_task9 = {r["task_key"]: r for r in res9["usage_by_task"]}
+    assert set(by_task9.keys()) == {"task:42", "pr:42"}, f"Expected 2 namespaced tasks, got {by_task9.keys()}"
+    assert by_task9["task:42"]["total_tokens"] == 100 and by_task9["pr:42"]["total_tokens"] == 200
+    print("[PASS] Scenario 9 (R2/P2): namespaced task_key keeps task:42 (100) and pr:42 (200) separate")
+
+    # Scenario 10 (R3 / P3): Per-label spend filter at run grain (usage_by_run) attributes only matching agent.
+    s10_lc = [
+        make_lifecycle(
+            "lc-p3-a", "ag-p3-a", "created", 1, 1, "2026-12-02T10:00:00Z", include_metadata=True,
+            labels=[{"key": "task", "value": "T"}, {"key": "pr", "value": "1"}],
+        ),
+        make_lifecycle(
+            "lc-p3-b", "ag-p3-b", "created", 1, 1, "2026-12-02T10:00:00Z", include_metadata=True,
+            labels=[{"key": "task", "value": "T"}, {"key": "pr", "value": "2"}],
+        ),
+    ]
+    s10_t1 = [
+        make_t1("e-p3-a", "run-p3-a", "ag-p3-a", "claude", "claude-sonnet-4", "2026-12-02T10:01:00Z", 60, 40),
+        make_t1("e-p3-b", "run-p3-b", "ag-p3-b", "claude", "claude-sonnet-4", "2026-12-02T10:01:00Z", 120, 80),
+    ]
+    res10, tables10 = sim.eval_pipeline(s10_t1, [], s10_lc, seed_rows)
+    assert len(res10["usage_by_task"]) == 1 and res10["usage_by_task"][0]["total_tokens"] == 300
+    _, _, pr1_runs = sim._run_select(
+        "SELECT SUM(total_tokens) AS spend FROM `usage_by_run` "
+        "WHERE EXISTS (SELECT 1 FROM UNNEST(labels) AS l WHERE l.key = 'pr' AND l.value = '1')",
+        tables10,
+    )
+    assert pr1_runs == [{"spend": 100}], f"Expected pr=1 spend at run grain == 100, got {pr1_runs}"
+    print("[PASS] Scenario 10 (R3/P3): EXISTS filter on usage_by_run returns pr=1 spend=100 (not task total 300)")
+
+    # Scenario 11 (R4 / P6 + delete-while-running): first closure prevents post-stop deleted inflation.
+    s11_lc = [
+        # Run A: started 10:00, stopped 10:10, deleted 3 days later with same launch_id (no segment_metadata_revision).
+        make_lifecycle("lc-p6-1", "ag-p6a", "started", 1, 1, "2026-12-02T10:00:00Z", launch_id="run-p6a"),
+        make_lifecycle("lc-p6-2", "ag-p6a", "stopped", 2, 1, "2026-12-02T10:10:00Z", launch_id="run-p6a"),
+        make_lifecycle("lc-p6-3", "ag-p6a", "deleted", 3, 1, "2026-12-05T10:00:00Z", launch_id="run-p6a", segment_metadata_revision=None),
+        # Run B: delete-while-running (deleted closes the open segment, carries segment_metadata_revision=1).
+        make_lifecycle("lc-p6-4", "ag-p6b", "started", 1, 1, "2026-12-02T10:00:00Z", launch_id="run-p6b"),
+        make_lifecycle("lc-p6-5", "ag-p6b", "deleted", 2, 1, "2026-12-02T10:15:00Z", launch_id="run-p6b", segment_metadata_revision=1),
+    ]
+    res11, _ = sim.eval_pipeline([], [], s11_lc, seed_rows)
+    runs11 = {r["run_id"]: r for r in res11["agent_runs"]}
+    assert runs11["run-p6a"]["stopped_at"] == parse_dt("2026-12-02T10:10:00Z")
+    assert runs11["run-p6a"]["duration_sec"] == 600
+    assert runs11["run-p6b"]["stopped_at"] == parse_dt("2026-12-02T10:15:00Z")
+    assert runs11["run-p6b"]["duration_sec"] == 900
+    print("[PASS] Scenario 11 (R4/P6): post-stop deleted ignored (duration=600s); delete-while-running closes run (duration=900s)")
+
+    # Scenario 12 (O1 NULL run_id, O2/P5 model-name divergence run_total, O3 harness parity).
+    s12_t1 = [
+        # O1: NULL run_id row stays in usage_rows, excluded from usage_best.
+        make_t1("e-o1-null", None, "ag-o1", "claude", "claude-sonnet-4", "2026-12-02T10:00:00Z", 60, 40),
+        # O2/P5: T1 reports dated model string, T2 reports undated model string.
+        make_t1("e-p5-t1", "run-p5", "ag-p5", "claude", "claude-sonnet-4-20250514", "2026-12-02T10:01:00Z", 70, 30),
+        # O3: T1 reports claude, T2 reports codex -> both usage_best and usage_reconciliation pick codex/t2.
+        make_t1("e-o3-t1", "run-o3", "ag-o3", "claude", "gpt-5-codex", "2026-12-02T10:01:00Z", 50, 50),
+    ]
+    s12_t2 = [
+        make_t2("dk-p5-t2", "run-p5", "ag-p5", "claude", "claude-sonnet-4", "2026-12-02T10:01:00Z", 70, 30),
+        make_t2("dk-o3-t2", "run-o3", "ag-o3", "codex", "gpt-5-codex", "2026-12-02T10:01:00Z", 50, 50),
+    ]
+    res12, _ = sim.eval_pipeline(s12_t1, s12_t2, [], seed_rows)
+    assert any(r["row_key"] == "e-o1-null" and r["run_id"] is None for r in res12["usage_rows"])
+    assert not any(r["row_key"] == "e-o1-null" for r in res12["usage_best"])
+    recon12 = {(r["row_grain"], r["run_id"], r["model"]): r for r in res12["usage_reconciliation"]}
+    p5_tot = recon12[("run_total", "run-p5", None)]
+    assert p5_tot["t1_total_tokens"] == 100 and p5_tot["t2_total_tokens"] == 100
+    assert p5_tot["delta_total_tokens"] == 0 and p5_tot["delta_total_tokens_pct"] == 0.0
+    assert p5_tot["both_tracks_present"] is True
+    o3_best = [r for r in res12["usage_best"] if r["run_id"] == "run-o3"][0]
+    o3_recon = recon12[("run_total", "run-o3", None)]
+    assert o3_best["preferred_track"] == "t2" and o3_recon["preferred_track"] == "t2" and o3_recon["harness"] == "codex"
+    print("[PASS] Scenario 12 (O1/O2/O3): NULL run_id coverage, run_total reconciles model-name drift, harness/preferred_track parity")
+
+    # --- Mutation Probes (no-summing, fallback, fan-out, R1 subsets, R2 namespace, R4 deleted) ---
     # Probe A: No-summing guard in usage_best.
     mut_nosum_sql = sim.view_sql["usage_best"].replace("AND rp.selected_track = u.track", "")
     assert mut_nosum_sql != sim.view_sql["usage_best"]
@@ -860,18 +973,57 @@ def run_all() -> None:
     mut_res2, _ = sim.eval_pipeline(s2_t1, s2_t2, [], seed_rows, sql_overrides={"usage_best": mut_fb_sql})
     assert all(r["source_fallback"] is False for r in mut_res2["usage_best"]), "Fallback mutation probe did not flip flag"
 
-    # Probe C: Anti-fan-out guard in usage_by_task (CROSS JOIN UNNEST multiplies spend by label count).
-    mut_fanout_sql = sim.view_sql["usage_by_task"].replace(
+    # Probe C: Anti-fan-out guard in usage_by_run (CROSS JOIN UNNEST multiplies spend by label count).
+    mut_fanout_sql = sim.view_sql["usage_by_run"].replace(
         f"LEFT JOIN {QUALIFIED_PREFIX}agent_runs` AS r",
         f"CROSS JOIN UNNEST(dim.labels) AS fanout_l\n  LEFT JOIN {QUALIFIED_PREFIX}agent_runs` AS r",
     )
-    assert mut_fanout_sql != sim.view_sql["usage_by_task"]
-    mut_res4, _ = sim.eval_pipeline(s4_t1, [], s4_lc, seed_rows, sql_overrides={"usage_by_task": mut_fanout_sql})
+    assert mut_fanout_sql != sim.view_sql["usage_by_run"]
+    mut_res4, _ = sim.eval_pipeline(s4_t1, [], s4_lc, seed_rows, sql_overrides={"usage_by_run": mut_fanout_sql})
     mut_by_task4 = {r["task_key"]: r for r in mut_res4["usage_by_task"]}
-    assert mut_by_task4["ptone/scion#9263"]["total_tokens"] == 6000, (
-        f"Anti-fan-out mutation probe expected 4x inflation (6000), got {mut_by_task4['ptone/scion#9263']['total_tokens']}"
+    assert mut_by_task4["issue:ptone/scion#9263"]["total_tokens"] == 6000, (
+        f"Anti-fan-out mutation probe expected 4x inflation (6000), got {mut_by_task4['issue:ptone/scion#9263']['total_tokens']}"
     )
-    print("[PASS] Mutation probes caught: no-summing (1200 -> 2200), fallback flag (True -> False), fan-out (1500 -> 6000)")
+
+    # Probe D (R1): Re-adding reasoning + cache_write_1h inflates P1 from 190 to 220.
+    mut_r1_sql = sim.view_sql["usage_by_run"].replace(
+        "COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)",
+        "COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0) + COALESCE(cache_write_1h, 0) + COALESCE(reasoning, 0)",
+    )
+    assert mut_r1_sql != sim.view_sql["usage_by_run"]
+    mut_res8, _ = sim.eval_pipeline(s8_t1, [], [], seed_rows, sql_overrides={"usage_by_run": mut_r1_sql})
+    assert mut_res8["usage_by_run"][0]["total_tokens"] == 220, f"R1 mutation expected 220, got {mut_res8['usage_by_run'][0]['total_tokens']}"
+
+    # Probe E (R2): Removing task_key namespace collapses task=42 and pr=42 into 1 row.
+    mut_r2_sql = sim.view_sql["usage_by_run"].replace(
+        "WHEN task_label IS NOT NULL THEN CONCAT('task:', task_label)\n"
+        "    WHEN issue_label IS NOT NULL THEN CONCAT('issue:', issue_label)\n"
+        "    WHEN pr_label IS NOT NULL THEN CONCAT('pr:', pr_label)",
+        "WHEN task_label IS NOT NULL THEN task_label\n"
+        "    WHEN issue_label IS NOT NULL THEN issue_label\n"
+        "    WHEN pr_label IS NOT NULL THEN pr_label",
+    )
+    assert mut_r2_sql != sim.view_sql["usage_by_run"]
+    mut_res9, _ = sim.eval_pipeline(s9_t1, [], s9_lc, seed_rows, sql_overrides={"usage_by_run": mut_r2_sql})
+    assert len(mut_res9["usage_by_task"]) == 1, f"R2 mutation expected collapse to 1 row, got {len(mut_res9['usage_by_task'])}"
+
+    # Probe F (R4): Using MAX over ('stopped','halted','deleted') inflates P6 duration from 600 to 259200.
+    mut_r4_sql = sim.view_sql["agent_runs"].replace(
+        "COALESCE(\n"
+        "      MIN(IF(transition IN ('stopped', 'halted'), event_ts, NULL)),\n"
+        "      MIN(IF(transition = 'deleted' AND segment_metadata_revision IS NOT NULL, event_ts, NULL))\n"
+        "    ) AS stopped_at",
+        "MAX(IF(transition IN ('stopped', 'halted', 'deleted'), event_ts, NULL)) AS stopped_at",
+    )
+    assert mut_r4_sql != sim.view_sql["agent_runs"]
+    mut_res11, _ = sim.eval_pipeline([], [], s11_lc, seed_rows, sql_overrides={"agent_runs": mut_r4_sql})
+    mut_runs11 = {r["run_id"]: r for r in mut_res11["agent_runs"]}
+    assert mut_runs11["run-p6a"]["duration_sec"] == 259200, f"R4 mutation expected 259200, got {mut_runs11['run-p6a']['duration_sec']}"
+
+    print(
+        "[PASS] Mutation probes caught: no-summing (1200 -> 2200), fallback (True -> False), "
+        "fan-out (1500 -> 6000), R1 subsets (190 -> 220), R2 namespace (2 -> 1 rows), R4 deleted (600 -> 259200)"
+    )
     print("[PASS] All P8.2c view parse, analysis, execution, and mutation checks passed.")
 
 

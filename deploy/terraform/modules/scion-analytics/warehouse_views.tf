@@ -10,10 +10,11 @@
 #     a BigQuery job (MERGE ... WHEN NOT MATCHED BY TARGET) so operators can
 #     update per-harness track precedence directly in BigQuery without code or
 #     Terraform changes.
-#   - All 7 analytical relations (`agent_dim_history`, `agent_dim_current`,
+#   - All 8 analytical relations (`agent_dim_history`, `agent_dim_current`,
 #     `agent_runs`, `usage_rows`, `usage_best`, `usage_reconciliation`,
-#     `usage_by_task`) are plain BigQuery views (`deletion_protection = false`
-#     because views store no data and are purely derived SQL definitions).
+#     `usage_by_run`, `usage_by_task`) are plain BigQuery views
+#     (`deletion_protection = false` because views store no data and are purely
+#     derived SQL definitions).
 
 locals {
   warehouse_view_template_vars = var.enable_warehouse ? {
@@ -33,6 +34,7 @@ locals {
     usage_rows           = templatefile("${path.module}/sql/usage_rows.sql.tftpl", local.warehouse_view_template_vars)
     usage_best           = templatefile("${path.module}/sql/usage_best.sql.tftpl", local.warehouse_view_template_vars)
     usage_reconciliation = templatefile("${path.module}/sql/usage_reconciliation.sql.tftpl", local.warehouse_view_template_vars)
+    usage_by_run         = templatefile("${path.module}/sql/usage_by_run.sql.tftpl", local.warehouse_view_template_vars)
     usage_by_task        = templatefile("${path.module}/sql/usage_by_task.sql.tftpl", local.warehouse_view_template_vars)
   } : {}
 }
@@ -198,7 +200,31 @@ resource "google_bigquery_table" "view_usage_reconciliation" {
   ]
 }
 
-# --- Layer 3 view (anti-fan-out task rollup) ---
+# --- Layer 3 view (anti-fan-out per-run rollup) ---
+
+resource "google_bigquery_table" "view_usage_by_run" {
+  count = var.enable_warehouse ? 1 : 0
+
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
+  table_id            = "usage_by_run"
+  description         = "Anti-fan-out per-(hub_id, agent_id, run_id) usage rollup joining pre-aggregated usage_best to agent_dim_current (run's own final labels) and agent_runs."
+  deletion_protection = false
+  labels              = var.labels
+
+  view {
+    query          = local.warehouse_view_sql["usage_by_run"]
+    use_legacy_sql = false
+  }
+
+  depends_on = [
+    google_bigquery_table.view_usage_best,
+    google_bigquery_table.view_agent_dim_current,
+    google_bigquery_table.view_agent_runs,
+  ]
+}
+
+# --- Layer 4 view (anti-fan-out task rollup over usage_by_run) ---
 
 resource "google_bigquery_table" "view_usage_by_task" {
   count = var.enable_warehouse ? 1 : 0
@@ -206,7 +232,7 @@ resource "google_bigquery_table" "view_usage_by_task" {
   project             = var.project_id
   dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
   table_id            = "usage_by_task"
-  description         = "Anti-fan-out task-level usage rollup joining pre-aggregated usage_best to agent_dim_current (final labels) and agent_runs."
+  description         = "Anti-fan-out task-level usage rollup over usage_by_run with namespaced task_key and concurrent wall-clock vs summed runtime."
   deletion_protection = false
   labels              = var.labels
 
@@ -216,8 +242,6 @@ resource "google_bigquery_table" "view_usage_by_task" {
   }
 
   depends_on = [
-    google_bigquery_table.view_usage_best,
-    google_bigquery_table.view_agent_dim_current,
-    google_bigquery_table.view_agent_runs,
+    google_bigquery_table.view_usage_by_run,
   ]
 }

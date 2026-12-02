@@ -105,6 +105,7 @@ output "warehouse_view_ids" {
     usage_rows           = google_bigquery_table.view_usage_rows[0].table_id
     usage_best           = google_bigquery_table.view_usage_best[0].table_id
     usage_reconciliation = google_bigquery_table.view_usage_reconciliation[0].table_id
+    usage_by_run         = google_bigquery_table.view_usage_by_run[0].table_id
     usage_by_task        = google_bigquery_table.view_usage_by_task[0].table_id
   } : {}
 }

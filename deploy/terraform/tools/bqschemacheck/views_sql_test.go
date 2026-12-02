@@ -31,6 +31,7 @@ var p82cSQLTemplates = []string{
 	"usage_rows.sql.tftpl",
 	"usage_best.sql.tftpl",
 	"usage_reconciliation.sql.tftpl",
+	"usage_by_run.sql.tftpl",
 	"usage_by_task.sql.tftpl",
 }
 
@@ -106,6 +107,7 @@ func TestViewSQLTemplatesRenderAndReferenceKnownRelations(t *testing.T) {
 		"usage_rows",
 		"usage_best",
 		"usage_reconciliation",
+		"usage_by_run",
 		"usage_by_task",
 	} {
 		knownRelations[view] = true

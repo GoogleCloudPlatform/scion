@@ -1,0 +1,143 @@
+-- Anti-fan-out per-run usage rollup (contract C7, P8.2c; design §5.6 item 3;
+-- locked decision synth-bq-label-default = final-labels).
+--
+-- Grain: one row per (hub_id, agent_id, run_id).
+--
+-- Anti-fan-out & label attribution guarantees:
+--   1. Pre-aggregates usage_best to (hub_id, agent_id, run_id) BEFORE joining
+--      agent_dim_current and agent_runs so per-call rows never multiply run
+--      durations or agent attributes.
+--   2. Carries ONLY this run's agent's final labels from agent_dim_current
+--      (`labels`), so per-label spend queries using:
+--        WHERE EXISTS (SELECT 1 FROM UNNEST(labels) AS l WHERE l.key = ... AND l.value = ...)
+--      never multiply spend AND never pull in sibling agents' spend from the
+--      same task.
+--   3. Namespaces `task_key` ('task:', 'issue:', 'pr:', 'run:') so colliding
+--      values across label namespaces (e.g. task=42 vs pr=42) stay distinct.
+--
+-- Summable token contract (pkg/telemetrycontract SummableTokens):
+--   total_tokens = input + output + cache_read + cache_write
+-- `reasoning` and `cache_write_1h` are subsets and are NEVER added to
+-- total_tokens; they are reported in their own columns.
+
+WITH run_usage AS (
+  SELECT
+    hub_id,
+    agent_id,
+    run_id,
+    ARRAY_AGG(project_id IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
+    ARRAY_AGG(billing_user_id IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS billing_user_id,
+    ARRAY_AGG(harness IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS harness,
+    ARRAY_AGG(harness_config IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS harness_config,
+    ARRAY_AGG(track IGNORE NULLS ORDER BY event_ts ASC, row_key ASC LIMIT 1)[SAFE_OFFSET(0)] AS selected_track,
+    LOGICAL_OR(source_fallback) AS source_fallback,
+    SUM(COALESCE(calls, 0)) AS calls,
+    SUM(COALESCE(input, 0)) AS input,
+    SUM(COALESCE(output, 0)) AS output,
+    SUM(COALESCE(cache_read, 0)) AS cache_read,
+    SUM(COALESCE(cache_write, 0)) AS cache_write,
+    SUM(COALESCE(cache_write_1h, 0)) AS cache_write_1h,
+    SUM(COALESCE(reasoning, 0)) AS reasoning,
+    SUM(
+      COALESCE(input, 0) + COALESCE(output, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)
+    ) AS total_tokens,
+    MIN(event_ts) AS first_event_ts,
+    MAX(event_ts) AS last_event_ts
+  FROM `${project_id}.${dataset_id}.usage_best`
+  GROUP BY hub_id, agent_id, run_id
+),
+labeled AS (
+  SELECT
+    u.hub_id,
+    COALESCE(u.project_id, dim.project_id) AS project_id,
+    u.agent_id,
+    u.run_id,
+    u.billing_user_id,
+    u.harness,
+    COALESCE(u.harness_config, dim.harness_config) AS harness_config,
+    COALESCE(dim.effective_template, dim.requested_template) AS template,
+    u.selected_track,
+    u.source_fallback,
+    u.calls,
+    u.input,
+    u.output,
+    u.cache_read,
+    u.cache_write,
+    u.cache_write_1h,
+    u.reasoning,
+    u.total_tokens,
+    r.started_at,
+    r.stopped_at,
+    r.duration_sec,
+    r.task_completed_at,
+    u.first_event_ts,
+    u.last_event_ts,
+    dim.agent_id IS NOT NULL AS has_agent_dim,
+    dim.labels AS labels,
+    (
+      SELECT l.value
+      FROM UNNEST(dim.labels) AS l
+      WHERE l.key = 'task'
+      ORDER BY l.value ASC
+      LIMIT 1
+    ) AS task_label,
+    (
+      SELECT l.value
+      FROM UNNEST(dim.labels) AS l
+      WHERE l.key = 'issue'
+      ORDER BY l.value ASC
+      LIMIT 1
+    ) AS issue_label,
+    (
+      SELECT l.value
+      FROM UNNEST(dim.labels) AS l
+      WHERE l.key = 'pr'
+      ORDER BY l.value ASC
+      LIMIT 1
+    ) AS pr_label
+  FROM run_usage AS u
+  LEFT JOIN `${project_id}.${dataset_id}.agent_dim_current` AS dim
+    ON dim.hub_id = u.hub_id
+    AND dim.agent_id = u.agent_id
+  LEFT JOIN `${project_id}.${dataset_id}.agent_runs` AS r
+    ON r.hub_id = u.hub_id
+    AND r.agent_id = u.agent_id
+    AND r.run_id = u.run_id
+)
+SELECT
+  hub_id,
+  project_id,
+  agent_id,
+  run_id,
+  billing_user_id,
+  harness,
+  harness_config,
+  template,
+  selected_track,
+  source_fallback,
+  CASE
+    WHEN task_label IS NOT NULL THEN CONCAT('task:', task_label)
+    WHEN issue_label IS NOT NULL THEN CONCAT('issue:', issue_label)
+    WHEN pr_label IS NOT NULL THEN CONCAT('pr:', pr_label)
+    ELSE CONCAT('run:', run_id)
+  END AS task_key,
+  task_label,
+  issue_label,
+  pr_label,
+  calls,
+  input,
+  output,
+  cache_read,
+  cache_write,
+  cache_write_1h,
+  reasoning,
+  total_tokens,
+  started_at,
+  stopped_at,
+  duration_sec,
+  task_completed_at,
+  first_event_ts,
+  last_event_ts,
+  has_agent_dim,
+  labels
+FROM labeled

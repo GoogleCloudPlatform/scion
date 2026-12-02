@@ -5,48 +5,76 @@
 -- identifier in agent.lifecycle events) is non-null and non-empty. Events
 -- without a verified launch_id are excluded rather than inferred by adjacency.
 --
+-- Closure semantics (R4): stopped_at is the FIRST closure of the run —
+-- MIN(event_ts) over `stopped` / `halted` transitions, falling back to
+-- MIN(event_ts) over `deleted` only when it closes an open run segment
+-- (segment_metadata_revision IS NOT NULL per pkg/lifecycleevents attribution).
+-- A later post-stop `deleted` event naming the run via AttrLaunch never
+-- stretches stopped_at or duration_sec.
+--
 -- task_completed_at (contract C4 / Q6): first `activity_changed` event with
 -- `activity = 'completed'` within the run, or NULL if never observed.
 
+WITH per_run AS (
+  SELECT
+    hub_id,
+    agent_id,
+    launch_id AS run_id,
+    ARRAY_AGG(project_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
+    ARRAY_AGG(broker_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS broker_id,
+    MIN(IF(transition = 'started', event_ts, NULL)) AS started_at,
+    COALESCE(
+      MIN(IF(transition IN ('stopped', 'halted'), event_ts, NULL)),
+      MIN(IF(transition = 'deleted' AND segment_metadata_revision IS NOT NULL, event_ts, NULL))
+    ) AS stopped_at,
+    MIN(
+      IF(transition = 'activity_changed' AND activity = 'completed', event_ts, NULL)
+    ) AS task_completed_at,
+    ARRAY_AGG(
+      IF(
+        transition IN ('stopped', 'halted')
+          OR (transition = 'deleted' AND segment_metadata_revision IS NOT NULL),
+        stop_kind,
+        NULL
+      )
+      IGNORE NULLS
+      ORDER BY transition_revision ASC, event_ts ASC, event_id ASC
+      LIMIT 1
+    )[SAFE_OFFSET(0)] AS stop_kind,
+    ARRAY_AGG(
+      IF(
+        transition IN ('stopped', 'halted')
+          OR (transition = 'deleted' AND segment_metadata_revision IS NOT NULL),
+        end_reason,
+        NULL
+      )
+      IGNORE NULLS
+      ORDER BY transition_revision ASC, event_ts ASC, event_id ASC
+      LIMIT 1
+    )[SAFE_OFFSET(0)] AS end_reason,
+    MIN(event_ts) AS first_event_ts,
+    MAX(event_ts) AS last_event_ts
+  FROM `${project_id}.${dataset_id}.curated_lifecycle_events`
+  WHERE launch_id IS NOT NULL
+    AND launch_id != ''
+  GROUP BY hub_id, agent_id, launch_id
+)
 SELECT
   hub_id,
   agent_id,
-  launch_id AS run_id,
-  ARRAY_AGG(project_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS project_id,
-  ARRAY_AGG(broker_id IGNORE NULLS ORDER BY transition_revision DESC, event_ts DESC, event_id DESC LIMIT 1)[SAFE_OFFSET(0)] AS broker_id,
-  MIN(IF(transition = 'started', event_ts, NULL)) AS started_at,
-  MAX(IF(transition IN ('stopped', 'halted', 'deleted'), event_ts, NULL)) AS stopped_at,
+  run_id,
+  project_id,
+  broker_id,
+  started_at,
+  stopped_at,
   CASE
-    WHEN MIN(IF(transition = 'started', event_ts, NULL)) IS NOT NULL
-      AND MAX(IF(transition IN ('stopped', 'halted', 'deleted'), event_ts, NULL)) IS NOT NULL
-    THEN GREATEST(
-      0,
-      TIMESTAMP_DIFF(
-        MAX(IF(transition IN ('stopped', 'halted', 'deleted'), event_ts, NULL)),
-        MIN(IF(transition = 'started', event_ts, NULL)),
-        SECOND
-      )
-    )
+    WHEN started_at IS NOT NULL AND stopped_at IS NOT NULL
+    THEN GREATEST(0, TIMESTAMP_DIFF(stopped_at, started_at, SECOND))
     ELSE NULL
   END AS duration_sec,
-  MIN(
-    IF(transition = 'activity_changed' AND activity = 'completed', event_ts, NULL)
-  ) AS task_completed_at,
-  ARRAY_AGG(
-    IF(transition IN ('stopped', 'halted', 'deleted'), stop_kind, NULL)
-    IGNORE NULLS
-    ORDER BY transition_revision DESC, event_ts DESC, event_id DESC
-    LIMIT 1
-  )[SAFE_OFFSET(0)] AS stop_kind,
-  ARRAY_AGG(
-    IF(transition IN ('stopped', 'halted', 'deleted'), end_reason, NULL)
-    IGNORE NULLS
-    ORDER BY transition_revision DESC, event_ts DESC, event_id DESC
-    LIMIT 1
-  )[SAFE_OFFSET(0)] AS end_reason,
-  MIN(event_ts) AS first_event_ts,
-  MAX(event_ts) AS last_event_ts
-FROM `${project_id}.${dataset_id}.curated_lifecycle_events`
-WHERE launch_id IS NOT NULL
-  AND launch_id != ''
-GROUP BY hub_id, agent_id, launch_id
+  task_completed_at,
+  stop_kind,
+  end_reason,
+  first_event_ts,
+  last_event_ts
+FROM per_run

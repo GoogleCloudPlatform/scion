@@ -34,6 +34,7 @@ run "views_disabled_by_default_creates_no_view_or_precedence_resources" {
       length(google_bigquery_table.view_usage_rows) == 0 &&
       length(google_bigquery_table.view_usage_best) == 0 &&
       length(google_bigquery_table.view_usage_reconciliation) == 0 &&
+      length(google_bigquery_table.view_usage_by_run) == 0 &&
       length(google_bigquery_table.view_usage_by_task) == 0
     )
     error_message = "No P8.2c views, precedence table, or seed job may be created when enable_warehouse = false."
@@ -164,22 +165,33 @@ run "views_enabled_provisions_precedence_table_seed_and_all_seven_views" {
 
   assert {
     condition = (
+      google_bigquery_table.view_usage_by_run[0].table_id == "usage_by_run" &&
+      google_bigquery_table.view_usage_by_run[0].view[0].use_legacy_sql == false &&
+      !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_usage_by_run[0].view[0].query)) &&
+      strcontains(google_bigquery_table.view_usage_by_run[0].view[0].query, "usage_best") &&
+      strcontains(google_bigquery_table.view_usage_by_run[0].view[0].query, "agent_dim_current") &&
+      strcontains(google_bigquery_table.view_usage_by_run[0].view[0].query, "agent_runs") &&
+      strcontains(google_bigquery_table.view_usage_by_run[0].view[0].query, "CONCAT('task:', task_label)")
+    )
+    error_message = "usage_by_run view must join pre-aggregated usage_best with agent_dim_current and agent_runs and namespace task_key."
+  }
+
+  assert {
+    condition = (
       google_bigquery_table.view_usage_by_task[0].table_id == "usage_by_task" &&
       google_bigquery_table.view_usage_by_task[0].view[0].use_legacy_sql == false &&
       !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_usage_by_task[0].view[0].query)) &&
-      strcontains(google_bigquery_table.view_usage_by_task[0].view[0].query, "usage_best") &&
-      strcontains(google_bigquery_table.view_usage_by_task[0].view[0].query, "agent_dim_current") &&
-      strcontains(google_bigquery_table.view_usage_by_task[0].view[0].query, "agent_runs") &&
+      strcontains(google_bigquery_table.view_usage_by_task[0].view[0].query, "usage_by_run") &&
       strcontains(google_bigquery_table.view_usage_by_task[0].view[0].query, "task_wall_clock_sec") &&
       strcontains(google_bigquery_table.view_usage_by_task[0].view[0].query, "summed_agent_runtime_sec")
     )
-    error_message = "usage_by_task view must join pre-aggregated usage_best with agent_dim_current and agent_runs."
+    error_message = "usage_by_task view must aggregate usage_by_run with task_wall_clock_sec and summed_agent_runtime_sec."
   }
 
   assert {
     condition = (
       output.warehouse_precedence_table_id == "usage_source_precedence" &&
-      length(output.warehouse_view_ids) == 7 &&
+      length(output.warehouse_view_ids) == 8 &&
       toset(keys(output.warehouse_view_ids)) == toset([
         "agent_dim_history",
         "agent_dim_current",
@@ -187,9 +199,10 @@ run "views_enabled_provisions_precedence_table_seed_and_all_seven_views" {
         "usage_rows",
         "usage_best",
         "usage_reconciliation",
+        "usage_by_run",
         "usage_by_task",
       ])
     )
-    error_message = "Outputs must expose usage_source_precedence and all 7 view IDs."
+    error_message = "Outputs must expose usage_source_precedence and all 8 view IDs."
   }
 }
