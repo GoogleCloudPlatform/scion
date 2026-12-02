@@ -503,3 +503,44 @@ func TestCanonicalAgreesWithNormalizeGitRemote(t *testing.T) {
 		})
 	}
 }
+
+func TestValidSegment(t *testing.T) {
+	valid := []string{"acme", "my-org", "my_repo.v2", "A1", "a.b-c_d"}
+	for _, s := range valid {
+		if !scm.ValidSegment(s) {
+			t.Errorf("ValidSegment(%q) = false, want true", s)
+		}
+	}
+	invalid := []string{"", ".", "..", "a/b", "a b", "a?b", "a@b", "café"}
+	for _, s := range invalid {
+		if scm.ValidSegment(s) {
+			t.Errorf("ValidSegment(%q) = true, want false", s)
+		}
+	}
+}
+
+func TestSkillSchemeMapping(t *testing.T) {
+	cases := []struct {
+		provider scm.Provider
+		scheme   string
+	}{
+		{scm.GitHub, "gh"},
+		{scm.GitLab, "gl"},
+		{scm.AzureDevOps, "ado"},
+		{scm.Bitbucket, "bb"},
+	}
+	for _, tc := range cases {
+		if got := tc.provider.SkillScheme(); got != tc.scheme {
+			t.Errorf("%s.SkillScheme() = %q, want %q", tc.provider, got, tc.scheme)
+		}
+		if p, ok := scm.ProviderForSkillScheme(tc.scheme); !ok || p != tc.provider {
+			t.Errorf("ProviderForSkillScheme(%q) = (%q, %v), want (%q, true)", tc.scheme, p, ok, tc.provider)
+		}
+	}
+	if got := scm.Provider("unknown").SkillScheme(); got != "" {
+		t.Errorf("unknown.SkillScheme() = %q, want empty", got)
+	}
+	if _, ok := scm.ProviderForSkillScheme("svn"); ok {
+		t.Errorf("ProviderForSkillScheme(svn) = true, want false")
+	}
+}

@@ -53,11 +53,11 @@ func TestPhase5_BrokerSkillInstall_CredentialsAndRefs(t *testing.T) {
 			uriSuffix: "?token=CUSTOM_SECRET",
 			defTok:    "default-tok",
 			provCreds: map[string]string{
-				"CUSTOM_SECRET":           "query-tok",
+				"CUSTOM_SECRET":           "ghp_queryTok000000000000000000000000",
 				"GH_ACME__PRIVATE_SKILLS": "repo-tok",
 				"GH_ACME":                 "owner-tok",
 			},
-			wantTok: "query-tok",
+			wantTok: "ghp_queryTok000000000000000000000000",
 		},
 		{
 			name: "GH_REPO overrides GH_OWNER and GITHUB_TOKEN",

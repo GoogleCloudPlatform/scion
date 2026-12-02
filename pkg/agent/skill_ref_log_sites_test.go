@@ -363,7 +363,7 @@ func TestSkillRefLog_GitHubStaleServeWarning(t *testing.T) {
 	serveTestSkill(mux, "owner", "repo", "s", &calls)
 	clock := newFakeClock()
 	r := newCooldownTestResolver(t, mux, clock)
-	const token = "test-token-x"
+	const token = "ghp_testTokenX00000000000000000000000"
 	r.provisionCredentials = map[string]string{"X": token}
 
 	const uri = "gh://owner/repo/s@main?token=X"
@@ -415,7 +415,7 @@ func TestSkillRefLog_GitHubModelessFallbackWarning(t *testing.T) {
 	serveTestSkill(mux, "owner", "repo", "s", &calls)
 	clock := newFakeClock()
 	r := newCooldownTestResolver(t, mux, clock)
-	const token = "test-token-x"
+	const token = "ghp_testTokenX00000000000000000000000"
 	r.provisionCredentials = map[string]string{"X": token}
 
 	const uri = "gh://owner/repo/s@main?token=X"

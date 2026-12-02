@@ -384,6 +384,9 @@ type HTTPAgentDispatcher struct {
 	// projectSSHKeyEnabledProvider reports whether the git.project_ssh_key
 	// experiment is enabled, read at each dispatch. Nil means disabled.
 	projectSSHKeyEnabledProvider func() bool
+	// scmMultiProviderEnabledProvider reports whether the scm.multi_provider
+	// experiment is enabled, read at each dispatch. Nil means disabled.
+	scmMultiProviderEnabledProvider func() bool
 }
 
 // NewHTTPAgentDispatcher creates a new HTTP-based agent dispatcher.
@@ -653,6 +656,21 @@ func (d *HTTPAgentDispatcher) projectSSHKeyEnabled() bool {
 		return false
 	}
 	return d.projectSSHKeyEnabledProvider()
+}
+
+// SetSCMMultiProviderEnabledProvider registers the accessor reporting whether
+// the scm.multi_provider experiment is enabled at dispatch time.
+func (d *HTTPAgentDispatcher) SetSCMMultiProviderEnabledProvider(fn func() bool) {
+	d.scmMultiProviderEnabledProvider = fn
+}
+
+// scmMultiProviderEnabled reports whether scm.multi_provider is enabled for
+// this dispatcher.
+func (d *HTTPAgentDispatcher) scmMultiProviderEnabled() bool {
+	if d.scmMultiProviderEnabledProvider == nil {
+		return false
+	}
+	return d.scmMultiProviderEnabledProvider()
 }
 
 // SetConduitPolicyProvider sets the source of the agent conduit policy.
@@ -2399,6 +2417,10 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreate(ctx context.Context, agent *st
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
 
 	req, err := d.buildCreateRequestFor(ctx, agent, "DispatchAgentCreate", failOnSecretResolutionError)
 	if err != nil {
@@ -2557,6 +2579,9 @@ func (d *HTTPAgentDispatcher) dispatchProvisionWithWorkspaceSource(ctx context.C
 		return err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
+		return err
+	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
 		return err
 	}
 
@@ -2834,6 +2859,9 @@ func (d *HTTPAgentDispatcher) DispatchAgentCreateWithGather(ctx context.Context,
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
 		return nil, err
 	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
+		return nil, err
+	}
 
 	req, err := d.buildCreateRequestFor(ctx, agent, "DispatchAgentCreateWithGather", failOnSecretResolutionError)
 	if err != nil {
@@ -3069,6 +3097,9 @@ func (d *HTTPAgentDispatcher) finalizeEnv(ctx context.Context, agent *store.Agen
 		return nil, err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
+		return nil, err
+	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
 		return nil, err
 	}
 
@@ -4398,6 +4429,10 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
 
 	endpoint, err := d.getProvisioningBrokerEndpoint(ctx, agent)
 	if err != nil {
@@ -4835,6 +4870,9 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		return err
 	}
 	if err := d.limitCeilingsBrokerPrecheck(ctx, agent); err != nil {
+		return err
+	}
+	if err := d.scmSkillProviderPrecheck(ctx, agent); err != nil {
 		return err
 	}
 	ctx = withRecordedRuntime(ctx, agent.Runtime)

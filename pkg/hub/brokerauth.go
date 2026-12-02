@@ -351,6 +351,14 @@ func capabilitiesFromStrings(names []string) *store.BrokerCapabilities {
 			}
 			continue
 		}
+		// "scmSkillProvider:<provider>" adds one provider to
+		// SCMSkillProviders (ptone/scion#1421).
+		if p, ok := strings.CutPrefix(strings.TrimSpace(name), "scmSkillProvider:"); ok {
+			if p != "" && !slices.Contains(caps.SCMSkillProviders, p) {
+				caps.SCMSkillProviders = append(caps.SCMSkillProviders, p)
+			}
+			continue
+		}
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "webpty", "web_pty":
 			caps.WebPTY = true

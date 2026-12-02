@@ -19,10 +19,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 )
 
 // fallbackTimeout is the budget for a detached fallback call. The local GitHub
@@ -379,11 +381,29 @@ func detectScheme(uri string) string {
 	if strings.HasPrefix(lower, "gh://") {
 		return "gh"
 	}
+	if strings.HasPrefix(lower, "gl://") {
+		return "gl"
+	}
+	if strings.HasPrefix(lower, "ado://") {
+		return "ado"
+	}
+	if strings.HasPrefix(lower, "bb://") {
+		return "bb"
+	}
 	if strings.HasPrefix(lower, "gcp-skill://") {
 		return "gcp-skill"
 	}
 	if strings.HasPrefix(lower, "https://github.com/") || strings.HasPrefix(lower, "http://github.com/") {
 		return "gh"
+	}
+	if strings.HasPrefix(lower, "https://") {
+		if u, err := url.Parse(uri); err == nil && u.Opaque == "" && u.Host != "" && strings.HasPrefix(u.Path, "/") {
+			if entry, ok := scm.DefaultHostTable().LookupWebHost(u.Host); ok && entry.Provider != scm.GitHub {
+				if scheme := entry.Provider.SkillScheme(); scheme != "" {
+					return scheme
+				}
+			}
+		}
 	}
 	if strings.HasPrefix(lower, "skill://") || !strings.Contains(lower, "://") {
 		return "skill"

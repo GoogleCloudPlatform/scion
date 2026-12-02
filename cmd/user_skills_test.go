@@ -705,17 +705,21 @@ func TestRunUserSkillsFromDirectory_StripsUserinfo(t *testing.T) {
 	assert.NotContains(t, receivedSourceURL, "secret")
 	assert.Contains(t, receivedSourceURL, "github.com/org/repo/tree/main/skills")
 
-	receivedSourceURL = ""
-	err = runUserSkillsFromDirectory(userSkillsAddCmd,
-		"https://oauth2:glpat-secret@gitlab.com/grp/sub/repo/-/tree/main/skills?ref_type=heads")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "skill discovery from GitLab is not yet supported")
-	assert.NotContains(t, err.Error(), "glpat-secret")
-	assert.Empty(t, receivedSourceURL, "non-GitHub --from-directory must fail fast before calling Hub")
+	for _, raw := range []string{
+		"https://oauth2:glpat-secret@gitlab.com/grp/sub/repo/-/tree/main/skills?ref_type=heads",
+		"https://pat:ado-secret@dev.azure.com/org/proj/_git/repo?path=/skills&version=GBmain",
+		"https://x-token-auth:bb-secret@bitbucket.org/ws/repo/src/main/skills",
+	} {
+		receivedSourceURL = ""
+		err = runUserSkillsFromDirectory(userSkillsAddCmd, raw)
+		assert.NoError(t, err, raw)
+		assert.NotContains(t, receivedSourceURL, "secret", raw)
+		assert.NotEmpty(t, receivedSourceURL, raw)
+	}
 }
 
 func TestRunUserSkillsFromDirectory_InvalidURL(t *testing.T) {
-	const want = "--from-directory must be an https://github.com/.../tree/<ref>/... URL"
+	const want = fromDirectoryUsageMsg
 	for _, raw := range []string{
 		"ftp://example.com/skills",
 		"https://github.com/org/repo/blob/main/x",

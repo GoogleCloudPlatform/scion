@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/adofetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/adofetch/adofake"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/bitbucketfetch/bitbucketfake"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -705,13 +706,15 @@ func TestGitLabHarnessConfigReimport_StoredOverrideAndExperimentOff(t *testing.T
 	assert.Empty(t, fake.Requests())
 }
 
-// TestGitLabSkillsDiscoverDirectory_RefusedUntilP5AndExperimentOff verifies
-// that POST /api/v1/skills/discover-directory refuses non-GitHub providers
-// until P5 adds their skill URI schemes and broker resolvers:
-//   - experiment on: refuses GitLab URLs with a clear fixed message without
-//     echoing credentials or hitting the wire;
+// TestSCMSkillsDiscoverDirectory_MultiProviderAndExperimentOff verifies
+// POST /api/v1/skills/discover-directory for GitLab, Azure DevOps, and
+// Bitbucket behind scm.multi_provider:
+//   - experiment on: discovers skills (including spaced and non-ASCII names),
+//     strips userinfo and unknown query params, returns canonical gl://, ado://,
+//     bb:// (or canonical https for custom paths) URIs with ?token= preserved,
+//     and every discovered URI is accepted and normalized by project skill-add;
 //   - experiment off: returns the exact GitHub-only error with zero traffic.
-func TestGitLabSkillsDiscoverDirectory_RefusedUntilP5AndExperimentOff(t *testing.T) {
+func TestSCMSkillsDiscoverDirectory_MultiProviderAndExperimentOff(t *testing.T) {
 	srv, s := p2bSetupServer(t, true, false)
 	ctx := context.Background()
 
@@ -722,24 +725,120 @@ func TestGitLabSkillsDiscoverDirectory_RefusedUntilP5AndExperimentOff(t *testing
 	project := &store.Project{ID: tid("gl-disc-proj"), Name: "GL Disc", Slug: "gl-disc"}
 	require.NoError(t, s.CreateProject(ctx, project))
 
-	fake := gitlabfake.New()
-	defer fake.Close()
-	srv.templateGitLabClient = p2bNewGitLabClient(fake, nil)
+	const sha = "4444444444444444444444444444444444444444"
+	skillFiles := map[string][]byte{
+		"skills/my skill/SKILL.md": []byte("# Spaced\n"),
+		"skills/café/SKILL.md":     []byte("# Non-ASCII\n"),
+		"custom/my skill/SKILL.md": []byte("# Custom Spaced\n"),
+	}
 
-	// 1. Experiment on: GitLab (with nested group, ref_type, userinfo) is
-	// refused with a clear provider message, no secret echo, zero wire traffic.
-	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
-		SourceURL: "https://oauth2:pastedsecret@GitLab.com/grp/sub/repo/-/tree/release/v1/skills?ref_type=heads&token=GL_SKILL_TOK#section",
-		ProjectID: project.ID,
+	glFake := gitlabfake.New()
+	defer glFake.Close()
+	glRepo := gitlabfake.NewRepo("grp/sub/repo")
+	glRepo.Branches["main"] = sha
+	glRepo.AddCommit(sha, skillFiles)
+	glFake.AddRepo(glRepo)
+	srv.templateGitLabClient = p2bNewGitLabClient(glFake, nil)
+
+	adoFake := adofake.New()
+	defer adoFake.Close()
+	adoRepo := adofake.NewRepo("org", "proj", "repo")
+	adoRepo.Branches["main"] = sha
+	adoRepo.AddCommit(sha, skillFiles)
+	adoFake.AddRepo(adoRepo)
+	srv.templateADOClient = adofetch.New(adofetch.Options{
+		Endpoint:   adofetch.DefaultEndpoint(),
+		Doer:       adoFake.Doer(),
+		Cooldown:   scmfetch.NewCooldown(nil),
+		MaxRetries: 0,
 	})
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "skill discovery from GitLab is not yet supported")
-	assert.NotContains(t, rec.Body.String(), "pastedsecret")
-	assert.Empty(t, fake.Requests())
+
+	bbFake := bitbucketfake.New()
+	defer bbFake.Close()
+	bbRepo := bitbucketfake.NewRepo("ws", "repo")
+	bbRepo.Branches["main"] = sha
+	bbRepo.AddCommit(sha, skillFiles)
+	bbFake.AddRepo(bbRepo)
+	srv.templateBitbucketClient = bitbucketfetch.New(bitbucketfetch.Options{
+		Endpoint:   bitbucketfetch.DefaultEndpoint(),
+		Doer:       bbFake.Doer(),
+		Cooldown:   scmfetch.NewCooldown(nil),
+		MaxRetries: 0,
+	})
+
+	// 1. Experiment on: discover -> add -> normalize for GitLab, ADO, Bitbucket
+	// with spaced and non-ASCII skill names, userinfo stripped, ?token= preserved.
+	discoverCases := []struct {
+		name      string
+		sourceURL string
+		wantURIs  []string
+	}{
+		{
+			name:      "gitlab nested group with ref_type and userinfo",
+			sourceURL: "https://oauth2:pastedsecret@GitLab.com/grp/sub/repo/-/tree/main/skills?ref_type=heads&token=GL_SKILL_TOK#section",
+			wantURIs: []string{
+				"gl://grp/sub/repo//café@main?token=GL_SKILL_TOK",
+				"gl://grp/sub/repo//my skill@main?token=GL_SKILL_TOK",
+			},
+		},
+		{
+			name:      "ado skills/ directory",
+			sourceURL: "https://pat:pastedsecret@dev.azure.com/org/proj/_git/repo?path=/skills&version=GBmain&token=ADO_SKILL_TOK",
+			wantURIs: []string{
+				"ado://org/proj/repo/café@main?token=ADO_SKILL_TOK",
+				"ado://org/proj/repo/my skill@main?token=ADO_SKILL_TOK",
+			},
+		},
+		{
+			name:      "ado custom directory keeps canonical https with &token=",
+			sourceURL: "https://dev.azure.com/org/proj/_git/repo?path=/custom&version=GBmain&token=ADO_SKILL_TOK",
+			wantURIs: []string{
+				"https://dev.azure.com/org/proj/_git/repo?path=/custom/my%20skill&version=GBmain&token=ADO_SKILL_TOK",
+			},
+		},
+		{
+			name:      "bitbucket skills/ directory",
+			sourceURL: "https://x-token-auth:pastedsecret@Bitbucket.org/ws/repo/src/main/skills?token=BB_SKILL_TOK",
+			wantURIs: []string{
+				"bb://ws/repo/café@main?token=BB_SKILL_TOK",
+				"bb://ws/repo/my skill@main?token=BB_SKILL_TOK",
+			},
+		},
+	}
+
+	for _, tc := range discoverCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
+				SourceURL: tc.sourceURL,
+				ProjectID: project.ID,
+			})
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), "pastedsecret")
+
+			var resp DiscoverSkillsResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			gotURIs := make([]string, 0, len(resp.Skills))
+			for _, sk := range resp.Skills {
+				gotURIs = append(gotURIs, sk.URI)
+
+				// Every discovered URI must be accepted by project skill-add and
+				// round-trip identically through api.NormalizeSkillURI.
+				norm, nerr := api.NormalizeSkillURI(sk.URI)
+				require.NoError(t, nerr, "NormalizeSkillURI(%q)", sk.URI)
+				assert.Equal(t, sk.URI, norm)
+
+				addRec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/projects/"+project.ID+"/injected-skills", api.SkillInjectionEntry{
+					SkillURI: sk.URI,
+				})
+				require.Equal(t, http.StatusCreated, addRec.Code, "add %q: %s", sk.URI, addRec.Body.String())
+			}
+			assert.ElementsMatch(t, tc.wantURIs, gotURIs)
+		})
+	}
 
 	// 1b. Experiment on: bad GitHub directory URL and unknown host still return
-	// exact GitHub error strings (no misleading GitLab example).
-	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
+	// exact GitHub error strings.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
 		SourceURL: "https://github.com/org/repo/blob/main/skills",
 		ProjectID: project.ID,
 	})
@@ -763,16 +862,27 @@ func TestGitLabSkillsDiscoverDirectory_RefusedUntilP5AndExperimentOff(t *testing
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), ErrCodeDiscoverFailed)
 
-	// 2. Experiment off: gitlab.com returns exact GitHub-only error, zero wire traffic.
+	// 2. Experiment off: gitlab.com, dev.azure.com, bitbucket.org all return
+	// exact GitHub-only error, zero wire traffic.
 	p2bSetExperiments(t, srv, map[string]bool{experiments.SCMMultiProvider: false})
-	fake.ResetRequests()
-	rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
-		SourceURL: "https://gitlab.com/grp/sub/repo/-/tree/release/v1/skills",
-		ProjectID: project.ID,
-	})
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "sourceUrl must be an https://github.com/... URL")
-	assert.Empty(t, fake.Requests())
+	glFake.ResetRequests()
+	adoFake.ResetRequests()
+	bbFake.ResetRequests()
+	for _, raw := range []string{
+		"https://gitlab.com/grp/sub/repo/-/tree/main/skills",
+		"https://dev.azure.com/org/proj/_git/repo?path=/skills&version=GBmain",
+		"https://bitbucket.org/ws/repo/src/main/skills",
+	} {
+		rec = doRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/skills/discover-directory", DiscoverSkillsRequest{
+			SourceURL: raw,
+			ProjectID: project.ID,
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code, raw+": "+rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "sourceUrl must be an https://github.com/... URL", raw)
+	}
+	assert.Empty(t, glFake.Requests())
+	assert.Empty(t, adoFake.Requests())
+	assert.Empty(t, bbFake.Requests())
 }
 
 // TestValidReimportSourceURLWithOptions_MultiProviderASCIIHost verifies that

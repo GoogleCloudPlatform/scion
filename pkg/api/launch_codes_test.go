@@ -79,6 +79,7 @@ func TestLaunchVocabularyValues(t *testing.T) {
 		{LaunchCodeBudgetExhausted, "budget_exhausted"},
 		{LaunchCodeBudgetUnmeasured, "budget_unmeasured"},
 		{LaunchCodeInvalidMaxDuration, "invalid_max_duration"},
+		{LaunchCodeSkillSchemeUnsupportedByBroker, "skill_scheme_unsupported_by_broker"},
 	} {
 		if c.got != c.want {
 			t.Errorf("constant value %q, want %q", c.got, c.want)

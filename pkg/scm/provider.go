@@ -14,7 +14,10 @@
 
 package scm
 
-import "encoding/base64"
+import (
+	"encoding/base64"
+	"strings"
+)
 
 // Provider identifies a supported source-code management provider.
 type Provider string
@@ -95,5 +98,39 @@ func (p Provider) APIAuth(token string) string {
 		return "Basic " + base64.StdEncoding.EncodeToString([]byte(":"+token))
 	default:
 		return ""
+	}
+}
+
+// SkillScheme returns the short skill URI scheme for p ("gh", "gl", "ado",
+// "bb"), or "" for an unknown provider.
+func (p Provider) SkillScheme() string {
+	switch p {
+	case GitHub:
+		return "gh"
+	case GitLab:
+		return "gl"
+	case AzureDevOps:
+		return "ado"
+	case Bitbucket:
+		return "bb"
+	default:
+		return ""
+	}
+}
+
+// ProviderForSkillScheme maps a short skill URI scheme ("gh", "gl", "ado",
+// "bb", case-insensitive) to its Provider.
+func ProviderForSkillScheme(scheme string) (Provider, bool) {
+	switch strings.ToLower(scheme) {
+	case "gh":
+		return GitHub, true
+	case "gl":
+		return GitLab, true
+	case "ado":
+		return AzureDevOps, true
+	case "bb":
+		return Bitbucket, true
+	default:
+		return "", false
 	}
 }

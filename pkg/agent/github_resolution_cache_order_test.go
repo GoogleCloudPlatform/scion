@@ -185,7 +185,7 @@ func TestGitHubSkillResolver_RememberedFailureNamesCallersOwnRef(t *testing.T) {
 	}
 	newResolver := func(secret string) *GitHubSkillResolver {
 		r := newTestGitHubResolver(server)
-		r.provisionCredentials = map[string]string{secret: "shared-value"}
+		r.provisionCredentials = map[string]string{secret: "ghp_sharedValue000000000000000000000"}
 		r.resolutionCache = cache
 		return r
 	}

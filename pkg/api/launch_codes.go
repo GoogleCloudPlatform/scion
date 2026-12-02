@@ -195,4 +195,9 @@ const (
 	// agent config, template, project default, or hub default) failed strict
 	// duration parsing on the runtime broker.
 	LaunchCodeInvalidMaxDuration = "invalid_max_duration"
+	// LaunchCodeSkillSchemeUnsupportedByBroker: the agent's merged skill
+	// references include a multi-provider SCM skill scheme (gl://, ado://, or
+	// bb://, or its web URL) that the target runtime broker does not advertise
+	// in Capabilities.SCMSkillProviders (ptone/scion#1421).
+	LaunchCodeSkillSchemeUnsupportedByBroker = "skill_scheme_unsupported_by_broker"
 )

@@ -985,6 +985,7 @@ var launchFailureText = map[string]string{
 	api.LaunchCodeBudgetExhausted:                 "the token budget has been exhausted",
 	api.LaunchCodeBudgetUnmeasured:                "the harness is not measured for token usage under this project's policy",
 	api.LaunchCodeInvalidMaxDuration:              "invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)",
+	api.LaunchCodeSkillSchemeUnsupportedByBroker:  "the runtime broker does not support the skill provider; upgrade the broker",
 }
 
 // maxLaunchReasonLen bounds the runtime reason a failure message carries.

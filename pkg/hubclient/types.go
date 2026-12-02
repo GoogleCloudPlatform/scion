@@ -532,6 +532,10 @@ type BrokerCapabilities struct {
 	// (ptone/scion#9549; store.BrokerCapabilities.HubGHCredentialRef is its
 	// counterpart).
 	HubGHCredentialRef bool `json:"hubGhCredentialRef,omitempty"`
+	// SCMSkillProviders lists the non-GitHub SCM providers whose skill refs
+	// the broker resolves directly (ptone/scion#1421;
+	// store.BrokerCapabilities.SCMSkillProviders is its counterpart).
+	SCMSkillProviders []string `json:"scmSkillProviders,omitempty"`
 	// ReprovisionEmptyPerAgent indicates the broker's reprovision reuses an
 	// empty-per-agent workspace in place
 	// (store.BrokerCapabilities.ReprovisionEmptyPerAgent is its counterpart).

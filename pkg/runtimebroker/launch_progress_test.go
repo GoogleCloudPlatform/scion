@@ -687,6 +687,7 @@ func TestClassifyStartError_LaunchFailure(t *testing.T) {
 		{api.LaunchCodeBudgetExhausted, api.LaunchStepLaunching, "", "the token budget has been exhausted"},
 		{api.LaunchCodeBudgetUnmeasured, api.LaunchStepLaunching, "", "the harness is not measured for token usage under this project's policy"},
 		{api.LaunchCodeInvalidMaxDuration, api.LaunchStepLaunching, "", "invalid max_duration: must be a non-negative duration such as 30m or 2h (check the agent, template, project or hub default)"},
+		{api.LaunchCodeSkillSchemeUnsupportedByBroker, api.LaunchStepLaunching, "", "the runtime broker does not support the skill provider; upgrade the broker"},
 		// A reason that is not an enum (free text) is never reported.
 		{api.LaunchCodeCrashLoop, api.LaunchStepContainerStart, "back-off restarting ns-secret/agent-secret-pod", "the agent container keeps crashing on start"},
 	} {
