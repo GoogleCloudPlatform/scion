@@ -880,7 +880,9 @@ func (s *Server) computeReactionNoticeRecipients(
 		for _, r := range recorded {
 			addCandidate(r.AgentID)
 		}
-	} else if strings.HasPrefix(targetMsg.Recipient, "agent:") {
+	} else if strings.HasPrefix(targetMsg.Recipient, "agent:") &&
+		targetMsg.DispatchState != store.MessageDispatchFailed &&
+		targetMsg.DispatchState != store.MessageDispatchNoRecipient {
 		if targetMsg.RecipientID != "" {
 			addCandidate(targetMsg.RecipientID)
 		} else if targetMsg.AgentID != "" {

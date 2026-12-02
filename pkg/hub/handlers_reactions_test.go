@@ -1364,7 +1364,8 @@ func TestChatReactions_GetDetailRoute(t *testing.T) {
 	rec = doRequestAsUser(t, f.srv, f.bob, http.MethodGet, detailPath, nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
-	// Scoped UATs: inbox:read on matching project succeeds; missing inbox:read or wrong project -> 403.
+	// Scoped UATs on a project group/thread require project:read within the matching
+	// project boundary (matching authorizeConversationMessageRead / tokenMayReadConversation).
 	otherProj := &store.Project{ID: api.NewUUID(), Name: "OtherDetail", Slug: "other-detail-" + api.NewUUID()[:8]}
 	require.NoError(t, f.s.CreateProject(ctx, otherProj))
 	memberRole, err := f.s.GetRoleDefinitionByName(ctx, store.ProjectRoleMember, store.RoleScopeProject)
@@ -1378,19 +1379,97 @@ func TestChatReactions_GetDetailRoute(t *testing.T) {
 		CreatedBy:        "test",
 	})
 	require.NoError(t, err)
-	doAsUAT := func(projID string, scopes []string) *httptest.ResponseRecorder {
-		tok := mintHubConfigToken(t, f.srv, f.alice.ID, projectBoundary(projID), scopes...)
-		req := httptest.NewRequest(http.MethodGet, detailPath, nil)
+	doAsUATOn := func(path string, boundary TokenBoundary, scopes []string) *httptest.ResponseRecorder {
+		tok := mintHubConfigToken(t, f.srv, f.alice.ID, boundary, scopes...)
+		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
 		w := httptest.NewRecorder()
 		f.srv.Handler().ServeHTTP(w, req)
 		return w
 	}
-	// Project-group reads require project:read within the matching project boundary
-	// (matching authorizeConversationMessageRead / tokenMayReadConversation).
-	assert.Equal(t, http.StatusOK, doAsUAT(f.project.ID, []string{"project:read"}).Code)
-	assert.Equal(t, http.StatusForbidden, doAsUAT(f.project.ID, []string{"agent:read"}).Code)
-	assert.Equal(t, http.StatusForbidden, doAsUAT(otherProj.ID, []string{"project:read"}).Code)
+	assert.Equal(t, http.StatusOK, doAsUATOn(detailPath, projectBoundary(f.project.ID), []string{"project:read"}).Code)
+	assert.Equal(t, http.StatusForbidden, doAsUATOn(detailPath, projectBoundary(f.project.ID), []string{"inbox:read"}).Code,
+		"thread detail route requires project:read, not inbox:read")
+	assert.Equal(t, http.StatusForbidden, doAsUATOn(detailPath, projectBoundary(f.project.ID), []string{"agent:read"}).Code)
+	assert.Equal(t, http.StatusForbidden, doAsUATOn(detailPath, projectBoundary(otherProj.ID), []string{"project:read"}).Code)
+
+	// Scoped UATs on a direct conversation require inbox:read (plus agent:read inside
+	// the peer agent's project boundary for agent DMs, or hub boundary for user DMs).
+	agentDMKey, err := messages.DMConversationKey("user", f.alice.ID, "agent", lastAgent.ID)
+	require.NoError(t, err)
+	agentDMConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: agentDMKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, agentDMConv))
+	agentDMMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "agent:" + lastAgent.Slug,
+		RecipientID:    lastAgent.ID,
+		AgentID:        lastAgent.ID,
+		Msg:            "direct hello",
+		Type:           messages.TypeInstruction,
+		Channel:        "web",
+		ConversationID: agentDMConv.ID,
+		ThreadID:       agentDMKey,
+		DispatchState:  store.MessageDispatchDelivered,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, agentDMMsg))
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/conversations/"+agentDMConv.ID+"/messages/"+agentDMMsg.ID+"/reactions/+1", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	agentDMDetailPath := "/api/v1/conversations/" + agentDMConv.ID + "/messages/" + agentDMMsg.ID + "/reactions"
+	assert.Equal(t, http.StatusOK,
+		doAsUATOn(agentDMDetailPath, projectBoundary(f.project.ID), []string{"inbox:read", "agent:read"}).Code,
+		"agent DM detail route must admit inbox:read + agent:read inside peer agent project boundary")
+	assert.Equal(t, http.StatusForbidden,
+		doAsUATOn(agentDMDetailPath, projectBoundary(f.project.ID), []string{"project:read", "agent:read"}).Code,
+		"agent DM detail route must refuse UAT lacking inbox:read")
+	assert.Equal(t, http.StatusForbidden,
+		doAsUATOn(agentDMDetailPath, projectBoundary(otherProj.ID), []string{"inbox:read", "agent:read"}).Code,
+		"agent DM detail route must refuse UAT outside peer agent project boundary")
+
+	userDMKey, err := messages.DMConversationKey("user", f.alice.ID, "user", f.viewer.ID)
+	require.NoError(t, err)
+	userDMConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: userDMKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, userDMConv))
+	userDMMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      "00000000-0000-0000-0000-000000000000",
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "user:" + f.viewer.Email,
+		RecipientID:    f.viewer.ID,
+		Msg:            "user direct hello",
+		Type:           messages.TypeInstruction,
+		Channel:        "web",
+		ConversationID: userDMConv.ID,
+		DispatchState:  store.MessageDispatchDelivered,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, userDMMsg))
+	rec = doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/conversations/"+userDMConv.ID+"/messages/"+userDMMsg.ID+"/reactions/eyes", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	userDMDetailPath := "/api/v1/conversations/" + userDMConv.ID + "/messages/" + userDMMsg.ID + "/reactions"
+	assert.Equal(t, http.StatusOK,
+		doAsUATOn(userDMDetailPath, TokenBoundary{Kind: BoundaryKindHub}, []string{"inbox:read"}).Code,
+		"user DM detail route must admit hub-boundary UAT carrying inbox:read")
+	assert.Equal(t, http.StatusForbidden,
+		doAsUATOn(userDMDetailPath, TokenBoundary{Kind: BoundaryKindHub}, []string{"project:read"}).Code,
+		"user DM detail route must refuse hub-boundary UAT lacking inbox:read")
+	assert.Equal(t, http.StatusForbidden,
+		doAsUATOn(userDMDetailPath, projectBoundary(f.project.ID), []string{"inbox:read"}).Code,
+		"user DM detail route must refuse project-boundary UAT")
 }
 
 func TestChatReactions_AgentEditLockHazard(t *testing.T) {
@@ -2441,25 +2520,20 @@ func TestChatReactions_NoticeFailureSkipsSenderWarnings(t *testing.T) {
 	agSender := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "reactor-bot", store.MessageModeProject)
 	agTarget := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "target-bot", store.MessageModeProject)
 
-	// Wire a real in-process event bus + MessageBrokerProxy so any agent-sender
-	// DELIVERY_FAILED / DELIVERY_UNCONFIRMED warning would be published if not skipped.
+	// Wire a real in-process event bus + recording dispatcher into MessageBrokerProxy
+	// because publishDeliveryFailed / publishDeliveryUnconfirmed deliver warnings via
+	// the dispatcher (dispatchMarkedAgentMessage), not the event bus.
 	bus := eventbus.NewInProcessEventBus(slog.Default())
 	t.Cleanup(func() { _ = bus.Close() })
-	var busMu sync.Mutex
-	var busMsgs []*messages.StructuredMessage
-	sub, err := bus.Subscribe("scion.>", func(_ context.Context, _ string, msg *messages.StructuredMessage) {
-		busMu.Lock()
-		busMsgs = append(busMsgs, msg)
-		busMu.Unlock()
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	f.srv.SetMessageBrokerProxy(NewMessageBrokerProxy(bus, f.s, f.srv.getEventPublisher(), func() AgentDispatcher { return noopDispatcher{} }, slog.Default()))
+	dispSpy := &reactionNoticeSpyDispatcher{}
+	f.srv.SetMessageBrokerProxy(NewMessageBrokerProxy(bus, f.s, f.srv.getEventPublisher(), func() AgentDispatcher { return dispSpy }, slog.Default()))
 
-	// Subscribe to human SSE events to verify human reactors receive no failure rebroadcast for notice rows.
+	// Subscribe to the actual subject PublishUserMessage emits on for an agent-addressed
+	// notice row (agent.<recipientID>.message) so any human-reactor failure rebroadcast
+	// would be caught if the guard were absent.
 	ep := f.srv.getEventPublisher()
 	require.NotNil(t, ep)
-	evCh, unsub := ep.Subscribe("user." + f.alice.ID + ".>")
+	evCh, unsub := ep.Subscribe("agent." + agTarget.ID + ".message")
 	defer unsub()
 
 	agentNotice := &store.Message{
@@ -2497,14 +2571,157 @@ func TestChatReactions_NoticeFailureSkipsSenderWarnings(t *testing.T) {
 	f.srv.notifyStoredMessageSenderFailed(ctx, agTarget, humanNotice, "broker timeout")
 	f.srv.notifyStoredMessageSenderUnconfirmed(ctx, agTarget, humanNotice)
 
-	busMu.Lock()
-	gotBusMsgs := append([]*messages.StructuredMessage(nil), busMsgs...)
-	busMu.Unlock()
-	assert.Empty(t, gotBusMsgs, "failed/unconfirmed TypeReactionNotice must not emit DELIVERY_FAILED or DELIVERY_UNCONFIRMED to agent reactor")
+	assert.Empty(t, dispSpy.take(), "failed/unconfirmed TypeReactionNotice must not dispatch DELIVERY_FAILED or DELIVERY_UNCONFIRMED to agent reactor")
 
 	select {
 	case ev := <-evCh:
-		t.Fatalf("unexpected user SSE event emitted for failed TypeReactionNotice: %+v", ev)
+		t.Fatalf("unexpected agent message SSE event emitted for failed TypeReactionNotice: %+v", ev)
 	default:
 	}
+}
+
+func TestChatReactions_NoticesExcludedFromInteragentPanel(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	setChatReactionsExperiment(t, f.srv, true)
+
+	spy := &reactionNoticeSpyDispatcher{}
+	f.srv.SetDispatcher(spy)
+
+	agA := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "interagent-a", store.MessageModeProject)
+	agB := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "interagent-b", store.MessageModeProject)
+
+	dmKey, err := messages.DMConversationKey("agent", agA.ID, "agent", agB.ID)
+	require.NoError(t, err)
+	dmConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: dmKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, dmConv))
+
+	// Real agent-to-agent message between agA and agB.
+	dmMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "agent:" + agA.Slug,
+		SenderID:       agA.ID,
+		Recipient:      "agent:" + agB.Slug,
+		RecipientID:    agB.ID,
+		AgentID:        agB.ID,
+		Msg:            "handoff ready",
+		Type:           messages.TypeInstruction,
+		Channel:        "web",
+		ConversationID: dmConv.ID,
+		DispatchState:  store.MessageDispatchDelivered,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, dmMsg))
+
+	// agB reacts to agA's message, minting a TypeReactionNotice row with both
+	// sender (agent:interagent-b) and recipient (agent:interagent-a) as agents.
+	agBTok, err := f.srv.GenerateAgentToken(agB.ID, agB.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+	reactReq := httptest.NewRequest(http.MethodPut,
+		"/api/v1/conversations/"+dmConv.ID+"/messages/"+dmMsg.ID+"/reactions/+1", nil)
+	reactReq.Header.Set("Authorization", "Bearer "+agBTok)
+	reactRec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(reactRec, reactReq)
+	require.Equal(t, http.StatusOK, reactRec.Code, reactRec.Body.String())
+
+	// Confirm the notice row actually exists in storage.
+	noticeList, err := f.s.ListMessages(ctx, store.MessageFilter{
+		ConversationID: dmConv.ID,
+		Type:           messages.TypeReactionNotice,
+	}, store.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, noticeList.Items, 1)
+	noticeID := noticeList.Items[0].ID
+
+	// Query the web inter-agent panel for agA (owned by alice).
+	interagentKey := fmt.Sprintf("dm:agent:%s:user:%s", agA.ID, f.alice.ID)
+	rec := doRequestAsUser(t, f.srv, f.alice, http.MethodGet,
+		"/api/v1/chat/conversations/"+interagentKey+"/interagent", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp struct {
+		Messages []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	var ids []string
+	for _, m := range resp.Messages {
+		ids = append(ids, m.ID)
+		assert.NotEqual(t, messages.TypeReaction, m.Type)
+		assert.NotEqual(t, messages.TypeReactionNotice, m.Type)
+	}
+	assert.Contains(t, ids, dmMsg.ID, "real inter-agent message must appear in inter-agent panel")
+	assert.NotContains(t, ids, noticeID, "TypeReactionNotice must not appear in inter-agent panel")
+
+	// Single-message inter-agent lookup for the notice ID must return 404.
+	singleRec := doRequestAsUser(t, f.srv, f.alice, http.MethodGet,
+		"/api/v1/chat/conversations/"+interagentKey+"/interagent?messageId="+noticeID, nil)
+	assert.Equal(t, http.StatusNotFound, singleRec.Code, singleRec.Body.String())
+}
+
+func TestChatReactions_FallbackExcludesFailedAndNoRecipientTargets(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	setChatReactionsExperiment(t, f.srv, true)
+
+	spy := &reactionNoticeSpyDispatcher{}
+	f.srv.SetDispatcher(spy)
+
+	ag := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "fallback-target-bot", store.MessageModeProject)
+
+	mkMsg := func(dispatchState, body string) *store.Message {
+		m := &store.Message{
+			ID:             api.NewUUID(),
+			ProjectID:      f.project.ID,
+			Sender:         "user:" + f.alice.Email,
+			SenderID:       f.alice.ID,
+			Recipient:      "agent:" + ag.Slug,
+			RecipientID:    ag.ID,
+			AgentID:        ag.ID,
+			Msg:            body,
+			Type:           messages.TypeInstruction,
+			Channel:        "web",
+			ConversationID: f.conv.ID,
+			ThreadID:       f.topicID,
+			DispatchState:  dispatchState,
+		}
+		require.NoError(t, f.s.CreateMessage(ctx, m))
+		return m
+	}
+
+	failedMsg := mkMsg(store.MessageDispatchFailed, "unreachable override row")
+	noRecipMsg := mkMsg(store.MessageDispatchNoRecipient, "unrouted row")
+	deliveredMsg := mkMsg(store.MessageDispatchDelivered, "pre-feature delivered row")
+
+	// Reacting to failed or no_recipient targets without recipient rows must not fall back to Recipient.
+	for _, tc := range []struct {
+		name string
+		msg  *store.Message
+	}{
+		{"failed", failedMsg},
+		{"no_recipient", noRecipMsg},
+	} {
+		spy.take()
+		rec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+			"/api/v1/conversations/"+f.conv.ID+"/messages/"+tc.msg.ID+"/reactions/+1", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Empty(t, spy.noticesForType(messages.TypeReactionNotice),
+			"%s target without recipient rows must not trigger fallback notice", tc.name)
+	}
+
+	// Control: a delivered target without recipient rows still uses the fallback.
+	spy.take()
+	rec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut,
+		"/api/v1/conversations/"+f.conv.ID+"/messages/"+deliveredMsg.ID+"/reactions/+1", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	notices := spy.noticesForType(messages.TypeReactionNotice)
+	require.Len(t, notices, 1)
+	assert.Equal(t, ag.ID, notices[0].AgentID)
 }

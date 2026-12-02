@@ -3988,6 +3988,7 @@ func (s *Server) handleConversationInteragent(w http.ResponseWriter, r *http.Req
 		ParticipantID: agentID,
 		Before:        before,
 		After:         after,
+		ExcludeTypes:  []string{messages.TypeReaction, messages.TypeReactionNotice},
 	}
 
 	result, err := s.store.ListMessages(ctx, filter, opts)
@@ -4002,10 +4003,11 @@ func (s *Server) handleConversationInteragent(w http.ResponseWriter, r *http.Req
 	// direction that ParticipantID misses for older data.
 	agentSender := "agent:" + agent.Slug
 	senderFilter := store.MessageFilter{
-		ProjectID: agent.ProjectID,
-		Sender:    agentSender,
-		Before:    before,
-		After:     after,
+		ProjectID:    agent.ProjectID,
+		Sender:       agentSender,
+		Before:       before,
+		After:        after,
+		ExcludeTypes: []string{messages.TypeReaction, messages.TypeReactionNotice},
 	}
 	senderResult, err := s.store.ListMessages(ctx, senderFilter, opts)
 	if err != nil {
@@ -4069,6 +4071,9 @@ const interagentPreviewRunes = 300
 // pre-SenderID legacy slug matching within the agent's project).
 func interagentMessageInvolvesAgent(m *store.Message, agent *store.Agent) bool {
 	if m == nil || agent == nil {
+		return false
+	}
+	if isReactionRowType(m.Type) {
 		return false
 	}
 	if !strings.HasPrefix(m.Sender, "agent:") || !strings.HasPrefix(m.Recipient, "agent:") {

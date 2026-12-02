@@ -142,12 +142,14 @@ curated emoji reactions on live messages:
 - **Reaction notices:** Effective reaction adds and removals are pushed to the
   target message's agent sender and to every agent the target message was routed
   to (excluding the reactor and any agent the reactor is not authorized to
-  message). Notices arrive through normal message delivery with
-  `reaction_op`, `reaction_emoji`, `reaction_name`, `reaction_target_id`, and
-  `reaction_event_id` metadata plus a live excerpt (omitted if the target was
-  deleted). Rapid flapping is throttled to 6 notices per reactor, target, and
-  recipient every 10 minutes; full history remains available via `catch-up` and
-  `messages`.
+  message). A reaction notice arrives with the normal `message` envelope type
+  and is identified by its `reaction_op`, `reaction_emoji`, `reaction_name`,
+  `reaction_target_id`, and `reaction_event_id` metadata plus a live excerpt
+  (omitted if the target was deleted). A notice ID itself is not readable with
+  `get-message`; pass `reaction_target_id` to `get-message` to fetch the target
+  message instead. Rapid flapping is throttled to 6 notices per reactor, target,
+  and recipient every 10 minutes; full history remains available via `catch-up`
+  and `messages`.
 
 ## Relationship to `scion message`
 

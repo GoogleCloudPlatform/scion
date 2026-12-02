@@ -260,7 +260,8 @@
 - [chat.star.remove](#chatstarremove) — Remove the caller's own star of a message; always 204. No message or conversation lookup; a project token removes only a star whose stored project is inside its boundary
 - [chat.reaction.add](#chatreactionadd) — Add a curated emoji reaction to a live message in a native conversation (behind web.chat_reactions). Users need read access (project:read on a thread's project, canonical DM key participation plus DM peer standing check on a DM) and ChatActionReact (project.chat_post on a thread), plus inbox:write for a scoped UAT; agents are authorized by agentThreadPostPolicy on threads and canonical DM participation plus DM peer standing check and cross-project read gate on DMs
 - [chat.reaction.remove](#chatreactionremove) — Remove the caller's own emoji reaction from a live message in a native conversation (behind web.chat_reactions). Users need read access (project:read on a thread's project, canonical DM key participation plus DM peer standing check on a DM) and ChatActionReact (project.chat_post on a thread), plus inbox:write for a scoped UAT; agents are authorized by agentThreadPostPolicy on threads and canonical DM participation plus DM peer standing check and cross-project read gate on DMs
-- [chat.reaction.list](#chatreactionlist) — List all emoji reactions and every reacting actor (with reactedAt) on a message in a conversation (behind web.chat_reactions). Authorized identically to reading the target message via authorizeConversationMessageRead
+- [chat.reaction.list.group](#chatreactionlistgroup) — List all emoji reactions and every reacting actor (with reactedAt) on a message in a group or thread conversation (behind web.chat_reactions). Authorized identically to reading the target message via authorizeConversationMessageRead: needs project:read on the conversation's project (a projectless group needs participation, and a token needs inbox:read on a hub boundary)
+- [chat.reaction.list.direct](#chatreactionlistdirect) — List all emoji reactions and every reacting actor (with reactedAt) on a message in a direct conversation (behind web.chat_reactions). Authorized identically to reading the target message via authorizeConversationMessageRead: needs participation; a token needs inbox:read for the peer agent's project and agent:read on the peer agent (a direct conversation between users needs inbox:read on a hub boundary)
 - [chat.attachment.upload.project](#chatattachmentuploadproject) — Upload chat attachments to a space (single-request multipart or resumable chunked session behind hub.large_uploads). Needs project:read on the space's project, a token also inbox:write for it, and then the post action of chat-thread-access (project.chat_post on the account; 403 chat_post_denied without it)
 - [chat.attachment.upload.noproject](#chatattachmentuploadnoproject) — Upload project-less chat attachments (single-request multipart or resumable chunked session behind hub.large_uploads), reachable only through the messages that reference them. A federated caller is refused. A token needs inbox:write on a hub boundary
 - [chat.attachment.upload.agent](#chatattachmentuploadagent) — Upload attachments as the calling agent, stored as artifacts in the agent's own upload scope (ptone/scion#4596). The agent must be in good standing (agentMaySend); the upload is readable only by the agent until a send binds it
@@ -10015,11 +10016,11 @@
 
 ---
 
-## chat.reaction.list
+## chat.reaction.list.group
 
 **Domain:** chat
 
-**Description:** List all emoji reactions and every reacting actor (with reactedAt) on a message in a conversation (behind web.chat_reactions). Authorized identically to reading the target message via authorizeConversationMessageRead
+**Description:** List all emoji reactions and every reacting actor (with reactedAt) on a message in a group or thread conversation (behind web.chat_reactions). Authorized identically to reading the target message via authorizeConversationMessageRead: needs project:read on the conversation's project (a projectless group needs participation, and a token needs inbox:read on a hub boundary)
 
 ### Entry Points
 
@@ -10033,9 +10034,41 @@
 
 **Bearer:** `admit` (target `conversation_record`; boundaries `project`, `hub`)
 
-**Base Permission:** `inbox.read`
+**Base Permission:** `project.read`
 
 **Resource Resolver:** conversation-project
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestChatReactions_GetDetailRoute`
+
+---
+
+## chat.reaction.list.direct
+
+**Domain:** chat
+
+**Description:** List all emoji reactions and every reacting actor (with reactedAt) on a message in a direct conversation (behind web.chat_reactions). Authorized identically to reading the target message via authorizeConversationMessageRead: needs participation; a token needs inbox:read for the peer agent's project and agent:read on the peer agent (a direct conversation between users needs inbox:read on a hub boundary)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/conversations/{id}/messages/{messageId}/reactions` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `self_record`; boundaries `project`, `hub`)
+
+**Base Permission:** `inbox.read`
+
+**Resource Resolver:** self-principal
 
 **Effects:** `read-one`
 
