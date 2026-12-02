@@ -120,6 +120,24 @@ describe('formatReactionAriaLabel and formatReactionTooltip', () => {
         actors: [{ kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T00:00:00Z' }],
       })
     ).toBe('Alice, and 1 other');
+
+    // Caps rendered names at 10 even if more than 10 actors are present.
+    const twelveActors = Array.from({ length: 12 }, (_, i) => ({
+      kind: 'user',
+      id: `u${i + 1}`,
+      name: `User${i + 1}`,
+      reactedAt: `2026-12-01T00:00:${String(i).padStart(2, '0')}Z`,
+    }));
+    expect(
+      formatReactionTooltip({
+        emoji: '👍',
+        name: '+1',
+        count: 12,
+        actors: twelveActors,
+      })
+    ).toBe(
+      'User1, User2, User3, User4, User5, User6, User7, User8, User9, User10, and 2 others'
+    );
   });
 });
 
@@ -595,5 +613,175 @@ describe('ChatReactionsStore', () => {
       )
     ).toBe(true);
     expect(store.get('msg-1')).toEqual({ rev: 6, items: [] });
+  });
+
+  it('keeps mine accurate when a failed optimistic add races a live event from another actor', async () => {
+    const store = new ChatReactionsStore();
+    store.seedFromMessages([
+      {
+        id: 'msg-1',
+        reactions: {
+          rev: 1,
+          items: [
+            {
+              emoji: '👍',
+              name: '+1',
+              count: 1,
+              mine: false,
+              actors: [{ kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:00:00Z' }],
+            },
+          ],
+        },
+      },
+    ]);
+
+    let rejectToggle!: (err: unknown) => void;
+    apiFetchMock.mockReturnValueOnce(
+      new Promise<Response>((_, reject) => {
+        rejectToggle = reject;
+      })
+    );
+
+    const onChange = vi.fn();
+    const togglePromise = store.toggle({
+      conversationId: 'conv-uuid-1',
+      messageId: 'msg-1',
+      emoji: '👍',
+      actor: { id: 'u1', name: 'Alice' },
+      onChange,
+    });
+
+    // While in flight, optimistic add shows mine=true, count=2.
+    expect(store.get('msg-1')?.items[0]).toMatchObject({ emoji: '👍', count: 2, mine: true });
+
+    // Live SSE from another actor (Carol) arrives for the same emoji at rev 2.
+    expect(
+      store.applyLiveEvent(
+        {
+          conversationKey: 'topic-1',
+          messageId: 'msg-1',
+          rev: 2,
+          op: 'add',
+          emoji: '👍',
+          actor: { kind: 'user', id: 'u3', name: 'Carol' },
+          reactions: {
+            rev: 2,
+            items: [
+              {
+                emoji: '👍',
+                name: '+1',
+                count: 2,
+                actors: [
+                  { kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:00:00Z' },
+                  { kind: 'user', id: 'u3', name: 'Carol', reactedAt: '2026-12-01T00:00:01Z' },
+                ],
+              },
+            ],
+          },
+        },
+        'u1'
+      )
+    ).toBe(true);
+
+    // While Alice's PUT is still in flight, the optimistic overlay stays on top of rev 2.
+    expect(store.get('msg-1')?.rev).toBe(2);
+    expect(store.get('msg-1')?.items[0]).toMatchObject({ emoji: '👍', count: 3, mine: true });
+
+    // Now Alice's PUT fails: overlay is dropped and confirmed rev 2 (mine=false, count=2) remains.
+    rejectToggle(new Error('Network failure'));
+    await togglePromise;
+
+    expect(store.get('msg-1')?.rev).toBe(2);
+    expect(store.get('msg-1')?.items).toEqual([
+      {
+        emoji: '👍',
+        name: '+1',
+        count: 2,
+        mine: false,
+        actors: [
+          { kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:00:00Z' },
+          { kind: 'user', id: 'u3', name: 'Carol', reactedAt: '2026-12-01T00:00:01Z' },
+        ],
+      },
+    ]);
+    expect(showToastMock).toHaveBeenCalledWith('Network failure', 'danger');
+  });
+
+  it('keeps mine=true when a failed optimistic remove races a live event from another actor', async () => {
+    const store = new ChatReactionsStore();
+    store.seedFromMessages([
+      {
+        id: 'msg-1',
+        reactions: {
+          rev: 1,
+          items: [
+            {
+              emoji: '👍',
+              name: '+1',
+              count: 1,
+              mine: true,
+              actors: [
+                { kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T00:00:00Z' },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+
+    let rejectToggle!: (err: unknown) => void;
+    apiFetchMock.mockReturnValueOnce(
+      new Promise<Response>((_, reject) => {
+        rejectToggle = reject;
+      })
+    );
+
+    const onChange = vi.fn();
+    const togglePromise = store.toggle({
+      conversationId: 'conv-uuid-1',
+      messageId: 'msg-1',
+      emoji: '👍',
+      actor: { id: 'u1', name: 'Alice' },
+      onChange,
+    });
+
+    // Optimistic remove clears the chip while in flight.
+    expect(store.get('msg-1')?.items).toEqual([]);
+
+    // Live SSE from Bob adds 👍 at rev 2 while Alice's DELETE is still in flight.
+    store.applyLiveEvent(
+      {
+        conversationKey: 'topic-1',
+        messageId: 'msg-1',
+        rev: 2,
+        op: 'add',
+        emoji: '👍',
+        actor: { kind: 'user', id: 'u2', name: 'Bob' },
+        reactions: {
+          rev: 2,
+          items: [
+            {
+              emoji: '👍',
+              name: '+1',
+              count: 2,
+              actors: [
+                { kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T00:00:00Z' },
+                { kind: 'user', id: 'u2', name: 'Bob', reactedAt: '2026-12-01T00:00:01Z' },
+              ],
+            },
+          ],
+        },
+      },
+      'u1'
+    );
+
+    // While DELETE is in flight, optimistic overlay keeps mine=false, count=1.
+    expect(store.get('msg-1')?.items[0]).toMatchObject({ emoji: '👍', count: 1, mine: false });
+
+    // DELETE fails: confirmed rev 2 with mine=true, count=2 is restored.
+    rejectToggle(new Error('Server error'));
+    await togglePromise;
+
+    expect(store.get('msg-1')?.items[0]).toMatchObject({ emoji: '👍', count: 2, mine: true });
   });
 });

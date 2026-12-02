@@ -39,6 +39,18 @@ export interface ActionSheetSelectDetail {
   id: string;
 }
 
+/** One emoji entry in the sheet's optional quick-react bar (mobile chat). */
+export interface ActionSheetReaction {
+  emoji: string;
+  name: string;
+  mine?: boolean;
+}
+
+/** `detail` of the `action-sheet-react` event. */
+export interface ActionSheetReactDetail {
+  emoji: string;
+}
+
 /**
  * A bottom action sheet: the touch presentation of the chat's row menus.
  *
@@ -59,6 +71,9 @@ export interface ActionSheetSelectDetail {
 @customElement('scion-action-sheet')
 export class ScionActionSheet extends LitElement {
   @property({ attribute: false }) items: ActionSheetItem[] = [];
+
+  /** Optional quick-react emoji row rendered above the menu items. */
+  @property({ attribute: false }) quickReactions: readonly ActionSheetReaction[] = [];
 
   /** Shown above the items; also the dialog's accessible name. */
   @property() heading = '';
@@ -137,6 +152,44 @@ export class ScionActionSheet extends LitElement {
       overflow: hidden;
       text-overflow: ellipsis;
       border-bottom: 1px solid var(--scion-border, #e2e8f0);
+    }
+
+    .quick-reactions {
+      flex: none;
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 0.25rem;
+      padding: 0.5rem 0.75rem;
+      border-bottom: 1px solid var(--scion-border);
+    }
+
+    .quick-react-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: var(--scion-radius);
+      background: transparent;
+      font-size: 1.375rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .quick-react-btn.mine {
+      border-color: var(--scion-primary);
+      background: var(--scion-primary-tint);
+    }
+
+    .quick-react-btn:active {
+      background: var(--scion-bg-subtle);
+    }
+
+    .quick-react-btn:focus-visible {
+      outline: 2px solid var(--scion-primary-500);
+      outline-offset: -2px;
     }
 
     .items {
@@ -259,6 +312,24 @@ export class ScionActionSheet extends LitElement {
         @touchcancel=${this.stopTouch}
       >
         ${this.heading ? html`<div class="heading">${this.heading}</div>` : nothing}
+        ${this.quickReactions.length > 0
+          ? html`<div class="quick-reactions" role="group" aria-label="Quick reactions">
+              ${this.quickReactions.map(
+                (r): TemplateResult => html`
+                  <button
+                    type="button"
+                    class="quick-react-btn ${r.mine ? 'mine' : ''}"
+                    data-emoji=${r.emoji}
+                    aria-label="${r.emoji} ${r.name}"
+                    aria-pressed=${r.mine ? 'true' : 'false'}
+                    @click=${(): void => this.selectReaction(r.emoji)}
+                  >
+                    ${r.emoji}
+                  </button>
+                `
+              )}
+            </div>`
+          : nothing}
         <div class="items">
           ${this.items.map(
             (item): TemplateResult => html`
@@ -290,6 +361,17 @@ export class ScionActionSheet extends LitElement {
     this.dispatchEvent(
       new CustomEvent<ActionSheetSelectDetail>('action-sheet-select', {
         detail: { id: item.id },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    this.close();
+  }
+
+  private selectReaction(emoji: string): void {
+    this.dispatchEvent(
+      new CustomEvent<ActionSheetReactDetail>('action-sheet-react', {
+        detail: { emoji },
         bubbles: true,
         composed: true,
       })

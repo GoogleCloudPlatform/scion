@@ -2616,4 +2616,123 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector('sl-popup')).toBeNull();
   });
+
+  it('supports keyboard navigation (arrows, Home/End, Enter, Space, Escape) and focus return in the picker grid', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+    const el = await mount('Keyboard picker');
+    el.messageId = 'msg-kbd';
+    el.canReact = true;
+    el.reactions = sampleReactions;
+    await el.updateComplete;
+
+    const events: Array<{ messageId: string; emoji: string }> = [];
+    el.addEventListener('reaction-toggle', (e) =>
+      events.push((e as CustomEvent<{ messageId: string; emoji: string }>).detail)
+    );
+
+    const toolbarBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!;
+    const addChip = el.shadowRoot!.querySelector<HTMLButtonElement>('.reaction-add-chip')!;
+    expect(toolbarBtn.getAttribute('aria-haspopup')).toBe('grid');
+    expect(toolbarBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(addChip.getAttribute('aria-haspopup')).toBe('grid');
+    expect(addChip.getAttribute('aria-expanded')).toBe('false');
+
+    // Open from toolbar button: only toolbar trigger reports aria-expanded=true.
+    toolbarBtn.click();
+    await el.updateComplete;
+    expect(toolbarBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(addChip.getAttribute('aria-expanded')).toBe('false');
+
+    // Grid ARIA structure: role=grid -> 3 role=row -> 12 role=gridcell -> button.
+    const grid = el.shadowRoot!.querySelector<HTMLElement>('.reaction-picker')!;
+    expect(grid.getAttribute('role')).toBe('grid');
+    expect(grid.getAttribute('aria-label')).toBe('Choose a reaction');
+    expect(grid.querySelectorAll('[role="row"]').length).toBe(3);
+    expect(grid.querySelectorAll('[role="gridcell"]').length).toBe(12);
+
+    const btns = Array.from(grid.querySelectorAll<HTMLButtonElement>('.reaction-picker-btn'));
+    expect(el.shadowRoot!.activeElement).toBe(btns[0]);
+    expect(btns[0].tabIndex).toBe(0);
+    expect(btns[1].tabIndex).toBe(-1);
+
+    // ArrowRight -> index 1, ArrowDown -> index 5, ArrowLeft -> index 4, ArrowUp -> index 0.
+    btns[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.activeElement).toBe(btns[1]);
+    expect(btns[1].tabIndex).toBe(0);
+
+    btns[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.activeElement).toBe(btns[5]);
+
+    btns[5].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.activeElement).toBe(btns[4]);
+
+    // End -> index 11 (🛑), Home -> index 0 (👍).
+    btns[4].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot!.activeElement).toBe(btns[11]);
+
+    // Enter selects focused emoji, closes picker, and returns focus to the trigger.
+    btns[11].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await el.updateComplete;
+    expect(events).toEqual([{ messageId: 'msg-kbd', emoji: '🛑' }]);
+    expect(el.shadowRoot!.querySelector('sl-popup')).toBeNull();
+    expect(toolbarBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(el.shadowRoot!.activeElement).toBe(toolbarBtn);
+
+    // Re-open from trailing add-reaction chip and select with Space.
+    addChip.click();
+    await el.updateComplete;
+    expect(addChip.getAttribute('aria-expanded')).toBe('true');
+    expect(toolbarBtn.getAttribute('aria-expanded')).toBe('false');
+
+    const btns2 = Array.from(
+      el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.reaction-picker-btn')
+    );
+    btns2[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await el.updateComplete;
+    btns2[1].dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    await el.updateComplete;
+    expect(events).toEqual([
+      { messageId: 'msg-kbd', emoji: '🛑' },
+      { messageId: 'msg-kbd', emoji: '👎' },
+    ]);
+    expect(el.shadowRoot!.querySelector('sl-popup')).toBeNull();
+    expect(el.shadowRoot!.activeElement).toBe(addChip);
+
+    // Re-open and press Escape: closes and returns focus to addChip.
+    addChip.click();
+    await el.updateComplete;
+    el.shadowRoot!.querySelector<HTMLElement>('.reaction-picker')!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-popup')).toBeNull();
+    expect(el.shadowRoot!.activeElement).toBe(addChip);
+  });
+
+  it('caps chip tooltip at 10 actor names followed by "and N others"', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+    const el = await mount('Popular');
+    el.messageId = 'msg-pop';
+    el.canReact = true;
+    const actors = Array.from({ length: 10 }, (_, i) => ({
+      kind: 'user',
+      id: `u${i + 1}`,
+      name: `Member${i + 1}`,
+      reactedAt: `2026-12-01T18:00:${String(i).padStart(2, '0')}Z`,
+    }));
+    el.reactions = {
+      rev: 1,
+      items: [{ emoji: '👍', name: '+1', count: 14, mine: true, actors }],
+    };
+    await el.updateComplete;
+
+    const chip = el.shadowRoot!.querySelector<HTMLButtonElement>('.reaction-chip[data-emoji="👍"]')!;
+    expect(chip.getAttribute('title')).toBe(
+      'Member1, Member2, Member3, Member4, Member5, Member6, Member7, Member8, Member9, Member10, and 4 others'
+    );
+  });
 });
