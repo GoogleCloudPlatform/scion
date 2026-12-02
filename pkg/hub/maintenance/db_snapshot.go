@@ -141,6 +141,9 @@ type SQLiteSnapshotter struct {
 	// platform default always fails), so no snapshot can be taken.
 	freeSpaceOK bool
 	now         func() time.Time
+	// beforeVacuum, when set in tests, runs inside writeAtomically after the
+	// ".partial" file is created and right before VACUUM INTO executes.
+	beforeVacuum func(tmp string)
 }
 
 // NewSQLiteSnapshotter returns a SQLiteSnapshotter configured from opts.
@@ -346,6 +349,9 @@ func (s *SQLiteSnapshotter) writeDBSnapshot(ctx context.Context, dbPath string, 
 	// previously exist, or else it must be an empty file"
 	// (https://www.sqlite.org/lang_vacuum.html).
 	err = writeAtomically(dbPath, func(tmp string) error {
+		if s.beforeVacuum != nil {
+			s.beforeVacuum(tmp)
+		}
 		_, err := db.ExecContext(ctx, "VACUUM INTO ?", tmp)
 		return err
 	})

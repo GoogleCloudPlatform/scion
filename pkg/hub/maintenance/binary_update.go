@@ -605,6 +605,9 @@ func (e *BinaryUpdateExecutor) RunWithBeforeRestart(ctx context.Context, logger 
 	if tmpDir != "" {
 		defer func() { _ = os.RemoveAll(tmpDir) }()
 	}
+	if dlErr != nil && dlCtx.Err() != nil && !errors.Is(dlErr, dlCtx.Err()) {
+		dlErr = fmt.Errorf("%w: %w", dlErr, dlCtx.Err())
+	}
 	cancel()
 
 	snapshot, err := snap.finish(ctx, logger, dlErr)

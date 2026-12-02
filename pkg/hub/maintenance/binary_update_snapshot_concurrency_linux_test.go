@@ -19,7 +19,10 @@ package maintenance
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -337,6 +340,57 @@ func TestBinaryUpdate_IndependentErrorsBothReported(t *testing.T) {
 	msg := err.Error()
 	if !strings.Contains(msg, "download failed") || !strings.Contains(msg, "disk I/O error") {
 		t.Fatalf("err = %q, want both download and snapshot errors", msg)
+	}
+}
+
+// TestBinaryUpdate_SnapshotFailureDuringVerifyReportsOnlySnapshotError verifies
+// that when a snapshot fails while VerifyScionBinary's subprocess is running
+// and cancelPeer kills that subprocess (producing *exec.ExitError rather than
+// context.Canceled), Run reports only the snapshot error.
+func TestBinaryUpdate_SnapshotFailureDuringVerifyReportsOnlySnapshotError(t *testing.T) {
+	gh := newFakeGitHub(t)
+	verifyMarker := filepath.Join(t.TempDir(), "verify-started")
+	script := "#!/bin/sh\n: > '" + verifyMarker + "'\nexec sleep 30\n"
+	tarball := createTestTarball(t, map[string][]byte{"scion": []byte(script)})
+	sum := sha256.Sum256(tarball)
+	asset := BinaryAssetName()
+	gh.files[downloadPath("nightly-20261023", asset)] = tarball
+	gh.files[downloadPath("nightly-20261023", ChecksumsAssetName)] = []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), asset))
+	gh.setRelease("nightly-20261023", "2026-10-23T04:00:00Z",
+		"https://github.com"+downloadPath("nightly-20261023", asset),
+		"https://github.com"+downloadPath("nightly-20261023", ChecksumsAssetName))
+
+	inst := &fakeInstaller{}
+	e := newTestExecutor(gh, inst, "nightly-20261022")
+	e.snapshots = &hookSnapshotter{
+		fn: func(ctx context.Context, _ string, _ io.Writer) (string, error) {
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if _, err := os.Stat(verifyMarker); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					return "", errors.New("timed out waiting for VerifyScionBinary to start")
+				}
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			return "", errors.New("not enough free disk space")
+		},
+	}
+
+	hook, _, err := runHooked(e, map[string]string{"target_version": "nightly-20261023"})
+	if err == nil || !strings.Contains(err.Error(), "database snapshot failed, nothing was installed: not enough free disk space") {
+		t.Fatalf("err = %v, want snapshot failure only", err)
+	}
+	if strings.Contains(err.Error(), "verification failed") || strings.Contains(err.Error(), "signal: killed") {
+		t.Fatalf("err = %v, must not include secondary verification cancellation", err)
+	}
+	if hook != nil || !slices.Equal(inst.calls, []string{"preflight"}) {
+		t.Fatalf("hook = %+v, calls = %v; want preflight only", hook, inst.calls)
 	}
 }
 
