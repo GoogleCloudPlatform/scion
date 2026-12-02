@@ -24,12 +24,16 @@
 
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { REINCARNATE_CONFIRM_MESSAGE } from '../../shared/agent-reincarnate.js';
+import {
+  REINCARNATE_CONFIRM_MESSAGE,
+  REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH,
+} from '../../shared/agent-reincarnate.js';
 
 export type ReincarnateChoiceMode = 'now' | 'prepare';
 
 export interface ReincarnateChoiceDetail {
   mode: ReincarnateChoiceMode;
+  customInstructions?: string;
 }
 
 @customElement('scion-reincarnate-dialog')
@@ -50,6 +54,7 @@ export class ScionReincarnateDialog extends LitElement {
   @property({ type: Boolean }) busy = false;
 
   @state() private selectedMode: ReincarnateChoiceMode = 'now';
+  @state() private customInstructions = '';
 
   static override styles = css`
     :host {
@@ -118,6 +123,10 @@ export class ScionReincarnateDialog extends LitElement {
       line-height: 1.4;
     }
 
+    .custom-instructions {
+      margin-top: 0.875rem;
+    }
+
     .dialog-footer {
       display: flex;
       justify-content: flex-end;
@@ -128,6 +137,7 @@ export class ScionReincarnateDialog extends LitElement {
   protected override willUpdate(changed: Map<string, unknown>): void {
     if (changed.has('open') && this.open) {
       this.selectedMode = 'now';
+      this.customInstructions = '';
     }
     if (!this.prepareAvailable && this.selectedMode === 'prepare') {
       this.selectedMode = 'now';
@@ -170,11 +180,16 @@ export class ScionReincarnateDialog extends LitElement {
   }
 
   private handleRadioChange(e: Event): void {
+    if (e.target !== e.currentTarget) return;
     const val = (e.target as HTMLElement & { value?: string }).value;
     if (val === 'now' || (val === 'prepare' && this.prepareAvailable)) {
       this.selectedMode = val;
     }
   }
+
+  private handleCustomInstructionsInput = (e: Event): void => {
+    this.customInstructions = (e.target as HTMLElement & { value?: string }).value ?? '';
+  };
 
   private selectMode(mode: ReincarnateChoiceMode): void {
     if (this.busy) return;
@@ -185,9 +200,13 @@ export class ScionReincarnateDialog extends LitElement {
   private handleConfirm = (): void => {
     if (this.busy) return;
     if (this.selectedMode === 'prepare' && !this.prepareAvailable) return;
+    const detail: ReincarnateChoiceDetail = { mode: this.selectedMode };
+    if (this.selectedMode === 'prepare' && this.customInstructions.trim()) {
+      detail.customInstructions = this.customInstructions;
+    }
     this.dispatchEvent(
       new CustomEvent<ReincarnateChoiceDetail>('reincarnate-choice', {
-        detail: { mode: this.selectedMode },
+        detail,
         bubbles: true,
         composed: true,
       })
@@ -249,6 +268,25 @@ export class ScionReincarnateDialog extends LitElement {
             </div>
           </div>
         </sl-radio-group>
+
+        ${this.selectedMode === 'prepare' && this.prepareAvailable
+          ? html`
+              <div class="custom-instructions">
+                <sl-textarea
+                  data-testid="reincarnate-custom-instructions"
+                  label="Custom instructions (optional)"
+                  help-text="Appended to the preparation message sent to the agent."
+                  placeholder="e.g. Finish the current test run first, note open blockers in the handoff, or switch focus in the next generation."
+                  rows="3"
+                  resize="auto"
+                  maxlength=${REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH}
+                  .value=${this.customInstructions}
+                  ?disabled=${this.busy}
+                  @sl-input=${this.handleCustomInstructionsInput}
+                ></sl-textarea>
+              </div>
+            `
+          : nothing}
 
         <div slot="footer" class="dialog-footer">
           <sl-button

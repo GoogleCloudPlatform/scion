@@ -44,6 +44,36 @@ export const REINCARNATE_PREPARE_MESSAGE = [
   'If you cannot reincarnate now, reply to this message explaining why.',
 ].join('\n');
 
+/** Separator between the fixed prepare instructions and optional user text. */
+export const REINCARNATE_CUSTOM_INSTRUCTIONS_DELIMITER = '---';
+
+/** Heading introducing optional user-supplied preparation instructions. */
+export const REINCARNATE_CUSTOM_INSTRUCTIONS_HEADER = 'Additional instructions from the user:';
+
+/**
+ * Maximum character length for optional custom preparation instructions.
+ * Keeps the combined message well below the hub's 16,000-rune message limit.
+ */
+export const REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH = 4000;
+
+/**
+ * Builds the single message sent when the user selects "Ask the agent to
+ * prepare". Empty or whitespace-only custom instructions return
+ * `REINCARNATE_PREPARE_MESSAGE` unchanged; non-empty instructions are appended
+ * after a clear delimiter without altering the fixed five-step contract.
+ */
+export function buildReincarnatePrepareMessage(customInstructions?: string): string {
+  const normalized = (customInstructions ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized) {
+    return REINCARNATE_PREPARE_MESSAGE;
+  }
+  const bounded =
+    normalized.length > REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH
+      ? normalized.slice(0, REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH)
+      : normalized;
+  return `${REINCARNATE_PREPARE_MESSAGE}\n\n${REINCARNATE_CUSTOM_INSTRUCTIONS_DELIMITER}\n**${REINCARNATE_CUSTOM_INSTRUCTIONS_HEADER}**\n\n${bounded}`;
+}
+
 export interface ReincarnatePrepareAvailability {
   available: boolean;
   reason: string;
