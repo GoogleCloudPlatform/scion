@@ -2,8 +2,10 @@ package discord
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/stretchr/testify/assert"
@@ -268,6 +270,229 @@ func TestRenderInputNeeded_EmptyChoicesArray(t *testing.T) {
 	row, ok := components[0].(discordgo.ActionsRow)
 	require.True(t, ok)
 	assert.Len(t, row.Components, 2)
+}
+
+func TestRenderInputNeeded_ChoiceListUnchangedWhenShort(t *testing.T) {
+	exact := strings.Repeat("é", maxButtonLabelRunes)
+	choices := []string{"Yes", exact}
+	choicesJSON, err := json.Marshal(choices)
+	require.NoError(t, err)
+
+	msg := &messages.StructuredMessage{
+		Msg: "Do you approve?",
+		Metadata: map[string]string{
+			"choices": string(choicesJSON),
+		},
+	}
+
+	embed, components := RenderInputNeeded(msg, "reviewer", "req-short")
+	require.NotNil(t, embed)
+	assert.Equal(t, "Do you approve?", embed.Description)
+	require.Len(t, components, 1)
+}
+
+func TestRenderInputNeeded_ChoiceListOnTruncatedLabel(t *testing.T) {
+	longChoice := strings.Repeat("é", maxButtonLabelRunes+20)
+	choices := []string{"Keep current setting", longChoice}
+	choicesJSON, err := json.Marshal(choices)
+	require.NoError(t, err)
+
+	msg := &messages.StructuredMessage{
+		Msg: "Pick an option:",
+		Metadata: map[string]string{
+			"choices": string(choicesJSON),
+		},
+	}
+
+	embed, components := RenderInputNeeded(msg, "reviewer", "req-trunc")
+	require.NotNil(t, embed)
+	require.Len(t, components, 1)
+	row, ok := components[0].(discordgo.ActionsRow)
+	require.True(t, ok)
+	require.Len(t, row.Components, 2)
+	btn, ok := row.Components[1].(discordgo.Button)
+	require.True(t, ok)
+	assert.Equal(t, strings.Repeat("é", maxButtonLabelRunes-1)+"…", btn.Label)
+
+	wantDesc := "Pick an option:\n\n1. Keep current setting\n2. " + longChoice
+	assert.Equal(t, wantDesc, embed.Description)
+}
+
+func TestRenderInputNeeded_ChoiceListOnFallback(t *testing.T) {
+	t.Run("more than 25 choices", func(t *testing.T) {
+		many := make([]string, maxChoiceButtons+1)
+		for i := range many {
+			many[i] = fmt.Sprintf("Choice %d", i+1)
+		}
+		choicesJSON, err := json.Marshal(many)
+		require.NoError(t, err)
+
+		msg := &messages.StructuredMessage{
+			Msg: "Select a region:",
+			Metadata: map[string]string{
+				"choices": string(choicesJSON),
+			},
+		}
+
+		embed, components := RenderInputNeeded(msg, "agent", "req-many")
+		require.NotNil(t, embed)
+		require.Len(t, components, 1)
+		row, ok := components[0].(discordgo.ActionsRow)
+		require.True(t, ok)
+		require.Len(t, row.Components, 2)
+		assert.Equal(t, "Reply", row.Components[0].(discordgo.Button).Label)
+
+		assert.True(t, strings.HasPrefix(embed.Description, "Select a region:\n\n"))
+		assert.Contains(t, embed.Description, "1. Choice 1\n")
+		assert.Contains(t, embed.Description, "\n26. Choice 26")
+	})
+
+	t.Run("blank choice fallback lists non-blank choices", func(t *testing.T) {
+		choicesJSON, err := json.Marshal([]string{"Alpha", "   ", "Beta"})
+		require.NoError(t, err)
+
+		msg := &messages.StructuredMessage{
+			Msg: "Pick one:",
+			Metadata: map[string]string{
+				"choices": string(choicesJSON),
+			},
+		}
+
+		embed, components := RenderInputNeeded(msg, "agent", "req-blank")
+		require.NotNil(t, embed)
+		require.Len(t, components, 1)
+		row := components[0].(discordgo.ActionsRow)
+		assert.Equal(t, "Reply", row.Components[0].(discordgo.Button).Label)
+		assert.Equal(t, "Pick one:\n\n1. Alpha\n2. Beta", embed.Description)
+	})
+
+	t.Run("all blank choices leaves description unchanged", func(t *testing.T) {
+		choicesJSON, err := json.Marshal([]string{"", "   "})
+		require.NoError(t, err)
+
+		msg := &messages.StructuredMessage{
+			Msg: "Pick one:",
+			Metadata: map[string]string{
+				"choices": string(choicesJSON),
+			},
+		}
+
+		embed, _ := RenderInputNeeded(msg, "agent", "req-all-blank")
+		require.NotNil(t, embed)
+		assert.Equal(t, "Pick one:", embed.Description)
+	})
+}
+
+func TestRenderInputNeeded_ChoiceListOverflowKeepsQuestionIntact(t *testing.T) {
+	t.Run("many long choices truncated with remaining count", func(t *testing.T) {
+		question := "Which deployment strategy should we use for the upcoming release?"
+		choices := make([]string, 30)
+		for i := range choices {
+			choices[i] = fmt.Sprintf("Strategy %02d: %s", i+1, strings.Repeat("x", 200))
+		}
+		choicesJSON, err := json.Marshal(choices)
+		require.NoError(t, err)
+
+		msg := &messages.StructuredMessage{
+			Msg: question,
+			Metadata: map[string]string{
+				"choices": string(choicesJSON),
+			},
+		}
+
+		embed, _ := RenderInputNeeded(msg, "agent", "req-overflow")
+		require.NotNil(t, embed)
+		assert.LessOrEqual(t, utf8.RuneCountInString(embed.Description), maxEmbedDescriptionLength)
+		assert.True(t, strings.HasPrefix(embed.Description, question+"\n\n1. Strategy 01:"))
+		assert.Contains(t, embed.Description, "… and ")
+		assert.True(t, strings.HasSuffix(embed.Description, " more"))
+	})
+
+	t.Run("question at limit stays completely intact", func(t *testing.T) {
+		question := strings.Repeat("q", maxEmbedDescriptionLength)
+		choicesJSON, err := json.Marshal([]string{strings.Repeat("a", maxButtonLabelRunes+10)})
+		require.NoError(t, err)
+
+		msg := &messages.StructuredMessage{
+			Msg: question,
+			Metadata: map[string]string{
+				"choices": string(choicesJSON),
+			},
+		}
+
+		embed, _ := RenderInputNeeded(msg, "agent", "req-full-q")
+		require.NotNil(t, embed)
+		assert.Equal(t, question, embed.Description)
+	})
+
+	t.Run("single choice exceeding remaining space is truncated with ellipsis", func(t *testing.T) {
+		question := "Review this long option?"
+		choicesJSON, err := json.Marshal([]string{"Short", strings.Repeat("é", maxEmbedDescriptionLength)})
+		require.NoError(t, err)
+
+		msg := &messages.StructuredMessage{
+			Msg: question,
+			Metadata: map[string]string{
+				"choices": string(choicesJSON),
+			},
+		}
+
+		embed, _ := RenderInputNeeded(msg, "agent", "req-huge-choice")
+		require.NotNil(t, embed)
+		assert.LessOrEqual(t, utf8.RuneCountInString(embed.Description), maxEmbedDescriptionLength)
+		assert.True(t, strings.HasPrefix(embed.Description, question+"\n\n1. Short\n2. é"))
+		assert.True(t, strings.HasSuffix(embed.Description, "…"))
+	})
+
+	t.Run("tiny remaining budgets exercise zero-kept fallbacks", func(t *testing.T) {
+		choices := []string{
+			strings.Repeat("a", maxButtonLabelRunes+10),
+			strings.Repeat("b", maxButtonLabelRunes+10),
+			strings.Repeat("c", maxButtonLabelRunes+10),
+		}
+		choicesJSON, err := json.Marshal(choices)
+		require.NoError(t, err)
+
+		tests := []struct {
+			name       string
+			budget     int // runes available after "\n\n"
+			wantSuffix string
+		}{
+			{
+				name:       "truncates first choice with remaining count",
+				budget:     25,
+				wantSuffix: "\n\n1. aaaaaaaa…\n… and 2 more",
+			},
+			{
+				name:       "zero-kept choices count fallback",
+				budget:     14,
+				wantSuffix: "\n\n… (3 choices)",
+			},
+			{
+				name:       "bare ellipsis fallback",
+				budget:     5,
+				wantSuffix: "\n\n…",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				// sep is "\n\n" (2 runes)
+				question := strings.Repeat("q", maxEmbedDescriptionLength-2-tt.budget)
+				msg := &messages.StructuredMessage{
+					Msg: question,
+					Metadata: map[string]string{
+						"choices": string(choicesJSON),
+					},
+				}
+
+				embed, _ := RenderInputNeeded(msg, "agent", "req-tiny")
+				require.NotNil(t, embed)
+				assert.LessOrEqual(t, utf8.RuneCountInString(embed.Description), maxEmbedDescriptionLength)
+				assert.Equal(t, question+tt.wantSuffix, embed.Description)
+			})
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
