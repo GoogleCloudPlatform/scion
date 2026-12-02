@@ -946,9 +946,22 @@ func (p *ChannelEventPublisher) fanOut(subject string, evt Event, trigger string
 	}
 	p.published.Count(subject, trigger)
 
+	// Deduplicate multi-pattern subscribers so overlapping or repeated patterns
+	// deliver each published event at most once and never inflate drop or
+	// eviction counters. Single-pattern subscribers appear under only one key,
+	// so the common path avoids allocating the visited set.
+	var visited map[*channelSubscriber]struct{}
 	for pattern, subs := range p.subscribers {
 		if subjectMatchesPattern(pattern, subject) {
 			for _, sub := range subs {
+				if len(sub.patterns) > 1 {
+					if visited == nil {
+						visited = make(map[*channelSubscriber]struct{})
+					} else if _, seen := visited[sub]; seen {
+						continue
+					}
+					visited[sub] = struct{}{}
+				}
 				select {
 				case sub.ch <- evt:
 					matched++

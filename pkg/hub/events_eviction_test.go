@@ -1222,3 +1222,99 @@ func TestSubscribeEvictable_ForwardingAndFallback(t *testing.T) {
 		<-ch2
 	}
 }
+
+func TestChannelEventPublisher_OverlappingPatternsDeduplicated(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	rec, err := ssemetrics.New(mp)
+	if err != nil {
+		t.Fatalf("ssemetrics.New: %v", err)
+	}
+
+	const maxDrops = 5
+	pub := NewChannelEventPublisherWithOptions(
+		WithMaxConsecutiveDrops(maxDrops),
+		WithMaxFullDuration(5*time.Minute),
+	)
+	pub.log = slog.New(&capturingLogHandler{})
+	pub.SetPublishMetrics(rec)
+	defer pub.Close()
+
+	// Subscribe with overlapping and duplicate patterns that all match
+	// "project.p1.agent.status".
+	ch, wasEvicted, unsub := pub.SubscribeEvictable(
+		"project.p1.agent.status",
+		"project.p1.>",
+		"project.p1.>",
+	)
+	defer unsub()
+
+	// 1. Healthy delivery: a single publish must deliver exactly once.
+	pub.PublishRaw("project.p1.agent.status", map[string]int{"seq": 0})
+	select {
+	case <-ch:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("expected event on overlapping subscription")
+	}
+	select {
+	case extra := <-ch:
+		t.Fatalf("received duplicate event on overlapping subscription: %+v", extra)
+	default:
+	}
+
+	// 2. Fill the entire buffer with exactly DefaultSubscriberBufferSize publishes.
+	for i := range DefaultSubscriberBufferSize {
+		pub.PublishRaw("project.p1.agent.status", map[string]int{"fill": i})
+	}
+	if got := len(ch); got != DefaultSubscriberBufferSize {
+		t.Fatalf("buffer len after %d publishes = %d, want %d", DefaultSubscriberBufferSize, got, DefaultSubscriberBufferSize)
+	}
+	if dropped := collectEventMetricCounts(t, reader, ssemetrics.MetricEventsDropped, ssemetrics.AttrSubjectClass); dropped["project.agent.status"] != 0 {
+		t.Fatalf("dropped after exact buffer fill = %d, want 0 (duplicate sends overfilled buffer)", dropped["project.agent.status"])
+	}
+
+	// 3. Publish maxDrops-1 more events: must count as maxDrops-1 drops and NOT evict prematurely.
+	for i := range maxDrops - 1 {
+		pub.PublishRaw("project.p1.agent.status", map[string]int{"drop": i})
+	}
+	if wasEvicted() {
+		t.Fatalf("evicted prematurely after %d drops (threshold %d)", maxDrops-1, maxDrops)
+	}
+	if dropped := collectEventMetricCounts(t, reader, ssemetrics.MetricEventsDropped, ssemetrics.AttrSubjectClass); dropped["project.agent.status"] != maxDrops-1 {
+		t.Fatalf("dropped after %d publishes = %d, want %d", maxDrops-1, dropped["project.agent.status"], maxDrops-1)
+	}
+
+	// 4. One more publish hits maxDrops and evicts the subscriber cleanly.
+	pub.PublishRaw("project.p1.agent.status", map[string]int{"drop": maxDrops - 1})
+	for range DefaultSubscriberBufferSize {
+		if _, ok := <-ch; !ok {
+			t.Fatal("channel closed before buffered events were drained")
+		}
+	}
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("expected closed channel after eviction")
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("channel was not closed after reaching consecutive drop threshold")
+	}
+	if !wasEvicted() {
+		t.Fatal("wasEvicted() = false after eviction, want true")
+	}
+	if dropped := collectEventMetricCounts(t, reader, ssemetrics.MetricEventsDropped, ssemetrics.AttrSubjectClass); dropped["project.agent.status"] != maxDrops {
+		t.Fatalf("final dropped count = %d, want %d", dropped["project.agent.status"], maxDrops)
+	}
+	if evicted := collectEventMetricCounts(t, reader, ssemetrics.MetricSubscribersEvicted, ssemetrics.AttrReason); evicted[ssemetrics.EvictReasonConsecutiveDrops] != 1 {
+		t.Fatalf("evicted count = %d, want 1", evicted[ssemetrics.EvictReasonConsecutiveDrops])
+	}
+
+	pub.mu.RLock()
+	remExact := len(pub.subscribers["project.p1.agent.status"])
+	remWild := len(pub.subscribers["project.p1.>"])
+	pub.mu.RUnlock()
+	if remExact != 0 || remWild != 0 {
+		t.Fatalf("remaining subscribers after eviction: exact=%d wildcard=%d, want 0, 0", remExact, remWild)
+	}
+}
