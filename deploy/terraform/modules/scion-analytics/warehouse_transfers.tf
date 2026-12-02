@@ -2,8 +2,11 @@
 # Tier A analytics prefix under gs://<bucket>/<hub_id>/analytics/v1/ (C5).
 #
 # Key DTS constraints (see README.md for operational details):
-#   - Single-`*` wildcard in `data_path_template` matches across nested
-#     `dt=YYYY-MM-DD/project=.../` object paths.
+#   - DTS `*` wildcards do not expand directories, so `data_path_template`
+#     uses one `*` per path level (`dt=*/project=*/*.jsonl.gz` for converter
+#     streams and `dt=*/*.jsonl.gz` for Hub-exported streams). The static
+#     prefix before the first `*` (`<hub_id>/analytics/v1/<stream>/dt=`) stays
+#     strictly under `<hub_id>/analytics/v1/` for `objectListPrefix` IAM.
 #   - Incremental `WRITE_APPEND` tracks GCS last-modified timestamps; because
 #     Tier A objects are written with `ifGenerationMatch=0` (immutable), each
 #     object is loaded once without a minimum-file-age parameter.

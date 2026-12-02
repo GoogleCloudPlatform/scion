@@ -109,11 +109,12 @@ provisions **only the raw landing layer** for one hub (`var.hub_id`):
   - `raw_usage_events` (`schemas/raw_usage_events.json`)
   - `raw_lifecycle_events` (`schemas/raw_lifecycle_events.json`)
 - **Hourly DTS transfers** (`google_bigquery_data_transfer_config.raw_gcs`), one
-  per prefix under `gs://<bucket>/<hub_id>/analytics/v1/`:
-  - `usage_records/*.jsonl.gz` -> `raw_usage_records`
-  - `run_inventories/*.inventory.json` -> `raw_run_inventories`
-  - `usage_events/*.jsonl.gz` -> `raw_usage_events`
-  - `lifecycle_events/*.jsonl.gz` -> `raw_lifecycle_events`
+  per prefix under `gs://<bucket>/<hub_id>/analytics/v1/` (with one `*` wildcard
+  per path level because DTS wildcards do not expand directories):
+  - `usage_records/dt=*/project=*/*.jsonl.gz` -> `raw_usage_records`
+  - `run_inventories/dt=*/project=*/*.inventory.json` -> `raw_run_inventories`
+  - `usage_events/dt=*/*.jsonl.gz` -> `raw_usage_events`
+  - `lifecycle_events/dt=*/*.jsonl.gz` -> `raw_lifecycle_events`
   All configured with `file_format = "JSON"`, `write_disposition = "WRITE_APPEND"`,
   `ignore_unknown_values = "true"`, `max_bad_records = "0"`, and default schedule
   `"every 1 hours"`.
@@ -137,15 +138,31 @@ pricing tables are delivered in later phases and read exclusively from `raw_*`.
   are batched to stay well below this limit; high-volume hubs running the
   trajectory converter should monitor hourly file counts under `usage_records/`
   and `run_inventories/`.
-- **Single `*` wildcard:** `data_path_template` allows at most one `*` wildcard.
-  Because `/` is part of GCS object names, a single `*` after the prefix (for
-  example `.../usage_records/*.jsonl.gz`) matches nested `dt=YYYY-MM-DD/project=.../`
-  paths.
+- **Per-level `*` wildcards:** Cloud Storage DTS `*` wildcards do **not**
+  expand directories (`gs://bucket/dir/*` matches files directly in `dir/`
+  only), whereas multiple wildcards are supported across levels. Each
+  `data_path_template` therefore specifies one `*` per directory level matching
+  its producer layout (`dt=*/project=*/*` for converter streams, `dt=*/*` for
+  Hub-exported streams). The static prefix before the first `*`
+  (`<hub_id>/analytics/v1/<stream>/dt=`) remains strictly under
+  `<hub_id>/analytics/v1/`, matching the `objectListPrefix` IAM Condition.
 - **No minimum file age (immutable Tier A objects):** Cloud Storage DTS does
   not expose a minimum-file-age parameter. In `WRITE_APPEND` mode, DTS tracks
   GCS last-modified timestamps and loads each newly created object once. All
   Tier A objects are written atomically with `ifGenerationMatch=0` (immutable),
   so partial writes are never observed and unmodified objects are not re-loaded.
+- **Bad-file stall runbook (`max_bad_records = "0"`):** Because incremental
+  `WRITE_APPEND` retries from the last successful transfer run, a single
+  malformed object will fail and stall that stream until resolved. Inspect the
+  DTS transfer run log in Cloud Console / `bq show --transfer_run` to identify
+  the failing GCS object, then quarantine or replace/fix it before triggering
+  a retry.
+- **`labels: null` vs `[]` in `raw_usage_records`:** BigQuery `REPEATED RECORD`
+  columns cannot distinguish a JSON `null` from an empty array `[]` (both store
+  as an empty array). In `raw_usage_records`, v1 manifests where labels were
+  absent (`labels: null`) and manifests with known-empty labels (`labels: []`)
+  therefore collapse to `[]` unless a future producer/curated field stamps
+  `labels_present`.
 
 ### Live Prerequisites to Verify on First Apply
 
@@ -173,13 +190,18 @@ first real GCP apply:
    populated bucket, either run manual initial loads scoped per `dt=YYYY-MM-DD/`
    prefix (or `bq load`) or enroll the project in high-volume Cloud Storage
    transfers.
-5. **IAM Condition listing and single-`*` nested-path matching:** trigger a
-   manual transfer run and confirm both that (a) DTS's wildcard listing passes a
-   GCS `prefix` query parameter starting with `<hub_id>/analytics/v1/` so the
-   `objectListPrefix` CEL condition permits listing without broadening bucket
-   access, and (b) the single `*` wildcard in `data_path_template` matches
-   nested `dt=YYYY-MM-DD/project=.../` object paths as expected.
-6. **Dataset IAM (`google_bigquery_dataset_iam_member` vs `access {}`):** this
+5. **IAM Condition listing and non-zero nested row load:** trigger a manual
+   transfer run against populated nested paths (`dt=YYYY-MM-DD/project=.../`)
+   and confirm both that (a) DTS's listing request passes a GCS `prefix`
+   starting with `<hub_id>/analytics/v1/` so the `objectListPrefix` CEL
+   condition permits listing without broadening bucket access, and (b) a
+   non-zero row count actually loads into each `raw_*` table (not merely an
+   empty successful run).
+6. **`labels: null` fixture row on `raw_usage_records`:** include a test row
+   carrying `"labels": null` (emitted for v1 manifests without labels) during
+   initial verification to confirm BigQuery JSON load accepts `null` for the
+   `REPEATED RECORD` `labels` column under `max_bad_records = "0"`.
+7. **Dataset IAM (`google_bigquery_dataset_iam_member` vs `access {}`):** this
    module grants dataset access exclusively via additive
    `google_bigquery_dataset_iam_member` resources and intentionally omits
    `access {}` blocks on `google_bigquery_dataset.warehouse`. Do not mix

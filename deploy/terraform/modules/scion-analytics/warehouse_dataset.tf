@@ -14,30 +14,31 @@ locals {
 
   warehouse_location = coalesce(var.warehouse_location, var.region)
 
-  # Map of raw landing tables to their GCS prefix, single-wildcard object glob,
-  # and checked-in BigQuery JSON schema file.
+  # Map of raw landing tables to their GCS prefix, per-level wildcard object
+  # glob (DTS `*` does not expand across `/`), and checked-in BigQuery JSON
+  # schema file.
   warehouse_raw_tables = {
     raw_usage_records = {
       prefix      = "usage_records"
-      file_glob   = "*.jsonl.gz"
+      file_glob   = "dt=*/project=*/*.jsonl.gz"
       schema_file = "${path.module}/schemas/raw_usage_records.json"
       description = "Raw Tier A converter usage_records (UsageRecord + Hub manifest stamped fields)."
     }
     raw_run_inventories = {
       prefix      = "run_inventories"
-      file_glob   = "*.inventory.json"
+      file_glob   = "dt=*/project=*/*.inventory.json"
       schema_file = "${path.module}/schemas/raw_run_inventories.json"
       description = "Raw Tier A converter run_inventories (cumulative per-release chunk manifests)."
     }
     raw_usage_events = {
       prefix      = "usage_events"
-      file_glob   = "*.jsonl.gz"
+      file_glob   = "dt=*/*.jsonl.gz"
       schema_file = "${path.module}/schemas/raw_usage_events.json"
       description = "Raw Hub-exported usage_events (Track 1 UsageExportRecordV1)."
     }
     raw_lifecycle_events = {
       prefix      = "lifecycle_events"
-      file_glob   = "*.jsonl.gz"
+      file_glob   = "dt=*/*.jsonl.gz"
       schema_file = "${path.module}/schemas/raw_lifecycle_events.json"
       description = "Raw Hub-exported agent.lifecycle events (telemetrycontract.LifecycleEvent)."
     }

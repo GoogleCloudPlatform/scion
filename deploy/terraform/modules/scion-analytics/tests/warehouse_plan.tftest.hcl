@@ -4,9 +4,9 @@
 # Proves:
 #   - enable_warehouse = false (default) adds zero warehouse resources.
 #   - enable_warehouse = true provisions 1 dataset, 4 ingestion-time DAY
-#     partitioned raw tables with explicit JSON schemas, 4 hourly single-`*`
-#     DTS Cloud Storage transfers, dedicated transfer SA, DTS service agent
-#     token-creator grant, dataset-only dataEditor, project jobUser, and
+#     partitioned raw tables with explicit JSON schemas, 4 hourly per-level
+#     wildcard DTS Cloud Storage transfers, dedicated transfer SA, DTS service
+#     agent token-creator grant, dataset-only dataEditor, project jobUser, and
 #     exact prefix-conditioned GCS objectViewer on <hub_id>/analytics/v1/
 #     (with no trajectories/v1/ access and no unconditioned bucket grant).
 #   - deletion_protection flows to dataset delete_contents_on_destroy and
@@ -136,7 +136,7 @@ run "warehouse_enabled_provisions_dataset_tables_transfers_and_exact_iam" {
     error_message = "Every raw table must have deletion_protection = true, ingestion-time DAY partitioning (no field), and an explicit JSON schema."
   }
 
-  # --- 4 hourly single-wildcard DTS transfers ---
+  # --- 4 hourly per-level wildcard DTS transfers ---
   assert {
     condition     = length(google_bigquery_data_transfer_config.raw_gcs) == 4
     error_message = "Exactly 4 BigQuery DTS transfer configs must be created."
@@ -152,29 +152,28 @@ run "warehouse_enabled_provisions_dataset_tables_transfers_and_exact_iam" {
       c.params["file_format"] == "JSON" &&
       c.params["write_disposition"] == "WRITE_APPEND" &&
       c.params["ignore_unknown_values"] == "true" &&
-      c.params["max_bad_records"] == "0" &&
-      length(split("*", c.params["data_path_template"])) == 2
+      c.params["max_bad_records"] == "0"
     ])
-    error_message = "Every DTS transfer must be hourly GCS JSON WRITE_APPEND with ignore_unknown_values=true, max_bad_records=0, and exactly one '*' wildcard."
+    error_message = "Every DTS transfer must be hourly GCS JSON WRITE_APPEND with ignore_unknown_values=true and max_bad_records=0."
   }
 
   assert {
-    condition     = google_bigquery_data_transfer_config.raw_gcs["raw_usage_records"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/usage_records/*.jsonl.gz"
+    condition     = google_bigquery_data_transfer_config.raw_gcs["raw_usage_records"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/usage_records/dt=*/project=*/*.jsonl.gz"
     error_message = "raw_usage_records DTS data_path_template mismatch."
   }
 
   assert {
-    condition     = google_bigquery_data_transfer_config.raw_gcs["raw_run_inventories"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/run_inventories/*.inventory.json"
+    condition     = google_bigquery_data_transfer_config.raw_gcs["raw_run_inventories"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/run_inventories/dt=*/project=*/*.inventory.json"
     error_message = "raw_run_inventories DTS data_path_template mismatch."
   }
 
   assert {
-    condition     = google_bigquery_data_transfer_config.raw_gcs["raw_usage_events"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/usage_events/*.jsonl.gz"
+    condition     = google_bigquery_data_transfer_config.raw_gcs["raw_usage_events"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/usage_events/dt=*/*.jsonl.gz"
     error_message = "raw_usage_events DTS data_path_template mismatch."
   }
 
   assert {
-    condition     = google_bigquery_data_transfer_config.raw_gcs["raw_lifecycle_events"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/lifecycle_events/*.jsonl.gz"
+    condition     = google_bigquery_data_transfer_config.raw_gcs["raw_lifecycle_events"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/lifecycle_events/dt=*/*.jsonl.gz"
     error_message = "raw_lifecycle_events DTS data_path_template mismatch."
   }
 
