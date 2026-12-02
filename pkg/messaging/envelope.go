@@ -26,24 +26,26 @@ import (
 
 // ---------- MessageKind ----------
 
-// MessageKind distinguishes text from lifecycle events.
+// MessageKind distinguishes text, lifecycle events, and chat reactions.
 type MessageKind string
 
 const (
-	KindText  MessageKind = "text"
-	KindEvent MessageKind = "event"
+	KindText     MessageKind = "text"
+	KindEvent    MessageKind = "event"
+	KindReaction MessageKind = "reaction"
 )
 
 // validMessageKinds enumerates all accepted MessageKind values.
 var validMessageKinds = map[MessageKind]bool{
-	KindText:  true,
-	KindEvent: true,
+	KindText:     true,
+	KindEvent:    true,
+	KindReaction: true,
 }
 
 // ValidateMessageKind returns an error if k is not a recognised kind.
 func ValidateMessageKind(k MessageKind) error {
 	if !validMessageKinds[k] {
-		return fmt.Errorf("invalid message kind %q: must be one of: text, event", k)
+		return fmt.Errorf("invalid message kind %q: must be one of: text, event, reaction", k)
 	}
 	return nil
 }
@@ -435,6 +437,13 @@ func (m *Message) validateStructural() error {
 		}
 		if m.Intent != nil {
 			return fmt.Errorf("event message must not have intent")
+		}
+	case KindReaction:
+		if m.Intent != nil {
+			return fmt.Errorf("reaction message must not have intent")
+		}
+		if m.Event != nil {
+			return fmt.Errorf("reaction message must not have event body")
 		}
 	}
 

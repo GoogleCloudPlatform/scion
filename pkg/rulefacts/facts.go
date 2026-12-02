@@ -16,12 +16,23 @@ package rulefacts
 
 import "time"
 
-// MessageKind mirrors messaging.MessageKind (contract v1 §3.2).
+// MessageKind mirrors messaging.MessageKind (contract v1 §3.2, Amendment A4).
 type MessageKind string
 
 const (
-	KindText  MessageKind = "text"
-	KindEvent MessageKind = "event"
+	KindText     MessageKind = "text"
+	KindEvent    MessageKind = "event"
+	KindReaction MessageKind = "reaction"
+)
+
+// ReactionType is the closed enum of structured reaction event types (Amendment A4 §1.3).
+type ReactionType string
+
+const (
+	ReactionTypeAdded   ReactionType = "reaction.added"
+	ReactionTypeRemoved ReactionType = "reaction.removed"
+	// ReactionTypeNotice is reserved for per-recipient agent reaction notices (P4).
+	ReactionTypeNotice ReactionType = "reaction.notice"
 )
 
 // TextIntent mirrors messaging.TextIntent (contract v1 §3.2).
@@ -171,7 +182,15 @@ type SystemFacts struct {
 	Category string `json:"category"`
 }
 
-// MessageFacts holds all message-level facts (v1 §3.1, §3.2, §3.2a).
+// ReactionFacts carries the structured payload for KindReaction messages (Amendment A4 §1.3).
+type ReactionFacts struct {
+	Type            ReactionType `json:"type"`
+	Emoji           string       `json:"emoji,omitempty"`
+	EmojiName       string       `json:"emoji_name,omitempty"`
+	TargetMessageID string       `json:"target_message_id,omitempty"`
+}
+
+// MessageFacts holds all message-level facts (v1 §3.1, §3.2, §3.2a, Amendment A4).
 type MessageFacts struct {
 	ID              string            `json:"id,omitempty"`
 	CreatedAt       time.Time         `json:"created_at,omitempty"`
@@ -179,10 +198,10 @@ type MessageFacts struct {
 	Intent          TextIntent        `json:"intent,omitempty"`
 	Type            string            `json:"type"`
 	Origin          MessageOrigin     `json:"origin"`
-	Body            string            `json:"body"`
+	Body            string            `json:"body,omitempty"`
 	Bytes           int64             `json:"bytes"`
 	BodyTruncated   bool              `json:"body_truncated"`
-	BodySource      BodySource        `json:"body_source"`
+	BodySource      BodySource        `json:"body_source,omitempty"`
 	HasChoices      bool              `json:"has_choices"`
 	Urgent          bool              `json:"urgent"`
 	AttachmentCount int64             `json:"attachment_count"`
@@ -190,6 +209,7 @@ type MessageFacts struct {
 	Event           *EventFacts       `json:"event,omitempty"`
 	Interaction     *InteractionFacts `json:"interaction,omitempty"`
 	System          *SystemFacts      `json:"system,omitempty"`
+	Reaction        *ReactionFacts    `json:"reaction,omitempty"`
 }
 
 // ConversationFacts holds conversation metadata and participant lists (v1 §3.1).

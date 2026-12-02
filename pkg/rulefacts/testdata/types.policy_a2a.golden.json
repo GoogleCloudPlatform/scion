@@ -128,6 +128,7 @@
       "interaction": "object(policy_a2a.Interaction)",
       "kind": "string",
       "origin": "string",
+      "reaction": "object(policy_a2a.Reaction)",
       "system": "object(policy_a2a.SystemInfo)",
       "type": "string",
       "urgent": "bool"
@@ -138,6 +139,15 @@
     "fields": {
       "id": "string",
       "kind": "string"
+    }
+  },
+  {
+    "name": "policy_a2a.Reaction",
+    "fields": {
+      "emoji": "string",
+      "emoji_name": "string",
+      "target_message_id": "string",
+      "type": "string"
     }
   },
   {

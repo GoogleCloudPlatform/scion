@@ -158,6 +158,7 @@
           "interaction": "object(policy_a2a.Interaction)",
           "kind": "string",
           "origin": "string",
+          "reaction": "object(policy_a2a.Reaction)",
           "system": "object(policy_a2a.SystemInfo)",
           "type": "string",
           "urgent": "bool"
@@ -168,6 +169,15 @@
         "fields": {
           "id": "string",
           "kind": "string"
+        }
+      },
+      {
+        "name": "policy_a2a.Reaction",
+        "fields": {
+          "emoji": "string",
+          "emoji_name": "string",
+          "target_message_id": "string",
+          "type": "string"
         }
       },
       {
@@ -324,6 +334,7 @@
           "interaction": "object(policy_in.Interaction)",
           "kind": "string",
           "origin": "string",
+          "reaction": "object(policy_in.Reaction)",
           "system": "object(policy_in.SystemInfo)",
           "type": "string",
           "urgent": "bool"
@@ -334,6 +345,15 @@
         "fields": {
           "id": "string",
           "kind": "string"
+        }
+      },
+      {
+        "name": "policy_in.Reaction",
+        "fields": {
+          "emoji": "string",
+          "emoji_name": "string",
+          "target_message_id": "string",
+          "type": "string"
         }
       },
       {
@@ -490,6 +510,7 @@
           "interaction": "object(policy_out.Interaction)",
           "kind": "string",
           "origin": "string",
+          "reaction": "object(policy_out.Reaction)",
           "system": "object(policy_out.SystemInfo)",
           "type": "string",
           "urgent": "bool"
@@ -500,6 +521,15 @@
         "fields": {
           "id": "string",
           "kind": "string"
+        }
+      },
+      {
+        "name": "policy_out.Reaction",
+        "fields": {
+          "emoji": "string",
+          "emoji_name": "string",
+          "target_message_id": "string",
+          "type": "string"
         }
       },
       {
@@ -652,6 +682,7 @@
           "interaction": "object(trigger_chat.Interaction)",
           "kind": "string",
           "origin": "string",
+          "reaction": "object(trigger_chat.Reaction)",
           "system": "object(trigger_chat.SystemInfo)",
           "type": "string",
           "urgent": "bool"
@@ -670,6 +701,15 @@
         "fields": {
           "id": "string",
           "kind": "string"
+        }
+      },
+      {
+        "name": "trigger_chat.Reaction",
+        "fields": {
+          "emoji": "string",
+          "emoji_name": "string",
+          "target_message_id": "string",
+          "type": "string"
         }
       },
       {
