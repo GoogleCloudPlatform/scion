@@ -87,7 +87,7 @@ func (s *sponsorFaultStore) GetUser(ctx context.Context, id string) (*store.User
 // only the methods that need nothing else of a server may be called on it
 // (DelegatingUser, recordedDelegator).
 func hostOverStore(s store.Store, devLocal bool) *artifactHost {
-	authz := newTestAuthzServiceWith(s, slog.Default(), authzWiring{
+	authz := newAuthzServiceWith(s, slog.Default(), authzWiring{
 		DevLocalAuthority: func() bool { return devLocal },
 	})
 	return newArtifactHost(&Server{authzService: authz})

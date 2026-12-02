@@ -1400,7 +1400,7 @@ var notAdmittedReasons = []string{
 
 // authz returns an AuthzService on store s with explicit flags.
 func (f ceilingFixture) authz(s store.Store, devLocal, mintOverride bool) *AuthzService {
-	return newTestAuthzServiceWith(s, slog.Default(), authzWiring{
+	return newAuthzServiceWith(s, slog.Default(), authzWiring{
 		DevLocalAuthority:   func() bool { return devLocal },
 		MintDevAuthOverride: mintOverride,
 	})

@@ -30,7 +30,7 @@ package hub
 //   - New seeds the DevUserID row (seedDevUser) only when cfg.DevAuthToken
 //     != "", so a server with dev-auth off never seeds it during that
 //     startup (a row seeded some other way, e.g. directly in a test, does
-//     not change this bit — see setDevLocalAuthorityEnabled).
+//     not change this bit — see Server.devLocalAuthority).
 //
 // A nil receiver (a zero-value or never-constructed AuthzService) reports
 // false: fail closed.

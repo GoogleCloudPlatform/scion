@@ -14,19 +14,7 @@
 
 package hub
 
-import (
-	"log/slog"
-	"time"
-
-	"github.com/GoogleCloudPlatform/scion/pkg/store"
-)
-
-// newTestAuthzServiceWith builds a standalone AuthzService for hub tests over
-// newAuthzServiceWith, so tests can supply construction-time wiring without
-// relying on post-construction mutators.
-func newTestAuthzServiceWith(s store.Store, logger *slog.Logger, w authzWiring) *AuthzService {
-	return newAuthzServiceWith(s, logger, w)
-}
+import "time"
 
 // setDevLocalAuthorityEnabled updates the server's dev-local authority flag
 // for hub tests. Production code sets Server.devLocalAuthority once in

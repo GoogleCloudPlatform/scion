@@ -131,10 +131,14 @@ type ParentCeilingDecision struct {
 	uatIntrinsic bool
 }
 
-// LegacyFallback returns the legacy adopted-agent fallback note when S3c
-// allowed the user secret through the legacy adopted-agent fallback, or nil.
+// LegacyFallback returns a copy of the legacy adopted-agent fallback note when
+// S3c allowed the user secret through the legacy adopted-agent fallback, or nil.
 func (d ParentCeilingDecision) LegacyFallback() *legacyAdoptedFallback {
-	return d.legacyFallback
+	if d.legacyFallback == nil {
+		return nil
+	}
+	cp := *d.legacyFallback
+	return &cp
 }
 
 // UATIntrinsic reports whether S3c allowed the user secret at a token-recorded

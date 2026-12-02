@@ -463,7 +463,8 @@ type AuthzService struct {
 	// override: when set, mintCandidateScopes raises a role below full to
 	// full before applying the ceiling filter. Set once at server
 	// construction from ServerConfig.DevAuthToken != "". It is separate
-	// from devLocalEnabled and is read only by mintCandidateScopes.
+	// from devLocalAuthority (Server.devLocalAuthority) and is read only
+	// by mintCandidateScopes.
 	mintDevAuthOverride bool
 
 	// saIAMCheckMode returns the server's current gcpIamCheckMode for

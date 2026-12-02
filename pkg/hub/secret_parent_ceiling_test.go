@@ -239,7 +239,7 @@ func newUSPFixture(t *testing.T, name string) *uspFixture {
 	f.edge = f.recordEdge(t, store.DelegationPrincipalUser, f.userID, f.agentID, store.EffectCeiling{Kind: store.EffectCeilingPrincipal}, nil)
 	f.secretID = f.userSecret(t, f.userID, uspSecretKey, f.userID, true, store.SecretTypeEnvironment)
 	f.st = newUSPStore(s)
-	f.a = newTestAuthzServiceWith(f.st.asStore(), slog.Default(), authzWiring{
+	f.a = newAuthzServiceWith(f.st.asStore(), slog.Default(), authzWiring{
 		DevLocalAuthority: f.devLocal.Load,
 	})
 	return f
@@ -608,7 +608,7 @@ func TestUserSecretParentCeiling_SingleFaultDenies(t *testing.T) {
 			// the row accepts either step (cagedSteps below).
 			// A fresh service, so no kind read from the base check is cached.
 			f.st.userKind = map[string]string{f.userID: store.UserKindTestHubAdmin}
-			f.a = newTestAuthzServiceWith(f.st.asStore(), slog.Default(), authzWiring{
+			f.a = newAuthzServiceWith(f.st.asStore(), slog.Default(), authzWiring{
 				DevLocalAuthority: f.devLocal.Load,
 			})
 			setAuthzTestAdminTier(f.a, func(string) bool { return true }, time.Now)

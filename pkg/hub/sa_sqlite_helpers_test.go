@@ -581,7 +581,7 @@ func (f *spcFixture) eval(t *testing.T) ParentCeilingDecision {
 
 // authzOver builds an AuthzService over s wired like the fixture's.
 func (f *spcFixture) authzOver(s store.Store) *AuthzService {
-	return newTestAuthzServiceWith(s, slog.Default(), authzWiring{
+	return newAuthzServiceWith(s, slog.Default(), authzWiring{
 		DevLocalAuthority: f.srv.authzService.devLocalAuthorityEnabled,
 		SAIAMCheckMode:    f.srv.saAssignCheckModeValue,
 	})
