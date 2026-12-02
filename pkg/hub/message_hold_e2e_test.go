@@ -42,6 +42,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -1372,10 +1373,12 @@ func TestHoldA2_5_FailurePathsRevalidationAndTransientFaultRehold(t *testing.T) 
 		ctx := context.Background()
 		origUntil := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Millisecond)
 
-		// Connect session first when no rows are held so conduit admission's
-		// delegation-standing GetUser check succeeds, then seed held rows and
-		// arm failGetUser for the re-drive pass.
-		ca := f.connectDeliverSession(t, f.public.URL, true, nil)
+		probe := installAdmissionHoldProbe(t, f.srv, f.launched.ID)
+
+		// Connect session first when no rows are held and wait for admission's
+		// revalidation (GetUser) and initial no-op re-drive pass to finish
+		// before seeding held rows and arming failGetUser for the explicit pass.
+		ca := f.connectDeliverSessionAndWaitIdle(t, f.public.URL, probe)
 
 		// Row 1 is from user f.owner; rows 2 & 3 are from agent f.agent.
 		// Injecting failGetUser faults row 1's re-validation with a transient
@@ -2132,6 +2135,22 @@ func (p *admissionHoldProbe) note(agentID string) {
 	if p != nil && agentID == p.agentID && p.checked != nil {
 		p.once.Do(func() { close(p.checked) })
 	}
+}
+
+func installAdmissionHoldProbe(t *testing.T, srv *Server, agentID string) *admissionHoldProbe {
+	t.Helper()
+	probe := newAdmissionHoldProbe(agentID)
+	installStoreFault(t, srv, func(inner store.Store, _ *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			OnHasAgentDeliveryHold: func(ctx context.Context, id string) (bool, error) {
+				hasHold, err := inner.HasAgentDeliveryHold(ctx, id)
+				probe.note(id)
+				return hasHold, err
+			},
+		}
+	})
+	return probe
 }
 
 // connectDeliverSessionAndWaitIdle connects a Conduit session advertising
@@ -3953,9 +3972,12 @@ func TestMessageHold_E2E_RedriveKindSelectionIsolation(t *testing.T) {
 			Activity: string(state.ActivityInitializing),
 		}))
 
-		// Connect a capable Conduit session first, then seed both rows so we isolate
-		// the single redriveAgentHeldMessagesOnce pass below.
-		f.connectDeliverSession(t, f.public.URL, true, nil)
+		probe := installAdmissionHoldProbe(t, f.srv, f.launched.ID)
+
+		// Connect a capable Conduit session first and wait for admission's
+		// initial no-op re-drive pass to settle before seeding rows so we
+		// isolate the single redriveAgentHeldMessagesOnce pass below.
+		f.connectDeliverSessionAndWaitIdle(t, f.public.URL, probe)
 
 		mSess := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, "session-dispatches-only", time.Now().Add(10*time.Minute))
 
