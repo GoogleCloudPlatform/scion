@@ -39,6 +39,27 @@ type RoutingPlan struct {
 	// wrapped in punctuation or markdown) that do not match any project agent
 	// slug, for recording human mention dots without altering agent routing.
 	HumanMentionNames []string
+
+	// LeadingHumanMention is true when the message opens with an @-mention
+	// that resolved to a human participant rather than an agent, overriding
+	// the default agent.
+	LeadingHumanMention bool
+}
+
+// routingResolveOptions configures optional mention-resolution inputs for
+// resolveRoutingAgentsWithConfig.
+type routingResolveOptions struct {
+	MentionOptions messages.MentionOptions
+	// HumanMembers, when non-nil, lazily supplies the human participants /
+	// members in scope of the conversation. It is only called when the
+	// message opens with a leading @-mention that did not match any project
+	// agent.
+	HumanMembers func() []chatMemberEntry
+	// SenderUserID, when non-empty, excludes the sender from matching as a
+	// leading human mention (consistent with mentionsProjectHuman and
+	// mentionedHumanIDs, which do not treat self-mentions as addressing
+	// another person).
+	SenderUserID string
 }
 
 // agentLister is the interface needed to list agents for routing resolution.
@@ -152,7 +173,21 @@ func resolveRoutingAgentsWithOptions(
 	defaultAgent *store.Agent,
 	opts messages.MentionOptions,
 ) (RoutingPlan, error) {
+	return resolveRoutingAgentsWithConfig(ctx, lister, projectID, content, defaultAgent, routingResolveOptions{
+		MentionOptions: opts,
+	})
+}
+
+func resolveRoutingAgentsWithConfig(
+	ctx context.Context,
+	lister agentLister,
+	projectID string,
+	content string,
+	defaultAgent *store.Agent,
+	cfg routingResolveOptions,
+) (RoutingPlan, error) {
 	plan := RoutingPlan{}
+	opts := cfg.MentionOptions
 
 	// Step 1: Extract @-mention tokens.
 	plan.MentionNames = messages.ExtractMentionsWithOptions(content, opts)
@@ -196,16 +231,37 @@ func resolveRoutingAgentsWithOptions(
 		}
 	}
 
+	// Check whether the message opens with a leading @-mention of a human
+	// participant (agent slugs take precedence). Only query HumanMembers when
+	// there is an actual leading non-agent mention.
+	leadingHuman := false
+	if cfg.HumanMembers != nil && len(plan.MentionNames) > 0 {
+		first := plan.MentionNames[0]
+		if _, isAgent := agentBySlug[strings.ToLower(first)]; !isAgent &&
+			messages.IsLeadingMentionWithOptions(content, first, opts) {
+			for _, m := range cfg.HumanMembers() {
+				if cfg.SenderUserID != "" && m.ID == cfg.SenderUserID {
+					continue
+				}
+				if mentionMatchesMember(first, m) {
+					leadingHuman = true
+					break
+				}
+			}
+		}
+	}
+	plan.LeadingHumanMention = leadingHuman
+
 	// Step 4: Determine primary using leading-mention override.
 	if len(mentionedAgents) > 0 {
-		isLeading := len(plan.MentionNames) > 0 &&
+		isLeadingAgent := len(plan.MentionNames) > 0 &&
 			strings.EqualFold(mentionedAgents[0].Slug, plan.MentionNames[0]) &&
 			messages.IsLeadingMentionWithOptions(content, plan.MentionNames[0], opts)
 
-		if isLeading {
-			// Leading mention overrides the default: mentioned agents as-is,
-			// first mentioned is primary. Dedup the default if it appears
-			// later in the list.
+		if isLeadingAgent || leadingHuman {
+			// Leading mention (agent or human) overrides the default:
+			// mentioned agents as-is, first mentioned is primary. Dedup the
+			// default if it appears later in the list.
 			plan.Agents = deduplicateAgentsByID(mentionedAgents)
 		} else {
 			// Non-leading (additive): default is primary, mentions are secondary.
@@ -223,8 +279,9 @@ func resolveRoutingAgentsWithOptions(
 				plan.Agents = deduplicateAgentsByID(mentionedAgents)
 			}
 		}
-	} else if defaultAgent != nil {
-		// No mentions resolved: default agent is sole recipient.
+	} else if defaultAgent != nil && !leadingHuman {
+		// No mentions resolved and no leading human override: default agent
+		// is sole recipient.
 		plan.Agents = []*store.Agent{defaultAgent}
 	}
 	// else: plan.Agents is empty — caller handles the no-recipient case.

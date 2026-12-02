@@ -1671,6 +1671,10 @@ type chatSendOptions struct {
 	// project agent for recording human mention dots.
 	HumanMentionNames     []string
 	HumanMentionsResolved bool
+	// HumanMembers, when non-nil, supplies the human participants in scope
+	// (project members plus conversation participants) for mention translation
+	// and recording, avoiding a narrower project-only lookup.
+	HumanMembers []chatMemberEntry
 }
 
 const (
@@ -1789,11 +1793,13 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// The member list is also reused below to record human @mentions.
 	agentContent := content
 	var humanMembers []chatMemberEntry
-	if projectID != "" {
+	if opts.HumanMembers != nil {
+		humanMembers = opts.HumanMembers
+	} else if projectID != "" {
 		humanMembers = s.resolveProjectHumanMembers(ctx, projectID)
-		if len(humanMembers) > 0 {
-			agentContent = translateMentionsOutbound(content, humanMembers)
-		}
+	}
+	if len(humanMembers) > 0 {
+		agentContent = translateMentionsOutbound(content, humanMembers)
 	}
 
 	// Build the structured message for the primary agent.
@@ -2840,7 +2846,7 @@ type unreachableAgentOverride struct {
 // answers with.
 func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, user UserIdentity,
 	content, senderLabel string, isDM, noRecipient bool, mentionNames []string, attachmentRefs []AttachmentRef, now time.Time, replyToID string,
-	unreachable *unreachableAgentOverride) (*chatMessageResponse, *chatSendError) {
+	unreachable *unreachableAgentOverride, humanMembersSource func() ([]chatMemberEntry, error)) (*chatMessageResponse, *chatSendError) {
 
 	s.mu.RLock()
 	wcs := s.webChatStore
@@ -2888,7 +2894,11 @@ func (s *Server) sendHumanToHuman(ctx context.Context, key, projectID string, us
 
 	var humanMembers []chatMemberEntry
 	if projectID != "" && (len(mentionNames) > 0 || strings.Contains(content, "@")) {
-		humanMembers = s.resolveProjectHumanMembers(ctx, projectID)
+		if humanMembersSource != nil {
+			humanMembers, _ = humanMembersSource()
+		} else {
+			humanMembers = s.resolveProjectHumanMembers(ctx, projectID)
+		}
 	}
 	displayContent := content
 	if len(humanMembers) > 0 {
