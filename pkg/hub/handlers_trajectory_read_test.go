@@ -652,6 +652,81 @@ func TestTrajectoryRead_GCSSignedGET(t *testing.T) {
 	assert.Len(t, listTrajectoryReadAudits(t, s, segID), 1)
 }
 
+func TestTrajectoryRead_ListExposesSnapshotMetadata(t *testing.T) {
+	srv, s, _, projA, agentA, agentTok := setupTrajectorySegmentFixture(t)
+
+	// Commit a jsonl_append segment (no snapshot metadata).
+	jsonlSegID, _, _ := commitSampleTrajectorySegment(t, srv, agentA.ID, agentTok,
+		".claude/projects/-workspace/sess-meta.jsonl", 0, 0, []byte("{\"jsonl\":true}\n"))
+
+	// Commit a snapshot segment directly via store so we can verify the list
+	// handler exposes artifact_size, artifact_sha256, and snapshot_method.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	artSize := int64(16384)
+	artSHA := strings.Repeat("f", 64)
+	snapSeg, err := s.PrepareTrajectorySegment(context.Background(), &store.TrajectorySegment{
+		HubID:              srv.usageLedgerHubID(),
+		OriginHubID:        srv.usageLedgerHubID(),
+		ProjectID:          projA.ID,
+		AgentID:            agentA.ID,
+		RunID:              agentA.RunID,
+		Harness:            "opencode",
+		NativeRelativePath: ".local/share/opencode/opencode.db",
+		ArtifactKind:       telemetrycontract.TrajectoryArtifactKindSnapshot,
+		Generation:         0,
+		ByteStart:          0,
+		ByteEnd:            8192,
+		RawSHA256:          strings.Repeat("a", 64),
+		CompressedSize:     1024,
+		CompressedSHA256:   strings.Repeat("b", 64),
+		ArtifactSize:       &artSize,
+		ArtifactSHA256:     artSHA,
+		SnapshotMethod:     telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+		ObjectPath:         "hub/snap-meta.seg.gz",
+		CreatedAt:          now,
+		PrepareExpiresAt:   now.Add(15 * time.Minute),
+	})
+	require.NoError(t, err)
+	_, err = s.CommitTrajectorySegment(context.Background(), snapSeg.ID, "hub/snap-meta.seg.gz.manifest.json", now, store.TrajectorySegmentCommitExpectation{
+		ByteEnd:          8192,
+		RawSHA256:        strings.Repeat("a", 64),
+		CompressedSize:   1024,
+		CompressedSHA256: strings.Repeat("b", 64),
+		ArtifactSize:     &artSize,
+		ArtifactSHA256:   artSHA,
+		SnapshotMethod:   telemetrycontract.TrajectorySnapshotMethodVacuumInto,
+	})
+	require.NoError(t, err)
+
+	adminA := createTrajectoryTestUserWithRole(t, s, "snap-list-admin@example.com", store.ProjectRoleAdmin, store.RoleScopeProject, projA.ID)
+	adminTok := trajectoryUserSessionToken(t, srv, adminA)
+
+	listRec := doTrajectoryUserGet(t, srv, telemetrycontract.TrajectorySegmentsListAgentPath(agentA.ID), adminTok)
+	require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
+
+	var listResp telemetrycontract.TrajectorySegmentsListResponse
+	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Segments, 2)
+
+	byID := make(map[string]telemetrycontract.TrajectorySegmentSummary, len(listResp.Segments))
+	for _, seg := range listResp.Segments {
+		byID[seg.SegmentID] = seg
+	}
+
+	gotJSONL, ok := byID[jsonlSegID]
+	require.True(t, ok)
+	assert.Nil(t, gotJSONL.ArtifactSize)
+	assert.Empty(t, gotJSONL.ArtifactSHA256)
+	assert.Empty(t, gotJSONL.SnapshotMethod)
+
+	gotSnap, ok := byID[snapSeg.ID]
+	require.True(t, ok)
+	require.NotNil(t, gotSnap.ArtifactSize)
+	assert.Equal(t, artSize, *gotSnap.ArtifactSize)
+	assert.Equal(t, artSHA, gotSnap.ArtifactSHA256)
+	assert.Equal(t, telemetrycontract.TrajectorySnapshotMethodVacuumInto, gotSnap.SnapshotMethod)
+}
+
 func TestRequireUserTrajectoryReadAuth_CredentialKinds(t *testing.T) {
 	srv := &Server{}
 	user := NewAuthenticatedUser("u-1", "u1@test.com", "U1", "member", string(ClientTypeWeb))

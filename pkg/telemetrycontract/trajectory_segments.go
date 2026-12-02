@@ -439,6 +439,9 @@ type TrajectorySegmentSummary struct {
 	CompressedSHA256   string `json:"compressed_sha256"`
 	IncompleteTail     bool   `json:"incomplete_tail"`
 	SessionID          string `json:"session_id,omitempty"`
+	ArtifactSize       *int64 `json:"artifact_size,omitempty"`
+	ArtifactSHA256     string `json:"artifact_sha256,omitempty"`
+	SnapshotMethod     string `json:"snapshot_method,omitempty"`
 	CommittedAt        string `json:"committed_at,omitempty"`
 }
 
