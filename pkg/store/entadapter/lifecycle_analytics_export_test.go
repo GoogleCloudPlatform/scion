@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -157,15 +158,32 @@ func TestLifecycleAnalyticsExport_QueueFailureRollsBackOutboxAndAgent(t *testing
 	projectID := uuid.NewString()
 	require.NoError(t, cs.CreateProject(ctx, &store.Project{ID: projectID, Name: "lc-qf", Slug: "lc-qf-" + projectID[:8]}))
 
-	// Install a SQLite trigger that aborts any INSERT into durable_queue_items.
+	// Install a trigger that aborts any INSERT into durable_queue_items.
 	// If enqueue runs inside the same DB transaction as CreateAgent and
 	// InsertLifecycleOutbox, the whole transaction rolls back (no agent, no
 	// outbox row, no queue row).
 	var res sql.Result
-	err := cs.client.Driver().Exec(ctx,
-		`CREATE TRIGGER test_fail_dq_insert BEFORE INSERT ON durable_queue_items BEGIN SELECT RAISE(ABORT, 'injected queue insert failure'); END;`,
-		[]any{}, &res)
-	require.NoError(t, err)
+	if cs.client.Driver().Dialect() == dialect.Postgres {
+		require.NoError(t, cs.client.Driver().Exec(ctx,
+			`CREATE OR REPLACE FUNCTION test_fail_dq_insert_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected queue insert failure'; END; $$;`,
+			[]any{}, &res))
+		require.NoError(t, cs.client.Driver().Exec(ctx,
+			`CREATE TRIGGER test_fail_dq_insert BEFORE INSERT ON durable_queue_items FOR EACH ROW EXECUTE FUNCTION test_fail_dq_insert_fn();`,
+			[]any{}, &res))
+		t.Cleanup(func() {
+			var dropRes sql.Result
+			_ = cs.client.Driver().Exec(context.Background(), `DROP TRIGGER IF EXISTS test_fail_dq_insert ON durable_queue_items;`, []any{}, &dropRes)
+			_ = cs.client.Driver().Exec(context.Background(), `DROP FUNCTION IF EXISTS test_fail_dq_insert_fn();`, []any{}, &dropRes)
+		})
+	} else {
+		require.NoError(t, cs.client.Driver().Exec(ctx,
+			`CREATE TRIGGER test_fail_dq_insert BEFORE INSERT ON durable_queue_items BEGIN SELECT RAISE(ABORT, 'injected queue insert failure'); END;`,
+			[]any{}, &res))
+		t.Cleanup(func() {
+			var dropRes sql.Result
+			_ = cs.client.Driver().Exec(context.Background(), `DROP TRIGGER IF EXISTS test_fail_dq_insert;`, []any{}, &dropRes)
+		})
+	}
 
 	obs, err := lifecycleevents.NewObserver(lifecycleevents.ObserverConfig{
 		HubID:                  "hub-test",
