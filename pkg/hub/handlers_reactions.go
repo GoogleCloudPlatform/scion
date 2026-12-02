@@ -144,7 +144,14 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 			return
 		}
 	}
-	if user != nil && !s.enforceReactionWriteRateLimit(w, "user", user.ID()) {
+	rlKind, rlID := "user", ""
+	if user != nil {
+		rlID = user.ID()
+	} else {
+		rlKind = "agent"
+		rlID = agent.ID
+	}
+	if !s.enforceReactionWriteRateLimit(w, rlKind, rlID) {
 		return
 	}
 
@@ -447,8 +454,8 @@ func (s *Server) handleConversationMessageReaction(w http.ResponseWriter, r *htt
 			Op:              string(op),
 			Emoji:           glyph,
 			Actor: &ChatReactionEventActor{
-				Kind: "user",
-				ID:   user.ID(),
+				Kind: actor.Kind,
+				ID:   actor.ID,
 				Name: displayActor,
 			},
 			Reactions: change.Summary.WithoutMine(),

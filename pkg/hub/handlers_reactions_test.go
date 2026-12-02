@@ -516,13 +516,14 @@ func TestChatReactions_AuthzAndErrors(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "unsupported_surface")
 
-	// 7. Agent caller -> 403 Forbidden (both PUT and DELETE; P1a is human-only).
+	// 7. Agent with MessageModeNone -> 403 Forbidden (both PUT and DELETE).
 	agent := &store.Agent{
-		ID:        api.NewUUID(),
-		Slug:      "react-bot",
-		Name:      "React Bot",
-		ProjectID: f.project.ID,
-		OwnerID:   f.alice.ID,
+		ID:          api.NewUUID(),
+		Slug:        "react-bot-none",
+		Name:        "React Bot None",
+		ProjectID:   f.project.ID,
+		OwnerID:     f.alice.ID,
+		MessageMode: store.MessageModeNone,
 	}
 	require.NoError(t, f.s.CreateAgent(ctx, agent))
 	agentTok, err := f.srv.GenerateAgentToken(agent.ID, agent.ProjectID, nil, AgentRoleBaseline, nil)
@@ -2037,7 +2038,7 @@ func TestChatReactions_HeldNoticeRedriveAndDeletedExcerptOmission(t *testing.T) 
 
 	starStore := webchat.MessageStarStoreFrom(f.wcs)
 	require.NotNil(t, starStore)
-	_, err = starStore.MarkMessageDeletedAndClearDependents(ctx, f.targetID, time.Now().UTC())
+	_, _, err = starStore.MarkMessageDeletedAndClearDependents(ctx, f.targetID, time.Now().UTC())
 	require.NoError(t, err)
 
 	require.NoError(t, f.s.UpdateAgentStatus(ctx, ag2.ID, store.AgentStatusUpdate{
@@ -2520,20 +2521,25 @@ func TestChatReactions_NoticeFailureSkipsSenderWarnings(t *testing.T) {
 	agSender := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "reactor-bot", store.MessageModeProject)
 	agTarget := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "target-bot", store.MessageModeProject)
 
+	// Install a real ChannelEventPublisher before subscribing or constructing the
+	// broker proxy so PublishUserMessage on the human-reactor branch actually emits
+	// events rather than hitting noopEventPublisher.
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	f.srv.SetEventPublisher(pub)
+
 	// Wire a real in-process event bus + recording dispatcher into MessageBrokerProxy
 	// because publishDeliveryFailed / publishDeliveryUnconfirmed deliver warnings via
 	// the dispatcher (dispatchMarkedAgentMessage), not the event bus.
 	bus := eventbus.NewInProcessEventBus(slog.Default())
 	t.Cleanup(func() { _ = bus.Close() })
 	dispSpy := &reactionNoticeSpyDispatcher{}
-	f.srv.SetMessageBrokerProxy(NewMessageBrokerProxy(bus, f.s, f.srv.getEventPublisher(), func() AgentDispatcher { return dispSpy }, slog.Default()))
+	f.srv.SetMessageBrokerProxy(NewMessageBrokerProxy(bus, f.s, pub, func() AgentDispatcher { return dispSpy }, slog.Default()))
 
 	// Subscribe to the actual subject PublishUserMessage emits on for an agent-addressed
 	// notice row (agent.<recipientID>.message) so any human-reactor failure rebroadcast
 	// would be caught if the guard were absent.
-	ep := f.srv.getEventPublisher()
-	require.NotNil(t, ep)
-	evCh, unsub := ep.Subscribe("agent." + agTarget.ID + ".message")
+	evCh, unsub := pub.Subscribe("agent." + agTarget.ID + ".message")
 	defer unsub()
 
 	agentNotice := &store.Message{
@@ -2724,4 +2730,132 @@ func TestChatReactions_FallbackExcludesFailedAndNoRecipientTargets(t *testing.T)
 	notices := spy.noticesForType(messages.TypeReactionNotice)
 	require.Len(t, notices, 1)
 	assert.Equal(t, ag.ID, notices[0].AgentID)
+}
+
+func TestChatReactions_AgentReactorSSEAndRateLimit(t *testing.T) {
+	ctx := context.Background()
+	f := setupReactionTest(t)
+	setChatReactionsExperiment(t, f.srv, true)
+
+	// Install a real ChannelEventPublisher so SSE events from agent reactors are observed.
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	f.srv.SetEventPublisher(pub)
+
+	allCh, unsubAll := pub.Subscribe(">")
+	defer unsubAll()
+	drainEvents := func() []Event {
+		var out []Event
+		for {
+			select {
+			case ev := <-allCh:
+				out = append(out, ev)
+			default:
+				return out
+			}
+		}
+	}
+
+	ag := createRunningReactionAgent(t, f.s, f.project.ID, f.alice.ID, "sse-rl-agent", store.MessageModeProject)
+	agTok, err := f.srv.GenerateAgentToken(ag.ID, ag.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+
+	doAsAgent := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+agTok)
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Agent reacts on a project thread: SSE event must carry actor.kind="agent" and actor.id=ag.ID.
+	_ = drainEvents()
+	threadReactPath := "/api/v1/conversations/" + f.conv.ID + "/messages/" + f.targetID + "/reactions/+1"
+	rec := doAsAgent(http.MethodPut, threadReactPath)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	evs := drainEvents()
+	var gotThreadEvt *ChatMessageReactionsEvent
+	for _, ev := range evs {
+		if ev.Subject == "project."+f.project.ID+".chat.message.reactions" {
+			var parsed ChatMessageReactionsEvent
+			require.NoError(t, json.Unmarshal(ev.Data, &parsed))
+			gotThreadEvt = &parsed
+		}
+	}
+	require.NotNil(t, gotThreadEvt, "expected live project chat.message.reactions SSE event for agent reactor")
+	require.NotNil(t, gotThreadEvt.Actor)
+	assert.Equal(t, "agent", gotThreadEvt.Actor.Kind)
+	assert.Equal(t, ag.ID, gotThreadEvt.Actor.ID)
+	assert.Equal(t, ag.Name, gotThreadEvt.Actor.Name)
+	assert.Equal(t, "add", gotThreadEvt.Op)
+	assert.Equal(t, "👍", gotThreadEvt.Emoji)
+	require.Len(t, gotThreadEvt.Reactions.Items, 1)
+	assert.False(t, gotThreadEvt.Reactions.Items[0].Mine, "SSE payload must omit per-viewer mine")
+
+	// 2. Agent reacts on a user-agent DM: SSE event fans out to user.<alice>.chat.message.reactions
+	//    with actor.kind="agent".
+	dmKey, err := messages.DMConversationKey("user", f.alice.ID, "agent", ag.ID)
+	require.NoError(t, err)
+	dmConv := &store.Conversation{
+		ID:          api.NewUUID(),
+		Kind:        "direct",
+		Surface:     "native",
+		ExternalRef: dmKey,
+	}
+	require.NoError(t, f.s.CreateConversation(ctx, dmConv))
+	dmMsg := &store.Message{
+		ID:             api.NewUUID(),
+		ProjectID:      f.project.ID,
+		Sender:         "user:" + f.alice.Email,
+		SenderID:       f.alice.ID,
+		Recipient:      "agent:" + ag.Slug,
+		RecipientID:    ag.ID,
+		AgentID:        ag.ID,
+		Msg:            "check this dm",
+		Type:           messages.TypeInstruction,
+		Channel:        "web",
+		ConversationID: dmConv.ID,
+		ThreadID:       dmKey,
+		DispatchState:  store.MessageDispatchDelivered,
+	}
+	require.NoError(t, f.s.CreateMessage(ctx, dmMsg))
+	_ = drainEvents()
+	rec = doAsAgent(http.MethodPut, "/api/v1/conversations/"+dmConv.ID+"/messages/"+dmMsg.ID+"/reactions/rocket")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var gotDMEvt *ChatMessageReactionsEvent
+	for _, ev := range drainEvents() {
+		if ev.Subject == "user."+f.alice.ID+".chat.message.reactions" {
+			var parsed ChatMessageReactionsEvent
+			require.NoError(t, json.Unmarshal(ev.Data, &parsed))
+			gotDMEvt = &parsed
+		}
+	}
+	require.NotNil(t, gotDMEvt, "expected live DM chat.message.reactions SSE event for agent reactor")
+	require.NotNil(t, gotDMEvt.Actor)
+	assert.Equal(t, "agent", gotDMEvt.Actor.Kind)
+	assert.Equal(t, ag.ID, gotDMEvt.Actor.ID)
+
+	// 3. Per-actor rate limit applies to agents too: freeze the clock, exhaust the
+	//    60-write burst as the agent, assert 429 rate_limited with Retry-After, and
+	//    confirm a human user retains an independent bucket.
+	frozenNow := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	f.srv.reactionWriteLimiter = newReactionWriteLimiterWithClock(func() time.Time { return frozenNow })
+	for i := 0; i < int(reactionWriteBurst); i++ {
+		method := http.MethodPut
+		if i%2 == 1 {
+			method = http.MethodDelete
+		}
+		r := doAsAgent(method, threadReactPath)
+		require.Equal(t, http.StatusOK, r.Code, "agent write %d should pass within burst: %s", i, r.Body.String())
+	}
+	limited := doAsAgent(http.MethodPut, threadReactPath)
+	require.Equal(t, http.StatusTooManyRequests, limited.Code, limited.Body.String())
+	assert.Contains(t, limited.Body.String(), ErrCodeRateLimited)
+	assert.NotEmpty(t, limited.Header().Get("Retry-After"))
+
+	// Human user alice uses a distinct ("user", alice.ID) bucket and is not throttled.
+	humanRec := doRequestAsUser(t, f.srv, f.alice, http.MethodPut, threadReactPath, nil)
+	assert.Equal(t, http.StatusOK, humanRec.Code, humanRec.Body.String())
 }
