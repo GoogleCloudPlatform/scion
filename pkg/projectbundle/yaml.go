@@ -35,6 +35,12 @@ const MaxSkillFilesPerVersion = 50
 
 var envKeyRegexp = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// IsValidEnvKey reports whether key is a valid portable bundle env var name
+// matching ^[A-Za-z_][A-Za-z0-9_]*$.
+func IsValidEnvKey(key string) bool {
+	return envKeyRegexp.MatchString(key)
+}
+
 var allowedYAMLTags = map[string]bool{
 	"":            true,
 	"!!map":       true,
@@ -611,16 +617,20 @@ func validateResourceFilesPresent(m *Manifest) error {
 	}
 
 	if m.PreStartHook != nil {
-		found := false
-		for _, fe := range m.Files {
-			if fe.Path == m.PreStartHook.Path {
-				found = true
+		var hookEntry *FileEntry
+		for i := range m.Files {
+			if m.Files[i].Path == m.PreStartHook.Path {
+				hookEntry = &m.Files[i]
 				break
 			}
 		}
-		if !found {
+		if hookEntry == nil {
 			return newError(ErrCodeInvalidBundle, m.PreStartHook.Path,
 				fmt.Sprintf("preStartHook %q file %q is missing from bundle", m.PreStartHook.Slug, m.PreStartHook.Path), nil)
+		}
+		if hookEntry.Size == 0 {
+			return newError(ErrCodeInvalidBundle, m.PreStartHook.Path,
+				fmt.Sprintf("preStartHook %q script must not be empty", m.PreStartHook.Slug), nil)
 		}
 	}
 

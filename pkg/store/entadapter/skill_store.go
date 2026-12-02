@@ -213,6 +213,32 @@ func (s *SkillStore) DeleteSkill(ctx context.Context, id string) error {
 	return nil
 }
 
+// PurgeSkill hard-deletes a skill and all of its versions (regardless of
+// version status) inside a single transaction.
+func (s *SkillStore) PurgeSkill(ctx context.Context, id string) error {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return err
+	}
+
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin purge skill tx: %w", err)
+	}
+	if _, err := tx.SkillVersion.Delete().Where(entskillversion.SkillIDEQ(id)).Exec(ctx); err != nil {
+		_ = tx.Rollback()
+		return mapError(err)
+	}
+	if err := tx.Skill.DeleteOneID(uid).Exec(ctx); err != nil {
+		_ = tx.Rollback()
+		return mapError(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return mapError(err)
+	}
+	return nil
+}
+
 func (s *SkillStore) ListSkills(ctx context.Context, filter store.SkillFilter, opts store.ListOptions) (*store.ListResult[store.Skill], error) {
 	query := s.client.Skill.Query()
 

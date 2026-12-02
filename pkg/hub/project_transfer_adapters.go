@@ -695,6 +695,13 @@ func (s *Server) validatePlannedPreStartHook(ctx context.Context, plan *projectt
 		return
 	}
 	itemID := "hook/" + plan.PreStartHook.Entry.Slug
+	if strings.TrimSpace(plan.PreStartHook.Script) == "" {
+		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{
+			ItemID:  itemID,
+			Code:    ErrCodeValidationError,
+			Message: "pre-start hook script must not be empty",
+		})
+	}
 	limits := s.projectBundleLimits()
 	if int64(len(plan.PreStartHook.Script)) > limits.MaxHookFileBytes {
 		plan.Violations = append(plan.Violations, projecttransfer.PlanViolation{

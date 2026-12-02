@@ -1570,7 +1570,26 @@ func TestProjectBundle_FailureInjectionRollback_ACF10(t *testing.T) {
 			srv, s := setupBundleTestServer(t, true)
 			ctx := context.Background()
 
-			_, fault := installStoreFault(t, srv, step.build)
+			var (
+				capturedProjID   string
+				capturedSkillIDs []string
+			)
+			_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+				hs := step.build(inner, sw)
+				origCreateSkill := hs.OnCreateSkill
+				hs.OnCreateSkill = func(c context.Context, sk *store.Skill) error {
+					capturedProjID = sk.ScopeID
+					if origCreateSkill != nil {
+						return origCreateSkill(c, sk)
+					}
+					if err := inner.CreateSkill(c, sk); err != nil {
+						return err
+					}
+					capturedSkillIDs = append(capturedSkillIDs, sk.ID)
+					return nil
+				}
+				return hs
+			})
 			fault.Arm()
 
 			rec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
@@ -1581,7 +1600,7 @@ func TestProjectBundle_FailureInjectionRollback_ACF10(t *testing.T) {
 			}, tgz, "")
 			require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
 
-			// Verify zero project rows, child rows, or storage objects remain.
+			// Verify zero project rows, child rows (any status), or storage objects remain.
 			_, err := s.GetProjectBySlug(ctx, "rb-"+strings.ToLower(step.name))
 			assert.ErrorIs(t, err, store.ErrNotFound, "project row leaked on %s failure", step.name)
 
@@ -1593,9 +1612,26 @@ func TestProjectBundle_FailureInjectionRollback_ACF10(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, hcs.Items, "harness config rows leaked on %s failure", step.name)
 
-			skills, err := s.ListSkills(ctx, store.SkillFilter{Scope: store.SkillScopeProject, Status: "active"}, store.ListOptions{Limit: 10})
+			// Zero skills of ANY status (including archived).
+			skills, err := s.ListSkills(ctx, store.SkillFilter{Scope: store.SkillScopeProject}, store.ListOptions{Limit: 10})
 			require.NoError(t, err)
-			assert.Empty(t, skills.Items, "active skill rows leaked on %s failure", step.name)
+			assert.Empty(t, skills.Items, "skill rows (any status) leaked on %s failure", step.name)
+
+			for _, skID := range capturedSkillIDs {
+				vers, vErr := s.ListSkillVersions(ctx, skID, store.SkillVersionFilter{}, store.ListOptions{Limit: 10})
+				require.NoError(t, vErr)
+				assert.Empty(t, vers.Items, "skill version rows leaked on %s failure", step.name)
+			}
+
+			if capturedProjID != "" {
+				injs, injErr := s.ListSkillInjections(ctx, store.SkillInjectionScopeProject, capturedProjID)
+				require.NoError(t, injErr)
+				assert.Empty(t, injs, "skill injection rows leaked on %s failure", step.name)
+
+				hooks, hErr := s.ListProjectPreStartHooks(ctx, capturedProjID)
+				require.NoError(t, hErr)
+				assert.Empty(t, hooks, "pre-start hook rows leaked on %s failure", step.name)
+			}
 
 			evs, err := s.ListEnvVars(ctx, store.EnvVarFilter{Scope: store.ScopeProject})
 			require.NoError(t, err)
@@ -1606,6 +1642,96 @@ func TestProjectBundle_FailureInjectionRollback_ACF10(t *testing.T) {
 			assert.Empty(t, objs.Objects, "storage objects leaked on %s failure", step.name)
 		})
 	}
+
+	// Post-hook workspace-init failure: shared workspace clone against a refused
+	// remote runs AFTER CreateProjectPreStartHook succeeds, verifying full
+	// rollback of project, hook, env vars, injections, published skills/versions,
+	// templates, harness configs, and storage prefixes.
+	t.Run("PostHook_WorkspaceInitFailure", func(t *testing.T) {
+		srv, s := setupBundleTestServer(t, true)
+		ctx := context.Background()
+
+		var (
+			capturedProjID   string
+			capturedSkillIDs []string
+		)
+		_, fault := installStoreFault(t, srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: sw,
+				OnCreateSkill: func(c context.Context, sk *store.Skill) error {
+					capturedProjID = sk.ScopeID
+					if err := inner.CreateSkill(c, sk); err != nil {
+						return err
+					}
+					capturedSkillIDs = append(capturedSkillIDs, sk.ID)
+					return nil
+				},
+			}
+		})
+		fault.Arm()
+
+		var wsBuf bytes.Buffer
+		wsDigest, err := projectbundle.Write(&wsBuf, &projectbundle.Manifest{
+			Metadata: projectbundle.Metadata{Name: "rb-ws-fail", ExportedAt: &now},
+			Project: &projectbundle.ProjectSpec{
+				Workspace: &projectbundle.WorkspaceSpec{
+					Mode:      "shared",
+					GitRemote: "https://127.0.0.1/invalid/unreachable-repo.git",
+				},
+			},
+			HarnessConfigs:  []projectbundle.HarnessConfigEntry{{Slug: "rb-hc", Name: "rb-hc", Path: "harness-configs/rb-hc"}},
+			Templates:       []projectbundle.TemplateEntry{{Slug: "rb-tmpl", Name: "rb-tmpl", Path: "templates/rb-tmpl"}},
+			Skills:          []projectbundle.SkillEntry{{Slug: "rb-skill", Name: "rb-skill", Versions: []projectbundle.SkillVersionEntry{{Version: "1.0.0", Path: "skills/rb-skill/1.0.0"}}}},
+			SkillInjections: []projectbundle.SkillInjectionEntry{{URI: "skill://project/rb-skill@1.0.0"}},
+			EnvVars:         []projectbundle.EnvVarEntry{{Key: "RB_KEY", Value: "val"}},
+			PreStartHook:    &projectbundle.PreStartHookEntry{Slug: "rb-hook", Name: "RB Hook", Path: "hooks/pre-start/rb-hook.sh"},
+		}, []projectbundle.FileContent{
+			{Path: "harness-configs/rb-hc/config.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+			{Path: "templates/rb-tmpl/scion-agent.yaml", Data: []byte("harness: claude\n"), Mode: 0o644},
+			{Path: "skills/rb-skill/1.0.0/SKILL.md", Data: []byte("# Skill\n"), Mode: 0o644},
+			{Path: "hooks/pre-start/rb-hook.sh", Data: []byte("#!/bin/sh\necho ok\n"), Mode: 0o755},
+		}, projectbundle.HostedLimits())
+		require.NoError(t, err)
+
+		rec := doMultipartImport(t, srv, projecttransfer.ImportRequest{
+			Name:                         "Rollback PostHook",
+			Slug:                         "rb-posthook",
+			ExpectedDigest:               wsDigest,
+			AcknowledgeExecutableContent: true,
+		}, wsBuf.Bytes(), "")
+		require.NotEqual(t, http.StatusCreated, rec.Code, "shared workspace clone of unreachable loopback remote must fail and roll back")
+		require.NotEmpty(t, capturedProjID, "executor must have reached skill/hook creation before workspace init failed")
+
+		_, err = s.GetProjectBySlug(ctx, "rb-posthook")
+		assert.ErrorIs(t, err, store.ErrNotFound)
+
+		skills, err := s.ListSkills(ctx, store.SkillFilter{Scope: store.SkillScopeProject}, store.ListOptions{Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, skills.Items, "zero skills of any status must remain after post-hook rollback")
+
+		for _, skID := range capturedSkillIDs {
+			vers, vErr := s.ListSkillVersions(ctx, skID, store.SkillVersionFilter{}, store.ListOptions{Limit: 10})
+			require.NoError(t, vErr)
+			assert.Empty(t, vers.Items, "zero skill versions must remain after post-hook rollback")
+		}
+
+		injs, err := s.ListSkillInjections(ctx, store.SkillInjectionScopeProject, capturedProjID)
+		require.NoError(t, err)
+		assert.Empty(t, injs, "zero skill injections must remain after post-hook rollback")
+
+		hooks, err := s.ListProjectPreStartHooks(ctx, capturedProjID)
+		require.NoError(t, err)
+		assert.Empty(t, hooks, "zero pre-start hooks must remain after post-hook rollback")
+
+		evs, err := s.ListEnvVars(ctx, store.EnvVarFilter{Scope: store.ScopeProject})
+		require.NoError(t, err)
+		assert.Empty(t, evs)
+
+		objs, err := srv.GetStorage().List(ctx, storage.ListOptions{})
+		require.NoError(t, err)
+		assert.Empty(t, objs.Objects)
+	})
 }
 
 // TestProjectBundle_WorkspaceModeRoundTrip_R1 verifies R1: every valid stored

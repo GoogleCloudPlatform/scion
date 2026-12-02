@@ -556,3 +556,30 @@ func TestCollector_InvalidAggregatedSecretWarnedNotFatal(t *testing.T) {
 		t.Fatalf("Write must succeed after dropping invalid aggregated secret: %v", err)
 	}
 }
+
+func TestCollector_NonConformingEnvKeyWarnedNotFatal(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	src := &fakeExportSource{
+		project: &store.Project{ID: "proj-1", Name: "Bad Env Key", Slug: "bad-env-key"},
+		envVars: []store.EnvVar{
+			{Key: "my-var", Value: "val"},
+			{Key: "GOOD_KEY", Value: "ok"},
+		},
+	}
+
+	c := &Collector{ScionVersion: "v0.42.0", Now: func() time.Time { return now }}
+	res, err := c.Collect(context.Background(), src, "proj-1", nil)
+	if err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+	if len(res.Manifest.EnvVars) != 1 || res.Manifest.EnvVars[0].Key != "GOOD_KEY" {
+		t.Fatalf("expected only GOOD_KEY, got %+v", res.Manifest.EnvVars)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "my-var") {
+		t.Fatalf("expected warning for my-var, got %v", res.Warnings)
+	}
+	var buf bytes.Buffer
+	if _, err := projectbundle.Write(&buf, res.Manifest, res.Files, projectbundle.HostedLimits()); err != nil {
+		t.Fatalf("Write must succeed after omitting non-conforming env key: %v", err)
+	}
+}

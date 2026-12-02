@@ -484,6 +484,10 @@ func (c *Collector) Collect(ctx context.Context, src ExportSource, projectID str
 			})
 			continue
 		}
+		if !projectbundle.IsValidEnvKey(ev.Key) {
+			warnings = append(warnings, fmt.Sprintf("env var %q has a key incompatible with portable bundles and was omitted", ev.Key))
+			continue
+		}
 		entry := projectbundle.EnvVarEntry{
 			Key:           ev.Key,
 			Description:   ev.Description,

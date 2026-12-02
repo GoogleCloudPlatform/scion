@@ -612,25 +612,16 @@ func (s *Server) importProjectSkills(
 		return errors.New("storage not configured")
 	}
 
-	var (
-		createdSkillIDs   []string
-		createdVersionIDs []string
-	)
+	var createdSkillIDs []string
 	*rollback = append(*rollback, func() {
 		rbCtx := context.WithoutCancel(ctx)
 		if st := s.GetStorage(); st != nil {
 			prefix := storage.SkillStoragePath(s.HubID(), store.SkillScopeProject, project.ID, "")
 			_ = st.DeletePrefix(rbCtx, storage.DirPrefix(prefix))
 		}
-		for i := len(createdVersionIDs) - 1; i >= 0; i-- {
-			if err := s.store.DeleteSkillVersion(rbCtx, createdVersionIDs[i]); err != nil {
-				slog.Warn("project import rollback: failed to delete skill version",
-					"project_id", project.ID, "version_id", createdVersionIDs[i], "error", err)
-			}
-		}
 		for i := len(createdSkillIDs) - 1; i >= 0; i-- {
-			if err := s.store.DeleteSkill(rbCtx, createdSkillIDs[i]); err != nil {
-				slog.Warn("project import rollback: failed to delete skill",
+			if err := s.store.PurgeSkill(rbCtx, createdSkillIDs[i]); err != nil && !errors.Is(err, store.ErrNotFound) {
+				slog.Warn("project import rollback: failed to purge skill",
 					"project_id", project.ID, "skill_id", createdSkillIDs[i], "error", err)
 			}
 		}
@@ -684,7 +675,6 @@ func (s *Server) importProjectSkills(
 			if err := s.store.CreateSkillVersion(ctx, sv); err != nil {
 				return fmt.Errorf("create skill %q version %q: %w", ps.Entry.Slug, pv.Entry.Version, err)
 			}
-			createdVersionIDs = append(createdVersionIDs, sv.ID)
 
 			prefix := pv.Entry.Path + "/"
 			manifest := make([]store.TemplateFile, 0, len(pv.Files))
@@ -844,6 +834,10 @@ func (s *Server) importProjectPreStartHook(
 	if name == "" {
 		name = planned.Entry.Slug
 	}
+	createdBy := callerID
+	if userIdent, ok := GetIdentityFromContext(ctx).(UserIdentity); ok && userIdent.Email() != "" {
+		createdBy = userIdent.Email()
+	}
 	newHook := &store.ProjectPreStartHook{
 		ID:          api.NewUUID(),
 		Scope:       store.PreStartHookScopeProject,
@@ -853,7 +847,8 @@ func (s *Server) importProjectPreStartHook(
 		Description: planned.Entry.Description,
 		Script:      planned.Script,
 		Status:      store.ProjectPreStartHookStatusActive,
-		CreatedBy:   callerID,
+		CreatedBy:   createdBy,
+		UpdatedBy:   createdBy,
 	}
 	created, err := s.store.CreateProjectPreStartHook(ctx, newHook)
 	if err != nil {

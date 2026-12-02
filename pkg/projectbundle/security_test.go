@@ -321,6 +321,26 @@ preStartHook:
 			wantCode: ErrCodeInvalidBundle,
 		},
 		{
+			name: "preStartHook empty script",
+			entries: []rawTarEntry{
+				{name: "bundle/scion-project.yaml", body: []byte(fmt.Sprintf(`apiVersion: scion.dev/v1alpha1
+kind: ProjectTemplateBundle
+metadata:
+  name: test-bundle
+preStartHook:
+  slug: setup
+  path: hooks/pre-start/setup.sh
+files:
+  - path: hooks/pre-start/setup.sh
+    sha256: %s
+    size: 0
+    mode: "0755"
+`, sha256Hex(nil)))},
+				{name: "bundle/hooks/pre-start/setup.sh", body: nil, mode: 0o755},
+			},
+			wantCode: ErrCodeInvalidBundle,
+		},
+		{
 			name: "envVar reserved SCION_ key",
 			entries: []rawTarEntry{
 				{name: "bundle/scion-project.yaml", body: []byte(`apiVersion: scion.dev/v1alpha1
