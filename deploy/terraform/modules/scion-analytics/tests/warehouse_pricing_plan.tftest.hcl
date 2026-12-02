@@ -137,9 +137,9 @@ run "pricing_enabled_provisions_seed_tables_single_job_overrides_and_views" {
   assert {
     condition = endswith(
       google_bigquery_job.warehouse_pricing_seed[0].job_id,
-      substr(sha256("${google_bigquery_job.warehouse_pricing_seed[0].query[0].query}\n"), 0, 12)
+      substr(sha256("${google_bigquery_job.warehouse_pricing_seed[0].query[0].query}\nUS\n{}\n"), 0, 12)
     )
-    error_message = "Seed job_id must end with the 12-char sha256 prefix of the rendered seed SQL + nonce."
+    error_message = "Seed job_id must end with the 12-char sha256 prefix of the rendered seed SQL + location + labels + nonce."
   }
 
   # --- All 5 pricing views wired cleanly ---
@@ -242,8 +242,32 @@ run "pricing_seed_nonce_rotates_job_id" {
   assert {
     condition = endswith(
       google_bigquery_job.warehouse_pricing_seed[0].job_id,
-      substr(sha256("${google_bigquery_job.warehouse_pricing_seed[0].query[0].query}\nreseed-2026-12-02"), 0, 12)
+      substr(sha256("${google_bigquery_job.warehouse_pricing_seed[0].query[0].query}\nUS\n{}\nreseed-2026-12-02"), 0, 12)
     )
     error_message = "pricing_seed_nonce must rotate the deterministic seed job_id hash."
+  }
+}
+
+run "pricing_seed_labels_rotate_job_id" {
+  command = plan
+
+  variables {
+    enable_warehouse   = true
+    project_number     = "123456789012"
+    warehouse_location = "US"
+    labels = {
+      env = "prod"
+    }
+  }
+
+  assert {
+    condition = (
+      endswith(
+        google_bigquery_job.warehouse_pricing_seed[0].job_id,
+        substr(sha256("${google_bigquery_job.warehouse_pricing_seed[0].query[0].query}\nUS\n${jsonencode({ env = "prod" })}\n"), 0, 12)
+      ) &&
+      google_bigquery_job.warehouse_pricing_seed[0].job_id != run.pricing_enabled_provisions_seed_tables_single_job_overrides_and_views.warehouse_pricing_seed_job_id
+    )
+    error_message = "Changing var.labels must rotate warehouse_pricing_seed job_id so BigQuery does not reject replacement with a duplicate job_id."
   }
 }

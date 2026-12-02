@@ -205,7 +205,7 @@ resource "google_bigquery_job" "warehouse_pricing_seed" {
 
   project  = var.project_id
   location = local.warehouse_location
-  job_id   = "scion_seed_price_${local.hub_hash_suffix}_${substr(sha256("${local.pricing_seed_sql}\n${var.pricing_seed_nonce}"), 0, 12)}"
+  job_id   = "scion_seed_price_${local.hub_hash_suffix}_${substr(sha256("${local.pricing_seed_sql}\n${local.warehouse_location}\n${jsonencode(var.labels)}\n${var.pricing_seed_nonce}"), 0, 12)}"
   labels   = var.labels
 
   query {
