@@ -1712,6 +1712,16 @@ scion hub test-identity delete "$FIXTURE_ID" --purge
     - `enable NAME ...` / `disable NAME ...`: Override experiments on or off hub-wide.
     - `reset NAME ...`: Remove overrides, returning experiments to their defaults. `--all` removes every override, including those of experiments the Hub no longer knows (asks for confirmation; `--yes` answers it); when the stored overrides are unreadable it also needs `--confirm-malformed`.
     - `--revision N` on `enable`, `disable` and `reset` pins the expected settings revision (default: the revision just read).
+- `scion hub jira`: Configure the Hub's Jira Cloud integration over `/api/v1/jira`. Requires the `hub.jira_integration` [experiment](/scion/reference/experiments/) (while it is off the Hub answers `404`) and a Hub admin login (`hub.jira.read` to read, `hub.jira.update` to change). Not available in agent mode. `show`, `set` and `rotate-webhook-secret` honor `--format json|yaml`.
+    - `show`: Show the site URL, Atlassian cloud ID (and whether it was resolved), whether webhooks and the `scion-jira` MCP server are enabled, the webhook URL, whether a webhook secret is set (and until when a previous secret stays valid), and the Rovo MCP URL.
+    - `set`: Change only the fields passed: `--site-url <https://<tenant>.atlassian.net>`, `--cloud-id <uuid>` (without it, setting `--site-url` resolves the cloud ID from the site's `/_edge/tenant_info`), `--mcp-url <https-url>`, `--webhooks` / `--no-webhooks`, `--mcp` / `--no-mcp`. At least one is required. `--force` changes the site even when projects are linked to it.
+    - `rotate-webhook-secret`: Generate a new webhook signing secret and print it once on stdout; it cannot be read back. A previous secret stays valid for 24 hours, so you can update Jira without dropping deliveries.
+    - `service-account`: Manage the Hub's pool of Atlassian service accounts. Credentials are read only from files or stdin (`-`), never from flag values, and the Hub never returns them.
+        - `list`, `show <name>`: List the service accounts; show one.
+        - `add <name>`: Register one. Flags: `--client-id` and `--client-secret-file` (both required), `--mcp-api-key-file` and `--mcp-read-api-key-file` (optional read-write and read-only Rovo MCP API keys).
+        - `update <name>`: Rename it (`--name`) or rotate credentials (`--client-id`, `--client-secret-file`, `--mcp-api-key-file`, `--mcp-read-api-key-file`); `--clear-mcp-api-key` and `--clear-mcp-read-api-key` remove a stored key.
+        - `verify <name>`: Check the service account against Atlassian Cloud again.
+        - `remove <name>`: Remove it from the pool; `--force` removes it even when projects are assigned to it.
 - None of `scion hub settings`, `scion hub project-defaults` or `scion hub experiments` is available in agent mode.
 
 ### `scion service-accounts`
