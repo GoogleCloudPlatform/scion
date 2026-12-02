@@ -360,11 +360,11 @@ func TestRawSchemasMatchGoContracts(t *testing.T) {
 		registered[tc.schemaFile] = true
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || !strings.HasPrefix(e.Name(), "raw_") {
 			continue
 		}
 		if !registered[e.Name()] {
-			t.Errorf("schema file %s is not registered in rawSchemaContracts", e.Name())
+			t.Errorf("raw schema file %s is not registered in rawSchemaContracts", e.Name())
 		}
 	}
 

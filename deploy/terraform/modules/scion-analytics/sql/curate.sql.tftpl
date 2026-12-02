@@ -1,0 +1,1164 @@
+-- Multi-statement GoogleSQL curation script for the per-hub Scion analytics
+-- warehouse (contract C7, Amendment A1, design §5.6 item 2).
+--
+-- Rendered via Terraform templatefile() with:
+--   project_id    - GCP project ID
+--   dataset_id    - Per-hub BigQuery dataset ID
+--   hub_id        - Scion hub identifier (constant for streams lacking hub_id)
+--   overlap_hours - Incremental watermark overlap window in hours
+--
+-- Properties enforced:
+--   1. Timestamps (A1): RFC3339/RFC3339Nano strings are truncated to
+--      microseconds and parsed via SAFE.TIMESTAMP; unparseable timestamps
+--      quarantine the release (usage_records) or event (usage_events /
+--      lifecycle_events) rather than failing the script.
+--   2. Atomic per-run release swap: for each run_id with new raw inventories
+--      or raw usage records, select the highest (parser_version, inventory_seq)
+--      strictly newer than run_release_active whose every listed chunk_id has
+--      COUNT(*) == expected_row_count (valid for zero-row releases).
+--   3. Deduplication: raw_usage_records are deduped on
+--      (run_id, parser_version, release_seq, chunk_id, row_ordinal) before
+--      counting and uniqueness checks; curated_usage_events and
+--      curated_lifecycle_events are deduped on (hub_id, event_id).
+--   4. Uniqueness & quarantine: (run_id, dedupe_key) duplicates or invalid
+--      timestamps record the candidate release in run_release_quarantine and
+--      leave the prior active release intact.
+--   5. Transactional swap: curated_usage_records MERGE (with WHEN NOT MATCHED
+--      BY SOURCE scoped to changed_run_ids) and run_release_active upsert
+--      execute together inside BEGIN TRANSACTION ... COMMIT TRANSACTION with
+--      EXCEPTION WHEN ERROR THEN ROLLBACK TRANSACTION; RAISE;.
+
+-- Parse RFC3339 / RFC3339Nano strings by truncating sub-microsecond digits
+-- (7..9 fractional digits) to 6 digits before calling SAFE.TIMESTAMP.
+CREATE TEMP FUNCTION parse_ts_micros(raw_ts STRING)
+RETURNS TIMESTAMP
+AS (
+  SAFE.TIMESTAMP(
+    REGEXP_REPLACE(
+      TRIM(raw_ts),
+      r'(\.\d{6})\d+([Zz]|[+-]\d{2}:\d{2})$',
+      r'\1\2'
+    )
+  )
+);
+
+-- Extract the non-numeric prefix of parser_version (e.g. 'claude' from 'claude-10')
+-- so numeric version ordering handles 'claude-10' > 'claude-2' accurately.
+CREATE TEMP FUNCTION parser_version_prefix(pv STRING)
+RETURNS STRING
+AS (
+  COALESCE(REGEXP_EXTRACT(pv, r'^(.*)-[0-9]+$'), pv)
+);
+
+-- Extract the trailing numeric revision of parser_version (e.g. 10 from 'claude-10').
+CREATE TEMP FUNCTION parser_version_num(pv STRING)
+RETURNS INT64
+AS (
+  COALESCE(SAFE_CAST(REGEXP_EXTRACT(pv, r'-([0-9]+)$') AS INT64), -1)
+);
+
+DECLARE target_hub_id STRING DEFAULT '${hub_id}';
+DECLARE overlap_hours INT64 DEFAULT ${overlap_hours};
+DECLARE epoch_ts TIMESTAMP DEFAULT TIMESTAMP '1970-01-01 00:00:00 UTC';
+DECLARE run_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
+
+DECLARE inv_watermark TIMESTAMP DEFAULT epoch_ts;
+DECLARE rec_watermark TIMESTAMP DEFAULT epoch_ts;
+DECLARE ue_watermark TIMESTAMP DEFAULT epoch_ts;
+DECLARE le_watermark TIMESTAMP DEFAULT epoch_ts;
+
+DECLARE max_inv_pt TIMESTAMP DEFAULT NULL;
+DECLARE max_rec_pt TIMESTAMP DEFAULT NULL;
+DECLARE max_ue_pt TIMESTAMP DEFAULT NULL;
+DECLARE max_le_pt TIMESTAMP DEFAULT NULL;
+
+DECLARE changed_run_ids ARRAY<STRING> DEFAULT [];
+
+-- Load stored incremental watermarks (defaulting to epoch on first run).
+SET inv_watermark = COALESCE(
+  (
+    SELECT watermark_partition_time
+    FROM `${project_id}.${dataset_id}.curation_watermarks`
+    WHERE hub_id = target_hub_id AND stream_name = 'raw_run_inventories'
+    LIMIT 1
+  ),
+  epoch_ts
+);
+
+SET rec_watermark = COALESCE(
+  (
+    SELECT watermark_partition_time
+    FROM `${project_id}.${dataset_id}.curation_watermarks`
+    WHERE hub_id = target_hub_id AND stream_name = 'raw_usage_records'
+    LIMIT 1
+  ),
+  epoch_ts
+);
+
+SET ue_watermark = COALESCE(
+  (
+    SELECT watermark_partition_time
+    FROM `${project_id}.${dataset_id}.curation_watermarks`
+    WHERE hub_id = target_hub_id AND stream_name = 'raw_usage_events'
+    LIMIT 1
+  ),
+  epoch_ts
+);
+
+SET le_watermark = COALESCE(
+  (
+    SELECT watermark_partition_time
+    FROM `${project_id}.${dataset_id}.curation_watermarks`
+    WHERE hub_id = target_hub_id AND stream_name = 'raw_lifecycle_events'
+    LIMIT 1
+  ),
+  epoch_ts
+);
+
+-- ============================================================================
+-- Part 1: Track 2 usage_records — count-verified atomic per-run release swap
+-- ============================================================================
+
+-- Scan recently loaded partitions (with overlap window) of both
+-- raw_run_inventories and raw_usage_records so a release whose inventory
+-- arrived before its final chunk is reconsidered once the chunk lands.
+CREATE TEMP TABLE recent_inventory_runs AS
+SELECT
+  run_id,
+  _PARTITIONTIME AS pt
+FROM `${project_id}.${dataset_id}.raw_run_inventories`
+WHERE (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(inv_watermark, INTERVAL overlap_hours HOUR))
+  AND run_id IS NOT NULL
+  AND run_id != '';
+
+CREATE TEMP TABLE recent_record_runs AS
+SELECT
+  run_id,
+  _PARTITIONTIME AS pt
+FROM `${project_id}.${dataset_id}.raw_usage_records`
+WHERE (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(rec_watermark, INTERVAL overlap_hours HOUR))
+  AND COALESCE(hub_id, target_hub_id) = target_hub_id
+  AND run_id IS NOT NULL
+  AND run_id != '';
+
+SET max_inv_pt = (SELECT MAX(pt) FROM recent_inventory_runs WHERE pt IS NOT NULL);
+SET max_rec_pt = (SELECT MAX(pt) FROM recent_record_runs WHERE pt IS NOT NULL);
+
+CREATE TEMP TABLE candidate_runs AS
+SELECT DISTINCT run_id FROM recent_inventory_runs
+UNION DISTINCT
+SELECT DISTINCT run_id FROM recent_record_runs;
+
+-- Deduplicate raw_run_inventories per (run_id, parser_version, inventory_seq)
+-- and retain only releases strictly newer than run_release_active and not
+-- already recorded in run_release_quarantine.
+CREATE TEMP TABLE eligible_inventories AS
+WITH deduped_inventories AS (
+  SELECT
+    run_id,
+    parser_version,
+    inventory_seq,
+    chunks,
+    final
+  FROM `${project_id}.${dataset_id}.raw_run_inventories`
+  WHERE run_id IN (SELECT run_id FROM candidate_runs)
+    AND parser_version IS NOT NULL
+    AND parser_version != ''
+    AND inventory_seq IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY run_id, parser_version, inventory_seq
+    ORDER BY _PARTITIONTIME ASC
+  ) = 1
+)
+SELECT
+  inv.run_id,
+  inv.parser_version,
+  inv.inventory_seq,
+  inv.chunks,
+  inv.final
+FROM deduped_inventories AS inv
+LEFT JOIN `${project_id}.${dataset_id}.run_release_active` AS act
+  ON act.hub_id = target_hub_id
+  AND act.run_id = inv.run_id
+LEFT JOIN `${project_id}.${dataset_id}.run_release_quarantine` AS q
+  ON q.hub_id = target_hub_id
+  AND q.run_id = inv.run_id
+  AND q.parser_version = inv.parser_version
+  AND q.inventory_seq = inv.inventory_seq
+WHERE q.run_id IS NULL
+  AND (
+    act.run_id IS NULL
+    OR parser_version_prefix(inv.parser_version) > parser_version_prefix(act.parser_version)
+    OR (
+      parser_version_prefix(inv.parser_version) = parser_version_prefix(act.parser_version)
+      AND parser_version_num(inv.parser_version) > parser_version_num(act.parser_version)
+    )
+    OR (
+      parser_version_prefix(inv.parser_version) = parser_version_prefix(act.parser_version)
+      AND parser_version_num(inv.parser_version) = parser_version_num(act.parser_version)
+      AND inv.parser_version > act.parser_version
+    )
+    OR (
+      parser_version_prefix(inv.parser_version) = parser_version_prefix(act.parser_version)
+      AND parser_version_num(inv.parser_version) = parser_version_num(act.parser_version)
+      AND inv.parser_version = act.parser_version
+      AND inv.inventory_seq > act.inventory_seq
+    )
+  );
+
+-- Deduplicate raw_usage_records for eligible runs on the deterministic row
+-- identity (run_id, parser_version, release_seq, chunk_id, row_ordinal) so
+-- at-least-once DTS loads or duplicate objects never inflate chunk counts or
+-- produce duplicate curated rows.
+CREATE TEMP TABLE deduped_raw_usage_records AS
+SELECT
+  schema_version,
+  harness,
+  parser_version,
+  session_id,
+  dedupe_key,
+  native_request_id,
+  event_ts,
+  capture_ts,
+  model,
+  model_source,
+  service_tier,
+  status,
+  calls,
+  input,
+  output,
+  cache_read,
+  cache_write,
+  cache_write_1h,
+  reasoning,
+  context_input_total,
+  input_derivation,
+  token_status,
+  reported_cost_micros,
+  reported_cost_currency,
+  reported_cost_source,
+  is_subagent,
+  subagent_id,
+  COALESCE(hub_id, target_hub_id) AS hub_id,
+  origin_hub_id,
+  project_id,
+  billing_user_id,
+  agent_id,
+  agent_slug,
+  parent_agent_id,
+  run_id,
+  launch_id,
+  harness_config,
+  harness_config_digest,
+  template,
+  template_digest,
+  labels,
+  release_seq,
+  chunk_id,
+  row_ordinal,
+  trajectory_gcs_uri
+FROM `${project_id}.${dataset_id}.raw_usage_records`
+WHERE run_id IN (SELECT DISTINCT run_id FROM eligible_inventories)
+  AND COALESCE(hub_id, target_hub_id) = target_hub_id
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY run_id, parser_version, release_seq, chunk_id, row_ordinal
+  ORDER BY _PARTITIONTIME ASC
+) = 1;
+
+CREATE TEMP TABLE chunk_actual_counts AS
+SELECT
+  run_id,
+  parser_version,
+  release_seq,
+  chunk_id,
+  COUNT(*) AS actual_row_count
+FROM deduped_raw_usage_records
+GROUP BY run_id, parser_version, release_seq, chunk_id;
+
+-- Count-verified completeness check: every listed chunk_id in an inventory must
+-- match COUNT(*) == expected_row_count in deduped_raw_usage_records. Empty
+-- chunks arrays (zero-row releases) satisfy completeness vacuously. Choose the
+-- highest complete (parser_version, inventory_seq) per run_id.
+CREATE TEMP TABLE complete_candidates AS
+WITH chunk_checks AS (
+  SELECT
+    inv.run_id,
+    inv.parser_version,
+    inv.inventory_seq,
+    CASE
+      WHEN ARRAY_LENGTH(inv.chunks) = 0 THEN TRUE
+      ELSE (
+        ch.chunk_id IS NOT NULL
+        AND ch.expected_row_count IS NOT NULL
+        AND COALESCE(ac.actual_row_count, 0) = ch.expected_row_count
+      )
+    END AS chunk_ok
+  FROM eligible_inventories AS inv
+  LEFT JOIN UNNEST(inv.chunks) AS ch
+  LEFT JOIN chunk_actual_counts AS ac
+    ON ac.run_id = inv.run_id
+    AND ac.parser_version = inv.parser_version
+    AND ac.release_seq = inv.inventory_seq
+    AND ac.chunk_id = ch.chunk_id
+)
+SELECT
+  run_id,
+  parser_version,
+  inventory_seq
+FROM chunk_checks
+GROUP BY run_id, parser_version, inventory_seq
+HAVING LOGICAL_AND(chunk_ok)
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY run_id
+  ORDER BY
+    parser_version_prefix(parser_version) DESC,
+    parser_version_num(parser_version) DESC,
+    parser_version DESC,
+    inventory_seq DESC
+) = 1;
+
+-- Materialize the candidate release rows restricted to chunks explicitly listed
+-- in each selected inventory, parsing timestamps per Amendment A1.
+CREATE TEMP TABLE selected_release_rows AS
+WITH selected_chunks AS (
+  SELECT
+    cc.run_id,
+    cc.parser_version,
+    cc.inventory_seq,
+    ch.chunk_id
+  FROM complete_candidates AS cc
+  JOIN eligible_inventories AS inv
+    ON inv.run_id = cc.run_id
+    AND inv.parser_version = cc.parser_version
+    AND inv.inventory_seq = cc.inventory_seq
+  JOIN UNNEST(inv.chunks) AS ch
+)
+SELECT
+  r.schema_version,
+  r.harness,
+  r.parser_version,
+  r.session_id,
+  r.dedupe_key,
+  r.native_request_id,
+  parse_ts_micros(r.event_ts) AS event_ts,
+  parse_ts_micros(r.capture_ts) AS capture_ts,
+  (
+    parse_ts_micros(r.event_ts) IS NULL
+    OR (
+      r.capture_ts IS NOT NULL
+      AND TRIM(r.capture_ts) != ''
+      AND parse_ts_micros(r.capture_ts) IS NULL
+    )
+  ) AS ts_invalid,
+  r.model,
+  r.model_source,
+  r.service_tier,
+  r.status,
+  r.calls,
+  r.input,
+  r.output,
+  r.cache_read,
+  r.cache_write,
+  r.cache_write_1h,
+  r.reasoning,
+  r.context_input_total,
+  r.input_derivation,
+  r.token_status,
+  r.reported_cost_micros,
+  r.reported_cost_currency,
+  r.reported_cost_source,
+  r.is_subagent,
+  r.subagent_id,
+  r.hub_id,
+  r.origin_hub_id,
+  r.project_id,
+  r.billing_user_id,
+  r.agent_id,
+  r.agent_slug,
+  r.parent_agent_id,
+  r.run_id,
+  r.launch_id,
+  r.harness_config,
+  r.harness_config_digest,
+  r.template,
+  r.template_digest,
+  r.labels,
+  r.release_seq,
+  r.chunk_id,
+  r.row_ordinal,
+  r.trajectory_gcs_uri
+FROM deduped_raw_usage_records AS r
+JOIN selected_chunks AS sc
+  ON sc.run_id = r.run_id
+  AND sc.parser_version = r.parser_version
+  AND sc.inventory_seq = r.release_seq
+  AND sc.chunk_id = r.chunk_id;
+
+-- Assert (run_id, dedupe_key) uniqueness and valid timestamps within each
+-- selected candidate release. Violations quarantine the release and preserve
+-- the prior active release.
+CREATE TEMP TABLE release_validation AS
+WITH dedupe_violations AS (
+  SELECT
+    run_id,
+    parser_version,
+    release_seq AS inventory_seq,
+    TRUE AS has_duplicate_dedupe_key
+  FROM selected_release_rows
+  GROUP BY run_id, parser_version, release_seq, dedupe_key
+  HAVING dedupe_key IS NULL OR dedupe_key = '' OR COUNT(*) > 1
+),
+dedupe_flags AS (
+  SELECT
+    run_id,
+    parser_version,
+    inventory_seq,
+    TRUE AS has_duplicate_dedupe_key
+  FROM dedupe_violations
+  GROUP BY run_id, parser_version, inventory_seq
+),
+ts_flags AS (
+  SELECT
+    run_id,
+    parser_version,
+    release_seq AS inventory_seq,
+    LOGICAL_OR(ts_invalid) AS has_invalid_timestamp
+  FROM selected_release_rows
+  GROUP BY run_id, parser_version, release_seq
+)
+SELECT
+  target_hub_id AS hub_id,
+  cc.run_id,
+  cc.parser_version,
+  cc.inventory_seq,
+  COALESCE(df.has_duplicate_dedupe_key, FALSE) AS has_duplicate_dedupe_key,
+  COALESCE(tf.has_invalid_timestamp, FALSE) AS has_invalid_timestamp
+FROM complete_candidates AS cc
+LEFT JOIN dedupe_flags AS df
+  ON df.run_id = cc.run_id
+  AND df.parser_version = cc.parser_version
+  AND df.inventory_seq = cc.inventory_seq
+LEFT JOIN ts_flags AS tf
+  ON tf.run_id = cc.run_id
+  AND tf.parser_version = cc.parser_version
+  AND tf.inventory_seq = cc.inventory_seq;
+
+CREATE TEMP TABLE quarantined_releases AS
+SELECT
+  hub_id,
+  run_id,
+  parser_version,
+  inventory_seq,
+  CASE
+    WHEN has_duplicate_dedupe_key AND has_invalid_timestamp THEN 'duplicate_dedupe_key,invalid_timestamp'
+    WHEN has_duplicate_dedupe_key THEN 'duplicate_dedupe_key'
+    ELSE 'invalid_timestamp'
+  END AS reason
+FROM release_validation
+WHERE has_duplicate_dedupe_key OR has_invalid_timestamp;
+
+CREATE TEMP TABLE valid_releases AS
+SELECT
+  hub_id,
+  run_id,
+  parser_version,
+  inventory_seq
+FROM release_validation
+WHERE NOT has_duplicate_dedupe_key
+  AND NOT has_invalid_timestamp;
+
+CREATE TEMP TABLE staged_valid_usage_records AS
+SELECT
+  r.schema_version,
+  r.harness,
+  r.parser_version,
+  r.session_id,
+  r.dedupe_key,
+  r.native_request_id,
+  r.event_ts,
+  r.capture_ts,
+  r.model,
+  r.model_source,
+  r.service_tier,
+  r.status,
+  r.calls,
+  r.input,
+  r.output,
+  r.cache_read,
+  r.cache_write,
+  r.cache_write_1h,
+  r.reasoning,
+  r.context_input_total,
+  r.input_derivation,
+  r.token_status,
+  r.reported_cost_micros,
+  r.reported_cost_currency,
+  r.reported_cost_source,
+  r.is_subagent,
+  r.subagent_id,
+  r.hub_id,
+  r.origin_hub_id,
+  r.project_id,
+  r.billing_user_id,
+  r.agent_id,
+  r.agent_slug,
+  r.parent_agent_id,
+  r.run_id,
+  r.launch_id,
+  r.harness_config,
+  r.harness_config_digest,
+  r.template,
+  r.template_digest,
+  r.labels,
+  r.release_seq,
+  r.chunk_id,
+  r.row_ordinal,
+  r.trajectory_gcs_uri
+FROM selected_release_rows AS r
+JOIN valid_releases AS vr
+  ON vr.run_id = r.run_id
+  AND vr.parser_version = r.parser_version
+  AND vr.inventory_seq = r.release_seq;
+
+SET changed_run_ids = ARRAY(SELECT run_id FROM valid_releases);
+
+-- ============================================================================
+-- Part 2: Track 1 usage_events — incremental dedupe on (hub_id, event_id)
+-- ============================================================================
+
+CREATE TEMP TABLE staged_usage_events AS
+SELECT
+  schema_version,
+  COALESCE(hub_id, target_hub_id) AS hub_id,
+  event_id,
+  run_id,
+  project_id,
+  agent_id,
+  billing_user_id,
+  broker_id,
+  harness,
+  model,
+  model_source,
+  usage_source,
+  source_kind,
+  source_identity,
+  native_request_id,
+  session_id_hash,
+  status,
+  calls,
+  input,
+  output,
+  cache_read,
+  cache_write,
+  cache_write_1h,
+  reasoning,
+  token_status,
+  malformed_fields,
+  reported_cost_micros,
+  reported_cost_currency,
+  reported_cost_source,
+  event_ts AS raw_event_ts,
+  parse_ts_micros(event_ts) AS event_ts,
+  parse_ts_micros(received_at) AS received_at,
+  (
+    parse_ts_micros(event_ts) IS NULL
+    OR (
+      received_at IS NOT NULL
+      AND TRIM(received_at) != ''
+      AND parse_ts_micros(received_at) IS NULL
+    )
+  ) AS ts_invalid,
+  producer_epoch,
+  producer_seq,
+  anomalous,
+  charged_group_ids,
+  relocated_from_hub_id,
+  _PARTITIONTIME AS pt
+FROM `${project_id}.${dataset_id}.raw_usage_events`
+WHERE (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(ue_watermark, INTERVAL overlap_hours HOUR))
+  AND COALESCE(hub_id, target_hub_id) = target_hub_id
+  AND event_id IS NOT NULL
+  AND event_id != ''
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY COALESCE(hub_id, target_hub_id), event_id
+  ORDER BY _PARTITIONTIME ASC
+) = 1;
+
+SET max_ue_pt = (SELECT MAX(pt) FROM staged_usage_events WHERE pt IS NOT NULL);
+
+-- ============================================================================
+-- Part 3: Lifecycle events — incremental dedupe on (hub_id, event_id)
+-- ============================================================================
+
+CREATE TEMP TABLE staged_lifecycle_events AS
+SELECT
+  schema_version,
+  event_type,
+  event_id,
+  producer_namespace,
+  event_ts AS raw_event_ts,
+  parse_ts_micros(event_ts) AS event_ts,
+  parse_ts_micros(observed_ts) AS observed_ts,
+  COALESCE(hub_id, target_hub_id) AS hub_id,
+  project_id,
+  agent_id,
+  incarnation_id,
+  launch_id,
+  broker_id,
+  producer_build,
+  harness_version,
+  transition,
+  transition_revision,
+  metadata_revision,
+  async_launch_id,
+  launch_owner,
+  end_reason,
+  error_code,
+  cause,
+  gap,
+  stop_kind,
+  delete_mode,
+  parse_ts_micros(run_changed_at) AS run_changed_at,
+  segment_metadata_revision,
+  adopted_from_launch_id,
+  parse_ts_micros(adopted_at) AS adopted_at,
+  adoption_source,
+  metadata,
+  (
+    parse_ts_micros(event_ts) IS NULL
+    OR (
+      observed_ts IS NOT NULL
+      AND TRIM(observed_ts) != ''
+      AND parse_ts_micros(observed_ts) IS NULL
+    )
+    OR (
+      run_changed_at IS NOT NULL
+      AND TRIM(run_changed_at) != ''
+      AND parse_ts_micros(run_changed_at) IS NULL
+    )
+    OR (
+      adopted_at IS NOT NULL
+      AND TRIM(adopted_at) != ''
+      AND parse_ts_micros(adopted_at) IS NULL
+    )
+  ) AS ts_invalid,
+  _PARTITIONTIME AS pt
+FROM `${project_id}.${dataset_id}.raw_lifecycle_events`
+WHERE (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(le_watermark, INTERVAL overlap_hours HOUR))
+  AND COALESCE(hub_id, target_hub_id) = target_hub_id
+  AND event_id IS NOT NULL
+  AND event_id != ''
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY COALESCE(hub_id, target_hub_id), event_id
+  ORDER BY _PARTITIONTIME ASC
+) = 1;
+
+SET max_le_pt = (SELECT MAX(pt) FROM staged_lifecycle_events WHERE pt IS NOT NULL);
+
+-- ============================================================================
+-- Part 4: Atomic transactional apply across all curated and state tables
+-- ============================================================================
+
+BEGIN
+  BEGIN TRANSACTION;
+
+  -- 4a. Record quarantined Track 2 releases (idempotent).
+  MERGE `${project_id}.${dataset_id}.run_release_quarantine` AS T
+  USING quarantined_releases AS S
+  ON T.hub_id = S.hub_id
+    AND T.run_id = S.run_id
+    AND T.parser_version = S.parser_version
+    AND T.inventory_seq = S.inventory_seq
+  WHEN NOT MATCHED BY TARGET THEN INSERT (
+    hub_id,
+    run_id,
+    parser_version,
+    inventory_seq,
+    reason,
+    detected_at
+  ) VALUES (
+    S.hub_id,
+    S.run_id,
+    S.parser_version,
+    S.inventory_seq,
+    S.reason,
+    run_ts
+  );
+
+  -- 4b. Atomically replace curated_usage_records for valid releases (including
+  -- deleting all prior facts on zero-row releases) and update run_release_active.
+  IF ARRAY_LENGTH(changed_run_ids) > 0 THEN
+    MERGE `${project_id}.${dataset_id}.curated_usage_records` AS T
+    USING staged_valid_usage_records AS S
+    ON T.hub_id = S.hub_id
+      AND T.run_id = S.run_id
+      AND T.dedupe_key = S.dedupe_key
+    WHEN MATCHED THEN UPDATE SET
+      schema_version = S.schema_version,
+      harness = S.harness,
+      parser_version = S.parser_version,
+      session_id = S.session_id,
+      native_request_id = S.native_request_id,
+      event_ts = S.event_ts,
+      capture_ts = S.capture_ts,
+      model = S.model,
+      model_source = S.model_source,
+      service_tier = S.service_tier,
+      status = S.status,
+      calls = S.calls,
+      input = S.input,
+      output = S.output,
+      cache_read = S.cache_read,
+      cache_write = S.cache_write,
+      cache_write_1h = S.cache_write_1h,
+      reasoning = S.reasoning,
+      context_input_total = S.context_input_total,
+      input_derivation = S.input_derivation,
+      token_status = S.token_status,
+      reported_cost_micros = S.reported_cost_micros,
+      reported_cost_currency = S.reported_cost_currency,
+      reported_cost_source = S.reported_cost_source,
+      is_subagent = S.is_subagent,
+      subagent_id = S.subagent_id,
+      origin_hub_id = S.origin_hub_id,
+      project_id = S.project_id,
+      billing_user_id = S.billing_user_id,
+      agent_id = S.agent_id,
+      agent_slug = S.agent_slug,
+      parent_agent_id = S.parent_agent_id,
+      launch_id = S.launch_id,
+      harness_config = S.harness_config,
+      harness_config_digest = S.harness_config_digest,
+      template = S.template,
+      template_digest = S.template_digest,
+      labels = S.labels,
+      release_seq = S.release_seq,
+      chunk_id = S.chunk_id,
+      row_ordinal = S.row_ordinal,
+      trajectory_gcs_uri = S.trajectory_gcs_uri
+    WHEN NOT MATCHED BY TARGET THEN INSERT (
+      schema_version,
+      harness,
+      parser_version,
+      session_id,
+      dedupe_key,
+      native_request_id,
+      event_ts,
+      capture_ts,
+      model,
+      model_source,
+      service_tier,
+      status,
+      calls,
+      input,
+      output,
+      cache_read,
+      cache_write,
+      cache_write_1h,
+      reasoning,
+      context_input_total,
+      input_derivation,
+      token_status,
+      reported_cost_micros,
+      reported_cost_currency,
+      reported_cost_source,
+      is_subagent,
+      subagent_id,
+      hub_id,
+      origin_hub_id,
+      project_id,
+      billing_user_id,
+      agent_id,
+      agent_slug,
+      parent_agent_id,
+      run_id,
+      launch_id,
+      harness_config,
+      harness_config_digest,
+      template,
+      template_digest,
+      labels,
+      release_seq,
+      chunk_id,
+      row_ordinal,
+      trajectory_gcs_uri
+    ) VALUES (
+      S.schema_version,
+      S.harness,
+      S.parser_version,
+      S.session_id,
+      S.dedupe_key,
+      S.native_request_id,
+      S.event_ts,
+      S.capture_ts,
+      S.model,
+      S.model_source,
+      S.service_tier,
+      S.status,
+      S.calls,
+      S.input,
+      S.output,
+      S.cache_read,
+      S.cache_write,
+      S.cache_write_1h,
+      S.reasoning,
+      S.context_input_total,
+      S.input_derivation,
+      S.token_status,
+      S.reported_cost_micros,
+      S.reported_cost_currency,
+      S.reported_cost_source,
+      S.is_subagent,
+      S.subagent_id,
+      S.hub_id,
+      S.origin_hub_id,
+      S.project_id,
+      S.billing_user_id,
+      S.agent_id,
+      S.agent_slug,
+      S.parent_agent_id,
+      S.run_id,
+      S.launch_id,
+      S.harness_config,
+      S.harness_config_digest,
+      S.template,
+      S.template_digest,
+      S.labels,
+      S.release_seq,
+      S.chunk_id,
+      S.row_ordinal,
+      S.trajectory_gcs_uri
+    )
+    WHEN NOT MATCHED BY SOURCE
+      AND T.hub_id = target_hub_id
+      AND T.run_id IN UNNEST(changed_run_ids)
+    THEN DELETE;
+
+    MERGE `${project_id}.${dataset_id}.run_release_active` AS T
+    USING valid_releases AS S
+    ON T.hub_id = S.hub_id
+      AND T.run_id = S.run_id
+    WHEN MATCHED THEN UPDATE SET
+      parser_version = S.parser_version,
+      inventory_seq = S.inventory_seq,
+      activated_at = run_ts
+    WHEN NOT MATCHED BY TARGET THEN INSERT (
+      hub_id,
+      run_id,
+      parser_version,
+      inventory_seq,
+      activated_at
+    ) VALUES (
+      S.hub_id,
+      S.run_id,
+      S.parser_version,
+      S.inventory_seq,
+      run_ts
+    );
+  END IF;
+
+  -- 4c. Quarantine usage_events / lifecycle_events with unparseable timestamps.
+  MERGE `${project_id}.${dataset_id}.curation_event_quarantine` AS T
+  USING (
+    SELECT
+      hub_id,
+      'usage_events' AS stream_name,
+      event_id,
+      'invalid_timestamp' AS reason,
+      raw_event_ts
+    FROM staged_usage_events
+    WHERE ts_invalid
+    UNION ALL
+    SELECT
+      hub_id,
+      'lifecycle_events' AS stream_name,
+      event_id,
+      'invalid_timestamp' AS reason,
+      raw_event_ts
+    FROM staged_lifecycle_events
+    WHERE ts_invalid
+  ) AS S
+  ON T.hub_id = S.hub_id
+    AND T.stream_name = S.stream_name
+    AND T.event_id = S.event_id
+    AND T.reason = S.reason
+  WHEN NOT MATCHED BY TARGET THEN INSERT (
+    hub_id,
+    stream_name,
+    event_id,
+    reason,
+    raw_event_ts,
+    detected_at
+  ) VALUES (
+    S.hub_id,
+    S.stream_name,
+    S.event_id,
+    S.reason,
+    S.raw_event_ts,
+    run_ts
+  );
+
+  -- 4d. Upsert deduplicated valid usage_events into curated_usage_events.
+  MERGE `${project_id}.${dataset_id}.curated_usage_events` AS T
+  USING (
+    SELECT
+      schema_version,
+      hub_id,
+      event_id,
+      run_id,
+      project_id,
+      agent_id,
+      billing_user_id,
+      broker_id,
+      harness,
+      model,
+      model_source,
+      usage_source,
+      source_kind,
+      source_identity,
+      native_request_id,
+      session_id_hash,
+      status,
+      calls,
+      input,
+      output,
+      cache_read,
+      cache_write,
+      cache_write_1h,
+      reasoning,
+      token_status,
+      malformed_fields,
+      reported_cost_micros,
+      reported_cost_currency,
+      reported_cost_source,
+      event_ts,
+      received_at,
+      producer_epoch,
+      producer_seq,
+      anomalous,
+      charged_group_ids,
+      relocated_from_hub_id
+    FROM staged_usage_events
+    WHERE NOT ts_invalid
+  ) AS S
+  ON T.hub_id = S.hub_id
+    AND T.event_id = S.event_id
+  WHEN NOT MATCHED BY TARGET THEN INSERT (
+    schema_version,
+    hub_id,
+    event_id,
+    run_id,
+    project_id,
+    agent_id,
+    billing_user_id,
+    broker_id,
+    harness,
+    model,
+    model_source,
+    usage_source,
+    source_kind,
+    source_identity,
+    native_request_id,
+    session_id_hash,
+    status,
+    calls,
+    input,
+    output,
+    cache_read,
+    cache_write,
+    cache_write_1h,
+    reasoning,
+    token_status,
+    malformed_fields,
+    reported_cost_micros,
+    reported_cost_currency,
+    reported_cost_source,
+    event_ts,
+    received_at,
+    producer_epoch,
+    producer_seq,
+    anomalous,
+    charged_group_ids,
+    relocated_from_hub_id
+  ) VALUES (
+    S.schema_version,
+    S.hub_id,
+    S.event_id,
+    S.run_id,
+    S.project_id,
+    S.agent_id,
+    S.billing_user_id,
+    S.broker_id,
+    S.harness,
+    S.model,
+    S.model_source,
+    S.usage_source,
+    S.source_kind,
+    S.source_identity,
+    S.native_request_id,
+    S.session_id_hash,
+    S.status,
+    S.calls,
+    S.input,
+    S.output,
+    S.cache_read,
+    S.cache_write,
+    S.cache_write_1h,
+    S.reasoning,
+    S.token_status,
+    S.malformed_fields,
+    S.reported_cost_micros,
+    S.reported_cost_currency,
+    S.reported_cost_source,
+    S.event_ts,
+    S.received_at,
+    S.producer_epoch,
+    S.producer_seq,
+    S.anomalous,
+    S.charged_group_ids,
+    S.relocated_from_hub_id
+  );
+
+  -- 4e. Upsert deduplicated valid lifecycle_events into curated_lifecycle_events.
+  MERGE `${project_id}.${dataset_id}.curated_lifecycle_events` AS T
+  USING (
+    SELECT
+      schema_version,
+      event_type,
+      event_id,
+      producer_namespace,
+      event_ts,
+      observed_ts,
+      hub_id,
+      project_id,
+      agent_id,
+      incarnation_id,
+      launch_id,
+      broker_id,
+      producer_build,
+      harness_version,
+      transition,
+      transition_revision,
+      metadata_revision,
+      async_launch_id,
+      launch_owner,
+      end_reason,
+      error_code,
+      cause,
+      gap,
+      stop_kind,
+      delete_mode,
+      run_changed_at,
+      segment_metadata_revision,
+      adopted_from_launch_id,
+      adopted_at,
+      adoption_source,
+      metadata
+    FROM staged_lifecycle_events
+    WHERE NOT ts_invalid
+  ) AS S
+  ON T.hub_id = S.hub_id
+    AND T.event_id = S.event_id
+  WHEN NOT MATCHED BY TARGET THEN INSERT (
+    schema_version,
+    event_type,
+    event_id,
+    producer_namespace,
+    event_ts,
+    observed_ts,
+    hub_id,
+    project_id,
+    agent_id,
+    incarnation_id,
+    launch_id,
+    broker_id,
+    producer_build,
+    harness_version,
+    transition,
+    transition_revision,
+    metadata_revision,
+    async_launch_id,
+    launch_owner,
+    end_reason,
+    error_code,
+    cause,
+    gap,
+    stop_kind,
+    delete_mode,
+    run_changed_at,
+    segment_metadata_revision,
+    adopted_from_launch_id,
+    adopted_at,
+    adoption_source,
+    metadata
+  ) VALUES (
+    S.schema_version,
+    S.event_type,
+    S.event_id,
+    S.producer_namespace,
+    S.event_ts,
+    S.observed_ts,
+    S.hub_id,
+    S.project_id,
+    S.agent_id,
+    S.incarnation_id,
+    S.launch_id,
+    S.broker_id,
+    S.producer_build,
+    S.harness_version,
+    S.transition,
+    S.transition_revision,
+    S.metadata_revision,
+    S.async_launch_id,
+    S.launch_owner,
+    S.end_reason,
+    S.error_code,
+    S.cause,
+    S.gap,
+    S.stop_kind,
+    S.delete_mode,
+    S.run_changed_at,
+    S.segment_metadata_revision,
+    S.adopted_from_launch_id,
+    S.adopted_at,
+    S.adoption_source,
+    S.metadata
+  );
+
+  -- 4f. Advance incremental watermarks monotonically (never move backwards).
+  MERGE `${project_id}.${dataset_id}.curation_watermarks` AS T
+  USING (
+    SELECT target_hub_id AS hub_id, 'raw_run_inventories' AS stream_name, max_inv_pt AS watermark_partition_time
+    WHERE max_inv_pt IS NOT NULL
+    UNION ALL
+    SELECT target_hub_id AS hub_id, 'raw_usage_records' AS stream_name, max_rec_pt AS watermark_partition_time
+    WHERE max_rec_pt IS NOT NULL
+    UNION ALL
+    SELECT target_hub_id AS hub_id, 'raw_usage_events' AS stream_name, max_ue_pt AS watermark_partition_time
+    WHERE max_ue_pt IS NOT NULL
+    UNION ALL
+    SELECT target_hub_id AS hub_id, 'raw_lifecycle_events' AS stream_name, max_le_pt AS watermark_partition_time
+    WHERE max_le_pt IS NOT NULL
+  ) AS S
+  ON T.hub_id = S.hub_id
+    AND T.stream_name = S.stream_name
+  WHEN MATCHED THEN UPDATE SET
+    watermark_partition_time = GREATEST(T.watermark_partition_time, S.watermark_partition_time),
+    updated_at = run_ts
+  WHEN NOT MATCHED BY TARGET THEN INSERT (
+    hub_id,
+    stream_name,
+    watermark_partition_time,
+    updated_at
+  ) VALUES (
+    S.hub_id,
+    S.stream_name,
+    S.watermark_partition_time,
+    run_ts
+  );
+
+  COMMIT TRANSACTION;
+EXCEPTION WHEN ERROR THEN
+  ROLLBACK TRANSACTION;
+  RAISE;
+END;

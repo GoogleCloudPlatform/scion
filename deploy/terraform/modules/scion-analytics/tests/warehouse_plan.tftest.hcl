@@ -258,6 +258,14 @@ run "warehouse_enabled_iam_grantees_and_least_privilege" {
   }
 
   override_resource {
+    target = google_service_account.warehouse_curation
+    values = {
+      email = "sc-hub-prod-1-1f9f78-cur@example-project.iam.gserviceaccount.com"
+      name  = "projects/example-project/serviceAccounts/sc-hub-prod-1-1f9f78-cur@example-project.iam.gserviceaccount.com"
+    }
+  }
+
+  override_resource {
     target = google_service_account.converter
     values = {
       email = "sc-hub-prod-1-1f9f78-conv@example-project.iam.gserviceaccount.com"

@@ -70,3 +70,18 @@ output "warehouse_transfer_iam_condition_expression" {
   description = "Prefix-scoped GCS IAM condition expression applied to the BigQuery DTS transfer service account, or null when enable_warehouse = false."
   value       = var.enable_warehouse ? local.warehouse_viewer_condition_expression : null
 }
+
+output "warehouse_curated_table_ids" {
+  description = "Map of curated and curation-state table keys to BigQuery table IDs (empty map when enable_warehouse = false)."
+  value       = { for k, t in google_bigquery_table.curated : k => t.table_id }
+}
+
+output "warehouse_curation_transfer_config_name" {
+  description = "Resource name of the BigQuery curation scheduled query DTS config, or null when enable_warehouse = false."
+  value       = var.enable_warehouse ? google_bigquery_data_transfer_config.curate[0].name : null
+}
+
+output "warehouse_curation_service_account_email" {
+  description = "Email of the dedicated BigQuery curation scheduled query service account, or null when enable_warehouse = false."
+  value       = var.enable_warehouse ? google_service_account.warehouse_curation[0].email : null
+}

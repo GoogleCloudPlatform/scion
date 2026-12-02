@@ -1,0 +1,38 @@
+[
+  {
+    "name": "hub_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Hub identifier."
+  },
+  {
+    "name": "stream_name",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Event stream name (usage_events or lifecycle_events)."
+  },
+  {
+    "name": "event_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Event identifier from the raw record, if present."
+  },
+  {
+    "name": "reason",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Machine-readable quarantine reason (e.g. invalid_timestamp)."
+  },
+  {
+    "name": "raw_event_ts",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Original raw event_ts string that failed parsing or accompanied an unparseable timestamp."
+  },
+  {
+    "name": "detected_at",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "UTC timestamp when the quarantine condition was detected."
+  }
+]
