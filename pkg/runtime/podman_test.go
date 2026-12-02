@@ -730,16 +730,33 @@ func TestPodmanSupportsHostGateway(t *testing.T) {
 	}
 
 	t.Run("json probe timeout still allows --version fallback with fresh timeout", func(t *testing.T) {
-		mockPodman := filepath.Join(t.TempDir(), "mock-podman")
-		script := "#!/bin/sh\n" +
-			"if [ \"$1\" = \"version\" ]; then sleep 2; exit 0; fi\n" +
-			"echo 'podman version 4.3.1'\n"
-		if err := os.WriteFile(mockPodman, []byte(script), 0o755); err != nil {
-			t.Fatalf("failed to write mock podman: %v", err)
-		}
-		got := probePodmanHostGatewayWithTimeout(context.Background(), mockPodman, "", 100*time.Millisecond)
+		var calls int
+		got := probePodmanHostGatewayWithRunner(context.Background(), "podman", "", 200*time.Millisecond, func(ctx context.Context, _ string, args ...string) (string, error) {
+			calls++
+			if len(args) > 0 && args[0] == "version" {
+				if _, ok := ctx.Deadline(); !ok {
+					t.Errorf("json version probe missing deadline")
+					return "", errors.New("missing deadline")
+				}
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			if len(args) == 0 || args[0] != "--version" {
+				t.Errorf("unexpected fallback args %v, want [--version]", args)
+			}
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if _, ok := ctx.Deadline(); !ok {
+				t.Errorf("fallback --version probe missing deadline")
+			}
+			return "podman version 4.3.1\n", nil
+		})
 		if got {
-			t.Errorf("probePodmanHostGatewayWithTimeout() = true, want false (fallback --version should run with fresh timeout after json probe times out)")
+			t.Errorf("probePodmanHostGatewayWithRunner() = true, want false (fallback --version should run with fresh timeout after json probe times out)")
+		}
+		if calls != 2 {
+			t.Errorf("runner called %d times, want 2 (json probe + --version fallback)", calls)
 		}
 	})
 }
