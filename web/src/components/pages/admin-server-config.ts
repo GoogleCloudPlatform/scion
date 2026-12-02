@@ -52,7 +52,6 @@ import {
   filterPayloadToScope,
   revisionsFromMetadata,
 } from '../../shared/settings-dirty.js';
-export { filterPayloadToScope } from '../../shared/settings-dirty.js';
 import { diffPayload } from '../../shared/settings-diff.js';
 import type {
   SettingsConflict,
@@ -5449,9 +5448,19 @@ export class ScionPageAdminServerConfig extends LitElement {
     return html`<h3 class="section-title">${title}</h3>`;
   }
 
+  /**
+   * Human-readable field list for stored sections whose fields span multiple
+   * UI cards, shown in the Reset to bootstrap confirmation dialog.
+   */
+  private static readonly SECTION_RESET_FIELDS: Record<string, string> = {
+    access: 'User Access Mode, Default User Role, Admin Emails, and Authorized Domains',
+  };
+
   /** Renders the reset confirmation dialog. */
   private renderResetConfirmDialog(): typeof nothing | ReturnType<typeof html> {
     if (!this.resetConfirmSection) return nothing;
+    const affectedFields =
+      ScionPageAdminServerConfig.SECTION_RESET_FIELDS[this.resetConfirmSection];
     return html`
       <sl-dialog
         label="Reset to Bootstrap"
@@ -5461,8 +5470,11 @@ export class ScionPageAdminServerConfig extends LitElement {
         }}
       >
         <div class="reset-confirm-text">
-          This will revert the <strong>${this.resetConfirmSection}</strong> section to its
-          deployment-provided values. Any admin-set values in this section will be lost. Continue?
+          This will revert the <strong>${this.resetConfirmSection}</strong> section${affectedFields
+            ? html` (${affectedFields})`
+            : nothing}
+          to its deployment-provided values. Any admin-set values in this section will be lost.
+          Continue?
         </div>
         <sl-button
           slot="footer"
@@ -9896,8 +9908,9 @@ export class ScionPageAdminServerConfig extends LitElement {
           <div class="form-field full-width">
             <label>Admin Emails</label>
             <span class="hint"
-              >Comma-separated list of email addresses to auto-promote to admin. Stored in the
-              <code>access</code> section alongside User Access Mode and Authorized Domains.</span
+              >Comma-separated list of email addresses to auto-promote to admin. Saved together with
+              User Access Mode and Authorized Domains; Reset to bootstrap on User Access Mode also
+              resets it.</span
             >
             ${this.renderFieldValue(
               'server.hub.admin_emails',

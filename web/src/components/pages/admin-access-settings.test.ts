@@ -14,10 +14,13 @@
  * limitations under the License.
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import type { ScionPageAdminAccessSettings } from './admin-access-settings.js';
 import type { ScionPageAdminServerConfig } from './admin-server-config.js';
-import { SERVER_CONFIG_LAYOUT, filterPayloadToScope } from './admin-server-config.js';
+import { SERVER_CONFIG_LAYOUT } from './admin-server-config.js';
+import { filterPayloadToScope } from '../../shared/settings-dirty.js';
 import { clearAdminStatus } from '../../client/admin-status.js';
 import { sectionPathsFromSchema } from '../../shared/settings-save-errors.js';
 import {
@@ -93,8 +96,8 @@ function makeConfig(overrides: Record<string, unknown> = {}) {
     settings_tier: 'db',
     layer0_editable: false,
     section_metadata: {
-      access: { source: 'db', revision: 4 },
-      endpoints: { source: 'db', revision: 5 },
+      access: { source: 'db', origin: 'managed', revision: 4 },
+      endpoints: { source: 'db', origin: 'managed', revision: 5 },
       agent_secrets: { source: 'db', revision: 1 },
       broker_policy: { source: 'db', revision: 1 },
       gcp_iam: { source: 'db', revision: 2 },
@@ -217,6 +220,16 @@ describe('Access Settings permissions and filterPayloadToScope', () => {
   it('registers Access Settings permissions in NAV_PERMISSION_MAP and ROUTE_PERMISSION_MAP', () => {
     expect(NAV_PERMISSION_MAP['/admin/access-settings']).toEqual(['hub.config.read']);
     expect(ROUTE_PERMISSION_MAP['scion-page-admin-access-settings']).toEqual(['hub.config.read']);
+  });
+
+  it('registers Access Settings route and ADMIN_ROUTES guard in client/main.ts', () => {
+    const mainSrc = readFileSync(resolve(process.cwd(), 'src/client/main.ts'), 'utf8');
+    expect(mainSrc).toMatch(
+      /pattern:\s*\/\^\\\/admin\\\/access-settings\$\/,[\s\S]*?tag:\s*'scion-page-admin-access-settings'/
+    );
+    const adminRoutesMatch = mainSrc.match(/const ADMIN_ROUTES\s*=\s*new Set\(\[([\s\S]*?)\]\);/);
+    expect(adminRoutesMatch).not.toBeNull();
+    expect(adminRoutesMatch![1]).toContain("'scion-page-admin-access-settings'");
   });
 
   it('denies route access to users without hub.config.read and allows holders', () => {
@@ -516,7 +529,7 @@ describe('scion-page-admin-access-settings', () => {
     expect(saved).toBe(true);
   });
 
-  it('resets User Access Mode section to bootstrap via DELETE /sections/access', async () => {
+  it('resets User Access Mode via the rendered Reset to bootstrap button and warns about Admin Emails before confirming', async () => {
     let resetSection: string | null = null;
     const el = await mountAccess(makeConfig(), {
       onDeleteSection: (sec) => {
@@ -525,9 +538,37 @@ describe('scion-page-admin-access-settings', () => {
       },
     });
 
-    await (el as unknown as { handleResetSection(name: string): Promise<void> }).handleResetSection(
-      'access'
+    const root = el.shadowRoot!;
+    const signinPanel = root.querySelector('sl-tab-panel[name="signin"]')!;
+    const userAccessSection = Array.from(signinPanel.querySelectorAll('.section')).find((s) =>
+      s.textContent?.includes('User Access Mode')
     );
+    expect(userAccessSection).toBeDefined();
+
+    const resetTrigger = Array.from(userAccessSection!.querySelectorAll('sl-button')).find((b) =>
+      b.textContent?.includes('Reset to bootstrap')
+    ) as HTMLElement | undefined;
+    expect(resetTrigger).toBeDefined();
+
+    resetTrigger!.click();
+    await flush(el);
+
+    const dialog = root.querySelector('sl-dialog[label="Reset to Bootstrap"]');
+    expect(dialog).not.toBeNull();
+    const dialogText = dialog!.querySelector('.reset-confirm-text')?.textContent ?? '';
+    expect(dialogText).toContain('User Access Mode');
+    expect(dialogText).toContain('Default User Role');
+    expect(dialogText).toContain('Admin Emails');
+    expect(dialogText).toContain('Authorized Domains');
+    expect(resetSection).toBeNull();
+
+    const confirmBtn = Array.from(dialog!.querySelectorAll('sl-button')).find(
+      (b) => b.textContent?.trim() === 'Reset'
+    ) as HTMLElement | undefined;
+    expect(confirmBtn).toBeDefined();
+    confirmBtn!.click();
+    await flush(el);
+
     expect(resetSection).toBe('access');
   });
 

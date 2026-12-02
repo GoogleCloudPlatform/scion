@@ -39,6 +39,7 @@ describe('app-shell page title with a query string', () => {
     expect(titleFor('/agents')).toBe('Agents');
     expect(titleFor('/agents?phase=running')).toBe('Agents');
     expect(titleFor('/admin/users?q=ann&page=2')).toBe('Users');
+    expect(titleFor('/admin/access-settings')).toBe('Access Settings');
     expect(titleFor('/admin/operations-settings')).toBe('Operations Settings');
     expect(titleFor('/admin/monitoring')).toBe('Monitoring');
     expect(titleFor('/admin/monitoring/health')).toBe('Monitoring');
