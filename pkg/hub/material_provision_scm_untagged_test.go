@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/scm"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -219,23 +220,16 @@ func TestSCMSkillProvidersForRefs(t *testing.T) {
 	assert.Empty(t, scmSkillProvidersForRefs(ghOnly))
 }
 
-type scmPrecheckBrokerStore struct {
-	store.Store
-	broker *store.RuntimeBroker
-	calls  int
-}
-
-func (s *scmPrecheckBrokerStore) GetRuntimeBroker(_ context.Context, _ string) (*store.RuntimeBroker, error) {
-	s.calls++
-	return s.broker, nil
-}
-
 func TestSCMSkillProviderPrecheck_ExperimentOffNoOp(t *testing.T) {
-	st := &scmPrecheckBrokerStore{
-		broker: &store.RuntimeBroker{
-			ID:           "broker-1",
-			Name:         "old-broker",
-			Capabilities: &store.BrokerCapabilities{SCMSkillProviders: nil},
+	calls := 0
+	st := &hubstorefakes.HookStore{
+		OnGetRuntimeBroker: func(_ context.Context, _ string) (*store.RuntimeBroker, error) {
+			calls++
+			return &store.RuntimeBroker{
+				ID:           "broker-1",
+				Name:         "old-broker",
+				Capabilities: &store.BrokerCapabilities{SCMSkillProviders: nil},
+			}, nil
 		},
 	}
 	d, _ := newProvisionCredsDispatcher(nil)
@@ -245,7 +239,7 @@ func TestSCMSkillProviderPrecheck_ExperimentOffNoOp(t *testing.T) {
 
 	// Experiment off (provider nil): must return nil without querying the broker.
 	require.NoError(t, d.scmSkillProviderPrecheck(context.Background(), agent))
-	assert.Zero(t, st.calls, "experiment-off precheck must not query store")
+	assert.Zero(t, calls, "experiment-off precheck must not query store")
 
 	// Control: with experiment enabled on the exact same dispatcher and old broker,
 	// precheck must refuse with LaunchCodeSkillSchemeUnsupportedByBroker.
@@ -255,5 +249,5 @@ func TestSCMSkillProviderPrecheck_ExperimentOffNoOp(t *testing.T) {
 	var refusal *RuntimeTargetRefusal
 	require.ErrorAs(t, err, &refusal)
 	assert.Equal(t, api.LaunchCodeSkillSchemeUnsupportedByBroker, refusal.Code)
-	assert.Equal(t, 1, st.calls)
+	assert.Equal(t, 1, calls)
 }
