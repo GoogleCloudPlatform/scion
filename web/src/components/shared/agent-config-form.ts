@@ -728,7 +728,9 @@ function unpinnedTimezonePlaceholder(
     return DEFAULT_UNPINNED_TIMEZONE_PLACEHOLDER;
   }
   if (timezoneSource) {
-    const label = TIMEZONE_SOURCE_LABELS[timezoneSource] ?? timezoneSource;
+    const label = Object.hasOwn(TIMEZONE_SOURCE_LABELS, timezoneSource)
+      ? TIMEZONE_SOURCE_LABELS[timezoneSource]
+      : timezoneSource;
     return `Not pinned: currently ${resolvedTimezone} (from ${label})`;
   }
   return `Not pinned: currently ${resolvedTimezone}`;

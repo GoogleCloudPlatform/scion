@@ -999,7 +999,14 @@ describe('timezone in edit mode', () => {
     ],
     ['', 'none', 'Not pinned: currently UTC (from image default)'],
     ['Pacific/Auckland', 'template', 'Not pinned: currently Pacific/Auckland (from template)'],
-  ])(
+    ['UTC', 'toString', 'Not pinned: currently UTC (from toString)'],
+    ['UTC', undefined, 'Not pinned: currently UTC'],
+    [
+      '',
+      'user',
+      'Not pinned: resolved at start from a TZ setting (user, project, hub or broker), then the hub default, then UTC',
+    ],
+  ] as [string, string | undefined, string][])(
     'an unpinned agent with resolvedTimezone=%j and timezoneSource=%j shows %j',
     async (resolvedTimezone, timezoneSource, expected) => {
       const el = await mount('stopped', {
