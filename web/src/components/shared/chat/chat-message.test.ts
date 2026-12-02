@@ -2777,4 +2777,40 @@ describe('scion-chat-message reactions (ptone/scion#10495)', () => {
     const toolbarBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!;
     expect(el.shadowRoot!.activeElement).toBe(toolbarBtn);
   });
+
+  it('moves focus to the toolbar react trigger when toggling the last reaction chip directly via keyboard', async () => {
+    window.__SCION_FEATURES__ = { 'web.chat_reactions': true };
+    const el = await mount('Last chip direct toggle');
+    el.messageId = 'msg-last-chip';
+    el.canReact = true;
+    el.reactions = {
+      rev: 1,
+      items: [
+        {
+          emoji: '👍',
+          name: '+1',
+          count: 1,
+          mine: true,
+          actors: [{ kind: 'user', id: 'u1', name: 'Alice', reactedAt: '2026-12-01T18:00:00Z' }],
+        },
+      ],
+    };
+    await el.updateComplete;
+
+    el.addEventListener('reaction-toggle', () => {
+      el.reactions = { rev: 2, items: [] };
+    });
+
+    const chip = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '.reaction-chip[data-emoji="👍"]'
+    )!;
+    chip.focus();
+    // Keyboard activation dispatches click with detail === 0.
+    chip.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('.reactions')).toBeNull();
+    const toolbarBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('.msg-react-btn')!;
+    expect(el.shadowRoot!.activeElement).toBe(toolbarBtn);
+  });
 });

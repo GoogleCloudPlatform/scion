@@ -2955,7 +2955,7 @@ export class ScionChatMessage extends LitElement {
     .reaction-chip.mine {
       border-color: var(--scion-primary);
       background: var(--scion-primary-tint);
-      color: var(--scion-primary-700);
+      color: var(--scion-badge-primary-text);
       font-weight: 600;
     }
 
@@ -2967,7 +2967,7 @@ export class ScionChatMessage extends LitElement {
 
       .reaction-chip.mine:not(:disabled):hover {
         border-color: var(--scion-primary-hover);
-        background: var(--scion-primary-100);
+        background: var(--scion-badge-primary-bg);
       }
     }
 

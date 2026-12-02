@@ -87,6 +87,20 @@ async function setupReactionThreadMocks(
                   },
                 ],
               },
+              {
+                emoji: '🚀',
+                name: 'rocket',
+                count: 1,
+                mine: false,
+                actors: [
+                  {
+                    kind: 'user',
+                    id: 'user-grace',
+                    name: 'Grace Hopper',
+                    reactedAt: '2026-09-01T00:00:25Z',
+                  },
+                ],
+              },
             ],
           },
         },
@@ -220,6 +234,51 @@ function isPreexistingContrastNode(target: readonly unknown[]): boolean {
   return false;
 }
 
+/**
+ * Extract failing numeric contrast checks from axe's `results.incomplete`
+ * (for example single-character `.reaction-count` spans that axe reports under
+ * `shortTextContent` rather than `violations`). Skips entries without a numeric
+ * `contrastRatio` (such as `bgOverlap` or `nonBmp`) and applies the same narrow
+ * pre-existing baseline.
+ */
+function findIncompleteContrastFailures(
+  incomplete: ReadonlyArray<{
+    id: string;
+    nodes: ReadonlyArray<{
+      target: readonly unknown[];
+      any?: ReadonlyArray<{
+        data?: {
+          contrastRatio?: number;
+          expectedContrastRatio?: string | number;
+          fgColor?: string;
+          bgColor?: string;
+        } | null;
+      }>;
+    }>;
+  }>
+): string[] {
+  const failures: string[] = [];
+  for (const rule of incomplete) {
+    if (rule.id !== 'color-contrast') continue;
+    for (const node of rule.nodes) {
+      if (isPreexistingContrastNode(node.target)) continue;
+      for (const check of node.any ?? []) {
+        const data = check.data;
+        if (!data || typeof data.contrastRatio !== 'number' || data.contrastRatio <= 0) continue;
+        const expected =
+          typeof data.expectedContrastRatio === 'number'
+            ? data.expectedContrastRatio
+            : parseFloat(data.expectedContrastRatio ?? '');
+        if (!Number.isFinite(expected) || data.contrastRatio >= expected) continue;
+        failures.push(
+          `[incomplete color-contrast] ${JSON.stringify(node.target)}: ${data.contrastRatio}:1 < ${expected}:1 (fg ${data.fgColor ?? '?'} on bg ${data.bgColor ?? '?'})`
+        );
+      }
+    }
+  }
+  return failures;
+}
+
 async function assertNoSeriousAxeViolations(page: Page, contextLabel: string): Promise<void> {
   // Use a single light-DOM selector; axe-core pierces open shadow roots
   // automatically (passing a multi-element string array to `include()` is
@@ -253,6 +312,14 @@ async function assertNoSeriousAxeViolations(page: Page, contextLabel: string): P
       )
       .join('\n');
     expect(unexpected, `Axe violations (${contextLabel}):\n${summary}`).toHaveLength(0);
+  }
+
+  const incompleteContrast = findIncompleteContrastFailures(results.incomplete);
+  if (incompleteContrast.length > 0) {
+    expect(
+      incompleteContrast,
+      `Axe incomplete color-contrast failures (${contextLabel}):\n${incompleteContrast.join('\n')}`
+    ).toHaveLength(0);
   }
 }
 
