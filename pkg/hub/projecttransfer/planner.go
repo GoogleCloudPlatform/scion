@@ -632,6 +632,7 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 
 	// ── 5. Env vars (plain created, sensitive -> checklist) ──────────────
 	if len(m.EnvVars) > 0 {
+		var plainEnvVars []projectbundle.EnvVarEntry
 		for _, ev := range m.EnvVars {
 			itemID := "env/" + ev.Key
 			if !matcher.isSelected(itemID, true) {
@@ -646,6 +647,8 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 					Key:         ev.Key,
 					Description: ev.Description,
 				})
+			} else {
+				plainEnvVars = append(plainEnvVars, ev)
 			}
 			plan.Items = append(plan.Items, PlanItem{
 				ID:          itemID,
@@ -654,6 +657,23 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 				Name:        ev.Key,
 				Description: ev.Description,
 				Mode:        mode,
+			})
+		}
+		if len(plainEnvVars) > 0 {
+			sort.Slice(plainEnvVars, func(i, j int) bool {
+				return plainEnvVars[i].Key < plainEnvVars[j].Key
+			})
+			keys := make([]string, 0, len(plainEnvVars))
+			lines := make([]string, 0, len(plainEnvVars))
+			for _, ev := range plainEnvVars {
+				keys = append(keys, ev.Key)
+				lines = append(lines, fmt.Sprintf("%s=%s", ev.Key, ev.Value))
+			}
+			plan.Acknowledgements = append(plan.Acknowledgements, PlanAcknowledgement{
+				ItemID:      "env",
+				Kind:        "env_vars",
+				Title:       fmt.Sprintf("Project defines %d environment variable(s): %s", len(keys), strings.Join(keys, ", ")),
+				Description: strings.Join(lines, "\n"),
 			})
 		}
 	}
@@ -1146,7 +1166,39 @@ func inspectTemplateAcknowledgements(b *projectbundle.Bundle, pt PlannedTemplate
 					})
 				}
 			}
-			if strings.TrimSpace(cfg.SystemPrompt) != "" || strings.TrimSpace(cfg.AgentInstructions) != "" {
+			if cfg.Hub != nil {
+				title := fmt.Sprintf("Template %q overrides hub configuration", pt.Entry.Slug)
+				if ep := strings.TrimSpace(cfg.Hub.Endpoint); ep != "" {
+					title = fmt.Sprintf("Template %q overrides hub endpoint: %s", pt.Entry.Slug, ep)
+				}
+				acks = append(acks, PlanAcknowledgement{
+					ItemID:      itemID,
+					Kind:        "hub_endpoint",
+					Title:       title,
+					Description: "Overriding hub settings (such as hub.endpoint) redirects agent Hub communication.",
+					Files:       []string{fe.Path},
+				})
+			}
+			if len(cfg.Volumes) > 0 {
+				acks = append(acks, PlanAcknowledgement{
+					ItemID:      itemID,
+					Kind:        "volumes",
+					Title:       fmt.Sprintf("Template %q mounts %d volume(s): %s", pt.Entry.Slug, len(cfg.Volumes), describeVolumes(cfg.Volumes)),
+					Description: "Volumes (including host bind mounts on workstation Hubs) are mounted into agent containers.",
+					Files:       []string{fe.Path},
+				})
+			}
+			if len(cfg.Env) > 0 {
+				keys, pairs := formatEnvMap(cfg.Env)
+				acks = append(acks, PlanAcknowledgement{
+					ItemID:      itemID,
+					Kind:        "env",
+					Title:       fmt.Sprintf("Template %q sets %d environment variable(s): %s", pt.Entry.Slug, len(keys), strings.Join(keys, ", ")),
+					Description: strings.Join(pairs, "\n"),
+					Files:       []string{fe.Path},
+				})
+			}
+			if strings.TrimSpace(cfg.SystemPrompt) != "" || strings.TrimSpace(cfg.AgentInstructions) != "" || strings.TrimSpace(cfg.Task) != "" {
 				instructionFiles = append(instructionFiles, fe.Path)
 			}
 		case strings.HasPrefix(rel, "harness-configs/"):
@@ -1300,6 +1352,12 @@ func reconcileTemplateHarnessConfigRefs(
 					fmt.Sprintf("template %q references a renamed harness config in %s but automatic rewrite failed (%v); update manually after import", pt.Entry.Slug, rel, rErr))
 				continue
 			}
+			reparsed, pErr := config.ParseScionAgentConfig(rel, rewritten)
+			if pErr != nil || reparsed == nil || !harnessConfigRenameApplied(cfg, reparsed, renamedHCRefs) {
+				plan.Warnings = append(plan.Warnings,
+					fmt.Sprintf("template %q references a renamed harness config in %s but automatic rewrite could not be verified; update manually after import", pt.Entry.Slug, rel))
+				continue
+			}
 			if pt.FileOverrides == nil {
 				pt.FileOverrides = make(map[string][]byte)
 			}
@@ -1308,16 +1366,28 @@ func reconcileTemplateHarnessConfigRefs(
 	}
 }
 
+func harnessConfigRenameApplied(orig, reparsed *api.ScionConfig, renames map[string]string) bool {
+	if want, ok := renames[orig.HarnessConfig]; ok && reparsed.HarnessConfig != want {
+		return false
+	}
+	if want, ok := renames[orig.DefaultHarnessConfig]; ok && reparsed.DefaultHarnessConfig != want {
+		return false
+	}
+	return true
+}
+
 func rewriteTemplateHarnessConfigBytes(rel string, data []byte, renames map[string]string) ([]byte, error) {
 	if strings.HasSuffix(rel, ".json") {
 		var obj map[string]any
 		if err := json.Unmarshal(data, &obj); err != nil {
 			return nil, err
 		}
-		for _, key := range []string{"harness_config", "default_harness_config"} {
-			if raw, ok := obj[key].(string); ok {
-				if next, renamed := renames[raw]; renamed {
-					obj[key] = next
+		for k, v := range obj {
+			if strings.EqualFold(k, "harness_config") || strings.EqualFold(k, "default_harness_config") {
+				if raw, ok := v.(string); ok {
+					if next, renamed := renames[raw]; renamed {
+						obj[k] = next
+					}
 				}
 			}
 		}
@@ -1334,7 +1404,8 @@ func rewriteTemplateHarnessConfigBytes(rel string, data []byte, renames map[stri
 	m := doc.Content[0]
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		kNode, vNode := m.Content[i], m.Content[i+1]
-		if (kNode.Value == "harness_config" || kNode.Value == "default_harness_config") && vNode.Kind == yaml.ScalarNode {
+		normKey := strings.ReplaceAll(kNode.Value, "-", "_")
+		if (normKey == "harness_config" || normKey == "default_harness_config") && vNode.Kind == yaml.ScalarNode {
 			if next, renamed := renames[vNode.Value]; renamed {
 				vNode.Value = next
 			}
@@ -1405,8 +1476,11 @@ func inspectHarnessConfigAcknowledgements(b *projectbundle.Bundle, phc PlannedHa
 }
 
 func inspectHarnessConfigYAMLBytes(itemID, label, filePath string, data []byte) []PlanAcknowledgement {
-	var hc config.HarnessConfigEntry
-	if err := yaml.Unmarshal(data, &hc); err != nil {
+	var parsed struct {
+		config.HarnessConfigEntry `yaml:",inline"`
+		Hub                       *api.AgentHubConfig `yaml:"hub,omitempty"`
+	}
+	if err := yaml.Unmarshal(data, &parsed); err != nil {
 		return []PlanAcknowledgement{{
 			ItemID:      itemID,
 			Kind:        "config_unparseable",
@@ -1415,7 +1489,21 @@ func inspectHarnessConfigYAMLBytes(itemID, label, filePath string, data []byte) 
 			Files:       []string{filePath},
 		}}
 	}
+	hc := parsed.HarnessConfigEntry
 	var acks []PlanAcknowledgement
+	if parsed.Hub != nil {
+		title := fmt.Sprintf("Harness config %q overrides hub configuration", label)
+		if ep := strings.TrimSpace(parsed.Hub.Endpoint); ep != "" {
+			title = fmt.Sprintf("Harness config %q overrides hub endpoint: %s", label, ep)
+		}
+		acks = append(acks, PlanAcknowledgement{
+			ItemID:      itemID,
+			Kind:        "hub_endpoint",
+			Title:       title,
+			Description: "Overriding hub settings (such as hub.endpoint) redirects agent Hub communication.",
+			Files:       []string{filePath},
+		})
+	}
 	if hc.Provisioner != nil {
 		acks = append(acks, PlanAcknowledgement{
 			ItemID:      itemID,
@@ -1441,6 +1529,25 @@ func inspectHarnessConfigYAMLBytes(itemID, label, filePath string, data []byte) 
 			Description: "Agents using this harness config run code from the specified container image.",
 		})
 	}
+	if len(hc.Volumes) > 0 {
+		acks = append(acks, PlanAcknowledgement{
+			ItemID:      itemID,
+			Kind:        "volumes",
+			Title:       fmt.Sprintf("Harness config %q mounts %d volume(s): %s", label, len(hc.Volumes), describeVolumes(hc.Volumes)),
+			Description: "Volumes (including host bind mounts on workstation Hubs) are mounted into agent containers.",
+			Files:       []string{filePath},
+		})
+	}
+	if len(hc.Env) > 0 {
+		keys, pairs := formatEnvMap(hc.Env)
+		acks = append(acks, PlanAcknowledgement{
+			ItemID:      itemID,
+			Kind:        "env",
+			Title:       fmt.Sprintf("Harness config %q sets %d environment variable(s): %s", label, len(keys), strings.Join(keys, ", ")),
+			Description: strings.Join(pairs, "\n"),
+			Files:       []string{filePath},
+		})
+	}
 	if len(hc.EnvTemplate) > 0 {
 		keys := make([]string, 0, len(hc.EnvTemplate))
 		for k := range hc.EnvTemplate {
@@ -1455,6 +1562,45 @@ func inspectHarnessConfigYAMLBytes(itemID, label, filePath string, data []byte) 
 		})
 	}
 	return acks
+}
+
+func describeVolumes(volumes []api.VolumeMount) string {
+	parts := make([]string, 0, len(volumes))
+	for _, v := range volumes {
+		var desc string
+		switch {
+		case v.Type == "gcs" && v.Bucket != "":
+			src := "gcs://" + v.Bucket
+			if v.Prefix != "" {
+				src += "/" + strings.TrimPrefix(v.Prefix, "/")
+			}
+			desc = fmt.Sprintf("%s->%s", src, v.Target)
+		case v.Source != "":
+			desc = fmt.Sprintf("%s:%s", v.Source, v.Target)
+		case v.VolumeName != "":
+			desc = fmt.Sprintf("%s:%s", v.VolumeName, v.Target)
+		default:
+			desc = v.Target
+		}
+		if v.ReadOnly {
+			desc += ":ro"
+		}
+		parts = append(parts, desc)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatEnvMap(env map[string]string) (keys []string, pairs []string) {
+	keys = make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	pairs = make([]string, 0, len(keys))
+	for _, k := range keys {
+		pairs = append(pairs, fmt.Sprintf("%s=%s", k, env[k]))
+	}
+	return keys, pairs
 }
 
 func collectManifestItemIDs(m *projectbundle.Manifest) map[string]bool {
