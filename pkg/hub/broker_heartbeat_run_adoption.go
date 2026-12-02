@@ -285,7 +285,7 @@ func (s *Server) classifyReportedRuns(ctx context.Context, brokerID string, o *o
 	if a.RunIDUpdatedAt == nil || now.Sub(*a.RunIDUpdatedAt) < quiet {
 		return
 	}
-	if deletionActive(a) || reincarnationInFlight(a) || s.lifecycleOps.active(a.ID) {
+	if a.DeletionHoldsRow(now) || reincarnationInFlight(a) || s.lifecycleOps.active(a.ID) {
 		return
 	}
 	starts, err := report.pendingStarts(ctx, s, brokerID)

@@ -363,7 +363,7 @@ func (s *Server) ReconcileStaleProjectQuotaReservations(ctx context.Context) {
 			}
 			continue
 		}
-		if !agentHoldsBrokerCapacity(agent) && time.Since(res.CreatedAt) >= reconcileMinReservationAge {
+		if !agentHoldsBrokerCapacity(agent) && (agent.IsUnderCaptureHold() || time.Since(res.CreatedAt) >= reconcileMinReservationAge) {
 			if s.releaseObservedIdleReservation(ctx, def.ID, agent, res) {
 				released++
 				continue
