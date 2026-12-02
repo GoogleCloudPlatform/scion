@@ -7,7 +7,7 @@
 #     streams and `dt=*/*.jsonl.gz` for Hub-exported streams). The static
 #     prefix before the first `*` (`<hub_id>/analytics/v1/<stream>/dt=`) stays
 #     strictly under `<hub_id>/analytics/v1/` for `objectListPrefix` IAM.
-#   - Incremental `WRITE_APPEND` tracks GCS last-modified timestamps; because
+#   - Incremental `APPEND` tracks GCS last-modified timestamps; because
 #     Tier A objects are written with `ifGenerationMatch=0` (immutable), each
 #     object is loaded once without a minimum-file-age parameter.
 #   - `ignore_unknown_values = "true"` allows additive producer schema changes
@@ -29,7 +29,7 @@ resource "google_bigquery_data_transfer_config" "raw_gcs" {
     data_path_template              = "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/${each.value.prefix}/${each.value.file_glob}"
     destination_table_name_template = each.key
     file_format                     = "JSON"
-    write_disposition               = "WRITE_APPEND"
+    write_disposition               = "APPEND"
     ignore_unknown_values           = "true"
     max_bad_records                 = "0"
   }

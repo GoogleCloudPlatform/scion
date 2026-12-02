@@ -100,6 +100,14 @@ provisions **only the raw landing layer** for one hub (`var.hub_id`):
 - **Dataset:** `google_bigquery_dataset.warehouse[0]` (default ID
   `scion_analytics_<slug>_<hash6>`, location `coalesce(var.warehouse_location, var.region)`).
   Respects `var.deletion_protection` via `delete_contents_on_destroy = !var.deletion_protection`.
+  > **Warning (`deletion_protection = false` default):** with the default
+  > `deletion_protection = false`, flipping `enable_warehouse` from `true` to
+  > `false` or running `terraform destroy` drops the dataset, all raw tables,
+  > and all loaded raw data. Because incremental DTS `APPEND` transfers track
+  > previously transferred object modification times and will not re-load
+  > objects already transferred by an existing config, recovering dropped raw
+  > data requires a fresh backfill from GCS. Set `deletion_protection = true`
+  > for production warehouses.
 - **Raw tables** (`google_bigquery_table.raw`), each ingestion-time `DAY`
   partitioned (`_PARTITIONTIME`) with `deletion_protection = var.deletion_protection`
   and an explicit checked-in JSON schema under `schemas/` (verified against the
@@ -115,9 +123,10 @@ provisions **only the raw landing layer** for one hub (`var.hub_id`):
   - `run_inventories/dt=*/project=*/*.inventory.json` -> `raw_run_inventories`
   - `usage_events/dt=*/*.jsonl.gz` -> `raw_usage_events`
   - `lifecycle_events/dt=*/*.jsonl.gz` -> `raw_lifecycle_events`
-  All configured with `file_format = "JSON"`, `write_disposition = "WRITE_APPEND"`,
+  All configured with `file_format = "JSON"`, `write_disposition = "APPEND"`,
   `ignore_unknown_values = "true"`, `max_bad_records = "0"`, and default schedule
-  `"every 1 hours"`.
+  `"every 1 hours"` (minimum recurring interval for Cloud Storage transfers is
+  15 minutes per https://docs.cloud.google.com/bigquery/docs/cloud-storage-transfer-overview).
 - **Transfer IAM:** a dedicated service account receives
   `roles/storage.objectViewer` conditioned strictly to `<hub_id>/analytics/v1/`
   (object get + bucket `objectListPrefix`), `roles/bigquery.dataEditor` on the
@@ -147,22 +156,24 @@ pricing tables are delivered in later phases and read exclusively from `raw_*`.
   (`<hub_id>/analytics/v1/<stream>/dt=`) remains strictly under
   `<hub_id>/analytics/v1/`, matching the `objectListPrefix` IAM Condition.
 - **No minimum file age (immutable Tier A objects):** Cloud Storage DTS does
-  not expose a minimum-file-age parameter. In `WRITE_APPEND` mode, DTS tracks
+  not expose a minimum-file-age parameter. In `APPEND` mode, DTS tracks
   GCS last-modified timestamps and loads each newly created object once. All
   Tier A objects are written atomically with `ifGenerationMatch=0` (immutable),
   so partial writes are never observed and unmodified objects are not re-loaded.
 - **Bad-file stall runbook (`max_bad_records = "0"`):** Because incremental
-  `WRITE_APPEND` retries from the last successful transfer run, a single
+  `APPEND` retries from the last successful transfer run, a single
   malformed object will fail and stall that stream until resolved. Inspect the
   DTS transfer run log in Cloud Console / `bq show --transfer_run` to identify
   the failing GCS object, then quarantine or replace/fix it before triggering
   a retry.
-- **`labels: null` vs `[]` in `raw_usage_records`:** BigQuery `REPEATED RECORD`
-  columns cannot distinguish a JSON `null` from an empty array `[]` (both store
-  as an empty array). In `raw_usage_records`, v1 manifests where labels were
-  absent (`labels: null`) and manifests with known-empty labels (`labels: []`)
-  therefore collapse to `[]` unless a future producer/curated field stamps
-  `labels_present`.
+- **`labels: null` vs `[]` in `raw_usage_records`:** Per BigQuery's JSON
+  loading specification (https://docs.cloud.google.com/bigquery/docs/loading-data-cloud-storage-json),
+  an array (`REPEATED`) field accepts either a JSON array or `null` (which
+  loads as SQL `NULL` / empty array), so v1 manifests carrying `"labels": null`
+  load cleanly under `max_bad_records = "0"`. However, BigQuery `REPEATED RECORD`
+  columns cannot distinguish JSON `null` from `[]` once stored, so "labels
+  unknown" (`null`) and "known empty" (`[]`) collapse to an empty array in raw
+  unless a future producer/curated field stamps `labels_present`.
 
 ### Live Prerequisites to Verify on First Apply
 
@@ -183,7 +194,7 @@ first real GCP apply:
    (defaulting to `var.region`) is compatible with `var.bucket_name`'s location
    for BigQuery Cloud Storage transfers.
 4. **First-enable backlog (>10,000 files/run):** the first incremental
-   `WRITE_APPEND` transfer run scans all existing objects under each prefix. On
+   `APPEND` transfer run scans all existing objects under each prefix. On
    a hub that has been converting trajectories for some time, `usage_records/`
    or `run_inventories/` can exceed DTS's default 10,000-files-per-run ceiling
    on that initial run. Before enabling steady-state hourly transfers on a
@@ -197,11 +208,7 @@ first real GCP apply:
    condition permits listing without broadening bucket access, and (b) a
    non-zero row count actually loads into each `raw_*` table (not merely an
    empty successful run).
-6. **`labels: null` fixture row on `raw_usage_records`:** include a test row
-   carrying `"labels": null` (emitted for v1 manifests without labels) during
-   initial verification to confirm BigQuery JSON load accepts `null` for the
-   `REPEATED RECORD` `labels` column under `max_bad_records = "0"`.
-7. **Dataset IAM (`google_bigquery_dataset_iam_member` vs `access {}`):** this
+6. **Dataset IAM (`google_bigquery_dataset_iam_member` vs `access {}`):** this
    module grants dataset access exclusively via additive
    `google_bigquery_dataset_iam_member` resources and intentionally omits
    `access {}` blocks on `google_bigquery_dataset.warehouse`. Do not mix

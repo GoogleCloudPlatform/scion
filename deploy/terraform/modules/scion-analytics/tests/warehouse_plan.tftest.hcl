@@ -150,11 +150,11 @@ run "warehouse_enabled_provisions_dataset_tables_transfers_and_exact_iam" {
       c.schedule == "every 1 hours" &&
       c.params["destination_table_name_template"] == k &&
       c.params["file_format"] == "JSON" &&
-      c.params["write_disposition"] == "WRITE_APPEND" &&
+      c.params["write_disposition"] == "APPEND" &&
       c.params["ignore_unknown_values"] == "true" &&
       c.params["max_bad_records"] == "0"
     ])
-    error_message = "Every DTS transfer must be hourly GCS JSON WRITE_APPEND with ignore_unknown_values=true and max_bad_records=0."
+    error_message = "Every DTS transfer must be hourly GCS JSON APPEND with ignore_unknown_values=true and max_bad_records=0."
   }
 
   assert {

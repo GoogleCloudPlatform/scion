@@ -244,7 +244,7 @@ variable "gomemlimit" {
 }
 
 variable "deletion_protection" {
-  description = "Whether to enable Cloud Run Job deletion protection."
+  description = "Whether to enable deletion protection on the Cloud Run Job and (when enable_warehouse = true) the BigQuery dataset (delete_contents_on_destroy = !var.deletion_protection) and raw tables. Recommend true for production warehouses."
   type        = bool
   default     = false
 }
@@ -338,7 +338,7 @@ variable "warehouse_transfer_service_account_id" {
 }
 
 variable "warehouse_transfer_schedule" {
-  description = "BigQuery Data Transfer Service schedule expression for hourly GCS loads (minimum interval for Cloud Storage transfers is 'every 1 hours')."
+  description = "BigQuery Data Transfer Service schedule expression for recurring GCS loads (defaults to 'every 1 hours'; GCP Cloud Storage transfer minimum interval is 15 minutes per https://docs.cloud.google.com/bigquery/docs/cloud-storage-transfer-overview)."
   type        = string
   default     = "every 1 hours"
 
